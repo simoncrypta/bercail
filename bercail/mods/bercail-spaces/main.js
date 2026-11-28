@@ -14,6 +14,8 @@
 //   backend in config.toml ([herdr] backend), the queue is read there and names its spaces.
 // - adoptedNames: a space bercail made with no window on its machine gets the name
 //   on its Shell's bercail.space_name label, and its first tab is called Shell.
+// - ordered: a repo's worktrees nest under the space made in its checkout, not the first
+//   space whose shell is there now.
 // - git (AT_ONCE, RETRY, tries; check, due, ordered): four places at a time globally
 //   (Herdr uses six), leaving room in a remote core's 16 execs for other mods. A refused
 //   look keeps what it showed and is asked again within seconds; a machine's spaces
@@ -507,7 +509,7 @@ export default class Spaces extends View {
       );
       const name = repoName(repo);
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
+      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
@@ -558,15 +560,21 @@ export default class Spaces extends View {
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
-    const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
-    const nested = (r) => r.g?.linked && mains.has(r.g.repo);
+    // A repo's worktrees go under one of its main checkout's spaces: the first made at its
+    // top, else in a folder below it (which may be a worktree nested there), else the
+    // first there now (another space's shell may have cd'd in).
+    const parent = {};
+    for (const r of list) {
+      if (!r.g || r.g.linked) continue;
+      const rank = r.w.folder === r.g.top ? 2 : r.w.folder?.startsWith(`${r.g.top}/`) ? 1 : 0;
+      if (!parent[r.g.repo] || rank > parent[r.g.repo].rank) parent[r.g.repo] = { r, rank };
+    }
+    const nested = (r) => r.g?.linked && r.g.repo in parent;
     const out = [];
-    const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
     for (const r of list) {
       if (nested(r)) continue;
       out.push({ ...r, tree: null });
-      if (!r.g || r.g.linked || placed.has(r.g.repo)) continue;
-      placed.add(r.g.repo);
+      if (!r.g || parent[r.g.repo]?.r !== r) continue;
       const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
       kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }

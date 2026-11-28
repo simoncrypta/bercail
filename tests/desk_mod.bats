@@ -416,6 +416,21 @@ expect(order.map((r) => (r.parent ? `${r.parent}>${r.id}` : r.id)).join(" "),
 EOF
 }
 
+@test "worktree spaces nest under the space made in their checkout, not an earlier one whose shell is there now" {
+  mod_case <<'EOF'
+const git = (linked) => ({ repo: "/p/app/.git", top: linked ? "/p/docs" : "/p/app", linked });
+const order = sidebarOrder([
+  { id: "home", machine: null, folder: "/home/me", git: git(false) },
+  { id: "sub", machine: null, folder: "/p/app/apps/web", git: git(false) },
+  { id: "docs", machine: null, folder: "/p/docs", git: git(true) },
+  { id: "app", machine: null, folder: "/p/app", git: git(false) },
+]);
+expect(order.map((r) => (r.parent ? `${r.parent}>${r.id}` : r.id)).join(" "), "home sub app app>docs", "made at the top first");
+expect(sidebarOrder(order.filter((r) => r.id !== "app")).map((r) => (r.parent ? `${r.parent}>${r.id}` : r.id)).join(" "),
+  "home sub sub>docs", "else made below it");
+EOF
+}
+
 @test "space next/prev walk top-level spaces only, wrapping" {
   mod_case --sidebar <<'EOF'
 expect(steps(stepSpace, "ll", 1), "home b orphan-wt ll-2 far ll", "space next");

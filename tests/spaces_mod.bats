@@ -436,6 +436,30 @@ expect(moves(), ["l", "box/a"], "box/x answered: box's spaces are sorted too");
 EOF
 }
 
+@test "worktrees nest under the space made in their checkout, not an earlier space whose shell wandered into it" {
+  mod_case <<'EOF'
+// As on Simon's machine: home's Shell cd'd into the main checkout /p/app, the worktrees
+// /p/docs and /p/run (named <project>/<branch>) come next, and the app space, made in
+// /p/app with its first terminal in apps/web, comes last. nest was made in a folder
+// below /p/app (a worktree nested there) and its Shell cd'd to /p/app too.
+herdr.spaces = [S("home", "home", "/home/me"), S("nest", "nest", "/p/app/.wt/x"), S("docs", "docs", "/p/docs"), S("run", "run", "/p/run"), S("app", "app", "/p/app")];
+herdr.panes = [{ tab: "tab-home", pane: "p1", terminal: "t1", cwd: "/p/app" }, { tab: "tab-nest", pane: "p3", terminal: "t3", cwd: "/p/app" },
+  { tab: "tab-app", pane: "p2", terminal: "t2", cwd: "/p/app/apps/web" }];
+herdr.exec = async (cmd, args, opts) => {
+  await tick();
+  const top = opts.cwd.replace(/\/apps\/web$/, "");
+  const out = { "--show-toplevel": top, "--git-common-dir": "/p/app/.git" }[args.at(-1)];
+  return out ? { code: 0, stdout: `${out}\n`, stderr: "" } : { code: 128, stdout: "", stderr: "" };
+};
+const v = new Spaces();
+v.init({}, cx());
+timers.find((t) => t.ms === 250).f(cx());
+for (let i = 0; i < 100 && (v.refreshing || i < 2); i++) await tick();
+expect(v.ordered().map((r) => [r.w.id, r.tree]), [["home", null], ["nest", null], ["app", null], ["docs", "├─"], ["run", "└─"]],
+  "the worktrees go under app");
+EOF
+}
+
 @test "a rejected git run keeps its global worker slot until its sibling finishes" {
   mod_case <<'EOF'
 herdr.spaces = Array.from({ length: 5 }, (_, i) => ({ ...S(`s${i}`, `s${i}`, `/w/${i}`), machine: i % 2 ? "box" : null }));

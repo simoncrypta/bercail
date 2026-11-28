@@ -17,8 +17,9 @@
 //
 // Space keys go by the sidebar's order (Herdr's spaces mod): spaces in order, this
 // computer's first and then each machine's, a linked worktree's space nested under the
-// first space of its repo's main checkout. space-next/prev walk the spaces that aren't
-// nested; subspace-next/prev walk the current repo's (main checkout and worktrees).
+// space made in its repo's main checkout, else the first there now. space-next/prev
+// walk the spaces that aren't nested; subspace-next/prev walk the current repo's (main
+// checkout and worktrees).
 //
 // Across machines: a desk in a space on another machine runs there (hc run --on), its
 // labels naming that machine's ids, and git and gh for a space run on its machine. The
@@ -225,8 +226,8 @@ function placeOf(space, ps) {
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || space.folder;
 }
 
-// rows: { id, machine, git: { repo, linked } | null } in spaces() order. Returns them in
-// the sidebar's order, each with `parent`: the space it is nested under, or null.
+// rows: { id, machine, folder, git: { repo, top, linked } | null } in spaces() order. Returns
+// them in the sidebar's order, each with `parent`: the space it is nested under, or null.
 export function sidebarOrder(rows) {
   const machines = [...new Set(rows.map((r) => r.machine ?? null))].sort((a, b) =>
     a === null ? -1 : b === null ? 1 : a.localeCompare(b),
@@ -234,12 +235,18 @@ export function sidebarOrder(rows) {
   const out = [];
   for (const m of machines) {
     const list = rows.filter((r) => (r.machine ?? null) === m);
-    const main = new Map(); // repo -> the first space of its main checkout
-    for (const r of list) if (r.git && !r.git.linked && !main.has(r.git.repo)) main.set(r.git.repo, r.id);
+    // repo -> { id, rank }: its main checkout's first space made at its top, else below it,
+    // else the first there now
+    const main = new Map();
+    for (const r of list) {
+      if (!r.git || r.git.linked) continue;
+      const rank = r.folder === r.git.top ? 2 : r.folder?.startsWith(`${r.git.top}/`) ? 1 : 0;
+      if (!main.has(r.git.repo) || rank > main.get(r.git.repo).rank) main.set(r.git.repo, { id: r.id, rank });
+    }
     for (const r of list) {
       if (r.git?.linked && main.has(r.git.repo)) continue;
       out.push({ ...r, parent: null });
-      if (!r.git || main.get(r.git.repo) !== r.id) continue;
+      if (!r.git || main.get(r.git.repo)?.id !== r.id) continue;
       for (const k of list) if (k.git?.linked && k.git.repo === r.git.repo) out.push({ ...k, parent: r.id });
     }
   }
@@ -466,13 +473,13 @@ export default class BercailDesk extends View {
               { cwd, on },
             );
             const [top, repo] = r.stdout.trim().split("\n");
-            if (r.code === 0 && top && repo) git = { repo, linked: repo !== `${top}/.git` };
+            if (r.code === 0 && top && repo) git = { repo, top, linked: repo !== `${top}/.git` };
           } catch {
             /* no folder, or its machine is away: not a repo for now */
           }
           this.git[key] = { at: now, git };
         }
-        return { id: s.id, machine: on, git: this.git[key].git };
+        return { id: s.id, machine: on, folder: s.folder, git: this.git[key].git };
       }),
     );
     return sidebarOrder(rows);
