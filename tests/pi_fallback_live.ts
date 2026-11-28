@@ -128,6 +128,7 @@ try {
     "judge-no-fable",
     "opus-window",
     "opus-plan-window",
+    "cli-diagnostic",
     "lead-dead",
     "lead-no-login",
     "safety-absent",
@@ -202,7 +203,7 @@ try {
     const auth =
       scenario === "bridge-metered"
         ? { loggedIn: true, authMethod: "api_key_helper" }
-        : scenario === "bridge-subscription"
+        : ["bridge-subscription", "cli-diagnostic"].includes(scenario)
           ? { loggedIn: true, authMethod: "claude.ai" }
           : scenario === "bridge-oauth-token"
             ? { loggedIn: true, authMethod: "oauth_token" }
@@ -263,7 +264,11 @@ try {
       "-e",
       resolve(root, "tests/pi_fallback_provider.ts"),
       "--model",
-      scenario === "lead-no-login" ? "claude-bridge/model:high" : "fake-a/model:high",
+      scenario === "lead-no-login"
+        ? "claude-bridge/model:high"
+        : scenario === "cli-diagnostic"
+          ? "pi-claude-cli/model:high"
+          : "fake-a/model:high",
       "-p",
       "Finish the original request.",
       ...(twoTurns ? ["Second real user turn"] : []),
@@ -322,6 +327,7 @@ try {
       "bridge-metered",
       "opus-plan-window",
       "judge-no-fable",
+      "cli-diagnostic",
     ].includes(scenario);
     const noSwitch =
       paused ||
@@ -378,7 +384,7 @@ try {
     const pauses = session.filter((e) => e.type === "custom" && e.customType === "bercail-fallback-pause");
     const notes = session.filter((e) => e.type === "custom_message" && e.customType === "bercail-fallback");
     if (paused) {
-      const desk = scenario === "lead-no-login" ? "claude-bridge/model" : "fake-a/model";
+      const desk = scenario === "cli-diagnostic" ? "pi-claude-cli/model" : "fake-a/model";
       assert.deepEqual(
         [...new Set(requests.map((e) => `${e.provider}/${e.id}`))],
         [desk],
@@ -409,7 +415,9 @@ try {
         notes.some(
           (e) =>
             e.display &&
-            /^Limit lifted at \d\d:\d\d: continuing the same request on fake-a\/model\.$/.test(String(e.content)),
+            new RegExp(`^Limit lifted at \\d\\d:\\d\\d: continuing the same request on ${desk}\\.$`).test(
+              String(e.content),
+            ),
         ),
         `${scenario}: visible resume note`,
       );
@@ -660,6 +668,11 @@ try {
       assert.ok(
         pauses[0].data!.until! - requests[0].at < 5000,
         "a reset that has passed retries in a second, not as an unknown reset in 5 minutes",
+      );
+    if (scenario === "cli-diagnostic")
+      assert.ok(
+        pauses[0].data!.until! % 1000 === 0 && pauses[0].data!.until! - requests[0].at < 5000,
+        "pi-claude-cli sends no headers: the pause ends at its diagnostic's reset, not as an unknown reset in 5 minutes",
       );
     if (scenario === "opus-window")
       assert.ok(

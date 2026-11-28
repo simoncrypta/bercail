@@ -27,11 +27,13 @@ const pausing: Record<string, string> = {
   "opus-window": "fake-a",
   "opus-plan-window": "fake-a",
   "judge-no-fable": "fake-a",
+  "cli-diagnostic": "pi-claude-cli",
 };
 const claims: Record<string, string> = {
   "model-window": "seven_day_opus",
   "judge-paused": "seven_day_opus",
   "opus-window": "seven_day_opus",
+  "cli-diagnostic": "seven_day_opus",
 };
 let pausedUntil = 0;
 export default function (pi: ExtensionAPI) {
@@ -58,7 +60,7 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: "offline tool result" }], details: {} };
     },
   });
-  for (const provider of ["fake-a", "fake-b", "fake-c", "fake-unlogged", "claude-bridge"]) {
+  for (const provider of ["fake-a", "fake-b", "fake-c", "fake-unlogged", "claude-bridge", "pi-claude-cli"]) {
     pi.registerProvider(provider, {
       api: "pi-fallback-test",
       baseUrl: "http://invalid.invalid",
@@ -246,8 +248,9 @@ export default function (pi: ExtensionAPI) {
             at: Date.now(),
             messages: context.messages,
           });
-          // The stale case deliberately omits the next response hook entirely.
-          if (!(scenario === "stale" && calls > 1) && scenario !== "safety-absent")
+          // The stale case deliberately omits the next response hook entirely. pi-claude-cli runs the
+          // claude CLI, so it never has a response to hand Pi.
+          if (!(scenario === "stale" && calls > 1) && scenario !== "safety-absent" && scenario !== "cli-diagnostic")
             await options?.onResponse?.({ status, headers }, model);
           const output: any = {
             role: "assistant",
@@ -267,6 +270,24 @@ export default function (pi: ExtensionAPI) {
             timestamp: Date.now(),
             ...(error ? { errorMessage: error } : {}),
           };
+          // pi-claude-cli's limit, as real Pi 1.6.1 records it: its own wording, and the status, window
+          // and reset (Unix seconds) in a diagnostic on the message.
+          if (scenario === "cli-diagnostic" && error) {
+            output.errorMessage = "You've hit your Opus limit · resets 5pm (America/Toronto)";
+            output.diagnostics = [
+              {
+                type: "pi-claude-cli.rate-limit",
+                timestamp: Date.now(),
+                details: {
+                  status: "rejected",
+                  rateLimitType: claims[scenario],
+                  resetsAt: pausedUntil / 1000,
+                  isUsingOverage: false,
+                  overageStatus: "rejected",
+                },
+              },
+            ];
+          }
           if (scenario === "refusal-stop") output.rawStopReason = "refusal";
           if (scenario === "safety-content-filter") output.rawStopReason = "incomplete.content_filter";
           if (scenario === "refusal-stream")

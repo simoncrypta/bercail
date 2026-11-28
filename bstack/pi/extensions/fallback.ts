@@ -14,6 +14,8 @@ const efforts = /[#:](?:off|minimal|low|medium|high|xhigh|max)$/;
 // Claude plan windows every model on the plan shares. Any other claim
 // (seven_day_opus) limits one model only.
 const planWindows = new Set(["five_hour", "seven_day", "seven_day_overage_included", "overage"]);
+// The providers that run Claude on the plan's login: the bridge and pi-claude-cli.
+const claudeProviders = new Set(["claude-bridge", "pi-claude-cli"]);
 // A limit that names no reset: try again after this long. One whose reset has passed: after a second.
 const unknownReset = 5 * 60_000;
 const passedReset = 1_000;
@@ -56,7 +58,7 @@ export default function (pi: ExtensionAPI) {
   const limited = new Map<string, number>();
   // provider → why, for the rest of the session: no credits or no subscription.
   const dead = new Map<string, string>();
-  let response: { status: number; rejected: boolean } | undefined;
+  let response: { status?: number; rejected: boolean } | undefined;
   let rejection: { claim?: string; reset?: number } | undefined;
   let assistant: AssistantMessage | undefined;
   let structuredReason: ProviderErrorReason | undefined;
@@ -231,7 +233,8 @@ export default function (pi: ExtensionAPI) {
   };
 
   // Why Claude cannot run, or nothing. The bridge's dummy API key makes setModel succeed even
-  // without a Claude login, and the bridge reports a missing login as a limit.
+  // without a Claude login, and the bridge reports a missing login as a limit. pi-claude-cli
+  // runs the same claude login.
   const claudeLogin = async (ctx: ExtensionContext) => {
     try {
       const auth = await pi.exec(
@@ -260,12 +263,13 @@ export default function (pi: ExtensionAPI) {
   };
 
   // Why NAME cannot run now, or nothing.
+  // A limit comes last: a model the pause waits for must have nothing else in its way.
   const unusable = async (name: string, ctx: ExtensionContext) => {
-    const why = blocked(name);
-    if (why) return why;
+    const provider = name.split("/")[0];
+    if (dead.has(provider)) return blocked(name);
     const model = find(ctx, name);
     if (!model) return "unavailable";
-    return model.provider === "claude-bridge" ? claudeLogin(ctx) : undefined;
+    return (claudeProviders.has(model.provider) ? await claudeLogin(ctx) : undefined) ?? blocked(name);
   };
 
   // Wait until UNTIL, or until the person presses Esc or Pi is told to stop. Pi gives this hook no
@@ -399,7 +403,19 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("turn_end", (event, ctx) => {
     assistant = event.message.role === "assistant" ? event.message : undefined;
-    if (assistant) recordFailure(assistant, event.messageEntryId, ctx);
+    if (!assistant) return;
+    // pi-claude-cli runs the claude CLI, so Pi sees no response headers: its limit rides on the
+    // message, with the window and a reset in Unix seconds.
+    const limit = assistant.diagnostics?.find((entry) => entry.type === "pi-claude-cli.rate-limit")?.details;
+    if (limit?.status === "rejected" && !rejection) {
+      const reset = Number(limit.resetsAt) * 1000;
+      rejection = {
+        claim: typeof limit.rateLimitType === "string" ? limit.rateLimitType : undefined,
+        reset: Number.isFinite(reset) && reset > 0 ? reset : undefined,
+      };
+      response = { ...response, rejected: true };
+    }
+    recordFailure(assistant, event.messageEntryId, ctx);
   });
 
   pi.on("agent_before_settle", async (event, ctx) => {
@@ -439,20 +455,21 @@ export default function (pi: ExtensionAPI) {
         }
       }
     } else {
-      // A plan window every model shares limits the provider; a one-model window, the model.
+      // A plan window every model shares limits the provider; a one-model window, the model. Both
+      // Claude providers draw on the one Claude plan, so a plan window on one limits the other.
       const claim = rejection?.claim ?? error.match(/rate limit \((\w+)\)/)?.[1];
       const scope = claim && !planWindows.has(claim) ? current : assistant.provider;
-      limited.set(
-        scope,
-        rejection?.reset ? Math.max(rejection.reset, Date.now() + passedReset) : Date.now() + unknownReset,
-      );
+      const lifts = rejection?.reset ? Math.max(rejection.reset, Date.now() + passedReset) : Date.now() + unknownReset;
+      for (const name of claudeProviders.has(scope) ? claudeProviders : [scope]) limited.set(name, lifts);
     }
 
     // Fable, the Claude plan's model with a limit of its own, stands in for two: the judge, while
     // its own model (GPT) is limited or dead, so the review still finishes without Opus; and a role
     // on Opus (the claude line deploy resolved), so a limit on Opus alone does not stop it. A plan
     // window limits Fable too, so that role pauses. Without a fable line, and for every other role,
-    // the role stays on its own model.
+    // the role stays on its own model. The lines name one Claude provider and desks may run on
+    // either: a role on the claude line's model takes Fable on its own provider, and the judge
+    // takes Fable on the first Claude provider this Pi loaded, the fable line's first.
     const judge = process.env.BERCAIL_ROLE === "judge";
     const models = new Map<string, string>();
     for (const line of (read("models") ?? "").split(/\r?\n/)) {
@@ -463,7 +480,17 @@ export default function (pi: ExtensionAPI) {
           .match(/^(\w+)=(.+)$/) ?? [];
       if (spec) models.set(spec, model);
     }
-    const standIn = judge || (desk && desk.name === models.get("claude")) ? models.get("fable") : undefined;
+    const [claude, fable] = [models.get("claude"), models.get("fable")];
+    const provider = (name: string) => name.split("/")[0];
+    const id = (name: string) => name.slice(name.indexOf("/") + 1);
+    let standIn: string | undefined;
+    if (fable && judge)
+      standIn =
+        [fable, ...[...claudeProviders].map((name) => `${name}/${id(fable)}`)].find((name) => find(ctx, name)) ?? fable;
+    else if (fable && desk && claude && claudeProviders.has(provider(desk.name)) && id(desk.name) === id(claude))
+      standIn = `${provider(desk.name)}/${id(fable)}`;
+    // A claude line pinned to another provider still matches by its whole name.
+    else if (fable && desk && desk.name === claude) standIn = fable;
     const role = process.env.BERCAIL_ROLE || "lead";
     const skipped = [`${current}: ${blocked(current)}`];
     // The models whose only obstacle is a limit; the pause waits for the first to reset.
@@ -485,7 +512,7 @@ export default function (pi: ExtensionAPI) {
     }
     // The run's own model waits for its reset, unless it is dead or has no Claude login.
     if (!isDead) {
-      const login = assistant.provider === "claude-bridge" ? await claudeLogin(ctx) : undefined;
+      const login = claudeProviders.has(assistant.provider) ? await claudeLogin(ctx) : undefined;
       if (ctx.signal?.aborted) return;
       if (login) skipped.push(`${current}: ${login}`);
       else candidates.push(current);
