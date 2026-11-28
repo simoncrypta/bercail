@@ -199,13 +199,15 @@ function unacked(base: string) {
   assert.ok(!receipt(base).persisted_entry_id, "event acknowledged before durable session boundary");
   assert.ok(!receipt(base).delivered_at, "legacy delivered stamp written before persistence");
 }
-function checkOnce(base: string, controls: string[], id: string) {
-  assert.equal(custom(base, id).length, 1, `${id} must have exactly one durable custom_message`);
-  const reports = sessionEntries(base)
+function reports(base: string, id: string): any[] {
+  return sessionEntries(base)
     .filter((entry) => entry.type === "message" && entry.message.role === "assistant")
     .flatMap((entry) => entry.message.content)
     .filter((part) => part.type === "text" && part.text.includes(id));
-  assert.equal(reports.length, 1, `${id} must have exactly one persisted fake-model report`);
+}
+function checkOnce(base: string, controls: string[], id: string) {
+  assert.equal(custom(base, id).length, 1, `${id} must have exactly one durable custom_message`);
+  assert.equal(reports(base, id).length, 1, `${id} must have exactly one persisted fake-model report`);
   const requests = controls
     .flatMap((control) => jsonl(join(control, "requests.jsonl")))
     .filter((request) => request.ids.includes(id));
@@ -394,6 +396,13 @@ async function duplicateConsumers() {
     a.healthy();
     b.healthy();
     return receipt(base, "sentinel.json").persisted_entry_id;
+  });
+  // The receipt names the custom_message, which Pi writes before the model
+  // replies: wait for the reply too, or a slow turn reads as a lost report.
+  await until("concurrent sentinel report", () => {
+    a.healthy();
+    b.healthy();
+    return reports(base, SENTINEL).length > 0;
   });
   checkOnce(base, [first, second], EVENT);
   checkOnce(base, [first, second], SENTINEL);
