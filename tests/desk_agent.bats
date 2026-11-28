@@ -172,8 +172,6 @@ arrange_lead() {
   # shellcheck source=/dev/null
   cmd="$(source "$ROOT/lib/common.sh" && source "$ROOT/lib/desk.sh" \
     && desk_resume_command "$(record '.session = "0199-r"')")"
-  [[ "$cmd" == *"bercail-desk-agent pi --session-id 0199-r --model claude-bridge/fable:high "* ]] \
-    || fail "the resume line carries the model: $cmd"
   expect "$(bash -c "$cmd")" \
     "pi [--session-id] [0199-r] [--model] [claude-bridge/fable:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] key=none" \
     "the resumed desk runs Pi on the model it had"
@@ -218,6 +216,22 @@ AGENT
   expect "$(record '[.address, .session, .harness, .issue, .issue_title, .space, .args]')" \
     '["t9","","pi","bercail-0uo","","sp1",["--verbose"]]' "a record, with the prompt out of its flags"
   expect "$(record .cwd | jq -r .)" "$PWD" "the record has the folder"
+}
+
+@test "the record names the pi the desk's PATH found, and a resume on that path keeps it" {
+  arrange_record
+  desk pi --verbose >/dev/null
+  expect "$(record .pi | jq -r .)" "$BATS_TEST_TMPDIR/bin/pi" "the record has the pi exec runs"
+  mkdir -p "$BATS_TEST_TMPDIR/older"
+  printf '#!/usr/bin/env bash\nexit 9\n' >"$BATS_TEST_TMPDIR/older/pi"
+  chmod +x "$BATS_TEST_TMPDIR/older/pi"
+  PATH="$BATS_TEST_TMPDIR/older:$PATH" desk "$BATS_TEST_TMPDIR/bin/pi" --session-id 0199-a >/dev/null
+  expect "$(record '[.pi, .harness, .session]')" "[\"$BATS_TEST_TMPDIR/bin/pi\",\"pi\",\"0199-a\"]" \
+    "a resume on the recorded path records it again, not the first pi on PATH"
+  mkdir -p "$BATS_TEST_TMPDIR/work/tools"
+  cp "$BATS_TEST_TMPDIR/bin/pi" "$BATS_TEST_TMPDIR/work/tools/pi"
+  (cd "$BATS_TEST_TMPDIR/work" && PATH="tools:$PATH" "$ROOT/bin/bercail-desk-agent" pi >/dev/null)
+  expect "$(record .pi | jq -r .)" "$BATS_TEST_TMPDIR/work/tools/pi" "a pi found on a relative PATH entry is recorded absolute"
 }
 
 @test "a child issue's record keeps its dotted id, and a sentence's period is not part of it" {

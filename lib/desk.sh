@@ -4,7 +4,7 @@
 # but gets a bare shell; bercail-desk-agent leaves a record per terminal saying
 # which session ran there, and this resumes it in place.
 #
-# Record: desk-sessions/<address>.json {address, session, cwd, harness, issue,
+# Record: desk-sessions/<address>.json {address, session, cwd, harness, pi, issue,
 # space, args, pid}. Its mtime is a heartbeat while the agent lives.
 # A live Pi also writes $XDG_RUNTIME_DIR/bercail/open-sessions/<pid>.json
 # {pid, start_ticks, sessions} so an idle agent (hc records {}) is not started twice.
@@ -40,7 +40,8 @@ _desk_shutdown_time() {
 
 # The selection, from facts alone. stdin: JSON array of
 #   {address, record (null when none), mtime, terminal (hc get; null when gone),
-#    cwd_exists, in_ps (a process names this session),
+#    cwd_exists, pi_exists (false only when the record's pi is gone),
+#    in_ps (a process names this session),
 #    open_sessions (session ids a live claim names)}
 # A fact with no record and no desk label is only there so its .records count.
 # It is not acted on. Prints {address, action, why, record}, where action is:
@@ -75,6 +76,7 @@ desk_restore_plan() {
         elif ($r.session // "") == "" then ["skip", "no session yet"]
         elif $d.mtime < ($shutdown - $window) then ["skip", "closed before the shutdown"]
         elif ($d.cwd_exists | not) then ["skip", "folder is gone: \($r.cwd)"]
+        elif $d.pi_exists == false then ["skip", "its pi is gone: \($r.pi)"]
         elif $d.in_ps or ($open | index($r.session)) or ($taken | index($r.session)) then ["skip", "session is open elsewhere"]
         else ["resume", ""] end;
     . as $all
@@ -93,9 +95,11 @@ desk_restore_plan() {
 # Same terminal settings as a desk's spawn; no prompt, the session has it.
 # Pi takes --session-id: it creates the session when it was never written (Pi
 # writes one at its first message), where --session would exit. PI: the Pi to
-# run, when the shell's own PATH may find another.
+# run, when the shell's own PATH may find another; else the one the record
+# names, then a bare pi for a record from before it named one.
 desk_resume_command() {
-  local record="$1" pi="${2:-pi}" agent session cwd arg cmd args lead bridge
+  local record="$1" pi="${2:-}" agent session cwd arg cmd args lead bridge
+  [[ -n "$pi" ]] || pi="$(jq -r 'if (.pi // "") == "" then "pi" else .pi end' <<<"$record")"
   agent="$LOCAL_BIN/bercail-desk-agent"
   [[ -x "$agent" ]] || agent="bercail-desk-agent"
   session="$(jq -r .session <<<"$record")"
@@ -163,7 +167,7 @@ _desk_claim_sessions() {
 # count, including an idle agent when hc has kept the keys. Claims are read on
 # every pass. Fails when hc cannot answer, so an outage never reads as "gone".
 _desk_gather() {
-  local dir list address terminal rc record mtime cwd_exists in_ps ps_args file session claims
+  local dir list address terminal rc record mtime cwd_exists pi_exists in_ps ps_args file session claims pi
   local -A addresses=()
   dir="$(_desk_sessions_dir)"
   list="$(_desk_hc ls --json)" || return 1
@@ -185,20 +189,23 @@ _desk_gather() {
       3) terminal=null ;;
       *) return 1 ;;
     esac
-    record=null mtime=0 cwd_exists=false in_ps=false
+    record=null mtime=0 cwd_exists=false pi_exists=true in_ps=false
     file="$dir/$address.json"
     if [[ -f "$file" ]] && jq -e . "$file" >/dev/null 2>&1; then
       record="$(<"$file")"
       mtime="$(stat -c %Y "$file" 2>/dev/null || stat -f %m "$file")"
       [[ ! -d "$(jq -r '.cwd // ""' "$file")" ]] || cwd_exists=true
+      pi="$(jq -r '.pi // ""' "$file")"
+      [[ -z "$pi" || (-f "$pi" && -x "$pi") ]] || pi_exists=false
       session="$(jq -r '.session // ""' "$file")"
       [[ -z "$session" ]] || ! grep -qF -- "$session" <<<"$ps_args" || in_ps=true
     fi
     jq -cn --arg address "$address" --argjson record "$record" --argjson mtime "$mtime" \
-      --argjson terminal "$terminal" --argjson cwd_exists "$cwd_exists" --argjson in_ps "$in_ps" \
+      --argjson terminal "$terminal" --argjson cwd_exists "$cwd_exists" --argjson pi_exists "$pi_exists" \
+      --argjson in_ps "$in_ps" \
       --argjson open_sessions "$claims" \
       '{address: $address, record: $record, mtime: $mtime, terminal: $terminal,
-        cwd_exists: $cwd_exists, in_ps: $in_ps, open_sessions: $open_sessions}'
+        cwd_exists: $cwd_exists, pi_exists: $pi_exists, in_ps: $in_ps, open_sessions: $open_sessions}'
   done | jq -s 'sort_by(.address)'
 }
 

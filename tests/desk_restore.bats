@@ -192,10 +192,10 @@ terminal() { # address json
   jq -c --arg a "$1" '. + {address: $a}' <<<"$2" >"$TERMS/$1.json"
 }
 
-put_record() { # address session age-before-shutdown [harness]
+put_record() { # address session age-before-shutdown [harness] [pi]
   mkdir -p "$RECORDS"
-  jq -n --arg a "$1" --arg s "$2" --arg cwd "$BATS_TEST_TMPDIR" --arg h "${4:-pi}" \
-    '{address: $a, session: $s, harness: $h, cwd: $cwd, issue: "x-1", space: "sp1", args: []}' >"$RECORDS/$1.json"
+  jq -n --arg a "$1" --arg s "$2" --arg cwd "$BATS_TEST_TMPDIR" --arg h "${4:-pi}" --arg pi "${5:-}" \
+    '{address: $a, session: $s, harness: $h, pi: $pi, cwd: $cwd, issue: "x-1", space: "sp1", args: []}' >"$RECORDS/$1.json"
   touch -d "@$(($(cat "$BATS_TEST_TMPDIR/shutdown") - $3))" "$RECORDS/$1.json"
 }
 
@@ -390,6 +390,36 @@ restore_profile() {
   if out="$(_desk_restore_pass 0 2>&1)"; then fail "restore reported success without a profile: $out"; fi
   [[ "$out" == *"lead.json is missing; run bercail update"* ]] || fail "restore: $out"
   [[ ! -e "$SENT" ]] || fail "restore sent an empty command: $(cat "$SENT")"
+}
+
+@test "restore starts the pi the desk ran, not the first pi on the shell's PATH" {
+  restore_profile
+  local out cmd
+  mkdir -p "$BATS_TEST_TMPDIR/desk-bin"
+  printf '#!/bin/bash\necho "desk pi $*"\n' >"$BATS_TEST_TMPDIR/desk-bin/pi"
+  chmod +x "$BATS_TEST_TMPDIR/desk-bin/pi"
+  reset_pass
+  terminal t1 "$bare"
+  put_record t1 0199-ran 60 pi "$BATS_TEST_TMPDIR/desk-bin/pi"
+  out="$(cmd_desk restore)" || fail "restore: $out"
+  cmd="$(sed -n 's/^t1 //p' "$SENT")"
+  # The shell's PATH finds restore_profile's pi first, as .bashrc found an older Pi.
+  out="$(bash -c "$cmd")" || fail "resume line: $out"
+  [[ "$out" == "desk pi --session-id 0199-ran "* ]] || fail "the resume line started another pi: $out"
+}
+
+@test "a desk whose recorded pi is gone, or now a folder, stays a shell" {
+  local out
+  reset_pass
+  mkdir -p "$BATS_TEST_TMPDIR/replaced/pi"
+  terminal t1 "$bare"
+  put_record t1 0199-gone 60 pi "$BATS_TEST_TMPDIR/gone/pi"
+  terminal t2 "$bare"
+  put_record t2 0199-dir 60 pi "$BATS_TEST_TMPDIR/replaced/pi"
+  out="$(cmd_desk restore)"
+  [[ ! -e "$SENT" ]] || fail "typed a resume line for a pi that cannot run: $(cat "$SENT")"
+  [[ "$out" == *"t1     skip: its pi is gone: $BATS_TEST_TMPDIR/gone/pi"* ]] || fail "restore says why: $out"
+  [[ "$out" == *"t2     skip: its pi is gone: $BATS_TEST_TMPDIR/replaced/pi"* ]] || fail "a folder is no pi: $out"
 }
 
 @test "the resume line quotes its parts and leaves the prompt out" {

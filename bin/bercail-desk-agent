@@ -111,13 +111,17 @@ flag_has_value() {
 # Recorded args are what a resume can replay beside an explicit session: not a
 # prompt, not "continue the latest", and not the session flag restore adds.
 remember_desk() {
-  local harness session="" issue="" issue_title="" space record tmp flags="[]" arg name hcjson=""
+  local harness pi session="" issue="" issue_title="" space record tmp flags="[]" arg name hcjson=""
   local dir="${XDG_STATE_HOME:-$HOME/.local/state}/bercail/desk-sessions"
   local -a rest=()
   [[ -n "${HC_TERMINAL_ID:-}" ]] && command -v hc >/dev/null && command -v jq >/dev/null || return 0
   harness="$(basename "${argv[0]}")"
   # Only a Pi session can be resumed.
   [[ "$harness" == pi ]] || return 0
+  # The pi file this PATH finds, which exec runs: a restore's shell may find another
+  # first. Absolute, as a restore checks it from another folder.
+  pi="$(type -P -- "${argv[0]}")" || pi=""
+  [[ -z "$pi" || "$pi" == /* ]] || pi="$PWD/$pi"
   set -- "${argv[@]:1}"
   while (($#)); do
     arg="$1"
@@ -182,9 +186,9 @@ remember_desk() {
   # 0600 in a subshell, so the harness keeps the umask it was started with.
   tmp="$(umask 077 && mktemp "$dir/.${HC_TERMINAL_ID}.json.XXXXXX")" || return 0
   if ! jq -n --arg address "$HC_TERMINAL_ID" --arg session "$session" --arg cwd "$PWD" \
-    --arg harness "$harness" --arg issue "$issue" --arg issue_title "$issue_title" --arg space "$space" \
+    --arg harness "$harness" --arg pi "$pi" --arg issue "$issue" --arg issue_title "$issue_title" --arg space "$space" \
     --argjson pid "$$" --argjson args "$flags" \
-    '{address: $address, session: $session, cwd: $cwd, harness: $harness,
+    '{address: $address, session: $session, cwd: $cwd, harness: $harness, pi: $pi,
       issue: $issue, issue_title: $issue_title, space: $space, args: $args, pid: $pid}' >"$tmp" || ! mv "$tmp" "$record"; then
     rm -f "$tmp"
     return 0
