@@ -397,7 +397,7 @@ test("the extension publishes a desk's prompt and takes an answer: a No refuses 
   expect(approvals).toContain("answered Yes from outside the desk");
 });
 
-test("no agent writes a desk's prompt or answer files, or the handoff records, by a tool", async () => {
+test("no agent writes a desk's prompt or answer files, the handoff records, or the retired checkouts, by a tool", async () => {
   vi.stubEnv("BERCAIL_ROLE", "shep");
   const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
   const exec = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
@@ -409,11 +409,25 @@ test("no agent writes a desk's prompt or answer files, or the handoff records, b
     for (const [toolName, input] of [
       ["write", { path: join(state, "desk-prompts/t1.answer.json") }],
       ["bash", { command: `echo '{}' > ${state}/desk-prompts/t1.answer.json` }],
-      ["bash", { command: `echo '{}' >> ${state}/handoffs.jsonl` }],
+      ...["handoffs.jsonl", "retired.jsonl"].flatMap((name) => [
+        ["write", { path: join(state, name) }],
+        ["edit", { path: join(state, name) }],
+        ["bash", { command: `echo '{}' > ${state}/${name}` }],
+        ["bash", { command: `echo '{}' >> ${state}/${name}` }],
+        ["bash", { command: `jq -c . /tmp/forged | tee -a $XDG_STATE_HOME/bercail/${name}` }],
+        ["bash", { command: `mv /tmp/forged ${state}/${name}` }],
+        ["bash", { command: `cd ${state} && cp /tmp/forged ${name}` }],
+      ]),
     ] as const)
-      expect(await handlers.tool_call({ toolName, toolCallId: "w", input }, ctx), `${role} ${toolName}`).toMatchObject({
-        block: true,
-      });
+      expect(
+        await handlers.tool_call({ toolName, toolCallId: "w", input }, ctx),
+        `${role} ${toolName} ${JSON.stringify(input)}`,
+      ).toMatchObject({ block: true });
+    // Reading them is not a write.
+    for (const command of [`jq -c . ${state}/retired.jsonl`, `tail -1 ${state}/handoffs.jsonl > /tmp/last`])
+      expect(await handlers.tool_call({ toolName: "bash", toolCallId: "r", input: { command } }, ctx), command).toBe(
+        undefined,
+      );
   }
 });
 

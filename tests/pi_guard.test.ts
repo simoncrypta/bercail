@@ -1059,6 +1059,8 @@ test("a $( or backtick the tokenizer can't close is blocked when it names a refu
     'echo `x; bercail policy "trust"',
     "echo `x; g\\it status",
     "echo `x; echo y > config.toml",
+    "echo `x; echo y >> handoffs.jsonl",
+    "echo `x; mv /tmp/forged retired.jsonl",
     "echo `x; op read op://v/i/p",
     "echo `x; basecamp todos create x",
     "echo `x; sudo true",

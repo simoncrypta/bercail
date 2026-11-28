@@ -2230,7 +2230,7 @@ const refusalTriggers = new RegExp(
   [
     String.raw`\b(git|gh|gt|origin|entire(-brain|-graph)?|push|op|basecamp|wtype|ydotool|dotoolc?|xdotool|evemu-\w+|hyprctl|uinput|sudo(edit)?|doas|pkexec|run0|wrangler)\b|--remote\b`,
     String.raw`question\s+answer|policy\s+trust|bercail\s+(todo|config\s+(set|unset)|routine\s+(enable|disable))`,
-    String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|bercail/shep`,
+    String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|(handoffs|retired)\.jsonl|bercail/shep`,
   ].join("|"),
 );
 
@@ -5327,8 +5327,10 @@ export default function (pi: ExtensionAPI) {
     // The one bercail config set writes, wherever BERCAIL_CONFIG or XDG_CONFIG_HOME point.
     join(home ?? "", ".config/bercail/config.toml"),
     join(stateDir(), "policy-trust.json"),
-    // The handoff records: a desk pushes the branch its own names without asking.
+    // The handoff records and the retired checkouts: a desk pushes the branch its own
+    // names without asking, and a lease push card pins on both.
     join(stateDir(), "handoffs.jsonl"),
+    join(stateDir(), "retired.jsonl"),
     // Shep's question ledger: an answered question in it is the person's pick.
     join(stateDir(), "shep/questions.json"),
     join(stateDir(), "shep/questions.lock"),
