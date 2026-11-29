@@ -158,6 +158,18 @@ test("a trail wait stops when a blocking gate fails", async () => {
   );
 });
 
+// entire 0.13.5's readyForReview, in the shape entire's own test gives it: a draft
+// nobody approved fails its approvals gate, and the stop says why.
+test("a trail wait that stops on a draft's approvals names entire trail ready", async () => {
+  const draft = JSON.parse(show(HEAD, false, "passed"));
+  draft.changes[0].readyForReview = false;
+  draft.changes[0].mergeability.gates.push({ gate_key: "approvals", blocking: true, status: "failed" });
+  fakeEntire(JSON.stringify(draft));
+  await expect(wait({ kind: "trail", target: "32", head: HEAD })).rejects.toThrow(
+    `failed: lesentiel/31 at ${HEAD}: approvals failed; a draft, so approvals wait on entire trail ready. Report it on the issue and stop.`,
+  );
+});
+
 test("a cancelled trail wait stops its entire call and is not ready", async () => {
   const bin = join(dir, "bin");
   mkdirSync(bin);

@@ -303,7 +303,7 @@ doctor_entire() {
   if version_at_least "${ver:-0}" "$min"; then
     log "  ok  entire $ver"
   else
-    log "  old  entire ${ver:-(unknown version)}; bercail needs $min: older ones stop capturing a desk after /reload, /new or /resume, and panic on pre-push with config.worktree (you run: entire update)"
+    log "  old  entire ${ver:-(unknown version)}; bercail needs $min: older ones panic on pre-push with config.worktree, and before 0.13.3 stop capturing a desk after /reload, /new or /resume (update it: https://docs.entire.com/installation)"
   fi
   hooks="$(git rev-parse --path-format=absolute --git-path hooks)"
   for hook in prepare-commit-msg commit-msg post-commit post-rewrite pre-push; do

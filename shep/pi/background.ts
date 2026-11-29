@@ -16,6 +16,7 @@ type Change = {
   number?: number;
   status?: string;
   current?: boolean;
+  readyForReview?: boolean;
   mergeability?: { head_sha?: string; mergeable?: boolean; gates?: Gate[] } | null;
 };
 type TrailGate = { state: "ready" | "pending" | "failed" | "moved"; text: string };
@@ -35,11 +36,16 @@ function trailGate(show: { changes?: Change[] }, head: string): TrailGate {
   if (!m?.head_sha) return { state: "pending", text: `${name} has no gate state yet` };
   if (!m.head_sha.startsWith(head)) return { state: "moved", text: `${name} is at ${m.head_sha}, not ${head}` };
   const gates = (m.gates ?? []).filter((g) => g.blocking);
+  // From entire 0.13.5: nobody is asked to approve a draft until entire trail ready.
+  const draft = change.readyForReview === false ? "; a draft, so approvals wait on entire trail ready" : "";
   const failed = gates.filter((g) => g.status === "failed" || g.outcome === "failed").map((g) => g.gate_key);
-  if (failed.length) return { state: "failed", text: `${name} at ${m.head_sha}: ${failed.join(", ")} failed` };
+  if (failed.length) return { state: "failed", text: `${name} at ${m.head_sha}: ${failed.join(", ")} failed${draft}` };
   if (m.mergeable === true) return { state: "ready", text: `${name} at ${m.head_sha}: every blocking gate passed` };
   const waiting = gates.filter((g) => g.status !== "passed" && g.status !== "skipped").map((g) => g.gate_key);
-  return { state: "pending", text: `${name} at ${m.head_sha}: waiting on ${waiting.join(", ") || "mergeability"}` };
+  return {
+    state: "pending",
+    text: `${name} at ${m.head_sha}: waiting on ${waiting.join(", ") || "mergeability"}${draft}`,
+  };
 }
 
 export default function (pi: ExtensionAPI) {

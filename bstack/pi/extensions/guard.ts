@@ -1534,7 +1534,7 @@ function plainTrailMerge(words: string[]): boolean {
 const entireAliases: Record<string, string> = { cp: "checkpoint", checkpoints: "checkpoint", sessions: "session" };
 
 // The leaves of entire's commands that only read, where their siblings change something
-// (entire agent-help, 0.13.4). A leaf's next words are its arguments.
+// (entire agent-help, 0.13.5). A leaf's next words are its arguments.
 const entireReadLeaves = [
   "auth status",
   "auth contexts",
@@ -1544,7 +1544,10 @@ const entireReadLeaves = [
   "org get",
   "org grant list",
   "org invite list",
+  "org team list",
+  "org team member list",
   "project list",
+  "project invite list",
   "project get",
   "project grant list",
   "project agent list",
@@ -1560,6 +1563,7 @@ const entireReadLeaves = [
   "repo list",
   "repo mirror list",
   "repo grant list",
+  "repo invite list",
   "repo protection list",
   "repo visibility get",
   "trail comment list",
@@ -1728,11 +1732,16 @@ function entireKind(words: string[]): EntireKind | undefined {
 
 // entire repo create and repo grant add in the one shape whose words name all they do
 // (bercail-1uzz): the name, project and visibility, or the repo, user and role, each
-// written out, so none is a default the card does not show, and no wizard opens.
+// written out, so none is a default the card does not show, and no wizard opens. From
+// entire 0.13.5, team:<name> grants a whole team: that stays the person's.
 const repoWord = /^\w[\w.-]*$/;
 const repoForms: [verb: string[], args: RegExp[], flags: Record<string, RegExp>][] = [
   [["create"], [repoWord], { "--project": repoWord, "--visibility": /^(public|private)$/ }],
-  [["grant", "add"], [/^\/et\/\w[\w.-]*\/\w[\w.-]*$/, /^[a-z]+:\w[\w.-]*$/], { "--role": /^(reader|writer|admin)$/ }],
+  [
+    ["grant", "add"],
+    [/^\/et\/\w[\w.-]*\/\w[\w.-]*$/, /^(?!team:)[a-z]+:\w[\w.-]*$/],
+    { "--role": /^(reader|writer|admin)$/ },
+  ],
 ];
 
 // entire repo's help, or agent-help's: it runs, with a warning that says how a create gets
@@ -1770,7 +1779,7 @@ function repoCard(words: string[]): string | undefined {
   const question =
     verb[0] === "create"
       ? `Create the ${set.get("--visibility")} Entire repository ${given[0]} in the project ${set.get("--project")}?`
-      : `Give ${given[1]} ${set.get("--role")} access to the Entire repository ${given[0]}?`;
+      : `Give ${given[1]} ${set.get("--role")} access to the Entire repository ${given[0]}? An account outside its org with no grant on the repo or its project is invited instead, with no access until it accepts.`;
   return `${question} Allow it only if you picked it.`;
 }
 

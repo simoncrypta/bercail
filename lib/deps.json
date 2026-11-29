@@ -67,7 +67,7 @@
     "source": "github:entireio/cli",
     "min": "0.13.4",
     "why": "0.13.3 keeps capturing a Pi session across /reload, /new and /resume; 0.13.4 stops the pre-push hook panicking in repos with config.worktree.",
-    "known": "0.13.4",
+    "known": "0.13.5",
     "pinned_in": [],
     "notes": "Nightlies are tagged prerelease. A settings key a newer CLI adds (redaction.drop_images in 0.13.4) makes older CLIs reject .entire/settings.json: commit one only once the minimum has it."
   },

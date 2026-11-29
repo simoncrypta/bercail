@@ -631,15 +631,17 @@ _shep_queue_trail_change() {
     | jq -ce '.counts | {open: .Open, high: .OpenHigh, medium: .OpenMedium, low: .OpenLow}
         | if all(.[]; type == "number") then . else error("no finding counts") end' 2>/dev/null)" || return 1
   jq -c --arg repo "$main" --arg name "$name" --argjson t "$trail" --argjson f "$counts" '
-    # Null is unknown, never mergeable (entire agent-help trail show).
+    # Null is unknown, never mergeable (entire agent-help trail show). From entire
+    # 0.13.5, readyForReview false is a draft, whose approvals nobody is asked for yet.
     def gates: .mergeability as $m
+      | (if .readyForReview == false then "; a draft, so approvals wait on entire trail ready" else "" end) as $draft
       | if ($m.head_sha // "") == "" then {state: "unknown", text: "no gate state yet"}
         else [$m.gates[]? | select(.blocking)] as $g
         | [$g[] | select(.status == "failed" or .outcome == "failed") | .gate_key] as $failed
-        | if ($failed | length) > 0 then {state: "failed", text: "\($failed | join(", ")) failed"}
+        | if ($failed | length) > 0 then {state: "failed", text: "\($failed | join(", ")) failed\($draft)"}
           elif $m.mergeable == true then {state: "ready", text: "every blocking gate passed"}
           else {state: "pending", text: "waiting on \([$g[] | select(.status | IN("passed", "skipped") | not) | .gate_key]
-                  | if length > 0 then join(", ") else "mergeability" end)"} end end;
+                  | if length > 0 then join(", ") else "mergeability" end)\($draft)"} end end;
     {kind: "trail", repo: $repo, trail: $t.number, repository: $name, number, title: $t.title, url, branch,
      state: "review", since: .updatedAt, lines: 0, findings: $f, gates: gates}' <<<"$change"
 }

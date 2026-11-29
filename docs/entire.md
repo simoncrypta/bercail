@@ -153,7 +153,8 @@ On top of the repo's policy, for every role:
   list|tree`, `agent-help`, and the leaves of your commands that only read:
   `repo view|list`, `repo grant|mirror|protection list`, `repo visibility get`,
   `org|project|service-account list|get`, `org|project grant list`,
-  `org invite list`, `project agent list`, `project agent run list|show`,
+  `org|project|repo invite list`, `org team list`, `org team member list`,
+  `project agent list`, `project agent run list|show`,
   `service-account bindings|grants|providers`, `service-account secret list`,
   `cluster list`, `agent list`, and `auth status|contexts`. Anyone may run
   these. Every other subcommand of those stays yours, an unknown one included.
@@ -206,7 +207,10 @@ On top of the repo's policy, for every role:
   blocked, so nothing is left to a default or a wizard: a visibility, project
   or role left out, `--context`, `--no-wait`, a `--repo`, a path to `entire`,
   a wrapper, or a substitution. Headless runs, the judge and background Shep
-  are refused.
+  are refused. A `team:<name>` grantee, which grants a whole team from entire
+  0.13.5 on, stays yours. From 0.13.5 an account outside the repo's org with
+  no grant on the repo or its project is invited instead, with no access until
+  it accepts, and the question says so.
 - **Blocked:** `trail approve`, `trail finding dismiss`, `entire api` calls
   whose path or fields name a merge, an approval or a dismissal, setup
   (`enable`, `configure`, `agent`, `login`, any other `repo …` change), and commands that

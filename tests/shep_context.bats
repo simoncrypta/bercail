@@ -752,6 +752,27 @@ trail_data() {
   if grep -E '^entire trail (show|finding list) .*(\b[58]\b|web)' "$LOG"; then fail "read trails that are not in review here"; fi
 }
 
+@test "shep queue: a trail change Entire shows as a draft says its approvals wait on entire trail ready" {
+  local out
+  trail_fixture
+  jq '.changes[0].readyForReview = false' "$HC_DATA/entire/show-7.json" >"$HC_DATA/entire/show.tmp"
+  mv "$HC_DATA/entire/show.tmp" "$HC_DATA/entire/show-7.json"
+  out="$(shep queue --repo "$HOME/Work/kvm" --json)" || fail "queue: $out"
+  jq -e '.items[1].gates == {state: "pending", text: "waiting on approvals; a draft, so approvals wait on entire trail ready"}' <<<"$out" >/dev/null \
+    || fail "draft: $out"
+  # As entire's own test shows it: nobody approved the draft, so its approvals gate failed.
+  jq '.changes[0].mergeability.gates[0].status = "failed"' "$HC_DATA/entire/show-7.json" >"$HC_DATA/entire/show.tmp"
+  mv "$HC_DATA/entire/show.tmp" "$HC_DATA/entire/show-7.json"
+  out="$(shep queue --repo "$HOME/Work/kvm" --json)" || fail "queue: $out"
+  jq -e '.items[1].gates == {state: "failed", text: "approvals failed; a draft, so approvals wait on entire trail ready"}' <<<"$out" >/dev/null \
+    || fail "draft, failed: $out"
+  # Ready for review reads as before.
+  jq '.changes[0].readyForReview = true | .changes[0].mergeability.gates[0].status = "pending"' "$HC_DATA/entire/show-7.json" >"$HC_DATA/entire/show.tmp"
+  mv "$HC_DATA/entire/show.tmp" "$HC_DATA/entire/show-7.json"
+  out="$(shep queue --repo "$HOME/Work/kvm" --json)" || fail "queue: $out"
+  jq -e '.items[1].gates.text == "waiting on approvals"' <<<"$out" >/dev/null || fail "ready: $out"
+}
+
 @test "shep queue: a failed or malformed trail read is UNKNOWN, never a queue without the trail" {
   local out file body
   trail_fixture

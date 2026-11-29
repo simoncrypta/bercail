@@ -2502,6 +2502,11 @@ for (const command of [
   "entire repo protection list /et/lesentiel/web --json",
   "entire repo visibility get /et/lesentiel/web",
   "entire org invite list acme",
+  // entire 0.13.5's invitations and teams.
+  "entire project invite list lesentiel --json",
+  "entire repo invite list /et/lesentiel/web",
+  "entire org team list acme",
+  "entire org team member list acme core",
   "entire project agent run show 01M7 --json",
   "entire service-account secret list ci",
   "entire auth contexts",
@@ -2689,6 +2694,11 @@ for (const [command, reason] of [
   ["entire repo delete /et/lesentiel/web", /Suggest it to the person/],
   ["entire repo grant remove /et/lesentiel/web github:alice", /Suggest it to the person/],
   ["entire repo edit /et/lesentiel/web --visibility public", /Suggest it to the person/],
+  ["entire repo invite revoke /et/lesentiel/web --id 01M8", /Suggest it to the person/],
+  ["entire project invite revoke lesentiel --id 01M8", /Suggest it to the person/],
+  // cobra takes list as --id's value and runs revoke.
+  ["entire repo invite --id list revoke /et/lesentiel/web", /Suggest it to the person/],
+  ["entire org team member add acme core github:alice", /Suggest it to the person/],
   // bercail-sd5: what loosens a gate stays the person's, with or without a help a flag may eat.
   ["entire repo protection add HEAD --server-side-merge-only=false", /Suggest it to the person/],
   ["entire repo protection add HEAD --server-side-merge-only=false -h", /Suggest it to the person/],
@@ -2721,7 +2731,7 @@ for (const [command, question] of [
   ],
   [
     "entire repo grant add /et/lesentiel/lesentiel-design github:alice --role admin",
-    "Give github:alice admin access to the Entire repository /et/lesentiel/lesentiel-design?",
+    "Give github:alice admin access to the Entire repository /et/lesentiel/lesentiel-design? An account outside its org with no grant on the repo or its project is invited instead, with no access until it accepts.",
   ],
 ] as const) {
   test(`an Entire repo create or grant asks the person, naming what it does: ${command}`, () => {
@@ -2751,6 +2761,8 @@ for (const command of [
   "entire repo grant add /et/lesentiel/lesentiel-design github:alice",
   "entire repo grant add /et/lesentiel/lesentiel-design --role admin",
   "entire repo grant add /et/lesentiel/lesentiel-design github:alice --role owner",
+  // entire 0.13.5: a team grant is the whole team's access.
+  "entire repo grant add /et/lesentiel/lesentiel-design team:platform --role reader",
   // The words as written, not as the guard reads them: a selector it drops, a path to
   // entire, a wrapper, or a substitution.
   "entire repo create lesentiel-design --repo gh/o/r --project lesentiel --visibility private",
