@@ -412,9 +412,11 @@ desc_state() {
   elif ! _desc_evidence_ok "$evidence" "${tree:-$current}"; then
     fails+=("$evidence does not record checks for tree ${tree:0:12}: {tree, checks: [{kind, command, exit_code, evidence}]}")
   else
+    # A red-first proof or a failure the base has too is marked expect: fail.
     while IFS= read -r line; do
       warns+=("$line")
-    done < <(jq -r '.checks[] | select(.exit_code != 0) | "the check `\(.command)` exited \(.exit_code): say so in the validation"' "$evidence")
+    done < <(jq -r '.checks[] | select(.exit_code != 0 and .expect != "fail")
+      | "the check `\(.command)` exited \(.exit_code): say so in the validation, or mark it \"expect\": \"fail\" when it is meant to fail"' "$evidence")
     while IFS=$'\t' read -r path cmd; do
       case "$path" in
         /*) full="$path" ;;

@@ -45,7 +45,9 @@ and [review-pr](../review.md#someone-elses-pr-bercail-review-pr).
 
 - `validate.json`: the checks it ran, each with its command, exit code and
   evidence, for the staged tree. Evidence that starts with a path names the
-  file holding the check's output.
+  file holding the check's output. A check meant to fail (a red-first run, or
+  a failure the base has too) carries `"expect": "fail"`; `check` warns on
+  every other nonzero exit.
 - `description.md`: a `title:` line in its frontmatter, then the body. It
   follows the repo's PR template (`.github/`, the root, then `docs/`, or the
   policy's `pr_template`).

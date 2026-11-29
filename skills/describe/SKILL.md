@@ -56,7 +56,10 @@ committed.
    `"tree": "$(git write-tree)"`. Only commands that ran: a check you skipped
    is not evidence. When a check's output is in a file, start its `evidence`
    with the path (absolute, or `.bercail/...` from the worktree), then `: ` and
-   the result. `check` fails when that file does not exist.
+   the result. `check` fails when that file does not exist. A check that exits
+   nonzero warns, unless it is meant to: a red-first run of the new test, or a
+   failure the base has too. Give that one `"expect": "fail"` and say why in
+   its `evidence`.
 4. Write `description.md` to the standard. Its validation names the commands in
    `validate.json` and their results.
 5. `bercail describe stamp`, then `bercail describe check`. Fix every `fail:`.

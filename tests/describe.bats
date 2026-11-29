@@ -255,6 +255,20 @@ SH
   describe check 2>&1 | grep -qF 'fail: .bercail/ runtime files are staged' || fail "staged runtime file"
 }
 
+@test "check: a nonzero check marked expect: fail does not warn; an unmarked one beside it still does" {
+  change
+  mkdir -p .bercail
+  jq -n --arg t "$(git write-tree)" '{tree: $t, checks: [
+    {kind: "test", command: "bats red-first.bats", exit_code: 1, expect: "fail", evidence: "fails on HEAD, as it should"},
+    {kind: "test", command: "bash tests/run.sh", exit_code: 2, evidence: "one failure"}]}' >.bercail/validate.json
+  plain_body | description "file: add a line"
+  describe stamp >/dev/null
+  local out
+  out="$(describe check 2>&1)" || fail "warnings do not fail: $out"
+  ! grep -qF 'bats red-first.bats' <<<"$out" || fail "an expected failure warns: $out"
+  grep -qF 'warn: the check `bash tests/run.sh` exited 2' <<<"$out" || fail "an unexpected failure is silent: $out"
+}
+
 @test "check: evidence that starts with a missing file fails; an existing file, a {a,b} group and prose pass" {
   described
   mkdir -p .bercail/verify "$BATS_TEST_TMPDIR/out"
