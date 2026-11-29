@@ -346,11 +346,14 @@ EOF
 }
 
 @test "no Pi: it says how to install it" {
-  local out
+  local out t tools="$BATS_TEST_TMPDIR/no-pi"
   reset
-  mv "$BATS_TEST_TMPDIR/bin/pi" "$BATS_TEST_TMPDIR/pi"
-  out="$(shep run </dev/null 2>&1)"
-  mv "$BATS_TEST_TMPDIR/pi" "$BATS_TEST_TMPDIR/bin/pi"
+  # Only plain tools on PATH: a system pi in /usr/bin would be found otherwise.
+  mkdir -p "$tools"
+  for t in bash dirname; do
+    ln -s "$(command -v "$t")" "$tools/$t" || fail "this test needs $t on PATH"
+  done
+  out="$(PATH="$tools" shep run </dev/null 2>&1)"
   grep -q 'Pi is not installed; install it with: mise use -g pi' <<<"$out" && grep -q 'Press Enter to close' <<<"$out" || fail "no Pi: $out"
 }
 
