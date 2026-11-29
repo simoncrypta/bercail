@@ -27,25 +27,27 @@ shift
 "$@" >>"$LOG" 2>&1 || exit 1
 printf '{"address":"t1","name":"land-x"}\n'
 EOF
-  # gh: run list prints the runs in $RUNS that match its --branch and --workflow
-  # (a run with no branch matches any), with the commit and branch asked for
-  # unless the run names its own, and logs what it was asked.
+  # gh: run list prints the newest --limit runs in $RUNS that match its --branch,
+  # --workflow and --event (a run with no branch matches any), with the commit and
+  # branch asked for unless the run names its own, and logs what it was asked.
   cat >"$BATS_TEST_TMPDIR/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf 'gh %s\n' "$*" >>"$LOG"
 [[ "$1 $2" == "run list" ]] || exit 1
-branch="" workflow="" commit=""
+branch="" workflow="" commit="" event="" limit=1000
 while (($#)); do
   case "$1" in
     --commit) commit="$2" ;;
     --branch) branch="$2" ;;
     --workflow) workflow="$2" ;;
+    --event) event="$2" ;;
+    --limit) limit="$2" ;;
   esac
   shift
 done
-jq --arg b "$branch" --arg w "$workflow" --arg c "$commit" \
-  'if type == "array" then map(select((.branch == "" or .branch == $b) and ($w == "" or .workflow == $w))
-    | .headBranch = (.headBranch // $b) | .headSha = (.headSha // $c)) else . end' "$RUNS"
+jq --arg b "$branch" --arg w "$workflow" --arg c "$commit" --arg e "$event" --argjson l "$limit" \
+  'if type == "array" then map(select((.branch == "" or .branch == $b) and ($w == "" or .workflow == $w) and ($e == "" or .event == $e))
+    | .headBranch = (.headBranch // $b) | .headSha = (.headSha // $c)) | .[-$l:] else . end' "$RUNS"
 EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/"*
   INBOX="$XDG_STATE_HOME/bercail/shep/inbox"
@@ -72,16 +74,17 @@ described() {
 
 # CI runs for the commit, one per argument, each newer than the one before; runs
 # of one name (or workflow file) are one workflow's:
-# name:status:conclusion[:workflow file[:branch[:headBranch:headSha]]].
+# name:status:conclusion[:workflow file[:branch[:headBranch:headSha[:event]]]],
+# a push run unless it names its event.
 runs() {
   local spec id=0
   for spec in "$@"; do
-    IFS=: read -r name status conclusion workflow branch head_branch head_sha <<<"$spec"
+    IFS=: read -r name status conclusion workflow branch head_branch head_sha event <<<"$spec"
     id=$((id + 1))
     jq -nc --arg n "$name" --arg s "$status" --arg c "$conclusion" --arg w "$workflow" --arg b "$branch" \
-      --arg hb "$head_branch" --arg hs "$head_sha" --argjson id "$id" '
+      --arg hb "$head_branch" --arg hs "$head_sha" --arg e "${event:-push}" --argjson id "$id" '
       {databaseId: $id, attempt: 1, workflowDatabaseId: (if $w == "" then $n else $w end), name: $n, status: $s,
-       conclusion: $c, workflow: $w, branch: $b, url: "https://github.com/o/r/actions/runs/\($id)"}
+       conclusion: $c, workflow: $w, branch: $b, event: $e, url: "https://github.com/o/r/actions/runs/\($id)"}
       + (if $hs == "" then {} else {headBranch: $hb, headSha: $hs} end)'
   done | jq -s . >"$RUNS"
 }
@@ -285,7 +288,7 @@ event() {
     ev="$(event)" || return 1
     jq -e '.land.status == "timeout"' <<<"$ev" >/dev/null || fail "$spec: $ev"
     [[ "$(jq -r .text <<<"$ev")" == "No CI result for"*"Do not land it yet." ]] || fail "$spec text: $ev"
-    [[ "$spec" != none || "$(jq -r .text <<<"$ev")" == *"is the branch pushed to origin?"* ]] || fail "no hint to push: $ev"
+    [[ "$spec" != none || "$(jq -r .text <<<"$ev")" == *"is the branch pushed to origin"* ]] || fail "no hint to push: $ev"
   done
 }
 
@@ -740,6 +743,39 @@ merged() {
     jq -e '.land.status == "ready"' <<<"$ev" >/dev/null || fail "${policy:-default}: $ev"
     [[ "$ev" != *"--delete"* ]] || fail "${policy:-default}: the PR's branch is not land's to delete: $ev"
   done
+}
+
+@test "a PR repo's CI that runs on pull_request only is seen, while push and pull_request runs both decide and other events do not" {
+  sha="$(git rev-parse HEAD)"
+  pr=":::::pull_request"
+  for spec in "ready CI:completed:success$pr" \
+    "failed CI:completed:failure$pr CI:completed:success" \
+    "ready CI:completed:failure$pr CI:completed:success$pr" \
+    "timeout CI:completed:success:::::workflow_dispatch"; do
+    rm -f "$INBOX"/*.json
+    # shellcheck disable=SC2086 # one run per word
+    runs ${spec#* }
+    run land --wait "$sha" "$REPO"
+    [ "$status" -eq 0 ] || fail "$spec wait: $output"
+    ev="$(event)" || return 1
+    jq -e --arg want "${spec%% *}" '.land.status == $want' <<<"$ev" >/dev/null || fail "$spec: $ev"
+  done
+  [[ "$(jq -r .text <<<"$ev")" == *"is the branch pushed to origin, with its PR open?"* ]] || fail "timeout text: $ev"
+  # Newer runs of other events do not push a failed PR run out of the list.
+  rm -f "$INBOX"/*.json
+  # shellcheck disable=SC2046 # one run per word
+  runs "CI:completed:failure$pr" CI:completed:success $(printf 'Dispatch:completed:success:::::workflow_dispatch %.0s' {1..49})
+  run land --wait "$sha" "$REPO"
+  jq -e '.land.status == "failed"' <<<"$(event)" >/dev/null || fail "a failed PR run was cut off: $(event)"
+}
+
+@test "a direct repo's wait counts push runs only, never a pull_request run" {
+  direct
+  runs "CI:completed:success:::::pull_request"
+  run land --wait "$(git rev-parse HEAD)" "$REPO"
+  [ "$status" -eq 0 ] || fail "wait: $output"
+  grep -q -- "--event push" "$LOG" || fail "not asked for push runs: $(cat "$LOG")"
+  jq -e '.land.status == "timeout"' <<<"$(event)" >/dev/null || fail "$(event)"
 }
 
 @test "an origin that pushes to bercail and to another URL is refused before any commit, never a branch wait" {

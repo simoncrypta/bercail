@@ -181,29 +181,37 @@ land_run() {
   fi
 }
 
-# The push runs of BRANCH at SHA as {status, runs, note}, the latest run of each
-# workflow only, so a run that a newer run of the same commit cancelled does not
-# count: ready once they all finished and at least one passed (skipped and
-# neutral alone are not a pass), failed once any finished otherwise or none
-# passed, else pending. With the GitHub repo REPO (host/owner/name), read there,
-# and ready only once the latest run of the workflow file ci.yml on exactly SHA
-# and BRANCH passed too.
+# The push runs of BRANCH at SHA as {status, runs, note}, and with PR set its
+# pull_request runs too (a PR repo's CI may run on its PR only), the latest run
+# of each workflow and event only, so a run that a newer run of the same commit
+# cancelled does not count: ready once they all finished and at least one passed
+# (skipped and neutral alone are not a pass), failed once any finished otherwise
+# or none passed, else pending. With the GitHub repo REPO (host/owner/name), read
+# there, and ready only once the latest run of the workflow file ci.yml on
+# exactly SHA and BRANCH passed too.
 _land_ci() {
-  local root="$1" sha="$2" branch="$3" repo="${4:-}" raw ci
-  local -a pin=()
+  local root="$1" sha="$2" branch="$3" repo="${4:-}" pr="${5:-}" raw ci on all='[]'
+  local -a pin=() events=(push)
   [[ -z "$repo" ]] || pin=(--repo "$repo")
-  raw="$(cd "$root" && gh run list "${pin[@]}" --commit "$sha" --branch "$branch" --event push \
-    --json databaseId,attempt,workflowDatabaseId,name,status,conclusion,url --limit 50 2>&1)" \
-    || { jq -nc --arg e "${raw//$'\n'/ }" '{status: "pending", runs: [], note: "gh run list failed: \($e)"}'; return 0; }
-  ci="$(jq -ec '
+  # One list per event, as gh run list takes one --event: a list of every event
+  # could be cut short by others' runs before a failed one.
+  [[ -z "$pr" ]] || events=(push pull_request)
+  for on in "${events[@]}"; do
+    raw="$(cd "$root" && gh run list "${pin[@]}" --commit "$sha" --branch "$branch" --event "$on" \
+      --json databaseId,attempt,workflowDatabaseId,name,status,conclusion,url --limit 50 2>&1)" \
+      || { jq -nc --arg e "${raw//$'\n'/ }" '{status: "pending", runs: [], note: "gh run list failed: \($e)"}'; return 0; }
+    all="$(jq -ec --argjson all "$all" --arg on "$on" 'select(type == "array") | $all + map(.event = $on)' <<<"$raw" 2>/dev/null)" \
+      || { printf '%s\n' '{"status":"pending","runs":[],"note":"gh run list printed no list of runs"}'; return 0; }
+  done
+  ci="$(jq -ec --arg pr "$pr" '
     def ok: . == "success" or . == "skipped" or . == "neutral";
-    select(type == "array") | group_by(.workflowDatabaseId) | map(max_by([.databaseId, .attempt]))
+    group_by([.workflowDatabaseId, .event]) | map(max_by([.databaseId, .attempt]))
     | map({name, conclusion, url}) as $runs
-    | if length == 0 then {status: "pending", runs: [], note: "no CI run for it yet: is the branch pushed to origin?"}
+    | if length == 0 then {status: "pending", runs: [], note: "no CI run for it yet: is the branch pushed to origin\(if $pr == "" then "" else ", with its PR open" end)?"}
       elif any(.[]; .status == "completed" and (.conclusion | ok | not)) then {status: "failed", runs: $runs}
       elif all(.[]; .status == "completed") and any(.[]; .conclusion == "success") then {status: "ready", runs: $runs}
       elif all(.[]; .status == "completed") then {status: "failed", runs: $runs}
-      else {status: "pending", runs: $runs, note: "CI still running"} end' <<<"$raw" 2>/dev/null)" \
+      else {status: "pending", runs: $runs, note: "CI still running"} end' <<<"$all" 2>/dev/null)" \
     || ci='{"status":"pending","runs":[],"note":"gh run list printed no list of runs"}'
   [[ -n "$repo" && "$(jq -r .status <<<"$ci")" == ready ]] || { printf '%s\n' "$ci"; return 0; }
   # By the workflow's file, not its name: another workflow called CI is not it.
@@ -262,10 +270,11 @@ _land_enqueue() {
 # With --full BRANCH, where _land_full says so and only there: ci.yml's run on
 # SHA's land ref, bercail-land/BRANCH/SHA, read from bercail's GitHub repo.
 # Otherwise the push runs on --branch BRANCH, the desk's branch land committed
-# on (HEAD, for a wait started by hand). With --ci-branch NAME, SHA's CI on
+# on (HEAD, for a wait started by hand), and its pull_request runs too where the
+# policy does not integrate straight to the trunk. With --ci-branch NAME, SHA's CI on
 # origin's NAME instead; BRANCH stays the desk's, for the event and the moved check.
 land_wait() {
-  local sha="$1" dir="$2" full="${3:-}" named="${4:-}" desk="${5:-}" root branch ci start now event backend why rc=0 ref repo=""
+  local sha="$1" dir="$2" full="${3:-}" named="${4:-}" desk="${5:-}" root branch ci start now event backend why rc=0 ref repo="" pr=""
   local poll="${BERCAIL_LAND_POLL:-30}" limit="${BERCAIL_LAND_TIMEOUT:-7200}"
   root="$(_desc_root "$dir")" || return 1
   backend="$(git_backend "$root")" || return $?
@@ -280,6 +289,7 @@ land_wait() {
     branch="${desk:-$(git -C "$root" symbolic-ref --quiet --short HEAD 2>/dev/null)}" \
       || { _land_err "$root is on no branch: the wait reads the CI of the branch land committed on"; return 1; }
     ref="$branch"
+    [[ "$(_desc_style "$root")" != pr ]] || pr=1
   fi
   if [[ -n "$named" ]]; then
     why="$(_land_ci_bad "$named" "$((rc == 0))" "$(git_backend_trunk "$root")" "$backend")"
@@ -288,7 +298,7 @@ land_wait() {
   fi
   start="$(date +%s)"
   while :; do
-    ci="$(_land_ci "$root" "$sha" "$ref" "$repo")"
+    ci="$(_land_ci "$root" "$sha" "$ref" "$repo" "$pr")"
     [[ "$(jq -r .status <<<"$ci")" == pending ]] || break
     now="$(date +%s)"
     ((now - start < limit)) || break
