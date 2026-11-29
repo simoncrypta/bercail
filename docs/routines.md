@@ -82,9 +82,9 @@ Once a pause returns, no run starts its query until you resume. A run whose quer
 
 Everything is under `~/.local/state/bercail/routines/`:
 
-- `<name>/state.json`: when it is next due, the failures in a row, whether it is paused, the hash counted per key, the id of the last run whose findings it counted (`kept`), the highest slot a run met (`slot`), and the outbox: [events](#the-event) not yet in Shep's inbox.
+- `<name>/state.json`: when it is next due, the failures in a row, whether it is paused, the hash counted per key, the id of the last run whose findings it counted (`kept`), the highest slot a run met (`slot`), the ids of the last 10 emitted runs, oldest first (`outputs`), and the outbox: [events](#the-event) not yet in Shep's inbox.
 - `<name>/runs.jsonl`: a line per run with its `id`, `due`, `start`, `end`, `outcome`, `reason` for a skip, `counts` (found, new, changed), `event` id and `error`. The last 100 runs are kept.
-- `<name>/outputs/<id>.jsonl`: what an emitted run found. The last 10 are kept.
+- `<name>/outputs/<id>.jsonl`: what an emitted run found. Only the runs `outputs` lists are kept, and `routine list --json` shows the last of them. An id cannot give that order, since it sorts by second and then pid, which wraps. A `state.json` from before `outputs` gets the files there, in id order.
 - `<name>/tried.json`: the slot a scheduled run last let its query run for, and when ([the scheduler](#the-scheduler) reads it).
 - `<name>/lock`, `.slots/slot.1` and `.slot.2`: what `flock -n` holds while a run lasts. One run per routine at a time, and at most 2 routines at once, by hand too. The query runs without those locks open, so a process it leaves behind cannot keep them.
 - `<name>/state.lock`: held for the short read and write of `state.json` and `runs.jsonl`. The end of a run reads `state.json` again under it, so it never undoes a pause made meanwhile. It writes the run's line before `state.json`: when a write fails, `run` says so and exits 1, and the next run counts the same findings again rather than losing them (see [the event](#the-event)).

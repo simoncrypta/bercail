@@ -972,7 +972,7 @@ GATE
   [[ "$out" == "run $id: emitted (its line is no longer kept)"$'\n'"  new      a  A" ]] || fail "its line gone: $out"
 }
 
-@test "the last 100 runs and the last 10 emitted runs' outputs are kept, in a state folder with a space" {
+@test "the last 100 runs and the last 10 emitted runs' outputs are kept, in a state folder with a space; outputs it does not list yet go by id" {
   export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state space"
   STATE="$XDG_STATE_HOME/bercail/routines"
   declare_routine check
@@ -987,6 +987,32 @@ GATE
   [[ "$(sed -n 1p "$STATE/check/runs.jsonl" | jq -r .id)" == 20200101T000002Z-1 ]] || fail "$(sed -n 1p "$STATE/check/runs.jsonl")"
   [[ "$(find "$STATE/check/outputs" -type f | wc -l)" -eq 10 ]] || fail "$(ls "$STATE/check/outputs")"
   [[ ! -e "$STATE/check/outputs/20200101T000001Z-1.jsonl" ]]
+  [[ "$(state check '.outputs[0], .outputs[-1]')" == $'"20200101T000002Z-1"\n'"\"$(last_run check | jq -r .id)\"" ]] \
+    || fail "$(state check .outputs)"
+}
+
+@test "list --json and the trim go by the order runs emitted in, not their ids, across a pid wrap" {
+  clock 1577836800
+  declare_routine check
+  mkdir -p "$STATE/check/outputs"
+  # Ten earlier emitted runs in one second, oldest first. The first two had
+  # pids from before a wrap, so their ids sort after any id since. Their files
+  # are dated ahead, as after a clock that went back.
+  ids=(20200101T000000Z-9999999999999998 20200101T000000Z-9999999999999999)
+  for i in $(seq 11 18); do ids+=("20200101T000000Z-$i"); done
+  for i in "${ids[@]}"; do
+    printf '{"key":"%s","title":"x"}\n' "$i" >"$STATE/check/outputs/$i.jsonl"
+    touch -t 203001010000 "$STATE/check/outputs/$i.jsonl"
+  done
+  jq -nc '{outputs: $ARGS.positional}' --args "${ids[@]}" >"$STATE/check/state.json"
+  findings check '{"key":"a","title":"A"}'
+  routine run check >/dev/null
+  id="$(last_run check | jq -r .id)"
+  out="$(routine list --json)" || fail "$out"
+  jq -e --arg id "$id" '.routines[0].found | .run == $id and .findings[0].key == "a"' <<<"$out" >/dev/null \
+    || fail "$(jq -c '.routines[0].found' <<<"$out")"
+  [[ "$(state check .outputs)" == "$(jq -nc '$ARGS.positional' --args "${ids[@]:1}" "$id")" ]] || fail "$(state check .outputs)"
+  [[ "$(ls "$STATE/check/outputs" | sort)" == "$(printf '%s.jsonl\n' "${ids[@]:1}" "$id" | sort)" ]] || fail "$(ls "$STATE/check/outputs")"
 }
 
 @test "a routine that is not declared, or not valid, is refused with the fix; pause and resume too" {

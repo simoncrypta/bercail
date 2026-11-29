@@ -6,10 +6,11 @@
 # state and its locks; tests/statechart/routine-run/RoutineRun.tla models them.
 #
 # routines/<name>/ in the state dir holds state.json (next due, failures in a
-# row, paused, the hash sent per key, and the outbox: events for Shep not yet
-# in its inbox), runs.jsonl (a line per run), outputs/ (what each emitted run
-# found), lock, which flock -n holds while a run lasts, and tried.json: the
-# slot a scheduled run last let its query run for, and when.
+# row, paused, the hash sent per key, the emitted runs whose outputs are kept,
+# and the outbox: events for Shep not yet in its inbox), runs.jsonl (a line per
+# run), outputs/ (what each emitted run found), lock, which flock -n holds
+# while a run lasts, and tried.json: the slot a scheduled run last let its
+# query run for, and when.
 # routines/.slots/slot.N are the 2 slots: at most 2 routines run at once.
 # The scheduler, bercail routine loop, holds routines/.loop.lock while it
 # runs, and each tick writes routines/tick.json: when it last ticked.
@@ -173,14 +174,23 @@ _routine_local() { printf '%(%Y-%m-%d %H:%M)T' "$1"; }
 
 # state.json, with what a routine that never ran has. One that cannot be read
 # is an error: writing over it would lose what was sent and the events waiting.
+# outputs lists the emitted runs whose findings are kept, oldest first. A
+# state.json from before it has none: it gets the files in outputs/, by id.
 routine_state() {
-  local file
+  local file f
+  local -a ids=()
   file="$(routine_dir)/$1/state.json"
+  for f in "$(routine_dir)/$1"/outputs/*.jsonl; do
+    [[ -f "$f" ]] || continue
+    f="${f##*/}"
+    ids+=("${f%.jsonl}")
+  done
   if [[ -e "$file" ]]; then
-    jq -ce '{next_due: null, failures: 0, paused: false, sent: {}, outbox: []} + .' "$file" 2>/dev/null \
+    jq -ce '{next_due: null, failures: 0, paused: false, sent: {}, outbox: [], outputs: $ARGS.positional} + .' "$file" \
+      --args "${ids[@]}" 2>/dev/null \
       || { printf 'error: routine %s: cannot read %s; fix it, or move it aside to start the routine over\n' "$1" "$file" >&2; return 1; }
   else
-    printf '{"next_due":null,"failures":0,"paused":false,"sent":{},"outbox":[]}'
+    jq -nc '{next_due: null, failures: 0, paused: false, sent: {}, outbox: [], outputs: $ARGS.positional}' --args "${ids[@]}"
   fi
 }
 
@@ -215,22 +225,32 @@ _routine_put_state() {
   _routine_write "$(routine_dir)/$1/state.json" "$2"
 }
 
-# Under the state lock: add a run's line, and keep the last 100 runs and the
-# last 10 outputs. The trim is best effort: one that fails leaves more, and
-# the next run trims them.
+# Under the state lock: add a run's line, and keep the last 100 runs. The trim
+# is best effort: one that fails leaves more, and the next run trims them.
 _routine_put_run() {
   local dir tmp
-  local -a outputs
   dir="$(routine_dir)/$1"
   printf '%s\n' "$2" >>"$dir/runs.jsonl" || return 1
   if (($(wc -l <"$dir/runs.jsonl") > ROUTINE_KEEP_RUNS)); then
     tmp="$(mktemp "$dir/runs.jsonl.XXXXXX")"
     tail -n "$ROUTINE_KEEP_RUNS" "$dir/runs.jsonl" >"$tmp" && mv -f "$tmp" "$dir/runs.jsonl"
   fi
-  [[ -d "$dir/outputs" ]] || return 0
-  outputs=("$dir"/outputs/*.jsonl)
-  ((${#outputs[@]} > ROUTINE_KEEP_OUTPUTS)) || return 0
-  rm -f -- "${outputs[@]:0:${#outputs[@]}-ROUTINE_KEEP_OUTPUTS}"
+  return 0
+}
+
+# Under the state lock, once state.json is written: the outputs that RESULT's
+# state no longer lists, gone. Best effort, as above, and only from a list it
+# could read, or it would delete them all.
+_routine_trim_outputs() {
+  local f id ids
+  local -A keep=()
+  ids="$(jq -r '.state.outputs | if type == "array" then .[] else error("no outputs") end' <<<"$2")" || return 0
+  while IFS= read -r id; do [[ -z "$id" ]] || keep[$id]=1; done <<<"$ids"
+  for f in "$(routine_dir)/$1"/outputs/*.jsonl; do
+    [[ -f "$f" ]] || continue
+    id="${f##*/}"
+    [[ -n "${keep[${id%.jsonl}]:-}" ]] || rm -f -- "$f"
+  done
 }
 
 _routine_set_paused() {
@@ -412,7 +432,8 @@ _routine_finish() {
   top="$(jq -r --argjson c "$ctx" '[.slot // 0, $c.slot // 0,
     (if .next_due != null and .next_due <= $c.start_s then .next_due else 0 end)] | max' <<<"$state")" || return 1
   next="$(_routine_next_due "$(jq -c .entry <<<"$ctx")" $((top > start ? top : start)))"
-  _routine_result="$(jq -c --argjson c "$ctx" "${found[@]}" --arg err "$error" --argjson top "$top" --argjson next "$next" '
+  _routine_result="$(jq -c --argjson c "$ctx" "${found[@]}" --arg err "$error" --argjson top "$top" --argjson next "$next" \
+    --argjson keep "$ROUTINE_KEEP_OUTPUTS" '
     . as $s | $f[0] as $f
     | {id: $c.id, due: $c.due, start: $c.start, end: $c.end} as $run
     | "routine:\($c.name):\($c.slot_stamp // $c.id)" as $eid
@@ -442,6 +463,7 @@ _routine_finish() {
            event: (if $o == "emitted" then event($o; $counts) else null end)}
       end
     | if .event then .state.outbox += [.event] else . end
+    | if .run.outcome == "emitted" then .state.outputs = ((.state.outputs + [$c.id]) | .[-$keep:]) else . end
     | if $top > 0 then .state.slot = $top else . end' <<<"$state")" || return 1
   [[ -n "$_routine_result" ]] || return 1
   [[ "$dry" == 1 ]] && return 0
@@ -451,6 +473,7 @@ _routine_finish() {
   fi
   _routine_put_run "$name" "$(jq -c .run <<<"$_routine_result")" || return 1
   _routine_put_state "$name" "$(jq -c .state <<<"$_routine_result")" || return 1
+  _routine_trim_outputs "$name" "$_routine_result"
   _routine_flush "$name" || _routine_flush_failed=1
 }
 
@@ -670,8 +693,7 @@ routine_list() {
 # The last 10 emitted runs' findings outlive their lines in runs.jsonl: one
 # whose line is gone has no end, and its counts come from its findings.
 routine_list_json() {
-  local dir now entry name state next last emitted found running tick
-  local -a outputs
+  local dir now entry name state next last emitted found run running tick
   dir="$(routine_dir)"
   now="$(_routine_now)"
   running=false
@@ -695,13 +717,13 @@ routine_list_json() {
     next="$(_routine_shown_next "$entry" "$state" "$now")"
     last="$(_routine_last "$name")"
     found="" emitted=""
-    outputs=("$dir/$name"/outputs/*.jsonl)
-    [[ ! -f "${outputs[-1]}" ]] || found="${outputs[-1]}"
+    run="$(jq -r '.outputs[-1] // ""' <<<"$state")"
+    [[ ! -f "$dir/$name/outputs/$run.jsonl" ]] || found="$dir/$name/outputs/$run.jsonl"
     if [[ -n "$found" && -f "$dir/$name/runs.jsonl" ]]; then
-      emitted="$(jq -c --arg id "$(basename "$found" .jsonl)" 'select(.id == $id)' "$dir/$name/runs.jsonl" | tail -n 1)"
+      emitted="$(jq -c --arg id "$run" 'select(.id == $id)' "$dir/$name/runs.jsonl" | tail -n 1)"
     fi
     jq -c --argjson s "$state" --arg next "$(_routine_iso "$next")" --argjson last "${last:-null}" \
-      --arg run "$(basename "$found" .jsonl)" --argjson e "${emitted:-null}" --slurpfile f "${found:-/dev/null}" \
+      --arg run "$run" --argjson e "${emitted:-null}" --slurpfile f "${found:-/dev/null}" \
       --argjson running "$(command -v flock >/dev/null 2>&1 && ! _routine_unheld "$dir/$name/lock" && echo true || echo false)" '
       def count($s): [$f[] | select(.status == $s)] | length;
       . + {paused: $s.paused, failures: $s.failures, running: $running, next_due: $next, last: $last,
