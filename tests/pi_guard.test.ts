@@ -2753,6 +2753,8 @@ test("a trail link of a named branch follows the push rule for that branch, with
     "entire trail link 109 --branch 'feature'",
     "entire trail link 109 --branch feature --branch main",
     "entire trail link 109 --branch feature --branch-action create",
+    // A retry key widens only shep_may_run's link, not the push rule (bercail-ymcc).
+    `${link} --idempotency-key 3c5e29f9-bfa1-4a01-b7ce-9b65bdbaedde`,
     // A prefix or wrapper the guard reads past can change the folder or the argv.
     `env -C /other ${link}`,
     `env --chdir=/other ${link}`,

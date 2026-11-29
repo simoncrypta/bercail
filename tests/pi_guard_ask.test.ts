@@ -1560,6 +1560,9 @@ test("a trail link defaults only with the entire the guard reads with, and its r
     defaults: true,
     why: `it links a branch in the private Entire repo et/acme/app (01REPO, ${entireUrl})`,
   });
+  // A retry key counts only where shep_may_run lists the link, not for a card's deadline (bercail-ymcc).
+  const retry = link("--branch", "b", "--idempotency-key", "3c5e29f9-bfa1-4a01-b7ce-9b65bdbaedde");
+  expect(await guardDefault(retry, read)).toMatchObject({ defaults: false });
   vi.stubEnv("ENTIRE_BIN", "/opt/entire");
   expect(await guardDefault(link("--branch", "b"), read)).toMatchObject({ defaults: false });
 });
@@ -1603,8 +1606,11 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
   // No git variable of Shep's own, which bash would read and the guard's reads drop.
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", undefined);
   const shep = session("shep");
+  // bercail-ymcc: the second link is the retry entire trail link prints when the first fails.
+  const key = "3c5e29f9-bfa1-4a01-b7ce-9b65bdbaedde";
   const commands = [
     `cd ${repo} && entire trail link 41 --branch feature`,
+    `cd ${repo} && entire trail link 41 --branch feature --idempotency-key ${key}`,
     `bercail job merge trail:41 --repo ${repo}`,
     `bercail cleanup ${worktree}`,
   ];
@@ -1612,6 +1618,7 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
   // the program by the path the guard's reads found it at.
   const runs = [
     `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "entire")} trail link 41 --branch feature`,
+    `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "entire")} trail link 41 --branch feature --idempotency-key ${key}`,
     `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "bercail")} job merge trail:41 --change app/7 --repo ${repo}`,
     `cd / && GIT_TERMINAL_PROMPT=0 ${join(bin, "bercail")} cleanup ${worktree}`,
   ];
@@ -1621,13 +1628,19 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
   }
   // A path that is named bercail gets the same argv: the one the guard read with.
   expect(await shep.bash(`/tmp/x/bercail cleanup ${worktree}`)).toBeUndefined();
-  expect(shep.ran.command).toBe(runs[2]);
+  expect(shep.ran.command).toBe(runs[3]);
   expect(shep.exec.mock.calls.some(([cmd]) => cmd === "hc")).toBe(false);
   expect(existsSync(asks())).toBe(false);
   const log = readFileSync(join(dir, "state/bercail/guard-approvals.jsonl"), "utf8");
   expect(log).toContain(
     'lists \\"trail link\\" in shep_may_run, and it links a branch in the private Entire repo et/acme/app',
   );
+  const retried = log
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .find((entry) => entry.command.includes(`--idempotency-key ${key}`));
+  expect(retried.approved.join("\n")).toContain('lists "trail link" in shep_may_run');
   // Not listed, public, or a link with no --branch: each goes to a card, which says why.
   const missed = (why: string) => ({
     block: true,
@@ -1644,7 +1657,17 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
   mayRun = ["cleanup", "trail link", "trail merge"];
   isPrivate = true;
   world();
-  expect(await shep.bash(`cd ${repo} && entire trail link 41`)).toMatchObject(missed("its trail link is only"));
+  // Only the UUID Entire prints is a retry key: anything else, or a second one, goes to a card.
+  const retry = `--branch feature --idempotency-key`;
+  for (const flags of [
+    "",
+    `${retry} land:Q1@3`,
+    `${retry} ${key.toUpperCase()}`,
+    `${retry} ${key} --idempotency-key ${key}`,
+  ])
+    expect(await shep.bash(`cd ${repo} && entire trail link 41 ${flags}`.trim()), flags).toMatchObject(
+      missed("its trail link is only"),
+    );
   vi.stubEnv("GIT_CONFIG_GLOBAL", join(dir, "other.gitconfig"));
   expect(await shep.bash(commands[0])).toMatchObject(missed("Shep's environment sets GIT_CONFIG_GLOBAL"));
   vi.stubEnv("GIT_CONFIG_GLOBAL", undefined);
@@ -1662,7 +1685,7 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
   // A cleanup needs its repo private on its forge: an origin on this machine is not read so.
   git("remote", "set-url", "origin", origin);
   expect(await shep.bash(`bercail cleanup ${worktree}`)).toMatchObject(missed("the guard cannot tell whether"));
-  expect(shep.exec.mock.calls.filter(([cmd]) => cmd === "hc")).toHaveLength(9);
+  expect(shep.exec.mock.calls.filter(([cmd]) => cmd === "hc")).toHaveLength(12);
 });
 
 // bercail-c2ij: Shep's links in Lesentiel went to cards with no word of why. The issue's

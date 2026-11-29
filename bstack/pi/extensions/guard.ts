@@ -4958,14 +4958,20 @@ function checkpointsGo(top: string): "nowhere" | "origin" | "elsewhere" {
 
 // entire trail link <P> --branch B [--base B] [--json]: a link of the branch it names, in
 // the checkout's origin's project. Any other flag (a create, a status, another repo), or
-// none naming the branch (the checkout's current one, which can move), waits.
-function plainLink(argv: string[]): boolean {
+// none naming the branch (the checkout's current one, which can move), waits. A retry
+// also takes the --idempotency-key <uuid> Entire prints when a link fails, for the same
+// fields; only shep_may_run reads it so (bercail-ymcc).
+function plainLink(argv: string[], retry = false): boolean {
   // The entire it runs is the one the guard reads with: no path, no other ENTIRE_BIN.
-  return argv[0] === "entire" && (process.env.ENTIRE_BIN ?? "entire") === "entire" && linkedBranch(argv) !== undefined;
+  return (
+    argv[0] === "entire" && (process.env.ENTIRE_BIN ?? "entire") === "entire" && linkedBranch(argv, retry) !== undefined
+  );
 }
 
+const retryKey = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 // The branch a plain link (above) names, whatever runs it; undefined for any other shape.
-function linkedBranch(words: string[]): string | undefined {
+function linkedBranch(words: string[], retry = false): string | undefined {
   const [, trail, link, number, ...flags] = words;
   if (trail !== "trail" || link !== "link" || !/^[1-9]\d{0,8}$/.test(number ?? "")) return undefined;
   const values = new Map<string, string>();
@@ -4974,12 +4980,12 @@ function linkedBranch(words: string[]): string | undefined {
     if (values.has(flag)) return undefined;
     values.set(flag, "");
     if (flag === "--json") continue;
-    if (
-      !["--branch", "--base"].includes(flag) ||
-      !/^[\w./-]+$/.test(flags[i + 1] ?? "") ||
-      flags[i + 1].startsWith("-")
-    )
-      return undefined;
+    const value = ["--branch", "--base"].includes(flag)
+      ? /^[\w./-]+$/
+      : retry && flag === "--idempotency-key"
+        ? retryKey
+        : undefined;
+    if (!value?.test(flags[i + 1] ?? "") || flags[i + 1].startsWith("-")) return undefined;
     values.set(flag, flags[++i]);
   }
   return values.get("--branch");
@@ -5088,7 +5094,7 @@ function mayRunName(facts: GuardFacts): string | undefined {
   if (facts.kind === "cleanup") return facts.kind;
   // A trail job's merge (bercail job merge), which checks the job and closes it: not a bare entire trail merge.
   if (facts.kind === "trail merge" && facts.job) return facts.kind;
-  if (facts.kind === "command" && plainLink(facts.argv)) return "trail link";
+  if (facts.kind === "command" && plainLink(facts.argv, true)) return "trail link";
 }
 
 // Whether Shep runs these pinned facts with no card: the repo's trusted policy lists the
@@ -5099,7 +5105,7 @@ export async function withoutCard(facts: GuardFacts, read: Read = readOut): Prom
   if (!name && facts.kind === "command" && facts.argv[1] === "trail" && facts.argv[2] === "link")
     return {
       run: false,
-      why: "its trail link is only entire trail link <n> --branch <branch> [--base <branch>] [--json], run as entire with no ENTIRE_BIN",
+      why: "its trail link is only entire trail link <n> --branch <branch> [--base <branch>] [--idempotency-key <uuid>] [--json], run as entire with no ENTIRE_BIN",
     };
   if (!name) return { run: false, why: "shep_may_run names no such operation" };
   const dir = factsDir(facts);
