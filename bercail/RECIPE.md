@@ -133,8 +133,10 @@ is which of `shep` and `work` is hidden.
   word (`working` running, `unknown` paused, `blocked` invalid or
   unreadable), what is wrong in `blocked`, the next run, the last run, up to
   3 new or changed findings in `foreground`, and an **Ask Shep** button
-  (`raised`) that opens a text field with **Send** and **Cancel** (Esc, which
-  gives the keyboard back to Shep while it runs).
+  (`raised`) that opens a text field with **Send** and **Cancel** (Esc). The
+  field closing (Esc, Cancel, a send that went through) gives the keyboard
+  back to Shep while it runs, unless a press landed outside the field while
+  the send was on its way.
 - **Sidebar**, 268px wide (min 44, max 480, not resizable), `chrome`
   background. Herdr's own brand row (46px); the **Shep row** (44px): in the
   Shep view a selected (`selected`) row with an 18px `solid` tile "S",

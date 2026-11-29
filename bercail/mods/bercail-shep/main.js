@@ -142,6 +142,12 @@ export function shepTerminal(all = terminals(), backend = S.backend) {
   );
 }
 
+// Gives the keyboard to Shep's terminal, when Shep is live.
+function focusShep() {
+  const shep = shepTerminal();
+  if (shep) run("pane.focus", { terminal: shep.address });
+}
+
 function setView(view) {
   run("layout.hide", { id: view === "shep" ? "work" : "shep" });
   run("layout.show", { id: view === "shep" ? "shep" : "work" });
@@ -829,9 +835,12 @@ export default class BercailShep extends View {
     });
     if (this.role === "header" || this.role === "decisions") watchDecisions(cx);
     if (this.role === "routines") {
-      this.asking = null; // { name, input }: the routine whose Ask Shep field is open
+      // { name, input, away }: the routine whose Ask Shep field is open; away: the person
+      // pressed outside it since its last Send
+      this.asking = null;
       this.sending = false;
-      this.notes = {}; // name -> { text, error }: how its last ask went
+      // name -> { text, error }: how its last ask went. No prototype, as for heights.
+      this.notes = Object.create(null);
       this.scroll = ScrollHandle.new();
       this.reveal = null; // the list item (a routine's name, or FIELD) to scroll into view on the next render
       this.shown = null; // the routine Show revealed last: the next Show goes on from it
@@ -861,8 +870,10 @@ export default class BercailShep extends View {
       this.sel = null;
       this.reveal = false; // the chosen card is to be scrolled into view on the next render
       this.scroll = ScrollHandle.new();
-      this.heights = {}; // token -> its card's height, as Herdr last laid it out
-      this.heads = {}; // token -> the height of its card's title and prompt
+      // token -> its card's height, and the height of its title and prompt, in the scroll's
+      // px, as Herdr last laid them out
+      this.heights = {};
+      this.heads = {};
       this.at = { x: 0, y: 0 }; // where the panel starts in the window, from the pointer's last move or press
       this.size = null; // the panel's size, as Herdr last laid it out
       // key -> { down, up, pressed }: whether it is down, when it was last released, and for a
@@ -1341,15 +1352,13 @@ export default class BercailShep extends View {
       .border_color(t.border)
       .bg(t.chrome)
       .on_size_change((size) => (this.heights[FIELD] = size.height / zoom()))
+      // A press elsewhere while the ask is on its way (the Decisions panel, Shep) puts the
+      // keyboard there: the send does not take it back.
+      .on_mouse_down_out(() => (asking.away = true))
       .on_key_down((e, cx) => {
         if (e.keystroke !== "escape") return;
         cx.stop_propagation();
-        if (this.sending) return;
         this.cancelAsk(cx);
-        // The keyboard goes to Shep, as Esc in the Decisions panel does: the field took
-        // it, and with no pane focused before, it would go nowhere.
-        const shep = shepTerminal();
-        if (shep) run("pane.focus", { terminal: shep.address });
       })
       .child(div().flex_1().child(Input.new(asking.input)))
       .child(
@@ -1386,10 +1395,14 @@ export default class BercailShep extends View {
     cx.notify();
   }
 
+  // Closing the field (Esc, Cancel, a Send that lands) gives the keyboard to Shep, as Esc in
+  // the Decisions panel does: the field took it, and with no pane focused before, it would
+  // go nowhere.
   cancelAsk(cx) {
     if (this.sending) return;
     this.asking?.input.release();
     this.asking = null;
+    focusShep();
     cx.notify();
   }
 
@@ -1400,6 +1413,7 @@ export default class BercailShep extends View {
     const text = a?.input.value().trim();
     if (!text || this.sending) return;
     this.sending = true;
+    a.away = false;
     cx.spawn(async (cx) => {
       let r;
       try {
@@ -1414,6 +1428,7 @@ export default class BercailShep extends View {
         this.notes[a.name] = { text: `Sent to Shep at ${clock(new Date().toISOString())}`, error: false };
         a.input.release();
         if (this.asking === a) this.asking = null;
+        if (!a.away) focusShep();
       } else {
         this.notes[a.name] = { text: `Not sent: ${r.stderr.trim() || `exit ${r.code}`}`, error: true };
       }
@@ -1703,7 +1718,7 @@ export default class BercailShep extends View {
     // press, so the card under the pointer then is the one chosen; it is revealed on release.
     return v_flex()
       .id(`decision-${c.token}`)
-      .on_size_change((size) => (this.heights[c.token] = size.height))
+      .on_size_change((size) => (this.heights[c.token] = size.height / zoom()))
       .flex_none()
       .p(CARD_PAD)
       .gap(6)
@@ -1717,7 +1732,7 @@ export default class BercailShep extends View {
       .child(
         v_flex()
           .id(`decision-head-${c.token}`)
-          .on_size_change((size) => (this.heads[c.token] = size.height))
+          .on_size_change((size) => (this.heads[c.token] = size.height / zoom()))
           .gap(6)
           .child(
             h_flex()

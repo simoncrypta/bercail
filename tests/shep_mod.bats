@@ -60,6 +60,7 @@ const el = () => {
       if (k === "child" && typeof a[0] === "string") (t.text ??= []).push(a[0]);
       if (k === "on_mouse_down" || k === "on_mouse_up") t[`${k}:${a[0]}`] = a[1];
       if (k === "on_window_mouse_move") t.windowMove = a[0];
+      if (k === "on_mouse_down_out") t.downOut = a[0];
       if (k === "on_key_up") t.keyUp = a[0];
       if (k === "on_window_mouse_up") t.windowUp = a[1];
       if (k === "on_size_change") t.resized = a[0];
@@ -201,15 +202,16 @@ let windowActive = true;
 globalThis.window = { is_window_active: () => windowActive, viewport_size: () => ({ width: windowWidth, height: windowHeight }) };
 // A frame: the panel renders, then Herdr lays out its cards (100 px each unless the test
 // gives a card's height in globalThis.herdr.list.heights, each title and prompt 40 px) and
-// tells each its size.
+// tells each its size, in window px: zoomed by the person's settings.
 const draw = (d) => {
   els.length = 0;
   d.render(cx);
+  const z = globalThis.herdr.settings?.zoom ?? 1;
   const cards = els.filter((e) => /^decision-Q\d+@\d+$/.test(e.id ?? ""));
   L().laid = cards.map((e) => L().heights[e.id.slice(9)] ?? 100);
-  cards.forEach((e, i) => e.resized?.({ width: 300, height: L().laid[i] }, cx));
-  for (const e of els.filter((x) => /^decision-head-/.test(x.id ?? ""))) e.resized?.({ width: 280, height: 40 }, cx);
-  els.find((e) => e.id === "decisions-root")?.resized?.({ width: 300, height: L().view + 40 }, cx);
+  cards.forEach((e, i) => e.resized?.({ width: 300, height: z * L().laid[i] }, cx));
+  for (const e of els.filter((x) => /^decision-head-/.test(x.id ?? ""))) e.resized?.({ width: 280, height: z * 40 }, cx);
+  els.find((e) => e.id === "decisions-root")?.resized?.({ width: z * 300, height: z * (L().view + 40) }, cx);
 };
 // Time stands still but for 50 ms per key event, as it passes for a person.
 const start = Date.now();
@@ -1041,6 +1043,32 @@ windowWidth = 1280;
 press(d, "enter");
 await tick();
 eq(answers().map((a) => a.token), ["Q2@1"], "Enter once the list is 300 px again");
+EOF
+}
+
+@test "zoomed in, a key records on a card that shows: the cards' window px are unzoomed before they meet the scroll" {
+  mod_case <<'EOF'
+const view = { ...PANEL_VIEW, cards: [card("Q1@1"), card("Q2@1"), card("Q3@1")] };
+// Three 100 px cards in a 320 px list: the last ends at 316, in view.
+setup({ terminals: [shep], exec: panelExec(view), settings: { zoom: 1.2 }, list: { y: 0, view: 320, heights: {}, laid: [] } });
+let d = copy("decisions");
+await tick();
+settle(d);
+press(d, "down", "down", "down", "enter");
+await tick();
+eq([globalThis.herdr.list.y, answers().map((a) => a.token)], [0, ["Q3@1"]], "↓ ↓ ↓ Enter on the last card, in view");
+// A card taller than the list, scrolled to its top: its title and prompt (40 px under its
+// 10 px padding) fit a 55 px list.
+setup({ terminals: [shep], exec: panelExec(view), settings: { zoom: 1.2 },
+  list: { y: 0, view: 300, heights: { "Q1@1": 200, "Q2@1": 500 }, laid: [] } });
+d = copy("decisions");
+await tick();
+settle(d);
+press(d, "down", "down");
+globalThis.herdr.list.view = 55;
+press(d, "enter");
+await tick();
+eq([globalThis.herdr.list.y, answers().map((a) => a.token)], [208, ["Q2@1"]], "Enter on the tall Q2 in a 55 px list");
 EOF
 }
 
@@ -2109,6 +2137,66 @@ eq(asks().length, 1, "the ask still went");
 EOF
 }
 
+@test "Cancel, and a Send that closes the field, give the keyboard to a live Shep; a failed Send, or one the person pressed away from, does not" {
+  mod_case <<'EOF'
+const render = (r) => { els.length = 0; r.render(cx); };
+const el = (r, id) => (render(r), els.find((e) => e.id === id));
+const open = (r, name, words) => {
+  el(r, `routine-ask-${name}`).click(null, cx);
+  render(r);
+  els.find((e) => e.input).input.set_value(words);
+};
+const settled = async () => { for (let i = 0; i < 5; i++) await tick(); };
+const moves = () => calls("pane.focus").map(([, a]) => a);
+// No Shep: Cancel and Send close the field, and nothing else moves.
+setup({ exec: routinesExec(ROUTINES_VIEW) });
+let r = copy("routines");
+await settled();
+open(r, "cleanup", "x");
+el(r, "routine-cancel-cleanup").click(null, cx);
+open(r, "cleanup", "run it at noon");
+el(r, "routine-send-cleanup").click(null, cx);
+await settled();
+eq([asks().length, moves()], [1, []], "no Shep");
+// A live Shep takes the keyboard on Cancel, and once a Send lands, by the button or Enter.
+setup({ exec: routinesExec(ROUTINES_VIEW), terminals: [SHEP("t9")] });
+r = copy("routines");
+await settled();
+open(r, "cleanup", "x");
+el(r, "routine-cancel-cleanup").click(null, cx);
+eq(moves(), [{ terminal: "t9" }], "Cancel");
+open(r, "cleanup", "run it at noon");
+el(r, "routine-send-cleanup").click(null, cx);
+eq(moves().length, 1, "Send before it lands");
+await settled();
+eq(moves().length, 2, "Send once it lands");
+open(r, "issues", "pause it");
+els.find((e) => e.input).input.handlers.submit({}, cx);
+await settled();
+eq([asks().length, moves().length], [2, 3], "Enter");
+// A failed Send keeps the field, and the keyboard in it.
+globalThis.herdr.exec = routinesExec(ROUTINES_VIEW, { code: 1, stdout: "", stderr: "error: no Shep inbox yet\n" });
+open(r, "my-check", "resume it");
+el(r, "routine-send-my-check").click(null, cx);
+await settled();
+eq(moves().length, 3, "a failed Send");
+// A press outside the field while the ask is on its way (the Decisions panel, say) keeps the
+// keyboard where it went. It counts for that send only: the retry, left alone, gives it to Shep.
+el(r, "routine-send-my-check").click(null, cx);
+els.find((e) => e.downOut).downOut({}, cx);
+await settled();
+globalThis.herdr.exec = routinesExec(ROUTINES_VIEW);
+el(r, "routine-send-my-check").click(null, cx);
+await settled();
+eq([asks().length, moves().length], [5, 4], "a retry after a failed Send the person pressed away from");
+open(r, "cleanup", "run it at one");
+el(r, "routine-send-cleanup").click(null, cx);
+els.find((e) => e.downOut).downOut({}, cx);
+await settled();
+eq([asks().length, moves().length], [6, 4], "a Send the person pressed away from");
+EOF
+}
+
 @test "a reload that grows a card above the open Ask Shep field keeps the field in view, even on a card taller than the list and zoomed; one scrolled away stays away" {
   mod_case <<'EOF'
 // Zoomed in: Herdr gives sizes in window px, the scroll in the px a script writes. An invalid
@@ -2163,6 +2251,19 @@ eq([globalThis.herdr.scrolls.at(-1), L().y], [0, 0], "Show to cleanup, the first
 const before = globalThis.herdr.scrolls.length;
 await reload([{ ...cleanup, failures: 2 }, proto, ...rest]);
 eq([globalThis.herdr.scrolls.length - before, L().y], [0, 0], "a reload with the field scrolled away");
+EOF
+}
+
+@test "an invalid routine named __proto__ draws as one named otherwise, with no note" {
+  mod_case <<'EOF'
+const odd = ROUTINES_VIEW.routines.at(-1);
+setup({ exec: routinesExec({ ...ROUTINES_VIEW, routines: [{ ...odd, name: "__proto__" }, odd] }) });
+const r = copy("routines");
+for (let i = 0; i < 3; i++) await tick();
+els.length = 0;
+r.render(cx);
+const at = (name) => els.findIndex((e) => e.id === `routine-${name}`);
+eq(at("_odd") - at("__proto__"), els.length - at("_odd"), "elements in __proto__'s card and in _odd's");
 EOF
 }
 
