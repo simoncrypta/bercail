@@ -1825,6 +1825,12 @@ function decideEntire(
   if (kind === "trail") return decideTrailWrite(entirePath(reading)[1] === "create", dir, input);
   if (kind === "write" || kind === "refresh") return allow;
   if (!input.hasUI) return entireListedRead(reading, input);
+  // For a name it lacks, entire may run entire-<name> from PATH, --help or not (bercail-en6a).
+  const [name] = entirePath(reading);
+  if (reading[0] === "entire" && /^[a-z][a-z0-9-]*$/.test(name ?? "") && !entireCommands.has(name))
+    return ask(
+      `Allow this entire command? bercail does not know ${name} as one of entire's commands, and for a name it lacks entire may run an entire-${name} plugin from PATH, even with --help. entire --help lists entire's commands.`,
+    );
   return ask("Allow this entire command? bercail does not know it to be read-only.");
 }
 

@@ -2551,6 +2551,19 @@ test("an entire plugin bercail does not know gets no --help read", () => {
     blocked(command, at("judge", policies.default));
   }
 });
+// bercail-en6a: entire has no update command, so its --help may run an entire-update plugin.
+test("entire update asks and names the plugin it may run, with --help too", () => {
+  for (const command of ["entire update --help 2>&1 | head -20", "entire update"]) {
+    const got = decision(command, at("desk", policies.default));
+    assertEqual(got.action, "ask", `${command} → ${JSON.stringify(got)}`);
+    assertMatch(got.reason ?? "", /entire may run an entire-update plugin from PATH, even with --help/, command);
+  }
+  // A command entire has keeps the plain question.
+  assertMatch(
+    decision("entire session stop", at("desk", policies.default)).reason ?? "",
+    /does not know it to be read-only/,
+  );
+});
 // Roles the policy table leaves out: the builder sibling, background Shep
 // (BERCAIL_ROLE=shep-bg, tests/shep.bats), and Shep with nobody at its screen.
 const offTable: Record<string, GuardInput> = Object.fromEntries(
