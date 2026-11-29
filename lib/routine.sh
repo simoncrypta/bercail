@@ -281,8 +281,11 @@ _routine_stop() {
 # them. Status: CMD's, or 124 once it timed out. A signal that stops the
 # runner stops CMD's group too.
 _routine_exec() {
-  local limit="$1" out="$2" err="$3" pid ticks=0 rc=0
+  local limit="$1" out="$2" err="$3" pid ticks=0 rc=0 signalled=0
   shift 3
+  # A signal before the stop trap is set is held for it, not left to kill the
+  # runner with the query still running.
+  trap 'signalled=1' INT TERM HUP
   set -m
   { cd "$HOME" || exit 1
     (
@@ -295,6 +298,7 @@ _routine_exec() {
   # A runner stopped by a signal takes its query with it.
   # shellcheck disable=SC2064 # pid is fixed now
   trap "_routine_stop $pid; exit 143" INT TERM HUP
+  ((signalled == 0)) || { _routine_stop "$pid"; exit 143; }
   while kill -0 "$pid" 2>/dev/null; do
     if ((ticks >= limit * 5)); then
       _routine_stop "$pid"

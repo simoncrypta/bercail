@@ -758,6 +758,27 @@ GATE
   [[ "$out" == "check: skipped (quiet), "* ]] || fail "$out"
 }
 
+@test "a TERM just after the runner forks its query, before its trap, still stops the query" {
+  declare_routine check
+  touch "$Q/check.hold"
+  # The runner's set +m comes between the fork and its trap: there, once the
+  # query has started, the runner gets its TERM.
+  local rc=0
+  in_one_shell 'set() {
+      if [[ "$1" == +m ]]; then
+        for _ in $(seq 100); do [[ -e "$MEET/started.check" ]] && break; sleep 0.1; done
+        cat "$MEET/pid.check" >>"$MEET/child"
+        kill -TERM "$BASHPID"
+      fi
+      builtin set "$@"
+    }
+    routine_run check' >/dev/null 2>&1 3>&- || rc=$?
+  [[ -e "$MEET/started.check" ]] || fail "the query never started"
+  ((rc == 143)) || fail "the runner exited $rc, not 143"
+  kill -0 "$(cat "$MEET/pid.check")" 2>/dev/null && fail "the query outlived its runner"
+  true
+}
+
 @test "a query that ignores TERM is killed, and gone before its stopped runner exits" {
   need setsid
   # Its sleep ignores TERM. Its shell leaves the group and reaps nothing for
