@@ -104,6 +104,9 @@ export type GuardInput = {
   /** A desk's worktree and the branch its handoff record names, when that is not the trunk.
    * mapped: git config may send a refspec with no :dst to another branch. */
   deskBranch?: { path: string; branch: string; mapped: boolean };
+  /** A plain git push's folder and remote, read before it runs, when the one URL git would
+   *  push to is a repo in bercail's scratch root (scratchPushAt): url, its git dir's real path. */
+  scratchPush?: { dir: string; remote: string; url: string };
 };
 
 /** A git push a Decisions answer may approve: commit hashes to full refs, from dir. */
@@ -155,6 +158,8 @@ const readOnlyTool =
 const unknownBranch = "Could not read the current branch, so this push is blocked. Push the branch by name.";
 const unknownBranchAsk =
   "Could not read the current branch. Allow this push? Say yes only if it is not main or master.";
+const scratchPushed = (url: string) =>
+  `This push goes to ${url}, a repo in bercail's scratch folder on this machine, so it ran without asking.`;
 const tooManyRepos = "This command touches too many repos to check. Split it into one command per repo.";
 const tooManyReposAsk = "This command touches more repos than the guard checks. Allow it?";
 const trustCommand =
@@ -2678,6 +2683,18 @@ function pushPolicy(args: string[], dir: string | undefined, input: GuardInput, 
   if (hasNoVerify("push", args)) return block(noVerify);
   const refused = noChange(input.role);
   if (refused) return refused;
+  // Nothing leaves the machine: no policy, branch or release rule applies (bercail-zjjy). Only
+  // as the whole command and the only tool call, so nothing re-points the remote after the read.
+  const scratch = input.scratchPush;
+  if (
+    scratch &&
+    input.sole &&
+    input.alone &&
+    dir === scratch.dir &&
+    facts.remote === scratch.remote &&
+    args.every((arg) => !arg.startsWith("-") || deskPushFlags.has(arg))
+  )
+    return warn(scratchPushed(scratch.url));
 
   let decision: GuardDecision = allow;
   const release = facts.tags || facts.refspecs.some(specIsTag) || facts.deleted.some(isTagRef);
@@ -2747,6 +2764,14 @@ const deskPushFlags = new Set([
   "--no-progress",
 ]);
 
+// No global option, or one -C to an absolute folder with no . or .. part: git runs in the
+// folder the guard names, whatever links it holds.
+function plainGlobal(global: string[]): boolean {
+  const [flag, folder = "", ...more] = global;
+  if (flag === undefined) return true;
+  return flag === "-C" && !more.length && isAbsolute(folder) && !/(^|\/)\.\.?(\/|$)/.test(folder);
+}
+
 // The shape ownDeskPush may allow, read from the words alone, before any git or remote read:
 // one git push to origin, no global option, only its harmless flags, a refspec named.
 function mayPushOwn(command: string): boolean {
@@ -2807,7 +2832,12 @@ function decideGit(git: GitCall, input: GuardInput): GuardDecision {
   if (sub === "push") {
     // A desk's own-branch push is plain: no -c or other global option, not even a -C,
     // whose folder git may reach through a link the guard reads by name only.
-    const here = git.global.length === 0 ? input : { ...input, deskBranch: undefined };
+    // A scratch push may name its folder with -C: scratchPushAt read the remote from there.
+    const here = {
+      ...input,
+      deskBranch: git.global.length === 0 ? input.deskBranch : undefined,
+      scratchPush: plainGlobal(git.global) ? input.scratchPush : undefined,
+    };
     return decidePush(args, git.dir, here, undefined, approvable(git, input));
   }
   if (sub === "tag" && tagWrites(args)) return decideRelease(git.dir, input);
@@ -3700,6 +3730,79 @@ export function decideTool(
   }
   if (tool === "bash") return input.role === "discuss" ? block(discussOnly) : decideBash(command ?? "", input);
   return allow;
+}
+
+// Where a plain git push to a scratch repo goes (bercail-zjjy), read before it runs: the
+// remote's one push URL, or the word itself when no remote has that name, as git then takes it.
+// None unless that is a git dir (a bare repo) in bercail's scratch root (lib/scratch.sh),
+// through its links, and nothing sends the push elsewhere: a url.* rewrite, a remote group, a transport helper,
+// submodules, or another receive-pack.
+// Not /tmp: anything on the machine puts things there, a real repo's worktree included.
+async function scratchPushAt(
+  pi: ExtensionAPI,
+  command: string,
+  cwd: string,
+  signal: AbortSignal | undefined,
+): Promise<GuardInput["scratchPush"]> {
+  const words = command.trim().split(/ +/);
+  const call = words.every((word) => plainWord.test(word)) ? parseGit(words, cwd) : undefined;
+  const remote = call && pushFacts(call.args).remote;
+  if (call?.sub !== "push" || !remote || call.dir === undefined || !plainGlobal(call.global)) return undefined;
+  const dir = call.dir;
+  const cache = process.env.XDG_CACHE_HOME || join(process.env.HOME ?? "", ".cache");
+  try {
+    const root = realpathSync.native(join(cache, "bercail/scratch"));
+    const git = (...args: string[]) => pi.exec("git", ["-C", dir, ...args], { timeout: 5000, signal });
+    const named = await git("remote", "get-url", "--push", "--all", "--", remote);
+    // 2: no remote of that name.
+    if (named.code !== 0 && named.code !== 2) return undefined;
+    // One path: no second URL or newline, no scheme or host:, no ~ git expands to a home,
+    // nothing Pi decoded lossily.
+    const url = named.code === 0 ? named.stdout.replace(/\n$/, "") : remote;
+    // eslint-disable-next-line no-control-regex
+    if (/^~|[:\u0000-\u001f\u007f\uFFFD]/.test(url)) return undefined;
+    const config = await git(
+      "config",
+      "--null",
+      "--get-regexp",
+      "^(url\\..*\\.(push)?insteadof|remotes\\..*|remote\\..*\\.(vcs|receivepack)|push\\.recursesubmodules|submodule\\.recurse)$",
+    );
+    if (config.code !== 0 && config.code !== 1) return undefined;
+    // NUL-separated key and value: a rule's key (its URL) can hold a space or a newline.
+    for (const entry of config.stdout.split("\0").filter(Boolean)) {
+      const cut = entry.indexOf("\n");
+      const [key, value] = cut < 0 ? [entry, ""] : [entry.slice(0, cut), entry.slice(cut + 1)];
+      if (key.startsWith("url.")) {
+        if (remote.startsWith(value) || url.startsWith(value)) return undefined;
+      } else if (
+        !["push.recursesubmodules", "submodule.recurse"].includes(key) ||
+        !/^(false|no|off|0|check)$/i.test(value)
+      )
+        return undefined;
+    }
+    // git reads a relative URL from the worktree's top, not from the folder it runs in.
+    if (!isAbsolute(url)) {
+      const top = await git("rev-parse", "--show-toplevel");
+      if (top.code !== 0 || realpathSync.native(top.stdout.replace(/\n$/, "")) !== realpathSync.native(dir))
+        return undefined;
+    }
+    // The folder must be a git dir itself, as a bare repo is: where git -C finds a repo above
+    // it, git push tries <path>/.git and <path>.git instead. Its refs live in its common dir,
+    // a worktree's in its main repo.
+    const at = isAbsolute(url) ? url : `${dir}/${url}`;
+    const read = await pi.exec(
+      "git",
+      ["-C", at, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"],
+      { timeout: 5000, signal },
+    );
+    const [gitDir, common, ...more] = read.stdout.replace(/\n$/, "").split("\n");
+    if (read.code !== 0 || more.length || !common || realpathSync.native(gitDir) !== realpathSync.native(at))
+      return undefined;
+    const repo = realpathSync.native(common);
+    return repo.startsWith(`${root}/`) ? { dir, remote, url: repo } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // A desk's own branch, for its pushes: the last handoff record naming this terminal gives
@@ -5509,8 +5612,13 @@ export default function (pi: ExtensionAPI) {
       (process.env.BERCAIL_ROLE ?? "") === "" && desk && notAlone === undefined && command && mayPushOwn(command)
         ? await deskBranchAt(pi, desk, ctx.cwd, ctx.signal)
         : undefined;
+    const role = process.env.BERCAIL_ROLE ?? "";
+    const scratchPush =
+      notAlone === undefined && command && !noChange(role)
+        ? await scratchPushAt(pi, command, ctx.cwd, ctx.signal)
+        : undefined;
     let guardInput: GuardInput = {
-      role: process.env.BERCAIL_ROLE ?? "",
+      role,
       hasUI: ctx.hasUI,
       cwd: ctx.cwd,
       home,
@@ -5527,6 +5635,7 @@ export default function (pi: ExtensionAPI) {
       tmpdir: process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp" ? process.env.TMPDIR : undefined,
       alone: notAlone === undefined,
       ...(deskBranch ? { deskBranch } : {}),
+      ...(scratchPush ? { scratchPush } : {}),
     };
     const live = await decideLive(event.toolName, command, guardInput, input.path, {
       branch: (dir) => branchAt(pi, dir, ctx.signal),

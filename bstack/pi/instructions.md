@@ -44,7 +44,10 @@ another provider. These rules apply to every bstack agent.
 - Scratch (a base checkout, a copy of the worktree, a test log, a brief, a JSON
   dump) goes under `$TMPDIR`, your own folder: bercail removes it when you exit,
   and `mktemp` uses it. Write `"$TMPDIR/<name>"`, never a literal `/tmp/<name>`:
-  `/tmp` holds RAM and keeps a file for days, and the guard warns.
+  `/tmp` holds RAM and keeps a file for days, and the guard warns. A push to a
+  repo you made in `$TMPDIR` runs without asking only as a tool call of its own,
+  once the repos exist: `git -C <repo> push <remote> <ref>`. Inside a longer
+  command it asks.
 - Don't block on the human for reversible choices. Pick, say why in one line, go on.
   Ask before anything hard to undo: deletes, publishing, spending money. Never
   force-push or pass `--no-verify`.

@@ -1,7 +1,8 @@
 // Real Pi, offline provider: the guard blocks git push --force, runs a commit
 // with a warning in its result, follows a repo's trusted push policy (logged),
 // refuses the push again in a headless run once the repo is untrusted, and
-// refuses a judge's and a background Shep's commit. Warnings and refusals land
+// refuses a judge's and a background Shep's commit, and runs a push to a scratch
+// repo with a warning. Warnings and refusals land
 // in guard-warnings.jsonl. A desk secret reaches op through the shim and nothing
 // else.
 // Usage: PI_GUARD_BIN=PI node tests/pi_guard_live.ts
@@ -31,6 +32,7 @@ const env: NodeJS.ProcessEnv = {
   HOME: dir,
   XDG_STATE_HOME: join(dir, "state"),
   XDG_CONFIG_HOME: join(dir, "config"),
+  XDG_CACHE_HOME: join(dir, "cache"),
   PI_CODING_AGENT_DIR: join(dir, "agent"),
   PI_OFFLINE: "1",
   TMPDIR: dir,
@@ -191,6 +193,14 @@ try {
   const kinds = lines("guard-warnings.jsonl").map((entry) => entry.kind);
   assert.deepEqual(kinds.slice(-4), ["warning", "refusal", "refusal", "refusal"], kinds.join(" "));
   console.log("PASS: real Pi refused a judge's commit and a background Shep's, and logged each");
+
+  // The same repo's push to a bare repo in bercail's scratch folder runs, with a warning.
+  const scratch = join(dir, "cache/bercail/scratch/1/o.git");
+  git(dir, "init", "-q", "--bare", scratch);
+  result = runPi(repo, [`git push -q ${scratch} feature`]);
+  assert.match(result.stdout, /bercail's scratch folder on this machine, so it ran without asking/, result.stdout);
+  assert.equal(git(scratch, "rev-parse", "feature"), git(repo, "rev-parse", "HEAD"));
+  console.log("PASS: real Pi ran a headless push to a scratch repo with a warning");
 
   // A desk secret: a dummy token in a 0600 file, and a fake op that says whether it got it.
   const token = `ops_dummy-${process.pid}-${Date.now()}`;

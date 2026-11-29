@@ -1,7 +1,19 @@
 // A desk's guard prompt answered from outside the desk (bercail desk answer), and a desk's
 // push of its own branch, which asks nothing. No Pi process, no hc: the extension's handlers
 // with stand-ins, and the prompt files under this file's own XDG_STATE_HOME (tests/setup.ts).
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
 import guard, {
@@ -532,9 +544,12 @@ test("the extension reads a desk's own branch from its handoff record, and not w
   full = "refs/heads/feature";
   expect(await push("git push origin feature")).toBeUndefined();
   // A command that could not be the desk's own push, or one run outside its worktree, asks
-  // git nothing about origin: printf push, push's help, another remote, a -C.
+  // git nothing about origin: printf push, push's help, another remote, a -C. The scratch
+  // push's read (get-url ... -- <remote>) is its own.
   const remoteReads = () =>
-    exec.mock.calls.filter(([, args]) => args.includes("ls-remote") || args.includes("get-url"));
+    exec.mock.calls.filter(
+      ([, args]) => args.includes("ls-remote") || (args.includes("get-url") && !args.includes("--")),
+    );
   exec.mockClear();
   for (const command of [
     "printf push",
@@ -557,4 +572,187 @@ test("the extension reads a desk's own branch from its handoff record, and not w
   vi.stubEnv("HC_TERMINAL_ID", "t3");
   expect(await push("git push origin feature")).toMatchObject({ block: true });
   expect(confirm).toHaveBeenCalledOnce();
+});
+
+// A push whose every URL the extension read is a scratch repo on this machine (bercail-zjjy).
+const scratch: GuardInput = {
+  ...desk,
+  deskBranch: undefined,
+  scratchPush: { dir: "/work", remote: "../o.git", url: "/home/me/.cache/bercail/scratch/42/o.git" },
+};
+const scratchWarning = [
+  "This push goes to /home/me/.cache/bercail/scratch/42/o.git, a repo in bercail's scratch folder on this machine, so it ran without asking.",
+];
+
+test("a plain push to a scratch repo runs with a warning, under any policy, role that may push, or ref", () => {
+  for (const [command, input] of [
+    ["git push ../o.git main", scratch],
+    ["git push -q -u ../o.git main", scratch],
+    ["git push ../o.git v1 :old", scratch],
+    ["git push ../o.git", scratch],
+    ["git -C /work push ../o.git main", { ...scratch, cwd: "/elsewhere" }],
+    ["git push ../o.git main", { ...scratch, hasUI: false }],
+    ["git push ../o.git main", { ...scratch, role: "shep" }],
+    ["git push ../o.git main", { ...scratch, role: "autopilot" }],
+  ] as const)
+    expect(decided(command, input), command).toStrictEqual({ action: "allow", warnings: scratchWarning });
+});
+
+test("a push the scratch read does not cover asks as before, and the hard rules still refuse it", () => {
+  for (const [command, input] of [
+    // Beside another tool call, or inside a longer command, something may move the remote.
+    ["git push ../o.git main", { ...scratch, alone: false }],
+    ["cd /work && git push ../o.git main", scratch],
+    ["git push ../o.git main; true", scratch],
+    // Another remote or folder than the one read, or a flag that may send elsewhere or more.
+    ["git push origin main", scratch],
+    ["git -C /other push ../o.git main", scratch],
+    ["git -C /work/. push ../o.git main", scratch],
+    ["git -c url.x.pushInsteadOf=../ push ../o.git main", scratch],
+    ["git push --repo=https://example.com/r.git ../o.git main", scratch],
+    ["git push --receive-pack=x ../o.git main", scratch],
+    ["git push --tags ../o.git", scratch],
+    ["git push --recurse-submodules=on-demand ../o.git main", scratch],
+  ] as const)
+    expect(decided(command, input).action, command).toBe("ask");
+  for (const [command, input, reason] of [
+    ["git push --force ../o.git main", scratch, /Force-push/],
+    ["git push ../o.git +main", scratch, /starting with \+/],
+    ["git push ../o.git :main", scratch, /Deleting main/],
+    ["git push --no-verify ../o.git main", scratch, /--no-verify/],
+    ["git push ../o.git main", { ...scratch, role: "judge" }, /read-only/],
+    ["git push ../o.git main", { ...scratch, role: "shep-bg" }, /background Shep/i],
+  ] as const)
+    expect(decided(command, input), command).toMatchObject({ action: "block", reason: expect.stringMatching(reason) });
+});
+
+test("the extension reads a push's URLs with git and lets only a scratch repo through", async () => {
+  const cache = mkdtempSync(join(tmpdir(), "guard-scratch-"));
+  vi.stubEnv("XDG_CACHE_HOME", cache);
+  vi.stubEnv("BERCAIL_ROLE", "");
+  try {
+    const root = join(cache, "bercail/scratch/1");
+    mkdirSync(root, { recursive: true });
+    const run = (dir: string, ...args: string[]) => {
+      const out = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+      if (out.status !== 0) throw new Error(out.stderr);
+    };
+    const work = join(root, "w");
+    run(root, "init", "-q", "--bare", "o.git");
+    run(root, "init", "-q", "-b", "main", "w");
+    run(work, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "i");
+    run(work, "remote", "add", "origin", join(root, "o.git"));
+    // A link in the scratch folder to a repo outside it.
+    symlinkSync(process.cwd(), join(root, "link.git"));
+    run(work, "remote", "add", "linked", "../link.git");
+    // A worktree in the scratch folder whose refs are this checkout's: read, never written.
+    const gitDir = spawnSync("git", ["rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).stdout.trim();
+    mkdirSync(join(root, "wt"));
+    writeFileSync(join(root, "wt/.git"), `gitdir: ${gitDir}\n`);
+    run(work, "remote", "add", "worktree", "../wt");
+    run(work, "remote", "add", "real", "https://example.com/r.git");
+    const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+    const exec = vi.fn(async (cmd: string, args: string[]) => {
+      if (cmd === "git") {
+        const out = spawnSync("git", args, { encoding: "utf8" });
+        return { code: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
+      }
+      const policy = { push: "ask", agent_may_release: false };
+      return { code: 0, stdout: JSON.stringify({ repo: work, policy }), stderr: "" };
+    });
+    const confirm = vi.fn(async () => false);
+    guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+    const ctx = { hasUI: true, cwd: work, ui: { confirm } };
+    const push = async (command: string, calls = 1) => {
+      const content = Array.from({ length: calls }, (_, i) => ({ type: "toolCall", id: i ? `q${i}` : "p" }));
+      await handlers.message_end({ message: { role: "assistant", content } }, ctx);
+      return handlers.tool_call({ toolName: "bash", toolCallId: "p", input: { command } }, ctx);
+    };
+    const asks = async (command: string, calls = 1) => {
+      confirm.mockClear();
+      expect(await push(command, calls), command).toMatchObject({ block: true });
+      expect(confirm, command).toHaveBeenCalledOnce();
+    };
+    const warnings = join(process.env.XDG_STATE_HOME!, "bercail/guard-warnings.jsonl");
+    const lastWarning = () => JSON.parse(readFileSync(warnings, "utf8").trim().split("\n").pop()!);
+    const bare = realpathSync(join(root, "o.git"));
+    for (const command of ["git push -q origin main", "git push ../o.git main", `git -C ${work} push origin main`]) {
+      confirm.mockClear();
+      expect(await push(command), command).toBeUndefined();
+      expect(confirm, command).not.toHaveBeenCalled();
+      expect(lastWarning(), command).toMatchObject({ kind: "warning", reasons: [expect.stringContaining(bare)] });
+    }
+    // A real remote, a link out of the scratch folder, a repo that is not there.
+    await asks("git push real main");
+    await asks("git push linked main");
+    await asks("git push worktree main");
+    await asks("git push ../none.git main");
+    // git reads a relative path from the worktree's top, not from a folder inside it: from
+    // sub, ../o.git is root's, not the one beside sub.
+    mkdirSync(join(work, "sub"));
+    run(work, "init", "-q", "--bare", "o.git");
+    confirm.mockClear();
+    await handlers.message_end({ message: { role: "assistant", content: [{ type: "toolCall", id: "p" }] } }, ctx);
+    const command = { command: "git push ../o.git main" };
+    const sub = { ...ctx, cwd: join(work, "sub") };
+    expect(await handlers.tool_call({ toolName: "bash", toolCallId: "p", input: command }, sub)).toMatchObject({
+      block: true,
+    });
+    expect(confirm).toHaveBeenCalledOnce();
+    // A remote group of that name pushes to its remotes, not to the folder.
+    run(root, "init", "-q", "--bare", "w/grp");
+    run(work, "config", "remotes.grp", "real");
+    await asks("git push grp main");
+    run(work, "config", "--unset", "remotes.grp");
+    // Whatever a group's name ends in.
+    run(root, "init", "-q", "--bare", "w/grpinsteadof");
+    run(work, "config", "remotes.grpinsteadof", "real");
+    await asks("git push grpinsteadof main");
+    run(work, "config", "--unset", "remotes.grpinsteadof");
+    // Only a bare repo itself: git may push to <path>.git, not to the repo git -C finds above
+    // a folder. Nor a git dir whose refs live elsewhere, nor a checkout.
+    run(root, "init", "-q", "--bare", "w/sub.git");
+    await asks("git push sub main");
+    mkdirSync(join(root, "g"));
+    writeFileSync(join(root, "g/HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(
+      join(root, "g/commondir"),
+      `${spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).stdout.trim()}\n`,
+    );
+    run(work, "remote", "add", "gitdir", "../g");
+    await asks("git push gitdir main");
+    await asks("git push . main");
+    // A URL that ends in a newline is another path than the one before it.
+    run(work, "remote", "add", "newline", `${join(root, "o.git")}\n`);
+    await asks("git push newline main");
+    // git reads ~ as a home folder, not as a folder named ~ in the worktree.
+    run(root, "init", "-q", "--bare", "w/~/o.git");
+    run(work, "remote", "add", "home", "~/o.git");
+    await asks("git push home main");
+    // Beside another tool call.
+    await asks("git push origin main", 2);
+    // Config that sends it elsewhere or more: a second push URL, a rewrite, a remote named
+    // like the path, submodules, another receive-pack, a transport helper.
+    for (const [key, value, command] of [
+      ["remote.origin.pushurl", "https://example.com/r.git", "git push origin main"],
+      ["url.https://example.com/.pushInsteadOf", root, "git push origin main"],
+      ["remote.../o.git.url", "https://example.com/r.git", "git push ../o.git main"],
+      ["submodule.recurse", "true", "git push origin main"],
+      ["remote.origin.receivepack", "git-receive-pack", "git push origin main"],
+      ["remote.origin.vcs", "x", "git push origin main"],
+    ]) {
+      run(work, "config", key, value);
+      await asks(command);
+      run(work, "config", "--unset", key);
+    }
+    // Two push URLs ask even when both are scratch: the warning names one destination.
+    run(work, "config", "--add", "remote.origin.pushurl", join(root, "o.git"));
+    run(work, "config", "--add", "remote.origin.pushurl", join(root, "w/grp"));
+    await asks("git push origin main");
+    run(work, "config", "--unset-all", "remote.origin.pushurl");
+    expect(await push("git push origin main")).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(cache, { recursive: true, force: true });
+  }
 });
