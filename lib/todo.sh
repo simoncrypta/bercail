@@ -198,7 +198,10 @@ _todo_job() {
 }
 
 todo_add() {
-  local title="" notes="" due="" issue="" repo="" target="" main="" state item line
+  local title="" notes="" due="" issue="" repo="" target="" main="" state item line rc
+  # bd as Shep runs it, with the brief's time and retries (lib/shep-context.sh).
+  # shellcheck disable=SC2034 # read by _shep_bd and _shep_bd_issue
+  local SHEP_BD_WAIT=10 SHEP_BD_TRIES=10
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --notes) notes="${2:-}"; shift 2 || shift $# ;;
@@ -231,8 +234,11 @@ todo_add() {
   elif [[ -n "$issue" ]]; then
     [[ "$issue" =~ ^[A-Za-z0-9._-]+$ ]] || { _todo_err "issue id '$issue' is neither a beads id nor a trail (trail:N)"; return 1; }
     # Before the backend: a todo must not point at an issue that is not there.
-    (cd "$main" && bd show "$issue" --json </dev/null >/dev/null 2>&1) \
-      || { _todo_err "bd does not know $issue in $main; pass its checkout with --repo"; return 1; }
+    # A bd that fails has printed its error.
+    rc=0
+    _shep_bd_issue "$main" "$issue" >/dev/null || rc=$?
+    ((rc != 1)) || { _todo_err "bd does not know $issue in $main; pass its checkout with --repo"; return 1; }
+    ((rc == 0)) || return 1
   fi
   # The job is local to the person's machine: the backend's reader gets the id only as a last line.
   [[ -z "$issue" ]] || notes="${notes:+$notes$'\n\n'}bercail: $issue in $(basename "$main")"
@@ -256,7 +262,7 @@ todo_add() {
       _todo_err "added, but bercail could not comment on $issue in $main; add the link by hand: bercail job comment $issue --repo $main"
       return 1
     fi
-  elif (cd "$main" && bd comment "$issue" "$line" </dev/null >/dev/null 2>&1); then
+  elif (cd "$main" && _shep_bd comment "$issue" "$line" </dev/null >/dev/null 2>&1); then
     printf 'linked on %s\n' "$issue"
   else
     _todo_err "added, but bd could not comment on $issue in $main; add the link by hand: bd comment $issue \"$line\""

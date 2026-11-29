@@ -76,14 +76,16 @@ case "$1 $2" in
   *) exit 2 ;;
 esac
 EOF
-  # bd answers show and comments from .beads/fake in the repo it runs in, and logs comment.
+  # bd answers show and comments from .beads/fake in the repo it runs in, a show
+  # it has not as real bd does, and logs comment.
   cat >"$BATS_TEST_TMPDIR/bin/bd" <<'EOF'
 #!/usr/bin/env bash
 printf 'bd %s in %s\n' "$*" "$PWD" >>"$LOG"
 dir="$PWD/.beads/fake"
 case "$1" in
   list) cat "$dir/list.json" 2>/dev/null || exit 1 ;;
-  show) cat "$dir/$2.json" 2>/dev/null || exit 1 ;;
+  show) cat "$dir/$2.json" 2>/dev/null \
+          || { printf '{"error":"no issues found matching the provided IDs","schema_version":1}\n'; exit 1; } ;;
   comments) cat "$dir/$2.comments.json" 2>/dev/null || printf '[]\n' ;;
   comment) jq -n --arg t "$3" '{author: "bercail", created_at: "2026-11-15T12:00:00Z", text: $t}' >>"$dir/$2.added" ;;
   *) exit 2 ;;
@@ -305,6 +307,46 @@ lesentiel:
   : >"$LOG"
   out="$(cd "$HOME/Work/app" && todo add "Create the login" --issue app-9 2>&1)" && fail "an unknown issue passed: $out"
   [[ "$out" == "bercail todo: bd does not know app-9 in $WORK/app; pass its checkout with --repo" ]] || fail "error: $out"
+  ! grep -q '^basecamp' "$LOG" || fail "basecamp ran: $(cat "$LOG")"
+  [[ ! -e "$LEDGER" ]] || fail "the ledger has an entry: $(cat "$LEDGER")"
+}
+
+@test "todo add --issue reads and comments the issue in the repo's own beads, not a store bercail inherited" {
+  basecamp_config
+  repo_with_issue app app-7 "Put the HA box on the tailnet"
+  mv "$BATS_TEST_TMPDIR/bin/bd" "$BATS_TEST_TMPDIR/bin/bd-now"
+  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "$1" "${BEADS_DIR-unset}" >>"$BATS_TEST_TMPDIR/bd-env"\nexec bd-now "$@"\n' >"$BATS_TEST_TMPDIR/bin/bd"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  BEADS_DIR="$BATS_TEST_TMPDIR/other/.beads" todo add "Create the tailnet login" --issue app-7 --repo "$HOME/Work/app" >/dev/null \
+    || fail "add"
+  [[ "$(cat "$BATS_TEST_TMPDIR/bd-env")" == "show unset
+comment unset" ]] || fail "bd ran with: $(cat "$BATS_TEST_TMPDIR/bd-env")"
+}
+
+@test "todo add --issue prints bd's error when bd gives no answer in time, and writes nothing" {
+  local out
+  basecamp_config
+  repo_with_issue app app-7 "Put the HA box on the tailnet"
+  printf '#!/usr/bin/env bash\nexec sleep 30\n' >"$BATS_TEST_TMPDIR/bin/bd"
+  out="$(todo add "Create the tailnet login" --issue app-7 --repo "$HOME/Work/app" 2>&1)" && fail "added with a silent bd: $out"
+  [[ "$out" == "bd show app-7 in $WORK/app failed: no answer within 10 seconds" ]] || fail "error: $out"
+  ! grep -q '^basecamp' "$LOG" || fail "basecamp ran: $(cat "$LOG")"
+  [[ ! -e "$LEDGER" ]] || fail "the ledger has an entry: $(cat "$LEDGER")"
+}
+
+@test "todo add --issue prints bd's error when another bd's maintenance holds the workspace, and writes nothing" {
+  local out
+  basecamp_config
+  repo_with_issue app app-7 "Put the HA box on the tailnet"
+  # Real bd 1.3's answer while the gate is held, every time.
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'EOF'
+#!/usr/bin/env bash
+printf '{"error":"a maintenance operation is running on this workspace; retry when it completes: workspacegate: held by another bd process: workspace gate busy"}\n'
+exit 1
+EOF
+  out="$(todo add "Create the tailnet login" --issue app-7 --repo "$HOME/Work/app" 2>&1)" && fail "added with a busy bd: $out"
+  [[ "$out" == "bd show app-7 in $WORK/app failed: a maintenance operation is running on this workspace; retry when it completes: workspacegate: held by another bd process: workspace gate busy" ]] \
+    || fail "error: $out"
   ! grep -q '^basecamp' "$LOG" || fail "basecamp ran: $(cat "$LOG")"
   [[ ! -e "$LEDGER" ]] || fail "the ledger has an entry: $(cat "$LEDGER")"
 }

@@ -75,13 +75,15 @@ EOF
 
 follower() { bash "$BATS_TEST_TMPDIR/follower.sh" "$@"; }
 
-# bd knows bc-1 only in $REPO. hc logs run's argv one per line and answers get/ls from the env.
+# bd knows bc-1 only in $REPO, and answers any other show as real bd does. hc
+# logs run's argv one per line and answers get/ls from the env.
 bg_standins() {
   REPO="$BATS_TEST_TMPDIR/repo"
   mkdir -p "$REPO"
   cat >"$BATS_TEST_TMPDIR/bin/bd" <<EOF
 #!/usr/bin/env bash
-[[ "\$PWD" == "$REPO" && "\$1 \$2" == "show bc-1" ]] || exit 1
+[[ "\$PWD" == "$REPO" && "\$1 \$2" == "show bc-1" ]] \\
+  || { printf '{"error":"no issues found matching the provided IDs","schema_version":1}\\n'; exit 1; }
 printf '%s\n' '[{"id":"bc-1","title":"Wait for CI on PR 12,\nthen merge it."}]'
 EOF
   cat >"$BATS_TEST_TMPDIR/bin/hc" <<'EOF'
@@ -458,6 +460,30 @@ EOF
   [[ "$out" == *"bd does not know bc-1 in $BATS_TEST_TMPDIR"*"--cwd"* ]] || fail "unknown issue: $out"
   out="$(shep bg 2>&1)" && fail "bg without an issue started"
   [[ "$out" == *"usage: bercail shep bg --issue ID"* ]] || fail "no issue: $out"
+  [[ ! -e "$HC_RUN_LOG" ]] || fail "hc run ran: $(cat "$HC_RUN_LOG")"
+}
+
+@test "shep bg prints bd's error when bd gives no answer in time, not that bd does not know the issue" {
+  local out
+  bg_standins
+  printf '#!/usr/bin/env bash\nexec sleep 30\n' >"$BATS_TEST_TMPDIR/bin/bd"
+  out="$(shep bg --issue bc-1 --cwd "$REPO" 2>&1)" && fail "bg with a silent bd started: $out"
+  [[ "$out" == "bd show bc-1 in $(cd "$REPO" && pwd -P) failed: no answer within 10 seconds" ]] || fail "error: $out"
+  [[ ! -e "$HC_RUN_LOG" ]] || fail "hc run ran: $(cat "$HC_RUN_LOG")"
+}
+
+@test "shep bg prints bd's error when another bd's maintenance holds the workspace, not that bd does not know the issue" {
+  local out
+  bg_standins
+  # Real bd 1.3's answer while the gate is held, every time.
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'EOF'
+#!/usr/bin/env bash
+printf '{"error":"a maintenance operation is running on this workspace; retry when it completes: workspacegate: held by another bd process: workspace gate busy"}\n'
+exit 1
+EOF
+  out="$(shep bg --issue bc-1 --cwd "$REPO" 2>&1)" && fail "bg with a busy bd started: $out"
+  [[ "$out" == "bd show bc-1 in $(cd "$REPO" && pwd -P) failed: a maintenance operation is running on this workspace; retry when it completes: workspacegate: held by another bd process: workspace gate busy" ]] \
+    || fail "error: $out"
   [[ ! -e "$HC_RUN_LOG" ]] || fail "hc run ran: $(cat "$HC_RUN_LOG")"
 }
 

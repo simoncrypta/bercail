@@ -299,18 +299,19 @@ shep_bg_list() {
 SHEP_TITLE_MAX=60
 
 # Title of beads issue or trail ID from DIR, one line, cut to SHEP_TITLE_MAX.
-# Fails when bd or Entire does not know the job there.
+# Status 1 when bd or Entire does not know the job there, or it has no title;
+# any other failure is _shep_bd_issue's, its error printed.
 _shep_issue_title() {
   local dir="$1" id="$2" raw
   if _shep_is_trail "$id"; then
     raw="$(_shep_job show "$id" --repo "$dir" --json 2>/dev/null </dev/null)" || return 1
   else
-    raw="$(cd "$dir" && _shep_bd show "$id" --json 2>/dev/null </dev/null)" || return 1
+    raw="$(_shep_bd_issue "$dir" "$id")" || return
   fi
   jq -er --argjson max "$SHEP_TITLE_MAX" '
     (if type == "array" then .[0] else . end).title // empty
     | gsub("[[:space:][:cntrl:]]+"; " ") | gsub("^ +| +$"; "")
-    | if length > $max then (.[0:($max - 1)] | gsub(" +$"; "")) + "…" else . end' <<<"$raw" 2>/dev/null
+    | if length > $max then (.[0:($max - 1)] | gsub(" +$"; "")) + "…" else . end' <<<"$raw" 2>/dev/null || return 1
 }
 
 # A background Shep: Pi on the lead's setup (guard and repo policy included) in
@@ -321,8 +322,10 @@ _shep_issue_title() {
 # --outlive-parent: a Shep restart does not drop the wait. --rm: `hc kill` is
 # the whole cleanup once it has reported.
 shep_bg() {
-  local issue="" cwd="$PWD" title name lead brief prompt stop="." out model ext guard main
+  local issue="" cwd="$PWD" title name lead brief prompt stop="." out model ext guard main rc=0
   local hc="${HC_BIN:-hc}" agent="$LOCAL_BIN/bercail-desk-agent"
+  # Shep waits on it, as on a brief: bd's time under load, and another bd's maintenance.
+  local SHEP_BD_WAIT=10 SHEP_BD_TRIES=10
   local -a cmd
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -336,8 +339,9 @@ shep_bg() {
   [[ -n "$issue" ]] || { _shep_err "usage: bercail shep bg --issue ID [--cwd DIR]"; return 1; }
   _shep_job_id_ok "$issue" || return 1
   cwd="$(cd "$cwd" 2>/dev/null && pwd -P)" || { _shep_err "no folder $cwd; pass the repo's checkout with --cwd"; return 1; }
-  title="$(_shep_issue_title "$cwd" "$issue")" \
-    || { _shep_err "$(_shep_job_unknown "$issue" "$cwd"); run it from the job's repo or pass --cwd"; return 1; }
+  title="$(_shep_issue_title "$cwd" "$issue")" || rc=$?
+  ((rc != 1)) || { _shep_err "$(_shep_job_unknown "$issue" "$cwd"); run it from the job's repo or pass --cwd"; return 1; }
+  ((rc == 0)) || return 1
   name="shep-bg-$(printf '%s' "${issue,,}" | tr -c 'a-z0-9_-' '-')"
   # Trail numbers repeat across projects: a trail's worker is named by its main
   # checkout too (a hash of its path, after a hint of its name), cut to fit hc's 32.
