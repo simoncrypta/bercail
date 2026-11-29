@@ -442,6 +442,18 @@ chart_of() {
   grep -q "^- Commit: $known " "$record" || fail "UPSTREAM.md names another commit than lib/deps.json ($known)"
 }
 
+@test "the statechart skill's upstream files are the ones UPSTREAM.md records, byte for byte" {
+  local dir="$ROOT/skills/statechart" sums="$BATS_TEST_TMPDIR/sha256sums" out unrecorded
+  grep -E '^[0-9a-f]{64}  ' "$dir/UPSTREAM.md" >"$sums" || fail "UPSTREAM.md records no sha256s"
+  out="$(cd "$dir" && sha256sum --check --quiet "$sums" 2>&1)" \
+    || fail "an upstream file is not the copy UPSTREAM.md records; copy upstream's in whole: $out"
+  # A file with no sum, past bercail's own, would pass as upstream's unchecked.
+  unrecorded="$(cd "$dir" && git ls-files -co --exclude-standard | grep -vxF -e SKILL.md -e UPSTREAM.md \
+    -e scripts/statechart-bstack -e scripts/tla-ts-java -e scripts/pi-chart.mjs -e scripts/graph.ts \
+    | grep -vxF -f <(cut -c67- "$sums") || true)"
+  [[ -z "$unrecorded" ]] || fail "UPSTREAM.md records no sha256 for: $unrecorded"
+}
+
 # --- the TLC cross-check -------------------------------------------------------
 
 # A copy of the repo's layout with this checkout's cross-check.sh and lockfile,

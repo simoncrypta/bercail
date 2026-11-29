@@ -32,5 +32,47 @@ diff -r "$d"/pstack/skills/statechart/references skills/statechart/references
 
 The only differences are bercail's four scripts. A newer commit is copied in whole,
 `SKILL.upstream.md` with it. Then update `SKILL.md`, the commit here and in
-`lib/deps.json`, and rerun `tests/statechart/shep-inbox/check.sh`. Upstream's suite
+`lib/deps.json`, the sha256s below (`sha256sum` run in `skills/statechart` on each
+upstream file), and rerun `tests/statechart/shep-inbox/check.sh`. Upstream's suite
 runs from its own checkout (`cd pstack/skills/statechart/scripts && npm test`).
+
+The sha256 of each upstream file at the commit, as `sha256sum` writes it from
+`skills/statechart`. `tests/statechart.bats` fails when a file differs from its
+sum, or when a file that is not bercail's has none:
+
+```
+bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e  LICENSE
+ca7b3e43b1ddc4fb2425a33960f9390357323a869e1d921b6e2aff4f3004d55e  SKILL.upstream.md
+8cca446eb0c8f87f2ef7b97c4b149f59aacdc153134b4217c4bcde09b10ac3c4  references/render.md
+aea4d8766d214e7fa08f4881f1037319655e75eb56652e1b6d5d4f13a162e3e1  scripts/backends/cfg.ts
+ce293d34ce3928d93329bd6d1a889d5722620008dae4339add79ef226c3f9b88  scripts/backends/mermaid.ts
+e2bedb855eb3806ec3fe7a7bfa49baa309fb4cf0da425b5fe1e0686268ce255a  scripts/backends/plain-text.ts
+730b4048578ab0468e1581f16fec60b246e321161effb68e481efb373f0f2501  scripts/backends/report.ts
+5eeab1e755f20a2c83b408c6503fdc9c6b10c971d8dedad3f912bd15f9763daf  scripts/frontends/config.ts
+cd2e681ff58c759ddeaa17c2f3d4af1f0c3e71273566be555187b5d0e7767dac  scripts/frontends/dot.ts
+eb0120e61a4004a435c7b7c46916da9dc8b2fa8696ed0d3eb64dc953fed3ab11  scripts/frontends/marks.ts
+36bfc6fb3ffa86897661efb2aa67bd95b55a4da9a3e952831f6e0668826b4b92  scripts/frontends/messages.ts
+450cdfc8d0577a96818ca3697efebbbf70b530a4ba7e3eee03cf1ba8d3f1a0fd  scripts/frontends/spec.ts
+7d083cf89b81c41556fc3fd5f07019886e0f6783c632475e7181ac4b81887367  scripts/frontends/trace.ts
+7c54be394b7a10f60591858a0f08fb1e8dc0941df1f38ede07fbe7719ff56da0  scripts/frontends/value.ts
+0d0a9d6b6d6da5a7c48851b86d9d041f22982404dda6288795a1715138d7008b  scripts/frontends/verdict.ts
+2c0af8939321c5aaed4b6ecac8ce6a98d0e6774d8bd15d4b02fe4f406b8c9620  scripts/frontends/view.ts
+5602beca4e4ac08421cfa07e4da989f0e75439f1d136cc923226909e771dc7ff  scripts/ir.ts
+defac41e4cbfca3044c5078c544a0667f857a610c500c5ec96cb3bfaeec7120b  scripts/janitor.ts
+058df69d1184029e55d7e81b4fd37a6dc8557c9208979fb7032482d5ab0db448  scripts/kill.ts
+2c36842f391275b0f343a38947560adee155fab4a744eacef1e595e9f07c4e3d  scripts/package.json
+dc8eeee09c3a9a0c060f32fb1d554e01bd80e5265751cdeb041ef3e19561b92a  scripts/passes/annotate.ts
+b5ef402369c5e7846be1fd39165e95cbfe715fc36eb9331a0401b26523c539c9  scripts/passes/label.ts
+8977dddc6c93bb2e3914d5b50760eb66876107ba51e2b8cf9e18611b4c40c89c  scripts/passes/lift.ts
+07d459385849aa35834040bf34e279c39baba68244ec9da17c57703a6ee8e2d4  scripts/passes/loop-check.ts
+9af1066b007ef86cb05c5e278eef09f090f1e46eb91d356e5146edbd4fee4ec7  scripts/passes/paths.ts
+b52b38f926814937b733221b40bd31075a69a2fb91ecbce2164752a8684bc5d6  scripts/passes/reach.ts
+8a6e0618740a14bb7048f6563b4324958177f4685d4d6d90364cc6245b1498b4  scripts/passes/region-check.ts
+d740ebfdbb5ec7b4984412a635a596b43af7a77b8bcb49a1463c8afa75299f72  scripts/passes/regions.ts
+8aa8d9295ab6762f7f2ffae91a0aee98b1a1314747c875edba4598fdab8ed543  scripts/pipeline.ts
+fb6ec4a1835a15e6e72df28bb932b8df5a4c04c5de6f9c270fd63ff5cd148dc7  scripts/run.ts
+aeffb7077850fd4c225e3d18049ca6ed7b988cf48e88cd8463526a7feaa74d13  scripts/statechart
+5d5feff7d78204c828a8e30d531d23419234a81a7149dc3e48efb08dd770d6c1  scripts/statechart.ts
+6bb2af53f7b251328e6117cd4fb761468dc4d4b96085d31a19304ccb73c32cc1  scripts/tsconfig.json
+1f18ed5ef806982e05e8a40fc217e88257700b28b63cb4acbd647872f85f782b  scripts/worker.ts
+```
