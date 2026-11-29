@@ -9,7 +9,7 @@ Post-install CLI (bercail):
   help          This help
   install       Full install from the release mise or packslip unpacked;
                 --client MACHINE installs only the Herdr app half, for bercail on MACHINE
-  doctor        Check dependencies, integration, leftover scratch, /tmp use, test slots and routines (and Entire, in a repo that uses it);
+  doctor        Check dependencies, integration, the shell's first pi, leftover scratch, /tmp use, test slots and routines (and Entire, in a repo that uses it);
                 on a client, the Herdr app half and that the backend runs this version
   bstack        bercail's Pi setup: status | setup
   scratch       Each agent's TMPDIR (~/.cache/bercail/scratch/<pid>, leased by .<pid>): sweep [--dry-run] [--days N]

@@ -139,11 +139,19 @@ desk_resume_command() {
 # API. Asked in the desk's folder, where the resume line runs it: a shim (mise)
 # picks its Pi by folder. Pi 0.75 prints its version on stderr.
 _desk_pi_unfit() {
-  local cwd="$1" pi="$2" out v min
+  local cwd="$1" pi="$2" out status=0
   [[ -f "$pi" && -x "$pi" ]] || { printf 'is gone'; return 0; }
+  out="$(cd "$cwd" 2>/dev/null && _git_backend_bounded 10 "$pi" --version </dev/null 2>&1)" || status=$?
+  _desk_pi_version_unfit "$status" "$out"
+}
+
+# Why a Pi whose --version exited $1 and printed $2 cannot run a desk's lead, or
+# nothing.
+_desk_pi_version_unfit() {
+  local v min
+  [[ "$1" == 0 ]] || { printf 'fails on --version'; return 0; }
   min="$(dep_min pi)"
-  out="$(cd "$cwd" 2>/dev/null && _git_backend_bounded 10 "$pi" --version </dev/null 2>&1)" || { printf 'fails on --version'; return 0; }
-  v="$(parse_version "$out")" || { printf 'gives no version for --version'; return 0; }
+  v="$(parse_version "$2")" || { printf 'gives no version for --version'; return 0; }
   version_at_least "$v" "$min" || printf 'is Pi %s, older than the %s bercail needs' "$v" "$min"
 }
 
@@ -859,6 +867,86 @@ remove_desk_restore() {
     run systemctl --user disable bercail-desk-restore.service || true
     run rm -f "$DESK_RESTORE_UNIT"
   fi
+}
+
+# What a new desk's shell finds: bash code that the interactive shell runs once
+# its rc files have, in the folder and environment they leave. It writes the
+# file on PATH a desk records (type -P), made absolute, and a NUL, then the exit
+# status and output of its --version, to the file DESK_PI_PROBE_TO names. A NUL
+# alone: no pi.
+# shellcheck disable=SC2016 # expanded by that bash
+DESK_PI_PROBE='p="$(type -P pi)" || { printf "\0" >"$DESK_PI_PROBE_TO"; exit 0; }
+[[ "$p" == /* ]] || p="$PWD/$p"
+v="$("$p" --version </dev/null 2>&1)" && s=0 || s=$?
+printf "%s\0%s\n%s" "$p" "$s" "$v" >"$DESK_PI_PROBE_TO"'
+DESK_SHELL_WAIT=10
+
+# Runs DESK_PI_PROBE in interactive shell $1, started in HOME, on this bash (the
+# shell's PATH may have none), its answer in file $2. The file, not a pipe: a job the rc leaves running would hold a pipe
+# open. Off the terminal (an interactive bash in a background group stops for
+# the tty), for at most DESK_SHELL_WAIT seconds; then what is left in its
+# process group is ended.
+_desk_shell_probe() {
+  local leader
+  leader="$(mktemp)" || return 0
+  # shellcheck disable=SC2016 # expanded by sh, then by the shell
+  (cd "$HOME" && DESK_PI_PROBE="$DESK_PI_PROBE" DESK_PI_PROBE_TO="$2" DESK_PI_PROBE_BASH="$BASH" timeout -k 1 "$DESK_SHELL_WAIT" \
+    setsid sh -c 'echo "$$" >"$1"; shift; exec "$@"' sh "$leader" "$1" -ic 'exec "$DESK_PI_PROBE_BASH" -c "$DESK_PI_PROBE"' \
+    </dev/null >/dev/null 2>&1) || true
+  [[ ! -s "$leader" ]] || kill -KILL -- "-$(<"$leader")" 2>/dev/null || true
+  rm -f "$leader"
+}
+
+# A hint at where folder $2 comes from: FILE:LINE of the last uncommented line
+# of ~/.bashrc or ~/.zshrc, for shell $1, that names PATH and the folder, written
+# out or under $HOME, ${HOME} or ~. Not proof: the rc may set PATH another way.
+_desk_path_hint() {
+  local rc dir="$2" rel n
+  local -a forms=(-e "$dir")
+  case "${1##*/}" in
+    bash | zsh) rc="$(shell_rc_for "${1##*/}")" ;;
+    *) return 0 ;;
+  esac
+  [[ -f "$rc" ]] || return 0
+  if [[ "$dir" == "$HOME"/* ]]; then
+    rel="${dir#"$HOME"}"
+    # shellcheck disable=SC2016 # the rc's own words
+    forms+=(-e "\$HOME$rel" -e "\${HOME}$rel" -e "~$rel")
+  fi
+  n="$(grep -nF "${forms[@]}" "$rc" | grep -v '^[0-9]*:[[:space:]]*#' | grep PATH | tail -n 1 | cut -d: -f1)" || true
+  [[ -z "$n" ]] || printf '%s:%s' "$rc" "$n"
+}
+
+# The first pi an interactive $SHELL finds is the one a new desk records. An rc
+# line that puts an old Pi first (a pi-node or nvm folder) breaks those desks:
+# name that pi, its version, its folder, and the rc line that likely adds it. A
+# warning: restart and restore fall back to bercail's own pi.
+doctor_desk_pi() {
+  local shell="${SHELL:-/bin/bash}" name result pi="" status="" out="" got="" why hint
+  name="${shell##*/}"
+  if ! command -v setsid >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
+    log "  unchecked  an interactive $name's pi: starting one off the terminal needs setsid and timeout"
+    return 0
+  fi
+  result="$(mktemp)" || return 0
+  _desk_shell_probe "$shell" "$result"
+  { IFS= read -r -d '' pi && got=1 && IFS= read -r status && out="$(cat)"; } <"$result" || true
+  rm -f "$result"
+  if [[ -z "$got" || ( -n "$pi" && ! "$status" =~ ^[0-9]+$ ) ]]; then
+    log "  unchecked  an interactive $name's pi: $shell -ic gave no answer within $DESK_SHELL_WAIT s"
+    return 0
+  fi
+  if [[ -z "$pi" ]]; then
+    log "  warning  an interactive $name finds no pi: a desk started from it has none"
+    return 0
+  fi
+  why="$(_desk_pi_version_unfit "$status" "$out")"
+  if [[ -z "$why" ]]; then
+    log "  ok  $name's first pi $pi (desks record it)"
+    return 0
+  fi
+  hint="$(_desk_path_hint "$shell" "${pi%/*}")"
+  log "  warning  $name's first pi $pi $why; ${pi%/*} is on its PATH${hint:+ (see $hint)}, and desks record that pi (put Pi $(dep_min pi) or newer ahead of it)"
 }
 
 doctor_desk_restore() {
