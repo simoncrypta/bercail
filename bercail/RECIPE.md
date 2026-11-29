@@ -124,12 +124,16 @@ is which of `shep` and `work` is hidden.
   hides `shep-routines`, under Decisions in the same column (each min 120,
   sharing its height evenly when both show), hidden at first: a 32px
   row ("Routines", the counts, "scheduler ticked HH:MM" or, in `blocked`,
-  that it is not running), then a card per routine (`chrome` fill, 1px
-  `border`, radius 8): the name semibold, the schedule in `dim`, the state
+  that it is not running); when some need a look, a line in `blocked`
+  ("Needs a look: my-check, paused after 3 failures in a row", or the names
+  of several, each one's problem in its tooltip) with **Show** (`raised`) to
+  scroll to each in turn; then a card
+  per routine in config order (`chrome` fill, 1px `border`, radius 8): the
+  name semibold, the schedule in `dim`, the state
   word (`working` running, `unknown` paused, `blocked` invalid or
   unreadable), what is wrong in `blocked`, the next run, the last run, up to
   3 new or changed findings in `foreground`, and an **Ask Shep** button
-  (`raised`) that opens a text field with **Send** and **Cancel**.
+  (`raised`) that opens a text field with **Send** and **Cancel** (Esc).
 - **Sidebar**, 268px wide (min 44, max 480, not resizable), `chrome`
   background. Herdr's own brand row (46px); the **Shep row** (44px): in the
   Shep view a selected (`selected`) row with an 18px `solid` tile "S",

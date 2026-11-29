@@ -730,6 +730,20 @@ function routinesCount(list) {
     .join(" · ");
 }
 
+// The routines that need a look: each one with a problem (routineWords), in config order.
+// A pause alone is not one. The line names one with its problem, several by name; its
+// tooltip (`all`) gives each one's problem, for a column too narrow for the line.
+function routinesLook(list) {
+  const bad = list.map((r) => [r.name, routineWords(r).problem]).filter(([, p]) => p);
+  const names = bad.map(([n]) => n);
+  const text = !bad.length
+    ? null
+    : bad.length === 1
+      ? `${names[0]}, ${bad[0][1]}`
+      : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return { names, text, all: bad.map(([n, p]) => `${n}, ${p}`).join("\n") };
+}
+
 function checkBercail() {
   S.check ??= readBackend()
     .then(() =>
@@ -811,6 +825,9 @@ export default class BercailShep extends View {
       this.asking = null; // { name, input }: the routine whose Ask Shep field is open
       this.sending = false;
       this.notes = {}; // name -> { text, error }: how its last ask went
+      this.scroll = ScrollHandle.new();
+      this.reveal = null; // the routine Show scrolls into view on the next render
+      this.shown = null; // the routine Show revealed last: the next Show goes on from it
       cx.spawn(async (cx) => {
         for (;;) {
           await nextRoutines();
@@ -1121,6 +1138,12 @@ export default class BercailShep extends View {
   routines(t) {
     const list = R.view?.routines ?? [];
     const loop = R.view?.loop;
+    const look = routinesLook(list);
+    // Show and Ask Shep scroll their card into view once. The cards stay in config order, so
+    // a reload never reorders them under an open field.
+    const at = list.findIndex((r) => r.name === this.reveal);
+    if (at >= 0) this.scroll.scroll_to_item(at);
+    this.reveal = null;
     const say = (text, color = t.dim) => div().px(12).py(6).text_color(color).child(text);
     return v_flex()
       .id("routines-root")
@@ -1159,6 +1182,37 @@ export default class BercailShep extends View {
             ),
           ),
       )
+      .when(Boolean(look.text), (el) =>
+        el.child(
+          h_flex()
+            .px(12)
+            .pb(4)
+            .gap(8)
+            .items_center()
+            .child(
+              div()
+                .id("routines-look")
+                .flex_1()
+                .truncate()
+                .text_color(t.blocked)
+                .tooltip(look.all)
+                .child(`Needs a look: ${look.text}`),
+            )
+            .child(
+              div()
+                .id("routines-show")
+                .flex_none()
+                .px(8)
+                .rounded(5)
+                .bg(t.raised)
+                .text_color(t.foreground)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover))
+                .on_click((_e, cx) => this.showNext(look.names, cx))
+                .child("Show"),
+            ),
+        ),
+      )
       .when(Boolean(R.error), (el) => el.child(say(`Can't read the routines: ${R.error}`, t.blocked)))
       .when(!list.length && !R.error, (el) =>
         el.child(
@@ -1174,8 +1228,17 @@ export default class BercailShep extends View {
           .pb(10)
           .gap(8)
           .overflow_y_scrollbar()
+          .track_scroll(this.scroll)
           .children(list.map((r) => this.routineCard(t, r))),
       );
+  }
+
+  // Show: the next routine that needs a look after the one shown last, from the first again
+  // after the last.
+  showNext(names, cx) {
+    this.reveal = names[(names.indexOf(this.shown) + 1) % names.length];
+    this.shown = this.reveal;
+    cx.notify();
   }
 
   routineCard(t, r) {
@@ -1247,6 +1310,11 @@ export default class BercailShep extends View {
           h_flex()
             .gap(6)
             .items_center()
+            .on_key_down((e, cx) => {
+              if (e.keystroke !== "escape") return;
+              cx.stop_propagation();
+              this.cancelAsk(cx);
+            })
             .child(div().flex_1().child(Input.new(asking.input)))
             .child(
               button(`routine-send-${r.name}`, this.sending ? "Sending…" : "Send", !this.sending, (_e, cx) =>
@@ -1258,13 +1326,15 @@ export default class BercailShep extends View {
       );
   }
 
-  // Ask Shep: a field for the person's words about this routine, with the keyboard in it.
+  // Ask Shep: a field for the person's words about this routine, with the keyboard in it,
+  // scrolled into view on a card at the list's edge.
   ask(name, cx) {
     if (this.sending) return;
     this.asking?.input.release();
     const input = InputState.new({ placeholder: "What should change: its schedule, what it runs, pause or resume…" });
     input.on("submit", (_e, cx) => this.send(cx));
     this.asking = { name, input };
+    this.reveal = name;
     input.focus();
     cx.notify();
   }

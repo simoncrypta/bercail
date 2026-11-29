@@ -55,6 +55,7 @@ const el = () => {
       if (k === "on_click") t.click = a[0];
       if (k === "on_key_down") t.key = a[0];
       if (k === "border_color") t.border = a[0];
+      if (k === "tooltip") t.tooltip = a[0];
       if (k === "child" && typeof a[0] === "string") (t.text ??= []).push(a[0]);
       if (k === "on_mouse_down" || k === "on_mouse_up") t[`${k}:${a[0]}`] = a[1];
       if (k === "on_window_mouse_move") t.windowMove = a[0];
@@ -1876,9 +1877,9 @@ for (const want of [
 // Only what was new or changed, and a paused routine has no next run.
 if (all.some((x) => /^same /.test(x))) fail(`a same finding is listed: ${JSON.stringify(all)}`);
 if (all.filter((x) => x.startsWith("next ")).length !== 1) fail(`next runs: ${all.filter((x) => x.startsWith("next "))}`);
-// The panel's one action is Ask Shep, on each routine Shep's inbox can name; it never runs a routine.
+// The panel's actions are Show and Ask Shep, on each routine Shep's inbox can name; it never runs a routine.
 eq(els.filter((e) => e.click).map((e) => e.id),
-  ["routine-ask-cleanup", "routine-ask-my-check", "routine-ask-issues", "routine-ask-broken"], "buttons");
+  ["routines-show", "routine-ask-cleanup", "routine-ask-my-check", "routine-ask-issues", "routine-ask-broken"], "buttons");
 eq(routineWords(ROUTINE("new")).last, "never run", "a routine that never ran");
 // Findings from an earlier run than the last are dated; past 3, the rest are counted.
 const many = routineWords(ROUTINE("many", { last: RUN("skipped", { id: "later", reason: "quiet", counts: { found: 4, new: 0, changed: 0 } }),
@@ -1942,6 +1943,10 @@ const r = copy("routines");
 for (let i = 0; i < 5; i++) await tick();
 const render = () => { els.length = 0; r.render(cx); };
 const el = (id) => (render(), els.find((e) => e.id === id));
+globalThis.herdr.scrolls = [];
+el("routine-ask-my-check").click(null, cx);
+render();
+eq(globalThis.herdr.scrolls, [1], "Ask Shep scrolls its card into view");
 el("routine-ask-cleanup").click(null, cx);
 const field = (render(), els.find((e) => e.input));
 if (!field?.input.focused) fail("Ask Shep must open a field with the keyboard in it");
@@ -1975,5 +1980,90 @@ if (els.some((e) => e.input)) fail("Cancel must close the field");
 // Nothing but the list and the asks ran: no pause, resume or run.
 const ran = globalThis.herdr.execs.filter((e) => e[0] === "bash" && !/routine (list --json|ask)|command -v bercail/.test(e[2] ?? ""));
 eq(ran, [], "other commands");
+EOF
+}
+
+@test "the Routines panel names the routines that need a look, and Show reveals each in turn" {
+  mod_case <<'EOF'
+setup({ exec: routinesExec(ROUTINES_VIEW) });
+const r = copy("routines");
+for (let i = 0; i < 3; i++) await tick();
+const render = () => { els.length = 0; r.render(cx); };
+// The routines read afresh, as the 30 s reload does: every copy shares the list.
+const reload = async (routines) => {
+  globalThis.herdr.exec = routinesExec({ ...ROUTINES_VIEW, routines });
+  copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  render();
+};
+render();
+// A pause after failures and the invalid entries need a look; issues, paused by hand, does not.
+if (!texts().includes("Needs a look: my-check, broken and _odd")) fail(`no look line: ${JSON.stringify(texts())}`);
+// Its tooltip gives each one's problem, for a column too narrow for the line.
+eq(els.find((e) => e.id === "routines-look")?.tooltip, "my-check, paused after 3 failures in a row\nbroken, no run or command\n" +
+  "_odd, a name is letters, digits, - and _, at most 64 of them", "the line's tooltip");
+const show = () => (render(), els.find((e) => e.id === "routines-show"));
+globalThis.herdr.scrolls = [];
+for (let i = 0; i < 4; i++) { show().click(null, cx); render(); }
+// my-check, broken and _odd are cards 1, 3 and 4 in config order; then my-check again.
+eq(globalThis.herdr.scrolls, [1, 3, 4, 1], "Show reveals each in turn");
+render();
+eq(globalThis.herdr.scrolls.length, 4, "a render without Show scrolls nothing");
+// One routine is named with its problem; none, no line and no Show.
+const [cleanup, myCheck, issues] = ROUTINES_VIEW.routines;
+await reload([cleanup, myCheck, issues]);
+if (!texts().includes("Needs a look: my-check, paused after 3 failures in a row")) fail(`one: ${JSON.stringify(texts())}`);
+await reload([cleanup, issues]);
+if (texts().some((x) => x.startsWith("Needs a look")) || els.some((e) => e.id === "routines-show"))
+  fail(`a look line with nothing to look at: ${JSON.stringify(texts())}`);
+EOF
+}
+
+@test "a reload that changes the routines' states keeps config order and the open Ask Shep field on its card" {
+  mod_case <<'EOF'
+setup({ exec: routinesExec(ROUTINES_VIEW) });
+const r = copy("routines");
+for (let i = 0; i < 3; i++) await tick();
+const render = () => { els.length = 0; r.render(cx); };
+const isCard = (e) => /^routine-/.test(e.id ?? "") && !/^routine-(list|ask-|send-|cancel-)/.test(e.id);
+render();
+els.find((e) => e.id === "routine-ask-issues").click(null, cx);
+// cleanup is paused after failures now and issues fails: neither moves up.
+const [cleanup, myCheck, issues, ...rest] = ROUTINES_VIEW.routines;
+globalThis.herdr.exec = routinesExec({ ...ROUTINES_VIEW, routines: [
+  { ...cleanup, paused: true, failures: 3 }, myCheck, { ...issues, running: false, paused: false, failures: 1 }, ...rest] });
+copy("routines");
+for (let i = 0; i < 3; i++) await tick();
+render();
+if (!texts().includes("failed 1 time in a row")) fail(`not reloaded: ${JSON.stringify(texts())}`);
+eq(els.filter(isCard).map((e) => e.id),
+  ["routine-cleanup", "routine-my-check", "routine-issues", "routine-broken", "routine-_odd"], "order");
+const field = els.findIndex((e) => e.input);
+eq(els.slice(0, field).findLast(isCard)?.id, "routine-issues", "the field's card");
+EOF
+}
+
+@test "Esc in Ask Shep's field cancels it and sends nothing" {
+  mod_case <<'EOF'
+setup({ exec: routinesExec(ROUTINES_VIEW) });
+const r = copy("routines");
+for (let i = 0; i < 3; i++) await tick();
+const render = () => { els.length = 0; r.render(cx); };
+render();
+els.find((e) => e.id === "routine-ask-cleanup").click(null, cx);
+render();
+const field = els.find((e) => e.input).input;
+field.set_value("run it at 08:00");
+// The row around the field hears its keys: a letter is the field's, Esc is Cancel.
+let stopped = 0;
+const kx = { ...cx, stop_propagation: () => stopped++ };
+els.find((e) => e.key)?.key({ key: "a", keystroke: "a" }, kx);
+render();
+if (!els.some((e) => e.input) || stopped) fail("a letter must stay with the field");
+els.find((e) => e.key)?.key({ key: "escape", keystroke: "escape" }, kx);
+render();
+if (els.some((e) => e.input)) fail("Esc must close the field");
+if (!field.released || stopped !== 1) fail(`released ${field.released}, stopped ${stopped}`);
+eq(asks().length, 0, "asks");
 EOF
 }
