@@ -697,18 +697,71 @@ check_agrees() {
   jq -e 'all(.spaces[]; .id != "sp-alpha")' "$STATE/herdr.json" >/dev/null || fail "the space closes"
 }
 
-@test "cleanup signals no process it did not find, one started as it stopped the rest, and keeps the worktree" {
-  local out wt pids="$BATS_TEST_TMPDIR/pids" first late
+# exiting STEM SECONDS: a script that waits on a child, writes STEM-ready.pid
+# once its trap is set and, on TERM, leaves a sleep of SECONDS in its folder,
+# as a trap's rm does on the way out, writes its pid to STEM.pid, and ends.
+exiting() {
+  cat >"$BATS_TEST_TMPDIR/exiting.sh" <<'EOF'
+trap '(exec sleep "$2") & echo $! >"$1.pid"; exit' TERM
+sleep 30 & echo $! >"$1-ready.pid"
+wait
+EOF
+  printf '%s' "$BATS_TEST_TMPDIR/exiting.sh"
+}
+
+@test "cleanup signals no process it did not find, one started as it stopped the rest, and keeps the worktree when it outlives the wait" {
+  local out wt first late
   desk_space alpha
   wt="$WORK/widgets.alpha"
   export BERCAIL_PROC_DIR=/proc
-  # On TERM it starts another there, and ends.
-  first="$(in_worktree "$wt" bash -c 'trap "(exec sleep 30) & echo \$! >>$1; exit" TERM; while :; do sleep 0.1; done' respawn "$pids")"
+  first="$(in_worktree "$wt" setsid bash "$(exiting)" "$BATS_TEST_TMPDIR/late" 30)"
+  pid_of late-ready >/dev/null
   if out="$("$BERCAIL" cleanup "$wt" 2>&1)"; then fail "cleanup removes it with a process it never saw: $out"; fi
-  late="$(tail -1 "$pids")"
+  late="$(pid_of late)"
   assert_has "$out" "cleanup stopped: process $late (sleep) still runs in $wt after it sent TERM to process $first (bash)" "the reason"
   running "$late" || fail "the one it did not find is not signalled"
   [[ -d "$wt/.bercail" ]] || fail "the worktree stays"
+}
+
+@test "cleanup waits for one that a process it sent TERM leaves on its way out, in a session of their own" {
+  local out wt first late
+  desk_space alpha
+  wt="$WORK/widgets.alpha"
+  export BERCAIL_PROC_DIR=/proc
+  first="$(in_worktree "$wt" setsid bash "$(exiting)" "$BATS_TEST_TMPDIR/late" 1)"
+  pid_of late-ready >/dev/null
+  out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "cleanup stops on one still on its way out: $out"
+  late="$(pid_of late)"
+  assert_has "$out" "stopped process $first (bash)" "the report names what it stopped"
+  [[ "$out" != *"process $late "* ]] || fail "the one it waited for is not named: $out"
+  [[ ! -e "$wt" ]] || fail "the worktree is gone"
+}
+
+@test "cleanup refuses at once one that starts as it stops the rest, in a session another process outside the worktree shares" {
+  local out wt first late
+  desk_space alpha
+  wt="$WORK/widgets.alpha"
+  export BERCAIL_PROC_DIR=/proc
+  # The session's leader waits outside the worktree; it could have started the late one too.
+  in_worktree "$BATS_TEST_TMPDIR" setsid bash -c '(cd "$1" && exec bash "$2" "$3" 3) & echo $! >"$4"; wait' \
+    sh "$wt" "$(exiting)" "$BATS_TEST_TMPDIR/late" "$BATS_TEST_TMPDIR/first.pid" >/dev/null
+  first="$(pid_of first)"
+  pid_of late-ready >/dev/null
+  if out="$("$BERCAIL" cleanup "$wt" 2>&1)"; then fail "cleanup waits out one it cannot tie to what it stopped: $out"; fi
+  late="$(pid_of late)"
+  assert_has "$out" "cleanup stopped: process $late (sleep) still runs in $wt after it sent TERM to process $first (bash)" "the reason"
+  running "$late" || fail "the one it did not find is not signalled"
+  [[ -d "$wt/.bercail" ]] || fail "the worktree stays"
+}
+
+@test "cleanup's session census takes no process that vanished as it read /proc for a member" {
+  local proc="$BATS_TEST_TMPDIR/proc" rest out
+  rest="$(printf '0 %.0s' {1..15})"
+  # 100 leads its session alone; 101 ended between the folder list and its stat.
+  mkdir -p "$proc/100" "$proc/101"
+  printf '100 (bash) S 1 100 100 %s5000 0\n' "$rest" >"$proc/100/stat"
+  out="$(BERCAIL_PROC_DIR="$proc" bash -c 'source "$1/lib/cleanup.sh" && _cleanup_sessions "100 5000 bash"' census "$ROOT")"
+  assert_eq "100 " "$out" "the session 100 alone is in"
 }
 
 @test "cleanup spares every live terminal's process in the worktree, with no space on it, or one that came as it ended the last" {

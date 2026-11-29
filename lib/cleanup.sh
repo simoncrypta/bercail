@@ -340,8 +340,9 @@ _cleanup_wait_dying() {
     [$t] | grow | .[1:][]' <<<"$2")
 }
 
-# Field $2 of process $1's stat after its name (0 its state, 1 its parent, 19
-# its start); status 1 once it is gone, or a zombie, which has no folder.
+# Field $2 of process $1's stat after its name (0 its state, 1 its parent, 3
+# its session, 19 its start); status 1 once it is gone, or a zombie, which has
+# no folder.
 _cleanup_proc_field() {
   local stat
   local -a f
@@ -410,10 +411,12 @@ _cleanup_running() {
 # start time it was found with. Prints "stopped <line>" for each it sent TERM;
 # status 1, adding "left <line>" for what runs there then, when one outlives
 # KILL by 2 seconds or one it did not find started there: that one is not
-# signalled unseen.
+# signalled unseen. Each still there gets 5 seconds to end first when its
+# session held only those it found, as a trap's rm on its way out does.
 _cleanup_stop() {
-  local list sent="" pid start name sig wait deadline
+  local list pid start name sig wait deadline sids="" sent=""
   list="$(_cleanup_procs "$@")"
+  [[ -z "$list" ]] || sids=" $(_cleanup_sessions "$list")"
   for sig in TERM:5 KILL:2; do
     wait="${sig#*:}" sig="${sig%:*}"
     _cleanup_running "$list" || break
@@ -425,8 +428,43 @@ _cleanup_stop() {
     while _cleanup_running "$list" && ((SECONDS < deadline)); do sleep 0.1; done
   done
   printf '%s' "$sent"
-  name="$(_cleanup_procs "$@")"
-  [[ -z "$name" ]] || { sed 's/^/left /' <<<"$name"; return 1; }
+  deadline=$((SECONDS + 5))
+  while list="$(_cleanup_procs "$@")" && [[ -n "$list" ]]; do
+    ((SECONDS < deadline)) && _cleanup_kin "$list" "$sids" || { sed 's/^/left /' <<<"$list"; return 1; }
+    sleep 0.1
+  done
+}
+
+# The sessions of the _cleanup_procs lines $1 that no other process, of any
+# user, was seen in: one that starts in such a session later descends from
+# them, even once its parent has exited. A session that also holds a sibling
+# job, a terminal, cleanup itself, or a child newer than the list is not one.
+# One walk of /proc, so best effort: a member that exits during it unseen
+# could leave a successor.
+_cleanup_sessions() {
+  local dir stat pid start name
+  local -a f
+  local -A found=() own=() shared=()
+  while read -r pid start name; do [[ -z "$pid" ]] || found[$pid]="$start"; done <<<"$1"
+  for dir in "${BERCAIL_PROC_DIR:-/proc}"/[0-9]*; do
+    stat=""
+    { IFS= read -r -d '' stat <"$dir/stat" || [[ -n "$stat" ]]; } 2>/dev/null || continue
+    read -ra f <<<"${stat##*) }"
+    [[ "${f[0]:-Z}" != Z && "${f[3]:-}" =~ ^[0-9]+$ && "${f[19]:-}" =~ ^[0-9]+$ ]] || continue
+    pid="${dir##*/}"
+    if [[ "${found[$pid]:-}" == "${f[19]:-}" ]]; then own[${f[3]}]=1; else shared[${f[3]}]=1; fi
+  done
+  for pid in "${!own[@]}"; do [[ -n "${shared[$pid]:-}" ]] || printf '%s ' "$pid"; done
+}
+
+# True when each process of the _cleanup_procs lines $1 still there is in one
+# of the sessions $2 lists.
+_cleanup_kin() {
+  local pid start name sid
+  while read -r pid start name; do
+    sid="$(_cleanup_proc_field "$pid" 3)" || continue
+    [[ "$2 " == *" $sid "* ]] || return 1
+  done <<<"$1"
 }
 
 # What a cleanup that stops partway leaves: the terminals it ended ($2...),
