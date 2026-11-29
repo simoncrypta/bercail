@@ -6,14 +6,16 @@
 # routes live in todo.json beside config.toml, written only by `bercail todo
 # target` and `route`; an old [todo] backend in config.toml is the target
 # "config". lib/todo/<backend>.sh defines todo_<backend>_owns, _target, _check,
-# _add, _list, _show and _complete, and reads its target's fields from
+# _add, _list, _show, _complete and _supersede, and reads its target's fields from
 # TODO_TARGET_JSON. Callers go through _todo_call, so a new backend touches no
-# caller.
+# caller. _supersede ID NOTE takes a todo off the list with NOTE on it,
+# without marking it done.
 #
 #   bercail todo add "TITLE" [--notes TEXT] [--due YYYY-MM-DD] [--issue ID] [--repo DIR] [--target NAME]
 #   bercail todo list [--target NAME] [--json]
 #   bercail todo show ID [--target NAME]
 #   bercail todo done ID [--target NAME]
+#   bercail todo supersede ID (--by ID | --reason TEXT | both) [--target NAME]
 #   bercail todo target add NAME URL [--backend NAME] [--create "LIST"] [--json] | list [--json] | show NAME [--json] | rm NAME
 #   bercail todo route REPO TARGET | --default TARGET | --rm REPO | --rm --default
 #
@@ -26,7 +28,7 @@
 # shellcheck source=lib/git-backend.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
 
-TODO_USAGE='usage: bercail todo add "TITLE" [--notes TEXT] [--due YYYY-MM-DD] [--issue ID] [--repo DIR] [--target NAME] | list [--target NAME] [--json] | show ID [--target NAME] | done ID [--target NAME] | target add|list|show|rm | route REPO TARGET'
+TODO_USAGE='usage: bercail todo add "TITLE" [--notes TEXT] [--due YYYY-MM-DD] [--issue ID] [--repo DIR] [--target NAME] | list [--target NAME] [--json] | show ID [--target NAME] | done ID [--target NAME] | supersede ID (--by ID | --reason TEXT | both) [--target NAME] | target add|list|show|rm | route REPO TARGET'
 TODO_TARGET_USAGE='usage: bercail todo target add NAME URL [--backend NAME] [--create "LIST"] [--json] | list [--json] | show NAME [--json] | rm NAME'
 TODO_ROUTE_USAGE='usage: bercail todo route REPO TARGET | route --default TARGET | route --rm REPO | route --rm --default'
 # Seconds a backend call may take; the board gives each target less (Shep's
@@ -39,8 +41,10 @@ _todo_err() {
 }
 
 # One JSON line per todo bercail added ({at, target, backend, id, url, title,
-# issue, repo}), and one per todo Shep marked done ({at, target, backend, id,
-# done: true}). Lines from before targets have no target: they are "config"'s.
+# issue, repo}), one per todo Shep marked done ({at, target, backend, id,
+# done: true}), and one per todo the plan dropped ({at, target, backend, id,
+# title, superseded: true, by, reason}). Lines from before targets have no target:
+# they are "config"'s.
 todo_ledger_file() {
   printf '%s/bercail/todos.jsonl' "${XDG_STATE_HOME:-$HOME/.local/state}"
 }
@@ -166,14 +170,14 @@ _todo_route() {
 }
 
 # The ledger's live entries for the loaded target: each todo bercail added
-# that Shep has not marked done, as a JSON array.
+# that Shep has not marked done or superseded, as a JSON array.
 _todo_ledger_open() {
   local file
   file="$(todo_ledger_file)"
   [[ -f "$file" ]] || { printf '[]'; return 0; }
   jq -ncR --arg t "$TODO_TARGET" '[inputs | fromjson? | select(type == "object" and (.target // "config") == $t and (.id | type) == "string")]
-    | (map(select(.done)) | map(.id)) as $closed
-    | map(select((.done | not) and (.id | IN($closed[]) | not))) | unique_by(.id)' "$file"
+    | (map(select(.done or .superseded)) | map(.id)) as $closed
+    | map(select((.done or .superseded | not) and (.id | IN($closed[]) | not))) | unique_by(.id)' "$file"
 }
 
 # The target bercail added todo ID (or its URL) to, from the ledger.
@@ -182,7 +186,20 @@ _todo_ledger_target() {
   id="${id##*/}"
   file="$(todo_ledger_file)"
   [[ -f "$file" ]] || return 0
-  jq -nrR --arg id "$id" '[inputs | fromjson? | select(type == "object" and .id == $id and (.done | not))] | last | .target // empty' "$file"
+  jq -nrR --arg id "$id" '[inputs | fromjson? | select(type == "object" and .id == $id and (.done or .superseded | not))] | last | .target // empty' "$file"
+}
+
+# The loaded target's closed todos: the last done or superseded line per id,
+# so a later done wins over a supersede, each with the issue bercail linked it
+# to, as a JSON array.
+_todo_ledger_closed() {
+  local file
+  file="$(todo_ledger_file)"
+  [[ -f "$file" ]] || { printf '[]'; return 0; }
+  jq -ncR --arg t "$TODO_TARGET" '[inputs | fromjson? | select(type == "object" and (.target // "config") == $t and (.id | type) == "string")]
+    | (map(select(.done or .superseded | not) | {key: .id, value: .issue}) | from_entries) as $issue
+    | map(select(.done or .superseded) | . + {issue: $issue[.id]} | with_entries(select(.value)))
+    | reverse | unique_by(.id)' "$file"
 }
 
 _todo_ledger_add() {
@@ -288,7 +305,7 @@ _todo_open_json() {
 _todo_target_opt() {
   case "$1" in
     --target) [[ -n "${2:-}" ]] && printf '%s' "$2" ;;
-    --target=*) printf '%s' "${1#*=}" ;;
+    --target=?*) printf '%s' "${1#*=}" ;;
     *) return 1 ;;
   esac
 }
@@ -323,9 +340,10 @@ todo_list() {
 # ID [--target NAME]: the todo's target is NAME, else the one bercail added it
 # to, else the default.
 _todo_for_id() {
-  local id="" target="" state
+  local id="" target="" opt state
   while [[ $# -gt 0 ]]; do
-    if target="$(_todo_target_opt "$@")"; then
+    if opt="$(_todo_target_opt "$@")"; then
+      target="$opt"
       if [[ "$1" == *=* ]]; then shift; else shift 2; fi
     elif [[ -z "$id" && "$1" != -* ]]; then
       id="$1"
@@ -343,17 +361,20 @@ _todo_for_id() {
 }
 
 todo_show() {
-  local item rc=0
+  local item sup rc=0
   _todo_for_id "$@" || rc=$?
   ((rc != 2)) || { _todo_err "usage: bercail todo show ID [--target NAME]"; return 1; }
   ((rc == 0)) || return 1
   item="$(_todo_call "$TODO_TIMEOUT" show "$TODO_ID")" || return 1
-  jq -r --arg t "$TODO_TARGET" --argjson ledger "$(_todo_ledger_open)" '
+  sup="$(_todo_ledger_closed | jq -c --arg id "$(jq -r .id <<<"$item")" 'map(select(.id == $id and .superseded)) | first // empty')"
+  jq -r --arg t "$TODO_TARGET" --argjson ledger "$(_todo_ledger_open)" --argjson s "${sup:-null}" '
     (.id as $id | $ledger | map(select(.id == $id)) | first) as $l
     | .title,
-      (if .done then "done" else "open" end) + " in \($t)" + (if .due then " · due \(.due)" else "" end)
+      (if $s then "superseded" + (if $s.by then " by \($s.by)" else "" end) elif .done then "done" else "open" end)
+        + " in \($t)" + (if .due then " · due \(.due)" else "" end)
         + (if $l.issue then " · for \($l.issue)" else "" end),
       (.url // empty),
+      (if $s.reason then "why: \($s.reason)" else empty end),
       (if (.notes // "") != "" then "", .notes else empty end)' <<<"$item"
 }
 
@@ -372,6 +393,52 @@ todo_done() {
   _todo_ledger_add -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg t "$TODO_TARGET" --arg b "$TODO_BACKEND" --arg id "$id" \
     '{at: $at, target: $t, backend: $b, id: $id, done: true}'
   printf 'done in %s: %s\n' "$TODO_TARGET" "$(_todo_line "$item")"
+}
+
+# A todo the plan changed: off the person's list with a note that says why,
+# and closed in the ledger as superseded, so nothing says the person did it.
+todo_supersede() {
+  local by="" reason="" item id byitem note rc=0
+  local -a rest=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      # A missing value is a usage error, not the next option: --reason=TEXT for text that starts with -.
+      --by | --reason)
+        [[ -n "${2:-}" && "$2" != -* ]] || { rc=2; break; }
+        if [[ "$1" == --by ]]; then by="$2"; else reason="$2"; fi
+        shift 2 ;;
+      --by=* | --reason=*)
+        [[ -n "${1#*=}" ]] || { rc=2; break; }
+        if [[ "$1" == --by=* ]]; then by="${1#*=}"; else reason="${1#*=}"; fi
+        shift ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  reason="$(printf '%s' "$reason" | tr '\n\t\r' '   ' | sed 's/  */ /g; s/^ //; s/ $//')"
+  [[ -n "$by$reason" ]] || rc=2
+  ((rc == 2)) || _todo_for_id "${rest[@]}" || rc=$?
+  ((rc != 2)) || { _todo_err "usage: bercail todo supersede ID (--by ID | --reason TEXT | both) [--target NAME]"; return 1; }
+  ((rc == 0)) || return 1
+  item="$(_todo_call "$TODO_TIMEOUT" show "$TODO_ID")" || return 1
+  id="$(jq -r .id <<<"$item")"
+  if jq -e .done <<<"$item" >/dev/null; then
+    _todo_err "\"$(jq -r .title <<<"$item")\" is done in $TODO_TARGET: the person did it, so run bercail todo done $id"
+    return 1
+  fi
+  note="bercail: superseded, not done"
+  if [[ -n "$by" ]]; then
+    byitem="$(_todo_call "$TODO_TIMEOUT" show "$by")" || return 1
+    by="$(jq -r .id <<<"$byitem")"
+    [[ "$by" != "$id" ]] || { _todo_err "--by names the todo itself ($id): name the one that replaces it, or give --reason alone"; return 1; }
+    note+="; replaced by $(jq -r '"\"\(.title)\"" + (if .url then " (\(.url))" else "" end)' <<<"$byitem")"
+  fi
+  [[ -z "$reason" ]] || note+=". $reason"
+  _todo_call "$TODO_TIMEOUT" supersede "$id" "$note" || return 1
+  _todo_ledger_add -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg t "$TODO_TARGET" --arg b "$TODO_BACKEND" --arg id "$id" \
+    --arg title "$(jq -r .title <<<"$item")" --arg by "$by" --arg why "$reason" \
+    '{at: $at, target: $t, backend: $b, id: $id, title: $title, superseded: true}
+     + (if $by == "" then {} else {by: $by} end) + (if $why == "" then {} else {reason: $why} end)'
+  printf 'superseded in %s: %s\n' "$TODO_TARGET" "$(_todo_line "$item")"
 }
 
 # --- targets and routes -----------------------------------------------------------
@@ -532,9 +599,10 @@ cmd_todo_target() {
 # --- board and doctor ---------------------------------------------------------
 
 # For Shep's board, as JSON: null without a target; else one entry per target,
-# {target, error} when it cannot be read, or {target, backend, open, finished}:
-# the open todos, and the ones bercail added that are no longer open there but
-# Shep has not marked done. Read when the board is, so nothing polls.
+# {target, error} when it cannot be read, or {target, backend, open, finished,
+# superseded}: the open todos, the ones bercail added that are no longer open
+# there but Shep has not marked done, and the ones superseded this week that
+# are not open again. Read when the board is, so nothing polls.
 todo_board_json() {
   local state names name dir i=0 n err
   state="$(_todo_state 2>&1)" || {
@@ -553,9 +621,11 @@ todo_board_json() {
         err="$(sed 's/^bercail todo: //' "$dir/$i.err" | head -c 300 | tr '\n' ' ' | sed 's/ *$//')"
         jq -nc --arg t "$name" --arg e "${err:-the todo backend did not answer}" '{target: $t, error: $e}'
       else
-        jq -nc --arg t "$name" --arg b "$TODO_BACKEND" --argjson open "$open" --argjson ledger "$(_todo_ledger_open)" '
+        jq -nc --arg t "$name" --arg b "$TODO_BACKEND" --argjson open "$open" --argjson ledger "$(_todo_ledger_open)" \
+          --argjson sup "$(_todo_ledger_closed | jq -c '(now - 7 * 86400 | todate) as $week | map(select(.superseded and (.at // "") >= $week))')" '
           ([$open[].id]) as $ids
-          | {target: $t, backend: $b, open: $open, finished: [$ledger[] | select(.id | IN($ids[]) | not)]}'
+          | {target: $t, backend: $b, open: $open, finished: [$ledger[] | select(.id | IN($ids[]) | not)],
+             superseded: [$sup[] | select(.id | IN($ids[]) | not)]}'
       fi
     ) >"$dir/$i.json" &
   done <<<"$names"
@@ -600,6 +670,7 @@ cmd_todo() {
     list) todo_list "$@" ;;
     show) todo_show "$@" ;;
     done) todo_done "$@" ;;
+    supersede) todo_supersede "$@" ;;
     target) cmd_todo_target "$@" ;;
     route) todo_route "$@" ;;
     *) _todo_err "$TODO_USAGE"; return 1 ;;

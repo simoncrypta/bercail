@@ -554,6 +554,9 @@ and `--issue` when there is one, and say so in one line with its link:
 - A board line `done in <backend>; continue <id>, then bercail todo done
   <todo>`, or the person saying they did it: continue that job, then run
   `bercail todo done <todo>`.
+- A todo the plan changed, one that is no longer the person's to do:
+  `bercail todo supersede <todo> --by <new todo>` or `--reason "<why>"`,
+  never `todo done`, which says the person did it.
 - A backend that does not answer: tell the person once.
 
 ## Shipping

@@ -166,3 +166,12 @@ todo_basecamp_complete() {
   _todo_basecamp_conf || return 1
   _todo_basecamp todos complete "$1" </dev/null >/dev/null
 }
+
+# ID NOTE: NOTE as a comment on the todo, then the todo to the trash, where the
+# person can restore it. Completing it would say the person did it. Comment
+# first: Basecamp's API answers 422 to a comment on a trashed recording.
+todo_basecamp_supersede() {
+  _todo_basecamp_conf || return 1
+  _todo_basecamp comments create "$1" "$2" </dev/null >/dev/null || return 1
+  _todo_basecamp todos trash "$1" </dev/null >/dev/null
+}

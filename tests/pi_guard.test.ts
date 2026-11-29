@@ -3325,6 +3325,7 @@ test("only Shep writes to Basecamp or the person's todos; every role reads, and 
       "sh -c 'basecamp todos create x'",
       'bercail todo add "Create the tailnet login" --issue app-7',
       "bin/bercail todo done 900",
+      'bercail todo supersede 900 --by 901 --reason "the plan changed"',
       "basecamp todos create x --description --help --in 1 --list 2",
       "basecamp todos create --in 1 -- --help",
       "basecamp upload show --in 1",
@@ -3363,6 +3364,7 @@ test("only Shep writes to Basecamp or the person's todos; every role reads, and 
     "basecamp todos complete 900",
     'bercail todo add "Create the tailnet login" --issue app-7 --repo ~/Work/app',
     "bercail todo done 900",
+    'bercail todo supersede 900 --reason "the cf CLI has the full login"',
   ])
     allowed(command, shep);
   for (const input of [tui, auto, shep]) {

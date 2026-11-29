@@ -25,7 +25,8 @@ setup() {
 
   # basecamp: todos in $BC_DATA/todos.json and to-do lists in $BC_DATA/lists.json
   # as Basecamp's API has them, in its --json envelope. $BC_DATA/fail makes every
-  # call fail with that message; $BC_DATA/fail-<list> fails that list's calls.
+  # call fail with that message; $BC_DATA/fail-<list> fails that list's calls,
+  # and $BC_DATA/fail-trash fails todos trash.
   cat >"$BATS_TEST_TMPDIR/bin/basecamp" <<'EOF'
 #!/usr/bin/env bash
 printf 'basecamp %s\n' "$*" >>"$LOG"
@@ -55,13 +56,20 @@ case "$1 $2" in
     jq -c --argjson id "$id" '{ok: true, data: (.[] | select(.id == $id))}' "$db" ;;
   "todos list")
     [[ ! -f "$BC_DATA/list-object" ]] || { printf '{"ok":true,"data":{"todos":[]}}\n'; exit 0; }
-    jq -c --arg l "$list" '{ok: true, data: map(select((.completed | not) and .list == $l))}' "$db" ;;
+    jq -c --arg l "$list" '{ok: true, data: map(select((.completed | not) and .status != "trashed" and .list == $l))}' "$db" ;;
   "todos show")
     jq -ce --argjson id "${3##*/}" '{ok: true, data: (.[] | select(.id == $id))}' "$db" \
       || { printf '{"ok":false,"error":{"message":"Todo not found"}}\n'; exit 1; } ;;
   "todos complete")
     jq --argjson id "$3" 'map(if .id == $id then .completed = true else . end)' "$db" >"$db.tmp" && mv "$db.tmp" "$db"
     printf '{"ok":true,"data":{}}\n' ;;
+  "todos trash")
+    [[ ! -f "$BC_DATA/fail-trash" ]] || { printf '{"ok":false,"error":{"message":"Forbidden"}}\n'; exit 1; }
+    jq --argjson id "$3" 'map(if .id == $id then .status = "trashed" else . end)' "$db" >"$db.tmp" && mv "$db.tmp" "$db"
+    printf '{"ok":true,"data":{}}\n' ;;
+  "comments create")
+    jq --argjson id "$3" --arg c "$4" 'map(if .id == $id then .comments += [$c] else . end)' "$db" >"$db.tmp" && mv "$db.tmp" "$db"
+    printf '{"ok":true,"data":{"id":5}}\n' ;;
   "todolists show")
     jq -ce --argjson id "$3" --argjson p "$(val --in "$@")" '{ok: true, data: (.[] | select(.id == $id and .bucket.id == $p))}' "$lists" \
       || { printf '{"ok":false,"error":{"message":"Todolist not found"}}\n'; exit 1; } ;;
@@ -460,6 +468,102 @@ EOF
   printf 'not json' >"$TARGETS"
   out="$("$ROOT/bin/bercail" shep board)" || fail "board on a broken todo.json: $out"
   grep -qx -- "- todos: $TARGETS is not the JSON bercail todo writes; fix it, or move it away and add the targets again" <<<"$out" || fail "broken: $out"
+}
+
+@test "todo supersede comments why on the todo and trashes it, never completing it; the board and show say superseded" {
+  local out url=https://3.basecamp.com/1/buckets/2/todos
+  two_targets
+  repo_with_issue app app-7 "Put the HA box on the tailnet"
+  printf '%s\n' "$HOME/Work/app" >"$XDG_STATE_HOME/bercail/shep/repos"
+  todo route "$HOME/Work/app" lesentiel >/dev/null || fail "route"
+  todo add "Create the Access app and DNS record" --issue app-7 --repo "$HOME/Work/app" >/dev/null || fail "add"
+  todo add "Make a scoped Cloudflare token" --target lesentiel >/dev/null || fail "add"
+  out="$(todo supersede 900 --by "$url/901" --reason "Shep makes them once the token is there")" || fail "supersede: $out"
+  [[ "$out" == "superseded in lesentiel: Create the Access app and DNS record · $url/900" ]] || fail "supersede: $out"
+  grep -qx "basecamp comments create 900 bercail: superseded, not done; replaced by \"Make a scoped Cloudflare token\" ($url/901). Shep makes them once the token is there --account 1234567 --json" "$LOG" \
+    || fail "comment argv: $(cat "$LOG")"
+  grep -qx 'basecamp todos trash 900 --account 1234567 --json' "$LOG" || fail "trash argv: $(cat "$LOG")"
+  ! grep -q 'todos complete' "$LOG" || fail "supersede completed the todo: $(cat "$LOG")"
+  [[ "$(tail -n1 "$LEDGER" | jq -c 'del(.at)')" == '{"target":"lesentiel","backend":"basecamp","id":"900","title":"Create the Access app and DNS record","superseded":true,"by":"901","reason":"Shep makes them once the token is there"}' ]] \
+    || fail "ledger: $(cat "$LEDGER")"
+  out="$("$ROOT/bin/bercail" shep board)" || fail "board: $out"
+  [[ "$(sed -n '/^Waiting on the person:/,/^Decisions/{/^Decisions/!p}' <<<"$out")" == "Waiting on the person:
+- todo: Make a scoped Cloudflare token · open in lesentiel · $url/901
+- todo for app-7: Create the Access app and DNS record · superseded in lesentiel by 901, not done; nothing to do" ]] || fail "board: $out"
+  out="$(todo show 900)" || fail "show: $out"
+  [[ "$(sed -n '2,4p' <<<"$out")" == "superseded by 901 in lesentiel
+$url/900
+why: Shep makes them once the token is there" ]] || fail "show: $out"
+  # The person's own reading of the plan: a reason alone is enough.
+  out="$(todo supersede 901 --reason "The cf CLI has the full login")" || fail "supersede with a reason: $out"
+  grep -qx "basecamp comments create 901 bercail: superseded, not done. The cf CLI has the full login --account 1234567 --json" "$LOG" \
+    || fail "reason-only comment: $(cat "$LOG")"
+  [[ "$(todo list --target lesentiel)" == "lesentiel:
+- no open todos" ]] || fail "list: $(todo list --target lesentiel)"
+  # The board keeps a supersede for a week: 900's is eight days old, 901's six.
+  jq -c --arg old "$(date -u -d '-8 days' +%FT%TZ)" --arg new "$(date -u -d '-6 days' +%FT%TZ)" \
+    'if .superseded then .at = (if .id == "900" then $old else $new end) else . end' "$LEDGER" >"$LEDGER.tmp" && mv "$LEDGER.tmp" "$LEDGER"
+  out="$("$ROOT/bin/bercail" shep board)" || fail "board: $out"
+  [[ "$(sed -n '/^Waiting on the person:/,/^Decisions/{/^Decisions/!p}' <<<"$out")" == "Waiting on the person:
+- todo: Make a scoped Cloudflare token · superseded in lesentiel, not done; nothing to do" ]] || fail "board a week on: $out"
+  # 901, restored from the trash, is open again; then the person does it, and done wins.
+  jq 'map(if .id == 901 then del(.status) else . end)' "$BC_DATA/todos.json" >"$BC_DATA/t" && mv "$BC_DATA/t" "$BC_DATA/todos.json"
+  out="$("$ROOT/bin/bercail" shep board)" || fail "board: $out"
+  [[ "$(sed -n '/^Waiting on the person:/,/^Decisions/{/^Decisions/!p}' <<<"$out")" == "Waiting on the person:
+- todo: Make a scoped Cloudflare token · open in lesentiel · $url/901" ]] || fail "board after the restore: $out"
+  todo "done" 901 >/dev/null || fail "done after the restore"
+  out="$("$ROOT/bin/bercail" shep board)" || fail "board: $out"
+  ! grep -q 'Make a scoped Cloudflare token' <<<"$out" || fail "a done todo is on the board: $out"
+  [[ "$(todo show 901 | sed -n 2p)" == "done in lesentiel" ]] || fail "show after done: $(todo show 901)"
+}
+
+@test "todo supersede needs a why, refuses a todo the person did, and records nothing when Basecamp fails" {
+  local out
+  two_targets
+  todo add "Plug in the Zigbee stick" --target home >/dev/null || fail "add"
+  : >"$LOG"
+  out="$(todo supersede 900 2>&1)" && fail "supersede with no --by or --reason passed: $out"
+  [[ "$out" == "bercail todo: usage: bercail todo supersede ID (--by ID | --reason TEXT | both) [--target NAME]" ]] || fail "usage: $out"
+  # A missing value never takes the next option, or nothing, as its value.
+  for args in "--reason Not-needed --by" "--reason --target=lesentiel" "--by= --reason Not-needed" "--reason=" "--reason Not-needed --target="; do
+    # shellcheck disable=SC2086 # each case is its words
+    out="$(todo supersede 900 $args 2>&1)" && fail "supersede $args passed: $out"
+    [[ "$out" == "bercail todo: usage: bercail todo supersede ID (--by ID | --reason TEXT | both) [--target NAME]" ]] || fail "$args: $out"
+  done
+  [[ ! -s "$LOG" ]] || fail "basecamp ran: $(cat "$LOG")"
+  out="$(todo supersede 900 --by https://3.basecamp.com/1/buckets/2/todos/900 2>&1)" && fail "a todo superseded itself: $out"
+  [[ "$out" == "bercail todo: --by names the todo itself (900): name the one that replaces it, or give --reason alone" ]] || fail "self: $out"
+  ! grep -qE 'comments create|todos trash' "$LOG" || fail "wrote for a self-supersede: $(cat "$LOG")"
+  # Basecamp takes the note but not the trash: the todo is still the person's.
+  touch "$BC_DATA/fail-trash"
+  out="$(todo supersede 900 --reason "Not needed" 2>&1)" && fail "a failed trash passed: $out"
+  [[ "$out" == "bercail todo: basecamp todos trash failed: Forbidden" ]] || fail "trash error: $out"
+  [[ "$(jq -sc 'map(select(.superseded))' "$LEDGER")" == "[]" ]] || fail "recorded: $(cat "$LEDGER")"
+  rm "$BC_DATA/fail-trash"
+  # The person ticked it off: that is done, not superseded.
+  jq 'map(.completed = true)' "$BC_DATA/todos.json" >"$BC_DATA/t" && mv "$BC_DATA/t" "$BC_DATA/todos.json"
+  : >"$LOG"
+  out="$(todo supersede 900 --reason "Not needed" 2>&1)" && fail "superseded a done todo: $out"
+  [[ "$out" == 'bercail todo: "Plug in the Zigbee stick" is done in home: the person did it, so run bercail todo done 900' ]] || fail "done: $out"
+  ! grep -qE 'comments create|todos trash' "$LOG" || fail "wrote to a done todo: $(cat "$LOG")"
+}
+
+@test "--target before the todo's id is the target show and supersede use, not the ledger's" {
+  local out
+  two_targets
+  todo add "Plug in the Zigbee stick" --target home >/dev/null || fail "add"
+  [[ "$(todo show --target lesentiel 900 | sed -n 2p)" == "open in lesentiel" ]] || fail "show: $(todo show --target lesentiel 900)"
+  out="$(todo supersede --target lesentiel 900 --reason "Not needed")" || fail "supersede: $out"
+  grep -q '^basecamp todos trash 900 --account 1234567 ' "$LOG" || fail "went to the ledger's target: $(cat "$LOG")"
+}
+
+@test "shep board still lists the open todos over a ledger of thousands of closed ones" {
+  local out
+  two_targets
+  todo add "Plug in the Zigbee stick" --target home >/dev/null || fail "add"
+  jq -nc 'range(2000) | {at: "2026-01-01T00:00:00Z", target: "home", backend: "basecamp", id: "\(5000 + .)", done: true}' >>"$LEDGER"
+  out="$("$ROOT/bin/bercail" shep board)" || fail "board: $out"
+  grep -qx -- '- todo: Plug in the Zigbee stick · open in home · https://3.basecamp.com/1/buckets/2/todos/900' <<<"$out" || fail "board: $out"
 }
 
 @test "shep board says nothing of todos without a target" {

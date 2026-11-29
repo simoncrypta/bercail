@@ -522,7 +522,9 @@ _shep_board_snapshot() {
            else (.open[] | "- todo\(tag): \(.title | flat | cut(70))" + (if .due then " · due \(.due)" else "" end)
                   + " · open in \($t.target)" + (if .url then " · \(.url)" else "" end)),
                 (.finished[] | "- todo\(tag): \(.title // "" | flat | cut(70)) · done in \($t.target); "
-                  + (if .issue then "continue \(.issue), then " else "" end) + "bercail todo done \(.id)") end) ]
+                  + (if .issue then "continue \(.issue), then " else "" end) + "bercail todo done \(.id)"),
+                (.superseded[] | "- todo\(tag): \(.title // .id | flat | cut(70)) · superseded in \($t.target)"
+                  + (if .by then " by \(.by)" else "" end) + ", not done; nothing to do") end) ]
        | if length > 0 then .[] else "- nothing" end)'
   # shellcheck source=lib/routine.sh
   declare -F routine_board_line >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/routine.sh"

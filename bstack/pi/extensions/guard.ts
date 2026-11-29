@@ -2016,10 +2016,10 @@ function todoArgs(words: string[]): string[] | undefined {
   return at < 0 ? undefined : plain.slice(at + 2);
 }
 
-// bercail todo add or done: a write to the person's todo backend.
+// bercail todo add, done or supersede: a write to the person's todo backend.
 function writesTodo(words: string[]): boolean {
   const args = todoArgs(words);
-  return args !== undefined && ["add", "done"].includes(args[0]);
+  return args !== undefined && ["add", "done", "supersede"].includes(args[0]);
 }
 
 // bercail todo route, or target add or rm: where Shep writes in the person's account.

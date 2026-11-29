@@ -72,7 +72,9 @@ Post-install CLI (bercail):
                 supersede trail:N --with trail:M|COMMIT [--repo DIR] (close it, with a Superseded by: line)
   todo          What only you can do, on one of your todo lists (targets; Basecamp for now):
                 add "TITLE" [--notes TEXT] [--due YYYY-MM-DD] [--issue ID|trail:N] [--repo DIR] [--target NAME] |
-                list [--target NAME] [--json] | show ID | done ID. Shep adds them; desks propose Todo: "<text>".
+                list [--target NAME] [--json] | show ID | done ID |
+                supersede ID --by ID|--reason TEXT (the plan changed: off your list, not done).
+                Shep adds them; desks propose Todo: "<text>".
                 add goes to --target, else the route of the job's repo, else the default.
                 target add NAME URL [--backend NAME] [--create "LIST"] [--json] (reads the list first) |
                 target list|show NAME [--json] | target rm NAME |
@@ -243,7 +245,7 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   repo with [desk_secrets."<repo>"], the lead, builder, autopilot and headless
   runs get an op shim that hands op a service-account token from a private file,
   and the guard keeps that file, the token and the vault's contents off screen.
-  Only Shep writes to your todo lists (bercail todo add|done, basecamp writes) and
+  Only Shep writes to your todo lists (bercail todo add|done|supersede, basecamp writes) and
   sets where they go (bercail todo target add|rm, route); other roles may read them.
   No role writes todo.json by hand, or runs basecamp's login, logout or token commands.
   On a rate limit a role pauses until the limit resets, shown as blocked, then
@@ -264,7 +266,7 @@ Config:
   ~/.local/state/bercail/guard-warnings.jsonl   what it warned about or refused (bercail doctor counts a week's)
   ~/.local/state/bercail/guard-asks/          Shep's asks it handed to a Decisions card: tickets, start states, run logs
   ~/.config/bercail/todo.json                 todo targets, routes and the default (bercail todo target, route)
-  ~/.local/state/bercail/todos.jsonl          the todos bercail added, and the ones Shep marked done
+  ~/.local/state/bercail/todos.jsonl          the todos bercail added, and the ones Shep marked done or superseded
   ~/.config/herdr-app/layouts/bercail.json    the layout
   ~/.config/herdr-app/mods/bercail-desk/      the desk mod
   ~/.config/herdr-app/mods/bercail-shep/      the Shep view (bercail shep run) and Back to Shep
