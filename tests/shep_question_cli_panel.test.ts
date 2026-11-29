@@ -2,6 +2,7 @@
 // planning topics, the reply's authority boundary, two-way doors and their defaults,
 // pending, and get.
 // The fixture is tests/shep_question_cli_fixture.ts.
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
@@ -156,6 +157,70 @@ test.each([
   const check = ok("check", undefined, [`${q.id}@${q.revision}`]);
   expect(check).toMatchObject({ status: "fresh", authority: false });
   expect(check.warnings).toEqual([expect.stringContaining(warning)]);
+});
+
+// bercail-ljjr (Q714, Q715, Q823): Shep named the desk but gave the main checkout, so the
+// card pinned the main checkout's HEAD and index, not the change under review. The stand-ins
+// serve both checkouts, which hold different commits.
+function linkedDesk() {
+  const wt = join(dir, "desk-wt");
+  git("worktree", "add", "-q", "-b", "topic", wt);
+  const wtGit = (...args: string[]) => execFileSync("git", ["-C", wt, ...args], { env, encoding: "utf8" }).trim();
+  writeFileSync(join(wt, "topic"), "the desk's commit\n");
+  wtGit("add", "topic");
+  wtGit("commit", "-qm", "the desk's commit");
+  writeFileSync(join(wt, "file"), "under review\n");
+  wtGit("add", "file");
+  record({ cwd: wt });
+  terminal({ cwd: wt });
+  writeFileSync(
+    join(dir, "bin/bd"),
+    `#!/bin/sh\ntest "$1 $2 $3" = 'show app-1 --json' || exit 2\n/bin/cat '${dir}/issue.json'\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(dir, "bin/bercail"),
+    `#!/bin/sh\ntest "$1 $2 $3" = 'policy show --json' || exit 2\nprintf '{"repo":"${repo}","root":"%s","trusted":true,"policy":{}}' "$4"\n`,
+    { mode: 0o755 },
+  );
+  return { wt, wtGit };
+}
+
+test("a card that names a desk in a linked worktree binds to that worktree, not the checkout Shep gave", () => {
+  const { wt, wtGit } = linkedDesk();
+  const q = ok("create", spec());
+  expect(q.target).toMatchObject({
+    repo: join(repo, ".git"),
+    worktree: wt,
+    branch: "refs/heads/topic",
+    head: wtGit("rev-parse", "HEAD"),
+    stagedTree: wtGit("write-tree"),
+    space: "sp1",
+    session: "desk-session",
+  });
+  const plan = ok("create", spec({ requestId: "plan", kind: "planning", topic: "plan", base: null, action: null }));
+  expect(plan.target).toMatchObject({ worktree: wt, space: "sp1", session: "desk-session" });
+  expect(ok("check", undefined, ["Q1@1"])).toMatchObject({ status: "fresh", reasons: [], warnings: [] });
+  // Work staged in the main checkout is not the change asked about; a new staged change is.
+  writeFileSync(join(repo, "file"), "the main checkout's own\n");
+  git("add", "file");
+  expect(ok("check", undefined, ["Q1@1"])).toMatchObject({ status: "fresh", reasons: [] });
+  writeFileSync(join(wt, "file"), "changed after Shep asked\n");
+  wtGit("add", "file");
+  expect(ok("check", undefined, ["Q1@1"])).toMatchObject({ status: "stale", reasons: ["stagedTree changed"] });
+});
+
+test.each([
+  ["a record on another job", () => record({ cwd: join(dir, "desk-wt"), issue: "other-1" }), {}],
+  // The desk lives in the checkout given; its record still names an old worktree.
+  ["a record the live desk contradicts", () => terminal({ cwd: repo }), {}],
+  ["a release, whose base is read in the checkout given", () => {}, { kind: "action", action: "release" }],
+])("%s keeps the card on the checkout Shep gave", (_name, arrange, extra) => {
+  linkedDesk();
+  arrange();
+  const q = ok("create", spec({ base: "HEAD", ...extra }));
+  expect(q.target).toMatchObject({ worktree: repo, head: git("rev-parse", "HEAD"), base: git("rev-parse", "HEAD") });
+  expect(ok("check", undefined, ["Q1@1"]).warnings).toEqual(["desk t9 is not in the target worktree"]);
 });
 
 test("a desk hc cannot read, or a null desk record, is a warning, not a refusal", () => {

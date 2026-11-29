@@ -151,13 +151,15 @@ function claimsSession(record: { pid?: number; session: string }, live: { foregr
   }
 }
 
+const deskRecord = (desk: string) =>
+  join(process.env.XDG_STATE_HOME || join(process.env.HOME!, ".local/state"), "bercail/desk-sessions", `${desk}.json`);
+
 // The named desk's space and session, or why it cannot be bound. A desk problem is a
 // warning on the card, never a refusal: the question binds to the repo and issue.
 function deskFacts(desk: string, issue: string | null, worktree: string): { space: string; session: string } | string {
-  const state = process.env.XDG_STATE_HOME || join(process.env.HOME!, ".local/state");
   let record;
   try {
-    record = JSON.parse(readFileSync(join(state, "bercail/desk-sessions", `${desk}.json`), "utf8"));
+    record = JSON.parse(readFileSync(deskRecord(desk), "utf8"));
   } catch {}
   if (!record || typeof record !== "object") return `desk ${desk} has no desk session record`;
   let live;
@@ -190,6 +192,17 @@ function deskFacts(desk: string, issue: string | null, worktree: string): { spac
   if (record.harness !== "pi" || !record.session || (!recorded && !claimsSession(record, live)))
     return `desk ${desk}'s Pi session could not be verified`;
   return { space: record.space, session: record.session };
+}
+
+// The worktree of REPO that the desk's session record names, or null.
+function recordedWorktree(desk: string, repo: string): string | null {
+  try {
+    const record = JSON.parse(readFileSync(deskRecord(desk), "utf8"));
+    const worktree = realpathSync(git(realpathSync(record.cwd), "rev-parse", "--show-toplevel"));
+    return identity(worktree) === repo ? worktree : null;
+  } catch {
+    return null;
+  }
 }
 
 // The trail `trail:<n>` names in the checkout's Entire project, as `bercail job id` reads
@@ -226,8 +239,20 @@ function inspectTarget(input: TargetInput, beads = true, index = true): { target
     text(input.base, "base");
     text(input.action, "action");
   }
-  const worktree = realpathSync(git(realpathSync(input.repo), "rev-parse", "--show-toplevel"));
-  const repo = identity(worktree);
+  const given = realpathSync(git(realpathSync(input.repo), "rev-parse", "--show-toplevel"));
+  const repo = identity(given);
+  let worktree = given;
+  let found: { space: string; session: string } | string | null = null;
+  if (input.desk !== null) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(input.desk)) fail("desk must be an explicit terminal address");
+    found = deskFacts(input.desk, input.issue, given);
+    // A desk works in its own worktree: a card naming one that checks out in another
+    // worktree of the repo binds there, whichever checkout Shep gave. Not a release, whose
+    // base is the commit it names in the checkout given.
+    const own = typeof found === "string" && input.action !== "release" ? recordedWorktree(input.desk, repo) : null;
+    const there = own && own !== given ? deskFacts(input.desk, input.issue, own) : null;
+    if (there && typeof there !== "string") [worktree, found] = [own!, there];
+  }
   let trail: { trailId: string; url: string } | null = null;
   if (input.issue !== null) {
     if (input.issue.startsWith("-")) fail("invalid issue id");
@@ -239,14 +264,10 @@ function inspectTarget(input: TargetInput, beads = true, index = true): { target
     }
   }
   const warnings: string[] = [];
-  let facts: { space: string; session: string } | null = null;
-  if (input.desk !== null) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(input.desk)) fail("desk must be an explicit terminal address");
-    const found = deskFacts(input.desk, input.issue, worktree);
-    if (typeof found === "string") warnings.push(found);
-    else facts = found;
-  } else if (input.kind !== "planning" || input.issue !== null)
+  if (typeof found === "string") warnings.push(found);
+  else if (input.desk === null && (input.kind !== "planning" || input.issue !== null))
     warnings.push("no desk: bound to the repo and issue only");
+  const facts = typeof found === "string" ? null : found;
   const target: QuestionTarget = {
     repo,
     issue: input.issue,

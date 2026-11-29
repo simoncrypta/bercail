@@ -408,10 +408,12 @@ your reply on the person's screen, which you never see or write.
 - A changed intent or candidate is a revision (`reviseToken`) or a new
   question, never an edited approval.
 
-A question binds to its repo and issue. A desk that is gone, elsewhere, on
-another job or without a verifiable session comes back as a `warning` on the
-card, not a refusal: say it in chat, and never bind the question to another
-terminal. When the helper refuses:
+A question binds to its repo and issue, in the named desk's own worktree of
+that repo when the desk checks out there, whichever checkout you gave (not a
+release, which stays on the checkout given). A desk that is gone, elsewhere,
+on another job or without a verifiable session comes back as a `warning` on
+the card, not a refusal: say it in chat, and never bind the question to
+another terminal. When the helper refuses:
 
 - A one-way door marked `reversible`: ask without it.
 - A wrong kind, field or checkout, or an issue not in that repo: fix the
