@@ -53,6 +53,7 @@ import {
   props,
   readTextFile,
   run,
+  settings,
   spaces,
   terminals,
   theme,
@@ -101,6 +102,10 @@ const PANEL_ID = "shep-decisions";
 const ROUTINES = `${BERCAIL_PATH}; exec bercail routine list --json`;
 const ASK = `${BERCAIL_PATH}; exec bercail routine ask "$1" <<<"$2"`;
 const ROUTINES_ID = "shep-routines";
+// The Routines list's item for the open Ask Shep field: its own item, so the list can scroll
+// to the field itself and not to the top of a card taller than the list.
+const FIELD = Symbol("Ask Shep field");
+const ROUTINE_GAP = 8; // between the Routines list's items, in px: where the field starts follows
 // The column left of Shep's terminal that holds both panels.
 const SIDE_ID = "shep-side";
 const DISCUSS_ROLE = "shep-discuss";
@@ -640,6 +645,8 @@ const R = { view: null, error: null, loading: null, waiters: [] };
 const nextRoutines = () => new Promise((wake) => R.waiters.push(wake));
 
 const routinesShown = (tree) => panelShown(ROUTINES_ID, tree);
+// The person's zoom: Herdr gives sizes in window px, a scroll handle in the px a script writes.
+const zoom = () => Number(settings().zoom) || 1;
 
 // The routines are where bercail runs: on the backend when there is one.
 function loadRoutines() {
@@ -826,11 +833,19 @@ export default class BercailShep extends View {
       this.sending = false;
       this.notes = {}; // name -> { text, error }: how its last ask went
       this.scroll = ScrollHandle.new();
-      this.reveal = null; // the routine Show scrolls into view on the next render
+      this.reveal = null; // the list item (a routine's name, or FIELD) to scroll into view on the next render
       this.shown = null; // the routine Show revealed last: the next Show goes on from it
+      this.items = []; // the list's items as last drawn: each routine's name, FIELD after the asking one
+      // item -> its height in the scroll's px, as Herdr last laid it out. No prototype: an
+      // invalid routine may be named __proto__.
+      this.heights = Object.create(null);
       cx.spawn(async (cx) => {
         for (;;) {
           await nextRoutines();
+          // The new routines are not laid out yet. A field that showed whole stays in view,
+          // should a card above it grow; a reload does not scroll back to one the person
+          // scrolled away from. A Show clicked before this render still goes first.
+          if (this.asking && this.fieldShown()) this.reveal ??= FIELD;
           cx.notify();
         }
       });
@@ -1139,9 +1154,10 @@ export default class BercailShep extends View {
     const list = R.view?.routines ?? [];
     const loop = R.view?.loop;
     const look = routinesLook(list);
-    // Show and Ask Shep scroll their card into view once. The cards stay in config order, so
-    // a reload never reorders them under an open field.
-    const at = list.findIndex((r) => r.name === this.reveal);
+    // Show, Ask Shep and a reload under an open field scroll their item into view once. The
+    // cards stay in config order, so a reload never reorders them under an open field.
+    this.items = list.flatMap((r) => (this.asking?.name === r.name ? [r.name, FIELD] : [r.name]));
+    const at = this.items.indexOf(this.reveal);
     if (at >= 0) this.scroll.scroll_to_item(at);
     this.reveal = null;
     const say = (text, color = t.dim) => div().px(12).py(6).text_color(color).child(text);
@@ -1226,10 +1242,10 @@ export default class BercailShep extends View {
           .min_h(0)
           .px(10)
           .pb(10)
-          .gap(8)
+          .gap(ROUTINE_GAP)
           .overflow_y_scrollbar()
           .track_scroll(this.scroll)
-          .children(list.map((r) => this.routineCard(t, r))),
+          .children(list.flatMap((r) => this.routineCard(t, r))),
       );
   }
 
@@ -1272,7 +1288,7 @@ export default class BercailShep extends View {
         )
         .child(label);
     const line = (text, c = t.dim) => div().text_color(c).child(text);
-    return v_flex()
+    const card = v_flex()
       .id(`routine-${r.name}`)
       .flex_none()
       .p(10)
@@ -1281,6 +1297,9 @@ export default class BercailShep extends View {
       .border(1)
       .border_color(t.border)
       .bg(t.chrome)
+      .on_size_change((size) => (this.heights[r.name] = size.height / zoom()))
+      // The open field is the card's bottom, drawn as the next item (FIELD).
+      .when(Boolean(asking), (el) => el.pb(4).rounded_b(0).border_b(0))
       .child(
         h_flex()
           .gap(8)
@@ -1304,37 +1323,65 @@ export default class BercailShep extends View {
       .when(Boolean(w.found), (el) => el.child(line(w.found)))
       .children(w.findings.map((f) => line(f, t.foreground)))
       .when(Boolean(w.more), (el) => el.child(line(w.more)))
-      .when(Boolean(note), (el) => el.child(line(note.text, note.error ? t.blocked : t.dim)))
-      .when(Boolean(asking), (el) =>
-        el.child(
-          h_flex()
-            .gap(6)
-            .items_center()
-            .on_key_down((e, cx) => {
-              if (e.keystroke !== "escape") return;
-              cx.stop_propagation();
-              this.cancelAsk(cx);
-            })
-            .child(div().flex_1().child(Input.new(asking.input)))
-            .child(
-              button(`routine-send-${r.name}`, this.sending ? "Sending…" : "Send", !this.sending, (_e, cx) =>
-                this.send(cx),
-              ),
-            )
-            .child(button(`routine-cancel-${r.name}`, "Cancel", !this.sending, (_e, cx) => this.cancelAsk(cx))),
-        ),
-      );
+      .when(Boolean(note), (el) => el.child(line(note.text, note.error ? t.blocked : t.dim)));
+    if (!asking) return [card];
+    const field = h_flex()
+      // Not routine-…: a routine may be named field-<another's name>.
+      .id(`ask-field-${r.name}`)
+      .flex_none()
+      .mt(-ROUTINE_GAP) // flush against its card, over the list's gap
+      .px(10)
+      .pb(10)
+      .gap(6)
+      .items_center()
+      .rounded_b(8)
+      .border_l(1)
+      .border_r(1)
+      .border_b(1)
+      .border_color(t.border)
+      .bg(t.chrome)
+      .on_size_change((size) => (this.heights[FIELD] = size.height / zoom()))
+      .on_key_down((e, cx) => {
+        if (e.keystroke !== "escape") return;
+        cx.stop_propagation();
+        if (this.sending) return;
+        this.cancelAsk(cx);
+        // The keyboard goes to Shep, as Esc in the Decisions panel does: the field took
+        // it, and with no pane focused before, it would go nowhere.
+        const shep = shepTerminal();
+        if (shep) run("pane.focus", { terminal: shep.address });
+      })
+      .child(div().flex_1().child(Input.new(asking.input)))
+      .child(
+        button(`routine-send-${r.name}`, this.sending ? "Sending…" : "Send", !this.sending, (_e, cx) => this.send(cx)),
+      )
+      .child(button(`routine-cancel-${r.name}`, "Cancel", !this.sending, (_e, cx) => this.cancelAsk(cx)));
+    return [card, field];
+  }
+
+  // Whether the open Ask Shep field showed whole in the last frame, by the items' heights and
+  // where the list was scrolled. Its top: each item before it and its gap, less the last gap,
+  // which the field's mt takes back.
+  fieldShown() {
+    const at = this.items.indexOf(FIELD);
+    const h = this.heights[FIELD];
+    if (at < 0 || h === undefined) return false;
+    const top = this.items
+      .slice(0, at)
+      .reduce((sum, k) => sum + (this.heights[k] ?? Infinity) + ROUTINE_GAP, -ROUTINE_GAP);
+    const y = this.scroll.offset().y;
+    return top >= y - 1 && top + h <= y + this.scroll.viewport_size().height + 1;
   }
 
   // Ask Shep: a field for the person's words about this routine, with the keyboard in it,
-  // scrolled into view on a card at the list's edge.
+  // scrolled into view on a card at the list's edge or taller than the list.
   ask(name, cx) {
     if (this.sending) return;
     this.asking?.input.release();
     const input = InputState.new({ placeholder: "What should change: its schedule, what it runs, pause or resume…" });
     input.on("submit", (_e, cx) => this.send(cx));
     this.asking = { name, input };
-    this.reveal = name;
+    this.reveal = FIELD;
     input.focus();
     cx.notify();
   }

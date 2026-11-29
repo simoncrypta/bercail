@@ -26,6 +26,7 @@ export const machines = () => [];
 export const notify = (n) => (h().notes ??= []).push(n);
 export const theme = () => new Proxy({}, { get: (_t, k) => String(k) });
 export const props = () => h().props ?? {};
+export const settings = () => h().settings ?? {};
 export const shared = () => null;
 export const setShared = () => {};
 export const openOverlay = (spec) => (h().calls.push(["openOverlay", spec]), "o1");
@@ -69,18 +70,18 @@ const el = () => {
   return p;
 };
 export class View {}
-// The Decisions list as Herdr lays it out (globalThis.herdr.list): where it is scrolled (y),
-// its height (view), and its cards' heights in order (laid). scroll_to_item scrolls the
-// least that shows the card, and a card taller than the list to its top, as Herdr does;
-// the items it was asked for go to globalThis.herdr.scrolls.
+// A list as Herdr lays it out (globalThis.herdr.list): where it is scrolled (y), its height
+// (view), its items' heights in order (laid) and their top margins (mt, 0 unless given).
+// scroll_to_item scrolls the least that shows the item, and one taller than the list to its
+// top, as Herdr does; the items it was asked for go to globalThis.herdr.scrolls.
 const L = () => (globalThis.herdr.list ??= { y: 0, view: 1000, heights: {}, laid: [] });
 export const ScrollHandle = { new: () => ({
   offset: () => ({ x: 0, y: L().y }),
   viewport_size: () => ({ width: 300, height: L().view }),
   scroll_to_item: (i) => {
     (globalThis.herdr.scrolls ??= []).push(i);
-    const { laid, view } = L();
-    const top = laid.slice(0, i).reduce((sum, x) => sum + x + 8, 0);
+    const { laid, view, mt = [] } = L();
+    const top = laid.slice(0, i).reduce((sum, x, j) => sum + (mt[j] ?? 0) + x + 8, mt[i] ?? 0);
     if (top < L().y || laid[i] > view) L().y = top;
     else if (top + laid[i] > L().y + view) L().y = top + laid[i] - view;
   },
@@ -1946,7 +1947,8 @@ const el = (id) => (render(), els.find((e) => e.id === id));
 globalThis.herdr.scrolls = [];
 el("routine-ask-my-check").click(null, cx);
 render();
-eq(globalThis.herdr.scrolls, [1], "Ask Shep scrolls its card into view");
+// my-check's field is item 2, after its card.
+eq(globalThis.herdr.scrolls, [2], "Ask Shep scrolls its field into view");
 el("routine-ask-cleanup").click(null, cx);
 const field = (render(), els.find((e) => e.input));
 if (!field?.input.focused) fail("Ask Shep must open a field with the keyboard in it");
@@ -2065,5 +2067,117 @@ render();
 if (els.some((e) => e.input)) fail("Esc must close the field");
 if (!field.released || stopped !== 1) fail(`released ${field.released}, stopped ${stopped}`);
 eq(asks().length, 0, "asks");
+EOF
+}
+
+@test "Esc in Ask Shep's field gives the keyboard to a live Shep, but not while the ask is sending" {
+  mod_case <<'EOF'
+const esc = (r) => {
+  els.length = 0;
+  r.render(cx);
+  els.find((e) => e.key).key({ key: "escape", keystroke: "escape" }, cx);
+};
+const open = (r, name) => {
+  els.length = 0;
+  r.render(cx);
+  els.find((e) => e.id === `routine-ask-${name}`).click(null, cx);
+};
+// No Shep: the field closes and nothing else moves.
+setup({ exec: routinesExec(ROUTINES_VIEW) });
+let r = copy("routines");
+for (let i = 0; i < 3; i++) await tick();
+open(r, "cleanup");
+esc(r);
+eq(calls("pane.focus"), [], "no Shep");
+// A live Shep takes the keyboard back.
+setup({ exec: routinesExec(ROUTINES_VIEW), terminals: [SHEP("t9")] });
+r = copy("routines");
+for (let i = 0; i < 3; i++) await tick();
+open(r, "cleanup");
+esc(r);
+eq(calls("pane.focus").map(([, a]) => a), [{ terminal: "t9" }], "Esc gives Shep the keyboard");
+// While the ask is on its way the field stays, and so does the keyboard.
+open(r, "issues");
+els.length = 0;
+r.render(cx);
+els.find((e) => e.input).input.set_value("pause it");
+els.find((e) => e.id === "routine-send-issues").click(null, cx);
+esc(r);
+eq(calls("pane.focus").length, 1, "Esc while sending");
+await tick();
+eq(asks().length, 1, "the ask still went");
+EOF
+}
+
+@test "a reload that grows a card above the open Ask Shep field keeps the field in view, even on a card taller than the list and zoomed; one scrolled away stays away" {
+  mod_case <<'EOF'
+// Zoomed in: Herdr gives sizes in window px, the scroll in the px a script writes. An invalid
+// routine named __proto__ in my-check's place is still a card with a height.
+const [cleanup, , ...rest] = ROUTINES_VIEW.routines;
+const proto = ROUTINE("__proto__", { schedule: null, errors: ["a name is letters, digits, - and _, at most 64 of them"],
+  next_due: null, paused: null, failures: null });
+const VIEW = { ...ROUTINES_VIEW, routines: [cleanup, proto, ...rest] };
+setup({ exec: routinesExec(VIEW), settings: { zoom: 1.2 } });
+const r = copy("routines");
+for (let i = 0; i < 3; i++) await tick();
+// A frame: Herdr lays out the list's items (the field flush against its card, over the gap),
+// the panel renders, then each item hears its height, zoomed.
+const H = Object.assign(Object.create(null), { cleanup: 100, issues: 300, field: 40, broken: 60, _odd: 60 });
+H.__proto__ = 60;
+const names = VIEW.routines.map((x) => x.name);
+const withField = ["cleanup", "__proto__", "issues", "field", "broken", "_odd"];
+const frame = (items) => {
+  Object.assign(L(), { laid: items.map((k) => H[k]), mt: items.map((k) => (k === "field" ? -8 : 0)) });
+  els.length = 0;
+  r.render(cx);
+  for (const e of els.filter((x) => x.resized))
+    e.resized({ width: 300, height: 1.2 * H[/^ask-field-/.test(e.id) ? "field" : e.id.slice(8)] }, cx);
+};
+const reload = async (routines) => {
+  globalThis.herdr.exec = routinesExec({ ...VIEW, routines });
+  copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  frame(withField);
+};
+// The field's place in the list: below cleanup, __proto__ and issues' 300 px card.
+const fieldShows = () => {
+  const top = H.cleanup + H.__proto__ + H.issues + 16;
+  return top >= L().y && top + H.field <= L().y + L().view;
+};
+Object.assign(L(), { y: 0, view: 300 });
+frame(names);
+els.find((e) => e.id === "routine-ask-issues").click(null, cx);
+frame(withField);
+// issues' card is taller than the list: Ask Shep shows its field, not its top.
+if (!fieldShows()) fail(`Ask Shep left the field out of view at ${L().y}`);
+// cleanup fails now, a line taller: the field, in view, stays in view.
+H.cleanup = 160;
+await reload([{ ...cleanup, failures: 1 }, proto, ...rest]);
+if (!fieldShows()) fail(`the grown card pushed the field out of view: scrolled to ${L().y}`);
+// Show clicked with the field in view, and a reload lands before the next frame: Show wins.
+els.find((e) => e.id === "routines-show").click(null, cx);
+await reload([{ ...cleanup, failures: 1 }, proto, ...rest]);
+eq([globalThis.herdr.scrolls.at(-1), L().y], [0, 0], "Show to cleanup, the first to need a look");
+// The person reads cleanup, the field out of view: a reload, even one that changes the
+// routines, leaves them there.
+const before = globalThis.herdr.scrolls.length;
+await reload([{ ...cleanup, failures: 2 }, proto, ...rest]);
+eq([globalThis.herdr.scrolls.length - before, L().y], [0, 0], "a reload with the field scrolled away");
+EOF
+}
+
+@test "the open Ask Shep field's id stays unique beside a routine named field-<the routine>" {
+  mod_case <<'EOF'
+const [cleanup] = ROUTINES_VIEW.routines;
+setup({ exec: routinesExec({ ...ROUTINES_VIEW, routines: [cleanup, ROUTINE("field-cleanup")] }) });
+const r = copy("routines");
+for (let i = 0; i < 3; i++) await tick();
+els.length = 0;
+r.render(cx);
+els.find((e) => e.id === "routine-ask-cleanup").click(null, cx);
+els.length = 0;
+r.render(cx);
+const ids = els.map((e) => e.id).filter(Boolean);
+eq(ids.filter((id, i) => ids.indexOf(id) !== i), [], "ids drawn twice");
 EOF
 }
