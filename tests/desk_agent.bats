@@ -171,7 +171,7 @@ arrange_lead() {
   expect "$(record '.args[0:2]')" '["--model","claude-bridge/fable:high"]' "the record's flags carry the swapped model"
   # shellcheck source=/dev/null
   cmd="$(source "$ROOT/lib/common.sh" && source "$ROOT/lib/desk.sh" \
-    && desk_resume_command "$(record '.session = "0199-r"')")"
+    && desk_resume_command "$(record '.session = "0199-r"')" "$(jq -r .pi "$RECORDS/t9.json")")"
   expect "$(bash -c "$cmd")" \
     "pi [--session-id] [0199-r] [--model] [claude-bridge/fable:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] key=none" \
     "the resumed desk runs Pi on the model it had"

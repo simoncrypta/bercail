@@ -16,8 +16,9 @@ setup() {
   mkdir -p "$RECORDS" "$HOME/.local/share/bercail/pi"
   jq -n '["pi", "--model", "fake/opus:high"]' >"$HOME/.local/share/bercail/pi/lead.json"
   # The pi the desk's own PATH finds, which the shell's may not.
-  printf '#!/bin/sh\n' >"$BATS_TEST_TMPDIR/pathbin/pi"
-  chmod +x "$BATS_TEST_TMPDIR/pathbin/pi"
+  fake_pi "$BATS_TEST_TMPDIR/pathbin/pi" 99.0.0
+  # The oldest Pi bercail takes.
+  MIN="$(jq -r '.[] | select(.name == "pi") | .min' "$ROOT/lib/deps.json")"
 
   cat >"$BATS_TEST_TMPDIR/bin/hc" <<'SH'
 #!/usr/bin/env bash
@@ -79,6 +80,11 @@ desk() { # state [jq filter]
 }
 
 alive() { kill -0 "$DESK_PID" 2>/dev/null; }
+
+fake_pi() { # path version [>&2]: a pi that answers --version, on stderr as Pi 0.75 does
+  printf '#!/bin/sh\n[ "$1" != --version ] || echo %s %s\n' "$2" "${3:-}" >"$1"
+  chmod +x "$1"
+}
 
 @test "an idle desk's Pi ends, its shell gets the resume line on the pi its own PATH found, and the new Pi opens the session" {
   local out
@@ -202,5 +208,66 @@ alive() { kill -0 "$DESK_PID" 2>/dev/null; }
   : >"$TERMS/finished"
   out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" && fail "restarted: $out"
   [[ "$out" == *"hc gave it no shell"*"/resume session s1" ]] || fail "output: $out"
+  [[ ! -f "$TERMS/sent" ]] || fail "typed: $(cat "$TERMS/sent")"
+}
+
+@test "a desk whose own pi is too old restarts on bercail's pi, and says so" {
+  local out
+  fake_pi "$BATS_TEST_TMPDIR/bin/pi" 99.0.0
+  fake_pi "$BATS_TEST_TMPDIR/pathbin/pi" 0.75.5 '>&2'
+  out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" || fail "restart: $out"
+  [[ "$out" == "warning: desk t9 (app-1: Fix it): its pi $BATS_TEST_TMPDIR/pathbin/pi is Pi 0.75.5, older than the $MIN bercail needs; starting $BATS_TEST_TMPDIR/bin/pi instead"$'\n'"desk t9 (app-1: Fix it) restarted on session s1" ]] \
+    || fail "output: $out"
+  [[ "$(cat "$TERMS/sent")" == *" exec bercail-desk-agent $BATS_TEST_TMPDIR/bin/pi --session-id s1 "* ]] || fail "typed: $(cat "$TERMS/sent")"
+}
+
+@test "a desk whose recorded pi is gone restarts on bercail's pi, not another its PATH finds" {
+  local out
+  fake_pi "$BATS_TEST_TMPDIR/bin/pi" 99.0.0
+  jq --arg pi "$BATS_TEST_TMPDIR/gone/pi" '.pi = $pi' "$RECORDS/t9.json" >"$RECORDS/x" && mv "$RECORDS/x" "$RECORDS/t9.json"
+  out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" || fail "restart: $out"
+  [[ "$out" == "warning: desk t9 (app-1: Fix it): its pi $BATS_TEST_TMPDIR/gone/pi is gone; starting $BATS_TEST_TMPDIR/bin/pi instead"$'\n'* ]] \
+    || fail "output: $out"
+  [[ "$(cat "$TERMS/sent")" == *" exec bercail-desk-agent $BATS_TEST_TMPDIR/bin/pi --session-id s1 "* ]] || fail "typed: $(cat "$TERMS/sent")"
+}
+
+@test "a desk whose own pi and bercail's will not do is left running, and nothing is typed" {
+  local out
+  fake_pi "$BATS_TEST_TMPDIR/bin/pi" 0.75.5
+  # A pi that fails on --version, though its error names a version.
+  printf '#!/bin/sh\necho "node 22.22.3 cannot load it" >&2\nexit 1\n' >"$BATS_TEST_TMPDIR/pathbin/pi"
+  out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" && fail "restarted: $out"
+  [[ "$out" == "error: desk t9 (app-1: Fix it) is not restarted: its pi $BATS_TEST_TMPDIR/pathbin/pi fails on --version, and bercail's pi $BATS_TEST_TMPDIR/bin/pi is Pi 0.75.5, older than the $MIN bercail needs; put Pi $MIN or newer first on PATH (bercail bstack setup installs it)" ]] \
+    || fail "fails: $out"
+  # None: the folder its PATH named was removed, as mise removes an old install.
+  rm "$BATS_TEST_TMPDIR/pathbin/pi"
+  printf 'PATH=%s\0' "$BATS_TEST_TMPDIR/pathbin" >"$BERCAIL_PROC_DIR/$DESK_PID/environ"
+  out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" && fail "restarted: $out"
+  [[ "$out" == "error: desk t9 (app-1: Fix it) is not restarted: its record names no pi, and the PATH its Pi started with finds none, and bercail's pi $BATS_TEST_TMPDIR/bin/pi is Pi 0.75.5,"* ]] \
+    || fail "none: $out"
+  alive || fail "the desk's Pi was ended"
+  [[ ! -f "$TERMS/sent" ]] || fail "typed: $(cat "$TERMS/sent")"
+}
+
+@test "a relative PATH entry of the desk's finds its pi from the desk's folder" {
+  local out
+  mkdir -p "$WORK/relbin"
+  fake_pi "$WORK/relbin/pi" 99.0.0
+  printf 'PATH=relbin:/usr/bin:/bin\0' >"$BERCAIL_PROC_DIR/$DESK_PID/environ"
+  out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" || fail "restart: $out"
+  [[ "$(cat "$TERMS/sent")" == *" exec bercail-desk-agent $WORK/relbin/pi --session-id s1 "* ]] || fail "typed: $(cat "$TERMS/sent")"
+}
+
+@test "a pi that answers by folder is asked in the desk's folder" {
+  local out
+  fake_pi "$BATS_TEST_TMPDIR/bin/pi" 0.75.5
+  # A shim, as mise's: the folder picks the Pi. The desk's folder pins an old one.
+  printf '#!/bin/sh\nif [ -e .old-pi ]; then echo 0.75.5; else echo 99.0.0; fi\n' >"$BATS_TEST_TMPDIR/shim"
+  chmod +x "$BATS_TEST_TMPDIR/shim"
+  : >"$WORK/.old-pi"
+  jq --arg pi "$BATS_TEST_TMPDIR/shim" '.pi = $pi' "$RECORDS/t9.json" >"$RECORDS/x" && mv "$RECORDS/x" "$RECORDS/t9.json"
+  out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" && fail "restarted: $out"
+  [[ "$out" == *"is not restarted: its pi $BATS_TEST_TMPDIR/shim is Pi 0.75.5, older than the $MIN bercail needs, and bercail's pi"* ]] || fail "output: $out"
+  alive || fail "the desk's Pi was ended"
   [[ ! -f "$TERMS/sent" ]] || fail "typed: $(cat "$TERMS/sent")"
 }

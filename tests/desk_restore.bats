@@ -43,6 +43,10 @@ setup() {
   install_journalctl
   install_notify_send
   install_ps
+  # The pi a desk ran, new enough for the lead.
+  DESK_PI_BIN="$BATS_TEST_TMPDIR/desk-pi/pi"
+  mkdir -p "$BATS_TEST_TMPDIR/desk-pi"
+  fake_pi "$DESK_PI_BIN" 99.0.0
 
   SHUTDOWN=1000000
   fresh=$((SHUTDOWN - 60))
@@ -192,11 +196,16 @@ terminal() { # address json
   jq -c --arg a "$1" '. + {address: $a}' <<<"$2" >"$TERMS/$1.json"
 }
 
-put_record() { # address session age-before-shutdown [harness] [pi]
+put_record() { # address session age-before-shutdown [harness] [pi, a fit one by default; "" for none]
   mkdir -p "$RECORDS"
-  jq -n --arg a "$1" --arg s "$2" --arg cwd "$BATS_TEST_TMPDIR" --arg h "${4:-pi}" --arg pi "${5:-}" \
+  jq -n --arg a "$1" --arg s "$2" --arg cwd "$BATS_TEST_TMPDIR" --arg h "${4:-pi}" --arg pi "${5-$DESK_PI_BIN}" \
     '{address: $a, session: $s, harness: $h, pi: $pi, cwd: $cwd, issue: "x-1", space: "sp1", args: []}' >"$RECORDS/$1.json"
   touch -d "@$(($(cat "$BATS_TEST_TMPDIR/shutdown") - $3))" "$RECORDS/$1.json"
+}
+
+fake_pi() { # path version: a pi that answers --version
+  printf '#!/bin/sh\n[ "$1" != --version ] || echo %s\n' "$2" >"$1"
+  chmod +x "$1"
 }
 
 reset_pass() {
@@ -331,7 +340,7 @@ restore_profile() {
   restore_profile
   local rec cmd out
   rec="$(jq -nc --arg cwd "$BATS_TEST_TMPDIR" '{session:"0199-old", cwd:$cwd, args:[]}')"
-  cmd="$(desk_resume_command "$rec")"
+  cmd="$(desk_resume_command "$rec" pi)"
   out="$(bash -c "$cmd")" || fail "restore: $out"
   [[ "$out" == '["--session-id","0199-old","--model","lead/model:high","-e","/profile/guard.ts","-e","/profile/bridge.ts","--append-system-prompt","/profile/instructions.md"]' ]] \
     || fail "the old plain desk did not resume on the guarded lead: $out"
@@ -342,7 +351,7 @@ restore_profile() {
   local args rec cmd out
   for args in '["--model","saved/model:low","--tools","read,grep"]' '["--model=saved/model:low","--tools","read,grep"]'; do
     rec="$(jq -nc --arg cwd "$BATS_TEST_TMPDIR" --argjson args "$args" '{session:"0199-old", cwd:$cwd, args:$args}')"
-    cmd="$(desk_resume_command "$rec")"
+    cmd="$(desk_resume_command "$rec" pi)"
     out="$(bash -c "$cmd")" || fail "restore: $out"
     jq -e --argjson saved "$args" '.[0:2] == ["--session-id","0199-old"] and .[2:] == (["-e","/profile/guard.ts","-e","/profile/bridge.ts","--append-system-prompt","/profile/instructions.md"] + $saved)' \
       <<<"$out" >/dev/null || fail "restore changed the saved model or flags: $out"
@@ -355,7 +364,7 @@ restore_profile() {
   for extension in guard review; do
     rec="$(jq -nc --arg cwd "$BATS_TEST_TMPDIR" --arg ext "/saved/$extension.ts" \
       '{session:"0199-managed", cwd:$cwd, args:["-e",$ext,"--tools","read,grep,find,ls"]}')"
-    cmd="$(desk_resume_command "$rec")"
+    cmd="$(desk_resume_command "$rec" pi)"
     out="$(bash -c "$cmd")" || fail "restore: $out"
     jq -e --arg ext "/saved/$extension.ts" '. == ["--session-id","0199-managed","-e",$ext,"--tools","read,grep,find,ls"]' \
       <<<"$out" >/dev/null || fail "restore mixed the lead into a managed profile: $out"
@@ -368,7 +377,7 @@ restore_profile() {
   local rec cmd out
   rec="$(jq -nc --arg cwd "$BATS_TEST_TMPDIR" \
     '{session:"0199-managed", cwd:$cwd, args:["--model","saved/m:high","-e","npm:pi-claude-bridge@0.12.0","-e","/saved/guard.ts","--name","npm:pi-claude-bridge@0.12.0"]}')"
-  cmd="$(desk_resume_command "$rec")"
+  cmd="$(desk_resume_command "$rec" pi)"
   out="$(bash -c "$cmd")" || fail "restore: $out"
   jq -e '. == ["--session-id","0199-managed","--model","saved/m:high","-e","npm:pi-claude-bridge@0.13.0","-e","/saved/guard.ts","--name","npm:pi-claude-bridge@0.12.0"]' \
     <<<"$out" >/dev/null || fail "restore kept the bridge the desk started on: $out"
@@ -377,7 +386,7 @@ restore_profile() {
 @test "restoring an old plain Pi record without a deployed lead fails with the update command" {
   rm "$BERCAIL_SHARE_DIR/pi/lead.json"
   local out
-  if out="$(desk_resume_command "$(record 0199-old)" 2>&1)"; then fail "restored without a profile: $out"; fi
+  if out="$(desk_resume_command "$(record 0199-old)" pi 2>&1)"; then fail "restored without a profile: $out"; fi
   [[ "$out" == *"lead.json is missing; run bercail update"* ]] || fail "restore: $out"
 }
 
@@ -396,7 +405,7 @@ restore_profile() {
   restore_profile
   local out cmd
   mkdir -p "$BATS_TEST_TMPDIR/desk-bin"
-  printf '#!/bin/bash\necho "desk pi $*"\n' >"$BATS_TEST_TMPDIR/desk-bin/pi"
+  printf '#!/bin/bash\n[[ "$1" != --version ]] || { echo 99.0.0; exit; }\necho "desk pi $*"\n' >"$BATS_TEST_TMPDIR/desk-bin/pi"
   chmod +x "$BATS_TEST_TMPDIR/desk-bin/pi"
   reset_pass
   terminal t1 "$bare"
@@ -408,32 +417,109 @@ restore_profile() {
   [[ "$out" == "desk pi --session-id 0199-ran "* ]] || fail "the resume line started another pi: $out"
 }
 
-@test "a desk whose recorded pi is gone, or now a folder, stays a shell" {
-  local out
+@test "a desk whose recorded pi is gone, a folder, or too old resumes on bercail's pi, and says so" {
+  local out min
+  min="$(jq -r '.[] | select(.name == "pi") | .min' "$ROOT/lib/deps.json")"
   reset_pass
+  fake_pi "$BATS_TEST_TMPDIR/bin/pi" 99.0.0
+  fake_pi "$BATS_TEST_TMPDIR/old-pi" 0.75.5
   mkdir -p "$BATS_TEST_TMPDIR/replaced/pi"
   terminal t1 "$bare"
   put_record t1 0199-gone 60 pi "$BATS_TEST_TMPDIR/gone/pi"
   terminal t2 "$bare"
   put_record t2 0199-dir 60 pi "$BATS_TEST_TMPDIR/replaced/pi"
+  terminal t3 "$bare"
+  put_record t3 0199-old 60 pi "$BATS_TEST_TMPDIR/old-pi"
+  out="$(cmd_desk restore)" || fail "restore: $out"
+  [[ "$out" == *"t1     its pi $BATS_TEST_TMPDIR/gone/pi is gone; starting $BATS_TEST_TMPDIR/bin/pi instead"* ]] || fail "gone: $out"
+  [[ "$out" == *"t2     its pi $BATS_TEST_TMPDIR/replaced/pi is gone; starting $BATS_TEST_TMPDIR/bin/pi instead"* ]] || fail "a folder is no pi: $out"
+  [[ "$out" == *"t3     its pi $BATS_TEST_TMPDIR/old-pi is Pi 0.75.5, older than the $min bercail needs; starting $BATS_TEST_TMPDIR/bin/pi instead"* ]] \
+    || fail "too old: $out"
+  [[ "$(grep -c " exec bercail-desk-agent $BATS_TEST_TMPDIR/bin/pi --session-id 0199-" "$SENT")" == 3 ]] || fail "typed: $(cat "$SENT")"
+}
+
+@test "a desk whose recorded pi and bercail's are too old stays a shell" {
+  local out min
+  min="$(jq -r '.[] | select(.name == "pi") | .min' "$ROOT/lib/deps.json")"
+  reset_pass
+  fake_pi "$BATS_TEST_TMPDIR/bin/pi" 0.75.5
+  fake_pi "$BATS_TEST_TMPDIR/old-pi" 0.75.5
+  terminal t1 "$bare"
+  put_record t1 0199-old 60 pi "$BATS_TEST_TMPDIR/old-pi"
   out="$(cmd_desk restore)"
   [[ ! -e "$SENT" ]] || fail "typed a resume line for a pi that cannot run: $(cat "$SENT")"
-  [[ "$out" == *"t1     skip: its pi is gone: $BATS_TEST_TMPDIR/gone/pi"* ]] || fail "restore says why: $out"
-  [[ "$out" == *"t2     skip: its pi is gone: $BATS_TEST_TMPDIR/replaced/pi"* ]] || fail "a folder is no pi: $out"
+  [[ "$out" == *"t1     skip: its pi $BATS_TEST_TMPDIR/old-pi is Pi 0.75.5, older than the $min bercail needs, and bercail's pi $BATS_TEST_TMPDIR/bin/pi is Pi 0.75.5, older than the $min bercail needs; put Pi $min or newer first on PATH (bercail bstack setup installs it)  (x-1)"* ]] \
+    || fail "restore says why: $out"
+  out="$(cmd_desk restore --dry-run)"
+  [[ "$out" == *"t1     skip: its pi $BATS_TEST_TMPDIR/old-pi is Pi 0.75.5"* && "$out" == *"0 would come back"* ]] || fail "dry run: $out"
+}
+
+@test "a record that names no pi resumes on bercail's pi, absolute, or stays a shell when that will not do" {
+  local out
+  reset_pass
+  mkdir -p "$BATS_TEST_TMPDIR/relbin"
+  fake_pi "$BATS_TEST_TMPDIR/relbin/pi" 99.0.0
+  terminal t1 "$bare"
+  put_record t1 0199-legacy 60 pi ""
+  # The resume line runs from the desk's folder, so a pi found through a relative PATH entry is made absolute.
+  out="$(cd "$BATS_TEST_TMPDIR" && PATH="relbin:$PATH" cmd_desk restore)" || fail "restore: $out"
+  [[ "$out" == *"t1     its record names no pi; starting $BATS_TEST_TMPDIR/relbin/pi instead"* ]] || fail "says so: $out"
+  [[ "$(cat "$SENT")" == *" exec bercail-desk-agent $BATS_TEST_TMPDIR/relbin/pi --session-id 0199-legacy" ]] || fail "typed: $(cat "$SENT")"
+  reset_pass
+  fake_pi "$BATS_TEST_TMPDIR/bin/pi" 0.75.5
+  terminal t1 "$bare"
+  put_record t1 0199-legacy 60 pi ""
+  out="$(cmd_desk restore)"
+  [[ ! -e "$SENT" ]] || fail "typed a resume line for a pi that cannot run: $(cat "$SENT")"
+  [[ "$out" == *"t1     skip: its record names no pi, and bercail's pi $BATS_TEST_TMPDIR/bin/pi is Pi 0.75.5"* ]] || fail "says why: $out"
+}
+
+@test "a desk skipped for its pi leaves its session to another desk that names it" {
+  local out
+  reset_pass
+  fake_pi "$BATS_TEST_TMPDIR/bin/pi" 0.75.5
+  terminal t1 "$bare"
+  put_record t1 0199-shared 60 pi "$BATS_TEST_TMPDIR/gone/pi"
+  terminal t2 "$bare"
+  put_record t2 0199-shared 60
+  out="$(cmd_desk restore)" || fail "restore: $out"
+  [[ "$out" == *"t1     skip: its pi $BATS_TEST_TMPDIR/gone/pi is gone"* && "$out" == *"1 came back"* ]] || fail "output: $out"
+  [[ "$(cut -d' ' -f1 "$SENT")" == t2 ]] || fail "typed: $(cat "$SENT")"
+}
+
+@test "a pi that answers by folder is asked in each desk's folder" {
+  local out
+  reset_pass
+  fake_pi "$BATS_TEST_TMPDIR/bin/pi" 0.75.5
+  # A shim, as mise's: the folder picks the Pi. t1's folder pins an old one.
+  printf '#!/bin/sh\nif [ -e .old-pi ]; then echo 0.75.5; else echo 99.0.0; fi\n' >"$BATS_TEST_TMPDIR/shim"
+  chmod +x "$BATS_TEST_TMPDIR/shim"
+  mkdir -p "$BATS_TEST_TMPDIR/old" "$BATS_TEST_TMPDIR/new"
+  : >"$BATS_TEST_TMPDIR/old/.old-pi"
+  terminal t1 "$bare"
+  put_record t1 0199-old 60 pi "$BATS_TEST_TMPDIR/shim"
+  terminal t2 "$bare"
+  put_record t2 0199-new 60 pi "$BATS_TEST_TMPDIR/shim"
+  jq --arg cwd "$BATS_TEST_TMPDIR/old" '.cwd = $cwd' "$RECORDS/t1.json" >"$RECORDS/x" && mv "$RECORDS/x" "$RECORDS/t1.json"
+  jq --arg cwd "$BATS_TEST_TMPDIR/new" '.cwd = $cwd' "$RECORDS/t2.json" >"$RECORDS/x" && mv "$RECORDS/x" "$RECORDS/t2.json"
+  touch -d "@$(($(cat "$BATS_TEST_TMPDIR/shutdown") - 60))" "$RECORDS/t1.json" "$RECORDS/t2.json"
+  out="$(cmd_desk restore)" || fail "restore: $out"
+  [[ "$out" == *"t1     skip: its pi $BATS_TEST_TMPDIR/shim is Pi 0.75.5"* && "$out" == *"1 came back"* ]] || fail "output: $out"
+  [[ "$(cat "$SENT")" == "t2 cd $BATS_TEST_TMPDIR/new && "*" exec bercail-desk-agent $BATS_TEST_TMPDIR/shim --session-id 0199-new" ]] || fail "typed: $(cat "$SENT")"
 }
 
 @test "the resume line quotes its parts and leaves the prompt out" {
   local rec cmd nl
   rec="$(jq -cn '{session: "ses_a", harness: "pi", cwd: "/w/a b", args: ["/w/stack dir"], issue: "x-1"}')"
-  cmd="$(desk_resume_command "$rec")"
+  cmd="$(desk_resume_command "$rec" pi)"
   [[ "$cmd" == "cd /w/a\\ b && TERM=xterm-256color COLORTERM=truecolor exec "* ]] || fail "resume runs in the folder, replacing the shell: $cmd"
   [[ "$cmd" == *"bercail-desk-agent pi --session-id ses_a /w/stack\\ dir" ]] || fail "resume keeps the flags, session first: $cmd"
   [[ "$cmd" != *--prompt* && "$cmd" != *x-1* ]] || fail "the issue prompt is not resent: $cmd"
-  cmd="$(desk_resume_command "$(jq -c '.session = "0199-a" | .args = ["--model", "m:high"]' <<<"$rec")")"
+  cmd="$(desk_resume_command "$(jq -c '.session = "0199-a" | .args = ["--model", "m:high"]' <<<"$rec")" pi)"
   [[ "$cmd" == *"bercail-desk-agent pi --session-id 0199-a --model m:high" ]] \
     || fail "pi resumes with --session-id, which also opens a session never written: $cmd"
   nl="$(printf 'line1\nline2')"
-  cmd="$(desk_resume_command "$(jq -cn --arg a "$nl" '{session: "ses_a", harness: "pi", cwd: "/w", args: [$a]}')")"
+  cmd="$(desk_resume_command "$(jq -cn --arg a "$nl" '{session: "ses_a", harness: "pi", cwd: "/w", args: [$a]}')" pi)"
   [[ "$cmd" == *"\$'line1\\nline2'" ]] || fail "a newline in a flag stays one argument: $cmd"
   [[ "$cmd" != *$'\n'* ]] || fail "a newline in a flag was not quoted: $cmd"
 }
@@ -469,7 +555,7 @@ restore_profile() {
   terminal t2 "$bare"; put_record t2 ses_old 86400 other
   terminal t3 "$(jq -c '.reason = "stopped_by_restart" | .foreground = null' <<<"$sibling")"
   out="$(cmd_desk restore)"
-  expect "$(sed 's/^\(t[0-9]*\) .*exec [^ ]* /\1 /' "$SENT")" $'t1 pi --session-id 0199-pi' \
+  expect "$(sed 's/^\(t[0-9]*\) .*exec [^ ]* /\1 /' "$SENT")" "t1 $DESK_PI_BIN --session-id 0199-pi" \
     "only the Pi desk is typed into"
   [[ "$out" == *"1 came back"* && "$out" == *"t2     skip: closed before the shutdown"* && ! "$out" =~ (^|$'\n')t3[[:blank:]] ]] \
     || fail "the old record stays stale and siblings are not counted: $out"

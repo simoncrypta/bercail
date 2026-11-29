@@ -11,6 +11,8 @@
 
 # shellcheck source=lib/git-backend.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
+# shellcheck source=lib/deps.sh
+source "$(dirname "${BASH_SOURCE[0]}")/deps.sh"
 
 # A record this close to the shutdown was still running then.
 DESK_RESTORE_WINDOW=600
@@ -40,11 +42,10 @@ _desk_shutdown_time() {
 
 # The selection, from facts alone. stdin: JSON array of
 #   {address, record (null when none), mtime, terminal (hc get; null when gone),
-#    cwd_exists, pi_exists (false only when the record's pi is gone),
-#    in_ps (a process names this session),
-#    open_sessions (session ids a live claim names)}
+#    cwd_exists, pi ({use, note, ok}: _desk_pi_pick on the record's pi; null when its folder is gone),
+#    in_ps (a process names this session), open_sessions (session ids a live claim names)}
 # A fact with no record and no desk label is only there so its .records count.
-# It is not acted on. Prints {address, action, why, record}, where action is:
+# It is not acted on. Prints {address, action, why, record, pi}, where action is:
 #   resume  type the resume command
 #   wait    hc is still recovering this terminal; ask again shortly
 #   gone    the terminal ended, so the record is garbage
@@ -76,7 +77,7 @@ desk_restore_plan() {
         elif ($r.session // "") == "" then ["skip", "no session yet"]
         elif $d.mtime < ($shutdown - $window) then ["skip", "closed before the shutdown"]
         elif ($d.cwd_exists | not) then ["skip", "folder is gone: \($r.cwd)"]
-        elif $d.pi_exists == false then ["skip", "its pi is gone: \($r.pi)"]
+        elif $d.pi.ok == false then ["skip", $d.pi.note]
         elif $d.in_ps or ($open | index($r.session)) or ($taken | index($r.session)) then ["skip", "session is open elsewhere"]
         else ["resume", ""] end;
     . as $all
@@ -85,7 +86,7 @@ desk_restore_plan() {
        + [$all[] | .open_sessions // [] | .[]]) as $open
     | reduce ($all[] | select(actionable)) as $d ({taken: [], out: []};
         decide($d; $open; .taken) as [$action, $why]
-        | .out += [{address: $d.address, action: $action, why: $why, record: $d.record}]
+        | .out += [{address: $d.address, action: $action, why: $why, record: $d.record, pi: $d.pi}]
         | if $action == "resume" then .taken += [$d.record.session] else . end)
     | .out'
 }
@@ -95,11 +96,9 @@ desk_restore_plan() {
 # Same terminal settings as a desk's spawn; no prompt, the session has it.
 # Pi takes --session-id: it creates the session when it was never written (Pi
 # writes one at its first message), where --session would exit. PI: the Pi to
-# run, when the shell's own PATH may find another; else the one the record
-# names, then a bare pi for a record from before it named one.
+# run, from _desk_pi_pick.
 desk_resume_command() {
-  local record="$1" pi="${2:-}" agent session cwd arg cmd args lead bridge
-  [[ -n "$pi" ]] || pi="$(jq -r 'if (.pi // "") == "" then "pi" else .pi end' <<<"$record")"
+  local record="$1" pi="$2" agent session cwd arg cmd args lead bridge
   agent="$LOCAL_BIN/bercail-desk-agent"
   [[ -x "$agent" ]] || agent="bercail-desk-agent"
   session="$(jq -r .session <<<"$record")"
@@ -132,6 +131,50 @@ desk_resume_command() {
     printf -v cmd '%s %q' "$cmd" "$arg"
   done < <(jq -j '.[] | ., "\u0000"' <<<"$args")
   printf '%s' "$cmd"
+}
+
+# Why the pi at $2 cannot run a desk's lead in folder $1, or nothing: it must be
+# a file that runs and says, for --version, at least lib/deps.json's minimum. An
+# older Pi lacks flags the resume line passes (--session-id) and the bridge's
+# API. Asked in the desk's folder, where the resume line runs it: a shim (mise)
+# picks its Pi by folder. Pi 0.75 prints its version on stderr.
+_desk_pi_unfit() {
+  local cwd="$1" pi="$2" out v min
+  [[ -f "$pi" && -x "$pi" ]] || { printf 'is gone'; return 0; }
+  min="$(dep_min pi)"
+  out="$(cd "$cwd" 2>/dev/null && _git_backend_bounded 10 "$pi" --version </dev/null 2>&1)" || { printf 'fails on --version'; return 0; }
+  v="$(parse_version "$out")" || { printf 'gives no version for --version'; return 0; }
+  version_at_least "$v" "$min" || printf 'is Pi %s, older than the %s bercail needs' "$v" "$min"
+}
+
+# Sets DESK_PI, the pi a desk in folder CWD starts on: WANT, the one it ran,
+# when it can run the lead, else the first pi on bercail's own PATH, made
+# absolute because the resume line runs from CWD, with DESK_PI_NOTE saying why.
+# Fails, DESK_PI_NOTE saying why, when neither can. NONE: why there is no WANT.
+_desk_pi_pick() {
+  local cwd="$1" want="$2" why="${3:-its record names no pi}" own own_why
+  DESK_PI="$want" DESK_PI_NOTE=""
+  if [[ -n "$want" ]]; then
+    why="$(_desk_pi_unfit "$cwd" "$want")"
+    [[ -n "$why" ]] || return 0
+    why="its pi $want $why"
+  fi
+  own="$(type -P pi)" || own=""
+  [[ -z "$own" || "$own" == /* ]] || own="$PWD/$own"
+  if [[ -z "$own" ]]; then
+    own_why="bercail's PATH finds no pi"
+  elif [[ "$own" == "$want" ]]; then
+    own_why="it is the first pi on bercail's PATH too"
+  else
+    own_why="$(_desk_pi_unfit "$cwd" "$own")"
+    if [[ -z "$own_why" ]]; then
+      DESK_PI="$own" DESK_PI_NOTE="$why; starting $own instead"
+      return 0
+    fi
+    own_why="bercail's pi $own $own_why"
+  fi
+  DESK_PI_NOTE="$why, and $own_why; put Pi $(dep_min pi) or newer first on PATH (bercail bstack setup installs it)"
+  return 1
 }
 
 # Field 22 of /proc/pid/stat: start time in clock ticks. comm is in parentheses
@@ -167,7 +210,7 @@ _desk_claim_sessions() {
 # count, including an idle agent when hc has kept the keys. Claims are read on
 # every pass. Fails when hc cannot answer, so an outage never reads as "gone".
 _desk_gather() {
-  local dir list address terminal rc record mtime cwd_exists pi_exists in_ps ps_args file session claims pi
+  local dir list address terminal rc record mtime cwd cwd_exists pi in_ps ps_args file session claims ok
   local -A addresses=()
   dir="$(_desk_sessions_dir)"
   list="$(_desk_hc ls --json)" || return 1
@@ -189,23 +232,26 @@ _desk_gather() {
       3) terminal=null ;;
       *) return 1 ;;
     esac
-    record=null mtime=0 cwd_exists=false pi_exists=true in_ps=false
+    record=null mtime=0 cwd_exists=false pi=null in_ps=false
     file="$dir/$address.json"
     if [[ -f "$file" ]] && jq -e . "$file" >/dev/null 2>&1; then
       record="$(<"$file")"
       mtime="$(stat -c %Y "$file" 2>/dev/null || stat -f %m "$file")"
-      [[ ! -d "$(jq -r '.cwd // ""' "$file")" ]] || cwd_exists=true
-      pi="$(jq -r '.pi // ""' "$file")"
-      [[ -z "$pi" || (-f "$pi" && -x "$pi") ]] || pi_exists=false
+      cwd="$(jq -r '.cwd // ""' "$file")"
+      if [[ -d "$cwd" ]]; then
+        cwd_exists=true ok=true
+        _desk_pi_pick "$cwd" "$(jq -r '.pi // ""' "$file")" || ok=false
+        pi="$(jq -cn --arg use "$DESK_PI" --arg note "$DESK_PI_NOTE" --argjson ok "$ok" '{use: $use, note: $note, ok: $ok}')"
+      fi
       session="$(jq -r '.session // ""' "$file")"
       [[ -z "$session" ]] || ! grep -qF -- "$session" <<<"$ps_args" || in_ps=true
     fi
     jq -cn --arg address "$address" --argjson record "$record" --argjson mtime "$mtime" \
-      --argjson terminal "$terminal" --argjson cwd_exists "$cwd_exists" --argjson pi_exists "$pi_exists" \
+      --argjson terminal "$terminal" --argjson cwd_exists "$cwd_exists" --argjson pi "$pi" \
       --argjson in_ps "$in_ps" \
       --argjson open_sessions "$claims" \
       '{address: $address, record: $record, mtime: $mtime, terminal: $terminal,
-        cwd_exists: $cwd_exists, pi_exists: $pi_exists, in_ps: $in_ps, open_sessions: $open_sessions}'
+        cwd_exists: $cwd_exists, pi: $pi, in_ps: $in_ps, open_sessions: $open_sessions}'
   done | jq -s 'sort_by(.address)'
 }
 
@@ -232,7 +278,7 @@ _desk_confirm_resume() {
 # on the next pass, and a second line would land in the agent's input.
 declare -gA DESK_TYPED=()
 _desk_restore_pass() {
-  local dry="$1" facts plan shutdown row address action why record what confirm named tag command
+  local dry="$1" facts plan shutdown row address action why record what confirm named tag command pi note
   DESK_RESUMED=0 DESK_WAITING=0
   facts="$(_desk_gather)" || { warn "hc did not answer: desks left alone"; return 1; }
   shutdown="$(_desk_shutdown_time)"
@@ -250,6 +296,9 @@ _desk_restore_pass() {
     case "$action" in
       resume)
         what="$(jq -r --arg named "$named" '[$named, .session, .cwd] | map(select(. != "")) | join("  ")' <<<"$record")"
+        pi="$(jq -r .pi.use <<<"$row")"
+        note="$(jq -r .pi.note <<<"$row")"
+        [[ -z "$note" ]] || printf '%-6s %s\n' "$address" "$note"
         if [[ "$dry" -eq 1 ]]; then
           printf '%-6s would resume  %s\n' "$address" "$what"
           DESK_RESUMED=$((DESK_RESUMED + 1))
@@ -264,7 +313,7 @@ _desk_restore_pass() {
             else
               printf '%-6s skip: %s%s\n' "$address" "$why" "$tag"
             fi
-          elif ! command="$(desk_resume_command "$record")"; then
+          elif ! command="$(desk_resume_command "$record" "$pi")"; then
             return 1
           elif _desk_hc send "$address" "$command" >/dev/null; then
             DESK_TYPED["$address"]=1
@@ -516,7 +565,7 @@ _desk_restart_refusal() {
 # only once the new Pi's desk extension wrote the record for that session file;
 # the restore's lock is held till then.
 _desk_restart() {
-  local desk="$1" file terminal address name pid why record path pi command written now i
+  local desk="$1" file terminal address name pid why record path cwd pi command written now i
   local shell='.state == "live" and .reason == null and .pid != null and .foreground.pid == .pid
     and (.foreground.name // "" | IN("bash", "zsh", "fish", "sh", "dash", "ksh"))'
   terminal="$(_desk_restart_get "$desk")" || die "no live terminal $desk (hc ls lists them)"
@@ -528,11 +577,21 @@ _desk_restart() {
   pid="$(jq -r .pid <<<"$terminal")"
   file="$(_desk_sessions_dir)/$address.json"
   record="$(jq -c . "$file")" || die "$name is not restarted: cannot read $file"
-  [[ -d "$(jq -r .cwd <<<"$record")" ]] || die "$name is not restarted: its folder $(jq -r .cwd <<<"$record") is gone"
-  # The pi this desk's PATH found when it started: the new shell's rc files may put another first.
-  path="$(tr '\0' '\n' 2>/dev/null <"${BERCAIL_PROC_DIR:-/proc}/$pid/environ" | sed -n 's/^PATH=//p' | head -n 1)" || path=""
-  pi="$(PATH="$path" command -v pi)" || die "$name is not restarted: no pi on the PATH its Pi started with"
-  command="$(desk_resume_command "$record" "$pi")" || return 1
+  cwd="$(jq -r .cwd <<<"$record")"
+  [[ -d "$cwd" ]] || die "$name is not restarted: its folder $cwd is gone"
+  # The pi the desk ran, not the new shell's: its rc files may put another first.
+  # Its record names it; for a record from before that, the PATH its Pi started
+  # with finds it, from its folder.
+  pi="$(jq -r '.pi // ""' <<<"$record")"
+  if [[ -z "$pi" ]]; then
+    path="$(tr '\0' '\n' 2>/dev/null <"${BERCAIL_PROC_DIR:-/proc}/$pid/environ" | sed -n 's/^PATH=//p' | head -n 1)" || path=""
+    [[ -z "$path" ]] || pi="$(cd "$cwd" && PATH="$path" type -P pi)" || pi=""
+    [[ -z "$pi" || "$pi" == /* ]] || pi="$cwd/$pi"
+  fi
+  _desk_pi_pick "$cwd" "$pi" "its record names no pi, and the PATH its Pi started with finds none" \
+    || die "$name is not restarted: $DESK_PI_NOTE"
+  [[ -z "$DESK_PI_NOTE" ]] || warn "$name: $DESK_PI_NOTE"
+  command="$(desk_resume_command "$record" "$DESK_PI")" || return 1
   # The restore types into bare desk shells too: one at a time.
   _desk_lock_acquire 2>/dev/null || die "$name is not restarted: a desk restore is running; try again when it ends"
   # Again, just before the kill: the same Pi on the same session, still idle.
