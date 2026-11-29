@@ -54,7 +54,9 @@ case "$1" in
   list) if [[ -n "$ids" ]]; then
           for id in ${ids//,/ }; do cat "$dir/$id.json" 2>/dev/null; done | jq -s '[.[] | if type == "array" then .[] else . end]'
         else cat "$dir/list.json" 2>/dev/null || exit 1; fi ;;
-  show) cat "$dir/$2.json" 2>/dev/null || exit 1 ;;
+  # An id it has not: real bd's answer, an error on stdout and status 1.
+  show) cat "$dir/$2.json" 2>/dev/null \
+          || { printf '{"error":"no issues found matching the provided IDs","schema_version":1}\n'; exit 1; } ;;
   comments) cat "$dir/$2.comments.json" 2>/dev/null || printf '[]\n' ;;
   *) exit 2 ;;
 esac
@@ -233,6 +235,72 @@ no report yet (0 comments; bd comments app-3)" ]] || fail "brief app-3: $out"
   [[ "$out" == *"is not a git checkout"* ]] || fail "bad --repo: $out"
   out="$(shep brief 'app 2;x' 2>&1)" && fail "a bad id passed"
   [[ "$out" == *"is neither a beads id nor a trail (trail:N)"* ]] || fail "bad id: $out"
+}
+
+@test "shep brief waits out a bd whose workspace gate is busy for a moment" {
+  local out
+  repo app
+  jq -n '{id: "app-2", title: "Plan the API", status: "open", labels: []}' >"$HOME/Work/app/.beads/fake/app-2.json"
+  mv "$BATS_TEST_TMPDIR/bin/bd" "$BATS_TEST_TMPDIR/bin/bd-now"
+  # The first show finds the gate held by another bd, as real bd 1.3 words it.
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == show && ! -e "$BATS_TEST_TMPDIR/gate-was-busy" ]]; then
+  : >"$BATS_TEST_TMPDIR/gate-was-busy"
+  printf '{"error":"a maintenance operation is running on this workspace; retry when it completes: workspacegate: held by another bd process: workspace gate busy"}\n'
+  exit 1
+fi
+exec bd-now "$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  out="$(shep brief app-2 --repo "$HOME/Work/app" 2>&1)" || fail "brief: $out"
+  [[ "$(head -n 1 <<<"$out")" == "app-2: Plan the API" ]] || fail "brief: $out"
+}
+
+@test "shep brief waits for a bd that takes 3 seconds, as one under load does" {
+  local out
+  repo app
+  jq -n '{id: "app-2", title: "Plan the API", status: "open", labels: []}' >"$HOME/Work/app/.beads/fake/app-2.json"
+  mv "$BATS_TEST_TMPDIR/bin/bd" "$BATS_TEST_TMPDIR/bin/bd-now"
+  printf '#!/usr/bin/env bash\n[[ "$1" != show ]] || sleep 3\nexec bd-now "$@"\n' >"$BATS_TEST_TMPDIR/bin/bd"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  out="$(shep brief app-2 --repo "$HOME/Work/app" 2>&1)" || fail "brief: $out"
+  [[ "$(head -n 1 <<<"$out")" == "app-2: Plan the API" ]] || fail "brief: $out"
+}
+
+@test "shep brief prints bd's own error when bd fails, not that bd does not know the issue" {
+  local out
+  repo app
+  printf '#!/usr/bin/env bash\necho "Error: failed to open database: disk I/O error" >&2\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/bd"
+  out="$(shep brief app-2 --repo "$HOME/Work/app" 2>&1)" && fail "brief of a failing bd passed: $out"
+  [[ "$out" == "bd show app-2 in $REAL_HOME/Work/app failed: Error: failed to open database: disk I/O error" ]] \
+    || fail "error: $out"
+}
+
+@test "shep brief does not say no known repo has an issue when bd failed in one" {
+  local out
+  repo app
+  printf '%s\n' "$HOME/Work/app" >"$STATE/repos"
+  printf '#!/usr/bin/env bash\necho "Error: failed to open database: disk I/O error" >&2\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/bd"
+  out="$(shep brief app-2 2>&1)" && fail "brief of a failing bd passed: $out"
+  [[ "$out" == "bd show app-2 in $REAL_HOME/Work/app failed: Error: failed to open database: disk I/O error
+bercail shep: no known repo that bd could read has app-2; pass its checkout with --repo" ]] || fail "error: $out"
+}
+
+@test "shep brief reads a bd that answers with no JSON as a failure, not an unknown issue" {
+  local out
+  repo app
+  printf '#!/usr/bin/env bash\necho broken\n' >"$BATS_TEST_TMPDIR/bin/bd"
+  out="$(shep brief app-2 --repo "$HOME/Work/app" 2>&1)" && fail "brief of a broken bd passed: $out"
+  [[ "$out" == "bd show app-2 in $REAL_HOME/Work/app failed: bd answered with no JSON" ]] || fail "error: $out"
+}
+
+@test "shep brief says bd does not know an issue only when bd answers that it has none" {
+  local out
+  repo app
+  out="$(shep brief app-9 --repo "$HOME/Work/app" 2>&1)" && fail "brief of an unknown issue passed: $out"
+  [[ "$out" == "bercail shep: bd does not know app-9 in $REAL_HOME/Work/app; pass its checkout with --repo" ]] \
+    || fail "unknown: $out"
 }
 
 @test "shep board: a line per job in each known repo, other repos, stray desks, and what waits on the person" {

@@ -31,6 +31,7 @@ _shep_hc() { _git_backend_bounded 2 "${HC_BIN:-hc}" "$@" 2>/dev/null </dev/null;
 # Seconds a bd call gets. A caller with time to spare gives more: bd takes a
 # second alone and three or more under load (bercail-xtdl).
 SHEP_BD_WAIT=2
+SHEP_BD_TRIES=1
 
 # An explicit checkout wins over inherited store/git addressing.
 _shep_bd() {
@@ -288,12 +289,38 @@ _shep_main_of() {
   git_backend_main "$path" 2>/dev/null
 }
 
-# The issue as bd prints it from DIR, one JSON object. On failure, bd's
-# status: 124 when it ran out of time.
+# The issue as bd prints it from DIR, one JSON object. Status 1 when bd answers
+# that it has no such issue. Any other failure prints bd's own error and returns
+# bd's status, 2 in place of 1 (124 when it ran out of time). bd fails at once
+# while another bd's maintenance holds the workspace gate: SHEP_BD_TRIES tries,
+# 0.5 s apart.
 _shep_bd_issue() {
-  local raw
-  raw="$(cd "$1" && _shep_bd show "$2" --json 2>/dev/null </dev/null)" || return
-  jq -ce 'if type == "array" then .[0] else . end | select(type == "object" and .id)' <<<"$raw" 2>/dev/null
+  local raw why err rc one tries="$SHEP_BD_TRIES"
+  err="$(mktemp)" || return 2
+  while :; do
+    rc=0 why=""
+    raw="$(cd "$1" && _shep_bd show "$2" --json 2>"$err" </dev/null)" || rc=$?
+    ((rc == 0)) || why="$(jq -r '.error? // empty' <<<"$raw" 2>/dev/null)" || why=""
+    ((rc == 1)) && [[ "$why" == *"workspace gate busy"* ]] && ((--tries > 0)) || break
+    sleep 0.5
+  done
+  if ((rc == 0)); then
+    if one="$(jq -c 'if type == "array" then .[0] else . end' <<<"$raw" 2>/dev/null)" && [[ -n "$one" ]]; then
+      rm -f "$err"
+      jq -ce 'select(type == "object" and .id)' <<<"$one" || return 1
+      return 0
+    fi
+    rc=2 why="bd answered with no JSON"
+  elif ((rc == 1)) && [[ "$why" == "no issues found"* ]]; then
+    rm -f "$err"
+    return 1
+  fi
+  one="$(cat "$err")"
+  rm -f "$err"
+  if ((rc == 124)); then why="no answer within $SHEP_BD_WAIT seconds${one:+: $one}"; else why="${why:-$one}"; fi
+  printf 'bd show %s in %s failed: %s\n' "$2" "$1" "${why:-status $rc}" >&2
+  ((rc != 1)) || rc=2
+  return "$rc"
 }
 
 # The last lines of a blocked desk's screen, where its question is: no blank
@@ -303,9 +330,12 @@ _shep_screen_tail() {
 }
 
 shep_brief() {
-  local issue="" repo="" budget="$SHEP_BRIEF_BUDGET" records desks rec desk main="" issue_json comments screen="" candidate
-  local worktree change staged="" hints more
+  local issue="" repo="" budget="$SHEP_BRIEF_BUDGET" records desks rec desk main="" issue_json="" comments screen="" candidate
+  local worktree change staged="" hints more rc=0 unread=""
   local usage="usage: bercail shep brief ISSUE [--repo DIR] [--budget CHARS]"
+  # Shep waits on the brief: give bd the time it takes under load, and wait out
+  # another bd's maintenance for 5 s (bercail-jbzc).
+  local SHEP_BD_WAIT=10 SHEP_BD_TRIES=10
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --repo) repo="${2:-}"; shift 2 || shift $# ;;
@@ -342,11 +372,19 @@ shep_brief() {
     # Trail numbers repeat across repos: only a desk or a record names a trail's.
     if [[ -z "$main" ]] && ! _shep_is_trail "$issue"; then
       while IFS=$'\t' read -r candidate _; do
-        [[ -d "$candidate/.beads" ]] && _shep_bd_issue "$candidate" "$issue" >/dev/null && { main="$candidate"; break; }
+        [[ -d "$candidate/.beads" ]] || continue
+        rc=0
+        issue_json="$(_shep_bd_issue "$candidate" "$issue")" || rc=$?
+        ((rc != 0)) || { main="$candidate"; break; }
+        ((rc == 1)) || unread=1
       done < <(_shep_repo_list)
     fi
   fi
-  [[ -n "$main" ]] || { _shep_err "no known repo has $issue; pass its checkout with --repo"; return 1; }
+  if [[ -z "$main" ]]; then
+    if [[ -n "$unread" ]]; then _shep_err "no known repo that bd could read has $issue; pass its checkout with --repo"
+    else _shep_err "no known repo has $issue; pass its checkout with --repo"; fi
+    return 1
+  fi
   if _shep_is_trail "$issue"; then
     issue_json="$(_shep_job show "$issue" --repo "$main" --json </dev/null)" \
       || { _shep_err "$(_shep_job_unknown "$issue" "$main"); pass its checkout with --repo"; return 1; }
@@ -354,8 +392,10 @@ shep_brief() {
     issue_json="$(jq -c 'del(.comments, .body, .record)' <<<"$issue_json")"
     more="bercail job show $issue --repo $main"
   else
-    issue_json="$(_shep_bd_issue "$main" "$issue")" \
-      || { _shep_err "bd does not know $issue in $main; pass its checkout with --repo"; return 1; }
+    rc=0
+    [[ -n "$issue_json" ]] || issue_json="$(_shep_bd_issue "$main" "$issue")" || rc=$?
+    ((rc != 1)) || { _shep_err "bd does not know $issue in $main; pass its checkout with --repo"; return 1; }
+    ((rc == 0)) || return 1
     comments="$(cd "$main" && _shep_bd comments "$issue" --json 2>/dev/null </dev/null | jq -c 'if type == "array" then . else [] end' 2>/dev/null)" || comments='[]'
     more="bd comments $issue"
   fi
