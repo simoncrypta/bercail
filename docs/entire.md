@@ -148,15 +148,23 @@ tokens.
 On top of the repo's policy, for every role:
 
 - **Read:** status, why, search, `checkpoint list|explain` (not
-  `--generate`), `trail show|list|help`, the findings list, `org`, `project`,
-  `cluster` and `service-account list`, `brain memories list`, and `agent-help`.
-  Anyone may run these.
+  `--generate`), `trail show|list|help`, the findings list,
+  `trail comment list|show`, `trail attachment list`, `brain memories
+  list|tree`, `agent-help`, and the leaves of your commands that only read:
+  `repo view|list`, `repo grant|mirror|protection list`, `repo visibility get`,
+  `org|project|service-account list|get`, `org|project grant list`,
+  `org invite list`, `project agent list`, `project agent run list|show`,
+  `service-account bindings|grants|providers`, `service-account secret list`,
+  `cluster list`, `agent list`, and `auth status|contexts`. Anyone may run
+  these. Every other subcommand of those stays yours, an unknown one included.
 - **Help:** a last `--help` with no flag before it is a read for entire's own
   commands, Brain and Graph (`entire trail link --help`,
   `entire brain remember --help 2>&1 | head`), when the words are bare, with
   no wrapper, quote, backslash, substitution, or redirect other than one fd
-  joined to another. So is a last `-h` on `entire repo …`, and on a Brain or
-  Graph command the guard lists, other than setup (`entire brain remember -h`).
+  joined to another. So is a last `-h`, on entire's own commands run as
+  `entire` itself, which all take `-h` as their help flag, and on a Brain or
+  Graph command the guard lists, other than setup
+  (`entire brain remember -h`).
   `entire repo`'s help and `entire agent-help repo …` run with a warning that
   says how a create or grant reaches you (below). Another plugin is its own program, so its
   `--help` is not. Anywhere else, `--help` and

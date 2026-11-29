@@ -2450,6 +2450,19 @@ for (const command of [
   "entire trail help",
   "entire org list",
   "entire brain memories list",
+  "entire brain memories list --json | jq -r '.[].text' | cut -c1-80",
+  "entire brain memories tree --path docs | head",
+  // bercail-sd5: the person's commands' list, show and get leaves only read.
+  "entire repo grant list /et/lesentiel/web",
+  "entire repo protection list /et/lesentiel/web --json",
+  "entire repo visibility get /et/lesentiel/web",
+  "entire org invite list acme",
+  "entire project agent run show 01M7 --json",
+  "entire service-account secret list ci",
+  "entire auth contexts",
+  "entire trail comment list 3",
+  "entire trail comment show 3 c1",
+  "entire trail attachment list 3",
   // A last --help with no flag before it: cobra prints help and runs nothing.
   "entire trail --help",
   "entire trail link --help",
@@ -2457,7 +2470,10 @@ for (const command of [
   "entire trail link 32 --help",
   "entire brain remember --help",
   "entire-brain distill --help",
-  // -h is the same flag, and 2>&1 only joins the help to its pipe.
+  // -h is the same flag on every entire command, and 2>&1 only joins the help to its pipe.
+  "entire login -h",
+  "entire dispatch -h",
+  "entire repo protection add -h",
   "entire brain remember -h",
   "entire-brain distill x -h",
   "entire brain remember --help 2>&1 | head -40",
@@ -2484,8 +2500,11 @@ for (const command of [
 }
 // Another plugin is its own program: its --help may run it.
 test("an entire plugin bercail does not know gets no --help read", () => {
-  asked("entire frob settings --help", at("shep", policies.default));
-  blocked("entire frob settings --help", at("judge", policies.default));
+  // Two command words in one argument are one unknown name, not org get.
+  for (const command of ["entire frob settings --help", "entire frob -h", "entire frob list", "entire 'org get'"]) {
+    asked(command, at("shep", policies.default));
+    blocked(command, at("judge", policies.default));
+  }
 });
 // Roles the policy table leaves out: the builder sibling, background Shep
 // (BERCAIL_ROLE=shep-bg, tests/shep.bats), and Shep with nobody at its screen.
@@ -2612,8 +2631,19 @@ for (const [command, reason] of [
   ["entire repo delete /et/lesentiel/web", /Suggest it to the person/],
   ["entire repo grant remove /et/lesentiel/web github:alice", /Suggest it to the person/],
   ["entire repo edit /et/lesentiel/web --visibility public", /Suggest it to the person/],
-  // -h is help only on entire repo, of entire's own commands, and only from entire itself.
-  ["entire login -h", /Suggest it to the person/],
+  // bercail-sd5: what loosens a gate stays the person's, with or without a help a flag may eat.
+  ["entire repo protection add HEAD --server-side-merge-only=false", /Suggest it to the person/],
+  ["entire repo protection add HEAD --server-side-merge-only=false -h", /Suggest it to the person/],
+  ["entire repo protection remove /et/lesentiel/web HEAD", /Suggest it to the person/],
+  ["entire repo protection --x list remove", /Suggest it to the person/],
+  ["entire repo frob list", /Suggest it to the person/],
+  ["entire repo 'grant list' /et/lesentiel/web", /Suggest it to the person/],
+  ["entire org grant add acme github:alice --role admin", /Suggest it to the person/],
+  ["entire project agent run retry 01M7", /Suggest it to the person/],
+  ["entire auth token", /Suggest it to the person/],
+  ["entire login --help=false", /Suggest it to the person/],
+  // -h is help only from entire itself.
+  ["/opt/other/entire login -h", /Suggest it to the person/],
   ["/opt/other/entire repo -h", /Suggest it to the person/],
 ] as const) {
   test(`entire setup, rewrites and deletes are blocked: ${command}`, () => {
@@ -2746,6 +2776,8 @@ test("entire trail writes are like gh pr edit; unknown commands ask", () => {
     "entire trail ready",
     "entire trail finding reply 1 --body x",
     "entire trail finding resolve 2",
+    "entire trail comment add 3 --body x",
+    "entire trail attachment add 3 f",
   ]) {
     for (const role of ["desk", "shep", "headless", "autopilot"] as const) allowed(command, at(role, policies.default));
     blocked(command, at("judge", policies.default), /read-only/);
@@ -2936,10 +2968,8 @@ test("an unknown brain or graph command, or a flag before its subcommand, asks a
     for (const role of ["headless", "autopilot", "judge"] as const) blocked(command, at(role, policies.loosest));
   }
 });
-// -h is no help for a command entire plugin hands to a plugin, and help takes no redirect but
-// one fd joined to another.
-test("entire plugin's -h, and help with a closed or moved fd, keep their usual decision", () => {
-  blocked("entire plugin frob -h", at("desk", policies.loosest), /person/);
+// Help takes no redirect but one fd joined to another.
+test("help with a closed or moved fd keeps its usual decision", () => {
   for (const command of ["entire brain remember --help 2>&-", "entire brain remember --help 2>&1-"]) {
     asked(command, at("desk", policies.loosest));
     blocked(command, at("headless", policies.loosest), /tokens/);

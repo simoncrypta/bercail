@@ -1186,15 +1186,13 @@ const entireCommands = new Set(
 function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly string[] | undefined): boolean {
   const name = basename(words[0]);
   // entire's own commands, Brain and Graph parse flags anywhere: a last --help with no flag
-  // before it, which could take it as a value, prints help. So does -h, kept to entire repo,
-  // run as entire itself, and to the Brain and Graph commands the guard lists, setup aside.
-  // Another plugin is its own program.
+  // before it, which could take it as a value, prints help. So does -h, on entire's own
+  // commands run as entire itself (none of them gives -h another meaning), and on the Brain
+  // and Graph commands the guard lists, setup aside. Another plugin is its own program.
   if (/^entire(-brain|-graph)?$/.test(name)) {
     const last = words.at(-1);
     const call = pluginCall([name, ...words.slice(1)]);
-    const shortHelp = call
-      ? pluginKind.has(call.key) && pluginCallKind(call) !== "setup"
-      : words[0] === "entire" && words[1] === "repo";
+    const shortHelp = call ? pluginKind.has(call.key) && pluginCallKind(call) !== "setup" : words[0] === "entire";
     return (
       words.length > 2 &&
       (name !== "entire" || entireCommands.has(words[1])) &&
@@ -1508,6 +1506,45 @@ function plainTrailMerge(words: string[]): boolean {
 // value, so `trail approve 3 -m --help` is a real approval.
 const entireAliases: Record<string, string> = { cp: "checkpoint", checkpoints: "checkpoint", sessions: "session" };
 
+// The leaves of entire's commands that only read, where their siblings change something
+// (entire agent-help, 0.13.4). A leaf's next words are its arguments.
+const entireReadLeaves = [
+  "auth status",
+  "auth contexts",
+  "agent list",
+  "cluster list",
+  "org list",
+  "org get",
+  "org grant list",
+  "org invite list",
+  "project list",
+  "project get",
+  "project grant list",
+  "project agent list",
+  "project agent run list",
+  "project agent run show",
+  "service-account list",
+  "service-account get",
+  "service-account bindings",
+  "service-account grants",
+  "service-account providers",
+  "service-account secret list",
+  "repo view",
+  "repo list",
+  "repo mirror list",
+  "repo grant list",
+  "repo protection list",
+  "repo visibility get",
+  "trail comment list",
+  "trail comment show",
+  "trail attachment list",
+].map((leaf) => leaf.split(" "));
+
+// The words, compared one by one: `entire "org get"` is no org get.
+function readLeaf(path: string[]): boolean {
+  return entireReadLeaves.some((leaf) => leaf.every((word, i) => path[i] === word));
+}
+
 // Brain's and Graph's flags that take a value. A set of their own, so Brain's
 // --path does not change how a trail command parses.
 const pluginValueFlags = new Set(
@@ -1628,15 +1665,12 @@ function entireKind(words: string[]): EntireKind | undefined {
   const among = (word: string | undefined, list: string) => word === undefined || list.split(" ").includes(word);
   if (cmd === undefined || among(cmd, "status why blame search activity labs recap version agent-help help"))
     return "read";
-  if (cmd === "auth" && sub === "status") return "read";
+  // A trail's leaves wait for its approve and merge checks, below.
+  if (cmd !== "trail" && readLeaf([cmd, ...path.slice(1)])) return "read";
   if (cmd === "plugin") return among(sub, "list info search doctor") ? "read" : "person";
-  if (among(cmd, "cluster org project service-account") && sub === "list") return "read";
-  if (among(cmd, "enable disable configure clean login logout auth cluster org project service-account"))
-    return "person";
-  if (cmd === "agent") return sub === "list" ? "read" : "person";
   if (cmd === "repo" && (sub === "create" || (sub === "grant" && third === "add"))) return "repo";
-  if (cmd === "repo")
-    return sub === "view" || sub === "list" || (sub === "mirror" && third === "list") ? "read" : "person";
+  if (among(cmd, "enable disable configure clean login logout auth cluster org project service-account agent repo"))
+    return "person";
   // A dismissed finding can clear a merge gate, so it counts as an approval.
   if (cmd === "api" && words.some((word) => /merge|approv|dismiss/i.test(word))) return "approve";
   if (cmd === "checkpoint") {
@@ -1653,6 +1687,7 @@ function entireKind(words: string[]): EntireKind | undefined {
     if (path.includes("approve")) return "approve";
     if (path.includes("merge")) return "merge";
     if (path.includes("finding") && path.includes("dismiss")) return "approve";
+    if (readLeaf(path)) return "read";
     if (among(sub, "approvals list sessions show stack timeline watch help")) return "read";
     // --no-branch=false still links a branch.
     if (sub === "create" && words.some((w) => w === "--no-branch" || w === "--no-branch=true")) return "trail";
