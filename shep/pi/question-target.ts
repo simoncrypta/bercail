@@ -214,8 +214,9 @@ function trailFacts(id: string, worktree: string): { trailId: string; url: strin
   return { trailId: shown.trail_id, url: shown.url };
 }
 
-// The target and its desk warnings. With beads false, a beads issue is taken as asked.
-function inspectTarget(input: TargetInput, beads = true): { target: QuestionTarget; warnings: string[] } {
+// The target and its desk warnings. With beads false, a beads issue is taken as asked; with
+// index false, the index and a merge under way are not read.
+function inspectTarget(input: TargetInput, beads = true, index = true): { target: QuestionTarget; warnings: string[] } {
   if (!["planning", "review", "action"].includes(input.kind)) fail("invalid kind");
   text(input.repo, "repo");
   text(input.topic, "topic");
@@ -258,14 +259,14 @@ function inspectTarget(input: TargetInput, beads = true): { target: QuestionTarg
     // A planning question is about the plan, not a commit: new commits leave it fresh.
     branch: input.kind === "planning" ? null : branch(worktree),
     head: input.kind === "planning" ? null : commit(worktree, "HEAD"),
-    stagedTree: input.kind === "planning" ? null : stagedTree(worktree),
+    stagedTree: input.kind === "planning" || !index ? null : stagedTree(worktree),
     baseRef: input.base,
     base: input.base === null ? null : commit(worktree, input.base),
     action: input.action,
     ...trail,
   };
   // A merge under way is part of what a commit of the staged tree makes.
-  const merging = input.kind === "planning" ? null : mergeHead(worktree);
+  const merging = input.kind === "planning" || !index ? null : mergeHead(worktree);
   if (merging) target.mergeHead = merging;
   return { target, warnings };
 }
@@ -449,10 +450,16 @@ function trunkBase(cwd: string, branch: string, baseRef: string | null, base: st
 // The repo a folder belongs to, as a question's target names it.
 export const repoOf = (dir: string): string => identity(realpathSync(dir));
 
-// The commits an answer approves a push of: the answered HEAD, and the live HEAD a
-// fresh check saw when it is the one commit of the reviewed tree on it.
+// What the bound checkout has checked out or staged, which a release card's push does not
+// send: it sends push.commit.
+const CHECKOUT = new Set<keyof QuestionTarget>(["branch", "head", "stagedTree"]);
+
+// The commits an answer approves a push of: a release card's push.commit; otherwise the
+// answered HEAD, and the live HEAD a fresh check saw when it is the one commit of the
+// reviewed tree on it.
 export function approvedCommits(question: Question, head: string | null): string[] {
   const { answer, target } = question;
+  if (question.push?.commit) return answer ? [question.push.commit] : [];
   if (!answer?.head || !target.worktree) return [];
   const committed =
     head && head !== answer.head && committedOnce(target.worktree, answer.head, head, answer.stagedTree, target);
@@ -509,9 +516,14 @@ export function withTarget(
   if (push == null) return { target, ...(pinsRebase(target) ? { rebaseKeepsPick: true as const } : {}) };
   const worktree = target.worktree;
   if (typeof push !== "object" || !worktree) return fail("push needs an object and the target's worktree");
+  // A release pushes the commit its base names, never the index, whose policy it does not pin.
+  const commit = target.action === "release" ? target.base : null;
   // Only the repo's own trunk on origin: a fork's master is not where the policy lands.
   const policyTrust =
-    push.remote === "origin" && Array.isArray(push.refs) && push.refs.includes(`refs/heads/${trunkOf(worktree)}`)
+    !commit &&
+    push.remote === "origin" &&
+    Array.isArray(push.refs) &&
+    push.refs.includes(`refs/heads/${trunkOf(worktree)}`)
       ? policyEdit(worktree, target.base, target.stagedTree)
       : null;
   return {
@@ -521,6 +533,7 @@ export function withTarget(
       remote: push.remote,
       refs: push.refs,
       url: pushUrl(worktree, push.remote),
+      ...(commit ? { commit } : {}),
       ...(policyTrust ? { policyTrust } : {}),
     },
   };
@@ -955,6 +968,8 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
   }
   // The live tree a clean rebase carried the pick to, when that is what keeps it fresh.
   let rebased: string | null = null;
+  // A release card's push holds to its base alone: the checkout is not what it sends.
+  const pinned = !!question.push?.commit;
   try {
     text(target.worktree, "worktree");
     ({ target: current, warnings } = inspectTarget(
@@ -968,12 +983,14 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
         action: target.action,
       },
       beads,
+      !pinned,
     ));
     // An approval names the staged tree, not HEAD: committing that tree on the asked
     // HEAD and branch keeps it, and so moves a base named HEAD or that branch. A
     // question asked before branches were kept gets no such pass.
     const { branch } = target;
     const committed =
+      !pinned &&
       typeof branch === "string" &&
       branch === current.branch &&
       target.head !== current.head &&
@@ -997,7 +1014,7 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
       holds &&
       current.base !== target.base &&
       mergesCleanAhead(target.worktree, target.base!, current.base!, current.head!);
-    if (current.base !== target.base && !ahead && !(committed && followsHead))
+    if (current.base !== target.base && !ahead && !(committed && followsHead) && !pinned)
       rebased = rebasedClean(
         question,
         current,
@@ -1005,6 +1022,10 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
       );
     for (const key of Object.keys(target) as (keyof QuestionTarget)[]) {
       if (UNBOUND.has(key) || key === "mergeHead" || target[key] === current[key]) continue;
+      if (pinned) {
+        if (!CHECKOUT.has(key)) reasons.push(`${key} changed`);
+        continue;
+      }
       if (rebased && (key === "head" || key === "stagedTree" || key === "base")) continue;
       if (key === "head" && committed) continue;
       if (key === "stagedTree" && holds) continue;
@@ -1012,7 +1033,7 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
       reasons.push(`${key} changed`);
     }
     // While a commit is owed, the merge under way is part of it, none included.
-    if (!committed && !holds && (target.mergeHead ?? null) !== (current.mergeHead ?? null))
+    if (!committed && !holds && !pinned && (target.mergeHead ?? null) !== (current.mergeHead ?? null))
       reasons.push("mergeHead changed");
     // Never rebound: a desk now on another session is said, and Discuss keeps the asked one.
     if (target.session && current.session && current.session !== target.session)

@@ -229,3 +229,22 @@ test("a push question's branch says only a pick on the panel card approves the p
   await b.pick();
   expect(b.seen.selects).toEqual([["1. Push it  (approves the push only on the panel card)", "2. Not yet"]]);
 });
+
+test("a release card's Discuss names the commit its push tags", () => {
+  const commit = "c".repeat(40);
+  const push = { approves: "Push it", remote: "origin", refs: ["refs/tags/v1.0.0"], url: "/srv/app.git", commit };
+  const [head, stagedTree] = ["a", "b"].map((c) => c.repeat(40));
+  ask(
+    { issue: "app-1", action: "release", head, stagedTree, base: commit, baseRef: "origin/master" },
+    { event: "chat", session: "s", entry: null },
+    { kind: "action", options: ["Push it", "Not yet"], push },
+  );
+  const widgets: string[][] = [];
+  branchPi("Q1@1").hooks.session_start!(
+    {},
+    { hasUI: true, ui: { setWidget: (_id: string, lines: string[]) => widgets.push(lines) } },
+  );
+  expect(widgets[0]).toContain(
+    `Picking "Push it" on the panel card lets Shep push commit ${commit} to origin (/srv/app.git): refs/tags/v1.0.0, once. A /pick here does not approve the push.`,
+  );
+});

@@ -52,7 +52,7 @@ export interface QuestionSpec {
   recommendation?: { choice: string; why: string };
   /** Shep's: the choice can be undone, so the recommendation is taken at the deadline. */
   reversible?: true;
-  /** Shep's: picking `approves` lets Shep push the answered commit to `remote`'s `refs`, once, with no second ask. */
+  /** Shep's: picking `approves` lets Shep push the answered commit (a release card's `push.commit`) to `remote`'s `refs`, once, with no second ask. */
   push?: QuestionPush;
   /** A guard card's: the operation its worker runs on the person's Allow. */
   guard?: QuestionGuard;
@@ -160,6 +160,10 @@ export interface QuestionPush {
   refs: string[];
   /** The remote's one push URL when Shep asked, as git uses it; never one with credentials. */
   url: string;
+  /** A release card's: the one commit it pushes, its base when Shep asked, whatever the bound
+   * checkout's HEAD or index. Read from the target, never Shep's; a card asked before it was
+   * kept has none, and approves the answered commit. */
+  commit?: string;
   /** The sha256 of the reviewed tree's .bercail/policy.toml when the change edits it and the
    * push goes to the trunk: once the pushed commit is on the trunk, the pick trusts exactly
    * that file. Read from the target, never Shep's; absent when the policy is untouched. */
@@ -479,7 +483,10 @@ const refName = /^refs\/(heads|tags)\/[\w./-]+$/;
 // default, with a tag only on a release question.
 function push(value: QuestionSpec) {
   const p = value.push;
-  shape(p, ["approves", "remote", "refs", "url", ...optional(p, ["policyTrust"])], "push");
+  shape(p, ["approves", "remote", "refs", "url", ...optional(p, ["commit", "policyTrust"])], "push");
+  if (p.commit !== undefined && (value.target.action !== "release" || p.commit !== value.target.base))
+    fail("push.commit is a release card's base, or none");
+  if (p.commit !== undefined && p.policyTrust !== undefined) fail("a release push pins no policy file");
   if (p.policyTrust !== undefined && !/^[0-9a-f]{64}$/.test(p.policyTrust as string))
     fail("a push trusts a policy file by its sha256, or none");
   if (!value.options.includes(p.approves as string)) fail("push.approves must be one of the options");

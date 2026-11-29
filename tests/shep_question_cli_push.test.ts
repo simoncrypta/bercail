@@ -38,6 +38,38 @@ describe("an answer that approves a push", () => {
       "create",
       spec({ options: ["Push it", "Not yet"], push: { approves: "Push it", remote: "origin", refs: [ref] }, ...extra }),
     );
+  // The real guard in Shep's session lets COMMAND run on the answer, with no confirm and no
+  // guard card. bercail's policy asks about every push and release; its shep question is
+  // question-cli.ts, with this ledger; the rest runs.
+  async function expectGuardRuns(command: string) {
+    const state = join(dir, "guard-state");
+    for (const [key, value] of Object.entries({ HOME: dir, XDG_STATE_HOME: state, BERCAIL_ROLE: "shep" }))
+      vi.stubEnv(key, value);
+    const exec = async (cmd: string, args: string[]) => {
+      const run =
+        cmd !== "bercail"
+          ? spawnSync(cmd, args, { env, encoding: "utf8" })
+          : args[0] === "policy"
+            ? { status: 0, stdout: JSON.stringify({ repo: args.at(-1), policy: { push: "ask" } }), stderr: "" }
+            : call(args[2]!, undefined, args.slice(3));
+      return { code: run.status ?? 1, stdout: run.stdout, stderr: run.stderr };
+    };
+    const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+    const confirm = vi.fn(async () => false);
+    guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+    const ctx = { hasUI: true, cwd: dir, ui: { confirm }, sessionManager: { getSessionId: () => "shep-session" } };
+    try {
+      await handlers.message_end({ message: { role: "assistant", content: [{ type: "toolCall", id: "c1" }] } }, ctx);
+      expect(await handlers.tool_call({ toolName: "bash", toolCallId: "c1", input: { command } }, ctx)).toBeUndefined();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(existsSync(join(state, "bercail/guard-asks"))).toBe(false);
+      expect(readFileSync(join(state, "bercail/guard-warnings.jsonl"), "utf8")).toContain(
+        "Allowed this push without asking: the person's Decisions answer Q1@1 approves it, once.",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }
   beforeEach(() => {
     ref = git("symbolic-ref", "HEAD");
     origin = join(dir, "origin.git");
@@ -213,16 +245,81 @@ describe("an answer that approves a push", () => {
   });
 
   test("a push sends one approved commit to every ref, not the answered HEAD to one and its child to another", () => {
-    writeFileSync(join(repo, "file"), "two\n");
-    git("add", "file");
     const answered = git("rev-parse", "HEAD");
     ask({ action: "release", push: { approves: "Push it", remote: "origin", refs: [ref, "refs/tags/v1.0.0"] } });
     pick("p1", "Push it");
-    git("commit", "-qm", "the reviewed tree");
+    const child = execFileSync("git", ["-C", repo, "commit-tree", git("write-tree"), "-p", answered], {
+      env,
+      input: "a child of the answered HEAD\n",
+      encoding: "utf8",
+    }).trim();
     git("tag", "-a", "v1.0.0", "-m", "v1.0.0", answered);
     const tag = `${git("rev-parse", "v1.0.0")}^{tag}:refs/tags/v1.0.0`;
-    expect(approval([head(), tag]).reason).toMatch(/Q1@1 approves only /);
-    expect(approval([`${answered}^{commit}:${ref}`, tag])).toEqual({ approved: "Q1@1" });
+    expect(approval([`${child}^{commit}:${ref}`, tag]).reason).toBe(`Q1@1 approves only ${answered}`);
+    expect(approval([head(), tag])).toEqual({ approved: "Q1@1" });
+  });
+
+  // bercail-o5kw: Q731 asked from the main checkout, whose master was behind the commit
+  // its base origin/master named; its tag push of that commit was refused.
+  describe("a release card bound to a checkout behind the commit it tags", () => {
+    const tagOf = (oid: string) => `${oid}^{commit}:refs/tags/v1.0.0`;
+    let behind: string;
+    let tagged: string;
+    beforeEach(() => {
+      behind = git("rev-parse", "HEAD");
+      writeFileSync(join(repo, "file"), "two\n");
+      git("commit", "-qam", "release: v1.0.0");
+      tagged = git("rev-parse", "HEAD");
+      git("push", "-q", "origin", `HEAD:${ref}`);
+      git("fetch", "-q", "origin");
+      git("reset", "-q", "--hard", behind);
+      const base = ref.replace("refs/heads/", "origin/");
+      ask({ action: "release", base, push: { approves: "Push it", remote: "origin", refs: ["refs/tags/v1.0.0"] } });
+      pick("p1", "Push it");
+    });
+
+    test("approves the tag of the commit its base names, not the checkout's HEAD", () => {
+      expect(ok("json").questions[0].push.commit).toBe(tagged);
+      expect(approval([tagOf(behind)]).reason).toBe(`Q1@1 approves only ${tagged}`);
+      expect(approval([tagOf(tagged)])).toEqual({ approved: "Q1@1" });
+    });
+
+    test("lets the guard run that tag push from the checkout, with no card", async () => {
+      await expectGuardRuns(`git -C ${repo} push origin ${tagOf(tagged)}`);
+      expect(ok("json").questions[0].pushed).toMatchObject({ refspecs: [tagOf(tagged)] });
+    });
+
+    test("stays fresh when the checkout moves, and stale when its base does", () => {
+      git("merge", "-q", "--ff-only", tagged);
+      expect(ok("check", undefined, ["Q1@1"])).toMatchObject({ status: "fresh", reasons: [] });
+      // An unmerged index, which no tree can be written from, is not what it pushes either.
+      const blob = git("rev-parse", "HEAD:file");
+      execFileSync("git", ["-C", repo, "update-index", "--index-info"], {
+        env,
+        input: `0 ${"0".repeat(40)}\tfile\n100644 ${blob} 1\tfile\n100644 ${blob} 2\tfile\n`,
+      });
+      expect(ok("check", undefined, ["Q1@1"])).toMatchObject({ status: "fresh", reasons: [] });
+      git("reset", "-q", "--hard");
+      git("commit", "-q", "--allow-empty", "-m", "after the release");
+      git("push", "-q", "origin", `HEAD:${ref}`);
+      git("fetch", "-q", "origin");
+      expect(approval([tagOf(tagged)]).reason).toBe("Q1@1 changed since it was answered: base changed");
+    });
+  });
+
+  // A release card asked before push.commit was kept: its pick approved the answered HEAD.
+  test("a release card with no push.commit still approves only its answered HEAD", () => {
+    const answered = git("rev-parse", "HEAD");
+    git("commit", "-q", "--allow-empty", "-m", "the commit to tag");
+    const base = git("rev-parse", "HEAD");
+    git("reset", "-q", "--hard", answered);
+    ask({ action: "release", base, push: { approves: "Push it", remote: "origin", refs: ["refs/tags/v1.0.0"] } });
+    pick("p1", "Push it");
+    const file = join(env.BERCAIL_SHEP_STATE!, "questions.json");
+    const ledger = JSON.parse(readFileSync(file, "utf8"));
+    delete ledger.questions[0].push.commit;
+    writeFileSync(file, JSON.stringify(ledger));
+    expect(approval([`${base}^{commit}:refs/tags/v1.0.0`]).reason).toBe(`Q1@1 approves only ${answered}`);
   });
 
   test("a release question approves its tag object and its branch together, and only together", () => {
@@ -257,39 +354,12 @@ describe("an answer that approves a push", () => {
     );
     ask({ repo: wt, kind: "action", action: "push" });
     pick("p1", "Push it");
-    const state = join(dir, "guard-state");
-    for (const [key, value] of Object.entries({ HOME: dir, XDG_STATE_HOME: state, BERCAIL_ROLE: "shep" }))
-      vi.stubEnv(key, value);
-    // bercail's policy asks about every push; its shep question is question-cli.ts; the rest runs.
-    const exec = async (cmd: string, args: string[]) => {
-      const run =
-        cmd !== "bercail"
-          ? spawnSync(cmd, args, { env, encoding: "utf8" })
-          : args[0] === "policy"
-            ? { status: 0, stdout: JSON.stringify({ repo: args.at(-1), policy: { push: "ask" } }), stderr: "" }
-            : call(args[2]!, undefined, args.slice(3));
-      return { code: run.status ?? 1, stdout: run.stdout, stderr: run.stderr };
-    };
-    const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
-    const confirm = vi.fn(async () => false);
-    guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
-    const ctx = { hasUI: true, cwd: dir, ui: { confirm }, sessionManager: { getSessionId: () => "shep-session" } };
     const command = `git -C ${wt} push origin ${sha}^{commit}:${ref}`;
-    try {
-      await handlers.message_end({ message: { role: "assistant", content: [{ type: "toolCall", id: "c1" }] } }, ctx);
-      expect(await handlers.tool_call({ toolName: "bash", toolCallId: "c1", input: { command } }, ctx)).toBeUndefined();
-      expect(confirm).not.toHaveBeenCalled();
-      expect(existsSync(join(state, "bercail/guard-asks"))).toBe(false);
-      expect(readFileSync(join(state, "bercail/guard-warnings.jsonl"), "utf8")).toContain(
-        "Allowed this push without asking: the person's Decisions answer Q1@1 approves it, once.",
-      );
-      expect(ok("json").questions[0].pushed).toMatchObject({ remote: "origin", refspecs: [`${sha}^{commit}:${ref}`] });
-      // Pi runs what the guard let through: the commit reaches origin from the desk's worktree.
-      execFileSync("sh", ["-c", command], { env, stdio: "ignore" });
-      expect(execFileSync("git", ["--git-dir", origin, "rev-parse", ref], { env, encoding: "utf8" }).trim()).toBe(sha);
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    await expectGuardRuns(command);
+    expect(ok("json").questions[0].pushed).toMatchObject({ remote: "origin", refspecs: [`${sha}^{commit}:${ref}`] });
+    // Pi runs what the guard let through: the commit reaches origin from the desk's worktree.
+    execFileSync("sh", ["-c", command], { env, stdio: "ignore" });
+    expect(execFileSync("git", ["--git-dir", origin, "rev-parse", ref], { env, encoding: "utf8" }).trim()).toBe(sha);
   });
 });
 

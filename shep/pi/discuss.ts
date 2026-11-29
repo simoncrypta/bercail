@@ -475,7 +475,7 @@ export function closed(state: string, token: string, opening: string): boolean {
 // What picking a push question's approving choice lets Shep do, for the card and Discuss.
 // Discuss says a pick there does not approve it: only the panel card's does.
 export const pushLine = (p: QuestionPush) =>
-  `Picking "${p.approves}" on the panel card lets Shep push the answered commit to ${p.remote} (${p.url}): ${p.refs.join(", ")}, once.` +
+  `Picking "${p.approves}" on the panel card lets Shep push ${p.commit ? `commit ${p.commit}` : "the answered commit"} to ${p.remote} (${p.url}): ${p.refs.join(", ")}, once.` +
   (p.policyTrust
     ? ` Once it is on the trunk, it trusts the commit's .bercail/policy.toml, sha256 ${p.policyTrust}, as bercail policy trust would.`
     : "") +

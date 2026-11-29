@@ -763,6 +763,11 @@ eq(cardWords(card("Q2@1")).push, null, "no push line without a push");
 const trusts = cardWords(card("Q3@1", { push: { ...push, policyTrust: "ab".repeat(32) } })).push;
 eq(trusts, `${line} Once it is on the trunk, it trusts the commit's .bercail/policy.toml, sha256 ${"ab".repeat(32)}, as bercail policy trust would.`,
   "the trust it carries");
+// A release card names the one commit it pushes, whatever its checkout's HEAD.
+const commit = "c".repeat(40);
+eq(cardWords(card("Q4@1", { push: { ...push, refs: ["refs/tags/v1.0.0"], commit } })).push,
+  `Picking "Push it" lets Shep push commit ${commit} to origin (git@example.invalid:team/app.git): refs/tags/v1.0.0, once.`,
+  "the commit a release card tags");
 EOF
 }
 

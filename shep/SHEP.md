@@ -497,6 +497,10 @@ its desk warnings. Act once, only while fresh and under every other rule.
   a change committed when asked keeps its message. The check says `rebased`
   and names the new base and tree. A changed hunk, message or commit count
   makes it stale. A card from `bercail land ask` never gets this pass.
+  A release card with `push` approves the one commit its `base` names
+  (`push.commit`), whatever its checkout's HEAD or index: ask it with the
+  commit to tag as `base` (`origin/<trunk>` once the release commit is
+  there, or its hash). It goes stale only when that base moves.
   An unavailable check (target or policy unreadable): do not act; say why,
   and check again once it reads. Fresh is not permission: the guard, policy
   and rules still decide.
