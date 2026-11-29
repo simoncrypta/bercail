@@ -478,3 +478,135 @@ socket_at() {
   scratch sweep >/dev/null
   [[ ! -e "$tmp/loose" ]] || fail "without the mount, the sweep takes it"
 }
+
+@test "a process that ends while a sweep reads its links, or a zombie, does not stop the sweep, which keeps what the others hold" {
+  local tmp="$BERCAIL_TMP_ROOT" real pid zparent victim _
+  real="$(command -v stat)"
+  mkdir -p "$tmp/held" "$tmp/victim"
+  : >"$tmp/held/f" && : >"$tmp/victim/f" && : >"$tmp/loose"
+  aged 3 "$tmp/held" "$tmp/victim" "$tmp/loose"
+  sleep 300 3<"$tmp/held/f" &
+  pid=$!
+  # A child that ends once its parent is sleep, which never waits for it. Ended
+  # before the exec, bash would reap it.
+  (bash -c 'for _ in $(seq 1 500); do [[ "$(cat "/proc/$PPID/comm")" != sleep ]] || exit 0; sleep 0.01; done' &
+    exec sleep 300) &
+  zparent=$!
+  # Its own parent waits for it: killed, it is gone, not a zombie.
+  (sleep 300 3<"$tmp/victim/f" & printf '%s' "$!" >"$BATS_TEST_TMPDIR/victim" && wait) &
+  for _ in $(seq 1 100); do [[ ! -s "$BATS_TEST_TMPDIR/victim" ]] || break; sleep 0.05; done
+  victim="$(cat "$BATS_TEST_TMPDIR/victim")"
+  printf '%s\n' "$pid" "$zparent" "$victim" >"$BATS_TEST_TMPDIR/holders"
+  for _ in $(seq 1 100); do [[ "$(ps -o stat= --ppid "$zparent")" != Z* ]] || break; sleep 0.05; done
+  [[ "$(ps -o stat= --ppid "$zparent")" == Z* ]] || fail "no zombie under $zparent"
+  for pid in "$pid" "$victim"; do
+    for _ in $(seq 1 100); do [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" != sleep ]] || break; sleep 0.05; done
+    [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == sleep ]] || fail "holder $pid never started"
+  done
+  # stat as the sweep runs it, but the victim ends just before stat reads its fd links.
+  cat >"$BATS_TEST_TMPDIR/bin/stat" <<STAT
+#!/bin/bash
+for arg; do
+  [[ "\$arg" == /proc/$victim/fd/* ]] || continue
+  kill $victim
+  for _ in \$(seq 1 100); do [[ -e /proc/$victim ]] || break; sleep 0.05; done
+  [[ -e /proc/$victim ]] || : >"$BATS_TEST_TMPDIR/ended"
+  break
+done
+exec "$real" "\$@"
+STAT
+  chmod +x "$BATS_TEST_TMPDIR/bin/stat"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep >"$BATS_TEST_TMPDIR/out" 2>&1 \
+    || fail "the sweep failed: $(cat "$BATS_TEST_TMPDIR/out")"
+  [[ -e "$BATS_TEST_TMPDIR/ended" ]] || fail "the sweep never read the links of a process that then ended"
+  [[ -f "$tmp/held/f" ]] || fail "a folder a live process holds went"
+  [[ ! -e "$tmp/loose" ]] || fail "the sweep removed nothing: the ended process or the zombie stopped it"
+}
+
+@test "a sweep removes nothing when a read of what processes hold fails, other than for one that ended" {
+  local tmp="$BERCAIL_TMP_ROOT" tool case
+  : >"$tmp/loose"
+  aged 3 "$tmp/loose"
+  # Each dies or fails as FAIL_* say on a path FAIL_ARG matches, of a live process.
+  for tool in stat cat grep ls; do
+    cat >"$BATS_TEST_TMPDIR/bin/$tool" <<STAND
+#!/bin/bash
+for arg; do
+  [[ "\$FAIL_TOOL" == $tool && "\$arg" =~ \$FAIL_ARG ]] || continue
+  # Dies having named one path it may not read, which alone would be fine.
+  [[ "\$FAIL_HOW" != killed ]] || { echo "$tool: '\$arg': Permission denied" >&2; kill -KILL \$\$; }
+  echo "$tool: '\$arg': Input/output error" >&2
+  exit 2
+done
+exec "$(command -v "$tool")" "\$@"
+STAND
+    chmod +x "$BATS_TEST_TMPDIR/bin/$tool"
+  done
+  # The fd folders; the fd, cwd and exe links; the maps; the environments; a TMPDIR as its process sees it.
+  for case in 'ls|^/proc/[0-9]+/fd$|eio' 'stat|^/proc/[0-9]+/exe$|killed' 'stat|^/proc/[0-9]+/exe$|eio' \
+    'cat|^/proc/[0-9]+/maps$|eio' 'grep|^/proc/[0-9]+/environ$|eio' 'grep|^/proc/[0-9]+/environ$|killed' \
+    'stat|^/proc/[0-9]+/root/|eio'; do
+    IFS='|' read -r FAIL_TOOL FAIL_ARG FAIL_HOW <<<"$case"
+    FAIL_TOOL="$FAIL_TOOL" FAIL_ARG="$FAIL_ARG" FAIL_HOW="$FAIL_HOW" PATH="$BATS_TEST_TMPDIR/bin:$PATH" \
+      scratch sweep >"$BATS_TEST_TMPDIR/out" 2>&1 || fail "the sweep failed: $(cat "$BATS_TEST_TMPDIR/out")"
+    [[ -e "$tmp/loose" ]] || fail "an old entry went while $case"
+  done
+  FAIL_TOOL=none PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep >/dev/null
+  [[ ! -e "$tmp/loose" ]] || fail "with every read whole, the sweep takes it"
+}
+
+@test "a sweep short of file descriptors removes nothing, not even what nothing holds" {
+  local tmp="$BERCAIL_TMP_ROOT" pid limit _
+  mkdir -p "$tmp/held"
+  : >"$tmp/loose"
+  aged 3 "$tmp/held" "$tmp/loose"
+  TMPDIR="$tmp/held" sleep 300 &
+  pid=$!
+  printf '%s\n' "$pid" >"$BATS_TEST_TMPDIR/holders"
+  for _ in $(seq 1 100); do [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" != sleep ]] || break; sleep 0.05; done
+  [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == sleep ]] || fail "holder $pid never started"
+  # Out of descriptors, a glob finds nothing and a $( ) prints nothing, both without failing.
+  for limit in $(seq 4 32); do
+    (ulimit -Sn "$limit" && scratch sweep) >/dev/null 2>&1 || true
+    [[ -d "$tmp/held" && -e "$tmp/loose" ]] || fail "with $limit descriptors the sweep removed: $(ls -A "$tmp")"
+  done
+  scratch sweep >/dev/null
+  [[ -d "$tmp/held" ]] || fail "a folder a live process has as TMPDIR went"
+  [[ ! -e "$tmp/loose" ]] || fail "with descriptors to spare, the sweep takes what nothing holds"
+}
+
+@test "a read through xargs fails when a batch of paths fails silently or with another error, beside batches that failed only on ended processes" {
+  source "$ROOT/lib/scratch.sh"
+  # Exits 1 on each batch; names an ended path as why, but says nothing on a
+  # batch with /silent, and adds an I/O error on one with /eio.
+  cat >"$BATS_TEST_TMPDIR/bin/batch" <<'STAND'
+#!/bin/bash
+printf 'x\n' >>"$BATCHES"
+for arg; do [[ "$arg" != /silent ]] || exit 1; done
+echo "batch: '$1': No such file or directory" >&2
+for arg; do [[ "$arg" != /eio ]] || echo "batch: '$arg': Input/output error" >&2; done
+exit 1
+STAND
+  chmod +x "$BATS_TEST_TMPDIR/bin/batch"
+  export BATCHES="$BATS_TEST_TMPDIR/batches"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+  seq -f '/proc/%.0f/fd/3' 1 20000 | tr '\n' '\0' | _scratch_tmp_read batch >/dev/null \
+    || fail "batches that failed only on ended paths read as a failure"
+  [[ "$(wc -l <"$BATCHES")" -ge 2 ]] || fail "xargs ran one batch: $(wc -l <"$BATCHES")"
+  : >"$BATCHES"
+  { seq -f '/proc/%.0f/fd/3' 1 20000 | tr '\n' '\0'; printf '/silent\0'; } | _scratch_tmp_read batch >/dev/null \
+    && fail "a batch that failed without saying why read as a success"
+  printf '/proc/1/fd/3\0/eio\0' | _scratch_tmp_read batch >/dev/null \
+    && fail "a batch with an I/O error beside an ended path read as a success"
+  [[ "$(wc -l <"$BATCHES")" -ge 3 ]] || fail "xargs ran one batch for 20001 paths: $(wc -l <"$BATCHES")"
+}
+
+@test "a sweep reads /proc whatever quoting style ls is given" {
+  local tmp="$BERCAIL_TMP_ROOT" style
+  for style in shell-always c; do
+    : >"$tmp/loose"
+    aged 3 "$tmp/loose"
+    QUOTING_STYLE="$style" scratch sweep >/dev/null
+    [[ ! -e "$tmp/loose" ]] || fail "with QUOTING_STYLE=$style an old file nothing holds stayed"
+  done
+}

@@ -158,18 +158,83 @@ _scratch_tmp_kept() {
 # each file one maps (maps names the device as mountinfo does, which differs
 # from stat's on btrfs; a stray match only keeps more). Not paths: a path can be
 # spelled many ways, and a hard link or a bind mount gives a file another one.
-# Other users' processes cannot be read, so each lookup fails in part.
-_scratch_tmp_held_ids() {
+# Other users' processes cannot be read, so they are skipped. Fails when a
+# lookup fails, or prints "?" for a TMPDIR it cannot place: then nothing is
+# swept. A subshell, for pipefail.
+_scratch_tmp_held_ids() (
   local path
+  set -o pipefail
   {
-    find -L /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%D:%i\n' || true
-    find -L /proc/[0-9]*/cwd /proc/[0-9]*/exe -maxdepth 0 -printf '%D:%i\n' || true
-    cat /proc/[0-9]*/maps | awk '$5 != 0 { print $5 }' || true
-    _scratch_tmp_tmpdirs | while IFS= read -r -d '' path; do
-      [[ "$path" != "?" ]] || { printf '?\n'; continue; }
-      stat -L -c '%d:%i' -- "$path" || true
-    done
+    _scratch_tmp_proc_ids && {
+      _scratch_tmp_tmpdirs | while IFS= read -r -d '' path; do
+        if [[ "$path" == "?" ]]; then printf '?\n' >&4 || exit 1; else printf '%s\0' "$path"; fi
+      done | _scratch_tmp_read stat -L -c '%d:%i' --
+    } 4>&1
   } 2>/dev/null | sort -u
+)
+
+# This user's processes' /proc folders, one per line. Every listing here goes
+# through ls and _scratch_tmp_read, not a glob: a glob that cannot read a
+# folder (out of file descriptors) says nothing.
+_scratch_tmp_procs() {
+  local name
+  printf '/proc\0' | _scratch_tmp_read ls -1UN -- | while IFS= read -r name; do
+    [[ ! "$name" =~ ^[0-9]+$ || ! -O "/proc/$name" ]] || printf '/proc/%s\n' "$name"
+  done
+}
+
+# The ids above that this user's processes' links and maps give. ls lists the
+# links, not find -L: find aborts when a process exits while it reads that
+# process's fd folder. Fails when there is no /proc or a read fails.
+_scratch_tmp_proc_ids() {
+  local list line dir=""
+  local -a procs=() fds=() maps=()
+  list="$(_scratch_tmp_procs)" && [[ -n "$list" ]] || return 1
+  mapfile -t procs <<<"$list" || return 1
+  # ls -R heads each folder's fd numbers with its path, a batch of one too.
+  # Any other line is a listing this cannot read.
+  list="$(printf '%s/fd\0' "${procs[@]}" | _scratch_tmp_read ls -1URN --)" || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "") ;;
+      /proc/*/fd:) dir="${line%:}" ;;
+      *) [[ -n "$dir" && "$line" =~ ^[0-9]+$ ]] || return 1; fds+=("$dir/$line") ;;
+    esac
+  done <<<"$list" || return 1
+  for dir in "${procs[@]}"; do
+    fds+=("$dir/cwd" "$dir/exe")
+    maps+=("$dir/maps")
+  done
+  printf '%s\0' "${fds[@]}" | _scratch_tmp_read stat -L -c '%d:%i' -- || return 1
+  printf '%s\0' "${maps[@]}" | _scratch_tmp_read cat | awk '$5 != 0 { print $5 }'
+}
+
+# CMD on each NUL-separated path on stdin, through xargs; CMD's output goes
+# out. Each run of CMD on a batch of paths must exit 0, or exit 1 to 125 having
+# said why, and only that a path or its process is gone (ENOENT, ESRCH: a
+# closed fd, an ended or zombie process) or not readable (EACCES: a
+# non-dumpable process). Anything else fails, CMD dying or not running too.
+# By errno, not by a second look: a busy process reuses a closed fd's number
+# at once.
+_scratch_tmp_read() {
+  local err line said=0
+  # The last line is xargs's status: without it, the $( ) did not run.
+  { err="$(LC_ALL=C xargs -0 -r sh -c '"$@"; echo "exit $?" >&2' sh "$@" 2>&1 >&3; echo "xargs $?")"; } 3>&1 || return 1
+  [[ "$err" == "xargs 0" || "$err" == *$'\n'"xargs 0" ]] || return 1
+  err="${err%xargs 0}"
+  while IFS= read -r line; do
+    case "$line" in
+      "") ;;
+      "exit 0") said=0 ;;
+      "exit "*)
+        [[ "${line#exit }" =~ ^[0-9]+$ ]] && ((${line#exit } < 126 && said)) || return 1
+        said=0
+        ;;
+      *": No such file or directory" | *": No such process" | *": Permission denied") said=1 ;;
+      *) return 1 ;;
+    esac
+  done <<<"$err" || return 1
+  ((!said))
 }
 
 # PATH as a process sees it, through ROOT and DIR, its /proc root and cwd: an
@@ -183,7 +248,7 @@ _scratch_tmp_resolve() {
   local root="$1" base="$2" path="$3" done="" comp target links=0
   local -a rest more
   [[ "$path" != /* ]] || base="$root"
-  mapfile -td / rest < <(printf '%s' "$path")
+  mapfile -td / rest < <(printf '%s' "$path") || return 1
   while ((${#rest[@]})); do
     comp="${rest[0]}"
     rest=("${rest[@]:1}")
@@ -194,9 +259,9 @@ _scratch_tmp_resolve() {
       *)
         if [[ -L "$base$done/$comp" ]]; then
           ((++links <= 40)) || return 2
-          target="$(readlink -- "$base$done/$comp" && printf .)" || return 1
+          target="$(readlink -- "$base$done/$comp" && printf .)" && [[ "$target" == *. ]] || return 1
           target="${target%$'\n.'}"
-          mapfile -td / more < <(printf '%s' "$target")
+          mapfile -td / more < <(printf '%s' "$target") || return 1
           rest=("${more[@]}" "${rest[@]}")
           [[ "$target" != /* ]] || { base="$root" done=""; }
         else
@@ -210,23 +275,28 @@ _scratch_tmp_resolve() {
 
 # Each process's TMPDIR as that process sees it (its mounts, its cwd, its
 # links), NUL-separated. One whose link it cannot read, of a process still
-# there, prints "?": then nothing is swept.
+# there, prints "?": then nothing is swept. Fails when it cannot read the
+# environments.
 # Only the TMPDIR a process started with is in /proc; one it sets later is not.
 _scratch_tmp_tmpdirs() {
   local line env value pid rc
-  while IFS= read -r -d '' line; do
-    env="${line%%:TMPDIR=*}" value="${line#*:TMPDIR=}"
-    pid="${env#/proc/}" pid="${pid%/environ}"
-    [[ -n "$value" && "$pid" =~ ^[0-9]+$ ]] || continue
-    rc=0
-    value="$(_scratch_tmp_resolve "/proc/$pid/root" "/proc/$pid/cwd" "$value")" || rc=$?
-    if ((rc == 0)); then
-      printf '%s\0' "${value%.}"
-    elif ((rc == 1)) && [[ -e "/proc/$pid" ]]; then
-      # Not a process that ended mid-lookup: one whose TMPDIR this cannot place.
-      printf '?\0'
-    fi
-  done < <(grep -zH -- '^TMPDIR=' /proc/[0-9]*/environ 2>/dev/null)
+  # grep's 1 is no TMPDIR in these environments, not a failure; any other
+  # status stays, a signal's too.
+  _scratch_tmp_procs | while IFS= read -r env; do printf '%s/environ\0' "$env"; done \
+    | _scratch_tmp_read sh -c 'grep -zH -e "^TMPDIR=" -- "$@"; s=$?; [ "$s" -ne 1 ] || s=0; exit "$s"' sh \
+    | while IFS= read -r -d '' line; do
+      env="${line%%:TMPDIR=*}" value="${line#*:TMPDIR=}"
+      pid="${env#/proc/}" pid="${pid%/environ}"
+      [[ -n "$value" && "$pid" =~ ^[0-9]+$ ]] || continue
+      rc=0
+      value="$(_scratch_tmp_resolve "/proc/$pid/root" "/proc/$pid/cwd" "$value")" || rc=$?
+      if ((rc == 0)) && [[ "$value" == *. ]]; then
+        printf '%s\0' "${value%.}"
+      elif ((rc != 2)) && [[ -e "/proc/$pid" ]]; then
+        # Not a process that ended mid-lookup: one whose TMPDIR this cannot place.
+        printf '?\0'
+      fi
+    done
 }
 
 # The top-level names under ROOT, a resolved path, that a mount shows
@@ -291,6 +361,16 @@ _scratch_tmp_holds() {
   grep -qxF -f <(printf '%s\n' "$held") < <(find "$entry" -xdev -printf '%D:%i\n%i\n' 2>/dev/null)
 }
 
+# 0 when this process has 64 file descriptors to spare. Without, bash's own
+# reads fail without a word: a glob finds nothing, and a $( ) prints nothing
+# and succeeds.
+_scratch_tmp_fds_spare() {
+  local limit
+  local -a open=(/proc/self/fd/*)
+  limit="$(ulimit -Sn)" || return 1
+  [[ "$limit" == unlimited ]] || { [[ "$limit" =~ ^[0-9]+$ ]] && ((limit - ${#open[@]} >= 64)); }
+}
+
 # Calls FN with each top-level entry in the temp dir that may go: the user's
 # own, old all through, holding nothing a live process holds, not a mount and
 # with none inside, not shown elsewhere by one, not a kept name, and with no
@@ -301,8 +381,10 @@ _scratch_tmp_each_old() {
   root="$(scratch_tmp_root)"
   [[ -d "$root" && ! -L "$root" ]] || return 0
   root="$(realpath -e -- "$root")" || return 0
+  _scratch_tmp_fds_spare || return 0
   uid="$(id -u)"
-  ids="$(_scratch_tmp_held_ids)"
+  # Never empty: this process holds its own files.
+  ids="$(_scratch_tmp_held_ids)" && [[ -n "$ids" ]] || return 0
   # A process's TMPDIR it could not place may be any entry.
   [[ $'\n'"$ids"$'\n' != *$'\n?\n'* ]] || return 0
   while IFS= read -r name; do
