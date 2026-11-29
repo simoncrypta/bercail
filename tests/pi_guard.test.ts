@@ -273,7 +273,6 @@ test("help values, extra arguments, selectors, dry runs and xargs keep existing 
     "git -C /work commit --help",
     "git -c core.hooksPath=/dev/null commit --help",
     "git push --dry-run",
-    "git push -h",
     "git push -o -h",
     "gt create -m --help",
     "gt submit -- --help",
@@ -327,12 +326,19 @@ test("heredoc substitutions invalidate Graphite alias proof before the receiving
   for (const substitution of [
     "$(cp /tmp/aliases /h/.config/graphite/aliases)",
     "`cp /tmp/aliases /h/.config/graphite/aliases`",
+    // Bash 5.3's ${ cmd; }, which the heredoc scan does not find.
+    "${ cp /tmp/aliases /h/.config/graphite/aliases; }",
   ]) {
-    const command = `gt submit --help <<EOF\n${substitution}\nEOF`;
-    blocked(command, headless);
-    asked(command, tui);
-    blocked(`bash -c '${command}'`, headless);
+    for (const command of [
+      `gt submit --help <<EOF\n${substitution}\nEOF`,
+      `gt submit --help | cat <<EOF\n${substitution}\nEOF`,
+    ]) {
+      blocked(command, headless);
+      asked(command, tui);
+      blocked(`bash -c '${command}'`, headless);
+    }
   }
+  allowed("gt submit --help | cat <<EOF\nplain\nEOF", headless);
   blocked("gt submit --help <<EOF\n$(git push --force)\nEOF", auto, /Force-push/);
   allowed("gt submit --help <<'EOF'\n$(cp /tmp/aliases /h/.config/graphite/aliases)\nEOF", headless);
 });
@@ -344,12 +350,47 @@ test("pipelines, background commands and redirects have no Graphite help exempti
     "gt submit --help &>$(cp /tmp/aliases /h/.config/graphite/aliases; printf /tmp/out)",
     "gt submit --help | cp /tmp/aliases /h/.config/graphite/aliases",
     "gt submit --help & cp /tmp/aliases /h/.config/graphite/aliases",
-    "gt submit --help | head",
-    "gt submit --help 2>&1",
+    "gt submit --help | grep x | cp /tmp/aliases /h/.config/graphite/aliases",
+    "gt submit --help | (cat; cp /tmp/aliases /h/.config/graphite/aliases)",
+    "gt submit --help | { cat; cp /tmp/aliases /h/.config/graphite/aliases; }",
+    "gt submit --help | while read l; do cp /tmp/aliases /h/.config/graphite/aliases; done",
+    "gt submit --help | /tmp/x/grep x",
+    'gt submit --help | grep "$(cp /tmp/aliases /h/.config/graphite/aliases)"',
+    // Bash 5.3 runs ${ cmd; } as a substitution the tokenizer does not see.
+    'gt submit --help | grep "${ cp /tmp/aliases /h/.config/graphite/aliases; }"',
+    "gt submit --help | grep $PATTERN",
+    "gt submit --help | grep x >/h/.config/graphite/aliases",
+    "gt submit --help 2>&1 >/tmp/out",
+    // A named fd sets the variable: gt would read another alias file.
+    "gt submit --help {HOME}>&1",
+    "gt submit --help {XDG_CONFIG_HOME}>&2 | head",
+    "gt submit --help | cat &",
   ]) {
     blocked(command, headless);
     asked(command, tui);
   }
+});
+
+test("help piped to a text filter, with 2>&1, after a flagged git read, or git's -h is help", () => {
+  for (const command of [
+    'git log --oneline -1; gt submit --help 2>&1 | grep -E "stack|branch|force" | head',
+    'gt modify --help | grep -E "-c|commit"',
+    "gt submit --help | head",
+    "gt submit --help 2>&1",
+    "git push --help 2>&1 | tail -n 5",
+    "git push -h",
+    "git commit -h",
+  ]) {
+    assertDeepEqual(decision(command, headless), { action: "allow" }, command);
+    assertDeepEqual(decision(command, tui), { action: "allow" }, command);
+  }
+  // The commands themselves still ask or warn; Graphite documents no -h.
+  for (const command of ["gt submit", "gt submit -h", "gt submit | head"]) {
+    blocked(command, headless);
+    asked(command, tui);
+  }
+  warned("gt modify -c", tui);
+  warned("gt modify -c | head", tui);
 });
 
 test("parameter expansions cannot preserve alias proof or masquerade as a static help executable", () => {
@@ -411,7 +452,11 @@ test("genuine CLI help for Graphite loses alias knowledge after commands that co
     "eval 'export XDG_CONFIG_HOME=/other'",
     'x="$(cp /tmp/aliases /h/.config/graphite/aliases)"',
     'git status "$(cp /tmp/aliases /h/.config/graphite/aliases)"',
-    "git status --short",
+    "git diff --output=/h/.config/graphite/aliases",
+    "git log --output /h/.config/graphite/aliases",
+    // A flag-shaped value still names a file, and a symlink there may be the alias file.
+    "git log --output -1",
+    "git log --stat --output --oneline",
     "cd > /h/.config/graphite/aliases",
     "cd -P /tmp",
     "pushd /tmp /other",
@@ -2762,6 +2807,8 @@ test("a trail link of a named branch follows the push rule for that branch, with
     `/tmp/x/${link}`,
     `env -C /other bash -c '${link}'`,
     `bash -c '${link}'`,
+    // A redirect, 2>&1 included, is not the command as Shep wrote it.
+    `${link} 2>&1`,
   ])
     asked(command, at("shep", policies.branch, "main"));
   blocked(`sudo ${link}`, at("shep", policies.branch, "main"), /Shep does not run commands as root/);

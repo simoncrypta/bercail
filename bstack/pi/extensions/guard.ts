@@ -1182,7 +1182,8 @@ const entireCommands = new Set(
   ),
 );
 
-// strict: no redirect, and no backslash anywhere in the command. entire's help needs neither.
+// strict: no backslash anywhere in the command, and (the caller's check) no redirect to a file.
+// entire's help needs neither.
 function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly string[] | undefined): boolean {
   const name = basename(words[0]);
   // entire's own commands, Brain and Graph parse flags anywhere: a last --help with no flag
@@ -1200,8 +1201,10 @@ function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly str
       words.slice(1, -1).every((word) => !word.startsWith("-"))
     );
   }
-  if (!strict || words.length !== 3 || words[2] !== "--help") return false;
-  if (name === "git") return gitHelpBuiltins.has(words[1]);
+  if (!strict || words.length !== 3) return false;
+  // A git builtin prints its usage for a sole -h too (gitcli(7)); Graphite documents only --help.
+  if (name === "git") return ["--help", "-h"].includes(words[2]) && gitHelpBuiltins.has(words[1]);
+  if (words[2] !== "--help") return false;
   // bercail cleanup --help fails its argument check with the usage line and changes nothing.
   if (name === "bercail") return words[1] === "cleanup";
   // Graphite expands aliases before parsing help, even aliases named submit or merge.
@@ -1210,6 +1213,30 @@ function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly str
     ["create", "modify", "submit", "merge"].includes(words[1]) &&
     graphiteAliases !== undefined &&
     !graphiteAliases.includes(words[1])
+  );
+}
+
+// 2>&1 and the like only point one stream at another. Any other redirect opens a file, and
+// {name}>&1 sets $name, HOME and XDG_CONFIG_HOME included.
+function fdOnly(redirects: Redirect[]): boolean {
+  return redirects.every(
+    ({ fd, op, target }) => /^\d*$/.test(fd) && ["<&", ">&"].includes(op) && /^\d+$/.test(target ?? ""),
+  );
+}
+
+// Text filters a help may pipe to: each only reads its input and the files it names, so
+// it cannot change Graphite's aliases while gt reads them. No group or loop, and no $ or
+// backtick: the tokenizer does not find every substitution, such as Bash 5.3's ${ cmd; }.
+const pipeFilters = new Set(["grep", "egrep", "fgrep", "head", "tail", "wc", "cat"]);
+function pipeFilter(segment: Segment | undefined): boolean {
+  return (
+    segment !== undefined &&
+    pipeFilters.has(segment.words[0]) &&
+    !segment.verbatim[0] &&
+    !segment.subs.length &&
+    !segment.unclosed &&
+    segment.marked.every((word) => !/[$`]/.test(word)) &&
+    segment.words.every((word, k) => segment.quoted[k] || !["(", ")", "{", "}"].includes(word))
   );
 }
 
@@ -3369,9 +3396,14 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
   let gitConfigEnv = input.gitConfigEnv ?? false;
   let branchMoved = input.branchMoved ?? false;
   // Later-tokenized redirects/heredocs run first; pipe/background peers can change aliases concurrently.
+  // A pipe into a text filter cannot. What pipes into gt comes before it, so the loop drops the proof there.
+  // An unquoted heredoc line with $ or a backtick may hold a substitution the scan misses, like ${ cmd; }.
   let graphiteAliases = segments.some(
-    (segment) =>
-      ["|", "&"].includes(segment.after) || segment.redirects.length || (segment.docs.length && segment.subs.length),
+    (segment, k) =>
+      segment.after === "&" ||
+      (segment.after === "|" && !pipeFilter(segments[k + 1])) ||
+      !fdOnly(segment.redirects) ||
+      segment.docs.some((line) => /[$`]/.test(line)),
   )
     ? undefined
     : input.graphiteAliases;
@@ -3455,20 +3487,21 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     const strict = !command.includes("\\") && !redirects.length;
     const staticArgs = plainArgs && strict;
     // 2>&1 only joins the help to its pipe; a redirect to a file is no help.
-    const fdOnly = redirects.every(({ op, target }) => ["<&", ">&"].includes(op) && /^\d+$/.test(target ?? ""));
     const help =
       depth === 0 &&
       plainArgs &&
-      fdOnly &&
+      fdOnly(redirects) &&
       !segment.subs.length &&
       raw.length > 0 &&
-      cliHelp(raw, strict, graphiteAliases);
+      cliHelp(raw, !command.includes("\\"), graphiteAliases);
     // Only these bare reads and directory changes leave Graphite's alias proof intact.
+    // Only flags that take no value: any word after --output names a file, a symlink included.
     const bareRead =
       staticArgs &&
-      raw.length === 2 &&
+      raw.length >= 2 &&
       basename(raw[0]) === "git" &&
-      ["status", "diff", "log", "show"].includes(raw[1]);
+      ["status", "diff", "log", "show"].includes(raw[1]) &&
+      raw.slice(2).every((word) => /^(-\d+|--oneline|--stat|--short)$/.test(word));
     const bareCd =
       staticArgs && raw.length <= 2 && ["cd", "pushd", "popd"].includes(raw[0]) && !raw[1]?.startsWith("-");
     if (!help && !bareRead && !bareCd) graphiteAliases = undefined;
