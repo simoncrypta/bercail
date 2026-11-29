@@ -2,9 +2,10 @@
 // Shep reads.
 // The fixture is tests/shep_question_cli_fixture.ts.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, describe, expect, test } from "vite-plus/test";
+import { beforeEach, describe, expect, test, vi } from "vite-plus/test";
+import guard from "../bstack/pi/extensions/guard.ts";
 import { claim, eventLine } from "../shep/pi/inbox.ts";
 import {
   cli,
@@ -17,6 +18,8 @@ import {
   call,
   ok,
   spec,
+  terminal,
+  record,
   events,
   event,
   pick,
@@ -230,6 +233,63 @@ describe("an answer that approves a push", () => {
     expect(approval([tag]).reason).toMatch(/approves a push to origin/);
     expect(approval([`${git("rev-parse", "v1.0.0")}^{tag}:${ref}`]).reason).toBe("only a tag ref takes a tag object");
     expect(approval([head(), tag])).toEqual({ approved: "Q1@1" });
+  });
+
+  // bercail-eq46: the guard in Shep's session, with this ledger behind push-approval.
+  test("one panel pick on a push question asked in a desk's linked worktree lets the guard run that push from there, with no card", async () => {
+    const wt = join(dir, "repo.login");
+    const wgit = (...args: string[]) => execFileSync("git", ["-C", wt, ...args], { env, encoding: "utf8" }).trim();
+    git("worktree", "add", "-q", "-b", "login", wt);
+    writeFileSync(join(wt, "file"), "two\n");
+    wgit("commit", "-qam", "login: fix");
+    const sha = wgit("rev-parse", "HEAD");
+    terminal({ cwd: wt });
+    record({ cwd: wt });
+    // bd and bercail policy show answer for the desk's worktree, as they would for real.
+    writeFileSync(join(dir, "bin/bd"), `#!/bin/sh\ntest "$PWD" = '${wt}' || exit 2\n/bin/cat '${dir}/issue.json'\n`, {
+      mode: 0o755,
+    });
+    json(join(dir, "policy.json"), { repo, root: wt, sha256: "policy-one", trusted: true, policy: {} });
+    writeFileSync(
+      join(dir, "bin/bercail"),
+      `#!/bin/sh\ntest "$*" = 'policy show --json ${wt}' || exit 2\n/bin/cat '${dir}/policy.json'\n`,
+      { mode: 0o755 },
+    );
+    ask({ repo: wt, kind: "action", action: "push" });
+    pick("p1", "Push it");
+    const state = join(dir, "guard-state");
+    for (const [key, value] of Object.entries({ HOME: dir, XDG_STATE_HOME: state, BERCAIL_ROLE: "shep" }))
+      vi.stubEnv(key, value);
+    // bercail's policy asks about every push; its shep question is question-cli.ts; the rest runs.
+    const exec = async (cmd: string, args: string[]) => {
+      const run =
+        cmd !== "bercail"
+          ? spawnSync(cmd, args, { env, encoding: "utf8" })
+          : args[0] === "policy"
+            ? { status: 0, stdout: JSON.stringify({ repo: args.at(-1), policy: { push: "ask" } }), stderr: "" }
+            : call(args[2]!, undefined, args.slice(3));
+      return { code: run.status ?? 1, stdout: run.stdout, stderr: run.stderr };
+    };
+    const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+    const confirm = vi.fn(async () => false);
+    guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+    const ctx = { hasUI: true, cwd: dir, ui: { confirm }, sessionManager: { getSessionId: () => "shep-session" } };
+    const command = `git -C ${wt} push origin ${sha}^{commit}:${ref}`;
+    try {
+      await handlers.message_end({ message: { role: "assistant", content: [{ type: "toolCall", id: "c1" }] } }, ctx);
+      expect(await handlers.tool_call({ toolName: "bash", toolCallId: "c1", input: { command } }, ctx)).toBeUndefined();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(existsSync(join(state, "bercail/guard-asks"))).toBe(false);
+      expect(readFileSync(join(state, "bercail/guard-warnings.jsonl"), "utf8")).toContain(
+        "Allowed this push without asking: the person's Decisions answer Q1@1 approves it, once.",
+      );
+      expect(ok("json").questions[0].pushed).toMatchObject({ remote: "origin", refspecs: [`${sha}^{commit}:${ref}`] });
+      // Pi runs what the guard let through: the commit reaches origin from the desk's worktree.
+      execFileSync("sh", ["-c", command], { env, stdio: "ignore" });
+      expect(execFileSync("git", ["--git-dir", origin, "rev-parse", ref], { env, encoding: "utf8" }).trim()).toBe(sha);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
