@@ -106,6 +106,28 @@ are distinguishable when a provider exposes them. Ordinary successful text,
 including a refusal or a harmless quotation, is not reliably classifiable
 without that signal.
 
+## Claude providers
+
+bstack runs Claude through pi-claude-bridge today. The cross-platform plan replaces it on every OS with [pi-claude-code](https://github.com/earendil-works/pi-claude-code), from Pi's maintainers, and keeps [pi-claude-cli](https://github.com/dmmulroy/pi-claude-cli) as the fallback. Each runs the unmodified `claude` binary on your plan. pi-claude-code runs `claude -p` with Claude Code's own tools off and lists Pi's tools through an inert MCP server, so Claude proposes a call and Pi runs it.
+
+### The Linux spike
+
+**Verdict on Linux: pass, with gates.** On 29 Nov 2026 pi-claude-code did the same guarded work as the bridge. bstack keeps pi-claude-bridge until the swap clears the gates below. If correct usage-limit handling cannot be restored, or the relay's rewriting is not acceptable, the fallback is pi-claude-cli with its relay off (`PI_CLAUDE_CLI_RELAY=off`). Windows has no verdict yet.
+
+It ran on Pi 1.6.1, Claude Code 2.1.332 and pi-claude-bridge 0.13.1, in scratch Pi profiles, with pi-claude-code pinned as `git:github.com/earendil-works/pi-claude-code@d5b5e04c314d3452d357174d16d10dda34daa2d2`; a full SHA works with `pi install` and `-e`. On 22 tool calls on Opus 5.5, with bstack's instructions, the guard and the fallback loaded, it took 71 to 74 s against the bridge's 63 to 64 s, with cache reads and writes within 7% of the bridge's, so the replay at each tool-use boundary hits the prompt cache; the plan's quota counter is account-wide and did not isolate the replay's cost. During that turn a desk peaked at 416 to 473 MB of resident memory, against the bridge's 411 to 456 MB. After a turn pi-claude-code keeps one warm `claude` for 5 minutes: over a one-minute idle sample five desks held 1.85 GB, against the bridge's 0.74 GB. On both providers every test command went through Pi, the guard blocked a `--no-verify` commit and a force push and neither ran, Esc and a closed pane left no `claude` running, and on a 200K model Pi's default reserve compacted at about 190k tokens with no "Prompt is too long". The procedure and raw logs are in the private archive `pi-claude-code-spike-2026-11-29/MANIFEST.md`.
+
+Gates for the swap:
+
+- **Prefill the pin.** Five Pis started together on an empty `-e` cache all came up without the provider: Pi's installer cloned into the same folder five times. That is a race in Pi, not in pi-claude-code. Install the pin once before desks start, then check that every desk lists the models.
+- **Usage limits.** On a 429 from a stand-in with Anthropic's headers (not a real limit), pi-claude-code's error carried no reset or window: it attaches its `claude-code.rate-limit` diagnostic only to a successful turn. The fallback scheduled its retry 5 minutes out, where on the bridge it waited for the reset. The fix needs both ends: the diagnostic on the error upstream, and `fallback.ts` reading `claude-code.rate-limit` and counting `claude-code` among the providers that share the Claude plan.
+- **The served model.** pi-claude-code passes Claude Code's alias (`opus`), so the binary picks the model: Claude Code 2.1.278 ran Opus 5 under the id `claude-code/claude-opus-5-5`, and 2.1.280 is the earliest tested to run Opus 5.5. Require 2.1.280 or later, and check the model the session records, not only the id. `pi --list-models` also lacks Fable 5.2, and bstack picks its models from that list, so the swap has to handle Fable 5.2 and confirm the model it is served.
+
+A 1M window was not tried, so keep the 40k reserve for `claude-code/` ids until a long Opus session shows it is not needed.
+
+Terms: pi-claude-code's relay rewrites the request Claude Code builds before it reaches Anthropic. It rebuilds every user message from Pi's history and drops Claude Code's reminders (its `ARCHITECTURE.md` lists the rest), and it has no switch to turn that off. The bridge sends Claude Code's request as built.
+
+The Windows half needs a Windows x64 VM: `claude.exe`, `claude.cmd` and `claude.ps1` with multi-line prompts, and Pi's `powershell` tool reaching the guard.
+
 ## Statecharts
 
 The `statechart` skill models a stateful change in TLA+ (a lifecycle, retry or resume, lock or lease, queue, recovery, or concurrent writers), checks it with [tla-ts](https://github.com/aidenybai/tla-ts), a TLA+ model checker in TypeScript that runs TLC's command line, shows the owner a Mermaid chart in Pi's chat, and replays the model's steps on the real code. It is pstack's [statechart skill](https://github.com/cursor/plugins/tree/main/pstack/skills/statechart), vendored at a pinned commit (`skills/statechart/UPSTREAM.md`), with bstack's wrapper around it. The feature playbook calls it for such a change when the change needs a model check (below), and `/statechart <target>` runs it by hand.
