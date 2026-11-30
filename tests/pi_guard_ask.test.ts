@@ -951,6 +951,99 @@ test("a policy trust pins bercail itself in the repo's real path, the file's sha
   await expect(pin(`bercail policy trust ${repo}`, dir)).rejects.toThrow(/does not exist; nothing to trust/);
 });
 
+test("an annotated release tag pins the repo's real path, its git dir and a commit by hash, runs git tag -a on it, never defaults, and is stale once its repo moves", async () => {
+  symlinkSync(repo, join(dir, "here"));
+  const head = git("rev-parse", "HEAD");
+  const words = ["git", "tag", "-a", "v1.2.0", "-m", "Release v1.2.0", head];
+  const argv = ["git", "--no-replace-objects", ...words.slice(1)];
+  const command = `git -C ${join(dir, "here")} tag -a v1.2.0 -m 'Release v1.2.0' ${head}`;
+  expect(op(command)).toStrictEqual({ kind: "command", dir: join(dir, "here"), argv: words });
+  const facts = await pin(command);
+  expect(facts).toStrictEqual({
+    kind: "command",
+    dir: repo,
+    argv,
+    tag: `It makes the annotated tag refs/tags/v1.2.0 of commit ${head} in the repo whose git dir is ${join(repo, ".git")}, and pushes nothing.`,
+  });
+  expect(await pin(`cd ${repo} && git tag -a v1.2.0 -m 'Release v1.2.0' ${head}`)).toStrictEqual(facts);
+  expect(runOf(facts)).toStrictEqual({ argv, cwd: repo });
+  // Only the person's Allow makes a release tag: nobody answering is a Deny.
+  expect(await guardDefault(facts)).toStrictEqual({
+    defaults: false,
+    why: "a release tag is the person's call, and only their Allow makes it",
+  });
+  // Its folder now leads to another repo with the same commit: the card is stale.
+  const other = join(dir, "other");
+  execFileSync("git", ["clone", "-q", repo, other]);
+  rmSync(join(dir, "here"));
+  symlinkSync(other, join(dir, "here"));
+  expect(changedFacts(facts, await pin(command))).toStrictEqual(["dir changed", "tag changed"]);
+  // What the worker runs makes an annotated tag of the pinned commit, not a lightweight one,
+  // and names its type as stored, whatever a replace ref says it is.
+  git("replace", "-f", head, git("rev-parse", "HEAD^{tree}"));
+  expect(await pin(command.replace(join(dir, "here"), repo))).toStrictEqual(facts);
+  execFileSync(runOf(facts).argv[0], runOf(facts).argv.slice(1), { cwd: repo });
+  git("replace", "-d", head);
+  expect(git("cat-file", "-p", "refs/tags/v1.2.0")).toMatch(new RegExp(`^object ${head}\ntype commit\n`));
+  expect(git("cat-file", "-t", "refs/tags/v1.2.0")).toBe("tag");
+  expect(git("rev-parse", "refs/tags/v1.2.0^{commit}")).toBe(head);
+  expect(git("tag", "-l", "--format=%(contents:subject)", "v1.2.0")).toBe("Release v1.2.0");
+  // Once the tag is there, a card for it no longer pins: a release tag is made once.
+  await expect(pin(`git -C ${repo} tag -a v1.2.0 -m v1.2.0 ${head}`)).rejects.toThrow(
+    /refs\/tags\/v1\.2\.0 already exists/,
+  );
+  // So is a symbolic ref of that name that leads nowhere, which git tag would write through.
+  git("symbolic-ref", "refs/tags/v1.3.0", "refs/heads/nowhere");
+  await expect(pin(`git -C ${repo} tag -a v1.3.0 -m v1.3.0 ${head}`)).rejects.toThrow(
+    /refs\/tags\/v1\.3\.0 already exists/,
+  );
+  // A hash of a tree, a blob or no object is not a commit, whatever it resolves to.
+  writeFileSync(join(dir, "blob"), "not a commit\n");
+  for (const hash of [
+    git("rev-parse", "HEAD^{tree}"),
+    git("hash-object", "-w", join(dir, "blob")),
+    git("rev-parse", "refs/tags/v1.2.0"),
+    "0".repeat(40),
+  ])
+    await expect(pin(`git -C ${repo} tag -a v1.4.0 -m v1.4.0 ${hash}`)).rejects.toThrow(`${hash} is not a commit`);
+  // 64 hex digits in a SHA-1 repo are a ref's name, which can move: not a hash.
+  const named = "a".repeat(64);
+  git("branch", named, head);
+  await expect(pin(`git -C ${repo} tag -a v1.4.0 -m v1.4.0 ${named}`)).rejects.toThrow(
+    `${named} is not a commit's full hash`,
+  );
+  // 40 of a SHA-256 repo's 64 are an abbreviation.
+  const wide = join(dir, "wide");
+  execFileSync("git", ["init", "-q", "--object-format=sha256", wide]);
+  execFileSync("git", ["-C", wide, "commit", "-q", "--allow-empty", "-m", "one"]);
+  const full = execFileSync("git", ["-C", wide, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  await expect(pin(`git -C ${wide} tag -a v1.4.0 -m v1.4.0 ${full.slice(0, 40)}`)).rejects.toThrow(
+    "is not a commit's full hash",
+  );
+  expect(await pin(`git -C ${wide} tag -a v1.4.0 -m v1.4.0 ${full}`)).toMatchObject({
+    argv: expect.arrayContaining([full]),
+  });
+});
+
+test.each([
+  ["a lightweight tag", (r: string) => `git -C ${r} tag v1.2.0`],
+  ["a tag of no commit", (r: string) => `git -C ${r} tag -a v1.2.0 -m v1.2.0`],
+  ["a commit by a ref's name", (r: string) => `git -C ${r} tag -a v1.2.0 -m v1.2.0 main`],
+  ["a commit by a short hash", (r: string) => `git -C ${r} tag -a v1.2.0 -m v1.2.0 ${"a".repeat(12)}`],
+  ["a commit by a hash and a path", (r: string) => `git -C ${r} tag -a v1.2.0 -m v1.2.0 ${"a".repeat(40)}:file`],
+  ["a forced tag", (r: string) => `git -C ${r} tag -f -a v1.2.0 -m v1.2.0 ${"a".repeat(40)}`],
+  ["a signed tag", (r: string) => `git -C ${r} tag -s v1.2.0 -m v1.2.0 ${"a".repeat(40)}`],
+  ["a tag delete", (r: string) => `git -C ${r} tag -d v1.2.0`],
+  ["a tag not named v<version>", (r: string) => `git -C ${r} tag -a latest -m latest ${"a".repeat(40)}`],
+  ["a tag named v<version> with ..", (r: string) => `git -C ${r} tag -a v1.2.0-rc..1 -m v1 ${"a".repeat(40)}`],
+  ["a commit read as a flag", (r: string) => `git -C ${r} tag -a v1.2.0 -m v1.2.0 --sign`],
+  ["a message from a file", (r: string) => `git -C ${r} tag -a v1.2.0 -F notes ${"a".repeat(40)}`],
+])("%s is not a release tag's card", (_name, command) => {
+  expect(guardOperation(command(repo), "/", dir)).toMatch(
+    /a tag is handed off only as git \[-C DIR\] tag -a v<version> -m <message> <commit hash>/,
+  );
+});
+
 test("a bercail from before the card trusts nothing when the guard pins a policy trust or its worker runs it", async () => {
   vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
   const store = join(dir, "state/bercail/policy-trust.json");
@@ -1674,6 +1767,41 @@ test("Shep's command from a folder in no git checkout is refused before a ticket
     reason: expect.stringMatching(/^Handed off, not run: the person answers this command gh release edit /),
   });
   expect(started).toHaveLength(1);
+  expect(shep.confirm).not.toHaveBeenCalled();
+});
+
+test("Shep's annotated release tag goes to a card that makes it on the person's Allow; a lightweight one is refused with the shape that does", async () => {
+  const shep = session("shep", (args) => {
+    markStart(args.at(-1)!, "started");
+    return { code: 0 };
+  });
+  const head = git("rev-parse", "HEAD");
+  const command = `git -C ${repo} tag -a v0.19.0 -m v0.19.0 ${head}`;
+  const got = await shep.bash(command);
+  expect(got).toStrictEqual({
+    block: true,
+    reason: expect.stringContaining(
+      `Handed off, not run: the person answers this command git --no-replace-objects tag -a v0.19.0 -m v0.19.0 ${head} on`,
+    ),
+  });
+  const [name] = readdirSync(asks()).filter((n) => n.endsWith(".json"));
+  expect(JSON.parse(readFileSync(join(asks(), name), "utf8"))).toMatchObject({
+    command,
+    reason: expect.stringMatching(/^Allow this tag or release\?/),
+    op: { kind: "command", dir: repo, argv: ["git", "tag", "-a", "v0.19.0", "-m", "v0.19.0", head] },
+    facts: {
+      kind: "command",
+      dir: repo,
+      argv: ["git", "--no-replace-objects", "tag", "-a", "v0.19.0", "-m", "v0.19.0", head],
+    },
+  });
+  expect(git("tag", "-l")).toBe("");
+  expect(await shep.bash(`git -C ${repo} tag v0.19.0 ${head}`)).toStrictEqual({
+    block: true,
+    reason: expect.stringContaining(
+      "a tag is handed off only as git [-C DIR] tag -a v<version> -m <message> <commit hash>",
+    ),
+  });
   expect(shep.confirm).not.toHaveBeenCalled();
 });
 

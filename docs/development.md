@@ -96,7 +96,7 @@ GitHub's larger runners need an organization on GitHub Team or Enterprise Cloud.
 master is unreleased trunk: merge to it freely. A `v*` tag is the release.
 
 1. Bump the version in `lib/common.sh`, `manifest.json`, and the README's release link and pin.
-2. Tag the commit `v<version>` and push the tag.
+2. Tag the commit with an annotated tag (`git tag -a v<version> -m v<version> <commit>`) and push the tag. Shep does it through a [release tag card](shep.md#a-push-your-answer-approves).
 
 The tag runs `release.yml`, which builds the archives `packaging/packslip.toml` lists (`packaging/build.sh`), runs each compiled `bercail` on its own OS (`packaging/smoke.mjs`), then publishes them and their signed packslip bundle as a GitHub release, and CI, which tests the tag and deploys bercail.dev. Within a minute of the release, bercail.dev serves `/install.sh` from the new tag, pinned to it (`BERCAIL_RELEASE`), so a curl install downloads that release's portable `bercail.tar.gz` (`https://github.com/simoncrypta/bercail/releases/download/<tag>/bercail.tar.gz`) and drops its `.bercail-package` marker, which says mise or packslip owns the command. A branch or sha in `BERCAIL_REF` has no release, so it gets GitHub's source archive (`.../archive/<ref>.tar.gz`), without the compiled `bercail`. A curl install's `bercail update` reads the latest release the same way, except that v0.15.0 to v0.21.0 still download the source archive on their own first update; the deploy then says to run `bercail update` again. Only a `vX.Y.Z` ref is a release: a branch named like `v018-post-pi16` gets its source archive. Neither reads master. If github.com is down, the Worker keeps the last tag it saw, or answers 503; it never falls back to master.
 

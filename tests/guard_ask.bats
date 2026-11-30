@@ -555,6 +555,25 @@ arg[--json]" ]] || fail "argv: $(cat "$LOG")"
   [[ "$(bercail policy show --json "$REPO" | jq -r .trusted)" == false ]] || fail "trusted after a change"
 }
 
+@test "Shep's annotated release tag goes on a card with its commit, waits for the person, and on an Allow makes that tag and pushes nothing" {
+  head="$(git -C "$REPO" rev-parse HEAD)"
+  id="$(ticket "git -C $REPO tag -a v1.2.0 -m 'Release v1.2.0' $head")"
+  worker "$id"
+  token="$(card "$id")"
+  bercail shep question json | jq -e --arg t "$token" --arg r "$(cd "$REPO" && pwd -P)" --arg h "$head" \
+    '.questions[] | select("\(.id)@\(.revision)" == $t) | (.guard | has("defaults") | not) and (.brief
+      | contains("runs git --no-replace-objects tag -a v1.2.0 -m '\''Release v1.2.0'\'' \($h) in \($r)")
+      and contains("It makes the annotated tag refs/tags/v1.2.0 of commit \($h) in the repo whose git dir is \($r)/.git, and pushes nothing.")
+      and test("It waits for you: nobody answering by [0-9:]+ counts as a Deny, because a release tag is the person.s call"))' \
+    >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1] | {brief, guard}')"
+  [[ -z "$(git -C "$REPO" tag -l)" ]] || fail "tagged before the Allow"
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(git -C "$REPO" cat-file -t refs/tags/v1.2.0)" == tag ]] || fail "not an annotated tag"
+  [[ "$(git -C "$REPO" rev-parse 'refs/tags/v1.2.0^{commit}')" == "$head" ]] || fail "tag of another commit"
+  [[ -z "$(git -C "$ORIGIN" tag -l)" ]] || fail "pushed"
+}
+
 @test "a command whose argument changed after its card runs nothing on an Allow" {
   argv_entire
   # Its ticket rewritten once the card is up, and before it: neither runs.

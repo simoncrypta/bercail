@@ -4303,6 +4303,8 @@ export type GuardFacts =
   | { kind: "command"; dir: string; argv: string[]; answer: string }
   // A policy trust, in the repo it names: what bercail policy preview says it trusts.
   | { kind: "command"; dir: string; argv: string[]; trust: string }
+  // An annotated release tag, in the repo's real path: the commit's hash, which the card shows.
+  | { kind: "command"; dir: string; argv: string[]; tag: string }
   | { kind: "cleanup"; worktree: string; branch: string | null; head: string }
   // The gone checkout's path as its handoffs name it, their one repo, the last one's branch,
   // and how many there are.
@@ -4363,6 +4365,9 @@ function asWritten(command: string): string[][] | undefined {
   }
   return segments.every((words) => words.length) ? segments : undefined;
 }
+
+// v<major>.<minor>.<patch>, and a prerelease after a -: a name git takes as a tag's.
+const releaseTag = /^v\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/;
 
 // Programs that run their arguments as a script: the card would show the script, not what it runs.
 const interpreters = new Set(["bash", "sh", "dash", "zsh", "ksh", "fish", "eval", "source", "."]);
@@ -4478,6 +4483,13 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
     }
     if (dir === undefined) return "its git -C names no one folder";
     const [sub, remote, ...refspecs] = words.slice(i);
+    // An annotated release tag, the shape a release takes (bercail-nqyu); any other tag does not pin.
+    if (sub === "tag") {
+      const [a, name, m, message, commit, ...more] = words.slice(i + 1);
+      if (a !== "-a" || !releaseTag.test(name ?? "") || m !== "-m" || !objectId.test(commit ?? "") || more.length)
+        return "a tag is handed off only as git [-C DIR] tag -a v<version> -m <message> <commit hash>, an annotated release tag of a commit named by its full hash";
+      return { kind: "command", dir, argv: ["git", "tag", "-a", name, "-m", message, commit] };
+    }
     // A restack's push names its worktree with -C, as an absolute path, and nothing else.
     const restack = sub === "push" ? restackOf(words.slice(i + 1)) : undefined;
     if (restack && (segments.length !== 1 || i !== 3 || !isAbsolute(words[2])))
@@ -4776,6 +4788,7 @@ export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<G
   if (op.kind === "command" && isPolicyTrust(op.argv)) return pinPolicyTrust(read, realpathSync(op.dir), op.argv);
   if (op.kind === "command" && editsConfig(op.argv)) return pinConfigEdit(read, realpathSync(op.dir), op.argv);
   if (op.kind === "command" && answersDesk(op.argv)) return pinDeskAnswer(read, op.dir, op.argv);
+  if (op.kind === "command" && op.argv[0] === "git") return pinTag(read, op.dir, op.argv);
   if (op.kind === "command") return { kind: "command", dir: realpathSync(op.dir), argv: op.argv };
   if (op.kind === "cleanup") {
     const worktree = realpathSync(op.path);
@@ -4926,6 +4939,42 @@ async function pinPolicyTrust(read: Read, dir: string, words: string[]) {
   const main = /^repo: {3}(\/.*)$/.exec(second ?? "")?.[1];
   if (!hash || !main) fail("bercail policy preview did not start with the file's sha256 and its repo");
   return { kind: "command" as const, dir: repo, argv: ["bercail", "policy", "trust-pinned", hash, main, repo], trust };
+}
+
+// An annotated release tag, made in the repo's real top folder: a commit by its full hash in
+// the repo's own hash format (not a ref or an abbreviation that looks like one), which the
+// object itself says is a commit, read and written with no replace refs, in the git dir the
+// card names, where no ref of the tag's name is yet, not even a symbolic one. It pushes nothing.
+// Once the git dir moves or the ref appears, the card is stale.
+async function pinTag(read: Read, dir: string, words: string[]) {
+  const [, sub, a, name, m, message, commit] = words;
+  if (
+    sub !== "tag" ||
+    a !== "-a" ||
+    m !== "-m" ||
+    !releaseTag.test(name ?? "") ||
+    !objectId.test(commit ?? "") ||
+    words.length !== 7
+  )
+    fail("a tag is handed off only as git [-C DIR] tag -a v<version> -m <message> <commit hash>");
+  const top = realpathSync(await read("git", ["-C", dir, "rev-parse", "--show-toplevel"], dir));
+  const git = (...args: string[]) => read("git", ["-C", top, ...args], top);
+  const gitDir = realpathSync(await git("rev-parse", "--path-format=absolute", "--git-common-dir"));
+  const oid = await git("rev-parse", "--verify", "--quiet", "--end-of-options", commit).catch(() => "");
+  const type = oid === commit ? await git("--no-replace-objects", "cat-file", "-t", oid).catch(() => "") : "";
+  if (type !== "commit") fail(`${commit} is not a commit's full hash in ${top}`);
+  // show-ref --exists: 0 when the ref is there, dangling or not; 2 when it is not.
+  const absent = await git("show-ref", "--exists", `refs/tags/${name}`).then(
+    () => false,
+    (error) => (error.code === 2 ? true : Promise.reject(error)),
+  );
+  if (!absent) fail(`refs/tags/${name} already exists in ${top}`);
+  return {
+    kind: "command" as const,
+    dir: top,
+    argv: ["git", "--no-replace-objects", "tag", "-a", name, "-m", message, commit],
+    tag: `It makes the annotated tag refs/tags/${name} of commit ${commit} in the repo whose git dir is ${gitDir}, and pushes nothing.`,
+  };
 }
 
 // A desk answer's Yes, run by bercail itself in the desk's worktree: the prompt as its
@@ -5438,6 +5487,8 @@ export async function guardDefault(facts: GuardFacts, read: Read = readOut): Pro
     return { defaults: true, why: "a cleanup is local: the worktree goes, and its branch stays" };
   if (facts.kind === "command" && "trust" in facts)
     return waits("trusting a repo's policy file is the person's call, and only their Allow makes it");
+  if (facts.kind === "command" && "tag" in facts)
+    return waits("a release tag is the person's call, and only their Allow makes it");
   if (facts.kind === "command" && !plainLink(facts.argv))
     return waits("the guard does not class this command as private or local");
   if (facts.kind === "push" && facts.lease)

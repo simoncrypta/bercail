@@ -642,6 +642,14 @@ and `--issue` when there is one, and say so in one line with its link:
 - Commit, push, open a PR or release only when the person asks, and then the
   way `bercail policy show <repo>` says. When it cannot read the policy, stop
   shipping until it can.
+- A release tag is annotated. Run `git -C <checkout> tag -a v<version> -m
+  v<version> <commit hash>` as one command of its own: the guard hands it to
+  a card that makes the tag on the person's Allow and pushes nothing. Once its
+  guard event says it ran, ask the release card (`base` the commit, `push`
+  naming `refs/tags/v<version>`), and on their pick push the tag object:
+  `git -C <checkout> push origin <tag hash>^{tag}:refs/tags/v<version>`, the
+  hash from `git -C <checkout> rev-parse refs/tags/v<version>`. Never push
+  the commit as the tag: that makes a lightweight tag.
 - Run `bercail describe check <worktree>` before shipping. On any failure,
   tell the person why, send the reason to the desk for /validate and stop.
   To ship the reviewed branch, run `bercail land <worktree>`: it checks the
