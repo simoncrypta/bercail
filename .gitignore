@@ -21,3 +21,5 @@ bercail/mods/*/jsconfig.json
 *.gate.lock*
 site/dist/
 site/.astro/
+# The release archives packaging/build.sh writes.
+/dist/

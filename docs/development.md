@@ -54,6 +54,19 @@ The Pi extensions' unit tests and the Worker's are Vitest (`tests/*.test.ts`, ru
 
 `site/` is bercail.dev: an Astro site served by the `bercail-site` Worker, which also serves `/install.sh` from the latest release's tag. The proxy is `site/github.ts`.
 
+### The compiled bercail
+
+bercail is moving from bash to one TypeScript program on [Effect](https://effect.website) (`effect` and `@effect/platform-node`, pinned exactly), built into one [Node single executable](https://nodejs.org/api/single-executable-applications.html) per OS. Node is the one runtime: Pi needs it already, and the tests run on it. `bin/bercail` hands the commands ported so far, only `version` for now, to that program and runs the rest in bash, so nothing else changes. In a release for linux-x64, linux-arm64 or darwin-arm64 the program is `libexec/bercail`; the windows-x64 release is `bin/bercail.exe` alone. Any other install has none, and `bercail version` says so. In a checkout, run the source with node.
+
+```bash
+node src/main.ts version           # the source, after npm ci
+bash packaging/build.sh            # every release archive into dist/, from HEAD's tree
+```
+
+`packaging/build.sh` bundles `src/main.ts` into one script (`vp pack`) and builds it into the official Node binary for each target, the same version as the `node` that runs the build (`node --build-sea` needs that), each checked against nodejs.org's `SHASUMS256.txt`. Building the macOS one on Linux strips Node's signature, and Apple Silicon runs nothing unsigned, so `rcodesign` ([apple-codesign](https://github.com/indygreg/apple-platform-rs)) signs it ad hoc, as `codesign --sign -` would on a Mac; the release smoke checks it with Apple's `codesign --verify`. No code cache: Node can build one only for the OS it runs on. `NODE_OPTIONS` does not reach the binary (`execArgvExtension: none`).
+
+`src/main.ts` assembles the Layers and runs the Effect CLI in `src/cli.ts`; each command is a file in `src/commands/`. What differs by OS is a capability in `src/platform/capabilities.ts` (Paths, Proc, Locks, ShellProfile, AgentShell, Notify), with Layers in `src/platform/linux/`, `macos/` and `windows/`, the Linux and macOS ones sharing `posix/`. A capability an OS has no Layer for yet fails with `Unsupported` when a command uses it, so the rest still runs there. `vp check` fails on `process.platform`, `os.platform()`, `platform` imported from `os` or `process`, `child_process` or `effect/process` anywhere in `src/` outside `src/platform/`: a command asks a capability instead, and `Proc` takes argv, never a shell string. `tests/compiled.test.ts` builds the Linux, macOS and Windows Layers on any host. Locks hold a lockfile until the effect ends or is interrupted; a killed process leaves it behind.
+
 ## ci
 
 `.github/workflows/ci.yml` is the branch check [`bercail land`](cli.md#install--cli) waits for. On a branch push or PR, `check` lints the whole tree, warns if the [dependency tracker](#dependency-tracker) is stale, and runs the selected tests. A small change pays for one runner, not one per possible shard. Even a docs-only change used to start ten jobs: [this run](https://github.com/simoncrypta/bercail/actions/runs/45651948851) took ten runner minutes when each job was rounded up.
@@ -83,7 +96,9 @@ master is unreleased trunk: merge to it freely. A `v*` tag is the release.
 1. Bump the version in `lib/common.sh`, `manifest.json`, and the README's release link and pin.
 2. Tag the commit `v<version>` and push the tag.
 
-The tag runs `release.yml`, which publishes `bercail.tar.gz` and its signed packslip bundle as a GitHub release, and CI, which tests the tag and deploys bercail.dev. Within a minute of the release, bercail.dev serves `/install.sh` from the new tag, pinned to it (`BERCAIL_RELEASE`), so a curl install downloads that tag's archive (`https://github.com/simoncrypta/bercail/archive/<tag>.tar.gz`, not the `bercail.tar.gz` asset, whose marker says mise or packslip owns the command). A curl install's `bercail update` reads the latest release the same way. Neither reads master. If github.com is down, the Worker keeps the last tag it saw, or answers 503; it never falls back to master.
+The tag runs `release.yml`, which builds the archives `packaging/packslip.toml` lists (`packaging/build.sh`), runs each compiled `bercail` on its own OS (`packaging/smoke.mjs`), then publishes them and their signed packslip bundle as a GitHub release, and CI, which tests the tag and deploys bercail.dev. Within a minute of the release, bercail.dev serves `/install.sh` from the new tag, pinned to it (`BERCAIL_RELEASE`), so a curl install downloads that tag's archive (`https://github.com/simoncrypta/bercail/archive/<tag>.tar.gz`, not the `bercail.tar.gz` asset, whose marker says mise or packslip owns the command). A curl install's `bercail update` reads the latest release the same way. Neither reads master. If github.com is down, the Worker keeps the last tag it saw, or answers 503; it never falls back to master.
+
+Run `release.yml` by hand from the Actions tab to build and smoke-test a branch without releasing it.
 
 To try unreleased work through the curl path, take `install.sh` and the files from the same ref: `curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/master/install.sh | BERCAIL_REF=master bash`. `BERCAIL_REF` takes a tag, branch, or sha, and works for `bercail update` too; `BERCAIL_ARCHIVE_URL` names another archive of the tree, with one top folder.
 
