@@ -453,6 +453,19 @@ committed_policy() {
     || fail "frontmatter: $(cat .bercail/description.md)"
 }
 
+@test "stakes: under bercail's own policy, a change to CI's composite setup action is high-stakes, like a workflow" {
+  local path
+  mkdir -p .bercail && cp "$ROOT/.bercail/policy.toml" .bercail/policy.toml
+  git add -f .bercail/policy.toml && git commit -qm policy
+  for path in .github/actions/setup/action.yml .github/workflows/ci.yml; do
+    git reset -q
+    mkdir -p "${path%/*}" && printf 'x\n' >>"$path"
+    git add "$path"
+    describe check --json | jq -e --arg p "$path" '.change | .stakes == "high" and .high_stakes == [$p]' >/dev/null \
+      || fail "$path: $(describe check --json | jq -c .change)"
+  done
+}
+
 @test "stakes: an edit to the policy file, staged or not, makes the change high-stakes" {
   committed_policy 'high_stakes = ["lib/"]\n'
   mkdir -p lib && printf 'x\n' >lib/a.sh

@@ -34,6 +34,7 @@ site/worker.ts
 site/github.ts
 site/wrangler.jsonc
 .github/workflows/
+.github/actions/
 manifest.json
 packaging/
 """
