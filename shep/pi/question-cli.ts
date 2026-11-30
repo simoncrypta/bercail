@@ -39,12 +39,20 @@ import {
   openDiscussion,
   pick,
   reask,
+  reasked,
   settle,
   unsettled,
 } from "./discuss.ts";
 
-const rebaseNote = (check: { status: string; rebased?: unknown }) =>
-  check.status === "fresh" && check.rebased ? "fresh (rebased: patch unchanged)" : null;
+// A fresh card's word on the trunk it follows: carried onto it, or behind it.
+const rebaseNote = (check: { status: string; rebased?: unknown; behind?: { commits: number } }) =>
+  check.status !== "fresh"
+    ? null
+    : check.rebased
+      ? "fresh (rebased: patch unchanged)"
+      : check.behind
+        ? `fresh (behind ${check.behind.commits} ${check.behind.commits === 1 ? "commit" : "commits"}, no overlap)`
+        : null;
 
 async function main() {
   const state = process.env.BERCAIL_SHEP_STATE;
@@ -373,7 +381,7 @@ async function panel(store: QuestionStore, state: string) {
     // A default is checked too: the person's OK or Reverse on it needs it fresh. A land
     // card whose chain runs is not: it shows how far it got, and takes no pick.
     const check = landing(q)
-      ? { status: "landing", reasons: [] as string[], warnings: [] as string[], policy: undefined }
+      ? { status: "landing", reasons: [] as string[], warnings: [] as string[], policy: undefined, current: null }
       : await checkQuestion(q);
     let change = null;
     if (!q.answer && q.kind !== "planning" && q.kind !== "guard" && q.target.worktree) {
@@ -390,6 +398,12 @@ async function panel(store: QuestionStore, state: string) {
     }
     const { repo, topic, worktree, space, url } = q.target;
     const note = rebaseNote(check);
+    // The person's Ask again, until Shep revises or withdraws it, whatever the live check
+    // says now; and the trunk the desk catches up with.
+    const asked = q.status === "pending" ? reasked(state, q) : null;
+    const refreshing = asked
+      ? { since: asked, onto: check.reasons.includes("base changed") ? (check.current?.base ?? null) : null }
+      : null;
     cards.push({
       token: tokenOf(q),
       kind: q.kind,
@@ -412,6 +426,7 @@ async function panel(store: QuestionStore, state: string) {
       warnings: check.warnings,
       change,
       landing: landing(q) ? landingOf(q) : null,
+      refreshing,
     });
   }
   return { state, at: new Date().toISOString(), cards };

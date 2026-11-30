@@ -1522,6 +1522,35 @@ if (!all.includes("Not recorded: it is fresh: only a stale card is asked again."
 EOF
 }
 
+@test "a card Shep was asked again says it is refreshing, and a second Ask again says it is already asked" {
+  mod_case <<'EOF'
+const refreshing = { since: "2026-11-14T20:31:00.000Z", onto: "677f99f4a1b2c3d4e5f60718293a4b5c6d7e8f90" };
+const view = { ...PANEL_VIEW, cards: [
+  card("Q1@1", { status: "stale", reasons: ["base changed"], deadline: null, defaulted: null, refreshing }),
+] };
+const w = cardWords(view.cards[0], []);
+eq(w.word, "refreshing", "its state");
+if (!/^Changed since Shep asked: the base\. You asked again at (2026-11-14 )?\d\d:\d\d: Shep is refreshing it, with the desk rebasing onto 677f99f, then revises or withdraws this card\.$/.test(w.why))
+  fail(`refreshing why: ${w.why}`);
+setup({ terminals: [shep], exec: panelExec(view, { accepted: false, reason: "already asked again: Shep is refreshing it" }) });
+const d = copy("decisions");
+await tick();
+settle(d);
+els.length = 0;
+d.render(cx);
+if (!texts().includes("Asked again")) fail(`no Asked again button: ${JSON.stringify(texts())}`);
+// A second press still reaches the backend, which says it is already asked.
+els.find((e) => e.id === "decision-reask-Q1@1").click(null, cx);
+for (let i = 0; i < 5; i++) await tick();
+eq(answers().map((a) => [a.token, a.outcome]), [["Q1@1", "reask"]], "the second press");
+els.length = 0;
+d.render(cx);
+const all = texts();
+if (!all.includes("Not recorded: already asked again: Shep is refreshing it.") || all.some((x) => x.startsWith("Shep was asked")))
+  fail(`second Ask again: ${JSON.stringify(all)}`);
+EOF
+}
+
 @test "a new decision changes the header's count and nothing else" {
   mod_case <<'EOF'
 // Data never moves the view, the panel, or the keyboard: only the count changes.

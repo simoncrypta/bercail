@@ -365,13 +365,11 @@ const noMergeDrivers = (cwd: string) =>
     timeout: 5000,
   }).status === 1;
 
-// A pinned commit, merge or land card's proof of a clean rebase onto the moved trunk
-// (docs/config.md): one patch, staged or one commit, before and after (staged may become
-// committed, never back; a commit keeps its message), with the same patch-id, and git's
-// merge of the asked tree onto the new trunk is exactly the live tree. An asked tree gone
-// from the objects is rebuilt by that merge run back, to its exact hash. The live tree, or
-// null when anything fails or cannot be read.
-function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolean): string | null {
+// A card whose pick may follow the trunk where the repo's policy says rebase_keeps_pick
+// (docs/config.md): a commit, merge or land card pinned to it when asked, with no push,
+// on its own branch, whose base names the trunk and moved, with no merge under way. Its
+// worktree, and the asked and live base, HEAD and tree; null when it may not.
+function followsTrunk(question: Question, now: QuestionTarget, keepsPick: boolean) {
   const asked = question.target;
   const { branch, baseRef, action, worktree: cwd, base: b0, head: h0, stagedTree: t0 } = asked;
   const { base: b1, head: h1 } = now;
@@ -399,6 +397,57 @@ function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolea
     !noMergeDrivers(cwd)
   )
     return null;
+  return { action, cwd, b0, h0, t0, b1, h1 };
+}
+
+// A pinned card that only fell behind the trunk: the trunk moved ahead from the asked
+// base, the desk has not caught up, and git's own merge replays the asked patch (one and
+// not empty, staged on the asked base or one commit on it) onto the trunk unchanged, so
+// its pick follows the desk's rebase as rebasedClean reads it. How many commits behind,
+// or null when anything fails or cannot be read.
+function behindClean(question: Question, now: QuestionTarget, keepsPick: boolean): number | null {
+  const facts = followsTrunk(question, now, keepsPick);
+  if (!facts) return null;
+  const { cwd, b0, h0, t0, b1, h1 } = facts;
+  const onePatch = (head: string) => {
+    if (head === b0) return true;
+    const commit = headers(cwd, head);
+    return commit?.tree === t0 && JSON.stringify(commit.parents) === JSON.stringify([b0]);
+  };
+  if (!onePatch(h0) || !onePatch(h1)) return null;
+  return session(cwd, (run, dir) => {
+    const env = { GIT_GRAFT_FILE: join(dir, "none"), GIT_INDEX_FILE: join(dir, "index") };
+    const git = (args: string[]) => {
+      const r = run(["--no-replace-objects", `--attr-source=${b1}`, ...args], env);
+      return r.error || r.status !== 0 ? null : r.stdout;
+    };
+    // The asked tree, written again from the live index when it is only staged.
+    copyFileSync(gitPath(cwd, "index"), env.GIT_INDEX_FILE);
+    git(["write-tree"]);
+    if (git(["cat-file", "-e", `${t0}^{tree}`]) === null) return null;
+    if (git(["merge-base", "--is-ancestor", b0, b1]) === null) return null;
+    // Git's replay onto the trunk makes the same changes, path, mode and blobs before and
+    // after, byte for byte: so the trunk changed none of those paths, and no rename of a
+    // folder the patch adds to moved it.
+    const merged = git(["merge-tree", "--write-tree", `--merge-base=${b0}`, b1, t0])?.split("\n")[0];
+    const changes = (from: string, to: string) => git(["diff-tree", "-r", "-z", "--no-renames", "--raw", from, to]);
+    const asked = changes(b0, t0);
+    if (!merged || !asked || asked !== changes(b1, merged)) return null;
+    const count = Number(git(["rev-list", "--count", `${b0}..${b1}`]));
+    return count > 0 ? count : null;
+  });
+}
+
+// A pinned commit, merge or land card's proof of a clean rebase onto the moved trunk
+// (docs/config.md): one patch, staged or one commit, before and after (staged may become
+// committed, never back; a commit keeps its message), with the same patch-id, and git's
+// merge of the asked tree onto the new trunk is exactly the live tree. An asked tree gone
+// from the objects is rebuilt by that merge run back, to its exact hash. The live tree, or
+// null when anything fails or cannot be read.
+function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolean): string | null {
+  const facts = followsTrunk(question, now, keepsPick);
+  if (!facts) return null;
+  const { action, cwd, b0, h0, t0, b1, h1 } = facts;
   return session(cwd, (run, dir) => {
     const env = { GIT_GRAFT_FILE: join(dir, "none"), GIT_INDEX_FILE: join(dir, "index") };
     const git = (args: string[], input?: string) => {
@@ -989,6 +1038,8 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
   }
   // The live tree a clean rebase carried the pick to, when that is what keeps it fresh.
   let rebased: string | null = null;
+  // The trunk's commits the desk has yet to rebase onto, when that is what keeps it fresh.
+  let behind: { base: string; onto: string; commits: number } | null = null;
   // A release card's push holds to its base alone: the checkout is not what it sends.
   const pinned = !!question.push?.commit;
   try {
@@ -1056,6 +1107,18 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
     // While a commit is owed, the merge under way is part of it, none included.
     if (!committed && !holds && !pinned && (target.mergeHead ?? null) !== (current.mergeHead ?? null))
       reasons.push("mergeHead changed");
+    // The base alone moved, ahead, with nothing the asked patch touches: the pick follows.
+    if (reasons.length === 1 && reasons[0] === "base changed" && !pinned) {
+      const commits = behindClean(
+        question,
+        current,
+        policy.status === "checked" && keepsPick(policy.current as Parameters<typeof keepsPick>[0]),
+      );
+      if (commits) {
+        behind = { base: target.base!, onto: current.base!, commits };
+        reasons.length = 0;
+      }
+    }
     // Never rebound: a desk now on another session is said, and Discuss keeps the asked one.
     if (target.session && current.session && current.session !== target.session)
       warnings.push(`desk ${target.desk} runs another session than when Shep asked`);
@@ -1077,5 +1140,6 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
     current,
     policy,
     ...(rebased && current ? { rebased: { base: target.base!, onto: current.base!, tree: rebased } } : {}),
+    ...(behind ? { behind } : {}),
   };
 }

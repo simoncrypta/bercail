@@ -728,8 +728,14 @@ test("Ask again on a stale card tells Shep once, with its live reasons, and answ
     by: "panel picker",
     decision: { kind: "reask", reasons: ["stagedTree changed"] },
   });
-  // Shep's inbox takes it as a decision; a retry, before or after delivery, adds no event.
-  expect(reask()).toMatchObject({ accepted: true });
+  // Until Shep revises or withdraws it, the card says it is refreshing, and since when.
+  expect(ok("panel").cards).toMatchObject([
+    { token: "Q1@1", status: "stale", refreshing: { since: event("decision-Q1-1-reask.json").at, onto: null } },
+  ]);
+  // Shep's inbox takes it as a decision; a second press, before or after delivery, adds no
+  // event and says it is already asked.
+  const again = { accepted: false, reason: "already asked again: Shep is refreshing it" };
+  expect(reask()).toMatchObject(again);
   const delivered = join(env.BERCAIL_SHEP_STATE!, "delivered");
   mkdirSync(delivered);
   const [taken] = claim(inbox(), delivered);
@@ -738,11 +744,18 @@ test("Ask again on a stale card tells Shep once, with its live reasons, and answ
   expect(taken!.line).toMatch(
     /Refresh only if the revision is still pending and stale\. \[event decision:Q1-1-reask\]$/,
   );
-  expect(reask()).toMatchObject({ accepted: true });
+  expect(reask()).toMatchObject(again);
+  expect(ok("panel").cards).toMatchObject([{ token: "Q1@1", refreshing: { since: expect.any(String) } }]);
   expect(events()).toEqual([]);
   expect(claim(inbox(), delivered)).toHaveLength(0);
   expect(readdirSync(delivered)).toEqual(["decision-Q1-1-reask.json"]);
   expect(ledger()).toBe(before);
+  // Fresh again before Shep revises it, the card still says it was asked again.
+  writeFileSync(join(repo, "file"), "one\n");
+  git("add", "file");
+  expect(ok("panel").cards).toMatchObject([
+    { token: "Q1@1", status: "fresh", refreshing: { since: expect.any(String) } },
+  ]);
   // Shep revises the same token after the refresh: the new revision asks for its own pick.
   const revised = ok("revise", spec({ requestId: "revise", token: "Q1@1", brief: "Rebased: patch unchanged." }));
   expect(revised).toMatchObject({ id: "Q1", revision: 2, status: "pending" });
@@ -752,9 +765,21 @@ test("Ask again on a stale card tells Shep once, with its live reasons, and answ
     [2, "pending"],
   ]);
   expect(reask()).toMatchObject({ accepted: false, reason: "question is superseded" });
-  expect(ok("panel").cards).toMatchObject([{ token: "Q1@2", status: "fresh" }]);
+  expect(ok("panel").cards).toMatchObject([{ token: "Q1@2", status: "fresh", refreshing: null }]);
   expect(reask("Q1@2")).toMatchObject({ accepted: false, reason: "it is fresh: only a stale card is asked again" });
   expect(events()).toEqual([]);
+});
+
+test("Ask again on a card whose base moved says the desk rebases onto the new base", () => {
+  git("branch", "review-base");
+  ok("create", spec({ base: "review-base" }));
+  git("switch", "-q", "review-base");
+  git("commit", "-q", "--allow-empty", "-m", "other work");
+  const onto = git("rev-parse", "HEAD");
+  git("switch", "-q", "-");
+  expect(ok("panel").cards).toMatchObject([{ status: "stale", reasons: ["base changed"], refreshing: null }]);
+  expect(reask()).toMatchObject({ accepted: true });
+  expect(ok("panel").cards).toMatchObject([{ status: "stale", refreshing: { since: expect.any(String), onto } }]);
 });
 
 test("a Close after Ask again withdraws the card, and the reask can no longer be revised or repeated", () => {

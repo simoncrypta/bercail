@@ -894,6 +894,8 @@ type Check = {
   policy?: { status: string; current?: unknown };
   /** Fresh through a clean rebase onto the moved trunk: the live tree it carried the pick to. */
   rebased?: { tree: string };
+  /** Fresh though the trunk moved ahead: the commits it gained touch nothing the patch does. */
+  behind?: { commits: number };
 };
 
 // This module's source and its sha256 when it loaded, if it could be read. A deploy that
@@ -1172,7 +1174,7 @@ export class QuestionStore {
                   ? `it expired at ${q.guard.expires}, which counts as ${q.guard.defaults ? "an Allow if it still reads private or local" : "a Deny"}`
                   : check.status !== "fresh" || !check.current
                     ? `changed since Shep asked: ${check.reasons.join(", ") || "not checked"}`
-                    : isDue(q) && !check.rebased && door(q, () => mergesIn(check)).door === "two-way"
+                    : isDue(q) && !check.rebased && !check.behind && door(q, () => mergesIn(check)).door === "two-way"
                       ? `past its deadline: it takes Shep's recommendation, ${q.recommendation!.choice}`
                       : undefined;
       if (reason) return { question: q, accepted: false, reason };
@@ -1203,8 +1205,11 @@ export class QuestionStore {
       if (!isDue(q)) return { question: q, accepted: false, reason: `question is ${q.status} or not due` };
       if (check.status !== "fresh" || !check.current)
         return { question: q, accepted: false, reason: `changed since Shep asked: ${check.reasons.join(", ")}` };
-      // A default takes only the asked candidate: a rebased one waits for the person.
+      // A default takes only the asked candidate on its asked base: a rebased or behind one
+      // waits for the person.
       if (check.rebased) return { question: q, accepted: false, reason: "rebased since Shep asked: it waits for you" };
+      if (check.behind)
+        return { question: q, accepted: false, reason: "behind the trunk since Shep asked: it waits for you" };
       const d = door(q, () => mergesIn(check));
       if (d.door === "one-way") return { question: q, accepted: false, reason: `now a one-way door: ${d.row}` };
       q.status = "answered";

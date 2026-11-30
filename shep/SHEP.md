@@ -436,8 +436,15 @@ its desk warnings. Act once, only while fresh and under every other rule.
 - On a reask event, **Ask again** is a refresh request, not a pick. Read that
   revision and check its stale reasons again. Stop if it is no longer pending
   or stale. If the base moved, ask the job's verified desk to rebase onto the
-  current base. For a code candidate, wait for the desk's report and a passing
-  `bercail describe check <worktree>`. Recheck the revision before replacing it:
+  current base. Before you send that, run `git -C <worktree> write-tree`:
+  when it prints the revision's `stagedTree` (`bercail shep question get`),
+  the asked tree is kept. For a code candidate, wait for the desk's report.
+  If you kept the asked tree, HEAD is the new base, and the first line of
+  `git -C <worktree> merge-tree --write-tree --merge-base=<asked base> <new
+  base> <asked stagedTree>` is the tree `git -C <worktree> write-tree` prints
+  now, the desk replayed the same patch: revise right away. Otherwise wait for
+  a passing `bercail describe check <worktree>` too. Landing it still needs a
+  passing describe check. Recheck the revision before replacing it:
   if closed, answered or superseded, stop. Otherwise revise with `reviseToken`.
   Give only the delta in the brief: the new base, any conflicts the desk
   resolved, and whether the patch changed. Never carry a pick into a revision.
@@ -499,6 +506,12 @@ its desk warnings. Act once, only while fresh and under every other rule.
   a change committed when asked keeps its message. The check says `rebased`
   and names the new base and tree. A changed hunk, message or commit count
   makes it stale. A card from `bercail land ask` never gets this pass.
+  Under the same pin, a card whose base alone moved ahead stays fresh before
+  the desk catches up, when the trunk's change since touches none of its
+  patch's paths and git replays that patch onto it unchanged: the check says
+  `behind` with the commit count.
+  A pick on it follows the desk's rebase as above. It never defaults while
+  behind or rebased.
   A release card with `push` approves the one commit its `base` names
   (`push.commit`), whatever its checkout's HEAD or index: ask it with the
   commit to tag as `base` (`origin/<trunk>` once the release commit is

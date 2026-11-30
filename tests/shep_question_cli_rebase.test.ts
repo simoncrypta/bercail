@@ -4,7 +4,7 @@
 // tree onto the new trunk is exactly the live tree. Anything else stays stale as before.
 // The fixture is tests/shep_question_cli_fixture.ts.
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { dir, repo, env, json, git, ok, spec, pick } from "./shep_question_cli_fixture.ts";
@@ -97,6 +97,92 @@ describe("a staged change on the trunk", () => {
     land("other", "release work\n");
     git("merge", "-q", "--ff-only", "release");
     expect(check()).toMatchObject({ status: "stale", reasons: ["head changed", "stagedTree changed", "base changed"] });
+  });
+});
+
+describe("a staged change the trunk moved ahead of", () => {
+  function behind() {
+    policy(true);
+    const trunk = desk();
+    writeFileSync(join(repo, "file"), "the change\n");
+    git("add", "file");
+    return { trunk, asked: ok("create", spec({ base: trunk, action: "commit" })) };
+  }
+
+  test("that touches none of its paths stays answerable, and the pick follows the desk's rebase", () => {
+    const { trunk, asked } = behind();
+    land("other", "another desk's work\n");
+    const onto = land("more", "and more\n");
+    expect(check()).toMatchObject({
+      status: "fresh",
+      reasons: [],
+      behind: { base: asked.target.base, onto, commits: 2 },
+      note: "fresh (behind 2 commits, no overlap)",
+    });
+    expect(ok("panel").cards).toMatchObject([
+      { token: "Q1@1", status: "fresh", brief: "fresh (behind 2 commits, no overlap)", refreshing: null },
+    ]);
+    expect(pick("p1", "yes")).toMatchObject({
+      accepted: true,
+      question: { answer: { head: asked.target.head, stagedTree: asked.target.stagedTree } },
+    });
+    git("merge", "-q", "--ff-only", trunk);
+    expect(check()).toMatchObject({ status: "fresh", rebased: { onto } });
+  });
+
+  test("that touches one of its paths is stale", () => {
+    behind();
+    land("file", "another desk's change to it\n");
+    expect(check()).toMatchObject({ status: "stale", reasons: ["base changed"] });
+    expect(check()).not.toHaveProperty("behind");
+    expect(pick("p1", "yes")).toMatchObject({ accepted: false, reason: "changed since Shep asked: base changed" });
+  });
+
+  test("is stale once the desk added a commit on top of its one", () => {
+    policy(true);
+    const trunk = desk();
+    writeFileSync(join(repo, "file"), "the change\n");
+    git("commit", "-qam", "the candidate");
+    ok("create", spec({ base: trunk, action: "land" }));
+    git("commit", "-q", "--allow-empty", "-m", "and one more");
+    land("other", "another desk's work\n");
+    expect(check()).toMatchObject({ status: "stale", reasons: ["base changed"] });
+  });
+
+  test("with no patch at all is stale", () => {
+    policy(true);
+    const trunk = desk();
+    ok("create", spec({ base: trunk, action: "commit" }));
+    land("other", "another desk's work\n");
+    expect(check()).toMatchObject({ status: "stale", reasons: ["base changed"] });
+  });
+
+  test("is stale when the trunk renamed a folder the patch adds to, which moves the patch", () => {
+    policy(true);
+    mkdirSync(join(repo, "old"));
+    writeFileSync(join(repo, "old", "a"), "a\n");
+    git("add", "old");
+    git("commit", "-qm", "a folder");
+    const trunk = desk();
+    git("config", "merge.directoryRenames", "true");
+    writeFileSync(join(repo, "old", "b"), "the change\n");
+    git("add", "old/b");
+    ok("create", spec({ base: trunk, action: "commit" }));
+    // A space in the new name, which a stable patch-id strips, so only the exact changes tell.
+    execFileSync("git", ["-C", trunkDir(), "mv", "old", "o ld"], { env });
+    execFileSync("git", ["-C", trunkDir(), "commit", "-qm", "rename the folder"], { env });
+    expect(check()).toMatchObject({ status: "stale", reasons: ["base changed"] });
+  });
+
+  test("is stale with the policy off, or once the desk changed its patch", () => {
+    behind();
+    land("other", "another desk's work\n");
+    policy(false);
+    expect(check()).toMatchObject({ status: "stale", reasons: ["base changed"] });
+    policy(true);
+    writeFileSync(join(repo, "file"), "the change, and more\n");
+    git("add", "file");
+    expect(check()).toMatchObject({ status: "stale", reasons: ["stagedTree changed", "base changed"] });
   });
 });
 
@@ -286,6 +372,14 @@ describe("a deadline on a rebased card", () => {
     expect(check()).toMatchObject({ status: "fresh", rebased: {} });
     expect(ok("expire")).toEqual([]);
     expect(ok("get", undefined, ["Q1@1"]).status).toBe("pending");
+    expect(pick("p1", "no")).toMatchObject({ accepted: true, question: { answer: { choice: "no" } } });
+  });
+
+  test("never defaults it while the trunk is ahead of it", () => {
+    asked();
+    land("other", "another desk's work\n");
+    expect(check()).toMatchObject({ status: "fresh", behind: { commits: 1 } });
+    expect(ok("expire")).toEqual([]);
     expect(pick("p1", "no")).toMatchObject({ accepted: true, question: { answer: { choice: "no" } } });
   });
 

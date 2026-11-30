@@ -668,13 +668,17 @@ test("Shep's rules say what it does on an OK and on a Reverse, and the docs list
   expect(docs).toContain("| x | Close the card: off the panel, with no answer; a default stays Shep's |");
 });
 
-test("Shep waits for desk proof before revising a stale card on Ask again", () => {
+test("Shep waits for desk proof before revising a stale card on Ask again, unless the same patch replayed", () => {
   const rules = readFileSync(new URL("../shep/SHEP.md", import.meta.url), "utf8").replace(/\s+/g, " ");
   const reask = rules.match(/- On a reask event, (.*?) - /)?.[1];
   expect(reask).toMatch(
     /not a pick.*rebase onto the current base.*desk's report.*`bercail describe check <worktree>`.*`reviseToken`/,
   );
   expect(reask).toMatch(/new base.*conflicts.*patch changed/);
+  // The same patch replayed with no conflict needs no full /validate before the revision; a land does.
+  expect(reask).toMatch(
+    /`git -C <worktree> write-tree`.*`stagedTree`.*merge-tree --write-tree --merge-base=<asked base> <new base> <asked stagedTree>`.*revise right away\. Otherwise.*describe check.*Landing it still needs/,
+  );
 });
 
 test("Shep records a desk's Brain memory without a card, and the desks are told so", () => {

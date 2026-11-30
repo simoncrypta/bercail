@@ -298,7 +298,19 @@ export function close(state: string, requestId: string, token: string, source: "
 // is made anew from its desk, not revised.
 const REASK_KINDS: Question["kind"][] = ["planning", "review", "action"];
 
-// Only the inbox changes. A retry after Shep claimed the event must not send another.
+// When the person asked Shep to refresh this revision, from its reask event in the inbox
+// or delivered/; null when they have not. A revision Shep revises or withdraws ends it.
+export function reasked(state: string, q: Question): string | null {
+  for (const dir of ["inbox", "delivered"])
+    try {
+      const at = JSON.parse(readFileSync(join(state, dir, `decision-${q.id}-${q.revision}-reask.json`), "utf8")).at;
+      if (typeof at === "string") return at;
+    } catch {}
+  return null;
+}
+
+// Only the inbox changes. A second press, before or after Shep claimed the event, sends
+// no other and says it is already asked.
 export async function reask(state: string, token: string, source: string): Promise<AnswerResult> {
   const q =
     new QuestionStore(state).snapshot().questions.find((x) => tokenOf(x) === token) ??
@@ -307,11 +319,11 @@ export async function reask(state: string, token: string, source: string): Promi
   if (source !== PUSH_SOURCE) return refused("only the panel card asks again");
   if (q.status !== "pending") return refused(`question is ${q.status}`);
   if (!REASK_KINDS.includes(q.kind)) return refused(`a ${q.kind} card is not asked again`);
-  const check = await checkQuestion(q);
-  if (check.status !== "stale") return refused(`it is ${check.status}: only a stale card is asked again`);
   const name = `${q.id}-${q.revision}-reask`;
   if (["inbox", "delivered"].some((dir) => existsSync(join(state, dir, `decision-${name}.json`))))
-    return { question: q, accepted: true };
+    return refused("already asked again: Shep is refreshing it");
+  const check = await checkQuestion(q);
+  if (check.status !== "stale") return refused(`it is ${check.status}: only a stale card is asked again`);
   decisionEvent(
     state,
     q,

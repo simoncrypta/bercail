@@ -27,7 +27,8 @@
 //   each with Shep's brief and a picker, Shep's recommendation chosen to start with.
 //   A two-way door counts down to its deadline; one that defaulted stays until the person
 //   OKs it, or reverses it and Shep withdraws it. Close takes any card off but a landing one.
-//   Ask again on a stale card tells Shep to refresh it and revise it; it answers nothing.
+//   Ask again on a stale card tells Shep to refresh it and revise it; it answers nothing,
+//   and the card says it is refreshing until Shep does.
 // - "discuss": the bar of a Discuss dialog: a read-only Pi on a branch of the session
 //   the question came from (`bercail shep discuss`). props.token is the question.
 // - "routines": the Routines panel left of Shep's terminal (`shep-routines`, hidden until
@@ -492,9 +493,14 @@ export function cardWords(card, all = spaces(), backend = S.backend) {
         }
       : card.status === "fresh"
         ? { word: "open", why: null }
-        : card.status === "stale"
-          ? { word: "stale", why: `Changed since Shep asked: ${reasons.join(", ")}. Shep must ask again.` }
-          : { word: "unknown", why: `Can't check it now: ${reasons.join("; ") || "no answer from bercail"}.` };
+        : card.status === "stale" && card.refreshing
+          ? {
+              word: "refreshing",
+              why: `Changed since Shep asked: ${reasons.join(", ")}. You asked again at ${clock(card.refreshing.since)}: Shep is refreshing it${card.refreshing.onto ? `, with the desk rebasing onto ${card.refreshing.onto.slice(0, 7)}` : ""}, then revises or withdraws this card.`,
+            }
+          : card.status === "stale"
+            ? { word: "stale", why: `Changed since Shep asked: ${reasons.join(", ")}. Shep must ask again.` }
+            : { word: "unknown", why: `Can't check it now: ${reasons.join("; ") || "no answer from bercail"}.` };
   // A land card the person shipped: how far its chain got, step by step, until its one result.
   if (card.landing)
     Object.assign(state, {
@@ -1775,7 +1781,7 @@ export default class BercailShep extends View {
             el.child(
               button(
                 `decision-reask-${c.token}`,
-                this.busy.has(c.token) ? "Asking…" : "Ask again",
+                this.busy.has(c.token) ? "Asking…" : c.refreshing ? "Asked again" : "Ask again",
                 !this.busy.has(c.token),
                 (_e, cx) => this.reask(c, cx),
               ),
