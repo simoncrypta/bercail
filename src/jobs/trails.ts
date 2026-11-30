@@ -1,0 +1,262 @@
+// Trails as jobs: in an Entire repo the job is a trail, named trail:<n> wherever
+// a beads id goes. The trail holds the ask; this machine keeps the rest, which
+// the trail cannot hold (`entire trail update` has no metadata flag): the job
+// record (desk, session, pid), the same fields as beads' bercail_task, and the
+// job's comments (the handoff, todo links, the desk's report). Entire refuses
+// trail comments from an agent session, so reports stay here.
+//
+// Entire has no dependency field: a line "Blocked by: #12, #15" in a trail's
+// body names the trails of its project that must close or merge first.
+import { Effect, Schema } from "effect";
+import { runner } from "../exec.ts";
+import { realPath } from "../files.ts";
+import { decodeFields, decodeRecord, loose, nullable, parseJson } from "../json.ts";
+import { variable } from "../platform/env.ts";
+
+export class JobError extends Schema.TaggedError<JobError>()("JobError", {
+  message: Schema.String,
+}) {}
+
+const field = Schema.optional(Schema.Unknown);
+
+// A trail as entire prints it. The fields bercail passes on keep their type;
+// a body that is not text fails, as the old split did, rather than read as none.
+export const Trail = Schema.Struct({
+  number: field,
+  id: field,
+  url: field,
+  title: field,
+  status: field,
+  phase: field,
+  priority: field,
+  type: field,
+  body: nullable(Schema.String),
+  repoIds: field,
+  changes: field,
+});
+export type Trail = typeof Trail.Type;
+
+// One change of a trail.
+export const Change = Schema.Struct({
+  repository: field,
+  repositoryId: field,
+  number: field,
+  branch: field,
+  base: field,
+  status: field,
+  url: field,
+  mergeability: loose(Schema.Struct({ head_sha: field })),
+});
+export type Change = typeof Change.Type;
+
+const TrailPage = Schema.Struct({ items: field, nextPageToken: field });
+const RepoView = Schema.Struct({ id: field });
+
+export const TRAIL = /^trail:([1-9][0-9]{0,8})$/;
+export const isTrail = (id: string): boolean => TRAIL.test(id);
+// The project trail's number, from trail:<n>.
+export const trailNumber = (id: string): Effect.Effect<string, JobError> => {
+  const match = TRAIL.exec(id);
+  return match
+    ? Effect.succeed(match[1])
+    : Effect.fail(
+        new JobError({ message: `${id} is not a trail job; a trail is trail:<n>, its project trail number` }),
+      );
+};
+
+// execFileSync gave jobs 8 MiB of output.
+const exec = runner(/^GIT_/, { GIT_TERMINAL_PROMPT: "0" }, 8 * 1024 * 1024);
+export const run = (command: string, args: ReadonlyArray<string>, cwd: string, timeout = 20_000) =>
+  exec(command, args, cwd, timeout);
+
+// The main checkout of the repo DIR is in: one repo, one key, from any worktree.
+export const mainOf = (dir: string) =>
+  Effect.gen(function* () {
+    const first = (yield* run("git", ["worktree", "list", "--porcelain"], yield* realPath(dir))).split("\n")[0];
+    return yield* realPath(first.slice("worktree ".length));
+  });
+
+const entireBin = Effect.map(variable("ENTIRE_BIN"), (bin) => bin || "entire");
+
+// entire, from the repo's main checkout so it finds the repo from origin. Its
+// own message on failure: offline, logged out, or no such trail.
+export const entire = (repo: string, args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    return yield* parseJson(yield* run(yield* entireBin, args, repo));
+  }).pipe(
+    Effect.mapError((error) => {
+      const why = (error._tag === "RunError" ? error.stderr || error.message : error.message).trim().split("\n")[0];
+      return new JobError({
+        message: `entire ${args.slice(0, 3).join(" ")} failed in ${repo}: ${why} (trails need the network and the person's Entire login)`,
+      });
+    }),
+  );
+
+// entire for a command with no JSON answer worth reading: its text, or its own message.
+export const entireText = (repo: string, args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    return yield* run(yield* entireBin, args, repo);
+  }).pipe(
+    Effect.mapError(
+      (error) =>
+        new JobError({
+          message: `entire ${args.join(" ")} failed in ${repo}, and nothing was closed:\n${(error.stderr || error.stdout || error.message).trim()}`,
+        }),
+    ),
+  );
+
+// The Entire project of the repo's origin: et/<project> for an Entire remote
+// (entire://host/et/<project>/<repo>), gh/<owner> for GitHub.
+export const trailProject = (repo: string) =>
+  Effect.gen(function* () {
+    const url = yield* run("git", ["remote", "get-url", "origin"], repo);
+    const hosted = /^entire:\/\/[^/]+\/([^/]+)\/([^/]+)\/[^/]+?(?:\.git)?\/?$/.exec(url);
+    if (hosted) {
+      return `${hosted[1]}/${hosted[2]}`;
+    }
+    const github = /github\.com[:/]([^/]+)\/[^/]+?(?:\.git)?\/?$/.exec(url);
+    if (github) {
+      return `gh/${github[1]}`;
+    }
+    return yield* new JobError({
+      message: `origin of ${repo} (${url}) is neither Entire nor GitHub; no trail project`,
+    });
+  });
+
+export const trailShow = (repo: string, id: string) =>
+  Effect.gen(function* () {
+    const n = yield* trailNumber(id);
+    const trail = yield* entire(repo, ["trail", "show", n, "--json"]).pipe(
+      Effect.flatMap(decodeFields(Trail, `entire trail show ${n} for ${repo} returned a trail bercail cannot read`)),
+    );
+    if (String(trail.number) !== n) {
+      return yield* new JobError({ message: `entire has no trail ${n} for ${repo}` });
+    }
+    return trail;
+  });
+
+// The open trails of this repo, or with `project` every trail of its project,
+// in one list call (and its pages): the board never reads a trail at a time.
+// --repo keeps out the trails of the project's other repos; the project list,
+// read only for blockers, has the closed ones too.
+export const repoTrails = (repo: string, project = false) =>
+  Effect.gen(function* () {
+    const scope = project
+      ? []
+      : ["--repo", yield* run("git", ["remote", "get-url", "origin"], repo), "--status", "open"];
+    const items: Array<Trail> = [];
+    let token = "";
+    for (let page = 0; page < 20; page++) {
+      const out = yield* entire(repo, [
+        "trail",
+        "list",
+        "--project",
+        yield* trailProject(repo),
+        ...scope,
+        "--limit",
+        "100",
+        "--json",
+        ...(token ? ["--page-token", token] : []),
+      ]).pipe(Effect.flatMap(decodeFields(TrailPage, `entire trail list for ${repo} returned no items array`)));
+      // An answer of another shape is not an empty list.
+      if (!Array.isArray(out.items)) {
+        return yield* new JobError({ message: `entire trail list for ${repo} returned no items array` });
+      }
+      items.push(
+        ...(yield* Effect.forEach(
+          out.items,
+          decodeRecord(Trail, `entire trail list for ${repo} returned a trail bercail cannot read`),
+        )),
+      );
+      if (out.nextPageToken === undefined || out.nextPageToken === null) {
+        return items;
+      }
+      if (typeof out.nextPageToken !== "string" || !out.nextPageToken) {
+        return yield* new JobError({ message: `entire trail list for ${repo} returned a page token that is not one` });
+      }
+      token = out.nextPageToken;
+    }
+    return yield* new JobError({ message: `more than 2000 trails in ${yield* trailProject(repo)}; the list is cut` });
+  });
+
+// The trail numbers a body's "Blocked by:" lines name, and the first line that
+// is not a list of #N.
+export function blockedBy(body: string) {
+  const numbers: Array<string> = [];
+  let malformed: string | null = null;
+  for (const line of body.split("\n").filter((l) => /^\s*blocked by\s*:/i.test(l))) {
+    const items = line
+      .replace(/^\s*blocked by\s*:/i, "")
+      .split(",")
+      .map((item) => item.trim());
+    if (items.every((item) => /^#[1-9][0-9]{0,8}$/.test(item))) {
+      numbers.push(...items.map((item) => item.slice(1)));
+    } else {
+      malformed ??= line.trim();
+    }
+  }
+  return { numbers: [...new Set(numbers)], malformed };
+}
+
+// Blockers of `trails` that `known` (the repo's trails, by number) lacks are
+// another repo's in the project, or no trail: one project-wide list adds those
+// it has, however many blockers there are.
+export const knowBlockers = (repo: string, trails: ReadonlyArray<Trail>, known: Map<string, Trail>) =>
+  Effect.gen(function* () {
+    if (trails.every((t) => blockedBy(t.body || "").numbers.every((n) => known.has(n)))) {
+      return;
+    }
+    for (const t of yield* repoTrails(repo, true)) {
+      if (!known.has(String(t.number))) {
+        known.set(String(t.number), t);
+      }
+    }
+  });
+
+// What a trail still waits on: each blocker that is neither closed nor merged
+// (phase complete), or that `known` (after knowBlockers) does not have, and a
+// line that cannot be read. Empty is ready.
+export function waitingOn(trail: Trail, known: ReadonlyMap<string, Trail>): Array<string> {
+  const { numbers, malformed } = blockedBy(trail.body || "");
+  const waiting: Array<string> = [];
+  for (const n of numbers) {
+    const blocker = known.get(n);
+    if (!blocker) {
+      waiting.push(`#${n} (no such trail)`);
+    } else if (blocker.status !== "closed" && blocker.phase !== "complete") {
+      waiting.push(`#${n}`);
+    }
+  }
+  if (malformed) {
+    waiting.push(`an unreadable line: ${malformed} (write it as Blocked by: #12, #15)`);
+  }
+  return waiting;
+}
+
+// The trail, if it is one of this checkout's repo: the same number in another
+// repo of the project is another job.
+export const ownTrail = (repo: string, id: string) =>
+  Effect.gen(function* () {
+    const trail = yield* trailShow(repo, id);
+    const mine = (yield* entire(repo, ["repo", "view", "--json"]).pipe(
+      Effect.flatMap(decodeFields(RepoView, `entire repo view for ${repo} returned no repo`)),
+    )).id;
+    if (!mine || !Array.isArray(trail.repoIds) || !trail.repoIds.includes(mine)) {
+      return yield* new JobError({
+        message: `${id} is not a trail of ${repo}; use the checkout of the repo it belongs to`,
+      });
+    }
+    return { ...trail, repoId: mine };
+  });
+
+// What one trail waits on, read only when its body names blockers: the repo's
+// open trails first, the project's only for a blocker they lack.
+export const trailWaits = (repo: string, trail: Trail) =>
+  Effect.gen(function* () {
+    if (!/^\s*blocked by\s*:/im.test(trail.body || "")) {
+      return [];
+    }
+    const known = new Map((yield* repoTrails(repo)).map((t) => [String(t.number), t]));
+    yield* knowBlockers(repo, [trail], known);
+    return waitingOn(trail, known);
+  });

@@ -1,0 +1,103 @@
+#!/usr/bin/env bats
+# A deploy puts the compiled bercail beside the installed lib/, and the
+# installed run_compiled runs it: a release's libexec/ as it is, else a bundle
+# of a clone's src/. Each source tree here is a stand-in, vp and the compiled
+# bercails too; each prints which one ran.
+
+setup() {
+  load test_helper
+  isolate
+  need node
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/common.sh"
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/config.sh"
+  # common.sh's run (dry-run aware) replaces bats' own: no `run` below.
+  export INSTALL_SRC="$BATS_TEST_TMPDIR/src"
+  DEST="$BERCAIL_SHARE_DIR/libexec"
+  mkdir -p "$INSTALL_SRC/lib" "$INSTALL_SRC/skills/handoff/scripts"
+  cp "$ROOT/lib/common.sh" "$INSTALL_SRC/lib/"
+  touch "$INSTALL_SRC/skills/handoff/scripts/"{git-backend,pi-log,toml}.sh
+}
+
+# What the installed CLI runs for `bercail version`.
+installed() {
+  (source "$BERCAIL_SHARE_DIR/lib/common.sh" && run_compiled version) 2>&1
+}
+
+# An earlier install's compiled bercail, a host release's binary.
+old_binary() {
+  mkdir -p "$DEST"
+  printf '#!/bin/sh\necho old binary\n' >"$DEST/bercail"
+  chmod +x "$DEST/bercail"
+}
+
+# A clone after npm ci: src/main.ts, and a vp that writes a bundle into -d DIR
+# (or fails, with VP_FAILS set).
+clone() {
+  mkdir -p "$INSTALL_SRC/src" "$INSTALL_SRC/node_modules/.bin"
+  : >"$INSTALL_SRC/src/main.ts"
+  cat >"$INSTALL_SRC/node_modules/.bin/vp" <<'EOF'
+#!/bin/sh
+[ -z "$VP_FAILS" ] || { echo "vp: src/main.ts: syntax error" >&2; exit 1; }
+while [ $# -gt 0 ]; do [ "$1" = -d ] && out=$2; shift; done
+echo 'console.log("bundle of the clone", process.argv[2])' >"$out/main.mjs"
+EOF
+  chmod +x "$INSTALL_SRC/node_modules/.bin/vp"
+}
+
+@test "a portable release's bundle runs, not the binary an earlier install left" {
+  old_binary
+  mkdir -p "$INSTALL_SRC/libexec"
+  echo 'console.log("release bundle", process.argv[2])' >"$INSTALL_SRC/libexec/bercail.mjs"
+  deploy_lib >/dev/null
+  [[ "$(installed)" == "release bundle version" ]] || fail "$(installed)"
+}
+
+@test "a clone's src/ is bundled, and runs, not the binary an earlier install left" {
+  old_binary
+  clone
+  deploy_lib >/dev/null
+  [[ "$(installed)" == "bundle of the clone version" ]] || fail "$(installed)"
+}
+
+@test "a tree with no compiled bercail and no npm ci leaves none, and says how to get one" {
+  old_binary
+  out="$(deploy_lib 2>&1 >/dev/null)" || fail "$out"
+  [[ "$out" == *"npm ci in $INSTALL_SRC, then install again"* ]] || fail "$out"
+  [[ "$(installed)" == *"bercail version needs the compiled bercail"* ]] || fail "$(installed)"
+}
+
+@test "a bundle that fails to build leaves none, and shows why" {
+  old_binary
+  clone
+  out="$(VP_FAILS=1 deploy_lib 2>&1 >/dev/null)" || fail "$out"
+  [[ "$out" == *"could not bundle"*"syntax error"* ]] || fail "$out"
+  [[ "$(installed)" == *"bercail version needs the compiled bercail"* ]] || fail "$(installed)"
+}
+
+@test "deploying the same release again keeps its bundle, with a find that has no -printf (BSD)" {
+  mkdir -p "$INSTALL_SRC/libexec"
+  echo 'console.log("release bundle", process.argv[2])' >"$INSTALL_SRC/libexec/bercail.mjs"
+  printf '#!/bin/sh\nfor a; do [ "$a" = -printf ] && { echo "find: -printf: unknown primary" >&2; exit 1; }; done\nexec %s "$@"\n' \
+    "$(command -v find)" >"$BATS_TEST_TMPDIR/bin/find"
+  chmod +x "$BATS_TEST_TMPDIR/bin/find"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" deploy_lib >/dev/null
+  before="$(stat -c %i "$DEST/bercail.mjs")"
+  out="$(PATH="$BATS_TEST_TMPDIR/bin:$PATH" deploy_lib 2>&1)" || fail "$out"
+  [[ "$out" != *"unknown primary"* ]] || fail "$out"
+  [[ "$(stat -c %i "$DEST/bercail.mjs")" == "$before" ]] || fail "the bundle was removed and copied again"
+  [[ "$(installed)" == "release bundle version" ]] || fail "$(installed)"
+}
+
+@test "a release libexec/ that cannot be listed fails the deploy and keeps the bundle that runs now" {
+  mkdir -p "$INSTALL_SRC/libexec" "$DEST"
+  echo 'console.log("release bundle", process.argv[2])' >"$INSTALL_SRC/libexec/bercail.mjs"
+  echo 'console.log("installed bundle", process.argv[2])' >"$DEST/bercail.mjs"
+  mkdir -p "$BERCAIL_SHARE_DIR/lib" && cp "$ROOT/lib/common.sh" "$BERCAIL_SHARE_DIR/lib/"
+  printf '#!/bin/sh\necho "find: .: Permission denied" >&2\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/find"
+  chmod +x "$BATS_TEST_TMPDIR/bin/find"
+  out="$(PATH="$BATS_TEST_TMPDIR/bin:$PATH" deploy_compiled 2>&1)" && fail "the deploy went on: $out"
+  [[ "$out" == *"cannot list $INSTALL_SRC/libexec"* ]] || fail "$out"
+  [[ "$(installed)" == "installed bundle version" ]] || fail "$(installed)"
+}

@@ -1,6 +1,6 @@
 // The compiled bercail (src/): the version command and each OS's capability
 // Layers, built on this host for any OS, with Effect's real Node services.
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
@@ -12,7 +12,16 @@ import { ChildProcessSpawner } from "effect/process";
 import { TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
-import { AgentShell, Locks, Notify, Paths, Proc, ShellProfile, Which } from "../src/platform/capabilities.ts";
+import {
+  AgentShell,
+  Locks,
+  Notify,
+  Paths,
+  Proc,
+  Processes,
+  ShellProfile,
+  Which,
+} from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 import { linuxDistro } from "../src/platform/linux/index.ts";
 import { detect, type Platform } from "../src/platform/Platform.ts";
@@ -23,6 +32,8 @@ const windows: Platform["Service"] = { os: "windows", target: "windows-x64" };
 
 // What runs sh or needs an execute bit is not for the Windows CI job.
 const posixOnly = it.effect.skipIf(process.platform === "win32");
+// Reads this host's /proc.
+const linuxOnly = it.effect.skipIf(process.platform !== "linux");
 
 // A home of its own for the Layers that fall back to one: never the real one.
 const scratchHome = mkdtempSync(join(tmpdir(), "compiled-home-"));
@@ -169,6 +180,115 @@ it.effect("proc runs argv with no shell and reports a non-zero exit as a result"
     );
     expect(result).toMatchObject({ exitCode: 3, stdout: "a b; $(x)\n" });
   }).pipe(Effect.provide(host(linux))),
+);
+
+it.effect("proc gives the child an empty, closed stdin and only the environment it is handed", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("BERCAIL_PARENT_ONLY", "1");
+    // A child that reads stdin to its end gets the end at once, so it finishes.
+    const result = yield* Proc.use((p) =>
+      p.run(
+        process.execPath,
+        [
+          "-e",
+          "let n = 0; process.stdin.on('data', (c) => (n += c.length)).on('end', () => { console.log(n); console.error(JSON.stringify(process.env)); })",
+        ],
+        { env: { ONLY: "this" } },
+      ),
+    );
+    expect(result.stdout).toBe("0\n");
+    // Windows adds the variables a process needs (SYSTEMROOT); none of bercail's own.
+    const env = JSON.parse(result.stderr);
+    expect(env.ONLY).toBe("this");
+    expect(env.BERCAIL_PARENT_ONLY).toBeUndefined();
+  }).pipe(Effect.provide(host(linux))),
+);
+
+it.effect("proc kills a child whose stdout or stderr passes maxBuffer and fails with ProcOutputLimit", () =>
+  Effect.gen(function* () {
+    for (const stream of ["stdout", "stderr"]) {
+      const error = yield* Effect.flip(
+        Proc.use((p) =>
+          p.run(process.execPath, ["-e", `process.${stream}.write("x".repeat(2048)); setTimeout(() => {}, 30_000)`], {
+            maxBuffer: 1024,
+          }),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "ProcOutputLimit", command: process.execPath, maxBuffer: 1024 });
+    }
+    const fits = yield* Proc.use((p) =>
+      p.run(process.execPath, ["-e", 'process.stdout.write("x".repeat(1024))'], { maxBuffer: 1024 }),
+    );
+    expect(fits.stdout).toHaveLength(1024);
+  }).pipe(Effect.provide(host(linux))),
+);
+
+it.effect("proc's maxBuffer counts stdout and stderr together, and its error keeps the stderr read", () =>
+  Effect.gen(function* () {
+    const both = (n: number) => `process.stderr.write("e".repeat(${n})); process.stdout.write("o".repeat(${n}))`;
+    const error = yield* Effect.flip(
+      Proc.use((p) =>
+        p.run(process.execPath, ["-e", `${both(513)}; setTimeout(() => {}, 30_000)`], { maxBuffer: 1024 }),
+      ),
+    );
+    expect(error).toMatchObject({ _tag: "ProcOutputLimit", maxBuffer: 1024, stderr: "e".repeat(513) });
+    const fits = yield* Proc.use((p) => p.run(process.execPath, ["-e", both(512)], { maxBuffer: 1024 }));
+    expect([fits.stdout.length, fits.stderr.length]).toEqual([512, 512]);
+  }).pipe(Effect.provide(host(linux))),
+);
+
+it.effect("proc's output budget is each run's: the same run twice starts from nothing", () =>
+  Effect.gen(function* () {
+    const ok = (yield* Proc).run(process.execPath, ["-e", 'process.stdout.write("ok")'], { maxBuffer: 3 });
+    expect((yield* ok).stdout).toBe("ok");
+    expect((yield* ok).stdout).toBe("ok");
+  }).pipe(Effect.provide(host(linux))),
+);
+
+it.effect("proc's limit error keeps the stderr chunk that crossed it, the diagnostic a caller shows", () =>
+  Effect.gen(function* () {
+    const script = 'process.stdout.write("o".repeat(1024), () => process.stderr.write("diagnostic-last"))';
+    const error = yield* Effect.flip(
+      Proc.use((p) => p.run(process.execPath, ["-e", `${script}; setTimeout(() => {}, 30_000)`], { maxBuffer: 1024 })),
+    );
+    expect(error).toMatchObject({ _tag: "ProcOutputLimit", stderr: "diagnostic-last" });
+  }).pipe(Effect.provide(host(linux))),
+);
+
+// Live: the time limit runs on the real clock, not the test one.
+it.live("proc kills a child that runs past its time limit and fails with ProcTimeout", () =>
+  Effect.gen(function* () {
+    const started = Date.now();
+    const error = yield* Effect.flip(
+      Proc.use((p) => p.run(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { timeout: 200 })),
+    );
+    expect(error).toMatchObject({ _tag: "ProcTimeout", command: process.execPath, timeout: 200 });
+    expect(Date.now() - started).toBeLessThan(10_000);
+  }).pipe(Effect.provide(host(linux))),
+);
+
+linuxOnly("processes on Linux reads a process's start ticks, parent, program and folder from /proc", () =>
+  Effect.gen(function* () {
+    const stat = readFileSync("/proc/self/stat", "utf8").slice(
+      readFileSync("/proc/self/stat", "utf8").lastIndexOf(")") + 2,
+    );
+    const processes = yield* Processes;
+    expect(yield* processes.startTicks(process.pid)).toBe(stat.split(/\s+/)[19]);
+    expect(yield* processes.parent(process.pid)).toBe(process.ppid);
+    expect(yield* processes.exe(process.pid)).toBe(readlinkSync("/proc/self/exe"));
+    expect(yield* processes.cwd(process.pid)).toBe(process.cwd());
+  }).pipe(Effect.provide(host(linux))),
+);
+
+it.effect("processes fails as Unsupported on macOS and Windows when used, not when the Layer is built", () =>
+  Effect.gen(function* () {
+    for (const platform of [macos, windows]) {
+      const error = yield* Effect.flip(
+        Processes.use((p) => p.startTicks(process.pid)).pipe(Effect.provide(host(platform))),
+      );
+      expect(error).toMatchObject({ _tag: "Unsupported", capability: "Processes", os: platform.os });
+    }
+  }),
 );
 
 it.effect("a held lock fails the second taker with the holder, and is free again after", () =>

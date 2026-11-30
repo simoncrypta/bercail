@@ -1,7 +1,7 @@
 import { homedir, machine } from "node:os";
 import { win32 } from "node:path";
 import { Config, Effect, Layer } from "effect";
-import { AgentShell, Host, Notify, Paths, ShellProfile } from "../capabilities.ts";
+import { AgentShell, Host, Notify, Paths, Processes, ShellProfile } from "../capabilities.ts";
 import { Unsupported } from "../Platform.ts";
 import { whichFrom } from "../which.ts";
 
@@ -62,6 +62,12 @@ const NotifyWindows = Layer.succeed(
   Notify.of({ send: () => Effect.fail(new Unsupported({ capability: "Notify", os: "windows" })) }),
 );
 
+const unsupported = () => Effect.fail(new Unsupported({ capability: "Processes", os: "windows" }));
+const ProcessesWindows = Layer.succeed(
+  Processes,
+  Processes.of({ startTicks: unsupported, parent: unsupported, exe: unsupported, cwd: unsupported }),
+);
+
 export const layer = Layer.mergeAll(
   PathsWindows,
   AgentShellWindows,
@@ -72,4 +78,5 @@ export const layer = Layer.mergeAll(
     Host,
     Host.of({ name: Effect.sync(() => `windows/${machine()}`), worktrunk: "git-wt", program: (name) => `${name}.exe` }),
   ),
+  ProcessesWindows,
 );

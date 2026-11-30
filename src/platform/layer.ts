@@ -1,5 +1,6 @@
 import { Layer } from "effect";
 import { UserConfigLive } from "./config.ts";
+import { EnvLive } from "./env.ts";
 import { layer as linux } from "./linux/index.ts";
 import { LocksLive } from "./locks.ts";
 import { layer as macos } from "./macos/index.ts";
@@ -14,5 +15,5 @@ const OS_LAYERS = { linux, macos, windows };
 export const platformLayer = (platform: Platform["Service"]) =>
   UserConfigLive.pipe(
     Layer.provideMerge(OS_LAYERS[platform.os]),
-    Layer.provideMerge(Layer.mergeAll(ProcLive, LocksLive, Layer.succeed(Platform, platform))),
+    Layer.provideMerge(Layer.mergeAll(ProcLive, LocksLive, EnvLive, Layer.succeed(Platform, platform))),
   );

@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
-# bin/bercail hands the commands ported to TypeScript (src/main.ts) to the
-# compiled bercail in libexec/, which only a host-specific release has. Each
-# tree here holds bin/bercail and stand-ins only.
+# bin/bercail and the libs hand the commands ported to TypeScript (src/main.ts)
+# to the compiled bercail (run_compiled in lib/common.sh): a host-specific
+# release's binary in libexec/, else a deploy's bundle there, else a clone's
+# source. Each tree here holds bin/bercail, lib/common.sh and stand-ins only.
 
 setup() {
   load test_helper
@@ -9,18 +10,28 @@ setup() {
   TREE="$BATS_TEST_TMPDIR/tree"
   mkdir -p "$TREE/bin" "$TREE/lib"
   cp "$ROOT/bin/bercail" "$TREE/bin/"
-  # What an unknown command prints, as lib/help.sh does.
-  printf 'help_commands() { echo "Post-install CLI (bercail):"; }\n' >"$TREE/lib/common.sh"
+  cp "$ROOT/lib/common.sh" "$TREE/lib/"
   # On PATH as mise and packslip put it: a link into the unpacked tree.
   ln -s "$TREE/bin/bercail" "$BATS_TEST_TMPDIR/bin/bercail"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
   unset BERCAIL_LIB
 }
 
+# A stand-in compiled bercail at $1 that prints what it ran with.
+compiled_at() {
+  mkdir -p "$(dirname "$1")"
+  printf '#!/bin/sh\necho "compiled $*"\n' >"$1"
+  chmod +x "$1"
+}
+
+# A script for node at $1 that prints its argv and the tree it runs for.
+script_at() {
+  mkdir -p "$(dirname "$1")"
+  printf 'console.log(`%s ${process.argv.slice(2).join(" ")} for ${process.env.BERCAIL_ROOT}`);\n' "$2" >"$1"
+}
+
 @test "version runs the release's compiled bercail with its arguments" {
-  mkdir -p "$TREE/libexec"
-  printf '#!/bin/sh\necho "compiled $*"\n' >"$TREE/libexec/bercail"
-  chmod +x "$TREE/libexec/bercail"
+  compiled_at "$TREE/libexec/bercail"
   run bercail version --help
   [[ "$status" -eq 0 ]] || fail "$output"
   [[ "$output" == "compiled version --help" ]] || fail "$output"
@@ -31,4 +42,36 @@ setup() {
   [[ "$status" -eq 1 ]] || fail "$output"
   [[ "$output" == *"bercail version needs the compiled bercail, and $TREE has none"* ]] || fail "$output"
   [[ "$output" == *"windows-x64 releases have it: mise use -g packslip:github.com/simoncrypta/bercail"* ]] || fail "$output"
+}
+
+@test "job runs a deploy's bundle on node, for the tree it was deployed to, and a release's binary before it" {
+  need node
+  script_at "$TREE/libexec/bercail.mjs" bundle
+  run bercail job list --json
+  [[ "$status" -eq 0 ]] || fail "$output"
+  [[ "$output" == "bundle job list --json for $TREE" ]] || fail "$output"
+  compiled_at "$TREE/libexec/bercail"
+  run bercail job list
+  [[ "$output" == "compiled job list" ]] || fail "binary first: $output"
+}
+
+@test "a clone runs src/main.ts once npm ci has run, and says to run it before" {
+  need node
+  script_at "$TREE/src/main.ts" source
+  run bercail job show trail:1
+  [[ "$status" -eq 1 ]] || fail "$output"
+  [[ "$output" == *"a clone builds it: npm ci in the clone"* ]] || fail "$output"
+  mkdir -p "$TREE/node_modules/effect"
+  run bercail job show trail:1
+  [[ "$status" -eq 0 ]] || fail "$output"
+  [[ "$output" == "source job show trail:1 for $TREE" ]] || fail "$output"
+}
+
+@test "a failing compiled command's exit status is bercail's" {
+  mkdir -p "$TREE/libexec"
+  printf '#!/bin/sh\necho "no such trail" >&2\nexit 3\n' >"$TREE/libexec/bercail"
+  chmod +x "$TREE/libexec/bercail"
+  run bercail job show trail:9
+  [[ "$status" -eq 3 ]] || fail "$status: $output"
+  [[ "$output" == "no such trail" ]] || fail "$output"
 }

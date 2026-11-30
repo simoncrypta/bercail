@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the release archives packslip.toml lists into dist/ (release.yml runs
-# it on a tag), all from HEAD's tree: the portable bercail.tar.gz, bash only,
-# for any other host; per target, the same tree with the compiled bercail
+# it on a tag), all from HEAD's tree: the portable bercail.tar.gz, bash and
+# src/ bundled for the host's node, for any other host; per target, the same tree with the compiled bercail
 # (src/main.ts) in libexec/, and on Windows the compiled bercail alone.
 # The compiled bercail is a Node single executable: src/ bundled into one
 # script (vp pack), built into the official Node of this node's version for
@@ -32,12 +32,18 @@ git archive --format=tar HEAD | tar -x -C dist/stage
 # Tells install.sh and bin/bercail that mise or packslip owns the command.
 : >dist/stage/.bercail-package
 (cd dist/stage && find . -mindepth 1 -maxdepth 1 -printf '%P\n' | sort) >dist/entries.txt
-tar -czf dist/bercail.tar.gz -C dist/stage -T dist/entries.txt
+# The archived src/ in one script; its modules resolve from this checkout. The
+# portable archive runs it on the host's node (run_compiled in lib/common.sh).
+npm exec -- vp pack dist/stage/src/main.ts --no-config -f esm --platform node --target "node${node_version:1}" -d dist/bundle >&2
+mkdir -p dist/portable/libexec
+cp dist/bundle/main.mjs dist/portable/libexec/bercail.mjs
+tar -czf dist/bercail.tar.gz -C dist/stage -T dist/entries.txt -C "$PWD/dist/portable" libexec
 # List to a file first: grep -q exits on the first match, and under pipefail
 # the SIGPIPE it leaves tar would fail the build.
 tar -tzf dist/bercail.tar.gz >dist/bercail.txt
 has dist/bercail.txt bin/bercail
 has dist/bercail.txt install.sh
+has dist/bercail.txt libexec/bercail.mjs
 
 # The Node for TARGET, from nodejs.org, checked against its SHASUMS256.txt:
 # prints the path of its executable.
@@ -57,8 +63,6 @@ target_node() {
   fi
 }
 
-# The archived src/ in one script; its modules resolve from this checkout.
-npm exec -- vp pack dist/stage/src/main.ts --no-config -f esm --platform node --target "node${node_version:1}" -d dist/bundle >&2
 mkdir -p dist/node
 curl -fsSL "$dist/SHASUMS256.txt" -o dist/node/SHASUMS256.txt
 for target in "${targets[@]}"; do
@@ -85,5 +89,5 @@ for target in "${targets[@]}"; do
     has "$out.txt" libexec/bercail
   fi
 done
-rm -rf dist/stage dist/bundle dist/node dist/*.txt dist/*.sea.json "${targets[@]/#/dist/}"
+rm -rf dist/stage dist/bundle dist/portable dist/node dist/*.txt dist/*.sea.json "${targets[@]/#/dist/}"
 ls -l dist

@@ -52,12 +52,12 @@ stateDiagram-v2
 Drawn by hand, not model-checked. Each arrow:
 
 - `Asked -> Job: Shep writes it`: Shep's first step for any job (`shep/SHEP.md:47`).
-- `Job -> Working: dispatch`: a first desk through `handoff-spawn` (`lib/shep-task.ts:718`).
+- `Job -> Working: dispatch`: a first desk through `handoff-spawn` (`src/dispatch/create.ts:159`).
 - `Working -> Blocked`: the guard asks before a command the policy does not allow (`bstack/pi/extensions/guard.ts:5065`), or Pi reports itself blocked.
 - `Blocked -> Working: answered`: you answer at the desk, or Shep answers from outside it with `bercail desk answer` (`lib/desk.sh:493`).
 - `Working -> Staged: /validate`: its step 5 stages everything and commits nothing (`bstack/pi/prompts/validate.md:14`).
 - `Staged -> Review: desk done`: the desk mod opens Review when a desk finishes with uncommitted changes (`bercail/mods/bercail-desk/main.js:662`).
-- `Review -> Working`: you send comments back; dispatch queues them into the same desk's session (`lib/shep-task.ts:609`).
+- `Review -> Working`: you send comments back; dispatch queues them into the same desk's session (`src/dispatch/queue.ts:45`).
 - `Review -> Landing: you ship it`: your pick on the land card starts its chain (`lib/land.sh:480`).
 - `Landing -> Stopped`: CI fails, or the trunk moved, and the chain stops at `ci-failed` or `behind` (`lib/land.sh:556`, `lib/land.sh:573`). Nothing is retried. The job stays open, and Shep asks a new card once the desk has fixed it or caught up.
 - `Landing -> Landed: trunk updated`: once CI passed, the commit goes to the trunk with no force push, and the chain reads it back there (`lib/land.sh:581`). The cleanup, sync and close that follow can each fail with a warning, which leaves that part, and the job, open.

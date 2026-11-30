@@ -661,6 +661,50 @@ deploy_lib() {
   deploy_install_file "skills/handoff/scripts/git-backend.sh" "${BERCAIL_SHARE_DIR}/lib/git-backend.sh"
   deploy_install_file "skills/handoff/scripts/pi-log.sh" "${BERCAIL_SHARE_DIR}/lib/pi-log.sh"
   deploy_install_file "skills/handoff/scripts/toml.sh" "${BERCAIL_SHARE_DIR}/lib/toml.sh"
+  deploy_compiled
+}
+
+# The compiled bercail run_compiled finds beside the installed lib/: a release's
+# libexec/ as it is, else from a clone a bundle of src/ (vp pack, after npm ci).
+# A tree with neither leaves none, never an older one.
+deploy_compiled() {
+  local src dest="${BERCAIL_SHARE_DIR}/libexec" out log node files
+  local -a rels=()
+  src="$(install_src_dir)"
+  if [[ -d "$src/libexec" ]]; then
+    # Only what this release has: an earlier install's binary would run first.
+    # A listing that fails is not an empty release: keep what runs now.
+    if ! files="$(cd "$src/libexec" && find . -type f)"; then
+      warn "cannot list $src/libexec, so the compiled bercail was not updated; fix its permissions and install again"
+      return 1
+    fi
+    [[ -z "$files" ]] || mapfile -t rels <<<"$files"
+    rels=("${rels[@]#./}")
+    prune_for_deploy "$dest" "${rels[@]}"
+    deploy_tree "$src/libexec" "$dest"
+    return 0
+  fi
+  if [[ ! -f "$src/src/main.ts" || ! -x "$src/node_modules/.bin/vp" ]] || ! node="$(node --version 2>/dev/null)"; then
+    run rm -rf "$dest"
+    warn "$src has no compiled bercail, and no node and npm ci to bundle one, so bercail job, shep task and shep runtime will not run: npm ci in $src, then install again, or install a release with mise use -g packslip:github.com/simoncrypta/bercail"
+    return 0
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    info "[dry-run] would bundle $src/src/main.ts into $dest/bercail.mjs"
+    return 0
+  fi
+  out="$(mktemp -d)"
+  # A host release's binary from an earlier install would run before the bundle,
+  # and a bundle of older code is worse than none.
+  prune_for_deploy "$dest" bercail.mjs
+  if log="$(cd "$src" && node_modules/.bin/vp pack src/main.ts --no-config -f esm --platform node \
+    --target "node${node#v}" -d "$out" 2>&1)"; then
+    copy_file "$out/main.mjs" "$dest/bercail.mjs"
+  else
+    run rm -rf "$dest"
+    warn "could not bundle $src/src/main.ts, so bercail job, shep task and shep runtime will not run: $(tail -n 3 <<<"$log")"
+  fi
+  rm -rf "$out"
 }
 
 # The tree the installed files were copied from: the recorded clone or package,

@@ -209,9 +209,9 @@ _todo_ledger_add() {
   jq -c "$@" >>"$file"
 }
 
-# bercail job (lib/jobs.ts), for a todo linked to a trail, trail:N.
+# bercail job (src/jobs/), for a todo linked to a trail, trail:N.
 _todo_job() {
-  node "$(dirname "${BASH_SOURCE[0]}")/jobs.ts" "$@"
+  run_compiled job "$@"
 }
 
 todo_add() {

@@ -28,7 +28,8 @@ setup() {
   # node: this version; a --build-sea is logged, which must not happen.
   printf '#!/bin/sh\n[ "$1" = --version ] && { echo v26.0.0; exit 0; }\necho "node $*" >>"%s/built"\n' \
     "$BATS_TEST_TMPDIR" >"$bin/node"
-  printf '#!/bin/sh\nexit 0\n' >"$bin/npm"
+  # npm exec -- vp pack: the bundle the portable archive carries.
+  printf '#!/bin/sh\nmkdir -p dist/bundle && : >dist/bundle/main.mjs\n' >"$bin/npm"
   printf '#!/bin/sh\necho "rcodesign $*" >>"%s/built"\n' "$BATS_TEST_TMPDIR" >"$bin/rcodesign"
   chmod +x "$bin"/{curl,node,npm,rcodesign}
   export PATH="$bin:$PATH"

@@ -457,8 +457,8 @@ cmd_shep() {
     bg) shift; shep_bg "$@" ;;
     # [shep] spawn_timeout: the seconds dispatch gives handoff-spawn to start a desk.
     task) shift; BERCAIL_SPAWN_TIMEOUT="$(toml_value "$BERCAIL_USER_CONFIG" shep spawn_timeout)" \
-      node "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/shep-task.ts" "$@" ;;
-    runtime) node "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/runtime.ts" ;;
+      run_compiled shep task "$@" ;;
+    runtime) run_compiled shep runtime ;;
     discuss) shift; shep_discuss "$@" ;;
     repos) shift; shep_repos "$@" ;;
     brief) shift; shep_brief "$@" ;;

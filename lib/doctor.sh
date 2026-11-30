@@ -140,12 +140,11 @@ doctor_mod_copies() {
 # Disk parity and actual startup evidence are separate. This reads no question
 # ledger and never installs, reloads or repairs a running owner.
 doctor_runtime() {
-  local snapshot script
-  script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/runtime.ts"
+  local snapshot
   log ""
   log "Runtime identity (read-only):"
-  if ! snapshot="$(node "$script" 2>/dev/null)"; then
-    log "  UNKNOWN  runtime evidence unavailable (Node and the diagnostic helper are required)"
+  if ! snapshot="$(run_compiled shep runtime 2>/dev/null)"; then
+    log "  UNKNOWN  runtime evidence unavailable (Node and the compiled bercail are required)"
     return 0
   fi
   jq -r '"  source revision  " + .source_revision,

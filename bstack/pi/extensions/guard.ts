@@ -4685,7 +4685,7 @@ export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<G
 // A restack's push publishes a desk's own branch as the desk left it, over the head the
 // remote has now: the last handoff that started a desk in the checkout names that branch,
 // and bercail cleanup has not retired the checkout since (as dispatch reads them,
-// lib/shep-task.ts); the checkout is on the branch at the new head Shep named; and on the
+// src/dispatch/history.ts); the checkout is on the branch at the new head Shep named; and on the
 // remote the branch is at the old head and is neither main, master nor the default branch.
 // Each read fails closed.
 async function pinLease(read: Read, dir: string, url: string, asked: string, pinned: string, old: string) {

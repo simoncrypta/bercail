@@ -44,13 +44,13 @@ _shep_bd() {
   _git_backend_bounded "$SHEP_BD_WAIT" env "${clean[@]}" bd "$@"
 }
 
-# A trail job, trail:N (lib/jobs.ts), wherever a beads id goes in an Entire repo.
+# A trail job, trail:N (src/jobs/), wherever a beads id goes in an Entire repo.
 _shep_is_trail() { [[ "$1" =~ ^trail:[1-9][0-9]{0,8}$ ]]; }
 
 # bercail job, from this lib: a trail's comments and records, and Entire's view of it.
 _shep_job() {
   _shep_need_policy
-  _git_backend_bounded 20 node "$(dirname "${BASH_SOURCE[0]}")/jobs.ts" "$@"
+  _git_backend_bounded 20 run_compiled job "$@"
 }
 
 # A beads id or a trail, else says so.
@@ -134,7 +134,7 @@ _shep_open_trails() {
   local raw
   # Within the board's 10 seconds, so a slow Entire is this repo's UNKNOWN, not the board's.
   _shep_need_policy
-  raw="$(_git_backend_bounded 6 node "$(dirname "${BASH_SOURCE[0]}")/jobs.ts" list --repo "$1" --json </dev/null 2>/dev/null)" || return 1
+  raw="$(_git_backend_bounded 6 run_compiled job list --repo "$1" --json </dev/null 2>/dev/null)" || return 1
   jq -ce '{issues: [.[] | select(.phase != "complete")
       | {id, title, phase, labels: [], waiting: .waiting_on,
          status: (if .record != null or ((.phase // "planning") | IN("planning", "draft") | not) then "in_progress" else "open" end)}],
@@ -594,7 +594,7 @@ _shep_queue_trails() {
   project="${BASH_REMATCH[1]}" name="${BASH_REMATCH[2]}"
   [[ "$review" != false ]] || return 1
   if [[ -z "$review" || "$review" == null ]]; then
-    review="$(_git_backend_bounded 4 node "$(dirname "${BASH_SOURCE[0]}")/jobs.ts" list --repo "$main" --json </dev/null 2>/dev/null \
+    review="$(_git_backend_bounded 4 run_compiled job list --repo "$main" --json </dev/null 2>/dev/null \
       | jq -ce '[.[] | select(.phase == "building") | .id | ltrimstr("trail:")]' 2>/dev/null)" || return 1
   fi
   trails="$(jq -er 'join(" ")' <<<"$review" 2>/dev/null)" || return 1

@@ -41,7 +41,6 @@ readers() {
       printf '%s\n' tests/routine.bats "tests/routine_${name%.sh}.bats" ;;
     lib/cleanup.sh)
       printf '%s\n' tests/{cleanup,routine_cleanup,shep_task,trail_jobs,land_card,land_card_stops}.bats ;;
-    lib/shep-task.ts) printf '%s\n' tests/{shep,shep_task,trail_jobs}.bats vitest ;;
     lib/shep-context.sh) printf '%s\n' tests/{shep,shep_context,todo,trail_jobs,routine_rules,routine_mistakes,routine_cleanup,routine_deps}.bats vitest ;;
     shep/SHEP.md | shep/pi/compaction.ts) printf '%s\n' tests/shep.bats vitest ;;
     *) return 1 ;;

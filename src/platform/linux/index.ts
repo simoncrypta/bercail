@@ -6,6 +6,7 @@ import { notifyWith } from "../posix/notify.ts";
 import { PathsPosix } from "../posix/paths.ts";
 import { ShellProfilePosix } from "../posix/shell-profile.ts";
 import { WhichPosix } from "../posix/which.ts";
+import { ProcessesLinux } from "./processes.ts";
 
 const NotifyLinux = notifyWith("notify-send", (title, body) => [title, body]);
 
@@ -29,4 +30,12 @@ const HostLinux = Layer.effect(
   }),
 );
 
-export const layer = Layer.mergeAll(PathsPosix, ShellProfilePosix, AgentShellPosix, NotifyLinux, WhichPosix, HostLinux);
+export const layer = Layer.mergeAll(
+  PathsPosix,
+  ShellProfilePosix,
+  AgentShellPosix,
+  NotifyLinux,
+  WhichPosix,
+  HostLinux,
+  ProcessesLinux,
+);

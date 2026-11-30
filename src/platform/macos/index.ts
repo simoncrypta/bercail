@@ -1,6 +1,7 @@
 import { machine } from "node:os";
 import { Effect, Layer } from "effect";
-import { Host } from "../capabilities.ts";
+import { Host, Processes } from "../capabilities.ts";
+import { Unsupported } from "../Platform.ts";
 import { AgentShellPosix } from "../posix/agent-shell.ts";
 import { notifyWith } from "../posix/notify.ts";
 import { PathsPosix } from "../posix/paths.ts";
@@ -11,12 +12,20 @@ import { WhichPosix } from "../posix/which.ts";
 const SCRIPT = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
 const NotifyMacos = notifyWith("osascript", (title, body) => [...SCRIPT.flatMap((line) => ["-e", line]), title, body]);
 
+// macOS has no /proc: libproc or ps come with native macOS desks.
+const unsupported = () => Effect.fail(new Unsupported({ capability: "Processes", os: "macos" }));
+const ProcessesMacos = Layer.succeed(
+  Processes,
+  Processes.of({ startTicks: unsupported, parent: unsupported, exe: unsupported, cwd: unsupported }),
+);
+
 export const layer = Layer.mergeAll(
   PathsPosix,
   ShellProfilePosix,
   AgentShellPosix,
   NotifyMacos,
   WhichPosix,
+  ProcessesMacos,
   Layer.succeed(
     Host,
     Host.of({ name: Effect.sync(() => `macos/${machine()}`), worktrunk: "wt", program: (name) => name }),

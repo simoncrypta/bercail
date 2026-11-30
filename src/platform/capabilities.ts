@@ -26,22 +26,56 @@ export class ProcError extends Schema.TaggedError<ProcError>()("ProcError", {
   cause: Schema.Defect(),
 }) {}
 
+// The child ran past its time limit and was killed.
+export class ProcTimeout extends Schema.TaggedError<ProcTimeout>()("ProcTimeout", {
+  command: Schema.String,
+  timeout: Schema.Number,
+}) {
+  override get message() {
+    return `${this.command} did not finish in ${this.timeout}ms`;
+  }
+}
+
+// The child wrote more than maxBuffer bytes to stdout and stderr together and
+// was killed; stdout and stderr are what was read of them before.
+export class ProcOutputLimit extends Schema.TaggedError<ProcOutputLimit>()("ProcOutputLimit", {
+  command: Schema.String,
+  maxBuffer: Schema.Number,
+  stdout: Schema.String,
+  stderr: Schema.String,
+}) {
+  override get message() {
+    return `${this.command} wrote more than ${this.maxBuffer} bytes`;
+  }
+}
+
 export interface ProcResult {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
 }
 
+export interface ProcOptions {
+  readonly cwd?: string;
+  // Milliseconds before the child is killed and the run fails with ProcTimeout.
+  readonly timeout?: number;
+  // The child's whole environment: nothing else is inherited.
+  readonly env?: Readonly<Record<string, string>>;
+  // Bytes stdout and stderr together may hold before the child is killed and
+  // the run fails with ProcOutputLimit.
+  readonly maxBuffer?: number;
+}
+
 // A program and its argv, never a shell string: nothing in bercail depends on
-// sh, bash or cmd quoting. A non-zero exit is a result, not an error.
+// sh, bash or cmd quoting. Its stdin is empty. A non-zero exit is a result, not an error.
 export class Proc extends Context.Service<
   Proc,
   {
     run(
       command: string,
       args: ReadonlyArray<string>,
-      options?: { readonly cwd?: string },
-    ): Effect.Effect<ProcResult, ProcError>;
+      options?: ProcOptions,
+    ): Effect.Effect<ProcResult, ProcError | ProcTimeout | ProcOutputLimit>;
   }
 >()("bercail/Proc") {}
 
@@ -66,6 +100,29 @@ export class Host extends Context.Service<
     readonly program: (name: string) => string;
   }
 >()("bercail/Host") {}
+// bercail's own environment, whole, for a child given a filtered copy of it.
+// A single variable is read through Config.
+export class Env extends Context.Service<
+  Env,
+  {
+    readonly vars: Effect.Effect<Readonly<Record<string, string>>>;
+  }
+>()("bercail/Env") {}
+
+// Other processes, as the kernel describes them: dispatch tells a live desk
+// from a reused pid by its start time, and walks the parents of a foreground.
+export class Processes extends Context.Service<
+  Processes,
+  {
+    // Clock ticks after boot when pid started (field 22 of /proc/<pid>/stat).
+    startTicks(pid: number): Effect.Effect<string | undefined, Unsupported | PlatformError>;
+    parent(pid: number): Effect.Effect<number, Unsupported | PlatformError>;
+    // The program pid runs, still named after an upgrade removed it.
+    exe(pid: number): Effect.Effect<string, Unsupported | PlatformError>;
+    // The folder pid runs in, links resolved.
+    cwd(pid: number): Effect.Effect<string, Unsupported | PlatformError>;
+  }
+>()("bercail/Processes") {}
 
 export class LockHeld extends Schema.TaggedError<LockHeld>()("LockHeld", {
   path: Schema.String,

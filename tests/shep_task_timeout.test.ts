@@ -4,23 +4,13 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import { patience, taskCommand } from "../lib/shep-task.ts";
-
-// Which bd call runs out of time: "before" it runs, or "after" it wrote.
-const slow = vi.hoisted(() => ({ when: (_args: string[]): "before" | "after" | null => null }));
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  return {
-    ...actual,
-    execFileSync: (command: string, args: string[], options: any) => {
-      const when = command === process.env.BD_BIN ? slow.when(args) : null;
-      if (when === "after") actual.execFileSync(command, args, options);
-      if (when) throw Object.assign(new Error("spawnSync bd ETIMEDOUT"), { code: "ETIMEDOUT" });
-      return actual.execFileSync(command, args, options);
-    },
-  };
-});
+import { NodeServices } from "@effect/platform-node";
+import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
+import { ConfigProvider, Effect, Layer } from "effect";
+import { patience } from "../src/dispatch/host.ts";
+import { taskCommand } from "../src/dispatch/ready.ts";
+import { Proc, ProcTimeout } from "../src/platform/capabilities.ts";
+import { platformLayer } from "../src/platform/layer.ts";
 
 let dir = "";
 let repo = "";
@@ -38,6 +28,41 @@ const script = (name: string, body: string) => {
   chmodSync(join(dir, name), 0o755);
   return join(dir, name);
 };
+
+// Which bd call runs out of time: "before" it runs, or "after" it wrote.
+type Slow = (args: ReadonlyArray<string>) => "before" | "after" | null;
+
+// The real host, as src/main.ts builds it from this test's environment, but
+// for a Proc that runs bd past its time limit when `slow` says so.
+const host = (slow: Slow) => {
+  const env = Object.fromEntries(
+    Object.entries(process.env).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]])),
+  );
+  const slowBd = Layer.effect(
+    Proc,
+    Effect.gen(function* () {
+      const real = yield* Proc;
+      return Proc.of({
+        run: (command, args, options) => {
+          const when = command === process.env.BD_BIN ? slow(args) : null;
+          const timedOut = Effect.fail(new ProcTimeout({ command, timeout: options?.timeout ?? 0 }));
+          if (when === "before") return timedOut;
+          if (when === "after") return real.run(command, args, options).pipe(Effect.andThen(timedOut));
+          return real.run(command, args, options);
+        },
+      });
+    }),
+  );
+  return slowBd.pipe(
+    Layer.provideMerge(platformLayer({ os: "linux", target: "linux-x64" })),
+    Layer.provideMerge(NodeServices.layer),
+    // Merged, not only provided: dispatch reads its variables through Config too.
+    Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+  );
+};
+// it.live: dispatch reads the real clock, for its time limits and file names.
+const dispatch = (slow: Slow) =>
+  Effect.flip(taskCommand(request(), { waitReady: false, dryRun: false })).pipe(Effect.provide(host(slow)));
 
 // A repo, its issue in a file that a bd stand-in reads and writes, no live
 // desks, and a handoff-spawn that only says it ran.
@@ -73,35 +98,38 @@ esac`,
 });
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
-  slow.when = () => null;
 });
 
-test("bd's time limit grows with the load per core, from 10 seconds to a minute", () => {
+it("bd's time limit grows with the load per core, from 10 seconds to a minute", () => {
   expect(patience(0.5, 16)).toBe(10_000);
   expect(patience(32, 16)).toBe(20_000);
   expect(patience(300, 16)).toBe(60_000);
 });
 
-test("a bd call that runs out of time says to retry the identical request, and frees the dispatch lock", () => {
-  slow.when = (args) => (args[0] === "show" ? "before" : null);
-  expect(() => taskCommand("dispatch", request())).toThrow(
-    /^bd show did not answer in [0-9.]+s \(load [0-9.]+\); this request may be partly recorded, so retry the identical request \(the same JSON\), never a reworded one$/,
-  );
-  expect(existsSync(join(repo, ".git/bercail-task.lock"))).toBe(false);
-});
+it.live("a bd call that runs out of time says to retry the identical request, and frees the dispatch lock", () =>
+  Effect.gen(function* () {
+    const error = yield* dispatch((args) => (args[0] === "show" ? "before" : null));
+    expect(error.message).toMatch(
+      /^bd show did not answer in [0-9.]+s \(load [0-9.]+\); this request may be partly recorded, so retry the identical request \(the same JSON\), never a reworded one$/,
+    );
+    expect(existsSync(join(repo, ".git/bercail-task.lock"))).toBe(false);
+  }),
+);
 
-test("a reservation bd records and then times out on is left UNKNOWN, so its retry starts the desk", () => {
-  // The first reservation and the retry's reservation each time out once bd wrote them.
-  let updates = 0;
-  slow.when = (args) => (args[0] === "update" && [1, 3].includes(++updates) ? "after" : null);
-  expect(() => taskCommand("dispatch", request())).toThrow(/^bd update did not answer/);
-  expect(issue().metadata.bercail_task.creation).toMatchObject({ id: "r1", status: "unknown" });
-  expect(existsSync(join(dir, "spawned"))).toBe(false);
-  expect(() => taskCommand("dispatch", request())).toThrow(/^bd update did not answer/);
-  expect(issue().metadata.bercail_task.creation).toMatchObject({ id: "r1", status: "unknown" });
-  expect(existsSync(join(dir, "spawned"))).toBe(false);
-  // The next retry finds no desk and no worktree, so it runs handoff-spawn,
-  // which fails here once it has said so.
-  expect(() => taskCommand("dispatch", request())).toThrow(/spawn/);
-  expect(existsSync(join(dir, "spawned"))).toBe(true);
-});
+it.live("a reservation bd records and then times out on is left UNKNOWN, so its retry starts the desk", () =>
+  Effect.gen(function* () {
+    // The first reservation and the retry's reservation each time out once bd wrote them.
+    let updates = 0;
+    const slow: Slow = (args) => (args[0] === "update" && [1, 3].includes(++updates) ? "after" : null);
+    expect((yield* dispatch(slow)).message).toMatch(/^bd update did not answer/);
+    expect(issue().metadata.bercail_task.creation).toMatchObject({ id: "r1", status: "unknown" });
+    expect(existsSync(join(dir, "spawned"))).toBe(false);
+    expect((yield* dispatch(slow)).message).toMatch(/^bd update did not answer/);
+    expect(issue().metadata.bercail_task.creation).toMatchObject({ id: "r1", status: "unknown" });
+    expect(existsSync(join(dir, "spawned"))).toBe(false);
+    // The next retry finds no desk and no worktree, so it runs handoff-spawn,
+    // which fails here once it has said so.
+    expect((yield* dispatch(slow)).message).toMatch(/spawn/);
+    expect(existsSync(join(dir, "spawned"))).toBe(true);
+  }),
+);

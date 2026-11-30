@@ -1,7 +1,8 @@
 # Release manifest for jdx/packslip (.github/workflows/release.yml); packaging/build.sh
 # writes the files. The action sets project, version, url_base, notes_url, and [source].
 # A host-specific artifact beats a portable one (packslip's artifact selection), so these
-# four hosts get the compiled bercail in libexec/ and any other keeps the bash-only archive.
+# four hosts get the compiled bercail in libexec/ and any other the portable archive, whose
+# libexec/bercail.mjs runs on the host's node.
 # libc comes out gnu, as the official Node's Linux builds need: bin/bercail is a script.
 
 bin = ["bin/bercail"]

@@ -43,6 +43,26 @@ info() { printf '→ %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# A command ported to TypeScript (src/): a host release's compiled bercail in
+# libexec/, else the bundle a deploy from a clone writes there, else in a clone
+# its source. BERCAIL_ROOT tells it which tree it runs for.
+run_compiled() {
+  local root
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  if [[ -x "$root/libexec/bercail" ]]; then
+    BERCAIL_ROOT="$root" "$root/libexec/bercail" "$@"
+  elif [[ -f "$root/libexec/bercail.mjs" ]]; then
+    BERCAIL_ROOT="$root" node "$root/libexec/bercail.mjs" "$@"
+  elif [[ -f "$root/src/main.ts" && -d "$root/node_modules/effect" ]]; then
+    BERCAIL_ROOT="$root" node "$root/src/main.ts" "$@"
+  else
+    printf 'error: bercail %s needs the compiled bercail, and %s has none\n' "$1" "$root" >&2
+    printf 'the linux-x64, linux-arm64, darwin-arm64 and windows-x64 releases have it: mise use -g packslip:github.com/simoncrypta/bercail\n' >&2
+    printf 'a clone builds it: npm ci in the clone, then ./install.sh there\n' >&2
+    return 1
+  fi
+}
+
 run() {
   if [[ "$DRY_RUN" -eq 1 ]]; then
     info "[dry-run] $*"

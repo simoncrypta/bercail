@@ -129,12 +129,12 @@ task() { "$ROOT/bin/bercail" shep task "$@"; }
   local out op
   for op in status block receipt; do
     out="$(request | task "$op" 2>&1)" && fail "$op: $out"
-    [[ "$out" == *"usage: bercail shep task dispatch"* ]] || fail "$op: $out"
+    [[ "$out" == *"Unknown subcommand \"$op\" for \"bercail shep task\""* ]] || fail "$op: $out"
   done
   out="$(request | jq '.outcome="publish" | .authoring="gt m -a"' | task dispatch 2>&1)" && fail "$out"
   [[ "$out" == *"unknown task field outcome, authoring"* ]] || fail "$out"
   out="$(request | task dispatch --wait 2>&1)" && fail "$out"
-  [[ "$out" == *"unknown flag --wait; dispatch takes --wait-ready, --dry-run"* ]] || fail "$out"
+  [[ "$out" == *"Unrecognized flag: --wait in command bercail shep task dispatch"* ]] || fail "$out"
   [[ ! -e "$LOG" ]] || fail "a refused flag still ran: $(cat "$LOG")"
   [[ ! -d "$XDG_STATE_HOME/bercail/desk-follow-ups" ]]
 }

@@ -40,21 +40,16 @@ find_lib_dir() {
   printf '%s' "$dir"
 }
 
-# A command ported to TypeScript: the compiled bercail in libexec/ runs it.
-# Only a host-specific release has one; a checkout runs node src/main.ts.
-run_compiled() {
-  local lib root
+# A command ported to TypeScript: only common.sh, which finds the compiled bercail.
+compiled() {
+  local lib
   lib="$(find_lib_dir)" || {
     printf 'error: cannot find bercail lib (re-run install.sh)\n' >&2
     exit 1
   }
-  root="$(cd "$lib/.." && pwd)"
-  if [[ -x "$root/libexec/bercail" ]]; then
-    exec "$root/libexec/bercail" "$@"
-  fi
-  printf 'error: bercail %s needs the compiled bercail, and %s has none\n' "$1" "$root" >&2
-  printf 'the linux-x64, linux-arm64, darwin-arm64 and windows-x64 releases have it: mise use -g packslip:github.com/simoncrypta/bercail\n' >&2
-  exit 1
+  # shellcheck source=/dev/null
+  source "$lib/common.sh"
+  run_compiled "$@"
 }
 
 load_libs() {
@@ -227,7 +222,7 @@ main() {
       cmd_install "$@"
       ;;
     version)
-      run_compiled version "$@"
+      compiled version "$@"
       ;;
     help|-h|--help)
       load_libs
@@ -273,8 +268,8 @@ main() {
       cmd_todo "$@"
       ;;
     job)
-      # A trail job in an Entire repo (lib/jobs.ts): read by desks, so no other lib.
-      exec node "$(find_lib_dir)/jobs.ts" "$@"
+      # A trail job in an Entire repo (src/jobs/): read by desks, so no other lib.
+      compiled job "$@"
       ;;
     scratch)
       # Only common.sh: every role agent starts through this, so it stays quick

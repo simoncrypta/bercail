@@ -570,7 +570,7 @@ test("rejects a wrong issue returned by the repo's beads", () => {
 
 test("a question on trail:<n> is checked through bercail job id, not beads, and its card links the trail", () => {
   const url = "https://entire.com/et/lab/-/trails/7";
-  // bercail job show, as lib/jobs.ts answers for this checkout's repo; policy show as before.
+  // bercail job show, as src/jobs/ answers for this checkout's repo; policy show as before.
   const shown = (value: unknown) =>
     writeFileSync(
       join(dir, "bin/bercail"),

@@ -138,7 +138,7 @@ issues="$(jq -Rsc "$EPOCH"'
 
 # The issues with a handoff record in this repo: a line of handoffs.jsonl on
 # one of the repo's checkouts, or, once its checkout is gone, one that names
-# this repo or none (as dispatch reads them, lib/shep-task.ts).
+# this repo or none (as dispatch reads them, src/dispatch/history.ts).
 handed=()
 records="$(notify_handoffs_file)"
 if [[ -e "$records" ]]; then

@@ -206,7 +206,7 @@ function recordedWorktree(desk: string, repo: string): string | null {
 }
 
 // The trail `trail:<n>` names in the checkout's Entire project, as `bercail job id` reads
-// it (lib/jobs.ts, bercail's one trail reader): its ID, which an answer holds to (another
+// it (src/jobs/, bercail's one trail reader): its ID, which an answer holds to (another
 // project's trail N is another job), and its URL, for the card's link. A trail the project
 // does not have refuses, as an issue from another repo does.
 function trailFacts(id: string, worktree: string): { trailId: string; url: string } {

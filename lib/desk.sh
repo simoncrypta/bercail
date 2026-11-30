@@ -753,7 +753,7 @@ _desk_answer() {
   main="$(git_backend_main "$cwd")" \
     || die "answered, but $cwd is no git checkout, so nothing went on $issue; log it there by hand: $line"
   if [[ "$issue" == trail:* ]]; then
-    printf '%s' "$line" | node "$(dirname "${BASH_SOURCE[0]}")/jobs.ts" comment "$issue" --repo "$main" >/dev/null 2>&1 \
+    printf '%s' "$line" | run_compiled job comment "$issue" --repo "$main" >/dev/null 2>&1 \
       || die "answered, but bercail could not comment on $issue in $main; log it by hand: printf '%s' $(printf '%q' "$line") | bercail job comment $issue --repo $main"
   else
     (cd "$main" && bd comment "$issue" "$line" </dev/null >/dev/null 2>&1) \

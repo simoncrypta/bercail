@@ -1,0 +1,159 @@
+// The handoffs a repo's desks were started with (handoffs.jsonl), what bercail
+// cleanup retired (retired.jsonl), and the terminals hc shows now.
+import { join } from "node:path";
+import { Effect, Schema } from "effect";
+import type { Types } from "effect";
+import { exists, readText } from "../files.ts";
+import { decodeFields, decodeRecord, nullable, parseJson } from "../json.ts";
+import { DispatchError, fail, hc, mainOf, state } from "./host.ts";
+
+const text = nullable(Schema.String);
+
+// A terminal as hc ls and hc get print it. One bercail cannot read refuses:
+// read as unlabelled or not live, it would look like no owner.
+export const Terminal = Schema.Struct({
+  address: text,
+  cwd: text,
+  state: text,
+  labels: nullable(Schema.Record(Schema.String, Schema.String)),
+  foreground: nullable(Schema.Struct({ pid: nullable(Schema.Number), name: text })),
+});
+const readTerminal = decodeRecord(Terminal, "hc returned a terminal bercail cannot read; owner UNKNOWN, no launch");
+export type Terminal = typeof Terminal.Type;
+const Snapshot = Schema.Struct({ terminals: Schema.optional(Schema.Unknown) });
+
+// The terminals of `hc ls --json …`; an answer of another shape says nothing of them.
+export const terminals = (repo: string, ...args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const snapshot = yield* Effect.flatMap(
+      hc(repo, "ls", "--json", ...args),
+      decodeFields(Snapshot, "hc returned no terminal snapshot; owner UNKNOWN"),
+    );
+    if (!Array.isArray(snapshot.terminals)) {
+      return yield* fail("hc returned no terminal snapshot; owner UNKNOWN");
+    }
+    return yield* Effect.forEach(snapshot.terminals, readTerminal);
+  });
+
+// One terminal's full record, labels included.
+export const terminal = (repo: string, address: string) =>
+  Effect.flatMap(hc(repo, "get", address, "--json"), readTerminal);
+
+// A handoffs.jsonl line, as handoff-spawn writes it, and what dispatch learns
+// of it. A line of another shape refuses: read as no handoff, it would let a desk start.
+const Handoff = Schema.Struct({
+  path: text,
+  branch: text,
+  issue: text,
+  space: text,
+  desk: text,
+  target: text,
+  repo: text,
+  at: text,
+  session: text,
+  // Only ever compared with false, as before: an old line holds agent_started 1.
+  ok: Schema.optional(Schema.Unknown),
+  agent_started: Schema.optional(Schema.Unknown),
+  adoptReason: text,
+});
+export type Handoff = Types.Mutable<typeof Handoff.Type> & {
+  retired?: boolean;
+  unresolved?: boolean;
+  retirementTied?: boolean;
+};
+const Retirement = Schema.Struct({ path: text, at: text });
+
+const MALFORMED = "malformed handoff record; ownership UNKNOWN, no launch";
+
+// What bercail cleanup retired: each checkout path, and when (retired.jsonl).
+const retirements = Effect.gen(function* () {
+  const path = join(yield* state, "retired.jsonl");
+  if (!(yield* exists(path))) {
+    return [];
+  }
+  const malformed = `malformed line in ${path}; which checkouts are retired is UNKNOWN, no launch`;
+  return yield* Effect.forEach((yield* readText(path)).split("\n").filter(Boolean), (line) =>
+    parseJson(line).pipe(
+      Effect.flatMap(decodeRecord(Retirement, malformed)),
+      Effect.mapError(() => new DispatchError({ message: malformed })),
+    ),
+  );
+});
+
+// The handoffs of this repo. One whose checkout bercail cleanup retired after
+// it is retired: its desk went on purpose, also once a new checkout has its
+// path. One whose checkout is gone otherwise is unresolved, and so is one
+// logged in the second of its retirement, which cannot say which came first.
+export const records = (repo: string) =>
+  Effect.gen(function* () {
+    const path = join(yield* state, "handoffs.jsonl");
+    if (!(yield* exists(path))) {
+      return [];
+    }
+    const retired = yield* retirements;
+    const out: Array<Handoff> = [];
+    for (const line of (yield* readText(path)).split("\n").filter(Boolean)) {
+      const record: Handoff = yield* parseJson(line).pipe(
+        Effect.flatMap(decodeRecord(Handoff, MALFORMED)),
+        Effect.mapError(() => new DispatchError({ message: MALFORMED })),
+      );
+      const at = record.path;
+      if (!at) {
+        continue;
+      }
+      if (retired.some((r) => r.path === at && typeof r.at === "string" && (record.at || "") < r.at)) {
+        if (!record.repo || record.repo === repo) {
+          out.push({ ...record, retired: true });
+        }
+        continue;
+      }
+      // A tied timestamp cannot prove that the handoff saw the current worktree.
+      record.retirementTied = retired.some((r) => r.path === at && record.at === r.at);
+      const main = yield* mainOf(at).pipe(Effect.option);
+      if (main._tag === "Some") {
+        if (main.value === repo) {
+          out.push(record);
+        }
+      } else if (!record.repo || record.repo === repo) {
+        out.push({ ...record, unresolved: true });
+      }
+    }
+    return out;
+  });
+
+// An adoption starts a new ownership epoch: the records before it name desks
+// that are gone, so they neither own the task nor conflict with its new desk.
+export function owned(history: ReadonlyArray<Handoff>, id: string, target: string, fork: boolean): Array<Handoff> {
+  const handoffs = history.filter((r) => r.issue === id || (!fork && r.target === target));
+  const epoch = handoffs.findLastIndex((r) => r.issue === id && r.adoptReason);
+  return epoch < 0 ? handoffs : handoffs.slice(epoch);
+}
+
+// A handoffs.jsonl line of a spawn that ended partial, as handoff-spawn writes it.
+export const failed = (r: Handoff) => r.ok === false && r.agent_started === false && !r.desk;
+
+// The issue's handoffs.jsonl lines when each is of a spawn that ended partial.
+// Null when there are none, or when one may have started a desk.
+export function partial(history: ReadonlyArray<Handoff>, id: string): Array<Handoff> | null {
+  const lines = history.filter((r) => r.issue === id);
+  return lines.length && lines.every(failed) ? lines : null;
+}
+
+// A desk may still come up in a partial creation's space (the space's own desk
+// starts by itself), so its outcome is settled only once that space is closed.
+export const closed = (repo: string, lines: ReadonlyArray<Handoff>) =>
+  Effect.gen(function* () {
+    if (lines.some((r) => !r.space)) {
+      return yield* fail("the partial creation recorded no space, so its desk may still come up; inspect it");
+    }
+    for (const space of new Set(lines.map((r) => r.space))) {
+      for (const label of ["herdr.space", "bercail.space"]) {
+        const open = (yield* terminals(repo, "--label", `${label}=${String(space)}`)).find((t) => t.state === "live");
+        if (open) {
+          return yield* fail(
+            `space ${String(space)} of the partial creation is still open (terminal ${String(open.address)}); close it, then retry`,
+          );
+        }
+      }
+    }
+  });
