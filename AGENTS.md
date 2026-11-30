@@ -8,6 +8,9 @@ desk agent per space, review in tuicr. Bash CLI plus Herdr mods, skills, and doc
 - `bin/bercail`: the CLI entry point. It sources `lib/*.sh`, one file per area
   (`notify.sh`, `doctor.sh`, `desk.sh`, `bstack.sh`, …).
 - `install.sh`: installer and deploy; `manifest.json` holds the version.
+- `src/`: the compiled bercail (TypeScript on Effect, a Node single executable per OS); `bin/bercail`
+  forwards the commands ported to it (`docs/development.md#the-compiled-bercail`).
+  `packaging/`: the release archives (`build.sh`) and their packslip manifest.
 - `config/`: files deployed under `~/.config` (shell, worktrunk, pi, systemd, …).
 - `bercail/`: the Herdr layout and mods (`bercail/mods/*`).
 - `skills/`: skills deployed to `~/.agents/skills`. `bstack/` is the bstack Pi setup.
@@ -32,7 +35,7 @@ bash tests/run.sh --affected origin/master   # what your change needs, as CI run
 node_modules/.bin/bats -f 'regex' tests/notify.bats   # the tests whose names match
 bash tests/run.sh --live                  # the real-Pi live proofs, tagged live
 npm exec -- vp test -t 'regex'            # the TypeScript tests whose names match
-bash tests/lint.sh                        # shellcheck -S warning and the printf | grep -q check on every shell file, vp check, the mods' lint (CI runs this)
+bash tests/lint.sh                        # shellcheck -S warning and the printf | grep -q check on every shell file, vp check, src/'s stricter lint and Effect diagnostics, the mods' lint (CI runs this)
 npm exec -- vp check --fix                # format, lint and type-check the TypeScript and JavaScript
 herdr-app check bercail/mods/bercail-desk # each mod you touch
 .agents/skills/verify-bercail/run.sh      # throwaway-HOME drive; evidence in .bercail/verify/

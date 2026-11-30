@@ -1,0 +1,21 @@
+import { homedir } from "node:os";
+import { posix } from "node:path";
+import { Config, Effect, Layer } from "effect";
+import { Paths } from "../capabilities.ts";
+
+// The folders lib/common.sh and lib/scratch.sh use, so bash and TS agree.
+export const PathsPosix = Layer.effect(
+  Paths,
+  Effect.gen(function* () {
+    const home = yield* Config.String("HOME").pipe(Config.withDefault(homedir()));
+    const state = yield* Config.String("XDG_STATE_HOME").pipe(Config.withDefault(posix.join(home, ".local/state")));
+    const cache = yield* Config.String("XDG_CACHE_HOME").pipe(Config.withDefault(posix.join(home, ".cache")));
+    return Paths.of({
+      home,
+      config: posix.join(home, ".config/bercail"),
+      data: posix.join(home, ".local/share/bercail"),
+      state: posix.join(state, "bercail"),
+      cache: posix.join(cache, "bercail"),
+    });
+  }),
+);

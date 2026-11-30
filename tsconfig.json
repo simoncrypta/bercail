@@ -10,7 +10,8 @@
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "resolveJsonModule": true
   },
-  "include": ["*.ts", "lib/*.ts", "tests/**/*.ts", "bstack/pi/extensions/*.ts", "shep/pi/*.ts", "config/pi/extensions/*.ts", "site/*.ts"]
+  "include": ["*.ts", "src/**/*.ts", "lib/*.ts", "tests/**/*.ts", "bstack/pi/extensions/*.ts", "shep/pi/*.ts", "config/pi/extensions/*.ts", "site/*.ts"]
 }
