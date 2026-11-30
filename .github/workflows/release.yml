@@ -26,9 +26,10 @@ concurrency:
 
 env:
   HC_VERSION: 0.1.22
-  # Signs the macOS bercail ad hoc (packaging/build.sh), from Linux.
-  RCODESIGN_VERSION: 0.29.0
-  RCODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+  # rcodesign signs the macOS bercail ad hoc (packaging/build.sh), from Linux.
+  # Not RCODESIGN_*: rcodesign reads those as its own settings.
+  APPLE_CODESIGN_VERSION: 0.29.0
+  APPLE_CODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
 
 jobs:
   build:
@@ -42,9 +43,9 @@ jobs:
       - name: Install rcodesign
         run: |
           set -euo pipefail
-          name="apple-codesign-$RCODESIGN_VERSION-x86_64-unknown-linux-musl"
-          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$RCODESIGN_VERSION/$name.tar.gz" -o "$RUNNER_TEMP/rcodesign.tar.gz"
-          echo "$RCODESIGN_SHA256  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c --quiet
+          name="apple-codesign-$APPLE_CODESIGN_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$APPLE_CODESIGN_VERSION/$name.tar.gz" -o "$RUNNER_TEMP/rcodesign.tar.gz"
+          echo "$APPLE_CODESIGN_SHA256  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c --quiet
           tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >>"$GITHUB_PATH"
       - name: Build the release archives

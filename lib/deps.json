@@ -295,8 +295,8 @@
     "min": null,
     "why": null,
     "known": "0.29.0",
-    "pinned_in": [".github/workflows/release.yml:RCODESIGN_VERSION"],
-    "notes": "apple-codesign: signs the macOS bercail ad hoc from Linux (packaging/build.sh). The repo releases several crates; take the apple-codesign/<version> tag, and update RCODESIGN_SHA256 with it."
+    "pinned_in": [".github/workflows/release.yml:APPLE_CODESIGN_VERSION"],
+    "notes": "apple-codesign: signs the macOS bercail ad hoc from Linux (packaging/build.sh). The repo releases several crates; take the apple-codesign/<version> tag, and update APPLE_CODESIGN_SHA256 with it."
   },
   {
     "name": "actions/upload-artifact",
