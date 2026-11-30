@@ -3,9 +3,11 @@
 # What the unit suite cannot see: a shellcheck warning in any tracked shell
 # file (the .bats files too); `printf | grep -q`, which shellcheck misses and
 # pipefail turns into a rare failure (tests/lint_grep_q.sh); the format, lint
-# and types of the TypeScript and JavaScript (vp check); and the Herdr mods'
-# lint, syntax errors included, which `herdr-app check` would catch but CI
-# cannot run. CI runs this.
+# and types of the TypeScript and JavaScript (vp check); the compiled
+# bercail's stricter pass, Cloudflare's lint preset and Effect's diagnostics on
+# src/ (src/lint.config.ts, src/tsconfig.json); and the Herdr mods' lint,
+# syntax errors included, which `herdr-app check` would catch but CI cannot
+# run. CI runs this.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -32,6 +34,8 @@ printf '%s\0' "${files[@]}" |
 tests/lint_grep_q.sh "${files[@]}"
 
 "$vp" check
+"$vp" lint -c src/lint.config.ts src
+node_modules/.bin/effect-tsgo tsrs --noEmit -p src/tsconfig.json
 # Herdr loads the mods as plain JS: no type-aware pass (bercail/mods/lint.config.ts).
 "$vp" lint -c bercail/mods/lint.config.ts bercail/mods
-printf 'lint: %d shell files, vp check, %d mods\n' "${#files[@]}" "$(printf '%s\n' bercail/mods/*/main.js | wc -l)"
+printf 'lint: %d shell files, vp check, src/ strict, %d mods\n' "${#files[@]}" "$(printf '%s\n' bercail/mods/*/main.js | wc -l)"

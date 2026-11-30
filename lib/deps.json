@@ -192,6 +192,24 @@
     "notes": "An exact pin, the same version as effect. package.json's overrides pin vitest to the one vite-plus bundles: a second vitest crashes the suite."
   },
   {
+    "name": "@effect/tsgo",
+    "source": "npm:@effect/tsgo",
+    "min": null,
+    "why": null,
+    "known": "0.74.1",
+    "pinned_in": ["package.json:\"@effect/tsgo\""],
+    "notes": "An exact pin. Effect's diagnostics on src/ (tests/lint.sh, src/tsconfig.json); a release names the tsrs and oxlint versions it supports, which must include vite-plus's."
+  },
+  {
+    "name": "@cloudflare/oxlint-config",
+    "source": "npm:@cloudflare/oxlint-config",
+    "min": null,
+    "why": null,
+    "known": "0.2.0",
+    "pinned_in": ["package.json:\"@cloudflare/oxlint-config\""],
+    "notes": "An exact pin. The lint preset on src/ only (src/lint.config.ts): a newer one can add rules that fail it. Its oxlint and tsrs peers are vite-plus's."
+  },
+  {
     "name": "bats",
     "source": "npm:bats",
     "min": null,

@@ -24,15 +24,15 @@ export class Unsupported extends Schema.TaggedError<Unsupported>()("Unsupported"
   }
 }
 
-const OS: Partial<Record<string, { os: Os; name: string }>> = {
-  linux: { os: "linux", name: "linux" },
-  darwin: { os: "macos", name: "darwin" },
-  win32: { os: "windows", name: "windows" },
-};
+const OS = new Map<string, { os: Os; name: string }>([
+  ["linux", { os: "linux", name: "linux" }],
+  ["darwin", { os: "macos", name: "darwin" }],
+  ["win32", { os: "windows", name: "windows" }],
+]);
 
 // The host this runs on. Outside src/platform/, nothing reads process.platform.
 export const detect = (platform: string = process.platform, arch: string = process.arch) => {
-  const host = OS[platform];
+  const host = OS.get(platform);
   return host && (arch === "x64" || arch === "arm64")
     ? Effect.succeed(Platform.of({ os: host.os, target: `${host.name}-${arch}` }))
     : Effect.fail(new Unsupported({ capability: "bercail", os: `${platform}-${arch}` }));

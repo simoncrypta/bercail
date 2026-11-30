@@ -3,7 +3,7 @@
 ## Hacking on bercail
 
 ```bash
-bash tests/lint.sh            # shellcheck -S warning and the printf | grep -q check on every tracked shell file, vp check, and the mods' lint
+bash tests/lint.sh            # shellcheck -S warning and the printf | grep -q check on every tracked shell file, vp check, src/'s stricter lint and Effect diagnostics, and the mods' lint
 herdr-app check bercail/mods/bercail-desk
 herdr-app check bercail/mods/bercail-shep
 herdr-app check bercail/mods/bercail-spaces
@@ -65,7 +65,7 @@ bash packaging/build.sh            # every release archive into dist/, from HEAD
 
 `packaging/build.sh` bundles `src/main.ts` into one script (`vp pack`) and builds it into the official Node binary for each target, the same version as the `node` that runs the build (`node --build-sea` needs that), each checked against nodejs.org's `SHASUMS256.txt`. Building the macOS one on Linux strips Node's signature, and Apple Silicon runs nothing unsigned, so `rcodesign` ([apple-codesign](https://github.com/indygreg/apple-platform-rs)) signs it ad hoc, as `codesign --sign -` would on a Mac; the release smoke checks it with Apple's `codesign --verify`. No code cache: Node can build one only for the OS it runs on. `NODE_OPTIONS` does not reach the binary (`execArgvExtension: none`).
 
-`src/main.ts` assembles the Layers and runs the Effect CLI in `src/cli.ts`; each command is a file in `src/commands/`. What differs by OS is a capability in `src/platform/capabilities.ts` (Paths, Proc, Locks, ShellProfile, AgentShell, Notify), with Layers in `src/platform/linux/`, `macos/` and `windows/`, the Linux and macOS ones sharing `posix/`. A capability an OS has no Layer for yet fails with `Unsupported` when a command uses it, so the rest still runs there. `vp check` fails on `process.platform`, `os.platform()`, `platform` imported from `os` or `process`, `child_process` or `effect/process` anywhere in `src/` outside `src/platform/`: a command asks a capability instead, and `Proc` takes argv, never a shell string. `tests/compiled.test.ts` builds the Linux, macOS and Windows Layers on any host. Locks hold a lockfile until the effect ends or is interrupted; a killed process leaves it behind.
+`src/main.ts` assembles the Layers and runs the Effect CLI in `src/cli.ts`; each command is a file in `src/commands/`. What differs by OS is a capability in `src/platform/capabilities.ts` (Paths, Proc, Locks, ShellProfile, AgentShell, Notify), with Layers in `src/platform/linux/`, `macos/` and `windows/`, the Linux and macOS ones sharing `posix/`. A capability an OS has no Layer for yet fails with `Unsupported` when a command uses it, so the rest still runs there. `vp check` fails on `process.platform`, `os.platform()`, `platform` imported from `os` or `process`, `child_process` or `effect/process` anywhere in `src/` outside `src/platform/`: a command asks a capability instead, and `Proc` takes argv, never a shell string. `tests/lint.sh` holds `src/` to more than the rest of the repo: Cloudflare's lint preset (`src/lint.config.ts`) and Effect's own diagnostics (`@effect/tsgo`, `src/tsconfig.json`, which also gives an editor in `src/` Effect's language service), with `unstableApiUsage` off since effect/cli and effect/process are used on purpose and pinned exactly. `tests/compiled.test.ts` runs on `@effect/vitest` and builds the Linux, macOS and Windows Layers on any host. Locks hold a lockfile until the effect ends or is interrupted; a killed process leaves it behind.
 
 ## ci
 
