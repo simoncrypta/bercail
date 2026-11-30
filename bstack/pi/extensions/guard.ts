@@ -99,6 +99,11 @@ export type GuardInput = {
   startedFile?: boolean;
   /** Within one command: a runner moved to a folder the guard cannot place (npm -w, pnpm --filter). */
   runnerLost?: boolean;
+  /** The program may get other words or settings than the guard reads: a $( ), a backtick
+   *  or a wrapper adds words, an empty word is dropped, an inexact word (segmentsOf) may
+   *  differ, an assignment or export may change what runs, and a runner other than a bare
+   *  npx, or a sh -c or eval, may change them. What such a command holds inherits it. */
+  hiddenArgs?: boolean;
   /** The only tool call its assistant message made, so no other call of the session runs beside it. */
   alone?: boolean;
   /** A desk's worktree and the branch its handoff record names, when that is not the trunk.
@@ -634,7 +639,7 @@ type Redirect = { fd: string; op: string; target: string | undefined; text: stri
 // of an unquoted heredoc, or a substitution the guard cannot find the end of.
 type Token =
   | { kind: "op"; op: string }
-  | { kind: "word"; value: string; quoted: boolean; literal: boolean }
+  | { kind: "word"; value: string; quoted: boolean; literal: boolean; inexact: boolean }
   | ({ kind: "redirect" } & Redirect)
   | { kind: "sub"; value: string; output?: boolean }
   | { kind: "doc"; value: string }
@@ -693,11 +698,14 @@ function tokenize(command: string, tag = ""): Token[] {
     return sub && sub.end > 0 && ("<>".includes(command[j]) || !makesTempDir(sub.body)) ? sub : undefined;
   };
   // quoted: it had quotes; literal: quotes or a backslash, so ( or case in it is text.
+  // inexact: the shell may pass it otherwise than it reads here: a $ outside quotes can
+  // split it, and inside double quotes a backslash stays before most characters.
   const readWord = () => {
     const start = i;
     let word = "";
     let quoted = false;
     let escaped = false;
+    let inexact = false;
     while (i < command.length) {
       const ch = command[i];
       if (" \t\n;|&".includes(ch)) break;
@@ -758,6 +766,7 @@ function tokenize(command: string, tag = ""): Token[] {
         i++;
         while (i < command.length && command[i] !== '"') {
           if (command[i] === "\\" && i + 1 < command.length) {
+            if (!'$`"\\\n'.includes(command[i + 1])) inexact = true;
             word += literal(command[i + 1]);
             i += 2;
             continue;
@@ -794,11 +803,12 @@ function tokenize(command: string, tag = ""): Token[] {
       // A ( that starts a word, and any unquoted ), is a word of its own, as bash reads
       // them: time (cd x; true)>/dev/null. An a=( stays in its word.
       if (ch === ")" && word) break;
+      if (ch === "$") inexact = true;
       word += ch;
       i++;
       if (ch === ")" || word === "(") break;
     }
-    return { word, quoted, literal: escaped || quoted };
+    return { word, quoted, literal: escaped || quoted, inexact };
   };
   // A redirect's target: one shell word, undefined when there is none, a process
   // substitution comes next, or the word holds a substitution.
@@ -886,9 +896,9 @@ function tokenize(command: string, tag = ""): Token[] {
       i = glued = sub.end;
       continue;
     }
-    const { word, quoted, literal } = readWord();
+    const { word, quoted, literal, inexact } = readWord();
     if (!literal && redirectFd.test(word) && "<>".includes(command[i] ?? "\0") && command[i + 1] !== "(") fd = word;
-    else if (word || quoted) tokens.push({ kind: "word", value: word, quoted, literal });
+    else if (word || quoted) tokens.push({ kind: "word", value: word, quoted, literal, inexact });
   }
   return tokens;
 }
@@ -896,6 +906,7 @@ function tokenize(command: string, tag = ""): Token[] {
 // One simple command, with the operators before and after it ("" at either end).
 // marked keeps literalDollar where words has the $ back; quoted: each word had quotes.
 // captured: each sub's output is read by the command (all but a >( )).
+// inexact: a word the shell may pass otherwise than read here (readWord's inexact).
 // redirects: in order and in marked form, kept out of words so none hides the verb.
 // docs: unquoted heredoc lines read just before these words; they belong to an earlier command.
 // A case arm's command is a segment of its own, with ) before it; its pattern is dropped.
@@ -913,6 +924,7 @@ type Segment = {
   after: string;
   redirects: Redirect[];
   unclosed: boolean;
+  inexact: boolean;
   pastFunction: boolean;
 };
 
@@ -943,6 +955,7 @@ function segmentsOf(command: string, tag = ""): Segment[] {
   let redirects: Redirect[] = [];
   let before = "";
   let unclosed = false;
+  let inexact = false;
   // The case commands open; a header being read ("selector", then "in" once it has one);
   // whether an arm's pattern is being read, up to its ).
   let cases = 0;
@@ -971,9 +984,11 @@ function segmentsOf(command: string, tag = ""): Segment[] {
         after: op,
         redirects,
         unclosed,
+        inexact,
         pastFunction,
       });
     }
+    inexact = false;
     words = [];
     quoted = [];
     verbatim = [];
@@ -1027,6 +1042,7 @@ function segmentsOf(command: string, tag = ""): Segment[] {
       words.push(token.value);
       quoted.push(token.quoted);
       verbatim.push(token.literal);
+      inexact ||= token.inexact;
     }
   }
   if (header) unclosed = true;
@@ -3369,9 +3385,11 @@ const wranglerValue = new Set(["-c", "--config", "-e", "--env", "--cwd", "--env-
 // wrangler that acts on Cloudflare rather than its local store: a deploy, publish, rollback
 // or secret (versions deploy and pages deploy too), a delete of a resource, and any data
 // command with --remote (d1 execute, d1 migrations apply, kv, r2), which Wrangler 4 needs
-// to leave the local store. Its --help and --dry-run ask too: the guard does not read
-// which of its options wrangler takes.
-function wranglerWrites(args: string[]): boolean {
+// to leave the local store. Its --help asks too: the guard does not read which of its
+// options wrangler takes. A deploy --dry-run in the one shape below does not, unless the
+// shell may pass other words than these (hiddenArgs).
+function wranglerWrites(args: string[], hidden?: boolean): boolean {
+  if (!hidden && wranglerDryRun(args)) return false;
   if (args.some((word) => word === "--remote" || (word.startsWith("--remote=") && word !== "--remote=false")))
     return true;
   const subs: string[] = [];
@@ -3382,6 +3400,30 @@ function wranglerWrites(args: string[]): boolean {
   return subs.slice(0, 2).some((sub) => deploys.includes(sub)) || subs.includes("delete");
 }
 
+// A path the shell passes as written, or one under the desk's $TMPDIR.
+const wranglerPath = /^(?:\$TMPDIR\/|\$\{TMPDIR\}\/)?(?!-)[\w./-]+$/;
+
+// ARGS are deploy --dry-run with at most --config (-c) and --outdir, each given a path
+// the guard can read. Wrangler then skips its Worker upload; it still runs the config's
+// build command, as a local build would. Any other word asks, a shell expansion included: $X
+// could be false or --no-dry-run.
+function wranglerDryRun(args: string[]): boolean {
+  let deploy = false;
+  let dry = false;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    const eq = word.startsWith("--") ? word.indexOf("=") : -1;
+    const flag = eq === -1 ? word : word.slice(0, eq);
+    if (word === "deploy" && !deploy) deploy = true;
+    else if (word === "--dry-run") dry = true;
+    else if (["-c", "--config", "--outdir"].includes(flag)) {
+      const path = eq === -1 ? args[++i] : word.slice(eq + 1);
+      if (path === undefined || !wranglerPath.test(path)) return false;
+    } else return false;
+  }
+  return deploy && dry;
+}
+
 // WORDS changes production or reads its secrets: wrangler acting on Cloudflare, a script
 // run with --remote, or a script its own repo lists in production_scripts. A script is a
 // file named like one, or one named by its path; a program found on PATH is not.
@@ -3389,7 +3431,7 @@ function decideProduction(words: string[], input: GuardInput): GuardDecision {
   const [program, ...args] = words;
   const asks = (what: string) => noChange(input.role) ?? askOr(input, productionAsk(what), productionHeadless);
   // npx wrangler@4 runs wrangler.
-  if (basename(program).replace(/@[^@]*$/, "") === "wrangler" && wranglerWrites(args))
+  if (basename(program).replace(/@[^@]*$/, "") === "wrangler" && wranglerWrites(args, input.hiddenArgs))
     return asks("a wrangler deploy, delete, secret or --remote command");
   if (!input.startedFile && !program.includes("/") && !scriptFile.test(program)) return allow;
   // /usr/bin/git ... --remote is a program, not a script; bash /srv/deploy's is a file.
@@ -3511,6 +3553,9 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
   let skippedCd: (string | undefined)[] = [];
   const vars: TempVars = new Map();
   let straight = true;
+  // An export, set -a, source or eval so far: a later program may get other settings
+  // (npm_config_script_shell picks the shell npx runs) than the ones the desk had.
+  let envSet = false;
   let closed = false;
   // A function was defined: from there a call may move the shell, so each dir stays possible.
   let defined = false;
@@ -3573,7 +3618,11 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     // A >( )'s output is the command's: captured only when the command's is.
     segment.subs.forEach((sub, k) => {
       const captured = segment.captured[k] || here.captured;
-      decision = worse(decision, decideBash(sub, { ...here, captured, graphiteAliases: undefined }, depth + 1));
+      // hiddenArgs: a $( ) runs with what this command exported so far, which here does not hold.
+      decision = worse(
+        decision,
+        decideBash(sub, { ...here, captured, graphiteAliases: undefined, hiddenArgs: true }, depth + 1),
+      );
     });
     if (segment.subs.length) here.graphiteAliases = graphiteAliases = undefined;
     const raw = bare.map((word) => expandTemps(word, vars).replaceAll(literalDollar, "$"));
@@ -3621,10 +3670,28 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     // Where the command runs: env -C, sudo -D or run0 -D moves it.
     const runDir = dropped.dir === undefined ? here.cwd : placeIn(here.cwd, dropped.dir);
     const runHere = dropped.dir === undefined ? here : { ...here, cwd: runDir, cwds: [runDir] };
+    if (["export", "declare", "typeset", "local", "source", ".", "eval"].includes(words[0])) envSet = true;
+    if (words[0] === "set" && words.some((word) => /^-[a-z]*a/.test(word) || word === "allexport")) envSet = true;
+    // The program must be the first word as written: an assignment before it may change
+    // what runs, and a wrapper may add words (xargs from its input, env -S from a string).
+    const hiddenArgs =
+      input.hiddenArgs ||
+      envSet ||
+      segment.subs.length > 0 ||
+      segment.unclosed ||
+      segment.inexact ||
+      raw[0] !== words[0] ||
+      raw.includes("") ||
+      undefined;
     if (words.length)
       decision = worse(
         decision,
-        decideProduction(words, { ...runHere, startedFile: input.startedFile, runnerLost: input.runnerLost }),
+        decideProduction(words, {
+          ...runHere,
+          startedFile: input.startedFile,
+          runnerLost: input.runnerLost,
+          hiddenArgs,
+        }),
       );
     // op run, npx, node and the like run the command after their flags: it is checked as its own.
     const inner = runWords(words);
@@ -3635,6 +3702,9 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
         startedFile: inner.file,
         // Lost until a folder the runner names resolves: pnpm -C sub under npm -w stays lost.
         runnerLost: inner.dir === null || (input.runnerLost && dir === undefined) || undefined,
+        // Only a bare npx PKG passes its words on as they are: npm exec reads --dry-run as its
+        // own, and an npx option such as --script-shell picks what runs them.
+        hiddenArgs: hiddenArgs || basename(words[0]) !== "npx" || words.length !== inner.words.length + 1 || undefined,
         ...(inner.dir === undefined ? {} : { cwd: dir, cwds: [dir] }),
       };
       decision = worse(decision, decideBash(argvText(inner.words), at, depth + 1));
@@ -3676,7 +3746,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
       );
     else if (words[0] === "popd") place(defined ? [...cwds, undefined] : [undefined]);
     const script = shellScript(words);
-    if (script) decision = worse(decision, decideBash(script, here, depth + 1));
+    if (script) decision = worse(decision, decideBash(script, { ...here, hiddenArgs: true }, depth + 1));
     // What eval or source sets stays set, and the guard cannot see what that is.
     if (words[0] === "eval" || words[0] === "source" || words[0] === ".") {
       gitEnv = branchMoved = true;
@@ -3701,7 +3771,10 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
       });
       // It runs them in --repo, which forgeCall left out of forge.dir.
       for (const script of pluginScripts(forge.words))
-        decision = worse(decision, decideBash(script, { ...here, cwd: forge.dir, cwds: undefined }, depth + 1));
+        decision = worse(
+          decision,
+          decideBash(script, { ...here, cwd: forge.dir, cwds: undefined, hiddenArgs: true }, depth + 1),
+        );
       const path = entirePath(forge.words);
       if (path.includes("checkout") || path.includes("resume") || forge.words.includes("--checkout"))
         branchMoved = true;

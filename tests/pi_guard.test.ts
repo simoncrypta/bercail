@@ -4055,7 +4055,7 @@ test("a production write through op run, env and a package runner asks, and is r
   blocked(technician, { ...headless, role: "shep-bg", home: "/home/u" }, /background Shep waits/);
 });
 
-test("wrangler asks when it acts on Cloudflare, through any runner; its local store runs unasked", () => {
+test("wrangler asks when it acts on Cloudflare, through any runner; its local store, dev and deploy --dry-run run unasked", () => {
   const remote = [
     "wrangler d1 execute DB --remote --command 'DELETE FROM users'",
     "npx wrangler d1 execute DB --remote --file seed.sql",
@@ -4079,8 +4079,57 @@ test("wrangler asks when it acts on Cloudflare, through any runner; its local st
     "wrangler d1 delete DB",
     "op run --env-file=.env -- npx wrangler deploy",
     "env CLOUDFLARE_API_TOKEN=x timeout 60 npx wrangler deploy",
-    // The guard does not read which options wrangler takes, so these ask too.
-    "wrangler deploy --dry-run",
+    // A dry run only in one shape: deploy --dry-run, --config and --outdir with paths the
+    // guard reads. Wrangler reads --dry-run false and --no-dry-run as a deploy, and a
+    // shell word the guard cannot read could be either.
+    "wrangler deploy --dry-run --remote",
+    "npx wrangler dev --remote",
+    "wrangler deploy --dry-run false",
+    "wrangler deploy --dry-run=false",
+    "wrangler deploy --dry-run --no-dry-run",
+    "wrangler deploy -- --dry-run",
+    "wrangler deploy --dry-run --help",
+    "wrangler deploy --dry-run src/index.ts",
+    "wrangler versions deploy --dry-run",
+    "echo s3cret | wrangler secret put API_KEY --dry-run",
+    "X=false; wrangler deploy --dry-run $X",
+    'wrangler deploy --dry-run "$X"',
+    "wrangler deploy --dry-run $(echo false)",
+    "wrangler deploy --dry-run `echo false`",
+    "wrangler deploy --dry-run ${X:-false}",
+    "wrangler deploy --dry-run fals[e]",
+    'wrangler deploy --dry-run --outdir "$OUT"',
+    "wrangler deploy --dry-run --outdir --no-dry-run",
+    "npx wrangler deploy --dry-run $X",
+    'op run --env-file=.env -- npx wrangler deploy --dry-run --outdir "$TMPDIR/out" $(echo false)',
+    "env A=1 npx wrangler deploy --dry-run --config=$CFG",
+    // Unquoted, $TMPDIR splits on its spaces; in double quotes bash keeps \- as two
+    // characters, so wrangler sees no --dry-run; a shell body keeps what its caller hid.
+    "wrangler deploy --dry-run --outdir $TMPDIR/out",
+    "npx wrangler deploy --dry-run --outdir ${TMPDIR}/out",
+    'wrangler deploy "--dry\\-run"',
+    'sh -c "wrangler deploy --dry-run $(true)"',
+    'bash -c "npx wrangler deploy --dry-run --outdir $TMPDIR/out"',
+    // A wrapper may add words (xargs from its input), and the guard drops an empty one.
+    "echo false | xargs wrangler deploy --dry-run",
+    "xargs -r -a /dev/null npx wrangler deploy --dry-run",
+    "env -S 'wrangler deploy --dry-run false' wrangler deploy --dry-run",
+    "wrangler deploy --dry-run ''",
+    // npm exec reads --dry-run as its own; only direct and npx forms get the exception.
+    "npm exec wrangler deploy --dry-run",
+    "bunx wrangler deploy --dry-run",
+    "pnpm exec wrangler deploy --dry-run",
+    `sh -c 'npx wrangler deploy --dry-run --outdir "$TMPDIR/out"'`,
+    `sh -c 'echo "$(wrangler deploy --dry-run)"'`,
+    "npx --script-shell=/bin/echo wrangler deploy --dry-run",
+    // An assignment or export may change what npx runs: npm_config_script_shell picks its shell.
+    "npm_config_script_shell=/bin/echo npx wrangler deploy --dry-run",
+    "export npm_config_script_shell=/bin/echo; npx wrangler deploy --dry-run",
+    "set -a; npm_config_script_shell=/bin/echo; npx wrangler deploy --dry-run",
+    `export M=1; printf '%s' "$(npx wrangler deploy --dry-run)"`,
+    "entire graph verify --test 'wrangler deploy --dry-run'",
+    "entire graph verify --setup 'wrangler deploy --dry-run' --test true",
+    // The guard does not read which options wrangler takes, so --help asks too.
     "npx wrangler deploy --help",
   ];
   for (const command of remote) {
@@ -4093,6 +4142,13 @@ test("wrangler asks when it acts on Cloudflare, through any runner; its local st
     "wrangler d1 execute DB --command 'SELECT 1'",
     "wrangler d1 execute DB --remote=false --command 'SELECT 1'",
     "npx wrangler dev",
+    "npx wrangler dev --config site/wrangler.jsonc --port 8799 --ip 127.0.0.1",
+    "wrangler deploy --dry-run",
+    "out=dist; wrangler deploy --dry-run --outdir dist",
+    'npx wrangler deploy --dry-run --config site/wrangler.jsonc --outdir "$TMPDIR/proof/out"',
+    '"$TMPDIR/w0/node_modules/.bin/wrangler" deploy --dry-run --config site/wrangler.jsonc --outdir "$TMPDIR/proof/out0"',
+    "wrangler deploy --config=site/wrangler.jsonc --outdir dist --dry-run",
+    'npx wrangler -c site/wrangler.jsonc deploy --dry-run --outdir "${TMPDIR}/out"',
     "wrangler types",
     "wrangler whoami",
     "npm exec -- vp test",
