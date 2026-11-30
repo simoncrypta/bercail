@@ -1,17 +1,20 @@
 // What commands ask of the host. Each OS folder gives every one a Layer; what
 // an OS cannot do yet fails with Unsupported when it is used, not when the
 // Layer is built, so `bercail version` runs everywhere.
-import type { Effect } from "effect";
+import type { Effect, Option } from "effect";
 import { Context, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import type { Unsupported } from "./Platform.ts";
 
-// bercail's own folders: where bash keeps them on Linux and macOS.
+// bercail's own folders, and config.toml: where bash keeps them on Linux and
+// macOS. join builds a path under one of them the way this OS writes it.
 export class Paths extends Context.Service<
   Paths,
   {
+    readonly join: (...parts: ReadonlyArray<string>) => string;
     readonly home: string;
     readonly config: string;
+    readonly configFile: string;
     readonly data: string;
     readonly state: string;
     readonly cache: string;
@@ -41,6 +44,28 @@ export class Proc extends Context.Service<
     ): Effect.Effect<ProcResult, ProcError>;
   }
 >()("bercail/Proc") {}
+
+// command -v: the path PATH gives an executable by that name, as a shell
+// would run it, or none.
+export class Which extends Context.Service<
+  Which,
+  {
+    find(command: string): Effect.Effect<Option.Option<string>>;
+  }
+>()("bercail/Which") {}
+
+// The host as doctor names it, like detect_platform (lib/detect.sh):
+// linux/<distro>/<machine>, macos/<machine>, windows/<machine>. The
+// command worktrunk goes by: wt, or git-wt on Windows, where wt is Windows
+// Terminal. And a program's file name: lean, or lean.exe on Windows.
+export class Host extends Context.Service<
+  Host,
+  {
+    readonly name: Effect.Effect<string>;
+    readonly worktrunk: string;
+    readonly program: (name: string) => string;
+  }
+>()("bercail/Host") {}
 
 export class LockHeld extends Schema.TaggedError<LockHeld>()("LockHeld", {
   path: Schema.String,

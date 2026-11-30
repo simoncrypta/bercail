@@ -1,8 +1,9 @@
-import { homedir } from "node:os";
+import { homedir, machine } from "node:os";
 import { win32 } from "node:path";
 import { Config, Effect, Layer } from "effect";
-import { AgentShell, Notify, Paths, ShellProfile } from "../capabilities.ts";
+import { AgentShell, Host, Notify, Paths, ShellProfile } from "../capabilities.ts";
 import { Unsupported } from "../Platform.ts";
+import { whichFrom } from "../which.ts";
 
 // %APPDATA% roams with the user; the rest stays on this machine.
 const PathsWindows = Layer.effect(
@@ -12,11 +13,35 @@ const PathsWindows = Layer.effect(
     const roaming = yield* Config.String("APPDATA").pipe(Config.withDefault(win32.join(home, "AppData", "Roaming")));
     const local = yield* Config.String("LOCALAPPDATA").pipe(Config.withDefault(win32.join(home, "AppData", "Local")));
     return Paths.of({
+      join: win32.join,
       home,
       config: win32.join(roaming, "bercail"),
+      configFile: win32.join(roaming, "bercail", "config.toml"),
       data: win32.join(local, "bercail"),
       state: win32.join(local, "bercail", "state"),
       cache: win32.join(local, "bercail", "cache"),
+    });
+  }),
+);
+
+// Windows keeps PATH as Path, split on ";". A bare name runs with each PATHEXT
+// extension; one that has one of them runs as it is.
+const WhichWindows = Layer.unwrap(
+  Effect.gen(function* () {
+    const path = yield* Config.String("Path").pipe(
+      Config.orElse(() => Config.String("PATH")),
+      Config.withDefault(""),
+    );
+    const exts = (yield* Config.String("PATHEXT").pipe(Config.withDefault(".COM;.EXE;.BAT;.CMD")))
+      .split(";")
+      .filter(Boolean);
+    const named = (command: string) => exts.some((ext) => command.toUpperCase().endsWith(ext.toUpperCase()));
+    return whichFrom({
+      dirs: path.split(";").filter(Boolean),
+      names: (command) => (named(command) ? [command] : exts.map((ext) => command + ext.toLowerCase())),
+      join: win32.join,
+      hasFolder: (command) => /[\\/]/.test(command),
+      runs: () => Effect.succeed(true),
     });
   }),
 );
@@ -37,4 +62,14 @@ const NotifyWindows = Layer.succeed(
   Notify.of({ send: () => Effect.fail(new Unsupported({ capability: "Notify", os: "windows" })) }),
 );
 
-export const layer = Layer.mergeAll(PathsWindows, AgentShellWindows, ShellProfileWindows, NotifyWindows);
+export const layer = Layer.mergeAll(
+  PathsWindows,
+  AgentShellWindows,
+  ShellProfileWindows,
+  NotifyWindows,
+  WhichWindows,
+  Layer.succeed(
+    Host,
+    Host.of({ name: Effect.sync(() => `windows/${machine()}`), worktrunk: "git-wt", program: (name) => `${name}.exe` }),
+  ),
+);

@@ -11,8 +11,10 @@ export const PathsPosix = Layer.effect(
     const state = yield* Config.String("XDG_STATE_HOME").pipe(Config.withDefault(posix.join(home, ".local/state")));
     const cache = yield* Config.String("XDG_CACHE_HOME").pipe(Config.withDefault(posix.join(home, ".cache")));
     return Paths.of({
+      join: posix.join,
       home,
       config: posix.join(home, ".config/bercail"),
+      configFile: posix.join(home, ".config/bercail/config.toml"),
       data: posix.join(home, ".local/share/bercail"),
       state: posix.join(state, "bercail"),
       cache: posix.join(cache, "bercail"),

@@ -38,6 +38,7 @@ jobs:
       actions: read
     outputs:
       full: ${{ steps.plan.outputs.full }}
+      vitest: ${{ steps.plan.outputs.vitest }}
     env:
       SHELLCHECK_VERSION: 0.11.0
     steps:
@@ -107,9 +108,25 @@ jobs:
         name: Run tests
         run: bash tests/run.sh --shard ${{ matrix.shard }}/4
 
+  # The compiled bercail's tests on native Windows, whenever the plan runs
+  # Vitest: its Windows Layers on the OS they are for, and doctor on this host's.
+  # The tests that run sh or need an execute bit skip here.
+  windows:
+    needs: check
+    if: ${{ !cancelled() && needs.check.outputs.vitest == '1' }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Vitest (the compiled bercail)
+        env:
+          HOME: ${{ runner.temp }}
+        run: npm exec -- vp test tests/compiled.test.ts tests/config.test.ts tests/toml.test.ts
+
   deploy:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, test]
+    needs: [check, test, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

@@ -43,6 +43,15 @@ adapt() {
   grep -Fxq 'statechart=1' "$GITHUB_OUTPUT"
 }
 
+@test "a change that runs vitest asks for the Windows job, and one that does not, not" {
+  adapt push refs/heads/feature --check
+  if grep -Fxq 'vitest=1' "$GITHUB_OUTPUT"; then fail "bats only asked for Windows: $(cat "$GITHUB_OUTPUT")"; fi
+  : >"$GITHUB_OUTPUT"
+  printf '%s\n' tests/a.bats vitest >"$BATS_TEST_TMPDIR/affected"
+  adapt push refs/heads/feature --check
+  grep -Fxq 'vitest=1' "$GITHUB_OUTPUT" || fail "vitest did not ask for Windows: $(cat "$GITHUB_OUTPUT")"
+}
+
 @test "a PR plans against its base branch" {
   BASE_REF=release adapt pull_request refs/pull/7/merge --check
   [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--affected origin/release\nrun=1\nbats=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
@@ -52,7 +61,7 @@ adapt() {
   printf '%s\n' tests/a.bats tests/b.bats vitest >"$BATS_TEST_TMPDIR/affected"
   adapt push refs/heads/feature --check
   [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--vitest\nrun=1\nfull=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
+  [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--vitest\nrun=1\nvitest=1\nfull=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
   [[ "$output" == *"the shards run the .bats files"* ]] || fail "$output"
 }
 
@@ -62,7 +71,7 @@ adapt() {
     : >"$GITHUB_OUTPUT"
     : >"$BATS_TEST_TMPDIR/plan.log"
     adapt "${event%%:*}" "${event#*:}" --check
-    [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--vitest\nrun=1\nfull=1' ]] || fail "$event: $(cat "$GITHUB_OUTPUT")"
+    [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--vitest\nrun=1\nvitest=1\nfull=1' ]] || fail "$event: $(cat "$GITHUB_OUTPUT")"
     if grep -q -- --affected "$BATS_TEST_TMPDIR/plan.log"; then fail "$event planned against a base"; fi
   done
 }

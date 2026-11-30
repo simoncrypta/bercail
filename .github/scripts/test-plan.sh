@@ -27,6 +27,7 @@ printf 'tests/plan.sh %s:\n%s\n' "${args[*]}" "${items:-  nothing to run}"
   printf 'args=%s\n' "${args[*]}"
   [[ -z "$items" ]] || printf 'run=1\n'
   ! grep -q '\.bats$' <<<"$items" || printf 'bats=1\n'
+  ! grep -Fxq vitest <<<"$items" || printf 'vitest=1\n'
   ! grep -Fxq tests/handoff_beads.bats <<<"$items" || printf 'tools=github:gastownhall/beads@%s\n' "${BD_VERSION:?}"
   ! grep -Fxq tests/statechart.bats <<<"$items" || printf 'statechart=1\n'
   [[ -z "$full" ]] || printf 'full=1\n'

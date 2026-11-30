@@ -85,7 +85,8 @@ statechart_enabled() {
 }
 
 # Every key bercail reads in config.toml, one "section key" a line; the example
-# in docs/config.md shows the same ones. [git] takes a repo path as its key,
+# in docs/config.md shows the same ones, and so does src/platform/config.ts's
+# Schema (tests/config.test.ts). [git] takes a repo path as its key,
 # and each [policy."<repo>"] and [desk_secrets."<repo>"] takes its own keys.
 BERCAIL_CONFIG_KEYS='layout review
 layout auto_review
