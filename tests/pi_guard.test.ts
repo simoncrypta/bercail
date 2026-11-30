@@ -1312,10 +1312,24 @@ test("a tool the guard cannot read asks on a desk and is refused where no one ca
   refused("powershell", { ...tui, role: "discuss" }, /Discuss branch/);
   for (const role of ["shep", "shep-bg"])
     refused("powershell", { ...tui, role }, /Shep's session never waits on a confirm/);
-  const known = ["read", "grep", "find", "ls", "codemode", "tool_search", "web_fetch", "web_search"];
+  const known = ["read", "grep", "find", "ls", "tool_search", "web_fetch", "web_search"];
   for (const tool of [...known, "shep_wait", "shep_question", "shep_question_withdraw"])
     for (const input of [tui, headless, judge, { ...tui, role: "shep" }, { ...tui, role: "discuss" }])
       assertEqual(decideTool(tool, undefined, input).action, "allow", `${tool} as ${input.role || "desk"}`);
+});
+
+test("codemode is refused for every role, and dropped from the tools each run offers", async () => {
+  for (const input of [tui, headless, auto, judge, { ...tui, role: "shep" }, { ...tui, role: "discuss" }]) {
+    const got = decideTool("codemode", undefined, input) as Decision;
+    assertEqual(got.action, "block", input.role || "desk");
+    assertMatch(got.reason ?? "", /bercail turns codemode off/);
+  }
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  const exec = vi.fn(async () => ({ code: 1, stdout: "", stderr: "" }));
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const options = { selectedTools: ["read", "bash", "codemode", "edit"], sections: {} };
+  await handlers.before_agent_start({ systemPromptOptions: options }, { cwd: "/work" });
+  assertDeepEqual(options.selectedTools, ["read", "bash", "edit"]);
 });
 
 test("the extension asks before a powershell or unknown tool call runs, and logs PowerShell's command but not another tool's input", async () => {

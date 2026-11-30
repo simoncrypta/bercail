@@ -285,15 +285,14 @@ const rootShep =
 const tmpWrite = (tmpdir: string) =>
   `This writes under /tmp, which holds RAM and keeps a file for days. Put scratch in $TMPDIR (${tmpdir}) or a mktemp -d folder instead: bercail removes it when you exit.`;
 
-// Tools that run no command of their own: Pi's path tools; codemode and tool_search, whose
-// calls come back through tool_call one by one; Omarchy's web_fetch and web_search, a fetch
-// no more than the curl bash already runs; and bercail's own.
+// Tools that run no command of their own: Pi's path tools; tool_search, whose tools come
+// back through tool_call when called; Omarchy's web_fetch and web_search, a fetch no more
+// than the curl bash already runs; and bercail's own.
 const knownTools = new Set([
   "read",
   "grep",
   "find",
   "ls",
-  "codemode",
   "tool_search",
   "web_fetch",
   "web_search",
@@ -310,6 +309,10 @@ const unknownToolHeadless = (tool: string) =>
   `The guard cannot read what the ${tool} tool runs, and a headless run has no one to ask. Use bash, read, edit or write, or put what you need in your report.`;
 const unknownToolShep = (tool: string) =>
   `The guard cannot read what the ${tool} tool runs, and Shep's session never waits on a confirm. Use bash, or leave it to the person.`;
+// A codemode script reaches models through `models` with no tool call, and reads bash's
+// structured result, which leaves out the guard's warning.
+const codemodeOff =
+  "bercail turns codemode off: a script's model calls never reach the guard, and its bash results leave out the guard's warnings. Call the tools directly.";
 
 const allow: GuardDecision = { action: "allow" };
 const block = (reason: string): GuardDecision => ({ action: "block", reason });
@@ -3755,6 +3758,7 @@ export function decideTool(
     if (path && input.tmpdir && inTmp(path, input.tmpdir)) return warn(tmpWrite(input.tmpdir));
   }
   if (tool === "bash") return input.role === "discuss" ? block(discussOnly) : decideBash(command ?? "", input);
+  if (tool === "codemode") return block(codemodeOff);
   if (knowsTool(tool)) return allow;
   // A tool the guard cannot read (Pi's powershell, an MCP or extension tool) could run a
   // command it never sees, so the person says yes first.
@@ -5602,8 +5606,11 @@ export default function (pi: ExtensionAPI) {
     else console.error(note);
   });
 
-  // Each run starts with the policy of the repo this agent works in.
+  // Each run starts with the policy of the repo this agent works in, and without codemode,
+  // whatever defaultTools or --tools turned on, so the model is not offered a tool it refuses.
   pi.on("before_agent_start", async (event, ctx) => {
+    const tools = event.systemPromptOptions?.selectedTools;
+    if (tools?.includes("codemode")) tools.splice(tools.indexOf("codemode"), 1);
     const sections = event.systemPromptOptions?.sections;
     if (!sections) return;
     const json = await policyJson(pi, ctx.cwd, ctx.signal);
