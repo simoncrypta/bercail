@@ -62,6 +62,13 @@ function report(
   outcome: Outcome,
   extra: { exit?: number; why?: string; log?: string; defaulted?: true } = {},
 ) {
+  // A failure keeps its whole reason in the log; the event says its first line.
+  if (outcome === "failed") {
+    const why = extra.why?.trim() || "it gave no reason";
+    const log = join(guardAsks(), `${ticket.id}.log`);
+    writeFileSync(log, `${why}\n`, { mode: 0o600, flag: "a" });
+    extra = { ...extra, why: why.split("\n")[0], log };
+  }
   const inbox = join(stateDir(), "shep", "inbox");
   mkdirSync(inbox, { recursive: true, mode: 0o700 });
   const event = {
@@ -224,11 +231,7 @@ async function ask(id: string) {
           reason: "its worker stopped",
         });
     } catch {}
-    report(ticket, "failed", {
-      why: String((error as { stderr?: string }).stderr || error)
-        .trim()
-        .split("\n")[0],
-    });
+    report(ticket, "failed", { why: (error as { stderr?: string }).stderr?.trim() || String(error) });
   }
 }
 

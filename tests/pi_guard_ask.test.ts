@@ -1366,7 +1366,11 @@ test("a push in an Entire repo whose hook sends checkpoints to another remote wa
 
 // The guard in Shep's session (BERCAIL_ROLE=shep) or a desk's: exec stands in for
 // bercail policy show, entire agent-help, push-approval and hc run; hc does what `hc` says.
-function session(role: string, hc: (args: string[]) => { code: number; stderr?: string } = () => ({ code: 1 })) {
+function session(
+  role: string,
+  hc: (args: string[]) => { code: number; stderr?: string } = () => ({ code: 1 }),
+  cwd = repo,
+) {
   vi.stubEnv("BERCAIL_ROLE", role);
   vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
   const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
@@ -1379,7 +1383,7 @@ function session(role: string, hc: (args: string[]) => { code: number; stderr?: 
   });
   const confirm = vi.fn(async () => false);
   guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
-  const ctx = { hasUI: true, cwd: repo, ui: { confirm }, sessionManager: { getSessionId: () => "shep-session" } };
+  const ctx = { hasUI: true, cwd, ui: { confirm }, sessionManager: { getSessionId: () => "shep-session" } };
   let calls = 0;
   // The input Pi runs, as the last tool_call left it.
   const ran = { command: "" };
@@ -1621,6 +1625,56 @@ test("an ask handed off writes its ticket and starts its worker, which Shep is t
       block: true,
       reason: expect.stringMatching(/the guard's/),
     });
+});
+
+// A card binds to the repo of the folder it acts in, which the ledger reads with git; from
+// Shep's workspace there is none, so the worker failed after the handoff.
+test("Shep's command from a folder in no git checkout is refused before a ticket or worker, and goes to a card once it cds into the checkout", async () => {
+  const workspace = join(dir, "workspace");
+  mkdirSync(workspace);
+  const started: string[][] = [];
+  const shep = session(
+    "shep",
+    (args) => {
+      started.push(args);
+      markStart(args.at(-1)!, "started");
+      return { code: 0 };
+    },
+    workspace,
+  );
+  const command = "gh release edit v0.19.0 --repo simoncrypta/bercail --notes-file notes.md";
+  expect(await shep.bash(command)).toStrictEqual({
+    block: true,
+    reason: expect.stringMatching(
+      new RegExp(
+        `could not go to a Decisions card: its card binds to the repo of ${workspace}, which the guard cannot resolve: git -C ${workspace} rev-parse: fatal: not a git repository.*; cd into the checkout of the repo it acts on\\.`,
+      ),
+    ),
+  });
+  expect(existsSync(asks()) ? readdirSync(asks()) : []).toStrictEqual([]);
+  expect(started).toStrictEqual([]);
+  // The refusal is in the guard's log, since there is no ticket to log it beside.
+  const logged = readFileSync(join(dir, "state/bercail/guard-warnings.jsonl"), "utf8").trim().split("\n");
+  expect(JSON.parse(logged.at(-1)!)).toMatchObject({
+    command,
+    kind: "refusal",
+    reasons: [expect.stringContaining(`its card binds to the repo of ${workspace}, which the guard cannot resolve`)],
+  });
+  // A checkout whose git dir the ledger cannot resolve is refused as well: git's trimmed
+  // answer names a folder that is not there.
+  const work = join(dir, "work");
+  execFileSync("git", ["init", "-q", `--separate-git-dir=${join(dir, "metadata ")}`, work]);
+  expect(await shep.bash(`cd ${work} && ${command}`)).toStrictEqual({
+    block: true,
+    reason: expect.stringContaining(`its card binds to the repo of ${work}, which the guard cannot resolve: ENOENT`),
+  });
+  expect(started).toStrictEqual([]);
+  expect(await shep.bash(`cd ${repo} && ${command}`)).toMatchObject({
+    block: true,
+    reason: expect.stringMatching(/^Handed off, not run: the person answers this command gh release edit /),
+  });
+  expect(started).toHaveLength(1);
+  expect(shep.confirm).not.toHaveBeenCalled();
 });
 
 test("Shep's lease push of a desk's restack goes to a card pinned to both heads; a desk's is still blocked", async () => {

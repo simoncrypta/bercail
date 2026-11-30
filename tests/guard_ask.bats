@@ -285,22 +285,33 @@ pushes() { git -C "$ORIGIN" reflog show --format=%H refs/heads/feature 2>/dev/nu
   mv "$REPO" "$REPO.gone"
   run bercail guard ask "$id"
   [[ "$status" -eq 0 && "$(cat "$ASKS/$id.state")" == started ]] || fail "start: $output"
-  jq -e '.outcome == "failed"' "$INBOX/guard-$id.json" >/dev/null || fail "failed: $output"
+  jq -e --arg log "$ASKS/$id.log" '.outcome == "failed" and .log == $log' "$INBOX/guard-$id.json" >/dev/null || fail "failed: $output"
+  # Its log keeps the whole error, where the event has its first line.
+  grep -q "ENOENT: no such file or directory, lstat '$REPO'" "$ASKS/$id.log" || fail "log: $(cat "$ASKS/$id.log")"
+  [[ "$(stat -c %a "$ASKS/$id.log")" == 600 ]] || fail "log mode"
   [[ "$(bercail shep question json | jq '.questions | length')" -eq 0 ]] || fail "a card with no worker"
   mv "$REPO.gone" "$REPO"
 
   # The ledger keeps the card, but its reply is lost: the worker takes the card down.
   printf '#!/bin/sh
 "$REAL" "$@"; rc=$?
-[ "$3" = guard-create ] && exit 1
+[ "$3" = guard-create ] && { printf "%%b" "$LOSSY_ERR" >&2; exit 1; }
 exit $rc
 ' >"$BATS_TEST_TMPDIR/bin/lossy"
   chmod +x "$BATS_TEST_TMPDIR/bin/lossy"
   id="$(ticket "git -C $REPO push origin feature")"
-  REAL="$ROOT/bin/bercail" BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/lossy" run bercail guard ask "$id"
-  jq -e '.outcome == "failed"' "$INBOX/guard-$id.json" >/dev/null || fail "lost reply: $output"
+  LOSSY_ERR='reply lost\nsecond line\n' REAL="$ROOT/bin/bercail" BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/lossy" run bercail guard ask "$id"
+  jq -e '.outcome == "failed" and .why == "reply lost"' "$INBOX/guard-$id.json" >/dev/null || fail "lost reply: $output"
+  # The event has the first line of the error; the log keeps the rest.
+  [[ "$(cat "$ASKS/$id.log")" == $'reply lost\nsecond line' ]] || fail "log: $(cat "$ASKS/$id.log")"
   bercail shep question json | jq -e --arg t "$id" '.questions[] | select(.guard.ticket == $t)
     | .status == "withdrawn" and .withdrawal.reason == "its worker stopped"' >/dev/null || fail "an orphan card stays"
+  # A blank stderr still leaves a reason in the event and the log: the error's own.
+  id="$(ticket "git -C $REPO push origin feature")"
+  LOSSY_ERR='\n' REAL="$ROOT/bin/bercail" BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/lossy" run bercail guard ask "$id"
+  jq -e --arg log "$ASKS/$id.log" '.outcome == "failed" and (.why | test("Command failed")) and .log == $log' \
+    "$INBOX/guard-$id.json" >/dev/null || fail "blank stderr: $(cat "$INBOX/guard-$id.json")"
+  grep -q "Command failed" "$ASKS/$id.log" || fail "log: $(cat "$ASKS/$id.log")"
 }
 
 @test "a worker stopped while it runs ends what it started and says the outcome is unknown" {

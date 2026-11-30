@@ -5073,6 +5073,18 @@ async function handOff(
   } catch (error) {
     return refused((error as Error).message);
   }
+  // Its card binds to the repo of the folder it acts in, read as the ledger reads it (repoOf
+  // in question-target.ts): a folder with none is refused here, not by the worker after the handoff.
+  const at = factsDir(facts);
+  try {
+    realpathSync(
+      (await readOut("git", ["-C", at, "rev-parse", "--path-format=absolute", "--git-common-dir"], at)).trim(),
+    );
+  } catch (error) {
+    return refused(
+      `its card binds to the repo of ${at}, which the guard cannot resolve: ${(error as Error).message}; cd into the checkout of the repo it acts on`,
+    );
+  }
   const wait = Number(process.env.BERCAIL_GUARD_ASK_WAIT_MS) || 10000;
   const start = Date.now();
   let id: string;
