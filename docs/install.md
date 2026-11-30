@@ -10,7 +10,7 @@ The current release and its version pin are in the [README](../README.md#or-inst
 
 ## mise + packslip (recommended for a manual install)
 
-[mise](https://mise.jdx.dev) + [packslip](https://github.com/jdx/packslip). Each `v*` release publishes `bercail.tar.gz` and a signed `packslip.sigstore.json`. mise checks that signature against this repository and the archive digest before it unpacks anything, and it runs no downloaded code.
+[mise](https://mise.jdx.dev) + [packslip](https://github.com/jdx/packslip). Each `v*` release publishes an archive per host (linux-x64, linux-arm64, darwin-arm64 and windows-x64, each with the compiled `bercail` for the commands ported to TypeScript), the portable `bercail.tar.gz` for any other host, and a signed `packslip.sigstore.json`. mise checks that signature against this repository and the archive digest before it unpacks anything, and it runs no downloaded code. The windows-x64 archive holds only `bercail.exe`, which runs `bercail version` and nothing else yet.
 
 ```bash
 mise use -g packslip:github.com/simoncrypta/bercail   # mise 2026.9.2+

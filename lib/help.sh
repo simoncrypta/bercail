@@ -7,6 +7,8 @@ help_commands() {
   cat <<'EOF'
 Post-install CLI (bercail):
   help          This help
+  version       The version and the build it runs (the compiled bercail, in the linux-x64, linux-arm64,
+                darwin-arm64 and windows-x64 releases)
   install       Full install from the release mise or packslip unpacked;
                 --client MACHINE installs only the Herdr app half, for bercail on MACHINE
   doctor        Check dependencies, integration, the shell's first pi, leftover scratch, /tmp use, test slots and routines (and Entire, in a repo that uses it);

@@ -11,6 +11,9 @@ const UPSTREAM_COPIES = [
   "bstack/pi/extensions/pi-emphasis/**",
 ];
 
+const PLATFORM_ONLY =
+  "only src/platform/ may branch on the OS or start a process: use a capability (src/platform/capabilities.ts)";
+
 export default defineConfig({
   fmt: {
     printWidth: 120,
@@ -38,6 +41,34 @@ export default defineConfig({
     ignorePatterns: ["bercail/mods/**", ".pi/extensions/entire/**", ...UPSTREAM_COPIES],
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: { "vite-plus/prefer-vite-plus-imports": "error" },
+    // The compiled bercail asks src/platform/ for anything that differs by OS.
+    overrides: [
+      {
+        files: ["src/**"],
+        rules: {
+          "no-restricted-imports": [
+            "error",
+            {
+              paths: [
+                { name: "child_process", message: PLATFORM_ONLY },
+                { name: "node:child_process", message: PLATFORM_ONLY },
+                { name: "effect/process", message: PLATFORM_ONLY },
+                { name: "os", importNames: ["platform"], message: PLATFORM_ONLY },
+                { name: "node:os", importNames: ["platform"], message: PLATFORM_ONLY },
+                { name: "process", importNames: ["platform"], message: PLATFORM_ONLY },
+                { name: "node:process", importNames: ["platform"], message: PLATFORM_ONLY },
+              ],
+            },
+          ],
+          "no-restricted-properties": [
+            "error",
+            { object: "process", property: "platform", message: PLATFORM_ONLY },
+            { object: "os", property: "platform", message: PLATFORM_ONLY },
+          ],
+        },
+      },
+      { files: ["src/platform/**"], rules: { "no-restricted-imports": "off", "no-restricted-properties": "off" } },
+    ],
     options: { typeAware: true, typeCheck: true },
   },
   // The TypeScript unit tests. The shell tests and the live proofs are bats (tests/run.sh).

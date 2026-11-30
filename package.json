@@ -17,5 +17,9 @@
   },
   "overrides": {
     "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.1.7",
+    "effect": "4.1.7"
   }
 }

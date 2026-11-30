@@ -1,15 +1,21 @@
 name: Release
 
-# A v* tag publishes bercail.tar.gz and a signed packslip.sigstore.json, so
-# `mise use -g packslip:github.com/simoncrypta/bercail` and
-# `packslip install github.com/simoncrypta/bercail` can install it.
+# A v* tag publishes the archives packaging/packslip.toml lists and a signed
+# packslip.sigstore.json, so `mise use -g packslip:github.com/simoncrypta/bercail`
+# and `packslip install github.com/simoncrypta/bercail` can install it: linux-x64,
+# linux-arm64, darwin-arm64 and windows-x64 get the compiled bercail, any other
+# host the portable bercail.tar.gz. Nothing is published until each compiled
+# bercail has run on its own OS (smoke).
 # The GitHub release it creates is also what the curl installer reads: bercail.dev
 # serves install.sh from the latest release's tag, and install.sh unpacks that
 # tag's source archive.
+# Run by hand from the Actions tab, it builds and smoke-tests that ref and
+# releases nothing, even on a tag.
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,46 +24,116 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  BUN_VERSION: 1.4.5
+  HC_VERSION: 0.1.22
+
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Build the release archives
+        run: bash packaging/build.sh
+      - id: version
+        run: echo "version=$(jq -r .version manifest.json)" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # What a user's machine does with the archive: bercail on PATH, run by a
+  # Herdr mod's direct spawn and by hc run. On Windows nothing here uses bash.
+  smoke:
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, target: linux-x64, archive: bercail-linux-x64.tar.xz }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64, archive: bercail-linux-arm64.tar.xz }
+          - { runner: macos-latest, target: darwin-arm64, archive: bercail-darwin-arm64.tar.xz }
+          - { runner: windows-latest, target: windows-x64, archive: bercail-windows-x64.zip }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: packaging
+      # For packaging/smoke.mjs: a Herdr mod is JS too.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - if: runner.os != 'Windows'
+        name: Unpack, and install hc
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bercail"
+          tar -xJf "dist/$ARCHIVE" -C "$RUNNER_TEMP/bercail"
+          echo "$RUNNER_TEMP/bercail/bin" >>"$GITHUB_PATH"
+          curl -fsSL https://releases.herdr.dev/core/install.sh | sh
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      - if: runner.os == 'Windows'
+        name: Unpack, and install hc
+        shell: pwsh
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = Join-Path $env:RUNNER_TEMP 'bercail'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf "dist\$env:ARCHIVE" -C $dir
+          Add-Content $env:GITHUB_PATH (Join-Path $dir 'bin')
+          Invoke-RestMethod https://releases.herdr.dev/core/install.ps1 | Invoke-Expression
+          Add-Content $env:GITHUB_PATH (Join-Path $env:LOCALAPPDATA 'Programs\herdr-core')
+      - name: bercail version, spawned directly and from hc run
+        run: node packaging/smoke.mjs "bercail ${{ needs.build.outputs.version }} ${{ matrix.target }}"
+
   release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write      # Create the release and upload the archive and bundle.
+      contents: write      # Create the release and upload the archives and bundle.
       id-token: write      # Sign with the workflow's identity.
-      attestations: write  # Attest the archive.
+      attestations: write  # Attest the archives.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
 
-      - name: Build the release archive
-        run: |
-          set -euo pipefail
-          mkdir -p dist stage
-          git archive --format=tar HEAD | tar -x -C stage
-          # Tells install.sh and bin/bercail that mise or packslip owns the command.
-          : >stage/.bercail-package
-          (cd stage && find . -mindepth 1 -maxdepth 1 -printf '%P\n' | sort \
-            | tar -czf ../dist/bercail.tar.gz -T -)
-          # List to a file first: grep -q exits on the first match, and under
-          # pipefail the SIGPIPE it leaves tar would fail this step.
-          tar -tzf dist/bercail.tar.gz >dist/contents.txt
-          grep -qx 'bin/bercail' dist/contents.txt
-          grep -qx 'install.sh' dist/contents.txt
-          rm dist/contents.txt
-
-      - name: Create the release and upload the archive
+      - name: Create the release and upload the archives
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/bercail.tar.gz --clobber
+            gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/bercail.tar.gz --verify-tag --generate-notes
+            gh release create "$TAG" dist/* --verify-tag --generate-notes
           fi
 
       - uses: jdx/packslip@9d5b1c469ba90d26b6dbd0a0162e84a95da524d5 # v1.11.5
         with:
-          artifacts: dist/bercail.tar.gz
+          artifacts: dist/bercail.tar.gz dist/bercail-*.tar.xz dist/bercail-*.zip
           manifest: packaging/packslip.toml

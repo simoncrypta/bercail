@@ -1,8 +1,24 @@
-# Release manifest for jdx/packslip (.github/workflows/release.yml).
-# bercail is shell scripts, so one portable archive serves every host.
-# The action sets project, version, url_base, notes_url, and [source].
+# Release manifest for jdx/packslip (.github/workflows/release.yml); packaging/build.sh
+# writes the files. The action sets project, version, url_base, notes_url, and [source].
+# A host-specific artifact beats a portable one (packslip's artifact selection), so these
+# four hosts get the compiled bercail in libexec/ and any other keeps the bash-only archive.
+# libc comes out gnu, as Bun's Linux builds need: bin/bercail is a script.
+
+bin = ["bin/bercail"]
 
 [[artifact]]
 path = "dist/bercail.tar.gz"
 portable = true
-bin = ["bin/bercail"]
+
+[[artifact]]
+path = "dist/bercail-linux-x64.tar.xz"
+
+[[artifact]]
+path = "dist/bercail-linux-arm64.tar.xz"
+
+[[artifact]]
+path = "dist/bercail-darwin-arm64.tar.xz"
+
+[[artifact]]
+path = "dist/bercail-windows-x64.zip"
+bin = ["bin/bercail.exe"]

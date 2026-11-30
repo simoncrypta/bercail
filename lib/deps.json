@@ -32,8 +32,8 @@
     "min": null,
     "why": null,
     "known": "0.1.22",
-    "pinned_in": [],
-    "notes": "hc: desks, siblings and notify."
+    "pinned_in": [".github/workflows/release.yml:HC_VERSION"],
+    "notes": "hc: desks, siblings and notify. The release smoke installs this version (HC_VERSION)."
   },
   {
     "name": "worktrunk",
@@ -165,6 +165,33 @@
     "notes": "An exact pin. package.json's vite override names the @voidzero-dev/vite-plus-core that vite-plus depends on (npm view vite-plus@<version> dependencies.vite); from 1.7.0 its version follows the bundled Vite's, not vite-plus's."
   },
   {
+    "name": "effect",
+    "source": "npm:effect",
+    "min": null,
+    "why": null,
+    "known": "4.1.7",
+    "pinned_in": ["package.json:\"effect\""],
+    "notes": "An exact pin: the compiled bercail (src/) uses effect/cli and effect/process, which may break in a minor. @effect/platform-bun moves with it, to the same version."
+  },
+  {
+    "name": "@effect/platform-bun",
+    "source": "npm:@effect/platform-bun",
+    "min": null,
+    "why": null,
+    "known": "4.1.7",
+    "pinned_in": ["package.json:\"@effect/platform-bun\""],
+    "notes": "An exact pin, the same version as effect."
+  },
+  {
+    "name": "bun",
+    "source": "github:oven-sh/bun",
+    "min": null,
+    "why": null,
+    "known": "1.4.5",
+    "pinned_in": [".github/workflows/release.yml:BUN_VERSION"],
+    "notes": "Compiles src/main.ts for each release target (packaging/build.sh). Each compiled bercail carries this Bun's runtime."
+  },
+  {
     "name": "bats",
     "source": "npm:bats",
     "min": null,
@@ -228,7 +255,11 @@
     "min": null,
     "why": null,
     "known": "7.1.0",
-    "pinned_in": [".github/workflows/ci.yml:actions/setup-node", ".github/actions/setup/action.yml:actions/setup-node"],
+    "pinned_in": [
+      ".github/workflows/ci.yml:actions/setup-node",
+      ".github/actions/setup/action.yml:actions/setup-node",
+      ".github/workflows/release.yml:actions/setup-node"
+    ],
     "notes": null
   },
   {
@@ -257,6 +288,33 @@
     "known": "1.11.5",
     "pinned_in": [".github/workflows/release.yml:jdx/packslip"],
     "notes": "Signs the release bundle."
+  },
+  {
+    "name": "oven-sh/setup-bun",
+    "source": "action:oven-sh/setup-bun",
+    "min": null,
+    "why": null,
+    "known": "2.2.0",
+    "pinned_in": [".github/workflows/release.yml:oven-sh/setup-bun"],
+    "notes": null
+  },
+  {
+    "name": "actions/upload-artifact",
+    "source": "action:actions/upload-artifact",
+    "min": null,
+    "why": null,
+    "known": "7.0.2",
+    "pinned_in": [".github/workflows/release.yml:actions/upload-artifact"],
+    "notes": null
+  },
+  {
+    "name": "actions/download-artifact",
+    "source": "action:actions/download-artifact",
+    "min": null,
+    "why": null,
+    "known": "8.0.2",
+    "pinned_in": [".github/workflows/release.yml:actions/download-artifact"],
+    "notes": null
   },
   {
     "name": "workers-compatibility-date",

@@ -40,6 +40,23 @@ find_lib_dir() {
   printf '%s' "$dir"
 }
 
+# A command ported to TypeScript: the compiled bercail in libexec/ runs it.
+# Only a host-specific release has one; a checkout runs bun src/main.ts.
+run_compiled() {
+  local lib root
+  lib="$(find_lib_dir)" || {
+    printf 'error: cannot find bercail lib (re-run install.sh)\n' >&2
+    exit 1
+  }
+  root="$(cd "$lib/.." && pwd)"
+  if [[ -x "$root/libexec/bercail" ]]; then
+    exec "$root/libexec/bercail" "$@"
+  fi
+  printf 'error: bercail %s needs the compiled bercail, and %s has none\n' "$1" "$root" >&2
+  printf 'the linux-x64, linux-arm64, darwin-arm64 and windows-x64 releases have it: mise use -g packslip:github.com/simoncrypta/bercail\n' >&2
+  exit 1
+}
+
 load_libs() {
   local lib name
   lib="$(find_lib_dir)" || {
@@ -208,6 +225,9 @@ main() {
   case "$cmd" in
     install)
       cmd_install "$@"
+      ;;
+    version)
+      run_compiled version "$@"
       ;;
     help|-h|--help)
       load_libs
