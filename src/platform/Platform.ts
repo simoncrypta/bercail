@@ -3,8 +3,8 @@ import { Context, Effect, Schema } from "effect";
 // One folder per OS under src/platform/, each with its own Layers.
 export type Os = "linux" | "macos" | "windows";
 
-// The build this binary is, named like its release artifact and Bun's
-// --target: linux-x64, linux-arm64, darwin-arm64, windows-x64.
+// The build this binary is, named like its release artifact: linux-x64,
+// linux-arm64, darwin-arm64, windows-x64.
 export class Platform extends Context.Service<
   Platform,
   {

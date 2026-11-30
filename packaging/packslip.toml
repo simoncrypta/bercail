@@ -2,7 +2,7 @@
 # writes the files. The action sets project, version, url_base, notes_url, and [source].
 # A host-specific artifact beats a portable one (packslip's artifact selection), so these
 # four hosts get the compiled bercail in libexec/ and any other keeps the bash-only archive.
-# libc comes out gnu, as Bun's Linux builds need: bin/bercail is a script.
+# libc comes out gnu, as the official Node's Linux builds need: bin/bercail is a script.
 
 bin = ["bin/bercail"]
 

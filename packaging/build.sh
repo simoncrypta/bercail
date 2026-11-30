@@ -9,6 +9,8 @@
 # signed ad hoc, which Apple Silicon needs to run it. Needs npm ci, curl,
 # zip and rcodesign (apple-codesign).
 set -euo pipefail
+# target_node runs in $(...): without this, a failed checksum there would not stop the build.
+shopt -s inherit_errexit
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 targets=(linux-x64 linux-arm64 darwin-arm64 windows-x64)

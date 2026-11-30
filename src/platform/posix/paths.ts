@@ -9,12 +9,13 @@ export const PathsPosix = Layer.effect(
   Effect.gen(function* () {
     const home = yield* Config.String("HOME").pipe(Config.withDefault(homedir()));
     const state = yield* Config.String("XDG_STATE_HOME").pipe(Config.withDefault(posix.join(home, ".local/state")));
+    const cache = yield* Config.String("XDG_CACHE_HOME").pipe(Config.withDefault(posix.join(home, ".cache")));
     return Paths.of({
       home,
       config: posix.join(home, ".config/bercail"),
       data: posix.join(home, ".local/share/bercail"),
       state: posix.join(state, "bercail"),
-      cache: posix.join(home, ".cache/bercail"),
+      cache: posix.join(cache, "bercail"),
     });
   }),
 );

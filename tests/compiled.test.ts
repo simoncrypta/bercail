@@ -3,7 +3,7 @@
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
-import { afterEach, describe, expect, it, vi } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
@@ -24,10 +24,6 @@ const host = (platform: Platform["Service"], env: Record<string, string> = {}) =
     Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
   );
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
 it.effect("version prints the release version and the build it runs", () =>
   Effect.gen(function* () {
     yield* Command.runWith(bercail, { version: manifest.version })(["version"]);
@@ -45,7 +41,7 @@ it.effect("detect maps the host to its OS folder and os-arch, and refuses an OS 
 );
 
 describe("paths", () => {
-  const posixEnv = { HOME: "/h", XDG_STATE_HOME: "/s" };
+  const posixEnv = { HOME: "/h", XDG_STATE_HOME: "/s", XDG_CACHE_HOME: "/c" };
 
   it.effect("keep bash's folders on Linux and macOS", () =>
     Effect.gen(function* () {
@@ -57,7 +53,7 @@ describe("paths", () => {
         config: "/h/.config/bercail",
         data: "/h/.local/share/bercail",
         state: "/s/bercail",
-        cache: "/h/.cache/bercail",
+        cache: "/c/bercail",
       });
     }),
   );
