@@ -1287,8 +1287,80 @@ test("edit and write are blocked for read-only roles only", () => {
   // Another extension's tool may take a path that is not a string.
   assertEqual(
     decideTool("custom", undefined, { ...judge, deskSecret: { file: "/s", root: "/work" } }, [] as never).action,
-    "allow",
+    "block",
   );
+});
+
+test("a tool the guard cannot read asks on a desk and is refused where no one can say yes; the tools it knows run", () => {
+  const ps = "git push --force origin main";
+  assertDeepEqual(decideTool("powershell", ps, tui), {
+    action: "ask",
+    reason: "The guard cannot read PowerShell yet, so it did not check this command. Allow it?",
+  });
+  const mcp = decideTool("mcp__ops__run", '{"cmd":"make deploy"}', tui) as Decision;
+  assertEqual(mcp.action, "ask");
+  assertMatch(mcp.reason ?? "", /does not know the mcp__ops__run tool/);
+  const refused = (tool: string, input: GuardInput, reason: RegExp) => {
+    const got = decideTool(tool, ps, input) as Decision;
+    assertEqual(got.action, "block", `${tool} as ${input.role || "desk"}`);
+    assertMatch(got.reason ?? "", reason, tool);
+  };
+  for (const input of [headless, auto])
+    for (const tool of ["powershell", "mcp__ops__run"]) refused(tool, input, /headless run has no one to ask/);
+  // A read-only role's yes would let it change what its role may not.
+  refused("powershell", judge, /role is read-only/);
+  refused("powershell", { ...tui, role: "discuss" }, /Discuss branch/);
+  for (const role of ["shep", "shep-bg"])
+    refused("powershell", { ...tui, role }, /Shep's session never waits on a confirm/);
+  const known = ["read", "grep", "find", "ls", "codemode", "tool_search", "web_fetch", "web_search"];
+  for (const tool of [...known, "shep_wait", "shep_question", "shep_question_withdraw"])
+    for (const input of [tui, headless, judge, { ...tui, role: "shep" }, { ...tui, role: "discuss" }])
+      assertEqual(decideTool(tool, undefined, input).action, "allow", `${tool} as ${input.role || "desk"}`);
+});
+
+test("the extension asks before a powershell or unknown tool call runs, and logs PowerShell's command but not another tool's input", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-tools-"));
+  vi.stubEnv("HOME", dir);
+  vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
+  vi.stubEnv("XDG_CONFIG_HOME", join(dir, "config"));
+  vi.stubEnv("BERCAIL_ROLE", "");
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  const exec = vi.fn(async () => ({ code: 1, stdout: "", stderr: "" }));
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const confirm = vi.fn(async () => false);
+  const desk = { hasUI: true, cwd: "/work", ui: { confirm } };
+  const call = (toolName: string, input: unknown, ctx: unknown) =>
+    handlers.tool_call({ toolName, toolCallId: toolName, input }, ctx);
+  const ps = "Remove-Item -Recurse -Force C:\\work";
+  try {
+    assertMatch(
+      ((await call("powershell", { command: ps }, { ...desk, hasUI: false })) as Decision).reason ?? "",
+      /headless run has no one to ask/,
+    );
+    assertMatch(
+      ((await call("powershell", { command: ps }, desk)) as Decision).reason ?? "",
+      /^The person said no to: The guard cannot read PowerShell yet/,
+    );
+    const mcp = { path: "/work", cmd: "make deploy" };
+    expect(await call("mcp__ops__run", mcp, { ...desk, hasUI: false })).toMatchObject({ block: true });
+    confirm.mockResolvedValueOnce(true);
+    expect(await call("mcp__ops__run", mcp, desk)).toBeUndefined();
+    expect(await call("web_fetch", { url: "https://example.com" }, desk)).toBeUndefined();
+    expect(await call("read", { path: "/work/a.ts" }, desk)).toBeUndefined();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    const logged = readFileSync(join(dir, "state/bercail/guard-warnings.jsonl"), "utf8").trim().split("\n");
+    assertDeepEqual(
+      logged.map((line) => JSON.parse(line)).map((entry) => [entry.tool, entry.command]),
+      [
+        ["powershell", ps],
+        ["powershell", ps],
+        // Another tool's input may hold a token: the log keeps its name only.
+        ["mcp__ops__run", ""],
+      ],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a read-only role writes under the temp dirs and new files under .bercail/, and nowhere else", () => {

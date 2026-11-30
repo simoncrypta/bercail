@@ -285,6 +285,32 @@ const rootShep =
 const tmpWrite = (tmpdir: string) =>
   `This writes under /tmp, which holds RAM and keeps a file for days. Put scratch in $TMPDIR (${tmpdir}) or a mktemp -d folder instead: bercail removes it when you exit.`;
 
+// Tools that run no command of their own: Pi's path tools; codemode and tool_search, whose
+// calls come back through tool_call one by one; Omarchy's web_fetch and web_search, a fetch
+// no more than the curl bash already runs; and bercail's own.
+const knownTools = new Set([
+  "read",
+  "grep",
+  "find",
+  "ls",
+  "codemode",
+  "tool_search",
+  "web_fetch",
+  "web_search",
+  "shep_wait",
+  "shep_question",
+  "shep_question_withdraw",
+]);
+const knowsTool = (tool: string) => tool === "bash" || tool === "edit" || tool === "write" || knownTools.has(tool);
+const unknownToolAsk = (tool: string) =>
+  tool === "powershell"
+    ? "The guard cannot read PowerShell yet, so it did not check this command. Allow it?"
+    : `The guard does not know the ${tool} tool, so it cannot tell what this call runs or changes. Allow it?`;
+const unknownToolHeadless = (tool: string) =>
+  `The guard cannot read what the ${tool} tool runs, and a headless run has no one to ask. Use bash, read, edit or write, or put what you need in your report.`;
+const unknownToolShep = (tool: string) =>
+  `The guard cannot read what the ${tool} tool runs, and Shep's session never waits on a confirm. Use bash, or leave it to the person.`;
+
 const allow: GuardDecision = { action: "allow" };
 const block = (reason: string): GuardDecision => ({ action: "block", reason });
 const ask = (reason: string): GuardDecision => ({ action: "ask", reason });
@@ -3729,7 +3755,20 @@ export function decideTool(
     if (path && input.tmpdir && inTmp(path, input.tmpdir)) return warn(tmpWrite(input.tmpdir));
   }
   if (tool === "bash") return input.role === "discuss" ? block(discussOnly) : decideBash(command ?? "", input);
-  return allow;
+  if (knowsTool(tool)) return allow;
+  // A tool the guard cannot read (Pi's powershell, an MCP or extension tool) could run a
+  // command it never sees, so the person says yes first.
+  if (input.role === "discuss") return block(discussOnly);
+  if (readOnlyRole(input.role)) return block(readOnly);
+  if (input.role === "shep" || input.role === "shep-bg") return block(unknownToolShep(tool));
+  return askOr(input, unknownToolAsk(tool), unknownToolHeadless(tool));
+}
+
+// What a desk's prompt shows of a call to a tool the guard does not know: powershell's
+// command, or the tool's input.
+function callText(tool: string, input: unknown): string {
+  const command = (input as { command?: unknown } | undefined)?.command;
+  return tool === "powershell" && typeof command === "string" ? command : (JSON.stringify(input) ?? "");
 }
 
 // Where a plain git push to a scratch repo goes (bercail-zjjy), read before it runs: the
@@ -5653,7 +5692,9 @@ export default function (pi: ExtensionAPI) {
         pushed.set(event.toolCallId, token);
       }
     }
-    const logged = command ?? input.path ?? "";
+    const shown = command ?? (knowsTool(event.toolName) ? (input.path ?? "") : callText(event.toolName, input));
+    // Another tool's input may hold a token in any field: the log keeps its name only.
+    const logged = knowsTool(event.toolName) || event.toolName === "powershell" ? shown : "";
     // Shep never waits on a confirm: an ask runs with no card where its repo opts in
     // (shep_may_run), goes to a worker, or is refused. Only a call alone in its message runs
     // that way, so nothing else Shep runs beside it moves what was read.
@@ -5678,7 +5719,7 @@ export default function (pi: ExtensionAPI) {
     };
     if (decision.action === "ask") {
       if (!ctx.hasUI) return refuse(headless);
-      const prompt = deskPromptOf(guardInput.role, ctx, event.toolName, logged, decision.reason);
+      const prompt = deskPromptOf(guardInput.role, ctx, event.toolName, shown, decision.reason);
       const asked = prompt
         ? await confirmOrAnswer(ctx.ui.confirm.bind(ctx.ui), "Allow this command?", prompt)
         : { yes: await ctx.ui.confirm("Allow this command?", decision.reason) };
