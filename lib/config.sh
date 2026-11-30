@@ -686,7 +686,12 @@ deploy_compiled() {
   fi
   if [[ ! -f "$src/src/main.ts" || ! -x "$src/node_modules/.bin/vp" ]] || ! node="$(node --version 2>/dev/null)"; then
     run rm -rf "$dest"
-    warn "$src has no compiled bercail, and no node and npm ci to bundle one, so bercail job, shep task and shep runtime will not run: npm ci in $src, then install again, or install a release with mise use -g packslip:github.com/simoncrypta/bercail"
+    if [[ "$src" -ef "$BERCAIL_RELEASE_DIR" ]]; then
+      # GitHub's source archive: what v0.15.0 to v0.21.0 update from, and a branch or sha in BERCAIL_REF.
+      warn "$src has no compiled bercail, so bercail job, shep task and shep runtime will not run: run bercail update again without BERCAIL_REF or BERCAIL_ARCHIVE_URL, which downloads the latest release's bercail.tar.gz with it"
+    else
+      warn "$src has no compiled bercail, and no node and npm ci to bundle one, so bercail job, shep task and shep runtime will not run: npm ci in $src, then install again, or install a release with mise use -g packslip:github.com/simoncrypta/bercail"
+    fi
     return 0
   fi
   if [[ "$DRY_RUN" -eq 1 ]]; then

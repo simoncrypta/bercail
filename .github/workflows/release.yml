@@ -8,7 +8,7 @@ name: Release
 # bercail has run on its own OS (smoke).
 # The GitHub release it creates is also what the curl installer reads: bercail.dev
 # serves install.sh from the latest release's tag, and install.sh unpacks that
-# tag's source archive.
+# release's bercail.tar.gz, so the curl install gets its compiled bercail too.
 # Run by hand from the Actions tab, it builds and smoke-tests that ref and
 # releases nothing, even on a tag.
 

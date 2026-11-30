@@ -1,8 +1,9 @@
 #!/usr/bin/env bats
 # A piped install.sh and a curl install's `bercail update` take every file from
-# one tagged commit, as one archive: the latest release, never master unless
-# BERCAIL_REF says so. curl is a stand-in that serves this checkout as that
-# archive and logs each URL.
+# one tagged commit, as one archive: the latest release's bercail.tar.gz, never
+# master unless BERCAIL_REF says so. curl is a stand-in that serves this
+# checkout as that archive, and as GitHub's source archive of any ref, and logs
+# each URL.
 
 setup() {
   load test_helper
@@ -13,6 +14,7 @@ setup() {
   hash -r
   unset BERCAIL_REF BERCAIL_ARCHIVE_URL INSTALL_SRC
   ARCHIVE="https://github.com/simoncrypta/bercail/archive"
+  ASSET="https://github.com/simoncrypta/bercail/releases/download"
   RELEASE="$HOME/.local/share/bercail/release"
   LOG="$BATS_TEST_TMPDIR/curl.log"
   OUT="$BATS_TEST_TMPDIR/out"
@@ -20,6 +22,14 @@ setup() {
   (cd "$ROOT" && git ls-files -co --exclude-standard \
     | while IFS= read -r f; do [[ -e "$f" ]] && printf '%s\0' "$f"; done \
     | tar --null -T - --transform 's,^,bercail-9.9.0/,S' -czf "$BATS_TEST_TMPDIR/tree.tar.gz")
+  # A release's bercail.tar.gz, as packaging/build.sh packs it: no top folder,
+  # the marker that mise or packslip owns the command, and the compiled bercail.
+  mkdir -p "$BATS_TEST_TMPDIR/asset"
+  tar -xzf "$BATS_TEST_TMPDIR/tree.tar.gz" -C "$BATS_TEST_TMPDIR/asset" --strip-components=1
+  : >"$BATS_TEST_TMPDIR/asset/.bercail-package"
+  mkdir -p "$BATS_TEST_TMPDIR/asset/libexec"
+  echo 'console.log("release bundle")' >"$BATS_TEST_TMPDIR/asset/libexec/bercail.mjs"
+  (cd "$BATS_TEST_TMPDIR/asset" && ls -A | tar -czf "$BATS_TEST_TMPDIR/asset.tar.gz" -T -)
   # LATEST_TAG: where github.com redirects /releases/latest; empty fails the lookup.
   # BROKEN_ARCHIVE: the download ends early.
   cat >"$BATS_TEST_TMPDIR/bin/curl" <<EOF
@@ -38,6 +48,9 @@ case "\$url" in
   https://github.com/simoncrypta/bercail/releases/latest)
     [[ -n "\${LATEST_TAG:-}" && "\$fmt" == '%{redirect_url}' ]] || exit 22
     printf 'https://github.com/simoncrypta/bercail/releases/tag/%s' "\$LATEST_TAG" ;;
+  $ASSET/v9.9.0/bercail.tar.gz|$ASSET/v9.8.0/bercail.tar.gz|$ASSET/v0.14.0/bercail.tar.gz)
+    if [[ -n "\${BROKEN_ARCHIVE:-}" ]]; then head -c 2000 "$BATS_TEST_TMPDIR/asset.tar.gz" >"\$out"; exit 18; fi
+    cp "$BATS_TEST_TMPDIR/asset.tar.gz" "\$out" ;;
   $ARCHIVE/*.tar.gz|https://mirror.test/bercail.tar.gz)
     if [[ -n "\${BROKEN_ARCHIVE:-}" ]]; then head -c 2000 "$BATS_TEST_TMPDIR/tree.tar.gz" >"\$out"; exit 18; fi
     cp "$BATS_TEST_TMPDIR/tree.tar.gz" "\$out" ;;
@@ -81,14 +94,26 @@ remote_update() {
 @test "piped install.sh unpacks the latest release's archive and loads its libs from it" {
   LATEST_TAG=v9.9.0 piped_install || fail "unpinned install: $(cat "$OUT")"
   grep -q '^Install (curl' "$OUT" || fail "install.sh did not load its libs: $(cat "$OUT")"
-  grep -qxF "bercail: installing from $ARCHIVE/v9.9.0.tar.gz" "$OUT" || fail "no source line: $(cat "$OUT")"
-  expect_tree_from "$ARCHIVE/v9.9.0.tar.gz" "unpinned"
+  grep -qxF "bercail: installing from $ASSET/v9.9.0/bercail.tar.gz" "$OUT" || fail "no source line: $(cat "$OUT")"
+  expect_tree_from "$ASSET/v9.9.0/bercail.tar.gz" "unpinned"
+}
+
+# The compiled bercail is what bercail job and shep task run (run_compiled in
+# lib/common.sh); GitHub's source archive has none.
+@test "a release tag's archive brings the compiled bercail, and the install, not mise, owns the command" {
+  LATEST_TAG=v9.9.0 piped_install || fail "install: $(cat "$OUT")"
+  [[ -f "$RELEASE/libexec/bercail.mjs" ]] || fail "install: no compiled bercail in $(ls -A "$RELEASE")"
+  [[ ! -e "$RELEASE/.bercail-package" ]] || fail "install: the release tree still says mise or packslip owns the command"
+  rm -rf "$RELEASE"
+  BERCAIL_REF=v9.9.0 remote_update || fail "update: $(cat "$OUT")"
+  expect_tree_from "$ASSET/v9.9.0/bercail.tar.gz" "update BERCAIL_REF=v9.9.0"
+  [[ -f "$RELEASE/libexec/bercail.mjs" && ! -e "$RELEASE/.bercail-package" ]] || fail "update: $(ls -A "$RELEASE")"
 }
 
 @test "install.sh pinned by bercail.dev reads only its own tag" {
   pinned_install
   LATEST_TAG=v9.9.0 piped_install "$BATS_TEST_TMPDIR/pinned.sh" || fail "pinned install: $(cat "$OUT")"
-  expect_tree_from "$ARCHIVE/v9.8.0.tar.gz" "pinned"
+  expect_tree_from "$ASSET/v9.8.0/bercail.tar.gz" "pinned"
   if grep -q 'releases/latest' "$LOG"; then
     fail "a pinned install.sh looked the release up again: $(cat "$LOG")"
   fi
@@ -103,21 +128,29 @@ remote_update() {
   expect_tree_from "https://mirror.test/bercail.tar.gz" "BERCAIL_ARCHIVE_URL"
 }
 
+# Branches here are named like v018-post-pi16: only vX.Y.Z is a release with an asset.
+@test "a branch whose name starts with v installs and updates from its source archive, not a release" {
+  BERCAIL_REF=v018-post-pi16 piped_install || fail "install: $(cat "$OUT")"
+  expect_tree_from "$ARCHIVE/v018-post-pi16.tar.gz" "install BERCAIL_REF=v018-post-pi16"
+  BERCAIL_REF=v018-post-pi16 remote_update || fail "update: $(cat "$OUT")"
+  expect_tree_from "$ARCHIVE/v018-post-pi16.tar.gz" "update BERCAIL_REF=v018-post-pi16"
+}
+
 @test "no release found stops the install instead of reading master" {
   if LATEST_TAG="" piped_install; then fail "install went on without a release: $(cat "$OUT")"; fi
   grep -q 'BERCAIL_REF=<tag>' "$OUT" || fail "the error should name the override: $(cat "$OUT")"
-  if grep -qF "$ARCHIVE/" "$LOG"; then fail "fetched an archive without a release: $(cat "$LOG")"; fi
+  if grep -v 'releases/latest' "$LOG"; then fail "fetched an archive without a release"; fi
 }
 
 @test "a download that ends early stops the install and leaves no tree" {
   if LATEST_TAG=v9.9.0 BROKEN_ARCHIVE=1 piped_install; then fail "install went on: $(cat "$OUT")"; fi
-  grep -q "could not download bercail from $ARCHIVE/v9.9.0.tar.gz" "$OUT" || fail "no word on the download: $(cat "$OUT")"
+  grep -q "could not download bercail from $ASSET/v9.9.0/bercail.tar.gz" "$OUT" || fail "no word on the download: $(cat "$OUT")"
   [[ -z "$(ls -A "$HOME/.local/share/bercail")" ]] || fail "left behind: $(ls -A "$HOME/.local/share/bercail")"
 }
 
 @test "install.sh refuses v0.14.0's archive, which it cannot install, and names that tag's own install.sh" {
   git -C "$ROOT" rev-parse -q --verify refs/tags/v0.14.0 >/dev/null || fail "release tag v0.14.0 is missing: git -C $ROOT fetch --tags"
-  git -C "$ROOT" archive --prefix=bercail-0.14.0/ -o "$BATS_TEST_TMPDIR/tree.tar.gz" v0.14.0
+  git -C "$ROOT" archive -o "$BATS_TEST_TMPDIR/asset.tar.gz" v0.14.0
   if BERCAIL_REF=v0.14.0 piped_install; then fail "install went on with v0.14.0: $(cat "$OUT")"; fi
   grep -qF 'raw.githubusercontent.com/simoncrypta/bercail/<tag>/install.sh' "$OUT" || fail "no way out named: $(cat "$OUT")"
   [[ -z "$(ls -A "$HOME/.local/share/bercail")" ]] || fail "left behind: $(ls -A "$HOME/.local/share/bercail")"
@@ -127,7 +160,7 @@ remote_update() {
   mkdir -p "$RELEASE/lib"
   : >"$RELEASE/lib/gone-in-this-release.sh"
   LATEST_TAG=v9.9.0 remote_update || fail "update: $(cat "$OUT")"
-  expect_tree_from "$ARCHIVE/v9.9.0.tar.gz" "update"
+  expect_tree_from "$ASSET/v9.9.0/bercail.tar.gz" "update"
   [[ "$(grep -c 'releases/latest' "$LOG")" == 1 ]] || fail "update should look the release up once: $(cat "$LOG")"
   [[ ! -e "$RELEASE/lib/gone-in-this-release.sh" ]] || fail "a file the release dropped stays in the tree"
   LATEST_TAG=v9.9.0 BERCAIL_REF=master remote_update || fail "update BERCAIL_REF: $(cat "$OUT")"
@@ -139,7 +172,7 @@ remote_update() {
   : >"$RELEASE/the-last-release"
   if LATEST_TAG="" remote_update; then fail "update went on without a release: $(cat "$OUT")"; fi
   grep -q 'BERCAIL_REF=<tag>' "$OUT" || fail "update error should name the override: $(cat "$OUT")"
-  if grep -qF "$ARCHIVE/" "$LOG"; then fail "update fetched an archive without a release: $(cat "$LOG")"; fi
+  if grep -v 'releases/latest' "$LOG"; then fail "update fetched an archive without a release"; fi
   if LATEST_TAG=v9.9.0 BROKEN_ARCHIVE=1 remote_update; then fail "update went on with half an archive: $(cat "$OUT")"; fi
   grep -q 'could not download bercail' "$OUT" || fail "no word on the download: $(cat "$OUT")"
   [[ "$(ls -A "$RELEASE")" == the-last-release ]] || fail "the tree it had is gone: $(ls -A "$RELEASE")"

@@ -208,20 +208,26 @@ latest_release_tag() {
 
 # A curl install's files come from one commit, as one archive: BERCAIL_ARCHIVE_URL,
 # else BERCAIL_REF (a tag, branch, or sha), else the latest release. Never master
-# by default: master is unreleased trunk. Unpacks it over BERCAIL_RELEASE_DIR.
+# by default: master is unreleased trunk. A release tag's (vX.Y.Z) archive is its
+# portable bercail.tar.gz, which carries the compiled bercail (libexec/bercail.mjs);
+# a branch or sha, v018-post-pi16 included, has only GitHub's source archive, under
+# one top folder. Unpacks it over BERCAIL_RELEASE_DIR.
 fetch_release_tree() {
-  local ref="${BERCAIL_REF:-}" url tmp
+  local ref="${BERCAIL_REF:-}" url tmp strip=1
   if [[ -z "${BERCAIL_ARCHIVE_URL:-}" && -z "$ref" ]] && ! ref="$(latest_release_tag)"; then
     warn "cannot find the latest bercail release on github.com; retry, or pick one with BERCAIL_REF=<tag>"
     return 1
   fi
   url="${BERCAIL_ARCHIVE_URL:-$BERCAIL_UPSTREAM/archive/$ref.tar.gz}"
+  if [[ -z "${BERCAIL_ARCHIVE_URL:-}" && "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    url="$BERCAIL_UPSTREAM/releases/download/$ref/bercail.tar.gz" strip=0
+  fi
   info "download: $url"
   ensure_dir "$BERCAIL_SHARE_DIR"
   # Beside the tree it replaces, so a failed download leaves that one whole.
   tmp="$(mktemp -d "$BERCAIL_SHARE_DIR/release.XXXXXX")"
   if ! curl -fsSL "$url" -o "$tmp/archive.tar.gz" \
-    || ! tar -xzf "$tmp/archive.tar.gz" -C "$tmp" --strip-components=1; then
+    || ! tar -xzf "$tmp/archive.tar.gz" -C "$tmp" --strip-components="$strip"; then
     rm -rf "$tmp"
     warn "could not download bercail from $url; retry, or pick a release with BERCAIL_REF=<tag>"
     return 1
@@ -234,7 +240,8 @@ fetch_release_tree() {
     warn "$url is not a bercail release that updates from an archive (v0.14.0 and older are not); install an older one with its own install.sh: curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/<tag>/install.sh | BERCAIL_REF=<tag> bash"
     return 1
   fi
-  rm -rf "$tmp/archive.tar.gz" "$BERCAIL_RELEASE_DIR"
+  # The release's marker says mise or packslip owns the command; here the install does.
+  rm -rf "$tmp/archive.tar.gz" "$tmp/.bercail-package" "$BERCAIL_RELEASE_DIR"
   mv "$tmp" "$BERCAIL_RELEASE_DIR"
 }
 

@@ -259,6 +259,88 @@ reload_config() {
   [[ "$(grep -cx archive.tar.gz "$box/curl.log")" == 2 ]] || fail "the update did not download: $(cat "$box/curl.log")"
 }
 
+# The stand-in curl answers as github.com does for release v9.9.0 of this tree:
+# /releases/latest names the tag, the release has packaging/build.sh's portable
+# bercail.tar.gz, with src/ bundled for node by vp pack (needs npm ci here), and
+# /archive/ has the tag's source, under one top folder.
+serve_github_release() {
+  local gh=https://github.com/simoncrypta/bercail
+  [[ -d "$ROOT/node_modules/effect" && -x "$ROOT/node_modules/.bin/vp" ]] || unavailable "no npm ci in $ROOT" || return
+  this_tree "$box/asset"
+  : >"$box/asset/.bercail-package"
+  (cd "$ROOT" && node_modules/.bin/vp pack src/main.ts --no-config -f esm --platform node -d "$box/bundle") >"$box/pack.log" 2>&1 \
+    || fail "vp pack: $(tail -5 "$box/pack.log")" || return
+  mkdir -p "$box/asset/libexec"
+  cp "$box/bundle/main.mjs" "$box/asset/libexec/bercail.mjs"
+  (cd "$box/asset" && ls -A | tar -czf "$box/bercail.tar.gz" -T -)
+  this_tree "$box/bercail-9.9.0"
+  tar -czf "$box/source.tar.gz" -C "$box" bercail-9.9.0
+  cat >"$TOOLS/curl" <<EOF
+#!/bin/sh
+url= dest=
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    -o) dest="\$2"; shift ;;
+    http*) url="\$1" ;;
+  esac
+  shift
+done
+echo "\$url" >>"$box/curl.log"
+case "\$url" in
+  $gh/releases/latest) printf '$gh/releases/tag/v9.9.0' ;;
+  $gh/releases/download/v9.9.0/bercail.tar.gz) cp "$box/bercail.tar.gz" "\$dest" ;;
+  $gh/archive/v9.9.0.tar.gz) cp "$box/source.tar.gz" "\$dest" ;;
+  *) exit 22 ;;
+esac
+EOF
+  chmod +x "$TOOLS/curl"
+}
+
+# Stand-ins for what job list and dispatch read: no trails, no beads issues but
+# app-1, no terminals. Each logs its argv to $box/calls.
+stand_in_job_tools() {
+  printf '#!/bin/sh\necho "entire $*" >>%q\necho %q\n' "$box/calls" '{"items":[]}' >"$TOOLS/entire"
+  cat >"$TOOLS/bd" <<EOF
+#!/bin/sh
+echo "bd \$*" >>"$box/calls"
+case "\$1" in
+  show) echo '{"id":"app-1","title":"Repair login","status":"open","metadata":{}}' ;;
+  list) echo '[]' ;;
+  *) exit 2 ;;
+esac
+EOF
+  printf '#!/bin/sh\necho "hc $*" >>%q\n[ "$1" = ls ] && echo %q\n' "$box/calls" '{"terminals":[]}' >"$TOOLS/hc"
+  chmod +x "$TOOLS/"{entire,bd,hc}
+}
+
+@test "a curl install of a release runs bercail job list and shep task dispatch on the compiled bercail it brought" {
+  need node
+  cp "$BATS_TEST_TMPDIR/bin/node" "$TOOLS/node"
+  box="$BATS_TEST_TMPDIR/gh" home="$BATS_TEST_TMPDIR/gh/home"
+  mkdir -p "$home/run" "$home/.config/hypr"
+  : >"$home/.config/hypr/bindings.conf"
+  serve_github_release
+  local out bare=(env -i HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="$home/run" PATH="$TOOLS" TERM=dumb)
+  # Not in_home: it gives the command /dev/null for stdin.
+  "${bare[@]}" bash -s -- --yes <"$ROOT/install.sh" >"$box/install.log" 2>&1 \
+    || { tail -20 "$box/install.log"; fail "the piped install failed"; }
+  [[ -f "$home/.local/share/bercail/libexec/bercail.mjs" ]] \
+    || fail "no compiled bercail deployed: $(cat "$box/curl.log"; grep -i compiled "$box/install.log")"
+  cmp -s "$ROOT/bin/bercail" "$home/.local/bin/bercail" || fail "the install took the release for a mise package"
+  stand_in_job_tools
+  git_init "$box/repo"
+  git -C "$box/repo" remote add origin https://github.com/o/app.git
+  out="$(cd "$box/repo" && in_home "$home" bash "$home/.local/bin/bercail" job list --repo "$box/repo" --json 2>&1)" \
+    || fail "job list: $out"
+  [[ "$out" == "[]" ]] || fail "job list: $out"
+  grep -q '^entire trail list ' "$box/calls" || fail "job list read no trails: $(cat "$box/calls")"
+  out="$(jq -nc --arg repo "$box/repo" \
+      '{repo:$repo,issue:"app-1",target:"task:app-1",requestId:"r1",stage:"bstack",branch:"fresh",message:"Build the login"}' \
+    | "${bare[@]}" bash "$home/.local/bin/bercail" shep task dispatch --dry-run 2>&1)" || fail "dispatch: $out"
+  jq -e '.dry_run and .status == "would-start" and .spawn[0:4] == ["--branch","fresh","--stage","bstack"]' <<<"$out" \
+    || fail "dispatch: $out"
+}
+
 @test "an update refuses an archive of v0.14.0 or of half a tree, and keeps the release it had" {
   need_tag v0.14.0
   install_release this

@@ -7,10 +7,12 @@ BERCAIL_RELEASE=""
 # A piped install reads every file from one commit, as one archive:
 # BERCAIL_ARCHIVE_URL, else BERCAIL_REF (a tag, branch, or sha), else the release
 # pinned above, else the latest release. Never master by default: master is
-# unreleased trunk. Unpacks it where bercail update will replace it, and prints
-# that path.
+# unreleased trunk. A release tag's (vX.Y.Z) archive is its portable bercail.tar.gz,
+# which carries the compiled bercail; a branch or sha, v018-post-pi16 included,
+# has only GitHub's source archive, under one top folder. Unpacks it where bercail update will replace it, and
+# prints that path.
 fetch_release_tree() {
-  local ref="${BERCAIL_REF:-$BERCAIL_RELEASE}" url share="$HOME/.local/share/bercail" tmp
+  local ref="${BERCAIL_REF:-$BERCAIL_RELEASE}" url share="$HOME/.local/share/bercail" tmp strip=1
   if [[ -z "${BERCAIL_ARCHIVE_URL:-}" && -z "$ref" ]]; then
     url="$(curl -fsSI -o /dev/null -w '%{redirect_url}' https://github.com/simoncrypta/bercail/releases/latest)" || url=""
     ref="${url##*/releases/tag/}"
@@ -20,11 +22,14 @@ fetch_release_tree() {
     fi
   fi
   url="${BERCAIL_ARCHIVE_URL:-https://github.com/simoncrypta/bercail/archive/$ref.tar.gz}"
+  if [[ -z "${BERCAIL_ARCHIVE_URL:-}" && "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    url="https://github.com/simoncrypta/bercail/releases/download/$ref/bercail.tar.gz" strip=0
+  fi
   printf 'bercail: installing from %s\n' "$url" >&2
   mkdir -p "$share"
   tmp="$(mktemp -d "$share/release.XXXXXX")"
   if ! curl -fsSL "$url" -o "$tmp/archive.tar.gz" \
-    || ! tar -xzf "$tmp/archive.tar.gz" -C "$tmp" --strip-components=1; then
+    || ! tar -xzf "$tmp/archive.tar.gz" -C "$tmp" --strip-components="$strip"; then
     rm -rf "$tmp"
     printf 'error: could not download bercail from %s; retry, or pick a release with BERCAIL_REF=<tag>\n' "$url" >&2
     return 1
@@ -36,7 +41,8 @@ fetch_release_tree() {
     printf 'error: %s is not a bercail release that installs from an archive (v0.14.0 and older are not); install an older one with its own install.sh: curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/<tag>/install.sh | BERCAIL_REF=<tag> bash\n' "$url" >&2
     return 1
   fi
-  rm -rf "$tmp/archive.tar.gz" "$share/release"
+  # The release's marker says mise or packslip owns the command; here the install does.
+  rm -rf "$tmp/archive.tar.gz" "$tmp/.bercail-package" "$share/release"
   mv "$tmp" "$share/release"
   printf '%s' "$share/release"
 }
