@@ -99,7 +99,12 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'bercail'
           New-Item -ItemType Directory -Force $dir | Out-Null
           & "$env:SystemRoot\System32\tar.exe" -xf "dist\$env:ARCHIVE" -C $dir
-          Add-Content $env:GITHUB_PATH (Join-Path $dir 'bin')
+          $bin = Join-Path $dir 'bin'
+          Add-Content $env:GITHUB_PATH $bin
+          # On the user's PATH too, as an install puts it: hc builds a Windows
+          # terminal's PATH from the registry, not from the PATH it was given.
+          $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+          [Environment]::SetEnvironmentVariable('Path', $(if ($user) { "$user;$bin" } else { $bin }), 'User')
           Invoke-RestMethod https://releases.herdr.dev/core/install.ps1 | Invoke-Expression
           Add-Content $env:GITHUB_PATH (Join-Path $env:LOCALAPPDATA 'Programs\herdr-core')
       - name: bercail version, spawned directly and from hc run
