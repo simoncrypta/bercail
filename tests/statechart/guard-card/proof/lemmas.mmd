@@ -1,0 +1,20 @@
+---
+title: "safe - lemmas"
+---
+flowchart TD
+  n0("Every rule holds in every reachable state, for any number of…<br/>safe")
+  n1["The first state keeps it.<br/>inv_init"]
+  n2["Every reachable state keeps it.<br/>inv_reachable"]
+  n3["Every step keeps it.<br/>inv_step"]
+  n0 --> n2
+  n2 --> n1
+  n2 --> n3
+  subgraph lg ["Legend"]
+    lg0["Theorem"]
+    lg1["Arrows mean uses"]
+  end
+  classDef target fill:#e8f2ff,stroke:#1680f3,stroke-width:2.5px,color:#0d4ea6
+  classDef note fill:#fafafa,stroke:#d4d4d8,stroke-width:1px,color:#52525b
+  class n0 target
+  class lg0 target
+  class lg1 note

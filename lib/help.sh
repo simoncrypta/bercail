@@ -225,9 +225,9 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   /handoff, /bstack-setup, /how, /why, /unslop, /autopilot (a PR to green;
   pushes, never merges), /pr-review (bercail review-pr's read-only decisions
   pass), /statechart.
-  Settings: [bstack] in config.toml. statechart = true installs tla-ts (npm)
-  and the statechart skill: TLA+ models of stateful changes, checked with
-  tla-ts and replayed on the real code.
+  Settings: [bstack] in config.toml. statechart = true installs tla-ts (npm),
+  Lean 4 (mise) and the statechart skill: TLA+ models of stateful changes,
+  checked with tla-ts, proved in Lean, and replayed on the real code.
   Pi >=1.5.1 with pi-claude-bridge@0.13.1. Claude uses claude auth login; GPT
   uses /login openai in pi. bercail update renders
   ~/.local/share/bercail/pi/ and herdr-core templates, and sets a 40k compaction
@@ -283,7 +283,7 @@ Config:
   ~/.agents/skills/describe/                  the change description standard: PR body or commit message
   ~/.agents/skills/statechart/                TLA+ statecharts with tla-ts ([bstack] statechart = true)
   ~/.local/share/bercail/statechart/          tla-ts, from bercail's lockfile
-  ~/.local/share/bercail/statechart.env       where tla-ts is, for the statechart skill
+  ~/.local/share/bercail/statechart.env       where tla-ts and Lean are, for the statechart skill
   ~/.local/state/bercail/desk-sessions/       which session runs in which desk
   ~/.cache/bercail/scratch/                   each agent run's TMPDIR, removed when it ends
   ~/.local/share/bercail/pi/                  bstack's Pi profile

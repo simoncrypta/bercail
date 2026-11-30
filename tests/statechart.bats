@@ -1,10 +1,10 @@
 #!/usr/bin/env bats
 # The statechart skill: [bstack] statechart installs tla-ts from bercail's
-# lockfile and deploys the skill only when on, and its wrapper never installs,
-# reads statechart.env as data, runs upstream's command on tla-ts through a java
-# shim (or on TLC when TLA2TOOLS and JAVA are both set), bounds each run, and
-# writes the post for Pi's chat. Each @test is its own HOME; npm, node and
-# upstream's command are stand-ins.
+# lockfile and Lean 4 with mise, and deploys the skill only when on, and its
+# wrapper never installs, reads statechart.env as data, runs upstream's command on
+# tla-ts through a java shim (or on TLC when TLA2TOOLS and JAVA are both set) and a
+# .lean file on bercail's Lean, bounds each run, and writes the post for Pi's chat.
+# Each @test is its own HOME; npm, mise, node and upstream's command are stand-ins.
 
 # shellcheck disable=SC2016 # single-quoted text is stand-in code.
 # shellcheck disable=SC2034 # DRY_RUN and friends are read by the sourced libs.
@@ -66,6 +66,30 @@ statechart_on() {
   printf '[bstack]\nstatechart = true\n' >"$CONFIG"
 }
 
+# mise: logs each call; install unpacks a Lean (bin/lean, bin/lake) where
+# where then finds it.
+mise_stub() {
+  LEAN="$BATS_TEST_TMPDIR/mise/lean"
+  cat >"$BIN/mise" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$BATS_TEST_TMPDIR/mise.log"
+root="$BATS_TEST_TMPDIR/mise/lean"
+case "$1" in
+  where)
+    [ -x "$root/bin/lean" ] || { echo "mise ERROR $2 not installed" >&2; exit 1; }
+    echo "$root"
+    ;;
+  install)
+    [ -z "${MISE_FAIL:-}" ] || { echo "mise ERROR HTTP 404 lean-4.34.1-linux.zip" >&2; exit 1; }
+    mkdir -p "$root/bin" && printf '#!/bin/sh\n' >"$root/bin/lean" && cp "$root/bin/lean" "$root/bin/lake"
+    chmod +x "$root/bin/lean" "$root/bin/lake"
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$BIN/mise"
+}
+
 @test "with statechart off, nothing is installed and statechart.env goes" {
   libs
   printf 'TLA_TS=/old/cli.js\n' >"$ENV_FILE"
@@ -123,11 +147,14 @@ statechart_on() {
 }
 
 @test "a dry run installs nothing and writes no statechart.env" {
+  need node
   libs
   statechart_on
+  mise_stub
   DRY_RUN=1
   PATH="$BIN:$SYS" ensure_statechart_tools
   [[ ! -e "$BATS_TEST_TMPDIR/npm.log" ]] || fail "npm ran: $(cat "$BATS_TEST_TMPDIR/npm.log")"
+  ! grep -q '^install ' "$BATS_TEST_TMPDIR/mise.log" || fail "mise installed: $(cat "$BATS_TEST_TMPDIR/mise.log")"
   [[ ! -e "$ENV_FILE" && ! -e "$STATECHART_DIR" ]] || fail "it wrote under $HOME/.local/share/bercail"
 }
 
@@ -159,6 +186,48 @@ statechart_on() {
   [[ "$status" -eq 1 ]] || fail "exit $status: $output"
   [[ "$output" == *"install Node.js"*"bercail reconfigure"* ]] || fail "no fix in: $output"
   [[ ! -e "$ENV_FILE" ]] || fail "statechart.env was written"
+}
+
+@test "with statechart on and mise, Lean is installed from the release upstream pins by sha256, and statechart.env names its root" {
+  need node
+  libs
+  statechart_on
+  mise_stub
+  PATH="$BIN:$SYS" ensure_statechart_tools
+  grep -qE '^install http:lean\[url=https://github\.com/leanprover/lean4/releases/download/v4\.34\.1/lean-4\.34\.1-[a-z0-9_]+\.zip,checksum=sha256:[0-9a-f]{64}\]@4\.34\.1$' \
+    "$BATS_TEST_TMPDIR/mise.log" || fail "mise: $(cat "$BATS_TEST_TMPDIR/mise.log")"
+  [[ "$(cat "$ENV_FILE")" == "TLA_TS=$CLI"$'\n'"LEAN_SYSROOT=$LEAN" ]] || fail "statechart.env: $(cat "$ENV_FILE")"
+}
+
+@test "a Lean mise already has is not installed again" {
+  need node
+  libs
+  statechart_on
+  mise_stub
+  PATH="$BIN:$SYS" ensure_statechart_tools
+  rm "$BATS_TEST_TMPDIR/mise.log"
+  PATH="$BIN:$SYS" ensure_statechart_tools
+  ! grep -q '^install ' "$BATS_TEST_TMPDIR/mise.log" || fail "mise installed again: $(cat "$BATS_TEST_TMPDIR/mise.log")"
+  [[ "$(cat "$ENV_FILE")" == *"LEAN_SYSROOT=$LEAN" ]] || fail "statechart.env: $(cat "$ENV_FILE")"
+}
+
+@test "with no mise, statechart.env names tla-ts alone, and the warning says the TLA+ check works without Lean" {
+  statechart_on
+  run env PATH="$BIN:$SYS" bash -c 'for l in common detect deps config; do source "$1/lib/$l.sh"; done; INSTALL_SRC="$1" ensure_statechart_tools' _ "$ROOT"
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$output" == *"no Lean 4"*"TLA+ check works without it"*"install mise"*"bercail reconfigure"* ]] || fail "no fix in: $output"
+  [[ "$(cat "$ENV_FILE")" == "TLA_TS=$CLI" ]] || fail "statechart.env: $(cat "$ENV_FILE")"
+}
+
+@test "a failed mise install keeps mise's error visible and writes tla-ts alone to statechart.env" {
+  need node
+  statechart_on
+  mise_stub
+  run env PATH="$BIN:$SYS" MISE_FAIL=1 \
+    bash -c 'for l in common detect deps config; do source "$1/lib/$l.sh"; done; INSTALL_SRC="$1" ensure_statechart_tools' _ "$ROOT"
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$output" == *"mise ERROR HTTP 404"* && "$output" == *"TLA+ check works without it"*"bercail reconfigure"* ]] || fail "no error and fix: $output"
+  [[ "$(cat "$ENV_FILE")" == "TLA_TS=$CLI" ]] || fail "statechart.env: $(cat "$ENV_FILE")"
 }
 
 @test "bercail's statechart lockfile pins the tla-ts lib/deps.json knows, each package by its sha512" {
@@ -216,7 +285,7 @@ statechart_on() {
   [[ " ${BSTACK_PI_ARGV[*]} " == *" --skill $AGENTS_SKILLS_DIR/statechart "* ]] || fail "on, yet: ${BSTACK_PI_ARGV[*]}"
 }
 
-@test "doctor names statechart's missing tla-ts or node only while statechart is on" {
+@test "doctor names statechart's missing tla-ts, node or Lean only while statechart is on" {
   libs
   local out rc=0
   out="$(_doctor_statechart)" || rc=$?
@@ -233,7 +302,13 @@ statechart_on() {
   ln -s "$BIN/npm" "$SYS/node"
   rc=0
   out="$(PATH="$SYS" _doctor_statechart)" || rc=$?
-  [[ "$rc" -eq 0 && "$out" == *"ok  statechart (tla-ts $CLI)"* ]] || fail "on: exit $rc, $out"
+  [[ "$rc" -eq 1 && "$out" == *"missing  statechart's Lean 4"*"TLA+ check works without it"* ]] || fail "on, no Lean: exit $rc, $out"
+  local lean="$BATS_TEST_TMPDIR/lean"
+  mkdir -p "$lean/bin" && printf '#!/bin/sh\n' >"$lean/bin/lean" && cp "$lean/bin/lean" "$lean/bin/lake" && chmod +x "$lean"/bin/*
+  printf 'TLA_TS=%s\nLEAN_SYSROOT=%s\n' "$CLI" "$lean" >"$ENV_FILE"
+  rc=0
+  out="$(PATH="$SYS" _doctor_statechart)" || rc=$?
+  [[ "$rc" -eq 0 && "$out" == *"ok  statechart (tla-ts $CLI; Lean $lean)"* ]] || fail "on: exit $rc, $out"
 }
 
 @test "doctor counts [bstack] statechart as a key bercail reads" {
@@ -255,7 +330,8 @@ wrapper() {
     "$ROOT/skills/statechart/scripts/pi-chart.mjs" "$W/"
   cat >"$W/statechart" <<'SH'
 #!/bin/sh
-printf 'TLA2TOOLS=%s JAVA=%s TLA_TS=%s\n' "$TLA2TOOLS" "$JAVA" "${TLA_TS:-}" >"$BATS_TEST_TMPDIR/upstream.env"
+printf 'TLA2TOOLS=%s JAVA=%s TLA_TS=%s\n' "${TLA2TOOLS:-}" "${JAVA:-}" "${TLA_TS:-}" >"$BATS_TEST_TMPDIR/upstream.env"
+printf 'LEAN_SYSROOT=%s %s\n' "${LEAN_SYSROOT:-}" "$*" >"$BATS_TEST_TMPDIR/upstream.lean"
 [ -z "${UPSTREAM_SLEEP:-}" ] || sleep "$UPSTREAM_SLEEP"
 out=""
 while [ $# -gt 0 ]; do
@@ -355,6 +431,77 @@ tools() {
     || fail "node ran with: $(cat "$BATS_TEST_TMPDIR/node.args")"
 }
 
+# A Lean toolchain: bin/lean and bin/lake.
+lean_root() {
+  LEAN="$BATS_TEST_TMPDIR/lean-4.34.1"
+  mkdir -p "$LEAN/bin"
+  printf '#!/bin/sh\n' >"$LEAN/bin/lean"
+  cp "$LEAN/bin/lean" "$LEAN/bin/lake"
+  chmod +x "$LEAN/bin/lean" "$LEAN/bin/lake"
+}
+
+@test "on a .lean file, statechart-bstack runs upstream on the Lean statechart.env names, with no tla-ts" {
+  wrapper
+  lean_root
+  printf 'LEAN_SYSROOT=%s\n' "$LEAN" >"$ENV_FILE"
+  run env -u TLA2TOOLS -u JAVA -u TLA_TS -u LEAN_SYSROOT "$W/statechart-bstack" --out "$BATS_TEST_TMPDIR/out" Proof.lean Proof.safe
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/upstream.lean")" == "LEAN_SYSROOT=$LEAN --out $BATS_TEST_TMPDIR/out Proof.lean Proof.safe" ]] \
+    || fail "upstream saw $(cat "$BATS_TEST_TMPDIR/upstream.lean")"
+}
+
+@test "a relative LEAN_SYSROOT in the environment wins over statechart.env and reaches upstream as an absolute path" {
+  wrapper
+  lean_root
+  printf 'LEAN_SYSROOT=/missing\n' >"$ENV_FILE"
+  cd "$BATS_TEST_TMPDIR"
+  run env LEAN_SYSROOT=lean-4.34.1 "$W/statechart-bstack" Proof.lean Proof.safe
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/upstream.lean")" == "LEAN_SYSROOT=$LEAN Proof.lean Proof.safe" ]] \
+    || fail "upstream saw $(cat "$BATS_TEST_TMPDIR/upstream.lean")"
+}
+
+@test "upstream's replay and extractor hooks never stand in for Lean in a proof" {
+  wrapper
+  lean_root
+  run env LEAN_SYSROOT="$LEAN" STATECHART_LEAN_REPLAY=old/facts.json STATECHART_LEAN_EXTRACT_CMD=fake \
+    sh -c 'cat >"$1/statechart" <<SH
+#!/bin/sh
+printf "%s|%s\\n" "\${STATECHART_LEAN_REPLAY:-}" "\${STATECHART_LEAN_EXTRACT_CMD:-}" >"$BATS_TEST_TMPDIR/hooks"
+SH
+"$1/statechart-bstack" Proof.lean Proof.safe' _ "$W"
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/hooks")" == "|" ]] || fail "upstream saw the hooks: $(cat "$BATS_TEST_TMPDIR/hooks")"
+}
+
+@test "a Lean run posts no chart.pi.md, even beside an old chart.mmd" {
+  need node
+  wrapper
+  lean_root
+  mkdir -p "$BATS_TEST_TMPDIR/out" && : >"$BATS_TEST_TMPDIR/out/chart.mmd"
+  run env LEAN_SYSROOT="$LEAN" "$W/statechart-bstack" Proof.lean Proof.safe --out "$BATS_TEST_TMPDIR/out"
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ ! -e "$BATS_TEST_TMPDIR/out/chart.pi.md" ]] || fail "it wrote chart.pi.md for a proof"
+}
+
+@test "without Lean, a .lean file exits 2 saying the TLA+ check works without it, and runs neither upstream nor mise" {
+  wrapper
+  tools
+  mise_stub
+  # A Lean on PATH is not bercail's: upstream would take it, or install one with mise.
+  printf '#!/bin/sh\n: >"$BATS_TEST_TMPDIR/lean.ran"\n' >"$BIN/lean"
+  chmod +x "$BIN/lean"
+  printf 'TLA_TS=%s\n' "$TLA_TS" >"$ENV_FILE"
+  run env -u LEAN_SYSROOT PATH="$BIN:$PATH" "$W/statechart-bstack" Proof.lean Proof.safe
+  [[ "$status" -eq 2 ]] || fail "exit $status: $output"
+  [[ "$output" == *"Lean 4 is not set up"*"never installs"*"TLA+ check works without it"*"bercail reconfigure"* ]] || fail "$output"
+  # After --, as upstream reads it, a file named like an option is still the proof.
+  run env -u LEAN_SYSROOT PATH="$BIN:$PATH" "$W/statechart-bstack" -- -Proof.lean Proof.safe
+  [[ "$status" -eq 2 && "$output" == *"Lean 4 is not set up"* ]] || fail "after --: exit $status: $output"
+  [[ ! -e "$BATS_TEST_TMPDIR/upstream.env" && ! -e "$BATS_TEST_TMPDIR/mise.log" && ! -e "$BATS_TEST_TMPDIR/lean.ran" ]] \
+    || fail "it ran upstream, mise or lean"
+}
+
 @test "statechart-bstack without timeout from coreutils exits 2 with the fix" {
   wrapper
   tools
@@ -452,6 +599,13 @@ chart_of() {
     -e scripts/statechart-bstack -e scripts/tla-ts-java -e scripts/pi-chart.mjs -e scripts/graph.ts \
     | grep -vxF -f <(cut -c67- "$sums") || true)"
   [[ -z "$unrecorded" ]] || fail "UPSTREAM.md records no sha256 for: $unrecorded"
+}
+
+@test "the guard card's kept proof is from GuardCard.tla and GuardCard.lean as they are" {
+  cd "$ROOT/tests/statechart/guard-card"
+  sha256sum --quiet -c proof/sha256sum || fail "stale: run tests/statechart/guard-card/check.sh with Lean 4"
+  grep -qx 'Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).' proof/report.md \
+    || fail "the kept proof is not clean: $(sed -n 3p proof/report.md)"
 }
 
 # --- the TLC cross-check -------------------------------------------------------

@@ -1,6 +1,6 @@
 ---
 name: statechart
-description: "Check a TLA+ model of a stateful change (a lifecycle, retry or resume, lock or lease, queue, recovery, or concurrent writers) with tla-ts, show the owner a Mermaid statechart in Pi's chat, and replay every step on the real code. The report gives the shortest path to each state that breaks a rule. Use for /statechart, or when bstack's feature playbook calls for a model check. Not for prose, config or one-line fixes."
+description: "Check a TLA+ model of a stateful change (a lifecycle, retry or resume, lock or lease, queue, recovery, or concurrent writers) with tla-ts, show the owner a Mermaid statechart in Pi's chat, and replay every step on the real code. The report gives the shortest path to each state that breaks a rule. When Lean 4 is set up, it also proves the safety rules in Lean past TLC's search bounds, and charts the proof. Use for /statechart, or when bstack's feature playbook calls for a model check. Not for prose, config or one-line fixes."
 ---
 
 # Statechart
@@ -42,9 +42,10 @@ Each run stops after `STATECHART_TIMEOUT` seconds (600) and exits 2: make the
 constants smaller or add a CONSTRAINT rather than raise it. It needs `timeout`
 from GNU coreutils for that bound, and exits 2 without it.
 
-Run only specs and views you or the owner wrote, from a trusted checkout. The view
-module is JavaScript that the command executes, and a spec can make TLC run for a
-long time. In a PR review, never run the PR's `.tla`, `.cfg` or `view.mjs`.
+Run only specs, proofs and views you or the owner wrote, from a trusted checkout.
+The view module is JavaScript that the command executes, Lean runs a file's code
+while it checks it, and a spec can make TLC run for a long time. In a PR review,
+never run the PR's `.tla`, `.cfg`, `.lean` or `view.mjs`.
 
 ## Write the spec
 
@@ -105,6 +106,10 @@ no rule broken), post report.md's state count and the rules that hold. The
 chart marks the states on a bug path but not their order: give the order from
 `report.md`. Do not render SVGs with Pele unless the person asks.
 
+For a Lean proof, post `lemmas.mmd` as a `mermaid` block with its verdict, the
+line under `report.md`'s title, and each unproven path in words. Post
+`proof.mmd` only when the owner asks for the proof tree.
+
 ## Replay on the real code
 
 Write a test that drives the real code through the model's steps and compares
@@ -130,6 +135,48 @@ bug. If the bug does not occur, treat the model as wrong until you show it is no
 A pass covers the model and its bounds, not the code: the replay and the tests
 that run the code carry the rest.
 
+## Prove it in Lean
+
+TLC checks the constants in the config; a Lean 4 proof shows the safety rules
+hold for every value of a bound that only limits TLC's search, with the planted
+bugs off. bercail installs Lean with tla-ts, so do this whenever
+the command finds it, once every real config holds. Without Lean the command
+exits 2 with "Lean 4 is not set up": say the proof was skipped for that reason,
+and the TLA+ check and the replay stand on their own.
+
+Write `<name>.lean` beside the spec, in core Lean with no Mathlib and no
+lakefile, as a copy of the spec, not of the code:
+
+- The state as a `structure`, each value set as an `inductive` with
+  `deriving DecidableEq`, and `Init` as a `Prop`.
+- `Next` as an `inductive Step : State → State → Prop`, one constructor for each
+  action and its guard, and `Reachable` as the states `Step` reaches from `Init`.
+- Each INVARIANT as a `def`, the owner's sentence as its docstring, all of them
+  together in `Rules`. Drop a bound that only limits TLC's search (a `MaxFlips`)
+  rather than prove it, and say which ones you dropped. PROPERTY rules need
+  fairness and stay with TLC; leave the planted bugs out.
+- An invariant `Inv` that each step keeps, and theorems in this order:
+  `inv_init`, `inv_step` (`cases h <;> simp_all [...] <;> grind` often closes
+  it), `inv_reachable`, and `safe : Reachable s → Rules s`. Each theorem's
+  docstring becomes its label in the chart.
+- When `grind` fails on a step, read the goal it prints: either `Inv` is missing
+  a fact the step needs, or the rule breaks, and TLC should then break it too
+  with larger constants. Never weaken a rule to close a proof. A rule you cannot
+  prove stays as `sorry`, and the chart shows the gap.
+- Plant the bug you fear most in a scratch copy, outside the repo, and check
+  that the proof fails.
+
+```sh
+~/.agents/skills/statechart/scripts/statechart-bstack <name>.lean <Module>.safe --out proof-1
+```
+
+Exit 0: a closed proof on Lean's standard axioms. 1: a finding (`sorry`, a
+failing step, native code, a custom axiom). 2: an error. It writes `report.md`,
+`lemmas.mmd` (the theorems and what each uses), `proof.mmd` (the proof tree) and
+`facts.json`. The rest is in SKILL.upstream.md: `--view` for plain-English
+labels, `--tactics`, and what a view may not hide.
+`tests/statechart/guard-card/GuardCard.lean` in bercail is a worked example.
+
 ## Hand off
 
 Post the chart and the report on the beads issue (`bd comment <id>`) for the
@@ -137,9 +184,11 @@ owner's intent check before code, and again at /validate. One line for each bug:
 the rule, the owner's sentence for it, and the path as the report numbers it. Say
 what the model leaves out, the command that makes the files again, and the
 engine and version that ran: the first line of `tlc.out` (`TLC2 Version 0.0.10
-(rev: tla-ts)` is tla-ts 0.0.10). A chart from a run older than the spec, the
-config, the view or the code it models is stale. Say so, and never show a green
-chart after a failed run.
+(rev: tla-ts)` is tla-ts 0.0.10). For a proof, give its verdict, the rules it
+proves, the bounds it drops, and the Lean version from `report.md`, or say it
+was skipped and why. A chart or proof from a run older than the spec, the
+config, the view, the `.lean` file or the code it models is stale. Say so, and
+never show a green chart after a failed run.
 
 ## What changed from upstream
 
@@ -149,4 +198,7 @@ artifacts under `.bercail/statechart/`, tla-ts instead of TLC and Java through a
 (`statechart-bstack`), no native Windows command, `chart.pi.md` for Pi's terminal
 Mermaid instead of Pele, the trust rule for PR reviews, the graph and the replay on
 real code, fairness and planted-bug advice from the Shep inbox spike
-(bercail-237.9), and posting on the beads issue.
+(bercail-237.9), and posting on the beads issue. For Lean: bercail installs it,
+the command finds it only through `LEAN_SYSROOT` (never on PATH or by a mise
+install), it goes with the TLA+ check as a proof of the same rules rather than on
+any Lean project, and how to write that proof.

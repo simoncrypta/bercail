@@ -453,10 +453,41 @@ _statechart_tla_ts() {
   printf '%s' "$STATECHART_DIR/$cli"
 }
 
-# [bstack] statechart on: tla-ts, and its CLI's path in STATECHART_ENV. Off: no
-# file and no tla-ts, so the skill's command says how to turn it on.
+# Lean 4 for the skill's proofs: the version lib/deps.json knows, from the release
+# upstream's statechart pins by sha256 (skills/statechart/scripts/lean/toolchain.ts),
+# through mise's http backend. Prints the toolchain's root, the LEAN_SYSROOT
+# upstream reads. Nothing downloads when mise has it already.
+_statechart_lean() {
+  local version spec root bin
+  version="$(jq -r '.[] | select(.name == "lean") | .known' "$BERCAIL_DEPS_JSON")" || return 1
+  # shellcheck disable=SC2016 # node code.
+  spec="$(node --disable-warning=ExperimentalWarning --input-type=module -e '
+    const t = await import(process.argv[1]);
+    const platform = t.platformKeyOf(process);
+    const tool = platform && t.miseLeanTool({ version: `v${process.argv[2]}`, platform });
+    if (!tool) process.exit(1);
+    console.log(tool);' "$(install_src_dir)/skills/statechart/scripts/lean/toolchain.ts" "$version")" \
+    || { warn "statechart: upstream's statechart has no Lean $version for this machine"; return 1; }
+  if ! root="$(mise where "$spec" 2>/dev/null)"; then
+    info "installing Lean $version with mise (about 3 GB)" >&2
+    [[ "$DRY_RUN" -eq 0 ]] || return 0
+    mise install "$spec" >&2 && root="$(mise where "$spec")" || return 1
+  fi
+  # The archive's own folder, or its contents, as mise unpacked it.
+  for bin in "$root/bin" "$root"/*/bin; do
+    if [[ -x "$bin/lean" && -x "$bin/lake" ]]; then
+      printf '%s' "${bin%/bin}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# [bstack] statechart on: tla-ts and Lean 4, and where each is in STATECHART_ENV.
+# Lean is only for proofs: without it, a warning, and the TLA+ check still runs.
+# Off: no file and no tla-ts, so the skill's command says how to turn it on.
 ensure_statechart_tools() {
-  local cli
+  local cli lean=""
   if ! statechart_enabled; then
     [[ ! -e "$STATECHART_ENV" ]] || run rm -f "$STATECHART_ENV"
     [[ ! -e "$STATECHART_DIR" ]] || run rm -rf "$STATECHART_DIR"
@@ -466,21 +497,31 @@ ensure_statechart_tools() {
     || { warn "statechart: no npm on PATH: install Node.js 22.18 or later (it brings npm), then run bercail reconfigure"; return 1; }
   cli="$(_statechart_tla_ts)" \
     || { warn "statechart: npm could not install tla-ts: fix what npm says above, then run bercail reconfigure"; return 1; }
+  if ! has_mise; then
+    warn "statechart: no mise, so no Lean 4 for proofs (the TLA+ check works without it): install mise (https://mise.jdx.dev), then run bercail reconfigure"
+  elif ! lean="$(_statechart_lean)"; then
+    warn "statechart: mise could not install Lean 4 (the TLA+ check works without it): fix what mise says above, then run bercail reconfigure"
+    lean=""
+  fi
   if [[ "$DRY_RUN" -eq 1 ]]; then
     info "[dry-run] would write $STATECHART_ENV"
     return 0
   fi
   ensure_dir "$(dirname "$STATECHART_ENV")"
-  printf 'TLA_TS=%s\n' "$cli" >"$STATECHART_ENV"
-  info "statechart: tla-ts $cli"
+  {
+    printf 'TLA_TS=%s\n' "$cli"
+    [[ -z "$lean" ]] || printf 'LEAN_SYSROOT=%s\n' "$lean"
+  } >"$STATECHART_ENV"
+  info "statechart: tla-ts $cli${lean:+, Lean $lean}"
 }
 
-# Only when [bstack] statechart is on: the tla-ts the skill's command will use,
-# and the node that runs it.
+# Only when [bstack] statechart is on: the tla-ts and the Lean the skill's
+# command will use, and the node that runs it.
 _doctor_statechart() {
-  local cli
+  local cli lean
   statechart_enabled || return 0
   cli="$(sed -n 's/^TLA_TS=//p' "$STATECHART_ENV" 2>/dev/null)"
+  lean="$(sed -n 's/^LEAN_SYSROOT=//p' "$STATECHART_ENV" 2>/dev/null)"
   if [[ ! -r "$cli" ]]; then
     log "  missing  statechart's tla-ts ([bstack] statechart = true; run bercail reconfigure)"
     return 1
@@ -489,7 +530,11 @@ _doctor_statechart() {
     log "  missing  node, which runs statechart's tla-ts (install Node.js 22.18 or later)"
     return 1
   fi
-  log "  ok  statechart (tla-ts $cli)"
+  if [[ -z "$lean" || ! -x "$lean/bin/lean" || ! -x "$lean/bin/lake" ]]; then
+    log "  missing  statechart's Lean 4, for proofs; the TLA+ check works without it (install mise, then run bercail reconfigure)"
+    return 1
+  fi
+  log "  ok  statechart (tla-ts $cli; Lean $lean)"
 }
 
 install_dependencies() {

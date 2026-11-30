@@ -1,13 +1,15 @@
 #!/bin/sh
 # bstack's entry to upstream's statechart: never an install, and a time bound.
-#   statechart-bstack SPEC.tla [--config F] [--view F] [--out DIR]   check and chart
-#   statechart-bstack graph SPEC.tla CONFIG.cfg OUT.json             the state graph
+#   statechart-bstack SPEC.tla [--config F] [--view F] [--out DIR]          check and chart
+#   statechart-bstack FILE.lean THEOREM [--view F] [--tactics] [--out DIR]  proof chart
+#   statechart-bstack graph SPEC.tla CONFIG.cfg OUT.json                    the state graph
 # Upstream's command runs java -cp tla2tools.jar; here java is tla-ts, through
-# the tla-ts-java shim beside this file. bercail installs tla-ts when [bstack]
-# statechart = true and writes its CLI's path to statechart.env; TLA_TS in the
-# environment wins over it. TLA2TOOLS and JAVA set together run TLC instead, for
-# a reference run (tests/statechart/cross-check.sh in bercail).
+# the tla-ts-java shim beside this file. bercail installs tla-ts and Lean 4 when
+# [bstack] statechart = true and writes their paths to statechart.env; TLA_TS and
+# LEAN_SYSROOT in the environment win over it. TLA2TOOLS and JAVA set together
+# run TLC instead, for a reference run (tests/statechart/cross-check.sh in bercail).
 set -eu
+hint="Make the constants smaller or add a CONSTRAINT."
 here=$(dirname "$(readlink -f "$0")")
 env_file="$HOME/.local/share/bercail/statechart.env"
 
@@ -17,14 +19,59 @@ from_env_file() {
   sed -n "s/^$1=//p" "$env_file" | tail -n 1
 }
 
+# Upstream's first positional picks TLA+ or Lean; --out is where it writes.
+# Read as upstream's parseArgs reads them: after --, every argument is positional.
+out="" first="" prev="" ended=""
+for a in "$@"; do
+  if [ -n "$ended" ]; then
+    [ -n "$first" ] || first=$a
+    continue
+  fi
+  case "$prev" in
+    --out) out=$a ;;
+    --config | --view) ;;
+    *)
+      case "$a" in
+        --) ended=1 ;;
+        --out=*) out=${a#--out=} ;;
+        -*) ;;
+        *) [ -n "$first" ] || first=$a ;;
+      esac
+      ;;
+  esac
+  prev=$a
+done
+lean=""
+[ "${1:-}" = graph ] || [ "${first%.lean}" = "$first" ] || lean=1
+
+if [ -n "$lean" ]; then
+  # Upstream looks for Lean in LEAN_SYSROOT, else on PATH, else installs it with
+  # mise. Given LEAN_SYSROOT it looks nowhere else, so it never installs.
+  LEAN_SYSROOT="${LEAN_SYSROOT:-$(from_env_file LEAN_SYSROOT)}"
+  if [ -z "$LEAN_SYSROOT" ] || [ ! -x "$LEAN_SYSROOT/bin/lean" ] || [ ! -x "$LEAN_SYSROOT/bin/lake" ]; then
+    cat >&2 <<EOF
+statechart: Lean 4 is not set up, and this command never installs it, so there is no proof.
+The TLA+ check works without it: run this command on the flow's .tla spec.
+Fix: set statechart = true under [bstack] in ~/.config/bercail/config.toml, then run
+bercail reconfigure, which installs Lean with mise (bercail doctor says what is missing
+when it is already on). Or set LEAN_SYSROOT to the Lean 4 toolchain upstream supports.
+EOF
+    exit 2
+  fi
+  LEAN_SYSROOT=$(readlink -f "$LEAN_SYSROOT")
+  export LEAN_SYSROOT
+  # Upstream's test hooks: saved facts or another extractor instead of Lean.
+  unset STATECHART_LEAN_REPLAY STATECHART_LEAN_EXTRACT_CMD
+  hint="Split the proof, or make its slowest tactic cheaper."
 # One engine or the other, never half of each.
-if [ -n "${TLA2TOOLS:-}" ] || [ -n "${JAVA:-}" ]; then
+elif [ -n "${TLA2TOOLS:-}" ] || [ -n "${JAVA:-}" ]; then
   if [ -z "${TLA2TOOLS:-}" ] || [ -z "${JAVA:-}" ] || [ ! -r "$TLA2TOOLS" ] || [ ! -x "$JAVA" ]; then
     echo "statechart: TLC runs only with both TLA2TOOLS (tla2tools.jar 1.7.4) and JAVA (java 11 or later). Fix: set both, or neither for tla-ts." >&2
     exit 2
   fi
   # Absolute: upstream runs java from a temp folder.
   TLA2TOOLS=$(readlink -f "$TLA2TOOLS") JAVA=$(readlink -f "$JAVA")
+  export TLA2TOOLS JAVA
 else
   TLA_TS="${TLA_TS:-$(from_env_file TLA_TS)}"
   if [ -z "$TLA_TS" ] || [ ! -r "$TLA_TS" ]; then
@@ -39,9 +86,8 @@ EOF
   TLA_TS=$(readlink -f "$TLA_TS")
   # tla-ts reads no jar, but upstream passes TLA2TOOLS to java as the class path.
   JAVA="$here/tla-ts-java" TLA2TOOLS="$TLA_TS"
-  export TLA_TS
+  export TLA_TS TLA2TOOLS JAVA
 fi
-export TLA2TOOLS JAVA
 
 # A spec can make TLC run for hours: STATECHART_TIMEOUT seconds, 600 by default.
 limit="${STATECHART_TIMEOUT:-600}"
@@ -55,7 +101,7 @@ bounded() {
 }
 over() {
   if [ "$1" -eq 124 ] || [ "$1" -eq 137 ]; then
-    echo "statechart: stopped after ${limit}s (STATECHART_TIMEOUT). Make the constants smaller or add a CONSTRAINT." >&2
+    echo "statechart: stopped after ${limit}s (STATECHART_TIMEOUT). $hint" >&2
     exit 2
   fi
 }
@@ -68,27 +114,11 @@ if [ "${1:-}" = graph ]; then
   exit "$code"
 fi
 
-# Where upstream writes: --out, or SPEC-chart beside the spec.
-out="" spec="" prev=""
-for a in "$@"; do
-  case "$prev" in
-    --out) out=$a ;;
-    --config | --view) ;;
-    *)
-      case "$a" in
-        --out=*) out=${a#--out=} ;;
-        -*) ;;
-        *) spec=$a ;;
-      esac
-      ;;
-  esac
-  prev=$a
-done
-[ -n "$out" ] || out="${spec%.tla}-chart"
-
+# A TLA+ chart goes to --out, or SPEC-chart beside the spec; a Lean run writes none.
+[ -n "$out" ] || out="${first%.tla}-chart"
 bounded "$here/statechart" "$@" || code=$?
 over "$code"
-if [ "$code" -le 1 ] && [ -f "$out/chart.mmd" ]; then
+if [ -z "$lean" ] && [ "$code" -le 1 ] && [ -f "$out/chart.mmd" ]; then
   node "$here/pi-chart.mjs" "$out/chart.mmd" "$out/chart.pi.md"
 fi
 exit "$code"

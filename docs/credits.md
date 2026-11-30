@@ -43,6 +43,6 @@ bercail installs these and does not copy them: [Herdr](https://herdr.dev),
 [beads](https://beads.gascity.com/), [worktrunk](https://github.com/max-sixty/worktrunk),
 [tuicr](https://github.com/agavra/tuicr), [fzf](https://github.com/junegunn/fzf),
 [jq](https://github.com/jqlang/jq), and, when you turn it on,
-[tla-ts](https://github.com/aidenybai/tla-ts). [The stack](stack.md) says why
+[tla-ts](https://github.com/aidenybai/tla-ts) and [Lean 4](https://github.com/leanprover/lean4). [The stack](stack.md) says why
 bercail uses the main ones. `lib/deps.json` lists the tools bercail tracks and
 the version each was last checked against.

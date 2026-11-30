@@ -104,9 +104,18 @@
     "paths": ["pstack/skills/statechart", ":!pstack/skills/statechart/scripts/test", "pstack/LICENSE"],
     "min": null,
     "why": null,
-    "known": "0b46ec399d55f2829e88822998f53b84944837d3",
+    "known": "4d5593ed7f5d978ab643800443aad3d8c131d289",
     "pinned_in": ["skills/statechart/UPSTREAM.md"],
     "notes": "The statechart skill, vendored from cursor/plugins (pstack/skills/statechart, MIT) without upstream's scripts/test. Upstream has no releases: a newer commit is copied in whole, SKILL.upstream.md with it (skills/statechart/UPSTREAM.md)."
+  },
+  {
+    "name": "lean",
+    "source": "github:leanprover/lean4",
+    "min": null,
+    "why": null,
+    "known": "4.34.1",
+    "pinned_in": ["skills/statechart/scripts/lean/ir.ts:SUPPORTED_LEAN"],
+    "notes": "Lean 4 for the statechart skill's proofs; installed only with [bstack] statechart = true, by mise's http backend from the release upstream's statechart pins by sha256 (skills/statechart/scripts/lean/toolchain.ts). It moves with that copy: upstream's command refuses any other Lean, so take a newer one only once a pstack-statechart commit supports it, and leave this issue open until then."
   },
   {
     "name": "pi-emphasis",

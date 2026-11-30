@@ -56,8 +56,9 @@ effort = "high"
 lead = "claude"
 build = "claude"
 judge = "gpt"
-# true: the statechart skill, with the tla-ts it needs (installed with npm on
-# the next bercail reconfigure or update). It checks TLA+ models of stateful changes.
+# true: the statechart skill, with the tla-ts (npm) and Lean 4 (mise, about 3 GB) it
+# needs, installed on the next bercail reconfigure or update. It checks TLA+ models
+# of stateful changes, and proves them in Lean.
 statechart = false
 EOF
 }
@@ -75,7 +76,7 @@ read_layout_review() {
   printf '%s' "$review"
 }
 
-# [bstack] statechart = true: the statechart skill and its tla-ts.
+# [bstack] statechart = true: the statechart skill, its tla-ts and Lean.
 statechart_enabled() {
   [[ -r "$BERCAIL_USER_CONFIG" ]] || return 1
   # shellcheck source=lib/toml.sh
