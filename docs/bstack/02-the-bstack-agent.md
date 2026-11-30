@@ -22,6 +22,17 @@ No match: the agent writes a five-step plan, each step ending in a check.
 The playbooks live in the `bstack` skill (`~/.agents/skills/bstack/SKILL.md`).
 Read it once. It is short.
 
+## Proposing an optimization loop
+
+A repeatable local metric and fixed correctness checks can make a bounded
+[pi-autoresearch run](../plans/pi-autoresearch.md) worth proposing. The plan is
+not implemented: it adds no automatic run to a playbook. The lead would report
+the evidence and budget, Shep would ask on a Decisions card, and only Simon's
+explicit pick would start a visible sibling desk. No answer would mean no run.
+The winner would return as a verified staged patch, not the loop's experiment
+commits. The proposal excludes high-stakes scope, flaky metrics, live state and
+paid API workloads. The linked plan lists the safety gates and open questions.
+
 ## The roles
 
 Every role but the lead is an `hc` sibling agent the lead starts from a
