@@ -63,6 +63,50 @@ describe("only the text, the event id and ids reach the model", () => {
     expect(eventLine(land("failed", "CI failed on feature at abc in app (CI failure)."))).toMatch(/^- CI failed on/);
   });
 
+  test("a ready event's CI ref delete is written whole from its facts, past the text's cap, or not at all", () => {
+    const sha = "a".repeat(40);
+    const dir = `/home/someone/${"long-folder/".repeat(20)}app`;
+    const branch = `${"a-long-branch-name-".repeat(4)}x`;
+    const ref = `refs/heads/bercail-land/${branch}/${sha}`;
+    const ready = (del: Record<string, unknown>, status = "ready") => ({
+      source: "bercail",
+      schema: "bercail.land/v1",
+      kind: "land",
+      event_id: `land:${sha}:2026-11-30T00:00:00Z`,
+      land: { status, head: sha, branch, runs: [], delete: { dir, ref, old: sha, ...del } },
+      space: { repo: "app" },
+      desk: {},
+      text: `x at aaaaaaaaaaaa in app is ready to land: CI passed. ${"Land it. ".repeat(40)}`,
+    });
+    const line = eventLine(ready({}))!;
+    expect(line).toContain(
+      ` Delete it as written, which goes to a guard card: git -C ${dir} push --force-with-lease=${ref}:${sha} origin :${ref} [event `,
+    );
+    // The text keeps its cap.
+    expect(line.indexOf(" Delete it as written")).toBeLessThanOrEqual(2 + 300);
+    const refused =
+      " Its checkout or CI ref is not one the guard's delete can name as bare words, so leave the ref for the person.";
+    for (const bad of [
+      { dir: "/home/some one/app" },
+      { dir: "app" },
+      { dir: "/home/x/../app" },
+      { ref: "refs/heads/feature" },
+      { ref: `${ref};rm` },
+      // Another event's ref: another branch, or another commit.
+      { ref: `refs/heads/bercail-land/other/${sha}` },
+      { ref: `refs/heads/bercail-land/${branch}/${"b".repeat(40)}` },
+      { old: "b".repeat(40) },
+      { old: sha.slice(0, 12) },
+    ])
+      expect(eventLine(ready(bad)), JSON.stringify(bad)).toContain(`${refused} [event `);
+    // Only a ready event of its own branch says to delete.
+    for (const status of ["failed", "moved", "timeout"])
+      expect(eventLine(ready({}, status))).not.toMatch(/Delete it|leave the ref/);
+    const unnamed = ready({});
+    unnamed.land.branch = undefined as never;
+    expect(eventLine(unnamed)).toContain(`${refused} [event `);
+  });
+
   test("a routine event's line is written from its fields only, and a malformed one is no event", () => {
     const routine = (extra: object = {}) => ({
       source: "bercail",

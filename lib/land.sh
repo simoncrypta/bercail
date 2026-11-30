@@ -229,7 +229,9 @@ _land_ci() {
 }
 
 # What Shep reads, from facts only: no desk-authored text. CI read on REF, land's
-# own bercail-land/BRANCH/SHA, makes a ready event say to delete that ref too.
+# own bercail-land/BRANCH/SHA, makes a ready event say to delete that ref too, and
+# carry it as land.delete, from which Shep's inbox writes the guard's delete command
+# whole: the text is cut at 300 characters.
 _land_event() {
   local root="$1" sha="$2" branch="$3" ci="$4" minutes="$5" ref="$6" repo main info trunk moved
   main="$(git_backend_main "$root" 2>/dev/null || printf '%s' "$root")"
@@ -239,17 +241,19 @@ _land_event() {
   moved="$(git -C "$root" rev-parse --verify --quiet "refs/heads/$branch" || true)"
   jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sha "$sha" --arg branch "$branch" \
     --arg repo "$repo" --arg root "$root" --argjson ci "$ci" --argjson desk "$info" --arg min "$minutes" \
-    --arg trunk "$trunk" --arg moved "$moved" --arg ref "$ref" '
+    --arg trunk "$trunk" --arg moved "$moved" --arg ref "$ref" --arg main "$main" '
     ($sha[0:12]) as $short
     | ([$ci.runs[] | select(.conclusion != "success") | "\(.name) \(.conclusion // "unfinished")"] | join(", ")) as $bad
     | (if $ci.status == "ready" and $moved != $sha then "moved" else $ci.status end) as $status
     | {source: "bercail", schema: "bercail.land/v1", kind: "land", sink: "shep", at: $at,
        event_id: "land:\($sha):\($at)",
-       land: {status: $status, head: $sha, branch: $branch, runs: $ci.runs},
+       land: ({status: $status, head: $sha, branch: $branch, runs: $ci.runs}
+         + (if $status == "ready" and $ref == "bercail-land/\($branch)/\($sha)"
+            then {delete: {dir: $main, ref: "refs/heads/\($ref)", old: $sha}} else {} end)),
        space: {repo: $repo, checkout_path: $root}, desk: {issue: $desk.issue, issue_title: $desk.issue_title},
        text: (
          if $status == "ready" then "\($branch) at \($short) in \($repo) is ready to land: CI passed. Land that commit the way the repo policy says (straight to main: git push origin \($sha):\($trunk))"
-           + (if $ref == "bercail-land/\($branch)/\($sha)" then ", then delete its CI ref: git push origin --delete \("refs/heads/" + $ref | @sh)." else "." end)
+           + (if $ref == "bercail-land/\($branch)/\($sha)" then ", then delete its CI ref." else "." end)
          elif $status == "moved" then "CI passed on \($branch) at \($short) in \($repo), but the branch has moved on to \($moved[0:12]). Do not land it: the new commits need review and their own bercail land."
          elif $status == "failed" then "CI did not pass on \($branch) at \($short) in \($repo) (\($bad)). Do not land it: the desk fixes it."
          else "No CI result for \($branch) at \($short) in \($repo) after \($min) minutes (\($ci.note // "CI still running")). Do not land it yet." end)}'
@@ -532,6 +536,13 @@ _land_push_facts() {
     '{kind: "push", dir: $dir, gitDir: $gd, url: $url, refspecs: [$spec]}'
 }
 
+# The facts the guard pins a delete of REF at SHA from DIR to: the card's URL and no other.
+_land_delete_facts() {
+  jq -nc --arg dir "$1" --arg gd "$(realpath "$(git -C "$1" rev-parse --absolute-git-dir)")" --arg url "$2" \
+    --arg ref "$3" --arg old "$4" \
+    '{kind: "push", dir: $dir, gitDir: $gd, url: $url, refspecs: [], deletes: [{ref: $ref, old: $old}]}'
+}
+
 # A branch's commit on the remote at URL, or nothing.
 _land_remote() {
   local dir="$1" url="$2" ref="$3"
@@ -679,6 +690,21 @@ land_chain() {
   flock -u "$fd"
   # As git push origin would record it, now that the remote said so: cleanup reads it.
   git -C "$wt" update-ref "refs/remotes/origin/$trunk" "$sha" 2>>"$LAND_LOG" || true
+
+  # The CI branch goes only while it holds the landed commit, which the trunk now has: the
+  # guard pins that, and the lease makes the remote refuse it once the branch moved.
+  _land_step cleanup "${ci_ref#refs/heads/}"
+  if ! remote="$(_land_remote "$wt" "$url" "$ci_ref")"; then
+    LAND_WARNINGS+=("its CI branch ${ci_ref#refs/heads/} stays: $url could not be read")
+  elif [[ -z "$remote" ]]; then
+    : # Already gone.
+  elif ! why="$(_land_decide "$bin" "git -C $main push --force-with-lease=$ci_ref:$sha origin :$ci_ref" ask \
+    "$(_land_delete_facts "$main" "$url" "$ci_ref" "$sha")" "$main")"; then
+    LAND_WARNINGS+=("its CI branch ${ci_ref#refs/heads/} stays: $why")
+  elif ! _land_exec 300 git -C "$main" push --no-follow-tags --recurse-submodules=no \
+    "--force-with-lease=$ci_ref:$sha" "$url" ":$ci_ref"; then
+    LAND_WARNINGS+=("its CI branch ${ci_ref#refs/heads/} stays: the delete failed (its log says why)")
+  fi
 
   _land_step cleanup "$wt"
   if ! why="$(_land_fresh "$sha" --landed)"; then

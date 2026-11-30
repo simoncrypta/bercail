@@ -331,6 +331,149 @@ test("a lease push of main, over a null old head, of a tag's hash, or from a sub
   );
 });
 
+// A landed CI ref (bercail-zhus): origin's main and its bercail-land ref both hold the landed commit.
+const landed = () => {
+  git("commit", "-q", "--allow-empty", "-m", "landed");
+  const sha = git("rev-parse", "HEAD");
+  const ref = `refs/heads/bercail-land/feature/${sha}`;
+  git("push", "-q", "origin", "main", `${sha}:${ref}`);
+  execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  return { sha, ref };
+};
+const landDelete = (ref: string, sha: string, at = repo) =>
+  `git -C ${at} push --force-with-lease=${ref}:${sha} origin :${ref}`;
+const onOrigin = (ref: string) =>
+  execFileSync("git", ["-C", origin, "for-each-ref", "--format=%(objectname)", ref], { encoding: "utf8" }).trim();
+
+test("a delete of a landed CI ref pins the ref at its commit on the trunk, runs leased, and deletes only it", async () => {
+  const { sha, ref } = landed();
+  const facts = await pin(landDelete(ref, sha));
+  expect(facts).toStrictEqual({
+    kind: "push",
+    dir: repo,
+    gitDir: join(repo, ".git"),
+    url: origin,
+    refspecs: [],
+    deletes: [{ ref, old: sha }],
+  });
+  const { argv } = runOf(facts);
+  expect(argv).toStrictEqual([
+    "git",
+    "-C",
+    repo,
+    "push",
+    "--no-follow-tags",
+    "--recurse-submodules=no",
+    `--force-with-lease=${ref}:${sha}`,
+    origin,
+    `:${ref}`,
+  ]);
+  expect(opWhat(facts)).toBe(`delete of ${origin} ${ref}`);
+  // Never an Allow by default, even where the policy calls merges reversible.
+  const reversible = async (command: string) =>
+    command.endsWith("bercail") ? JSON.stringify({ policy: { merge_reversible: true } }) : origin;
+  expect(await guardDefault(facts, reversible)).toStrictEqual({
+    defaults: false,
+    why: "a delete removes branches from the remote",
+  });
+  execFileSync(argv[0], argv.slice(1), { stdio: "pipe" });
+  expect(onOrigin(ref)).toBe("");
+  expect(onOrigin("refs/heads/main")).toBe(sha);
+});
+
+test("a delete of two landed CI refs leases each on its own: one moved after the last check stays, the other goes", async () => {
+  const { sha, ref } = landed();
+  const other = `refs/heads/bercail-land/other/${sha}`;
+  git("push", "-q", "origin", `${sha}:${other}`);
+  const command = `git -C ${repo} push --force-with-lease=${ref}:${sha} --force-with-lease=${other}:${sha} origin :${ref} :${other}`;
+  const facts = await pin(command);
+  expect(facts).toMatchObject({
+    deletes: [
+      { ref, old: sha },
+      { ref: other, old: sha },
+    ],
+  });
+  // Someone moves one after the last check: git's lease refuses that one, and the push is not atomic.
+  git("push", "-q", "--force", "origin", `${git("rev-parse", "HEAD~1")}:${other}`);
+  const { argv } = runOf(facts);
+  expect(() => execFileSync(argv[0], argv.slice(1), { stdio: "pipe" })).toThrow(/stale info/);
+  expect(onOrigin(other)).toBe(git("rev-parse", "HEAD~1"));
+  expect(onOrigin(ref)).toBe("");
+});
+
+test.each([
+  [
+    "a ref moved since",
+    ({ ref }: { ref: string }) => git("push", "-q", "--force", "origin", `HEAD~1:${ref}`),
+    /bercail-land\/feature\/\w+ is at [0-9a-f]{40} on .*, not [0-9a-f]{40}/,
+  ],
+  ["a ref already gone", ({ ref }: { ref: string }) => git("push", "-q", "origin", `:${ref}`), /is at nothing on/],
+  [
+    "a commit the trunk does not have",
+    ({ sha }: { sha: string }) => git("push", "-q", "--force", "origin", `${sha}~1:refs/heads/main`),
+    /is not on refs\/heads\/main of .*, so deleting the ref could lose it/,
+  ],
+  [
+    "a replace ref that puts the commit under the trunk here",
+    ({ sha }: { sha: string }) => {
+      git("push", "-q", "--force", "origin", `${sha}~1:refs/heads/main`);
+      git("replace", "--graft", `${sha}~1`, sha);
+    },
+    /is not on refs\/heads\/main of/,
+  ],
+  [
+    "a grafts file that puts the commit under the trunk here",
+    ({ sha }: { sha: string }) => {
+      git("push", "-q", "--force", "origin", `${sha}~1:refs/heads/main`);
+      writeFileSync(join(repo, ".git/info/grafts"), `${git("rev-parse", `${sha}~1`)} ${sha}\n`);
+    },
+    /is not on refs\/heads\/main of/,
+  ],
+  [
+    "a trunk at a commit this checkout lacks",
+    () => {
+      const other = join(dir, "other");
+      execFileSync("git", ["clone", "-q", origin, other]);
+      execFileSync("git", ["-C", other, "commit", "-q", "--allow-empty", "-m", "theirs"]);
+      execFileSync("git", ["-C", other, "push", "-q", "origin", "main"]);
+    },
+    /refs\/heads\/main is at [0-9a-f]{40} on .*, which .* does not have; fetch it first/,
+  ],
+  [
+    "the ref as the remote's default branch",
+    ({ ref }: { ref: string }) => execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", ref]),
+    /is the default branch of/,
+  ],
+  [
+    "a remote with no default branch",
+    () => execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", "refs/heads/unborn"]),
+    /cannot read the default branch of/,
+  ],
+  [
+    "a trunk that moved on to a commit the checkout has",
+    () => {
+      git("commit", "-q", "--allow-empty", "-m", "next");
+      git("push", "-q", "origin", "main");
+    },
+    null,
+  ],
+])("a delete of a landed CI ref with %s: pins only where no reason is named", async (_name, change, why) => {
+  const was = landed();
+  change(was);
+  if (why) await expect(pin(landDelete(was.ref, was.sha))).rejects.toThrow(why);
+  else await expect(pin(landDelete(was.ref, was.sha))).resolves.toMatchObject({ deletes: [{ old: was.sha }] });
+});
+
+test("a delete of a landed CI ref from a subfolder, a relative -C or after a cd is no operation it pins", async () => {
+  const { sha, ref } = landed();
+  mkdirSync(join(repo, "sub"));
+  await expect(pin(landDelete(ref, sha, `${repo}/sub`))).rejects.toThrow(/sub is not the checkout's top folder/);
+  expect(guardOperation(landDelete(ref, sha, "repo"), dir, dir)).toMatch(
+    /names its checkout as git -C <absolute path>/,
+  );
+  expect(guardOperation(`cd ${repo} && ${landDelete(ref, sha)}`, dir, dir)).toMatch(/with no cd/);
+});
+
 test("a cleanup pins the worktree's real path, branch and HEAD; a trail merge, its one change", async () => {
   const worktree = join(dir, "repo.topic");
   git("worktree", "add", "-q", worktree, "feature");

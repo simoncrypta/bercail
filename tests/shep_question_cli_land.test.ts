@@ -254,6 +254,7 @@ describe("a land card", () => {
         `Push it to git@github.com:o/app.git as the new branch ${card.land.ciRef.slice("refs/heads/".length)}.`,
         "Wait up to two hours for CI (.github/workflows/ci.yml) to pass on that commit.",
         "Push the same commit to master there, with no force.",
+        `Delete the branch ${card.land.ciRef.slice("refs/heads/".length)} there, once a check right before it finds the branch still at that commit and master holding it; the lease guards the branch, not master.`,
         `Clean up the desk t9 and its worktree ${wt}.`,
         "Fast-forward the main checkout to it.",
         "Close app-1 once those held.",

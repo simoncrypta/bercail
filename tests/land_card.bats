@@ -44,7 +44,11 @@ setup() {
   [[ "$(git --git-dir="$ORIGIN" rev-list --parents -n 1 "$sha")" == "$sha $base" ]] || fail "not one commit on $base"
   [[ "$(git --git-dir="$ORIGIN" log -1 --format=%s "$sha")" == "file: add a line" ]] || fail "subject"
   [[ "$(git --git-dir="$ORIGIN" rev-parse "$sha^{tree}")" == "$(card "$token" | jq -r .target.stagedTree)" ]] || fail "tree"
-  [[ "$(ref "$ci_ref")" == "$sha" ]] || fail "the CI branch $ci_ref holds $(ref "$ci_ref"), not $sha"
+  # CI ran on its own branch, which goes once the trunk has its commit.
+  grep -qF "$sha^{commit} -> ${ci_ref#refs/heads/}" "$XDG_STATE_HOME/bercail/land/Q1-1.log" \
+    && grep -q "\[deleted\] *${ci_ref#refs/heads/}" "$XDG_STATE_HOME/bercail/land/Q1-1.log" \
+    || fail "the CI branch was not pushed, then deleted: $(cat "$XDG_STATE_HOME/bercail/land/Q1-1.log")"
+  [[ -z "$(ref "$ci_ref")" ]] || fail "the CI branch $ci_ref stays at $(ref "$ci_ref")"
   [[ -z "$(ref refs/heads/login)" ]] || fail "the desk's branch was pushed"
   [[ "$(cat "$STATE/status-app-1")" == closed ]] || fail "the job is open"
   grep -q "bd close app-1 --reason Landed on master as $sha from land card $token" "$LOG" || fail "close: $(grep '^bd' "$LOG")"
@@ -130,6 +134,26 @@ setup() {
     "app-1 stays open until that is done"]' >/dev/null || fail "warnings: $(card "$token" | jq -c .landing.result.warnings)"
   [[ ! -e "$STATE/status-app-1" ]] && ! grep -q '^bd close' "$LOG" || fail "the job was closed"
   [[ "$(git -C "$MAIN" rev-parse HEAD)" == "$(trunk)" ]] || fail "main was not synced"
+}
+
+@test "a CI branch that moved before its delete stays where it is, with a warning, and the job stays open" {
+  local token out ci_ref base
+  base="$(trunk)"
+  echo "7 completed success" >"$STATE/ci"
+  token="$(ask)"
+  ci_ref="$(card "$token" | jq -r .land.ciRef)"
+  # Someone moves the CI branch while CI runs.
+  printf '#!/bin/sh\ngit --git-dir=%q update-ref %q %q 2>/dev/null || true\n' "$ORIGIN" "$ci_ref" "$base" >"$STATE/on-ci"
+  chmod +x "$STATE/on-ci"
+  pick "$token" >/dev/null
+  out="$(run_worker 2>&1)" || fail "worker: $out"
+  [[ "$out" == "$token: landed" ]] || fail "worker said: $out"
+  [[ "$(ref "$ci_ref")" == "$base" ]] || fail "the moved CI branch holds $(ref "$ci_ref"), not $base"
+  card "$token" | jq -e --arg b "${ci_ref#refs/heads/}" '.landing.result.warnings | length == 2
+    and (.[0] | startswith("its CI branch \($b) stays: the guard pins it to other facts: refs/heads/\($b) is at "))
+    and .[1] == "app-1 stays open until that is done"' >/dev/null \
+    || fail "warnings: $(card "$token" | jq -c .landing.result.warnings)"
+  [[ ! -e "$STATE/status-app-1" ]] || fail "the job was closed"
 }
 
 @test "a desk's merge of a moved trunk lands as one commit with the merge's exact tree, never a merge commit" {

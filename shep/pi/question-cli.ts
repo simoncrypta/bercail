@@ -352,6 +352,7 @@ function landBrief(t: QuestionSpec["target"], l: QuestionLand, policyDiff: strin
     `Push it to ${l.url} as the new branch ${ci}.`,
     `Wait up to two hours for CI (${l.requiredCi.map((w) => w.path).join(", ")}) to pass on that commit.`,
     `Push the same commit to ${t.baseRef} there, with no force.`,
+    `Delete the branch ${ci} there, once a check right before it finds the branch still at that commit and ${t.baseRef} holding it; the lease guards the branch, not ${t.baseRef}.`,
     `Clean up the desk ${t.desk} and its worktree ${t.worktree}.`,
     `Fast-forward the main checkout to it.`,
     `Close ${t.issue} once those held.`,

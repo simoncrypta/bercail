@@ -1924,7 +1924,7 @@ test("Shep's lease push of one hash to its leased branch asks, whatever the poli
     blocked(
       command,
       shep,
-      /^Force-push is blocked\. Shep's one force push is a desk's restack, which goes to a guard card only as git -C <worktree> push --force-with-lease/,
+      /^Force-push is blocked\. Shep's force pushes go to a guard card in two shapes only.*a desk's restack, git -C <worktree> push --force-with-lease.*a delete of landed CI refs/,
     );
   blocked(`git -C /work push ${flag} --no-verify origin ${head}:refs/heads/feature`, shep, /no-verify/);
   for (const trunk of ["main", "master"])
@@ -1933,6 +1933,44 @@ test("Shep's lease push of one hash to its leased branch asks, whatever the poli
       { ...shep, policies: main },
       /force push to main or master is blocked/,
     );
+});
+
+// Shep deletes landed CI refs on a guard card (bercail-zhus): one lease per ref under
+// refs/heads/bercail-land/, then :ref for each in the same order, under every push policy.
+test("Shep's leased delete of landed CI refs asks, whatever the policy; any other shape is blocked", () => {
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const [x, y] = ["refs/heads/bercail-land/x/1", "refs/heads/bercail-land/y/2"];
+  const one = `git -C /work push --force-with-lease=${x}:${a} origin :${x}`;
+  const two = `git -C /work push --force-with-lease=${x}:${a} --force-with-lease=${y}:${b} origin :${x} :${y}`;
+  const main = { "/work": { ...defaultPolicy, push: "main" as const, repo: "/work" } };
+  for (const policies of [none, main]) {
+    assertDeepEqual(decideBash(one, { ...shep, policies }), {
+      action: "ask",
+      reason: `Allow this delete on origin of ${x} at ${a}? Each fails if its ref there is no longer that commit. No keeps them for the person.`,
+    });
+    assertDeepEqual(decideBash(two, { ...shep, policies }).action, "ask");
+  }
+  // Background Shep, desks and autopilot keep the block, as does Shep with no one to ask.
+  for (const input of [{ ...shep, role: "shep-bg" }, tui, auto, { ...shep, hasUI: false }])
+    blocked(one, input, /Force-push/);
+  for (const command of [
+    `cd /work && ${one}`,
+    `git status && ${one}`,
+    `timeout 60 ${one}`,
+    // Not under bercail-land/, or main itself.
+    `git -C /work push --force-with-lease=refs/heads/feature:${a} origin :refs/heads/feature`,
+    `git -C /work push --force-with-lease=refs/heads/main:${a} origin :refs/heads/main`,
+    // Refs out of order, one lease short, a ref twice, a push beside the delete, a short ref or hash.
+    `git -C /work push --force-with-lease=${x}:${a} --force-with-lease=${y}:${b} origin :${y} :${x}`,
+    `git -C /work push --force-with-lease=${x}:${a} origin :${x} :${y}`,
+    `git -C /work push --force-with-lease=${x}:${a} --force-with-lease=${x}:${a} origin :${x} :${x}`,
+    `git -C /work push --force-with-lease=${x}:${a} origin :${x} ${b}:refs/heads/z`,
+    `git -C /work push --force-with-lease=bercail-land/x/1:${a} origin :bercail-land/x/1`,
+    `git -C /work push --force-with-lease=${x}:${a.slice(0, 12)} origin :${x}`,
+    `git -C /work push --force-with-lease=${x}:${a} --force origin :${x}`,
+    `git -C /work push origin --force-with-lease=${x}:${a} :${x}`,
+  ])
+    blocked(command, shep, /Force-push is blocked|Deleting main/);
 });
 
 // A commit is local: under every policy it runs with a warning, and only the

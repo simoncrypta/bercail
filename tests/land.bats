@@ -622,7 +622,21 @@ merged() {
   ! grep -q -- "--branch feature" "$LOG" || fail "read the work branch's runs: $(cat "$LOG")"
   ev="$(event)" || return 1
   jq -e --arg sha "$sha" '.land.status == "ready" and .land.head == $sha and .land.branch == "feature"' <<<"$ev" >/dev/null || fail "event: $ev"
-  [[ "$(jq -r .text <<<"$ev")" == *"git push origin $sha:main), then delete its CI ref: git push origin --delete 'refs/heads/$ref'." ]] || fail "text: $ev"
+  [[ "$(jq -r .text <<<"$ev")" == *"git push origin $sha:main), then delete its CI ref." ]] || fail "text: $ev"
+  # The line Shep receives writes the delete whole, and the guard reads it as its leased delete of that ref.
+  need node
+  line="$(node --input-type=module -e '
+    const { eventLine } = await import(process.argv[1]);
+    console.log(eventLine(JSON.parse(process.argv[2])));' "$ROOT/shep/pi/inbox.ts" "$ev")"
+  cmd="${line#*Delete it as written, which goes to a guard card: }"
+  cmd="${cmd%% \[event *}"
+  [[ "$cmd" == "git -C $REPO push --force-with-lease=refs/heads/$ref:$sha origin :refs/heads/$ref" ]] || fail "line: $line"
+  node --input-type=module -e '
+    const g = await import(process.argv[1]);
+    const op = g.guardOperation(process.argv[2], "/", process.env.HOME);
+    const want = { kind: "push", dir: process.argv[3], remote: "origin", refspecs: [], deletes: [{ ref: process.argv[4], old: process.argv[5] }] };
+    if (JSON.stringify(op) !== JSON.stringify(want)) throw new Error(JSON.stringify(op));' \
+    "$ROOT/bstack/pi/extensions/guard.ts" "$cmd" "$REPO" "refs/heads/$ref" "$sha" || fail "the guard does not read it as its delete: $cmd"
 }
 
 @test "in bercail's own direct repo, only ci.yml passing on the land ref is ready: not the work branch's subset, another workflow, a run of another commit or branch, or ci.yml absent, queued or red" {
@@ -718,8 +732,9 @@ merged() {
     ! grep -q -- "--workflow\|--repo" "$LOG" || fail "$remote gated: $(cat "$LOG")"
     ev="$(event)" || return 1
     jq -e '.land.status == "ready" and .land.branch == "feature"' <<<"$ev" >/dev/null || fail "$remote: $ev"
-    [[ "$(jq -r .text <<<"$ev")" == *"git push origin $sha:main), then delete its CI ref: git push origin --delete 'refs/heads/$ref'." ]] \
-      || fail "$remote: the ready text does not delete the land ref: $ev"
+    [[ "$(jq -r .text <<<"$ev")" == *"git push origin $sha:main), then delete its CI ref." ]] \
+      && jq -e --arg dir "$REPO" --arg ref "refs/heads/$ref" --arg sha "$sha" '.land.delete == {dir: $dir, ref: $ref, old: $sha}' <<<"$ev" >/dev/null \
+      || fail "$remote: the ready event does not delete the land ref: $ev"
   done
 }
 

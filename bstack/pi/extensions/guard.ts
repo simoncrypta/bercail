@@ -126,13 +126,15 @@ const force = "Force-push is blocked. Push without --force, or ask the person.";
 const autopilotForce =
   "Force-push is blocked: autopilot does not publish a rewritten branch, the person does. Stop and report the branch, the PR head you fetched before the restack, the new head, and the checks you ran (the autopilot skill's section 4).";
 const leaseShape =
-  "Force-push is blocked. Shep's one force push is a desk's restack, which goes to a guard card only as git -C <worktree> push --force-with-lease=refs/heads/<branch>:<old head> <remote> <new head>:refs/heads/<branch>, both heads as full hashes, with no other flag.";
+  "Force-push is blocked. Shep's force pushes go to a guard card in two shapes only, with full hashes and no other flag: a desk's restack, git -C <worktree> push --force-with-lease=refs/heads/<branch>:<old head> <remote> <new head>:refs/heads/<branch>; and a delete of landed CI refs, git -C <checkout> push --force-with-lease=refs/heads/bercail-land/<ref>:<its commit>... <remote> :refs/heads/bercail-land/<ref>..., one lease per ref, in the same order.";
 const forceFor = (input: GuardInput) =>
   block(input.role === "autopilot" ? autopilotForce : input.role === "shep" ? leaseShape : force);
 const plusRef = "A refspec starting with + is a force-push. Push the branch without +.";
 const leaseToMain = "A force push to main or master is blocked, lease or not.";
 const leaseAsk = ({ remote, spec, lease }: Restack) =>
   `Allow this force-with-lease push to ${remote}: ${spec.split(":")[0]} as ${lease.ref}, replacing ${lease.old}? It fails if ${lease.ref} there is no longer ${lease.old}. No keeps it local for the person.`;
+const landDeleteAsk = ({ remote, deletes }: LandDeletes) =>
+  `Allow this delete on ${remote} of ${deletes.map((d) => `${d.ref} at ${d.old}`).join(", ")}? Each fails if its ref there is no longer that commit. No keeps them for the person.`;
 const mirror = "git push --mirror is blocked.";
 const deleteMain = "Deleting main or master is blocked.";
 const noVerify = "Skipping git hooks with --no-verify is blocked. Run the command so the hooks run.";
@@ -1363,6 +1365,27 @@ function restackOf(args: string[]): Restack | undefined {
   const lease = leaseFlag.exec(flag);
   if (!lease || more.length || !remoteName.test(remote) || leaseSpec.exec(spec)?.[2] !== lease[1]) return undefined;
   return { remote, spec, lease: { ref: lease[1], old: lease[2] } };
+}
+
+// A delete of landed CI refs (bercail-zhus): exactly --force-with-lease=<ref>:<commit>
+// for each ref, then <remote> and :<ref> for each, in the same order, every ref under
+// refs/heads/bercail-land/, where only land's CI pushes go. pinLandDeletes checks each.
+const landRef = /^refs\/heads\/bercail-land\/[\w./-]+$/;
+type LandDeletes = { remote: string; deletes: { ref: string; old: string }[] };
+
+function landDeletesOf(args: string[]): LandDeletes | undefined {
+  const deletes: { ref: string; old: string }[] = [];
+  let i = 0;
+  for (; args[i]?.startsWith("--force-with-lease="); i++) {
+    const lease = leaseFlag.exec(args[i]);
+    if (!lease || !landRef.test(lease[1])) return undefined;
+    deletes.push({ ref: lease[1], old: lease[2] });
+  }
+  const [remote = "", ...specs] = args.slice(i);
+  if (!deletes.length || !remoteName.test(remote) || specs.length !== deletes.length) return undefined;
+  if (specs.some((spec, n) => spec !== `:${deletes[n].ref}`)) return undefined;
+  if (new Set(deletes.map((d) => d.ref)).size !== deletes.length) return undefined;
+  return { remote, deletes };
 }
 
 function pushFacts(args: string[]): PushFacts {
@@ -2704,6 +2727,9 @@ function pushPolicy(args: string[], dir: string | undefined, input: GuardInput, 
   // guard card that pins it (pinLease). Inside another command it is any other force push.
   const restack = input.role === "shep" && input.sole ? restackOf(args) : undefined;
   if (restack) return isMainRef(restack.lease.ref) ? block(leaseToMain) : askOr(input, leaseAsk(restack), force);
+  // A delete of landed CI refs asks the same way, and goes to a card that pins each (pinLandDeletes).
+  const landed = input.role === "shep" && input.sole ? landDeletesOf(args) : undefined;
+  if (landed) return askOr(input, landDeleteAsk(landed), force);
   const facts = pushFacts(args);
   if (facts.force) return forceFor(input);
   if (facts.plus) return block(plusRef);
@@ -4183,8 +4209,16 @@ export type GuardOp =
   | { kind: "cleanup"; path: string; gone?: true }
   // job: a trail job's bercail job merge, which closes the trail once no change is open.
   | { kind: "trail merge"; dir: string; trail: string | null; job?: string }
-  // lease: a restack's --force-with-lease, on its one refspec's branch.
-  | { kind: "push"; dir: string; remote: string; refspecs: string[]; lease?: { ref: string; old: string } }
+  // lease: a restack's --force-with-lease, on its one refspec's branch. deletes: landed CI
+  // refs it deletes, each leased at its commit, and no refspecs.
+  | {
+      kind: "push";
+      dir: string;
+      remote: string;
+      refspecs: string[];
+      lease?: { ref: string; old: string };
+      deletes?: { ref: string; old: string }[];
+    }
   // Any other one command, run as these words in dir with no shell.
   | { kind: "command"; dir: string; argv: string[] };
 
@@ -4201,7 +4235,15 @@ export type GuardFacts =
   // and how many there are.
   | { kind: "cleanup"; gone: true; path: string; repo: string; branch: string | null; handoffs: number }
   | { kind: "trail merge"; checkout: string; trailId: string; change: string; head: string; base: string; job?: string }
-  | { kind: "push"; dir: string; gitDir: string; url: string; refspecs: string[]; lease?: { ref: string; old: string } }
+  | {
+      kind: "push";
+      dir: string;
+      gitDir: string;
+      url: string;
+      refspecs: string[];
+      lease?: { ref: string; old: string };
+      deletes?: { ref: string; old: string }[];
+    }
   | { kind: "command"; dir: string; argv: string[] };
 
 // The words of each command joined by &&, as bash passes them, when nothing in them
@@ -4368,8 +4410,13 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
     if (restack && (segments.length !== 1 || i !== 3 || !isAbsolute(words[2])))
       return "a restack's push names its worktree as git -C <absolute path>, with no cd";
     if (restack) return { kind: "push", dir, remote: restack.remote, refspecs: [restack.spec], lease: restack.lease };
+    // So does a delete of landed CI refs.
+    const landed = sub === "push" ? landDeletesOf(words.slice(i + 1)) : undefined;
+    if (landed && (segments.length !== 1 || i !== 3 || !isAbsolute(words[2])))
+      return "a delete of landed CI refs names its checkout as git -C <absolute path>, with no cd";
+    if (landed) return { kind: "push", dir, remote: landed.remote, refspecs: [], deletes: landed.deletes };
     if (sub !== "push" || !remote || !refspecs.length || [remote, ...refspecs].some((w) => w.startsWith("-")))
-      return "a push is handed off only as git [-C DIR] push REMOTE REFSPEC..., with no flags, or a restack as git -C <worktree> push --force-with-lease=refs/heads/<branch>:<old head> REMOTE <new head>:refs/heads/<branch>";
+      return "a push is handed off only as git [-C DIR] push REMOTE REFSPEC..., with no flags, a restack as git -C <worktree> push --force-with-lease=refs/heads/<branch>:<old head> REMOTE <new head>:refs/heads/<branch>, or a delete of landed CI refs as git -C <checkout> push --force-with-lease=refs/heads/bercail-land/<ref>:<its commit>... REMOTE :refs/heads/bercail-land/<ref>...";
     if (!remoteName.test(remote)) return "it pushes to a URL, not a remote's name";
     return { kind: "push", dir, remote, refspecs };
   }
@@ -4377,7 +4424,7 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
 }
 
 /** A read the pinning makes: its stdout without the newline that ends it, or a throw. */
-export type Read = (command: string, args: string[], cwd: string) => Promise<string>;
+export type Read = (command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<string>;
 
 // No GIT_DIR, GIT_CONFIG or the like of the caller's: they would point git elsewhere.
 export function cleanEnv(): NodeJS.ProcessEnv {
@@ -4391,12 +4438,12 @@ export function cleanEnv(): NodeJS.ProcessEnv {
   };
 }
 
-export const readOut: Read = (command, args, cwd) =>
+export const readOut: Read = (command, args, cwd, env) =>
   new Promise((done, failed) =>
     execFile(
       command,
       args,
-      { cwd, env: cleanEnv(), timeout: 30000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8" },
+      { cwd, env: { ...cleanEnv(), ...env }, timeout: 30000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8" },
       (error, stdout, stderr) => {
         // Only the newline: a URL that ends in a space is another URL.
         if (!error) return done(stdout.replace(/\n+$/, ""));
@@ -4667,6 +4714,12 @@ export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<G
   }
   const dir = realpathSync(await read("git", ["-C", op.dir, "rev-parse", "--show-toplevel"], op.dir));
   const gitDir = realpathSync(await read("git", ["-C", dir, "rev-parse", "--absolute-git-dir"], dir));
+  if (op.deletes) {
+    if (realpathSync(op.dir) !== dir) fail(`${op.dir} is not the checkout's top folder`);
+    const url = await pinUrl(read, dir, op.remote);
+    await pinLandDeletes(read, dir, url, op.deletes);
+    return { kind: "push", dir, gitDir, url, refspecs: [], deletes: op.deletes };
+  }
   const mapped = await read("git", ["-C", dir, "config", "--get-all", `remote.${op.remote}.push`], dir).then(
     (out) => out !== "",
     (error) => (error.code === 1 ? false : Promise.reject(error)),
@@ -4720,6 +4773,35 @@ async function pinLease(read: Read, dir: string, url: string, asked: string, pin
   const remoteHead = there.find((line) => line.endsWith(`\t${ref}`))?.split("\t")[0];
   if (remoteHead !== old)
     fail(`${branch} is at ${remoteHead ?? "nothing"} on ${urlText(url)}, not the old head ${old}`);
+}
+
+// A landed CI ref goes only while nothing is lost with it: on the remote it is still at
+// the commit its lease names, and that commit is on the remote's default branch, read now
+// and found in this checkout. The trunk's commit is not pinned, so the trunk moving on
+// does not stale the card; each pinning, the worker's last one too, reads it again. The
+// history is the commits' own: no replace refs, and an empty graft file in place of the
+// checkout's, which change what this checkout reads and not what the remote holds.
+async function pinLandDeletes(read: Read, dir: string, url: string, deletes: { ref: string; old: string }[]) {
+  const git = (...args: string[]) =>
+    read("git", ["-C", dir, "--no-replace-objects", ...args], dir, { GIT_GRAFT_FILE: "/dev/null" });
+  const refs = deletes.map((d) => d.ref);
+  const there = (await git("ls-remote", "--symref", "--end-of-options", url, "HEAD", ...refs)).split("\n");
+  const trunk = there.find((line) => line.startsWith("ref: ") && line.endsWith("\tHEAD"))?.slice(5, -5);
+  const tip = there.find((line) => /^[0-9a-f]+\tHEAD$/.test(line))?.split("\t")[0];
+  if (!trunk || !tip) fail(`the guard cannot read the default branch of ${urlText(url)}`);
+  if (!(await git("cat-file", "-t", tip).catch(() => "")).startsWith("commit"))
+    fail(`${trunk} is at ${tip} on ${urlText(url)}, which ${dir} does not have; fetch it first`);
+  for (const { ref, old } of deletes) {
+    if (ref === trunk) fail(`${ref} is the default branch of ${urlText(url)}`);
+    const now = there.find((line) => line.split("\t")[1] === ref)?.split("\t")[0];
+    if (now !== old) fail(`${ref} is at ${now ?? "nothing"} on ${urlText(url)}, not ${old}`);
+    const on = await git("merge-base", "--is-ancestor", "--end-of-options", old, tip).then(
+      () => true,
+      (error) => (error.code === 1 ? false : Promise.reject(error)),
+    );
+    if (!on)
+      fail(`${old}, which ${ref} holds, is not on ${trunk} of ${urlText(url)}, so deleting the ref could lose it`);
+  }
 }
 
 // A config.toml edit, run by bercail itself, never the program Shep named: the lines
@@ -4826,8 +4908,10 @@ export function runOf(facts: GuardFacts): { argv: string[]; cwd: string } {
       "--no-follow-tags",
       "--recurse-submodules=no",
       ...(facts.lease ? [`--force-with-lease=${facts.lease.ref}:${facts.lease.old}`] : []),
+      ...(facts.deletes ?? []).map((d) => `--force-with-lease=${d.ref}:${d.old}`),
       facts.url,
       ...facts.refspecs.map((spec) => spec.replace(":", "^{commit}:")),
+      ...(facts.deletes ?? []).map((d) => `:${d.ref}`),
     ],
     cwd: facts.dir,
   };
@@ -5044,14 +5128,15 @@ export function opTarget(facts: GuardFacts): string {
   if (facts.kind === "command") return argvText(facts.argv);
   if (facts.kind === "cleanup") return "gone" in facts ? facts.path : facts.worktree;
   if (facts.kind === "trail merge") return facts.change;
-  return `${urlText(facts.url)} ${facts.refspecs.map((spec) => spec.split(":")[1]).join(" ")}`;
+  const refs = [...facts.refspecs.map((spec) => spec.split(":")[1]), ...(facts.deletes ?? []).map((d) => d.ref)];
+  return `${urlText(facts.url)} ${refs.join(" ")}`;
 }
 
 // "push of <target>", or "command <its words>".
 export const opWhat = (facts: GuardFacts) =>
   facts.kind === "command"
     ? `command ${opTarget(facts)}`
-    : `${"lease" in facts && facts.lease ? "force-with-lease push" : facts.kind}${"gone" in facts ? " --gone" : ""} of ${opTarget(facts)}`;
+    : `${"deletes" in facts && facts.deletes ? "delete" : "lease" in facts && facts.lease ? "force-with-lease push" : facts.kind}${"gone" in facts ? " --gone" : ""} of ${opTarget(facts)}`;
 
 // An unanswered guard card counts as an Allow at its deadline only when what it runs
 // stays private or local (bercail-mdfb, docs/plans/guard-default-allow.md); anything
@@ -5272,6 +5357,7 @@ export async function guardDefault(facts: GuardFacts, read: Read = readOut): Pro
     return waits("the guard does not class this command as private or local");
   if (facts.kind === "push" && facts.lease)
     return waits("a force-with-lease push replaces the branch's history on the remote");
+  if (facts.kind === "push" && facts.deletes) return waits("a delete removes branches from the remote");
   const dir = factsDir(facts);
   try {
     const policy = await policyOf(read, dir);

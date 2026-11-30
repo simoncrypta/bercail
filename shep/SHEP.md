@@ -653,8 +653,9 @@ and `--issue` when there is one, and say so in one line with its link:
 - For CI, use the exact refspec `bercail land` prints. Where the policy
   integrates direct that is a land-only ref, `bercail-land/<branch>/<sha>`,
   never the work branch: a rebase is then a new commit on a new ref, with no
-  force push. After the trunk push, delete that ref as the ready event
-  says, once `git ls-remote origin <ref>` shows it still at that commit.
+  force push. After the trunk push, run the ready event's delete of that
+  ref as written: the guard puts it on a card, whose worker checks right
+  before it runs that the ref is still at that commit and the trunk has it.
   When several desks' changes share a base, land them one at a time: once
   one reaches the trunk, the others bring their change onto it and rerun
   /validate before their own `bercail land`.

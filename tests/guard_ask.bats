@@ -169,6 +169,37 @@ pushes() { git -C "$ORIGIN" reflog show --format=%H refs/heads/feature 2>/dev/nu
   [[ "$(git -C "$ORIGIN" rev-parse refs/heads/feature)" == "$old" ]] || fail "their push was replaced"
 }
 
+@test "on the person's Allow the worker deletes a landed CI ref under its lease, and one whose commit left the trunk withdraws the card" {
+  git -C "$REPO" push -q origin main
+  git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
+  sha="$(git -C "$REPO" rev-parse main)"
+  ref="refs/heads/bercail-land/feature/$sha"
+  git -C "$REPO" push -q origin "$sha:$ref"
+  id="$(ticket "git -C $REPO push --force-with-lease=$ref:$sha origin :$ref")"
+  worker "$id"
+  token="$(card "$id")"
+  notice "notify-send Bercail Decisions: allow delete of $ORIGIN $ref? It waits for you."
+  bercail shep question json | jq -e --arg t "$token" --arg ref "$ref" --arg sha "$sha" '.questions[]
+    | select("\(.id)@\(.revision)" == $t) | .brief | contains("deletes \($ref) (at \($sha))")' >/dev/null \
+    || fail "card: $(bercail shep question json)"
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ -z "$(git -C "$ORIGIN" for-each-ref "$ref")" ]] || fail "not deleted: $(cat "$ASKS/$id.log")"
+  [[ "$(git -C "$ORIGIN" rev-parse main)" == "$sha" ]] || fail "the trunk moved"
+
+  # The trunk went back past the commit while the card waited: the card goes stale, and the ref stays.
+  git -C "$REPO" commit -q --allow-empty -m next
+  sha="$(git -C "$REPO" rev-parse HEAD)"
+  ref="refs/heads/bercail-land/feature/$sha"
+  git -C "$REPO" push -q origin main "$sha:$ref"
+  id="$(ticket "git -C $REPO push --force-with-lease=$ref:$sha origin :$ref")"
+  git -C "$REPO" push -q --force origin "$sha~1:refs/heads/main"
+  worker "$id"
+  jq -e '.outcome == "changed" and (.why | test("is not on refs/heads/main"))' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(git -C "$ORIGIN" rev-parse "$ref")" == "$sha" ]] || fail "the ref went"
+}
+
 @test "a Deny, an expiry, a withdrawal or a Discuss pick runs nothing" {
   id="$(ticket "git -C $REPO push origin feature")"
   worker "$id"

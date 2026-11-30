@@ -331,6 +331,30 @@ function landLine(ev: any): string | null {
   return `- ${issue}'s land card ${token} (branch ${branch} in ${repo}) ${said}${at}${made}${why}. The job stays open. ${LAND_NEXT[ev.outcome]}; never hand the person a command. Tell the person in one line${log}. [event ${eventId}]`;
 }
 
+// A ready event's delete of its own CI ref, bercail-land/<its branch>/<its head>, written
+// from its land.delete facts whole, past the text's cap, in the guard's landed CI ref
+// delete shape: each a bare word, the checkout absolute, leased at the event's head. A
+// fact that does not fit says so, and no command.
+function landDelete(ev: any): string {
+  const d = ev.land?.delete;
+  if (ev.schema !== "bercail.land/v1" || ev.land?.status !== "ready" || d === undefined) return "";
+  const head = ev.land.head;
+  const fits =
+    typeof ev.land.branch === "string" &&
+    ev.land.branch !== "" &&
+    typeof d?.dir === "string" &&
+    /^\/[\w./@-]*$/.test(d.dir) &&
+    !/(^|\/)\.\.(\/|$)/.test(d.dir) &&
+    typeof head === "string" &&
+    /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(head) &&
+    d.old === head &&
+    d.ref === `refs/heads/bercail-land/${ev.land.branch}/${head}` &&
+    /^refs\/heads\/bercail-land\/[\w./-]+$/.test(d.ref);
+  if (!fits)
+    return " Its checkout or CI ref is not one the guard's delete can name as bare words, so leave the ref for the person.";
+  return ` Delete it as written, which goes to a guard card: git -C ${d.dir} push --force-with-lease=${d.ref}:${d.old} origin :${d.ref}`;
+}
+
 // Only follower text and routing facts, never desk-authored titles or summaries.
 export function eventLine(ev: any): string | null {
   if (!ev || typeof ev !== "object" || ev.source !== "bercail") return null;
@@ -358,7 +382,7 @@ export function eventLine(ev: any): string | null {
     .map(([k, v]) => [k, one(v)])
     .filter(([, v]) => v)
     .map(([k, v]) => `${k} ${v}`);
-  return `- ${text} [${reconstructed ? "local notice" : "event"} ${eventId}]${facts.length ? ` (${facts.join(", ")})` : ""}`;
+  return `- ${text}${reconstructed ? "" : landDelete(ev)} [${reconstructed ? "local notice" : "event"} ${eventId}]${facts.length ? ` (${facts.join(", ")})` : ""}`;
 }
 
 export function eventMessage(lines: string[], decisions: string[] = []): string {
