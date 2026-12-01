@@ -502,9 +502,11 @@ its desk warnings. Act once, only while fresh and under every other rule.
   commit-then-merge, and that staging changing makes it stale.
   Where the repo's policy says `rebase_keeps_pick`, a commit, merge or land
   card asked under it also keeps its pick through a rebase onto the trunk's
-  new tip that replays the same one patch exactly, staged or as one commit;
-  a change committed when asked keeps its message. The check says `rebased`
-  and names the new base and tree. A changed hunk, message or commit count
+  tip that replays the same one patch exactly, staged or as one commit.
+  This includes a desk already behind the trunk when asked, catching up
+  with the same staged patch even if the base ref has not moved. A change
+  committed when asked keeps its message. The check says `rebased` and
+  names the live base and tree. A changed hunk, message or commit count
   makes it stale. A card from `bercail land ask` never gets this pass.
   Under the same pin, a card whose base alone moved ahead stays fresh before
   the desk catches up, when the trunk's change since touches none of its

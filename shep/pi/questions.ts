@@ -59,7 +59,8 @@ export interface QuestionSpec {
   /** A land card's facts beyond its target, pinned when it was asked. */
   land?: QuestionLand;
   /** A commit, merge or land card's, with no push, asked where the repo's policy said
-   * rebase_keeps_pick: a clean rebase onto the moved trunk may keep its pick. */
+   * rebase_keeps_pick: an exact replay onto the trunk tip may keep its pick,
+   * even if the desk was behind that tip when asked. */
   rebaseKeepsPick?: true;
 }
 /** What a land card pins beside its target, whose baseRef is the trunk and base the
