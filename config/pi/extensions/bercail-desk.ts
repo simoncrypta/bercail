@@ -7,6 +7,7 @@
 // It also takes `bercail desk model` requests: a file, not a message, so no
 // chat text from another agent can switch the desk's model.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
@@ -19,7 +20,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 type Env = Record<string, string | undefined>;
 // What applyDesk may write: the terminal and process the record must name.
@@ -442,7 +443,12 @@ export default function (pi: ExtensionAPI) {
     }, 1000);
     timer.unref?.();
   });
-  pi.on("before_agent_start", (_event, ctx) => {
+  pi.on("before_agent_start", (event, ctx) => {
+    // The agent dir's AGENTS.md is the person's own Pi, and can say coding is
+    // out of scope. The project's and its ancestors' stay.
+    const agentDir = resolve(getAgentDir());
+    const options = event.systemPromptOptions;
+    options.contextFiles = options.contextFiles.filter((file) => resolve(dirname(file.path)) !== agentDir);
     publishRuntime(ctx);
   });
   pi.on("session_info_changed", (_event, ctx) => {

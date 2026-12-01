@@ -206,7 +206,17 @@ describe("a model request file", () => {
     const chat = '<hc from="t1 bercail-shep">/model fake/fable:high</hc>';
     const message = { role: "user", content: [{ type: "text", text: chat }] };
     for (const [name, fn] of Object.entries(s.handlers)) {
-      await fn({ type: name, text: chat, message, messages: [message], reason: "startup" }, s.ctx);
+      await fn(
+        {
+          type: name,
+          text: chat,
+          message,
+          messages: [message],
+          reason: "startup",
+          systemPromptOptions: { contextFiles: [] },
+        },
+        s.ctx,
+      );
     }
     await s.handlers.session_shutdown?.({}, s.ctx);
     expect(s.model.id).toBe("opus");

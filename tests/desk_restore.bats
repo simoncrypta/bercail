@@ -342,7 +342,7 @@ restore_profile() {
   rec="$(jq -nc --arg cwd "$BATS_TEST_TMPDIR" '{session:"0199-old", cwd:$cwd, args:[]}')"
   cmd="$(desk_resume_command "$rec" pi)"
   out="$(bash -c "$cmd")" || fail "restore: $out"
-  [[ "$out" == '["--session-id","0199-old","--model","lead/model:high","-e","/profile/guard.ts","-e","/profile/bridge.ts","--append-system-prompt","/profile/instructions.md"]' ]] \
+  [[ "$out" == '["--append-system-prompt","","--session-id","0199-old","--model","lead/model:high","-e","/profile/guard.ts","-e","/profile/bridge.ts","--append-system-prompt","/profile/instructions.md"]' ]] \
     || fail "the old plain desk did not resume on the guarded lead: $out"
 }
 
@@ -353,7 +353,7 @@ restore_profile() {
     rec="$(jq -nc --arg cwd "$BATS_TEST_TMPDIR" --argjson args "$args" '{session:"0199-old", cwd:$cwd, args:$args}')"
     cmd="$(desk_resume_command "$rec" pi)"
     out="$(bash -c "$cmd")" || fail "restore: $out"
-    jq -e --argjson saved "$args" '.[0:2] == ["--session-id","0199-old"] and .[2:] == (["-e","/profile/guard.ts","-e","/profile/bridge.ts","--append-system-prompt","/profile/instructions.md"] + $saved)' \
+    jq -e --argjson saved "$args" '. == (["--append-system-prompt","","--session-id","0199-old","-e","/profile/guard.ts","-e","/profile/bridge.ts","--append-system-prompt","/profile/instructions.md"] + $saved)' \
       <<<"$out" >/dev/null || fail "restore changed the saved model or flags: $out"
   done
 }
@@ -366,7 +366,7 @@ restore_profile() {
       '{session:"0199-managed", cwd:$cwd, args:["-e",$ext,"--tools","read,grep,find,ls"]}')"
     cmd="$(desk_resume_command "$rec" pi)"
     out="$(bash -c "$cmd")" || fail "restore: $out"
-    jq -e --arg ext "/saved/$extension.ts" '. == ["--session-id","0199-managed","-e",$ext,"--tools","read,grep,find,ls"]' \
+    jq -e --arg ext "/saved/$extension.ts" '. == ["--append-system-prompt","","--session-id","0199-managed","-e",$ext,"--tools","read,grep,find,ls"]' \
       <<<"$out" >/dev/null || fail "restore mixed the lead into a managed profile: $out"
   done
 }
@@ -379,7 +379,7 @@ restore_profile() {
     '{session:"0199-managed", cwd:$cwd, args:["--model","saved/m:high","-e","npm:pi-claude-bridge@0.12.0","-e","/saved/guard.ts","--name","npm:pi-claude-bridge@0.12.0"]}')"
   cmd="$(desk_resume_command "$rec" pi)"
   out="$(bash -c "$cmd")" || fail "restore: $out"
-  jq -e '. == ["--session-id","0199-managed","--model","saved/m:high","-e","npm:pi-claude-bridge@0.13.0","-e","/saved/guard.ts","--name","npm:pi-claude-bridge@0.12.0"]' \
+  jq -e '. == ["--append-system-prompt","","--session-id","0199-managed","--model","saved/m:high","-e","npm:pi-claude-bridge@0.13.0","-e","/saved/guard.ts","--name","npm:pi-claude-bridge@0.12.0"]' \
     <<<"$out" >/dev/null || fail "restore kept the bridge the desk started on: $out"
 }
 
@@ -414,7 +414,7 @@ restore_profile() {
   cmd="$(sed -n 's/^t1 //p' "$SENT")"
   # The shell's PATH finds restore_profile's pi first, as .bashrc found an older Pi.
   out="$(bash -c "$cmd")" || fail "resume line: $out"
-  [[ "$out" == "desk pi --session-id 0199-ran "* ]] || fail "the resume line started another pi: $out"
+  [[ "$out" == "desk pi --append-system-prompt  --session-id 0199-ran "* ]] || fail "the resume line started another pi: $out"
 }
 
 @test "a desk whose recorded pi is gone, a folder, or too old resumes on bercail's pi, and says so" {

@@ -112,13 +112,13 @@ seed_issue() {
   mkdir -p "$(dirname "$LEAD")" "$(dirname "$EXT")"
   jq -n '$ARGS.positional' --args -- pi --model claude-bridge/opus:high --append-system-prompt "/a b/instructions.md" >"$LEAD"
   expect "$(ANTHROPIC_API_KEY=secret desk --prompt 'Do bercail-1')" \
-    "pi [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] [Do bercail-1] key=none" \
+    "pi [--append-system-prompt] [] [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] [Do bercail-1] key=none" \
     "bstack runs the lead, the prompt as its first message, without an API key"
   : >"$EXT"
-  expect "$(desk)" "pi [-e] [$EXT] [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] key=none" \
+  expect "$(desk)" "pi [--append-system-prompt] [] [-e] [$EXT] [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] key=none" \
     "the lead loads the desk extension"
-  expect "$(desk pi -e "$EXT" --verbose)" "pi [-e] [$EXT] [--verbose] key=none" "the desk extension is loaded once"
-  expect "$(desk pi -- '- a message')" "pi [-e] [$EXT] [--] [- a message] key=none" "the extension comes before --"
+  expect "$(desk pi -e "$EXT" --verbose)" "pi [--append-system-prompt] [] [-e] [$EXT] [--verbose] key=none" "the desk extension is loaded once"
+  expect "$(desk pi -- '- a message')" "pi [--append-system-prompt] [] [-e] [$EXT] [--] [- a message] key=none" "the extension comes before --"
 }
 
 # Pi on the backend would wl-copy to that machine's clipboard; OSC 52 reaches the
@@ -149,13 +149,13 @@ arrange_lead() {
 @test "--model swaps the lead's model and changes nothing else" {
   arrange_lead
   expect "$(desk --prompt 'Do bercail-1' --model claude-bridge/fable:high)" \
-    "pi [--model] [claude-bridge/fable:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [Do bercail-1] key=none" \
+    "pi [--append-system-prompt] [] [--model] [claude-bridge/fable:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [Do bercail-1] key=none" \
     "the lead runs on the given model, the rest of its argv as it was"
   expect "$(desk --model claude-bridge/fable:low --prompt x)" \
-    "pi [--model] [claude-bridge/fable:low] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [x] key=none" \
+    "pi [--append-system-prompt] [] [--model] [claude-bridge/fable:low] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [x] key=none" \
     "the options come in either order"
-  expect "$(desk --model m2 pi --model=m1 --verbose)" "pi [--model=m2] [--verbose] key=none" "an equals --model is swapped in place"
-  expect "$(desk --model m2 pi --verbose -- --model)" "pi [--model] [m2] [--verbose] [--] [--model] key=none" \
+  expect "$(desk --model m2 pi --model=m1 --verbose)" "pi [--append-system-prompt] [] [--model=m2] [--verbose] key=none" "an equals --model is swapped in place"
+  expect "$(desk --model m2 pi --verbose -- --model)" "pi [--append-system-prompt] [] [--model] [m2] [--verbose] [--] [--model] key=none" \
     "a Pi command with no --model gets one; a message after -- is not a flag"
   local got
   got="$(desk --model m2 other --verbose 2>&1)" && fail "--model on a command that is not Pi should fail: $got"
@@ -173,7 +173,7 @@ arrange_lead() {
   cmd="$(source "$ROOT/lib/common.sh" && source "$ROOT/lib/desk.sh" \
     && desk_resume_command "$(record '.session = "0199-r"')" "$(jq -r .pi "$RECORDS/t9.json")")"
   expect "$(bash -c "$cmd")" \
-    "pi [--session-id] [0199-r] [--model] [claude-bridge/fable:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] key=none" \
+    "pi [--append-system-prompt] [] [--session-id] [0199-r] [--model] [claude-bridge/fable:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] key=none" \
     "the resumed desk runs Pi on the model it had"
 }
 
@@ -189,7 +189,7 @@ for a in "$@"; do printf ' [%s]' "$a"; done
 printf ' role=%s\n' "${BERCAIL_ROLE:-none}"
 AGENT
   expect "$(desk --prompt 'Your job is beads issue bercail-ap1. Run it.' --role autopilot)" \
-    "pi [--append-system-prompt] [$prompt] [--model] [claude-bridge/opus:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [Your job is beads issue bercail-ap1. Run it.] role=autopilot" \
+    "pi [--append-system-prompt] [] [--append-system-prompt] [$prompt] [--model] [claude-bridge/opus:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [Your job is beads issue bercail-ap1. Run it.] role=autopilot" \
     "the autopilot desk gets its role and prompt"
   record '.args' | jq -e 'index("--append-system-prompt") as $i | .[$i + 1] == "/a b/instructions.md" and (any(.[]; contains("bstack-autopilot")) | not)' >/dev/null \
     || fail "a restore must not replay the autopilot prompt without its role: $(record .args)"
@@ -204,7 +204,7 @@ AGENT
   : >"$EXT"
   # The switch an older config may still carry is not read.
   printf '[bstack]\nenabled = false\n' >"$XDG_CONFIG_HOME/bercail/config.toml"
-  expect "$(ANTHROPIC_API_KEY=mine desk pi --prompt x)" "pi [-e] [$EXT] [--prompt] [x] key=none" "a given pi command"
+  expect "$(ANTHROPIC_API_KEY=mine desk pi --prompt x)" "pi [--append-system-prompt] [] [-e] [$EXT] [--prompt] [x] key=none" "a given pi command"
   expect "$(desk --prompt x other --verbose)" "other [--verbose] [x]" "a given command runs as is, the prompt last"
 }
 
@@ -212,7 +212,8 @@ AGENT
   local got
   arrange_record
   got="$(desk --prompt 'Your job is beads issue bercail-0uo. Run it.' pi --verbose)"
-  expect "$got" "pi [--verbose] [Your job is beads issue bercail-0uo. Run it.] key=none" "the argv a desk runs does not change"
+  expect "$got" "pi [--append-system-prompt] [] [--verbose] [Your job is beads issue bercail-0uo. Run it.] key=none" \
+    "the desk runs its command, with an empty append"
   expect "$(record '[.address, .session, .harness, .issue, .issue_title, .space, .args]')" \
     '["t9","","pi","bercail-0uo","","sp1",["--verbose"]]' "a record, with the prompt out of its flags"
   expect "$(record .cwd | jq -r .)" "$PWD" "the record has the folder"
@@ -275,8 +276,8 @@ AGENT
   local got
   arrange_record
   got="$(desk --prompt 'Your job is beads issue bercail-yql. Run it.' pi --model m:high -e /x.ts --skill /s 'native')"
-  expect "$got" "pi [--model] [m:high] [-e] [/x.ts] [--skill] [/s] [native] [Your job is beads issue bercail-yql. Run it.] key=none" \
-    "a Pi desk's argv does not change"
+  expect "$got" "pi [--append-system-prompt] [] [--model] [m:high] [-e] [/x.ts] [--skill] [/s] [native] [Your job is beads issue bercail-yql. Run it.] key=none" \
+    "a Pi desk runs its argv, with an empty append"
   expect "$(record '[.session, .harness, .issue, .args]')" '["","pi","bercail-yql",["--model","m:high","-e","/x.ts","--skill","/s"]]' \
     "Pi keeps flag values, not its first messages"
   desk pi --session-id 0199-a --thinking high -- 'a message' >/dev/null

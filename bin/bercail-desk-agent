@@ -233,6 +233,9 @@ if [[ "$(basename "${argv[0]}")" == pi ]]; then
   if [[ -f "$PI_DESK_EXTENSION" && " ${argv[*]} " != *" $PI_DESK_EXTENSION "* ]]; then
     argv=("${argv[0]}" -e "$PI_DESK_EXTENSION" "${argv[@]:1}")
   fi
+  # An empty explicit append disables APPEND_SYSTEM.md discovery without
+  # changing any appends the caller supplied. Restore goes through here too.
+  argv=("${argv[0]}" --append-system-prompt "" "${argv[@]:1}")
   # bstack reaches Claude through pi-claude-bridge on the plan, not an API key.
   unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
   # No one is at an agent's git to close an editor: a commit with no -m, a

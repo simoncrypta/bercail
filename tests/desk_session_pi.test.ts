@@ -248,6 +248,14 @@ describe("the extension's events", () => {
     expect(mtime(live)).toBe(same);
   });
 
+  test("before_agent_start drops the agent dir's own AGENTS.md and keeps the project's and its ancestors'", () => {
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(dir, "agent"));
+    const files = [join(dir, "agent/AGENTS.md"), join(dir, "AGENTS.md"), join(dir, "agent/work/AGENTS.md")];
+    const options = { contextFiles: files.map((path) => ({ path, content: path })) };
+    handlers.before_agent_start!({ systemPromptOptions: options }, ctx);
+    expect(options.contextFiles.map((file) => file.path)).toEqual(files.slice(1));
+  });
+
   test("an ephemeral session stores an empty id and claims nothing", () => {
     handlers.session_start!({}, ctx);
     ctx.sessionManager.getSessionFile = () => undefined;
