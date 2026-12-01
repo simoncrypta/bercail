@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Bash 3.2 (macOS's /bin/bash) reads this file up to the exec of bercail's own
+# bash below: nothing newer than 3.2 before it.
+
 # bercail.dev pins this to the release tag it serves install.sh from.
 BERCAIL_RELEASE=""
 
@@ -57,6 +60,21 @@ ROOT="$(local_root)" || ROOT="$(fetch_release_tree)" || exit 1
 # Unpacked from a release by mise or packslip: that tool owns the bercail command.
 if [[ -f "$ROOT/.bercail-package" ]]; then
   export BERCAIL_PACKAGED=1
+fi
+
+# A Mac's bash from the release, before anything else: lib/ needs 4.4, and
+# macOS's is 3.2. Under an older bash, the tree's install.sh runs again under
+# it, from the file: a piped one's stdin is already read.
+if [[ -f "$ROOT/lib/bash-runtime.sh" ]]; then
+  # shellcheck source=lib/bash-runtime.sh
+  source "$ROOT/lib/bash-runtime.sh"
+  bash_runtime_install "$ROOT" || exit 1
+  if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
+    bash_runtime_exec "$ROOT/install.sh" "$ROOT" "$@"
+  fi
+elif ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
+  printf 'bercail: this archive needs bash 4.4 or later and has no managed runtime (this is bash %s).\nUse a current release (unset BERCAIL_REF and BERCAIL_ARCHIVE_URL): curl -fsSL https://bercail.dev/install.sh | bash\n' "$BASH_VERSION" >&2
+  exit 1
 fi
 
 # shellcheck source=lib/common.sh

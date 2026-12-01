@@ -40,6 +40,18 @@ find_lib_dir() {
   printf '%s' "$dir"
 }
 
+# macOS's /bin/bash is 3.2 and lib/ needs 4.4: run again under bercail's own
+# bash (lib/bash-runtime.sh), before bash reads the rest of this file.
+if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
+  BERCAIL_RUNTIME_LIB="$(find_lib_dir)" || {
+    printf 'error: cannot find bercail lib (re-run install.sh)\n' >&2
+    exit 1
+  }
+  # shellcheck source=lib/bash-runtime.sh
+  source "$BERCAIL_RUNTIME_LIB/bash-runtime.sh"
+  bash_runtime_exec "${BASH_SOURCE[0]}" "$(bercail_bin_dir)/.." "$@"
+fi
+
 # A command ported to TypeScript: only common.sh, which finds the compiled bercail.
 compiled() {
   local lib
@@ -159,6 +171,7 @@ cmd_install() {
 }
 
 cmd_update() {
+  deploy_bash_runtime || exit 1
   if is_client_install; then
     deploy_client
     show_client_summary updated

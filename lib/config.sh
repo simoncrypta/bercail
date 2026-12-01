@@ -668,20 +668,21 @@ deploy_lib() {
 # libexec/ as it is, else from a clone a bundle of src/ (vp pack, after npm ci).
 # A tree with neither leaves none, never an older one.
 deploy_compiled() {
-  local src dest="${BERCAIL_SHARE_DIR}/libexec" out log node files
+  local src dest="${BERCAIL_SHARE_DIR}/libexec" out log node files rel
   local -a rels=()
   src="$(install_src_dir)"
   if [[ -d "$src/libexec" ]]; then
     # Only what this release has: an earlier install's binary would run first.
     # A listing that fails is not an empty release: keep what runs now.
-    if ! files="$(cd "$src/libexec" && find . -type f)"; then
+    # Not its bash for macOS: that one goes to BERCAIL_BASH_DIR (deploy_bash_runtime).
+    if ! files="$(cd "$src/libexec" && find . -type f ! -path './bash/*')"; then
       warn "cannot list $src/libexec, so the compiled bercail was not updated; fix its permissions and install again"
       return 1
     fi
     [[ -z "$files" ]] || mapfile -t rels <<<"$files"
     rels=("${rels[@]#./}")
     prune_for_deploy "$dest" "${rels[@]}"
-    deploy_tree "$src/libexec" "$dest"
+    for rel in "${rels[@]}"; do copy_file "$src/libexec/$rel" "$dest/$rel"; done
     return 0
   fi
   if [[ ! -f "$src/src/main.ts" || ! -x "$src/node_modules/.bin/vp" ]] || ! node="$(node --version 2>/dev/null)"; then
@@ -710,6 +711,20 @@ deploy_compiled() {
     warn "could not bundle $src/src/main.ts, so bercail job, shep task and shep runtime will not run: $(tail -n 3 <<<"$log")"
   fi
   rm -rf "$out"
+}
+
+# Validate a release's runtime before an update replaces the files that need it.
+deploy_bash_runtime() {
+  local src bash
+  # shellcheck source=lib/bash-runtime.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/bash-runtime.sh"
+  src="$(install_src_dir)"
+  bash="$(bash_runtime_bundled "$src")" || return 0
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    info "[dry-run] would copy $bash to $BERCAIL_BASH_DIR"
+    return 0
+  fi
+  bash_runtime_install "$src"
 }
 
 # The tree the installed files were copied from: the recorded clone or package,

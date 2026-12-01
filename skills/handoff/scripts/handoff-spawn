@@ -4,6 +4,17 @@
 # shellcheck shell=bash
 set -euo pipefail
 
+# macOS's /bin/bash is 3.2, and the scripts this sources need 4.4: run again
+# under bercail's own (lib/bash-runtime.sh), from a checkout's lib/ or the
+# installed one, before bash reads past here.
+if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
+  _HANDOFF_LIB="$(dirname "${BASH_SOURCE[0]}")/../../../lib"
+  [[ -f "$_HANDOFF_LIB/bash-runtime.sh" ]] || _HANDOFF_LIB="$HOME/.local/share/bercail/lib"
+  # shellcheck source=lib/bash-runtime.sh
+  source "$_HANDOFF_LIB/bash-runtime.sh"
+  bash_runtime_exec "${BASH_SOURCE[0]}" "$_HANDOFF_LIB/.." "$@"
+fi
+
 handoff_die() {
   printf 'handoff-spawn: %s\n' "$*" >&2
   exit 1
