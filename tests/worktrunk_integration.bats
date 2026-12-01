@@ -102,6 +102,114 @@ TOML
   fi
   grep -q "migrated worktrunk post-remove to close by worktree path" "$deploy_log" \
     || fail "update did not report the migration: $(cat "$deploy_log")"
+  grep -Fxq '{% if branch %}' "$WORKTRUNK_CONFIG_DIR/config.toml" \
+    || fail "the older hook did not get a branch guard"
+}
+
+@test "update guards the kept Herdr post-remove hook without replacing other hooks" {
+  local cfg="$WORKTRUNK_CONFIG_DIR/config.toml" dotfile="$HOME/wt.toml" expected="$BATS_TEST_TMPDIR/expected" before once
+  mkdir -p "$WORKTRUNK_CONFIG_DIR"
+  ln -s "$dotfile" "$cfg"
+  cat >"$dotfile" <<'TOML'
+[step.copy-ignored]
+exclude = [".beads/*", ".bercail/*"]
+
+[post-start]
+herdr = """
+S="{{ branch | sanitize | capitalize }}_{{ repo | capitalize }}"
+source "$HOME/.config/worktrunk/herdr-layout.sh"
+"""
+example = '''
+cat <<'EXAMPLE'
+[post-remove]
+herdr = """
+S="{{ branch | sanitize | capitalize }}_{{ repo | capitalize }}"
+source "$HOME/.config/worktrunk/herdr-layout.sh"
+wt_herdr_layout_close "$S" "{{ worktree_path }}"
+"""
+EXAMPLE
+'''
+
+[post-remove]
+custom = """
+S="{{ branch | sanitize | capitalize }}_{{ repo | capitalize }}"
+echo "$S"
+"""
+TOML
+  { cat "$dotfile"; tail -n 7 "$ROOT/config/worktrunk/config.toml"; } >"$expected"
+  cat >>"$dotfile" <<'TOML'
+herdr = """
+S="{{ branch | sanitize | capitalize }}_{{ repo | capitalize }}"
+source "$HOME/.config/worktrunk/herdr-layout.sh"
+wt_herdr_layout_close "$S" "{{ worktree_path }}"
+"""
+TOML
+  before="$(checksum "$cfg")"
+
+  DRY_RUN=1 deploy_configs >"$deploy_log"
+  assert_eq "$before" "$(checksum "$cfg")" "dry-run changed the kept config"
+  grep -q '\[dry-run\] would migrate worktrunk post-remove' "$deploy_log" \
+    || fail "dry-run did not report the migration"
+
+  deploy_configs >"$deploy_log"
+  [[ -L "$cfg" ]] || fail "update replaced the symlink"
+  diff -u "$expected" "$cfg" || fail "update should guard only the stock Herdr post-remove hook"
+  once="$(checksum "$cfg")"
+  deploy_configs >"$deploy_log"
+  assert_eq "$once" "$(checksum "$cfg")" "a second update must change nothing"
+}
+
+@test "update leaves a hook lookalike in a dotted-key literal alone" {
+  local cfg="$WORKTRUNK_CONFIG_DIR/config.toml" before
+  mkdir -p "$WORKTRUNK_CONFIG_DIR"
+  cat >"$cfg" <<'TOML'
+post-start.example = '''
+cat <<'EXAMPLE'
+[post-remove]
+herdr = """
+S="{{ branch | sanitize | capitalize }}_{{ repo | capitalize }}"
+source "$HOME/.config/worktrunk/herdr-layout.sh"
+wt_herdr_layout_close "$S" "{{ worktree_path }}"
+"""
+EXAMPLE
+'''
+
+[step.copy-ignored]
+exclude = [".beads/*", ".bercail/*"]
+TOML
+  before="$(checksum "$cfg")"
+
+  deploy_configs >"$deploy_log"
+
+  assert_eq "$before" "$(checksum "$cfg")" "update changed an example rather than a hook"
+}
+
+@test "update leaves a hook lookalike after an escaped TOML delimiter alone" {
+  local cfg="$WORKTRUNK_CONFIG_DIR/config.toml" before
+  mkdir -p "$WORKTRUNK_CONFIG_DIR"
+  cat >"$cfg" <<'TOML'
+[step.copy-ignored]
+exclude = [".beads/*", ".bercail/*"]
+
+[post-start]
+one = """
+printf '\"""'
+two = '''
+# """
+example = '''
+[post-remove]
+herdr = """
+S="{{ branch | sanitize | capitalize }}_{{ repo | capitalize }}"
+source "$HOME/.config/worktrunk/herdr-layout.sh"
+wt_herdr_layout_close "$S" "{{ worktree_path }}"
+"""
+# '''
+TOML
+  before="$(checksum "$cfg")"
+
+  deploy_configs >"$deploy_log"
+
+  assert_eq "$before" "$(checksum "$cfg")" "update changed the body of a custom hook"
 }
 
 # A wt whose config check reads FILE as valid, or as failing to parse when it

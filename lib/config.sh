@@ -879,6 +879,41 @@ migrate_worktrunk_names_and_copy() {
   info "kept .beads/ and .bercail/ out of worktrunk's copy in $dest"
 }
 
+# wt 0.83 rejects an unguarded branch in post-remove after deleting the
+# detached checkout. Guard only the stock Herdr hook, not custom commands.
+migrate_worktrunk_detached_remove() {
+  local dest="$WORKTRUNK_CONFIG_DIR/config.toml" body end tmp
+  [[ -f "$dest" ]] || return 0
+  # The subset reader can mistake escaped triple quotes for a closing delimiter.
+  grep -Fq '\"""' "$dest" && return 0
+  # shellcheck source=lib/toml.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
+  # shellcheck disable=SC2016 # the hook's own "$S" and $HOME, not ours
+  body="$(printf '%s\n' 'S="{{ branch | sanitize | capitalize }}_{{ repo | capitalize }}"' \
+    'source "$HOME/.config/worktrunk/herdr-layout.sh"' 'wt_herdr_layout_close "$S" "{{ worktree_path }}"')"
+  # An opener the reader cannot parse could make string contents look like a table.
+  # On a clean read, a multi-line string's record carries its closing line.
+  end="$(toml_records "$dest" | jq -rs --arg body "$body"$'\n' '
+    select(all(.[]; (has("error") or has("raw")) | not))
+    | map(select(.section == ["post-remove"] and .key == "herdr"))
+    | select(length == 1 and .[0].value == $body) | .[0].line')"
+  [[ -n "$end" ]] || return 0
+  [[ "$(sed -n "$((end - 4))p" "$dest")" == 'herdr = """' && "$(sed -n "${end}p" "$dest")" == '"""' ]] || return 0
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    info "[dry-run] would migrate worktrunk post-remove to skip detached checkouts in $dest"
+    return 0
+  fi
+  tmp="$(mktemp)"
+  awk -v first="$((end - 4))" -v last="$end" '
+    NR == last { print "{% endif %}" }
+    { print }
+    NR == first { print "{% if branch %}" }' "$dest" >"$tmp"
+  # Written through, not moved over: the file may be a link into someone's dotfiles.
+  cat "$tmp" >"$dest"
+  rm -f "$tmp"
+  info "migrated worktrunk post-remove to skip detached checkouts in $dest"
+}
+
 # [graphite] "<repo>" = true|false chose Graphite until v1; [git] names the
 # backend now. Move each entry there once. A repo [git] already names keeps
 # that entry: [git] won when a repo was in both.
@@ -1126,6 +1161,7 @@ deploy_configs() {
     info "keeping existing worktrunk config: $WORKTRUNK_CONFIG_DIR/config.toml"
     migrate_worktrunk_close_by_path
     migrate_worktrunk_names_and_copy
+    migrate_worktrunk_detached_remove
   fi
 
   deploy_finalize_permissions

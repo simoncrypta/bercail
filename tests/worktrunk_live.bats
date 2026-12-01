@@ -100,6 +100,34 @@ setup() {
   done
 }
 
+@test "live: wt remove on detached HEAD still runs the project post-remove hook" {
+  local sib="$BATS_TEST_TMPDIR/detached"
+  mkdir -p "$REPO/.config"
+  echo .config/ >>"$REPO/.git/info/exclude"
+  printf '[post-remove]\nmark = "touch POST_REMOVE_RAN"\n' >"$REPO/.config/wt.toml"
+  wt -C "$REPO" config approvals add --yes </dev/null
+  git -C "$REPO" worktree add -q --detach "$sib" HEAD
+  printf 'wt_herdr_layout_close() { touch HERDR_CLOSE_RAN; }\n' >"$XDG_CONFIG_HOME/worktrunk/herdr-layout.sh"
+
+  run wt -C "$REPO" remove --foreground "$sib" </dev/null
+
+  [[ "$status" -eq 0 && ! -d "$sib" ]] || fail "$output"
+  [[ -f "$REPO/POST_REMOVE_RAN" ]] || fail "the project post-remove hook did not run: $output"
+  [[ ! -e "$REPO/HERDR_CLOSE_RAN" ]] || fail "the Herdr hook tried to close a space for a detached checkout"
+}
+
+@test "live: wt remove on a branch passes the same space label and worktree path" {
+  local sib="$BATS_TEST_TMPDIR/attached"
+  git -C "$REPO" worktree add -q -b feat/x "$sib" HEAD
+  # shellcheck disable=SC2016 # the hook's own arguments
+  printf 'wt_herdr_layout_close() { printf "%%s\\n" "$@" >HERDR_CLOSED; }\n' >"$XDG_CONFIG_HOME/worktrunk/herdr-layout.sh"
+
+  run wt -C "$REPO" remove --foreground "$sib" </dev/null
+
+  [[ "$status" -eq 0 && ! -d "$sib" ]] || fail "$output"
+  [[ "$(cat "$REPO/HERDR_CLOSED")" == "Feat-x_App"$'\n'"$sib" ]] || fail "wrong Herdr close arguments: $output"
+}
+
 @test "live: list JSON reads through the shell helpers" {
   local sib got
   (cd "$REPO" && wt switch --create feat --no-cd --no-hooks </dev/null >/dev/null 2>&1) || fail "wt switch failed"

@@ -22,9 +22,12 @@ echo "✓ Herdr space '$S' ready"
 echo "  Desk: Ctrl+Shift+A agent, Ctrl+Shift+R review, Ctrl+Shift+S shell, Ctrl+Shift+F/G files/changes"
 """
 
+# A detached checkout has no branch. `bercail review-pr close` handles review spaces.
 [post-remove]
 herdr = """
+{% if branch %}
 S="{{ branch | sanitize | capitalize }}_{{ repo | capitalize }}"
 source "$HOME/.config/worktrunk/herdr-layout.sh"
 wt_herdr_layout_close "$S" "{{ worktree_path }}"
+{% endif %}
 """
