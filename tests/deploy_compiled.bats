@@ -32,8 +32,8 @@ old_binary() {
   chmod +x "$DEST/bercail"
 }
 
-# A clone after npm ci: src/main.ts, and a vp that writes a bundle into -d DIR
-# (or fails, with VP_FAILS set).
+# A clone with a fake vp. VP_EXTERNAL leaves a missing import in the bundle,
+# as vp does with stale node_modules. VP_FAILS simulates a pack error.
 clone() {
   mkdir -p "$INSTALL_SRC/src" "$INSTALL_SRC/node_modules/.bin"
   : >"$INSTALL_SRC/src/main.ts"
@@ -41,7 +41,8 @@ clone() {
 #!/bin/sh
 [ -z "$VP_FAILS" ] || { echo "vp: src/main.ts: syntax error" >&2; exit 1; }
 while [ $# -gt 0 ]; do [ "$1" = -d ] && out=$2; shift; done
-echo 'console.log("bundle of the clone", process.argv[2])' >"$out/main.mjs"
+[ -z "$VP_EXTERNAL" ] || echo 'import "@bercail-test/missing";' >"$out/main.mjs"
+echo 'console.log("bundle of the clone", process.argv[2])' >>"$out/main.mjs"
 EOF
   chmod +x "$INSTALL_SRC/node_modules/.bin/vp"
 }
@@ -82,6 +83,17 @@ EOF
   clone
   out="$(VP_FAILS=1 deploy_lib 2>&1 >/dev/null)" || fail "$out"
   [[ "$out" == *"could not bundle"*"syntax error"* ]] || fail "$out"
+  [[ "$(installed)" == *"bercail version needs the compiled bercail"* ]] || fail "$(installed)"
+}
+
+@test "a bundle that cannot load a dependency leaves none, and says npm ci" {
+  old_binary
+  echo 'console.log("old bundle")' >"$DEST/bercail.mjs"
+  clone
+  out="$(VP_EXTERNAL=1 deploy_lib 2>&1 >/dev/null)" || fail "$out"
+  [[ ! -e "$DEST/bercail.mjs" ]] || fail "a compiled bundle was left behind"
+  [[ "$out" == *"warning: could not bundle"*"npm ci in $INSTALL_SRC, then install again"* ]] || fail "$out"
+  [[ "$out" == *"Cannot find package '@bercail-test/missing'"* ]] || fail "$out"
   [[ "$(installed)" == *"bercail version needs the compiled bercail"* ]] || fail "$(installed)"
 }
 

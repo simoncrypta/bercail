@@ -703,12 +703,14 @@ deploy_compiled() {
   # A host release's binary from an earlier install would run before the bundle,
   # and a bundle of older code is worse than none.
   prune_for_deploy "$dest" bercail.mjs
+  # vp can leave missing dependencies as external imports and still exit 0.
   if log="$(cd "$src" && node_modules/.bin/vp pack src/main.ts --no-config -f esm --platform node \
-    --target "node${node#v}" -d "$out" 2>&1)"; then
+    --target "node${node#v}" -d "$out" 2>&1)" &&
+    log="$(node "$out/main.mjs" --version 2>&1)"; then
     copy_file "$out/main.mjs" "$dest/bercail.mjs"
   else
     run rm -rf "$dest"
-    warn "could not bundle $src/src/main.ts, so bercail job, shep task and shep runtime will not run: $(tail -n 3 <<<"$log")"
+    warn "could not bundle $src/src/main.ts into a bercail that starts, so bercail job, shep task and shep runtime will not run (npm ci in $src, then install again): $(grep -m1 '^Error' <<<"$log" || tail -n 3 <<<"$log")"
   fi
   rm -rf "$out"
 }
