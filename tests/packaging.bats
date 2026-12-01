@@ -13,11 +13,17 @@ setup() {
   mkdir -p "$REPO/packaging" "$REPO/bin" "$BATS_TEST_TMPDIR/serve"
   cp "$ROOT/packaging/build.sh" "$ROOT/packaging/build-bash.sh" "$REPO/packaging/"
   : >"$REPO/bin/bercail" && : >"$REPO/install.sh"
-  # GNU bash's source, at the commit build-bash.sh pins: here, this repo's.
-  SRC="$BATS_TEST_TMPDIR/gnu-bash"
-  mkdir -p "$SRC" && echo 'GNU GENERAL PUBLIC LICENSE' >"$SRC/COPYING"
-  commit_all "$SRC"
-  sed -i "s/^commit=.*/commit=$(git -C "$SRC" rev-parse HEAD)/" "$REPO/packaging/build-bash.sh"
+  # GNU bash's source, the files build-bash.sh pins: a stand-in for each, pinned
+  # by its own SHA-256.
+  SRC="$BATS_TEST_TMPDIR/bash-source"
+  mkdir -p "$SRC" "$BATS_TEST_TMPDIR/bash-5.3"
+  echo 'GNU GENERAL PUBLIC LICENSE' >"$BATS_TEST_TMPDIR/bash-5.3/COPYING"
+  local file hash
+  for file in $(grep -oE "[0-9a-f]{64}  bash[^']*" "$REPO/packaging/build-bash.sh" | awk '{print $2}'); do
+    if [[ "$file" == *.tar.gz ]]; then tar -czf "$SRC/$file" -C "$BATS_TEST_TMPDIR" bash-5.3; else echo "patch $file" >"$SRC/$file"; fi
+    hash="$(sha256sum "$SRC/$file" | awk '{print $1}')"
+    sed -i -E "s/[0-9a-f]{64}  $file\b/$hash  $file/" "$REPO/packaging/build-bash.sh"
+  done
   commit_all "$REPO"
   # What each Mac's build-bash.sh uploads; the upload drops the executable bit.
   MACS="$BATS_TEST_TMPDIR/macs"
@@ -27,7 +33,7 @@ setup() {
     echo "bash for $target" >"$MACS/$target/bin/bash"
     echo "built on $target" >"$MACS/build-$target.txt"
   done
-  git -C "$SRC" archive --format=tar --prefix=bash/ HEAD >"$MACS/source.tar"
+  tar -cf "$MACS/source.tar" -C "$BATS_TEST_TMPDIR" bash-source
   echo 'how to rebuild' >"$MACS/README"
   # What nodejs.org serves: each target's Node, and SHASUMS256.txt naming another
   # hash for linux-x64's.
@@ -83,16 +89,25 @@ good_checksums() {
   [[ ! -e "$REPO/dist" ]] || fail "it built: $(ls "$REPO/dist")"
 }
 
-@test "bash source from another commit than build-bash.sh pins stops the build" {
-  good_checksums
-  local pinned
-  pinned="$(git -C "$SRC" rev-parse HEAD)"
-  echo changed >>"$SRC/COPYING"
-  git -C "$SRC" -c user.name=t -c user.email=t@t commit -q -am other
-  git -C "$SRC" archive --format=tar --prefix=bash/ HEAD >"$MACS/source.tar"
+@test "bash source with a file whose SHA-256 is not the pinned one stops the build" {
+  echo changed >>"$SRC/bash53-020"
+  tar -cf "$MACS/source.tar" -C "$BATS_TEST_TMPDIR" bash-source
   run bash "$REPO/packaging/build.sh" "$MACS"
   [[ "$status" -ne 0 ]] || fail "the build went on: $output"
-  [[ "$output" == *"source.tar is commit $(git -C "$SRC" rev-parse HEAD), not $pinned that packaging/build-bash.sh pins"* ]] || fail "$output"
+  [[ "$output" == *"$(sha256sum "$SRC/bash53-020" | awk '{print $1}')  ./bash-source/bash53-020"* ]] || fail "$output"
+  [[ "$output" == *"$MACS/source.tar is not the bash source packaging/build-bash.sh pins by SHA-256"* ]] || fail "$output"
+  [[ ! -e "$REPO/dist" ]] || fail "it built: $(ls "$REPO/dist")"
+}
+
+@test "bash source with a file build-bash.sh does not pin stops the build, hidden or beside it" {
+  # The AppleDouble file a Mac's tar can add, and a sibling of bash-source/.
+  echo extra >"$SRC/._bash53-001"
+  echo extra >"$BATS_TEST_TMPDIR/NOTES"
+  tar -cf "$MACS/source.tar" -C "$BATS_TEST_TMPDIR" bash-source NOTES
+  run bash "$REPO/packaging/build.sh" "$MACS"
+  [[ "$status" -ne 0 ]] || fail "the build went on: $output"
+  [[ "$output" == *"./bash-source/._bash53-001"* && "$output" == *"./NOTES"* ]] || fail "$output"
+  [[ "$output" == *"source.tar is not the bash source packaging/build-bash.sh pins by SHA-256"* ]] || fail "$output"
   [[ ! -e "$REPO/dist" ]] || fail "it built: $(ls "$REPO/dist")"
 }
 
@@ -110,7 +125,7 @@ good_checksums() {
   mkdir "$BATS_TEST_TMPDIR/portable"
   tar -xzf "$dist/bercail.tar.gz" -C "$BATS_TEST_TMPDIR/portable"
   xz -dc "$BATS_TEST_TMPDIR/portable/libexec/bash/source.tar.xz" | cmp - "$MACS/source.tar" || fail "source.tar.xz is not the source the Macs built"
-  cmp "$SRC/COPYING" "$BATS_TEST_TMPDIR/portable/libexec/bash/COPYING" || fail "COPYING is not bash's"
+  cmp "$BATS_TEST_TMPDIR/bash-5.3/COPYING" "$BATS_TEST_TMPDIR/portable/libexec/bash/COPYING" || fail "COPYING is not bash's"
   cmp "$REPO/packaging/build-bash.sh" "$BATS_TEST_TMPDIR/portable/libexec/bash/build-bash.sh" || fail "the recipe is not build-bash.sh"
 
   listing="$(tar -tJf "$dist/bercail-darwin-arm64.tar.xz")"

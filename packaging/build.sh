@@ -27,14 +27,18 @@ for tool in curl jq zip rcodesign xz; do
 done
 
 # The Macs' bash, checked before anything is downloaded: each arch's binary, and
-# the source of the commit build-bash.sh pins, so what ships is what was built.
+# the source files build-bash.sh pins by SHA-256 and no others, so what ships
+# is what was built.
 for file in darwin-arm64/bin/bash darwin-x64/bin/bash build-darwin-arm64.txt build-darwin-x64.txt source.tar README; do
   [[ -f "$bash_in/$file" ]] || { printf 'packaging/build.sh: %s has no %s; build it on that Mac with packaging/build-bash.sh\n' "$bash_in" "$file" >&2; exit 1; }
 done
-commit="$(sed -n 's/^commit=//p' packaging/build-bash.sh)"
-source_commit="$(git get-tar-commit-id <"$bash_in/source.tar")" || source_commit=none
-[[ "$source_commit" == "$commit" ]] || {
-  printf 'packaging/build.sh: %s/source.tar is commit %s, not %s that packaging/build-bash.sh pins\n' "$bash_in" "$source_commit" "$commit" >&2
+source_check="$(mktemp -d)"
+trap 'rm -rf "$source_check"' EXIT
+tar -xf "$bash_in/source.tar" -C "$source_check"
+# Every entry in it, hidden ones included: the pinned files in bash-source/, nothing else.
+diff <({ grep -oE "[0-9a-f]{64}  bash[^']*" packaging/build-bash.sh | sed 's|  |  ./bash-source/|'; echo 'd ./bash-source'; } | LC_ALL=C sort) \
+  <(cd "$source_check" && { find . -mindepth 1 -type f -exec sha256sum -- {} +; find . -mindepth 1 ! -type f -printf '%y %p\n'; } | LC_ALL=C sort) >&2 || {
+  printf 'packaging/build.sh: %s/source.tar is not the bash source packaging/build-bash.sh pins by SHA-256\n' "$bash_in" >&2
   exit 1
 }
 
@@ -55,7 +59,7 @@ mkdir -p dist/bash
 cp -R "$bash_in"/darwin-arm64 "$bash_in"/darwin-x64 "$bash_in"/build-darwin-*.txt "$bash_in"/README dist/bash/
 chmod 0755 dist/bash/darwin-*/bin/bash
 xz -9 -T1 -c "$bash_in/source.tar" >dist/bash/source.tar.xz
-tar -xOf "$bash_in/source.tar" bash/COPYING >dist/bash/COPYING
+tar -xzOf "$source_check/bash-source/bash-5.3.tar.gz" bash-5.3/COPYING >dist/bash/COPYING
 cp dist/stage/packaging/build-bash.sh dist/bash/
 # The archived src/ in one script; its modules resolve from this checkout. The
 # portable archive runs it on the host's node (run_compiled in lib/common.sh).
