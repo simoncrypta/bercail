@@ -239,17 +239,17 @@ _doctor_gh_visibility() {
 # every worktree, and what runs or leaves the machine unasked (the watcher, hosted
 # sync). It only runs version and status. Silent without the plugin.
 _doctor_entire_brain() {
-  local top="$1" bin brain graph ver min status url slug=""
+  local top="$1" bin brain graph brain_ver ver min status url slug="" local_only=""
   bin="${ENTIRE_PLUGIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/entire/plugins}/bin"
   brain="$bin/entire-brain" graph="$bin/entire-graph"
   [[ -x "$brain" ]] || brain="$(command -v entire-brain)" || return 0
   [[ -x "$graph" ]] || graph="$(command -v entire-graph || true)"
-  ver="$("$brain" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+  brain_ver="$("$brain" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
   min="$(dep_min entire-brain)"
-  if version_at_least "${ver:-0}" "$min"; then
-    log "  ok  Brain $ver"
+  if version_at_least "${brain_ver:-0}" "$min"; then
+    log "  ok  Brain $brain_ver"
   else
-    log "  old  Brain ${ver:-(unknown version)}; bercail is tested with $min (you run: entire plugin upgrade brain)"
+    log "  old  Brain ${brain_ver:-(unknown version)}; bercail is tested with $min (you run: entire plugin upgrade brain)"
   fi
   ver=""
   [[ -z "$graph" ]] || ver="$("$graph" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
@@ -265,7 +265,9 @@ _doctor_entire_brain() {
   elif [[ -f "$top/.entire/agent-guide.md" ]]; then
     log "  warning  Brain's .entire/agent-guide.md or AGENTS.md block is not committed: desks in other worktrees miss it. Commit them on main, on their own"
   else
-    log "  hint  Brain is not set up here (you run, in a clean main checkout: entire brain setup --no-backfill --no-daemon --no-agent-hooks)"
+    # Setup can offer hosted sync from 0.6.0 on.
+    version_at_least "${brain_ver:-0}" 0.6.0 && local_only=" --local-only"
+    log "  hint  Brain is not set up here (you run, in a clean main checkout: entire brain setup --no-backfill --no-daemon --no-agent-hooks$local_only)"
   fi
   status="$(cd "$top" && _git_backend_bounded 10 "$brain" status --json </dev/null 2>/dev/null)" || status='{}'
   jq -e '.onboarding.daemon.installed == true' <<<"$status" >/dev/null 2>&1 \

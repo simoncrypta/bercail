@@ -200,6 +200,17 @@ brain_files() {
   grep -qF "warning  Brain's .entire/agent-guide.md or AGENTS.md block is not committed" <<<"$out" || fail "block uncommitted: $out"
 }
 
+@test "Brain 0.6.0's setup hint skips hosted sync with --local-only; 0.5.1's has no such flag" {
+  enabled
+  brain
+  out="$(BRAIN_FAKE_VERSION=0.6.0 GH_VISIBILITY=PRIVATE doctor_entire)" || fail "rc: $out"
+  grep -qF 'hint  Brain is not set up here (you run, in a clean main checkout: entire brain setup --no-backfill --no-daemon --no-agent-hooks --local-only)' <<<"$out" \
+    || fail "0.6.0: $out"
+  out="$(BRAIN_FAKE_VERSION=0.5.1 GH_VISIBILITY=PRIVATE doctor_entire)"
+  grep -qF 'hint  Brain is not set up here (you run, in a clean main checkout: entire brain setup --no-backfill --no-daemon --no-agent-hooks)' <<<"$out" \
+    || fail "0.5.1: $out"
+}
+
 @test "Brain's watcher hints; hosted sync of a public repo warns, of a private one does not" {
   enabled
   brain

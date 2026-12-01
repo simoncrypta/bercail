@@ -105,7 +105,7 @@ hooks are Claude Code's. These are your commands, in a clean main checkout:
 
 ```sh
 entire plugin install brain --yes       # installs entire-graph too
-ENTIRE_BRAIN_NO_EGRESS=1 entire brain setup --no-backfill --no-daemon --no-agent-hooks
+ENTIRE_BRAIN_NO_EGRESS=1 entire brain setup --no-backfill --no-daemon --no-agent-hooks --local-only
 entire graph setup --repo . --no-claude-hook
 echo '.entire/agent-guide.md linguist-generated=true' >> .gitattributes
 git add AGENTS.md CLAUDE.md .entire/agent-guide.md .gitattributes && git commit
@@ -117,6 +117,13 @@ working-tree files, so a worktree sees them only once its branch has the commit.
 Setup does not need a clean tree, and in a desk's worktree its files would land
 in the review diff. `linguist-generated` keeps the guide's regenerations out of
 the diff budget.
+
+On Brain 0.6.0, `--local-only` skips the hosted sync prompt and any hosted
+sync for this setup run. It does not disconnect an already connected repo.
+Omit the flag on 0.5.1.
+
+The first refresh after upgrading to 0.6.0 rescans the session history once.
+This can take a while on large repos.
 
 `--no-backfill` and `--no-daemon` keep it from spending tokens.
 Backfill and the watcher send transcript chunks to the `claude` or `codex` CLI

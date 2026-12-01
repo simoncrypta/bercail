@@ -76,7 +76,7 @@
     "source": "github:entireio/entire-brain",
     "min": "0.5.1",
     "why": "bercail's guard rules, doctor check and desk steps are tested with 0.5.1.",
-    "known": "0.5.1",
+    "known": "0.6.0",
     "pinned_in": [],
     "notes": "An Entire plugin (entire plugin upgrade brain)."
   },
