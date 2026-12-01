@@ -60,8 +60,10 @@ bercail is moving from bash to one TypeScript program on [Effect](https://effect
 
 ```bash
 node src/main.ts version           # the source, after npm ci
-bash packaging/build.sh            # every release archive into dist/, from HEAD's tree
+bash packaging/build.sh BASH_DIR   # every release archive into dist/, from HEAD's tree
 ```
+
+`BASH_DIR` holds both Macs' bash, as `packaging/build-bash.sh` leaves them: `darwin-arm64/` and `darwin-x64/`, each built natively on that Mac from the GNU bash commit the script pins, beside that commit's `source.tar`. `release.yml` builds them on its macOS runners first and hands them to the build job; Linux cannot build them, so a local build needs a copy of that job's artifact. The darwin-arm64 archive carries its own Mac's bash in `libexec/bash/`, the portable one both, each with the source, `COPYING` and the recipe (see macOS below).
 
 `packaging/build.sh` bundles `src/main.ts` into one script (`vp pack`) and builds it into the official Node binary for each target, the same version as the `node` that runs the build (`node --build-sea` needs that), each checked against nodejs.org's `SHASUMS256.txt`. Building the macOS one on Linux strips Node's signature, and Apple Silicon runs nothing unsigned, so `rcodesign` ([apple-codesign](https://github.com/indygreg/apple-platform-rs)) signs it ad hoc, as `codesign --sign -` would on a Mac; the release smoke checks it with Apple's `codesign --verify`. No code cache: Node can build one only for the OS it runs on. `NODE_OPTIONS` does not reach the binary (`execArgvExtension: none`).
 
@@ -158,7 +160,7 @@ To bump tla-ts: change its version in `lib/statechart/package.json`, run `npm in
 
 **Ubuntu.** mise first, else Homebrew if present, else apt (`git fzf jq curl`); worktrunk, beads, tuicr from upstream.
 
-**macOS.** mise first; Homebrew stays on PATH as fallback (`brew shellenv`, then mise shims prepended). bercail needs bash 4.4 or later (`local -A`, `mapfile -d`), and macOS's `/bin/bash` is 3.2.
+**macOS.** mise first; Homebrew stays on PATH as fallback (`brew shellenv`, then mise shims prepended). bercail needs bash 4.4+ (`local -A`, `mapfile -d`), but `/bin/bash` is 3.2. Releases bundle GNU Bash; install and update validate and copy the matching runtime to `~/.local/share/bercail/bash/` (`lib/bash-runtime.sh`). Atomic executable replacement preserves a running or previously installed Bash on failure. The CLI, desk launcher and handoff entry point re-exec under this runtime, or a package's adjacent bundle, without network access. Its `bin/` is prepended to PATH only for that process and its children. Runtime setup changes no shell rc files or default shell. A piped installer fetches its tree with 3.2-compatible code, then re-execs the downloaded file. `tests/bash_runtime.bats` covers provisioning and discovery; `tests/bash_floor.sh OLD_BASH` exercises the entry points under a real older Bash (macOS's `/bin/bash` in the release smoke, a local build with a Darwin stand-in on Linux).
 
 **Hyprland.** Optional `SUPER+ALT+RETURN` that launches the Herdr app (focus-if-open is Omarchy only).
 

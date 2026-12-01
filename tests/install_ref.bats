@@ -128,6 +128,16 @@ remote_update() {
   expect_tree_from "https://mirror.test/bercail.tar.gz" "BERCAIL_ARCHIVE_URL"
 }
 
+@test "a supported bash can install an older archive without a runtime helper" {
+  git -C "$ROOT" rev-parse -q --verify refs/tags/v0.21.0 >/dev/null || fail "release tag v0.21.0 is missing: git -C $ROOT fetch --tags"
+  git -C "$ROOT" archive --prefix=bercail-legacy/ -o "$BATS_TEST_TMPDIR/tree.tar.gz" v0.21.0
+  BERCAIL_ARCHIVE_URL=https://mirror.test/bercail.tar.gz piped_install || fail "legacy archive: $(cat "$OUT")"
+  grep -q '^Install (curl' "$OUT" || fail "no installer help: $(cat "$OUT")"
+  [[ ! -f "$RELEASE/lib/bash-runtime.sh" ]] || fail "not the legacy fixture"
+  grep -qx 'BERCAIL_VERSION="0.21.0"' "$RELEASE/lib/common.sh" || fail "not the legacy version"
+  [[ "$(cat "$LOG")" == https://mirror.test/bercail.tar.gz ]] || fail "fetched $(cat "$LOG")"
+}
+
 # Branches here are named like v018-post-pi16: only vX.Y.Z is a release with an asset.
 @test "a branch whose name starts with v installs and updates from its source archive, not a release" {
   BERCAIL_REF=v018-post-pi16 piped_install || fail "install: $(cat "$OUT")"

@@ -6,6 +6,17 @@
 # nothing else in it. --role autopilot runs it as bstack's autopilot.
 set -euo pipefail
 
+# macOS's /bin/bash is 3.2, and this file and what Pi runs need 4.4: run again
+# under bercail's own (lib/bash-runtime.sh), before bash reads past here.
+if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
+  _runtime_root="$(cd "$(dirname "$0")/.." && pwd)"
+  _runtime_lib="$_runtime_root/lib/bash-runtime.sh"
+  [[ -f "$_runtime_lib" ]] || _runtime_lib="$HOME/.local/share/bercail/lib/bash-runtime.sh"
+  # shellcheck source=lib/bash-runtime.sh
+  source "$_runtime_lib"
+  bash_runtime_exec "$0" "$_runtime_root" "$@"
+fi
+
 PI_LEAD="$HOME/.local/share/bercail/pi/lead.json"
 # Every Pi desk loads it: it tells the record which session runs there.
 PI_DESK_EXTENSION="$HOME/.local/share/bercail/pi-extensions/bercail-desk.ts"

@@ -32,7 +32,31 @@ env:
   APPLE_CODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
 
 jobs:
+  # macOS's /bin/bash is 3.2, older than bercail needs: GNU bash, built here from
+  # GNU's source on each Mac arch, goes in the darwin and portable archives.
+  build-bash:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-latest, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: packaging
+      - name: Build bash
+        run: sh packaging/build-bash.sh "$RUNNER_TEMP/bash"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bash-${{ matrix.target }}
+          path: ${{ runner.temp }}/bash/
+          if-no-files-found: error
+          retention-days: 7
+
   build:
+    needs: build-bash
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -48,8 +72,13 @@ jobs:
           echo "$APPLE_CODESIGN_SHA256  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c --quiet
           tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >>"$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bash-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bash
       - name: Build the release archives
-        run: bash packaging/build.sh
+        run: bash packaging/build.sh "$RUNNER_TEMP/bash"
       - id: version
         run: echo "version=$(jq -r .version manifest.json)" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -61,6 +90,7 @@ jobs:
 
   # What a user's machine does with the archive: bercail on PATH, run by a
   # Herdr mod's direct spawn and by hc run. On Windows nothing here uses bash.
+  # Intel uses the portable archive, not a separate native executable.
   smoke:
     needs: build
     runs-on: ${{ matrix.runner }}
@@ -72,11 +102,14 @@ jobs:
           - { runner: ubuntu-latest, target: linux-x64, archive: bercail-linux-x64.tar.xz }
           - { runner: ubuntu-24.04-arm, target: linux-arm64, archive: bercail-linux-arm64.tar.xz }
           - { runner: macos-latest, target: darwin-arm64, archive: bercail-darwin-arm64.tar.xz }
+          - { runner: macos-15-intel, target: darwin-x64, archive: bercail.tar.gz }
           - { runner: windows-latest, target: windows-x64, archive: bercail-windows-x64.zip }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: packaging
+          sparse-checkout: |
+            packaging
+            tests
       # For packaging/smoke.mjs: a Herdr mod is JS too.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -92,14 +125,42 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bercail"
-          tar -xJf "dist/$ARCHIVE" -C "$RUNNER_TEMP/bercail"
+          # GNU and BSD tar both detect xz or gzip when they read an archive.
+          tar -xf "dist/$ARCHIVE" -C "$RUNNER_TEMP/bercail"
           echo "$RUNNER_TEMP/bercail/bin" >>"$GITHUB_PATH"
           curl -fsSL https://releases.herdr.dev/core/install.sh | sh
           echo "$HOME/.local/bin" >>"$GITHUB_PATH"
-      # Apple's own check of the ad hoc signature rcodesign made on Linux.
+      # Apple's own check of the ad hoc signatures: build-bash.sh's on this Mac's
+      # bash and, in the darwin-arm64 archive, rcodesign's on bercail, made on Linux.
       - if: runner.os == 'macOS'
-        name: Check the macOS signature
-        run: codesign --verify --strict --verbose=2 "$RUNNER_TEMP/bercail/libexec/bercail"
+        name: Check the macOS signatures
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          codesign --verify --strict --verbose=2 "$RUNNER_TEMP/bercail/libexec/bash/$TARGET/bin/bash"
+          if [[ "$TARGET" == darwin-arm64 ]]; then
+            codesign --verify --strict --verbose=2 "$RUNNER_TEMP/bercail/libexec/bercail"
+          fi
+      # Exclude Homebrew's bash to model a stock Mac. ARM also checks the
+      # portable archive; Intel already uses it. Only node/hc tool symlinks
+      # join the package and system folders on PATH.
+      - if: runner.os == 'macOS'
+        name: Under macOS's /bin/bash, bercail runs on the bash it brings
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          EXPECTED: bercail ${{ needs.build.outputs.version }} ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          sh tests/bash_floor.sh /bin/bash "$RUNNER_TEMP/bercail"
+          if [[ "$ARCHIVE" != bercail.tar.gz ]]; then
+            mkdir "$RUNNER_TEMP/portable"
+            tar -xzf dist/bercail.tar.gz -C "$RUNNER_TEMP/portable"
+            sh tests/bash_floor.sh /bin/bash "$RUNNER_TEMP/portable"
+          fi
+          mkdir "$RUNNER_TEMP/tools"
+          ln -s "$(command -v node)" "$(command -v hc)" "$RUNNER_TEMP/tools/"
+          PATH="$RUNNER_TEMP/bercail/bin:/usr/bin:/bin:/usr/sbin:/sbin:$RUNNER_TEMP/tools" node packaging/smoke.mjs "$EXPECTED"
       - if: runner.os == 'Windows'
         name: Unpack, and install hc
         shell: pwsh
@@ -119,7 +180,8 @@ jobs:
           [Environment]::SetEnvironmentVariable('Path', $(if ($user) { "$user;$bin" } else { $bin }), 'User')
           Invoke-RestMethod https://releases.herdr.dev/core/install.ps1 | Invoke-Expression
           Add-Content $env:GITHUB_PATH (Join-Path $env:LOCALAPPDATA 'Programs\herdr-core')
-      - name: bercail version, spawned directly and from hc run
+      - if: runner.os != 'macOS'
+        name: bercail version, spawned directly and from hc run
         run: node packaging/smoke.mjs "bercail ${{ needs.build.outputs.version }} ${{ matrix.target }}"
 
   release:
