@@ -102,6 +102,34 @@ fake_pi() { # path version [>&2]: a pi that answers --version, on stderr as Pi 0
   [[ "$(jq -c '[.pid, .session, .session_file]' "$RECORDS/t9.json")" == "[7777,\"s1\",\"$WORK/s1.jsonl\"]" ]] || fail "record: $(cat "$RECORDS/t9.json")"
 }
 
+@test "evidence /validate left in the old Pi's scratch fails describe check after a restart, saying why and what to do" {
+  local out scratch tree
+  need git
+  git_init "$WORK"
+  cd "$WORK" || fail "cd"
+  printf 'new\n' >>file.txt
+  git add file.txt
+  # /validate's log, in the desk Pi's own TMPDIR.
+  scratch="$("$ROOT/bin/bercail" scratch dir "$DESK_PID")" || fail "scratch dir"
+  printf 'ok\n' >"$scratch/tests.log"
+  mkdir -p .bercail
+  jq -n --arg t "$(git write-tree)" --arg e "$scratch/tests.log: 3 passed" \
+    '{tree: $t, checks: [{kind: "test", command: "bash tests/run.sh", exit_code: 0, evidence: $e}]}' >.bercail/validate.json
+  printf -- '---\ntitle: file: add a line\n---\nAdds a line.\n\nValidation: bash tests/run.sh passed.\n' >.bercail/description.md
+  "$ROOT/bin/bercail" describe stamp >/dev/null || fail "stamp"
+  out="$("$ROOT/bin/bercail" describe check 2>&1)" || fail "check before the restart: $out"
+  tree="$(git write-tree)"
+  out="$("$ROOT/bin/bercail" desk restart t9)" || fail "restart: $out"
+  # The desk's watcher sweeps once the old Pi has ended.
+  "$ROOT/bin/bercail" scratch sweep >/dev/null 2>&1 || fail "sweep"
+  [[ ! -e "$scratch" ]] || fail "the old Pi's scratch is still there"
+  run "$ROOT/bin/bercail" describe check
+  [[ "$status" == 1 ]] || fail "check exited $status: $output"
+  [[ "$output" == *"fail: the evidence file $scratch/tests.log of \`bash tests/run.sh\` does not exist: its per-process scratch folder is gone."* \
+    && "$output" == *"including on desk restart. Rerun /validate with logs under .bercail/verify/"* ]] || fail "output: $output"
+  [[ "$(git write-tree)" == "$tree" ]] || fail "the staged tree changed"
+}
+
 @test "a desk whose transcript file is gone restarts on its session id" {
   local out
   rm "$WORK/s1.jsonl"

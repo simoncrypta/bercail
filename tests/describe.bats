@@ -294,6 +294,10 @@ SH
   describe check 2>&1 | grep -qF "fail: the evidence file .bercail/verify/gone.out of" || fail "relative: $(describe check 2>&1)"
   with_evidence "$BATS_TEST_TMPDIR/out/{a,c}.log: both passed"
   describe check 2>&1 | grep -qF "fail: the evidence file $BATS_TEST_TMPDIR/out/c.log of" || fail "brace group: $(describe check 2>&1)"
+  # A live run's scratch folder: the file is missing, not the folder.
+  with_evidence "$("$ROOT/bin/bercail" scratch dir $$)/gone.log: ok"
+  out="$(describe check 2>&1)" && fail "a missing file in a live scratch passed: $out"
+  grep -qF "gone.log of \`bash tests/run.sh\` does not exist: rerun the check and point its evidence at the output" <<<"$out" || fail "live scratch: $out"
 }
 
 @test "check: a trunk with commits the branch is not on warns that the base moved, and never fails" {

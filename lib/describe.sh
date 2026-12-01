@@ -19,6 +19,8 @@
 
 # shellcheck source=lib/policy.sh
 source "$(dirname "${BASH_SOURCE[0]}")/policy.sh"
+# shellcheck source=lib/scratch.sh
+source "$(dirname "${BASH_SOURCE[0]}")/scratch.sh"
 
 DESC_FILE=".bercail/description.md"
 DESC_EVIDENCE=".bercail/validate.json"
@@ -314,6 +316,17 @@ _desc_evidence_files() {
     | [., $c] | @tsv' "$1"
 }
 
+# Only name scratch cleanup if the whole run folder is gone, not just the log.
+_desc_scratch_evidence_hint() {
+  local root rest pid
+  root="$(scratch_root)/"
+  [[ "$1" == "$root"* ]] || return 1
+  rest="${1#"$root"}"
+  pid="${rest%%/*}"
+  [[ "$pid" =~ ^[0-9]+$ && "$rest" == */* && ! -e "$root$pid" ]] || return 1
+  printf '%s' 'its per-process scratch folder is gone. Bercail clears it when the agent exits, including on desk restart. Rerun /validate with logs under .bercail/verify/'
+}
+
 # Problems with the body as {fails, warns}: the template's headings and order,
 # empty sections, empty label lines, template comments, beads ids, length.
 _desc_body_problems() {
@@ -370,7 +383,7 @@ _desc_base_moved() {
 
 # Everything check knows, as JSON. Exit status is not the verdict; .fails is.
 desc_state() {
-  local root="$1" file evidence title style tree current tpl_json template meta_tpl tpl_text="" body ids line change base path cmd full
+  local root="$1" file evidence title style tree current tpl_json template meta_tpl tpl_text="" body ids line change base path cmd full why
   local -a fails=() warns=()
   # A second argument skips the beads-id rule: Shep's review queue reads no
   # full beads list. bercail describe never passes one.
@@ -423,7 +436,9 @@ desc_state() {
         \~/*) full="$HOME/${path#\~/}" ;;
         *) full="$root/$path" ;;
       esac
-      [[ -e "$full" ]] || fails+=("the evidence file $path of \`$cmd\` does not exist: rerun the check and point its evidence at the output")
+      [[ ! -e "$full" ]] || continue
+      why="$(_desc_scratch_evidence_hint "$full")" || why="rerun the check and point its evidence at the output"
+      fails+=("the evidence file $path of \`$cmd\` does not exist: $why")
     done < <(_desc_evidence_files "$evidence")
   fi
   if jq -e .over_budget <<<"$change" >/dev/null; then
