@@ -1,7 +1,7 @@
 // Trail jobs (src/jobs/) at their boundaries: what a body's "Blocked by:" lines
 // wait on, an answer from entire bercail cannot read or that is too large, and
 // the job command's usage. A stand-in entire serves trails from JSON files in a
-// temp git repo; the CLI's flow end to end is tests/trail_jobs.bats.
+// temp git repo; see trail_jobs.test.ts for the job and dispatch flows.
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

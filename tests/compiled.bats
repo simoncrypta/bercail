@@ -2,7 +2,7 @@
 # bin/bercail and the libs hand the commands ported to TypeScript (src/main.ts)
 # to the compiled bercail (run_compiled in lib/common.sh): a host-specific
 # release's binary in libexec/, else a deploy's bundle there, else a clone's
-# source. Each tree here holds bin/bercail, lib/common.sh and stand-ins only.
+# source. The tests use a stand-in for the compiled program.
 
 setup() {
   load test_helper
@@ -44,15 +44,24 @@ script_at() {
   [[ "$output" == *"windows-x64 releases have it: mise use -g packslip:github.com/simoncrypta/bercail"* ]] || fail "$output"
 }
 
-@test "job runs a deploy's bundle on node, for the tree it was deployed to, and a release's binary before it" {
+@test "job and shep task reach the compiled bercail with their arguments and stdin" {
   need node
-  script_at "$TREE/libexec/bercail.mjs" bundle
+  cp "$ROOT/lib/"*.sh "$TREE/lib/"
+  mkdir -p "$TREE/libexec" "$XDG_CONFIG_HOME/bercail"
+  printf '[shep]\nspawn_timeout = 42\n' >"$XDG_CONFIG_HOME/bercail/config.toml"
+  cat >"$TREE/libexec/bercail.mjs" <<'EOF'
+import { readFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+console.log(`bundle ${args.join(' ')} for ${process.env.BERCAIL_ROOT}`);
+if (args[0] === 'shep') console.log(`${process.env.BERCAIL_SPAWN_TIMEOUT}: ${readFileSync(0, 'utf8').trimEnd()}`);
+EOF
   run bercail job list --json
-  [[ "$status" -eq 0 ]] || fail "$output"
-  [[ "$output" == "bundle job list --json for $TREE" ]] || fail "$output"
+  [[ "$status" -eq 0 && "$output" == "bundle job list --json for $TREE" ]] || fail "$output"
+  run bercail shep task dispatch --dry-run <<<'{"requestId":"r1"}'
+  [[ "$status" -eq 0 && "$output" == "bundle shep task dispatch --dry-run for $TREE"$'\n42: {"requestId":"r1"}' ]] || fail "$output"
   compiled_at "$TREE/libexec/bercail"
   run bercail job list
-  [[ "$output" == "compiled job list" ]] || fail "binary first: $output"
+  [[ "$status" -eq 0 && "$output" == "compiled job list" ]] || fail "binary first: $output"
 }
 
 @test "a clone runs src/main.ts once npm ci has run, and says to run it before" {

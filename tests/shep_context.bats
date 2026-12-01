@@ -686,26 +686,30 @@ GH
 trail_fixture() {
   need node
   repo kvm
+  rmdir "$HOME/Work/kvm/.beads/fake" "$HOME/Work/kvm/.beads"
   git -C "$HOME/Work/kvm" remote add origin entire://aws-us-east-2.entire.io/et/lab/kvm
   printf '%s\n' "$HOME/Work/kvm" >"$STATE/repos"
   worktree kvm fix
   record --arg p "$HOME/Work/kvm.fix" '{path: $p, branch: "fix", issue: "trail:7", space: "sp3"}'
   trail_data
-  cat >"$BATS_TEST_TMPDIR/bin/entire" <<'EOF'
+  export ENTIRE_BIN="$BATS_TEST_TMPDIR/bin/entire"
+  cat >"$ENTIRE_BIN" <<'EOF'
 #!/usr/bin/env bash
 printf 'entire %s\n' "$*" >>"$LOG"
 d="$HC_DATA/entire"
-[[ " $* " == *" --project et/lab "* ]] || exit 2
 case "$1 $2 $3" in
-  "trail list --project") [[ " $* " == *" --repo entire://aws-us-east-2.entire.io/et/lab/kvm "* ]] || exit 2
+  'repo view --json') printf '{"id":"R-kvm"}\n' ;;
+  "trail list --project") [[ "$4" == et/lab ]] || exit 2
+    [[ " $* " != *" --repo "* || " $* " == *" --repo entire://aws-us-east-2.entire.io/et/lab/kvm "* ]] || exit 2
+    if [[ " $* " != *" --repo "* && -f "$d/list-project.json" ]]; then cat "$d/list-project.json"; exit; fi
     page="$(sed -n 's/.* --page-token \([^ ]*\).*/\1/p' <<<"$*")"
     cat "$d/list${page:+-$page}.json" ;;
   "trail show "*) cat "$d/show-$3.json" ;;
-  "trail finding list") [[ "$4" == --trail ]] && cat "$d/findings-${5/\//-}.json" ;;
+  "trail finding list") [[ "$4" == --trail && " $* " == *" --project et/lab "* ]] && cat "$d/findings-${5/\//-}.json" ;;
   *) exit 2 ;;
 esac
 EOF
-  chmod +x "$BATS_TEST_TMPDIR/bin/entire"
+  chmod +x "$ENTIRE_BIN"
 }
 
 # The open trails. Trail 7 waits on approvals with three open findings;
@@ -750,6 +754,61 @@ trail_data() {
   [[ "$out" == *$'\n- trail 7: Read the gateway frames · change kvm/9 · 3 open findings (1 high, 2 low) · '* ]] || fail "board: $out"
   if grep '^entire ' "$LOG" | grep -v -E '^entire trail (list|show|finding list) '; then fail "entire ran more than reads"; fi
   if grep -E '^entire trail (show|finding list) .*(\b[58]\b|web)' "$LOG"; then fail "read trails that are not in review here"; fi
+}
+
+@test "shep board and brief show a trail's desk, report and blockers" {
+  local out d="$HC_DATA/entire" checkout="$HOME/Work/kvm"
+  trail_fixture
+  desk t9 "$checkout.fix" working '{"bercail.issue":"trail:7","bercail.space":"sp3"}'
+  jq -n '{items: [
+    {number: 7, title: "Read the gateway frames", phase: "planning", status: "open"},
+    {number: 5, title: "Investigate the transport", phase: "planning", status: "open", body: "Blocked by: #7"},
+    {number: 8, title: "Close me", phase: "complete", status: "open"},
+    {number: 9, title: "Ship the export", phase: "review", status: "open"}], nextPageToken: null}' >"$d/list.json"
+  local n
+  for n in 5 7 9; do
+    jq --argjson n "$n" '.items[] | select(.number == $n) | . + {repoIds:["R-kvm"], changes: []}' "$d/list.json" >"$d/show-$n.json"
+  done
+  printf 'bercail handoff: stage bstack\n' | "$ROOT/bin/bercail" job comment trail:7 --repo "$checkout" >/dev/null
+  (cd "$checkout.fix" && printf 'The gateway closes after 15 minutes.\n' | "$ROOT/bin/bercail" job comment trail:7 >/dev/null)
+
+  out="$(shep board)" || fail "board: $out"
+  grep -Fxq -- '~/Work/kvm: 2 jobs, 1 other open issues' <<<"$out" || fail "$out"
+  grep -Fxq -- '- trail:9: Ship the export [review] · no desk · -' <<<"$out" || fail "$out"
+  grep -Fxq -- '- trail:7: Read the gateway frames [planning] · desk t9 working · fix' <<<"$out" || fail "$out"
+  grep -Fxq '~/Work/kvm: blocked, not started: trail:5 by #7' <<<"$out" || fail "$out"
+  out="$(shep brief trail:7 --repo "$checkout")" || fail "brief: $out"
+  grep -Fxq 'desk t9 working · space sp3 · branch fix · worktree ~/Work/kvm.fix' <<<"$out" || fail "$out"
+  [[ "$out" == *'latest report: comment 2 of 2,'*'The gateway closes after 15 minutes.'* ]] || fail "$out"
+  out="$(shep brief trail:5 --repo "$checkout")" || fail "brief: $out"
+  grep -Fxq 'blocked: waits on #7' <<<"$out" || fail "$out"
+
+  jq 'del(.items[0])' "$d/list.json" >"$d/next.json"
+  mv "$d/next.json" "$d/list.json"
+  jq '.status = "closed"' "$d/show-7.json" >"$d/closed.json"
+  mv "$d/closed.json" "$d/show-7.json"
+  printf '{"terminals":[]}\n' >"$HC_DATA/ls.json"
+  rm "$HC_DATA/t9.json"
+  # The repo's open list omits #7, but the project list still knows it.
+  jq --slurpfile closed "$d/show-7.json" '.items += $closed' "$d/list.json" >"$d/list-project.json"
+  out="$(shep brief trail:5 --repo "$checkout")" || fail "brief: $out"
+  grep -Fxq 'ready: #7 closed or merged' <<<"$out" || fail "$out"
+  out="$(shep board)" || fail "board: $out"
+  grep -Fxq '~/Work/kvm: ready, not started: trail:5' <<<"$out" || fail "$out"
+  [[ "$out" == *'1 complete trail still open; close each with entire trail update N --status closed'* && "$out" != *'trail:7'* ]] || fail "$out"
+}
+
+@test "shep board reports an unavailable or unreadable trail list as incomplete" {
+  local out d="$HC_DATA/entire"
+  trail_fixture
+  rm "$d/list.json"
+  out="$(shep board 2>"$BATS_TEST_TMPDIR/err")" && fail "a missing list read as empty: $out"
+  [[ "$out" == 'Other repos: ~/Work/kvm (UNKNOWN (Entire unavailable))'* ]] || fail "$out"
+  grep -Fq 'Board incomplete: UNKNOWN' "$BATS_TEST_TMPDIR/err"
+  printf '{"error":"response shape changed"}\n' >"$d/list.json"
+  out="$(shep board 2>"$BATS_TEST_TMPDIR/err")" && fail "a malformed list read as empty: $out"
+  [[ "$out" == 'Other repos: ~/Work/kvm (UNKNOWN (Entire unavailable))'* ]] || fail "$out"
+  grep -Fq 'Board incomplete: UNKNOWN' "$BATS_TEST_TMPDIR/err"
 }
 
 @test "shep queue: a trail change Entire shows as a draft says its approvals wait on entire trail ready" {

@@ -67,7 +67,6 @@ tests/shep_context.bats	245.556
 tests/shep_inbox_status.bats	1.143
 tests/shep_mod.bats	10.190
 tests/shep_pi.bats	0
-tests/shep_task.bats	110.027
 tests/skills_deploy.bats	94.572
 tests/slots.bats	11.602
 tests/spaces_mod.bats	5.005
@@ -75,7 +74,6 @@ tests/statechart.bats	78.309
 tests/suite.bats	10.396
 tests/todo.bats	40.248
 tests/toml.bats	2.654
-tests/trail_jobs.bats	60.358
 tests/usage_limit_reason.bats	3.371
 tests/worktrunk_integration.bats	85.172
 tests/worktrunk_live.bats	0

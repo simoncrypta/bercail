@@ -77,7 +77,8 @@ case "$1" in
        printf '{"state":"live"}\n' ;;
   ls) printf '%s\n' "${HC_LS:-"{\"terminals\":[]}"}" ;;
   run) printf '%s\n' "$@" >"$HC_RUN_LOG"
-       printf '{"address":"t20","agent":"env","cwd":"/x","name":"shep-bg-bc-1","state":"live","turn":0}\n' ;;
+       while (($#)) && [[ "$1" != --name ]]; do shift; done
+       printf '{"address":"t20","agent":"env","cwd":"/x","name":"%s","state":"live","turn":0}\n' "$2" ;;
 esac
 EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/bd" "$BATS_TEST_TMPDIR/bin/hc"
@@ -445,6 +446,57 @@ EOF
   out="$(shep bg 2>&1)" && fail "bg without an issue started"
   [[ "$out" == *"usage: bercail shep bg --issue ID"* ]] || fail "no issue: $out"
   [[ ! -e "$HC_RUN_LOG" ]] || fail "hc run ran: $(cat "$HC_RUN_LOG")"
+}
+
+@test "shep bg keys a trail's worker by main checkout, not by the trail number alone" {
+  local out app other="$BATS_TEST_TMPDIR/other/app"
+  bg_standins
+  need node
+  REPO="$BATS_TEST_TMPDIR/app"
+  git_init "$REPO"
+  REPO="$(cd "$REPO" && pwd -P)"
+  app="$(printf '%s' "$REPO" | sha256sum | cut -c1-4)"
+  # The worker name keeps only four hex digits; the second fixture must not collide.
+  while [[ "$(printf '%s' "$other" | sha256sum | cut -c1-4)" == "$app" ]]; do
+    other="${other%/app}x/app"
+  done
+  git_init "$other"
+  git -C "$REPO" remote add origin entire://entire.example/et/proj/app
+  git -C "$other" remote add origin entire://entire.example/et/proj2/app
+  export ENTIRE_BIN="$BATS_TEST_TMPDIR/bin/entire"
+  cat >"$ENTIRE_BIN" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2 $3" in
+  'repo view --json') printf '{"id":"R-app"}\n' ;;
+  'trail show 3') printf '{"number":3,"id":"T3","title":"Wait for the trail gates","status":"open","phase":"planning","repoIds":["R-app"],"changes":[]}\n' ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod +x "$ENTIRE_BIN"
+
+  app="shep-bg-app-$app-trail-3"
+  out="$(shep bg --issue trail:3 --cwd "$REPO")" || fail "bg: $out"
+  jq -e --arg n "$app" '.name == $n and .issue == "trail:3" and .issue_title == "Wait for the trail gates"' <<<"$out" >/dev/null
+  grep -Fxq 'bercail.issue=trail:3' "$HC_RUN_LOG"
+  grep -Fq 'Run `bercail job show trail:3` (its body and comments)' "$HC_RUN_LOG"
+
+  git -C "$REPO" worktree add -qb wait "$REPO.wait"
+  out="$(HC_LIVE="$app" shep bg --issue trail:3 --cwd "$REPO.wait" 2>&1)" && fail "a second worker started: $out"
+  [[ "$out" == *"$app is already running"* ]] || fail "$out"
+  out="$(HC_LIVE="$app" shep bg --issue trail:3 --cwd "$other")" || fail "other repo: $out"
+  jq -e --arg n "$app" '.name != $n and (.name | test("^shep-bg-app-[0-9a-f]{4}-trail-3$"))' <<<"$out" >/dev/null
+  out="$(shep bg --issue trail:8 --cwd "$REPO" 2>&1)" && fail "a missing trail started: $out"
+  [[ "$out" == *"Entire has no trail:8 for $REPO"* ]] || fail "$out"
+}
+
+@test "shep mistake accepts a trail id but not a malformed one" {
+  local out
+  git_init "$BATS_TEST_TMPDIR/app"
+  shep mistake group G1 "Wrong trail" --against process >/dev/null
+  shep mistake wrong-trail "Read the gates on the wrong head" --group G1 --repo "$BATS_TEST_TMPDIR/app" --issue trail:3 >/dev/null
+  jq -e '.issue == "trail:3"' "$STATE/mistakes.jsonl" >/dev/null
+  out="$(shep mistake wrong-trail x --issue 'trail:x;y' 2>&1)" && fail "a bad id passed: $out"
+  [[ "$out" == *"is neither a beads id nor a trail (trail:N)"* ]] || fail "$out"
 }
 
 @test "shep bg prints bd's error when bd gives no answer in time, not that bd does not know the issue" {
