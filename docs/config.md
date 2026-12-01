@@ -328,6 +328,12 @@ A desk's labels are written on its own machine and name that machine's ids: `ber
 
 Not yet: the worktrunk hook and `handoff-spawn --branch` open a new space only in a window on bercail's machine; a desk does not start on its own in a space on another machine; and `bercail review-pr` needs a window on bercail's machine.
 
+## Omarchy colors in Pi and Herdr
+
+On Omarchy, Shep and Pi desks start with `omarchy-system` when their Pi profile uses Omarchy's published themes directory (`~/.pi/agent/themes`). Pi reloads the palette when Omarchy updates it. Independent Pi profiles keep their own theme, and a desk's explicit `--use-theme` or `--no-themes` still wins. This does not change the saved Pi theme. To use the same palette in a plain terminal, run `pi --use-theme omarchy-system`, or select it in Pi's `/settings` if you want to keep it.
+
+Herdr draws the pane background separately. To select Omarchy's palette there, run `omarchy-theme-set-herdr-app --activate` with Herdr open. If Herdr already shows the Omarchy theme but the pane still has an old background, check the `colors` overrides in Herdr's `settings.json`. An older Omarchy hook wrote its palette there, and those overrides win over `themes/omarchy.json`. Back up the file and remove only the stale palette entries, keeping any colors you chose yourself.
+
 ## Focus follows the mouse
 
 `[layout] focus_follows_mouse = true` gives the keyboard to the terminal under the pointer, like Hyprland's `follow_mouse`, without a click: the desk, Shell, Review and any split of them in a space, and Shep in the Shep view. It is off by default.

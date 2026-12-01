@@ -125,6 +125,9 @@ shep_pi_argv() {
   SHEP_PI_ARGV+=(-e "${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi-extensions/bercail-desk.ts" -e "$share/pi/inbox.ts" -e "$share/pi/compaction.ts" -e "$share/pi/question-commands.ts" --append-system-prompt "$share/SHEP.md"
     --append-system-prompt "$state/context.md" --no-context-files --no-skills --approve
     --session-dir "$state/pi-sessions" --continue --name Shep)
+  if omarchy_pi_theme_in "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"; then
+    SHEP_PI_ARGV+=(--use-theme "$OMARCHY_PI_THEME")
+  fi
   for id in "${SHEP_SKILLS[@]}"; do
     [[ -d "$(skill_canonical_dir "$id")" ]] && SHEP_PI_ARGV+=(--skill "$(skill_canonical_dir "$id")")
   done

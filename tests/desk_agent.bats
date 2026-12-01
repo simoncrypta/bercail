@@ -558,6 +558,57 @@ osc_reports() {
   expect "$(record '[.role, .args]')" '["",["--agent-dir","/agent","--verbose"]]' "a lead has no role; --agent-dir keeps its folder"
 }
 
+# Omarchy generates its current Pi theme and copies it into AGENT_DIR, as each
+# theme switch does. Pi watches the copy, so a desk on it follows the next switch.
+omarchy_pi_theme() { # agent_dir
+  mkdir -p "$HOME/.local/state/omarchy/current/theme" "$1/themes"
+  : >"$HOME/.local/state/omarchy/current/theme/pi.json"
+  : >"$1/themes/omarchy-system.json"
+}
+
+@test "a Pi desk on Omarchy runs on Omarchy's theme for that run only, not in its record or Pi's settings" {
+  arrange_record
+  omarchy_pi_theme "$HOME/.pi/agent"
+  expect "$(desk --prompt 'Do it' pi --verbose)" \
+    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [--verbose] [Do it] key=none" "Omarchy's theme, for this run"
+  expect "$(record .args)" '["--verbose"]' "the record does not keep the added theme"
+  [[ ! -e "$HOME/.pi/agent/settings.json" ]] || fail "the desk wrote Pi's settings"
+  expect "$(desk other --verbose)" "other [--verbose]" "a command that is not Pi gets no theme"
+}
+
+@test "a desk off Omarchy keeps Pi's own theme, even beside a theme file named like Omarchy's" {
+  expect "$(desk pi)" "pi [--append-system-prompt] [] key=none" "no theme at all"
+  mkdir -p "$HOME/.pi/agent/themes"
+  : >"$HOME/.pi/agent/themes/omarchy-system.json"
+  expect "$(desk pi)" "pi [--append-system-prompt] [] key=none" "a copied theme Omarchy does not generate"
+}
+
+@test "a desk's own theme flags win over Omarchy's, but a flag's value that looks like one does not" {
+  omarchy_pi_theme "$HOME/.pi/agent"
+  expect "$(desk pi --use-theme light)" "pi [--append-system-prompt] [] [--use-theme] [light] key=none" "a chosen theme stays"
+  expect "$(desk pi --no-themes)" "pi [--append-system-prompt] [] [--no-themes] key=none" "no themes stays no themes"
+  expect "$(desk pi --append-system-prompt --no-themes)" \
+    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [--append-system-prompt] [--no-themes] key=none" \
+    "an append that reads --no-themes chooses no theme"
+}
+
+@test "a desk follows Omarchy only if its Pi profile uses Omarchy's published themes directory" {
+  local profile="$BATS_TEST_TMPDIR/profile" alias="$BATS_TEST_TMPDIR/alias"
+  omarchy_pi_theme "$HOME/.pi/agent"
+  omarchy_pi_theme "$profile"
+  mkdir -p "$alias"
+  ln -s "$HOME/.pi/agent/themes" "$alias/themes"
+  expect "$(desk pi --agent-dir "$profile")" "pi [--append-system-prompt] [] [--agent-dir] [$profile] key=none" \
+    "an independent copy is not updated by Omarchy"
+  expect "$(PI_CODING_AGENT_DIR="$profile" desk pi)" "pi [--append-system-prompt] [] key=none" \
+    "an independent profile from the env keeps its own theme"
+  expect "$(PI_CODING_AGENT_DIR="$profile" desk pi --agent-dir "$alias")" \
+    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [--agent-dir] [$alias] key=none" \
+    "the explicit profile's themes directory points at the published one"
+  expect "$(PI_CODING_AGENT_DIR=\~/.pi/agent desk pi)" \
+    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] key=none" "Pi expands a leading tilde"
+}
+
 # A desk as Herdr resumes it: a kept terminal, its record from the last run, and
 # today's lead.
 arrange_resume() { # role args
@@ -596,6 +647,16 @@ arrange_resume() { # role args
   expect "${native% pid=*}" "$(bash -c "$typed" | sed 's/ pid=.*//')" "the same Pi argv either way"
   [[ "$native" == "pi [--append-system-prompt] [] [--session-id] [0199-s] [--model] [lead/m:high] [-e] [npm:pi-claude-bridge@0.13.0] [-e] [/g/guard.ts] pid="*" role=none "*" term=xterm-256color truecolor" ]] \
     || fail "an old plain record comes back on today's lead, as a lead: $native"
+}
+
+@test "--resume uses Omarchy's theme again, and its fresh record does not keep it" {
+  local out
+  arrange_resume "" '["--verbose"]'
+  omarchy_pi_theme "$HOME/.pi/agent"
+  out="$("$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $out"
+  [[ "$out" == "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [--session-id] [0199-s] "* ]] \
+    || fail "the resumed desk did not get Omarchy's theme: $out"
+  record '.args | index("--use-theme") == null' | grep -qx true || fail "the record kept the theme: $(record .args)"
 }
 
 @test "--resume takes no other argument, and starts no Pi for a terminal or record that is not this desk's" {

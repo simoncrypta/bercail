@@ -4,6 +4,18 @@
 HYPR_BINDINGS_LUA="${HOME}/.config/hypr/bindings.lua"
 HYPR_BINDINGS_CONF="${HOME}/.config/hypr/bindings.conf"
 OMARCHY_DEFAULT_AGENT_FILE="${HOME}/.config/omarchy/defaults/agent"
+# The Pi theme Omarchy generates for its current theme, and the name of the copy
+# it writes into Pi's agent dir on each theme switch.
+OMARCHY_PI_THEME_SOURCE="${HOME}/.local/state/omarchy/current/theme/pi.json"
+OMARCHY_PI_THEME=omarchy-system
+
+# Pi watches the published file. An independent copy in another profile
+# would look right at launch but go stale the next time Omarchy switches.
+omarchy_pi_theme_in() {
+  local dir="$1" published="$HOME/.pi/agent/themes"
+  case "$dir" in \~ | \~/*) dir="$HOME${dir:1}" ;; esac
+  [[ -f "$OMARCHY_PI_THEME_SOURCE" && -f "$published/$OMARCHY_PI_THEME.json" && "$dir/themes" -ef "$published" ]]
+}
 
 hypr_bindings_file() {
   if [[ -f "$HYPR_BINDINGS_LUA" ]]; then

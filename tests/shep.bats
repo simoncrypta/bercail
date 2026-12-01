@@ -113,6 +113,34 @@ EOF
   grep -qx 'pi-osc52 1' "$LOG" || fail "Pi env: $(grep '^pi-osc52' "$LOG")"
 }
 
+# Omarchy generates its current Pi theme and copies it into AGENT_DIR, as each
+# theme switch does.
+omarchy_pi_theme() { # agent_dir
+  mkdir -p "$HOME/.local/state/omarchy/current/theme" "$1/themes"
+  : >"$HOME/.local/state/omarchy/current/theme/pi.json"
+  : >"$1/themes/omarchy-system.json"
+}
+
+pi_args() { sed -n 's/^pi-arg //p' "$LOG" | tr '\n' ' '; }
+
+@test "Shep's Pi on Omarchy runs on Omarchy's theme for that run only, not in Pi's settings" {
+  omarchy_pi_theme "$HOME/.pi/agent"
+  start_pi
+  [[ "$(pi_args)" == *"--use-theme omarchy-system "* ]] || fail "Pi did not get Omarchy's theme: $(pi_args)"
+  [[ ! -e "$HOME/.pi/agent/settings.json" ]] || fail "Shep wrote Pi's settings"
+}
+
+@test "Shep's Pi keeps its own theme off Omarchy or in an independent Pi profile" {
+  mkdir -p "$HOME/.pi/agent/themes"
+  : >"$HOME/.pi/agent/themes/omarchy-system.json"
+  start_pi
+  [[ "$(pi_args)" != *--use-theme* ]] || fail "a copied theme Omarchy does not generate was used: $(pi_args)"
+  omarchy_pi_theme "$HOME/.pi/agent"
+  omarchy_pi_theme "$BATS_TEST_TMPDIR/profile"
+  PI_CODING_AGENT_DIR="$BATS_TEST_TMPDIR/profile" start_pi
+  [[ "$(pi_args)" != *--use-theme* ]] || fail "an independent profile got the theme: $(pi_args)"
+}
+
 @test "Shep runs on a scratch TMPDIR of its own, gone once it exits" {
   local root="$XDG_CACHE_HOME/bercail/scratch" seen made
   reset

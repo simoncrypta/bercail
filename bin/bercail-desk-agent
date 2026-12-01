@@ -36,6 +36,9 @@ SELF="$(CDPATH='' cd -- "$(dirname -- "$SELF")" && pwd)/$(basename -- "$SELF")"
 # Beside this script once installed; a packaged bercail is on PATH.
 BERCAIL="$(dirname "$SELF")/bercail"
 [[ -x "$BERCAIL" ]] || BERCAIL=bercail
+# bercail's own lib, beside this script in a clone or release, else the deployed copy.
+lib="$(dirname "$SELF")/../lib"
+[[ -f "$lib/common.sh" && -f "$lib/desk.sh" ]] || lib="$HOME/.local/share/bercail/lib"
 
 prompt=""
 model=""
@@ -99,9 +102,6 @@ resume_desk() {
 argv=("$@")
 if [[ "${1:-}" == --resume ]]; then
   ((nargs == 1)) || { printf 'bercail-desk-agent: --resume takes no other argument\n' >&2; exit 1; }
-  # bercail's own lib, beside this script in a clone or release, else the deployed copy.
-  lib="$(dirname "$SELF")/../lib"
-  [[ -f "$lib/common.sh" && -f "$lib/desk.sh" ]] || lib="$HOME/.local/share/bercail/lib"
   # shellcheck source=lib/common.sh
   source "$lib/common.sh"
   # shellcheck source=lib/desk.sh
@@ -185,6 +185,20 @@ flag_has_value() {
       return 0 ;;
   esac
   return 1
+}
+
+# A desk's own theme flags win. Otherwise look at the profile Pi is about to use.
+omarchy_theme_applies() {
+  local dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+  while (($#)); do
+    case "$1" in
+      --) break ;;
+      --use-theme | --no-themes) return 1 ;;
+      --agent-dir) dir="${2:-}" ;;
+    esac
+    if flag_has_value "$1" && (($# > 1)); then shift 2; else shift; fi
+  done
+  omarchy_pi_theme_in "$dir"
 }
 
 # Run before exec: the watcher and the harness share this pid's life. Only a
@@ -358,6 +372,11 @@ if [[ "$(basename "${argv[0]}")" == pi ]]; then
   # An empty explicit append disables APPEND_SYSTEM.md discovery without
   # changing any appends the caller supplied. Restore goes through here too.
   argv=("${argv[0]}" --append-system-prompt "" "${argv[@]:1}")
+  # After the record, which a resume replays: each start asks again.
+  # shellcheck source=lib/omarchy.sh
+  if source "$lib/omarchy.sh" 2>/dev/null && omarchy_theme_applies "${argv[@]:1}"; then
+    argv=("${argv[0]}" --use-theme "$OMARCHY_PI_THEME" "${argv[@]:1}")
+  fi
   # bstack reaches Claude through pi-claude-bridge on the plan, not an API key.
   unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
   # No one is at an agent's git to close an editor: a commit with no -m, a
