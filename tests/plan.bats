@@ -3,6 +3,7 @@
 
 setup() {
   load test_helper
+  bats_require_minimum_version 1.5.0
   isolate
   need git
   # A tree of its own: the planner, a weights table, and .bats files to deal.
@@ -115,22 +116,15 @@ plan() {
 }
 
 @test "with no merge base, the plan is everything and says why" {
-  run plan --affected no-such-ref
-  [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$output" == "tests/plan.sh: no merge base with no-such-ref; running everything"$'\n'"$(plan)" ]] || fail "$output"
-}
-
-@test "a shard of a branch's plan deals only what the change needs" {
-  printf 'more\n' >>"$tree/docs/config.md"
-  [[ "$( (plan --affected base --shard 1/2; plan --affected base --shard 2/2) | sort | paste -sd ' ')" \
-    == "tests/layout_config.bats tests/suite.bats" ]] || fail "$(plan --affected base --shard 1/2)"
-  [[ "$(plan --affected base --vitest)" == vitest ]] || fail "config's mod tests did not run"
+  run --separate-stderr plan --affected no-such-ref
+  [[ "$status" -eq 0 && "$output" == "$(plan)" ]] || fail "status $status: $output"
+  [[ -n "$stderr" ]] || fail "the fallback said nothing"
 }
 
 @test "a git that cannot list the change runs everything and says why" {
   printf 'more\n' >>"$tree/docs/guide.md"
   printf 'broken\n' >"$BATS_TEST_TMPDIR/index"
-  GIT_INDEX_FILE="$BATS_TEST_TMPDIR/index" run plan --affected base
-  [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$output" == *"tests/plan.sh: git could not list the change since base; running everything"*$'\n'"$(plan)" ]] || fail "$output"
+  GIT_INDEX_FILE="$BATS_TEST_TMPDIR/index" run --separate-stderr plan --affected base
+  [[ "$status" -eq 0 && "$output" == "$(plan)" ]] || fail "status $status: $output"
+  [[ -n "$stderr" ]] || fail "the fallback said nothing"
 }

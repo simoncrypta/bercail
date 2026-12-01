@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# bats file_tags=smoke
 # bin/bercail and the libs hand the commands ported to TypeScript (src/main.ts)
 # to the compiled bercail (run_compiled in lib/common.sh): a host-specific
 # release's binary in libexec/, else a deploy's bundle there, else a clone's

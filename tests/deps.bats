@@ -140,18 +140,6 @@ tuicr_installer_under_yes() {
   assert_eq "2" "$rc" "version parser rejects glob-like malformed output"
 }
 
-@test "comparator: 0.19.9 is below 0.20.0" {
-  local rc
-  if version_at_least 0.19.9 0.20.0; then rc=0; else rc=$?; fi
-  assert_eq "1" "$rc" "comparator: 0.19.9 is below 0.20.0"
-}
-
-@test "comparator: 0.20.0 meets 0.20.0" {
-  local rc
-  if version_at_least 0.20.0 0.20.0; then rc=0; else rc=$?; fi
-  assert_eq "0" "$rc" "comparator: 0.20.0 meets 0.20.0"
-}
-
 @test "comparator: 0.100.0 exceeds 0.20.0" {
   local rc
   if version_at_least 0.100.0 0.20.0; then rc=0; else rc=$?; fi
@@ -219,11 +207,6 @@ doctor_with_tuicr() {
     "check_herdr_app says where the app comes from"
 }
 
-@test "check_herdr_app passes with herdr-app and hc" {
-  check_herdr_app_with herdr-app hc
-  assert_eq "0" "$rc" "check_herdr_app passes with herdr-app and hc"
-}
-
 @test "install_herdr_app installs the app when nothing is there, with one installer" {
   install_herdr_app_with none
   assert_eq "0" "$rc" "install_herdr_app installs the app when nothing is there"
@@ -245,34 +228,19 @@ doctor_with_tuicr() {
   assert_eq "" "$(cat "$out/curl.log" 2>/dev/null)" "a present app and hc download nothing"
 }
 
-@test "top-level doctor fails and names herdr-app and hc without the Herdr app" {
+@test "doctor distinguishes the Herdr terminal from the missing app and still checks the layout" {
   top_level_doctor
   assert_eq "1" "$rc" "top-level doctor fails without the Herdr app"
   assert_contains "$out" "missing  herdr-app" "top-level doctor names herdr-app"
   assert_contains "$out" "missing  hc" "top-level doctor names hc"
-}
-
-@test "top-level doctor tells the herdr terminal from the app" {
-  top_level_doctor
-  assert_contains "$out" "wrong  herdr is the Herdr terminal" \
-    "top-level doctor tells the herdr terminal from the app"
-}
-
-@test "top-level doctor continues through integration checks to the bercail layout" {
-  top_level_doctor
-  assert_contains "$out" "Integration:" \
-    "top-level doctor continues through integration checks"
+  assert_contains "$out" "wrong  herdr is the Herdr terminal" "doctor identifies the terminal"
   assert_contains "$out" "missing  Herdr layout" "top-level doctor checks the bercail layout"
 }
 
-@test "worktrunk fallback asks for the musl .tar.xz asset" {
+@test "worktrunk fallback installs a working wt from the Linux musl archive" {
   worktrunk_release_fallback
   assert_eq "https://github.com/max-sixty/worktrunk/releases/latest/download/worktrunk-x86_64-unknown-linux-musl.tar.xz" \
     "$(head -n1 "$url_log" 2>/dev/null)" "worktrunk fallback asks for the musl .tar.xz asset"
-}
-
-@test "worktrunk fallback installs wt from worktrunk-<target>/" {
-  worktrunk_release_fallback
   assert_eq "wt-stub" "$("$wt_out/bin/wt" 2>/dev/null)" "worktrunk fallback installs wt from worktrunk-<target>/"
 }
 

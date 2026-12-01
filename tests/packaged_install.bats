@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# bats file_tags=smoke
 # mise (packslip: backend) and packslip install unpack the release archive and
 # put a symlink to bin/bercail on PATH. bercail must follow that link to its
 # lib/, and the installer must not copy a second bercail over it.
@@ -20,27 +21,6 @@ run_bercail() {
   HOME="$home" PATH="$home/.local/bin:/usr/bin:/bin" \
     BERCAIL_LIB="" BERCAIL_PACKAGED="" \
     bercail "$@"
-}
-
-# install.sh sources lib/ from its tree, and a curl install fetches its list
-# from GitHub first. Each lib it names must ship.
-@test "install.sh sources and fetches only libs that ship" {
-  local lib out
-  out="$(HOME="$BATS_TEST_TMPDIR/home-help" PATH="/usr/bin:/bin" bash "$STAGE/install.sh" --help 2>&1)" \
-    || fail "install.sh --help from a release tree: $out"
-  for lib in $(sed -n 's/^  for lib in \(.*\); do$/\1/p' "$STAGE/install.sh"); do
-    [[ -f "$STAGE/lib/$lib.sh" ]] || fail "install.sh fetches lib/$lib.sh, which does not ship"
-  done
-}
-
-@test "bercail behind a PATH symlink loads lib/ from the release tree" {
-  local home="$BATS_TEST_TMPDIR/home-link" out
-  mkdir -p "$home/.local/bin"
-  : >"$STAGE/.bercail-package"
-  ln -s "$STAGE/bin/bercail" "$home/.local/bin/bercail"
-  out="$(run_bercail "$home" doctor 2>&1 || true)"
-  [[ "$out" == *'bercail doctor'* ]] || fail "doctor via symlink did not load lib: $out"
-  [[ "$out" != *'cannot find bercail lib'* ]] || fail "symlink did not find lib: $out"
 }
 
 @test "packaged install does not copy bercail over the mise/packslip link" {

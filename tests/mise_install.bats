@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# bats file_tags=smoke
 # Isolated mise / omarchy-pkg install tests. Never invoke a real herdr or mise.
 
 # shellcheck disable=SC2016 # single-quoted text is literal stub and installer code.
@@ -76,10 +77,14 @@ mise_can_install_rc() {
   printf '%s' "$rc"
 }
 
-# install_dep jq with a mise that installs jq and an omarchy that must not run.
-# Sets case_dir and rc.
-install_jq_via_mise() {
-  case_dir="$BATS_TEST_TMPDIR/dep-mise"
+@test "mise_can_install takes a registry spec and leaves herdr and git to their own installers" {
+  assert_eq "0" "$(mise_can_install_rc github:agavra/tuicr)" "mise_can_install allows tuicr github spec"
+  assert_eq "1" "$(mise_can_install_rc herdr)" "mise_can_install skips herdr (the Herdr app comes from herdr.dev)"
+  assert_eq "1" "$(mise_can_install_rc git)" "mise_can_install skips git (no registry probe)"
+}
+
+@test "install_dep installs jq via mise use -g jq, past its 24-hour hold, and skips omarchy pkg" {
+  local case_dir="$BATS_TEST_TMPDIR/dep-mise" rc
   mkdir -p "$case_dir/bin" "$case_dir/home/.local/bin"
   isolated_sys "$case_dir/sys"
   : >"$case_dir/mise.log"
@@ -103,56 +108,10 @@ EOF
   chmod +x "$case_dir/bin/mise" "$case_dir/bin/omarchy"
 
   if with_isolated_path "$case_dir" install_dep jq; then rc=0; else rc=$?; fi
-}
-
-# The bash marker block, with a brew shellenv line available.
-marker_block() {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/shell-rc.sh"
-  brew_shellenv_snippet() { printf '%s\n' 'eval "$(/opt/homebrew/bin/brew shellenv)"'; }
-  content="$(marker_block_content bash)"
-}
-
-@test "mise_can_install skips herdr (the Herdr app comes from herdr.dev)" {
-  assert_eq "1" "$(mise_can_install_rc herdr)" "mise_can_install skips herdr (the Herdr app comes from herdr.dev)"
-}
-
-@test "mise_can_install allows jq" {
-  assert_eq "0" "$(mise_can_install_rc jq)" "mise_can_install allows jq"
-}
-
-@test "mise_can_install allows grok npm spec" {
-  assert_eq "0" "$(mise_can_install_rc "npm:@xai-official/grok")" "mise_can_install allows grok npm spec"
-}
-
-@test "mise_can_install allows pi" {
-  assert_eq "0" "$(mise_can_install_rc pi)" "mise_can_install allows pi"
-}
-
-@test "mise_can_install allows tuicr github spec" {
-  assert_eq "0" "$(mise_can_install_rc github:agavra/tuicr)" "mise_can_install allows tuicr github spec"
-}
-
-@test "mise_can_install skips git (no registry probe)" {
-  assert_eq "1" "$(mise_can_install_rc git)" "mise_can_install skips git (no registry probe)"
-}
-
-@test "install_dep installs jq via mise use -g jq" {
-  install_jq_via_mise
   assert_eq "0" "$rc" "install_dep installs jq via mise"
   assert_contains "$(<"$case_dir/mise.log")" "use -g jq" "install_dep calls mise use -g jq"
-}
-
-@test "install_dep has mise take a release out today, past its 24-hour hold" {
-  install_jq_via_mise
-  assert_eq "0" "$rc" "install_dep installs jq via mise"
+  # mise holds a release back 24 h; a release out today must still install.
   assert_eq "0s" "$(<"$case_dir/mise.log.age")" "mise use runs with MISE_MINIMUM_RELEASE_AGE=0s"
-}
-
-@test "mise-first install_dep skips omarchy pkg" {
-  install_jq_via_mise
   assert_eq "" "$(<"$case_dir/omarchy.log")" "mise-first install_dep skips omarchy pkg"
 }
 
@@ -251,15 +210,16 @@ EOF
     "dry-run maybe_mise_install does not invoke mise"
 }
 
-@test "shell marker puts mise shims on PATH" {
-  marker_block
+@test "shell marker puts mise shims on PATH after brew shellenv, its fallback" {
+  local content brew_pos mise_pos
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/common.sh"
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/shell-rc.sh"
+  brew_shellenv_snippet() { printf '%s\n' 'eval "$(/opt/homebrew/bin/brew shellenv)"'; }
+  content="$(marker_block_content bash)"
   assert_contains "$content" '.local/share/mise/shims' \
     "shell marker puts mise shims on PATH"
-}
-
-@test "shell marker keeps brew shellenv as a fallback, evaluated before prepending mise shims" {
-  local brew_pos mise_pos
-  marker_block
   assert_contains "$content" 'brew shellenv' \
     "shell marker keeps brew shellenv as a fallback"
   brew_pos="${content%%brew shellenv*}"

@@ -876,17 +876,6 @@ EOF
   unset FAKE_PI_READY
 }
 
-@test "the summary names Pi as the desk and the handoff stages" {
-  reset_home
-  # shellcheck disable=SC1091
-  source "$ROOT/lib/help.sh"
-  write_pi_config
-  local out
-  out="$(show_summary)"
-  grep -q 'bstack: log in to Claude and ChatGPT with bercail bstack setup' <<<"$out" || fail "summary: $out"
-  grep -q 'Desk agent: pi (handoff stages: bstack, autopilot)' <<<"$out" || fail "summary desk and stages: $out"
-}
-
 @test "bstack paths default when BERCAIL_SHARE_DIR is unset" {
   local dir
   dir="$(

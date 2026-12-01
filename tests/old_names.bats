@@ -151,29 +151,20 @@ lead = "claude"
 enabled = false' ]] || fail "migration: $(cat "$CONFIG")"
 }
 
-@test "a dry run leaves bstack's switch and a config without a switch is untouched" {
+@test "a dry run leaves bstack's switch" {
   local out
   printf '[bstack]\nenabled = false\n' >"$CONFIG"
   cp "$CONFIG" "$BATS_TEST_TMPDIR/before"
   out="$(DRY_RUN=1 migrate_bstack_switch 2>&1)" || fail "dry run: $out"
   cmp -s "$CONFIG" "$BATS_TEST_TMPDIR/before" || fail "a dry run rewrote the config"
-  [[ "$out" == *"[dry-run] would remove enabled"* ]] || fail "dry run: $out"
-  printf '[bstack]\nlead = "grok"\n' >"$CONFIG"
-  cp "$CONFIG" "$BATS_TEST_TMPDIR/before"
-  out="$(migrate_bstack_switch 2>&1)" || fail "migration: $out"
-  cmp -s "$CONFIG" "$BATS_TEST_TMPDIR/before" || fail "a config with no switch changed"
-  [[ -z "$out" ]] || fail "a config with no switch: $out"
 }
 
-@test "an old no-bstack install is warned until its lead profile is deployed" {
-  local out
-  printf '[layout]\nreview = "tuicr"\n' >"$CONFIG"
-  cp "$CONFIG" "$BATS_TEST_TMPDIR/before"
-  out="$(migrate_bstack_switch 2>&1)" || fail "migration: $out"
-  [[ "$out" == *"not plain pi"* ]] || fail "the old no-bstack install was not warned: $out"
-  cmp -s "$CONFIG" "$BATS_TEST_TMPDIR/before" || fail "migration changed unrelated config"
-  mkdir -p "$BERCAIL_SHARE_DIR/pi"
-  printf '["pi"]\n' >"$BERCAIL_SHARE_DIR/pi/lead.json"
-  out="$(migrate_bstack_switch 2>&1)" || fail "second migration: $out"
-  [[ -z "$out" ]] || fail "the deployed install was warned again: $out"
+@test "an update leaves config without a bstack switch byte-for-byte unchanged" {
+  local config
+  for config in $'[layout]\nreview = "tuicr"' $'[bstack]\nlead = "grok"'; do
+    printf '%s' "$config" >"$CONFIG"
+    cp "$CONFIG" "$BATS_TEST_TMPDIR/before"
+    migrate_bstack_switch
+    cmp "$BATS_TEST_TMPDIR/before" "$CONFIG"
+  done
 }

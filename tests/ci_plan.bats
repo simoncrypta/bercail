@@ -43,13 +43,10 @@ adapt() {
   grep -Fxq 'statechart=1' "$GITHUB_OUTPUT"
 }
 
-@test "a change that runs vitest asks for the Windows job, and one that does not, not" {
-  adapt push refs/heads/feature --check
-  if grep -Fxq 'vitest=1' "$GITHUB_OUTPUT"; then fail "bats only asked for Windows: $(cat "$GITHUB_OUTPUT")"; fi
-  : >"$GITHUB_OUTPUT"
+@test "a branch whose change needs part of the suite and vitest asks for the Windows job too" {
   printf '%s\n' tests/a.bats vitest >"$BATS_TEST_TMPDIR/affected"
   adapt push refs/heads/feature --check
-  grep -Fxq 'vitest=1' "$GITHUB_OUTPUT" || fail "vitest did not ask for Windows: $(cat "$GITHUB_OUTPUT")"
+  [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--affected origin/master\nrun=1\nbats=1\nvitest=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
 }
 
 @test "a PR plans against its base branch" {

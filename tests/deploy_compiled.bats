@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# bats file_tags=smoke
 # A deploy puts the compiled bercail beside the installed lib/, and the
 # installed run_compiled runs it: a release's libexec/ as it is, else a bundle
 # of a clone's src/. Each source tree here is a stand-in, vp and the compiled

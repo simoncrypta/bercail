@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# bats file_tags=smoke
 # install.sh --client MACHINE puts only the Herdr app half of bercail on a laptop
 # whose bercail runs on MACHINE: the CLI, the layout, the mods, the keys and
 # [herdr] backend. Later updates stay that way, and doctor checks the backend.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# bats file_tags=smoke
 # A piped install.sh and a curl install's `bercail update` take every file from
 # one tagged commit, as one archive: the latest release's bercail.tar.gz, never
 # master unless BERCAIL_REF says so. curl is a stand-in that serves this
@@ -96,15 +97,11 @@ remote_update() {
   grep -q '^Install (curl' "$OUT" || fail "install.sh did not load its libs: $(cat "$OUT")"
   grep -qxF "bercail: installing from $ASSET/v9.9.0/bercail.tar.gz" "$OUT" || fail "no source line: $(cat "$OUT")"
   expect_tree_from "$ASSET/v9.9.0/bercail.tar.gz" "unpinned"
-}
-
-# The compiled bercail is what bercail job and shep task run (run_compiled in
-# lib/common.sh); GitHub's source archive has none.
-@test "a release tag's archive brings the compiled bercail, and the install, not mise, owns the command" {
-  LATEST_TAG=v9.9.0 piped_install || fail "install: $(cat "$OUT")"
   [[ -f "$RELEASE/libexec/bercail.mjs" ]] || fail "install: no compiled bercail in $(ls -A "$RELEASE")"
   [[ ! -e "$RELEASE/.bercail-package" ]] || fail "install: the release tree still says mise or packslip owns the command"
-  rm -rf "$RELEASE"
+}
+
+@test "a curl update to a pinned release brings the bundle without handing the command to mise" {
   BERCAIL_REF=v9.9.0 remote_update || fail "update: $(cat "$OUT")"
   expect_tree_from "$ASSET/v9.9.0/bercail.tar.gz" "update BERCAIL_REF=v9.9.0"
   [[ -f "$RELEASE/libexec/bercail.mjs" && ! -e "$RELEASE/.bercail-package" ]] || fail "update: $(ls -A "$RELEASE")"

@@ -107,19 +107,7 @@ graphite_auto_init() {
   fi
 }
 
-@test "handoff-spawn --help exits 2" {
-  local rc=0
-  "$ROOT/skills/handoff/scripts/handoff-spawn" --help >/dev/null 2>&1 || rc=$?
-  [[ "$rc" -eq 2 ]] || fail "usage should exit 2, got $rc"
-}
-
-@test "the agent prompt is one line pointing at the beads issue" {
-  [[ "$(handoff_issue_prompt bercail-0s1)" == 'Your job is beads issue bercail-0s1. Run `bd show bercail-0s1` (read its comments too) and do the work it describes.' ]] \
-    || fail "prompt points at the issue: $(handoff_issue_prompt bercail-0s1)"
-  [[ "$(handoff_issue_prompt bercail-0s1 'Show the title')" == 'Your job is beads issue bercail-0s1: Show the title. Run `bd show bercail-0s1` (read its comments too) and do the work it describes.' ]] \
-    || fail "prompt with a title: $(handoff_issue_prompt bercail-0s1 'Show the title')"
-  [[ "$(handoff_issue_prompt bercail-0s1 'Done.')" == 'Your job is beads issue bercail-0s1: Done. Run `bd show bercail-0s1` (read its comments too) and do the work it describes.' ]] \
-    || fail "a trailing period on the title must not read as two: $(handoff_issue_prompt bercail-0s1 'Done.')"
+@test "handoff accepts a child beads id but not a flag, path or shell words" {
   handoff_issue_id_ok bercail-0s1 || fail "plain beads id"
   handoff_issue_id_ok bercail-0s1.2 || fail "child beads id"
   handoff_issue_id_ok --help && fail "flag is not an id"
@@ -280,8 +268,9 @@ EOF
   err="$("$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue bercail-0s1 --base foo --dry-run 2>&1)" || rc=$?
   [[ "$rc" -eq 1 ]] || fail "--base without --branch should exit 1, got $rc ($err)"
   grep -q -- '--base needs --branch' <<<"$err" || fail "--base message: $err"
-  err="$("$ROOT/skills/handoff/scripts/handoff-spawn" --help 2>&1)" || true
-  grep -q -- '--base BRANCH' <<<"$err" || fail "--help should document --base"
+  run "$ROOT/skills/handoff/scripts/handoff-spawn" --help
+  [[ "$status" -eq 2 ]] || fail "usage should exit 2, got $status"
+  grep -q -- '--base BRANCH' <<<"$output" || fail "--help should document --base"
 }
 
 @test "the handoff text follows the repo git policy" {

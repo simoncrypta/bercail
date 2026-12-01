@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# bats file_tags=smoke
 # release.yml's smoke: on each Mac target, packaging/smoke.mjs first checks that
 # the bash it and hc run find is macOS's own 3.2, and the matrix runs only the
 # archives packaging/build.sh makes. bercail, bash and hc are stand-ins.

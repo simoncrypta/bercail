@@ -24,6 +24,30 @@ npm run build:site && npx wrangler dev --config site/wrangler.jsonc   # the berc
 
 `bercail-spaces`, `bercail-agents` and `bercail-pane` are copies of Herdr's `spaces`, `agents` and `pane` mods, and Herdr never updates a copy. Each file's header lists bercail's changes, all of them, and its `mod.json` records the Herdr version and the `main.js` it was copied from (`cloned_from.main_js`, the hash in `~/.config/herdr-app/installed.json`). The copies need the Herdr they were made from, or newer. When `bercail doctor` hints that Herdr's mod has changed, rebase: start from Herdr's file in `~/.config/herdr-app/mods/`, put the listed changes back, update `cloned_from`, then run `herdr-app check`, `npm exec -- vp test tests/{spaces,agents,pane}_mod.test.ts`, and look at the result in Herdr. `bercail-pane` also holds `follow.js` from [jankeesvw/herdr-focus-to-hover](https://github.com/jankeesvw/herdr-focus-to-hover), byte for byte; its `UPSTREAM.md` says how to move it, and the [dependency tracker](#dependency-tracker) opens an issue when upstream moves.
 
+### Tests
+
+Keep Bats smoke tests where a TypeScript unit test would miss the shell entry point, downloaded archive or installed files. These files carry `# bats file_tags=smoke`. Run just them with `bash tests/run.sh $(grep -l '^# bats file_tags=smoke$' tests/*.bats)`. They still run in the default suite.
+
+| Smoke file in `tests/` | What it protects |
+|---|---|
+| `install_ref.bats` | A piped install or curl update gets the selected archive. A failed download must not replace a working tree. |
+| `packaged_install.bats` | A package-managed CLI keeps its symlink. Clone and curl installs own their command instead. |
+| `client_install.bats` | Client install and update deploy only the client half, keep its backend and reject an unsafe checkout. |
+| `release_smoke.bats` | The release matrix selects archives that ship. The macOS smoke rejects a runner that masks the system Bash. |
+| `compiled.bats` | The shell launcher finds the binary, bundle or clone source and forwards arguments, stdin and exit status. |
+| `deploy_compiled.bats` | Deploy replaces stale binaries with the current bundle and handles an absent, unreadable or broken build. |
+| `mise_install.bats` | With a stand-in mise, installation prefers mise, falls back where needed and puts the shims ahead of Homebrew. |
+
+Outside the smoke set, keep the Bats tests with their shell implementation until the corresponding port. `suite.bats` and `run.bats` check the runner's isolation, and `live` still selects the real-tool proofs separately.
+
+| Triage outside the smoke set | What covers the behavior now |
+|---|---|
+| `lint.bats` → `lint_grep_q.test.ts` | Vitest feeds the grep lint known-bad pipelines. The lint runs on the real tree for false positives. No separate good fixture, missing-file diagnostic or prescribed fix wording. |
+| `old_names.bats` | Keep migrations that can overwrite config, replace a symlink or remove a person's files. Drop the wording check for an old install with no bstack section. |
+| `plan.bats`, `ci_plan.bats` | The planner checks readers, disjoint shards and fallback to the full suite. The CI adapter checks event and job selection, including branches that need both Bats and Vitest. Don't repeat the Bats-only branch or test combined switches CI never passes. |
+| `deps.bats`, `omarchy.bats` | Check what doctor reports, which executable installs and what binding a second patch leaves on disk, without repeating the same run for each assertion. |
+| `bstack.bats`, `handoff_spawn.bats` | Drop the install summary's wording and the prompt helper's punctuation. The handoff still checks the issue id and the prompt sent to Pi. |
+
 The tree has no shellcheck warning and passes `vp check`, and [CI](#ci) keeps it that way. Each test runs under a 5-minute `BATS_TEST_TIMEOUT`, so one hung test fails itself instead of the whole job. `tests/run.sh` runs files and tests side by side, two jobs per core of its [slot's](#test-slots) share (`BATS_JOBS=N` sets the count). With [GNU parallel](https://www.gnu.org/software/parallel/) installed, bats spreads the tests over them. Without it, a quarter that many files run at once, each in its own bats run (`xargs -P`) with its tests 4 at a time (fewer when the count is under 4), and a file's output shows once it is done, the full log only when it failed. That run takes under 2 minutes on 16 cores. The live proofs always run one at a time.
 
 ### Test slots

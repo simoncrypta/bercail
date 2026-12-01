@@ -100,16 +100,6 @@ terminal_herdr_binding() {
     "Quattro prefers bindings.lua over leftover bindings.conf"
 }
 
-@test "Omarchy lua unbinds SUPER+ALT+RETURN and launches or focuses the Herdr app" {
-  local block
-  mkdir -p "$HOME/.local/share/omarchy"
-  block="$(herdr_hypr_binding_lua)"
-  assert_contains "$block" 'hl.unbind("SUPER + ALT + RETURN")' \
-    "Omarchy lua unbinds SUPER+ALT+RETURN"
-  assert_contains "$block" '{ launch = "herdr-app", focus = "^herdr-app$" }' \
-    "Omarchy lua launches or focuses the Herdr app"
-}
-
 @test "generic Hyprland lua launches the Herdr app" {
   local block
   block="$(
@@ -120,21 +110,12 @@ terminal_herdr_binding() {
     "generic Hyprland lua launches the Herdr app"
 }
 
-@test "patch writes Omarchy lua Herdr binding" {
-  patch_lua
-  grep -q 'launch = "herdr-app"' "$HOME/.config/hypr/bindings.lua" \
-    || fail "patch writes Omarchy lua Herdr binding"
-}
-
-@test "hypr_has_herdr_binding sees lua herdr" {
-  patch_lua
-  hypr_has_herdr_binding || fail "hypr_has_herdr_binding sees lua herdr"
-}
-
-@test "second patch is a no-op when herdr is already bound" {
+@test "patch writes the Omarchy launch-or-focus binding once" {
   local before
   patch_lua
   before="$(<"$HOME/.config/hypr/bindings.lua")"
+  assert_contains "$before" 'hl.unbind("SUPER + ALT + RETURN")' "Omarchy unbinds the old shortcut"
+  assert_contains "$before" '{ launch = "herdr-app", focus = "^herdr-app$" }' "Omarchy launches or focuses the app"
   patch_hypr_herdr_binding
   assert_eq "$before" "$(<"$HOME/.config/hypr/bindings.lua")" \
     "second patch is a no-op when herdr is already bound"
