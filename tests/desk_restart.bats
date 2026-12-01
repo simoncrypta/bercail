@@ -38,7 +38,13 @@ case "$1" in
     printf '%s\n' "$*" >>"$HC_LOG.seen"
     if kill -0 "$(jq -r .pid "$t")" 2>/dev/null || [[ "$(jq -r .pid "$t")" == 7777 ]]; then cat "$t"
     elif [[ -f "$TERMS/finished" ]]; then jq -c '.state = "finished" | .reason = "exited"' "$t"
-    else jq -c '.pid = 7777 | .status = null | .foreground = {name: "bash", pid: 7777}' "$t" | tee "$t.tmp" && mv "$t.tmp" "$t"; fi
+    else
+      # The shell hc gives it, by default a bare one; SHELL_ARGV, when set, what that bash runs.
+      argv="${SHELL_ARGV:-}"
+      [[ -n "$argv" ]] || argv='["/usr/bin/bash"]'
+      jq -c --argjson argv "$argv" '.pid = 7777 | .status = null | .foreground = {name: "bash", pid: 7777, argv: $argv}' "$t" \
+        | tee "$t.tmp" && mv "$t.tmp" "$t"
+    fi
     ;;
   send)
     printf '%s\n' "$3" >>"$TERMS/sent"
@@ -60,7 +66,7 @@ SH
   desk idle
   WORK="$BATS_TEST_TMPDIR/w"
   mkdir -p "$WORK"
-  : >"$WORK/s1.jsonl"
+  printf '%s\n' '{"type":"session","id":"s1"}' >"$WORK/s1.jsonl"
   # Field 22 of /proc/PID/stat, as the desk extension records it.
   TICKS="$(awk '{ print $22 }' "/proc/$DESK_PID/stat")"
   jq -n --argjson pid "$DESK_PID" --arg cwd "$WORK" --arg ticks "$TICKS" '{address: "t9", session: "s1", cwd: $cwd, harness: "pi",
@@ -91,9 +97,26 @@ fake_pi() { # path version [>&2]: a pi that answers --version, on stderr as Pi 0
   out="$("$ROOT/bin/bercail" desk restart t9)" || fail "restart: $out"
   [[ "$out" == "desk t9 (app-1: Fix it) restarted on session s1" ]] || fail "output: $out"
   ! alive || fail "the old Pi still runs"
-  [[ "$(cat "$TERMS/sent")" == "cd $WORK && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent $BATS_TEST_TMPDIR/pathbin/pi --session-id s1 --model fake/opus:high" ]] \
+  [[ "$(cat "$TERMS/sent")" == "cd $WORK && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent $BATS_TEST_TMPDIR/pathbin/pi --session $WORK/s1.jsonl --model fake/opus:high" ]] \
     || fail "typed: $(cat "$TERMS/sent")"
   [[ "$(jq -c '[.pid, .session, .session_file]' "$RECORDS/t9.json")" == "[7777,\"s1\",\"$WORK/s1.jsonl\"]" ]] || fail "record: $(cat "$RECORDS/t9.json")"
+}
+
+@test "a desk whose transcript file is gone restarts on its session id" {
+  local out
+  rm "$WORK/s1.jsonl"
+  out="$("$ROOT/bin/bercail" desk restart t9)" || fail "restart: $out"
+  [[ "$(cat "$TERMS/sent")" == *" exec bercail-desk-agent $BATS_TEST_TMPDIR/pathbin/pi --session-id s1 --model fake/opus:high" ]] \
+    || fail "typed: $(cat "$TERMS/sent")"
+}
+
+@test "restart refuses a replaced transcript before ending the old Pi" {
+  local out
+  printf '%s\n' '{"type":"session","id":"other-job"}' >"$WORK/s1.jsonl"
+  out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" && fail "restarted: $out"
+  [[ "$out" == *"recorded transcript is not session s1"* ]] || fail "output: $out"
+  alive || fail "the old Pi was ended"
+  [[ ! -e "$TERMS/sent" ]] || fail "typed: $(cat "$TERMS/sent")"
 }
 
 @test "a Pi that never opens the session after the resume line fails the restart" {
@@ -211,6 +234,32 @@ fake_pi() { # path version [>&2]: a pi that answers --version, on stderr as Pi 0
   [[ ! -f "$TERMS/sent" ]] || fail "typed: $(cat "$TERMS/sent")"
 }
 
+# Herdr 0.1.23 drops the resume report of a Pi ended by SIGKILL, but a bash
+# that runs its resume launcher (or any command) is not a shell to type into.
+@test "a shell that runs Herdr's resume launcher, a command, or that hc gives no argv for, gets no resume line" {
+  local argv out
+  for argv in '["/usr/bin/bash","-ic","exec \"$1\" __resume \"$2\" --first","/usr/bin/bash","/h","/f"]' \
+    '["bash","-c","sleep 9"]' '["-bash","-lic","x"]' '["bash","/s/script.sh"]' '[]'; do
+    # Each round ends a Pi: start another, and point the desk and its record at it.
+    kill "$DESK_PID" 2>/dev/null || true
+    rm -f "$TERMS/sent" "$HC_LOG.seen"
+    sleep 300 >/dev/null 2>&1 3>&- &
+    DESK_PID=$!
+    desk idle
+    jq --argjson pid "$DESK_PID" --arg ticks "$(awk '{ print $22 }' "/proc/$DESK_PID/stat")" --arg pi "$BATS_TEST_TMPDIR/pathbin/pi" \
+      '.pid = $pid | .start_ticks = $ticks | .pi = $pi' "$RECORDS/t9.json" >"$RECORDS/t9.tmp" && mv "$RECORDS/t9.tmp" "$RECORDS/t9.json"
+    out="$(SHELL_ARGV="$argv" BERCAIL_DESK_RESTART_WAIT=1 "$ROOT/bin/bercail" desk restart t9 2>&1)" && fail "restarted at $argv: $out"
+    [[ "$out" == *"hc gave it no shell"* ]] || fail "$argv: $out"
+    [[ ! -f "$TERMS/sent" ]] || fail "typed at $argv: $(cat "$TERMS/sent")"
+  done
+}
+
+@test "a login shell hc gives is a shell to type into" {
+  local out
+  out="$(SHELL_ARGV='["-bash"]' "$ROOT/bin/bercail" desk restart t9)" || fail "restart: $out"
+  [[ -s "$TERMS/sent" ]] || fail "nothing typed"
+}
+
 @test "a desk whose own pi is too old restarts on bercail's pi, and says so" {
   local out
   fake_pi "$BATS_TEST_TMPDIR/bin/pi" 99.0.0
@@ -218,7 +267,7 @@ fake_pi() { # path version [>&2]: a pi that answers --version, on stderr as Pi 0
   out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" || fail "restart: $out"
   [[ "$out" == "warning: desk t9 (app-1: Fix it): its pi $BATS_TEST_TMPDIR/pathbin/pi is Pi 0.75.5, older than the $MIN bercail needs; starting $BATS_TEST_TMPDIR/bin/pi instead"$'\n'"desk t9 (app-1: Fix it) restarted on session s1" ]] \
     || fail "output: $out"
-  [[ "$(cat "$TERMS/sent")" == *" exec bercail-desk-agent $BATS_TEST_TMPDIR/bin/pi --session-id s1 "* ]] || fail "typed: $(cat "$TERMS/sent")"
+  [[ "$(cat "$TERMS/sent")" == *" exec bercail-desk-agent $BATS_TEST_TMPDIR/bin/pi --session $WORK/s1.jsonl "* ]] || fail "typed: $(cat "$TERMS/sent")"
 }
 
 @test "a desk whose recorded pi is gone restarts on bercail's pi, not another its PATH finds" {
@@ -228,7 +277,7 @@ fake_pi() { # path version [>&2]: a pi that answers --version, on stderr as Pi 0
   out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" || fail "restart: $out"
   [[ "$out" == "warning: desk t9 (app-1: Fix it): its pi $BATS_TEST_TMPDIR/gone/pi is gone; starting $BATS_TEST_TMPDIR/bin/pi instead"$'\n'* ]] \
     || fail "output: $out"
-  [[ "$(cat "$TERMS/sent")" == *" exec bercail-desk-agent $BATS_TEST_TMPDIR/bin/pi --session-id s1 "* ]] || fail "typed: $(cat "$TERMS/sent")"
+  [[ "$(cat "$TERMS/sent")" == *" exec bercail-desk-agent $BATS_TEST_TMPDIR/bin/pi --session $WORK/s1.jsonl "* ]] || fail "typed: $(cat "$TERMS/sent")"
 }
 
 @test "a desk whose own pi and bercail's will not do is left running, and nothing is typed" {
@@ -255,7 +304,7 @@ fake_pi() { # path version [>&2]: a pi that answers --version, on stderr as Pi 0
   fake_pi "$WORK/relbin/pi" 99.0.0
   printf 'PATH=relbin:/usr/bin:/bin\0' >"$BERCAIL_PROC_DIR/$DESK_PID/environ"
   out="$("$ROOT/bin/bercail" desk restart t9 2>&1)" || fail "restart: $out"
-  [[ "$(cat "$TERMS/sent")" == *" exec bercail-desk-agent $WORK/relbin/pi --session-id s1 "* ]] || fail "typed: $(cat "$TERMS/sent")"
+  [[ "$(cat "$TERMS/sent")" == *" exec bercail-desk-agent $WORK/relbin/pi --session $WORK/s1.jsonl "* ]] || fail "typed: $(cat "$TERMS/sent")"
 }
 
 @test "a pi that answers by folder is asked in the desk's folder" {

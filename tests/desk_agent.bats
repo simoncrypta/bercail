@@ -62,6 +62,7 @@ arrange_record() {
   : >"$EVENTS"
   cat >"$BATS_TEST_TMPDIR/bin/hc" <<HC
 #!/usr/bin/env bash
+printf '%s token=%s\n' "\$1" "\${OSC7577_TOKEN-unset}" >>"$BATS_TEST_TMPDIR/hc-env"
 case "\$1" in
   get) cat "$BATS_TEST_TMPDIR/terminal.json" ;;
   events)
@@ -463,4 +464,215 @@ PI
   wait_for '[[ "$(stat -c %Y "$RECORDS/t9.json")" -gt 1600000000 ]]'
   kill "$pid"
   wait "$pid" 2>/dev/null || true
+}
+
+# --- Herdr's resume (OSC 7577) ---
+
+# A kept desk, and a Pi new enough for the lead that prints its argv, pid,
+# folder, role and resume token, and leaves a mark that it ran.
+keep_desk() { # [keep] [labels]
+  local labels='{"bercail.role":"agent","bercail.space":"sp1"}'
+  printf '{"state":"live","keep":%s,"labels":%s}\n' "${1:-true}" "${2:-$labels}" >"$BATS_TEST_TMPDIR/terminal.json"
+  cat >"$BATS_TEST_TMPDIR/bin/pi" <<AGENT
+#!/usr/bin/env bash
+[[ "\$1" != --version ]] || { echo 99.0.0; exit 0; }
+: >"$BATS_TEST_TMPDIR/pi-ran"
+printf 'pi'
+for a in "\$@"; do printf ' [%s]' "\$a"; done
+printf ' pid=%s cwd=%s role=%s token=%s term=%s\n' "\$\$" "\$PWD" "\${BERCAIL_ROLE:-none}" "\${OSC7577_TOKEN-unset}\${RESUME_TOKEN:+/leaked}" "\$TERM \${COLORTERM:-}"
+AGENT
+  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
+  hash -r
+}
+
+# The OSC 7577 bodies in $1, a line each.
+osc_reports() {
+  local re=$'\e]7577;([^\a\e]*)\a' rest="$1"
+  while [[ "$rest" =~ $re ]]; do
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+  done
+}
+
+@test "a kept desk asks Herdr to resume it through the wrapper, signed with the terminal's token, which Pi never gets" {
+  local out body re now real
+  arrange_record
+  keep_desk
+  # A sha256sum that logs its argv: the token goes on its stdin.
+  real="$(type -P sha256sum)"
+  printf '#!/bin/sh\necho "$*" >>"%s/sha-argv"\nexec %s "$@"\n' "$BATS_TEST_TMPDIR" "$real" >"$BATS_TEST_TMPDIR/bin/sha256sum"
+  chmod +x "$BATS_TEST_TMPDIR/bin/sha256sum"
+  # The wrapper keeps the token in RESUME_TOKEN, which may come exported from outside.
+  out="$(RESUME_TOKEN=planted OSC7577_TOKEN=tok-7577 on_tty "$ROOT/bin/bercail-desk-agent" pi --verbose)"
+  body="$(osc_reports "$out")"
+  expect "$(grep -c . <<<"$body")" 1 "one report: $(printf %q "$out")"
+  # As herdr-core 0.1.23 checks it (resume/protocol.rs): SHA-256 of body:token,
+  # the pid Pi keeps, the time now, each argv word base64.
+  expect "${body##*:mac=}" "$(printf '%s:%s' "${body%:mac=*}" tok-7577 | "$real" | cut -d' ' -f1)" "the MAC is the token's"
+  re='^pid=([0-9]+):time=([0-9]+):argv=([A-Za-z0-9+/=]+),([A-Za-z0-9+/=]+):mac='
+  [[ "$body" =~ $re ]] || fail "body: $body"
+  [[ "$out" == *" pid=${BASH_REMATCH[1]} "* ]] || fail "the report names another pid than Pi's: $out"
+  expect "$(record .pid)" "${BASH_REMATCH[1]}" "the record names the same pid"
+  now="$(date +%s)"
+  ((BASH_REMATCH[2] >= now - 60 && BASH_REMATCH[2] <= now)) || fail "time ${BASH_REMATCH[2]} is not now"
+  expect "${BASH_REMATCH[3]}|${BASH_REMATCH[4]}" "$(printf %s "$ROOT/bin/bercail-desk-agent" | base64 -w0)|$(printf %s --resume | base64 -w0)" \
+    "it resumes the absolute wrapper with --resume alone"
+  [[ "$out" == *"token=unset term="* ]] || fail "Pi got the token, so it could report itself: $out"
+  ! grep -qv 'token=unset' "$BATS_TEST_TMPDIR/hc-env" || fail "a child got the token: $(cat "$BATS_TEST_TMPDIR/hc-env")"
+  [[ -s "$BATS_TEST_TMPDIR/sha-argv" ]] && ! grep -q tok-7577 "$BATS_TEST_TMPDIR/sha-argv" || fail "argv: $(cat "$BATS_TEST_TMPDIR/sha-argv")"
+}
+
+@test "no resume report for a terminal hc does not keep, a shell that is not a desk, a record not written, or an ephemeral or headless Pi" {
+  local out
+  arrange_record
+  no_report() { # what, then the desk's argv
+    local what="$1"
+    shift
+    out="$(OSC7577_TOKEN=tok on_tty "$ROOT/bin/bercail-desk-agent" "$@")"
+    [[ "$out" != *']7577;'* && "$out" == *"token=unset"* ]] || fail "$what: $(printf %q "$out")"
+  }
+  keep_desk false
+  no_report "not kept" pi
+  keep_desk true '{}'
+  no_report "not a desk" pi
+  keep_desk
+  : >"$BATS_TEST_TMPDIR/state-file"
+  XDG_STATE_HOME="$BATS_TEST_TMPDIR/state-file" no_report "no record written" pi
+  no_report "ephemeral" pi --no-session
+  no_report "headless" pi -p hi
+  no_report "API key" pi --api-key sk-canary
+  no_report "API key" pi --api-key=sk-canary
+  expect "$(record .args)" '["--api-key=sk-canary"]' "the record is still written, as before"
+  # A command that is not Pi keeps the token for itself.
+  printf '#!/bin/sh\necho "token=${OSC7577_TOKEN-unset}"\n' >"$BATS_TEST_TMPDIR/bin/other"
+  out="$(OSC7577_TOKEN=tok on_tty "$ROOT/bin/bercail-desk-agent" other)"
+  [[ "$out" != *']7577;'* && "$out" == *"token=tok"* ]] || fail "other: $(printf %q "$out")"
+}
+
+@test "a desk records its role, and --agent-dir with its value" {
+  arrange_lead
+  arrange_record
+  desk --role autopilot >/dev/null
+  expect "$(record .role)" '"autopilot"' "an autopilot desk's record says so"
+  desk pi --agent-dir /agent --verbose >/dev/null
+  expect "$(record '[.role, .args]')" '["",["--agent-dir","/agent","--verbose"]]' "a lead has no role; --agent-dir keeps its folder"
+}
+
+# A desk as Herdr resumes it: a kept terminal, its record from the last run, and
+# today's lead.
+arrange_resume() { # role args
+  arrange_record
+  keep_desk
+  WORK="$BATS_TEST_TMPDIR/work dir"
+  mkdir -p "$WORK" "$RECORDS" "$HOME/.local/share/bercail/pi"
+  jq -n '["pi", "--model", "lead/m:high", "-e", "npm:pi-claude-bridge@0.13.0", "-e", "/g/guard.ts"]' >"$HOME/.local/share/bercail/pi/lead.json"
+  jq -n --arg cwd "$WORK" --arg pi "$BATS_TEST_TMPDIR/bin/pi" --arg role "$1" --argjson args "$2" \
+    '{address: "t9", session: "0199-s", cwd: $cwd, harness: "pi", pi: $pi, issue: "bercail-r1", issue_title: "Resume it",
+      space: "sp1", role: $role, args: $args, pid: 1}' >"$RECORDS/t9.json"
+}
+
+@test "--resume starts the desk again from its record: its folder, session, flags, role and today's bridge, no stale session" {
+  local out want pid args='["--model","saved/m:low","-e","npm:pi-claude-bridge@0.13.0","-e","/g/guard.ts","--agent-dir","/a dir"]'
+  arrange_resume autopilot '["--model", "saved/m:low", "-e", "npm:pi-claude-bridge@0.12.0", "-e", "/g/guard.ts", "--agent-dir", "/a dir"]'
+  out="$(cd "$BATS_TEST_TMPDIR" && WT_HERDR_SESSION_ID=0199-stale BERCAIL_TASK_RESERVED=1 "$ROOT/bin/bercail-desk-agent" --resume)" \
+    || fail "resume: $out"
+  [[ "$out" =~ pid=([0-9]+) ]] || fail "pi did not run: $out"
+  pid="${BASH_REMATCH[1]}"
+  want="pi [--append-system-prompt] [] [--append-system-prompt] [$HOME/.local/share/bercail/pi/agents/bstack-autopilot.md] [--session-id] [0199-s]"
+  want+="$(jq -r 'map(" [\(.)]") | join("")' <<<"$args") pid=$pid cwd=$WORK role=autopilot token=unset term=xterm-256color truecolor"
+  expect "$out" "$want" "the desk comes back as it was, in its folder, on its session and role"
+  expect "$(record '[.pid, .session, .issue, .issue_title, .role, .cwd, .args]')" \
+    "$(jq -cn --argjson pid "$pid" --arg cwd "$WORK" --argjson args "$args" '[$pid, "0199-s", "bercail-r1", "Resume it", "autopilot", $cwd, $args]')" \
+    "a fresh record, for the new pid"
+}
+
+@test "--resume of a plain record runs what bercail desk restore would type, as a lead" {
+  local native typed
+  arrange_resume "" '[]'
+  ln -s "$ROOT/bin/bercail-desk-agent" "$BATS_TEST_TMPDIR/bin/bercail-desk-agent"
+  native="$(BERCAIL_ROLE=autopilot TERM=dumb "$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $native"
+  # shellcheck source=/dev/null
+  typed="$(source "$ROOT/lib/common.sh" && source "$ROOT/lib/desk.sh" && desk_resume_command "$(jq -c . "$RECORDS/t9.json")" "$BATS_TEST_TMPDIR/bin/pi")"
+  expect "${native% pid=*}" "$(bash -c "$typed" | sed 's/ pid=.*//')" "the same Pi argv either way"
+  [[ "$native" == "pi [--append-system-prompt] [] [--session-id] [0199-s] [--model] [lead/m:high] [-e] [npm:pi-claude-bridge@0.13.0] [-e] [/g/guard.ts] pid="*" role=none "*" term=xterm-256color truecolor" ]] \
+    || fail "an old plain record comes back on today's lead, as a lead: $native"
+}
+
+@test "--resume takes no other argument, and starts no Pi for a terminal or record that is not this desk's" {
+  local out bad
+  refused() { # want-in-message, then the command
+    local want="$1"
+    shift
+    rm -f "$BATS_TEST_TMPDIR/pi-ran"
+    if out="$("$@" 2>&1 </dev/null)"; then fail "resumed ($want): $out"; fi
+    [[ "$out" == *"$want"* && ! -e "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "want '$want' and no Pi: $out"
+  }
+  arrange_resume "" '[]'
+  refused "--resume takes no other argument" desk --resume --verbose
+  refused "--resume takes no other argument" desk --prompt hi --resume
+  (unset HC_TERMINAL_ID; refused "not in an hc terminal" desk --resume)
+  cp "$RECORDS/t9.json" "$BATS_TEST_TMPDIR/good.json"
+  keep_desk false
+  refused "t9 is not a kept desk" desk --resume
+  keep_desk true '{"bercail.role":"bstack-builder","bercail.space":"sp1"}'
+  refused "t9 is not a kept desk" desk --resume
+  keep_desk
+  for bad in '.address = "t8"' '.space = "sp2"' '.harness = "other"' '.session = ""' '.role = "lead"' 'del(.cwd)' \
+    '.args = "--verbose"' '.args = [1]'; do
+    jq "$bad" "$BATS_TEST_TMPDIR/good.json" >"$RECORDS/t9.json"
+    refused "does not name this desk's Pi session" desk --resume
+  done
+  rm "$RECORDS/t9.json"
+  refused "does not name this desk's Pi session" desk --resume
+  jq --arg cwd "$BATS_TEST_TMPDIR/gone" '.cwd = $cwd' "$BATS_TEST_TMPDIR/good.json" >"$RECORDS/t9.json"
+  refused "its folder is gone: $BATS_TEST_TMPDIR/gone" desk --resume
+  local real_jq
+  real_jq="$(type -P jq)"
+  cat >"$BATS_TEST_TMPDIR/bin/jq" <<JQ
+#!/usr/bin/env bash
+[[ "\$*" != *sk-canary* ]] || touch "$BATS_TEST_TMPDIR/key-in-argv"
+exec "$real_jq" "\$@"
+JQ
+  chmod +x "$BATS_TEST_TMPDIR/bin/jq"
+  for bad in '.args = ["--api-key", "sk-canary"]' '.args = ["--api-key=sk-canary"]'; do
+    "$real_jq" "$bad" "$BATS_TEST_TMPDIR/good.json" >"$RECORDS/t9.json"
+    refused "its flags hold an API key" desk --resume
+    [[ "$out" != *sk-canary* ]] || fail "the key was shown: $out"
+    [[ ! -e "$BATS_TEST_TMPDIR/key-in-argv" ]] || fail "the key was passed on jq's argv"
+  done
+}
+
+# Pi's --session-id opens a fresh transcript for a file Pi wrote outside the
+# folder's sessions (pi --session /elsewhere/file.jsonl); only its path reopens it.
+@test "--resume reopens the transcript file its record names, and its session id once that file is gone" {
+  local out file
+  arrange_resume "" '[]'
+  file="$BATS_TEST_TMPDIR/outside dir/a session.jsonl"
+  mkdir -p "${file%/*}"
+  printf '{"type":"session","id":"0199-s","cwd":"/elsewhere"}\n' >"$file"
+  jq --arg f "$file" '.session_file = $f' "$RECORDS/t9.json" >"$RECORDS/x" && mv "$RECORDS/x" "$RECORDS/t9.json"
+  out="$("$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $out"
+  [[ "$out" == "pi [--append-system-prompt] [] [--session] [$file] [--model] "* ]] || fail "not the recorded file: $out"
+  expect "$(record '[.session, .session_file]')" "$(jq -cn --arg f "$file" '["0199-s", $f]')" \
+    "the new record keeps the transcript before Pi's extension writes it"
+  printf '%s\n' '{"type":"session","id":"another-session"}' >"$file"
+  rm "$BATS_TEST_TMPDIR/pi-ran"
+  if out="$(desk --resume 2>&1)"; then fail "reopened a different session: $out"; fi
+  [[ "$out" == *"recorded transcript is not session 0199-s"* ]] || fail "$out"
+  [[ ! -e "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "Pi ran on the replacement transcript"
+  rm "$file"
+  out="$("$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $out"
+  [[ "$out" == "pi [--append-system-prompt] [] [--session-id] [0199-s] [--model] "* ]] || fail "a session never written: $out"
+}
+
+@test "a desk started on a --session file records that transcript, by its absolute path" {
+  local dir="$BATS_TEST_TMPDIR/w"
+  arrange_record
+  mkdir -p "$dir/rel dir"
+  printf '{"type":"session","id":"0199-f"}\n{"type":"message"}\n' >"$dir/rel dir/s.jsonl"
+  (cd "$dir" && desk pi --session "rel dir/s.jsonl" --verbose >/dev/null)
+  expect "$(record '[.session, .session_file, .args]')" "$(jq -cn --arg f "$dir/rel dir/s.jsonl" '["0199-f", $f, ["--verbose"]]')" \
+    "the record names the file and the session in it"
+  desk pi --session 0199-d --verbose >/dev/null
+  expect "$(record '[.session, .session_file]')" '["0199-d",null]' "a session id is not a file"
 }

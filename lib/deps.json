@@ -31,9 +31,9 @@
     "source": "herdr:core",
     "min": null,
     "why": null,
-    "known": "0.1.22",
+    "known": "0.1.23",
     "pinned_in": [".github/workflows/release.yml:HC_VERSION"],
-    "notes": "hc: desks, siblings and notify. The release smoke installs this version (HC_VERSION)."
+    "notes": "0.1.23 added OSC 7577 resume for kept terminals. Older cores use bercail's boot restore. The release smoke installs HC_VERSION."
   },
   {
     "name": "worktrunk",

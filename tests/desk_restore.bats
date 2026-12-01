@@ -51,9 +51,9 @@ setup() {
   SHUTDOWN=1000000
   fresh=$((SHUTDOWN - 60))
   bare='{"state":"live","reason":null,"reported":false,"pid":7,"argv":["/usr/bin/bash"],
-    "foreground":{"name":"bash","pid":7},"labels":{"bercail.role":"agent","bercail.space":"sp1"}}'
+    "foreground":{"name":"bash","pid":7,"argv":["/usr/bin/bash"]},"labels":{"bercail.role":"agent","bercail.space":"sp1"}}'
   running='{"state":"live","reason":null,"reported":true,"pid":9,"argv":["bercail-desk-agent"],
-    "foreground":{"name":"pi","pid":9},"labels":{"bercail.role":"agent","bercail.space":"sp1"}}'
+    "foreground":{"name":"pi","pid":9,"argv":["pi"]},"labels":{"bercail.role":"agent","bercail.space":"sp1"}}'
   busy="$(jq -c '.foreground = {name: "vim", pid: 11}' <<<"$bare")"
   inner="$(jq -c '.reported = true' <<<"$bare")"
   parked="$(jq -c '.reason = "stopped_by_restart" | .foreground = null | .pid = null' <<<"$bare")"
@@ -156,6 +156,18 @@ case "\$1" in
   send)
     [[ ! -f "$BATS_TEST_TMPDIR/hc-send-fail" ]] || exit 1
     printf '%s %s\n' "\$2" "\$3" >>"$SENT"
+    ;;
+  server)
+    # The running core's version: by default one from before Herdr's own resume.
+    [[ "\$*" == "server status --json" ]] || exit 2
+    if [[ -f "$BATS_TEST_TMPDIR/core-fails" ]]; then
+      n="\$(cat "$BATS_TEST_TMPDIR/core-fails")"
+      if [[ "\$n" != 0 ]]; then
+        printf '%s' "\$((n - 1))" >"$BATS_TEST_TMPDIR/core-fails"
+        exit 1
+      fi
+    fi
+    printf '{"pid":4,"version":"%s"}\n' "\$(cat "$BATS_TEST_TMPDIR/core-version" 2>/dev/null || echo 0.1.22)"
     ;;
 esac
 EOF
@@ -293,6 +305,19 @@ arrange_five() {
   expect "$(one "$(record ses_a)" "$fresh" null)" "t1 gone terminal ended" "terminal removed"
   expect "$(one "$(record ses_a)" "$fresh" "$finished")" "t1 gone terminal ended" "a quit desk stays quit"
   expect "$(one "$(record ses_a)" "$fresh" "$plain")" "t1 skip not a desk" "unlabelled terminal"
+}
+
+@test "a shell is bare only when hc shows it runs no command: Herdr's resume launcher, a script or no argv are running" {
+  local argv
+  for argv in '["/usr/bin/bash","-ic","exec \"$1\" __resume \"$2\" --first","/usr/bin/bash","/h","/f"]' \
+    '["bash","-c","x"]' '["-bash","-lic","x"]' '["bash","/s/script.sh"]' '[]' null; do
+    expect "$(one "$(record ses_a)" "$fresh" "$(jq -c --argjson a "$argv" '.foreground.argv = $a' <<<"$bare")")" \
+      "t1 skip already running" "a shell at $argv"
+  done
+  for argv in '["-bash"]' '["/usr/bin/zsh","-l"]' '["bash","-i"]'; do
+    expect "$(one "$(record ses_a)" "$fresh" "$(jq -c --argjson a "$argv" '.foreground.argv = $a' <<<"$bare")")" \
+      "t1 resume " "a shell at $argv"
+  done
 }
 
 @test "a desk without a session, folder or free session stays a shell" {
@@ -524,6 +549,34 @@ restore_profile() {
   [[ "$cmd" != *$'\n'* ]] || fail "a newline in a flag was not quoted: $cmd"
 }
 
+@test "the resume line reopens a written transcript by its absolute path, else by session id" {
+  local rec cmd file
+  file="$BATS_TEST_TMPDIR/a b/s 1.jsonl"
+  mkdir -p "${file%/*}"
+  printf '%s\n' '{"type":"session","id":"ses_a"}' >"$file"
+  rec="$(jq -cn --arg f "$file" '{session: "ses_a", harness: "pi", cwd: "/w", args: ["--model", "m"], session_file: $f}')"
+  cmd="$(desk_resume_command "$rec" pi)"
+  [[ "$cmd" == *"bercail-desk-agent pi --session $(printf %q "$file") --model m" ]] || fail "not the file: $cmd"
+  # Relative to bercail's folder, a file of that name would be another one.
+  cmd="$(cd "${file%/*}" && desk_resume_command "$(jq -c '.session_file = "s 1.jsonl"' <<<"$rec")" pi)"
+  [[ "$cmd" == *"bercail-desk-agent pi --session-id ses_a --model m" ]] || fail "a relative file: $cmd"
+  rm "$file"
+  cmd="$(desk_resume_command "$rec" pi)"
+  [[ "$cmd" == *"bercail-desk-agent pi --session-id ses_a --model m" ]] || fail "a file gone: $cmd"
+}
+
+@test "no resume line types an API key, and restore leaves that desk alone" {
+  local flag out
+  for flag in '"--api-key", "sk-canary"' '"--api-key=sk-canary"'; do
+    if out="$(desk_resume_command "$(jq -c --argjson a "[$flag]" '.args = $a' <<<"$(record 0199-k)")" pi 2>&1)"; then
+      fail "rendered: $out"
+    fi
+    [[ "$out" == *"its flags hold an API key"* && "$out" != *sk-canary* ]] || fail "$flag: $out"
+    expect "$(one "$(jq -c --argjson a "[$flag]" '.args = $a' <<<"$(record 0199-k pi)")" "$fresh" "$bare")" \
+      "t1 skip its flags hold an API key; start it by hand" "restore skips it"
+  done
+}
+
 @test "--dry-run lists the right desks and changes nothing" {
   local out
   arrange_five
@@ -706,6 +759,39 @@ EOF
   rm -f "$SENT"
   (cmd_desk restore --boot) >/dev/null
   [[ ! -e "$SENT" ]] || fail "second run in one boot typed: $(cat "$SENT")"
+}
+
+@test "--boot on a core with Herdr's own resume types nothing, and still starts the routine loop and marks the boot" {
+  reset_pass
+  ensure_core_socket
+  terminal t1 "$bare"; put_record t1 ses_herdr 60
+  printf '0.1.23\n' >"$BATS_TEST_TMPDIR/core-version"
+  (cmd_desk restore --boot) >/dev/null || fail "boot failed"
+  [[ ! -e "$SENT" ]] || fail "typed beside Herdr's resume: $(cat "$SENT")"
+  [[ -e "$MARKER" ]] || fail "the boot is done"
+  grep -q -- '--name bercail-routines ' "$BATS_TEST_TMPDIR/hc-runs" || fail "no routine loop"
+}
+
+@test "--boot types nothing while it cannot tell the running core's version, and retries until it can" {
+  local out
+  reset_pass
+  ensure_core_socket
+  terminal t1 "$bare"; put_record t1 ses_unknown 60
+  printf 99 >"$BATS_TEST_TMPDIR/core-fails"
+  DESK_RESTORE_RECOVERY_WAIT=0
+  if out="$(cmd_desk restore --boot 2>&1)"; then fail "an unknown core passed: $out"; fi
+  [[ ! -e "$SENT" && ! -e "$MARKER" ]] || fail "typed or marked done on an unknown core: $out"
+  grep -q -- '--name bercail-routines ' "$BATS_TEST_TMPDIR/hc-runs" || fail "the loop waited on the core's version"
+  printf 'unknown\n' >"$BATS_TEST_TMPDIR/core-version"
+  printf 0 >"$BATS_TEST_TMPDIR/core-fails"
+  if out="$(cmd_desk restore --boot 2>&1)"; then fail "a core with no version passed: $out"; fi
+  [[ ! -e "$SENT" ]] || fail "typed on a core with no version"
+  # An old core, once it answers: the boot types the resume line, as before.
+  DESK_RESTORE_RECOVERY_WAIT=30
+  rm -f "$BATS_TEST_TMPDIR/core-version"
+  printf 2 >"$BATS_TEST_TMPDIR/core-fails"
+  out="$(cmd_desk restore --boot 2>&1)" || fail "retry: $out"
+  expect "$(cut -d' ' -f1 "$SENT")" t1 "an old core's desks come back by bercail"
 }
 
 @test "no notification when nothing came back" {

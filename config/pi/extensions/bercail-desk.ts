@@ -182,13 +182,15 @@ function publish(ctx: ExtensionContext): void {
     const file = ctx.sessionManager.getSessionFile();
     const id = file === undefined ? "" : ctx.sessionManager.getSessionId();
     const fields = deskFields(file, id, ctx.cwd);
+    // No /proc (macOS): the record still gets what --resume needs, but no
+    // claim or follow-up, since those trust the start ticks for PID identity.
+    let ticks: string | null = null;
+    try {
+      ticks = startTicks(readFileSync("/proc/self/stat", "utf8"));
+    } catch {}
     const claim = claimPath(process.env, process.pid, process.platform);
-    if (claim && (file === undefined || fields)) {
-      let ticks: string | null = null;
-      try {
-        ticks = startTicks(readFileSync("/proc/self/stat", "utf8"));
-      } catch {}
-      if (ticks) applyClaim(claim, { pid: process.pid, start_ticks: ticks, sessions: sessionIDs(file, id) });
+    if (claim && ticks && (file === undefined || fields)) {
+      applyClaim(claim, { pid: process.pid, start_ticks: ticks, sessions: sessionIDs(file, id) });
     }
     const record = deskRecordPath(process.env);
     if (record && fields) {
@@ -197,8 +199,8 @@ function publish(ctx: ExtensionContext): void {
         pid: process.pid,
         session: fields.session,
         cwd: fields.cwd,
-        start_ticks: startTicks(readFileSync("/proc/self/stat", "utf8")) || undefined,
-        follow_up: 1,
+        start_ticks: ticks || undefined,
+        follow_up: ticks ? 1 : undefined,
         session_file: file,
       });
     }

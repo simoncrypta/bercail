@@ -5,7 +5,7 @@
 # which session ran there, and this resumes it in place.
 #
 # Record: desk-sessions/<address>.json {address, session, cwd, harness, pi, issue,
-# space, args, pid}. Its mtime is a heartbeat while the agent lives.
+# issue_title, space, role, args, pid}. Its mtime is a heartbeat while the agent lives.
 # A live Pi also writes $XDG_RUNTIME_DIR/bercail/open-sessions/<pid>.json
 # {pid, start_ticks, sessions} so an idle agent (hc records {}) is not started twice.
 
@@ -16,6 +16,19 @@ source "$(dirname "${BASH_SOURCE[0]}")/deps.sh"
 
 # A record this close to the shutdown was still running then.
 DESK_RESTORE_WINDOW=600
+# The first herdr-core that resumes a kept program by itself, here through the
+# wrapper's OSC 7577 report: the boot then types into no desk.
+DESK_HERDR_RESUME_MIN=0.1.23
+# jq: the terminal (hc get) sits at its own interactive shell, by the argv hc
+# shows for it. A shell running a command or script (-c, -ic, -lic, Herdr's
+# resume launcher) is busy, and so is one hc shows no argv for.
+# shellcheck disable=SC2016 # jq's own words
+DESK_AT_SHELL_JQ='def at_shell:
+  def shell: IN("bash", "zsh", "fish", "sh", "dash", "ksh");
+  (.foreground.name // "" | shell) and .foreground.pid == .pid
+  and (.foreground.argv | type == "array" and length > 0
+    and (.[0] | ltrimstr("-") | split("/") | last | shell)
+    and all(.[1:][]; IN("-i", "-l", "-li", "-il", "--login")));'
 # How long a pass waits for hc to finish giving lost terminals their shells.
 DESK_RESTORE_RECOVERY_WAIT=120
 
@@ -52,11 +65,9 @@ _desk_shutdown_time() {
 #   skip    leave it alone, why says why
 desk_restore_plan() {
   local shutdown="$1"
-  jq --argjson shutdown "$shutdown" --argjson window "$DESK_RESTORE_WINDOW" '
+  jq --argjson shutdown "$shutdown" --argjson window "$DESK_RESTORE_WINDOW" "$DESK_AT_SHELL_JQ"'
     # At its prompt: the terminal runs a shell and nothing has started from it.
-    def bare:
-      (.foreground.name // "" | IN("bash", "zsh", "fish", "sh", "dash", "ksh"))
-      and .foreground.pid == .pid and (.reported | not);
+    def bare: at_shell and (.reported | not);
     def recovering: .reason != null or .foreground == null;
     # Running something, so its .records are a session that is open now. A bare
     # or recovering terminal still carries the session from before the reboot;
@@ -75,6 +86,7 @@ desk_restore_plan() {
         elif $r == null then ["skip", "no record: see the desk-restore skill"]
         elif $r.space != $t.labels["bercail.space"] then ["skip", "record is for another space"]
         elif ($r.session // "") == "" then ["skip", "no session yet"]
+        elif any($r.args[]?; . == "--api-key" or startswith("--api-key=")) then ["skip", "its flags hold an API key; start it by hand"]
         elif $d.mtime < ($shutdown - $window) then ["skip", "closed before the shutdown"]
         elif ($d.cwd_exists | not) then ["skip", "folder is gone: \($r.cwd)"]
         elif $d.pi.ok == false then ["skip", $d.pi.note]
@@ -93,26 +105,50 @@ desk_restore_plan() {
 
 # The line typed into the bare shell. exec: quitting the agent then finishes the
 # terminal as a quit desk does, instead of leaving a live labelled shell.
-# Same terminal settings as a desk's spawn; no prompt, the session has it.
-# Pi takes --session-id: it creates the session when it was never written (Pi
-# writes one at its first message), where --session would exit. PI: the Pi to
-# run, from _desk_pi_pick.
+# Same terminal settings as a desk's spawn; no prompt, the session has it. PI:
+# the Pi to run, from _desk_pi_pick.
 desk_resume_command() {
-  local record="$1" pi="$2" agent session cwd arg cmd args lead bridge
+  local record="$1" pi="$2" agent cwd arg cmd args
   agent="$LOCAL_BIN/bercail-desk-agent"
   [[ -x "$agent" ]] || agent="bercail-desk-agent"
-  session="$(jq -r .session <<<"$record")"
   cwd="$(jq -r .cwd <<<"$record")"
+  args="$(desk_resume_args "$record")" || return 1
+  printf -v cmd 'cd %q && TERM=xterm-256color COLORTERM=truecolor exec %q %q' "$cwd" "$agent" "$pi"
+  # NUL, not lines: a recorded flag may contain a newline, and a line split would
+  # turn one argument into two.
+  while IFS= read -r -d '' arg; do
+    printf -v cmd '%s %q' "$cmd" "$arg"
+  done < <(jq -j '.[] | ., "\u0000"' <<<"$args")
+  printf '%s' "$cmd"
+}
+
+# The transcript Pi wrote RECORD's session to, while it is there. Pi records it
+# absolute; a relative one would be read from the wrong folder, so it does not count.
+desk_session_file() {
+  local file
+  file="$(jq -r '.session_file // ""' <<<"$1")"
+  [[ "$file" == /* && -f "$file" ]] && printf '%s' "$file"
+}
+
+# The flags, as a JSON array, a resume of RECORD gives Pi, its session first:
+# the resume line, and bercail-desk-agent --resume when Herdr resumes the desk.
+# A written transcript reopens by its path: --session-id looks only in the
+# folder's sessions, and opens a new empty transcript under the same id for one
+# Pi wrote elsewhere (pi --session /other/file.jsonl). A session never written
+# (Pi writes it at its first message) takes --session-id, which creates it.
+# Never an API key: the line goes to hc and Herdr's argv.
+desk_resume_args() {
+  local record="$1" args lead bridge file session
   args="$(jq -c '.args // []' <<<"$record")"
   lead="$BERCAIL_SHARE_DIR/pi/lead.json"
   # Old plain-Pi records have no managed profile. Resume them on today's lead,
   # but keep a guarded lead or read-only reviewer as it was recorded, bar the bridge.
   if ! jq -e 'any(.[]; test("(^|/)(guard|review)\\.ts$"))' <<<"$args" >/dev/null; then
     [[ -r "$lead" ]] || { die "$lead is missing; run bercail update"; return 1; }
-    args="$(jq -c --argjson saved "$args" '
-      .[1:] | if any($saved[]; . == "--model" or startswith("--model=")) then
+    args="$(jq -c --slurpfile lead "$lead" '
+      . as $saved | $lead[0][1:] | if any($saved[]; . == "--model" or startswith("--model=")) then
         index("--model") as $i | if $i == null then . else .[:$i] + .[$i + 2:] end
-      else . end | . + $saved' "$lead")" || return 1
+      else . end | . + $saved' <<<"$args")" || return 1
   fi
   # The bridge the desk started on may be an older pin. Desks resumed together on
   # two pins reinstall it over each other in Pi's one npm prefix, and a Pi that
@@ -123,14 +159,23 @@ desk_resume_command() {
       | if $i > 0 and ($a[$i - 1] | IN("-e", "--extension")) and startswith("npm:pi-claude-bridge@")
         then $bridge else . end]' <<<"$args")" || return 1
   fi
-  printf -v cmd 'cd %q && TERM=xterm-256color COLORTERM=truecolor exec %q %q --session-id %q' \
-    "$cwd" "$agent" "$pi" "$session"
-  # NUL, not lines: a recorded flag may contain a newline, and a line split would
-  # turn one argument into two.
-  while IFS= read -r -d '' arg; do
-    printf -v cmd '%s %q' "$cmd" "$arg"
-  done < <(jq -j '.[] | ., "\u0000"' <<<"$args")
-  printf '%s' "$cmd"
+  if jq -e 'any(.[]; . == "--api-key" or startswith("--api-key="))' <<<"$args" >/dev/null; then
+    die "its flags hold an API key, which a resume would pass on; start it by hand"
+    return 1
+  fi
+  session="$(jq -r .session <<<"$record")"
+  if file="$(desk_session_file "$record")"; then
+    # A reused path must not attach this desk's issue and role to another session.
+    if ! head -n 1 -- "$file" 2>/dev/null \
+      | jq -e --arg s "$session" '.type == "session" and .id == $s' >/dev/null 2>&1; then
+      die "recorded transcript is not session $session: $file"
+      return 1
+    fi
+    args="$(jq -c --arg f "$file" '["--session", $f] + .' <<<"$args")"
+  else
+    args="$(jq -c --arg s "$session" '["--session-id", $s] + .' <<<"$args")"
+  fi
+  printf '%s' "$args"
 }
 
 # Why the pi at $2 cannot run a desk's lead in folder $1, or nothing: it must be
@@ -404,6 +449,8 @@ _desk_restore() {
 # (any hc command would): that happens when the person opens Herdr. Then it
 # starts the routine loop, so routines run with no window open; the marker
 # waits for that too. A later attempt types only into desks still at a bare shell.
+# A core that resumes desks itself gets nothing typed, nor one whose version is
+# unknown: a resume line beside Herdr's would start two Pis on one session.
 _desk_restore_boot() {
   local rc=0
   [[ -n "${XDG_RUNTIME_DIR:-}" ]] || die "bercail desk restore --boot needs XDG_RUNTIME_DIR"
@@ -414,7 +461,7 @@ _desk_restore_boot() {
 }
 
 _desk_restore_boot_locked() {
-  local marker deadline desks restored=0 started=0
+  local marker deadline desks core="" restored=0 started=0
   marker="$XDG_RUNTIME_DIR/bercail-desk-restore.done"
   [[ ! -e "$marker" ]] || return 0
   until [[ -S "$XDG_RUNTIME_DIR/herdr-core/${HC_SESSION:-default}.sock" ]]; do
@@ -426,7 +473,11 @@ _desk_restore_boot_locked() {
   # routines from running, nor the loop the desks from coming back.
   deadline=$((SECONDS + DESK_RESTORE_RECOVERY_WAIT))
   while :; do
-    if ((!restored)) && _desk_restore; then
+    if ((!restored)); then
+      core="$(_desk_core_resumes)"
+      [[ "$core" != yes ]] || restored=1
+    fi
+    if ((!restored)) && [[ "$core" == no ]] && _desk_restore; then
       restored=1
       if ((DESK_RESUMED > 0)) && command -v notify-send >/dev/null 2>&1; then
         desks="desks"
@@ -441,10 +492,21 @@ _desk_restore_boot_locked() {
     fi
     if ((SECONDS >= deadline)); then
       ((started)) || warn "could not start the routine loop; bercail routine start starts it"
+      [[ -n "$core" ]] || warn "hc server status names no herdr-core version, so no desk was typed into"
       return 1
     fi
     sleep "${DESK_RESTORE_POLL:-5}"
   done
+}
+
+# Whether the running core resumes kept programs itself: yes, no, or nothing
+# when it cannot be told. hc server status names the core's version, which may
+# be older than this hc's.
+_desk_core_resumes() {
+  local v
+  v="$(_desk_hc server status --json 2>/dev/null </dev/null | jq -r '.version // empty' 2>/dev/null)" || return 0
+  v="$(parse_version "$v")" || return 0
+  if version_at_least "$v" "$DESK_HERDR_RESUME_MIN"; then printf yes; else printf no; fi
 }
 
 # --- model ---
@@ -574,8 +636,7 @@ _desk_restart_refusal() {
 # the restore's lock is held till then.
 _desk_restart() {
   local desk="$1" file terminal address name pid why record path cwd pi command written now i
-  local shell='.state == "live" and .reason == null and .pid != null and .foreground.pid == .pid
-    and (.foreground.name // "" | IN("bash", "zsh", "fish", "sh", "dash", "ksh"))'
+  local shell="$DESK_AT_SHELL_JQ"' def given_shell: .state == "live" and .reason == null and .pid != null and at_shell;'
   terminal="$(_desk_restart_get "$desk")" || die "no live terminal $desk (hc ls lists them)"
   address="$(jq -r .address <<<"$terminal")"
   name="$(jq -r '.labels as $l | "desk \(.address)" + if ($l["bercail.issue"] // "") == "" then ""
@@ -611,17 +672,17 @@ _desk_restart() {
   kill -KILL "$pid" 2>/dev/null || die "could not end $name's Pi (pid $pid)"
   for ((i = 0; i < DESK_RESTART_WAIT * 5; i++)); do
     if terminal="$(_desk_restart_get "$address")"; then
-      jq -e ".state != \"live\" or ($shell)" <<<"$terminal" >/dev/null && break
+      jq -e "$shell"' .state != "live" or given_shell' <<<"$terminal" >/dev/null && break
     fi
     sleep 0.2
   done
-  jq -e "$shell" <<<"$terminal" >/dev/null \
+  jq -e "$shell given_shell" <<<"$terminal" >/dev/null \
     || die "$name's Pi ended, but hc gave it no shell; start it again: Ctrl+Shift+A in its space, then /resume session $(jq -r .session <<<"$record")"
   _git_backend_bounded "$DESK_RESTART_WAIT" _desk_hc send "$address" "$command" >/dev/null </dev/null \
     || die "$name is at a shell, but bercail could not type its resume line; start it again: /resume session $(jq -r .session <<<"$record")"
   # A session Pi never wrote (no message yet) has nothing to reopen, so another file for it is fine.
   written=false
-  [[ ! -f "$(jq -r '.session_file // ""' <<<"$record")" ]] || written=true
+  ! desk_session_file "$record" >/dev/null || written=true
   for ((i = 0; i < DESK_RESTART_WAIT * 5; i++)); do
     now="$(jq -c . "$file" 2>/dev/null)" && terminal="$(_desk_restart_get "$address")" \
       && jq -en --argjson n "$now" --argjson t "$terminal" --argjson old "$record" --argjson written "$written" '

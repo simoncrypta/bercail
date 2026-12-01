@@ -58,7 +58,7 @@ cat >"$box/bin/hc" <<'HC'
 printf '%s\n' "$*" >>"$HC_CALLS"
 case "$1" in
   ls) printf '{"terminals":[{"address":"t1","state":"live"}]}\n' ;;
-  get) printf '%s\n' '{"state":"live","reason":null,"reported":false,"pid":7,"argv":["/usr/bin/bash"],"foreground":{"name":"bash","pid":7},"labels":{"bercail.role":"agent","bercail.space":"sp1"},"records":[]}' ;;
+  get) printf '%s\n' '{"state":"live","reason":null,"reported":false,"pid":7,"argv":["/usr/bin/bash"],"foreground":{"name":"bash","pid":7,"argv":["/usr/bin/bash"]},"labels":{"bercail.role":"agent","bercail.space":"sp1"},"records":[]}' ;;
   send | run) exit 0 ;;
   *) exit 1 ;;
 esac

@@ -15,6 +15,21 @@ import desk, {
   writeAtomic,
 } from "../config/pi/extensions/bercail-desk.ts";
 
+// A Pi with no /proc/self/stat (macOS): only that one read fails.
+const proc = vi.hoisted(() => ({ missing: false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readFileSync: ((path: any, ...rest: any[]) => {
+      if (proc.missing && path === "/proc/self/stat") {
+        throw Object.assign(new Error("ENOENT: no such file or directory, open '/proc/self/stat'"), { code: "ENOENT" });
+      }
+      return (fs.readFileSync as any)(path, ...rest);
+    }) as typeof fs.readFileSync,
+  };
+});
+
 const base = {
   address: "t9",
   session: "",
@@ -194,6 +209,7 @@ describe("the extension's events", () => {
   });
 
   afterEach(() => {
+    proc.missing = false;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -217,6 +233,24 @@ describe("the extension's events", () => {
     expect(mode(live)).toBe(0o640);
     expect(readJSON(claimFile).sessions[0]).toBe("uuid-1");
     expect(mode(claimFile)).toBe(0o600);
+  });
+
+  test("without /proc/self/stat the record still gets session, cwd and file, but no claim, ticks or follow-up", () => {
+    proc.missing = true;
+    handlers.session_start!({}, ctx);
+    const stored = readJSON(live);
+    expect(stored).toMatchObject({ session: "uuid-1", cwd: "/work", session_file: "/tmp/ses.jsonl" });
+    expect(stored).not.toHaveProperty("start_ticks");
+    expect(stored).not.toHaveProperty("follow_up");
+    expect(existsSync(claimFile)).toBe(false);
+  });
+
+  test("with start ticks the record carries them and enables follow-up, matching the claim", () => {
+    handlers.session_start!({}, ctx);
+    const stored = readJSON(live);
+    expect(stored.start_ticks).toMatch(/^\d+$/);
+    expect(stored.follow_up).toBe(1);
+    expect(readJSON(claimFile).start_ticks).toBe(stored.start_ticks);
   });
 
   test("session_start publishes what a desk restart must not lose: a run, queued messages, unsent text", () => {

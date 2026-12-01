@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  HC_VERSION: 0.1.22
+  HC_VERSION: 0.1.23
   # rcodesign signs the macOS bercail ad hoc (packaging/build.sh), from Linux.
   # Not RCODESIGN_*: rcodesign reads those as its own settings.
   APPLE_CODESIGN_VERSION: 0.29.0

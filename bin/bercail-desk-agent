@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # The desk agent. Usage: bercail-desk-agent [--prompt TEXT] [--model MODEL] [--role autopilot] [COMMAND [ARGS...]]
+#                  or: bercail-desk-agent --resume
 #
 # COMMAND defaults to bstack's Pi lead: lead.json, which bercail update writes.
 # --model runs that Pi command on MODEL (provider/id[:thinking]) and changes
 # nothing else in it. --role autopilot runs it as bstack's autopilot.
+# --resume, which Herdr runs when it brings a kept desk back, starts the desk
+# again from its record.
 set -euo pipefail
 
 # macOS's /bin/bash is 3.2, and this file and what Pi runs need 4.4: run again
@@ -17,16 +20,27 @@ if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
   bash_runtime_exec "$0" "$_runtime_root" "$@"
 fi
 
+# The terminal's token for Herdr's resume reports (OSC 7577). This wrapper
+# reports a Pi desk's resume itself, so neither Pi nor any other child gets it;
+# a command that is not Pi gets it back. Not exported, even if a RESUME_TOKEN came in.
+declare +x RESUME_TOKEN="${OSC7577_TOKEN:-}"
+unset OSC7577_TOKEN
+
 PI_LEAD="$HOME/.local/share/bercail/pi/lead.json"
 # Every Pi desk loads it: it tells the record which session runs there.
 PI_DESK_EXTENSION="$HOME/.local/share/bercail/pi-extensions/bercail-desk.ts"
+# This script, absolute: what a resume report names, and a resume runs from the desk's folder.
+SELF="$0"
+[[ "$SELF" == */* ]] || SELF="$(type -P -- "$SELF")" || SELF="./$0"
+SELF="$(CDPATH='' cd -- "$(dirname -- "$SELF")" && pwd)/$(basename -- "$SELF")"
 # Beside this script once installed; a packaged bercail is on PATH.
-BERCAIL="$(dirname "$0")/bercail"
+BERCAIL="$(dirname "$SELF")/bercail"
 [[ -x "$BERCAIL" ]] || BERCAIL=bercail
 
 prompt=""
 model=""
 role=""
+nargs=$#
 while [[ "${1:-}" == --prompt || "${1:-}" == --model || "${1:-}" == --role ]]; do
   case "$1" in
     --prompt) prompt="${2:-}" ;;
@@ -36,8 +50,64 @@ while [[ "${1:-}" == --prompt || "${1:-}" == --model || "${1:-}" == --role ]]; d
   shift 2 || shift $#
 done
 
+# Says why Herdr's resume of this desk starts nothing. Herdr ran this in place
+# of the desk's shell: on a terminal, leave a shell there, as a lost desk had,
+# with the token, so a resume line typed into it reports again.
+resume_fail() {
+  printf 'bercail-desk-agent: cannot resume: %s\n' "$1" >&2
+  if [[ -t 0 && -t 1 ]]; then
+    [[ -z "$RESUME_TOKEN" ]] || export OSC7577_TOKEN="$RESUME_TOKEN"
+    exec "${SHELL:-/bin/sh}" -i
+  fi
+  exit 1
+}
+
+# Herdr resumes a desk with --resume alone (report_resume): start it again from
+# its record, as bercail desk restore types it, in its folder, on its session,
+# flags and role. Only for this kept desk's own Pi record. Sets argv and role.
+HCJSON=""
+resume_desk() {
+  local terminal space file record cwd args arg
+  [[ -n "${HC_TERMINAL_ID:-}" ]] || resume_fail "not in an hc terminal"
+  terminal="$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null)" || terminal=null
+  space="$(jq -r 'select(.state == "live" and .keep == true and .labels["bercail.role"] == "agent")
+    | .labels["bercail.space"] // empty' <<<"$terminal" 2>/dev/null)" || space=""
+  [[ -n "$space" ]] || resume_fail "$HC_TERMINAL_ID is not a kept desk"
+  HCJSON="$terminal"
+  file="$(_desk_sessions_dir)/$HC_TERMINAL_ID.json"
+  record="$(jq -ce --arg a "$HC_TERMINAL_ID" --arg space "$space" 'select(.address == $a and .space == $space
+    and .harness == "pi" and (.session | type == "string" and . != "") and (.cwd | type == "string" and . != "")
+    and (.role // "" | IN("", "autopilot")) and (.args // [] | type == "array" and all(.[]; type == "string")))' "$file" 2>/dev/null)" \
+    || resume_fail "its record $file does not name this desk's Pi session"
+  cwd="$(jq -r .cwd <<<"$record")"
+  cd "$cwd" 2>/dev/null || resume_fail "its folder is gone: $cwd"
+  _desk_pi_pick "$cwd" "$(jq -r '.pi // ""' <<<"$record")" || resume_fail "$DESK_PI_NOTE"
+  [[ -z "$DESK_PI_NOTE" ]] || printf 'bercail-desk-agent: %s\n' "$DESK_PI_NOTE" >&2
+  args="$(desk_resume_args "$record")" || resume_fail "its flags could not be rebuilt"
+  argv=("$DESK_PI")
+  while IFS= read -r -d '' arg; do
+    argv+=("$arg")
+  done < <(jq -j '.[] | ., "\u0000"' <<<"$args")
+  role="$(jq -r '.role // ""' <<<"$record")"
+  # The terminal's start env still names the session it was dispatched on, and
+  # may hold a role; the record's role is the desk's. The terminal settings of a
+  # desk's spawn, as the resume line sets them.
+  unset WT_HERDR_SESSION_ID BERCAIL_TASK_RESERVED BERCAIL_ROLE
+  export TERM=xterm-256color COLORTERM=truecolor
+}
+
 argv=("$@")
-if [[ ${#argv[@]} -eq 0 ]]; then
+if [[ "${1:-}" == --resume ]]; then
+  ((nargs == 1)) || { printf 'bercail-desk-agent: --resume takes no other argument\n' >&2; exit 1; }
+  # bercail's own lib, beside this script in a clone or release, else the deployed copy.
+  lib="$(dirname "$SELF")/../lib"
+  [[ -f "$lib/common.sh" && -f "$lib/desk.sh" ]] || lib="$HOME/.local/share/bercail/lib"
+  # shellcheck source=lib/common.sh
+  source "$lib/common.sh"
+  # shellcheck source=lib/desk.sh
+  source "$lib/desk.sh"
+  resume_desk
+elif [[ ${#argv[@]} -eq 0 ]]; then
   [[ -r "$PI_LEAD" ]] || {
     printf 'bercail-desk-agent: %s is missing; run bercail update\n' "$PI_LEAD" >&2
     exit 1
@@ -111,7 +181,7 @@ flag_has_value() {
   case "$1" in
     --provider | --model | --api-key | --system-prompt | --append-system-prompt | --mode \
       | --session-dir | --name | -n | --models | --tools | -t | --exclude-tools | -xt \
-      | --thinking | --extension | -e | --skill | --prompt-template | --theme | --use-theme | --tui-mode)
+      | --thinking | --extension | -e | --skill | --prompt-template | --theme | --use-theme | --tui-mode | --agent-dir)
       return 0 ;;
   esac
   return 1
@@ -121,8 +191,12 @@ flag_has_value() {
 # labelled desk gets a record, and headless runs have nothing to resume.
 # Recorded args are what a resume can replay beside an explicit session: not a
 # prompt, not "continue the latest", and not the session flag restore adds.
+# Sets RESUMABLE when Herdr may resume the desk from that record: hc keeps the
+# terminal, Pi saves its session, and its flags hold no API key, which Herdr's
+# argv would show.
 remember_desk() {
-  local harness pi session="" issue="" issue_title="" space record tmp flags="[]" arg name hcjson=""
+  local harness pi session="" session_flag="" session_file="" id issue="" issue_title="" space record tmp flags="[]" arg name
+  local hcjson="" ephemeral="" secret=""
   local dir="${XDG_STATE_HOME:-$HOME/.local/state}/bercail/desk-sessions"
   local -a rest=()
   [[ -n "${HC_TERMINAL_ID:-}" ]] && command -v hc >/dev/null && command -v jq >/dev/null || return 0
@@ -146,6 +220,7 @@ remember_desk() {
       -p | --print)
         return 0 ;;
       --session | --session-id)
+        session_flag="$name"
         if [[ "$arg" == *=* ]]; then
           session="${arg#*=}"
         else
@@ -158,6 +233,11 @@ remember_desk() {
         continue ;;
       --continue | -c | --resume | -r)
         continue ;;
+      --no-session)
+        ephemeral=1 ;;
+      # Kept in the private record as before, but no resume may replay it.
+      --api-key)
+        secret=1 ;;
     esac
     if [[ "$arg" != *=* && -n "${1:-}" && "${1}" != -* ]] && flag_has_value "$name"; then
       rest+=("$arg" "$1")
@@ -166,7 +246,22 @@ remember_desk() {
     fi
     rest+=("$arg")
   done
-  hcjson="$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null)" || return 0
+  # A transcript named by path, as Pi tells one (a / or .jsonl), from this folder:
+  # recorded now, so a Pi that dies before its desk extension writes the record
+  # still resumes it. The session is the id in its header.
+  if [[ "$session_flag" == --session && ( "$session" == */* || "$session" == *.jsonl ) ]]; then
+    session_file="$session"
+    [[ "$session_file" != \~/* ]] || session_file="$HOME/${session_file#\~/}"
+    [[ "$session_file" == /* ]] || session_file="$PWD/$session_file"
+    if [[ -f "$session_file" ]]; then
+      id="$(head -n 1 -- "$session_file" | jq -r 'select(.type == "session") | .id // empty' 2>/dev/null)" || id=""
+      [[ -z "$id" ]] || session="$id"
+    else
+      session_file=""
+    fi
+  fi
+  hcjson="${HCJSON:-}"
+  [[ -n "$hcjson" ]] || hcjson="$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null)" || return 0
   space="$(jq -r 'select(.labels["bercail.role"] == "agent") | .labels["bercail.space"] // empty' <<<"$hcjson")" || return 0
   [[ -n "$space" ]] || return 0
   # A child id has dots (bercail-237.15); the period that ends the sentence is not in it.
@@ -198,18 +293,44 @@ remember_desk() {
   tmp="$(umask 077 && mktemp "$dir/.${HC_TERMINAL_ID}.json.XXXXXX")" || return 0
   if ! jq -n --arg address "$HC_TERMINAL_ID" --arg session "$session" --arg cwd "$PWD" \
     --arg harness "$harness" --arg pi "$pi" --arg issue "$issue" --arg issue_title "$issue_title" --arg space "$space" \
-    --argjson pid "$$" --argjson args "$flags" \
+    --arg role "$role" --argjson pid "$$" --argjson args "$flags" --arg session_file "$session_file" \
     '{address: $address, session: $session, cwd: $cwd, harness: $harness, pi: $pi,
-      issue: $issue, issue_title: $issue_title, space: $space, args: $args, pid: $pid}' >"$tmp" || ! mv "$tmp" "$record"; then
+      issue: $issue, issue_title: $issue_title, space: $space, role: $role, args: $args, pid: $pid}
+      | if $session_file != "" then .session_file = $session_file else . end' >"$tmp" || ! mv "$tmp" "$record"; then
     rm -f "$tmp"
     return 0
   fi
   (set +e; watch_desk "$$" "$record") &
   WATCHED=1
+  [[ -n "$ephemeral$secret" ]] || ! jq -e '.keep == true' <<<"$hcjson" >/dev/null 2>&1 || RESUMABLE=1
+}
+
+# Herdr (herdr-core 0.1.23 and later) brings a kept terminal's program back after
+# a reboot or a core loss with the command it last reported (OSC 7577): this
+# wrapper with --resume, for this pid, which Pi keeps through exec. The report
+# is signed with the terminal's token, given on stdin, never argv.
+report_resume() {
+  local body mac word
+  local -a hash=(sha256sum)
+  [[ -n "$RESUME_TOKEN" && -t 1 ]] || return 0
+  command -v sha256sum >/dev/null || hash=(shasum -a 256)
+  body="pid=$$:time=$(date +%s):argv="
+  for word in "$SELF" --resume; do
+    body+="$(printf '%s' "$word" | base64 | tr -d '\n'),"
+  done
+  body="${body%,}"
+  mac="$(printf '%s:%s' "$body" "$RESUME_TOKEN" | "${hash[@]}")" || return 0
+  mac="${mac%% *}"
+  [[ "$mac" =~ ^[0-9a-f]{64}$ ]] || return 0
+  printf '\e]7577;%s:mac=%s\a' "$body" "$mac"
 }
 
 WATCHED=""
+RESUMABLE=""
 remember_desk || true
+# A resumed desk without a fresh record and watcher would be a Pi bercail cannot see.
+[[ -n "$WATCHED" || "${1:-}" != --resume ]] || resume_fail "its record could not be written again"
+[[ -z "$RESUMABLE" ]] || report_resume || true
 
 # The harness's own TMPDIR, named for this pid, which exec hands to it: only with
 # a watcher to sweep it. The sweep of runs that ended unwatched, and of old /tmp
@@ -221,8 +342,9 @@ if [[ -n "$WATCHED" ]] && scratch="$("$BERCAIL" scratch dir "$$" 2>/dev/null)"; 
 fi
 
 # An autopilot desk: the guard lets it commit and push its PR branch, and its
-# prompt says to drive that PR to green. After the record, so a restore brings
-# the desk back as a plain lead, which has neither.
+# prompt says to drive that PR to green. After the record, which names the role
+# but not the prompt: Herdr's resume brings the desk back as autopilot, and
+# bercail desk restore and restart as a plain lead, which has neither.
 if [[ -n "$role" ]]; then
   export BERCAIL_ROLE=autopilot
   argv=("${argv[0]}" --append-system-prompt "$(dirname "$PI_LEAD")/agents/bstack-autopilot.md" "${argv[@]:1}")
@@ -246,5 +368,6 @@ if [[ "$(basename "${argv[0]}")" == pi ]]; then
   export PI_CLIPBOARD_OSC52=1
 fi
 [[ -z "$prompt" ]] || argv+=("$prompt")
+[[ -z "$RESUME_TOKEN" || "$(basename "${argv[0]}")" == pi ]] || export OSC7577_TOKEN="$RESUME_TOKEN"
 
 exec "${argv[@]}"
