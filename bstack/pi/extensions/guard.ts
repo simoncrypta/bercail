@@ -488,37 +488,96 @@ function escapedEnd(text: string, i: number, quote: string): number {
 const wordBreak = " \t\n;&|()<>";
 const keyword = /[A-Za-z!{]+/y;
 
+// The { of a ${ at i, past the backslash-newlines bash drops, and the marker after it
+// that makes it a Bash 5.3 ${ cmd; } or ${| cmd; }: a blank, a newline or a |.
+function dollarBrace(text: string, i: number): { brace: number; marker: number | undefined } | undefined {
+  const past = (j: number) => {
+    while (text[j] === "\\" && text[j + 1] === "\n") j += 2;
+    return j;
+  };
+  const brace = past(i + 1);
+  if (text[brace] !== "{") return undefined;
+  const marker = past(brace + 1);
+  return { brace, marker: marker < text.length && " \t\n|".includes(text[marker]) ? marker : undefined };
+}
+
+// paren: a ( or $(; brace: a ${ cmd; } or ${| cmd; }; param: a ${NAME...}; quote: a ".
+// cases: the case commands open in it; groups: the { } groups open in a brace, each by
+// the cases open when it opened; command: a ( opened where a command starts, so its )
+// ends a subshell.
+type Frame = {
+  kind: "paren" | "brace" | "param" | "quote";
+  at: number;
+  cases: number;
+  groups: number[];
+  command: boolean;
+};
+
 // The body of the ( at open and where it ends, as bash finds its ): past quotes,
-// $'...', backslashes, # comments, heredoc bodies, nested ( ), "$( )" and backticks,
-// and a case's pattern ). One pass, so a $( that never closes costs one scan.
-function readBalanced(text: string, open: number): { body: string; end: number } | undefined {
-  // One frame per open ( or "; cases: the case commands open in a ( frame.
-  const frames: { quote: boolean; cases: number }[] = [{ quote: false, cases: 0 }];
+// $'...', backslashes, # comments, heredoc bodies, nested ( ), "$( )", ${ }, backticks,
+// and a case's pattern ). brace: open is the marker of a ${ cmd; } or ${| cmd; }, whose
+// } closes where a command may start, glued to its word or not. One pass, so a $( that
+// never closes costs one scan.
+function readBalanced(text: string, open: number, brace = false): { body: string; end: number } | undefined {
+  const frames: Frame[] = [];
+  const push = (kind: Frame["kind"], at: number, command = false) =>
+    frames.push({ kind, at, cases: 0, groups: [], command });
+  push(brace ? "brace" : "paren", open);
   const docs: Heredoc[] = [];
   let command = true;
   // At a word's start: set as characters are read, so an escaped blank stays in its word.
   let start = true;
+  // A { here opens a function's body: after NAME () or function NAME.
+  let head = false;
+  let named = false;
   let i = open + 1;
   while (i < text.length) {
     const c = text[i];
     const frame = frames[frames.length - 1];
     if (c === "\\") {
-      if (text[i + 1] !== "\n") start = false;
+      if (text[i + 1] !== "\n") command = start = false;
       i += 2;
       continue;
     }
     if (c === "`") {
       i = escapedEnd(text, i + 1, "`");
       if (i < 0) return undefined;
-      start = false;
+      command = start = false;
       continue;
     }
-    if (frame.quote) {
+    // In double quotes only a $( or ${ cmd; } opens one; a ${NAME} stays text.
+    const dollar = c === "$" ? dollarBrace(text, i) : undefined;
+    if (dollar && (dollar.marker !== undefined || frame.kind !== "quote")) {
+      if (dollar.marker === undefined) push("param", dollar.brace);
+      else push("brace", dollar.marker);
+      command = start = dollar.marker !== undefined;
+      i = (dollar.marker ?? dollar.brace) + 1;
+      continue;
+    }
+    if (frame.kind === "quote") {
       start = c === "$" && text[i + 1] === "(";
       if (c === '"') frames.pop();
       else if (start) {
-        frames.push({ quote: false, cases: 0 });
+        push("paren", i + 1);
         command = true;
+        i++;
+      }
+      i++;
+      continue;
+    }
+    // A ${NAME...} ends at its }, past its quotes and the substitutions in it.
+    if (frame.kind === "param") {
+      if (c === "}") {
+        frames.pop();
+        command = start = false;
+      } else if (c === '"') push("quote", i);
+      else if (c === "'" || (c === "$" && text[i + 1] === "'")) {
+        i = c === "'" ? text.indexOf("'", i + 1) + 1 : escapedEnd(text, i + 2, "'");
+        if (i <= 0) return undefined;
+        continue;
+      } else if (c === "$" && text[i + 1] === "(") {
+        push("paren", i + 1);
+        command = start = true;
         i++;
       }
       i++;
@@ -536,7 +595,7 @@ function readBalanced(text: string, open: number): { body: string; end: number }
       continue;
     }
     if (c === '"') {
-      frames.push({ quote: true, cases: 0 });
+      push("quote", i);
       command = start = false;
       i++;
       continue;
@@ -554,43 +613,90 @@ function readBalanced(text: string, open: number): { body: string; end: number }
       command = start = true;
       continue;
     }
-    if (c === "(") frames.push({ quote: false, cases: 0 });
-    else if (c === ")" && !frame.cases) {
+    // After ( or ;, and after a case pattern's ), a command starts; after a subshell's
+    // ), and after fi, done, esac or a group's }, only a } may.
+    if (c === "(") {
+      push("paren", i, command);
+      command = true;
+    } else if (c === ")" && !frame.cases) {
+      // In a ${ cmd; } a ) that ends nothing is a syntax error.
+      if (frame.kind !== "paren") return undefined;
       frames.pop();
       if (!frames.length) return { body: text.slice(open + 1, i), end: i + 1 };
+      command = frame.command;
+      head = !frame.command && text[frame.at - 1] !== "$" && blanksEnd(text, frame.at + 1) === i;
+    } else if (
+      c === "}" &&
+      start &&
+      command &&
+      frame.kind === "brace" &&
+      // In an open case, a } with no group of its own may be a pattern. Only the
+      // substitution's own } may be glued to more of its word.
+      (frame.groups.length
+        ? frame.groups.at(-1) === frame.cases && (i + 1 === text.length || wordBreak.includes(text[i + 1]))
+        : !frame.cases)
+    ) {
+      if (frame.groups.length) frame.groups.pop();
+      else {
+        frames.pop();
+        if (!frames.length) return { body: text.slice(open + 1, i), end: i + 1 };
+        command = false;
+      }
     } else if (start && !wordBreak.includes(c)) {
       keyword.lastIndex = i;
       const word = keyword.exec(text)?.[0] ?? "";
       const whole = word !== "" && (i + word.length === text.length || wordBreak.includes(text[i + word.length]));
       if (command && whole && word === "case") frame.cases++;
       if (command && whole && word === "esac" && frame.cases) frame.cases--;
-      command = whole && shellPrefixes.has(word);
-    }
-    // After ( or ;, and after a case pattern's ), a command starts.
-    if ("();&|\n".includes(c)) command = c !== ")" || frame.cases > 0;
+      const group = frame.kind === "brace" && (command || head) && whole && word === "{";
+      if (group) frame.groups.push(frame.cases);
+      head = named;
+      named = command && whole && word === "function";
+      command = group || (command && whole && (shellPrefixes.has(word) || ["fi", "done", "esac"].includes(word)));
+    } else if (";&|\n".includes(c) || (c === ")" && frame.cases)) command = true;
     start = wordBreak.includes(c);
     i++;
   }
   return undefined;
 }
 
-// The $( ) and backtick bodies in an unquoted heredoc's body, which still run.
+// The $( ), ${ cmd; }, ${| cmd; } or backtick that opens at i, and with process the
+// <( ) or >( ): its body and end (-1 when it never closes); undefined when none opens
+// there. output: a >( ) or ${| }, whose output is the command's. temp: a $( ) or
+// backtick that makes a mktemp -d dir; a ${ mktemp -d; } is checked as a command.
+type Sub = { body: string; end: number; output: boolean; temp: boolean };
+function scanSub(text: string, i: number, process = false): Sub | undefined {
+  const c = text[i];
+  if (c === "`") {
+    const end = escapedEnd(text, i + 1, "`");
+    const body = end < 0 ? "" : text.slice(i + 1, end - 1);
+    return { body, end, output: false, temp: makesTempDir(body) };
+  }
+  const marker = c === "$" ? dollarBrace(text, i)?.marker : undefined;
+  if (marker !== undefined) {
+    const inner = readBalanced(text, marker, true);
+    return { body: inner?.body ?? "", end: inner?.end ?? -1, output: text[marker] === "|", temp: false };
+  }
+  if (!(c === "$" || (process && (c === "<" || c === ">"))) || text[i + 1] !== "(") return undefined;
+  const inner = readBalanced(text, i + 1);
+  const body = inner?.body ?? "";
+  return { body, end: inner?.end ?? -1, output: c === ">", temp: c === "$" && makesTempDir(body) };
+}
+
+// The substitutions in an unquoted heredoc's body, which still run.
 // unclosed: one that never closes; the rest is not read.
-function subsIn(text: string): { subs: string[]; unclosed: boolean } {
-  const subs: string[] = [];
+function subsIn(text: string): { subs: Sub[]; unclosed: boolean } {
+  const subs: Sub[] = [];
   for (let i = 0; i < text.length; i++) {
-    if (text[i] === "\\") i++;
-    else if (text[i] === "$" && text[i + 1] === "(") {
-      const inner = readBalanced(text, i + 1);
-      if (!inner) return { subs, unclosed: true };
-      subs.push(inner.body);
-      i = inner.end - 1;
-    } else if (text[i] === "`") {
-      const end = escapedEnd(text, i + 1, "`");
-      if (end < 0) return { subs, unclosed: true };
-      subs.push(text.slice(i + 1, end - 1));
-      i = end - 1;
+    if (text[i] === "\\") {
+      i++;
+      continue;
     }
+    const sub = scanSub(text, i);
+    if (!sub) continue;
+    if (sub.end < 0) return { subs, unclosed: true };
+    subs.push(sub);
+    i = sub.end - 1;
   }
   return { subs, unclosed: false };
 }
@@ -634,9 +740,7 @@ const literal = (text: string) => text.replaceAll("$", literalDollar);
 // keeps its literal parts all the same ("$PW" of >"$PW$(date)").
 type Redirect = { fd: string; op: string; target: string | undefined; text: string };
 
-// A shell word, a redirect, an operator that ends a command, a substitution's body
-// ($( ), backtick, <( ) or >( ); output: a >( ), whose output is the command's), a line
-// of an unquoted heredoc, or a substitution the guard cannot find the end of.
+// Shell words, redirects, operators, substitutions, and lines of unquoted heredocs.
 type Token =
   | { kind: "op"; op: string }
   | { kind: "word"; value: string; quoted: boolean; literal: boolean; inexact: boolean }
@@ -670,32 +774,20 @@ function redirectAt(command: string, i: number): { op: string; end: number } | u
 
 // tag keeps the mktemp -d dirs of nested commands apart.
 function tokenize(command: string, tag = ""): Token[] {
-  const tokens: Token[] = [];
+  const tokens: (Token | Token[])[] = [];
   let temps = 0;
   const tempDir = () => `${tempPrefix}${tag}.${temps++}`;
-  // Heredocs opened on the current line; their bodies start after its newline.
-  const heredocs: Heredoc[] = [];
+  // Read bodies after the newline, but keep their tokens with the command that owns them.
+  const heredocs: { doc: Heredoc; tokens: Token[] }[] = [];
   let i = 0;
   // The fd glued before the redirect at i.
   let fd = "";
   // Where the last sub token read from the top ended: a # there is in its word.
   let glued = -1;
-  // The $( ), backtick, <( ) or >( ) that opens at j: its body and end (-1 when it
-  // never closes); undefined when none opens there.
-  const scanSub = (j: number): { body: string; end: number; output: boolean } | undefined => {
-    const c = command[j];
-    if (c === "`") {
-      const end = escapedEnd(command, j + 1, "`");
-      return { body: end < 0 ? "" : command.slice(j + 1, end - 1), end, output: false };
-    }
-    if (!"$<>".includes(c) || command[j + 1] !== "(") return undefined;
-    const inner = readBalanced(command, j + 1);
-    return { body: inner?.body ?? "", end: inner?.end ?? -1, output: c === ">" };
-  };
   // One that becomes a sub token, not part of a word: all but a $(mktemp -d).
   const subAt = (j: number) => {
-    const sub = scanSub(j);
-    return sub && sub.end > 0 && ("<>".includes(command[j]) || !makesTempDir(sub.body)) ? sub : undefined;
+    const sub = scanSub(command, j, true);
+    return sub && sub.end > 0 && !sub.temp ? sub : undefined;
   };
   // quoted: it had quotes; literal: quotes or a backslash, so ( or case in it is text.
   // inexact: the shell may pass it otherwise than it reads here: a $ outside quotes can
@@ -720,14 +812,14 @@ function tokenize(command: string, tag = ""): Token[] {
       }
       // A sub the top could not close. Breaking on an empty word would leave i where it
       // is and loop forever, so the rest is left unchecked.
-      const sub = ch === "$" || ch === "`" ? scanSub(i) : undefined;
+      const sub = scanSub(command, i);
       if (sub) {
         if (sub.end < 0 && !word) {
           tokens.push({ kind: "unclosed" });
           i = command.length;
           break;
         }
-        if (sub.end < 0 || !makesTempDir(sub.body)) break;
+        if (sub.end < 0 || !sub.temp) break;
         word += tempDir();
         i = sub.end;
         continue;
@@ -771,7 +863,7 @@ function tokenize(command: string, tag = ""): Token[] {
             i += 2;
             continue;
           }
-          const sub = command[i] === "$" || command[i] === "`" ? scanSub(i) : undefined;
+          const sub = scanSub(command, i);
           // One that never closes ends the reading: rescanning from each later one would be quadratic.
           if (sub && sub.end < 0) {
             tokens.push({ kind: "unclosed" });
@@ -779,8 +871,8 @@ function tokenize(command: string, tag = ""): Token[] {
             break;
           }
           if (sub) {
-            if (makesTempDir(sub.body)) word += tempDir();
-            else tokens.push({ kind: "sub", value: sub.body });
+            if (sub.temp) word += tempDir();
+            else tokens.push({ kind: "sub", value: sub.body, output: sub.output });
             i = sub.end;
             continue;
           }
@@ -850,23 +942,25 @@ function tokenize(command: string, tag = ""): Token[] {
     }
     const heredoc = heredocAt(command, i);
     if (heredoc) {
-      heredocs.push(heredoc);
+      const body: Token[] = [];
+      tokens.push(body);
+      heredocs.push({ doc: heredoc, tokens: body });
       fd = "";
       i = heredoc.end;
       continue;
     }
-    // Its subs are found over the whole body, so a $( may span lines.
+    // Scan the whole heredoc body: a substitution can span lines.
     if (c === "\n" && heredocs.length) {
       tokens.push({ kind: "op", op: "\n" });
       i++;
-      for (const doc of heredocs.splice(0)) {
+      for (const { doc, tokens: bodyTokens } of heredocs.splice(0)) {
         const body = heredocBody(command, i, doc);
         i = body.end;
         if (doc.quoted) continue;
-        for (const line of body.lines) tokens.push({ kind: "doc", value: line });
+        for (const line of body.lines) bodyTokens.push({ kind: "doc", value: line });
         const found = subsIn(body.lines.join("\n"));
-        for (const sub of found.subs) tokens.push({ kind: "sub", value: sub });
-        if (found.unclosed) tokens.push({ kind: "unclosed" });
+        for (const sub of found.subs) bodyTokens.push({ kind: "sub", value: sub.body, output: sub.output });
+        if (found.unclosed) bodyTokens.push({ kind: "unclosed" });
       }
       continue;
     }
@@ -900,15 +994,15 @@ function tokenize(command: string, tag = ""): Token[] {
     if (!literal && redirectFd.test(word) && "<>".includes(command[i] ?? "\0") && command[i + 1] !== "(") fd = word;
     else if (word || quoted) tokens.push({ kind: "word", value: word, quoted, literal, inexact });
   }
-  return tokens;
+  return tokens.flat();
 }
 
 // One simple command, with the operators before and after it ("" at either end).
 // marked keeps literalDollar where words has the $ back; quoted: each word had quotes.
-// captured: each sub's output is read by the command (all but a >( )).
+// captured: whether each sub's stdout is captured by the expansion.
 // inexact: a word the shell may pass otherwise than read here (readWord's inexact).
 // redirects: in order and in marked form, kept out of words so none hides the verb.
-// docs: unquoted heredoc lines read just before these words; they belong to an earlier command.
+// docs: the command's unquoted heredoc lines.
 // A case arm's command is a segment of its own, with ) before it; its pattern is dropped.
 // So is a function definition's head, so its body's commands are read as written;
 // pastFunction marks every segment from the first head on.
@@ -1277,8 +1371,8 @@ function fdOnly(redirects: Redirect[]): boolean {
 }
 
 // Text filters a help may pipe to: each only reads its input and the files it names, so
-// it cannot change Graphite's aliases while gt reads them. No group or loop, and no $ or
-// backtick: the tokenizer does not find every substitution, such as Bash 5.3's ${ cmd; }.
+// it cannot change Graphite's aliases while gt reads them. Require literal arguments,
+// so a shell expansion cannot change what the filter receives.
 const pipeFilters = new Set(["grep", "egrep", "fgrep", "head", "tail", "wc", "cat"]);
 function pipeFilter(segment: Segment | undefined): boolean {
   return (
@@ -2485,7 +2579,7 @@ function writesInTmp(words: string[], redirected: string[], targets: string[], t
 function mktempInTmp(command: string, tmpdir: string | undefined): boolean {
   if (!tmpdir) return false;
   return subsIn(command).subs.some(
-    (body) => makesTempDir(body) && madeAt(body.trim().split(/\s+/)).some((path) => inTmp(path, tmpdir)),
+    ({ body, temp }) => temp && madeAt(body.trim().split(/\s+/)).some((path) => inTmp(path, tmpdir)),
   );
 }
 
@@ -3537,9 +3631,9 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
   let gitEnv = input.gitEnv ?? false;
   let gitConfigEnv = input.gitConfigEnv ?? false;
   let branchMoved = input.branchMoved ?? false;
-  // Later-tokenized redirects/heredocs run first; pipe/background peers can change aliases concurrently.
+  // Redirects and heredocs can run before the command; pipe/background peers can change aliases concurrently.
   // A pipe into a text filter cannot. What pipes into gt comes before it, so the loop drops the proof there.
-  // An unquoted heredoc line with $ or a backtick may hold a substitution the scan misses, like ${ cmd; }.
+  // Keep the proof only for heredoc text with no possible shell expansion.
   let graphiteAliases = segments.some(
     (segment, k) =>
       segment.after === "&" ||
@@ -3615,7 +3709,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
       startedFile: undefined,
       runnerLost: undefined,
     };
-    // A >( )'s output is the command's: captured only when the command's is.
+    // The stdout of >( ) and ${| } is captured only when the command's is.
     segment.subs.forEach((sub, k) => {
       const captured = segment.captured[k] || here.captured;
       // hiddenArgs: a $( ) runs with what this command exported so far, which here does not hold.

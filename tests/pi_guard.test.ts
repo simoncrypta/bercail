@@ -326,7 +326,6 @@ test("heredoc substitutions invalidate Graphite alias proof before the receiving
   for (const substitution of [
     "$(cp /tmp/aliases /h/.config/graphite/aliases)",
     "`cp /tmp/aliases /h/.config/graphite/aliases`",
-    // Bash 5.3's ${ cmd; }, which the heredoc scan does not find.
     "${ cp /tmp/aliases /h/.config/graphite/aliases; }",
   ]) {
     for (const command of [
@@ -356,7 +355,6 @@ test("pipelines, background commands and redirects have no Graphite help exempti
     "gt submit --help | while read l; do cp /tmp/aliases /h/.config/graphite/aliases; done",
     "gt submit --help | /tmp/x/grep x",
     'gt submit --help | grep "$(cp /tmp/aliases /h/.config/graphite/aliases)"',
-    // Bash 5.3 runs ${ cmd; } as a substitution the tokenizer does not see.
     'gt submit --help | grep "${ cp /tmp/aliases /h/.config/graphite/aliases; }"',
     "gt submit --help | grep $PATTERN",
     "gt submit --help | grep x >/h/.config/graphite/aliases",
@@ -1055,6 +1053,65 @@ test("a heredoc body is data, but a command substitution in it runs", () => {
   allowed('cat <<-"END" >x\n\tgit commit --no-verify\n\tEND', headless);
   blocked("cat <<EOF\n$(git push --force)\nEOF", auto, /Force-push/);
   blocked("cat <<'EOF' >x\ntext\nEOF\ngit push --force", auto, /Force-push/);
+});
+
+test.each([
+  ["a bare argument", (sub: string) => `printf %s prefix${sub}suffix`],
+  ["a quoted argument", (sub: string) => `printf %s "${sub}"`],
+  ["a bare assignment", (sub: string) => `value=${sub}`],
+  ["a quoted assignment", (sub: string) => `value="${sub}"`],
+  ["an expanding heredoc", (sub: string) => `cat <<EOF\n${sub}\nEOF`],
+  ["a redirect target", (sub: string) => `printf %s text >"${sub}"`],
+  ["a nested substitution", (sub: string) => `printf %s "$(printf %s "${sub}")"`],
+  ["a parameter default", (sub: string) => 'printf %s "${MISSING:-' + sub + '}"'],
+  ["a brace group inside a substitution", (sub: string) => 'printf %s "${ { :; }; printf %s "' + sub + '"; }"'],
+  ["a body with a keyword-shaped argument", (sub: string) => `printf %s "${sub}"`, ": then }; "],
+  ["a body with an escaped command name", (sub: string) => `printf %s "${sub}"`, "\\: }; "],
+  ["a body with a backtick command name", (sub: string) => `printf %s "${sub}"`, "`printf :` }; "],
+])("Bash brace substitution in %s checks the command inside it", (_place, wrap, prefix = "") => {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), "guard-brace-")));
+  try {
+    const fixture = join(top, "fixture.sh");
+    mkdirSync(join(top, ".git"));
+    writeFileSync(fixture, "printf '%s\\n' fixture\n");
+    const input = {
+      ...tui,
+      cwd: top,
+      policies: { [top]: { ...defaultPolicy, repo: top, production: [fixture] } },
+    };
+    for (const open of ["${ ", "${\t", "${\n", "${|", "$\\\n{ ", "${\\\n|"]) {
+      const command = wrap(`${open}${prefix}bash ./fixture.sh; }`);
+      const got = decision(command, input);
+      assertEqual(got.action, "ask", `${command} → ${JSON.stringify(got)}`);
+      assertMatch(got.reason ?? "", /production_scripts lists/, command);
+    }
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+test("Bash brace substitution stays literal behind quotes or an escaped dollar", () => {
+  const sub = "${| bash ./fixture.sh --remote; }";
+  for (const command of [
+    `printf %s '${sub}'`,
+    `printf %s "\\${sub}"`,
+    `cat <<'EOF'\n${sub}\nEOF`,
+    `cat <<EOF\n\\${sub}\nEOF`,
+    'printf %s "${NAME:-literal}"',
+  ])
+    assertDeepEqual(decision(command, tui), { action: "allow" }, command);
+});
+
+test("Bash brace substitution with REPLY does not capture standard output", () => {
+  const reader = "op read op://fixture/item/field";
+  for (const wrap of [(sub: string) => `printf %s "${sub}"`, (sub: string) => `cat <<EOF\n${sub}\nEOF`]) {
+    blocked(wrap("${ " + reader + "; }"), headless, /empty value/);
+    allowed(wrap("${|" + reader + "; REPLY=ready; }"), headless);
+  }
+});
+
+test("Bash brace substitution with REPLY in a heredoc sends stdout into the owning command's pipe", () => {
+  blocked("cat <<EOF | cat\n${|op read op://fixture/item/field; REPLY=ready; }\nEOF", headless, /empty value/);
 });
 
 // A test cannot stop a loop in its own process, so this one runs the guard in a
