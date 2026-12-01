@@ -48,7 +48,7 @@ curl -fsSL https://bercail.dev/install.sh | bash
 
 `--yes` is non-interactive (`bercail install --yes` too; through curl, `| bash -s -- --yes`). From a clone: `./install.sh`. The installer's flags are in [cli](cli.md#install--cli).
 
-master is unreleased trunk; neither the curl install nor its `bercail update` reads it. To install another tag, a branch, or a commit, set `BERCAIL_REF` and take `install.sh` from the same ref (`curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/master/install.sh | BERCAIL_REF=master bash`). A branch or a commit has no release, so it installs GitHub's source archive, without the compiled `bercail` that `bercail job`, `shep task` and `shep runtime` run. `BERCAIL_REF=<tag> bercail update` works for a release after v0.14.0; for v0.14.0 or older, use that tag's own `install.sh` the same way.
+master is unreleased trunk; neither the curl install nor its `bercail update` reads it. To install another tag, a branch, or a commit, set `BERCAIL_REF` and take `install.sh` from the same ref (`curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/master/install.sh | BERCAIL_REF=master bash`). A branch or a commit has no release, so it installs GitHub's source archive, without the compiled `bercail` that `bercail job`, `notify` (the desk follower that feeds Shep), `shep task` and `shep runtime` run. `BERCAIL_REF=<tag> bercail update` works for a release after v0.14.0; for v0.14.0 or older, use that tag's own `install.sh` the same way.
 
 ## What the installer does
 

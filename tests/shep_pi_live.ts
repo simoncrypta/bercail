@@ -143,16 +143,15 @@ async function body(run: string): Promise<void> {
   const inbox = join(shepDir, "inbox");
   const delivered = join(shepDir, "delivered");
 
-  // The inbox names an event by its second (lib/notify.sh): freeze the clock, so
-  // two followers that see one change always land in the same second.
+  // The inbox names an event by its second (src/notify/inbox.ts): freeze the
+  // clock, so two followers that see one change always land in the same second.
   const now = Math.floor(Date.now() / 1000);
-
   const follower = (...args: string[]): void => {
-    const script =
-      `set -euo pipefail; for l in common bstack shep notify; do source "${ROOT}/lib/$l.sh"; done; ` +
-      `_notify_now() { echo ${now}; }; notify_desk_changed "$@"`;
-    const r = spawnSync("bash", ["-c", script, "follower", ...args], { env, stdio: "inherit" });
-    if (r.status !== 0) throw new Error(`notify_desk_changed ${args.join(" ")} exited ${r.status ?? r.signal}`);
+    const r = spawnSync(process.execPath, [join(ROOT, "tests/shep_pi_follower.ts"), ...args, String(now)], {
+      env,
+      stdio: "inherit",
+    });
+    if (r.status !== 0) throw new Error(`shep_pi_follower ${args.join(" ")} exited ${r.status ?? r.signal}`);
   };
 
   // A card waiting on the person, in the ledger before Shep starts.

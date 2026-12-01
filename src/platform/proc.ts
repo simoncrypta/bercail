@@ -11,6 +11,24 @@ export const ProcLive = Layer.effect(
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     return Proc.of({
+      lines: (command, args) =>
+        spawner
+          .spawn(ChildProcess.make(command, args, { detached: false, stdin: Stream.empty, stderr: "inherit" }))
+          .pipe(
+            Effect.map((child) =>
+              Stream.concat(
+                child.stdout.pipe(Stream.decodeText, Stream.splitLines),
+                // Its end is a failure when the child exited non-zero, as under pipefail.
+                Stream.fromEffect(child.exitCode).pipe(
+                  Stream.flatMap((code) =>
+                    code === 0 ? Stream.empty : Stream.fail(new Error(`${command} exited ${code}`)),
+                  ),
+                ),
+              ),
+            ),
+            Stream.unwrap,
+            Stream.mapError((cause) => new ProcError({ command, cause })),
+          ),
       run: (command, args, options) => {
         const maxBuffer = options?.maxBuffer;
         // What one run's child printed so far. stdout and stderr share one budget,

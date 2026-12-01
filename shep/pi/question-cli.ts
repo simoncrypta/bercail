@@ -445,7 +445,7 @@ const SPACE_TTL_MS = 10 * 60000;
 // A name is optional: every lookup of one run shares this, and the cards print without it.
 const SPACE_LOOKUP_MS = 1500;
 
-// The Herdr names of spaces IDS, as notify reads them (notify_space_info in lib/notify.sh):
+// The Herdr names of spaces IDS, as the follower reads them (spaceInfo in src/notify/lookups.ts):
 // the window's, else the one bercail gave a space it made through hc. Kept, misses too,
 // in the state dir's space-names.json for SPACE_TTL_MS; one lookup serves every stale id.
 // A run cut short by SPACE_LOOKUP_MS keeps nothing, and a cache it cannot write is skipped.

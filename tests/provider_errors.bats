@@ -153,12 +153,3 @@ STUB
   cmp "$prior" "$BATS_TEST_TMPDIR/original.json"
   [[ "$(<"$(dirname "$prior")/start.log")" == 'prior session log' ]]
 }
-
-@test "notify projects typed incomplete review fields without changing their candidate labels" {
-  source "$ROOT/lib/notify.sh"
-  local wt="$BATS_TEST_TMPDIR/desk" result
-  mkdir -p "$wt/.bercail"
-  printf '%s\n' '{"status":"blocked","summary":"review incomplete","session_id":"s1","issue":"example-237","reason":"provider_safety_block","completion":"incomplete","provider_error":{"reason":"provider_safety_block","candidate":"new-tree","phase":"final-review","role":"judge"},"verification":[{"candidate":"old-tree"}]}' >"$wt/.bercail/handoff-result.json"
-  result="$(notify_desk_info "$wt" pi example-237 'Offline review')"
-  jq -e '.result.reason == "provider_safety_block" and .result.completion == "incomplete" and .result.provider_error.candidate == "new-tree" and .result.provider_error.phase == "final-review"' <<<"$result"
-}

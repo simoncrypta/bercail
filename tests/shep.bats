@@ -1,7 +1,6 @@
 #!/usr/bin/env bats
 # bercail shep: Shep on Pi (its argv, env and folders), status, configs that still
-# carry the old runtime keys, and the notify follower's Shep inbox. A stand-in for
-# pi; a temp HOME.
+# carry the old runtime keys. A stand-in for pi; a temp HOME.
 
 setup() {
   load test_helper
@@ -59,21 +58,6 @@ start_pi() {
   reset
   shep run </dev/null >/dev/null 2>&1
 }
-
-# The notify follower, its own process, clock frozen. Each inbox case installs it.
-install_follower() {
-  cat >"$BATS_TEST_TMPDIR/follower.sh" <<EOF
-set -euo pipefail
-source "$ROOT/lib/common.sh"
-source "$ROOT/lib/bstack.sh"
-source "$ROOT/lib/shep.sh"
-source "$ROOT/lib/notify.sh"
-_notify_now() { echo 1793312520; }
-"\$@"
-EOF
-}
-
-follower() { bash "$BATS_TEST_TMPDIR/follower.sh" "$@"; }
 
 # bd knows bc-1 only in $REPO, and answers any other show as real bd does. hc
 # logs run's argv one per line and answers get/ls from the env.
@@ -505,60 +489,6 @@ EOF
   out="$(HC_LS='{"terminals":[{"address":"t20","name":"shep-bg-bc-1","state":"live","status":{"state":"working"},
     "labels":{"bercail.issue":"bc-1","bercail.issue_title":"Wait for CI"}}]}' shep status 2>&1)"
   [[ "$out" == *$'background Sheps:\n- shep-bg-bc-1 (t20) working: bc-1 Wait for CI' ]] || fail "status: $out"
-}
-
-@test "Shep gets each desk event once in its inbox, and none before it first starts" {
-  local names
-  reset
-  install_follower
-  [[ -z "$(follower notify_shep_inbox)" ]] || fail "an inbox before Shep started"
-  follower notify_desk_changed t8 working "done" claude-code sp1 "" ""
-  [[ ! -e "$STATE/inbox" ]] || fail "an event queued before Shep started: $(ls -A "$STATE/inbox")"
-  shep run </dev/null >/dev/null 2>&1
-  [[ "$(follower notify_shep_inbox)" == "$STATE/inbox" ]] || fail "inbox: $(follower notify_shep_inbox)"
-  follower notify_desk_changed t9 working "done" claude-code sp1 "" "Beads issue"
-  follower notify_desk_changed t9 working "done" claude-code sp1 "" "Beads issue"
-  follower notify_desk_changed t9 working "blocked" claude-code sp1 "" "Beads issue"
-  mv "$STATE/inbox/t9_blocked_1793312520.json" "$STATE/delivered/"
-  follower notify_desk_changed t9 "done" "blocked" claude-code sp1 "" "Beads issue"
-  names="$(cd "$STATE/inbox" && ls -A)"
-  [[ "$names" == t9_finished_1793312520.json ]] || fail "inbox: $names"
-  jq -e '.source == "bercail" and .kind == "finished" and .sink == "shep" and (.event_id | startswith("t9:finished:1793312520:"))
-    and .text == "Desk t9 finished."' "$STATE/inbox/$names" >/dev/null || fail "event: $(cat "$STATE/inbox/$names")"
-  [[ "$(stat -c %a "$STATE/inbox/$names")" == 600 ]] || fail "event mode"
-}
-
-@test "a background Shep finishing is queued for Shep like a desk event, with its own issue" {
-  local main bg desk
-  reset
-  install_follower
-  mkdir -p "$STATE/inbox" "$STATE/delivered"
-  main="$BATS_TEST_TMPDIR/main"
-  git init -q "$main"
-  git -C "$main" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
-  mkdir -p "$main/.bercail" "$XDG_STATE_HOME/bercail"
-  jq -nc --arg p "$main" '{path:$p, issue:"old-1", issue_title:"Old job", stage:"bstack", harness:"pi"}' \
-    >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
-  printf '{"status":"ready","summary":"old","session_id":"s","issue":"old-1"}\n' >"$main/.bercail/handoff-result.json"
-  snapshot() {
-    jq -nc --arg s "$1" --arg main "$main" '{seq:1, terminals:[
-      {address:"t9", state:"live", status:{state:$s, app:"pi"}, cwd:$main, title:"desk",
-       labels:{"bercail.role":"agent", "bercail.space":"sp1"}},
-      {address:"t20", name:"shep-bg-bc-1", state:"live", status:{state:$s, app:"pi"}, cwd:$main, title:"bg",
-       labels:{"bercail.role":"agent", "bercail.shep":"bg", "bercail.issue":"bc-1", "bercail.issue_title":"Wait for CI"}}]}'
-  }
-  { snapshot working; snapshot "done"; } | follower notify_follow
-  bg="$STATE/inbox/t20_finished_1793312520.json"
-  desk="$STATE/inbox/t9_finished_1793312520.json"
-  [[ -f "$bg" && -f "$desk" ]] || fail "inbox: $(ls -A "$STATE/inbox")"
-  jq -e --arg main "$main" '.source == "bercail" and .sink == "shep" and .kind == "finished"
-    and .agent.address == "t20" and .agent.role == "shep-bg" and .space.id == null and .space.checkout_path == $main
-    and .desk.issue == "bc-1" and .desk.issue_title == "Wait for CI" and .desk.stage == null and .desk.result == null
-    and .text == "bc-1: Wait for CI. Background Shep t20 finished."' "$bg" >/dev/null || fail "bg event: $(cat "$bg")"
-  jq -e '.agent.role == "desk" and .desk.issue == "old-1" and .desk.result.status == "ready" and (.desk.result | has("issue") | not)
-    and .text == "old-1: Old job. Desk t9 finished."' "$desk" >/dev/null || fail "desk event: $(cat "$desk")"
-  shape() { jq -c '{top:keys, agent:(.agent|keys), space:(.space|keys), desk:(.desk|keys)}' "$1"; }
-  [[ "$(shape "$bg")" == "$(shape "$desk")" ]] || fail "shapes differ: $(shape "$bg") vs $(shape "$desk")"
 }
 
 # The shell case greps a log the previous case had just reset, so it never saw a

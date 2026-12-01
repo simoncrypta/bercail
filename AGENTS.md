@@ -6,7 +6,7 @@ desk agent per space, review in tuicr. Bash CLI plus Herdr mods, skills, and doc
 ## Layout
 
 - `bin/bercail`: the CLI entry point. It sources `lib/*.sh`, one file per area
-  (`notify.sh`, `doctor.sh`, `desk.sh`, `bstack.sh`, …).
+  (`doctor.sh`, `desk.sh`, `bstack.sh`, `land.sh`, …).
 - `install.sh`: installer and deploy; `manifest.json` holds the version.
 - `src/`: the compiled bercail (TypeScript on Effect, a Node single executable per OS); `bin/bercail`
   forwards the commands ported to it (`docs/development.md#the-compiled-bercail`).
@@ -30,9 +30,9 @@ desk agent per space, review in tuicr. Bash CLI plus Herdr mods, skills, and doc
 bin/bercail <cmd>                         # this checkout's CLI; a bare `bercail` runs the installed copy
 npm ci                                    # once: bats-core and vite-plus are pinned devDependencies
 bash tests/run.sh                         # the unit suite: bats, then vp test (CI runs this); waits for a free test slot
-bash tests/run.sh tests/notify.bats       # one area
+bash tests/run.sh tests/land.bats         # one area
 bash tests/run.sh --affected origin/master   # what your change needs, as CI runs a branch (tests/plan.sh)
-node_modules/.bin/bats -f 'regex' tests/notify.bats   # the tests whose names match
+node_modules/.bin/bats -f 'regex' tests/land.bats     # the tests whose names match
 bash tests/run.sh --live                  # the real-Pi live proofs, tagged live
 npm exec -- vp test -t 'regex'            # the TypeScript tests whose names match
 bash tests/lint.sh                        # shellcheck -S warning and the printf | grep -q check on every shell file, vp check, src/'s stricter lint and Effect diagnostics, the mods' lint (CI runs this)

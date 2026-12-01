@@ -31,7 +31,7 @@ BERCAIL_INSTALL_MODE_FILE="${BERCAIL_SHARE_DIR}/install-mode"
 BERCAIL_RELEASE_DIR="${BERCAIL_SHARE_DIR}/release"
 # The libs every command loads after this file, in order, for install.sh and
 # bin/bercail. The others (review.sh, policy.sh, ...) load with their command.
-BERCAIL_LIBS=(detect deps config skills shell-rc uninstall help omarchy notify doctor bstack desk pi-code shep)
+BERCAIL_LIBS=(detect deps config skills shell-rc uninstall help omarchy doctor bstack desk pi-code shep)
 
 DRY_RUN=0
 YES=0

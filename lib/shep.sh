@@ -39,6 +39,65 @@ shep_inbox_dir() {
   return 0
 }
 
+# The follower's helpers that bash still calls, under their old names until
+# their callers are ported: land (notify_desk_info), the routines and
+# shep-context (notify_handoffs_file), and update (notify_restart_follower).
+
+# The handoff records: one JSON line a desk, its path, branch, issue and stage.
+notify_handoffs_file() {
+  printf '%s/bercail/handoffs.jsonl' "${XDG_STATE_HOME:-$HOME/.local/state}"
+}
+
+# Branch, beads issue, stage, harness, and headless result for a checkout, as
+# the follower puts them in a desk event (deskInfo in src/notify/lookups.ts).
+# ISSUE names the desk's job: a handoff record or result for another issue in
+# the same folder (a background Shep in a main checkout) is not this desk's.
+notify_desk_info() {
+  local path="$1" agent="$2" issue="${3:-}" issue_title="${4:-}" branch="" handoff='{}' result='null' file
+  if [[ -n "$path" && -d "$path" ]]; then
+    branch="$(git -C "$path" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+    file="$(notify_handoffs_file)"
+    if [[ -r "$file" ]]; then
+      handoff="$(jq -c --arg p "$path" 'select(.path == $p)' "$file" 2>/dev/null | tail -n 1)"
+      [[ -n "$handoff" ]] || handoff='{}'
+    fi
+    if [[ -r "$path/.bercail/handoff-result.json" ]]; then
+      result="$(jq -c '{status, summary:((.summary // "") | .[0:500]), session_id, issue}
+        + (if .provider_error then {provider_error, reason, completion, prior_result} else {} end)' \
+        "$path/.bercail/handoff-result.json" 2>/dev/null || printf 'null')"
+    fi
+  fi
+  jq -nc --arg branch "$branch" --arg agent "$agent" --arg li "$issue" --arg lt "$issue_title" \
+    --argjson h "$handoff" --argjson r "$result" '
+    def mine: $li == "" or (.issue // "") == $li;
+    (if $h | mine then $h else {} end) as $h
+    | (if $r != null and ($r | mine) then $r | del(.issue) else null end) as $r
+    | {branch:(if $branch == "" then ($h.branch // null) else $branch end),
+     issue:(if $li == "" then ($h.issue // null) else $li end),
+     issue_title:(if $lt == "" then ($h.issue_title // null) else $lt end), stage:($h.stage // null),
+     harness:($h.harness // (if $agent == "" then null else $agent end)),
+     result:$r}'
+}
+
+# The desk follower (bercail notify run, the hidden hc terminal bercail-notify)
+# keeps running the bercail it started with. After an update, end it; the desk
+# mod starts the new one within a minute. The follower is --rm, so `hc kill`
+# exits not_found once it's gone: check, don't trust the code.
+_notify_follower_live() {
+  "${HC_BIN:-hc}" get bercail-notify --json 2>/dev/null </dev/null | jq -e '.state == "live"' >/dev/null 2>&1
+}
+
+notify_restart_follower() {
+  _notify_follower_live || return 0
+  "${HC_BIN:-hc}" kill bercail-notify >/dev/null 2>&1 </dev/null || true
+  if _notify_follower_live; then
+    printf 'could not restart the notify follower; run: hc kill bercail-notify\n' >&2
+  else
+    printf 'restarted the notify follower (hc terminal bercail-notify)\n'
+  fi
+  return 0
+}
+
 # Pi's argv for Shep, into SHEP_PI_ARGV: the lead's model and extensions from
 # bstack (lead.json), Shep's rules and start context, its inbox
 # and compaction extensions, and its own session folder. No context files: the

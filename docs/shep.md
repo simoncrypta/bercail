@@ -575,7 +575,7 @@ The follower keeps `source-state.json` beside the inbox: current desk mappings w
 - `finished`: working or blocked → done or idle
 - `blocked`: once each time the agent blocks
 
-Before Shep's first start it idles, and `bercail update` restarts it on new code. `run` is the only `notify` command: the webhook sinks were removed in v0.18, and `~/.config/bercail/notify.d/` is no longer read.
+Before Shep's first start it idles, and `bercail update` restarts it on new code. `run` is the only `notify` command; it is the compiled bercail's (`src/notify/`), so an install needs it (a release, or a clone after `npm ci`).
 
 ### The payload
 

@@ -35,7 +35,6 @@ tests/land_card_stops.bats	235.126
 tests/layout_config.bats	19.611
 tests/lint.bats	0.349
 tests/mise_install.bats	4.885
-tests/notify.bats	48.398
 tests/old_names.bats	2.260
 tests/omarchy.bats	3.857
 tests/omarchy_post_update.bats	7.901

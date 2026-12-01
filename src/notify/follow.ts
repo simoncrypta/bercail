@@ -1,0 +1,414 @@
+// The desk follower: it reads `hc events` for the desk agents (hc terminals
+// labelled bercail.role=agent) and queues each finish or block for Shep, with
+// a current source projection beside the inbox (inbox.ts).
+//
+// hc sends one snapshot, then an `event` per changed fact (status, title,
+// finished, ...), heartbeats, and a fresh snapshot after `missed`. Statuses
+// live in memory: a desk seen for the first time has no previous status, so no
+// historical transition is invented.
+import { Clock, Effect, Schema, Stream } from "effect";
+import { bin } from "../dispatch/host.ts";
+import { messageOf } from "../json.ts";
+import { Proc } from "../platform/capabilities.ts";
+import type { Agent, Kind, SourceRow } from "./inbox.ts";
+import { enqueue, inboxDir, isoNow, writeSourceState } from "./inbox.ts";
+import type { Json } from "./lookups.ts";
+import { at, blockedPrompt, deskInfo, hc, isArray, isObject, or, parse, spaceInfo, text } from "./lookups.ts";
+
+// previous status -> current status => finished | blocked | none.
+// hc reports `done` for an agent that finished unseen and `idle` once seen, so
+// done -> idle (Simon looked at it) is not a second finish.
+const classify = (prev: string, cur: string): Kind | "none" => {
+  if (prev === cur) {
+    return "none";
+  }
+  if (cur === "blocked") {
+    return "blocked";
+  }
+  return (cur === "done" || cur === "idle") && (prev === "working" || prev === "blocked") ? "finished" : "none";
+};
+
+// What one `hc events` line says:
+//   snapshot  a whole snapshot starts (top level, or under params for `missed`
+//             and other notifications)
+//   desk      a live desk in that snapshot, with its bercail labels and hc's turn count
+//   event     an `event` notification: one fact changed
+// Heartbeats, anything malformed, and a snapshot with any malformed terminal give nothing.
+type Row =
+  | { readonly kind: "snapshot" }
+  | ({ readonly kind: "desk"; readonly address: string; readonly status: string; readonly turn: string } & Labels)
+  | {
+      readonly kind: "event";
+      readonly type: string;
+      readonly address: string;
+      readonly status: string;
+      readonly app: string;
+      readonly title: string;
+      readonly seq: string;
+    };
+
+// Where a desk is and which job it runs, as its terminal's labels say.
+interface Labels {
+  readonly app: string;
+  readonly space: string;
+  readonly cwd: string;
+  readonly title: string;
+  readonly issue: string;
+  readonly issueTitle: string;
+  readonly shep: string;
+}
+
+// A field as one line: tabs and newlines become spaces.
+const field = (value: Json | undefined): string =>
+  text(value ?? null)
+    .replaceAll(/[\t\n]/g, " ")
+    .replaceAll("\u001f", " ");
+
+const optionalString = (value: Json | undefined) => value === undefined || value === null || typeof value === "string";
+const validStatus = (value: Json | undefined) =>
+  value === undefined ||
+  value === null ||
+  (isObject(value) && optionalString(value.state) && optionalString(value.app));
+const validTerminal = (value: Json) => {
+  if (!isObject(value)) {
+    return false;
+  }
+  const labels = or(value.labels, {});
+  return (
+    typeof value.address === "string" &&
+    value.address !== "" &&
+    typeof value.state === "string" &&
+    isObject(labels) &&
+    Object.values(labels).every(optionalString) &&
+    optionalString(value.cwd) &&
+    validStatus(value.status)
+  );
+};
+
+// A terminal as hc describes it, in a snapshot or from hc get.
+const deskOf = (
+  terminal: Json,
+): Labels & { readonly address: string; readonly status: string; readonly turn: string } => {
+  const label = (key: string) => field(or(at(at(terminal, "labels"), key), ""));
+  return {
+    address: field(at(terminal, "address")),
+    status: field(or(at(at(terminal, "status"), "state"), "")),
+    app: field(or(at(at(terminal, "status"), "app"), or(at(at(terminal, "foreground"), "name"), ""))),
+    space: label("bercail.space"),
+    cwd: field(or(at(terminal, "cwd"), "")),
+    title: field(or(at(terminal, "title"), "")),
+    issue: label("bercail.issue"),
+    issueTitle: label("bercail.issue_title"),
+    shep: label("bercail.shep"),
+    turn: field(or(at(terminal, "turn"), 0)),
+  };
+};
+
+const isLiveAgent = (terminal: Json) =>
+  at(at(terminal, "labels"), "bercail.role") === "agent" && at(terminal, "state") === "live";
+
+const snapshot = (terminals: ReadonlyArray<Json>): ReadonlyArray<Row> =>
+  terminals.every(validTerminal)
+    ? [
+        { kind: "snapshot" },
+        ...terminals.flatMap((t) => (isLiveAgent(t) ? [{ kind: "desk" as const, ...deskOf(t) }] : [])),
+      ]
+    : [];
+
+// hc's sequence numbers may pass 2^53, where a JS number rounds: keep each
+// one's own digits, by the object that holds it, as jq printed them.
+const seqText = new WeakMap<object, string>();
+function keepSeq(this: unknown, key: string, value: unknown, context?: { readonly source?: string }) {
+  if (key === "seq" && typeof value === "number" && typeof this === "object" && this !== null && context?.source) {
+    seqText.set(this, context.source);
+  }
+  return value;
+}
+
+const rows = (line: string): ReadonlyArray<Row> => {
+  const value = parse(line, keepSeq);
+  if (!isObject(value)) {
+    return [];
+  }
+  if (isArray(value.terminals)) {
+    return snapshot(value.terminals);
+  }
+  const params = value.params;
+  if (params !== undefined && params !== null && !isObject(params)) {
+    return [];
+  }
+  const nested = at(params, "terminals");
+  if (isArray(nested)) {
+    return snapshot(nested);
+  }
+  if (value.method !== "event" || !isObject(params) || typeof params.terminal !== "string") {
+    return [];
+  }
+  const data = isObject(params.data) ? params.data : {};
+  const status = isObject(data.status) ? data.status : {};
+  if (params.type === "status" && !validStatus(data.status)) {
+    return [];
+  }
+  return [
+    {
+      kind: "event",
+      type: field(or(params.type, "")),
+      address: field(params.terminal),
+      status: field(or(status.state, "")),
+      app: field(or(status.app, "")),
+      title: field(or(data.title, params.type === "title" && typeof params.data === "string" ? params.data : "")),
+      seq: typeof params.seq === "number" ? (seqText.get(params) ?? field(params.seq)) : "",
+    },
+  ];
+};
+
+const role = (shep: string): Agent["role"] => (shep === "bg" ? "shep-bg" : "desk");
+const orNull = (value: string) => (value === "" ? null : value);
+
+// One desk changed status: classify it and queue it for Shep. SEQ is hc's
+// sequence number of the status event, when it had one. PROMPT names a block
+// (blockedPrompt), or is `stale` when hc no longer shows it: then only a
+// provider error's episode goes.
+export const deskChanged = (
+  change: Labels & {
+    readonly address: string;
+    readonly prev: string;
+    readonly status: string;
+    readonly seq?: string;
+    readonly prompt?: string;
+  },
+) =>
+  Effect.gen(function* () {
+    const { address, prev, status, seq = "", prompt = "" } = change;
+    let kind = classify(prev, status);
+    if (kind === "none") {
+      return;
+    }
+    const agent: Agent = {
+      address,
+      app: orNull(change.app),
+      status,
+      previous_status: orNull(prev),
+      title: orNull(change.title),
+      role: role(change.shep),
+    };
+    const space = yield* spaceInfo(change.space, change.cwd);
+    const desk = yield* deskInfo(change.cwd, change.app, change.issue, change.issueTitle);
+    // Keep distinct stream events apart even when queued in the same second.
+    const seconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    let eventId = `${address}:${kind}:${seconds}${seq === "" ? "" : `.${seq}`}:${process.pid}`;
+    const providerError = at(desk.result ?? undefined, "provider_error");
+    if (at(providerError, "completion") === "incomplete") {
+      kind = "blocked";
+      const episode = or(at(providerError, "episode_id"), "");
+      if (episode !== "") {
+        eventId = `provider-error:${text(episode)}:blocked`;
+      }
+    } else if (prompt === "stale") {
+      return;
+    } else if (kind === "blocked" && prompt !== "") {
+      eventId = `${address}:blocked:${prompt}:${process.pid}`;
+    }
+    yield* enqueue(kind, agent, space, desk, eventId);
+  });
+
+const isSeq = /^[1-9][0-9]{0,15}$/;
+
+// Read `hc events` lines; queue each desk's status changes for Shep, and
+// rewrite the source projection after each line that changed it.
+export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
+  Effect.gen(function* () {
+    const prev = new Map<string, string>();
+    // A desk this follower has met, and where it is.
+    const met = new Map<string, Labels>();
+    const source = new Map<string, SourceRow>();
+    const worked = new Set<string>();
+    let lastStatusSeq = 0n;
+    let observedAt = "";
+
+    const forget = (address: string) => {
+      prev.delete(address);
+      met.delete(address);
+      source.delete(address);
+      worked.delete(address);
+    };
+
+    // The desk's row in the source projection. TURN is hc's turn in the one
+    // lookup STATUS came from, when it did. Pi starts idle: a desk that has not
+    // worked yet has no finish to reconstruct.
+    const project = (address: string, desk: Labels, status: string, turn = "0") =>
+      Effect.gen(function* () {
+        if ((yield* inboxDir) === undefined) {
+          return;
+        }
+        if (status === "idle" && !worked.has(address) && turn === "0") {
+          source.delete(address);
+          return;
+        }
+        const space = yield* spaceInfo(desk.space, desk.cwd);
+        const info = yield* deskInfo(desk.cwd, desk.app, desk.issue);
+        source.set(address, {
+          observed_at: observedAt,
+          agent: { address, app: orNull(desk.app), status, role: role(desk.shep) },
+          space,
+          desk: { branch: info.branch, issue: info.issue, stage: info.stage, harness: info.harness },
+        });
+      });
+
+    // Whether the follower takes STATUS for a desk, and the prompt for its
+    // event: a new block only while hc still shows it, read once here. Else the
+    // desk keeps its status, whether it has worked, and its source row: a stale
+    // block there would come back to Shep as a reconstructed notice.
+    const takes = (address: string, status: string) =>
+      Effect.gen(function* () {
+        if (status !== "blocked" || prev.get(address) === "blocked") {
+          return { taken: true, prompt: "" };
+        }
+        const shown = yield* blockedPrompt(address);
+        return shown === undefined ? { taken: false, prompt: "stale" } : { taken: true, prompt: shown };
+      });
+
+    // hc just said a desk is not blocked: a row of a desk met by a lookup alone
+    // that says blocked is gone. A row from the stream is kept as it was.
+    const unblock = (address: string) => {
+      if (!prev.has(address) && source.get(address)?.agent.status === "blocked") {
+        source.delete(address);
+      }
+    };
+
+    // A desk's new status, from a snapshot or a status event.
+    const status = (address: string, desk: Labels, now: string, seq: string, hasWorked: boolean) =>
+      Effect.gen(function* () {
+        const before = prev.get(address);
+        const { taken, prompt } = yield* takes(address, now);
+        if (before !== undefined && (!taken || before !== now)) {
+          yield* deskChanged({ ...desk, address, prev: before, status: now, seq, prompt });
+        }
+        if (!taken) {
+          unblock(address);
+          return;
+        }
+        if (hasWorked) {
+          worked.add(address);
+        }
+        prev.set(address, now);
+        yield* project(address, desk, now);
+      });
+
+    // A desk this follower hasn't met (started after the snapshot), or whose
+    // labels changed: ask hc where it is. Gives the desk, or nothing once hc
+    // no longer has it as a live agent.
+    const lookUp = (address: string, type: string) =>
+      Effect.gen(function* () {
+        const terminal = yield* hc("get", address, "--json");
+        if (terminal === undefined || !isLiveAgent(terminal)) {
+          forget(address);
+          return undefined;
+        }
+        const { address: _, status: looked, turn, ...desk } = deskOf(terminal);
+        met.set(address, desk);
+        // hc get can be ahead of the stream: a desk this follower knows keeps
+        // its status until the status event comes, so the source never says
+        // done before the finish is queued (Shep would read a gap notice too).
+        // A status event's own status is projected once it is taken. A desk
+        // not met yet is projected from this lookup alone, its turn too.
+        if (type !== "status") {
+          const before = prev.get(address);
+          yield* before === undefined ? project(address, desk, looked, turn) : project(address, desk, before);
+        }
+        return desk;
+      });
+
+    const line = (input: string) =>
+      Effect.gen(function* () {
+        let snapped = false;
+        let dirty = false;
+        observedAt = yield* isoNow;
+        const seen = new Set<string>();
+        for (const row of rows(input)) {
+          if (row.kind === "snapshot") {
+            snapped = true;
+            continue;
+          }
+          if (row.kind === "desk") {
+            const { kind: _, address, status: now, turn, ...desk } = row;
+            seen.add(address);
+            met.set(address, desk);
+            yield* status(address, desk, now, "", now === "working" || turn !== "0");
+            continue;
+          }
+          const { type, address } = row;
+          if (address === "") {
+            continue;
+          }
+          let seq = "";
+          // Sequence numbers belong to this ordered stream, not to a later hc
+          // get. Ignore replayed statuses before they can change prev or deliver.
+          if (type === "status" && isSeq.test(row.seq)) {
+            if (BigInt(row.seq) <= lastStatusSeq) {
+              continue;
+            }
+            lastStatusSeq = BigInt(row.seq);
+            seq = row.seq;
+          }
+          if (type === "finished" || type === "removed" || type === "lost") {
+            // Forget it, so a reused address starts fresh.
+            forget(address);
+            dirty = true;
+            continue;
+          }
+          if (type === "restarted") {
+            prev.delete(address);
+            worked.delete(address);
+          }
+          let desk = met.get(address);
+          if (desk === undefined || type === "labels" || type === "restarted") {
+            desk = yield* lookUp(address, type);
+            dirty = true;
+            if (desk === undefined) {
+              continue;
+            }
+          }
+          desk = {
+            ...desk,
+            title: row.title || desk.title,
+            app: type === "status" && row.app !== "" ? row.app : desk.app,
+          };
+          met.set(address, desk);
+          if (type === "status") {
+            yield* status(address, desk, row.status, seq, row.status === "working");
+            dirty = true;
+          }
+        }
+        // A snapshot is whole: forget desks it no longer has.
+        if (snapped) {
+          for (const address of met.keys()) {
+            if (!seen.has(address)) {
+              forget(address);
+            }
+          }
+        }
+        if (snapped || dirty) {
+          yield* writeSourceState(source.values(), observedAt);
+        }
+      });
+
+    yield* Stream.runForEach(lines, line);
+  });
+
+export class NotifyError extends Schema.TaggedError<NotifyError>()("NotifyError", {
+  message: Schema.String,
+}) {}
+
+// Follow desks once Shep has made its inbox; before that, wait. Ends with hc's
+// event stream, and fails when hc does: the desk mod starts the follower again.
+export const run = Effect.gen(function* () {
+  while ((yield* inboxDir) === undefined) {
+    yield* Effect.sleep("1 minute");
+  }
+  const proc = yield* Proc;
+  const hcBin = yield* bin("hc");
+  yield* follow(proc.lines(hcBin, ["events", "--json", "--label", "bercail.role=agent"])).pipe(
+    Effect.mapError((error) => new NotifyError({ message: `${hcBin} events stopped: ${messageOf(error.cause)}` })),
+  );
+});

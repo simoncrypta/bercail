@@ -1,7 +1,7 @@
 // What commands ask of the host. Each OS folder gives every one a Layer; what
 // an OS cannot do yet fails with Unsupported when it is used, not when the
 // Layer is built, so `bercail version` runs everywhere.
-import type { Effect, Option } from "effect";
+import type { Effect, Option, Stream } from "effect";
 import { Context, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import type { Unsupported } from "./Platform.ts";
@@ -76,6 +76,10 @@ export class Proc extends Context.Service<
       args: ReadonlyArray<string>,
       options?: ProcOptions,
     ): Effect.Effect<ProcResult, ProcError | ProcTimeout | ProcOutputLimit>;
+    // A long-running child's stdout, line by line as it writes them, its
+    // stderr on bercail's. The stream ends when the child does, and fails
+    // when it exits non-zero.
+    lines(command: string, args: ReadonlyArray<string>): Stream.Stream<string, ProcError>;
   }
 >()("bercail/Proc") {}
 

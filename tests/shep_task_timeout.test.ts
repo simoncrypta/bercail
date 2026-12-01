@@ -43,6 +43,7 @@ const host = (slow: Slow) => {
     Effect.gen(function* () {
       const real = yield* Proc;
       return Proc.of({
+        lines: (command, args) => real.lines(command, args),
         run: (command, args, options) => {
           const when = command === process.env.BD_BIN ? slow(args) : null;
           const timedOut = Effect.fail(new ProcTimeout({ command, timeout: options?.timeout ?? 0 }));

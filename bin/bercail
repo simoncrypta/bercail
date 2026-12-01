@@ -254,8 +254,8 @@ main() {
       cmd_desk "$@"
       ;;
     notify)
-      load_libs
-      cmd_notify "$@"
+      # The desk follower (src/notify/), kept alive by the desk mod.
+      compiled notify "$@"
       ;;
     shep)
       load_libs
