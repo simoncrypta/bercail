@@ -1,0 +1,2881 @@
+// The bercail-shep mod (the Shep and space views) and bercail-spaces' click, against
+// tests/herdr-stub.ts and the shipped layout. Each case loads the mods afresh: Shep's
+// module keeps its config, ledger and routines between copies, as in the app.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { type El, type HerdrState, setHerdr } from "./herdr-stub.ts";
+
+const repo = join(import.meta.dirname, "..");
+const shipped = JSON.parse(readFileSync(join(repo, "bercail/layouts/bercail.json"), "utf8"));
+const keys = JSON.parse(readFileSync(join(repo, "bercail/keys.json"), "utf8"))["layout:bercail"];
+
+let Shep: any, Spaces: any;
+let find: any, viewOf: any, stackPlan: any, focusPlan: any, withView: any;
+let loadDecisions: any, cardWords: any, answerable: any, takes: any, routineWords: any;
+let herdr: HerdrState;
+let v: any;
+// Time stands still but for 50 ms per key event, as it passes for a person.
+let start: number;
+let later: number;
+let clock: () => number;
+// The window: tall enough for the panel unless a test says otherwise.
+let windowWidth: number;
+let windowHeight: number;
+let windowActive: boolean;
+
+beforeEach(async () => {
+  vi.resetModules();
+  // @ts-expect-error Herdr loads this mod as plain JavaScript.
+  const shepMod = await import("../bercail/mods/bercail-shep/main.js");
+  ({
+    default: Shep,
+    find,
+    viewOf,
+    stackPlan,
+    focusPlan,
+    withView,
+    loadDecisions,
+    cardWords,
+    answerable,
+    takes,
+    routineWords,
+  } = shepMod);
+  // @ts-expect-error Herdr loads this mod as plain JavaScript.
+  ({ default: Spaces } = await import("../bercail/mods/bercail-spaces/main.js"));
+  start = Date.now();
+  later = 0;
+  clock = () => start + later;
+  vi.spyOn(Date, "now").mockImplementation(() => clock());
+  windowWidth = 1280;
+  windowHeight = 10000;
+  windowActive = true;
+  vi.stubGlobal("window", {
+    is_window_active: () => windowActive,
+    viewport_size: () => ({ width: windowWidth, height: windowHeight }),
+  });
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  // Later copies: the first nav() of the app session already launched. A case that
+  // is that first copy calls firstCopy().
+  vi.stubGlobal("bercailShep", { launched: true });
+  setup();
+  expect.hasAssertions();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+const firstCopy = () => vi.stubGlobal("bercailShep", undefined);
+
+const calls = (name: string) => herdr.calls.filter(([n]) => n === name);
+const tick = () => new Promise((r) => setImmediate(r));
+const SHEP = (address: string, state = "live") => ({ address, state, labels: { "bercail.role": "shep" } });
+const DESK = (address: string, space: string) => ({
+  address,
+  state: "live",
+  labels: { "bercail.role": "agent", "bercail.space": space },
+});
+const SPACES = [
+  { id: "s1", tabs: [{ id: "tab1", active: true }] },
+  { id: "s2", tabs: [{ id: "tab2", active: true }] },
+];
+const PANES = [
+  { pane: "p1", tab: "tab1", terminal: "t1" },
+  { pane: "p2", tab: "tab2", terminal: "t2" },
+];
+// An element's text children.
+const strings = (e: El) => e.kids.filter((k): k is string => typeof k === "string");
+
+// hc exec finds bercail; hc run starts.
+const okExec = (..._args: any[]) => ({ code: 0, stdout: "", stderr: "" });
+function setup(state: Partial<HerdrState> = {}) {
+  herdr = setHerdr({
+    layout: structuredClone(shipped),
+    spaces: SPACES,
+    panes: PANES,
+    focused: { space: "s1", pane: "p1", terminal: "t1" },
+    terminals: [],
+    exec: okExec,
+    ...state,
+  });
+}
+const cx: any = {
+  spawn: (f: any) => f(cx),
+  notify: () => {},
+  stop_propagation: () => {},
+  timer: { every: (_ms: number, f: any) => (herdr.timers ??= []).push(f) },
+  focus_handle: () => ({ focus: () => (herdr.panelFocused = true), is_focused: () => Boolean(herdr.panelFocused) }),
+};
+function nav() {
+  const v = new Shep();
+  v.init({}, cx);
+  return v;
+}
+const runs = () => herdr.execs.filter((e) => e[1] === "run");
+const shep = SHEP("t9");
+const f = (o: any) => ({ space: "s1", pane: null, terminal: null, ...o });
+// Shep's ledger as `bercail shep question panel` prints it: one card fresh, one stale, one unknown.
+const card = (token: any, extra = {}) => ({
+  token,
+  kind: "review",
+  prompt: "LGTM to land it?",
+  options: ["LGTM", "Not yet"],
+  brief: "The guard now blocks empty secrets.",
+  recommendation: { choice: "LGTM", why: "tests pass" },
+  discussed: false,
+  createdAt: "2026-11-14T20:58:00.000Z",
+  status: "fresh",
+  reasons: [],
+  target: { repo: "/w/bercail/.git", topic: `topic-${token}`, worktree: "/w/bercail.guard", space: "sp1" },
+  change: { lines: 347, stakes: "low" },
+  ...extra,
+});
+const PANEL_VIEW = {
+  state: "/state/shep",
+  at: "2026-11-14T21:00:00.000Z",
+  cards: [
+    card("Q1@1"),
+    card("Q2@3", {
+      status: "stale",
+      reasons: ["stagedTree changed", "base changed"],
+      change: { lines: 347, stakes: "high" },
+      warnings: ["desk t9 is gone or not live at its recorded address"],
+    }),
+    card("Q3@1", {
+      kind: "planning",
+      prompt: "Which job first?",
+      options: [],
+      change: null,
+      target: { repo: "/w/app/.git", topic: "plan", worktree: "/w/app", space: null },
+      status: "unavailable",
+      reasons: ["policy unavailable; not checked"],
+    }),
+  ],
+};
+// bash -lc SCRIPT bercail-shep ARGS: the panel answers with the view; anything else succeeds.
+const panelExec =
+  (view: any, answer: any = { accepted: true }) =>
+  (cmd: any, args: any) =>
+    cmd === "bash" && /question panel/.test(args[1])
+      ? { code: 0, stdout: JSON.stringify(view), stderr: "" }
+      : cmd === "bash" && /question answer/.test(args[1])
+        ? { code: 0, stdout: JSON.stringify(answer), stderr: "" }
+        : cmd === "hc" && args[0] === "run"
+          ? { code: 0, stdout: '{"address":"t30","state":"live"}', stderr: "" }
+          : okExec();
+// Routines as `bercail routine list --json` prints them: one that emitted, one paused after
+// its failures, one running, and a bad entry.
+const ROUTINE = (name: any, extra = {}) => ({
+  name,
+  run: null,
+  command: ["~/bin/q"],
+  at: null,
+  every: "4h",
+  schedule: "every 4h",
+  errors: [],
+  state_error: null,
+  paused: false,
+  failures: 0,
+  running: false,
+  next_due: "2026-11-24T12:30:00Z",
+  last: null,
+  found: null,
+  ...extra,
+});
+const RUN = (outcome: any, extra = {}) => ({
+  id: "20261124T073000Z-41",
+  due: "2026-11-24T07:30:00Z",
+  start: "2026-11-24T07:30:00Z",
+  end: "2026-11-24T07:30:04Z",
+  outcome,
+  reason: null,
+  counts: null,
+  event: null,
+  error: null,
+  ...extra,
+});
+const ROUTINES_VIEW = {
+  at: "2026-11-24T08:00:00Z",
+  loop: { running: true, last_tick: "2026-11-24T07:59:00Z" },
+  routines: [
+    ROUTINE("cleanup", {
+      run: "cleanup",
+      command: null,
+      at: "07:30",
+      every: null,
+      schedule: "at 07:30",
+      last: RUN("emitted", { counts: { found: 5, new: 2, changed: 1 } }),
+      found: {
+        run: "20261124T073000Z-41",
+        end: "2026-11-24T07:30:04Z",
+        counts: { found: 5, new: 2, changed: 1 },
+        findings: [
+          { key: "a", title: "x's job is closed", status: "new" },
+          { key: "b", title: "y's desk is done", status: "changed" },
+          { key: "c", title: "z", status: "same" },
+          { key: "d", title: "w's card is old", status: "new" },
+          { key: "e", title: "v", status: "same" },
+        ],
+      },
+    }),
+    ROUTINE("my-check", { paused: true, failures: 3, last: RUN("failed", { error: "exit 2: no such repo" }) }),
+    ROUTINE("issues", {
+      running: true,
+      paused: true,
+      last: RUN("skipped", { reason: "quiet", counts: { found: 4, new: 0, changed: 0 } }),
+    }),
+    ROUTINE("broken", { schedule: null, errors: ["no run or command"], next_due: null, paused: null, failures: null }),
+    ROUTINE("_odd", {
+      schedule: null,
+      errors: ["a name is letters, digits, - and _, at most 64 of them"],
+      next_due: null,
+      paused: null,
+      failures: null,
+    }),
+  ],
+};
+// bash -lc SCRIPT bercail-shep ARGS: the routines' list, an ask (ok unless told to fail), else success.
+const routinesExec =
+  (view: any, ask = { code: 0, stdout: "cleanup: your request is in Shep's inbox\n", stderr: "" }) =>
+  (cmd: any, args: any) =>
+    cmd === "bash" && /routine list --json/.test(args[1])
+      ? { code: 0, stdout: JSON.stringify(view), stderr: "" }
+      : cmd === "bash" && /routine ask/.test(args[1])
+        ? ask
+        : okExec();
+const asks = () => herdr.execs.filter((e) => /routine ask/.test(e[2] ?? ""));
+const L = () => (herdr.list ??= { y: 0, view: 1000, heights: {}, laid: [] });
+// A frame: the panel renders, then Herdr lays out its cards (100 px each unless the test
+// gives a card's height in herdr.list.heights, each title and prompt 40 px) and
+// tells each its size, in window px: zoomed by the person's settings.
+const draw = (d: any) => {
+  herdr.els.length = 0;
+  d.render(cx);
+  const z = herdr.settings?.zoom ?? 1;
+  const cards = herdr.els.filter((e) => /^decision-Q\d+@\d+$/.test(e.id ?? ""));
+  L().laid = cards.map((e) => L().heights[e.id!.slice(9)] ?? 100);
+  cards.forEach((e, i) => e.on.on_size_change?.({ width: 300, height: z * L().laid[i] }, cx));
+  for (const e of herdr.els.filter((x) => (x.id ?? "").startsWith("decision-head-")))
+    e.on.on_size_change?.({ width: 280, height: z * 40 }, cx);
+  herdr.els
+    .find((e) => e.id === "decisions-root")
+    ?.on.on_size_change?.({ width: z * 300, height: z * (L().view + 40) }, cx);
+};
+const root = (): El => herdr.els.find((e) => e.id === "decisions-root")!;
+const down = (d: any, k: string, held = false) => {
+  later += 50;
+  draw(d);
+  root().on.on_key_down({ key: k, keystroke: k, is_held: held }, cx);
+};
+const up = (_d: any, k: string) => {
+  later += 50;
+  root().on.on_key_up?.({ key: k, keystroke: k }, cx);
+};
+// The person's first key in the panel, which only settles it (a press may be a repeat of a
+// key held elsewhere until the panel has seen one pressed and released).
+const settle = (d: any) => press(d, "shift");
+// A click in the panel, anywhere: it takes the keyboard. clickOn: a click on one element (its
+// press reaches the panel after it, its click comes on the release). leave(): the keyboard
+// goes elsewhere.
+const clickIn = () => {
+  root().on["on_mouse_down:left"]?.({}, cx);
+  root().on.on_window_mouse_up?.({}, cx);
+};
+const clickOn = (id: string) => {
+  const e = herdr.els.find((x) => x.id === id)!;
+  e.on["on_mouse_down:left"]?.({}, cx);
+  root().on["on_mouse_down:left"]?.({}, cx);
+  e.on.on_click?.(null, cx);
+  root().on.on_window_mouse_up?.({}, cx);
+};
+const leave = () => (herdr.panelFocused = false);
+// The panel's keyboard: keys pressed and released while it holds focus, and the frame after.
+const press = (d: any, ...keys: string[]) => {
+  for (const k of keys) {
+    down(d, k);
+    up(d, k);
+  }
+  draw(d);
+};
+// What clicks on the cards: their choices and buttons, not a card itself (a click on it chooses it).
+const clicks = () => herdr.els.filter((e) => e.on.on_click && !/^decision-Q\d+@\d+$/.test(e.id!)).map((e) => e.id);
+const answers = () => herdr.execs.filter((e) => /question answer/.test(e[2] ?? "")).map((e) => JSON.parse(e[4]));
+const texts = () => herdr.els.flatMap(strings);
+const copy = (role: string) => {
+  herdr.props = { role };
+  const c = new Shep();
+  c.init({}, cx);
+  return c;
+};
+
+it("the shipped layout opens on the Shep view, navigator on the right", async () => {
+  // The shipped layout opens on the Shep view: Shep's column shown, the work column hidden,
+  // the navigator (with its Shep row and bercail's spaces list) beside them.
+  setup();
+  expect(viewOf(shipped), "the shipped layout opens on").toBe("shep");
+  expect(find(shipped, "shep-nav")?.content?.props?.role, "the sidebar's Shep row").toBe("nav");
+  expect(find(shipped, "spaces")?.content?.mod, "the sidebar's spaces list").toBe("bercail-spaces");
+  expect(shipped.children.map((c: any) => c.id).join(), "root order").toBe("shep,sidebar,work");
+});
+
+it("launch shows the Shep view and starts Shep once, after the core lists terminals", async () => {
+  // Launch: once per app session the space view gives way to the Shep view, and Shep
+  // starts once the core lists terminals. A second copy (a mod reload) does neither.
+  firstCopy();
+  setup({ terminals: [] });
+  herdr.layout = withView(structuredClone(shipped), "space");
+  v = nav();
+  expect(calls("layout.show"), "the view changed before layout() was known").toHaveLength(0);
+  v.sync();
+  expect(viewOf(herdr.layout), "launch must show the Shep view").toBe("shep");
+  await tick();
+  expect(runs(), "Shep started before the core listed its terminals").toHaveLength(0);
+  herdr.terminals = [{ address: "t1", state: "live", labels: {} }];
+  v.sync();
+  await tick();
+  expect(runs(), "hc runs").toHaveLength(1);
+  const argv = runs()[0];
+  for (const a of ["--bg", "--no-parent", "--rm", "--name", "bercail-shep", "--label", "bercail.role=shep"]) {
+    expect(argv, `hc run lacks ${a}: ${argv}`).toContain(a);
+  }
+  expect(/--token|--password|--url/.test(argv.join(" ")), "Shep passes credentials").toBeFalsy();
+  const script = argv[argv.indexOf("-lc") + 1];
+  expect(script, "Shep runs bercail shep run").toMatch(/exec bercail shep run$/);
+  expect(argv.at(-1), "the script is hc run's command").toBe(script);
+  herdr.layout = withView(herdr.layout, "space");
+  herdr.execs = [];
+  v = nav();
+  v.sync();
+  v.sync();
+  await tick();
+  expect(viewOf(herdr.layout), "a second copy switches no view").toBe("space");
+  expect(runs(), "a second copy starts no Shep").toEqual([]);
+});
+
+it("one Shep: a live one is reused, a racing start is quiet, no bercail starts nothing", async () => {
+  // A live Shep is found by its label: no second start. A start that races one the list
+  // doesn't show yet (hc: name_taken) is no error. Missing bercail starts nothing.
+  for (const [label, state, wantRun, wantNote] of [
+    ["live", { terminals: [SHEP("t9")] }, false, false],
+    [
+      "name_taken",
+      {
+        exec: (c: any, a: any) =>
+          a[0] === "run" ? { code: 1, stdout: "", stderr: '{"error":{"kind":"name_taken"}}' } : okExec(c, a),
+      },
+      true,
+      false,
+    ],
+    [
+      "missing",
+      { exec: (_c: any, a: any) => ({ code: a[0] === "exec" ? 1 : 0, stdout: "", stderr: "" }) },
+      false,
+      false,
+    ],
+  ] as [string, Partial<HerdrState>, boolean, boolean][]) {
+    firstCopy();
+    setup({ terminals: [{ address: "t1", state: "live", labels: {} }], ...state });
+    v = nav();
+    v.sync();
+    await tick();
+    expect(Boolean(runs().length), `${label}: hc run ${JSON.stringify(herdr.execs)}`).toBe(wantRun);
+    expect(Boolean(herdr.notes?.length), `${label}: notes ${JSON.stringify(herdr.notes)}`).toBe(wantNote);
+  }
+});
+
+it("Start Shep runs bercail shep run (Pi), with no runtime choice", async () => {
+  // Stopped, the view offers Start Shep alone and says it runs on Pi; it reads no
+  // config and passes nothing to bercail shep run. `script` is the launch command,
+  // captured here because this case does not share the launch case's process.
+  firstCopy();
+  setup({ terminals: [{ address: "t1", state: "live", labels: {} }] });
+  v = nav();
+  v.sync();
+  await tick();
+  const launched = runs()[0];
+  const script = launched[launched.indexOf("-lc") + 1];
+  expect(script.endsWith("exec bercail shep run"), "launch script").toBeTruthy();
+  firstCopy();
+  setup({ terminals: [{ address: "t1", state: "live", labels: {} }], props: { role: "empty" } });
+  const empty = new Shep();
+  empty.init({}, cx);
+  await tick();
+  herdr.els.length = 0;
+  empty.render(cx);
+  expect(
+    herdr.els.map((e) => e.id),
+    "a runtime choice",
+  ).not.toContain("shep-setup");
+  expect(texts(), "the stopped view").toContain("Runs Shep on Pi, in its own session.");
+  herdr.els.find((e) => e.id === "shep-start").on.on_click(null, cx);
+  await tick();
+  expect(runs().at(-1)?.at(-1), "Start Shep's command").toBe(script);
+});
+
+it("with a backend, Shep is looked for and started on it, in its home", async () => {
+  // [herdr] backend = "box": hc asks box whether bercail is there and starts Shep there,
+  // with no --cwd (hc uses box's home; this computer's home means nothing there). A Shep
+  // on this computer is not that one; a live box/ Shep is reused.
+  const BOX = { "/home/me/.config/bercail/config.toml": '[herdr]\nbackend = "box" # bercail runs there\n' };
+  firstCopy();
+  setup({ files: BOX, terminals: [SHEP("t9"), { address: "box/t1", state: "live", labels: {} }] });
+  v = nav();
+  v.sync();
+  for (let i = 0; i < 4; i++) await tick();
+  const probe = herdr.execs.find((e) => e[1] === "exec");
+  expect(probe?.slice(0, 5), "bercail is looked for on box").toEqual(["hc", "exec", "--on", "box", "bash"]);
+  const argv = runs()[0] ?? [];
+  expect(argv[argv.indexOf("--on") + 1], "Shep must start on box").toBe("box");
+  expect(argv, "no --cwd from this computer").not.toContain("--cwd");
+  firstCopy();
+  setup({ files: BOX, terminals: [SHEP("box/t4")] });
+  v = nav();
+  v.sync();
+  for (let i = 0; i < 4; i++) await tick();
+  expect(runs(), "box's Shep is live").toHaveLength(0);
+  // box answers that it has no bercail: the view says where it looked.
+  firstCopy();
+  setup({ files: BOX, terminals: [], props: { role: "empty" }, exec: () => ({ code: 1, stdout: "", stderr: "" }) });
+  const empty = new Shep();
+  empty.init({}, cx);
+  for (let i = 0; i < 4; i++) await tick();
+  herdr.els.length = 0;
+  empty.render(cx);
+  expect(
+    herdr.els.some((e) => strings(e).includes("bercail is not installed on box")),
+    "the missing view must name box",
+  ).toBeTruthy();
+});
+
+it("a desk on the backend: the keyboard comes back to it, and Show in space finds its space", async () => {
+  // box/t5's bercail.space=sp1 is written on box: here its space is box/sp1.
+  const DESKBOX = DESK("box/t5", "sp1");
+  const SP = [{ id: "box/sp1", name: "far", tabs: [{ id: "box/tab1", active: true }] }];
+  setup({
+    spaces: SP,
+    panes: [{ pane: "box/p1", tab: "box/tab1", terminal: "box/t1" }],
+    terminals: [shep, DESKBOX],
+    focused: f({ space: "box/sp1", terminal: "box/t5" }),
+  });
+  herdr.layout = withView(herdr.layout, "space");
+  v = nav();
+  v.sync();
+  v.sync();
+  herdr.layout = withView(herdr.layout, "shep");
+  herdr.focused = f({ space: "box/sp1", pane: "box/p1" });
+  v.sync();
+  herdr.layout = withView(herdr.layout, "space");
+  herdr.calls = [];
+  v.sync();
+  expect(calls("pane.focus").at(-1)?.[1], "back on box's desk").toEqual({ terminal: "box/t5" });
+  setup({ spaces: SP, terminals: [DESKBOX], props: { role: "modal", terminal: "box/t5", overlay: "o1" } });
+  v = nav();
+  herdr.els.length = 0;
+  v.render(cx);
+  const show = herdr.els.find((e) => e.id === "modal-space");
+  expect(show, "the desk's dialog has no Show in space").toBeTruthy();
+  show.on.on_click();
+  expect(calls("space.select")[0]?.[1], "Show in space").toEqual({ id: "box/sp1" });
+});
+
+it("a failed start keeps its error under Start Shep when another copy checks for bercail", async () => {
+  // hc run refuses; the stopped view says why. A copy that opens later checks for bercail
+  // again, which must not wipe that error.
+  firstCopy();
+  setup({
+    terminals: [{ address: "t1", state: "live", labels: {} }],
+    props: { role: "empty" },
+    exec: (_c, a) => (a[0] === "run" ? { code: 1, stdout: "", stderr: "no room for Shep" } : okExec()),
+  });
+  const empty = new Shep();
+  empty.init({}, cx);
+  await tick();
+  herdr.els.length = 0;
+  empty.render(cx);
+  herdr.els.find((e) => e.id === "shep-start").on.on_click(null, cx);
+  for (let i = 0; i < 4; i++) await tick();
+  new Shep().init({}, cx);
+  for (let i = 0; i < 4; i++) await tick();
+  herdr.els.length = 0;
+  empty.render(cx);
+  expect(
+    herdr.els.some((e) => strings(e).includes("no room for Shep")),
+    "the start's error is gone after another copy checked",
+  ).toBeTruthy();
+});
+
+it("Shep's block is added once, selected after, dropped when Shep ends", async () => {
+  // Shep's block: added once (already shown), selected after, dropped when Shep ends,
+  // never added again for the same terminal.
+  setup({ terminals: [SHEP("t9")] });
+  let added = new Set();
+  let tree = structuredClone(shipped);
+  let plan = stackPlan(tree, SHEP("t9"), added);
+  const stack = (t: any) => find(t, "shep-stack");
+  expect(stack(plan.set)?.active, "added, shown").toBe("shep-t9");
+  expect(find(plan.set, "shep-t9")?.content?.terminal, "added").toBe("t9");
+  added.add(plan.added);
+  tree = plan.set;
+  expect(
+    Object.keys(stackPlan(structuredClone(tree), SHEP("t9"), added)),
+    "a shown block must not change again",
+  ).toHaveLength(0);
+  stack(tree).active = "shep-empty";
+  expect(stackPlan(structuredClone(tree), SHEP("t9"), added).select, "a hidden block must be selected").toBe("shep-t9");
+  plan = stackPlan(structuredClone(tree), null, added);
+  expect(stack(plan.set), "dropped").toMatchObject({ active: "shep-empty", children: [{ id: "shep-empty" }] });
+  expect(stack(plan.set).children, "dropped").toHaveLength(1);
+  const dropped = structuredClone(shipped);
+  expect(
+    Object.keys(stackPlan(dropped, SHEP("t9"), added)),
+    "a block the app dropped must not be added again",
+  ).toHaveLength(0);
+  plan = stackPlan(structuredClone(shipped), SHEP("t10"), added);
+  expect(find(plan.set, "shep-t10")?.content?.terminal, "a new Shep's block").toBe("t10");
+});
+
+it("adding Shep's block keeps a view switch on its way", async () => {
+  // A layout.set while a view switch is on its way carries that view.
+  setup({ terminals: [SHEP("t9")] });
+  v = nav();
+  v.show("space");
+  herdr.layout = withView(herdr.layout, "shep"); // the switch hasn't landed
+  v.sync();
+  const [[, set]] = calls("layout.set");
+  expect(viewOf(set.layout), "layout.set undid a view switch on its way").toBe("space");
+});
+
+it("the keyboard follows the view and comes back where it was", async () => {
+  // The keyboard: into Shep in the Shep view (once its block is there); back where it
+  // was in the space when the space view comes back, else the shown tab's first pane.
+  setup();
+  expect(focusPlan("shep", "space", f({ pane: "p1" }), shep, true, null, PANES, SPACES[0]), "into Shep").toEqual({
+    terminal: "t9",
+  });
+  expect(
+    focusPlan("shep", "space", f({ pane: "p1" }), shep, false, null, PANES, SPACES[0]),
+    "not before its block",
+  ).toEqual(null);
+  expect(
+    focusPlan("shep", "shep", f({ terminal: "t9" }), shep, true, null, PANES, SPACES[0]),
+    "already on Shep",
+  ).toEqual(null);
+  expect(
+    focusPlan("space", "shep", f({ terminal: "t9" }), shep, true, { terminal: "t5" }, PANES, SPACES[0]),
+    "back to the desk",
+  ).toEqual({ terminal: "t5" });
+  expect(
+    focusPlan("space", "shep", f({ pane: "p1" }), shep, true, { terminal: "t5" }, PANES, SPACES[0]),
+    "over the app's own pick",
+  ).toEqual({ terminal: "t5" });
+  expect(
+    focusPlan("space", "shep", f({ terminal: "t9" }), shep, true, { pane: "gone" }, PANES, SPACES[0]),
+    "a closed pane",
+  ).toEqual({ pane: "p1" });
+  expect(
+    focusPlan("space", "shep", f({ pane: "p1" }), shep, true, { pane: "p1" }, PANES, SPACES[0]),
+    "already there",
+  ).toEqual(null);
+  expect(
+    focusPlan("space", "space", f({ pane: "p1" }), shep, true, { terminal: "t5" }, PANES, SPACES[0]),
+    "the person moved it",
+  ).toEqual(null);
+});
+
+it("a round trip through Shep puts the keyboard back on the desk", async () => {
+  // The nav copy remembers where the keyboard was in each space, desks too, while the
+  // space view stays.
+  setup({ terminals: [shep, DESK("t5", "s1")], focused: f({ terminal: "t5" }) });
+  herdr.layout = withView(herdr.layout, "space");
+  v = nav();
+  v.sync();
+  v.sync();
+  herdr.layout = withView(herdr.layout, "shep");
+  herdr.focused = f({ pane: "p1" }); // the app moved it
+  v.sync();
+  herdr.layout = withView(herdr.layout, "space");
+  herdr.calls = [];
+  v.sync();
+  expect(calls("pane.focus").at(-1)?.[1], "desk restored after a round trip").toEqual({ terminal: "t5" });
+});
+
+it("Ctrl+Shift+H toggles the views; the Shep row comes back to Shep", async () => {
+  // Keys: toggle flips the views; the Shep row's click shows Shep.
+  setup({ terminals: [shep] });
+  v = nav();
+  await v.command("toggle");
+  expect(viewOf(herdr.layout), "toggle from Shep").toBe("space");
+  await v.command("toggle");
+  expect(viewOf(herdr.layout), "toggle back").toBe("shep");
+  herdr.layout = withView(herdr.layout, "space");
+  herdr.els.length = 0;
+  v.render(cx);
+  herdr.els.find((e) => e.id === "shep-row").on.on_click();
+  expect(viewOf(herdr.layout), "the Shep row must show Shep").toBe("shep");
+  expect(
+    herdr.els.some((e) => strings(e).includes("Ctrl+Shift+H")),
+    "the Back to Shep row must hint Ctrl+Shift+H",
+  ).toBeTruthy();
+  expect(keys["ctrl-shift-h"], "Ctrl+Shift+H must toggle the views").toBe("bercail-shep.toggle");
+});
+
+it("every bercail key reaches one shown mod copy in the Shep view and in the space view", async () => {
+  // Every mod key reaches exactly one shown copy that takes commands, in both views: a
+  // hidden copy gets no keys (the desk's header is in the hidden work column in the Shep
+  // view; its `keys` copy in the Shep column takes them there).
+  const shown = (n: any, out: any[] = []) => {
+    if (!n || n.hidden) return out;
+    if (n.content?.mod) out.push(n.content);
+    for (const c of n.children ?? []) if (n.type !== "stack" || c.id === n.active) shown(c, out);
+    return out;
+  };
+  const TAKES: Record<string, string[]> = {
+    "bercail-desk": ["header", "keys"],
+    "bercail-shep": ["nav"],
+    "bercail-review": [],
+  };
+  for (const view of ["shep", "space"]) {
+    const copies = shown(withView(structuredClone(shipped), view));
+    for (const [key, action] of Object.entries<string>(keys)) {
+      const mod = action.split(".")[0];
+      if (!(mod in TAKES)) continue;
+      const n = copies.filter(
+        (c) => c.mod === mod && TAKES[mod].includes(c.props?.role ?? (mod === "bercail-shep" ? "nav" : "header")),
+      ).length;
+      expect(n, `${view} view: ${key} (${action}) reaches ${n} copies of ${mod}`).toBe(1);
+    }
+  }
+  // Ctrl(+Shift)+Up/Down stay the program's: Pi jumps between prompts with them.
+  for (const k of ["ctrl-up", "ctrl-down", "ctrl-shift-up", "ctrl-shift-down"])
+    expect(keys[k], `${k} is bound: ${keys[k]}`).toBeFalsy();
+});
+
+it("a desk key in the Shep view shows the space view, then reaches the desk after the keyboard", async () => {
+  // A desk key from the Shep view shows the space view, then replays to the desk once the
+  // keyboard is back in the space, so a key that moves it (an agent) has the last word.
+  setup({ terminals: [shep], focused: f({ terminal: "t9" }) });
+  herdr.layout = withView(herdr.layout, "shep");
+  v = nav();
+  v.sync();
+  v.view = "shep";
+  v.back.s1 = { pane: "p1" };
+  herdr.calls = [];
+  await v.command("desk:agent-next");
+  expect(viewOf(herdr.layout), "a desk key must show the space view").toBe("space");
+  expect(calls("bercail-desk.agent-next"), "the desk key went out before the space view showed").toHaveLength(0);
+  v.sync();
+  const order = herdr.calls.map(([n]) => n).filter((n) => n === "pane.focus" || n.startsWith("bercail-desk."));
+  expect(order, "keyboard back, then the key").toEqual(["pane.focus", "bercail-desk.agent-next"]);
+  v.sync();
+  expect(calls("bercail-desk.agent-next"), "the key was replayed twice").toHaveLength(1);
+  // In the space view the key goes straight on; a switch that never showed drops it.
+  herdr.calls = [];
+  await v.command("desk:space-prev");
+  expect(
+    herdr.calls.map(([n]) => n),
+    "space view: straight to the desk",
+  ).toEqual(["bercail-desk.space-prev"]);
+  herdr.layout = withView(herdr.layout, "shep");
+  v.sync();
+  await v.command("desk:review");
+  herdr.layout = withView(herdr.layout, "shep"); // the switch never landed
+  v.pending.at -= 3000;
+  v.sync();
+  herdr.layout = withView(herdr.layout, "space");
+  v.sync();
+  expect(calls("bercail-desk.review"), "a key whose view switch never showed must not replay later").toHaveLength(0);
+});
+
+it("Ctrl+Space opens Herdr's Go to… search; from Shep, over the space view", async () => {
+  // Ctrl+Space opens Herdr's own Go to… search (the picker mod), never Shep. In the space
+  // view at once; from the Shep view over the space view, after the keyboard is back,
+  // so the space picked there is the one that shows.
+  expect(keys["ctrl-space"], "Ctrl+Space is").toBe("bercail-shep.goto");
+  setup({ terminals: [shep], focused: f({ pane: "p1" }) });
+  herdr.layout = withView(herdr.layout, "space");
+  v = nav();
+  v.sync();
+  herdr.calls = [];
+  await v.command("goto");
+  expect(herdr.calls, "space view: the picker at once").toEqual([["mod.open", { name: "picker" }]]);
+  herdr.layout = withView(herdr.layout, "shep");
+  herdr.focused = f({ terminal: "t9" });
+  v.sync();
+  herdr.calls = [];
+  await v.command("goto");
+  expect(viewOf(herdr.layout), "Ctrl+Space from Shep must leave the Shep view").toBe("space");
+  expect(calls("mod.open"), "the picker opened before the space view showed").toHaveLength(0);
+  v.sync();
+  expect(
+    herdr.calls.map(([n]) => n).filter((n) => n === "pane.focus" || n === "mod.open"),
+    "keyboard back, then the picker",
+  ).toEqual(["pane.focus", "mod.open"]);
+  expect(calls("mod.open")[0][1], "the native picker").toEqual({ name: "picker" });
+});
+
+it("the dialog's bar closes back to where the keyboard was, or shows the space", async () => {
+  // The agent dialog's bar: close puts the keyboard back; "Show in space" goes there.
+  setup({
+    terminals: [{ address: "t6", state: "live", labels: {} }],
+    spaces: [{ id: "s2", name: "two", tabs: [] }],
+    props: { role: "modal", terminal: "t6", overlay: "o1", back: { pane: "p1", terminal: "t1" } },
+  });
+  v = nav();
+  await v.close();
+  expect(calls("pane.focus").at(-1)?.[1], "close restores").toEqual({ pane: "p1" });
+  herdr.calls = [];
+  herdr.terminals[0].labels = { "bercail.space": "s2" };
+  herdr.els.length = 0;
+  v.render(cx);
+  herdr.els.find((e) => e.id === "modal-space").on.on_click();
+  await v.close();
+  const names = herdr.calls.map(([n]) => n).join();
+  expect(names, "Show in space ran").toBe("closeOverlay,space.select,layout.hide,layout.show,agent.focus");
+  expect(viewOf(herdr.layout), "Show in space must show the space view").toBe("space");
+});
+
+it("clicking a space shows it in the space view; other layouts only select", async () => {
+  // bercail-spaces: a click on a space selects it and shows the space view; while Shep
+  // shows, no space reads as selected.
+  setup({ spaces: [{ id: "s1", name: "one", tabs: [], active: true, machine: null }] });
+  const sp = new Spaces();
+  sp.init({}, cx);
+  herdr.els.length = 0;
+  sp.render(cx);
+  const rowEl = herdr.els.find((e) => e.id === "space-s1");
+  rowEl.on["on_mouse_down:left"]();
+  rowEl.on["on_mouse_up:left"](null, cx);
+  expect(calls("space.select"), "a click on the space").toEqual([["space.select", { id: "s1" }]]);
+  expect(viewOf(herdr.layout), "a click on the space").toBe("space");
+  // Herdr's own layouts have no Shep view: the click only selects.
+  setup({ layout: { id: "root", children: [{ id: "sidebar", size: { px: 268 } }] } });
+  rowEl.on["on_mouse_down:left"]();
+  rowEl.on["on_mouse_up:left"](null, cx);
+  expect([...calls("layout.hide"), ...calls("layout.show")], "a layout without the views").toEqual([]);
+});
+
+it("the Decisions panel shows each decision's brief, Shep's pick, its state and times, with a picker only when fresh", async () => {
+  // Cards from a fixed ledger: the space as Herdr names it, size and stakes, the ask, Shep's
+  // brief and recommendation, the choices, stale and unknown said plainly, and the times.
+  setup({ exec: panelExec(PANEL_VIEW), spaces: [{ id: "sp1", name: "Guard-empty-secret_Bercail", tabs: [] }] });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  herdr.els.length = 0;
+  d.render(cx);
+  const all = texts();
+  for (const want of [
+    "Guard-empty-secret_Bercail, 347 lines, high-stakes",
+    "LGTM to land it?",
+    "The guard now blocks empty secrets.",
+    "Shep recommends LGTM: tests pass",
+    "1 LGTM ★",
+    "2 Not yet",
+    "Answer LGTM",
+    "open",
+    "stale",
+    "Changed since Shep asked: the staged change, the base. Shep must ask again.",
+    "Warning: desk t9 is gone or not live at its recorded address.",
+    "app",
+    "unknown",
+    "Can't check it now: the repo's policy could not be read.",
+    "No choices: answer Shep in chat.",
+  ])
+    expect(all, `missing "${want}" in ${JSON.stringify(all)}`).toContain(want);
+  expect(
+    all.some((x) => x.startsWith("3 waiting on you")),
+    "no count in",
+  ).toBeTruthy();
+  expect(all, "the asked time").toContainEqual(expect.stringMatching(/^asked (2026-11-14 )?\d\d:\d\d$/));
+  expect(all, "the checked time").toContainEqual(expect.stringMatching(/^checked (2026-11-14 )?\d\d:\d\d$/));
+  // Tokens are the ledger's keys, never something to read.
+  expect(
+    all.some((x) => /Q\d+@\d+/.test(x)),
+    "a token is shown",
+  ).toBeFalsy();
+  // Only the fresh card's choices and answer click; a stale card discusses, asks again or closes, an unknown one discusses or closes.
+  expect(clicks(), "card buttons").toEqual([
+    "decision-choice-Q1@1-0",
+    "decision-choice-Q1@1-1",
+    "decision-discuss-Q1@1",
+    "decision-close-Q1@1",
+    "decision-accept-Q1@1",
+    "decision-discuss-Q2@3",
+    "decision-reask-Q2@3",
+    "decision-close-Q2@3",
+    "decision-discuss-Q3@1",
+    "decision-close-Q3@1",
+  ]);
+  // A space Herdr no longer shows is said so.
+  expect(cardWords(card("Q4@1", { change: { lines: 347, stakes: "high" } }), []).title, "closed space").toEqual(
+    "bercail.guard (its space is closed), 347 lines, high-stakes",
+  );
+  // A desk problem is a warning on a card that can still be answered.
+  const warned = card("Q5@1", { warnings: ["no desk: bound to the repo and issue only"] });
+  expect([cardWords(warned).word, cardWords(warned).warnings, answerable(warned)], "a warned card").toEqual([
+    "open",
+    ["Warning: no desk: bound to the repo and issue only."],
+    true,
+  ]);
+});
+
+it("a card bound to a trail links the trail's page; a card bound to a beads issue has no link", async () => {
+  const url = "https://entire.com/et/lab/-/trails/7";
+  const view = { ...PANEL_VIEW, cards: [card("Q1@1", { target: { ...card("Q1@1").target, url } }), card("Q2@1")] };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  herdr.els.length = 0;
+  d.render(cx);
+  expect(
+    herdr.els.filter((e) => e.id?.startsWith("decision-trail-")).map((e) => e.id),
+    "trail links",
+  ).toEqual(["decision-trail-Q1@1"]);
+  const opened: any[] = [];
+  herdr.els
+    .find((e) => e.id === "decision-trail-Q1@1")
+    .on.on_click(null, { ...cx, open_url: (u: any) => opened.push(u) });
+  expect(opened, "Open trail").toEqual([url]);
+  expect(answers(), "opening the trail answers nothing").toEqual([]);
+});
+
+it("a land card the person shipped shows how far its chain got, offers no choice, and counts as waiting on no one", async () => {
+  const land = (token: any, landing: any) =>
+    card(token, { kind: "land", options: ["Ship it", "Not yet"], status: "landing", landing });
+  const view = {
+    ...PANEL_VIEW,
+    cards: [
+      land("Q1@1", { step: null, detail: null, at: null }),
+      land("Q2@1", { step: "ci", detail: "waiting for CI (1 of 2 runs passed)", at: "2026-11-14T12:00:00Z" }),
+      card("Q3@1"),
+    ],
+  };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  herdr.els.length = 0;
+  d.render(cx);
+  const all = texts();
+  for (const want of [
+    "You shipped it. Picked; waiting for its worker to start.",
+    "You shipped it. Landing, at its ci step: waiting for CI (1 of 2 runs passed). Shep tells you how it ends.",
+  ])
+    expect(all, `missing "${want}" in ${JSON.stringify(all)}`).toContain(want);
+  expect(cardWords(view.cards[1]).word, "its state").toEqual("landing");
+  expect(answerable(view.cards[1]), "no pick on a landing card").toEqual(false);
+  expect(
+    clicks().filter((id) => /Q[12]@1/.test(id) && !id.includes("discuss")),
+    "no choice or answer button on a landing card",
+  ).toEqual([]);
+  expect(
+    all.some((x) => x.startsWith("1 waiting on you")),
+    "a landing card counts as waiting",
+  ).toBeTruthy();
+});
+
+it("a push question's card names the choice that approves the push, its remote and its refs", async () => {
+  const push = {
+    approves: "Push it",
+    remote: "origin",
+    refs: ["refs/heads/master"],
+    url: "git@example.invalid:team/app.git",
+  };
+  const view = { ...PANEL_VIEW, cards: [card("Q1@1", { push }), card("Q2@1")] };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  herdr.els.length = 0;
+  d.render(cx);
+  const line =
+    'Picking "Push it" lets Shep push the answered commit to origin (git@example.invalid:team/app.git): refs/heads/master, once.';
+  expect(
+    texts().filter((x) => x.startsWith("Picking ")),
+    "only the push card says what it approves",
+  ).toEqual([line]);
+  expect(cardWords(card("Q2@1")).push, "no push line without a push").toEqual(null);
+  // A push of a policy change says it trusts the new file, by its hash.
+  const trusts = cardWords(card("Q3@1", { push: { ...push, policyTrust: "ab".repeat(32) } })).push;
+  expect(trusts, "the trust it carries").toEqual(
+    `${line} Once it is on the trunk, it trusts the commit's .bercail/policy.toml, sha256 ${"ab".repeat(32)}, as bercail policy trust would.`,
+  );
+  // A release card names the one commit it pushes, whatever its checkout's HEAD.
+  const commit = "c".repeat(40);
+  expect(
+    cardWords(card("Q4@1", { push: { ...push, refs: ["refs/tags/v1.0.0"], commit } })).push,
+    "the commit a release card tags",
+  ).toEqual(
+    `Picking "Push it" lets Shep push commit ${commit} to origin (git@example.invalid:team/app.git): refs/tags/v1.0.0, once.`,
+  );
+});
+
+it("Enter answers with Shep's pick, keys move between cards and choices, and a stale card answers nothing", async () => {
+  setup({ terminals: [shep], exec: panelExec(PANEL_VIEW) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  // A click on a choice selects it and puts the keyboard in the panel; it records nothing.
+  herdr.els.length = 0;
+  d.render(cx);
+  herdr.els.find((e) => e.id === "decision-choice-Q1@1-1").on.on_click(null, cx);
+  expect(herdr.panelFocused, "a click in the panel must give it the keyboard").toBeTruthy();
+  expect(answers(), "a choice click alone").toEqual([]);
+  press(d, "1", "enter");
+  await tick();
+  press(d, "right", "enter");
+  await tick();
+  press(d, "left", "2", "enter");
+  await tick();
+  expect(
+    answers().map((a) => [a.token, a.choice, a.source]),
+    "answers",
+  ).toEqual([
+    ["Q1@1", "LGTM", "panel picker"],
+    ["Q1@1", "Not yet", "panel picker"],
+    ["Q1@1", "Not yet", "panel picker"],
+  ]);
+  expect(new Set(answers().map((a) => a.requestId)).size, "each pick needs its own request id").toBe(3);
+  // The stale card and the card with no choices: Enter and number keys record nothing.
+  herdr.execs = [];
+  press(d, "down", "1", "enter", "down", "enter");
+  await tick();
+  expect(answers(), "answers from a stale or choiceless card").toEqual([]);
+  // d discusses the card the keys are on.
+  press(d, "d");
+  await tick();
+  const run = herdr.execs.find((e) => e[0] === "hc" && e[1] === "run");
+  expect(run, "d discusses the selected card").toContain("bercail.question=Q3@1");
+  // A refused pick says why on the panel.
+  setup({ terminals: [shep], exec: panelExec(PANEL_VIEW, { accepted: false, reason: "question is answered" }) });
+  const d2 = copy("decisions");
+  await tick();
+  settle(d2);
+  press(d2, "down", "enter");
+  for (let i = 0; i < 5; i++) await tick();
+  herdr.els.length = 0;
+  d2.render(cx);
+  expect(texts(), "no refusal shown").toContain("Not recorded: question is answered.");
+});
+
+it("the Decisions panel shows when it has the keyboard and lists only the keys the selected card takes; Esc gives the keyboard to Shep", async () => {
+  clock = () => Date.parse("2026-11-14T21:00:00.000Z") + later; // the default's deadline has passed
+  const past = "2026-11-14T20:30:00.000Z";
+  const view = {
+    ...PANEL_VIEW,
+    cards: [
+      card("Q1@1"),
+      card("Q2@3", { status: "stale", reasons: ["base changed"] }),
+      card("Q4@1", { kind: "planning", deadline: past, defaulted: { choice: "LGTM", at: past } }),
+      card("Q5@1", {
+        kind: "guard",
+        options: ["Allow", "Deny"],
+        recommendation: null,
+        status: "stale",
+        guard: { expires: past, defaults: false },
+      }),
+      card("Q6@1", {
+        kind: "planning",
+        options: [...Array(10)].map((_, i) => `o${i + 1}`),
+        recommendation: { choice: "o1", why: "first" },
+      }),
+    ],
+  };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  const shown = () => {
+    herdr.els.length = 0;
+    d.render(cx);
+    const by = (id: any) => herdr.els.find((e) => e.id === id).styles.border_color?.[0];
+    return { root: by("decisions-root"), q1: by("decision-Q1@1"), q2: by("decision-Q2@3"), texts: texts() };
+  };
+  const hint = (first: any, label: any) => {
+    const all = shown().texts;
+    const want = [first, "d discuss · x close · ↑↓ card · Esc Shep"].filter(Boolean);
+    const at = all.indexOf("keys");
+    expect(all.slice(at + 2, at + 2 + want.length), label).toEqual(want); // after "keys" and the checked time
+  };
+  // Without the keyboard: no accent, no solid card border, and how to get the keys.
+  let s: any = shown();
+  expect([s.root, s.q1, s.q2], "borders without the keyboard").toEqual(["background", "border", "border"]);
+  expect(s.texts, "unfocused hint").toContain("Click a card to use keys");
+  expect(s.texts, "unfocused hint").not.toContainEqual(expect.stringMatching(/Esc|Enter /));
+  // A click in the panel gives it the keyboard and redraws it at once.
+  let redraws = 0;
+  const counting = { ...cx, notify: () => redraws++ };
+  const look = () => herdr.timers.forEach((f: any) => f(counting));
+  look();
+  expect(redraws, "a redraw with nothing changed").toEqual(0);
+  herdr.els.find((e) => e.id === "decisions-root").on["on_mouse_down:left"]({}, counting);
+  expect([herdr.panelFocused, redraws], "a press in the panel: nothing moves yet").toEqual([true, 0]);
+  look();
+  expect(redraws, "no redraw while the button is down").toEqual(0);
+  herdr.els.find((e) => e.id === "decisions-root").on.on_window_mouse_up({}, counting);
+  expect(redraws, "the release").toEqual(1);
+  // With it: an accent top edge, the chosen card solid (the first key only settles the
+  // panel; ↓ chooses Q1), and its keys, then any card's.
+  settle(d);
+  press(d, "down");
+  s = shown();
+  expect([s.root, s.q1, s.q2], "borders with the keyboard").toEqual(["accent", "solid", "border"]);
+  expect(s.texts, "focused header").toContain("keys");
+  expect(s.texts, "focused header").not.toContain("Click a card to use keys");
+  // Enter names no choice: a label can be any length, and the card shows the pick.
+  hint("Enter answer · 1-2 choice", "a fresh card");
+  // A stale card takes no pick, only Ask again.
+  press(d, "down");
+  s = shown();
+  expect([s.q1, s.q2], "the selection moved").toEqual(["border", "solid"]);
+  hint("a ask again", "a stale card");
+  press(d, "down");
+  hint("1-2 choice · o OK · r reverse", "a fresh default");
+  // A stale guard card: Enter on Deny only.
+  press(d, "down");
+  hint("1-2 choice", "a guard card on no choice");
+  press(d, "2");
+  hint("Enter answer · 1-2 choice", "a guard card on Deny");
+  press(d, "1");
+  hint("1-2 choice", "a guard card on Allow");
+  // Past nine choices, the digits reach the first nine and the arrows the rest.
+  press(d, "down");
+  hint("Enter answer · ←→ 1-9 choice", "ten choices");
+  // While a record is on its way, nothing else records.
+  press(d, "enter");
+  s = shown().texts;
+  expect(s, "hint while recording").toEqual(
+    expect.arrayContaining(["←→ 1-9 choice", "d discuss · ↑↓ card · Esc Shep"]),
+  );
+  expect(s, "hint while recording").not.toContainEqual(expect.stringMatching(/^Enter/));
+  for (let i = 0; i < 5; i++) await tick();
+  // Esc puts the keyboard in Shep's terminal, as the Shep view does.
+  herdr.calls = [];
+  press(d, "escape");
+  expect(calls("pane.focus"), "Esc").toEqual([["pane.focus", { terminal: "t9" }]]);
+  // Herdr does not redraw a mod the keyboard left (a click in Shep, Esc): the panel looks.
+  redraws = 0;
+  look();
+  expect(redraws, "a redraw while the panel still has the keyboard").toEqual(0);
+  herdr.panelFocused = false;
+  look();
+  expect(redraws, "no redraw once the keyboard left").toEqual(1);
+  expect(shown().texts, "the cue stays after the keyboard left").toContain("Click a card to use keys");
+  // With no Shep, Esc has nowhere to go and is not offered.
+  herdr.terminals = [];
+  herdr.panelFocused = true;
+  herdr.calls = [];
+  press(d, "escape");
+  expect(calls("pane.focus"), "Esc with no Shep").toEqual([]);
+  expect(
+    shown().texts.some((x) => x.includes("Esc")),
+    "Esc offered with no Shep",
+  ).toBeFalsy();
+});
+
+it("a card with no recommendation waits for a pick before Enter answers", async () => {
+  const view = { ...PANEL_VIEW, cards: [card("Q1@1", { recommendation: null })] };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  press(d, "down", "enter");
+  await tick();
+  expect(answers(), "Enter with nothing picked").toEqual([]);
+  herdr.els.length = 0;
+  d.render(cx);
+  expect(texts(), "the answer button waits for a pick").toContain("Pick a choice");
+  expect(
+    herdr.els.find((e) => e.id === "decision-accept-Q1@1")?.on.on_click,
+    "the answer button clicks",
+  ).toBeUndefined();
+  press(d, "2", "enter");
+  await tick();
+  expect(
+    answers().map((a) => a.choice),
+    "the picked choice",
+  ).toEqual(["Not yet"]);
+});
+
+it("no card is chosen until the person chooses one, and when the chosen card leaves none is", async () => {
+  const guard = card("Q2@1", {
+    kind: "guard",
+    options: ["Allow", "Deny"],
+    recommendation: null,
+    change: null,
+    guard: { expires: "2099-01-01T00:00:00.000Z", defaults: false },
+  });
+  const view = { ...PANEL_VIEW, cards: [card("Q1@1"), guard] };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  press(d, "enter", "x");
+  await tick();
+  expect(answers(), "keys with no card chosen").toEqual([]);
+  // Q1 is chosen, then leaves on a reload: the keys do not move on to the guard card.
+  press(d, "down");
+  herdr.exec = panelExec({ ...view, cards: [guard] });
+  await loadDecisions();
+  press(d, "1", "enter", "x");
+  await tick();
+  expect(answers(), "keys after the chosen card left").toEqual([]);
+});
+
+it("a card above the chosen one leaving keeps the keys on it; moved out of view, Enter reveals it first", async () => {
+  const plan = (token: any, choice: any) =>
+    card(token, {
+      kind: "planning",
+      prompt: `Plan ${token}?`,
+      options: [choice, "Not yet"],
+      recommendation: { choice, why: "it unblocks the rest" },
+      change: null,
+    });
+  const view = { ...PANEL_VIEW, cards: [plan("Q1@1", "auth"), plan("Q2@1", "search"), plan("Q3@1", "deploy")] };
+  setup({
+    terminals: [shep],
+    exec: panelExec(view),
+    list: { y: 0, view: 300, heights: { "Q1@1": 200, "Q2@1": 200, "Q3@1": 200 }, laid: [] },
+  });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  press(d, "down", "down");
+  // Q1 leaves on a reload. Q2 moves up, above where the list is scrolled.
+  herdr.exec = panelExec({ ...view, cards: view.cards.slice(1) });
+  await loadDecisions();
+  herdr.scrolls = [];
+  press(d, "enter");
+  await tick();
+  expect([answers(), herdr.scrolls], "the first Enter after Q1 left").toEqual([[], [0]]);
+  press(d, "enter");
+  await tick();
+  expect(
+    answers().map((a) => [a.token, a.choice]),
+    "the second Enter",
+  ).toEqual([["Q2@1", "search"]]);
+});
+
+it("a move reveals the card it reaches; a recording key on a card out of view reveals it and records nothing", async () => {
+  const view = { ...PANEL_VIEW, cards: [card("Q1@1"), card("Q2@1"), card("Q3@1")] };
+  setup({
+    terminals: [shep],
+    exec: panelExec(view),
+    list: { y: 0, view: 300, heights: { "Q1@1": 200, "Q2@1": 200, "Q3@1": 200 }, laid: [] },
+  });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  // ↓ chooses the first card, then the next, and asks Herdr to show each one.
+  press(d, "down", "down", "enter");
+  await tick();
+  expect([herdr.scrolls, herdr.list.y, answers().map((a) => a.token)], "↓ ↓ Enter").toEqual([[0, 1], 108, ["Q2@1"]]);
+  // The wheel or the scrollbar moves the list off Q2: Enter, x, o, r and a only reveal it.
+  for (const k of ["enter", "x", "o", "r", "a"]) {
+    herdr.execs = [];
+    herdr.scrolls = [];
+    herdr.list.y = 0;
+    press(d, k);
+    await tick();
+    expect([answers(), herdr.scrolls, herdr.list.y], `${k} with Q2 out of view`).toEqual([[], [1], 108]);
+  }
+  press(d, "enter");
+  await tick();
+  expect(
+    answers().map((a) => a.token),
+    "Enter once Q2 shows",
+  ).toEqual(["Q2@1"]);
+});
+
+it("a card taller than the list shows once its title and prompt do; a window that cuts the panel off shows none", async () => {
+  const view = { ...PANEL_VIEW, cards: [card("Q1@1"), card("Q2@1"), card("Q3@1")] };
+  setup({
+    terminals: [shep],
+    exec: panelExec(view),
+    list: { y: 0, view: 300, heights: { "Q1@1": 200, "Q2@1": 500, "Q3@1": 200 }, laid: [] },
+  });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  // ↓ to the tall Q2 brings its top to the top: its title and prompt show, so Enter records.
+  press(d, "down", "down", "enter");
+  await tick();
+  expect([herdr.list.y, answers().map((a) => a.token)], "the tall Q2 from its top").toEqual([208, ["Q2@1"]]);
+  herdr.execs = [];
+  herdr.list.y = 400;
+  press(d, "enter");
+  await tick();
+  expect([answers(), herdr.list.y], "Enter with the tall Q2's top scrolled away").toEqual([[], 208]);
+  // A list too short for the tall Q2's title and prompt (40 px under its 10 px padding):
+  // Enter records nothing however often it is pressed, until the list grows.
+  herdr.list.view = 45;
+  press(d, "enter", "enter");
+  await tick();
+  expect(answers(), "Enter with the list 45 px tall").toEqual([]);
+  herdr.list.view = 300;
+  // A window shorter or narrower than the panel cuts it off, whatever the list says.
+  windowHeight = 200;
+  press(d, "enter");
+  await tick();
+  windowHeight = 10000;
+  windowWidth = 100;
+  press(d, "enter");
+  await tick();
+  expect(answers(), "Enter in a window that cuts the panel off").toEqual([]);
+  windowWidth = 1280;
+  press(d, "enter");
+  await tick();
+  expect(
+    answers().map((a) => a.token),
+    "Enter once the list is 300 px again",
+  ).toEqual(["Q2@1"]);
+});
+
+it("zoomed in, a key records on a card that shows: the cards' window px are unzoomed before they meet the scroll", async () => {
+  const view = { ...PANEL_VIEW, cards: [card("Q1@1"), card("Q2@1"), card("Q3@1")] };
+  // Three 100 px cards in a 320 px list: the last ends at 316, in view.
+  setup({
+    terminals: [shep],
+    exec: panelExec(view),
+    settings: { zoom: 1.2 },
+    list: { y: 0, view: 320, heights: {}, laid: [] },
+  });
+  let d = copy("decisions");
+  await tick();
+  settle(d);
+  press(d, "down", "down", "down", "enter");
+  await tick();
+  expect([herdr.list.y, answers().map((a) => a.token)], "↓ ↓ ↓ Enter on the last card, in view").toEqual([0, ["Q3@1"]]);
+  // A card taller than the list, scrolled to its top: its title and prompt (40 px under its
+  // 10 px padding) fit a 55 px list.
+  setup({
+    terminals: [shep],
+    exec: panelExec(view),
+    settings: { zoom: 1.2 },
+    list: { y: 0, view: 300, heights: { "Q1@1": 200, "Q2@1": 500 }, laid: [] },
+  });
+  d = copy("decisions");
+  await tick();
+  settle(d);
+  press(d, "down", "down");
+  herdr.list.view = 55;
+  press(d, "enter");
+  await tick();
+  expect([herdr.list.y, answers().map((a) => a.token)], "Enter on the tall Q2 in a 55 px list").toEqual([
+    208,
+    ["Q2@1"],
+  ]);
+});
+
+it("a press anywhere on a card chooses it and gives the panel the keyboard; nothing moves before the release", async () => {
+  const view = {
+    ...PANEL_VIEW,
+    cards: [card("Q1@1", { recommendation: { choice: "Not yet", why: "CI is red" } }), card("Q2@1")],
+  };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  press(d, "down", "down");
+  // A press on Q1's text, not a chip or a button, chooses Q1 then. The first key after it
+  // only settles the panel.
+  clickOn("decision-Q1@1");
+  expect(herdr.panelFocused, "a press on a card must give the panel the keyboard").toBeTruthy();
+  settle(d);
+  press(d, "enter");
+  await tick();
+  expect(
+    answers().map((a) => [a.token, a.choice]),
+    "Enter after the press",
+  ).toEqual([["Q1@1", "Not yet"]]);
+  // From Shep's terminal, a click on Q2's chip 2: while the button is down, no redraw (the
+  // cue) and no scroll move the chip. The first key after it only settles the panel.
+  leave();
+  draw(d);
+  herdr.execs = [];
+  herdr.scrolls = [];
+  let redraws = 0;
+  const counting = { ...cx, notify: () => redraws++ };
+  const chip = herdr.els.find((e) => e.id === "decision-choice-Q2@1-1");
+  const before = texts();
+  herdr.els.find((e) => e.id === "decision-Q2@1").on["on_mouse_down:left"]({}, counting);
+  root().on["on_mouse_down:left"]({}, counting);
+  for (const f of herdr.timers) f(counting);
+  // A reload lands while the button is down, with a new card above: the panel draws as before.
+  herdr.exec = panelExec({ ...view, cards: [card("Q0@1"), ...view.cards] });
+  await loadDecisions();
+  draw(d);
+  expect([redraws, herdr.scrolls, texts()], "while the button is down").toEqual([0, [], before]);
+  chip.on.on_click(null, counting);
+  root().on.on_window_mouse_up({}, counting);
+  draw(d);
+  expect(herdr.scrolls, "Q2 revealed after the release, under the new card").toEqual([2]);
+  expect(texts(), "no cue after the release").toContain("keys");
+  settle(d);
+  press(d, "enter");
+  await tick();
+  expect(
+    answers().map((a) => [a.token, a.choice]),
+    "Enter after the chip",
+  ).toEqual([["Q2@1", "Not yet"]]);
+});
+
+it("a held key does nothing: marked held, pressed again with no release, or right after its release", async () => {
+  const view = { ...PANEL_VIEW, cards: ["Q1@1", "Q2@1", "Q3@1", "Q4@1", "Q5@1"].map((t) => card(t)) };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  const ticks = async () => {
+    for (let i = 0; i < 5; i++) await tick();
+  };
+  // One press held: Herdr marks a repeat held; under X11 a repeat is another press with no
+  // release, or a release and a press at once.
+  const held = async (k: any) => {
+    down(d, k);
+    await ticks();
+    down(d, k, true);
+    await ticks();
+    down(d, k);
+    await ticks();
+    root().on.on_key_up?.({ key: k, keystroke: k }, cx);
+    root().on.on_key_down({ key: k, keystroke: k, is_held: false }, cx);
+    await ticks();
+    up(d, k);
+    draw(d);
+  };
+  press(d, "down");
+  // A repeat of a key held since before the panel had the keyboard.
+  down(d, "enter", true);
+  await ticks();
+  up(d, "enter");
+  await held("down");
+  await held("enter");
+  expect(
+    answers().map((a) => a.token),
+    "↓ and Enter, each held",
+  ).toEqual([]);
+  // A fresh press after a release still acts.
+  press(d, "down", "enter");
+  await ticks();
+  expect(
+    answers().map((a) => a.token),
+    "a press after the held keys",
+  ).toEqual(["Q3@1"]);
+});
+
+it("a key that records acts on its release, after one short press in the panel, on the card it was pressed for", async () => {
+  const view = { ...PANEL_VIEW, cards: [card("Q1@1"), card("Q2@1")] };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  const ticks = async () => {
+    for (let i = 0; i < 5; i++) await tick();
+  };
+  press(d, "down");
+  // Enter held in Shep's terminal; a click on Q2's text brings its repeats here, unmarked.
+  leave();
+  clickOn("decision-Q2@1");
+  for (let i = 0; i < 4; i++) {
+    down(d, "enter");
+    await ticks();
+  }
+  up(d, "enter");
+  await ticks();
+  expect(answers(), "Enter held into the panel").toEqual([]);
+  // The same with one repeat only: it looks like a press, and the first after the click
+  // does nothing. So does one repeat of ↑, which would move to Q1.
+  for (const k of ["enter", "up"]) {
+    leave();
+    clickIn();
+    down(d, k);
+    up(d, k);
+    draw(d);
+  }
+  await ticks();
+  expect(answers(), "one repeat after the click").toEqual([]);
+  // The window loses the keyboard and gets it back: the same.
+  windowActive = false;
+  for (const f of herdr.timers) f(cx);
+  windowActive = true;
+  down(d, "enter");
+  up(d, "enter");
+  await ticks();
+  expect(answers(), "one repeat after the window came back").toEqual([]);
+  // Pressed down here, then held for a while with no repeat seen: nothing.
+  down(d, "enter");
+  later += 400;
+  up(d, "enter");
+  await ticks();
+  expect(answers(), "a long press").toEqual([]);
+  // Shift+Enter, Shift released first: the press was not Enter, so nothing.
+  root().on.on_key_down({ key: "enter", keystroke: "shift-enter", is_held: false }, cx);
+  up(d, "enter");
+  await ticks();
+  expect(answers(), "Shift+Enter released as Enter").toEqual([]);
+  // Enter down on Q2, ↑ to Q1, Enter up: the press was for Q2, so nothing.
+  down(d, "enter");
+  press(d, "up");
+  up(d, "enter");
+  await ticks();
+  expect(answers(), "Enter released on another card").toEqual([]);
+  // Enter down does nothing yet; its release answers Q1, the card it was pressed for.
+  down(d, "enter");
+  await ticks();
+  expect(answers(), "Enter down").toEqual([]);
+  up(d, "enter");
+  await ticks();
+  expect(
+    answers().map((a) => a.token),
+    "Enter released",
+  ).toEqual(["Q1@1"]);
+});
+
+it("a card whose pick is hard to undo starts on no choice, its star still shown, and Enter waits for a pick", async () => {
+  const push = {
+    approves: "Push it",
+    remote: "origin",
+    refs: ["refs/tags/v1.0.0"],
+    url: "git@example.invalid:team/app.git",
+  };
+  const weighty = [
+    card("Q1@1", {
+      kind: "action",
+      options: ["Push it", "Not yet"],
+      recommendation: { choice: "Push it", why: "CI is green" },
+      push,
+      change: null,
+    }),
+    card("Q2@1", {
+      kind: "guard",
+      options: ["Allow", "Deny"],
+      recommendation: { choice: "Allow", why: "it reads local" },
+      change: null,
+      guard: { expires: "2099-01-01T00:00:00.000Z", defaults: true },
+    }),
+    card("Q3@1", {
+      kind: "land",
+      options: ["Ship it", "Not yet"],
+      recommendation: { choice: "Ship it", why: "reviewed" },
+    }),
+    card("Q4@1", { change: { lines: 347, stakes: "high" } }),
+    card("Q5@1", { change: null }),
+  ];
+  const view = { ...PANEL_VIEW, cards: [...weighty, card("Q6@1")] };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  herdr.els.length = 0;
+  d.render(cx);
+  const label = (token: string) => strings(herdr.els.find((e) => e.id === `decision-accept-${token}`)!)[0];
+  expect(
+    view.cards.map((c) => label(c.token)),
+    "answer buttons",
+  ).toEqual(["Pick a choice", "Pick a choice", "Pick a choice", "Pick a choice", "Pick a choice", "Answer LGTM"]);
+  for (const star of ["1 Push it ★", "1 Allow ★", "1 Ship it ★", "1 LGTM ★"])
+    expect(texts(), `no ${star}: ${JSON.stringify(texts())}`).toContain(star);
+  // Enter on each records nothing; 1 then Enter records the person's pick.
+  press(d, "down", "enter", ...Array(4).fill(["down", "enter"]).flat());
+  await tick();
+  expect(answers(), "Enter on a weighty card before a pick").toEqual([]);
+  press(d, "1", "enter");
+  await tick();
+  expect(
+    answers().map((a) => [a.token, a.choice]),
+    "1 then Enter",
+  ).toEqual([["Q5@1", "LGTM"]]);
+});
+
+it("a two-way door counts down on its card and ticks; a defaulted one says so, offers OK, and is counted apart", async () => {
+  const at = (min: any) => new Date(Date.now() + min * 60000).toISOString();
+  const plan = {
+    kind: "planning",
+    prompt: "Which desk first?",
+    options: ["auth", "search"],
+    change: null,
+    recommendation: { choice: "auth", why: "it unblocks search" },
+  };
+  const view = {
+    ...PANEL_VIEW,
+    cards: [
+      card("Q1@1", { ...plan, deadline: at(29.5), defaulted: null }),
+      card("Q2@1", { deadline: null, defaulted: null }),
+      card("Q3@1", { ...plan, deadline: at(-1), defaulted: null }),
+      card("Q4@1", { ...plan, deadline: at(-1), defaulted: null, status: "stale", reasons: ["worktree changed"] }),
+      card("Q5@1", { ...plan, deadline: at(-5), defaulted: { choice: "auth", at: at(-4) } }),
+      card("Q6@1", { ...plan, deadline: at(65.5), defaulted: null }),
+      card("Q7@1", { ...plan, deadline: at(0.5), defaulted: null }),
+    ],
+  };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  const h = copy("header");
+  await tick();
+  settle(d);
+  const render = () => {
+    herdr.els.length = 0;
+    d.render(cx);
+    return texts();
+  };
+  const timers = (all: any) => all.filter((x: any) => x.startsWith("two-way door: ") && !x.includes("nobody picked"));
+  expect(timers(render()), "timers (none on the card with no deadline)").toEqual([
+    "two-way door: defaults to auth in 29 min",
+    "two-way door: defaults to auth at Shep's next check",
+    "two-way door: past its deadline; it waits for you while it is stale",
+    "two-way door: defaults to auth in 1 h 5 min",
+    "two-way door: defaults to auth in under a minute",
+  ]);
+  const all = texts();
+  expect(all, "no defaulted word in").toContain("defaulted");
+  expect(
+    all.some((x) =>
+      /^two-way door: nobody picked by (\d{4}-\d\d-\d\d )?\d\d:\d\d, so it took Shep's recommendation, auth\. OK keeps it as your pick; Reverse tells Shep to undo it; Close leaves it Shep's default\.$/.test(
+        x,
+      ),
+    ),
+    "no defaulted line in",
+  ).toBeTruthy();
+  // Past its deadline a fresh card takes no pick: only Discuss and Close click.
+  expect(
+    clicks().filter((id) => id.includes("Q3@1")),
+    "overdue card controls",
+  ).toEqual(["decision-discuss-Q3@1", "decision-close-Q3@1"]);
+  // The defaulted card: its choices (to reverse to), Discuss, Close, Reverse and OK, no answer button; counted apart from the 6 waiting on you.
+  expect(
+    herdr.els
+      .filter((e) => e.id?.includes("Q5@1") && !["decision-Q5@1", "decision-head-Q5@1"].includes(e.id))
+      .map((e) => e.id),
+    "defaulted card controls",
+  ).toEqual([
+    "decision-choice-Q5@1-0",
+    "decision-choice-Q5@1-1",
+    "decision-discuss-Q5@1",
+    "decision-close-Q5@1",
+    "decision-reverse-Q5@1",
+    "decision-ok-Q5@1",
+  ]);
+  expect(all, "no OK button").toContain("OK auth");
+  expect(all, "panel count").toContain("6 waiting on you · 1 defaulted");
+  herdr.els.length = 0;
+  h.render(cx);
+  expect(texts(), "header").toContain("Decisions 6 · 1 defaulted");
+  // Ten minutes on, the next draw counts down.
+  const was = clock;
+  clock = () => was() + 10 * 60000;
+  expect(timers(render()), "no tick").toContain("two-way door: defaults to auth in 19 min");
+  clock = was;
+  // Its Discuss bar says it defaulted, not that /pick answers.
+  herdr.props = { role: "discuss", token: "Q5@1" };
+  const bar = new Shep();
+  bar.init({}, cx);
+  herdr.els.length = 0;
+  bar.render(cx);
+  expect(texts(), "discuss bar").toContain(
+    "read-only branch · it defaulted; /pick OKs or reverses it, closing tells Shep",
+  );
+});
+
+it("a guard card's timer says whether nobody answering counts as an Allow or a Deny, and its Deny is offered whatever its check says", async () => {
+  const at = (min: any) => new Date(Date.now() + min * 60000).toISOString();
+  const guard = {
+    kind: "guard",
+    options: ["Allow", "Deny"],
+    recommendation: null,
+    deadline: null,
+    defaulted: null,
+    change: null,
+  };
+  expect(
+    [
+      cardWords({ ...card("Q1@1"), ...guard, guard: { expires: at(42.5), defaults: true } }, []).timer,
+      cardWords({ ...card("Q2@1"), ...guard, guard: { expires: at(42.5), defaults: false } }, []).timer,
+      cardWords({ ...card("Q3@1"), ...guard, guard: { expires: at(-1), defaults: true } }, []).timer,
+      cardWords({ ...card("Q4@1"), ...guard, guard: { expires: at(-1), defaults: false } }, []).timer,
+    ],
+    "guard timers",
+  ).toEqual([
+    "defaults to Allow in 42 min, if it still reads private or local",
+    "waits for you: a Deny in 42 min",
+    "past its deadline: it defaults to Allow if it still reads private or local",
+    "past its deadline: it counts as a Deny",
+  ]);
+  // Its Deny is taken whatever the live check says; its Allow only on a fresh card.
+  const stale = {
+    ...card("Q5@1"),
+    ...guard,
+    status: "stale",
+    reasons: ["expired"],
+    guard: { expires: at(-1), defaults: true },
+  };
+  expect(
+    [
+      takes(stale, "Deny"),
+      takes(stale, "Allow"),
+      takes({ ...stale, status: "fresh", guard: { expires: at(9), defaults: true } }, "Allow"),
+    ],
+    "a guard card's Deny and Allow",
+  ).toEqual([true, false, true]);
+  // On the panel: Allow on the stale card records nothing, Deny is sent.
+  setup({ terminals: [shep], exec: panelExec({ ...PANEL_VIEW, cards: [stale] }) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  press(d, "down", "1", "enter");
+  await tick();
+  expect(answers(), "Allow on a stale guard card").toEqual([]);
+  press(d, "2", "enter");
+  await tick();
+  expect(
+    answers().map((a) => a.choice),
+    "Deny on a stale guard card",
+  ).toEqual(["Deny"]);
+});
+
+it("o or OK records the person's OK on a fresh default only, and a default alone counts in the header", async () => {
+  const plan = {
+    kind: "planning",
+    prompt: "Which desk first?",
+    options: ["auth", "search"],
+    change: null,
+    recommendation: { choice: "auth", why: "it unblocks search" },
+    deadline: "2026-11-14T20:30:00.000Z",
+  };
+  const view = {
+    ...PANEL_VIEW,
+    cards: [
+      card("Q1@1", { ...plan, defaulted: { choice: "auth", at: "2026-11-14T20:31:00.000Z" } }),
+      card("Q2@1", {
+        ...plan,
+        defaulted: { choice: "auth", at: "2026-11-14T20:31:00.000Z" },
+        status: "stale",
+        reasons: ["head changed"],
+      }),
+      card("Q3@1", { deadline: null, defaulted: null }),
+    ],
+  };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  // o on the fresh default records an OK, with no choice; Enter and the number keys pick nothing on it.
+  press(d, "down", "2", "enter", "o");
+  await tick();
+  expect(
+    answers().map(({ requestId: _requestId, ...a }) => a),
+    "the OK",
+  ).toEqual([{ token: "Q1@1", outcome: "ok", source: "panel picker" }]);
+  // A stale default says why and takes no OK; o on a card that did not default records nothing.
+  herdr.execs = [];
+  press(d, "down", "o", "down", "o");
+  await tick();
+  expect(answers(), "an OK on a stale default or a pending card").toEqual([]);
+  herdr.els.length = 0;
+  d.render(cx);
+  expect(
+    texts().some((x) =>
+      x.endsWith(
+        "Changed since: new commits. Nothing to confirm: OK and Reverse need it unchanged. Close leaves it Shep's default.",
+      ),
+    ),
+    "stale default",
+  ).toBeTruthy();
+  expect(
+    herdr.els.find((e) => e.id === "decision-ok-Q2@1")?.on.on_click,
+    "a stale default's OK clicks",
+  ).toBeUndefined();
+  // The OK button records the same as o.
+  herdr.els.find((e) => e.id === "decision-ok-Q1@1").on.on_click(null, cx);
+  await tick();
+  expect(
+    answers().map((a) => [a.token, a.outcome]),
+    "the button's OK",
+  ).toEqual([["Q1@1", "ok"]]);
+  // With only defaults left, the header still counts them.
+  setup({ terminals: [shep], exec: panelExec({ ...view, cards: view.cards.slice(0, 2) }) });
+  const h = copy("header");
+  await tick();
+  herdr.els.length = 0;
+  h.render(cx);
+  expect(texts(), "header").toContain("Decisions 2 defaulted");
+});
+
+it("r reverses a fresh default, to the picked choice or none; a reversed card waits on Shep and is not counted", async () => {
+  const plan = {
+    kind: "planning",
+    prompt: "Which desk first?",
+    options: ["auth", "search"],
+    change: null,
+    recommendation: { choice: "auth", why: "it unblocks search" },
+    deadline: "2026-11-14T20:30:00.000Z",
+  };
+  const defaulted = { choice: "auth", at: "2026-11-14T20:31:00.000Z" };
+  const view = {
+    ...PANEL_VIEW,
+    cards: [
+      card("Q1@1", { ...plan, defaulted }),
+      card("Q2@1", { ...plan, defaulted, status: "stale", reasons: ["head changed"] }),
+      card("Q3@1", { ...plan, defaulted, reversed: { choice: "search", at: "2026-11-14T20:40:00.000Z" } }),
+    ],
+  };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  const h = copy("header");
+  await tick();
+  settle(d);
+  // On the default's own choice, r reverses with no other choice; on another, to it.
+  press(d, "down", "r");
+  await tick();
+  press(d, "2");
+  herdr.els.length = 0;
+  d.render(cx);
+  expect(texts(), "reverse button").toContain("Reverse to search");
+  press(d, "r");
+  await tick();
+  expect(
+    answers().map(({ requestId: _requestId, ...a }) => a),
+    "the reverses",
+  ).toEqual([
+    { token: "Q1@1", outcome: "reversed", source: "panel picker" },
+    { token: "Q1@1", outcome: "reversed", choice: "search", source: "panel picker" },
+  ]);
+  // A stale default and a reversed one take no Reverse or OK.
+  herdr.execs = [];
+  press(d, "down", "r", "o", "down", "1", "r", "o");
+  await tick();
+  expect(answers(), "a Reverse on a stale or reversed card").toEqual([]);
+  herdr.els.length = 0;
+  d.render(cx);
+  const all = texts();
+  expect(all, "no reversed word").toContain("reversed");
+  expect(all, "reversed line").toContain(
+    "You reversed its default, auth, to search. Shep undoes what it did on it; the card leaves once Shep has.",
+  );
+  expect(
+    herdr.els
+      .filter((e) => e.id?.includes("Q3@1") && !["decision-Q3@1", "decision-head-Q3@1"].includes(e.id))
+      .map((e) => e.id),
+    "reversed card controls",
+  ).toEqual(["decision-discuss-Q3@1", "decision-close-Q3@1"]);
+  // The header counts the two defaults still waiting on you, not the reversed one.
+  herdr.els.length = 0;
+  h.render(cx);
+  expect(texts(), "header").toContain("Decisions 2 defaulted");
+});
+
+it("x or Close takes any card off the panel, whatever its state, except a land card whose chain runs", async () => {
+  const plan = {
+    kind: "action",
+    prompt: "Commit it?",
+    options: ["Commit it", "Not yet"],
+    change: null,
+    recommendation: { choice: "Commit it", why: "tests pass" },
+    deadline: "2026-11-14T20:30:00.000Z",
+  };
+  const defaulted = { choice: "Commit it", at: "2026-11-14T20:31:00.000Z" };
+  const view = {
+    ...PANEL_VIEW,
+    cards: [
+      card("Q1@1", { ...plan, defaulted, status: "stale", reasons: ["branch changed", "head changed"] }),
+      card("Q2@1", { ...plan, defaulted, status: "unavailable", reasons: ["policy unavailable; not checked"] }),
+      card("Q3@1", { ...plan, defaulted, reversed: { choice: null, at: "2026-11-14T20:40:00.000Z" } }),
+      card("Q4@1", { deadline: null, defaulted: null }),
+      card("Q5@1", { deadline: null, defaulted: null, status: "stale", reasons: ["head changed"] }),
+      card("Q6@1", { ...plan, defaulted }),
+      card("Q7@1", { kind: "land", deadline: null, defaulted: null, landing: { step: "ci", detail: null, at: null } }),
+    ],
+  };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  herdr.els.length = 0;
+  d.render(cx);
+  // The default its own commit moved says there is nothing to confirm, and Close is what clicks.
+  expect(
+    texts().some((x) =>
+      x.endsWith(
+        "Changed since: the branch, new commits. Nothing to confirm: OK and Reverse need it unchanged. Close leaves it Shep's default.",
+      ),
+    ),
+    "stale default",
+  ).toBeTruthy();
+  expect(
+    clicks().filter((id) => id.includes("Q1@1")),
+    "stale default controls",
+  ).toEqual(["decision-discuss-Q1@1", "decision-close-Q1@1"]);
+  expect(
+    herdr.els.find((e) => e.id === "decision-close-Q7@1"),
+    "a land card whose chain runs has no Close",
+  ).toBeFalsy();
+  // x on each card: all but the landing one are closed.
+  press(d, "down", "x", ...Array(6).fill(["down", "x"]).flat());
+  await tick();
+  expect(
+    answers().map(({ requestId: _requestId, ...a }) => a),
+    "the closes",
+  ).toEqual(
+    ["Q1@1", "Q2@1", "Q3@1", "Q4@1", "Q5@1", "Q6@1"].map((token) => ({
+      token,
+      outcome: "closed",
+      source: "panel picker",
+    })),
+  );
+  // The button records the same as x.
+  herdr.execs = [];
+  herdr.els.length = 0;
+  d.render(cx);
+  herdr.els.find((e) => e.id === "decision-close-Q4@1").on.on_click(null, cx);
+  await tick();
+  expect(
+    answers().map((a) => [a.token, a.outcome]),
+    "the button's Close",
+  ).toEqual([["Q4@1", "closed"]]);
+});
+
+it("a stale card offers Ask again beside Close, which sends Shep a reask and answers nothing", async () => {
+  const stale = { status: "stale", reasons: ["base changed"], deadline: null, defaulted: null };
+  const view = {
+    ...PANEL_VIEW,
+    cards: [
+      card("Q1@1", stale),
+      card("Q2@1", { ...stale, kind: "planning" }),
+      card("Q3@1", { deadline: null, defaulted: null }),
+      card("Q4@1", { ...stale, defaulted: { choice: "LGTM", at: "2026-11-14T20:31:00.000Z" } }),
+      card("Q5@1", {
+        ...stale,
+        kind: "guard",
+        options: ["Allow", "Deny"],
+        guard: { expires: "2026-11-14T22:00:00.000Z", defaults: false },
+      }),
+      card("Q6@1", { ...stale, kind: "land", options: ["Ship it", "Not yet"] }),
+      card("Q7@1", { ...stale, status: "unavailable", reasons: ["policy unavailable; not checked"] }),
+    ],
+  };
+  setup({ terminals: [shep], exec: panelExec(view) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  herdr.els.length = 0;
+  d.render(cx);
+  // Ask again sits next to Close on a pending stale card Shep revises in place, and on no other:
+  // not fresh or unknown, not a default, not a guard or land card.
+  const ids = herdr.els.filter((e) => /^decision-(reask|close)-/.test(e.id ?? "")).map((e) => e.id);
+  expect(
+    ids.filter((id) => id.startsWith("decision-reask-")),
+    "Ask again buttons",
+  ).toEqual(["decision-reask-Q1@1", "decision-reask-Q2@1"]);
+  expect(ids.indexOf("decision-reask-Q1@1") + 1, "Ask again beside Close").toEqual(ids.indexOf("decision-close-Q1@1"));
+  // The click sends the reask through the answer op, with no choice, and says it answered nothing.
+  herdr.els.find((e) => e.id === "decision-reask-Q1@1").on.on_click(null, cx);
+  for (let i = 0; i < 5; i++) await tick();
+  expect(
+    answers().map(({ requestId: _requestId, ...a }) => a),
+    "the button's Ask again",
+  ).toEqual([{ token: "Q1@1", outcome: "reask", source: "panel picker" }]);
+  herdr.els.length = 0;
+  d.render(cx);
+  expect(texts(), "no note after Ask again").toContain(
+    "Shep was asked to refresh the card and ask again; this answered nothing.",
+  );
+  // a on the keys does the same, and only on the cards that offer it.
+  herdr.execs = [];
+  press(d, "down", "a", ...Array(6).fill(["down", "a"]).flat());
+  await tick();
+  expect(
+    answers().map((a) => [a.token, a.outcome]),
+    "a on each card",
+  ).toEqual([
+    ["Q1@1", "reask"],
+    ["Q2@1", "reask"],
+  ]);
+  // A refusal from the backend's live check says why, and no note claims Shep was asked.
+  setup({
+    terminals: [shep],
+    exec: panelExec(view, { accepted: false, reason: "it is fresh: only a stale card is asked again" }),
+  });
+  const d2 = copy("decisions");
+  await tick();
+  settle(d2);
+  press(d2, "down", "a");
+  for (let i = 0; i < 5; i++) await tick();
+  herdr.els.length = 0;
+  d2.render(cx);
+  const all = texts();
+  expect(all, "refused Ask again").toContain("Not recorded: it is fresh: only a stale card is asked again.");
+  expect(all, "refused Ask again").not.toContainEqual(expect.stringMatching(/^Shep was asked/));
+});
+
+it("a card Shep was asked again says it is refreshing, and a second Ask again says it is already asked", async () => {
+  const refreshing = { since: "2026-11-14T20:31:00.000Z", onto: "677f99f4a1b2c3d4e5f60718293a4b5c6d7e8f90" };
+  const view = {
+    ...PANEL_VIEW,
+    cards: [card("Q1@1", { status: "stale", reasons: ["base changed"], deadline: null, defaulted: null, refreshing })],
+  };
+  const w = cardWords(view.cards[0], []);
+  expect(w.word, "its state").toEqual("refreshing");
+  expect(
+    /^Changed since Shep asked: the base\. You asked again at (2026-11-14 )?\d\d:\d\d: Shep is refreshing it, with the desk rebasing onto 677f99f, then revises or withdraws this card\.$/.test(
+      w.why,
+    ),
+    "refreshing why",
+  ).toBeTruthy();
+  setup({
+    terminals: [shep],
+    exec: panelExec(view, { accepted: false, reason: "already asked again: Shep is refreshing it" }),
+  });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  herdr.els.length = 0;
+  d.render(cx);
+  expect(texts(), "no Asked again button").toContain("Asked again");
+  // A second press still reaches the backend, which says it is already asked.
+  herdr.els.find((e) => e.id === "decision-reask-Q1@1").on.on_click(null, cx);
+  for (let i = 0; i < 5; i++) await tick();
+  expect(
+    answers().map((a) => [a.token, a.outcome]),
+    "the second press",
+  ).toEqual([["Q1@1", "reask"]]);
+  herdr.els.length = 0;
+  d.render(cx);
+  const all = texts();
+  expect(all, "second Ask again").toContain("Not recorded: already asked again: Shep is refreshing it.");
+  expect(all, "second Ask again").not.toContainEqual(expect.stringMatching(/^Shep was asked/));
+});
+
+it("a new decision changes the header's count and nothing else", async () => {
+  // Data never moves the view, the panel, or the keyboard: only the count changes.
+  setup({ terminals: [shep], exec: panelExec({ ...PANEL_VIEW, cards: PANEL_VIEW.cards.slice(0, 1) }) });
+  const h = copy("header");
+  await tick();
+  herdr.els.length = 0;
+  h.render(cx);
+  expect(texts(), "header").toContain("Decisions 1");
+  herdr.exec = panelExec(PANEL_VIEW);
+  await loadDecisions();
+  herdr.els.length = 0;
+  h.render(cx);
+  expect(texts(), "header after a new decision").toContain("Decisions 3");
+  expect(herdr.calls, "commands run by a data change").toEqual([]);
+  expect(find(herdr.layout, "shep-decisions")?.hidden, "the panel starts hidden").toBe(true);
+});
+
+it("focus follows the mouse into Shep's block: on entering it, or on a move there while a pane has the keyboard, never over a panel left of it", async () => {
+  let active = true;
+  vi.stubGlobal("window", { is_window_active: () => active });
+  const CONFIG = "/home/me/.config/bercail/config.toml";
+  // The Shep view with Shep's block shown, and the header copy, once it read config.toml.
+  async function header(text: any, focus: any) {
+    setup({ terminals: [shep], exec: panelExec(PANEL_VIEW), files: text ? { [CONFIG]: text } : {}, focused: focus });
+    const stack = find(herdr.layout, "shep-stack");
+    stack.children.push({ id: "shep-t9", type: "block", content: { terminal: "t9" } });
+    stack.active = "shep-t9";
+    const h = copy("header");
+    await tick();
+    return h;
+  }
+  // The header block's bounds, as Herdr reports them with every pointer move in the window.
+  const head = { x: 8, y: 8, width: 1000, height: 32 };
+  const moveOver = (h: any, x: any, y: any, extra = {}) => {
+    herdr.calls = [];
+    herdr.els.length = 0;
+    h.render(cx);
+    herdr.els
+      .find((e) => e.id === "shep-head")
+      .on.on_window_mouse_move({ position: { x, y }, bounds: head, ...extra }, cx);
+    return (
+      calls("pane.focus")
+        .map(([, a]) => a.terminal)
+        .join(" ") || "none"
+    );
+  };
+  const h = await header("[layout]\nfocus_follows_mouse = true\n", f({ terminal: "t9" }));
+  const move = (x: number, y: number, extra?: any) => moveOver(h, x, y, extra);
+  // Entering takes the keyboard back even while Herdr reports Shep focused (the Decisions panel had it).
+  expect(move(100, 300), "entering Shep's block").toEqual("t9");
+  expect(move(120, 320), "a move within it, Shep focused").toEqual("none");
+  herdr.focused = f({ pane: "p1", terminal: "t1" });
+  expect(move(130, 330), "a move within it while a pane has the keyboard").toEqual("t9");
+  expect(move(130, 330), "a still pointer").toEqual("none");
+  expect(move(100, 20), "the header itself").toEqual("none");
+  expect(move(100, 300), "entering again").toEqual("t9");
+  expect(move(1200, 300), "beside the column").toEqual("none");
+  expect(move(110, 310, { pressed_button: "left" }), "a drag").toEqual("none");
+  active = false;
+  expect(move(140, 340), "another app active").toEqual("none");
+  active = true;
+
+  // A panel in the column left of Shep's block: nothing until it says where it ends, then only right of it.
+  const panel = (role: any, bounds: any) => {
+    const p = copy(role);
+    herdr.els.length = 0;
+    p.render(cx);
+    herdr.els
+      .find((e) => e.id === `${role}-root`)
+      .on.on_window_mouse_move({ position: { x: 100, y: 600 }, bounds }, cx);
+  };
+  find(herdr.layout, "shep-side").hidden = false;
+  find(herdr.layout, "shep-decisions").hidden = false;
+  expect(move(600, 300), "a shown panel that has not said where it ends").toEqual("none");
+  panel("decisions", { x: 9, y: 41, width: 400, height: 380 });
+  expect(move(300, 300), "over the panel").toEqual("none");
+  expect(move(600, 300), "right of the panel").toEqual("t9");
+  find(herdr.layout, "shep-routines").hidden = false;
+  expect(move(300, 600), "over a second panel that has not said where it ends").toEqual("none");
+  expect(move(600, 600), "right of it").toEqual("none");
+  panel("routines", { x: 9, y: 422, width: 400, height: 389 });
+  expect(move(300, 610), "over the second panel").toEqual("none");
+  expect(move(600, 610), "right of both panels").toEqual("t9");
+  // The panels' column hidden: they take no room, whatever their own blocks say.
+  find(herdr.layout, "shep-side").hidden = true;
+  expect(move(100, 300), "where the panels were").toEqual("t9");
+  find(herdr.layout, "shep-side").hidden = false;
+
+  find(herdr.layout, "shep-stack").active = "shep-empty";
+  expect(move(300, 650), "out over the panel").toEqual("none");
+  expect(move(600, 300), "the stack not showing Shep").toEqual("none");
+});
+
+// One case each: every copy shares the config.toml the first one read.
+it.each([
+  "",
+  "[layout]\nfocus_follows_mouse = false\n",
+  '[policy."~/w"]\nrules = """\n[layout]\nfocus_follows_mouse = true\n"""\n',
+  '# Policy strings use """.\n[policy."~/w"]\nrules = """\n[layout]\nfocus_follows_mouse = true\n"""\n',
+])(
+  "focus does not follow the mouse into Shep's block without [layout] focus_follows_mouse = true: %j",
+  async (text) => {
+    setup({
+      terminals: [shep],
+      exec: panelExec(PANEL_VIEW),
+      files: text ? { "/home/me/.config/bercail/config.toml": text } : {},
+      focused: f({ pane: "p1", terminal: "t1" }),
+    });
+    const stack = find(herdr.layout, "shep-stack");
+    stack.children.push({ id: "shep-t9", type: "block", content: { terminal: "t9" } });
+    stack.active = "shep-t9";
+    const h = copy("header");
+    await tick();
+    herdr.els.length = 0;
+    h.render(cx);
+    herdr.els
+      .find((e) => e.id === "shep-head")!
+      .on.on_window_mouse_move({ position: { x: 100, y: 300 }, bounds: { x: 8, y: 8, width: 1000, height: 32 } }, cx);
+    expect(calls("pane.focus"), "a move into Shep's block").toEqual([]);
+  },
+);
+
+it("the header's Decisions toggle shows and hides the panel on a click", async () => {
+  setup({ terminals: [shep], exec: panelExec(PANEL_VIEW) });
+  const h = copy("header");
+  await tick();
+  const toggle = () => {
+    herdr.els.length = 0;
+    h.render(cx);
+    return herdr.els.find((e) => e.id === "shep-decisions-toggle");
+  };
+  let stopped = false;
+  toggle().on["on_mouse_down:left"](null, { stop_propagation: () => (stopped = true) });
+  expect(stopped, "a press on the toggle must not drag the window").toBeTruthy();
+  toggle().on.on_click();
+  expect(find(herdr.layout, "shep-decisions").hidden, "a click must show the panel").toBeFalsy();
+  toggle().on.on_click();
+  expect(find(herdr.layout, "shep-decisions").hidden, "a second click must hide it").toBeTruthy();
+  expect(
+    herdr.calls.map(([n, a]) => `${n} ${a.id}`),
+    "toggle commands",
+  ).toEqual([
+    "layout.show shep-decisions",
+    "layout.show shep-side",
+    "layout.hide shep-decisions",
+    "layout.hide shep-side",
+  ]);
+});
+
+it("Decisions and Routines share a column left of Shep's terminal, shown with the first panel and hidden with the last", async () => {
+  const body = find(shipped, "shep-body");
+  expect(
+    [body?.type, ...(body?.children ?? []).map((c: any) => c.id)],
+    "Shep's body: the panels' column, then Shep",
+  ).toEqual(["row", "shep-side", "shep-stack"]);
+  const side = find(shipped, "shep-side");
+  expect(
+    [side.type, side.hidden, ...side.children.map((c: any) => `${c.id} ${c.hidden}`)],
+    "the panels' column",
+  ).toEqual(["column", true, "shep-decisions true", "shep-routines true"]);
+  // The column takes a share of the width, with a min that keeps cards readable.
+  expect(side.min, "the column's min").toBeGreaterThanOrEqual(280);
+  expect(side.size, "the column's size").not.toHaveProperty("px");
+  setup({ terminals: [shep], exec: panelExec(PANEL_VIEW) });
+  const h = copy("header");
+  await tick();
+  const click = (id: any) => {
+    herdr.els.length = 0;
+    h.render(cx);
+    herdr.els.find((e) => e.id === `shep-${id}-toggle`).on.on_click();
+  };
+  const shown = () =>
+    ["shep-side", "shep-decisions", "shep-routines"].filter((id) => !find(herdr.layout, id).hidden).join(" ");
+  click("decisions");
+  expect(shown(), "Decisions shown").toEqual("shep-side shep-decisions");
+  click("routines");
+  expect(shown(), "both shown").toEqual("shep-side shep-decisions shep-routines");
+  click("decisions");
+  expect(shown(), "Routines left").toEqual("shep-side shep-routines");
+  click("routines");
+  expect(shown(), "neither: Shep takes the full width").toEqual("");
+  // A panel left shown in a hidden column (an install that showed it under Shep) counts as hidden:
+  // one click on its toggle shows it, and a click on the other toggle shows only that one.
+  find(herdr.layout, "shep-routines").hidden = false;
+  click("routines");
+  expect(shown(), "one click shows it").toEqual("shep-side shep-routines");
+  click("routines");
+  find(herdr.layout, "shep-routines").hidden = false;
+  click("decisions");
+  expect(shown(), "the other toggle shows only its panel").toEqual("shep-side shep-decisions");
+});
+
+it("Discuss opens the question's branch in a dialog; closing it ends the branch and tells Shep", async () => {
+  setup({ terminals: [shep], exec: panelExec(PANEL_VIEW) });
+  const d = copy("decisions");
+  await tick();
+  settle(d);
+  herdr.execs = [];
+  herdr.els.length = 0;
+  d.render(cx);
+  herdr.els.find((e) => e.id === "decision-discuss-Q2@3").on.on_click(null, cx);
+  for (let i = 0; i < 5; i++) await tick();
+  const run = herdr.execs.find((e) => e[0] === "hc");
+  expect(run.slice(1, 16), "the branch's terminal").toEqual([
+    "run",
+    "--bg",
+    "--json",
+    "--no-parent",
+    "--no-notify",
+    "--rm",
+    "--name",
+    "shep-discuss-q2-3",
+    "--cwd",
+    "/home/me",
+    "--label",
+    "bercail.role=shep-discuss",
+    "--label",
+    "bercail.question=Q2@3",
+    "bash",
+  ]);
+  expect(run[17], "Discuss's script").toMatch(/exec bercail shep discuss "\$1"$/);
+  expect(run[19], "Discuss's question").toBe("Q2@3");
+  const [, dialog] = calls("openOverlay")[0];
+  expect([dialog.kind, dialog.modal], "a dialog a click beside it does not close").toEqual(["dialog", true]);
+  const [bar, term] = dialog.layout.children;
+  expect(term.content, "the dialog shows the branch's terminal").toEqual({ terminal: "t30" });
+  expect([bar.content.props.role, bar.content.props.token, bar.content.props.terminal], "bar").toEqual([
+    "discuss",
+    "Q2@3",
+    "t30",
+  ]);
+  // A branch still running is reopened, not started twice.
+  herdr.terminals = [
+    shep,
+    { address: "t31", state: "live", labels: { "bercail.role": "shep-discuss", "bercail.question": "Q2@3" } },
+  ];
+  herdr.execs = [];
+  herdr.els.length = 0;
+  d.render(cx);
+  herdr.els.find((e) => e.id === "decision-discuss-Q2@3").on.on_click(null, cx);
+  for (let i = 0; i < 5; i++) await tick();
+  expect(
+    herdr.execs.some((e) => e[1] === "run"),
+    "a second branch started",
+  ).toBeFalsy();
+  expect(calls("openOverlay")[1][1].layout.children[1].content, "reopened on the running branch").toEqual({
+    terminal: "t31",
+  });
+  // The bar: ✕ closes the dialog; the close ends the branch's Pi, tells Shep, and the keyboard goes back.
+  herdr.props = { ...bar.content.props, overlay: "o9" };
+  const b = new Shep();
+  b.init({}, cx);
+  herdr.els.length = 0;
+  b.render(cx);
+  expect(texts(), "bar").toEqual(expect.arrayContaining(["Discuss", "LGTM to land it?"]));
+  herdr.els.find((e) => e.id === "discuss-close").on.on_click();
+  expect(calls("closeOverlay").at(-1), "✕ closes the dialog").toEqual(["closeOverlay", "o9"]);
+  herdr.execs = [];
+  herdr.calls = [];
+  await b.close();
+  expect(herdr.execs[0].slice(0, 3), "the branch's Pi ends").toEqual(["hc", "kill", "t30"]);
+  const told = herdr.execs.find((e) => /question closed/.test(e[2] ?? ""));
+  expect(told?.slice(3), "Shep is told of this close").toEqual(["bercail-shep", "Q2@3", bar.content.props.opening]);
+  expect(/^[A-Za-z0-9_-]+$/.test(bar.content.props.opening), "opening").toBeTruthy();
+  expect(calls("pane.focus"), "the keyboard goes back").toEqual([["pane.focus", { pane: "p1" }]]);
+});
+
+it("the panel keeps reloading after Discuss closes, and Shep is told while the branch's Pi still runs", async () => {
+  // Herdr drops a dialog's copy as it closes: a call that copy started may never settle
+  // (hanging). Seen in Herdr 0.1.18: a load started there stayed in flight, so no later load ran.
+  setup({ terminals: [shep] });
+  find(herdr.layout, "shep-side").hidden = false;
+  find(herdr.layout, "shep-decisions").hidden = false;
+  let hanging: ((cmd: string, args: string[]) => boolean) | null = null;
+  const serve = panelExec(PANEL_VIEW);
+  herdr.exec = (cmd, args) => (hanging?.(cmd, args) ? new Promise(() => {}) : serve(cmd, args));
+  copy("decisions");
+  for (let i = 0; i < 5; i++) await tick();
+  const panels = () => herdr.execs.filter((e) => /question panel/.test(e[2] ?? "")).length;
+  const bar = (token: any) => {
+    herdr.props = { role: "discuss", terminal: "t30", token, opening: "o1", back: { pane: "p1" }, overlay: "o9" };
+    const b = new Shep();
+    b.init({}, cx);
+    return b;
+  };
+  const told = (token: any) => herdr.execs.some((e) => /question closed/.test(e[2] ?? "") && e[4] === token);
+  // Its Pi ended after /pick: hc kill and the close answer at once, and a load it starts hangs.
+  const b1 = bar("Q1@1");
+  hanging = (_cmd: any, args: any) => /question panel/.test(args[1]);
+  b1.close();
+  for (let i = 0; i < 5; i++) await tick();
+  hanging = null;
+  expect(told("Q1@1"), "Shep was not told of the close").toBeTruthy();
+  const before = panels();
+  for (const f of herdr.timers) f(cx); // the panel's own 30-second look
+  for (let i = 0; i < 5; i++) await tick();
+  expect(panels(), "the panel keeps reloading after Discuss closed").toBeGreaterThan(before);
+  // ✕ while its Pi still runs: hc kill hangs too, and Shep is still told.
+  const b2 = bar("Q2@3");
+  hanging = () => true;
+  b2.close();
+  for (let i = 0; i < 5; i++) await tick();
+  hanging = null;
+  expect(told("Q2@3"), "Shep was not told of the close while the branch's Pi ran").toBeTruthy();
+});
+
+it("no scripted command (keys.json, the palette, herdr-app do) answers or opens the Decisions panel", async () => {
+  // keys.json, the palette, herdr-app do and toasts all arrive through nextCommand. The nav
+  // copy takes them; none, made up or real, runs a question command or opens the panel.
+  setup({ terminals: [shep], exec: panelExec(PANEL_VIEW) });
+  let waits = 0;
+  herdr.nextCommand = () => (waits++, new Promise(() => {}));
+  copy("decisions");
+  copy("header");
+  expect(waits, "a Decisions or header copy waits for commands").toBeFalsy();
+  herdr.props = {};
+  v = nav();
+  expect(waits, `the nav copy must wait for commands (${waits})`).toBe(1);
+  for (let i = 0; i < 5; i++) await tick(); // the copies' first loads
+  herdr.execs = [];
+  herdr.calls = [];
+  const made = ["answer:Q1@1:LGTM", "decisions", "discuss:Q1@1", "reply:Q1@1 yes", "thread:topic-Q1@1", "desk:discuss"];
+  for (const c of [
+    ...Object.values<string>(keys)
+      .filter((a) => a.startsWith("bercail-shep."))
+      .map((a) => a.slice(13)),
+    ...made,
+  ])
+    await v.command(c);
+  expect(
+    herdr.execs.some((e) => e.join(" ").includes("question")),
+    "a command ran",
+  ).toBeFalsy();
+  expect(
+    herdr.calls.some(([, a]) => a?.id === "shep-decisions"),
+    "a command opened the panel",
+  ).toBeFalsy();
+});
+
+it("a ledger change during a load is read by one more load", async () => {
+  // A question written while a load runs may not be in what it read: the count must not
+  // stay behind until some later write.
+  setup({ terminals: [shep] });
+  let release;
+  herdr.exec = () =>
+    new Promise(
+      (r) => (release = () => r({ code: 0, stdout: JSON.stringify({ ...PANEL_VIEW, cards: [] }), stderr: "" })),
+    );
+  const h = copy("header");
+  for (let i = 0; i < 5; i++) await tick(); // its first load reaches exec
+  loadDecisions(); // the watch saw questions.json change mid-load
+  herdr.exec = panelExec(PANEL_VIEW);
+  release!();
+  for (let i = 0; i < 5; i++) await tick();
+  const loads = herdr.execs.filter((e) => /question panel/.test(e[2] ?? "")).length;
+  expect(loads, "loads").toBe(2);
+  herdr.els.length = 0;
+  h.render(cx);
+  expect(texts(), "the count stayed behind").toContain("Decisions 3");
+});
+
+it("with a backend, the Decisions panel reads, answers and discusses on it", async () => {
+  // [herdr] backend = "box": Shep's ledger is on box, so the panel and Discuss run there,
+  // a card finds box's space as box/sp1, and box's state path is never watched here.
+  setup({
+    files: { "/home/me/.config/bercail/config.toml": '[herdr]\nbackend = "box"\n' },
+    terminals: [SHEP("box/t9")],
+    exec: panelExec(PANEL_VIEW),
+    spaces: [
+      { id: "sp1", name: "a local space", tabs: [] },
+      { id: "box/sp1", name: "Guard-empty-secret_Bercail", tabs: [] },
+    ],
+  });
+  const d = copy("decisions");
+  for (let i = 0; i < 5; i++) await tick();
+  settle(d);
+  const panels = () => herdr.execs.filter((e) => /question panel/.test(e[2] ?? ""));
+  expect(panels().length, "panel reads").toBeGreaterThan(0);
+  expect(new Set(panels().map((e) => e.on)), "where the panel ran").toEqual(new Set(["box"]));
+  expect(herdr.watched ?? [], `watched ${herdr.watched} here`).toHaveLength(0);
+  herdr.els.length = 0;
+  d.render(cx);
+  expect(texts(), "no box space name").toContain("Guard-empty-secret_Bercail, 347 lines, high-stakes");
+  // Hidden, the count still follows box's ledger on the timer.
+  const before = panels().length;
+  for (const f of herdr.timers) f(cx);
+  for (let i = 0; i < 5; i++) await tick();
+  expect(panels().length, "the timer did not look at box's ledger with the panel hidden").toBe(before + 1);
+  // A pick is recorded where the ledger is. (The timers ran with the panel unfocused, so it
+  // settles again.)
+  settle(d);
+  press(d, "down", "enter");
+  for (let i = 0; i < 5; i++) await tick();
+  const answer = herdr.execs.find((e) => /question answer/.test(e[2] ?? ""));
+  expect(answer?.on, "where the answer ran").toBe("box");
+  // The branch runs on box, in its home; its box address shows here as box/t30.
+  herdr.execs = [];
+  herdr.els.length = 0;
+  d.render(cx);
+  herdr.els.find((e) => e.id === "decision-discuss-Q1@1").on.on_click(null, cx);
+  for (let i = 0; i < 5; i++) await tick();
+  const run = herdr.execs.find((e) => e[0] === "hc" && e[1] === "run");
+  expect(run?.on, "hc runs here").toBe(null);
+  expect(run[run.indexOf("--on") + 1], "hc run --on").toBe("box");
+  expect(run, "hc run").not.toContain("--cwd");
+  const props = calls("openOverlay").at(-1)![1].layout.children[0].content.props;
+  expect(props.terminal, "the branch's address here").toEqual("box/t30");
+  herdr.props = props;
+  const b = new Shep();
+  b.init({}, cx);
+  herdr.execs = [];
+  await b.close();
+  const closed = herdr.execs.find((e) => /question closed/.test(e[2] ?? ""));
+  expect(closed?.on, "where the close was told").toBe("box");
+  expect(herdr.execs[0].slice(0, 3), "the branch ends on box").toEqual(["hc", "kill", "box/t30"]);
+});
+
+it("the Routines panel shows each routine's schedule, state, next and last run, and what its last run found", async () => {
+  setup({ exec: routinesExec(ROUTINES_VIEW) });
+  const r = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  herdr.els.length = 0;
+  r.render(cx);
+  const all = texts();
+  // As the mod's clock(): HH:MM today, else with its date.
+  const at = (iso: any) => {
+    const d = new Date(iso),
+      pad = (n: any) => String(n).padStart(2, "0");
+    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    return d.toDateString() === new Date().toDateString()
+      ? time
+      : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+  };
+  for (const want of [
+    "Routines",
+    "5 routines · 2 paused · 1 running · 2 invalid",
+    `scheduler ticked ${at("2026-11-24T07:59:00Z")}`,
+    "cleanup",
+    "at 07:30",
+    "active",
+    `next ${at("2026-11-24T12:30:00Z")}`,
+    `last run ${at("2026-11-24T07:30:04Z")}: emitted, 2 new and 1 changed of 5`,
+    "new  x's job is closed",
+    "changed  y's desk is done",
+    "new  w's card is old",
+    "my-check",
+    "every 4h",
+    "paused",
+    "paused after 3 failures in a row",
+    `last run ${at("2026-11-24T07:30:04Z")}: failed: exit 2: no such repo`,
+    "issues",
+    "running, paused",
+    `last run ${at("2026-11-24T07:30:04Z")}: skipped (quiet), 4 found, nothing new or changed`,
+    "broken",
+    "invalid",
+    "no run or command",
+  ])
+    expect(all, `missing "${want}" in ${JSON.stringify(all)}`).toContain(want);
+  // Only what was new or changed, and a paused routine has no next run.
+  expect(
+    all.some((x) => x.startsWith("same ")),
+    "a same finding is listed",
+  ).toBeFalsy();
+  expect(
+    all.filter((x) => x.startsWith("next ")),
+    "next runs",
+  ).toHaveLength(1);
+  // The panel's actions are Show and Ask Shep, on each routine Shep's inbox can name; it never runs a routine.
+  expect(
+    herdr.els.filter((e) => e.on.on_click).map((e) => e.id),
+    "buttons",
+  ).toEqual([
+    "routines-show",
+    "routine-ask-cleanup",
+    "routine-ask-my-check",
+    "routine-ask-issues",
+    "routine-ask-broken",
+  ]);
+  expect(routineWords(ROUTINE("new")).last, "a routine that never ran").toEqual("never run");
+  // Findings from an earlier run than the last are dated; past 3, the rest are counted.
+  const many = routineWords(
+    ROUTINE("many", {
+      last: RUN("skipped", { id: "later", reason: "quiet", counts: { found: 4, new: 0, changed: 0 } }),
+      found: {
+        run: "20261124T073000Z-41",
+        end: "2026-11-24T07:30:04Z",
+        counts: { found: 4, new: 4, changed: 0 },
+        findings: ["a", "b", "c", "d"].map((key) => ({ key, title: key, status: "new" })),
+      },
+    }),
+  );
+  expect(
+    routineWords(
+      ROUTINE("old", {
+        found: {
+          run: "r1",
+          end: null,
+          counts: { found: 1, new: 1, changed: 0 },
+          findings: [{ key: "a", title: "A", status: "new" }],
+        },
+      }),
+    ).found,
+    "a run whose line is gone",
+  ).toEqual("found in an earlier run");
+  expect([many.found, many.findings.length, many.more], "older and more findings").toEqual([
+    `found ${at("2026-11-24T07:30:04Z")}`,
+    3,
+    "and 1 more: bercail routine show many --run 20261124T073000Z-41",
+  ]);
+  expect(routineWords(ROUTINE("x", { state_error: "cannot read it" })).word, "a state it cannot read").toEqual(
+    "unreadable",
+  );
+  // A list that fails says why; a stopped scheduler and no routines are said so.
+  setup({ exec: () => ({ code: 1, stdout: "", stderr: "error: boom" }) });
+  const bad = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  herdr.els.length = 0;
+  bad.render(cx);
+  expect(texts(), "no error").toContain("Can't read the routines: error: boom");
+  setup({ exec: routinesExec({ ...ROUTINES_VIEW, loop: { running: false, last_tick: null }, routines: [] }) });
+  const none = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  herdr.els.length = 0;
+  none.render(cx);
+  for (const want of [
+    "the scheduler is not running: bercail routine start",
+    "No routines. Declare one as [routine.<name>] in ~/.config/bercail/config.toml.",
+  ])
+    expect(texts(), `missing "${want}" in ${JSON.stringify(texts())}`).toContain(want);
+});
+
+it("the header's Routines toggle shows and hides the panel and reads the routines when it opens", async () => {
+  const block = find(shipped, "shep-routines");
+  expect(block, "shep-routines").toMatchObject({
+    hidden: true,
+    content: { mod: "bercail-shep", props: { role: "routines" } },
+  });
+  setup({ terminals: [shep], exec: routinesExec(ROUTINES_VIEW) });
+  const h = copy("header");
+  await tick();
+  const toggle = () => {
+    herdr.els.length = 0;
+    h.render(cx);
+    return herdr.els.find((e) => e.id === "shep-routines-toggle");
+  };
+  let stopped = false;
+  toggle().on["on_mouse_down:left"](null, { stop_propagation: () => (stopped = true) });
+  expect(stopped, "a press on the toggle must not drag the window").toBeTruthy();
+  const lists = () => herdr.execs.filter((e) => /routine list --json/.test(e[2] ?? "")).length;
+  const before = lists();
+  toggle().on.on_click();
+  for (let i = 0; i < 3; i++) await tick();
+  expect(find(herdr.layout, "shep-routines").hidden, "a click must show the panel").toBeFalsy();
+  expect(lists(), `opening the panel must read the routines: ${before} then ${lists()}`).toBe(before + 1);
+  toggle().on.on_click();
+  expect(find(herdr.layout, "shep-routines").hidden, "a second click must hide it").toBeTruthy();
+  expect(
+    herdr.calls.map(([n, a]) => `${n} ${a.id}`),
+    "toggle commands",
+  ).toEqual([
+    "layout.show shep-routines",
+    "layout.show shep-side",
+    "layout.hide shep-routines",
+    "layout.hide shep-side",
+  ]);
+});
+
+it("Ask Shep sends the person's words about one routine to bercail routine ask, on the backend, and runs nothing else", async () => {
+  setup({
+    files: { "/home/me/.config/bercail/config.toml": '[herdr]\nbackend = "box"\n' },
+    exec: routinesExec(ROUTINES_VIEW),
+  });
+  const r = copy("routines");
+  for (let i = 0; i < 5; i++) await tick();
+  const render = () => {
+    herdr.els.length = 0;
+    r.render(cx);
+  };
+  const el = (id: any) => (render(), herdr.els.find((e) => e.id === id));
+  herdr.scrolls = [];
+  el("routine-ask-my-check").on.on_click(null, cx);
+  render();
+  // my-check's field is item 2, after its card.
+  expect(herdr.scrolls, "Ask Shep scrolls its field into view").toEqual([2]);
+  el("routine-ask-cleanup").on.on_click(null, cx);
+  const field = (render(), herdr.els.find((e) => e.input));
+  expect(field?.input.focused, "Ask Shep opens a field with the keyboard in it").toBe(true);
+  // Nothing to send yet: Send waits for words.
+  el("routine-send-cleanup").on.on_click?.(null, cx);
+  await tick();
+  expect(asks(), "an empty request is not sent").toHaveLength(0);
+  field.input.set_value("  run it at 08:00 instead ");
+  field.input.handlers.submit({}, cx);
+  for (let i = 0; i < 5; i++) await tick();
+  expect(
+    asks().map((e) => [e.slice(3), e.on]),
+    "the ask",
+  ).toEqual([[["bercail-shep", "cleanup", "run it at 08:00 instead"], "box"]]);
+  expect(asks()[0][2].endsWith('exec bercail routine ask "$1" <<<"$2"'), "ask script").toBeTruthy();
+  render();
+  expect(
+    herdr.els.some((e) => e.input),
+    "the field must close once sent",
+  ).toBeFalsy();
+  expect(field.input.released, "the field's state must be released").toBeTruthy();
+  expect(
+    texts().some((x) => /^Sent to Shep at \d\d:\d\d$/.test(x)),
+    "no note",
+  ).toBeTruthy();
+  // A failed ask keeps the words and says why.
+  herdr.exec = routinesExec(ROUTINES_VIEW, { code: 1, stdout: "", stderr: "error: no Shep inbox yet\n" });
+  el("routine-ask-my-check").on.on_click(null, cx);
+  const again = (render(), herdr.els.find((e) => e.input));
+  again.input.set_value("resume it");
+  el("routine-send-my-check").on.on_click(null, cx);
+  for (let i = 0; i < 5; i++) await tick();
+  render();
+  expect(texts(), "no error").toContain("Not sent: error: no Shep inbox yet");
+  expect(herdr.els.find((e) => e.input)?.input.value(), "a failed ask keeps the words").toBe("resume it");
+  // Cancel closes the field and sends nothing.
+  el("routine-cancel-my-check").on.on_click(null, cx);
+  render();
+  expect(
+    herdr.els.some((e) => e.input),
+    "Cancel must close the field",
+  ).toBeFalsy();
+  // Nothing but the list and the asks ran: no pause, resume or run.
+  const ran = herdr.execs.filter(
+    (e) => e[0] === "bash" && !/routine (list --json|ask)|command -v bercail/.test(e[2] ?? ""),
+  );
+  expect(ran, "other commands").toEqual([]);
+});
+
+it("the Routines panel names the routines that need a look, and Show reveals each in turn", async () => {
+  setup({ exec: routinesExec(ROUTINES_VIEW) });
+  const r = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  const render = () => {
+    herdr.els.length = 0;
+    r.render(cx);
+  };
+  // The routines read afresh, as the 30 s reload does: every copy shares the list.
+  const reload = async (routines: any) => {
+    herdr.exec = routinesExec({ ...ROUTINES_VIEW, routines });
+    copy("routines");
+    for (let i = 0; i < 3; i++) await tick();
+    render();
+  };
+  render();
+  // A pause after failures and the invalid entries need a look; issues, paused by hand, does not.
+  expect(texts(), "no look line").toContain("Needs a look: my-check, broken and _odd");
+  // Its tooltip gives each one's problem, for a column too narrow for the line.
+  expect(herdr.els.find((e) => e.id === "routines-look")?.styles.tooltip?.[0], "the line's tooltip").toEqual(
+    "my-check, paused after 3 failures in a row\nbroken, no run or command\n" +
+      "_odd, a name is letters, digits, - and _, at most 64 of them",
+  );
+  const show = () => (render(), herdr.els.find((e) => e.id === "routines-show"));
+  herdr.scrolls = [];
+  for (let i = 0; i < 4; i++) {
+    show().on.on_click(null, cx);
+    render();
+  }
+  // my-check, broken and _odd are cards 1, 3 and 4 in config order; then my-check again.
+  expect(herdr.scrolls, "Show reveals each in turn").toEqual([1, 3, 4, 1]);
+  render();
+  expect(herdr.scrolls, "a render without Show scrolls nothing").toHaveLength(4);
+  // One routine is named with its problem; none, no line and no Show.
+  const [cleanup, myCheck, issues] = ROUTINES_VIEW.routines;
+  await reload([cleanup, myCheck, issues]);
+  expect(texts(), "one").toContain("Needs a look: my-check, paused after 3 failures in a row");
+  await reload([cleanup, issues]);
+  // No look line with nothing to look at.
+  expect(texts()).not.toContainEqual(expect.stringMatching(/^Needs a look/));
+  expect(herdr.els.map((e) => e.id)).not.toContain("routines-show");
+});
+
+it("a reload that changes the routines' states keeps config order and the open Ask Shep field on its card", async () => {
+  setup({ exec: routinesExec(ROUTINES_VIEW) });
+  const r = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  const render = () => {
+    herdr.els.length = 0;
+    r.render(cx);
+  };
+  const isCard = (e: any) => (e.id ?? "").startsWith("routine-") && !/^routine-(list|ask-|send-|cancel-)/.test(e.id);
+  render();
+  herdr.els.find((e) => e.id === "routine-ask-issues").on.on_click(null, cx);
+  // cleanup is paused after failures now and issues fails: neither moves up.
+  const [cleanup, myCheck, issues, ...rest] = ROUTINES_VIEW.routines;
+  herdr.exec = routinesExec({
+    ...ROUTINES_VIEW,
+    routines: [
+      { ...cleanup, paused: true, failures: 3 },
+      myCheck,
+      { ...issues, running: false, paused: false, failures: 1 },
+      ...rest,
+    ],
+  });
+  copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  render();
+  expect(texts(), "not reloaded").toContain("failed 1 time in a row");
+  expect(
+    herdr.els.filter(isCard).map((e) => e.id),
+    "order",
+  ).toEqual(["routine-cleanup", "routine-my-check", "routine-issues", "routine-broken", "routine-_odd"]);
+  const field = herdr.els.findIndex((e) => e.input);
+  expect(herdr.els.slice(0, field).findLast(isCard)?.id, "the field's card").toEqual("routine-issues");
+});
+
+it("Esc in Ask Shep's field cancels it and sends nothing", async () => {
+  setup({ exec: routinesExec(ROUTINES_VIEW) });
+  const r = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  const render = () => {
+    herdr.els.length = 0;
+    r.render(cx);
+  };
+  render();
+  herdr.els.find((e) => e.id === "routine-ask-cleanup").on.on_click(null, cx);
+  render();
+  const field = herdr.els.find((e) => e.input).input;
+  field.set_value("run it at 08:00");
+  // The row around the field hears its keys: a letter is the field's, Esc is Cancel.
+  let stopped = 0;
+  const kx = { ...cx, stop_propagation: () => stopped++ };
+  herdr.els.find((e) => e.on.on_key_down)?.on.on_key_down({ key: "a", keystroke: "a" }, kx);
+  render();
+  expect(
+    herdr.els.some((e) => e.input),
+    "a letter stays with the field",
+  ).toBe(true);
+  expect(stopped, "a letter stays with the field").toBe(0);
+  herdr.els.find((e) => e.on.on_key_down)?.on.on_key_down({ key: "escape", keystroke: "escape" }, kx);
+  render();
+  expect(
+    herdr.els.some((e) => e.input),
+    "Esc must close the field",
+  ).toBeFalsy();
+  expect([field.released, stopped], "released, stopped").toEqual([true, 1]);
+  expect(asks(), "asks").toHaveLength(0);
+});
+
+it("Esc in Ask Shep's field gives the keyboard to a live Shep, but not while the ask is sending", async () => {
+  const esc = (r: any) => {
+    herdr.els.length = 0;
+    r.render(cx);
+    herdr.els.find((e) => e.on.on_key_down).on.on_key_down({ key: "escape", keystroke: "escape" }, cx);
+  };
+  const open = (r: any, name: any) => {
+    herdr.els.length = 0;
+    r.render(cx);
+    herdr.els.find((e) => e.id === `routine-ask-${name}`).on.on_click(null, cx);
+  };
+  // No Shep: the field closes and nothing else moves.
+  setup({ exec: routinesExec(ROUTINES_VIEW) });
+  let r = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  open(r, "cleanup");
+  esc(r);
+  expect(calls("pane.focus"), "no Shep").toEqual([]);
+  // A live Shep takes the keyboard back.
+  setup({ exec: routinesExec(ROUTINES_VIEW), terminals: [SHEP("t9")] });
+  r = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  open(r, "cleanup");
+  esc(r);
+  expect(
+    calls("pane.focus").map(([, a]) => a),
+    "Esc gives Shep the keyboard",
+  ).toEqual([{ terminal: "t9" }]);
+  // While the ask is on its way the field stays, and so does the keyboard.
+  open(r, "issues");
+  herdr.els.length = 0;
+  r.render(cx);
+  herdr.els.find((e) => e.input).input.set_value("pause it");
+  herdr.els.find((e) => e.id === "routine-send-issues").on.on_click(null, cx);
+  esc(r);
+  expect(calls("pane.focus"), "Esc while sending").toHaveLength(1);
+  await tick();
+  expect(asks(), "the ask still went").toHaveLength(1);
+});
+
+it("Cancel, and a Send that closes the field, give the keyboard to a live Shep; a failed Send, or one the person pressed away from, does not", async () => {
+  const render = (r: any) => {
+    herdr.els.length = 0;
+    r.render(cx);
+  };
+  const el = (r: any, id: any) => (render(r), herdr.els.find((e) => e.id === id));
+  const open = (r: any, name: any, words: any) => {
+    el(r, `routine-ask-${name}`).on.on_click(null, cx);
+    render(r);
+    herdr.els.find((e) => e.input).input.set_value(words);
+  };
+  const settled = async () => {
+    for (let i = 0; i < 5; i++) await tick();
+  };
+  const moves = () => calls("pane.focus").map(([, a]) => a);
+  // No Shep: Cancel and Send close the field, and nothing else moves.
+  setup({ exec: routinesExec(ROUTINES_VIEW) });
+  let r = copy("routines");
+  await settled();
+  open(r, "cleanup", "x");
+  el(r, "routine-cancel-cleanup").on.on_click(null, cx);
+  open(r, "cleanup", "run it at noon");
+  el(r, "routine-send-cleanup").on.on_click(null, cx);
+  await settled();
+  expect([asks().length, moves()], "no Shep").toEqual([1, []]);
+  // A live Shep takes the keyboard on Cancel, and once a Send lands, by the button or Enter.
+  setup({ exec: routinesExec(ROUTINES_VIEW), terminals: [SHEP("t9")] });
+  r = copy("routines");
+  await settled();
+  open(r, "cleanup", "x");
+  el(r, "routine-cancel-cleanup").on.on_click(null, cx);
+  expect(moves(), "Cancel").toEqual([{ terminal: "t9" }]);
+  open(r, "cleanup", "run it at noon");
+  el(r, "routine-send-cleanup").on.on_click(null, cx);
+  expect(moves(), "Send before it lands").toHaveLength(1);
+  await settled();
+  expect(moves(), "Send once it lands").toHaveLength(2);
+  open(r, "issues", "pause it");
+  herdr.els.find((e) => e.input).input.handlers.submit({}, cx);
+  await settled();
+  expect([asks().length, moves().length], "Enter").toEqual([2, 3]);
+  // A failed Send keeps the field, and the keyboard in it.
+  herdr.exec = routinesExec(ROUTINES_VIEW, { code: 1, stdout: "", stderr: "error: no Shep inbox yet\n" });
+  open(r, "my-check", "resume it");
+  el(r, "routine-send-my-check").on.on_click(null, cx);
+  await settled();
+  expect(moves(), "a failed Send").toHaveLength(3);
+  // A press outside the field while the ask is on its way (the Decisions panel, say) keeps the
+  // keyboard where it went. It counts for that send only: the retry, left alone, gives it to Shep.
+  el(r, "routine-send-my-check").on.on_click(null, cx);
+  herdr.els.find((e) => e.on.on_mouse_down_out).on.on_mouse_down_out({}, cx);
+  await settled();
+  herdr.exec = routinesExec(ROUTINES_VIEW);
+  el(r, "routine-send-my-check").on.on_click(null, cx);
+  await settled();
+  expect([asks().length, moves().length], "a retry after a failed Send the person pressed away from").toEqual([5, 4]);
+  open(r, "cleanup", "run it at one");
+  el(r, "routine-send-cleanup").on.on_click(null, cx);
+  herdr.els.find((e) => e.on.on_mouse_down_out).on.on_mouse_down_out({}, cx);
+  await settled();
+  expect([asks().length, moves().length], "a Send the person pressed away from").toEqual([6, 4]);
+});
+
+it("a reload that grows a card above the open Ask Shep field keeps the field in view, even on a card taller than the list and zoomed; one scrolled away stays away", async () => {
+  // Zoomed in: Herdr gives sizes in window px, the scroll in the px a script writes. An invalid
+  // routine named __proto__ in my-check's place is still a card with a height.
+  const [cleanup, , ...rest] = ROUTINES_VIEW.routines;
+  const proto = ROUTINE("__proto__", {
+    schedule: null,
+    errors: ["a name is letters, digits, - and _, at most 64 of them"],
+    next_due: null,
+    paused: null,
+    failures: null,
+  });
+  const VIEW = { ...ROUTINES_VIEW, routines: [cleanup, proto, ...rest] };
+  setup({ exec: routinesExec(VIEW), settings: { zoom: 1.2 } });
+  const r = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  // A frame: Herdr lays out the list's items (the field flush against its card, over the gap),
+  // the panel renders, then each item hears its height, zoomed.
+  const H = Object.assign(Object.create(null), { cleanup: 100, issues: 300, field: 40, broken: 60, _odd: 60 });
+  H.__proto__ = 60;
+  const names = VIEW.routines.map((x) => x.name);
+  const withField = ["cleanup", "__proto__", "issues", "field", "broken", "_odd"];
+  const frame = (items: any) => {
+    Object.assign(L(), { laid: items.map((k: any) => H[k]), mt: items.map((k: any) => (k === "field" ? -8 : 0)) });
+    herdr.els.length = 0;
+    r.render(cx);
+    for (const e of herdr.els.filter((x) => x.on.on_size_change))
+      e.on.on_size_change({ width: 300, height: 1.2 * H[e.id.startsWith("ask-field-") ? "field" : e.id.slice(8)] }, cx);
+  };
+  const reload = async (routines: any) => {
+    herdr.exec = routinesExec({ ...VIEW, routines });
+    copy("routines");
+    for (let i = 0; i < 3; i++) await tick();
+    frame(withField);
+  };
+  // The field's place in the list: below cleanup, __proto__ and issues' 300 px card.
+  const fieldShows = () => {
+    const top = H.cleanup + H.__proto__ + H.issues + 16;
+    return top >= L().y && top + H.field <= L().y + L().view;
+  };
+  Object.assign(L(), { y: 0, view: 300 });
+  frame(names);
+  herdr.els.find((e) => e.id === "routine-ask-issues").on.on_click(null, cx);
+  frame(withField);
+  // issues' card is taller than the list: Ask Shep shows its field, not its top.
+  expect(fieldShows(), "Ask Shep left the field out of view at").toBeTruthy();
+  // cleanup fails now, a line taller: the field, in view, stays in view.
+  H.cleanup = 160;
+  await reload([{ ...cleanup, failures: 1 }, proto, ...rest]);
+  expect(fieldShows(), "the grown card pushed the field out of view: scrolled to").toBeTruthy();
+  // Show clicked with the field in view, and a reload lands before the next frame: Show wins.
+  herdr.els.find((e) => e.id === "routines-show").on.on_click(null, cx);
+  await reload([{ ...cleanup, failures: 1 }, proto, ...rest]);
+  expect([herdr.scrolls!.at(-1), L().y], "Show to cleanup, the first to need a look").toEqual([0, 0]);
+  // The person reads cleanup, the field out of view: a reload, even one that changes the
+  // routines, leaves them there.
+  const before = herdr.scrolls.length;
+  await reload([{ ...cleanup, failures: 2 }, proto, ...rest]);
+  expect([herdr.scrolls.length - before, L().y], "a reload with the field scrolled away").toEqual([0, 0]);
+});
+
+it("an invalid routine named __proto__ draws as one named otherwise, with no note", async () => {
+  const odd = ROUTINES_VIEW.routines.at(-1);
+  setup({ exec: routinesExec({ ...ROUTINES_VIEW, routines: [{ ...odd, name: "__proto__" }, odd] }) });
+  const r = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  herdr.els.length = 0;
+  r.render(cx);
+  const at = (name: any) => herdr.els.findIndex((e) => e.id === `routine-${name}`);
+  expect(at("_odd") - at("__proto__"), "elements in __proto__'s card and in _odd's").toEqual(
+    herdr.els.length - at("_odd"),
+  );
+});
+
+it("the open Ask Shep field's id stays unique beside a routine named field-<the routine>", async () => {
+  const [cleanup] = ROUTINES_VIEW.routines;
+  setup({ exec: routinesExec({ ...ROUTINES_VIEW, routines: [cleanup, ROUTINE("field-cleanup")] }) });
+  const r = copy("routines");
+  for (let i = 0; i < 3; i++) await tick();
+  herdr.els.length = 0;
+  r.render(cx);
+  herdr.els.find((e) => e.id === "routine-ask-cleanup").on.on_click(null, cx);
+  herdr.els.length = 0;
+  r.render(cx);
+  const ids = herdr.els.map((e) => e.id).filter(Boolean);
+  expect(
+    ids.filter((id, i) => ids.indexOf(id) !== i),
+    "ids drawn twice",
+  ).toEqual([]);
+});

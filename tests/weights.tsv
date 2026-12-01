@@ -2,7 +2,6 @@
 # 45648673612, 2026-11-25): tests/plan.sh deals the files to CI shards by them.
 # A file missing here counts as the mean, so a stale table only unbalances;
 # a file with only live tests is 0. docs/development.md#ci says how to refresh it.
-tests/agents_mod.bats	3.229
 tests/autopilot_state.bats	12.237
 tests/bstack.bats	231.883
 tests/cleanup.bats	126.102
@@ -11,7 +10,6 @@ tests/deps.bats	6.152
 tests/deps_track.bats	25.973
 tests/describe.bats	77.811
 tests/desk_agent.bats	16.848
-tests/desk_mod.bats	7.199
 tests/desk_model.bats	4
 tests/desk_restore.bats	34.864
 tests/desk_secret.bats	8.810
@@ -47,7 +45,6 @@ tests/plan.bats	3.373
 tests/policy.bats	34.139
 tests/policy_init.bats	59.090
 tests/provider_errors.bats	7.026
-tests/review_mod.bats	10.761
 tests/review_pi.bats	0
 tests/review_pr.bats	254.065
 tests/review_pr_safety.bats	4.716
@@ -65,11 +62,9 @@ tests/shell_rc.bats	0.745
 tests/shep.bats	51.234
 tests/shep_context.bats	245.556
 tests/shep_inbox_status.bats	1.143
-tests/shep_mod.bats	10.190
 tests/shep_pi.bats	0
 tests/skills_deploy.bats	94.572
 tests/slots.bats	11.602
-tests/spaces_mod.bats	5.005
 tests/statechart.bats	78.309
 tests/suite.bats	10.396
 tests/todo.bats	40.248

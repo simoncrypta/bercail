@@ -10,12 +10,13 @@ setup() {
   mkdir -p "$tree/tests" "$tree/docs" "$tree/lib"
   cp "$ROOT/tests/plan.sh" "$tree/tests/"
   local f
-  for f in a b c d e layout_config desk_mod review_pr spaces_mod suite; do
+  for f in a b c d desk e layout_config review_pr spaces suite; do
     : >"$tree/tests/$f.bats"
   done
   printf '# seconds\ntests/a.bats\t100\ntests/b.bats\t60\ntests/c.bats\t50\ntests/d.bats\t10\n' >"$tree/tests/weights.tsv"
   printf 'x\n' >"$tree/docs/guide.md"
   printf 'x\n' >"$tree/docs/config.md"
+  printf 'x\n' >"$tree/docs/keys.md"
   printf 'x\n' >"$tree/lib/land.sh"
   git_init "$tree"
   git -C "$tree" add -A
@@ -39,11 +40,10 @@ plan() {
 
 @test "a shard takes the longest file left while it has the least, and a file the table lacks counts as its mean" {
   # Longest first: a 100, b 60, the six the table lacks at their mean 55 each
-  # by name, c 50, d 10. Shard 1 gets a, e, review_pr, suite, then d, at 265
-  # against 275. Each lists its files in the order it took them.
+  # by name, c 50, d 10. Each shard lists its files in the order it took them.
   [[ "$(plan --shard 1/2 | paste -sd ' ')" == "tests/a.bats tests/e.bats tests/review_pr.bats tests/suite.bats tests/d.bats" ]] \
     || fail "shard 1: $(plan --shard 1/2 | paste -sd ' ')"
-  [[ "$(plan --shard 2/2 | paste -sd ' ')" == "tests/b.bats tests/desk_mod.bats tests/layout_config.bats tests/spaces_mod.bats tests/c.bats" ]] \
+  [[ "$(plan --shard 2/2 | paste -sd ' ')" == "tests/b.bats tests/desk.bats tests/layout_config.bats tests/spaces.bats tests/c.bats" ]] \
     || fail "shard 2: $(plan --shard 2/2 | paste -sd ' ')"
   rm "$tree/tests/weights.tsv"
   [[ "$( (plan --shard 1/2; plan --shard 2/2) | wc -l)" == 10 ]] || fail "without a table the files were not all dealt"
@@ -68,10 +68,15 @@ plan() {
 @test "a docs change runs its readers and the smoke file; a doc no test reads runs only the smoke file" {
   printf 'more\n' >>"$tree/docs/config.md"
   printf 'more\n' >>"$tree/docs/guide.md"
-  [[ "$(plan --affected base | paste -sd ' ')" == "tests/desk_mod.bats tests/layout_config.bats tests/suite.bats" ]] \
-    || fail "docs: $(plan --affected base | paste -sd ' ')"
+  [[ "$(plan --affected base)" == $'tests/layout_config.bats\ntests/suite.bats\nvitest' ]] \
+    || fail "docs: $(plan --affected base)"
   git -C "$tree" checkout -q -- docs/config.md
   [[ "$(plan --affected base)" == tests/suite.bats ]] || fail "guide only: $(plan --affected base)"
+}
+
+@test "a keys doc change runs Vitest for the mod bindings" {
+  printf 'more\n' >>"$tree/docs/keys.md"
+  [[ "$(plan --affected base)" == $'tests/suite.bats\nvitest' ]] || fail "keys: $(plan --affected base)"
 }
 
 @test "changed unit tests run themselves alongside the smoke test" {
@@ -118,8 +123,8 @@ plan() {
 @test "a shard of a branch's plan deals only what the change needs" {
   printf 'more\n' >>"$tree/docs/config.md"
   [[ "$( (plan --affected base --shard 1/2; plan --affected base --shard 2/2) | sort | paste -sd ' ')" \
-    == "tests/desk_mod.bats tests/layout_config.bats tests/suite.bats" ]] || fail "$(plan --affected base --shard 1/2)"
-  [[ -z "$(plan --affected base --vitest)" ]] || fail "a docs change ran vitest"
+    == "tests/layout_config.bats tests/suite.bats" ]] || fail "$(plan --affected base --shard 1/2)"
+  [[ "$(plan --affected base --vitest)" == vitest ]] || fail "config's mod tests did not run"
 }
 
 @test "a git that cannot list the change runs everything and says why" {

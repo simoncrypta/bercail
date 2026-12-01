@@ -29,7 +29,7 @@ diff "$d"/LICENSE bercail/mods/bercail-pane/LICENSE
 ```
 
 A newer commit is copied in whole. Then update the commit and the sha256 here, and
-`known` in `lib/deps.json`; `tests/pane_mod.bats` checks that the three agree.
+`known` in `lib/deps.json`; `tests/pane_mod.test.ts` checks that the three agree.
 Before taking it, read its diff for a new import, a command other than
-`pane.focus`, a network call or a file access, then run `tests/pane_mod.bats` and
+`pane.focus`, a network call or a file access, then run `npm exec -- vp test tests/pane_mod.test.ts` and
 `herdr-app check bercail/mods/bercail-pane`.

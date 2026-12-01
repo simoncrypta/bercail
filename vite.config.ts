@@ -1,4 +1,5 @@
-import { defineConfig } from "vite-plus";
+import { fileURLToPath } from "node:url";
+import { defineConfig, normalizePath } from "vite-plus";
 
 // Vendored byte for byte, kept diffable against upstream: pstack's statechart skill
 // (skills/statechart/UPSTREAM.md) and pi-emphasis (bstack/pi/extensions/pi-emphasis/UPSTREAM.md).
@@ -15,7 +16,28 @@ const UPSTREAM_COPIES = [
 const PLATFORM_ONLY =
   "only src/platform/ may branch on the OS or start a process: use a capability (src/platform/capabilities.ts)";
 
+// One implementation, but a mod still has to import each API from the right module.
+const herdrExports: Record<string, string> = {
+  herdr:
+    "agents, closeOverlay, exec, focused, hc, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, watchFolder, window",
+  "gpui-kit": "View, div, image, svg",
+  "gpui-base": "Input, InputState, ScrollHandle, h_flex, v_flex",
+};
+const herdrTestPrefix = "\0bercail-test:";
+const herdrStub = normalizePath(fileURLToPath(new URL("tests/herdr-stub.ts", import.meta.url)));
+
 export default defineConfig({
+  plugins: [
+    {
+      name: "bercail-herdr-test-stubs",
+      apply: (_config, { mode }) => mode === "test",
+      resolveId: (id) => (Object.hasOwn(herdrExports, id) ? herdrTestPrefix + id : null),
+      load: (id) =>
+        id.startsWith(herdrTestPrefix)
+          ? `export { ${herdrExports[id.slice(herdrTestPrefix.length)]} } from ${JSON.stringify(herdrStub)};`
+          : null,
+    },
+  ],
   fmt: {
     printWidth: 120,
     ignorePatterns: [

@@ -221,5 +221,5 @@ visibility, the person's Deny first, a worker that dies, and a card that
 went up late or slept through its deadline. tests/shep_question_cli.test.ts
 has the ledger's side (the default refused before the deadline, on a card that
 waits, on a changed reading, after the person's Deny, or on a card that went up
-late; a Deny past the deadline with no live check), and tests/shep_mod.bats the
+late; a Deny past the deadline with no live check), and tests/shep_mod.test.ts the
 panel's (its timer, and Deny offered on a stale card).
