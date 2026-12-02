@@ -3655,6 +3655,32 @@ test("a config.toml change is Shep's, on a card; every other role is refused, an
   for (const command of reads) for (const input of [shep, tui, headless]) allowed(command, input);
 });
 
+test("Shep can read and diff guard ask files without starting the worker", () => {
+  const shep = { ...tui, role: "shep" };
+  for (const command of [
+    "git show 2f451e5:tests/guard_ask.bats | grep push-lease; git diff 2f451e5 ce0b2e1 -- bstack/pi/guard-ask.ts",
+    "git show HEAD:bstack/pi/guard-ask.ts",
+    "rg push-lease bstack/pi/guard-ask.ts tests/guard_ask.bats",
+    "node inspect-source.ts bstack/pi/guard-ask.ts",
+    "hc --json run --bg --name inspect -- git show HEAD:bstack/pi/guard-ask.ts",
+    "hc exec --cwd /work node inspect-source.ts bstack/pi/guard-ask.ts",
+  ])
+    allowed(command, shep);
+});
+
+test("only the guard can start a guard ask worker", () => {
+  const shep = { ...tui, role: "shep" };
+  for (const command of [
+    "bercail guard ask 0123456789ab",
+    "env X=1 /usr/bin/bercail guard ask 0123456789ab",
+    "hc run --bg -- env X=1 bercail guard ask 0123456789ab",
+    "node bstack/pi/guard-ask.ts ask 0123456789ab",
+    "hc --json run --bg --name worker -- env X=1 node bstack/pi/guard-ask.ts ask 0123456789ab",
+    "hc exec --cwd /work node bstack/pi/guard-ask.ts ask 0123456789ab",
+  ])
+    for (const input of [shep, tui, judge]) blocked(command, input, /A guard card and its worker are the guard's/);
+});
+
 test("a policy trust is Shep's to ask on a card that shows the hash and diff; every other role is refused", () => {
   const shep = { role: "shep", hasUI: true, cwd: "/work", policies: none };
   for (const command of ["bercail policy trust /work", "cd /work && bercail policy trust", "bercail policy trust"]) {

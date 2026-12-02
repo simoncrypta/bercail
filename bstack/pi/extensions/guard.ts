@@ -2302,14 +2302,33 @@ function runsLandWorker(words: string[]): boolean {
   );
 }
 
-// bercail guard ask, or the worker's file: only the guard starts it, on its own ticket.
+// hc takes the child argv after its launch flags, with or without --.
+function hcChild(words: string[]): string[] | undefined {
+  const verb = words[1] === "--json" ? 2 : 1;
+  if (basename(words[0] ?? "") !== "hc" || !["run", "exec"].includes(words[verb])) return undefined;
+  let i = verb + 1;
+  while (words[i]?.startsWith("-")) {
+    const option = words[i++];
+    if (option === "--") break;
+    if (option === "--help" || option === "-h") return undefined;
+    if (["--name", "--cwd", "--on", "--label", "--parent", "--timeout", "--env"].includes(option)) i++;
+  }
+  return words.slice(i);
+}
+
+// Only the guard launches the worker. Runners check their entry script as its own command.
 function runsGuardAsk(words: string[]): boolean {
+  if (basename(words[0] ?? "") === "guard-ask.ts") return true;
   const plain = plainWords(words);
-  return plain.some(
-    (word, i) =>
-      (basename(word) === "bercail" && plain[i + 1] === "guard" && plain[i + 2] === "ask") ||
-      word.endsWith("guard-ask.ts"),
-  );
+  if (plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "guard" && plain[i + 2] === "ask"))
+    return true;
+  let child = hcChild(words);
+  while (child?.length) {
+    const run = commandWords(child);
+    if (basename(run[0] ?? "") === "guard-ask.ts") return true;
+    child = hcChild(run) ?? runWords(run)?.words;
+  }
+  return false;
 }
 
 // bercail routine ask: the person's request to Shep, which only the Routines panel sends.
