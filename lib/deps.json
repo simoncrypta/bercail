@@ -312,7 +312,7 @@
     "source": "action:jdx/packslip",
     "min": null,
     "why": null,
-    "known": "1.11.5",
+    "known": "1.11.6",
     "pinned_in": [".github/workflows/release.yml:jdx/packslip"],
     "notes": "Signs the release bundle."
   },
