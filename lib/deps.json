@@ -160,7 +160,7 @@
     "source": "node:26",
     "min": null,
     "why": null,
-    "known": "26.13.1",
+    "known": "26.14.0",
     "pinned_in": [".github/workflows/ci.yml", ".github/actions/setup/action.yml"],
     "notes": "CI takes the newest 26.x (node-version: 26), and docs/development.md asks for Node 26. A new major is a separate move: @types/node follows it. packaging/build.sh builds each release's compiled bercail into the official Node of the version CI runs."
   },
