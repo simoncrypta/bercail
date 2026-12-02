@@ -39,8 +39,10 @@ runs:
     # The action caches mise's data dir under a key with the tool specs in it,
     # so a pin change installs fresh. Saved in the post step, after `mise use`.
     - if: inputs.tools != ''
-      uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+      uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       with:
+        # mise 2026.12.0 retries GitHub's 618 jwt:expired tool downloads.
+        min_version: '2026.12.0'
         cache_key_prefix: mise-${{ inputs.tools }}
         cache_save_post: true
     - if: inputs.tools != ''

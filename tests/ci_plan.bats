@@ -86,3 +86,16 @@ adapt() {
   [[ "$status" -ne 0 ]] || fail "a failed plan passed: $output"
   [[ ! -s "$GITHUB_OUTPUT" ]] || fail "outputs: $(cat "$GITHUB_OUTPUT")"
 }
+
+@test "shared CI setup requires a mise that retries expired GitHub downloads" {
+  local floor=2026.12.0 version
+  version="$(awk '
+    /^    - / { mise = inputs = 0 }
+    /^      uses: jdx\/mise-action@/ { mise = 1 }
+    /^      [^ ]/ { inputs = mise && $1 == "with:" }
+    inputs && /^        min_version:/ { gsub(/["\047]/, "", $2); print $2 }
+  ' "$ROOT/.github/actions/setup/action.yml")"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "missing or invalid mise min_version: $version"
+  [[ "$(printf '%s\n' "$floor" "$version" | sort -V | head -1)" == "$floor" ]] \
+    || fail "mise min_version must be at least $floor, got $version"
+}
