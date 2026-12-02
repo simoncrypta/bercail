@@ -234,7 +234,7 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   Settings: [bstack] in config.toml. statechart = true installs tla-ts (npm),
   Lean 4 (mise) and the statechart skill: TLA+ models of stateful changes,
   checked with tla-ts, proved in Lean, and replayed on the real code.
-  Pi >=1.5.1 with pi-claude-bridge@0.13.1. Claude uses claude auth login; GPT
+  Pi >=1.5.1 with pi-claude-bridge@0.13.2. Claude uses claude auth login; GPT
   uses /login openai in pi. bercail update renders
   ~/.local/share/bercail/pi/ and herdr-core templates, and sets a 40k compaction
   reserve per claude-bridge model in Pi's settings.json, so Pi compacts before

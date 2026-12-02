@@ -3,7 +3,7 @@
     "name": "pi",
     "source": "npm:@earendil-works/pi-coding-agent",
     "min": "1.5.1",
-    "why": "pi-claude-bridge 0.13.1 declares it in its peerDependencies.",
+    "why": "pi-claude-bridge 0.13.2 declares it in its peerDependencies.",
     "known": "1.7.0",
     "pinned_in": ["package.json"],
     "notes": "mise installs it as pi. @earendil-works/pi-ai, also a devDependency for the extensions' types, moves with it. docs/bstack.md, docs/bstack/01-setup.md, docs/development.md and lib/help.sh name the minimum."
@@ -13,7 +13,7 @@
     "source": "npm:pi-claude-bridge",
     "min": null,
     "why": null,
-    "known": "0.13.1",
+    "known": "0.13.2",
     "pinned_in": ["lib/bstack.sh:BSTACK_PI_BRIDGE"],
     "notes": "An exact pin. Its peerDependencies set pi's minimum. docs/bstack.md, docs/development.md and lib/help.sh name the version."
   },

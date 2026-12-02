@@ -108,6 +108,7 @@ EOF
 #!/bin/sh
 case "$1" in
   --version) echo 99.0.0 ;;
+  install) jq -n --arg pin "$2" '{packages: [$pin]}' >"$HOME/.pi/agent/settings.json" ;;
   --offline) printf '%s\n' 'provider model context max-out thinking images' 'claude-bridge claude-opus-5-5 1M 128K yes yes' ;;
 esac
 SH

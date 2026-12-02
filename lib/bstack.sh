@@ -15,7 +15,7 @@ BSTACK_ROLES=(lead build judge)
 BSTACK_PI_DIR="${BERCAIL_SHARE_DIR}/pi"
 BSTACK_PI_TEMPLATES="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
 # The bridge declares the Pi it needs (peerDependencies); pi's min in lib/deps.json follows it.
-BSTACK_PI_BRIDGE="npm:pi-claude-bridge@0.13.1"
+BSTACK_PI_BRIDGE="npm:pi-claude-bridge@0.13.2"
 # Claude Code refuses a prompt within min(max output, 20k) + 3k tokens of the
 # window, so Pi's default 16384 reserve compacts too late on the bridge. 40k
 # compacts first, with room for the tool results Pi only estimates.
@@ -208,8 +208,13 @@ _bstack_pi_version_ok() {
   [[ -n "$v" && -n "$min" && "$(printf '%s\n' "$min" "$v" | sort -V | head -1)" == "$min" ]]
 }
 
+# An older installed bridge still lists its models under --offline -e with the
+# new pin, so Pi's user settings, where pi install writes, must hold the exact
+# pin. Settings that are not an object are left to Pi.
 _bstack_pi_bridge_present() {
   dep_present pi || return 1
+  jq -e --arg pin "$BSTACK_PI_BRIDGE" 'type != "object" or any(.packages[]?; (.source? // .) == $pin)' \
+    "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json" >/dev/null 2>&1 || return 1
   local table
   table="$(pi --offline -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null)" || return 1
   awk '$1 == "claude-bridge" { found = 1 } END { exit !found }' <<<"$table"
