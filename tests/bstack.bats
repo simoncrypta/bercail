@@ -731,7 +731,7 @@ EOF
     rm -f "$FAKE_PI_LAUNCH_LOG" "$FAKE_PI_LAUNCH_LOG.env"
     eval "$1"
     scratch="$(sed -n 's/^TMPDIR=//p' "$FAKE_PI_LAUNCH_LOG.env")"
-    [[ "$scratch" == "$XDG_CACHE_HOME/bercail/scratch/"* && ! -e "$scratch" ]] \
+    [[ "$scratch" == "$BERCAIL_SCRATCH_ROOT/"* && ! -e "$scratch" ]] \
       || fail "$2 runs Pi on a scratch TMPDIR it removes after: $scratch"
     args=$'\n'"$(<"$FAKE_PI_LAUNCH_LOG")"$'\n'
     has_run "$2" -e npm:pi-claude-bridge@0.13.1

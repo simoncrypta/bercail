@@ -136,6 +136,10 @@ out="$DESK_OUT"
   printf 'mktemp\t%s\n' "$(mktemp -t verify-desk.XXXXXX)" "$(mktemp -d -t verify-desk.XXXXXX)"
   if [[ -x "$REAL_NODE" ]]; then
     "$REAL_NODE" -e 'const m = require("node:module"); m.enableCompileCache(); console.log("node\t" + require("node:os").tmpdir()); console.log("cache\t" + m.getCompileCacheDir())'
+    # A launcher's own level, then Chromium's SingletonSocket, bound by its full path.
+    sock="$(mktemp -d -t verify-launch-XXXXXX)/tmpdir/org.chromium.Chromium.XXXXXX/SingletonSocket"
+    mkdir -p "${sock%/*}"
+    "$REAL_NODE" -e 'const s = require("node:net").createServer().listen(process.argv[1], () => { console.log("socket\t" + process.argv[1]); s.close() })' "$sock"
   fi
 } >"$out"
 PI
@@ -145,10 +149,10 @@ step desk-session 0 env HC_TERMINAL_ID=t1 DESK_OUT="$evidence/desk-session.tsv" 
 desk_tmp="$(awk -F'\t' '$1 == "tmpdir" { print $2 }' "$evidence/desk-session.tsv" 2>/dev/null)"
 inside_desk_tmp() { [[ -n "$desk_tmp" ]] && awk -F'\t' -v d="$desk_tmp/" '$1 != "tmpdir" && index($2, d) != 1 && $2 != substr(d, 1, length(d) - 1) { bad = 1 } END { exit bad }' "$evidence/desk-session.tsv"; }
 gone_soon() { local _; for _ in $(seq 1 100); do [[ -e "$1" ]] || return 0; sleep 0.1; done; return 1; }
-check "the desk's TMPDIR is its scratch folder" test "${desk_tmp%/*}" = "$XDG_CACHE_HOME/bercail/scratch"
-# Two mktemp rows, and Node's two when there is a Node: a missing row is a step that did not run.
-desk_rows() { [[ "$(cut -f1 "$evidence/desk-session.tsv" | sort | tr '\n' ' ')" == "${REAL_NODE:+cache }mktemp mktemp ${REAL_NODE:+node }tmpdir " ]]; }
-check "the desk's harness made a mktemp file and folder${real_node:+, and Node its temp dir and compile cache}" desk_rows
+check "the desk's TMPDIR is its scratch folder" test "${desk_tmp%/*}" = "/var/tmp/bercail-$UID"
+# Two mktemp rows, and Node's three when there is a Node: a missing row is a step that did not run.
+desk_rows() { [[ "$(cut -f1 "$evidence/desk-session.tsv" | sort | tr '\n' ' ')" == "${REAL_NODE:+cache }mktemp mktemp ${REAL_NODE:+node socket }tmpdir " ]]; }
+check "the desk's harness made a mktemp file and folder${real_node:+, Node its temp dir and compile cache, and a Chromium socket in a launcher folder}" desk_rows
 check "what the desk's tools made is in its TMPDIR" inside_desk_tmp
 check "the desk wrote nothing new under /tmp" test "$before_tmp" = "$(find /tmp -maxdepth 1 -name 'verify-desk.*' 2>/dev/null | sort)"
 check "the desk's scratch is gone once it exits" gone_soon "$desk_tmp"

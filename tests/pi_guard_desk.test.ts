@@ -3,6 +3,7 @@
 // with stand-ins, and the prompt files under this file's own XDG_STATE_HOME (tests/setup.ts).
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -627,11 +628,11 @@ test("a push the scratch read does not cover asks as before, and the hard rules 
 });
 
 test("the extension reads a push's URLs with git and lets only a scratch repo through", async () => {
-  const cache = mkdtempSync(join(tmpdir(), "guard-scratch-"));
-  vi.stubEnv("XDG_CACHE_HOME", cache);
+  const scratchRoot = mkdtempSync(join(tmpdir(), "guard-scratch-"));
+  vi.stubEnv("BERCAIL_SCRATCH_ROOT", scratchRoot);
   vi.stubEnv("BERCAIL_ROLE", "");
   try {
-    const root = join(cache, "bercail/scratch/1");
+    const root = join(scratchRoot, "1");
     mkdirSync(root, { recursive: true });
     const run = (dir: string, ...args: string[]) => {
       const out = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
@@ -751,8 +752,16 @@ test("the extension reads a push's URLs with git and lets only a scratch repo th
     await asks("git push origin main");
     run(work, "config", "--unset-all", "remote.origin.pushurl");
     expect(await push("git push origin main")).toBeUndefined();
+    // A root in a shared /var/tmp that others can write to, or a link someone put there.
+    chmodSync(scratchRoot, 0o777);
+    await asks("git push origin main");
+    chmodSync(scratchRoot, 0o700);
+    symlinkSync(scratchRoot, `${scratchRoot}-link`);
+    vi.stubEnv("BERCAIL_SCRATCH_ROOT", `${scratchRoot}-link`);
+    await asks("git push origin main");
   } finally {
+    rmSync(`${scratchRoot}-link`, { force: true });
     vi.unstubAllEnvs();
-    rmSync(cache, { recursive: true, force: true });
+    rmSync(scratchRoot, { recursive: true, force: true });
   }
 });

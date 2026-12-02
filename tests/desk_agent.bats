@@ -379,7 +379,7 @@ AGENT
 }
 
 @test "the desk runs on its own scratch TMPDIR, and its watcher sweeps it and a killed sibling's when the agent exits" {
-  local root="$XDG_CACHE_HOME/bercail/scratch" seen
+  local root="$BERCAIL_SCRATCH_ROOT" seen
   arrange_record
   sleep 0 &
   local dead=$!
@@ -417,7 +417,7 @@ AGENT
 }
 
 @test "a desk that exits while its start sweep still runs leaves no scratch: that sweep does not hold the folder" {
-  local root="$XDG_CACHE_HOME/bercail/scratch" seen
+  local root="$BERCAIL_SCRATCH_ROOT" seen
   arrange_record
   # The start sweep passes the live agent's folder by, then looks at the temp
   # dir, which asks id for the uid. This id says it is there and waits to be
@@ -444,7 +444,7 @@ PI
 }
 
 @test "a desk with no watcher keeps the TMPDIR it was given, so it leaves no scratch" {
-  local root="$XDG_CACHE_HOME/bercail/scratch"
+  local root="$BERCAIL_SCRATCH_ROOT"
   printf '#!/usr/bin/env bash\nprintf "%%s" "$TMPDIR" >"%s/seen"\n' "$BATS_TEST_TMPDIR" >"$BATS_TEST_TMPDIR/bin/pi"
   chmod +x "$BATS_TEST_TMPDIR/bin/pi"
   hash -r

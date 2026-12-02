@@ -18,9 +18,13 @@
 SCRATCH_USAGE='usage: bercail scratch run -- CMD [ARGS...] | dir PID | sweep [--dry-run] [--days N]'
 
 # On disk, not in /tmp: /tmp is often a tmpfs that shares RAM, and a copy left
-# there holds memory until reboot.
+# there holds memory until reboot. Short, and not under HOME: a Unix socket
+# path is at most 107 bytes, and a launcher nested in TMPDIR, then Chromium's
+# org.chromium.Chromium.XXXXXX/SingletonSocket (45), must still fit. With uid
+# 1000 and a 7-digit pid, TMPDIR is 29 bytes and leaves 78.
+# BERCAIL_SCRATCH_ROOT stands in for it in tests.
 scratch_root() {
-  printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/bercail/scratch"
+  printf '%s' "${BERCAIL_SCRATCH_ROOT:-/var/tmp/bercail-$UID}"
 }
 
 # Everything in the root is bercail's only while nobody else can write there: a
