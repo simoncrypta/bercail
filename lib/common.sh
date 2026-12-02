@@ -188,6 +188,34 @@ install_src_dir() {
   printf '%s' "$BERCAIL_RELEASE_DIR"
 }
 
+# The commit the bercail tree at ROOT is, as a full SHA, dirty or unknown. A
+# clone or worktree (.git at ROOT itself, never a repo above it) is HEAD, or
+# dirty when git sees a change or a file it does not ignore. Any other tree is
+# what its build-id says: the commit git archive wrote there (.gitattributes),
+# or what deploy_build_id recorded beside an installed lib/.
+tree_build_id() {
+  local root="$1" id="" status
+  if [[ -e "$root/.git" ]]; then
+    if id="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$root" rev-parse --verify --quiet HEAD 2>/dev/null)" \
+      && status="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+        git --no-optional-locks -C "$root" status --porcelain --untracked-files=normal 2>/dev/null)"; then
+      [[ -z "$status" ]] || id=dirty
+    else
+      id=unknown
+    fi
+  elif [[ -f "$root/build-id" ]]; then
+    IFS= read -r id <"$root/build-id" || true
+  fi
+  [[ "$id" =~ ^([0-9a-f]{40}|[0-9a-f]{64}|dirty)$ ]] || id=unknown
+  printf '%s\n' "$id"
+}
+
+# The commit of the bercail running this, from the tree its lib/ sits in: never
+# the recorded source or the working directory.
+bercail_build_id() {
+  tree_build_id "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+}
+
 is_client_install() {
   [[ "$(cat "$BERCAIL_INSTALL_MODE_FILE" 2>/dev/null)" == client ]]
 }
@@ -257,7 +285,7 @@ check_client_clone() {
   [[ -z "$status" ]] || changes=1
   printf -v q '%q' "$src"
   if [[ "$ref" == HEAD ]]; then
-    warn "deploying $src as it sits ($at${changes:+, with changes}): a dev build, not a release, and doctor sees only its version"
+    warn "deploying $src as it sits ($at${changes:+, with changes}): a dev build, not a release"
     return 0
   fi
   if [[ -z "$ref" ]] && ! ref="$(latest_release_tag)"; then

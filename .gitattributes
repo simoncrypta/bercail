@@ -2,3 +2,5 @@
 tests/statechart/shep-inbox/graph.json linguist-generated=true
 tests/statechart/shep-inbox/sha256sums linguist-generated=true
 tests/statechart/shep-inbox/chart/** linguist-generated=true
+# git archive (packaging/build.sh, GitHub source archives) writes the commit into build-id.
+build-id export-subst

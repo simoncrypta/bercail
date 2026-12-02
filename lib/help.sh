@@ -151,6 +151,7 @@ EOF
 show_help() {
   cat <<EOF
 bercail v${BERCAIL_VERSION}
+Build: $(bercail_build_id)
 
 Install (recommended: mise + packslip, signed release):
   mise use -g packslip:github.com/simoncrypta/bercail && bercail install

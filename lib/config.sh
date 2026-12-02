@@ -661,7 +661,19 @@ deploy_lib() {
   deploy_install_file "skills/handoff/scripts/git-backend.sh" "${BERCAIL_SHARE_DIR}/lib/git-backend.sh"
   deploy_install_file "skills/handoff/scripts/pi-log.sh" "${BERCAIL_SHARE_DIR}/lib/pi-log.sh"
   deploy_install_file "skills/handoff/scripts/toml.sh" "${BERCAIL_SHARE_DIR}/lib/toml.sh"
+  deploy_build_id
   deploy_compiled
+}
+
+# The commit the tree just copied is, beside the installed lib/ that
+# bercail_build_id reads. Every deploy writes it, unknown included, so none
+# keeps an earlier one's.
+deploy_build_id() {
+  local tmp
+  tmp="$(mktemp)" || return 1
+  tree_build_id "$(install_src_dir)" >"$tmp"
+  copy_file "$tmp" "${BERCAIL_SHARE_DIR}/build-id" || { rm -f "$tmp"; return 1; }
+  rm -f "$tmp"
 }
 
 # The compiled bercail run_compiled finds beside the installed lib/: a release's

@@ -95,13 +95,13 @@ A Herdr window on a laptop can drive bercail on another machine (here `box`): Sh
    ```
 
    Or from the release `box` runs: `curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/v<version>/install.sh | BERCAIL_REF=v<version> bash -s -- --client box`, or `mise use -g packslip:github.com/simoncrypta/bercail@<version> && bercail install --client box`. Without the version, both take the latest release.
-4. `bercail doctor` on the laptop checks the Herdr app, the layout, mods and keys, that `hc` reaches `box`, and that `box` runs the same bercail version. Open the window, switch to the bercail layout (`Ctrl+Shift+L`), and `box`'s spaces, Shep and desks are there.
+4. `bercail doctor` on the laptop checks the Herdr app, the layout, mods and keys, that `hc` reaches `box`, and that `box` runs the same bercail version, at the same commit when both name one. Open the window, switch to the bercail layout (`Ctrl+Shift+L`), and `box`'s spaces, Shep and desks are there.
 
 `--client box` installs the `bercail` command (`~/.local/bin/bercail` and its `lib/`), the layout, the five mods, the `layout:bercail` keys, and `[herdr] backend = "box"` in `~/.config/bercail/config.toml`, keeping anything else in that file. It installs the Herdr app and `jq` if they are missing, and nothing else: no shell block, worktrunk hooks, skills, Pi, bstack, Shep, tuicr or Omarchy extras. It removes nothing an earlier full install left, and a client doctor does not look at those parts: on a laptop that had one, run `bercail uninstall` first (answer no to removing `~/.config/bercail`), then `--client`.
 
 It records the mode in `~/.local/share/bercail/install-mode`. From then on, `bercail update`, `install.sh` without `--client`, and `bercail dry-run` stay client-only, `bercail doctor` checks only the above, and `bercail reconfigure` refuses (it belongs on `box`). `--client <other>` points the laptop at another machine. To make the laptop a full install, delete that file and `[herdr] backend` from `config.toml`, then install again.
 
-Update both together: `bercail update` on `box`, then on the laptop. The mods on the laptop call `box`'s bercail, so a version apart can break them; doctor says when the versions differ, and which one to update.
+Update both together: `bercail update` on `box`, then on the laptop. The laptop's mods call `box`'s bercail, so a version apart can break them. Doctor reports version skew first. If the versions match, it compares the deployed client's commit with the backend's `Build:` line from `bercail help`. Activating a new mise or packslip package changes the client command, but not the deployed mods until you run `bercail update`. If the two commits differ, doctor prints both without guessing which is older. If either commit is unavailable (`dirty`, `unknown`, or no `Build:` line from an older backend), doctor checks only the version.
 
 On a laptop installed from a clone, `bercail update` first fetches the latest release's tag from github.com/simoncrypta/bercail (never the clone's `origin`, which may be a fork, and never `box`). It deploys only when the clone is checked out at that tag's commit with no changes. Otherwise it deploys nothing, exits 1, and prints the command that checks the release out:
 
@@ -109,9 +109,9 @@ On a laptop installed from a clone, `bercail update` first fetches the latest re
 git -C ~/Work/bercail fetch --no-tags https://github.com/simoncrypta/bercail refs/tags/v<version> && git -C ~/Work/bercail switch --detach FETCH_HEAD
 ```
 
-`BERCAIL_REF=v<version> bercail update` checks the clone against that release instead, for a `box` that runs an older one; it takes a tag only. `BERCAIL_REF=HEAD bercail update` deploys the clone as it sits, with a warning that it is a dev build. Two clones of master both report master's version, so doctor cannot tell their commits apart. A laptop that ran a bercail older than this check still copies its clone as it sits: check the release out once with the command above, then run `bercail update`.
+`BERCAIL_REF=v<version> bercail update` checks the clone against that release instead, for a `box` that runs an older one; it takes a tag only. `BERCAIL_REF=HEAD bercail update` deploys the clone as it sits, with a warning that it is a dev build. A clone deploy records `dirty` if it has changes or untracked files that Git does not ignore. A laptop running a bercail older than the clone update check still copies its clone as it sits: check out the release once with the command above, then run `bercail update`.
 
-**Why a clone, not a copy from `box`.** The laptop could copy bercail's files from `box` over `hc`, and always match it. Then `box` would choose the code the laptop runs: the mods are unrestricted code with the laptop's access to every machine it added. Today trust goes one way, the laptop runs things on `box` and nothing on `box` reaches the laptop; a copy from `box` would turn that around. A clone or a release comes from the same source `box` was installed from, and doctor catches a version apart.
+**Why a clone, not a copy from `box`.** The laptop could copy bercail's files from `box` over `hc`, and always match it. Then `box` would choose the code the laptop runs: the mods are unrestricted code with the laptop's access to every machine it added. Today trust goes one way, the laptop runs things on `box` and nothing on `box` reaches the laptop; a copy from `box` would turn that around. Get both copies from the same upstream. Doctor checks whether they match.
 
 ## First run
 

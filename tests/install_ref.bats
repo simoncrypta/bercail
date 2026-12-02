@@ -92,6 +92,29 @@ remote_update() {
   bash -c 'source "$1/lib/common.sh"; fetch_release_tree' _ "$ROOT" >"$OUT" 2>&1
 }
 
+# This checkout committed in a repo of its own, with message $1, and its archives
+# as git archive writes them, build-id filled in from .gitattributes: GitHub's
+# source archive of any ref (tree.tar.gz) and the release's bercail.tar.gz
+# (asset.tar.gz). Prints the commit.
+archive_commit() {
+  local repo="$BATS_TEST_TMPDIR/repo" stage="$BATS_TEST_TMPDIR/asset-stage"
+  if [[ ! -d "$repo/.git" ]]; then
+    mkdir -p "$repo"
+    tar -xzf "$BATS_TEST_TMPDIR/tree.tar.gz" -C "$repo" --strip-components=1
+    git -C "$repo" init -q
+    git -C "$repo" add -A
+  fi
+  git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "$1"
+  git -C "$repo" archive --prefix=bercail-9.9.0/ -o "$BATS_TEST_TMPDIR/tree.tar.gz" HEAD
+  rm -rf "$stage"
+  mkdir -p "$stage/libexec"
+  git -C "$repo" archive HEAD | tar -x -C "$stage"
+  : >"$stage/.bercail-package"
+  echo 'console.log("release bundle")' >"$stage/libexec/bercail.mjs"
+  (cd "$stage" && ls -A | tar -czf "$BATS_TEST_TMPDIR/asset.tar.gz" -T -)
+  git -C "$repo" rev-parse HEAD
+}
+
 @test "piped install.sh unpacks the latest release's archive and loads its libs from it" {
   LATEST_TAG=v9.9.0 piped_install || fail "unpinned install: $(cat "$OUT")"
   grep -q '^Install (curl' "$OUT" || fail "install.sh did not load its libs: $(cat "$OUT")"
@@ -184,4 +207,20 @@ remote_update() {
   grep -q 'could not download bercail' "$OUT" || fail "no word on the download: $(cat "$OUT")"
   [[ "$(ls -A "$RELEASE")" == the-last-release ]] || fail "the tree it had is gone: $(ls -A "$RELEASE")"
   [[ "$(ls -A "$HOME/.local/share/bercail")" == release ]] || fail "left behind: $(ls -A "$HOME/.local/share/bercail")"
+}
+
+@test "a curl install and its update each record the commit their archive was built from" {
+  printf '#!/bin/sh\nexit 0\n' >"$BATS_TEST_TMPDIR/bin/herdr-app"
+  printf '#!/bin/sh\nexit 0\n' >"$BATS_TEST_TMPDIR/bin/hc"
+  chmod +x "$BATS_TEST_TMPDIR/bin/herdr-app" "$BATS_TEST_TMPDIR/bin/hc"
+  local sha
+  sha="$(archive_commit release)"
+  LATEST_TAG=v9.9.0 bash -s -- --yes --client box <"$ROOT/install.sh" >"$OUT" 2>&1 || fail "install: $(cat "$OUT")"
+  [[ "$("$HOME/.local/bin/bercail" help | sed -n 2p)" == "Build: $sha" ]] \
+    || fail "install from the release: $("$HOME/.local/bin/bercail" help | sed -n 1,2p)"
+  sha="$(archive_commit trunk)"
+  BERCAIL_REF=master "$HOME/.local/bin/bercail" update >"$OUT" 2>&1 || fail "update: $(cat "$OUT")"
+  grep -qxF "download: $ARCHIVE/master.tar.gz" <(sed 's/^→ //' "$OUT") || fail "not the source archive: $(cat "$OUT")"
+  [[ "$("$HOME/.local/bin/bercail" help | sed -n 2p)" == "Build: $sha" ]] \
+    || fail "update from master: $("$HOME/.local/bin/bercail" help | sed -n 1,2p)"
 }

@@ -104,6 +104,16 @@ redeployed() {
   ! grep -q '^# not redeployed$' "$HOME/.local/share/bercail/lib/common.sh"
 }
 
+# The two lines `bercail help` starts with, from the bercail at $1.
+help_head() {
+  "$1" help 2>&1 | sed -n 1,2p
+}
+
+# A backend whose `bercail help` names this version and build $1.
+backend_build() {
+  printf 'bercail v%s\nBuild: %s\n\nInstall ...\n' "$VERSION" "$1" >"$BATS_TEST_TMPDIR/backend"
+}
+
 # Only the Herdr app half and the CLI are here.
 expect_client_only() {
   local what
@@ -226,6 +236,58 @@ expect_client_only() {
   grep -q "deploying $CLONE as it sits (v$VERSION, with changes): a dev build" <<<"$out" || fail "no warning: $out"
 }
 
+@test "bercail help names the commit a clean clone deployed, on the line after its version" {
+  clone_install
+  sha="$(git -C "$CLONE" rev-parse HEAD)"
+  [[ "$(help_head "$HOME/.local/bin/bercail")" == "bercail v$VERSION"$'\n'"Build: $sha" ]] \
+    || fail "help: $(help_head "$HOME/.local/bin/bercail")"
+}
+
+@test "the installed build stays the deployed one when the clone moves on, wherever bercail runs from" {
+  clone_install
+  sha="$(git -C "$CLONE" rev-parse HEAD)"
+  git -C "$CLONE" commit -q --allow-empty -m "after the deploy"
+  printf 'local\n' >"$CLONE/untracked.txt"
+  [[ "$(cd "$CLONE" && help_head "$HOME/.local/bin/bercail" | sed -n 2p)" == "Build: $sha" ]] \
+    || fail "read the clone, not the snapshot: $(cd "$CLONE" && help_head "$HOME/.local/bin/bercail")"
+}
+
+@test "a clone's own bercail names its current commit, and dirty with an untracked file" {
+  clone_install
+  git -C "$CLONE" commit -q --allow-empty -m "after the deploy"
+  [[ "$(help_head "$CLONE/bin/bercail" | sed -n 2p)" == "Build: $(git -C "$CLONE" rev-parse HEAD)" ]] \
+    || fail "clone: $(help_head "$CLONE/bin/bercail")"
+  git -C "$CLONE" config status.showUntrackedFiles no
+  printf 'local\n' >"$CLONE/untracked.txt"
+  [[ "$(help_head "$CLONE/bin/bercail" | sed -n 2p)" == "Build: dirty" ]] \
+    || fail "untracked file: $(help_head "$CLONE/bin/bercail")"
+}
+
+@test "each deploy replaces the recorded build: dirty, then the clean commit" {
+  clone_install
+  printf 'local\n' >"$CLONE/untracked.txt"
+  out="$(BERCAIL_REF=HEAD "$HOME/.local/bin/bercail" update 2>&1)" || fail "update: $out"
+  [[ "$(help_head "$HOME/.local/bin/bercail" | sed -n 2p)" == "Build: dirty" ]] \
+    || fail "dirty deploy: $(help_head "$HOME/.local/bin/bercail")"
+  rm "$CLONE/untracked.txt"
+  out="$("$HOME/.local/bin/bercail" update 2>&1)" || fail "update: $out"
+  [[ "$(help_head "$HOME/.local/bin/bercail" | sed -n 2p)" == "Build: $(git -C "$CLONE" rev-parse HEAD)" ]] \
+    || fail "clean deploy kept the old build: $(help_head "$HOME/.local/bin/bercail")"
+}
+
+@test "a tree with no git and no archived commit deploys as build unknown, even under a repo" {
+  local tree="$BATS_TEST_TMPDIR/tree"
+  mkdir -p "$tree"
+  # A dotfiles repo at HOME holds the installed lib/: not the build's.
+  git -C "$HOME" init -q
+  git -C "$HOME" -c user.email=t@t -c user.name=t commit -q --allow-empty -m dotfiles
+  git -C "$BATS_FILE_TMPDIR/seed.git" archive HEAD | tar -x -C "$tree"
+  printf '$Format:%%H$\n' >"$tree/build-id"
+  out="$(bash "$tree/install.sh" --yes --client box 2>&1)" || fail "install --client: $out"
+  [[ "$(help_head "$HOME/.local/bin/bercail" | sed -n 2p)" == "Build: unknown" ]] \
+    || fail "help: $(help_head "$HOME/.local/bin/bercail")"
+}
+
 @test "a plain install over a client stays client-only" {
   client_install
   out="$(bash "$ROOT/install.sh" --yes 2>&1)" || fail "install: $out"
@@ -309,6 +371,37 @@ expect_client_only() {
     || fail "no advice: $output"
 }
 
+@test "doctor on a client fails on a backend with the same version at another commit, and names both" {
+  clone_install
+  sha="$(git -C "$CLONE" rev-parse HEAD)"
+  other="$(printf '%040d' 7)"
+  backend_build "$other"
+  run "$HOME/.local/bin/bercail" doctor
+  [[ "$status" -ne 0 ]] || fail "passed: $output"
+  grep -qF "bercail on box is v$VERSION at $other, this client was deployed from $sha" <<<"$output" \
+    || fail "no mismatch: $output"
+  ! grep -qE 'update (here|on box)' <<<"$output" || fail "picked a side: $output"
+}
+
+@test "doctor on a client passes a backend at the same commit, or one that names no commit" {
+  clone_install
+  for build in "$(git -C "$CLONE" rev-parse HEAD)" dirty unknown; do
+    backend_build "$build"
+    out="$("$HOME/.local/bin/bercail" doctor 2>&1)" || fail "build $build: $out"
+  done
+  # A Build line that is not the one after the version is not the backend's build.
+  printf 'bercail v%s\n\nBuild: %040d\n' "$VERSION" 7 >"$BATS_TEST_TMPDIR/backend"
+  out="$("$HOME/.local/bin/bercail" doctor 2>&1)" || fail "took a later Build line: $out"
+}
+
+@test "doctor on a client compares no commits across versions" {
+  clone_install
+  printf 'bercail v0.1.0\nBuild: %040d\n' 7 >"$BATS_TEST_TMPDIR/backend"
+  run "$HOME/.local/bin/bercail" doctor
+  grep -q 'outdated  bercail on box is v0.1.0, this computer.s is v.* (run bercail update on box)' <<<"$output" \
+    || fail "no version skew: $output"
+}
+
 @test "doctor on a client names hc's error for a backend it cannot reach" {
   client_install
   sed -i 's/^backend = .*/backend = "gone"/' "$CONFIG"
@@ -345,4 +438,36 @@ expect_client_only() {
   [[ "$(readlink "$HOME/.local/bin/bercail")" == "$stage/bin/bercail" ]] || fail "replaced the link: $out"
   grep -q 'keeping bercail from mise/packslip' <<<"$out" || fail "did not say so: $out"
   [[ "$(cat "$HOME/.local/share/bercail/install-mode")" == client ]] || fail "mode not recorded"
+}
+
+# Unpack and activate a package as mise/packslip would, without deploying its mods.
+activate_package() {
+  local repo="$1" stage="$2"
+  mkdir -p "$stage" "$HOME/.local/bin"
+  git -C "$repo" archive HEAD | tar -x -C "$stage"
+  : >"$stage/.bercail-package"
+  ln -sfn "$stage/bin/bercail" "$HOME/.local/bin/bercail"
+}
+
+@test "a mise/packslip release names the commit git archive wrote into it" {
+  activate_package "$BATS_FILE_TMPDIR/seed.git" "$BATS_TEST_TMPDIR/stage"
+  out="$("$HOME/.local/bin/bercail" install --yes --client box 2>&1)" || fail "install --client: $out"
+  [[ "$(help_head "$HOME/.local/bin/bercail" | sed -n 2p)" == "Build: $(git -C "$BATS_FILE_TMPDIR/seed.git" rev-parse HEAD)" ]] \
+    || fail "help: $(help_head "$HOME/.local/bin/bercail")"
+}
+
+@test "doctor checks the deployed client build even after a same-version package is activated" {
+  local repo="$BATS_TEST_TMPDIR/next" deployed next
+  deployed="$(git -C "$BATS_FILE_TMPDIR/seed.git" rev-parse HEAD)"
+  activate_package "$BATS_FILE_TMPDIR/seed.git" "$BATS_TEST_TMPDIR/release"
+  out="$("$HOME/.local/bin/bercail" install --yes --client box 2>&1)" || fail "install --client: $out"
+  git clone -q "$BATS_FILE_TMPDIR/seed.git" "$repo"
+  git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m 'unreleased trunk'
+  next="$(git -C "$repo" rev-parse HEAD)"
+  activate_package "$repo" "$BATS_TEST_TMPDIR/trunk"
+  "$HOME/.local/bin/bercail" help >"$BATS_TEST_TMPDIR/backend"
+
+  run "$HOME/.local/bin/bercail" doctor
+  [[ "$status" -eq 1 ]] || fail "checked the active package, not the deployed client: $output"
+  grep -Fq "$next" <<<"$output" && grep -Fq "$deployed" <<<"$output" || fail "no mismatch: $output"
 }

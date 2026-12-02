@@ -368,9 +368,10 @@ doctor_entire() {
 
 # A client's backend: hc reaches it, and the bercail there is this one's version,
 # since the mods here speak to it. `bercail help` prints the version on its first
-# line in every release, so an older backend answers too.
+# line in every release, so an older backend answers too. A newer one prints its
+# build (bercail_build_id) on the line after.
 doctor_backend() {
-  local backend err out status=0 found message advice src
+  local backend err out status=0 found message advice src build ours sha='^([0-9a-f]{40}|[0-9a-f]{64})$'
   # shellcheck source=lib/toml.sh
   source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
   backend="$(toml_value "$BERCAIL_USER_CONFIG" herdr backend "" 2>/dev/null || true)"
@@ -413,6 +414,13 @@ doctor_backend() {
       fi
     fi
     log "  outdated  bercail on $backend is v${found:-unknown}, this computer's is v${BERCAIL_VERSION} ($advice)"
+    return 1
+  fi
+  build="$(sed -n '/^bercail v[0-9A-Za-z.+-]*$/{n;s/^Build: //p;q;}' <<<"$out")"
+  # A package switch changes the command on PATH but not the deployed client mods.
+  ours="$(tree_build_id "$BERCAIL_SHARE_DIR")"
+  if [[ "$build" =~ $sha && "$ours" =~ $sha && "$build" != "$ours" ]]; then
+    log "  mismatch  bercail on $backend is v${found} at $build, this client was deployed from $ours (install the same release or commit on both)"
     return 1
   fi
   log "  ok  backend $backend runs bercail v${found}"

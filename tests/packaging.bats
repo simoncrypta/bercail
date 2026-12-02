@@ -13,6 +13,8 @@ setup() {
   mkdir -p "$REPO/packaging" "$REPO/bin" "$BATS_TEST_TMPDIR/serve"
   cp "$ROOT/packaging/build.sh" "$ROOT/packaging/build-bash.sh" "$REPO/packaging/"
   : >"$REPO/bin/bercail" && : >"$REPO/install.sh"
+  # The build id template and the attribute git archive fills it from.
+  cp "$ROOT/build-id" "$ROOT/.gitattributes" "$REPO/"
   # GNU bash's source, the files build-bash.sh pins: a stand-in for each, pinned
   # by its own SHA-256.
   SRC="$BATS_TEST_TMPDIR/bash-source"
@@ -134,4 +136,16 @@ good_checksums() {
   done
   ! grep -q 'libexec/bash/.*darwin-x64' <<<"$listing" || fail "darwin-arm64 carries the Intel bash: $listing"
   ! tar -tJf "$dist/bercail-linux-x64.tar.xz" | grep -q '^libexec/bash' || fail "linux-x64 carries a bash"
+}
+
+@test "the release tarballs carry the commit they were built from in build-id, written by git archive" {
+  good_checksums
+  run bash "$REPO/packaging/build.sh" "$MACS"
+  [[ "$status" -eq 0 ]] || fail "$output"
+  local sha
+  sha="$(git -C "$REPO" rev-parse HEAD)"
+  [[ "$(tar -xzOf "$REPO/dist/bercail.tar.gz" build-id)" == "$sha" ]] \
+    || fail "portable: $(tar -xzOf "$REPO/dist/bercail.tar.gz" build-id)"
+  [[ "$(tar -xJOf "$REPO/dist/bercail-linux-x64.tar.xz" build-id)" == "$sha" ]] \
+    || fail "linux-x64: $(tar -xJOf "$REPO/dist/bercail-linux-x64.tar.xz" build-id)"
 }
