@@ -14,7 +14,7 @@ Post-install CLI (bercail):
   doctor        Check dependencies, integration, the shell's first pi, leftover scratch, /tmp use, test slots and routines (and Entire, in a repo that uses it);
                 on a client, the Herdr app half and that the backend runs this version
   bstack        bercail's Pi setup: status | setup
-  scratch       Each agent's TMPDIR (~/.cache/bercail/scratch/<pid>, leased by .<pid>): sweep [--dry-run] [--days N]
+  scratch       Each agent's TMPDIR (/var/tmp/bercail-<uid>/<pid>, leased by .<pid>): sweep [--dry-run] [--days N]
                 (remove the folders of runs that ended, and your /tmp entries unchanged and unread for N
                 days, 2 by default, that nothing holds; each recorded desk's start and end runs it) | run -- CMD | dir PID
   config        A config.toml value as bercail reads it: config get <section> <key> |
@@ -291,7 +291,7 @@ Config:
   ~/.local/share/bercail/statechart/          tla-ts, from bercail's lockfile
   ~/.local/share/bercail/statechart.env       where tla-ts and Lean are, for the statechart skill
   ~/.local/state/bercail/desk-sessions/       which session runs in which desk
-  ~/.cache/bercail/scratch/                   each agent run's TMPDIR, removed when it ends
+  /var/tmp/bercail-<uid>/                     each agent run's TMPDIR, removed when it ends
   ~/.local/share/bercail/pi/                  bstack's Pi profile
   ~/.config/herdr-core/templates/bstack-*.md  bstack roles as hc templates
 

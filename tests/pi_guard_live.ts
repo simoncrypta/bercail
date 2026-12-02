@@ -33,6 +33,7 @@ const env: NodeJS.ProcessEnv = {
   XDG_STATE_HOME: join(dir, "state"),
   XDG_CONFIG_HOME: join(dir, "config"),
   XDG_CACHE_HOME: join(dir, "cache"),
+  BERCAIL_SCRATCH_ROOT: join(dir, "scratch"),
   PI_CODING_AGENT_DIR: join(dir, "agent"),
   PI_OFFLINE: "1",
   TMPDIR: dir,
@@ -195,7 +196,7 @@ try {
   console.log("PASS: real Pi refused a judge's commit and a background Shep's, and logged each");
 
   // The same repo's push to a bare repo in bercail's scratch folder runs, with a warning.
-  const scratch = join(dir, "cache/bercail/scratch/1/o.git");
+  const scratch = join(dir, "scratch/1/o.git");
   git(dir, "init", "-q", "--bare", scratch);
   result = runPi(repo, [`git push -q ${scratch} feature`]);
   assert.match(result.stdout, /bercail's scratch folder on this machine, so it ran without asking/, result.stdout);

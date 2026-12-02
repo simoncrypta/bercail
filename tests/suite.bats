@@ -20,8 +20,9 @@ setup() {
   [[ "$TMPDIR" == "$BATS_TEST_TMPDIR/"* ]] || fail "TMPDIR is $TMPDIR"
   [[ "$BERCAIL_TMP_ROOT" == "$BATS_TEST_TMPDIR/"* ]] || fail "a sweep would take $BERCAIL_TMP_ROOT for /tmp"
   [[ "$BERCAIL_PROC_DIR" == "$BATS_TEST_TMPDIR/"* ]] || fail "the live Pi list would read $BERCAIL_PROC_DIR"
+  [[ "$BERCAIL_SCRATCH_ROOT" == "$BATS_TEST_TMPDIR/"* ]] || fail "agents' TMPDIRs would go under $BERCAIL_SCRATCH_ROOT"
   local leaked
-  leaked="$(compgen -e | grep -E '^(HC|HERDR|BERCAIL|BEADS|BD|HANDOFF)_' | grep -vx -e BERCAIL_TMP_ROOT -e BERCAIL_PROC_DIR || true)"
+  leaked="$(compgen -e | grep -E '^(HC|HERDR|BERCAIL|BEADS|BD|HANDOFF)_' | grep -vx -e BERCAIL_TMP_ROOT -e BERCAIL_PROC_DIR -e BERCAIL_SCRATCH_ROOT || true)"
   [[ -z "$leaked" ]] || fail "desk variables reached the test: $leaked"
 }
 

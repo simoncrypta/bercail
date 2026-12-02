@@ -142,7 +142,7 @@ pi_args() { sed -n 's/^pi-arg //p' "$LOG" | tr '\n' ' '; }
 }
 
 @test "Shep runs on a scratch TMPDIR of its own, gone once it exits" {
-  local root="$XDG_CACHE_HOME/bercail/scratch" seen made
+  local root="$BERCAIL_SCRATCH_ROOT" seen made
   reset
   cat >"$BATS_TEST_TMPDIR/bin/pi" <<EOF
 #!/usr/bin/env bash
@@ -241,7 +241,7 @@ teardown() {
 }
 
 @test "a stop on Shep's scratch TMPDIR still force-kills Pi and its helper, then removes the folder" {
-  local rc=0 out pi helper tmp root="$XDG_CACHE_HOME/bercail/scratch"
+  local rc=0 out pi helper tmp root="$BERCAIL_SCRATCH_ROOT"
   need setsid
   reset
   stuck_pi

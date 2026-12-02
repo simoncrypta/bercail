@@ -4007,9 +4007,13 @@ async function scratchPushAt(
   const remote = call && pushFacts(call.args).remote;
   if (call?.sub !== "push" || !remote || call.dir === undefined || !plainGlobal(call.global)) return undefined;
   const dir = call.dir;
-  const cache = process.env.XDG_CACHE_HOME || join(process.env.HOME ?? "", ".cache");
   try {
-    const root = realpathSync.native(join(cache, "bercail/scratch"));
+    // As lib/scratch.sh checks it: in a shared /var/tmp, a link or a folder others own or
+    // can write to is not bercail's.
+    const rootAt = process.env.BERCAIL_SCRATCH_ROOT || `/var/tmp/bercail-${process.getuid?.() ?? ""}`;
+    const own = lstatSync(rootAt);
+    if (!own.isDirectory() || own.uid !== process.getuid?.() || own.mode & 0o022) return undefined;
+    const root = realpathSync.native(rootAt);
     const git = (...args: string[]) => pi.exec("git", ["-C", dir, ...args], { timeout: 5000, signal });
     const named = await git("remote", "get-url", "--push", "--all", "--", remote);
     // 2: no remote of that name.

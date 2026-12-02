@@ -12,7 +12,7 @@ setup_file() {
 setup() {
   load test_helper
   isolate
-  ROOT_DIR="$XDG_CACHE_HOME/bercail/scratch"
+  ROOT_DIR="$BERCAIL_SCRATCH_ROOT"
 }
 
 scratch() { "$ROOT/bin/bercail" scratch "$@"; }
@@ -65,7 +65,22 @@ until_gone() {
   fail "pid $1 is still running"
 }
 
-@test "a copy made in scratch run goes under the cache, not the temp dir, and is gone when the command exits" {
+# A Unix socket path is at most 107 bytes. A launcher nests its own temp
+# folders in TMPDIR, and Chromium puts org.chromium.Chromium.XXXXXX/SingletonSocket
+# (45) there: the TMPDIR an agent gets must leave room for both.
+@test "an agent's TMPDIR leaves 60 bytes of a socket path, on disk, however long HOME is" {
+  local tmpdir
+  HOME="$BATS_TEST_TMPDIR/$(printf 'h%.0s' {1..80})"
+  export HOME XDG_CACHE_HOME="$HOME/.cache"
+  unset BERCAIL_SCRATCH_ROOT
+  source "$ROOT/lib/scratch.sh"
+  # pid_max is at most 2^22, 7 digits.
+  tmpdir="$(scratch_root)/4194304"
+  ((${#tmpdir} <= 107 - 60)) || fail "TMPDIR is ${#tmpdir} bytes, leaving $((107 - ${#tmpdir})): $tmpdir"
+  [[ "$tmpdir" != /tmp/* && "$tmpdir" != /run/* && "$tmpdir" != /dev/shm/* ]] || fail "TMPDIR is in RAM: $tmpdir"
+}
+
+@test "a copy made in scratch run goes under the scratch root, not the temp dir, and is gone when the command exits" {
   local rc=0 seen copy
   scratch run -- bash -c '
     printf "%s" "$TMPDIR" >"$0/seen"
@@ -117,8 +132,8 @@ until_gone() {
 
 @test "a folder stays while its command lives on after the wrapper was killed alone, a newline in its path too" {
   local wrapper child
-  export XDG_CACHE_HOME="$BATS_TEST_TMPDIR/c"$'\n'"d"
-  ROOT_DIR="$XDG_CACHE_HOME/bercail/scratch"
+  export BERCAIL_SCRATCH_ROOT="$BATS_TEST_TMPDIR/c"$'\n'"d/scratch"
+  ROOT_DIR="$BERCAIL_SCRATCH_ROOT"
   "$ROOT/bin/bercail" scratch run -- bash -c 'printf "%s" "$$" >"$0/child"; exec sleep 30' "$BATS_TEST_TMPDIR" &
   wrapper=$!
   for _ in $(seq 1 100); do [[ -s "$BATS_TEST_TMPDIR/child" ]] && break; sleep 0.1; done
@@ -163,16 +178,16 @@ until_gone() {
 }
 
 @test "a sweep never reaches outside the root: not a hard link's file, not a path cut at a newline" {
-  local cache="$BATS_TEST_TMPDIR/c"$'\n'"d" outside="$BATS_TEST_TMPDIR/outside"
+  local root="$BATS_TEST_TMPDIR/c"$'\n'"d/scratch" outside="$BATS_TEST_TMPDIR/outside"
   dead_pid
-  made "$cache/bercail/scratch/$DEAD"
-  mkdir -p "$cache/bercail/scratch/$DEAD/ro" "$BATS_TEST_TMPDIR/c" "$outside"
+  made "$root/$DEAD"
+  mkdir -p "$root/$DEAD/ro" "$BATS_TEST_TMPDIR/c" "$outside"
   : >"$outside/file"
   chmod 0444 "$outside/file"
-  ln "$outside/file" "$cache/bercail/scratch/$DEAD/ro/file"
-  chmod a-w "$cache/bercail/scratch/$DEAD/ro"
-  XDG_CACHE_HOME="$cache" scratch sweep >/dev/null
-  [[ ! -e "$cache/bercail/scratch/$DEAD" ]] || fail "the dead run's folder stayed"
+  ln "$outside/file" "$root/$DEAD/ro/file"
+  chmod a-w "$root/$DEAD/ro"
+  BERCAIL_SCRATCH_ROOT="$root" scratch sweep >/dev/null
+  [[ ! -e "$root/$DEAD" ]] || fail "the dead run's folder stayed"
   [[ -d "$BATS_TEST_TMPDIR/c" ]] || fail "a path cut at the newline was removed"
   [[ "$(stat -c %a "$outside/file")" == 444 ]] || fail "the hard-linked file outside changed mode: $(stat -c %a "$outside/file")"
 }
