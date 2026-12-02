@@ -28,9 +28,10 @@ script that reruns it (bercail: `tests/statechart/shep-inbox/check.sh`). Then ru
 ~/.agents/skills/statechart/scripts/statechart-bstack <name>.tla --config <name>.cfg --view view.mjs --out out-1
 ```
 
-Exit 0: every rule holds. 1: a rule breaks. 2: an error. It writes `report.md`,
-`tlc.out`, and when there is a chart, `chart.mmd` and, for Pi's chat,
-`chart.pi.md`.
+For a spec or a proof, `--out` must point to a new or empty folder. For a spec,
+exit 0 means every rule holds, 1 means a rule breaks, and 2 means an error. The
+command writes `report.md`, `tlc.out`, and when there is a chart, `chart.mmd`
+and `chart.pi.md` for Pi's chat.
 
 The checker is tla-ts, a TLA+ model checker in TypeScript: the command runs
 upstream's code, written for TLC, on tla-ts as TLC 1.7.4 (so "TLC" below means
@@ -171,10 +172,10 @@ lakefile, as a copy of the spec, not of the code:
 ```
 
 Exit 0: a closed proof on Lean's standard axioms. 1: a finding (`sorry`, a
-failing step, native code, a custom axiom). 2: an error. It writes `report.md`,
-`lemmas.mmd` (the theorems and what each uses), `proof.mmd` (the proof tree) and
-`facts.json`. The rest is in SKILL.upstream.md: `--view` for plain-English
-labels, `--tactics`, and what a view may not hide.
+failing step, an open goal, native code, a custom axiom). 2: an error. It writes
+`report.md`, `lemmas.mmd` (the theorems and what each uses), `proof.mmd` (the
+proof tree) and `facts.json`. See SKILL.upstream.md for `--view` (plain-English
+labels), `--tactics`, and what a view may not hide.
 `tests/statechart/guard-card/GuardCard.lean` in bercail is a worked example.
 
 ## Hand off
@@ -185,10 +186,11 @@ the rule, the owner's sentence for it, and the path as the report numbers it. Sa
 what the model leaves out, the command that makes the files again, and the
 engine and version that ran: the first line of `tlc.out` (`TLC2 Version 0.0.10
 (rev: tla-ts)` is tla-ts 0.0.10). For a proof, give its verdict, the rules it
-proves, the bounds it drops, and the Lean version from `report.md`, or say it
-was skipped and why. A chart or proof from a run older than the spec, the
-config, the view, the `.lean` file or the code it models is stale. Say so, and
-never show a green chart after a failed run.
+proves, the bounds it drops, any supporting lemmas a `--view` hides, and the
+Lean version from `report.md`. If the proof was skipped, say why. A chart or
+proof from a run older than the spec, the config, the view, the `.lean` file or
+the code it models is stale. Say so, and never show a green chart after a failed
+run.
 
 ## What changed from upstream
 

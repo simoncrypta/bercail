@@ -1,7 +1,7 @@
 # Upstream
 
-- Source: https://github.com/cursor/plugins/tree/4d5593ed7f5d978ab643800443aad3d8c131d289/pstack/skills/statechart
-- Commit: 4d5593ed7f5d978ab643800443aad3d8c131d289 (2026-11-28)
+- Source: https://github.com/cursor/plugins/tree/eb55343ae3a4756eb49fee9367d1e870992414b4/pstack/skills/statechart
+- Commit: eb55343ae3a4756eb49fee9367d1e870992414b4 (2026-11-30)
 - License: MIT, Copyright (c) 2026 Lauren Tan (LICENSE, from pstack/LICENSE)
 
 Every file under `scripts/` and `references/` is upstream's, byte for byte, except
@@ -45,8 +45,8 @@ sum, or when a file that is not bercail's has none:
 
 ```
 bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e  LICENSE
-b43d453c3ce13b94128fe3eb3bd73fab88b584799bd99e1bd1e3905dec50a62f  SKILL.upstream.md
-f2f97456246a8ee2d06e2999b347248dd9697ead0b73be3d30030eefad1e1a9b  references/render.md
+2797da48cd8378b4667fca315d535f21340872763934db950b120ebb578f9e47  SKILL.upstream.md
+bc96fbf39d013fd8f580fba0a3a4edd49e939bf7e9c03f4f045cb6d13d897f84  references/render.md
 aea4d8766d214e7fa08f4881f1037319655e75eb56652e1b6d5d4f13a162e3e1  scripts/backends/cfg.ts
 ce293d34ce3928d93329bd6d1a889d5722620008dae4339add79ef226c3f9b88  scripts/backends/mermaid.ts
 e2bedb855eb3806ec3fe7a7bfa49baa309fb4cf0da425b5fe1e0686268ce255a  scripts/backends/plain-text.ts

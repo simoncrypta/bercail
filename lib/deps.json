@@ -104,7 +104,7 @@
     "paths": ["pstack/skills/statechart", ":!pstack/skills/statechart/scripts/test", "pstack/LICENSE"],
     "min": null,
     "why": null,
-    "known": "4d5593ed7f5d978ab643800443aad3d8c131d289",
+    "known": "eb55343ae3a4756eb49fee9367d1e870992414b4",
     "pinned_in": ["skills/statechart/UPSTREAM.md"],
     "notes": "The statechart skill, vendored from cursor/plugins (pstack/skills/statechart, MIT) without upstream's scripts/test. Upstream has no releases: a newer commit is copied in whole, SKILL.upstream.md with it (skills/statechart/UPSTREAM.md)."
   },
