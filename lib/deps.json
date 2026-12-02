@@ -281,7 +281,7 @@
     "source": "action:actions/setup-node",
     "min": null,
     "why": null,
-    "known": "7.1.0",
+    "known": "7.2.0",
     "pinned_in": [
       ".github/workflows/ci.yml:actions/setup-node",
       ".github/actions/setup/action.yml:actions/setup-node",
