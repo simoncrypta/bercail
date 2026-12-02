@@ -49,6 +49,7 @@ const Handoff = Schema.Struct({
   desk: text,
   target: text,
   repo: text,
+  git: text,
   at: text,
   session: text,
   // Only ever compared with false, as before: an old line holds agent_started 1.

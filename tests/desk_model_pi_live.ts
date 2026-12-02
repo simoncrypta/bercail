@@ -172,13 +172,14 @@ async function main(run: string): Promise<void> {
     const followDir = join(state, "bercail/desk-follow-ups/t9");
     mkdirSync(followDir, { recursive: true });
     const owner = { ...recorded(), desk: "t9", branch: "main" };
-    const follow = (id: string): string => {
+    const follow = (id: string, checkoutBranch?: string): string => {
       const path = join(followDir, `${id}.json`);
       writeFileSync(
         path,
         JSON.stringify({
           delivery: "queued",
           owner,
+          checkout_branch: checkoutBranch,
           repo: project,
           issue: "app-1",
           authority: false,
@@ -210,8 +211,9 @@ async function main(run: string): Promise<void> {
         fail("follow-up replaced the original owner or was not submitted");
     }
 
-    // A busy desk: the follow-up written while its bash call runs arrives
-    // before the run's last answer, not once the desk has finished.
+    // The same desk on another stack branch gets the steer before its run ends.
+    const moved = spawnSync("git", ["-C", project, "switch", "-qc", "stack-child"], { env, encoding: "utf8" });
+    if (moved.status !== 0) throw new Error(`could not switch to stack-child: ${moved.stderr}`);
     const before = entries(sessionFile()).length;
     await tui.send("busy run\r", 20);
     const running = () =>
@@ -219,7 +221,7 @@ async function main(run: string): Promise<void> {
         .slice(before)
         .some((e) => e.message?.role === "assistant" && JSON.stringify(e.message).includes("sleep 4"));
     if (!(await waitFor("the busy run's bash call starts", running, { timeout: 20, term: tui }))) return;
-    follow("follow-busy");
+    follow("follow-busy", "stack-child");
     if (
       !(await waitFor(
         "the busy run ends after the follow-up",
@@ -236,7 +238,7 @@ async function main(run: string): Promise<void> {
     const done = run.findIndex((e) => e.message?.role === "assistant" && e.message.stopReason === "stop");
     if (done < at)
       fail(`the busy desk finished (entry ${done}) before its follow-up arrived (entry ${at}): ${JSON.stringify(run)}`);
-    else pass("a follow-up to a busy desk arrives at its next turn, before the run's last answer");
+    else pass("a busy desk on a stack branch receives the follow-up before its run's last answer");
 
     const work = entries(sessionFile()).filter(
       (e) => e.type === "custom_message" && e.customType === "bercail-task-work",

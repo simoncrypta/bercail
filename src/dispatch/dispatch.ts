@@ -246,7 +246,8 @@ const locked = (
       return yield* retryCreation({ repo, value, task, prior, target, history, input, request, released, kept });
     }
     const fork = !!(task?.forkReason || input.forkReason);
-    const owner = yield* findOwner(repo, value.id, target, task?.owner, fork, history);
+    const verified = yield* findOwner(repo, value.id, target, task?.owner, fork, history);
+    const owner = verified?.owner ?? null;
     // No live owner, and the records name the desk a spawn started: it is gone,
     // so a new desk adopts its checkout. A failed spawn's record may name a desk
     // it found there but never started; older records have no flags.
@@ -377,13 +378,14 @@ const locked = (
       delete task.pending;
     }
     task.owner = owner;
-    if (owner) {
+    if (verified) {
+      const { owner, checkoutBranch } = verified;
       // A desk that came up for an UNKNOWN creation settles its stack too.
       const lost = unsettled ? yield* unstack(task, owner.cwd, owner.desk) : undefined;
       // Reopen before delivery, so the job is on the board while the desk works.
       task.pending = { ...task.pending, [request.id]: request.payload };
       yield* save(repo, value, task);
-      const path = yield* queue(repo, value.id, owner, request);
+      const path = yield* queue(repo, value.id, owner, checkoutBranch, request);
       const { [request.id]: _sent, ...pending } = task.pending;
       task.pending = pending;
       if (!Object.keys(task.pending).length) {

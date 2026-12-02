@@ -170,7 +170,7 @@ const parentWork = (repo: string, parent: string, history: ReadonlyArray<Handoff
     }
     const target = task?.target || parent;
     const fork = !!task?.forkReason;
-    const owner = yield* findOwner(repo, id, target, task?.owner, fork, history);
+    const owner = (yield* findOwner(repo, id, target, task?.owner, fork, history))?.owner;
     const name = trail ? { trail: parent } : { task: parent };
     let work: Parent;
     if (owner) {

@@ -99,6 +99,47 @@ describe("original-session delegated work", () => {
     expect(pi.sendMessage).toHaveBeenCalledTimes(1);
   });
 
+  test("a stack follow-up waits for the checkout branch dispatch verified, then steers the original session once", () => {
+    const branch = (name: string) =>
+      execFileSync("git", ["symbolic-ref", "HEAD", `refs/heads/${name}`], { cwd: ctx.cwd, stdio: "pipe" });
+    writeFileSync(file, JSON.stringify({ ...request, checkout_branch: "fix-2" }));
+    const watch = followUpWatch(pi, ctx);
+    branch("other");
+    watch();
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(read(file).delivery).toBe("queued");
+
+    branch("fix-2");
+    watch();
+    watch();
+    expect(pi.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        customType: "bercail-task-work",
+        details: expect.objectContaining({ requestId: "r1", authority: false }),
+      }),
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+    expect(read(file)).toMatchObject({ delivery: "submitted", owner: { branch: "fix", session: "original" } });
+  });
+
+  test("a later follow-up cannot overtake an earlier one waiting for its checkout branch", () => {
+    const branch = (name: string) =>
+      execFileSync("git", ["symbolic-ref", "HEAD", `refs/heads/${name}`], { cwd: ctx.cwd });
+    const next = join(file, "..", "two.json");
+    writeFileSync(file, JSON.stringify({ ...request, checkout_branch: "fix-2" }));
+    writeFileSync(next, JSON.stringify({ ...request, request: { ...request.request, id: "r2" } }));
+    const watch = followUpWatch(pi, ctx);
+    watch();
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(read(next).delivery).toBe("queued");
+
+    branch("fix-2");
+    watch();
+    branch("fix");
+    watch();
+    expect(pi.sendMessage.mock.calls.map(([message]: any[]) => message.details.requestId)).toEqual(["r1", "r2"]);
+  });
+
   test("a session replaced on another branch makes the follow-up stale, not queued for ever", () => {
     execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/elsewhere"], { cwd: ctx.cwd });
     const record = join(process.env.XDG_STATE_HOME!, "bercail/desk-sessions/t9.json");

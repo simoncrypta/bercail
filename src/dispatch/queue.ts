@@ -49,7 +49,7 @@ export const queued = (repo: string, id: string, request: Request) =>
 // Write the follow-up for owner's desk; dispatch looked for an earlier one first.
 // Its name starts with a number above the desk's others (the time, unless the
 // clock went back), so the desk takes them in dispatch order.
-export const queue = (repo: string, id: string, owner: Owner, request: Request) =>
+export const queue = (repo: string, id: string, owner: Owner, checkoutBranch: string, request: Request) =>
   Effect.gen(function* () {
     if (yield* DryRun) {
       return null;
@@ -59,9 +59,12 @@ export const queue = (repo: string, id: string, owner: Owner, request: Request) 
     const last = Math.max(0, ...(yield* readDirectory(dir)).map((f) => Number(/^(\d+)-/.exec(f)?.[1] || 0)));
     const now = yield* Clock.currentTimeMillis;
     const path = join(dir, `${String(Math.max(now, last + 1)).padStart(15, "0")}${sentAs(repo, id, request)}`);
+    // The consumer waits for the branch dispatch checked, without changing the task's branch.
+    const checkout = checkoutBranch === owner.branch ? {} : { checkout_branch: checkoutBranch };
     yield* writeText(
       path,
-      JSON.stringify({ v: 2, repo, issue: id, owner, request, delivery: "queued", authority: false }) + "\n",
+      JSON.stringify({ v: 2, repo, issue: id, owner, ...checkout, request, delivery: "queued", authority: false }) +
+        "\n",
       { mode: 0o600, flag: "wx" },
     );
     return path;

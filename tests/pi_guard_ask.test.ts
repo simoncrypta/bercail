@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import guard, {
   argvText,
@@ -155,6 +156,7 @@ test("a restack's lease push pins both heads to the desk's own branch, runs leas
     url: origin,
     refspecs: [`${head}:refs/heads/feature`],
     lease,
+    handoff: expect.stringMatching(/^[0-9a-f]{64}$/),
   });
   const { argv } = runOf(facts);
   expect(argv).toStrictEqual([
@@ -291,6 +293,162 @@ test("a desk's linked worktree pins its lease push: the handoff names the main c
   expect(await pin(command)).toMatchObject({ dir: worktree, lease: { ref: "refs/heads/topic", old } });
   journal("handoffs.jsonl", handoff({ path: worktree, repo: worktree, branch: "topic" }));
   await expect(pin(command)).rejects.toThrow(/names the repo .*repo\.topic, not this checkout's .*repo$/);
+});
+
+// A desk's restacked stack (bercail-n0jv): main → base → mid → top, the desk's handoff on mid
+// in a linked worktree. other is another stack on the same trunk; stray grows from mid's old
+// head but no stack lists it. The desk rewrote all five and, as gt does, left its checkout on
+// top. Origin has each at its old head. The stack is in gh stack's catalog or Graphite's
+// store, both in the repo's shared git dir.
+const stackShapes = {
+  "gh stack's catalog": { git: "gh", write: (common: string) => ghStack(common) },
+  "Graphite's store with a trunk": { git: "gt", write: (common: string) => graphite(common, { trunk: "main" }) },
+  "Graphite's store with trunks": {
+    git: "gt",
+    write: (common: string) => graphite(common, { trunks: [{ name: "main" }] }),
+  },
+};
+const ghStack = (common: string) =>
+  writeFileSync(
+    join(common, "gh-stack"),
+    JSON.stringify({
+      schemaVersion: 1,
+      repository: "github.com/acme/app",
+      stacks: [
+        {
+          trunk: { branch: "main" },
+          branches: ["base", "mid", "top"].map((branch, i) => ({ branch, pullRequest: { number: i + 1 } })),
+        },
+        { trunk: { branch: "main" }, branches: [{ branch: "other", pullRequest: { number: 4 } }] },
+      ],
+    }),
+  );
+const graphite = (common: string, config: Record<string, unknown>) => {
+  writeFileSync(join(common, ".graphite_repo_config"), JSON.stringify(config));
+  const rows = "('main', null), ('base', 'main'), ('mid', 'base'), ('top', 'mid'), ('other', 'main')";
+  const db = new DatabaseSync(join(common, ".graphite_metadata.db"));
+  db.exec(
+    `create table branch_metadata (branch_name text primary key, parent_branch_name text); insert into branch_metadata values ${rows};`,
+  );
+  db.close();
+};
+const stacked = (shape?: { git: string; write: (common: string) => void }) => {
+  vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
+  mkdirSync(join(dir, "state/bercail"), { recursive: true });
+  const worktree = join(dir, "repo.mid");
+  const at = (...args: string[]) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8" }).trim();
+  const grow = (name: string, parent: string) => git("commit-tree", "-p", parent, "-m", name, "HEAD^{tree}");
+  const parents = { base: "main", mid: "base", top: "mid", other: "main", stray: "mid" } as const;
+  const branches = Object.keys(parents) as (keyof typeof parents)[];
+  const old = {} as Record<keyof typeof parents, string>;
+  for (const branch of branches) git("branch", branch, (old[branch] = grow(branch, parents[branch])));
+  git("push", "-q", "origin", "main", ...branches);
+  execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  git("worktree", "add", "-q", worktree, "mid");
+  journal("handoffs.jsonl", handoff({ path: worktree, repo, branch: "mid", ...(shape ? { git: shape.git } : {}) }));
+  shape?.write(join(repo, ".git"));
+  // The restack: each branch over its parent's new head, the checkout left on top.
+  at("switch", "-q", "top");
+  const head = {} as Record<keyof typeof parents, string>;
+  for (const branch of branches) {
+    const parent = parents[branch];
+    head[branch] = grow(`${branch} restacked`, parent === "main" ? "main" : head[parent]);
+    if (branch !== "top") git("branch", "-f", branch, head[branch]);
+  }
+  at("reset", "-q", "--hard", head.top);
+  const push = (branch: keyof typeof parents, to = head[branch]) =>
+    `git -C ${worktree} push --force-with-lease=refs/heads/${branch}:${old[branch]} origin ${to}:refs/heads/${branch}`;
+  return { worktree, old, head, push, at };
+};
+
+test.each(Object.entries(stackShapes))(
+  "a restack of a desk's stack in %s pins each branch of it to both heads, whatever branch its checkout is on",
+  async (_name, shape) => {
+    const { worktree, old, head, push, at } = stacked(shape);
+    expect(at("symbolic-ref", "HEAD")).toBe("refs/heads/top");
+    const gitDir = realpathSync(join(repo, ".git/worktrees/repo.mid"));
+    // Its handoff's branch, the parent under it, and the child above it.
+    for (const branch of ["mid", "base", "top"] as const) {
+      const lease = { ref: `refs/heads/${branch}`, old: old[branch] };
+      const refspecs = [`${head[branch]}:refs/heads/${branch}`];
+      const facts = await pin(push(branch));
+      expect(facts, branch).toStrictEqual({
+        kind: "push",
+        dir: worktree,
+        gitDir,
+        url: origin,
+        refspecs,
+        lease,
+        handoff: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
+      expect(runOf(facts).argv.slice(-3), branch).toStrictEqual([
+        `--force-with-lease=refs/heads/${branch}:${old[branch]}`,
+        origin,
+        `${head[branch]}^{commit}:refs/heads/${branch}`,
+      ]);
+    }
+    // Another stack on the same trunk, and a branch off the stack that no stack lists.
+    await expect(pin(push("other"))).rejects.toThrow(/no desk's/);
+    await expect(pin(push("stray"))).rejects.toThrow(/no desk's/);
+    // A stack branch's new head is the one this checkout's repo has on it.
+    await expect(pin(push("base", head.top))).rejects.toThrow(/base is at [0-9a-f]{40} in .*, not [0-9a-f]{40}/);
+    // Only the backend the desk's handoff records: the same stack under the other is not its stack.
+    journal("handoffs.jsonl", handoff({ path: worktree, repo, branch: "mid", git: shape.git === "gh" ? "gt" : "gh" }));
+    await expect(pin(push("top"))).rejects.toThrow(/no desk's/);
+    await expect(pin(push("base"))).rejects.toThrow(/no desk's/);
+  },
+);
+
+test("a stack branch another live checkout has out or was handed is not the desk's to publish; a gone checkout's handoff is no veto, and a detached HEAD still pins", async () => {
+  const shape = stackShapes["gh stack's catalog"];
+  const { worktree, old, push, at } = stacked(shape);
+  const desk = handoff({ path: worktree, repo, branch: "mid", git: shape.git });
+  const other = join(dir, "repo.base");
+  git("worktree", "add", "-q", other, "base");
+  await expect(pin(push("base"))).rejects.toThrow(/base is checked out in .*repo\.base, so it is that checkout's/);
+  // Its desk left base for another branch: its handoff still names base.
+  execFileSync("git", ["-C", other, "switch", "-q", "--detach"]);
+  const theirs = handoff({ at: "2026-11-24T09:00:00Z", desk: "t2", path: other, repo, branch: "base" });
+  journal("handoffs.jsonl", theirs, desk);
+  await expect(pin(push("base"))).rejects.toThrow(/the handoff of .*repo\.base names base, so it is that desk's/);
+  // Retired, or gone from disk: its old handoff holds nothing.
+  journal("retired.jsonl", JSON.stringify({ v: 1, at: "2026-11-24T09:30:00Z", path: other }));
+  expect(await pin(push("base"))).toMatchObject({ lease: { ref: "refs/heads/base", old: old.base } });
+  rmSync(join(dir, "state/bercail/retired.jsonl"));
+  rmSync(other, { recursive: true, force: true });
+  expect(await pin(push("base"))).toMatchObject({ lease: { ref: "refs/heads/base", old: old.base } });
+  // The desk's own checkout detached, as mid-rebase: each stack branch is read from its ref.
+  at("switch", "-q", "--detach");
+  expect(await pin(push("top"))).toMatchObject({ lease: { ref: "refs/heads/top", old: old.top } });
+  expect(await pin(push("mid"))).toMatchObject({ lease: { ref: "refs/heads/mid", old: old.mid } });
+});
+
+test("a stack branch gone from the desk's repo is refused, even beside a tag git would take for its name", async () => {
+  const { head, push } = stacked(stackShapes["gh stack's catalog"]);
+  git("branch", "-D", "base");
+  git("tag", "refs/heads/base", head.base);
+  expect(git("rev-parse", "--verify", "refs/heads/base")).toBe(head.base);
+  await expect(pin(push("base"))).rejects.toThrow(/base is at no commit in .*repo\.mid, not [0-9a-f]{40}/);
+});
+
+test("a desk's own branch with its checkout elsewhere and no stack metadata is refused as off its branch", async () => {
+  const { push } = stacked();
+  await expect(pin(push("mid"))).rejects.toThrow(
+    /repo\.mid is not on mid: a restack's push publishes the checkout's own branch/,
+  );
+});
+
+test("a new desk's handoff stales the previous desk's stack card even with the same refs", async () => {
+  const { worktree, push } = stacked(stackShapes["gh stack's catalog"]);
+  const was = await pin(push("base"));
+  journal("handoffs.jsonl", handoff({ path: worktree, branch: "mid", git: "gh", desk: "t2" }));
+  expect(changedFacts(was, await pin(push("base")))).toEqual(["handoff changed"]);
+});
+
+test("with no stack metadata, a restack's lease push of a branch beside the desk's own does not pin", async () => {
+  const { push } = stacked();
+  await expect(pin(push("base"))).rejects.toThrow(/no desk's/);
+  await expect(pin(push("top"))).rejects.toThrow(/no desk's/);
 });
 
 test("a desk's repo is read whole when its main checkout's path holds a newline", async () => {
@@ -1831,6 +1989,45 @@ test("Shep's lease push of a desk's restack goes to a card pinned to both heads;
     reason: expect.stringMatching(/^Force-push is blocked/),
   });
   expect(desk.confirm).not.toHaveBeenCalled();
+});
+
+test("Shep's lease pushes of a desk's restacked stack go to one card per branch, each pinned to its heads; another stack's is refused", async () => {
+  const shep = session("shep", (args) => {
+    markStart(args.at(-1)!, "started");
+    return { code: 0 };
+  });
+  const { worktree, old, head, push } = stacked(stackShapes["gh stack's catalog"]);
+  for (const branch of ["base", "mid", "top"] as const)
+    expect(await shep.bash(push(branch)), branch).toMatchObject({
+      block: true,
+      reason: expect.stringMatching(/^Handed off, not run: the person answers this force-with-lease push of /),
+    });
+  const tickets = readdirSync(asks())
+    .filter((n) => n.endsWith(".json"))
+    .map((n) => JSON.parse(readFileSync(join(asks(), n), "utf8")));
+  const pinned = (branch: "base" | "mid" | "top") => ({
+    command: push(branch),
+    op: { kind: "push", dir: worktree, remote: "origin" },
+    facts: {
+      kind: "push",
+      dir: worktree,
+      url: origin,
+      refspecs: [`${head[branch]}:refs/heads/${branch}`],
+      lease: { ref: `refs/heads/${branch}`, old: old[branch] },
+    },
+  });
+  expect(tickets.map((t) => t.facts?.lease?.ref).toSorted((a, b) => String(a).localeCompare(String(b)))).toStrictEqual([
+    "refs/heads/base",
+    "refs/heads/mid",
+    "refs/heads/top",
+  ]);
+  for (const ticket of tickets) expect(ticket).toMatchObject(pinned(ticket.facts.lease.ref.slice(11)));
+  expect(await shep.bash(push("other"))).toMatchObject({
+    block: true,
+    reason: expect.stringMatching(/no desk's/),
+  });
+  expect(readdirSync(asks()).filter((n) => n.endsWith(".json"))).toHaveLength(3);
+  expect(shep.confirm).not.toHaveBeenCalled();
 });
 
 test.each([

@@ -54,7 +54,7 @@ export const retryCreation = ({ repo, value, task, prior, target, history, input
         // A late desk binds only as the session and space the partial line pinned, in its checkout (findOwner).
         const lines = partial(history, value.id);
         if (lines) {
-          late = yield* findOwner(repo, value.id, target, null, !!task.forkReason, history);
+          late = (yield* findOwner(repo, value.id, target, null, !!task.forkReason, history))?.owner ?? null;
         }
         const pinned = lines?.at(-1);
         if (late && (pinned?.session !== late.session || pinned.space !== late.space)) {
@@ -131,7 +131,7 @@ export const retryCreation = ({ repo, value, task, prior, target, history, input
         Created,
         "original startup/session not ready or changed; do not replace it",
       )(prior.result);
-      const original = yield* findOwner(repo, value.id, target, null, !!task.forkReason, history);
+      const original = (yield* findOwner(repo, value.id, target, null, !!task.forkReason, history))?.owner;
       if (
         !original ||
         original.desk !== created.desk ||
@@ -145,17 +145,18 @@ export const retryCreation = ({ repo, value, task, prior, target, history, input
       yield* save(repo, value, task);
     }
     if (prior.status === "started" && task.owner) {
-      const original = yield* findOwner(repo, value.id, target, task.owner, !!task.forkReason, history);
-      if (!original) {
+      const verified = yield* findOwner(repo, value.id, target, task.owner, !!task.forkReason, history);
+      if (!verified) {
         return yield* fail(
           `original owner ${task.owner.desk} is gone; this request was for it. Dispatch the work with a new requestId, which adopts its checkout`,
         );
       }
+      const { owner: original, checkoutBranch } = verified;
       if (original.pid !== task.owner.pid || original.start_ticks !== task.owner.start_ticks) {
         task.owner = original;
         yield* save(repo, value, task, false);
       }
-      const path = yield* queue(repo, value.id, original, request);
+      const path = yield* queue(repo, value.id, original, checkoutBranch, request);
       // A retry of an adoption tells the person again, in case the first answer was lost.
       const adopted = task.adoptions?.find((a) => a.request === prior.id);
       const answer: Answer = {

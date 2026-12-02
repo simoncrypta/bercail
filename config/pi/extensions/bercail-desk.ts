@@ -376,9 +376,10 @@ export function followUpWatch(pi: ExtensionAPI, ctx: ExtensionContext): () => vo
           stdio: ["ignore", "pipe", "ignore"],
         }).trim();
       } catch {}
-      // The original session, mid-rebase or on another branch for a while: try
-      // again next tick. A changed process or session made it stale above.
-      if (!branch || branch !== owner.branch) continue;
+      // Wait for the exact checkout branch dispatch verified. For older requests
+      // and those made on the task branch, only the owner's branch was recorded.
+      const expected = Object.hasOwn(request, "checkout_branch") ? request.checkout_branch : owner.branch;
+      if (!branch || branch !== expected) return;
       writeAtomic(path, JSON.stringify({ ...request, delivery: "unknown" }));
       try {
         pi.sendMessage(

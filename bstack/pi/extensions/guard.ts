@@ -7,9 +7,12 @@ import {
   accessSync,
   constants as fsConstants,
   appendFileSync,
+  closeSync,
+  fstatSync,
   linkSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -4411,6 +4414,7 @@ export type GuardFacts =
       url: string;
       refspecs: string[];
       lease?: { ref: string; old: string };
+      handoff?: string; // fingerprint of the handoff authorizing a lease push
       deletes?: { ref: string; old: string }[];
     }
   | { kind: "command"; dir: string; argv: string[] };
@@ -4801,6 +4805,41 @@ function journal(name: string): any[] {
 // The handoffs that name a checkout's path, oldest first.
 const handoffsAt = (path: string) => journal("handoffs.jsonl").filter((handoff) => handoff.path === path);
 
+// The last handoff in handoffs (handoffs.jsonl, read once) that started a desk in a checkout,
+// unless bercail cleanup retired the checkout at or after it (retired: retired.jsonl).
+function startedDesk(handoffs: any[], retired: any[], path: string) {
+  const desk = handoffs
+    .filter(
+      (handoff) => handoff.path === path && handoff.desk && handoff.ok !== false && handoff.agent_started !== false,
+    )
+    .at(-1);
+  const gone = desk && retired.some((line) => line.path === path && !(String(line.at) < String(desk.at ?? "")));
+  return { desk, retired: Boolean(gone) };
+}
+
+// A stack branch another checkout git lists has out, or that its live desk was handed, is that
+// checkout's to publish. worktrees: git worktree list --porcelain -z, split on NUL. A listed
+// checkout that is gone holds nothing, nor one retired since its desk started.
+function otherCheckoutOf(worktrees: string[], handoffs: any[], retired: any[], dir: string, ref: string) {
+  const branch = ref.slice("refs/heads/".length);
+  let path = "";
+  let other = false;
+  for (const field of worktrees) {
+    if (field.startsWith("worktree ")) {
+      path = field.slice("worktree ".length);
+      let real = "";
+      try {
+        real = realpathSync(path);
+      } catch {}
+      other = real !== "" && real !== dir;
+      const { desk, retired: gone } = other ? startedDesk(handoffs, retired, path) : { desk: undefined, retired: true };
+      if (desk && !gone && desk.branch === branch)
+        fail(`the handoff of ${path} names ${branch}, so it is that desk's to publish`);
+    } else if (other && field === `branch ${ref}`)
+      fail(`${branch} is checked out in ${path}, so it is that checkout's to publish`);
+  }
+}
+
 // A cleanup --gone's checkout, as bercail cleanup --gone checks it, and stricter: nothing
 // at its path, and handoffs that name it, all of one repo whose top folder git no longer
 // lists it in. Dispatch retires every handoff at the path, so the repo whose policy speaks
@@ -4911,40 +4950,152 @@ export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<G
   const url = await pinUrl(read, dir, op.remote);
   if (!op.lease) return { kind: "push", dir, gitDir, url, refspecs };
   if (realpathSync(op.dir) !== dir) fail(`${op.dir} is not the worktree's top folder`);
-  await pinLease(read, dir, url, op.refspecs[0], refspecs[0], op.lease.old);
-  return { kind: "push", dir, gitDir, url, refspecs, lease: op.lease };
+  const handoff = await pinLease(read, dir, url, op.refspecs[0], refspecs[0], op.lease.old);
+  return { kind: "push", dir, gitDir, url, refspecs, lease: op.lease, handoff };
 }
 
-// A restack's push publishes a desk's own branch as the desk left it, over the head the
-// remote has now: the last handoff that started a desk in the checkout names that branch,
-// and bercail cleanup has not retired the checkout since (as dispatch reads them,
-// src/dispatch/history.ts); the checkout is on the branch at the new head Shep named; and on the
-// remote the branch is at the old head and is neither main, master nor the default branch.
-// Each read fails closed.
+// Shared with dispatch. Keep card eligibility here so a change triggers the guard's
+// existing reload check and high-stakes review.
+export async function stackContains(common: string, backend: unknown, anchor: unknown, branch: unknown) {
+  if (!stackName(anchor) || !stackName(branch)) return false;
+  try {
+    if (backend === "gh") return ghStackContains(common, anchor, branch);
+    if (backend === "gt") return await graphiteContains(common, anchor, branch);
+  } catch {}
+  return false;
+}
+
+// A regular file at its own path: never follow symlinks or block on a FIFO.
+function stackJson(path: string): unknown {
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) throw new Error(`${path} is not a small regular file`);
+    return JSON.parse(readFileSync(fd, "utf8"));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const stackName = (value: unknown): value is string => typeof value === "string" && value !== "";
+const stackObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// The gh stack catalog lists both branches once, in one stack, excluding its trunk.
+function ghStackContains(common: string, anchor: string, branch: string) {
+  const catalog = stackJson(join(common, "gh-stack"));
+  if (!stackObject(catalog) || catalog.schemaVersion !== 1 || !Array.isArray(catalog.stacks)) return false;
+  const stackOf = new Map<string, number>();
+  for (const [i, stack] of catalog.stacks.entries()) {
+    if (
+      !stackObject(stack) ||
+      !stackObject(stack.trunk) ||
+      !stackName(stack.trunk.branch) ||
+      !Array.isArray(stack.branches)
+    )
+      return false;
+    for (const entry of stack.branches) {
+      if (!stackObject(entry) || !stackName(entry.branch) || entry.branch === stack.trunk.branch) return false;
+      if (stackOf.has(entry.branch)) return false;
+      stackOf.set(entry.branch, i);
+    }
+  }
+  const at = stackOf.get(anchor);
+  return at !== undefined && stackOf.get(branch) === at;
+}
+
+// In Graphite one branch must be on the other's parent chain to a configured trunk.
+// Sharing only a trunk, or branching apart before it, does not prove membership.
+async function graphiteContains(common: string, anchor: string, branch: string) {
+  const config = stackJson(join(common, ".graphite_repo_config"));
+  if (!stackObject(config)) return false;
+  const trunks = new Set<string>();
+  if (config.trunk !== undefined) {
+    if (!stackName(config.trunk)) return false;
+    trunks.add(config.trunk);
+  }
+  if (config.trunks !== undefined) {
+    if (!Array.isArray(config.trunks)) return false;
+    for (const trunk of config.trunks) {
+      if (!stackObject(trunk) || !stackName(trunk.name)) return false;
+      trunks.add(trunk.name);
+    }
+  }
+  if (!trunks.size || trunks.has(anchor) || trunks.has(branch)) return false;
+  const parents = await graphiteParents(join(common, ".graphite_metadata.db"));
+  const chain = (start: string) => {
+    const seen = new Set<string>();
+    for (let at = start; !trunks.has(at);) {
+      const parent = parents.get(at);
+      if (!stackName(parent) || seen.has(at)) return null;
+      seen.add(at);
+      at = parent;
+    }
+    return seen;
+  };
+  const up = chain(anchor);
+  const down = chain(branch);
+  return up !== null && down !== null && (down.has(anchor) || up.has(branch));
+}
+
+async function graphiteParents(db: string) {
+  const { DatabaseSync } = await import("node:sqlite");
+  if (!lstatSync(db).isFile()) throw new Error(`${db} is not a regular file`);
+  const store = new DatabaseSync(db, { readOnly: true });
+  try {
+    const parents = new Map<string, unknown>();
+    for (const row of store.prepare("select branch_name, parent_branch_name from branch_metadata").all()) {
+      if (!stackName(row.branch_name) || parents.has(row.branch_name)) throw new Error(`${db} is ambiguous`);
+      parents.set(row.branch_name, row.parent_branch_name);
+    }
+    return parents;
+  } finally {
+    store.close();
+  }
+}
+
+// A lease push binds the last started, unretired handoff in this checkout. That
+// handoff owns its checked-out branch, or can vouch for its stack even when HEAD
+// moved. The destination's local ref and remote lease must still match both heads.
 async function pinLease(read: Read, dir: string, url: string, asked: string, pinned: string, old: string) {
   const [head, ref] = pinned.split(":");
   const branch = ref.slice("refs/heads/".length);
   if (isMainRef(ref)) fail(leaseToMain);
   if (asked.split(":")[0] !== head) fail(`${asked.split(":")[0]} is not a commit's full hash`);
-  const desk = handoffsAt(dir)
-    .filter((handoff) => handoff.desk && handoff.ok !== false && handoff.agent_started !== false)
-    .at(-1);
-  if (desk?.branch !== branch) fail(`no desk's handoff names ${dir} on ${branch}, so it is no desk's own branch`);
-  if (journal("retired.jsonl").some((line) => line.path === dir && !(String(line.at) < String(desk.at ?? ""))))
-    fail(`bercail cleanup retired ${dir} after its desk started, so it is no desk's own checkout`);
+  const handoffs = journal("handoffs.jsonl");
+  const retired = journal("retired.jsonl");
+  const { desk, retired: gone } = startedDesk(handoffs, retired, dir);
+  if (!desk) fail(`no desk's handoff names ${dir} on ${branch}, so it is no desk's own branch`);
+  if (gone) fail(`bercail cleanup retired ${dir} after its desk started, so it is no desk's own checkout`);
   const git = (...args: string[]) =>
     read("git", ["-C", dir, ...args], dir).catch((error) => (error.code === 1 ? "" : Promise.reject(error)));
   // The same path in another repo is another checkout. NUL-separated: a path can hold a newline.
-  const main = (await git("worktree", "list", "--porcelain", "-z")).split("\0")[0].slice("worktree ".length);
+  const worktrees = (await git("worktree", "list", "--porcelain", "-z")).split("\0");
+  const main = worktrees[0].slice("worktree ".length);
   let recorded = "";
   try {
     recorded = isAbsolute(desk.repo) ? realpathSync(desk.repo) : "";
   } catch {}
   if (!recorded || !main || recorded !== realpathSync(main))
     fail(`the handoff of ${dir} names the repo ${desk.repo}, not this checkout's ${main || "unknown repo"}`);
-  if ((await git("symbolic-ref", "-q", "HEAD")) !== ref)
-    fail(`${dir} is not on ${branch}: a restack's push publishes the checkout's own branch`);
-  const now = await git("rev-parse", "--verify", "HEAD^{commit}");
+  // The desk's own branch, checked out here; else a branch of its stack.
+  const own = desk.branch === branch;
+  if (!own || (await git("symbolic-ref", "-q", "HEAD")) !== ref) {
+    const common = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
+    if (!common || !(await stackContains(realpathSync(common), desk.git, desk.branch, branch)))
+      fail(
+        own
+          ? `${dir} is not on ${branch}: a restack's push publishes the checkout's own branch`
+          : `no desk's handoff names ${dir} on ${branch}, so it is no desk's own branch`,
+      );
+  }
+  if (!own) await read("git", ["-C", dir, "show-ref", "--verify", "--quiet", "--", `refs/heads/${desk.branch}`], dir);
+  otherCheckoutOf(worktrees, handoffs, retired, dir, ref);
+  // The branch's own ref, exactly: not a symbolic one, nor a tag git would take for its name.
+  if (await git("symbolic-ref", "-q", ref)) fail(`${ref} is a symbolic ref in ${dir}`);
+  const now = await read("git", ["-C", dir, "show-ref", "--verify", "--hash", "--", ref], dir).catch((error) =>
+    error.code === 128 ? "" : Promise.reject(error),
+  );
   if (now !== head) fail(`${branch} is at ${now || "no commit"} in ${dir}, not ${head}`);
   const there = (await read("git", ["-C", dir, "ls-remote", "--symref", url, "HEAD", ref], dir)).split("\n");
   const trunk = there.find((line) => line.startsWith("ref: ") && line.endsWith("\tHEAD"))?.slice(5, -5);
@@ -4953,6 +5104,8 @@ async function pinLease(read: Read, dir: string, url: string, asked: string, pin
   const remoteHead = there.find((line) => line.endsWith(`\t${ref}`))?.split("\t")[0];
   if (remoteHead !== old)
     fail(`${branch} is at ${remoteHead ?? "nothing"} on ${urlText(url)}, not the old head ${old}`);
+  // A replacement desk can inherit the same branch and heads, but not the card.
+  return createHash("sha256").update(JSON.stringify(desk)).digest("hex");
 }
 
 // A landed CI ref goes only while nothing is lost with it: on the remote it is still at

@@ -169,6 +169,29 @@ pushes() { git -C "$ORIGIN" reflog show --format=%H refs/heads/feature 2>/dev/nu
   [[ "$(git -C "$ORIGIN" rev-parse refs/heads/feature)" == "$old" ]] || fail "their push was replaced"
 }
 
+@test "the worker publishes only the approved stack branch, without switching the desk back to it" {
+  local old new desk id token
+  git -C "$REPO" push -q origin main feature
+  old="$(git -C "$REPO" rev-parse feature)"
+  desk="$BATS_TEST_TMPDIR/desk"
+  git -C "$REPO" worktree add -q -b child "$desk" feature
+  new="$(git -C "$REPO" commit-tree -m restacked "${old}^{tree}")"
+  git -C "$REPO" update-ref refs/heads/feature "$new"
+  mkdir -p "$XDG_STATE_HOME/bercail"
+  jq -nc --arg p "$desk" --arg r "$REPO" '{desk:"t1", path:$p, repo:$r, branch:"child", git:"gh"}' \
+    >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  printf '%s\n' '{"schemaVersion":1,"stacks":[{"trunk":{"branch":"main"},"branches":[{"branch":"feature"},{"branch":"child"}]}]}' \
+    >"$REPO/.git/gh-stack"
+  id="$(ticket "git -C $desk push --force-with-lease=refs/heads/feature:$old origin $new:refs/heads/feature")"
+  worker "$id"
+  token="$(card "$id")"
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "stack push did not run"
+  [[ "$(git -C "$ORIGIN" rev-parse refs/heads/feature)" == "$new" ]] || fail "wrong remote head"
+  [[ "$(git -C "$desk" branch --show-current)" == child ]] || fail "the desk switched branch"
+  ! git -C "$ORIGIN" show-ref --verify --quiet refs/heads/child || fail "child was pushed without its own card"
+}
+
 @test "on the person's Allow the worker deletes a landed CI ref under its lease, and one whose commit left the trunk withdraws the card" {
   git -C "$REPO" push -q origin main
   git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main

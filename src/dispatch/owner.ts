@@ -2,6 +2,7 @@
 // its desk record, its Pi process and its session's claim and header.
 import { basename, join } from "node:path";
 import { Effect, Schema } from "effect";
+import { stackContains } from "../../bstack/pi/extensions/guard.ts";
 import { exists, FileError, nodeMessage, readDirectory, readJson, readText, realPath } from "../files.ts";
 import { decodeFields, decodeRecord, loose, nullable, parseJson } from "../json.ts";
 import type { PlatformError } from "effect/PlatformError";
@@ -72,7 +73,7 @@ export const live = (repo: string) =>
 
 const realOr = (path: string | null | undefined) => realPath(path ?? "");
 
-export const verify = (repo: string, candidate: Terminal, id: string, saved?: Owner | null) =>
+const verify = (repo: string, candidate: Terminal, id: string) =>
   Effect.gen(function* () {
     const address = String(candidate.address);
     if (!/^[a-z0-9_-]+$/i.test(address)) {
@@ -172,25 +173,15 @@ export const verify = (repo: string, candidate: Terminal, id: string, saved?: Ow
     if (header.type !== "session" || header.id !== session || (yield* realOr(header.cwd)) !== (yield* realPath(cwd))) {
       return yield* fail("original persisted session header mismatch");
     }
-    const owner: Owner = {
+    return {
       desk: address,
       space,
       cwd: yield* realPath(cwd),
-      branch: yield* git(cwd, "branch", "--show-current"),
       session,
       session_file: yield* realPath(r.session_file),
       pid,
       start_ticks: ticks,
     };
-    // A desk restored onto its own session (after a reboot, say) is the same
-    // owner in a new process, checked live above.
-    const identity = ["desk", "space", "cwd", "branch", "session", "session_file"] as const;
-    if (saved && identity.some((key) => owner[key] !== saved[key])) {
-      return yield* fail(
-        "original owner/session/branch changed; no request or authority transfers to a replacement session",
-      );
-    }
-    return owner;
   });
 
 // The live desk that owns the task, or null when none is live: its records
@@ -245,11 +236,19 @@ export const findOwner = (
       }
       return null;
     }
-    const owner = yield* verify(repo, candidates[0], id, saved);
+    const desk = yield* verify(repo, candidates[0], id);
+    // A restore can change the process but not the desk or the session it owns.
+    const identity = ["desk", "space", "cwd", "session", "session_file"] as const;
+    if (saved && identity.some((key) => desk[key] !== saved[key])) {
+      return yield* changedOwner;
+    }
+    const checkoutBranch = yield* git(desk.cwd, "branch", "--show-current");
+    const branch = saved?.branch ?? handoffs.find((r) => r.branch)?.branch ?? checkoutBranch;
+    const owner: Owner = { ...desk, branch };
     for (const [i, r] of handoffs.entries()) {
       if (
         (r.desk && r.desk !== owner.desk) ||
-        (r.branch && r.branch !== owner.branch) ||
+        (r.branch && r.branch !== branch) ||
         (yield* realOr(r.path)) !== owner.cwd
       ) {
         return yield* conflict;
@@ -264,9 +263,54 @@ export const findOwner = (
       }
       yield* closed(repo, [r]);
     }
-    return owner;
+    if (checkoutBranch !== branch) {
+      const refused = saved ? changedOwner : conflict;
+      const handoff = handoffs.findLast((r) => r.desk === owner.desk && started(r));
+      if (
+        !checkoutBranch ||
+        handoff?.branch !== branch ||
+        handoff.retirementTied ||
+        (handoff.repo && handoff.repo !== repo) ||
+        (handoff.git !== "gh" && handoff.git !== "gt")
+      ) {
+        return yield* refused;
+      }
+      const refs = yield* git(
+        owner.cwd,
+        "show-ref",
+        "--verify",
+        "--hash",
+        "--",
+        `refs/heads/${branch}`,
+        `refs/heads/${checkoutBranch}`,
+      ).pipe(Effect.orElseSucceed(() => ""));
+      const common = yield* git(owner.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
+      if (!refs || !(yield* Effect.promise(() => stackContains(common, handoff.git, branch, checkoutBranch)))) {
+        return yield* refused;
+      }
+      // A separately handed-off branch remains the other desk's even if it switched away.
+      const latest = new Map<string, Handoff>();
+      for (const r of history) {
+        if (r.path && !r.unresolved && started(r)) {
+          latest.set(r.path, r);
+        }
+      }
+      for (const r of latest.values()) {
+        if (r.branch === checkoutBranch && (yield* realOr(r.path)) !== owner.cwd) {
+          return yield* fail(
+            `${checkoutBranch} belongs to desk ${String(r.desk)} in ${String(r.path)}; no follow-up queued`,
+          );
+        }
+      }
+    }
+    return { owner, checkoutBranch };
   });
 
+const started = (r: Handoff) => r.desk && r.ok !== false && r.agent_started !== false;
+
+const changedOwner = fail(
+  "original owner/session/branch changed; no request or authority transfers to a replacement session",
+);
 const conflict = fail(
   "original handoff mapping conflicts with the live session/space/branch; no adoption or replacement",
 );

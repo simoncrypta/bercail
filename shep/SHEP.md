@@ -174,13 +174,14 @@ main checkout, and pass `--repo <checkout>` to `bercail job`.
 Every coding job and follow-up has a visible desk, never a headless fallback. A
 backend limit goes in the desk's report, not an append-only or raw Git
 workaround or a fresh branch. A restack a desk prepared is the
-person's to publish, on a guard card: from its report (branch, push URL,
-pinned and new heads, checks), run `git -C <worktree> push
+person's to publish. From its report (branches, push URL, pinned and new
+heads, checks), run `git -C <worktree> push
 --force-with-lease=refs/heads/<branch>:<pinned head> <remote> <new
-head>:refs/heads/<branch>`, both heads in full, where `<remote>` is the one
+head>:refs/heads/<branch>` once per branch, both heads in full. Use the one
 remote whose push URL is the report's. No such remote: say so, and do not
-guess. The guard puts it on a card that shows both heads and runs it once on
-their Allow. Never the trunk, never `--force`, and never another way.
+guess. Leave the checkout as the desk left it. The guard puts each push on a
+card showing both heads and runs it only on the person's Allow. Never the
+trunk, never `--force`, and never another way.
 
 Read the desk's latest report against the ask or follow-up you sent. The
 evidence is `bercail shep brief`: the desk's state, that report, and
