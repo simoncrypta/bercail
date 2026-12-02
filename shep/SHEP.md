@@ -280,6 +280,12 @@ it still holds:
   them.
 - `done-desk:<desk>`: done a day on an open job, with nothing staged. Ask a
   card with no default: send it back to work, close the job, or leave it.
+- `promised-step:<desk>`: a timed step the desk promised is overdue. Ask a
+  card with no default: resume the step within the original job, or leave it.
+  Before asking and again before dispatching a follow-up, check that `bercail
+  routine run <name> --dry-run` still finds the same session and message, and
+  `bercail shep brief <issue> --repo <checkout>` still names that idle desk.
+  A stale finding is not a reason to start a new desk.
 - `bg-done:<terminal>`: your background Shep finished. Report it if you have
   not, then `hc kill` it.
 - `space:<id>`: a space a handoff opened on a worktree that is gone. Run

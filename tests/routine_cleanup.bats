@@ -96,6 +96,29 @@ desk() {
     "$HC_DATA/terminals.json" >"$HC_DATA/t.tmp" && mv "$HC_DATA/t.tmp" "$HC_DATA/terminals.json"
 }
 
+# turn ADDRESS ISSUE AT TEXT [ROLE]: desk ADDRESS's record on ISSUE, and its Pi
+# session, whose last entry is ROLE's TEXT (by default the assistant's, a turn
+# that ended) at epoch AT, after an older turn that promised a step. ROLE
+# task-work: the assistant's, then the work a follow-up sent.
+turn() {
+  local dir="$XDG_STATE_HOME/bercail/desk-sessions" file="$BATS_TEST_TMPDIR/sessions/$1.jsonl"
+  mkdir -p "$dir" "${file%/*}"
+  jq -nc --arg a "$1" --arg i "$2" --arg f "$file" --arg cwd "$MAIN" \
+    '{address: $a, session: "s-\($a)", issue: $i, cwd: $cwd, harness: "pi", session_file: $f}' >"$dir/$1.json"
+  jq -nc --arg a "$1" --argjson at "$3" --arg text "$4" --arg role "${5:-assistant}" '
+    def msg($id; $t; $role; $s): {type: "message", id: $id, timestamp: ($t | todate | sub("Z$"; ".250Z")),
+      message: ({role: $role, content: [{type: "thinking", thinking: "in 1 minute"}, {type: "text", text: $s}]}
+        + if $role == "assistant" then {stopReason: "stop"} else {} end)};
+    {type: "session", id: "s-\($a)"},
+    msg("m1"; $at - 7200; "user"; "Work it."),
+    msg("m2"; $at - 3600; "assistant"; "I will give you step 2 in 1 minute."),
+    msg("m3"; $at - 60; "user"; "Go on."),
+    if $role == "task-work" then msg("m4"; $at; "assistant"; $text),
+      {type: "custom_message", id: "m5", customType: "bercail-task-work", display: true, content: "Go on.", timestamp: ($at + 1 | todate)}
+    else msg("m4"; $at; $role; $text) end,
+    {type: "custom", customType: "bercail-desk-model", timestamp: ($at | todate)}' >"$file"
+}
+
 # What the query prints, run as the runner runs it: from HOME, nothing on stdin.
 query() { (cd "$HOME" && bash "$ROOT/lib/routine/cleanup.sh" cleanup </dev/null); }
 keys() {
@@ -262,6 +285,75 @@ ledger() {
   mv "$HC_DATA/t.tmp" "$HC_DATA/terminals.json"
   clock $((day + 200000))
   assert_eq "done-desk:d-alpha" "$(keys)" "bravo, seen done again, waits another day"
+}
+
+@test "the cleanup routine finds a desk idle past the timed step its last turn promised, and no other promise" {
+  local day=1795392000 out
+  job w-1 open
+  job w-2 closed
+  desk d-alpha "$MAIN" w-1 "done"
+  turn d-alpha w-1 "$day" $'Step 3 is in.\n\nNext: I\'ll give you step 4 in 2 minutes.'
+  # bravo's last turn is a report; the promise was a turn before.
+  desk d-bravo "$MAIN" w-1 idle
+  turn d-bravo w-1 "$day" "Step 2 is in, and the job is done."
+  # charlie and delta wait on the person, echo works, foxtrot's job is closed.
+  desk d-charlie "$MAIN" w-1 idle
+  turn d-charlie w-1 "$day" "I'll run step 4 in 2 minutes, once you sign in."
+  desk d-delta "$MAIN" w-1 "done"
+  turn d-delta w-1 "$day" $'I\'ll run step 4 in 2 minutes.\n\n[[Needs you]] the device. **Do:** plug it in.'
+  desk d-echo "$MAIN" w-1 working
+  turn d-echo w-1 "$day" "I'll run step 4 in 2 minutes."
+  desk d-foxtrot "$MAIN" w-2 "done"
+  turn d-foxtrot w-2 "$day" "I'll run step 4 in 2 minutes."
+  # golf only quotes a promise; hotel's last entry is the person's; india's
+  # record is from another job; juliet is a background Shep.
+  desk d-golf "$MAIN" w-1 "done"
+  turn d-golf w-1 "$day" $'A desk that says "I\'ll give you step 4 in 2 minutes" stays idle.\n\n> I\'ll go on in 2 minutes.\n\n```\nI\'ll go on in 2 minutes.\n```\nAnd `I will go on in 1 min`.'
+  desk d-hotel "$MAIN" w-1 idle
+  turn d-hotel w-1 "$day" "I'll give you step 4 in 2 minutes." user
+  desk d-india "$MAIN" w-1 idle
+  turn d-india w-3 "$day" "I'll give you step 4 in 2 minutes."
+  desk b-juliet "$MAIN" w-1 "done" bg
+  turn b-juliet w-1 "$day" "I'll give you step 4 in 2 minutes."
+  # kilo's is the incident's: the time first, in a paragraph before a Do: that asks nothing.
+  desk d-kilo "$MAIN" w-1 idle
+  turn d-kilo w-1 "$day" $'**Status:** step 3 is in.\n\n**Evidence:** the device took the image. The run continues for about 2 minutes, then I\'ll give you step 4 (black screen).\n\n**Do:** nothing for now. Leave the clock fullscreen as it is.'
+  # lima's promise has had a follow-up since.
+  desk d-lima "$MAIN" w-1 idle
+  turn d-lima w-1 "$day" "I'll give you step 4 in 2 minutes." task-work
+  desk d-mike "$MAIN" w-1 idle
+  turn d-mike w-1 "$day" "I will not resume in 2 minutes; wait for the device owner."
+  desk d-november "$MAIN" w-1 idle
+  turn d-november w-1 "$day" "I'll resume in 2 minutes, pending your approval."
+  # Staging something does not deliver the promised step.
+  echo 'step 3' >"$MAIN/step.txt"
+  git -C "$MAIN" add step.txt
+  clock $((day + 119))
+  assert_eq "bg-done:b-juliet" "$(keys)" "2 minutes are not up"
+  clock $((day + 121))
+  out="$(query)" || fail "query: $out"
+  assert_eq "bg-done:b-juliet promised-step:d-alpha promised-step:d-kilo" "$(jq -r .key <<<"$out" | sort | tr '\n' ' ' | sed 's/ $//')" \
+    "alpha and kilo, past the step each promised"
+  assert_eq "$MAIN (session s-d-alpha, message m4)|$MAIN|w-1" \
+    "$(jq -r 'select(.key == "promised-step:d-alpha") | "\(.detail)|\(.repo)|\(.issue)"' <<<"$out")" "its detail, repo and issue"
+  [[ "$out" != *"tep 3"* && "$out" != *"device"* ]] || fail "the findings hold none of the turns' text: $out"
+  # A transcript that is not the record's session is not the desk's.
+  sed -i '1s/s-d-alpha/s-other/' "$BATS_TEST_TMPDIR/sessions/d-alpha.jsonl"
+  assert_eq "bg-done:b-juliet promised-step:d-kilo" "$(keys)" "another session's transcript"
+}
+
+@test "cleanup sends Shep one event for the same overdue report" {
+  local day=1795392000 out inbox="$XDG_STATE_HOME/bercail/shep/inbox"
+  job w-1 open
+  desk d-alpha "$MAIN" w-1 idle
+  turn d-alpha w-1 "$day" '**Next:** I run `check` again in a minute.'
+  clock $((day + 61))
+  out="$("$ROOT/bin/bercail" routine run cleanup)" || fail "run: $out"
+  [[ "$out" == *"emitted, 1 found (1 new, 0 changed)"* ]] || fail "the promise was not sent: $out"
+  clock $((day + 300))
+  out="$("$ROOT/bin/bercail" routine run cleanup)" || fail "run: $out"
+  [[ "$out" == *"skipped (quiet), 1 found, nothing new or changed"* ]] || fail "a later clock repeated the event: $out"
+  assert_eq "1" "$(find "$inbox" -name '*.json' | wc -l)" "one inbox event across both runs"
 }
 
 @test "the cleanup routine finds a background Shep that finished, not one working or blocked" {

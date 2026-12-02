@@ -149,13 +149,14 @@ Shep's `inbox.ts` writes the event's line from those fields only, and quarantine
 
 ## The cleanup routine
 
-`run = "cleanup"` finds what should be retired or asked about, on the schedule you give it, such as `at = "07:30"`. It only reads: the handoff records, the desks and Discuss terminals in `hc`, bd or Entire for each job, the Herdr window's spaces, `bercail cleanup --check`, and the question ledger. Each finding's key says what it is, and [SHEP.md](../shep/SHEP.md#routine-events) says what Shep does with it, after your pick where one is needed:
+`run = "cleanup"` finds what should be retired or asked about, on the schedule you give it, such as `at = "07:30"`. It only reads: the handoff records, the desks and Discuss terminals in `hc`, each desk's record and the last entries of its Pi session, bd or Entire for each job, the Herdr window's spaces, `bercail cleanup --check`, and the question ledger. Each finding's key says what it is, and [SHEP.md](../shep/SHEP.md#routine-events) says what Shep does with it, after your pick where one is needed:
 
 | Key | Found when |
 |-----|------------|
 | `cleanup:<worktree>` | The latest handoff on the worktree names a closed job (a closed issue, or a trail closed or merged), the worktree is still on that handoff's branch, every desk in it or in the space cleanup finds on it is done on that job, nothing is staged, and `bercail cleanup --check` passes. Shep runs `bercail cleanup`, which goes through the guard as any cleanup does |
 | `staged-closed:<worktree>` | The same, but changes are staged there, and no desk there is working, as the review queue counts it |
 | `done-desk:<desk>` | A desk is done or idle on an open job with nothing staged, in two runs on different days at least 20 hours apart. Shep asks: send it back, close the job, or leave it |
+| `promised-step:<desk>` | A desk is done or idle on an open job and its latest reply promised an action that is overdue: “I'll give you step 4 in 2 minutes” or “the run continues for about 2 minutes, then I'll give you step 4.” Cleanup looks for explicit delays on its next scheduled pass, not when the timer expires. It skips reports marked Needs you, Decision or Blocked. The finding identifies the session and message without copying the report. Shep asks before resuming the desk |
 | `bg-done:<terminal>` | A background Shep is done or idle and still live. A blocked one waits |
 | `space:<id>` | A space on this machine that a handoff opened on its worktree is still open, and that folder is gone while its parent is there. With no Herdr window on the machine, no space is read |
 | `card:<Qn@rev>` | A pending card asked over 3 days ago whose check is stale or unavailable, or a default nobody said OK to or reversed in 3 days |

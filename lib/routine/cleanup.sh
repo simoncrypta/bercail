@@ -154,6 +154,39 @@ while IFS= read -r rec; do
   fi
 done < <(jq -c 'group_by(.path) | map(last) | .[]' <<<"$records")
 
+# Print a stable reference, not report text, when this desk's last reply
+# promised a timed follow-up and the time is past. Read only the session tail;
+# no recent completed reply is not evidence of a promise.
+_overdue_report() {
+  local desk="$1" address="$2" record file session
+  [[ "$address" != */* ]] || return 1
+  record="$(jq -ce --argjson d "$desk" 'select(.address == $d.address and .issue == $d.issue
+    and .cwd == $d.cwd and .space == $d.space and (.session | strings | length > 0))
+    | {session, session_file}' "$(_desk_sessions_dir)/$address.json" 2>/dev/null)" || return 1
+  file="$(desk_session_file "$record")" || return 1
+  session="$(jq -r .session <<<"$record")"
+  head -n 1 -- "$file" | jq -e --arg s "$session" '.type == "session" and .id == $s' >/dev/null || return 1
+  tail -n 50 -- "$file" | jq -ner --arg s "$session" --argjson now "$now" '
+    def actor: "\\b(?:I[\u2019\u0027]ll|I will|Next:\\** I)\\b";
+    def delay: "(?:about |around )?(?<n>[0-9]+|an?)\\s*(?<u>seconds?|secs?|minutes?|mins?|hours?|hrs?)\\b";
+    def promise:
+      capture(actor + "[^.!?]*?\\b(?:in|after|within) " + delay; "i") //
+      capture("\\b(?:for|in|after) " + delay + "[,]?\\s+then " + actor; "i");
+    last(inputs | select(.type != "custom"))
+    | select(.type == "message" and .message.role == "assistant" and .message.stopReason == "stop" and (.id | strings | length > 0))
+    | . as $m | [.message.content[] | select(.type == "text") | .text] | join("\n")
+    | gsub("```[\\s\\S]*?(```|$)|(^|\n)[ \t]*>[^\n]*"; "\n")
+    | gsub("`[^`\n]*`|\"[^\"\n]*\"|“[^”\n]*”"; " ")
+    | select(test("\\[\\[(Needs you|Decision|Blocked)"; "i") | not)
+    | last(splits("(?<=[.!?])\\s+|\n+")
+        | select(test("\\b(not|never|unless|if|pending|(?:once|when|after|until|as soon as) you|for you to)\\b"; "i") | not)
+        | promise)
+    | (.n | tonumber? // 1) as $n
+    | (.u | ascii_downcase | if startswith("s") then 1 elif startswith("h") then 3600 else 60 end) as $unit
+    | select($now > ($m.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + $n * $unit)
+    | "session \($s), message \($m.id)"' 2>/dev/null
+}
+
 # Desks done on an open job with nothing staged, in two runs a day apart:
 # seen-done.json keeps when each was first seen so, and drops one that is not.
 dir="$(routine_dir)/$name"
@@ -161,8 +194,15 @@ seen="$(jq -c 'if type == "object" then . else {} end' "$dir/seen-done.json" 2>/
 next='{}'
 while IFS= read -r d; do
   address="$(jq -r .address <<<"$d")" issue="$(jq -r .issue <<<"$d")" top="$(jq -r .top <<<"$d")"
-  [[ -n "$top" ]] && _unstaged "$top" || continue
-  _job "$(jq -r .repo <<<"$d")" "$issue" && [[ "$job" == open$'\t'* ]] || continue
+  [[ -n "$top" ]] || continue
+  repo="$(jq -r .repo <<<"$d")"
+  if report="$(_overdue_report "$d" "$address")" && [[ -n "$report" ]]; then
+    _job "$repo" "$issue" && [[ "$job" == open$'\t'* ]] || continue
+    finding "promised-step:$address" "$issue: ${job#*$'\t'}: desk $address is idle past its promised step" "$top ($report)" "$repo" "$issue"
+    continue
+  fi
+  _unstaged "$top" || continue
+  _job "$repo" "$issue" && [[ "$job" == open$'\t'* ]] || continue
   at="$(jq -r --arg a "$address" --arg i "$issue" '.[$a] | select(.issue == $i) | .at' <<<"$seen")"
   [[ "$at" =~ ^[0-9]+$ ]] || at="$now"
   next="$(jq -c --arg a "$address" --arg i "$issue" --argjson at "$at" '.[$a] = {issue: $i, at: $at}' <<<"$next")"
