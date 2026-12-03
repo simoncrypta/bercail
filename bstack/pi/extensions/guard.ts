@@ -1352,6 +1352,10 @@ function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly str
       words.slice(1, -1).every((word) => !word.startsWith("-"))
     );
   }
+  // gh finds its own commands before an alias or extension of the same name (gh alias set
+  // refuses one, and gh skips one in its config). Under pr, a name gh lacks may be a shell alias.
+  if (words[0] === "gh")
+    return strict && words.length === 4 && ghHelpCommands.has(`${words[1]} ${words[2]}`) && words[3] === "--help";
   if (!strict || words.length !== 3) return false;
   // A git builtin prints its usage for a sole -h too (gitcli(7)); Graphite documents only --help.
   if (name === "git") return ["--help", "-h"].includes(words[2]) && gitHelpBuiltins.has(words[1]);
@@ -1367,6 +1371,42 @@ function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly str
   );
 }
 
+// gh's own commands the guard asks about or refuses.
+const ghHelpCommands = new Set([
+  "pr create",
+  "pr merge",
+  "pr checkout",
+  "release create",
+  "release edit",
+  "release delete",
+  "release upload",
+  "release delete-asset",
+  "repo sync",
+]);
+
+// Flags of gt submit that take no value, so none can take --dry-run as its own.
+const gtDryRunFlags = new Set(["--dry-run", "--stack", "-s", "--no-stack", "--no-interactive", "--no-edit", "--draft"]);
+
+// A push that sends nothing: git push -n or --dry-run, or gt submit --dry-run, with only
+// flags that take no value, after no global option. gt submit needs the alias proof cliHelp
+// does. It still runs the pre-push hook or Graphite's checks, so read-only roles may not.
+function dryRun(words: string[], graphiteAliases: readonly string[] | undefined): boolean {
+  const [name, sub, ...args] = words;
+  if (name === "git" && sub === "push")
+    return (
+      args.some((arg) => arg === "-n" || arg === "--dry-run") &&
+      args.every((arg) => !arg.startsWith("-") || deskPushFlags.has(arg))
+    );
+  return (
+    name === "gt" &&
+    sub === "submit" &&
+    args.includes("--dry-run") &&
+    args.every((arg) => gtDryRunFlags.has(arg)) &&
+    graphiteAliases !== undefined &&
+    !graphiteAliases.includes(sub)
+  );
+}
+
 // 2>&1 and the like only point one stream at another. Any other redirect opens a file, and
 // {name}>&1 sets $name, HOME and XDG_CONFIG_HOME included.
 function fdOnly(redirects: Redirect[]): boolean {
@@ -1379,10 +1419,14 @@ function fdOnly(redirects: Redirect[]): boolean {
 // it cannot change Graphite's aliases while gt reads them. Require literal arguments,
 // so a shell expansion cannot change what the filter receives.
 const pipeFilters = new Set(["grep", "egrep", "fgrep", "head", "tail", "wc", "cat"]);
+// sed only to print a line range (sed -n 1,80p): no script that writes.
+function sedPrint(words: string[]): boolean {
+  return words.length === 3 && words[0] === "sed" && words[1] === "-n" && /^\d+(,\d+)?p$/.test(words[2]);
+}
 function pipeFilter(segment: Segment | undefined): boolean {
   return (
     segment !== undefined &&
-    pipeFilters.has(segment.words[0]) &&
+    (pipeFilters.has(segment.words[0]) || sedPrint(segment.words)) &&
     !segment.verbatim[0] &&
     !segment.subs.length &&
     !segment.unclosed &&
@@ -3771,13 +3815,9 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     const strict = !command.includes("\\") && !redirects.length;
     const staticArgs = plainArgs && strict;
     // 2>&1 only joins the help to its pipe; a redirect to a file is no help.
-    const help =
-      depth === 0 &&
-      plainArgs &&
-      fdOnly(redirects) &&
-      !segment.subs.length &&
-      raw.length > 0 &&
-      cliHelp(raw, !command.includes("\\"), graphiteAliases);
+    const bareForm = depth === 0 && plainArgs && fdOnly(redirects) && !segment.subs.length && raw.length > 0;
+    const help = bareForm && cliHelp(raw, !command.includes("\\"), graphiteAliases);
+    const dry = bareForm && !command.includes("\\") && dryRun(raw, graphiteAliases);
     // Only these bare reads and directory changes leave Graphite's alias proof intact.
     // Only flags that take no value: any word after --output names a file, a symlink included.
     const bareRead =
@@ -3923,9 +3963,16 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     if (publishing) {
       if (hasNoVerify("push", words)) return block(noVerify);
       const via = forgePlain.slice(0, words[0] === "gt" ? 2 : 3).join(" ");
-      decision = worse(decision, publishing === "commit" ? decideCommit(here) : decidePush([], forge.dir, here, via));
+      decision = worse(
+        decision,
+        publishing === "commit"
+          ? decideCommit(here)
+          : dry
+            ? (noChange(input.role) ?? allow)
+            : decidePush([], forge.dir, here, via),
+      );
     }
-    const refused = sync ? noChange(input.role) : undefined;
+    const refused = sync && !help ? noChange(input.role) : undefined;
     if (refused) decision = worse(decision, refused);
     if (isPolicyTrust(words)) decision = worse(decision, input.role === "shep" ? ask(trustAsk) : block(trustCommand));
     if (!help) decision = worse(decision, decideCleanup(words, here));
@@ -3947,13 +3994,13 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     const checkoutRefused = prCheckout && !help ? noChange(input.role) : undefined;
     if (checkoutRefused) decision = worse(decision, checkoutRefused);
     if (!help && (words[0] === "gt" || prCheckout)) branchMoved = true;
-    if (isGhRelease(forge.words) || isGhApiRelease(forge.words)) {
+    if (!help && (isGhRelease(forge.words) || isGhApiRelease(forge.words))) {
       decision = worse(decision, decideRelease(forge.dir, here));
     }
     const git = parseGit(words, here.cwd);
     if (git && !help) {
       if (gitEnv || gitConfigEnv) git.dir = undefined;
-      decision = worse(decision, decideGit(git, here));
+      decision = worse(decision, dry ? (noChange(input.role) ?? allow) : decideGit(git, here));
       if (movesBranch(git)) branchMoved = true;
     }
     if (decision.action === "block") return decision;

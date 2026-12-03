@@ -272,16 +272,28 @@ test("help values, extra arguments, selectors, dry runs and xargs keep existing 
     "git commit --help -m real",
     "git -C /work commit --help",
     "git -c core.hooksPath=/dev/null commit --help",
-    "git push --dry-run",
     "git push -o -h",
+    "git push -o -n origin feature",
+    "git push --repo=origin --dry-run",
+    "git -C /work push --dry-run",
+    "git push --dry-run $(printf -- --no-dry-run)",
     "gt create -m --help",
     "gt submit -- --help",
     "gt submit --help --force",
     "gt submit --help=false",
     "gt --cwd=/work submit --help",
     "gt submit --repo o/r --help",
-    "gt submit --dry-run",
+    "gt submit --dry-run=false",
+    "gt submit --dry-run --no-dry-run",
+    "gt submit --dry-run --reviewers x",
+    "gt submit --dry-run -- x",
+    "FOO=1 gt submit --dry-run",
     "gt submit -h",
+    "gh pr create --body x --help",
+    "gh pr create -h",
+    "gh stack submit --help",
+    "gt submit --help | sed -n 'w /tmp/x'",
+    "gt submit --help | sed 1,80p",
     "entire trail approve 3 -m --help",
     "entire trail approve 3 -m -h",
     "gh pr create --body --help",
@@ -389,6 +401,51 @@ test("help piped to a text filter, with 2>&1, after a flagged git read, or git's
   }
   warned("gt modify -c", tui);
   warned("gt modify -c | head", tui);
+});
+
+// Seen on a leftlane desk: each asked "Allow this push by gt submit?" and stopped it (bercail-sxlz).
+test("help piped to sed's line range keeps Graphite's alias proof", () => {
+  allowed("gt submit --help 2>&1 | sed -n 1,80p", headless);
+  allowed("gt submit --help 2>&1 | sed -n 1,80p", tui);
+  noHelp("gt submit --help | sed 80q");
+});
+
+test("gh's help of its own pr, release and repo commands runs unasked, for read-only roles too", () => {
+  for (const command of [
+    "gh pr create --help",
+    "gh pr merge --help",
+    "gh release create --help",
+    "gh repo sync --help",
+  ])
+    for (const input of [headless, tui, judge]) assertDeepEqual(decision(command, input), { action: "allow" }, command);
+  // A name gh lacks under pr may be a shell alias, and another gh is another program:
+  // neither is help, so neither keeps the alias proof for the gt after it.
+  for (const command of ["gh pr foo --help; gt submit --help", "./gh pr create --help", "/tmp/x/gh pr create --help"])
+    noHelp(command);
+});
+
+test("a push's dry run pushes nothing and runs unasked; read-only roles and an aliased submit are refused", () => {
+  for (const command of [
+    "gt submit --stack --dry-run --no-interactive",
+    "gt submit --dry-run",
+    "git push --dry-run",
+    "git push -n origin feature",
+    "git push -u --dry-run origin feature",
+  ]) {
+    assertDeepEqual(decision(command, headless), { action: "allow" }, command);
+    assertDeepEqual(decision(command, tui), { action: "allow" }, command);
+  }
+  // A dry run still runs the pre-push hook or Graphite's checks: a read-only role may not.
+  blocked("git push --dry-run", judge, /read-only/);
+  blocked("gt submit --dry-run", judge, /read-only/);
+  // An alias named submit makes it another command.
+  asked("gt submit --dry-run", { ...tui, graphiteAliases: ["submit"] });
+  asked("gt submit --dry-run", { ...tui, graphiteAliases: undefined });
+  // What can still push is decided as before.
+  blocked("gt submit --dry-run --force", auto, /Force-push/);
+  blocked("git push -n --no-verify", auto, /--no-verify/);
+  blocked("gt submit --dry-run; git push origin main", auto, /main or master/);
+  for (const command of ["gt submit", "gh pr create", "git push origin feature"]) asked(command, tui);
 });
 
 test("parameter expansions cannot preserve alias proof or masquerade as a static help executable", () => {
