@@ -494,6 +494,40 @@ socket_at() {
   [[ ! -e "$tmp/loose" ]] || fail "without the mount, the sweep takes it"
 }
 
+@test "a sweep keeps a folder a mount shows elsewhere when the temp dir is on a subvolume mounted at /" {
+  need_userns
+  local jail="$BATS_TEST_TMPDIR/jail" dir
+  # The jail, bound onto itself, is / in the chroot with its own folder as the
+  # mount's root: as a btrfs subvolume /@ mounted at / reads in mountinfo.
+  mkdir -p "$jail/usr" "$jail/etc" "$jail/proc" "$jail/dev" "$jail$ROOT" "$jail$HOME" "$jail$TMPDIR" \
+    "$jail$XDG_RUNTIME_DIR" "$jail/system-tmp/aliased" "$jail/elsewhere"
+  for dir in bin lib lib64 sbin; do [[ ! -L "/$dir" ]] || ln -s "$(readlink "/$dir")" "$jail/$dir"; done
+  : >"$jail/system-tmp/aliased/keep" && : >"$jail/system-tmp/loose"
+  aged 3 "$jail/system-tmp/aliased" "$jail/system-tmp/loose"
+  in_userns bash -c 'j="$1" && mount --bind "$j" "$j" && mount --rbind /usr "$j/usr" && mount --rbind /etc "$j/etc" \
+    && mount --rbind /proc "$j/proc" && mount --rbind /dev "$j/dev" && mount --bind "$ROOT" "$j$ROOT" \
+    && mount --bind "$HOME" "$j$HOME" && mount --bind "$TMPDIR" "$j$TMPDIR" \
+    && mount --bind "$XDG_RUNTIME_DIR" "$j$XDG_RUNTIME_DIR" && mount --bind "$j/system-tmp/aliased" "$j/elsewhere" \
+    && BERCAIL_TMP_ROOT=/system-tmp exec chroot "$j" "$ROOT/bin/bercail" scratch sweep' _ "$jail" \
+    >"$BATS_TEST_TMPDIR/out" 2>&1 || fail "the sweep failed: $(cat "$BATS_TEST_TMPDIR/out")"
+  [[ -f "$jail/system-tmp/aliased/keep" ]] || fail "a folder a mount shows elsewhere went"
+  [[ ! -e "$jail/system-tmp/loose" ]] || fail "the sweep did not run: an old file nothing holds stayed"
+}
+
+@test "a sweep keeps a folder a mount shows elsewhere when the temp dir is below a tmpfs's mount point" {
+  need_userns
+  local fs="$BATS_TEST_TMPDIR/fs"
+  mkdir -p "$fs" "$BATS_TEST_TMPDIR/elsewhere"
+  # The tmpfs and what is on it go with the namespace: the checks run in there.
+  in_userns bash -c 'mount -t tmpfs tmpfs "$1" && mkdir -p "$1/system-tmp/aliased" && : >"$1/system-tmp/aliased/keep" \
+    && : >"$1/system-tmp/loose" && find "$1/system-tmp" -mindepth 1 -exec touch -d "3 days ago" {} + \
+    && mount --bind "$1/system-tmp/aliased" "$2" && BERCAIL_TMP_ROOT="$1/system-tmp" "$3" scratch sweep \
+    && { [[ -f "$1/system-tmp/aliased/keep" ]] || { echo "a folder a mount shows elsewhere went" >&2; exit 1; }; } \
+    && { [[ ! -e "$1/system-tmp/loose" ]] || { echo "the sweep did not run: an old file nothing holds stayed" >&2; exit 1; }; }' \
+    _ "$fs" "$BATS_TEST_TMPDIR/elsewhere" "$ROOT/bin/bercail" >"$BATS_TEST_TMPDIR/out" 2>&1 \
+    || fail "$(cat "$BATS_TEST_TMPDIR/out")"
+}
+
 @test "a process that ends while a sweep reads its links, or a zombie, does not stop the sweep, which keeps what the others hold" {
   local tmp="$BERCAIL_TMP_ROOT" real pid zparent victim _
   real="$(command -v stat)"

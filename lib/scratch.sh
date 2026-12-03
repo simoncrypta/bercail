@@ -313,14 +313,16 @@ _scratch_tmp_aliased() {
   local root="$1" dev="" mdev mroot point inside="" best=""
   # The mount the root sits in, the deepest that holds it: its device as
   # mountinfo names it (stat's differs on btrfs), and the root's path in there.
+  # One slash between the two: /@ mounted at / (btrfs) would give /@var/tmp,
+  # and / mounted at /tmp (tmpfs) //x.
   while read -r _ _ mdev mroot point _; do
     point="$(printf '%b' "$point")"
     if [[ ( "$root" == "$point" || "$root" == "${point%/}"/* ) && ${#point} -ge ${#best} ]]; then
-      best="$point" dev="$mdev" inside="$(printf '%b' "$mroot")${root#"$point"}"
+      mroot="$(printf '%b' "$mroot")"
+      best="$point" dev="$mdev" inside="${mroot%/}${root#"${point%/}"}"
     fi
   done </proc/self/mountinfo
   [[ -n "$dev" ]] || return 0
-  inside="/${inside#/}"
   inside="${inside%/}"
   while read -r _ _ mdev mroot point _; do
     [[ "$mdev" == "$dev" ]] || continue
