@@ -1,6 +1,6 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through Integration's worktrunk helper on POSIX and config.toml on
-// Windows. bin/bercail still runs the full Bash doctor on Linux and macOS.
+// Ported through the Herdr layout on POSIX and config.toml on Windows.
+// bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
@@ -159,6 +159,17 @@ const sections = Effect.gen(function* () {
     yield* Stream.make(prefix, result.source, ")\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
   });
 
+  // doctor_herdr_app's first line: test -f, so a link to a file counts and the
+  // JSON is not read.
+  const layout = Effect.fn(function* (file: string) {
+    const info = yield* fs.stat(file).pipe(Effect.option);
+    yield* Option.isSome(info) && info.value.type === "File"
+      ? log("  ok  Herdr layout bercail")
+      : fail(`  missing  Herdr layout ${file}`);
+  });
+
+  const uncheckedHerdr = paths.herdrLayout === undefined ? "the Herdr app" : "Herdr mods, keys";
+
   // read_layout_review: hunk is hunk diff.
   const configuredReview = setting("layout", "review") ?? "tuicr";
   const review = configuredReview === "hunk" ? "hunk diff" : configuredReview;
@@ -172,7 +183,11 @@ const sections = Effect.gen(function* () {
       yield* present(cmd);
     }
     yield* log("");
-    yield* log("  unchecked  the Herdr app and the backend: not in this build yet");
+    if (paths.herdrLayout !== undefined) {
+      yield* log("Herdr app:");
+      yield* layout(paths.herdrLayout);
+    }
+    yield* log(`  unchecked  ${uncheckedHerdr} and the backend: not in this build yet`);
     return failed;
   }
 
@@ -217,7 +232,10 @@ const sections = Effect.gen(function* () {
   if (paths.worktrunkHelper !== undefined) {
     yield* helper(paths.worktrunkHelper);
   }
-  yield* log("  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet");
+  if (paths.herdrLayout !== undefined) {
+    yield* layout(paths.herdrLayout);
+  }
+  yield* log(`  unchecked  ${uncheckedHerdr}, skills, bstack, desks, Entire and routines: not in this build yet`);
   return failed;
 });
 

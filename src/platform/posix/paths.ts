@@ -10,6 +10,10 @@ export const PathsPosix = Layer.effect(
     const home = yield* Config.String("HOME").pipe(Config.withDefault(homedir()));
     const state = yield* Config.String("XDG_STATE_HOME").pipe(Config.withDefault(posix.join(home, ".local/state")));
     const cache = yield* Config.String("XDG_CACHE_HOME").pipe(Config.withDefault(posix.join(home, ".cache")));
+    // lib/common.sh's ${HERDR_APP_CONFIG_DIR:-$HOME/.config/herdr-app} (Config
+    // takes an empty one as unset), joined as bash joins it: a .. after a link
+    // must reach the kernel unresolved.
+    const herdr = yield* Config.String("HERDR_APP_CONFIG_DIR").pipe(Config.withDefault(`${home}/.config/herdr-app`));
     return Paths.of({
       join: posix.join,
       home,
@@ -19,6 +23,7 @@ export const PathsPosix = Layer.effect(
       state: posix.join(state, "bercail"),
       cache: posix.join(cache, "bercail"),
       worktrunkHelper: posix.join(home, ".config/worktrunk/herdr-layout.sh"),
+      herdrLayout: `${herdr}/layouts/bercail.json`,
     });
   }),
 );

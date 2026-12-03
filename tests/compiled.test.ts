@@ -103,6 +103,7 @@ describe("paths", () => {
         state: "/s/bercail",
         cache: "/c/bercail",
         worktrunkHelper: "/h/.config/worktrunk/herdr-layout.sh",
+        herdrLayout: "/h/.config/herdr-app/layouts/bercail.json",
       });
       expect(onLinuxJoin(onLinux.data, "install-mode")).toBe("/h/.local/share/bercail/install-mode");
     }),
@@ -119,6 +120,7 @@ describe("paths", () => {
         state: "F:\\Local\\bercail\\state",
         cache: "F:\\Local\\bercail\\cache",
         worktrunkHelper: undefined,
+        herdrLayout: undefined,
       });
       expect(onWindowsJoin(onWindows.data, "install-mode")).toBe("F:\\Local\\bercail\\install-mode");
     }).pipe(
@@ -361,6 +363,9 @@ it("names the Linux distro by os-release's ID, linux without one, unknown with n
 describe("doctor", () => {
   const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
+  const POSIX_UNCHECKED =
+    "  unchecked  Herdr mods, keys, skills, bstack, desks, Entire and routines: not in this build yet";
+  const LAYOUT_OK = "  ok  Herdr layout bercail";
 
   it.effect("on Windows reads config.toml from AppData, looks for git-wt, and has no shell block yet", () =>
     Effect.gen(function* () {
@@ -455,8 +460,8 @@ describe("doctor", () => {
     }),
   );
 
-  // A home with every tool, the shell block and config.toml, so only
-  // herdr-layout.sh, which it leaves out, can fail doctor.
+  // A home with every tool, the shell block, config.toml and a Herdr layout
+  // that is no JSON: only herdr-layout.sh, left out, can fail doctor.
   const healthyHome = () => {
     const home = mkdtempSync(join(process.env.HOME!, "doctor-"));
     const bin = join(home, "bin");
@@ -471,6 +476,8 @@ describe("doctor", () => {
     }
     writeFileSync(join(home, ".zshrc"), "# >>> bercail\n");
     writeFileSync(join(home, ".config/bercail/config.toml"), '[layout]\nreview = "hunk"\n');
+    mkdirSync(join(home, ".config/herdr-app/layouts"), { recursive: true });
+    writeFileSync(join(home, ".config/herdr-app/layouts/bercail.json"), "{ not json");
     return {
       home,
       bin,
@@ -484,16 +491,18 @@ describe("doctor", () => {
     Effect.gen(function* () {
       const { home, bin, env, helper } = healthyHome();
       writeFileSync(helper, "");
-      yield* run.pipe(Effect.provide(host(linux, env)));
+      // Empty, as bash takes it: unset.
+      yield* run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: "" })));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain(`  ok  wt (${bin}/wt)`);
       expect(lines).toContain(`  ok  hunk (${bin}/hunk) (configured review)`);
-      expect(lines.slice(-5)).toEqual([
+      expect(lines.slice(-6)).toEqual([
         "Integration:",
         `  ok  marker block in ${home}/.zshrc`,
         `  ok  ${home}/.config/bercail/config.toml (review=hunk diff)`,
         "  ok  herdr-layout.sh (not compared: installed from a release)",
-        UNCHECKED,
+        LAYOUT_OK,
+        POSIX_UNCHECKED,
       ]);
     }),
   );
@@ -556,11 +565,41 @@ describe("doctor", () => {
         const home = healthyHome();
         const line = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-2)).toEqual([line, UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual([line, LAYOUT_OK, POSIX_UNCHECKED]);
         expect(exit._tag === "Failure").toBe(!line.startsWith("  ok  "));
       }),
     );
   }
+
+  posixOnly("finds the Herdr layout where the kernel resolves HERDR_APP_CONFIG_DIR: .. after a link", () =>
+    Effect.gen(function* () {
+      const { home, env, helper } = healthyHome();
+      writeFileSync(helper, "");
+      mkdirSync(join(home, "real/inner"), { recursive: true });
+      mkdirSync(join(home, "real/herdr/layouts"), { recursive: true });
+      writeFileSync(join(home, "real/herdr/layouts/bercail.json"), "");
+      symlinkSync(join(home, "real/inner"), join(home, "link"));
+      yield* run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: `${home}/link/../herdr` })));
+      expect((yield* TestConsole.logLines).slice(-2)).toEqual([LAYOUT_OK, POSIX_UNCHECKED]);
+    }),
+  );
+
+  posixOnly("fails a client install whose Herdr layout is a folder, named as HERDR_APP_CONFIG_DIR spells it", () =>
+    Effect.gen(function* () {
+      const { home, share, env } = healthyHome();
+      writeFileSync(join(share, "install-mode"), "client\n");
+      mkdirSync(join(home, "herdr/layouts/bercail.json"), { recursive: true });
+      const dir = `${home}//.config/../herdr/`;
+      const failed = yield* Effect.flip(run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: dir }))));
+      expect(failed).toMatchObject({ _tag: "DoctorFailed" });
+      expect((yield* TestConsole.logLines).slice(-4)).toEqual([
+        "",
+        "Herdr app:",
+        `  missing  Herdr layout ${dir}/layouts/bercail.json`,
+        "  unchecked  Herdr mods, keys and the backend: not in this build yet",
+      ]);
+    }),
+  );
 
   it.effect("runs on this host's own Layers, with none of its tools or folders", () =>
     Effect.gen(function* () {
@@ -576,7 +615,7 @@ describe("doctor", () => {
         expect.stringMatching(new RegExp(`^Platform: ${platform.os}/`)),
       ]);
       expect(lines).toContain("  missing  git");
-      expect(lines.at(-1)).toBe(UNCHECKED);
+      expect(lines.at(-1)).toBe(platform.os === "windows" ? UNCHECKED : POSIX_UNCHECKED);
     }),
   );
 });

@@ -27,14 +27,13 @@ tool() {
   chmod +x "$BIN/$1"
 }
 
-# Both doctors. Bash's output up to the first section the port lacks (the
-# Herdr layout, or a client's Herdr app) must be the compiled one's, less
-# its last line, which says the rest is not checked. Sets out and rc, the
-# compiled one's.
+# Both doctors. Bash's output through the Herdr layout, the last check the
+# port has, must be the compiled one's, less its last line, which says the
+# rest is not checked. Sets out and rc, the compiled one's.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk '/^  [a-z]+  Herdr layout / || /^Herdr app:$/ { exit } { print }')" || true
+    awk '{ print } /^  [a-z]+  Herdr layout / { exit }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -62,6 +61,9 @@ installed_helper() {
   printf '# >>> bercail\n# <<< bercail\n' >"$HOME/.bashrc"
   source_tree "$HOME/.local/share/bercail/release" 'helper\n'
   installed_helper 'helper\n'
+  mkdir -p "$HOME/.config/herdr-app/layouts"
+  printf '{ not json' >"$BATS_TEST_TMPDIR/layout.json"
+  ln -s "$BATS_TEST_TMPDIR/layout.json" "$HOME/.config/herdr-app/layouts/bercail.json"
   cat >"$HOME/.config/bercail/config.toml" <<'EOF'
 [layout]
 review = "my-review --flag"
@@ -102,6 +104,7 @@ EOF
   tool wt "wt 0.79.9"
   tool tuicr "tuicr 0.28.0"
   printf '[bstack]\nstatechart = "true\\n"\n[layout]\nreview = "hunk"\nreview = "tuicr\\n"\n' >"$HOME/.config/bercail/config.toml"
+  export HERDR_APP_CONFIG_DIR=
   same_as_bash
   assert_eq 1 "$rc" "missing tools fail"
   assert_contains "$out" "wrong  herdr is the Herdr terminal" "the herdr terminal is named"
@@ -113,6 +116,8 @@ EOF
 @test "a client install prints its header and dependencies as bash prints them" {
   tool herdr-app
   printf 'client\n' >"$HOME/.local/share/bercail/install-mode"
+  mkdir -p "$BATS_TEST_TMPDIR/x"
+  export HERDR_APP_CONFIG_DIR="$BATS_TEST_TMPDIR//x/../herdr/"
   same_as_bash
   assert_eq 1 "$rc" "a client with no hc fails"
   assert_contains "$out" "client install" "the client header"
@@ -138,6 +143,11 @@ statechart_with_lean() {
   source_tree "$src" '\0377\n'
   printf '%s\n\n' "$src" >"$HOME/.local/share/bercail/source-path"
   installed_helper '\0376\n'
+  # .. after a link is the link target's parent, as the kernel takes it.
+  mkdir -p real/inner real/herdr/layouts
+  : >real/herdr/layouts/bercail.json
+  ln -s real/inner link
+  export HERDR_APP_CONFIG_DIR=link/../herdr
   same_as_bash
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
   assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"

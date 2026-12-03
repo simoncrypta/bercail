@@ -116,11 +116,14 @@ SH
   printf '#!/bin/sh\nexit 1\n' >"$tools/curl"
   chmod +x "$tools/pi" "$tools/claude" "$tools/curl"
   : >"$HOME/.config/hypr/bindings.conf"
-  output="$(env -i HOME="$HOME" PATH="$tools" SHELL=/bin/bash INSTALL_SRC="$ROOT" \
-    BERCAIL_NO_PROMPT=1 "$ROOT/bin/bercail" update 2>&1)" || fail "deploy: $output"
+  # env -i must keep isolate's roots: doctor also inspects scratch and running processes.
+  local -a isolated=(env -i HOME="$HOME" PATH="$tools" SHELL=/bin/bash TMPDIR="$TMPDIR"
+    BERCAIL_SCRATCH_ROOT="$BERCAIL_SCRATCH_ROOT" BERCAIL_TMP_ROOT="$BERCAIL_TMP_ROOT" BERCAIL_PROC_DIR="$BERCAIL_PROC_DIR")
+  output="$("${isolated[@]}" INSTALL_SRC="$ROOT" BERCAIL_NO_PROMPT=1 "$ROOT/bin/bercail" update 2>&1)" || fail "deploy: $output"
   rm "$BERCAIL_SOURCE_PATH_FILE"
-  output="$(env -i HOME="$HOME" PATH="$tools" SHELL=/bin/bash "$HOME/.local/bin/bercail" doctor 2>&1)" || rc=$?
+  output="$("${isolated[@]}" "$HOME/.local/bin/bercail" doctor 2>&1)" || rc=$?
   [[ "$rc" -eq 0 ]] || fail "doctor: $output"
+  [[ "$output" == *"no leftover scratch in $BERCAIL_SCRATCH_ROOT"* ]] || fail "doctor did not inspect the test's scratch root: $output"
   [[ "$output" == *'not compared: installed from a release'* ]] || fail "$output"
   [[ "$output" == *'ok  bstack (lead=claude-bridge/claude-opus-5-5:high)'* ]] || fail "bstack is part of the install: $output"
 }

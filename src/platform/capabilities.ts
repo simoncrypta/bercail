@@ -8,8 +8,9 @@ import type { Unsupported } from "./Platform.ts";
 
 // bercail's own folders, and config.toml: where bash keeps them on Linux and
 // macOS. join builds a path under one of them the way this OS writes it.
-// worktrunkHelper is the herdr-layout.sh worktrunk's hooks source, on an OS
-// that installs one.
+// worktrunkHelper is the herdr-layout.sh worktrunk's hooks source, and
+// herdrLayout the Herdr app's bercail layout, as bash spells it, on an OS that
+// installs them.
 export class Paths extends Context.Service<
   Paths,
   {
@@ -21,6 +22,7 @@ export class Paths extends Context.Service<
     readonly state: string;
     readonly cache: string;
     readonly worktrunkHelper: string | undefined;
+    readonly herdrLayout: string | undefined;
   }
 >()("bercail/Paths") {}
 
