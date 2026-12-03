@@ -2,7 +2,6 @@
 // its desk record, its Pi process and its session's claim and header.
 import { basename, join } from "node:path";
 import { Effect, Schema } from "effect";
-import { stackContains } from "../../bstack/pi/extensions/guard.ts";
 import { exists, FileError, nodeMessage, readDirectory, readJson, readText, realPath } from "../files.ts";
 import { decodeFields, decodeRecord, loose, nullable, parseJson } from "../json.ts";
 import type { PlatformError } from "effect/PlatformError";
@@ -296,47 +295,27 @@ export const findOwner = (
       }
       yield* closed(repo, [r]);
     }
+    // The watcher delivers on the branch dispatch saw, so a follow-up needs one.
+    if (!checkoutBranch) {
+      return yield* fail(`desk ${owner.desk} is on a detached HEAD; no follow-up queued until it is on a branch`);
+    }
+    // A separately handed-off branch remains the other desk's even if it switched away.
+    const latest = new Map<string, Handoff>();
+    for (const r of history) {
+      if (r.path && !r.unresolved && started(r)) {
+        latest.set(r.path, r);
+      }
+    }
+    for (const r of latest.values()) {
+      if (r.branch === checkoutBranch && (yield* realOr(r.path)) !== owner.cwd) {
+        return yield* fail(
+          `${checkoutBranch} belongs to desk ${String(r.desk)} in ${String(r.path)}; no follow-up queued`,
+        );
+      }
+    }
     if (checkoutBranch !== branch) {
-      const refused = saved ? changedOwner : conflict;
-      const handoff = handoffs.findLast((r) => r.desk === owner.desk && started(r));
-      if (
-        !checkoutBranch ||
-        handoff?.branch !== branch ||
-        handoff.retirementTied ||
-        (handoff.repo && handoff.repo !== repo) ||
-        (handoff.git !== "gh" && handoff.git !== "gt")
-      ) {
-        return yield* refused;
-      }
-      const refs = yield* git(
-        owner.cwd,
-        "show-ref",
-        "--verify",
-        "--hash",
-        "--",
-        `refs/heads/${branch}`,
-        `refs/heads/${checkoutBranch}`,
-      ).pipe(Effect.orElseSucceed(() => ""));
-      const common = yield* git(owner.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
-      if (!refs || !(yield* Effect.promise(() => stackContains(common, handoff.git, branch, checkoutBranch)))) {
-        return yield* refused;
-      }
-      // A separately handed-off branch remains the other desk's even if it switched away.
-      const latest = new Map<string, Handoff>();
-      for (const r of history) {
-        if (r.path && !r.unresolved && started(r)) {
-          latest.set(r.path, r);
-        }
-      }
-      for (const r of latest.values()) {
-        if (r.branch === checkoutBranch && (yield* realOr(r.path)) !== owner.cwd) {
-          return yield* fail(
-            `${checkoutBranch} belongs to desk ${String(r.desk)} in ${String(r.path)}; no follow-up queued`,
-          );
-        }
-      }
       warnings.push(
-        `Desk ${owner.desk} is on ${checkoutBranch}, not ${branch}, a branch in ${branch}'s stack; the follow-up reaches it there, and the desk picks which PR it is for.`,
+        `Desk ${owner.desk} is on ${checkoutBranch}, not ${branch}; the follow-up reaches it there, and the desk picks which PR or work it is for.`,
       );
     }
     return { owner, checkoutBranch, ...(warnings.length ? { warning: warnings.join(" ") } : undefined) };
@@ -345,7 +324,7 @@ export const findOwner = (
 const started = (r: Handoff) => r.desk && r.ok !== false && r.agent_started !== false;
 
 const changedOwner = fail(
-  "original desk, space, checkout or branch changed; no request or authority transfers to a replacement",
+  "original desk, space or checkout changed; no request or authority transfers to a replacement",
 );
 const conflict = fail(
   "original handoff mapping conflicts with the live session/space/branch; no adoption or replacement",

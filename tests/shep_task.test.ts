@@ -15,7 +15,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { beforeEach, expect, it } from "@effect/vitest";
 import { NodeServices } from "@effect/platform-node";
 import { ConfigProvider, Effect, FileSystem, Layer, Stdio, Stream } from "effect";
@@ -164,107 +163,56 @@ it.effect("another terminal on the desk's checkout and issue cannot take its fol
     w.terminals.delete("t9");
     w.owner("t8", "s2");
     expect(yield* w.refused(w.request("r2"))).toBe(
-      "original desk, space, checkout or branch changed; no request or authority transfers to a replacement",
+      "original desk, space or checkout changed; no request or authority transfers to a replacement",
     );
     expect(w.task()?.owner).toMatchObject({ desk: "t9", session: "s1" });
     expect(w.queuedIds()).toEqual(["r1"]);
   }),
 );
 
-// bercail-n0jv: a desk's own stack, fix → fix-2 on main, in gh stack's catalog or Graphite's
-// store in the repo's shared git dir; other is another stack on the same trunk. The desk's
-// handoff records its git backend, and only that backend's stack counts.
-const stackWrites = {
-  gh: () =>
-    writeFileSync(
-      join(w.repo, ".git/gh-stack"),
-      JSON.stringify({
-        schemaVersion: 1,
-        repository: "github.com/o/app",
-        stacks: [
-          {
-            trunk: { branch: "main" },
-            branches: [
-              { branch: "fix", pullRequest: { number: 12 } },
-              { branch: "fix-2", pullRequest: { number: 13 } },
-            ],
-          },
-          { trunk: { branch: "main" }, branches: [{ branch: "other", pullRequest: { number: 14 } }] },
-        ],
-      }),
-    ),
-  gt: () => {
-    writeFileSync(join(w.repo, ".git/.graphite_repo_config"), JSON.stringify({ trunk: "main" }));
-    const db = new DatabaseSync(join(w.repo, ".git/.graphite_metadata.db"));
-    db.exec(
-      "create table branch_metadata (branch_name text primary key, parent_branch_name text); " +
-        "insert into branch_metadata values ('main', null), ('fix', 'main'), ('fix-2', 'fix'), ('other', 'main');",
-    );
-    db.close();
-  },
-};
-const deskHandoff = (git: string) => ({
-  path: w.fix,
-  branch: "fix",
-  issue: "app-1",
-  space: "sp1",
-  desk: "t9",
-  target: "pr:12",
-  git,
-});
-for (const git of ["gh", "gt"] as const)
-  it.effect(`a desk on a ${git} stack child takes follow-ups without changing its ownership`, () =>
-    Effect.gen(function* () {
-      stackWrites[git]();
-      w.handoffs([deskHandoff(git)]);
-      expect(yield* w.dispatch(w.request())).toMatchObject({ status: "queued", owner: { session: "s1" } });
-      w.git(w.fix, "switch", "-qc", "fix-2");
-      const owner = { desk: "t9", session: "s1", branch: "fix" };
-      expect(yield* w.dispatch(w.request("r2"))).toMatchObject({
-        status: "queued",
-        owner,
-        authority: false,
-        warning:
-          "Desk t9 is on fix-2, not fix, a branch in fix's stack; the follow-up reaches it there, and the desk picks which PR it is for.",
-      });
-      expect(yield* w.dispatch(w.request("r2"))).toMatchObject({
-        status: "queued",
-        retry: true,
-        owner,
-        authority: false,
-      });
-      expect(w.task()?.owner).toMatchObject(owner);
-      expect(w.queuedIds("t9")).toEqual(["r1", "r2"]);
-      // The queue file keeps the original owner and names the branch dispatch saw, for the desk's watcher.
-      const queued = w.followUps("t9").map((f) => w.read(f));
-      expect(queued.find((f) => f.request.id === "r2")).toMatchObject({
-        owner,
-        checkout_branch: "fix-2",
-        authority: false,
-      });
-      // The same stack under another backend than the desk's handoff records is not its stack.
-      w.handoffs([deskHandoff(git === "gh" ? "gt" : "gh")]);
-      expect(yield* w.refused(w.request("r3"))).toContain("original desk, space, checkout or branch changed");
-      w.handoffs([deskHandoff(git)]);
-      // Another stack on the same trunk, a branch no stack lists, and no branch at all.
-      w.git(w.repo, "branch", "other", "main");
-      w.git(w.fix, "switch", "-q", "other");
-      expect(yield* w.refused(w.request("r3"))).toContain("original desk, space, checkout or branch changed");
-      w.git(w.fix, "switch", "-qc", "loose", "fix");
-      expect(yield* w.refused(w.request("r3"))).toContain("original desk, space, checkout or branch changed");
-      w.git(w.fix, "switch", "-q", "--detach", "fix");
-      expect(yield* w.refused(w.request("r3"))).toContain("original desk, space, checkout or branch changed");
-      expect(w.task()?.owner).toMatchObject(owner);
-      expect(w.queuedIds("t9")).toEqual(["r1", "r2"]);
-      expect(w.spawns).toEqual([]);
-      expect(w.hcWrites()).toEqual([]);
-    }),
-  );
-
-it.effect("a desk on a new session and a stack child takes the follow-up, warned of both, not off its stack", () =>
+// bercail-n0jv, bercail-os98: a desk moves between branches in its own checkout,
+// its stack's or others; a detached HEAD or another checkout's branch refuses.
+const detached = "desk t9 is on a detached HEAD; no follow-up queued until it is on a branch";
+const moved = (at: string) =>
+  `Desk t9 is on ${at}, not fix; the follow-up reaches it there, and the desk picks which PR or work it is for.`;
+it.effect("a desk on another branch of its own checkout takes follow-ups without changing its ownership", () =>
   Effect.gen(function* () {
-    stackWrites.gt();
-    w.handoffs([{ ...deskHandoff("gt"), session: "s1" }]);
+    expect(yield* w.dispatch(w.request())).toMatchObject({ status: "queued", owner: { session: "s1" } });
+    w.git(w.fix, "switch", "-qc", "fold-wip", "main");
+    const owner = { desk: "t9", session: "s1", branch: "fix" };
+    expect(yield* w.dispatch(w.request("r2"))).toMatchObject({
+      status: "queued",
+      owner,
+      authority: false,
+      warning: moved("fold-wip"),
+    });
+    expect(yield* w.dispatch(w.request("r2"))).toMatchObject({
+      status: "queued",
+      retry: true,
+      owner,
+      authority: false,
+    });
+    expect(w.task()?.owner).toMatchObject(owner);
+    expect(w.queuedIds("t9")).toEqual(["r1", "r2"]);
+    // The queue file keeps the original owner and names the branch dispatch saw, for the desk's watcher.
+    const queued = w.followUps("t9").map((f) => w.read(f));
+    expect(queued.find((f) => f.request.id === "r2")).toMatchObject({
+      owner,
+      checkout_branch: "fold-wip",
+      authority: false,
+    });
+    w.git(w.fix, "switch", "-q", "--detach", "fix");
+    expect(yield* w.refused(w.request("r3"))).toBe(detached);
+    expect(w.task()?.owner).toMatchObject(owner);
+    expect(w.queuedIds("t9")).toEqual(["r1", "r2"]);
+    expect(w.spawns).toEqual([]);
+    expect(w.hcWrites()).toEqual([]);
+  }),
+);
+
+it.effect("a desk on a new session and another branch takes the follow-up, warned of both", () =>
+  Effect.gen(function* () {
+    w.handoffs(w.readHandoffs().map((l) => ({ ...l, session: "s1" })));
     yield* w.dispatch(w.request());
     const result = { desk: "t9", session: "s1", path: w.fix, branch: "fix", space: "sp1" };
     const creation = { id: "r0", payload: "p0", stage: "bstack", message: "Repair login", status: "started", next: "" };
@@ -273,26 +221,39 @@ it.effect("a desk on a new session and a stack child takes the follow-up, warned
     w.git(w.fix, "switch", "-qc", "fix-2");
     const out = yield* w.dispatch(w.request("r2"));
     expect(out).toMatchObject({ status: "queued", owner: { desk: "t9", session: "s2", branch: "fix" } });
-    expect(out.warning).toMatch(/^Desk t9 now runs session s2, not s1;.* Desk t9 is on fix-2, not fix,/);
+    expect(out.warning).toMatch(/^Desk t9 now runs session s2, not s1;.* Desk t9 is on fix-2, not fix;/);
     expect(w.read(w.followUps("t9")[1])).toMatchObject({ owner: { session: "s2" }, checkout_branch: "fix-2" });
-    w.git(w.repo, "branch", "other", "main");
-    w.git(w.fix, "switch", "-q", "other");
-    expect(yield* w.refused(w.request("r3"))).toContain("original desk, space, checkout or branch changed");
-    expect(w.queuedIds("t9")).toEqual(["r1", "r2"]);
   }),
 );
 
 it.effect("a stack branch handed to another checkout cannot take the original desk's follow-up", () =>
   Effect.gen(function* () {
-    stackWrites.gh();
     const other = `${w.repo}.child`;
     w.git(w.repo, "worktree", "add", "-qb", "fix-2", other, "fix");
     w.git(other, "switch", "-qc", "child-wip");
     w.git(w.fix, "switch", "-q", "fix-2");
-    w.handoffs([deskHandoff("gh"), { path: other, branch: "fix-2", issue: "app-2", desk: "t8", git: "gh" }]);
+    w.handoffs([...w.readHandoffs(), { path: other, branch: "fix-2", issue: "app-2", desk: "t8" }]);
     expect(yield* w.refused(w.request())).toContain("fix-2 belongs to desk t8");
     expect(w.followUps()).toEqual([]);
   }),
+);
+
+// The first bind with no handoff takes the checkout's branch as the task's.
+it.effect(
+  "a first follow-up with no handoff refuses a detached HEAD or another desk's branch, and queues nothing",
+  () =>
+    Effect.gen(function* () {
+      w.handoffs();
+      w.git(w.fix, "switch", "-q", "--detach", "fix");
+      expect(yield* w.refused(w.request())).toBe(detached);
+      w.git(w.fix, "switch", "-q", "fix");
+      const other = `${w.repo}.other`;
+      w.git(w.repo, "worktree", "add", "-qb", "other-wip", other, "main");
+      w.handoffs([{ path: other, branch: "fix", issue: "app-2", desk: "t8", target: "pr:99" }]);
+      expect(yield* w.refused(w.request())).toContain("fix belongs to desk t8");
+      expect(w.task()?.owner ?? null).toBeNull();
+      expect(w.followUps()).toEqual([]);
+    }),
 );
 
 // A spawn records its desk on the creation; the first follow-up or retry binds it as the owner.
@@ -345,19 +306,24 @@ it.effect("a creation made after cleanup retired an earlier desk at the same add
 );
 
 it.effect(
-  "with no handoff, a new session binds only when the desk, space, checkout and branch match the creation",
+  "with no handoff, a new session binds only when the desk, space and checkout match the creation, on any branch",
   () =>
     Effect.gen(function* () {
       yield* startedThenNew();
       w.handoffs();
       const result = w.task()?.creation.result;
-      for (const change of [{ desk: "t8" }, { space: "sp-other" }, { path: w.repo }, { branch: "main" }]) {
+      for (const change of [{ desk: "t8" }, { space: "sp-other" }, { path: w.repo }]) {
         w.setTask({ ...w.task(), creation: { ...w.task()?.creation, result: { ...result, ...change } } });
-        expect(yield* w.refused(w.request("r2"))).toContain("original desk, space, checkout or branch changed");
+        expect(yield* w.refused(w.request("r2"))).toBe(
+          "original desk, space or checkout changed; no request or authority transfers to a replacement",
+        );
       }
       expect(w.followUps()).toEqual([]);
       w.setTask({ ...w.task(), creation: { ...w.task()?.creation, result } });
-      expect(yield* w.dispatch(w.request("r2"))).toMatchObject({ status: "queued", owner: { session: "s2" } });
+      w.git(w.fix, "switch", "-qc", "fold-wip", "main");
+      const out = yield* w.dispatch(w.request("r2"));
+      expect(out).toMatchObject({ status: "queued", owner: { session: "s2", branch: "fix" } });
+      expect(out.warning).toContain(moved("fold-wip"));
     }),
 );
 
@@ -373,6 +339,19 @@ it.effect(
       expect(out).toMatchObject({ status: "queued", owner: { desk: "t9", session: "s1", pid: w.pid } });
       expect(w.task()?.owner).toMatchObject({ pid: w.pid, start_ticks: w.ticks() });
     }),
+);
+
+it.effect("a desk restarted in a new process on a branch it made takes the follow-up there", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.restore();
+    w.git(w.fix, "switch", "-qc", "fold-wip", "main");
+    const out = yield* w.dispatch(w.request("r2"));
+    expect(out).toMatchObject({ status: "queued", owner: { desk: "t9", session: "s1", pid: w.pid, branch: "fix" } });
+    expect(out.warning).toBe(moved("fold-wip"));
+    expect(w.task()?.owner).toMatchObject({ pid: w.pid, start_ticks: w.ticks(), branch: "fix" });
+    expect(w.queuedIds("t9")).toEqual(["r1", "r2"]);
+  }),
 );
 
 it.effect("repo path aliases deduplicate; issue aliases and a foreign PR URL cannot take a target", () =>
