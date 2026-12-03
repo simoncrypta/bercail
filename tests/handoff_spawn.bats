@@ -1028,7 +1028,8 @@ EOF
   _fake_logger "$bin" gt "$gtlog"
   out="$(_spawn_branch sp-gh "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-gh-home" parent-branch 2>"$BATS_TEST_TMPDIR/sp-gh.err")" \
     || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/sp-gh.err")"
-  printf '%s' "$out" | jq -e '.git == "gh" and .agent_started == true and .base == "parent-branch"' >/dev/null \
+  printf '%s' "$out" | jq -e --arg cut "$(git -C "$repo" rev-parse parent-branch)" '.git == "gh" and .agent_started == true
+    and .base == "parent-branch" and .parent == "parent-branch" and .cut == $cut' >/dev/null \
     || fail "spawn json: $out"
   grep -q 'stack init' "$log" || fail "spawn --base on gh records a stack; log=$(cat "$log")"
   [[ ! -s "$gtlog" ]] || fail "gt must not run: $(cat "$gtlog")"
@@ -1050,7 +1051,8 @@ EOF
     [[ "$base" != sha ]] || base="$start"
     out="$(_spawn_branch "sp-ghsha$i" "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-ghsha$i-home" "$base" 2>"$BATS_TEST_TMPDIR/sp-ghsha.err")" \
       || fail "spawn --base $base failed: $out $(cat "$BATS_TEST_TMPDIR/sp-ghsha.err")"
-    printf '%s' "$out" | jq -e --arg b "$base" '.git == "gh" and .agent_started == true and .base == $b' >/dev/null \
+    printf '%s' "$out" | jq -e --arg b "$base" --arg cut "$start" '.git == "gh" and .agent_started == true and .base == $b
+      and .cut == $cut and (has("parent") | not)' >/dev/null \
       || fail "spawn json: $out"
     [[ "$(git -C "$repo.feat" rev-parse HEAD)" == "$start" ]] || fail "--base $base is where feat starts"
     ! grep -q ' stack ' "$log" || fail "--base $base must not call gh stack: $(cat "$log")"

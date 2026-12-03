@@ -539,7 +539,7 @@ handoff_spawn_main() {
   local json keep_space info=0 started=0 space="" desk=""
   local stage="" worktree="" resume="" dry=0
   local base="" fresh="" model="" target="" fork_reason="" adopt_reason="" staged="" session="" lock="" prior path prior_main own retired created="" owned=0
-  local existing=0 reuse=0 released="" role="" check_model="" parent=""
+  local existing=0 reuse=0 released="" role="" check_model="" parent="" cut=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -773,6 +773,8 @@ handoff_spawn_main() {
     [[ "$parent" == refs/heads/* ]] && parent="${parent#refs/heads/}" || parent=""
     wt switch --create "$branch" --base "$base" --no-cd --no-hooks \
       || handoff_die "wt switch --create $branch --base $base failed"
+    # Where the branch starts: bercail land checks that a parent's cut is on the trunk.
+    cut="$(git -C "$main" rev-parse --verify --quiet "refs/heads/$branch^{commit}" || true)"
   else
     # A dirty copy is a patch on the local trunk; it stays there.
     [[ "$dirty" == 1 ]] || fresh="$(handoff_fresh_base "$main")"
@@ -882,6 +884,7 @@ handoff_spawn_main() {
      | if .agent_started and (.space // "") != "" and (.desk // "") != "" then .
        else .ok = false | .error = "partial visible creation; inspect these facts, do not relaunch" end' <<<"$json")"
   [[ -z "$base" ]] || json="$(jq -c --arg base "$base" '. + {base:$base}' <<<"$json")"
+  [[ -z "$cut" ]] || json="$(jq -c --arg cut "$cut" --arg parent "$parent" '. + {cut:$cut} + (if $parent == "" then {} else {parent:$parent} end)' <<<"$json")"
   [[ -z "$model" ]] || json="$(jq -c --arg model "$model" '. + {model:$model}' <<<"$json")"
   [[ -z "$adopt_reason" ]] || json="$(jq -c --arg r "$adopt_reason" '. + {adoptReason:$r}' <<<"$json")"
   handoff_remember "$json"

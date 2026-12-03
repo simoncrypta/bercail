@@ -406,6 +406,271 @@ GIT
   [ ! -s "$LOG" ] || fail "hc or gh ran: $(cat "$LOG")"
 }
 
+# A direct repo where the desk's job bercail-c1 was dispatched stacked on task
+# bercail-p1 (open): its branch, feature, is cut from the parent branch's
+# stack-base commit $CUT, kept as the parent's head in bercail-c1's task record,
+# with the child's own change staged on top. bd answers show from
+# $BATS_TEST_TMPDIR/bd/<id>.json.
+stacked() {
+  direct
+  git branch -f main HEAD
+  git checkout -qb parent
+  printf 'parent\n' >parent.txt
+  git add parent.txt && git commit -qm "stack base: parent work, unreviewed"
+  CUT="$(git rev-parse HEAD)"
+  git branch -qD feature && GIT_COMMITTER_DATE=2026-01-01T00:00:00Z git checkout -qb feature
+  mkdir -p "$XDG_STATE_HOME/bercail" "$BATS_TEST_TMPDIR/bd"
+  jq -nc --arg p "$(git rev-parse --show-toplevel)" --arg at 2026-01-01T00:00:01Z \
+    '{at: $at, path: $p, branch: "feature", issue: "bercail-c1", base: "parent"}' \
+    >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  jq -n --arg h "$CUT" '[{id: "bercail-c1", status: "in_progress", metadata: {bercail_task: {stack: {reason: "asked",
+    parents: [{task: "task:bercail-p1", path: "/elsewhere", branch: "parent", head: $h}]}}}}]' >"$BATS_TEST_TMPDIR/bd/bercail-c1.json"
+  parent in_progress
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == show && -f "$BATS_TEST_TMPDIR/bd/$2.json" ]] || { printf '{"error":"no issues found matching %s"}\n' "$2"; exit 1; }
+cat "$BATS_TEST_TMPDIR/bd/$2.json"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  described "file: add a line"
+}
+
+# The parent issue's status $1, closed with the reason $2.
+parent() { jq -n --arg s "$1" --arg r "${2:-}" '[{id: "bercail-p1", status: $s, close_reason: $r}]' >"$BATS_TEST_TMPDIR/bd/bercail-p1.json"; }
+
+# The desk restacks: HEAD on the trunk's tip, its index as it was, and the description restamped.
+restack() {
+  git reset -q --soft main
+  "$ROOT/bin/bercail" describe stamp >/dev/null || fail "stamp"
+}
+
+# The desk restacks early: HEAD on the trunk's tip with only its own change staged.
+own_change() {
+  git reset -q --soft main && git read-tree main && git add file.txt
+  jq --arg t "$(git write-tree)" '.tree = $t' .bercail/validate.json >"$BATS_TEST_TMPDIR/v" && mv "$BATS_TEST_TMPDIR/v" .bercail/validate.json
+  "$ROOT/bin/bercail" describe stamp >/dev/null || fail "stamp"
+}
+
+# Land is refused before any commit or wait, with the reason $1.
+refused() {
+  local head index
+  head="$(git rev-parse HEAD)" index="$(git write-tree)"
+  run land "$REPO"
+  [ "$status" -ne 0 ] || fail "landed: $output" || return
+  [[ "$output" == *"refusing to commit: bercail-c1 $1"*"no commit was made"* ]] || fail "$output" || return
+  [ "$(git rev-parse HEAD)" = "$head" ] || fail "a commit was made" || return
+  [ "$(git write-tree)" = "$index" ] || fail "the index changed" || return
+  [ ! -s "$LOG" ] || fail "hc or gh ran: $(cat "$LOG")"
+}
+
+@test "where the policy integrates direct, a desk stacked on a parent that has not landed is refused by name: as cut, past a moved trunk, restacked early, at the parent's own commit, or with the parent closed unlanded" {
+  stacked
+  refused "is stacked on bercail-p1, which cannot be shown landed: its head as cut, ${CUT:0:12}, does not merge into main without changing it, and bercail-p1 is not closed as landed there. Land bercail-p1 first" || return
+  # The trunk moved on its own: the stack is still what is named.
+  base="$(git rev-parse main)"
+  git update-ref refs/heads/main "$(git commit-tree -p main -m later "$(git rev-parse 'main^{tree}')")"
+  refused "is stacked on bercail-p1, which cannot be shown landed" || return
+  git update-ref refs/heads/main "$base"
+  # Restacked early: the parent's work is in the staged change. A close that is not a land on the trunk proves nothing.
+  restack
+  refused "is stacked on bercail-p1, which cannot be shown landed" || return
+  parent closed "dropped"
+  refused "is stacked on bercail-p1, which cannot be shown landed" || return
+  parent closed "Landed on main as ${CUT:0:7}"
+  refused "is stacked on bercail-p1, which cannot be shown landed" || return
+  # A parent issue bd does not know.
+  rm "$BATS_TEST_TMPDIR/bd/bercail-p1.json"
+  refused "is stacked on bercail-p1, which cannot be shown landed" || return
+  # Nothing of its own: the parent's commit itself, described as HEAD's tree.
+  parent in_progress
+  git reset -q --hard "$CUT"
+  jq --arg t "$(git write-tree)" '.tree = $t' .bercail/validate.json >"$BATS_TEST_TMPDIR/v" && mv "$BATS_TEST_TMPDIR/v" .bercail/validate.json
+  "$ROOT/bin/bercail" describe stamp >/dev/null || fail "stamp"
+  refused "is stacked on bercail-p1, which cannot be shown landed"
+}
+
+# The desk's handoff line, updated by jq with the arguments given.
+handoff() { jq -c "$@" "$XDG_STATE_HOME/bercail/handoffs.jsonl" >"$BATS_TEST_TMPDIR/h" && mv "$BATS_TEST_TMPDIR/h" "$XDG_STATE_HOME/bercail/handoffs.jsonl"; }
+
+@test "where the policy integrates direct, a desk handoff-spawn cut from another local branch, with no dispatch record of a stack, is refused until the cut it recorded is on the trunk" {
+  stacked
+  # bd has bercail-c1 without dispatch's task record, then has no bercail-c1.
+  jq -n '[{id: "bercail-c1", status: "in_progress"}]' >"$BATS_TEST_TMPDIR/bd/bercail-c1.json"
+  handoff --arg c "$CUT" '. + {cut: $c, parent: "parent"}'
+  refused "is stacked on parent, which cannot be shown landed: its head as cut, ${CUT:0:12}" || return
+  rm "$BATS_TEST_TMPDIR/bd/bercail-c1.json"
+  refused "is stacked on parent" || return
+  jq -n '[{id: "bercail-c1", status: "in_progress"}]' >"$BATS_TEST_TMPDIR/bd/bercail-c1.json"
+  # A line that names no local parent (a commit, tag or remote base), or dispatch's record without a stack, is no stack.
+  runs CI:completed:success
+  for update in 'del(.parent)' '. + {parent: "main"}' 'del(.cut, .parent) | .base = "main"'; do
+    handoff "$update"
+    run land "$REPO"
+    [ "$status" -eq 0 ] || fail "$update: $output" || return
+    git reset -q --soft HEAD^
+    handoff --arg c "$CUT" '. + {base: "parent", cut: $c, parent: "parent"}'
+  done
+  jq -n '[{id: "bercail-c1", status: "in_progress", metadata: {bercail_task: {v: 2}}}]' >"$BATS_TEST_TMPDIR/bd/bercail-c1.json"
+  run land "$REPO"
+  [ "$status" -eq 0 ] || fail "Not stacked record: $output"
+  git reset -q --soft HEAD^
+  jq -n '[{id: "bercail-c1", status: "in_progress"}]' >"$BATS_TEST_TMPDIR/bd/bercail-c1.json"
+  : >"$LOG"
+  # The parent lands: the recorded cut is on the trunk.
+  git branch -f main "$CUT"
+  run land "$REPO"
+  [ "$status" -eq 0 ] || fail "after the parent landed: $output"
+}
+
+@test "where the policy integrates direct, a desk on a handoff line from before the cut was recorded is checked at its branch's creation entry from before that line, whatever its bare base names today" {
+  stacked
+  jq -n '[{id: "bercail-c1", status: "in_progress"}]' >"$BATS_TEST_TMPDIR/bd/bercail-c1.json"
+  refused "was cut from parent at ${CUT:0:12}, which does not merge into main without changing it, and its handoff line is too old to say whether parent was a branch" || return
+  # The parent branch gone and a tag of its name on the trunk: still checked, by its cut.
+  git branch -qD parent && git tag parent main
+  refused "was cut from parent at ${CUT:0:12}" || return
+  handoff '.base = "refs/heads/parent"'
+  refused "was cut from parent at ${CUT:0:12}, which does not merge into main without changing it (an old handoff line)" || return
+  # A literal tag or remote ref, or a commit, is no parent.
+  runs CI:completed:success
+  for base in refs/tags/parent refs/remotes/origin/parent "$CUT"; do
+    handoff --arg b "$base" '.base = $b'
+    run land "$REPO"
+    [ "$status" -eq 0 ] || fail "$base: $output" || return
+    git reset -q --soft HEAD^
+  done
+  handoff '.base = "parent"'
+  # The parent's work lands on the trunk: only the child's change is committed.
+  git branch -f main "$CUT"
+  run land "$REPO"
+  [ "$status" -eq 0 ] || fail "the cut on the trunk: $output"
+  [ "$(git diff --name-only main HEAD)" = file.txt ] || fail "the commit holds more than the child's change: $(git diff --name-only main HEAD)"
+  git reset -q --soft HEAD^
+  git branch -f main "$(git rev-parse "$CUT^")"
+  # Restacked early, then the branch made again on the trunk, the parent's work still staged, in the second of
+  # its handoff line or later: its creation entry is not the cut. Nor is any, on a line with no time.
+  git reset -q --soft main
+  git checkout -q --detach && git branch -qD feature && GIT_COMMITTER_DATE=2026-01-01T00:00:01Z git checkout -qb feature
+  "$ROOT/bin/bercail" describe stamp >/dev/null || fail "stamp"
+  : >"$LOG"
+  for update in . '.at = "2000-01-01T00:00:00Z"' 'del(.at)'; do
+    handoff "$update"
+    refused "was cut from parent, as its handoff records, and neither a task record, the handoff line nor a creation entry of feature from before that line says at what commit" || return
+  done
+  # Created long ago and restacked early: the creation entry expires, and the reset left is no cut.
+  handoff '.at = "2026-01-01T00:00:01Z"'
+  git checkout -q --detach && git branch -qD feature
+  GIT_COMMITTER_DATE="2000-01-01T00:00:00Z" git checkout -qb feature "$CUT"
+  git reset -q --soft main
+  git reflog expire --expire=2001-01-01 --expire-unreachable=2001-01-01 refs/heads/feature
+  [[ "$(git reflog show --format=%gs refs/heads/feature)" == "reset: moving to main" ]] || fail "reflog: $(git reflog show --format=%gs refs/heads/feature)"
+  "$ROOT/bin/bercail" describe stamp >/dev/null || fail "stamp"
+  : >"$LOG"
+  refused "was cut from parent, as its handoff records, and neither a task record, the handoff line nor a creation entry"
+}
+
+@test "where the policy integrates direct, a stacked desk lands, restacked, once its parent closed as landed on a commit the trunk has, changed after the cut" {
+  stacked
+  # The parent landed changed (a review fix), as a commit of its own.
+  printf 'parent, reviewed\n' >"$BATS_TEST_TMPDIR/blob"
+  landed="$(git commit-tree -p main -m "parent: its own commit" "$(git ls-tree main | { cat; printf '100644 blob %s\tparent.txt\n' "$(git hash-object -w "$BATS_TEST_TMPDIR/blob")"; } | git mktree)")"
+  git update-ref refs/heads/main "$landed"
+  parent closed "Landed on main as ${landed:0:7} (Simon's LGTM)"
+  git reset -q --soft main
+  git reset -q -- parent.txt
+  jq --arg t "$(git write-tree)" '.tree = $t' .bercail/validate.json >"$BATS_TEST_TMPDIR/v" && mv "$BATS_TEST_TMPDIR/v" .bercail/validate.json
+  "$ROOT/bin/bercail" describe stamp >/dev/null || fail "stamp"
+  runs CI:completed:success
+  run land "$REPO"
+  [ "$status" -eq 0 ] || fail "land after the parent landed: $output"
+  [ "$(git rev-parse HEAD^)" = "$landed" ] || fail "not committed on the trunk"
+  [ "$(git diff --name-only HEAD^ HEAD)" = file.txt ] || fail "the commit holds more than the child's change: $(git diff --name-only HEAD^ HEAD)"
+  run land "$REPO"
+  [ "$status" -eq 0 ] || fail "rerun: $output"
+  [[ "$output" == *"no new commit"* ]] || fail "$output"
+}
+
+# A trunk commit on main with FILE (relative) set to the text $2, on the parent $3 (main).
+on_trunk() {
+  local blob
+  blob="$(printf '%s' "$2" | git hash-object -w --stdin)"
+  git update-ref refs/heads/main "$(git commit-tree -p "${3:-main}" -m "trunk: $1" \
+    "$(git ls-tree "${3:-main}" | grep -v "	$1\$" | { cat; printf '100644 blob %s\t%s\n' "$blob" "$1"; } | git mktree)")"
+}
+
+# The task record pins $1 as the parent's head.
+pinned() { jq --arg h "$1" '.[0].metadata.bercail_task.stack.parents[0].head = $h' "$BATS_TEST_TMPDIR/bd/bercail-c1.json" >"$BATS_TEST_TMPDIR/r" && mv "$BATS_TEST_TMPDIR/r" "$BATS_TEST_TMPDIR/bd/bercail-c1.json"; }
+
+@test "where the policy integrates direct, a parent whose work the trunk does not hold exactly is not shown landed: a near patch, or a merge with its own resolution" {
+  stacked
+  base="$(git rev-parse main)"
+  # Patch ids ignore whitespace, even in a string.
+  pinned "$(git commit-tree -p "$base" -m parent "$(git ls-tree "$base" | { cat; printf '100644 blob %s\tp.py\n' "$(printf 'print("hello world")\n' | git hash-object -w --stdin)"; } | git mktree)")"
+  on_trunk p.py 'print("helloworld")
+'
+  own_change
+  refused "is stacked on bercail-p1" || return
+  # The trunk merged both sides of the parent's merge, not its resolution.
+  git update-ref refs/heads/main "$base"
+  on_trunk a.txt 'a
+' "$base" && a="$(git rev-parse main)"
+  on_trunk b.txt 'b
+' "$base" && b="$(git rev-parse main)"
+  git update-ref refs/heads/main "$(git commit-tree -p "$a" -p "$b" -m merge "$(git ls-tree "$a" | { cat; git ls-tree "$b" | grep '	b.txt$'; } | git mktree)")"
+  pinned "$(git commit-tree -p "$a" -p "$b" -m "parent: resolved" "$(git ls-tree main | { cat; printf '100644 blob %s\tresolution.txt\n' "$(printf 'r\n' | git hash-object -w --stdin)"; } | git mktree)")"
+  own_change
+  refused "is stacked on bercail-p1"
+}
+
+@test "where the policy integrates direct, a stacked desk lands once its parent's work merges into a moved trunk without changing it, as a cherry-pick puts it there" {
+  stacked
+  printf '1\n2\n3\n4\n5\n6\n' >lines.txt && git add lines.txt
+  base="$(git rev-parse main)"
+  git update-ref refs/heads/main "$(git commit-tree -p "$base" -m lines "$(git ls-tree "$base" | { cat; printf '100644 blob %s\tlines.txt\n' "$(git hash-object -w lines.txt)"; } | git mktree)")"
+  printf '1\n2\n3\n4\n5\nsix\n' >lines.txt && git add lines.txt
+  pinned "$(git commit-tree -p main -m "parent: line 6" "$(git ls-tree main | grep -v '	lines.txt$' | { cat; printf '100644 blob %s\tlines.txt\n' "$(git hash-object -w lines.txt)"; } | git mktree)")"
+  on_trunk lines.txt '1
+2
+3
+four
+5
+6
+'
+  # The parent cherry-picked onto the moved trunk.
+  on_trunk lines.txt '1
+2
+3
+four
+5
+six
+'
+  git reset -q --soft main
+  git checkout -q main -- lines.txt
+  jq --arg t "$(git write-tree)" '.tree = $t' .bercail/validate.json >"$BATS_TEST_TMPDIR/v" && mv "$BATS_TEST_TMPDIR/v" .bercail/validate.json
+  "$ROOT/bin/bercail" describe stamp >/dev/null || fail "stamp"
+  runs CI:completed:success
+  run land "$REPO"
+  [ "$status" -eq 0 ] || fail "land: $output"
+}
+
+@test "where the policy integrates direct, a stacked desk lands while its parent's issue is open once the parent's head as cut is on the trunk, as it is or as the same patch" {
+  stacked
+  runs CI:completed:success
+  base="$(git rev-parse main)"
+  git branch -f main "$CUT"
+  run land "$REPO"
+  [ "$status" -eq 0 ] || fail "land on the parent's head: $output"
+  [ "$(git rev-parse HEAD^)" = "$CUT" ] || fail "not committed on the parent's head"
+  # The same patch in another commit, and the desk restacked on it.
+  git reset -q --soft "$CUT"
+  git update-ref refs/heads/main "$(git commit-tree -p "$base" -m "parent: its own commit" "$(git rev-parse "$CUT^{tree}")")"
+  restack
+  run land "$REPO"
+  [ "$status" -eq 0 ] || fail "land on the parent's patch: $output"
+  [ "$(git rev-parse HEAD^)" = "$(git rev-parse main)" ] || fail "not committed on the trunk"
+  [ "$(git diff --name-only HEAD^ HEAD)" = file.txt ] || fail "the commit holds more than the child's change"
+}
+
 @test "a PR branch whose trunk moved is committed with a warning and waited on: the PR's merge checks it" {
   base="$(git rev-parse HEAD)"
   # No policy (the default), then integrate = "pr".

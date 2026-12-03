@@ -126,8 +126,11 @@ cut: note its HEAD, commit (`git -C <parent worktree> commit -m "stack base:
 put the work back staged with `git -C <parent worktree> reset --soft <noted
 HEAD>`. It is then as it was for tuicr and its land card, and nothing was
 pushed. A `Not stacked:` warning means the new branch missed the parent's
-work: tell the person. Land the parent first: land does not check the order
-yet, and the child's branch holds the parent's commit. Once the parent is on
+work: tell the person. Land the parent first: the child's branch holds the
+parent's commit, and in a direct repo land refuses the child, naming the
+parent, until the trunk holds the parent's head as cut or the parent is closed with
+`--reason "Landed on <trunk> as <sha>"` for a commit the trunk has. Once the
+parent is on
 the trunk, send the child's desk a follow-up: its HEAD goes to the trunk's
 tip on origin with only its own change staged on top, then /validate. It
 lands as its own commit.

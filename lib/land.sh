@@ -85,6 +85,81 @@ _land_ci_bad() {
   fi
 }
 
+# Why a stacked desk cannot land yet, or nothing. A desk cut from another desk's
+# branch holds that parent's commit until the parent lands, and its land would put
+# it on the trunk too. Dispatch's stackedOn pins the parent task and its head in
+# the job's task record; a handoff-spawn --base cut with no such record has its
+# handoff line, which names the local parent and the cut. A line from before it did
+# has only the base as given: what a bare name was then, today's refs cannot say, so
+# any base but the trunk or a literal tag, remote ref or commit is checked, at the
+# branch's creation entry in its reflog from before that line.
+# The parent is landed once that commit merges into the trunk cleanly without
+# changing its tree (patch ids would miss a merge's own resolution and whitespace),
+# or the parent task closed as "Landed on <trunk> as <commit>" (the land worker's
+# reason) with that commit on the trunk. Anything it cannot prove is refused.
+_land_stacked() {
+  local root="$1" trunk="$2" branch="$3" main issue job line parent="" task="" head="" base at ref objs scratch tree="" landed old="" rc=0
+  local -a f=()
+  line="$(jq -c --arg p "$root" 'select(.path == $p)' "$(notify_handoffs_file)" 2>/dev/null | tail -n 1)"
+  issue="$(jq -r '.issue // ""' <<<"${line:-null}" 2>/dev/null)"
+  [[ -n "$issue" && "$issue" != trail:* ]] || return 0
+  main="$(git_backend_main "$root")"
+  job="$(SHEP_BD_WAIT=10 _shep_bd_issue "$main" "$issue")" || rc=$?
+  ((rc < 2)) || { printf "bd could not read %s to check what it is stacked on (its error is above); rerun once bd answers" "$issue"; return 0; }
+  if ((rc == 0)); then
+    mapfile -t f < <(jq -r '[.metadata.bercail_task.stack.parents[]? | select(.task)][0] // {} | .task // "", .head // ""' <<<"$job")
+    task="${f[0]#task:}" parent="$task" head="${f[1]:-}"
+  fi
+  if [[ -z "$task" ]]; then
+    # A dispatch record without a stack is dispatch's answer (a Not stacked cut).
+    ((rc == 1)) || ! jq -e '.metadata.bercail_task' <<<"$job" >/dev/null 2>&1 || return 0
+    base="$(jq -r '.base // ""' <<<"$line")"
+    [[ -n "$base" ]] || return 0
+    if jq -e 'has("cut")' <<<"$line" >/dev/null; then
+      parent="$(jq -r '.parent // ""' <<<"$line")" head="$(jq -r .cut <<<"$line")"
+      [[ -n "$parent" && "$parent" != "$trunk" ]] || return 0
+    else
+      parent="${base#refs/heads/}" old=", and its handoff line is too old to say whether $base was a branch"
+      [[ "$base" != refs/heads/* ]] || old=" (an old handoff line)"
+      [[ "$parent" != "$trunk" && "$base" != refs/tags/* && "$base" != refs/remotes/* && ! "$base" =~ ^[0-9a-f]{40}$ ]] || return 0
+      # The cut is the branch's creation entry, written before its handoff line: one in a
+      # later second or the same (a branch made again since), or none (expired, or a line
+      # with no time), says nothing of the handoff's cut.
+      at="$(jq -r '.at // "" | fromdateiso8601? // ""' <<<"$line")"
+      head="$(git -C "$root" reflog show --date=unix --format='%H %gd %gs' "refs/heads/$branch" -- 2>/dev/null | tail -n 1)"
+      if [[ "$head" =~ ^([0-9a-f]+)\ [^\ ]*@\{([0-9]+)\}\ branch:\ Created\ from\  ]] && ((BASH_REMATCH[2] < at)); then
+        head="${BASH_REMATCH[1]}"
+      else
+        printf "%s was cut from %s, as its handoff records, and neither a task record, the handoff line nor a creation entry of %s from before that line says at what commit, so %s cannot be shown landed" "$issue" "$parent" "$branch" "$parent"
+        return 0
+      fi
+    fi
+  fi
+  ref="$(_desc_trunk_refs "$root" | head -n 1)"
+  [[ -n "$ref" ]] || { printf "%s is stacked on %s, and there is no %s here to show it landed" "$issue" "$parent" "$trunk"; return 0; }
+  if [[ -n "$head" ]] && scratch="$(mktemp -d)"; then
+    objs="$(jq -rn --arg p "$(git -C "$root" rev-parse --path-format=absolute --git-path objects)" '$p | tojson')"
+    tree="$(GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objs" \
+      git -C "$root" merge-tree --write-tree "$ref" "$head" 2>/dev/null)" || tree=""
+    rm -rf "$scratch"
+    [[ -z "$tree" || "$tree" != "$(git -C "$root" rev-parse "$ref^{tree}")" ]] || return 0
+  fi
+  if [[ -n "$task" ]]; then
+    rc=0
+    job="$(SHEP_BD_WAIT=10 _shep_bd_issue "$main" "$task")" || rc=$?
+    ((rc < 2)) || { printf "bd could not read %s, the task %s is stacked on (its error is above); rerun once bd answers" "$task" "$issue"; return 0; }
+    landed="$(jq -r 'select(.status == "closed") | .close_reason // ""' <<<"$job" 2>/dev/null)"
+    if [[ "$landed" =~ ^Landed\ on\ ([^ ]+)\ as\ ([0-9a-f]{7,40})([^0-9a-f]|$) && "${BASH_REMATCH[1]}" == "$trunk" ]] \
+      && git -C "$root" merge-base --is-ancestor "${BASH_REMATCH[2]}" "$ref" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  [[ -z "$old" ]] || { printf "%s was cut from %s at %s, which does not merge into %s without changing it%s, so it is refused as a parent that cannot be shown landed: land %s first if it is a branch with work to land; if not, the change needs a desk on a branch cut from %s" \
+    "$issue" "$parent" "${head:0:12}" "$trunk" "$old" "$parent" "$trunk"; return 0; }
+  printf "%s is stacked on %s, which cannot be shown landed: its head as cut, %s, does not merge into %s without changing it%s. Land %s first; then the desk moves HEAD to %s's tip with only its own change staged, and runs /validate again" \
+    "$issue" "$parent" "${head:0:12}" "$trunk" "${task:+, and $task is not closed as landed there}" "$parent" "$trunk"
+}
+
 # Commit the described tree, unless HEAD already is it (a land rerun after its
 # commit), then start the wait on that commit. Where the policy integrates
 # straight to the trunk, not once it moved past HEAD: the trunk takes no merge,
@@ -105,6 +180,8 @@ land_run() {
   # there or since is refused here.
   style="$(_desc_style "$root")"
   if [[ "$style" == commit ]]; then
+    why="$(_land_stacked "$root" "$trunk" "$branch")"
+    [[ -z "$why" ]] || { _land_err "refusing to commit: $why; no commit was made"; return 1; }
     moved="$(_desc_base_moved "$root")"
     [[ -z "$moved" ]] || { _land_err "refusing to commit: $moved; send that to the desk; no commit was made"; return 1; }
   fi
