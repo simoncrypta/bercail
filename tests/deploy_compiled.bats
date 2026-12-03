@@ -73,7 +73,7 @@ EOF
 @test "a curl install's release tree with no compiled bercail leaves none, and says bercail update gets one" {
   old_binary
   mkdir -p "$BERCAIL_RELEASE_DIR"
-  cp -r "$INSTALL_SRC/lib" "$INSTALL_SRC/skills" "$BERCAIL_RELEASE_DIR/"
+  cp -R "$INSTALL_SRC/lib" "$INSTALL_SRC/skills" "$BERCAIL_RELEASE_DIR/"
   out="$(INSTALL_SRC="$BERCAIL_RELEASE_DIR" deploy_lib 2>&1 >/dev/null)" || fail "$out"
   [[ "$out" == *"run bercail update again without BERCAIL_REF or BERCAIL_ARCHIVE_URL, which downloads the latest release's bercail.tar.gz"* ]] || fail "$out"
   [[ "$(installed)" == *"bercail version needs the compiled bercail"* ]] || fail "$(installed)"

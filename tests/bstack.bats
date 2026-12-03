@@ -396,9 +396,9 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   for rel in "$p"/prompts/*.md; do
     if grep -q '!`' "$rel"; then fail "Pi templates have no !cmd: $rel"; fi
     if grep -q '^agent:' "$rel"; then fail "Pi templates have no agent key: $rel"; fi
-    head -1 "$rel" | grep -qx -- '---' || fail "frontmatter starts $rel"
+    head -1 "$rel" | grep -x -- '---' >/dev/null || fail "frontmatter starts $rel"
   done
-  if head -1 "$p/agents/bstack-pr-review.md" | grep -q -- '^---$'; then
+  if head -1 "$p/agents/bstack-pr-review.md" | grep -- '^---$' >/dev/null; then
     fail "a brief has no frontmatter"
   fi
   # The guard finds the op shim beside its own folder, and PATH needs it executable.
@@ -423,10 +423,10 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
 
   for rel in bstack-builder bstack-judge bstack-autopilot; do
     [[ -f "$t/$rel.md" ]] || fail "missing template $rel"
-    sed -n 1p "$t/$rel.md" | grep -qx -- '---' || fail "frontmatter starts $rel"
-    sed -n 2p "$t/$rel.md" | grep -qx "name: $rel" || fail "name $rel"
-    sed -n 3p "$t/$rel.md" | grep -q "managed by bercail (bstack)" || fail "marker in the description of $rel"
-    sed -n 5p "$t/$rel.md" | grep -qx -- '---' || fail "frontmatter holds only key: value in $rel"
+    sed -n 1p "$t/$rel.md" | grep -x -- '---' >/dev/null || fail "frontmatter starts $rel"
+    sed -n 2p "$t/$rel.md" | grep -x "name: $rel" >/dev/null || fail "name $rel"
+    sed -n 3p "$t/$rel.md" | grep "managed by bercail (bstack)" >/dev/null || fail "marker in the description of $rel"
+    sed -n 5p "$t/$rel.md" | grep -x -- '---' >/dev/null || fail "frontmatter holds only key: value in $rel"
   done
   grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=builder [^ ]*bercail scratch run -- pi --model claude-bridge/claude-opus-5-5:high ' "$t/bstack-builder.md" || fail "builder: $(cat "$t/bstack-builder.md")"
   grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model openai/gpt-6.1-astra:high ' "$t/bstack-judge.md" || fail "judge"
@@ -644,7 +644,7 @@ harness = "old"
 EOF
   deploy_bstack >/dev/null 2>&1 || fail "leftover keys deploy"
   [[ -f "$(PI_DIR)/lead.json" && -f "$(PI_TEMPLATES)/bstack-builder.md" ]] || fail "leftover keys still get Pi"
-  doctor_bstack | grep -q 'ok  bstack (lead=' || fail "doctor checks bstack whatever enabled says"
+  doctor_bstack | grep 'ok  bstack (lead=' >/dev/null || fail "doctor checks bstack whatever enabled says"
   unset FAKE_PI_READY
 }
 

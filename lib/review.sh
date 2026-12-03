@@ -1602,7 +1602,7 @@ review_close() {
   elif [[ -n "$wt" && -n "$src" ]]; then
     # Gone from disk; the source checkout may still list it.
     common="$(git -C "$src" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-    if [[ -z "$common" ]] || ! git --git-dir="$common" worktree list --porcelain | grep -qxF "worktree $wt"; then
+    if [[ -z "$common" ]] || ! git --git-dir="$common" worktree list --porcelain | grep -xF "worktree $wt" >/dev/null; then
       common=""
     fi
   fi

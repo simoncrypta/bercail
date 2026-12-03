@@ -941,7 +941,7 @@ HELPER
   printf '%s' "$out" | jq -e '.git == "gt" and .agent_started == true' >/dev/null || fail "spawn json: $out"
   grep -qxF -- "--cwd $repo.feat track --parent master --no-interactive" "$log" \
     || fail "a real stack still gets gt track on trunk; log=$(cat "$log")"
-  grep -c ' track ' "$log" | grep -qx 1 || fail "one track call is enough: $(cat "$log")"
+  grep -c ' track ' "$log" | grep -x 1 >/dev/null || fail "one track call is enough: $(cat "$log")"
   grep -q 'Use gt' "$BD_COMMENTS" || fail "a real Graphite repo keeps the gt intro: $(cat "$BD_COMMENTS")"
 }
 

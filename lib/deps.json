@@ -259,7 +259,7 @@
     "source": "github:koalaman/shellcheck",
     "min": null,
     "why": null,
-    "known": "0.11.0",
+    "known": "0.12.0",
     "pinned_in": [".github/workflows/ci.yml:SHELLCHECK_VERSION"],
     "notes": "A newer shellcheck warns about more: bump it on its own, with the warnings it finds fixed."
   },

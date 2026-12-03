@@ -1011,7 +1011,7 @@ merged() {
   # A red run, a green one of another workflow, then 99 of another branch: the latest 100 hold the green one only.
   runs "A:completed:failure::feature:feature:$sha" "B:completed:success::feature:feature:$sha"
   others 99 after
-  want=timeout wait_for
+  want="timeout" wait_for
   # Behind 98 older runs, the latest 100 hold both.
   runs "A:completed:failure::feature:feature:$sha" "B:completed:success::feature:feature:$sha"
   others 98 before
@@ -1030,18 +1030,18 @@ merged() {
   jq '.[0] += {suite: {conclusion: "failure"}, filtered: {attempt: 2, conclusion: "failure"}}' "$RUNS" >"$RUNS.tmp" && mv "$RUNS.tmp" "$RUNS"
   want=failed wait_for
   export UNINDEXED=1
-  want=timeout wait_for
+  want="timeout" wait_for
   jq '.[0] += {suite: {status: "in_progress", conclusion: null}}' "$RUNS" >"$RUNS.tmp" && mv "$RUNS.tmp" "$RUNS"
-  want=timeout wait_for
+  want="timeout" wait_for
   # A red run whose suite says green is not made green.
   runs "A:completed:failure::feature:feature:$sha"
   jq '.[0] += {suite: {conclusion: "success"}}' "$RUNS" >"$RUNS.tmp" && mv "$RUNS.tmp" "$RUNS"
-  want=timeout wait_for
+  want="timeout" wait_for
   # A red run on the branch, 99 on other branches, then a green one: the commit has more suites than one page shows.
   local -a many=("A:completed:failure::feature:feature:$sha")
   for i in $(seq 99); do many+=("O$i:completed:success::b$i:b$i:$sha"); done
   runs "${many[@]}" "B:completed:success::feature:feature:$sha"
-  want=timeout wait_for
+  want="timeout" wait_for
   # bercail's full wait: the filtered search shows only a green A, and the latest 100 a newer red A and a
   # green ci.yml, without the first A. Neither has them all, and ci.yml read alone does not make it ready.
   gated
@@ -1050,7 +1050,7 @@ merged() {
   runs "A:completed:success:a.yml:$ref:$ref:$sha" "A:completed:failure:a.yml:$ref:$ref:$sha" "CI:completed:success:ci.yml:$ref:$ref:$sha"
   unlisted '.[1:]'
   others 98 after
-  want=timeout wait_for --full feature
+  want="timeout" wait_for --full feature
 }
 
 @test "in bercail's own direct repo, a candidate that deletes ci.yml or says integrate = pr still waits for ci.yml on its land ref" {

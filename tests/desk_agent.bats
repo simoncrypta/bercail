@@ -656,7 +656,7 @@ arrange_resume() { # role args
   out="$("$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $out"
   [[ "$out" == "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [--session-id] [0199-s] "* ]] \
     || fail "the resumed desk did not get Omarchy's theme: $out"
-  record '.args | index("--use-theme") == null' | grep -qx true || fail "the record kept the theme: $(record .args)"
+  record '.args | index("--use-theme") == null' | grep -x true >/dev/null || fail "the record kept the theme: $(record .args)"
 }
 
 @test "--resume takes no other argument, and starts no Pi for a terminal or record that is not this desk's" {

@@ -446,7 +446,7 @@ desc_state() {
   fi
   line="$(_desc_base_moved "$root")"
   [[ -z "$line" ]] || warns+=("$line")
-  if git -C "$root" ls-files -- .bercail | grep -qvx '.bercail/policy.toml'; then
+  if git -C "$root" ls-files -- .bercail | grep -vx '.bercail/policy.toml' >/dev/null; then
     fails+=(".bercail/ runtime files are staged: git rm --cached them; only .bercail/policy.toml is versioned")
   fi
   if [[ -n "$(git -C "$root" status --porcelain --untracked-files=all -- . ':!.bercail' | grep -v '^[MADRC] ' || true)" ]]; then

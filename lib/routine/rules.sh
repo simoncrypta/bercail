@@ -39,9 +39,9 @@ claims="$(shep_question json 2>/dev/null \
 # The rule lines, as _shep_rules lists them, but a file that is there and
 # cannot be read fails the run: read as no rules, it would drop every finding.
 prefs="$(shep_prefs_file)"
-lines=""
+rule_lines=""
 if [[ -e "$prefs" ]]; then
-  lines="$(grep '^- ' "$prefs" 2>/dev/null)" || (($? == 1)) || _source_failed "could not read $prefs"
+  rule_lines="$(grep '^- ' "$prefs" 2>/dev/null)" || (($? == 1)) || _source_failed "could not read $prefs"
 fi
 
 # Each rule as "KEY<TAB>DATE [SCOPE] RULE", in the order bercail shep list
@@ -53,7 +53,7 @@ while IFS= read -r line; do
   line="${line#- }"
   hash="$(printf '%s' "$line" | sha256sum)" || _source_failed "could not hash a rule (sha256sum)"
   rules+="${hash:0:12}"$'\t'"$line"$'\n'
-done <<<"$lines"
+done <<<"$rule_lines"
 
 jq -Rnc --arg now "${today}T$hour" --slurpfile desks <(printf '%s' "$desks") --slurpfile claims <(printf '%s' "$claims") '
   def D: "[0-9]{4}-[0-9]{2}-[0-9]{2}";

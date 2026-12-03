@@ -28,7 +28,7 @@ field() { policy show --json "$1" | jq -r "$2"; }
 # starts. Assign the name instead, only when this is the runner's function.
 # gather-tests uses a different one; leaving it keeps `bats -f` on the PASS text.
 # shellcheck disable=SC2317,SC2329
-if declare -f bats_test_function | grep -q 'printf -v test_description'; then
+if declare -f bats_test_function | grep 'printf -v test_description' >/dev/null; then
   bats_test_function() {
     local tags=() current_tags=() test_description=""
     while (( $# > 0 )); do
@@ -206,7 +206,7 @@ scratch_repo() {
   jq -e '.prompt | test("Use gh, never gt.") and test("guard asks the person first") and test("is not trusted")
     and test("Commit: a commit is local, so the guard lets it run with a warning")' <<<"$out" >/dev/null \
     || fail "the prompt text: $(jq -r .prompt <<<"$out")"
-  policy show "$REPO" | grep -q "not trusted: bercail policy trust" || fail "show does not say how to trust"
+  policy show "$REPO" | grep "not trusted: bercail policy trust" >/dev/null || fail "show does not say how to trust"
 }
 
 @test "a trusted policy applies in the main checkout and its worktrees" {
@@ -215,7 +215,7 @@ scratch_repo() {
   out="$(policy trust "$REPO")"
   [[ "$out" == *"trusted $REPO/.bercail/policy.toml"* && "$out" == *"agents now: push main"* ]] \
     || fail "trust did not say what it trusted: $out"
-  if field "$REPO" .prompt | grep -q "is not trusted"; then fail "a trusted policy is labeled untrusted"; fi
+  if field "$REPO" .prompt | grep "is not trusted" >/dev/null; then fail "a trusted policy is labeled untrusted"; fi
   jq -e --arg m "$REPO" '.[$m].sha256 | length == 64' "$TRUST" >/dev/null || fail "no hash in $(cat "$TRUST")"
   [[ "$(field "$REPO" '[.trusted, .policy.push] | join(" ")')" == "true main" ]] || fail "trust did not apply"
   [[ "$(field "$WT" '[.repo, .trusted, .policy.push] | join(" ")')" == "$REPO true main" ]] \
@@ -231,7 +231,7 @@ scratch_repo() {
     || fail "an edited policy kept its trust: $(policy show --json "$WT")"
   [[ "$(field "$REPO" '.trusted')" == true ]] || fail "the main checkout lost its trust"
   git -C "$WT" checkout -q -- .bercail/policy.toml
-  policy untrust "$REPO" | grep -q "untrusted $REPO" || fail "untrust said nothing"
+  policy untrust "$REPO" | grep "untrusted $REPO" >/dev/null || fail "untrust said nothing"
   [[ "$(field "$REPO" '[.trusted, .policy.push] | join(" ")')" == "false ask" ]] || fail "untrust did not go back to asking"
 }
 
@@ -333,7 +333,7 @@ EOF
   [[ "$err" == *"unknown key commit, ignored"* ]] || fail "an old commit key did not warn: $err"
   [[ "$(field "$SCRATCH" '[has("scratch"), (.policy | has("commit")), .policy.push] | join(" ")' 2>/dev/null)" == "false false ask" ]] \
     || fail "scratch or commit is still in the policy: $(policy show --json "$SCRATCH" 2>/dev/null)"
-  if policy show "$SCRATCH" 2>/dev/null | grep -q "^scratch:"; then fail "show still has a scratch line"; fi
+  if policy show "$SCRATCH" 2>/dev/null | grep "^scratch:" >/dev/null; then fail "show still has a scratch line"; fi
 }
 
 @test "errors say what is wrong" {
@@ -422,7 +422,7 @@ review_policy() {
   init_repo
   review_policy 'high_stakes = """\nlib/policy.sh\n# the installer\n  install.sh  \n\n"""\n'
   [[ "$(field "$REPO" '.policy.high_stakes | join(",")')" == "lib/policy.sh,install.sh" ]] || fail "lines: $(policy show --json "$REPO" | jq -c .policy.high_stakes)"
-  policy show "$REPO" | grep -qx '  install.sh' || fail "show lists the globs: $(policy show "$REPO")"
+  policy show "$REPO" | grep -x '  install.sh' >/dev/null || fail "show lists the globs: $(policy show "$REPO")"
   review_policy 'high_stakes = ["workers/", "site/worker*"]\n'
   [[ "$(field "$REPO" '.policy.high_stakes | join(",")')" == "workers/,site/worker*" ]] || fail "array: $(policy show --json "$REPO" | jq -c .policy.high_stakes)"
 }
