@@ -67,7 +67,9 @@ is UNKNOWN or over budget; never hold accepted work for it.
    Say in the message what the desk does and how far: stage (the default, for the
    person's review), or commit or publish when they asked.
    - A follow-up reaches the desk's own session as data, at its next turn.
-     Put a change of spec in the issue too.
+     Put a change of spec in the issue too. A desk that opened a new session,
+     or moved to another branch of its stack, still takes it: repeat the
+     answer's `warning` to the person in one line, without asking.
    - `stage: "autopilot"` with `branch` set to a PR's head starts a desk that
      may commit and push that branch. On a follow-up it only states intent.
 4. Report `<id>: <title>` and its desk and space, or what dispatch said.

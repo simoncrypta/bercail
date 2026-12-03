@@ -138,13 +138,36 @@ it.effect("stale, missing and ambiguous owners stop rather than spawn", () =>
   }),
 );
 
-it.effect("a changed session cannot inherit an accepted request or its intent", () =>
+it.effect("a new session in the same desk takes the next follow-up with a warning; the old session keeps its own", () =>
   Effect.gen(function* () {
     yield* w.dispatch(w.request());
-    w.owner("t9", "replacement");
-    expect(yield* w.refused(w.request("r2"))).toContain("session");
-    expect(w.task()?.owner.session).toBe("s1");
-    expect(w.followUps()).toHaveLength(1);
+    w.owner("t9", "s2");
+    const out = yield* w.dispatch(w.request("r2"));
+    expect(out).toMatchObject({ status: "queued", owner: { desk: "t9", session: "s2" }, authority: false });
+    expect(out.warning).toBe(
+      "Desk t9 now runs session s2, not s1; the follow-up goes to the new session, which may not hold the old one's context.",
+    );
+    expect(w.task()?.owner).toMatchObject({ desk: "t9", session: "s2", session_file: join(w.sessions, "s2.jsonl") });
+    const owners = w.followUps("t9").map((f) => [w.read(f).request.id, w.read(f).owner.session]);
+    expect(owners).toEqual([
+      ["r1", "s1"],
+      ["r2", "s2"],
+    ]);
+    // The record moved, so the next follow-up has nothing to warn about.
+    expect(yield* w.dispatch(w.request("r3"))).not.toHaveProperty("warning");
+  }),
+);
+
+it.effect("another terminal on the desk's checkout and issue cannot take its follow-ups", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.terminals.delete("t9");
+    w.owner("t8", "s2");
+    expect(yield* w.refused(w.request("r2"))).toBe(
+      "original desk, space, checkout or branch changed; no request or authority transfers to a replacement",
+    );
+    expect(w.task()?.owner).toMatchObject({ desk: "t9", session: "s1" });
+    expect(w.queuedIds()).toEqual(["r1"]);
   }),
 );
 
@@ -197,7 +220,13 @@ for (const git of ["gh", "gt"] as const)
       expect(yield* w.dispatch(w.request())).toMatchObject({ status: "queued", owner: { session: "s1" } });
       w.git(w.fix, "switch", "-qc", "fix-2");
       const owner = { desk: "t9", session: "s1", branch: "fix" };
-      expect(yield* w.dispatch(w.request("r2"))).toMatchObject({ status: "queued", owner, authority: false });
+      expect(yield* w.dispatch(w.request("r2"))).toMatchObject({
+        status: "queued",
+        owner,
+        authority: false,
+        warning:
+          "Desk t9 is on fix-2, not fix, a branch in fix's stack; the follow-up reaches it there, and the desk picks which PR it is for.",
+      });
       expect(yield* w.dispatch(w.request("r2"))).toMatchObject({
         status: "queued",
         retry: true,
@@ -215,22 +244,43 @@ for (const git of ["gh", "gt"] as const)
       });
       // The same stack under another backend than the desk's handoff records is not its stack.
       w.handoffs([deskHandoff(git === "gh" ? "gt" : "gh")]);
-      expect(yield* w.refused(w.request("r3"))).toContain("original owner/session/branch changed");
+      expect(yield* w.refused(w.request("r3"))).toContain("original desk, space, checkout or branch changed");
       w.handoffs([deskHandoff(git)]);
       // Another stack on the same trunk, a branch no stack lists, and no branch at all.
       w.git(w.repo, "branch", "other", "main");
       w.git(w.fix, "switch", "-q", "other");
-      expect(yield* w.refused(w.request("r3"))).toContain("original owner/session/branch changed");
+      expect(yield* w.refused(w.request("r3"))).toContain("original desk, space, checkout or branch changed");
       w.git(w.fix, "switch", "-qc", "loose", "fix");
-      expect(yield* w.refused(w.request("r3"))).toContain("original owner/session/branch changed");
+      expect(yield* w.refused(w.request("r3"))).toContain("original desk, space, checkout or branch changed");
       w.git(w.fix, "switch", "-q", "--detach", "fix");
-      expect(yield* w.refused(w.request("r3"))).toContain("original owner/session/branch changed");
+      expect(yield* w.refused(w.request("r3"))).toContain("original desk, space, checkout or branch changed");
       expect(w.task()?.owner).toMatchObject(owner);
       expect(w.queuedIds("t9")).toEqual(["r1", "r2"]);
       expect(w.spawns).toEqual([]);
       expect(w.hcWrites()).toEqual([]);
     }),
   );
+
+it.effect("a desk on a new session and a stack child takes the follow-up, warned of both, not off its stack", () =>
+  Effect.gen(function* () {
+    stackWrites.gt();
+    w.handoffs([{ ...deskHandoff("gt"), session: "s1" }]);
+    yield* w.dispatch(w.request());
+    const result = { desk: "t9", session: "s1", path: w.fix, branch: "fix", space: "sp1" };
+    const creation = { id: "r0", payload: "p0", stage: "bstack", message: "Repair login", status: "started", next: "" };
+    w.setTask({ ...w.task(), creation: { ...creation, result } });
+    w.owner("t9", "s2");
+    w.git(w.fix, "switch", "-qc", "fix-2");
+    const out = yield* w.dispatch(w.request("r2"));
+    expect(out).toMatchObject({ status: "queued", owner: { desk: "t9", session: "s2", branch: "fix" } });
+    expect(out.warning).toMatch(/^Desk t9 now runs session s2, not s1;.* Desk t9 is on fix-2, not fix,/);
+    expect(w.read(w.followUps("t9")[1])).toMatchObject({ owner: { session: "s2" }, checkout_branch: "fix-2" });
+    w.git(w.repo, "branch", "other", "main");
+    w.git(w.fix, "switch", "-q", "other");
+    expect(yield* w.refused(w.request("r3"))).toContain("original desk, space, checkout or branch changed");
+    expect(w.queuedIds("t9")).toEqual(["r1", "r2"]);
+  }),
+);
 
 it.effect("a stack branch handed to another checkout cannot take the original desk's follow-up", () =>
   Effect.gen(function* () {
@@ -243,6 +293,72 @@ it.effect("a stack branch handed to another checkout cannot take the original de
     expect(yield* w.refused(w.request())).toContain("fix-2 belongs to desk t8");
     expect(w.followUps()).toEqual([]);
   }),
+);
+
+// A spawn records its desk on the creation; the first follow-up or retry binds it as the owner.
+const startedThenNew = () =>
+  Effect.gen(function* () {
+    const t9 = w.terminals.get("t9")!;
+    w.partialLaunch();
+    w.spawn = w.startsT9(t9);
+    const first = w.request("r1", { branch: "fix" });
+    expect(yield* w.dispatch(first)).toMatchObject({ status: "started", creation: { desk: "t9", session: "s1" } });
+    expect(w.task()?.owner).toBeNull();
+    w.owner("t9", "s2");
+    return first;
+  });
+
+it.effect("a retry of a started creation binds its desk on the session it opened since, with a warning", () =>
+  Effect.gen(function* () {
+    const first = yield* startedThenNew();
+    const out = yield* w.dispatch(first);
+    expect(out).toMatchObject({ status: "queued", owner: { desk: "t9", session: "s2" }, retry: true });
+    expect(out.warning).toContain("Desk t9 now runs session s2, not s1");
+    expect(w.task()?.owner).toMatchObject({ desk: "t9", session: "s2" });
+  }),
+);
+
+it.effect("the first follow-up after a creation warns of the creation's session when the handoff names none", () =>
+  Effect.gen(function* () {
+    yield* startedThenNew();
+    w.handoffs(w.readHandoffs().map((l) => without(l, "session")));
+    const out = yield* w.dispatch(w.request("r2"));
+    expect(out).toMatchObject({ status: "queued", owner: { desk: "t9", session: "s2" } });
+    expect(out.warning).toContain("Desk t9 now runs session s2, not s1");
+    expect(w.task()?.owner).toMatchObject({ desk: "t9", session: "s2" });
+  }),
+);
+
+it.effect("a creation made after cleanup retired an earlier desk at the same address binds on its new session", () =>
+  Effect.gen(function* () {
+    yield* startedThenNew();
+    const [line] = w.readHandoffs();
+    w.handoffs([
+      { ...line, space: "sp0", session: "s0", at: "2026-11-01T00:00:00Z" },
+      { ...line, at: "2026-11-03T00:00:00Z" },
+    ]);
+    w.retire(w.fix, "2026-11-02T00:00:00Z");
+    const out = yield* w.dispatch(w.request("r2"));
+    expect(out).toMatchObject({ status: "queued", owner: { desk: "t9", space: "sp1", session: "s2" } });
+    expect(out.warning).toContain("Desk t9 now runs session s2, not s1");
+  }),
+);
+
+it.effect(
+  "with no handoff, a new session binds only when the desk, space, checkout and branch match the creation",
+  () =>
+    Effect.gen(function* () {
+      yield* startedThenNew();
+      w.handoffs();
+      const result = w.task()?.creation.result;
+      for (const change of [{ desk: "t8" }, { space: "sp-other" }, { path: w.repo }, { branch: "main" }]) {
+        w.setTask({ ...w.task(), creation: { ...w.task()?.creation, result: { ...result, ...change } } });
+        expect(yield* w.refused(w.request("r2"))).toContain("original desk, space, checkout or branch changed");
+      }
+      expect(w.followUps()).toEqual([]);
+      w.setTask({ ...w.task(), creation: { ...w.task()?.creation, result } });
+      expect(yield* w.dispatch(w.request("r2"))).toMatchObject({ status: "queued", owner: { session: "s2" } });
+    }),
 );
 
 it.effect(

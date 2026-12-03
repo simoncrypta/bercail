@@ -15,7 +15,7 @@ import { allIssues, issue, logicalTarget, prFacts, reserve, save, supersededBy, 
 import { checked } from "./input.ts";
 import { migrated, same, taskOf } from "./model.ts";
 import type { Adoption, Request, Task } from "./model.ts";
-import { findOwner, live } from "./owner.ts";
+import { findOwner, live, startedOwner } from "./owner.ts";
 import { delivered, queue, queued } from "./queue.ts";
 import { retryCreation } from "./retry.ts";
 import { adoptable, blocked, hasBranch, stacked, told } from "./stack.ts";
@@ -246,12 +246,17 @@ const locked = (
       return yield* retryCreation({ repo, value, task, prior, target, history, input, request, released, kept });
     }
     const fork = !!(task?.forkReason || input.forkReason);
-    const verified = yield* findOwner(repo, value.id, target, task?.owner, fork, history);
+    const before = owned(history, value.id, target, fork);
+    // The desk a started creation names, unless cleanup retired its checkout since
+    // (its handoff is retired, and no later one is live): a restart replaces that one.
+    const created = task?.owner ? undefined : yield* startedOwner(task?.creation, task?.branch ?? "");
+    const its = (r: { desk?: string | null }) => r.desk === created?.desk;
+    const fromCreation = gone.some(its) && !before.some(its) ? undefined : created;
+    const verified = yield* findOwner(repo, value.id, target, task?.owner ?? fromCreation, fork, history);
     const owner = verified?.owner ?? null;
     // No live owner, and the records name the desk a spawn started: it is gone,
     // so a new desk adopts its checkout. A failed spawn's record may name a desk
     // it found there but never started; older records have no flags.
-    const before = owned(history, value.id, target, fork);
     const started = before.some((r) => r.desk && r.ok !== false && r.agent_started !== false);
     const unsettled = ["creating", "unknown"].includes(task?.creation?.status || "");
     // Each desk the job had went with a checkout bercail cleanup retired: it
@@ -279,8 +284,10 @@ const locked = (
         `live original owner ${owner.desk}; continue it with a normal dispatch, adoption is only for a gone owner`,
       );
     }
+    // A bound owner, or a started creation's desk, may since run another session
+    // (findOwner held it to that desk and warned). Any other creation pins its session.
     const createdSession = yield* sessionOf(task?.creation?.result);
-    if (owner && createdSession && owner.session !== createdSession) {
+    if (owner && !task?.owner && !fromCreation && createdSession && owner.session !== createdSession) {
       return yield* fail("original startup session changed; no transfer to a replacement");
     }
     if (!restart && raw.branch && (owner || task) && raw.branch !== (owner?.branch || task?.branch)) {
@@ -379,7 +386,7 @@ const locked = (
     }
     task.owner = owner;
     if (verified) {
-      const { owner, checkoutBranch } = verified;
+      const { owner, checkoutBranch, warning } = verified;
       // A desk that came up for an UNKNOWN creation settles its stack too.
       const lost = unsettled ? yield* unstack(task, owner.cwd, owner.desk) : undefined;
       // Reopen before delivery, so the job is on the board while the desk works.
@@ -392,7 +399,13 @@ const locked = (
         delete task.pending;
       }
       yield* save(repo, value, task, false); // The issue may be closed meanwhile: leave its status.
-      const answer: Answer = { ...delivered(path), owner, authority: false, ...lost };
+      const warnings = [warning, lost?.warning].filter(Boolean);
+      const answer: Answer = {
+        ...delivered(path),
+        owner,
+        authority: false,
+        ...(warnings.length ? { warning: warnings.join(" ") } : undefined),
+      };
       return answer;
     }
     if (input.model) {

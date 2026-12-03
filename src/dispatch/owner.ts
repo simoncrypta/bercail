@@ -12,7 +12,7 @@ import { variable } from "../platform/env.ts";
 import { closed, failed, owned, terminal, terminals } from "./history.ts";
 import type { Handoff, Terminal } from "./history.ts";
 import { fail, git, mainOf, state } from "./host.ts";
-import type { Owner } from "./model.ts";
+import type { Creation, Owner } from "./model.ts";
 
 const text = loose(Schema.String);
 const number = loose(Schema.Number);
@@ -184,6 +184,29 @@ const verify = (repo: string, candidate: Terminal, id: string) =>
     };
   });
 
+// What findOwner holds the live desk to: the owner a follow-up bound, or the desk a started creation names.
+type Bound = Pick<Owner, "desk" | "space" | "cwd" | "session" | "branch">;
+const Started = Schema.Struct({ desk: text, space: text, path: text, session: text, branch: text });
+
+// The desk a started creation's spawn printed, for a task no follow-up has
+// bound yet; none when the creation did not start or names no complete desk.
+export const startedOwner = (creation: Creation | undefined, branch: string) =>
+  Effect.gen(function* () {
+    if (creation?.status !== "started") {
+      return undefined;
+    }
+    const r = yield* decodeFields(
+      Started,
+      "the task's creation result cannot be read; inspect it, no transfer to a replacement",
+    )(creation.result);
+    if (!r.desk || !r.space || !r.path || !r.session) {
+      return undefined;
+    }
+    const cwd = yield* realPath(r.path).pipe(Effect.orElseSucceed(() => r.path ?? ""));
+    const bound: Bound = { desk: r.desk, space: r.space, cwd, session: r.session, branch: r.branch || branch };
+    return bound;
+  });
+
 // The live desk that owns the task, or null when none is live: its records
 // then name a gone owner, or no owner at all. A recorded desk whose terminal is
 // still live is not gone, whatever its labels say.
@@ -191,7 +214,7 @@ export const findOwner = (
   repo: string,
   id: string,
   target: string,
-  saved: Owner | null | undefined,
+  saved: Bound | null | undefined,
   fork: boolean,
   history: ReadonlyArray<Handoff>,
 ) =>
@@ -237,10 +260,18 @@ export const findOwner = (
       return null;
     }
     const desk = yield* verify(repo, candidates[0], id);
-    // A restore can change the process but not the desk or the session it owns.
-    const identity = ["desk", "space", "cwd", "session", "session_file"] as const;
+    // The owner is the desk: its terminal, space and checkout. A restore changes
+    // its process, and a new Pi session in that terminal (/new, a restart) its session.
+    const identity = ["desk", "space", "cwd"] as const;
     if (saved && identity.some((key) => desk[key] !== saved[key])) {
       return yield* changedOwner;
+    }
+    const warnings: Array<string> = [];
+    const before = saved?.session ?? handoffs.findLast((r) => r.desk === desk.desk && started(r))?.session;
+    if (before && before !== desk.session) {
+      warnings.push(
+        `Desk ${desk.desk} now runs session ${desk.session}, not ${before}; the follow-up goes to the new session, which may not hold the old one's context.`,
+      );
     }
     const checkoutBranch = yield* git(desk.cwd, "branch", "--show-current");
     const branch = saved?.branch ?? handoffs.find((r) => r.branch)?.branch ?? checkoutBranch;
@@ -253,7 +284,9 @@ export const findOwner = (
       ) {
         return yield* conflict;
       }
-      if (!(r.session && r.session !== owner.session) && !(r.space && r.space !== owner.space)) {
+      // A desk's own handoff named the session it started with; the desk may have opened another since.
+      const session = r.session && r.session !== owner.session && !(r.desk === owner.desk && started(r));
+      if (!session && !(r.space && r.space !== owner.space)) {
         continue;
       }
       // A partial line's pinned session and space name nothing once a later spawn
@@ -302,14 +335,17 @@ export const findOwner = (
           );
         }
       }
+      warnings.push(
+        `Desk ${owner.desk} is on ${checkoutBranch}, not ${branch}, a branch in ${branch}'s stack; the follow-up reaches it there, and the desk picks which PR it is for.`,
+      );
     }
-    return { owner, checkoutBranch };
+    return { owner, checkoutBranch, ...(warnings.length ? { warning: warnings.join(" ") } : undefined) };
   });
 
 const started = (r: Handoff) => r.desk && r.ok !== false && r.agent_started !== false;
 
 const changedOwner = fail(
-  "original owner/session/branch changed; no request or authority transfers to a replacement session",
+  "original desk, space, checkout or branch changed; no request or authority transfers to a replacement",
 );
 const conflict = fail(
   "original handoff mapping conflicts with the live session/space/branch; no adoption or replacement",

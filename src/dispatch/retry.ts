@@ -1,9 +1,8 @@
 // A retry of the request that made the task's latest creation: it finishes an
 // UNKNOWN creation, binds the desk it started, and queues its message there.
-import { Effect, Schema } from "effect";
-import { realPath } from "../files.ts";
+import { Effect } from "effect";
 import type { Env, Proc } from "../platform/capabilities.ts";
-import { decodeFields, loose, messageOf } from "../json.ts";
+import { messageOf } from "../json.ts";
 import { isTrail } from "../jobs/trails.ts";
 import { create, leftover, unstack } from "./create.ts";
 import type { Answer } from "./create.ts";
@@ -14,13 +13,10 @@ import { prFacts, reserve, save } from "./issue.ts";
 import type { Job } from "./issue.ts";
 import { same } from "./model.ts";
 import type { Creation, Owner, Request, Task } from "./model.ts";
-import { findOwner } from "./owner.ts";
+import { findOwner, startedOwner } from "./owner.ts";
 import { delivered, queue } from "./queue.ts";
 import { holds, stacked, told, worktreeOf } from "./stack.ts";
 import type { Input } from "./stack.ts";
-
-const text = loose(Schema.String);
-const Created = Schema.Struct({ path: text, space: text, desk: text, session: text });
 
 // What dispatch knows by the time it finds the request is its creation's.
 export interface Retry {
@@ -125,47 +121,37 @@ export const retryCreation = ({ repo, value, task, prior, target, history, input
       lost = yield* unstack(task, late.cwd, late.desk);
       yield* save(repo, value, task);
     }
-    // Once the desk started, its own session gets the creation's message.
-    if (prior.status === "started" && !task.owner) {
-      const created = yield* decodeFields(
-        Created,
-        "original startup/session not ready or changed; do not replace it",
-      )(prior.result);
-      const original = (yield* findOwner(repo, value.id, target, null, !!task.forkReason, history))?.owner;
-      if (
-        !original ||
-        original.desk !== created.desk ||
-        original.space !== created.space ||
-        original.session !== created.session ||
-        original.cwd !== (yield* realPath(created.path ?? ""))
-      ) {
-        return yield* fail("original startup/session not ready or changed; do not replace it");
-      }
-      task.owner = original;
-      yield* save(repo, value, task);
-    }
-    if (prior.status === "started" && task.owner) {
-      const verified = yield* findOwner(repo, value.id, target, task.owner, !!task.forkReason, history);
+    // Once the desk started, its own session gets the creation's message: the
+    // desk a follow-up bound, or else the one the creation names.
+    if (prior.status === "started") {
+      const binding = !task.owner;
+      const bound = task.owner ?? (yield* startedOwner(prior, task.branch));
+      const verified = bound ? yield* findOwner(repo, value.id, target, bound, !!task.forkReason, history) : null;
       if (!verified) {
         return yield* fail(
-          `original owner ${task.owner.desk} is gone; this request was for it. Dispatch the work with a new requestId, which adopts its checkout`,
+          task.owner
+            ? `original owner ${task.owner.desk} is gone; this request was for it. Dispatch the work with a new requestId, which adopts its checkout`
+            : "original startup/session not ready or changed; do not replace it",
         );
       }
-      const { owner: original, checkoutBranch } = verified;
-      if (original.pid !== task.owner.pid || original.start_ticks !== task.owner.start_ticks) {
+      const { owner: original, checkoutBranch, warning } = verified;
+      const moved = ["pid", "start_ticks", "session", "session_file"] as const;
+      if (binding || moved.some((key) => original[key] !== task.owner?.[key])) {
         task.owner = original;
-        yield* save(repo, value, task, false);
+        yield* save(repo, value, task, binding);
       }
       const path = yield* queue(repo, value.id, original, checkoutBranch, request);
       // A retry of an adoption tells the person again, in case the first answer was lost.
       const adopted = task.adoptions?.find((a) => a.request === prior.id);
+      const adoption = adopted ? told(adopted, original.desk) : undefined;
+      const warnings = [warning, adoption?.warning, lost?.warning].filter(Boolean);
       const answer: Answer = {
         ...delivered(path),
         owner: original,
         authority: false,
         retry: true,
-        ...(adopted ? told(adopted, original.desk) : undefined),
-        ...lost,
+        ...adoption,
+        ...(warnings.length ? { warning: warnings.join(" ") } : undefined),
       };
       return answer;
     }
