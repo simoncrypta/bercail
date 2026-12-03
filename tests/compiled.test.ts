@@ -1,8 +1,19 @@
 // The compiled bercail (src/): the version command and each OS's capability
 // Layers, built on this host for any OS, with Effect's real Node services.
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, FileSystem, Layer, Option } from "effect";
@@ -103,7 +114,7 @@ describe("paths", () => {
         state: "/s/bercail",
         cache: "/c/bercail",
         worktrunkHelper: "/h/.config/worktrunk/herdr-layout.sh",
-        herdrLayout: "/h/.config/herdr-app/layouts/bercail.json",
+        herdrApp: "/h/.config/herdr-app",
       });
       expect(onLinuxJoin(onLinux.data, "install-mode")).toBe("/h/.local/share/bercail/install-mode");
     }),
@@ -120,7 +131,7 @@ describe("paths", () => {
         state: "F:\\Local\\bercail\\state",
         cache: "F:\\Local\\bercail\\cache",
         worktrunkHelper: undefined,
-        herdrLayout: undefined,
+        herdrApp: undefined,
       });
       expect(onWindowsJoin(onWindows.data, "install-mode")).toBe("F:\\Local\\bercail\\install-mode");
     }).pipe(
@@ -363,9 +374,9 @@ it("names the Linux distro by os-release's ID, linux without one, unknown with n
 describe("doctor", () => {
   const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
-  const POSIX_UNCHECKED =
-    "  unchecked  Herdr mods, keys, skills, bstack, desks, Entire and routines: not in this build yet";
+  const POSIX_UNCHECKED = "  unchecked  Herdr keys, skills, bstack, desks, Entire and routines: not in this build yet";
   const LAYOUT_OK = "  ok  Herdr layout bercail";
+  const MODS_OK = "  ok  Herdr mod bercail-desk";
 
   it.effect("on Windows reads config.toml from AppData, looks for git-wt, and has no shell block yet", () =>
     Effect.gen(function* () {
@@ -460,8 +471,12 @@ describe("doctor", () => {
     }),
   );
 
-  // A home with every tool, the shell block, config.toml and a Herdr layout
-  // that is no JSON: only herdr-layout.sh, left out, can fail doctor.
+  // The shipped mods in DIR, as install.sh deploys them.
+  const deployMods = (dir: string) =>
+    cpSync(join(import.meta.dirname, "../bercail/mods"), join(dir, "mods"), { recursive: true });
+
+  // A home with every tool, the shell block, config.toml, a Herdr layout that
+  // is no JSON and the mod files: only herdr-layout.sh, left out, can fail doctor.
   const healthyHome = () => {
     const home = mkdtempSync(join(process.env.HOME!, "doctor-"));
     const bin = join(home, "bin");
@@ -478,10 +493,12 @@ describe("doctor", () => {
     writeFileSync(join(home, ".config/bercail/config.toml"), '[layout]\nreview = "hunk"\n');
     mkdirSync(join(home, ".config/herdr-app/layouts"), { recursive: true });
     writeFileSync(join(home, ".config/herdr-app/layouts/bercail.json"), "{ not json");
+    deployMods(join(home, ".config/herdr-app"));
     return {
       home,
       bin,
       share,
+      herdr: join(home, ".config/herdr-app"),
       helper: join(home, ".config/worktrunk/herdr-layout.sh"),
       env: { HOME: home, SHELL: "/bin/zsh", PATH: bin },
     };
@@ -496,12 +513,13 @@ describe("doctor", () => {
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain(`  ok  wt (${bin}/wt)`);
       expect(lines).toContain(`  ok  hunk (${bin}/hunk) (configured review)`);
-      expect(lines.slice(-6)).toEqual([
+      expect(lines.slice(-7)).toEqual([
         "Integration:",
         `  ok  marker block in ${home}/.zshrc`,
         `  ok  ${home}/.config/bercail/config.toml (review=hunk diff)`,
         "  ok  herdr-layout.sh (not compared: installed from a release)",
         LAYOUT_OK,
+        MODS_OK,
         POSIX_UNCHECKED,
       ]);
     }),
@@ -565,11 +583,142 @@ describe("doctor", () => {
         const home = healthyHome();
         const line = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual([line, LAYOUT_OK, POSIX_UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-4)).toEqual([line, LAYOUT_OK, MODS_OK, POSIX_UNCHECKED]);
         expect(exit._tag === "Failure").toBe(!line.startsWith("  ok  "));
       }),
     );
   }
+
+  // TREE's bercail/REL holding BYTES, as install.sh ships a mod file.
+  const shipped = (tree: string, rel: string, bytes: string | Uint8Array) => {
+    mkdirSync(dirname(join(tree, "bercail", rel)), { recursive: true });
+    writeFileSync(join(tree, "bercail", rel), bytes);
+  };
+  // Name, what each home gets, and the mod lines between the layout's and the
+  // last; any but the summary fail doctor.
+  const modCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => ReadonlyArray<string>]> = [
+    [
+      "follow links to files, and name a dangling link and a folder in the list's order",
+      ({ home, herdr }) => {
+        const pane = join(herdr, "mods/bercail-pane/LICENSE-APACHE");
+        const shep = join(herdr, "mods/bercail-shep/mod.json");
+        rmSync(pane);
+        mkdirSync(pane);
+        rmSync(shep);
+        symlinkSync(join(home, "gone"), shep);
+        rmSync(join(herdr, "mods/bercail-desk/main.js"));
+        symlinkSync(join(home, "bin/hc"), join(herdr, "mods/bercail-desk/main.js"));
+        return [`  missing  Herdr mod file ${shep}`, `  missing  Herdr mod file ${pane}`];
+      },
+    ],
+    [
+      "compare bytes through EOF when the recorded source has a copy",
+      ({ home, share, herdr }) => {
+        const big = Buffer.alloc(200_000, "a");
+        const clone = sourceTree(join(home, "clone"), "");
+        shipped(clone, "mods/bercail-desk/main.js", Buffer.concat([big, Buffer.of(0xff)]));
+        writeFileSync(join(herdr, "mods/bercail-desk/main.js"), Buffer.concat([big, Buffer.of(0xfe)]));
+        shipped(clone, "mods/bercail-desk/mod.json", big);
+        writeFileSync(join(herdr, "mods/bercail-desk/mod.json"), big);
+        shipped(clone, "mods/bercail-shep/main.js", big);
+        writeFileSync(join(herdr, "mods/bercail-shep/main.js"), Buffer.concat([big, Buffer.of(0x0a)]));
+        writeFileSync(join(share, "source-path"), `${clone}\n`);
+        return [
+          `  stale  Herdr mod file ${herdr}/mods/bercail-desk/main.js (run: bercail update)`,
+          `  stale  Herdr mod file ${herdr}/mods/bercail-shep/main.js (run: bercail update)`,
+        ];
+      },
+    ],
+    [
+      "accept a link to the same 2 GiB source file",
+      ({ home, share, herdr }) => {
+        const clone = sourceTree(join(home, "clone"), "");
+        const copy = join(clone, "bercail/mods/bercail-desk/main.js");
+        shipped(clone, "mods/bercail-desk/main.js", "");
+        // Sparse, so nothing is written; past what readFile takes.
+        truncateSync(copy, 2 ** 31);
+        rmSync(join(herdr, "mods/bercail-desk/main.js"));
+        symlinkSync(copy, join(herdr, "mods/bercail-desk/main.js"));
+        writeFileSync(join(share, "source-path"), clone);
+        return [MODS_OK];
+      },
+    ],
+    [
+      "are compared with a curl install's release when no source is recorded",
+      ({ share, herdr }) => {
+        shipped(sourceTree(join(share, "release"), ""), "mods/bercail-agents/LICENSE-APACHE", "new\n");
+        return [`  stale  Herdr mod file ${herdr}/mods/bercail-agents/LICENSE-APACHE (run: bercail update)`];
+      },
+    ],
+  ];
+  for (const [name, arrange] of modCases) {
+    posixOnly(`Herdr mod files ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        const mods = arrange(home);
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        expect((yield* TestConsole.logLines).slice(-2 - mods.length)).toEqual([LAYOUT_OK, ...mods, POSIX_UNCHECKED]);
+        expect(exit._tag).toBe(mods[0] === MODS_OK ? "Success" : "Failure");
+      }),
+    );
+  }
+
+  // root reads a file of mode 000.
+  it.effect.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "Herdr mod files are stale when the clone's copy cannot be read",
+    () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        const clone = sourceTree(join(home.home, "clone"), "");
+        shipped(clone, "mods/bercail-pane/follow.js", readFileSync(join(home.herdr, "mods/bercail-pane/follow.js")));
+        chmodSync(join(clone, "bercail/mods/bercail-pane/follow.js"), 0);
+        writeFileSync(join(home.share, "source-path"), clone);
+        yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
+        expect((yield* TestConsole.logLines).slice(-2)).toEqual([
+          `  stale  Herdr mod file ${home.herdr}/mods/bercail-pane/follow.js (run: bercail update)`,
+          POSIX_UNCHECKED,
+        ]);
+      }),
+  );
+
+  posixOnly("reads a client's mode and release from the home reached through a symlink and ..", () =>
+    Effect.gen(function* () {
+      const { home, env, share, herdr } = healthyHome();
+      mkdirSync(join(home, "inner"));
+      mkdirSync(join(home, "alias"));
+      symlinkSync(join(home, "inner"), join(home, "alias/back"));
+      writeFileSync(join(share, "install-mode"), "client\n");
+      const rel = "mods/bercail-desk/main.js";
+      shipped(sourceTree(join(share, "release"), ""), rel, "older copy");
+      const client = { ...env, HOME: `${home}/alias/back/..`, HERDR_APP_CONFIG_DIR: herdr };
+      const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, client))));
+      expect((yield* TestConsole.logLines).slice(-4)).toEqual([
+        "Herdr app:",
+        LAYOUT_OK,
+        `  stale  Herdr mod file ${herdr}/${rel} (run: bercail update)`,
+        "  unchecked  Herdr keys and the backend: not in this build yet",
+      ]);
+      expect(exit._tag).toBe("Failure");
+    }),
+  );
+
+  posixOnly("says a client's Herdr mods are fine though hc is missing", () =>
+    Effect.gen(function* () {
+      const { bin, share, env } = healthyHome();
+      writeFileSync(join(share, "install-mode"), "client\n");
+      rmSync(join(bin, "hc"));
+      const failed = yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
+      expect(failed).toMatchObject({ _tag: "DoctorFailed" });
+      expect((yield* TestConsole.logLines).slice(-4)).toEqual([
+        "Herdr app:",
+        LAYOUT_OK,
+        MODS_OK,
+        "  unchecked  Herdr keys and the backend: not in this build yet",
+      ]);
+    }),
+  );
 
   posixOnly("finds the Herdr layout where the kernel resolves HERDR_APP_CONFIG_DIR: .. after a link", () =>
     Effect.gen(function* () {
@@ -578,9 +727,10 @@ describe("doctor", () => {
       mkdirSync(join(home, "real/inner"), { recursive: true });
       mkdirSync(join(home, "real/herdr/layouts"), { recursive: true });
       writeFileSync(join(home, "real/herdr/layouts/bercail.json"), "");
+      deployMods(join(home, "real/herdr"));
       symlinkSync(join(home, "real/inner"), join(home, "link"));
       yield* run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: `${home}/link/../herdr` })));
-      expect((yield* TestConsole.logLines).slice(-2)).toEqual([LAYOUT_OK, POSIX_UNCHECKED]);
+      expect((yield* TestConsole.logLines).slice(-3)).toEqual([LAYOUT_OK, MODS_OK, POSIX_UNCHECKED]);
     }),
   );
 
@@ -589,14 +739,16 @@ describe("doctor", () => {
       const { home, share, env } = healthyHome();
       writeFileSync(join(share, "install-mode"), "client\n");
       mkdirSync(join(home, "herdr/layouts/bercail.json"), { recursive: true });
+      deployMods(join(home, "herdr"));
       const dir = `${home}//.config/../herdr/`;
       const failed = yield* Effect.flip(run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: dir }))));
       expect(failed).toMatchObject({ _tag: "DoctorFailed" });
+      // No mod summary: it says the layout and the mods all pass.
       expect((yield* TestConsole.logLines).slice(-4)).toEqual([
         "",
         "Herdr app:",
         `  missing  Herdr layout ${dir}/layouts/bercail.json`,
-        "  unchecked  Herdr mods, keys and the backend: not in this build yet",
+        "  unchecked  Herdr keys and the backend: not in this build yet",
       ]);
     }),
   );

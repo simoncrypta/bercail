@@ -1,0 +1,97 @@
+// Bash's doctor reads source-path as a POSIX pathname. Keep the bytes:
+// decoding can strip a BOM or turn two different names into the same string.
+import { Buffer } from "node:buffer";
+import type { Stats } from "node:fs";
+import { constants } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
+import { Effect } from "effect";
+
+// test -f and -d: links followed, any failure false.
+const is = (path: Buffer, kind: (info: Stats) => boolean) => Effect.promise(() => stat(path).then(kind, () => false));
+const isFile = (path: Buffer) => is(path, (info) => info.isFile());
+const isDir = (path: Buffer) => is(path, (info) => info.isDirectory());
+const read = (path: Buffer) => Effect.promise(() => readFile(path).catch(() => undefined));
+// "$src/rel" as bash builds it: as written, not normalized.
+const under = (dir: Buffer, rel: string) => Buffer.concat([dir, Buffer.from(`/${rel}`)]);
+
+const CHUNK = 64 * 1024;
+
+// A short read is not necessarily EOF. Compare equal-sized blocks until it is.
+const fill = async (file: FileHandle, buf: Buffer) => {
+  let filled = 0;
+  while (filled < buf.length) {
+    const { bytesRead } = await file.read(buf, filled, buf.length - filled, null);
+    if (bytesRead === 0) {
+      break;
+    }
+    filled += bytesRead;
+  }
+  return filled;
+};
+
+// Compare the open files, not a previous stat of their names. O_NONBLOCK
+// prevents a hang if a regular file is replaced with a FIFO before open.
+const same = async (a: Buffer, b: Buffer) => {
+  let x: FileHandle | undefined;
+  let y: FileHandle | undefined;
+  try {
+    x = await open(a, constants.O_RDONLY | constants.O_NONBLOCK);
+    y = await open(b, constants.O_RDONLY | constants.O_NONBLOCK);
+    const [sx, sy] = [await x.stat({ bigint: true }), await y.stat({ bigint: true })];
+    if (!sx.isFile() || !sy.isFile()) {
+      return false;
+    }
+    if (sx.dev === sy.dev && sx.ino === sy.ino) {
+      return true;
+    }
+    const [bx, by] = [Buffer.alloc(CHUNK), Buffer.alloc(CHUNK)];
+    for (;;) {
+      const [nx, ny] = [await fill(x, bx), await fill(y, by)];
+      if (!bx.subarray(0, nx).equals(by.subarray(0, ny))) {
+        return false;
+      }
+      if (nx < CHUNK) {
+        return true;
+      }
+    }
+  } finally {
+    await Promise.all([x?.close(), y?.close()]);
+  }
+};
+
+// The tree the installed files came from, or none. DATA is bercail's share
+// folder, where source-path and a curl install's release are.
+export const installSource = Effect.fn(function* (data: string) {
+  const record = Buffer.from(`${data}/source-path`);
+  // $(<file): NUL bytes and the line breaks at the end dropped; empty when it
+  // cannot be read.
+  let src = Buffer.from(`${data}/release`);
+  if (yield* isFile(record)) {
+    const bytes = Buffer.from(((yield* read(record)) ?? Buffer.alloc(0)).filter((byte) => byte !== 0));
+    let end = bytes.length;
+    while (end > 0 && bytes[end - 1] === 0x0a) {
+      end--;
+    }
+    src = bytes.subarray(0, end);
+  }
+  const tree = src.length > 0 && (yield* isFile(under(src, "install.sh"))) && (yield* isDir(under(src, "config")));
+  return tree ? src : undefined;
+});
+
+// INSTALLED against SHIPPED, its copy in the source tree SRC, byte for byte.
+export const installedState = Effect.fn(function* (installed: string, src: Buffer | undefined, shipped: string) {
+  const path = Buffer.from(installed);
+  if (!(yield* isFile(path))) {
+    return "missing";
+  }
+  if (src === undefined) {
+    return "ok";
+  }
+  const copy = under(src, shipped);
+  if (!(yield* isFile(copy))) {
+    return "ok";
+  }
+  // cmp -s: a file that cannot be opened, read or closed differs.
+  return (yield* Effect.promise(() => same(copy, path).catch(() => false))) ? "ok" : "stale";
+});

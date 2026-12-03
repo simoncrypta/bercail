@@ -27,13 +27,13 @@ tool() {
   chmod +x "$BIN/$1"
 }
 
-# Both doctors. Bash's output through the Herdr layout, the last check the
-# port has, must be the compiled one's, less its last line, which says the
-# rest is not checked. Sets out and rc, the compiled one's.
+# Both doctors. Bash's output up to its Herdr keys, the first check the port
+# lacks, must be the compiled one's, less its last line, which says the rest
+# is not checked. Sets out and rc, the compiled one's.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk '{ print } /^  [a-z]+  Herdr layout / { exit }')" || true
+    awk '/^  [a-z]+  Herdr keys / { exit } { print }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -64,6 +64,8 @@ installed_helper() {
   mkdir -p "$HOME/.config/herdr-app/layouts"
   printf '{ not json' >"$BATS_TEST_TMPDIR/layout.json"
   ln -s "$BATS_TEST_TMPDIR/layout.json" "$HOME/.config/herdr-app/layouts/bercail.json"
+  cp -R "$ROOT/bercail/mods" "$HOME/.config/herdr-app/"
+  ln -sf "$ROOT/bercail/mods/bercail-pane/LICENSE" "$HOME/.config/herdr-app/mods/bercail-pane/LICENSE"
   cat >"$HOME/.config/bercail/config.toml" <<'EOF'
 [layout]
 review = "my-review --flag"
@@ -88,6 +90,8 @@ EOF
   printf '%s\n' "$src" >"$HOME/.local/share/bercail/source-path"
   if mkdir "$src" 2>/dev/null; then
     source_tree "$src" 'stale\n'
+    mkdir -p "$src/bercail/mods/bercail-desk"
+    printf 'stale\n' >"$src/bercail/mods/bercail-desk/mod.json"
     same_as_bash
     assert_eq 1 "$rc" "stale helper fails"
     assert_contains "$out" "  stale  herdr-layout.sh (run ./install.sh from $src)" "the name's bytes are printed unchanged"

@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through the Herdr layout on POSIX and config.toml on Windows.
+// Ported through the Herdr mod files on POSIX and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -8,7 +8,7 @@ import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
 import { Host, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
 import { problems, text, UserConfig } from "../platform/config.ts";
-import { helperState } from "../platform/posix/helper.ts";
+import { installedState, installSource } from "../platform/posix/installSource.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -16,6 +16,28 @@ class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}
 }
 
 const MARKER = "# >>> bercail";
+
+// lib/config.sh's HERDR_APP_MOD_FILES, in its order, under the Herdr app's
+// home. tests/doctor_compiled.bats fails when the two lists differ.
+const HERDR_APP_MOD_FILES = [
+  "mods/bercail-desk/main.js",
+  "mods/bercail-desk/mod.json",
+  "mods/bercail-shep/main.js",
+  "mods/bercail-shep/mod.json",
+  "mods/bercail-spaces/main.js",
+  "mods/bercail-spaces/mod.json",
+  "mods/bercail-spaces/LICENSE-APACHE",
+  "mods/bercail-agents/main.js",
+  "mods/bercail-agents/mod.json",
+  "mods/bercail-agents/LICENSE-APACHE",
+  "mods/bercail-review/main.js",
+  "mods/bercail-review/mod.json",
+  "mods/bercail-pane/main.js",
+  "mods/bercail-pane/mod.json",
+  "mods/bercail-pane/follow.js",
+  "mods/bercail-pane/LICENSE",
+  "mods/bercail-pane/LICENSE-APACHE",
+];
 
 // dep_min: the minimum lib/deps.json sets for a tool.
 const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? "";
@@ -139,36 +161,48 @@ const sections = Effect.gen(function* () {
   // doctor_helper. A source whose name is not UTF-8 is printed as its bytes,
   // as bash prints it.
   const helper = Effect.fn(function* (installed: string) {
-    const result = yield* helperState(installed, paths.data);
-    if (result.state === "missing") {
+    const src = yield* installSource(paths.data);
+    const state = yield* installedState(installed, src, "config/worktrunk/herdr-layout.sh");
+    if (state === "missing") {
       return yield* fail("  missing  herdr-layout.sh");
     }
-    if (result.state !== "stale") {
-      return yield* log(
-        `  ok  herdr-layout.sh${result.state === "uncompared" ? " (not compared: installed from a release)" : ""}`,
-      );
+    if (src === undefined || state !== "stale") {
+      return yield* log(`  ok  herdr-layout.sh${src === undefined ? " (not compared: installed from a release)" : ""}`);
     }
     const prefix = "  stale  herdr-layout.sh (run ./install.sh from ";
-    if (isUtf8(result.source)) {
+    if (isUtf8(src)) {
       // toString keeps a leading BOM, as bash does.
-      return yield* fail(`${prefix}${result.source.toString()})`);
+      return yield* fail(`${prefix}${src.toString()})`);
     }
     failed = true;
     const stdio = yield* Stdio.Stdio;
     // endOnDone false: the line ends doctor's stdout no more than a log does.
-    yield* Stream.make(prefix, result.source, ")\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
+    yield* Stream.make(prefix, src, ")\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
   });
 
-  // doctor_herdr_app's first line: test -f, so a link to a file counts and the
-  // JSON is not read.
-  const layout = Effect.fn(function* (file: string) {
-    const info = yield* fs.stat(file).pipe(Effect.option);
-    yield* Option.isSome(info) && info.value.type === "File"
-      ? log("  ok  Herdr layout bercail")
-      : fail(`  missing  Herdr layout ${file}`);
+  // doctor_herdr_app up to its keys, in DIR as bash spells it. test -f, so a
+  // link to a file counts and the layout's JSON is not read. The mod summary
+  // says only that the layout and every mod file pass.
+  const herdr = Effect.fn(function* (dir: string) {
+    const layout = `${dir}/layouts/bercail.json`;
+    const info = yield* fs.stat(layout).pipe(Effect.option);
+    let healthy = Option.isSome(info) && info.value.type === "File";
+    yield* healthy ? log("  ok  Herdr layout bercail") : fail(`  missing  Herdr layout ${layout}`);
+    const src = yield* installSource(paths.data);
+    for (const rel of HERDR_APP_MOD_FILES) {
+      const dest = `${dir}/${rel}`;
+      const state = yield* installedState(dest, src, `bercail/${rel}`);
+      if (state !== "ok") {
+        healthy = false;
+        yield* fail(`  ${state}  Herdr mod file ${dest}${state === "stale" ? " (run: bercail update)" : ""}`);
+      }
+    }
+    if (healthy) {
+      yield* log("  ok  Herdr mod bercail-desk");
+    }
   });
 
-  const uncheckedHerdr = paths.herdrLayout === undefined ? "the Herdr app" : "Herdr mods, keys";
+  const uncheckedHerdr = paths.herdrApp === undefined ? "the Herdr app" : "Herdr keys";
 
   // read_layout_review: hunk is hunk diff.
   const configuredReview = setting("layout", "review") ?? "tuicr";
@@ -183,9 +217,9 @@ const sections = Effect.gen(function* () {
       yield* present(cmd);
     }
     yield* log("");
-    if (paths.herdrLayout !== undefined) {
+    if (paths.herdrApp !== undefined) {
       yield* log("Herdr app:");
-      yield* layout(paths.herdrLayout);
+      yield* herdr(paths.herdrApp);
     }
     yield* log(`  unchecked  ${uncheckedHerdr} and the backend: not in this build yet`);
     return failed;
@@ -232,8 +266,8 @@ const sections = Effect.gen(function* () {
   if (paths.worktrunkHelper !== undefined) {
     yield* helper(paths.worktrunkHelper);
   }
-  if (paths.herdrLayout !== undefined) {
-    yield* layout(paths.herdrLayout);
+  if (paths.herdrApp !== undefined) {
+    yield* herdr(paths.herdrApp);
   }
   yield* log(`  unchecked  ${uncheckedHerdr}, skills, bstack, desks, Entire and routines: not in this build yet`);
   return failed;

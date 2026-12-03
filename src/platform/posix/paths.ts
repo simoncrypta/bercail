@@ -15,15 +15,16 @@ export const PathsPosix = Layer.effect(
     // must reach the kernel unresolved.
     const herdr = yield* Config.String("HERDR_APP_CONFIG_DIR").pipe(Config.withDefault(`${home}/.config/herdr-app`));
     return Paths.of({
-      join: posix.join,
+      // Append child names without resolving .. before the kernel follows links.
+      join: (...parts) => parts.join("/"),
       home,
       config: posix.join(home, ".config/bercail"),
       configFile: posix.join(home, ".config/bercail/config.toml"),
-      data: posix.join(home, ".local/share/bercail"),
+      data: `${home}/.local/share/bercail`,
       state: posix.join(state, "bercail"),
       cache: posix.join(cache, "bercail"),
       worktrunkHelper: posix.join(home, ".config/worktrunk/herdr-layout.sh"),
-      herdrLayout: `${herdr}/layouts/bercail.json`,
+      herdrApp: herdr,
     });
   }),
 );
