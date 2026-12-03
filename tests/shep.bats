@@ -375,7 +375,7 @@ EOF
 @test "the shep usage names every subcommand" {
   local out
   out="$(shep unknown </dev/null 2>&1)" && fail "an unknown subcommand passed"
-  [[ "$out" == 'bercail shep: usage: bercail shep run | status | runtime | task dispatch (JSON stdin) | bg --issue ID [--cwd DIR] | discuss Qn@rev | repos [--json] | brief ISSUE [--repo DIR] [--budget CHARS] | board | queue [--repo DIR] [--json] | remember "RULE" [--scope SCOPE] | forget N | list | mistake KEY "WHAT" [--group ID] [--repo DIR] [--issue ID] | mistake group ID "NAME" --against process|tool|conduct [KEY...] | mistake list | diagram [FILE] | questions [--json [--all]] | question create|revise|reply|answer|withdraw|get|check|thread|panel|expire|waiting|discuss|closed|push-approval|policy-trust' ]] \
+  [[ "$out" == 'bercail shep: usage: bercail shep run | status | runtime | task dispatch (JSON stdin) | bg --issue ID [--cwd DIR] | discuss Qn@rev | repos [--json] | brief ISSUE [--repo DIR] [--budget CHARS] | board | queue [--repo DIR] [--json] | remember "RULE" [--scope SCOPE] | forget N | list | mistake KEY "WHAT" [--group ID] [--repo DIR] [--issue ID] | mistake group ID "NAME" --against process|tool|conduct [KEY...] | mistake list | diagram [FILE] | pick | questions [--json [--all]] | question create|revise|reply|answer|withdraw|get|check|thread|panel|expire|waiting|discuss|closed|push-approval|policy-trust' ]] \
     || fail "shep usage: $out"
 }
 
@@ -618,6 +618,28 @@ EOF
   [[ "$status" == 1 && "$output" == *'usage: bercail shep questions [--json [--all]]'* ]] || fail "typo: $output"
 }
 
+@test "shep pick answers a card from a person's terminal, and refuses a pipe or an agent's shell" {
+  local repo="$BATS_TEST_TMPDIR/repo" out
+  need node
+  script -qec true /dev/null >/dev/null 2>&1 || skip "no util-linux script for a pty"
+  reset
+  git init -q "$repo"
+  jq -n --arg repo "$repo" '{requestId:"plan", kind:"planning", prompt:"Which desk first?",
+    options:["auth","search"], origin:{event:"chat", session:"shep-1", entry:null}, repo:$repo, issue:null,
+    topic:"plan", desk:null, base:null, action:null}' | shep question create >/dev/null || fail "create"
+  # An agent's shell: no terminal, or Pi's variable on one. Nothing reaches the ledger.
+  run env -u PI_CODING_AGENT -u BERCAIL_ROLE "$ROOT/bin/bercail" shep pick <<<$'1\n1\n'
+  [[ "$status" == 1 && "$output" == *"bercail shep pick is the person's, at a terminal; run it in a terminal"* ]] || fail "pipe: $output"
+  out="$(printf '1\n1\n' | PI_CODING_AGENT=true script -qec "$ROOT/bin/bercail shep pick" /dev/null)" || true
+  [[ "$out" == *"this shell has PI_CODING_AGENT set, so it is an agent's"* ]] || fail "agent: $out"
+  shep questions --json | jq -e '[.pending[].status] == ["pending"]' >/dev/null || fail "an agent's pick reached the ledger"
+  # The person: card 1, choice 2, and it is in the ledger as the terminal picker.
+  out="$(printf '1\n2\n' | env -u PI_CODING_AGENT -u BERCAIL_ROLE script -qec "$ROOT/bin/bercail shep pick" /dev/null)" || fail "pick: $out"
+  [[ "$out" == *'Recorded "search" as the terminal picker.'* && "$out" == *"nothing waits on you"* ]] || fail "pick: $out"
+  shep questions --json --all | jq -e '.questions[0].answer | .choice == "search" and .source == "terminal picker"' >/dev/null \
+    || fail "ledger: $(shep questions --json --all)"
+}
+
 @test "[shep] decision_timeout sets a reversible question's deadline, in the helper and in Shep's Pi" {
   local repo="$BATS_TEST_TMPDIR/repo" out
   need node
@@ -654,7 +676,7 @@ EOF
   reset
   rm -rf "$SHARE"
   INSTALL_SRC="$ROOT" bash -c 'set -euo pipefail; for l in common config bstack shep; do source "$1/lib/$l.sh"; done; deploy_shep' _ "$ROOT" >/dev/null
-  for rel in SHEP.md BACKGROUND.md pi/inbox.ts pi/compaction.ts pi/questions.ts pi/question-commands.ts pi/question-target.ts pi/question-cli.ts pi/discuss.ts pi/land-chain.ts; do
+  for rel in SHEP.md BACKGROUND.md pi/inbox.ts pi/compaction.ts pi/questions.ts pi/question-commands.ts pi/question-target.ts pi/question-cli.ts pi/discuss.ts pi/land-chain.ts pi/picker.ts; do
     cmp -s "$ROOT/shep/$rel" "$SHARE/$rel" || fail "deploy did not install shep/$rel"
   done
 }

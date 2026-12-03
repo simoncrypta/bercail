@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import {
@@ -30,6 +32,7 @@ import {
   writePolicyTrust,
 } from "./question-target.ts";
 import { sweepLand, tellLand } from "./land-chain.ts";
+import { CLEAR_STATUS, terminalPicker } from "./picker.ts";
 import {
   approvePush,
   close,
@@ -79,6 +82,10 @@ async function main() {
     result = store.snapshot().questions.find((q) => tokenOf(q) === args[0]);
     if (!result) throw new Error("unknown question revision");
   } else if (op === "panel") result = await panel(store, state);
+  else if (op === "pick") {
+    if (args.length) throw new Error("pick takes no arguments: it lists the cards and asks");
+    return await pickOnTerminal(store, state);
+  }
   // What Shep's runtime runs on its timer: records the defaults that are due, then sweeps
   // the land chains (a pick with no worker, a worker gone, a result not told).
   else if (op === "expire") {
@@ -276,7 +283,7 @@ async function main() {
     }
   } else
     throw new Error(
-      "usage: question-cli.ts list | json | pending | get Qn@revision | waiting | panel | expire | create | revise | reply | answer | withdraw | guard-create | land-create | land-result | thread TOPIC | check Qn@revision | discuss Qn@revision | closed Qn@revision OPENING | push-approval DIR REMOTE REFSPEC... | policy-trust Qn@revision | guard-default Qn@revision TICKET | guard-claim Qn@revision TICKET | land-claim Qn@revision | land-step Qn@revision STEP [DETAIL] | land-check Qn@revision [COMMIT [--landed]] | land-tell Qn@revision",
+      "usage: question-cli.ts list | json | pending | get Qn@revision | waiting | panel | pick | expire | create | revise | reply | answer | withdraw | guard-create | land-create | land-result | thread TOPIC | check Qn@revision | discuss Qn@revision | closed Qn@revision OPENING | push-approval DIR REMOTE REFSPEC... | policy-trust Qn@revision | guard-default Qn@revision TICKET | guard-claim Qn@revision TICKET | land-claim Qn@revision | land-step Qn@revision STEP [DETAIL] | land-check Qn@revision [COMMIT [--landed]] | land-tell Qn@revision",
     );
   console.log(JSON.stringify(result));
 }
@@ -431,6 +438,52 @@ async function panel(store: QuestionStore, state: string) {
     });
   }
   return { state, at: new Date().toISOString(), cards };
+}
+
+// The terminal picker, for a person at a terminal only. The guard refuses it to every agent;
+// this refuses what no person's terminal looks like: no terminal on either end (an agent's
+// shell tool), or an agent's environment.
+async function pickOnTerminal(store: QuestionStore, state: string) {
+  const agent = ["PI_CODING_AGENT", "BERCAIL_ROLE"].find((key) => process.env[key]);
+  if (agent || !process.stdin.isTTY || !process.stdout.isTTY)
+    throw new Error(
+      `bercail shep pick is the person's, at a terminal${agent ? `; this shell has ${agent} set, so it is an agent's` : "; run it in a terminal, not a pipe"}`,
+    );
+  // Ctrl-C, a closed terminal or a kill: the status goes with the picker.
+  for (const signal of ["SIGINT", "SIGHUP", "SIGTERM"] as const)
+    process.once(signal, () => {
+      try {
+        process.stdout.write(CLEAR_STATUS);
+      } finally {
+        process.exit(128 + os.constants.signals[signal]);
+      }
+    });
+  const rl = createInterface({ input: process.stdin, terminal: false });
+  const lines = rl[Symbol.asyncIterator]();
+  try {
+    await terminalPicker(
+      {
+        state,
+        load: () => panel(store, state),
+        names: (ids) => spaceNames(state, ids, Date.now()),
+        // The panel's 30 s, halved: a card's countdown is in minutes.
+        every: Number(process.env.BERCAIL_SHEP_PICK_POLL_MS) || 15000,
+      },
+      {
+        width: Math.min(process.stdout.columns || 80, 100),
+        write: (text) => process.stdout.write(text),
+        read: async () => {
+          const next = await lines.next();
+          // An arrow or the phone's Esc reaches a line as an escape sequence: it is no key here.
+          // eslint-disable-next-line no-control-regex
+          return next.done ? null : next.value.replace(/\x1b(\[[0-9;?]*[ -/]*[@-~]|O.|.)?/g, "");
+        },
+      },
+    );
+  } finally {
+    rl.close();
+    process.stdout.write(CLEAR_STATUS);
+  }
 }
 
 // How far a shipped land card's chain got: picked and waiting for its worker, or its

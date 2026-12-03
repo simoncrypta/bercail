@@ -3424,10 +3424,37 @@ test("Shep's question ledger, the answer command and typing for the person are n
       blocked(fake, input, /Typing or clicking for the person/);
   }
   allowed(`bercail shep question create <<<'{}'`, shep);
+  allowed("bercail shep questions --json", shep);
   allowed("bercail routine list --json", shep);
   allowed("bercail routine pause cleanup", shep);
   allowed("hyprctl monitors", tui);
   allowed("hyprctl dispatch workspace 2", tui);
+});
+
+test("the terminal picker is refused to every agent: Shep, a background Shep, a desk, Discuss and the bstack roles", () => {
+  const roles = ["shep", "shep-bg", "", "discuss", "builder", "judge", "autopilot"];
+  for (const role of roles)
+    for (const input of [
+      { ...tui, role },
+      { ...headless, role },
+    ])
+      for (const command of [
+        "bercail shep pick",
+        "~/.local/bin/bercail shep pick",
+        "env FOO=1 bercail shep pick",
+        "bash -c 'bercail shep pick'",
+        "printf '1\\ny\\n' | bercail shep pick",
+        "script -qc 'bercail shep pick' /dev/null",
+        "hc run --bg --name p -- bercail shep pick",
+        "bercail shep question pick",
+        "node ~/.local/share/bercail/shep/pi/question-cli.ts pick",
+      ])
+        blocked(command, input, /terminal picker/);
+  // Text the guard cannot read is refused when it names the picker.
+  blocked("case x; in *) bercail shep pick;; esac", tui, /Write the body to a file/);
+  allowed("case x; in *) echo hi;; esac", tui);
+  allowed("bercail shep questions", tui);
+  allowed("bercail shep question panel", { ...tui, role: "shep" });
 });
 
 test("the guard adds no tool of its own: publishing goes through the policy and its ask", () => {

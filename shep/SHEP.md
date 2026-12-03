@@ -435,8 +435,9 @@ another terminal. When the helper refuses:
 - A revise or withdraw on a closed question: reload. Ask a new question only
   if the decision is still needed.
 
-The person answers with the panel's picker or `/pick` in Discuss. An answer
-from `panel picker` or `discuss picker` is their decision, an LGTM included:
+The person answers with the panel's picker, `/pick` in Discuss, or
+`bercail shep pick` on a terminal (their phone). An answer from `panel picker`,
+`discuss picker` or `terminal picker` is their decision, an LGTM included:
 a local record they accepted as theirs, not proof of identity.
 For either a picker event or a timeout default, check the event against your
 question state and run `bercail shep question check Qn@rev` again. Report
@@ -468,8 +469,8 @@ its desk warnings. Act once, only while fresh and under every other rule.
   authorizes no write: no delete, close, push or cleanup. Until the person
   says OK, it is never an LGTM: no `--reviewed-by`. If the person closes
   Discuss on it disagreeing, undo it or ask again.
-- An OK on a default (an event with `confirmed: true`, from `panel picker` or
-  `discuss picker`) makes it the person's pick, with the full weight of one:
+- An OK on a default (an event with `confirmed: true`, from `panel picker`,
+  `discuss picker` or `terminal picker`) makes it the person's pick, with the full weight of one:
   an LGTM where the card asked for one. If you already acted on the
   default, keep that and never do it again; if not (its event can arrive
   after the OK), act on it once as their pick while the check is fresh. Say

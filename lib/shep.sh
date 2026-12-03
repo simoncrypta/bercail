@@ -16,7 +16,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/shep-context.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/scratch.sh"
 
 SHEP_SKILLS=(handoff desk-restore how why unslop describe)
-SHEP_USAGE="usage: bercail shep run | status | runtime | task dispatch (JSON stdin) | bg --issue ID [--cwd DIR] | discuss Qn@rev | repos [--json] | brief ISSUE [--repo DIR] [--budget CHARS] | board | queue [--repo DIR] [--json] | remember \"RULE\" [--scope SCOPE] | forget N | list | mistake KEY \"WHAT\" [--group ID] [--repo DIR] [--issue ID] | mistake group ID \"NAME\" --against process|tool|conduct [KEY...] | mistake list | diagram [FILE] | questions [--json [--all]] | question create|revise|reply|answer|withdraw|get|check|thread|panel|expire|waiting|discuss|closed|push-approval|policy-trust"
+SHEP_USAGE="usage: bercail shep run | status | runtime | task dispatch (JSON stdin) | bg --issue ID [--cwd DIR] | discuss Qn@rev | repos [--json] | brief ISSUE [--repo DIR] [--budget CHARS] | board | queue [--repo DIR] [--json] | remember \"RULE\" [--scope SCOPE] | forget N | list | mistake KEY \"WHAT\" [--group ID] [--repo DIR] [--issue ID] | mistake group ID \"NAME\" --against process|tool|conduct [KEY...] | mistake list | diagram [FILE] | pick | questions [--json [--all]] | question create|revise|reply|answer|withdraw|get|check|thread|panel|expire|waiting|discuss|closed|push-approval|policy-trust"
 
 shep_state_dir() {
   printf '%s/bercail/shep' "${XDG_STATE_HOME:-$HOME/.local/state}"
@@ -461,7 +461,7 @@ shep_bg() {
 # Install Shep's package: its rules, the background Shep's brief, and Pi extensions.
 deploy_shep() {
   local share rel
-  local -a pi=(background.ts inbox.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts)
+  local -a pi=(background.ts inbox.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts picker.ts)
   share="$(shep_share_dir)"
   # pi/ holds only what this installs, so a file a release dropped goes with it.
   prune_for_deploy "$share/pi" "${pi[@]}"
@@ -533,6 +533,8 @@ cmd_shep() {
     list) shift; shep_list "$@" ;;
     mistake) shift; shep_mistake "$@" ;;
     diagram) shift; shep_diagram "$@" ;;
+    # The person's terminal picker for the Decisions cards; the guard refuses it to agents.
+    pick) shift; shep_question pick "$@" ;;
     # --json is what waits on the person; --json --all the whole ledger.
     questions) shift
       case "$#:${1:-}:${2:-}" in

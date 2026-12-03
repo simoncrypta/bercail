@@ -179,6 +179,8 @@ const trustAsk =
 const protectedFile = "This file decides what bercail's guard lets through. Ask the person to edit it.";
 const answerCommand =
   "Answering one of Shep's questions is the person's pick, on a Decisions card or in Discuss. Leave it to them.";
+const pickCommand =
+  "The terminal picker (bercail shep pick) is the person's, at their own terminal: it answers Shep's Decisions cards as them. Leave it to them.";
 const routineAsk = "A request about a routine is the person's, sent from the Routines panel. Leave it to them.";
 const configEditRefused =
   "config.toml is the person's: only Shep changes it, on a Decisions card they answer. Say in your report what should change (bercail config set <section> <key> <value>, or bercail routine enable <name>), and Shep asks.";
@@ -1563,6 +1565,14 @@ function pushFacts(args: string[]): PushFacts {
 
 function shellScript(words: string[]): string | undefined {
   const cmd = words[0];
+  // util-linux script runs -c's command in $SHELL on a new terminal; its one operand is the
+  // log file, so -c may come after it.
+  if (cmd === "script")
+    for (let i = 1; i < words.length && words[i] !== "--"; i++) {
+      const word = words[i];
+      if (word.startsWith("--command=")) return word.slice(10);
+      if (word === "--command" || shortCluster(word)?.includes("c")) return words[i + 1];
+    }
   if (cmd !== "bash" && cmd !== "sh" && cmd !== "dash" && cmd !== "eval") return undefined;
   // eval joins its words with spaces and runs that, after an optional --.
   if (cmd === "eval") return words.slice(words[1] === "--" ? 2 : 1).join(" ") || undefined;
@@ -2331,6 +2341,15 @@ function runsGuardAsk(words: string[]): boolean {
   return false;
 }
 
+// bercail shep pick, or the question helper's pick: the person's picker on a terminal.
+function runsPicker(words: string[]): boolean {
+  const plain = plainWords(words);
+  return (
+    questionOp(words, "pick") ||
+    plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "shep" && plain[i + 2] === "pick")
+  );
+}
+
 // bercail routine ask: the person's request to Shep, which only the Routines panel sends.
 function isRoutineAsk(words: string[]): boolean {
   const plain = plainWords(words);
@@ -2495,7 +2514,7 @@ function protectedTarget(
 const refusalTriggers = new RegExp(
   [
     String.raw`\b(git|gh|gt|origin|entire(-brain|-graph)?|push|op|basecamp|wtype|ydotool|dotoolc?|xdotool|evemu-\w+|hyprctl|uinput|sudo(edit)?|doas|pkexec|run0|wrangler)\b|--remote\b`,
-    String.raw`question\s+answer|policy\s+trust|bercail\s+(todo|config\s+(set|unset)|routine\s+(enable|disable))`,
+    String.raw`question\s+(answer|pick)|shep\s+pick|policy\s+trust|bercail\s+(todo|config\s+(set|unset)|routine\s+(enable|disable))`,
     String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|(handoffs|retired)\.jsonl|bercail/shep`,
   ].join("|"),
 );
@@ -3913,6 +3932,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     decision = worse(decision, decideSpaceClose(words, here));
     decision = worse(decision, decideJob(words, here));
     if (questionOp(words, "answer")) decision = worse(decision, block(answerCommand));
+    if (runsPicker(words)) decision = worse(decision, block(pickCommand));
     if (questionOp(words, "push-approval")) decision = worse(decision, block(pushApprovalCommand));
     if (isRoutineAsk(words)) decision = worse(decision, block(routineAsk));
     if (["guard-create", "guard-default", "guard-claim"].some((op) => questionOp(words, op)) || runsGuardAsk(words))

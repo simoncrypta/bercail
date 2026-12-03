@@ -177,9 +177,11 @@ export interface PushClaim {
   /** <commit hash>:<full ref>, as the push sent them. */
   refspecs: string[];
 }
-/** Who recorded an answer: the person's pick on a card or in a Discuss branch. */
-export const ANSWER_SOURCES = ["panel picker", "discuss picker"] as const;
-/** The only answers that approve a push: an agent can type into a Discuss terminal (hc send), not click the panel. */
+/** Who recorded an answer: the person's pick on a card, in a Discuss branch, or in
+ * `bercail shep pick` on a terminal. */
+export const ANSWER_SOURCES = ["panel picker", "discuss picker", "terminal picker"] as const;
+/** The only answers that approve a push, or answer a guard or land card: an agent can type into
+ * a terminal (hc send, hc keys), the Discuss branch's or the terminal picker's, not click the panel. */
 export const PUSH_SOURCE: (typeof ANSWER_SOURCES)[number] = "panel picker";
 /** The ledger's own answer: no pick by the deadline, so Shep's recommendation. Never the person's. */
 export const DEFAULT_SOURCE = "default after timeout";
