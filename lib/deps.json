@@ -169,7 +169,7 @@
     "source": "npm:vite-plus",
     "min": null,
     "why": null,
-    "known": "1.8.0",
+    "known": "1.9.0",
     "pinned_in": ["package.json:\"vite-plus\""],
     "notes": "An exact pin. package.json's vite override names the @voidzero-dev/vite-plus-core that vite-plus depends on (npm view vite-plus@<version> dependencies.vite); from 1.7.0 its version follows the bundled Vite's, not vite-plus's."
   },
