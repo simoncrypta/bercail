@@ -84,6 +84,8 @@ async function body(run: string): Promise<void> {
   symlinkSync(PI, join(binp, "pi"));
   // The question commands run on Node, installed with Pi.
   symlinkSync(process.execPath, join(binp, "node"));
+  // Shep's follower keeper asks hc for bercail-notify: never the real Herdr core.
+  writeFileSync(join(binp, "hc"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const share = join(home, ".local/share/bercail/shep");
   copyFileSync(join(ROOT, "shep/SHEP.md"), join(share, "SHEP.md"));
   // `bercail shep run` loads the desk extension from the install (lib/shep.sh).
@@ -93,7 +95,14 @@ async function body(run: string): Promise<void> {
     join(home, ".local/share/bercail/pi-extensions/bercail-desk.ts"),
   );
   copyFileSync(join(ROOT, "shep/pi/inbox.ts"), join(share, "pi/inbox.ts"));
-  for (const file of ["compaction.ts", "questions.ts", "question-commands.ts", "question-target.ts", "question-cli.ts"])
+  for (const file of [
+    "follower.ts",
+    "compaction.ts",
+    "questions.ts",
+    "question-commands.ts",
+    "question-target.ts",
+    "question-cli.ts",
+  ])
     copyFileSync(join(ROOT, "shep/pi", file), join(share, "pi", file));
   // bstack's lead: the fake model, as lead.json names a model and its extensions.
   writeFileSync(

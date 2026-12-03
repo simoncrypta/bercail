@@ -80,8 +80,8 @@ notify_desk_info() {
 }
 
 # The desk follower (bercail notify run, the hidden hc terminal bercail-notify)
-# keeps running the bercail it started with. After an update, end it; the desk
-# mod starts the new one within a minute. The follower is --rm, so `hc kill`
+# keeps running the bercail it started with. After an update, end it; Shep or
+# the desk mod starts the new one within a minute. The follower is --rm, so `hc kill`
 # exits not_found once it's gone: check, don't trust the code.
 _notify_follower_live() {
   "${HC_BIN:-hc}" get bercail-notify --json 2>/dev/null </dev/null | jq -e '.state == "live"' >/dev/null 2>&1
@@ -99,7 +99,7 @@ notify_restart_follower() {
 }
 
 # Pi's argv for Shep, into SHEP_PI_ARGV: the lead's model and extensions from
-# bstack (lead.json), Shep's rules and start context, its inbox
+# bstack (lead.json), Shep's rules and start context, its inbox, follower
 # and compaction extensions, and its own session folder. No context files: the
 # person's global Pi persona and any AGENTS.md stay out of Shep. --approve
 # trusts the workspace, a folder only bercail writes, so Pi loads its
@@ -122,7 +122,7 @@ shep_pi_argv() {
       [[ -n "$ext" ]] && SHEP_PI_ARGV+=(-e "$ext")
     done < <(jq -r '. as $a | range(0; length) | select($a[.] == "-e") | $a[. + 1]' "$lead" 2>/dev/null || true)
   fi
-  SHEP_PI_ARGV+=(-e "${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi-extensions/bercail-desk.ts" -e "$share/pi/inbox.ts" -e "$share/pi/compaction.ts" -e "$share/pi/question-commands.ts" --append-system-prompt "$share/SHEP.md"
+  SHEP_PI_ARGV+=(-e "${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi-extensions/bercail-desk.ts" -e "$share/pi/inbox.ts" -e "$share/pi/follower.ts" -e "$share/pi/compaction.ts" -e "$share/pi/question-commands.ts" --append-system-prompt "$share/SHEP.md"
     --append-system-prompt "$state/context.md" --no-context-files --no-skills --approve
     --session-dir "$state/pi-sessions" --continue --name Shep)
   if omarchy_pi_theme_in "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"; then
@@ -461,7 +461,7 @@ shep_bg() {
 # Install Shep's package: its rules, the background Shep's brief, and Pi extensions.
 deploy_shep() {
   local share rel
-  local -a pi=(background.ts inbox.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts picker.ts)
+  local -a pi=(background.ts inbox.ts follower.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts picker.ts)
   share="$(shep_share_dir)"
   # pi/ holds only what this installs, so a file a release dropped goes with it.
   prune_for_deploy "$share/pi" "${pi[@]}"

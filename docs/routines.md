@@ -93,7 +93,7 @@ Without `flock` (macOS has none by default), `bercail routine run` refuses and s
 
 ## The scheduler
 
-`bercail routine loop` runs `bercail routine tick` every minute, in a hidden hc terminal, `bercail-routines`. It is kept running the way the [notify follower](shep.md#desk-events) is:
+`bercail routine loop` runs `bercail routine tick` every minute, in a hidden hc terminal, `bercail-routines`. It is kept running much as the [notify follower](shep.md#the-follower) is:
 
 - The desk mod checks it every minute while a Herdr window is open, and starts it with `hc run --bg --no-parent --no-notify --rm`, labelled `bercail.role=routines`, on the [`[herdr] backend`](config.md#bercail-on-another-machine) when one is set. A client laptop runs no routines of its own.
 - The boot path, `bercail desk restore --boot`, starts it once the Herdr core is up, so a backend with no window open still runs its routines.

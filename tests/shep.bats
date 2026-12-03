@@ -99,7 +99,7 @@ EOF
   grep -qx "pi cwd=$STATE/workspace inbox=$STATE/inbox role=shep anthropic=unset discuss=" "$LOG" || fail "Pi env: $(grep '^pi cwd' "$LOG")"
   args="$(sed -n 's/^pi-arg //p' "$LOG" | tr '\n' ' ')"
   for want in "--model fake/lead:high" "-e npm:pi-claude-bridge@0.12.0" "-e /x/fallback.ts" "-e $SHARE/pi/inbox.ts" \
-    "-e $SHARE/pi/compaction.ts" "-e $SHARE/pi/question-commands.ts" "--append-system-prompt $SHARE/SHEP.md" "--append-system-prompt $STATE/context.md" \
+    "-e $SHARE/pi/follower.ts" "-e $SHARE/pi/compaction.ts" "-e $SHARE/pi/question-commands.ts" "--append-system-prompt $SHARE/SHEP.md" "--append-system-prompt $STATE/context.md" \
     "--no-context-files" "--approve" "--session-dir $STATE/pi-sessions" "--continue" \
     "--skill $HOME/.agents/skills/handoff" "--skill $HOME/.agents/skills/describe"; do
     [[ "$args" == *"$want "* ]] || fail "Pi argv lacks '$want': $args"
@@ -676,7 +676,7 @@ EOF
   reset
   rm -rf "$SHARE"
   INSTALL_SRC="$ROOT" bash -c 'set -euo pipefail; for l in common config bstack shep; do source "$1/lib/$l.sh"; done; deploy_shep' _ "$ROOT" >/dev/null
-  for rel in SHEP.md BACKGROUND.md pi/inbox.ts pi/compaction.ts pi/questions.ts pi/question-commands.ts pi/question-target.ts pi/question-cli.ts pi/discuss.ts pi/land-chain.ts pi/picker.ts; do
+  for rel in SHEP.md BACKGROUND.md pi/inbox.ts pi/follower.ts pi/compaction.ts pi/questions.ts pi/question-commands.ts pi/question-target.ts pi/question-cli.ts pi/discuss.ts pi/land-chain.ts pi/picker.ts; do
     cmp -s "$ROOT/shep/$rel" "$SHARE/$rel" || fail "deploy did not install shep/$rel"
   done
 }

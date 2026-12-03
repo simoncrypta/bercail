@@ -32,7 +32,7 @@ Post-install CLI (bercail):
   reconfigure   Refresh skills from config.toml (not a full redeploy)
   dry-run       Show planned actions without changes
   uninstall     Remove marker block and managed files
-  notify        run: the desk follower that feeds Shep's inbox (the desk mod starts it)
+  notify        run: the desk follower that feeds Shep's inbox (Shep and the desk mod start it)
   shep          Shep, the orchestrator on Pi: status (queued, awaiting persistence, persisted) | run |
                 Each ISSUE or ID below is a beads id, or trail:N in an Entire repo (bercail job).
                 bg --issue ID [--cwd DIR] (waits and reports: bash under the guard, no commit, push or edit) |

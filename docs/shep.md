@@ -106,7 +106,7 @@ When the terminal closes or `bercail shep run` gets `SIGHUP`, `SIGINT` or `SIGTE
 
 ## Shep on Pi
 
-Shep runs in `~/.local/state/bercail/shep/workspace`, with sessions in `pi-sessions/` beside it, and continues the most recent session at each start (`pi --continue`). It uses bstack's lead model, extensions and logins (`~/.local/share/bercail/pi/lead.json`). Its rules and [start context](#what-shep-knows) go in with `--append-system-prompt`, and it loads no context files, so your global Pi `AGENTS.md` is untouched. Its extensions include the desk's `bercail-desk.ts`, `inbox.ts` ([desk events](#desk-events)), `compaction.ts` ([compaction](#compaction)) and `question-commands.ts` ([questions](#targeted-questions)). It gets the `handoff`, `desk-restore`, `how`, `why`, `unslop` and `describe` skills that are installed, and needs `pi` on the PATH (`bercail bstack setup`).
+Shep runs in `~/.local/state/bercail/shep/workspace`, with sessions in `pi-sessions/` beside it, and continues the most recent session at each start (`pi --continue`). It uses bstack's lead model, extensions and logins (`~/.local/share/bercail/pi/lead.json`). Its rules and [start context](#what-shep-knows) go in with `--append-system-prompt`, and it loads no context files, so your global Pi `AGENTS.md` is untouched. Its extensions include the desk's `bercail-desk.ts`, `inbox.ts` ([desk events](#desk-events)), `follower.ts` (keeps [the follower](#the-follower) running), `compaction.ts` ([compaction](#compaction)) and `question-commands.ts` ([questions](#targeted-questions)). It gets the `handoff`, `desk-restore`, `how`, `why`, `unslop` and `describe` skills that are installed, and needs `pi` on the PATH (`bercail bstack setup`).
 
 Its commands are in [the CLI reference](cli.md#install--cli); `bercail shep diagram [FILE]` is [below](#diagrams-in-chat).
 
@@ -592,12 +592,12 @@ The follower keeps `source-state.json` beside the inbox: current desk mappings w
 
 ### The follower
 
-`bercail notify run`, the hidden `bercail-notify` terminal the desk mod keeps alive, follows the desk agents (`bercail.role=agent`) with `hc events` and queues two kinds:
+`bercail notify run`, the hidden `bercail-notify` terminal, follows the desk agents (`bercail.role=agent`) with `hc events` and queues two kinds:
 
 - `finished`: working or blocked → done or idle
 - `blocked`: once each time the agent blocks
 
-Before Shep's first start it idles, and `bercail update` restarts it on new code. `run` is the only `notify` command; it is the compiled bercail's (`src/notify/`), so an install needs it (a release, or a clone after `npm ci`).
+Two keepers check it every minute and start it with `hc run --bg --no-parent --no-notify --rm`, labelled `bercail.role=notify`, when none is live: Shep's `follower.ts`, while Shep runs, and the desk mod, once a Herdr window has shown a desk (a mod's copy starts the first time it shows). Shep's keeper is the one that holds after a reboot, when Herdr brings Shep back in the Shep view and no desk has shown. Before Shep's first start it idles, and `bercail update` restarts it on new code. `run` is the only `notify` command; it is the compiled bercail's (`src/notify/`), so an install needs it (a release, or a clone after `npm ci`).
 
 ### The payload
 

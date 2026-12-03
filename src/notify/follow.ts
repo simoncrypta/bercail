@@ -401,7 +401,7 @@ export class NotifyError extends Schema.TaggedError<NotifyError>()("NotifyError"
 }) {}
 
 // Follow desks once Shep has made its inbox; before that, wait. Ends with hc's
-// event stream, and fails when hc does: the desk mod starts the follower again.
+// event stream, and fails when hc does: Shep or the desk mod starts the follower again.
 export const run = Effect.gen(function* () {
   while ((yield* inboxDir) === undefined) {
     yield* Effect.sleep("1 minute");

@@ -346,7 +346,8 @@ is which of `shep` and `work` is hidden.
 - With [bercail](https://github.com/simoncrypta/bercail) installed, the mod
   also keeps `bercail notify run` alive as the hidden hc terminal
   `bercail-notify` (checked every 60s), which writes desk finishes and
-  blocks to Shep's inbox.
+  blocks to Shep's inbox. Shep keeps it too, as the header starts only
+  once a desk shows.
 - `mods/bercail-review` (`place: "none"`): the Stack tab of a `bercail
   review-pr` space, made by bercail with `tab.new {space, name: "Stack", mod:
   "bercail-review", props: {stack, bercail}}`. It needs bercail: everything

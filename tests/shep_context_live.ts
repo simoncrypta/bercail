@@ -90,6 +90,7 @@ async function body(dir: string): Promise<void> {
   for (const rel of [
     "SHEP.md",
     "pi/inbox.ts",
+    "pi/follower.ts",
     "pi/compaction.ts",
     "pi/questions.ts",
     "pi/question-commands.ts",
