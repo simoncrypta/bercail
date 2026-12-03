@@ -201,7 +201,7 @@ pushes() { git -C "$ORIGIN" reflog show --format=%H refs/heads/feature 2>/dev/nu
   id="$(ticket "git -C $REPO push --force-with-lease=$ref:$sha origin :$ref")"
   worker "$id"
   token="$(card "$id")"
-  notice "notify-send Bercail Decisions: allow delete of $ORIGIN $ref? It waits for you."
+  notice "notify-send Bercail Decisions: allow delete of $ORIGIN $ref? It defaults to Allow at "
   bercail shep question json | jq -e --arg t "$token" --arg ref "$ref" --arg sha "$sha" '.questions[]
     | select("\(.id)@\(.revision)" == $t) | .brief | contains("deletes \($ref) (at \($sha))")' >/dev/null \
     || fail "card: $(bercail shep question json)"
@@ -744,6 +744,26 @@ ledger() { bercail shep question json | jq -c --arg t "$1" '.questions[] | selec
     and (.guardClaim | type == "object")' >/dev/null || fail "ledger: $(ledger "$id")"
   [[ "$(pushes)" -eq 1 && "$(git -C "$ORIGIN" rev-parse refs/heads/feature)" == "$(git -C "$REPO" rev-parse feature)" ]] \
     || fail "pushed $(pushes) times"
+}
+
+@test "a landed CI ref delete nobody answers runs at its deadline in a repo with no merge_reversible" {
+  fake_clock
+  git -C "$REPO" push -q origin main
+  git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
+  sha="$(git -C "$REPO" rev-parse main)"
+  ref="refs/heads/bercail-land/feature/$sha"
+  git -C "$REPO" push -q origin "$sha:$ref"
+  id="$(ticket "git -C $REPO push --force-with-lease=$ref:$sha origin :$ref")"
+  worker "$id"
+  card "$id" >/dev/null
+  ledger "$id" | jq -e --arg o "$ORIGIN" '.guard.defaults.why
+    == "each ref it deletes is land'"'"'s own, at a commit on the default branch of the repo \($o) on this machine at the last check"' \
+    >/dev/null || fail "card: $(ledger "$id")"
+  before "$id" 5
+  jq -e '.outcome == "ran" and .exit == 0 and .defaulted == true' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ -z "$(git -C "$ORIGIN" for-each-ref "$ref")" ]] || fail "not deleted: $(cat "$ASKS/$id.log")"
+  [[ "$(git -C "$ORIGIN" rev-parse main)" == "$sha" ]] || fail "the trunk moved"
 }
 
 @test "a card that waits for you counts as a Deny at its deadline, even once it would read private" {

@@ -5715,6 +5715,47 @@ function checkpointsGo(top: string): "nowhere" | "origin" | "elsewhere" {
   return options.checkpoint_remote === undefined ? "origin" : "elsewhere";
 }
 
+// Whether a landed CI ref delete defaults: each ref as land names it, bercail-land/<branch>/
+// <its commit>, on this checkout's own origin on GitHub, which holds no symbolic branch, or
+// on this machine, read for one here. With Entire on, its pre-push hook pushes checkpoints
+// beside the delete, so only where the trusted policy already lets a push to a branch run
+// unasked. Its pinning, read again at the deadline and right before the run, holds each
+// ref at a commit on the default branch; the lease guards the refs, not that branch.
+async function landDeleteDefault(
+  facts: { dir: string; url: string; deletes: { ref: string; old: string }[] },
+  read: Read,
+): Promise<GuardDefault> {
+  const { dir, url, deletes } = facts;
+  if (deletes.some(({ ref, old }) => !new RegExp(`^refs/heads/bercail-land/.+/${old}$`).test(ref)))
+    return waits("a ref it deletes is not land's own bercail-land/<branch>/<its commit>");
+  try {
+    if ((await ownOrigin(read, dir)) !== url) return waits(`it deletes on ${urlText(url)}, not this repo's origin`);
+    const gh = repoOfUrl(url);
+    const where = url.startsWith("/")
+      ? `the repo ${url} on this machine`
+      : gh?.[0] === "gh" && !url.startsWith("entire://")
+        ? `the GitHub repo ${gh[1]}/${gh[2]}`
+        : undefined;
+    if (!where) return waits(`it deletes on ${urlText(url)}, which is neither GitHub nor on this machine`);
+    if (url.startsWith("/")) {
+      const listed = ["for-each-ref", "--format=%(symref)", ...deletes.map((d) => d.ref)];
+      if ((await read("git", ["--git-dir", url, ...listed], dir)).trim())
+        return waits(`a ref it deletes is a symbolic ref on ${urlText(url)}, so deleting it would delete its target`);
+    }
+    const policy = await policyOf(read, dir);
+    if (policy.entire && policy.push !== "branch" && policy.push !== "main")
+      return waits(
+        "Entire's pre-push hook pushes checkpoints beside it, and the repo's trusted policy asks before a push",
+      );
+    return {
+      defaults: true,
+      why: `each ref it deletes is land's own, at a commit on the default branch of ${where} at the last check`,
+    };
+  } catch (error) {
+    return waits(`the guard could not read what it acts on (${(error as Error).message})`);
+  }
+}
+
 // entire trail link <P> --branch B [--base B] [--json]: a link of the branch it names, in
 // the checkout's origin's project. Any other flag (a create, a status, another repo), or
 // none naming the branch (the checkout's current one, which can move), waits. A retry
@@ -5754,12 +5795,13 @@ function linkedBranch(words: string[], retry = false): string | undefined {
 async function policyOf(
   read: Read,
   dir: string,
-): Promise<{ mergeReversible: boolean; entire: boolean; shepMayRun: string[] }> {
+): Promise<{ mergeReversible: boolean; entire: boolean; push: string; shepMayRun: string[] }> {
   const shown = JSON.parse(await read(process.env.BERCAIL_BIN || "bercail", ["policy", "show", "--json", dir], dir));
   const list = shown?.policy?.shep_may_run;
   return {
     mergeReversible: shown?.policy?.merge_reversible === true,
     entire: shown?.entire === true,
+    push: typeof shown?.policy?.push === "string" ? shown.policy.push : "ask",
     shepMayRun: Array.isArray(list) ? list.filter((item: unknown) => typeof item === "string") : [],
   };
 }
@@ -5822,7 +5864,8 @@ export const factsDir = (facts: GuardFacts) =>
       : facts.dir;
 
 // Whether a card for these pinned facts defaults to Allow at its deadline. A cleanup is
-// local. A push, a trail merge or a trail link defaults only in a repo whose trusted
+// local; a landed CI ref delete, as landDeleteDefault reads it. A push, a trail merge or
+// a trail link defaults only in a repo whose trusted
 // policy says merge_reversible = true, and only while its target reads private
 // (privateTarget). Each call reads afresh; it never throws, and anything it cannot read
 // waits. The why names the repo, so a card defaults only while it reads the same.
@@ -5839,7 +5882,7 @@ export async function guardDefault(facts: GuardFacts, read: Read = readOut): Pro
     return waits("the guard does not class this command as private or local");
   if (facts.kind === "push" && facts.lease)
     return waits("a force-with-lease push replaces the branch's history on the remote");
-  if (facts.kind === "push" && facts.deletes) return waits("a delete removes branches from the remote");
+  if (facts.kind === "push" && facts.deletes) return landDeleteDefault({ ...facts, deletes: facts.deletes }, read);
   const dir = factsDir(facts);
   try {
     const policy = await policyOf(read, dir);

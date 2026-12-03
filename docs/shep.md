@@ -494,13 +494,13 @@ A repo can let Shep run a cleanup, a trail link or a [trail job's](#trails-as-jo
 
 ### When nobody answers a guard card
 
-A card nobody answers by its deadline counts as an Allow when what it runs stays private or local, and as a Deny otherwise (bercail-mdfb; the reasoning is in [plans/guard-default-allow.md](plans/guard-default-allow.md)). The worker reads it from the remote, never from the command's words, with `guardDefault` in guard.ts:
+A card nobody answers by its deadline counts as an Allow when what it runs stays private or local, or is land's own CI ref delete as the table says, and as a Deny otherwise (bercail-mdfb; the reasoning is in [plans/guard-default-allow.md](plans/guard-default-allow.md)). The worker reads it from the remote, never from the command's words, with `guardDefault` in guard.ts:
 
 | Operation | Counts as an Allow at the deadline when |
 |-----------|------------------------------------------|
 | `bercail cleanup <worktree>` | always: it is local, and the branch stays |
 | a restack push | never: it replaces the branch's history on the remote |
-| a landed CI ref delete | never: it removes branches from the remote |
+| a landed CI ref delete | each ref is land's own, `bercail-land/<branch>/<its commit>` (any other name waits), and the delete goes to the checkout's own `origin`: on GitHub, which holds no symbolic branch, or on this machine, where none of the refs reads as symbolic. With Entire on, whose pre-push hook pushes checkpoints beside it, the repo's trusted policy must also say `push = "branch"` or `"main"`, which already lets such a push run unasked. No `merge_reversible` or private `origin` is needed: its pinning, read again at the deadline and right before the run, shows each ref at a commit on the default branch (bercail-3cyq) |
 | a push | the repo's trusted policy says `merge_reversible = true`; the push goes to that repo's own `origin`, one URL it both fetches from and pushes to; Entire's pre-push hook, if on, sends checkpoints nowhere else; and `origin` is a repo on this machine, or private |
 | a trail merge or `bercail job merge` | the repo's trusted policy says `merge_reversible = true`, and the change is in that checkout's own private Entire-native repo (`et/<project>/<repo>`) |
 | `entire trail link <P> --branch <b> [--base <b>]`, run as `entire` itself | the same, for the checkout's `origin` |

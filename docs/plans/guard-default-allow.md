@@ -60,7 +60,9 @@ as private.
 | any other command | never | waits |
 
 Any card for a tag, a release, a deploy, a delete or a spend is a command card,
-or one the guard refuses to pin, and never defaults.
+or one the guard refuses to pin, and never defaults. One exception came later
+(bercail-3cyq): land's own CI ref delete, whose pinning shows its commit on the
+default branch, defaults on a public origin too (docs/shep.md has its rule).
 
 **Private** is read from the remote, never the command's words:
 

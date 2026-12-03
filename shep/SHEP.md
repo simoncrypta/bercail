@@ -679,6 +679,7 @@ and `--issue` when there is one, and say so in one line with its link:
   force push. After the trunk push, run the ready event's delete of that
   ref as written: the guard puts it on a card, whose worker checks right
   before it runs that the ref is still at that commit and the trunk has it.
+  Its brief says whether it defaults to Allow when nobody answers.
   When several desks' changes share a base, land them one at a time: once
   one reaches the trunk, the others bring their change onto it and rerun
   /validate before their own `bercail land`.

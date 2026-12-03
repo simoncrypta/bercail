@@ -529,13 +529,6 @@ test("a delete of a landed CI ref pins the ref at its commit on the trunk, runs 
     `:${ref}`,
   ]);
   expect(opWhat(facts)).toBe(`delete of ${origin} ${ref}`);
-  // Never an Allow by default, even where the policy calls merges reversible.
-  const reversible = async (command: string) =>
-    command.endsWith("bercail") ? JSON.stringify({ policy: { merge_reversible: true } }) : origin;
-  expect(await guardDefault(facts, reversible)).toStrictEqual({
-    defaults: false,
-    why: "a delete removes branches from the remote",
-  });
   execFileSync(argv[0], argv.slice(1), { stdio: "pipe" });
   expect(onOrigin(ref)).toBe("");
   expect(onOrigin("refs/heads/main")).toBe(sha);
@@ -1628,6 +1621,52 @@ test("a push in an Entire repo whose hook sends checkpoints to another remote wa
   expect(await guardDefault(facts, read)).toMatchObject({ defaults: false, why: expect.stringMatching(/checkpoints/) });
   settings({ strategy_options: { push_sessions: false } }, "settings.local.json");
   expect(await guardDefault(facts, read)).toMatchObject({ defaults: true });
+});
+
+// A landed CI ref delete (bercail-3cyq) under no merge_reversible, on a public GitHub origin
+// or one on this machine: it defaults only for land's own refs on that origin, none of them
+// symbolic there, and, with Entire's pre-push hook on, only where the trusted policy already
+// lets a push to a branch run unasked.
+const landedSha = "c".repeat(40);
+const landRef = `refs/heads/bercail-land/feature/${landedSha}`;
+const ghOrigin = "git@github.com:acme/app.git";
+test.each([
+  ["land's own ref, Entire off, pushes ask", true, ghOrigin, landRef, false, "ask"],
+  ["land's own ref, Entire on, branch pushes run", true, ghOrigin, landRef, true, "branch"],
+  ["land's own ref, Entire on, every push runs", true, ghOrigin, landRef, true, "main"],
+  ["land's own ref, Entire on, pushes ask", false, ghOrigin, landRef, true, "ask"],
+  ["land's own ref, Entire on, a push value it does not know", false, ghOrigin, landRef, true, "all"],
+  ["a name not ending in its commit", false, ghOrigin, "refs/heads/bercail-land/feature-2", false, "main"],
+  [
+    "a ref named for another commit",
+    false,
+    ghOrigin,
+    `refs/heads/bercail-land/feature/${"d".repeat(40)}`,
+    false,
+    "main",
+  ],
+  ["a delete on a remote other than origin", false, "git@github.com:acme/fork.git", landRef, false, "main"],
+  ["a delete on an Entire origin", false, entireUrl, landRef, false, "main"],
+  ["land's own ref on this machine", true, "/srv/app.git", landRef, false, "ask"],
+  ["a symbolic ref on this machine", false, "/srv/app.git", landRef, false, "ask"],
+] as const)("a landed CI ref delete, %s: defaults %s", async (name, defaults, url, ref, entire, push) => {
+  const facts: GuardFacts = {
+    kind: "push",
+    dir: "/r",
+    gitDir: "/r/.git",
+    url,
+    refspecs: [],
+    deletes: [{ ref, old: landedSha }],
+  };
+  const read = world(url.includes("fork") ? ghOrigin : url, {
+    "bercail policy show --json /r": JSON.stringify({ policy: { merge_reversible: false, push }, entire }),
+    [`git --git-dir /srv/app.git for-each-ref --format=%(symref) ${landRef}`]: name.includes("symbolic")
+      ? "refs/heads/main\n"
+      : "\n",
+  });
+  const got = await guardDefault(facts, read);
+  expect(got.defaults, got.why).toBe(defaults);
+  if (defaults) expect(got.why).toMatch(/^each ref it deletes is land's own, at a commit on the default branch of /);
 });
 
 // The guard in Shep's session (BERCAIL_ROLE=shep) or a desk's: exec stands in for
