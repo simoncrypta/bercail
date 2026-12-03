@@ -18,6 +18,7 @@ export const PathsPosix = Layer.effect(
       data: posix.join(home, ".local/share/bercail"),
       state: posix.join(state, "bercail"),
       cache: posix.join(cache, "bercail"),
+      worktrunkHelper: posix.join(home, ".config/worktrunk/herdr-layout.sh"),
     });
   }),
 );

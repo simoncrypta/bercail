@@ -1,6 +1,6 @@
 // The compiled bercail (src/): the version command and each OS's capability
 // Layers, built on this host for any OS, with Effect's real Node services.
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
@@ -102,6 +102,7 @@ describe("paths", () => {
         data: "/h/.local/share/bercail",
         state: "/s/bercail",
         cache: "/c/bercail",
+        worktrunkHelper: "/h/.config/worktrunk/herdr-layout.sh",
       });
       expect(onLinuxJoin(onLinux.data, "install-mode")).toBe("/h/.local/share/bercail/install-mode");
     }),
@@ -117,6 +118,7 @@ describe("paths", () => {
         data: "F:\\Local\\bercail",
         state: "F:\\Local\\bercail\\state",
         cache: "F:\\Local\\bercail\\cache",
+        worktrunkHelper: undefined,
       });
       expect(onWindowsJoin(onWindows.data, "install-mode")).toBe("F:\\Local\\bercail\\install-mode");
     }).pipe(
@@ -453,30 +455,112 @@ describe("doctor", () => {
     }),
   );
 
+  // A home with every tool, the shell block and config.toml, so only
+  // herdr-layout.sh, which it leaves out, can fail doctor.
+  const healthyHome = () => {
+    const home = mkdtempSync(join(process.env.HOME!, "doctor-"));
+    const bin = join(home, "bin");
+    const share = join(home, ".local/share/bercail");
+    mkdirSync(join(home, ".config/bercail"), { recursive: true });
+    mkdirSync(join(home, ".config/worktrunk"));
+    mkdirSync(share, { recursive: true });
+    mkdirSync(bin);
+    for (const cmd of ["herdr-app", "hc", "git", "wt", "bd", "fzf", "jq", "hunk", "pi"]) {
+      writeFileSync(join(bin, cmd), "#!/bin/sh\n");
+      chmodSync(join(bin, cmd), 0o755);
+    }
+    writeFileSync(join(home, ".zshrc"), "# >>> bercail\n");
+    writeFileSync(join(home, ".config/bercail/config.toml"), '[layout]\nreview = "hunk"\n');
+    return {
+      home,
+      bin,
+      share,
+      helper: join(home, ".config/worktrunk/herdr-layout.sh"),
+      env: { HOME: home, SHELL: "/bin/zsh", PATH: bin },
+    };
+  };
+
   posixOnly("passes when every tool is there, the shell block is in, and config.toml is read", () =>
     Effect.gen(function* () {
-      const home = mkdtempSync(join(process.env.HOME!, "doctor-"));
-      const bin = join(home, "bin");
-      mkdirSync(join(home, ".config/bercail"), { recursive: true });
-      mkdirSync(bin);
-      for (const cmd of ["herdr-app", "hc", "git", "wt", "bd", "fzf", "jq", "hunk", "pi"]) {
-        writeFileSync(join(bin, cmd), "#!/bin/sh\n");
-        chmodSync(join(bin, cmd), 0o755);
-      }
-      writeFileSync(join(home, ".zshrc"), "# >>> bercail\n");
-      writeFileSync(join(home, ".config/bercail/config.toml"), '[layout]\nreview = "hunk"\n');
-      yield* run.pipe(Effect.provide(host(linux, { HOME: home, SHELL: "/bin/zsh", PATH: bin })));
+      const { home, bin, env, helper } = healthyHome();
+      writeFileSync(helper, "");
+      yield* run.pipe(Effect.provide(host(linux, env)));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain(`  ok  wt (${bin}/wt)`);
       expect(lines).toContain(`  ok  hunk (${bin}/hunk) (configured review)`);
-      expect(lines.slice(-4)).toEqual([
+      expect(lines.slice(-5)).toEqual([
         "Integration:",
         `  ok  marker block in ${home}/.zshrc`,
         `  ok  ${home}/.config/bercail/config.toml (review=hunk diff)`,
+        "  ok  herdr-layout.sh (not compared: installed from a release)",
         UNCHECKED,
       ]);
     }),
   );
+
+  // A tree install.sh records as the source, shipping HELPER.
+  const sourceTree = (dir: string, helper: string | Uint8Array) => {
+    mkdirSync(join(dir, "config/worktrunk"), { recursive: true });
+    writeFileSync(join(dir, "install.sh"), "");
+    writeFileSync(join(dir, "config/worktrunk/herdr-layout.sh"), helper);
+    return dir;
+  };
+  // Name, what each home gets, and the helper's line; stale and missing fail doctor.
+  const helperCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => string]> = [
+    [
+      "is missing when it is a link to nothing",
+      ({ home, helper }) => {
+        symlinkSync(join(home, "gone"), helper);
+        return "  missing  herdr-layout.sh";
+      },
+    ],
+    [
+      "is stale when one byte differs, though both decode to the same text",
+      ({ home, share, helper }) => {
+        const clone = sourceTree(join(home, "clone"), Uint8Array.of(0xff, 0x0a));
+        writeFileSync(join(share, "source-path"), clone);
+        writeFileSync(helper, Uint8Array.of(0xfe, 0x0a));
+        return `  stale  herdr-layout.sh (run ./install.sh from ${clone})`;
+      },
+    ],
+    [
+      "is current through a link when its bytes are the clone's, source-path's NULs and last line breaks dropped",
+      ({ home, share, helper }) => {
+        writeFileSync(join(share, "source-path"), `${sourceTree(join(home, "clone"), "helper\n")}\n\0\n`);
+        writeFileSync(join(home, "dotfile"), "helper\n");
+        symlinkSync(join(home, "dotfile"), helper);
+        return "  ok  herdr-layout.sh";
+      },
+    ],
+    [
+      "is not compared when source-path names no tree, even with a release",
+      ({ share, helper }) => {
+        sourceTree(join(share, "release"), "new\n");
+        writeFileSync(join(share, "source-path"), "\n");
+        writeFileSync(helper, "old\n");
+        return "  ok  herdr-layout.sh (not compared: installed from a release)";
+      },
+    ],
+    [
+      "is compared with a curl install's release when no source is recorded",
+      ({ share, helper }) => {
+        const release = sourceTree(join(share, "release"), "new\n");
+        writeFileSync(helper, "old\n");
+        return `  stale  herdr-layout.sh (run ./install.sh from ${release})`;
+      },
+    ],
+  ];
+  for (const [name, arrange] of helperCases) {
+    posixOnly(`herdr-layout.sh ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        const line = arrange(home);
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        expect((yield* TestConsole.logLines).slice(-2)).toEqual([line, UNCHECKED]);
+        expect(exit._tag === "Failure").toBe(!line.startsWith("  ok  "));
+      }),
+    );
+  }
 
   it.effect("runs on this host's own Layers, with none of its tools or folders", () =>
     Effect.gen(function* () {

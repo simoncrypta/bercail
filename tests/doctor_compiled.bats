@@ -28,17 +28,31 @@ tool() {
 }
 
 # Both doctors. Bash's output up to the first section the port lacks (the
-# worktrunk helper, or a client's Herdr app) must be the compiled one's, less
+# Herdr layout, or a client's Herdr app) must be the compiled one's, less
 # its last line, which says the rest is not checked. Sets out and rc, the
 # compiled one's.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk '/^  [a-z]+  herdr-layout\.sh/ || /^Herdr app:$/ { exit } { print }')" || true
+    awk '/^  [a-z]+  Herdr layout / || /^Herdr app:$/ { exit } { print }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
   assert_contains "$last" "  unchecked  " "the compiled doctor says what it did not check"
+}
+
+# A tree install.sh records as the source (install.sh and config/), at $1,
+# its herdr-layout.sh $2 with its escapes expanded.
+source_tree() {
+  mkdir -p "$1/config/worktrunk"
+  : >"$1/install.sh"
+  printf '%b' "$2" >"$1/config/worktrunk/herdr-layout.sh"
+}
+
+# worktrunk's herdr-layout.sh: $1 with its escapes expanded.
+installed_helper() {
+  mkdir -p "$HOME/.config/worktrunk"
+  printf '%b' "$1" >"$HOME/.config/worktrunk/herdr-layout.sh"
 }
 
 @test "a healthy host and a config.toml with problems print as bash prints them" {
@@ -46,6 +60,8 @@ same_as_bash() {
   for cmd in herdr-app hc git bd fzf pi my-review; do tool "$cmd"; done
   tool wt "wt v0.83.0"
   printf '# >>> bercail\n# <<< bercail\n' >"$HOME/.bashrc"
+  source_tree "$HOME/.local/share/bercail/release" 'helper\n'
+  installed_helper 'helper\n'
   cat >"$HOME/.config/bercail/config.toml" <<'EOF'
 [layout]
 review = "my-review --flag"
@@ -61,6 +77,23 @@ EOF
   same_as_bash
   assert_eq 0 "$rc" "nothing missing passes"
   assert_contains "$out" "unknown  [git] \"~/Work/b\" = svn" "a [git] value that is no backend is named"
+  assert_contains "$out" $'\n  ok  herdr-layout.sh\n' "the helper matches the release"
+
+  # A byte pathname and its UTF-8 replacement-character alias name different trees.
+  export LC_ALL=C
+  local src="$BATS_TEST_TMPDIR/src"$'\377'
+  source_tree "$BATS_TEST_TMPDIR/src"$'\357\277\275' 'helper\n'
+  printf '%s\n' "$src" >"$HOME/.local/share/bercail/source-path"
+  if mkdir "$src" 2>/dev/null; then
+    source_tree "$src" 'stale\n'
+    same_as_bash
+    assert_eq 1 "$rc" "stale helper fails"
+    assert_contains "$out" "  stale  herdr-layout.sh (run ./install.sh from $src)" "the name's bytes are printed unchanged"
+  else
+    [[ "$(uname)" != Linux ]] || fail "Linux refused a directory named in bytes" || return
+    same_as_bash
+    assert_eq 0 "$rc" "no source found passes"
+  fi
 }
 
 @test "missing and old tools, no shell block, and a statechart with no tla-ts print as bash prints them" {
@@ -74,6 +107,7 @@ EOF
   assert_contains "$out" "wrong  herdr is the Herdr terminal" "the herdr terminal is named"
   assert_contains "$out" "outdated  tuicr" "the last [layout] review wins, and an old tuicr is named"
   assert_contains "$out" "missing  statechart's tla-ts" "the statechart's tla-ts is named"
+  assert_contains "$out" "missing  herdr-layout.sh" "no helper is named"
 }
 
 @test "a client install prints its header and dependencies as bash prints them" {
@@ -95,10 +129,18 @@ statechart_with_lean() {
   printf 'TLA_TS=%s\nLEAN_SYSROOT=%s\n' "$BATS_TEST_TMPDIR/cli.js" "$1" >"$share/statechart.env"
 }
 
-@test "a statechart with tla-ts but no Lean prints as bash prints it" {
+@test "a statechart with tla-ts but no Lean, and a stale helper, print as bash prints them" {
   statechart_with_lean "$BATS_TEST_TMPDIR/no-lean"
+  export LC_ALL=C
+  cd "$BATS_TEST_TMPDIR"
+  local src=$'\357\273\277clone'
+  source_tree clone '\0376\n'
+  source_tree "$src" '\0377\n'
+  printf '%s\n\n' "$src" >"$HOME/.local/share/bercail/source-path"
+  installed_helper '\0376\n'
   same_as_bash
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
+  assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
 }
 
 @test "a statechart with tla-ts and Lean prints as bash prints it" {

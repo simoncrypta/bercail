@@ -20,6 +20,8 @@ const PathsWindows = Layer.effect(
       data: win32.join(local, "bercail"),
       state: win32.join(local, "bercail", "state"),
       cache: win32.join(local, "bercail", "cache"),
+      // Native Windows has no sh for worktrunk's hooks yet.
+      worktrunkHelper: undefined,
     });
   }),
 );

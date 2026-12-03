@@ -1,13 +1,14 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported so far: the header, Platform, Dependencies and Integration's shell
-// block and config.toml; a last line says the rest is not. On Linux and macOS
-// bash runs doctor still; the Windows build has only this.
-import { Console, Effect, FileSystem, Option, Runtime, Schema } from "effect";
+// Ported through Integration's worktrunk helper on POSIX and config.toml on
+// Windows. bin/bercail still runs the full Bash doctor on Linux and macOS.
+import { isUtf8 } from "node:buffer";
+import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
 import { Host, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
 import { problems, text, UserConfig } from "../platform/config.ts";
+import { helperState } from "../platform/posix/helper.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -135,6 +136,29 @@ const sections = Effect.gen(function* () {
     yield* log(`  ok  statechart (tla-ts ${cli}; Lean ${lean})`);
   });
 
+  // doctor_helper. A source whose name is not UTF-8 is printed as its bytes,
+  // as bash prints it.
+  const helper = Effect.fn(function* (installed: string) {
+    const result = yield* helperState(installed, paths.data);
+    if (result.state === "missing") {
+      return yield* fail("  missing  herdr-layout.sh");
+    }
+    if (result.state !== "stale") {
+      return yield* log(
+        `  ok  herdr-layout.sh${result.state === "uncompared" ? " (not compared: installed from a release)" : ""}`,
+      );
+    }
+    const prefix = "  stale  herdr-layout.sh (run ./install.sh from ";
+    if (isUtf8(result.source)) {
+      // toString keeps a leading BOM, as bash does.
+      return yield* fail(`${prefix}${result.source.toString()})`);
+    }
+    failed = true;
+    const stdio = yield* Stdio.Stdio;
+    // endOnDone false: the line ends doctor's stdout no more than a log does.
+    yield* Stream.make(prefix, result.source, ")\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
+  });
+
   // read_layout_review: hunk is hunk diff.
   const configuredReview = setting("layout", "review") ?? "tuicr";
   const review = configuredReview === "hunk" ? "hunk diff" : configuredReview;
@@ -189,6 +213,9 @@ const sections = Effect.gen(function* () {
     }
   } else {
     yield* fail(`  missing  ${user.file}`);
+  }
+  if (paths.worktrunkHelper !== undefined) {
+    yield* helper(paths.worktrunkHelper);
   }
   yield* log("  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet");
   return failed;
