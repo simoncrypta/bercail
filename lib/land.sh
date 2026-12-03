@@ -188,15 +188,19 @@ land_run() {
 # (skipped and neutral alone are not a pass), failed once any finished otherwise
 # or none passed, else pending. With the GitHub repo REPO (host/owner/name), read
 # there, and ready only once the latest run of the workflow file ci.yml on
-# exactly SHA and BRANCH passed too.
+# exactly SHA and BRANCH passed too. The runs are _land_latest's when it has
+# them all, else GitHub's filtered run search's.
 _land_ci() {
-  local root="$1" sha="$2" branch="$3" repo="${4:-}" pr="${5:-}" raw ci on all='[]'
+  local root="$1" sha="$2" branch="$3" repo="${4:-}" pr="${5:-}" raw ci on all='[]' latest
   local -a pin=() events=(push)
   [[ -z "$repo" ]] || pin=(--repo "$repo")
+  [[ -z "$pr" ]] || events=(push pull_request)
+  latest="$(cd "$root" && _land_latest "$sha" "$branch" "$repo")"
+  [[ -z "$latest" ]] || all="$(jq -c 'map(select(.event | IN($ARGS.positional[])))' --args "${events[@]}" <<<"$latest")"
   # One list per event, as gh run list takes one --event: a list of every event
   # could be cut short by others' runs before a failed one.
-  [[ -z "$pr" ]] || events=(push pull_request)
   for on in "${events[@]}"; do
+    [[ -z "$latest" ]] || break
     raw="$(cd "$root" && gh run list "${pin[@]}" --commit "$sha" --branch "$branch" --event "$on" \
       --json databaseId,attempt,workflowDatabaseId,name,status,conclusion,url --limit 50 2>&1)" \
       || { jq -nc --arg e "${raw//$'\n'/ }" '{status: "pending", runs: [], note: "gh run list failed: \($e)"}'; return 0; }
@@ -215,9 +219,16 @@ _land_ci() {
     || ci='{"status":"pending","runs":[],"note":"gh run list printed no list of runs"}'
   [[ -n "$repo" && "$(jq -r .status <<<"$ci")" == ready ]] || { printf '%s\n' "$ci"; return 0; }
   # By the workflow's file, not its name: another workflow called CI is not it.
-  raw="$(cd "$root" && gh run list "${pin[@]}" --workflow ci.yml --commit "$sha" --branch "$branch" --event push \
-    --json databaseId,attempt,headSha,headBranch,status,conclusion --limit 50 2>&1)" \
-    || { jq -c --arg e "${raw//$'\n'/ }" '.status = "pending" | .note = "gh run list --workflow ci.yml failed: \($e)"' <<<"$ci"; return 0; }
+  if [[ -n "$latest" ]]; then
+    raw="$(cd "$root" && gh workflow list "${pin[@]}" --json id,path --limit 1000 2>&1)" \
+      || { jq -c --arg e "${raw//$'\n'/ }" '.status = "pending" | .note = "gh workflow list failed: \($e)"' <<<"$ci"; return 0; }
+    raw="$(jq -c --argjson runs "$latest" '[.[] | select(.path == ".github/workflows/ci.yml") | .id] as $ci
+      | [$runs[] | select(.event == "push" and (.workflowDatabaseId | IN($ci[])))]' <<<"$raw" 2>/dev/null)" || raw=""
+  else
+    raw="$(cd "$root" && gh run list "${pin[@]}" --workflow ci.yml --commit "$sha" --branch "$branch" --event push \
+      --json databaseId,attempt,headSha,headBranch,status,conclusion --limit 50 2>&1)" \
+      || { jq -c --arg e "${raw//$'\n'/ }" '.status = "pending" | .note = "gh run list --workflow ci.yml failed: \($e)"' <<<"$ci"; return 0; }
+  fi
   jq -ec --argjson ci "$ci" --arg sha "$sha" --arg branch "$branch" '
     select(type == "array")
     | (map(select(.headSha == $sha and .headBranch == $branch)) | sort_by(.databaseId, .attempt) | last) as $run
@@ -313,6 +324,35 @@ land_wait() {
     || { _land_err "could not write the land event for ${sha:0:12}; CI said: $ci"; return 1; }
   printf 'CI on %s: %s\n' "${sha:0:12}" "$(jq -r .land.status <<<"$event")"
   _land_enqueue "$event"
+}
+
+# The runs of SHA on BRANCH among the latest 100 of the GitHub repo REPO
+# ([host/]owner/name, or the current directory's), as gh run list prints them
+# with headSha, headBranch and event: all of them, or nothing. GitHub's filtered
+# run search can miss a finished run for hours while this list shows it. Each
+# run has one GitHub Actions check suite, shared by its attempts, and GitHub
+# lists a commit's suites by the commit, so the list has them all when their
+# suites are exactly SHA's on BRANCH. Short of all of them, a red run that fell
+# off the list could leave a green one to decide; and a run whose status or
+# conclusion is not its suite's, read after the list, may be an attempt a rerun
+# replaced. Either way, nothing, and the caller reads the filtered search.
+_land_latest() {
+  local sha="$1" branch="$2" repo="${3:-}" slug="{owner}/{repo}" runs suites
+  local -a host=()
+  [[ -z "$repo" ]] || slug="$repo"
+  [[ "$repo" != */*/* ]] || host=(--hostname "${repo%%/*}") slug="${repo#*/}"
+  runs="$(timeout 60 gh api "${host[@]}" "repos/$slug/actions/runs?per_page=100" </dev/null 2>/dev/null)" || return 0
+  suites="$(timeout 60 gh api "${host[@]}" "repos/$slug/commits/$sha/check-suites?per_page=100" </dev/null 2>/dev/null)" || return 0
+  printf '%s\n%s\n' "$runs" "$suites" | jq -sc --arg sha "$sha" --arg branch "$branch" '
+    select(.[1].total_count == (.[1].check_suites | length))
+    | ([.[1].check_suites[] | select(.app.slug == "github-actions" and .head_branch == $branch)]
+      | map({key: (.id | tostring), value: .}) | from_entries) as $suite
+    | [.[0].workflow_runs[] | select(.head_sha == $sha and .head_branch == $branch)]
+    | select(length > 0 and (map(.check_suite_id | tostring) | sort) == ($suite | keys)
+      and all(.[]; [.status, .conclusion] == ($suite[.check_suite_id | tostring] | [.status, .conclusion])))
+    | map({databaseId: .id, attempt: .run_attempt, workflowDatabaseId: .workflow_id, name, url: .html_url,
+        headSha: .head_sha, headBranch: .head_branch, event, status, conclusion})' \
+    2>/dev/null || true
 }
 
 # Why ROOT's repo cannot land from one card, or nothing: integration direct with
@@ -552,12 +592,19 @@ _land_remote() {
 # The required workflows' push runs of the chain's commit on its CI branch, as
 # {state, passed, total, why}: green when each one's latest run is completed
 # with success; failed once any is completed otherwise; else pending. A list as
-# long as its limit may be cut short, so it is never green.
+# long as its limit may be cut short, so it is never green. The runs are
+# _land_latest's when it has them all, else GitHub's filtered run search's.
 _land_gate() {
   local github="$1" sha="$2" branch="$3" ids="$4" limit="${BERCAIL_LAND_RUN_LIMIT:-100}" raw
-  raw="$(timeout 60 gh run list --repo "$github" --commit "$sha" --branch "$branch" --event push \
-    --json databaseId,workflowDatabaseId,headBranch,headSha,attempt,status,conclusion --limit "$limit" </dev/null 2>&1)" \
-    || { jq -nc --arg e "${raw//$'\n'/ }" '{state: "pending", passed: 0, total: 0, why: "gh run list failed: \($e)"}'; return 0; }
+  raw="$(_land_latest "$sha" "$branch" "$github")"
+  if [[ -n "$raw" ]]; then
+    # All of them, so never cut short.
+    raw="$(jq -c 'map(select(.event == "push"))' <<<"$raw")" limit=101
+  else
+    raw="$(timeout 60 gh run list --repo "$github" --commit "$sha" --branch "$branch" --event push \
+      --json databaseId,workflowDatabaseId,headBranch,headSha,attempt,status,conclusion --limit "$limit" </dev/null 2>&1)" \
+      || { jq -nc --arg e "${raw//$'\n'/ }" '{state: "pending", passed: 0, total: 0, why: "gh run list failed: \($e)"}'; return 0; }
+  fi
   jq -ec --arg sha "$sha" --arg branch "$branch" --argjson ids "$ids" --argjson limit "$limit" '
     select(type == "array") | . as $all
     | [$ids[] as $w | {path: $w.path, run: ([$all[] | select(.workflowDatabaseId == $w.id and .headSha == $sha and .headBranch == $branch)]

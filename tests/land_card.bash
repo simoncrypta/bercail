@@ -89,6 +89,10 @@ SH
   # gh: the required and optional workflows, and the push runs of the commit and
   # branch asked about, from $STATE/ci: one run a line, "<workflow id> <status>
   # <conclusion> [branch] [attempt]". Each call first runs $STATE/on-ci, if any.
+  # With $STATE/unindexed naming the bare origin, GitHub's filtered search misses
+  # them and is empty, and api lists them as the latest runs, on its bercail-land/
+  # branch and that branch's commit, each with its own check suite. Without it,
+  # api fails.
   cat >"$FAKE/gh" <<'SH'
 #!/usr/bin/env bash
 printf 'gh %s\n' "$*" >>"$LOG"
@@ -100,6 +104,7 @@ case "$1 $2" in
       case "$1" in --commit) sha="$2" ;; --branch) branch="$2" ;; --limit) limit="$2" ;; esac
       shift
     done
+    [[ ! -f "$STATE/unindexed" ]] || { printf '[]\n'; exit 0; }
     n=0
     while read -r id status conclusion other attempt; do
       [[ -n "$id" ]] || continue
@@ -107,8 +112,18 @@ case "$1 $2" in
       [[ -n "$other" && "$other" != - ]] || other="$branch"
       jq -nc --argjson id "$id" --arg s "$status" --arg c "$conclusion" --arg sha "$sha" --arg b "$other" \
         --argjson n "$n" --argjson a "${attempt:-1}" \
-        '{databaseId: $n, workflowDatabaseId: $id, headBranch: $b, headSha: $sha, attempt: $a, status: $s, conclusion: $c}'
+        '{databaseId: $n, workflowDatabaseId: $id, headBranch: $b, headSha: $sha, event: "push", attempt: $a, status: $s, conclusion: $c}'
     done < <(cat "$STATE/ci" 2>/dev/null) | jq -s --argjson limit "$limit" '.[:$limit]' ;;
+  api\ *)
+    [[ -f "$STATE/unindexed" ]] || exit 1
+    read -r branch sha < <(git --git-dir="$(cat "$STATE/unindexed")" for-each-ref refs/heads/bercail-land/ \
+      --format='%(refname:lstrip=2) %(objectname)')
+    awk 'NF' "$STATE/ci" | jq -Rn --arg b "$branch" --arg sha "$sha" '[inputs | split(" ") | {id: (input_line_number),
+      workflow_id: (.[0] | tonumber), status: .[1], conclusion: .[2], head_branch: (if (.[3] // "-") == "-" then $b else .[3] end),
+      head_sha: $sha, event: "push", run_attempt: ((.[4] // "1") | tonumber), check_suite_id: (input_line_number + 500)}] as $runs
+      | if $ARGS.positional[0] | test("check-suites") then {total_count: ($runs | length), check_suites: [$runs[]
+          | {id: .check_suite_id, app: {slug: "github-actions"}, head_branch, status, conclusion}]}
+        else {workflow_runs: $runs} end' --args "$*" ;;
   *) exit 2 ;;
 esac
 SH

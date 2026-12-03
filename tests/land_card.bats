@@ -67,6 +67,17 @@ setup() {
   [[ "$(stat -c %a "$XDG_STATE_HOME/bercail/land/Q1-1.log")" == 600 ]] || fail "the log is not private"
 }
 
+@test "required CI that GitHub's filtered search misses lands, read from the latest runs on its CI branch's commit" {
+  local token out
+  printf '%s\n' "$ORIGIN" >"$STATE/unindexed"
+  echo "7 completed success" >"$STATE/ci"
+  token="$(ask)" || fail "ask"
+  pick "$token" >/dev/null
+  out="$(run_worker 2>&1)" || fail "worker: $out"
+  [[ "$out" == "$token: landed" ]] || fail "worker said: $out"
+  [[ "$(git --git-dir="$ORIGIN" log -1 --format=%s master)" == "file: add a line" ]] || fail "not on the trunk"
+}
+
 @test "two chains on one trunk commit: one lands and the other stops at behind" {
   local a b out pids=()
   echo "7 completed success" >"$STATE/ci"

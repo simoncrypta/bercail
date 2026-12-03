@@ -30,10 +30,28 @@ EOF
   # gh: run list prints the newest --limit runs in $RUNS that match its --branch,
   # --workflow and --event (a run with no branch matches any), with the commit and
   # branch asked for unless the run names its own, and logs what it was asked.
+  # A list with no --branch holds every branch's runs. A list asked for a --commit
+  # or --branch is GitHub's filtered search: it shows a run's .filtered fields
+  # over its own, as a search that lags does, and with UNINDEXED set it is empty.
+  # api lists the newest 100 runs in $RUNS as GitHub's REST API does, and the
+  # first 100 of a commit's check suites: one for each run in $RUNS that names that commit, with
+  # the run's status and conclusion, or its .suite fields, as a rerun the list
+  # does not show yet. workflow list prints the workflows of $RUNS.
   cat >"$BATS_TEST_TMPDIR/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf 'gh %s\n' "$*" >>"$LOG"
-[[ "$1 $2" == "run list" ]] || exit 1
+case "$1 $2" in
+  "run list") ;;
+  "workflow list") exec jq '[.[] | {id: .workflowDatabaseId, path: ".github/workflows/\(.workflow)"}] | unique' "$RUNS" ;;
+  api\ *) [[ "$*" != *actions/runs* ]] || exec jq '{workflow_runs: (.[-100:] | reverse | map({id: .databaseId,
+      run_attempt: .attempt, workflow_id: .workflowDatabaseId, name, html_url: .url, head_sha: .headSha,
+      head_branch: .headBranch, event, status, conclusion, check_suite_id: (.databaseId + 5000)}))}' "$RUNS"
+    [[ "$*" =~ commits/([0-9a-f]+)/check-suites ]] || exit 1
+    exec jq --arg c "${BASH_REMATCH[1]}" '[.[] | select(.headSha == $c)] | {total_count: length, check_suites:
+      (reverse | .[:100] | map({id: (.databaseId + 5000), app: {slug: "github-actions"}, head_branch: .headBranch, status, conclusion}
+        + (.suite // {})))}' "$RUNS" ;;
+  *) exit 1 ;;
+esac
 branch="" workflow="" commit="" event="" limit=1000
 while (($#)); do
   case "$1" in
@@ -45,9 +63,11 @@ while (($#)); do
   esac
   shift
 done
+[[ -z "${UNINDEXED:-}" || -z "$commit$branch" ]] || { printf '[]\n'; exit 0; }
 jq --arg b "$branch" --arg w "$workflow" --arg c "$commit" --arg e "$event" --argjson l "$limit" \
-  'if type == "array" then map(select((.branch == "" or .branch == $b) and ($w == "" or .workflow == $w) and ($e == "" or .event == $e))
-    | .headBranch = (.headBranch // $b) | .headSha = (.headSha // $c)) | .[-$l:] else . end' "$RUNS"
+  'if type == "array" then map(select(($b == "" or .branch == "" or .branch == $b) and ($w == "" or .workflow == $w) and ($e == "" or .event == $e))
+    | .headBranch = (.headBranch // $b) | .headSha = (.headSha // $c)
+    | if $c != "" or $b != "" then . + (.filtered // {}) else . end) | map(select(.hidden | not)) | .[-$l:] else . end' "$RUNS"
 EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/"*
   INBOX="$XDG_STATE_HOME/bercail/shep/inbox"
@@ -88,6 +108,17 @@ runs() {
       + (if $hs == "" then {} else {headBranch: $hb, headSha: $hs} end)'
   done | jq -s . >"$RUNS"
 }
+
+# N green runs of another branch, before (older than) or after the runs in $RUNS.
+others() {
+  jq --argjson n "$1" --arg where "$2" '
+    [range($n) | {databaseId: (1000 + .), attempt: 1, workflowDatabaseId: "Other", name: "Other", status: "completed",
+      conclusion: "success", workflow: "", branch: "other", event: "push", headBranch: "other", headSha: "0", url: ""}] as $o
+    | if $where == "before" then $o + . else . + $o end' "$RUNS" >"$RUNS.tmp" && mv "$RUNS.tmp" "$RUNS"
+}
+
+# Hide the runs at the jq PATH from GitHub's filtered search, as one that lags does.
+unlisted() { jq "$1 |= map(.filtered = {hidden: true})" "$RUNS" >"$RUNS.tmp" && mv "$RUNS.tmp" "$RUNS"; }
 
 # A committed policy that integrates straight to the trunk, where land refuses a moved base.
 direct() {
@@ -666,6 +697,95 @@ merged() {
   git commit -q --allow-empty -m later
   run land --wait "$sha" --full feature "$REPO"
   jq -e '.land.status == "moved"' <<<"$(event)" >/dev/null || fail "moved: $(event)"
+}
+
+@test "a run GitHub's filtered search misses is read from the latest runs, on the exact commit, ref and workflow only" {
+  export UNINDEXED=1
+  old="$(git rev-parse HEAD)"
+  git commit -q --allow-empty -m change
+  sha="$(git rev-parse HEAD)"
+  for spec in "ready CI:completed:success::feature:feature:$sha" \
+    "failed CI:completed:success::feature:feature:$sha CI:completed:failure::feature:feature:$sha" \
+    "timeout CI:completed:success::other:other:$sha" \
+    "timeout CI:completed:success::feature:feature:$old"; do
+    rm -f "$INBOX"/*.json
+    # shellcheck disable=SC2086 # one run per word
+    runs ${spec#* }
+    run land --wait "$sha" "$REPO"
+    [ "$status" -eq 0 ] || fail "$spec wait: $output"
+    jq -e --arg want "${spec%% *}" '.land.status == $want' <<<"$(event)" >/dev/null || fail "$spec: $(event)"
+  done
+  # bercail's own full wait: ci.yml on the land ref.
+  gated
+  sha="$(git rev-parse HEAD)"
+  ref="bercail-land/feature/$sha"
+  for spec in "ready CI:completed:success:ci.yml:$ref:$ref:$sha" \
+    "failed CI:completed:success:ci.yml:$ref:$ref:$sha CI:completed:failure:ci.yml:$ref:$ref:$sha" \
+    "timeout CI:completed:success:other.yml:$ref:$ref:$sha" \
+    "timeout CI:completed:success:ci.yml:$ref:$ref:$old" \
+    "timeout CI:completed:success:ci.yml:feature:feature:$sha"; do
+    rm -f "$INBOX"/*.json
+    # shellcheck disable=SC2086 # one run per word
+    runs ${spec#* }
+    run land --wait "$sha" --full feature "$REPO"
+    [ "$status" -eq 0 ] || fail "$spec wait: $output"
+    jq -e --arg want "${spec%% *}" '.land.status == $want' <<<"$(event)" >/dev/null || fail "$spec: $(event)"
+  done
+}
+
+@test "the latest runs decide only when they hold every run of the commit, each as its check suite shows it" {
+  export UNINDEXED=1
+  git commit -q --allow-empty -m change
+  sha="$(git rev-parse HEAD)"
+  wait_for() {
+    rm -f "$INBOX"/*.json
+    run land --wait "$sha" "$@" "$REPO"
+    [ "$status" -eq 0 ] || fail "$want wait: $output"
+    jq -e --arg want "$want" '.land.status == $want' <<<"$(event)" >/dev/null || fail "want $want: $(event)"
+  }
+  # A red run, a green one of another workflow, then 99 of another branch: the latest 100 hold the green one only.
+  runs "A:completed:failure::feature:feature:$sha" "B:completed:success::feature:feature:$sha"
+  others 99 after
+  want=timeout wait_for
+  # Behind 98 older runs, the latest 100 hold both.
+  runs "A:completed:failure::feature:feature:$sha" "B:completed:success::feature:feature:$sha"
+  others 98 before
+  want=failed wait_for
+  runs "A:completed:success::feature:feature:$sha" "B:completed:success::feature:feature:$sha"
+  others 98 before
+  want=ready wait_for
+  # The filtered search still shows attempt 1 green; the latest runs show its attempt 2 red.
+  unset UNINDEXED
+  runs "A:completed:failure::feature:feature:$sha"
+  jq '.[0] += {attempt: 2, filtered: {attempt: 1, conclusion: "success"}}' "$RUNS" >"$RUNS.tmp" && mv "$RUNS.tmp" "$RUNS"
+  want=failed wait_for
+  # The latest runs still show attempt 1 green, and its suite, read after them, is red or running again:
+  # the filtered search decides alone, and with nothing there, it is never ready.
+  runs "A:completed:success::feature:feature:$sha"
+  jq '.[0] += {suite: {conclusion: "failure"}, filtered: {attempt: 2, conclusion: "failure"}}' "$RUNS" >"$RUNS.tmp" && mv "$RUNS.tmp" "$RUNS"
+  want=failed wait_for
+  export UNINDEXED=1
+  want=timeout wait_for
+  jq '.[0] += {suite: {status: "in_progress", conclusion: null}}' "$RUNS" >"$RUNS.tmp" && mv "$RUNS.tmp" "$RUNS"
+  want=timeout wait_for
+  # A red run whose suite says green is not made green.
+  runs "A:completed:failure::feature:feature:$sha"
+  jq '.[0] += {suite: {conclusion: "success"}}' "$RUNS" >"$RUNS.tmp" && mv "$RUNS.tmp" "$RUNS"
+  want=timeout wait_for
+  # A red run on the branch, 99 on other branches, then a green one: the commit has more suites than one page shows.
+  local -a many=("A:completed:failure::feature:feature:$sha")
+  for i in $(seq 99); do many+=("O$i:completed:success::b$i:b$i:$sha"); done
+  runs "${many[@]}" "B:completed:success::feature:feature:$sha"
+  want=timeout wait_for
+  # bercail's full wait: the filtered search shows only a green A, and the latest 100 a newer red A and a
+  # green ci.yml, without the first A. Neither has them all, and ci.yml read alone does not make it ready.
+  gated
+  sha="$(git rev-parse HEAD)"
+  ref="bercail-land/feature/$sha"
+  runs "A:completed:success:a.yml:$ref:$ref:$sha" "A:completed:failure:a.yml:$ref:$ref:$sha" "CI:completed:success:ci.yml:$ref:$ref:$sha"
+  unlisted '.[1:]'
+  others 98 after
+  want=timeout wait_for --full feature
 }
 
 @test "in bercail's own direct repo, a candidate that deletes ci.yml or says integrate = pr still waits for ci.yml on its land ref" {
