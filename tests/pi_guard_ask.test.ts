@@ -28,7 +28,9 @@ import guard, {
   opTarget,
   opWhat,
   pinOperation,
+  readOut,
   runOf,
+  Unchecked,
   type GuardFacts,
   type Read,
 } from "../bstack/pi/extensions/guard.ts";
@@ -537,6 +539,19 @@ test("a delete of a landed CI ref pins the ref at its commit on the trunk, runs 
   execFileSync(argv[0], argv.slice(1), { stdio: "pipe" });
   expect(onOrigin(ref)).toBe("");
   expect(onOrigin("refs/heads/main")).toBe(sha);
+});
+
+test("a lease push or a CI-ref delete whose ls-remote fails could not be checked, which is no reason it no longer pins", async () => {
+  const offline: Read = (command, args, cwd, env) =>
+    args.includes("ls-remote")
+      ? Promise.reject(Object.assign(new Error("git -C dir ls-remote: fatal: unable to access"), { code: 128 }))
+      : readOut(command, args, cwd, env);
+  const { sha, ref } = landed();
+  await expect(pinOperation(op(landDelete(ref, sha)), offline)).rejects.toThrow(Unchecked);
+  const { old, head } = restack();
+  await expect(pinOperation(op(leasePush(old, head)), offline)).rejects.toThrow(Unchecked);
+  // A remote that answers and no longer holds the commit is still a pin failure.
+  await expect(pinOperation(op(leasePush(head, head)))).rejects.not.toThrow(Unchecked);
 });
 
 test("a delete of two landed CI refs leases each on its own: one moved after the last check stays, the other goes", async () => {

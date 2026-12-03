@@ -223,6 +223,57 @@ pushes() { git -C "$ORIGIN" reflog show --format=%H refs/heads/feature 2>/dev/nu
   [[ "$(git -C "$ORIGIN" rev-parse "$ref")" == "$sha" ]] || fail "the ref went"
 }
 
+@test "a CI-ref delete whose ls-remote fails is tried again, and still failing is reported as could not check, never as changed" {
+  git -C "$REPO" push -q origin main
+  git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
+  sha="$(git -C "$REPO" rev-parse main)"
+  ref="refs/heads/bercail-land/feature/$sha"
+  git -C "$REPO" push -q origin "$sha:$ref"
+  id="$(ticket "git -C $REPO push --force-with-lease=$ref:$sha origin :$ref")"
+  # Stand-in git: its ls-remote fails while $DOWN exists, and only once when it says once.
+  export REALGIT DOWN="$BATS_TEST_TMPDIR/down"
+  REALGIT="$(command -v git)"
+  mkdir "$BATS_TEST_TMPDIR/net"
+  printf '#!/bin/sh\nfor a in "$@"; do\n  if [ "$a" = ls-remote ] && [ -e "$DOWN" ]; then\n    echo "ls-remote down" >>"$LOG"\n    [ "$(cat "$DOWN")" = once ] && rm -f "$DOWN"\n    echo "fatal: unable to access the remote" >&2\n    exit 128\n  fi\ndone\nexec "$REALGIT" "$@"\n' \
+    >"$BATS_TEST_TMPDIR/net/git"
+  chmod +x "$BATS_TEST_TMPDIR/net/git"
+  clean="$PATH"
+  export PATH="$BATS_TEST_TMPDIR/net:$PATH"
+
+  # Down for good: the card stays up through its polls, and the ledger takes no pick it cannot check.
+  echo always >"$DOWN"
+  worker "$id"
+  token="$(card "$id")"
+  for _ in $(seq 100); do
+    [[ "$(grep -c '^ls-remote down' "$LOG")" -ge 4 ]] && break
+    sleep 0.1
+  done
+  [[ "$(grep -c '^ls-remote down' "$LOG")" -ge 4 && ! -e "$INBOX/guard-$id.json" ]] \
+    || fail "dropped while it polled: $(cat "$INBOX/guard-$id.json" 2>/dev/null) $(cat "$LOG")"
+  jq -nc --arg t "$token" '{requestId: "pick-offline", token: $t, choice: "Allow", source: "panel picker"}' \
+    | bercail shep question answer | jq -e '.accepted == false and (.reason | test("unavailable"))' >/dev/null \
+    || fail "a pick it could not check was taken"
+  # The Allow, from a panel whose read got through: the worker's last check still fails.
+  (export PATH="$clean" && pick "$token" Allow) | jq -e '.accepted' >/dev/null || fail "the Allow was refused"
+  jq -e '.outcome == "failed" and (.why | test("could not check the remote: .*unable to access"))
+    and (.why | test("no longer pins") | not)' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(git -C "$ORIGIN" rev-parse "$ref")" == "$sha" ]] || fail "the ref went"
+
+  # A blip as the worker claims the Allow: its last check reads again, and the delete runs.
+  printf '#!/bin/sh\n[ "$3" = guard-claim ] && echo once >"$DOWN"\nexec "%s" "$@"\n' "$ROOT/bin/bercail" \
+    >"$BATS_TEST_TMPDIR/bin/bercail-blip"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-blip"
+  rm -f "$DOWN"
+  : >"$LOG"
+  id="$(ticket "git -C $REPO push --force-with-lease=$ref:$sha origin :$ref")"
+  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-blip" worker "$id"
+  pick "$(card "$id")" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  grep -q '^ls-remote down' "$LOG" || fail "no blip: $(cat "$LOG")"
+  [[ -z "$(git -C "$ORIGIN" for-each-ref "$ref")" ]] || fail "not deleted: $(cat "$ASKS/$id.log")"
+}
+
 @test "a Deny, an expiry, a withdrawal or a Discuss pick runs nothing" {
   id="$(ticket "git -C $REPO push origin feature")"
   worker "$id"

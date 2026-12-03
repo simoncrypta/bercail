@@ -32,6 +32,7 @@ import {
   type GuardInput,
   type GuardOp,
   type GuardTicket,
+  Unchecked,
 } from "./extensions/guard.ts";
 
 const bin = () => process.env.BERCAIL_BIN || "bercail";
@@ -132,12 +133,18 @@ function brief(ticket: GuardTicket, cls: GuardDefault): string {
   return `Shep ran: ${ticket.command}. On Allow, its worker guard-ask-${ticket.id} runs ${facts}, once, and only if none of that has changed. ${diff}${atDeadline(ticket, cls)}`;
 }
 
-// The facts the operation pins to now, and what changed, or why it no longer pins.
-async function changed(op: GuardOp, was: GuardFacts): Promise<string[]> {
-  try {
-    return changedFacts(was, await pinOperation(op));
-  } catch (error) {
-    return [`no longer pins: ${(error as Error).message}`];
+// The facts the operation pins to now, and what changed, or why it no longer pins. A read
+// of the remote that fails is tried again, a poll apart; still failing, it is unchecked:
+// the worker could not tell, which is no change.
+async function changed(op: GuardOp, was: GuardFacts, tries = 3): Promise<{ moved: string[]; unchecked?: string }> {
+  for (let tried = 1; ; tried++) {
+    try {
+      return { moved: changedFacts(was, await pinOperation(op)) };
+    } catch (error) {
+      if (!(error instanceof Unchecked)) return { moved: [`no longer pins: ${(error as Error).message}`] };
+      if (tried >= tries) return { moved: [], unchecked: `could not check the remote: ${error.message}` };
+      await sleep(poll());
+    }
   }
 }
 
@@ -307,7 +314,7 @@ async function handle(ticket: GuardTicket) {
       if (said && !watched(now)) why = unwatched;
       else if (said) {
         const reading = await guardDefault(ticket.facts);
-        const moved = await changed(ticket.op, ticket.facts);
+        const { moved } = await changed(ticket.op, ticket.facts);
         if (reading.defaults && reading.why === said && !moved.length) {
           if (!watched(Date.now())) why = unwatched;
           else {
@@ -324,7 +331,8 @@ async function handle(ticket: GuardTicket) {
       continue;
     }
     seenAt = now;
-    const moved = await changed(ticket.op, ticket.facts);
+    // A card it could not check stays up: the next poll checks again, and so does the run.
+    const { moved } = await changed(ticket.op, ticket.facts);
     if (moved.length) {
       if (withdraw(`changed since it was asked: ${moved.join(", ")}`))
         return report(ticket, "changed", { why: moved.join(", ") });
@@ -346,8 +354,9 @@ async function handle(ticket: GuardTicket) {
   const again = guardOperation(ticket.command, ticket.cwd, process.env.HOME);
   if (typeof again === "string" || JSON.stringify(again) !== JSON.stringify(ticket.op))
     return report(ticket, "changed", { why: "the command no longer reads as the same operation", ...defaulted });
-  const moved = await changed(ticket.op, ticket.facts);
+  const { moved, unchecked } = await changed(ticket.op, ticket.facts);
   if (moved.length) return report(ticket, "changed", { why: moved.join(", "), ...defaulted });
+  if (unchecked) return report(ticket, "failed", { why: `${unchecked}, so it ran nothing`, ...defaulted });
   // A default runs only while it still reads as the card said, right before the run, and
   // soon after its deadline.
   if (defaulted.defaulted) {
@@ -374,7 +383,10 @@ async function check() {
   const { op, facts } = JSON.parse(readFileSync(0, "utf8"));
   if (!["cleanup", "trail merge", "push", "command"].includes(op?.kind) || op.kind !== facts?.kind)
     throw new Error("check reads {op, facts} of one guard operation on stdin");
-  console.log(JSON.stringify({ reasons: await changed(op, facts) }));
+  // One try: the board and the panel wait on it. Could not check is unavailable, not stale.
+  const { moved, unchecked } = await changed(op, facts, 1);
+  if (unchecked) throw new Error(unchecked);
+  console.log(JSON.stringify({ reasons: moved }));
 }
 
 // What the guard decides on a command Shep would run, and the operation and facts it pins

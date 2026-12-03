@@ -4717,6 +4717,13 @@ function fail(why: string): never {
   throw new Error(why);
 }
 
+// A read of the remote that failed: a loaded machine or a dropped link says nothing of
+// what the remote holds, so it is no reason a card's facts changed. The worker tries again.
+export class Unchecked extends Error {}
+const unchecked = (error: Error): never => {
+  throw new Unchecked(error.message);
+};
+
 // The remote's one push URL as git uses it, which git then sends to as written: a
 // group, several URLs, one with a credential, or one a url.* rule rewrites again does not
 // pin. A local repo is pinned by its real path, so a symlink moved later cannot redirect it.
@@ -5140,7 +5147,8 @@ async function pinLease(read: Read, dir: string, url: string, asked: string, pin
     error.code === 128 ? "" : Promise.reject(error),
   );
   if (now !== head) fail(`${branch} is at ${now || "no commit"} in ${dir}, not ${head}`);
-  const there = (await read("git", ["-C", dir, "ls-remote", "--symref", url, "HEAD", ref], dir)).split("\n");
+  const listed = await read("git", ["-C", dir, "ls-remote", "--symref", url, "HEAD", ref], dir).catch(unchecked);
+  const there = listed.split("\n");
   const trunk = there.find((line) => line.startsWith("ref: ") && line.endsWith("\tHEAD"))?.slice(5, -5);
   if (!trunk) fail(`the guard cannot read the default branch of ${urlText(url)}`);
   if (trunk === ref) fail(`${branch} is the default branch of ${urlText(url)}`);
@@ -5161,7 +5169,8 @@ async function pinLandDeletes(read: Read, dir: string, url: string, deletes: { r
   const git = (...args: string[]) =>
     read("git", ["-C", dir, "--no-replace-objects", ...args], dir, { GIT_GRAFT_FILE: "/dev/null" });
   const refs = deletes.map((d) => d.ref);
-  const there = (await git("ls-remote", "--symref", "--end-of-options", url, "HEAD", ...refs)).split("\n");
+  const listed = await git("ls-remote", "--symref", "--end-of-options", url, "HEAD", ...refs).catch(unchecked);
+  const there = listed.split("\n");
   const trunk = there.find((line) => line.startsWith("ref: ") && line.endsWith("\tHEAD"))?.slice(5, -5);
   const tip = there.find((line) => /^[0-9a-f]+\tHEAD$/.test(line))?.split("\t")[0];
   if (!trunk || !tip) fail(`the guard cannot read the default branch of ${urlText(url)}`);
