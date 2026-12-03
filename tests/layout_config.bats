@@ -187,22 +187,8 @@ EOF
   assert_eq "" "$out" "a new install"
 }
 
-@test "bercail config get prints a value as bercail reads it, and exits 1 for a key that is not set" {
-  local out rc=0
-  mkdir -p "$BERCAIL_CONFIG_DIR"
-  cp "$ROOT/tests/fixtures/config-hard.toml" "$BERCAIL_USER_CONFIG"
-  assert_eq hunk "$(bash "$ROOT/bin/bercail" config get layout review)" "a string, comment dropped"
-  assert_eq false "$(bash "$ROOT/bin/bercail" config get layout auto_review)" "a bool"
-  assert_eq '["claude","gpt","grok"]' "$(bash "$ROOT/bin/bercail" config get bstack fallback)" "an array"
-  assert_eq allow "$(bash "$ROOT/bin/bercail" config get 'policy."~/Work/a.b"' commit)" "a quoted table name"
-  out="$(bash "$ROOT/bin/bercail" config get layout no_such 2>&1)" || rc=$?
-  [[ "$rc" -eq 1 && -z "$out" ]] || fail "a missing key: rc=$rc out=$out"
-  rc=0
-  out="$(bash "$ROOT/bin/bercail" config set layout review 2>&1)" || rc=$?
-  [[ "$rc" -eq 1 && "$out" == *"usage: bercail config get <section> <key>"* ]] || fail "usage: rc=$rc out=$out"
-}
-
 @test "bercail config set changes its key's line alone, comment kept, or adds the key or its table; each unset puts the file back" {
+  need node # config get is compiled
   local out cfg="$BERCAIL_USER_CONFIG" real="$BATS_TEST_TMPDIR/dotfiles/config.toml"
   mkdir -p "$BERCAIL_CONFIG_DIR" "${real%/*}"
   sed 's/^compact_at = 250000$/&#no space/' "$ROOT/tests/fixtures/config-hard.toml" >"$real"
@@ -238,6 +224,7 @@ EOF
 }
 
 @test "with no terminal and no card, config set and unset and routine enable and disable write nothing, as from an agent's shell" {
+  need node # config get is compiled
   local out rc args cfg="$BERCAIL_USER_CONFIG"
   mkdir -p "$BERCAIL_CONFIG_DIR"
   printf '[shep]\nrollover = false\n\n[routine.deps]\nrun = "deps"\nat = "08:00"\n' >"$cfg"

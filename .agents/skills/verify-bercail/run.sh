@@ -36,6 +36,8 @@ export HC_BIN="$box/bin/hc" HC_CALLS="$evidence/hc-calls.log" REAL_PI="$real_pi"
 export BERCAIL_TMP_ROOT="$box/system-tmp"
 export PATH="$box/bin:$PATH"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$box/bin" "$BERCAIL_TMP_ROOT" "$XDG_STATE_HOME/bercail/desk-sessions" "$XDG_CONFIG_HOME/bercail"
+# Compiled commands in this checkout need Node, not a mise shim under the throwaway HOME.
+[[ -z "$real_node" ]] || ln -s "$real_node" "$box/bin/node"
 : >"$HC_CALLS"
 
 # Pi, offline: the real version, a catalog with one Claude model, no login, and
@@ -219,12 +221,9 @@ check "bercail reads the schedule it wrote" grep -qx '08:00' "$evidence/config-g
 step routine-disable 0 on_tty "$bercail" routine disable deps
 check "disable takes its entry out" absent "$XDG_CONFIG_HOME/bercail/config.toml" 'routine.deps'
 # The cleanup built-in, on a HOME with nothing to retire: quiet, and a dry run
-# keeps no state of its own. It reads the question ledger with Node, which
-# this HOME's PATH finds only by its own folder, and spaces with the Herdr
-# helpers, which this HOME has no layout for.
+# keeps no state of its own. The Herdr helpers need a layout this HOME lacks.
 printf '\n[routine.tidy]\nrun = "cleanup"\nat = "07:30"\n' >>"$XDG_CONFIG_HOME/bercail/config.toml"
-step routine-cleanup 0 env PATH="${real_node:+$(dirname "$real_node"):}$PATH" \
-  BERCAIL_HERDR_LAYOUT="$repo/config/worktrunk/herdr-layout.sh" "$bercail" routine run tidy --dry-run
+step routine-cleanup 0 env BERCAIL_HERDR_LAYOUT="$repo/config/worktrunk/herdr-layout.sh" "$bercail" routine run tidy --dry-run
 check "the cleanup routine finds nothing to retire here" out_has routine-cleanup "tidy: skipped (quiet), 0 found"
 check "its dry run writes no seen-done.json" test ! -e "$XDG_STATE_HOME/bercail/routines/tidy/seen-done.json"
 # The scheduler: a tick starts the routine that never ran, once; the one that

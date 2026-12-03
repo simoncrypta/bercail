@@ -124,11 +124,23 @@ const tableName = (section: ReadonlyArray<string>) => {
 
 const bareName = (s: string) => (/^[A-Za-z0-9_-]+$/.test(s) ? s : JSON.stringify(s));
 
+// A value as jq's tojson writes it: a number as written (-0, digits past
+// 2^53), and DEL escaped in a string.
+const json = (v: TomlValue): string => {
+  if (Array.isArray(v)) {
+    return `[${v.map(json).join(",")}]`;
+  }
+  if (typeof v === "string") {
+    return JSON.stringify(v).replaceAll("\u007f", String.raw`\u007f`);
+  }
+  return Object.is(v, -0) ? "-0" : String(v);
+};
+
 // jq's "\(v)": a string as it is, anything else as JSON. `.value // .raw`
 // takes raw for a false value too, and false has none.
-const shown = (record: { readonly value?: unknown; readonly raw?: string }) => {
+const shown = (record: { readonly value?: TomlValue; readonly raw?: string }) => {
   const v = record.value === false || record.value === undefined ? (record.raw ?? null) : record.value;
-  return typeof v === "string" ? v : JSON.stringify(v);
+  return v === null ? "null" : typeof v === "string" ? v : json(v);
 };
 
 const choices = (words: ReadonlyArray<string>) => `${words.slice(0, -1).join(", ")}, or ${words.at(-1)}`;
@@ -194,7 +206,7 @@ export const decode = (all: ReadonlyArray<TomlRecord>): ConfigFile => {
 };
 
 // toml_value, for what bash still reads as text: the key's last line, a string
-// as it is, anything else as written in JSON, a raw value as written.
+// as it is, anything else as jq writes it, a raw value as written.
 export const text = (all: ReadonlyArray<TomlRecord>, section: ReadonlyArray<string>, key: string) => {
   const record = get(all, section, key);
   if (record === undefined) {
@@ -203,7 +215,7 @@ export const text = (all: ReadonlyArray<TomlRecord>, section: ReadonlyArray<stri
   if ("raw" in record) {
     return record.raw;
   }
-  return typeof record.value === "string" ? record.value : JSON.stringify(record.value);
+  return typeof record.value === "string" ? record.value : json(record.value);
 };
 
 // config.toml as this run found it: none when there is no file.
@@ -221,7 +233,12 @@ export const UserConfigLive = Layer.effect(
   Effect.gen(function* () {
     const { configFile } = yield* Paths;
     const fs = yield* FileSystem.FileSystem;
-    const found = yield* fs.readFileString(configFile).pipe(Effect.map(records), Effect.option);
+    // Follow dotfile links, but do not open a FIFO: a read would wait for a writer.
+    const found = yield* fs.readFileString(configFile).pipe(
+      Effect.map(records),
+      Effect.when(fs.stat(configFile).pipe(Effect.map((info) => info.type === "File"))),
+      Effect.orElseSucceed(() => Option.none()),
+    );
     return UserConfig.of({ file: configFile, records: found, config: decode(Option.getOrElse(found, () => [])) });
   }),
 );

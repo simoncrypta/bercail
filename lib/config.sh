@@ -135,20 +135,12 @@ CONFIG_TABLE_JQ='def table: if IN(["policy"], ["desk_secrets"], ["routine"]) the
   elif length == 2 and (.[0] | IN("policy", "desk_secrets", "routine")) then .[0]
   else join(".") end;'
 
-# bercail config get SECTION KEY: the value as bercail reads it. No output and
-# status 1 when it is not set. set and unset change that one key (_config_edit).
+# bercail config set and unset change one key (_config_edit). get is compiled
+# (src/commands/config.ts); bin/bercail sends it there.
 cmd_config() {
-  local status=0 usage="usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run]"
+  local usage="usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run]"
   # shellcheck source=lib/toml.sh
   source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
-  if [[ "${1:-}" == get ]]; then
-    [[ $# -eq 3 ]] || die "$usage"
-    toml_get "$BERCAIL_USER_CONFIG" "$2" "$3" >/dev/null 2>&1 || status=$?
-    [[ "$status" -ne 1 ]] || return 1
-    toml_value "$BERCAIL_USER_CONFIG" "$2" "$3"
-    printf '\n'
-    return 0
-  fi
   [[ "${1:-}" == set || "${1:-}" == unset ]] || die "$usage"
   config_flags "$usage" "$@"
   case "${CONFIG_ARGS[0]}:${#CONFIG_ARGS[@]}" in

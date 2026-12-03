@@ -108,6 +108,7 @@ hold() {
 }
 
 @test "routine enable declares a built-in at its documented schedule in one write, --at replaces its schedule, and disable takes the entry out" {
+  need node # config get is compiled
   local out rc=0
   printf '[shep]\ncompact_at = 1\n' >"$CONFIG"
   routine enable mistakes >/dev/null
@@ -133,6 +134,7 @@ hold() {
 }
 
 @test "routine enable takes no name that is not a built-in nor declared, and disable leaves your own command, which only its entry holds" {
+  need node # config get is compiled
   local out rc=0
   declare_routine mine
   cp "$CONFIG" "$BATS_TEST_TMPDIR/before"

@@ -17,7 +17,7 @@ Post-install CLI (bercail):
   scratch       Each agent's TMPDIR (/var/tmp/bercail-<uid>/<pid>, leased by .<pid>): sweep [--dry-run] [--days N]
                 (remove the folders of runs that ended, and your /tmp entries unchanged and unread for N
                 days, 2 by default, that nothing holds; each recorded desk's start and end runs it) | run -- CMD | dir PID
-  config        A config.toml value as bercail reads it: config get <section> <key> |
+  config        A config.toml value as bercail reads it: config get <section> <key> (TOML table name, literal key) |
                 set <section> <key> <value> | unset <section> <key> [--dry-run] (change that key alone, and print the diff;
                 a write needs your terminal or Shep's card)
   desk          Desk agents: restore [--dry-run] (bring back what a reboot took) |

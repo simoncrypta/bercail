@@ -38,6 +38,13 @@ script_at() {
   [[ "$output" == "compiled version --help" ]] || fail "$output"
 }
 
+@test "config get reaches the compiled bercail with its words after --, so a key can look like a flag" {
+  compiled_at "$TREE/libexec/bercail"
+  run bercail config get --help ''
+  [[ "$status" -eq 0 ]] || fail "$output"
+  [[ "$output" == "compiled config get -- --help " ]] || fail "$output"
+}
+
 @test "version without a compiled bercail names the releases that have one" {
   run bercail version
   [[ "$status" -eq 1 ]] || fail "$output"

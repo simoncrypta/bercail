@@ -265,8 +265,14 @@ main() {
       cmd_shep "$@"
       ;;
     config)
-      load_libs
-      cmd_config "$@"
+      # get is compiled (src/commands/config.ts): its words after --, so a key
+      # like --help is a key. set and unset write, and stay in bash.
+      if [[ "${1:-}" == get ]]; then
+        compiled config get -- "${@:2}"
+      else
+        load_libs
+        cmd_config "$@"
+      fi
       ;;
     policy)
       load_libs

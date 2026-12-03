@@ -3,7 +3,8 @@
 // multi-line), true and false, whole numbers, and one-line arrays of those.
 // No I/O: the caller reads the file.
 
-type Scalar = string | number | boolean;
+// A whole number past 2^53 is a bigint, so it stays as written.
+type Scalar = string | number | bigint | boolean;
 export type TomlValue = Scalar | ReadonlyArray<Scalar>;
 
 interface Keyed {
@@ -91,8 +92,10 @@ const readName = (s: string) => {
   return { path, end: i };
 };
 
+const whole = (word: string) => (Number.isSafeInteger(Number(word)) ? Number(word) : BigInt(word));
+
 const scalar = (word: string) =>
-  word === "true" ? true : word === "false" ? false : /^-?(0|[1-9][0-9]*)$/.test(word) ? Number(word) : undefined;
+  word === "true" ? true : word === "false" ? false : /^-?(0|[1-9][0-9]*)$/.test(word) ? whole(word) : undefined;
 
 // A one-line array. No nesting, and no comma before the closing bracket.
 const readArray = (s: string) => {
@@ -220,6 +223,13 @@ export const records = (text: string): ReadonlyArray<TomlRecord> => {
     bad(`multi-line string for ${open.key} never closes`);
   }
   return records;
+};
+
+// toml_section: a dotted name as a header writes it (layout, policy."~/a.b"),
+// as its path. None when it is not one.
+export const section = (name: string) => {
+  const read = readName(name);
+  return read && blank(name, read.end) === name.length ? read.path : undefined;
 };
 
 // The key's last record in the section: a later line wins.
