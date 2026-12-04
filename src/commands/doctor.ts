@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through the Herdr agent key on POSIX and config.toml on Windows.
+// Ported through the Herdr key conflicts on POSIX and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -8,7 +8,7 @@ import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
 import { Host, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
 import { problems, text, UserConfig } from "../platform/config.ts";
-import { installedState, installSource } from "../platform/posix/installSource.ts";
+import { installedState, installSource, shippedBytes } from "../platform/posix/installSource.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -38,6 +38,17 @@ const HERDR_APP_MOD_FILES = [
   "mods/bercail-pane/LICENSE",
   "mods/bercail-pane/LICENSE-APACHE",
 ];
+
+// lib/config.sh's _herdr_app_keys_conflicts, with bercail's keys.json on
+// stdin and the person's slurped: each of their JSON values on its own, an
+// error ending only that value's lines, as when jq reads it as its input.
+const KEY_CONFLICTS = `.[0] as $ours | $live[] | try (
+  ($ours[$s] // {}) as $new | (.[$s] // {}) as $mine | (.terminal // {}) as $term
+  | $new | to_entries[] | .key as $k | .value as $v
+  | if ($term | has($k)) then "key \\($k): the terminal section binds it to \\($term[$k]) (bercail: \\($v))"
+    elif ($mine | has($k) | not) then "key \\($k): not in \\($s) (bercail: \\($v))"
+    elif $mine[$k] != $v then "key \\($k): yours is \\($mine[$k]) (bercail: \\($v))"
+    else empty end) catch empty`;
 
 // dep_min: the minimum lib/deps.json sets for a tool.
 const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? "";
@@ -93,6 +104,12 @@ const sections = Effect.gen(function* () {
           Effect.as(true),
           Effect.orElseSucceed(() => false),
         );
+  // test -f: links followed.
+  const regular = (file: string) =>
+    fs.stat(file).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.orElseSucceed(() => false),
+    );
   const found = (cmd: string) => which.find(cmd).pipe(Effect.map(Option.getOrUndefined));
 
   const present = Effect.fn(function* (cmd: string, missing = `missing  ${cmd}`) {
@@ -184,8 +201,7 @@ const sections = Effect.gen(function* () {
   // files only; the required agent binding has its own result.
   const herdr = Effect.fn(function* (dir: string) {
     const layout = `${dir}/layouts/bercail.json`;
-    const info = yield* fs.stat(layout).pipe(Effect.option);
-    let healthy = Option.isSome(info) && info.value.type === "File";
+    let healthy = yield* regular(layout);
     yield* healthy ? log("  ok  Herdr layout bercail") : fail(`  missing  Herdr layout ${layout}`);
     const src = yield* installSource(paths.data);
     for (const rel of HERDR_APP_MOD_FILES) {
@@ -208,12 +224,28 @@ const sections = Effect.gen(function* () {
         Effect.map((result) => result.exitCode === 0),
         Effect.orElseSucceed(() => false),
       ));
-    yield* bound
-      ? log(`  ok  Herdr keys ${section}`)
-      : fail(`  missing  Herdr keys ${section} in ${keys} (run: bercail update)`);
+    if (!bound) {
+      return yield* fail(`  missing  Herdr keys ${section} in ${keys} (run: bercail update)`);
+    }
+    yield* log(`  ok  Herdr keys ${section}`);
+    // The person's choices: reported, not a failure.
+    if (!(yield* regular(keys))) {
+      return;
+    }
+    const ours = yield* shippedBytes(src, "bercail/keys.json", `${paths.data}/herdr-app/keys.json`);
+    if (ours === undefined) {
+      return;
+    }
+    const { stdout } = yield* proc
+      .run(jq, ["-r", "-s", "--arg", "s", section, "--slurpfile", "live", keys, KEY_CONFLICTS], { stdin: ours })
+      .pipe(Effect.orElseSucceed(() => ({ stdout: "" })));
+    // read -r: the lines a break ends, NULs dropped.
+    for (const line of stdout.split("\n").slice(0, -1)) {
+      yield* log(`  conflict  Herdr ${line.replaceAll("\0", "")}`);
+    }
   });
 
-  const uncheckedHerdr = paths.herdrApp === undefined ? "the Herdr app" : "Herdr key conflicts, Pi key shadowing";
+  const uncheckedHerdr = paths.herdrApp === undefined ? "the Herdr app" : "Pi key shadowing";
 
   // read_layout_review: hunk is hunk diff.
   const configuredReview = setting("layout", "review") ?? "tuicr";

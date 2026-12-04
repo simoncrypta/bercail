@@ -55,7 +55,7 @@ export const ProcLive = Layer.effect(
               cwd: options?.cwd,
               env: options?.env,
               detached: false,
-              stdin: Stream.empty,
+              stdin: options?.stdin === undefined ? Stream.empty : Stream.make(options.stdin),
             }),
           );
           const [stdout, stderr, exitCode] = yield* Effect.all(

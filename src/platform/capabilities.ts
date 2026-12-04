@@ -69,10 +69,12 @@ export interface ProcOptions {
   // Bytes stdout and stderr together may hold before the child is killed and
   // the run fails with ProcOutputLimit.
   readonly maxBuffer?: number;
+  // Bytes for the child's stdin, which is otherwise empty.
+  readonly stdin?: Uint8Array;
 }
 
 // A program and its argv, never a shell string: nothing in bercail depends on
-// sh, bash or cmd quoting. Its stdin is empty. A non-zero exit is a result, not an error.
+// sh, bash or cmd quoting. A non-zero exit is a result, not an error.
 export class Proc extends Context.Service<
   Proc,
   {

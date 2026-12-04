@@ -27,13 +27,13 @@ tool() {
   chmod +x "$BIN/$1"
 }
 
-# Both doctors. Bash's output through its Herdr keys line, the last check the
-# port has, must be the compiled one's, less its last line, which says the
-# rest is not checked. Sets out and rc, the compiled one's.
+# Both doctors. Bash's output through its Herdr keys line and the conflicts
+# after it, the last check the port has, must be the compiled one's, less its
+# last line, which says the rest is not checked. Sets out and rc, the compiled one's.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk '{ print } /^  [a-z]+  Herdr keys / { exit }')" || true
+    awk 'keys && !/^  conflict  Herdr / { exit } { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -54,6 +54,13 @@ installed_helper() {
   printf '%b' "$1" >"$HOME/.config/worktrunk/herdr-layout.sh"
 }
 
+# bercail's keys.json at $1: the shipped one, its layout:bercail section
+# merged with $2.
+shipped_keys() {
+  mkdir -p "$(dirname "$1")"
+  jq --argjson more "$2" '.["layout:bercail"] += $more' "$ROOT/bercail/keys.json" >"$1"
+}
+
 @test "a healthy host and a config.toml with problems print as bash prints them" {
   local cmd
   for cmd in herdr-app hc git bd fzf pi my-review; do tool "$cmd"; done
@@ -67,6 +74,8 @@ installed_helper() {
   cp -R "$ROOT/bercail/mods" "$HOME/.config/herdr-app/"
   ln -sf "$ROOT/bercail/mods/bercail-pane/LICENSE" "$HOME/.config/herdr-app/mods/bercail-pane/LICENSE"
   cp "$ROOT/bercail/keys.json" "$HOME/.config/herdr-app/"
+  shipped_keys "$HOME/.local/share/bercail/herdr-app/keys.json" \
+    '{"ctrl-shift-c":"x","new-key":"a\nb\r","ctrl-shift-r":{"was":[1]}}'
   cat >"$HOME/.config/bercail/config.toml" <<'EOF'
 [layout]
 review = "my-review --flag"
@@ -83,6 +92,10 @@ EOF
   assert_eq 0 "$rc" "nothing missing passes"
   assert_contains "$out" "unknown  [git] \"~/Work/b\" = svn" "a [git] value that is no backend is named"
   assert_contains "$out" $'\n  ok  herdr-layout.sh\n' "the helper matches the release"
+  assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
+    "a conflict with the saved keys prints in jq's rendering"
+  assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  unchecked' \
+    "a line break in a value starts a conflict line; a carriage return stays"
 
   # A byte pathname and its UTF-8 replacement-character alias name different trees.
   export LC_ALL=C
@@ -93,9 +106,12 @@ EOF
     source_tree "$src" 'stale\n'
     mkdir -p "$src/bercail/mods/bercail-desk"
     printf 'stale\n' >"$src/bercail/mods/bercail-desk/mod.json"
+    shipped_keys "$src/bercail/keys.json" '{"from-src":1}'
     same_as_bash
     assert_eq 1 "$rc" "stale helper fails"
     assert_contains "$out" "  stale  herdr-layout.sh (run ./install.sh from $src)" "the name's bytes are printed unchanged"
+    assert_contains "$out" "conflict  Herdr key from-src: not in layout:bercail (bercail: 1)" "the source's keys.json comes first"
+    [[ "$out" != *"new-key"* ]] || fail "the saved keys.json is not read when the source has one"
   else
     [[ "$(uname)" != Linux ]] || fail "Linux refused a directory named in bytes" || return
     same_as_bash
@@ -188,8 +204,14 @@ statechart_with_lean() {
   statechart_with_lean "$lean"
   printf 'LEAN_SYSROOT=\n' >>"$HOME/.local/share/bercail/statechart.env"
   mkdir -p "$HOME/.config/herdr-app"
-  printf '{}\n{"layout:bercail":{"ctrl-shift-a":"bercail-desk.agent"}}' >"$HOME/.config/herdr-app/keys.json"
+  printf '{}\n{"layout:bercail":{"ctrl-shift-a":"bercail-desk.agent"},"terminal":{"alt-up":1}}' \
+    >"$HOME/.config/herdr-app/keys.json"
+  mkdir -p "$HOME/.local/share/bercail/herdr-app"
+  printf '{"layout:bercail":{"ctrl-shift-a":"bercail-desk.agent","alt-up":"up"}} []' \
+    >"$HOME/.local/share/bercail/herdr-app/keys.json"
   same_as_bash
   assert_contains "$out" "ok  Herdr keys layout:bercail" "jq -e takes the last JSON value"
+  assert_contains "$out" $'Herdr key alt-up: not in layout:bercail (bercail: up)\n  conflict  Herdr key alt-up: the terminal' \
+    "each JSON value in keys.json has its conflicts, against the first in bercail's"
   assert_contains "$out" "ok  statechart" "bash's \$(...) drops the empty line's break, so Lean is found"
 }

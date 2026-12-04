@@ -79,6 +79,17 @@ export const installSource = Effect.fn(function* (data: string) {
   return tree ? src : undefined;
 });
 
+// bercail's copy of SHIPPED as bash's doctor picks it: the source tree SRC's
+// when it is a regular file, else SAVED. Its bytes, or none.
+export const shippedBytes = Effect.fn(function* (src: Buffer | undefined, shipped: string, saved: string) {
+  const copy = src === undefined ? undefined : under(src, shipped);
+  if (copy !== undefined && (yield* isFile(copy))) {
+    return yield* read(copy);
+  }
+  const fallback = Buffer.from(saved);
+  return (yield* isFile(fallback)) ? yield* read(fallback) : undefined;
+});
+
 // INSTALLED against SHIPPED, its copy in the source tree SRC, byte for byte.
 export const installedState = Effect.fn(function* (installed: string, src: Buffer | undefined, shipped: string) {
   const path = Buffer.from(installed);

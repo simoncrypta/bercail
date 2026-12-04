@@ -3,6 +3,7 @@
 import {
   chmodSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -375,11 +376,11 @@ describe("doctor", () => {
   const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
   const POSIX_UNCHECKED =
-    "  unchecked  Herdr key conflicts, Pi key shadowing, skills, bstack, desks, Entire and routines: not in this build yet";
+    "  unchecked  Pi key shadowing, skills, bstack, desks, Entire and routines: not in this build yet";
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
-  const CLIENT_UNCHECKED = "  unchecked  Herdr key conflicts, Pi key shadowing and the backend: not in this build yet";
+  const CLIENT_UNCHECKED = "  unchecked  Pi key shadowing and the backend: not in this build yet";
 
   it.effect("on Windows reads config.toml from AppData, looks for git-wt, and has no shell block yet", () =>
     Effect.gen(function* () {
@@ -706,6 +707,113 @@ describe("doctor", () => {
       expect((yield* TestConsole.logLines).slice(-3)).toEqual([MODS_OK, missingKeys(herdr), POSIX_UNCHECKED]);
       expect(yield* TestConsole.errorLines).toEqual([]);
       expect(exit._tag).toBe("Failure");
+    }),
+  );
+
+  // A jq whose agent check passes, and whose conflicts run keeps its argv and
+  // stdin beside it and prints LINES. Returns where it keeps them.
+  const conflictsJq = (bin: string, lines: string, agentStatus = 0) => {
+    writeFileSync(
+      join(bin, "jq"),
+      `#!/bin/sh\n[ "$1" = -e ] && exit ${agentStatus}\nprintf '%s\\n' "$@" >"$0.argv"\ncat >"$0.stdin"\nprintf '${lines}'\necho noise >&2\nexit 5\n`,
+    );
+    return { argv: join(bin, "jq.argv"), stdin: join(bin, "jq.stdin") };
+  };
+
+  posixOnly("Herdr key conflicts are the lines jq ends, from the source's keys.json on stdin, and pass", () =>
+    Effect.gen(function* () {
+      const { home, bin, share, env, helper, herdr } = healthyHome();
+      writeFileSync(helper, "");
+      writeFileSync(join(herdr, "keys.json"), "live");
+      mkdirSync(join(share, "herdr-app"));
+      writeFileSync(join(share, "herdr-app/keys.json"), "saved");
+      const clone = sourceTree(join(home, "clone"), "");
+      mkdirSync(join(clone, "bercail"));
+      writeFileSync(join(clone, "bercail/keys.json"), Buffer.of(0xfe, 0x0a));
+      writeFileSync(join(share, "source-path"), clone);
+      const jq = conflictsJq(bin, String.raw`one\r\ntw\000o\n\npartial`);
+      yield* run.pipe(Effect.provide(host(linux, env)));
+      expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+        KEYS_OK,
+        "  conflict  Herdr one\r",
+        "  conflict  Herdr two",
+        "  conflict  Herdr ",
+        POSIX_UNCHECKED,
+      ]);
+      expect(yield* TestConsole.errorLines).toEqual([]);
+      expect(readFileSync(jq.stdin)).toEqual(Buffer.of(0xfe, 0x0a));
+      expect(readFileSync(jq.argv, "utf8").split("\n").slice(0, 8)).toEqual([
+        "-r",
+        "-s",
+        "--arg",
+        "s",
+        "layout:bercail",
+        "--slurpfile",
+        "live",
+        join(herdr, "keys.json"),
+      ]);
+    }),
+  );
+
+  // Name, what each home gets, and the bytes jq's conflicts run reads, if it runs.
+  const keyCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => string | undefined]> = [
+    [
+      "read the saved keys.json when the release has none",
+      ({ share, herdr }) => {
+        sourceTree(join(share, "release"), "");
+        mkdirSync(join(share, "herdr-app"));
+        writeFileSync(join(share, "herdr-app/keys.json"), "saved");
+        symlinkSync(join(share, "herdr-app/keys.json"), join(herdr, "keys.json"));
+        return "saved";
+      },
+    ],
+    [
+      "are skipped with no saved keys.json",
+      ({ herdr }) => {
+        writeFileSync(join(herdr, "keys.json"), "live");
+        return undefined;
+      },
+    ],
+    [
+      "are skipped when Herdr's keys.json is a folder",
+      ({ share, herdr }) => {
+        mkdirSync(join(share, "herdr-app"));
+        writeFileSync(join(share, "herdr-app/keys.json"), "saved");
+        mkdirSync(join(herdr, "keys.json"));
+        return undefined;
+      },
+    ],
+  ];
+  for (const [name, arrange] of keyCases) {
+    posixOnly(`Herdr key conflicts ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        const jq = conflictsJq(home.bin, String.raw`one\n`);
+        const stdin = arrange(home);
+        yield* run.pipe(Effect.provide(host(linux, home.env)));
+        const conflicts = stdin === undefined ? [] : ["  conflict  Herdr one"];
+        expect((yield* TestConsole.logLines).slice(-2 - conflicts.length)).toEqual([
+          KEYS_OK,
+          ...conflicts,
+          POSIX_UNCHECKED,
+        ]);
+        expect(existsSync(jq.stdin) ? readFileSync(jq.stdin, "utf8") : undefined).toBe(stdin);
+      }),
+    );
+  }
+
+  posixOnly("Herdr key conflicts are not looked for when the agent key is missing", () =>
+    Effect.gen(function* () {
+      const { bin, share, env, helper, herdr } = healthyHome();
+      writeFileSync(helper, "");
+      writeFileSync(join(herdr, "keys.json"), "live");
+      mkdirSync(join(share, "herdr-app"));
+      writeFileSync(join(share, "herdr-app/keys.json"), "saved");
+      const jq = conflictsJq(bin, String.raw`one\n`, 1);
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
+      expect((yield* TestConsole.logLines).slice(-2)).toEqual([missingKeys(herdr), POSIX_UNCHECKED]);
+      expect(existsSync(jq.argv)).toBe(false);
     }),
   );
 
