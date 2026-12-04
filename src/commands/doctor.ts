@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through the Herdr mod files on POSIX and config.toml on Windows.
+// Ported through the Herdr agent key on POSIX and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -180,9 +180,8 @@ const sections = Effect.gen(function* () {
     yield* Stream.make(prefix, src, ")\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
   });
 
-  // doctor_herdr_app up to its keys, in DIR as bash spells it. test -f, so a
-  // link to a file counts and the layout's JSON is not read. The mod summary
-  // says only that the layout and every mod file pass.
+  // Keep Bash's path spelling. The mod summary covers the layout and mod
+  // files only; the required agent binding has its own result.
   const herdr = Effect.fn(function* (dir: string) {
     const layout = `${dir}/layouts/bercail.json`;
     const info = yield* fs.stat(layout).pipe(Effect.option);
@@ -200,9 +199,21 @@ const sections = Effect.gen(function* () {
     if (healthy) {
       yield* log("  ok  Herdr mod bercail-desk");
     }
+    const keys = `${dir}/keys.json`;
+    const section = "layout:bercail";
+    const jq = yield* found("jq");
+    const bound =
+      jq !== undefined &&
+      (yield* proc.run(jq, ["-e", "--arg", "s", section, '.[$s]["ctrl-shift-a"] == "bercail-desk.agent"', keys]).pipe(
+        Effect.map((result) => result.exitCode === 0),
+        Effect.orElseSucceed(() => false),
+      ));
+    yield* bound
+      ? log(`  ok  Herdr keys ${section}`)
+      : fail(`  missing  Herdr keys ${section} in ${keys} (run: bercail update)`);
   });
 
-  const uncheckedHerdr = paths.herdrApp === undefined ? "the Herdr app" : "Herdr keys";
+  const uncheckedHerdr = paths.herdrApp === undefined ? "the Herdr app" : "Herdr key conflicts, Pi key shadowing";
 
   // read_layout_review: hunk is hunk diff.
   const configuredReview = setting("layout", "review") ?? "tuicr";

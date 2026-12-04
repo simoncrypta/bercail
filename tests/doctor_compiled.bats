@@ -27,13 +27,13 @@ tool() {
   chmod +x "$BIN/$1"
 }
 
-# Both doctors. Bash's output up to its Herdr keys, the first check the port
-# lacks, must be the compiled one's, less its last line, which says the rest
-# is not checked. Sets out and rc, the compiled one's.
+# Both doctors. Bash's output through its Herdr keys line, the last check the
+# port has, must be the compiled one's, less its last line, which says the
+# rest is not checked. Sets out and rc, the compiled one's.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk '/^  [a-z]+  Herdr keys / { exit } { print }')" || true
+    awk '{ print } /^  [a-z]+  Herdr keys / { exit }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -66,6 +66,7 @@ installed_helper() {
   ln -s "$BATS_TEST_TMPDIR/layout.json" "$HOME/.config/herdr-app/layouts/bercail.json"
   cp -R "$ROOT/bercail/mods" "$HOME/.config/herdr-app/"
   ln -sf "$ROOT/bercail/mods/bercail-pane/LICENSE" "$HOME/.config/herdr-app/mods/bercail-pane/LICENSE"
+  cp "$ROOT/bercail/keys.json" "$HOME/.config/herdr-app/"
   cat >"$HOME/.config/bercail/config.toml" <<'EOF'
 [layout]
 review = "my-review --flag"
@@ -115,6 +116,7 @@ EOF
   assert_contains "$out" "outdated  tuicr" "the last [layout] review wins, and an old tuicr is named"
   assert_contains "$out" "missing  statechart's tla-ts" "the statechart's tla-ts is named"
   assert_contains "$out" "missing  herdr-layout.sh" "no helper is named"
+  assert_contains "$out" "missing  Herdr keys layout:bercail in $HOME/.config/herdr-app/keys.json" "no keys.json is named"
 }
 
 @test "a client install prints its header and dependencies as bash prints them" {
@@ -122,8 +124,11 @@ EOF
   printf 'client\n' >"$HOME/.local/share/bercail/install-mode"
   mkdir -p "$BATS_TEST_TMPDIR/x"
   export HERDR_APP_CONFIG_DIR="$BATS_TEST_TMPDIR//x/../herdr/"
+  mkdir -p "$BATS_TEST_TMPDIR/herdr"
+  printf '{ not json' >"$BATS_TEST_TMPDIR/herdr/keys.json"
   same_as_bash
   assert_eq 1 "$rc" "a client with no hc fails"
+  assert_contains "$out" "missing  Herdr keys layout:bercail in $HERDR_APP_CONFIG_DIR/keys.json" "keys.json that is no JSON is named"
   assert_contains "$out" "client install" "the client header"
   assert_contains "$out" "missing  hc" "hc is named"
 }
@@ -150,11 +155,13 @@ statechart_with_lean() {
   # .. after a link is the link target's parent, as the kernel takes it.
   mkdir -p real/inner real/herdr/layouts
   : >real/herdr/layouts/bercail.json
+  cp "$ROOT/bercail/keys.json" real/herdr/
   ln -s real/inner link
   export HERDR_APP_CONFIG_DIR=link/../herdr
   same_as_bash
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
   assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
+  assert_contains "$out" "ok  Herdr keys layout:bercail" "jq reads keys.json where the kernel resolves .. after a link"
 }
 
 @test "a statechart with tla-ts and Lean prints as bash prints it" {
@@ -164,7 +171,11 @@ statechart_with_lean() {
   printf '#!/bin/sh\n' >"$lean/bin/lake"
   chmod +x "$lean/bin/lean" "$lean/bin/lake"
   statechart_with_lean "$lean"
+  mkdir -p "$HOME/.config/herdr-app"
+  printf '%s\n' '{"layout:bercail":{"ctrl-shift-a":"other"},"layout:other":{"ctrl-shift-a":"bercail-desk.agent"}}' \
+    >"$HOME/.config/herdr-app/keys.json"
   same_as_bash
+  assert_contains "$out" "missing  Herdr keys layout:bercail" "the agent action in a different layout does not satisfy the binding"
   assert_contains "$out" "ok  statechart (tla-ts $BATS_TEST_TMPDIR/cli.js; Lean $lean)" "tla-ts and Lean are named"
 }
 
@@ -176,6 +187,9 @@ statechart_with_lean() {
   chmod +x "$lean/bin/lean" "$lean/bin/lake"
   statechart_with_lean "$lean"
   printf 'LEAN_SYSROOT=\n' >>"$HOME/.local/share/bercail/statechart.env"
+  mkdir -p "$HOME/.config/herdr-app"
+  printf '{}\n{"layout:bercail":{"ctrl-shift-a":"bercail-desk.agent"}}' >"$HOME/.config/herdr-app/keys.json"
   same_as_bash
+  assert_contains "$out" "ok  Herdr keys layout:bercail" "jq -e takes the last JSON value"
   assert_contains "$out" "ok  statechart" "bash's \$(...) drops the empty line's break, so Lean is found"
 }

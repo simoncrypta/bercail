@@ -374,9 +374,12 @@ it("names the Linux distro by os-release's ID, linux without one, unknown with n
 describe("doctor", () => {
   const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
-  const POSIX_UNCHECKED = "  unchecked  Herdr keys, skills, bstack, desks, Entire and routines: not in this build yet";
+  const POSIX_UNCHECKED =
+    "  unchecked  Herdr key conflicts, Pi key shadowing, skills, bstack, desks, Entire and routines: not in this build yet";
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
+  const KEYS_OK = "  ok  Herdr keys layout:bercail";
+  const CLIENT_UNCHECKED = "  unchecked  Herdr key conflicts, Pi key shadowing and the backend: not in this build yet";
 
   it.effect("on Windows reads config.toml from AppData, looks for git-wt, and has no shell block yet", () =>
     Effect.gen(function* () {
@@ -476,7 +479,8 @@ describe("doctor", () => {
     cpSync(join(import.meta.dirname, "../bercail/mods"), join(dir, "mods"), { recursive: true });
 
   // A home with every tool, the shell block, config.toml, a Herdr layout that
-  // is no JSON and the mod files: only herdr-layout.sh, left out, can fail doctor.
+  // is no JSON and the mod files: only herdr-layout.sh, left out, can fail
+  // doctor. Its jq exits 0, so the Herdr keys pass.
   const healthyHome = () => {
     const home = mkdtempSync(join(process.env.HOME!, "doctor-"));
     const bin = join(home, "bin");
@@ -513,13 +517,14 @@ describe("doctor", () => {
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain(`  ok  wt (${bin}/wt)`);
       expect(lines).toContain(`  ok  hunk (${bin}/hunk) (configured review)`);
-      expect(lines.slice(-7)).toEqual([
+      expect(lines.slice(-8)).toEqual([
         "Integration:",
         `  ok  marker block in ${home}/.zshrc`,
         `  ok  ${home}/.config/bercail/config.toml (review=hunk diff)`,
         "  ok  herdr-layout.sh (not compared: installed from a release)",
         LAYOUT_OK,
         MODS_OK,
+        KEYS_OK,
         POSIX_UNCHECKED,
       ]);
     }),
@@ -583,7 +588,7 @@ describe("doctor", () => {
         const home = healthyHome();
         const line = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-4)).toEqual([line, LAYOUT_OK, MODS_OK, POSIX_UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-5)).toEqual([line, LAYOUT_OK, MODS_OK, KEYS_OK, POSIX_UNCHECKED]);
         expect(exit._tag === "Failure").toBe(!line.startsWith("  ok  "));
       }),
     );
@@ -658,7 +663,12 @@ describe("doctor", () => {
         writeFileSync(home.helper, "");
         const mods = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-2 - mods.length)).toEqual([LAYOUT_OK, ...mods, POSIX_UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-3 - mods.length)).toEqual([
+          LAYOUT_OK,
+          ...mods,
+          KEYS_OK,
+          POSIX_UNCHECKED,
+        ]);
         expect(exit._tag).toBe(mods[0] === MODS_OK ? "Success" : "Failure");
       }),
     );
@@ -676,12 +686,53 @@ describe("doctor", () => {
         chmodSync(join(clone, "bercail/mods/bercail-pane/follow.js"), 0);
         writeFileSync(join(home.share, "source-path"), clone);
         yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-2)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual([
           `  stale  Herdr mod file ${home.herdr}/mods/bercail-pane/follow.js (run: bercail update)`,
+          KEYS_OK,
           POSIX_UNCHECKED,
         ]);
       }),
   );
+
+  const missingKeys = (herdr: string) =>
+    `  missing  Herdr keys layout:bercail in ${herdr}/keys.json (run: bercail update)`;
+
+  posixOnly("Herdr keys fail when jq exits nonzero even if it prints true", () =>
+    Effect.gen(function* () {
+      const { bin, env, helper, herdr } = healthyHome();
+      writeFileSync(helper, "");
+      writeFileSync(join(bin, "jq"), "#!/bin/sh\necho true\necho noise >&2\nexit 1\n");
+      const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
+      expect((yield* TestConsole.logLines).slice(-3)).toEqual([MODS_OK, missingKeys(herdr), POSIX_UNCHECKED]);
+      expect(yield* TestConsole.errorLines).toEqual([]);
+      expect(exit._tag).toBe("Failure");
+    }),
+  );
+
+  const noJq: ReadonlyArray<[string, (bin: string) => void]> = [
+    [
+      "only the process's own PATH has one",
+      (bin) => {
+        rmSync(join(bin, "jq"));
+        const ambient = mkdtempSync(join(process.env.HOME!, "ambient-"));
+        writeFileSync(join(ambient, "jq"), "#!/bin/sh\n");
+        chmodSync(join(ambient, "jq"), 0o755);
+        vi.stubEnv("PATH", `${ambient}:${process.env.PATH}`);
+      },
+    ],
+    ["it cannot start", (bin) => writeFileSync(join(bin, "jq"), "#!/nonexistent/sh\n")],
+  ];
+  for (const [name, arrange] of noJq) {
+    posixOnly(`Herdr keys are missing when ${name}`, () =>
+      Effect.gen(function* () {
+        const { bin, env, helper, herdr } = healthyHome();
+        writeFileSync(helper, "");
+        arrange(bin);
+        yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual([MODS_OK, missingKeys(herdr), POSIX_UNCHECKED]);
+      }),
+    );
+  }
 
   posixOnly("reads a client's mode and release from the home reached through a symlink and ..", () =>
     Effect.gen(function* () {
@@ -694,11 +745,12 @@ describe("doctor", () => {
       shipped(sourceTree(join(share, "release"), ""), rel, "older copy");
       const client = { ...env, HOME: `${home}/alias/back/..`, HERDR_APP_CONFIG_DIR: herdr };
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, client))));
-      expect((yield* TestConsole.logLines).slice(-4)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-5)).toEqual([
         "Herdr app:",
         LAYOUT_OK,
         `  stale  Herdr mod file ${herdr}/${rel} (run: bercail update)`,
-        "  unchecked  Herdr keys and the backend: not in this build yet",
+        KEYS_OK,
+        CLIENT_UNCHECKED,
       ]);
       expect(exit._tag).toBe("Failure");
     }),
@@ -711,11 +763,12 @@ describe("doctor", () => {
       rmSync(join(bin, "hc"));
       const failed = yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       expect(failed).toMatchObject({ _tag: "DoctorFailed" });
-      expect((yield* TestConsole.logLines).slice(-4)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-5)).toEqual([
         "Herdr app:",
         LAYOUT_OK,
         MODS_OK,
-        "  unchecked  Herdr keys and the backend: not in this build yet",
+        KEYS_OK,
+        CLIENT_UNCHECKED,
       ]);
     }),
   );
@@ -730,7 +783,7 @@ describe("doctor", () => {
       deployMods(join(home, "real/herdr"));
       symlinkSync(join(home, "real/inner"), join(home, "link"));
       yield* run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: `${home}/link/../herdr` })));
-      expect((yield* TestConsole.logLines).slice(-3)).toEqual([LAYOUT_OK, MODS_OK, POSIX_UNCHECKED]);
+      expect((yield* TestConsole.logLines).slice(-4)).toEqual([LAYOUT_OK, MODS_OK, KEYS_OK, POSIX_UNCHECKED]);
     }),
   );
 
@@ -744,11 +797,12 @@ describe("doctor", () => {
       const failed = yield* Effect.flip(run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: dir }))));
       expect(failed).toMatchObject({ _tag: "DoctorFailed" });
       // No mod summary: it says the layout and the mods all pass.
-      expect((yield* TestConsole.logLines).slice(-4)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-5)).toEqual([
         "",
         "Herdr app:",
         `  missing  Herdr layout ${dir}/layouts/bercail.json`,
-        "  unchecked  Herdr keys and the backend: not in this build yet",
+        KEYS_OK,
+        CLIENT_UNCHECKED,
       ]);
     }),
   );
