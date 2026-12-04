@@ -3,7 +3,7 @@ description: Prove the current work with tests and the repo's verify skill, writ
 ---
 Validate the current work for my review in tuicr. $ARGUMENTS
 
-Start by running `git status --short 2>&1 | head -50`, then look for this repo's verify skill: `ls "$(git rev-parse --show-toplevel)"/.agents/skills/verify-*/SKILL.md`.
+Start by running `git status --short`, then look for this repo's verify skill: a `SKILL.md` directly inside a `verify-*` folder of `.agents/skills/` at the top of the checkout (`git rev-parse --show-toplevel`), a linked folder included.
 
 Fix what fails at each step, then rerun that step. Note every command, its exit code, and where its evidence is.
 

@@ -7,10 +7,8 @@ closes. The installed binaries win: `herdr-app commands`, `hc --help`,
 
 ## Guard
 
-```bash
-test -n "${HC_TERMINAL_ID:-}"        # this shell is an hc terminal
-herdr-app status >/dev/null 2>&1     # the app is open
-```
+This shell is an hc terminal when the `HC_TERMINAL_ID` environment variable is
+set, and the app is open when `herdr-app status` exits 0.
 
 ## Look
 
@@ -41,7 +39,7 @@ Main-repo to worktree handoff is `scripts/handoff-spawn` only
 
 ```bash
 # wrong: types into the agent's TUI
-hc send <t> "$TEXT"
+hc send <t> "<text>"
 hc keys <t> enter
 herdr-app do space.select --id <child>
 ```
@@ -54,7 +52,7 @@ resume command into a desk's bare recovery shell, after checking nothing runs th
 Not a substitute for a handoff:
 
 ```bash
-hc run --bg --cwd "$PWD" just test   # a sub-agent of this terminal
+hc run --bg just test               # a sub-agent of this terminal, here
 hc wait <t> --output "test result"
 hc read <t>
 ```

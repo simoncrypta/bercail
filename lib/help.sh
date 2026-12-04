@@ -25,6 +25,8 @@ Post-install CLI (bercail):
                 model DESK PROVIDER/MODEL[:thinking] (switch a live desk's model) |
                 prompt DESK (the guard prompt it waits on, as JSON) |
                 answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run] (answer that prompt; no needs a reason)
+  sibling       A bstack lead's helper: sibling TEMPLATE --name NAME [--cwd DIR] BRIEF starts the hc template
+                with this desk's space and issue labels and a line asking it to report back here
   update        Re-sync configs, Herdr layout and mod, helper, and skills (a client: the
                 Herdr layout, mods and keys, and the CLI; from a clone, only a clean
                 checkout of the latest release, or BERCAIL_REF=<tag>|HEAD); then names each

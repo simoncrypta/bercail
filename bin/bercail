@@ -253,6 +253,10 @@ main() {
       load_libs
       cmd_desk "$@"
       ;;
+    sibling)
+      # A bstack lead's builder or judge, from a desk that may have no bash.
+      compiled sibling "$@"
+      ;;
     notify)
       # The desk follower (src/notify/), kept alive by the desk mod.
       compiled notify "$@"

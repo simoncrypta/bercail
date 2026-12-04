@@ -122,7 +122,7 @@ jobs:
       - name: Vitest (the compiled bercail)
         env:
           HOME: ${{ runner.temp }}
-        run: npm exec -- vp test tests/compiled.test.ts tests/config.test.ts tests/toml.test.ts
+        run: npm exec -- vp test tests/compiled.test.ts tests/config.test.ts tests/toml.test.ts tests/sibling.test.ts
 
   deploy:
     if: startsWith(github.ref, 'refs/tags/v')

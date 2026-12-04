@@ -42,11 +42,11 @@ another provider. These rules apply to every bstack agent.
 - Prove it works on the real thing: run the test, the command, the app. "It
   compiles" and "it should work" are not proof. Say exactly what you ran.
 - Scratch (a base checkout, a copy of the worktree, a test log, a brief, a JSON
-  dump) goes under `$TMPDIR`, your own folder: bercail removes it when you exit,
-  and `mktemp` uses it. Write `"$TMPDIR/<name>"`, never a literal `/tmp/<name>`:
-  `/tmp` holds RAM and keeps a file for days, and the guard warns. A push to a
-  repo you made in `$TMPDIR` runs without asking only as a tool call of its own,
-  once the repos exist: `git -C <repo> push <remote> <ref>`. Inside a longer
+  dump) goes in the folder your `TMPDIR` environment variable names, your own:
+  bercail removes it when you exit, and `mktemp` uses it. Never write a literal
+  `/tmp/<name>`: `/tmp` holds RAM and keeps a file for days, and the guard warns.
+  A push to a repo you made there runs without asking only as a tool call of its
+  own, once the repos exist: `git -C <repo> push <remote> <ref>`. Inside a longer
   command it asks.
 - Don't block on the human for reversible choices. Pick, say why in one line, go on.
   Ask before anything hard to undo: deletes, publishing, spending money. Never
@@ -74,18 +74,16 @@ be compared. After that date, ignore this paragraph.
 Start one from your own terminal:
 
 ```sh
-space="$(hc get "$HC_TERMINAL_ID" --json | jq -r '.labels["bercail.space"] // empty')"
-hc run --bg --name <issue>-build --cwd <worktree> \
-  --label bercail.role=bstack-builder --label "bercail.space=$space" --label bercail.issue=<id> \
-  --label "bercail.issue_title=<title>" \
-  bstack-builder "<brief>. Write long output to a file. Report with hc send $HC_TERMINAL_ID when done or stuck."
+bercail sibling bstack-builder --name <issue>-build --cwd <worktree> "<brief>"
 ```
 
-- Label each one `bercail.role=<its template>`. Never `bercail.role=agent`: that
-  marks the space's desk.
+- It runs `hc run --bg` with the template as the sibling's `bercail.role`, your
+  desk's space, issue and title as its labels, and a last line in the brief
+  telling it to report to you with `hc send`. Start only a `bstack-*` template:
+  `bercail.role=agent` marks the space's desk.
 - Names are unique among live terminals, 1-32 of `a-z 0-9 - _`. For another round
   use a new name (`<issue>-build-2`), or `hc rm` the old terminal first.
-- Check `first_message.sent` in what `hc run` prints. If it is false the task did
+- Check `first_message.sent` in what it prints. If it is false the task did
   not arrive: `hc read <name>`, clear what is in the way, then `hc send` it.
 - Briefs are self-contained: the goal, the files, the constraint, what done looks
   like, and how to prove it. A sibling has none of your context.
@@ -98,10 +96,11 @@ hc run --bg --name <issue>-build --cwd <worktree> \
 
 ### Desks only
 
-Run bstack in an interactive Herdr desk. When `$HC_TERMINAL_ID` is empty, ask the
-person to open a desk before starting work. Do not fall back to a one-shot run or
-skip the judge because no desk is available. A headless handoff is the
-exception: its system prompt says so, and that prompt wins.
+Run bstack in an interactive Herdr desk. When the `HC_TERMINAL_ID` environment
+variable is empty, ask the person to open a desk before starting work. Do not
+fall back to a one-shot run or skip the judge because no desk is available. A
+headless handoff is the exception: its system prompt says so, and that prompt
+wins.
 
 ## Finishing (bercail's review loop)
 

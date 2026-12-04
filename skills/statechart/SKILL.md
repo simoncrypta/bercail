@@ -21,7 +21,7 @@ a bug path, a text-only result or no chart leaves the hand-drawn one in place.
 Work in the repo's worktree under `.bercail/statechart/<name>/`: `<name>.tla`,
 `<name>.cfg`, and `view.mjs`. Check that git ignores it
 (`git check-ignore -q .bercail/statechart`). If not, add `.bercail/*` to
-`$(git rev-parse --git-path info/exclude)`, which also works in a linked worktree. A spec the repo keeps goes where it keeps its tests, with a
+the file `git rev-parse --git-path info/exclude` names, which also works in a linked worktree. A spec the repo keeps goes where it keeps its tests, with a
 script that reruns it (bercail: `tests/statechart/shep-inbox/check.sh`). Then run:
 
 ```sh

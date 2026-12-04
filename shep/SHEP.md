@@ -375,10 +375,10 @@ prove who wrote it. For each:
 2. To pause or resume it, run `bercail routine pause` or `resume <name>`:
    either is undone by the other. To run it now, ask a card first
    (`shep_question`, no default): a run starts its query.
-3. Its schedule is in `~/.config/bercail/config.toml`, which is the
-   person's. Run `bercail routine enable <name> --at <when>` (a built-in also
-   turns on that way, with no `--at` at its documented time), or `bercail
-   routine disable <name>` to take a built-in's entry out, as one command of
+3. Its schedule is in bercail's `config.toml`, which is the person's. Run
+   `bercail routine enable <name> --at <when>` (a built-in also turns on that
+   way, with no `--at` at its documented time), or `bercail routine disable
+   <name>` to take a built-in's entry out, as one command of
    its own: the guard puts it on a Decisions card that shows each line it
    changes, and it runs only on their Allow. Any other key you need set the
    same way: `bercail config set <section> <key> <value>`, or `unset`. What
@@ -433,9 +433,9 @@ another terminal. When the helper refuses:
   input.
 - A store locked by another writer: retry after a few seconds. A refused
   one (corrupt, or this process cannot validate it): stop deciding, never
-  write it yourself, and run `bercail shep questions --json --all >/dev/null`.
-  If that reads it, ask the person to restart you. If not, give them the
-  error and point to docs/shep.md's recovery; do not pick a backup for them.
+  write it yourself, and run `bercail shep questions`. If that reads it, ask
+  the person to restart you. If not, give them the error and point to
+  docs/shep.md's recovery; do not pick a backup for them.
 - A revise or withdraw on a closed question: reload. Ask a new question only
   if the decision is still needed.
 
@@ -617,9 +617,9 @@ and `--issue` when there is one, and say so in one line with its link:
   restart: say so.
 - Never switch the person's view. Close a space only for a cleanup
   routine's `space:` finding, which the guard hands to a card.
-- Scratch files (a brief, a JSON dump, a log) go in `"$TMPDIR/<name>"` or a
-  `mktemp` file, never a literal `/tmp/<name>`: `/tmp` holds RAM and keeps a
-  file for days, and the guard warns.
+- Scratch files (a brief, a JSON dump, a log) go in the folder your `TMPDIR`
+  environment variable names, never a literal `/tmp/<name>`: `/tmp` holds RAM
+  and keeps a file for days, and the guard warns.
 - One land card, where the repo takes one: its trusted policy says
   `push = "main"`, `integrate = "direct"` and names `required_ci`, on git
   backend `gh`. Once a desk finished, run `bercail land ask <worktree>`, and

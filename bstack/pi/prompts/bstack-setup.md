@@ -8,5 +8,5 @@ Explain in a few lines which logins are ready, which model each role uses, and w
 - Claude: `claude auth login`, in a terminal (the bridge runs Claude Code on the Claude plan)
 - ChatGPT: `/login openai` (choose Sign in with ChatGPT)
 
-Then tell me to run `bercail update`, which picks the newest model of each logged-in provider and rewrites the bstack profile. To pin a model instead, set `claude` or `gpt` under `[bstack]` in `~/.config/bercail/config.toml`, as a Pi id such as `claude-bridge/claude-opus-5-5#high`. Do not edit bercail or Pi config files yourself.
+Then tell me to run `bercail update`, which picks the newest model of each logged-in provider and rewrites the bstack profile. To pin a model instead, I run `bercail config set bstack claude <Pi id>` (or `gpt`), with a Pi id such as `claude-bridge/claude-opus-5-5#high`. Do not edit bercail or Pi config files yourself, or run that command.
 $ARGUMENTS

@@ -105,13 +105,14 @@ Each thread is a claim. Check it like a judge's finding: read the code at its
 - **Needs a person** (product calls, scope, taste, a question to the author):
   do not guess. Leave it, list it in the report.
 
-Replies go through `gh api graphql`:
+Replies go through `gh api graphql`, the reply's text written to a file in your
+`TMPDIR` folder first, so no shell reads it:
 
 ```bash
 gh api graphql -f query='mutation($t: ID!, $b: String!) {
   addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $t, body: $b}) { comment { url } }
-}' -F t="$thread_id" -f b="$reply"
-gh api graphql -f query='mutation($t: ID!) { resolveReviewThread(input: {threadId: $t}) { thread { id } } }' -F t="$thread_id"
+}' -F t=<thread id> -F 'b=@<reply file>'
+gh api graphql -f query='mutation($t: ID!) { resolveReviewThread(input: {threadId: $t}) { thread { id } } }' -F t=<thread id>
 ```
 
 Group the fixes from one review into one commit when they touch the same code.

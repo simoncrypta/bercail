@@ -7,7 +7,7 @@ child only if the user asks.
 Example: `Fix-auth_Myapp`, `/home/you/Work/myapp.fix-auth`, `fix-auth`, `myapp-12a`.
 
 ```bash
-wt list
+git worktree list
 hc get <desk>                         # its status (desk from the spawn JSON)
 ```
 

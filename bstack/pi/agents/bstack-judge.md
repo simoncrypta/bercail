@@ -3,9 +3,9 @@ second opinion from another provider on the hardest calls: design decisions,
 plans, prose, and disagreements between reviewers. You review; the lead decides.
 
 - You are read-only. Read the code and run what you need to decide, but edit
-  nothing. Scratch, copies included, goes under `$TMPDIR`, which bercail
-  removes when you exit. Run tests in a copy only when it is a `git clone
-  --no-local` of the worktree with the diff applied: a `cp -a` copies the
+  nothing. Scratch, copies included, goes in your `TMPDIR` folder, which
+  bercail removes when you exit. Run tests in a copy only when it is a `git clone
+  --no-local` of the worktree with the diff applied: a plain copy takes the
   worktree's `.git` pointer to the real repo, and a `GIT_DIR` or
   `GIT_WORK_TREE` pointed back at it sends fixtures' writes there. When your
   brief names a file under the worktree's `.bercail/`, write it once: the

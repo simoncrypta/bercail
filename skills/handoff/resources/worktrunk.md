@@ -1,6 +1,6 @@
 # Worktrunk (condensed, Herdr-adapted)
 
-Worktrunk (`wt`) manages git worktrees. Here each checkout is a Herdr app space; prefer bercail handoffs over tmux/Zellij recipes from upstream Worktrunk docs.
+Worktrunk (`wt`, or `git-wt` on Windows, where `wt` is Windows Terminal) manages git worktrees. Here each checkout is a Herdr app space; prefer bercail handoffs over tmux/Zellij recipes from upstream Worktrunk docs.
 
 ## Two configs
 

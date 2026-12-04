@@ -14,7 +14,7 @@ dev                      # the desk starts Pi as the bstack lead
 
 ## Roles and models
 
-The lead is the Pi on the desk. It reads the job, picks a [playbook](bstack/02-the-bstack-agent.md#the-playbooks), and hands steps to the other roles, which run as `hc` sibling agents from templates in `~/.config/herdr-core/templates/`. A sibling knows only the brief the lead writes it, and the lead checks what comes back before it passes it on.
+The lead is the Pi on the desk. It reads the job, picks a [playbook](bstack/02-the-bstack-agent.md#the-playbooks), and hands steps to the other roles, which run as `hc` sibling agents from templates in `~/.config/herdr-core/templates/`. A lead starts one with `bercail sibling TEMPLATE --name NAME [--cwd DIR] BRIEF`, which copies the desk's `bercail.space`, `bercail.issue` and `bercail.issue_title` labels to it, sets `bercail.role` to the template, and ends the brief with a line asking it to report back to the desk with `hc send`. A sibling knows only the brief the lead writes it, and the lead checks what comes back before it passes it on.
 
 | Role | Runs as | Default model | Does |
 |------|---------|-------|------|

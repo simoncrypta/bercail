@@ -12,7 +12,7 @@ description: >-
 
 Pick the playbook that matches the task. Copy its steps into your todo list
 before you start, then work through them in order. Roles and finishing rules are
-in bstack's instructions (`~/.local/share/bercail/pi/instructions.md`).
+in bstack's instructions, in your system prompt.
 
 `bstack-*` subagents are `hc` sibling agents; your instructions show how to
 start one. `bstack-judge` reviews and recommends; you make the call, and say why
