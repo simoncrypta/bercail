@@ -938,10 +938,35 @@ _routine_tick_locked() {
   done < <(routine_entries | jq -c 'select(.errors == [])')
 }
 
+# Herdr (herdr-core 0.1.23 and later) runs a kept terminal's program again
+# after a reboot or a core loss with the command it last reported (OSC 7577),
+# signed with the terminal's token. The loop reports the line it was started
+# with, for this pid, so the terminal brings it back with no boot hook. From
+# HOME, where its runs go: the folder it started in may be a worktree since removed.
+_routine_report_resume() {
+  local token="$1" body mac word
+  local -a sum=(sha256sum)
+  [[ -n "$token" && -t 1 ]] || return 0
+  command -v sha256sum >/dev/null || sum=(shasum -a 256)
+  body="pid=$$:time=$(_routine_now):argv="
+  for word in bash -lc "$ROUTINE_LOOP_RUN"; do
+    body+="$(printf '%s' "$word" | base64 | tr -d '\n'),"
+  done
+  body="${body%,}:cwd=$(printf '%s' "$HOME" | base64 | tr -d '\n')"
+  mac="$(printf '%s:%s' "$body" "$token" | "${sum[@]}")" || return 0
+  mac="${mac%% *}"
+  [[ "$mac" =~ ^[0-9a-f]{64}$ ]] || return 0
+  printf '\e]7577;%s:mac=%s\a' "$body" "$mac"
+}
+
 # bercail routine loop: a tick a minute, for as long as it runs. One per
-# machine: a second one refuses while the first holds .loop.lock.
+# machine: a second one refuses while the first holds .loop.lock. Only the
+# loop that holds it reports its resume; the runs it starts never get the token.
 routine_loop() {
   local dir _routine_loop_fd
+  # Not exported, even when the caller exports a token of its own.
+  local +x token="${OSC7577_TOKEN:-}"
+  unset OSC7577_TOKEN
   command -v flock >/dev/null 2>&1 \
     || die "no flock here, and a routine never runs unlocked; install it (util-linux on Linux, brew install flock on macOS)"
   dir="$(routine_dir)"
@@ -949,6 +974,7 @@ routine_loop() {
   exec {_routine_loop_fd}>>"$dir/.loop.lock"
   flock -n "$_routine_loop_fd" \
     || die "a routine loop is already running on this machine; bercail shep status says when it last ticked"
+  _routine_report_resume "$token" || true
   log "routine loop: a tick every ${ROUTINE_TICK}s; what the runs print goes to $dir/loop.log"
   # Only the loop holds its lock: not a tick, a run or a sleep left behind.
   # The tick is a job of its own: a subshell in a || list would run it, and
@@ -1014,15 +1040,21 @@ _routine_loop_address() {
 }
 
 # bercail routine start: the loop as the hidden hc terminal bercail-routines,
-# on [herdr] backend when set, unless one is live there. The desk mod does
-# the same every minute; the boot path and an update call this.
+# on [herdr] backend when set, unless one is live there. Kept where that core
+# resumes it (herdr-core 0.1.23 and later), so Herdr brings it back after a
+# reboot; an older core would bring back a bare shell under its name, which
+# every start takes for the loop. The desk mod does the same every minute; the
+# boot path and an update call this.
 routine_start_loop() {
   local backend
-  local -a on=()
+  local -a on=() keep_flag=()
   backend="$(_routine_backend)"
   [[ -z "$backend" ]] || on=(--on "$backend")
   ! _routine_loop_address "$backend" >/dev/null || return 0
-  "${HC_BIN:-hc}" run --bg --no-parent --no-notify --rm "${on[@]}" --name "$ROUTINE_LOOP" \
+  # shellcheck source=/dev/null # not followed: its globals would shadow the routine scripts' own
+  declare -F _desk_core_resumes >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/desk.sh"
+  [[ "$(_desk_core_resumes "$backend")" != yes ]] || keep_flag=(--keep)
+  "${HC_BIN:-hc}" run --bg --no-parent --no-notify --rm "${keep_flag[@]}" "${on[@]}" --name "$ROUTINE_LOOP" \
     --label bercail.role=routines bash -lc "$ROUTINE_LOOP_RUN" </dev/null >/dev/null
 }
 

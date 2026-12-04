@@ -289,12 +289,32 @@ export function stepAgent(order, list, current, space, dir) {
 
 // Hidden hc terminals kept running here, so they live as long as herdr-core, window
 // open or not: the desk follower (`bercail notify run`), which feeds Shep's inbox, and
-// the routines' scheduler (`bercail routine loop`, docs/routines.md).
+// the routines' scheduler (`bercail routine loop`, docs/routines.md). The loop's
+// terminal is kept where that core resumes it (herdr-core 0.1.23 and later): it reports
+// its resume, so Herdr brings it back after a reboot. An older core would bring back a
+// bare shell under its name, which would pass for the loop.
 const BERCAIL_PATH = 'command -v bercail >/dev/null || PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"';
 const KEPT = [
   { name: "bercail-notify", role: "notify", run: `${BERCAIL_PATH}; exec bercail notify run` },
-  { name: "bercail-routines", role: "routines", run: `${BERCAIL_PATH}; exec bercail routine loop` },
+  { name: "bercail-routines", role: "routines", run: `${BERCAIL_PATH}; exec bercail routine loop`, keep: true },
 ];
+
+// Whether the core on machine ON (null: this one) is herdr-core 0.1.23 or newer: hc server
+// status names this one's version, hc machine ls the one ON's core said when it connected.
+async function coreResumes(on) {
+  let version;
+  try {
+    const r = await exec("hc", on ? ["machine", "ls", "--json"] : ["server", "status", "--json"]);
+    const json = JSON.parse(r.stdout);
+    version = on ? json.machines?.find((m) => m.name === on && m.state === "connected")?.version : json.version;
+  } catch {
+    return false;
+  }
+  const v = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(version ?? ""));
+  if (!v) return false;
+  const [major, minor, patch] = v.slice(1).map(Number);
+  return major > 0 || minor > 1 || (minor === 1 && patch >= 23);
+}
 
 function shellOf(space) {
   const first = space?.tabs?.[0];
@@ -595,17 +615,20 @@ export default class BercailDesk extends View {
 
   // With a backend, the one there counts and a new one starts there: it follows the
   // desks where they run, whichever window is open.
-  ensureKept() {
+  async ensureKept() {
     if (!this.hasBercail) return;
     const here = (t) => machineOf(t.address) === (this.backend ?? null);
-    for (const { name, role, run } of KEPT) {
+    for (const { name, role, run, keep } of KEPT) {
       if (terminals().some((t) => t.name === name && t.state === "live" && here(t))) continue;
+      // Asked at each start: the core may have been updated since the window opened.
+      const kept = keep && (await coreResumes(this.backend));
       exec("hc", [
         "run",
         "--bg",
         "--no-parent",
         "--no-notify",
         "--rm",
+        ...(kept ? ["--keep"] : []),
         ...(this.backend ? ["--on", this.backend] : []),
         "--name",
         name,

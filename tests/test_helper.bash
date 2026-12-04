@@ -161,6 +161,15 @@ on_tty() {
   return "$rc"
 }
 
+# The OSC 7577 bodies in $1, a line each.
+osc_reports() {
+  local re=$'\e]7577;([^\a\e]*)\a' rest="$1"
+  while [[ "$rest" =~ $re ]]; do
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+  done
+}
+
 # The installed Pi for a live proof, or nothing. Never a mise shim: one
 # reinstalls Pi once HOME has moved. Only a test tagged live may run it, so the
 # unit run (tests/run.sh) never does.

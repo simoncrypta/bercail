@@ -847,7 +847,8 @@ it("the notifier and the routine loop are each kept running once, here or on the
   // and none while one is live here. With [herdr] backend = "box", bercail is looked for on
   // box, a terminal on this computer does not count, and the ones started are box's.
   const ran: any[] = [];
-  const start = async (terminals: any, config = '[layout]\nreview = "tuicr"\n') => {
+  // hc server status names this core's version, and hc machine ls box's: CORE for both.
+  const start = async (terminals: any, config = '[layout]\nreview = "tuicr"\n', core = "0.1.23") => {
     ran.length = 0;
     herdr = state({
       layout: structuredClone(shipped),
@@ -859,7 +860,14 @@ it("the notifier and the routine loop are each kept running once, here or on the
       files: { "/nonexistent/.config/bercail/config.toml": config },
       exec: (cmd, args, opts) => {
         ran.push([cmd, ...args, opts?.on ?? null]);
-        return { code: 0, stdout: "", stderr: "" };
+        const asked = cmd === "hc" ? args.slice(0, 2).join(" ") : "";
+        const stdout =
+          asked === "server status"
+            ? JSON.stringify({ version: core })
+            : asked === "machine ls"
+              ? JSON.stringify({ machines: [{ name: "box", state: "connected", version: core }] })
+              : "";
+        return { code: 0, stdout, stderr: "" };
       },
     });
     const d = new Desk();
@@ -869,11 +877,12 @@ it("the notifier and the routine loop are each kept running once, here or on the
   };
   const started = () =>
     ran
-      .filter(([c]) => c === "hc")
+      .filter(([c, a]) => c === "hc" && a === "run")
       .map((a) => ({
         name: a[a.indexOf("--name") + 1],
         label: a[a.indexOf("--label") + 1],
         on: a.includes("--on") ? a[a.indexOf("--on") + 1] : null,
+        keep: a.includes("--keep"),
         run: a.at(-2),
       }));
   const live = (machine: any) =>
@@ -892,6 +901,15 @@ it("the notifier and the routine loop are each kept running once, here or on the
     ]),
   );
   expect(started()[1].run.endsWith("; exec bercail routine loop"), "the loop's command").toBeTruthy();
+  // Herdr brings the loop back after a reboot; the notifier waits for a window.
+  expect(JSON.stringify(started().map(({ keep }) => keep)), "only the loop is kept").toEqual(
+    JSON.stringify([false, true]),
+  );
+  // An older core would bring a bare shell back under the loop's name.
+  await start([], undefined, "0.1.22");
+  expect(JSON.stringify(started().map(({ keep }) => keep)), "none kept on 0.1.22").toEqual(
+    JSON.stringify([false, false]),
+  );
   await start(live(null));
   expect(started(), "both are live").toHaveLength(0);
   // Without a backend, another machine's do not count.
@@ -905,6 +923,9 @@ it("the notifier and the routine loop are each kept running once, here or on the
 
   await start(live(null), box);
   expect(ran[0]?.at(-1), "bercail is looked for on box").toEqual("box");
+  expect(started()[1].keep, "box's loop is kept, by box's version").toBeTruthy();
+  await start(live(null), box, "0.1.22");
+  expect(started()[1].keep, "not on 0.1.22").toBeFalsy();
   expect(JSON.stringify(started().map(({ name, on }) => [name, on])), "both start on box").toEqual(
     JSON.stringify([
       ["bercail-notify", "box"],

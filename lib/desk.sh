@@ -499,12 +499,18 @@ _desk_restore_boot_locked() {
   done
 }
 
-# Whether the running core resumes kept programs itself: yes, no, or nothing
-# when it cannot be told. hc server status names the core's version, which may
-# be older than this hc's.
+# Whether the running core, here or on MACHINE, resumes kept programs itself:
+# yes, no, or nothing when it cannot be told. hc server status names this
+# core's version, which may be older than this hc's; hc machine ls the one
+# MACHINE's core said when it connected.
 _desk_core_resumes() {
   local v
-  v="$(_desk_hc server status --json 2>/dev/null </dev/null | jq -r '.version // empty' 2>/dev/null)" || return 0
+  if [[ -n "${1:-}" ]]; then
+    v="$(_desk_hc machine ls --json 2>/dev/null </dev/null | jq -r --arg m "$1" \
+      '.machines[]? | select(.name == $m and .state == "connected") | .version // empty' 2>/dev/null)" || return 0
+  else
+    v="$(_desk_hc server status --json 2>/dev/null </dev/null | jq -r '.version // empty' 2>/dev/null)" || return 0
+  fi
   v="$(parse_version "$v")" || return 0
   if version_at_least "$v" "$DESK_HERDR_RESUME_MIN"; then printf yes; else printf no; fi
 }

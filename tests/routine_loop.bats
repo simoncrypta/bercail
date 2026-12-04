@@ -37,7 +37,8 @@ EOF
   chmod +x "$Q/query"
   # hc: ls lists $HC_TERMS (a JSON array of {address, name, state}); run and
   # kill log their argv to $HC_LOG; kill takes the terminal at its address out.
-  HC_TERMS="$BATS_TEST_TMPDIR/terms.json"
+  # server status names $CORE's version here, and machine ls box's, $CORE.box.
+  HC_TERMS="$BATS_TEST_TMPDIR/terms.json" CORE="$BATS_TEST_TMPDIR/core"
   echo '[]' >"$HC_TERMS"
   cat >"$HC_BIN" <<EOF
 #!/usr/bin/env bash
@@ -45,6 +46,8 @@ printf '%s\n' "\$*" >>"$HC_LOG"
 case "\$1" in
   ls) jq -c '{terminals: .}' "$HC_TERMS" ;;
   run) ;;
+  server) [[ -f "$CORE" ]] && printf '{"version":"%s"}\n' "\$(cat "$CORE")" ;;
+  machine) [[ -f "$CORE.box" ]] && printf '{"machines":[{"name":"box","state":"connected","version":"%s"}]}\n' "\$(cat "$CORE.box")" ;;
   kill) jq -c --arg a "\$2" 'map(select(.address != \$a))' "$HC_TERMS" >"$HC_TERMS.new" && mv "$HC_TERMS.new" "$HC_TERMS" ;;
   *) exit 2 ;;
 esac
@@ -54,6 +57,7 @@ EOF
 
 teardown() {
   [[ -z "${LOOP:-}" ]] || kill -- -"$LOOP" 2>/dev/null || true
+  [[ ! -s "$MEET/pid" ]] || kill "$(cat "$MEET/pid")" 2>/dev/null || true
   touch "$MEET"/release.a "$MEET"/release.b "$MEET"/release.c 2>/dev/null || true
 }
 
@@ -427,6 +431,37 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
   [[ "$(loop_line)" == "routine loop: not running (last tick "*"); "* ]] || fail "$(loop_line)"
 }
 
+@test "the loop asks Herdr to bring it back as it was started, from HOME, signed with its terminal's token, which its runs never get" {
+  local body re now out words=()
+  need script base64
+  printf '#!/bin/sh\ncase "$(env)" in *tok-7577*) echo got ;; *) echo none ;; esac >>"$MEET/token"\necho "${token-unset}" >>"$MEET/token"\n' >"$Q/token"
+  chmod +x "$Q/token"
+  printf '[routine.a]\ncommand = ["%s"]\nevery = "1h"\n' "$Q/token" >"$CONFIG"
+  # On a pty, as in its hc terminal; $MEET/pid is the pid the loop runs as.
+  # A token of the caller's own is exported too: the loop's must not take its place.
+  token=planted OSC7577_TOKEN=tok-7577 SHELL=/bin/bash script -qfc \
+    "bash -c 'echo \$\$ >\"$MEET/pid\"; exec \"$ROOT/bin/bercail\" routine loop'" "$MEET/tty" \
+    </dev/null >/dev/null 2>&1 3>&- &
+  await "[[ \$(grep -c . '$MEET/token') == 2 ]]"
+  [[ "$(cat "$MEET/token")" == $'none\nplanted' ]] || fail "a run got the token, or lost its own: $(cat "$MEET/token")"
+  body="$(osc_reports "$(cat "$MEET/tty")")"
+  [[ "$(grep -c . <<<"$body")" == 1 ]] || fail "not one report: $(cat -v "$MEET/tty")"
+  # As herdr-core 0.1.23 checks it (resume/protocol.rs): SHA-256 of body:token.
+  [[ "${body##*:mac=}" == "$(printf '%s:%s' "${body%:mac=*}" tok-7577 | sha256sum | cut -d' ' -f1)" ]] || fail "MAC: $body"
+  re='^pid=([0-9]+):time=([0-9]+):argv=([A-Za-z0-9+/=,]+):cwd=([A-Za-z0-9+/=]+):mac='
+  [[ "$body" =~ $re ]] || fail "body: $body"
+  [[ "${BASH_REMATCH[1]}" == "$(cat "$MEET/pid")" ]] || fail "the report names another pid than the loop's: $body"
+  now="$("$REAL_DATE" +%s)"
+  ((BASH_REMATCH[2] >= now - 60 && BASH_REMATCH[2] <= now)) || fail "time ${BASH_REMATCH[2]} is not now"
+  [[ "$(base64 -d <<<"${BASH_REMATCH[4]}")" == "$HOME" ]] || fail "cwd: $body"
+  IFS=, read -ra words <<<"${BASH_REMATCH[3]}"
+  [[ ${#words[@]} == 3 && "$(base64 -d <<<"${words[0]}")|$(base64 -d <<<"${words[1]}")" == "bash|-lc" ]] || fail "argv: $body"
+  [[ "$(base64 -d <<<"${words[2]}")" == *"; exec bercail routine loop" ]] || fail "argv: $body"
+  # A second loop refuses, and says nothing to Herdr that would replace the first's.
+  out="$(OSC7577_TOKEN=tok-7577 on_tty "$ROOT/bin/bercail" routine loop 3>&-)" && fail "a second loop ran: $out"
+  [[ "$out" == *"already running"* && "$out" != *']7577;'* ]] || fail "$(printf %q "$out")"
+}
+
 @test "doctor fails without a loop when routines are declared" {
   declare_routine a
   # shellcheck source=/dev/null
@@ -462,24 +497,35 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
     || fail "$out"
 }
 
-@test "the loop starts as the hidden terminal bercail-routines once, on the backend when there is one" {
+@test "the loop starts as the hidden terminal bercail-routines once, on the backend when there is one, kept where that core resumes it" {
   # shellcheck source=/dev/null
   source "$ROOT/lib/common.sh"
   # shellcheck source=/dev/null
   source "$ROOT/lib/routine.sh"
+  echo 0.1.23 >"$CORE"
   routine_start_loop
   routine_start_loop_called="$(grep -c '^run ' "$HC_LOG")"
   [[ "$routine_start_loop_called" == 1 ]] || fail "$(cat "$HC_LOG")"
-  grep -q -- '^run --bg --no-parent --no-notify --rm --name bercail-routines --label bercail.role=routines bash -lc .*exec bercail routine loop$' "$HC_LOG" \
+  grep -q -- '^run --bg --no-parent --no-notify --rm --keep --name bercail-routines --label bercail.role=routines bash -lc .*exec bercail routine loop$' "$HC_LOG" \
     || fail "$(cat "$HC_LOG")"
   echo '[{"address":"t9","name":"bercail-routines","state":"live"}]' >"$HC_TERMS"
   : >"$HC_LOG"
   routine_start_loop
   ! grep -q '^run ' "$HC_LOG" || fail "started a second: $(cat "$HC_LOG")"
-  # A client: the backend's loop is the one, and one here does not count.
+  # An older core would bring a bare shell back under the loop's name: not kept.
+  echo '[]' >"$HC_TERMS"
+  echo 0.1.22 >"$CORE"
+  routine_start_loop
+  grep -q -- '^run --bg --no-parent --no-notify --rm --name bercail-routines ' "$HC_LOG" || fail "$(cat "$HC_LOG")"
+  # A client: the backend's loop is the one, and one here does not count. Its core decides.
   printf '[herdr]\nbackend = "box"\n' >"$CONFIG"
+  echo 0.1.23 >"$CORE"
+  echo 0.1.22 >"$CORE.box"
   routine_start_loop
   grep -q -- '^run --bg --no-parent --no-notify --rm --on box --name bercail-routines ' "$HC_LOG" || fail "$(cat "$HC_LOG")"
+  echo 0.1.23 >"$CORE.box"
+  routine_start_loop
+  grep -q -- '^run --bg --no-parent --no-notify --rm --keep --on box --name bercail-routines ' "$HC_LOG" || fail "$(cat "$HC_LOG")"
   echo '[{"address":"box/t9","name":"bercail-routines","state":"live"}]' >"$HC_TERMS"
   : >"$HC_LOG"
   routine_start_loop

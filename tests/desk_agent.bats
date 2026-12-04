@@ -485,15 +485,6 @@ AGENT
   hash -r
 }
 
-# The OSC 7577 bodies in $1, a line each.
-osc_reports() {
-  local re=$'\e]7577;([^\a\e]*)\a' rest="$1"
-  while [[ "$rest" =~ $re ]]; do
-    printf '%s\n' "${BASH_REMATCH[1]}"
-    rest="${rest#*"${BASH_REMATCH[0]}"}"
-  done
-}
-
 @test "a kept desk asks Herdr to resume it through the wrapper, signed with the terminal's token, which Pi never gets" {
   local out body re now real
   arrange_record
