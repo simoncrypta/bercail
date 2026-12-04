@@ -1748,12 +1748,14 @@ function session(
   // The input Pi runs, as the last tool_call left it.
   const ran = { command: "" };
   // Pi ends the assistant message, then checks its calls. ended: false checks a call with no
-  // message_end. siblings: the message's other calls.
-  const bash = async (command: string, { ended = true, siblings = 0 } = {}) => {
+  // message_end. siblings: the commands of the message's other bash calls, as Pi parsed them.
+  const bash = async (command: string, { ended = true, siblings = [] as unknown[] } = {}) => {
     const id = `c${calls++}`;
-    const content = [id, ...Array.from({ length: siblings }, (_, i) => `${id}-${i}`)].map((call) => ({
+    const content = [command, ...siblings].map((text, i) => ({
       type: "toolCall",
-      id: call,
+      id: i ? `${id}-${i}` : id,
+      name: "bash",
+      arguments: { command: text },
     }));
     if (ended) await handlers.message_end({ message: { role: "assistant", content } }, ctx);
     const input = { command };
@@ -2366,7 +2368,7 @@ const handoffLog = () =>
     .filter((entry) => entry.kind === "handoff")
     .map((entry) => entry.reasons.join(" "));
 
-test("a lone shep_may_run link skips the card; a link beside another call, or not listed, goes to one that says why", async () => {
+test("a lone shep_may_run link skips the card; a link beside a call the guard asks about, or not listed, goes to one that says why", async () => {
   let mayRun = ["cleanup", "trail link", "trail merge"];
   const { bin, shep, world } = lesentiel(() => ({ policy: { shep_may_run: mayRun }, entire: true }));
   world(repo);
@@ -2375,8 +2377,9 @@ test("a lone shep_may_run link skips the card; a link beside another call, or no
   expect(shep.ran.command).toBe(
     `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "entire")} trail link 109 --branch glkvm-takeover-results`,
   );
-  const why = "it was one of 2 tool calls in its message, which Pi runs together; send it alone";
-  expect(await shep.bash(command, { siblings: 1 })).toMatchObject(handedOff(why));
+  const why =
+    "it was one of 2 tool calls in its message, and the guard asks about a bash call beside it; send it alone";
+  expect(await shep.bash(command, { siblings: [`git -C ${repo} push origin feature`] })).toMatchObject(handedOff(why));
   // A call Pi checks with no message_end before it cannot be told alone.
   const unseen = "the guard saw no end of the message that holds this tool call";
   expect(await shep.bash(command, { ended: false })).toMatchObject(handedOff(unseen));
@@ -2393,6 +2396,51 @@ test("a lone shep_may_run link skips the card; a link beside another call, or no
   expect(log.slice(0, 3).map((line) => line.split("shep_may_run did not apply: ")[1])).toStrictEqual(
     [why, unseen, unlisted].map((reason) => `${reason}.`),
   );
+});
+
+// bercail-dt2d, trail:166: Shep sent a listed cleanup beside entire trail update, and it
+// went to a card. Beside calls the guard lets run, it runs; beside one it asks about, not.
+test("Shep's listed cleanup runs with no card beside calls the guard lets run, and goes to a card beside one it asks about", async () => {
+  const worktree = join(dir, "lesentiel.cleanup");
+  git("worktree", "add", "-q", worktree, "feature");
+  const { bin, shep, world } = lesentiel(() => ({ policy: { shep_may_run: ["cleanup"] }, entire: true }));
+  world(repo, worktree);
+  const cleanup = `bercail cleanup ${worktree}`;
+  for (const beside of [`git -C ${repo} status`, `cd ${repo} && entire trail update 166 --title done`]) {
+    expect(await shep.bash(cleanup, { siblings: [beside] }), beside).toBeUndefined();
+    expect(shep.ran.command).toBe(`cd / && GIT_TERMINAL_PROMPT=0 ${join(bin, "bercail")} cleanup ${worktree}`);
+  }
+  const why =
+    "it was one of 3 tool calls in its message, and the guard asks about a bash call beside it; send it alone";
+  const asked = [`git -C ${repo} status`, `git -C ${repo} push origin feature`];
+  expect(await shep.bash(cleanup, { siblings: asked })).toMatchObject(handedOff(why));
+  expect(shep.ran.command).toBe(cleanup);
+  // A sibling whose command is not text, which Pi would not run, is no call the guard lets run.
+  const malformed =
+    "it was one of 2 tool calls in its message, and a bash call beside it has no command; send it alone";
+  expect(await shep.bash(cleanup, { siblings: [{ toString: 1 }] })).toMatchObject(handedOff(malformed));
+  expect(handoffLog()).toStrictEqual(
+    [why, malformed].map((reason) => expect.stringContaining(`shep_may_run did not apply: ${reason}.`)),
+  );
+});
+
+// A sibling is decided from the input its own check starts with: the policy this link
+// looked up does not stretch the sibling's lookups, so nine repos' pushes ask beside it.
+test("a listed link's sibling gets the guard's decision on it alone, not one made with the link's lookups", async () => {
+  const { shep, world } = lesentiel(() => ({ policy: { shep_may_run: ["trail link"] }, entire: true }));
+  world(repo);
+  const exec = shep.exec.getMockImplementation()!;
+  shep.exec.mockImplementation(async (cmd, args) =>
+    args[0] === "policy"
+      ? { code: 0, stdout: JSON.stringify({ repo: args.at(-1), policy: { push: "branch" } }), stderr: "" }
+      : exec(cmd, args),
+  );
+  const dirs = [repo, ...Array.from({ length: 8 }, (_, i) => `/r${i}`)];
+  const pushes = dirs.map((folder) => `git -C ${folder} push origin f`).join("; ");
+  const why =
+    "it was one of 2 tool calls in its message, and the guard asks about a bash call beside it; send it alone";
+  const link = `cd ${repo} && entire trail link 109 --branch main`;
+  expect(await shep.bash(link, { siblings: [pushes] })).toMatchObject(handedOff(why));
 });
 
 // The 02:26 cleanup: runner-real-gateway's branch held Lesentiel's policy from before

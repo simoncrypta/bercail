@@ -5562,18 +5562,19 @@ async function handOff(
 // What runs in place of Shep's command when it is one operation its repo lets Shep run
 // with no card (withoutCard), pinned as a card's would be: the argv a card's worker
 // would run (runOf), in its folder, never Shep's own words; and the warning it runs with.
-// Missed, and it goes to a card that says why, when it is not alone in its message
-// (notAlone), or Shep's environment holds a git variable the pinning reads dropped
-// (cleanEnv), so bash would read another repo or config. Undefined when it is no
-// operation shep_may_run could name.
+// Missed, and it goes to a card that says why, when a call beside it in its message is
+// not one the guard lets run (notBeside), or Shep's environment holds a git variable the
+// pinning reads dropped (cleanEnv), so bash would read another repo or config. Undefined
+// when it is no operation shep_may_run could name.
 async function optedIn(
   command: string,
   input: GuardInput,
-  notAlone: string | undefined,
+  notBeside: () => Promise<string | undefined>,
 ): Promise<{ command: string; why: string } | { missed: string } | undefined> {
   const op = guardOperation(command, input.cwd, input.home);
   if (typeof op === "string" || !mayRunOp(op)) return undefined;
-  if (notAlone) return { missed: notAlone };
+  const beside = await notBeside();
+  if (beside) return { missed: beside };
   // Before any read: a PATH the reads and bash would search differently.
   if (!absolutePath()) return { missed: "Shep's PATH has a folder that is not absolute" };
   const git = Object.keys(process.env).find(
@@ -6094,7 +6095,9 @@ const answeredYes =
 
 const policySection = "bercail_git_policy";
 
-const toolCallsOf = (message: { content?: unknown } | undefined): { id: string }[] =>
+type ToolCall = { id: string; name: string; arguments: Record<string, unknown> };
+
+const toolCallsOf = (message: { content?: unknown } | undefined): ToolCall[] =>
   Array.isArray(message?.content)
     ? message.content.filter((part: { type?: string; id?: unknown }) => part?.type === "toolCall")
     : [];
@@ -6102,21 +6105,27 @@ const toolCallsOf = (message: { content?: unknown } | undefined): { id: string }
 // Why a tool call is not alone in its assistant message, or undefined when it is: not a
 // call another tool made, and no GIT_DIR of Shep's own, which bash would inherit and the
 // guard's reads drop, nor GIT_CONFIG, which only git config reads, so what the guard reads
-// is what runs. Its message's calls are counted at message_end, which Pi awaits before
-// it checks any of them; a call it checks without one goes to a card.
+// is what runs. Its message's calls are kept at message_end, which Pi awaits before it
+// checks any of them; a call it checks without one goes to a card. siblings: the other
+// calls of its message, when they are all that keeps it from being alone.
 function whyNotAlone(
   event: { toolCallId: string; parentToolCallId?: string },
-  counts: Map<string, number>,
-): string | undefined {
-  if (event.parentToolCallId) return "another tool made the call";
+  messages: Map<string, ToolCall[]>,
+): { why: string | undefined; siblings: ToolCall[] } {
+  const calls = messages.get(event.toolCallId);
+  messages.delete(event.toolCallId);
+  const not = (why: string) => ({ why, siblings: [] });
+  if (event.parentToolCallId) return not("another tool made the call");
   const git = Object.keys(process.env).find((key) => gitPlace.test(key) || key === "GIT_CONFIG");
-  if (git) return `Shep's environment sets ${git}, which bash would read and the guard's reads drop`;
-  const count = counts.get(event.toolCallId);
-  counts.delete(event.toolCallId);
-  if (count === undefined) return "the guard saw no end of the message that holds this tool call";
-  return count === 1
-    ? undefined
-    : `it was one of ${count} tool calls in its message, which Pi runs together; send it alone`;
+  if (git) return not(`Shep's environment sets ${git}, which bash would read and the guard's reads drop`);
+  if (calls === undefined) return not("the guard saw no end of the message that holds this tool call");
+  const siblings = calls.filter((call) => call.id !== event.toolCallId);
+  return {
+    why: siblings.length
+      ? `it was one of ${calls.length} tool calls in its message, which Pi runs together; send it alone`
+      : undefined,
+    siblings,
+  };
 }
 
 // The guard file's sha256, or "" when it cannot be read.
@@ -6261,15 +6270,15 @@ export default function (pi: ExtensionAPI) {
   const warned = new Map<string, string[]>();
   // The answer each push it let through spent: once it ran, the policy file that card pinned.
   const pushed = new Map<string, string>();
-  // How many tool calls the last assistant message held, by call ID: Pi checks every call
-  // of a message before it runs any, then runs them together.
-  const counts = new Map<string, number>();
+  // The tool calls the last assistant message held, by call ID: Pi checks every call of a
+  // message before it runs any, then runs them together.
+  const messages = new Map<string, ToolCall[]>();
   pi.on("message_end", async (event) => {
     const { message } = event as { message: { role?: string; content?: unknown } };
     if (message.role !== "assistant") return;
-    counts.clear();
+    messages.clear();
     const calls = toolCallsOf(message);
-    for (const call of calls) counts.set(call.id, calls.length);
+    for (const call of calls) messages.set(call.id, calls);
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -6288,7 +6297,7 @@ export default function (pi: ExtensionAPI) {
       return { block: true, reason };
     }
     const command = event.toolName === "bash" ? String(input.command ?? "") : undefined;
-    const notAlone = whyNotAlone(event, counts);
+    const { why: notAlone, siblings } = whyNotAlone(event, messages);
     const json = await startJson(ctx.cwd);
     const desk = process.env.HC_TERMINAL_ID;
     // Only for a command that could take the own-branch push: no remote read for any other.
@@ -6321,11 +6330,36 @@ export default function (pi: ExtensionAPI) {
       ...(deskBranch ? { deskBranch } : {}),
       ...(scratchPush ? { scratchPush } : {}),
     };
-    const live = await decideLive(event.toolName, command, guardInput, input.path, {
+    const lookups: Lookups = {
       branch: (dir) => branchAt(pi, dir, ctx.signal),
       policy: async (dir) => policyFromJson(await policyJson(pi, dir, ctx.signal)),
       entireHelp: async (key) => (entireHelp[key] ??= await entireReadOnly(pi, key, ctx.cwd, ctx.signal)),
-    });
+    };
+    // Why a call beside this one keeps it from shep_may_run: one the guard would not let
+    // run as it is, decided as the guard decides that call's own check, from the same
+    // input with none of this call's lookups.
+    const start = guardInput;
+    const notBeside = async () => {
+      if (!siblings.length) return notAlone;
+      for (const call of siblings) {
+        const args = call.arguments as { command?: unknown; path?: unknown };
+        const bash = call.name === "bash";
+        // Not a command Pi would run; the guard decides nothing on it.
+        if (bash && typeof args.command !== "string")
+          return `it was one of ${siblings.length + 1} tool calls in its message, and a bash call beside it has no command; send it alone`;
+        const { decision } = await decideLive(
+          call.name,
+          bash ? (args.command as string) : undefined,
+          { ...start, graphiteAliases: bash ? readGraphiteAliases() : undefined },
+          typeof args.path === "string" ? args.path : undefined,
+          lookups,
+        );
+        if (decision.action !== "allow")
+          return `it was one of ${siblings.length + 1} tool calls in its message, and the guard ${decision.action === "block" ? "refuses" : "asks about"} a ${call.name} call beside it; send it alone`;
+      }
+      return undefined;
+    };
+    const live = await decideLive(event.toolName, command, guardInput, input.path, lookups);
     let decision = live.decision;
     guardInput = live.input;
     // A push it would ask about that the person's Decisions answer approves: the answer
@@ -6341,10 +6375,10 @@ export default function (pi: ExtensionAPI) {
     // Another tool's input may hold a token in any field: the log keeps its name only.
     const logged = knowsTool(event.toolName) || event.toolName === "powershell" ? shown : "";
     // Shep never waits on a confirm: an ask runs with no card where its repo opts in
-    // (shep_may_run), goes to a worker, or is refused. Only a call alone in its message runs
-    // that way, so nothing else Shep runs beside it moves what was read.
+    // (shep_may_run), goes to a worker, or is refused. Only beside calls the guard lets run
+    // as they are, so nothing it would ask about runs beside it (bercail-dt2d).
     if (decision.action === "ask" && guardInput.role === "shep") {
-      const opted = command === undefined ? undefined : await optedIn(command, guardInput, notAlone);
+      const opted = command === undefined ? undefined : await optedIn(command, guardInput, notBeside);
       const direct = opted && "command" in opted ? opted : undefined;
       if (direct) {
         // Pi runs the mutated input: the pinned argv, not the words Shep wrote.
