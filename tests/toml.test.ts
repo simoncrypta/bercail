@@ -1,13 +1,13 @@
-// The subset TOML reader in TypeScript (src/platform/toml.ts): tests/toml.bats's
-// cases on the port, then the port against lib/toml.sh itself on the same files.
-import { execFileSync } from "node:child_process";
+// TOML records on every platform; Bash parity and the shell caller's contract on POSIX.
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "@effect/vitest";
 import { get, records } from "../src/platform/toml.ts";
 
 const root = join(import.meta.dirname, "..");
-const fixture = readFileSync(join(root, "tests/fixtures/config-hard.toml"), "utf8");
+const fixturePath = join(root, "tests/fixtures/config-hard.toml");
+const fixture = readFileSync(fixturePath, "utf8");
 
 // What toml_get prints: the value of the key's last record in a section.
 const value = (text: string, section: ReadonlyArray<string>, key: string) => {
@@ -18,12 +18,21 @@ const value = (text: string, section: ReadonlyArray<string>, key: string) => {
 // The comparisons with lib/toml.sh itself need bash, which Windows CI has none of.
 const posixOnly = it.skipIf(process.platform === "win32");
 
-// lib/toml.sh's own answer, one parsed JSON line per record.
-const bash = (fn: string, arg: string): Array<unknown> =>
-  execFileSync("bash", ["-c", `source lib/toml.sh; ${fn} "$1"`, "_", arg], { cwd: root, encoding: "utf8" })
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
+const tomlFile = (text: string) => {
+  const file = join(mkdtempSync(join(process.env.HOME!, "toml-")), "config.toml");
+  writeFileSync(file, text);
+  return file;
+};
+
+// One lib/toml.sh function run with argv, as a caller sees it.
+const shell = (...argv: Array<string>) => {
+  const run = spawnSync("bash", ["-c", 'source "$0"; "$@"', join(root, "lib/toml.sh"), ...argv], {
+    encoding: "utf8",
+  });
+  if (run.error) throw run.error;
+  return { status: run.status, stdout: run.stdout, stderr: run.stderr };
+};
+const ok = (stdout: string) => ({ status: 0, stdout, stderr: "" });
 
 it("the shared fixture keeps quotes, comments, paths, arrays, and ints", () => {
   expect(value(fixture, ["layout"], "review")).toBe("hunk");
@@ -39,27 +48,29 @@ it("the shared fixture keeps quotes, comments, paths, arrays, and ints", () => {
   expect(value(fixture, ["policy", "hash#path"], "push")).toBe("main");
 });
 
+const bareTable = '[bstack]\nlead = "claude"\n';
+const quotedTable = '["bstack"]\nlead = "claude"\n';
+
 it("a quoted table is the same section as a bare one", () => {
-  expect(records('[bstack]\nlead = "claude"\n')).toEqual(records('["bstack"]\nlead = "claude"\n'));
-  expect(records('["bstack"]\nlead = "claude"\n')).toEqual([
-    { section: ["bstack"], key: "lead", value: "claude", line: 2 },
-  ]);
+  expect(records(bareTable)).toEqual(records(quotedTable));
+  expect(records(quotedTable)).toEqual([{ section: ["bstack"], key: "lead", value: "claude", line: 2 }]);
 });
 
+const policy = [
+  "# team policy",
+  'commit = "allow"   # no prompt',
+  "push = 'main'",
+  'integrate = "direct"',
+  "pr_draft = true",
+  'release = "Bump \\"VERSION\\", then tag v*."',
+  "agent_may_release = false",
+  'rules = """',
+  "Use gh, never gt.",
+  'Simon merges."""',
+  "",
+].join("\n");
+
 it("policy multiline closing matches the current policy file", () => {
-  const policy = [
-    "# team policy",
-    'commit = "allow"   # no prompt',
-    "push = 'main'",
-    'integrate = "direct"',
-    "pr_draft = true",
-    'release = "Bump \\"VERSION\\", then tag v*."',
-    "agent_may_release = false",
-    'rules = """',
-    "Use gh, never gt.",
-    'Simon merges."""',
-    "",
-  ].join("\n");
   expect(value(policy, [], "commit")).toBe("allow");
   expect(value(policy, [], "push")).toBe("main");
   expect(value(policy, [], "release")).toBe('Bump "VERSION", then tag v*.');
@@ -68,16 +79,17 @@ it("policy multiline closing matches the current policy file", () => {
   expect(value(policy, [], "rules")).toBe("Use gh, never gt.\nSimon merges.");
 });
 
+const scope = [
+  "[policy]",
+  'commit = "ask"',
+  '[policy."~/Work/a.b"]',
+  'commit = "allow"',
+  "[git]",
+  '"esc\\tape\\"q" = "origin"',
+  "",
+].join("\n");
+
 it("an escaped path key stays one component, and [policy] is not a path", () => {
-  const scope = [
-    "[policy]",
-    'commit = "ask"',
-    '[policy."~/Work/a.b"]',
-    'commit = "allow"',
-    "[git]",
-    '"esc\\tape\\"q" = "origin"',
-    "",
-  ].join("\n");
   expect(value(scope, ["policy"], "commit")).toBe("ask");
   expect(value(scope, ["policy", "~/Work/a.b"], "commit")).toBe("allow");
   expect(value(scope, ["git"], 'esc\tape"q')).toBe("origin");
@@ -90,17 +102,18 @@ it("a missing key or section has no record", () => {
   expect(get(all, ["policy"], "commit")).toBeUndefined();
 });
 
+const bad = [
+  'commit = "root"',
+  '[policy."unterminated',
+  'commit = "allow"',
+  "[layout]",
+  'review = "tuicr"',
+  "not a line",
+  "rollover = false",
+  "",
+].join("\n");
+
 it("a line it cannot read is an error record with its line, and the rest of the file still reads", () => {
-  const bad = [
-    'commit = "root"',
-    '[policy."unterminated',
-    'commit = "allow"',
-    "[layout]",
-    'review = "tuicr"',
-    "not a line",
-    "rollover = false",
-    "",
-  ].join("\n");
   expect(records(bad)).toEqual([
     { section: [], key: "commit", value: "root", line: 1 },
     { section: null, error: "malformed table", line: 2 },
@@ -110,17 +123,18 @@ it("a line it cannot read is an error record with its line, and the rest of the 
   ]);
 });
 
+const raw = [
+  "notify = finished, blocked  # two",
+  "[shep]",
+  "compact_at = lots",
+  "keep_recent = 1.5",
+  "[bstack]",
+  'fallback = ["gpt",]',
+  'lead = "claude',
+  "",
+].join("\n");
+
 it("a value outside the subset is a raw record, as written", () => {
-  const raw = [
-    "notify = finished, blocked  # two",
-    "[shep]",
-    "compact_at = lots",
-    "keep_recent = 1.5",
-    "[bstack]",
-    'fallback = ["gpt",]',
-    'lead = "claude',
-    "",
-  ].join("\n");
   const all = records(raw);
   expect(all).toEqual([
     { section: [], key: "notify", raw: "finished, blocked", line: 1 },
@@ -132,9 +146,10 @@ it("a value outside the subset is a raw record, as written", () => {
   expect(get(all, ["shep"], "compact_at")).toEqual({ section: ["shep"], key: "compact_at", raw: "lots", line: 3 });
 });
 
+const bytes =
+  '\uFEFF[policy."~/Work/app"]\r\nrules = """\r\nred: \u001b[31m\r\n"""\r\n[git]\r\n"~/Work/app" = "gt"\r\n';
+
 it("a control character in a value, CRLF line ends, and a BOM do not lose the rest of the file", () => {
-  const bytes =
-    '\uFEFF[policy."~/Work/app"]\r\nrules = """\r\nred: \u001b[31m\r\n"""\r\n[git]\r\n"~/Work/app" = "gt"\r\n';
   expect(records(bytes)).toEqual([
     { section: ["policy", "~/Work/app"], key: "rules", value: "red: \u001b[31m\n", line: 4 },
     { section: ["git"], key: "~/Work/app", value: "gt", line: 6 },
@@ -150,6 +165,13 @@ it("get returns the last record for a key, with a bool, an int, and an array as 
 // Each is a whole file. Together they walk every branch of the awk.
 const TRICKY: Record<string, string> = {
   fixture,
+  "bare table": bareTable,
+  "quoted table": quotedTable,
+  policy,
+  scope,
+  "bad lines": bad,
+  raw,
+  bytes,
   empty: "",
   "one blank line": "\n",
   "no final newline": 'a = "b"',
@@ -270,11 +292,53 @@ const TRICKY: Record<string, string> = {
   "a BOM alone": "\uFEFF",
 };
 
-posixOnly("reads every file as lib/toml.sh does, record for record", () => {
-  const dir = mkdtempSync(join(process.env.HOME!, "toml-"));
+// A bad line is a record, never a word on stderr: the caller says what it means.
+posixOnly("reads every file as lib/toml.sh does, record for record, with nothing on stderr", () => {
   for (const [name, text] of Object.entries(TRICKY)) {
-    const file = join(dir, "config.toml");
-    writeFileSync(file, text);
-    expect(records(text), name).toEqual(bash("toml_records", file));
+    const run = shell("toml_records", tomlFile(text));
+    expect({ status: run.status, stderr: run.stderr }, name).toEqual({ status: 0, stderr: "" });
+    const lines = run.stdout.split("\n").filter(Boolean);
+    expect(records(text), name).toEqual(lines.map((line) => JSON.parse(line)));
   }
+});
+
+posixOnly("toml_get prints the JSON value of a bare, quoted or path section's key", () => {
+  const scopeFile = tomlFile(scope);
+  expect(shell("toml_get", fixturePath, "layout", "review")).toEqual(ok('"hunk"\n'));
+  expect(shell("toml_get", fixturePath, 'policy."~/Work/a.b"', "rules")).toEqual(
+    ok('"Use gh, never gt.\\nSimon merges."\n'),
+  );
+  expect(shell("toml_get", fixturePath, "bstack", "claude")).toEqual(ok('"claude-bridge/claude-opus-5-5#high"\n'));
+  expect(shell("toml_get", scopeFile, "policy", "commit")).toEqual(ok('"ask"\n'));
+  expect(shell("toml_get", scopeFile, 'policy."~/Work/a.b"', "commit")).toEqual(ok('"allow"\n'));
+});
+
+posixOnly("a missing file or key exits 1, and a missing file says so", () => {
+  const missing = join(mkdtempSync(join(process.env.HOME!, "toml-")), "missing.toml");
+  expect(shell("toml_records", missing)).toEqual({
+    status: 1,
+    stdout: "",
+    stderr: expect.stringContaining("no such file"),
+  });
+  expect(shell("toml_get", fixturePath, "layout", "no_such")).toMatchObject({ status: 1, stdout: "" });
+  expect(shell("toml_get", missing, "layout", "review")).toMatchObject({ status: 1, stdout: "" });
+});
+
+posixOnly("toml_get exits 2 with a raw value as written, and toml_value passes it on", () => {
+  const rawFile = tomlFile(raw);
+  expect(shell("toml_get", rawFile, "shep", "compact_at")).toEqual({ status: 2, stdout: "lots\n", stderr: "" });
+  expect(shell("toml_value", rawFile, "", "notify", "default")).toEqual(ok("finished, blocked"));
+  expect(shell("toml_value", rawFile, "bstack", "fallback")).toEqual(ok('["gpt",]'));
+});
+
+posixOnly("toml_value returns a raw bool, a compact array, and a default when missing", () => {
+  const missing = join(mkdtempSync(join(process.env.HOME!, "toml-")), "missing.toml");
+  expect(shell("toml_value", fixturePath, "layout", "auto_review")).toEqual(ok("false"));
+  expect(shell("toml_value", fixturePath, "shep", "compact_at")).toEqual(ok("250000"));
+  expect(shell("toml_value", fixturePath, 'policy."~/Work/a.b"', "rules")).toEqual(
+    ok("Use gh, never gt.\nSimon merges."),
+  );
+  expect(shell("toml_value", fixturePath, "bstack", "fallback")).toEqual(ok('["claude","gpt","grok"]'));
+  expect(shell("toml_value", fixturePath, "bstack", "no_such", "fallback-default")).toEqual(ok("fallback-default"));
+  expect(shell("toml_value", missing, "layout", "review")).toEqual(ok(""));
 });

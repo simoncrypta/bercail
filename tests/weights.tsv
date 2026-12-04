@@ -67,7 +67,6 @@ tests/slots.bats	11.602
 tests/statechart.bats	78.309
 tests/suite.bats	10.396
 tests/todo.bats	40.248
-tests/toml.bats	2.654
 tests/usage_limit_reason.bats	3.371
 tests/worktrunk_integration.bats	85.172
 tests/worktrunk_live.bats	0
