@@ -27,14 +27,14 @@ tool() {
   chmod +x "$BIN/$1"
 }
 
-# Both doctors. Bash's output through its Herdr keys line and the conflicts
-# and shadowed Pi keys after it, the last check the port has, must be the
-# compiled one's, less its last line, which says the rest is not checked.
+# Both doctors. Bash's output through its Herdr keys line and the conflicts,
+# shadowed Pi keys and update hint after it, the last check the port has, must
+# be the compiled one's, less its last line, which says the rest is not checked.
 # Sets out and rc, the compiled one's.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr|shadowed) / { exit } { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  Herdr [0-9])/ { exit } { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -62,6 +62,14 @@ shipped_keys() {
   jq --argjson more "$2" '.["layout:bercail"] += $more' "$ROOT/bercail/keys.json" >"$1"
 }
 
+# Herdr's update notes in $1: its cached changelog's text $2, with its escapes
+# expanded, and update-notes.json's text $3.
+update_notes() {
+  mkdir -p "$1"
+  printf '%b' "$2" >"$1/update-notes-cache.md"
+  printf '%s' "$3" >"$1/update-notes.json"
+}
+
 # Pi's default app.* keys, as lib/doctor.sh lists them.
 pi_defaults() (
   source "$ROOT/lib/doctor.sh"
@@ -70,8 +78,9 @@ pi_defaults() (
 
 @test "a healthy host and a config.toml with problems print as bash prints them" {
   local cmd
-  for cmd in herdr-app hc git bd fzf pi my-review; do tool "$cmd"; done
+  for cmd in hc git bd fzf pi my-review; do tool "$cmd"; done
   tool wt "wt v0.83.0"
+  tool herdr-app "herdr-app 9007199254740992.9 (build 9007199254740994.0)"
   printf '# >>> bercail\n# <<< bercail\n' >"$HOME/.bashrc"
   source_tree "$HOME/.local/share/bercail/release" 'helper\n'
   installed_helper 'helper\n'
@@ -83,6 +92,7 @@ pi_defaults() (
   cp "$ROOT/bercail/keys.json" "$HOME/.config/herdr-app/"
   shipped_keys "$HOME/.local/share/bercail/herdr-app/keys.json" \
     '{"ctrl-shift-c":"x","new-key":"a\nb\r","ctrl-shift-r":{"was":[1]}}'
+  update_notes "$HOME/.config/herdr-app" '## [9007199254740993.1] - a\n## [9007199254740993.01]\n' '{"last_run":"9007199254740993.0"}'
   cat >"$HOME/.config/bercail/config.toml" <<'EOF'
 [layout]
 review = "my-review --flag"
@@ -105,6 +115,8 @@ EOF
     "a line break in a value starts a conflict line; a carriage return stays"
   assert_contains "$out" "  shadowed  Pi app.models.reorderUp (alt+up): the bercail layout takes alt-up for bercail-desk.space-prev; bind it to another key in $HOME/.pi/agent/keybindings.json" \
     "a Pi key the shipped layout takes is named after the conflicts"
+  assert_contains "$out" $'\n  hint  Herdr 9007199254740993.1 is downloaded (running 9007199254740992.9); restart' \
+    "a newer download is hinted, by sort -V past a Number's digits"
 
   # A byte pathname and its UTF-8 replacement-character alias name different trees.
   export LC_ALL=C
@@ -118,6 +130,7 @@ EOF
     shipped_keys "$src/bercail/keys.json" '{"from-src":1}'
     same_as_bash
     assert_eq 1 "$rc" "stale helper fails"
+    assert_contains "$out" "  hint  Herdr 9007199254740993.1" "the hint stays beside a failure"
     assert_contains "$out" "  stale  herdr-layout.sh (run ./install.sh from $src)" "the name's bytes are printed unchanged"
     assert_contains "$out" "conflict  Herdr key from-src: not in layout:bercail (bercail: 1)" "the source's keys.json comes first"
     [[ "$out" != *"new-key"* ]] || fail "the saved keys.json is not read when the source has one"
@@ -135,8 +148,12 @@ EOF
   tool tuicr "tuicr 0.28.0"
   printf '[bstack]\nstatechart = "true\\n"\n[layout]\nreview = "hunk"\nreview = "tuicr\\n"\n' >"$HOME/.config/bercail/config.toml"
   export HERDR_APP_CONFIG_DIR=
+  update_notes "$HOME/.config/herdr-app" '\0357\0273\0277## [9]\n## [0.3]\n## [0.2]\r\n' \
+    '{"last_run":"\n0.1.1\u00000\n\n0.1.9\n"} {"last_run":null} {"last_run":"0.0.1x"} {'
   same_as_bash
   assert_eq 1 "$rc" "missing tools fail"
+  assert_contains "$out" "  hint  Herdr 0.3 is downloaded (running 0.0.1x)" \
+    "with no herdr-app, the oldest line of each last_run before bad JSON, NULs dropped, is running"
   assert_contains "$out" "wrong  herdr is the Herdr terminal" "the herdr terminal is named"
   assert_contains "$out" "outdated  tuicr" "the last [layout] review wins, and an old tuicr is named"
   assert_contains "$out" "missing  statechart's tla-ts" "the statechart's tla-ts is named"
@@ -157,8 +174,10 @@ EOF
   mkdir -p "$PI_CODING_AGENT_DIR"
   printf '%s\n' '{"app.custom":["alt+return",1],"app.model.select":"ctrl+p","tui.select":"ctrl+p"}' \
     >"$PI_CODING_AGENT_DIR/keybindings.json"
+  update_notes "$BATS_TEST_TMPDIR/herdr" '## [9.9]\n' '{"last_run":"0.1"}'
   same_as_bash
   assert_eq 1 "$rc" "a client with no hc fails"
+  [[ "$out" != *"hint  Herdr"* ]] || fail "a client has no update hint"
   assert_contains "$out" "missing  Herdr keys layout:bercail in $HERDR_APP_CONFIG_DIR/keys.json" "keys.json that is no JSON is named"
   assert_contains "$out" "shadowed  Pi app.custom (alt+enter): the bercail layout takes alt-enter for y; bind it to another key in $PI_CODING_AGENT_DIR/keybindings.json" \
     "a custom key in Pi's keybindings.json is named, from the JSON before the bad one"
@@ -195,7 +214,10 @@ statechart_with_lean() {
   cp "$ROOT/bercail/keys.json" real/herdr/
   ln -s real/inner link
   export HERDR_APP_CONFIG_DIR=link/../herdr
+  update_notes real/herdr '\0357\0273\0277## [99]\nx\0342\0200\0250## [98]\r## [97]\n ## [96]\n## [v95]\n## [0.2]\n' '{"last_run":"0.1"}'
   same_as_bash
+  assert_contains "$out" "  hint  Herdr 0.2 is downloaded (running 0.1)" \
+    "a heading starts a line a LF begins, not a BOM, CR or U+2028, read where the kernel resolves .."
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
   assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
   assert_contains "$out" "ok  Herdr keys layout:bercail" "jq reads keys.json where the kernel resolves .. after a link"
@@ -213,7 +235,9 @@ statechart_with_lean() {
   pi_defaults | jq '{"layout:bercail": ([.[] | strings, arrays[] | gsub("\\+"; "-") | {(.): "pi"}] | add
     + {"ctrl-shift-a": "other"}), "layout:other": {"ctrl-shift-a": "bercail-desk.agent"}}' \
     >"$HOME/.config/herdr-app/keys.json"
+  update_notes "$HOME/.config/herdr-app" '## [0.1.11]\n' '{"last_run":"\ufeff0.1.9"}'
   same_as_bash
+  [[ "$out" != *"hint  Herdr"* ]] || fail "a last_run with a BOM sorts after the download"
   assert_contains "$out" "missing  Herdr keys layout:bercail" "the agent action in a different layout does not satisfy the binding"
   assert_eq "$(pi_defaults | jq '[.[] | strings, arrays[]] | length')" "$(grep -c '^  shadowed  Pi app\.' <<<"$out")" \
     "each of Pi's default keys is named, after a failed agent binding"
@@ -234,7 +258,9 @@ statechart_with_lean() {
   mkdir -p "$HOME/.local/share/bercail/herdr-app"
   printf '{"layout:bercail":{"ctrl-shift-a":"bercail-desk.agent","alt-up":"up"}} []' \
     >"$HOME/.local/share/bercail/herdr-app/keys.json"
+  update_notes "$HOME/.config/herdr-app" '## [2.1]\n## [2.01]\n' '{"last_run":"2.001"}'
   same_as_bash
+  assert_contains "$out" "  hint  Herdr 2.1 is downloaded (running 2.001)" "equal numbers order by their spelling, as sort -V does"
   assert_contains "$out" "ok  Herdr keys layout:bercail" "jq -e takes the last JSON value"
   assert_contains "$out" $'Herdr key alt-up: not in layout:bercail (bercail: up)\n  conflict  Herdr key alt-up: the terminal' \
     "each JSON value in keys.json has its conflicts, against the first in bercail's"

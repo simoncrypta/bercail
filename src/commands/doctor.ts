@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through Pi's keys the Herdr layout takes on POSIX and config.toml on Windows.
+// Ported through the Herdr update hint on POSIX and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -317,7 +317,63 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  const uncheckedHerdr = paths.herdrApp === undefined ? "the Herdr app" : "Herdr update and mod copy hints";
+  // doctor_herdr_app_update: the newest heading in Herdr's cached changelog,
+  // and the older of herdr-app --version and the version Herdr last ran, as
+  // sort -V orders them. A hint, never a failure.
+  const update = Effect.fn(function* (dir: string) {
+    const notes = yield* fs.readFile(`${dir}/update-notes-cache.md`).pipe(Effect.orElseSucceed(() => new Uint8Array()));
+    // Only LF starts another line. A leading BOM is not part of a heading.
+    const headings = new Set(
+      Buffer.from(notes)
+        .toString()
+        .split("\n")
+        .flatMap((line) => /^## \[([0-9][0-9.]*)\]/.exec(line)?.[1] ?? []),
+    );
+    const sort = yield* found("sort");
+    if (headings.size === 0 || sort === undefined) {
+      return;
+    }
+    const app = yield* found("herdr-app");
+    const banner =
+      app === undefined
+        ? ""
+        : yield* proc.run(app, ["--version"]).pipe(
+            Effect.map((result) => result.stdout),
+            Effect.orElseSucceed(() => ""),
+          );
+    // A version banner is text; do not infer a version from binary output.
+    const binary = banner.includes("\0")
+      ? ""
+      : (banner.match(/[0-9]+(?:\.[0-9]+)*/g)?.find((v) => v.includes(".")) ?? "");
+    const jq = yield* found("jq");
+    // A blank line before each value keeps a BOM the decoder would drop at the
+    // start; bash drops the blank lines.
+    const last =
+      jq === undefined
+        ? ""
+        : yield* proc.run(jq, ["-r", '(.last_run // empty) | "", .', `${dir}/update-notes.json`]).pipe(
+            Effect.map((result) => result.stdout.replaceAll("\0", "")),
+            Effect.orElseSucceed(() => ""),
+          );
+    const known = new Set(`${binary}\n${last}`.split("\n").filter(Boolean));
+    if (known.size === 0) {
+      return;
+    }
+    // One ordering gives both extrema. The empty line sorts first, preserving
+    // a BOM belonging to a candidate when Proc decodes stdout.
+    const stdin = Buffer.from(["", ...new Set([...headings, ...known]), ""].join("\n"));
+    const { stdout } = yield* proc.run(sort, ["-V"], { stdin }).pipe(Effect.orElseSucceed(() => ({ stdout: "" })));
+    const ordered = stdout.split("\n");
+    const oldest = ordered.findIndex((v) => known.has(v));
+    const newest = ordered.findLastIndex((v) => headings.has(v));
+    if (oldest >= 0 && oldest < newest) {
+      yield* log(
+        `  hint  Herdr ${ordered[newest]} is downloaded (running ${ordered[oldest]}); restart the Herdr window to apply it`,
+      );
+    }
+  });
+
+  const uncheckedHerdr = paths.herdrApp === undefined ? "the Herdr app" : "Herdr mod copy hints";
 
   // read_layout_review: hunk is hunk diff.
   const configuredReview = setting("layout", "review") ?? "tuicr";
@@ -385,6 +441,7 @@ const sections = Effect.gen(function* () {
   }
   if (paths.herdrApp !== undefined) {
     yield* herdr(paths.herdrApp);
+    yield* update(paths.herdrApp);
   }
   yield* log(`  unchecked  ${uncheckedHerdr}, skills, bstack, desks, Entire and routines: not in this build yet`);
   return failed;

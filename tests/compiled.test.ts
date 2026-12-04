@@ -378,7 +378,7 @@ describe("doctor", () => {
   const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
   const POSIX_UNCHECKED =
-    "  unchecked  Herdr update and mod copy hints, skills, bstack, desks, Entire and routines: not in this build yet";
+    "  unchecked  Herdr mod copy hints, skills, bstack, desks, Entire and routines: not in this build yet";
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
@@ -917,6 +917,142 @@ esac
       yield* run.pipe(Effect.provide(host(linux, env)));
       expect((yield* TestConsole.logLines).slice(-2)).toEqual([KEYS_OK, CLIENT_UNCHECKED]);
       expect(existsSync(jq.argv)).toBe(false);
+    }),
+  );
+
+  const hint = (newest: string, running: string) =>
+    `  hint  Herdr ${newest} is downloaded (running ${running}); restart the Herdr window to apply it`;
+
+  // Herdr's changelog CACHE and update-notes.json NOTES under HERDR, each left
+  // out when undefined. herdr-app prints BANNER and exits 3, keeping its argv
+  // and stdin. jq's -r runs and sort are the ones on this process's PATH, which
+  // the stand-ins run under; sort then exits SORT.
+  const updates = (
+    { bin, herdr }: { bin: string; herdr: string },
+    cache: string | undefined,
+    banner: string,
+    notes: string | undefined,
+    sort = 0,
+  ) => {
+    if (cache !== undefined) writeFileSync(join(herdr, "update-notes-cache.md"), cache);
+    if (notes !== undefined) writeFileSync(join(herdr, "update-notes.json"), notes);
+    writeFileSync(join(bin, "herdr-app.out"), banner);
+    writeFileSync(
+      join(bin, "herdr-app"),
+      `#!/bin/sh\nprintf '%s\\n' "$@" >"$0.argv"\ncat >"$0.stdin"\ncat "$0.out"\nexit 3\n`,
+    );
+    writeFileSync(join(bin, "jq"), '#!/bin/sh\n[ "$1" = -r ] && exec jq "$@"\nexit 0\n');
+    writeFileSync(join(bin, "sort"), `#!/bin/sh\nsort "$@"\nexit ${sort}\n`);
+    chmodSync(join(bin, "sort"), 0o755);
+    return { argv: join(bin, "herdr-app.argv"), stdin: join(bin, "herdr-app.stdin") };
+  };
+  const CHANGELOG = "# Herdr changelog\n\n## [0.1.11] - 2026-10-31\n\n### Fixed\n- a\n\n## [0.1.9] - 2026-10-30\n";
+
+  for (const helperOk of [true, false]) {
+    posixOnly(
+      `says a downloaded Herdr waits on a restart after the Herdr keys, and leaves doctor's status alone (helper ${helperOk ? "ok" : "missing"})`,
+      () =>
+        Effect.gen(function* () {
+          const home = healthyHome();
+          if (helperOk) writeFileSync(home.helper, "");
+          const seen = updates(home, CHANGELOG, "herdr-app 0.1.11\n", '{"last_run": "0.1.9", "presented": []}');
+          const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+          expect((yield* TestConsole.logLines).slice(-3)).toEqual([KEYS_OK, hint("0.1.11", "0.1.9"), POSIX_UNCHECKED]);
+          expect(exit._tag).toBe(helperOk ? "Success" : "Failure");
+          expect(yield* TestConsole.errorLines).toEqual([]);
+          // herdr-app's partial stdout counts; its stdin is empty.
+          expect(readFileSync(seen.argv, "utf8")).toBe("--version\n");
+          expect(readFileSync(seen.stdin, "utf8")).toBe("");
+        }),
+    );
+  }
+
+  // Changelog, herdr-app's banner, update-notes.json, and the hint, if any.
+  const updateCases: ReadonlyArray<[string, string | undefined, string, string | undefined, string | undefined]> = [
+    ["is silent when the versions are equal", CHANGELOG, "0.1.11", '{"last_run":"0.1.11"}', undefined],
+    ["is silent when the changelog is older", CHANGELOG, "0.1.12", '{"last_run":"0.1.12"}', undefined],
+    ["is silent with no changelog", undefined, "0.1.1", '{"last_run":"0.1.1"}', undefined],
+    ["is silent with no running version known", CHANGELOG, "herdr-app 1\n", undefined, undefined],
+    [
+      "takes a heading only at the start of a line LF begins",
+      "﻿## [99]\nx ## [98]\r## [97]\n ## [96]\n## [v95]\n## [9.x]\n## [0.2]\r\n",
+      "0.1",
+      undefined,
+      hint("0.2", "0.1"),
+    ],
+    [
+      "orders versions as sort -V does, past a Number's digits",
+      "## [9007199254740993.1]\n## [9007199254740993.01]\n",
+      "herdr-app 9007199254740992.9 (build 9007199254740994.0)",
+      undefined,
+      hint("9007199254740993.1", "9007199254740992.9"),
+    ],
+    [
+      "takes the binary's first dotted number",
+      CHANGELOG,
+      "build 7 for 0.1.1-rc.2\n0.1.0",
+      undefined,
+      hint("0.1.11", "0.1.1"),
+    ],
+    [
+      "takes the version Herdr last ran when it is older",
+      CHANGELOG,
+      "0.1.11",
+      '{"last_run":"0.1.10"}',
+      hint("0.1.11", "0.1.10"),
+    ],
+    [
+      "takes each line of last_run, NULs dropped, from each JSON value before a broken one",
+      CHANGELOG,
+      "",
+      '{"last_run":"\\n0.1.1\\u00000\\n\\n0.1.9\\n"} {"last_run":null} {"last_run":"0.2"} {',
+      hint("0.1.11", "0.1.9"),
+    ],
+    ["is silent when last_run's BOM sorts it after the changelog", CHANGELOG, "", '{"last_run":"﻿0.1.9"}', undefined],
+    [
+      "is silent when the banner has a NUL, as GNU grep matches none",
+      CHANGELOG,
+      "build\0 0.1.9\n",
+      undefined,
+      undefined,
+    ],
+  ];
+  for (const [name, cache, banner, notes, expected] of updateCases) {
+    posixOnly(`the Herdr update hint ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        updates(home, cache, banner, notes);
+        yield* run.pipe(Effect.provide(host(linux, home.env)));
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual(
+          expected === undefined ? [MODS_OK, KEYS_OK, POSIX_UNCHECKED] : [KEYS_OK, expected, POSIX_UNCHECKED],
+        );
+      }),
+    );
+  }
+
+  posixOnly("the Herdr update hint takes what sort printed before it failed, and needs sort", () =>
+    Effect.gen(function* () {
+      const home = healthyHome();
+      writeFileSync(home.helper, "");
+      updates(home, CHANGELOG, "0.1.9", undefined, 2);
+      yield* run.pipe(Effect.provide(host(linux, home.env)));
+      rmSync(join(home.bin, "sort"));
+      yield* run.pipe(Effect.provide(host(linux, home.env)));
+      expect((yield* TestConsole.logLines).filter((line) => String(line).startsWith("  hint  "))).toEqual([
+        hint("0.1.11", "0.1.9"),
+      ]);
+    }),
+  );
+
+  posixOnly("a client install has no Herdr update hint and runs no herdr-app for one", () =>
+    Effect.gen(function* () {
+      const home = healthyHome();
+      writeFileSync(join(home.share, "install-mode"), "client\n");
+      const seen = updates(home, CHANGELOG, "0.1.9", undefined);
+      yield* run.pipe(Effect.provide(host(linux, home.env)));
+      expect((yield* TestConsole.logLines).slice(-2)).toEqual([KEYS_OK, CLIENT_UNCHECKED]);
+      expect(existsSync(seen.argv)).toBe(false);
     }),
   );
 
