@@ -29,12 +29,12 @@ tool() {
 
 # Compare through the Herdr key diagnostics and hints, the canonical skill
 # files, Pi's links to them, the Hyprland binding and bstack's Pi, bridge,
-# Claude login, deployed profile and Herdr templates. The compiled doctor's
+# Claude login, deployed profile, Herdr templates and dead providers. The compiled doctor's
 # last line names the unported checks; out and rc retain its output and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge |(ok|--)  Claude auth|ok  pi-emphasis |yours  )/ &&
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge |(ok|--)  Claude auth|ok  pi-emphasis |yours  |dead  bstack )/ &&
       index($0, "  missing  bstack " ENVIRON["HOME"] "/.local/share/bercail/pi/") != 1 &&
       index($0, "  missing  bstack " ENVIRON["XDG_CONFIG_HOME"] "/herdr-core/templates/") != 1 { exit }
       { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
@@ -178,6 +178,16 @@ pi_defaults() (
   installed_mods "$HOME/.config/herdr-app" '{"spaces":{"main.js":"new"},"agents":{"main.js":"1cf79c0c5f578fcd"}}'
   installed_skills
   deployed_profile
+  # The fallback's dead providers: the last appended per provider in the last day, by provider.
+  local dead="$XDG_STATE_HOME/bercail/fallback-dead.jsonl" early late
+  early="$(jq -nr 'now - 7200 | todate')" late="$(jq -nr 'now - 60 | todate')"
+  mkdir -p "$(dirname "$dead")"
+  {
+    printf '{"at":"%s","provider":"claude-bridge","model":"m","reason":"expired"}\nnot json\n' "$(jq -nr 'now - 86460 | todate')"
+    printf '{"at":"%s","provider":"openai","model":"openai/a","reason":"newest"}\n' "$late"
+    printf '{"at":"%s","provider":"openai","model":"openai/b","reason":"402 out of credits"}\n' "$early"
+    printf '{"at":"%s","provider":"anthropic","model":"anthropic/c","reason":"no credits"}\n' "$late"
+  } >"$dead"
   # Only this case's PATH has realpath: Pi's links are ours only through it.
   ln -s "$(command -v realpath)" "$UTIL/realpath"
   rm "$HOME/.pi/agent/skills/why" "$HOME/.pi/agent/skills/how"
@@ -206,9 +216,10 @@ EOF
   assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/why]" "a relative link is ours through realpath"
   assert_contains "$out" $'\n  warning  skill path exists but is not our symlink ['"$HOME/.pi/agent/skills/how]" \
     "a folder of Pi's own only warns"
-  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  ok  bridge '"$(bridge_pin)"$'\n  ok  Claude auth (claude auth status --json)\n'"$(emphasis_ok)"$'\n  unchecked  the rest of bstack' \
-    "Pi's links follow every canonical skill, then the Hyprland binding, Pi at bstack's minimum, its bridge, a Claude login and the deployed profile"
+  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  ok  bridge '"$(bridge_pin)"$'\n  ok  Claude auth (claude auth status --json)\n'"$(emphasis_ok)"$'\n  dead  bstack anthropic (anthropic/c) at '"$late"$': no credits (add credits or a subscription)\n  dead  bstack openai (openai/b) at '"$early"$': 402 out of credits (add credits or a subscription)\n  unchecked  the rest of bstack' \
+    "Pi's links follow every canonical skill, then the Hyprland binding, Pi at bstack's minimum, its bridge, a Claude login, the deployed profile and the dead providers"
   [[ "$out" != *synthetic* ]] || fail "nothing claude prints or its environment holds is shown"
+  rm "$dead"
   assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
     "a conflict with the saved keys prints in jq's rendering"
   assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  shadowed  ' \

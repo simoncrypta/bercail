@@ -8,7 +8,8 @@ export const PathsPosix = Layer.effect(
   Paths,
   Effect.gen(function* () {
     const home = yield* Config.String("HOME").pipe(Config.withDefault(homedir()));
-    const state = yield* Config.String("XDG_STATE_HOME").pipe(Config.withDefault(posix.join(home, ".local/state")));
+    // lib/bstack.sh's ${XDG_STATE_HOME:-$HOME/.local/state}, as written; state normalizes it.
+    const xdgState = yield* Config.String("XDG_STATE_HOME").pipe(Config.withDefault(`${home}/.local/state`));
     const cache = yield* Config.String("XDG_CACHE_HOME").pipe(Config.withDefault(posix.join(home, ".cache")));
     // lib/common.sh's ${HERDR_APP_CONFIG_DIR:-$HOME/.config/herdr-app} (Config
     // takes an empty one as unset), joined as bash joins it: a .. after a link
@@ -25,12 +26,13 @@ export const PathsPosix = Layer.effect(
       config: `${home}/.config/bercail`,
       configFile: `${home}/.config/bercail/config.toml`,
       data: `${home}/.local/share/bercail`,
-      state: posix.join(state, "bercail"),
+      state: posix.join(xdgState, "bercail"),
       cache: posix.join(cache, "bercail"),
       worktrunkHelper: posix.join(home, ".config/worktrunk/herdr-layout.sh"),
       herdrApp: herdr,
       piAgent: pi,
       herdrTemplates: `${xdg}/herdr-core/templates`,
+      bstackState: `${xdgState}/bercail`,
       // lib/common.sh's AGENTS_SKILLS_DIR.
       agentSkills: `${home}/.agents/skills`,
     });

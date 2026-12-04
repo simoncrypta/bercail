@@ -58,8 +58,11 @@ export const ProcLive = Layer.effect(
               stdin: options?.stdin === undefined ? Stream.empty : Stream.make(options.stdin),
             }),
           );
+          const termination = options?.keepOutputOnSignal
+            ? child.exitStatus.pipe(Effect.map((status) => (status._tag === "Exited" ? status.code : 1)))
+            : child.exitCode;
           const [stdout, stderr, exitCode] = yield* Effect.all(
-            [collect(read, "stdout", child.stdout), collect(read, "stderr", child.stderr), child.exitCode],
+            [collect(read, "stdout", child.stdout), collect(read, "stderr", child.stderr), termination],
             { concurrency: "unbounded" },
           );
           return { exitCode, stdout, stderr };

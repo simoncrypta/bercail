@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through bstack's Herdr role templates on Linux and macOS, and config.toml on Windows.
+// Ported through bstack's dead providers on Linux and macOS, and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -138,6 +138,9 @@ export const bstackProfileFiles = [
 
 // doctor_bstack's Herdr role templates, in its order; bstack-builder-fable is optional.
 const TEMPLATES = ["bstack-builder.md", "bstack-judge.md", "bstack-autopilot.md"];
+// bstack_pi_dead's filter: the last record per provider of the last day.
+const DEAD = String.raw`[inputs | fromjson? | objects | select(((.at // "") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) > now - 86400)]
+    | group_by(.provider) | map(last) | .[] | [.provider, .at, .model, .reason] | @tsv`;
 // lib/bstack.sh's BSTACK_MARKER: a template with it anywhere is bstack's.
 const BSTACK_MARKER = "managed by bercail (bstack)";
 
@@ -436,6 +439,39 @@ const sections = Effect.gen(function* () {
     return verdict.exitCode === 0;
   }).pipe(Effect.orElseSucceed(() => false));
 
+  // bstack_pi_dead under doctor_bstack's IFS=$'\t' read -r loop: whatever
+  // lines jq printed before any error, a run of tabs one separator. A report,
+  // never a failure.
+  const deadProviders = Effect.gen(function* () {
+    if (paths.bstackState === undefined) {
+      return;
+    }
+    const file = `${paths.bstackState}/fallback-dead.jsonl`;
+    // [[ -s ]]: a link followed, any type with a size.
+    const sized = yield* fs.stat(file).pipe(
+      Effect.map((info) => Number(info.size) > 0),
+      Effect.orElseSucceed(() => false),
+    );
+    const jq = sized ? yield* found("jq") : undefined;
+    if (jq === undefined) {
+      return;
+    }
+    // latin1, then UTF-8 by hand: a decoder would drop a leading BOM read keeps.
+    const { stdout } = yield* proc.run(jq, ["-rRn", DEAD, file], {
+      stdoutEncoding: "latin1",
+      keepOutputOnSignal: true,
+    });
+    for (const line of readLines(Buffer.from(stdout, "latin1").toString())) {
+      // read assigns three fields, then the rest of the row (including internal tabs) to why.
+      const fields = line.matchAll(/[^\t]+/g);
+      const provider = fields.next().value?.[0] ?? "";
+      const at = fields.next().value?.[0] ?? "";
+      const model = fields.next().value?.[0] ?? "";
+      const why = line.slice(fields.next().value?.index ?? line.length).replace(/\t+$/, "");
+      yield* log(`  dead  bstack ${provider} (${model}) at ${at}: ${why} (add credits or a subscription)`);
+    }
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
   // One banner for both the verdict and the report. Preserve its BOM when
   // decoding; only take a version from UTF-8 text without a NUL. Then the
   // bridge, the Claude login, bstack's deployed profile and its Herdr
@@ -502,6 +538,7 @@ const sections = Effect.gen(function* () {
         yield* log(`  yours  ${file} (not managed by bstack)`);
       }
     }
+    yield* deadProviders;
   });
 
   // The person's choices: reported, not a failure.

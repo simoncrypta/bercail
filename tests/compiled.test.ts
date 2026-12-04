@@ -129,6 +129,7 @@ describe("paths", () => {
         herdrApp: "/h/.config/herdr-app",
         piAgent: "/h/.pi/agent",
         herdrTemplates: "/h/.config/herdr-core/templates",
+        bstackState: "/s/bercail",
         agentSkills: "/h/.agents/skills",
       });
       expect(onLinuxJoin(onLinux.data, "install-mode")).toBe("/h/.local/share/bercail/install-mode");
@@ -149,6 +150,7 @@ describe("paths", () => {
         herdrApp: undefined,
         piAgent: undefined,
         herdrTemplates: undefined,
+        bstackState: undefined,
         agentSkills: undefined,
       });
       expect(onWindowsJoin(onWindows.data, "install-mode")).toBe("F:\\Local\\bercail\\install-mode");
@@ -234,6 +236,19 @@ it.effect("proc gives the child an empty, closed stdin and only the environment 
     const env = JSON.parse(result.stderr);
     expect(env.ONLY).toBe("this");
     expect(env.BERCAIL_PARENT_ONLY).toBeUndefined();
+  }).pipe(Effect.provide(host(linux))),
+);
+
+posixOnly("a signaled child fails proc unless the caller asks to keep its output", () =>
+  Effect.gen(function* () {
+    const proc = yield* Proc;
+    const args = ["-c", 'printf row; printf diagnostic >&2; kill -TERM "$$"'];
+    expect((yield* Effect.flip(proc.run("/bin/sh", args)))._tag).toBe("ProcError");
+    expect(yield* proc.run("/bin/sh", args, { keepOutputOnSignal: true })).toEqual({
+      exitCode: 1,
+      stdout: "row",
+      stderr: "diagnostic",
+    });
   }).pipe(Effect.provide(host(linux))),
 );
 
@@ -2437,6 +2452,168 @@ esac
             TEMPLATES.map((name) => `-qF\n${MARKER}\n${home.templates}/${name}\n`).join(""),
           );
         }
+      }),
+    );
+  }
+
+  // doctor_bstack's line for each row bstack_pi_dead prints.
+  const dead = (provider: string, model: string, at: string, why: string) =>
+    `  dead  bstack ${provider} (${model}) at ${at}: ${why} (add credits or a subscription)`;
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const record = (fields: Record<string, unknown>) => `${JSON.stringify(fields)}\n`;
+  // A jq that keeps its argv, runs BODY for -rRn and accepts the rest.
+  const jqDead = (bin: string, body: string) =>
+    writeFileSync(join(bin, "jq"), `#!/bin/sh\nprintf '%s\\n' "$@" >>"$0.argv"\n[ "$1" = -rRn ] || exit 0\n${body}\n`, {
+      mode: 0o755,
+    });
+  // Name, the log's text or none, and the lines from pi-emphasis's to the notice.
+  const deadCases: ReadonlyArray<
+    [
+      string,
+      (home: ReturnType<typeof healthyHome>) => {
+        env?: Record<string, string>;
+        log?: string;
+        lines: ReadonlyArray<string>;
+        fails?: boolean;
+      },
+    ]
+  > = [
+    [
+      "reports the last record appended per provider in the last day, in provider order, skipping bad lines",
+      () => {
+        const [late, early, plain] = [ago(60), ago(7200), ago(30).replace(/\.\d+Z$/, "Z")];
+        return {
+          log:
+            record({ at: ago(86_460), provider: "claude-bridge", model: "m", reason: "expired" }) +
+            "not json\n[1]\n" +
+            record({ at: "bogus", provider: "claude-bridge", model: "m", reason: "bad date" }) +
+            record({ provider: "claude-bridge", model: "m", reason: "no date" }) +
+            record({ at: late, provider: "openai", model: "openai/a", reason: "newest" }) +
+            record({ at: early, provider: "openai", model: "openai/b", reason: "402 out of credits" }) +
+            record({ at: plain, provider: "anthropic", model: "anthropic/c", reason: "no credits" }),
+          lines: [
+            EMPHASIS_OK,
+            dead("anthropic", "anthropic/c", plain, "no credits"),
+            dead("openai", "openai/b", early, "402 out of credits"),
+          ],
+        };
+      },
+    ],
+    ["is silent with no log", () => ({ lines: [EMPHASIS_OK] })],
+    ["never runs jq on an empty log", () => ({ log: "", lines: [EMPHASIS_OK] })],
+    [
+      "reads TSV as bash does: escapes kept, a run of tabs one separator, a BOM kept",
+      () => {
+        const at = ago(10);
+        return {
+          log: record({ at, provider: "\ufeffp", reason: "a\tb\\c" }),
+          lines: [EMPHASIS_OK, dead("\ufeffp", "a\\tb\\\\c", at, "")],
+        };
+      },
+    ],
+    [
+      "takes whole lines a configured jq prints, its NULs dropped, whatever its status",
+      ({ bin }) => {
+        jqDead(bin, String.raw`printf '\357\273\277a\000b\tat\tm\tr\t\tmore\t\nhalf'; exit 5`);
+        return { log: "{}\n", lines: [EMPHASIS_OK, dead("\ufeffab", "m", "at", "r\t\tmore")] };
+      },
+    ],
+    [
+      "keeps a whole row a signaled jq wrote before it stopped",
+      ({ bin }) => {
+        jqDead(bin, String.raw`printf 'p\tat\tm\treport\npartial'; kill -TERM "$$"`);
+        return { log: "{}\n", lines: [EMPHASIS_OK, dead("p", "m", "at", "report")] };
+      },
+    ],
+    [
+      "keeps the rows jq printed before it failed",
+      () => {
+        const at = ago(10);
+        return {
+          log:
+            record({ at, provider: "a", model: "m", reason: "first" }) +
+            record({ at, provider: "b", model: "m", reason: { synthetic: 1 } }),
+          lines: [EMPHASIS_OK, dead("a", "m", at, "first")],
+        };
+      },
+    ],
+    [
+      "is under XDG_STATE_HOME as spelled, .. after a link left to the kernel",
+      ({ home }) => {
+        mkdirSync(join(home, "inner"));
+        mkdirSync(join(home, "alias"));
+        symlinkSync(join(home, "inner"), join(home, "alias/back"));
+        mkdirSync(join(home, "bercail"));
+        const at = ago(10);
+        writeFileSync(
+          join(home, "bercail/fallback-dead.jsonl"),
+          record({ at, provider: "x", model: "m", reason: "r" }),
+        );
+        return { env: { XDG_STATE_HOME: `${home}/alias/back/..` }, lines: [EMPHASIS_OK, dead("x", "m", at, "r")] };
+      },
+    ],
+    [
+      "does not clear an old Pi's failure",
+      ({ bin }) => {
+        piPrints(bin, "pi 0.0\n");
+        const at = ago(10);
+        return {
+          log: record({ at, provider: "x", model: "m", reason: "r" }),
+          lines: [piOld("pi 0.0"), BRIDGE_OK, CLAUDE_NONE, EMPHASIS_OK, dead("x", "m", at, "r")],
+        };
+      },
+    ],
+    [
+      "is not read without jq",
+      ({ bin }) => {
+        rmSync(join(bin, "jq"));
+        // jq's own missing line fails doctor.
+        return {
+          log: record({ at: ago(10), provider: "x", model: "m", reason: "r" }),
+          lines: [EMPHASIS_OK],
+          fails: true,
+        };
+      },
+    ],
+    [
+      "is not read without Pi",
+      ({ bin }) => {
+        rmSync(join(bin, "pi"));
+        return {
+          log: record({ at: ago(10), provider: "x", model: "m", reason: "r" }),
+          lines: ["  missing  pi (bercail bstack setup)"],
+        };
+      },
+    ],
+  ];
+  for (const [name, arrange] of deadCases) {
+    posixOnly(`bstack's dead providers log ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        // The host's jq, as its PATH finds it.
+        const jq = execFileSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).trim();
+        symlinkSync(jq, join(home.bin, "jq.real"));
+        jqDead(home.bin, 'exec "$0.real" "$@"');
+        const state = join(home.home, ".local/state/bercail");
+        const { env = { XDG_STATE_HOME: "" }, log, lines, fails } = arrange(home);
+        if (log !== undefined) {
+          mkdirSync(state, { recursive: true });
+          writeFileSync(join(state, "fallback-dead.jsonl"), log);
+        }
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
+        const all = yield* TestConsole.logLines;
+        expect(all.slice(-1 - lines.length)).toEqual([...lines, POSIX_UNCHECKED]);
+        expect(exit._tag).toBe(fails || lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
+        expect(all.filter((line) => /synthetic|jq:/.test(String(line)))).toEqual([]);
+        // The log's path goes to jq, never its records.
+        const argv = join(home.bin, "jq.argv");
+        const args = existsSync(argv) ? readFileSync(argv, "utf8") : "";
+        const file = `${env.XDG_STATE_HOME || `${home.home}/.local/state`}/bercail/fallback-dead.jsonl`;
+        expect(args.includes("-rRn\n") && args.includes(`\n${file}\n`)).toBe(
+          lines.some((line) => line.startsWith("  dead  ")),
+        );
+        expect(args).not.toContain('"provider"');
       }),
     );
   }

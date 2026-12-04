@@ -25,6 +25,7 @@ const PathsWindows = Layer.effect(
       herdrApp: undefined,
       piAgent: undefined,
       herdrTemplates: undefined,
+      bstackState: undefined,
       agentSkills: undefined,
     });
   }),

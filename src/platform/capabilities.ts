@@ -11,7 +11,8 @@ import type { Unsupported } from "./Platform.ts";
 // worktrunkHelper is the herdr-layout.sh worktrunk's hooks source, and
 // herdrApp the Herdr app's home, as bash spells it, on an OS that installs
 // them, piAgent Pi's folder as lib/doctor.sh spells it, herdrTemplates
-// lib/bstack.sh's BSTACK_PI_TEMPLATES, and
+// lib/bstack.sh's BSTACK_PI_TEMPLATES, bstackState the state folder as
+// lib/bstack.sh spells it (state is normalized), and
 // agentSkills the canonical skills folder, ~/.agents/skills, as bash spells it.
 export class Paths extends Context.Service<
   Paths,
@@ -27,6 +28,7 @@ export class Paths extends Context.Service<
     readonly herdrApp: string | undefined;
     readonly piAgent: string | undefined;
     readonly herdrTemplates: string | undefined;
+    readonly bstackState: string | undefined;
     readonly agentSkills: string | undefined;
   }
 >()("bercail/Paths") {}
@@ -78,6 +80,8 @@ export interface ProcOptions {
   readonly stdin?: Uint8Array;
   // Default UTF-8. Use latin1 to compare byte strings such as POSIX paths without loss.
   readonly stdoutEncoding?: "utf8" | "latin1";
+  // Drain a signaled child's output and return exitCode 1 instead of failing with ProcError.
+  readonly keepOutputOnSignal?: boolean;
 }
 
 // A program and its argv, never a shell string: nothing in bercail depends on
