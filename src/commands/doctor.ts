@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through bstack's stale pinned models on Linux and macOS, and config.toml on Windows.
+// Ported through bstack's stale models on Linux and macOS, and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -7,8 +7,10 @@ import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
 import { Env, Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
-import { modelPin, problems, text, UserConfig } from "../platform/config.ts";
+import { bstackValue, problems, text, UserConfig } from "../platform/config.ts";
 import { installedState, installSource, readsAs, shippedBytes } from "../platform/posix/installSource.ts";
+import type { Catalog } from "../bstack.ts";
+import { catalog, releases, variant } from "../bstack.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -150,6 +152,8 @@ const GUARD_WEEK = String.raw`[inputs | fromjson? | objects | select(((.at // ""
 const GUARD_ZERO = "0\t0\t0\t\n";
 // _bstack_resolved_text's families, in its order.
 const FAMILIES = ["claude", "fable", "gpt"];
+// _bstack_pi_connected_ids's verdict on pi auth check --json.
+const PI_READY = '.status == "ready"';
 // lib/bstack.sh's BSTACK_MARKER: a template with it anywhere is bstack's.
 const BSTACK_MARKER = "managed by bercail (bstack)";
 
@@ -162,6 +166,9 @@ const BRIDGE_SETTINGS = 'type != "object" or any(.packages[]?; (.source? // .) =
 
 // API-key auth and the bridge's dummy key do not count as a subscription.
 const CLAUDE_READY = '.loggedIn == true and (.authMethod == "claude.ai" or .authMethod == "oauth_token")';
+// A lossy profile path could select someone else's login; the spawner also drops an own __proto__.
+const ambiguousEnv = (env: Readonly<Record<string, string>>) =>
+  Object.entries(env).some(([key, value]) => key === "__proto__" || key.includes("\uFFFD") || value.includes("\uFFFD"));
 
 // parse_version: the first x.y.z word, a leading v dropped.
 const parseVersion = (output: string) =>
@@ -406,8 +413,7 @@ const sections = Effect.gen(function* () {
   });
 
   // _bstack_pi_bridge_present checks the declaration before asking Pi for models.
-  // Match awk's first field (space/tab, not arbitrary Unicode whitespace).
-  const piBridge = Effect.fn(function* (pi: string, dir: string) {
+  const piBridge = Effect.fn(function* (listing: Effect.Effect<Catalog>, dir: string) {
     const jq = yield* found("jq");
     const declared =
       jq !== undefined &&
@@ -415,21 +421,14 @@ const sections = Effect.gen(function* () {
         Effect.map((result) => result.exitCode === 0),
         Effect.orElseSucceed(() => false),
       ));
-    const listed =
-      declared &&
-      (yield* proc.run(pi, ["--offline", "-e", BRIDGE, "--list-models"], { stdoutEncoding: "latin1" }).pipe(
-        Effect.map(
-          ({ exitCode, stdout }) =>
-            exitCode === 0 && /(?:^|\n)[ \t]*claude-bridge(?:[ \t\n]|$)/.test(stdout.replaceAll("\0", "")),
-        ),
-        Effect.orElseSucceed(() => false),
-      ));
+    const listed = declared && (yield* listing).bridge;
     yield* listed ? log(`  ok  bridge ${BRIDGE}`) : fail(`  missing  bridge ${BRIDGE} (bercail bstack setup)`);
   });
 
-  // _bstack_pi_claude_ready: only the status process loses the overrides. Its
-  // private response goes to jq on stdin, never into argv or doctor's output.
-  const claudeReady = Effect.gen(function* () {
+  // _bstack_pi_claude_ready, asked once for its line and the automatic picks:
+  // only the status process loses the overrides. Its private response goes to
+  // jq on stdin, never into argv or doctor's output.
+  const claudeReady = yield* Effect.gen(function* () {
     const claude = yield* found("claude");
     const jq = yield* found("jq");
     if (claude === undefined || jq === undefined) {
@@ -439,13 +438,7 @@ const sections = Effect.gen(function* () {
     delete env.ANTHROPIC_API_KEY;
     delete env.ANTHROPIC_BASE_URL;
     delete env.ANTHROPIC_AUTH_TOKEN;
-    // Node may have decoded a different profile path; the spawner also drops
-    // an own __proto__ key. Don't certify a login in a changed environment.
-    if (
-      Object.entries(env).some(
-        ([key, value]) => key === "__proto__" || key.includes("\uFFFD") || value.includes("\uFFFD"),
-      )
-    ) {
+    if (ambiguousEnv(env)) {
       return false;
     }
     const status = yield* proc.run(claude, ["auth", "status", "--json"], { env, stdoutEncoding: "latin1" });
@@ -454,7 +447,69 @@ const sections = Effect.gen(function* () {
     }
     const verdict = yield* proc.run(jq, ["-e", CLAUDE_READY], { stdin: Buffer.from(status.stdout, "latin1") });
     return verdict.exitCode === 0;
-  }).pipe(Effect.orElseSucceed(() => false));
+  }).pipe(
+    Effect.orElseSucceed(() => false),
+    Effect.cached,
+  );
+
+  // _bstack_pi_connected_ids under pipefail: pi exits 0 and jq -e, reading
+  // its private status on stdin, says ready. --no-refresh keeps it offline.
+  const piReady = (pi: string, provider: string) =>
+    Effect.gen(function* () {
+      const jq = yield* found("jq");
+      if (jq === undefined) {
+        return false;
+      }
+      const args = ["auth", "check", "--provider", provider, "--no-refresh", "--json"];
+      const status = yield* proc.run(pi, args, { stdoutEncoding: "latin1" });
+      const stdin = Buffer.from(status.stdout, "latin1");
+      return status.exitCode === 0 && (yield* proc.run(jq, ["-e", PI_READY], { stdin })).exitCode === 0;
+    }).pipe(Effect.orElseSucceed(() => false));
+
+  // grep -E RELEASE | sort -V | tail -1 over the catalog's ids.
+  const newest = Effect.fn(function* (rows: Catalog["rows"], release: RegExp) {
+    const matched = rows.map((row) => row.id).filter((id) => release.test(id));
+    const sort = matched.length === 0 ? undefined : yield* found("sort");
+    if (sort === undefined) {
+      return { last: "", ok: false };
+    }
+    const stdin = Buffer.from(`${matched.join("\n")}\n`);
+    const { stdout, exitCode } = yield* proc
+      .run(sort, ["-V"], { stdin, keepOutputOnSignal: true })
+      .pipe(Effect.orElseSucceed(() => ({ stdout: "", exitCode: 1 })));
+    return { last: stdout.replace(/\n$/, "").split("\n").at(-1) ?? "", ok: exitCode === 0 };
+  });
+
+  // bstack_resolve_model's automatic pick: the newest plain release of a
+  // family whose login is ready, GPT's from each ready provider in turn, with
+  // its variant. Only verdicts and the catalog's rows are kept.
+  const automatic = Effect.fn(function* (family: string, pi: string, listing: Effect.Effect<Catalog>, effort: string) {
+    for (const provider of family === "gpt" ? ["openai", "openai-codex"] : ["claude-bridge"]) {
+      const ready = provider === "claude-bridge" ? claudeReady : piReady(pi, provider);
+      if (!(yield* ready)) {
+        continue;
+      }
+      const { rows } = yield* listing;
+      // Bash keeps stdout from a failed sort. For GPT its `||` also tries the
+      // next flavor, so a deployed value may contain more than one line.
+      const picks: Array<string> = [];
+      for (const release of releases(family, provider)) {
+        const { last, ok } = yield* newest(rows, release);
+        if (last !== "") {
+          picks.push(last);
+          if (ok) {
+            break;
+          }
+        }
+      }
+      if (picks.length > 0) {
+        const model = picks.join("\n");
+        const level = variant(rows, model, effort);
+        return level === "" ? model : `${model}#${level}`;
+      }
+    }
+    return "";
+  });
 
   // Both Bash reports check -s, keep jq's stdout even on a signal, and append
   // their own fallback on error. Decode without dropping a leading BOM.
@@ -500,24 +555,26 @@ const sections = Effect.gen(function* () {
     yield* log(`        (jq . ${file})`);
   });
 
-  // doctor_bstack's stale models, only when config.toml pins all three
-  // families: an automatic pick needs Pi's logins and catalog, not asked here.
-  // Each pin as $(...) reads it, NULs and then the last line breaks dropped.
-  // A U+FFFD from config.toml bytes that were not UTF-8 has no bytes to
-  // compare. Never shows either side.
-  const staleModels = Effect.fn(function* (file: string) {
-    if (Option.isNone(user.records)) {
+  // doctor_bstack's stale models: each family's pin, else its automatic pick,
+  // asking Pi and Claude only for a regular models file. Each pin as $(...)
+  // reads it, NULs and then the last line breaks dropped. A U+FFFD from
+  // config.toml bytes that were not UTF-8 has no bytes to compare. Never
+  // shows either side.
+  const staleModels = Effect.fn(function* (file: string, pi: string, listing: Effect.Effect<Catalog>) {
+    const records = Option.getOrElse(user.records, () => []);
+    const pins = FAMILIES.map((family) => bstackValue(records, family));
+    if (!(yield* regular(file)) || pins.some((pin) => !user.utf8 && pin?.includes("\uFFFD"))) {
       return;
     }
-    const expected: Array<string> = [];
-    for (const family of FAMILIES) {
-      const pin = modelPin(user.records.value, family);
-      if (!pin || (!user.utf8 && pin.includes("\uFFFD"))) {
-        return;
-      }
-      expected.push(`${family}=${pin}`);
+    if (pins.some((pin) => !pin) && ambiguousEnv(yield* (yield* Env).vars)) {
+      return;
     }
-    if ((yield* regular(file)) && !(yield* readsAs(file, Buffer.from(expected.join("\n"))))) {
+    const effort = bstackValue(records, "effort") || "high";
+    const expected: Array<string> = [];
+    for (const [i, family] of FAMILIES.entries()) {
+      expected.push(`${family}=${pins[i] || (yield* automatic(family, pi, listing, effort))}`);
+    }
+    if (!(yield* readsAs(file, Buffer.from(expected.join("\n"))))) {
       yield* fail("  stale  bstack models (a login or model changed since the last deploy; bercail update)");
     }
   });
@@ -549,7 +606,16 @@ const sections = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           );
     yield* first === min ? log(`  ok  pi ${banner}`) : fail(`  old  pi ${banner} (bstack needs >=${min})`);
-    yield* piBridge(pi, dir);
+    // Pi's offline catalog, listed once at most, for the bridge and the
+    // automatic picks; a signal keeps its rows, as $(...) does.
+    const listing = yield* proc
+      .run(pi, ["--offline", "-e", BRIDGE, "--list-models"], { stdoutEncoding: "latin1", keepOutputOnSignal: true })
+      .pipe(
+        Effect.map(({ exitCode, stdout }) => catalog(exitCode, stdout.replaceAll("\0", ""))),
+        Effect.orElseSucceed(() => catalog(1, "")),
+        Effect.cached,
+      );
+    yield* piBridge(listing, dir);
     yield* log(
       (yield* claudeReady)
         ? "  ok  Claude auth (claude auth status --json)"
@@ -592,7 +658,7 @@ const sections = Effect.gen(function* () {
       yield* deadProviders(paths.bstackState);
       yield* guardWeek(paths.bstackState);
     }
-    yield* staleModels(paths.join(profile, "models"));
+    yield* staleModels(paths.join(profile, "models"), pi, listing);
   });
 
   // The person's choices: reported, not a failure.

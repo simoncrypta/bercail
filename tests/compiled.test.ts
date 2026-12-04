@@ -564,8 +564,13 @@ describe("doctor", () => {
   const deployMods = (dir: string) =>
     cpSync(join(import.meta.dirname, "../bercail/mods"), join(dir, "mods"), { recursive: true });
 
-  // Configure each reply independently: version and model listing share the Pi stand-in.
-  const piSays = (bin: string, to: "version" | "models", out: string | Uint8Array, err = "", status = 0) => {
+  // All three families pinned, and the models file deploy writes for them: a
+  // healthy home asks Pi for no login beyond the bridge's catalog.
+  const PINS = '[bstack]\nclaude = "synthetic/c"\nfable = "synthetic/f:high"\ngpt = "synthetic/g"\n';
+  const MODELS = "claude=synthetic/c\nfable=synthetic/f:high\ngpt=synthetic/g";
+  // Configure each reply independently: version, model listing and each
+  // provider's pi auth check share the Pi stand-in.
+  const piSays = (bin: string, to: string, out: string | Uint8Array, err = "", status = 0) => {
     writeFileSync(join(bin, `pi.${to}`), out);
     writeFileSync(join(bin, `pi.${to}.err`), err);
     writeFileSync(join(bin, `pi.${to}.status`), String(status));
@@ -587,14 +592,14 @@ describe("doctor", () => {
     // the bridge's models.
     writeFileSync(
       join(bin, "pi"),
-      `#!/bin/sh\nprintf '%s\\n' "$@" >>"$0.argv"\n[ "$1" = --version ] && to=version || to=models\n` +
+      `#!/bin/sh\nprintf '%s\\n' "$@" >>"$0.argv"\ncase "$1" in --version) to=version;; auth) to="auth-$4";; *) to=models;; esac\n` +
         'cat "$0.$to"; cat "$0.$to.err" >&2; exit "$(cat "$0.$to.status")"\n',
     );
     piSays(bin, "version", `${PI_MIN}\n`);
     piSays(bin, "models", "provider  model\nclaude-bridge  claude-opus\n");
     writeFileSync(join(bin, "sort"), '#!/bin/sh\ncommand -p sort "$@"\n', { mode: 0o755 });
     writeFileSync(join(home, ".zshrc"), "# >>> bercail\n");
-    writeFileSync(join(home, ".config/bercail/config.toml"), '[layout]\nreview = "hunk"\n');
+    writeFileSync(join(home, ".config/bercail/config.toml"), `[layout]\nreview = "hunk"\n${PINS}`);
     mkdirSync(join(home, ".config/herdr-app/layouts"), { recursive: true });
     writeFileSync(join(home, ".config/herdr-app/layouts/bercail.json"), "{ not json");
     deployMods(join(home, ".config/herdr-app"));
@@ -609,7 +614,7 @@ describe("doctor", () => {
     // bstack's deployed Pi profile.
     for (const rel of bstackProfileFiles) {
       mkdirSync(dirname(join(share, "pi", rel)), { recursive: true });
-      writeFileSync(join(share, "pi", rel), `${rel}\n`);
+      writeFileSync(join(share, "pi", rel), rel === "models" ? MODELS : `${rel}\n`);
     }
     // bstack's Herdr role templates: scripts that must never run, their text never shown.
     const templates = join(home, ".config/herdr-core/templates");
@@ -1568,7 +1573,7 @@ esac
       mkdirSync(join(home, "elsewhere"));
       const link = join(home, "elsewhere", "link");
       symlinkSync(join(home, "child"), link);
-      writeFileSync(join(home, ".config/bercail/config.toml"), "[bstack]\nstatechart = true\n");
+      writeFileSync(join(home, ".config/bercail/config.toml"), `${PINS}statechart = true\n`);
       yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...env, HOME: `${link}/..` }))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain(`  missing  skill statechart at ${link}/../.agents/skills/statechart`);
@@ -1586,7 +1591,7 @@ esac
       Effect.gen(function* () {
         const { env, helper, skills, pi, home } = healthyHome();
         writeFileSync(helper, "");
-        writeFileSync(join(home, ".config/bercail/config.toml"), `[bstack]\nstatechart = ${setting}\n`);
+        writeFileSync(join(home, ".config/bercail/config.toml"), `${PINS}statechart = ${setting}\n`);
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const ids = statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
         // Every canonical skill before any of Pi's links.
@@ -2211,16 +2216,18 @@ esac
     ["CLAUDE_CONFIG_DIR", "profile-\uFFFD"],
     ["__proto__", "fixture"],
   ] as const) {
-    posixOnly(`Claude auth does not inspect another profile when ${key} cannot be forwarded faithfully`, () =>
+    posixOnly(`login checks do not inspect another profile when ${key} cannot be forwarded faithfully`, () =>
       Effect.gen(function* () {
         const home = healthyHome();
         writeFileSync(home.helper, "");
         trap(home.home, home.bin, "claude");
+        pinned(home.home, PINS.replace(/^gpt.*\n/m, ""));
         yield* run.pipe(
           Effect.provideService(Env, Env.of({ vars: Effect.succeed({ [key]: value }) })),
           Effect.provide(host(linux, home.env)),
         );
         expect((yield* TestConsole.logLines).slice(-4)).toEqual([CLAUDE_NONE, EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
+        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(LISTED);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
       }),
     );
@@ -2329,8 +2336,15 @@ esac
         for (const rel of bstackProfileFiles) {
           chmodSync(join(home.share, "pi", rel), 0);
         }
-        yield* run.pipe(Effect.provide(host(linux, home.env)));
-        expect((yield* TestConsole.logLines).slice(-4)).toEqual([CLAUDE_NONE, EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
+        yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        // Deployed, so only the models it cannot read are stale.
+        expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+          CLAUDE_NONE,
+          EMPHASIS_OK,
+          GUARD_OK,
+          STALE_MODELS,
+          POSIX_UNCHECKED,
+        ]);
       }),
   );
 
@@ -2783,8 +2797,6 @@ esac
 
   // doctor_bstack's line for a models file other than deploy would write now.
   const STALE_MODELS = "  stale  bstack models (a login or model changed since the last deploy; bercail update)";
-  const PINS = '[bstack]\nclaude = "synthetic/c"\nfable = "synthetic/f:high"\ngpt = "synthetic/g"\n';
-  const MODELS = "claude=synthetic/c\nfable=synthetic/f:high\ngpt=synthetic/g";
   // The healthy home's config.toml, then CONFIG.
   const pinned = (home: string, config: string | Buffer) =>
     writeFileSync(
@@ -2839,8 +2851,6 @@ esac
     ],
     ["accepts trailing line breaks across multiple blocks", PINS, `${MODELS}${"\n".repeat(128 * 1024)}`, false],
     ["detects a mismatch after those blocks", PINS, `${MODELS}${"\n".repeat(128 * 1024)}x`, true],
-    ["leaves an unpinned family to the automatic pick, not checked yet", PINS.replace(/^gpt.*\n/m, ""), "x", false],
-    ["leaves a pin empty after $(...) to the automatic pick", PINS.replace('"synthetic/f:high"', '"\\n"'), "x", false],
     [
       "leaves a pin whose bytes were not UTF-8 unchecked",
       Buffer.from(PINS.replace("synthetic/g", "g\xff"), "latin1"),
@@ -2951,21 +2961,238 @@ esac
       }),
   );
 
-  posixOnly("a client install does not check bstack's pinned models", () =>
+  posixOnly("a client install neither checks bstack's models nor asks Pi or Claude for them", () =>
     Effect.gen(function* () {
       const home = healthyHome();
       writeFileSync(join(home.share, "install-mode"), "client\n");
-      pinned(home.home, PINS);
+      pinned(home.home, "");
       writeFileSync(join(home.share, "pi/models"), "x");
+      trap(home.home, home.bin, "pi");
+      trap(home.home, home.bin, "claude");
       yield* run.pipe(Effect.provide(host(linux, home.env)));
       expect(yield* TestConsole.logLines).not.toContain(STALE_MODELS);
+      expect(existsSync(join(home.home, "ran"))).toBe(false);
     }),
   );
+
+  // Pi's offline catalog: a header, then provider model context max-out
+  // thinking images. To sort -V, Opus 5-11 is newer than 5-9 and GPT 6.10 than 6.9.
+  const CATALOG = `provider model context max-out thinking images
+claude-bridge claude-opus-5-9 1 1 yes
+claude-bridge\tclaude-opus-5-11  1 1 yes no
+claude-bridge claude-opus-6-beta 1 1 yes
+claude-bridge claude-fable-5-2 1 1 no
+openai gpt-6.9-astra 1 1 yes
+openai gpt-6.10-astra 1 1 yes
+openai gpt-7-sol 1 1 yes
+openai gpt-8 1 1 yes
+openai gpt-9-astra 1 1
+openai-codex gpt-6.11-astra 1 1 yes`;
+  const OPUS = "claude-bridge/claude-opus-5-11";
+  const FABLE = "claude-bridge/claude-fable-5-2";
+  const ASTRA = "openai/gpt-6.10-astra";
+  const CODEX = "openai-codex/gpt-6.11-astra";
+  const READY = '{"status":"ready","token":"synthetic-secret"}\n';
+  const NOT_READY = '{"status":"missing","token":"synthetic-secret"}\n';
+  const LIST = `--offline\n-e\n${PIN}\n--list-models\n`;
+  const auth = (provider: string) => `auth\ncheck\n--provider\n${provider}\n--no-refresh\n--json\n`;
+  const resolved = (claude: string, fable: string, gpt: string) => `claude=${claude}\nfable=${fable}\ngpt=${gpt}`;
+  const NONE = resolved("", "", "");
+  const BEST = resolved(`${OPUS}#high`, FABLE, `${ASTRA}#high`);
+  // Pi's argv after --version, the lines from the Claude login's to pi-emphasis's, and whether doctor fails anyway.
+  type Auto = { argv?: string; lines?: ReadonlyArray<string>; fails?: boolean };
+  type Home = ReturnType<typeof healthyHome>;
+  const loggedOut = (bin: string) => writeFileSync(join(bin, "claude.out"), '{"loggedIn":false}');
+  const configured = (bstack: string) => (home: Home) => pinned(home.home, `[bstack]\n${bstack}`);
+  const twice = (first: string, second: string) => (home: Home) => {
+    configured('effort = "low"\n')(home);
+    const row = (thinks: string) => `openai gpt-6.10-astra 1 1 ${thinks}`;
+    piSays(home.bin, "models", CATALOG.replace(row("yes"), `${row(first)}\n${row(second)}`));
+  };
+  // A version sort can emit its ordered rows before it fails. Leave Pi's version check alone.
+  const partialSort =
+    (pattern: string, stop: string) =>
+    ({ bin }: Home) =>
+      writeFileSync(
+        join(bin, "sort"),
+        `#!/bin/sh\nrows=$(cat)\nprintf '%s\\n' "$rows" | command -p sort "$@"\ncase "$rows" in *${pattern}*) ${stop};; esac\n`,
+      );
+  // Name, an arrange on a home whose logins are all ready, and the models file deploy writes for it.
+  const autoCases: ReadonlyArray<[string, (home: Home) => Auto | void, string]> = [
+    ["picks the newest plain Opus, Fable and OpenAI Astra at effort high, from the bridge's catalog", () => {}, BEST],
+    ["keeps the Opus row written before sort was signalled", partialSort("claude-opus", "kill -TERM $$"), BEST],
+    [
+      "keeps the Astra row and tries Sol when the Astra sort failed after writing",
+      partialSort("astra", "exit 2"),
+      resolved(`${OPUS}#high`, FABLE, `${ASTRA}\nopenai/gpt-7-sol`),
+    ],
+    [
+      "takes GPT from Codex when Claude is logged out and OpenAI's pi fails, by jq -e's last value",
+      ({ bin }) => {
+        loggedOut(bin);
+        piSays(bin, "auth-openai", READY, "", 1);
+        piSays(bin, "auth-openai-codex", `${NOT_READY}${READY}`);
+        return { argv: LIST + auth("openai") + auth("openai-codex"), lines: [CLAUDE_NONE] };
+      },
+      resolved("", "", `${CODEX}#high`),
+    ],
+    [
+      "asks no GPT login for a pinned GPT, and picks for a pin $(...) leaves empty",
+      (home) => {
+        configured('gpt = "pinned/g#low"\nfable = "\\n"\n')(home);
+        return { argv: LIST };
+      },
+      resolved(`${OPUS}#high`, FABLE, "pinned/g#low"),
+    ],
+    [
+      "asks for no catalog with no login ready and the bridge undeclared",
+      ({ bin, home }) => {
+        loggedOut(bin);
+        piSays(bin, "auth-openai", NOT_READY);
+        piSays(bin, "auth-openai-codex", READY, "", 1);
+        piSettings(join(home, ".pi/agent"), "{}");
+        return { argv: auth("openai") + auth("openai-codex"), lines: [BRIDGE_MISSING, CLAUDE_NONE] };
+      },
+      NONE,
+    ],
+    [
+      "lists the catalog for a ready login though the bridge is undeclared",
+      ({ home }) => {
+        piSettings(join(home, ".pi/agent"), "{}");
+        return { lines: [BRIDGE_MISSING, CLAUDE_OK] };
+      },
+      BEST,
+    ],
+    [
+      "reads the rows of a failed catalog run, NULs dropped, which the bridge does not",
+      ({ bin }) => {
+        piSays(bin, "models", CATALOG.replace("gpt-6.10", "gpt-6.1\u00000"), "synthetic-stderr", 3);
+        return { lines: [BRIDGE_MISSING, CLAUDE_OK] };
+      },
+      BEST,
+    ],
+    [
+      "tries Codex when OpenAI is ready but lists no GPT release",
+      ({ bin }) => {
+        piSays(bin, "models", CATALOG.replaceAll("openai ", "other "));
+        return { argv: LIST + auth("openai") + auth("openai-codex") };
+      },
+      resolved(`${OPUS}#high`, FABLE, `${CODEX}#high`),
+    ],
+    [
+      "takes OpenAI's sol before its plain release and before Codex",
+      ({ bin }) => piSays(bin, "models", CATALOG.replace(/^openai gpt-6\.\d+-astra.*\n/gm, "")),
+      resolved(`${OPUS}#high`, FABLE, "openai/gpt-7-sol#high"),
+    ],
+    [
+      "skips the first line, rows of fewer than five fields, and a thinking column with a CR",
+      ({ bin }) =>
+        piSays(bin, "models", `openai gpt-99-astra 1 1 yes\n${CATALOG.replace("5-11  1 1 yes", "5-11 1 1 yes\r")}\n`),
+      resolved(OPUS, FABLE, `${ASTRA}#high`),
+    ],
+    ...(
+      [
+        ['"medium"', "#medium"],
+        ['"none\\n"', ""],
+        ['["low"]', "#max"],
+      ] as const
+    ).map(([effort, level]): (typeof autoCases)[number] => [
+      `takes [bstack] effort = ${effort} as $(...) reads it`,
+      configured(`effort = ${effort}\n`),
+      resolved(OPUS + level, FABLE, ASTRA + level),
+    ]),
+    [
+      "hides low for a model listed not thinking, then thinking",
+      twice("no", "yes"),
+      resolved(`${OPUS}#low`, FABLE, ASTRA),
+    ],
+    [
+      "offers low for a model listed thinking, then not",
+      twice("yes", "no"),
+      resolved(`${OPUS}#low`, FABLE, `${ASTRA}#low`),
+    ],
+    [
+      "has every family automatic without config.toml",
+      ({ home }) => {
+        rmSync(join(home, ".config/bercail/config.toml"));
+        return { fails: true };
+      },
+      BEST,
+    ],
+  ];
+  for (const [name, arrange, models] of autoCases) {
+    posixOnly(`bstack's automatic models ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        const { bin } = home;
+        writeFileSync(home.helper, "");
+        pinned(home.home, "");
+        piSettings(join(home.home, ".pi/agent"), JSON.stringify({ packages: [PIN] }));
+        piSays(bin, "models", CATALOG);
+        piSays(bin, "auth-openai", READY, "synthetic-stderr");
+        piSays(bin, "auth-openai-codex", READY);
+        // A Claude plan login, and the real jq for the logins and the bridge, both logging their argv.
+        writeFileSync(join(bin, "claude.out"), LOGIN);
+        writeFileSync(join(bin, "claude"), '#!/bin/sh\necho "$*" >>"$0.argv"\ncat "$0.out"\n', { mode: 0o755 });
+        symlinkSync(execFileSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).trim(), join(bin, "jq.real"));
+        writeFileSync(
+          join(bin, "jq"),
+          '#!/bin/sh\nprintf "%s\\n" "$*" >>"$0.argv"\ncase "$#:$*" in 2:-e\\ *|*/settings.json) exec "$0.real" "$@";; esac\n',
+        );
+        const {
+          argv = LIST + auth("openai"),
+          lines = [CLAUDE_OK],
+          fails = lines.includes(BRIDGE_MISSING),
+        } = arrange(home) ?? {};
+        // The models file deploy writes now passes; one a deploy wrote before is stale.
+        for (const [file, stale] of [
+          [`${models}\n`, false] as const,
+          [models === NONE ? MODELS : NONE, true] as const,
+        ]) {
+          writeFileSync(join(home.share, "pi/models"), file);
+          for (const log of ["pi.argv", "claude.argv", "jq.argv"]) {
+            rmSync(join(bin, log), { force: true });
+          }
+          const before = (yield* TestConsole.logLines).length;
+          const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+          const all = (yield* TestConsole.logLines).slice(before);
+          const tail = [...lines, EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), POSIX_UNCHECKED];
+          expect(all.slice(-tail.length)).toEqual(tail);
+          expect(exit._tag).toBe(stale || fails ? "Failure" : "Success");
+          // Each probe runs once, and no status, stderr or model is shown or passed in argv.
+          expect(readFileSync(join(bin, "pi.argv"), "utf8")).toBe(`--version\n${argv}`);
+          expect(readFileSync(join(bin, "claude.argv"), "utf8")).toBe("auth status --json\n");
+          expect(all.filter((line) => /synthetic|claude-opus|gpt-/.test(String(line)))).toEqual([]);
+          expect(readFileSync(join(bin, "jq.argv"), "utf8")).not.toMatch(/synthetic|claude-opus|gpt-/);
+        }
+      }),
+    );
+  }
+
+  // A models file that is not regular: no login is asked for, whatever config.toml pins.
+  for (const [name, arrange] of [
+    ["a folder", (share: string) => mkdirSync(join(share, "pi/models"))],
+    ["a dangling link", (share: string) => symlinkSync(join(share, "gone"), join(share, "pi/models"))],
+    ["no file", () => {}],
+  ] as const) {
+    posixOnly(`bstack's automatic models ask Pi for no login at ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        pinned(home.home, "");
+        rmSync(join(home.share, "pi/models"));
+        arrange(home.share);
+        yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual([EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
+        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(LISTED);
+      }),
+    );
+  }
 
   posixOnly("a missing jq does not hide a configured statechart skill from the compiled config reader", () =>
     Effect.gen(function* () {
       const { bin, env, home, skills } = healthyHome();
-      writeFileSync(join(home, ".config/bercail/config.toml"), "[bstack]\nstatechart = true\n");
+      writeFileSync(join(home, ".config/bercail/config.toml"), `${PINS}statechart = true\n`);
       rmSync(join(bin, "jq"));
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;

@@ -29,14 +29,14 @@ tool() {
 
 # Compare through the Herdr key diagnostics and hints, the canonical skill
 # files, Pi's links to them, the Hyprland binding and bstack's Pi, bridge,
-# Claude login, deployed profile, Herdr templates, dead providers and guard summary.
-# With three pins, compare the stale models line too. The compiled doctor's last
-# line names the unported checks; out and rc retain its output and status.
+# Claude login, deployed profile, Herdr templates, dead providers, guard summary
+# and stale models. The compiled doctor's last line names the unported checks;
+# out and rc retain its output and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk -v models="${1:-auto}" 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge |(ok|--)  Claude auth|ok  pi-emphasis |yours  |dead  bstack |ok  guard: |guard  )/ &&
-      !/^        \(jq \. .*\/guard-warnings\.jsonl\)$/ && !(models == "pinned" && /^  stale  bstack models /) &&
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge |(ok|--)  Claude auth|ok  pi-emphasis |yours  |dead  bstack |ok  guard: |guard  )/ &&
+      !/^        \(jq \. .*\/guard-warnings\.jsonl\)$/ && !/^  stale  bstack models / &&
       index($0, "  missing  bstack " ENVIRON["HOME"] "/.local/share/bercail/pi/") != 1 &&
       index($0, "  missing  bstack " ENVIRON["XDG_CONFIG_HOME"] "/herdr-core/templates/") != 1 { exit }
       { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
@@ -137,6 +137,8 @@ deployed_profile() (
     mkdir -p "$(dirname "$BSTACK_PI_DIR/$rel")"
     : >"$BSTACK_PI_DIR/$rel"
   done
+  # What a deploy writes with no model in Pi's catalog.
+  printf 'claude=\nfable=\ngpt=\n' >"$BSTACK_PI_DIR/models"
   mkdir -p "$BSTACK_PI_TEMPLATES"
   for rel in bstack-builder.md bstack-judge.md bstack-autopilot.md; do
     printf '# synthetic\n# %s\n' "$BSTACK_MARKER" >"$BSTACK_PI_TEMPLATES/$rel"
@@ -159,7 +161,15 @@ pi_defaults() (
   local cmd
   for cmd in hc git bd fzf my-review; do tool "$cmd"; done
   # pi prints bstack's minimum for --version and lists the bridge's models.
-  printf '#!/bin/sh\n[ "$1" = --version ] && echo "%s" || echo "claude-bridge  claude-opus"\n' "$(pi_min)" >"$BIN/pi"
+  cat >"$BIN/pi" <<SH
+#!/bin/sh
+case "\$*" in
+  --version) echo '$(pi_min)';;
+  '--offline -e $(bridge_pin) --list-models') printf 'provider model context max-out thinking\nclaude-bridge sample 1 1 no\nopenai gpt-6.10-astra 1 1 yes\n';;
+  'auth check --provider openai --no-refresh --json') printf '%s\n' "\${FAKE_OPENAI_STATUS:-null}";;
+  *) exit 1;;
+esac
+SH
   chmod +x "$BIN/pi"
   bridge_settings
   claude_login 0
@@ -250,15 +260,25 @@ EOF
     cat "$BATS_TEST_TMPDIR/config.toml"; } >"$config"
   printf 'claude=synthetic/c\nfable=synthetic/f:high\0\ngpt= synthetic/g\n\n' >"$models_file"
   ln -sf "$models_file" "$HOME/.local/share/bercail/pi/models"
-  same_as_bash pinned
+  same_as_bash
   assert_eq 0 "$rc" "models that match the pins pass"
   printf 'claude=synthetic/c\nfable=synthetic/f:high\ngpt= synthetic/g\r\n' >"$models_file"
-  same_as_bash pinned
+  same_as_bash
   assert_eq 1 "$rc" "models that differ from the pins fail"
   assert_contains "$out" $'the last 7 days\n  stale  bstack models (a login or model changed since the last deploy; bercail update)\n  unchecked  ' \
     "a CR is no line break to drop, and the stale line follows the guard's week"
   [[ "$out" != *synthetic* ]] || fail "no pin or models text is shown"
   cp "$BATS_TEST_TMPDIR/config.toml" "$config"
+
+  # With no pins, the exact same deployed file goes stale when a login disappears.
+  printf 'claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\n' >"$models_file"
+  export FAKE_OPENAI_STATUS='{"status":"ready","token":"synthetic"}'
+  same_as_bash
+  assert_eq 0 "$rc" "the ready provider's automatic pick matches deploy"
+  unset FAKE_OPENAI_STATUS
+  same_as_bash
+  assert_eq 1 "$rc" "losing the only GPT login makes the same file stale"
+  assert_contains "$out" '  stale  bstack models (' "the models report explains the failure"
 
   # A folder, a dangling link and a gone file are not deployed; a link to a file is.
   local share="$HOME/.local/share/bercail/pi"

@@ -221,10 +221,11 @@ const recordText = (record: ReturnType<typeof get>) => {
 export const text = (all: ReadonlyArray<TomlRecord>, section: ReadonlyArray<string>, key: string) =>
   recordText(get(all, section, key));
 
-// $(toml_value ...): Bash drops physical NULs before jq renders an array.
-// Removing them after JSON encoding would leave six literal escape bytes.
-export const modelPin = (all: ReadonlyArray<TomlRecord>, family: string) => {
-  const record = get(all, ["bstack"], family);
+// $(toml_value "$BERCAIL_USER_CONFIG" bstack KEY), a pin or the effort: Bash
+// drops physical NULs before jq renders an array. Removing them after JSON
+// encoding would leave six literal escape bytes.
+export const bstackValue = (all: ReadonlyArray<TomlRecord>, key: string) => {
+  const record = get(all, ["bstack"], key);
   const pin =
     record && "value" in record && typeof record.value === "object"
       ? json(record.value.map((item) => (typeof item === "string" ? item.replaceAll("\0", "") : item)))
