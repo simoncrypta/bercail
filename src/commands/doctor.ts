@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through bstack's deployed Pi profile on Linux and macOS, and config.toml on Windows.
+// Ported through bstack's Herdr role templates on Linux and macOS, and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -135,6 +135,11 @@ export const bstackProfileFiles = [
   "lead.json",
   "review.json",
 ] as const;
+
+// doctor_bstack's Herdr role templates, in its order; bstack-builder-fable is optional.
+const TEMPLATES = ["bstack-builder.md", "bstack-judge.md", "bstack-autopilot.md"];
+// lib/bstack.sh's BSTACK_MARKER: a template with it anywhere is bstack's.
+const BSTACK_MARKER = "managed by bercail (bstack)";
 
 // The vendored pi-emphasis commit lib/deps.json knows, as jq's .known[0:12].
 const EMPHASIS_REV = (deps.find((dep) => dep.name === "pi-emphasis")?.known ?? "").slice(0, 12);
@@ -433,7 +438,8 @@ const sections = Effect.gen(function* () {
 
   // One banner for both the verdict and the report. Preserve its BOM when
   // decoding; only take a version from UTF-8 text without a NUL. Then the
-  // bridge, the Claude login and bstack's deployed profile, old Pi or not.
+  // bridge, the Claude login, bstack's deployed profile and its Herdr
+  // templates, old Pi or not.
   const bstackPi = Effect.fn(function* (dir: string) {
     const pi = yield* found("pi");
     if (pi === undefined) {
@@ -473,6 +479,28 @@ const sections = Effect.gen(function* () {
     }
     if (yield* regular(paths.join(profile, EMPHASIS))) {
       yield* log(`  ok  pi-emphasis ${EMPHASIS_REV} (reply pills and icons)`);
+    }
+    if (paths.herdrTemplates === undefined) {
+      return;
+    }
+    // _bstack_ours asks grep, whose output is never shown; no grep or an
+    // unreadable file is yours.
+    const grep = yield* found("grep");
+    for (const name of TEMPLATES) {
+      const file = `${paths.herdrTemplates}/${name}`;
+      if (!(yield* regular(file))) {
+        yield* fail(`  missing  bstack ${file} (bercail update)`);
+        continue;
+      }
+      const ours =
+        grep !== undefined &&
+        (yield* proc.run(grep, ["-qF", BSTACK_MARKER, file]).pipe(
+          Effect.map((result) => result.exitCode === 0),
+          Effect.orElseSucceed(() => false),
+        ));
+      if (!ours) {
+        yield* log(`  yours  ${file} (not managed by bstack)`);
+      }
     }
   });
 

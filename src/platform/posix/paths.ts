@@ -16,6 +16,8 @@ export const PathsPosix = Layer.effect(
     const herdr = yield* Config.String("HERDR_APP_CONFIG_DIR").pipe(Config.withDefault(`${home}/.config/herdr-app`));
     // lib/doctor.sh's ${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}.
     const pi = yield* Config.String("PI_CODING_AGENT_DIR").pipe(Config.withDefault(`${home}/.pi/agent`));
+    // lib/bstack.sh's ${XDG_CONFIG_HOME:-$HOME/.config}, appended as written.
+    const xdg = yield* Config.String("XDG_CONFIG_HOME").pipe(Config.withDefault(`${home}/.config`));
     return Paths.of({
       // Append child names without resolving .. before the kernel follows links.
       join: (...parts) => parts.join("/"),
@@ -28,6 +30,7 @@ export const PathsPosix = Layer.effect(
       worktrunkHelper: posix.join(home, ".config/worktrunk/herdr-layout.sh"),
       herdrApp: herdr,
       piAgent: pi,
+      herdrTemplates: `${xdg}/herdr-core/templates`,
       // lib/common.sh's AGENTS_SKILLS_DIR.
       agentSkills: `${home}/.agents/skills`,
     });
