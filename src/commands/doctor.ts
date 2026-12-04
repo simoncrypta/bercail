@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through the Herdr update hint on POSIX and config.toml on Windows.
+// Ported through the Herdr mod copy hints on POSIX and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -317,6 +317,23 @@ const sections = Effect.gen(function* () {
     }
   });
 
+  // herdr-app --version's first dotted number, as grep -oE finds it, run once
+  // for both Herdr hints. A version banner is text; do not infer a version
+  // from binary output.
+  const appVersion = yield* Effect.cached(
+    Effect.gen(function* () {
+      const app = yield* found("herdr-app");
+      const banner =
+        app === undefined
+          ? ""
+          : yield* proc.run(app, ["--version"]).pipe(
+              Effect.map((result) => result.stdout),
+              Effect.orElseSucceed(() => ""),
+            );
+      return banner.includes("\0") ? "" : (banner.match(/[0-9]+(?:\.[0-9]+)*/g)?.find((v) => v.includes(".")) ?? "");
+    }),
+  );
+
   // doctor_herdr_app_update: the newest heading in Herdr's cached changelog,
   // and the older of herdr-app --version and the version Herdr last ran, as
   // sort -V orders them. A hint, never a failure.
@@ -333,18 +350,7 @@ const sections = Effect.gen(function* () {
     if (headings.size === 0 || sort === undefined) {
       return;
     }
-    const app = yield* found("herdr-app");
-    const banner =
-      app === undefined
-        ? ""
-        : yield* proc.run(app, ["--version"]).pipe(
-            Effect.map((result) => result.stdout),
-            Effect.orElseSucceed(() => ""),
-          );
-    // A version banner is text; do not infer a version from binary output.
-    const binary = banner.includes("\0")
-      ? ""
-      : (banner.match(/[0-9]+(?:\.[0-9]+)*/g)?.find((v) => v.includes(".")) ?? "");
+    const binary = yield* appVersion;
     const jq = yield* found("jq");
     // A blank line before each value keeps a BOM the decoder would drop at the
     // start; bash drops the blank lines.
@@ -373,7 +379,51 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  const uncheckedHerdr = paths.herdrApp === undefined ? "the Herdr app" : "Herdr mod copy hints";
+  // doctor_mod_copies: each copy's cloned_from in its mod.json, against the
+  // main.js Herdr's installed.json names for that mod now. A hint, never a
+  // failure.
+  const copies = Effect.fn(function* (dir: string) {
+    const installed = `${dir}/installed.json`;
+    const jq = yield* found("jq");
+    if (jq === undefined || !(yield* readable(installed))) {
+      return;
+    }
+    // jq -r's stdout, each JSON value in FILE on its own, as jq reads it. A
+    // blank line first keeps a BOM the decoder would drop at the start.
+    const read = (filter: string, file: string, args: ReadonlyArray<string> = []) =>
+      proc.run(jq, ["-r", "-n", ...args, `"", (inputs | try (${filter}) catch empty)`, file]).pipe(
+        Effect.map((result) => result.stdout.replace(/^\n/, "").replaceAll("\0", "")),
+        Effect.orElseSucceed(() => ""),
+      );
+    for (const mod of ["bercail-spaces", "bercail-agents", "bercail-pane"]) {
+      const tsv = yield* read(".cloned_from | [.name, .version, .main_js] | @tsv", `${dir}/mods/${mod}/mod.json`);
+      // IFS=$'\t' read -r: the first whole line, a run of tabs one separator.
+      const [line = ""] = readLines(tsv);
+      const [name = "", version = "", base] = line.split(/\t+/).filter(Boolean);
+      if (base === undefined) {
+        continue;
+      }
+      const now = (yield* read('.[$name]["main.js"] // empty', installed, ["--arg", "name", name])).replace(/\n+$/, "");
+      if (now === "" || now === base) {
+        continue;
+      }
+      const running = yield* appVersion;
+      const sort = running === "" || running === version ? undefined : yield* found("sort");
+      // The first of the two as sort -V orders them, after the blank line.
+      const first =
+        sort === undefined
+          ? undefined
+          : yield* proc.run(sort, ["-V"], { stdin: Buffer.from(`\n${running}\n${version}\n`) }).pipe(
+              Effect.map((result) => result.stdout.split("\n")[1]),
+              Effect.orElseSucceed(() => undefined),
+            );
+      yield* log(
+        first === running
+          ? `  hint  ${mod} is bercail's copy of Herdr ${version}'s ${name} mod and this Herdr is ${running}; update Herdr`
+          : `  hint  Herdr's ${name} mod changed after ${version}; ${mod} is bercail's copy of that one and lacks the change until bercail updates it`,
+      );
+    }
+  });
 
   // read_layout_review: hunk is hunk diff.
   const configuredReview = setting("layout", "review") ?? "tuicr";
@@ -442,8 +492,11 @@ const sections = Effect.gen(function* () {
   if (paths.herdrApp !== undefined) {
     yield* herdr(paths.herdrApp);
     yield* update(paths.herdrApp);
+    yield* copies(paths.herdrApp);
   }
-  yield* log(`  unchecked  ${uncheckedHerdr}, skills, bstack, desks, Entire and routines: not in this build yet`);
+  yield* log(
+    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}skills, bstack, desks, Entire and routines: not in this build yet`,
+  );
   return failed;
 });
 

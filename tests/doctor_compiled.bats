@@ -27,14 +27,12 @@ tool() {
   chmod +x "$BIN/$1"
 }
 
-# Both doctors. Bash's output through its Herdr keys line and the conflicts,
-# shadowed Pi keys and update hint after it, the last check the port has, must
-# be the compiled one's, less its last line, which says the rest is not checked.
-# Sets out and rc, the compiled one's.
+# Compare through the Herdr key diagnostics and hints. The compiled doctor's
+# last line names the unported checks; out and rc retain its output and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  Herdr [0-9])/ { exit } { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ { exit } { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -70,6 +68,12 @@ update_notes() {
   printf '%s' "$3" >"$1/update-notes.json"
 }
 
+# Herdr's installed.json in $1: JSON text $2.
+installed_mods() {
+  mkdir -p "$1"
+  printf '%s' "$2" >"$1/installed.json"
+}
+
 # Pi's default app.* keys, as lib/doctor.sh lists them.
 pi_defaults() (
   source "$ROOT/lib/doctor.sh"
@@ -93,6 +97,7 @@ pi_defaults() (
   shipped_keys "$HOME/.local/share/bercail/herdr-app/keys.json" \
     '{"ctrl-shift-c":"x","new-key":"a\nb\r","ctrl-shift-r":{"was":[1]}}'
   update_notes "$HOME/.config/herdr-app" '## [9007199254740993.1] - a\n## [9007199254740993.01]\n' '{"last_run":"9007199254740993.0"}'
+  installed_mods "$HOME/.config/herdr-app" '{"spaces":{"main.js":"new"},"agents":{"main.js":"1cf79c0c5f578fcd"}}'
   cat >"$HOME/.config/bercail/config.toml" <<'EOF'
 [layout]
 review = "my-review --flag"
@@ -117,6 +122,8 @@ EOF
     "a Pi key the shipped layout takes is named after the conflicts"
   assert_contains "$out" $'\n  hint  Herdr 9007199254740993.1 is downloaded (running 9007199254740992.9); restart' \
     "a newer download is hinted, by sort -V past a Number's digits"
+  assert_contains "$out" $'restart the Herdr window to apply it\n  hint  Herdr\'s spaces mod changed after 0.1.18; bercail-spaces' \
+    "a copy whose Herdr mod moved on follows the update hint, and the others are silent"
 
   # A byte pathname and its UTF-8 replacement-character alias name different trees.
   export LC_ALL=C
@@ -130,7 +137,8 @@ EOF
     shipped_keys "$src/bercail/keys.json" '{"from-src":1}'
     same_as_bash
     assert_eq 1 "$rc" "stale helper fails"
-    assert_contains "$out" "  hint  Herdr 9007199254740993.1" "the hint stays beside a failure"
+    assert_contains "$out" "  hint  Herdr 9007199254740993.1" "the update hint stays beside a failure"
+    assert_contains "$out" "  hint  Herdr's spaces mod changed" "the mod copy hint stays beside a failure"
     assert_contains "$out" "  stale  herdr-layout.sh (run ./install.sh from $src)" "the name's bytes are printed unchanged"
     assert_contains "$out" "conflict  Herdr key from-src: not in layout:bercail (bercail: 1)" "the source's keys.json comes first"
     [[ "$out" != *"new-key"* ]] || fail "the saved keys.json is not read when the source has one"
@@ -150,8 +158,20 @@ EOF
   export HERDR_APP_CONFIG_DIR=
   update_notes "$HOME/.config/herdr-app" '\0357\0273\0277## [9]\n## [0.3]\n## [0.2]\r\n' \
     '{"last_run":"\n0.1.1\u00000\n\n0.1.9\n"} {"last_run":null} {"last_run":"0.0.1x"} {'
+  local mods="$HOME/.config/herdr-app/mods"
+  mkdir -p "$mods/bercail-spaces" "$mods/bercail-agents" "$mods/bercail-pane"
+  printf '%s\n' '{"cloned_from":"x"}' '{"cloned_from":{"name":"\ufeffup\tx\\","version":"0.1.18","main_js":"a"}}' '{' \
+    >"$mods/bercail-spaces/mod.json"
+  printf '%s' '{"cloned_from":{"name":"agents","version":"","main_js":"a"}}' >"$mods/bercail-agents/mod.json"
+  printf '%s' '{"cloned_from":{"name":"pane","version":"1","main_js":"a"}}' >"$mods/bercail-pane/mod.json"
+  installed_mods "$HOME/.config/herdr-app" \
+    '{"\ufeffup\\tx\\\\":{"main.js":"b"},"agents":{"main.js":"b"},"pane":{"main.js":"a\u0000\n"}} {"pane":1} {'
   same_as_bash
   assert_eq 1 "$rc" "missing tools fail"
+  assert_eq 1 "$(grep -c "  hint  Herdr's" <<<"$out")" \
+    "agents has an empty field; pane's fingerprint matches once NULs and line breaks go"
+  assert_contains "$out" $'  hint  Herdr\'s \357\273\277up\\tx\\\\ mod changed after 0.1.18; bercail-spaces' \
+    "the first line jq completes names the mod as @tsv escapes it, its BOM kept"
   assert_contains "$out" "  hint  Herdr 0.3 is downloaded (running 0.0.1x)" \
     "with no herdr-app, the oldest line of each last_run before bad JSON, NULs dropped, is running"
   assert_contains "$out" "wrong  herdr is the Herdr terminal" "the herdr terminal is named"
@@ -175,9 +195,11 @@ EOF
   printf '%s\n' '{"app.custom":["alt+return",1],"app.model.select":"ctrl+p","tui.select":"ctrl+p"}' \
     >"$PI_CODING_AGENT_DIR/keybindings.json"
   update_notes "$BATS_TEST_TMPDIR/herdr" '## [9.9]\n' '{"last_run":"0.1"}'
+  cp -R "$ROOT/bercail/mods" "$BATS_TEST_TMPDIR/herdr/"
+  installed_mods "$BATS_TEST_TMPDIR/herdr" '{"spaces":{"main.js":"new"}}'
   same_as_bash
   assert_eq 1 "$rc" "a client with no hc fails"
-  [[ "$out" != *"hint  Herdr"* ]] || fail "a client has no update hint"
+  [[ "$out" != *"  hint  "* ]] || fail "a client has no update or mod copy hint"
   assert_contains "$out" "missing  Herdr keys layout:bercail in $HERDR_APP_CONFIG_DIR/keys.json" "keys.json that is no JSON is named"
   assert_contains "$out" "shadowed  Pi app.custom (alt+enter): the bercail layout takes alt-enter for y; bind it to another key in $PI_CODING_AGENT_DIR/keybindings.json" \
     "a custom key in Pi's keybindings.json is named, from the JSON before the bad one"
@@ -214,10 +236,15 @@ statechart_with_lean() {
   cp "$ROOT/bercail/keys.json" real/herdr/
   ln -s real/inner link
   export HERDR_APP_CONFIG_DIR=link/../herdr
+  tool herdr-app "herdr-app 0.1.2"
+  cp -R "$ROOT/bercail/mods" real/herdr/
+  installed_mods real/herdr '{"pane":{"main.js":"new"}}'
   update_notes real/herdr '\0357\0273\0277## [99]\nx\0342\0200\0250## [98]\r## [97]\n ## [96]\n## [v95]\n## [0.2]\n' '{"last_run":"0.1"}'
   same_as_bash
   assert_contains "$out" "  hint  Herdr 0.2 is downloaded (running 0.1)" \
     "a heading starts a line a LF begins, not a BOM, CR or U+2028, read where the kernel resolves .."
+  assert_contains "$out" "  hint  bercail-pane is bercail's copy of Herdr 0.1.18's pane mod and this Herdr is 0.1.2; update Herdr" \
+    "an older Herdr is the one to update, its mods read where the kernel resolves .."
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
   assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
   assert_contains "$out" "ok  Herdr keys layout:bercail" "jq reads keys.json where the kernel resolves .. after a link"

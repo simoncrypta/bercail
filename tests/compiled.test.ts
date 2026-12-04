@@ -377,8 +377,7 @@ it("names the Linux distro by os-release's ID, linux without one, unknown with n
 describe("doctor", () => {
   const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
-  const POSIX_UNCHECKED =
-    "  unchecked  Herdr mod copy hints, skills, bstack, desks, Entire and routines: not in this build yet";
+  const POSIX_UNCHECKED = "  unchecked  skills, bstack, desks, Entire and routines: not in this build yet";
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
@@ -1045,11 +1044,132 @@ esac
     }),
   );
 
-  posixOnly("a client install has no Herdr update hint and runs no herdr-app for one", () =>
+  const lacks = (mod: string, name: string, version = "0.1.18") =>
+    `  hint  Herdr's ${name} mod changed after ${version}; bercail-${mod} is bercail's copy of that one and lacks the change until bercail updates it`;
+  const older = (mod: string, running: string) =>
+    `  hint  bercail-${mod} is bercail's copy of Herdr 0.1.18's ${mod} mod and this Herdr is ${running}; update Herdr`;
+  // Herdr's installed.json naming a main.js no shipped copy came from.
+  const movedOn = (herdr: string) =>
+    writeFileSync(
+      join(herdr, "installed.json"),
+      JSON.stringify(Object.fromEntries(["pane", "agents", "spaces"].map((m) => [m, { "main.js": "new" }]))),
+    );
+
+  posixOnly(
+    "names each copy Herdr's mod moved on from, in Bash's order after the update hint, from one herdr-app run",
+    () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        updates(home, CHANGELOG, "herdr-app 0.1.9\n", undefined);
+        writeFileSync(join(home.bin, "herdr-app"), `#!/bin/sh\nprintf x >>"$0.calls"\ncat "$0.out"\nexit 3\n`);
+        movedOn(home.herdr);
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+          hint("0.1.11", "0.1.9"),
+          older("spaces", "0.1.9"),
+          older("agents", "0.1.9"),
+          older("pane", "0.1.9"),
+          POSIX_UNCHECKED,
+        ]);
+        // The missing herdr-layout.sh still fails doctor.
+        expect(exit._tag).toBe("Failure");
+        expect(readFileSync(join(home.bin, "herdr-app.calls"), "utf8")).toBe("x");
+      }),
+  );
+
+  // herdr-app's banner, whether sort is there, the copy's version, and whether
+  // the hint says to update Herdr.
+  const wordingCases: ReadonlyArray<[string, string, boolean, string, boolean]> = [
+    ["says the copy lacks the change when Herdr is the copy's version", "herdr-app 0.1.18", true, "0.1.18", false],
+    ["says the copy lacks the change when Herdr is newer", "herdr-app 0.1.20", true, "0.1.18", false],
+    ["says the copy lacks the change when Herdr's version is unknown", "herdr-app", true, "0.1.18", false],
+    ["says the copy lacks the change with no sort to order versions", "0.1.9", false, "0.1.18", false],
+    ["orders versions as sort -V does, past a Number's digits", "9007199254740992.1", true, "9007199254740993.1", true],
+  ];
+  for (const [name, banner, sort, version, update] of wordingCases) {
+    posixOnly(`the mod copy hint ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        updates(home, undefined, banner, undefined);
+        if (!sort) rmSync(join(home.bin, "sort"));
+        writeFileSync(
+          join(home.herdr, "mods/bercail-spaces/mod.json"),
+          JSON.stringify({ cloned_from: { name: "spaces", version, main_js: "a" } }),
+        );
+        writeFileSync(join(home.herdr, "installed.json"), '{"spaces":{"main.js":"new"}}');
+        yield* run.pipe(Effect.provide(host(linux, home.env)));
+        const expected = update
+          ? `  hint  bercail-spaces is bercail's copy of Herdr ${version}'s spaces mod and this Herdr is ${banner}; update Herdr`
+          : lacks("spaces", "spaces", version);
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual([KEYS_OK, expected, POSIX_UNCHECKED]);
+      }),
+    );
+  }
+
+  // bercail-spaces' mod.json, installed.json, and the hint, if any.
+  const metadataCases: ReadonlyArray<[string, string, string, string | undefined]> = [
+    ["is silent when the fingerprints match", "", '{"spaces":{"main.js":"8067902d05d475e4"}}', undefined],
+    ["is silent with no installed.json", "", "", undefined],
+    [
+      "treats a Unicode line separator as fingerprint data",
+      '{"cloned_from":{"name":"spaces","version":"1","main_js":"a\\u2028b"}}',
+      '{"spaces":{"main.js":"changed"}}',
+      lacks("spaces", "spaces", "1"),
+    ],
+    [
+      "takes the first line jq completes from mod.json, past a value it cannot read",
+      '{"cloned_from":"x"}\n{"cloned_from":{"name":"up","version":"1","main_js":"a"}}\n{"cloned_from":{"name":"spaces"}}',
+      '{"up":{"main.js":"b"}}',
+      lacks("spaces", "up", "1"),
+    ],
+    [
+      "is silent when a field is empty, as tabs IFS splits run together",
+      '{"cloned_from":{"name":"","version":"spaces","main_js":"1"}}',
+      '{"spaces":{"main.js":"b"}}',
+      undefined,
+    ],
+    [
+      "keeps the name @tsv escapes and a leading BOM",
+      '{"cloned_from":{"name":"\ufeffa\\tb","version":"1","main_js":"a"}}',
+      '{"\ufeffa\\\\tb":{"main.js":"\ufeffa"}}',
+      lacks("spaces", "\ufeffa\\tb", "1"),
+    ],
+    [
+      "drops installed.json's NULs and trailing line breaks, from what jq read before a broken value",
+      "",
+      '{"spaces":{"main.js":"8067902d\\u000005d475e4\\n\\n"}} {',
+      undefined,
+    ],
+    [
+      "compares every installed.json value's fingerprint as one",
+      "",
+      '{"spaces":{"main.js":"8067902d05d475e4"}} {"spaces":{"main.js":"8067902d05d475e4"}}',
+      lacks("spaces", "spaces"),
+    ],
+  ];
+  for (const [name, meta, installed, expected] of metadataCases) {
+    posixOnly(`the mod copy hint ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        updates(home, undefined, "", undefined);
+        if (meta !== "") writeFileSync(join(home.herdr, "mods/bercail-spaces/mod.json"), meta);
+        if (installed !== "") writeFileSync(join(home.herdr, "installed.json"), installed);
+        yield* run.pipe(Effect.provide(host(linux, home.env)));
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual(
+          expected === undefined ? [MODS_OK, KEYS_OK, POSIX_UNCHECKED] : [KEYS_OK, expected, POSIX_UNCHECKED],
+        );
+      }),
+    );
+  }
+
+  posixOnly("a client install has no Herdr update or mod copy hint and runs no herdr-app for one", () =>
     Effect.gen(function* () {
       const home = healthyHome();
       writeFileSync(join(home.share, "install-mode"), "client\n");
       const seen = updates(home, CHANGELOG, "0.1.9", undefined);
+      movedOn(home.herdr);
       yield* run.pipe(Effect.provide(host(linux, home.env)));
       expect((yield* TestConsole.logLines).slice(-2)).toEqual([KEYS_OK, CLIENT_UNCHECKED]);
       expect(existsSync(seen.argv)).toBe(false);
