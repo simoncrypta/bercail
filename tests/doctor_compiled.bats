@@ -28,12 +28,13 @@ tool() {
 }
 
 # Both doctors. Bash's output through its Herdr keys line and the conflicts
-# after it, the last check the port has, must be the compiled one's, less its
-# last line, which says the rest is not checked. Sets out and rc, the compiled one's.
+# and shadowed Pi keys after it, the last check the port has, must be the
+# compiled one's, less its last line, which says the rest is not checked.
+# Sets out and rc, the compiled one's.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  conflict  Herdr / { exit } { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
+    awk 'keys && !/^  (conflict  Herdr|shadowed) / { exit } { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -60,6 +61,12 @@ shipped_keys() {
   mkdir -p "$(dirname "$1")"
   jq --argjson more "$2" '.["layout:bercail"] += $more' "$ROOT/bercail/keys.json" >"$1"
 }
+
+# Pi's default app.* keys, as lib/doctor.sh lists them.
+pi_defaults() (
+  source "$ROOT/lib/doctor.sh"
+  printf '%s\n' "$PI_APP_KEYS"
+)
 
 @test "a healthy host and a config.toml with problems print as bash prints them" {
   local cmd
@@ -94,8 +101,10 @@ EOF
   assert_contains "$out" $'\n  ok  herdr-layout.sh\n' "the helper matches the release"
   assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
     "a conflict with the saved keys prints in jq's rendering"
-  assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  unchecked' \
+  assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  shadowed  ' \
     "a line break in a value starts a conflict line; a carriage return stays"
+  assert_contains "$out" "  shadowed  Pi app.models.reorderUp (alt+up): the bercail layout takes alt-up for bercail-desk.space-prev; bind it to another key in $HOME/.pi/agent/keybindings.json" \
+    "a Pi key the shipped layout takes is named after the conflicts"
 
   # A byte pathname and its UTF-8 replacement-character alias name different trees.
   export LC_ALL=C
@@ -137,14 +146,26 @@ EOF
 
 @test "a client install prints its header and dependencies as bash prints them" {
   tool herdr-app
+  tool pi
   printf 'client\n' >"$HOME/.local/share/bercail/install-mode"
   mkdir -p "$BATS_TEST_TMPDIR/x"
   export HERDR_APP_CONFIG_DIR="$BATS_TEST_TMPDIR//x/../herdr/"
   mkdir -p "$BATS_TEST_TMPDIR/herdr"
-  printf '{ not json' >"$BATS_TEST_TMPDIR/herdr/keys.json"
+  printf '%s [] %s { not json' '{"layout:bercail":{"ctrl-p":"act\nion","ctrl-x":"x","alt-enter":"y"},"terminal":{"ctrl-x":"terminal"}}' \
+    '{"layout:bercail":{"ctrl-s":"z"}}' >"$BATS_TEST_TMPDIR/herdr/keys.json"
+  export PI_CODING_AGENT_DIR="$BATS_TEST_TMPDIR/pi"
+  mkdir -p "$PI_CODING_AGENT_DIR"
+  printf '%s\n' '{"app.custom":["alt+return",1],"app.model.select":"ctrl+p","tui.select":"ctrl+p"}' \
+    >"$PI_CODING_AGENT_DIR/keybindings.json"
   same_as_bash
   assert_eq 1 "$rc" "a client with no hc fails"
   assert_contains "$out" "missing  Herdr keys layout:bercail in $HERDR_APP_CONFIG_DIR/keys.json" "keys.json that is no JSON is named"
+  assert_contains "$out" "shadowed  Pi app.custom (alt+enter): the bercail layout takes alt-enter for y; bind it to another key in $PI_CODING_AGENT_DIR/keybindings.json" \
+    "a custom key in Pi's keybindings.json is named, from the JSON before the bad one"
+  assert_contains "$out" "(ctrl+s): the bercail layout takes ctrl-s for z" "a JSON value jq cannot index ends only its own lines"
+  assert_contains "$out" $'Pi app.model.select (ctrl+p): the bercail layout takes ctrl-p for act\n  shadowed  ion; bind' \
+    "a line break in an action starts a shadowed line"
+  [[ "$out" != *"(ctrl+x)"* ]] || fail "a key the terminal hands to the program reaches Pi"
   assert_contains "$out" "client install" "the client header"
   assert_contains "$out" "missing  hc" "hc is named"
 }
@@ -188,10 +209,14 @@ statechart_with_lean() {
   chmod +x "$lean/bin/lean" "$lean/bin/lake"
   statechart_with_lean "$lean"
   mkdir -p "$HOME/.config/herdr-app"
-  printf '%s\n' '{"layout:bercail":{"ctrl-shift-a":"other"},"layout:other":{"ctrl-shift-a":"bercail-desk.agent"}}' \
+  # The layout takes each of Pi's default keys, written Herdr's way.
+  pi_defaults | jq '{"layout:bercail": ([.[] | strings, arrays[] | gsub("\\+"; "-") | {(.): "pi"}] | add
+    + {"ctrl-shift-a": "other"}), "layout:other": {"ctrl-shift-a": "bercail-desk.agent"}}' \
     >"$HOME/.config/herdr-app/keys.json"
   same_as_bash
   assert_contains "$out" "missing  Herdr keys layout:bercail" "the agent action in a different layout does not satisfy the binding"
+  assert_eq "$(pi_defaults | jq '[.[] | strings, arrays[]] | length')" "$(grep -c '^  shadowed  Pi app\.' <<<"$out")" \
+    "each of Pi's default keys is named, after a failed agent binding"
   assert_contains "$out" "ok  statechart (tla-ts $BATS_TEST_TMPDIR/cli.js; Lean $lean)" "tla-ts and Lean are named"
 }
 

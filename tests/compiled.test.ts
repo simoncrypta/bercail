@@ -116,6 +116,7 @@ describe("paths", () => {
         cache: "/c/bercail",
         worktrunkHelper: "/h/.config/worktrunk/herdr-layout.sh",
         herdrApp: "/h/.config/herdr-app",
+        piKeybindings: "/h/.pi/agent/keybindings.json",
       });
       expect(onLinuxJoin(onLinux.data, "install-mode")).toBe("/h/.local/share/bercail/install-mode");
     }),
@@ -133,6 +134,7 @@ describe("paths", () => {
         cache: "F:\\Local\\bercail\\cache",
         worktrunkHelper: undefined,
         herdrApp: undefined,
+        piKeybindings: undefined,
       });
       expect(onWindowsJoin(onWindows.data, "install-mode")).toBe("F:\\Local\\bercail\\install-mode");
     }).pipe(
@@ -376,11 +378,11 @@ describe("doctor", () => {
   const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
   const POSIX_UNCHECKED =
-    "  unchecked  Pi key shadowing, skills, bstack, desks, Entire and routines: not in this build yet";
+    "  unchecked  Herdr update and mod copy hints, skills, bstack, desks, Entire and routines: not in this build yet";
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
-  const CLIENT_UNCHECKED = "  unchecked  Pi key shadowing and the backend: not in this build yet";
+  const CLIENT_UNCHECKED = "  unchecked  the backend: not in this build yet";
 
   it.effect("on Windows reads config.toml from AppData, looks for git-wt, and has no shell block yet", () =>
     Effect.gen(function* () {
@@ -702,7 +704,7 @@ describe("doctor", () => {
     Effect.gen(function* () {
       const { bin, env, helper, herdr } = healthyHome();
       writeFileSync(helper, "");
-      writeFileSync(join(bin, "jq"), "#!/bin/sh\necho true\necho noise >&2\nexit 1\n");
+      writeFileSync(join(bin, "jq"), '#!/bin/sh\n[ "$1" = -e ] || exit 0\necho true\necho noise >&2\nexit 1\n');
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
       expect((yield* TestConsole.logLines).slice(-3)).toEqual([MODS_OK, missingKeys(herdr), POSIX_UNCHECKED]);
       expect(yield* TestConsole.errorLines).toEqual([]);
@@ -711,11 +713,12 @@ describe("doctor", () => {
   );
 
   // A jq whose agent check passes, and whose conflicts run keeps its argv and
-  // stdin beside it and prints LINES. Returns where it keeps them.
+  // stdin beside it and prints LINES; any other run prints nothing. Returns
+  // where it keeps them.
   const conflictsJq = (bin: string, lines: string, agentStatus = 0) => {
     writeFileSync(
       join(bin, "jq"),
-      `#!/bin/sh\n[ "$1" = -e ] && exit ${agentStatus}\nprintf '%s\\n' "$@" >"$0.argv"\ncat >"$0.stdin"\nprintf '${lines}'\necho noise >&2\nexit 5\n`,
+      `#!/bin/sh\n[ "$1" = -e ] && exit ${agentStatus}\n[ "$2" = -s ] || exit 0\nprintf '%s\\n' "$@" >"$0.argv"\ncat >"$0.stdin"\nprintf '${lines}'\necho noise >&2\nexit 5\n`,
     );
     return { argv: join(bin, "jq.argv"), stdin: join(bin, "jq.stdin") };
   };
@@ -813,6 +816,106 @@ describe("doctor", () => {
       const jq = conflictsJq(bin, String.raw`one\n`, 1);
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       expect((yield* TestConsole.logLines).slice(-2)).toEqual([missingKeys(herdr), POSIX_UNCHECKED]);
+      expect(existsSync(jq.argv)).toBe(false);
+    }),
+  );
+
+  // Capture what crosses the process boundary; real jq runs in the paired CLI smoke.
+  const shadowJq = (bin: string, lines: string, { agent = 0, mine = "", mineStatus = 0 } = {}) => {
+    writeFileSync(
+      join(bin, "jq"),
+      `#!/bin/sh
+case "$1 $2" in
+"-e --arg") exit ${agent} ;;
+"-e -c") printf '%s\\n' "$@" >"$0.mine"; printf '${mine}'; exit ${mineStatus} ;;
+"-n -r") printf '%s\\n' "$@" >"$0.argv"; cat >"$0.stdin"; printf '${lines}'; echo noise >&2; exit 5 ;;
+esac
+`,
+    );
+    return { mine: join(bin, "jq.mine"), argv: join(bin, "jq.argv"), stdin: join(bin, "jq.stdin") };
+  };
+
+  for (const agent of [0, 1]) {
+    posixOnly(
+      `Pi keys the layout takes are the lines jq ends, and leave doctor's status alone (agent check ${agent})`,
+      () =>
+        Effect.gen(function* () {
+          const { home, bin, env, helper, herdr } = healthyHome();
+          writeFileSync(helper, "");
+          const pi = join(home, "pi");
+          mkdirSync(pi);
+          writeFileSync(join(pi, "keybindings.json"), "mine");
+          const jq = shadowJq(bin, String.raw`one\r\ntw\000o\n\npartial`, { agent, mine: String.raw`{"a":1}\n\n` });
+          const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...env, PI_CODING_AGENT_DIR: pi }))));
+          expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+            agent === 0 ? KEYS_OK : missingKeys(herdr),
+            "  shadowed  one\r",
+            "  shadowed  two",
+            "  shadowed  ",
+            POSIX_UNCHECKED,
+          ]);
+          expect(exit._tag).toBe(agent === 0 ? "Success" : "Failure");
+          expect(yield* TestConsole.errorLines).toEqual([]);
+          expect(readFileSync(jq.mine, "utf8")).toContain(`\n${pi}/keybindings.json\n`);
+          // The person's keys on stdin, never in argv.
+          expect(readFileSync(jq.stdin, "utf8")).toBe('{"a":1}');
+          const argv = readFileSync(jq.argv, "utf8");
+          expect(argv).not.toContain('{"a":1}');
+          expect(argv).toContain(`\n${pi}/keybindings.json\n`);
+          expect(argv).toContain(`\n${herdr}/keys.json\n`);
+        }),
+    );
+  }
+
+  // Fixture, override-read status, and the object the shadowing check receives.
+  const piKeyCases: ReadonlyArray<[string, (home: string) => void, number, string]> = [
+    ["are Pi's defaults when Pi has no keybindings.json", () => {}, 0, "{}"],
+    [
+      "are Pi's defaults when its keybindings.json is empty",
+      (home) => writeFileSync(join(home, ".pi/agent/keybindings.json"), ""),
+      0,
+      "{}",
+    ],
+    [
+      "are Pi's defaults when jq takes its keybindings.json for no single object",
+      (home) => writeFileSync(join(home, ".pi/agent/keybindings.json"), "x"),
+      4,
+      "{}",
+    ],
+    [
+      "add Pi's keybindings.json under HOME, reached through a link",
+      (home) => {
+        writeFileSync(join(home, "keys"), "x");
+        symlinkSync(join(home, "keys"), join(home, ".pi/agent/keybindings.json"));
+      },
+      0,
+      '{"a":1}',
+    ],
+  ];
+  for (const [name, arrange, mineStatus, stdin] of piKeyCases) {
+    posixOnly(`Pi keys ${name}`, () =>
+      Effect.gen(function* () {
+        const { home, bin, env, helper } = healthyHome();
+        writeFileSync(helper, "");
+        mkdirSync(join(home, ".pi/agent"), { recursive: true });
+        arrange(home);
+        const jq = shadowJq(bin, "", { mine: '{"a":1}', mineStatus });
+        // Empty, as bash takes it: unset.
+        yield* run.pipe(Effect.provide(host(linux, { ...env, PI_CODING_AGENT_DIR: "" })));
+        expect(readFileSync(jq.stdin, "utf8")).toBe(stdin);
+        expect(readFileSync(jq.argv, "utf8")).toContain(`\n${home}/.pi/agent/keybindings.json\n`);
+      }),
+    );
+  }
+
+  posixOnly("Pi keys are not looked for in a client install with no pi on PATH", () =>
+    Effect.gen(function* () {
+      const { bin, share, env } = healthyHome();
+      writeFileSync(join(share, "install-mode"), "client\n");
+      rmSync(join(bin, "pi"));
+      const jq = shadowJq(bin, String.raw`one\n`);
+      yield* run.pipe(Effect.provide(host(linux, env)));
+      expect((yield* TestConsole.logLines).slice(-2)).toEqual([KEYS_OK, CLIENT_UNCHECKED]);
       expect(existsSync(jq.argv)).toBe(false);
     }),
   );

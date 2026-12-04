@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through the Herdr key conflicts on POSIX and config.toml on Windows.
+// Ported through Pi's keys the Herdr layout takes on POSIX and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -50,6 +50,41 @@ const KEY_CONFLICTS = `.[0] as $ours | $live[] | try (
     elif $mine[$k] != $v then "key \\($k): yours is \\($mine[$k]) (bercail: \\($v))"
     else empty end) catch empty`;
 
+// lib/doctor.sh's PI_APP_KEYS, in its order. tests/doctor_compiled.bats binds
+// each of its keys in the layout and fails when the two doctors differ.
+const PI_APP_KEYS = `{"app.interrupt":"escape","app.clear":"ctrl+c","app.exit":"ctrl+d","app.suspend":"ctrl+z",
+"app.editor.external":"ctrl+g","app.clipboard.pasteImage":"ctrl+v","app.session.togglePath":"ctrl+p",
+"app.session.toggleSort":"ctrl+s","app.session.toggleNamedFilter":"ctrl+n","app.session.rename":"ctrl+r",
+"app.session.delete":"ctrl+d","app.session.deleteNoninvasive":"ctrl+backspace","app.model.select":"ctrl+l",
+"app.model.cycleForward":"ctrl+p","app.model.cycleBackward":"shift+ctrl+p","app.models.save":"ctrl+s",
+"app.thinking.cycle":"shift+tab","app.thinking.save":"ctrl+s","app.thinking.toggle":"ctrl+t",
+"app.tools.expand":"ctrl+o","app.message.copy":"ctrl+x","app.message.followUp":"alt+enter",
+"app.message.dequeue":"alt+up","app.tree.foldOrUp":["ctrl+left","alt+left"],
+"app.tree.unfoldOrDown":["ctrl+right","alt+right"],"app.tree.editLabel":"shift+l",
+"app.tree.toggleLabelTimestamp":"shift+t","app.tree.filter.default":"ctrl+d","app.tree.filter.noTools":"ctrl+t",
+"app.tree.filter.userOnly":"ctrl+u","app.tree.filter.labeledOnly":"ctrl+l","app.tree.filter.all":"ctrl+a",
+"app.tree.filter.cycleForward":"ctrl+o","app.tree.filter.cycleBackward":"shift+ctrl+o","app.models.enableAll":"ctrl+a",
+"app.models.clearAll":"ctrl+x","app.models.toggleProvider":"ctrl+p","app.models.reorderUp":"alt+up",
+"app.models.reorderDown":"alt+down"}`;
+
+// lib/doctor.sh's _pi_keys_shadowed, with the person's Pi keys as the first
+// input and each JSON value of Herdr's keys.json after it on its own, an error
+// ending only that value's lines, as when jq reads it as its input.
+const PI_KEYS_SHADOWED = String.raw`
+  def norm(sep): ascii_downcase | split(sep)
+    | (.[:-1] | map(select(. != "")) | sort)
+      + [if .[-1] == "" then sep else .[-1] end | {esc: "escape", return: "enter"}[.] // .]
+    | join("+");
+  def bound: if type == "object" then to_entries | map(.key |= norm("-")) | from_entries else {} end;
+  input as $mine | inputs | try (
+  (.terminal | bound | with_entries(select(.value == "terminal"))) as $pass
+  | (.[$s] | bound | with_entries(.key as $k | select(.value != "terminal" and ($pass | has($k) | not)))) as $layout
+  | (.[$s] // {} | if type == "object" then with_entries(.value = .key) | to_entries | map({key: (.key | norm("-")), value: .value}) | from_entries else {} end) as $herdr
+  | ($def + $mine) | to_entries[] | select(.key | startswith("app."))
+  | .key as $a | .value | (if type == "string" then [.] elif type == "array" then map(strings) else [] end)[]
+  | norm("+") as $k | select($layout | has($k))
+  | "Pi \($a) (\($k)): the bercail layout takes \($herdr[$k]) for \($layout[$k] | tostring); bind it to another key in \($file)") catch empty`;
+
 // dep_min: the minimum lib/deps.json sets for a tool.
 const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? "";
 
@@ -77,6 +112,13 @@ const versionAtLeast = (found: string, min: string) => {
 };
 
 const log = (line: string) => Console.log(line);
+
+// What a while read -r loop reads: the lines a break ends, NULs dropped.
+const readLines = (stdout: string) =>
+  stdout
+    .split("\n")
+    .slice(0, -1)
+    .map((line) => line.replaceAll("\0", ""));
 
 // A file's lines, whatever ends them.
 const lines = (file: string) => file.split(/\r?\n/);
@@ -197,6 +239,46 @@ const sections = Effect.gen(function* () {
     yield* Stream.make(prefix, src, ")\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
   });
 
+  // The person's choices: reported, not a failure.
+  const conflicts = Effect.fn(function* (jq: string, keys: string, section: string, src: Buffer | undefined) {
+    if (!(yield* regular(keys))) {
+      return;
+    }
+    const ours = yield* shippedBytes(src, "bercail/keys.json", `${paths.data}/herdr-app/keys.json`);
+    if (ours === undefined) {
+      return;
+    }
+    const { stdout } = yield* proc
+      .run(jq, ["-r", "-s", "--arg", "s", section, "--slurpfile", "live", keys, KEY_CONFLICTS], { stdin: ours })
+      .pipe(Effect.orElseSucceed(() => ({ stdout: "" })));
+    for (const line of readLines(stdout)) {
+      yield* log(`  conflict  Herdr ${line}`);
+    }
+  });
+
+  // _pi_keys_shadowed: Pi's keybindings.json counts when it is not empty and
+  // jq reads one object in it. Its keys go to jq on stdin, ahead of Herdr's
+  // keys.json, whose values before one that is no JSON still have their lines.
+  const shadowed = Effect.fn(function* (jq: string, file: string, keys: string, section: string) {
+    let mine = "{}";
+    const info = yield* fs.stat(file).pipe(Effect.option);
+    if (Option.isSome(info) && info.value.size > 0) {
+      const read = yield* proc
+        .run(jq, ["-e", "-c", "-s", 'select(length == 1 and (.[0] | type) == "object") | .[0]', file])
+        .pipe(Effect.option);
+      if (Option.isSome(read) && read.value.exitCode === 0) {
+        mine = read.value.stdout.replace(/\n+$/, "");
+      }
+    }
+    const args = ["-n", "-r", "--arg", "s", section, "--arg", "file", file, "--argjson", "def", PI_APP_KEYS];
+    const { stdout } = yield* proc
+      .run(jq, [...args, PI_KEYS_SHADOWED, "-", keys], { stdin: Buffer.from(mine) })
+      .pipe(Effect.orElseSucceed(() => ({ stdout: "" })));
+    for (const line of readLines(stdout)) {
+      yield* log(`  shadowed  ${line}`);
+    }
+  });
+
   // Keep Bash's path spelling. The mod summary covers the layout and mod
   // files only; the required agent binding has its own result.
   const herdr = Effect.fn(function* (dir: string) {
@@ -224,28 +306,18 @@ const sections = Effect.gen(function* () {
         Effect.map((result) => result.exitCode === 0),
         Effect.orElseSucceed(() => false),
       ));
-    if (!bound) {
-      return yield* fail(`  missing  Herdr keys ${section} in ${keys} (run: bercail update)`);
+    if (bound) {
+      yield* log(`  ok  Herdr keys ${section}`);
+      yield* conflicts(jq, keys, section, src);
+    } else {
+      yield* fail(`  missing  Herdr keys ${section} in ${keys} (run: bercail update)`);
     }
-    yield* log(`  ok  Herdr keys ${section}`);
-    // The person's choices: reported, not a failure.
-    if (!(yield* regular(keys))) {
-      return;
-    }
-    const ours = yield* shippedBytes(src, "bercail/keys.json", `${paths.data}/herdr-app/keys.json`);
-    if (ours === undefined) {
-      return;
-    }
-    const { stdout } = yield* proc
-      .run(jq, ["-r", "-s", "--arg", "s", section, "--slurpfile", "live", keys, KEY_CONFLICTS], { stdin: ours })
-      .pipe(Effect.orElseSucceed(() => ({ stdout: "" })));
-    // read -r: the lines a break ends, NULs dropped.
-    for (const line of stdout.split("\n").slice(0, -1)) {
-      yield* log(`  conflict  Herdr ${line.replaceAll("\0", "")}`);
+    if (jq !== undefined && paths.piKeybindings !== undefined && (yield* found("pi")) !== undefined) {
+      yield* shadowed(jq, paths.piKeybindings, keys, section);
     }
   });
 
-  const uncheckedHerdr = paths.herdrApp === undefined ? "the Herdr app" : "Pi key shadowing";
+  const uncheckedHerdr = paths.herdrApp === undefined ? "the Herdr app" : "Herdr update and mod copy hints";
 
   // read_layout_review: hunk is hunk diff.
   const configuredReview = setting("layout", "review") ?? "tuicr";
@@ -264,7 +336,9 @@ const sections = Effect.gen(function* () {
       yield* log("Herdr app:");
       yield* herdr(paths.herdrApp);
     }
-    yield* log(`  unchecked  ${uncheckedHerdr} and the backend: not in this build yet`);
+    yield* log(
+      `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app and " : ""}the backend: not in this build yet`,
+    );
     return failed;
   }
 
