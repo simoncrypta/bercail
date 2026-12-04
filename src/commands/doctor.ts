@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through the canonical skill files on POSIX and config.toml on Windows.
+// Ported through the skills on POSIX and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -257,9 +257,19 @@ const sections = Effect.gen(function* () {
     yield* stale("herdr-layout.sh", src);
   });
 
-  // doctor_skill's first pass, _doctor_one_skill for each of _skill_ids: the
-  // canonical SKILL.md under DIR. Pi's links to them are not checked yet.
-  const skills = Effect.fn(function* (dir: string) {
+  // $(realpath PATH 2>/dev/null || true), as bytes: a name that is not UTF-8
+  // must not equal its U+FFFD alias. $(...) drops NULs and the last line breaks.
+  const resolvedPath = (realpath: string, path: string) =>
+    proc.run(realpath, [path], { stdoutEncoding: "latin1" }).pipe(
+      Effect.map(({ stdout }) => stdout.replaceAll("\0", "").replace(/\n+$/, "")),
+      Effect.orElseSucceed(() => ""),
+    );
+
+  // doctor_skill: _doctor_one_skill for each of _skill_ids, the canonical
+  // SKILL.md under DIR, then Pi's link to each under PI. A link is ours when
+  // realpath gives it and the canonical folder the same nonempty answer;
+  // anything else there is a warning, and nothing there a failure.
+  const skills = Effect.fn(function* (dir: string, pi: string) {
     const src = yield* installSource(paths.data);
     const ids = setting("bstack", "statechart") === "true" ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
     for (const id of ids) {
@@ -274,6 +284,28 @@ const sections = Effect.gen(function* () {
       } else {
         yield* log(`  ok  skill ${id} [${dest}]`);
       }
+    }
+    const realpath = yield* found("realpath");
+    for (const id of ids) {
+      const link = `${pi}/${id}`;
+      const symlink = yield* fs.lstat(link).pipe(
+        Effect.map((info) => info.type === "SymbolicLink"),
+        Effect.orElseSucceed(() => false),
+      );
+      if (symlink && realpath !== undefined) {
+        const resolved = yield* resolvedPath(realpath, link);
+        if (resolved !== "" && resolved === (yield* resolvedPath(realpath, `${dir}/${id}`))) {
+          yield* log(`  ok  skill link for pi [${link}]`);
+          continue;
+        }
+      }
+      const exists = yield* fs.stat(link).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      yield* exists
+        ? log(`  warning  skill path exists but is not our symlink [${link}]`)
+        : fail(`  missing  skill link for pi [${link}]`);
     }
   });
 
@@ -533,10 +565,11 @@ const sections = Effect.gen(function* () {
     yield* copies(paths.herdrApp);
   }
   if (paths.agentSkills !== undefined) {
-    yield* skills(paths.agentSkills);
+    // lib/skills.sh's PI_SKILLS_DIR, whatever PI_CODING_AGENT_DIR says.
+    yield* skills(paths.agentSkills, `${paths.home}/.pi/agent/skills`);
   }
   yield* log(
-    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills" : "Pi skill links"}, bstack, desks, Entire and routines: not in this build yet`,
+    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, " : ""}bstack, desks, Entire and routines: not in this build yet`,
   );
   return failed;
 });

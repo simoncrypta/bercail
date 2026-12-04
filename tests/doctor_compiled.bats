@@ -27,13 +27,13 @@ tool() {
   chmod +x "$BIN/$1"
 }
 
-# Compare through the Herdr key diagnostics and hints, and the canonical skill
-# files, up to Pi's skill links. The compiled doctor's last line names the
+# Compare through the Herdr key diagnostics and hints, the canonical skill
+# files and Pi's links to them. The compiled doctor's last line names the
 # unported checks; out and rc retain its output and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  [a-z]+  skill [^ ]+ (at |\(|\[)/ { exit }
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  (ok|stale|missing|warning)  skill / { exit }
       { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
@@ -76,12 +76,14 @@ installed_mods() {
   printf '%s' "$2" >"$1/installed.json"
 }
 
-# Each of lib/common.sh's skills in its canonical folder, its SKILL.md the checkout's.
-canonical_skills() (
+# Install each shipped skill in the fixture and link it where Pi discovers it.
+installed_skills() (
   source "$ROOT/lib/common.sh"
+  mkdir -p "$HOME/.pi/agent/skills"
   for id in "${BERCAIL_SKILL_IDS[@]}"; do
     mkdir -p "$HOME/.agents/skills/$id"
     cp "$ROOT/skills/$id/SKILL.md" "$HOME/.agents/skills/$id/"
+    ln -s "$HOME/.agents/skills/$id" "$HOME/.pi/agent/skills/$id"
   done
 )
 
@@ -109,7 +111,12 @@ pi_defaults() (
     '{"ctrl-shift-c":"x","new-key":"a\nb\r","ctrl-shift-r":{"was":[1]}}'
   update_notes "$HOME/.config/herdr-app" '## [9007199254740993.1] - a\n## [9007199254740993.01]\n' '{"last_run":"9007199254740993.0"}'
   installed_mods "$HOME/.config/herdr-app" '{"spaces":{"main.js":"new"},"agents":{"main.js":"1cf79c0c5f578fcd"}}'
-  canonical_skills
+  installed_skills
+  # Only this case's PATH has realpath: Pi's links are ours only through it.
+  ln -s "$(command -v realpath)" "$UTIL/realpath"
+  rm "$HOME/.pi/agent/skills/why" "$HOME/.pi/agent/skills/how"
+  ln -s ../../../.agents/skills/why "$HOME/.pi/agent/skills/why"
+  mkdir "$HOME/.pi/agent/skills/how"
   cat >"$HOME/.config/bercail/config.toml" <<'EOF'
 [layout]
 review = "my-review --flag"
@@ -126,8 +133,11 @@ EOF
   assert_eq 0 "$rc" "nothing missing passes"
   assert_contains "$out" "unknown  [git] \"~/Work/b\" = svn" "a [git] value that is no backend is named"
   assert_contains "$out" $'\n  ok  herdr-layout.sh\n' "the helper matches the release"
-  assert_contains "$out" $'\n  ok  skill describe ['"$HOME/.agents/skills/describe]"$'\n  unchecked  Pi skill links' \
-    "every canonical skill is there, Pi's links unchecked"
+  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/why]" "a relative link is ours through realpath"
+  assert_contains "$out" $'\n  warning  skill path exists but is not our symlink ['"$HOME/.pi/agent/skills/how]" \
+    "a folder of Pi's own only warns"
+  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]"$'\n  unchecked  bstack' \
+    "Pi's links follow every canonical skill"
   assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
     "a conflict with the saved keys prints in jq's rendering"
   assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  shadowed  ' \
@@ -151,6 +161,13 @@ EOF
     shipped_keys "$src/bercail/keys.json" '{"from-src":1}'
     mkdir -p "$src/skills/why"
     printf 'stale\n' >"$src/skills/why/SKILL.md"
+    # A byte name and its U+FFFD alias are different targets; a dangling link fails.
+    mkdir "$BATS_TEST_TMPDIR/u"$'\377' "$BATS_TEST_TMPDIR/u"$'\357\277\275'
+    mv "$HOME/.agents/skills/unslop" "$BATS_TEST_TMPDIR/u"$'\377/unslop'
+    ln -s "$BATS_TEST_TMPDIR/u"$'\377/unslop' "$HOME/.agents/skills/unslop"
+    mkdir "$BATS_TEST_TMPDIR/u"$'\357\277\275/unslop'
+    ln -sfn "$BATS_TEST_TMPDIR/u"$'\357\277\275/unslop' "$HOME/.pi/agent/skills/unslop"
+    ln -sfn "$BATS_TEST_TMPDIR/gone" "$HOME/.pi/agent/skills/bstack"
     same_as_bash
     assert_eq 1 "$rc" "stale helper fails"
     assert_contains "$out" "  hint  Herdr 9007199254740993.1" "the update hint stays beside a failure"
@@ -158,6 +175,9 @@ EOF
     assert_contains "$out" "  stale  herdr-layout.sh (run ./install.sh from $src)" "the name's bytes are printed unchanged"
     assert_contains "$out" $'\n  stale  skill why (run ./install.sh from '"$src)"$'\n  ok  skill unslop' \
       "a stale skill names the source's bytes, in order"
+    assert_contains "$out" "  warning  skill path exists but is not our symlink [$HOME/.pi/agent/skills/unslop]" \
+      "realpath's bytes are compared, not their text"
+    assert_contains "$out" "  missing  skill link for pi [$HOME/.pi/agent/skills/bstack]" "a dangling link fails"
     assert_contains "$out" "conflict  Herdr key from-src: not in layout:bercail (bercail: 1)" "the source's keys.json comes first"
     [[ "$out" != *"new-key"* ]] || fail "the saved keys.json is not read when the source has one"
   else

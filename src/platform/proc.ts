@@ -37,15 +37,15 @@ export const ProcLive = Layer.effect(
         type Read = { stdout: string; stderr: string; size: number };
         const collect = (read: Read, name: "stdout" | "stderr", stream: Stream.Stream<Uint8Array, PlatformError>) =>
           Effect.gen(function* () {
-            const decoder = new TextDecoder();
+            const decoder = name === "stdout" && options?.stdoutEncoding === "latin1" ? undefined : new TextDecoder();
             yield* Stream.runForEach(stream, (chunk) => {
               read.size += chunk.length;
-              read[name] += decoder.decode(chunk, { stream: true });
+              read[name] += decoder ? decoder.decode(chunk, { stream: true }) : Buffer.from(chunk).toString("latin1");
               return maxBuffer !== undefined && read.size > maxBuffer
                 ? Effect.fail(new ProcOutputLimit({ command, maxBuffer, stdout: read.stdout, stderr: read.stderr }))
                 : Effect.void;
             });
-            read[name] += decoder.decode();
+            read[name] += decoder?.decode() ?? "";
             return read[name];
           });
         const run = Effect.gen(function* () {

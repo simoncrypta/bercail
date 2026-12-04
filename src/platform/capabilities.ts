@@ -74,6 +74,8 @@ export interface ProcOptions {
   readonly maxBuffer?: number;
   // Bytes for the child's stdin, which is otherwise empty.
   readonly stdin?: Uint8Array;
+  // Default UTF-8. Use latin1 to compare byte strings such as POSIX paths without loss.
+  readonly stdoutEncoding?: "utf8" | "latin1";
 }
 
 // A program and its argv, never a shell string: nothing in bercail depends on
