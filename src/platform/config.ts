@@ -2,6 +2,7 @@
 // subset reader as bash (lib/toml.sh). Every key bercail reads is in ConfigFile;
 // lib/config.sh's BERCAIL_CONFIG_KEYS lists the same ones while bash still
 // reads the file too, and tests/config.test.ts holds the two together.
+import { isUtf8 } from "node:buffer";
 import { Context, Effect, FileSystem, Layer, Option, Schema, SchemaAST } from "effect";
 import { Paths } from "./capabilities.ts";
 import type { TomlRecord, TomlValue } from "./toml.ts";
@@ -207,8 +208,7 @@ export const decode = (all: ReadonlyArray<TomlRecord>): ConfigFile => {
 
 // toml_value, for what bash still reads as text: the key's last line, a string
 // as it is, anything else as jq writes it, a raw value as written.
-export const text = (all: ReadonlyArray<TomlRecord>, section: ReadonlyArray<string>, key: string) => {
-  const record = get(all, section, key);
+const recordText = (record: ReturnType<typeof get>) => {
   if (record === undefined) {
     return undefined;
   }
@@ -218,6 +218,20 @@ export const text = (all: ReadonlyArray<TomlRecord>, section: ReadonlyArray<stri
   return typeof record.value === "string" ? record.value : json(record.value);
 };
 
+export const text = (all: ReadonlyArray<TomlRecord>, section: ReadonlyArray<string>, key: string) =>
+  recordText(get(all, section, key));
+
+// $(toml_value ...): Bash drops physical NULs before jq renders an array.
+// Removing them after JSON encoding would leave six literal escape bytes.
+export const modelPin = (all: ReadonlyArray<TomlRecord>, family: string) => {
+  const record = get(all, ["bstack"], family);
+  const pin =
+    record && "value" in record && typeof record.value === "object"
+      ? json(record.value.map((item) => (typeof item === "string" ? item.replaceAll("\0", "") : item)))
+      : recordText(record);
+  return pin?.replaceAll("\0", "").replace(/\n+$/, "");
+};
+
 // config.toml as this run found it: none when there is no file.
 export class UserConfig extends Context.Service<
   UserConfig,
@@ -225,6 +239,8 @@ export class UserConfig extends Context.Service<
     readonly file: string;
     readonly records: Option.Option<ReadonlyArray<TomlRecord>>;
     readonly config: ConfigFile;
+    // The bytes behind records were UTF-8: a U+FFFD in a value is the file's own.
+    readonly utf8: boolean;
   }
 >()("bercail/UserConfig") {}
 
@@ -234,11 +250,17 @@ export const UserConfigLive = Layer.effect(
     const { configFile } = yield* Paths;
     const fs = yield* FileSystem.FileSystem;
     // Follow dotfile links, but do not open a FIFO: a read would wait for a writer.
-    const found = yield* fs.readFileString(configFile).pipe(
-      Effect.map(records),
+    // Decoded as readFileString does, U+FFFD for bytes that are not UTF-8.
+    const bytes = yield* fs.readFile(configFile).pipe(
       Effect.when(fs.stat(configFile).pipe(Effect.map((info) => info.type === "File"))),
       Effect.orElseSucceed(() => Option.none()),
     );
-    return UserConfig.of({ file: configFile, records: found, config: decode(Option.getOrElse(found, () => [])) });
+    const found = Option.map(bytes, (read) => records(new TextDecoder().decode(read)));
+    return UserConfig.of({
+      file: configFile,
+      records: found,
+      config: decode(Option.getOrElse(found, () => [])),
+      utf8: Option.exists(bytes, isUtf8),
+    });
   }),
 );

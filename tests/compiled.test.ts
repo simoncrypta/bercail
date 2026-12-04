@@ -78,6 +78,7 @@ const hostWith = (platform: Platform["Service"], env: Record<string, string>, fi
     stat: (path) =>
       path in files ? Effect.succeed({ type: "File", mode: 0o755 } as FileSystem.File.Info) : missing(path),
     access: (path) => (path in files ? Effect.void : missing(path)),
+    readFile: (path) => (path in files ? Effect.succeed(Buffer.from(files[path]!)) : missing(path)),
     readFileString: (path) => (path in files ? Effect.succeed(files[path]!) : missing(path)),
   });
   const noSpawn = Layer.succeed(
@@ -500,7 +501,10 @@ describe("doctor", () => {
             "D:\\bin\\git.exe": "",
             "D:\\bin\\git-wt.exe": "",
             "C:\\Users\\a\\AppData\\Roaming\\bercail\\config.toml": '[layout]\nreview = "elsewhere"\n',
-            "E:\\Roaming\\bercail\\config.toml": '[layout]\ncolour = "red"\n',
+            // Pinned, with a stale models file: not checked on Windows yet.
+            "E:\\Roaming\\bercail\\config.toml":
+              '[layout]\ncolour = "red"\n[bstack]\nclaude = "c"\nfable = "f"\ngpt = "g"\n',
+            "F:\\Local\\bercail\\pi\\models": "x",
           },
         ),
       ),
@@ -2776,6 +2780,187 @@ esac
       }),
     );
   }
+
+  // doctor_bstack's line for a models file other than deploy would write now.
+  const STALE_MODELS = "  stale  bstack models (a login or model changed since the last deploy; bercail update)";
+  const PINS = '[bstack]\nclaude = "synthetic/c"\nfable = "synthetic/f:high"\ngpt = "synthetic/g"\n';
+  const MODELS = "claude=synthetic/c\nfable=synthetic/f:high\ngpt=synthetic/g";
+  // The healthy home's config.toml, then CONFIG.
+  const pinned = (home: string, config: string | Buffer) =>
+    writeFileSync(
+      join(home, ".config/bercail/config.toml"),
+      Buffer.concat([Buffer.from('[layout]\nreview = "hunk"\n'), Buffer.from(config)]),
+    );
+  // Name, config.toml, the deployed models file, and whether doctor calls it stale.
+  const modelCases: ReadonlyArray<[string, string | Buffer, string | Buffer, boolean]> = [
+    ["passes the three pins in order, its line breaks at the end dropped", PINS, `${MODELS}\n`, false],
+    [
+      "drops NULs anywhere, then every line break at the end",
+      PINS,
+      `${MODELS.replace("synthetic/c", "synth\0etic/c")}\n\0\n\n`,
+      false,
+    ],
+    [
+      "reads a pin as $(...) does: its last line breaks dropped, inner ones and spaces kept, a number as written",
+      '[bstack]\nclaude = "a\\nb\\n\\n"\nfable = 5\ngpt = " synthetic "\n',
+      "claude=a\nb\nfable=5\ngpt= synthetic ",
+      false,
+    ],
+    [
+      "drops NUL in an array pin before jq would encode its elements, preserving literal escape text",
+      '[bstack]\nclaude = ["x\0y",\'\\u0000\']\nfable = "f"\ngpt = "g"\n',
+      'claude=["xy","\\\\u0000"]\nfable=f\ngpt=g',
+      false,
+    ],
+    [
+      "rejects the JSON escape spelling of a physical NUL in an array pin",
+      '[bstack]\nclaude = ["x\0y"]\nfable = "f"\ngpt = "g"\n',
+      'claude=["x\\u0000y"]\nfable=f\ngpt=g',
+      true,
+    ],
+    ["keeps a CR", PINS, `${MODELS}\r\n`, true],
+    ["keeps a BOM", PINS, `\uFEFF${MODELS}`, true],
+    ["never normalizes a pin or its effort", PINS, MODELS.replace(":high", ":HIGH"), true],
+    ["wants the families in order", PINS, MODELS.split("\n").reverse().join("\n"), true],
+    ["wants nothing after them", PINS, `${MODELS}\nlead=synthetic\n`, true],
+    ["wants all of them", PINS, MODELS.slice(0, -1), true],
+    ["is stale when empty", PINS, "", true],
+    [
+      "passes a pin's own U+FFFD",
+      '[bstack]\nclaude = "c"\nfable = "f"\ngpt = "g\ufffd"\n',
+      "claude=c\nfable=f\ngpt=g\ufffd\n",
+      false,
+    ],
+    [
+      "compares bytes, not their decoding",
+      '[bstack]\nclaude = "c"\nfable = "f"\ngpt = "g�"\n',
+      Buffer.concat([Buffer.from("claude=c\nfable=f\ngpt=g"), Buffer.from([0xff])]),
+      true,
+    ],
+    ["accepts trailing line breaks across multiple blocks", PINS, `${MODELS}${"\n".repeat(128 * 1024)}`, false],
+    ["detects a mismatch after those blocks", PINS, `${MODELS}${"\n".repeat(128 * 1024)}x`, true],
+    ["leaves an unpinned family to the automatic pick, not checked yet", PINS.replace(/^gpt.*\n/m, ""), "x", false],
+    ["leaves a pin empty after $(...) to the automatic pick", PINS.replace('"synthetic/f:high"', '"\\n"'), "x", false],
+    [
+      "leaves a pin whose bytes were not UTF-8 unchecked",
+      Buffer.from(PINS.replace("synthetic/g", "g\xff"), "latin1"),
+      "x",
+      false,
+    ],
+    [
+      "still checks pins with no U+FFFD in a config.toml that is not UTF-8",
+      Buffer.from(`${PINS}# \xff\n`, "latin1"),
+      "x",
+      true,
+    ],
+  ];
+  for (const [name, config, models, stale] of modelCases) {
+    posixOnly(`bstack's pinned models ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        pinned(home.home, config);
+        writeFileSync(join(home.share, "pi/models"), models);
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        const all = yield* TestConsole.logLines;
+        const tail = [EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), POSIX_UNCHECKED];
+        expect(all.slice(-tail.length)).toEqual(tail);
+        expect(exit._tag).toBe(stale ? "Failure" : "Success");
+        expect(all.filter((line) => /synthetic|claude=/.test(String(line)))).toEqual([]);
+        // No probe of Pi's logins or catalog beyond the version and the bridge.
+        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(
+          `--version\n--offline\n-e\n${PIN}\n--list-models\n`,
+        );
+      }),
+    );
+  }
+
+  // Name, an arrange on a pinned home whose models file is stale, and the lines from pi-emphasis's to the notice.
+  const pinnedCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => ReadonlyArray<string>]> = [
+    [
+      "follows a link to a regular file",
+      ({ share }) => {
+        writeFileSync(join(share, "models.real"), MODELS);
+        rmSync(join(share, "pi/models"));
+        symlinkSync(join(share, "models.real"), join(share, "pi/models"));
+        return [EMPHASIS_OK, GUARD_OK];
+      },
+    ],
+    [
+      "adds nothing for a folder",
+      ({ share }) => {
+        rmSync(join(share, "pi/models"));
+        mkdirSync(join(share, "pi/models"));
+        return [noProfile(share, "models"), EMPHASIS_OK, GUARD_OK];
+      },
+    ],
+    [
+      "adds nothing for a dangling link",
+      ({ share }) => {
+        rmSync(join(share, "pi/models"));
+        symlinkSync(join(share, "gone"), join(share, "pi/models"));
+        return [noProfile(share, "models"), EMPHASIS_OK, GUARD_OK];
+      },
+    ],
+    [
+      "still reports beside an old Pi and a missing profile file",
+      ({ bin, share }) => {
+        piSays(bin, "version", "pi 0.0\n");
+        rmSync(join(share, "pi/lead.json"));
+        return [noProfile(share, "lead.json"), EMPHASIS_OK, GUARD_OK, STALE_MODELS];
+      },
+    ],
+    [
+      "is not checked without Pi",
+      ({ bin }) => {
+        rmSync(join(bin, "pi"));
+        return ["  missing  pi (bercail bstack setup)"];
+      },
+    ],
+  ];
+  for (const [name, arrange] of pinnedCases) {
+    posixOnly(`bstack's pinned models ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        pinned(home.home, PINS);
+        writeFileSync(join(home.share, "pi/models"), "claude=synthetic/old\n");
+        const lines = arrange(home);
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        const all = yield* TestConsole.logLines;
+        expect(all.slice(-1 - lines.length)).toEqual([...lines, POSIX_UNCHECKED]);
+        expect(exit._tag).toBe(lines.some((line) => /^  (missing|stale)  /.test(line)) ? "Failure" : "Success");
+        expect(all.filter((line) => /synthetic/.test(String(line)))).toEqual([]);
+      }),
+    );
+  }
+
+  // root reads a file of mode 000.
+  it.effect.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "bstack's pinned models are stale when the file cannot be read",
+    () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        pinned(home.home, PINS);
+        writeFileSync(join(home.share, "pi/models"), MODELS);
+        chmodSync(join(home.share, "pi/models"), 0);
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        expect((yield* TestConsole.logLines).slice(-2)).toEqual([STALE_MODELS, POSIX_UNCHECKED]);
+        expect(exit._tag).toBe("Failure");
+      }),
+  );
+
+  posixOnly("a client install does not check bstack's pinned models", () =>
+    Effect.gen(function* () {
+      const home = healthyHome();
+      writeFileSync(join(home.share, "install-mode"), "client\n");
+      pinned(home.home, PINS);
+      writeFileSync(join(home.share, "pi/models"), "x");
+      yield* run.pipe(Effect.provide(host(linux, home.env)));
+      expect(yield* TestConsole.logLines).not.toContain(STALE_MODELS);
+    }),
+  );
 
   posixOnly("a missing jq does not hide a configured statechart skill from the compiled config reader", () =>
     Effect.gen(function* () {

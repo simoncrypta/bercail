@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through bstack's guard summary on Linux and macOS, and config.toml on Windows.
+// Ported through bstack's stale pinned models on Linux and macOS, and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -7,8 +7,8 @@ import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
 import { Env, Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
-import { problems, text, UserConfig } from "../platform/config.ts";
-import { installedState, installSource, shippedBytes } from "../platform/posix/installSource.ts";
+import { modelPin, problems, text, UserConfig } from "../platform/config.ts";
+import { installedState, installSource, readsAs, shippedBytes } from "../platform/posix/installSource.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -148,6 +148,8 @@ const GUARD_WEEK = String.raw`[inputs | fromjson? | objects | select(((.at // ""
        ($top | length), ($top[0] // "" | .[0:120])] | @tsv`;
 // What bstack_guard_week prints for no log or a failed jq.
 const GUARD_ZERO = "0\t0\t0\t\n";
+// _bstack_resolved_text's families, in its order.
+const FAMILIES = ["claude", "fable", "gpt"];
 // lib/bstack.sh's BSTACK_MARKER: a template with it anywhere is bstack's.
 const BSTACK_MARKER = "managed by bercail (bstack)";
 
@@ -498,6 +500,28 @@ const sections = Effect.gen(function* () {
     yield* log(`        (jq . ${file})`);
   });
 
+  // doctor_bstack's stale models, only when config.toml pins all three
+  // families: an automatic pick needs Pi's logins and catalog, not asked here.
+  // Each pin as $(...) reads it, NULs and then the last line breaks dropped.
+  // A U+FFFD from config.toml bytes that were not UTF-8 has no bytes to
+  // compare. Never shows either side.
+  const staleModels = Effect.fn(function* (file: string) {
+    if (Option.isNone(user.records)) {
+      return;
+    }
+    const expected: Array<string> = [];
+    for (const family of FAMILIES) {
+      const pin = modelPin(user.records.value, family);
+      if (!pin || (!user.utf8 && pin.includes("\uFFFD"))) {
+        return;
+      }
+      expected.push(`${family}=${pin}`);
+    }
+    if ((yield* regular(file)) && !(yield* readsAs(file, Buffer.from(expected.join("\n"))))) {
+      yield* fail("  stale  bstack models (a login or model changed since the last deploy; bercail update)");
+    }
+  });
+
   // One banner for both the verdict and the report. Preserve its BOM when
   // decoding; only take a version from UTF-8 text without a NUL. Then the
   // bridge, the Claude login, bstack's deployed profile and its Herdr
@@ -568,6 +592,7 @@ const sections = Effect.gen(function* () {
       yield* deadProviders(paths.bstackState);
       yield* guardWeek(paths.bstackState);
     }
+    yield* staleModels(paths.join(profile, "models"));
   });
 
   // The person's choices: reported, not a failure.

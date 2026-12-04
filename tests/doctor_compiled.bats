@@ -29,13 +29,14 @@ tool() {
 
 # Compare through the Herdr key diagnostics and hints, the canonical skill
 # files, Pi's links to them, the Hyprland binding and bstack's Pi, bridge,
-# Claude login, deployed profile, Herdr templates, dead providers and guard summary. The compiled doctor's
-# last line names the unported checks; out and rc retain its output and status.
+# Claude login, deployed profile, Herdr templates, dead providers and guard summary.
+# With three pins, compare the stale models line too. The compiled doctor's last
+# line names the unported checks; out and rc retain its output and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge |(ok|--)  Claude auth|ok  pi-emphasis |yours  |dead  bstack |ok  guard: |guard  )/ &&
-      !/^        \(jq \. .*\/guard-warnings\.jsonl\)$/ &&
+    awk -v models="${1:-auto}" 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge |(ok|--)  Claude auth|ok  pi-emphasis |yours  |dead  bstack |ok  guard: |guard  )/ &&
+      !/^        \(jq \. .*\/guard-warnings\.jsonl\)$/ && !(models == "pinned" && /^  stale  bstack models /) &&
       index($0, "  missing  bstack " ENVIRON["HOME"] "/.local/share/bercail/pi/") != 1 &&
       index($0, "  missing  bstack " ENVIRON["XDG_CONFIG_HOME"] "/herdr-core/templates/") != 1 { exit }
       { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
@@ -241,6 +242,23 @@ EOF
     "a newer download is hinted, by sort -V past a Number's digits"
   assert_contains "$out" $'restart the Herdr window to apply it\n  hint  Herdr\'s spaces mod changed after 0.1.18; bercail-spaces' \
     "a copy whose Herdr mod moved on follows the update hint, and the others are silent"
+
+  # All three families pinned: the models file, through a link, as $(...) reads both sides.
+  local config="$HOME/.config/bercail/config.toml" models_file="$BATS_TEST_TMPDIR/models"
+  cp "$config" "$BATS_TEST_TMPDIR/config.toml"
+  { printf '[bstack]\nclaude = "synthetic/c\\n"\nfable = "synthetic/f:high"\ngpt = " synthetic/g"\n'
+    cat "$BATS_TEST_TMPDIR/config.toml"; } >"$config"
+  printf 'claude=synthetic/c\nfable=synthetic/f:high\0\ngpt= synthetic/g\n\n' >"$models_file"
+  ln -sf "$models_file" "$HOME/.local/share/bercail/pi/models"
+  same_as_bash pinned
+  assert_eq 0 "$rc" "models that match the pins pass"
+  printf 'claude=synthetic/c\nfable=synthetic/f:high\ngpt= synthetic/g\r\n' >"$models_file"
+  same_as_bash pinned
+  assert_eq 1 "$rc" "models that differ from the pins fail"
+  assert_contains "$out" $'the last 7 days\n  stale  bstack models (a login or model changed since the last deploy; bercail update)\n  unchecked  ' \
+    "a CR is no line break to drop, and the stale line follows the guard's week"
+  [[ "$out" != *synthetic* ]] || fail "no pin or models text is shown"
+  cp "$BATS_TEST_TMPDIR/config.toml" "$config"
 
   # A folder, a dangling link and a gone file are not deployed; a link to a file is.
   local share="$HOME/.local/share/bercail/pi"

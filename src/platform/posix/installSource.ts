@@ -60,6 +60,43 @@ const same = async (a: Buffer, b: Buffer) => {
   }
 };
 
+// $(<PATH) == TEXT, TEXT holding no NUL and not ending in a line break: the
+// file's bytes less NULs must be TEXT and then only line breaks. Read a block
+// at a time, so a huge file costs no more memory.
+const reads = async (path: Buffer, text: Buffer) => {
+  let file: FileHandle | undefined;
+  try {
+    file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    if (!(await file.stat()).isFile()) {
+      return false;
+    }
+    const buf = Buffer.alloc(CHUNK);
+    let at = 0;
+    for (;;) {
+      const n = await fill(file, buf);
+      for (let i = 0; i < n; i++) {
+        const byte = buf[i];
+        if (byte === 0) {
+          continue;
+        }
+        if (byte !== (at < text.length ? text[at] : 0x0a)) {
+          return false;
+        }
+        at++;
+      }
+      if (n < CHUNK) {
+        return at >= text.length;
+      }
+    }
+  } finally {
+    await file?.close();
+  }
+};
+
+// A file that cannot be opened, read or closed reads as something else.
+export const readsAs = (path: string, text: Buffer) =>
+  Effect.promise(() => reads(Buffer.from(path), text).catch(() => false));
+
 // The tree the installed files came from, or none. DATA is bercail's share
 // folder, where source-path and a curl install's release are.
 export const installSource = Effect.fn(function* (data: string) {
