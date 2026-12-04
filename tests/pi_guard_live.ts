@@ -51,9 +51,10 @@ delete env.BERCAIL_CONFIG;
 
 function runPi(
   cwd: string,
-  commands: string[],
+  commands: (string | null)[],
   extra: NodeJS.ProcessEnv = {},
   guard = resolve(root, "bstack/pi/extensions/guard.ts"),
+  more: string[] = [],
 ) {
   const args = [
     "--offline",
@@ -71,6 +72,7 @@ function runPi(
     resolve(root, "tests/pi_guard_provider.ts"),
     "--model",
     "fake-guard/model",
+    ...more,
     "Do the git work.",
   ];
   const result = spawnSync(pi, args, {
@@ -255,11 +257,33 @@ try {
   assert.match(result.stdout, /printing the environment/, dsOut);
   assert.match(result.stdout, /op shim alone/, dsOut);
   assert.match(result.stdout, /listing the vault/, dsOut);
+  // Herdr's native resume runs bercail-desk-agent --resume, which reopens the desk's
+  // transcript with --session: the resumed Pi gets the shim again. The provider counts
+  // the transcript's replies, so the check goes after them.
+  const dsSessions = join(
+    dir,
+    "agent/sessions",
+    readdirSync(join(dir, "agent/sessions")).find((name) => name.includes("ds-repo"))!,
+  );
+  const transcript = join(dsSessions, readdirSync(dsSessions)[0]!);
+  const replies = readFileSync(transcript, "utf8")
+    .split("\n")
+    .filter((line) => line && JSON.parse(line).message?.role === "assistant").length;
+  result = runPi(
+    ds,
+    [...Array<null>(replies).fill(null), "printf 'op-is=%s\\n' \"$(command -v op)\"; op whoami"],
+    withOp,
+    guard,
+    ["--session", transcript],
+  );
+  const resumedOut = `stdout: ${result.stdout}\nstderr: ${result.stderr}`;
+  assert.match(result.stdout, new RegExp(`op-is=${profile}/op-shim/op`), resumedOut);
+  assert.match(result.stdout, /op-got-token/, resumedOut);
   const sessions = (folder: string): string[] =>
     readdirSync(folder, { withFileTypes: true }).flatMap((entry) =>
       entry.isDirectory() ? sessions(join(folder, entry.name)) : [readFileSync(join(folder, entry.name), "utf8")],
     );
-  for (const text of [result.stdout, result.stderr, ...sessions(join(dir, "agent"))])
+  for (const text of [dsOut, resumedOut, ...sessions(join(dir, "agent"))])
     assert.equal(text.includes(token), false, "the token reached Pi's output or its session files");
   result = runPi(
     ds,
@@ -270,7 +294,7 @@ try {
   assert.match(result.stdout, new RegExp(`op-is=${fakeBin}/op`), `stdout: ${result.stdout}`);
   assert.doesNotMatch(result.stdout, /op-got-token/, `stdout: ${result.stdout}`);
   console.log(
-    "PASS: real Pi in a repo with a desk secret: op got the token through the shim, the shell and session never did, and the judge had no shim",
+    "PASS: real Pi in a repo with a desk secret: op got the token through the shim, also on the reopened session, the shell and session never did, and the judge had no shim",
   );
 } catch (error) {
   console.error(`Artifacts: ${dir}`);
