@@ -46,3 +46,17 @@ export const variant = (rows: Catalog["rows"], model: string, effort: string) =>
   }
   return best;
 };
+
+// _bstack_pi_known: grep -qxF matches any whole id in the catalog's bytes.
+// Don't guess lost bytes or interpret a model as grep options.
+export const known = (rows: Catalog["rows"], model: string, lossy: boolean) => {
+  if (rows.length === 0) {
+    return true;
+  }
+  const id = model.split("#", 1)[0].replace(/:(?:off|minimal|low|medium|high|xhigh|max)$/, "");
+  if (lossy || id.startsWith("-")) {
+    return undefined;
+  }
+  const patterns = new Set(id.split("\n").map((line) => Buffer.from(line).toString("latin1")));
+  return rows.some((row) => patterns.has(row.id));
+};

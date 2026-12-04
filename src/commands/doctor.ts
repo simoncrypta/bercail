@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through bstack's stale models on Linux and macOS, and config.toml on Windows.
+// Ported through doctor_bstack on Linux and macOS, and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -10,7 +10,7 @@ import { Env, Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platfo
 import { bstackValue, problems, text, UserConfig } from "../platform/config.ts";
 import { installedState, installSource, readsAs, shippedBytes } from "../platform/posix/installSource.ts";
 import type { Catalog } from "../bstack.ts";
-import { catalog, releases, variant } from "../bstack.ts";
+import { catalog, known, releases, variant } from "../bstack.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -151,7 +151,14 @@ const GUARD_WEEK = String.raw`[inputs | fromjson? | objects | select(((.at // ""
 // What bstack_guard_week prints for no log or a failed jq.
 const GUARD_ZERO = "0\t0\t0\t\n";
 // _bstack_resolved_text's families, in its order.
-const FAMILIES = ["claude", "fable", "gpt"];
+const FAMILIES = ["claude", "fable", "gpt"] as const;
+type Family = (typeof FAMILIES)[number];
+const isFamily = (spec: string): spec is Family => FAMILIES.some((family) => family === spec);
+// _bstack_pi_providers: the Pi providers behind a family, in login order.
+type Provider = "claude-bridge" | "openai" | "openai-codex";
+const providers = (family: Family): ReadonlyArray<Provider> =>
+  family === "gpt" ? ["openai", "openai-codex"] : ["claude-bridge"];
+const LOGIN = { claude: "claude auth login", gpt: "/login openai (inside pi)" };
 // _bstack_pi_connected_ids's verdict on pi auth check --json.
 const PI_READY = '.status == "ready"';
 // lib/bstack.sh's BSTACK_MARKER: a template with it anywhere is bstack's.
@@ -224,9 +231,10 @@ const sections = Effect.gen(function* () {
   // value of another type still counts, less the line breaks $(...) drops.
   const setting = (section: string, key: string) =>
     Option.isSome(user.records) ? text(user.records.value, [section], key)?.replace(/\n+$/, "") : undefined;
-  let failed = false;
+  // A count, so doctor_bstack can tell its own failures from earlier ones.
+  let failures = 0;
   const fail = (line: string) => {
-    failed = true;
+    failures++;
     return log(line);
   };
   const readable = (file: string) =>
@@ -314,7 +322,7 @@ const sections = Effect.gen(function* () {
       // toString keeps a leading BOM, as bash does.
       return yield* fail(`${prefix}${src.toString()})`);
     }
-    failed = true;
+    failures++;
     const stdio = yield* Stdio.Stdio;
     // endOnDone false: the line ends doctor's stdout no more than a log does.
     yield* Stream.make(prefix, src, ")\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
@@ -483,10 +491,14 @@ const sections = Effect.gen(function* () {
   // bstack_resolve_model's automatic pick: the newest plain release of a
   // family whose login is ready, GPT's from each ready provider in turn, with
   // its variant. Only verdicts and the catalog's rows are kept.
-  const automatic = Effect.fn(function* (family: string, pi: string, listing: Effect.Effect<Catalog>, effort: string) {
-    for (const provider of family === "gpt" ? ["openai", "openai-codex"] : ["claude-bridge"]) {
-      const ready = provider === "claude-bridge" ? claudeReady : piReady(pi, provider);
-      if (!(yield* ready)) {
+  const automatic = Effect.fn(function* (
+    family: Family,
+    ready: (provider: Provider) => Effect.Effect<boolean, never, Env>,
+    listing: Effect.Effect<Catalog>,
+    effort: string,
+  ) {
+    for (const provider of providers(family)) {
+      if (!(yield* ready(provider))) {
         continue;
       }
       const { rows } = yield* listing;
@@ -555,35 +567,41 @@ const sections = Effect.gen(function* () {
     yield* log(`        (jq . ${file})`);
   });
 
-  // doctor_bstack's stale models: each family's pin, else its automatic pick,
-  // asking Pi and Claude only for a regular models file. Each pin as $(...)
-  // reads it, NULs and then the last line breaks dropped. A U+FFFD from
-  // config.toml bytes that were not UTF-8 has no bytes to compare. Never
-  // shows either side.
-  const staleModels = Effect.fn(function* (file: string, pi: string, listing: Effect.Effect<Catalog>) {
-    const records = Option.getOrElse(user.records, () => []);
-    const pins = FAMILIES.map((family) => bstackValue(records, family));
-    if (!(yield* regular(file)) || pins.some((pin) => !user.utf8 && pin?.includes("\uFFFD"))) {
-      return;
+  // A replacement character from lossy TOML decoding has no known bytes to compare or print.
+  const records = Option.getOrElse(user.records, () => []);
+  const value = (key: string) => bstackValue(records, key) ?? "";
+  const lossy = (text: string) => !user.utf8 && text.includes("\uFFFD");
+
+  // False when the file comparison is inconclusive. Never prints either side.
+  const staleModels = Effect.fn(function* (
+    file: string,
+    model: (family: Family) => Effect.Effect<string, never, Env>,
+    ambiguous: boolean,
+  ) {
+    const pins = FAMILIES.map(value);
+    if (!(yield* regular(file)) || (pins.includes("") && ambiguous)) {
+      return true;
     }
-    if (pins.some((pin) => !pin) && ambiguousEnv(yield* (yield* Env).vars)) {
-      return;
+    if (pins.some(lossy)) {
+      yield* log("  unchecked  bstack models: config.toml's bytes are not UTF-8");
+      return false;
     }
-    const effort = bstackValue(records, "effort") || "high";
     const expected: Array<string> = [];
-    for (const [i, family] of FAMILIES.entries()) {
-      expected.push(`${family}=${pins[i] || (yield* automatic(family, pi, listing, effort))}`);
+    for (const family of FAMILIES) {
+      expected.push(`${family}=${yield* model(family)}`);
     }
     if (!(yield* readsAs(file, Buffer.from(expected.join("\n"))))) {
       yield* fail("  stale  bstack models (a login or model changed since the last deploy; bercail update)");
     }
+    return true;
   });
 
   // One banner for both the verdict and the report. Preserve its BOM when
   // decoding; only take a version from UTF-8 text without a NUL. Then the
   // bridge, the Claude login, bstack's deployed profile and its Herdr
-  // templates, old Pi or not.
+  // templates, old Pi or not, then its models and logins.
   const bstackPi = Effect.fn(function* (dir: string) {
+    const before = failures;
     const pi = yield* found("pi");
     if (pi === undefined) {
       return yield* fail("  missing  pi (bercail bstack setup)");
@@ -658,7 +676,54 @@ const sections = Effect.gen(function* () {
       yield* deadProviders(paths.bstackState);
       yield* guardWeek(paths.bstackState);
     }
-    yield* staleModels(paths.join(profile, "models"), pi, listing);
+    // One answer per login and per family's model, for the stale file and
+    // the verdicts after it, as bstack_load_state keeps them.
+    const answers = {
+      "claude-bridge": claudeReady,
+      openai: yield* Effect.cached(piReady(pi, "openai")),
+      "openai-codex": yield* Effect.cached(piReady(pi, "openai-codex")),
+    };
+    const ready = (provider: Provider) => answers[provider];
+    const effort = value("effort") || "high";
+    const pick = (family: Family) =>
+      Effect.cached(value(family) === "" ? automatic(family, ready, listing, effort) : Effect.succeed(value(family)));
+    const picks = { claude: yield* pick("claude"), fable: yield* pick("fable"), gpt: yield* pick("gpt") };
+    const model = (family: Family) => picks[family];
+    const ambiguous = ambiguousEnv(yield* (yield* Env).vars);
+    let unsure = !(yield* staleModels(paths.join(profile, "models"), model, ambiguous));
+    if (ambiguous) {
+      return yield* log("  unchecked  bstack logins and models: this environment cannot reach Pi unchanged");
+    }
+    let any = false;
+    for (const family of ["claude", "gpt"] as const) {
+      if (Option.isNone(yield* Effect.findFirst(providers(family), ready))) {
+        yield* log(`  --  bstack ${family}: not logged in (${LOGIN[family]})`);
+        continue;
+      }
+      any = true;
+      const id = yield* model(family);
+      const listed = id === "" || known((yield* listing).rows, id, lossy(id));
+      if (listed === false) {
+        yield* fail(`  unknown  bstack ${family} model ${id} is not in pi --list-models`);
+      } else if (listed === undefined) {
+        unsure = true;
+        yield* log(`  unchecked  bstack ${family} model: doctor cannot compare it with pi --list-models`);
+      }
+    }
+    if (!any) {
+      yield* fail("  missing  bstack login: none of Claude Code, openai is ready in Pi");
+    }
+    if (failures > before || unsure) {
+      return;
+    }
+    // bstack_role_model lead: a family falls back to Claude's model, grok from
+    // older configs means the default, and anything else is a Pi model id.
+    const configured = value("lead");
+    const spec = !configured || configured === "grok" ? "claude" : configured;
+    const lead = isFamily(spec) ? (yield* model(spec)) || (yield* model("claude")) : spec;
+    yield* lossy(lead)
+      ? log("  unchecked  bstack lead model: config.toml's bytes are not UTF-8")
+      : log(`  ok  bstack (lead=${lead.replace("#", ":")})`);
   });
 
   // The person's choices: reported, not a failure.
@@ -867,7 +932,7 @@ const sections = Effect.gen(function* () {
     yield* log(
       `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app and " : ""}the backend: not in this build yet`,
     );
-    return failed;
+    return failures > 0;
   }
 
   yield* log(`bercail doctor (v${manifest.version})`);
@@ -928,9 +993,9 @@ const sections = Effect.gen(function* () {
     yield* bstackPi(paths.piAgent);
   }
   yield* log(
-    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack" : "the rest of bstack"}, desks, Entire and routines: not in this build yet`,
+    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, " : ""}desks, Entire and routines: not in this build yet`,
   );
-  return failed;
+  return failures > 0;
 });
 
 export const doctor = Command.make("doctor", {}, () =>

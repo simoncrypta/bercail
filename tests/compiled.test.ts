@@ -27,6 +27,7 @@ import { ChildProcessSpawner } from "effect/process";
 import { TestConsole } from "effect/testing";
 import deps from "../lib/deps.json" with { type: "json" };
 import manifest from "../manifest.json" with { type: "json" };
+import { catalog, known } from "../src/bstack.ts";
 import { bercail } from "../src/cli.ts";
 import { bstackProfileFiles } from "../src/commands/doctor.ts";
 import {
@@ -408,7 +409,7 @@ it("names the Linux distro by os-release's ID, linux without one, unknown with n
 describe("doctor", () => {
   const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
-  const POSIX_UNCHECKED = "  unchecked  the rest of bstack, desks, Entire and routines: not in this build yet";
+  const POSIX_UNCHECKED = "  unchecked  desks, Entire and routines: not in this build yet";
   // doctor_bstack's Pi line for the healthy home, at the packaged minimum, and
   // for a pi older than _bstack_pi_version_ok's minimum.
   const PI_MIN = deps.find((dep) => dep.name === "pi")!.min!;
@@ -426,6 +427,19 @@ describe("doctor", () => {
   const EMPHASIS_OK = `  ok  pi-emphasis ${deps.find((dep) => dep.name === "pi-emphasis")!.known!.slice(0, 12)} (reply pills and icons)`;
   // doctor_bstack's guard line for a week with no guard events.
   const GUARD_OK = "  ok  guard: no warnings or refusals in the last 7 days";
+  // doctor_bstack's verdicts for the healthy home: only OpenAI is ready, and
+  // a section that failed nothing of its own names Claude's pin as the lead.
+  const NO_CLAUDE = "  --  bstack claude: not logged in (claude auth login)";
+  const NO_GPT = "  --  bstack gpt: not logged in (/login openai (inside pi))";
+  const NO_LOGIN = "  missing  bstack login: none of Claude Code, openai is ready in Pi";
+  const LEAD_OK = "  ok  bstack (lead=synthetic/c)";
+  const verdicts = (ok = true) => [NO_CLAUDE, ...(ok ? [LEAD_OK] : [])];
+  const led = (model: string) => [NO_CLAUDE, `  ok  bstack (lead=${model})`];
+  // After NO_CLAUDE when every jq -e fails: no login is ready.
+  const NONE_READY = [NO_GPT, NO_LOGIN];
+  // Earlier sections keep their own order and exit checks, without re-testing the login summary.
+  const fixtureVerdict = (line: unknown) => [NO_CLAUDE, NO_GPT, NO_LOGIN, LEAD_OK].includes(String(line));
+  const earlier = TestConsole.logLines.pipe(Effect.map((lines) => lines.filter((line) => !fixtureVerdict(line))));
   const noProfile = (share: string, rel: string) => `  missing  bstack ${share}/pi/${rel} (bercail update)`;
   // doctor_bstack's Herdr role templates, in its order; bstack-builder-fable is optional.
   const TEMPLATES = ["bstack-builder.md", "bstack-judge.md", "bstack-autopilot.md"];
@@ -455,6 +469,7 @@ describe("doctor", () => {
       (line) =>
         line !== PI_OK &&
         line !== GUARD_OK &&
+        !fixtureVerdict(line) &&
         !/^  ((ok|missing|stale|warning)  skill |(ok|missing)  bridge |(ok|--)  Claude auth|ok  pi-emphasis )/.test(
           String(line),
         ),
@@ -597,6 +612,7 @@ describe("doctor", () => {
     );
     piSays(bin, "version", `${PI_MIN}\n`);
     piSays(bin, "models", "provider  model\nclaude-bridge  claude-opus\n");
+    piSays(bin, "auth-openai", '{"status":"ready"}\n');
     writeFileSync(join(bin, "sort"), '#!/bin/sh\ncommand -p sort "$@"\n', { mode: 0o755 });
     writeFileSync(join(home, ".zshrc"), "# >>> bercail\n");
     writeFileSync(join(home, ".config/bercail/config.toml"), `[layout]\nreview = "hunk"\n${PINS}`);
@@ -1337,7 +1353,7 @@ esac
       updates(home, undefined, "herdr-app 0.1.9\n", undefined);
       movedOn(home.herdr);
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-      expect((yield* TestConsole.logLines).slice(-7 - 2 * SKILL_IDS.length)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-9 - 2 * SKILL_IDS.length)).toEqual([
         older("pane", "0.1.9"),
         ...SKILL_IDS.map(notCompared),
         ...SKILL_IDS.map((id) => notOurs(home.pi, id)),
@@ -1346,6 +1362,7 @@ esac
         CLAUDE_NONE,
         EMPHASIS_OK,
         GUARD_OK,
+        ...verdicts(),
         POSIX_UNCHECKED,
       ]);
       expect(exit._tag).toBe("Success");
@@ -1413,13 +1430,14 @@ esac
         writeFileSync(home.helper, "");
         const lines = skillLines(home.skills, arrange(home));
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(canonical(yield* TestConsole.logLines).slice(-6 - SKILL_IDS.length)).toEqual([
+        expect(canonical(yield* TestConsole.logLines).slice(-8 - SKILL_IDS.length)).toEqual([
           ...lines,
           PI_OK,
           BRIDGE_OK,
           CLAUDE_NONE,
           EMPHASIS_OK,
           GUARD_OK,
+          ...verdicts(),
           POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(lines.some((line) => !line.startsWith("  ok  ")) ? "Failure" : "Success");
@@ -1550,13 +1568,14 @@ esac
         const differ = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-6 - SKILL_IDS.length)).toEqual([
+        expect(lines.slice(-8 - SKILL_IDS.length)).toEqual([
           ...SKILL_IDS.map((id) => differ[id] ?? notOurs(home.pi, id)),
           PI_OK,
           BRIDGE_OK,
           CLAUDE_NONE,
           EMPHASIS_OK,
           GUARD_OK,
+          ...verdicts(),
           POSIX_UNCHECKED,
         ]);
         // A missing link fails doctor beside any other failure; a warning does not.
@@ -1595,7 +1614,7 @@ esac
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const ids = statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
         // Every canonical skill before any of Pi's links.
-        expect((yield* TestConsole.logLines).slice(-6 - 2 * ids.length)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-8 - 2 * ids.length)).toEqual([
           ...ids.map((id) =>
             id === "statechart" ? `  missing  skill statechart at ${skills}/statechart` : notCompared(id),
           ),
@@ -1605,6 +1624,7 @@ esac
           CLAUDE_NONE,
           EMPHASIS_OK,
           GUARD_OK,
+          ...verdicts(),
           POSIX_UNCHECKED,
         ]);
       }),
@@ -1770,7 +1790,7 @@ esac
         const templates = existsSync(join(home.bin, "grep"))
           ? []
           : TEMPLATES.map((name) => yours(home.templates, name));
-        expect(lines.slice(-8 - templates.length)).toEqual([
+        expect(lines.slice(-10 - templates.length)).toEqual([
           ...(line === undefined ? [notOurs(home.pi, "unit-testing")] : []),
           notOurs(home.pi, "describe"),
           ...(line === undefined ? [] : [line]),
@@ -1780,6 +1800,7 @@ esac
           EMPHASIS_OK,
           ...templates,
           GUARD_OK,
+          ...verdicts(),
           POSIX_UNCHECKED,
         ]);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
@@ -1817,8 +1838,12 @@ esac
   // pi --version prints OUT, and ERR on stderr, and exits STATUS.
   const piPrints = (bin: string, out: string | Uint8Array, err = "", status = 0) =>
     piSays(bin, "version", out, err, status);
-  // pi's argv when it lists the bridge's models after --version.
-  const LISTED = `--version\n--offline\n-e\n${PIN}\n--list-models\n`;
+  // pi's argv when it lists the bridge's models after --version, then when
+  // the healthy home's verdicts also ask for the OpenAI login.
+  const LIST = `--offline\n-e\n${PIN}\n--list-models\n`;
+  const LISTED = `--version\n${LIST}`;
+  const auth = (provider: string) => `auth\ncheck\n--provider\n${provider}\n--no-refresh\n--json\n`;
+  const ASKED = LISTED + auth("openai");
   // Name, what each home gets, and the Pi line before the notice; any but ok fails doctor.
   const piCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => void, string]> = [
     [
@@ -1888,18 +1913,20 @@ esac
         writeFileSync(home.helper, "");
         arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-7)).toEqual([
+        const ok = line.startsWith("  ok  ");
+        expect((yield* TestConsole.logLines).slice(ok ? -9 : -8)).toEqual([
           notOurs(home.pi, "describe"),
           line,
           BRIDGE_OK,
           CLAUDE_NONE,
           EMPHASIS_OK,
           GUARD_OK,
+          ...verdicts(ok),
           POSIX_UNCHECKED,
         ]);
-        expect(exit._tag).toBe(line.startsWith("  ok  ") ? "Success" : "Failure");
+        expect(exit._tag).toBe(ok ? "Success" : "Failure");
         // One --version run, for both the verdict and the line; an old Pi's bridge is still checked.
-        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(LISTED);
+        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(ASKED);
       }),
     );
   }
@@ -1924,12 +1951,13 @@ esac
       const full = healthyHome();
       writeFileSync(full.helper, "");
       yield* run.pipe(Effect.provide(host(macos, full.env)));
-      expect((yield* TestConsole.logLines).slice(-6)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-8)).toEqual([
         PI_OK,
         BRIDGE_OK,
         CLAUDE_NONE,
         EMPHASIS_OK,
         GUARD_OK,
+        ...verdicts(),
         POSIX_UNCHECKED,
       ]);
       const client = healthyHome();
@@ -2054,17 +2082,24 @@ esac
         const env: Record<string, string> = { ...home.env, ...arrange(home) };
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-6)).toEqual([
+        // Without jq no login is ready, and Pi is not asked.
+        const jq = existsSync(join(home.bin, "jq"));
+        const tail = jq ? verdicts(ok) : [NO_CLAUDE, ...NONE_READY];
+        expect(lines.slice(-6 - tail.length)).toEqual([
           PI_OK,
           ok ? BRIDGE_OK : BRIDGE_MISSING,
           CLAUDE_NONE,
           EMPHASIS_OK,
           GUARD_OK,
+          ...tail,
           POSIX_UNCHECKED,
         ]);
         expect(lines.filter((line) => /secret|claude-opus/.test(String(line)))).toEqual([]);
-        expect(exit._tag).toBe(ok ? "Success" : "Failure");
-        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(listed ? LISTED : "--version\n");
+        expect(exit._tag).toBe(ok && jq ? "Success" : "Failure");
+        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(
+          // Unlisted for the bridge, the catalog waits for GPT's verdict.
+          listed ? ASKED : `--version\n${jq ? auth("openai") + LIST : ""}`,
+        );
         const dir = env.PI_CODING_AGENT_DIR ?? `${home.home}/.pi/agent`;
         if (existsSync(join(home.bin, "jq"))) {
           const args = readFileSync(join(home.bin, "jq.argv"), "utf8").trimEnd().split("\n");
@@ -2166,12 +2201,12 @@ esac
           { mode: 0o755 },
         );
         // The real jq judges claude's stdout, its argv and stdin logged; the
-        // other checks keep the stand-in's yes.
+        // other checks, OpenAI's login among them, keep the stand-in's yes.
         const real = execFileSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).trim();
         symlinkSync(real, join(bin, "jq.real"));
         writeFileSync(
           join(bin, "jq"),
-          `#!/bin/sh\ncase "$#:$1" in 2:-e) printf '%s\\n' "$@" >"$0.argv"; cat >"$0.stdin"; exec "$0.real" "$@" <"$0.stdin";; esac\n`,
+          `#!/bin/sh\ncase "$#:$1:$2" in 2:-e:*loggedIn*) printf '%s\\n' "$@" >"$0.argv"; cat >"$0.stdin"; exec "$0.real" "$@" <"$0.stdin";; esac\n`,
         );
         const starts = arrange(home) !== false;
         // bercail's environment: synthetic, with PATH for the stand-in's shell.
@@ -2188,7 +2223,7 @@ esac
           Effect.provide(host(linux, home.env)),
         );
         const exit = yield* Effect.exit(doctor);
-        const lines = [...(yield* TestConsole.logLines)];
+        const lines = yield* earlier;
         expect(lines.slice(-4)).toEqual([line, EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
         expect(lines.filter((text) => /synthetic|example\.invalid/.test(String(text)))).toEqual([]);
         expect(vars).toMatchObject({ ANTHROPIC_API_KEY: "synthetic-key", ANTHROPIC_AUTH_TOKEN: "" });
@@ -2226,7 +2261,14 @@ esac
           Effect.provideService(Env, Env.of({ vars: Effect.succeed({ [key]: value }) })),
           Effect.provide(host(linux, home.env)),
         );
-        expect((yield* TestConsole.logLines).slice(-4)).toEqual([CLAUDE_NONE, EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
+        // Nor are the logins and models behind the verdicts.
+        expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+          CLAUDE_NONE,
+          EMPHASIS_OK,
+          GUARD_OK,
+          "  unchecked  bstack logins and models: this environment cannot reach Pi unchanged",
+          POSIX_UNCHECKED,
+        ]);
         expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(LISTED);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
       }),
@@ -2319,7 +2361,7 @@ esac
         writeFileSync(home.helper, "");
         const { env = {}, lines } = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
-        const all = yield* TestConsole.logLines;
+        const all = yield* earlier;
         expect(all.slice(-2 - lines.length)).toEqual([...lines, GUARD_OK, POSIX_UNCHECKED]);
         expect(exit._tag).toBe(lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
       }),
@@ -2338,11 +2380,12 @@ esac
         }
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         // Deployed, so only the models it cannot read are stale.
-        expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-6)).toEqual([
           CLAUDE_NONE,
           EMPHASIS_OK,
           GUARD_OK,
           STALE_MODELS,
+          ...verdicts(false),
           POSIX_UNCHECKED,
         ]);
       }),
@@ -2472,7 +2515,7 @@ esac
         writeFileSync(home.helper, "");
         const { env = {}, lines } = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
-        const all = yield* TestConsole.logLines;
+        const all = yield* earlier;
         const tail = existsSync(join(home.bin, "pi")) ? [GUARD_OK, POSIX_UNCHECKED] : [POSIX_UNCHECKED];
         expect(all.slice(-tail.length - lines.length)).toEqual([...lines, ...tail]);
         expect(exit._tag).toBe(lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
@@ -2779,7 +2822,7 @@ esac
           writeFileSync(join(state, logName), log);
         }
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
-        const all = yield* TestConsole.logLines;
+        const all = yield* earlier;
         expect(all.slice(-1 - lines.length)).toEqual([...lines, POSIX_UNCHECKED]);
         expect(exit._tag).toBe(fails || lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
         expect(all.filter((line) => /synthetic|jq:/.test(String(line)))).toEqual([]);
@@ -2803,8 +2846,9 @@ esac
       join(home, ".config/bercail/config.toml"),
       Buffer.concat([Buffer.from('[layout]\nreview = "hunk"\n'), Buffer.from(config)]),
     );
-  // Name, config.toml, the deployed models file, and whether doctor calls it stale.
-  const modelCases: ReadonlyArray<[string, string | Buffer, string | Buffer, boolean]> = [
+  // Name, config.toml, the deployed models file, whether doctor calls it
+  // stale, and the verdicts unless the healthy home's.
+  const modelCases: ReadonlyArray<[string, string | Buffer, string | Buffer, boolean, ReadonlyArray<string>?]> = [
     ["passes the three pins in order, its line breaks at the end dropped", PINS, `${MODELS}\n`, false],
     [
       "drops NULs anywhere, then every line break at the end",
@@ -2817,12 +2861,14 @@ esac
       '[bstack]\nclaude = "a\\nb\\n\\n"\nfable = 5\ngpt = " synthetic "\n',
       "claude=a\nb\nfable=5\ngpt= synthetic ",
       false,
+      led("a\nb"),
     ],
     [
       "drops NUL in an array pin before jq would encode its elements, preserving literal escape text",
       '[bstack]\nclaude = ["x\0y",\'\\u0000\']\nfable = "f"\ngpt = "g"\n',
       'claude=["xy","\\\\u0000"]\nfable=f\ngpt=g',
       false,
+      led('["xy","\\\\u0000"]'),
     ],
     [
       "rejects the JSON escape spelling of a physical NUL in an array pin",
@@ -2842,6 +2888,7 @@ esac
       '[bstack]\nclaude = "c"\nfable = "f"\ngpt = "g\ufffd"\n',
       "claude=c\nfable=f\ngpt=g\ufffd\n",
       false,
+      led("c"),
     ],
     [
       "compares bytes, not their decoding",
@@ -2856,6 +2903,7 @@ esac
       Buffer.from(PINS.replace("synthetic/g", "g\xff"), "latin1"),
       "x",
       false,
+      ["  unchecked  bstack models: config.toml's bytes are not UTF-8", NO_CLAUDE],
     ],
     [
       "still checks pins with no U+FFFD in a config.toml that is not UTF-8",
@@ -2864,7 +2912,7 @@ esac
       true,
     ],
   ];
-  for (const [name, config, models, stale] of modelCases) {
+  for (const [name, config, models, stale, after = verdicts(!stale)] of modelCases) {
     posixOnly(`bstack's pinned models ${name}`, () =>
       Effect.gen(function* () {
         const home = healthyHome();
@@ -2873,14 +2921,15 @@ esac
         writeFileSync(join(home.share, "pi/models"), models);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const all = yield* TestConsole.logLines;
-        const tail = [EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), POSIX_UNCHECKED];
+        const tail = [EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), ...after, POSIX_UNCHECKED];
         expect(all.slice(-tail.length)).toEqual(tail);
         expect(exit._tag).toBe(stale ? "Failure" : "Success");
-        expect(all.filter((line) => /synthetic|claude=/.test(String(line)))).toEqual([]);
-        // No probe of Pi's logins or catalog beyond the version and the bridge.
-        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(
-          `--version\n--offline\n-e\n${PIN}\n--list-models\n`,
+        // Only the lead's line names a pin.
+        expect(all.filter((line) => !after.includes(String(line)) && /synthetic|claude=/.test(String(line)))).toEqual(
+          [],
         );
+        // No probe of Pi's logins or catalog beyond the version, the bridge and the verdicts' one login.
+        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(ASKED);
       }),
     );
   }
@@ -2937,7 +2986,7 @@ esac
         writeFileSync(join(home.share, "pi/models"), "claude=synthetic/old\n");
         const lines = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        const all = yield* TestConsole.logLines;
+        const all = yield* earlier;
         expect(all.slice(-1 - lines.length)).toEqual([...lines, POSIX_UNCHECKED]);
         expect(exit._tag).toBe(lines.some((line) => /^  (missing|stale)  /.test(line)) ? "Failure" : "Success");
         expect(all.filter((line) => /synthetic/.test(String(line)))).toEqual([]);
@@ -2956,7 +3005,7 @@ esac
         writeFileSync(join(home.share, "pi/models"), MODELS);
         chmodSync(join(home.share, "pi/models"), 0);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-2)).toEqual([STALE_MODELS, POSIX_UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual([STALE_MODELS, ...verdicts(false), POSIX_UNCHECKED]);
         expect(exit._tag).toBe("Failure");
       }),
   );
@@ -2994,13 +3043,12 @@ openai-codex gpt-6.11-astra 1 1 yes`;
   const CODEX = "openai-codex/gpt-6.11-astra";
   const READY = '{"status":"ready","token":"synthetic-secret"}\n';
   const NOT_READY = '{"status":"missing","token":"synthetic-secret"}\n';
-  const LIST = `--offline\n-e\n${PIN}\n--list-models\n`;
-  const auth = (provider: string) => `auth\ncheck\n--provider\n${provider}\n--no-refresh\n--json\n`;
   const resolved = (claude: string, fable: string, gpt: string) => `claude=${claude}\nfable=${fable}\ngpt=${gpt}`;
   const NONE = resolved("", "", "");
   const BEST = resolved(`${OPUS}#high`, FABLE, `${ASTRA}#high`);
-  // Pi's argv after --version, the lines from the Claude login's to pi-emphasis's, and whether doctor fails anyway.
-  type Auto = { argv?: string; lines?: ReadonlyArray<string>; fails?: boolean };
+  // Pi's argv after --version, the lines from the Claude login's to pi-emphasis's,
+  // the verdicts before the lead's line, and whether doctor fails anyway.
+  type Auto = { argv?: string; lines?: ReadonlyArray<string>; verdicts?: ReadonlyArray<string>; fails?: boolean };
   type Home = ReturnType<typeof healthyHome>;
   const loggedOut = (bin: string) => writeFileSync(join(bin, "claude.out"), '{"loggedIn":false}');
   const configured = (bstack: string) => (home: Home) => pinned(home.home, `[bstack]\n${bstack}`);
@@ -3032,15 +3080,18 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         loggedOut(bin);
         piSays(bin, "auth-openai", READY, "", 1);
         piSays(bin, "auth-openai-codex", `${NOT_READY}${READY}`);
-        return { argv: LIST + auth("openai") + auth("openai-codex"), lines: [CLAUDE_NONE] };
+        return { argv: LIST + auth("openai") + auth("openai-codex"), lines: [CLAUDE_NONE], verdicts: [NO_CLAUDE] };
       },
       resolved("", "", `${CODEX}#high`),
     ],
     [
-      "asks no GPT login for a pinned GPT, and picks for a pin $(...) leaves empty",
+      "asks GPT's login only for its verdict on a pinned GPT, and picks for a pin $(...) leaves empty",
       (home) => {
         configured('gpt = "pinned/g#low"\nfable = "\\n"\n')(home);
-        return { argv: LIST };
+        return {
+          argv: LIST + auth("openai"),
+          verdicts: ["  unknown  bstack gpt model pinned/g#low is not in pi --list-models"],
+        };
       },
       resolved(`${OPUS}#high`, FABLE, "pinned/g#low"),
     ],
@@ -3051,7 +3102,11 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         piSays(bin, "auth-openai", NOT_READY);
         piSays(bin, "auth-openai-codex", READY, "", 1);
         piSettings(join(home, ".pi/agent"), "{}");
-        return { argv: auth("openai") + auth("openai-codex"), lines: [BRIDGE_MISSING, CLAUDE_NONE] };
+        return {
+          argv: auth("openai") + auth("openai-codex"),
+          lines: [BRIDGE_MISSING, CLAUDE_NONE],
+          verdicts: [NO_CLAUDE, ...NONE_READY],
+        };
       },
       NONE,
     ],
@@ -3121,6 +3176,8 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     ],
   ];
   for (const [name, arrange, models] of autoCases) {
+    // These fixtures leave lead unset: the expected Claude line supplies its model.
+    const lead = models.split("\n", 1)[0]!.slice("claude=".length).replace("#", ":");
     posixOnly(`bstack's automatic models ${name}`, () =>
       Effect.gen(function* () {
         const home = healthyHome();
@@ -3139,11 +3196,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           join(bin, "jq"),
           '#!/bin/sh\nprintf "%s\\n" "$*" >>"$0.argv"\ncase "$#:$*" in 2:-e\\ *|*/settings.json) exec "$0.real" "$@";; esac\n',
         );
-        const {
-          argv = LIST + auth("openai"),
-          lines = [CLAUDE_OK],
-          fails = lines.includes(BRIDGE_MISSING),
-        } = arrange(home) ?? {};
+        const { argv = LIST + auth("openai"), lines = [CLAUDE_OK], verdicts = [], fails = false } = arrange(home) ?? {};
         // The models file deploy writes now passes; one a deploy wrote before is stale.
         for (const [file, stale] of [
           [`${models}\n`, false] as const,
@@ -3156,26 +3209,48 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           const before = (yield* TestConsole.logLines).length;
           const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
           const all = (yield* TestConsole.logLines).slice(before);
-          const tail = [...lines, EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), POSIX_UNCHECKED];
+          // The lead's line, even past an earlier failure, unless bstack's own section failed.
+          const local = stale || [...lines, ...verdicts].some((line) => /^  (missing|unknown)  /.test(line));
+          const after = [...verdicts, ...(local ? [] : [`  ok  bstack (lead=${lead})`])];
+          const tail = [...lines, EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), ...after, POSIX_UNCHECKED];
           expect(all.slice(-tail.length)).toEqual(tail);
-          expect(exit._tag).toBe(stale || fails ? "Failure" : "Success");
-          // Each probe runs once, and no status, stderr or model is shown or passed in argv.
+          expect(exit._tag).toBe(local || fails ? "Failure" : "Success");
+          // Each probe runs once, and no status, stderr or model but the lead's is shown or passed in argv.
           expect(readFileSync(join(bin, "pi.argv"), "utf8")).toBe(`--version\n${argv}`);
           expect(readFileSync(join(bin, "claude.argv"), "utf8")).toBe("auth status --json\n");
-          expect(all.filter((line) => /synthetic|claude-opus|gpt-/.test(String(line)))).toEqual([]);
+          expect(
+            all.filter((line) => !after.includes(String(line)) && /synthetic|claude-opus|gpt-/.test(String(line))),
+          ).toEqual([]);
           expect(readFileSync(join(bin, "jq.argv"), "utf8")).not.toMatch(/synthetic|claude-opus|gpt-/);
         }
       }),
     );
   }
 
-  // A models file that is not regular: no login is asked for, whatever config.toml pins.
+  it("bstack's known models are whole lines of an id in Pi's bytes, as grep -qxF takes it, never its options", () => {
+    const utf8 = Buffer.from("h\nopenai g-é 1 1 yes\nopenai cr\r 1 1 no\n").toString("latin1");
+    const { rows } = catalog(0, `${utf8}openai b-\xff 1 1 no\n`);
+    const cases: ReadonlyArray<[string, boolean, boolean | undefined]> = [
+      ["openai/g-é:high#x", false, true],
+      ["openai/g-é:ultra", false, false],
+      ["openai/cr\r", false, true],
+      ["openai/b-\uFFFD", false, false],
+      ["openai/b-\uFFFD", true, undefined],
+      ["gone\nopenai/g-é", false, true],
+      ["-e openai/g-é", false, undefined],
+    ];
+    expect(cases.map(([model, lossy]) => known(rows, model, lossy))).toEqual(cases.map(([, , want]) => want));
+    // An empty catalog knows every model, as _bstack_pi_known does before grep.
+    expect(known([], "-e", true)).toBe(true);
+  });
+
+  // A models file that is not regular: each login is asked once, for the verdicts and GPT's pick alone.
   for (const [name, arrange] of [
     ["a folder", (share: string) => mkdirSync(join(share, "pi/models"))],
     ["a dangling link", (share: string) => symlinkSync(join(share, "gone"), join(share, "pi/models"))],
     ["no file", () => {}],
   ] as const) {
-    posixOnly(`bstack's automatic models ask Pi for no login at ${name}`, () =>
+    posixOnly(`bstack's automatic models ask Pi only the verdicts' logins at ${name}`, () =>
       Effect.gen(function* () {
         const home = healthyHome();
         writeFileSync(home.helper, "");
@@ -3183,8 +3258,8 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         rmSync(join(home.share, "pi/models"));
         arrange(home.share);
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual([EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
-        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(LISTED);
+        expect((yield* TestConsole.logLines).slice(-4)).toEqual([EMPHASIS_OK, GUARD_OK, NO_CLAUDE, POSIX_UNCHECKED]);
+        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(ASKED + auth("openai-codex"));
       }),
     );
   }
@@ -3197,7 +3272,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain("  missing  jq");
-      expect(canonical(lines).at(-7)).toBe(`  missing  skill statechart at ${skills}/statechart`);
+      expect(canonical(lines).at(-10)).toBe(`  missing  skill statechart at ${skills}/statechart`);
     }),
   );
 
