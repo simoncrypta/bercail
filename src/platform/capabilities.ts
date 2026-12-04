@@ -176,6 +176,12 @@ export class AgentShell extends Context.Service<
   }
 >()("bercail/AgentShell") {}
 
+// Only Linux provides the optional Hyprland binding check.
+export class Hyprland extends Context.Service<
+  Hyprland,
+  { readonly hasOmarchy: (home: string) => Effect.Effect<boolean> }
+>()("bercail/Hyprland") {}
+
 // A desktop notification.
 export class Notify extends Context.Service<
   Notify,

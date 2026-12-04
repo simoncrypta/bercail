@@ -1,5 +1,6 @@
 // The compiled bercail (src/): the version command and each OS's capability
 // Layers, built on this host for any OS, with Effect's real Node services.
+import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -36,6 +37,7 @@ import {
   Which,
 } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { hyprlandWith } from "../src/platform/linux/hyprland.ts";
 import { linuxDistro } from "../src/platform/linux/index.ts";
 import { detect, type Platform } from "../src/platform/Platform.ts";
 
@@ -52,8 +54,12 @@ const linuxOnly = it.effect.skipIf(process.platform !== "linux");
 const scratchHome = mkdtempSync(join(tmpdir(), "compiled-home-"));
 
 // One platform's capabilities, as src/main.ts builds them, reading ENV only.
-const host = (platform: Platform["Service"], env: Record<string, string> = {}) =>
-  platformLayer(platform).pipe(
+// On Linux, isolate the absolute /usr/share/omarchy probe from this host.
+const host = (platform: Platform["Service"], env: Record<string, string> = {}, systemOmarchy = false) =>
+  Layer.merge(
+    platformLayer(platform),
+    platform.os === "linux" ? hyprlandWith(Effect.succeed(systemOmarchy)) : Layer.empty,
+  ).pipe(
     Layer.provideMerge(NodeServices.layer),
     Layer.provide(
       ConfigProvider.layer(ConfigProvider.fromEnv({ env: { HOME: scratchHome, USERPROFILE: scratchHome, ...env } })),
@@ -1493,6 +1499,199 @@ esac
       }),
     );
   }
+
+  // doctor_omarchy_integration's two lines.
+  const HYPR_OK = "  ok  hypr SUPER+ALT+RETURN launches the Herdr app";
+  const HYPR_OPTIONAL = "  optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)";
+  // HOME's NAME under .config/hypr holding BYTES, and an executable NAME in BIN
+  // that leaves a mark in HOME if anything runs it.
+  const hypr = (home: string, name: string, bytes: string | Uint8Array, mode = 0o644) => {
+    mkdirSync(join(home, ".config/hypr"), { recursive: true });
+    writeFileSync(join(home, ".config/hypr", name), bytes, { mode });
+  };
+  const trap = (home: string, bin: string, name: string, mode = 0o755) =>
+    writeFileSync(join(bin, name), `#!/bin/sh\n: >'${home}/ran'\n`, { mode });
+  type Arranged = { env?: Record<string, string>; system?: boolean; after?: () => void };
+  // Name, what each home gets, and the line after Pi's links, if any.
+  const hyprCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => Arranged, string?]> = [
+    [
+      "say nothing on plain Linux, where each Omarchy and Hyprland path is something else",
+      ({ home, bin }) => {
+        mkdirSync(join(home, ".config/hypr/bindings.conf"), { recursive: true });
+        mkdirSync(join(home, ".local/share"), { recursive: true });
+        writeFileSync(join(home, ".local/share/omarchy"), "");
+        symlinkSync(join(home, "gone"), join(home, ".config/hypr/hyprland.lua"));
+        mkdirSync(join(bin, "omarchy"));
+        return { env: { OMARCHY_PATH: join(home, ".zshrc") } };
+      },
+    ],
+    [
+      "suggest the binding with only Omarchy's system install, and never clear a failure",
+      ({ helper }) => {
+        rmSync(helper);
+        return { system: true };
+      },
+      HYPR_OPTIONAL,
+    ],
+    [
+      "suggest the binding with Omarchy's folder in HOME",
+      ({ home }) => {
+        mkdirSync(join(home, ".local/share/omarchy"), { recursive: true });
+        return {};
+      },
+      HYPR_OPTIONAL,
+    ],
+    [
+      "suggest the binding with OMARCHY_PATH a folder, Omarchy's bindings file unread",
+      ({ home }) => {
+        mkdirSync(join(home, "omarchy/config/hypr"), { recursive: true });
+        writeFileSync(join(home, "omarchy/config/hypr/bindings.conf"), "herdr-app");
+        return { env: { OMARCHY_PATH: join(home, "omarchy") } };
+      },
+      HYPR_OPTIONAL,
+    ],
+    [
+      "expand a leading ~/ in the Omarchy PATH probe without normalizing its suffix",
+      ({ home, bin }) => {
+        const tools = join(home, "tools");
+        mkdirSync(tools);
+        trap(home, tools, "omarchy");
+        return { env: { PATH: `~/tools:${bin}` } };
+      },
+      HYPR_OPTIONAL,
+    ],
+    [
+      "detect a non-executable omarchy on PATH, as Bash command -v does",
+      ({ home, bin }) => {
+        trap(home, bin, "omarchy", 0o600);
+        return {};
+      },
+      HYPR_OPTIONAL,
+    ],
+    [
+      "report optional when grep cannot inspect the bindings file",
+      ({ home, bin }) => {
+        hypr(home, "bindings.lua", "herdr-app");
+        rmSync(join(bin, "grep"));
+        return {};
+      },
+      HYPR_OPTIONAL,
+    ],
+    [
+      "suggest the binding with omarchy on PATH, and never run it",
+      ({ home, bin }) => {
+        trap(home, bin, "omarchy");
+        return {};
+      },
+      HYPR_OPTIONAL,
+    ],
+    [
+      "suggest the binding with only hyprland.lua or hyprland.conf, which are never read for it",
+      ({ home }) => {
+        writeFileSync(join(home, "main"), "herdr-app");
+        hypr(home, "hyprland.conf", "herdr-app");
+        symlinkSync(join(home, "main"), join(home, ".config/hypr/hyprland.lua"));
+        return {};
+      },
+      HYPR_OPTIONAL,
+    ],
+    [
+      "take bindings.lua over bindings.conf, even when it cannot be read",
+      ({ home }) => {
+        hypr(home, "bindings.lua", "", 0);
+        hypr(home, "bindings.conf", "herdr-app");
+        return {};
+      },
+      HYPR_OPTIONAL,
+    ],
+    [
+      "never read a bindings.conf that is no regular file, such as a FIFO",
+      ({ home }) => {
+        const fifo = join(home, ".config/hypr/bindings.conf");
+        mkdirSync(dirname(fifo), { recursive: true });
+        execFileSync("mkfifo", [fifo]);
+        // Whoever opens it to read gets herdr-app, and doctor must not.
+        const writer = spawn("sh", ["-c", 'printf herdr-app >"$0"', fifo], { stdio: "ignore" });
+        return { system: true, after: () => writer.kill() };
+      },
+      HYPR_OPTIONAL,
+    ],
+    [
+      "find herdr-app in bindings.lua through a link, in a comment among bytes that are no text",
+      ({ home }) => {
+        writeFileSync(join(home, "keys"), Buffer.concat([Buffer.of(0xff, 0), Buffer.from("-- herdr-app")]));
+        mkdirSync(join(home, ".config/hypr"), { recursive: true });
+        symlinkSync(join(home, "keys"), join(home, ".config/hypr/bindings.lua"));
+        return {};
+      },
+      HYPR_OK,
+    ],
+    [
+      "read bindings.conf when bindings.lua is no file",
+      ({ home }) => {
+        mkdirSync(join(home, ".config/hypr/bindings.lua"), { recursive: true });
+        hypr(home, "bindings.conf", "bind = SUPER ALT, RETURN, exec, herdr-app\n");
+        return {};
+      },
+      HYPR_OK,
+    ],
+    [
+      "want herdr-app exactly as written, case and hyphen",
+      ({ home }) => {
+        hypr(home, "bindings.conf", "Herdr-App HERDR-APP herdr_app herdr-ap\np");
+        return {};
+      },
+      HYPR_OPTIONAL,
+    ],
+  ];
+  for (const [name, arrange, line] of hyprCases) {
+    posixOnly(`Hyprland's Herdr binding checks ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        writeFileSync(join(home.bin, "grep"), '#!/bin/sh\ncommand -p grep "$@"\n', { mode: 0o755 });
+        trap(home.home, home.bin, "hyprctl");
+        const { env = {}, system = false, after } = arrange(home);
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }, system))));
+        after?.();
+        const lines = yield* TestConsole.logLines;
+        expect(lines.slice(-3)).toEqual([
+          ...(line === undefined ? [notOurs(home.pi, "unit-testing")] : []),
+          notOurs(home.pi, "describe"),
+          ...(line === undefined ? [] : [line]),
+          POSIX_UNCHECKED,
+        ]);
+        expect(existsSync(join(home.home, "ran"))).toBe(false);
+        expect(exit._tag).toBe(lines.includes("  missing  herdr-layout.sh") ? "Failure" : "Success");
+      }),
+    );
+  }
+
+  // Hyprland and Omarchy everywhere bash's own check would find them.
+  const omarchyHome = () => {
+    const home = healthyHome();
+    writeFileSync(home.helper, "");
+    hypr(home.home, "bindings.conf", "herdr-app");
+    mkdirSync(join(home.home, ".local/share/omarchy"), { recursive: true });
+    return home;
+  };
+
+  posixOnly("Hyprland's Herdr binding is not checked on macOS", () =>
+    Effect.gen(function* () {
+      const { env } = omarchyHome();
+      yield* run.pipe(Effect.provide(host(macos, env)));
+      expect((yield* TestConsole.logLines).filter((line) => String(line).includes("hypr"))).toEqual([]);
+    }),
+  );
+
+  posixOnly("Hyprland's Herdr binding is not checked on a client install", () =>
+    Effect.gen(function* () {
+      const { env, share } = omarchyHome();
+      writeFileSync(join(share, "install-mode"), "client\n");
+      yield* Effect.exit(run.pipe(Effect.provide(host(linux, env, true))));
+      expect((yield* TestConsole.logLines).filter((line) => String(line).includes("hypr"))).toEqual([]);
+    }),
+  );
 
   posixOnly("a missing jq does not hide a configured statechart skill from the compiled config reader", () =>
     Effect.gen(function* () {

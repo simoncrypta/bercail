@@ -6,6 +6,7 @@ import { notifyWith } from "../posix/notify.ts";
 import { PathsPosix } from "../posix/paths.ts";
 import { ShellProfilePosix } from "../posix/shell-profile.ts";
 import { WhichPosix } from "../posix/which.ts";
+import { HyprlandLinux } from "./hyprland.ts";
 import { ProcessesLinux } from "./processes.ts";
 
 const NotifyLinux = notifyWith("notify-send", (title, body) => [title, body]);
@@ -38,4 +39,5 @@ export const layer = Layer.mergeAll(
   WhichPosix,
   HostLinux,
   ProcessesLinux,
+  HyprlandLinux,
 );

@@ -1,12 +1,13 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through the skills on POSIX and config.toml on Windows.
+// Ported through the Hyprland binding on Linux, the skills on macOS and
+// config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
-import { Host, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
+import { Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
 import { problems, text, UserConfig } from "../platform/config.ts";
 import { installedState, installSource, shippedBytes } from "../platform/posix/installSource.ts";
 
@@ -309,6 +310,33 @@ const sections = Effect.gen(function* () {
     }
   });
 
+  // doctor_omarchy_integration looks for text in a regular file, not a live chord.
+  const hypr = Effect.fn(function* ({ hasOmarchy }: Hyprland["Service"]) {
+    const dir = `${paths.home}/.config/hypr`;
+    const file = yield* Effect.findFirst([`${dir}/bindings.lua`, `${dir}/bindings.conf`], regular);
+    if (
+      Option.isNone(file) &&
+      !(yield* regular(`${dir}/hyprland.lua`)) &&
+      !(yield* regular(`${dir}/hyprland.conf`)) &&
+      !(yield* hasOmarchy(paths.home))
+    ) {
+      return;
+    }
+    const grep = Option.isSome(file) ? yield* found("grep") : undefined;
+    const bound =
+      Option.isSome(file) &&
+      grep !== undefined &&
+      (yield* proc.run(grep, ["-q", "herdr-app", file.value]).pipe(
+        Effect.map((result) => result.exitCode === 0),
+        Effect.orElseSucceed(() => false),
+      ));
+    yield* log(
+      bound
+        ? "  ok  hypr SUPER+ALT+RETURN launches the Herdr app"
+        : "  optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)",
+    );
+  });
+
   // The person's choices: reported, not a failure.
   const conflicts = Effect.fn(function* (jq: string, keys: string, section: string, src: Buffer | undefined) {
     if (!(yield* regular(keys))) {
@@ -567,6 +595,10 @@ const sections = Effect.gen(function* () {
   if (paths.agentSkills !== undefined) {
     // lib/skills.sh's PI_SKILLS_DIR, whatever PI_CODING_AGENT_DIR says.
     yield* skills(paths.agentSkills, `${paths.home}/.pi/agent/skills`);
+  }
+  const hyprland = yield* Effect.serviceOption(Hyprland);
+  if (Option.isSome(hyprland)) {
+    yield* hypr(hyprland.value);
   }
   yield* log(
     `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, " : ""}bstack, desks, Entire and routines: not in this build yet`,

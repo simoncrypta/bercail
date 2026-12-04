@@ -121,27 +121,11 @@ terminal_herdr_binding() {
     "second patch is a no-op when herdr is already bound"
 }
 
-@test "doctor reports the optional Herdr binding without failing when it is absent" {
-  local output
-  terminal_herdr_binding
-  output="$(doctor_omarchy_integration 2>&1)"
-  assert_contains "$output" "optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)" \
-    "doctor explains the optional binding"
-}
-
 @test "patch replaces the terminal herdr binding in bindings.conf" {
   terminal_herdr_binding
   YES=1 patch_hypr_herdr_binding
   assert_eq 'bindd = SUPER ALT, RETURN, Herdr, exec, omarchy-launch-or-focus "^herdr-app$" herdr-app' \
     "$(<"$HOME/.config/hypr/bindings.conf")" "patch replaces the terminal herdr binding in bindings.conf"
-}
-
-@test "doctor accepts the Herdr app binding" {
-  local output rc
-  terminal_herdr_binding
-  YES=1 patch_hypr_herdr_binding
-  if output="$(doctor_omarchy_integration 2>&1)"; then rc=0; else rc=$?; fi
-  assert_rc 0 "$rc" "doctor accepts the Herdr app binding"
 }
 
 @test "reconfigure writes omarchy default agent pi; a choice already there stays" {

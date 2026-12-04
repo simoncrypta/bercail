@@ -28,17 +28,22 @@ tool() {
 }
 
 # Compare through the Herdr key diagnostics and hints, the canonical skill
-# files and Pi's links to them. The compiled doctor's last line names the
-# unported checks; out and rc retain its output and status.
+# files, Pi's links to them and the Hyprland binding. The compiled doctor's
+# last line names the unported checks; out and rc retain its output and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  (ok|stale|missing|warning)  skill / { exit }
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr )/ { exit }
       { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
   assert_contains "$last" "  unchecked  " "the compiled doctor says what it did not check"
+}
+
+# The Hyprland line $1 on Linux; no other system checks the binding.
+on_linux() {
+  if [[ "$(uname)" == Linux ]]; then printf '%s' "$1"; fi
 }
 
 # A tree install.sh records as the source (install.sh and config/), at $1,
@@ -117,6 +122,10 @@ pi_defaults() (
   rm "$HOME/.pi/agent/skills/why" "$HOME/.pi/agent/skills/how"
   ln -s ../../../.agents/skills/why "$HOME/.pi/agent/skills/why"
   mkdir "$HOME/.pi/agent/skills/how"
+  # Hyprland, whatever this host's Omarchy: herdr-app in a comment binds it.
+  mkdir -p "$HOME/.config/hypr"
+  printf -- '-- herdr-app\n' >"$BATS_TEST_TMPDIR/bindings.lua"
+  ln -s "$BATS_TEST_TMPDIR/bindings.lua" "$HOME/.config/hypr/bindings.lua"
   cat >"$HOME/.config/bercail/config.toml" <<'EOF'
 [layout]
 review = "my-review --flag"
@@ -136,8 +145,8 @@ EOF
   assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/why]" "a relative link is ours through realpath"
   assert_contains "$out" $'\n  warning  skill path exists but is not our symlink ['"$HOME/.pi/agent/skills/how]" \
     "a folder of Pi's own only warns"
-  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]"$'\n  unchecked  bstack' \
-    "Pi's links follow every canonical skill"
+  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  unchecked  bstack' \
+    "Pi's links follow every canonical skill, and the Hyprland binding them"
   assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
     "a conflict with the saved keys prints in jq's rendering"
   assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  shadowed  ' \
@@ -204,8 +213,15 @@ EOF
   printf '%s' '{"cloned_from":{"name":"pane","version":"1","main_js":"a"}}' >"$mods/bercail-pane/mod.json"
   installed_mods "$HOME/.config/herdr-app" \
     '{"\ufeffup\\tx\\\\":{"main.js":"b"},"agents":{"main.js":"b"},"pane":{"main.js":"a\u0000\n"}} {"pane":1} {'
+  # bindings.lua, unreadable, is the bindings file all the same.
+  mkdir -p "$HOME/.config/hypr"
+  : >"$HOME/.config/hypr/bindings.lua"
+  chmod 0 "$HOME/.config/hypr/bindings.lua"
+  printf 'herdr-app\n' >"$HOME/.config/hypr/bindings.conf"
   same_as_bash
   assert_eq 1 "$rc" "missing tools fail"
+  assert_contains "$out" "$(on_linux $'\n  optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)')"$'\n  unchecked  ' \
+    "an unreadable bindings.lua hides bindings.conf, and the suggestion keeps the failure"
   assert_eq 1 "$(grep -c "  hint  Herdr's" <<<"$out")" \
     "agents has an empty field; pane's fingerprint matches once NULs and line breaks go"
   assert_contains "$out" $'  hint  Herdr\'s \357\273\277up\\tx\\\\ mod changed after 0.1.18; bercail-spaces' \
