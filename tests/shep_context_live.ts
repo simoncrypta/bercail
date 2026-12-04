@@ -231,12 +231,14 @@ async function body(dir: string): Promise<void> {
     .filter((e) => e.type === "message")
     .map((e) => textOf(e.message!));
   const seedText = first[0] ?? "";
-  if (!(
-    seedText.startsWith("bercail rollover") &&
-    seedText.includes(session) &&
-    seedText.includes("- live-1: Live job") &&
-    seedText.includes("LIVE-RULE")
-  ))
+  if (
+    !(
+      seedText.startsWith("bercail rollover") &&
+      seedText.includes(session) &&
+      seedText.includes("- live-1: Live job") &&
+      seedText.includes("LIVE-RULE")
+    )
+  )
     fail(`rollover seed: ${seedText.slice(0, 400)}`);
   if (compactions(session).length !== 2)
     fail(`the rollover compacted the old session too: ${compactions(session).length}`);
