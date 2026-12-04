@@ -124,7 +124,7 @@ describe("paths", () => {
         cache: "/c/bercail",
         worktrunkHelper: "/h/.config/worktrunk/herdr-layout.sh",
         herdrApp: "/h/.config/herdr-app",
-        piKeybindings: "/h/.pi/agent/keybindings.json",
+        piAgent: "/h/.pi/agent",
         agentSkills: "/h/.agents/skills",
       });
       expect(onLinuxJoin(onLinux.data, "install-mode")).toBe("/h/.local/share/bercail/install-mode");
@@ -143,7 +143,7 @@ describe("paths", () => {
         cache: "F:\\Local\\bercail\\cache",
         worktrunkHelper: undefined,
         herdrApp: undefined,
-        piKeybindings: undefined,
+        piAgent: undefined,
         agentSkills: undefined,
       });
       expect(onWindowsJoin(onWindows.data, "install-mode")).toBe("F:\\Local\\bercail\\install-mode");
@@ -393,6 +393,10 @@ describe("doctor", () => {
   const PI_MIN = deps.find((dep) => dep.name === "pi")!.min!;
   const PI_OK = `  ok  pi ${PI_MIN}`;
   const piOld = (banner: string) => `  old  pi ${banner} (bstack needs >=${PI_MIN})`;
+  const bridge = deps.find((dep) => dep.name === "pi-claude-bridge")!;
+  const PIN = `${bridge.source}@${bridge.known}`;
+  const BRIDGE_OK = `  ok  bridge ${PIN}`;
+  const BRIDGE_MISSING = `  missing  bridge ${PIN} (bercail bstack setup)`;
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
@@ -410,9 +414,11 @@ describe("doctor", () => {
     "describe",
   ];
   // Earlier checks still assert their own lines and the final unchecked notice,
-  // without the skills and the healthy Pi line after them.
+  // without the skills and the Pi lines after them.
   const preSkills = (lines: ReadonlyArray<unknown>) =>
-    lines.filter((line) => line !== PI_OK && !/^  (ok|missing|stale|warning)  skill /.test(String(line)));
+    lines.filter(
+      (line) => line !== PI_OK && !/^  ((ok|missing|stale|warning)  skill |(ok|missing)  bridge )/.test(String(line)),
+    );
   // The canonical skill checks keep their lines; Pi's discovery links go.
   const DISCOVERY =
     /^  (ok  skill link for pi|warning  skill path exists but is not our symlink|missing  skill link for pi) \[/;
@@ -515,9 +521,13 @@ describe("doctor", () => {
   const deployMods = (dir: string) =>
     cpSync(join(import.meta.dirname, "../bercail/mods"), join(dir, "mods"), { recursive: true });
 
-  // A home with every tool, the shell block, config.toml, a Herdr layout that
-  // is no JSON and the mod files: only herdr-layout.sh, left out, can fail
-  // doctor. Its jq exits 0, so the Herdr keys pass.
+  // Configure each reply independently: version and model listing share the Pi stand-in.
+  const piSays = (bin: string, to: "version" | "models", out: string | Uint8Array, err = "", status = 0) => {
+    writeFileSync(join(bin, `pi.${to}`), out);
+    writeFileSync(join(bin, `pi.${to}.err`), err);
+    writeFileSync(join(bin, `pi.${to}.status`), String(status));
+  };
+  // Only the worktrunk helper is absent. The default jq accepts the keys and bridge settings.
   const healthyHome = () => {
     const home = mkdtempSync(join(process.env.HOME!, "doctor-"));
     const bin = join(home, "bin");
@@ -530,8 +540,15 @@ describe("doctor", () => {
       writeFileSync(join(bin, cmd), "#!/bin/sh\n");
       chmodSync(join(bin, cmd), 0o755);
     }
-    // pi passes bstack's minimum as this host's sort -V orders it.
-    writeFileSync(join(bin, "pi"), `#!/bin/sh\necho ${PI_MIN}\n`);
+    // pi passes bstack's minimum as this host's sort -V orders it, and lists
+    // the bridge's models.
+    writeFileSync(
+      join(bin, "pi"),
+      `#!/bin/sh\nprintf '%s\\n' "$@" >>"$0.argv"\n[ "$1" = --version ] && to=version || to=models\n` +
+        'cat "$0.$to"; cat "$0.$to.err" >&2; exit "$(cat "$0.$to.status")"\n',
+    );
+    piSays(bin, "version", `${PI_MIN}\n`);
+    piSays(bin, "models", "provider  model\nclaude-bridge  claude-opus\n");
     writeFileSync(join(bin, "sort"), '#!/bin/sh\ncommand -p sort "$@"\n', { mode: 0o755 });
     writeFileSync(join(home, ".zshrc"), "# >>> bercail\n");
     writeFileSync(join(home, ".config/bercail/config.toml"), '[layout]\nreview = "hunk"\n');
@@ -1259,11 +1276,12 @@ esac
       updates(home, undefined, "herdr-app 0.1.9\n", undefined);
       movedOn(home.herdr);
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-      expect((yield* TestConsole.logLines).slice(-3 - 2 * SKILL_IDS.length)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-4 - 2 * SKILL_IDS.length)).toEqual([
         older("pane", "0.1.9"),
         ...SKILL_IDS.map(notCompared),
         ...SKILL_IDS.map((id) => notOurs(home.pi, id)),
         PI_OK,
+        BRIDGE_OK,
         POSIX_UNCHECKED,
       ]);
       expect(exit._tag).toBe("Success");
@@ -1331,9 +1349,10 @@ esac
         writeFileSync(home.helper, "");
         const lines = skillLines(home.skills, arrange(home));
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(canonical(yield* TestConsole.logLines).slice(-2 - SKILL_IDS.length)).toEqual([
+        expect(canonical(yield* TestConsole.logLines).slice(-3 - SKILL_IDS.length)).toEqual([
           ...lines,
           PI_OK,
+          BRIDGE_OK,
           POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(lines.some((line) => !line.startsWith("  ok  ")) ? "Failure" : "Success");
@@ -1464,9 +1483,10 @@ esac
         const differ = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-2 - SKILL_IDS.length)).toEqual([
+        expect(lines.slice(-3 - SKILL_IDS.length)).toEqual([
           ...SKILL_IDS.map((id) => differ[id] ?? notOurs(home.pi, id)),
           PI_OK,
+          BRIDGE_OK,
           POSIX_UNCHECKED,
         ]);
         // A missing link fails doctor beside any other failure; a warning does not.
@@ -1505,12 +1525,13 @@ esac
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const ids = statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
         // Every canonical skill before any of Pi's links.
-        expect((yield* TestConsole.logLines).slice(-2 - 2 * ids.length)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-3 - 2 * ids.length)).toEqual([
           ...ids.map((id) =>
             id === "statechart" ? `  missing  skill statechart at ${skills}/statechart` : notCompared(id),
           ),
           ...ids.map((id) => (id === "statechart" ? noLink(pi, id) : notOurs(pi, id))),
           PI_OK,
+          BRIDGE_OK,
           POSIX_UNCHECKED,
         ]);
       }),
@@ -1672,11 +1693,12 @@ esac
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }, system))));
         after?.();
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-4)).toEqual([
+        expect(lines.slice(-5)).toEqual([
           ...(line === undefined ? [notOurs(home.pi, "unit-testing")] : []),
           notOurs(home.pi, "describe"),
           ...(line === undefined ? [] : [line]),
           PI_OK,
+          BRIDGE_OK,
           POSIX_UNCHECKED,
         ]);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
@@ -1711,14 +1733,11 @@ esac
     }),
   );
 
-  // pi in BIN prints OUT, and ERR on stderr, exits STATUS and appends its argv to pi.argv.
-  const piPrints = (bin: string, out: string | Uint8Array, err = "", status = 0) => {
-    writeFileSync(join(bin, "pi.out"), out);
-    writeFileSync(
-      join(bin, "pi"),
-      `#!/bin/sh\nprintf '%s\\n' "$@" >>"$0.argv"\ncat "$0.out"\nprintf '${err}' >&2\nexit ${status}\n`,
-    );
-  };
+  // pi --version prints OUT, and ERR on stderr, and exits STATUS.
+  const piPrints = (bin: string, out: string | Uint8Array, err = "", status = 0) =>
+    piSays(bin, "version", out, err, status);
+  // pi's argv when it lists the bridge's models after --version.
+  const LISTED = `--version\n--offline\n-e\n${PIN}\n--list-models\n`;
   // Name, what each home gets, and the Pi line before the notice; any but ok fails doctor.
   const piCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => void, string]> = [
     [
@@ -1788,10 +1807,15 @@ esac
         writeFileSync(home.helper, "");
         arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual([notOurs(home.pi, "describe"), line, POSIX_UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-4)).toEqual([
+          notOurs(home.pi, "describe"),
+          line,
+          BRIDGE_OK,
+          POSIX_UNCHECKED,
+        ]);
         expect(exit._tag).toBe(line.startsWith("  ok  ") ? "Success" : "Failure");
-        // One run, for both the verdict and the line, with nothing but --version.
-        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe("--version\n");
+        // One --version run, for both the verdict and the line; an old Pi's bridge is still checked.
+        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(LISTED);
       }),
     );
   }
@@ -1814,7 +1838,7 @@ esac
       const full = healthyHome();
       writeFileSync(full.helper, "");
       yield* run.pipe(Effect.provide(host(macos, full.env)));
-      expect((yield* TestConsole.logLines).slice(-2)).toEqual([PI_OK, POSIX_UNCHECKED]);
+      expect((yield* TestConsole.logLines).slice(-3)).toEqual([PI_OK, BRIDGE_OK, POSIX_UNCHECKED]);
       const client = healthyHome();
       writeFileSync(join(client.share, "install-mode"), "client\n");
       trap(client.home, client.bin, "pi");
@@ -1824,6 +1848,133 @@ esac
     }),
   );
 
+  // Pi's user settings.json in DIR, TEXT.
+  const piSettings = (dir: string, text: string | Uint8Array) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "settings.json"), text);
+  };
+  // Fixture, expected bridge result, and whether the declaration permits a model probe.
+  const bridgeCases: ReadonlyArray<
+    [string, (home: ReturnType<typeof healthyHome>) => Record<string, string> | void, boolean, boolean]
+  > = [
+    [
+      "is ok on a later row whose first field follows blanks, with no line break at the end",
+      ({ bin }) => piSays(bin, "models", "provider model\n \t claude-bridge\tclaude-opus"),
+      true,
+      true,
+    ],
+    [
+      "takes a package's source",
+      ({ home }) =>
+        piSettings(join(home, ".pi/agent"), JSON.stringify({ packages: [{ source: PIN, extensions: [] }] })),
+      true,
+      true,
+    ],
+    [
+      "leaves settings that are not an object to Pi",
+      ({ home }) => piSettings(join(home, ".pi/agent"), "[1]"),
+      true,
+      true,
+    ],
+    [
+      "takes jq -e's verdict on the last of several JSON values, failing",
+      ({ home }) => piSettings(join(home, ".pi/agent"), `{"packages":["${PIN}"]}\n{}`),
+      false,
+      false,
+    ],
+    [
+      "takes jq -e's verdict on the last of several JSON values, passing",
+      ({ home }) => piSettings(join(home, ".pi/agent"), '{}\n"x"'),
+      true,
+      true,
+    ],
+    [
+      "is missing when jq cannot read the settings to the end",
+      ({ home }) => piSettings(join(home, ".pi/agent"), `{"packages":["${PIN}"]} {`),
+      false,
+      false,
+    ],
+    ["is missing with no settings file", ({ home }) => rmSync(join(home, ".pi/agent/settings.json")), false, false],
+    [
+      "is missing when the settings hold another version",
+      ({ home }) =>
+        piSettings(join(home, ".pi/agent"), JSON.stringify({ packages: [PIN.replace(/@[^@]*$/, "@0.0.1")] })),
+      false,
+      false,
+    ],
+    ["is missing with no jq", ({ bin }) => rmSync(join(bin, "jq")), false, false],
+    [
+      "reads PI_CODING_AGENT_DIR where the kernel resolves .. after a link",
+      ({ home }) => {
+        rmSync(join(home, ".pi/agent/settings.json"));
+        mkdirSync(join(home, "real/inner"), { recursive: true });
+        symlinkSync(join(home, "real/inner"), join(home, "link"));
+        piSettings(join(home, "real/agent"), JSON.stringify({ packages: [PIN] }));
+        return { PI_CODING_AGENT_DIR: `${home}/link/../agent` };
+      },
+      true,
+      true,
+    ],
+    [
+      "is missing when pi --list-models fails, whatever it lists",
+      ({ bin }) => piSays(bin, "models", "claude-bridge secret\n", "", 1),
+      false,
+      true,
+    ],
+    [
+      "drops NULs from the table, as $(...) does",
+      ({ bin }) => piSays(bin, "models", Buffer.from("claude-\0bridge secret\n")),
+      true,
+      true,
+    ],
+    [
+      "takes only spaces and tabs for blanks, and never stderr",
+      ({ bin }) =>
+        piSays(
+          bin,
+          "models",
+          Buffer.concat([
+            Buffer.from("﻿claude-bridge\nclaude-bridge\r\n\vclaude-bridge\n\fclaude-bridge\n claude-bridge\n"),
+            Buffer.from([0xa0]),
+            Buffer.from("claude-bridge\n claude-bridge\nclaude-bridgex\nx claude-bridge secret\n"),
+          ]),
+          "claude-bridge\n",
+        ),
+      false,
+      true,
+    ],
+  ];
+  for (const [name, arrange, ok, listed] of bridgeCases) {
+    posixOnly(`bstack's Pi bridge ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        const real = execFileSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).trim();
+        symlinkSync(real, join(home.bin, "jq.real"));
+        // Apply real jq semantics to settings only. The argv log must not contain settings contents.
+        writeFileSync(
+          join(home.bin, "jq"),
+          `#!/bin/sh\ncase "$*" in *settings.json) printf '%s|' "$@" >>"$0.argv"; echo >>"$0.argv"; exec "$0.real" "$@";; esac\n`,
+        );
+        piSettings(join(home.home, ".pi/agent"), JSON.stringify({ packages: ["secret", PIN] }));
+        const env: Record<string, string> = { ...home.env, ...arrange(home) };
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
+        const lines = yield* TestConsole.logLines;
+        expect(lines.slice(-3)).toEqual([PI_OK, ok ? BRIDGE_OK : BRIDGE_MISSING, POSIX_UNCHECKED]);
+        expect(lines.filter((line) => /secret|claude-opus/.test(String(line)))).toEqual([]);
+        expect(exit._tag).toBe(ok ? "Success" : "Failure");
+        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(listed ? LISTED : "--version\n");
+        const dir = env.PI_CODING_AGENT_DIR ?? `${home.home}/.pi/agent`;
+        if (existsSync(join(home.bin, "jq"))) {
+          const args = readFileSync(join(home.bin, "jq.argv"), "utf8").trimEnd().split("\n");
+          expect(args).toHaveLength(1);
+          expect(args[0]).toContain(`${dir}/settings.json|`);
+          expect(args[0]).not.toContain("secret");
+        }
+      }),
+    );
+  }
+
   posixOnly("a missing jq does not hide a configured statechart skill from the compiled config reader", () =>
     Effect.gen(function* () {
       const { bin, env, home, skills } = healthyHome();
@@ -1832,7 +1983,7 @@ esac
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain("  missing  jq");
-      expect(canonical(lines).at(-3)).toBe(`  missing  skill statechart at ${skills}/statechart`);
+      expect(canonical(lines).at(-4)).toBe(`  missing  skill statechart at ${skills}/statechart`);
     }),
   );
 

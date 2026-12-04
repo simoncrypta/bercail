@@ -28,13 +28,13 @@ tool() {
 }
 
 # Compare through the Herdr key diagnostics and hints, the canonical skill
-# files, Pi's links to them, the Hyprland binding and bstack's Pi version. The
+# files, Pi's links to them, the Hyprland binding and bstack's Pi and bridge. The
 # compiled doctor's last line names the unported checks; out and rc retain its
 # output and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi )/ { exit }
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge )/ { exit }
       { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
@@ -58,6 +58,17 @@ source_tree() {
 # bstack's minimum Pi, from lib/deps.json.
 pi_min() {
   jq -r '.[] | select(.name == "pi") | .min' "$ROOT/lib/deps.json"
+}
+
+# The declared pin must also agree with the independent Bash doctor.
+bridge_pin() {
+  jq -r '.[] | select(.name == "pi-claude-bridge") | "\(.source)@\(.known)"' "$ROOT/lib/deps.json"
+}
+
+# Pi's user settings declaring the bridge.
+bridge_settings() {
+  mkdir -p "$HOME/.pi/agent"
+  jq -n --arg pin "$(bridge_pin)" '{packages: [$pin]}' >"$HOME/.pi/agent/settings.json"
 }
 
 # worktrunk's herdr-layout.sh: $1 with its escapes expanded.
@@ -107,7 +118,10 @@ pi_defaults() (
 @test "a healthy host and a config.toml with problems print as bash prints them" {
   local cmd
   for cmd in hc git bd fzf my-review; do tool "$cmd"; done
-  tool pi "$(pi_min)"
+  # pi prints bstack's minimum for --version and lists the bridge's models.
+  printf '#!/bin/sh\n[ "$1" = --version ] && echo "%s" || echo "claude-bridge  claude-opus"\n' "$(pi_min)" >"$BIN/pi"
+  chmod +x "$BIN/pi"
+  bridge_settings
   tool wt "wt v0.83.0"
   tool herdr-app "herdr-app 9007199254740992.9 (build 9007199254740994.0)"
   printf '# >>> bercail\n# <<< bercail\n' >"$HOME/.bashrc"
@@ -152,8 +166,8 @@ EOF
   assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/why]" "a relative link is ours through realpath"
   assert_contains "$out" $'\n  warning  skill path exists but is not our symlink ['"$HOME/.pi/agent/skills/how]" \
     "a folder of Pi's own only warns"
-  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  unchecked  the rest of bstack' \
-    "Pi's links follow every canonical skill, then the Hyprland binding and Pi at bstack's minimum"
+  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  ok  bridge '"$(bridge_pin)"$'\n  unchecked  the rest of bstack' \
+    "Pi's links follow every canonical skill, then the Hyprland binding, Pi at bstack's minimum and its bridge"
   assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
     "a conflict with the saved keys prints in jq's rendering"
   assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  shadowed  ' \
@@ -309,8 +323,8 @@ statechart_with_lean() {
     "a heading starts a line a LF begins, not a BOM, CR or U+2028, read where the kernel resolves .."
   assert_contains "$out" "  hint  bercail-pane is bercail's copy of Herdr 0.1.18's pane mod and this Herdr is 0.1.2; update Herdr" \
     "an older Herdr is the one to update, its mods read where the kernel resolves .."
-  assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  unchecked  ' \
-    "the minimum with a leading zero is older, as sort -V orders the two"
+  assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  missing  bridge '"$(bridge_pin)"$' (bercail bstack setup)\n  unchecked  ' \
+    "the minimum with a leading zero is older, as sort -V orders the two, and its undeclared bridge is still checked"
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
   assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
   assert_contains "$out" "ok  Herdr keys layout:bercail" "jq reads keys.json where the kernel resolves .. after a link"
@@ -329,7 +343,9 @@ statechart_with_lean() {
     + {"ctrl-shift-a": "other"}), "layout:other": {"ctrl-shift-a": "bercail-desk.agent"}}' \
     >"$HOME/.config/herdr-app/keys.json"
   update_notes "$HOME/.config/herdr-app" '## [0.1.11]\n' '{"last_run":"\ufeff0.1.9"}'
+  bridge_settings
   same_as_bash
+  assert_contains "$out" "  missing  bridge $(bridge_pin) (bercail bstack setup)" "a declared bridge pi does not list is missing"
   [[ "$out" != *"hint  Herdr"* ]] || fail "a last_run with a BOM sorts after the download"
   assert_contains "$out" "missing  Herdr keys layout:bercail" "the agent action in a different layout does not satisfy the binding"
   assert_eq "$(pi_defaults | jq '[.[] | strings, arrays[]] | length')" "$(grep -c '^  shadowed  Pi app\.' <<<"$out")" \

@@ -23,7 +23,7 @@ const PathsWindows = Layer.effect(
       // Native Windows has no sh for worktrunk's hooks yet.
       worktrunkHelper: undefined,
       herdrApp: undefined,
-      piKeybindings: undefined,
+      piAgent: undefined,
       agentSkills: undefined,
     });
   }),

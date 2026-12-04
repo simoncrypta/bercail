@@ -1,6 +1,6 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through bstack's Pi version on Linux and macOS and config.toml on
-// Windows.
+// Ported through bstack's Pi version and bridge on Linux and macOS and
+// config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -102,6 +102,14 @@ const PI_KEYS_SHADOWED = String.raw`
 
 // dep_min: the minimum lib/deps.json sets for a tool.
 const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? "";
+
+// lib/bstack.sh's BSTACK_PI_BRIDGE: the version lib/deps.json knows, exactly.
+const bridge = Option.getOrThrow(Option.fromUndefinedOr(deps.find((dep) => dep.name === "pi-claude-bridge")));
+const BRIDGE = `${bridge.source}@${bridge.known}`;
+
+// _bstack_pi_bridge_present's jq -e on Pi's user settings: settings that are
+// not an object are left to Pi.
+const BRIDGE_SETTINGS = 'type != "object" or any(.packages[]?; (.source? // .) == $pin)';
 
 // parse_version: the first x.y.z word, a leading v dropped.
 const parseVersion = (output: string) =>
@@ -337,9 +345,32 @@ const sections = Effect.gen(function* () {
     );
   });
 
+  // _bstack_pi_bridge_present checks the declaration before asking Pi for models.
+  // Match awk's first field (space/tab, not arbitrary Unicode whitespace).
+  const piBridge = Effect.fn(function* (pi: string, dir: string) {
+    const jq = yield* found("jq");
+    const declared =
+      jq !== undefined &&
+      (yield* proc.run(jq, ["-e", "--arg", "pin", BRIDGE, BRIDGE_SETTINGS, `${dir}/settings.json`]).pipe(
+        Effect.map((result) => result.exitCode === 0),
+        Effect.orElseSucceed(() => false),
+      ));
+    const listed =
+      declared &&
+      (yield* proc.run(pi, ["--offline", "-e", BRIDGE, "--list-models"], { stdoutEncoding: "latin1" }).pipe(
+        Effect.map(
+          ({ exitCode, stdout }) =>
+            exitCode === 0 && /(?:^|\n)[ \t]*claude-bridge(?:[ \t\n]|$)/.test(stdout.replaceAll("\0", "")),
+        ),
+        Effect.orElseSucceed(() => false),
+      ));
+    yield* listed ? log(`  ok  bridge ${BRIDGE}`) : fail(`  missing  bridge ${BRIDGE} (bercail bstack setup)`);
+  });
+
   // One banner for both the verdict and the report. Preserve its BOM when
-  // decoding; only take a version from UTF-8 text without a NUL.
-  const piRuntime = Effect.fn(function* () {
+  // decoding; only take a version from UTF-8 text without a NUL. Then the
+  // bridge, old Pi or not.
+  const bstackPi = Effect.fn(function* (dir: string) {
     const pi = yield* found("pi");
     if (pi === undefined) {
       return yield* fail("  missing  pi (bercail bstack setup)");
@@ -362,6 +393,7 @@ const sections = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           );
     yield* first === min ? log(`  ok  pi ${banner}`) : fail(`  old  pi ${banner} (bstack needs >=${min})`);
+    yield* piBridge(pi, dir);
   });
 
   // The person's choices: reported, not a failure.
@@ -437,8 +469,8 @@ const sections = Effect.gen(function* () {
     } else {
       yield* fail(`  missing  Herdr keys ${section} in ${keys} (run: bercail update)`);
     }
-    if (jq !== undefined && paths.piKeybindings !== undefined && (yield* found("pi")) !== undefined) {
-      yield* shadowed(jq, paths.piKeybindings, keys, section);
+    if (jq !== undefined && paths.piAgent !== undefined && (yield* found("pi")) !== undefined) {
+      yield* shadowed(jq, `${paths.piAgent}/keybindings.json`, keys, section);
     }
   });
 
@@ -627,8 +659,8 @@ const sections = Effect.gen(function* () {
   if (Option.isSome(hyprland)) {
     yield* hypr(hyprland.value);
   }
-  if (paths.agentSkills !== undefined) {
-    yield* piRuntime();
+  if (paths.piAgent !== undefined) {
+    yield* bstackPi(paths.piAgent);
   }
   yield* log(
     `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack" : "the rest of bstack"}, desks, Entire and routines: not in this build yet`,

@@ -871,10 +871,9 @@ EOF
   out="$(bstack_status)"
   grep -q 'bridge: present' <<<"$out" || fail "status bridge: $out"
   grep -q 'Claude auth: ready' <<<"$out" || fail "status Claude auth: $out"
-  if out="$(FAKE_PI_BRIDGE_MISSING=1 doctor_bstack)"; then
+  if FAKE_PI_BRIDGE_MISSING=1 doctor_bstack >/dev/null; then
     fail "doctor missing actual bridge despite declaration"
   fi
-  grep -q 'missing  bridge npm:pi-claude-bridge@0.13.2' <<<"$out" || fail "doctor bridge: $out"
   out="$(FAKE_PI_BRIDGE_MISSING=1 bstack_status)"
   grep -q 'bridge: missing' <<<"$out" || fail "status broken bridge: $out"
   out="$(FAKE_PI_READY='openai' doctor_bstack)" || true

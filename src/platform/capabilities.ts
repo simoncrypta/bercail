@@ -10,7 +10,7 @@ import type { Unsupported } from "./Platform.ts";
 // macOS. join builds a path under one of them the way this OS writes it.
 // worktrunkHelper is the herdr-layout.sh worktrunk's hooks source, and
 // herdrApp the Herdr app's home, as bash spells it, on an OS that installs
-// them, piKeybindings Pi's keybindings.json where doctor looks for it, and
+// them, piAgent Pi's folder as lib/doctor.sh spells it, and
 // agentSkills the canonical skills folder, ~/.agents/skills, as bash spells it.
 export class Paths extends Context.Service<
   Paths,
@@ -24,7 +24,7 @@ export class Paths extends Context.Service<
     readonly cache: string;
     readonly worktrunkHelper: string | undefined;
     readonly herdrApp: string | undefined;
-    readonly piKeybindings: string | undefined;
+    readonly piAgent: string | undefined;
     readonly agentSkills: string | undefined;
   }
 >()("bercail/Paths") {}

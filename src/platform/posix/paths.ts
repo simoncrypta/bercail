@@ -27,7 +27,7 @@ export const PathsPosix = Layer.effect(
       cache: posix.join(cache, "bercail"),
       worktrunkHelper: posix.join(home, ".config/worktrunk/herdr-layout.sh"),
       herdrApp: herdr,
-      piKeybindings: `${pi}/keybindings.json`,
+      piAgent: pi,
       // lib/common.sh's AGENTS_SKILLS_DIR.
       agentSkills: `${home}/.agents/skills`,
     });
