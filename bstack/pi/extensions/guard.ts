@@ -5054,12 +5054,20 @@ export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<G
 // Shared with dispatch. Keep card eligibility here so a change triggers the guard's
 // existing reload check and high-stakes review.
 export async function stackContains(common: string, backend: unknown, anchor: unknown, branch: unknown) {
+  return stackHolds(common, backend, anchor, branch).catch(() => false);
+}
+
+// The same answer, but metadata it cannot read or that is malformed throws: no answer is
+// not "in no stack".
+async function stackHolds(common: string, backend: unknown, anchor: unknown, branch: unknown) {
   if (!stackName(anchor) || !stackName(branch)) return false;
-  try {
-    if (backend === "gh") return ghStackContains(common, anchor, branch);
-    if (backend === "gt") return await graphiteContains(common, anchor, branch);
-  } catch {}
+  if (backend === "gh") return ghStackContains(common, anchor, branch);
+  if (backend === "gt") return graphiteContains(common, anchor, branch);
   return false;
+}
+
+function malformed(path: string): never {
+  throw new Error(`${path} is not stack metadata the guard can read`);
 }
 
 // A regular file at its own path: never follow symlinks or block on a FIFO.
@@ -5080,8 +5088,9 @@ const stackObject = (value: unknown): value is Record<string, unknown> =>
 
 // The gh stack catalog lists both branches once, in one stack, excluding its trunk.
 function ghStackContains(common: string, anchor: string, branch: string) {
-  const catalog = stackJson(join(common, "gh-stack"));
-  if (!stackObject(catalog) || catalog.schemaVersion !== 1 || !Array.isArray(catalog.stacks)) return false;
+  const path = join(common, "gh-stack");
+  const catalog = stackJson(path);
+  if (!stackObject(catalog) || catalog.schemaVersion !== 1 || !Array.isArray(catalog.stacks)) malformed(path);
   const stackOf = new Map<string, number>();
   for (const [i, stack] of catalog.stacks.entries()) {
     if (
@@ -5090,10 +5099,10 @@ function ghStackContains(common: string, anchor: string, branch: string) {
       !stackName(stack.trunk.branch) ||
       !Array.isArray(stack.branches)
     )
-      return false;
+      malformed(path);
     for (const entry of stack.branches) {
-      if (!stackObject(entry) || !stackName(entry.branch) || entry.branch === stack.trunk.branch) return false;
-      if (stackOf.has(entry.branch)) return false;
+      if (!stackObject(entry) || !stackName(entry.branch) || entry.branch === stack.trunk.branch) malformed(path);
+      if (stackOf.has(entry.branch)) malformed(path);
       stackOf.set(entry.branch, i);
     }
   }
@@ -5104,27 +5113,31 @@ function ghStackContains(common: string, anchor: string, branch: string) {
 // In Graphite one branch must be on the other's parent chain to a configured trunk.
 // Sharing only a trunk, or branching apart before it, does not prove membership.
 async function graphiteContains(common: string, anchor: string, branch: string) {
-  const config = stackJson(join(common, ".graphite_repo_config"));
-  if (!stackObject(config)) return false;
+  const path = join(common, ".graphite_repo_config");
+  const config = stackJson(path);
+  if (!stackObject(config)) malformed(path);
   const trunks = new Set<string>();
   if (config.trunk !== undefined) {
-    if (!stackName(config.trunk)) return false;
+    if (!stackName(config.trunk)) malformed(path);
     trunks.add(config.trunk);
   }
   if (config.trunks !== undefined) {
-    if (!Array.isArray(config.trunks)) return false;
+    if (!Array.isArray(config.trunks)) malformed(path);
     for (const trunk of config.trunks) {
-      if (!stackObject(trunk) || !stackName(trunk.name)) return false;
+      if (!stackObject(trunk) || !stackName(trunk.name)) malformed(path);
       trunks.add(trunk.name);
     }
   }
-  if (!trunks.size || trunks.has(anchor) || trunks.has(branch)) return false;
-  const parents = await graphiteParents(join(common, ".graphite_metadata.db"));
+  if (!trunks.size) malformed(path);
+  if (trunks.has(anchor) || trunks.has(branch)) return false;
+  const db = join(common, ".graphite_metadata.db");
+  const parents = await graphiteParents(db);
   const chain = (start: string) => {
     const seen = new Set<string>();
     for (let at = start; !trunks.has(at);) {
       const parent = parents.get(at);
-      if (!stackName(parent) || seen.has(at)) return null;
+      if (seen.has(at)) malformed(db);
+      if (!stackName(parent)) return null;
       seen.add(at);
       at = parent;
     }
@@ -5175,18 +5188,32 @@ async function pinLease(read: Read, dir: string, url: string, asked: string, pin
   } catch {}
   if (!recorded || !main || recorded !== realpathSync(main))
     fail(`the handoff of ${dir} names the repo ${desk.repo}, not this checkout's ${main || "unknown repo"}`);
-  // The desk's own branch, checked out here; else a branch of its stack.
+  // The desk's own branch, checked out here; else a branch of its stack: the stack of its
+  // handoff's branch or, when that branch is in no stack (a rebuild can drop it), of the
+  // branch its checkout is on.
   const own = desk.branch === branch;
-  if (!own || (await git("symbolic-ref", "-q", "HEAD")) !== ref) {
+  const current = await git("symbolic-ref", "-q", "HEAD");
+  if (!own || current !== ref) {
     const common = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
-    if (!common || !(await stackContains(realpathSync(common), desk.git, desk.branch, branch)))
+    const root = common ? realpathSync(common) : "";
+    const inStack = async (at: string, of: string) => root !== "" && (await stackContains(root, desk.git, at, of));
+    const checkout = current.startsWith("refs/heads/") ? current.slice("refs/heads/".length) : "";
+    // Only metadata read whole, or not there at all, can say the handoff's branch is in no stack.
+    const tracked =
+      root !== "" &&
+      (await stackHolds(root, desk.git, desk.branch, desk.branch).catch((error) =>
+        error?.code === "ENOENT" ? false : fail(`the guard cannot read the stack of ${dir}: ${error?.message}`),
+      ));
+    const anchor = tracked ? desk.branch : checkout;
+    if (!anchor || !(await inStack(anchor, branch)))
       fail(
         own
           ? `${dir} is not on ${branch}: a restack's push publishes the checkout's own branch`
           : `no desk's handoff names ${dir} on ${branch}, so it is no desk's own branch`,
       );
+    if (anchor !== branch)
+      await read("git", ["-C", dir, "show-ref", "--verify", "--quiet", "--", `refs/heads/${anchor}`], dir);
   }
-  if (!own) await read("git", ["-C", dir, "show-ref", "--verify", "--quiet", "--", `refs/heads/${desk.branch}`], dir);
   otherCheckoutOf(worktrees, handoffs, retired, dir, ref);
   // The branch's own ref, exactly: not a symbolic one, nor a tag git would take for its name.
   if (await git("symbolic-ref", "-q", ref)) fail(`${ref} is a symbolic ref in ${dir}`);

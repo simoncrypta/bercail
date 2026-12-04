@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -310,7 +311,7 @@ const stackShapes = {
     write: (common: string) => graphite(common, { trunks: [{ name: "main" }] }),
   },
 };
-const ghStack = (common: string) =>
+const ghStack = (common: string, layers = ["base", "mid", "top"]) =>
   writeFileSync(
     join(common, "gh-stack"),
     JSON.stringify({
@@ -319,7 +320,7 @@ const ghStack = (common: string) =>
       stacks: [
         {
           trunk: { branch: "main" },
-          branches: ["base", "mid", "top"].map((branch, i) => ({ branch, pullRequest: { number: i + 1 } })),
+          branches: layers.map((branch, i) => ({ branch, pullRequest: { number: i + 1 } })),
         },
         { trunk: { branch: "main" }, branches: [{ branch: "other", pullRequest: { number: 4 } }] },
       ],
@@ -423,6 +424,60 @@ test("a stack branch another live checkout has out or was handed is not the desk
   at("switch", "-q", "--detach");
   expect(await pin(push("top"))).toMatchObject({ lease: { ref: "refs/heads/top", old: old.top } });
   expect(await pin(push("mid"))).toMatchObject({ lease: { ref: "refs/heads/mid", old: old.mid } });
+});
+
+// The desk rebuilt its stack without mid, its handoff's branch (bercail-ydvg): base → top.
+const dropMid = {
+  gh: (common: string) => ghStack(common, ["base", "top"]),
+  gt: (common: string) => {
+    const db = new DatabaseSync(join(common, ".graphite_metadata.db"));
+    db.exec(
+      "delete from branch_metadata where branch_name = 'mid'; update branch_metadata set parent_branch_name = 'base' where branch_name = 'top';",
+    );
+    db.close();
+  },
+};
+
+test.each(Object.entries(stackShapes))(
+  "a stack rebuilt in %s without the handoff's branch pins each layer of the stack its checkout is on",
+  async (_name, shape) => {
+    const { old, push, at } = stacked(shape);
+    dropMid[shape.git as keyof typeof dropMid](join(repo, ".git"));
+    for (const branch of ["base", "top"] as const)
+      expect(await pin(push(branch)), branch).toMatchObject({
+        lease: { ref: `refs/heads/${branch}`, old: old[branch] },
+      });
+    await expect(pin(push("other"))).rejects.toThrow(/no desk's/);
+    // Off the stack, only the handoff's dropped branch could vouch, and it no longer does.
+    at("switch", "-q", "--detach");
+    await expect(pin(push("base"))).rejects.toThrow(/no desk's/);
+  },
+);
+
+test("stack metadata the guard cannot read refuses a stack branch rather than let the checkout's branch vouch", async () => {
+  const { push } = stacked(stackShapes["gh stack's catalog"]);
+  const catalog = join(repo, ".git/gh-stack");
+  renameSync(catalog, `${catalog}.real`);
+  symlinkSync(`${catalog}.real`, catalog);
+  await expect(pin(push("top"))).rejects.toThrow(/the guard cannot read the stack of .*repo\.mid/);
+  rmSync(catalog);
+  writeFileSync(catalog, "{}");
+  await expect(pin(push("top"))).rejects.toThrow(/gh-stack is not stack metadata the guard can read/);
+});
+
+test("a cycle in the handoff branch's Graphite parents refuses rather than let the checkout's branch vouch", async () => {
+  const { push, at } = stacked(stackShapes["Graphite's store with a trunk"]);
+  const db = new DatabaseSync(join(repo, ".git/.graphite_metadata.db"));
+  db.exec("update branch_metadata set parent_branch_name = 'top' where branch_name = 'mid';");
+  db.close();
+  at("switch", "-q", "other");
+  await expect(pin(push("other"))).rejects.toThrow(/graphite_metadata\.db is not stack metadata the guard can read/);
+});
+
+test("while the handoff's branch is in a stack, the checkout's branch vouches for no other stack", async () => {
+  const { push, at } = stacked(stackShapes["gh stack's catalog"]);
+  at("switch", "-q", "other");
+  await expect(pin(push("other"))).rejects.toThrow(/no desk's/);
 });
 
 test("a stack branch gone from the desk's repo is refused, even beside a tag git would take for its name", async () => {
