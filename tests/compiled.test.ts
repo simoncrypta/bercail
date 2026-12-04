@@ -27,6 +27,7 @@ import { TestConsole } from "effect/testing";
 import deps from "../lib/deps.json" with { type: "json" };
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
+import { bstackProfileFiles } from "../src/commands/doctor.ts";
 import {
   AgentShell,
   Env,
@@ -400,6 +401,11 @@ describe("doctor", () => {
   const BRIDGE_MISSING = `  missing  bridge ${PIN} (bercail bstack setup)`;
   const CLAUDE_OK = "  ok  Claude auth (claude auth status --json)";
   const CLAUDE_NONE = "  --  Claude auth: no subscription login (claude auth login)";
+  // lib/bstack.sh's BSTACK_PI_RENDERED, then the files doctor_bstack names
+  // after it, in its order, under the share root's pi folder.
+  const EMPHASIS = "extensions/pi-emphasis/index.ts";
+  const EMPHASIS_OK = `  ok  pi-emphasis ${deps.find((dep) => dep.name === "pi-emphasis")!.known!.slice(0, 12)} (reply pills and icons)`;
+  const noProfile = (share: string, rel: string) => `  missing  bstack ${share}/pi/${rel} (bercail update)`;
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
@@ -422,7 +428,9 @@ describe("doctor", () => {
     lines.filter(
       (line) =>
         line !== PI_OK &&
-        !/^  ((ok|missing|stale|warning)  skill |(ok|missing)  bridge |(ok|--)  Claude auth)/.test(String(line)),
+        !/^  ((ok|missing|stale|warning)  skill |(ok|missing)  bridge |(ok|--)  Claude auth|ok  pi-emphasis )/.test(
+          String(line),
+        ),
     );
   // The canonical skill checks keep their lines; Pi's discovery links go.
   const DISCOVERY =
@@ -567,6 +575,11 @@ describe("doctor", () => {
       mkdirSync(join(skills, id), { recursive: true });
       writeFileSync(join(skills, id, "SKILL.md"), `${id}\n`);
       mkdirSync(join(pi, id), { recursive: true });
+    }
+    // bstack's deployed Pi profile.
+    for (const rel of bstackProfileFiles) {
+      mkdirSync(dirname(join(share, "pi", rel)), { recursive: true });
+      writeFileSync(join(share, "pi", rel), `${rel}\n`);
     }
     return {
       skills,
@@ -1281,13 +1294,14 @@ esac
       updates(home, undefined, "herdr-app 0.1.9\n", undefined);
       movedOn(home.herdr);
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-      expect((yield* TestConsole.logLines).slice(-5 - 2 * SKILL_IDS.length)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-6 - 2 * SKILL_IDS.length)).toEqual([
         older("pane", "0.1.9"),
         ...SKILL_IDS.map(notCompared),
         ...SKILL_IDS.map((id) => notOurs(home.pi, id)),
         PI_OK,
         BRIDGE_OK,
         CLAUDE_NONE,
+        EMPHASIS_OK,
         POSIX_UNCHECKED,
       ]);
       expect(exit._tag).toBe("Success");
@@ -1355,11 +1369,12 @@ esac
         writeFileSync(home.helper, "");
         const lines = skillLines(home.skills, arrange(home));
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(canonical(yield* TestConsole.logLines).slice(-4 - SKILL_IDS.length)).toEqual([
+        expect(canonical(yield* TestConsole.logLines).slice(-5 - SKILL_IDS.length)).toEqual([
           ...lines,
           PI_OK,
           BRIDGE_OK,
           CLAUDE_NONE,
+          EMPHASIS_OK,
           POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(lines.some((line) => !line.startsWith("  ok  ")) ? "Failure" : "Success");
@@ -1490,11 +1505,12 @@ esac
         const differ = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-4 - SKILL_IDS.length)).toEqual([
+        expect(lines.slice(-5 - SKILL_IDS.length)).toEqual([
           ...SKILL_IDS.map((id) => differ[id] ?? notOurs(home.pi, id)),
           PI_OK,
           BRIDGE_OK,
           CLAUDE_NONE,
+          EMPHASIS_OK,
           POSIX_UNCHECKED,
         ]);
         // A missing link fails doctor beside any other failure; a warning does not.
@@ -1533,7 +1549,7 @@ esac
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const ids = statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
         // Every canonical skill before any of Pi's links.
-        expect((yield* TestConsole.logLines).slice(-4 - 2 * ids.length)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-5 - 2 * ids.length)).toEqual([
           ...ids.map((id) =>
             id === "statechart" ? `  missing  skill statechart at ${skills}/statechart` : notCompared(id),
           ),
@@ -1541,6 +1557,7 @@ esac
           PI_OK,
           BRIDGE_OK,
           CLAUDE_NONE,
+          EMPHASIS_OK,
           POSIX_UNCHECKED,
         ]);
       }),
@@ -1702,13 +1719,14 @@ esac
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }, system))));
         after?.();
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-6)).toEqual([
+        expect(lines.slice(-7)).toEqual([
           ...(line === undefined ? [notOurs(home.pi, "unit-testing")] : []),
           notOurs(home.pi, "describe"),
           ...(line === undefined ? [] : [line]),
           PI_OK,
           BRIDGE_OK,
           CLAUDE_NONE,
+          EMPHASIS_OK,
           POSIX_UNCHECKED,
         ]);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
@@ -1817,11 +1835,12 @@ esac
         writeFileSync(home.helper, "");
         arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-6)).toEqual([
           notOurs(home.pi, "describe"),
           line,
           BRIDGE_OK,
           CLAUDE_NONE,
+          EMPHASIS_OK,
           POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(line.startsWith("  ok  ") ? "Success" : "Failure");
@@ -1851,7 +1870,13 @@ esac
       const full = healthyHome();
       writeFileSync(full.helper, "");
       yield* run.pipe(Effect.provide(host(macos, full.env)));
-      expect((yield* TestConsole.logLines).slice(-4)).toEqual([PI_OK, BRIDGE_OK, CLAUDE_NONE, POSIX_UNCHECKED]);
+      expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+        PI_OK,
+        BRIDGE_OK,
+        CLAUDE_NONE,
+        EMPHASIS_OK,
+        POSIX_UNCHECKED,
+      ]);
       const client = healthyHome();
       writeFileSync(join(client.share, "install-mode"), "client\n");
       trap(client.home, client.bin, "pi");
@@ -1974,7 +1999,13 @@ esac
         const env: Record<string, string> = { ...home.env, ...arrange(home) };
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-4)).toEqual([PI_OK, ok ? BRIDGE_OK : BRIDGE_MISSING, CLAUDE_NONE, POSIX_UNCHECKED]);
+        expect(lines.slice(-5)).toEqual([
+          PI_OK,
+          ok ? BRIDGE_OK : BRIDGE_MISSING,
+          CLAUDE_NONE,
+          EMPHASIS_OK,
+          POSIX_UNCHECKED,
+        ]);
         expect(lines.filter((line) => /secret|claude-opus/.test(String(line)))).toEqual([]);
         expect(exit._tag).toBe(ok ? "Success" : "Failure");
         expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(listed ? LISTED : "--version\n");
@@ -2102,7 +2133,7 @@ esac
         );
         const exit = yield* Effect.exit(doctor);
         const lines = [...(yield* TestConsole.logLines)];
-        expect(lines.slice(-2)).toEqual([line, POSIX_UNCHECKED]);
+        expect(lines.slice(-3)).toEqual([line, EMPHASIS_OK, POSIX_UNCHECKED]);
         expect(lines.filter((text) => /synthetic|example\.invalid/.test(String(text)))).toEqual([]);
         expect(vars).toMatchObject({ ANTHROPIC_API_KEY: "synthetic-key", ANTHROPIC_AUTH_TOKEN: "" });
         expect(process.env.BERCAIL_CANARY).toBeUndefined();
@@ -2138,11 +2169,119 @@ esac
           Effect.provideService(Env, Env.of({ vars: Effect.succeed({ [key]: value }) })),
           Effect.provide(host(linux, home.env)),
         );
-        expect((yield* TestConsole.logLines).slice(-2)).toEqual([CLAUDE_NONE, POSIX_UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual([CLAUDE_NONE, EMPHASIS_OK, POSIX_UNCHECKED]);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
       }),
     );
   }
+
+  // Name, what each home gets beside its deployed profile, and the lines from
+  // the Claude login's to the notice; a missing one fails doctor.
+  const profileCases: ReadonlyArray<
+    [string, (home: ReturnType<typeof healthyHome>) => { env?: Record<string, string>; lines: ReadonlyArray<string> }]
+  > = [
+    [
+      "names every file in doctor_bstack's order when none is deployed, and has no pi-emphasis",
+      ({ share }) => {
+        rmSync(join(share, "pi"), { recursive: true });
+        return { lines: [CLAUDE_NONE, ...bstackProfileFiles.map((rel) => noProfile(share, rel))] };
+      },
+    ],
+    [
+      "follows links to files, names a folder and a dangling link in order, and has pi-emphasis beside them",
+      ({ home, share }) => {
+        const pi = join(share, "pi");
+        writeFileSync(join(home, "elsewhere"), "");
+        for (const rel of ["instructions.md", EMPHASIS]) {
+          rmSync(join(pi, rel));
+          symlinkSync(join(home, "elsewhere"), join(pi, rel));
+        }
+        rmSync(join(pi, "models"));
+        mkdirSync(join(pi, "models"));
+        rmSync(join(pi, "extensions/guard.ts"));
+        symlinkSync(join(home, "gone"), join(pi, "extensions/guard.ts"));
+        rmSync(join(pi, "agents/bstack-headless.md"));
+        return {
+          lines: [
+            CLAUDE_NONE,
+            noProfile(share, "agents/bstack-headless.md"),
+            noProfile(share, "extensions/guard.ts"),
+            noProfile(share, "models"),
+            EMPHASIS_OK,
+          ],
+        };
+      },
+    ],
+    [
+      "has no pi-emphasis when its index.ts is a folder",
+      ({ share }) => {
+        rmSync(join(share, "pi", EMPHASIS));
+        mkdirSync(join(share, "pi", EMPHASIS));
+        return { lines: [CLAUDE_NONE, noProfile(share, EMPHASIS)] };
+      },
+    ],
+    [
+      "is checked beside an old Pi and a missing bridge, whose failures pi-emphasis does not clear",
+      ({ bin }) => {
+        piPrints(bin, "pi 0.0\n");
+        piSays(bin, "models", "", "", 1);
+        return { lines: [piOld("pi 0.0"), BRIDGE_MISSING, CLAUDE_NONE, EMPHASIS_OK] };
+      },
+    ],
+    [
+      "is under HOME as spelled, .. after a link left to the kernel, never PI_CODING_AGENT_DIR or XDG_DATA_HOME",
+      ({ home, share }) => {
+        mkdirSync(join(home, "inner"));
+        mkdirSync(join(home, "alias"));
+        symlinkSync(join(home, "inner"), join(home, "alias/back"));
+        mkdirSync(join(home, "agent/pi"), { recursive: true });
+        mkdirSync(join(home, "xdg/bercail/pi"), { recursive: true });
+        rmSync(join(share, "pi/review.json"));
+        writeFileSync(join(home, "agent/pi/review.json"), "");
+        writeFileSync(join(home, "xdg/bercail/pi/review.json"), "");
+        const spelled = `${home}/alias/back/..`;
+        return {
+          env: { HOME: spelled, PI_CODING_AGENT_DIR: join(home, "agent"), XDG_DATA_HOME: join(home, "xdg") },
+          lines: [CLAUDE_NONE, noProfile(`${spelled}/.local/share/bercail`, "review.json"), EMPHASIS_OK],
+        };
+      },
+    ],
+    [
+      "takes the revision from the packaged lib/deps.json, with no jq to read it",
+      ({ bin }) => {
+        rmSync(join(bin, "jq"));
+        return { lines: [BRIDGE_MISSING, CLAUDE_NONE, EMPHASIS_OK] };
+      },
+    ],
+  ];
+  for (const [name, arrange] of profileCases) {
+    posixOnly(`bstack's Pi profile ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        const { env = {}, lines } = arrange(home);
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
+        const all = yield* TestConsole.logLines;
+        expect(all.slice(-1 - lines.length)).toEqual([...lines, POSIX_UNCHECKED]);
+        expect(exit._tag).toBe(lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
+      }),
+    );
+  }
+
+  // root reads a file of mode 000.
+  it.effect.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "bstack's Pi profile counts files it cannot read as deployed, reading none",
+    () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        for (const rel of bstackProfileFiles) {
+          chmodSync(join(home.share, "pi", rel), 0);
+        }
+        yield* run.pipe(Effect.provide(host(linux, home.env)));
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual([CLAUDE_NONE, EMPHASIS_OK, POSIX_UNCHECKED]);
+      }),
+  );
 
   posixOnly("a missing jq does not hide a configured statechart skill from the compiled config reader", () =>
     Effect.gen(function* () {
@@ -2152,7 +2291,7 @@ esac
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain("  missing  jq");
-      expect(canonical(lines).at(-5)).toBe(`  missing  skill statechart at ${skills}/statechart`);
+      expect(canonical(lines).at(-6)).toBe(`  missing  skill statechart at ${skills}/statechart`);
     }),
   );
 

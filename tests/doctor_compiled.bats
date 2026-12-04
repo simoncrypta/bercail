@@ -28,13 +28,15 @@ tool() {
 }
 
 # Compare through the Herdr key diagnostics and hints, the canonical skill
-# files, Pi's links to them, the Hyprland binding and bstack's Pi, bridge and
-# Claude login. The compiled doctor's last line names the unported checks; out
-# and rc retain its output and status.
+# files, Pi's links to them, the Hyprland binding and bstack's Pi, bridge,
+# Claude login and deployed profile, before the templates. The compiled
+# doctor's last line names the unported checks; out and rc retain its output
+# and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge |(ok|--)  Claude auth)/ { exit }
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge |(ok|--)  Claude auth|ok  pi-emphasis )/ &&
+      index($0, "  missing  bstack " ENVIRON["HOME"] "/.local/share/bercail/pi/") != 1 { exit }
       { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
@@ -124,6 +126,23 @@ installed_skills() (
   done
 )
 
+# bstack's deployed Pi profile: each file doctor_bstack wants.
+deployed_profile() (
+  source "$ROOT/lib/common.sh"
+  source "$ROOT/lib/bstack.sh"
+  for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts \
+    guard-ask.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json; do
+    mkdir -p "$(dirname "$BSTACK_PI_DIR/$rel")"
+    : >"$BSTACK_PI_DIR/$rel"
+  done
+)
+
+# The pi-emphasis line, its revision from lib/deps.json.
+emphasis_ok() {
+  printf '  ok  pi-emphasis %s (reply pills and icons)' \
+    "$(jq -r '.[] | select(.name == "pi-emphasis") | .known[0:12]' "$ROOT/lib/deps.json")"
+}
+
 # Pi's default app.* keys, as lib/doctor.sh lists them.
 pi_defaults() (
   source "$ROOT/lib/doctor.sh"
@@ -154,6 +173,7 @@ pi_defaults() (
   update_notes "$HOME/.config/herdr-app" '## [9007199254740993.1] - a\n## [9007199254740993.01]\n' '{"last_run":"9007199254740993.0"}'
   installed_mods "$HOME/.config/herdr-app" '{"spaces":{"main.js":"new"},"agents":{"main.js":"1cf79c0c5f578fcd"}}'
   installed_skills
+  deployed_profile
   # Only this case's PATH has realpath: Pi's links are ours only through it.
   ln -s "$(command -v realpath)" "$UTIL/realpath"
   rm "$HOME/.pi/agent/skills/why" "$HOME/.pi/agent/skills/how"
@@ -182,8 +202,8 @@ EOF
   assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/why]" "a relative link is ours through realpath"
   assert_contains "$out" $'\n  warning  skill path exists but is not our symlink ['"$HOME/.pi/agent/skills/how]" \
     "a folder of Pi's own only warns"
-  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  ok  bridge '"$(bridge_pin)"$'\n  ok  Claude auth (claude auth status --json)\n  unchecked  the rest of bstack' \
-    "Pi's links follow every canonical skill, then the Hyprland binding, Pi at bstack's minimum, its bridge and a Claude login"
+  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  ok  bridge '"$(bridge_pin)"$'\n  ok  Claude auth (claude auth status --json)\n'"$(emphasis_ok)"$'\n  unchecked  the rest of bstack' \
+    "Pi's links follow every canonical skill, then the Hyprland binding, Pi at bstack's minimum, its bridge, a Claude login and the deployed profile"
   [[ "$out" != *synthetic* ]] || fail "nothing claude prints or its environment holds is shown"
   assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
     "a conflict with the saved keys prints in jq's rendering"
@@ -195,6 +215,19 @@ EOF
     "a newer download is hinted, by sort -V past a Number's digits"
   assert_contains "$out" $'restart the Herdr window to apply it\n  hint  Herdr\'s spaces mod changed after 0.1.18; bercail-spaces' \
     "a copy whose Herdr mod moved on follows the update hint, and the others are silent"
+
+  # A folder, a dangling link and a gone file are not deployed; a link to a file is.
+  local share="$HOME/.local/share/bercail/pi"
+  rm "$share/models" "$share/extensions/guard.ts" "$share/agents/bstack-headless.md" "$share/instructions.md"
+  mkdir "$share/models"
+  ln -s "$BATS_TEST_TMPDIR/gone" "$share/extensions/guard.ts"
+  ln -s "$BATS_TEST_TMPDIR/layout.json" "$share/instructions.md"
+  same_as_bash
+  assert_eq 1 "$rc" "a profile file that is not deployed fails"
+  assert_contains "$out" $'claude auth status --json)\n  missing  bstack '"$share/agents/bstack-headless.md (bercail update)"$'\n  missing  bstack '"$share/extensions/guard.ts (bercail update)"$'\n  missing  bstack '"$share/models (bercail update)"$'\n'"$(emphasis_ok)"$'\n  unchecked  ' \
+    "each file that is not deployed is named in order, and pi-emphasis still reported"
+  rm -r "$share"
+  deployed_profile
 
   # A working bridge and an API-key login are not a Claude subscription.
   export FAKE_STATUS_METHOD=api_key
@@ -345,8 +378,10 @@ statechart_with_lean() {
     "a heading starts a line a LF begins, not a BOM, CR or U+2028, read where the kernel resolves .."
   assert_contains "$out" "  hint  bercail-pane is bercail's copy of Herdr 0.1.18's pane mod and this Herdr is 0.1.2; update Herdr" \
     "an older Herdr is the one to update, its mods read where the kernel resolves .."
-  assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  missing  bridge '"$(bridge_pin)"$' (bercail bstack setup)\n  --  Claude auth: no subscription login (claude auth login)\n  unchecked  ' \
-    "the minimum with a leading zero is older, as sort -V orders the two, its undeclared bridge and Claude, whose status fails, still checked"
+  assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  missing  bridge '"$(bridge_pin)"$' (bercail bstack setup)\n  --  Claude auth: no subscription login (claude auth login)\n  missing  bstack '"$HOME/.local/share/bercail/pi/instructions.md" \
+    "the minimum with a leading zero is older, as sort -V orders the two, its undeclared bridge, Claude, whose status fails, and the profile still checked"
+  assert_eq 24 "$(grep -Fc "  missing  bstack $HOME/.local/share/bercail/pi/" <<<"$out")" "every profile file is named with none deployed"
+  assert_contains "$out" $'/pi/review.json (bercail update)\n  unchecked  ' "review.json is the last, with no pi-emphasis"
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
   assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
   assert_contains "$out" "ok  Herdr keys layout:bercail" "jq reads keys.json where the kernel resolves .. after a link"

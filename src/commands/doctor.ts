@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through bstack's Claude login on Linux and macOS, and config.toml on Windows.
+// Ported through bstack's deployed Pi profile on Linux and macOS, and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -105,6 +105,39 @@ const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? 
 // lib/bstack.sh's BSTACK_PI_BRIDGE: the version lib/deps.json knows, exactly.
 const bridge = Option.getOrThrow(Option.fromUndefinedOr(deps.find((dep) => dep.name === "pi-claude-bridge")));
 const BRIDGE = `${bridge.source}@${bridge.known}`;
+
+const EMPHASIS = "extensions/pi-emphasis/index.ts";
+// doctor_bstack's rendered and generated files in report order. The paired CLI
+// smoke compares the entire list to Bash when no profile has been deployed.
+export const bstackProfileFiles = [
+  "instructions.md",
+  "agents/bstack-builder.md",
+  "agents/bstack-judge.md",
+  "agents/bstack-autopilot.md",
+  "agents/bstack-headless.md",
+  "agents/bstack-pr-review.md",
+  "prompts/validate.md",
+  "prompts/handoff.md",
+  "prompts/autopilot.md",
+  "prompts/how.md",
+  "prompts/why.md",
+  "prompts/unslop.md",
+  "prompts/pr-review.md",
+  "prompts/bstack-setup.md",
+  "prompts/statechart.md",
+  "extensions/fallback.ts",
+  "extensions/provider-error.ts",
+  "extensions/guard.ts",
+  "guard-ask.ts",
+  "extensions/review.ts",
+  EMPHASIS,
+  "models",
+  "lead.json",
+  "review.json",
+] as const;
+
+// The vendored pi-emphasis commit lib/deps.json knows, as jq's .known[0:12].
+const EMPHASIS_REV = (deps.find((dep) => dep.name === "pi-emphasis")?.known ?? "").slice(0, 12);
 
 // _bstack_pi_bridge_present's jq -e on Pi's user settings: settings that are
 // not an object are left to Pi.
@@ -400,7 +433,7 @@ const sections = Effect.gen(function* () {
 
   // One banner for both the verdict and the report. Preserve its BOM when
   // decoding; only take a version from UTF-8 text without a NUL. Then the
-  // bridge and the Claude login, old Pi or not.
+  // bridge, the Claude login and bstack's deployed profile, old Pi or not.
   const bstackPi = Effect.fn(function* (dir: string) {
     const pi = yield* found("pi");
     if (pi === undefined) {
@@ -430,6 +463,17 @@ const sections = Effect.gen(function* () {
         ? "  ok  Claude auth (claude auth status --json)"
         : "  --  Claude auth: no subscription login (claude auth login)",
     );
+    // lib/bstack.sh's BSTACK_PI_DIR, under the share root, not Pi's own folder.
+    const profile = paths.join(paths.data, "pi");
+    for (const rel of bstackProfileFiles) {
+      const file = paths.join(profile, rel);
+      if (!(yield* regular(file))) {
+        yield* fail(`  missing  bstack ${file} (bercail update)`);
+      }
+    }
+    if (yield* regular(paths.join(profile, EMPHASIS))) {
+      yield* log(`  ok  pi-emphasis ${EMPHASIS_REV} (reply pills and icons)`);
+    }
   });
 
   // The person's choices: reported, not a failure.

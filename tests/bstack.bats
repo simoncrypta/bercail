@@ -692,6 +692,8 @@ EOF
   if grep -q 'not in pi --list-models' <<<"$(bstack_status)"; then
     fail "status knows a :level pin"
   fi
+  rm "$(PI_DIR)/models" "$(PI_DIR)/extensions/guard.ts" "$(PI_DIR)/agents/bstack-headless.md"
+  if doctor_bstack >/dev/null; then fail "missing deployed profile files must fail doctor"; fi
   unset FAKE_PI_READY
 }
 
@@ -755,21 +757,6 @@ EOF
   ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
   pi_runs_git_editors
   no_git_editor_opened "$(export GIT_MERGE_AUTOEDIT=yes; eval "$(bstack_pi_command builder '')")"
-}
-
-@test "doctor catches missing bstack data files" {
-  reset_home
-  write_pi_config
-  export FAKE_PI_READY="claude-bridge openai"
-  deploy_bstack >/dev/null 2>&1
-  doctor_bstack >/dev/null || fail "doctor after deploy"
-  local out
-  rm "$(PI_DIR)/models" "$(PI_DIR)/extensions/guard.ts" "$(PI_DIR)/agents/bstack-headless.md"
-  if out="$(doctor_bstack)"; then fail "doctor missing data files"; fi
-  grep -q 'missing  bstack .*models' <<<"$out" || fail "missing models: $out"
-  grep -q 'missing  bstack .*extensions/guard.ts' <<<"$out" || fail "missing guard: $out"
-  grep -q 'missing  bstack .*bstack-headless.md' <<<"$out" || fail "missing headless brief: $out"
-  unset FAKE_PI_READY
 }
 
 @test "doctor reports providers the fallback found dead in the last day, the latest per provider, and skips bad lines" {
