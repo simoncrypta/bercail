@@ -876,8 +876,6 @@ EOF
   fi
   out="$(FAKE_PI_BRIDGE_MISSING=1 bstack_status)"
   grep -q 'bridge: missing' <<<"$out" || fail "status broken bridge: $out"
-  out="$(FAKE_PI_READY='openai' doctor_bstack)" || true
-  grep -q 'Claude auth: no subscription login (claude auth login)' <<<"$out" || fail "doctor actual Claude auth, not bridge dummy key: $out"
   local method
   for method in api_key api_key_helper third_party; do
     if FAKE_CLAUDE_AUTH_METHOD="$method" _bstack_pi_claude_ready; then

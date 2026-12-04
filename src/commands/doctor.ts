@@ -1,13 +1,12 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through bstack's Pi version and bridge on Linux and macOS and
-// config.toml on Windows.
+// Ported through bstack's Claude login on Linux and macOS, and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
-import { Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
+import { Env, Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
 import { problems, text, UserConfig } from "../platform/config.ts";
 import { installedState, installSource, shippedBytes } from "../platform/posix/installSource.ts";
 
@@ -110,6 +109,9 @@ const BRIDGE = `${bridge.source}@${bridge.known}`;
 // _bstack_pi_bridge_present's jq -e on Pi's user settings: settings that are
 // not an object are left to Pi.
 const BRIDGE_SETTINGS = 'type != "object" or any(.packages[]?; (.source? // .) == $pin)';
+
+// API-key auth and the bridge's dummy key do not count as a subscription.
+const CLAUDE_READY = '.loggedIn == true and (.authMethod == "claude.ai" or .authMethod == "oauth_token")';
 
 // parse_version: the first x.y.z word, a leading v dropped.
 const parseVersion = (output: string) =>
@@ -367,9 +369,38 @@ const sections = Effect.gen(function* () {
     yield* listed ? log(`  ok  bridge ${BRIDGE}`) : fail(`  missing  bridge ${BRIDGE} (bercail bstack setup)`);
   });
 
+  // _bstack_pi_claude_ready: only the status process loses the overrides. Its
+  // private response goes to jq on stdin, never into argv or doctor's output.
+  const claudeReady = Effect.gen(function* () {
+    const claude = yield* found("claude");
+    const jq = yield* found("jq");
+    if (claude === undefined || jq === undefined) {
+      return false;
+    }
+    const env = { ...(yield* (yield* Env).vars) };
+    delete env.ANTHROPIC_API_KEY;
+    delete env.ANTHROPIC_BASE_URL;
+    delete env.ANTHROPIC_AUTH_TOKEN;
+    // Node may have decoded a different profile path; the spawner also drops
+    // an own __proto__ key. Don't certify a login in a changed environment.
+    if (
+      Object.entries(env).some(
+        ([key, value]) => key === "__proto__" || key.includes("\uFFFD") || value.includes("\uFFFD"),
+      )
+    ) {
+      return false;
+    }
+    const status = yield* proc.run(claude, ["auth", "status", "--json"], { env, stdoutEncoding: "latin1" });
+    if (status.exitCode !== 0) {
+      return false;
+    }
+    const verdict = yield* proc.run(jq, ["-e", CLAUDE_READY], { stdin: Buffer.from(status.stdout, "latin1") });
+    return verdict.exitCode === 0;
+  }).pipe(Effect.orElseSucceed(() => false));
+
   // One banner for both the verdict and the report. Preserve its BOM when
   // decoding; only take a version from UTF-8 text without a NUL. Then the
-  // bridge, old Pi or not.
+  // bridge and the Claude login, old Pi or not.
   const bstackPi = Effect.fn(function* (dir: string) {
     const pi = yield* found("pi");
     if (pi === undefined) {
@@ -394,6 +425,11 @@ const sections = Effect.gen(function* () {
           );
     yield* first === min ? log(`  ok  pi ${banner}`) : fail(`  old  pi ${banner} (bstack needs >=${min})`);
     yield* piBridge(pi, dir);
+    yield* log(
+      (yield* claudeReady)
+        ? "  ok  Claude auth (claude auth status --json)"
+        : "  --  Claude auth: no subscription login (claude auth login)",
+    );
   });
 
   // The person's choices: reported, not a failure.

@@ -29,6 +29,7 @@ import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
 import {
   AgentShell,
+  Env,
   Locks,
   Notify,
   Paths,
@@ -397,6 +398,8 @@ describe("doctor", () => {
   const PIN = `${bridge.source}@${bridge.known}`;
   const BRIDGE_OK = `  ok  bridge ${PIN}`;
   const BRIDGE_MISSING = `  missing  bridge ${PIN} (bercail bstack setup)`;
+  const CLAUDE_OK = "  ok  Claude auth (claude auth status --json)";
+  const CLAUDE_NONE = "  --  Claude auth: no subscription login (claude auth login)";
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
@@ -417,7 +420,9 @@ describe("doctor", () => {
   // without the skills and the Pi lines after them.
   const preSkills = (lines: ReadonlyArray<unknown>) =>
     lines.filter(
-      (line) => line !== PI_OK && !/^  ((ok|missing|stale|warning)  skill |(ok|missing)  bridge )/.test(String(line)),
+      (line) =>
+        line !== PI_OK &&
+        !/^  ((ok|missing|stale|warning)  skill |(ok|missing)  bridge |(ok|--)  Claude auth)/.test(String(line)),
     );
   // The canonical skill checks keep their lines; Pi's discovery links go.
   const DISCOVERY =
@@ -1276,12 +1281,13 @@ esac
       updates(home, undefined, "herdr-app 0.1.9\n", undefined);
       movedOn(home.herdr);
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-      expect((yield* TestConsole.logLines).slice(-4 - 2 * SKILL_IDS.length)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-5 - 2 * SKILL_IDS.length)).toEqual([
         older("pane", "0.1.9"),
         ...SKILL_IDS.map(notCompared),
         ...SKILL_IDS.map((id) => notOurs(home.pi, id)),
         PI_OK,
         BRIDGE_OK,
+        CLAUDE_NONE,
         POSIX_UNCHECKED,
       ]);
       expect(exit._tag).toBe("Success");
@@ -1349,10 +1355,11 @@ esac
         writeFileSync(home.helper, "");
         const lines = skillLines(home.skills, arrange(home));
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(canonical(yield* TestConsole.logLines).slice(-3 - SKILL_IDS.length)).toEqual([
+        expect(canonical(yield* TestConsole.logLines).slice(-4 - SKILL_IDS.length)).toEqual([
           ...lines,
           PI_OK,
           BRIDGE_OK,
+          CLAUDE_NONE,
           POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(lines.some((line) => !line.startsWith("  ok  ")) ? "Failure" : "Success");
@@ -1483,10 +1490,11 @@ esac
         const differ = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-3 - SKILL_IDS.length)).toEqual([
+        expect(lines.slice(-4 - SKILL_IDS.length)).toEqual([
           ...SKILL_IDS.map((id) => differ[id] ?? notOurs(home.pi, id)),
           PI_OK,
           BRIDGE_OK,
+          CLAUDE_NONE,
           POSIX_UNCHECKED,
         ]);
         // A missing link fails doctor beside any other failure; a warning does not.
@@ -1525,13 +1533,14 @@ esac
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const ids = statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
         // Every canonical skill before any of Pi's links.
-        expect((yield* TestConsole.logLines).slice(-3 - 2 * ids.length)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-4 - 2 * ids.length)).toEqual([
           ...ids.map((id) =>
             id === "statechart" ? `  missing  skill statechart at ${skills}/statechart` : notCompared(id),
           ),
           ...ids.map((id) => (id === "statechart" ? noLink(pi, id) : notOurs(pi, id))),
           PI_OK,
           BRIDGE_OK,
+          CLAUDE_NONE,
           POSIX_UNCHECKED,
         ]);
       }),
@@ -1693,12 +1702,13 @@ esac
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }, system))));
         after?.();
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-5)).toEqual([
+        expect(lines.slice(-6)).toEqual([
           ...(line === undefined ? [notOurs(home.pi, "unit-testing")] : []),
           notOurs(home.pi, "describe"),
           ...(line === undefined ? [] : [line]),
           PI_OK,
           BRIDGE_OK,
+          CLAUDE_NONE,
           POSIX_UNCHECKED,
         ]);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
@@ -1807,10 +1817,11 @@ esac
         writeFileSync(home.helper, "");
         arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-4)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-5)).toEqual([
           notOurs(home.pi, "describe"),
           line,
           BRIDGE_OK,
+          CLAUDE_NONE,
           POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(line.startsWith("  ok  ") ? "Success" : "Failure");
@@ -1820,16 +1831,18 @@ esac
     );
   }
 
-  posixOnly("bstack's Pi is missing after the dependency line says so, both failures", () =>
+  posixOnly("bstack's Pi is missing after the dependency line says so, both failures, and Claude goes unasked", () =>
     Effect.gen(function* () {
-      const { bin, env, helper } = healthyHome();
+      const { bin, env, helper, home } = healthyHome();
       writeFileSync(helper, "");
       rmSync(join(bin, "pi"));
+      trap(home, bin, "claude");
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain("  missing  pi (the desk agent; mise use -g pi)");
       expect(lines.slice(-2)).toEqual(["  missing  pi (bercail bstack setup)", POSIX_UNCHECKED]);
       expect(exit._tag).toBe("Failure");
+      expect(existsSync(join(home, "ran"))).toBe(false);
     }),
   );
 
@@ -1838,10 +1851,11 @@ esac
       const full = healthyHome();
       writeFileSync(full.helper, "");
       yield* run.pipe(Effect.provide(host(macos, full.env)));
-      expect((yield* TestConsole.logLines).slice(-3)).toEqual([PI_OK, BRIDGE_OK, POSIX_UNCHECKED]);
+      expect((yield* TestConsole.logLines).slice(-4)).toEqual([PI_OK, BRIDGE_OK, CLAUDE_NONE, POSIX_UNCHECKED]);
       const client = healthyHome();
       writeFileSync(join(client.share, "install-mode"), "client\n");
       trap(client.home, client.bin, "pi");
+      trap(client.home, client.bin, "claude");
       yield* Effect.exit(run.pipe(Effect.provide(host(linux, client.env))));
       expect((yield* TestConsole.logLines).at(-1)).toBe(CLIENT_UNCHECKED);
       expect(existsSync(join(client.home, "ran"))).toBe(false);
@@ -1960,7 +1974,7 @@ esac
         const env: Record<string, string> = { ...home.env, ...arrange(home) };
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-3)).toEqual([PI_OK, ok ? BRIDGE_OK : BRIDGE_MISSING, POSIX_UNCHECKED]);
+        expect(lines.slice(-4)).toEqual([PI_OK, ok ? BRIDGE_OK : BRIDGE_MISSING, CLAUDE_NONE, POSIX_UNCHECKED]);
         expect(lines.filter((line) => /secret|claude-opus/.test(String(line)))).toEqual([]);
         expect(exit._tag).toBe(ok ? "Success" : "Failure");
         expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(listed ? LISTED : "--version\n");
@@ -1975,6 +1989,161 @@ esac
     );
   }
 
+  const LOGIN = '{"loggedIn":true,"authMethod":"claude.ai","email":"synthetic@example.invalid"}\n';
+  // Name, what claude auth status --json prints and its status, what else the
+  // home gets (false: claude never starts), the line and any earlier failure.
+  const claudeCases: ReadonlyArray<
+    [string, string | Uint8Array, number, (home: ReturnType<typeof healthyHome>) => boolean | void, string, boolean?]
+  > = [
+    ["is ok for a claude.ai login", LOGIN, 0, () => {}, CLAUDE_OK],
+    [
+      "is ok for an OAuth token, jq -e taking the last JSON value of claude's bytes as written",
+      Buffer.from('\uFEFF{"loggedIn":false}\r\n{"loggedIn":true,"authMethod":"oauth_token","org":"synthetic-é"}'),
+      0,
+      () => {},
+      CLAUDE_OK,
+    ],
+    [
+      "is asked though Pi is old and its bridge missing",
+      LOGIN,
+      0,
+      ({ bin }) => {
+        piPrints(bin, "pi 0.0\n");
+        piSays(bin, "models", "", "", 1);
+      },
+      CLAUDE_OK,
+      true,
+    ],
+    ["has none for an API key login", '{"loggedIn":true,"authMethod":"api_key"}', 0, () => {}, CLAUDE_NONE],
+    ["has none when logged out", '{"loggedIn":false,"authMethod":"claude.ai"}', 0, () => {}, CLAUDE_NONE],
+    ["has none when claude exits non-zero, whatever it prints", LOGIN, 1, () => {}, CLAUDE_NONE],
+    ["has none when the last status is logged out", `${LOGIN}{"loggedIn":false}`, 0, () => {}, CLAUDE_NONE],
+    ["has none for empty output", "", 0, () => {}, CLAUDE_NONE],
+    ["has none for output that is no JSON", '{"loggedIn":true,', 0, () => {}, CLAUDE_NONE],
+    [
+      "has none when claude cannot start",
+      LOGIN,
+      0,
+      ({ bin }) => {
+        writeFileSync(join(bin, "claude"), "#!/nonexistent/sh\n");
+        return false;
+      },
+      CLAUDE_NONE,
+    ],
+    [
+      "has none when jq cannot start",
+      LOGIN,
+      0,
+      ({ bin }) => writeFileSync(join(bin, "jq"), "#!/nonexistent/sh\n"),
+      CLAUDE_NONE,
+      true,
+    ],
+    [
+      "has none with no jq, and claude never starts",
+      LOGIN,
+      0,
+      ({ bin }) => {
+        rmSync(join(bin, "jq"));
+        return false;
+      },
+      CLAUDE_NONE,
+      true,
+    ],
+    [
+      "has none with no claude",
+      LOGIN,
+      0,
+      ({ bin }) => {
+        rmSync(join(bin, "claude"));
+        return false;
+      },
+      CLAUDE_NONE,
+    ],
+  ];
+  for (const [name, out, status, arrange, line, priorFailure = false] of claudeCases) {
+    posixOnly(`Claude auth ${name}, and leaves doctor's status alone`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        const { bin } = home;
+        writeFileSync(home.helper, "");
+        // claude logs its argv, whether each Anthropic variable is set and
+        // whether the canaries kept their values (never a value), prints OUT
+        // and a secret on stderr, and exits STATUS.
+        writeFileSync(join(bin, "claude.out"), out);
+        writeFileSync(
+          join(bin, "claude"),
+          `#!/bin/sh\nprintf '%s\\n' "$@" >"$0.argv"\n` +
+            `printf '%s\\n' "key \${ANTHROPIC_API_KEY+set}" "url \${ANTHROPIC_BASE_URL+set}" "token \${ANTHROPIC_AUTH_TOKEN+set}" ` +
+            `"model $([ "$ANTHROPIC_MODEL" = kept-model ] && echo kept)" "canary $([ "$BERCAIL_CANARY" = kept ] && echo kept)" >"$0.vars"\n` +
+            `cat "$0.out"\necho synthetic-stderr >&2\nexit ${status}\n`,
+          { mode: 0o755 },
+        );
+        // The real jq judges claude's stdout, its argv and stdin logged; the
+        // other checks keep the stand-in's yes.
+        const real = execFileSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).trim();
+        symlinkSync(real, join(bin, "jq.real"));
+        writeFileSync(
+          join(bin, "jq"),
+          `#!/bin/sh\ncase "$#:$1" in 2:-e) printf '%s\\n' "$@" >"$0.argv"; cat >"$0.stdin"; exec "$0.real" "$@" <"$0.stdin";; esac\n`,
+        );
+        const starts = arrange(home) !== false;
+        // bercail's environment: synthetic, with PATH for the stand-in's shell.
+        const vars = Object.freeze({
+          PATH: process.env.PATH ?? "",
+          ANTHROPIC_API_KEY: "synthetic-key",
+          ANTHROPIC_BASE_URL: "https://synthetic.invalid",
+          ANTHROPIC_AUTH_TOKEN: "",
+          ANTHROPIC_MODEL: "kept-model",
+          BERCAIL_CANARY: "kept",
+        });
+        const doctor = run.pipe(
+          Effect.provideService(Env, Env.of({ vars: Effect.succeed(vars) })),
+          Effect.provide(host(linux, home.env)),
+        );
+        const exit = yield* Effect.exit(doctor);
+        const lines = [...(yield* TestConsole.logLines)];
+        expect(lines.slice(-2)).toEqual([line, POSIX_UNCHECKED]);
+        expect(lines.filter((text) => /synthetic|example\.invalid/.test(String(text)))).toEqual([]);
+        expect(vars).toMatchObject({ ANTHROPIC_API_KEY: "synthetic-key", ANTHROPIC_AUTH_TOKEN: "" });
+        expect(process.env.BERCAIL_CANARY).toBeUndefined();
+        if (starts) {
+          expect(readFileSync(join(bin, "claude.argv"), "utf8")).toBe("auth\nstatus\n--json\n");
+          expect(readFileSync(join(bin, "claude.vars"), "utf8")).toBe("key \nurl \ntoken \nmodel kept\ncanary kept\n");
+        } else {
+          expect(existsSync(join(bin, "claude.argv"))).toBe(false);
+        }
+        // jq -e reads exactly claude's bytes on stdin, its filter its only argument.
+        if (line === CLAUDE_OK || existsSync(join(bin, "jq.argv"))) {
+          const args = readFileSync(join(bin, "jq.argv"), "utf8").trimEnd().split("\n");
+          expect(args).toHaveLength(2);
+          expect(args[0]).toBe("-e");
+          expect(args[1]).not.toMatch(/synthetic|example\.invalid/);
+          expect(readFileSync(join(bin, "jq.stdin"))).toEqual(Buffer.from(out));
+        }
+        expect(exit._tag).toBe(priorFailure ? "Failure" : "Success");
+      }),
+    );
+  }
+
+  for (const [key, value] of [
+    ["CLAUDE_CONFIG_DIR", "profile-\uFFFD"],
+    ["__proto__", "fixture"],
+  ] as const) {
+    posixOnly(`Claude auth does not inspect another profile when ${key} cannot be forwarded faithfully`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        trap(home.home, home.bin, "claude");
+        yield* run.pipe(
+          Effect.provideService(Env, Env.of({ vars: Effect.succeed({ [key]: value }) })),
+          Effect.provide(host(linux, home.env)),
+        );
+        expect((yield* TestConsole.logLines).slice(-2)).toEqual([CLAUDE_NONE, POSIX_UNCHECKED]);
+        expect(existsSync(join(home.home, "ran"))).toBe(false);
+      }),
+    );
+  }
+
   posixOnly("a missing jq does not hide a configured statechart skill from the compiled config reader", () =>
     Effect.gen(function* () {
       const { bin, env, home, skills } = healthyHome();
@@ -1983,7 +2152,7 @@ esac
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain("  missing  jq");
-      expect(canonical(lines).at(-4)).toBe(`  missing  skill statechart at ${skills}/statechart`);
+      expect(canonical(lines).at(-5)).toBe(`  missing  skill statechart at ${skills}/statechart`);
     }),
   );
 

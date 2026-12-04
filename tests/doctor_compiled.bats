@@ -28,13 +28,13 @@ tool() {
 }
 
 # Compare through the Herdr key diagnostics and hints, the canonical skill
-# files, Pi's links to them, the Hyprland binding and bstack's Pi and bridge. The
-# compiled doctor's last line names the unported checks; out and rc retain its
-# output and status.
+# files, Pi's links to them, the Hyprland binding and bstack's Pi, bridge and
+# Claude login. The compiled doctor's last line names the unported checks; out
+# and rc retain its output and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge )/ { exit }
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi |(ok|missing)  bridge |(ok|--)  Claude auth)/ { exit }
       { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
@@ -63,6 +63,21 @@ pi_min() {
 # The declared pin must also agree with the independent Bash doctor.
 bridge_pin() {
   jq -r '.[] | select(.name == "pi-claude-bridge") | "\(.source)@\(.known)"' "$ROOT/lib/deps.json"
+}
+
+# An offline status command that checks the three overrides are absent, not empty.
+claude_login() {
+  export FAKE_STATUS_EXIT="$1" FAKE_STATUS_METHOD=claude.ai
+  cat >"$BIN/claude" <<'SH'
+#!/bin/sh
+[ "$*" = 'auth status --json' ] && [ "$BERCAIL_CANARY" = kept ] || exit 9
+[ -z "${ANTHROPIC_API_KEY+x}${ANTHROPIC_BASE_URL+x}${ANTHROPIC_AUTH_TOKEN+x}" ] || exit 9
+printf '{"loggedIn":true,"authMethod":"%s","email":"synthetic@example.invalid"}\n' "$FAKE_STATUS_METHOD"
+echo synthetic-stderr >&2
+exit "$FAKE_STATUS_EXIT"
+SH
+  chmod +x "$BIN/claude"
+  export ANTHROPIC_API_KEY=synthetic-key ANTHROPIC_BASE_URL=https://synthetic.invalid ANTHROPIC_AUTH_TOKEN="" BERCAIL_CANARY=kept
 }
 
 # Pi's user settings declaring the bridge.
@@ -122,6 +137,7 @@ pi_defaults() (
   printf '#!/bin/sh\n[ "$1" = --version ] && echo "%s" || echo "claude-bridge  claude-opus"\n' "$(pi_min)" >"$BIN/pi"
   chmod +x "$BIN/pi"
   bridge_settings
+  claude_login 0
   tool wt "wt v0.83.0"
   tool herdr-app "herdr-app 9007199254740992.9 (build 9007199254740994.0)"
   printf '# >>> bercail\n# <<< bercail\n' >"$HOME/.bashrc"
@@ -166,8 +182,9 @@ EOF
   assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/why]" "a relative link is ours through realpath"
   assert_contains "$out" $'\n  warning  skill path exists but is not our symlink ['"$HOME/.pi/agent/skills/how]" \
     "a folder of Pi's own only warns"
-  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  ok  bridge '"$(bridge_pin)"$'\n  unchecked  the rest of bstack' \
-    "Pi's links follow every canonical skill, then the Hyprland binding, Pi at bstack's minimum and its bridge"
+  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  ok  bridge '"$(bridge_pin)"$'\n  ok  Claude auth (claude auth status --json)\n  unchecked  the rest of bstack' \
+    "Pi's links follow every canonical skill, then the Hyprland binding, Pi at bstack's minimum, its bridge and a Claude login"
+  [[ "$out" != *synthetic* ]] || fail "nothing claude prints or its environment holds is shown"
   assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
     "a conflict with the saved keys prints in jq's rendering"
   assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  shadowed  ' \
@@ -179,6 +196,8 @@ EOF
   assert_contains "$out" $'restart the Herdr window to apply it\n  hint  Herdr\'s spaces mod changed after 0.1.18; bercail-spaces' \
     "a copy whose Herdr mod moved on follows the update hint, and the others are silent"
 
+  # A working bridge and an API-key login are not a Claude subscription.
+  export FAKE_STATUS_METHOD=api_key
   # A byte pathname and its UTF-8 replacement-character alias name different trees.
   export LC_ALL=C
   local src="$BATS_TEST_TMPDIR/src"$'\377'
@@ -215,6 +234,8 @@ EOF
     same_as_bash
     assert_eq 0 "$rc" "no source found passes"
   fi
+  assert_contains "$out" $'  ok  bridge '"$(bridge_pin)"$'\n  --  Claude auth: no subscription login' \
+    "a listed bridge does not certify a plan login"
 }
 
 @test "missing and old tools, no shell block, and a statechart with no tla-ts print as bash prints them" {
@@ -301,6 +322,7 @@ statechart_with_lean() {
   local min old
   min="$(pi_min)" old="pi 0$min (beta)"
   tool pi "$old"
+  claude_login 1
   export LC_ALL=C
   cd "$BATS_TEST_TMPDIR"
   local src=$'\357\273\277clone'
@@ -323,8 +345,8 @@ statechart_with_lean() {
     "a heading starts a line a LF begins, not a BOM, CR or U+2028, read where the kernel resolves .."
   assert_contains "$out" "  hint  bercail-pane is bercail's copy of Herdr 0.1.18's pane mod and this Herdr is 0.1.2; update Herdr" \
     "an older Herdr is the one to update, its mods read where the kernel resolves .."
-  assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  missing  bridge '"$(bridge_pin)"$' (bercail bstack setup)\n  unchecked  ' \
-    "the minimum with a leading zero is older, as sort -V orders the two, and its undeclared bridge is still checked"
+  assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  missing  bridge '"$(bridge_pin)"$' (bercail bstack setup)\n  --  Claude auth: no subscription login (claude auth login)\n  unchecked  ' \
+    "the minimum with a leading zero is older, as sort -V orders the two, its undeclared bridge and Claude, whose status fails, still checked"
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
   assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
   assert_contains "$out" "ok  Herdr keys layout:bercail" "jq reads keys.json where the kernel resolves .. after a link"
