@@ -664,14 +664,18 @@ EOF
   out="$(FAKE_PI_READY="claude-bridge openai" bstack_status)"
   grep -q 'judge = openai/gpt-6.1-astra:high' <<<"$out" || fail "judge on GPT: $out"
   grep -q 'on a limit: a role on Opus moves to Fable while only Opus is limited' <<<"$out" || fail "status says what a limit does: $out"
-  # A dead provider is a report, not a failure; tests/doctor_compiled.bats covers which ones.
+  # A dead provider and the guard's week are reports, not failures; tests/doctor_compiled.bats covers which ones.
+  local log="$XDG_STATE_HOME/bercail/guard-warnings.jsonl" now
+  now="$(date -u +%FT%T.000Z)"
   mkdir -p "$XDG_STATE_HOME/bercail"
   printf '{"at":"%s","provider":"openai","model":"openai/gpt-6.1-sol","reason":"402 out of credits"}\n' \
-    "$(date -u +%FT%T.000Z)" >"$XDG_STATE_HOME/bercail/fallback-dead.jsonl"
+    "$now" >"$XDG_STATE_HOME/bercail/fallback-dead.jsonl"
+  printf '{"at":"%s","kind":"refusal","reasons":["test reason"]}\n' "$now" >"$log"
   out="$(doctor_bstack)" || fail "doctor ok: $out"
   grep -q 'ok  bstack (lead=claude-bridge/claude-opus-5-5:high)' <<<"$out" || fail "doctor: $out"
   grep -q 'dead  bstack openai (openai/gpt-6.1-sol) at .*: 402 out of credits (add credits or a subscription)' <<<"$out" \
     || fail "doctor names the dead provider: $out"
+  grep -qF '  guard  0 warning(s) and 1 refusal(s)' <<<"$out" || fail "doctor names the guard refusal: $out"
   grep -q "ok  pi-emphasis $(jq -r '.[] | select(.name == "pi-emphasis") | .known[0:12]' "$ROOT/lib/deps.json") " <<<"$out" \
     || fail "doctor names the pinned pi-emphasis: $out"
   rm -f "$(PI_DIR)/extensions/pi-emphasis/index.ts"
@@ -694,7 +698,9 @@ EOF
   grep -q 'not in pi --list-models' <<<"$(bstack_status)" || fail "status flags the pin"
   set_bstack claude '"claude-bridge/claude-opus-5-5:high"'
   deploy_bstack >/dev/null 2>&1
+  rm "$log"
   out="$(doctor_bstack)" || fail "doctor: a pin in Pi's own :level form is known: $out"
+  grep -qx '  ok  guard: no warnings or refusals in the last 7 days' <<<"$out" || fail "no guard log: $out"
   if grep -q 'not in pi --list-models' <<<"$(bstack_status)"; then
     fail "status knows a :level pin"
   fi
@@ -763,30 +769,6 @@ EOF
   ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
   pi_runs_git_editors
   no_git_editor_opened "$(export GIT_MERGE_AUTOEDIT=yes; eval "$(bstack_pi_command builder '')")"
-}
-
-@test "doctor counts the guard's warnings and refusals of the last 7 days, names the most frequent, and skips bad lines" {
-  reset_home
-  write_pi_config
-  export FAKE_PI_READY="claude-bridge openai"
-  deploy_bstack >/dev/null 2>&1
-  local log="$XDG_STATE_HOME/bercail/guard-warnings.jsonl" out now
-  out="$(doctor_bstack)" || fail "doctor with no guard log: $out"
-  grep -qx '  ok  guard: no warnings or refusals in the last 7 days' <<<"$out" || fail "no log: $out"
-  now="$(date -u +%FT%T.000Z)"
-  mkdir -p "$(dirname "$log")"
-  {
-    printf '{"at":"%s","kind":"refusal","reasons":["old"]}\n' "$(date -u -d '-8 days' +%FT%T.000Z)"
-    printf 'not json\n'
-    printf '{"at":"%s","kind":"warning","reasons":["This commit ran"]}\n' "$now"
-    printf '{"at":"%s","kind":"warning","reasons":["This commit ran","lost track"]}\n' "$now"
-    printf '{"at":"%s","kind":"refusal","reasons":["Force-push is blocked."]}\n' "$now"
-  } >"$log"
-  out="$(doctor_bstack)" || fail "guard warnings are a report, not a failure: $out"
-  grep -qF '  guard  2 warning(s) and 1 refusal(s) in the last 7 days; most often (2): This commit ran' <<<"$out" \
-    || fail "counts: $out"
-  grep -qF "(jq . $log)" <<<"$out" || fail "no pointer to the log: $out"
-  unset FAKE_PI_READY
 }
 
 @test "deploy installs the pinned bridge in Pi's -e cache, and only warns when it cannot" {

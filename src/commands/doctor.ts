@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through bstack's dead providers on Linux and macOS, and config.toml on Windows.
+// Ported through bstack's guard summary on Linux and macOS, and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -141,6 +141,13 @@ const TEMPLATES = ["bstack-builder.md", "bstack-judge.md", "bstack-autopilot.md"
 // bstack_pi_dead's filter: the last record per provider of the last day.
 const DEAD = String.raw`[inputs | fromjson? | objects | select(((.at // "") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) > now - 86400)]
     | group_by(.provider) | map(last) | .[] | [.provider, .at, .model, .reason] | @tsv`;
+// bstack_guard_week's filter: the last week's warnings, refusals and most frequent reason.
+const GUARD_WEEK = String.raw`[inputs | fromjson? | objects | select(((.at // "") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) > now - 604800)]
+    | ([.[] | .reasons // [] | .[] | strings] | group_by(.) | max_by(length) // []) as $top
+    | [([.[] | select(.kind == "warning")] | length), ([.[] | select(.kind == "refusal")] | length),
+       ($top | length), ($top[0] // "" | .[0:120])] | @tsv`;
+// What bstack_guard_week prints for no log or a failed jq.
+const GUARD_ZERO = "0\t0\t0\t\n";
 // lib/bstack.sh's BSTACK_MARKER: a template with it anywhere is bstack's.
 const BSTACK_MARKER = "managed by bercail (bstack)";
 
@@ -178,6 +185,14 @@ const versionAtLeast = (found: string, min: string) => {
 };
 
 const log = (line: string) => Console.log(line);
+
+// IFS=$'\t' read -r into four names: a run of tabs one separator, the last
+// name taking the rest of the row, its inner tabs kept.
+const readRow = (row: string) => {
+  const fields = row.matchAll(/[^\t]+/g);
+  const next = () => fields.next().value?.[0] ?? "";
+  return [next(), next(), next(), row.slice(fields.next().value?.index ?? row.length).replace(/\t+$/, "")] as const;
+};
 
 // What a while read -r loop reads: the lines a break ends, NULs dropped.
 const readLines = (stdout: string) =>
@@ -439,38 +454,49 @@ const sections = Effect.gen(function* () {
     return verdict.exitCode === 0;
   }).pipe(Effect.orElseSucceed(() => false));
 
-  // bstack_pi_dead under doctor_bstack's IFS=$'\t' read -r loop: whatever
-  // lines jq printed before any error, a run of tabs one separator. A report,
-  // never a failure.
-  const deadProviders = Effect.gen(function* () {
-    if (paths.bstackState === undefined) {
-      return;
-    }
-    const file = `${paths.bstackState}/fallback-dead.jsonl`;
-    // [[ -s ]]: a link followed, any type with a size.
+  // Both Bash reports check -s, keep jq's stdout even on a signal, and append
+  // their own fallback on error. Decode without dropping a leading BOM.
+  const readStateLog = Effect.fn(function* (file: string, filter: string, fallback: string) {
     const sized = yield* fs.stat(file).pipe(
       Effect.map((info) => Number(info.size) > 0),
       Effect.orElseSucceed(() => false),
     );
     const jq = sized ? yield* found("jq") : undefined;
     if (jq === undefined) {
-      return;
+      return fallback;
     }
-    // latin1, then UTF-8 by hand: a decoder would drop a leading BOM read keeps.
-    const { stdout } = yield* proc.run(jq, ["-rRn", DEAD, file], {
-      stdoutEncoding: "latin1",
-      keepOutputOnSignal: true,
-    });
-    for (const line of readLines(Buffer.from(stdout, "latin1").toString())) {
-      // read assigns three fields, then the rest of the row (including internal tabs) to why.
-      const fields = line.matchAll(/[^\t]+/g);
-      const provider = fields.next().value?.[0] ?? "";
-      const at = fields.next().value?.[0] ?? "";
-      const model = fields.next().value?.[0] ?? "";
-      const why = line.slice(fields.next().value?.index ?? line.length).replace(/\t+$/, "");
+    return yield* proc.run(jq, ["-rRn", filter, file], { stdoutEncoding: "latin1", keepOutputOnSignal: true }).pipe(
+      Effect.map(({ stdout, exitCode }) => Buffer.from(stdout, "latin1").toString() + (exitCode === 0 ? "" : fallback)),
+      Effect.orElseSucceed(() => fallback),
+    );
+  });
+
+  const deadProviders = Effect.fn(function* (state: string) {
+    const stdout = yield* readStateLog(`${state}/fallback-dead.jsonl`, DEAD, "");
+    for (const line of readLines(stdout)) {
+      const [provider, at, model, why] = readRow(line);
       yield* log(`  dead  bstack ${provider} (${model}) at ${at}: ${why} (add credits or a subscription)`);
     }
-  }).pipe(Effect.orElseSucceed(() => undefined));
+  });
+
+  // bstack_guard_week under doctor_bstack's one IFS=$'\t' read -r: the first
+  // row, ended or not, of jq's output and the zeros bash appends when jq
+  // fails or is missing. Counts must be plain decimal digits, never evaluated
+  // as bash's (( )) would; any other row is the ok line. A report, never a failure.
+  const guardWeek = Effect.fn(function* (state: string) {
+    const file = `${state}/guard-warnings.jsonl`;
+    const stdout = yield* readStateLog(file, GUARD_WEEK, GUARD_ZERO);
+    const [row = ""] = stdout.split("\n", 1);
+    const [warnings, refusals, times, top] = readRow(row.replaceAll("\0", ""));
+    const counts = [warnings, refusals, times].every((count) => /^[0-9]+$/.test(count));
+    if (!counts || [warnings, refusals].every((count) => /^0+$/.test(count))) {
+      return yield* log("  ok  guard: no warnings or refusals in the last 7 days");
+    }
+    yield* log(
+      `  guard  ${warnings} warning(s) and ${refusals} refusal(s) in the last 7 days; most often (${times}): ${top}`,
+    );
+    yield* log(`        (jq . ${file})`);
+  });
 
   // One banner for both the verdict and the report. Preserve its BOM when
   // decoding; only take a version from UTF-8 text without a NUL. Then the
@@ -538,7 +564,10 @@ const sections = Effect.gen(function* () {
         yield* log(`  yours  ${file} (not managed by bstack)`);
       }
     }
-    yield* deadProviders;
+    if (paths.bstackState !== undefined) {
+      yield* deadProviders(paths.bstackState);
+      yield* guardWeek(paths.bstackState);
+    }
   });
 
   // The person's choices: reported, not a failure.

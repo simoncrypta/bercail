@@ -423,6 +423,8 @@ describe("doctor", () => {
   // after it, in its order, under the share root's pi folder.
   const EMPHASIS = "extensions/pi-emphasis/index.ts";
   const EMPHASIS_OK = `  ok  pi-emphasis ${deps.find((dep) => dep.name === "pi-emphasis")!.known!.slice(0, 12)} (reply pills and icons)`;
+  // doctor_bstack's guard line for a week with no guard events.
+  const GUARD_OK = "  ok  guard: no warnings or refusals in the last 7 days";
   const noProfile = (share: string, rel: string) => `  missing  bstack ${share}/pi/${rel} (bercail update)`;
   // doctor_bstack's Herdr role templates, in its order; bstack-builder-fable is optional.
   const TEMPLATES = ["bstack-builder.md", "bstack-judge.md", "bstack-autopilot.md"];
@@ -451,6 +453,7 @@ describe("doctor", () => {
     lines.filter(
       (line) =>
         line !== PI_OK &&
+        line !== GUARD_OK &&
         !/^  ((ok|missing|stale|warning)  skill |(ok|missing)  bridge |(ok|--)  Claude auth|ok  pi-emphasis )/.test(
           String(line),
         ),
@@ -1325,7 +1328,7 @@ esac
       updates(home, undefined, "herdr-app 0.1.9\n", undefined);
       movedOn(home.herdr);
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-      expect((yield* TestConsole.logLines).slice(-6 - 2 * SKILL_IDS.length)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-7 - 2 * SKILL_IDS.length)).toEqual([
         older("pane", "0.1.9"),
         ...SKILL_IDS.map(notCompared),
         ...SKILL_IDS.map((id) => notOurs(home.pi, id)),
@@ -1333,6 +1336,7 @@ esac
         BRIDGE_OK,
         CLAUDE_NONE,
         EMPHASIS_OK,
+        GUARD_OK,
         POSIX_UNCHECKED,
       ]);
       expect(exit._tag).toBe("Success");
@@ -1400,12 +1404,13 @@ esac
         writeFileSync(home.helper, "");
         const lines = skillLines(home.skills, arrange(home));
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(canonical(yield* TestConsole.logLines).slice(-5 - SKILL_IDS.length)).toEqual([
+        expect(canonical(yield* TestConsole.logLines).slice(-6 - SKILL_IDS.length)).toEqual([
           ...lines,
           PI_OK,
           BRIDGE_OK,
           CLAUDE_NONE,
           EMPHASIS_OK,
+          GUARD_OK,
           POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(lines.some((line) => !line.startsWith("  ok  ")) ? "Failure" : "Success");
@@ -1536,12 +1541,13 @@ esac
         const differ = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-5 - SKILL_IDS.length)).toEqual([
+        expect(lines.slice(-6 - SKILL_IDS.length)).toEqual([
           ...SKILL_IDS.map((id) => differ[id] ?? notOurs(home.pi, id)),
           PI_OK,
           BRIDGE_OK,
           CLAUDE_NONE,
           EMPHASIS_OK,
+          GUARD_OK,
           POSIX_UNCHECKED,
         ]);
         // A missing link fails doctor beside any other failure; a warning does not.
@@ -1580,7 +1586,7 @@ esac
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const ids = statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
         // Every canonical skill before any of Pi's links.
-        expect((yield* TestConsole.logLines).slice(-5 - 2 * ids.length)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-6 - 2 * ids.length)).toEqual([
           ...ids.map((id) =>
             id === "statechart" ? `  missing  skill statechart at ${skills}/statechart` : notCompared(id),
           ),
@@ -1589,6 +1595,7 @@ esac
           BRIDGE_OK,
           CLAUDE_NONE,
           EMPHASIS_OK,
+          GUARD_OK,
           POSIX_UNCHECKED,
         ]);
       }),
@@ -1754,7 +1761,7 @@ esac
         const templates = existsSync(join(home.bin, "grep"))
           ? []
           : TEMPLATES.map((name) => yours(home.templates, name));
-        expect(lines.slice(-7 - templates.length)).toEqual([
+        expect(lines.slice(-8 - templates.length)).toEqual([
           ...(line === undefined ? [notOurs(home.pi, "unit-testing")] : []),
           notOurs(home.pi, "describe"),
           ...(line === undefined ? [] : [line]),
@@ -1763,6 +1770,7 @@ esac
           CLAUDE_NONE,
           EMPHASIS_OK,
           ...templates,
+          GUARD_OK,
           POSIX_UNCHECKED,
         ]);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
@@ -1871,12 +1879,13 @@ esac
         writeFileSync(home.helper, "");
         arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-6)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-7)).toEqual([
           notOurs(home.pi, "describe"),
           line,
           BRIDGE_OK,
           CLAUDE_NONE,
           EMPHASIS_OK,
+          GUARD_OK,
           POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(line.startsWith("  ok  ") ? "Success" : "Failure");
@@ -1906,11 +1915,12 @@ esac
       const full = healthyHome();
       writeFileSync(full.helper, "");
       yield* run.pipe(Effect.provide(host(macos, full.env)));
-      expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-6)).toEqual([
         PI_OK,
         BRIDGE_OK,
         CLAUDE_NONE,
         EMPHASIS_OK,
+        GUARD_OK,
         POSIX_UNCHECKED,
       ]);
       const client = healthyHome();
@@ -2035,11 +2045,12 @@ esac
         const env: Record<string, string> = { ...home.env, ...arrange(home) };
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-5)).toEqual([
+        expect(lines.slice(-6)).toEqual([
           PI_OK,
           ok ? BRIDGE_OK : BRIDGE_MISSING,
           CLAUDE_NONE,
           EMPHASIS_OK,
+          GUARD_OK,
           POSIX_UNCHECKED,
         ]);
         expect(lines.filter((line) => /secret|claude-opus/.test(String(line)))).toEqual([]);
@@ -2169,7 +2180,7 @@ esac
         );
         const exit = yield* Effect.exit(doctor);
         const lines = [...(yield* TestConsole.logLines)];
-        expect(lines.slice(-3)).toEqual([line, EMPHASIS_OK, POSIX_UNCHECKED]);
+        expect(lines.slice(-4)).toEqual([line, EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
         expect(lines.filter((text) => /synthetic|example\.invalid/.test(String(text)))).toEqual([]);
         expect(vars).toMatchObject({ ANTHROPIC_API_KEY: "synthetic-key", ANTHROPIC_AUTH_TOKEN: "" });
         expect(process.env.BERCAIL_CANARY).toBeUndefined();
@@ -2205,7 +2216,7 @@ esac
           Effect.provideService(Env, Env.of({ vars: Effect.succeed({ [key]: value }) })),
           Effect.provide(host(linux, home.env)),
         );
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual([CLAUDE_NONE, EMPHASIS_OK, POSIX_UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-4)).toEqual([CLAUDE_NONE, EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
       }),
     );
@@ -2298,7 +2309,7 @@ esac
         const { env = {}, lines } = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
         const all = yield* TestConsole.logLines;
-        expect(all.slice(-1 - lines.length)).toEqual([...lines, POSIX_UNCHECKED]);
+        expect(all.slice(-2 - lines.length)).toEqual([...lines, GUARD_OK, POSIX_UNCHECKED]);
         expect(exit._tag).toBe(lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
       }),
     );
@@ -2315,7 +2326,7 @@ esac
           chmodSync(join(home.share, "pi", rel), 0);
         }
         yield* run.pipe(Effect.provide(host(linux, home.env)));
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual([CLAUDE_NONE, EMPHASIS_OK, POSIX_UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-4)).toEqual([CLAUDE_NONE, EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
       }),
   );
 
@@ -2366,7 +2377,9 @@ esac
       ({ bin, templates }) => {
         piPrints(bin, "pi 0.0\n");
         writeFileSync(join(templates, TEMPLATES[2]!), "");
-        return { lines: [piOld("pi 0.0"), BRIDGE_OK, CLAUDE_NONE, EMPHASIS_OK, yours(templates, TEMPLATES[2]!)] };
+        return {
+          lines: [piOld("pi 0.0"), BRIDGE_OK, CLAUDE_NONE, EMPHASIS_OK, yours(templates, TEMPLATES[2]!)],
+        };
       },
     ],
     [
@@ -2442,7 +2455,8 @@ esac
         const { env = {}, lines } = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
         const all = yield* TestConsole.logLines;
-        expect(all.slice(-1 - lines.length)).toEqual([...lines, POSIX_UNCHECKED]);
+        const tail = existsSync(join(home.bin, "pi")) ? [GUARD_OK, POSIX_UNCHECKED] : [POSIX_UNCHECKED];
+        expect(all.slice(-tail.length - lines.length)).toEqual([...lines, ...tail]);
         expect(exit._tag).toBe(lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
         expect(all.filter((line) => /synthetic|fable/.test(String(line)))).toEqual([]);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
@@ -2466,18 +2480,24 @@ esac
     writeFileSync(join(bin, "jq"), `#!/bin/sh\nprintf '%s\\n' "$@" >>"$0.argv"\n[ "$1" = -rRn ] || exit 0\n${body}\n`, {
       mode: 0o755,
     });
-  // Name, the log's text or none, and the lines from pi-emphasis's to the notice.
-  const deadCases: ReadonlyArray<
-    [
-      string,
-      (home: ReturnType<typeof healthyHome>) => {
-        env?: Record<string, string>;
-        log?: string;
-        lines: ReadonlyArray<string>;
-        fails?: boolean;
-      },
-    ]
-  > = [
+  // doctor_bstack's two lines for a week with guard events, its log under STATE as spelled.
+  const guard = (state: string, summary: string) => [
+    `  guard  ${summary}`,
+    `        (jq . ${state}/bercail/guard-warnings.jsonl)`,
+  ];
+  // Name, the log's text or none, the lines from pi-emphasis's to the notice,
+  // and whether jq read the log, by default when a provider is dead.
+  type StateCase = [
+    string,
+    (home: ReturnType<typeof healthyHome>) => {
+      env?: Record<string, string>;
+      log?: string;
+      lines: ReadonlyArray<string>;
+      fails?: boolean;
+      read?: boolean;
+    },
+  ];
+  const deadCases: ReadonlyArray<StateCase> = [
     [
       "reports the last record appended per provider in the last day, in provider order, skipping bad lines",
       () => {
@@ -2495,19 +2515,20 @@ esac
             EMPHASIS_OK,
             dead("anthropic", "anthropic/c", plain, "no credits"),
             dead("openai", "openai/b", early, "402 out of credits"),
+            GUARD_OK,
           ],
         };
       },
     ],
-    ["is silent with no log", () => ({ lines: [EMPHASIS_OK] })],
-    ["never runs jq on an empty log", () => ({ log: "", lines: [EMPHASIS_OK] })],
+    ["is silent with no log", () => ({ lines: [EMPHASIS_OK, GUARD_OK] })],
+    ["never runs jq on an empty log", () => ({ log: "", lines: [EMPHASIS_OK, GUARD_OK] })],
     [
       "reads TSV as bash does: escapes kept, a run of tabs one separator, a BOM kept",
       () => {
         const at = ago(10);
         return {
           log: record({ at, provider: "\ufeffp", reason: "a\tb\\c" }),
-          lines: [EMPHASIS_OK, dead("\ufeffp", "a\\tb\\\\c", at, "")],
+          lines: [EMPHASIS_OK, dead("\ufeffp", "a\\tb\\\\c", at, ""), GUARD_OK],
         };
       },
     ],
@@ -2515,14 +2536,14 @@ esac
       "takes whole lines a configured jq prints, its NULs dropped, whatever its status",
       ({ bin }) => {
         jqDead(bin, String.raw`printf '\357\273\277a\000b\tat\tm\tr\t\tmore\t\nhalf'; exit 5`);
-        return { log: "{}\n", lines: [EMPHASIS_OK, dead("\ufeffab", "m", "at", "r\t\tmore")] };
+        return { log: "{}\n", lines: [EMPHASIS_OK, dead("\ufeffab", "m", "at", "r\t\tmore"), GUARD_OK] };
       },
     ],
     [
       "keeps a whole row a signaled jq wrote before it stopped",
       ({ bin }) => {
         jqDead(bin, String.raw`printf 'p\tat\tm\treport\npartial'; kill -TERM "$$"`);
-        return { log: "{}\n", lines: [EMPHASIS_OK, dead("p", "m", "at", "report")] };
+        return { log: "{}\n", lines: [EMPHASIS_OK, dead("p", "m", "at", "report"), GUARD_OK] };
       },
     ],
     [
@@ -2533,7 +2554,7 @@ esac
           log:
             record({ at, provider: "a", model: "m", reason: "first" }) +
             record({ at, provider: "b", model: "m", reason: { synthetic: 1 } }),
-          lines: [EMPHASIS_OK, dead("a", "m", at, "first")],
+          lines: [EMPHASIS_OK, dead("a", "m", at, "first"), GUARD_OK],
         };
       },
     ],
@@ -2549,7 +2570,10 @@ esac
           join(home, "bercail/fallback-dead.jsonl"),
           record({ at, provider: "x", model: "m", reason: "r" }),
         );
-        return { env: { XDG_STATE_HOME: `${home}/alias/back/..` }, lines: [EMPHASIS_OK, dead("x", "m", at, "r")] };
+        return {
+          env: { XDG_STATE_HOME: `${home}/alias/back/..` },
+          lines: [EMPHASIS_OK, dead("x", "m", at, "r"), GUARD_OK],
+        };
       },
     ],
     [
@@ -2559,7 +2583,7 @@ esac
         const at = ago(10);
         return {
           log: record({ at, provider: "x", model: "m", reason: "r" }),
-          lines: [piOld("pi 0.0"), BRIDGE_OK, CLAUDE_NONE, EMPHASIS_OK, dead("x", "m", at, "r")],
+          lines: [piOld("pi 0.0"), BRIDGE_OK, CLAUDE_NONE, EMPHASIS_OK, dead("x", "m", at, "r"), GUARD_OK],
         };
       },
     ],
@@ -2570,7 +2594,7 @@ esac
         // jq's own missing line fails doctor.
         return {
           log: record({ at: ago(10), provider: "x", model: "m", reason: "r" }),
-          lines: [EMPHASIS_OK],
+          lines: [EMPHASIS_OK, GUARD_OK],
           fails: true,
         };
       },
@@ -2586,8 +2610,143 @@ esac
       },
     ],
   ];
-  for (const [name, arrange] of deadCases) {
-    posixOnly(`bstack's dead providers log ${name}`, () =>
+  // bstack_guard_week's log, read by doctor_bstack's first-row IFS=$'\t' read -r.
+  const week = (summary: string) => `in the last 7 days; most often ${summary}`;
+  const guardCases: ReadonlyArray<StateCase> = [
+    [
+      "counts the week's warnings and refusals and every recent string reason, skipping bad and old lines, and passes",
+      ({ home }) => ({
+        log:
+          record({ at: ago(8 * 86_400), kind: "refusal", reasons: ["old", "old", "old", "old"] }) +
+          "not json\n[1]\n" +
+          record({ at: "bogus", kind: "warning", reasons: ["bogus"] }) +
+          record({ kind: "warning", reasons: ["undated"] }) +
+          record({ at: ago(60), kind: "warning", reasons: ["ran", "ran", 7] }) +
+          record({ at: ago(30).replace(/\.\d+Z$/, "Z"), kind: "refusal", reasons: ["blocked", "blocked"] }) +
+          record({ at: ago(10), kind: "Warning", reasons: ["ran", { synthetic: 1 }] }) +
+          record({ at: ago(10), kind: "ask" }),
+        lines: [EMPHASIS_OK, ...guard(`${home}/.local/state`, `1 warning(s) and 1 refusal(s) ${week("(3): ran")}`)],
+        read: true,
+      }),
+    ],
+    [
+      "names jq's pick of a tie, its first 120 codepoints escaped as TSV",
+      ({ home }) => {
+        const long = `${"é".repeat(119)}\tmore`;
+        return {
+          log: record({ at: ago(10), kind: "warning", reasons: ["a", long] }),
+          lines: [
+            EMPHASIS_OK,
+            ...guard(`${home}/.local/state`, `1 warning(s) and 0 refusal(s) ${week(`(1): ${"é".repeat(119)}\\t`)}`),
+          ],
+          read: true,
+        };
+      },
+    ],
+    ["is ok with no log", () => ({ lines: [EMPHASIS_OK, GUARD_OK] })],
+    ["never runs jq on an empty log", () => ({ log: "", lines: [EMPHASIS_OK, GUARD_OK] })],
+    [
+      "is ok when nothing is recent",
+      () => ({ log: record({ at: ago(604_860), kind: "refusal" }), lines: [EMPHASIS_OK, GUARD_OK], read: true }),
+    ],
+    [
+      "is ok when jq fails, whatever it counted",
+      () => ({
+        log: record({ at: ago(10), kind: "refusal", reasons: ["r"] }) + record({ at: 5, kind: "warning" }),
+        lines: [EMPHASIS_OK, GUARD_OK],
+        read: true,
+      }),
+    ],
+    [
+      "is ok without jq",
+      ({ bin }) => {
+        rmSync(join(bin, "jq"));
+        // jq's own missing line fails doctor.
+        return { log: record({ at: ago(10), kind: "refusal" }), lines: [EMPHASIS_OK, GUARD_OK], fails: true };
+      },
+    ],
+    // A configured jq's script, and the summary from its row or none for the ok line.
+    ...(
+      [
+        [
+          "takes the first row a failing jq printed",
+          String.raw`printf '2\t0\t1\tr\n9\t9\t9\tlater\n'; exit 5`,
+          `2 warning(s) and 0 refusal(s) ${week("(1): r")}`,
+        ],
+        [
+          "reads an unended row with the zeros bash appends when jq fails",
+          String.raw`printf '1\t2'; exit 5`,
+          `1 warning(s) and 20 refusal(s) ${week("(0): 0")}`,
+        ],
+        [
+          "keeps a signaled jq's row, a run of tabs one separator and counts as printed",
+          String.raw`printf '3\t\t0'; kill -TERM "$$"`,
+          `3 warning(s) and 00 refusal(s) ${week("(0): 0")}`,
+        ],
+        [
+          "reads an unended row from a jq that succeeds, the reason's own tab kept",
+          String.raw`printf '\t0\t1\t1\tx\ty\t'`,
+          `0 warning(s) and 1 refusal(s) ${week("(1): x\ty")}`,
+        ],
+        ["is ok on zero or empty counts", String.raw`printf '00\t\n'`],
+        ["is ok when a count is not plain decimal, never shown", String.raw`printf 'not-a-count\t0\t1\tx\n'`],
+        ["is ok when the reason's count is not plain decimal", String.raw`printf '1\t0\t-1\tx\n'`],
+      ] as const
+    ).map(([name, body, summary]: readonly [string, string, string?]): StateCase => [
+      name,
+      ({ bin, home }) => {
+        jqDead(bin, body);
+        const lines = summary === undefined ? [GUARD_OK] : guard(`${home}/.local/state`, summary);
+        return { log: "{}\n", lines: [EMPHASIS_OK, ...lines], read: true };
+      },
+    ]),
+    [
+      "is under XDG_STATE_HOME as spelled, .. after a link left to the kernel",
+      ({ home }) => {
+        mkdirSync(join(home, "inner"));
+        mkdirSync(join(home, "alias"));
+        symlinkSync(join(home, "inner"), join(home, "alias/back"));
+        mkdirSync(join(home, "bercail"));
+        writeFileSync(join(home, "bercail/guard-warnings.jsonl"), record({ at: ago(10), kind: "refusal" }));
+        const spelled = `${home}/alias/back/..`;
+        return {
+          env: { XDG_STATE_HOME: spelled },
+          lines: [EMPHASIS_OK, ...guard(spelled, `0 warning(s) and 1 refusal(s) ${week("(0): ")}`)],
+          read: true,
+        };
+      },
+    ],
+    [
+      "does not clear an old Pi's failure",
+      ({ bin, home }) => {
+        piPrints(bin, "pi 0.0\n");
+        return {
+          log: record({ at: ago(10), kind: "warning" }),
+          lines: [
+            piOld("pi 0.0"),
+            BRIDGE_OK,
+            CLAUDE_NONE,
+            EMPHASIS_OK,
+            ...guard(`${home}/.local/state`, `1 warning(s) and 0 refusal(s) ${week("(0): ")}`),
+          ],
+          read: true,
+        };
+      },
+    ],
+    [
+      "is not read without Pi",
+      ({ bin }) => {
+        rmSync(join(bin, "pi"));
+        return { log: record({ at: ago(10), kind: "refusal" }), lines: ["  missing  pi (bercail bstack setup)"] };
+      },
+    ],
+  ];
+  const stateCases = [
+    ...deadCases.map(([name, arrange]) => ["dead providers", "fallback-dead.jsonl", name, arrange] as const),
+    ...guardCases.map(([name, arrange]) => ["guard", "guard-warnings.jsonl", name, arrange] as const),
+  ];
+  for (const [label, logName, name, arrange] of stateCases) {
+    posixOnly(`bstack's ${label} log ${name}`, () =>
       Effect.gen(function* () {
         const home = healthyHome();
         writeFileSync(home.helper, "");
@@ -2596,10 +2755,10 @@ esac
         symlinkSync(jq, join(home.bin, "jq.real"));
         jqDead(home.bin, 'exec "$0.real" "$@"');
         const state = join(home.home, ".local/state/bercail");
-        const { env = { XDG_STATE_HOME: "" }, log, lines, fails } = arrange(home);
+        const { env = { XDG_STATE_HOME: "" }, log, lines, fails, read } = arrange(home);
         if (log !== undefined) {
           mkdirSync(state, { recursive: true });
-          writeFileSync(join(state, "fallback-dead.jsonl"), log);
+          writeFileSync(join(state, logName), log);
         }
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
         const all = yield* TestConsole.logLines;
@@ -2609,11 +2768,11 @@ esac
         // The log's path goes to jq, never its records.
         const argv = join(home.bin, "jq.argv");
         const args = existsSync(argv) ? readFileSync(argv, "utf8") : "";
-        const file = `${env.XDG_STATE_HOME || `${home.home}/.local/state`}/bercail/fallback-dead.jsonl`;
+        const file = `${env.XDG_STATE_HOME || `${home.home}/.local/state`}/bercail/${logName}`;
         expect(args.includes("-rRn\n") && args.includes(`\n${file}\n`)).toBe(
-          lines.some((line) => line.startsWith("  dead  ")),
+          read ?? lines.some((line) => line.startsWith("  dead  ")),
         );
-        expect(args).not.toContain('"provider"');
+        expect(args).not.toMatch(/"(provider|kind)"/);
       }),
     );
   }
@@ -2626,7 +2785,7 @@ esac
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain("  missing  jq");
-      expect(canonical(lines).at(-6)).toBe(`  missing  skill statechart at ${skills}/statechart`);
+      expect(canonical(lines).at(-7)).toBe(`  missing  skill statechart at ${skills}/statechart`);
     }),
   );
 
