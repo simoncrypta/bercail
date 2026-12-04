@@ -891,8 +891,7 @@ EOF
   grep -q 'Claude auth: ready' <<<"$(FAKE_CLAUDE_AUTH_METHOD=oauth_token bstack_status)" || fail "status accepts oauth_token"
   unset FAKE_CLAUDE_AUTH_METHOD
   [[ "$(FAKE_PI_READY=anthropic _bstack_pi_connected_ids)" != *claude-bridge* ]] || fail "Pi anthropic login must not imply Claude Code login"
-  if out="$(FAKE_PI_VERSION=1.5.0 doctor_bstack)"; then fail "doctor old Pi"; fi
-  grep -q 'bstack needs >=1.5.1' <<<"$out" || fail "doctor old version: $out"
+  if FAKE_PI_VERSION=1.5.0 doctor_bstack >/dev/null; then fail "doctor old Pi"; fi
   if FAKE_PI_VERSION=1.5.0 deploy_bstack >/dev/null 2>&1; then fail "deploy old Pi"; fi
   unset FAKE_PI_READY
 }

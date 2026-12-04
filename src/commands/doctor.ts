@@ -1,6 +1,6 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through the Hyprland binding on Linux, the skills on macOS and
-// config.toml on Windows.
+// Ported through bstack's Pi version on Linux and macOS and config.toml on
+// Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -337,6 +337,33 @@ const sections = Effect.gen(function* () {
     );
   });
 
+  // One banner for both the verdict and the report. Preserve its BOM when
+  // decoding; only take a version from UTF-8 text without a NUL.
+  const piRuntime = Effect.fn(function* () {
+    const pi = yield* found("pi");
+    if (pi === undefined) {
+      return yield* fail("  missing  pi (bercail bstack setup)");
+    }
+    const stdout = yield* proc.run(pi, ["--version"], { stdoutEncoding: "latin1" }).pipe(
+      Effect.map((result) => Buffer.from(result.stdout, "latin1")),
+      Effect.orElseSucceed(() => Buffer.alloc(0)),
+    );
+    const text = stdout.toString();
+    const banner = text.replaceAll("\0", "").replace(/\n+$/, "");
+    const binary = stdout.includes(0) || !isUtf8(stdout);
+    const version = binary ? undefined : /[0-9]+(?:\.[0-9]+)+/.exec(text)?.[0];
+    const min = minimum("pi");
+    const sort = version === undefined || min === "" ? undefined : yield* found("sort");
+    const first =
+      sort === undefined
+        ? undefined
+        : yield* proc.run(sort, ["-V"], { stdin: Buffer.from(`${min}\n${version}\n`) }).pipe(
+            Effect.map((result) => result.stdout.split("\n")[0]),
+            Effect.orElseSucceed(() => undefined),
+          );
+    yield* first === min ? log(`  ok  pi ${banner}`) : fail(`  old  pi ${banner} (bstack needs >=${min})`);
+  });
+
   // The person's choices: reported, not a failure.
   const conflicts = Effect.fn(function* (jq: string, keys: string, section: string, src: Buffer | undefined) {
     if (!(yield* regular(keys))) {
@@ -600,8 +627,11 @@ const sections = Effect.gen(function* () {
   if (Option.isSome(hyprland)) {
     yield* hypr(hyprland.value);
   }
+  if (paths.agentSkills !== undefined) {
+    yield* piRuntime();
+  }
   yield* log(
-    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, " : ""}bstack, desks, Entire and routines: not in this build yet`,
+    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack" : "the rest of bstack"}, desks, Entire and routines: not in this build yet`,
   );
   return failed;
 });

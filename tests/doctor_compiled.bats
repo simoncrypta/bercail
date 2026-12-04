@@ -28,12 +28,13 @@ tool() {
 }
 
 # Compare through the Herdr key diagnostics and hints, the canonical skill
-# files, Pi's links to them and the Hyprland binding. The compiled doctor's
-# last line names the unported checks; out and rc retain its output and status.
+# files, Pi's links to them, the Hyprland binding and bstack's Pi version. The
+# compiled doctor's last line names the unported checks; out and rc retain its
+# output and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr )/ { exit }
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  ((ok|stale|missing|warning)  skill |(ok|optional)  hypr |(ok|old|missing)  pi )/ { exit }
       { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
@@ -52,6 +53,11 @@ source_tree() {
   mkdir -p "$1/config/worktrunk"
   : >"$1/install.sh"
   printf '%b' "$2" >"$1/config/worktrunk/herdr-layout.sh"
+}
+
+# bstack's minimum Pi, from lib/deps.json.
+pi_min() {
+  jq -r '.[] | select(.name == "pi") | .min' "$ROOT/lib/deps.json"
 }
 
 # worktrunk's herdr-layout.sh: $1 with its escapes expanded.
@@ -100,7 +106,8 @@ pi_defaults() (
 
 @test "a healthy host and a config.toml with problems print as bash prints them" {
   local cmd
-  for cmd in hc git bd fzf pi my-review; do tool "$cmd"; done
+  for cmd in hc git bd fzf my-review; do tool "$cmd"; done
+  tool pi "$(pi_min)"
   tool wt "wt v0.83.0"
   tool herdr-app "herdr-app 9007199254740992.9 (build 9007199254740994.0)"
   printf '# >>> bercail\n# <<< bercail\n' >"$HOME/.bashrc"
@@ -145,8 +152,8 @@ EOF
   assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/why]" "a relative link is ours through realpath"
   assert_contains "$out" $'\n  warning  skill path exists but is not our symlink ['"$HOME/.pi/agent/skills/how]" \
     "a folder of Pi's own only warns"
-  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  unchecked  bstack' \
-    "Pi's links follow every canonical skill, and the Hyprland binding them"
+  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  unchecked  the rest of bstack' \
+    "Pi's links follow every canonical skill, then the Hyprland binding and Pi at bstack's minimum"
   assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
     "a conflict with the saved keys prints in jq's rendering"
   assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  shadowed  ' \
@@ -220,8 +227,8 @@ EOF
   printf 'herdr-app\n' >"$HOME/.config/hypr/bindings.conf"
   same_as_bash
   assert_eq 1 "$rc" "missing tools fail"
-  assert_contains "$out" "$(on_linux $'\n  optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)')"$'\n  unchecked  ' \
-    "an unreadable bindings.lua hides bindings.conf, and the suggestion keeps the failure"
+  assert_contains "$out" "$(on_linux $'\n  optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)')"$'\n  missing  pi (bercail bstack setup)\n  unchecked  ' \
+    "an unreadable bindings.lua hides bindings.conf, the suggestion keeps the failure, and no pi is missing for bstack too"
   assert_eq 1 "$(grep -c "  hint  Herdr's" <<<"$out")" \
     "agents has an empty field; pane's fingerprint matches once NULs and line breaks go"
   assert_contains "$out" $'  hint  Herdr\'s \357\273\277up\\tx\\\\ mod changed after 0.1.18; bercail-spaces' \
@@ -277,6 +284,9 @@ statechart_with_lean() {
 
 @test "a statechart with tla-ts but no Lean, and a stale helper, print as bash prints them" {
   statechart_with_lean "$BATS_TEST_TMPDIR/no-lean"
+  local min old
+  min="$(pi_min)" old="pi 0$min (beta)"
+  tool pi "$old"
   export LC_ALL=C
   cd "$BATS_TEST_TMPDIR"
   local src=$'\357\273\277clone'
@@ -299,6 +309,8 @@ statechart_with_lean() {
     "a heading starts a line a LF begins, not a BOM, CR or U+2028, read where the kernel resolves .."
   assert_contains "$out" "  hint  bercail-pane is bercail's copy of Herdr 0.1.18's pane mod and this Herdr is 0.1.2; update Herdr" \
     "an older Herdr is the one to update, its mods read where the kernel resolves .."
+  assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  unchecked  ' \
+    "the minimum with a leading zero is older, as sort -V orders the two"
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
   assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
   assert_contains "$out" "ok  Herdr keys layout:bercail" "jq reads keys.json where the kernel resolves .. after a link"

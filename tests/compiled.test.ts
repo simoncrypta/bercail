@@ -24,6 +24,7 @@ import { Command } from "effect/cli";
 import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
 import { TestConsole } from "effect/testing";
+import deps from "../lib/deps.json" with { type: "json" };
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
 import {
@@ -386,7 +387,12 @@ it("names the Linux distro by os-release's ID, linux without one, unknown with n
 describe("doctor", () => {
   const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
-  const POSIX_UNCHECKED = "  unchecked  bstack, desks, Entire and routines: not in this build yet";
+  const POSIX_UNCHECKED = "  unchecked  the rest of bstack, desks, Entire and routines: not in this build yet";
+  // doctor_bstack's Pi line for the healthy home, at the packaged minimum, and
+  // for a pi older than _bstack_pi_version_ok's minimum.
+  const PI_MIN = deps.find((dep) => dep.name === "pi")!.min!;
+  const PI_OK = `  ok  pi ${PI_MIN}`;
+  const piOld = (banner: string) => `  old  pi ${banner} (bstack needs >=${PI_MIN})`;
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
@@ -403,9 +409,10 @@ describe("doctor", () => {
     "unit-testing",
     "describe",
   ];
-  // Earlier checks still assert their own lines and the final unchecked notice.
+  // Earlier checks still assert their own lines and the final unchecked notice,
+  // without the skills and the healthy Pi line after them.
   const preSkills = (lines: ReadonlyArray<unknown>) =>
-    lines.filter((line) => !/^  (ok|missing|stale|warning)  skill /.test(String(line)));
+    lines.filter((line) => line !== PI_OK && !/^  (ok|missing|stale|warning)  skill /.test(String(line)));
   // The canonical skill checks keep their lines; Pi's discovery links go.
   const DISCOVERY =
     /^  (ok  skill link for pi|warning  skill path exists but is not our symlink|missing  skill link for pi) \[/;
@@ -523,6 +530,9 @@ describe("doctor", () => {
       writeFileSync(join(bin, cmd), "#!/bin/sh\n");
       chmodSync(join(bin, cmd), 0o755);
     }
+    // pi passes bstack's minimum as this host's sort -V orders it.
+    writeFileSync(join(bin, "pi"), `#!/bin/sh\necho ${PI_MIN}\n`);
+    writeFileSync(join(bin, "sort"), '#!/bin/sh\ncommand -p sort "$@"\n', { mode: 0o755 });
     writeFileSync(join(home, ".zshrc"), "# >>> bercail\n");
     writeFileSync(join(home, ".config/bercail/config.toml"), '[layout]\nreview = "hunk"\n');
     mkdirSync(join(home, ".config/herdr-app/layouts"), { recursive: true });
@@ -1085,7 +1095,8 @@ esac
       updates(home, CHANGELOG, "0.1.9", undefined, 2);
       yield* run.pipe(Effect.provide(host(linux, home.env)));
       rmSync(join(home.bin, "sort"));
-      yield* run.pipe(Effect.provide(host(linux, home.env)));
+      // Without sort, bstack's Pi check fails; the hints leave that alone.
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
       expect((yield* TestConsole.logLines).filter((line) => String(line).startsWith("  hint  "))).toEqual([
         hint("0.1.11", "0.1.9"),
       ]);
@@ -1146,11 +1157,13 @@ esac
           JSON.stringify({ cloned_from: { name: "spaces", version, main_js: "a" } }),
         );
         writeFileSync(join(home.herdr, "installed.json"), '{"spaces":{"main.js":"new"}}');
-        yield* run.pipe(Effect.provide(host(linux, home.env)));
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        expect(exit._tag).toBe(sort ? "Success" : "Failure");
         const expected = update
           ? `  hint  bercail-spaces is bercail's copy of Herdr ${version}'s spaces mod and this Herdr is ${banner}; update Herdr`
           : lacks("spaces", "spaces", version);
-        expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([KEYS_OK, expected, POSIX_UNCHECKED]);
+        const tail = sort ? [POSIX_UNCHECKED] : [piOld(PI_MIN), POSIX_UNCHECKED];
+        expect(preSkills(yield* TestConsole.logLines).slice(-2 - tail.length)).toEqual([KEYS_OK, expected, ...tail]);
       }),
     );
   }
@@ -1246,10 +1259,11 @@ esac
       updates(home, undefined, "herdr-app 0.1.9\n", undefined);
       movedOn(home.herdr);
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-      expect((yield* TestConsole.logLines).slice(-2 - 2 * SKILL_IDS.length)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-3 - 2 * SKILL_IDS.length)).toEqual([
         older("pane", "0.1.9"),
         ...SKILL_IDS.map(notCompared),
         ...SKILL_IDS.map((id) => notOurs(home.pi, id)),
+        PI_OK,
         POSIX_UNCHECKED,
       ]);
       expect(exit._tag).toBe("Success");
@@ -1317,8 +1331,9 @@ esac
         writeFileSync(home.helper, "");
         const lines = skillLines(home.skills, arrange(home));
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(canonical(yield* TestConsole.logLines).slice(-1 - SKILL_IDS.length)).toEqual([
+        expect(canonical(yield* TestConsole.logLines).slice(-2 - SKILL_IDS.length)).toEqual([
           ...lines,
+          PI_OK,
           POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(lines.some((line) => !line.startsWith("  ok  ")) ? "Failure" : "Success");
@@ -1449,8 +1464,9 @@ esac
         const differ = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-1 - SKILL_IDS.length)).toEqual([
+        expect(lines.slice(-2 - SKILL_IDS.length)).toEqual([
           ...SKILL_IDS.map((id) => differ[id] ?? notOurs(home.pi, id)),
+          PI_OK,
           POSIX_UNCHECKED,
         ]);
         // A missing link fails doctor beside any other failure; a warning does not.
@@ -1489,11 +1505,12 @@ esac
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const ids = statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
         // Every canonical skill before any of Pi's links.
-        expect((yield* TestConsole.logLines).slice(-1 - 2 * ids.length)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-2 - 2 * ids.length)).toEqual([
           ...ids.map((id) =>
             id === "statechart" ? `  missing  skill statechart at ${skills}/statechart` : notCompared(id),
           ),
           ...ids.map((id) => (id === "statechart" ? noLink(pi, id) : notOurs(pi, id))),
+          PI_OK,
           POSIX_UNCHECKED,
         ]);
       }),
@@ -1655,10 +1672,11 @@ esac
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }, system))));
         after?.();
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-3)).toEqual([
+        expect(lines.slice(-4)).toEqual([
           ...(line === undefined ? [notOurs(home.pi, "unit-testing")] : []),
           notOurs(home.pi, "describe"),
           ...(line === undefined ? [] : [line]),
+          PI_OK,
           POSIX_UNCHECKED,
         ]);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
@@ -1693,6 +1711,119 @@ esac
     }),
   );
 
+  // pi in BIN prints OUT, and ERR on stderr, exits STATUS and appends its argv to pi.argv.
+  const piPrints = (bin: string, out: string | Uint8Array, err = "", status = 0) => {
+    writeFileSync(join(bin, "pi.out"), out);
+    writeFileSync(
+      join(bin, "pi"),
+      `#!/bin/sh\nprintf '%s\\n' "$@" >>"$0.argv"\ncat "$0.out"\nprintf '${err}' >&2\nexit ${status}\n`,
+    );
+  };
+  // Name, what each home gets, and the Pi line before the notice; any but ok fails doctor.
+  const piCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => void, string]> = [
+    [
+      "is ok at the minimum, the line breaks $(...) drops gone from its banner",
+      ({ bin }) => piPrints(bin, `${PI_MIN}\n\n`),
+      `  ok  pi ${PI_MIN}`,
+    ],
+    [
+      "is ok by the first dotted number of a banner of lines, whatever pi's status, a CR kept",
+      ({ bin }) => piPrints(bin, `Pi 2\r\nv${PI_MIN}-beta (node 26.1.0)\n`, "", 3),
+      `  ok  pi Pi 2\r\nv${PI_MIN}-beta (node 26.1.0)`,
+    ],
+    [
+      "is old when that first number is older, whatever follows it",
+      ({ bin }) => piPrints(bin, `pi 0.0 (wants ${PI_MIN})\n`),
+      piOld(`pi 0.0 (wants ${PI_MIN})`),
+    ],
+    [
+      "is old with a leading zero, which sort -V puts before the same number",
+      ({ bin }) => piPrints(bin, `0${PI_MIN}\n`),
+      piOld(`0${PI_MIN}`),
+    ],
+    [
+      "is old with no dotted number on stdout, whatever stderr says",
+      ({ bin }) => piPrints(bin, "pi 2\n", PI_MIN),
+      piOld("pi 2"),
+    ],
+    [
+      "is old when its output holds a NUL, as grep takes it for binary, and the NUL drops from the line",
+      ({ bin }) => piPrints(bin, Buffer.from(`${PI_MIN}\0x\n`)),
+      piOld(`${PI_MIN}x`),
+    ],
+    [
+      "keeps a leading BOM in the line, as $(...) does",
+      ({ bin }) => piPrints(bin, `\uFEFF${PI_MIN}\n`),
+      `  ok  pi \uFEFF${PI_MIN}`,
+    ],
+    [
+      "does not certify malformed UTF-8, even with a dotted number after the bad byte",
+      ({ bin }) => piPrints(bin, Buffer.concat([Buffer.of(0xff), Buffer.from(` ${PI_MIN}\n`)])),
+      piOld(`\uFFFD ${PI_MIN}`),
+    ],
+    [
+      "is old with no sort on PATH to order it",
+      ({ bin }) => {
+        piPrints(bin, `${PI_MIN}\n`);
+        rmSync(join(bin, "sort"));
+      },
+      piOld(PI_MIN),
+    ],
+    [
+      "takes sort -V's verdict on the minimum and the version as written, never as a Number",
+      ({ bin }) => {
+        piPrints(bin, "1.5.18446744073709551617\n");
+        writeFileSync(
+          join(bin, "sort"),
+          `#!/bin/sh\n[ "$*" = -V ] && [ "$(cat)" = "$(printf '${PI_MIN}\\n1.5.18446744073709551617')" ] && echo 1.5.18446744073709551617 || echo ${PI_MIN}\n`,
+        );
+      },
+      piOld("1.5.18446744073709551617"),
+    ],
+  ];
+  for (const [name, arrange, line] of piCases) {
+    posixOnly(`bstack's Pi ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        arrange(home);
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual([notOurs(home.pi, "describe"), line, POSIX_UNCHECKED]);
+        expect(exit._tag).toBe(line.startsWith("  ok  ") ? "Success" : "Failure");
+        // One run, for both the verdict and the line, with nothing but --version.
+        expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe("--version\n");
+      }),
+    );
+  }
+
+  posixOnly("bstack's Pi is missing after the dependency line says so, both failures", () =>
+    Effect.gen(function* () {
+      const { bin, env, helper } = healthyHome();
+      writeFileSync(helper, "");
+      rmSync(join(bin, "pi"));
+      const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
+      const lines = yield* TestConsole.logLines;
+      expect(lines).toContain("  missing  pi (the desk agent; mise use -g pi)");
+      expect(lines.slice(-2)).toEqual(["  missing  pi (bercail bstack setup)", POSIX_UNCHECKED]);
+      expect(exit._tag).toBe("Failure");
+    }),
+  );
+
+  posixOnly("bstack's Pi is checked on a full macOS install, and never run on a client install", () =>
+    Effect.gen(function* () {
+      const full = healthyHome();
+      writeFileSync(full.helper, "");
+      yield* run.pipe(Effect.provide(host(macos, full.env)));
+      expect((yield* TestConsole.logLines).slice(-2)).toEqual([PI_OK, POSIX_UNCHECKED]);
+      const client = healthyHome();
+      writeFileSync(join(client.share, "install-mode"), "client\n");
+      trap(client.home, client.bin, "pi");
+      yield* Effect.exit(run.pipe(Effect.provide(host(linux, client.env))));
+      expect((yield* TestConsole.logLines).at(-1)).toBe(CLIENT_UNCHECKED);
+      expect(existsSync(join(client.home, "ran"))).toBe(false);
+    }),
+  );
+
   posixOnly("a missing jq does not hide a configured statechart skill from the compiled config reader", () =>
     Effect.gen(function* () {
       const { bin, env, home, skills } = healthyHome();
@@ -1701,7 +1832,7 @@ esac
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain("  missing  jq");
-      expect(canonical(lines).at(-2)).toBe(`  missing  skill statechart at ${skills}/statechart`);
+      expect(canonical(lines).at(-3)).toBe(`  missing  skill statechart at ${skills}/statechart`);
     }),
   );
 
