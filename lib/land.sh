@@ -85,6 +85,129 @@ _land_ci_bad() {
   fi
 }
 
+# How the workflow file on stdin filters the branches its push trigger runs on:
+# any, none, or branches then one pattern a line. Anything else, or a shape of
+# on: not read here (multi-line, anchored, escaped, block-scalar YAML), is maybe,
+# which land takes as a run. Paths filters are not read: they can only stop a
+# run the branches let through.
+_land_push_filter() {
+  LC_ALL=C awk '
+    function unq(s) {
+      sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s)
+      if (s ~ /^".*"$/ || s ~ /^\047.*\047$/) s = substr(s, 2, length(s) - 2)
+      if (s ~ /["\047\\]/) bad = 1
+      return s
+    }
+    function add(k, v,   n, a, i) {
+      seen[k] = 1
+      if (flow) {
+        n = split(substr(v, 2, length(v) - 2), a, ",")
+        for (i = 1; i <= n; i++) if (unq(a[i]) != "") list[k] = list[k] unq(a[i]) "\n"
+      } else if (v != "") list[k] = list[k] v "\n"
+      if (bad) odd = 1
+    }
+    # A line of on:, its events or push in a shape not read here.
+    function check() {
+      if (bad || $0 ~ /(^[ \t]*(-[ \t]+)?|[:,[{][ \t]*)[&*!]|^[ \t]*<<|[-:][ \t]*[|>][-+0-9]*$|[\t\r]/ || (!item && k == "") \
+        || (flow && raw !~ /\]$/) || (raw ~ /^\{/ && raw !~ /\}$/) || (item && v ~ /: /)) odd = 1
+    }
+    # A control character, or a YAML line break beyond LF (NEL, LS, PS), splits lines unseen here.
+    { sub(/\r$/, ""); if ($0 ~ /[\001-\010\013-\037\177]|\302\205|\342\200[\250\251]/) odd = 1; sub(/(^|[ \t])#.*$/, "") }
+    /^[ \t]*$/ || /^(---|\.\.\.)/ { next }
+    # An indented root, and the escapes inside a quote, are not read here either.
+    !seen1++ && $0 ~ /^[ \t]/ { odd = 1 }
+    /\047\047|\\"/ { odd = 1 }
+    {
+      line = $0; sub(/^ +/, "", line); ind = length($0) - length(line); bad = 0
+      item = 0; if (line ~ /^-( |$)/) { item = 1; line = substr(line, 3) }
+      k = ""; v = line
+      if (!item && (i = index(line, ":")) && (i == length(line) || substr(line, i + 1, 1) == " ")) {
+        k = unq(substr(line, 1, i - 1)); v = substr(line, i + 1)
+      }
+      # A flow list is told from a quoted scalar before its quotes go.
+      raw = v; sub(/^[ \t]+/, "", raw); sub(/[ \t]+$/, "", raw)
+      flow = raw ~ /^\[/
+      v = flow ? raw : unq(raw)
+    }
+    # Anywhere in the file: a quote or flow list left open, a top-level line that is no key,
+    # or a second on: could be a multi-line scalar that shows an on: that is not one.
+    ((k != "" || item) && ((raw ~ /^"/ && raw !~ /."$/) || (raw ~ /^\047/ && raw !~ /.\047$/) || (flow && raw !~ /\]$/))) \
+      || (ind == 0 && !item && k == "") || (ind == 0 && k == "on" && on) { odd = 1 }
+    ind == 0 && !(inon && item) { inon = 0 }
+    ind == 0 && k == "on" { on = inon = 1; c1 = -1 }
+    !inon { next }
+    ind == 0 && !item {
+      check()
+      if (raw ~ /^\{/) odd = 1
+      else if (v == "") next
+      else { add("on", v); push = ("\n" list["on"]) ~ /\npush\n/; if (list["on"] !~ /^([a-z_]+\n)+$/) odd = 1 }
+      inon = 0; next
+    }
+    c1 < 0 { c1 = ind }
+    ind <= c1 {
+      check(); inpush = 0; cur = ""; c2 = -1
+      # An event name GitHub could know; any other token is not read here.
+      if ((item ? v : k) !~ /^[a-z_]+$/) odd = 1
+      if (item) { if (v == "push") push = 1; next }
+      if (k != "push") next
+      push = inpush = 1
+      if (v != "" && v != "null" && v != "~" && v != "{}") odd = 1
+      next
+    }
+    !inpush { next }
+    { check() }
+    c2 < 0 && !item { c2 = ind }
+    !item && ind == c2 { cur = k; add(cur, v); next }
+    item && cur != "" && ind >= c2 { add(cur, v) }
+    END {
+      if (odd || !on) print "maybe"
+      else if (!push) print "none"
+      else if (seen["branches-ignore"]) print "maybe"
+      else if (seen["branches"]) {
+        if (list["branches"] ~ /(^|\n)[^!\n]/) printf "branches\n%s", list["branches"]
+        else print "maybe"
+      }
+      else if (seen["tags"] || seen["tags-ignore"]) print "none"
+      else print "any"
+    }'
+}
+
+# Why no workflow in TREE runs on a push to REF, where land's wait reads push
+# runs, with the filter to widen, or nothing. It refuses only what it can
+# prove: each workflow has no push trigger for branches, or each pattern of its
+# push branches that is not a ! exclusion starts, before any glob character,
+# with text that a push to REF cannot (a <sha> in REF, a commit not made yet,
+# is unknown text). A workflow it cannot read counts as one that runs, and a
+# repo with no workflow is not this check's to refuse.
+_land_no_push_ci() {
+  local root="$1" tree="$2" ref="$3" trunk="$4" known="${3%%<sha>*}" path pat lit n list said=""
+  local -a f
+  while IFS= read -r -d '' path; do
+    [[ "$path" == *.yml || "$path" == *.yaml ]] || continue
+    mapfile -t f < <(git -C "$root" cat-file blob "$tree:$path" 2>/dev/null | _land_push_filter)
+    case "${f[0]:-maybe}" in
+      none) said+="; ${path##*/} has no push trigger for branches"; continue ;;
+      branches) ;;
+      *) return 0 ;;
+    esac
+    for pat in "${f[@]:1}"; do
+      [[ "$pat" != '!'* ]] || continue
+      # Its literal start; a ? or + makes the character before it optional or repeated.
+      lit="${pat%%[*?+[\\]*}"
+      [[ "$lit" == "$pat" || "${pat:${#lit}:1}" == [*[\\] ]] || lit="${lit%?}"
+      n=$((${#lit} < ${#known} ? ${#lit} : ${#known}))
+      [[ "${lit:0:n}" != "${known:0:n}" ]] || return 0
+    done
+    printf -v list '%s, ' "${f[@]:1}"
+    said+="; ${path##*/} runs on pushes to ${list%, }"
+  done < <(git -C "$root" ls-tree -z --name-only "$tree" .github/workflows/ 2>/dev/null)
+  [[ -n "$said" ]] || return 0
+  pat="'bercail-land/**'"
+  [[ "$ref" == *'<sha>'* ]] || pat="'$ref'"
+  printf "no workflow in .github/workflows runs on a push to %s, where land's wait reads CI%s. Add %s to a push branches filter, in this change or on %s first, or land with a --ci-branch one of them takes other than %s" \
+    "$ref" "$said" "$pat" "$trunk" "$trunk"
+}
+
 # Why a stacked desk cannot land yet, or nothing. A desk cut from another desk's
 # branch holds that parent's commit until the parent lands, and its land would put
 # it on the trunk too. Dispatch's stackedOn pins the parent task and its head in
@@ -196,6 +319,11 @@ land_run() {
     why="$(_land_ci_bad "$ci" "$full" "$trunk" "$backend")"
     [[ -z "$why" ]] || { _land_err "$why; nothing was committed"; return 1; }
     wait+=(--ci-branch "$ci")
+  fi
+  # Straight to the trunk the wait reads push runs only: a ref no workflow takes could only time out.
+  if [[ "$style" == commit && "$backend" != entire ]] && ((!full)); then
+    why="$(_land_no_push_ci "$root" "$(_desc_meta "$root/$DESC_FILE" tree)" "${ci:-bercail-land/$branch/<sha>}" "$trunk")"
+    [[ -z "$why" ]] || { _land_err "$why; nothing was committed"; return 1; }
   fi
   # Straight to the trunk, which takes no merge commit (a linear-history rule refuses one
   # at the push): a desk's merge of the trunk's tip lands as one commit on that tip.

@@ -1123,6 +1123,93 @@ merged() {
   done
 }
 
+@test "a direct repo whose workflows run on pushes to named branches only is refused before any commit, naming the filter to widen" {
+  gated https://github.com/acme/widgets.git
+  printf 'name: CI\non:\n  push:\n    branches:\n      - main\n      - "ci/**"\n  pull_request:\n' >.github/workflows/ci.yml
+  printf 'name: Lint\non: pull_request\n' >.github/workflows/lint.yml
+  git add .github/workflows
+  described
+  head="$(git rev-parse HEAD)"
+  run land "$REPO"
+  [ "$status" -ne 0 ] || fail "took a land ref no workflow runs on: $output"
+  [[ "$output" == *"no workflow in .github/workflows runs on a push to bercail-land/feature/<sha>"* ]] || fail "why: $output"
+  [[ "$output" == *"ci.yml runs on pushes to main, ci/**; lint.yml has no push trigger for branches"* ]] || fail "filters: $output"
+  [[ "$output" == *"Add 'bercail-land/**' to a push branches filter, in this change or on main first, or land with a --ci-branch one of them takes other than main; nothing was committed" ]] || fail "fix: $output"
+  [ "$(git rev-parse HEAD)" = "$head" ] || fail "a commit was made"
+  [[ -z "$(ls -A "$INBOX")" ]] || fail "an event: $(ls -A "$INBOX")"
+  ! grep -q '^hc \|^gh ' "$LOG" || fail "a wait was started or gh asked: $(cat "$LOG")"
+  # A --ci-branch the filter takes lands, and the wait reads CI there.
+  runs "CI:completed:success::ci/feature"
+  run land "$REPO" --ci-branch ci/feature
+  [ "$status" -eq 0 ] || fail "land --ci-branch: $output"
+  sha="$(git rev-parse HEAD)"
+  grep -q "gh run list --commit $sha --branch ci/feature --event push" "$LOG" || fail "not read on ci/feature: $(cat "$LOG")"
+  jq -e '.land.status == "ready"' <<<"$(event)" >/dev/null || fail "event: $(event)"
+}
+
+@test "a direct repo is refused only when its push filters read as skipping the land ref: a filter or shape land cannot rule out starts the wait" {
+  gated https://github.com/acme/widgets.git
+  base="$(git rev-parse HEAD)"
+  # Each workflow's on:, as printf %b writes it. A yes is a filter that runs on
+  # the land ref or one land cannot prove does not; a no, one GitHub skips it on.
+  local -A takes=(
+    ["\n  push:\n    branches: [main]"]=no
+    ["\n  push:\n    tags: [v*]\n  pull_request:"]=no
+    ["\n  push:\n    branches: ['release/**', '!bercail-land/**']"]=no
+    [" [pull_request, workflow_dispatch]"]=no
+    ["\r\n  push:\r\n    branches:\r\n    - main\r"]=no
+    ["\n  push:\n    branches: [main, \"bercail-land/**\"]"]=yes
+    ["\n  push:\n    branches: ['bercail-land/*/[0-9a-f]+']"]=yes
+    ["\n  push:\n    branches: ['bercail-land/**/feature/*']"]=yes
+    [" [\"pull_request\", \"push\"]"]=yes
+    ["\n- pull_request\n- push"]=yes
+    ["\n  push:\n    branches: [main,\n      'bercail-land/**']"]=yes
+    ["\n  push:\n    branches-ignore: ['bercail-land/**']"]=yes
+    ["\n  push:\n    branches: &b [main]"]=yes
+    ["\n  push :"]=yes
+    ["\n  push:\n    branches:\n      - '[a-z]ercail-land/**'"]=yes
+    ["\n  push:\n    branches: ['it''s-main']"]=yes
+    [" ! push"]=yes
+    ["\n  push:\n    tags: [v*]\xc2\x85    branches: [bercail-land/**]"]=yes
+    [" push\nname: \"demo\non:\n  push:\n    branches: [main]\ndemo\""]=yes
+    ["\n  push:\n    branches:\n      - main\n      - ! bercail-land/**"]=yes
+    [" push\rjobs:\r  a:\r    runs-on: x\r"]=yes
+  )
+  for filter in "${!takes[@]}"; do
+    git reset -q --hard "$base"
+    rm -f "$INBOX"/*.json
+    : >"$LOG"
+    printf 'on:%b\n' "$filter" >.github/workflows/ci.yml
+    git add .github/workflows
+    described
+    runs CI:completed:success
+    run land "$REPO"
+    if [[ "${takes[$filter]}" == yes ]]; then
+      [ "$status" -eq 0 ] || fail "$filter: refused: $output"
+      grep -q "gh run list --commit $(git rev-parse HEAD) --branch bercail-land/feature/" "$LOG" || fail "$filter: no wait: $(cat "$LOG")"
+    else
+      [ "$status" -ne 0 ] && [[ "$output" == *"no workflow in .github/workflows runs on a push"* ]] || fail "$filter: taken: $output"
+      [ "$(git rev-parse HEAD)" = "$base" ] || fail "$filter: a commit was made"
+    fi
+  done
+  # An indented root hides the real on: from the column-0 one inside a quoted name.
+  git reset -q --hard "$base"
+  printf "  on: push\n  name: 'demo''\non:\n  push:\n    branches: [main]\nlast: demo'\n" >.github/workflows/ci.yml
+  git add .github/workflows
+  described
+  run land "$REPO"
+  [ "$status" -eq 0 ] || fail "refused an indented root: $output"
+  # A workflow that does run on the land ref is enough, beside one that does not,
+  # whatever its file is called.
+  git reset -q --hard "$base"
+  git mv .github/workflows/ci.yml .github/workflows/café.yml
+  printf 'on:\n  push:\n    branches: [main]\n' >.github/workflows/main.yml
+  git add .github/workflows
+  described
+  run land "$REPO"
+  [ "$status" -eq 0 ] || fail "refused beside café.yml's on: push: $output"
+}
+
 @test "a PR repo, with no policy or integrate = pr, still pushes the desk's branch and waits on it: its PR needs the branch" {
   git remote add origin https://github.com/acme/widgets.git
   for policy in "" 'integrate = "pr"'; do

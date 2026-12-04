@@ -110,6 +110,8 @@ Post-install CLI (bercail):
                 trail's gates decide. It never pushes. Use its printed refspec: a direct
                 land goes to CI on a land-only ref, bercail-land/<branch>/<sha>, never the
                 work branch, and in bercail's own GitHub repo the full CI must pass there.
+                Where every workflow's push trigger surely skips that ref (branches: [main]),
+                it is refused before any commit, naming the filter to widen.
                 --ci-branch NAME: the commit goes to CI on origin's NAME, not the work
                 branch, which keeps its name. Desks are refused, and so, where the
                 policy says integrate = "direct", is a trunk that moved past HEAD, before
