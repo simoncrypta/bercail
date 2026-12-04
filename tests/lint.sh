@@ -14,6 +14,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 command -v shellcheck >/dev/null 2>&1 || { printf 'tests/lint.sh: shellcheck is missing\n' >&2; exit 1; }
 vp=node_modules/.bin/vp
 [[ -x "$vp" ]] || { printf 'tests/lint.sh: vp is missing; run npm ci\n' >&2; exit 1; }
+# Another vp than the lockfile's formats differently from CI's.
+tests/node_modules_fresh.sh
 
 # Shell files by name, or by a bash or sh shebang.
 files=()
