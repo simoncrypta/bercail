@@ -7,8 +7,8 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { Type } from "typebox";
 
-// Between two reads of a trail's gates.
-const TRAIL_POLL_MS = 30000;
+// Between two reads of a trail's gates or a CI run's status.
+const POLL_MS = 30000;
 
 type Gate = { gate_key?: string; blocking?: boolean; status?: string; outcome?: string | null };
 type Change = {
@@ -52,6 +52,12 @@ export default function (pi: ExtensionAPI) {
   const issue = process.env.BERCAIL_ISSUE || "";
   const cwd = process.cwd();
   const text = (value: string) => ({ content: [{ type: "text" as const, text: value.slice(-16000) }], details: {} });
+  // Whether a wait of this run came back cancelled: only then does a stop leave a report unwritten.
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
+    return new Error("wait cancelled; outcome incomplete");
+  };
   const call = (command: string, args: string[], timeout = 30000, signal?: AbortSignal): Promise<string> =>
     new Promise((resolve, reject) => {
       const child = execFile(
@@ -65,7 +71,7 @@ export default function (pi: ExtensionAPI) {
           env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(BD_|BEADS_|GIT_)/.test(k))),
         },
         (error, stdout, stderr) => {
-          if (signal?.aborted) reject(new Error("wait cancelled; outcome incomplete"));
+          if (signal?.aborted) reject(cancel());
           else if (error)
             reject(new Error(`${command}: ${stderr || error.message}; report the blocker, never ask in this terminal`));
           else resolve(stdout);
@@ -80,7 +86,7 @@ export default function (pi: ExtensionAPI) {
         "abort",
         () => {
           clearTimeout(timer);
-          reject(new Error("wait cancelled; outcome incomplete"));
+          reject(cancel());
         },
         { once: true },
       );
@@ -89,16 +95,30 @@ export default function (pi: ExtensionAPI) {
     name: "shep_wait",
     label: "Wait",
     description:
-      "Wait for a CI run, a desk, an Entire trail's gates to pass on an expected head (target <n> or <repo>/<n>, after <forge>/<project>/ for another project's trail such as et/lesentiel/44; head: the commit), or a delay (seconds). Report a bound timeout as incomplete.",
+      "Wait for a CI run (target: its GitHub Actions run id, from gh run list --json databaseId, or the number after /runs/ in a check's link from gh pr checks; not a PR number; one call per run, and several calls may wait at once), a desk, an Entire trail's gates to pass on an expected head (target <n> or <repo>/<n>, after <forge>/<project>/ for another project's trail such as et/lesentiel/44; head: the commit), or a delay (seconds). Report a bound timeout as incomplete.",
     parameters: Type.Object({
       kind: Type.Union([Type.Literal("ci"), Type.Literal("desk"), Type.Literal("trail"), Type.Literal("delay")]),
       target: Type.String(),
       head: Type.Optional(Type.String()),
     }),
     async execute(_id, args, signal) {
-      if (signal?.aborted) throw new Error("wait cancelled; outcome incomplete");
-      if (args.kind === "ci" && /^[1-9][0-9]*$/.test(args.target))
-        return text(await call("gh", ["run", "watch", args.target, "--exit-status"], 3600000, signal));
+      if (signal?.aborted) throw cancel();
+      if (args.kind === "ci" && /^[1-9][0-9]*$/.test(args.target)) {
+        // Not gh run watch: off a terminal it reprints the whole run every 3 seconds,
+        // so a long run's output can outgrow the buffer.
+        const end = Date.now() + 3600000;
+        const view = ["run", "view", args.target];
+        const fields = ["--json", "status,conclusion,url", "--jq", '[.status, .conclusion, .url] | join(" ")'];
+        let run: string[];
+        while ((run = (await call("gh", [...view, ...fields], 30000, signal)).trim().split(" "))[0] !== "completed") {
+          if (Date.now() + POLL_MS > end)
+            throw new Error(`timed out after an hour: run ${args.target} is ${run[0]}. Report the wait as incomplete.`);
+          await pause(POLL_MS, signal);
+        }
+        // The conclusion first, so cutting a long summary never drops it.
+        const head = `run ${args.target} completed: ${run[1]} ${run[2]}\n`;
+        return text(head + (await call("gh", view, 30000, signal)).slice(-(16000 - head.length)));
+      }
       if (args.kind === "desk" && /^[a-z0-9_-]+$/i.test(args.target))
         return text(await call("hc", ["wait", args.target], 3600000, signal));
       if (args.kind === "trail") {
@@ -123,9 +143,9 @@ export default function (pi: ExtensionAPI) {
             );
           if (gate.state !== "pending")
             throw new Error(`${gate.state}: ${gate.text}. Report it on the issue and stop.`);
-          if (Date.now() + TRAIL_POLL_MS > end)
+          if (Date.now() + POLL_MS > end)
             throw new Error(`timed out after an hour: ${gate.text}. Report the wait as incomplete.`);
-          await pause(TRAIL_POLL_MS, signal);
+          await pause(POLL_MS, signal);
         }
       }
       if (args.kind === "delay" && /^[0-9]+$/.test(args.target) && Number(args.target) <= 3600)
@@ -141,6 +161,17 @@ export default function (pi: ExtensionAPI) {
         reason:
           "A background Shep waits and reports; it has no edit, write or agent tools. Put the next step in your report on the issue: Shep or the original desk does it.",
       };
+  });
+  // A stop key mid-wait cancels every wait and ends the run with no report, and
+  // Shep sees only a finish. Ask once for the report; a second stop ends it.
+  let asked = false;
+  pi.on("agent_settled", (event) => {
+    asked = event.aborted && cancelled && !asked;
+    cancelled = false;
+    if (asked)
+      pi.sendUserMessage(
+        "Your run was stopped before it finished, so its waits were cancelled. Do not wait again. Write your report on the issue now: what you saw, what was cancelled with its exact targets, and the next action for Shep. Then stop.",
+      );
   });
   pi.on("session_start", () => {
     if (!issue) throw new Error("BERCAIL_ISSUE is unset; start the background Shep with bercail shep bg --issue ID");

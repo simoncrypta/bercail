@@ -25,12 +25,14 @@ function start() {
   const handlers: Record<string, (event?: any) => any> = {};
   const tools: Record<string, any> = {};
   const entries: [string, any][] = [];
+  const sent: string[] = [];
   register({
     registerTool: (tool: any) => (tools[tool.name] = tool),
     on: (name: string, fn: () => void) => (handlers[name] = fn),
     appendEntry: (type: string, data: unknown) => entries.push([type, data]),
+    sendUserMessage: (text: string) => sent.push(text),
   } as any);
-  return { handlers, tools, entries };
+  return { handlers, tools, entries, sent };
 }
 
 // `entire trail show --json` for change lesentiel/31: its head, whether it is
@@ -181,6 +183,93 @@ test("a cancelled trail wait stops its entire call and is not ready", async () =
   await vi.waitFor(() => expect(existsSync(join(dir, "started"))).toBe(true));
   abort.abort();
   await expect(run).rejects.toThrow("wait cancelled; outcome incomplete");
+});
+
+// A fake gh on PATH, as this gh build prints it: a hint on stderr every call.
+// `run view N --json ...` answers the Nth status in STATUSES (then the last), a
+// completed one with its conclusion and link, and a plain `run view N` the run's
+// summary, padded with PAD more bytes. Returns its argv log.
+function fakeGh(statuses: string[], pad = 0) {
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "gh"),
+    `#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"${dir}/gh.log"
+echo "hint: use gh event listen instead of polling" >&2
+if [[ "$4" == --json ]]; then
+  n=$(grep -c -- "$3 --json" "${dir}/gh.log")
+  s=(${statuses.join(" ")}); i=$((n - 1)); ((i < \${#s[@]})) || i=$((\${#s[@]} - 1))
+  [[ "\${s[i]}" == completed ]] && echo "completed failure https://github.com/o/r/actions/runs/$3" || echo "\${s[i]}  https://github.com/o/r/actions/runs/$3"
+else
+  printf 'X run %s failed' "$3"; head -c ${pad} /dev/zero | tr '\\0' j; echo
+fi
+`,
+  );
+  chmodSync(join(bin, "gh"), 0o755);
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  return () => readFileSync(join(dir, "gh.log"), "utf8");
+}
+
+// bercail-uomd: off a terminal, gh run watch reprints the run every 3 seconds;
+// a 20-minute wait failed with gh's stderr hint as its only text, consistent
+// with that output outgrowing the buffer.
+test("a ci wait reads the run's status until it completes, then returns its conclusion and summary", async () => {
+  const log = fakeGh(["queued", "in_progress", "completed"]);
+  const result = await wait({ kind: "ci", target: "47273806882" });
+  expect(result.content[0].text).toBe(
+    "run 47273806882 completed: failure https://github.com/o/r/actions/runs/47273806882\nX run 47273806882 failed\n",
+  );
+  expect(log()).toBe(
+    `run view 47273806882 --json status,conclusion,url --jq [.status, .conclusion, .url] | join(" ")\n`.repeat(3) +
+      "run view 47273806882\n",
+  );
+});
+
+test("a ci wait on a long summary keeps the conclusion and cuts the summary's start", async () => {
+  fakeGh(["completed"], 20000);
+  const text = (await wait({ kind: "ci", target: "47273806882" })).content[0].text;
+  expect(text).toHaveLength(16000);
+  expect(text).toMatch(/^run 47273806882 completed: failure https:\S+\nj+\n$/);
+});
+
+// bercail-uomd: two CI waits in one message (one per PR) run at once, and each
+// returns its own run's summary.
+test("two ci waits at once each return their own run", async () => {
+  fakeGh(["completed"]);
+  const { tools } = start();
+  const runs = await Promise.all(
+    ["47271375041", "47271416954"].map((target, i) =>
+      tools.shep_wait.execute(`call-${i}`, { kind: "ci", target }, undefined),
+    ),
+  );
+  expect(runs.map((r) => r.content[0].text.split("\n")[1])).toEqual([
+    "X run 47271375041 failed",
+    "X run 47271416954 failed",
+  ]);
+});
+
+// bercail-uomd: a stop key mid-wait cancels every wait and ends the run; the
+// worker gets one turn to report, so Shep never sees a silent finish.
+test("a run stopped mid-wait asks the worker once for its report, and a second stop ends it", async () => {
+  const { handlers, tools, sent } = start();
+  const stop = new AbortController();
+  const waiting = tools.shep_wait.execute("call-1", { kind: "delay", target: "60" }, stop.signal);
+  stop.abort();
+  await expect(waiting).rejects.toThrow("wait cancelled; outcome incomplete");
+  handlers.agent_settled({ aborted: true });
+  expect(sent).toEqual([
+    "Your run was stopped before it finished, so its waits were cancelled. Do not wait again. Write your report on the issue now: what you saw, what was cancelled with its exact targets, and the next action for Shep. Then stop.",
+  ]);
+  handlers.agent_settled({ aborted: true });
+  expect(sent).toHaveLength(1);
+});
+
+test("a run stopped with no wait cancelled, or a finished one, asks for nothing", () => {
+  const { handlers, sent } = start();
+  handlers.agent_settled({ aborted: true });
+  handlers.agent_settled({ aborted: false });
+  expect(sent).toEqual([]);
 });
 
 test("a trail wait with no head, or a target that is not a trail, runs nothing", async () => {
