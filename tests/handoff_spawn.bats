@@ -1921,6 +1921,17 @@ _pi_profile() {
   printf '%s' "$profile"
 }
 
+@test "git in a headless run's Pi opens no editor: a commit with no -m returns at once" {
+  local lead stage
+  lead="$(_pi_profile)/lead.json"
+  for stage in bstack autopilot; do
+    rm -rf "$BATS_TEST_TMPDIR/editors" "$BATS_TEST_TMPDIR/editor-opened"
+    pi_runs_git_editors
+    handoff_build_pi_argv "$BATS_TEST_TMPDIR/bin/pi" aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee "Your job" "$stage" "$lead" ""
+    no_git_editor_opened "$(export GIT_MERGE_AUTOEDIT=yes; "${HANDOFF_START_ARGV[@]}")" || return
+  done
+}
+
 @test "headless bstack and autopilot run Pi" {
   local saved_profile="${HANDOFF_PI_PROFILE-}"
   local profile wt out err rc=0 sid stub
@@ -1933,12 +1944,12 @@ _pi_profile() {
   out="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" --dry-run)"
   printf '%s' "$out" | jq -e --arg bin "$HANDOFF_PI_BIN" --arg profile "$profile" --arg model "claude-bridge/lead-model:high" --arg id "$ISSUE" '
     .dry_run == true and .binary == "pi" and .model == $model and .stage == "bstack"
-    and .command[0:13] == ["env","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_BASE_URL","-u","ANTHROPIC_AUTH_TOKEN","-u","BERCAIL_ROLE","-u","HC_TERMINAL_ID","-u","ENTIRE_PI_NESTED"]
+    and .command[0:16] == ["env","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_BASE_URL","-u","ANTHROPIC_AUTH_TOKEN","-u","BERCAIL_ROLE","-u","HC_TERMINAL_ID","-u","ENTIRE_PI_NESTED","GIT_EDITOR=true","GIT_SEQUENCE_EDITOR=true","GIT_MERGE_AUTOEDIT=no"]
     and (any(.command[]; . == "BERCAIL_ROLE=autopilot") | not)
-    and .command[13] == $bin
-    and .command[14:18] == ["-p","--mode","json","--session-id"]
-    and (.command[18] | test("^[0-9a-fA-F-]{36}$"))
-    and .session_id == .command[18]
+    and .command[16] == $bin
+    and .command[17:21] == ["-p","--mode","json","--session-id"]
+    and (.command[21] | test("^[0-9a-fA-F-]{36}$"))
+    and .session_id == .command[21]
     and .command[(.command | index("--model")) + 1] == $model
     and any(.command[]; . == ($profile + "/extensions/guard.ts"))
     and any(.command[]; . == ($profile + "/agents/bstack-headless.md"))
@@ -1951,10 +1962,10 @@ _pi_profile() {
   out="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage autopilot --issue "$ISSUE" --worktree "$wt" --dry-run)"
   printf '%s' "$out" | jq -e --arg bin "$HANDOFF_PI_BIN" --arg profile "$profile" '
     .binary == "pi" and .stage == "autopilot"
-    and .command[0:13] == ["env","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_BASE_URL","-u","ANTHROPIC_AUTH_TOKEN","-u","BERCAIL_ROLE","-u","HC_TERMINAL_ID","-u","ENTIRE_PI_NESTED"]
-    and .command[13] == "BERCAIL_ROLE=autopilot"
-    and .command[14] == $bin
-    and .command[15:19] == ["-p","--mode","json","--session-id"]
+    and .command[0:16] == ["env","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_BASE_URL","-u","ANTHROPIC_AUTH_TOKEN","-u","BERCAIL_ROLE","-u","HC_TERMINAL_ID","-u","ENTIRE_PI_NESTED","GIT_EDITOR=true","GIT_SEQUENCE_EDITOR=true","GIT_MERGE_AUTOEDIT=no"]
+    and .command[16] == "BERCAIL_ROLE=autopilot"
+    and .command[17] == $bin
+    and .command[18:22] == ["-p","--mode","json","--session-id"]
     and any(.command[]; . == ($profile + "/agents/bstack-headless.md"))
     and any(.command[]; . == ($profile + "/agents/bstack-autopilot.md"))
     and .command[-2] == "--"

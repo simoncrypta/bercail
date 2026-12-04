@@ -403,9 +403,9 @@ handoff_build_pi_argv() {
   fi
   # No HC_TERMINAL_ID: a run started from a desk is not that desk. No
   # ENTIRE_PI_NESTED either: Entire would take the run for the desk's subagent
-  # and record nothing of it.
+  # and record nothing of it. Its git opens no editor: no one is there to close one.
   HANDOFF_START_ARGV=(env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u BERCAIL_ROLE -u HC_TERMINAL_ID
-    -u ENTIRE_PI_NESTED)
+    -u ENTIRE_PI_NESTED GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no)
   [[ "$stage" == autopilot ]] && HANDOFF_START_ARGV+=(BERCAIL_ROLE=autopilot)
   HANDOFF_START_ARGV+=("$bin" -p --mode json --session-id "$session")
   if [[ ${#replaced[@]} -gt 0 ]]; then

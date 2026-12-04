@@ -113,6 +113,14 @@ EOF
   grep -qx 'pi-osc52 1' "$LOG" || fail "Pi env: $(grep '^pi-osc52' "$LOG")"
 }
 
+@test "git in Shep's Pi opens no editor: a commit with no -m returns at once" {
+  reset
+  pi_runs_git_editors
+  # Shep's window lookup is not the agent's git.
+  sed -i '1a [[ " $* " != *" --list-models "* ]] || exit 0' "$BATS_TEST_TMPDIR/bin/pi"
+  no_git_editor_opened "$(GIT_MERGE_AUTOEDIT=yes shep run </dev/null 2>&1)"
+}
+
 # Omarchy generates its current Pi theme and copies it into AGENT_DIR, as each
 # theme switch does.
 omarchy_pi_theme() { # agent_dir
