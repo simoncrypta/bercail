@@ -24,6 +24,7 @@ const PathsWindows = Layer.effect(
       worktrunkHelper: undefined,
       herdrApp: undefined,
       piKeybindings: undefined,
+      agentSkills: undefined,
     });
   }),
 );

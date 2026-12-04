@@ -27,12 +27,14 @@ tool() {
   chmod +x "$BIN/$1"
 }
 
-# Compare through the Herdr key diagnostics and hints. The compiled doctor's
-# last line names the unported checks; out and rc retain its output and status.
+# Compare through the Herdr key diagnostics and hints, and the canonical skill
+# files, up to Pi's skill links. The compiled doctor's last line names the
+# unported checks; out and rc retain its output and status.
 same_as_bash() {
   local bash_out ported last
   bash_out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null |
-    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ { exit } { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
+    awk 'keys && !/^  (conflict  Herdr |shadowed |hint  )/ && !/^  [a-z]+  skill [^ ]+ (at |\(|\[)/ { exit }
+      { print } /^  [a-z]+  Herdr keys / { keys = 1 }')" || true
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -74,6 +76,15 @@ installed_mods() {
   printf '%s' "$2" >"$1/installed.json"
 }
 
+# Each of lib/common.sh's skills in its canonical folder, its SKILL.md the checkout's.
+canonical_skills() (
+  source "$ROOT/lib/common.sh"
+  for id in "${BERCAIL_SKILL_IDS[@]}"; do
+    mkdir -p "$HOME/.agents/skills/$id"
+    cp "$ROOT/skills/$id/SKILL.md" "$HOME/.agents/skills/$id/"
+  done
+)
+
 # Pi's default app.* keys, as lib/doctor.sh lists them.
 pi_defaults() (
   source "$ROOT/lib/doctor.sh"
@@ -98,6 +109,7 @@ pi_defaults() (
     '{"ctrl-shift-c":"x","new-key":"a\nb\r","ctrl-shift-r":{"was":[1]}}'
   update_notes "$HOME/.config/herdr-app" '## [9007199254740993.1] - a\n## [9007199254740993.01]\n' '{"last_run":"9007199254740993.0"}'
   installed_mods "$HOME/.config/herdr-app" '{"spaces":{"main.js":"new"},"agents":{"main.js":"1cf79c0c5f578fcd"}}'
+  canonical_skills
   cat >"$HOME/.config/bercail/config.toml" <<'EOF'
 [layout]
 review = "my-review --flag"
@@ -114,6 +126,8 @@ EOF
   assert_eq 0 "$rc" "nothing missing passes"
   assert_contains "$out" "unknown  [git] \"~/Work/b\" = svn" "a [git] value that is no backend is named"
   assert_contains "$out" $'\n  ok  herdr-layout.sh\n' "the helper matches the release"
+  assert_contains "$out" $'\n  ok  skill describe ['"$HOME/.agents/skills/describe]"$'\n  unchecked  Pi skill links' \
+    "every canonical skill is there, Pi's links unchecked"
   assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
     "a conflict with the saved keys prints in jq's rendering"
   assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  shadowed  ' \
@@ -135,11 +149,15 @@ EOF
     mkdir -p "$src/bercail/mods/bercail-desk"
     printf 'stale\n' >"$src/bercail/mods/bercail-desk/mod.json"
     shipped_keys "$src/bercail/keys.json" '{"from-src":1}'
+    mkdir -p "$src/skills/why"
+    printf 'stale\n' >"$src/skills/why/SKILL.md"
     same_as_bash
     assert_eq 1 "$rc" "stale helper fails"
     assert_contains "$out" "  hint  Herdr 9007199254740993.1" "the update hint stays beside a failure"
     assert_contains "$out" "  hint  Herdr's spaces mod changed" "the mod copy hint stays beside a failure"
     assert_contains "$out" "  stale  herdr-layout.sh (run ./install.sh from $src)" "the name's bytes are printed unchanged"
+    assert_contains "$out" $'\n  stale  skill why (run ./install.sh from '"$src)"$'\n  ok  skill unslop' \
+      "a stale skill names the source's bytes, in order"
     assert_contains "$out" "conflict  Herdr key from-src: not in layout:bercail (bercail: 1)" "the source's keys.json comes first"
     [[ "$out" != *"new-key"* ]] || fail "the saved keys.json is not read when the source has one"
   else

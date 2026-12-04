@@ -117,6 +117,7 @@ describe("paths", () => {
         worktrunkHelper: "/h/.config/worktrunk/herdr-layout.sh",
         herdrApp: "/h/.config/herdr-app",
         piKeybindings: "/h/.pi/agent/keybindings.json",
+        agentSkills: "/h/.agents/skills",
       });
       expect(onLinuxJoin(onLinux.data, "install-mode")).toBe("/h/.local/share/bercail/install-mode");
     }),
@@ -135,6 +136,7 @@ describe("paths", () => {
         worktrunkHelper: undefined,
         herdrApp: undefined,
         piKeybindings: undefined,
+        agentSkills: undefined,
       });
       expect(onWindowsJoin(onWindows.data, "install-mode")).toBe("F:\\Local\\bercail\\install-mode");
     }).pipe(
@@ -377,11 +379,26 @@ it("names the Linux distro by os-release's ID, linux without one, unknown with n
 describe("doctor", () => {
   const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
-  const POSIX_UNCHECKED = "  unchecked  skills, bstack, desks, Entire and routines: not in this build yet";
+  const POSIX_UNCHECKED = "  unchecked  Pi skill links, bstack, desks, Entire and routines: not in this build yet";
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
   const CLIENT_UNCHECKED = "  unchecked  the backend: not in this build yet";
+  // lib/common.sh's BERCAIL_SKILL_IDS.
+  const SKILL_IDS = [
+    "handoff",
+    "bstack",
+    "autopilot",
+    "how",
+    "why",
+    "unslop",
+    "desk-restore",
+    "unit-testing",
+    "describe",
+  ];
+  // Earlier checks still assert their own lines and the final unchecked notice.
+  const preSkills = (lines: ReadonlyArray<unknown>) =>
+    lines.filter((line) => !/^  (ok|missing|stale)  skill /.test(String(line)));
 
   it.effect("on Windows reads config.toml from AppData, looks for git-wt, and has no shell block yet", () =>
     Effect.gen(function* () {
@@ -500,7 +517,13 @@ describe("doctor", () => {
     mkdirSync(join(home, ".config/herdr-app/layouts"), { recursive: true });
     writeFileSync(join(home, ".config/herdr-app/layouts/bercail.json"), "{ not json");
     deployMods(join(home, ".config/herdr-app"));
+    const skills = join(home, ".agents/skills");
+    for (const id of SKILL_IDS) {
+      mkdirSync(join(skills, id), { recursive: true });
+      writeFileSync(join(skills, id, "SKILL.md"), `${id}\n`);
+    }
     return {
+      skills,
       home,
       bin,
       share,
@@ -519,7 +542,7 @@ describe("doctor", () => {
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain(`  ok  wt (${bin}/wt)`);
       expect(lines).toContain(`  ok  hunk (${bin}/hunk) (configured review)`);
-      expect(lines.slice(-8)).toEqual([
+      expect(preSkills(lines).slice(-8)).toEqual([
         "Integration:",
         `  ok  marker block in ${home}/.zshrc`,
         `  ok  ${home}/.config/bercail/config.toml (review=hunk diff)`,
@@ -590,7 +613,13 @@ describe("doctor", () => {
         const home = healthyHome();
         const line = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-5)).toEqual([line, LAYOUT_OK, MODS_OK, KEYS_OK, POSIX_UNCHECKED]);
+        expect(preSkills(yield* TestConsole.logLines).slice(-5)).toEqual([
+          line,
+          LAYOUT_OK,
+          MODS_OK,
+          KEYS_OK,
+          POSIX_UNCHECKED,
+        ]);
         expect(exit._tag === "Failure").toBe(!line.startsWith("  ok  "));
       }),
     );
@@ -665,7 +694,7 @@ describe("doctor", () => {
         writeFileSync(home.helper, "");
         const mods = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-3 - mods.length)).toEqual([
+        expect(preSkills(yield* TestConsole.logLines).slice(-3 - mods.length)).toEqual([
           LAYOUT_OK,
           ...mods,
           KEYS_OK,
@@ -688,7 +717,7 @@ describe("doctor", () => {
         chmodSync(join(clone, "bercail/mods/bercail-pane/follow.js"), 0);
         writeFileSync(join(home.share, "source-path"), clone);
         yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual([
+        expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([
           `  stale  Herdr mod file ${home.herdr}/mods/bercail-pane/follow.js (run: bercail update)`,
           KEYS_OK,
           POSIX_UNCHECKED,
@@ -705,7 +734,7 @@ describe("doctor", () => {
       writeFileSync(helper, "");
       writeFileSync(join(bin, "jq"), '#!/bin/sh\n[ "$1" = -e ] || exit 0\necho true\necho noise >&2\nexit 1\n');
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
-      expect((yield* TestConsole.logLines).slice(-3)).toEqual([MODS_OK, missingKeys(herdr), POSIX_UNCHECKED]);
+      expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([MODS_OK, missingKeys(herdr), POSIX_UNCHECKED]);
       expect(yield* TestConsole.errorLines).toEqual([]);
       expect(exit._tag).toBe("Failure");
     }),
@@ -735,7 +764,7 @@ describe("doctor", () => {
       writeFileSync(join(share, "source-path"), clone);
       const jq = conflictsJq(bin, String.raw`one\r\ntw\000o\n\npartial`);
       yield* run.pipe(Effect.provide(host(linux, env)));
-      expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+      expect(preSkills(yield* TestConsole.logLines).slice(-5)).toEqual([
         KEYS_OK,
         "  conflict  Herdr one\r",
         "  conflict  Herdr two",
@@ -795,7 +824,7 @@ describe("doctor", () => {
         const stdin = arrange(home);
         yield* run.pipe(Effect.provide(host(linux, home.env)));
         const conflicts = stdin === undefined ? [] : ["  conflict  Herdr one"];
-        expect((yield* TestConsole.logLines).slice(-2 - conflicts.length)).toEqual([
+        expect(preSkills(yield* TestConsole.logLines).slice(-2 - conflicts.length)).toEqual([
           KEYS_OK,
           ...conflicts,
           POSIX_UNCHECKED,
@@ -814,7 +843,7 @@ describe("doctor", () => {
       writeFileSync(join(share, "herdr-app/keys.json"), "saved");
       const jq = conflictsJq(bin, String.raw`one\n`, 1);
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
-      expect((yield* TestConsole.logLines).slice(-2)).toEqual([missingKeys(herdr), POSIX_UNCHECKED]);
+      expect(preSkills(yield* TestConsole.logLines).slice(-2)).toEqual([missingKeys(herdr), POSIX_UNCHECKED]);
       expect(existsSync(jq.argv)).toBe(false);
     }),
   );
@@ -846,7 +875,7 @@ esac
           writeFileSync(join(pi, "keybindings.json"), "mine");
           const jq = shadowJq(bin, String.raw`one\r\ntw\000o\n\npartial`, { agent, mine: String.raw`{"a":1}\n\n` });
           const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...env, PI_CODING_AGENT_DIR: pi }))));
-          expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+          expect(preSkills(yield* TestConsole.logLines).slice(-5)).toEqual([
             agent === 0 ? KEYS_OK : missingKeys(herdr),
             "  shadowed  one\r",
             "  shadowed  two",
@@ -956,7 +985,11 @@ esac
           if (helperOk) writeFileSync(home.helper, "");
           const seen = updates(home, CHANGELOG, "herdr-app 0.1.11\n", '{"last_run": "0.1.9", "presented": []}');
           const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-          expect((yield* TestConsole.logLines).slice(-3)).toEqual([KEYS_OK, hint("0.1.11", "0.1.9"), POSIX_UNCHECKED]);
+          expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([
+            KEYS_OK,
+            hint("0.1.11", "0.1.9"),
+            POSIX_UNCHECKED,
+          ]);
           expect(exit._tag).toBe(helperOk ? "Success" : "Failure");
           expect(yield* TestConsole.errorLines).toEqual([]);
           // herdr-app's partial stdout counts; its stdin is empty.
@@ -1023,7 +1056,7 @@ esac
         writeFileSync(home.helper, "");
         updates(home, cache, banner, notes);
         yield* run.pipe(Effect.provide(host(linux, home.env)));
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual(
+        expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual(
           expected === undefined ? [MODS_OK, KEYS_OK, POSIX_UNCHECKED] : [KEYS_OK, expected, POSIX_UNCHECKED],
         );
       }),
@@ -1064,7 +1097,7 @@ esac
         writeFileSync(join(home.bin, "herdr-app"), `#!/bin/sh\nprintf x >>"$0.calls"\ncat "$0.out"\nexit 3\n`);
         movedOn(home.herdr);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+        expect(preSkills(yield* TestConsole.logLines).slice(-5)).toEqual([
           hint("0.1.11", "0.1.9"),
           older("spaces", "0.1.9"),
           older("agents", "0.1.9"),
@@ -1102,7 +1135,7 @@ esac
         const expected = update
           ? `  hint  bercail-spaces is bercail's copy of Herdr ${version}'s spaces mod and this Herdr is ${banner}; update Herdr`
           : lacks("spaces", "spaces", version);
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual([KEYS_OK, expected, POSIX_UNCHECKED]);
+        expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([KEYS_OK, expected, POSIX_UNCHECKED]);
       }),
     );
   }
@@ -1157,7 +1190,7 @@ esac
         if (meta !== "") writeFileSync(join(home.herdr, "mods/bercail-spaces/mod.json"), meta);
         if (installed !== "") writeFileSync(join(home.herdr, "installed.json"), installed);
         yield* run.pipe(Effect.provide(host(linux, home.env)));
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual(
+        expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual(
           expected === undefined ? [MODS_OK, KEYS_OK, POSIX_UNCHECKED] : [KEYS_OK, expected, POSIX_UNCHECKED],
         );
       }),
@@ -1173,6 +1206,150 @@ esac
       yield* run.pipe(Effect.provide(host(linux, home.env)));
       expect((yield* TestConsole.logLines).slice(-2)).toEqual([KEYS_OK, CLIENT_UNCHECKED]);
       expect(existsSync(seen.argv)).toBe(false);
+    }),
+  );
+
+  // The canonical skill lines, in _skill_ids' order, each current at its
+  // folder under SKILLS unless LINES names it.
+  const skillLines = (skills: string, lines: Record<string, string> = {}, ids = SKILL_IDS) =>
+    ids.map((id) => lines[id] ?? `  ok  skill ${id} [${skills}/${id}]`);
+  const notCompared = (id: string) => `  ok  skill ${id} (not compared: installed from a release)`;
+  // TREE's skills/ID/SKILL.md holding BYTES, as install.sh ships a skill.
+  const shippedSkill = (tree: string, id: string, bytes: string | Uint8Array) => {
+    mkdirSync(join(tree, "skills", id), { recursive: true });
+    writeFileSync(join(tree, "skills", id, "SKILL.md"), bytes);
+  };
+
+  posixOnly("checks each canonical skill after the mod copy hints, not compared with no source", () =>
+    Effect.gen(function* () {
+      const home = healthyHome();
+      writeFileSync(home.helper, "");
+      updates(home, undefined, "herdr-app 0.1.9\n", undefined);
+      movedOn(home.herdr);
+      const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+      expect((yield* TestConsole.logLines).slice(-11)).toEqual([
+        older("pane", "0.1.9"),
+        ...SKILL_IDS.map(notCompared),
+        POSIX_UNCHECKED,
+      ]);
+      expect(exit._tag).toBe("Success");
+    }),
+  );
+
+  // Name, what each home gets, and the skill lines that differ from current;
+  // a missing or stale one fails doctor.
+  const skillCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => Record<string, string>]> = [
+    [
+      "are missing when SKILL.md is gone, a folder or a link to nothing, or the skill's folder is",
+      ({ home, share, skills }) => {
+        writeFileSync(join(share, "source-path"), sourceTree(join(home, "clone"), ""));
+        rmSync(join(skills, "handoff/SKILL.md"));
+        rmSync(join(skills, "how/SKILL.md"));
+        mkdirSync(join(skills, "how/SKILL.md"));
+        rmSync(join(skills, "why/SKILL.md"));
+        symlinkSync(join(home, "gone"), join(skills, "why/SKILL.md"));
+        rmSync(join(skills, "describe"), { recursive: true });
+        return Object.fromEntries(
+          ["handoff", "how", "why", "describe"].map((id) => [id, `  missing  skill ${id} at ${skills}/${id}`]),
+        );
+      },
+    ],
+    [
+      "are stale when one byte differs from the source's copy, and current through a link to the same bytes",
+      ({ home, share, skills }) => {
+        const clone = sourceTree(join(home, "clone"), "");
+        writeFileSync(join(share, "source-path"), `${clone}\n`);
+        shippedSkill(clone, "bstack", Uint8Array.of(0xff, 0x0a));
+        writeFileSync(join(skills, "bstack/SKILL.md"), Uint8Array.of(0xfe, 0x0a));
+        shippedSkill(clone, "unslop", "unslop\n");
+        writeFileSync(join(home, "unslop.md"), "unslop\n");
+        rmSync(join(skills, "unslop/SKILL.md"));
+        symlinkSync(join(home, "unslop.md"), join(skills, "unslop/SKILL.md"));
+        shippedSkill(clone, "how", "how\n");
+        return { bstack: `  stale  skill bstack (run ./install.sh from ${clone})` };
+      },
+    ],
+    [
+      "are compared with a curl install's release when no source is recorded",
+      ({ share }) => {
+        const release = sourceTree(join(share, "release"), "");
+        shippedSkill(release, "autopilot", "new\n");
+        return { autopilot: `  stale  skill autopilot (run ./install.sh from ${release})` };
+      },
+    ],
+    [
+      "are not compared when source-path names no tree, even with a release, but must be there",
+      ({ share, skills }) => {
+        shippedSkill(sourceTree(join(share, "release"), ""), "autopilot", "new\n");
+        writeFileSync(join(share, "source-path"), "\n");
+        rmSync(join(skills, "why/SKILL.md"));
+        return {
+          ...Object.fromEntries(SKILL_IDS.map((id) => [id, notCompared(id)])),
+          why: `  missing  skill why at ${skills}/why`,
+        };
+      },
+    ],
+  ];
+  for (const [name, arrange] of skillCases) {
+    posixOnly(`canonical skills ${name}`, () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        const lines = skillLines(home.skills, arrange(home));
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        expect((yield* TestConsole.logLines).slice(-1 - SKILL_IDS.length)).toEqual([...lines, POSIX_UNCHECKED]);
+        expect(exit._tag).toBe(lines.some((line) => !line.startsWith("  ok  ")) ? "Failure" : "Success");
+      }),
+    );
+  }
+
+  posixOnly("reads the statechart setting and skill from the same HOME when .. follows a symlink", () =>
+    Effect.gen(function* () {
+      const { env, home } = healthyHome();
+      mkdirSync(join(home, "child"));
+      mkdirSync(join(home, "elsewhere"));
+      const link = join(home, "elsewhere", "link");
+      symlinkSync(join(home, "child"), link);
+      writeFileSync(join(home, ".config/bercail/config.toml"), "[bstack]\nstatechart = true\n");
+      yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...env, HOME: `${link}/..` }))));
+      expect(yield* TestConsole.logLines).toContain(
+        `  missing  skill statechart at ${link}/../.agents/skills/statechart`,
+      );
+    }),
+  );
+
+  // statechart = "true\n" is true to bash's $(...), as the statechart check reads it.
+  for (const [setting, statechart] of [
+    ["true", true],
+    ['"true\\n"', true],
+    ["false", false],
+  ] as const) {
+    posixOnly(`checks the statechart skill last only when [bstack] statechart = ${setting} turns it on`, () =>
+      Effect.gen(function* () {
+        const { env, helper, skills, home } = healthyHome();
+        writeFileSync(helper, "");
+        writeFileSync(join(home, ".config/bercail/config.toml"), `[bstack]\nstatechart = ${setting}\n`);
+        yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
+        const ids = statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
+        expect((yield* TestConsole.logLines).slice(-1 - ids.length)).toEqual([
+          ...ids.map((id) =>
+            id === "statechart" ? `  missing  skill statechart at ${skills}/statechart` : notCompared(id),
+          ),
+          POSIX_UNCHECKED,
+        ]);
+      }),
+    );
+  }
+
+  posixOnly("a missing jq does not hide a configured statechart skill from the compiled config reader", () =>
+    Effect.gen(function* () {
+      const { bin, env, home, skills } = healthyHome();
+      writeFileSync(join(home, ".config/bercail/config.toml"), "[bstack]\nstatechart = true\n");
+      rmSync(join(bin, "jq"));
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
+      const lines = yield* TestConsole.logLines;
+      expect(lines).toContain("  missing  jq");
+      expect(lines.at(-2)).toBe(`  missing  skill statechart at ${skills}/statechart`);
     }),
   );
 
@@ -1196,7 +1373,11 @@ esac
         writeFileSync(helper, "");
         arrange(bin);
         yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual([MODS_OK, missingKeys(herdr), POSIX_UNCHECKED]);
+        expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([
+          MODS_OK,
+          missingKeys(herdr),
+          POSIX_UNCHECKED,
+        ]);
       }),
     );
   }
@@ -1250,7 +1431,7 @@ esac
       deployMods(join(home, "real/herdr"));
       symlinkSync(join(home, "real/inner"), join(home, "link"));
       yield* run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: `${home}/link/../herdr` })));
-      expect((yield* TestConsole.logLines).slice(-4)).toEqual([LAYOUT_OK, MODS_OK, KEYS_OK, POSIX_UNCHECKED]);
+      expect(preSkills(yield* TestConsole.logLines).slice(-4)).toEqual([LAYOUT_OK, MODS_OK, KEYS_OK, POSIX_UNCHECKED]);
     }),
   );
 

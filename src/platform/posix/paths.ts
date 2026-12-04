@@ -20,14 +20,16 @@ export const PathsPosix = Layer.effect(
       // Append child names without resolving .. before the kernel follows links.
       join: (...parts) => parts.join("/"),
       home,
-      config: posix.join(home, ".config/bercail"),
-      configFile: posix.join(home, ".config/bercail/config.toml"),
+      config: `${home}/.config/bercail`,
+      configFile: `${home}/.config/bercail/config.toml`,
       data: `${home}/.local/share/bercail`,
       state: posix.join(state, "bercail"),
       cache: posix.join(cache, "bercail"),
       worktrunkHelper: posix.join(home, ".config/worktrunk/herdr-layout.sh"),
       herdrApp: herdr,
       piKeybindings: `${pi}/keybindings.json`,
+      // lib/common.sh's AGENTS_SKILLS_DIR.
+      agentSkills: `${home}/.agents/skills`,
     });
   }),
 );

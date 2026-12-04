@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through the Herdr mod copy hints on POSIX and config.toml on Windows.
+// Ported through the canonical skill files on POSIX and config.toml on Windows.
 // bin/bercail still runs the full Bash doctor on Linux and macOS.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -16,6 +16,20 @@ class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}
 }
 
 const MARKER = "# >>> bercail";
+
+// lib/common.sh's BERCAIL_SKILL_IDS, in its order. tests/doctor_compiled.bats
+// fails when the two lists differ.
+const SKILL_IDS = [
+  "handoff",
+  "bstack",
+  "autopilot",
+  "how",
+  "why",
+  "unslop",
+  "desk-restore",
+  "unit-testing",
+  "describe",
+];
 
 // lib/config.sh's HERDR_APP_MOD_FILES, in its order, under the Herdr app's
 // home. tests/doctor_compiled.bats fails when the two lists differ.
@@ -217,8 +231,20 @@ const sections = Effect.gen(function* () {
     yield* log(`  ok  statechart (tla-ts ${cli}; Lean ${lean})`);
   });
 
-  // doctor_helper. A source whose name is not UTF-8 is printed as its bytes,
-  // as bash prints it.
+  // Keep the source pathname's original bytes in the repair instruction.
+  const stale = Effect.fn(function* (what: string, src: Buffer) {
+    const prefix = `  stale  ${what} (run ./install.sh from `;
+    if (isUtf8(src)) {
+      // toString keeps a leading BOM, as bash does.
+      return yield* fail(`${prefix}${src.toString()})`);
+    }
+    failed = true;
+    const stdio = yield* Stdio.Stdio;
+    // endOnDone false: the line ends doctor's stdout no more than a log does.
+    yield* Stream.make(prefix, src, ")\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
+  });
+
+  // doctor_helper.
   const helper = Effect.fn(function* (installed: string) {
     const src = yield* installSource(paths.data);
     const state = yield* installedState(installed, src, "config/worktrunk/herdr-layout.sh");
@@ -228,15 +254,27 @@ const sections = Effect.gen(function* () {
     if (src === undefined || state !== "stale") {
       return yield* log(`  ok  herdr-layout.sh${src === undefined ? " (not compared: installed from a release)" : ""}`);
     }
-    const prefix = "  stale  herdr-layout.sh (run ./install.sh from ";
-    if (isUtf8(src)) {
-      // toString keeps a leading BOM, as bash does.
-      return yield* fail(`${prefix}${src.toString()})`);
+    yield* stale("herdr-layout.sh", src);
+  });
+
+  // doctor_skill's first pass, _doctor_one_skill for each of _skill_ids: the
+  // canonical SKILL.md under DIR. Pi's links to them are not checked yet.
+  const skills = Effect.fn(function* (dir: string) {
+    const src = yield* installSource(paths.data);
+    const ids = setting("bstack", "statechart") === "true" ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
+    for (const id of ids) {
+      const dest = `${dir}/${id}`;
+      const state = yield* installedState(`${dest}/SKILL.md`, src, `skills/${id}/SKILL.md`);
+      if (state === "missing") {
+        yield* fail(`  missing  skill ${id} at ${dest}`);
+      } else if (src === undefined) {
+        yield* log(`  ok  skill ${id} (not compared: installed from a release)`);
+      } else if (state === "stale") {
+        yield* stale(`skill ${id}`, src);
+      } else {
+        yield* log(`  ok  skill ${id} [${dest}]`);
+      }
     }
-    failed = true;
-    const stdio = yield* Stdio.Stdio;
-    // endOnDone false: the line ends doctor's stdout no more than a log does.
-    yield* Stream.make(prefix, src, ")\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
   });
 
   // The person's choices: reported, not a failure.
@@ -494,8 +532,11 @@ const sections = Effect.gen(function* () {
     yield* update(paths.herdrApp);
     yield* copies(paths.herdrApp);
   }
+  if (paths.agentSkills !== undefined) {
+    yield* skills(paths.agentSkills);
+  }
   yield* log(
-    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}skills, bstack, desks, Entire and routines: not in this build yet`,
+    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills" : "Pi skill links"}, bstack, desks, Entire and routines: not in this build yet`,
   );
   return failed;
 });
