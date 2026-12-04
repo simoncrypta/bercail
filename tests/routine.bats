@@ -921,6 +921,17 @@ GATE
   [[ "$(inbox_files | wc -l)" -eq 2 ]] || fail "a second ask is a second event: $(inbox_files)"
 }
 
+@test "ask takes the request as its argument, for the Routines panel, and reads no stdin then" {
+  declare_routine check
+  out="$(printf 'not this' | routine ask check '  resume it ')" || fail "$out"
+  [[ "$out" == "check: your request is in Shep's inbox" ]] || fail "$out"
+  jq -e '.text == "resume it"' "$(inbox_files)" >/dev/null || fail "$(cat "$(inbox_files)")"
+  run routine ask check ' '
+  [[ "$status" -eq 1 && "$output" == *"say what should change"* ]] || fail "empty: $output"
+  run routine ask check one two
+  [[ "$status" -eq 1 && "$output" == *"usage: bercail routine"* ]] || fail "two words: $output"
+}
+
 @test "ask refuses an empty or long request, a routine that is not declared, and no Shep inbox, and writes nothing" {
   declare_routine check
   run routine ask check <<<"   "

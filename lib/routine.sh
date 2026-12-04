@@ -734,16 +734,17 @@ routine_list_json() {
     '{at: $at, loop: {running: $running, last_tick: (if $tick == "" then null else $tick end)}, routines: .}'
 }
 
-# bercail routine ask NAME: the person's request about NAME, read on stdin, as
-# one bercail.routine_ask/v1 event in Shep's inbox. The Routines panel sends
-# it; the guard keeps agents from it. Their words are data to Shep, and
-# SHEP.md's Routine requests says what it may do with them.
+# bercail routine ask NAME [TEXT]: the person's request about NAME, TEXT or
+# else stdin, as one bercail.routine_ask/v1 event in Shep's inbox. TEXT is for
+# the Routines panel (Herdr's exec has no stdin); the guard keeps agents
+# from it. Their words are data to Shep, and SHEP.md's Routine requests says
+# what it may do with them.
 routine_ask() {
   local name="$1" text inbox now id tmp file
   routine_entry "$name" >/dev/null
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] \
     || die "routine $(_routine_label "$name"): a name is letters, digits, - and _, at most 64 of them, so Shep's inbox cannot take it; rename [routine.$name] in $BERCAIL_USER_CONFIG"
-  text="$(cat)"
+  if [[ $# -eq 2 ]]; then text="$2"; else text="$(cat)"; fi
   text="${text#"${text%%[![:space:]]*}"}"
   text="${text%"${text##*[![:space:]]}"}"
   [[ -n "$text" ]] || die "say what should change on $name: its schedule, what it runs, pause or resume"
@@ -1128,7 +1129,7 @@ routine_disable() {
 
 cmd_routine() {
   local sub="${1:-}" name="${2:-}"
-  local usage="usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> (the request on stdin) | tick | loop | start"
+  local usage="usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start"
   if [[ "$sub" == enable || "$sub" == disable ]]; then
     config_flags "$usage" "$@"
     set -- "${CONFIG_ARGS[@]}"
@@ -1145,7 +1146,7 @@ cmd_routine() {
       elif [[ $# -eq 2 && "$2" == --json ]]; then routine_list_json
       else die "$usage"; fi
       ;;
-    ask) [[ $# -eq 2 ]] || die "$usage"; routine_ask "$name" ;;
+    ask) [[ $# -eq 2 || $# -eq 3 ]] || die "$usage"; routine_ask "${@:2}" ;;
     show)
       if [[ $# -eq 2 ]]; then routine_show "$name"
       elif [[ $# -eq 4 && "$3" == --run ]]; then routine_show "$name" "$4"

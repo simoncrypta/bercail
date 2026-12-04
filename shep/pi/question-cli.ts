@@ -198,8 +198,10 @@ async function main() {
   } else if (
     ["create", "revise", "reply", "answer", "withdraw", "guard-create", "land-create", "land-result"].includes(op ?? "")
   ) {
-    if (args.length) throw new Error(`${op} reads JSON from stdin, not argv`);
-    const input = JSON.parse(readFileSync(0, "utf8"));
+    // answer may be one word, for the Decisions panel: Herdr's exec has no stdin.
+    if (op === "answer" && args.length > 1) throw new Error("answer takes its JSON as one argument, or on stdin");
+    if (op !== "answer" && args.length) throw new Error(`${op} reads JSON from stdin, not argv`);
+    const input = JSON.parse(args[0] ?? readFileSync(0, "utf8"));
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("expected a JSON object");
     if (op === "guard-create") {
       // The guard's worker: its card, bound to the repo of the folder it acts in.

@@ -312,6 +312,17 @@ test("text listing, explicit thread and injected reply retain the unverified aut
   expect(readFileSync(join(dir, "argv"), "utf8")).not.toMatch(/hc (send|keys|run)|merge|push/);
 });
 
+test("answer takes its JSON as its one argument, for the Decisions panel, and refuses a second", () => {
+  ok("create", spec());
+  const input = JSON.stringify({ requestId: "p1", token: "Q1@1", choice: "yes", source: "panel picker" });
+  expect(call("answer", undefined, [input, input]).stderr).toMatch(
+    /answer takes its JSON as one argument, or on stdin/,
+  );
+  expect(ok("answer", undefined, [input])).toMatchObject({ accepted: true, question: { status: "answered" } });
+  expect(ok("json").questions[0].answer).toMatchObject({ requestId: "p1", choice: "yes" });
+  expect(call("reply", undefined, [input]).stderr).toMatch(/reply reads JSON from stdin, not argv/);
+});
+
 test("the person's pick records the choice once against the checked candidate, and Shep gets one event", () => {
   ok("create", spec({ brief: "Ready to land.", recommendation: { choice: "yes", why: "tests pass" } }));
   expect(pick("p1", "yes")).toMatchObject({ accepted: true, question: { status: "answered" } });

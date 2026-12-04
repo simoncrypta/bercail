@@ -21,6 +21,7 @@ Post-install CLI (bercail):
                 set <section> <key> <value> | unset <section> <key> [--dry-run] (change that key alone, and print the diff;
                 a write needs your terminal or Shep's card)
   desk          Desk agents: restore [--dry-run] (bring back what a reboot took) |
+                agent (a desk's program, for the desk mod: bercail-desk-agent, else plain Pi) |
                 restart DESK (an idle desk's Pi again on its session, to load updated code) |
                 model DESK PROVIDER/MODEL[:thinking] (switch a live desk's model) |
                 prompt DESK (the guard prompt it waits on, as JSON) |
@@ -61,7 +62,7 @@ Post-install CLI (bercail):
                 questions [--json [--all]] (pending targeted questions; replies are unverified;
                   --json: the pending cards and the defaults not yet OK'd, and the land cards
                   still landing; --all: the whole ledger) |
-                question create|revise|reply|answer|withdraw (JSON on stdin) | get TOKEN (one revision) |
+                question create|revise|reply|answer|withdraw (JSON on stdin; answer's may be its one argument) | get TOKEN (one revision) |
                 check TOKEN (freshness only; rebased means the same patch on the trunk tip) | thread TOPIC |
                 panel (Decisions JSON; Ask again requests a refresh without answering) | expire (record due defaults and sweep land
                   chains; Shep's runtime runs it) |
@@ -136,7 +137,7 @@ Post-install CLI (bercail):
                 --dry-run prints what it found and writes nothing) |
                 pause <name> | resume <name> | enable <name> [--at <when>] | disable <name> [--dry-run]
                 (declare a built-in in config.toml, or take it out; prints the diff; a write needs your terminal) |
-                ask <name> (your request on stdin, to Shep's inbox;
+                ask <name> [<request>] (your request, else on stdin, to Shep's inbox;
                 the Routines panel's Ask Shep) | tick (start each one that is due) |
                 loop (a tick a minute; the hidden terminal bercail-routines runs it) | start (that terminal)
                 The issues built-in offers one ready, labelled issue from beads or a command. Only Start opens a desk.

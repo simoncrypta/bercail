@@ -348,3 +348,24 @@ fake_pi() { # path version [>&2]: a pi that answers --version, on stderr as Pi 0
   alive || fail "the desk's Pi was ended"
   [[ ! -f "$TERMS/sent" ]] || fail "typed: $(cat "$TERMS/sent")"
 }
+
+@test "desk agent runs the installed bercail-desk-agent in its place, else plain Pi, for the desk mod" {
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/usr/bin/env bash\necho "wrapper $$ $#"\n' >"$HOME/.local/bin/bercail-desk-agent"
+  chmod +x "$HOME/.local/bin/bercail-desk-agent"
+  printf '#!/usr/bin/env bash\necho "pi $$ $#"\n' >"$BATS_TEST_TMPDIR/bin/pi"
+  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
+  # exec: the wrapper takes bercail's process, so the pid hc holds is the desk's.
+  out="$(bash -c 'echo "$$"; exec "$1" desk agent' _ "$ROOT/bin/bercail")" || fail "$out"
+  [[ "$out" =~ ^([0-9]+)$'\n'"wrapper "([0-9]+)" 0"$ && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]] || fail "wrapper: $out"
+  # Not runnable, though on PATH: Pi.
+  chmod -x "$HOME/.local/bin/bercail-desk-agent"
+  out="$(PATH="$HOME/.local/bin:$PATH" "$ROOT/bin/bercail" desk agent)" || fail "$out"
+  [[ "$out" == "pi "*" 0" ]] || fail "no runnable wrapper: $out"
+  # A folder there is no program either.
+  rm "$HOME/.local/bin/bercail-desk-agent" && mkdir "$HOME/.local/bin/bercail-desk-agent"
+  out="$(PATH="$HOME/.local/bin:$PATH" "$ROOT/bin/bercail" desk agent)" || fail "$out"
+  [[ "$out" == "pi "*" 0" ]] || fail "a folder: $out"
+  run "$ROOT/bin/bercail" desk agent --model x
+  [[ "$status" -eq 1 && "$output" == *"usage: bercail desk agent"* ]] || fail "args: $output"
+}

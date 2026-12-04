@@ -398,7 +398,7 @@ bercail shep question push-approval DIR REMOTE REFSPEC...  # the guard's: spends
 bercail shep question policy-trust Q42@1  # after that push: trusts the policy file its card pinned, once it is on the trunk
 ```
 
-`question create`, `revise`, `reply`, `answer` and `withdraw` read JSON on stdin. `answer` is the panel's (`requestId`, `token`, `choice`, `source`, or on a default `requestId`, `token`, `source` and `"outcome"`: `"ok"`, or `"reversed"` with an optional `choice`; or the same with `"outcome": "closed"` to close a card, or `"reask"` to request a refresh of a stale question), and the guard blocks it for agents; `withdraw` takes `requestId`, `token` and `reason`. A planning topic without a desk:
+`question create`, `revise`, `reply`, `answer` and `withdraw` read JSON on stdin; `answer` also takes it as its one argument. `answer` is the panel's (`requestId`, `token`, `choice`, `source`, or on a default `requestId`, `token`, `source` and `"outcome"`: `"ok"`, or `"reversed"` with an optional `choice`; or the same with `"outcome": "closed"` to close a card, or `"reask"` to request a refresh of a stale question), and the guard blocks it for agents; `withdraw` takes `requestId`, `token` and `reason`. A planning topic without a desk:
 
 ```bash
 printf '%s\n' '{"requestId":"plan-1","kind":"planning","prompt":"Which approach?","options":["small","full"],"origin":{"event":"conversation:entry-7","session":"shep-session","entry":"entry-7"},"repo":"/path/to/repo","issue":null,"topic":"release-plan","desk":null,"base":null,"action":null}' | bercail shep question create

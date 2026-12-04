@@ -3469,6 +3469,9 @@ test("Shep's question ledger, the answer command and typing for the person are n
     blocked("node ~/.local/share/bercail/shep/pi/question-cli.ts answer < a.json", input, /person's pick/);
     blocked("bercail routine ask cleanup <<<'pause it'", input, /Routines panel/);
     blocked("echo resume | ~/.local/bin/bercail routine ask cleanup", input, /Routines panel/);
+    // The argument forms the panels pass.
+    blocked(`bercail shep question answer '{"token":"Q1@1","choice":"LGTM"}'`, input, /person's pick/);
+    blocked("bercail routine ask cleanup 'pause it'", input, /Routines panel/);
     for (const fake of [
       "wtype LGTM",
       "ydotool type LGTM",

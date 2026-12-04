@@ -828,10 +828,22 @@ _desk_answer() {
   fi
 }
 
+# bercail desk agent: a desk's program, picked on the desk's machine, for the
+# desk mod: bercail-desk-agent, else plain Pi.
+_desk_agent() {
+  local agent="$LOCAL_BIN/bercail-desk-agent"
+  [[ -f "$agent" && -x "$agent" ]] || agent=pi
+  exec "$agent"
+}
+
 cmd_desk() {
   local sub="${1:-}" mode=""
   shift || true
   case "$sub" in
+    agent)
+      (($# == 0)) || die "usage: bercail desk agent"
+      _desk_agent
+      ;;
     model)
       (($# == 2)) || die "usage: bercail desk model DESK PROVIDER/MODEL[:thinking]"
       _desk_model "$1" "$2"
@@ -852,7 +864,7 @@ cmd_desk() {
       return
       ;;
   esac
-  [[ "$sub" == restore ]] || die "usage: bercail desk restore [--dry-run] | desk restart DESK | desk model DESK PROVIDER/MODEL[:thinking] | desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]"
+  [[ "$sub" == restore ]] || die "usage: bercail desk restore [--dry-run] | desk agent | desk restart DESK | desk model DESK PROVIDER/MODEL[:thinking] | desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]"
   while (($#)); do
     case "$1" in
       --dry-run | --boot) mode="$1" ;;
