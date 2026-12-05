@@ -558,3 +558,34 @@ statechart_with_lean() {
     "each JSON value in keys.json has its conflicts, against the first in bercail's"
   assert_contains "$out" "ok  statechart" "bash's \$(...) drops the empty line's break, so Lean is found"
 }
+
+# Both whole doctors with HC_BIN=$1 (set, even empty): their lines about hc's
+# resume, and their statuses.
+both_doctors() {
+  local bash_out
+  bash_out="$(HC_BIN="$1" PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
+  out="$(HC_BIN="$1" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>/dev/null)" && rc=0 || rc=$?
+  bash_warn="$(grep -e predates <<<"$bash_out" || :)" warn="$(grep -e predates <<<"$out" || :)"
+}
+
+@test "an installed hc older than Herdr's own resume warns as bash warns, and changes neither doctor's status" {
+  local cmd bash_rc rc bash_warn warn old_bash_rc old_rc spaced="$BATS_TEST_TMPDIR/my hc/hc tool"
+  for cmd in herdr-app git bd fzf pi; do tool "$cmd"; done
+  tool hc "hc 0.1.22"
+  mkdir -p "${spaced%/*}"
+  printf '#!/bin/sh\necho "hc v0.1.21"\nexit 3\n' >"$spaced"
+  chmod +x "$spaced"
+  both_doctors ""
+  assert_eq "  warning  installed hc 0.1.22 predates Herdr's own resume: desks come back after a reboot by themselves only on herdr-core 0.1.23 or newer (else bercail desk restore)" \
+    "$warn" "an empty HC_BIN is unset: PATH's hc"
+  assert_eq "$bash_warn" "$warn" "the compiled doctor warns as bash does"
+  old_bash_rc="$bash_rc" old_rc="$rc"
+  both_doctors "$spaced"
+  assert_contains "$warn" "installed hc 0.1.21 predates" "HC_BIN is one path, spaces and all, read on a non-zero exit"
+  assert_eq "$bash_warn" "$warn" "the compiled doctor reads HC_BIN as bash does"
+  tool hc "hc 0.1.23"
+  both_doctors ""
+  assert_eq "" "$bash_warn$warn" "neither warns at 0.1.23"
+  assert_eq "$old_bash_rc" "$bash_rc" "the warning leaves bash's status alone"
+  assert_eq "$old_rc" "$rc" "the warning leaves the compiled doctor's status alone"
+}

@@ -1,6 +1,6 @@
 // The compiled bercail (src/): the version command and each OS's capability
 // Layers, built on this host for any OS, with Effect's real Node services.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -58,22 +58,29 @@ const linuxOnly = it.effect.skipIf(process.platform !== "linux");
 // A home of its own for the Layers that fall back to one: never the real one.
 const scratchHome = mkdtempSync(join(tmpdir(), "compiled-home-"));
 
-// One platform's capabilities, as src/main.ts builds them, reading ENV only.
-// On Linux, isolate the absolute /usr/share/omarchy probe from this host.
+// One platform's capabilities, as src/main.ts builds them, reading ENV only,
+// and the command run on them too. On Linux, isolate the absolute
+// /usr/share/omarchy probe from this host.
 const host = (platform: Platform["Service"], env: Record<string, string> = {}, systemOmarchy = false) =>
   Layer.merge(
     platformLayer(platform),
     platform.os === "linux" ? hyprlandWith(Effect.succeed(systemOmarchy)) : Layer.empty,
   ).pipe(
     Layer.provideMerge(NodeServices.layer),
-    Layer.provide(
+    Layer.provideMerge(
       ConfigProvider.layer(ConfigProvider.fromEnv({ env: { HOME: scratchHome, USERPROFILE: scratchHome, ...env } })),
     ),
   );
 
 // The same on a disk that holds only FILES (path to contents), so another OS's
-// paths can be read on this one, and where no program starts.
-const hostWith = (platform: Platform["Service"], env: Record<string, string>, files: Record<string, string>) => {
+// paths can be read on this one, and where no program starts: SPAWNED gets
+// each one asked for.
+const hostWith = (
+  platform: Platform["Service"],
+  env: Record<string, string>,
+  files: Record<string, string>,
+  spawned: Array<string> = [],
+) => {
   const missing = (path: string) => Effect.fail(new Error(path)) as never;
   const disk = FileSystem.layerNoop({
     stat: (path) =>
@@ -84,9 +91,10 @@ const hostWith = (platform: Platform["Service"], env: Record<string, string>, fi
   });
   const noSpawn = Layer.succeed(
     ChildProcessSpawner.ChildProcessSpawner,
-    ChildProcessSpawner.make(() =>
-      Effect.fail(PlatformError.systemError({ _tag: "NotFound", module: "test", method: "spawn" })),
-    ),
+    ChildProcessSpawner.make((command) => {
+      spawned.push(command._tag === "StandardCommand" ? command.command : command._tag);
+      return Effect.fail(PlatformError.systemError({ _tag: "NotFound", module: "test", method: "spawn" }));
+    }),
   );
   return platformLayer(platform).pipe(
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, disk, noSpawn)),
@@ -3625,6 +3633,176 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       expect((yield* TestConsole.logLines).at(-1)).toBe(
         "  unchecked  backend box: hc did not finish, or printed more than doctor reads",
       );
+    }),
+  );
+
+  // doctor_desk_restore's warning for an installed hc at VERSION.
+  const oldHc = (version: string) =>
+    `  warning  installed hc ${version} predates Herdr's own resume: desks come back after a reboot by themselves only on herdr-core 0.1.23 or newer (else bercail desk restore)`;
+  // An hc at PATH whose stdout is OUT, its stderr a newer version, exiting
+  // STATUS; each run adds its argv to PATH.argv.
+  const hcSays = (path: string, out: string | Uint8Array, status = 0) => {
+    mkdirSync(dirname(path), { recursive: true });
+    const script = `#!/bin/sh\nprintf '%s\\n' "$@" >>"$0.argv"\ncat "$0.out"\necho 9.9.9 >&2\nexit ${status}\n`;
+    writeFileSync(path, script, { mode: 0o755 });
+    writeFileSync(`${path}.out`, out);
+  };
+  // One doctor run on HOME, ENV over its own: its lines, its warnings about hc, and whether it passed.
+  const resumeRun = (home: { env: Record<string, string> }, env: Record<string, string> = {}, platform = linux) =>
+    Effect.gen(function* () {
+      const before = (yield* TestConsole.logLines).length;
+      const exit = yield* Effect.exit(run.pipe(Effect.provide(host(platform, { ...home.env, ...env }))));
+      const lines = (yield* TestConsole.logLines).slice(before).map(String);
+      return { lines, warned: lines.filter((line) => line.includes("predates")), passed: exit._tag === "Success" };
+    });
+
+  posixOnly("warns, failing nothing, when the installed hc predates Herdr's own resume, on Linux and macOS", () =>
+    Effect.gen(function* () {
+      for (const platform of [linux, macos]) {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        const hc = join(home.bin, "hc");
+        // Its stdout's version counts even when it exits non-zero; stderr's never does.
+        hcSays(hc, "hc v0.1.22\n", 3);
+        const old = yield* resumeRun(home, {}, platform);
+        expect([old.lines.slice(-2), old.passed]).toEqual([[oldHc("0.1.22"), POSIX_UNCHECKED], true]);
+        expect(readFileSync(`${hc}.argv`, "utf8")).toBe("--version\n");
+        hcSays(hc, "hc 0.1.23\n");
+        expect(yield* resumeRun(home, {}, platform)).toMatchObject({ warned: [], passed: true });
+        // A failure elsewhere still fails doctor, warning or not.
+        rmSync(home.helper);
+        hcSays(hc, "hc 0.1.22\n");
+        expect(yield* resumeRun(home, {}, platform)).toMatchObject({ warned: [oldHc("0.1.22")], passed: false });
+      }
+    }),
+  );
+
+  // What hc --version prints, and the version Bash's parse_version and
+  // version_at_least warn about, if any.
+  const hcOutputs: ReadonlyArray<[string | Uint8Array, string | undefined]> = [
+    ["hc\r0.1.22\r\n", "0.1.22"],
+    ["\0hc 0.1.\u000022\n", "0.1.22"],
+    ["hc 0.1.22-rc1 v0.1.9 0.1.8\n", "0.1.9"],
+    [Uint8Array.of(0xff, 0x0a, ...Buffer.from("0.1.22")), "0.1.22"],
+    // IFS splits on ASCII space, tab, CR and LF alone.
+    ["hc 0.1.22\u00a0\n", undefined],
+    [Uint8Array.of(...Buffer.from("hc 0.1.22"), 0xa0), undefined],
+    ["hc\v0.1.22 \f0.1.21\n", undefined],
+    // Digits are ASCII, where some locales' [0-9] in Bash takes fullwidth ones too.
+    ["hc \uff10.\uff11.\uff12\n", undefined],
+    ["", undefined],
+    // Each part wraps at 64 bits: 2^64 is 0, 2^64 + 23 is 23, 2^63 is negative.
+    ["0.18446744073709551616.0\n", "0.18446744073709551616.0"],
+    ["0.18446744073709551639.0\n", undefined],
+    ["0.9223372036854775808.0\n", "0.9223372036854775808.0"],
+  ];
+  posixOnly("reads hc's version as Bash splits and compares it", () =>
+    Effect.gen(function* () {
+      const home = healthyHome();
+      for (const [out, version] of hcOutputs) {
+        hcSays(join(home.bin, "hc"), out);
+        expect([out, (yield* resumeRun(home)).warned]).toEqual([out, version === undefined ? [] : [oldHc(version)]]);
+      }
+    }),
+  );
+
+  posixOnly(
+    "asks only the hc HC_BIN names, as one path, and PATH only for a bare name it can follow as Bash does",
+    () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        const onPath = join(home.bin, "hc");
+        const spaced = join(home.home, "my hc", "hc tool");
+        hcSays(onPath, "0.1.22\n");
+        hcSays(spaced, "0.1.21\n");
+        hcSays(join(home.bin, "hc tool"), "0.1.20\n");
+        hcSays(join(home.bin, "hc\uFFFD"), "0.1.19\n");
+        const warned = (env: Record<string, string>) => Effect.map(resumeRun(home, env), (result) => result.warned);
+        expect(yield* warned({ HC_BIN: spaced })).toEqual([oldHc("0.1.21")]);
+        expect(yield* warned({ HC_BIN: "hc tool" })).toEqual([oldHc("0.1.20")]);
+        expect(existsSync(`${onPath}.argv`)).toBe(false);
+        // Set but nothing there: no claim, and no other hc instead.
+        expect(yield* warned({ HC_BIN: join(home.home, "absent") })).toEqual([]);
+        expect(yield* warned({ HC_BIN: "hc\uFFFD" })).toEqual([]);
+        for (const lost of ["~/bin", "~+/bin", "/x\uFFFD"]) {
+          expect(yield* warned({ PATH: `${lost}:${home.bin}` })).toEqual([]);
+        }
+        expect(existsSync(`${onPath}.argv`)).toBe(false);
+        expect(existsSync(join(home.bin, "hc\uFFFD.argv"))).toBe(false);
+        // A path skips PATH, whatever it holds; empty is unset.
+        expect(yield* warned({ HC_BIN: spaced, PATH: `~/bin:${home.bin}` })).toEqual([oldHc("0.1.21")]);
+        expect(yield* warned({ HC_BIN: "" })).toEqual([oldHc("0.1.22")]);
+      }),
+  );
+
+  it.skipIf(process.platform === "win32")("an absent PATH does not select hc in cwd; an empty PATH does", () => {
+    const home = mkdtempSync(join(scratchHome, "path-"));
+    const hc = join(home, "private-hc");
+    const argv = `${hc}.argv`;
+    writeFileSync(hc, '#!/bin/sh\nprintf "%s\\n" "$@" >>"$0.argv"\necho 0.1.22\n', { mode: 0o755 });
+    for (const [env, asked] of [
+      [{ HC_BIN: "private-hc" }, false],
+      [{ HC_BIN: "private-hc", PATH: "" }, true],
+      [{ HC_BIN: hc }, true],
+    ] as const) {
+      const doctor = spawnSync(process.execPath, [join(import.meta.dirname, "../src/main.ts"), "doctor"], {
+        cwd: home,
+        env: { HOME: home, ...env },
+        encoding: "utf8",
+      });
+      expect(doctor.status).toBe(1); // the private home has none of the required tools
+      expect(doctor.stdout.split("\n").includes(oldHc("0.1.22"))).toBe(asked);
+      expect(existsSync(argv)).toBe(asked);
+      if (asked) {
+        expect(readFileSync(argv, "utf8")).toBe("--version\n");
+        rmSync(argv);
+      }
+    }
+  });
+
+  it.live.skipIf(process.platform === "win32")(
+    "gives an hc that hangs and ignores TERM 5s, then kills it and what it started, and claims nothing",
+    () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        const hc = join(home.bin, "hc");
+        writeFileSync(
+          hc,
+          `#!/bin/sh\ntrap '' TERM\n(exec sleep 60) &\necho $! >"$0.helper"\necho $$ >"$0.leader"\necho 0.1.22\nexec sleep 60\n`,
+          { mode: 0o755 },
+        );
+        const started = Date.now();
+        // Live, for the real clock, but with a console the run's lines can be read from.
+        expect((yield* resumeRun(home).pipe(Effect.provide(TestConsole.layer))).warned).toEqual([]);
+        expect(Date.now() - started).toBeLessThan(15_000);
+        const alive = (pid: number) => {
+          try {
+            process.kill(pid, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        const pids = ["leader", "helper"].map((name) => Number(readFileSync(`${hc}.${name}`, "utf8")));
+        yield* Effect.promise(() => vi.waitFor(() => expect(pids.filter(alive)).toEqual([]), { timeout: 3000 }));
+      }),
+  );
+
+  it.effect("never asks hc for its version on a client install or on Windows", () =>
+    Effect.gen(function* () {
+      const spawned: Array<string> = [];
+      const env = { USERPROFILE: "C:\\Users\\a", LOCALAPPDATA: "F:\\Local", Path: "D:\\bin", PATHEXT: ".EXE" };
+      yield* Effect.exit(run.pipe(Effect.provide(hostWith(windows, env, { "D:\\bin\\hc.exe": "" }, spawned))));
+      expect(yield* TestConsole.logLines).toContain("  ok  hc (D:\\bin\\hc.exe)");
+      expect(spawned).toEqual([]);
+      if (process.platform === "win32") {
+        return;
+      }
+      const client = healthyHome();
+      writeFileSync(join(client.share, "install-mode"), "client\n");
+      hcSays(join(client.bin, "hc"), "0.1.22\n");
+      expect((yield* resumeRun(client)).warned).toEqual([]);
+      expect(existsSync(join(client.bin, "hc.argv"))).toBe(false);
     }),
   );
 

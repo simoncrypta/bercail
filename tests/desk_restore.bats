@@ -125,9 +125,6 @@ case "\$1" in
     [[ ! -f "$BATS_TEST_TMPDIR/hc-send-fail" ]] || exit 1
     printf '%s %s\n' "\$2" "\$3" >>"$SENT"
     ;;
-  --version)
-    printf 'hc %s\n' "\$(cat "$BATS_TEST_TMPDIR/hc-version" 2>/dev/null || echo 0.1.23)"
-    ;;
 esac
 EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/hc"
@@ -711,18 +708,6 @@ EOF
   rm -f "$BATS_TEST_TMPDIR/systemctl-calls"
   deploy_finalize_permissions >/dev/null
   [[ ! -e "$BATS_TEST_TMPDIR/systemctl-calls" ]] || fail "a second update called systemctl"
-}
-
-@test "doctor warns when the installed hc predates Herdr's own resume" {
-  local out
-  out="$(doctor_desk_restore)" || fail "0.1.23 fails"
-  [[ -z "$out" ]] || fail "0.1.23 says nothing, as its core may still be older: $out"
-  printf '0.1.22\n' >"$BATS_TEST_TMPDIR/hc-version"
-  out="$(doctor_desk_restore)" || fail "an old core is a warning, not a failure"
-  [[ "$out" == *"warning  installed hc 0.1.22 predates Herdr's own resume"*"herdr-core 0.1.23 or newer"* ]] || fail "0.1.22: $out"
-  HC_BIN="$BATS_TEST_TMPDIR/no-hc"
-  out="$(doctor_desk_restore)" || fail "no hc fails"
-  [[ -z "$out" ]] || fail "no hc, nothing to say: $out"
 }
 
 @test "uninstall removes the desk restore hook" {

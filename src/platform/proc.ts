@@ -5,7 +5,7 @@ import { Proc, ProcError, ProcOutputLimit, ProcTimeout } from "./capabilities.ts
 
 // Every OS: Effect's spawner takes argv and finds .exe on Windows' PATH. The
 // child stays in bercail's process group, as under a shell: whatever it leaves
-// running when it exits is not killed with it.
+// running when it exits is not killed with it, unless the run asks for killGroup.
 export const ProcLive = Layer.effect(
   Proc,
   Effect.gen(function* () {
@@ -55,7 +55,8 @@ export const ProcLive = Layer.effect(
             ChildProcess.make(command, args, {
               cwd: options?.cwd,
               env: options?.env,
-              detached: false,
+              detached: options?.killGroup ?? false,
+              forceKillAfter: options?.killGroup ? 100 : undefined,
               stdin: options?.stdin === undefined ? Stream.empty : Stream.make(options.stdin),
             }),
           );

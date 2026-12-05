@@ -1,6 +1,7 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through doctor_bstack on Linux and macOS, a client install whole
-// there, and config.toml on Windows. bin/bercail still runs Bash's doctor.
+// Ported through doctor_bstack, and doctor_desk_restore's warning, on Linux
+// and macOS, a client install whole there, and config.toml on Windows.
+// bin/bercail still runs Bash's doctor.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
@@ -8,6 +9,7 @@ import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
 import { Env, Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
 import { configValue, problems, text, UserConfig } from "../platform/config.ts";
+import { variable } from "../platform/env.ts";
 import {
   exists,
   firstLineSha,
@@ -194,6 +196,29 @@ const parseVersion = (output: string) =>
     .find((word) => /^\d+\.\d+\.\d+$/.test(word));
 
 const XYZ = /^(\d+)\.(\d+)\.(\d+)$/;
+
+// lib/desk.sh's DESK_HERDR_RESUME_MIN: the first herdr-core that resumes desks
+// by itself. A feature's threshold, not lib/deps.json's pin.
+const DESK_HERDR_RESUME_MIN = "0.1.23";
+
+// parse_version on the bytes $(hc --version) leaves, NULs dropped: words split
+// on IFS's ASCII space, tab, CR and LF alone, where parseVersion's \s splits on more.
+const hcVersion = (stdout: string) =>
+  stdout
+    .replaceAll("\0", "")
+    .split(/[ \t\r\n]+/)
+    .map((word) => word.replace(/^v/, ""))
+    .find((word) => XYZ.test(word));
+
+// An x.y.z's parts as Bash's signed 64-bit arithmetic wraps them.
+const wrapped = (version: string) => version.split(".").map((part) => BigInt.asIntN(64, BigInt(part)));
+
+// version_at_least VERSION DESK_HERDR_RESUME_MIN.
+const resumes = (version: string) => {
+  const [have, need] = [wrapped(version), wrapped(DESK_HERDR_RESUME_MIN)];
+  const at = have.findIndex((part, i) => part !== need[i]);
+  return at < 0 || (have[at] ?? 0n) > (need[at] ?? 0n);
+};
 
 // doctor_backend's query: the PATH the mods give bercail on the backend, then
 // its help, whose first line is the version and, since builds were recorded,
@@ -869,6 +894,38 @@ const sections = Effect.gen(function* () {
       : log(`  ok  bstack (lead=${lead.replace("#", ":")})`);
   });
 
+  // doctor_desk_restore: the installed hc's --version, not the running core's,
+  // which asking would start. Older than the minimum is a warning, never a
+  // failure; no version within 5s or 1 MiB of output makes no claim.
+  const deskRestore = Effect.gen(function* () {
+    const name = (yield* variable("HC_BIN")) ?? "hc";
+    // A name with a slash is run as it is. A bare one goes through PATH, unless
+    // a U+FFFD or an entry Bash would tilde-expand could select another file.
+    if (!name.includes("/")) {
+      const path = yield* variable("PATH");
+      // Config treats empty as unset. Only explicit PATH='' searches cwd;
+      // Bash supplies a default path when PATH is missing from its environment.
+      if (path === undefined && (yield* (yield* Env).vars).PATH !== "") {
+        return;
+      }
+      if (path?.includes("\uFFFD") || path?.split(":").some((dir) => dir.startsWith("~"))) {
+        return;
+      }
+    }
+    const hc = name.includes("\uFFFD") ? undefined : yield* found(name);
+    if (hc === undefined) {
+      return;
+    }
+    const options = { timeout: 5000, maxBuffer: 2 ** 20, killGroup: true, keepOutputOnSignal: true };
+    const ran = yield* Effect.option(proc.run(hc, ["--version"], { ...options, stdoutEncoding: "latin1" }));
+    const version = Option.isSome(ran) ? hcVersion(ran.value.stdout) : undefined;
+    if (version !== undefined && !resumes(version)) {
+      yield* log(
+        `  warning  installed hc ${version} predates Herdr's own resume: desks come back after a reboot by themselves only on herdr-core ${DESK_HERDR_RESUME_MIN} or newer (else bercail desk restore)`,
+      );
+    }
+  });
+
   // The person's choices: reported, not a failure.
   const conflicts = Effect.fn(function* (jq: string, keys: string, section: string, src: Buffer | undefined) {
     if (!(yield* regular(keys))) {
@@ -1136,6 +1193,10 @@ const sections = Effect.gen(function* () {
   }
   if (paths.piAgent !== undefined) {
     yield* bstackPi(paths.piAgent);
+  }
+  // herdr-core's folder: an OS whose hc this doctor asks, not Windows yet.
+  if (paths.herdrTemplates !== undefined) {
+    yield* deskRestore;
   }
   yield* log(
     `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, " : ""}desks, Entire and routines: not in this build yet`,
