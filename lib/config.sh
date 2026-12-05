@@ -1016,7 +1016,7 @@ _running_install_sum() {
 deploy_finalize_permissions() {
   deploy_install_file "config/pi/extensions/bercail-desk.ts" \
     "${BERCAIL_SHARE_DIR}/pi-extensions/bercail-desk.ts"
-  deploy_desk_restore
+  remove_desk_restore
   run chmod +x "$LOCAL_BIN/bercail" "$LOCAL_BIN/bercail-desk-agent" \
     "$WORKTRUNK_CONFIG_DIR/herdr-layout.sh" \
     "$BERCAIL_SHELL_DIR/bercail.sh" \

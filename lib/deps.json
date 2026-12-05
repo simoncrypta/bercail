@@ -33,7 +33,7 @@
     "why": null,
     "known": "0.1.23",
     "pinned_in": [".github/workflows/release.yml:HC_VERSION"],
-    "notes": "0.1.23 added OSC 7577 resume for kept terminals. Older cores use bercail's boot restore. The release smoke installs HC_VERSION."
+    "notes": "0.1.23 added OSC 7577 resume for kept terminals, which brings desks and the routine loop back after a reboot. On an older core, bercail desk restore brings desks back by hand. The release smoke installs HC_VERSION."
   },
   {
     "name": "worktrunk",

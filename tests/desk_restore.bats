@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Desks come back after a reboot: which records get resumed, what gets typed, and
-# how it is wired. Nothing here reaches a real hc core or the real home.
-# The libraries read YES, DRY_RUN, DESK_* and BERCAIL_PACKAGED, and call the overrides.
+# what an update removes. Nothing here reaches a real hc core or the real home.
+# The libraries read YES, DRY_RUN and DESK_*, and call the overrides.
 # shellcheck disable=SC2034,SC2329
 
 setup() {
@@ -9,9 +9,7 @@ setup() {
   isolate
   # Pipeline assertions (sort | sed, and the libraries' own pipes) must still fail the test.
   set -o pipefail
-  mkdir -p "$BATS_TEST_TMPDIR/bin" "$XDG_RUNTIME_DIR/herdr-core" "$HOME"
-  # A mise shim reads $HOME, which the test replaces: take the real node now.
-  NODE="$(type -ap node | grep -v '/mise/shims/' | head -1 || true)"
+  mkdir -p "$BATS_TEST_TMPDIR/bin" "$XDG_RUNTIME_DIR" "$HOME"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH" HC_BIN="$BATS_TEST_TMPDIR/bin/hc"
   export DESK_RESTORE_POLL=0 INSTALL_SRC="$ROOT"
   YES=1
@@ -36,12 +34,9 @@ setup() {
   RECORDS="$XDG_STATE_HOME/bercail/desk-sessions"
   SENT="$BATS_TEST_TMPDIR/sent"
   TERMS="$BATS_TEST_TMPDIR/terms"
-  MARKER="$XDG_RUNTIME_DIR/bercail-desk-restore.done"
-  SOCK="$XDG_RUNTIME_DIR/herdr-core/default.sock"
   mkdir -p "$TERMS"
   install_hc
   install_journalctl
-  install_notify_send
   install_ps
   # The pi a desk ran, new enough for the lead.
   DESK_PI_BIN="$BATS_TEST_TMPDIR/desk-pi/pi"
@@ -67,16 +62,6 @@ setup() {
 
 expect() { [[ "$1" == "$2" ]] || fail "$3: got '$1', want '$2'"; }
 
-# Polls a signal. The hook backgrounds its restore; a fixed sleep would race it.
-wait_for() {
-  local _
-  for _ in $(seq 1 100); do
-    if eval "$1"; then return 0; fi
-    sleep 0.1
-  done
-  fail "timed out: $1"
-}
-
 record() { # session [harness] [space]
   jq -cn --arg s "$1" --arg h "${2:-pi}" --arg sp "${3:-sp1}" \
     '{session: $s, harness: $h, space: $sp, cwd: "/w", issue: "x-1", args: []}'
@@ -101,13 +86,6 @@ install_hc() {
 case "\$1" in
   ls)
     [[ ! -f "$BATS_TEST_TMPDIR/hc-down" ]] || exit 1
-    if [[ -f "$BATS_TEST_TMPDIR/hc-fails" ]]; then
-      n="\$(cat "$BATS_TEST_TMPDIR/hc-fails")"
-      if [[ "\$n" != 0 ]]; then
-        printf '%s' "\$((n - 1))" >"$BATS_TEST_TMPDIR/hc-fails"
-        exit 1
-      fi
-    fi
     shift
     label=""
     while ((\$#)); do
@@ -130,16 +108,6 @@ case "\$1" in
       jq -cs '{terminals: [.[] | {address, name, state}]}' "$TERMS"/*.json
     fi
     ;;
-  run)
-    if [[ -f "$BATS_TEST_TMPDIR/hc-run-fails" ]]; then
-      n="\$(cat "$BATS_TEST_TMPDIR/hc-run-fails")"
-      if [[ "\$n" != 0 ]]; then
-        printf '%s' "\$((n - 1))" >"$BATS_TEST_TMPDIR/hc-run-fails"
-        exit 1
-      fi
-    fi
-    printf '%s\n' "\$*" >>"$BATS_TEST_TMPDIR/hc-runs"
-    ;;
   get)
     [[ ! -f "$BATS_TEST_TMPDIR/hc-down" ]] || exit 1
     [[ -f "$TERMS/\$2.json" ]] || exit 3
@@ -157,17 +125,8 @@ case "\$1" in
     [[ ! -f "$BATS_TEST_TMPDIR/hc-send-fail" ]] || exit 1
     printf '%s %s\n' "\$2" "\$3" >>"$SENT"
     ;;
-  server)
-    # The running core's version: by default one from before Herdr's own resume.
-    [[ "\$*" == "server status --json" ]] || exit 2
-    if [[ -f "$BATS_TEST_TMPDIR/core-fails" ]]; then
-      n="\$(cat "$BATS_TEST_TMPDIR/core-fails")"
-      if [[ "\$n" != 0 ]]; then
-        printf '%s' "\$((n - 1))" >"$BATS_TEST_TMPDIR/core-fails"
-        exit 1
-      fi
-    fi
-    printf '{"pid":4,"version":"%s"}\n' "\$(cat "$BATS_TEST_TMPDIR/core-version" 2>/dev/null || echo 0.1.22)"
+  --version)
+    printf 'hc %s\n' "\$(cat "$BATS_TEST_TMPDIR/hc-version" 2>/dev/null || echo 0.1.23)"
     ;;
 esac
 EOF
@@ -195,15 +154,6 @@ EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/ps"
 }
 
-# Captures boot notifications so a passing restore never calls the real notify-send.
-install_notify_send() {
-  cat >"$BATS_TEST_TMPDIR/bin/notify-send" <<EOF
-#!/usr/bin/env bash
-printf '%s\n' "\$*" >>"$BATS_TEST_TMPDIR/notified"
-EOF
-  chmod +x "$BATS_TEST_TMPDIR/bin/notify-send"
-}
-
 terminal() { # address json
   jq -c --arg a "$1" '. + {address: $a}' <<<"$2" >"$TERMS/$1.json"
 }
@@ -222,25 +172,10 @@ fake_pi() { # path version: a pi that answers --version
 
 reset_pass() {
   rm -rf "$RECORDS" "$SENT" "$XDG_RUNTIME_DIR/bercail/open-sessions"
-  rm -f "$TERMS"/*.json "$BATS_TEST_TMPDIR"/gets-* "$BATS_TEST_TMPDIR/hc-fails" \
+  rm -f "$TERMS"/*.json "$BATS_TEST_TMPDIR"/gets-* \
     "$BATS_TEST_TMPDIR/busy-on-refetch" "$BATS_TEST_TMPDIR/hc-send-fail"
   date +%s >"$BATS_TEST_TMPDIR/shutdown"
   DESK_TYPED=()
-}
-
-# A unix socket file at $1, as the core's would be: node binds it and exits.
-# Bound from its folder: a path is at most 107 bytes, and an agent's TMPDIR
-# under ~/.cache makes the full one longer.
-BIND_JS='require("node:net").createServer().listen(process.argv[1], () => process.exit(0))'
-make_socket() {
-  [[ -n "$NODE" ]] || unavailable "node (not a mise shim) not found" || return
-  (cd "$(dirname "$1")" && "$NODE" -e "$BIND_JS" "./$(basename "$1")")
-}
-
-# --boot waits forever without the core socket. Tests that are not about that wait create it.
-ensure_core_socket() {
-  mkdir -p "$(dirname "$SOCK")"
-  [[ -S "$SOCK" ]] || make_socket "$SOCK"
 }
 
 claim_file() { # pid ticks session
@@ -260,21 +195,8 @@ install_systemctl() {
   cat >"$BATS_TEST_TMPDIR/bin/systemctl" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"$BATS_TEST_TMPDIR/systemctl-calls"
-[[ "\$*" != "--user show-environment" ]] || printf 'HOME=%s\n' "\$HOME"
 EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/systemctl"
-  hash -r
-}
-
-fake_omarchy() {
-  cat >"$BATS_TEST_TMPDIR/bin/omarchy-hook-install" <<'EOF'
-#!/bin/bash
-set -e
-mkdir -p "$HOME/.config/omarchy/hooks/$1.d"
-cp -- "$2" "$HOME/.config/omarchy/hooks/$1.d/$(basename -- "$2")"
-chmod 755 "$HOME/.config/omarchy/hooks/$1.d/$(basename -- "$2")"
-EOF
-  chmod +x "$BATS_TEST_TMPDIR/bin/omarchy-hook-install"
   hash -r
 }
 
@@ -730,186 +652,28 @@ EOF
   [[ "$out" == *"2 came back"* ]] || fail "both counted: $out"
 }
 
-@test "the fake core's socket binds under a TMPDIR deeper than a socket path allows" {
-  local sock
-  sock="$BATS_TEST_TMPDIR/$(printf '%0100d' 0)/run/herdr-core/default.sock"
-  mkdir -p "${sock%/*}"
-  ((${#sock} > 107)) || fail "the path is too short to prove anything: $sock"
-  make_socket "$sock"
-  [[ -S "$sock" ]] || fail "no socket at $sock"
-}
-
-@test "--boot waits for the core, runs once, notifies with the count" {
+@test "a recovery timeout fails the restore and types nothing" {
   local out
-  reset_pass
-  terminal t1 "$bare"; put_record t1 ses_boot 60
-  # The wait stays in the loop until the core's socket shows up.
-  cat >"$BATS_TEST_TMPDIR/bin/sleep" <<EOF
-#!/usr/bin/env bash
-[[ -S "$SOCK" ]] || (cd "${SOCK%/*}" && "$NODE" -e '$BIND_JS' "./${SOCK##*/}")
-EOF
-  chmod +x "$BATS_TEST_TMPDIR/bin/sleep"
-  hash -r
-  (cmd_desk restore --boot) >/dev/null
-  rm -f "$BATS_TEST_TMPDIR/bin/sleep"; hash -r
-  [[ -S "$SOCK" ]] || fail "boot run should have waited for the core"
-  [[ -e "$MARKER" ]] || fail "boot run leaves its marker"
-  expect "$(cut -d' ' -f1 "$SENT")" t1 "boot run restores"
-  expect "$(cat "$BATS_TEST_TMPDIR/notified")" "Bercail 1 desk came back" "boot run says how many"
-  rm -f "$SENT"
-  (cmd_desk restore --boot) >/dev/null
-  [[ ! -e "$SENT" ]] || fail "second run in one boot typed: $(cat "$SENT")"
-}
-
-@test "--boot on a core with Herdr's own resume types nothing, and still starts the routine loop and marks the boot" {
-  reset_pass
-  ensure_core_socket
-  terminal t1 "$bare"; put_record t1 ses_herdr 60
-  printf '0.1.23\n' >"$BATS_TEST_TMPDIR/core-version"
-  (cmd_desk restore --boot) >/dev/null || fail "boot failed"
-  [[ ! -e "$SENT" ]] || fail "typed beside Herdr's resume: $(cat "$SENT")"
-  [[ -e "$MARKER" ]] || fail "the boot is done"
-  grep -q -- '--name bercail-routines ' "$BATS_TEST_TMPDIR/hc-runs" || fail "no routine loop"
-}
-
-@test "--boot types nothing while it cannot tell the running core's version, and retries until it can" {
-  local out
-  reset_pass
-  ensure_core_socket
-  terminal t1 "$bare"; put_record t1 ses_unknown 60
-  printf 99 >"$BATS_TEST_TMPDIR/core-fails"
-  DESK_RESTORE_RECOVERY_WAIT=0
-  if out="$(cmd_desk restore --boot 2>&1)"; then fail "an unknown core passed: $out"; fi
-  [[ ! -e "$SENT" && ! -e "$MARKER" ]] || fail "typed or marked done on an unknown core: $out"
-  grep -q -- '--name bercail-routines ' "$BATS_TEST_TMPDIR/hc-runs" || fail "the loop waited on the core's version"
-  printf 'unknown\n' >"$BATS_TEST_TMPDIR/core-version"
-  printf 0 >"$BATS_TEST_TMPDIR/core-fails"
-  if out="$(cmd_desk restore --boot 2>&1)"; then fail "a core with no version passed: $out"; fi
-  [[ ! -e "$SENT" ]] || fail "typed on a core with no version"
-  # An old core, once it answers: the boot types the resume line, as before.
-  DESK_RESTORE_RECOVERY_WAIT=30
-  rm -f "$BATS_TEST_TMPDIR/core-version"
-  printf 2 >"$BATS_TEST_TMPDIR/core-fails"
-  out="$(cmd_desk restore --boot 2>&1)" || fail "retry: $out"
-  expect "$(cut -d' ' -f1 "$SENT")" t1 "an old core's desks come back by bercail"
-}
-
-@test "no notification when nothing came back" {
-  reset_pass
-  ensure_core_socket
-  terminal t1 "$running"; put_record t1 ses_up 60
-  (cmd_desk restore --boot) >/dev/null
-  [[ ! -e "$BATS_TEST_TMPDIR/notified" ]] || fail "nothing came back, nothing to say"
-}
-
-@test "--boot starts the routine loop once, on the backend when one is set" {
-  local runs="$BATS_TEST_TMPDIR/hc-runs" loops
-  loops() { cat "$runs" 2>/dev/null | grep -c -- '--name bercail-routines --label bercail.role=routines bash -lc ' || true; }
-  reset_pass
-  ensure_core_socket
-  terminal t1 "$running"
-  (cmd_desk restore --boot) >/dev/null
-  expect "$(loops)" 1 "the boot starts the loop"
-  grep -q -- '^run --bg --no-parent --no-notify --rm --name bercail-routines ' "$runs" || fail "$(cat "$runs")"
-  (cmd_desk restore --boot) >/dev/null
-  expect "$(loops)" 1 "a second run in one boot starts none"
-  # A later boot, with the loop already live: none.
-  rm -f "$MARKER" "$runs"
-  terminal t9 "$(jq -c '.name = "bercail-routines"' <<<"$running")"
-  (cmd_desk restore --boot) >/dev/null
-  expect "$(loops)" 0 "the loop is live"
-  # With a backend, the one here does not count, and it starts there.
-  rm -f "$MARKER"
-  mkdir -p "$XDG_CONFIG_HOME/bercail"
-  printf '[herdr]\nbackend = "box"\n' >"$XDG_CONFIG_HOME/bercail/config.toml"
-  (cmd_desk restore --boot) >/dev/null
-  expect "$(loops)" 1 "the boot starts box's loop"
-  grep -q -- '^run --bg --no-parent --no-notify --rm --on box --name bercail-routines ' "$runs" || fail "$(cat "$runs")"
-}
-
-@test "a routine loop that does not start is retried, and until it starts the boot is not done" {
-  local out
-  reset_pass
-  ensure_core_socket
-  terminal t1 "$bare"; put_record t1 ses_loop 60
-  printf 1 >"$BATS_TEST_TMPDIR/hc-run-fails"
-  out="$(cmd_desk restore --boot 2>&1)" || fail "one failed start is retried: $out"
-  grep -q -- '--name bercail-routines ' "$BATS_TEST_TMPDIR/hc-runs" || fail "no loop: $out"
-  [[ -e "$MARKER" ]] || fail "the boot is done once the loop started"
-  rm -f "$MARKER" "$BATS_TEST_TMPDIR/hc-runs"
-  printf 99 >"$BATS_TEST_TMPDIR/hc-run-fails"
-  DESK_RESTORE_RECOVERY_WAIT=0
-  if out="$(cmd_desk restore --boot 2>&1)"; then fail "no loop, but the boot passed: $out"; fi
-  [[ "$out" == *"could not start the routine loop; bercail routine start starts it"* ]] || fail "$out"
-  [[ ! -e "$MARKER" ]] || fail "a boot without its loop must not mark done"
-  DESK_RESTORE_RECOVERY_WAIT=120
-  rm -f "$BATS_TEST_TMPDIR/hc-run-fails"
-  (cmd_desk restore --boot) >/dev/null || fail "the next attempt starts it"
-  [[ -e "$MARKER" ]] || fail "marked once the loop started"
-}
-
-@test "two boots at once type into each desk once" {
-  local boot_a boot_b
-  # The parent shell must not still hold the restore lock, or both boots inherit it.
-  exec 9>&-
-  unset DESK_LOCK_HELD || true
-  ensure_core_socket
-  rm -f "$MARKER" "$SENT" "$BATS_TEST_TMPDIR/notified"
-  reset_pass
-  terminal t1 "$bare"; put_record t1 ses_once 60
-  cmd_desk restore --boot >"$BATS_TEST_TMPDIR/boot-a" 2>&1 &
-  boot_a=$!
-  cmd_desk restore --boot >"$BATS_TEST_TMPDIR/boot-b" 2>&1 &
-  boot_b=$!
-  wait "$boot_a" || true
-  wait "$boot_b" || true
-  [[ -f "$SENT" ]] || fail "concurrent boot typed nothing: $(cat "$BATS_TEST_TMPDIR/boot-a" "$BATS_TEST_TMPDIR/boot-b")"
-  expect "$(wc -l <"$SENT" | tr -d ' ')" 1 "concurrent boots type once"
-}
-
-@test "a transient hc failure is retried; one that lasts leaves no marker" {
-  local out
-  ensure_core_socket
-  rm -f "$MARKER" "$SENT"
-  reset_pass
-  terminal t1 "$bare"; put_record t1 ses_retry 60
-  printf '2' >"$BATS_TEST_TMPDIR/hc-fails"
-  DESK_RESTORE_RECOVERY_WAIT=30
-  out="$(cmd_desk restore --boot 2>&1)" || fail "transient hc failure should retry: $out"
-  DESK_RESTORE_RECOVERY_WAIT=120
-  [[ -e "$MARKER" ]] || fail "a retry that finishes marks done"
-  expect "$(cut -d' ' -f1 "$SENT")" t1 "retried boot restores"
-  rm -f "$MARKER" "$SENT" "$BATS_TEST_TMPDIR/hc-fails"
-  printf '99' >"$BATS_TEST_TMPDIR/hc-fails"
-  DESK_RESTORE_RECOVERY_WAIT=0
-  if cmd_desk restore --boot >/dev/null 2>&1; then fail "hc still down should fail"; fi
-  DESK_RESTORE_RECOVERY_WAIT=120
-  [[ ! -e "$MARKER" ]] || fail "a failed boot must not mark done"
-}
-
-@test "a recovery timeout does not mark the boot done" {
-  ensure_core_socket
-  rm -f "$MARKER" "$SENT"
   reset_pass
   terminal t1 "$parked"; put_record t1 ses_wait 60
   DESK_RESTORE_RECOVERY_WAIT=0
-  if cmd_desk restore --boot >/dev/null 2>&1; then fail "recovery timeout should fail"; fi
-  DESK_RESTORE_RECOVERY_WAIT=120
-  [[ ! -e "$MARKER" ]] || fail "a timeout must not mark success"
+  if out="$(cmd_desk restore 2>&1)"; then fail "recovery timeout should fail: $out"; fi
+  [[ "$out" == *"hc is still recovering desks"* ]] || fail "says why: $out"
   [[ ! -e "$SENT" ]] || fail "a timeout typed: $(cat "$SENT")"
 }
 
-@test "hc send failure does not mark the boot done, and the routine loop starts anyway" {
-  ensure_core_socket
-  rm -f "$MARKER" "$SENT"
+@test "a restore refuses while another one holds the lock" {
+  local out
   reset_pass
-  terminal t1 "$bare"; put_record t1 ses_send_boot 60
-  touch "$BATS_TEST_TMPDIR/hc-send-fail"
-  DESK_RESTORE_RECOVERY_WAIT=0
-  if out="$(cmd_desk restore --boot 2>&1)"; then fail "boot send failure should fail: $out $(cat "$BATS_TEST_TMPDIR/hc-runs" "$SENT" 2>&1)"; fi
-  DESK_RESTORE_RECOVERY_WAIT=120
-  [[ ! -e "$MARKER" ]] || fail "a send failure must not mark done"
-  grep -q -- '--name bercail-routines ' "$BATS_TEST_TMPDIR/hc-runs" 2>/dev/null || fail "a stuck desk kept the loop from starting"
+  terminal t1 "$bare"; put_record t1 ses_once 60
+  exec 8>"$XDG_RUNTIME_DIR/bercail-desk-restore.lock"
+  flock -n 8 || fail "the test could not take the lock"
+  if out="$(cmd_desk restore 2>&1)"; then fail "ran beside another restore: $out"; fi
+  exec 8>&-
+  [[ "$out" == *"another desk restore is running"* ]] || fail "says why: $out"
+  [[ ! -e "$SENT" ]] || fail "typed beside another restore: $(cat "$SENT")"
+  cmd_desk restore >/dev/null || fail "the lock is free again"
+  expect "$(cut -d' ' -f1 "$SENT")" t1 "the next restore types"
 }
 
 @test "no journal falls back to a time that leaves old desks alone" {
@@ -925,75 +689,40 @@ EOF
   [[ "$t" =~ ^[0-9]+$ && "$t" -gt 1000000000 ]] || fail "a journal with no previous boot still gives a time: $t"
 }
 
-@test "a systemd user unit off Omarchy, and doctor checks it" {
-  local out
+@test "an update removes the boot restore an older bercail installed" {
+  local staged="$BERCAIL_SHARE_DIR/omarchy/bercail-desk-restore.hook"
   install_systemctl
-  deploy_desk_restore_boot >/dev/null
-  [[ -f "$DESK_RESTORE_UNIT" ]] || fail "off Omarchy, a systemd user unit is installed"
-  grep -q 'enable bercail-desk-restore.service' "$BATS_TEST_TMPDIR/systemctl-calls" || fail "the unit is enabled"
-  grep -q 'bercail desk restore --boot' "$DESK_RESTORE_UNIT" || fail "the unit runs the boot restore"
-  [[ ! -e "$OMARCHY_POST_BOOT_HOOK" ]] || fail "no Omarchy hook off Omarchy"
-  out="$(doctor_desk_restore)"; [[ "$out" == *ok* ]] || fail "doctor: $out"
-  rm -f "$DESK_RESTORE_UNIT"
-  if out="$(doctor_desk_restore)"; then fail "doctor should flag the missing unit: $out"; fi
-}
-
-@test "packaged install runs the release CLI and keeps mise shims on PATH" {
-  install_systemctl
+  # Omarchy, with omarchy-hook-install: the host that used to get the hook.
+  mkdir -p "$HOME/.local/share/omarchy"
+  printf '#!/bin/sh\necho "$*" >>"%s"\n' "$BATS_TEST_TMPDIR/hook-installs" \
+    >"$BATS_TEST_TMPDIR/bin/omarchy-hook-install"
+  chmod +x "$BATS_TEST_TMPDIR/bin/omarchy-hook-install"
+  hash -r
+  mkdir -p "${OMARCHY_POST_BOOT_HOOK%/*}" "${staged%/*}" "${DESK_RESTORE_UNIT%/*}"
+  touch "$OMARCHY_POST_BOOT_HOOK" "$staged" "$DESK_RESTORE_UNIT"
+  deploy_finalize_permissions >/dev/null
+  [[ ! -e "$OMARCHY_POST_BOOT_HOOK" ]] || fail "the post-boot hook stays"
+  [[ ! -e "$staged" ]] || fail "the hook's staged copy stays"
+  [[ ! -e "$DESK_RESTORE_UNIT" ]] || fail "the systemd unit stays"
+  grep -qx -- '--user disable bercail-desk-restore.service' "$BATS_TEST_TMPDIR/systemctl-calls" \
+    || fail "the unit is not disabled: $(cat "$BATS_TEST_TMPDIR/systemctl-calls")"
+  [[ ! -e "$BATS_TEST_TMPDIR/hook-installs" ]] || fail "an update installs a hook: $(cat "$BATS_TEST_TMPDIR/hook-installs")"
+  # Nothing left: a second update has nothing to remove.
   rm -f "$BATS_TEST_TMPDIR/systemctl-calls"
-  ln -s "$ROOT" "$BATS_TEST_TMPDIR/package tree"
-  (
-    BERCAIL_PACKAGED=1
-    INSTALL_SRC="$BATS_TEST_TMPDIR/package tree"
-    deploy_desk_restore_boot >/dev/null
-  )
-  grep -qF "ExecStart=\"$BATS_TEST_TMPDIR/package tree/bin/bercail\" desk restore --boot" "$DESK_RESTORE_UNIT" \
-    || fail "packaged unit must run the release CLI: $(cat "$DESK_RESTORE_UNIT")"
-  if grep -q '%h/.local/bin/bercail' "$DESK_RESTORE_UNIT"; then
-    fail "packaged unit still points at the skipped binary: $(cat "$DESK_RESTORE_UNIT")"
-  fi
-  grep -q '%h/.local/share/mise/shims' "$DESK_RESTORE_UNIT" \
-    || fail "unit PATH drops mise shims: $(cat "$DESK_RESTORE_UNIT")"
+  deploy_finalize_permissions >/dev/null
+  [[ ! -e "$BATS_TEST_TMPDIR/systemctl-calls" ]] || fail "a second update called systemctl"
 }
 
-@test "no boot wiring without a user manager" {
+@test "doctor warns when the installed hc predates Herdr's own resume" {
   local out
-  install_systemctl
-  mv "$BATS_TEST_TMPDIR/bin/systemctl" "$BATS_TEST_TMPDIR/systemctl.off"
-  hash -r
-  deploy_desk_restore_boot >/dev/null
-  [[ ! -e "$DESK_RESTORE_UNIT" ]] || fail "no user manager, no unit"
-  out="$(doctor_desk_restore)"; [[ -z "$out" ]] || fail "doctor stays quiet without a way in: $out"
-}
-
-@test "Omarchy gets the post-boot hook, and keeps one" {
-  local out
-  mkdir -p "$HOME/.local/share/omarchy"
-  fake_omarchy
-  deploy_desk_restore_boot >/dev/null
-  cmp -s "$ROOT/config/omarchy/bercail-desk-restore.hook" "$OMARCHY_POST_BOOT_HOOK" || fail "Omarchy gets the post-boot hook"
-  [[ -x "$OMARCHY_POST_BOOT_HOOK" ]] || fail "hook not executable"
-  [[ ! -e "$DESK_RESTORE_UNIT" ]] || fail "one way in per machine"
-  out="$(deploy_desk_restore_boot)"
-  [[ "$out" == *"unchanged: $OMARCHY_POST_BOOT_HOOK"* ]] || fail "second update leaves the hook: $out"
-}
-
-@test "the hook returns at once and runs the boot restore" {
-  mkdir -p "$HOME/.local/share/omarchy"
-  fake_omarchy
-  deploy_desk_restore_boot >/dev/null
-  cat >"$BATS_TEST_TMPDIR/bin/bercail" <<EOF
-#!/usr/bin/env bash
-printf '%s\n' "\$*" >"$BATS_TEST_TMPDIR/hook-ran"
-EOF
-  chmod +x "$BATS_TEST_TMPDIR/bin/bercail"
-  hash -r
-  timeout 5 bash "$OMARCHY_POST_BOOT_HOOK" </dev/null >/dev/null 2>&1 || fail "hook failed or hung"
-  # shellcheck disable=SC2016 # eval'd by wait_for, not expanded here
-  wait_for '[[ -f "$BATS_TEST_TMPDIR/hook-ran" ]]'
-  expect "$(cat "$BATS_TEST_TMPDIR/hook-ran")" "desk restore --boot" "the hook starts the boot run"
-  rm -f "$BATS_TEST_TMPDIR/bin/bercail"
-  timeout 5 bash "$OMARCHY_POST_BOOT_HOOK" </dev/null >/dev/null 2>&1 || fail "hook without bercail must not fail"
+  out="$(doctor_desk_restore)" || fail "0.1.23 fails"
+  [[ -z "$out" ]] || fail "0.1.23 says nothing, as its core may still be older: $out"
+  printf '0.1.22\n' >"$BATS_TEST_TMPDIR/hc-version"
+  out="$(doctor_desk_restore)" || fail "an old core is a warning, not a failure"
+  [[ "$out" == *"warning  installed hc 0.1.22 predates Herdr's own resume"*"herdr-core 0.1.23 or newer"* ]] || fail "0.1.22: $out"
+  HC_BIN="$BATS_TEST_TMPDIR/no-hc"
+  out="$(doctor_desk_restore)" || fail "no hc fails"
+  [[ -z "$out" ]] || fail "no hc, nothing to say: $out"
 }
 
 @test "uninstall removes the desk restore hook" {

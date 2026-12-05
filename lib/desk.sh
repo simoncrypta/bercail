@@ -17,7 +17,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/deps.sh"
 # A record this close to the shutdown was still running then.
 DESK_RESTORE_WINDOW=600
 # The first herdr-core that resumes a kept program by itself, here through the
-# wrapper's OSC 7577 report: the boot then types into no desk.
+# wrapper's OSC 7577 report: with an older one, desks come back only by hand.
 DESK_HERDR_RESUME_MIN=0.1.23
 # jq: the terminal (hc get) sits at its own interactive shell, by the argv hc
 # shows for it. A shell running a command or script (-c, -ic, -lic, Herdr's
@@ -391,10 +391,7 @@ _desk_restore_pass() {
 }
 
 # fd 9, closed in the hc child by _desk_hc so a core hc starts does not keep it.
-# Non-blocking: the same process already holding it (boot calling restore) must
-# not flock again and deadlock.
 _desk_lock_acquire() {
-  [[ -z "${DESK_LOCK_HELD:-}" ]] || return 0
   command -v flock >/dev/null 2>&1 || return 0
   exec 9>"${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/bercail-desk-restore.lock"
   flock -n 9 || { exec 9>&-; warn "another desk restore is running"; return 1; }
@@ -408,14 +405,11 @@ _desk_lock_release() {
 }
 
 # Pass until hc has recovered every terminal, or the wait runs out. Still waiting
-# at the deadline, or a send that did not land, is a failure. One at a time: the
-# boot run and a manual run must not both type into a shell.
+# at the deadline, or a send that did not land, is a failure. One at a time: two
+# restores, or a restore and a restart, must not both type into a shell.
 _desk_restore() {
-  local owned=0 rc=0 deadline total=0
-  if [[ -z "${DESK_LOCK_HELD:-}" ]]; then
-    _desk_lock_acquire || return 1
-    owned=1
-  fi
+  local rc=0 deadline total=0
+  _desk_lock_acquire || return 1
   deadline=$((SECONDS + DESK_RESTORE_RECOVERY_WAIT))
   while :; do
     _desk_restore_pass 0 || rc=1
@@ -436,67 +430,8 @@ _desk_restore() {
   if [[ "$rc" -eq 0 ]]; then
     DESK_RESUMED="$total"
   fi
-  if [[ "$owned" -eq 1 ]]; then
-    _desk_lock_release
-  fi
-  return "$rc"
-}
-
-# Once per boot, from the login hook: $XDG_RUNTIME_DIR is empty at each boot, so
-# the marker means "done since this boot". The lock is taken before the marker
-# check, and the marker is written only after a completed pass. A failure leaves
-# it unset so a later attempt can retry. Waits for the core rather than start it
-# (any hc command would): that happens when the person opens Herdr. Then it
-# starts the routine loop, so routines run with no window open; the marker
-# waits for that too. A later attempt types only into desks still at a bare shell.
-# A core that resumes desks itself gets nothing typed, nor one whose version is
-# unknown: a resume line beside Herdr's would start two Pis on one session.
-_desk_restore_boot() {
-  local rc=0
-  [[ -n "${XDG_RUNTIME_DIR:-}" ]] || die "bercail desk restore --boot needs XDG_RUNTIME_DIR"
-  _desk_lock_acquire || return 1
-  _desk_restore_boot_locked || rc=$?
   _desk_lock_release
   return "$rc"
-}
-
-_desk_restore_boot_locked() {
-  local marker deadline desks core="" restored=0 started=0
-  marker="$XDG_RUNTIME_DIR/bercail-desk-restore.done"
-  [[ ! -e "$marker" ]] || return 0
-  until [[ -S "$XDG_RUNTIME_DIR/herdr-core/${HC_SESSION:-default}.sock" ]]; do
-    sleep "${DESK_RESTORE_POLL:-5}"
-  done
-  # shellcheck source=lib/routine.sh
-  declare -F routine_start_loop >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/routine.sh"
-  # Two duties, each tried until it is done: a stuck desk does not keep the
-  # routines from running, nor the loop the desks from coming back.
-  deadline=$((SECONDS + DESK_RESTORE_RECOVERY_WAIT))
-  while :; do
-    if ((!restored)); then
-      core="$(_desk_core_resumes)"
-      [[ "$core" != yes ]] || restored=1
-    fi
-    if ((!restored)) && [[ "$core" == no ]] && _desk_restore; then
-      restored=1
-      if ((DESK_RESUMED > 0)) && command -v notify-send >/dev/null 2>&1; then
-        desks="desks"
-        ((DESK_RESUMED > 1)) || desks="desk"
-        notify-send "Bercail" "$DESK_RESUMED $desks came back" || true
-      fi
-    fi
-    ((started)) || ! routine_start_loop 9>&- || started=1
-    if ((restored && started)); then
-      touch "$marker"
-      return 0
-    fi
-    if ((SECONDS >= deadline)); then
-      ((started)) || warn "could not start the routine loop; bercail routine start starts it"
-      [[ -n "$core" ]] || warn "hc server status names no herdr-core version, so no desk was typed into"
-      return 1
-    fi
-    sleep "${DESK_RESTORE_POLL:-5}"
-  done
 }
 
 # Whether the running core, here or on MACHINE, resumes kept programs itself:
@@ -867,13 +802,12 @@ cmd_desk() {
   [[ "$sub" == restore ]] || die "usage: bercail desk restore [--dry-run] | desk agent | desk restart DESK | desk model DESK PROVIDER/MODEL[:thinking] | desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]"
   while (($#)); do
     case "$1" in
-      --dry-run | --boot) mode="$1" ;;
+      --dry-run) mode="$1" ;;
       *) die "unknown option: $1" ;;
     esac
     shift
   done
   case "$mode" in
-    --boot) _desk_restore_boot ;;
     --dry-run)
       _desk_restore_pass 1 || return 1
       log "$DESK_RESUMED would come back"
@@ -887,60 +821,18 @@ cmd_desk() {
 
 # --- install ---
 
+# The boot restore Herdr's own resume replaced (herdr-core 0.1.23): Omarchy's
+# post-boot hook or the systemd user unit, and the hook's staged copy. An update
+# and uninstall remove what an older bercail installed.
 DESK_RESTORE_UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/bercail-desk-restore.service"
 
-# A systemd user manager for this HOME: the one a unit under it would reach.
-_desk_user_systemd() {
-  [[ "$(detect_os)" == linux ]] || return 1
-  [[ "$(systemctl --user show-environment 2>/dev/null | sed -n 's/^HOME=//p')" == "$HOME" ]]
-}
-
-_desk_omarchy_hook() {
-  is_omarchy && command -v omarchy-hook-install >/dev/null 2>&1
-}
-
-# mise/packslip own the bercail command and do not copy it to ~/.local/bin.
-# The unit must run the release's bin/bercail. PATH in the unit keeps mise shims.
-_desk_point_restore_unit() {
-  local cli tmp
-  [[ "${BERCAIL_PACKAGED:-0}" == 1 ]] || return 0
-  cli="$(install_src_dir)/bin/bercail"
-  [[ -x "$cli" ]] || { warn "packaged bercail not found at $cli"; return 1; }
-  [[ "$DRY_RUN" -eq 1 || ! -f "$DESK_RESTORE_UNIT" ]] && return 0
-  tmp="$(mktemp)"
-  awk -v cli="$cli" '
-    /^ExecStart=/ { print "ExecStart=\"" cli "\" desk restore --boot"; next }
-    { print }
-  ' "$DESK_RESTORE_UNIT" >"$tmp" && mv "$tmp" "$DESK_RESTORE_UNIT"
-}
-
-# One way in per machine: Omarchy's post-boot hook, else a systemd user unit.
-deploy_desk_restore_boot() {
-  local staged="${BERCAIL_SHARE_DIR}/omarchy/bercail-desk-restore.hook"
-  if _desk_omarchy_hook; then
-    deploy_install_file "config/omarchy/bercail-desk-restore.hook" "$staged"
-    if [[ -f "$OMARCHY_POST_BOOT_HOOK" ]] && cmp -s "$staged" "$OMARCHY_POST_BOOT_HOOK"; then
-      info "unchanged: $OMARCHY_POST_BOOT_HOOK"
-    else
-      run omarchy-hook-install post-boot "$staged"
-    fi
-  elif _desk_user_systemd; then
-    deploy_install_file "config/systemd/bercail-desk-restore.service" "$DESK_RESTORE_UNIT"
-    _desk_point_restore_unit || return 1
-    run systemctl --user daemon-reload
-    run systemctl --user enable bercail-desk-restore.service
-  fi
-}
-
-deploy_desk_restore() {
-  deploy_desk_restore_boot || warn "could not set up the desk restore at boot"
-}
-
 remove_desk_restore() {
+  local staged="${BERCAIL_SHARE_DIR}/omarchy/bercail-desk-restore.hook"
   if [[ -e "$OMARCHY_POST_BOOT_HOOK" ]]; then
     info "remove: $OMARCHY_POST_BOOT_HOOK"
     run rm -f "$OMARCHY_POST_BOOT_HOOK"
   fi
+  [[ ! -e "$staged" ]] || run rm -f "$staged"
   if [[ -e "$DESK_RESTORE_UNIT" ]]; then
     info "remove: $DESK_RESTORE_UNIT"
     run systemctl --user disable bercail-desk-restore.service || true
@@ -1028,18 +920,12 @@ doctor_desk_pi() {
   log "  warning  $name's first pi $pi $why; ${pi%/*} is on its PATH${hint:+ (see $hint)}, and desks record that pi (put Pi $(dep_min pi) or newer ahead of it)"
 }
 
+# Herdr, not bercail, brings desks back after a reboot, from herdr-core 0.1.23 on.
+# Names an installed hc older than that. The running core's version may differ
+# either way, and asking it would start one, so this predicts nothing.
 doctor_desk_restore() {
-  local way=""
-  if _desk_omarchy_hook; then
-    way="$OMARCHY_POST_BOOT_HOOK"
-  elif _desk_user_systemd; then
-    way="$DESK_RESTORE_UNIT"
-  fi
-  [[ -n "$way" ]] || return 0
-  if [[ -f "$way" ]]; then
-    log "  ok  desks come back after a reboot ($way)"
-  else
-    log "  missing  $way (run bercail update)"
-    return 1
-  fi
+  local v
+  v="$(parse_version "$("${HC_BIN:-hc}" --version 2>/dev/null)")" || return 0
+  version_at_least "$v" "$DESK_HERDR_RESUME_MIN" && return 0
+  log "  warning  installed hc $v predates Herdr's own resume: desks come back after a reboot by themselves only on herdr-core $DESK_HERDR_RESUME_MIN or newer (else bercail desk restore)"
 }

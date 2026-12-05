@@ -11,7 +11,7 @@ desk agent per space, review in tuicr. Bash CLI plus Herdr mods, skills, and doc
 - `src/`: the compiled bercail (TypeScript on Effect, a Node single executable per OS); `bin/bercail`
   forwards the commands ported to it (`docs/development.md#the-compiled-bercail`).
   `packaging/`: the release archives (`build.sh`) and their packslip manifest.
-- `config/`: files deployed under `~/.config` (shell, worktrunk, pi, systemd, …).
+- `config/`: files deployed under `~/.config` (shell, worktrunk, pi, …).
 - `bercail/`: the Herdr layout and mods (`bercail/mods/*`).
 - `skills/`: skills deployed to `~/.agents/skills`. `bstack/` is the bstack Pi setup.
 - `tests/*.test.ts`: Vitest unit tests for the Pi extensions and the Worker (`vp test`).

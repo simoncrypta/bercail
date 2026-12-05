@@ -8,7 +8,7 @@ and what you would replace.
 
 | Assumed | Simon's | What uses it | Without it |
 |---------|---------|--------------|------------|
-| A desktop | [Omarchy](https://omarchy.org) (Arch, Hyprland) | A post-update hook that updates a clone install of bercail, a post-boot hook that brings desks back, `SUPER+ALT+RETURN` for the Herdr app ([platforms](development.md#platforms)) | Ubuntu, Debian and macOS install and run it. Other Linux with a systemd user manager gets the desk restore as a user unit |
+| A desktop | [Omarchy](https://omarchy.org) (Arch, Hyprland) | A post-update hook that updates a clone install of bercail, `SUPER+ALT+RETURN` for the Herdr app ([platforms](development.md#platforms)) | Ubuntu, Debian and macOS install and run it |
 | [The Herdr app](https://herdr.dev) and herdr-core | the same | Every space, desk and view | Required |
 | A Claude plan | Claude Max | By default Shep, every desk, the builder and autopilot ([setup](bstack/01-setup.md)) | Assumed. Claude Pro signs in the same way. A role can be pinned to another Pi model ([Make it yours](bstack/08-make-it-yours.md)); with no sign-in at all, agents use Pi's default model |
 | A ChatGPT plan | ChatGPT Pro | The judge, and `bercail review-pr`'s reviewer | Optional: the judge runs on Claude instead, Fable first |

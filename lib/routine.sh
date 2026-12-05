@@ -942,7 +942,7 @@ _routine_tick_locked() {
 # Herdr (herdr-core 0.1.23 and later) runs a kept terminal's program again
 # after a reboot or a core loss with the command it last reported (OSC 7577),
 # signed with the terminal's token. The loop reports the line it was started
-# with, for this pid, so the terminal brings it back with no boot hook. From
+# with, for this pid, so the terminal brings it back with no window open. From
 # HOME, where its runs go: the folder it started in may be a worktree since removed.
 _routine_report_resume() {
   local token="$1" body mac word
@@ -1044,8 +1044,8 @@ _routine_loop_address() {
 # on [herdr] backend when set, unless one is live there. Kept where that core
 # resumes it (herdr-core 0.1.23 and later), so Herdr brings it back after a
 # reboot; an older core would bring back a bare shell under its name, which
-# every start takes for the loop. The desk mod does the same every minute; the
-# boot path and an update call this.
+# every start takes for the loop. The desk mod does the same every minute; an
+# update calls this.
 routine_start_loop() {
   local backend
   local -a on=() keep_flag=()
