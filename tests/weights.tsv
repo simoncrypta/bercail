@@ -16,7 +16,6 @@ tests/desk_secret.bats	8.810
 tests/desk_session_pi.bats	0
 tests/desk_upgrade.bats	173.732
 tests/doctor_entire.bats	10.800
-tests/doctor_herdr_update.bats	1.944
 tests/doctor_stale.bats	14.094
 tests/fcitx5.bats	9.980
 tests/git_backend.bats	6.405

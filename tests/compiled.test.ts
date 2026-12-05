@@ -1275,9 +1275,46 @@ esac
     );
   }
 
-  // bercail-spaces' mod.json, installed.json, and the hint, if any.
-  const metadataCases: ReadonlyArray<[string, string, string, string | undefined]> = [
-    ["is silent when the fingerprints match", "", '{"spaces":{"main.js":"8067902d05d475e4"}}', undefined],
+  // Recorded from Herdr 0.1.18, independent of the shipped copies the doctor compares.
+  const installed0118 = (changed?: "spaces" | "agents" | "pane") =>
+    JSON.stringify({
+      spaces: { "main.js": changed === "spaces" ? "new" : "8067902d05d475e4" },
+      agents: { "main.js": changed === "agents" ? "new" : "1cf79c0c5f578fcd" },
+      pane: { "main.js": changed === "pane" ? "new" : "319ae828b1629cd2" },
+    });
+  // Empty metadata uses the shipped copies. A missing banner means the running version is unknown.
+  const metadataCases: ReadonlyArray<
+    [name: string, meta: string, installed: string, hint: string | undefined, banner?: string]
+  > = [
+    ["is silent for each shipped copy against Herdr 0.1.18's installed mods", "", installed0118(), undefined, "0.1.18"],
+    [
+      "names only bercail-spaces when Herdr's spaces mod moved on from 0.1.18",
+      "",
+      installed0118("spaces"),
+      lacks("spaces", "spaces"),
+      "0.1.18",
+    ],
+    [
+      "names only bercail-agents when Herdr's agents mod moved on from 0.1.18",
+      "",
+      installed0118("agents"),
+      lacks("agents", "agents"),
+      "0.1.18",
+    ],
+    [
+      "advises updating an older Herdr for only the changed agents copy",
+      "",
+      installed0118("agents"),
+      older("agents", "0.1.14"),
+      "0.1.14",
+    ],
+    [
+      "names only bercail-pane when Herdr's pane mod moved on from 0.1.18",
+      "",
+      installed0118("pane"),
+      lacks("pane", "pane"),
+      "0.1.18",
+    ],
     ["is silent with no installed.json", "", "", undefined],
     [
       "treats a Unicode line separator as fingerprint data",
@@ -1316,12 +1353,12 @@ esac
       lacks("spaces", "spaces"),
     ],
   ];
-  for (const [name, meta, installed, expected] of metadataCases) {
+  for (const [name, meta, installed, expected, banner = ""] of metadataCases) {
     posixOnly(`the mod copy hint ${name}`, () =>
       Effect.gen(function* () {
         const home = healthyHome();
         writeFileSync(home.helper, "");
-        updates(home, undefined, "", undefined);
+        updates(home, undefined, banner, undefined);
         if (meta !== "") writeFileSync(join(home.herdr, "mods/bercail-spaces/mod.json"), meta);
         if (installed !== "") writeFileSync(join(home.herdr, "installed.json"), installed);
         yield* run.pipe(Effect.provide(host(linux, home.env)));
