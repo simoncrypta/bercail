@@ -411,6 +411,8 @@ For a job, give its issue and its desk address when it has one (`null` otherwise
 
 Pi compacts when the context passes `window - reserveTokens`, keeping the last `keepRecentTokens` as they were. Shep has its own threshold and summary.
 
+On Pi 1.8.0, wait for an automatic compaction to finish before you write to Shep: a message sent during it can stay under `Steering` without starting a reply.
+
 ### Settings
 
 bercail writes `compaction` into Shep's workspace `.pi/settings.json` at each start, keeping its other keys, and leaves `~/.pi/agent/settings.json` alone. Shep starts Pi with `--approve`, which trusts that folder for the process only.
