@@ -1,6 +1,7 @@
 import { machine } from "node:os";
 import { Effect, FileSystem, Layer, Option } from "effect";
 import { Host } from "../capabilities.ts";
+import { nodeMemory } from "../memory.ts";
 import { AgentShellPosix } from "../posix/agent-shell.ts";
 import { notifyWith } from "../posix/notify.ts";
 import { PathsPosix } from "../posix/paths.ts";
@@ -27,6 +28,7 @@ const HostLinux = Layer.effect(
       ),
       worktrunk: "wt",
       program: (name) => name,
+      memory: nodeMemory,
     });
   }),
 );

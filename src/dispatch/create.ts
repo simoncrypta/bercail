@@ -5,7 +5,7 @@ import { Effect, Schema } from "effect";
 import { errorText } from "../exec.ts";
 import { exists, realPath } from "../files.ts";
 import { decodeFields, loose, parseJson } from "../json.ts";
-import { Paths } from "../platform/capabilities.ts";
+import { Host, Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { closed, partial, terminal } from "./history.ts";
 import type { Handoff } from "./history.ts";
@@ -123,6 +123,19 @@ export const unstack = (task: Task, path: string, desk: string) =>
     };
   });
 
+// A starting point, not a measured line: with less free, a new desk, its
+// builder and judge and its test runs can push the machine into swap, where
+// systemd-oomd ends the one cgroup that holds every Herdr terminal, Shep and
+// every desk with it (bercail-fcaz).
+const LOW_MEMORY = 4 * 1024 ** 3;
+const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+
+// The warning a new desk gets when memory is low, else undefined.
+const lowMemory = (memory: { readonly free: number; readonly total: number }) =>
+  memory.free >= LOW_MEMORY
+    ? undefined
+    : `Low memory: ${gib(memory.free)} free of ${gib(memory.total)}, under ${gib(LOW_MEMORY)}. Before another desk, dry-run a new desk and look for this warning again, and tell the person.`;
+
 export interface Spawn {
   readonly existing: boolean;
   readonly reuse: boolean;
@@ -183,8 +196,15 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
       ...(opts.reuse ? ["--reuse-worktree"] : opts.existing ? ["--existing-branch"] : []),
       ...[...opts.released].flatMap((id) => ["--released", id]),
     ];
+    const low = lowMemory(yield* (yield* Host).memory);
     if (yield* DryRun) {
-      const answer: Answer = { status: "would-start", branch: task.branch, spawn: args, authority: false };
+      const answer: Answer = {
+        status: "would-start",
+        branch: task.branch,
+        spawn: args,
+        authority: false,
+        ...(low ? { warning: low } : undefined),
+      };
       return answer;
     }
     return yield* Effect.gen(function* () {
@@ -225,7 +245,13 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
       task.branch = result.branch ?? "";
       const lost = !opts.adoption || opts.settles ? yield* unstack(task, path, desk) : undefined;
       yield* save(repo, value, task);
-      const answer: Answer = { status: creation.status, creation: raw, authority: false, ...lost };
+      const warning = [lost?.warning, low].filter(Boolean).join(" ");
+      const answer: Answer = {
+        status: creation.status,
+        creation: raw,
+        authority: false,
+        ...(warning ? { warning } : undefined),
+      };
       return answer;
     }).pipe(
       Effect.tapError((error) =>

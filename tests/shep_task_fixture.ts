@@ -23,7 +23,7 @@ import { NodeServices } from "@effect/platform-node";
 import { Clock, ConfigProvider, Duration, Effect, Layer, Stream } from "effect";
 import * as PlatformError from "effect/PlatformError";
 import { taskCommand } from "../src/dispatch/ready.ts";
-import { Env, Proc, Processes } from "../src/platform/capabilities.ts";
+import { Env, Host, Proc, Processes } from "../src/platform/capabilities.ts";
 import type { ProcResult } from "../src/platform/capabilities.ts";
 import { Platform } from "../src/platform/Platform.ts";
 import { PathsPosix } from "../src/platform/posix/paths.ts";
@@ -108,6 +108,8 @@ export class World {
   sleeps = 0;
   onSleep: () => void = () => {};
   pid = 0;
+  // The machine's memory as Host reports it, in bytes: plenty, unless a test says.
+  memory = { free: 16 * 1024 ** 3, total: 32 * 1024 ** 3 };
   private nextPid = 4000;
   private nextTicks = 900_000;
 
@@ -576,6 +578,15 @@ export class World {
       this.proc,
       this.kernel,
       PathsPosix,
+      Layer.succeed(
+        Host,
+        Host.of({
+          name: Effect.succeed("linux/test"),
+          worktrunk: "wt",
+          program: (name) => name,
+          memory: Effect.sync(() => this.memory),
+        }),
+      ),
       Layer.succeed(Env, Env.of({ vars: Effect.succeed(env) })),
       Layer.succeed(Platform, Platform.of({ os: "linux", target: "linux-x64" })),
     ).pipe(

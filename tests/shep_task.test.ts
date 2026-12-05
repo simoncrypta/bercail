@@ -263,11 +263,42 @@ const startedThenNew = () =>
     w.partialLaunch();
     w.spawn = w.startsT9(t9);
     const first = w.request("r1", { branch: "fix" });
-    expect(yield* w.dispatch(first)).toMatchObject({ status: "started", creation: { desk: "t9", session: "s1" } });
+    const started = yield* w.dispatch(first);
+    expect(started).toMatchObject({ status: "started", creation: { desk: "t9", session: "s1" } });
+    expect(started.warning).toBeUndefined();
     expect(w.task()?.owner).toBeNull();
     w.owner("t9", "s2");
     return first;
   });
+
+it.effect("a new desk under 4 GiB of free memory starts with a warning that names the figures", () =>
+  Effect.gen(function* () {
+    const t9 = w.terminals.get("t9")!;
+    w.partialLaunch();
+    w.spawn = w.startsT9(t9);
+    w.memory = { free: 4 * 1024 ** 3, total: 31 * 1024 ** 3 };
+    expect((yield* w.dispatch(w.request("r1", { branch: "fix" }), { dryRun: true })).warning).toBeUndefined();
+    w.memory = { free: 3.2 * 1024 ** 3, total: 31 * 1024 ** 3 };
+    const dry = yield* w.dispatch(w.request("r1", { branch: "fix" }), { dryRun: true });
+    expect(dry).toMatchObject({ status: "would-start" });
+    expect(dry.warning).toMatch(
+      /^Low memory: 3\.2 GiB free of 31\.0 GiB, under 4\.0 GiB\. Before another desk, dry-run/,
+    );
+    const out = yield* w.dispatch(w.request("r1", { branch: "fix" }));
+    expect(out).toMatchObject({ status: "started", creation: { desk: "t9" } });
+    expect(out.warning).toBe(dry.warning);
+  }),
+);
+
+it.effect("a follow-up under 4 GiB of free memory carries no memory warning: it starts no desk", () =>
+  Effect.gen(function* () {
+    w.memory = { free: 1024 ** 3, total: 31 * 1024 ** 3 };
+    const out = yield* w.dispatch(w.request());
+    expect(out).toMatchObject({ status: "queued", owner: { desk: "t9" } });
+    expect(out.warning).toBeUndefined();
+    expect(w.spawns).toEqual([]);
+  }),
+);
 
 it.effect("a retry of a started creation binds its desk on the session it opened since, with a warning", () =>
   Effect.gen(function* () {

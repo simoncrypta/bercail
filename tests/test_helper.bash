@@ -34,6 +34,10 @@ isolate() {
   printf '#!/bin/sh\necho "node: this test did not ask for Node; add need node to it (tests/test_helper.bash)" >&2\nexit 127\n' \
     >"$BATS_TEST_TMPDIR/bin/node"
   chmod +x "$BATS_TEST_TMPDIR/bin/node"
+  # No test reaches the real systemd user manager; one that needs systemd-run
+  # puts its own stand-in here.
+  printf '#!/bin/sh\necho "systemd-run: no user manager in tests" >&2\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/systemd-run"
+  chmod +x "$BATS_TEST_TMPDIR/bin/systemd-run"
   # Last, once the watchdog's pid is kept: a failure here must not wait it out.
   escaped_to_mise && escaped_to_git || return
   # Nor may git look above the run for a repo (tests/setup_suite.bash).

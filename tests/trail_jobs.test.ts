@@ -30,7 +30,7 @@ import manifest from "../manifest.json" with { type: "json" };
 import { jobCommand } from "../src/commands/job.ts";
 import { taskCommand } from "../src/dispatch/ready.ts";
 import { job, list, showText } from "../src/jobs/show.ts";
-import { Env, Proc, Processes } from "../src/platform/capabilities.ts";
+import { Env, Host as Machine, Proc, Processes } from "../src/platform/capabilities.ts";
 import type { ProcResult } from "../src/platform/capabilities.ts";
 import { PathsPosix } from "../src/platform/posix/paths.ts";
 import { ProcLive } from "../src/platform/proc.ts";
@@ -311,7 +311,22 @@ const host = () => {
       cwd: (pid) => (w.pis.has(pid) ? Effect.succeed(w.pis.get(pid)!.cwd) : missing("cwd")),
     }),
   );
-  return Layer.mergeAll(proc, processes, Layer.succeed(Env, Env.of({ vars: Effect.sync(env) })), PathsPosix).pipe(
+  const machine = Layer.succeed(
+    Machine,
+    Machine.of({
+      name: Effect.succeed("linux/test"),
+      worktrunk: "wt",
+      program: (name) => name,
+      memory: Effect.succeed({ free: 16 * 1024 ** 3, total: 32 * 1024 ** 3 }),
+    }),
+  );
+  return Layer.mergeAll(
+    proc,
+    processes,
+    machine,
+    Layer.succeed(Env, Env.of({ vars: Effect.sync(env) })),
+    PathsPosix,
+  ).pipe(
     Layer.provideMerge(NodeServices.layer),
     Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnv({ env: env() }))),
   );

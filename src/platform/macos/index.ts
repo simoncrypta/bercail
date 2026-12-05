@@ -1,6 +1,7 @@
 import { machine } from "node:os";
 import { Effect, Layer } from "effect";
 import { Host, Processes } from "../capabilities.ts";
+import { nodeMemory } from "../memory.ts";
 import { Unsupported } from "../Platform.ts";
 import { AgentShellPosix } from "../posix/agent-shell.ts";
 import { notifyWith } from "../posix/notify.ts";
@@ -28,6 +29,11 @@ export const layer = Layer.mergeAll(
   ProcessesMacos,
   Layer.succeed(
     Host,
-    Host.of({ name: Effect.sync(() => `macos/${machine()}`), worktrunk: "wt", program: (name) => name }),
+    Host.of({
+      name: Effect.sync(() => `macos/${machine()}`),
+      worktrunk: "wt",
+      program: (name) => name,
+      memory: nodeMemory,
+    }),
   ),
 );

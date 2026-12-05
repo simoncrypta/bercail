@@ -62,12 +62,28 @@ slot_waiters() {
   done
 }
 
-# slot_run WHAT CMD...: run CMD in a free slot and return its status. CMD gets
-# BERCAIL_TEST_SLOT, so slot_held is true in it, and the slot's line names its
-# pid. Waits up to BERCAIL_TEST_SLOT_WAIT seconds (1800) and says once that it
-# waits, for whom.
+# The words that start a run in a systemd user scope of its own, bercail-test-PID,
+# into SLOT_SCOPE; status 1 where there is no user manager (CI, macOS). Left in
+# the cgroup that holds every Herdr terminal, a run adds to it, and when
+# systemd-oomd ends that cgroup, Shep and every desk go with it (bercail-fcaz);
+# in its own scope, oomd can end the run alone. No ManagedOOMPreference: for
+# swap kills oomd ignores it on a user's units, and it can only spare a unit.
+# --expand-environment=no: systemd 254 and later would expand ${NAME} and $NAME
+# in the run's words; one too old for the flag fails the probe, so no scope.
+_slot_scope() {
+  SLOT_SCOPE=()
+  command -v systemd-run >/dev/null 2>&1 || return 1
+  systemd-run --user --scope --quiet --collect --expand-environment=no -- true >/dev/null 2>&1 </dev/null || return 1
+  SLOT_SCOPE=(systemd-run --user --scope --quiet --collect --expand-environment=no --unit "bercail-test-$$" --description "$1" --)
+}
+
+# slot_run WHAT CMD...: run CMD in a free slot, in a scope of its own where it
+# can (_slot_scope), and return its status. CMD gets BERCAIL_TEST_SLOT, so
+# slot_held is true in it, and the slot's line names its pid. Waits up to
+# BERCAIL_TEST_SLOT_WAIT seconds (1800) and says once that it waits, for whom.
 slot_run() {
   local what="$1" dir count limit deadline said=0 n file who wait rc
+  local -a SLOT_SCOPE=()
   shift
   if ! command -v flock >/dev/null 2>&1; then
     BERCAIL_TEST_SLOT=none "$@"
@@ -80,6 +96,7 @@ slot_run() {
   deadline=$((SECONDS + limit))
   dir="$(slot_dir)"
   who="$what in $PWD${HC_TERMINAL_ID:+, desk $HC_TERMINAL_ID}"
+  _slot_scope "$who" || true
   # The waiter's line, until the slot's wrapper removes it as CMD starts.
   wait="$dir/wait.$$"
   mkdir -p "$dir" && printf '%s, pid %s, waiting since %(%H:%M:%S)T\n' "$who" "$$" -1 >"$wait" || return 1
@@ -91,7 +108,7 @@ slot_run() {
       BERCAIL_TEST_SLOT="$file" flock -n -E "$SLOT_BUSY" -o "$file" bash -c \
         'rm "$2" && printf "%s, pid %s, since %(%H:%M:%S)T\n" "$1" "$$" -1 >"$BERCAIL_TEST_SLOT" || exit 70
         shift 2
-        exec "$@"' slot "$who" "$wait" "$@" || rc=$?
+        exec "$@"' slot "$who" "$wait" "${SLOT_SCOPE[@]}" "$@" || rc=$?
       # Gone, CMD ran and rc is its own. Still there, it never started.
       [[ -e "$wait" ]] || return "$rc"
       if ((rc != SLOT_BUSY)); then

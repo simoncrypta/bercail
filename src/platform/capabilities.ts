@@ -121,6 +121,8 @@ export class Host extends Context.Service<
     readonly name: Effect.Effect<string>;
     readonly worktrunk: string;
     readonly program: (name: string) => string;
+    // Bytes free for a new program, and in all.
+    readonly memory: Effect.Effect<{ readonly free: number; readonly total: number }>;
   }
 >()("bercail/Host") {}
 // bercail's own environment, whole, for a child given a filtered copy of it.

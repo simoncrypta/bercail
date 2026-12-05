@@ -100,6 +100,41 @@ await_free() {
   [[ "$(cat "$MEET/locked.nested")" == 75 ]] || fail "the outer run did not hold the slot"
 }
 
+# A systemd-run that logs its words and runs what follows --, or fails as one
+# with no user manager when NO_MANAGER is set.
+systemd_run() {
+  cat >"$BATS_TEST_TMPDIR/bin/systemd-run" <<'STANDIN'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$MEET/systemd-run"
+[[ -z "${NO_MANAGER:-}" ]] || { echo "Failed to connect to user scope bus" >&2; exit 1; }
+while [[ "$1" != -- ]]; do shift; done
+shift
+exec "$@"
+STANDIN
+  chmod +x "$BATS_TEST_TMPDIR/bin/systemd-run"
+}
+
+@test "a run goes in a systemd user scope of its own, out of the Herdr holder's cgroup" {
+  touch "$MEET/release"
+  systemd_run
+  RUN=scoped run bash "$tree/tests/run.sh"
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ -e "$MEET/started.scoped" ]] || fail "the run did not run: $output"
+  grep -qx -- "--user --scope --quiet --collect --expand-environment=no -- true" "$MEET/systemd-run" || fail "no probe: $(cat "$MEET/systemd-run")"
+  grep -qE -- "^--user --scope --quiet --collect --expand-environment=no --unit bercail-test-[0-9]+ --description tests/run.sh in $tree -- bash $tree/tests/run.sh\$" \
+    "$MEET/systemd-run" || fail "not scoped: $(cat "$MEET/systemd-run")"
+}
+
+@test "with no user manager, a run goes on in its slot without a scope, and keeps its status" {
+  touch "$MEET/release"
+  systemd_run
+  printf '#!/bin/sh\nexit 3\n' >"$tree/node_modules/.bin/vp"
+  NO_MANAGER=1 RUN=plain run bash "$tree/tests/run.sh"
+  [[ "$status" -eq 3 ]] || fail "status $status: $output"
+  [[ -e "$MEET/started.plain" ]] || fail "the run did not run: $output"
+  [[ "$(cat "$MEET/systemd-run")" == "--user --scope --quiet --collect --expand-environment=no -- true" ]] || fail "$(cat "$MEET/systemd-run")"
+}
+
 @test "a run sizes bats and Vitest to its share of the cores, and BATS_JOBS still wins" {
   touch "$MEET/release"
   slots 2

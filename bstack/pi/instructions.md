@@ -83,6 +83,11 @@ bercail sibling bstack-builder --name <issue>-build --cwd <worktree> "<brief>"
   `bercail.role=agent` marks the space's desk.
 - Names are unique among live terminals, 1-32 of `a-z 0-9 - _`. For another round
   use a new name (`<issue>-build-2`), or `hc rm` the old terminal first.
+- Each sibling holds 250 MB or more. Once you have read its final result, end
+  it: `hc kill <name>` (`hc read <name>` still shows its screen). Keep one that
+  asked you a question until you answer it. As a backstop, when your turn ends
+  (not on Escape), bstack ends each builder and judge of yours that has finished
+  its turn, a question unanswered included.
 - Check `first_message.sent` in what it prints. If it is false the task did
   not arrive: `hc read <name>`, clear what is in the way, then `hc send` it.
 - Briefs are self-contained: the goal, the files, the constraint, what done looks

@@ -2,6 +2,7 @@ import { homedir, machine } from "node:os";
 import { win32 } from "node:path";
 import { Config, Effect, Layer } from "effect";
 import { AgentShell, Host, Notify, Paths, Processes, ShellProfile } from "../capabilities.ts";
+import { nodeMemory } from "../memory.ts";
 import { Unsupported } from "../Platform.ts";
 import { whichFrom } from "../which.ts";
 
@@ -83,7 +84,12 @@ export const layer = Layer.mergeAll(
   WhichWindows,
   Layer.succeed(
     Host,
-    Host.of({ name: Effect.sync(() => `windows/${machine()}`), worktrunk: "git-wt", program: (name) => `${name}.exe` }),
+    Host.of({
+      name: Effect.sync(() => `windows/${machine()}`),
+      worktrunk: "git-wt",
+      program: (name) => `${name}.exe`,
+      memory: nodeMemory,
+    }),
   ),
   ProcessesWindows,
 );

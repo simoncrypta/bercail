@@ -74,6 +74,10 @@ is UNKNOWN or over budget; never hold accepted work for it.
    - `stage: "autopilot"` with `branch` set to a PR's head starts a desk that
      may commit and push that branch. On a follow-up it only states intent.
 4. Report `<id>: <title>` and its desk and space, or what dispatch said.
+   A `Low memory:` warning means the machine had under 4 GiB free: tell the
+   person in one line. Before you start another desk, dry-run a new desk and
+   start it only once its answer has no such warning. A follow-up does not
+   check memory.
 
 When dispatch refuses:
 

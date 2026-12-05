@@ -139,6 +139,7 @@ export const bstackProfileFiles = [
   "extensions/provider-error.ts",
   "extensions/guard.ts",
   "guard-ask.ts",
+  "extensions/siblings.ts",
   "extensions/review.ts",
   EMPHASIS,
   "models",
