@@ -587,7 +587,7 @@ export class World {
           memory: Effect.sync(() => this.memory),
         }),
       ),
-      Layer.succeed(Env, Env.of({ vars: Effect.succeed(env) })),
+      Layer.succeed(Env, Env.of({ vars: Effect.succeed(env), namesIntact: Effect.succeed(true) })),
       Layer.succeed(Platform, Platform.of({ os: "linux", target: "linux-x64" })),
     ).pipe(
       Layer.provideMerge(NodeServices.layer),

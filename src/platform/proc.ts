@@ -57,7 +57,13 @@ export const ProcLive = Layer.effect(
               env: options?.env,
               detached: options?.killGroup ?? false,
               forceKillAfter: options?.killGroup ? 100 : undefined,
-              stdin: options?.stdin === undefined ? Stream.empty : Stream.make(options.stdin),
+              stdin: options?.silent
+                ? "ignore"
+                : options?.stdin === undefined
+                  ? Stream.empty
+                  : Stream.make(options.stdin),
+              stdout: options?.silent ? "ignore" : "pipe",
+              stderr: options?.silent ? "ignore" : "pipe",
             }),
           );
           const termination = options?.keepOutputOnSignal

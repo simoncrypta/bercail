@@ -7,6 +7,8 @@ import { Env } from "./capabilities.ts";
 export const EnvLive = Layer.succeed(
   Env,
   Env.of({
+    // Object.entries can omit a POSIX name that Node could not decode.
+    namesIntact: Effect.sync(() => Object.getOwnPropertyNames(process.env).every((name) => !name.includes("\uFFFD"))),
     vars: Effect.sync(() =>
       Object.fromEntries(
         Object.entries(process.env).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]])),

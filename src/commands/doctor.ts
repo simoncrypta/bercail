@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through doctor_bstack, then doctor_runtime and doctor_desk_restore's warning, on Linux
+// Ported through doctor_bstack, then doctor_desk_pi, doctor_runtime and doctor_desk_restore's warning, on Linux
 // and macOS, a client install whole there, and config.toml on Windows.
 // bin/bercail still runs Bash's doctor.
 import { isUtf8 } from "node:buffer";
@@ -22,7 +22,7 @@ import {
 import type { Catalog } from "../bstack.ts";
 import { catalog, known, releases, variant } from "../bstack.ts";
 import { at } from "../json.ts";
-import { runtimeOfInstall } from "../runtime.ts";
+import { bounded, runtimeOfInstall } from "../runtime.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -203,9 +203,9 @@ const XYZ = /^(\d+)\.(\d+)\.(\d+)$/;
 // by itself. A feature's threshold, not lib/deps.json's pin.
 const DESK_HERDR_RESUME_MIN = "0.1.23";
 
-// parse_version on the bytes $(hc --version) leaves, NULs dropped: words split
+// parse_version on the bytes $(... --version) leaves, NULs dropped: words split
 // on IFS's ASCII space, tab, CR and LF alone, where parseVersion's \s splits on more.
-const hcVersion = (stdout: string) =>
+const versionIn = (stdout: string) =>
   stdout
     .replaceAll("\0", "")
     .split(/[ \t\r\n]+/)
@@ -215,11 +215,58 @@ const hcVersion = (stdout: string) =>
 // An x.y.z's parts as Bash's signed 64-bit arithmetic wraps them.
 const wrapped = (version: string) => version.split(".").map((part) => BigInt.asIntN(64, BigInt(part)));
 
-// version_at_least VERSION DESK_HERDR_RESUME_MIN.
-const resumes = (version: string) => {
-  const [have, need] = [wrapped(version), wrapped(DESK_HERDR_RESUME_MIN)];
+// version_at_least VERSION MIN, both x.y.z.
+const atLeast = (version: string, min: string) => {
+  const [have, need] = [wrapped(version), wrapped(min)];
   const at = have.findIndex((part, i) => part !== need[i]);
   return at < 0 || (have[at] ?? 0n) > (need[at] ?? 0n);
+};
+
+// lib/desk.sh's DESK_PI_PROBE, which /bin/bash runs in the folder and
+// environment an interactive shell's startup leaves: the file on PATH a desk
+// records, made absolute, and its --version's status and output, NULs dropped
+// as $(...) drops them, written once startup is over to the file
+// DESK_PI_PROBE_TO names. At most 64 KiB of that output is kept, its NULs not
+// counted; status long: it printed more. A lone NUL: no pi. No answer from a
+// bash older than 4.2 (macOS's /bin/bash).
+const DESK_PI_VERSION_LIMIT = 64 * 1024;
+const DESK_PI_PROBE = String.raw`((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 402)) && shopt -s lastpipe || exit 0
+_desk_pi_read() { local LC_ALL=C; IFS= read -r -N ${DESK_PI_VERSION_LIMIT} v; ! IFS= read -r -N 1 rest || long=1; }
+p="$(type -P pi)" || { printf "\0" >"$DESK_PI_PROBE_TO"; exit 0; }
+[[ "$p" == /* ]] || p="$PWD/$p"
+v="" long=""
+"$p" --version </dev/null 2>&1 | _desk_pi_read; s="$PIPESTATUS"
+[[ -z "$long" ]] || s=long
+printf "%s\0%s\0%s" "$p" "$s" "$v" >"$DESK_PI_PROBE_TO"`;
+// What $SHELL -ic runs once its startup is done. Proc starts the shell itself,
+// no wrapper, setsid or timeout between: its group is the session, and its
+// timeout and scope end what is left in it. The probe's -p takes no function
+// or BASH_ENV from the environment, and passes them on.
+const DESK_PI_ASK = 'exec /bin/bash -p -c "$DESK_PI_PROBE"';
+const DESK_SHELL_WAIT = 10;
+const cleanDir = (dir: string) => dir === "/" || /^(\/(?!\.\.?(\/|$))[^/]+)+$/.test(dir);
+
+// _desk_path_hint's line number in RC's BYTES: the last line that names DIR,
+// written out or under $HOME, ${HOME} or ~, and PATH, and is no comment.
+// None when grep could read it otherwise: a NUL or a byte that is not UTF-8
+// (a binary file), or a non-ASCII character where a comment may start.
+const pathHint = (bytes: Buffer, dir: string, home: string) => {
+  if (bytes.includes(0) || !isUtf8(bytes)) {
+    return undefined;
+  }
+  const rel = dir.slice(home.length);
+  const forms = dir.startsWith(`${home}/`) ? [dir, `$HOME${rel}`, `\${HOME}${rel}`, `~${rel}`] : [dir];
+  let hint: number | undefined;
+  for (const [i, line] of bytes.toString().split("\n").entries()) {
+    if (forms.some((form) => line.includes(form)) && line.includes("PATH")) {
+      const start = line.replace(/^[ \t\v\f\r]+/, "");
+      if (start.charCodeAt(0) > 0x7f) {
+        return undefined;
+      }
+      hint = start.startsWith("#") ? hint : i + 1;
+    }
+  }
+  return hint;
 };
 
 // doctor_backend's query: the PATH the mods give bercail on the backend, then
@@ -937,6 +984,112 @@ const sections = Effect.gen(function* () {
     }
   });
 
+  // doctor_desk_pi: the first pi an interactive $SHELL finds, the one a new
+  // desk records, asked only for --version where the shell's startup leaves it.
+  // Never a failure. Unchecked, not guessed, when the shell could get another
+  // SHELL, HOME or PATH than doctor reads, or other bytes in its environment,
+  // or start elsewhere than Bash's cd "$HOME": HOME is absolute, each part a name.
+  const deskPi = Effect.gen(function* () {
+    const environment = yield* Env;
+    const vars = yield* environment.vars;
+    const read = { SHELL: yield* variable("SHELL"), HOME: yield* variable("HOME"), PATH: yield* variable("PATH") };
+    const { SHELL: shell = "/bin/bash", HOME: home, PATH: path } = read;
+    if (
+      !(yield* environment.namesIntact) ||
+      ambiguousEnv(vars) ||
+      home === undefined ||
+      path === undefined ||
+      !cleanDir(home) ||
+      scalar(shell) !== shell ||
+      scalar(home) !== home ||
+      path.split(":").some((dir) => dir.startsWith("~")) ||
+      Object.entries(read).some(([key, value]) => (vars[key] || undefined) !== value)
+    ) {
+      return yield* log("  unchecked  an interactive shell's pi: this environment cannot reach it unchanged");
+    }
+    const name = shell.slice(shell.lastIndexOf("/") + 1);
+    const unchecked = (why: string) => log(`  unchecked  an interactive ${name}'s pi: ${why}`);
+    // Bash's own need, kept so both doctors say the same.
+    if ((yield* found("setsid")) === undefined || (yield* found("timeout")) === undefined) {
+      return yield* unchecked("starting one off the terminal needs setsid and timeout");
+    }
+    if ((yield* found("/bin/bash")) === undefined) {
+      return yield* unchecked("asking it needs /bin/bash");
+    }
+    const unread = unchecked(`${shell} -ic gave no answer within ${DESK_SHELL_WAIT} s`);
+    // cd also sets OLDPWD: an rc can use cd - before looking up pi. Bash
+    // keeps an inherited logical PWD when it still names the current folder.
+    const cwd = yield* Effect.option(fs.realPath("."));
+    if (Option.isNone(cwd) || cwd.value.includes("\uFFFD")) {
+      return yield* unread;
+    }
+    let oldpwd = cwd.value;
+    if (vars.PWD && Option.getOrUndefined(yield* Effect.option(fs.realPath(vars.PWD))) === oldpwd) {
+      if (!cleanDir(vars.PWD)) {
+        return yield* unchecked("cannot establish the starting directory");
+      }
+      oldpwd = vars.PWD;
+    }
+    // Remove this private answer directory even on interruption.
+    const dir = yield* Effect.option(
+      Effect.acquireRelease(fs.makeTempDirectory(), (made) =>
+        Effect.ignore(fs.remove(made, { recursive: true, force: true })),
+      ),
+    );
+    if (Option.isNone(dir)) {
+      return yield* unread;
+    }
+    const answer = `${dir.value}/answer`;
+    const env = { ...vars, PWD: home, OLDPWD: oldpwd, DESK_PI_PROBE, DESK_PI_PROBE_TO: answer };
+    const options = { cwd: home, env, timeout: DESK_SHELL_WAIT * 1000, killGroup: true, silent: true };
+    const ran = yield* Effect.option(proc.run(shell, ["-ic", DESK_PI_ASK], options));
+    const bytes = Option.isSome(ran) && ran.value.exitCode === 0 ? yield* bounded(answer) : undefined;
+    if (bytes?.length === 1 && bytes[0] === 0) {
+      return yield* log(`  warning  an interactive ${name} finds no pi: a desk started from it has none`);
+    }
+    const end = bytes?.indexOf(0) ?? -1;
+    const stop = bytes?.indexOf(0, end + 1) ?? -1;
+    if (bytes === undefined || end < 1 || stop < 0) {
+      return yield* unread;
+    }
+    const status = bytes.subarray(end + 1, stop).toString("latin1");
+    const first = bytes.subarray(0, end).toString();
+    if (!/^([0-9]+|long)$/.test(status)) {
+      return yield* unread;
+    }
+    const versionBytes = bytes.subarray(stop + 1);
+    if (
+      status === "long" ||
+      versionBytes.length > DESK_PI_VERSION_LIMIT ||
+      versionBytes.includes(0) ||
+      !first.startsWith("/") ||
+      !isUtf8(bytes.subarray(0, end)) ||
+      scalar(first) !== first
+    ) {
+      return yield* unchecked(`${shell} -ic gave an answer doctor cannot read`);
+    }
+    const min = minimum("pi");
+    const version = versionIn(versionBytes.toString("latin1"));
+    const why =
+      status !== "0"
+        ? "fails on --version"
+        : version === undefined
+          ? "gives no version for --version"
+          : atLeast(version, min)
+            ? undefined
+            : `is Pi ${version}, older than the ${min} bercail needs`;
+    if (why === undefined) {
+      return yield* log(`  ok  ${name}'s first pi ${first} (desks record it)`);
+    }
+    const folder = first.slice(0, first.lastIndexOf("/"));
+    const rc = name === "bash" || name === "zsh" ? `${home}/.${name}rc` : undefined;
+    const rcBytes = rc === undefined ? undefined : yield* bounded(rc);
+    const line = rcBytes === undefined ? undefined : pathHint(rcBytes, folder, home);
+    yield* log(
+      `  warning  ${name}'s first pi ${first} ${why}; ${folder} is on its PATH${line === undefined ? "" : ` (see ${rc}:${line})`}, and desks record that pi (put Pi ${min} or newer ahead of it)`,
+    );
+  }).pipe(Effect.scoped);
+
   // doctor_desk_restore: the installed hc's --version, not the running core's,
   // which asking would start. Older than the minimum is a warning, never a
   // failure; no version within 5s or 1 MiB of output makes no claim.
@@ -961,8 +1114,8 @@ const sections = Effect.gen(function* () {
     }
     const options = { timeout: 5000, maxBuffer: 2 ** 20, killGroup: true, keepOutputOnSignal: true };
     const ran = yield* Effect.option(proc.run(hc, ["--version"], { ...options, stdoutEncoding: "latin1" }));
-    const version = Option.isSome(ran) ? hcVersion(ran.value.stdout) : undefined;
-    if (version !== undefined && !resumes(version)) {
+    const version = Option.isSome(ran) ? versionIn(ran.value.stdout) : undefined;
+    if (version !== undefined && !atLeast(version, DESK_HERDR_RESUME_MIN)) {
       yield* log(
         `  warning  installed hc ${version} predates Herdr's own resume: desks come back after a reboot by themselves only on herdr-core ${DESK_HERDR_RESUME_MIN} or newer (else bercail desk restore)`,
       );
@@ -1239,6 +1392,7 @@ const sections = Effect.gen(function* () {
   }
   // herdr-core's folder: an OS whose hc this doctor asks, not Windows yet.
   if (paths.herdrTemplates !== undefined) {
+    yield* deskPi;
     yield* runtime;
     yield* deskRestore;
   }

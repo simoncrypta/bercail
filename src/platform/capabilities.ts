@@ -87,6 +87,9 @@ export interface ProcOptions {
   // the whole group, KILL 100ms after TERM: a probe leaves no helper behind,
   // and one that ignores TERM cannot outlast its timeout.
   readonly killGroup?: boolean;
+  // stdin, stdout and stderr on /dev/null: nothing the child or what it
+  // leaves running prints is read, and none of them holds a pipe of the run's.
+  readonly silent?: boolean;
 }
 
 // A program and its argv, never a shell string: nothing in bercail depends on
@@ -135,6 +138,8 @@ export class Env extends Context.Service<
   Env,
   {
     readonly vars: Effect.Effect<Readonly<Record<string, string>>>;
+    // A native name can be visible to enumeration but lost from the string map.
+    readonly namesIntact: Effect.Effect<boolean>;
   }
 >()("bercail/Env") {}
 

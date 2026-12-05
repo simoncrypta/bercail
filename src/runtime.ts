@@ -32,7 +32,7 @@ const resources: Array<[string, string]> = [
 // writer (O_NONBLOCK) or takes a giant file whole. Anything else is undefined.
 const LIMIT = 4 * 1024 * 1024;
 const unambiguous = (path: string) => isAbsolute(path) && !path.includes("\uFFFD");
-const bounded = (path: string) =>
+export const bounded = (path: string) =>
   Effect.promise(async () => {
     let file: FileHandle | undefined;
     try {

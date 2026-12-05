@@ -441,6 +441,13 @@ describe("doctor", () => {
     }
     return start < 1 || lines[start - 1] !== "" ? lines : [...lines.slice(0, start - 1), ...lines.slice(end)];
   };
+  // doctor_desk_pi's one line, which the cases through run read without: the
+  // shell gets the test's process environment, not its HOME, so none starts.
+  const stringEnv = (vars: Readonly<Record<string, string>>) =>
+    Env.of({ vars: Effect.succeed(vars), namesIntact: Effect.succeed(true) });
+  const UNREACHED = "  unchecked  an interactive shell's pi: this environment cannot reach it unchanged";
+  const DESK_PI =
+    /^  (unchecked  an interactive |warning  an interactive \S+ finds no pi|(ok|warning)  \S+'s first pi )/;
   const run = Console.consoleWith((outer) => {
     const logged: Array<unknown> = [];
     const inner: typeof outer = Object.assign(Object.create(outer), {
@@ -448,7 +455,13 @@ describe("doctor", () => {
     });
     return raw.pipe(
       Effect.provideService(Console.Console, inner),
-      Effect.ensuring(Effect.sync(() => withoutRuntime(logged).forEach((line) => outer.log(line)))),
+      Effect.ensuring(
+        Effect.sync(() =>
+          withoutRuntime(logged)
+            .filter((line) => line !== UNREACHED)
+            .forEach((line) => outer.log(line)),
+        ),
+      ),
     );
   });
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
@@ -2303,10 +2316,7 @@ esac
           ANTHROPIC_MODEL: "kept-model",
           BERCAIL_CANARY: "kept",
         });
-        const doctor = run.pipe(
-          Effect.provideService(Env, Env.of({ vars: Effect.succeed(vars) })),
-          Effect.provide(host(linux, home.env)),
-        );
+        const doctor = run.pipe(Effect.provideService(Env, stringEnv(vars)), Effect.provide(host(linux, home.env)));
         const exit = yield* Effect.exit(doctor);
         const lines = yield* earlier;
         expect(lines.slice(-4)).toEqual([line, EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
@@ -2342,10 +2352,7 @@ esac
         writeFileSync(home.helper, "");
         trap(home.home, home.bin, "claude");
         pinned(home.home, PINS.replace(/^gpt.*\n/m, ""));
-        yield* run.pipe(
-          Effect.provideService(Env, Env.of({ vars: Effect.succeed({ [key]: value }) })),
-          Effect.provide(host(linux, home.env)),
-        );
+        yield* run.pipe(Effect.provideService(Env, stringEnv({ [key]: value })), Effect.provide(host(linux, home.env)));
         // Nor are the logins and models behind the verdicts.
         expect((yield* TestConsole.logLines).slice(-5)).toEqual([
           CLAUDE_NONE,
@@ -3585,10 +3592,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         ];
         for (const vars of picks) {
           yield* Effect.exit(
-            run.pipe(
-              Effect.provideService(Env, Env.of({ vars: Effect.succeed(vars) })),
-              Effect.provide(host(linux, home.env)),
-            ),
+            run.pipe(Effect.provideService(Env, stringEnv(vars)), Effect.provide(host(linux, home.env))),
           );
         }
         const named = (yield* TestConsole.logLines).filter((line) => String(line).startsWith("  outdated  "));
@@ -3623,10 +3627,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       const env = client(BOX, "");
       trap(env.home, env.bin, "hc");
       yield* Effect.flip(
-        run.pipe(
-          Effect.provideService(Env, Env.of({ vars: Effect.succeed({ CHOICE: "�" }) })),
-          Effect.provide(host(linux, env.env)),
-        ),
+        run.pipe(Effect.provideService(Env, stringEnv({ CHOICE: "�" })), Effect.provide(host(linux, env.env))),
       );
       expect((yield* TestConsole.logLines).at(-1)).toBe(
         "  unchecked  backend box: this environment cannot reach hc unchanged",
@@ -3938,6 +3939,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           `  sha256  skills/${name}/SKILL.md source=UNKNOWN installed=${sha256(`${name}\n`)}`;
         const report = [
           LEAD_OK,
+          UNREACHED,
           "",
           RUNTIME,
           `  source revision  ${revision}`,
@@ -3992,18 +3994,370 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       hcSays(join(home.bin, "hc"), "hc 0.1.22\n");
       const state = join(home.home, ".local/state/bercail");
       mkdirSync(state, { recursive: true });
-      const tail = [LEAD_OK, "", RUNTIME, UNAVAILABLE, oldHc("0.1.22"), POSIX_UNCHECKED];
+      const tail = [LEAD_OK, UNREACHED, "", RUNTIME, UNAVAILABLE, oldHc("0.1.22"), POSIX_UNCHECKED];
       // A failure: the runtime folder is a file.
       writeFileSync(join(state, "runtime"), "not a folder\n");
       const failed = yield* resumeRun(home, {}, linux, raw);
-      expect([failed.lines.slice(-6), failed.passed]).toEqual([tail, true]);
+      expect([failed.lines.slice(-7), failed.passed]).toEqual([tail, true]);
       // A defect: a record whose number JSON cannot hold.
       rmSync(join(state, "runtime"));
       mkdirSync(join(state, "runtime"));
       writeFileSync(join(state, "runtime/huge.json"), '{"pid":1e999,"desk":"secret-canary"}');
       const died = yield* resumeRun(home, {}, linux, raw);
-      expect([died.lines.slice(-6), died.passed]).toEqual([tail, true]);
+      expect([died.lines.slice(-7), died.passed]).toEqual([tail, true]);
       expect(died.lines.join("\n")).not.toMatch(/secret-canary|Error/);
+    }),
+  );
+
+  // doctor_desk_pi on a synthetic interactive shell: a `bash -p` script named
+  // NAME that, for -ic, sources HOME's .NAMErc, then runs the command where it
+  // leaves it, each start first noted in its own home's started file, whatever
+  // HOME says. No real rc, Pi, tty or BASH_ENV; setsid and timeout are only
+  // found, and sleep is the host's, for the jobs and helpers that must end.
+  const deskHome = (name = "bash") => {
+    const home = mkdtempSync(join(process.env.HOME!, "desk-pi-"));
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    for (const cmd of ["setsid", "timeout"]) {
+      writeFileSync(join(bin, cmd), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    }
+    symlinkSync(execFileSync("sh", ["-c", "command -v sleep"], { encoding: "utf8" }).trim(), join(bin, "sleep"));
+    const shell = join(home, "shells", name);
+    mkdirSync(dirname(shell));
+    writeFileSync(
+      shell,
+      `#!/bin/bash -p\n: >>"\${0%/*}/../started"\n[ "$1" = -ic ] || exit 9\n. "$HOME/.${name}rc"\neval "$2"\n`,
+      {
+        mode: 0o755,
+      },
+    );
+    return { home, bin, old: join(home, "old"), env: { HOME: home, PATH: bin, SHELL: shell } };
+  };
+  type DeskHome = ReturnType<typeof deskHome>;
+  // A pi at PATH whose --version runs BODY, by default as Pi 0.75 did.
+  const fakePi = (path: string, body = "echo 0.75.5 >&2") => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `#!/bin/bash\n[ "$1" = --version ] || exit 9\n${body}\n`, { mode: 0o755 });
+  };
+  const rc = (h: DeskHome, text: string, name = "bash") => writeFileSync(join(h.home, `.${name}rc`), `${text}\n`);
+  // The old pi, and an rc line that puts it first.
+  const oldFirst = (h: DeskHome, body?: string, line = 'export PATH="$HOME/old:$PATH"', name = "bash") => {
+    fakePi(join(h.old, "pi"), body);
+    rc(h, line, name);
+  };
+  const OLD = `is Pi 0.75.5, older than the ${PI_MIN} bercail needs`;
+  const warned = (name: string, pi: string, folder: string, why = OLD) =>
+    `  warning  ${name}'s first pi ${pi} ${why}; ${folder}, and desks record that pi (put Pi ${PI_MIN} or newer ahead of it)`;
+  // The old pi's warning for the rc line oldFirst writes.
+  const hinted = (h: DeskHome, why = OLD) =>
+    warned("bash", `${h.old}/pi`, `${h.old} is on its PATH (see ${h.home}/.bashrc:1)`, why);
+  const unread = (h: DeskHome, why: string) => `  unchecked  an interactive bash's pi: ${h.env.SHELL} -ic gave ${why}`;
+  // Doctor's desk pi lines with ENV its whole environment, as Config and Env both read it.
+  const deskRun = (env: Record<string, string>) =>
+    Effect.gen(function* () {
+      const before = (yield* TestConsole.logLines).length;
+      const exit = yield* Effect.exit(
+        raw.pipe(Effect.provideService(Env, stringEnv(env)), Effect.provide(host(linux, env))),
+      );
+      const all = (yield* TestConsole.logLines).slice(before).map(String);
+      return { all, lines: all.filter((line) => DESK_PI.test(line)), passed: exit._tag === "Success" };
+    });
+  // Name, the shell's name, what each home gets (and doctor's PATH, if not its own), and the line.
+  const deskCases: ReadonlyArray<[string, string, (h: DeskHome) => string | void, (h: DeskHome) => string]> = [
+    [
+      "an rc line that puts an old Pi first: names the pi, its version, its folder and the line",
+      "bash",
+      (h) => oldFirst(h, undefined, 'export PATH="$HOME/bin:$PATH"\nexport PATH="$HOME/old:$PATH"\n  # $HOME/old PATH'),
+      (h) => warned("bash", `${h.old}/pi`, `${h.old} is on its PATH (see ${h.home}/.bashrc:2)`),
+    ],
+    [
+      "an old Pi on doctor's own PATH: its folder, and no line where zsh's rc names it without PATH",
+      "zsh",
+      (h) => oldFirst(h, undefined, "path=($HOME/old $path)", "zsh") ?? `${h.old}:${h.bin}`,
+      (h) => warned("zsh", `${h.old}/pi`, `${h.old} is on its PATH`),
+    ],
+    [
+      "zsh's rc line names the old Pi's folder under ${HOME}",
+      "zsh",
+      (h) => oldFirst(h, undefined, 'export PATH="${HOME}/old:$PATH"', "zsh"),
+      (h) => warned("zsh", `${h.old}/pi`, `${h.old} is on its PATH (see ${h.home}/.zshrc:1)`),
+    ],
+    [
+      "fish reads no ~/.fishrc: no line from it",
+      "fish",
+      (h) => oldFirst(h, undefined, undefined, "fish"),
+      (h) => warned("fish", `${h.old}/pi`, `${h.old} is on its PATH`),
+    ],
+    [
+      "the pi is found and asked from the folder the rc leaves, not doctor's",
+      "bash",
+      (h) => {
+        fakePi(join(h.home, "work/bin/pi"), '[ "$PWD" = "$HOME/work" ] && echo 0.75.5');
+        rc(h, 'cd "$HOME/work"\nexport PATH="bin:$PATH"');
+      },
+      (h) => warned("bash", `${h.home}/work/bin/pi`, `${h.home}/work/bin is on its PATH`),
+    ],
+    [
+      "the pi is asked in the environment the rc exports, its functions no stand-in for the file or bash's builtins",
+      "bash",
+      (h) =>
+        oldFirst(
+          h,
+          'echo "${FAKE_PI_VERSION:-99.0.0}"',
+          'export PATH="$HOME/old:$PATH" FAKE_PI_VERSION=0.75.5\npi() { :; }\nprintf() { :; }\nread() { :; }\ntype() { :; }\nexport -f pi printf read type',
+        ),
+      (h) => hinted(h),
+    ],
+    [
+      "a pi that fails on --version",
+      "bash",
+      (h) => oldFirst(h, "echo 99.0.0; exit 3"),
+      (h) => hinted(h, "fails on --version"),
+    ],
+    [
+      "a pi whose --version gives no x.y.z word",
+      "bash",
+      (h) => oldFirst(h, "echo 'pi 99.0' 'v1.2.3-dev'"),
+      (h) => hinted(h, "gives no version for --version"),
+    ],
+    [
+      "a version among NULs, which are dropped and not counted against the 64 KiB",
+      "bash",
+      (h) => oldFirst(h, "printf '\\0%.0s' {1..70000}; printf 'v0.\\0%s\\n' 75.5"),
+      (h) => hinted(h),
+    ],
+    [
+      "a --version past 64 KiB is no answer doctor reads",
+      "bash",
+      (h) => oldFirst(h, "for i in {1..1100}; do printf '%064d' 0; done; echo 99.0.0"),
+      (h) => unread(h, "an answer doctor cannot read"),
+    ],
+    [
+      "a pi path with a line break in it is no answer doctor prints",
+      "bash",
+      (h) => {
+        fakePi(join(h.home, "a\n  ok  forged/pi"));
+        rc(h, 'export PATH="$HOME/a\n  ok  forged:$PATH"');
+      },
+      (h) => unread(h, "an answer doctor cannot read"),
+    ],
+    [
+      "a shell that finds no pi: desks started from it have none",
+      "bash",
+      (h) => rc(h, 'PATH="$HOME/empty"'),
+      () => "  warning  an interactive bash finds no pi: a desk started from it has none",
+    ],
+    [
+      "bytes after an empty path are no answer, not a missing pi",
+      "bash",
+      (h) => rc(h, 'export DESK_PI_PROBE=\'printf "\\0  ok  forged" >"$DESK_PI_PROBE_TO"\''),
+      (h) => unread(h, "no answer within 10 s"),
+    ],
+    ...[String.raw`printf '99.\0%s' '0.0'`, "printf '99.0.0%65531s' ''"].map(
+      (write): [string, string, (h: DeskHome) => void, (h: DeskHome) => string] => [
+        `a completed answer rejects malformed version bytes: ${write}`,
+        "bash",
+        (h) => rc(h, String.raw`{ printf '/fixture/pi\0%s\0' 0; ${write}; } >"$DESK_PI_PROBE_TO"; exit 0`),
+        (h) => unread(h, "an answer doctor cannot read"),
+      ],
+    ),
+    [
+      "a failed probe cannot certify a partial version record",
+      "bash",
+      (h) => rc(h, "printf '/fixture/pi\\0%s\\0%s' 0 99.0.0 >\"$DESK_PI_PROBE_TO\"; exit 7"),
+      (h) => unread(h, "no answer within 10 s"),
+    ],
+    [
+      "the rc's own output, however long, is never read or shown",
+      "bash",
+      (h) => {
+        fakePi(join(h.home, "new/pi"), "echo 99.0.0");
+        rc(
+          h,
+          'echo "  ok  bash\'s first pi /forged (desks record it)"\nfor i in {1..3000}; do echo chatter-chatter-chatter-chatter; echo chatter >&2; done\nexport PATH="$HOME/new:$PATH"',
+        );
+      },
+      (h) => `  ok  bash's first pi ${h.home}/new/pi (desks record it)`,
+    ],
+  ];
+
+  for (const [title, name, arrange, line] of deskCases) {
+    linuxOnly(`desk pi: ${title}`, () =>
+      Effect.gen(function* () {
+        const h = deskHome(name);
+        const path = arrange(h);
+        const { lines, all } = yield* deskRun({ ...h.env, ...(path ? { PATH: path } : {}) });
+        expect(lines).toEqual([line(h)]);
+        expect(all.join("\n")).not.toMatch(/forged|chatter/);
+      }),
+    );
+  }
+
+  linuxOnly("desk pi: the shell inherits the environment after cd to HOME; the probe skips BASH_ENV", () =>
+    Effect.gen(function* () {
+      const h = deskHome();
+      // Exits a bash that reads it with -c, which only the probe has.
+      writeFileSync(join(h.home, "env.sh"), '[ -z "$BASH_EXECUTION_STRING" ] || exit 7\n');
+      oldFirst(
+        h,
+        undefined,
+        'export PATH="$HOME/old:$PATH"\nmapfile -d "" -t e </proc/$$/environ; printf "%s\\0" "${e[@]}" >"$HOME/environ"',
+      );
+      const env = {
+        ...h.env,
+        BASH_ENV: join(h.home, "env.sh"),
+        "BASH_FUNC_printf%%": "() { echo forged; }",
+        "BASH_FUNC_type%%": "() { echo forged; }",
+        SHELLOPTS: "errexit:nounset",
+        IFS: ":",
+        OLDPWD: "/gone",
+        PS1: "forged$ ",
+        "odd name": "kept",
+        PWD: "/elsewhere",
+      };
+      expect((yield* deskRun(env)).lines).toEqual([hinted(h)]);
+      const got = readFileSync(join(h.home, "environ"), "utf8").split("\0").slice(0, -1);
+      const {
+        DESK_PI_PROBE: _,
+        DESK_PI_PROBE_TO: __,
+        ...rest
+      } = Object.fromEntries(
+        got.map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)]),
+      );
+      expect(rest).toEqual({ ...env, PWD: h.home, OLDPWD: process.cwd() });
+    }),
+  );
+
+  linuxOnly(
+    "desk pi: runs no shell for an environment it cannot pass on unchanged, or without setsid and timeout",
+    () =>
+      Effect.gen(function* () {
+        const h = deskHome();
+        rc(h, "");
+        mkdirSync(join(h.old, "inner"), { recursive: true });
+        symlinkSync(join(h.old, "inner"), join(h.home, "link"));
+        for (const env of [
+          { ...h.env, SHELL: `${h.env.SHELL}\n  ok  forged` },
+          { ...h.env, HOME: `${h.home}‮` },
+          { ...h.env, PATH: `~/bin:${h.bin}` },
+          { ...h.env, OTHER: "�" },
+          // The kernel's .. and cd's differ past a link; a relative or untidy HOME, cd's PWD.
+          ...[`${h.home}/link/..`, `${h.home}/.`, `${h.home}/`, "home"].map((HOME) => ({ ...h.env, HOME })),
+        ]) {
+          expect((yield* deskRun(env)).lines).toEqual([UNREACHED]);
+        }
+        // Config and Env must agree: the shell would get the process's own.
+        yield* Effect.exit(
+          raw.pipe(
+            Effect.provideService(Env, stringEnv({ ...h.env, HOME: h.bin })),
+            Effect.provide(host(linux, h.env)),
+          ),
+        );
+        expect((yield* TestConsole.logLines).filter((line) => DESK_PI.test(String(line))).at(-1)).toBe(UNREACHED);
+        rmSync(join(h.bin, "setsid"));
+        expect((yield* deskRun(h.env)).lines).toEqual([
+          "  unchecked  an interactive bash's pi: starting one off the terminal needs setsid and timeout",
+        ]);
+        expect(existsSync(join(h.home, "started"))).toBe(false);
+      }),
+  );
+
+  linuxOnly("desk pi: an environment name Node cannot forward never reaches a shell", () =>
+    Effect.sync(() => {
+      const h = deskHome();
+      oldFirst(h);
+      const result = spawnSync(
+        "/bin/bash",
+        [
+          "--norc",
+          "-p",
+          "-c",
+          String.raw`exec /usr/bin/env $'LOCAL_FIXTURE_\xff=1' "$@"`,
+          "bash",
+          process.execPath,
+          join(import.meta.dirname, "../src/main.ts"),
+          "doctor",
+        ],
+        { cwd: h.home, env: h.env, encoding: "utf8", timeout: 15000 },
+      );
+      expect(result.stdout.split("\n")).toContain(UNREACHED);
+      expect(existsSync(join(h.home, "started"))).toBe(false);
+    }),
+  );
+
+  linuxOnly("desk pi: a temporary folder it cannot make is no answer, and doctor goes on", () =>
+    Effect.gen(function* () {
+      const h = deskHome();
+      rc(h, "");
+      vi.stubEnv("TMPDIR", join(h.home, "missing"));
+      const { lines, all } = yield* deskRun(h.env);
+      expect(lines).toEqual([unread(h, "no answer within 10 s")]);
+      expect(all[all.indexOf(lines[0]!) + 2]).toBe(RUNTIME);
+      expect(existsSync(join(h.home, "started"))).toBe(false);
+    }),
+  );
+
+  // Whether each PID in FILE has ended, a zombie's parent given a moment to reap it.
+  const ended = (file: string) =>
+    readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((pid) => {
+        for (let i = 0; i < 50; i++) {
+          try {
+            process.kill(Number(pid), 0);
+          } catch {
+            return true;
+          }
+          execFileSync("sleep", ["0.02"]);
+        }
+        return false;
+      });
+
+  linuxOnly("desk pi: neither the rc's jobs nor Pi's helpers hold doctor or outlive it, and none has a terminal", () =>
+    Effect.gen(function* () {
+      const h = deskHome();
+      // A helper that ignores TERM, its output elsewhere so it holds nothing.
+      fakePi(
+        join(h.home, "new/pi"),
+        "(trap '' TERM; exec sleep 30) >/dev/null 2>&1 & echo $! >>\"$HOME/pids\"; echo 99.0.0",
+      );
+      const tty =
+        'for fd in 0 1 2; do [ -t "$fd" ] && echo "$fd" >>"$HOME/tty"; done; (: </dev/tty) 2>/dev/null && echo ctty >>"$HOME/tty"';
+      rc(h, `${tty}\nsleep 30 & echo $! >>"$HOME/pids"\nexport PATH="$HOME/new:$PATH"`);
+      const started = Date.now();
+      expect((yield* deskRun(h.env)).lines).toEqual([`  ok  bash's first pi ${h.home}/new/pi (desks record it)`]);
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect([existsSync(join(h.home, "started")), existsSync(join(h.home, "tty"))]).toEqual([true, false]);
+      expect(ended(join(h.home, "pids"))).toEqual([true, true]);
+    }),
+  );
+
+  it.live.skipIf(process.platform !== "linux")("desk pi: an interrupted doctor ends the shell and its jobs", () =>
+    Effect.gen(function* () {
+      const h = deskHome();
+      rc(h, 'sleep 30 & echo $! >>"$HOME/pids"; wait');
+      const run = deskRun(h.env).pipe(Effect.provide(TestConsole.layer), Effect.timeoutOption("1500 millis"));
+      expect(Option.isNone(yield* run)).toBe(true);
+      expect(ended(join(h.home, "pids"))).toEqual([true]);
+    }),
+  );
+
+  linuxOnly("desk pi: an old Pi's warning leaves a passing doctor passing, between bstack and runtime", () =>
+    Effect.gen(function* () {
+      const home = healthyHome();
+      writeFileSync(home.helper, "");
+      const h = deskHome("zsh");
+      cpSync(h.bin, home.bin, { recursive: true });
+      fakePi(join(home.home, "old/pi"));
+      writeFileSync(join(home.home, ".zshrc"), '# >>> bercail\nexport PATH="$HOME/old:$PATH"\n');
+      const { all, passed } = yield* deskRun({ ...home.env, SHELL: h.env.SHELL });
+      const warning = warned(
+        "zsh",
+        `${home.home}/old/pi`,
+        `${home.home}/old is on its PATH (see ${home.home}/.zshrc:2)`,
+      );
+      expect([all.slice(all.indexOf(LEAD_OK), all.indexOf(RUNTIME)), passed]).toEqual([[LEAD_OK, warning, ""], true]);
     }),
   );
 

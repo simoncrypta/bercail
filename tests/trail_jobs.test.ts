@@ -324,7 +324,7 @@ const host = () => {
     proc,
     processes,
     machine,
-    Layer.succeed(Env, Env.of({ vars: Effect.sync(env) })),
+    Layer.succeed(Env, Env.of({ vars: Effect.sync(env), namesIntact: Effect.succeed(true) })),
     PathsPosix,
   ).pipe(
     Layer.provideMerge(NodeServices.layer),
