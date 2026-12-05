@@ -63,11 +63,6 @@ import {
 
 const NAME = "bercail-shep";
 const ROLE = "shep";
-// Asked of and run in herdr-core's environment (hc exec, hc run), which may lack the
-// login shell's PATH (mise, ~/.local/bin). `bercail shep run` keeps the message
-// of a Pi that fails on screen until Enter; quitting normally closes the terminal.
-const BERCAIL_PATH = 'command -v bercail >/dev/null || PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"';
-const SHEP_RUN = `${BERCAIL_PATH}; exec bercail shep run`;
 const KEY = "Ctrl+Shift+H";
 const CONFIG = "/.config/bercail/config.toml";
 
@@ -85,6 +80,66 @@ export function backendOf(text) {
   return null;
 }
 
+// herdr-core runs a program with the login shell's PATH, which may lack ~/.local/bin
+// and mise's shims (bercail puts them in ~/.bashrc or ~/.zshrc): env -S puts them
+// first on that machine, as bash -lc once did, with no shell.
+export const ON_PATH = ["/usr/bin/env", "-S", "PATH=${HOME}/.local/bin:${HOME}/.local/share/mise/shims:${PATH}"];
+const launchers = new Map();
+
+// ARGV on machine ON (null: here) through hc exec: in the core's environment, which
+// the terminals hc run starts get too. Herdr's own exec here has the app's, which may
+// differ. hc passes the program's output and exit code through.
+export function coreExec(argv, on = null, timeout = 30000) {
+  const secs = String(Math.ceil(timeout / 1000));
+  return exec("hc", ["exec", ...(on ? ["--on", on] : []), "--timeout", secs, "--", ...argv], {
+    timeout: timeout + 5000,
+  });
+}
+
+// hc's own error ({kind, message}) when coreExec could not start ARGV or reach ON, else null.
+export function hcError(r) {
+  try {
+    return (r.code !== 0 && JSON.parse(r.stderr).error) || null;
+  } catch {
+    return null;
+  }
+}
+
+// How to start bercail on a machine (null: here), asked once it is found: its argv,
+// or null when it is not there. Rejects with hc's error when the machine can't be asked.
+export function bercailArgv(on = null) {
+  if (!launchers.has(on)) {
+    const found = (async () => {
+      const bare = hcError(await coreExec(["bercail", "version"], on));
+      if (!bare) return ["bercail"];
+      if (bare.kind !== "spawn_failed") throw new Error(bare.message);
+      const r = await coreExec([...ON_PATH, "bercail", "version"], on);
+      const viaEnv = hcError(r);
+      if (viaEnv && viaEnv.kind !== "spawn_failed") throw new Error(viaEnv.message);
+      // No env (Windows), env failing (125), or no bercail it can run (126, 127).
+      return !viaEnv && r.code < 125 ? [...ON_PATH, "bercail"] : null;
+    })();
+    launchers.set(on, found);
+    // A miss, or a machine that did not answer, is asked again next time.
+    found.then((argv) => argv || launchers.delete(on)).catch(() => launchers.delete(on));
+  }
+  return launchers.get(on);
+}
+
+async function launcher(on) {
+  const argv = await bercailArgv(on);
+  if (!argv) throw new Error(`bercail is not installed${on ? ` on ${on}` : ""}`);
+  return argv;
+}
+
+// bercail ARGS where it runs, in the core's environment. Rejects with hc's error.
+async function bercail(args, { on, timeout }) {
+  const r = await coreExec([...(await launcher(on)), ...args], on, timeout);
+  const e = hcError(r);
+  if (e) throw new Error(e.message);
+  return r;
+}
+
 // Ids across machines: a terminal on box is box/t3 here, and the labels written there
 // name ids as box does (sp1 there is box/sp1 here).
 export const machineOf = (address) => (address?.includes("/") ? address.slice(0, address.indexOf("/")) : null);
@@ -93,15 +148,9 @@ export const qualify = (raw, machine) => (machine && raw ? `${machine}/${raw}` :
 // (a click or a key in the panel) is recorded by `question answer`, which checks the
 // question live first: a local record, not proof of who picked (docs/shep.md,
 // "Answering"). Discuss runs `bercail shep discuss` in a dialog; closing it tells Shep.
-const PANEL = `${BERCAIL_PATH}; exec bercail shep question panel`;
-const ANSWER = `${BERCAIL_PATH}; exec bercail shep question answer <<<"$1"`;
-const DISCUSS = `${BERCAIL_PATH}; exec bercail shep discuss "$1"`;
-const CLOSED = `${BERCAIL_PATH}; exec bercail shep question closed "$1" "$2"`;
 const PANEL_ID = "shep-decisions";
 // The Routines panel reads the routines, and Ask Shep writes the person's request into
 // Shep's inbox, both through bercail where it runs (docs/routines.md).
-const ROUTINES = `${BERCAIL_PATH}; exec bercail routine list --json`;
-const ASK = `${BERCAIL_PATH}; exec bercail routine ask "$1" <<<"$2"`;
 const ROUTINES_ID = "shep-routines";
 // The Routines list's item for the open Ask Shep field: its own item, so the list can scroll
 // to the field itself and not to the top of a card taller than the list.
@@ -341,7 +390,7 @@ export function loadDecisions() {
   }
   // Shep's ledger is where bercail runs: on the backend when there is one.
   D.loading = readBackend()
-    .then(() => exec("bash", ["-lc", PANEL], { timeout: 60000, on: S.backend }))
+    .then(() => bercail(["shep", "question", "panel"], { timeout: 60000, on: S.backend }))
     .then((r) => {
       if (r.code !== 0) throw new Error(r.stderr.trim() || `bercail shep question panel exited ${r.code}`);
       D.view = JSON.parse(r.stdout);
@@ -637,10 +686,10 @@ async function openDiscuss(card) {
       `bercail.role=${DISCUSS_ROLE}`,
       "--label",
       `bercail.question=${card.token}`,
-      "bash",
-      "-lc",
-      DISCUSS,
-      NAME,
+      "--",
+      ...(await launcher(S.backend)),
+      "shep",
+      "discuss",
       card.token,
     ]);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `hc run exited ${r.code}`);
@@ -663,7 +712,7 @@ const zoom = () => Number(settings().zoom) || 1;
 // The routines are where bercail runs: on the backend when there is one.
 function loadRoutines() {
   R.loading ??= readBackend()
-    .then(() => exec("bash", ["-lc", ROUTINES], { timeout: 30000, on: S.backend }))
+    .then(() => bercail(["routine", "list", "--json"], { timeout: 30000, on: S.backend }))
     .then((r) => {
       if (r.code !== 0) throw new Error(r.stderr.trim() || `bercail routine list exited ${r.code}`);
       R.view = JSON.parse(r.stdout);
@@ -765,20 +814,10 @@ function routinesLook(list) {
 
 function checkBercail() {
   S.check ??= readBackend()
-    .then(() =>
-      exec("hc", [
-        "exec",
-        ...(S.backend ? ["--on", S.backend] : []),
-        "bash",
-        "-lc",
-        `${BERCAIL_PATH}; command -v bercail`,
-      ]),
-    )
-    .then((r) => {
-      S.found = r.code === 0;
-      // hc's own error (an unknown machine, one that is away), not bercail missing.
-      const hcError = !S.found && r.stderr.trim().startsWith('{"error"') && JSON.parse(r.stderr).error?.message;
-      S.checkError = hcError || null;
+    .then(() => bercailArgv(S.backend))
+    .then((argv) => {
+      S.found = Boolean(argv);
+      S.checkError = null;
     })
     .catch((e) => {
       S.found = false;
@@ -813,9 +852,12 @@ async function startShep() {
       ...(S.backend ? ["--on", S.backend] : ["--cwd", home()]),
       "--label",
       `bercail.role=${ROLE}`,
-      "bash",
-      "-lc",
-      SHEP_RUN,
+      // It keeps the message of a Pi that fails on screen until Enter; quitting
+      // normally closes the terminal.
+      "--",
+      ...(await launcher(S.backend)),
+      "shep",
+      "run",
     ]);
     if (r.code !== 0 && !/"name_taken"/.test(r.stderr + r.stdout)) throw new Error((r.stderr || r.stdout).trim());
   } catch (e) {
@@ -1424,7 +1466,7 @@ export default class BercailShep extends View {
       let r;
       try {
         r = await readBackend().then(() =>
-          exec("bash", ["-lc", ASK, NAME, a.name, text], { timeout: 30000, on: S.backend }),
+          bercail(["routine", "ask", a.name, text], { timeout: 30000, on: S.backend }),
         );
       } catch (e) {
         r = { code: 1, stdout: "", stderr: String(e?.message ?? e) };
@@ -1873,7 +1915,7 @@ export default class BercailShep extends View {
       let r;
       try {
         r = await readBackend().then(() =>
-          exec("bash", ["-lc", ANSWER, NAME, input], { timeout: 60000, on: S.backend }),
+          bercail(["shep", "question", "answer", input], { timeout: 60000, on: S.backend }),
         );
       } catch (e) {
         r = { code: 1, stdout: "", stderr: String(e?.message ?? e) };
@@ -2107,7 +2149,7 @@ export default class BercailShep extends View {
     const { terminal, token, opening } = props() ?? {};
     await readBackend();
     exec("hc", ["kill", terminal], { timeout: 10000 }).catch(() => {});
-    exec("bash", ["-lc", CLOSED, NAME, token, opening], { timeout: 30000, on: S.backend }).catch(() => {});
+    bercail(["shep", "question", "closed", token, opening], { timeout: 30000, on: S.backend }).catch(() => {});
     this.restoreFocus();
   }
 }

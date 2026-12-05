@@ -275,11 +275,10 @@ is which of `shep` and `work` is hidden.
   - `nav` (default): the Shep row. It is always shown, so it holds the logic:
     on its first render of the app session (a flag on `globalThis`, which a
     mod reload keeps) it shows the Shep view; once `terminals()` lists
-    anything it starts Shep: `hc exec bash -lc 'command -v bercail'`, then
-    `hc run --bg --json --no-parent --no-notify --rm --name bercail-shep
-    --cwd <home> --label bercail.role=shep bash -lc <PATH fallback; exec
-    bercail shep run>` (hc refuses a second live `bercail-shep`:
-    `name_taken` is no error). On every render it
+    anything it starts Shep: it finds bercail (see Watch out), then `hc run --bg
+    --json --no-parent --no-notify --rm --name bercail-shep --cwd <home>
+    --label bercail.role=shep -- bercail shep run` (hc refuses a second live
+    `bercail-shep`: `name_taken` is no error). On every render it
     adds Shep's block to `shep-stack` with `layout.set` (once per terminal,
     already active), selects it, or drops it when Shep ends, and moves the
     keyboard: `pane.focus {terminal: <Shep>}` in the Shep view when it is in
@@ -291,10 +290,10 @@ is which of `shep` and `work` is hidden.
     and the keyboard is back in the space.
   - `header`, `empty`: the Shep column's bar and placeholder.
   - `decisions`, `discuss`: the Decisions panel and a Discuss dialog's bar.
-  - `routines`: the Routines panel. It reads `bash -lc 'bercail routine list
-    --json'` (on the backend when set) when the header's toggle opens it and
-    every 30 s while shown; Ask Shep runs `bash -lc 'bercail routine ask "$1"
-    <<<"$2"'` with the routine and the person's words. Nothing else.
+  - `routines`: the Routines panel. It reads `bercail routine list --json`
+    (on the backend when set) when the header's toggle opens it and every
+    30 s while shown; Ask Shep runs `bercail routine ask <routine> <the
+    person's words>`. Nothing else.
   - `modal`: the bar of an agent dialog, `props: {terminal, back}`.
 - Agent dialogs: `openOverlay({kind: "dialog", width: 0.86, height: 0.86,
   layout: {type: "column", children: [{size: {px: 34}, content: {mod:
@@ -385,6 +384,15 @@ is which of `shep` and `work` is hidden.
 
 ## Watch out
 
+- The Shep mod starts bercail with no shell, and always through the core
+  (`hc exec`, `hc run`): Herdr's own `exec` here has the app's PATH, which
+  may differ from the core's. herdr-core gives a program the login shell's
+  PATH, which may lack `~/.local/bin` and mise's shims (bercail's PATH line
+  is in `~/.bashrc` or `~/.zshrc`). So bercail is found once per machine:
+  `bercail version`, and when hc can't start it, the same after
+  `/usr/bin/env -S
+  'PATH=${HOME}/.local/bin:${HOME}/.local/share/mise/shims:${PATH}'`, which
+  env expands there. Every bercail call and `hc run` uses the argv that worked.
 - `layout.set` writes the whole tree: a `layout.show`/`layout.hide` sent in the
   same moment is undone. The Shep row writes a view it has just asked for
   into the tree it sets.

@@ -85,8 +85,24 @@ const PANES = [
 // An element's text children.
 const strings = (e: El) => e.kids.filter((k): k is string => typeof k === "string");
 
-// hc exec finds bercail; hc run starts.
+// bercail is found; hc run starts.
 const okExec = (..._args: any[]) => ({ code: 0, stdout: "", stderr: "" });
+// What an hc exec ran (the words after --), and where: the mods run bercail in the core's
+// environment.
+const coreArgv = (e: any[]) => (e[0] === "hc" && e[1] === "exec" ? e.slice(e.indexOf("--") + 1) : []);
+const coreOn = (e: any[]) => (e.includes("--on") ? e[e.indexOf("--on") + 1] : null);
+// hc's answer when it can't start a program.
+const spawnFailed = (what: string) => ({
+  code: 1,
+  stdout: "",
+  stderr: `{"error":{"kind":"spawn_failed","message":"cannot start ${what}"}}`,
+});
+// No bercail on the core's PATH (hc can't start it), nor on the one env -S gives (127).
+const noBercail = (cmd: string, args: string[] = []) => {
+  const [program] = coreArgv([cmd, ...args]);
+  if (program === "bercail") return spawnFailed("bercail");
+  return { code: program === "/usr/bin/env" ? 127 : 0, stdout: "", stderr: "" };
+};
 function setup(state: Partial<HerdrState> = {}) {
   herdr = setHerdr({
     layout: structuredClone(shipped),
@@ -151,13 +167,18 @@ const PANEL_VIEW = {
     }),
   ],
 };
-// bash -lc SCRIPT bercail-shep ARGS: the panel answers with the view; anything else succeeds.
+// What a bercail call ran, as words: "shep question panel", or "" for anything else.
+const said = (e: any[]) => {
+  const [program, ...args] = coreArgv(e);
+  return program === "bercail" ? args.join(" ") : "";
+};
+// The panel answers with the view; anything else succeeds.
 const panelExec =
   (view: any, answer: any = { accepted: true }) =>
   (cmd: any, args: any) =>
-    cmd === "bash" && /question panel/.test(args[1])
+    said([cmd, ...args]) === "shep question panel"
       ? { code: 0, stdout: JSON.stringify(view), stderr: "" }
-      : cmd === "bash" && /question answer/.test(args[1])
+      : said([cmd, ...args]).startsWith("shep question answer ")
         ? { code: 0, stdout: JSON.stringify(answer), stderr: "" }
         : cmd === "hc" && args[0] === "run"
           ? { code: 0, stdout: '{"address":"t30","state":"live"}', stderr: "" }
@@ -233,16 +254,16 @@ const ROUTINES_VIEW = {
     }),
   ],
 };
-// bash -lc SCRIPT bercail-shep ARGS: the routines' list, an ask (ok unless told to fail), else success.
+// The routines' list, an ask (ok unless told to fail), else success.
 const routinesExec =
   (view: any, ask = { code: 0, stdout: "cleanup: your request is in Shep's inbox\n", stderr: "" }) =>
   (cmd: any, args: any) =>
-    cmd === "bash" && /routine list --json/.test(args[1])
+    said([cmd, ...args]) === "routine list --json"
       ? { code: 0, stdout: JSON.stringify(view), stderr: "" }
-      : cmd === "bash" && /routine ask/.test(args[1])
+      : said([cmd, ...args]).startsWith("routine ask ")
         ? ask
         : okExec();
-const asks = () => herdr.execs.filter((e) => /routine ask/.test(e[2] ?? ""));
+const asks = () => herdr.execs.filter((e) => said(e).startsWith("routine ask "));
 const L = () => (herdr.list ??= { y: 0, view: 1000, heights: {}, laid: [] });
 // A frame: the panel renders, then Herdr lays out its cards (100 px each unless the test
 // gives a card's height in herdr.list.heights, each title and prompt 40 px) and
@@ -298,7 +319,8 @@ const press = (d: any, ...keys: string[]) => {
 };
 // What clicks on the cards: their choices and buttons, not a card itself (a click on it chooses it).
 const clicks = () => herdr.els.filter((e) => e.on.on_click && !/^decision-Q\d+@\d+$/.test(e.id!)).map((e) => e.id);
-const answers = () => herdr.execs.filter((e) => /question answer/.test(e[2] ?? "")).map((e) => JSON.parse(e[4]));
+const answers = () =>
+  herdr.execs.filter((e) => said(e).startsWith("shep question answer ")).map((e) => JSON.parse(coreArgv(e)[4]));
 const texts = () => herdr.els.flatMap(strings);
 const copy = (role: string) => {
   herdr.props = { role };
@@ -338,9 +360,12 @@ it("launch shows the Shep view and starts Shep once, after the core lists termin
     expect(argv, `hc run lacks ${a}: ${argv}`).toContain(a);
   }
   expect(/--token|--password|--url/.test(argv.join(" ")), "Shep passes credentials").toBeFalsy();
-  const script = argv[argv.indexOf("-lc") + 1];
-  expect(script, "Shep runs bercail shep run").toMatch(/exec bercail shep run$/);
-  expect(argv.at(-1), "the script is hc run's command").toBe(script);
+  expect(argv.slice(argv.indexOf("--")), "Shep runs bercail shep run, with no shell").toEqual([
+    "--",
+    "bercail",
+    "shep",
+    "run",
+  ]);
   herdr.layout = withView(herdr.layout, "space");
   herdr.execs = [];
   v = nav();
@@ -352,9 +377,11 @@ it("launch shows the Shep view and starts Shep once, after the core lists termin
 });
 
 it("one Shep: a live one is reused, a racing start is quiet, no bercail starts nothing", async () => {
-  // A live Shep is found by its label: no second start. A start that races one the list
-  // doesn't show yet (hc: name_taken) is no error. Missing bercail starts nothing.
+  // Missing bercail starts nothing: neither bercail nor env's PATH finds it (first, as
+  // a found bercail is kept). A live Shep is found by its label: no second start. A start
+  // that races one the list doesn't show yet (hc: name_taken) is no error.
   for (const [label, state, wantRun, wantNote] of [
+    ["missing", { exec: noBercail }, false, false],
     ["live", { terminals: [SHEP("t9")] }, false, false],
     [
       "name_taken",
@@ -363,12 +390,6 @@ it("one Shep: a live one is reused, a racing start is quiet, no bercail starts n
           a[0] === "run" ? { code: 1, stdout: "", stderr: '{"error":{"kind":"name_taken"}}' } : okExec(c, a),
       },
       true,
-      false,
-    ],
-    [
-      "missing",
-      { exec: (_c: any, a: any) => ({ code: a[0] === "exec" ? 1 : 0, stdout: "", stderr: "" }) },
-      false,
       false,
     ],
   ] as [string, Partial<HerdrState>, boolean, boolean][]) {
@@ -392,8 +413,8 @@ it("Start Shep runs bercail shep run (Pi), with no runtime choice", async () => 
   v.sync();
   await tick();
   const launched = runs()[0];
-  const script = launched[launched.indexOf("-lc") + 1];
-  expect(script.endsWith("exec bercail shep run"), "launch script").toBeTruthy();
+  const command = launched.slice(launched.indexOf("--"));
+  expect(command, "launch command").toEqual(["--", "bercail", "shep", "run"]);
   firstCopy();
   setup({ terminals: [{ address: "t1", state: "live", labels: {} }], props: { role: "empty" } });
   const empty = new Shep();
@@ -408,7 +429,7 @@ it("Start Shep runs bercail shep run (Pi), with no runtime choice", async () => 
   expect(texts(), "the stopped view").toContain("Runs Shep on Pi, in its own session.");
   herdr.els.find((e) => e.id === "shep-start").on.on_click(null, cx);
   await tick();
-  expect(runs().at(-1)?.at(-1), "Start Shep's command").toBe(script);
+  expect(runs().at(-1)?.slice(-4), "Start Shep's command").toEqual(command);
 });
 
 it("with a backend, Shep is looked for and started on it, in its home", async () => {
@@ -421,8 +442,12 @@ it("with a backend, Shep is looked for and started on it, in its home", async ()
   v = nav();
   v.sync();
   for (let i = 0; i < 4; i++) await tick();
-  const probe = herdr.execs.find((e) => e[1] === "exec");
-  expect(probe?.slice(0, 5), "bercail is looked for on box").toEqual(["hc", "exec", "--on", "box", "bash"]);
+  const probe = herdr.execs.find((e) => coreArgv(e)[0] === "bercail");
+  expect([coreArgv(probe), coreOn(probe), probe?.on], "bercail is looked for on box, by its core").toEqual([
+    ["bercail", "version"],
+    "box",
+    null,
+  ]);
   const argv = runs()[0] ?? [];
   expect(argv[argv.indexOf("--on") + 1], "Shep must start on box").toBe("box");
   expect(argv, "no --cwd from this computer").not.toContain("--cwd");
@@ -432,18 +457,54 @@ it("with a backend, Shep is looked for and started on it, in its home", async ()
   v.sync();
   for (let i = 0; i < 4; i++) await tick();
   expect(runs(), "box's Shep is live").toHaveLength(0);
-  // box answers that it has no bercail: the view says where it looked.
+});
+
+it("a backend with no bercail, or one that is away, says so in the view, and starts nothing", async () => {
+  const BOX = { "/home/me/.config/bercail/config.toml": '[herdr]\nbackend = "box"\n' };
+  const away = () => ({
+    code: 4,
+    stdout: "",
+    stderr: '{"error":{"kind":"machine_away","message":"box is unreachable"}}',
+  });
+  for (const [exec, error] of [
+    [noBercail, null],
+    [away, "box is unreachable"],
+  ] as const) {
+    firstCopy();
+    setup({ files: BOX, terminals: [], props: { role: "empty" }, exec });
+    const empty = new Shep();
+    empty.init({}, cx);
+    for (let i = 0; i < 4; i++) await tick();
+    herdr.els.length = 0;
+    empty.render(cx);
+    expect(texts(), "the missing view must name box").toContain("bercail is not installed on box");
+    expect(texts().includes("box is unreachable"), "the view shows why it could not ask").toBe(Boolean(error));
+    expect(runs(), "nothing started").toEqual([]);
+  }
+});
+
+it("a bercail off the core's PATH starts through env -S, with ~/.local/bin and mise's shims first", async () => {
+  // A login shell that never reads ~/.bashrc: bercail is not on the core's PATH, though
+  // the app's has it. env finds it on the PATH it is given, there; no shell parses that
+  // string. Shep and the panels go where hc run goes, never by the app's PATH.
+  const viaEnv = (cmd: string, args: string[]) =>
+    coreArgv([cmd, ...args])[0] === "bercail" ? spawnFailed("bercail") : okExec(cmd, args);
   firstCopy();
-  setup({ files: BOX, terminals: [], props: { role: "empty" }, exec: () => ({ code: 1, stdout: "", stderr: "" }) });
-  const empty = new Shep();
-  empty.init({}, cx);
+  setup({ terminals: [{ address: "t1", state: "live", labels: {} }], exec: viaEnv });
+  v = nav();
+  v.sync();
   for (let i = 0; i < 4; i++) await tick();
-  herdr.els.length = 0;
-  empty.render(cx);
+  const env = ["/usr/bin/env", "-S", "PATH=${HOME}/.local/bin:${HOME}/.local/share/mise/shims:${PATH}", "bercail"];
+  expect(coreArgv(herdr.execs.find((e) => coreArgv(e)[0] === "/usr/bin/env")!), "the probe").toEqual([
+    ...env,
+    "version",
+  ]);
+  const argv = runs()[0] ?? [];
+  expect(argv.slice(argv.indexOf("--") + 1), "Shep's command").toEqual([...env, "shep", "run"]);
   expect(
-    herdr.els.some((e) => strings(e).includes("bercail is not installed on box")),
-    "the missing view must name box",
-  ).toBeTruthy();
+    herdr.execs.filter(([cmd]) => cmd !== "hc"),
+    "nothing ran by the app's PATH",
+  ).toEqual([]);
 });
 
 it("a desk on the backend: the keyboard comes back to it, and Show in space finds its space", async () => {
@@ -2147,7 +2208,7 @@ it("Discuss opens the question's branch in a dialog; closing it ends the branch 
   herdr.els.find((e) => e.id === "decision-discuss-Q2@3").on.on_click(null, cx);
   for (let i = 0; i < 5; i++) await tick();
   const run = herdr.execs.find((e) => e[0] === "hc");
-  expect(run.slice(1, 16), "the branch's terminal").toEqual([
+  expect(run.slice(1), "the branch's terminal").toEqual([
     "run",
     "--bg",
     "--json",
@@ -2162,10 +2223,12 @@ it("Discuss opens the question's branch in a dialog; closing it ends the branch 
     "bercail.role=shep-discuss",
     "--label",
     "bercail.question=Q2@3",
-    "bash",
+    "--",
+    "bercail",
+    "shep",
+    "discuss",
+    "Q2@3",
   ]);
-  expect(run[17], "Discuss's script").toMatch(/exec bercail shep discuss "\$1"$/);
-  expect(run[19], "Discuss's question").toBe("Q2@3");
   const [, dialog] = calls("openOverlay")[0];
   expect([dialog.kind, dialog.modal], "a dialog a click beside it does not close").toEqual(["dialog", true]);
   const [bar, term] = dialog.layout.children;
@@ -2205,8 +2268,8 @@ it("Discuss opens the question's branch in a dialog; closing it ends the branch 
   herdr.calls = [];
   await b.close();
   expect(herdr.execs[0].slice(0, 3), "the branch's Pi ends").toEqual(["hc", "kill", "t30"]);
-  const told = herdr.execs.find((e) => /question closed/.test(e[2] ?? ""));
-  expect(told?.slice(3), "Shep is told of this close").toEqual(["bercail-shep", "Q2@3", bar.content.props.opening]);
+  const told = herdr.execs.find((e) => said(e).startsWith("shep question closed"));
+  expect(coreArgv(told!).slice(4), "Shep is told of this close").toEqual(["Q2@3", bar.content.props.opening]);
   expect(/^[A-Za-z0-9_-]+$/.test(bar.content.props.opening), "opening").toBeTruthy();
   expect(calls("pane.focus"), "the keyboard goes back").toEqual([["pane.focus", { pane: "p1" }]]);
 });
@@ -2222,17 +2285,18 @@ it("the panel keeps reloading after Discuss closes, and Shep is told while the b
   herdr.exec = (cmd, args) => (hanging?.(cmd, args) ? new Promise(() => {}) : serve(cmd, args));
   copy("decisions");
   for (let i = 0; i < 5; i++) await tick();
-  const panels = () => herdr.execs.filter((e) => /question panel/.test(e[2] ?? "")).length;
+  const panels = () => herdr.execs.filter((e) => said(e).startsWith("shep question panel")).length;
   const bar = (token: any) => {
     herdr.props = { role: "discuss", terminal: "t30", token, opening: "o1", back: { pane: "p1" }, overlay: "o9" };
     const b = new Shep();
     b.init({}, cx);
     return b;
   };
-  const told = (token: any) => herdr.execs.some((e) => /question closed/.test(e[2] ?? "") && e[4] === token);
+  const told = (token: any) =>
+    herdr.execs.some((e) => said(e).startsWith("shep question closed") && coreArgv(e)[4] === token);
   // Its Pi ended after /pick: hc kill and the close answer at once, and a load it starts hangs.
   const b1 = bar("Q1@1");
-  hanging = (_cmd: any, args: any) => /question panel/.test(args[1]);
+  hanging = (cmd: any, args: any) => said([cmd, ...args]) === "shep question panel";
   b1.close();
   for (let i = 0; i < 5; i++) await tick();
   hanging = null;
@@ -2298,7 +2362,7 @@ it("a ledger change during a load is read by one more load", async () => {
   herdr.exec = panelExec(PANEL_VIEW);
   release!();
   for (let i = 0; i < 5; i++) await tick();
-  const loads = herdr.execs.filter((e) => /question panel/.test(e[2] ?? "")).length;
+  const loads = herdr.execs.filter((e) => said(e).startsWith("shep question panel")).length;
   expect(loads, "loads").toBe(2);
   herdr.els.length = 0;
   h.render(cx);
@@ -2320,9 +2384,9 @@ it("with a backend, the Decisions panel reads, answers and discusses on it", asy
   const d = copy("decisions");
   for (let i = 0; i < 5; i++) await tick();
   settle(d);
-  const panels = () => herdr.execs.filter((e) => /question panel/.test(e[2] ?? ""));
+  const panels = () => herdr.execs.filter((e) => said(e).startsWith("shep question panel"));
   expect(panels().length, "panel reads").toBeGreaterThan(0);
-  expect(new Set(panels().map((e) => e.on)), "where the panel ran").toEqual(new Set(["box"]));
+  expect(new Set(panels().map(coreOn)), "where the panel ran").toEqual(new Set(["box"]));
   expect(herdr.watched ?? [], `watched ${herdr.watched} here`).toHaveLength(0);
   herdr.els.length = 0;
   d.render(cx);
@@ -2337,8 +2401,8 @@ it("with a backend, the Decisions panel reads, answers and discusses on it", asy
   settle(d);
   press(d, "down", "enter");
   for (let i = 0; i < 5; i++) await tick();
-  const answer = herdr.execs.find((e) => /question answer/.test(e[2] ?? ""));
-  expect(answer?.on, "where the answer ran").toBe("box");
+  const answer = herdr.execs.find((e) => said(e).startsWith("shep question answer"));
+  expect(coreOn(answer!), "where the answer ran").toBe("box");
   // The branch runs on box, in its home; its box address shows here as box/t30.
   herdr.execs = [];
   herdr.els.length = 0;
@@ -2356,8 +2420,8 @@ it("with a backend, the Decisions panel reads, answers and discusses on it", asy
   b.init({}, cx);
   herdr.execs = [];
   await b.close();
-  const closed = herdr.execs.find((e) => /question closed/.test(e[2] ?? ""));
-  expect(closed?.on, "where the close was told").toBe("box");
+  const closed = herdr.execs.find((e) => said(e).startsWith("shep question closed"));
+  expect(coreOn(closed!), "where the close was told").toBe("box");
   expect(herdr.execs[0].slice(0, 3), "the branch ends on box").toEqual(["hc", "kill", "box/t30"]);
 });
 
@@ -2492,7 +2556,7 @@ it("the header's Routines toggle shows and hides the panel and reads the routine
   let stopped = false;
   toggle().on["on_mouse_down:left"](null, { stop_propagation: () => (stopped = true) });
   expect(stopped, "a press on the toggle must not drag the window").toBeTruthy();
-  const lists = () => herdr.execs.filter((e) => /routine list --json/.test(e[2] ?? "")).length;
+  const lists = () => herdr.execs.filter((e) => said(e).startsWith("routine list --json")).length;
   const before = lists();
   toggle().on.on_click();
   for (let i = 0; i < 3; i++) await tick();
@@ -2539,10 +2603,9 @@ it("Ask Shep sends the person's words about one routine to bercail routine ask, 
   field.input.handlers.submit({}, cx);
   for (let i = 0; i < 5; i++) await tick();
   expect(
-    asks().map((e) => [e.slice(3), e.on]),
+    asks().map((e) => [coreArgv(e), coreOn(e)]),
     "the ask",
-  ).toEqual([[["bercail-shep", "cleanup", "run it at 08:00 instead"], "box"]]);
-  expect(asks()[0][2].endsWith('exec bercail routine ask "$1" <<<"$2"'), "ask script").toBeTruthy();
+  ).toEqual([[["bercail", "routine", "ask", "cleanup", "run it at 08:00 instead"], "box"]]);
   render();
   expect(
     herdr.els.some((e) => e.input),
@@ -2571,9 +2634,7 @@ it("Ask Shep sends the person's words about one routine to bercail routine ask, 
     "Cancel must close the field",
   ).toBeFalsy();
   // Nothing but the list and the asks ran: no pause, resume or run.
-  const ran = herdr.execs.filter(
-    (e) => e[0] === "bash" && !/routine (list --json|ask)|command -v bercail/.test(e[2] ?? ""),
-  );
+  const ran = herdr.execs.filter((e) => said(e) && !/^(routine (list --json|ask)|version) /.test(`${said(e)} `));
   expect(ran, "other commands").toEqual([]);
 });
 
