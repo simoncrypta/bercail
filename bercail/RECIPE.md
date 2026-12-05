@@ -53,7 +53,7 @@ Second choice, the layout on its own, when the person says no:
   herdr-core (`hc`). Its installer brings both and the app keeps them
   updated: `curl -fsSL https://releases.herdr.dev/app/install.sh | sh`
   (see [herdr.dev](https://herdr.dev)). Built and checked with herdr-app
-  0.1.18 and hc 0.1.22; its copies of Herdr's mods need herdr-app 0.1.18 or
+  0.1.20 and hc 0.1.23; its copies of Herdr's mods need herdr-app 0.1.18 or
   newer.
 - Not the `herdr` terminal (`~/.config/herdr`, `herdr plugin install`,
   `herdr-plugin.toml`): it has no layouts or mods, and this layout does not
