@@ -1,6 +1,7 @@
 // The compiled bercail (src/): the version command and each OS's capability
 // Layers, built on this host for any OS, with Effect's real Node services.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   cpSync,
@@ -20,7 +21,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it, vi } from "@effect/vitest";
-import { ConfigProvider, Effect, FileSystem, Layer, Option } from "effect";
+import { ConfigProvider, Console, Effect, FileSystem, Layer, Option } from "effect";
 import { Command } from "effect/cli";
 import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
@@ -415,7 +416,41 @@ it("names the Linux distro by os-release's ID, linux without one, unknown with n
 });
 
 describe("doctor", () => {
-  const run = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
+  const raw = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
+  const RUNTIME = "Runtime identity (read-only):";
+  const UNAVAILABLE = "  UNKNOWN  runtime evidence unavailable (Node and the compiled bercail are required)";
+  // The runtime cases read doctor whole through `raw`; the rest read it
+  // without the runtime block: its blank line, header, and the lines
+  // doctor_runtime prints in their order, nothing past the first other line.
+  const withoutRuntime = (lines: ReadonlyArray<unknown>) => {
+    const start = lines.indexOf(RUNTIME);
+    const is = (i: number, prefix: string) => String(lines[i]).startsWith(prefix);
+    let end = start + 1;
+    if (lines[end] === UNAVAILABLE) {
+      end += 1;
+    } else if (is(end, "  source revision  ") && is(end + 1, "  installed revision  ")) {
+      end += 2;
+      while (is(end, "  sha256  ")) {
+        end += 1;
+      }
+      while (is(end, "  loaded  ")) {
+        end += 1;
+      }
+    } else {
+      return lines;
+    }
+    return start < 1 || lines[start - 1] !== "" ? lines : [...lines.slice(0, start - 1), ...lines.slice(end)];
+  };
+  const run = Console.consoleWith((outer) => {
+    const logged: Array<unknown> = [];
+    const inner: typeof outer = Object.assign(Object.create(outer), {
+      log: (...args: Array<unknown>) => void logged.push(...args),
+    });
+    return raw.pipe(
+      Effect.provideService(Console.Console, inner),
+      Effect.ensuring(Effect.sync(() => withoutRuntime(logged).forEach((line) => outer.log(line)))),
+    );
+  });
   const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
   const POSIX_UNCHECKED = "  unchecked  desks, Entire and routines: not in this build yet";
   // doctor_bstack's Pi line for the healthy home, at the packaged minimum, and
@@ -3685,10 +3720,15 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     writeFileSync(`${path}.out`, out);
   };
   // One doctor run on HOME, ENV over its own: its lines, its warnings about hc, and whether it passed.
-  const resumeRun = (home: { env: Record<string, string> }, env: Record<string, string> = {}, platform = linux) =>
+  const resumeRun = (
+    home: { env: Record<string, string> },
+    env: Record<string, string> = {},
+    platform = linux,
+    doctor = run,
+  ) =>
     Effect.gen(function* () {
       const before = (yield* TestConsole.logLines).length;
-      const exit = yield* Effect.exit(run.pipe(Effect.provide(host(platform, { ...home.env, ...env }))));
+      const exit = yield* Effect.exit(doctor.pipe(Effect.provide(host(platform, { ...home.env, ...env }))));
       const lines = (yield* TestConsole.logLines).slice(before).map(String);
       return { lines, warned: lines.filter((line) => line.includes("predates")), passed: exit._tag === "Success" };
     });
@@ -3829,8 +3869,9 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     Effect.gen(function* () {
       const spawned: Array<string> = [];
       const env = { USERPROFILE: "C:\\Users\\a", LOCALAPPDATA: "F:\\Local", Path: "D:\\bin", PATHEXT: ".EXE" };
-      yield* Effect.exit(run.pipe(Effect.provide(hostWith(windows, env, { "D:\\bin\\hc.exe": "" }, spawned))));
+      yield* Effect.exit(raw.pipe(Effect.provide(hostWith(windows, env, { "D:\\bin\\hc.exe": "" }, spawned))));
       expect(yield* TestConsole.logLines).toContain("  ok  hc (D:\\bin\\hc.exe)");
+      expect(yield* TestConsole.logLines).not.toContain(RUNTIME);
       expect(spawned).toEqual([]);
       if (process.platform === "win32") {
         return;
@@ -3838,8 +3879,131 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       const client = healthyHome();
       writeFileSync(join(client.share, "install-mode"), "client\n");
       hcSays(join(client.bin, "hc"), "0.1.22\n");
-      expect((yield* resumeRun(client)).warned).toEqual([]);
+      gitSays(client.bin, "a".repeat(40));
+      // A full doctor would probe this source. The client must not, even silently.
+      const source = join(client.home, "source");
+      mkdirSync(join(source, ".git"), { recursive: true });
+      const { lines, warned } = yield* resumeRun(client, { BERCAIL_ROOT: source }, linux, raw);
+      expect([lines.includes(RUNTIME), warned]).toEqual([false, []]);
       expect(existsSync(join(client.bin, "hc.argv"))).toBe(false);
+      expect(existsSync(join(client.bin, "git.argv"))).toBe(false);
+    }),
+  );
+
+  const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
+  // A git whose rev-parse names its -C folder the checkout root at REVISION;
+  // each run adds its argv to git.argv.
+  const gitSays = (bin: string, revision: string) =>
+    writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s\\n' "$@" >>"$0.argv"\nprintf 'true\\n\\n${revision}\\n'\n`, {
+      mode: 0o755,
+    });
+  // This process's start time, as /proc/self/stat's field 22 gives it.
+  const ownTicks = () => {
+    const stat = readFileSync("/proc/self/stat", "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  };
+
+  linuxOnly(
+    "prints the runtime snapshot after bstack and before hc's warning, a record's fields only as one plain line",
+    () =>
+      Effect.gen(function* () {
+        const home = healthyHome();
+        writeFileSync(home.helper, "");
+        hcSays(join(home.bin, "hc"), "hc 0.1.22\n");
+        const revision = "0123456789abcdef0123456789abcdef01234567";
+        gitSays(home.bin, revision);
+        const root = join(home.home, "source");
+        mkdirSync(join(root, ".git"), { recursive: true });
+        mkdirSync(join(root, "shep"));
+        writeFileSync(join(root, "shep/SHEP.md"), "new rules\n");
+        mkdirSync(join(home.share, "shep"));
+        writeFileSync(join(home.share, "shep/SHEP.md"), "old rules\n");
+        const state = join(home.home, ".local/state/bercail");
+        mkdirSync(join(state, "runtime"), { recursive: true });
+        mkdirSync(join(state, "desk-sessions"));
+        const live = {
+          pid: process.pid,
+          start_ticks: ownTicks(),
+          desk: null,
+          session: "secret-canary",
+          generation: "shep-workflow-2",
+          guard_generation: "UNKNOWN",
+          effective_prompt_sha256: "secret-canary",
+        };
+        writeFileSync(join(state, "runtime/live.json"), JSON.stringify(live));
+        writeFileSync(join(state, "desk-sessions/t9.json"), JSON.stringify({ pid: process.pid, address: "t9" }));
+        const shared = (name: string) => `  sha256  ${name} source=UNKNOWN installed=UNKNOWN`;
+        const bstack = (rel: string) => `  sha256  bstack/pi/${rel} source=UNKNOWN installed=${sha256(`${rel}\n`)}`;
+        const skill = (name: string) =>
+          `  sha256  skills/${name}/SKILL.md source=UNKNOWN installed=${sha256(`${name}\n`)}`;
+        const report = [
+          LEAD_OK,
+          "",
+          RUNTIME,
+          `  source revision  ${revision}`,
+          "  installed revision  UNKNOWN (resource fingerprints below)",
+          shared("lib/shep.sh"),
+          `  sha256  shep/SHEP.md source=${sha256("new rules\n")} installed=${sha256("old rules\n")}`,
+          shared("shep/BACKGROUND.md"),
+          shared("shep/pi/background.ts"),
+          shared("config/pi/extensions/bercail-desk.ts"),
+          bstack("extensions/guard.ts"),
+          bstack("instructions.md"),
+          `  sha256  config/worktrunk/herdr-layout.sh source=UNKNOWN installed=${sha256("")}`,
+          ...["handoff", "desk-restore", "how", "why", "unslop", "describe"].map(skill),
+          "  loaded  Shep generation=shep-workflow-2 guard=UNKNOWN",
+          "  loaded  t9 generation=UNKNOWN guard=UNKNOWN",
+          oldHc("0.1.22"),
+          POSIX_UNCHECKED,
+        ];
+        const ran = yield* resumeRun(home, { BERCAIL_ROOT: root }, linux, raw);
+        expect([ran.lines.slice(ran.lines.indexOf(LEAD_OK)), ran.passed]).toEqual([report, true]);
+        expect(readFileSync(join(home.bin, "git.argv"), "utf8")).toBe(
+          `-C\n${root}\nrev-parse\n--is-inside-work-tree\n--show-prefix\nHEAD\n`,
+        );
+        // An earlier failure still fails doctor, the block the same.
+        writeFileSync(join(home.home, ".zshrc"), "");
+        const failed = yield* resumeRun(home, { BERCAIL_ROOT: root }, linux, raw);
+        expect([failed.lines.slice(failed.lines.indexOf(LEAD_OK)), failed.passed]).toEqual([report, false]);
+        writeFileSync(join(home.home, ".zshrc"), "# >>> bercail\n");
+        // A field that is no plain one-line text prints UNKNOWN; no other field prints.
+        for (const desk of ["t1\n  ok  forged", "t1\rforged", "t1\u2028forged", "t1\u202eforged", "t1\ud800", 7]) {
+          writeFileSync(
+            join(state, "runtime/live.json"),
+            JSON.stringify({ ...live, desk, generation: ["secret-canary"], guard_generation: { s: "secret-canary" } }),
+          );
+          const hostile = yield* resumeRun(home, { BERCAIL_ROOT: root }, linux, raw);
+          expect(hostile.lines.slice(-4)).toEqual([
+            "  loaded  UNKNOWN generation=UNKNOWN guard=UNKNOWN",
+            "  loaded  t9 generation=UNKNOWN guard=UNKNOWN",
+            oldHc("0.1.22"),
+            POSIX_UNCHECKED,
+          ]);
+          expect(hostile.lines.join("\n")).not.toMatch(/secret-canary|forged/);
+          expect(hostile.passed).toBe(true);
+        }
+      }),
+  );
+
+  posixOnly("says the runtime evidence is unavailable when the snapshot fails or dies, and goes on", () =>
+    Effect.gen(function* () {
+      const home = healthyHome();
+      writeFileSync(home.helper, "");
+      hcSays(join(home.bin, "hc"), "hc 0.1.22\n");
+      const state = join(home.home, ".local/state/bercail");
+      mkdirSync(state, { recursive: true });
+      const tail = [LEAD_OK, "", RUNTIME, UNAVAILABLE, oldHc("0.1.22"), POSIX_UNCHECKED];
+      // A failure: the runtime folder is a file.
+      writeFileSync(join(state, "runtime"), "not a folder\n");
+      const failed = yield* resumeRun(home, {}, linux, raw);
+      expect([failed.lines.slice(-6), failed.passed]).toEqual([tail, true]);
+      // A defect: a record whose number JSON cannot hold.
+      rmSync(join(state, "runtime"));
+      mkdirSync(join(state, "runtime"));
+      writeFileSync(join(state, "runtime/huge.json"), '{"pid":1e999,"desk":"secret-canary"}');
+      const died = yield* resumeRun(home, {}, linux, raw);
+      expect([died.lines.slice(-6), died.passed]).toEqual([tail, true]);
+      expect(died.lines.join("\n")).not.toMatch(/secret-canary|Error/);
     }),
   );
 

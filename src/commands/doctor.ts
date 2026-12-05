@@ -1,9 +1,9 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through doctor_bstack, and doctor_desk_restore's warning, on Linux
+// Ported through doctor_bstack, then doctor_runtime and doctor_desk_restore's warning, on Linux
 // and macOS, a client install whole there, and config.toml on Windows.
 // bin/bercail still runs Bash's doctor.
 import { isUtf8 } from "node:buffer";
-import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
+import { Cause, Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
@@ -21,6 +21,8 @@ import {
 } from "../platform/posix/installSource.ts";
 import type { Catalog } from "../bstack.ts";
 import { catalog, known, releases, variant } from "../bstack.ts";
+import { at } from "../json.ts";
+import { runtimeOfInstall } from "../runtime.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -244,6 +246,11 @@ const versionAtLeast = (found: string, min: string) => {
 };
 
 const log = (line: string) => Console.log(line);
+
+// A loaded record's field as doctor_runtime prints it: UNKNOWN unless it is
+// text with no control, format or line-breaking character.
+const scalar = (value: unknown) =>
+  typeof value === "string" && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value) ? value : "UNKNOWN";
 
 // IFS=$'\t' read -r into four names: a run of tabs one separator, the last
 // name taking the rest of the row, its inner tabs kept.
@@ -894,6 +901,42 @@ const sections = Effect.gen(function* () {
       : log(`  ok  bstack (lead=${lead.replace("#", ":")})`);
   });
 
+  // doctor_runtime: shep runtime's snapshot in Bash's lines, a report that
+  // fails nothing. Any failure or defect of the snapshot, as Bash's failed
+  // `shep runtime`, is unavailable; of a loaded record only its desk and
+  // generations print.
+  const runtime = Effect.gen(function* () {
+    const snapshot = yield* runtimeOfInstall.pipe(
+      Effect.asSome,
+      Effect.catchCauseIf(
+        (cause) => !Cause.hasInterrupts(cause),
+        () => Effect.succeedNone,
+      ),
+    );
+    yield* log("");
+    yield* log("Runtime identity (read-only):");
+    if (Option.isNone(snapshot)) {
+      return yield* log("  UNKNOWN  runtime evidence unavailable (Node and the compiled bercail are required)");
+    }
+    const { source_revision, installed_revision, files, loaded } = snapshot.value;
+    yield* log(`  source revision  ${source_revision}`);
+    yield* log(`  installed revision  ${installed_revision}`);
+    for (const file of files) {
+      yield* log(`  sha256  ${file.resource} source=${file.source} installed=${file.installed}`);
+    }
+    if (typeof loaded === "string") {
+      return yield* log(`  loaded  ${loaded}`);
+    }
+    for (const record of loaded) {
+      // jq's .desk // "Shep": no desk, null or false is Shep.
+      const desk = at(record, "desk");
+      const who = desk === undefined || desk === null || desk === false ? "Shep" : scalar(desk);
+      yield* log(
+        `  loaded  ${who} generation=${scalar(at(record, "generation"))} guard=${scalar(at(record, "guard_generation"))}`,
+      );
+    }
+  });
+
   // doctor_desk_restore: the installed hc's --version, not the running core's,
   // which asking would start. Older than the minimum is a warning, never a
   // failure; no version within 5s or 1 MiB of output makes no claim.
@@ -1196,6 +1239,7 @@ const sections = Effect.gen(function* () {
   }
   // herdr-core's folder: an OS whose hc this doctor asks, not Windows yet.
   if (paths.herdrTemplates !== undefined) {
+    yield* runtime;
     yield* deskRestore;
   }
   yield* log(

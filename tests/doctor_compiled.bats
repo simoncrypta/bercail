@@ -28,13 +28,23 @@ tool() {
   chmod +x "$BIN/$1"
 }
 
-# Compare every line up to Bash's first unported section. Without setsid or
+# doctor_runtime's lines in a doctor's output: its header, then what it prints.
+runtime_block() {
+  awk '$0 == "Runtime identity (read-only):" { p = 1; print; next }
+    p && /^  (source revision|installed revision|sha256|loaded)  |^  UNKNOWN  runtime evidence unavailable/ { print; next }
+    p { exit }'
+}
+
+# Compare every line up to Bash's first unported section, then Bash's runtime
+# block, which follows it there, for the tree Bash runs for. Without setsid or
 # timeout in this PATH, the first desk check cannot start a shell.
 same_as_bash() {
-  local bash_out ported last
-  bash_out="$({ PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null || :; } |
-    awk '/^  unchecked  an interactive bash.*needs setsid and timeout$/ { found=1; exit } { print } END { exit !found }')" || fail "Bash did not reach the first unported check" || return
-  out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
+  local bash_full bash_out ported last
+  bash_full="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null || :)"
+  bash_out="$(awk '/^  unchecked  an interactive bash.*needs setsid and timeout$/ { found=1; exit } { print } END { exit !found }' <<<"$bash_full")" ||
+    fail "Bash did not reach the first unported check" || return
+  bash_out+=$'\n\n'"$(runtime_block <<<"$bash_full")"
+  out="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
   assert_contains "$last" "  unchecked  " "the compiled doctor says what it did not check"
@@ -230,7 +240,7 @@ EOF
   assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/why]" "a relative link is ours through realpath"
   assert_contains "$out" $'\n  warning  skill path exists but is not our symlink ['"$HOME/.pi/agent/skills/how]" \
     "a folder of Pi's own only warns"
-  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  ok  bridge '"$(bridge_pin)"$'\n  ok  Claude auth (claude auth status --json)\n'"$(emphasis_ok)"$'\n  dead  bstack anthropic (anthropic/c) at '"$late"$': no credits (add credits or a subscription)\n  dead  bstack openai (openai/b) at '"$early"$': 402 out of credits (add credits or a subscription)\n  guard  2 warning(s) and 1 refusal(s) in the last 7 days; most often (2): ran\n        (jq . '"$guard"$')\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  ok  bstack (lead=)\n  unchecked  desks' \
+  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  ok  bridge '"$(bridge_pin)"$'\n  ok  Claude auth (claude auth status --json)\n'"$(emphasis_ok)"$'\n  dead  bstack anthropic (anthropic/c) at '"$late"$': no credits (add credits or a subscription)\n  dead  bstack openai (openai/b) at '"$early"$': 402 out of credits (add credits or a subscription)\n  guard  2 warning(s) and 1 refusal(s) in the last 7 days; most often (2): ran\n        (jq . '"$guard"$')\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  ok  bstack (lead=)\n\nRuntime identity (read-only):\n' \
     "Pi's links follow every canonical skill, then the Hyprland binding, Pi at bstack's minimum, its bridge, a Claude login, the deployed profile, the dead providers, the guard's week and Claude's empty pick as the lead"
   [[ "$out" != *synthetic* ]] || fail "nothing claude prints or its environment holds is shown"
   rm "$dead"
@@ -260,7 +270,7 @@ EOF
   printf 'claude=claude-bridge/sample\nfable=synthetic/f:high\ngpt= synthetic/g\r\n' >"$models_file"
   same_as_bash
   assert_eq 1 "$rc" "models that differ from the pins fail"
-  assert_contains "$out" $'the last 7 days\n  stale  bstack models (a login or model changed since the last deploy; bercail update)\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  unchecked  ' \
+  assert_contains "$out" $'the last 7 days\n  stale  bstack models (a login or model changed since the last deploy; bercail update)\n  --  bstack gpt: not logged in (/login openai (inside pi))\n\nRuntime identity (read-only):\n' \
     "a CR is no line break to drop, the stale line follows the guard's week, and no lead follows a failure"
   [[ "$out" != *synthetic* ]] || fail "no unlisted pin or models text is shown"
   cp "$BATS_TEST_TMPDIR/config.toml" "$config"
@@ -289,7 +299,7 @@ EOF
   printf 'claude=claude-bridge/gone#high\nfable=\ngpt=openai/gone:max\n' >"$models_file"
   same_as_bash
   assert_eq 1 "$rc" "unlisted models fail even when the deployment is current"
-  assert_contains "$out" $'\n  unknown  bstack claude model claude-bridge/gone#high is not in pi --list-models\n  unknown  bstack gpt model openai/gone:max is not in pi --list-models\n  unchecked  ' \
+  assert_contains "$out" $'\n  unknown  bstack claude model claude-bridge/gone#high is not in pi --list-models\n  unknown  bstack gpt model openai/gone:max is not in pi --list-models\n\nRuntime identity (read-only):\n' \
     "each unknown model is named in family order, and no lead follows"
   unset FAKE_OPENAI_STATUS
   cp "$BATS_TEST_TMPDIR/config.toml" "$config"
@@ -305,7 +315,7 @@ EOF
   ln -s "$BATS_TEST_TMPDIR/layout.json" "$share/instructions.md"
   same_as_bash
   assert_eq 1 "$rc" "a profile file that is not deployed fails"
-  assert_contains "$out" $'claude auth status --json)\n  missing  bstack '"$share/agents/bstack-headless.md (bercail update)"$'\n  missing  bstack '"$share/extensions/guard.ts (bercail update)"$'\n  missing  bstack '"$share/models (bercail update)"$'\n'"$(emphasis_ok)"$'\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  unchecked  ' \
+  assert_contains "$out" $'claude auth status --json)\n  missing  bstack '"$share/agents/bstack-headless.md (bercail update)"$'\n  missing  bstack '"$share/extensions/guard.ts (bercail update)"$'\n  missing  bstack '"$share/models (bercail update)"$'\n'"$(emphasis_ok)"$'\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack gpt: not logged in (/login openai (inside pi))\n\nRuntime identity (read-only):\n' \
     "each file that is not deployed is named in order, and pi-emphasis still reported"
   rm -r "$share"
   deployed_profile
@@ -318,7 +328,7 @@ EOF
   printf '# synthetic\n' >"$templates/bstack-autopilot.md"
   same_as_bash
   assert_eq 1 "$rc" "a template that is not deployed fails"
-  assert_contains "$out" "$(emphasis_ok)"$'\n  missing  bstack '"$templates/bstack-builder.md (bercail update)"$'\n  missing  bstack '"$templates/bstack-judge.md (bercail update)"$'\n  yours  '"$templates/bstack-autopilot.md (not managed by bstack)"$'\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  unchecked  ' \
+  assert_contains "$out" "$(emphasis_ok)"$'\n  missing  bstack '"$templates/bstack-builder.md (bercail update)"$'\n  missing  bstack '"$templates/bstack-judge.md (bercail update)"$'\n  yours  '"$templates/bstack-autopilot.md (not managed by bstack)"$'\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack gpt: not logged in (/login openai (inside pi))\n\nRuntime identity (read-only):\n' \
     "each template is named in order, a folder or a dangling link missing and one without the marker yours"
   [[ "$out" != *synthetic* ]] || fail "no template text is shown"
   rm -r "$templates/bstack-builder.md" "$templates/bstack-judge.md"
@@ -395,7 +405,7 @@ EOF
   printf 'herdr-app\n' >"$HOME/.config/hypr/bindings.conf"
   same_as_bash
   assert_eq 1 "$rc" "missing tools fail"
-  assert_contains "$out" "$(on_linux $'\n  optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)')"$'\n  missing  pi (bercail bstack setup)\n  unchecked  ' \
+  assert_contains "$out" "$(on_linux $'\n  optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)')"$'\n  missing  pi (bercail bstack setup)\n\nRuntime identity (read-only):\n' \
     "an unreadable bindings.lua hides bindings.conf, the suggestion keeps the failure, and no pi is missing for bstack too"
   assert_eq 1 "$(grep -c "  hint  Herdr's" <<<"$out")" \
     "agents has an empty field; pane's fingerprint matches once NULs and line breaks go"
@@ -506,7 +516,7 @@ statechart_with_lean() {
   assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  missing  bridge '"$(bridge_pin)"$' (bercail bstack setup)\n  --  Claude auth: no subscription login (claude auth login)\n  missing  bstack '"$HOME/.local/share/bercail/pi/instructions.md" \
     "the minimum with a leading zero is older, as sort -V orders the two, its undeclared bridge, Claude, whose status fails, and the profile still checked"
   assert_eq 25 "$(grep -Fc "  missing  bstack $HOME/.local/share/bercail/pi/" <<<"$out")" "every profile file is named with none deployed"
-  assert_contains "$out" $'/pi/review.json (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-builder.md"$' (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-judge.md"$' (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-autopilot.md"$' (bercail update)\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack claude: not logged in (claude auth login)\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  missing  bstack login: none of Claude Code, openai is ready in Pi\n  unchecked  ' \
+  assert_contains "$out" $'/pi/review.json (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-builder.md"$' (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-judge.md"$' (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-autopilot.md"$' (bercail update)\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack claude: not logged in (claude auth login)\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  missing  bstack login: none of Claude Code, openai is ready in Pi\n\nRuntime identity (read-only):\n' \
     "review.json is the last profile file, with no pi-emphasis, then each template, and no login is ready"
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
   assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
@@ -559,17 +569,16 @@ statechart_with_lean() {
   assert_contains "$out" "ok  statechart" "bash's \$(...) drops the empty line's break, so Lean is found"
 }
 
-# Both whole doctors with HC_BIN=$1 (set, even empty): their lines about hc's
-# resume, and their statuses.
+# Both whole doctors with HC_BIN=$1 (set, even empty), for the tree Bash runs
+# for: their output, their lines about hc's resume, and their statuses.
 both_doctors() {
-  local bash_out
   bash_out="$(HC_BIN="$1" PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
-  out="$(HC_BIN="$1" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>/dev/null)" && rc=0 || rc=$?
+  out="$(BERCAIL_ROOT="$ROOT" HC_BIN="$1" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>/dev/null)" && rc=0 || rc=$?
   bash_warn="$(grep -e predates <<<"$bash_out" || :)" warn="$(grep -e predates <<<"$out" || :)"
 }
 
 @test "an installed hc older than Herdr's own resume warns as bash warns, and changes neither doctor's status" {
-  local cmd bash_rc rc bash_warn warn old_bash_rc old_rc spaced="$BATS_TEST_TMPDIR/my hc/hc tool"
+  local cmd bash_out out bash_rc rc bash_warn warn old_bash_rc old_rc spaced="$BATS_TEST_TMPDIR/my hc/hc tool"
   for cmd in herdr-app git bd fzf pi; do tool "$cmd"; done
   tool hc "hc 0.1.22"
   mkdir -p "${spaced%/*}"
@@ -588,4 +597,59 @@ both_doctors() {
   assert_eq "" "$bash_warn$warn" "neither warns at 0.1.23"
   assert_eq "$old_bash_rc" "$bash_rc" "the warning leaves bash's status alone"
   assert_eq "$old_rc" "$rc" "the warning leaves the compiled doctor's status alone"
+}
+
+@test "the runtime identity prints as bash prints it, before hc's warning, and changes neither doctor's status" {
+  [[ "$(uname)" == Linux ]] || skip "a live startup record needs /proc"
+  local cmd stat runtime bash_out out bash_rc rc bash_warn warn rcs rev=0123456789abcdef0123456789abcdef01234567
+  local state="$XDG_STATE_HOME/bercail"
+  for cmd in herdr-app bd fzf pi; do tool "$cmd"; done
+  tool hc "hc 0.1.23"
+  export FIXTURE_OID="$rev"
+  cat >"$BIN/git" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$0.argv"
+if [ "$#" = 6 ] && [ "$1" = -C ] && [ "$2" = "$ROOT" ] && [ "$3" = rev-parse ] &&
+   [ "$4" = --is-inside-work-tree ] && [ "$5" = --show-prefix ] && [ "$6" = HEAD ]; then
+  printf 'true\n\n%s\n' "$FIXTURE_OID"
+else
+  echo 'git version 2.47.0'
+fi
+SH
+  chmod +x "$BIN/git"
+  stat="$(<"/proc/$$/stat")"
+  mkdir -p "$state/runtime" "$state/desk-sessions" "$HOME/.local/share/bercail/shep"
+  jq -n --argjson pid $$ --arg t "$(awk '{ print $20 }' <<<"${stat##*)}")" \
+    '{pid: $pid, start_ticks: $t, desk: "t1", session: "secret-canary", generation: "shep-workflow-2", guard_generation: "UNKNOWN"}' \
+    >"$state/runtime/$$.json"
+  jq -n --argjson pid $$ '{pid: $pid, address: "t9", session: "secret-canary"}' >"$state/desk-sessions/t9.json"
+  printf 'old rules\n' >"$HOME/.local/share/bercail/shep/SHEP.md"
+  same_as_bash
+  assert_contains "$out" $'\n\nRuntime identity (read-only):\n  source revision  '"$rev"$'\n  installed revision  UNKNOWN (resource fingerprints below)\n  sha256  lib/shep.sh source='"$(sha256sum <"$ROOT/lib/shep.sh" | cut -d' ' -f1)"$' installed=UNKNOWN\n  sha256  shep/SHEP.md source='"$(sha256sum <"$ROOT/shep/SHEP.md" | cut -d' ' -f1)"' installed='"$(printf 'old rules\n' | sha256sum | cut -d' ' -f1)"$'\n' \
+    "the tree Bash runs for is the source, at the revision git names for it, and different bytes both show"
+  assert_contains "$out" $'\n  loaded  t1 generation=shep-workflow-2 guard=UNKNOWN\n  loaded  t9 generation=UNKNOWN guard=UNKNOWN\n  unchecked  ' \
+    "the live record, then the legacy desk, end the block"
+  [[ "$out" != *secret-canary* ]] || fail "a record's session is never shown"
+  assert_eq 2 "$(grep -Fxc -- "-C $ROOT rev-parse --is-inside-work-tree --show-prefix HEAD" "$BIN/git.argv")" "each doctor asks git once"
+  tool hc "hc 0.1.22"
+  both_doctors ""
+  assert_contains "$out" $'\n  loaded  t9 generation=UNKNOWN guard=UNKNOWN\n  warning  installed hc 0.1.22 predates' "hc's warning follows the block"
+  rcs="$bash_rc $rc"
+  # A snapshot that fails (the runtime folder a file) or dies (a number JSON
+  # cannot hold) is unavailable to both, and the rest still runs.
+  rm -r "$state/runtime"
+  for runtime in file huge; do
+    if [[ "$runtime" == file ]]; then
+      printf 'not a folder\n' >"$state/runtime"
+    else
+      rm "$state/runtime" && mkdir "$state/runtime"
+      printf '{"pid":1e999}\n' >"$state/runtime/huge.json"
+    fi
+    both_doctors ""
+    assert_eq "$(runtime_block <<<"$bash_out")" "$(runtime_block <<<"$out")" "$runtime: the compiled block is bash's"
+    assert_contains "$out" $'\n\nRuntime identity (read-only):\n  UNKNOWN  runtime evidence unavailable (Node and the compiled bercail are required)\n  warning  installed hc 0.1.22 predates' \
+      "$runtime: unavailable, then hc's warning"
+    assert_eq "$rcs" "$bash_rc $rc" "$runtime: neither doctor's status changes"
+  done
+  assert_eq "1 1" "$rcs" "the stand-ins' earlier failures fail both"
 }
