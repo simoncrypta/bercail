@@ -126,6 +126,52 @@ export function backendOf(text) {
 export const qualify = (raw, machine) => (machine && raw ? `${machine}/${raw}` : raw);
 export const machineOf = (address) => (address?.includes("/") ? address.slice(0, address.indexOf("/")) : null);
 
+// herdr-core runs a program with the login shell's PATH, which may lack ~/.local/bin
+// and mise's shims (bercail puts them in ~/.bashrc or ~/.zshrc): env -S puts them
+// first on that machine, as bash -lc once did, with no shell.
+export const ON_PATH = ["/usr/bin/env", "-S", "PATH=${HOME}/.local/bin:${HOME}/.local/share/mise/shims:${PATH}"];
+const launchers = new Map();
+
+// ARGV on machine ON (null: here) through hc exec: in the core's environment, which
+// the terminals hc run starts get too. Herdr's own exec here has the app's, which may
+// differ. hc passes the program's output and exit code through.
+export function coreExec(argv, on = null, timeout = 30000) {
+  const secs = String(Math.ceil(timeout / 1000));
+  return exec("hc", ["exec", ...(on ? ["--on", on] : []), "--timeout", secs, "--", ...argv], {
+    timeout: timeout + 5000,
+  });
+}
+
+// hc's own error ({kind, message}) when coreExec could not start ARGV or reach ON, else null.
+export function hcError(r) {
+  try {
+    return (r.code !== 0 && JSON.parse(r.stderr).error) || null;
+  } catch {
+    return null;
+  }
+}
+
+// How to start bercail on a machine (null: here), asked once it is found: its argv,
+// or null when it is not there. Rejects with hc's error when the machine can't be asked.
+export function bercailArgv(on = null) {
+  if (!launchers.has(on)) {
+    const found = (async () => {
+      const bare = hcError(await coreExec(["bercail", "version"], on));
+      if (!bare) return ["bercail"];
+      if (bare.kind !== "spawn_failed") throw new Error(bare.message);
+      const r = await coreExec([...ON_PATH, "bercail", "version"], on);
+      const viaEnv = hcError(r);
+      if (viaEnv && viaEnv.kind !== "spawn_failed") throw new Error(viaEnv.message);
+      // No env (Windows), env failing (125), or no bercail it can run (126, 127).
+      return !viaEnv && r.code < 125 ? [...ON_PATH, "bercail"] : null;
+    })();
+    launchers.set(on, found);
+    // A miss, or a machine that did not answer, is asked again next time.
+    found.then((argv) => argv || launchers.delete(on)).catch(() => launchers.delete(on));
+  }
+  return launchers.get(on);
+}
+
 // --- review marks ---------------------------------------------------------------
 // bercail's queue is the source: this reads `bercail shep queue --json` (about eight
 // seconds of bd and gh), on the backend when there is one, every five minutes, and
@@ -133,8 +179,6 @@ export const machineOf = (address) => (address?.includes("/") ? address.slice(0,
 // every copy. It never decides what
 // waits, and nothing it reads moves the view or the keyboard: only review-next and a
 // click do.
-const BERCAIL_PATH = 'command -v bercail >/dev/null || PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"';
-const QUEUE = `${BERCAIL_PATH}; exec bercail shep queue --json`;
 const REVIEW = "bercail.review"; // { q: the last queue read, or null; backend: where q was read; error: the last read's; missing: no bercail }
 const REVIEW_EVERY = 300000;
 const REVIEW_SOON = 30000;
@@ -301,9 +345,12 @@ export default class Spaces extends View {
         const backend = await this.config;
         let next;
         try {
-          const r = await exec("bash", ["-lc", QUEUE], { timeout: 90000, on: backend });
-          if (r.code === 127) next = { q: null, error: null, missing: true, backend };
+          const bercail = await bercailArgv(backend);
+          if (!bercail) next = { q: null, error: null, missing: true, backend };
           else {
+            const r = await coreExec([...bercail, "shep", "queue", "--json"], backend, 90000);
+            const e = hcError(r);
+            if (e) throw new Error(e.message);
             if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").at(-1) || `bercail shep queue exited ${r.code}`);
             const q = JSON.parse(r.stdout);
             if (q?.schema !== "bercail.queue/v1") throw new Error("this bercail has no review queue JSON: run bercail update");

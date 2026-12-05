@@ -119,6 +119,11 @@ const Q = {
 const queue = JSON.stringify(Q);
 const NOW = Date.parse(Q.at) + 60000;
 const tick = () => new Promise((r) => setImmediate(r));
+// What an hc exec ran (its words after --, or "" for anything else), and on which machine.
+const core = (e: any[]) =>
+  e[0] === "hc" && e[1] === "exec"
+    ? { argv: e.slice(e.indexOf("--") + 1).join(" "), on: e.includes("--on") ? e[e.indexOf("--on") + 1] : null }
+    : { argv: "", on: null };
 const DESK = (address: string, space: string, status: string) => ({
   address,
   state: "live",
@@ -174,7 +179,7 @@ beforeEach(() => {
     terminals: [DESK("t1", "s1", "done"), DESK("t2", "s2", "idle")],
     window: { active: true },
     exec: (cmd, args) =>
-      cmd === "bash" && args.at(-1)!.endsWith("bercail shep queue --json")
+      core([cmd, ...args]).argv === "bercail shep queue --json"
         ? { code: 0, stdout: queue, stderr: "" }
         : { code: 1, stdout: "", stderr: "" },
   });
@@ -224,7 +229,7 @@ it("reading the queue marks spaces and the header, and never moves the view or t
   const tick250 = timer(250);
   tick250(cx());
   await tick();
-  const reads = () => herdr.execs.filter(([c, , s]) => c === "bash" && /shep queue --json/.test(s)).length;
+  const reads = () => herdr.execs.filter((e) => core(e).argv === "bercail shep queue --json").length;
   expect(reads(), "the first look reads the queue").toEqual(1);
   expect(herdr.shared["bercail.review"].q.at, "the queue is shared").toEqual(Q.at);
   tick250(cx());
@@ -311,7 +316,8 @@ it("with a backend, the queue is read there, and its space ids and folders are t
   };
   const on: [string, string | null][] = [];
   herdr.exec = (cmd, args, opts) => {
-    on.push([cmd, opts?.on ?? null]);
+    const ran = core([cmd, ...args]);
+    if (ran.argv) on.push([ran.argv, ran.on ?? opts?.on ?? null]);
     return { code: 0, stdout: JSON.stringify(boxQ), stderr: "" };
   };
   herdr.spaces = [
@@ -324,10 +330,10 @@ it("with a backend, the queue is read there, and its space ids and folders are t
   v.init({}, cx());
   timer(250)(cx());
   for (let i = 0; i < 4; i++) await tick();
-  expect(
-    on.filter(([c]) => c === "bash"),
-    "the queue is read on box",
-  ).toEqual([["bash", "box"]]);
+  expect(on, "bercail is looked for, then the queue is read, on box, by hc exec").toEqual([
+    ["bercail version", "box"],
+    ["bercail shep queue --json", "box"],
+  ]);
   const r = herdr.shared["bercail.review"];
   expect(r.backend, "the read says where it was made").toEqual("box");
   expect(

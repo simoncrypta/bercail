@@ -358,7 +358,7 @@ it("Start the agent in a space whose desk is running starts no second desk", asy
   d.starting = {};
   await d.start(herdr.spaces[0]);
   expect(
-    ran.some(([c]) => c === "hc"),
+    ran.some(([c, op]) => c === "hc" && op === "run"),
     "started a second desk",
   ).toBeFalsy();
   expect(herdr.notes[0]?.body, "the person is told which desk runs").toContain("t7");
@@ -621,7 +621,7 @@ it("a shown space gets its desk once, under its Shell (no tab of its own); a qui
       starting: {},
       hadDesk: new Set(),
     });
-    const starts = () => ran.filter(([c]) => c === "hc");
+    const starts = () => ran.filter(([c, op]) => c === "hc" && op === "run");
     const settle = () => new Promise((r) => setImmediate(r));
     show(d, "s1");
     await settle();
@@ -647,7 +647,10 @@ it("a shown space gets its desk once, under its Shell (no tab of its own); a qui
           "bercail.role=agent",
           "--label",
           "bercail.space=s1",
-          "/nonexistent/.local/bin/bercail-desk-agent",
+          "--",
+          "bercail",
+          "desk",
+          "agent",
         ],
       ]),
     );
@@ -691,7 +694,7 @@ it("every mod reads [herdr] backend and names ids across machines the same way",
   const mods = readdirSync(join(root, "bercail/mods"))
     .filter((m) => m.startsWith("bercail-"))
     .map((m) => readFileSync(join(root, "bercail/mods", m, "main.js"), "utf8"));
-  for (const name of ["backendOf", "machineOf", "qualify", "strip"]) {
+  for (const name of ["backendOf", "machineOf", "qualify", "strip", "bercailArgv", "ON_PATH", "coreExec", "hcError"]) {
     // A function ends at its closing brace, a const at its first line's semicolon.
     const copies = mods.flatMap(
       (src) => src.match(new RegExp(`^export (?:function ${name}\\([\\s\\S]*?^\\}|const ${name}\\b.*;)$`, "m")) ?? [],
@@ -732,9 +735,60 @@ it("a desk on another machine shows in its space's column there", async () => {
   check("remote desk");
 });
 
+it("Start the agent on a machine hc can't reach says why and starts nothing; one with no bercail gets plain Pi", async () => {
+  // An away machine is no proof bercail is missing: no unmanaged Pi labelled as the desk.
+  const answers = {
+    away: { code: 4, stdout: "", stderr: '{"error":{"kind":"machine_away","message":"box is unreachable"}}' },
+    missing: { code: 1, stdout: "", stderr: '{"error":{"kind":"spawn_failed","message":"cannot start bercail"}}' },
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    vi.resetModules();
+    // @ts-expect-error Herdr loads this mod as plain JavaScript.
+    const { default: Fresh } = await import("../bercail/mods/bercail-desk/main.js");
+    const ran: any[] = [];
+    herdr = state({
+      layout: structuredClone(shipped),
+      calls: [],
+      notes: [],
+      focused: { space: "box/sp1", pane: "box/p1" },
+      spaces: [{ id: "box/sp1", machine: "box", tabs: [{ id: "box/tab1", named: true }], folder: "/w" }],
+      panes: [{ pane: "box/p1", tab: "box/tab1", terminal: "box/t1", cwd: "/w" }],
+      terminals: [{ address: "box/t1", state: "live", labels: {} }],
+      exec: (cmd, args) => {
+        ran.push([cmd, ...args]);
+        if (cmd === "hc" && args[0] === "exec")
+          return args.includes("/usr/bin/env") ? { ...answer, code: 127 } : answer;
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+    });
+    const desk = new Fresh();
+    Object.assign(desk, {
+      cfg: { autoReview: false },
+      prev: {},
+      pendingReview: {},
+      lastAuto: {},
+      starting: {},
+      hadDesk: new Set(),
+    });
+    await desk.start(herdr.spaces[0]);
+    const runs = ran.filter(([c, op]) => c === "hc" && op === "run");
+    if (name === "away") {
+      expect(runs, "away: nothing started").toEqual([]);
+      expect(herdr.notes, "away: the person is told why").toMatchObject([
+        { level: "error", body: "box is unreachable" },
+      ]);
+    } else {
+      expect(
+        runs.map((r) => r.slice(r.indexOf("--") + 1)),
+        "missing: plain Pi",
+      ).toEqual([["pi"]]);
+    }
+  }
+});
+
 it("Start the agent in a space on another machine starts it there, with that machine's ids", async () => {
-  // hc run --on box: its parent and bercail.space are box's own ids (t1, sp1), and the
-  // wrapper is looked for in box's home, never this computer's.
+  // hc run --on box: its parent and bercail.space are box's own ids (t1, sp1), and box's
+  // bercail picks the desk agent there: no path from this computer, and no Unix program.
   const ran: any[] = [];
   herdr = state({
     layout: structuredClone(shipped),
@@ -760,14 +814,19 @@ it("Start the agent in a space on another machine starts it there, with that mac
   show(d, "box/sp1");
   await new Promise((r) => setImmediate(r));
   expect(
-    ran.some(([c]) => c === "hc"),
+    ran.some(([c, op]) => c === "hc" && op === "run"),
     "a space on another machine does not start its desk on its own",
   ).toBeFalsy();
   await d.command("agent");
-  expect(JSON.stringify(ran.find(([c]) => c === "bash")), "the wrapper, on box").toEqual(
-    JSON.stringify(["bash", "-lc", 'test -x "$HOME/.local/bin/bercail-desk-agent"', "box"]),
-  );
-  expect(JSON.stringify(ran.filter(([c]) => c === "hc")), "Ctrl+Shift+A on box").toEqual(
+  expect(
+    ran.find(([c, op]) => c === "hc" && op === "exec"),
+    "bercail is looked for on box, by its core",
+  ).toEqual(["hc", "exec", "--on", "box", "--timeout", "30", "--", "bercail", "version", null]);
+  expect(
+    ran.some((r) => r.includes("/usr/bin/env")),
+    "box's bercail starts: no env, no Unix path",
+  ).toBe(false);
+  expect(JSON.stringify(ran.filter(([c, op]) => c === "hc" && op === "run")), "Ctrl+Shift+A on box").toEqual(
     JSON.stringify([
       [
         "hc",
@@ -787,9 +846,10 @@ it("Start the agent in a space on another machine starts it there, with that mac
         "bercail.role=agent",
         "--label",
         "bercail.space=sp1",
-        "bash",
-        "-lc",
-        'exec "$HOME/.local/bin/bercail-desk-agent"',
+        "--",
+        "bercail",
+        "desk",
+        "agent",
         null,
       ],
     ]),
@@ -846,6 +906,10 @@ it("the notifier and the routine loop are each kept running once, here or on the
   // Without a backend, one of each starts here, as bercail.role=notify and =routines,
   // and none while one is live here. With [herdr] backend = "box", bercail is looked for on
   // box, a terminal on this computer does not count, and the ones started are box's.
+  // A fresh copy of the mod: where it found bercail is kept for the window's life.
+  vi.resetModules();
+  // @ts-expect-error Herdr loads this mod as plain JavaScript.
+  const { default: Fresh } = await import("../bercail/mods/bercail-desk/main.js");
   const ran: any[] = [];
   // hc server status names this core's version, and hc machine ls box's: CORE for both.
   const start = async (terminals: any, config = '[layout]\nreview = "tuicr"\n', core = "0.1.23") => {
@@ -870,7 +934,7 @@ it("the notifier and the routine loop are each kept running once, here or on the
         return { code: 0, stdout, stderr: "" };
       },
     });
-    const d = new Desk();
+    const d = new Fresh();
     const cx = { spawn: (f: any) => f(cx), notify: () => {}, timer: { every: () => {} } };
     d.init({}, cx);
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
@@ -883,7 +947,7 @@ it("the notifier and the routine loop are each kept running once, here or on the
         label: a[a.indexOf("--label") + 1],
         on: a.includes("--on") ? a[a.indexOf("--on") + 1] : null,
         keep: a.includes("--keep"),
-        run: a.at(-2),
+        run: a.slice(a.indexOf("--") + 1, -1),
       }));
   const live = (machine: any) =>
     ["bercail-notify", "bercail-routines"].map((name, i) => ({
@@ -900,7 +964,7 @@ it("the notifier and the routine loop are each kept running once, here or on the
       ["bercail-routines", "bercail.role=routines", null],
     ]),
   );
-  expect(started()[1].run.endsWith("; exec bercail routine loop"), "the loop's command").toBeTruthy();
+  expect(started()[1].run, "the loop's command").toEqual(["bercail", "routine", "loop"]);
   // Herdr brings the loop back after a reboot; the notifier waits for a window.
   expect(JSON.stringify(started().map(({ keep }) => keep)), "only the loop is kept").toEqual(
     JSON.stringify([false, true]),
@@ -922,7 +986,8 @@ it("the notifier and the routine loop are each kept running once, here or on the
   );
 
   await start(live(null), box);
-  expect(ran[0]?.at(-1), "bercail is looked for on box").toEqual("box");
+  const probe = ran.find(([c, op]) => c === "hc" && op === "exec");
+  expect(probe?.slice(2, 4), "bercail is looked for on box, by its core").toEqual(["--on", "box"]);
   expect(started()[1].keep, "box's loop is kept, by box's version").toBeTruthy();
   await start(live(null), box, "0.1.22");
   expect(started()[1].keep, "not on 0.1.22").toBeFalsy();

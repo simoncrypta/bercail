@@ -48,12 +48,54 @@ import {
 } from "herdr";
 
 const CONFIG = "/.config/bercail/config.toml";
-const DESK_AGENT = "/.local/bin/bercail-desk-agent";
-// The same wrapper in another machine's home: its path is never built here.
-const REMOTE_AGENT = 'test -x "$HOME/.local/bin/bercail-desk-agent"';
-const REMOTE_AGENT_RUN = 'exec "$HOME/.local/bin/bercail-desk-agent"';
 // How long a change this copy sent to the agent column may stay unapplied before it is sent again.
 const RETRY_MS = 5000;
+
+// herdr-core runs a program with the login shell's PATH, which may lack ~/.local/bin
+// and mise's shims (bercail puts them in ~/.bashrc or ~/.zshrc): env -S puts them
+// first on that machine, as bash -lc once did, with no shell.
+export const ON_PATH = ["/usr/bin/env", "-S", "PATH=${HOME}/.local/bin:${HOME}/.local/share/mise/shims:${PATH}"];
+const launchers = new Map();
+
+// ARGV on machine ON (null: here) through hc exec: in the core's environment, which
+// the terminals hc run starts get too. Herdr's own exec here has the app's, which may
+// differ. hc passes the program's output and exit code through.
+export function coreExec(argv, on = null, timeout = 30000) {
+  const secs = String(Math.ceil(timeout / 1000));
+  return exec("hc", ["exec", ...(on ? ["--on", on] : []), "--timeout", secs, "--", ...argv], {
+    timeout: timeout + 5000,
+  });
+}
+
+// hc's own error ({kind, message}) when coreExec could not start ARGV or reach ON, else null.
+export function hcError(r) {
+  try {
+    return (r.code !== 0 && JSON.parse(r.stderr).error) || null;
+  } catch {
+    return null;
+  }
+}
+
+// How to start bercail on a machine (null: here), asked once it is found: its argv,
+// or null when it is not there. Rejects with hc's error when the machine can't be asked.
+export function bercailArgv(on = null) {
+  if (!launchers.has(on)) {
+    const found = (async () => {
+      const bare = hcError(await coreExec(["bercail", "version"], on));
+      if (!bare) return ["bercail"];
+      if (bare.kind !== "spawn_failed") throw new Error(bare.message);
+      const r = await coreExec([...ON_PATH, "bercail", "version"], on);
+      const viaEnv = hcError(r);
+      if (viaEnv && viaEnv.kind !== "spawn_failed") throw new Error(viaEnv.message);
+      // No env (Windows), env failing (125), or no bercail it can run (126, 127).
+      return !viaEnv && r.code < 125 ? [...ON_PATH, "bercail"] : null;
+    })();
+    launchers.set(on, found);
+    // A miss, or a machine that did not answer, is asked again next time.
+    found.then((argv) => argv || launchers.delete(on)).catch(() => launchers.delete(on));
+  }
+  return launchers.get(on);
+}
 
 // [herdr] backend in this computer's config.toml: the Herdr machine bercail runs on
 // (a name from `hc machine ls`), or null for this computer.
@@ -293,10 +335,9 @@ export function stepAgent(order, list, current, space, dir) {
 // terminal is kept where that core resumes it (herdr-core 0.1.23 and later): it reports
 // its resume, so Herdr brings it back after a reboot. An older core would bring back a
 // bare shell under its name, which would pass for the loop.
-const BERCAIL_PATH = 'command -v bercail >/dev/null || PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"';
 const KEPT = [
-  { name: "bercail-notify", role: "notify", run: `${BERCAIL_PATH}; exec bercail notify run` },
-  { name: "bercail-routines", role: "routines", run: `${BERCAIL_PATH}; exec bercail routine loop`, keep: true },
+  { name: "bercail-notify", role: "notify", args: ["notify", "run"] },
+  { name: "bercail-routines", role: "routines", args: ["routine", "loop"], keep: true },
 ];
 
 // Whether the core on machine ON (null: this one) is herdr-core 0.1.23 or newer: hc server
@@ -364,12 +405,7 @@ export default class BercailDesk extends View {
     // Only with bercail installed: the layout also works on its own.
     cx.spawn(async () => {
       await this.loaded;
-      try {
-        const r = await exec("bash", ["-lc", `${BERCAIL_PATH}; command -v bercail`], { on: this.backend });
-        this.hasBercail = r.code === 0;
-      } catch {
-        this.hasBercail = false;
-      }
+      this.bercail = await bercailArgv(this.backend).catch(() => null);
       this.ensureKept();
     });
     cx.timer.every(60000, () => this.ensureKept());
@@ -532,8 +568,9 @@ export default class BercailDesk extends View {
     run("pane.focus", { terminal: a.address });
   }
 
-  // The desk agent, a sub-agent of the space's Shell. bercail-desk-agent picks what
-  // it runs; without bercail (the layout on its own), plain pi.
+  // The desk agent, a sub-agent of the space's Shell: `bercail desk agent` on the
+  // space's machine, which starts bercail-desk-agent there; without bercail (the
+  // layout on its own), plain pi.
   async start(space) {
     if (this.starting[space.id]) return;
     // One desk per space: a second would never show (deskFor picks the first).
@@ -552,12 +589,8 @@ export default class BercailDesk extends View {
     // On another machine: started there, under its Shell, labelled with its ids.
     const on = space.machine ?? null;
     try {
-      const wrapper = home() + DESK_AGENT;
-      const found = on
-        ? (await exec("bash", ["-lc", REMOTE_AGENT], { on })).code === 0
-        : (await exec("test", ["-x", wrapper])).code === 0;
-      const agent = on ? ["bash", "-lc", REMOTE_AGENT_RUN] : [wrapper];
-      const argv = found ? agent : ["pi"];
+      const bercail = await bercailArgv(on);
+      const argv = bercail ? [...bercail, "desk", "agent"] : ["pi"];
       const r = await exec("hc", [
         "run",
         "--bg",
@@ -574,6 +607,7 @@ export default class BercailDesk extends View {
         "bercail.role=agent",
         "--label",
         `bercail.space=${strip(space.id, on)}`,
+        "--",
         ...argv,
       ]);
       if (r.code !== 0) throw new Error(r.stderr || r.stdout);
@@ -616,9 +650,9 @@ export default class BercailDesk extends View {
   // With a backend, the one there counts and a new one starts there: it follows the
   // desks where they run, whichever window is open.
   async ensureKept() {
-    if (!this.hasBercail) return;
+    if (!this.bercail) return;
     const here = (t) => machineOf(t.address) === (this.backend ?? null);
-    for (const { name, role, run, keep } of KEPT) {
+    for (const { name, role, args, keep } of KEPT) {
       if (terminals().some((t) => t.name === name && t.state === "live" && here(t))) continue;
       // Asked at each start: the core may have been updated since the window opened.
       const kept = keep && (await coreResumes(this.backend));
@@ -634,9 +668,9 @@ export default class BercailDesk extends View {
         name,
         "--label",
         `bercail.role=${role}`,
-        "bash",
-        "-lc",
-        run,
+        "--",
+        ...this.bercail,
+        ...args,
       ]).catch(() => {});
     }
   }

@@ -323,7 +323,9 @@ is which of `shep` and `work` is hidden.
 - A desk agent is an hc terminal: `hc run --bg --json --keep
   --outlive-parent --no-notify --parent <first pane of the first tab> --cwd
   <the folder of the space's first terminal, else the space's folder> --label bercail.role=agent --label
-  bercail.space=<space id> ~/.local/bin/bercail-desk-agent`. As a sub-agent
+  bercail.space=<space id> -- bercail desk agent`, on the space's machine:
+  that bercail starts `~/.local/bin/bercail-desk-agent` there (plain `pi`
+  when there is no bercail). As a sub-agent
   of the Shell it has no pane or tab of its own: the desk column is the one
   place it shows. (Herdr's agents list shows sub-agents only under a parent
   that is an agent; `bercail-agents` lists the desk itself.) With
@@ -335,7 +337,7 @@ is which of `shep` and `work` is hidden.
 - Commands it runs: `space.select`, `agent.focus`, `pane.focus`, `pane.go`, `tab.select`, `tab.new` (Review,
   with `argv`), `tab.close`, `tab.rename`, `layout.set`, `layout.select`,
   `layout.show`, `layout.hide`. Programs: `hc`, `git status --porcelain`,
-  `gh pr view` / `gh api user` (whose PR it is), the review tool, `bash`.
+  `gh pr view` / `gh api user` (whose PR it is), the review tool, `bercail`.
 - `herdr` functions: `terminals`, `spaces`, `panes`, `focused`, `agents`,
   `layout`, `nextCommand`, `exec`, `run`, `notify`, `readTextFile`, `home`,
   `theme`, `props`.
@@ -384,9 +386,10 @@ is which of `shep` and `work` is hidden.
 
 ## Watch out
 
-- The Shep mod starts bercail with no shell, and always through the core
-  (`hc exec`, `hc run`): Herdr's own `exec` here has the app's PATH, which
-  may differ from the core's. herdr-core gives a program the login shell's
+- The desk, spaces and Shep mods start bercail with no shell, and always
+  through the core (`hc exec`, `hc run`): Herdr's own `exec` here has the
+  app's PATH, which may differ from the core's. (Review runs the bercail its
+  tab was opened with.) herdr-core gives a program the login shell's
   PATH, which may lack `~/.local/bin` and mise's shims (bercail's PATH line
   is in `~/.bashrc` or `~/.zshrc`). So bercail is found once per machine:
   `bercail version`, and when hc can't start it, the same after
