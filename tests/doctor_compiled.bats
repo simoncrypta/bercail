@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # The compiled doctor (src/commands/doctor.ts) against bash's on the same host:
 # each section the port has prints what bash prints, line for line, up to
-# where the port stops and says so. Each case is its own HOME, and PATH holds
+# where the port stops and says so, and a client's whole doctor with its exit
+# status. Each case is its own HOME, and PATH holds
 # only the stand-ins and the shell utilities bash needs, never the host's tools.
 
 setup() {
@@ -28,12 +29,11 @@ tool() {
 }
 
 # Compare every line up to Bash's first unported section. Without setsid or
-# timeout in this PATH, the first desk check cannot start a shell. The client
-# fixture stops instead at the backend section.
+# timeout in this PATH, the first desk check cannot start a shell.
 same_as_bash() {
   local bash_out ported last
   bash_out="$({ PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null || :; } |
-    awk '/^  unchecked  an interactive bash.*needs setsid and timeout$/ || /^Backend:$/ { found=1; exit } { print } END { exit !found }')" || fail "Bash did not reach the first unported check" || return
+    awk '/^  unchecked  an interactive bash.*needs setsid and timeout$/ { found=1; exit } { print } END { exit !found }')" || fail "Bash did not reach the first unported check" || return
   out="$(PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -426,7 +426,7 @@ EOF
   update_notes "$BATS_TEST_TMPDIR/herdr" '## [9.9]\n' '{"last_run":"0.1"}'
   cp -R "$ROOT/bercail/mods" "$BATS_TEST_TMPDIR/herdr/"
   installed_mods "$BATS_TEST_TMPDIR/herdr" '{"spaces":{"main.js":"new"}}'
-  same_as_bash
+  same_client_as_bash
   assert_eq 1 "$rc" "a client with no hc fails"
   [[ "$out" != *"  hint  "* ]] || fail "a client has no update or mod copy hint"
   assert_contains "$out" "missing  Herdr keys layout:bercail in $HERDR_APP_CONFIG_DIR/keys.json" "keys.json that is no JSON is named"
@@ -438,6 +438,31 @@ EOF
   [[ "$out" != *"(ctrl+x)"* ]] || fail "a key the terminal hands to the program reaches Pi"
   assert_contains "$out" "client install" "the client header"
   assert_contains "$out" "missing  hc" "hc is named"
+
+  # Once the app and backend are healthy, changing only the remote version must fail.
+  local version
+  version="$(jq -r .version "$ROOT/manifest.json")"
+  mkdir -p "$HERDR_APP_CONFIG_DIR/layouts"
+  : >"$HERDR_APP_CONFIG_DIR/layouts/bercail.json"
+  cp "$ROOT/bercail/keys.json" "$HERDR_APP_CONFIG_DIR/keys.json"
+  printf '[herdr]\nbackend = "box"\n' >"$HOME/.config/bercail/config.toml"
+  printf '%040d\n' 1 >"$HOME/.local/share/bercail/build-id"
+  tool hc $'Welcome to box\nbercail v9 is not a version line\n'"bercail v$version"
+  same_client_as_bash
+  assert_eq 0 "$rc" "the configured backend matches"
+  tool hc "$(printf 'bercail v0.1.0\nBuild: %040d' 2)"
+  same_client_as_bash
+  assert_eq 1 "$rc" "a different backend version alone fails"
+  assert_contains "$out" '(run bercail update on box)' "the older side is named"
+}
+
+# A client's whole doctor, Bash's and the compiled one's: stdout and status.
+same_client_as_bash() {
+  local bash_out bash_rc
+  bash_out="$(PATH="$BIN:$UTIL" "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
+  out="$(PATH="$BIN:$UTIL" node "$ROOT/src/main.ts" doctor 2>/dev/null)" && rc=0 || rc=$?
+  assert_eq "$bash_out" "$out" "the compiled doctor prints what bash prints" || return
+  assert_eq "$bash_rc" "$rc" "the compiled doctor exits as bash does"
 }
 
 # [bstack] statechart on, with tla-ts installed and Lean's sysroot at $1.

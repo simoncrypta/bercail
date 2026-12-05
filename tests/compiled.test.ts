@@ -449,7 +449,12 @@ describe("doctor", () => {
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
-  const CLIENT_UNCHECKED = "  unchecked  the backend: not in this build yet";
+  // A client's backend section when config.toml at HOME names none.
+  const noBackend = (home: string) => [
+    "",
+    "Backend:",
+    `  missing  [herdr] backend in ${home}/.config/bercail/config.toml (run: bercail install --client <machine>)`,
+  ];
   // lib/common.sh's BERCAIL_SKILL_IDS.
   const SKILL_IDS = [
     "handoff",
@@ -1057,12 +1062,12 @@ esac
 
   posixOnly("Pi keys are not looked for in a client install with no pi on PATH", () =>
     Effect.gen(function* () {
-      const { bin, share, env } = healthyHome();
+      const { home, bin, share, env } = healthyHome();
       writeFileSync(join(share, "install-mode"), "client\n");
       rmSync(join(bin, "pi"));
       const jq = shadowJq(bin, String.raw`one\n`);
-      yield* run.pipe(Effect.provide(host(linux, env)));
-      expect((yield* TestConsole.logLines).slice(-2)).toEqual([KEYS_OK, CLIENT_UNCHECKED]);
+      yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
+      expect((yield* TestConsole.logLines).slice(-4)).toEqual([KEYS_OK, ...noBackend(home)]);
       expect(existsSync(jq.argv)).toBe(false);
     }),
   );
@@ -1325,8 +1330,8 @@ esac
       writeFileSync(join(home.share, "install-mode"), "client\n");
       const seen = updates(home, CHANGELOG, "0.1.9", undefined);
       movedOn(home.herdr);
-      yield* run.pipe(Effect.provide(host(linux, home.env)));
-      expect((yield* TestConsole.logLines).slice(-2)).toEqual([KEYS_OK, CLIENT_UNCHECKED]);
+      yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+      expect((yield* TestConsole.logLines).slice(-4)).toEqual([KEYS_OK, ...noBackend(home.home)]);
       expect(existsSync(seen.argv)).toBe(false);
     }),
   );
@@ -1965,7 +1970,7 @@ esac
       trap(client.home, client.bin, "pi");
       trap(client.home, client.bin, "claude");
       yield* Effect.exit(run.pipe(Effect.provide(host(linux, client.env))));
-      expect((yield* TestConsole.logLines).at(-1)).toBe(CLIENT_UNCHECKED);
+      expect((yield* TestConsole.logLines).slice(-3)).toEqual(noBackend(client.home));
       expect(existsSync(join(client.home, "ran"))).toBe(false);
     }),
   );
@@ -3018,7 +3023,7 @@ esac
       writeFileSync(join(home.share, "pi/models"), "x");
       trap(home.home, home.bin, "pi");
       trap(home.home, home.bin, "claude");
-      yield* run.pipe(Effect.provide(host(linux, home.env)));
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
       expect(yield* TestConsole.logLines).not.toContain(STALE_MODELS);
       expect(existsSync(join(home.home, "ran"))).toBe(false);
     }),
@@ -3305,23 +3310,31 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     );
   }
 
+  // Leave the backend healthy so only the client's deployment can cause a failure.
+  const matchingBackend = (home: string) => {
+    writeFileSync(join(home, ".config/bercail/config.toml"), BOX);
+    writeFileSync(join(home, "bin/hc"), `#!/bin/sh\necho 'bercail v${V}'\n`);
+  };
   posixOnly("reads a client's mode and release from the home reached through a symlink and ..", () =>
     Effect.gen(function* () {
       const { home, env, share, herdr } = healthyHome();
       mkdirSync(join(home, "inner"));
       mkdirSync(join(home, "alias"));
+      matchingBackend(home);
       symlinkSync(join(home, "inner"), join(home, "alias/back"));
       writeFileSync(join(share, "install-mode"), "client\n");
       const rel = "mods/bercail-desk/main.js";
       shipped(sourceTree(join(share, "release"), ""), rel, "older copy");
       const client = { ...env, HOME: `${home}/alias/back/..`, HERDR_APP_CONFIG_DIR: herdr };
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, client))));
-      expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-7)).toEqual([
         "Herdr app:",
         LAYOUT_OK,
         `  stale  Herdr mod file ${herdr}/${rel} (run: bercail update)`,
         KEYS_OK,
-        CLIENT_UNCHECKED,
+        "",
+        "Backend:",
+        `  ok  backend box runs bercail v${V}`,
       ]);
       expect(exit._tag).toBe("Failure");
     }),
@@ -3329,17 +3342,17 @@ openai-codex gpt-6.11-astra 1 1 yes`;
 
   posixOnly("says a client's Herdr mods are fine though hc is missing", () =>
     Effect.gen(function* () {
-      const { bin, share, env } = healthyHome();
+      const { home, bin, share, env } = healthyHome();
       writeFileSync(join(share, "install-mode"), "client\n");
       rmSync(join(bin, "hc"));
       const failed = yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       expect(failed).toMatchObject({ _tag: "DoctorFailed" });
-      expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-7)).toEqual([
         "Herdr app:",
         LAYOUT_OK,
         MODS_OK,
         KEYS_OK,
-        CLIENT_UNCHECKED,
+        ...noBackend(home),
       ]);
     }),
   );
@@ -3362,19 +3375,256 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     Effect.gen(function* () {
       const { home, share, env } = healthyHome();
       writeFileSync(join(share, "install-mode"), "client\n");
+      matchingBackend(home);
       mkdirSync(join(home, "herdr/layouts/bercail.json"), { recursive: true });
       deployMods(join(home, "herdr"));
       const dir = `${home}//.config/../herdr/`;
       const failed = yield* Effect.flip(run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: dir }))));
       expect(failed).toMatchObject({ _tag: "DoctorFailed" });
       // No mod summary: it says the layout and the mods all pass.
-      expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-7)).toEqual([
         "",
         "Herdr app:",
         `  missing  Herdr layout ${dir}/layouts/bercail.json`,
         KEYS_OK,
-        CLIENT_UNCHECKED,
+        "",
+        "Backend:",
+        `  ok  backend box runs bercail v${V}`,
       ]);
+    }),
+  );
+
+  // A client whose config.toml is TOML, deployed from SHA, and whose hc prints
+  // OUT and ERR and exits with hc.status, keeping its argv and stdin. jq keeps
+  // what it reads for the backend's error and prints jq.says.
+  const SHA = "1".repeat(40);
+  const client = (toml: string | Uint8Array, out: string | Uint8Array, err: string | Uint8Array = "") => {
+    const home = healthyHome();
+    writeFileSync(join(home.share, "install-mode"), "client\n");
+    writeFileSync(join(home.share, "build-id"), `${SHA}\n`);
+    writeFileSync(join(home.home, ".config/bercail/config.toml"), toml);
+    const hc = join(home.bin, "hc");
+    writeFileSync(
+      hc,
+      `#!/bin/sh\nprintf '%s\\0' "$@" >"$0.argv"\ncat >"$0.stdin"\ncat "$0.out"; cat "$0.err" >&2; exit "$(cat "$0.status")"\n`,
+    );
+    writeFileSync(`${hc}.out`, out);
+    writeFileSync(`${hc}.err`, err);
+    writeFileSync(`${hc}.status`, "0");
+    const jq = join(home.bin, "jq");
+    writeFileSync(
+      jq,
+      `#!/bin/sh\n[ "$*" = '-r .error.message // empty' ] || exit 0\ncat >"$0.stdin"\ncat "$0.says" 2>/dev/null; exit 0\n`,
+    );
+    return { ...home, hc, jq };
+  };
+  const BOX = '[herdr]\nbackend = "box"\n';
+  const V = manifest.version;
+  // The lines after the first Backend: heading; a test running doctor again reads the last.
+  const backendLines = Effect.map(TestConsole.logLines, (lines) => lines.slice(lines.indexOf("Backend:") + 1));
+  const outdated = (found: string, advice: string) =>
+    `  outdated  bercail on box is v${found}, this computer's is v${V} (run bercail update ${advice})`;
+
+  posixOnly(
+    "asks a client's backend only the fixed help query, the name one argv value, and shows none of its streams",
+    () =>
+      Effect.gen(function* () {
+        const name = "synthetic box";
+        const err = Buffer.from([0xff, ...Buffer.from(" synthetic-secret\n")]);
+        const home = client(`[herdr]\nbackend = '${name}'\n`, `synthetic banner\nbercail v${V}\nBuild: ${SHA}\n`, err);
+        yield* run.pipe(Effect.provide(host(linux, home.env)));
+        expect(yield* backendLines).toEqual([`  ok  backend ${name} runs bercail v${V}`]);
+        const script =
+          'command -v bercail >/dev/null || PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; bercail help';
+        const argv = ["exec", "--on", name, "--timeout", "30", "bash", "-lc", script, ""];
+        expect(readFileSync(`${home.hc}.argv`, "latin1").split("\0")).toEqual(argv);
+        expect(readFileSync(`${home.hc}.stdin`)).toHaveLength(0);
+        // Only jq reads hc's stderr, as its bytes; its message comes before hc's status.
+        expect(readFileSync(`${home.jq}.stdin`)).toEqual(err);
+        writeFileSync(`${home.jq}.says`, "no machine named box\0\n\n");
+        writeFileSync(`${home.hc}.status`, "1");
+        yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
+        expect((yield* TestConsole.logLines).at(-1)).toBe(
+          `  unreachable  backend ${name}: no machine named box (hc machine ls shows the machines added here)`,
+        );
+        writeFileSync(`${home.hc}.status`, "0");
+        writeFileSync(home.jq, `#!/bin/sh\n[ "$1" != -r ] || kill -TERM $$\n`);
+        yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
+        expect((yield* TestConsole.logLines).at(-1)).toBe(
+          `  unchecked  backend ${name}: jq could not read hc's response`,
+        );
+        expect((yield* TestConsole.logLines).join("\n")).not.toContain("synthetic-secret");
+      }),
+  );
+
+  // hc's stdout and status, and the line doctor prints for them; ok passes, the rest fail.
+  const other = "2".repeat(40);
+  const answers: ReadonlyArray<[string, number, string]> = [
+    [`bercail v${V}\n\nBuild: ${other}`, 0, `  ok  backend box runs bercail v${V}`],
+    [`bercail v${V}\nBuild: dirty\n`, 0, `  ok  backend box runs bercail v${V}`],
+    [
+      `bercail v${V}\nBuild: ${other}\n`,
+      0,
+      `  mismatch  bercail on box is v${V} at ${other}, this client was deployed from ${SHA} (install the same release or commit on both)`,
+    ],
+    [`bercail v0.1.0\nBuild: ${other}\n`, 0, outdated("0.1.0", "on box")],
+    ["bercail v99.0.0\n", 0, outdated("99.0.0", "here")],
+    [`bercail v${V}-rc.1\n`, 0, outdated(`${V}-rc.1`, "on the older one")],
+    [`bercail v${V}\r\nbercail v\n`, 0, outdated("unknown", "on the older one")],
+    [`bercail v${V}\n`, 127, "  missing  bercail on box (exit 127; install bercail there)"],
+  ];
+  for (const [out, status, line] of answers) {
+    posixOnly(
+      `says ${line.trim().split("  ")[0]} for a backend that prints ${JSON.stringify(out)} and exits ${status}`,
+      () =>
+        Effect.gen(function* () {
+          const home = client(BOX, out);
+          writeFileSync(`${home.hc}.status`, String(status));
+          const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+          expect(yield* backendLines).toEqual([line]);
+          expect(exit._tag).toBe(line.startsWith("  ok  ") ? "Success" : "Failure");
+        }),
+    );
+  }
+
+  posixOnly(
+    "names the clone update checks as install_src_dir picks it: INSTALL_SRC, the running tree, the recorded one",
+    () =>
+      Effect.gen(function* () {
+        const home = client(BOX, "bercail v99.0.0\n");
+        const [given, running, recorded] = ["given", "running", "recorded"].map((dir) => {
+          mkdirSync(join(sourceTree(join(home.home, dir), ""), ".git"));
+          return join(home.home, dir);
+        });
+        writeFileSync(join(home.share, "source-path"), `${recorded}\n`);
+        // An empty BERCAIL_ROOT is no tree, never /.
+        const picks: ReadonlyArray<Record<string, string>> = [
+          { INSTALL_SRC: given!, BERCAIL_ROOT: running! },
+          { BERCAIL_ROOT: running! },
+          { BERCAIL_ROOT: "" },
+        ];
+        for (const vars of picks) {
+          yield* Effect.exit(
+            run.pipe(
+              Effect.provideService(Env, Env.of({ vars: Effect.succeed(vars) })),
+              Effect.provide(host(linux, home.env)),
+            ),
+          );
+        }
+        const named = (yield* TestConsole.logLines).filter((line) => String(line).startsWith("  outdated  "));
+        expect(named).toEqual(
+          [given, running, recorded].map((src) =>
+            outdated("99.0.0", `here: it checks ${src} against the latest release and names the checkout`),
+          ),
+        );
+      }),
+  );
+
+  posixOnly("reaches no backend without hc, or one it cannot name or reach unchanged, and fails", () =>
+    Effect.gen(function* () {
+      const none = client(BOX, "");
+      rmSync(none.hc);
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, none.env))));
+      expect(yield* backendLines).toEqual(["  unchecked  backend box: no hc here to reach it"]);
+      const nul = client('[herdr]\nbackend = "bo\0x"\n', `bercail v${V}\n`);
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, nul.env))));
+      expect(existsSync(`${nul.hc}.argv`)).toBe(false);
+      const twoBoms = client(`\uFEFF\uFEFF${BOX}`, `bercail v${V}\n`);
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, twoBoms.env))));
+      expect(existsSync(`${twoBoms.hc}.argv`)).toBe(false);
+      const noJq = client(BOX, `bercail v${V}\n`);
+      rmSync(noJq.jq);
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, noJq.env))));
+      expect(existsSync(`${noJq.hc}.argv`)).toBe(false);
+      const lossy = client(Buffer.from('[herdr]\nbackend = "box\xff"\n', "latin1"), "");
+      trap(lossy.home, lossy.bin, "hc");
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, lossy.env))));
+      expect((yield* TestConsole.logLines).at(-1)).toBe("  unchecked  backend: config.toml's bytes are not UTF-8");
+      const env = client(BOX, "");
+      trap(env.home, env.bin, "hc");
+      yield* Effect.flip(
+        run.pipe(
+          Effect.provideService(Env, Env.of({ vars: Effect.succeed({ CHOICE: "�" }) })),
+          Effect.provide(host(linux, env.env)),
+        ),
+      );
+      expect((yield* TestConsole.logLines).at(-1)).toBe(
+        "  unchecked  backend box: this environment cannot reach hc unchanged",
+      );
+      expect([existsSync(join(lossy.home, "ran")), existsSync(join(env.home, "ran"))]).toEqual([false, false]);
+    }),
+  );
+
+  posixOnly(
+    "compares the backend's build with the deployed share's clone, never GIT_DIR's or the working directory's",
+    () =>
+      Effect.gen(function* () {
+        const home = client(BOX, `bercail v${V}\nBuild: ${SHA}\n`);
+        rmSync(join(home.share, "build-id"));
+        writeFileSync(join(home.bin, "git"), '#!/bin/sh\ncommand -p git "$@"\n', { mode: 0o755 });
+        const git = (dir: string, ...args: Array<string>) =>
+          execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+            env: { PATH: process.env.PATH!, HOME: home.home },
+          })
+            .toString()
+            .trim();
+        const elsewhere = mkdtempSync(join(home.home, "other-"));
+        cpSync(home.share, elsewhere, { recursive: true });
+        for (const dir of [home.share, elsewhere]) {
+          git(dir, "init", "-q");
+          git(dir, "add", "-A");
+          git(dir, "commit", "-q", "--allow-empty", "-m", dir);
+        }
+        vi.stubEnv("GIT_DIR", join(elsewhere, ".git"));
+        vi.stubEnv("GIT_WORK_TREE", elsewhere);
+        vi.stubEnv("GIT_COMMON_DIR", join(elsewhere, ".git"));
+        const remote = git(elsewhere, "rev-parse", "HEAD");
+        writeFileSync(`${home.hc}.out`, `bercail v${V}\nBuild: ${remote}\n`);
+        yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
+        expect(yield* backendLines).toEqual([
+          `  mismatch  bercail on box is v${V} at ${remote}, this client was deployed from ${git(home.share, "rev-parse", "HEAD")} (install the same release or commit on both)`,
+        ]);
+      }),
+  );
+
+  posixOnly(
+    "takes the deployed build only from a build-id whose first line is a commit, through a link and never a FIFO",
+    () =>
+      Effect.gen(function* () {
+        const home = client(BOX, `bercail v${V}\nBuild: ${other}\n`);
+        const id = join(home.share, "build-id");
+        writeFileSync(join(home.home, "id"), `\0${SHA}\nrest`);
+        rmSync(id);
+        symlinkSync(join(home.home, "id"), id);
+        yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
+        for (const write of [
+          () => writeFileSync(id, `${SHA}0`),
+          () => writeFileSync(id, ` ${SHA}`),
+          () => execFileSync("mkfifo", [id]),
+        ]) {
+          rmSync(id);
+          write();
+          yield* run.pipe(Effect.provide(host(linux, home.env)));
+        }
+        const lines = (yield* TestConsole.logLines).filter((line) => /^  (ok  backend |mismatch  )/.test(String(line)));
+        expect(lines).toEqual([
+          `  mismatch  bercail on box is v${V} at ${other}, this client was deployed from ${SHA} (install the same release or commit on both)`,
+          ...Array(3).fill(`  ok  backend box runs bercail v${V}`),
+        ]);
+      }),
+  );
+
+  posixOnly("names no older side when sort cannot order the two versions, and checks no backend that floods hc", () =>
+    Effect.gen(function* () {
+      const home = client(BOX, "bercail v99.0.0\n");
+      rmSync(join(home.bin, "sort"));
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
+      expect(yield* backendLines).toEqual([outdated("99.0.0", "on the older one")]);
+      writeFileSync(`${home.hc}.out`, "x".repeat(2 ** 20 + 1));
+      yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
+      expect((yield* TestConsole.logLines).at(-1)).toBe(
+        "  unchecked  backend box: hc did not finish, or printed more than doctor reads",
+      );
     }),
   );
 

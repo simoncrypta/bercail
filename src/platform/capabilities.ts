@@ -80,6 +80,7 @@ export interface ProcOptions {
   readonly stdin?: Uint8Array;
   // Default UTF-8. Use latin1 to compare byte strings such as POSIX paths without loss.
   readonly stdoutEncoding?: "utf8" | "latin1";
+  readonly stderrEncoding?: "utf8" | "latin1";
   // Drain a signaled child's output and return exitCode 1 instead of failing with ProcError.
   readonly keepOutputOnSignal?: boolean;
 }

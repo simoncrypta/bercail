@@ -221,16 +221,16 @@ const recordText = (record: ReturnType<typeof get>) => {
 export const text = (all: ReadonlyArray<TomlRecord>, section: ReadonlyArray<string>, key: string) =>
   recordText(get(all, section, key));
 
-// $(toml_value "$BERCAIL_USER_CONFIG" bstack KEY), a pin or the effort: Bash
-// drops physical NULs before jq renders an array. Removing them after JSON
-// encoding would leave six literal escape bytes.
-export const bstackValue = (all: ReadonlyArray<TomlRecord>, key: string) => {
-  const record = get(all, ["bstack"], key);
-  const pin =
+// $(toml_value "$BERCAIL_USER_CONFIG" SECTION KEY), such as a bstack pin or the
+// backend: Bash drops physical NULs before jq renders an array. Removing them
+// after JSON encoding would leave six literal escape bytes.
+export const configValue = (all: ReadonlyArray<TomlRecord>, section: ReadonlyArray<string>, key: string) => {
+  const record = get(all, section, key);
+  const result =
     record && "value" in record && typeof record.value === "object"
       ? json(record.value.map((item) => (typeof item === "string" ? item.replaceAll("\0", "") : item)))
       : recordText(record);
-  return pin?.replaceAll("\0", "").replace(/\n+$/, "");
+  return result?.replaceAll("\0", "").replace(/\n+$/, "");
 };
 
 // config.toml as this run found it: none when there is no file.
@@ -256,7 +256,8 @@ export const UserConfigLive = Layer.effect(
       Effect.when(fs.stat(configFile).pipe(Effect.map((info) => info.type === "File"))),
       Effect.orElseSucceed(() => Option.none()),
     );
-    const found = Option.map(bytes, (read) => records(new TextDecoder().decode(read)));
+    // records strips the first BOM, as Bash does; the decoder must not strip a second.
+    const found = Option.map(bytes, (read) => records(new TextDecoder("utf-8", { ignoreBOM: true }).decode(read)));
     return UserConfig.of({
       file: configFile,
       records: found,

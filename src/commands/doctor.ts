@@ -1,14 +1,22 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through doctor_bstack on Linux and macOS, and config.toml on Windows.
-// bin/bercail still runs the full Bash doctor on Linux and macOS.
+// Ported through doctor_bstack on Linux and macOS, a client install whole
+// there, and config.toml on Windows. bin/bercail still runs Bash's doctor.
 import { isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
 import { Env, Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
-import { bstackValue, problems, text, UserConfig } from "../platform/config.ts";
-import { installedState, installSource, readsAs, shippedBytes } from "../platform/posix/installSource.ts";
+import { configValue, problems, text, UserConfig } from "../platform/config.ts";
+import {
+  exists,
+  firstLineSha,
+  installedState,
+  installSource,
+  readsAs,
+  shippedBytes,
+  sourceTree,
+} from "../platform/posix/installSource.ts";
 import type { Catalog } from "../bstack.ts";
 import { catalog, known, releases, variant } from "../bstack.ts";
 
@@ -186,6 +194,15 @@ const parseVersion = (output: string) =>
 
 const XYZ = /^(\d+)\.(\d+)\.(\d+)$/;
 
+// doctor_backend's query: the PATH the mods give bercail on the backend, then
+// its help, whose first line is the version and, since builds were recorded,
+// the next one its build.
+const HELP =
+  'command -v bercail >/dev/null || PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; bercail help';
+const SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
+// What doctor reads of hc's two streams together; a login banner is far less.
+const BACKEND_BUFFER = 2 ** 20;
+
 // version_at_least: both x.y.z, and the first no older. Anything else is not.
 const versionAtLeast = (found: string, min: string) => {
   const [have, need] = [XYZ.exec(found), XYZ.exec(min)];
@@ -315,18 +332,19 @@ const sections = Effect.gen(function* () {
     yield* log(`  ok  statechart (tla-ts ${cli}; Lean ${lean})`);
   });
 
-  // Keep the source pathname's original bytes in the repair instruction.
-  const stale = Effect.fn(function* (what: string, src: Buffer) {
-    const prefix = `  stale  ${what} (run ./install.sh from `;
-    if (isUtf8(src)) {
+  // A failure naming a pathname, its original bytes kept.
+  const failBytes = Effect.fn(function* (...parts: ReadonlyArray<string | Buffer>) {
+    const line = Buffer.concat(parts.map((part) => (typeof part === "string" ? Buffer.from(part) : part)));
+    if (isUtf8(line)) {
       // toString keeps a leading BOM, as bash does.
-      return yield* fail(`${prefix}${src.toString()})`);
+      return yield* fail(line.toString());
     }
     failures++;
     const stdio = yield* Stdio.Stdio;
     // endOnDone false: the line ends doctor's stdout no more than a log does.
-    yield* Stream.make(prefix, src, ")\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
+    yield* Stream.make(line, "\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
   });
+  const stale = (what: string, src: Buffer) => failBytes(`  stale  ${what} (run ./install.sh from `, src, ")");
 
   // doctor_helper.
   const helper = Effect.fn(function* (installed: string) {
@@ -569,8 +587,132 @@ const sections = Effect.gen(function* () {
 
   // A replacement character from lossy TOML decoding has no known bytes to compare or print.
   const records = Option.getOrElse(user.records, () => []);
-  const value = (key: string) => bstackValue(records, key) ?? "";
+  const value = (key: string) => configValue(records, ["bstack"], key) ?? "";
   const lossy = (text: string) => !user.utf8 && text.includes("\uFFFD");
+
+  // tree_build_id of the deployed share, when it is a commit: never the
+  // working directory, the package running this, or an inherited GIT_DIR's.
+  const deployedBuild = Effect.gen(function* () {
+    if (!(yield* exists(Buffer.from(paths.data), ".git"))) {
+      return yield* firstLineSha(`${paths.data}/build-id`);
+    }
+    const git = yield* found("git");
+    // Let Git discover the deployed worktree and its common directory from -C.
+    const env = Object.fromEntries(Object.entries(yield* (yield* Env).vars).filter(([key]) => !key.startsWith("GIT_")));
+    // More output than BACKEND_BUFFER is a dirty tree's, and no commit either.
+    const ask = (...args: Array<string>) =>
+      git === undefined
+        ? Effect.undefined
+        : proc.run(git, ["--no-optional-locks", "-C", paths.data, ...args], { env, maxBuffer: BACKEND_BUFFER }).pipe(
+            Effect.map((result) => (result.exitCode === 0 ? result.stdout.replace(/\n+$/, "") : undefined)),
+            Effect.orElseSucceed(() => undefined),
+          );
+    const head = yield* ask("rev-parse", "--verify", "--quiet", "HEAD");
+    const clean = head !== undefined && (yield* ask("status", "--porcelain", "--untracked-files=normal")) === "";
+    return clean && SHA.test(head) ? head : undefined;
+  });
+
+  // doctor_backend: hc asks the [herdr] backend's bercail for its version and
+  // build, stdin closed and the name one argv value. Of hc's streams only the
+  // version, the build and jq's reading of hc's structured error are shown.
+  const backend = Effect.gen(function* () {
+    const name = text(records, ["herdr"], "backend");
+    if (name !== configValue(records, ["herdr"], "backend")) {
+      return yield* fail("  unchecked  backend: its configured name cannot be passed unchanged");
+    }
+    if (!name) {
+      return yield* fail(`  missing  [herdr] backend in ${user.file} (run: bercail install --client <machine>)`);
+    }
+    if (lossy(name)) {
+      return yield* fail("  unchecked  backend: config.toml's bytes are not UTF-8");
+    }
+    const hc = yield* found("hc");
+    if (hc === undefined) {
+      return yield* fail(`  unchecked  backend ${name}: no hc here to reach it`);
+    }
+    const jq = yield* found("jq");
+    if (jq === undefined) {
+      return yield* fail(`  unchecked  backend ${name}: no jq here to read hc's response`);
+    }
+    if (ambiguousEnv(yield* (yield* Env).vars)) {
+      return yield* fail(`  unchecked  backend ${name}: this environment cannot reach hc unchanged`);
+    }
+    const args = ["exec", "--on", name, "--timeout", "30", "bash", "-lc", HELP];
+    const latin1 = { stdoutEncoding: "latin1", stderrEncoding: "latin1" } as const;
+    const ran = yield* Effect.option(proc.run(hc, args, { ...latin1, maxBuffer: BACKEND_BUFFER }));
+    if (Option.isNone(ran)) {
+      return yield* fail(`  unchecked  backend ${name}: hc did not finish, or printed more than doctor reads`);
+    }
+    const { exitCode, stdout, stderr } = ran.value;
+    // jq -r '.error.message // empty' on hc's stderr bytes; $(...) drops NULs
+    // and the line breaks at the end, and toString keeps a BOM.
+    const parsed = yield* proc
+      .run(jq, ["-r", ".error.message // empty"], {
+        ...latin1,
+        stdin: Buffer.from(stderr, "latin1"),
+        keepOutputOnSignal: true,
+      })
+      .pipe(Effect.orElseSucceed(() => undefined));
+    const message = Buffer.from(parsed?.stdout ?? "", "latin1")
+      .toString()
+      .replaceAll("\0", "")
+      .replace(/\n+$/, "");
+    if (message !== "") {
+      return yield* fail(`  unreachable  backend ${name}: ${message} (hc machine ls shows the machines added here)`);
+    }
+    // Ordinary stderr need not be JSON (jq parse/type errors). A parser that
+    // could not run to completion, however, cannot rule out a transport error.
+    if (!parsed || ![0, 4, 5].includes(parsed.exitCode)) {
+      return yield* fail(`  unchecked  backend ${name}: jq could not read hc's response`);
+    }
+    if (exitCode !== 0) {
+      return yield* fail(`  missing  bercail on ${name} (exit ${exitCode}; install bercail there)`);
+    }
+    // A login shell there may print first: the first version line counts, and
+    // the build only on the line after it.
+    const lines = stdout.replaceAll("\0", "").split("\n");
+    const at = lines.findIndex((line) => /^bercail v[0-9A-Za-z.+-]*$/.test(line));
+    const version = lines[at]?.slice("bercail v".length) ?? "";
+    const ours = manifest.version;
+    if (version !== ours) {
+      // Which side is older only when both are dotted numbers sort -V orders; no sort names neither.
+      let advice: Array<string | Buffer> = ["run bercail update on the older one"];
+      const sort = /^[0-9]+(\.[0-9]+)*$/.test(`${version}.${ours}`) ? yield* found("sort") : undefined;
+      const newer =
+        sort === undefined
+          ? undefined
+          : yield* proc.run(sort, ["-V"], { stdin: Buffer.from(`${version}\n${ours}\n`) }).pipe(
+              Effect.map((result) => (result.exitCode === 0 ? result.stdout.split("\n")[1] : undefined)),
+              Effect.orElseSucceed(() => undefined),
+            );
+      if (newer === ours) {
+        advice = [`run bercail update on ${name}`];
+      } else if (newer !== undefined) {
+        // install_src_dir: INSTALL_SRC, the tree bercail runs for (run_compiled's
+        // BERCAIL_ROOT) when it is a source tree, the recorded one, else the release.
+        const { INSTALL_SRC: given, BERCAIL_ROOT: root = "" } = yield* (yield* Env).vars;
+        const src = given
+          ? Buffer.from(given)
+          : (yield* sourceTree(Buffer.from(root)))
+            ? Buffer.from(root)
+            : ((yield* installSource(paths.data)) ?? Buffer.from(`${paths.data}/release`));
+        advice = (yield* exists(src, ".git"))
+          ? ["run bercail update here: it checks ", src, " against the latest release and names the checkout"]
+          : ["run bercail update here"];
+      }
+      const line = `  outdated  bercail on ${name} is v${version || "unknown"}, this computer's is v${ours} (`;
+      return yield* failBytes(line, ...advice, ")");
+    }
+    const next = lines[at + 1] ?? "";
+    const build = next.startsWith("Build: ") ? next.slice("Build: ".length) : "";
+    const deployed = SHA.test(build) ? yield* deployedBuild : undefined;
+    if (deployed !== undefined && build !== deployed) {
+      return yield* fail(
+        `  mismatch  bercail on ${name} is v${version} at ${build}, this client was deployed from ${deployed} (install the same release or commit on both)`,
+      );
+    }
+    yield* log(`  ok  backend ${name} runs bercail v${version}`);
+  });
 
   // False when the file comparison is inconclusive. Never prints either side.
   const staleModels = Effect.fn(function* (
@@ -925,13 +1067,15 @@ const sections = Effect.gen(function* () {
       yield* present(cmd);
     }
     yield* log("");
-    if (paths.herdrApp !== undefined) {
-      yield* log("Herdr app:");
-      yield* herdr(paths.herdrApp);
+    if (paths.herdrApp === undefined) {
+      yield* log("  unchecked  the Herdr app and the backend: not in this build yet");
+      return failures > 0;
     }
-    yield* log(
-      `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app and " : ""}the backend: not in this build yet`,
-    );
+    yield* log("Herdr app:");
+    yield* herdr(paths.herdrApp);
+    yield* log("");
+    yield* log("Backend:");
+    yield* backend;
     return failures > 0;
   }
 

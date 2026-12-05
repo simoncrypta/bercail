@@ -15,6 +15,13 @@ const read = (path: Buffer) => Effect.promise(() => readFile(path).catch(() => u
 // "$src/rel" as bash builds it: as written, not normalized.
 const under = (dir: Buffer, rel: string) => Buffer.concat([dir, Buffer.from(`/${rel}`)]);
 
+// test -e "$dir/rel".
+export const exists = (dir: Buffer, rel: string) => is(under(dir, rel), () => true);
+// A tree install.sh deploys from: its install.sh and config/.
+export const sourceTree = Effect.fn(function* (dir: Buffer) {
+  return dir.length > 0 && (yield* isFile(under(dir, "install.sh"))) && (yield* isDir(under(dir, "config")));
+});
+
 const CHUNK = 64 * 1024;
 
 // A short read is not necessarily EOF. Compare equal-sized blocks until it is.
@@ -93,6 +100,38 @@ const reads = async (path: Buffer, text: Buffer) => {
   }
 };
 
+// Bash's `read -r` drops NULs and stops at the first LF. Don't read the rest
+// of a deployment file or block on a regular file replaced by a FIFO.
+export const firstLineSha = (path: string) =>
+  Effect.promise(async () => {
+    let file: FileHandle | undefined;
+    try {
+      if (!(await stat(path)).isFile()) {
+        return undefined;
+      }
+      file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+      if (!(await file.stat()).isFile()) {
+        return undefined;
+      }
+      const buf = Buffer.alloc(4096);
+      let line = "";
+      while (line.length <= 64) {
+        const { bytesRead } = await file.read(buf);
+        const part = buf.toString("latin1", 0, bytesRead);
+        const end = part.indexOf("\n");
+        line += (end < 0 ? part : part.slice(0, end)).replaceAll("\0", "");
+        if (end >= 0 || bytesRead === 0) {
+          return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(line) ? line : undefined;
+        }
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    } finally {
+      await file?.close().catch(() => undefined);
+    }
+  });
+
 // A file that cannot be opened, read or closed reads as something else.
 export const readsAs = (path: string, text: Buffer) =>
   Effect.promise(() => reads(Buffer.from(path), text).catch(() => false));
@@ -112,8 +151,7 @@ export const installSource = Effect.fn(function* (data: string) {
     }
     src = bytes.subarray(0, end);
   }
-  const tree = src.length > 0 && (yield* isFile(under(src, "install.sh"))) && (yield* isDir(under(src, "config")));
-  return tree ? src : undefined;
+  return (yield* sourceTree(src)) ? src : undefined;
 });
 
 // bercail's copy of SHIPPED as bash's doctor picks it: the source tree SRC's

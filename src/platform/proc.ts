@@ -37,7 +37,8 @@ export const ProcLive = Layer.effect(
         type Read = { stdout: string; stderr: string; size: number };
         const collect = (read: Read, name: "stdout" | "stderr", stream: Stream.Stream<Uint8Array, PlatformError>) =>
           Effect.gen(function* () {
-            const decoder = name === "stdout" && options?.stdoutEncoding === "latin1" ? undefined : new TextDecoder();
+            const encoding = name === "stdout" ? options?.stdoutEncoding : options?.stderrEncoding;
+            const decoder = encoding === "latin1" ? undefined : new TextDecoder();
             yield* Stream.runForEach(stream, (chunk) => {
               read.size += chunk.length;
               read[name] += decoder ? decoder.decode(chunk, { stream: true }) : Buffer.from(chunk).toString("latin1");

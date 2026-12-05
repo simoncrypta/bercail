@@ -337,23 +337,6 @@ expect_client_only() {
   ! grep -qE '^  [a-z]+  (pi|wt|bd|fzf|git|tuicr) ' <<<"$out" || fail "checks the backend's tools: $out"
 }
 
-@test "doctor on a client reads the version past what a login shell prints" {
-  client_install
-  { printf 'Welcome to box\nbercail v9 is not a version line\n'; cat "$BATS_TEST_TMPDIR/backend"; } >"$BATS_TEST_TMPDIR/b2"
-  mv "$BATS_TEST_TMPDIR/b2" "$BATS_TEST_TMPDIR/backend"
-  out="$("$HOME/.local/bin/bercail" doctor 2>&1)" || fail "doctor: $out"
-  grep -q 'ok  backend box runs bercail v' <<<"$out" || fail "no backend check: $out"
-}
-
-@test "doctor on a client fails on a backend with another bercail version" {
-  client_install
-  printf 'bercail v0.1.0\n' >"$BATS_TEST_TMPDIR/backend"
-  run "$HOME/.local/bin/bercail" doctor
-  [[ "$status" -ne 0 ]] || fail "passed: $output"
-  grep -q 'outdated  bercail on box is v0.1.0, this computer.s is v.* (run bercail update on box)' <<<"$output" \
-    || fail "no mismatch: $output"
-}
-
 @test "doctor on a client names no older side for a version it cannot order" {
   client_install
   printf 'bercail v%s-rc.1\n' "$(sed -n 's/^BERCAIL_VERSION="\(.*\)"$/\1/p' "$ROOT/lib/common.sh")" >"$BATS_TEST_TMPDIR/backend"
@@ -392,14 +375,6 @@ expect_client_only() {
   # A Build line that is not the one after the version is not the backend's build.
   printf 'bercail v%s\n\nBuild: %040d\n' "$VERSION" 7 >"$BATS_TEST_TMPDIR/backend"
   out="$("$HOME/.local/bin/bercail" doctor 2>&1)" || fail "took a later Build line: $out"
-}
-
-@test "doctor on a client compares no commits across versions" {
-  clone_install
-  printf 'bercail v0.1.0\nBuild: %040d\n' 7 >"$BATS_TEST_TMPDIR/backend"
-  run "$HOME/.local/bin/bercail" doctor
-  grep -q 'outdated  bercail on box is v0.1.0, this computer.s is v.* (run bercail update on box)' <<<"$output" \
-    || fail "no version skew: $output"
 }
 
 @test "doctor on a client names hc's error for a backend it cannot reach" {
