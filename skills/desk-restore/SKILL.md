@@ -10,6 +10,9 @@ description: >-
 
 # desk-restore
 
+This skill is for Linux: it reads systemd's journal and types a bash line into
+the desk. Elsewhere, say so in your report and stop.
+
 `bercail desk restore` handles desks with a usable record. This skill is for
 the rest. The conversations are not lost; what is lost is which one belonged in
 which terminal.

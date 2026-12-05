@@ -14,6 +14,9 @@ compatibility: Requires bd (beads), wt (worktrunk), the Herdr app (herdr-app) wi
 
 # handoff
 
+`scripts/handoff-spawn` is a bash script. A desk with no bash (native Windows)
+cannot run it yet: say so in your report and stop.
+
 Do not inspect git, Graphite, the Herdr app, or worktrees yourself. Run `--info`, then spawn.
 
 ```bash

@@ -67,8 +67,9 @@ Then follow these sources in turn:
   trail: `entire trail show --branch <branch>` gives its intent and changes.
 - **beads:** issue ids in commit messages or branch names (`bd show <id>`), and
   `bd search <topic>`.
-- **Handoffs:** `~/.local/state/bercail/handoffs.jsonl` names the issue and
-  branch of each agent job.
+- **Handoffs:** `handoffs.jsonl` in bercail's state folder
+  (`~/.local/state/bercail/`, written by the bash `handoff-spawn`) names the
+  issue and branch of each agent job.
 - **In the repo:** comments next to the code, README, CHANGELOG, docs, tests
   named after a bug.
 - **Elsewhere:** whatever the harness can reach (an issue tracker, chat, error

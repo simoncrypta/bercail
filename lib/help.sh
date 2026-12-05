@@ -105,7 +105,8 @@ Post-install CLI (bercail):
                 one, and a change that waits for your review where the repo commits
                 straight to main)
                 [--checkpoints BASE] (keep the Entire-Checkpoint trailers of BASE..HEAD
-                through a squash or a reworded amend)
+                through a squash or a reworded amend) [--out FILE] (write it to FILE;
+                a refusal removes FILE)
   land          Shep's landing of a desk's branch: land WORKTREE [--reviewed-by NAME] runs
                 describe check, commits the staged tree with its text, and starts a
                 background wait for the commit's CI that ends in one land event in Shep's

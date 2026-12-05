@@ -224,6 +224,10 @@ SH
   describe stamp >/dev/null
   describe check 2>&1 | grep -qF 'fail: the title is in quotes' || fail "a quoted subject: $(describe check 2>&1)"
   describe commit >/dev/null 2>&1 && fail "commit printed a quoted subject"
+  plain_body | description '"file: one\ntwo"'
+  describe stamp >/dev/null
+  describe check 2>&1 | grep -qF 'fail: the title holds a line break' || fail "a two-line subject: $(describe check 2>&1)"
+  describe title --out title.txt >/dev/null 2>&1 && fail "title wrote a two-line subject"
   return 0
 }
 
@@ -348,11 +352,11 @@ SH
   [[ "$(<"$BATS_TEST_TMPDIR/commit.out")" == "file: add a line"$'\n\n'"$(plain_body)$NOBODY" ]] || fail "commit stdout"
 }
 
-# The documented forge commands that take the title or body from "$(bercail
-# describe ...)", one a line, ready to run: \| unescaped, <n> filled, and
-# origin/<base> as BASE (default main).
+# The documented forge commands, which take the title and body from files
+# `bercail describe ... --out` wrote, one a line, ready to run: \| unescaped,
+# <n> filled, and origin/<base> as BASE (default main).
 forge_commands() {
-  grep -ho '`[^`]*\$(bercail describe [^`]*`' "$ROOT"/skills/describe/SKILL.md "$ROOT"/skills/autopilot/SKILL.md "$ROOT"/docs/entire.md \
+  grep -ho '`[^`]*bercail describe [^`]*--out [^`]*`' "$ROOT"/skills/describe/SKILL.md "$ROOT"/skills/autopilot/SKILL.md "$ROOT"/docs/entire.md \
     | grep -E '(gh|origin|entire) (pr|trail) ' \
     | sed -e 's/^`//' -e 's/`$//' -e 's/\\|/|/g' -e 's/<n>/7/g' -e "s#origin/<base>#${1:-main}#g"
 }
@@ -367,29 +371,74 @@ forge_never_runs() {
   done <"$BATS_TEST_TMPDIR/forge.cmds"
 }
 
-@test "the documented forge commands hand the forge the text, and never run it when describe refuses" {
-  local cmd stub n=0
-  printf '#!/usr/bin/env bash\nexec "%s/bin/bercail" "$@"\n' "$ROOT" >"$BATS_TEST_TMPDIR/bin/bercail"
+@test "the documented forge commands hand the forge the exact text, and never run it when describe refuses" {
+  local cmd stub n=0 calls i args tree
+  # bercail as installed; with late.flag, a second describe in one command first
+  # stages another change, as a person staging in tuicr meanwhile would.
+  printf '#!/usr/bin/env bash\nif [[ -e "%s/late.flag" ]] && { echo >>"%s/late.flag"; (($(wc -l <"%s/late.flag") == 2)); }; then printf "late\\n" >>file.txt; git add file.txt; fi\nexec "%s/bin/bercail" "$@"\n' \
+    "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$ROOT" >"$BATS_TEST_TMPDIR/bin/bercail"
+  # A forge stand-in logs that it ran, and keeps its argv and a --body-file's bytes.
   for stub in gh origin entire; do
-    printf '#!/usr/bin/env bash\n{ printf "%%s\\n" "$*"; cat; } >>"%s/forge.log"\n' "$BATS_TEST_TMPDIR" >"$BATS_TEST_TMPDIR/bin/$stub"
+    printf '#!/usr/bin/env bash\necho "$0" >>"%s/forge.log"\nprintf "%%s\\0" "$@" >"%s/forge.args"\nwhile (($#)); do [[ "$1" != --body-file ]] || cp -- "$2" "%s/forge.body"; shift; done\n' \
+      "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" >"$BATS_TEST_TMPDIR/bin/$stub"
   done
   chmod +x "$BATS_TEST_TMPDIR"/bin/*
   described
+  describe body >"$BATS_TEST_TMPDIR/want.body"
   forge_commands >"$BATS_TEST_TMPDIR/forge.cmds"
   while IFS= read -r cmd; do
     n=$((n + 1))
     : >"$BATS_TEST_TMPDIR/forge.log"
+    rm -f "$BATS_TEST_TMPDIR/forge.body"
     bash -c "$cmd" </dev/null >/dev/null 2>&1 || fail "a passing description: $cmd"
-    grep -qF 'Adds a line for readers' "$BATS_TEST_TMPDIR/forge.log" || fail "the forge got no body: $cmd"
-    [[ "$cmd" != *--title* && "$cmd" != *--subject* ]] || grep -qE -- '--(title|subject) file: add a line ' "$BATS_TEST_TMPDIR/forge.log" \
+    calls="$(wc -l <"$BATS_TEST_TMPDIR/forge.log")"
+    ((calls == 1)) || fail "the forge ran $calls times: $cmd"
+    mapfile -d '' args <"$BATS_TEST_TMPDIR/forge.args"
+    for ((i = 0; i < ${#args[@]}; i++)); do
+      case "${args[i]}" in
+        --title | --subject) [[ "${args[i + 1]}" == "file: add a line" ]] || fail "the forge got the title ${args[i + 1]}: $cmd" ;;
+        # entire takes the body as an argument; a command substitution drops its last newline.
+        --body) [[ "${args[i + 1]}" == "$(<"$BATS_TEST_TMPDIR/want.body")" ]] || fail "the forge got another body: $cmd" ;;
+        --body-file) cmp -s "$BATS_TEST_TMPDIR/forge.body" "$BATS_TEST_TMPDIR/want.body" || fail "the body file differs: $cmd" ;;
+      esac
+    done
+    [[ "${args[*]}" == *--body* ]] || fail "the forge got no body: $cmd"
+    [[ "$cmd" != *"describe title"* || " ${args[*]} " == *" --title "* || " ${args[*]} " == *" --subject "* ]] \
       || fail "the forge got no title: $cmd"
   done <"$BATS_TEST_TMPDIR/forge.cmds"
   ((n == 11)) || fail "the docs hold 11 such commands, found $n: update this count when you add or remove one"
   forge_commands no-such-base | grep -F -- '--checkpoints no-such-base' >"$BATS_TEST_TMPDIR/forge.cmds" || fail "no --checkpoints command"
   forge_never_runs "a body whose --checkpoints names no commit"
+  # Back to the described tree before each, so only the late change makes it stale.
+  tree="$(git write-tree)"
+  forge_commands | grep -F 'describe title' >"$BATS_TEST_TMPDIR/late.cmds" || fail "no command reads the title"
+  while IFS= read -r cmd; do
+    git read-tree "$tree" && git checkout-index -f -a || fail "restore"
+    : >"$BATS_TEST_TMPDIR/late.flag"
+    printf '%s\n' "$cmd" >"$BATS_TEST_TMPDIR/forge.cmds"
+    forge_never_runs "a change staged between its two reads"
+  done <"$BATS_TEST_TMPDIR/late.cmds"
+  rm "$BATS_TEST_TMPDIR/late.flag"
   change other
   forge_commands >"$BATS_TEST_TMPDIR/forge.cmds"
   forge_never_runs "a stale description"
+}
+
+@test "--out writes the text describe prints, and a refusal removes the file" {
+  described
+  describe body --out body.md || fail "body --out"
+  cmp -s body.md <(describe body) || fail "body.md differs from what body prints: $(<body.md)"
+  describe commit --out "$BATS_TEST_TMPDIR/msg" || fail "commit --out"
+  cmp -s "$BATS_TEST_TMPDIR/msg" <(describe commit) || fail "the message differs from what commit prints"
+  change other
+  run describe body --out body.md
+  ((status != 0)) || fail "a stale description wrote: $output"
+  [[ ! -e body.md ]] || fail "a refusal left the older text: $(<body.md)"
+  printf 'older\n' >body.md
+  run describe body --out body.md "$BATS_TEST_TMPDIR/no-repo"
+  ((status != 0)) && [[ ! -e body.md ]] || fail "a refusal outside a checkout left the older text"
+  run describe template --out body.md
+  ((status != 0)) || fail "--out took a command that prints no text"
 }
 
 @test "the staged tree comes from the index git uses, and an index it cannot read fails" {

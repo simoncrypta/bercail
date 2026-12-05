@@ -74,10 +74,14 @@ The trail is the PR.
 
 | Step | Command |
 |------|---------|
-| Open | `bercail describe commit \| git commit -F -`, then `title="$(bercail describe title)" && body="$(bercail describe body)" && entire trail create --title "$title" --body "$body"`, which publishes the branch |
-| Update | commit, `git push`, then `body="$(bercail describe body)" && entire trail update --body "$body"` |
+| Open | `bercail describe commit --out .bercail/commit.md && git commit -F .bercail/commit.md`, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && entire trail create --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)"`, which publishes the branch |
+| Update | commit, `git push`, then `bercail describe body --out .bercail/body.md && entire trail update --body "$(cat .bercail/body.md)"` |
 | Ready for review | `entire trail ready` |
 | Merge | you, or Shep when you ask: `bercail job merge trail:<n>`, once the trail's gates pass on a head that holds its base's tip (a change behind its base is refused: merge the base in, or `entire trail update-branch`, and let the gates run again); it closes the trail once no change is open |
+
+entire takes the body only as an argument, and PowerShell joins the lines of a `$(...)` with
+spaces: in PowerShell, pass `--body (Get-Content -Raw .bercail/body.md)` in
+place of `--body "$(cat .bercail/body.md)"`.
 
 Supported so far:
 

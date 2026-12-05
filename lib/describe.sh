@@ -8,7 +8,7 @@
 #   bercail describe template [--json] [dir]
 #   bercail describe stamp [dir]
 #   bercail describe check [--json] [dir]
-#   bercail describe title|body|commit [--reviewed-by NAME] [dir]
+#   bercail describe title|body|commit [--reviewed-by NAME] [--out FILE] [dir]
 #
 # body and commit end with the provenance the policy asks for (provenance =
 # line, trailer or none): that an agent wrote it, on which model, and who
@@ -414,6 +414,7 @@ desc_state() {
 
   [[ -n "$title" ]] || fails+=("no title: put title: <intent, 72 characters or fewer> in the frontmatter")
   [[ "${#title}" -le 72 ]] || fails+=("the title is ${#title} characters; 72 at most (it is the commit subject)")
+  [[ "$title" != *[$'\r\n']* ]] || fails+=("the title holds a line break; the commit subject and the forge's title are one line")
   [[ ! "$title" =~ ^[\"\'].*[\"\']$ ]] || fails+=("the title is in quotes, and the commit subject would keep them: write title: <subject> without them")
   if [[ -z "$tree" ]]; then
     fails+=("not stamped: run bercail describe stamp")
@@ -592,7 +593,7 @@ _desc_print() {
 }
 
 cmd_describe() {
-  local sub="${1:-check}" json=0 dir="." root reviewer="" since=""
+  local sub="${1:-check}" json=0 dir="." root reviewer="" since="" out=""
   shift || true
   while (($#)); do
     case "$1" in
@@ -605,11 +606,20 @@ cmd_describe() {
         since="${2:-}"
         [[ -n "$since" ]] || { _desc_err "--checkpoints takes the base ref, as in --checkpoints origin/main"; return 1; }
         shift ;;
+      --out)
+        out="${2:-}"
+        [[ -n "$out" ]] || { _desc_err "--out takes the file to write the text to"; return 1; }
+        shift ;;
       -*) _desc_err "unknown option: $1"; return 1 ;;
       *) dir="$1" ;;
     esac
     shift
   done
+  # A refusal of any kind removes the file, so no older text ships.
+  if [[ -n "$out" ]]; then
+    [[ "$sub" == title || "$sub" == body || "$sub" == commit ]] || { _desc_err "--out goes with title, body or commit"; return 1; }
+    rm -f -- "$out"
+  fi
   root="$(_desc_root "$dir")" || return 1
   # No index refresh either, so describe commit | git commit -F - finds the index free.
   export GIT_OPTIONAL_LOCKS=0
@@ -625,7 +635,11 @@ cmd_describe() {
       ;;
     stamp) _desc_stamp "$root" ;;
     check) _desc_check "$json" "$root" ;;
-    title|body|commit) _desc_print "$sub" "$root" "$reviewer" "$since" ;;
-    *) _desc_err "usage: bercail describe template|stamp|check [--json] [dir] | title|body|commit [--reviewed-by NAME] [--checkpoints BASE] [dir]"; return 1 ;;
+    title|body|commit)
+      [[ -n "$out" ]] || { _desc_print "$sub" "$root" "$reviewer" "$since"; return; }
+      # The text as a file, for a forge's --body-file or git commit -F, in any shell.
+      _desc_print "$sub" "$root" "$reviewer" "$since" >"$out" || { rm -f -- "$out"; return 1; }
+      ;;
+    *) _desc_err "usage: bercail describe template|stamp|check [--json] [dir] | title|body|commit [--reviewed-by NAME] [--checkpoints BASE] [--out FILE] [dir]"; return 1 ;;
   esac
 }

@@ -18,6 +18,9 @@ a bug path, a text-only result or no chart leaves the hand-drawn one in place.
 
 ## Run
 
+`scripts/statechart-bstack` is a sh script. A desk with no sh (native Windows)
+cannot run it yet: say so in your report and stop.
+
 Work in the repo's worktree under `.bercail/statechart/<name>/`: `<name>.tla`,
 `<name>.cfg`, and `view.mjs`. Check that git ignores it
 (`git check-ignore -q .bercail/statechart`). If not, add `.bercail/*` to

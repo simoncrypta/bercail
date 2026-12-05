@@ -81,8 +81,13 @@ and never patch the forge's copy by hand. `bercail describe title|body|commit`
 prints it and refuses a stale or failing description. When it refuses, the
 desk reruns /validate. A refusal prints nothing, and a shell drops its exit
 status inside `--title "$(bercail describe title)"` or a pipe, so the forge
-would get an empty title or body. The commands below save the text in a
-variable first and chain with `&&`, so a refusal stops them before the forge. `body` and `commit` end with the provenance line (see
+would get an empty title or body. So the commands below first write each text
+to a file with `--out <file>`, which a refusal removes, and chain with `&&`:
+a refusal stops them before the forge. The forge then reads only those files,
+the title through `"$(cat <file>)"`. The `git`, `gh` and `origin` commands run
+as written in bash and in PowerShell 7.3 or later, whose argument passing to
+native programs keeps quotes (not `Legacy`, and not through a `.cmd` shim).
+`body` and `commit` end with the provenance line (see
 the standard). Pass `--reviewed-by "<name>"` only when that person reviewed
 this exact change, for example in tuicr; otherwise it says not yet reviewed.
 Where the repo commits straight to main, `commit` refuses a change whose
@@ -108,17 +113,22 @@ are none, so the commands below always pass it.
 
 | Repo | Open the PR | After a review fix | Land it |
 |------|-------------|--------------------|---------|
-| direct | `bercail describe commit \| git commit -F -` | the next job is a new commit | the commit is on the trunk |
-| `gh` | `bercail describe commit \| git commit -F -`, push, then `title="$(bercail describe title)" && body="$(bercail describe body)" && gh pr create --title "$title" --body "$body"` | commit the fix, push, then `title="$(bercail describe title)" && body="$(bercail describe body)" && gh pr edit <n> --title "$title" --body "$body"` | `title="$(bercail describe title)" && body="$(bercail describe body --checkpoints origin/<base>)" && gh pr merge <n> --squash --subject "$title" --body "$body"` |
+| direct | `bercail describe commit --out .bercail/commit.md && git commit -F .bercail/commit.md` | the next job is a new commit | the commit is on the trunk |
+| `gh` | `bercail describe commit --out .bercail/commit.md && git commit -F .bercail/commit.md`, push, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && gh pr create --title "$(cat .bercail/title.txt)" --body-file .bercail/body.md` | commit the fix, push, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && gh pr edit <n> --title "$(cat .bercail/title.txt)" --body-file .bercail/body.md` | `bercail describe title --out .bercail/title.txt && bercail describe body --checkpoints origin/<base> --out .bercail/body.md && gh pr merge <n> --squash --subject "$(cat .bercail/title.txt)" --body-file .bercail/body.md` |
 | `gh` stack | `gh stack submit --auto`, then the `gh pr edit` above in each layer's worktree | the same, in the layer's worktree | each PR squash-merged as above |
 | `gt` | Stop unless the native path proves the exact authorized effects. Implicit lease-force submit is not fast-forward-only | Same preflight. Amend, restack and rewrite are not plain commits | The description must match the reviewed change |
-| `origin` | as `gh`, with `title="$(bercail describe title)" && body="$(bercail describe body)" && origin pr create --title "$title" --body "$body" --status open` (`--stack-on <parent>` for a stack) | commit the fix, push, then `title="$(bercail describe title)" && body="$(bercail describe body)" && origin pr edit <n> --title "$title" --body "$body"` | `title="$(bercail describe title)" && body="$(bercail describe body --checkpoints origin/<base>)" && printf '%s\n' "$body" \| origin pr merge <n> --squash --subject "$title" --body-file -` (one PR at a time: a stack merge takes no message) |
-| `entire` | `bercail describe commit \| git commit -F -`, then `title="$(bercail describe title)" && body="$(bercail describe body)" && entire trail create --title "$title" --body "$body"`: it publishes the branch (`--base <parent>` for a stack). A trail job already has its trail: push, then `entire trail link <n> --branch <branch>`, and leave its title and body, which hold the ask and any `Blocked by:` line | commit the fix, push, then `title="$(bercail describe title)" && body="$(bercail describe body)" && entire trail update --title "$title" --body "$body"`, except on a trail job, whose body stays | the person, or Shep when they ask, merges once the trail's gates pass (Shep: `bercail job merge trail:<n>`, which closes a trail job once no change is open); it takes no message, so the trail carries the description |
+| `origin` | as `gh`, with `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && origin pr create --title "$(cat .bercail/title.txt)" --body-file .bercail/body.md --status open` (`--stack-on <parent>` for a stack) | commit the fix, push, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && origin pr edit <n> --title "$(cat .bercail/title.txt)" --body-file .bercail/body.md` | `bercail describe title --out .bercail/title.txt && bercail describe body --checkpoints origin/<base> --out .bercail/body.md && origin pr merge <n> --squash --subject "$(cat .bercail/title.txt)" --body-file .bercail/body.md` (one PR at a time: a stack merge takes no message) |
+| `entire` | `bercail describe commit --out .bercail/commit.md && git commit -F .bercail/commit.md`, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && entire trail create --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)"`: it publishes the branch (`--base <parent>` for a stack). A trail job already has its trail: push, then `entire trail link <n> --branch <branch>`, and leave its title and body, which hold the ask and any `Blocked by:` line | commit the fix, push, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && entire trail update --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)"`, except on a trail job, whose body stays | the person, or Shep when they ask, merges once the trail's gates pass (Shep: `bercail job merge trail:<n>`, which closes a trail job once no change is open); it takes no message, so the trail carries the description |
 
+- `entire` takes the body only as an argument, and PowerShell joins the lines
+  of a `$(...)` with spaces. In PowerShell, pass `--body (Get-Content -Raw
+  .bercail/body.md)` to `entire trail` in place of `--body "$(cat
+  .bercail/body.md)"`.
 - A stack layer describes its own diff against its parent. Each layer's
   worktree has its own description.
-- Read the backend from `handoff-spawn --info`. Never run `gt` in a `gh`,
-  `origin` or `entire` repo.
+- Read the backend from the handoff skill's `handoff-spawn --info`, a bash
+  script: a desk with no bash says so in its report and stops. Never run `gt`
+  in a `gh`, `origin` or `entire` repo.
 
 ## Grade someone else's
 

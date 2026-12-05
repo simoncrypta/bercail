@@ -9,6 +9,10 @@ description: >-
 
 # autopilot
 
+`scripts/pr-state.sh` and the handoff skill's `scripts/handoff-spawn` are bash
+scripts. A desk with no bash (native Windows) cannot run them yet: say so in your
+report and stop.
+
 Asking for autopilot is the ask to commit and push to the PR's branch. That is
 the exception to "stage, do not commit". It never force-pushes, never merges
 the PR, never pushes to the base branch, and never passes `--no-verify`.
@@ -84,7 +88,7 @@ After each fix, keep the description true. Rerun the checks the fix touched
 into `.bercail/validate.json` for the new tree, update the parts of
 `.bercail/description.md` the fix changed, run `bercail describe stamp` and
 `bercail describe check`, then update the PR body:
-`title="$(bercail describe title)" && body="$(bercail describe body)" && gh pr edit <n> --title "$title" --body "$body"`
+`bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && gh pr edit <n> --title "$(cat .bercail/title.txt)" --body-file .bercail/body.md`
 (`origin pr edit` on `origin`). With no description in the worktree, leave
 the body alone and say so in the report.
 
