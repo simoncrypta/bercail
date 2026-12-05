@@ -205,7 +205,7 @@
     "source": "npm:@effect/tsgo",
     "min": null,
     "why": null,
-    "known": "0.74.3",
+    "known": "0.76.0",
     "pinned_in": ["package.json:\"@effect/tsgo\""],
     "notes": "An exact pin. Effect's diagnostics on src/ (tests/lint.sh, src/tsconfig.json); a release names the tsrs and oxlint versions it supports, which must include vite-plus's."
   },

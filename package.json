@@ -11,7 +11,7 @@
     "@earendil-works/pi-ai": "^1.8.0",
     "@earendil-works/pi-coding-agent": "^1.8.0",
     "@effect/platform-node": "4.2.0",
-    "@effect/tsgo": "0.74.3",
+    "@effect/tsgo": "0.76.0",
     "@effect/vitest": "4.2.0",
     "@types/node": "^26.6.6",
     "astro": "^7.4.4",
