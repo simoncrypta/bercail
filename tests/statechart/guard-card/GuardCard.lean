@@ -6,7 +6,8 @@ GuardCard.tla's real configs as a Lean 4 proof: the same state, the same steps
 `MaxFlips = 2`; here they hold for any number of flips, since `flip` has no
 bound. `crash` is always allowed, as `CanCrash = TRUE` has it. Left out, past
 what GuardCard.tla leaves out: the planted bugs (check.sh breaks each with
-TLC), the stuttering `Ended` step, and `EveryWorkerEnds`, which needs fairness.
+TLC), the stuttering `Ended` step, and `EveryWorkerEnds`, `NoCardLeftPending` and
+`SweptIsTold`, which need fairness.
 
 Run it with `check.sh`, which also checks the spec:
 `statechart-bstack GuardCard.lean GuardCard.safe --out DIR`.
@@ -20,7 +21,7 @@ inductive Cls where
   deriving DecidableEq
 
 inductive Status where
-  | none | pending | answered | withdrawn
+  | none | pending | answered | withdrawn | swept
   deriving DecidableEq
 
 /-- The ledger's answer, and the person's pick (never `dflt`). -/
@@ -33,7 +34,7 @@ inductive Pc where
   deriving DecidableEq
 
 inductive Event where
-  | none | ran | ranDefault | ranOptin | denied | expired | withdrawn | changed
+  | none | ran | ranDefault | ranOptin | denied | expired | withdrawn | changed | orphaned
   deriving DecidableEq
 
 structure State where
@@ -128,6 +129,8 @@ inductive Step : State → State → Prop where
   | run (s) : s.pc = .run →
       Step s ({ s with runs := s.runs + 1 }.stop (if s.answer = Answer.dflt then .ranDefault else .ran))
   | crash (s) : s.pc ≠ .done → s.pc ≠ .dead → Step s { s with pc := .dead }
+  | sweep (s) : s.pc = .dead → s.status = .pending → Step s { s with status := .swept }
+  | tell (s) : s.pc = .dead → s.status = .swept → s.event = .none → Step s { s with event := .orphaned }
 
 inductive Reachable : State → Prop where
   | init (s) : Init s → Reachable s
@@ -172,16 +175,22 @@ def EventSaysWhoAllowed (s : State) : Prop :=
   ((s.event = .expired ∨ s.event = .denied ∨ s.event = .withdrawn ∨ s.event = .changed) →
     s.runs = 0)
 
+/-- Shep hears of a sweep only once it took the card off, and nothing ran on it. -/
+def OrphanedOnlySwept (s : State) : Prop := s.event = .orphaned → s.status = .swept ∧ s.runs = 0
+
 def Rules (s : State) : Prop :=
   RunsOnlyOnAllowOrSafeDefault s ∧ NoCardOnlyOptedInPrivate s ∧ RunsOnce s ∧
   YourPickStands s ∧ WaitsNeverDefaults s ∧ DefaultOnlyPastDeadline s ∧ DefaultOnlyWatched s ∧
-  EventSaysWhoAllowed s
+  EventSaysWhoAllowed s ∧ OrphanedOnlySwept s
 
 /-- What every reachable state keeps, strong enough to carry itself over each
 step: the rules follow from it. -/
 def Inv (s : State) : Prop :=
-  -- Nothing ran, and no event, before the worker ended; it ran once at most.
+  -- Nothing ran, and no event, before the worker ended; it ran once at most. A dead
+  -- worker ran nothing, and only the sweep's event is about its card.
   (s.pc ≠ .done ∧ s.pc ≠ .dead → s.runs = 0 ∧ s.event = .none) ∧ s.runs ≤ 1 ∧
+  (s.pc = .dead → s.runs = 0 ∧ (s.event = .none ∨ s.event = .orphaned)) ∧
+  (s.event = .orphaned → s.status = .swept) ∧ (s.status = .swept → s.pc = .dead) ∧
   -- No card before it went up, and no answer on a card nobody answered.
   (s.pc = .guard ∨ s.pc = .classify ∨ s.pc = .create → s.status = .none) ∧
   (s.status ≠ .answered → s.answer = .none ∧ s.yours = .none) ∧
@@ -226,7 +235,7 @@ theorem safe (s : State) (h : Reachable s) : Rules s := by
   have hi := inv_reachable s h
   unfold Inv at hi
   unfold Rules RunsOnlyOnAllowOrSafeDefault NoCardOnlyOptedInPrivate RunsOnce YourPickStands
-    WaitsNeverDefaults DefaultOnlyPastDeadline DefaultOnlyWatched EventSaysWhoAllowed
+    WaitsNeverDefaults DefaultOnlyPastDeadline DefaultOnlyWatched EventSaysWhoAllowed OrphanedOnlySwept
   grind
 
 end GuardCard

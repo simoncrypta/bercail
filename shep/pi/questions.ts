@@ -189,6 +189,10 @@ export const DEFAULT_SOURCE = "default after timeout";
  * private or local. Its worker's to act on (guard-ask.ts matches these words); never the
  * person's, and it takes no OK or Reverse. */
 export const GUARD_DEFAULT_SOURCE = "guard default at expiry";
+/** The withdrawal Shep's sweep records on a guard card whose worker is gone. A worker that
+ * outlived what hc knew of it sees this one and leaves the telling to the sweep (guard-ask.ts
+ * matches these words). */
+export const guardOrphanRequest = (ticket: string) => `guard-${ticket}-orphan`;
 export interface QuestionAnswer {
   requestId: string;
   choice: string;
@@ -220,7 +224,8 @@ export interface QuestionWithdrawal {
   reason: string;
   at: string;
   source?: "panel picker";
-  /** A Close's decision event is written, so it is never written again. */
+  /** A Close's decision event, or the guard event of the sweep's withdrawal, is written, so
+   * it is never written again. */
   told?: true;
 }
 /** Why the person's Close withdrew a card. */
@@ -626,8 +631,9 @@ function question(value: unknown): asserts value is Question {
     text(withdrawal.requestId, "withdrawal.requestId");
     text(withdrawal.reason, "withdrawal.reason");
     if (withdrawal.source !== undefined && withdrawal.source !== PUSH_SOURCE) fail("only the panel closes a card");
-    if (withdrawal.told !== undefined && (withdrawal.told !== true || withdrawal.source === undefined))
-      fail("told is true, and only on the person's Close");
+    const orphaned = fields.guard !== undefined && withdrawal.requestId === guardOrphanRequest(fields.guard.ticket);
+    if (withdrawal.told !== undefined && (withdrawal.told !== true || (withdrawal.source === undefined && !orphaned)))
+      fail("told is true, and only on the person's Close or the sweep's withdrawal of a guard card");
     if (!Number.isFinite(Date.parse(withdrawal.at as string))) fail("invalid withdrawal time");
   }
   if (pushed !== undefined) {
@@ -1442,6 +1448,35 @@ export class QuestionStore {
       publish(q);
       l.result.told = true;
     });
+  }
+
+  // Shep's sweep (guard-sweep.ts): a guard card still pending whose worker is gone is
+  // withdrawn. Its guard event is told after (guardOrphanTold), from this record.
+  orphanGuard(token: string, reason: string): AnswerResult {
+    text(reason);
+    return this.locked((state) => {
+      const q = this.find(state, token);
+      if (q.kind !== "guard" || q.status !== "pending")
+        return { question: q, accepted: false, reason: `not a pending guard card: it is ${q.status}` };
+      q.status = "withdrawn";
+      q.withdrawal = { requestId: guardOrphanRequest(q.guard!.ticket), reason, at: new Date().toISOString() };
+      return { question: q, accepted: true };
+    }, true);
+  }
+
+  // The sweep's withdrawal is told: `publish` writes its guard event (or finds it there after
+  // a crash), then told, under the lock: once, whoever else tries at the same time.
+  guardOrphanTold(token: string, publish: (q: Question) => void): AnswerResult {
+    return this.locked((state) => {
+      const q = this.find(state, token);
+      const w = q.withdrawal;
+      if (!q.guard || w?.requestId !== guardOrphanRequest(q.guard.ticket))
+        return { question: q, accepted: false, reason: "not a guard card the sweep withdrew" };
+      if (w.told) return { question: q, accepted: false, reason: "its withdrawal was already told" };
+      publish(q);
+      w.told = true;
+      return { question: q, accepted: true };
+    }, true);
   }
 
   // One land transition on the person's Ship it: `apply` returns why it is refused, or

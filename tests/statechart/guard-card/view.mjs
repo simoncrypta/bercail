@@ -56,6 +56,8 @@ export const step = (action, from, to) =>
           LastCheck: to.pc === "run" ? "last check holds" : "last check fails",
           Run: "runs it once",
           Crash: "worker dies",
+          Sweep: "sweep withdraws it",
+          Tell: "sweep tells Shep",
         }[action] ?? action);
 
 export const group = (v) => (v.pc === "done" || v.pc === "dead" ? "end" : v.status === "pending" ? "wait" : "act");

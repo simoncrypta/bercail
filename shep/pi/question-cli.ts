@@ -31,6 +31,7 @@ import {
   withTarget,
   writePolicyTrust,
 } from "./question-target.ts";
+import { sweepGuard } from "./guard-sweep.ts";
 import { sweepLand, tellLand } from "./land-chain.ts";
 import { CLEAR_STATUS, terminalPicker } from "./picker.ts";
 import {
@@ -87,20 +88,23 @@ async function main() {
     return await pickOnTerminal(store, state);
   }
   // What Shep's runtime runs on its timer: records the defaults that are due, then sweeps
-  // the land chains (a pick with no worker, a worker gone, a result not told).
+  // the land chains (a pick with no worker, a worker gone, a result not told) and the guard
+  // cards still waiting whose worker is gone.
   else if (op === "expire") {
     let failed: unknown = null;
     const due = await expireDue(state).catch((error) => ((failed = error), []));
-    const land = (() => {
+    const sweep = (run: (state: string) => string[]) => {
       try {
-        return sweepLand(state);
+        return run(state);
       } catch (error) {
         failed ??= error;
         return [];
       }
-    })();
+    };
+    const land = sweep(sweepLand);
+    const guard = sweep(sweepGuard);
     if (failed) throw failed;
-    result = [...due.map(tokenOf), ...land];
+    result = [...due.map(tokenOf), ...land, ...guard];
   } else if (op === "thread") {
     if (args.length !== 1) throw new Error("thread requires a topic (or - to clear)");
     store.select(args[0] === "-" ? null : args[0]!);

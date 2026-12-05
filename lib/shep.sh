@@ -463,7 +463,7 @@ shep_bg() {
 # Install Shep's package: its rules, the background Shep's brief, and Pi extensions.
 deploy_shep() {
   local share rel
-  local -a pi=(background.ts inbox.ts follower.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts picker.ts)
+  local -a pi=(background.ts inbox.ts follower.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts guard-sweep.ts picker.ts)
   share="$(shep_share_dir)"
   # pi/ holds only what this installs, so a file a release dropped goes with it.
   prune_for_deploy "$share/pi" "${pi[@]}"

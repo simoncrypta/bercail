@@ -25,6 +25,9 @@ expect=(
   "bug-NoLastCheck:RunsOnlyOnAllowOrSafeDefault"
   "bug-Unwatched:DefaultOnlyWatched"
   "bug-OptInPublic:NoCardOnlyOptedInPrivate RunsOnlyOnAllowOrSafeDefault"
+  "bug-NoSweep:NoCardLeftPending"
+  "bug-SilentSweep:SweptIsTold"
+  "bug-TellFirst:OrphanedOnlySwept"
 )
 bad=0
 for pair in "${expect[@]}"; do

@@ -300,6 +300,9 @@ async function handle(ticket: GuardTicket) {
   for (;;) {
     const q = question(["get", token]);
     const now = Date.now();
+    // Shep's sweep took the card from a worker hc no longer knew of, and told Shep itself.
+    if (q.status === "withdrawn" && q.withdrawal?.requestId === `guard-${id}-orphan`)
+      return console.log("not run: Shep's sweep withdrew its card, its worker gone");
     if (q.status === "withdrawn") return report(ticket, "withdrawn", { why: q.withdrawal?.reason });
     if (q.status === "answered") {
       if (q.answer.choice !== "Allow") return report(ticket, "denied");

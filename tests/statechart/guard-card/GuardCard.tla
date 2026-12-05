@@ -26,8 +26,11 @@
    only after it); the class may flip any number of
    times up to MaxFlips (a repo made public, merge_reversible turned off, a
    visibility read that fails counts as "waits"); the facts may move once.
-   The worker may crash at any point; v1 starts no second worker, and hc
-   names are unique, so there is one per ticket.
+   The worker may crash at any point (a Herdr restart ends them all); v1
+   starts no second worker, and hc names are unique, so there is one per
+   ticket. Shep's sweep (shep/pi/guard-sweep.ts, on its timer) withdraws a
+   card still pending whose worker is gone (status "swept"), then tells Shep
+   from that record: its event, retried until it is written.
 
    Left out: what the class is made of (tests/pi_guard.test.ts has each
    row), the guard's own decideLive and the ticket's bytes before the run
@@ -45,12 +48,16 @@
    deadline; BugNoLastCheck, the worker runs a claimed default without
    checking the class again; BugUnwatched, a card that went up late, or whose
    machine slept through its deadline, defaults; BugOptInPublic, a repo that
-   opts in runs it with no card though it reads public. *)
+   opts in runs it with no card though it reads public; BugNoSweep, no sweep,
+   so a card whose worker died stays up (bercail-wwgh); BugSilentSweep, the
+   sweep withdraws the card and tells Shep nothing; BugTellFirst, it writes
+   the event before the withdrawal, which a ledger write that fails, then the
+   person's pick, can belie. *)
 EXTENDS Naturals
 
 CONSTANTS MaxFlips, CanCrash,
           BugNoDeadlineCheck, BugUpgrade, BugDefaultOverAnswer, BugEarlyDefault, BugNoLastCheck, BugUnwatched,
-          BugOptInPublic
+          BugOptInPublic, BugNoSweep, BugSilentSweep, BugTellFirst
 
 Classes == {"defaults", "waits"}
 
@@ -61,7 +68,7 @@ VARIABLES
   moved,      \* a pinned fact moved
   past,       \* the deadline passed
   said,       \* what the card says: "defaults", "waits", or "none" before it is up
-  status,     \* the ledger: "none", "pending", "answered", "withdrawn"
+  status,     \* the ledger: "none", "pending", "answered", "withdrawn", "swept" (by the sweep)
   answer,     \* the ledger's answer: "none", "allow", "deny", "default"
   yours,      \* the person's pick, as they made it: "none", "allow", "deny"
   pc,         \* the guard, then the worker: "guard", "classify", "create", "waiting", "deadline", "claim", "check", "run", "done", "dead"
@@ -74,7 +81,7 @@ VARIABLES
   watched,    \* the worker saw the card pending, awake, in the last minutes before its deadline
   claimed,    \* the ledger's one claim
   runs,       \* times the command ran
-  event       \* the guard event: "none", "ran", "ran-default", "denied", "expired", "withdrawn", "changed"
+  event       \* the guard event: "none", "ran", "ran-default", "denied", "expired", "withdrawn", "changed", "orphaned"
 
 env == <<optIn, world, flips, moved, past>>
 card == <<said, status, answer, yours>>
@@ -190,19 +197,29 @@ Run == /\ pc = "run" /\ runs' = runs + 1
 Crash == CanCrash /\ pc \notin {"done", "dead"} /\ pc' = "dead"
          /\ UNCHANGED <<env, card, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs, event>>
 
+\* Shep's sweep: a card still pending whose worker is gone is withdrawn. A card
+\* past its claim is left as it is.
+Sweep == ~BugNoSweep /\ pc = "dead" /\ status = "pending" /\ status' = "swept"
+         /\ UNCHANGED <<env, said, answer, yours, work>>
+\* Then its event, once, from that record: a write that fails is tried at the
+\* next sweep, which this step's fairness stands for.
+Tell == ~BugSilentSweep /\ pc = "dead" /\ event = "none"
+        /\ (status = "swept" \/ (BugTellFirst /\ status = "pending")) /\ event' = "orphaned"
+        /\ UNCHANGED <<env, card, pc, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs>>
+
 \* The chart's bound: a repo that opts in is drawn only where it runs with no
 \* card; its card is the same as any other's, and full.cfg checks it.
 ChartLimit == optIn => pc \in {"guard", "done"}
 
-\* An ended worker stays ended; the card is then the person's alone.
+\* An ended worker stays ended; a dead one's card waits for the sweep.
 Ended == pc \in {"done", "dead"} /\ UNCHANGED vars
 
 Worker == GuardDecides \/ Classify \/ CardUp \/ Watch \/ SeesWithdrawn \/ SeesDeny \/ SeesAllow \/ SeesMoved \/ SeesDeadline
           \/ Default \/ Expire \/ Claim \/ LastCheck \/ Run
 
-Next == Tick \/ Doze \/ Lag \/ Flip \/ Move \/ YouAllow \/ YouDeny \/ YouClose \/ Worker \/ Crash \/ Ended
+Next == Tick \/ Doze \/ Lag \/ Flip \/ Move \/ YouAllow \/ YouDeny \/ YouClose \/ Worker \/ Crash \/ Sweep \/ Tell \/ Ended
 
-Fairness == WF_vars(Tick) /\ WF_vars(Worker)
+Fairness == WF_vars(Tick) /\ WF_vars(Worker) /\ WF_vars(Sweep) /\ WF_vars(Tell)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -238,4 +255,11 @@ EventSaysWhoAllowed ==
 
 \* The worker ends, with its event, unless it died.
 EveryWorkerEnds == <>(pc \in {"done", "dead"})
+\* No card waits forever: its worker or the sweep takes it off, if the person
+\* did not first.
+NoCardLeftPending == status = "pending" ~> status # "pending"
+\* Shep hears of a sweep only once it took the card off, and nothing ran on it.
+OrphanedOnlySwept == event = "orphaned" => status = "swept" /\ runs = 0
+\* And it does hear of it.
+SweptIsTold == status = "swept" ~> event = "orphaned"
 =============================================================================
