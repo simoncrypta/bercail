@@ -19,22 +19,13 @@ import { exec, focused, home, notify, props, readTextFile, run, theme, watchFold
 
 // What a pass or a gather streams into: no change to what the tab shows.
 const NOISE =
-  /\/(pass\.(jsonl|err|log)|summary\.(jsonl|err|log)|summary-input\.json|open\.log|rereview\.log)$|\/source\/|\.(json|md|patch)\.[A-Za-z0-9]{6}$/;
+  /\/(pass\.(jsonl|err|log)|summary\.(jsonl|err|log)|summary-input\.json)$|\/source\/|\.(json|md|patch)\.[A-Za-z0-9]{6}$/;
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CI_ORDER = ["fail", "pending", "cancel", "pass", "skipping"];
-// Where a detached command leaves its exit code and its last output lines, one file
-// per job; the tab reads it and removes it. Not the run dir, which only bercail writes.
-const JOBS = "/.cache/bercail/review-jobs";
+// A detached command runs in a hidden hc terminal with this role, labelled with its
+// stack. The tab reads its exit code and last lines once it ends, then removes it.
+const JOB_ROLE = "review-job";
 const CONFIG = "/.config/bercail/config.toml";
-// $0 log, $1 status file, then the command. The log keeps the whole output, as before.
-const INNER =
-  'log=$0; status=$1; shift; rc=0; out=$("$@" 2>&1 </dev/null) || rc=$?; printf "%s\\n" "$out" >>"$log"; ' +
-  'mkdir -p "${status%/*}" && { echo "$rc"; printf "%s\\n" "$out" | tail -n 40; } >"$status.tmp" && mv "$status.tmp" "$status"';
-const OUTER =
-  "inner=$1; shift; if command -v setsid >/dev/null 2>&1; " +
-  'then setsid -f sh -c "$inner" "$@" >/dev/null 2>&1 </dev/null; ' +
-  'else nohup sh -c "$inner" "$@" >/dev/null 2>&1 </dev/null & fi';
-let seq = 0;
 
 // [herdr] backend in this computer's config.toml: the Herdr machine bercail runs on
 // (a name from `hc machine ls`), or null for this computer.
@@ -105,7 +96,7 @@ export default class Review extends View {
       .then((text) => {
         this.backend = backendOf(text);
       });
-    // Only while a detached command runs: its status file is outside the watched run dir.
+    // Only while a detached command runs: its terminal is outside the watched run dir.
     this.loaded = 0;
     cx.timer.every(1000, (cx) => {
       if (this.jobs.length && !this.checking) cx.spawn(async (cx) => this.ended(cx));
@@ -119,8 +110,7 @@ export default class Review extends View {
     });
     cx.spawn(async (cx) => {
       await this.config;
-      // Status files of jobs a reload of this mod forgot.
-      exec("find", [this.jobsDir(), "-type", "f", "-mmin", "+1440", "-delete"], { on: this.backend }).catch(() => {});
+      this.sweep().catch(() => {});
       await this.reload(cx);
       this.h.focus();
       if (this.backend) return;
@@ -131,16 +121,37 @@ export default class Review extends View {
     });
   }
 
-  // Where job status files go: on the backend, relative to its home (exec's cwd there).
-  jobsDir() {
-    return this.backend ? JOBS.slice(1) : `${home()}${JOBS}`;
+  // Jobs that ended over a day ago, any stack's: a copy of this mod that closed before
+  // it read them forgot them. A fresh one may be another copy's, still to be read.
+  async sweep() {
+    const r = await exec("hc", ["ls", "--all", "--json", "--label", `bercail.role=${JOB_ROLE}`]);
+    for (const { address, state } of JSON.parse(r.stdout).terminals ?? []) {
+      if (state !== "finished") continue;
+      const t = JSON.parse((await exec("hc", ["get", address, "--json"])).stdout);
+      if (Date.now() - t.finished_ms > 86400000) await exec("hc", ["rm", address]);
+    }
   }
 
-  // A job's status file, or null while it has none.
-  async readStatus(path) {
-    if (!this.backend) return readTextFile(path);
-    const r = await exec("cat", [path], { on: this.backend });
-    return r.code === 0 ? r.stdout : null;
+  jobLabels() {
+    return ["--label", `bercail.role=${JOB_ROLE}`, "--label", `bercail.stack=${props().stack}`];
+  }
+
+  // A job's exit code and the end of its output once it ended ("1" when hc has no such
+  // terminal), or null while it runs or hc can't say (a machine away): asked again then.
+  async jobEnd(address) {
+    const r = await exec("hc", ["get", address, "--json"]);
+    if (r.code === 3) return { rc: "1", out: `its terminal ${address} is gone` };
+    if (r.code !== 0) return null;
+    const t = JSON.parse(r.stdout);
+    if (t.state !== "finished") return null;
+    // Unread, a blocked pass would pass for done.
+    try {
+      const read = await exec("hc", ["read", address, "--lines", "40", "--json"]);
+      if (read.code !== 0) throw new Error(read.stderr.trim());
+      return { rc: String(t.exit_code ?? 1), out: JSON.parse(read.stdout).text };
+    } catch (e) {
+      return { rc: "1", out: `could not read ${address}: ${e?.message ?? e}` };
+    }
   }
 
   async reload(cx) {
@@ -183,14 +194,26 @@ export default class Review extends View {
   }
 
   // Off the tab's exec (30 s limit): a pass, a gather or tuicr's wait takes longer.
-  async detach(what, argv, log) {
-    const status = `${this.jobsDir()}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${++seq}`;
-    this.jobs.push({ what, status, at: Date.now() });
+  async detach(what, argv) {
+    const job = { what, address: null, at: Date.now() };
+    this.jobs.push(job);
     try {
-      const r = await exec("sh", ["-c", OUTER, "sh", INNER, log, status, ...argv], { on: this.backend });
+      const r = await exec("hc", [
+        "run",
+        "--bg",
+        "--json",
+        "--no-parent",
+        "--no-notify",
+        ...(this.backend ? ["--on", this.backend] : []),
+        ...this.jobLabels(),
+        "--",
+        ...argv,
+      ]);
       if (r.code !== 0) throw new Error(r.stderr.trim() || `exit ${r.code}`);
+      const raw = JSON.parse(r.stdout).address;
+      job.address = this.backend && !raw.includes("/") ? `${this.backend}/${raw}` : raw;
     } catch (e) {
-      this.jobs = this.jobs.filter((j) => j.status !== status);
+      this.jobs = this.jobs.filter((j) => j !== job);
       throw e;
     }
   }
@@ -199,20 +222,16 @@ export default class Review extends View {
   async ended(cx) {
     this.checking = true;
     try {
-      for (const job of [...this.jobs]) {
-        let text;
-        try {
-          text = await this.readStatus(job.status);
-        } catch (e) {
-          text = `1\ncould not read ${job.status}: ${e?.message ?? e}`;
-        }
-        if (text == null) continue;
+      for (const job of this.jobs.filter((j) => j.address)) {
+        // A lookup that failed (a machine away) is asked again on the next tick.
+        const end = await this.jobEnd(job.address).catch(() => null);
+        if (end == null) continue;
         this.jobs = this.jobs.filter((j) => j !== job);
-        await exec("rm", ["-f", job.status], { on: this.backend }).catch(() => {});
-        const [rc, ...lines] = text.split("\n");
+        await exec("hc", ["rm", job.address]).catch(() => {});
+        const { rc } = end;
         // review-pr run prints run.json last (blocked exits 0, with a reason); a re-review's
         // gather prints its own JSON before it. Other commands end on an error line.
-        const out = lines.join("\n").trim();
+        const out = end.out.trim();
         const at = out.lastIndexOf("\n{");
         let run = null;
         try {
@@ -247,11 +266,9 @@ export default class Review extends View {
       case "review":
         this.say(`opening tuicr on #${n}…`, cx);
         cx.spawn(async (cx) =>
-          this.detach(
-            `code review #${n}`,
-            [self, "review-pr", "open", n, "--stack", s.stack],
-            `${s.stack}/open.log`,
-          ).catch(fail(`code review #${n}`, cx)),
+          this.detach(`code review #${n}`, [self, "review-pr", "open", n, "--stack", s.stack]).catch(
+            fail(`code review #${n}`, cx),
+          ),
         );
         return;
       case "rereview":
@@ -264,11 +281,9 @@ export default class Review extends View {
         }
         this.say(`re-reviewing #${n}: gathering the stack, then its pass…`, cx);
         cx.spawn(async (cx) =>
-          this.detach(
-            `re-review #${n}`,
-            [self, "review-pr", "rereview", n, "--stack", s.stack],
-            `${s.stack}/rereview.log`,
-          ).catch(fail(`re-review #${n}`, cx)),
+          this.detach(`re-review #${n}`, [self, "review-pr", "rereview", n, "--stack", s.stack]).catch(
+            fail(`re-review #${n}`, cx),
+          ),
         );
         return;
       case "shell": {

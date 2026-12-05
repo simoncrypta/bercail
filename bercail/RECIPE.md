@@ -370,12 +370,14 @@ is which of `shep` and `work` is hidden.
   through its focus handle: j/k pick; c, r and o (or the buttons) run Code
   review (`review-pr open`), Re-review (`review-pr rereview`) and Shell
   (`review-pr checkout`, then `tab.new {name: "Shell #N", folder}`). It runs
-  c and r detached through `sh -c` (`setsid`, else `nohup`), because a pass
-  or tuicr's wait outlasts exec's 30 s. Each appends its output to its log
-  (`open.log`, `rereview.log`) and writes its exit code and last 40 lines to
-  its own file in `~/.cache/bercail/review-jobs/`. While a job is pending a
-  1 s timer reads that file, removes it, and shows a failure (or a blocked
-  pass) in the bar and a toast. A reload that changes `current` moves the
+  c and r detached, because a pass or tuicr's wait outlasts exec's 30 s:
+  each in a hidden hc terminal (`hc run --bg --no-parent --no-notify
+  --label bercail.role=review-job --label bercail.stack=<stack> -- <bercail>
+  review-pr …`). While a job is pending a 1 s timer asks `hc get` whether it
+  ended (a failed ask is asked again; only hc's not-found ends it), reads its
+  exit code and the end of its output (`hc read --lines 40`), removes it
+  (`hc rm`), and shows a failure (or a blocked pass) in the bar and a toast.
+  On load it removes the review jobs, any stack's, that ended over a day ago. A reload that changes `current` moves the
   card to it. `lib/review-desk.sh` starts one read-only Pi session on
   this space's desk. Passes use that session serially. Once all cards are
   ready it synthesizes the stack summary, fingerprinted against the exact

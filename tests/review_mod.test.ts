@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 // @ts-expect-error Herdr loads this mod as plain JavaScript.
 import Review, { shortRef, textTokens } from "../bercail/mods/bercail-review/main.js";
@@ -148,11 +148,29 @@ function uiState(current = 7, rows = prs) {
   };
 }
 
-async function open(initial = uiState(), backend?: string) {
+// hc's terminals, as the jobs need them: a run here ends at once, one on a backend stays
+// live until the test ends it. What each job prints and exits with: review-pr open
+// fails, and rereview's pass is blocked.
+const OUTCOMES: Record<string, [number, string]> = {
+  open: [1, "tuicr did not open"],
+  rereview: [0, '{"pass":"waiting"}\n{"status":"blocked","reason":"diff.patch is empty"}'],
+};
+type Job = {
+  address: string;
+  state: string;
+  exit_code: number | null;
+  finished_ms?: number;
+  text: string | null; // null: hc read fails
+  readThrows?: boolean; // hc read can't start
+  labels: Record<string, string>;
+};
+
+async function open(initial = uiState(), backend?: string, before: Job[] = []) {
   let status = initial;
   const urls: string[] = [];
-  const jobs = join(box, ".cache/bercail/review-jobs");
+  const jobs = new Map(before.map((t) => [t.address, t]));
   let failure: string | undefined;
+  let hcDown = false;
   const files: Record<string, string> = backend
     ? { [`${box}/.config/bercail/config.toml`]: `[herdr]\nbackend = "${backend}"` }
     : {};
@@ -162,8 +180,7 @@ async function open(initial = uiState(), backend?: string) {
     focused: { space: "s1" },
     props: { stack: initial.stack, bercail },
     watches: [],
-    readTextFile: (path: string) =>
-      files[path] ?? (dirname(path) === jobs && existsSync(path) ? readFileSync(path, "utf8") : null),
+    readTextFile: (path: string) => files[path] ?? null,
     exec(cmd: string, args: string[]) {
       if (cmd === bercail && args[1] === "state") return reply(JSON.stringify(status));
       if (cmd === bercail && args[1] === "checkout") {
@@ -175,20 +192,45 @@ async function open(initial = uiState(), backend?: string) {
           }),
         );
       }
-      if (cmd === "sh") {
+      if (cmd === "hc" && args[0] === "run") {
         if (failure) throw new Error(failure);
-        if (!backend) {
-          const [, , , , log, path, command] = args;
-          if (command !== bercail || dirname(log) !== initial.stack || dirname(path) !== jobs) {
-            throw new Error("detached job escaped its fixture");
-          }
-          execFileSync(
-            "sh",
-            args.map((arg, i) => (i === 6 ? join(box, "fake-bercail") : arg)),
-          );
-        }
+        const [command, ...rest] = args.slice(args.indexOf("--") + 1);
+        const labels = Object.fromEntries(
+          args
+            .filter((_, i) => args[i - 1] === "--label")
+            .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+        );
+        if (command !== bercail || labels["bercail.stack"] !== initial.stack)
+          throw new Error("job escaped its fixture");
+        const address = `t${jobs.size + 10}`;
+        const [exit_code, text] = OUTCOMES[rest[1]!] ?? [2, ""];
+        jobs.set(backend ? `${backend}/${address}` : address, {
+          address,
+          state: backend ? "live" : "finished",
+          finished_ms: Date.now(),
+          exit_code,
+          text,
+          labels,
+        });
+        return reply(JSON.stringify({ address, state: "live" }));
       }
-      if (cmd === "rm" && dirname(args[1]) === jobs) rmSync(args[1]);
+      const job = jobs.get(args[1]);
+      if (cmd === "hc" && args[0] === "get" && hcDown) return { code: 1, stdout: "", stderr: "connection lost" };
+      if (cmd === "hc" && args[0] === "get")
+        return job ? reply(JSON.stringify(job)) : { code: 3, stdout: "", stderr: `no terminal "${args[1]}"` };
+      if (cmd === "hc" && args[0] === "read" && job!.readThrows) throw new Error("read failed");
+      if (cmd === "hc" && args[0] === "read")
+        return job!.text === null
+          ? { code: 1, stdout: "", stderr: "read failed" }
+          : reply(JSON.stringify({ text: job!.text.split("\n").slice(-40).join("\n") }));
+      if (cmd === "hc" && args[0] === "rm") jobs.delete(args[1]);
+      if (cmd === "hc" && args[0] === "ls") {
+        const wanted = args.filter((_, i) => args[i - 1] === "--label");
+        const terminals = [...jobs.values()].filter((t) =>
+          wanted.every((l) => Object.entries(t.labels).some((kv) => kv.join("=") === l)),
+        );
+        return reply(JSON.stringify({ terminals }));
+      }
       return reply();
     },
   });
@@ -259,6 +301,9 @@ async function open(initial = uiState(), backend?: string) {
     },
     failWith: (message: string) => {
       failure = message;
+    },
+    hcDown: (down: boolean) => {
+      hcDown = down;
     },
     nextRender: () => {
       const event = Promise.withResolvers<void>();
@@ -402,40 +447,98 @@ it("the Shell button and key each open a fresh tab in the checkout", async () =>
   expect(view.message).toContain("local branch left alone");
 });
 
-posix("detached Review jobs keep their logs, report each outcome once and remove the status files", async () => {
-  const { key, click, drain, poll, herdr, jobs } = await open();
-  mkdirSync(uiState().stack);
-  writeFileSync(
-    join(box, "fake-bercail"),
-    `#!/bin/sh
-case "$2" in
-  open) echo 'tuicr did not open' >&2; exit 1 ;;
-  rereview) printf '%s\\n' '{"pass":"waiting"}' '{"status":"blocked","reason":"diff.patch is empty"}' ;;
-  *) exit 2 ;;
-esac
-`,
-    { mode: 0o700 },
+it("detached Review jobs run in hidden hc terminals, report each outcome once and remove them", async () => {
+  const { stack } = uiState();
+  const ended = (address: string, stackDir: string, ago: number): Job => ({
+    address,
+    state: "finished",
+    exit_code: 0,
+    finished_ms: Date.now() - ago,
+    text: "",
+    labels: { "bercail.role": "review-job", "bercail.stack": stackDir },
+  });
+  // Jobs that ended two days ago were forgot by a closed copy, whatever their stack:
+  // removed. One that just ended may be another copy's, still to read.
+  const day = 86400000;
+  const { key, click, drain, poll, herdr, jobs } = await open(uiState(), undefined, [
+    ended("t1", stack, 2 * day),
+    ended("t2", "/elsewhere/stack-9", 2 * day),
+    ended("t3", stack, 1000),
+  ]);
+  await vi.waitFor(() =>
+    expect(herdr.execs.some(([cmd, op, t]) => cmd === "hc" && op === "get" && t === "t3")).toBe(true),
   );
+  expect([...jobs.keys()]).toEqual(["t3"]);
   key("c");
   click("act-rereview");
   await drain();
   key("r");
-  const launched = herdr.execs.filter(([cmd]) => cmd === "sh");
-  const { stack } = uiState();
-  expect(launched.map((argv) => [argv[5], ...argv.slice(8)])).toEqual([
-    [join(stack, "open.log"), "review-pr", "open", "7", "--stack", stack],
-    [join(stack, "rereview.log"), "review-pr", "rereview", "7", "--stack", stack],
-  ]);
-  // The wrapper atomically renames each completed status file into place.
-  await vi.waitFor(() => expect(readdirSync(jobs).filter((name) => !name.endsWith(".tmp"))).toHaveLength(2));
+  const launched = herdr.execs.filter(([cmd, op]) => cmd === "hc" && op === "run");
+  expect(launched.map((argv) => argv.slice(1))).toEqual(
+    ["open", "rereview"].map((op) => [
+      "run",
+      "--bg",
+      "--json",
+      "--no-parent",
+      "--no-notify",
+      "--label",
+      "bercail.role=review-job",
+      "--label",
+      `bercail.stack=${stack}`,
+      "--",
+      bercail,
+      "review-pr",
+      op,
+      "7",
+      "--stack",
+      stack,
+    ]),
+  );
   await poll();
   await poll();
   expect(herdr.notes).toMatchObject([
     { level: "error", body: "tuicr did not open" },
     { level: "warning", body: "diff.patch is empty" },
   ]);
-  expect(readdirSync(jobs)).toEqual([]);
-  expect(readFileSync(join(stack, "open.log"), "utf8")).toContain("tuicr did not open");
+  expect([...jobs.keys()]).toEqual(["t3"]);
+});
+
+it("a job that ended but whose output cannot be read is a failure, not done", async () => {
+  // Its last lines say whether a pass was blocked: unread, exit 0 proves nothing. A read
+  // that exits nonzero or can't start ends it all the same, never asked again.
+  for (const unread of [{ text: null }, { readThrows: true }]) {
+    const { key, drain, poll, herdr, jobs, view } = await open();
+    key("r");
+    await drain();
+    for (const job of jobs.values()) Object.assign(job, unread);
+    await poll();
+    expect(herdr.notes, JSON.stringify(unread)).toMatchObject([
+      { level: "error", body: expect.stringMatching(/^could not read t\d+: read failed$/) },
+    ]);
+    expect(view.jobs).toEqual([]);
+  }
+});
+
+it("a job hc can't ask about for a moment is asked again, and its end is reported once", async () => {
+  // The backend drops its line for one poll while the re-review runs there.
+  const { key, drain, poll, herdr, jobs, view, hcDown } = await open(uiState(), "box");
+  key("r");
+  await drain();
+  hcDown(true);
+  await poll();
+  expect(view.jobs, "the job is still followed").toHaveLength(1);
+  expect(herdr.notes, "nothing said yet").toEqual([]);
+  expect(
+    herdr.execs.some(([cmd, op]) => cmd === "hc" && op === "rm"),
+    "its terminal stays",
+  ).toBe(false);
+  hcDown(false);
+  jobs.get("box/t10")!.state = "finished";
+  await poll();
+  await poll();
+  expect(herdr.notes).toMatchObject([{ level: "warning", body: "diff.patch is empty" }]);
+  expect(view.jobs).toEqual([]);
+  expect([...jobs.keys()]).toEqual([]);
 });
 
 it("a detach that cannot start reports the error and does not block re-review", async () => {
@@ -457,14 +560,6 @@ it("a backend polls instead of watching and runs every Stack command there", asy
   try {
     const { herdr, view, key, drain, poll } = await open(uiState(), "box");
     const reads = () => herdr.execs.filter((argv) => argv[0] === bercail && argv[2] === "state");
-    expect(herdr.execs.find(([cmd]) => cmd === "find")?.slice(1)).toEqual([
-      ".cache/bercail/review-jobs",
-      "-type",
-      "f",
-      "-mmin",
-      "+1440",
-      "-delete",
-    ]);
     expect(herdr.watches).toEqual([]);
     await poll();
     expect(reads()).toHaveLength(1);
@@ -473,14 +568,15 @@ it("a backend polls instead of watching and runs every Stack command there", asy
     expect(reads()).toHaveLength(2);
     key("c");
     await drain();
-    expect(herdr.execs.find(([cmd]) => cmd === "sh")?.slice(6, 8)).toEqual([
-      expect.stringMatching(/^\.cache\/bercail\/review-jobs\//),
-      bercail,
-    ]);
-    await view.readStatus(".cache/bercail/review-jobs/x");
-    expect(herdr.execs.at(-1)?.slice()).toEqual(["cat", ".cache/bercail/review-jobs/x"]);
-    expect(herdr.execs).toHaveLength(5);
-    for (const argv of herdr.execs) expect(Object.getOwnPropertyDescriptor(argv, "on")?.value).toBe("box");
+    // The job runs on box; hc here reaches its terminal there, which is read until it ends.
+    const run = herdr.execs.find(([cmd, op]) => cmd === "hc" && op === "run")!;
+    expect(run.slice(6, 8)).toEqual(["--on", "box"]);
+    expect(view.jobs.map((j: { address: string }) => j.address)).toEqual(["box/t10"]);
+    await poll();
+    expect(view.jobs).toHaveLength(1);
+    expect(herdr.execs.at(-1)?.slice()).toEqual(["hc", "get", "box/t10", "--json"]);
+    for (const argv of herdr.execs)
+      expect(Object.getOwnPropertyDescriptor(argv, "on")?.value).toBe(argv[0] === "hc" ? null : "box");
   } finally {
     now.mockRestore();
   }
