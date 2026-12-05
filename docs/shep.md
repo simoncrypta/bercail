@@ -58,7 +58,9 @@ Text sent to a desk with `hc send` is submitted: hc pastes it and presses Enter.
 
 **Other owners.** A target held by another issue moves only once `bd supersede <it> --with <this issue>` closes it and none of its desks is live. Parallel exploration is a separate issue with `forkReason`.
 
-`bercail shep runtime` and `bercail doctor` report file hashes apart from what live processes started with (a legacy session is UNKNOWN), and never deploy, reload or replace an owner.
+`bercail shep runtime` and the public POSIX doctor report file hashes separately from what a process loaded. A startup record needs a live numeric PID and matching start time. A desk record without a start time can identify a legacy desk, but its generations stay `UNKNOWN`; a mismatched start time means the PID was reused, so the record is ignored.
+
+The snapshot hashes regular files up to 4 MiB each. An unusable source record does not select the current working directory, and a parent repository’s commit is not the source revision. Missing evidence is `UNKNOWN`. Neither command deploys, reloads or replaces an owner.
 
 ## Trails as jobs
 

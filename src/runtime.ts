@@ -1,12 +1,16 @@
 // Read-only source/install/loaded diagnostics. A current file hash never proves
 // what an already-running process evaluated; only its own startup record can.
+import { Buffer, isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
-import { Effect, FileSystem, Schema } from "effect";
-import { runner } from "./exec.ts";
-import { exists, readDirectory, readJson, readText } from "./files.ts";
-import { decodeFields } from "./json.ts";
-import { Paths, Processes } from "./platform/capabilities.ts";
+import { constants } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
+import { open } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import { Effect, Option, Schema } from "effect";
+import { entryAt, exists, FileError, readDirectory } from "./files.ts";
+import type { JsonError } from "./json.ts";
+import { decodeFields, parseJson } from "./json.ts";
+import { Env, Paths, Proc, Processes, Which } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
 
 const resources: Array<[string, string]> = [
@@ -24,32 +28,91 @@ const resources: Array<[string, string]> = [
   ]),
 ];
 
+// A regular file's bytes, at most 4 MiB of them: never waits on a FIFO's
+// writer (O_NONBLOCK) or takes a giant file whole. Anything else is undefined.
+const LIMIT = 4 * 1024 * 1024;
+const unambiguous = (path: string) => isAbsolute(path) && !path.includes("\uFFFD");
+const bounded = (path: string) =>
+  Effect.promise(async () => {
+    let file: FileHandle | undefined;
+    try {
+      if (!unambiguous(path)) {
+        return undefined;
+      }
+      file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+      const info = await file.stat();
+      if (!info.isFile() || info.size > LIMIT) {
+        return undefined;
+      }
+      // One byte more than stat said, to see a file that grew since.
+      const buf = Buffer.alloc(info.size + 1);
+      let filled = 0;
+      for (let n = -1; n !== 0 && filled < buf.length; filled += n) {
+        ({ bytesRead: n } = await file.read(buf, filled, buf.length - filled, null));
+      }
+      return filled > info.size ? undefined : buf.subarray(0, filled);
+    } catch {
+      return undefined;
+    } finally {
+      await file?.close();
+    }
+  });
+
 const hash = (path: string) =>
-  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFile(path)).pipe(
-    Effect.map((bytes) => createHash("sha256").update(bytes).digest("hex")),
-    Effect.orElseSucceed(() => "UNKNOWN"),
+  Effect.map(bounded(path), (bytes) => (bytes ? createHash("sha256").update(bytes).digest("hex") : "UNKNOWN"));
+
+const readJson = (path: string) =>
+  Effect.flatMap(bounded(path), (bytes): Effect.Effect<Schema.Json, FileError | JsonError> =>
+    bytes === undefined || !isUtf8(bytes)
+      ? Effect.fail(new FileError({ message: `${path}: no regular file of at most 4 MiB` }))
+      : parseJson(bytes.toString()),
   );
 
 const field = Schema.optional(Schema.Unknown);
 const Loaded = Schema.Struct({ pid: field, start_ticks: field, desk: field, session: field });
-const DeskRecord = Schema.Struct({ pid: field, address: field, session: field });
+const DeskRecord = Schema.Struct({ pid: field, start_ticks: field, address: field, session: field });
 
-const ticks = (pid: unknown) => Effect.flatMap(Processes, (p) => p.startTicks(Number(pid)));
+const ticks = (pid: unknown) =>
+  typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0
+    ? Effect.flatMap(Processes, (p) => p.startTicks(pid))
+    : Effect.succeed(undefined);
 
-// execFileSync's default output limit, 1 MiB.
-const git = runner(/^GIT_/, {}, 1024 * 1024);
+// Its own process group, killed with it: a git that ignores TERM cannot outlast the second.
+const PROBE = { timeout: 1000, maxBuffer: 1024 * 1024, killGroup: true };
 
+// A checkout root is in a worktree (not a bare repo or .git directory) and
+// has an empty prefix (not a subdirectory). Neither check needs path decoding.
+const revisionOf = (source: string) =>
+  Effect.gen(function* () {
+    const vars = yield* (yield* Env).vars;
+    if ((yield* Paths).herdrTemplates !== undefined) {
+      const path = yield* variable("PATH");
+      if (path?.includes("\uFFFD") || (path === undefined && vars.PATH !== "")) {
+        return "UNKNOWN";
+      }
+    }
+    const git = yield* (yield* Which).find("git");
+    if (Option.isNone(git)) {
+      return "UNKNOWN";
+    }
+    const env = Object.fromEntries(Object.entries(vars).filter(([key]) => !key.startsWith("GIT_")));
+    const args = ["-C", source, "rev-parse", "--is-inside-work-tree", "--show-prefix", "HEAD"];
+    const { exitCode, stdout } = yield* (yield* Proc).run(git.value, args, { env, ...PROBE });
+    return (exitCode === 0 && /^true\n\n([0-9a-f]{40}|[0-9a-f]{64})\n$/.exec(stdout)?.[1]) || "UNKNOWN";
+  }).pipe(Effect.orElseSucceed(() => "UNKNOWN"));
+
+// Pass the same literal source to git and the kernel. An unrecorded source
+// must not select the caller's working directory.
 export const runtimeIdentity = (source: string, share: string, state: string, config: string) =>
   Effect.gen(function* () {
-    const { home } = yield* Paths;
-    const revision = yield* git("git", ["-C", source, "rev-parse", "HEAD"], undefined, 1000).pipe(
-      Effect.orElseSucceed(() => "UNKNOWN"),
-    );
+    const { home, join } = yield* Paths;
+    const known = unambiguous(source) && (yield* exists(source));
+    const revision = known ? yield* revisionOf(source) : "UNKNOWN";
     const files = yield* Effect.forEach(resources, ([src, dest]) =>
       Effect.gen(function* () {
         return {
           resource: src,
-          source: yield* hash(join(source, src)),
+          source: known ? yield* hash(join(source, src)) : "UNKNOWN",
           installed: yield* hash(
             src.startsWith("config/worktrunk/")
               ? join(config, "worktrunk/herdr-layout.sh")
@@ -62,7 +125,7 @@ export const runtimeIdentity = (source: string, share: string, state: string, co
     );
     const loaded: Array<{ readonly record: unknown; readonly view: typeof Loaded.Type }> = [];
     const runtime = join(state, "runtime");
-    if (yield* exists(runtime)) {
+    if (unambiguous(state) && (yield* exists(runtime))) {
       for (const file of yield* readDirectory(runtime)) {
         yield* Effect.gen(function* () {
           const record = yield* readJson(join(runtime, file));
@@ -75,15 +138,17 @@ export const runtimeIdentity = (source: string, share: string, state: string, co
     }
     // Legacy desk records are shown explicitly, not retroactively fingerprinted.
     const desks = join(state, "desk-sessions");
-    if (yield* exists(desks)) {
+    if (unambiguous(state) && (yield* exists(desks))) {
       for (const file of yield* readDirectory(desks)) {
         yield* Effect.gen(function* () {
           const r = yield* Effect.flatMap(
             readJson(join(desks, file)),
             decodeFields(DeskRecord, "an unreadable desk record"),
           );
+          const started = yield* ticks(r.pid);
           if (
-            (yield* ticks(r.pid)) &&
+            started &&
+            (r.start_ticks === undefined || r.start_ticks === started) &&
             !loaded.some((l) => l.view.pid === r.pid && l.view.desk === r.address && l.view.session === r.session)
           ) {
             const legacy = {
@@ -110,18 +175,28 @@ export const runtimeIdentity = (source: string, share: string, state: string, co
     };
   });
 
+// install.sh's record of the clone: its path and a line break. Only an
+// absolute UTF-8 path, without NUL, counts; the bytes are kept as they are.
+const recordedSource = (bytes: Buffer | undefined) => {
+  const path = bytes?.toString().replace(/\n$/, "") ?? "";
+  return bytes !== undefined && isUtf8(bytes) && !path.includes("\0") && isAbsolute(path) ? path : "";
+};
+
 // The tree bercail runs for (BERCAIL_ROOT), or, in an install, the clone it
-// came from (<share>/source-path).
+// came from (<share>/source-path). A record that is there but unusable is
+// UNKNOWN, never BERCAIL_ROOT instead.
 export const runtimeOfInstall = Effect.gen(function* () {
   const paths = yield* Paths;
+  const { join } = paths;
   const root = (yield* variable("BERCAIL_ROOT")) || "";
   const share = (yield* variable("BERCAIL_SHARE_DIR")) || paths.data;
   const sourcePath = join(share, "source-path");
-  const source =
-    root && (yield* exists(join(root, ".git")))
+  const source = root.includes("\uFFFD")
+    ? ""
+    : unambiguous(root) && (yield* exists(join(root, ".git")))
       ? root
-      : (yield* exists(sourcePath))
-        ? (yield* readText(sourcePath)).trim()
+      : (yield* entryAt(sourcePath).pipe(Effect.orElseSucceed(() => true)))
+        ? recordedSource(yield* bounded(sourcePath))
         : root;
   return yield* runtimeIdentity(
     source,
