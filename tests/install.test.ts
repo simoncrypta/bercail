@@ -50,6 +50,7 @@ const host = (
       name: Effect.succeed(os),
       worktrunk: os === "windows" ? "git-wt" : "wt",
       program: (name) => name,
+      uid: undefined,
       memory: Effect.succeed({ free: 0, total: 0 }),
     }),
     Layer.succeed(Env, { vars: Effect.succeed({ PATH: "/bin" }), namesIntact: Effect.succeed(true) }),

@@ -33,6 +33,7 @@ export const layer = Layer.mergeAll(
       name: Effect.sync(() => `macos/${machine()}`),
       worktrunk: "wt",
       program: (name) => name,
+      uid: process.geteuid?.(),
       memory: nodeMemory,
     }),
   ),

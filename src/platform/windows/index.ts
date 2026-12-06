@@ -88,6 +88,7 @@ export const layer = Layer.mergeAll(
       name: Effect.sync(() => `windows/${machine()}`),
       worktrunk: "git-wt",
       program: (name) => `${name}.exe`,
+      uid: undefined,
       memory: nodeMemory,
     }),
   ),

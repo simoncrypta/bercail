@@ -317,6 +317,7 @@ const host = () => {
       name: Effect.succeed("linux/test"),
       worktrunk: "wt",
       program: (name) => name,
+      uid: undefined,
       memory: Effect.succeed({ free: 16 * 1024 ** 3, total: 32 * 1024 ** 3 }),
     }),
   );

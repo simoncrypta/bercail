@@ -464,8 +464,9 @@ describe("doctor", () => {
       ),
     );
   });
-  const UNCHECKED = "  unchecked  the Herdr app, skills, bstack, desks, Entire and routines: not in this build yet";
-  const POSIX_UNCHECKED = "  unchecked  desks, Entire and routines: not in this build yet";
+  const REST = "todos, Entire, scratch, the temp dir, test slots and routines: not in this build yet";
+  const UNCHECKED = `  unchecked  the Herdr app, skills, bstack, desks, ${REST}`;
+  const POSIX_UNCHECKED = `  unchecked  ${REST}`;
   // doctor_bstack's Pi line for the healthy home, at the packaged minimum, and
   // for a pi older than _bstack_pi_version_ok's minimum.
   const PI_MIN = deps.find((dep) => dep.name === "pi")!.min!;
@@ -3890,6 +3891,158 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       expect(existsSync(join(client.bin, "git.argv"))).toBe(false);
     }),
   );
+
+  // A healthy home with a repo's desk secret: a 0600 file holding TOKEN in a
+  // 0700 folder, bstack's shim answering as a service account and logging the
+  // file it is given and its argv, a git that finds no checkout, and the real
+  // jq for the shim's answer. config.toml gets the tables a case writes.
+  const TOKEN = "ops_canary-token";
+  const secretHome = () => {
+    const home = healthyHome();
+    writeFileSync(home.helper, "");
+    const repo = join(home.home, "work/repo");
+    const secret = join(home.home, "secrets/repo.op");
+    const shim = join(home.share, "pi/op-shim/op");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(dirname(secret), { mode: 0o700 });
+    mkdirSync(dirname(shim));
+    writeFileSync(secret, `${TOKEN}\n`, { mode: 0o600 });
+    const answer = `printf '%s\\n' "$BERCAIL_OP_SERVICE_ACCOUNT" "$@" >>"$0.argv"\ncat "$0.out"\n`;
+    writeFileSync(shim, `#!/bin/sh\n${answer}`, { mode: 0o755 });
+    writeFileSync(`${shim}.out`, '{"user_type":"SERVICE_ACCOUNT"}\n');
+    writeFileSync(join(home.bin, "git"), '#!/bin/sh\n[ "$#" != 3 ]\n');
+    writeFileSync(join(home.bin, "jq"), '#!/bin/sh\n[ "$2" = ".user_type // empty" ] && exec jq "$@"\nexit 0\n');
+    const table = (scope: string, file = secret) => `[desk_secrets."${scope}"]\nop_service_account = "${file}"\n`;
+    const configure = (tables: string, file = join(home.home, ".config/bercail/config.toml")) =>
+      writeFileSync(file, tables, { flag: "a" });
+    return { ...home, repo, secret, shim, table, configure };
+  };
+  const secretOk = (scope: string) => `  ok  desk secret for ${scope}: present, 0600, service account`;
+
+  posixOnly(
+    "checks a repo's desk secret through the shim, on Linux and macOS, and fails on one that cannot sign in",
+    () =>
+      Effect.gen(function* () {
+        for (const platform of [linux, macos]) {
+          const home = secretHome();
+          home.configure(home.table(home.repo));
+          const ok = yield* resumeRun(home, {}, platform);
+          expect([ok.lines.slice(-2), ok.passed]).toEqual([[secretOk(home.repo), POSIX_UNCHECKED], true]);
+          expect(readFileSync(`${home.shim}.argv`, "utf8")).toBe(`${home.secret}\nwhoami\n--format\njson\n`);
+          writeFileSync(`${home.shim}.out`, `{"user_type":"HUMAN","email":"${TOKEN}"}\n`);
+          const human = yield* resumeRun(home, {}, platform);
+          expect([human.lines.slice(-2), human.passed]).toEqual([
+            [
+              `  failing  desk secret for ${home.repo}: op whoami through the shim is not a service account (an expired or revoked token?)`,
+              POSIX_UNCHECKED,
+            ],
+            false,
+          ]);
+          expect([...ok.lines, ...human.lines].join("\n")).not.toContain(TOKEN);
+        }
+      }),
+  );
+
+  posixOnly("reads desk secrets from the config file bash reads, a repo by its physical path, each scope once", () =>
+    Effect.gen(function* () {
+      const home = secretHome();
+      // Not UserConfig's file: BERCAIL_CONFIG, else XDG_CONFIG_HOME's. ~/ is HOME in a scope and in a file.
+      const elsewhere = join(home.home, "elsewhere.toml");
+      home.configure(home.table("~/work/repo", "~/secrets/repo.op"), elsewhere);
+      const named = yield* resumeRun(home, { BERCAIL_CONFIG: elsewhere });
+      expect(named.lines.slice(-2)).toEqual([secretOk("~/work/repo"), POSIX_UNCHECKED]);
+      mkdirSync(join(home.home, "xdg/bercail"), { recursive: true });
+      renameSync(elsewhere, join(home.home, "xdg/bercail/config.toml"));
+      const xdg = yield* resumeRun(home, { XDG_CONFIG_HOME: join(home.home, "xdg") });
+      expect(xdg.lines.slice(-2)).toEqual([secretOk("~/work/repo"), POSIX_UNCHECKED]);
+      expect((yield* resumeRun(home)).lines.slice(-2)).toEqual([LEAD_OK, POSIX_UNCHECKED]);
+      // A link to the repo is the repo: the first table's file answers for both
+      // names. A scope with a backslash is never the path bash looks up.
+      const link = join(home.home, "work/link");
+      symlinkSync(home.repo, link);
+      const tables = [link, home.repo, link].map((scope, i) => home.table(scope, i === 0 ? home.secret : "/none"));
+      home.configure(tables.join("") + home.table(String.raw`${home.home}/work\\repo`));
+      const linked = yield* resumeRun(home);
+      expect(linked.lines.slice(-3)).toEqual([secretOk(link), secretOk(home.repo), POSIX_UNCHECKED]);
+    }),
+  );
+
+  // Name, the file a case leaves for the repo, and why it is unusable: the first reason that holds.
+  type SecretHome = ReturnType<typeof secretHome>;
+  const checkout = ({ bin }: SecretHome) => writeFileSync(join(bin, "git"), "#!/bin/sh\n");
+  const secretCases: ReadonlyArray<[string, (home: SecretHome) => string, (file: string) => string]> = [
+    ["a relative path", () => "secrets/none", (file) => `${file} is not an absolute path`],
+    ["no file", ({ secret }) => `${secret}.none`, (file) => `${file} does not exist`],
+    [
+      "a dangling link",
+      ({ secret }) => (symlinkSync("nowhere", `${secret}.link`), `${secret}.link`),
+      (file) => `${file} is not a regular file`,
+    ],
+    [
+      "a link to a usable file",
+      ({ secret }) => (symlinkSync(secret, `${secret}.link`), `${secret}.link`),
+      (file) => `${file} is not a regular file`,
+    ],
+    [
+      "a loose file in an open folder",
+      ({ secret }) => (chmodSync(secret, 0o604), chmodSync(dirname(secret), 0o755), secret),
+      (file) => `${file} is readable by others; chmod 600 it`,
+    ],
+    [
+      "an empty file in an open folder of a checkout",
+      (home) => (writeFileSync(home.secret, ""), chmodSync(dirname(home.secret), 0o750), checkout(home), home.secret),
+      (file) => `${dirname(file)} is open to others; chmod 700 it`,
+    ],
+    [
+      "a private folder reached through a link",
+      ({ home, secret }) => (symlinkSync(dirname(secret), join(home, "link")), join(home, "link/repo.op")),
+      (file) => `${dirname(file)} is open to others; chmod 700 it`,
+    ],
+    [
+      "a loose folder named with a doubled separator",
+      ({ secret }) => (chmodSync(dirname(secret), 0o755), `${dirname(secret)}//repo.op`),
+      (file) => `${file.slice(0, -"//repo.op".length)} is open to others; chmod 700 it`,
+    ],
+    [
+      "an empty file in a checkout",
+      (home) => (writeFileSync(home.secret, ""), checkout(home), home.secret),
+      (file) => `${file} is inside a git checkout; move it outside every repo and worktree`,
+    ],
+    [
+      "an empty systemd credential",
+      ({ secret }) => (writeFileSync(`${secret}.cred`, "", { mode: 0o600 }), `${secret}.cred`),
+      (file) => `${file} is empty`,
+    ],
+    [
+      "a systemd credential with no systemd-creds",
+      ({ secret }) => (writeFileSync(`${secret}.cred`, "sealed", { mode: 0o600 }), `${secret}.cred`),
+      (file) => `${file} is a systemd credential and systemd-creds is not installed`,
+    ],
+  ];
+  posixOnly("reads no desk secret without jq, as bash reads its tables through it, and never asks the shim", () =>
+    Effect.gen(function* () {
+      const home = secretHome();
+      home.configure(home.table(home.repo));
+      rmSync(join(home.bin, "jq"));
+      const { lines } = yield* resumeRun(home);
+      expect(lines.filter((line) => line.includes("desk secret"))).toEqual([]);
+      expect(existsSync(`${home.shim}.argv`)).toBe(false);
+    }),
+  );
+
+  for (const [name, arrange, problem] of secretCases) {
+    posixOnly(`refuses ${name} as a desk secret, failing, and never asks the shim`, () =>
+      Effect.gen(function* () {
+        const home = secretHome();
+        const file = arrange(home);
+        home.configure(home.table(home.repo, file));
+        const { lines, passed } = yield* resumeRun(home);
+        const line = `  unusable  desk secret for ${home.repo}: ${problem(file)}. Its desks ask the 1Password app instead`;
+        expect([lines.slice(-2), passed]).toEqual([[line, POSIX_UNCHECKED], false]);
+        expect(existsSync(`${home.shim}.argv`)).toBe(false);
+      }),
+    );
+  }
 
   const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
   // A git whose rev-parse names its -C folder the checkout root at REVISION;

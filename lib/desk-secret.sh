@@ -78,7 +78,8 @@ desk_secret_json() {
 }
 
 # Each repo with a desk secret: the file passes the check, and op through the
-# shim signs in as a service account. Says what is wrong, never the token.
+# shim signs in as a service account. Says what is wrong, never the token. A
+# shim that is no file is missing, not a token op turned down.
 doctor_desk_secrets() {
   local config scope main file problem out rc failures=0
   local shim="${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi/op-shim/op"
@@ -94,7 +95,7 @@ doctor_desk_secrets() {
     if [[ -n "$problem" ]]; then
       log "  unusable  desk secret for $scope: $problem. Its desks ask the 1Password app instead"
       failures=1
-    elif [[ ! -x "$shim" ]]; then
+    elif [[ ! -f "$shim" || ! -x "$shim" ]]; then
       log "  missing  op shim $shim, which the desk secret for $scope needs (run: bercail update)"
       failures=1
     else

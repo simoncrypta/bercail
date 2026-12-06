@@ -28,6 +28,7 @@ const HostLinux = Layer.effect(
       ),
       worktrunk: "wt",
       program: (name) => name,
+      uid: process.geteuid?.(),
       memory: nodeMemory,
     });
   }),

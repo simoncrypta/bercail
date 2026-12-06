@@ -124,13 +124,15 @@ export class Which extends Context.Service<
 // The host as doctor names it, like detect_platform (lib/detect.sh):
 // linux/<distro>/<machine>, macos/<machine>, windows/<machine>. The
 // command worktrunk goes by: wt, or git-wt on Windows, where wt is Windows
-// Terminal. And a program's file name: lean, or lean.exe on Windows.
+// Terminal. And a program's file name: lean, or lean.exe on Windows. uid is
+// the effective user, whose files test -O takes for yours; Windows has none.
 export class Host extends Context.Service<
   Host,
   {
     readonly name: Effect.Effect<string>;
     readonly worktrunk: string;
     readonly program: (name: string) => string;
+    readonly uid: number | undefined;
     // Bytes free for a new program, and in all.
     readonly memory: Effect.Effect<{ readonly free: number; readonly total: number }>;
   }

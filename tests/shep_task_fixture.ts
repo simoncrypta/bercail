@@ -584,6 +584,7 @@ export class World {
           name: Effect.succeed("linux/test"),
           worktrunk: "wt",
           program: (name) => name,
+          uid: undefined,
           memory: Effect.sync(() => this.memory),
         }),
       ),

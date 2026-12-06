@@ -1,7 +1,7 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through doctor_bstack, then doctor_desk_pi, doctor_runtime and doctor_desk_restore's warning, on Linux
-// and macOS, a client install whole there, and config.toml on Windows.
-// bin/bercail still runs Bash's doctor.
+// Ported through doctor_desk_restore on Linux and macOS, where doctor_todo to
+// doctor_routines are still Bash's alone; a client install whole there, and
+// config.toml on Windows. bin/bercail still runs Bash's doctor.
 import { isUtf8 } from "node:buffer";
 import { Cause, Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
@@ -10,6 +10,7 @@ import manifest from "../../manifest.json" with { type: "json" };
 import { Env, Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
 import { configValue, problems, text, UserConfig } from "../platform/config.ts";
 import { variable } from "../platform/env.ts";
+import { records as tomlRecords } from "../platform/toml.ts";
 import {
   exists,
   firstLineSha,
@@ -306,6 +307,18 @@ const readRow = (row: string) => {
   const next = () => fields.next().value?.[0] ?? "";
   return [next(), next(), next(), row.slice(fields.next().value?.index ?? row.length).replace(/\t+$/, "")] as const;
 };
+
+// jq's @tsv escapes, which desk_secret_file's read -r keeps as written: a
+// scope or a file with a backslash in it is never the path the person wrote.
+const tsv = (field: string) => field.replaceAll(/[\\\t\n\r]/g, (c) => JSON.stringify(c).slice(1, -1));
+
+// dirname(1) of an absolute path: the last name and the slashes around it go,
+// where Node's keeps a doubled one.
+const parent = (file: string) => file.replace(/\/+[^/]*\/*$/, "") || "/";
+
+// stat -c %a: a file's permission bits in octal, private when they end in 00.
+const octal = (info: FileSystem.File.Info) => (info.mode & 0o7777).toString(8);
+const closed = (info: FileSystem.File.Info) => octal(info).endsWith("00");
 
 // What a while read -r loop reads: the lines a break ends, NULs dropped.
 const readLines = (stdout: string) =>
@@ -1090,6 +1103,130 @@ const sections = Effect.gen(function* () {
     );
   }).pipe(Effect.scoped);
 
+  // desk_secret_problem: why FILE cannot be a desk secret, the first reason
+  // that holds, or none. test -O is the effective user's, and a folder's mode
+  // its own, not the mode of what a link there names.
+  const mine = (info: FileSystem.File.Info) => Option.getOrUndefined(info.uid) === host.uid;
+  const secretProblem = Effect.fn(function* (file: string) {
+    const dir = parent(file);
+    if (!file.startsWith("/")) {
+      return `${file} is not an absolute path`;
+    }
+    const info = yield* Effect.option(fs.lstat(file));
+    if (Option.isNone(info)) {
+      return `${file} does not exist`;
+    }
+    if (info.value.type !== "File") {
+      return `${file} is not a regular file`;
+    }
+    if (!mine(info.value)) {
+      return `${file} is not owned by you`;
+    }
+    if (!closed(info.value)) {
+      return `${file} is readable by others; chmod 600 it`;
+    }
+    const owner = yield* Effect.option(fs.stat(dir));
+    if (!Option.exists(owner, mine) || !Option.exists(yield* Effect.option(fs.lstat(dir)), closed)) {
+      return `${dir} is open to others; chmod 700 it`;
+    }
+    const git = yield* found("git");
+    const checkout =
+      git !== undefined &&
+      (yield* proc.run(git, ["-C", dir, "rev-parse"]).pipe(
+        Effect.map((result) => result.exitCode === 0),
+        Effect.orElseSucceed(() => false),
+      ));
+    if (checkout) {
+      return `${file} is inside a git checkout; move it outside every repo and worktree`;
+    }
+    if (!(info.value.size > 0)) {
+      return `${file} is empty`;
+    }
+    if (file.endsWith(".cred") && (yield* found("systemd-creds")) === undefined) {
+      return `${file} is a systemd credential and systemd-creds is not installed`;
+    }
+    return undefined;
+  });
+
+  // doctor_desk_secrets: each [desk_secrets."<repo>"] of the config file bash
+  // reads for it, BERCAIL_CONFIG's or XDG_CONFIG_HOME's. The repo's file must
+  // pass secretProblem, and op through bstack's shim sign in on it as a
+  // service account. The file is never read here, and the shim's answer goes
+  // to jq on stdin, never into argv or a line.
+  const deskSecrets = Effect.gen(function* () {
+    const xdg = (yield* variable("XDG_CONFIG_HOME")) ?? `${paths.home}/.config`;
+    const config = (yield* variable("BERCAIL_CONFIG")) ?? `${xdg}/bercail/config.toml`;
+    // Bash reads the tables through jq: without it there are none.
+    const jq = yield* found("jq");
+    if (jq === undefined || !(yield* regular(config))) {
+      return;
+    }
+    const bytes = yield* fs.readFile(config).pipe(Effect.orElseSucceed(() => new Uint8Array()));
+    const tables = tomlRecords(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)).filter(
+      (record) => record.section?.length === 2 && record.section[0] === "desk_secrets",
+    );
+    const tilde = (path: string) => (path.startsWith("~/") ? `${paths.home}/${path.slice(2)}` : path);
+    // _git_backend_realpath: a folder's physical path, anything else as written.
+    const main = (path: string) =>
+      fs.stat(tilde(path)).pipe(
+        Effect.flatMap((info) => (info.type === "Directory" ? fs.realPath(tilde(path)) : Effect.succeed(tilde(path)))),
+        Effect.orElseSucceed(() => tilde(path)),
+      );
+    // desk_secret_file's rows, read into two names: an empty field is no field.
+    const files: Array<{ readonly main: string; readonly file: string }> = [];
+    for (const record of tables) {
+      if ("value" in record && record.key === "op_service_account" && typeof record.value === "string") {
+        const [scope = "", file = ""] = [tsv(record.section[1] ?? ""), tsv(record.value)].filter(Boolean);
+        files.push({ main: yield* main(scope), file: tilde(file) });
+      }
+    }
+    const shim = `${paths.data}/pi/op-shim/op`;
+    // jq -r's lines, each once: a line break in a name ends a scope.
+    for (const scope of new Set(tables.flatMap((record) => (record.section?.[1] ?? "").split("\n")))) {
+      const repo = yield* main(scope);
+      const file = files.find((row) => row.main === repo)?.file;
+      if (!file) {
+        continue;
+      }
+      const problem = yield* secretProblem(file);
+      if (problem !== undefined) {
+        yield* fail(`  unusable  desk secret for ${scope}: ${problem}. Its desks ask the 1Password app instead`);
+        continue;
+      }
+      if ((yield* found(shim)) === undefined) {
+        yield* fail(`  missing  op shim ${shim}, which the desk secret for ${scope} needs (run: bercail update)`);
+        continue;
+      }
+      const env = { ...(yield* (yield* Env).vars), BERCAIL_OP_SERVICE_ACCOUNT: file };
+      const ran = yield* Effect.option(
+        proc.run(shim, ["whoami", "--format", "json"], { env, stdoutEncoding: "latin1", keepOutputOnSignal: true }),
+      );
+      if (Option.isSome(ran) && ran.value.exitCode === 127) {
+        yield* fail(
+          `  missing  op (the 1Password CLI) in /usr/bin, /usr/local/bin or /opt/homebrew/bin, where you cannot write it, which the desk secret for ${scope} needs`,
+        );
+        continue;
+      }
+      // jq <<<"$out": $(...) dropped the NULs and the last line breaks.
+      const out = Option.isSome(ran) ? ran.value.stdout.replaceAll("\0", "").replace(/\n+$/, "") : "";
+      const type = yield* proc
+        .run(jq, ["-r", ".user_type // empty"], { stdin: Buffer.from(`${out}\n`, "latin1"), keepOutputOnSignal: true })
+        .pipe(
+          Effect.map((result) => result.stdout.replace(/\n+$/, "")),
+          Effect.orElseSucceed(() => ""),
+        );
+      const mode = yield* fs.lstat(file).pipe(
+        Effect.map(octal),
+        Effect.orElseSucceed(() => ""),
+      );
+      yield* type === "SERVICE_ACCOUNT"
+        ? log(`  ok  desk secret for ${scope}: present, 0${mode}, service account`)
+        : fail(
+            `  failing  desk secret for ${scope}: op whoami through the shim is not a service account (an expired or revoked token?)`,
+          );
+    }
+  });
+
   // doctor_desk_restore: the installed hc's --version, not the running core's,
   // which asking would start. Older than the minimum is a warning, never a
   // failure; no version within 5s or 1 MiB of output makes no claim.
@@ -1394,10 +1531,11 @@ const sections = Effect.gen(function* () {
   if (paths.herdrTemplates !== undefined) {
     yield* deskPi;
     yield* runtime;
+    yield* deskSecrets;
     yield* deskRestore;
   }
   yield* log(
-    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, " : ""}desks, Entire and routines: not in this build yet`,
+    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, desks, " : ""}todos, Entire, scratch, the temp dir, test slots and routines: not in this build yet`,
   );
   return failures > 0;
 });

@@ -38,15 +38,14 @@ runtime_block() {
     p { exit }'
 }
 
-# Compare every line through the first desk check, which without setsid or
-# timeout in this PATH starts no shell, then Bash's runtime block, which
-# follows it there, for the tree Bash runs for.
+# Compare what Bash prints, for the tree it runs for, before its first todos
+# line, the first check the port lacks (doctor_todo always prints one), with
+# all but the compiled doctor's last line, which says what it left out.
 same_as_bash() {
-  local bash_full bash_out ported last
-  bash_full="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null || :)"
-  bash_out="$(awk '{ print } /^  unchecked  an interactive bash.*needs setsid and timeout$/ { found=1; exit } END { exit !found }' <<<"$bash_full")" ||
-    fail "Bash did not reach the first unported check" || return
-  bash_out+=$'\n\n'"$(runtime_block <<<"$bash_full")"
+  local bash_out ported last
+  bash_full="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
+  bash_out="$(awk '/^  [^ ]+  todos[ :]/ { found=1; exit } { print } END { exit !found }' <<<"$bash_full")" ||
+    fail "Bash printed no todos line, where the port stops" || return
   out="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -655,6 +654,51 @@ SH
     assert_eq "$rcs" "$bash_rc $rc" "$runtime: neither doctor's status changes"
   done
   assert_eq "1 1" "$rcs" "the stand-ins' earlier failures fail both"
+}
+
+@test "a repo's desk secret prints as bash prints it, usable or not, with bash's status, and never its token" {
+  local cmd i bash_full bash_rc out rc repo="$BATS_TEST_TMPDIR/work/repo" secret="$BATS_TEST_TMPDIR/secrets/repo.op"
+  local shim="$HOME/.local/share/bercail/pi/op-shim/op" token="ops_canary-$RANDOM$RANDOM"
+  for cmd in herdr-app hc bd fzf pi; do tool "$cmd"; done
+  # No folder is a checkout: this git fails the one question desk_secret_problem asks.
+  printf '#!/bin/sh\n[ "$#" = 3 ] && [ "$3" = rev-parse ] && exit 128\necho "git version 2.47.0"\n' >"$BIN/git"
+  chmod +x "$BIN/git"
+  mkdir -p "$repo" "${shim%/*}"
+  mkdir -m 700 "${secret%/*}"
+  printf '%s\n' "$token" >"$secret"
+  chmod 600 "$secret"
+  printf '[desk_secrets."%s"]\nop_service_account = "%s"\n' "$repo" "$secret" >"$HOME/.config/bercail/config.toml"
+  # The shim's stand-in: asked for whoami on that file, it answers as these say.
+  export FAKE_OP_SECRET="$secret" FAKE_OP_TYPE=SERVICE_ACCOUNT FAKE_OP_EXIT=0
+  cat >"$shim" <<'SH'
+#!/bin/sh
+[ "$*" = 'whoami --format json' ] && [ "$BERCAIL_OP_SERVICE_ACCOUNT" = "$FAKE_OP_SECRET" ] || exit 9
+printf '{"user_type":"%s"}\n' "$FAKE_OP_TYPE"
+exit "$FAKE_OP_EXIT"
+SH
+  chmod +x "$shim"
+  local -a want=(
+    "  ok  desk secret for $repo: present, 0600, service account"
+    "  unusable  desk secret for $repo: $secret is readable by others; chmod 600 it. Its desks ask the 1Password app instead"
+    "  missing  op shim $shim, which the desk secret for $repo needs (run: bercail update)"
+    "  missing  op (the 1Password CLI) in /usr/bin, /usr/local/bin or /opt/homebrew/bin, where you cannot write it, which the desk secret for $repo needs"
+    "  failing  desk secret for $repo: op whoami through the shim is not a service account (an expired or revoked token?)"
+    # A folder where the shim goes: a broken deploy, not a revoked token.
+    "  missing  op shim $shim, which the desk secret for $repo needs (run: bercail update)"
+  )
+  for i in "${!want[@]}"; do
+    case "$i" in
+      1) chmod 640 "$secret" ;;
+      2) chmod 600 "$secret" && chmod -x "$shim" ;;
+      3) chmod +x "$shim" && FAKE_OP_EXIT=127 ;;
+      4) FAKE_OP_EXIT=0 FAKE_OP_TYPE=HUMAN ;;
+      5) rm "$shim" && mkdir "$shim" ;;
+    esac
+    same_as_bash
+    assert_contains "$out" $'\n'"${want[i]}"$'\n  unchecked  ' "case $i: its line, the last before what is not checked"
+    assert_eq "$bash_rc" "$rc" "case $i: the compiled doctor's status is bash's"
+    [[ "$bash_full$out" != *"$token"* ]] || fail "case $i: a doctor shows the token"
+  done
 }
 
 @test "the first pi of a shell that never finishes: both doctors wait their 10 s, and the compiled one, on a terminal, gives its shell none and ends its job" {
