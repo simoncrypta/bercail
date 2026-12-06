@@ -50,6 +50,7 @@ install_herdr_app_with() {
   for cmd in sh mkdir touch chmod cat; do ln -sf "$(command -v "$cmd")" "$out/sys/$cmd"; done
   [[ "$mode" == none ]] || ln -s /bin/true "$out/home/.local/bin/herdr-app"
   [[ "$mode" != both ]] || ln -s /bin/true "$out/home/.local/bin/hc"
+  [[ "$mode" != core ]] || ln -s /bin/true "$out/home/.local/bin/herdr-core"
   (
     export HOME="$out/home" PATH="$out/sys" DRY_RUN=0
     dep_present() { command -v "$1" >/dev/null 2>&1 || [[ "$1" == curl ]]; }
@@ -220,6 +221,13 @@ doctor_with_tuicr() {
   assert_eq "0" "$rc" "install_herdr_app adds hc next to an installed app"
   assert_eq "https://releases.herdr.dev/core/install.sh" "$(cat "$out/curl.log")" \
     "an app without hc runs only the core installer"
+}
+
+@test "install_herdr_app never runs the core installer over a herdr-core that has no hc beside it" {
+  install_herdr_app_with core
+  assert_eq "" "$(cat "$out/curl.log" 2>/dev/null)" \
+    "with a core there, its installer swaps the running one (hc update --from)"
+  assert_contains "$(cat "$out/output")" "missing hc" "the missing hc is still reported"
 }
 
 @test "install_herdr_app passes and downloads nothing when the app and hc are there" {

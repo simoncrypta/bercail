@@ -1,6 +1,7 @@
 import { Command } from "effect/cli";
 import { configCommand } from "./commands/config.ts";
 import { doctor } from "./commands/doctor.ts";
+import { install } from "./commands/install.ts";
 import { jobCommand } from "./commands/job.ts";
 import { notifyCommand } from "./commands/notify.ts";
 import { shepCommand } from "./commands/shep.ts";
@@ -10,5 +11,14 @@ import { version } from "./commands/version.ts";
 // The commands ported from bash: bin/bercail forwards these and runs the rest.
 export const bercail = Command.make("bercail").pipe(
   Command.withDescription("bercail's compiled commands"),
-  Command.withSubcommands([version, doctor, configCommand, jobCommand, notifyCommand, shepCommand, siblingCommand]),
+  Command.withSubcommands([
+    version,
+    doctor,
+    install,
+    configCommand,
+    jobCommand,
+    notifyCommand,
+    shepCommand,
+    siblingCommand,
+  ]),
 );

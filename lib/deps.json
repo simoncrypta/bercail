@@ -6,7 +6,8 @@
     "why": "pi-claude-bridge 0.13.2 declares it in its peerDependencies.",
     "known": "1.8.0",
     "pinned_in": ["package.json"],
-    "notes": "mise installs it as pi. @earendil-works/pi-ai, also a devDependency for the extensions' types, moves with it. docs/bstack.md, docs/bstack/01-setup.md, docs/development.md and lib/help.sh name the minimum."
+    "notes": "mise installs it as pi. @earendil-works/pi-ai, also a devDependency for the extensions' types, moves with it. docs/bstack.md, docs/bstack/01-setup.md, docs/development.md and lib/help.sh name the minimum.",
+    "install": { "linux": "pi", "macos": "pi", "windows": "pi" }
   },
   {
     "name": "pi-claude-bridge",
@@ -24,7 +25,12 @@
     "why": null,
     "known": "0.1.20",
     "pinned_in": [],
-    "notes": "It updates itself. bercail/mods/bercail-spaces and bercail-agents are copies of its mods: they need the Herdr in their mod.json's cloned_from, or newer, and a changed mod upstream means a rebase (docs/development.md)."
+    "notes": "It updates itself. bercail/mods/bercail-spaces and bercail-agents are copies of its mods: they need the Herdr in their mod.json's cloned_from, or newer, and a changed mod upstream means a rebase (docs/development.md).",
+    "install": {
+      "linux": ["bash", "-o", "pipefail", "-c", "curl -fsSL https://releases.herdr.dev/app/install.sh | sh"],
+      "macos": ["bash", "-o", "pipefail", "-c", "curl -fsSL https://releases.herdr.dev/app/install.sh | sh"],
+      "windows": ["powershell", "-NoProfile", "-Command", "irm https://releases.herdr.dev/app/install.ps1 | iex"]
+    }
   },
   {
     "name": "herdr-core",
@@ -33,7 +39,8 @@
     "why": null,
     "known": "0.1.23",
     "pinned_in": [".github/workflows/release.yml:HC_VERSION"],
-    "notes": "0.1.23 added OSC 7577 resume for kept terminals, which brings desks and the routine loop back after a reboot. On an older core, bercail desk restore brings desks back by hand. The release smoke installs HC_VERSION."
+    "notes": "0.1.23 added OSC 7577 resume for kept terminals, which brings desks and the routine loop back after a reboot. On an older core, bercail desk restore brings desks back by hand. The release smoke installs HC_VERSION. bercail install never runs its installer over a core that is there: that installer swaps the running one (hc update --from); the app's installer adds a core only when there is none.",
+    "install": { "bin": "hc" }
   },
   {
     "name": "worktrunk",
@@ -42,7 +49,8 @@
     "why": "`wt list --format=json` is {schema, items: [...]} from 0.80.0 on; the shell block reads that shape.",
     "known": "0.83.0",
     "pinned_in": [],
-    "notes": "The install fallback downloads releases/latest (lib/deps.sh). Before taking a version, run bash tests/run.sh --live tests/worktrunk_live.bats with it: that pins what handoff-spawn and the shipped hooks ask of wt."
+    "notes": "The install fallback downloads releases/latest (lib/deps.sh). Before taking a version, run bash tests/run.sh --live tests/worktrunk_live.bats with it: that pins what handoff-spawn and the shipped hooks ask of wt.",
+    "install": { "linux": "worktrunk", "macos": "worktrunk", "windows": "worktrunk" }
   },
   {
     "name": "tuicr",
@@ -51,7 +59,8 @@
     "why": "From 0.29.0, q keeps a session that holds comments from tuicr review add. Older tuicr deletes it, review-pr's seeded drafts with it, when a reviewed mark is set and the TUI has not loaded them yet.",
     "known": "0.30.0",
     "pinned_in": [],
-    "notes": "tuicr ignores config keys it does not know, so a key bercail ships that needs a newer tuicr fails silently: raise the minimum with it."
+    "notes": "tuicr ignores config keys it does not know, so a key bercail ships that needs a newer tuicr fails silently: raise the minimum with it.",
+    "install": { "linux": "github:agavra/tuicr", "macos": "github:agavra/tuicr", "windows": "github:agavra/tuicr" }
   },
   {
     "name": "beads",
@@ -60,7 +69,13 @@
     "why": null,
     "known": "1.3.4",
     "pinned_in": [".github/workflows/ci.yml:BD_VERSION"],
-    "notes": "1.4.0 migrates the store one way, and 1.3.x cannot read it after: back up the store, migrate it, and bump BD_VERSION in one job. bd's doctor ranks an rc above the final release."
+    "notes": "1.4.0 migrates the store one way, and 1.3.x cannot read it after: back up the store, migrate it, and bump BD_VERSION in one job. bd's doctor ranks an rc above the final release.",
+    "install": {
+      "bin": "bd",
+      "linux": "github:gastownhall/beads",
+      "macos": "github:gastownhall/beads",
+      "windows": "github:gastownhall/beads"
+    }
   },
   {
     "name": "entire",
@@ -144,7 +159,8 @@
     "why": null,
     "known": "1.8.2",
     "pinned_in": [],
-    "notes": "Its tags are jq-<version>."
+    "notes": "Its tags are jq-<version>.",
+    "install": { "linux": "jq", "macos": "jq", "windows": "jq" }
   },
   {
     "name": "fzf",
@@ -153,7 +169,18 @@
     "why": null,
     "known": "0.75.0",
     "pinned_in": [],
-    "notes": "The worktree picker (config/shell/bercail.inc.sh)."
+    "notes": "The worktree picker (config/shell/bercail.inc.sh).",
+    "install": { "linux": "fzf", "macos": "fzf", "windows": "fzf" }
+  },
+  {
+    "name": "git",
+    "source": "github:git-for-windows/git",
+    "min": null,
+    "why": null,
+    "known": "2.56.1.windows.2",
+    "pinned_in": [],
+    "notes": "Windows only: MinGit, Git for Windows' smallest build. bin_path=cmd puts only cmd\\ (git.exe and its pack helpers) on PATH, so the sh.exe it carries under usr\\bin stays off it. The pattern also matches the busybox build; mise takes the shortest name, the full one. Its tags are v<git>.windows.<n>, which the tracker reads as prereleases. Linux and macOS take the system's git.",
+    "install": { "windows": "github:git-for-windows/git[asset_pattern=MinGit-*-64-bit.zip,bin_path=cmd]" }
   },
   {
     "name": "node",

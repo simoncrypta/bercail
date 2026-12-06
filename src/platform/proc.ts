@@ -62,8 +62,8 @@ export const ProcLive = Layer.effect(
                 : options?.stdin === undefined
                   ? Stream.empty
                   : Stream.make(options.stdin),
-              stdout: options?.silent ? "ignore" : "pipe",
-              stderr: options?.silent ? "ignore" : "pipe",
+              stdout: options?.silent ? "ignore" : options?.inheritOutput ? "inherit" : "pipe",
+              stderr: options?.silent ? "ignore" : options?.inheritOutput ? "inherit" : "pipe",
             }),
           );
           const termination = options?.keepOutputOnSignal

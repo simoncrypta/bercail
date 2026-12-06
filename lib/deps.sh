@@ -191,7 +191,8 @@ check_herdr_app() {
 
 # The Herdr app and herdr-core from herdr.dev's own installers (no sudo; both
 # go under ~/.local). The app's installer adds herdr-core when there is none;
-# the core's is run on its own when only hc is missing. The app updates both
+# the core's is run on its own when only the core is missing, never over one:
+# there it swaps the running core (hc update --from). The app updates both
 # afterwards, so a present one is left alone.
 install_herdr_app() {
   local releases="${HERDR_RELEASES_URL:-https://releases.herdr.dev}" bin="$HOME/.local/bin" what
@@ -203,7 +204,7 @@ install_herdr_app() {
     *":$bin:"*) ;;
     *) export PATH="$bin:$PATH" ;;
   esac
-  if dep_present herdr-app && dep_present hc; then
+  if dep_present herdr-app && { dep_present hc || dep_present herdr-core; }; then
     check_herdr_app
     return
   fi
@@ -223,7 +224,7 @@ install_herdr_app() {
       || warn "the Herdr app installer failed"
     hash -r 2>/dev/null || true
   fi
-  if dep_present herdr-app && ! dep_present hc; then
+  if dep_present herdr-app && ! dep_present hc && ! dep_present herdr-core; then
     curl -fsSL "$releases/core/install.sh" | HC_INSTALL_DIR="$bin" HERDR_RELEASES_URL="$releases" sh \
       || warn "the herdr-core installer failed"
     hash -r 2>/dev/null || true

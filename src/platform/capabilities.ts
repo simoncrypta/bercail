@@ -90,6 +90,9 @@ export interface ProcOptions {
   // stdin, stdout and stderr on /dev/null: nothing the child or what it
   // leaves running prints is read, and none of them holds a pipe of the run's.
   readonly silent?: boolean;
+  // stdout and stderr go to bercail's own, for a long child the person
+  // watches (an install); the result holds neither.
+  readonly inheritOutput?: boolean;
 }
 
 // A program and its argv, never a shell string: nothing in bercail depends on
