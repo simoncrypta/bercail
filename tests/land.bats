@@ -235,6 +235,21 @@ event() {
   jq -e '[.land.runs[].url] == ["https://github.com/o/r/actions/runs/2"]' <<<"$(event)" >/dev/null || fail "runs: $(event)"
 }
 
+@test "a CI branch name past ASCII letters, digits and ._/- gets the push in bash's own quoting, said so, in any locale" {
+  local name sha lang=C.UTF-8
+  # A range like a-z takes é in some locales.
+  grep -qx 'en_US.utf8' <<<"$(locale -a 2>/dev/null)" && lang=en_US.utf8
+  described
+  for name in "it's-ci" "it’s-ci" "café-ci"; do
+    runs "CI:completed:success::$name"
+    LC_ALL="$lang" run land "$REPO" --ci-branch "$name"
+    [ "$status" -eq 0 ] || fail "land $name: $output"
+    sha="$(git rev-parse HEAD)"
+    [[ "$output" == *"push origin $sha^{commit}:refs/heads/$(printf %q "$name"), so its CI runs on that exact commit (quoted for bash)"* ]] \
+      || fail "push $name: $output"
+  done
+}
+
 @test "a commit pushed for CI under another branch name lands with --ci-branch, and the desk's branch keeps its name" {
   described
   runs "CI:completed:success::feature-restacked"
@@ -242,7 +257,7 @@ event() {
   [ "$status" -eq 0 ] || fail "land: $output"
   sha="$(git rev-parse HEAD)"
   [ "$(git symbolic-ref --short HEAD)" = feature ] || fail "the desk's branch changed"
-  [[ "$output" == *"git -C $REPO push origin $sha^{commit}:refs/heads/feature-restacked"* ]] || fail "no push to the named branch: $output"
+  [[ "$output" == *"git -C $REPO push origin '$sha^{commit}:refs/heads/feature-restacked'"* ]] || fail "no push to the named branch: $output"
   grep -q -- "land --wait $sha --branch feature --ci-branch feature-restacked $REPO" "$LOG" || fail "the wait is not pinned: $(cat "$LOG")"
   grep -q "gh run list --commit $sha --branch feature-restacked --event push" "$LOG" || fail "not read on the named branch: $(cat "$LOG")"
   ev="$(event)" || return 1
@@ -300,7 +315,7 @@ event() {
   run land "$REPO" --ci-branch "$ref"
   [ "$status" -eq 0 ] || fail "land: $output"
   sha="$(git rev-parse HEAD)"
-  [[ "$output" == *"git -C $REPO push origin $sha^{commit}:refs/heads/$ref, so the full CI"* ]] || fail "no push to the named ref: $output"
+  [[ "$output" == *"git -C $REPO push origin '$sha^{commit}:refs/heads/$ref', so the full CI"* ]] || fail "no push to the named ref: $output"
   grep -q "gh run list --repo github.com/simoncrypta/bercail --workflow ci.yml --commit $sha --branch $ref --event push" "$LOG" \
     || fail "ci.yml not read on the named ref: $(cat "$LOG")"
   jq -e '.land.status == "ready" and .land.branch == "feature"' <<<"$(event)" >/dev/null || fail "event: $(event)"
@@ -910,7 +925,7 @@ merged() {
   [ "$status" -eq 0 ] || fail "land: $output"
   sha="$(git rev-parse HEAD)"
   ref="bercail-land/feature/$sha"
-  [[ "$output" == *"git -C $REPO push origin $sha^{commit}:refs/heads/$ref"* ]] || fail "no land ref push: $output"
+  [[ "$output" == *"git -C $REPO push origin '$sha^{commit}:refs/heads/$ref'"* ]] || fail "no land ref push: $output"
   [[ "$output" != *"push origin feature"* ]] || fail "told to push the work branch: $output"
   grep -q -- "land --wait $sha --full feature $REPO" "$LOG" || fail "the wait is not pinned: $(cat "$LOG")"
   grep -q "gh run list --repo github.com/simoncrypta/bercail --commit $sha --branch $ref --event push" "$LOG" || fail "all runs not read on the land ref: $(cat "$LOG")"
@@ -1066,7 +1081,7 @@ merged() {
   runs Deps:completed:success:deps.yml
   run land "$BATS_TEST_TMPDIR/desk"
   [ "$status" -eq 0 ] || fail "land: $output"
-  [[ "$output" == *"push origin $(git rev-parse HEAD)^{commit}:refs/heads/bercail-land/feature/"* ]] || fail "no land ref push: $output"
+  [[ "$output" == *"push origin '$(git rev-parse HEAD)^{commit}:refs/heads/bercail-land/feature/"* ]] || fail "no land ref push: $output"
   jq -e '.land.status == "timeout"' <<<"$(event)" >/dev/null || fail "not gated on ci.yml: $(event)"
 }
 
@@ -1110,7 +1125,7 @@ merged() {
     [ "$status" -eq 0 ] || fail "$remote land: $output"
     sha="$(git rev-parse HEAD)"
     ref="bercail-land/feature/$sha"
-    [[ "$output" == *"git -C $REPO push origin $sha^{commit}:refs/heads/$ref, so its CI runs on that exact commit"* ]] || fail "$remote: $output"
+    [[ "$output" == *"git -C $REPO push origin '$sha^{commit}:refs/heads/$ref', so its CI runs on that exact commit"* ]] || fail "$remote: $output"
     [[ "$output" != *"push origin feature"* ]] || fail "$remote: told to push the desk's branch: $output"
     grep -q -- "land --wait $sha --branch feature --ci-branch $ref $REPO" "$LOG" || fail "$remote: the wait: $(cat "$LOG")"
     grep -q "gh run list --commit $sha --branch $ref --event push" "$LOG" || fail "$remote: not read on the land ref: $(cat "$LOG")"

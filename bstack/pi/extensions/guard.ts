@@ -3890,7 +3890,9 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
       continue;
     }
     // Nothing the guard reads differently from bash: no env prefix or wrapper, and git
-    // itself, not ./git.
+    // itself, not ./git. A hash refspec may be in single quotes, which PowerShell needs
+    // around its braces and bash reads as the same word.
+    const typed = command.trim().split(/ +/);
     here.sole =
       raw[0] === "git" &&
       depth === 0 &&
@@ -3898,9 +3900,12 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
       !segment.subs.length &&
       !segment.docs.length &&
       !segment.unclosed &&
-      !segment.quoted.some(Boolean) &&
-      command.trim().split(/ +/).join("\0") === raw.join("\0") &&
-      raw.every((word) => plainWord.test(word) || hashRefspec.test(word)) &&
+      typed.length === raw.length &&
+      raw.every(
+        (word, k) =>
+          (typed[k] === word && plainWord.test(word)) ||
+          ((typed[k] === word || typed[k] === `'${word}'`) && hashRefspec.test(word)),
+      ) &&
       words.length === raw.length;
     // /usr/bin/git is git.
     if (words[0].includes("/")) words[0] = basename(words[0]);

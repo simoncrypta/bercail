@@ -378,8 +378,15 @@ land_run() {
   printf 'waiting for CI on it in hc terminal %s; the result comes to Shep as a land event\n' "$name"
   ref="$ci" what=its
   ((!full)) || ref="${ci:-bercail-land/$branch/$sha}" what="the full"
-  if [[ -n "$ref" ]]; then
-    printf 'next: git -C %q push origin %s^{commit}:refs/heads/%q, so %s CI runs on that exact commit\n' \
+  # The guard's refspec characters, listed: a range like a-z follows the locale.
+  local plain="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-"
+  if [[ -n "$ref" && -z "${ref//["$plain"]/}" ]]; then
+    # In single quotes: PowerShell reads {commit} as a script block, bash and the guard read the same word.
+    printf "next: git -C %q push origin '%s^{commit}:refs/heads/%s', so %s CI runs on that exact commit\n" \
+      "$root" "$sha" "$ref" "$what"
+  elif [[ -n "$ref" ]]; then
+    # PowerShell takes a curly quote as a quote too: past that alphabet, only bash's quoting holds.
+    printf 'next: git -C %q push origin %s^{commit}:refs/heads/%q, so %s CI runs on that exact commit (quoted for bash)\n' \
       "$root" "$sha" "$ref" "$what"
   else
     printf 'next: git -C %q push origin %q, so its CI runs\n' "$root" "$branch"

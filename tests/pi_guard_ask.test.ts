@@ -2173,12 +2173,20 @@ test.each([
   expect(shep.confirm).not.toHaveBeenCalled();
 });
 
-test("a push the person's answer approves runs in Shep's session with no handoff", async () => {
+// Each spelling gets its own answer: one answer approves one push. Quoted is how
+// PowerShell needs it; the tag is a release's push of its tag object.
+test.each([
+  ["a commit", (head: string) => `${head}^{commit}:refs/heads/main`],
+  ["a commit in single quotes", (head: string) => `'${head}^{commit}:refs/heads/main'`],
+  ["a tag object in single quotes", (_head: string, tag: string) => `'${tag}^{tag}:refs/tags/v9.0.0'`],
+])("a push the person's answer approves runs in Shep's session with no handoff: %s", async (_name, spec) => {
   approve = "Q7@1";
   try {
     const shep = session("shep");
     const head = git("rev-parse", "HEAD");
-    expect(await shep.bash(`git -C ${repo} push origin ${head}^{commit}:refs/heads/main`)).toBeUndefined();
+    git("tag", "-a", "-m", "v9.0.0", "v9.0.0", head);
+    const tag = git("rev-parse", "refs/tags/v9.0.0");
+    expect(await shep.bash(`git -C ${repo} push origin ${spec(head, tag)}`)).toBeUndefined();
     expect(shep.exec.mock.calls.some(([cmd]) => cmd === "hc")).toBe(false);
     expect(existsSync(asks())).toBe(false);
   } finally {

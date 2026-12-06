@@ -944,6 +944,12 @@ test("Shep's plain push of a hash to a full ref asks with the push an answer may
     action: "ask",
     push: { refspecs: [tag] },
   });
+  // In single quotes, which PowerShell needs around the braces, it is the same push.
+  assertDeepEqual(decideBash(`git -C /work push origin '${approvedSpec}'`, shep), decideBash(approvedPush, shep));
+  expect(decideBash(`git -C /work push origin '${tag}'`, shep)).toMatchObject({
+    action: "ask",
+    push: { refspecs: [tag] },
+  });
 });
 
 test.each([
@@ -956,7 +962,10 @@ test.each([
   ["another part before it", `cd /work && git push origin ${approvedSpec}`, shep],
   ["another part after it", `${approvedPush}; true`, shep],
   ["a substitution", `git -C /work push origin $(echo ${approvedSpec})`, shep],
-  ["quoting", `git -C /work push origin "${approvedSpec}"`, shep],
+  ["double quotes", `git -C /work push origin "${approvedSpec}"`, shep],
+  ["single quotes around part of it", `git -C /work push origin '${oid}'^{commit}:refs/heads/master`, shep],
+  ["single quotes around another word", `git -C /work push 'origin' ${approvedSpec}`, shep],
+  ["single quotes around a short ref", `git -C /work push origin '${oid}^{commit}:master'`, shep],
   ["a variable", `git -C /work push $REMOTE ${approvedSpec}`, shep],
   ["an env prefix", `GIT_SSH_COMMAND=ssh git -C /work push origin ${approvedSpec}`, shep],
   ["a config override", `git -c remote.origin.url=/x -C /work push origin ${approvedSpec}`, shep],
@@ -987,6 +996,12 @@ test("an approvable push keeps the refusals, and the policy that lets it through
     action: "allow",
     approved: [expect.stringContaining("push = main")],
   });
+  // bercail land prints its CI push quoted; the policy reads the same push.
+  const landRef = `${oid}^{commit}:refs/heads/bercail-land/feature/${oid}`;
+  assertDeepEqual(
+    decideBash(`git -C /work push origin '${landRef}'`, main),
+    decideBash(`git -C /work push origin ${landRef}`, main),
+  );
   // Spending an answer is the guard's, never an agent's.
   for (const command of [
     `bercail shep question push-approval /work origin ${approvedSpec}`,
