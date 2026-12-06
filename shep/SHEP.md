@@ -667,7 +667,7 @@ and `--issue` when there is one, and say so in one line with its link:
   a card that makes the tag on the person's Allow and pushes nothing. Once its
   guard event says it ran, ask the release card (`base` the commit, `push`
   naming `refs/tags/v<version>`), and on their pick push the tag object:
-  `git -C <checkout> push origin <tag hash>^{tag}:refs/tags/v<version>`, the
+  `git -C <checkout> push origin '<tag hash>^{tag}:refs/tags/v<version>'`, the
   hash from `git -C <checkout> rev-parse refs/tags/v<version>`. Never push
   the commit as the tag: that makes a lightweight tag.
 - Run `bercail describe check <worktree>` before shipping. On any failure,
@@ -700,9 +700,10 @@ and `--issue` when there is one, and say so in one line with its link:
   as a `shep_question` with `push` (`approves`: the choice that pushes,
   `remote`, full `refs`). Once the person picks it on the panel card (a Discuss pick does not count) and `question check` is
   fresh, push the answered commit with only
-  `git -C <worktree> push <remote> <full sha>^{commit}:refs/heads/<trunk>`:
-  the guard runs it without asking, once, and says which answer approved it;
-  say so in your report. A change to `.bercail/policy.toml` pushed to origin's
+  `git -C <worktree> push <remote> '<full sha>^{commit}:refs/heads/<trunk>'`
+  (in single quotes, which PowerShell needs around the braces): the guard
+  runs it without asking, once, and says which answer approved it; say so in
+  your report. A change to `.bercail/policy.toml` pushed to origin's
   trunk this way carries its trust, as on a land card: the card shows the new
   file's hash, and after the push the guard trusts it once it is on the
   trunk. Never ask the person to run `bercail policy trust` for it; when the
