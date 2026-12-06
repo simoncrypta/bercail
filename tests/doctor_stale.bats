@@ -99,6 +99,13 @@ EOF
     find grep sed awk tr sort uniq head tail wc mktemp date git jq touch uname sleep stat cut; do
     ln -s "$(command -v "$tool")" "$tools/$tool"
   done
+  # Where the host has them, doctor also starts an interactive bash to find its first pi.
+  local desk_pi="  unchecked  an interactive bash's pi: starting one off the terminal needs setsid and timeout"
+  if command -v setsid >/dev/null && command -v timeout >/dev/null; then
+    ln -s "$(command -v setsid)" "$tools/setsid"
+    ln -s "$(command -v timeout)" "$tools/timeout"
+    desk_pi="  ok  bash's first pi $tools/pi (desks record it)"
+  fi
   for tool in herdr-app hc wt bd fzf tuicr; do
     printf '#!/bin/sh\n[ "$1" != --version ] || echo 99.0.0\nexit 0\n' >"$tools/$tool"
     chmod +x "$tools/$tool"
@@ -126,6 +133,7 @@ SH
   [[ "$output" == *"no leftover scratch in $BERCAIL_SCRATCH_ROOT"* ]] || fail "doctor did not inspect the test's scratch root: $output"
   [[ "$output" == *'not compared: installed from a release'* ]] || fail "$output"
   [[ "$output" == *'ok  bstack (lead=claude-bridge/claude-opus-5-5:high)'* ]] || fail "bstack is part of the install: $output"
+  [[ "$output" == *$'\n'"$desk_pi"$'\n'* ]] || fail "the shell's first pi: $output"
 }
 
 @test "doctor still fails missing files without a recorded source" {

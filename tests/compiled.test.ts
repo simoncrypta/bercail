@@ -21,11 +21,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it, vi } from "@effect/vitest";
-import { ConfigProvider, Console, Effect, FileSystem, Layer, Option } from "effect";
+import { ConfigProvider, Console, Effect, Fiber, FileSystem, Layer, Option } from "effect";
 import { Command } from "effect/cli";
 import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
-import { TestConsole } from "effect/testing";
+import { TestClock, TestConsole } from "effect/testing";
 import deps from "../lib/deps.json" with { type: "json" };
 import manifest from "../manifest.json" with { type: "json" };
 import { catalog, known } from "../src/bstack.ts";
@@ -4142,6 +4142,16 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       (h) => unread(h, "an answer doctor cannot read"),
     ],
     [
+      "an rc PATH with nothing but the old Pi on it still gets its version asked, with a quote and a space in TMPDIR",
+      "bash",
+      (h) => {
+        oldFirst(h, undefined, 'PATH="$HOME/old"');
+        mkdirSync(join(h.home, "user's tmp"));
+        vi.stubEnv("TMPDIR", join(h.home, "user's tmp"));
+      },
+      (h) => hinted(h),
+    ],
+    [
       "a shell that finds no pi: desks started from it have none",
       "bash",
       (h) => rc(h, 'PATH="$HOME/empty"'),
@@ -4168,14 +4178,16 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       (h) => unread(h, "no answer within 10 s"),
     ],
     [
-      "the rc's own output, however long, is never read or shown",
+      "the rc's own output, however long, is never read or shown, and the new pi it puts ahead of doctor's old one is ok",
       "bash",
       (h) => {
+        fakePi(join(h.old, "pi"));
         fakePi(join(h.home, "new/pi"), "echo 99.0.0");
         rc(
           h,
           'echo "  ok  bash\'s first pi /forged (desks record it)"\nfor i in {1..3000}; do echo chatter-chatter-chatter-chatter; echo chatter >&2; done\nexport PATH="$HOME/new:$PATH"',
         );
+        return `${h.old}:${h.bin}`;
       },
       (h) => `  ok  bash's first pi ${h.home}/new/pi (desks record it)`,
     ],
@@ -4330,6 +4342,22 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       expect(Date.now() - started).toBeLessThan(5000);
       expect([existsSync(join(h.home, "started")), existsSync(join(h.home, "tty"))]).toEqual([true, false]);
       expect(ended(join(h.home, "pids"))).toEqual([true, true]);
+    }),
+  );
+
+  // Its own wait, on the TestClock: not an interrupt from outside.
+  linuxOnly("desk pi: a shell that never finishes is no answer once its 10 s are up, and its jobs end", () =>
+    Effect.gen(function* () {
+      const h = deskHome();
+      const pids = join(h.home, "pids");
+      rc(h, `sleep 30 & echo $! >>"$HOME/pids"; wait`);
+      const fiber = yield* Effect.forkChild(deskRun(h.env));
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(readFileSync(pids, "utf8")).toMatch(/^\d+\n$/), { timeout: 5000, interval: 20 }),
+      );
+      yield* TestClock.adjust("10 seconds");
+      expect((yield* Fiber.join(fiber)).lines).toEqual([unread(h, "no answer within 10 s")]);
+      expect(ended(pids)).toEqual([true]);
     }),
   );
 
