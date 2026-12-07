@@ -47,7 +47,7 @@ runtime_block() {
 # Compare all Bash prints, for the tree it runs for, and its exit status, with
 # the compiled doctor's.
 same_as_bash() {
-  bash_full="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
+  bash_full="$(PATH="$BIN:$UTIL" SHELL=/bin/bash bash_doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
   out="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   assert_eq "$bash_full" "$out" "the compiled doctor prints what bash prints" || return
   assert_eq "$bash_rc" "$rc" "the compiled doctor exits as bash does"
@@ -392,6 +392,24 @@ EOF
     "a listed bridge does not certify a plan login"
 }
 
+@test "on Linux, bin/bercail doctor is the compiled doctor, in bin/bercail's own process, with its whole output and status" {
+  [[ "$(uname)" == Linux ]] || skip "bin/bercail runs Bash's doctor off Linux"
+  local cmd pid rc out want want_rc
+  for cmd in herdr-app hc git bd fzf; do tool "$cmd"; done
+  # pi names the process that asks its version: the doctor's.
+  printf '#!/bin/sh\necho "$PPID $(basename "$(readlink /proc/$PPID/exe)")" >>"$HOME/asked"\n' >"$BIN/pi"
+  chmod +x "$BIN/pi"
+  PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor >"$BATS_TEST_TMPDIR/out" 2>/dev/null &
+  pid=$!
+  wait "$pid" && rc=0 || rc=$?
+  out="$(<"$BATS_TEST_TMPDIR/out")"
+  mv "$HOME/asked" "$BATS_TEST_TMPDIR/asked"
+  want="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>/dev/null)" && want_rc=0 || want_rc=$?
+  assert_eq "$want" "$out" "bin/bercail doctor prints what the compiled doctor prints"
+  assert_eq "$want_rc" "$rc" "bin/bercail doctor exits as the compiled doctor does"
+  assert_eq "$pid node" "$(sort -u "$BATS_TEST_TMPDIR/asked")" "node asked, as bin/bercail's own process: no bash waits behind it"
+}
+
 @test "missing and old tools, no shell block, and a statechart with no tla-ts print as bash prints them" {
   local cmd
   for cmd in herdr git bd fzf; do tool "$cmd"; done
@@ -480,7 +498,7 @@ EOF
 # A client's whole doctor, Bash's and the compiled one's: stdout and status.
 same_client_as_bash() {
   local bash_out bash_rc
-  bash_out="$(PATH="$BIN:$UTIL" "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
+  bash_out="$(PATH="$BIN:$UTIL" bash_doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
   out="$(PATH="$BIN:$UTIL" node "$ROOT/src/main.ts" doctor 2>/dev/null)" && rc=0 || rc=$?
   assert_eq "$bash_out" "$out" "the compiled doctor prints what bash prints" || return
   assert_eq "$bash_rc" "$rc" "the compiled doctor exits as bash does"
@@ -583,7 +601,7 @@ statechart_with_lean() {
 # Both whole doctors with HC_BIN=$1 (set, even empty), for the tree Bash runs
 # for: their output, their lines about hc's resume, and their statuses.
 both_doctors() {
-  bash_out="$(HC_BIN="$1" PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
+  bash_out="$(HC_BIN="$1" PATH="$BIN:$UTIL" SHELL=/bin/bash bash_doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
   out="$(BERCAIL_ROOT="$ROOT" HC_BIN="$1" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>/dev/null)" && rc=0 || rc=$?
   bash_warn="$(grep -e predates <<<"$bash_out" || :)" warn="$(grep -e predates <<<"$out" || :)"
 }
@@ -1074,7 +1092,7 @@ sleep 60 & echo $! >>"$HOME/jobs"
 wait
 SH
   export DESK_SHELL="$HOME/shells/bash"
-  bash_out="$(PATH="$BIN:$UTIL" SHELL="$DESK_SHELL" "$ROOT/bin/bercail" doctor 2>/dev/null || :)"
+  bash_out="$(PATH="$BIN:$UTIL" SHELL="$DESK_SHELL" bash_doctor 2>/dev/null || :)"
   rm -f "$HOME/tty"
   started="$SECONDS"
   # script(1) runs this with $SHELL -c, a terminal as its stdin and stdout.

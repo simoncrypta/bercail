@@ -435,3 +435,82 @@ doctor_backend() {
   fi
   log "  ok  backend $backend runs bercail v${found}"
 }
+
+# A client holds the Herdr app half only: its mods, and the backend they reach.
+cmd_doctor_client() {
+  local failures=0 cmd
+  log "bercail doctor (v${BERCAIL_VERSION}, client install)"
+  log ""
+  log "Dependencies:"
+  for cmd in herdr-app hc jq; do
+    if dep_present "$cmd"; then
+      log "  ok  $cmd ($(command -v "$cmd"))"
+    else
+      log "  missing  $cmd"
+      failures=1
+    fi
+  done
+  log ""
+  log "Herdr app:"
+  doctor_herdr_app || failures=1
+  log ""
+  log "Backend:"
+  doctor_backend || failures=1
+  return "$failures"
+}
+
+cmd_doctor() {
+  local failures=0 shell_rc
+  if is_client_install; then
+    cmd_doctor_client
+    return
+  fi
+  log "bercail doctor (v${BERCAIL_VERSION})"
+  log ""
+  log "Platform: $(detect_platform)"
+  log ""
+  log "Dependencies:"
+  doctor_dependencies || failures=1
+  log ""
+  log "Integration:"
+  shell_rc="$(shell_rc_for "$(detect_shell_name)")"
+  if has_marker_block "$shell_rc"; then
+    log "  ok  marker block in $shell_rc"
+  else
+    log "  missing  marker block in $shell_rc"
+    failures=1
+  fi
+  if [[ -f "$BERCAIL_USER_CONFIG" ]]; then
+    log "  ok  $BERCAIL_USER_CONFIG (review=$(read_layout_review))"
+    doctor_config
+  else
+    log "  missing  $BERCAIL_USER_CONFIG"
+    failures=1
+  fi
+  doctor_helper || failures=1
+  doctor_herdr_app || failures=1
+  doctor_herdr_app_update
+  doctor_mod_copies
+  doctor_skill || failures=1
+  doctor_omarchy_integration || failures=1
+  doctor_bstack || failures=1
+  doctor_desk_pi
+  doctor_runtime
+  doctor_desk_secrets || failures=1
+  doctor_desk_restore || failures=1
+  # shellcheck source=/dev/null
+  source "$(dirname "${BASH_SOURCE[0]}")/todo.sh"
+  doctor_todo
+  doctor_entire
+  # shellcheck source=/dev/null
+  source "$(dirname "${BASH_SOURCE[0]}")/scratch.sh"
+  doctor_scratch
+  doctor_scratch_tmp
+  # shellcheck source=/dev/null
+  source "$(dirname "${BASH_SOURCE[0]}")/slots.sh"
+  doctor_test_slots
+  # shellcheck source=/dev/null
+  source "$(dirname "${BASH_SOURCE[0]}")/routine.sh"
+  doctor_routines || failures=1
+  return "$failures"
+}

@@ -588,28 +588,28 @@ why: Shep makes them once the token is there" ]] || fail "show: $out"
 
 @test "doctor has a line per target, whether its list answers, and a hint to move config.toml's list; never the token" {
   local out
-  out="$("$ROOT/bin/bercail" doctor 2>&1)" || true
+  out="$(bash_doctor 2>&1)" || true
   grep -qx '  --  todos: no target (bercail todo target add <name> <to-do list URL>; docs/config.md#todos)' <<<"$out" || fail "no target: $out"
   basecamp_config
   todo target add lesentiel https://app.basecamp.com/1234567/buckets/7654321/todolists/1111111 >/dev/null || fail "add"
-  out="$("$ROOT/bin/bercail" doctor 2>&1)" || true
+  out="$(bash_doctor 2>&1)" || true
   [[ "$(grep 'todos' <<<"$out")" == '  ok  todos config: basecamp, logged in; to-do list "bercail" in Home
   ok  todos lesentiel: basecamp, logged in; to-do list "Lesentiel" in Show the vision
   hint  todos: "config" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.basecamp] from config.toml' ]] \
     || fail "two targets: $out"
   printf 'Access denied' >"$BC_DATA/fail-1111111"
-  out="$("$ROOT/bin/bercail" doctor 2>&1)" || true
+  out="$(bash_doctor 2>&1)" || true
   grep -qx '  unreachable  todos lesentiel: basecamp, logged in, but to-do list 1111111 does not answer: basecamp todolists show failed: Access denied' <<<"$out" \
     || fail "unreachable: $out"
   ! grep -q 'SECRET-TOKEN' <<<"$out" || fail "doctor printed the token"
   printf '{"ok":true,"data":{"authenticated":false},"notice":"Run: basecamp auth login"}\n' >"$BC_DATA/auth.json"
-  out="$("$ROOT/bin/bercail" doctor 2>&1)" || true
+  out="$(bash_doctor 2>&1)" || true
   grep -qx '  --  todos lesentiel: basecamp, not logged in (you run: basecamp auth login --device-code)' <<<"$out" || fail "logged out: $out"
   printf '[todo]\nbackend = "linear"\n' >"$CONFIG"
-  out="$("$ROOT/bin/bercail" doctor 2>&1)" || true
+  out="$(bash_doctor 2>&1)" || true
   grep -qx "  unknown  todos config: unknown \[todo\] backend \"linear\" in $CONFIG; bercail has: basecamp" <<<"$out" || fail "unknown: $out"
   ! grep -q 'unknown  \[todo' <<<"$out" || fail "doctor calls a todo key unknown: $out"
   printf 'not json' >"$TARGETS"
-  out="$("$ROOT/bin/bercail" doctor 2>&1)" || true
+  out="$(bash_doctor 2>&1)" || true
   grep -qx "  broken  todos: $TARGETS is not the JSON bercail todo writes; fix it, or move it away and add the targets again" <<<"$out" || fail "broken: $out"
 }

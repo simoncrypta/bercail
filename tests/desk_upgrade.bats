@@ -214,9 +214,12 @@ reload_config() {
 }
 
 @test "a curl install's update unpacks the next release and runs that tree's bercail; a failed download changes nothing" {
+  need node
   install_release this
   rm -f "$home/.local/share/bercail/source-path"
   serve_new_release
+  # On Linux its doctor is the compiled one, which the release brings.
+  release_compiled "$box/new" || return
   # The next release: its update has a step this one's does not, and a new lib file.
   sed -i 's/^  show_summary$/  show_summary; log "a step of the next release"/' "$box/new/bin/bercail"
   : >"$box/new/lib/next.sh"
@@ -237,6 +240,8 @@ reload_config() {
   [[ "$(restarts "$box/update.log")" == 0 ]] || fail "restarted $(restarts "$box/update.log") times"
   if grep -vx archive.tar.gz "$box/curl.log"; then fail "fetched more than the archive"; fi
   # Doctor compares against the unpacked release.
+  [[ -f "$home/.local/share/bercail/libexec/bercail.mjs" ]] || fail "no compiled bercail deployed: $(grep -i compiled "$box/update.log")"
+  cp "$BATS_TEST_TMPDIR/bin/node" "$TOOLS/node"
   printf 'stale\n' >>"$home/.config/worktrunk/herdr-layout.sh"
   in_home "$home" bash "$home/.local/bin/bercail" doctor >"$box/doctor.log" 2>&1 || true
   grep -q 'stale  herdr-layout.sh' "$box/doctor.log" || fail "doctor did not compare with the release: $(grep herdr-layout "$box/doctor.log")"
@@ -266,13 +271,9 @@ reload_config() {
 # /archive/ has the tag's source, under one top folder.
 serve_github_release() {
   local gh=https://github.com/simoncrypta/bercail
-  [[ -d "$ROOT/node_modules/effect" && -x "$ROOT/node_modules/.bin/vp" ]] || unavailable "no npm ci in $ROOT" || return
   this_tree "$box/asset"
   : >"$box/asset/.bercail-package"
-  (cd "$ROOT" && node_modules/.bin/vp pack src/main.ts --no-config -f esm --platform node -d "$box/bundle") >"$box/pack.log" 2>&1 \
-    || fail "vp pack: $(tail -5 "$box/pack.log")" || return
-  mkdir -p "$box/asset/libexec"
-  cp "$box/bundle/main.mjs" "$box/asset/libexec/bercail.mjs"
+  release_compiled "$box/asset" || return
   (cd "$box/asset" && ls -A | tar -czf "$box/bercail.tar.gz" -T -)
   this_tree "$box/bercail-9.9.0"
   tar -czf "$box/source.tar.gz" -C "$box" bercail-9.9.0
@@ -295,6 +296,15 @@ case "\$url" in
 esac
 EOF
   chmod +x "$TOOLS/curl"
+}
+
+# A release's compiled bercail in $1/libexec: src/ bundled for node by vp pack (needs npm ci here).
+release_compiled() {
+  [[ -d "$ROOT/node_modules/effect" && -x "$ROOT/node_modules/.bin/vp" ]] || unavailable "no npm ci in $ROOT" || return
+  (cd "$ROOT" && node_modules/.bin/vp pack src/main.ts --no-config -f esm --platform node -d "$box/bundle") >"$box/pack.log" 2>&1 \
+    || fail "vp pack: $(tail -5 "$box/pack.log")" || return
+  mkdir -p "$1/libexec"
+  cp "$box/bundle/main.mjs" "$1/libexec/bercail.mjs"
 }
 
 # Stand-ins for what job list and dispatch read: no trails, no beads issues but

@@ -52,6 +52,34 @@ script_at() {
   [[ "$output" == *"windows-x64 releases have it: mise use -g packslip:github.com/simoncrypta/bercail"* ]] || fail "$output"
 }
 
+# bercail doctor in TREE, with every lib, from a folder outside any repo, with
+# only the system's tools on PATH. Sets status and output.
+tree_doctor() {
+  cp "$ROOT/lib/"*.sh "$TREE/lib/"
+  cd "$BATS_TEST_TMPDIR" || return
+  run env PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" SHELL=/bin/sh bercail doctor
+}
+
+@test "on Linux, doctor without a compiled bercail says so and exits 1, and Bash's doctor does not run" {
+  [[ "$(uname -s)" == Linux ]] || skip "bin/bercail forwards doctor on Linux"
+  tree_doctor
+  [[ "$status" -eq 1 ]] || fail "$output"
+  [[ "$output" == *"bercail doctor needs the compiled bercail, and $TREE has none"* ]] || fail "$output"
+  [[ "$output" != *"bercail doctor (v"* ]] || fail "Bash's doctor ran: $output"
+}
+
+@test "on macOS, doctor is Bash's, though a compiled bercail is there" {
+  compiled_at "$TREE/libexec/bercail"
+  printf '#!/bin/sh
+[ "$1" = -s ] && echo Darwin && exit
+exec /usr/bin/uname "$@"
+' >"$BATS_TEST_TMPDIR/bin/uname"
+  chmod +x "$BATS_TEST_TMPDIR/bin/uname"
+  tree_doctor
+  [[ "${lines[0]}" == "bercail doctor (v"*")" ]] || fail "$output"
+  [[ "$output" != *"compiled doctor"* ]] || fail "the compiled bercail ran: $output"
+}
+
 @test "job and shep task reach the compiled bercail with their arguments and stdin" {
   need node
   cp "$ROOT/lib/"*.sh "$TREE/lib/"

@@ -93,6 +93,7 @@ EOF
 
 @test "doctor exits zero on a complete deployed install with no recorded source" {
   local tools="$BATS_TEST_TMPDIR/bin" tool output rc=0
+  need_compiled
   mkdir -p "$tools" "$HOME/.config/hypr"
   # No host desktop, package manager, core socket, or network on this PATH.
   for tool in bash sh env cat cp mv rm ln mkdir chmod cmp dirname basename realpath readlink \
@@ -128,6 +129,7 @@ SH
     BERCAIL_SCRATCH_ROOT="$BERCAIL_SCRATCH_ROOT" BERCAIL_TMP_ROOT="$BERCAIL_TMP_ROOT" BERCAIL_PROC_DIR="$BERCAIL_PROC_DIR")
   output="$("${isolated[@]}" INSTALL_SRC="$ROOT" BERCAIL_NO_PROMPT=1 "$ROOT/bin/bercail" update 2>&1)" || fail "deploy: $output"
   rm "$BERCAIL_SOURCE_PATH_FILE"
+  [[ -f "$BERCAIL_SHARE_DIR/libexec/bercail.mjs" ]] || fail "no compiled bercail deployed: $output"
   output="$("${isolated[@]}" "$HOME/.local/bin/bercail" doctor 2>&1)" || rc=$?
   [[ "$rc" -eq 0 ]] || fail "doctor: $output"
   [[ "$output" == *"no leftover scratch in $BERCAIL_SCRATCH_ROOT"* ]] || fail "doctor did not inspect the test's scratch root: $output"

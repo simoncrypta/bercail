@@ -67,7 +67,7 @@ install_herdr_app_with() {
   ) >"$out/output" 2>&1 && rc=0 || rc=1
 }
 
-# The top-level doctor on a host with herdr (the terminal) but no Herdr app. Sets out and rc.
+# Bash's doctor on a host with herdr (the terminal) but no Herdr app. Sets out and rc.
 top_level_doctor() {
   local case_dir="$BATS_TEST_TMPDIR/top-level-doctor" cmd
   mkdir -p "$case_dir/bin" "$case_dir/home"
@@ -76,7 +76,7 @@ top_level_doctor() {
   done
   if out="$(HOME="$case_dir/home" SHELL=/bin/bash \
     PATH="$case_dir/bin:/usr/bin:/bin" \
-    "$ROOT/bin/bercail" doctor 2>&1)"; then
+    bash_doctor 2>&1)"; then
     rc=0
   else
     rc=$?

@@ -59,6 +59,11 @@ client_install() {
   out="$(bash "$ROOT/install.sh" --yes --client box 2>&1)" || fail "install --client: $out"
 }
 
+# The tree at $1 has a compiled bercail.
+compiled_in() {
+  [[ -f "$1/libexec/bercail.mjs" ]] || fail "no compiled bercail in $1: $out"
+}
+
 # A client installed from a clone at $CLONE (~/Work/bercail), on the tag github.com names
 # as the latest release. $UP answers for github.com/simoncrypta/bercail, so the
 # clone's origin and the upstream update checks are the same repo until a test
@@ -73,6 +78,9 @@ clone_install() {
   git config --global user.name test
   git clone -q https://github.com/simoncrypta/bercail "$CLONE"
   git -C "$CLONE" switch -q --detach "v$VERSION"
+  # npm ci, as in a clone that builds the compiled bercail: links to this checkout's packages.
+  mkdir "$CLONE/node_modules"
+  ln -s "$ROOT"/node_modules/* "$ROOT/node_modules/.bin" "$CLONE/node_modules/"
   printf 'v%s\n' "$VERSION" >"$BATS_TEST_TMPDIR/latest"
   # github.com's /releases/latest redirect, to the tag in $BATS_TEST_TMPDIR/latest.
   cat >"$B/curl" <<EOF
@@ -328,7 +336,9 @@ expect_client_only() {
 }
 
 @test "doctor on a client checks the Herdr app half and the backend, and nothing else" {
+  need_compiled
   client_install
+  compiled_in "$HOME/.local/share/bercail"
   out="$("$HOME/.local/bin/bercail" doctor 2>&1)" || fail "doctor: $out"
   grep -q 'ok  backend box runs bercail v' <<<"$out" || fail "no backend check: $out"
   grep -q 'ok  Herdr layout bercail' <<<"$out" || fail "no layout check: $out"
@@ -338,7 +348,9 @@ expect_client_only() {
 }
 
 @test "doctor on a client names no older side for a version it cannot order" {
+  need_compiled
   client_install
+  compiled_in "$HOME/.local/share/bercail"
   printf 'bercail v%s-rc.1\n' "$(sed -n 's/^BERCAIL_VERSION="\(.*\)"$/\1/p' "$ROOT/lib/common.sh")" >"$BATS_TEST_TMPDIR/backend"
   run "$HOME/.local/bin/bercail" doctor
   [[ "$status" -ne 0 ]] || fail "passed: $output"
@@ -346,7 +358,9 @@ expect_client_only() {
 }
 
 @test "doctor on a client behind its backend says to update here, and what update checks a clone against" {
+  need_compiled
   clone_install
+  compiled_in "$HOME/.local/share/bercail"
   printf 'bercail v99.0.0\n' >"$BATS_TEST_TMPDIR/backend"
   run "$HOME/.local/bin/bercail" doctor
   [[ "$status" -ne 0 ]] || fail "passed: $output"
@@ -355,7 +369,9 @@ expect_client_only() {
 }
 
 @test "doctor on a client fails on a backend with the same version at another commit, and names both" {
+  need_compiled
   clone_install
+  compiled_in "$HOME/.local/share/bercail"
   sha="$(git -C "$CLONE" rev-parse HEAD)"
   other="$(printf '%040d' 7)"
   backend_build "$other"
@@ -367,7 +383,9 @@ expect_client_only() {
 }
 
 @test "doctor on a client passes a backend at the same commit, or one that names no commit" {
+  need_compiled
   clone_install
+  compiled_in "$HOME/.local/share/bercail"
   for build in "$(git -C "$CLONE" rev-parse HEAD)" dirty unknown; do
     backend_build "$build"
     out="$("$HOME/.local/bin/bercail" doctor 2>&1)" || fail "build $build: $out"
@@ -378,7 +396,9 @@ expect_client_only() {
 }
 
 @test "doctor on a client names hc's error for a backend it cannot reach" {
+  need_compiled
   client_install
+  compiled_in "$HOME/.local/share/bercail"
   sed -i 's/^backend = .*/backend = "gone"/' "$CONFIG"
   run "$HOME/.local/bin/bercail" doctor
   [[ "$status" -ne 0 ]] || fail "passed: $output"
@@ -386,7 +406,9 @@ expect_client_only() {
 }
 
 @test "doctor on a client says when the backend has no bercail" {
+  need_compiled
   client_install
+  compiled_in "$HOME/.local/share/bercail"
   rm "$BATS_TEST_TMPDIR/backend"
   run "$HOME/.local/bin/bercail" doctor
   [[ "$status" -ne 0 ]] || fail "passed: $output"
@@ -424,6 +446,15 @@ activate_package() {
   ln -sfn "$stage/bin/bercail" "$HOME/.local/bin/bercail"
 }
 
+# A release's compiled bercail in the package at $1, bundled as packaging/build.sh bundles it.
+package_compiled() {
+  local out="$BATS_TEST_TMPDIR/pack"
+  (cd "$ROOT" && node_modules/.bin/vp pack src/main.ts --no-config -f esm --platform node -d "$out") >/dev/null 2>&1 \
+    || fail "vp pack" || return
+  mkdir -p "$1/libexec"
+  cp "$out/main.mjs" "$1/libexec/bercail.mjs"
+}
+
 @test "a mise/packslip release names the commit git archive wrote into it" {
   activate_package "$BATS_FILE_TMPDIR/seed.git" "$BATS_TEST_TMPDIR/stage"
   out="$("$HOME/.local/bin/bercail" install --yes --client box 2>&1)" || fail "install --client: $out"
@@ -433,13 +464,16 @@ activate_package() {
 
 @test "doctor checks the deployed client build even after a same-version package is activated" {
   local repo="$BATS_TEST_TMPDIR/next" deployed next
+  need_compiled
   deployed="$(git -C "$BATS_FILE_TMPDIR/seed.git" rev-parse HEAD)"
   activate_package "$BATS_FILE_TMPDIR/seed.git" "$BATS_TEST_TMPDIR/release"
+  package_compiled "$BATS_TEST_TMPDIR/release"
   out="$("$HOME/.local/bin/bercail" install --yes --client box 2>&1)" || fail "install --client: $out"
   git clone -q "$BATS_FILE_TMPDIR/seed.git" "$repo"
   git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m 'unreleased trunk'
   next="$(git -C "$repo" rev-parse HEAD)"
   activate_package "$repo" "$BATS_TEST_TMPDIR/trunk"
+  package_compiled "$BATS_TEST_TMPDIR/trunk"
   "$HOME/.local/bin/bercail" help >"$BATS_TEST_TMPDIR/backend"
 
   run "$HOME/.local/bin/bercail" doctor

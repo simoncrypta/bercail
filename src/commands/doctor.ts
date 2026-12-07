@@ -1,6 +1,6 @@
-// bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
+// bercail doctor, as lib/doctor.sh's cmd_doctor prints it, section by section.
 // Ported whole on Linux and macOS, a client install too, and through
-// config.toml on Windows. bin/bercail still runs Bash's doctor.
+// config.toml on Windows. bin/bercail runs it on Linux, and Bash's on macOS.
 import { isUtf8 } from "node:buffer";
 import { Cause, Clock, Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
@@ -2244,4 +2244,4 @@ const sections = Effect.gen(function* () {
 
 export const doctor = Command.make("doctor", {}, () =>
   sections.pipe(Effect.flatMap((failed) => (failed ? Effect.fail(new DoctorFailed()) : Effect.void))),
-).pipe(Command.withDescription("Check dependencies and integration (the sections ported so far)"));
+).pipe(Command.withDescription("Check dependencies and integration"));

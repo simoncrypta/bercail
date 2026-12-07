@@ -192,10 +192,10 @@ until_gone() {
   [[ "$(stat -c %a "$outside/file")" == 444 ]] || fail "the hard-linked file outside changed mode: $(stat -c %a "$outside/file")"
 }
 
-# bercail doctor on the test HOME. Only system tools on PATH, so no hc or Pi
+# Bash's doctor on the test HOME. Only system tools on PATH, so no hc or Pi
 # is reached; doctor exits 1 there, for the parts a temp HOME lacks.
 doctor() {
-  PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" "$ROOT/bin/bercail" doctor 2>&1 || true
+  PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" bash_doctor 2>&1 || true
 }
 
 @test "doctor names each leftover scratch folder with its size, and no live one" {

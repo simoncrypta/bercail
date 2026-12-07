@@ -693,9 +693,9 @@ deploy_compiled() {
     run rm -rf "$dest"
     if [[ "$src" -ef "$BERCAIL_RELEASE_DIR" ]]; then
       # GitHub's source archive: what v0.15.0 to v0.21.0 update from, and a branch or sha in BERCAIL_REF.
-      warn "$src has no compiled bercail, so bercail job, notify, shep task and shep runtime will not run: run bercail update again without BERCAIL_REF or BERCAIL_ARCHIVE_URL, which downloads the latest release's bercail.tar.gz with it"
+      warn "$src has no compiled bercail, so bercail job, notify, shep task, shep runtime and, on Linux, doctor will not run: run bercail update again without BERCAIL_REF or BERCAIL_ARCHIVE_URL, which downloads the latest release's bercail.tar.gz with it"
     else
-      warn "$src has no compiled bercail, and no node and npm ci to bundle one, so bercail job, notify, shep task and shep runtime will not run: npm ci in $src, then install again, or install a release with mise use -g packslip:github.com/simoncrypta/bercail"
+      warn "$src has no compiled bercail, and no node and npm ci to bundle one, so bercail job, notify, shep task, shep runtime and, on Linux, doctor will not run: npm ci in $src, then install again, or install a release with mise use -g packslip:github.com/simoncrypta/bercail"
     fi
     return 0
   fi
@@ -714,7 +714,7 @@ deploy_compiled() {
     copy_file "$out/main.mjs" "$dest/bercail.mjs"
   else
     run rm -rf "$dest"
-    warn "could not bundle $src/src/main.ts into a bercail that starts, so bercail job, notify, shep task and shep runtime will not run (npm ci in $src, then install again): $(grep -m1 '^Error' <<<"$log" || tail -n 3 <<<"$log")"
+    warn "could not bundle $src/src/main.ts into a bercail that starts, so bercail job, notify, shep task, shep runtime and, on Linux, doctor will not run (npm ci in $src, then install again): $(grep -m1 '^Error' <<<"$log" || tail -n 3 <<<"$log")"
   fi
   rm -rf "$out"
 }

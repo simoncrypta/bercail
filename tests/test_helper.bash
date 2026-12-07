@@ -79,6 +79,19 @@ escaped_to_git() {
     fail "$vars set before isolate: git in a fixture would write to the repo or config it names; unset it (tests/setup_suite.bash)" || return
 }
 
+# Bash's doctor, which bin/bercail runs off Linux: lib/common.sh and each of
+# BERCAIL_LIBS, sourced as bin/bercail sources them.
+bash_doctor() {
+  bash -c 'set -euo pipefail; source "$ROOT/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done; cmd_doctor'
+}
+
+# On Linux bercail doctor is the compiled one: Node, and this checkout's npm ci
+# for a deploy to bundle it from.
+need_compiled() {
+  need node || return
+  [[ -d "$ROOT/node_modules/effect" && -x "$ROOT/node_modules/.bin/vp" ]] || unavailable "no npm ci in $ROOT"
+}
+
 # A repo at DIR with one commit.
 git_init() {
   local dir="$1"
