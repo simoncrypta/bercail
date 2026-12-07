@@ -17,6 +17,12 @@ dep_present() {
   command -v "$1" >/dev/null 2>&1
 }
 
+# Whether this run's compiled install asked about each tool lib/deps.json
+# lists: a later step then reports one still missing, never installs it unasked.
+deps_asked() {
+  [[ "${BERCAIL_DEPS_ASKED:-0}" -eq 1 ]]
+}
+
 ensure_mise_shims() {
   local dir p new=""
   local -a parts
@@ -411,13 +417,17 @@ _layout_review_bin() {
 
 # tuicr whatever [layout] review names: review-pr opens a PR in it.
 ensure_tuicr() {
-  install_tuicr_binary || warn "missing tuicr (review tab needs it)"
+  if dep_present tuicr || ! deps_asked; then
+    install_tuicr_binary || warn "missing tuicr (review tab needs it)"
+  else
+    warn "missing tuicr (review tab needs it): bercail install asks for it"
+  fi
   ensure_tuicr_watch_config || true
 }
 
 # The desk runs bstack's Pi lead.
 ensure_pi() {
-  dep_present pi || maybe_mise_install pi pi || warn "missing pi (install with: mise use -g pi)"
+  dep_present pi || { ! deps_asked && maybe_mise_install pi pi; } || warn "missing pi (install with: mise use -g pi)"
 }
 
 # The statechart skill checks TLA+ specs with tla-ts, a TLA+ model checker in
@@ -538,18 +548,47 @@ _doctor_statechart() {
   log "  ok  statechart (tla-ts $cli; Lean $lean)"
 }
 
+# The tools lib/deps.json lists, by the compiled install (src/commands/install.ts)
+# when mise is here and this tree's compiled bercail runs. A curl install without
+# node cannot run its bercail.mjs, and without mise the compiled install has no
+# way to most tools: both take the bash cascade below.
 install_dependencies() {
   info "checking dependencies..."
+  # Herdr's installer puts hc there, and the compiled install looks for it after.
+  [[ "${DRY_RUN:-0}" -eq 1 ]] || mkdir -p "$HOME/.local/bin"
   # Homebrew first (macOS fallback), then mise shims so they win on PATH.
   ensure_brew_on_path || true
   ensure_mise_shims
 
+  if has_mise && run_compiled version </dev/null >/dev/null 2>&1; then
+    install_dependencies_compiled
+    return
+  fi
+  info "installing with bash: the compiled install needs mise, and node for a curl install's bercail"
   install_herdr_app || true
   install_dep git || true
   install_worktrunk_binary || true
   install_beads_binary || true
   install_dep fzf || true
   install_dep jq || true
+}
+
+# Its questions are read from the terminal, never stdin: under curl | bash,
+# stdin is the rest of the script. No terminal, or the post-update hook, is no.
+# A tool still missing is reported there, and the install goes on, as in bash.
+install_dependencies_compiled() {
+  local tty=/dev/null
+  local -a args=()
+  [[ "${YES:-0}" -ne 1 ]] || args+=(--yes)
+  [[ "${DRY_RUN:-0}" -ne 1 ]] || args+=(--dry-run)
+  if [[ "${BERCAIL_NO_PROMPT:-0}" != 1 ]] && { : </dev/tty; } 2>/dev/null; then
+    tty=/dev/tty
+  fi
+  run_compiled install "${args[@]}" <"$tty" || true
+  BERCAIL_DEPS_ASKED=1
+  # mise's shims, made by its first install, for the deploy after it.
+  ensure_mise_shims
+  hash -r 2>/dev/null || true
 }
 
 # A client runs only the Herdr app and the mods; jq merges their keys.

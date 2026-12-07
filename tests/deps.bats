@@ -195,6 +195,54 @@ doctor_with_tuicr() {
     fail "tuicr 0.29.0 must be ok: $out"
 }
 
+# install_dependencies with a stand-in compiled bercail that runs ($1 = yes) or
+# not, and mise ($2 = yes) or none, fed a piped script on stdin. Logs each
+# run_compiled call with where its stdin points and whether PATH has
+# ~/.local/bin, and each bash installer. Sets out.
+install_dependencies_with() {
+  out="$BATS_TEST_TMPDIR/install-deps"
+  mkdir -p "$out"
+  (
+    runs="$1" mise="${2:-yes}"
+    has_mise() { [[ "$mise" == yes ]]; }
+    run_compiled() {
+      [[ "$runs" == yes ]] || return 1
+      local onpath=no
+      [[ ":$PATH:" != *":$HOME/.local/bin:"* ]] || onpath=yes
+      printf '%s < %s, ~/.local/bin on PATH: %s\n' "$*" "$(readlink /proc/self/fd/0)" "$onpath" >>"$out/compiled.log"
+    }
+    install_herdr_app() { echo herdr >>"$out/bash.log"; }
+    install_dep() { echo "$1" >>"$out/bash.log"; }
+    install_worktrunk_binary() { echo wt >>"$out/bash.log"; }
+    install_beads_binary() { echo bd >>"$out/bash.log"; }
+    install_dependencies <<<'the rest of a piped install.sh'
+  ) >"$out/output" 2>&1
+}
+
+@test "install_dependencies hands the tools to the compiled install, never with the piped script as its stdin, ~/.local/bin on its PATH" {
+  YES=1 install_dependencies_with yes
+  grep -q '^version < /dev/null,' "$out/compiled.log" || fail "no probe, or it got the script: $(cat "$out/compiled.log")"
+  grep -qx "install --yes < /dev/\\(null\\|tty\\), ~/.local/bin on PATH: yes" "$out/compiled.log" \
+    || fail "the install must read the terminal or nothing, and find hc where Herdr puts it: $(cat "$out/compiled.log")"
+  [[ ! -e "$out/bash.log" ]] || fail "bash installed too: $(cat "$out/bash.log")"
+}
+
+@test "install_dependencies tells the compiled install a dry run, and the post-update hook's no-prompt" {
+  YES=1 DRY_RUN=1 BERCAIL_NO_PROMPT=1 install_dependencies_with yes
+  grep -q '^install --yes --dry-run < /dev/null,' "$out/compiled.log" || fail "$(cat "$out/compiled.log")"
+}
+
+@test "install_dependencies installs with bash when the compiled bercail does not run here, or there is no mise" {
+  local pair runs mise
+  for pair in "no yes" "yes no"; do
+    read -r runs mise <<<"$pair"
+    rm -rf "$BATS_TEST_TMPDIR/install-deps"
+    YES=1 install_dependencies_with "$runs" "$mise"
+    assert_eq "herdr git wt bd fzf jq" "$(tr '\n' ' ' <"$out/bash.log" | sed 's/ $//')" "the bash cascade ($runs/$mise)"
+    ! grep -q '^install' "$out/compiled.log" 2>/dev/null || fail "the compiled install ran: $(cat "$out/compiled.log")"
+  done
+}
+
 @test "check_herdr_app tells the herdr terminal from the app" {
   check_herdr_app_with herdr
   assert_contains "$out" "found herdr, the Herdr terminal: bercail needs the Herdr app" \

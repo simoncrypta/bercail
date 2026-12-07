@@ -585,6 +585,27 @@ _herdr_app_keys_conflicts() {
       else empty end' "$keys" 2>/dev/null
 }
 
+# herdr-app check loads each mod once, and the spaces mod asks hc for machines
+# as it loads, which starts a core when none runs. So the check runs with an
+# hc that answers nothing: a link to false in a folder of its own, put first on
+# PATH. Where that cannot be made, or PATH would not find it first, the check
+# is skipped: a deploy never starts or asks a core. A subshell, so the folder
+# goes on any exit.
+check_herdr_app_mods() (
+  local nohc rel
+  nohc="$(mktemp -d)" || { warn "skipped checking the Herdr mods: no folder for a private hc"; exit 0; }
+  trap 'rm -rf "$nohc"' EXIT
+  if [[ "$nohc" == *:* ]] || ! ln -s "$(type -P false)" "$nohc/hc" \
+    || [[ "$(PATH="$nohc:$PATH" command -v hc)" != "$nohc/hc" ]]; then
+    warn "skipped checking the Herdr mods: no private hc to give them in $nohc"
+    exit 0
+  fi
+  for rel in "${HERDR_APP_MODS[@]}"; do
+    PATH="$nohc:$PATH" herdr-app check "$HERDR_APP_CONFIG_DIR/mods/$rel" >/dev/null 2>&1 \
+      || warn "herdr-app check failed for the $rel mod: this Herdr app may not load it; update Herdr, then run bercail update"
+  done
+)
+
 deploy_herdr_app() {
   local rel
   if ! command -v herdr-app >/dev/null 2>&1; then
@@ -597,11 +618,7 @@ deploy_herdr_app() {
     deploy_install_file "bercail/$rel" "$HERDR_APP_CONFIG_DIR/$rel"
   done
   deploy_herdr_app_keys || true
-  for rel in "${HERDR_APP_MODS[@]}"; do
-    if [[ "$DRY_RUN" -ne 1 ]] && ! herdr-app check "$HERDR_APP_CONFIG_DIR/mods/$rel" >/dev/null 2>&1; then
-      warn "herdr-app check failed for the $rel mod; run: herdr-app check $HERDR_APP_CONFIG_DIR/mods/$rel"
-    fi
-  done
+  [[ "$DRY_RUN" -eq 1 ]] || check_herdr_app_mods
   info "Herdr app: switch to the bercail layout with Ctrl+Shift+L"
 }
 

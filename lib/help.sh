@@ -218,6 +218,10 @@ Omarchy / Linux:
   Optionally patches Hyprland SUPER+ALT+RETURN to open (or focus) the Herdr app
 
 Install order:
+  With mise, the compiled bercail installs lib/deps.json's tools, asking first
+  (--yes asks none): mise for each, herdr.dev's installer for the Herdr app
+  (which brings hc), git from the system. A tool you decline stays declined.
+  Without mise, or a curl install without node, bash does it:
   The Herdr app (herdr-app, with herdr-core hc): herdr.dev's installer if missing
   mise first (install and upgrade worktrunk, beads (bd), fzf, jq, tuicr)
   PATH: mise shims, then ~/.local/bin, then brew (macOS Homebrew stays reachable)

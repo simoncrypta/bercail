@@ -361,6 +361,46 @@ app_edits_then_update() {
     || fail "a removed section came back: $(cat "$APP/keys.json")"
 }
 
+# A herdr-app whose check runs the mod as the spaces mod does, asking hc for
+# machines, and logs each check; an hc that logs each call.
+mods_ask_hc() {
+  printf '#!/bin/sh\n[ "$1" = check ] || exit 0\necho "$2" >>"%s"\nhc machine ls --json\nexit 0\n' \
+    "$BATS_TEST_TMPDIR/checks.log" >"$BATS_TEST_TMPDIR/bin/herdr-app"
+  printf '#!/bin/sh\necho "$*" >>"%s"\n' "$BATS_TEST_TMPDIR/hc.log" >"$BATS_TEST_TMPDIR/bin/hc"
+  chmod +x "$BATS_TEST_TMPDIR/bin/hc"
+}
+
+@test "deploy checks each mod with an hc that answers nothing, which never starts a core" {
+  mods_ask_hc
+  out="$(deploy_herdr_app 2>&1)" || fail "deploy: $out"
+  [[ "$(wc -l <"$BATS_TEST_TMPDIR/checks.log")" -eq 6 ]] || fail "checks: $(cat "$BATS_TEST_TMPDIR/checks.log")"
+  [[ ! -e "$BATS_TEST_TMPDIR/hc.log" ]] || fail "the check reached hc: $(cat "$BATS_TEST_TMPDIR/hc.log")"
+  [[ -z "$(ls -A "$TMPDIR")" ]] || fail "left in TMPDIR: $(ls -A "$TMPDIR")"
+}
+
+@test "deploy skips the mod check, never reaching hc, where its private hc would not come first on PATH" {
+  mods_ask_hc
+  mkdir -p "$BATS_TEST_TMPDIR/with:colon"
+  out="$(TMPDIR="$BATS_TEST_TMPDIR/with:colon" deploy_herdr_app 2>&1)" || fail "deploy: $out"
+  [[ "$out" == *"skipped checking the Herdr mods"* ]] || fail "no warning: $out"
+  [[ ! -e "$BATS_TEST_TMPDIR/checks.log" && ! -e "$BATS_TEST_TMPDIR/hc.log" ]] \
+    || fail "checked or reached hc: $(cat "$BATS_TEST_TMPDIR/checks.log" "$BATS_TEST_TMPDIR/hc.log" 2>/dev/null)"
+  [[ -z "$(ls -A "$BATS_TEST_TMPDIR/with:colon")" ]] || fail "left: $(ls -A "$BATS_TEST_TMPDIR/with:colon")"
+}
+
+@test "deploy says it skipped the mod check when it cannot make a folder for the private hc" {
+  mods_ask_hc
+  out="$(TMPDIR="$BATS_TEST_TMPDIR/missing" deploy_herdr_app 2>&1)" || fail "deploy: $out"
+  [[ "$out" == *"skipped checking the Herdr mods: no folder for a private hc"* ]] || fail "no warning: $out"
+  [[ ! -e "$BATS_TEST_TMPDIR/checks.log" && ! -e "$BATS_TEST_TMPDIR/hc.log" ]] || fail "checked or reached hc"
+}
+
+@test "a dry run checks no mod and makes no folder for it" {
+  mods_ask_hc
+  DRY_RUN=1 deploy_herdr_app >/dev/null 2>&1 || true
+  [[ ! -e "$BATS_TEST_TMPDIR/checks.log" && -z "$(ls -A "$TMPDIR")" ]] || fail "a dry run checked or made a folder"
+}
+
 @test "no Herdr app skips the step" {
   fresh_install
   rm -rf "$APP"

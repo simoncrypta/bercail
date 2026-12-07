@@ -529,7 +529,7 @@ _bstack_remove_pi_keys() {
 
 # Install Pi and the Claude bridge.
 _bstack_install_pi() {
-  maybe_mise_install pi pi || return 1
+  dep_present pi || { ! deps_asked && maybe_mise_install pi pi; } || return 1
   _bstack_pi_version_ok || { warn "bstack needs Pi >=$(dep_min pi)"; return 1; }
   _bstack_pi_bridge_present || run pi install "$BSTACK_PI_BRIDGE"
 }
