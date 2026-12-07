@@ -73,7 +73,13 @@ const NotifyWindows = Layer.succeed(
 const unsupported = () => Effect.fail(new Unsupported({ capability: "Processes", os: "windows" }));
 const ProcessesWindows = Layer.succeed(
   Processes,
-  Processes.of({ startTicks: unsupported, parent: unsupported, exe: unsupported, cwd: unsupported }),
+  Processes.of({
+    startTicks: unsupported,
+    parent: unsupported,
+    exe: unsupported,
+    cwd: unsupported,
+    inEnvironment: unsupported,
+  }),
 );
 
 export const layer = Layer.mergeAll(

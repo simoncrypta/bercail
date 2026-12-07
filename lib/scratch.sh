@@ -487,7 +487,8 @@ scratch_run() {
 _scratch_name_leftover() {
   local size
   [[ -d "$1" && ! -L "$1" ]] || return 0
-  size="$(du -sh "$1" 2>/dev/null | cut -f1)"
+  # du fails on a folder it cannot read all of; what it measured still counts.
+  size="$(du -sh "$1" 2>/dev/null | cut -f1)" || true
   log "  leftover  $1 (${size:-?}; bercail scratch sweep removes it)"
   SCRATCH_LEFTOVER=1
 }
@@ -517,7 +518,9 @@ doctor_scratch_tmp() {
   root="$(scratch_tmp_root)"
   log ""
   log "Temp dir ($root; each recorded desk's start and end sweeps your entries older than $SCRATCH_TMP_DAYS days):"
-  if read -r used size < <(df -k --output=used,size "$root" 2>/dev/null | tail -n 1) && [[ "$size" =~ ^[0-9]+$ && "$size" -gt 0 ]]; then
+  # Decimal, as df writes them: a leading 0 must not read as octal.
+  if read -r used size < <(df -k --output=used,size "$root" 2>/dev/null | tail -n 1) \
+    && [[ "$used" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]] && used=$((10#$used)) size=$((10#$size)) && ((size > 0)); then
     if ((used * 100 / size >= 80)); then
       log "  high  $(_scratch_tmp_size "$used") used of $(_scratch_tmp_size "$size") ($((used * 100 / size))%); bercail scratch sweep --dry-run --days 1 lists what a sweep would take"
     else

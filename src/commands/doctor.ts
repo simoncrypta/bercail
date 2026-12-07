@@ -1,6 +1,6 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through doctor_entire on Linux and macOS, where doctor_scratch to
-// doctor_routines are still Bash's alone; a client install whole there, and
+// Ported through doctor_scratch_tmp on Linux and macOS, where doctor_test_slots
+// and doctor_routines are still Bash's alone; a client install whole there, and
 // config.toml on Windows. bin/bercail still runs Bash's doctor.
 import { isUtf8 } from "node:buffer";
 import { Cause, Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
@@ -8,7 +8,7 @@ import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
 import type { ProcOptions } from "../platform/capabilities.ts";
-import { Env, Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
+import { Env, Host, Hyprland, Paths, Proc, Processes, ShellProfile, Which } from "../platform/capabilities.ts";
 import { configValue, problems, text, UserConfig } from "../platform/config.ts";
 import { variable } from "../platform/env.ts";
 import { records as tomlRecords } from "../platform/toml.ts";
@@ -231,6 +231,11 @@ const firstVersion = (banner: string) => /[0-9]+\.[0-9]+\.[0-9]+/.exec(banner)?.
 // .git dropped; none for any other URL, a path with github.com in it too.
 const githubSlug = (url: string) =>
   /^([a-z+]+:\/\/([^@/]+@)?|[^@/:]+@)?github\.com[:/]([^/]+\/[^/]+)$/.exec(url)?.[3]?.replace(/\.git$/, "") ?? "";
+
+// lib/scratch.sh's SCRATCH_TMP_DAYS: how old an entry of yours a sweep of the temp dir takes.
+const SCRATCH_TMP_DAYS = 2;
+// A df number, decimal and wrapped to 64 bits as Bash's $((10#N)) takes it.
+const decimal = (n = "0") => BigInt.asIntN(64, BigInt(n));
 
 // A program's bytes as Proc reads them, and as UTF-8 text with a leading BOM kept.
 const BYTES = { stdoutEncoding: "latin1", stderrEncoding: "latin1", keepOutputOnSignal: true } as const;
@@ -1439,11 +1444,11 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  // $(CMD ARGS 2>/dev/null), its stdin empty: what it printed, as $(...) keeps it, and whether it passed.
+  // $(CMD ARGS 2>/dev/null), its stdin empty: what it printed, whole and as $(...) keeps it, and whether it passed.
   const said = (cmd: string, args: ReadonlyArray<string>, options: ProcOptions = {}) =>
     proc.run(cmd, args, { ...BYTES, ...options }).pipe(
-      Effect.map((ran) => ({ ok: ran.exitCode === 0, out: captured(utf8(ran.stdout)) })),
-      Effect.orElseSucceed(() => ({ ok: false, out: "" })),
+      Effect.map((ran) => ({ ok: ran.exitCode === 0, out: captured(utf8(ran.stdout)), stdout: utf8(ran.stdout) })),
+      Effect.orElseSucceed(() => ({ ok: false, out: "", stdout: "" })),
     );
   // A tool's first x.y.z no older than MIN, and how its line names it.
   const versionOf = Effect.fn(function* (cmd: string, min: string) {
@@ -1644,6 +1649,99 @@ const sections = Effect.gen(function* () {
         : seen === "PRIVATE" || seen === "INTERNAL"
           ? `  ok  checkpoints go to ${dest}, which is ${seen.toLowerCase()}`
           : `  unknown  checkpoints go to ${dest}; check that it is private before you push (they are full agent transcripts)`,
+    );
+  });
+
+  // doctor_scratch: each folder a run left behind, with its size. A lease
+  // .<pid> in the root, a folder of yours alone, is a leftover's once ps finds
+  // no such process and no other process of yours has the folder as TMPDIR.
+  // Doctor removes nothing.
+  const scratch = Effect.gen(function* () {
+    const root = (yield* variable("BERCAIL_SCRATCH_ROOT")) ?? `/var/tmp/bercail-${host.uid}`;
+    yield* log("");
+    yield* log("Scratch (each agent's TMPDIR):");
+    const is = (file: string, type: FileSystem.File.Type) =>
+      fs.lstat(file).pipe(
+        Effect.map((info) => info.type === type),
+        Effect.orElseSucceed(() => false),
+      );
+    // _scratch_root_ok: not a link, and no group or other write.
+    const info = yield* Effect.option(fs.lstat(root));
+    const ok = Option.exists(info, (at) => at.type === "Directory" && mine(at) && (at.mode & 0o022) === 0);
+    if (Option.isSome(info) && !ok) {
+      return yield* log(
+        `  invalid  ${root} is a link or not yours alone, so agents run without scratch (remove it; the next agent makes it)`,
+      );
+    }
+    const names = ok ? yield* fs.readDirectory(root).pipe(Effect.orElseSucceed(() => [])) : [];
+    // _scratch_held finds the holders with grep: without one, never held.
+    const [ps, grep, du] = [yield* found("ps"), yield* found("grep"), yield* found("du")];
+    const processes = yield* Processes;
+    let leftover = false;
+    // The glob .[0-9]* in its order, the leases among them.
+    for (const pid of names.flatMap((name) => /^\.([0-9]+)$/.exec(name)?.[1] ?? []).sort()) {
+      const dir = `${root}/${pid}`;
+      if (
+        !(yield* is(`${root}/.${pid}`, "File")) ||
+        !(yield* is(dir, "Directory")) ||
+        (ps !== undefined && (yield* said(ps, ["-p", pid])).ok) ||
+        (grep !== undefined &&
+          (yield* processes.inEnvironment(`TMPDIR=${dir}`).pipe(Effect.orElseSucceed(() => false))))
+      ) {
+        continue;
+      }
+      // $(du -sh DIR | cut -f1): each line's first field.
+      const sized = du === undefined ? "" : (yield* said(du, ["-sh", dir])).out;
+      const size = sized.split("\n").map((line) => line.split("\t")[0]);
+      yield* log(`  leftover  ${dir} (${size.join("\n") || "?"}; bercail scratch sweep removes it)`);
+      leftover = true;
+    }
+    if (!leftover) {
+      yield* log(`  ok  no leftover scratch in ${root}`);
+    }
+  });
+
+  // doctor_scratch_tmp: the temp dir's use against its size, as df and numfmt
+  // give them, and the last sweep of it, as jq reads its record.
+  const scratchTmp = Effect.gen(function* () {
+    const root = (yield* variable("BERCAIL_TMP_ROOT")) ?? "/tmp";
+    yield* log("");
+    yield* log(
+      `Temp dir (${root}; each recorded desk's start and end sweeps your entries older than ${SCRATCH_TMP_DAYS} days):`,
+    );
+    const df = yield* found("df");
+    const table = df === undefined ? "" : (yield* said(df, ["-k", "--output=used,size", root])).stdout;
+    // read -r used size on df's last line, when a line break ends it. No line
+    // for a df with no number: macOS's has no --output.
+    const row = /(?:^|\n)[ \t]*([0-9]+)[ \t]+([0-9]+)[ \t]*\n$/.exec(table.replaceAll("\0", ""));
+    const [used, size] = [decimal(row?.[1]), decimal(row?.[2])];
+    if (size > 0n) {
+      const numfmt = yield* found("numfmt");
+      const iec = (kb: bigint) =>
+        numfmt === undefined
+          ? Effect.succeed("")
+          : Effect.map(said(numfmt, ["--to=iec", "--from-unit=1024", `${kb}`]), (ran) => ran.out);
+      const percent = BigInt.asIntN(64, used * 100n) / size;
+      const use = `${yield* iec(used)} used of ${yield* iec(size)} (${percent}%)`;
+      yield* log(
+        percent >= 80n
+          ? `  high  ${use}; bercail scratch sweep --dry-run --days 1 lists what a sweep would take`
+          : `  ok  ${use}`,
+      );
+    }
+    const jq = yield* found("jq");
+    const state = (yield* variable("XDG_STATE_HOME")) ?? `${paths.home}/.local/state`;
+    const record =
+      jq === undefined
+        ? ""
+        : (yield* jqOn(jq, ["-r", "[.at, .removed, .days] | @tsv", `${state}/bercail/tmp-sweep.json`])).stdout;
+    // IFS=$'\t' read -r at removed days on its first line, when a line break
+    // ends it: a run of tabs one separator, days taking the rest.
+    const last = /^\t*([^\t\n]*)\t*([^\t\n]*)\t*([^\n]*?)\t*\n/.exec(record.replaceAll("\0", ""));
+    yield* log(
+      last
+        ? `  ok  last sweep ${last[1]}: removed ${last[2]} entries older than ${last[3]} days`
+        : "  none  no sweep yet (each desk's start runs one; so does bercail scratch sweep)",
     );
   });
 
@@ -1925,9 +2023,11 @@ const sections = Effect.gen(function* () {
     if (paths.piAgent !== undefined) {
       yield* entire(paths.piAgent);
     }
+    yield* scratch;
+    yield* scratchTmp;
   }
   yield* log(
-    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, desks, todos, Entire, " : ""}scratch, the temp dir, test slots and routines: not in this build yet`,
+    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, desks, todos, Entire, scratch, the temp dir, " : ""}test slots and routines: not in this build yet`,
   );
   return failures > 0;
 });

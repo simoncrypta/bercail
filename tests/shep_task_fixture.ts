@@ -535,6 +535,7 @@ export class World {
       parent: (pid) => this.lookup(pid, "stat", (p) => p.parent ?? 1),
       exe: (pid) => this.lookup(pid, "exe", (p) => p.exe),
       cwd: (pid) => this.lookup(pid, "cwd", (p) => p.cwd),
+      inEnvironment: () => Effect.succeed(false),
     }),
   );
 

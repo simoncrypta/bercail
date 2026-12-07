@@ -59,6 +59,13 @@ const linuxOnly = it.effect.skipIf(process.platform !== "linux");
 // A home of its own for the Layers that fall back to one: never the real one.
 const scratchHome = mkdtempSync(join(tmpdir(), "compiled-home-"));
 
+// Where a doctor run looks for scratch and the temp dir unless its test says:
+// under its HOME, never the real /var/tmp/bercail-<uid> and /tmp.
+const roots = (home: string) => ({
+  BERCAIL_SCRATCH_ROOT: join(home, "scratch"),
+  BERCAIL_TMP_ROOT: join(home, "system-tmp"),
+});
+
 // One platform's capabilities, as src/main.ts builds them, reading ENV only,
 // and the command run on them too. On Linux, isolate the absolute
 // /usr/share/omarchy probe from this host.
@@ -69,7 +76,11 @@ const host = (platform: Platform["Service"], env: Record<string, string> = {}, s
   ).pipe(
     Layer.provideMerge(NodeServices.layer),
     Layer.provideMerge(
-      ConfigProvider.layer(ConfigProvider.fromEnv({ env: { HOME: scratchHome, USERPROFILE: scratchHome, ...env } })),
+      ConfigProvider.layer(
+        ConfigProvider.fromEnv({
+          env: { HOME: scratchHome, USERPROFILE: scratchHome, ...roots(env.HOME ?? scratchHome), ...env },
+        }),
+      ),
     ),
   );
 
@@ -441,6 +452,19 @@ describe("doctor", () => {
     }
     return start < 1 || lines[start - 1] !== "" ? lines : [...lines.slice(0, start - 1), ...lines.slice(end)];
   };
+  // Nor the scratch and temp dir sections a full POSIX doctor ends with, before
+  // its last line: the cases that read them go through `raw`. scratchNone is
+  // both, for a home with no scratch, no df and no sweep yet.
+  const SCRATCH = "Scratch (each agent's TMPDIR):";
+  const NO_SWEEP = "  none  no sweep yet (each desk's start runs one; so does bercail scratch sweep)";
+  const tempDir = (home: string) =>
+    `Temp dir (${home}/system-tmp; each recorded desk's start and end sweeps your entries older than 2 days):`;
+  const scratchNone = (home: string) =>
+    ["", SCRATCH, `  ok  no leftover scratch in ${home}/scratch`, "", tempDir(home), NO_SWEEP] as const;
+  const withoutScratch = (lines: ReadonlyArray<unknown>) => {
+    const start = lines.indexOf(SCRATCH);
+    return start < 1 ? lines : [...lines.slice(0, start - 1), ...lines.slice(-1)];
+  };
   // doctor_desk_pi's one line, which the cases through run read without: the
   // shell gets the test's process environment, not its HOME, so none starts.
   // And doctor_todo's line for a home with no target, or with no jq that runs.
@@ -459,15 +483,15 @@ describe("doctor", () => {
       Effect.provideService(Console.Console, inner),
       Effect.ensuring(
         Effect.sync(() =>
-          withoutRuntime(logged)
+          withoutScratch(withoutRuntime(logged))
             .filter((line) => line !== UNREACHED && !NO_TODOS.test(String(line)))
             .forEach((line) => outer.log(line)),
         ),
       ),
     );
   });
-  const REST = "scratch, the temp dir, test slots and routines: not in this build yet";
-  const UNCHECKED = `  unchecked  the Herdr app, skills, bstack, desks, todos, Entire, ${REST}`;
+  const REST = "test slots and routines: not in this build yet";
+  const UNCHECKED = `  unchecked  the Herdr app, skills, bstack, desks, todos, Entire, scratch, the temp dir, ${REST}`;
   const POSIX_UNCHECKED = `  unchecked  ${REST}`;
   // doctor_bstack's Pi line for the healthy home, at the packaged minimum, and
   // for a pi older than _bstack_pi_version_ok's minimum.
@@ -3829,7 +3853,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     ] as const) {
       const doctor = spawnSync(process.execPath, [join(import.meta.dirname, "../src/main.ts"), "doctor"], {
         cwd: home,
-        env: { HOME: home, ...env },
+        env: { HOME: home, ...roots(home), ...env },
         encoding: "utf8",
       });
       expect(doctor.status).toBe(1); // the private home has none of the required tools
@@ -4194,6 +4218,68 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     }),
   );
 
+  linuxOnly(
+    "names a gone run's scratch folder unless a live process has it as TMPDIR: never without /proc or grep",
+    () => {
+      const home = healthyHome();
+      const dir = join(home.home, "scratch/7");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(home.home, "scratch/.7"), "");
+      writeFileSync(join(home.bin, "du"), '#!/bin/sh\nprintf "8.0K\\t%s\\n" "$2"\n', { mode: 0o755 });
+      // No ps here: no run is alive. spawn returns once the holder is sleep.
+      const holder = spawn("sleep", ["300"], { env: { TMPDIR: dir }, stdio: "ignore" });
+      const section = (platform: Platform["Service"]) =>
+        resumeRun(home, {}, platform, raw).pipe(Effect.map(({ lines }) => lines.slice(lines.indexOf(SCRATCH) + 1, -4)));
+      const leftover = [`  leftover  ${dir} (8.0K; bercail scratch sweep removes it)`];
+      return Effect.gen(function* () {
+        expect(readFileSync(`/proc/${holder.pid}/environ`, "latin1")).toBe(`TMPDIR=${dir}\0`);
+        expect(yield* section(linux)).toEqual([`  ok  no leftover scratch in ${home.home}/scratch`]);
+        expect(yield* section(macos)).toEqual(leftover);
+        rmSync(join(home.bin, "grep"));
+        expect(yield* section(linux)).toEqual(leftover);
+      }).pipe(Effect.ensuring(Effect.sync(() => holder.kill())));
+    },
+  );
+
+  // df's table, the sweep's record, whether numfmt is there, and the lines under the temp dir's header.
+  const tempDirCases: ReadonlyArray<[string, string, boolean, ReadonlyArray<string>]> = [
+    ["Used\n- -\n", "{ not json", false, [NO_SWEEP]],
+    ["9 0\n", '{"at":"x","removed":1,"days":[2]}', false, [NO_SWEEP]],
+    ["79 100", "null", false, ["  ok  last sweep : removed  entries older than  days"]],
+    [
+      "79 100\n",
+      '{"at":"a\\tb","removed":3,"days":2}',
+      false,
+      ["  ok   used of  (79%)", String.raw`  ok  last sweep a\tb: removed 3 entries older than 2 days`],
+    ],
+    [
+      "Used\n 9223372036854775807  100 \n",
+      '{"removed":3,"days":2}',
+      true,
+      ["  ok  [9223372036854775807] used of [100] (-1%)", "  ok  last sweep 3: removed 2 entries older than  days"],
+    ],
+  ];
+  posixOnly(
+    "the temp dir: no line for a df with no size, Bash's 64-bit percent, and the sweep's record as read splits it",
+    () =>
+      Effect.gen(function* () {
+        const home = todoHome();
+        const [df, record] = [join(home.bin, "df"), join(home.home, ".local/state/bercail/tmp-sweep.json")];
+        mkdirSync(dirname(record), { recursive: true });
+        writeFileSync(df, '#!/bin/sh\necho "$*" >"$0.argv"\ncat "$0.out"\n', { mode: 0o755 });
+        for (const [table, sweep, numfmt, expected] of tempDirCases) {
+          writeFileSync(`${df}.out`, table);
+          writeFileSync(record, sweep);
+          if (numfmt) {
+            writeFileSync(join(home.bin, "numfmt"), '#!/bin/sh\necho "[$3]"\n', { mode: 0o755 });
+          }
+          const { lines } = yield* resumeRun(home, {}, linux, raw);
+          expect(lines.slice(lines.indexOf(tempDir(home.home)) + 1, -1)).toEqual(expected);
+        }
+        expect(readFileSync(`${df}.argv`, "utf8")).toBe(`-k --output=used,size ${home.home}/system-tmp\n`);
+      }),
+  );
+
   it.live.skipIf(process.platform === "win32")(
     "gives an entire whose login check hangs and ignores TERM 10s, then kills it and what it started: not logged in",
     () =>
@@ -4276,6 +4362,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           "  loaded  Shep generation=shep-workflow-2 guard=UNKNOWN",
           "  loaded  t9 generation=UNKNOWN guard=UNKNOWN",
           oldHc("0.1.22"),
+          ...scratchNone(home.home),
           POSIX_UNCHECKED,
         ];
         const ran = yield* resumeRun(home, { BERCAIL_ROOT: root }, linux, raw);
@@ -4295,10 +4382,11 @@ openai-codex gpt-6.11-astra 1 1 yes`;
             JSON.stringify({ ...live, desk, generation: ["secret-canary"], guard_generation: { s: "secret-canary" } }),
           );
           const hostile = yield* resumeRun(home, { BERCAIL_ROOT: root }, linux, raw);
-          expect(hostile.lines.slice(-4)).toEqual([
+          expect(hostile.lines.slice(-10)).toEqual([
             "  loaded  UNKNOWN generation=UNKNOWN guard=UNKNOWN",
             "  loaded  t9 generation=UNKNOWN guard=UNKNOWN",
             oldHc("0.1.22"),
+            ...scratchNone(home.home),
             POSIX_UNCHECKED,
           ]);
           expect(hostile.lines.join("\n")).not.toMatch(/secret-canary|forged/);
@@ -4314,17 +4402,18 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       hcSays(join(home.bin, "hc"), "hc 0.1.22\n");
       const state = join(home.home, ".local/state/bercail");
       mkdirSync(state, { recursive: true });
-      const tail = [LEAD_OK, UNREACHED, "", RUNTIME, UNAVAILABLE, oldHc("0.1.22"), POSIX_UNCHECKED];
+      const hc = [oldHc("0.1.22"), ...scratchNone(home.home), POSIX_UNCHECKED];
+      const tail = [LEAD_OK, UNREACHED, "", RUNTIME, UNAVAILABLE, ...hc];
       // A failure: the runtime folder is a file.
       writeFileSync(join(state, "runtime"), "not a folder\n");
       const failed = yield* resumeRun(home, {}, linux, raw);
-      expect([failed.lines.slice(-7), failed.passed]).toEqual([tail, true]);
+      expect([failed.lines.slice(-tail.length), failed.passed]).toEqual([tail, true]);
       // A defect: a record whose number JSON cannot hold.
       rmSync(join(state, "runtime"));
       mkdirSync(join(state, "runtime"));
       writeFileSync(join(state, "runtime/huge.json"), '{"pid":1e999,"desk":"secret-canary"}');
       const died = yield* resumeRun(home, {}, linux, raw);
-      expect([died.lines.slice(-7), died.passed]).toEqual([tail, true]);
+      expect([died.lines.slice(-tail.length), died.passed]).toEqual([tail, true]);
       expect(died.lines.join("\n")).not.toMatch(/secret-canary|Error/);
     }),
   );
@@ -4351,7 +4440,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         mode: 0o755,
       },
     );
-    return { home, bin, old: join(home, "old"), env: { HOME: home, PATH: bin, SHELL: shell } };
+    return { home, bin, old: join(home, "old"), env: { HOME: home, PATH: bin, SHELL: shell, ...roots(home) } };
   };
   type DeskHome = ReturnType<typeof deskHome>;
   // A pi at PATH whose --version runs BODY, by default as Pi 0.75 did.

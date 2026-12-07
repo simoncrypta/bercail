@@ -6,6 +6,8 @@
 # only the stand-ins and the shell utilities bash needs, never the host's tools.
 
 setup() {
+  # No holder but one this file's case starts, never one inherited, even when setup fails.
+  HOLDER=""
   load test_helper
   isolate
   need node jq
@@ -17,6 +19,11 @@ setup() {
     ! command -v "$cmd" >/dev/null || ln -s "$(command -v "$cmd")" "$UTIL/$cmd"
   done
   ln -s "$BATS_TEST_TMPDIR/bin/node" "$UTIL/node"
+}
+
+# The case that leaves a process holding a scratch folder ends it here.
+teardown() {
+  [[ -z "$HOLDER" ]] || kill "$HOLDER" 2>/dev/null || true
 }
 
 # The first desk check's line where this PATH has no setsid or timeout.
@@ -38,14 +45,15 @@ runtime_block() {
     p { exit }'
 }
 
-# Compare what Bash prints, for the tree it runs for, before its Scratch
-# header, the first check the port lacks (doctor_scratch always prints it),
-# with all but the compiled doctor's last line, which says what it left out.
+# Compare what Bash prints, for the tree it runs for, before its Test slots or
+# Routines header, the first check the port lacks (each prints only with a
+# slots folder or a routine, so often all of it; $(...) drops the blank line
+# before one), with all but the compiled doctor's last line, which says what
+# it left out.
 same_as_bash() {
   local bash_out ported last
   bash_full="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
-  bash_out="$(awk '/^Scratch \(/ { found=1; exit } { print } END { exit !found }' <<<"$bash_full")" ||
-    fail "Bash printed no Scratch header, where the port stops" || return
+  bash_out="$(awk '/^(Test slots|Routines \()/ { exit } { print }' <<<"$bash_full")"
   out="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -752,7 +760,7 @@ SH
         printf '[todo]\nbackend = "basecamp"\n[todo.basecamp]\naccount = 111\nproject = "222"\ntodolist = 333\n' >"$HOME/.config/bercail/config.toml" ;;
     esac
     same_as_bash
-    assert_contains "$out" $'\n'"${want[i]}"$'\n  unchecked  ' "case $i: its lines, the last before what is not checked"
+    assert_contains "$out" $'\n'"${want[i]}"$'\n\nScratch (' "case $i: its lines, the last before Scratch's header"
     assert_eq "$bash_rc" "$rc" "case $i: the compiled doctor's status is bash's"
     [[ "$bash_full$out" != *"$token"* ]] || fail "case $i: a doctor shows basecamp's token"
     [[ "$i" -gt 4 || ! -e "$FAKE_BC/argv" ]] || fail "case $i: basecamp ran before its target was complete"
@@ -875,12 +883,78 @@ SH
       18) rm "$BIN/git" "$plugins/entire-brain" && mkdir "$plugins/entire-brain" ;;
     esac
     same_as_bash
-    assert_eq "${want[i]} unchecked" "$(awk '/^Entire \(/ { p = 1; next } p { print $1 }' <<<"$out" | paste -sd ' ' -)" \
+    assert_eq "${want[i]}" "$(awk '/^Entire \(/ { p = 1; next } p && !NF { exit } p { print $1 }' <<<"$out" | paste -sd ' ' -)" \
       "step $i: the lines under Entire's header"
     assert_eq "$bash_rc" "$rc" "step $i: the compiled doctor's status is bash's"
   done
   assert_eq $'repo view acme/checkpoints --json visibility --jq .visibility\nrepo view acme/widgets --json visibility --jq .visibility' \
     "$(sort -u "$BIN/gh.log")" "gh is asked about the checkpoint repo and origin's, and nothing else"
+}
+
+@test "scratch and the temp dir print as bash prints them: an odd root, leases live, gone, held and odd, df's use and the last sweep, with bash's status" {
+  local cmd i bash_full bash_rc out rc gone root="$BERCAIL_SCRATCH_ROOT" record="$XDG_STATE_HOME/bercail/tmp-sweep.json"
+  [[ -d /proc/self ]] || skip "a folder's holder is read from /proc"
+  need ps du numfmt
+  for cmd in ps du numfmt; do ln -s "$(command -v "$cmd")" "$UTIL/$cmd"; done
+  # A pid whose run has ended.
+  true &
+  gone=$!
+  wait "$gone"
+  # Each step's lines from the Scratch header on, by their first word.
+  local -a want=(
+    "Scratch ok Temp none"
+    "Scratch invalid Temp ok none"
+    "Scratch invalid Temp ok none"
+    "Scratch ok Temp ok none"
+    "Scratch leftover Temp high none"
+    "Scratch ok Temp high none"
+    "Scratch leftover Temp high ok"
+  )
+  for i in "${!want[@]}"; do
+    case "$i" in
+      # No root, no df, no sweep yet.
+      0) ;;
+      # A root that is a link, then one its group can write; df's use under 80%.
+      1) mkdir "$root.real" && ln -s "$root.real" "$root" && export DF_SAYS="79 100" &&
+        printf '#!/bin/sh\necho "Used 1K-blocks"\necho "$DF_SAYS"\n' >"$BIN/df" && chmod +x "$BIN/df" ;;
+      2) rm "$root" && mkdir -m 770 "$root" ;;
+      # A lease whose run is alive: this test's.
+      3) chmod 700 "$root" && mkdir "$root/$$" && : >"$root/.$$" ;;
+      # One whose run has ended, beside a lease that is a link and one that is
+      # no pid, each with a folder; df's use at 80%.
+      4) mkdir "$root/$gone" "$root/99999999" "$root/1x" && echo left >"$root/$gone/file" && : >"$root/.$gone" &&
+        ln -s ".$gone" "$root/.99999999" && : >"$root/.1x" && export DF_SAYS="80 100" ;;
+      # A live process has the ended run's folder as TMPDIR, once it is sleep.
+      5) TMPDIR="$root/$gone" sleep 300 &
+        HOLDER=$!
+        for _ in $(seq 1 100); do [[ "$(cat "/proc/$HOLDER/comm" 2>/dev/null)" != sleep ]] || break; sleep 0.05; done ;;
+      # It ends; a sweep left its record.
+      6) kill "$HOLDER" && { wait "$HOLDER" || true; } && HOLDER="" && mkdir -p "${record%/*}" &&
+        printf '{"at":"2026-12-06T10:00:00Z","root":"/tmp","days":2,"removed":3}\n' >"$record" ;;
+    esac
+    same_as_bash
+    assert_eq "${want[i]} unchecked" "$(awk '/^Scratch \(/ { p = 1 } p && NF { print $1 }' <<<"$out" | paste -sd ' ' -)" \
+      "step $i: the lines from Scratch's header on"
+    assert_eq "$bash_rc" "$rc" "step $i: the compiled doctor's status is bash's"
+  done
+  assert_contains "$out" "  leftover  $root/$gone ($(du -sh "$root/$gone" | cut -f1); bercail scratch sweep removes it)" "the leftover's size is du's"
+  assert_contains "$out" "  high  80K used of 100K (80%); " "the use is df's, as numfmt writes it"
+  assert_contains "$out" "  ok  last sweep 2026-12-06T10:00:00Z: removed 3 entries older than 2 days" "the last sweep is its record's"
+  # Where Bash's doctor used to stop: a leftover du cannot read all of, then a df use that is no number.
+  mkdir -m 0 "$root/$gone/locked"
+  same_as_bash
+  assert_eq "$bash_rc" "$rc" "a leftover du cannot read all of: the compiled doctor's status is bash's"
+  assert_contains "$out" "  leftover  $root/$gone (" "a leftover du cannot read all of is named"
+  chmod 700 "$root/$gone/locked"
+  export DF_SAYS="x 100"
+  same_as_bash
+  assert_eq "$bash_rc" "$rc" "a df use that is no number: the compiled doctor's status is bash's"
+  [[ "$out" != *" used of "* ]] || fail "a df use that is no number prints a use line"
+  # Numbers with a leading 0 are decimal, as df means them.
+  export DF_SAYS="080 0100"
+  same_as_bash
+  assert_contains "$out" "  high  80K used of 100K (80%); " "padded numbers are decimal"
+  assert_eq "$bash_rc" "$rc" "padded df numbers: the compiled doctor's status is bash's"
 }
 
 @test "the first pi of a shell that never finishes: both doctors wait their 10 s, and the compiled one, on a terminal, gives its shell none and ends its job" {

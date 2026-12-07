@@ -160,6 +160,9 @@ export class Processes extends Context.Service<
     exe(pid: number): Effect.Effect<string, Unsupported | PlatformError>;
     // The folder pid runs in, links resolved.
     cwd(pid: number): Effect.Effect<string, Unsupported | PlatformError>;
+    // Whether a process of this user's, other than this one, has ENTRY
+    // (NAME=value) in its environment. Never where there is no /proc.
+    inEnvironment(entry: string): Effect.Effect<boolean, Unsupported>;
   }
 >()("bercail/Processes") {}
 

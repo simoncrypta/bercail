@@ -42,6 +42,7 @@ in_home() {
   local home="$1"
   shift
   env -i HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="$home/run" \
+    BERCAIL_SCRATCH_ROOT="$BERCAIL_SCRATCH_ROOT" BERCAIL_TMP_ROOT="$BERCAIL_TMP_ROOT" \
     PATH="$TOOLS" TERM=dumb "$@" </dev/null
 }
 
