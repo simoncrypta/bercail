@@ -443,9 +443,11 @@ describe("doctor", () => {
   };
   // doctor_desk_pi's one line, which the cases through run read without: the
   // shell gets the test's process environment, not its HOME, so none starts.
+  // And doctor_todo's line for a home with no target, or with no jq that runs.
   const stringEnv = (vars: Readonly<Record<string, string>>) =>
     Env.of({ vars: Effect.succeed(vars), namesIntact: Effect.succeed(true) });
   const UNREACHED = "  unchecked  an interactive shell's pi: this environment cannot reach it unchanged";
+  const NO_TODOS = /^  (--  todos: no target \(|broken  todos: (jq: command not found|.*: cannot execute)$)/;
   const DESK_PI =
     /^  (unchecked  an interactive |warning  an interactive \S+ finds no pi|(ok|warning)  \S+'s first pi )/;
   const run = Console.consoleWith((outer) => {
@@ -458,14 +460,14 @@ describe("doctor", () => {
       Effect.ensuring(
         Effect.sync(() =>
           withoutRuntime(logged)
-            .filter((line) => line !== UNREACHED)
+            .filter((line) => line !== UNREACHED && !NO_TODOS.test(String(line)))
             .forEach((line) => outer.log(line)),
         ),
       ),
     );
   });
-  const REST = "todos, Entire, scratch, the temp dir, test slots and routines: not in this build yet";
-  const UNCHECKED = `  unchecked  the Herdr app, skills, bstack, desks, ${REST}`;
+  const REST = "Entire, scratch, the temp dir, test slots and routines: not in this build yet";
+  const UNCHECKED = `  unchecked  the Herdr app, skills, bstack, desks, todos, ${REST}`;
   const POSIX_UNCHECKED = `  unchecked  ${REST}`;
   // doctor_bstack's Pi line for the healthy home, at the packaged minimum, and
   // for a pi older than _bstack_pi_version_ok's minimum.
@@ -3721,7 +3723,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     writeFileSync(path, script, { mode: 0o755 });
     writeFileSync(`${path}.out`, out);
   };
-  // One doctor run on HOME, ENV over its own: its lines, its warnings about hc, and whether it passed.
+  // One doctor run on HOME, ENV over its own: its lines but NO_TODOS, its warnings about hc, and whether it passed.
   const resumeRun = (
     home: { env: Record<string, string> },
     env: Record<string, string> = {},
@@ -3731,7 +3733,8 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     Effect.gen(function* () {
       const before = (yield* TestConsole.logLines).length;
       const exit = yield* Effect.exit(doctor.pipe(Effect.provide(host(platform, { ...home.env, ...env }))));
-      const lines = (yield* TestConsole.logLines).slice(before).map(String);
+      const all = (yield* TestConsole.logLines).slice(before).map(String);
+      const lines = all.filter((line) => !NO_TODOS.test(line));
       return { lines, warned: lines.filter((line) => line.includes("predates")), passed: exit._tag === "Success" };
     });
 
@@ -4041,6 +4044,128 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         expect([lines.slice(-2), passed]).toEqual([[line, POSIX_UNCHECKED], false]);
         expect(existsSync(`${home.shim}.argv`)).toBe(false);
       }),
+    );
+  }
+
+  // A healthy home with todo targets: todo.json as `bercail todo target add`
+  // writes it, the real jq but for the two files healthyHome has none of, and
+  // a basecamp that logs its argv, then runs what `says` gave `auth` or `todolists`.
+  const BC_TOKEN = "bc_canary-token";
+  const todoHome = () => {
+    const home = healthyHome();
+    writeFileSync(home.helper, "");
+    const stub = "*herdr-app/keys.json | *.pi/agent/settings.json) exit 0 ;;";
+    writeFileSync(join(home.bin, "jq"), `#!/bin/sh\ncase "$*" in ${stub} esac\nexec jq "$@"\n`);
+    const basecamp = join(home.bin, "basecamp");
+    writeFileSync(basecamp, `#!/bin/sh\nprintf '%s\\n' "$*" >>"$0.argv"\n. "$0.$1"\n`, { mode: 0o755 });
+    const says = (to: string, script: string) => writeFileSync(`${basecamp}.${to}`, script);
+    says("auth", `echo '{"ok":true,"data":{"authenticated":true,"token":"${BC_TOKEN}"}}'`);
+    says("todolists", `echo '{"ok":true,"data":{"title":"bercail","bucket":{"name":"Home"}}}'`);
+    const targets = (all: Record<string, unknown>) =>
+      writeFileSync(join(home.home, ".config/bercail/todo.json"), JSON.stringify({ targets: all }, undefined, 2));
+    const list = { backend: "basecamp", account: 111, project: "222", todolist: "333" };
+    return { ...home, basecamp, says, targets, list };
+  };
+  const todoOk = (name: string) => `  ok  todos ${name}: basecamp, logged in; to-do list "bercail" in Home`;
+
+  posixOnly("checks each todo target in name order, one of no value or of a backend bercail lacks too", () =>
+    Effect.gen(function* () {
+      const home = todoHome();
+      home.targets({ zeta: home.list, alpha: null, mid: { backend: "trello" } });
+      const { lines, passed } = yield* resumeRun(home);
+      const todos = [
+        '  unknown  todos alpha: no todo target "alpha"; the targets are: alpha, mid, zeta (bercail todo target list)',
+        '  unknown  todos mid: todo target "mid" names backend "trello", which bercail does not have (it has: basecamp)',
+        todoOk("zeta"),
+      ];
+      expect([lines.slice(-4), passed]).toEqual([[...todos, POSIX_UNCHECKED], true]);
+      const asked = "auth status --json\ntodolists show 333 --in 222 --account 111 --json\n";
+      expect(readFileSync(`${home.basecamp}.argv`, "utf8")).toBe(asked);
+      expect(lines.join("\n")).not.toContain(BC_TOKEN);
+    }),
+  );
+
+  posixOnly("asks the basecamp BASECAMP_BIN names, and one that names none is a missing CLI", () =>
+    Effect.gen(function* () {
+      const home = todoHome();
+      home.targets({ home: home.list });
+      const named = join(home.home, "my basecamp");
+      writeFileSync(named, `#!/bin/sh\necho "$1" >>"$0.argv"\nexec "${home.basecamp}" "$@"\n`, { mode: 0o755 });
+      expect((yield* resumeRun(home, { BASECAMP_BIN: named })).lines.at(-2)).toBe(todoOk("home"));
+      expect(readFileSync(`${named}.argv`, "utf8")).toBe("auth\ntodolists\n");
+      const missing = "the basecamp CLI is not installed (https://github.com/basecamp/basecamp-cli)";
+      const gone = yield* resumeRun(home, { BASECAMP_BIN: "basecamp-none" });
+      expect(gone.lines.at(-2)).toBe(`  missing  todos home: basecamp, ${missing}`);
+    }),
+  );
+
+  // What `todolists show` does, and what doctor says of it: the answer's own
+  // error, else stderr's first 300 bytes, else its status.
+  const unreachable: ReadonlyArray<[string, string]> = [
+    [
+      String.raw`printf '%s' '{"ok":false,"error":{"message":"gone\nfor good  "}}'; echo "not shown" >&2`,
+      "gone for good",
+    ],
+    [`echo '{"ok":true}'; printf '%400s' | tr ' ' x >&2`, "x".repeat(300)],
+    ["exit 3", "exit 3"],
+  ];
+  posixOnly("a list that does not answer is unreachable, with why in one line, failing nothing", () =>
+    Effect.gen(function* () {
+      const home = todoHome();
+      home.targets({ home: home.list });
+      for (const [script, why] of unreachable) {
+        home.says("todolists", script);
+        const { lines, passed } = yield* resumeRun(home);
+        const line = `  unreachable  todos home: basecamp, logged in, but to-do list 333 does not answer: basecamp todolists show failed: ${why}`;
+        expect([lines.slice(-2), passed]).toEqual([[line, POSIX_UNCHECKED], true]);
+      }
+    }),
+  );
+
+  posixOnly(
+    "says todos are broken with no jq to read them, todo.json's words when there is one, and never asks basecamp",
+    () =>
+      Effect.gen(function* () {
+        const home = todoHome();
+        rmSync(join(home.bin, "jq"));
+        yield* Effect.exit(raw.pipe(Effect.provide(host(linux, home.env))));
+        expect(yield* TestConsole.logLines).toContain("  broken  todos: jq: command not found");
+        home.targets({ home: home.list });
+        yield* Effect.exit(raw.pipe(Effect.provide(host(linux, home.env))));
+        const file = join(home.home, ".config/bercail/todo.json");
+        expect(yield* TestConsole.logLines).toContain(
+          `  broken  todos: ${file} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`,
+        );
+        expect(existsSync(`${home.basecamp}.argv`)).toBe(false);
+      }),
+  );
+
+  // What hangs and ignores TERM, with a child: basecamp's login, or the jq that
+  // writes the list's ok line. Either way the target's whole check gets 15s.
+  const HANG = `trap '' TERM\n(exec sleep 60) &\necho $! $$ >"$0.pids"\nexec sleep 60\n`;
+  for (const hangs of ["basecamp", "jq"] as const) {
+    it.live.skipIf(process.platform === "win32")(
+      `gives a target whose ${hangs} hangs and ignores TERM 15s in all, then kills it and what it started`,
+      () =>
+        Effect.gen(function* () {
+          const home = todoHome();
+          home.targets({ home: home.list });
+          const pids = hangs === "basecamp" ? `${home.basecamp}.pids` : join(home.bin, "jq.pids");
+          if (hangs === "basecamp") {
+            home.says("auth", HANG);
+          } else {
+            const jq = join(home.bin, "jq");
+            writeFileSync(jq, readFileSync(jq, "utf8").replace("esac", `*to-do\\ list*)\n${HANG};;\nesac`));
+          }
+          const started = Date.now();
+          const { lines, passed } = yield* resumeRun(home).pipe(Effect.provide(TestConsole.layer));
+          const line = "  --  todos home: basecamp, did not answer within 15s";
+          expect([lines.slice(-2), passed]).toEqual([[line, POSIX_UNCHECKED], true]);
+          expect(Date.now() - started).toBeGreaterThanOrEqual(15_000);
+          const left = readFileSync(pids, "utf8").trim().split(" ").map(Number);
+          const gone = () => left.forEach((pid) => expect(() => process.kill(pid, 0)).toThrow());
+          yield* Effect.promise(() => vi.waitFor(gone, { timeout: 3000 }));
+        }),
     );
   }
 

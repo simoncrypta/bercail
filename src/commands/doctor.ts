@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through doctor_desk_restore on Linux and macOS, where doctor_todo to
+// Ported through doctor_todo on Linux and macOS, where doctor_entire to
 // doctor_routines are still Bash's alone; a client install whole there, and
 // config.toml on Windows. bin/bercail still runs Bash's doctor.
 import { isUtf8 } from "node:buffer";
@@ -203,6 +203,25 @@ const XYZ = /^(\d+)\.(\d+)\.(\d+)$/;
 // lib/desk.sh's DESK_HERDR_RESUME_MIN: the first herdr-core that resumes desks
 // by itself. A feature's threshold, not lib/deps.json's pin.
 const DESK_HERDR_RESUME_MIN = "0.1.23";
+
+// lib/todo/*.sh, the backends `bercail todo` has, as _todo_backends lists
+// them. tests/doctor_compiled.bats fails when the two lists differ.
+const TODO_BACKENDS = ["basecamp"];
+// _todo_state's merge: [todo] in config.toml is the target "config".
+const TODO_STATE = `{default: .default, targets: (.targets // {}), routes: (.routes // {})}
+  | if $legacy == "" then . else .targets.config = ($fields + {backend: $legacy, from: "config.toml"}) | .default //= "config" end`;
+// _todo_basecamp's envelope, its error, and todo_basecamp_check's line for a list that answers.
+const TODO_ENVELOPE = 'type == "object" and .ok != false and has("data")';
+const TODO_ERROR = ".error.message? // .error? // .message? // .summary? // empty | strings";
+const TODO_LIST = String.raw`.data | "ok\tlogged in; to-do list \"\(.title // .name // $l)\" in \(.bucket.name // "its project")"`;
+// Seconds doctor_todo gives one target's check, all its calls together.
+const TODO_WAIT = 15;
+
+// A program's bytes as Proc reads them, and as UTF-8 text with a leading BOM kept.
+const BYTES = { stdoutEncoding: "latin1", stderrEncoding: "latin1", keepOutputOnSignal: true } as const;
+const utf8 = (bytes: string) => Buffer.from(bytes, "latin1").toString();
+// $(...) on a program's bytes: NULs and the last line breaks dropped.
+const captured = (stdout: string) => stdout.replaceAll("\0", "").replace(/\n+$/, "");
 
 // parse_version on the bytes $(... --version) leaves, NULs dropped: words split
 // on IFS's ASCII space, tab, CR and LF alone, where parseVersion's \s splits on more.
@@ -425,18 +444,21 @@ const sections = Effect.gen(function* () {
     yield* log(`  ok  statechart (tla-ts ${cli}; Lean ${lean})`);
   });
 
-  // A failure naming a pathname, its original bytes kept.
-  const failBytes = Effect.fn(function* (...parts: ReadonlyArray<string | Buffer>) {
+  // A line naming a pathname or holding a program's words, its original bytes kept.
+  const logBytes = Effect.fn(function* (...parts: ReadonlyArray<string | Buffer>) {
     const line = Buffer.concat(parts.map((part) => (typeof part === "string" ? Buffer.from(part) : part)));
     if (isUtf8(line)) {
       // toString keeps a leading BOM, as bash does.
-      return yield* fail(line.toString());
+      return yield* log(line.toString());
     }
-    failures++;
     const stdio = yield* Stdio.Stdio;
     // endOnDone false: the line ends doctor's stdout no more than a log does.
     yield* Stream.make(line, "\n").pipe(Stream.run(stdio.stdout({ endOnDone: false })), Effect.orDie);
   });
+  const failBytes = (...parts: ReadonlyArray<string | Buffer>) => {
+    failures++;
+    return logBytes(...parts);
+  };
   const stale = (what: string, src: Buffer) => failBytes(`  stale  ${what} (run ./install.sh from `, src, ")");
 
   // doctor_helper.
@@ -1259,6 +1281,149 @@ const sections = Effect.gen(function* () {
     }
   });
 
+  // $(jq ARGS <<<"$text"): what it printed, as $(...) keeps it, a leading BOM
+  // too, and whether it passed. Its group goes when the run ends.
+  const jqOn = (jq: string, args: ReadonlyArray<string>, text: string | Buffer = "") =>
+    proc
+      .run(jq, args, { ...BYTES, stdin: Buffer.from(typeof text === "string" ? `${text}\n` : text), killGroup: true })
+      .pipe(
+        Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })),
+        Effect.map(({ exitCode, stdout, stderr }) => ({
+          stdout: utf8(stdout),
+          stderr: utf8(stderr),
+          ok: exitCode === 0,
+          out: captured(utf8(stdout)),
+        })),
+      );
+
+  // todo_basecamp_check on TARGET's fields, kept in FROM: its "STATUS<TAB>TEXT"
+  // line. The CLI there, the three numbers, a login (local), then a read of
+  // the list. Each program's group is killed when its run ends; basecamp's
+  // answers go to jq on stdin, and only what jq picks is shown.
+  const basecampCheck = Effect.fn(function* (jq: string, target: string, from: string) {
+    const bin = yield* found((yield* variable("BASECAMP_BIN")) ?? "basecamp");
+    if (bin === undefined) {
+      return "missing\tthe basecamp CLI is not installed (https://github.com/basecamp/basecamp-cli)";
+    }
+    // _todo_basecamp_conf's three reads in one: none of the numbers holds a slash.
+    const numbers = yield* jqOn(jq, ["-r", '[.account, .project, .todolist | . // "" | tostring] | join("/")'], target);
+    const [account = "", project = "", list = "", ...more] = numbers.out.split("/").map(captured);
+    if (more.length > 0 || [account, project, list].some((number) => !/^[0-9]+$/.test(number))) {
+      return `incomplete\taccount, project and todolist are not all numbers (${from}; docs/config.md#todos)`;
+    }
+    // Its stdin is empty. One that cannot start answers nothing, as under Bash.
+    const basecamp = Effect.fn(function* (...args: ReadonlyArray<string>) {
+      return yield* proc
+        .run(bin, args, {
+          killGroup: true,
+          stdoutEncoding: "latin1",
+          stderrEncoding: "latin1",
+          keepOutputOnSignal: true,
+        })
+        .pipe(Effect.catchTag("ProcError", () => Effect.succeed({ exitCode: 126, stdout: "", stderr: "" })));
+    });
+    const heard = (stdout: string) => Buffer.from(`${captured(stdout)}\n`, "latin1");
+    const auth = yield* basecamp("auth", "status", "--json");
+    const login = heard(auth.exitCode === 0 ? auth.stdout : "");
+    if (!(yield* jqOn(jq, ["-e", ".data.authenticated == true"], login)).ok) {
+      return "--\tnot logged in (you run: basecamp auth login --device-code)";
+    }
+    // _todo_basecamp: the envelope's data, else its error, what stderr said, or its status.
+    const show = yield* basecamp("todolists", "show", list, "--in", project, "--account", account, "--json");
+    const answer = heard(show.stdout);
+    if (show.exitCode === 0 && (yield* jqOn(jq, ["-e", TODO_ENVELOPE], answer)).ok) {
+      return (yield* jqOn(jq, ["-r", "--arg", "l", list, TODO_LIST], answer)).out;
+    }
+    const said = yield* jqOn(jq, ["-r", TODO_ERROR], answer);
+    const why =
+      (said.ok ? Buffer.from(said.out).toString("latin1") : "") || captured(show.stderr) || `exit ${show.exitCode}`;
+    // head -c 300 | tr '\n' ' ', then the line's last spaces dropped.
+    const failed = `basecamp todolists show failed: ${why.slice(0, 300).replaceAll("\n", " ")}`.replace(/ *$/, "");
+    return Buffer.from(`unreachable\tlogged in, but to-do list ${list} does not answer: ${failed}`, "latin1");
+  });
+
+  // doctor_todo: one line per target of todo.json, beside config.toml, and of
+  // an old [todo] in config.toml, the target "config": whether its list
+  // answers. Then a hint to move the old one. Never a failure: todos are optional.
+  const todos = Effect.gen(function* () {
+    // Bash reads all of it through jq. Without one, a todo.json is unreadable,
+    // and with none Bash prints the shell's own words for the merge.
+    const jq = yield* found("jq");
+    const file = `${parent(user.file)}/todo.json`;
+    const exists = yield* regular(file);
+    const written = exists && jq !== undefined ? yield* jqOn(jq, ["-ce", 'select(type == "object")', file]) : undefined;
+    if (written?.ok === false || (exists && jq === undefined)) {
+      return yield* log(
+        `  broken  todos: ${file} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`,
+      );
+    }
+    if (jq === undefined) {
+      return yield* log("  broken  todos: jq: command not found");
+    }
+    const records = Option.getOrElse(user.records, () => []);
+    const legacy = configValue(records, ["todo"], "backend") ?? "";
+    // [todo.<backend>]'s values as jq's tostring gives them, a key's last one.
+    const fields = Object.fromEntries(
+      records.flatMap((record) =>
+        "value" in record && record.section.length === 2 && record.section[0] === "todo" && record.section[1] === legacy
+          ? [[record.key, text([record], record.section, record.key)]]
+          : [],
+      ),
+    );
+    const merge = ["-c", "--arg", "legacy", legacy, "--argjson", "fields", JSON.stringify(fields), TODO_STATE];
+    const state = yield* jqOn(jq, merge, written?.out ?? "{}");
+    if (!state.ok) {
+      return yield* log(`  broken  todos: ${captured(state.stderr) || `${jq}: cannot execute`}`);
+    }
+    const ask = (...args: ReadonlyArray<string>) => jqOn(jq, args, state.out);
+    // [[ "$count" -eq 0 ]]: no count is 0 too.
+    if (["", "0"].includes((yield* ask(".targets | length")).out)) {
+      return yield* log(
+        "  --  todos: no target (bercail todo target add <name> <to-do list URL>; docs/config.md#todos)",
+      );
+    }
+    const has = TODO_BACKENDS.join(" ");
+    for (const name of readLines((yield* ask("-r", ".targets | keys[]")).stdout)) {
+      // _todo_use: the target, its backend, and where its fields are kept. What jq says of a target it cannot read prints too.
+      const target = yield* ask("-c", "--arg", "n", name, ".targets[$n] // empty");
+      if (target.out === "") {
+        const names = yield* ask("-r", '.targets | keys | if length == 0 then "none" else join(", ") end');
+        yield* log(
+          `  unknown  todos ${name}: ${target.stderr}${names.stderr}no todo target "${name}"; the targets are: ${names.out} (bercail todo target list)`,
+        );
+        continue;
+      }
+      const backend = yield* jqOn(jq, ["-r", '.backend // ""'], target.out);
+      const from = yield* jqOn(jq, ["-r", '.from // ""'], target.out);
+      const old = from.out === "config.toml";
+      if (!TODO_BACKENDS.includes(backend.out)) {
+        const why = old
+          ? `unknown [todo] backend "${backend.out}" in ${user.file}; bercail has: ${has}`
+          : `todo target "${name}" names backend "${backend.out}", which bercail does not have (it has: ${has})`;
+        yield* log(`  unknown  todos ${name}: ${backend.stderr}${from.stderr}${why}`);
+        continue;
+      }
+      // _todo_call 15 check: the whole check, jq's runs too, gets TODO_WAIT.
+      // Past it, or failing, it did not answer.
+      const said = yield* basecampCheck(jq, target.out, old ? `[todo.${backend.out}] in ${user.file}` : file).pipe(
+        Effect.timeoutOrElse({ duration: TODO_WAIT * 1000, orElse: () => Effect.fail("timeout") }),
+        Effect.orElseSucceed(() => `--\tdid not answer within ${TODO_WAIT}s`),
+      );
+      // ${line%%TAB*} and ${line#*TAB}: a line with no tab is both.
+      const line = typeof said === "string" ? Buffer.from(said) : said;
+      const tab = line.indexOf("\t");
+      const status = line.subarray(0, tab < 0 ? line.length : tab);
+      yield* logBytes("  ", status, `  todos ${name}: ${backend.out}, `, line.subarray(tab + 1));
+    }
+    const moved = yield* ask("-r", '.targets.config | select(.from == "config.toml") | .backend');
+    // Bash's || legacy="": what a failing jq printed is no hint.
+    if (moved.ok && moved.out !== "") {
+      yield* log(
+        `  hint  todos: "config" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.${moved.out}] from config.toml`,
+      );
+    }
+  });
+
   // The person's choices: reported, not a failure.
   const conflicts = Effect.fn(function* (jq: string, keys: string, section: string, src: Buffer | undefined) {
     if (!(yield* regular(keys))) {
@@ -1533,9 +1698,10 @@ const sections = Effect.gen(function* () {
     yield* runtime;
     yield* deskSecrets;
     yield* deskRestore;
+    yield* todos;
   }
   yield* log(
-    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, desks, " : ""}todos, Entire, scratch, the temp dir, test slots and routines: not in this build yet`,
+    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, desks, todos, " : ""}Entire, scratch, the temp dir, test slots and routines: not in this build yet`,
   );
   return failures > 0;
 });

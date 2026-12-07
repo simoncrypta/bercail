@@ -38,14 +38,15 @@ runtime_block() {
     p { exit }'
 }
 
-# Compare what Bash prints, for the tree it runs for, before its first todos
-# line, the first check the port lacks (doctor_todo always prints one), with
-# all but the compiled doctor's last line, which says what it left out.
+# Compare what Bash prints, for the tree it runs for, before its Entire or
+# Scratch header, the first check the port lacks (doctor_entire prints its own
+# only in an Entire repo, doctor_scratch always), with all but the compiled
+# doctor's last line, which says what it left out.
 same_as_bash() {
   local bash_out ported last
   bash_full="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
-  bash_out="$(awk '/^  [^ ]+  todos[ :]/ { found=1; exit } { print } END { exit !found }' <<<"$bash_full")" ||
-    fail "Bash printed no todos line, where the port stops" || return
+  bash_out="$(awk '/^(Entire|Scratch) \(/ { found=1; exit } { print } END { exit !found }' <<<"$bash_full")" ||
+    fail "Bash printed no Entire or Scratch header, where the port stops" || return
   out="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -629,7 +630,7 @@ SH
   same_as_bash
   assert_contains "$out" $'\n\nRuntime identity (read-only):\n  source revision  '"$rev"$'\n  installed revision  UNKNOWN (resource fingerprints below)\n  sha256  lib/shep.sh source='"$(sha256sum <"$ROOT/lib/shep.sh" | cut -d' ' -f1)"$' installed=UNKNOWN\n  sha256  shep/SHEP.md source='"$(sha256sum <"$ROOT/shep/SHEP.md" | cut -d' ' -f1)"' installed='"$(printf 'old rules\n' | sha256sum | cut -d' ' -f1)"$'\n' \
     "the tree Bash runs for is the source, at the revision git names for it, and different bytes both show"
-  assert_contains "$out" $'\n  loaded  t1 generation=shep-workflow-2 guard=UNKNOWN\n  loaded  t9 generation=UNKNOWN guard=UNKNOWN\n  unchecked  ' \
+  assert_contains "$out" $'\n  loaded  t1 generation=shep-workflow-2 guard=UNKNOWN\n  loaded  t9 generation=UNKNOWN guard=UNKNOWN\n  --  todos: no target ' \
     "the live record, then the legacy desk, end the block"
   [[ "$out" != *secret-canary* ]] || fail "a record's session is never shown"
   assert_eq 2 "$(grep -Fxc -- "-C $ROOT rev-parse --is-inside-work-tree --show-prefix HEAD" "$BIN/git.argv")" "each doctor asks git once"
@@ -695,10 +696,87 @@ SH
       5) rm "$shim" && mkdir "$shim" ;;
     esac
     same_as_bash
-    assert_contains "$out" $'\n'"${want[i]}"$'\n  unchecked  ' "case $i: its line, the last before what is not checked"
+    assert_contains "$out" $'\n'"${want[i]}"$'\n  --  todos: no target ' "case $i: its line, the last before the todos"
     assert_eq "$bash_rc" "$rc" "case $i: the compiled doctor's status is bash's"
     [[ "$bash_full$out" != *"$token"* ]] || fail "case $i: a doctor shows the token"
   done
+}
+
+# todo.json as `bercail todo target add home <the list's URL>` writes it, for backend $1 on account $2.
+todo_target() {
+  jq -n --arg b "$1" --arg a "$2" '{targets: {home: {backend: $b, account: $a, project: "222", todolist: "333",
+    url: "https://3.basecamp.com/111/buckets/222/todolists/333", label: "to-do list"}}}' >"$HOME/.config/bercail/todo.json"
+}
+
+@test "todo targets print as bash prints them, whatever their list answers, with bash's status, and never basecamp's token" {
+  local cmd i bash_full bash_rc out rc targets="$HOME/.config/bercail/todo.json" token="bc_canary-$RANDOM$RANDOM"
+  local was="basecamp, logged in; to-do list \"bercail\" in Home"
+  for cmd in herdr-app hc git bd fzf pi; do tool "$cmd"; done
+  # basecamp's stand-in: its login and the one list, as these files say.
+  export FAKE_BC="$BATS_TEST_TMPDIR/basecamp"
+  mkdir "$FAKE_BC"
+  printf '{"ok":true,"data":{"authenticated":false,"token":"%s"}}\n' "$token" >"$FAKE_BC/auth"
+  printf '{"ok":true,"data":{"id":333,"title":"bercail","bucket":{"name":"Home"}}}\n' >"$FAKE_BC/list"
+  cat >"$BATS_TEST_TMPDIR/basecamp.sh" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$FAKE_BC/argv"
+case "$*" in
+  'auth status --json') cat "$FAKE_BC/auth" ;;
+  'todolists show 333 --in 222 --account 111 --json') cat "$FAKE_BC/list" && [ ! -e "$FAKE_BC/err" ] || { cat "$FAKE_BC/err" >&2; exit 1; } ;;
+  *) exit 9 ;;
+esac
+SH
+  chmod +x "$BATS_TEST_TMPDIR/basecamp.sh"
+  local -a want=(
+    "  --  todos: no target (bercail todo target add <name> <to-do list URL>; docs/config.md#todos)"
+    "  broken  todos: $targets is not the JSON bercail todo writes; fix it, or move it away and add the targets again"
+    # The backends bercail has are lib/todo/'s: the compiled doctor's list is Bash's.
+    "  unknown  todos home: todo target \"home\" names backend \"trello\", which bercail does not have (it has: basecamp)"
+    "  missing  todos home: basecamp, the basecamp CLI is not installed (https://github.com/basecamp/basecamp-cli)"
+    "  incomplete  todos home: basecamp, account, project and todolist are not all numbers ($targets; docs/config.md#todos)"
+    "  --  todos home: basecamp, not logged in (you run: basecamp auth login --device-code)"
+    "  ok  todos home: $was"
+    "  unreachable  todos home: basecamp, logged in, but to-do list 333 does not answer: basecamp todolists show failed: Error: no list 333   try again"
+    "  ok  todos config: $was"$'\n'"  hint  todos: \"config\" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.basecamp] from config.toml"
+  )
+  for i in "${!want[@]}"; do
+    case "$i" in
+      1) printf '[]\n' >"$targets" ;;
+      2) todo_target trello 111 ;;
+      3) todo_target basecamp 111 ;;
+      4) todo_target basecamp 1x1 && ln -s "$BATS_TEST_TMPDIR/basecamp.sh" "$BIN/basecamp" ;;
+      5) todo_target basecamp 111 ;;
+      6) sed -i.bak 's/false/true/' "$FAKE_BC/auth" ;;
+      7) printf 'Error: no list 333\n  try again \n\n' >"$FAKE_BC/err" ;;
+      # The old [todo] list, a number as config.toml writes one or as text.
+      8) rm "$targets" "$FAKE_BC/err" &&
+        printf '[todo]\nbackend = "basecamp"\n[todo.basecamp]\naccount = 111\nproject = "222"\ntodolist = 333\n' >"$HOME/.config/bercail/config.toml" ;;
+    esac
+    same_as_bash
+    assert_contains "$out" $'\n'"${want[i]}"$'\n  unchecked  ' "case $i: its lines, the last before what is not checked"
+    assert_eq "$bash_rc" "$rc" "case $i: the compiled doctor's status is bash's"
+    [[ "$bash_full$out" != *"$token"* ]] || fail "case $i: a doctor shows basecamp's token"
+    [[ "$i" -gt 4 || ! -e "$FAKE_BC/argv" ]] || fail "case $i: basecamp ran before its target was complete"
+  done
+  assert_eq "8 6 14" "$(grep -cx 'auth status --json' "$FAKE_BC/argv") $(grep -cx 'todolists show 333 --in 222 --account 111 --json' "$FAKE_BC/argv") $(wc -l <"$FAKE_BC/argv" | tr -d ' ')" \
+    "each doctor asks for the login, then for the list once logged in, and nothing else"
+  # Targets that are no object: no target line and no hint, and Bash's doctor goes on.
+  : >"$HOME/.config/bercail/config.toml"
+  printf '{"targets":"abc"}\n' >"$targets"
+  same_as_bash
+  assert_eq "$bash_rc" "$rc" "targets that are no object: the compiled doctor's status is bash's"
+  [[ "$out" != *"todos"* ]] || fail "targets that are no object print a todos line: $out"
+  # A BOM jq prints before a number keeps it from being one.
+  printf '{"targets":{"home":{"backend":"basecamp","account":"\\ufeff111","project":"222","todolist":"333"}}}\n' >"$targets"
+  same_as_bash
+  assert_contains "$out" "  incomplete  todos home: basecamp, account" "a BOM before the account"
+  # A list of targets: jq's own error on looking one up prints with it.
+  printf '{"targets":[{"backend":"basecamp"}]}\n' >"$targets"
+  same_as_bash
+  assert_contains "$out" "  unknown  todos 0: jq: error" "jq's words on a list of targets"
+  # The hint's jq fails on a second value: what it printed before is no hint.
+  printf '%s\n' '{"targets":{"config":{"backend":"basecamp","from":"config.toml"}}}' '{"targets":"abc"}' >"$targets"
+  same_as_bash
 }
 
 @test "the first pi of a shell that never finishes: both doctors wait their 10 s, and the compiled one, on a terminal, gives its shell none and ends its job" {

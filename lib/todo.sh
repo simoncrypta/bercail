@@ -657,7 +657,8 @@ doctor_todo() {
     log "  ${line%%$'\t'*}  todos $name: $TODO_BACKEND, ${line#*$'\t'}"
   done < <(jq -r '.targets | keys[]' <<<"$state")
   rm -f "$errs"
-  legacy="$(jq -r '.targets.config | select(.from == "config.toml") | .backend' <<<"$state")"
+  # Targets that are no object fail jq here; doctor goes on without the hint.
+  legacy="$(jq -r '.targets.config | select(.from == "config.toml") | .backend' <<<"$state" 2>/dev/null)" || legacy=""
   [[ -z "$legacy" ]] \
     || log "  hint  todos: \"config\" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.$legacy] from config.toml"
 }
