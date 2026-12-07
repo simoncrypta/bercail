@@ -229,6 +229,11 @@ _doctor_pi_trust() {
   fi
 }
 
+# A remote URL whose host is github.com, its owner/repo in BASH_REMATCH[3]:
+# scheme://[user@]github.com/, user@github.com: or github.com:, never a path
+# with github.com in it, like file:///srv/github.com/a/b.
+DOCTOR_GITHUB='^([a-z+]+://([^@/]+@)?|[^@/:]+@)?github\.com[:/]([^/]+/[^/]+)$'
+
 # GitHub's visibility of SLUG (owner/repo): PUBLIC, PRIVATE, INTERNAL, or
 # nothing when gh cannot tell within 10 seconds.
 _doctor_gh_visibility() {
@@ -242,9 +247,9 @@ _doctor_entire_brain() {
   local top="$1" bin brain graph brain_ver ver min status url slug="" local_only=""
   bin="${ENTIRE_PLUGIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/entire/plugins}/bin"
   brain="$bin/entire-brain" graph="$bin/entire-graph"
-  [[ -x "$brain" ]] || brain="$(command -v entire-brain)" || return 0
-  [[ -x "$graph" ]] || graph="$(command -v entire-graph || true)"
-  brain_ver="$("$brain" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+  [[ -f "$brain" && -x "$brain" ]] || brain="$(command -v entire-brain)" || return 0
+  [[ -f "$graph" && -x "$graph" ]] || graph="$(command -v entire-graph || true)"
+  brain_ver="$("$brain" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" || true
   min="$(dep_min entire-brain)"
   if version_at_least "${brain_ver:-0}" "$min"; then
     log "  ok  Brain $brain_ver"
@@ -252,15 +257,16 @@ _doctor_entire_brain() {
     log "  old  Brain ${brain_ver:-(unknown version)}; bercail is tested with $min (you run: entire plugin upgrade brain)"
   fi
   ver=""
-  [[ -z "$graph" ]] || ver="$("$graph" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+  [[ -z "$graph" ]] || ver="$("$graph" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" || true
   min="$(dep_min entire-graph)"
   if [[ -z "$graph" ]]; then
     log "  missing  entire-graph, which Brain's code answers need (you run: entire plugin install graph)"
   elif ! version_at_least "${ver:-0}" "$min"; then
     log "  old  Graph ${ver:-(unknown version)}; Brain needs $min (you run: entire plugin upgrade graph)"
   fi
+  # No grep -q: it stops at its first match, and under pipefail a git cut short reads as no match.
   if git -C "$top" cat-file -e HEAD:.entire/agent-guide.md 2>/dev/null \
-    && git -C "$top" show HEAD:AGENTS.md 2>/dev/null | grep -qF '<!-- entire-agent:begin -->'; then
+    && git -C "$top" show HEAD:AGENTS.md 2>/dev/null | grep -F '<!-- entire-agent:begin -->' >/dev/null; then
     log "  ok  Brain's agent guide and AGENTS.md block are committed, so every worktree's desk has them"
   elif [[ -f "$top/.entire/agent-guide.md" ]]; then
     log "  warning  Brain's .entire/agent-guide.md or AGENTS.md block is not committed: desks in other worktrees miss it. Commit them on main, on their own"
@@ -274,7 +280,7 @@ _doctor_entire_brain() {
     && log "  hint  Brain's watcher is installed: it refreshes in the background and, unless its agent is none, distills sessions daily on your tokens (you run: entire brain setup --uninstall-daemon)"
   jq -e '(.hosted.repo_state // "disconnected") != "disconnected"' <<<"$status" >/dev/null 2>&1 || return 0
   url="$(git -C "$top" remote get-url origin 2>/dev/null || true)"
-  [[ ! "$url" =~ github\.com[:/]([^/]+/[^/]+)$ ]] || slug="${BASH_REMATCH[1]%.git}"
+  [[ ! "$url" =~ $DOCTOR_GITHUB ]] || slug="${BASH_REMATCH[3]%.git}"
   if [[ -n "$slug" && "$(_doctor_gh_visibility "$slug")" == PUBLIC ]]; then
     log "  warning  Brain syncs this repo's memories to Entire, and $slug is public: memories distilled from private checkpoints may be readable there (you run: entire brain disconnect)"
   fi
@@ -299,21 +305,24 @@ doctor_entire() {
     log "  missing  entire, so its git hooks skip and nothing is captured (https://docs.entire.com/installation)"
     return 0
   fi
-  ver="$(entire version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+  ver="$(entire version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" || true
   min="$(dep_min entire)"
   if version_at_least "${ver:-0}" "$min"; then
     log "  ok  entire $ver"
   else
     log "  old  entire ${ver:-(unknown version)}; bercail needs $min: older ones panic on pre-push with config.worktree, and before 0.13.3 stop capturing a desk after /reload, /new or /resume (update it: https://docs.entire.com/installation)"
   fi
-  hooks="$(git rev-parse --path-format=absolute --git-path hooks)"
-  for hook in prepare-commit-msg commit-msg post-commit post-rewrite pre-push; do
-    grep -qs '# Entire CLI hooks' "$hooks/$hook" || gone+=("$hook")
-  done
-  if ((${#gone[@]} == 0)); then
-    log "  ok  git hooks in $hooks"
+  if ! hooks="$(git rev-parse --path-format=absolute --git-path hooks 2>/dev/null)"; then
+    log "  unknown  Entire's git hooks: git rev-parse --git-path hooks failed (git 2.31 or newer names the folder)"
   else
-    log "  missing  Entire's ${gone[*]} hook in $hooks, so commits are not linked to sessions (you run: entire configure --force)"
+    for hook in prepare-commit-msg commit-msg post-commit post-rewrite pre-push; do
+      grep -qs '# Entire CLI hooks' "$hooks/$hook" || gone+=("$hook")
+    done
+    if ((${#gone[@]} == 0)); then
+      log "  ok  git hooks in $hooks"
+    else
+      log "  missing  Entire's ${gone[*]} hook in $hooks, so commits are not linked to sessions (you run: entire configure --force)"
+    fi
   fi
   if git -C "$top" ls-files --error-unmatch .pi/extensions/entire/index.ts >/dev/null 2>&1; then
     log "  ok  Pi extension committed, so every worktree's desk has it"
@@ -350,12 +359,13 @@ doctor_entire() {
     return 0
   fi
   if jq -e '.strategy_options.checkpoint_remote' <<<"$settings" >/dev/null; then
-    dest="$(jq -r '.strategy_options.checkpoint_remote | "\(.provider):\(.repo)"' <<<"$settings")"
+    dest="$(jq -r '.strategy_options.checkpoint_remote | "\(.provider):\(.repo)"' <<<"$settings" 2>/dev/null)" \
+      || dest="an unreadable checkpoint_remote"
     [[ "$dest" != github:* ]] || slug="${dest#github:}"
   else
     url="$(git -C "$top" remote get-url origin 2>/dev/null || true)"
     dest="origin ($url)"
-    [[ ! "$url" =~ github\.com[:/]([^/]+/[^/]+)$ ]] || slug="${BASH_REMATCH[1]%.git}"
+    [[ ! "$url" =~ $DOCTOR_GITHUB ]] || slug="${BASH_REMATCH[3]%.git}"
   fi
   vis=""
   [[ -z "${slug:-}" ]] || vis="$(_doctor_gh_visibility "$slug")"

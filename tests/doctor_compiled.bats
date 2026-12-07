@@ -38,15 +38,14 @@ runtime_block() {
     p { exit }'
 }
 
-# Compare what Bash prints, for the tree it runs for, before its Entire or
-# Scratch header, the first check the port lacks (doctor_entire prints its own
-# only in an Entire repo, doctor_scratch always), with all but the compiled
-# doctor's last line, which says what it left out.
+# Compare what Bash prints, for the tree it runs for, before its Scratch
+# header, the first check the port lacks (doctor_scratch always prints it),
+# with all but the compiled doctor's last line, which says what it left out.
 same_as_bash() {
   local bash_out ported last
   bash_full="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
-  bash_out="$(awk '/^(Entire|Scratch) \(/ { found=1; exit } { print } END { exit !found }' <<<"$bash_full")" ||
-    fail "Bash printed no Entire or Scratch header, where the port stops" || return
+  bash_out="$(awk '/^Scratch \(/ { found=1; exit } { print } END { exit !found }' <<<"$bash_full")" ||
+    fail "Bash printed no Scratch header, where the port stops" || return
   out="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -777,6 +776,111 @@ SH
   # The hint's jq fails on a second value: what it printed before is no hint.
   printf '%s\n' '{"targets":{"config":{"backend":"basecamp","from":"config.toml"}}}' '{"targets":"abc"}' >"$targets"
   same_as_bash
+}
+
+@test "an Entire repo prints as bash prints it, whatever entire, Brain, Pi, the settings and gh say, with bash's status" {
+  local cmd hook i bash_full bash_rc out rc repo="$BATS_TEST_TMPDIR/work/repo" plugins="$HOME/.local/share/entire/plugins/bin"
+  local trust="$HOME/.pi/agent/trust.json" extension=.pi/extensions/entire/index.ts
+  local good='{enabled: true, telemetry: false, commit_linking: "always", redaction: {pii: {enabled: true}}}'
+  need git
+  for cmd in herdr-app hc bd fzf pi; do tool "$cmd"; done
+  # The real git, for this case only, in a repo that is both doctors' folder,
+  # set up as bercail recommends: the five hooks, the extension committed.
+  ln -s "$(command -v git)" "$UTIL/git"
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  git_init "$repo"
+  cd "$repo"
+  mkdir -p .entire "${extension%/*}" "${trust%/*}" "$plugins"
+  : >"$extension"
+  for hook in prepare-commit-msg commit-msg post-commit post-rewrite pre-push; do
+    printf '#!/bin/sh\n# Entire CLI hooks\n' >".git/hooks/$hook"
+  done
+  jq -n "$good"' + {strategy_options: {checkpoint_remote: {provider: "github", repo: "acme/checkpoints"}}}' >.entire/settings.json
+  git add .entire .pi && git commit -qm entire
+  git remote add origin git@github.com:acme/widgets.git
+  printf '{"%s": true}\n' "${repo%/*}" >"$trust"
+  # entire, and Brain or Graph: a version, a login and a status, as the
+  # variables say. gh: GH_SAYS, for the repo it logs.
+  printf '#!/bin/sh\ncase "$1 $2" in "version ") echo "Entire CLI $ENTIRE_IS" && exit "${ENTIRE_EXIT:-0}" ;; "auth status") [ -z "$ENTIRE_OUT" ] ;; *) exit 2 ;; esac\n' >"$BATS_TEST_TMPDIR/entire"
+  printf '#!/bin/sh\ncase "$1" in version) echo "$BRAIN_IS" ;; status) echo "$BRAIN_STATUS" ;; *) exit 2 ;; esac\n' >"$BATS_TEST_TMPDIR/brain"
+  printf '#!/bin/sh\necho "$*" >>"$0.log"\necho "$GH_SAYS"\n' >"$BIN/gh"
+  chmod +x "$BATS_TEST_TMPDIR/entire" "$BATS_TEST_TMPDIR/brain" "$BIN/gh"
+  export ENTIRE_IS=0.13.3 ENTIRE_OUT=1 GH_SAYS=PUBLIC BRAIN_IS=0.6.0
+  export BRAIN_STATUS='{"hosted":{"repo_state":"connected"},"onboarding":{"daemon":{"installed":true}}}'
+  # Each step's lines under the Entire header, by their status.
+  local -a want=(
+    "ok"
+    "missing"
+    "old missing warning warning hint hint hint hint warning"
+    "ok ok missing warning ok ok"
+    "ok ok ok ok ok warning"
+    "ok ok ok ok ok ok"
+    "ok ok ok ok ok unknown"
+    "ok ok ok ok ok ok missing hint hint warning warning"
+    "ok ok ok ok ok old old warning ok"
+    "ok ok ok ok ok ok ok ok"
+    "old ok ok ok ok ok ok ok"
+    "ok ok ok ok ok ok ok ok"
+    "ok ok ok ok ok old old ok ok"
+    "ok ok ok ok ok ok ok unknown"
+    "ok ok ok ok ok ok ok unknown"
+    "ok ok ok ok ok ok ok unknown"
+    "ok ok ok ok ok ok ok unknown"
+    "ok unknown ok ok ok ok ok unknown"
+    "ok ok ok ok ok unknown"
+  )
+  for i in "${!want[@]}"; do
+    case "$i" in
+      0) printf '{"enabled": false}\n' >.entire/settings.local.json ;;
+      # No entire.
+      1) rm .entire/settings.local.json ;;
+      # An old one, logged out; a hook gone; the extension and Pi's trust
+      # withdrawn; no setting bercail recommends; checkpoints to a public origin.
+      2) ln -s "$BATS_TEST_TMPDIR/entire" "$BIN/entire" && rm .git/hooks/pre-push && git rm -q --cached "$extension" &&
+        printf '{"%s": false}\n' "$repo" >"$trust" && printf '{"telemetry": true}\n' >.entire/settings.json ;;
+      # A current one, logged in; no extension, no saved trust; local settings
+      # that recommend the rest and keep checkpoints here.
+      3) export ENTIRE_IS=0.13.4 ENTIRE_OUT="" && cp .git/hooks/commit-msg .git/hooks/pre-push && rm "$extension" "$trust" &&
+        jq -n "$good"' + {strategy_options: {push_sessions: false}}' >.entire/settings.local.json ;;
+      # As recommended, to a checkpoint repo that is public, private, then unknown.
+      4) rm .entire/settings.local.json && git checkout -q HEAD -- .entire .pi && printf '{"%s": true}\n' "${repo%/*}" >"$trust" ;;
+      # Pi's default, with no saved decision, trusts it too.
+      5) export GH_SAYS=PRIVATE && rm "$trust" && printf '{"defaultProjectTrust": "always"}\n' >"${trust%/*}/settings.json" ;;
+      6) export GH_SAYS="" ;;
+      # Brain 0.6.0 with no Graph, not set up, its watcher in and its sync on, of a public origin.
+      7) export GH_SAYS=PUBLIC && ln -s "$BATS_TEST_TMPDIR/brain" "$plugins/entire-brain" &&
+        git remote set-url origin https://github.com/acme/widgets ;;
+      # An old Brain and Graph, quiet, with setup's files not committed, then current and committed.
+      8) export GH_SAYS=INTERNAL BRAIN_IS=0.4.9 BRAIN_STATUS='{}' && ln -s "$BATS_TEST_TMPDIR/brain" "$plugins/entire-graph" &&
+        printf 'guide\n' >.entire/agent-guide.md && printf '<!-- entire-agent:begin -->\n' >AGENTS.md ;;
+      9) export BRAIN_IS=0.6.0 && git add .entire AGENTS.md && git commit -qm brain ;;
+      # Where Bash's doctor used to stop: an entire, then a Brain and Graph, with
+      # no version; an entire that prints one and fails; a checkpoint_remote that
+      # is no object.
+      10) export ENTIRE_IS=nightly ;;
+      11) export ENTIRE_IS=0.13.9 ENTIRE_EXIT=3 ;;
+      12) export ENTIRE_EXIT=0 BRAIN_IS=dev ;;
+      13) export BRAIN_IS=0.6.0 && printf '{"strategy_options": {"checkpoint_remote": "github:acme/x"}}\n' >.entire/settings.local.json ;;
+      # An AGENTS.md bigger than a pipe is committed all the same. Checkpoints
+      # to an origin that is not GitHub's: gh is not asked.
+      14) printf '{"strategy_options": {"checkpoint_remote": null}}\n' >.entire/settings.local.json &&
+        git remote set-url origin https://gitlab.com/acme/widgets.git &&
+        { echo '<!-- entire-agent:begin -->' && head -c 400000 /dev/zero | tr '\0' x; } >AGENTS.md && git commit -qam big ;;
+      # A path with github.com in it is no GitHub repo; a git that cannot name
+      # its hooks folder; a folder where Brain's program goes is no Brain.
+      15) git remote set-url origin file:///srv/repos/github.com/acme/widgets.git ;;
+      16) git remote set-url origin https://example.org/mirror/@github.com/acme/widgets.git ;;
+      17) printf '#!/bin/sh\ncase "$*" in *"--git-path hooks") exit 17 ;; esac\nexec "%s" "$@"\n' "$UTIL/git" >"$BIN/git" &&
+        chmod +x "$BIN/git" ;;
+      18) rm "$BIN/git" "$plugins/entire-brain" && mkdir "$plugins/entire-brain" ;;
+    esac
+    same_as_bash
+    assert_eq "${want[i]} unchecked" "$(awk '/^Entire \(/ { p = 1; next } p { print $1 }' <<<"$out" | paste -sd ' ' -)" \
+      "step $i: the lines under Entire's header"
+    assert_eq "$bash_rc" "$rc" "step $i: the compiled doctor's status is bash's"
+  done
+  assert_eq $'repo view acme/checkpoints --json visibility --jq .visibility\nrepo view acme/widgets --json visibility --jq .visibility' \
+    "$(sort -u "$BIN/gh.log")" "gh is asked about the checkpoint repo and origin's, and nothing else"
 }
 
 @test "the first pi of a shell that never finishes: both doctors wait their 10 s, and the compiled one, on a terminal, gives its shell none and ends its job" {

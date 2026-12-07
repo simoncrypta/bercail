@@ -1,5 +1,5 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through doctor_todo on Linux and macOS, where doctor_entire to
+// Ported through doctor_entire on Linux and macOS, where doctor_scratch to
 // doctor_routines are still Bash's alone; a client install whole there, and
 // config.toml on Windows. bin/bercail still runs Bash's doctor.
 import { isUtf8 } from "node:buffer";
@@ -7,6 +7,7 @@ import { Cause, Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Str
 import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
+import type { ProcOptions } from "../platform/capabilities.ts";
 import { Env, Host, Hyprland, Paths, Proc, ShellProfile, Which } from "../platform/capabilities.ts";
 import { configValue, problems, text, UserConfig } from "../platform/config.ts";
 import { variable } from "../platform/env.ts";
@@ -216,6 +217,20 @@ const TODO_ERROR = ".error.message? // .error? // .message? // .summary? // empt
 const TODO_LIST = String.raw`.data | "ok\tlogged in; to-do list \"\(.title // .name // $l)\" in \(.bucket.name // "its project")"`;
 // Seconds doctor_todo gives one target's check, all its calls together.
 const TODO_WAIT = 15;
+
+// The git hooks `entire configure` writes, in doctor_entire's order.
+const ENTIRE_HOOKS = ["prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite", "pre-push"];
+// _doctor_pi_trust's closest saved decision for the folder $d.
+const PI_TRUST = `[to_entries[] | select(.key as $k | $k == $d or ($d | startswith($k + "/")))]
+  | max_by(.key | length) // empty | .value | tostring`;
+// _git_backend_bounded 10: past it the program's group is killed, and it failed.
+const BOUNDED = { timeout: 10_000, killGroup: true };
+// grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 on a version banner.
+const firstVersion = (banner: string) => /[0-9]+\.[0-9]+\.[0-9]+/.exec(banner)?.[0] ?? "";
+// lib/doctor.sh's DOCTOR_GITHUB: a URL on github.com itself, its owner/repo with
+// .git dropped; none for any other URL, a path with github.com in it too.
+const githubSlug = (url: string) =>
+  /^([a-z+]+:\/\/([^@/]+@)?|[^@/:]+@)?github\.com[:/]([^/]+\/[^/]+)$/.exec(url)?.[3]?.replace(/\.git$/, "") ?? "";
 
 // A program's bytes as Proc reads them, and as UTF-8 text with a leading BOM kept.
 const BYTES = { stdoutEncoding: "latin1", stderrEncoding: "latin1", keepOutputOnSignal: true } as const;
@@ -1424,6 +1439,214 @@ const sections = Effect.gen(function* () {
     }
   });
 
+  // $(CMD ARGS 2>/dev/null), its stdin empty: what it printed, as $(...) keeps it, and whether it passed.
+  const said = (cmd: string, args: ReadonlyArray<string>, options: ProcOptions = {}) =>
+    proc.run(cmd, args, { ...BYTES, ...options }).pipe(
+      Effect.map((ran) => ({ ok: ran.exitCode === 0, out: captured(utf8(ran.stdout)) })),
+      Effect.orElseSucceed(() => ({ ok: false, out: "" })),
+    );
+  // A tool's first x.y.z no older than MIN, and how its line names it.
+  const versionOf = Effect.fn(function* (cmd: string, min: string) {
+    const version = firstVersion((yield* said(cmd, ["version"])).out);
+    return { ok: version !== "" && atLeast(version, min), version, shown: version || "(unknown version)" };
+  });
+  // _doctor_gh_visibility: PUBLIC, PRIVATE, INTERNAL, or nothing when gh cannot tell within 10 seconds.
+  const visibility = Effect.fn(function* (slug: string) {
+    const gh = yield* found("gh");
+    const args = ["repo", "view", slug, "--json", "visibility", "--jq", ".visibility"];
+    return gh === undefined ? "" : (yield* said(gh, args, BOUNDED)).out;
+  });
+
+  // _doctor_entire_brain: Entire's Brain plugin, when installed: its version and
+  // Graph's, whether setup's files reach every worktree, and what runs or leaves
+  // the machine unasked. It only runs version and status.
+  const brain = Effect.fn(function* (git: string, jq: string, top: string) {
+    const share = (yield* variable("XDG_DATA_HOME")) ?? `${paths.home}/.local/share`;
+    const bin = `${(yield* variable("ENTIRE_PLUGIN_DIR")) ?? `${share}/entire/plugins`}/bin`;
+    const cli = (yield* found(`${bin}/entire-brain`)) ?? (yield* found("entire-brain"));
+    if (cli === undefined) {
+      return;
+    }
+    const graph = (yield* found(`${bin}/entire-graph`)) ?? (yield* found("entire-graph"));
+    const [min, graphMin] = [minimum("entire-brain"), minimum("entire-graph")];
+    const mine = yield* versionOf(cli, min);
+    yield* log(
+      mine.ok
+        ? `  ok  Brain ${mine.version}`
+        : `  old  Brain ${mine.shown}; bercail is tested with ${min} (you run: entire plugin upgrade brain)`,
+    );
+    if (graph === undefined) {
+      yield* log("  missing  entire-graph, which Brain's code answers need (you run: entire plugin install graph)");
+    } else {
+      const its = yield* versionOf(graph, graphMin);
+      if (!its.ok) {
+        yield* log(`  old  Graph ${its.shown}; Brain needs ${graphMin} (you run: entire plugin upgrade graph)`);
+      }
+    }
+    const guide = ".entire/agent-guide.md";
+    const head = (...args: ReadonlyArray<string>) => said(git, ["-C", top, ...args]);
+    const agents = (yield* head("cat-file", "-e", `HEAD:${guide}`)).ok
+      ? yield* head("show", "HEAD:AGENTS.md")
+      : undefined;
+    if (agents?.ok && agents.out.includes("<!-- entire-agent:begin -->")) {
+      yield* log("  ok  Brain's agent guide and AGENTS.md block are committed, so every worktree's desk has them");
+    } else if (yield* regular(`${top}/${guide}`)) {
+      yield* log(
+        `  warning  Brain's ${guide} or AGENTS.md block is not committed: desks in other worktrees miss it. Commit them on main, on their own`,
+      );
+    } else {
+      // Setup can offer hosted sync from 0.6.0 on.
+      const only = mine.version !== "" && atLeast(mine.version, "0.6.0") ? " --local-only" : "";
+      yield* log(
+        `  hint  Brain is not set up here (you run, in a clean main checkout: entire brain setup --no-backfill --no-daemon --no-agent-hooks${only})`,
+      );
+    }
+    // No status, or none in 10 s, is {}: no watcher, no sync.
+    const status = yield* said(cli, ["status", "--json"], { ...BOUNDED, cwd: top });
+    if (!status.ok) {
+      return;
+    }
+    const is = (filter: string) => jqOn(jq, ["-e", filter], status.out).pipe(Effect.map((ran) => ran.ok));
+    if (yield* is(".onboarding.daemon.installed == true")) {
+      yield* log(
+        "  hint  Brain's watcher is installed: it refreshes in the background and, unless its agent is none, distills sessions daily on your tokens (you run: entire brain setup --uninstall-daemon)",
+      );
+    }
+    if (!(yield* is('(.hosted.repo_state // "disconnected") != "disconnected"'))) {
+      return;
+    }
+    const slug = githubSlug((yield* head("remote", "get-url", "origin")).out);
+    if (slug !== "" && (yield* visibility(slug)) === "PUBLIC") {
+      yield* log(
+        `  warning  Brain syncs this repo's memories to Entire, and ${slug} is public: memories distilled from private checkpoints may be readable there (you run: entire brain disconnect)`,
+      );
+    }
+  });
+
+  // doctor_entire: Entire in the repo doctor runs from: what desks need for
+  // their sessions to be captured, and where the transcripts go. Silent
+  // outside an Entire repo. Never a failure: whoever clones may not use it.
+  const entire = Effect.fn(function* (agent: string) {
+    const git = yield* found("git");
+    const toplevel = git === undefined ? undefined : yield* said(git, ["rev-parse", "--show-toplevel"]);
+    if (git === undefined || !toplevel?.ok || !(yield* regular(`${toplevel.out}/.entire/settings.json`))) {
+      return;
+    }
+    const top = toplevel.out;
+    yield* log("");
+    yield* log(`Entire (${top}):`);
+    // git_backend_entire_capture: settings.local.json's enabled, when it says
+    // either, has the last word. No jq, or settings it cannot read, is off too.
+    const off = log("  ok  off here (enabled: false)");
+    const jq = yield* found("jq");
+    if (jq === undefined) {
+      return yield* off;
+    }
+    const read = (...args: ReadonlyArray<string>) => jqOn(jq, args);
+    const [own, local] = [`${top}/.entire/settings.json`, `${top}/.entire/settings.local.json`] as const;
+    const files = (yield* regular(local)) ? [own, local] : [own];
+    const last = files.length > 1 ? (yield* read("-r", '.enabled | select(type == "boolean")', local)).out : "";
+    const enabled = last === "" ? yield* read("-r", ".enabled != false", own) : { ok: true, out: last };
+    if (!enabled.ok || enabled.out !== "true") {
+      return yield* off;
+    }
+    const cli = yield* found("entire");
+    if (cli === undefined) {
+      return yield* log(
+        "  missing  entire, so its git hooks skip and nothing is captured (https://docs.entire.com/installation)",
+      );
+    }
+    const min = minimum("entire");
+    const mine = yield* versionOf(cli, min);
+    yield* log(
+      mine.ok
+        ? `  ok  entire ${mine.version}`
+        : `  old  entire ${mine.shown}; bercail needs ${min}: older ones panic on pre-push with config.worktree, and before 0.13.3 stop capturing a desk after /reload, /new or /resume (update it: https://docs.entire.com/installation)`,
+    );
+    const where = yield* said(git, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
+    const hooks = where.ok ? where.out : "";
+    // grep -qs: a hook that cannot be read is gone too. No folder, no reads.
+    const gone: Array<string> = [];
+    for (const hook of hooks === "" ? [] : ENTIRE_HOOKS) {
+      const bytes = yield* fs.readFile(`${hooks}/${hook}`).pipe(Effect.orElseSucceed(() => new Uint8Array()));
+      if (!Buffer.from(bytes).includes("# Entire CLI hooks")) {
+        gone.push(hook);
+      }
+    }
+    yield* log(
+      hooks === ""
+        ? "  unknown  Entire's git hooks: git rev-parse --git-path hooks failed (git 2.31 or newer names the folder)"
+        : gone.length === 0
+          ? `  ok  git hooks in ${hooks}`
+          : `  missing  Entire's ${gone.join(" ")} hook in ${hooks}, so commits are not linked to sessions (you run: entire configure --force)`,
+    );
+    const extension = ".pi/extensions/entire/index.ts";
+    yield* log(
+      (yield* said(git, ["-C", top, "ls-files", "--error-unmatch", extension])).ok
+        ? "  ok  Pi extension committed, so every worktree's desk has it"
+        : (yield* regular(`${top}/${extension}`))
+          ? `  warning  ${extension} is not committed: desks in new worktrees go uncaptured`
+          : "  missing  Entire's Pi extension: desks go uncaptured (you run: entire agent add pi, then commit it)",
+    );
+    // _doctor_pi_trust: the closest saved decision, else Pi's default, then
+    // Bash's "ask" after whatever a failing jq printed.
+    const saved = yield* read("-r", "--arg", "d", top, PI_TRUST, `${agent}/trust.json`);
+    let trust = saved.ok ? saved.out : "";
+    if (trust === "") {
+      const fallback = yield* read("-r", '.defaultProjectTrust // "ask"', `${agent}/settings.json`);
+      trust = captured(`${fallback.stdout}${fallback.ok ? "" : "ask"}`);
+    }
+    yield* log(
+      ["true", "always"].includes(trust)
+        ? `  ok  Pi trusts ${top}, so desks load the extension`
+        : `  warning  Pi does not trust ${top} (${trust}): desks skip Entire's extension. Trust it with /trust in a Pi there`,
+    );
+    yield* log(
+      (yield* said(cli, ["auth", "status"], { ...BOUNDED, silent: true })).ok
+        ? "  ok  logged in to Entire"
+        : "  hint  not logged in to Entire; only trails need it (you run: entire login)",
+    );
+    yield* brain(git, jq, top);
+
+    const merged = yield* read("-s", "reduce .[] as $s ({}; . * $s)", ...files);
+    const settings = merged.ok ? merged.out : "{}";
+    const ask = (flag: string, filter: string) => jqOn(jq, [flag, filter], settings);
+    const is = (filter: string) => ask("-e", filter).pipe(Effect.map((ran) => ran.ok));
+    if (!(yield* is('.commit_linking == "always"'))) {
+      yield* log(
+        `  hint  commit_linking is ${(yield* ask("-r", '.commit_linking // "prompt"')).out}: a person's commit waits 15 s on Entire's prompt. Set "commit_linking": "always" in .entire/settings.json`,
+      );
+    }
+    if (!(yield* is(".telemetry != true"))) {
+      yield* log('  hint  telemetry is on, for everyone who clones. Set "telemetry": false in .entire/settings.json');
+    }
+    if (!(yield* is(".redaction.pii.enabled == true"))) {
+      yield* log(
+        "  hint  PII redaction is off: emails and phone numbers stay in transcripts. Set redaction.pii.enabled in .entire/settings.json",
+      );
+    }
+    if (yield* is(".strategy_options.push_sessions == false")) {
+      return yield* log("  ok  checkpoints stay in this clone (push_sessions: false)");
+    }
+    // Where checkpoints go, and its GitHub repo when it has one.
+    const [dest, slug] = (yield* is(".strategy_options.checkpoint_remote"))
+      ? yield* ask("-r", String.raw`.strategy_options.checkpoint_remote | "\(.provider):\(.repo)"`).pipe(
+          Effect.map((ran) => (ran.ok ? ran.out : "an unreadable checkpoint_remote")),
+          Effect.map((to) => [to, to.startsWith("github:") ? to.slice("github:".length) : ""] as const),
+        )
+      : yield* said(git, ["-C", top, "remote", "get-url", "origin"]).pipe(
+          Effect.map(({ out }) => [`origin (${out})`, githubSlug(out)] as const),
+        );
+    const seen = slug === "" ? "" : yield* visibility(slug);
+    yield* log(
+      seen === "PUBLIC"
+        ? `  warning  checkpoints (full agent transcripts) go to ${dest}, which is public. Set strategy_options.checkpoint_remote to a private repo, or push_sessions: false`
+        : seen === "PRIVATE" || seen === "INTERNAL"
+          ? `  ok  checkpoints go to ${dest}, which is ${seen.toLowerCase()}`
+          : `  unknown  checkpoints go to ${dest}; check that it is private before you push (they are full agent transcripts)`,
+    );
+  });
+
   // The person's choices: reported, not a failure.
   const conflicts = Effect.fn(function* (jq: string, keys: string, section: string, src: Buffer | undefined) {
     if (!(yield* regular(keys))) {
@@ -1699,9 +1922,12 @@ const sections = Effect.gen(function* () {
     yield* deskSecrets;
     yield* deskRestore;
     yield* todos;
+    if (paths.piAgent !== undefined) {
+      yield* entire(paths.piAgent);
+    }
   }
   yield* log(
-    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, desks, todos, " : ""}Entire, scratch, the temp dir, test slots and routines: not in this build yet`,
+    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, desks, todos, Entire, " : ""}scratch, the temp dir, test slots and routines: not in this build yet`,
   );
   return failures > 0;
 });

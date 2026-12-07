@@ -466,8 +466,8 @@ describe("doctor", () => {
       ),
     );
   });
-  const REST = "Entire, scratch, the temp dir, test slots and routines: not in this build yet";
-  const UNCHECKED = `  unchecked  the Herdr app, skills, bstack, desks, todos, ${REST}`;
+  const REST = "scratch, the temp dir, test slots and routines: not in this build yet";
+  const UNCHECKED = `  unchecked  the Herdr app, skills, bstack, desks, todos, Entire, ${REST}`;
   const POSIX_UNCHECKED = `  unchecked  ${REST}`;
   // doctor_bstack's Pi line for the healthy home, at the packaged minimum, and
   // for a pi older than _bstack_pi_version_ok's minimum.
@@ -4169,6 +4169,48 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     );
   }
 
+  // A todoHome whose git names REPO, an Entire repo with SETTINGS, the checkout
+  // doctor runs from, answers for its hooks folder, and fails any other
+  // question; and an entire whose `auth status` runs AUTH.
+  const entireHome = (settings: object, auth = ":") => {
+    const home = todoHome();
+    const repo = join(home.home, "repo");
+    mkdirSync(join(repo, ".entire"), { recursive: true });
+    writeFileSync(join(repo, ".entire/settings.json"), JSON.stringify(settings));
+    const says = `*--show-toplevel) echo "${repo}" ;; *hooks) echo "${repo}/hooks" ;; *) exit 1 ;;`;
+    writeFileSync(join(home.bin, "git"), `#!/bin/sh\ncase "$*" in ${says} esac\n`);
+    const entire = join(home.bin, "entire");
+    const script = `#!/bin/sh\ncase "$1" in version) echo 'Entire CLI 0.13.4' ;; *)\n${auth} ;;\nesac\n`;
+    writeFileSync(entire, script, { mode: 0o755 });
+    return { ...home, repo, entire };
+  };
+
+  posixOnly("in an Entire repo with no jq to read its settings, says it is off, as Bash does", () =>
+    Effect.gen(function* () {
+      const home = entireHome({});
+      rmSync(join(home.bin, "jq"));
+      const off = [`Entire (${home.repo}):`, "  ok  off here (enabled: false)", POSIX_UNCHECKED];
+      expect((yield* resumeRun(home)).lines.slice(-3)).toEqual(off);
+    }),
+  );
+
+  it.live.skipIf(process.platform === "win32")(
+    "gives an entire whose login check hangs and ignores TERM 10s, then kills it and what it started: not logged in",
+    () =>
+      Effect.gen(function* () {
+        const home = entireHome({ strategy_options: { push_sessions: false } }, HANG);
+        const started = Date.now();
+        const { lines, passed } = yield* resumeRun(home).pipe(Effect.provide(TestConsole.layer));
+        const login = lines.findIndex((line) => line.includes("logged in to Entire"));
+        expect(lines[login]).toBe("  hint  not logged in to Entire; only trails need it (you run: entire login)");
+        expect([lines.at(-2), passed]).toEqual(["  ok  checkpoints stay in this clone (push_sessions: false)", true]);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(10_000);
+        const left = readFileSync(`${home.entire}.pids`, "utf8").trim().split(" ").map(Number);
+        const gone = () => left.forEach((pid) => expect(() => process.kill(pid, 0)).toThrow());
+        yield* Effect.promise(() => vi.waitFor(gone, { timeout: 3000 }));
+      }),
+  );
+
   const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
   // A git whose rev-parse names its -C folder the checkout root at REVISION;
   // each run adds its argv to git.argv.
@@ -4239,7 +4281,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         const ran = yield* resumeRun(home, { BERCAIL_ROOT: root }, linux, raw);
         expect([ran.lines.slice(ran.lines.indexOf(LEAD_OK)), ran.passed]).toEqual([report, true]);
         expect(readFileSync(join(home.bin, "git.argv"), "utf8")).toBe(
-          `-C\n${root}\nrev-parse\n--is-inside-work-tree\n--show-prefix\nHEAD\n`,
+          `-C\n${root}\nrev-parse\n--is-inside-work-tree\n--show-prefix\nHEAD\nrev-parse\n--show-toplevel\n`,
         );
         // An earlier failure still fails doctor, the block the same.
         writeFileSync(join(home.home, ".zshrc"), "");
