@@ -127,7 +127,7 @@ const bareName = (s: string) => (/^[A-Za-z0-9_-]+$/.test(s) ? s : JSON.stringify
 
 // A value as jq's tojson writes it: a number as written (-0, digits past
 // 2^53), and DEL escaped in a string.
-const json = (v: TomlValue): string => {
+export const json = (v: TomlValue): string => {
   if (Array.isArray(v)) {
     return `[${v.map(json).join(",")}]`;
   }
