@@ -1,8 +1,7 @@
 #!/usr/bin/env bats
 # The compiled doctor (src/commands/doctor.ts) against bash's on the same host:
-# each section the port has prints what bash prints, line for line, up to
-# where the port stops and says so, and a client's whole doctor with its exit
-# status. Each case is its own HOME, and PATH holds
+# it prints what bash prints, line for line, with bash's exit status, a
+# client's doctor too. Each case is its own HOME, and PATH holds
 # only the stand-ins and the shell utilities bash needs, never the host's tools.
 
 setup() {
@@ -21,7 +20,7 @@ setup() {
   ln -s "$BATS_TEST_TMPDIR/bin/node" "$UTIL/node"
 }
 
-# The case that leaves a process holding a scratch folder or a test slot ends it here.
+# The case that leaves a process holding a scratch folder, a test slot or the routine loop's lock ends it here.
 teardown() {
   [[ -z "$HOLDER" ]] || kill "$HOLDER" 2>/dev/null || true
 }
@@ -45,18 +44,13 @@ runtime_block() {
     p { exit }'
 }
 
-# Compare what Bash prints, for the tree it runs for, before its Routines
-# header, the one check the port lacks (it prints only with a routine, so
-# often all of it; $(...) drops the blank line before it), with all but the
-# compiled doctor's last line, which says what it left out.
+# Compare all Bash prints, for the tree it runs for, and its exit status, with
+# the compiled doctor's.
 same_as_bash() {
-  local bash_out ported last
   bash_full="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
-  bash_out="$(awk '/^Routines \(/ { exit } { print }' <<<"$bash_full")"
   out="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
-  ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
-  assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
-  assert_contains "$last" "  unchecked  " "the compiled doctor says what it did not check"
+  assert_eq "$bash_full" "$out" "the compiled doctor prints what bash prints" || return
+  assert_eq "$bash_rc" "$rc" "the compiled doctor exits as bash does"
 }
 
 # The Hyprland line $1 on Linux; no other system checks the binding.
@@ -170,7 +164,10 @@ pi_defaults() (
   printf '%s\n' "$PI_APP_KEYS"
 )
 
-@test "a healthy host and a config.toml with problems print as bash prints them" {
+# A host where nothing is missing, its config.toml one with problems. It sets
+# dead and guard, the fallback's and the guard's records, and early and late,
+# the times in them.
+healthy_host() {
   local cmd
   for cmd in hc git bd fzf my-review; do tool "$cmd"; done
   # pi prints bstack's minimum for --version and lists the bridge's models.
@@ -204,7 +201,7 @@ SH
   installed_skills
   deployed_profile
   # The fallback's dead providers: the last appended per provider in the last day, by provider.
-  local dead="$XDG_STATE_HOME/bercail/fallback-dead.jsonl" early late
+  dead="$XDG_STATE_HOME/bercail/fallback-dead.jsonl"
   early="$(jq -nr 'now - 7200 | todate')" late="$(jq -nr 'now - 60 | todate')"
   mkdir -p "$(dirname "$dead")"
   {
@@ -214,7 +211,7 @@ SH
     printf '{"at":"%s","provider":"anthropic","model":"anthropic/c","reason":"no credits"}\n' "$late"
   } >"$dead"
   # The guard's week: warnings and refusals counted, every recent reason grouped.
-  local guard="$XDG_STATE_HOME/bercail/guard-warnings.jsonl"
+  guard="$XDG_STATE_HOME/bercail/guard-warnings.jsonl"
   {
     printf '{"at":"%s","kind":"refusal","reasons":["old"]}\nnot json\n' "$(jq -nr 'now - 604860 | todate')"
     printf '{"at":"%s","kind":"warning","reasons":["ran","lost track"]}\n' "$late"
@@ -242,6 +239,11 @@ push = "main"
 merge_style = "squash"
 [broken
 EOF
+}
+
+@test "a healthy host and a config.toml with problems print as bash prints them" {
+  local dead guard early late
+  healthy_host
   same_as_bash
   assert_eq 0 "$rc" "nothing missing passes"
   assert_contains "$out" "unknown  [git] \"~/Work/b\" = svn" "a [git] value that is no backend is named"
@@ -932,7 +934,7 @@ SH
         printf '{"at":"2026-12-06T10:00:00Z","root":"/tmp","days":2,"removed":3}\n' >"$record" ;;
     esac
     same_as_bash
-    assert_eq "${want[i]} unchecked" "$(awk '/^Scratch \(/ { p = 1 } p && NF { print $1 }' <<<"$out" | paste -sd ' ' -)" \
+    assert_eq "${want[i]}" "$(awk '/^Scratch \(/ { p = 1 } p && NF { print $1 }' <<<"$out" | paste -sd ' ' -)" \
       "step $i: the lines from Scratch's header on"
     assert_eq "$bash_rc" "$rc" "step $i: the compiled doctor's status is bash's"
   done
@@ -981,13 +983,14 @@ SH
       6) kill "$HOLDER" && { wait "$HOLDER" || true; } && HOLDER="" ;;
     esac
     same_as_bash
-    assert_eq "${want[i]:+${want[i]} unchecked}" "$(awk '/^Test slots/ { p = 1 } p && NF { print $1 }' <<<"$out" | paste -sd ' ' -)" \
+    assert_eq "${want[i]}" "$(awk '/^Test slots/ { p = 1 } p && NF { print $1 }' <<<"$out" | paste -sd ' ' -)" \
       "step $i: the lines from the Test slots header on"
     assert_eq "$bash_rc" "$rc" "step $i: the compiled doctor's status is bash's"
+    # The section is doctor's last: $(...) dropped its last line break.
     case "$i" in
-      1) assert_contains "$out" $'\nTest slots:\n  invalid  [tests] slots = 0 (a whole number above 0)\n' "the count is named as written" ;;
+      1) assert_contains "$out"$'\n' $'\nTest slots:\n  invalid  [tests] slots = 0 (a whole number above 0)\n' "the count is named as written" ;;
       2) assert_contains "$out" "; [tests] slots = 3):"$'\n  off  no flock here' "the header names the count" ;;
-      5) assert_contains "$out" $'\n  held  tests/run.sh in /w, pid 4242, since 10:00:00\n  waiting  tests/run.sh in /v, pid '"$$, waiting since 10:00:01"$'\n' \
+      5) assert_contains "$out"$'\n' $'\n  held  tests/run.sh in /w, pid 4242, since 10:00:00\n  waiting  tests/run.sh in /v, pid '"$$, waiting since 10:00:01"$'\n' \
         "the holder's line, then the waiter's" ;;
     esac
   done
@@ -998,7 +1001,59 @@ SH
   same_as_bash
   chmod 644 "$dir/wait.$$"
   assert_eq "$bash_rc" "$rc" "an unreadable waiter file: the compiled doctor's status is bash's"
-  assert_contains "$out" $'\n  ok  all free\n' "an unreadable waiter file has no line"
+  assert_contains "$out"$'\n' $'\n  ok  all free\n' "an unreadable waiter file has no line"
+}
+
+@test "routines print as bash prints them: none, valid and invalid ones, every built-in, no flock, the loop running or not and its last tick in the local zone, with bash's status" {
+  local i f bash_full bash_rc out rc dead guard early late dir="$XDG_STATE_HOME/bercail/routines" config="$HOME/.config/bercail/config.toml"
+  local head=$'[layout]\nreview = "my-review --flag"\n' loop="routine loop: not running (never ticked); the desk mod starts it while Herdr is open, or run bercail routine start"
+  local valid=$'[routine.morning]\ncommand = ["~/bin/check", "--json"]\nat = "Mon 08:00"\n[routine.deps]\nrun = "deps"\nevery = "2h"\n'
+  need flock
+  healthy_host
+  local -a builtins=("$ROOT"/lib/routine/*.sh)
+  # Each step's lines from the Routines header on, by their first word, and its status.
+  local -a want=("" "Routines missing missing ok ok" "Routines missing missing$(printf ' ok%.0s' "${builtins[@]}")"
+    "Routines missing invalid invalid invalid invalid invalid" "Routines missing ok ok" "Routines ok ok ok" "Routines ok ok ok"
+    "Routines missing ok ok")
+  local -a status=(0 1 1 1 1 0 0 1)
+  for i in "${!want[@]}"; do
+    case "$i" in
+      # No routine: no section, and nothing else is missing.
+      0) printf '%s' "$head" >"$config" ;;
+      # One at a time of day and one every so often, where there is no flock.
+      1) printf '%s' "$head$valid" >"$config" ;;
+      # Each built-in lib/routine/ has: the compiled doctor's list is Bash's.
+      2) { printf '%s' "$head" && for f in "${builtins[@]}"; do f="${f##*/}" &&
+        printf '[routine.%s]\nrun = "%s"\nevery = "1h"\n' "${f%.sh}" "${f%.sh}"; done; } >"$config" ;;
+      # flock, the true it runs, and no loop yet. Each entry is wrong its own way; a number prints as written.
+      3) ln -s "$(command -v flock)" "$BIN/flock" && ln -s "$(type -P true)" "$UTIL/true" && { printf '%s' "$head" &&
+        printf '[routine.%s]\n%s\n' '"bad name"' $'run = "deps"\nat = "08:00"' nope $'run = "nope"\nevery = "1h"' \
+          both $'run = "deps"\ncommand = ["x"]\nevery = "1h"' nolist $'command = "x"\nevery = "1h"' \
+          late $'run = "deps"\nevery = 12345678901234567890'; } >"$config" ;;
+      # The loop ticked and ended: its lock is there and nobody holds it. The tick prints in the local zone.
+      4) printf '%s' "$head$valid" >"$config" && mkdir -p "$dir" && : >"$dir/.loop.lock" &&
+        printf '{"at":1765000000}\n' >"$dir/tick.json" && export TZ=Asia/Kolkata ;;
+      # The loop runs: sleep, on the lock this shell took for it.
+      5) exec 9<"$dir/.loop.lock" && flock -n 9 && { sleep 300 <&9 9<&- & } && HOLDER=$! && exec 9<&- ;;
+      # A tick that is no time.
+      6) printf '{"at":"soon"}\n' >"$dir/tick.json" ;;
+      # The loop ends.
+      7) kill "$HOLDER" && { wait "$HOLDER" || true; } && HOLDER="" ;;
+    esac
+    same_as_bash
+    assert_eq "${want[i]}" "$(awk '/^Routines \(/ { p = 1 } p && NF { print $1 }' <<<"$out" | paste -sd ' ' -)" \
+      "step $i: the lines from the Routines header on"
+    assert_eq "${status[i]}" "$rc" "step $i: both doctors' status"
+    case "$i" in
+      1) assert_contains "$out" $'\n\nRoutines ([routine.<name>] in '"$config"$'):\n  missing  flock: no routine runs without it; install it (util-linux on Linux, brew install flock on macOS)\n  missing  '"$loop"$'\n  ok  routine morning: at Mon 08:00\n  ok  routine deps: every 2h' \
+        "the header, no flock, no loop, then each routine and when it runs" ;;
+      3) assert_contains "$out" $'\n  missing  '"$loop"$'\n  invalid  routine "bad name": a name is letters, digits, - and _, at most 64 of them\n  invalid  routine nope: no built-in nope (lib/routine/<name>.sh)\n  invalid  routine both: run and command are both set\n  invalid  routine nolist: command must be a list of strings, like ["~/bin/check", "--json"]\n  invalid  routine late: every must be <n>h or <n>d, at least 1h, not 12345678901234567890' \
+        "each invalid routine says what is wrong with it" ;;
+      4) assert_contains "$out" "  missing  routine loop: not running (last tick 2025-12-06 11:16); " "the last tick, in the local zone" ;;
+      5) assert_contains "$out" $'\n  ok  routine loop: running, last tick 2025-12-06 11:16\n' "the loop holds its lock" ;;
+      6) assert_contains "$out" $'\n  ok  routine loop: running, never ticked\n' "a tick that is no time is no tick" ;;
+    esac
+  done
 }
 
 @test "the first pi of a shell that never finishes: both doctors wait their 10 s, and the compiled one, on a terminal, gives its shell none and ends its job" {

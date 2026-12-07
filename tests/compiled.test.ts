@@ -3,12 +3,14 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   chmodSync,
   cpSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   renameSync,
@@ -30,7 +32,7 @@ import deps from "../lib/deps.json" with { type: "json" };
 import manifest from "../manifest.json" with { type: "json" };
 import { catalog, known } from "../src/bstack.ts";
 import { bercail } from "../src/cli.ts";
-import { bstackProfileFiles } from "../src/commands/doctor.ts";
+import { bstackProfileFiles, ROUTINE_BUILTINS, ROUTINE_ENTRIES } from "../src/commands/doctor.ts";
 import {
   AgentShell,
   Env,
@@ -452,9 +454,9 @@ describe("doctor", () => {
     }
     return start < 1 || lines[start - 1] !== "" ? lines : [...lines.slice(0, start - 1), ...lines.slice(end)];
   };
-  // Nor the scratch and temp dir sections a full POSIX doctor ends with, before
-  // its last line: the cases that read them go through `raw`. scratchNone is
-  // both, for a home with no scratch, no df and no sweep yet.
+  // Nor the scratch and temp dir sections a full POSIX doctor ends with: the
+  // cases that read them go through `raw`. scratchNone is both, for a home
+  // with no scratch, no df and no sweep yet.
   const SCRATCH = "Scratch (each agent's TMPDIR):";
   const NO_SWEEP = "  none  no sweep yet (each desk's start runs one; so does bercail scratch sweep)";
   const tempDir = (home: string) =>
@@ -463,7 +465,7 @@ describe("doctor", () => {
     ["", SCRATCH, `  ok  no leftover scratch in ${home}/scratch`, "", tempDir(home), NO_SWEEP] as const;
   const withoutScratch = (lines: ReadonlyArray<unknown>) => {
     const start = lines.indexOf(SCRATCH);
-    return start < 1 ? lines : [...lines.slice(0, start - 1), ...lines.slice(-1)];
+    return start < 1 ? lines : lines.slice(0, start - 1);
   };
   // doctor_desk_pi's one line, which the cases through run read without: the
   // shell gets the test's process environment, not its HOME, so none starts.
@@ -490,9 +492,9 @@ describe("doctor", () => {
       ),
     );
   });
-  const REST = "routines: not in this build yet";
-  const UNCHECKED = `  unchecked  the Herdr app, skills, bstack, desks, todos, Entire, scratch, the temp dir, test slots and ${REST}`;
-  const POSIX_UNCHECKED = `  unchecked  ${REST}`;
+  // The Windows build's last line. Linux and macOS check all of it.
+  const UNCHECKED =
+    "  unchecked  the Herdr app, skills, bstack, desks, todos, Entire, scratch, the temp dir, test slots and routines: not in this build yet";
   // doctor_bstack's Pi line for the healthy home, at the packaged minimum, and
   // for a pi older than _bstack_pi_version_ok's minimum.
   const PI_MIN = deps.find((dep) => dep.name === "pi")!.min!;
@@ -550,8 +552,8 @@ describe("doctor", () => {
     "unit-testing",
     "describe",
   ];
-  // Earlier checks still assert their own lines and the final unchecked notice,
-  // without the skills and the Pi lines after them.
+  // Earlier checks still assert their own lines, without the skills and the
+  // Pi lines after them.
   const preSkills = (lines: ReadonlyArray<unknown>) =>
     lines.filter(
       (line) =>
@@ -749,7 +751,7 @@ describe("doctor", () => {
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain(`  ok  wt (${bin}/wt)`);
       expect(lines).toContain(`  ok  hunk (${bin}/hunk) (configured review)`);
-      expect(preSkills(lines).slice(-8)).toEqual([
+      expect(preSkills(lines).slice(-7)).toEqual([
         "Integration:",
         `  ok  marker block in ${home}/.zshrc`,
         `  ok  ${home}/.config/bercail/config.toml (review=hunk diff)`,
@@ -757,7 +759,6 @@ describe("doctor", () => {
         LAYOUT_OK,
         MODS_OK,
         KEYS_OK,
-        POSIX_UNCHECKED,
       ]);
     }),
   );
@@ -820,13 +821,7 @@ describe("doctor", () => {
         const home = healthyHome();
         const line = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(preSkills(yield* TestConsole.logLines).slice(-5)).toEqual([
-          line,
-          LAYOUT_OK,
-          MODS_OK,
-          KEYS_OK,
-          POSIX_UNCHECKED,
-        ]);
+        expect(preSkills(yield* TestConsole.logLines).slice(-4)).toEqual([line, LAYOUT_OK, MODS_OK, KEYS_OK]);
         expect(exit._tag === "Failure").toBe(!line.startsWith("  ok  "));
       }),
     );
@@ -901,12 +896,7 @@ describe("doctor", () => {
         writeFileSync(home.helper, "");
         const mods = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(preSkills(yield* TestConsole.logLines).slice(-3 - mods.length)).toEqual([
-          LAYOUT_OK,
-          ...mods,
-          KEYS_OK,
-          POSIX_UNCHECKED,
-        ]);
+        expect(preSkills(yield* TestConsole.logLines).slice(-2 - mods.length)).toEqual([LAYOUT_OK, ...mods, KEYS_OK]);
         expect(exit._tag).toBe(mods[0] === MODS_OK ? "Success" : "Failure");
       }),
     );
@@ -924,10 +914,9 @@ describe("doctor", () => {
         chmodSync(join(clone, "bercail/mods/bercail-pane/follow.js"), 0);
         writeFileSync(join(home.share, "source-path"), clone);
         yield* Effect.flip(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([
+        expect(preSkills(yield* TestConsole.logLines).slice(-2)).toEqual([
           `  stale  Herdr mod file ${home.herdr}/mods/bercail-pane/follow.js (run: bercail update)`,
           KEYS_OK,
-          POSIX_UNCHECKED,
         ]);
       }),
   );
@@ -941,7 +930,7 @@ describe("doctor", () => {
       writeFileSync(helper, "");
       writeFileSync(join(bin, "jq"), '#!/bin/sh\n[ "$1" = -e ] || exit 0\necho true\necho noise >&2\nexit 1\n');
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
-      expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([MODS_OK, missingKeys(herdr), POSIX_UNCHECKED]);
+      expect(preSkills(yield* TestConsole.logLines).slice(-2)).toEqual([MODS_OK, missingKeys(herdr)]);
       expect(yield* TestConsole.errorLines).toEqual([]);
       expect(exit._tag).toBe("Failure");
     }),
@@ -971,12 +960,11 @@ describe("doctor", () => {
       writeFileSync(join(share, "source-path"), clone);
       const jq = conflictsJq(bin, String.raw`one\r\ntw\000o\n\npartial`);
       yield* run.pipe(Effect.provide(host(linux, env)));
-      expect(preSkills(yield* TestConsole.logLines).slice(-5)).toEqual([
+      expect(preSkills(yield* TestConsole.logLines).slice(-4)).toEqual([
         KEYS_OK,
         "  conflict  Herdr one\r",
         "  conflict  Herdr two",
         "  conflict  Herdr ",
-        POSIX_UNCHECKED,
       ]);
       expect(yield* TestConsole.errorLines).toEqual([]);
       expect(readFileSync(jq.stdin)).toEqual(Buffer.of(0xfe, 0x0a));
@@ -1031,11 +1019,7 @@ describe("doctor", () => {
         const stdin = arrange(home);
         yield* run.pipe(Effect.provide(host(linux, home.env)));
         const conflicts = stdin === undefined ? [] : ["  conflict  Herdr one"];
-        expect(preSkills(yield* TestConsole.logLines).slice(-2 - conflicts.length)).toEqual([
-          KEYS_OK,
-          ...conflicts,
-          POSIX_UNCHECKED,
-        ]);
+        expect(preSkills(yield* TestConsole.logLines).slice(-1 - conflicts.length)).toEqual([KEYS_OK, ...conflicts]);
         expect(existsSync(jq.stdin) ? readFileSync(jq.stdin, "utf8") : undefined).toBe(stdin);
       }),
     );
@@ -1050,7 +1034,7 @@ describe("doctor", () => {
       writeFileSync(join(share, "herdr-app/keys.json"), "saved");
       const jq = conflictsJq(bin, String.raw`one\n`, 1);
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
-      expect(preSkills(yield* TestConsole.logLines).slice(-2)).toEqual([missingKeys(herdr), POSIX_UNCHECKED]);
+      expect(preSkills(yield* TestConsole.logLines).slice(-1)).toEqual([missingKeys(herdr)]);
       expect(existsSync(jq.argv)).toBe(false);
     }),
   );
@@ -1082,12 +1066,11 @@ esac
           writeFileSync(join(pi, "keybindings.json"), "mine");
           const jq = shadowJq(bin, String.raw`one\r\ntw\000o\n\npartial`, { agent, mine: String.raw`{"a":1}\n\n` });
           const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...env, PI_CODING_AGENT_DIR: pi }))));
-          expect(preSkills(yield* TestConsole.logLines).slice(-5)).toEqual([
+          expect(preSkills(yield* TestConsole.logLines).slice(-4)).toEqual([
             agent === 0 ? KEYS_OK : missingKeys(herdr),
             "  shadowed  one\r",
             "  shadowed  two",
             "  shadowed  ",
-            POSIX_UNCHECKED,
           ]);
           expect(exit._tag).toBe(agent === 0 ? "Success" : "Failure");
           expect(yield* TestConsole.errorLines).toEqual([]);
@@ -1192,11 +1175,7 @@ esac
           if (helperOk) writeFileSync(home.helper, "");
           const seen = updates(home, CHANGELOG, "herdr-app 0.1.11\n", '{"last_run": "0.1.9", "presented": []}');
           const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-          expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([
-            KEYS_OK,
-            hint("0.1.11", "0.1.9"),
-            POSIX_UNCHECKED,
-          ]);
+          expect(preSkills(yield* TestConsole.logLines).slice(-2)).toEqual([KEYS_OK, hint("0.1.11", "0.1.9")]);
           expect(exit._tag).toBe(helperOk ? "Success" : "Failure");
           expect(yield* TestConsole.errorLines).toEqual([]);
           // herdr-app's partial stdout counts; its stdin is empty.
@@ -1263,8 +1242,8 @@ esac
         writeFileSync(home.helper, "");
         updates(home, cache, banner, notes);
         yield* run.pipe(Effect.provide(host(linux, home.env)));
-        expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual(
-          expected === undefined ? [MODS_OK, KEYS_OK, POSIX_UNCHECKED] : [KEYS_OK, expected, POSIX_UNCHECKED],
+        expect(preSkills(yield* TestConsole.logLines).slice(-2)).toEqual(
+          expected === undefined ? [MODS_OK, KEYS_OK] : [KEYS_OK, expected],
         );
       }),
     );
@@ -1305,12 +1284,11 @@ esac
         writeFileSync(join(home.bin, "herdr-app"), `#!/bin/sh\nprintf x >>"$0.calls"\ncat "$0.out"\nexit 3\n`);
         movedOn(home.herdr);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(preSkills(yield* TestConsole.logLines).slice(-5)).toEqual([
+        expect(preSkills(yield* TestConsole.logLines).slice(-4)).toEqual([
           hint("0.1.11", "0.1.9"),
           older("spaces", "0.1.9"),
           older("agents", "0.1.9"),
           older("pane", "0.1.9"),
-          POSIX_UNCHECKED,
         ]);
         // The missing herdr-layout.sh still fails doctor.
         expect(exit._tag).toBe("Failure");
@@ -1344,7 +1322,7 @@ esac
         const expected = update
           ? `  hint  bercail-spaces is bercail's copy of Herdr ${version}'s spaces mod and this Herdr is ${banner}; update Herdr`
           : lacks("spaces", "spaces", version);
-        const tail = sort ? [POSIX_UNCHECKED] : [piOld(PI_MIN), POSIX_UNCHECKED];
+        const tail = sort ? [] : [piOld(PI_MIN)];
         expect(preSkills(yield* TestConsole.logLines).slice(-2 - tail.length)).toEqual([KEYS_OK, expected, ...tail]);
       }),
     );
@@ -1437,8 +1415,8 @@ esac
         if (meta !== "") writeFileSync(join(home.herdr, "mods/bercail-spaces/mod.json"), meta);
         if (installed !== "") writeFileSync(join(home.herdr, "installed.json"), installed);
         yield* run.pipe(Effect.provide(host(linux, home.env)));
-        expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual(
-          expected === undefined ? [MODS_OK, KEYS_OK, POSIX_UNCHECKED] : [KEYS_OK, expected, POSIX_UNCHECKED],
+        expect(preSkills(yield* TestConsole.logLines).slice(-2)).toEqual(
+          expected === undefined ? [MODS_OK, KEYS_OK] : [KEYS_OK, expected],
         );
       }),
     );
@@ -1478,7 +1456,7 @@ esac
       updates(home, undefined, "herdr-app 0.1.9\n", undefined);
       movedOn(home.herdr);
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-      expect((yield* TestConsole.logLines).slice(-9 - 2 * SKILL_IDS.length)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-8 - 2 * SKILL_IDS.length)).toEqual([
         older("pane", "0.1.9"),
         ...SKILL_IDS.map(notCompared),
         ...SKILL_IDS.map((id) => notOurs(home.pi, id)),
@@ -1488,7 +1466,6 @@ esac
         EMPHASIS_OK,
         GUARD_OK,
         ...verdicts(),
-        POSIX_UNCHECKED,
       ]);
       expect(exit._tag).toBe("Success");
     }),
@@ -1555,7 +1532,7 @@ esac
         writeFileSync(home.helper, "");
         const lines = skillLines(home.skills, arrange(home));
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(canonical(yield* TestConsole.logLines).slice(-8 - SKILL_IDS.length)).toEqual([
+        expect(canonical(yield* TestConsole.logLines).slice(-7 - SKILL_IDS.length)).toEqual([
           ...lines,
           PI_OK,
           BRIDGE_OK,
@@ -1563,7 +1540,6 @@ esac
           EMPHASIS_OK,
           GUARD_OK,
           ...verdicts(),
-          POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(lines.some((line) => !line.startsWith("  ok  ")) ? "Failure" : "Success");
       }),
@@ -1693,7 +1669,7 @@ esac
         const differ = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-8 - SKILL_IDS.length)).toEqual([
+        expect(lines.slice(-7 - SKILL_IDS.length)).toEqual([
           ...SKILL_IDS.map((id) => differ[id] ?? notOurs(home.pi, id)),
           PI_OK,
           BRIDGE_OK,
@@ -1701,7 +1677,6 @@ esac
           EMPHASIS_OK,
           GUARD_OK,
           ...verdicts(),
-          POSIX_UNCHECKED,
         ]);
         // A missing link fails doctor beside any other failure; a warning does not.
         const failing = lines.some((line) => /^  (missing|stale)  /.test(String(line)));
@@ -1739,7 +1714,7 @@ esac
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const ids = statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
         // Every canonical skill before any of Pi's links.
-        expect((yield* TestConsole.logLines).slice(-8 - 2 * ids.length)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-7 - 2 * ids.length)).toEqual([
           ...ids.map((id) =>
             id === "statechart" ? `  missing  skill statechart at ${skills}/statechart` : notCompared(id),
           ),
@@ -1750,7 +1725,6 @@ esac
           EMPHASIS_OK,
           GUARD_OK,
           ...verdicts(),
-          POSIX_UNCHECKED,
         ]);
       }),
     );
@@ -1915,7 +1889,7 @@ esac
         const templates = existsSync(join(home.bin, "grep"))
           ? []
           : TEMPLATES.map((name) => yours(home.templates, name));
-        expect(lines.slice(-10 - templates.length)).toEqual([
+        expect(lines.slice(-9 - templates.length)).toEqual([
           ...(line === undefined ? [notOurs(home.pi, "unit-testing")] : []),
           notOurs(home.pi, "describe"),
           ...(line === undefined ? [] : [line]),
@@ -1926,7 +1900,6 @@ esac
           ...templates,
           GUARD_OK,
           ...verdicts(),
-          POSIX_UNCHECKED,
         ]);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
         expect(exit._tag).toBe(lines.includes("  missing  herdr-layout.sh") ? "Failure" : "Success");
@@ -2039,7 +2012,7 @@ esac
         arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const ok = line.startsWith("  ok  ");
-        expect((yield* TestConsole.logLines).slice(ok ? -9 : -8)).toEqual([
+        expect((yield* TestConsole.logLines).slice(ok ? -8 : -7)).toEqual([
           notOurs(home.pi, "describe"),
           line,
           BRIDGE_OK,
@@ -2047,7 +2020,6 @@ esac
           EMPHASIS_OK,
           GUARD_OK,
           ...verdicts(ok),
-          POSIX_UNCHECKED,
         ]);
         expect(exit._tag).toBe(ok ? "Success" : "Failure");
         // One --version run, for both the verdict and the line; an old Pi's bridge is still checked.
@@ -2065,7 +2037,7 @@ esac
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain("  missing  pi (the desk agent; mise use -g pi)");
-      expect(lines.slice(-2)).toEqual(["  missing  pi (bercail bstack setup)", POSIX_UNCHECKED]);
+      expect(lines.slice(-1)).toEqual(["  missing  pi (bercail bstack setup)"]);
       expect(exit._tag).toBe("Failure");
       expect(existsSync(join(home, "ran"))).toBe(false);
     }),
@@ -2076,14 +2048,13 @@ esac
       const full = healthyHome();
       writeFileSync(full.helper, "");
       yield* run.pipe(Effect.provide(host(macos, full.env)));
-      expect((yield* TestConsole.logLines).slice(-8)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-7)).toEqual([
         PI_OK,
         BRIDGE_OK,
         CLAUDE_NONE,
         EMPHASIS_OK,
         GUARD_OK,
         ...verdicts(),
-        POSIX_UNCHECKED,
       ]);
       const client = healthyHome();
       writeFileSync(join(client.share, "install-mode"), "client\n");
@@ -2210,14 +2181,13 @@ esac
         // Without jq no login is ready, and Pi is not asked.
         const jq = existsSync(join(home.bin, "jq"));
         const tail = jq ? verdicts(ok) : [NO_CLAUDE, ...NONE_READY];
-        expect(lines.slice(-6 - tail.length)).toEqual([
+        expect(lines.slice(-5 - tail.length)).toEqual([
           PI_OK,
           ok ? BRIDGE_OK : BRIDGE_MISSING,
           CLAUDE_NONE,
           EMPHASIS_OK,
           GUARD_OK,
           ...tail,
-          POSIX_UNCHECKED,
         ]);
         expect(lines.filter((line) => /secret|claude-opus/.test(String(line)))).toEqual([]);
         expect(exit._tag).toBe(ok && jq ? "Success" : "Failure");
@@ -2346,7 +2316,7 @@ esac
         const doctor = run.pipe(Effect.provideService(Env, stringEnv(vars)), Effect.provide(host(linux, home.env)));
         const exit = yield* Effect.exit(doctor);
         const lines = yield* earlier;
-        expect(lines.slice(-4)).toEqual([line, EMPHASIS_OK, GUARD_OK, POSIX_UNCHECKED]);
+        expect(lines.slice(-3)).toEqual([line, EMPHASIS_OK, GUARD_OK]);
         expect(lines.filter((text) => /synthetic|example\.invalid/.test(String(text)))).toEqual([]);
         expect(vars).toMatchObject({ ANTHROPIC_API_KEY: "synthetic-key", ANTHROPIC_AUTH_TOKEN: "" });
         expect(process.env.BERCAIL_CANARY).toBeUndefined();
@@ -2381,12 +2351,11 @@ esac
         pinned(home.home, PINS.replace(/^gpt.*\n/m, ""));
         yield* run.pipe(Effect.provideService(Env, stringEnv({ [key]: value })), Effect.provide(host(linux, home.env)));
         // Nor are the logins and models behind the verdicts.
-        expect((yield* TestConsole.logLines).slice(-5)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-4)).toEqual([
           CLAUDE_NONE,
           EMPHASIS_OK,
           GUARD_OK,
           "  unchecked  bstack logins and models: this environment cannot reach Pi unchanged",
-          POSIX_UNCHECKED,
         ]);
         expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(LISTED);
         expect(existsSync(join(home.home, "ran"))).toBe(false);
@@ -2481,7 +2450,7 @@ esac
         const { env = {}, lines } = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
         const all = yield* earlier;
-        expect(all.slice(-2 - lines.length)).toEqual([...lines, GUARD_OK, POSIX_UNCHECKED]);
+        expect(all.slice(-1 - lines.length)).toEqual([...lines, GUARD_OK]);
         expect(exit._tag).toBe(lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
       }),
     );
@@ -2499,13 +2468,12 @@ esac
         }
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         // Deployed, so only the models it cannot read are stale.
-        expect((yield* TestConsole.logLines).slice(-6)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-5)).toEqual([
           CLAUDE_NONE,
           EMPHASIS_OK,
           GUARD_OK,
           STALE_MODELS,
           ...verdicts(false),
-          POSIX_UNCHECKED,
         ]);
       }),
   );
@@ -2635,7 +2603,7 @@ esac
         const { env = {}, lines } = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
         const all = yield* earlier;
-        const tail = existsSync(join(home.bin, "pi")) ? [GUARD_OK, POSIX_UNCHECKED] : [POSIX_UNCHECKED];
+        const tail = existsSync(join(home.bin, "pi")) ? [GUARD_OK] : [];
         expect(all.slice(-tail.length - lines.length)).toEqual([...lines, ...tail]);
         expect(exit._tag).toBe(lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
         expect(all.filter((line) => /synthetic|fable/.test(String(line)))).toEqual([]);
@@ -2942,7 +2910,7 @@ esac
         }
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
         const all = yield* earlier;
-        expect(all.slice(-1 - lines.length)).toEqual([...lines, POSIX_UNCHECKED]);
+        expect(all.slice(all.length - lines.length)).toEqual(lines);
         expect(exit._tag).toBe(fails || lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
         expect(all.filter((line) => /synthetic|jq:/.test(String(line)))).toEqual([]);
         // The log's path goes to jq, never its records.
@@ -3040,7 +3008,7 @@ esac
         writeFileSync(join(home.share, "pi/models"), models);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const all = yield* TestConsole.logLines;
-        const tail = [EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), ...after, POSIX_UNCHECKED];
+        const tail = [EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), ...after];
         expect(all.slice(-tail.length)).toEqual(tail);
         expect(exit._tag).toBe(stale ? "Failure" : "Success");
         // Only the lead's line names a pin.
@@ -3106,7 +3074,7 @@ esac
         const lines = arrange(home);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const all = yield* earlier;
-        expect(all.slice(-1 - lines.length)).toEqual([...lines, POSIX_UNCHECKED]);
+        expect(all.slice(all.length - lines.length)).toEqual(lines);
         expect(exit._tag).toBe(lines.some((line) => /^  (missing|stale)  /.test(line)) ? "Failure" : "Success");
         expect(all.filter((line) => /synthetic/.test(String(line)))).toEqual([]);
       }),
@@ -3124,7 +3092,7 @@ esac
         writeFileSync(join(home.share, "pi/models"), MODELS);
         chmodSync(join(home.share, "pi/models"), 0);
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-3)).toEqual([STALE_MODELS, ...verdicts(false), POSIX_UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-2)).toEqual([STALE_MODELS, ...verdicts(false)]);
         expect(exit._tag).toBe("Failure");
       }),
   );
@@ -3331,7 +3299,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           // The lead's line, even past an earlier failure, unless bstack's own section failed.
           const local = stale || [...lines, ...verdicts].some((line) => /^  (missing|unknown)  /.test(line));
           const after = [...verdicts, ...(local ? [] : [`  ok  bstack (lead=${lead})`])];
-          const tail = [...lines, EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), ...after, POSIX_UNCHECKED];
+          const tail = [...lines, EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), ...after];
           expect(all.slice(-tail.length)).toEqual(tail);
           expect(exit._tag).toBe(local || fails ? "Failure" : "Success");
           // Each probe runs once, and no status, stderr or model but the lead's is shown or passed in argv.
@@ -3377,7 +3345,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         rmSync(join(home.share, "pi/models"));
         arrange(home.share);
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect((yield* TestConsole.logLines).slice(-4)).toEqual([EMPHASIS_OK, GUARD_OK, NO_CLAUDE, POSIX_UNCHECKED]);
+        expect((yield* TestConsole.logLines).slice(-3)).toEqual([EMPHASIS_OK, GUARD_OK, NO_CLAUDE]);
         expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(ASKED + auth("openai-codex"));
       }),
     );
@@ -3391,7 +3359,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain("  missing  jq");
-      expect(canonical(lines).at(-10)).toBe(`  missing  skill statechart at ${skills}/statechart`);
+      expect(canonical(lines).at(-9)).toBe(`  missing  skill statechart at ${skills}/statechart`);
     }),
   );
 
@@ -3415,11 +3383,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         writeFileSync(helper, "");
         arrange(bin);
         yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
-        expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([
-          MODS_OK,
-          missingKeys(herdr),
-          POSIX_UNCHECKED,
-        ]);
+        expect(preSkills(yield* TestConsole.logLines).slice(-2)).toEqual([MODS_OK, missingKeys(herdr)]);
       }),
     );
   }
@@ -3481,7 +3445,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       deployMods(join(home, "real/herdr"));
       symlinkSync(join(home, "real/inner"), join(home, "link"));
       yield* run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: `${home}/link/../herdr` })));
-      expect(preSkills(yield* TestConsole.logLines).slice(-4)).toEqual([LAYOUT_OK, MODS_OK, KEYS_OK, POSIX_UNCHECKED]);
+      expect(preSkills(yield* TestConsole.logLines).slice(-3)).toEqual([LAYOUT_OK, MODS_OK, KEYS_OK]);
     }),
   );
 
@@ -3771,7 +3735,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         // Its stdout's version counts even when it exits non-zero; stderr's never does.
         hcSays(hc, "hc v0.1.22\n", 3);
         const old = yield* resumeRun(home, {}, platform);
-        expect([old.lines.slice(-2), old.passed]).toEqual([[oldHc("0.1.22"), POSIX_UNCHECKED], true]);
+        expect([old.lines.slice(-1), old.passed]).toEqual([[oldHc("0.1.22")], true]);
         expect(readFileSync(`${hc}.argv`, "utf8")).toBe("--version\n");
         hcSays(hc, "hc 0.1.23\n");
         expect(yield* resumeRun(home, {}, platform)).toMatchObject({ warned: [], passed: true });
@@ -3954,14 +3918,13 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           const home = secretHome();
           home.configure(home.table(home.repo));
           const ok = yield* resumeRun(home, {}, platform);
-          expect([ok.lines.slice(-2), ok.passed]).toEqual([[secretOk(home.repo), POSIX_UNCHECKED], true]);
+          expect([ok.lines.slice(-1), ok.passed]).toEqual([[secretOk(home.repo)], true]);
           expect(readFileSync(`${home.shim}.argv`, "utf8")).toBe(`${home.secret}\nwhoami\n--format\njson\n`);
           writeFileSync(`${home.shim}.out`, `{"user_type":"HUMAN","email":"${TOKEN}"}\n`);
           const human = yield* resumeRun(home, {}, platform);
-          expect([human.lines.slice(-2), human.passed]).toEqual([
+          expect([human.lines.slice(-1), human.passed]).toEqual([
             [
               `  failing  desk secret for ${home.repo}: op whoami through the shim is not a service account (an expired or revoked token?)`,
-              POSIX_UNCHECKED,
             ],
             false,
           ]);
@@ -3977,12 +3940,12 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       const elsewhere = join(home.home, "elsewhere.toml");
       home.configure(home.table("~/work/repo", "~/secrets/repo.op"), elsewhere);
       const named = yield* resumeRun(home, { BERCAIL_CONFIG: elsewhere });
-      expect(named.lines.slice(-2)).toEqual([secretOk("~/work/repo"), POSIX_UNCHECKED]);
+      expect(named.lines.slice(-1)).toEqual([secretOk("~/work/repo")]);
       mkdirSync(join(home.home, "xdg/bercail"), { recursive: true });
       renameSync(elsewhere, join(home.home, "xdg/bercail/config.toml"));
       const xdg = yield* resumeRun(home, { XDG_CONFIG_HOME: join(home.home, "xdg") });
-      expect(xdg.lines.slice(-2)).toEqual([secretOk("~/work/repo"), POSIX_UNCHECKED]);
-      expect((yield* resumeRun(home)).lines.slice(-2)).toEqual([LEAD_OK, POSIX_UNCHECKED]);
+      expect(xdg.lines.slice(-1)).toEqual([secretOk("~/work/repo")]);
+      expect((yield* resumeRun(home)).lines.slice(-1)).toEqual([LEAD_OK]);
       // A link to the repo is the repo: the first table's file answers for both
       // names. A scope with a backslash is never the path bash looks up.
       const link = join(home.home, "work/link");
@@ -3990,7 +3953,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       const tables = [link, home.repo, link].map((scope, i) => home.table(scope, i === 0 ? home.secret : "/none"));
       home.configure(tables.join("") + home.table(String.raw`${home.home}/work\\repo`));
       const linked = yield* resumeRun(home);
-      expect(linked.lines.slice(-3)).toEqual([secretOk(link), secretOk(home.repo), POSIX_UNCHECKED]);
+      expect(linked.lines.slice(-2)).toEqual([secretOk(link), secretOk(home.repo)]);
     }),
   );
 
@@ -4065,7 +4028,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         home.configure(home.table(home.repo, file));
         const { lines, passed } = yield* resumeRun(home);
         const line = `  unusable  desk secret for ${home.repo}: ${problem(file)}. Its desks ask the 1Password app instead`;
-        expect([lines.slice(-2), passed]).toEqual([[line, POSIX_UNCHECKED], false]);
+        expect([lines.slice(-1), passed]).toEqual([[line], false]);
         expect(existsSync(`${home.shim}.argv`)).toBe(false);
       }),
     );
@@ -4102,7 +4065,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         '  unknown  todos mid: todo target "mid" names backend "trello", which bercail does not have (it has: basecamp)',
         todoOk("zeta"),
       ];
-      expect([lines.slice(-4), passed]).toEqual([[...todos, POSIX_UNCHECKED], true]);
+      expect([lines.slice(-3), passed]).toEqual([todos, true]);
       const asked = "auth status --json\ntodolists show 333 --in 222 --account 111 --json\n";
       expect(readFileSync(`${home.basecamp}.argv`, "utf8")).toBe(asked);
       expect(lines.join("\n")).not.toContain(BC_TOKEN);
@@ -4115,11 +4078,11 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       home.targets({ home: home.list });
       const named = join(home.home, "my basecamp");
       writeFileSync(named, `#!/bin/sh\necho "$1" >>"$0.argv"\nexec "${home.basecamp}" "$@"\n`, { mode: 0o755 });
-      expect((yield* resumeRun(home, { BASECAMP_BIN: named })).lines.at(-2)).toBe(todoOk("home"));
+      expect((yield* resumeRun(home, { BASECAMP_BIN: named })).lines.at(-1)).toBe(todoOk("home"));
       expect(readFileSync(`${named}.argv`, "utf8")).toBe("auth\ntodolists\n");
       const missing = "the basecamp CLI is not installed (https://github.com/basecamp/basecamp-cli)";
       const gone = yield* resumeRun(home, { BASECAMP_BIN: "basecamp-none" });
-      expect(gone.lines.at(-2)).toBe(`  missing  todos home: basecamp, ${missing}`);
+      expect(gone.lines.at(-1)).toBe(`  missing  todos home: basecamp, ${missing}`);
     }),
   );
 
@@ -4141,7 +4104,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         home.says("todolists", script);
         const { lines, passed } = yield* resumeRun(home);
         const line = `  unreachable  todos home: basecamp, logged in, but to-do list 333 does not answer: basecamp todolists show failed: ${why}`;
-        expect([lines.slice(-2), passed]).toEqual([[line, POSIX_UNCHECKED], true]);
+        expect([lines.slice(-1), passed]).toEqual([[line], true]);
       }
     }),
   );
@@ -4184,7 +4147,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           const started = Date.now();
           const { lines, passed } = yield* resumeRun(home).pipe(Effect.provide(TestConsole.layer));
           const line = "  --  todos home: basecamp, did not answer within 15s";
-          expect([lines.slice(-2), passed]).toEqual([[line, POSIX_UNCHECKED], true]);
+          expect([lines.slice(-1), passed]).toEqual([[line], true]);
           expect(Date.now() - started).toBeGreaterThanOrEqual(15_000);
           const left = readFileSync(pids, "utf8").trim().split(" ").map(Number);
           const gone = () => left.forEach((pid) => expect(() => process.kill(pid, 0)).toThrow());
@@ -4213,8 +4176,8 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     Effect.gen(function* () {
       const home = entireHome({});
       rmSync(join(home.bin, "jq"));
-      const off = [`Entire (${home.repo}):`, "  ok  off here (enabled: false)", POSIX_UNCHECKED];
-      expect((yield* resumeRun(home)).lines.slice(-3)).toEqual(off);
+      const off = [`Entire (${home.repo}):`, "  ok  off here (enabled: false)"];
+      expect((yield* resumeRun(home)).lines.slice(-2)).toEqual(off);
     }),
   );
 
@@ -4229,7 +4192,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       // No ps here: no run is alive. spawn returns once the holder is sleep.
       const holder = spawn("sleep", ["300"], { env: { TMPDIR: dir }, stdio: "ignore" });
       const section = (platform: Platform["Service"]) =>
-        resumeRun(home, {}, platform, raw).pipe(Effect.map(({ lines }) => lines.slice(lines.indexOf(SCRATCH) + 1, -4)));
+        resumeRun(home, {}, platform, raw).pipe(Effect.map(({ lines }) => lines.slice(lines.indexOf(SCRATCH) + 1, -3)));
       const leftover = [`  leftover  ${dir} (8.0K; bercail scratch sweep removes it)`];
       return Effect.gen(function* () {
         expect(readFileSync(`/proc/${holder.pid}/environ`, "latin1")).toBe(`TMPDIR=${dir}\0`);
@@ -4274,11 +4237,17 @@ openai-codex gpt-6.11-astra 1 1 yes`;
             writeFileSync(join(home.bin, "numfmt"), '#!/bin/sh\necho "[$3]"\n', { mode: 0o755 });
           }
           const { lines } = yield* resumeRun(home, {}, linux, raw);
-          expect(lines.slice(lines.indexOf(tempDir(home.home)) + 1, -1)).toEqual(expected);
+          expect(lines.slice(lines.indexOf(tempDir(home.home)) + 1)).toEqual(expected);
         }
         expect(readFileSync(`${df}.argv`, "utf8")).toBe(`-k --output=used,size ${home.home}/system-tmp\n`);
       }),
   );
+
+  // A doctor's lines from the section whose header starts with HEADER on: none without it.
+  const from = (lines: ReadonlyArray<string>, header: string) => {
+    const start = lines.findIndex((line) => line.startsWith(header));
+    return start < 0 ? [] : lines.slice(start);
+  };
 
   posixOnly(
     "test slots: flock is asked of each slot file alone, a live waiter prints with no kill program, and a dead one's file prints nothing and stays",
@@ -4298,14 +4267,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           writeFileSync(join(dir, name), `${name}'s line\n`);
         }
         const section = (env: Record<string, string> = {}) =>
-          resumeRun(home, env, linux, raw).pipe(
-            Effect.map(({ lines }) =>
-              lines.slice(
-                lines.findIndex((line) => line.startsWith("Test slots")),
-                -1,
-              ),
-            ),
-          );
+          resumeRun(home, env, linux, raw).pipe(Effect.map(({ lines }) => from(lines, "Test slots")));
         const held = [
           "Test slots (tests/run.sh and the verify-bercail run each take one; [tests] slots = 2):",
           "  held  slot.1's line",
@@ -4322,6 +4284,90 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       }),
   );
 
+  posixOnly(
+    "routines: the loop's last tick is what Bash's printf reads of tick.json's at, in the local zone, and no flock or no running loop fails",
+    () =>
+      Effect.gen(function* () {
+        const home = todoHome();
+        const config = join(home.home, ".config/bercail/config.toml");
+        const dir = join(home.home, ".local/state/bercail/routines");
+        const [lock, tick, flock] = [join(dir, ".loop.lock"), join(dir, "tick.json"), join(home.bin, "flock")];
+        appendFileSync(config, '[routine.a]\nrun = "deps"\nevery = "1h"\n');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(lock, "");
+        // flock's stand-in reaches no real lock: the loop holds its own while flock.held is there.
+        writeFileSync(flock, '#!/bin/sh\necho "$*" >>"$0.argv"\n[ ! -e "$0.held" ]\n', { mode: 0o755 });
+        writeFileSync(`${flock}.held`, "");
+        const section = resumeRun(home, {}, linux, raw).pipe(
+          Effect.map(({ lines, passed }) => [from(lines, "Routines ("), passed] as const),
+        );
+        const header = `Routines ([routine.<name>] in ${config}):`;
+        const routine = "  ok  routine a: every 1h";
+        const stopped = (last: string) =>
+          `  missing  routine loop: not running (${last}); the desk mod starts it while Herdr is open, or run bercail routine start`;
+        yield* TestClock.setTime(86_400_000);
+        // What Bash 5.3 prints for each, with TZ=UTC: strtoimax's base 0 after
+        // white space, a quote's next character, -1 and -2 as now, the epoch for
+        // a time localtime cannot hold; no tick for no number or one past 64 bits.
+        for (const [at, last] of [
+          [1765000000, "last tick 2025-12-06 05:46"],
+          [" +1765000000", "last tick 2025-12-06 05:46"],
+          [-62167219201, "last tick -1-12-31 23:59"],
+          [253402300800, "last tick 10000-01-01 00:00"],
+          ["0x3c", "last tick 1970-01-01 00:01"],
+          ["010", "last tick 1970-01-01 00:00"],
+          ["'A", "last tick 1970-01-01 00:01"],
+          [-1, "last tick 1970-01-02 00:00"],
+          ["-2", "last tick 1970-01-02 00:00"],
+          ["9223372036854775807", "last tick 1970-01-01 00:00"],
+          ["9223372036854775808", "never ticked"],
+          ["08", "never ticked"],
+          ["12 ", "never ticked"],
+          [1.5, "never ticked"],
+          ["soon", "never ticked"],
+          [true, "never ticked"],
+          [[1765000000], "never ticked"],
+          [false, "never ticked"],
+          ["", "never ticked"],
+        ] as const) {
+          writeFileSync(tick, JSON.stringify({ at }));
+          expect(yield* section, JSON.stringify(at)).toEqual([
+            [header, `  ok  routine loop: running, ${last}`, routine],
+            true,
+          ]);
+        }
+        vi.stubEnv("TZ", "Asia/Kolkata");
+        writeFileSync(tick, '{"at":1765000000}');
+        expect((yield* section)[0][1]).toBe("  ok  routine loop: running, last tick 2025-12-06 11:16");
+        vi.stubEnv("TZ", "UTC");
+        // No tick.json, and a lock nobody holds: the loop is not running, and doctor fails.
+        rmSync(tick);
+        rmSync(`${flock}.held`);
+        expect(yield* section).toEqual([[header, stopped("never ticked"), routine], false]);
+        const asked = readFileSync(`${flock}.argv`, "utf8");
+        expect(asked.split("\n").slice(-2)).toEqual([`-n ${lock} true`, ""]);
+        // No lock: flock is not asked. No flock: no routine runs.
+        writeFileSync(`${flock}.held`, "");
+        rmSync(lock);
+        expect(yield* section).toEqual([[header, stopped("never ticked"), routine], false]);
+        expect(readFileSync(`${flock}.argv`, "utf8")).toBe(asked);
+        rmSync(flock);
+        const none =
+          "  missing  flock: no routine runs without it; install it (util-linux on Linux, brew install flock on macOS)";
+        expect(yield* section).toEqual([[header, none, stopped("never ticked"), routine], false]);
+      }),
+  );
+
+  it("carries lib/routine/'s built-ins and lib/routine.sh's jq program for the entries", () => {
+    const lib = join(import.meta.dirname, "../lib");
+    const names = readdirSync(join(lib, "routine")).filter((name) => name.endsWith(".sh"));
+    expect(ROUTINE_BUILTINS).toEqual(names.map((name) => name.slice(0, -3)).sort());
+    // The repo's bytes: a Windows checkout writes CRLF, and a template literal reads as LF.
+    expect(readFileSync(join(lib, "routine.sh"), "utf8").replaceAll("\r\n", "\n")).toContain(
+      `jq -sc --arg builtins "$(routine_builtins)" '${ROUTINE_ENTRIES}'\n`,
+    );
+  });
+
   it.live.skipIf(process.platform === "win32")(
     "gives an entire whose login check hangs and ignores TERM 10s, then kills it and what it started: not logged in",
     () =>
@@ -4331,7 +4377,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         const { lines, passed } = yield* resumeRun(home).pipe(Effect.provide(TestConsole.layer));
         const login = lines.findIndex((line) => line.includes("logged in to Entire"));
         expect(lines[login]).toBe("  hint  not logged in to Entire; only trails need it (you run: entire login)");
-        expect([lines.at(-2), passed]).toEqual(["  ok  checkpoints stay in this clone (push_sessions: false)", true]);
+        expect([lines.at(-1), passed]).toEqual(["  ok  checkpoints stay in this clone (push_sessions: false)", true]);
         expect(Date.now() - started).toBeGreaterThanOrEqual(10_000);
         const left = readFileSync(`${home.entire}.pids`, "utf8").trim().split(" ").map(Number);
         const gone = () => left.forEach((pid) => expect(() => process.kill(pid, 0)).toThrow());
@@ -4405,7 +4451,6 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           "  loaded  t9 generation=UNKNOWN guard=UNKNOWN",
           oldHc("0.1.22"),
           ...scratchNone(home.home),
-          POSIX_UNCHECKED,
         ];
         const ran = yield* resumeRun(home, { BERCAIL_ROOT: root }, linux, raw);
         expect([ran.lines.slice(ran.lines.indexOf(LEAD_OK)), ran.passed]).toEqual([report, true]);
@@ -4424,12 +4469,11 @@ openai-codex gpt-6.11-astra 1 1 yes`;
             JSON.stringify({ ...live, desk, generation: ["secret-canary"], guard_generation: { s: "secret-canary" } }),
           );
           const hostile = yield* resumeRun(home, { BERCAIL_ROOT: root }, linux, raw);
-          expect(hostile.lines.slice(-10)).toEqual([
+          expect(hostile.lines.slice(-9)).toEqual([
             "  loaded  UNKNOWN generation=UNKNOWN guard=UNKNOWN",
             "  loaded  t9 generation=UNKNOWN guard=UNKNOWN",
             oldHc("0.1.22"),
             ...scratchNone(home.home),
-            POSIX_UNCHECKED,
           ]);
           expect(hostile.lines.join("\n")).not.toMatch(/secret-canary|forged/);
           expect(hostile.passed).toBe(true);
@@ -4444,7 +4488,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       hcSays(join(home.bin, "hc"), "hc 0.1.22\n");
       const state = join(home.home, ".local/state/bercail");
       mkdirSync(state, { recursive: true });
-      const hc = [oldHc("0.1.22"), ...scratchNone(home.home), POSIX_UNCHECKED];
+      const hc = [oldHc("0.1.22"), ...scratchNone(home.home)];
       const tail = [LEAD_OK, UNREACHED, "", RUNTIME, UNAVAILABLE, ...hc];
       // A failure: the runtime folder is a file.
       writeFileSync(join(state, "runtime"), "not a folder\n");
@@ -4845,7 +4889,8 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       const dir = mkdtempSync(join(process.env.HOME!, "doctor-"));
       const env = { HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PATH: dir, Path: dir };
       const platform = yield* detect();
-      const failed = yield* Effect.flip(run.pipe(Effect.provide(host(platform, env))));
+      // Whole, through raw: on Linux and macOS its last line is the temp dir's.
+      const failed = yield* Effect.flip(raw.pipe(Effect.provide(host(platform, env))));
       expect(failed).toMatchObject({ _tag: "DoctorFailed" });
       const lines = yield* TestConsole.logLines;
       expect(lines.slice(0, 3)).toEqual([
@@ -4854,7 +4899,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         expect.stringMatching(new RegExp(`^Platform: ${platform.os}/`)),
       ]);
       expect(lines).toContain("  missing  git");
-      expect(lines.at(-1)).toBe(platform.os === "windows" ? UNCHECKED : POSIX_UNCHECKED);
+      expect(lines.at(-1)).toBe(platform.os === "windows" ? UNCHECKED : NO_SWEEP);
     }),
   );
 });
