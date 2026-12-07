@@ -1,7 +1,7 @@
 // bercail doctor, as bin/bercail's cmd_doctor prints it, section by section.
-// Ported through doctor_scratch_tmp on Linux and macOS, where doctor_test_slots
-// and doctor_routines are still Bash's alone; a client install whole there, and
-// config.toml on Windows. bin/bercail still runs Bash's doctor.
+// Ported through doctor_test_slots on Linux and macOS, where doctor_routines is
+// still Bash's alone; a client install whole there, and config.toml on Windows.
+// bin/bercail still runs Bash's doctor.
 import { isUtf8 } from "node:buffer";
 import { Cause, Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
@@ -1701,6 +1701,9 @@ const sections = Effect.gen(function* () {
     }
   });
 
+  // ${XDG_STATE_HOME:-$HOME/.local/state}, where the sweep's record and the test slots are.
+  const stateHome = Effect.map(variable("XDG_STATE_HOME"), (dir) => dir ?? `${paths.home}/.local/state`);
+
   // doctor_scratch_tmp: the temp dir's use against its size, as df and numfmt
   // give them, and the last sweep of it, as jq reads its record.
   const scratchTmp = Effect.gen(function* () {
@@ -1730,11 +1733,11 @@ const sections = Effect.gen(function* () {
       );
     }
     const jq = yield* found("jq");
-    const state = (yield* variable("XDG_STATE_HOME")) ?? `${paths.home}/.local/state`;
     const record =
       jq === undefined
         ? ""
-        : (yield* jqOn(jq, ["-r", "[.at, .removed, .days] | @tsv", `${state}/bercail/tmp-sweep.json`])).stdout;
+        : (yield* jqOn(jq, ["-r", "[.at, .removed, .days] | @tsv", `${yield* stateHome}/bercail/tmp-sweep.json`]))
+            .stdout;
     // IFS=$'\t' read -r at removed days on its first line, when a line break
     // ends it: a run of tabs one separator, days taking the rest.
     const last = /^\t*([^\t\n]*)\t*([^\t\n]*)\t*([^\n]*?)\t*\n/.exec(record.replaceAll("\0", ""));
@@ -1743,6 +1746,68 @@ const sections = Effect.gen(function* () {
         ? `  ok  last sweep ${last[1]}: removed ${last[2]} entries older than ${last[3]} days`
         : "  none  no sweep yet (each desk's start runs one; so does bercail scratch sweep)",
     );
+  });
+
+  // doctor_test_slots: who holds a test slot and who waits for one, once a
+  // test run here made the folder. A waiter is one whose pid kill -0 finds,
+  // as Bash's builtin finds it. Bash's slot_waiters removes a dead waiter's
+  // file; this doctor removes nothing.
+  const testSlots = Effect.gen(function* () {
+    const dir = `${yield* stateHome}/bercail/test-slots`;
+    const made = yield* fs.stat(dir).pipe(
+      Effect.map((info) => info.type === "Directory"),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!made) {
+      return;
+    }
+    yield* log("");
+    const count = Option.isSome(user.records) ? (configValue(user.records.value, ["tests"], "slots") ?? "2") : "2";
+    if (!/^[1-9][0-9]*$/.test(count)) {
+      yield* log("Test slots:");
+      return yield* log(`  invalid  [tests] slots = ${count} (a whole number above 0)`);
+    }
+    yield* log(`Test slots (tests/run.sh and the verify-bercail run each take one; [tests] slots = ${count}):`);
+    const flock = yield* found("flock");
+    const processes = yield* Processes;
+    if (flock === undefined) {
+      return yield* log("  off  no flock here, so test runs do not wait for one another");
+    }
+    // flock -n -s -E 75 FILE true: 75 when another holds it.
+    const held = (file: string) =>
+      proc.run(flock, ["-n", "-s", "-E", "75", file, "true"]).pipe(
+        Effect.map((ran) => ran.exitCode === 75),
+        Effect.orElseSucceed(() => false),
+      );
+    // $(slot_holders) and $(slot_waiters): each file's bytes, in the glob's order.
+    const shown = { held: "", waiting: "" };
+    for (const name of (yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed((): Array<string> => []))).sort()) {
+      const file = `${dir}/${name}`;
+      const pid = name.slice(name.lastIndexOf(".") + 1);
+      const word = name.startsWith("slot.") ? "held" : name.startsWith("wait.") ? "waiting" : undefined;
+      if (word === undefined || !(yield* regular(file))) {
+        continue;
+      }
+      const live =
+        word === "held"
+          ? yield* held(file)
+          : /^[0-9]+$/.test(pid) && (yield* processes.alive(Number(pid)).pipe(Effect.orElseSucceed(() => false)));
+      if (live) {
+        shown[word] += yield* fs.readFile(file).pipe(
+          Effect.map((bytes) => Buffer.from(bytes).toString("latin1")),
+          Effect.orElseSucceed(() => ""),
+        );
+      }
+    }
+    if (captured(shown.held + shown.waiting) === "") {
+      return yield* log("  ok  all free");
+    }
+    for (const word of ["held", "waiting"] as const) {
+      const text = captured(shown[word]);
+      for (const line of text === "" ? [] : text.split("\n")) {
+        yield* logBytes(`  ${word}  `, Buffer.from(line, "latin1"));
+      }
+    }
   });
 
   // The person's choices: reported, not a failure.
@@ -2025,9 +2090,10 @@ const sections = Effect.gen(function* () {
     }
     yield* scratch;
     yield* scratchTmp;
+    yield* testSlots;
   }
   yield* log(
-    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, desks, todos, Entire, scratch, the temp dir, " : ""}test slots and routines: not in this build yet`,
+    `  unchecked  ${paths.herdrApp === undefined ? "the Herdr app, " : ""}${paths.agentSkills === undefined ? "skills, bstack, desks, todos, Entire, scratch, the temp dir, test slots and " : ""}routines: not in this build yet`,
   );
   return failures > 0;
 });

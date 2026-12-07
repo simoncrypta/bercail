@@ -148,7 +148,8 @@ doctor_test_slots() {
     log "  off  no flock here, so test runs do not wait for one another"
     return 0
   fi
-  holders="$(slot_holders)" waiters="$(slot_waiters)"
+  # A file it cannot read fails cat; doctor goes on without its line.
+  holders="$(slot_holders)" waiters="$(slot_waiters)" || true
   [[ -n "$holders$waiters" ]] || { log "  ok  all free"; return 0; }
   [[ -z "$holders" ]] || while IFS= read -r line; do log "  held  $line"; done <<<"$holders"
   [[ -z "$waiters" ]] || while IFS= read -r line; do log "  waiting  $line"; done <<<"$waiters"

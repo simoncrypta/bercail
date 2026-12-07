@@ -1,5 +1,6 @@
 import { Effect, FileSystem, Layer, Option } from "effect";
 import { Processes } from "../capabilities.ts";
+import { alive } from "../posix/alive.ts";
 
 // /proc/<pid>/stat's fields after the command, whose name may hold spaces and
 // parentheses: the state is field 3, so field n is at n - 3.
@@ -35,6 +36,7 @@ export const ProcessesLinux = Layer.effect(
           }
           return false;
         }).pipe(Effect.orElseSucceed(() => false)),
+      alive,
     });
   }),
 );

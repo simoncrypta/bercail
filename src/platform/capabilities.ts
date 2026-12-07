@@ -163,6 +163,8 @@ export class Processes extends Context.Service<
     // Whether a process of this user's, other than this one, has ENTRY
     // (NAME=value) in its environment. Never where there is no /proc.
     inEnvironment(entry: string): Effect.Effect<boolean, Unsupported>;
+    // kill -0 PID's verdict: this process may signal it.
+    alive(pid: number): Effect.Effect<boolean, Unsupported>;
   }
 >()("bercail/Processes") {}
 

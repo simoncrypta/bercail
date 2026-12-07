@@ -490,8 +490,8 @@ describe("doctor", () => {
       ),
     );
   });
-  const REST = "test slots and routines: not in this build yet";
-  const UNCHECKED = `  unchecked  the Herdr app, skills, bstack, desks, todos, Entire, scratch, the temp dir, ${REST}`;
+  const REST = "routines: not in this build yet";
+  const UNCHECKED = `  unchecked  the Herdr app, skills, bstack, desks, todos, Entire, scratch, the temp dir, test slots and ${REST}`;
   const POSIX_UNCHECKED = `  unchecked  ${REST}`;
   // doctor_bstack's Pi line for the healthy home, at the packaged minimum, and
   // for a pi older than _bstack_pi_version_ok's minimum.
@@ -4277,6 +4277,48 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           expect(lines.slice(lines.indexOf(tempDir(home.home)) + 1, -1)).toEqual(expected);
         }
         expect(readFileSync(`${df}.argv`, "utf8")).toBe(`-k --output=used,size ${home.home}/system-tmp\n`);
+      }),
+  );
+
+  posixOnly(
+    "test slots: flock is asked of each slot file alone, a live waiter prints with no kill program, and a dead one's file prints nothing and stays",
+    () =>
+      Effect.gen(function* () {
+        const home = todoHome();
+        const dir = join(home.home, ".local/state/bercail/test-slots");
+        const flock = join(home.bin, "flock");
+        // flock holds only slot.1, a stand-in that reaches no real lock. The live
+        // waiter is this test's process; no pid is that high.
+        const [live, dead] = [`wait.${process.pid}`, "wait.99999999"];
+        writeFileSync(flock, '#!/bin/sh\necho "$*" >>"$0.argv"\ncase "$5" in */slot.1) exit 75 ;; esac\n', {
+          mode: 0o755,
+        });
+        mkdirSync(join(dir, "slot.3"), { recursive: true });
+        for (const name of ["slot.1", "slot.2", live, dead, "wait.x"]) {
+          writeFileSync(join(dir, name), `${name}'s line\n`);
+        }
+        const section = (env: Record<string, string> = {}) =>
+          resumeRun(home, env, linux, raw).pipe(
+            Effect.map(({ lines }) =>
+              lines.slice(
+                lines.findIndex((line) => line.startsWith("Test slots")),
+                -1,
+              ),
+            ),
+          );
+        const held = [
+          "Test slots (tests/run.sh and the verify-bercail run each take one; [tests] slots = 2):",
+          "  held  slot.1's line",
+        ];
+        expect(yield* section()).toEqual([...held, `  waiting  ${live}'s line`]);
+        expect(readFileSync(`${flock}.argv`, "utf8")).toBe(
+          `-n -s -E 75 ${dir}/slot.1 true\n-n -s -E 75 ${dir}/slot.2 true\n`,
+        );
+        expect([dead, "wait.x"].map((name) => existsSync(join(dir, name)))).toEqual([true, true]);
+        // A section that only reports: a healthy home with it still passes.
+        expect((yield* resumeRun(home)).passed).toBe(true);
+        // The folder is XDG_STATE_HOME's when that is set: none there, no section.
+        expect(yield* section({ XDG_STATE_HOME: join(home.home, "elsewhere") })).toEqual([]);
       }),
   );
 

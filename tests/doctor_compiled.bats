@@ -21,7 +21,7 @@ setup() {
   ln -s "$BATS_TEST_TMPDIR/bin/node" "$UTIL/node"
 }
 
-# The case that leaves a process holding a scratch folder ends it here.
+# The case that leaves a process holding a scratch folder or a test slot ends it here.
 teardown() {
   [[ -z "$HOLDER" ]] || kill "$HOLDER" 2>/dev/null || true
 }
@@ -45,15 +45,14 @@ runtime_block() {
     p { exit }'
 }
 
-# Compare what Bash prints, for the tree it runs for, before its Test slots or
-# Routines header, the first check the port lacks (each prints only with a
-# slots folder or a routine, so often all of it; $(...) drops the blank line
-# before one), with all but the compiled doctor's last line, which says what
-# it left out.
+# Compare what Bash prints, for the tree it runs for, before its Routines
+# header, the one check the port lacks (it prints only with a routine, so
+# often all of it; $(...) drops the blank line before it), with all but the
+# compiled doctor's last line, which says what it left out.
 same_as_bash() {
   local bash_out ported last
   bash_full="$(PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
-  bash_out="$(awk '/^(Test slots|Routines \()/ { exit } { print }' <<<"$bash_full")"
+  bash_out="$(awk '/^Routines \(/ { exit } { print }' <<<"$bash_full")"
   out="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   ported="$(head -n -1 <<<"$out")" last="$(tail -n 1 <<<"$out")"
   assert_eq "$bash_out" "$ported" "the compiled doctor prints what bash prints" || return
@@ -955,6 +954,51 @@ SH
   same_as_bash
   assert_contains "$out" "  high  80K used of 100K (80%); " "padded numbers are decimal"
   assert_eq "$bash_rc" "$rc" "padded df numbers: the compiled doctor's status is bash's"
+}
+
+@test "test slots print as bash prints them: no folder, an invalid count, no flock, all free, a held slot and a waiter, with bash's status" {
+  local i bash_full bash_rc out rc dir="$XDG_STATE_HOME/bercail/test-slots" config="$HOME/.config/bercail/config.toml"
+  need flock
+  # Each step's lines from the Test slots header on, by their first word.
+  local -a want=("" "Test invalid" "Test off" "Test ok" "Test held" "Test held waiting" "Test waiting")
+  for i in "${!want[@]}"; do
+    case "$i" in
+      # No folder: no test run here yet.
+      0) ;;
+      # [tests] slots that is no count, then one that is, where there is no flock.
+      1) mkdir -p "$dir" && printf '[tests]\nslots = 0\n' >"$config" ;;
+      2) printf '[tests]\nslots = 3\n' >"$config" ;;
+      # flock, and a slot file nobody locks: free, whatever it says. No kill
+      # program: Bash's is a builtin.
+      3) ln -s "$(command -v flock)" "$BIN/flock" &&
+        echo "an ended run in /old, pid 1, since 09:00:00" >"$dir/slot.1" ;;
+      # A slot a live process holds: sleep, on the lock this shell took for it.
+      4) echo "tests/run.sh in /w, pid 4242, since 10:00:00" >"$dir/slot.2" && exec 9<"$dir/slot.2" && flock -n 9 &&
+        { sleep 300 <&9 9<&- & } && HOLDER=$! && exec 9<&- ;;
+      # A run waiting for one, its pid alive: this test's.
+      5) echo "tests/run.sh in /v, pid $$, waiting since 10:00:01" >"$dir/wait.$$" ;;
+      # The holder ends; its file still names it.
+      6) kill "$HOLDER" && { wait "$HOLDER" || true; } && HOLDER="" ;;
+    esac
+    same_as_bash
+    assert_eq "${want[i]:+${want[i]} unchecked}" "$(awk '/^Test slots/ { p = 1 } p && NF { print $1 }' <<<"$out" | paste -sd ' ' -)" \
+      "step $i: the lines from the Test slots header on"
+    assert_eq "$bash_rc" "$rc" "step $i: the compiled doctor's status is bash's"
+    case "$i" in
+      1) assert_contains "$out" $'\nTest slots:\n  invalid  [tests] slots = 0 (a whole number above 0)\n' "the count is named as written" ;;
+      2) assert_contains "$out" "; [tests] slots = 3):"$'\n  off  no flock here' "the header names the count" ;;
+      5) assert_contains "$out" $'\n  held  tests/run.sh in /w, pid 4242, since 10:00:00\n  waiting  tests/run.sh in /v, pid '"$$, waiting since 10:00:01"$'\n' \
+        "the holder's line, then the waiter's" ;;
+    esac
+  done
+  # A live waiter's file that cannot be read: no line for it, and Bash's doctor
+  # goes on. Root reads any file, so this needs another user.
+  ((EUID != 0)) || return 0
+  chmod 000 "$dir/wait.$$"
+  same_as_bash
+  chmod 644 "$dir/wait.$$"
+  assert_eq "$bash_rc" "$rc" "an unreadable waiter file: the compiled doctor's status is bash's"
+  assert_contains "$out" $'\n  ok  all free\n' "an unreadable waiter file has no line"
 }
 
 @test "the first pi of a shell that never finishes: both doctors wait their 10 s, and the compiled one, on a terminal, gives its shell none and ends its job" {

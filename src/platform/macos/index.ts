@@ -4,6 +4,7 @@ import { Host, Processes } from "../capabilities.ts";
 import { nodeMemory } from "../memory.ts";
 import { Unsupported } from "../Platform.ts";
 import { AgentShellPosix } from "../posix/agent-shell.ts";
+import { alive } from "../posix/alive.ts";
 import { notifyWith } from "../posix/notify.ts";
 import { PathsPosix } from "../posix/paths.ts";
 import { ShellProfilePosix } from "../posix/shell-profile.ts";
@@ -23,6 +24,7 @@ const ProcessesMacos = Layer.succeed(
     exe: unsupported,
     cwd: unsupported,
     inEnvironment: unsupported,
+    alive,
   }),
 );
 

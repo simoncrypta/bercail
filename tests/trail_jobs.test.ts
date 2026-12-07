@@ -310,6 +310,7 @@ const host = () => {
       exe: (pid) => (w.pis.has(pid) ? Effect.succeed("/opt/pi/bin/pi") : missing("exe")),
       cwd: (pid) => (w.pis.has(pid) ? Effect.succeed(w.pis.get(pid)!.cwd) : missing("cwd")),
       inEnvironment: () => Effect.succeed(false),
+      alive: () => Effect.succeed(false),
     }),
   );
   const machine = Layer.succeed(
