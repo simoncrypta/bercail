@@ -13,7 +13,7 @@ setup() {
   export GIT_LOG="$BATS_TEST_TMPDIR/git.log" HERDR_LOG="$BATS_TEST_TMPDIR/herdr.log"
   export FZF_INPUT="$BATS_TEST_TMPDIR/fzf-in" FZF_SELECT="" FZF_STATUS=0 WT_LIST_STATUS=0
   export WT_SWITCH_STATUS=0 WT_REMOVE_STATUS=0 ATTACH_STATUS=0 GIT_BRANCH=other
-  export GIT_ROOT="" GIT_WORKTREE_LIST="" GIT_SWITCH_STATUS=0 GIT_WORKTREE_ADD_STATUS=0
+  export GIT_SWITCH_STATUS=0
   : >"$WT_LOG"
   : >"$GIT_LOG"
   : >"$HERDR_LOG"
@@ -47,18 +47,11 @@ EOF
 printf '%s\n' "$*" >>"$GIT_LOG"
 case "$1" in
   branch) printf '%s\n' "${GIT_BRANCH:-other}" ;;
-  rev-parse) [[ -z "${GIT_ROOT:-}" ]] || printf '%s\n' "$GIT_ROOT" ;;
+  rev-parse) ;;
   show-ref) exit 0 ;;
   ls-remote) exit 1 ;;
   symbolic-ref) printf '%s\n' 'refs/remotes/origin/main' ;;
   switch) exit "${GIT_SWITCH_STATUS:-0}" ;;
-  worktree)
-    if [[ "$2" == list ]]; then
-      [[ -z "${GIT_WORKTREE_LIST:-}" ]] || printf '%s\n' "$GIT_WORKTREE_LIST"
-      exit 0
-    fi
-    exit "${GIT_WORKTREE_ADD_STATUS:-0}"
-    ;;
   *) exit 1 ;;
 esac
 EOF
@@ -237,50 +230,34 @@ set_list() {
   if grep -q attach "$HERDR_LOG"; then fail "attached a branch-only row"; fi
 }
 
-@test "wtc same-branch failure does not create another worktree or hide the error" {
-  local other="$BATS_TEST_TMPDIR/other"
-  GIT_ROOT="$BATS_TEST_TMPDIR/repo"
-  GIT_BRANCH=feat
-  GIT_WORKTREE_LIST="$other [feat]"
-  GIT_SWITCH_STATUS=1
+@test "wtc on the branch this checkout holds moves it to main and opens the worktree wt makes" {
+  # A nested layout and a slashed branch: the path is worktrunk's, not <checkout>.<branch>.
+  GIT_BRANCH=feat/x
+  set_list '[{"branch":"main","path":"/work/repo/main"},{"branch":"feat/x","path":"/work/repo/feat-x"}]'
+  run wtc
+  [[ "$status" -eq 0 && "${lines[-1]}" == "attach /work/repo/feat-x" ]] || fail "wtc: exit $status: $output"
+  grep -qx 'switch main' "$GIT_LOG" || fail "did not move this checkout: $(cat "$GIT_LOG")"
+  grep -qx 'switch feat/x' "$WT_LOG" || fail "wt did not make the worktree: $(cat "$WT_LOG")"
+  if grep -q '^worktree' "$GIT_LOG"; then fail "made the worktree with git: $(cat "$GIT_LOG")"; fi
+}
+
+@test "wtc on the branch this checkout holds stops when the checkout cannot leave it" {
+  GIT_BRANCH=feat GIT_SWITCH_STATUS=1
   run wtc feat
   [[ "$status" -ne 0 && "$output" == *"Cannot switch to 'main'"* ]] || fail "git switch: exit $status: $output"
-  if grep -q attach "$HERDR_LOG" || grep -q '^switch' "$WT_LOG" || grep -q 'worktree add' "$GIT_LOG"; then
-    fail "side effect after git switch failed: wt=$(cat "$WT_LOG") git=$(cat "$GIT_LOG")"
+  if grep -q attach "$HERDR_LOG" || grep -q '^switch' "$WT_LOG"; then
+    fail "went on after git switch failed: wt=$(cat "$WT_LOG") herdr=$(cat "$HERDR_LOG")"
   fi
+}
 
-  : >"$WT_LOG"
-  : >"$GIT_LOG"
-  : >"$HERDR_LOG"
-  GIT_SWITCH_STATUS=0
-  ATTACH_STATUS=1
-  run wtc feat
-  [[ "$status" -ne 0 ]] || fail "attach failure succeeded: $output"
-  grep -q attach "$HERDR_LOG" || fail "did not try to attach"
-  if grep -q '^switch' "$WT_LOG" || grep -q 'worktree add' "$GIT_LOG"; then
-    fail "fell through after attach failed"
+@test "wtc on the default branch this checkout holds leaves it there and opens nothing" {
+  GIT_BRANCH=main
+  run wtc
+  [[ "$status" -ne 0 && "$output" == *"'main' is the default branch; it stays in this checkout"* ]] \
+    || fail "default branch: exit $status: $output"
+  if grep -q '^switch' "$GIT_LOG" || grep -q '^switch' "$WT_LOG" || grep -q attach "$HERDR_LOG"; then
+    fail "acted on the default branch: git=$(cat "$GIT_LOG") wt=$(cat "$WT_LOG") herdr=$(cat "$HERDR_LOG")"
   fi
-
-  : >"$WT_LOG"
-  : >"$GIT_LOG"
-  : >"$HERDR_LOG"
-  GIT_WORKTREE_LIST=""
-  GIT_SWITCH_STATUS=1
-  ATTACH_STATUS=0
-  run wtc feat
-  [[ "$status" -ne 0 && "$output" == *"Cannot switch to 'main'"* ]] || fail "no worktree: exit $status: $output"
-  if grep -q 'worktree add' "$GIT_LOG" || grep -q '^switch' "$WT_LOG" || grep -q attach "$HERDR_LOG"; then
-    fail "created after switch failed: $(cat "$GIT_LOG")"
-  fi
-
-  : >"$WT_LOG"
-  : >"$GIT_LOG"
-  : >"$HERDR_LOG"
-  GIT_SWITCH_STATUS=0
-  GIT_WORKTREE_ADD_STATUS=1
-  run wtc feat
-  [[ "$status" -ne 0 && "$output" == *"Failed to create worktree"* ]] || fail "add: exit $status: $output"
-  if grep -q attach "$HERDR_LOG" || grep -q '^switch' "$WT_LOG"; then fail "hid the add failure"; fi
 }
 
 @test "wtc returns the attach failure" {

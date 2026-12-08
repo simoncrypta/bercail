@@ -76,44 +76,21 @@ _wt_default_branch() {
   printf '%s' "$default_branch"
 }
 
-_wt_handle_same_branch_worktree() {
-  local branch="$1"
-  local current_branch repo_root default_branch existing_worktree worktree_dir
-
-  current_branch=$(git branch --show-current 2>/dev/null)
-  # 1 is not this case, so wtc may switch. Any other nonzero is a failure of this case.
-  [[ "$branch" == "$current_branch" ]] || return 1
-
-  repo_root=$(git rev-parse --show-toplevel 2>/dev/null)
+# A branch this checkout holds cannot get a worktree of its own: move this
+# checkout to the default branch first, and let wt switch make the worktree.
+_wt_leave_branch() {
+  local branch="$1" default_branch
+  [[ "$branch" == "$(git branch --show-current 2>/dev/null)" ]] || return 0
   default_branch=$(_wt_default_branch)
-
+  if [[ "$branch" == "$default_branch" ]]; then
+    echo "'$branch' is the default branch; it stays in this checkout. Pass the branch to move: wtc <branch>"
+    return 1
+  fi
   echo "Current worktree is on '$branch'. Moving to '$default_branch' first..."
-
-  existing_worktree=$(git worktree list 2>/dev/null \
-    | grep "\[$branch\]" | grep -v "^$repo_root " | awk '{print $1}' | head -1)
-
-  if [[ -n "$existing_worktree" ]]; then
-    if ! git switch "$default_branch"; then
-      echo "Cannot switch to '$default_branch'. Commit or stash changes first."
-      return 2
-    fi
-    wt_herdr_attach "$existing_worktree" || return 2
-    return 0
-  fi
-
-  if ! git switch "$default_branch" 2>/dev/null; then
+  git switch "$default_branch" || {
     echo "Cannot switch to '$default_branch'. Commit or stash changes first."
-    return 2
-  fi
-
-  worktree_dir="${repo_root}.${branch}"
-  if git worktree add "$worktree_dir" "$branch" 2>/dev/null; then
-    wt_herdr_attach "$worktree_dir" || return 2
-    return 0
-  fi
-
-  echo "Failed to create worktree. It may already exist."
-  return 2
+    return 1
+  }
 }
 
 _wt_switch_or_create() {
@@ -127,7 +104,7 @@ _wt_switch_or_create() {
 
 wtc() {
   local branch="$1"
-  local current_dir new_path status=0 same=0
+  local current_dir new_path status=0
 
   current_dir=$(pwd)
 
@@ -139,16 +116,7 @@ wtc() {
     fi
   fi
 
-  _wt_handle_same_branch_worktree "$branch" || same=$?
-  if [[ "$same" -eq 0 ]]; then
-    cd "$current_dir" || return
-    return 0
-  fi
-  if [[ "$same" -ne 1 ]]; then
-    cd "$current_dir" || return
-    return "$same"
-  fi
-
+  _wt_leave_branch "$branch" || return
   _wt_switch_or_create "$branch" || return
 
   new_path=$(_wt_worktree_path_for_branch "$branch") || {

@@ -69,7 +69,7 @@ _shep_job_unknown() {
 # --- known repos ----------------------------------------------------------------
 
 # Every folder bercail has seen a repo in, as "source<TAB>path", plus
-# "<TAB>branch" for a handoff: the [git] and [policy."<path>"] keys
+# "<TAB>repo" for a handoff: the [git] and [policy."<path>"] keys
 # of config.toml, trusted policies, handoff records, live desks, and Shep's
 # extras file (one path per line).
 _shep_repo_candidates() {
@@ -84,7 +84,7 @@ _shep_repo_candidates() {
   trust="$(policy_trust_file)"
   [[ ! -f "$trust" ]] || jq -r 'keys[] | "trust\t" + .' "$trust" 2>/dev/null || true
   [[ ! -f "$(notify_handoffs_file)" ]] || jq -nrR 'inputs | fromjson? | select(type == "object" and (.path | type) == "string")
-    | ["handoffs", .path, (.branch // "")] | @tsv' "$(notify_handoffs_file)" 2>/dev/null || true
+    | ["handoffs", .path, (.repo // "")] | @tsv' "$(notify_handoffs_file)" 2>/dev/null || true
   if [[ $# -gt 0 ]]; then
     printf '%s\n' "$1"
   else
@@ -98,12 +98,12 @@ _shep_repo_candidates() {
 # Main checkouts, one "path<TAB>source,source" line each, sorted by path.
 # Candidates that are not a git checkout any more are dropped.
 _shep_repo_list() {
-  local src path branch main
+  local src path repo main
   local -A mains=()
-  _shep_repo_candidates "$@" | awk -F'\t' '$2 != "" && !seen[$0]++' | while IFS=$'\t' read -r src path branch; do
+  _shep_repo_candidates "$@" | awk -F'\t' '$2 != "" && !seen[$0]++' | while IFS=$'\t' read -r src path repo; do
     # shellcheck disable=SC2088 # a literal ~/ from config.toml or the extras file
     [[ "$path" != "~/"* ]] || path="$HOME/${path#"~/"}"
-    _shep_handoff_path path "$branch"
+    _shep_handoff_path path "$repo"
     [[ -v 'mains[$path]' ]] || mains[$path]="$(_shep_main_of "$path")" || mains[$path]=""
     main="${mains[$path]}"
     [[ -z "$main" ]] || printf '%s\t%s\n' "$main" "$src"
@@ -255,31 +255,28 @@ _shep_desk_json() {
 # A per-repo projection for status only. Dispatch checks every live candidate;
 # it never treats this latest-record summary as proof of ownership.
 _shep_records_json() {
-  local file row path branch main
+  local file row path repo main
   local -A mains=()
   file="$(notify_handoffs_file)"
   [[ -f "$file" ]] || { printf '{}'; return 0; }
   _shep_need_policy
-  while IFS=$'\x1f' read -r path branch row; do
-    _shep_handoff_path path "$branch"
+  while IFS=$'\x1f' read -r path repo row; do
+    _shep_handoff_path path "$repo"
     [[ -v 'mains[$path]' ]] || mains[$path]="$(_shep_main_of "$path")" || mains[$path]=""
     main="${mains[$path]}"
     [[ -z "$main" ]] || printf '%s\x1f%s\n' "$main" "$row"
   done < <(jq -Rr 'fromjson? | select(type == "object" and .issue and (.path | strings | length > 0))
-    | [.path, (.branch // ""), tojson] | join("\u001f")' "$file") \
+    | [.path, (.repo // ""), tojson] | join("\u001f")' "$file") \
     | jq -nRc 'reduce inputs as $line ({};
       ($line | index("\u001f")) as $i | ($line[:$i]) as $repo | ($line[$i+1:] | fromjson) as $r
       | .[($repo + "\u001f" + $r.issue)] = ($r + {repo: $repo}))'
 }
 
-# Normalize the caller's path before looking up a checkout: a gone handoff at
-# <main>.<branch> still identifies <main>.
+# A handoff's checkout, or once it is gone, the main checkout its record names
+# as repo. worktrunk picks a worktree's path, so the path alone names no repo.
 _shep_handoff_path() {
   local -n checkout="$1"
-  local branch="$2"
-  if [[ ! -d "$checkout" && -n "$branch" && "$checkout" == *".$branch" ]]; then
-    checkout="${checkout%".$branch"}"
-  fi
+  [[ -d "$checkout" || -z "$2" ]] || checkout="$2"
 }
 
 _shep_main_of() {
@@ -367,7 +364,7 @@ shep_brief() {
   if [[ -n "$repo" ]]; then
     main="$(_shep_main_of "$repo")" || { _shep_err "$repo is not a git checkout"; return 1; }
   else
-    main="$(_shep_main_of "$(jq -r '.path // empty' <<<"$rec")" "$(jq -r '.branch // empty' <<<"$rec")")" \
+    main="$(_shep_main_of "$(jq -r '.path // empty' <<<"$rec")" "$(jq -r '.repo // empty' <<<"$rec")")" \
       || main="$(_shep_main_of "$(jq -r '.cwd // empty' <<<"$desk")")" || main=""
     # Trail numbers repeat across repos: only a desk or a record names a trail's.
     if [[ -z "$main" ]] && ! _shep_is_trail "$issue"; then
@@ -846,7 +843,7 @@ _shep_queue_json() {
       login="$(_git_backend_bounded 2 "${GH_BIN:-gh}" api user --jq .login </dev/null 2>/dev/null)" || login=""
       [[ -n "$login" ]] || { rc=1; break; }
     fi
-    # A handoff's worktree is <main>.<branch>, gone or not.
+    # The branches handed off from this repo, their worktrees gone or not.
     branches="$(jq -c --arg m "$main" '[.[] | select(.branch and .path and .repo == $m) | .branch]' <<<"$records")"
     exec {fd}< <(_shep_queue_prs "$main" "$login" "$branches" </dev/null && printf 'ok\n')
     fds+=("$fd")

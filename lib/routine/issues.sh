@@ -143,11 +143,11 @@ handed=()
 records="$(notify_handoffs_file)"
 if [[ -e "$records" ]]; then
   rows="$(jq -nRr --slurpfile issues <(printf '%s' "$issues") 'inputs | select(length > 0) | fromjson | select(type == "object" and (.path | type) == "string")
-    | select(.issue as $i | any($issues[0][]; .id == $i)) | [.issue, .path, .branch // "", .repo // ""] | join("\u001f")' "$records")" \
+    | select(.issue as $i | any($issues[0][]; .id == $i)) | [.issue, .path, .repo // ""] | join("\u001f")' "$records")" \
     || _source_failed "could not read $records"
-  while IFS=$'\x1f' read -r issue path branch from; do
+  while IFS=$'\x1f' read -r issue path from; do
     [[ -n "$issue" ]] || continue
-    of="$(_shep_main_of "$path" "$branch")" || of="$from"
+    of="$(_shep_main_of "$path" "$from")" || of="$from"
     [[ -n "$of" && "$of" != "$main" ]] || handed+=("$issue")
   done <<<"$rows"
 fi

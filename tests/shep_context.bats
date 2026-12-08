@@ -105,7 +105,7 @@ record() { jq -nc "$@" >>"$RECORDS"; }
 
 @test "shep repos finds the main checkouts from config, trusted policies, handoffs, live desks and the extras file" {
   local name out want
-  for name in a b c d e f g; do repo "$name"; done
+  for name in a b c d e f g h; do repo "$name"; done
   worktree c feat
   worktree e desk
   mkdir -p "$HOME/Work/e.desk/sub"
@@ -118,7 +118,10 @@ commit = "ask"
 EOF
   jq -n --arg g "$HOME/Work/g" '{($g): {file: "x", sha256: "y"}}' >"$XDG_STATE_HOME/bercail/policy-trust.json"
   record --arg p "$HOME/Work/c.feat" '{path: $p, branch: "feat", issue: "c-1"}'
-  record --arg p "$HOME/Work/d.gone" '{path: $p, branch: "gone", issue: "d-1"}'
+  # Gone worktrees: d's in a nested layout on a slashed branch gives d, the repo its
+  # record names. h.old, from a record that names none, gives nothing: no guess from the path.
+  record --arg p "$HOME/Work/d-trees/feat-x" --arg r "$HOME/Work/d" '{path: $p, branch: "feat/x", issue: "d-1", repo: $r}'
+  record --arg p "$HOME/Work/h.old" '{path: $p, branch: "old", issue: "h-1"}'
   record --arg p "$HOME/Work/nothere" '{path: $p, issue: "x-1"}'
   printf 'not json\n' >>"$RECORDS"
   desk t9 "$HOME/Work/e.desk/sub" working
@@ -219,7 +222,7 @@ desk t9 is blocked; its screen ends with:"
   jq -n '{id: "app-2", title: "Plan the API", status: "open", priority: 2, issue_type: "task", labels: []}' >"$HOME/Work/app/.beads/fake/app-2.json"
   jq -n '[{author: "Simon", created_at: "2026-11-10T11:00:00Z", text: "bercail handoff: stage bstack"}]' >"$HOME/Work/app/.beads/fake/app-2.comments.json"
   jq -n '[{id: "app-3", title: "Old job", status: "open", labels: []}]' >"$HOME/Work/app/.beads/fake/app-3.json"
-  record --arg p "$HOME/Work/app.old" '{path: $p, branch: "old", issue: "app-3", desk: "t5", space: "sp5"}'
+  record --arg p "$HOME/Work/app.old" --arg r "$HOME/Work/app" '{path: $p, repo: $r, branch: "old", issue: "app-3", desk: "t5", space: "sp5"}'
   out="$(cd "$BATS_TEST_TMPDIR" && shep brief app-2)" || fail "brief app-2: $out"
   [[ "$out" == "app-2: Plan the API
 open P2 task · repo ~/Work/app
@@ -315,9 +318,9 @@ bercail shep: no known repo that bd could read has app-2; pass its checkout with
   issues app 'app-1|Fix the login|in_progress' 'app-2|Add the export, a title long enough that the board has to cut it short now|open' \
     'app-3|Old job|open' 'app-4|Backlog|open' 'app-5|Done already|closed' 'app-6|Wait for CI|open' 'app-7|Blocked on a decision|blocked'
   issues docs 'docs-1|Write the guide|open'
-  record --arg p "$HOME/Work/app.login" '{path: $p, branch: "login", issue: "app-1", desk: "t9"}'
-  record --arg p "$HOME/Work/app.export" '{path: $p, branch: "export", issue: "app-2", desk: "t8"}'
-  record --arg p "$HOME/Work/app.old" '{path: $p, branch: "old", issue: "app-3", desk: "t5"}'
+  record --arg p "$HOME/Work/app.login" --arg r "$HOME/Work/app" '{path: $p, repo: $r, branch: "login", issue: "app-1", desk: "t9"}'
+  record --arg p "$HOME/Work/app.export" --arg r "$HOME/Work/app" '{path: $p, repo: $r, branch: "export", issue: "app-2", desk: "t8"}'
+  record --arg p "$HOME/Work/app.old" --arg r "$HOME/Work/app" '{path: $p, repo: $r, branch: "old", issue: "app-3", desk: "t5"}'
   desk t9 "$HOME/Work/app" blocked '{"bercail.issue": "app-1"}'
   desk t8 "$HOME/Work/app" "done" '{"bercail.issue": "app-2"}'
   desk t20 "$HOME/Work/app" idle '{"bercail.issue": "app-6", "bercail.shep": "bg"}' shep-bg-app-6
@@ -363,7 +366,7 @@ Decisions:
   # branches are past it, in the records and in the queue's list of their branches.
   pad="$(printf '%200s' '' | tr ' ' x)"
   jq -nc --arg w "$HOME/Work/app" --arg pad "$pad" \
-    'range(700) | "\(.)-\($pad)" as $b | {path: "\($w).\($b)", branch: $b, issue: "app-old-\(.)", desk: "t5"}' >>"$RECORDS"
+    'range(700) | "\(.)-\($pad)" as $b | {path: "\($w).\($b)", branch: $b, issue: "app-old-\(.)", desk: "t5", repo: $w}' >>"$RECORDS"
   jq -n '[{number: 7, title: "Login PR", url: "u7", isDraft: false, reviewDecision: "", headRefName: "login", reviewRequests: [], files: []}]' \
     >"$HC_DATA/prs.json"
   cat >"$BATS_TEST_TMPDIR/bin/gh" <<'GH'
@@ -433,7 +436,7 @@ EOF
     repo "$name"
     printf '%s\n' "$HOME/Work/$name" >>"$STATE/repos"
     jq -nc --arg w "$HOME/Work/$name" --arg n "$name" \
-      'range(111) | {path: "\($w).gone\(.)", branch: "gone\(.)", issue: "\($n)-old-\(.)", desk: "t-old"}' >>"$RECORDS"
+      'range(111) | {path: "\($w).gone\(.)", branch: "gone\(.)", issue: "\($n)-old-\(.)", desk: "t-old", repo: $w}' >>"$RECORDS"
   done
   issues a 'a-1|Job 1|in_progress' 'a-2|Job 2|in_progress' 'a-3|Job 3|in_progress' 'a-4|Job 4|in_progress' \
     'a-5|Job 5|in_progress' 'a-6|Job 6|in_progress'
@@ -521,9 +524,9 @@ EOF
   issues app 'app-1|Fix the login|in_progress' 'app-2|Old job|in_progress' 'app-3|Plain|in_progress'
   jq -n '{id: "app-1", title: "Fix the login", status: "in_progress", labels: []}' >"$HOME/Work/app/.beads/fake/app-1.json"
   jq -n '{id: "app-2", title: "Old job", status: "in_progress", labels: []}' >"$HOME/Work/app/.beads/fake/app-2.json"
-  record --arg p "$HOME/Work/app.login" '{path: $p, branch: "login", issue: "app-1", desk: "t9", model: "claude-bridge/fable:low"}'
-  record --arg p "$HOME/Work/app.old" '{path: $p, branch: "old", issue: "app-2", desk: "t5", model: "claude-bridge/fable:high"}'
-  record --arg p "$HOME/Work/app.plain" '{path: $p, branch: "plain", issue: "app-3", desk: "t4"}'
+  record --arg p "$HOME/Work/app.login" --arg r "$HOME/Work/app" '{path: $p, repo: $r, branch: "login", issue: "app-1", desk: "t9", model: "claude-bridge/fable:low"}'
+  record --arg p "$HOME/Work/app.old" --arg r "$HOME/Work/app" '{path: $p, repo: $r, branch: "old", issue: "app-2", desk: "t5", model: "claude-bridge/fable:high"}'
+  record --arg p "$HOME/Work/app.plain" --arg r "$HOME/Work/app" '{path: $p, repo: $r, branch: "plain", issue: "app-3", desk: "t4"}'
   desk t9 "$HOME/Work/app" working '{"bercail.issue": "app-1", "bercail.model": "claude-bridge/fable:high"}'
   desk t4 "$HOME/Work/app" working '{"bercail.issue": "app-3"}'
   out="$(shep brief app-1)" || fail "brief app-1: $out"
