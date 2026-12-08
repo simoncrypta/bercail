@@ -115,7 +115,7 @@ export const knownKeys: ReadonlySet<string> = known;
 
 // CONFIG_TABLE_JQ: a named table goes by its kind; a bare [policy] or one
 // nested deeper names nothing a key could belong to.
-const tableName = (section: ReadonlyArray<string>) => {
+export const tableName = (section: ReadonlyArray<string>) => {
   const [kind = ""] = section;
   if (!keyed.has(kind) || section.length > 2) {
     return section.join(".");

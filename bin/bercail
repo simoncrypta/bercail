@@ -193,13 +193,12 @@ main() {
       cmd_shep "$@"
       ;;
     config)
-      # get is compiled (src/commands/config.ts): its words after --, so a key
-      # like --help is a key. set and unset write, and stay in bash.
-      if [[ "${1:-}" == get ]]; then
-        compiled config get -- "${@:2}"
+      # Compiled (src/commands/config.ts): its words after --, so a key like
+      # --help is a key, and config reads --dry-run and --expect itself.
+      if [[ "${1:-}" == get || "${1:-}" == set || "${1:-}" == unset ]]; then
+        compiled config "$1" -- "${@:2}"
       else
-        load_libs
-        cmd_config "$@"
+        compiled config
       fi
       ;;
     policy)

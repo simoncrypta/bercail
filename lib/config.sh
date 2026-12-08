@@ -135,22 +135,10 @@ CONFIG_TABLE_JQ='def table: if IN(["policy"], ["desk_secrets"], ["routine"]) the
   elif length == 2 and (.[0] | IN("policy", "desk_secrets", "routine")) then .[0]
   else join(".") end;'
 
-# bercail config set and unset change one key (_config_edit). get is compiled
-# (src/commands/config.ts); bin/bercail sends it there.
-cmd_config() {
-  local usage="usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run]"
-  # shellcheck source=lib/toml.sh
-  source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
-  [[ "${1:-}" == set || "${1:-}" == unset ]] || die "$usage"
-  config_flags "$usage" "$@"
-  case "${CONFIG_ARGS[0]}:${#CONFIG_ARGS[@]}" in
-    set:4 | unset:3) ;;
-    *) die "$usage" ;;
-  esac
-  config_copy
-  _config_edit "$CONFIG_COPY" "${CONFIG_ARGS[@]}"
-  config_keep
-}
+# bercail config get, set and unset are compiled (src/commands/config.ts), and
+# bin/bercail sends them there. config_flags, config_copy, config_keep and the
+# _config_* helpers below are bash's copy of the same edit, for routine enable
+# and disable (lib/routine.sh), which stay in bash until routine is ported.
 
 # A config edit's flags, after its verb: --dry-run anywhere, as the guard reads it
 # (never a value), and last, --expect SHA, which a guard card's worker adds.

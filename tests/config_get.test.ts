@@ -66,7 +66,7 @@ posixOnly("bercail config get prints a value as bercail reads it, and exits 1 fo
   expect(cli("get", "--help", "--version"), "words like flags").toEqual({ stdout: "v\n", stderr: "", status: 0 });
   expect(cli("get", "layout", "no_such")).toEqual({ stdout: "", stderr: "", status: 1 });
   expect(cli("get", "--help"), "one word is usage, not help").toEqual({ stdout: "", stderr: USAGE, status: 1 });
-  expect(cli("set", "layout", "review"), "set's usage, still bash's").toEqual({ stdout: "", stderr: USAGE, status: 1 });
+  expect(cli("set", "layout", "review"), "set's usage, as get's").toEqual({ stdout: "", stderr: USAGE, status: 1 });
 });
 
 it("a whole number prints as written, past 2^53 and -0 too, and DEL is escaped in an array", async () => {

@@ -153,8 +153,15 @@ const readPair = (line: string) => {
   return { key: key.text, rest: s.slice(blank(s, eq + 1)) };
 };
 
-export const records = (text: string): ReadonlyArray<TomlRecord> => {
+// A table header and its line, as toml_tables gives them.
+export interface TomlTable {
+  readonly section: ReadonlyArray<string>;
+  readonly line: number;
+}
+
+const parse = (text: string) => {
   const records: Array<TomlRecord> = [];
+  const tables: Array<TomlTable> = [];
   const lines = text.replace(/^\uFEFF/, "").split("\n");
   if (lines.at(-1) === "") {
     lines.pop();
@@ -192,6 +199,7 @@ export const records = (text: string): ReadonlyArray<TomlRecord> => {
       const name = readName(header);
       if (name && header[name.end] === "]" && REST.test(header.slice(name.end + 1))) {
         section = name.path;
+        tables.push({ section, line });
       } else {
         section = null;
         bad("malformed table");
@@ -222,8 +230,14 @@ export const records = (text: string): ReadonlyArray<TomlRecord> => {
   if (open) {
     bad(`multi-line string for ${open.key} never closes`);
   }
-  return records;
+  return { records, tables };
 };
+
+export const records = (text: string): ReadonlyArray<TomlRecord> => parse(text).records;
+
+// toml_tables: each header, in file order. One inside a multi-line string is
+// none, and a malformed one is left out (records names it).
+export const tables = (text: string): ReadonlyArray<TomlTable> => parse(text).tables;
 
 // toml_section: a dotted name as a header writes it (layout, policy."~/a.b"),
 // as its path. None when it is not one.

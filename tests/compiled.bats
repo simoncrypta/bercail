@@ -38,11 +38,18 @@ script_at() {
   [[ "$output" == "compiled version --help" ]] || fail "$output"
 }
 
-@test "config get reaches the compiled bercail with its words after --, so a key can look like a flag" {
+@test "config get, set and unset reach the compiled bercail with their words after --, so a key can look like a flag" {
   compiled_at "$TREE/libexec/bercail"
   run bercail config get --help ''
   [[ "$status" -eq 0 ]] || fail "$output"
   [[ "$output" == "compiled config get -- --help " ]] || fail "$output"
+  run bercail config set --dry-run --help x --expect y
+  [[ "$output" == "compiled config set -- --dry-run --help x --expect y" ]] || fail "$output"
+  run bercail config unset --version x
+  [[ "$output" == "compiled config unset -- --version x" ]] || fail "$output"
+  # Any other word is the compiled config's usage, without the words.
+  run bercail config --expect x set a b c
+  [[ "$output" == "compiled config" ]] || fail "$output"
 }
 
 @test "version without a compiled bercail names the releases that have one" {
