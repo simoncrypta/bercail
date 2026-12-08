@@ -259,7 +259,7 @@
     "source": "npm:wrangler",
     "min": null,
     "why": null,
-    "known": "4.171.0",
+    "known": "4.171.1",
     "pinned_in": ["package-lock.json"],
     "notes": "package.json allows ^4.0.0; the lockfile holds the version. site/wrangler.jsonc's compatibility_date can move with it."
   },
