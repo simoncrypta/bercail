@@ -209,6 +209,9 @@ const statusEvent = (status: string, terminal = "t9", seq: number | null = null)
   });
 const terminalEvent = (type: string, terminal = "t9") =>
   JSON.stringify({ method: "event", params: { terminal, type, data: {} } });
+// hc's turn event, right after the status event that left working.
+const turnEvent = (turn: number, state: string, terminal = "t9", seq: number | null = null) =>
+  JSON.stringify({ jsonrpc: "2.0", method: "event", params: { seq, terminal, type: "turn", data: { state, turn } } });
 const heartbeat = (seq: number) => JSON.stringify({ jsonrpc: "2.0", method: "heartbeat", params: { seq } });
 const empty = JSON.stringify({ terminals: [] });
 
@@ -380,6 +383,7 @@ describe("finishes and blocks", () => {
         event("working"),
         statusEvent("working", "t12"),
         statusEvent("done", "t12"),
+        turnEvent(1, "done", "t12"),
         JSON.stringify({
           jsonrpc: "2.0",
           method: "event",
@@ -523,6 +527,8 @@ describe("cut turns", () => {
       hcDesk(["idle"]);
       piSession([prompt, toolCall]);
       yield* following(event("idle"));
+      // Shep takes it like a finish: the idle row's turn is the event's.
+      expect([events()[0]?.agent.turn, source().desks[0]?.agent.turn]).toEqual([1, 1]);
       yield* following(event("idle"), missed(event("done")));
       expect(events()).toMatchObject([
         {
@@ -541,6 +547,7 @@ describe("cut turns", () => {
       piSession([prompt, toolCall]);
       yield* following(event("working"), terminalEvent("restarted"));
       expect(kinds()).toEqual(["cut"]);
+      expect([events()[0]?.agent.turn, source().desks[0]?.agent.turn]).toEqual([1, 1]);
     }));
 
   test("a batch whose later call has no result is cut", () =>
@@ -692,6 +699,7 @@ describe("blocks", () => {
         address: "t9",
         prev: "working",
         status: "done",
+        turn: 1,
         app: "pi",
         space: "sp1",
         cwd: desk,
@@ -725,6 +733,7 @@ describe("the inbox", () => {
           address: "t9",
           prev,
           status,
+          turn: 1,
           app: "claude-code",
           space: "sp1",
           cwd: "",
@@ -759,6 +768,7 @@ describe("the inbox", () => {
       previous_status: "working",
       title: null,
       role: "desk",
+      turn: 1,
     };
     const space: SpaceInfo = {
       id: "sp1",
@@ -884,7 +894,7 @@ describe("the source projection", () => {
         expect(source().desks).toEqual([
           {
             observed_at: expect.stringMatching(at),
-            agent: { address: "t9", app: "pi", status, role: "shep-bg" },
+            agent: { address: "t9", app: "pi", status, role: "shep-bg", turn: 1 },
             space: { id: "sp1", name: null, repo: "myapp", checkout_path: desk, linked: true },
             desk: { branch: "feat", issue: "bg-2", stage: null, harness: "pi" },
           },
@@ -995,6 +1005,7 @@ describe("the source projection", () => {
         '{"method":"missed","params":{"terminals":[]}}',
         statusEvent("working"),
         statusEvent("blocked"),
+        turnEvent(1, "blocked"),
       );
       expect(calls).toContain("hc get t9 --json");
       expect(source().desks).toHaveLength(1);
@@ -1040,6 +1051,144 @@ describe("the source projection", () => {
       // hc already says done, so the block is stale by the time it would be sent.
       expect(kinds()).toEqual(["finished"]);
       expect(sourceStatus()).toBe("done");
+    }));
+
+  test("events and source rows name hc's turn: a finish seen again is the same, a later one is not", () =>
+    Effect.gen(function* () {
+      const turns = () => [events().map((e) => e.agent.turn), source().desks[0]?.agent.turn];
+      // The finish is queued before hc's turn event says which turn it ended.
+      // Simon looks at it: the same finish. A new follower's snapshot says so too.
+      yield* following(event("working", 2), statusEvent("done"), turnEvent(3, "done"), statusEvent("idle"));
+      expect(turns()).toEqual([[3], 3]);
+      clearInbox();
+      yield* following(event("idle", 3));
+      expect(turns()).toEqual([[], 3]);
+      // It works again and finishes while no follower runs: a later turn.
+      yield* following(event("done", 4));
+      expect(turns()).toEqual([[], 4]);
+    }));
+
+  test("a block and the finish right after it share hc's turn; a flicker hc counted still moves it", () =>
+    Effect.gen(function* () {
+      hcDesk(["blocked"], ["Allow this command?"]);
+      yield* following(event("working", 0), statusEvent("blocked"), turnEvent(1, "blocked"), statusEvent("done"));
+      expect(events().map((e) => [e.kind, e.agent.turn])).toEqual([
+        ["blocked", 1],
+        ["finished", 1],
+      ]);
+      clearInbox();
+      // hc no longer shows the block, so it is not sent, but hc counted the turn.
+      hcDesk(["working"]);
+      yield* following(
+        event("working", 0),
+        statusEvent("blocked"),
+        turnEvent(1, "blocked"),
+        statusEvent("working"),
+        statusEvent("done"),
+      );
+      expect(events().map((e) => [e.kind, e.agent.turn])).toEqual([["finished", 2]]);
+      expect(source().desks[0]?.agent.turn).toBe(2);
+      clearInbox();
+      // A stale block, then done: hc leaves the turn where the block put it.
+      hcDesk(["done"]);
+      yield* following(event("working", 0), statusEvent("blocked"), turnEvent(1, "blocked"), statusEvent("done"));
+      expect(events().map((e) => [e.kind, e.agent.turn])).toEqual([["finished", 1]]);
+      expect(source().desks[0]?.agent.turn).toBe(1);
+    }));
+
+  test("a finish takes its turn from hc's turn event, though a lookup ran ahead of the stream", () =>
+    Effect.gen(function* () {
+      // Met on a status event by a lookup that already says done at turn 1.
+      hcDesk(["done"]);
+      yield* following(
+        empty,
+        statusEvent("working"),
+        statusEvent("done"),
+        turnEvent(1, "done"),
+        statusEvent("working"),
+        statusEvent("done"),
+        turnEvent(2, "done"),
+      );
+      expect(events().map((e) => e.agent.turn)).toEqual([1, 2]);
+      expect(source().desks[0]?.agent.turn).toBe(2);
+    }));
+
+  test("a finish whose turn only hc get gave waits for hc's turn event", () =>
+    Effect.gen(function* () {
+      // Labelled an agent mid-turn: the lookup says working at turn 0.
+      const t9 = hcDesk(["working"]);
+      t9.turn = 0;
+      yield* following(empty, terminalEvent("labels"), statusEvent("done"), turnEvent(1, "done"));
+      expect(source().desks[0]?.agent).toMatchObject({ status: "done", turn: 1 });
+      // hc get answers each lookup with the next of these.
+      const lookups = (...answers: Array<[string, number]>) => {
+        hcAnswer = (args) => {
+          if (args[0] !== "get") {
+            return undefined;
+          }
+          const [status, turn] = answers.shift() ?? ["none left", 0];
+          return {
+            stdout: JSON.stringify({
+              address: "t9",
+              state: "live",
+              cwd: desk,
+              turn,
+              status: { state: status, app: "pi" },
+              labels: { "bercail.role": "agent", "bercail.space": "sp1" },
+            }),
+          };
+        };
+      };
+      // Two lookups and no status event yet: the row is the last lookup's, its turn too.
+      lookups(["working", 0], ["done", 1]);
+      yield* following(empty, terminalEvent("labels"), terminalEvent("labels"));
+      expect(source().desks[0]?.agent).toMatchObject({ status: "done", turn: 1 });
+      // Blocked at turn 1 by the last lookup, then done: hc sends no turn event,
+      // and the finish is the block's turn.
+      lookups(["blocked", 0], ["blocked", 1]);
+      yield* following(empty, terminalEvent("labels"), terminalEvent("labels"), statusEvent("done"));
+      expect(source().desks[0]?.agent).toMatchObject({ status: "done", turn: 1 });
+      // Once the stream gave a status, a lookup ahead of it does not move its turn.
+      lookups(["blocked", 1], ["blocked", 2]);
+      yield* following(empty, terminalEvent("labels"), statusEvent("done"), terminalEvent("labels"));
+      expect(source().desks[0]?.agent).toMatchObject({ status: "done", turn: 1 });
+      // The stream gave a turn but no status it took (a block hc no longer
+      // shows): a row from a lookup is still the lookup's status and turn.
+      lookups(["working", 1], ["done", 2]);
+      yield* following(event("blocked", 1), terminalEvent("labels"));
+      expect(source().desks[0]?.agent).toMatchObject({ status: "done", turn: 2 });
+      // A lookup ahead of the stream, and the stream ends before the turn event:
+      // no event and no done row, so the next snapshot brings it back at hc's turn.
+      hcDesk(["done"]);
+      yield* following(empty, statusEvent("working"), statusEvent("done"));
+      expect(kinds()).toEqual([]);
+      expect(sourceStatus()).toBe("working");
+    }));
+
+  test("a finish from a turn the stream gave is queued at once, so a resync or hc's end cannot drop it", () =>
+    Effect.gen(function* () {
+      yield* following(event("working", 0), statusEvent("done"), missed(event("working", 1)));
+      expect(events().map((e) => [e.kind, e.agent.turn])).toEqual([["finished", 1]]);
+      clearInbox();
+      // A held finish, then a resync that finds the desk working again: the
+      // snapshot's turn is the held one's.
+      hcDesk(["done"]);
+      yield* following(empty, statusEvent("working"), statusEvent("done"), missed(event("working", 1)));
+      expect(events().map((e) => [e.kind, e.agent.turn])).toEqual([["finished", 1]]);
+    }));
+
+  test("a replayed turn event does not move the turn the next finish counts from", () =>
+    Effect.gen(function* () {
+      yield* following(
+        event("working", 1),
+        statusEvent("done", "t9", 10),
+        turnEvent(2, "done", "t9", 11),
+        statusEvent("working", "t9", 12),
+        turnEvent(1, "done", "t9", 8),
+        statusEvent("done", "t9", 13),
+        turnEvent(3, "done", "t9", 14),
+      );
+      expect(events().map((e) => e.agent.turn)).toEqual([2, 3]);
     }));
 
   test("a desk that has not worked yet is not projected idle, so Shep reconstructs no finish", () =>

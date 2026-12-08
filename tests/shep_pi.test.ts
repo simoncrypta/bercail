@@ -827,6 +827,55 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
     expect(send.mock.calls[0][0].details).toEqual({ events: ["t8:cut:s1.e1:2", ev().event_id], notices: [] });
   });
 
+  test("a desk's later finish seen only after a follower gap gets a notice, though its earlier finish was delivered", async () => {
+    // Same desk, space and issue throughout; hc's turn tells the finishes apart.
+    const source = (turn: number) =>
+      writeFileSync(
+        join(dir, "source-state.json"),
+        JSON.stringify({
+          schema: "bercail.source_state/v1",
+          source: "bercail",
+          kind: "reconciliation",
+          observed_at: "2026-11-13T23:00:00Z",
+          desks: [{ agent: { address: "t9", status: "done", turn }, space: ev().space, desk: ev().desk }],
+        }),
+      );
+    put("event.json", { ...ev(), agent: { ...ev().agent, status: "done", turn: 1 } });
+    source(1);
+    header();
+    await start();
+    persist();
+    await handlers.agent_settled({}, ctx);
+    expect(record().persisted_entry_id).toBe("entry-1");
+    source(2);
+    await tick();
+    expect(send.mock.calls.map(([message]) => message.details.events)).toEqual([[ev().event_id], []]);
+    expect(send.mock.calls[1][0].details.notices).toHaveLength(1);
+    await tick();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  test("a block whose one prompt spans turns is not reconstructed for the later turn", async () => {
+    // The follower names a block by its prompt, so a working flicker under the
+    // same prompt queues no second event; hc's turn still moved.
+    put("event.json", { ...ev("blocked", "t9:blocked:ses.abc:2"), agent: { address: "t9", turn: 1 } });
+    writeFileSync(
+      join(dir, "source-state.json"),
+      JSON.stringify({
+        schema: "bercail.source_state/v1",
+        source: "bercail",
+        kind: "reconciliation",
+        observed_at: "2026-11-13T23:00:00Z",
+        desks: [{ agent: { address: "t9", status: "blocked", turn: 2 }, space: ev().space, desk: ev().desk }],
+      }),
+    );
+    header();
+    await start();
+    expect(send.mock.calls.map(([message]) => message.details)).toEqual([
+      { events: ["t9:blocked:ses.abc:2"], notices: [] },
+    ]);
+  });
+
   test("a finish the follower writes mid-drain reaches Shep once, as its event, with no reconstructed notice", async () => {
     // The drain's first status update runs after claim() listed the inbox and
     // before reconcile(): the follower writes the event, then the source state.

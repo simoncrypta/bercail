@@ -39,13 +39,17 @@ function mapping(ev: any): string {
   if (ev.kind === "guard") return JSON.stringify(["guard", ev.event_id]);
   if (ev.kind === "routine" || ev.kind === "routine_ask") return JSON.stringify([ev.kind, ev.event_id]);
   if (ev.kind === "land" && ev.schema === LAND_SCHEMA) return JSON.stringify(["land", ev.event_id]);
+  const blocked = ev.kind === "blocked" || ev.agent?.status === "blocked";
   return JSON.stringify([
     ev.agent?.address,
     ev.space?.id,
     ev.space?.repo,
     ev.space?.checkout_path,
     ev.desk?.issue,
-    ev.kind === "blocked" || ev.agent?.status === "blocked" ? "blocked" : "finished",
+    blocked ? "blocked" : "finished",
+    // hc's turn tells a desk's finishes apart. Not its blocks: one prompt is
+    // one block event, across the turns of working flickers.
+    blocked ? null : ev.agent?.turn,
   ]);
 }
 

@@ -45,7 +45,8 @@ const classify = (prev: string, cur: string): Kind | "none" => {
 //   snapshot  a whole snapshot starts (top level, or under params for `missed`
 //             and other notifications)
 //   desk      a live desk in that snapshot, with its bercail labels and hc's turn count
-//   event     an `event` notification: one fact changed
+//   event     an `event` notification: one fact changed; a `turn` event has
+//             hc's new turn, right after the status that left working
 // Heartbeats, anything malformed, and a snapshot with any malformed terminal give nothing.
 type Row =
   | { readonly kind: "snapshot" }
@@ -58,6 +59,7 @@ type Row =
       readonly app: string;
       readonly title: string;
       readonly seq: string;
+      readonly turn: string;
     };
 
 // Where a desk is and which job it runs, as its terminal's labels say.
@@ -189,6 +191,7 @@ const rows = (line: string, roots: ReadonlyArray<string>): ReadonlyArray<Row> =>
       app: field(or(status.app, "")),
       title: field(or(data.title, params.type === "title" && typeof params.data === "string" ? params.data : "")),
       seq: typeof params.seq === "number" ? (seqText.get(params) ?? field(params.seq)) : "",
+      turn: params.type === "turn" && typeof data.turn === "number" ? field(data.turn) : "",
     },
   ];
 };
@@ -197,13 +200,18 @@ const role = (shep: string): Agent["role"] => (shep === "bg" ? "shep-bg" : "desk
 const orNull = (value: string) => (value === "" ? null : value);
 
 // The agent an event names.
-const agentOf = (change: Labels & { readonly address: string }, prev: string, status: string): Agent => ({
+const agentOf = (
+  change: Labels & { readonly address: string; readonly turn: number },
+  prev: string,
+  status: string,
+): Agent => ({
   address: change.address,
   app: orNull(change.app),
   status,
   previous_status: orNull(prev),
   title: orNull(change.title),
   role: role(change.shep),
+  turn: change.turn,
 });
 
 // A desk hc shows idle or done whose Pi session ends on a tool call with no
@@ -212,7 +220,9 @@ const agentOf = (change: Labels & { readonly address: string }, prev: string, st
 // cut call. The status may be older than the session read, and the record
 // older than the desk: hc must still say idle or done, for the Pi the record
 // names.
-const deskCut = (change: Labels & { readonly address: string; readonly prev: string; readonly status: string }) =>
+const deskCut = (
+  change: Labels & { readonly address: string; readonly prev: string; readonly status: string; readonly turn: number },
+) =>
   Effect.gen(function* () {
     const cut = yield* cutToolCall(change.address, change.cwd);
     if (cut === undefined) {
@@ -231,14 +241,16 @@ const deskCut = (change: Labels & { readonly address: string; readonly prev: str
   });
 
 // One desk changed status: classify it and queue it for Shep. SEQ is hc's
-// sequence number of the status event, when it had one. PROMPT names a block
-// (blockedPrompt), or is `stale` when hc no longer shows it: then only a
-// provider error's episode goes.
+// sequence number of the status event, when it had one. TURN is hc's turn
+// for that status, so Shep tells this finish from the desk's others. PROMPT
+// names a block (blockedPrompt), or is `stale` when hc no longer shows it:
+// then only a provider error's episode goes.
 export const deskChanged = (
   change: Labels & {
     readonly address: string;
     readonly prev: string;
     readonly status: string;
+    readonly turn: number;
     readonly seq?: string;
     readonly prompt?: string;
   },
@@ -282,6 +294,17 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
     const met = new Map<string, Labels>();
     const source = new Map<string, SourceRow>();
     const worked = new Set<string>();
+    // hc's turn for each desk, and the desks whose turn the stream gave (a
+    // snapshot or a turn event), not only an hc get, which can run ahead of it.
+    const turns = new Map<string, number>();
+    const confirmed = new Set<string>();
+    // hc's own last status for each desk, taken or not: hc sends a turn event
+    // right after a status that left working, and only then.
+    const said = new Map<string, string>();
+    // A status that left working with no turn from the stream, held until its
+    // turn event. One whose turn event does not come is dropped, and
+    // the desk's next snapshot brings its finish back.
+    const held = new Map<string, { readonly desk: Labels; readonly now: string; readonly seq: string }>();
     let lastStatusSeq = 0n;
     let observedAt = "";
 
@@ -290,17 +313,21 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
       met.delete(address);
       source.delete(address);
       worked.delete(address);
+      turns.delete(address);
+      confirmed.delete(address);
+      said.delete(address);
+      held.delete(address);
     };
 
     // The desk's row in the source projection. TURN is hc's turn in the one
-    // lookup STATUS came from, when it did. Pi starts idle: a desk that has not
-    // worked yet has no finish to reconstruct.
-    const project = (address: string, desk: Labels, status: string, turn = "0") =>
+    // lookup STATUS came from, when it did; else the desk's turn as last known.
+    // Pi starts idle: a desk that has not worked yet has no finish to reconstruct.
+    const project = (address: string, desk: Labels, status: string, turn?: string) =>
       Effect.gen(function* () {
         if ((yield* inboxDir) === undefined) {
           return;
         }
-        if (status === "idle" && !worked.has(address) && turn === "0") {
+        if (status === "idle" && !worked.has(address) && (turn ?? "0") === "0") {
           source.delete(address);
           return;
         }
@@ -308,7 +335,13 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         const info = yield* deskInfo(desk.cwd, desk.app, desk.issue);
         source.set(address, {
           observed_at: observedAt,
-          agent: { address, app: orNull(desk.app), status, role: role(desk.shep) },
+          agent: {
+            address,
+            app: orNull(desk.app),
+            status,
+            role: role(desk.shep),
+            turn: turn === undefined ? (turns.get(address) ?? 0) : Number(turn) || 0,
+          },
           space,
           desk: { branch: info.branch, issue: info.issue, stage: info.stage, harness: info.harness },
         });
@@ -341,12 +374,20 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         const before = prev.get(address);
         const { taken, prompt } = yield* takes(address, now);
         if (before !== undefined && (!taken || before !== now)) {
-          yield* deskChanged({ ...desk, address, prev: before, status: now, seq, prompt });
+          yield* deskChanged({
+            ...desk,
+            address,
+            prev: before,
+            status: now,
+            turn: turns.get(address) ?? 0,
+            seq,
+            prompt,
+          });
         }
         // Idle or done, and this follower never saw it work: a desk met for
         // the first time, or back from a restart, may have had its turn cut.
         if ((now === "idle" || now === "done") && !["working", "blocked", "idle", "done"].includes(before ?? "")) {
-          yield* deskCut({ ...desk, address, prev: before ?? "", status: now });
+          yield* deskCut({ ...desk, address, prev: before ?? "", status: now, turn: turns.get(address) ?? 0 });
         }
         if (!taken) {
           unblock(address);
@@ -357,6 +398,20 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         }
         prev.set(address, now);
         yield* project(address, desk, now);
+      });
+
+    // hc gave a desk's turn: take it, and the status held for it.
+    const confirm = (address: string, turn: number) =>
+      Effect.gen(function* () {
+        turns.set(address, turn);
+        confirmed.add(address);
+        const hold = held.get(address);
+        if (hold === undefined) {
+          return false;
+        }
+        held.delete(address);
+        yield* status(address, hold.desk, hold.now, hold.seq, false);
+        return true;
       });
 
     // A desk this follower hasn't met (started after the snapshot), or whose
@@ -371,6 +426,17 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         }
         const { address: _, status: looked, turn, ...desk } = deskOf(terminal);
         met.set(address, desk);
+        // Like its status, a turn the stream gave is kept. Until the stream
+        // gives a status, the last lookup's turn goes with the lookup's status:
+        // blocked then done sends no turn event.
+        if (!confirmed.has(address) && !prev.has(address)) {
+          turns.set(address, Number(turn) || 0);
+        }
+        // A desk labelled an agent mid-turn: no status event before the label
+        // will say it was working.
+        if (type === "labels" && !said.has(address)) {
+          said.set(address, looked);
+        }
         // hc get can be ahead of the stream: a desk this follower knows keeps
         // its status until the status event comes, so the source never says
         // done before the finish is queued (Shep would read a gap notice too).
@@ -379,7 +445,7 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         if (type !== "status") {
           const before = prev.get(address);
           if (before === undefined && (looked === "idle" || looked === "done")) {
-            yield* deskCut({ ...desk, address, prev: "", status: looked });
+            yield* deskCut({ ...desk, address, prev: "", status: looked, turn: Number(turn) || 0 });
           }
           yield* before === undefined ? project(address, desk, looked, turn) : project(address, desk, before);
         }
@@ -401,6 +467,13 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
             const { kind: _, address, status: now, turn, ...desk } = row;
             seen.add(address);
             met.set(address, desk);
+            said.set(address, now);
+            // A desk working again ended its held status's turn at this turn. A
+            // desk that is not reports itself, as a change from before the hold.
+            if (now !== "working") {
+              held.delete(address);
+            }
+            yield* confirm(address, Number(turn) || 0);
             yield* status(address, desk, now, "", now === "working" || turn !== "0");
             continue;
           }
@@ -410,13 +483,18 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
           }
           let seq = "";
           // Sequence numbers belong to this ordered stream, not to a later hc
-          // get. Ignore replayed statuses before they can change prev or deliver.
-          if (type === "status" && isSeq.test(row.seq)) {
+          // get. Ignore replayed statuses and turns before they can change prev,
+          // a turn, or deliver.
+          if ((type === "status" || type === "turn") && isSeq.test(row.seq)) {
             if (BigInt(row.seq) <= lastStatusSeq) {
               continue;
             }
             lastStatusSeq = BigInt(row.seq);
             seq = row.seq;
+          }
+          if (type === "turn" && row.turn !== "") {
+            dirty = (yield* confirm(address, Number(row.turn))) || dirty;
+            continue;
           }
           if (type === "finished" || type === "removed" || type === "lost") {
             // Forget it, so a reused address starts fresh.
@@ -427,6 +505,10 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
           if (type === "restarted") {
             prev.delete(address);
             worked.delete(address);
+            turns.delete(address);
+            confirmed.delete(address);
+            said.delete(address);
+            held.delete(address);
           }
           let desk = met.get(address);
           if (desk === undefined || type === "labels" || type === "restarted") {
@@ -443,8 +525,19 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
           };
           met.set(address, desk);
           if (type === "status") {
-            yield* status(address, desk, row.status, seq, row.status === "working");
-            dirty = true;
+            const left = said.get(address) === "working" && row.status !== "working";
+            said.set(address, row.status);
+            held.delete(address);
+            if (left && !confirmed.has(address)) {
+              held.set(address, { desk, now: row.status, seq });
+            } else {
+              // hc's turn event comes after this status: count it now.
+              if (left) {
+                turns.set(address, (turns.get(address) ?? 0) + 1);
+              }
+              yield* status(address, desk, row.status, seq, row.status === "working");
+              dirty = true;
+            }
           }
         }
         // A snapshot is whole: forget desks it no longer has.

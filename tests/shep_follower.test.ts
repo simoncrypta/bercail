@@ -13,6 +13,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
@@ -196,3 +197,95 @@ esac
     "- trail:251: Wait: gates on trails 243 and 248. Background Shep t5pf finished. [event t5pf:finished:",
   );
 }, 40000);
+
+// The 2026-12-02 trace: desks t5ks and t5m6 finished, and Shep got those
+// events; they finished again while no follower ran, and Shep heard nothing,
+// since the earlier event had the same desk and issue. Each follower run here
+// is the real `bercail notify run` on a fake `hc events` stream, whose `hc get`
+// already says done at turn 1.
+const desk = (status: string, turn: number) => ({
+  address: "t5ks",
+  state: "live",
+  status: { state: status, app: "pi" },
+  turn,
+  labels: { "bercail.role": "agent", "bercail.issue": "app-7" },
+});
+const hcEvent = (type: string, seq: number, data: object) => ({
+  method: "event",
+  params: { seq, terminal: "t5ks", type, data },
+});
+const status = (state: string, seq: number) => hcEvent("status", seq, { status: { app: "pi", state } });
+const turn = (n: number, state: string, seq: number) => hcEvent("turn", seq, { state, turn: n });
+test.each([
+  ["seen on the stream", [{ terminals: [desk("working", 0)] }, status("done", 2), turn(1, "done", 3)]],
+  ["met by a lookup already ahead", [{ terminals: [] }, status("working", 2), status("done", 3), turn(1, "done", 4)]],
+  [
+    "right after a block hc no longer shows",
+    [{ terminals: [desk("working", 0)] }, status("blocked", 2), turn(1, "blocked", 3), status("done", 4)],
+  ],
+])(
+  "a desk's finish %s reaches Shep once, and its later finish in a follower gap once",
+  async (_, first) => {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(dir, "get.json"), JSON.stringify({ ...desk("done", 1), cwd: dir }));
+    writeFileSync(
+      join(bin, "hc"),
+      `#!/bin/sh
+case "$1" in
+  events) cat "${dir}/stream.jsonl" ;;
+  get) cat "${dir}/get.json" ;;
+  read) echo '{"text":"Allow this command?"}' ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const env = {
+      ...process.env,
+      HC_BIN: join(bin, "hc"),
+      PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      HOME: join(dir, "home"),
+      XDG_STATE_HOME: join(dir, "state"),
+      HERDR_APP_BIN: join(dir, "no-herdr-app"),
+      BERCAIL_SCRATCH_ROOT: join(dir, "scratch"),
+      TMPDIR: join(dir, "tmp"),
+    };
+    const follower = (...lines: ReadonlyArray<object>) => {
+      const inDir = (line: any) =>
+        line.terminals ? { terminals: line.terminals.map((t: object) => ({ ...t, cwd: dir })) } : line;
+      writeFileSync(join(dir, "stream.jsonl"), lines.map((line) => `${JSON.stringify(inDir(line))}\n`).join(""));
+      execFileSync(join(ROOT, "bin/bercail"), ["notify", "run"], { env });
+    };
+    const inbox = join(dir, "state/bercail/shep/inbox");
+    mkdirSync(inbox, { recursive: true });
+    vi.stubEnv("BERCAIL_SHEP_INBOX", inbox);
+    const send = vi.fn();
+    const ctx = {
+      hasUI: false,
+      isIdle: () => true,
+      sessionManager: { getSessionId: () => "s", getSessionFile: () => join(dir, "s.jsonl"), getSessionDir: () => dir },
+    };
+    const shep = start(registerInbox, send);
+    await shep.session_start({}, ctx);
+    const drained = () => {
+      shep.agent_settled();
+      return send.mock.calls.map(([message]) => [message.details.events.length, message.details.notices.length]);
+    };
+    follower(...first);
+    expect(drained()).toEqual([[1, 0]]);
+    // Other followers see the same finish, as it was and once looked at: nothing new.
+    follower({ terminals: [desk("done", 1)] });
+    expect(drained()).toEqual([[1, 0]]);
+    follower({ terminals: [desk("idle", 1)] });
+    expect(drained()).toEqual([[1, 0]]);
+    // The desk worked and finished again while no follower ran.
+    follower({ terminals: [desk("done", 2)] });
+    expect(drained()).toEqual([
+      [1, 0],
+      [0, 1],
+    ]);
+    follower({ terminals: [desk("done", 2)] });
+    expect(drained()).toHaveLength(2);
+  },
+  40000,
+);

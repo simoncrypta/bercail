@@ -18,7 +18,9 @@ const host = platformLayer({ os: "linux", target: "linux-x64" }).pipe(
 );
 
 TestClock.setTime(Number(now) * 1000).pipe(
-  Effect.andThen(deskChanged({ address, prev, status, app, space, cwd, title, issue: "", issueTitle: "", shep: "" })),
+  Effect.andThen(
+    deskChanged({ address, prev, status, turn: 1, app, space, cwd, title, issue: "", issueTitle: "", shep: "" }),
+  ),
   Effect.provide(TestClock.layer()),
   Effect.provide(host),
   NodeRuntime.runMain,

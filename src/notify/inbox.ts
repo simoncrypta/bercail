@@ -21,6 +21,9 @@ export interface Agent {
   readonly previous_status: string | null;
   readonly title: string | null;
   readonly role: "desk" | "shep-bg";
+  // hc's turn, which goes up each time the status leaves working: it tells a
+  // desk's finishes apart when Shep reconciles.
+  readonly turn: number;
 }
 
 // The inbox, once Shep has made it on its first start; before that, none.
@@ -115,6 +118,7 @@ export interface SourceRow {
     readonly app: string | null;
     readonly status: string;
     readonly role: Agent["role"];
+    readonly turn: number;
   };
   readonly space: SpaceInfo;
   readonly desk: { readonly branch: Json; readonly issue: Json; readonly stage: Json; readonly harness: Json };
