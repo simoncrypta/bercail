@@ -57,11 +57,17 @@ printf 'hc %s\n' "$*" >>"$CALL_LOG"
 [[ "$1" != run ]] || printf 'TERM=%s\n' "$TERM" >>"$CALL_LOG"
 case "$1" in
   ls)
-    if [[ -f "$FAKE_STATE/desk" ]]; then
-      echo '{"terminals":[{"address":"t9","state":"live"},{"address":"t5","state":"live"}]}'
-    else
-      echo '{"terminals":[{"address":"t9","state":"live"}]}'
-    fi ;;
+    all='[{"address":"t9","state":"live","labels":{}}]'
+    [[ ! -f "$FAKE_STATE/desk" ]] \
+      || all='[{"address":"t9","state":"live","labels":{}},{"address":"t5","state":"live","labels":{"bercail.role":"agent","bercail.space":"sp-child"}}]'
+    # --label K=V filters, as hc's do.
+    want='[]'
+    while [[ $# -gt 0 ]]; do
+      [[ "$1" != --label ]] || want="$(jq -c --arg kv "$2" '. + [$kv]' <<<"$want")"
+      shift
+    done
+    jq -c --argjson w "$want" '{terminals: [.[] | select(. as $t | all($w[]; $t.labels[split("=")[0]] == (split("=")[1:] | join("="))))
+      | {address, state}]}' <<<"$all" ;;
   get)
     if [[ "$2" == t5 ]]; then
       echo '{"address":"t5","labels":{"bercail.role":"agent","bercail.space":"sp-child"}}'
@@ -326,6 +332,31 @@ live_with() {
   live_with bercail.role agent | jq -e --arg d "$desk" --arg s "$space" \
     'length == 1 and .[0].address == $d and .[0].labels["bercail.space"] == $s' >/dev/null
   ! grep -Eq '^(kill|rm|run) ' "$CALL_LOG"
+}
+
+@test "a terminal that ends between hc ls and hc get leaves the desk's ownership known, and the desk starts" {
+  headless
+  # Another folder's terminal, listed live, is gone once read: hc get says not_found.
+  mv "$FAKE_BIN/hc" "$FAKE_BIN/hc-core"
+  cat >"$FAKE_BIN/hc" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1 ${2:-}" != "get t-gone" ]] || { printf '{"error":{"kind":"not_found"}}\n'; exit 3; }
+exec "${0%/*}/hc-core" "$@"
+EOF
+  chmod +x "$FAKE_BIN/hc"
+  jq -n '[{address:"t-gone",cwd:"/elsewhere",parent:null,labels:{},state:"live"}]' >"$HC_STATE"
+  local out
+  out="$(WT_HERDR_AGENT_PROMPT=bercail-0s1 wt_herdr_handoff_agent "Main_Feature" "$BATS_TEST_TMPDIR/main.feature" 2>&1)" \
+    || fail "the handoff failed: $out"
+  [[ "$out" != *UNKNOWN* ]] || fail "$out"
+  [[ "$(live_with bercail.role agent | jq length)" -eq 1 ]] || fail "one desk: $(cat "$HC_STATE")"
+}
+
+@test "a space's desk with no address in hc's answer leaves ownership UNKNOWN, not deskless" {
+  printf '#!/bin/sh\necho %s\n' "'{\"terminals\":[{\"state\":\"live\"}]}'" >"$FAKE_BIN/hc"
+  if _wt_herdr_space_desk sp-child; then
+    fail "a matching terminal hc gives no address for must not read as no desk"
+  fi
 }
 
 @test "with no window, two post-starts at once on one checkout make one space and one desk" {

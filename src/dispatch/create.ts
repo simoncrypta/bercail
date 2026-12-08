@@ -7,7 +7,7 @@ import { exists, realPath } from "../files.ts";
 import { decodeFields, loose, parseJson } from "../json.ts";
 import { Host, Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
-import { closed, partial, terminal } from "./history.ts";
+import { closed, idle, partial, terminal } from "./history.ts";
 import type { Handoff } from "./history.ts";
 import { DispatchError, DryRun, fail, git, run } from "./host.ts";
 import { save } from "./issue.ts";
@@ -51,16 +51,17 @@ export const Spawned = Schema.Struct({
 
 // What a creation whose spawn ended without a desk left: no handoffs.jsonl line
 // for the issue (the spawn writes one when it finishes), or only the lines of a
-// spawn that ended partial in a space now closed, no desk for it, and at most the
-// branch's clean worktree, where only idle shells run. Returns that worktree, or
-// null when there is none; fails with why the outcome stays UNKNOWN.
+// spawn that ended partial in a space now closed or holding only idle shells, no
+// desk for it, and at most the branch's clean worktree, where only idle shells
+// run. Returns that worktree, or null when there is none; fails with why the
+// outcome stays UNKNOWN.
 export const leftover = (repo: string, id: string, branch: string, history: ReadonlyArray<Handoff>, prHead: string) =>
   Effect.gen(function* () {
     const lines = history.filter((r) => r.issue === id);
     if (lines.length && !partial(lines, id)) {
       return yield* fail("handoffs.jsonl has a line for this issue, so the spawn finished; inspect what it says");
     }
-    yield* closed(repo, lines);
+    yield* closed(repo, lines, true);
     const terminals = yield* terminalsIn(repo);
     const desk = terminals.find((t) => t.labels?.["bercail.issue"] === id);
     if (desk) {
@@ -85,12 +86,7 @@ export const leftover = (repo: string, id: string, branch: string, history: Read
       return yield* fail(`${path} is at ${head}, not the PR head ${prHead}; remove it (wt remove ${branch}) and retry`);
     }
     const busy = yield* Effect.findFirst(terminals, (t) =>
-      Effect.map(
-        realPath(t.cwd ?? ""),
-        (cwd) =>
-          (cwd === path || cwd.startsWith(`${path}/`)) &&
-          !!(t.labels?.["bercail.role"] || !/^(ba|z|fi|da|k)?sh$/.test(t.foreground?.name || "")),
-      ),
+      Effect.map(realPath(t.cwd ?? ""), (cwd) => (cwd === path || cwd.startsWith(`${path}/`)) && !idle(t)),
     );
     if (busy._tag === "Some") {
       return yield* fail(`terminal ${String(busy.value.address)} in ${path} is not an idle shell; inspect it`);
@@ -259,7 +255,7 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
           creation.status = "unknown";
           creation.reason = errorText(error);
           creation.next =
-            "Retry this requestId: it finishes an initial creation that left no desk (no handoffs.jsonl line, or a partial one whose space is closed), else says what to inspect";
+            "Retry this requestId: it finishes an initial creation that left no desk (no handoffs.jsonl line, or a partial one whose space is closed or holds only idle shells), else says what to inspect";
           yield* save(repo, value, task);
         }),
       ),

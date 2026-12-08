@@ -418,15 +418,27 @@ it.effect("a retry repairs only an absent queue file; a claimed send is never re
 );
 
 it.effect(
-  "a spawn that ended partial reserves the job: while its space is open, a retry reports UNKNOWN and a new request launches nothing",
+  "a spawn that ended partial reserves the job: while its space holds more than idle shells, a retry reports UNKNOWN and a new request launches nothing",
   () =>
     Effect.gen(function* () {
       w.partialThen();
       yield* w.refused(w.create("r1", "fix"));
-      w.shellIn("t30", w.repo);
+      // The bare desk a space starts by itself when shown without one.
+      w.term({
+        address: "t30",
+        cwd: w.repo,
+        state: "live",
+        labels: { "bercail.role": "agent", "bercail.space": "sp-new" },
+      });
       const open = yield* w.dispatch(w.create("r1", "fix"));
       expect(open).toMatchObject({ status: "unknown", authority: false, retry: true });
-      expect(open.next).toContain("space sp-new of the partial creation is still open");
+      expect(open.next).toContain(
+        "space sp-new of the partial creation is still open (terminal t30, not an idle shell)",
+      );
+      // A shell running a script may still start a desk.
+      w.shellIn("t30", w.repo);
+      w.terminals.get("t30")!.foreground = { name: "bash", pid: 4100, argv: ["bash", "-c", "sleep 10; exec pi"] };
+      expect((yield* w.dispatch(w.create("r1", "fix"))).next).toContain("(terminal t30, not an idle shell)");
       expect(w.spawns).toHaveLength(1);
       expect(w.issue()).toMatchObject({
         status: "in_progress",
@@ -524,6 +536,41 @@ it.effect(
       expect(yield* w.dispatch(w.create("r1", "fix"))).toMatchObject({
         status: "queued",
         owner: { desk: "t9", session: "s1" },
+      });
+      expect(w.spawns).toHaveLength(2);
+    }),
+);
+
+it.effect(
+  "a retry of its id finishes a partial creation in its space when that holds only an idle shell, and the next binds that desk",
+  () =>
+    Effect.gen(function* () {
+      const t9 = w.terminals.get("t9")!;
+      w.partialThen("s-pinned", w.startsT9(t9, { append: true }));
+      yield* w.refused(w.create("r1", "fix"));
+      // The space the spawn opened, sp1, is left with its Shell at the prompt.
+      const [line] = w.readHandoffs();
+      w.shellIn("t30", w.fix, "sp1");
+      // An earlier partial spawn's space is open too: one desk cannot fill both.
+      w.handoffs([
+        { ...line, space: "sp0" },
+        { ...line, space: "sp1" },
+      ]);
+      w.shellIn("t31", w.fix, "sp0");
+      expect((yield* w.dispatch(w.create("r1", "fix"))).next).toContain(
+        "spaces sp0, sp1 of the partial creations are still open",
+      );
+      w.terminals.delete("t31");
+      expect(yield* w.dispatch(w.create("r1", "fix"))).toMatchObject({
+        status: "started",
+        creation: { desk: "t9" },
+        retry: true,
+      });
+      expect(w.spawnLines().at(-1)).toMatch(/^--branch fix .*--reuse-worktree/);
+      // The partial line pinned another session in the space its finish started t9 in.
+      expect(yield* w.dispatch(w.create("r1", "fix"))).toMatchObject({
+        status: "queued",
+        owner: { desk: "t9", session: "s1", space: "sp1" },
       });
       expect(w.spawns).toHaveLength(2);
     }),

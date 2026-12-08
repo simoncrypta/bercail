@@ -289,11 +289,15 @@ export const findOwner = (
         continue;
       }
       // A partial line's pinned session and space name nothing once a later spawn
-      // of the issue followed it and its space is closed; closed fails while open.
-      if (!failed(r) || !handoffs.slice(i + 1).some((l) => l.issue === r.issue)) {
+      // of the issue followed it and its space is closed (closed fails while open),
+      // or that spawn started this desk in it: the space is then the desk's.
+      const later = handoffs.slice(i + 1);
+      if (!failed(r) || !later.some((l) => l.issue === r.issue)) {
         return yield* conflict;
       }
-      yield* closed(repo, [r]);
+      if (!later.some((l) => started(l) && l.desk === owner.desk && l.space === r.space)) {
+        yield* closed(repo, [r]);
+      }
     }
     // The watcher delivers on the branch dispatch saw, so a follow-up needs one.
     if (!checkoutBranch) {

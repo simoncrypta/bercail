@@ -117,19 +117,16 @@ _wt_herdr_space_shell() {
     | jq -r --arg id "$1" '.spaces[] | select(.id == $id) | .tabs[0].terminals[0].terminal // empty'
 }
 
+# Space $1's live desk agent, or nothing. One hc ls filtered by its labels: an
+# hc get of every live terminal failed on any that ended in between. A failed
+# lookup, a desk with no address, or two desks is UNKNOWN: returns 1.
 _wt_herdr_space_desk() {
-  local snapshot address detail found=""
-  snapshot="$("$HC" ls --json 2>/dev/null)" || return 1
-  jq -e '.terminals | type == "array"' <<<"$snapshot" >/dev/null || return 1
-  while IFS= read -r address; do
-    detail="$("$HC" get "$address" --json 2>/dev/null)" || return 1
-    jq -e '.labels | type == "object"' <<<"$detail" >/dev/null || return 1
-    if jq -e --arg id "$1" '.labels["bercail.role"] == "agent" and .labels["bercail.space"] == $id' <<<"$detail" >/dev/null; then
-      [[ -z "$found" ]] || { echo "Space $1 has ambiguous desks" >&2; return 1; }
-      found="$address"
-    fi
-  done < <(jq -r '.terminals[] | select(.state == "live") | .address' <<<"$snapshot")
-  printf '%s' "$found"
+  local snapshot desks
+  snapshot="$("$HC" ls --json --label bercail.role=agent --label "bercail.space=$1" 2>/dev/null)" || return 1
+  desks="$(jq -ec '.terminals | arrays | map(select(.state == "live") | .address)
+    | select(all(type == "string" and test("^[A-Za-z0-9_-]+$")))' <<<"$snapshot")" || return 1
+  [[ "$(jq length <<<"$desks")" -le 1 ]] || { echo "Space $1 has ambiguous desks" >&2; return 1; }
+  jq -j '.[0] // empty' <<<"$desks"
 }
 
 # No window here: each live terminal on folder $1, as hc get prints it, one a line.
@@ -314,9 +311,10 @@ _wt_herdr_main_space_locked() {
 }
 
 # The checkout's space and a desk in it, replacing a live one; $3: its prompt.
+# $4: the space to start it in, never another (a partial creation's, still open).
 _wt_herdr_desk_locked() {
-  local space
-  space="$(_wt_herdr_resolve_space "$1" "$2")" || return 1
+  local space="${4:-}"
+  [[ -n "$space" ]] || space="$(_wt_herdr_resolve_space "$1" "$2")" || return 1
   _wt_herdr_start_desk "$space" "$2" "${3:-}"
 }
 
@@ -328,7 +326,8 @@ wt_herdr_start_default_agent() {
 }
 
 # Orchestrator / handoff-spawn: create only, never replace a desk agent, with
-# WT_HERDR_AGENT_PROMPT (one line pointing at the beads issue).
+# WT_HERDR_AGENT_PROMPT (one line pointing at the beads issue). $3: the space to
+# start it in, when not the checkout's.
 wt_herdr_handoff_agent() {
   local WT_HERDR_CREATE_ONLY=1
   _wt_herdr_reachable || { echo "Neither the Herdr app nor hc answers" >&2; return 1; }
@@ -336,7 +335,7 @@ wt_herdr_handoff_agent() {
     echo "wt_herdr_handoff_agent requires WT_HERDR_AGENT_PROMPT (one line pointing at the beads issue)" >&2
     return 1
   fi
-  _wt_herdr_locked "$2" _wt_herdr_desk_locked "$1" "$2" "$WT_HERDR_AGENT_PROMPT"
+  _wt_herdr_locked "$2" _wt_herdr_desk_locked "$1" "$2" "$WT_HERDR_AGENT_PROMPT" "${3:-}"
 }
 
 # The checkout's space: the one open on its folder (the branch, and so the

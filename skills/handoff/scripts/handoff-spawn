@@ -207,15 +207,28 @@ handoff_worktree_of() {
   printf '%s' "$path"
 }
 
-# A partial creation's space $1 is closed: it is named, and hc shows no live
-# terminal in it. A failed lookup is not closed.
-handoff_space_closed() {
-  local label
+# A partial creation's space $1 holds no desk, nor anything that may become one:
+# it is named, and each live terminal hc shows in it sits at its own interactive
+# shell with no bercail role (lib/desk.sh's at_shell). None, once it is closed.
+# Prints $1 when it is still open, for this spawn to start the desk in it. A
+# failed lookup holds one.
+handoff_space_vacant() {
+  local snapshot address label open=""
   [[ -n "$1" ]] || return 1
   for label in herdr.space bercail.space; do
-    "${HC_BIN:-hc}" ls --json --label "$label=$1" 2>/dev/null \
-      | jq -e '(.terminals | type == "array") and all(.terminals[]; .state != "live")' >/dev/null || return 1
+    snapshot="$("${HC_BIN:-hc}" ls --json --label "$label=$1" 2>/dev/null)" || return 1
+    jq -e '.terminals | type == "array"' <<<"$snapshot" >/dev/null || return 1
+    while IFS= read -r address; do
+      "${HC_BIN:-hc}" get "$address" --json 2>/dev/null | jq -e '
+        def shell: IN("bash", "zsh", "fish", "sh", "dash", "ksh");
+        (.labels["bercail.role"] // "") == "" and (.foreground.name // "" | shell) and (.pid | type == "number") and .foreground.pid == .pid
+        and (.foreground.argv | type == "array" and length > 0
+          and (.[0] | ltrimstr("-") | split("/") | last | shell)
+          and all(.[1:][]; IN("-i", "-l", "-li", "-il", "--login")))' >/dev/null || return 1
+      open="$1"
+    done < <(jq -r '.terminals[] | select(.state == "live") | .address' <<<"$snapshot")
   done
+  printf '%s' "$open"
 }
 
 handoff_gh_catalog() {
@@ -538,7 +551,7 @@ handoff_spawn_main() {
   local helper="${HOME:-}/.config/worktrunk/herdr-layout.sh"
   local json keep_space info=0 started=0 space="" desk=""
   local stage="" worktree="" resume="" dry=0
-  local base="" fresh="" model="" target="" fork_reason="" adopt_reason="" staged="" session="" lock="" prior path prior_main own retired created="" owned=0
+  local base="" fresh="" model="" target="" fork_reason="" adopt_reason="" staged="" session="" lock="" prior path prior_main own retired created="" owned=0 reuse_space="" vacant
   local existing=0 reuse=0 released="" role="" check_model="" parent="" cut=""
 
   while [[ $# -gt 0 ]]; do
@@ -719,12 +732,14 @@ handoff_spawn_main() {
       if jq -e --arg i "$issue" '.issue == $i' <<<"$prior" >/dev/null; then
         [[ -z "$adopt_reason" ]] || continue
         # Dispatch finishing a partial creation in its own worktree: that spawn
-        # started no desk, and no desk can still come up in its closed space.
+        # started no desk, and its space holds none. One desk fills one open space.
         if [[ "${BERCAIL_TASK_RESERVED:-}" == 1 && "$reuse" -eq 1 ]] \
           && jq -e --arg b "$branch" '.ok == false and .agent_started == false and (.desk // "") == "" and .branch == $b' <<<"$prior" >/dev/null \
           && own="$(handoff_worktree_of "$main" "$branch")" \
           && [[ "$(_git_backend_realpath "$path")" == "$(_git_backend_realpath "$own")" ]] \
-          && handoff_space_closed "$(jq -r '.space // empty' <<<"$prior")"; then
+          && vacant="$(handoff_space_vacant "$(jq -r '.space // empty' <<<"$prior")")" \
+          && [[ -z "$vacant" || -z "$reuse_space" || "$vacant" == "$reuse_space" ]]; then
+          reuse_space="${vacant:-$reuse_space}"
           continue
         fi
         handoff_die "original task already has a handoff: $prior; use bercail shep task dispatch, never a new preparation branch"
@@ -868,7 +883,7 @@ handoff_spawn_main() {
     WT_HERDR_ISSUE_TITLE="$issue_title" \
     WT_HERDR_MODEL="$model" \
     WT_HERDR_SESSION_ID="$session" \
-    wt_herdr_handoff_agent "$label" "$sibling")"; then
+    wt_herdr_handoff_agent "$label" "$sibling" "$reuse_space")"; then
     started=1
   else
     echo "handoff-spawn: the desk agent did not start; worktree is still $sibling ($label)" >&2
@@ -876,7 +891,7 @@ handoff_spawn_main() {
 
   space="$(jq -r '.space // empty' <<<"$created" 2>/dev/null || true)"
   desk="$(jq -r '.desk // empty' <<<"$created" 2>/dev/null || true)"
-  [[ -n "$space" ]] || space="$(_wt_herdr_find_space "$sibling" 2>/dev/null || true)"
+  [[ -n "$space" ]] || space="${reuse_space:-$(_wt_herdr_find_space "$sibling" 2>/dev/null || true)}"
   [[ -n "$desk" || -z "$space" ]] || desk="$(_wt_herdr_space_desk "$space" 2>/dev/null || true)"
   json="$(handoff_result_json "$label" "$sibling" "$branch" "$issue" "$started" "$copied" "$backend" "$stage" pi "$space" "$desk" "$issue_title")"
   json="$(jq -c --arg repo "$main" --arg target "$target" --arg session "$session" --arg fork "$fork_reason" \

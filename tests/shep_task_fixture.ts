@@ -35,8 +35,9 @@ export interface Term {
   address: string;
   cwd: string;
   state: string;
+  pid?: number;
   labels?: Record<string, string>;
-  foreground?: { pid?: number; name?: string };
+  foreground?: { pid?: number; name?: string; argv?: Array<string> };
   status?: unknown;
 }
 
@@ -259,9 +260,16 @@ export class World {
     this.terminals.set(t.address, structuredClone(t));
   }
 
-  // An idle shell, as a space's first terminal shows in hc.
+  // An idle shell, as a space's first terminal shows in hc: its own process, a bare shell.
   shellIn(address: string, cwd: string, space = "sp-new") {
-    this.term({ address, cwd, state: "live", foreground: { name: "bash" }, labels: { "herdr.space": space } });
+    this.term({
+      address,
+      cwd,
+      state: "live",
+      pid: 4100,
+      foreground: { name: "bash", pid: 4100, argv: ["/usr/bin/bash"] },
+      labels: { "herdr.space": space },
+    });
   }
 
   private hc(args: ReadonlyArray<string>): ProcResult {

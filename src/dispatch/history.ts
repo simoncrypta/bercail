@@ -15,8 +15,11 @@ export const Terminal = Schema.Struct({
   address: text,
   cwd: text,
   state: text,
+  pid: nullable(Schema.Number),
   labels: nullable(Schema.Record(Schema.String, Schema.String)),
-  foreground: nullable(Schema.Struct({ pid: nullable(Schema.Number), name: text })),
+  foreground: nullable(
+    Schema.Struct({ pid: nullable(Schema.Number), name: text, argv: nullable(Schema.Array(Schema.String)) }),
+  ),
 });
 const readTerminal = decodeRecord(Terminal, "hc returned a terminal bercail cannot read; owner UNKNOWN, no launch");
 export type Terminal = typeof Terminal.Type;
@@ -140,21 +143,51 @@ export function partial(history: ReadonlyArray<Handoff>, id: string): Array<Hand
   return lines.length && lines.every(failed) ? lines : null;
 }
 
+// A terminal at its own interactive shell, by what hc get shows (lib/desk.sh's
+// at_shell): no bercail role, and in front the terminal's own process, a shell
+// with no command or script (-c, a launcher) in its argv.
+const SHELL = /^(ba|z|fi|da|k)?sh$/;
+export const idle = (t: Terminal) => {
+  const argv = t.foreground?.argv ?? [];
+  return (
+    !t.labels?.["bercail.role"] &&
+    SHELL.test(t.foreground?.name || "") &&
+    typeof t.foreground?.pid === "number" &&
+    t.foreground.pid === t.pid &&
+    argv.length > 0 &&
+    SHELL.test(argv[0].replace(/^-/, "").split("/").at(-1) ?? "") &&
+    argv.slice(1).every((a) => ["-i", "-l", "-li", "-il", "--login"].includes(a))
+  );
+};
+
 // A desk may still come up in a partial creation's space (the space's own desk
 // starts by itself), so its outcome is settled only once that space is closed.
-export const closed = (repo: string, lines: ReadonlyArray<Handoff>) =>
+// A retry that finishes the creation starts that desk itself: for it (shells),
+// one space that holds only idle shells is settled too.
+export const closed = (repo: string, lines: ReadonlyArray<Handoff>, shells = false) =>
   Effect.gen(function* () {
     if (lines.some((r) => !r.space)) {
       return yield* fail("the partial creation recorded no space, so its desk may still come up; inspect it");
     }
-    for (const space of new Set(lines.map((r) => r.space))) {
+    const open = new Set<string>();
+    for (const space of new Set(lines.map((r) => String(r.space)))) {
       for (const label of ["herdr.space", "bercail.space"]) {
-        const open = (yield* terminals(repo, "--label", `${label}=${String(space)}`)).find((t) => t.state === "live");
-        if (open) {
-          return yield* fail(
-            `space ${String(space)} of the partial creation is still open (terminal ${String(open.address)}); close it, then retry`,
-          );
+        for (const t of yield* terminals(repo, "--label", `${label}=${space}`)) {
+          if (t.state !== "live") {
+            continue;
+          }
+          if (!shells || !idle(yield* terminal(repo, String(t.address)))) {
+            return yield* fail(
+              `space ${space} of the partial creation is still open (terminal ${String(t.address)}${shells ? ", not an idle shell" : ""}); close it, then retry`,
+            );
+          }
+          open.add(space);
         }
       }
+    }
+    if (open.size > 1) {
+      return yield* fail(
+        `spaces ${[...open].join(", ")} of the partial creations are still open, and one desk fills one; close all but one, then retry`,
+      );
     }
   });

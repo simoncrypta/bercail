@@ -62,7 +62,9 @@ changes, the comment and the desk's prompt tell it to name them in its first
 report and leave them staged unless the person asks. `--reuse-worktree`, also from
 dispatch only, finishes a creation that stopped before its desk: it starts the
 desk in the existing clean worktree of `--branch`, with no dirty copy, and no
-stack tracking on a PR's branch. `--released ID` (dispatch only,
+stack tracking on a PR's branch. It goes past the partial line only while that
+line's space is closed or holds only shells at their own prompt; the one space
+still open gets the desk, never another. `--released ID` (dispatch only,
 repeatable) names an issue closed with `bd supersede ID --with` this one, so its
 `handoffs.jsonl` lines no longer hold the target. A repository/common-Git lock serializes reservations. The pinned
 startup session is included in the result. `ok:true` requires a started agent,

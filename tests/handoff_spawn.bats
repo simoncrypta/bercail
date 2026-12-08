@@ -1272,11 +1272,9 @@ case "$1 ${2:-}" in
   "ls ")
     f=""
     [[ -f "$DESK_FOLDER" ]] && f="$(cat "$DESK_FOLDER")"
-    if [[ -n "$f" ]]; then
-      jq -nc --arg f "$f" '{spaces:[{id:"sp1",name:"Lbl",folder:$f,tabs:[{terminals:[{terminal:"t9"}]}]}]}'
-    else
-      printf '{"spaces":[]}\n'
-    fi
+    # $DESK_APP_SPACES: more open spaces, a JSON array.
+    jq -nc --arg f "$f" --argjson more "${DESK_APP_SPACES:-[]}" \
+      '{spaces: ((if $f == "" then [] else [{id:"sp1",name:"Lbl",folder:$f,tabs:[{terminals:[{terminal:"t9"}]}]}] end) + $more)}'
     ;;
   "do space.new")
     printf '%s' "$6" >"$DESK_FOLDER"
@@ -1294,8 +1292,18 @@ if [[ "$1" == run ]]; then
   printf '%s\0' "$@" | jq -Rs 'split("\u0000") | .[:-1]' >"$DESK_ARGV"
 fi
 case "$1" in
-  ls) if [[ -n ${DESK_HC_LS:-} ]]; then cat "$DESK_HC_LS"; else printf '{"terminals":[]}\n'; fi ;;
-  run) printf '{"address":"t9"}\n' ;;
+  # $DESK_HC_LS: the terminals, labels and foreground included; ls takes
+  # --label K=V filters, as hc's does, and get prints one.
+  ls)
+    want='[]'
+    while [[ $# -gt 0 ]]; do
+      [[ "$1" != --label ]] || want="$(jq -c --arg kv "$2" '. + [$kv]' <<<"$want")"
+      shift
+    done
+    jq -c --argjson w "$want" '{terminals: [.terminals[] | select(. as $t | all($w[]; ($t.labels // {})[split("=")[0]] == (split("=")[1:] | join("="))))]}' \
+      "${DESK_HC_LS:-$DESK_HC_NONE}" ;;
+  get) jq -ce --arg a "$2" '.terminals[] | select(.address == $a)' "${DESK_HC_LS:-$DESK_HC_NONE}" || printf '{}\n' ;;
+  run) [[ -z ${DESK_HC_RUN_FAIL:-} ]] || exit 1; printf '{"address":"t9"}\n' ;;
   *) printf '{}\n' ;;
 esac
 HC
@@ -1306,6 +1314,8 @@ HC
   export DESK_ARGV="$BATS_TEST_TMPDIR/$name-hc.argv"
   export DESK_HERDR_LOG="$BATS_TEST_TMPDIR/$name-herdr.log" DESK_SHOWN="$BATS_TEST_TMPDIR/$name-shown"
   : >"$DESK_HC_LOG"
+  export DESK_HC_NONE="$BATS_TEST_TMPDIR/$name-hc-none.json"
+  printf '{"terminals":[]}\n' >"$DESK_HC_NONE"
 }
 
 # The repo has one approved project pre-start hook, as wt's approvals list it.
@@ -1637,7 +1647,7 @@ _desk_moved_origin() {
   grep -q 'Drive the PR to green with the autopilot skill' "$BD_COMMENTS" || fail "$(cat "$BD_COMMENTS")"
 }
 
-@test "--reuse-worktree finishes a partial creation in its clean worktree, only from dispatch" {
+@test "--reuse-worktree finishes a partial creation in its clean worktree, only from dispatch, in a space closed or holding only an idle shell" {
   local out existing
   _desk_fixture reuse
   git -C "$DESK_REPO" worktree add -qb feat "$DESK_REPO.feat"
@@ -1656,12 +1666,45 @@ _desk_moved_origin() {
   jq -nc --arg p "$existing" --arg i "$ISSUE" '{ok:false,agent_started:false,path:$p,branch:"feat",issue:$i,space:"sp-old",session:"s-pinned"}' >"$DESK_STATE/bercail/handoffs.jsonl"
   out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --branch other 2>&1)" && fail "$out"
   [[ "$out" == *"already has a handoff"* ]] || fail "only a finish in the partial line's worktree goes past it: $out"
-  printf '{"terminals":[{"address":"t130","state":"live"}]}\n' >"$BATS_TEST_TMPDIR/live.json"
-  out="$(DESK_HC_LS="$BATS_TEST_TMPDIR/live.json" BERCAIL_TASK_RESERVED=1 _desk_spawn --reuse-worktree 2>&1)" && fail "$out"
+  export DESK_HC_LS="$BATS_TEST_TMPDIR/live.json"
+  # The space holds a desk, or a Shell running something: either may be a desk to come.
+  printf '{"terminals":[{"address":"t130","state":"live","labels":{"bercail.role":"agent","bercail.space":"sp-old"}}]}\n' >"$DESK_HC_LS"
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --reuse-worktree 2>&1)" && fail "$out"
   [[ "$out" == *"already has a handoff"* ]] || fail "a desk may still come up in the open space: $out"
+  local shell foreground line
+  shell='{"address":"t131","state":"live","pid":4100,"labels":{"herdr.space":"sp-old"},"foreground":{"name":"bash","pid":4100,"argv":["/usr/bin/bash"]}}'
+  for foreground in '{"name":"vim","pid":4101,"argv":["vim"]}' '{"name":"bash","pid":4100,"argv":["bash","-c","sleep 10; exec pi"]}' '{"name":"bash","argv":["bash"]}'; do
+    jq -nc --argjson t "$shell" --argjson f "$foreground" '{terminals: [$t | .foreground = $f | if $f.pid then . else del(.pid) end]}' >"$DESK_HC_LS"
+    out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --reuse-worktree 2>&1)" && fail "$out"
+    [[ "$out" == *"already has a handoff"* ]] || fail "a Shell running $foreground keeps the space open: $out"
+  done
+  # Two partial lines whose spaces each hold only a Shell: one desk cannot fill both.
+  line="$(cat "$DESK_STATE/bercail/handoffs.jsonl")"
+  jq -c '.space = "sp-other"' <<<"$line" >>"$DESK_STATE/bercail/handoffs.jsonl"
+  jq -nc --argjson t "$shell" '{terminals: [$t, ($t | .address = "t132" | .labels["herdr.space"] = "sp-other")]}' >"$DESK_HC_LS"
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --reuse-worktree 2>&1)" && fail "$out"
+  [[ "$out" == *"already has a handoff"* ]] || fail "two open spaces, one desk: $out"
+  sed -i '$d' "$DESK_STATE/bercail/handoffs.jsonl"
+  # Only its Shell at the prompt, which moved to another folder: the desk starts
+  # there, under it, in no other space. One that fails there leaves that space on its line.
+  jq -nc --argjson t "$shell" '{terminals: [$t]}' >"$DESK_HC_LS"
+  export DESK_APP_SPACES='[{"id":"sp-old","name":"Lbl","folder":"/moved","tabs":[{"terminals":[{"terminal":"t131"}]}]}]'
+  out="$(DESK_HC_RUN_FAIL=1 BERCAIL_TASK_RESERVED=1 _desk_spawn --reuse-worktree 2>&1)" && fail "$out"
+  tail -n1 "$DESK_STATE/bercail/handoffs.jsonl" | jq -e '.ok == false and .agent_started == false and .space == "sp-old"' >/dev/null \
+    || fail "the next retry needs the space: $(cat "$DESK_STATE/bercail/handoffs.jsonl")"
   out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --reuse-worktree 2>"$BATS_TEST_TMPDIR/reuse.err")" \
     || fail "reuse failed: $out $(cat "$BATS_TEST_TMPDIR/reuse.err")"
-  jq -e --arg p "$existing" '.ok and .path == $p and .desk == "t9"' <<<"$out" >/dev/null || fail "$out"
+  jq -e --arg p "$existing" '.ok and .path == $p and .space == "sp-old" and .desk == "t9"' <<<"$out" >/dev/null || fail "$out"
+  jq -e 'index("--parent") as $i | .[$i + 1] == "t131" and index("bercail.space=sp-old")' "$DESK_ARGV" >/dev/null \
+    || fail "the desk starts under the space's Shell: $(cat "$DESK_ARGV")"
+  ! grep -qF -- "--folder $existing " "$DESK_HERDR_LOG" || fail "a finish in an open space opens no other: $(cat "$DESK_HERDR_LOG")"
+  unset DESK_APP_SPACES
+  # Its space closed: the desk starts in the checkout's space.
+  jq -nc --arg p "$existing" --arg i "$ISSUE" '{ok:false,agent_started:false,path:$p,branch:"feat",issue:$i,space:"sp-old",session:"s-pinned"}' >"$DESK_STATE/bercail/handoffs.jsonl"
+  printf '{"terminals":[]}\n' >"$DESK_HC_LS"
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --reuse-worktree 2>"$BATS_TEST_TMPDIR/reuse.err")" \
+    || fail "reuse failed: $out $(cat "$BATS_TEST_TMPDIR/reuse.err")"
+  jq -e --arg p "$existing" '.ok and .path == $p and .space == "sp1" and .desk == "t9"' <<<"$out" >/dev/null || fail "$out"
   ! grep -q '^wt ' "$DESK_HERDR_LOG" || fail "a finish makes no worktree: $(cat "$DESK_HERDR_LOG")"
 }
 
