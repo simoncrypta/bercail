@@ -201,6 +201,45 @@ export const deskInfo = (path: string, agent: string, issue = "", issueTitle = "
 
 export type DeskInfo = Effect.Success<ReturnType<typeof deskInfo>>;
 
+// The tool use a desk's Pi session ends on with a call that has no result
+// after it, as <session>.<entry id>, and the pid the desk record names. A
+// message that stopped aborted or on an error runs no calls. Undefined when
+// the session does not end so, or the record names no session file for this
+// folder.
+export const cutToolCall = (address: string, cwd: string) =>
+  Effect.gen(function* () {
+    const paths = yield* Paths;
+    const record = parse((yield* readFile(paths.join(paths.state, "desk-sessions", `${address}.json`))) ?? "");
+    const file = at(record, "session_file");
+    if (typeof file !== "string" || at(record, "cwd") !== cwd) {
+      return undefined;
+    }
+    const lines = ((yield* readFile(file)) ?? "").split("\n");
+    const answered = new Set<Json | undefined>();
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const entry = parse(lines[i]);
+      const message = at(entry, "message");
+      if (at(entry, "type") !== "message") {
+        continue;
+      }
+      if (at(message, "role") === "toolResult") {
+        answered.add(at(message, "toolCallId"));
+        continue;
+      }
+      const content = at(message, "content");
+      const id = at(entry, "id");
+      const cut =
+        at(message, "role") === "assistant" &&
+        at(message, "stopReason") === "toolUse" &&
+        isArray(content) &&
+        content.some((c) => at(c, "type") === "toolCall" && !answered.has(at(c, "id")));
+      return cut && typeof id === "string"
+        ? { call: `${text(or(at(record, "session"), ""))}.${id}`, pid: at(record, "pid") }
+        : undefined;
+    }
+    return undefined;
+  });
+
 // The prompt a blocked desk shows now, as <session>.<screen hash>: the Pi
 // session its desk record names for this pid, else the pid. "" when hc gives no
 // screen or pid to tell prompts apart; undefined when hc no longer says blocked.

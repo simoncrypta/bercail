@@ -568,7 +568,7 @@ The guard refuses `bercail land run` and the question ledger's `land-create`, `l
 
 ## Desk events
 
-Once Shep has started once (making `~/.local/state/bercail/shep/inbox/`), the follower writes each finished or blocked desk as one file there: the [`agent_status/v2` payload](#the-payload) with `sink: "shep"`, mode 600, named `<desk>_<kind>_<second>.<seq>.json` (no `.<seq>` without a sequence number).
+Once Shep has started once (making `~/.local/state/bercail/shep/inbox/`), the follower writes each finished, blocked or cut desk as one file there: the [`agent_status/v2` payload](#the-payload) with `sink: "shep"`, mode 600, named `<desk>_<kind>_<second>.<seq>.json` (no `.<seq>` without a sequence number).
 
 A desk blocked on a prompt is named by its screen instead: `<desk>_blocked_<session>.<screen hash>.json`, with the Pi session the desk record names for hc's pid, else the pid. When a new block arrives, in a status event or a snapshot, the follower asks hc once. Unless hc still says blocked, it sends nothing, and the desk keeps its earlier status and its row in `source-state.json`, so a blocked flicker during a working turn reaches Shep neither as an event nor as a reconstructed notice. A provider error's episode is still sent. An unchanged screen in one session, across flickers or a follower restart, is one file, delivered once. A new screen, a new session, or a new pid the desk record does not name is a new event. When hc gives no screen or pid, the block is sent under the usual name. The hash covers the whole screen, not the prompt alone: moving the selection, or resizing, and then a flicker sends the same prompt again.
 
@@ -602,6 +602,7 @@ The follower keeps `source-state.json` beside the inbox: current desk mappings w
 
 - `finished`: working or blocked → done or idle
 - `blocked`: once each time the agent blocks
+- `cut`: a desk it meets idle or done without seeing it work (at its start, or after hc restarts the terminal) whose Pi session, as the desk record names it for that folder, ends on a tool use (`stopReason: "toolUse"`) with a call that has no result after it, while hc still says idle or done for the Pi the record names (its pid). Pi writes each call's result before it ends such a turn, so the Pi that ran it most likely went away mid-tool, in a Herdr core restart say, and the one resumed on the session sits idle. A message that stopped aborted or on an error runs no calls and is not cut. The file is `<desk>_cut_<session>.<entry id>.json`, so a follower restart does not send the same cut again while its file or receipt is kept. A Pi that died while hc said working and came back idle with no status between still reads as a finish.
 
 A desk agent whose folder is under bercail's scratch root (`/var/tmp/bercail-<uid>`) or the follower's temp dir (`$TMPDIR`, else `/tmp`) is taken for one a test started on the real hc: it is neither queued nor in `source-state.json`. A desk in a worktree there gets no notices, so keep a desk that needs them elsewhere.
 
@@ -621,7 +622,7 @@ Each event file is `bercail.agent_status/v2`:
  "text":"lef2745-2vs: Fix the login timeout. Desk t9 (Render-preview_Leftlane_app) finished."}
 ```
 
-`agent.address` is the hc terminal. `agent.role` is `desk`, or `shep-bg` for a [background Shep](#background-sheps). `desk.issue` and `issue_title` come from the terminal's labels, else the matching `handoffs.jsonl` record, as do `stage` and `harness` (which falls back to `agent.app`); a record for another issue is left out. `desk.result` is from the checkout's `.bercail/handoff-result.json` (`status`, the first 500 characters of `summary`, `session_id`), usually `null`. `text` is one line: `<id>: <title>. Desk <address> (<space name>) finished.` or `is blocked.`, with `Background Shep <address>` for a worker.
+`agent.address` is the hc terminal. `agent.role` is `desk`, or `shep-bg` for a [background Shep](#background-sheps). `desk.issue` and `issue_title` come from the terminal's labels, else the matching `handoffs.jsonl` record, as do `stage` and `harness` (which falls back to `agent.app`); a record for another issue is left out. `desk.result` is from the checkout's `.bercail/handoff-result.json` (`status`, the first 500 characters of `summary`, `session_id`), usually `null`. `text` is one line: `<id>: <title>. Desk <address> (<space name>) finished.`, `is blocked.` or `had its turn cut mid-tool.`, with `Background Shep <address>` for a worker.
 
 **Headless runs send nothing**: they have no terminal to watch. `handoff-spawn` returns when one ends, with the outcome in `.bercail/handoff-result.json`. To wait on a desk yourself, use `hc wait <desk>`.
 

@@ -366,7 +366,7 @@ export function eventLine(ev: any): string | null {
   const reconstructed =
     ev.kind === "reconciliation" && typeof ev.notice_id === "string" && ev.notice_id.startsWith("notice:");
   // A land event is bercail land's CI wait: its text is written from facts only.
-  if (ev.kind !== "finished" && ev.kind !== "blocked" && ev.kind !== "land" && !reconstructed) return null;
+  if (!["finished", "blocked", "cut", "land"].includes(ev.kind) && !reconstructed) return null;
   const text = reconstructed
     ? `Reconstructed notice: history gap; possibly stale desk status ${one(ev.agent?.status)} observed at ${one(ev.observed_at)}. No historical event id or human answer is known.`
     : one(ev.text);

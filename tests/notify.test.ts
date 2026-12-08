@@ -490,6 +490,100 @@ describe("finishes and blocks", () => {
     }));
 });
 
+// t9's Pi session s1 holding MESSAGES, and the desk record naming it for Pi
+// PID in FOLDER.
+const piSession = (messages: ReadonlyArray<object>, folder = desk, pid = 4242) => {
+  const file = join(dir, "s1.jsonl");
+  const entries = [
+    { type: "session", id: "s1" },
+    ...messages.map((message, i) => ({ type: "message", id: `e${i}`, message })),
+  ];
+  writeFileSync(file, entries.map((e) => `${JSON.stringify(e)}\n`).join(""));
+  mkdirSync(join(state, "bercail/desk-sessions"), { recursive: true });
+  writeFileSync(
+    join(state, "bercail/desk-sessions/t9.json"),
+    JSON.stringify({ address: "t9", pid, session: "s1", cwd: folder, session_file: file }),
+  );
+};
+const prompt = { role: "user", content: [{ type: "text", text: "Run the tests" }] };
+// An assistant message that calls IDS and stopped for STOPREASON.
+const assistant = (stopReason: string, ...ids: ReadonlyArray<string>) => ({
+  role: "assistant",
+  content: ids.map((id) => ({ type: "toolCall", id, name: "bash" })),
+  stopReason,
+});
+const toolCall = assistant("toolUse", "c1");
+const resultOf = (id: string) => ({ role: "toolResult", toolCallId: id, content: [{ type: "text", text: "ok" }] });
+const toolResult = resultOf("c1");
+const reply = { role: "assistant", content: [{ type: "text", text: "Done." }], stopReason: "stop" };
+
+describe("cut turns", () => {
+  test("a desk back idle on a tool call with no result is reported cut once, across follower restarts", () =>
+    Effect.gen(function* () {
+      hcDesk(["idle"]);
+      piSession([prompt, toolCall]);
+      yield* following(event("idle"));
+      yield* following(event("idle"), missed(event("done")));
+      expect(events()).toMatchObject([
+        {
+          kind: "cut",
+          agent: { address: "t9", status: "idle" },
+          desk: { issue: "myapp-1" },
+          text: "myapp-1: Fix the login. Desk t9 had its turn cut mid-tool.",
+        },
+      ]);
+      expect(events()[0].event_id).toMatch(/^t9:cut:s1\.e1:/);
+    }));
+
+  test("a desk hc restarts is reported cut when its lookup already says idle", () =>
+    Effect.gen(function* () {
+      hcDesk(["idle"]);
+      piSession([prompt, toolCall]);
+      yield* following(event("working"), terminalEvent("restarted"));
+      expect(kinds()).toEqual(["cut"]);
+    }));
+
+  test("a batch whose later call has no result is cut", () =>
+    Effect.gen(function* () {
+      hcDesk(["idle"]);
+      piSession([prompt, assistant("toolUse", "c1", "c2"), resultOf("c1")]);
+      yield* following(event("idle"));
+      expect(kinds()).toEqual(["cut"]);
+    }));
+
+  test("an ended turn, an answered batch, an aborted or failed call, or another folder's record is not cut", () =>
+    Effect.gen(function* () {
+      hcDesk(["idle"]);
+      for (const [messages, folder] of [
+        [[prompt, toolCall, toolResult, reply], desk],
+        [[prompt, assistant("toolUse", "c1", "c2"), resultOf("c1"), resultOf("c2")], desk],
+        [[prompt, assistant("aborted", "c1")], desk],
+        [[prompt, assistant("error", "c1")], desk],
+        [[prompt, toolCall], join(dir, "myapp")],
+      ] as const) {
+        piSession(messages, folder);
+        yield* following(event("idle"));
+      }
+      expect(kinds()).toEqual([]);
+    }));
+
+  test("a record left by an earlier Pi in the same folder is not the live desk's cut", () =>
+    Effect.gen(function* () {
+      hcDesk(["idle"]);
+      piSession([prompt, toolCall], desk, 1111);
+      yield* following(event("idle"));
+      expect(kinds()).toEqual([]);
+    }));
+
+  test("a desk the snapshot shows idle that hc now says is working is not cut", () =>
+    Effect.gen(function* () {
+      hcDesk(["working"]);
+      piSession([prompt, toolCall]);
+      yield* following(event("idle"));
+      expect(kinds()).toEqual([]);
+    }));
+});
+
 describe("blocks", () => {
   test("a prompt that stays up is reported once, through working flickers and a follower restart", () =>
     Effect.gen(function* () {

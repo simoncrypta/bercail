@@ -14,7 +14,19 @@ import { variable } from "../platform/env.ts";
 import type { Agent, Kind, SourceRow } from "./inbox.ts";
 import { enqueue, inboxDir, isoNow, writeSourceState } from "./inbox.ts";
 import type { Json } from "./lookups.ts";
-import { at, blockedPrompt, deskInfo, hc, isArray, isObject, or, parse, spaceInfo, text } from "./lookups.ts";
+import {
+  at,
+  blockedPrompt,
+  cutToolCall,
+  deskInfo,
+  hc,
+  isArray,
+  isObject,
+  or,
+  parse,
+  spaceInfo,
+  text,
+} from "./lookups.ts";
 
 // previous status -> current status => finished | blocked | none.
 // hc reports `done` for an agent that finished unseen and `idle` once seen, so
@@ -184,6 +196,40 @@ const rows = (line: string, roots: ReadonlyArray<string>): ReadonlyArray<Row> =>
 const role = (shep: string): Agent["role"] => (shep === "bg" ? "shep-bg" : "desk");
 const orNull = (value: string) => (value === "" ? null : value);
 
+// The agent an event names.
+const agentOf = (change: Labels & { readonly address: string }, prev: string, status: string): Agent => ({
+  address: change.address,
+  app: orNull(change.app),
+  status,
+  previous_status: orNull(prev),
+  title: orNull(change.title),
+  role: role(change.shep),
+});
+
+// A desk hc shows idle or done whose Pi session ends on a tool call with no
+// result, most likely because the Pi that ran it went away (a Herdr core
+// restart, say) and the one resumed on that session sits idle. One event per
+// cut call. The status may be older than the session read, and the record
+// older than the desk: hc must still say idle or done, for the Pi the record
+// names.
+const deskCut = (change: Labels & { readonly address: string; readonly prev: string; readonly status: string }) =>
+  Effect.gen(function* () {
+    const cut = yield* cutToolCall(change.address, change.cwd);
+    if (cut === undefined) {
+      return;
+    }
+    const terminal = yield* hc("get", change.address, "--json");
+    const now = at(at(terminal, "status"), "state");
+    const pid = or(at(at(terminal, "foreground"), "pid"), or(at(terminal, "pid"), null));
+    if ((now !== "idle" && now !== "done") || pid === null || pid !== cut.pid) {
+      return;
+    }
+    const space = yield* spaceInfo(change.space, change.cwd);
+    const desk = yield* deskInfo(change.cwd, change.app, change.issue, change.issueTitle);
+    const agent = agentOf(change, change.prev, change.status);
+    yield* enqueue("cut", agent, space, desk, `${change.address}:cut:${cut.call}:${process.pid}`);
+  });
+
 // One desk changed status: classify it and queue it for Shep. SEQ is hc's
 // sequence number of the status event, when it had one. PROMPT names a block
 // (blockedPrompt), or is `stale` when hc no longer shows it: then only a
@@ -203,14 +249,7 @@ export const deskChanged = (
     if (kind === "none") {
       return;
     }
-    const agent: Agent = {
-      address,
-      app: orNull(change.app),
-      status,
-      previous_status: orNull(prev),
-      title: orNull(change.title),
-      role: role(change.shep),
-    };
+    const agent = agentOf(change, prev, status);
     const space = yield* spaceInfo(change.space, change.cwd);
     const desk = yield* deskInfo(change.cwd, change.app, change.issue, change.issueTitle);
     // Keep distinct stream events apart even when queued in the same second.
@@ -304,6 +343,11 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         if (before !== undefined && (!taken || before !== now)) {
           yield* deskChanged({ ...desk, address, prev: before, status: now, seq, prompt });
         }
+        // Idle or done, and this follower never saw it work: a desk met for
+        // the first time, or back from a restart, may have had its turn cut.
+        if ((now === "idle" || now === "done") && !["working", "blocked", "idle", "done"].includes(before ?? "")) {
+          yield* deskCut({ ...desk, address, prev: before ?? "", status: now });
+        }
         if (!taken) {
           unblock(address);
           return;
@@ -334,6 +378,9 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         // not met yet is projected from this lookup alone, its turn too.
         if (type !== "status") {
           const before = prev.get(address);
+          if (before === undefined && (looked === "idle" || looked === "done")) {
+            yield* deskCut({ ...desk, address, prev: "", status: looked });
+          }
           yield* before === undefined ? project(address, desk, looked, turn) : project(address, desk, before);
         }
         return desk;

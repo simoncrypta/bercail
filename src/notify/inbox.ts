@@ -12,7 +12,7 @@ import { text } from "./lookups.ts";
 
 const SCHEMA = "bercail.agent_status/v2";
 
-export type Kind = "finished" | "blocked";
+export type Kind = "finished" | "blocked" | "cut";
 
 export interface Agent {
   readonly address: string;
@@ -48,7 +48,9 @@ export const eventText = (kind: Kind, agent: Agent, space: SpaceInfo, desk: Desk
     (space.name === null ? "" : ` (${space.name})`);
   const lead =
     issue === "" ? "" : title === "" ? `${issue}. ` : `${issue}: ${title}${title.endsWith("…") ? " " : ". "}`;
-  return lead + where + (kind === "blocked" ? " is blocked." : " finished.");
+  return (
+    lead + where + (kind === "blocked" ? " is blocked." : kind === "cut" ? " had its turn cut mid-tool." : " finished.")
+  );
 };
 
 // The event Shep reads. `sink` is always "shep", kept so the schema is unchanged.

@@ -39,6 +39,16 @@ describe("only the text, the event id and ids reach the model", () => {
     expect(eventLine({ ...ev(), text: "a\nb" }), "newlines are flattened").toMatch(/^- a b /);
   });
 
+  test("a desk whose turn was cut reaches the model like a finish", () => {
+    const cut = {
+      ...ev("cut", "t9:cut:s1.e1:2"),
+      text: "app-1: Fix the login. Desk t9 (Login) had its turn cut mid-tool.",
+    };
+    expect(eventLine(cut)).toBe(
+      "- app-1: Fix the login. Desk t9 (Login) had its turn cut mid-tool. [event t9:cut:s1.e1:2] (desk t9, space sp1, issue app-1, checkout /w/app.login)",
+    );
+  });
+
   test("a test post, a foreign file, or an event with no text is not a desk event", () => {
     expect(eventLine({ ...ev(), kind: "test" })).toBeNull();
     expect(eventLine({ ...ev(), source: "other" })).toBeNull();
@@ -796,6 +806,7 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
 
   test("source reconciliation suppresses a row already represented by a real pending event", async () => {
     put();
+    put("cut.json", { ...ev("cut", "t8:cut:s1.e1:2"), agent: { address: "t8", status: "idle" } });
     writeFileSync(
       join(dir, "source-state.json"),
       JSON.stringify({
@@ -805,12 +816,15 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
         observed_at: "2026-11-13T23:00:00Z",
         history_gap: true,
         possibly_stale: true,
-        desks: [{ agent: { address: "t9", status: "done" }, space: ev().space, desk: ev().desk }],
+        desks: [
+          { agent: { address: "t9", status: "done" }, space: ev().space, desk: ev().desk },
+          { agent: { address: "t8", status: "idle" }, space: ev().space, desk: ev().desk },
+        ],
       }),
     );
     header();
     await start();
-    expect(send.mock.calls[0][0].details.events).toEqual([ev().event_id]);
+    expect(send.mock.calls[0][0].details).toEqual({ events: ["t8:cut:s1.e1:2", ev().event_id], notices: [] });
   });
 
   test("a finish the follower writes mid-drain reaches Shep once, as its event, with no reconstructed notice", async () => {
