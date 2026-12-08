@@ -298,6 +298,50 @@ test.each([
   40000,
 );
 
+// Shep drains between the two follower runs, as it can mid-run: it gets the
+// notice from the row the follower wrote first, then the event.
+test("a finish Shep got as a notice from a lookup ahead of the stream does not reach it again as its event", async () => {
+  const { follower, drained } = await gap(desk("done", 1));
+  // The desk is created; hc get already says done, so its row is done at turn 1.
+  follower({ terminals: [] }, hcEvent("created", 2, {}));
+  expect(drained()).toEqual([[0, 1]]);
+  // The stream reaches the finish.
+  follower({ terminals: [] }, status("working", 3), status("done", 4), turn(1, "done", 5));
+  expect(drained()).toEqual([[0, 1]]);
+}, 40000);
+
+test("a block Shep got as a notice does not reach it again when the desk flickers back onto that prompt", async () => {
+  const { follower, drained } = await gap({ ...desk("blocked", 1), pid: 4242 });
+  follower({ terminals: [desk("blocked", 1)] });
+  expect(drained()).toEqual([[0, 1]]);
+  follower({ terminals: [desk("working", 1)] }, status("blocked", 2), turn(2, "blocked", 3));
+  expect(drained()).toEqual([[0, 1]]);
+}, 40000);
+
+// The provider error came after the notice: news on the same prompt.
+test.each([
+  ["with its episode", { episode_id: "session-237:user-2" }],
+  ["read from the log", { reason: "provider_safety_block" }],
+])(
+  "a provider error %s on a prompt Shep got as a notice still reaches it",
+  async (_, error) => {
+    const { follower, drained } = await gap({ ...desk("blocked", 1), pid: 4242 });
+    follower({ terminals: [desk("blocked", 1)] });
+    expect(drained()).toEqual([[0, 1]]);
+    mkdirSync(join(dir, ".bercail"));
+    writeFileSync(
+      join(dir, ".bercail/handoff-result.json"),
+      JSON.stringify({ issue: "app-7", status: "blocked", provider_error: { completion: "incomplete", ...error } }),
+    );
+    follower({ terminals: [desk("working", 1)] }, status("blocked", 2), turn(2, "blocked", 3));
+    expect(drained()).toEqual([
+      [0, 1],
+      [1, 0],
+    ]);
+  },
+  40000,
+);
+
 test("a desk's block reaches Shep once, and its new block prompt in a follower gap once", async () => {
   const { follower, drained } = await gap({ ...desk("blocked", 1), pid: 4242 });
   follower({ terminals: [desk("working", 0)] }, status("blocked", 2), turn(1, "blocked", 3));

@@ -9,6 +9,7 @@ function item(v, i) {
   const loc = v.loc[i];
   if (loc === "none") return null;
   if (loc === "inbox") return "waiting in the inbox";
+  if (loc === "dropped") return "dropped: the notice has it";
   if (v.receipt[i]) return "acknowledged";
   if (saved(v, i)) return "saved in Shep's session";
   if (Object.values(v.unsaved).some((s) => s.includes(i))) return "on screen, not saved yet";
@@ -46,6 +47,7 @@ export const step = (action, from, to) => {
     {
       FollowerWritesEvent: "desk finishes",
       FollowerMissesEvent: "follower misses it",
+      FollowerWritesLateEvent: "event comes late",
       FollowerWritesSource: "follower marks done",
       ShepStarts: "Shep starts",
       ShepCrashes: "Shep crashes",

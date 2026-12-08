@@ -53,7 +53,7 @@ const sorted = (xs: Iterable<string>) => [...xs].sort((a, b) => a.localeCompare(
 const EID = "t9:finished:1763078400:4242";
 const NAME = "t9_finished_1763078400.json"; // notify_shep_enqueue drops the pid
 const desk = {
-  agent: { address: "t9", status: "idle", previous_status: "working", role: "desk" },
+  agent: { address: "t9", status: "idle", previous_status: "working", role: "desk", turn: 1 },
   space: { id: "space-1", name: "inbox", repo: "bercail", checkout_path: "/w/bercail" },
   desk: { issue: "bercail-1" },
 };
@@ -115,6 +115,7 @@ class World {
   starts = 0;
   entries = 0;
   shown: Record<string, number> = { E: 0, N: 0 };
+  wrote = false;
   dir: string;
   inbox: string;
   delivered: string;
@@ -177,6 +178,8 @@ class World {
     const rt = this.rts.get(p)!;
     switch (action) {
       case "FollowerWritesEvent":
+      case "FollowerWritesLateEvent":
+        this.wrote = true;
         return this.follower(() =>
           this.put(join(this.inbox, NAME), {
             source: "bercail",
@@ -316,7 +319,9 @@ class World {
     const o: Vars = { loc: {}, attempt: {}, receipt: {}, shown: {}, saved: {}, queue: {}, shep: {} };
     for (const i of items) {
       const r = read(files[i]);
-      o.loc[i] = r ? "delivered" : i === "E" && existsSync(join(this.inbox, NAME)) ? "inbox" : "none";
+      const inbox = i === "E" && existsSync(join(this.inbox, NAME));
+      // An event claim() took that is in neither folder was dropped.
+      o.loc[i] = r ? "delivered" : inbox ? "inbox" : i === "E" && this.wrote ? "dropped" : "none";
       o.attempt[i] = r?.delivery_attempt ? Number(String(r.delivery_attempt.session_id).replace("ses-", "")) : 0;
       o.receipt[i] = typeof r?.persisted_entry_id === "string";
       o.shown[i] = this.shown[i];
@@ -431,5 +436,5 @@ describe("Shep's inbox follows its TLA+ model", () => {
       world.rts.clear();
     }
     expect(mismatches).toEqual([]);
-  }, 120_000);
+  }, 300_000);
 });

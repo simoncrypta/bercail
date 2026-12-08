@@ -881,6 +881,69 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
     expect(send.mock.calls[0][0].details.notices).toHaveLength(notices);
   });
 
+  // Shep got a desk's finish or block as a notice; then its event comes: hc get
+  // ran ahead of the stream, or the desk flickered back onto that prompt.
+  describe("an event after a notice", () => {
+    const done = { address: "t9", status: "done", turn: 1 };
+    const blocked = { address: "t9", status: "blocked", turn: 1, block: "ses.abc" };
+    const providerError = (id: string, error: object) => ({
+      ...ev("blocked", id),
+      agent: { ...blocked, turn: 2 },
+      desk: { ...ev().desk, result: { status: "blocked", provider_error: { completion: "incomplete", ...error } } },
+    });
+    const afterNotice = async (row: object, name: string, event: object) => {
+      writeFileSync(
+        join(dir, "source-state.json"),
+        JSON.stringify({
+          schema: "bercail.source_state/v1",
+          source: "bercail",
+          kind: "reconciliation",
+          observed_at: "2026-11-13T23:00:00Z",
+          desks: [{ agent: row, space: ev().space, desk: ev().desk }],
+        }),
+      );
+      header();
+      await start();
+      expect(send.mock.calls.map(([message]) => message.details.notices.length)).toEqual([1]);
+      put(name, event);
+      await tick();
+      return send.mock.calls.slice(1).map(([message]) => message.details);
+    };
+
+    test.each([
+      ["finish", done, { ...ev(), agent: { ...ev().agent, status: "done", turn: 1 } }],
+      ["named block", blocked, { ...ev("blocked", "t9:blocked:ses.abc:2"), agent: { ...blocked, turn: 2 } }],
+    ])("a %s's own event does not reach Shep again, and is dropped", async (_, row, event) => {
+      expect(await afterNotice(row, "event.json", event)).toEqual([]);
+      expect(readdirSync(inbox)).toEqual([]);
+      expect(readdirSync(delivered).filter((name) => name.endsWith(".json"))).toEqual([
+        expect.stringMatching(/^notice-/),
+      ]);
+    });
+
+    test.each([
+      [
+        "a cut in that turn",
+        done,
+        { ...ev("cut", "t9:cut:s1.e1:2"), agent: { address: "t9", status: "done", turn: 1 } },
+      ],
+      ["a later finish", done, { ...ev(), agent: { ...ev().agent, status: "done", turn: 2 } }],
+      ["a block with no name", { address: "t9", status: "blocked", turn: 1 }, ev("blocked", "t9:blocked:1:2")],
+      [
+        "a provider error's episode on that prompt",
+        blocked,
+        providerError("provider-error:session-237:user-2:blocked", { episode_id: "session-237:user-2" }),
+      ],
+      [
+        "a provider stop read from the log on that prompt",
+        blocked,
+        providerError("t9:blocked:ses.abc:3", { reason: "provider_safety_block" }),
+      ],
+    ])("%s is its own report and reaches Shep", async (_, row, event) => {
+      expect(await afterNotice(row, "event.json", event)).toEqual([{ events: [event.event_id], notices: [] }]);
+    });
+  });
+
   test("a finish the follower writes mid-drain reaches Shep once, as its event, with no reconstructed notice", async () => {
     // The drain's first status update runs after claim() listed the inbox and
     // before reconcile(): the follower writes the event, then the source state.

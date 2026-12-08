@@ -1,7 +1,6 @@
 ----------------------------- MODULE ShepInbox -----------------------------
-(* Shep's inbox delivery, as master 656d73e has it: shep/pi/inbox.ts (the
-   consumer in Shep's Pi) and notify_shep_enqueue / notify_follow in
-   lib/notify.sh (the follower that writes the inbox). From the spike in
+(* Shep's inbox delivery: shep/pi/inbox.ts (the consumer in Shep's Pi) and
+   the follower in src/notify/ that writes the inbox. From the spike in
    bercail-237.9, with the reconcile-race fix of bercail-237.12 as the code now
    has it: a drain reads source-state.json before claim(). While Pi is in a
    turn, a drain holds what is ready instead of queueing it, and the drain
@@ -9,16 +8,20 @@
 
    One desk finish. The follower either writes its event E to inbox/ and then
    source-state.json (same hc line, in that order), or missed the change and
-   only writes source-state.json; reconcile() then makes notice N. Each Shep
-   process p runs the drain (read source and claim+verify, reconcile, send),
-   and its own Pi shows queued follow-ups one turn at a time. A crash ends the
-   process: its pending set, Pi queue and unwritten session entries are gone;
-   files stay.
+   only writes source-state.json; reconcile() then makes notice N. A missed
+   finish's event can still come after that source state: a lookup ran ahead
+   of the stream (bercail-237.14), or a desk flickered back onto a block Shep
+   got as a notice. claim() drops an event whose finish or named block a
+   notice already has (bercail-33ec), as reconcile() makes no notice for one
+   an event has. Each Shep process p runs the drain (read source and
+   claim+verify, reconcile, send), and its own Pi shows queued follow-ups one
+   turn at a time. A crash ends the process: its pending set, Pi queue and
+   unwritten session entries are gone; files stay.
 
    Left out: prune after 30 days, malformed or conflicting files, two
    followers, deleted or corrupt session files (all "held" paths), decision
-   events, batching E and N into one message, and a labels lookup that
-   publishes done before its status event (bercail-237.14). ShepWorks stands
+   events, batching E and N into one message, and how the lookup ran ahead:
+   only the order it leaves, the event after its source state. ShepWorks stands
    for any turn no event started: Simon's prompt, or another job's chain. verify() also runs
    on Pi's context events; here it runs at claim and at turn end, which only
    makes a receipt later. Pi's agent_settled runs a drain; here that is the
@@ -27,19 +30,21 @@
    Planted bugs, each off by default (tests/statechart/shep-inbox/bug-*.cfg):
    BugSourceAfterClaim, the race bercail-237.12 fixed; BugReadyClaimedOnly,
    send only what this claim() moved; BugNoLock, no consumer lock;
-   BugHeldPending, a hold that marks what it held as sent. *)
+   BugHeldPending, a hold that marks what it held as sent; BugNoDrop, claim()
+   keeps an event a notice already has, as before bercail-33ec. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Procs, MaxStarts, WithNotice, BugSourceAfterClaim, BugReadyClaimedOnly, BugNoLock,
-          BugHeldPending
+          BugHeldPending, BugNoDrop
 
 Items == IF WithNotice THEN {"E", "N"} ELSE {"E"}
 Sessions == 1..MaxStarts
 Cap(n) == IF n < 3 THEN n + 1 ELSE 3
 VARIABLES
   follower,   \* "idle" | "accepted" (E written) | "missed" (desk finished unseen)
+              \* | "late" (missed, then E written after source-state.json)
   source,     \* source-state.json says the desk is done
-  loc,        \* [Items -> {"none","inbox","delivered"}]
+  loc,        \* [Items -> {"none","inbox","delivered","dropped"}]
   attempt,    \* [Items -> 0..MaxStarts]: delivery_attempt's session, 0 = none
   receipt,    \* [Items -> BOOLEAN]: persisted_entry_id written
   pc,         \* [Procs -> {"down","paused","idle","claimed","reconciled"}]
@@ -90,6 +95,13 @@ FollowerMissesEvent ==
   /\ UNCHANGED <<source, loc, attempt, receipt, pc, sess, pending, queue, busy, settling,
                  lock, starts, flushed, saved, unsaved, shown, lost, claimer, seen>>
 
+(* The missed finish's event comes after its source state. *)
+FollowerWritesLateEvent ==
+  /\ follower = "missed" /\ source
+  /\ follower' = "late" /\ loc' = [loc EXCEPT !["E"] = "inbox"]
+  /\ UNCHANGED <<source, attempt, receipt, pc, sess, pending, queue, busy, settling, lock,
+                 starts, flushed, saved, unsaved, shown, lost, claimer, seen>>
+
 (* _notify_follow_source_write, at the end of the same hc line. *)
 FollowerWritesSource ==
   /\ WithNotice /\ follower # "idle" /\ ~source /\ source' = TRUE
@@ -133,11 +145,14 @@ VerifyEffect(p) ==
   /\ pending' = [pending EXCEPT ![p] = {i \in pending[p] : ~(receipt[i] \/ Confirmed(i))}]
 
 (* drain(): read source-state.json, then claim() renames inbox/ files into
-   delivered/, then verify(). No follower write between the read and the
-   listing changes what the drain does, so they are one step here. *)
+   delivered/, but drops an event whose finish a notice in delivered/ has, then
+   verify(). No follower write between the read and the listing changes what
+   the drain does, so they are one step here. *)
 Claim(p) ==
   /\ pc[p] = "idle" /\ pc' = [pc EXCEPT ![p] = "claimed"]
-  /\ loc' = [i \in Items |-> IF loc[i] = "inbox" THEN "delivered" ELSE loc[i]]
+  /\ loc' = [i \in Items |-> IF loc[i] # "inbox" THEN loc[i]
+                             ELSE IF i = "E" /\ WithNotice /\ loc["N"] = "delivered" /\ ~BugNoDrop
+                               THEN "dropped" ELSE "delivered"]
   /\ claimer' = [i \in Items |-> IF loc[i] = "inbox" THEN sess[p] ELSE claimer[i]]
   /\ seen' = [seen EXCEPT ![p] = source]
   /\ VerifyEffect(p)
@@ -211,7 +226,7 @@ ShepWorks(p) ==
                  lock, starts, flushed, saved, unsaved, shown, lost, claimer, seen>>
 
 Next ==
-  \/ FollowerWritesEvent \/ FollowerMissesEvent \/ FollowerWritesSource
+  \/ FollowerWritesEvent \/ FollowerMissesEvent \/ FollowerWritesLateEvent \/ FollowerWritesSource
   \/ \E p \in Procs : ShepStarts(p) \/ ShepCrashes(p) \/ Claim(p) \/ Reconcile(p) \/ Send(p)
                       \/ ShepWorks(p) \/ PiEndsTurn(p) \/ \E i \in Items : PiShows(p, i)
 
@@ -239,10 +254,11 @@ OneConsumer == Cardinality({p \in Procs : Live(p)}) <= 1
 \* A receipt only from a saved entry.
 ReceiptMeansSaved == \A i \in Items : receipt[i] => (attempt[i] # 0 /\ i \in saved[attempt[i]])
 
-\* An accepted event, or the notice for a missed one, is eventually saved.
+\* An accepted event is eventually saved as itself, and a missed finish as its
+\* notice or its late event.
 NeverLost ==
   /\ (follower = "accepted") ~> SavedSomewhere("E")
-  /\ WithNotice => ((follower = "missed") ~> SavedSomewhere("N"))
+  /\ WithNotice => ((follower \in {"missed", "late"}) ~> (SavedSomewhere("N") \/ SavedSomewhere("E")))
 \* A saved event is eventually acknowledged.
 EventuallyAcknowledged == \A i \in Items : SavedSomewhere(i) ~> receipt[i]
 =============================================================================

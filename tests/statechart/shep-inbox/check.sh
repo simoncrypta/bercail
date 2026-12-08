@@ -16,10 +16,11 @@ expect=(
   "chart:holds"
   "replay:holds"
   "full:holds"
-  "bug-source-after-claim:OneReportPerFinish"
+  "bug-source-after-claim:NeverLost"
   "bug-claimed-only:NeverLost"
   "bug-no-lock:OneConsumer SavedOnce ShownAgainOnlyAfterLostReply"
   "bug-held-pending:NeverLost"
+  "bug-no-drop:OneReportPerFinish"
 )
 bad=0
 for pair in "${expect[@]}"; do

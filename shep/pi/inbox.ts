@@ -434,11 +434,25 @@ function records(delivered: string): Taken[] {
     });
 }
 
+// An event a notice can already have: a finish, by hc's turn, or a block, by its
+// prompt's name, when hc get ran ahead of the stream or the desk flickered back
+// onto that prompt. A cut is a report of its own, a block with no name may be
+// another prompt, and a provider error is news no notice has, on the same prompt.
+function noticeable(ev: any): boolean {
+  if (ev.kind === "finished") return ev.agent?.turn != null;
+  return (
+    ev.kind === "blocked" && ev.agent?.block != null && ev.desk?.result?.provider_error?.completion !== "incomplete"
+  );
+}
+
 // Retain the follower's filename contract. The runtime's lifetime lock also
 // serializes recovery of already moved claims, which rename alone cannot do.
+// An event is dropped when a notice, sent or not yet, already has its finish or
+// block: that notice is its one report, as reconcile() makes none after an event.
 export function claim(inbox: string, delivered: string): Taken[] {
   const out: Taken[] = [];
   let names: string[] = [];
+  let notices: Set<string> | undefined;
   try {
     names = readdirSync(inbox)
       .filter((n) => FILE.test(n))
@@ -470,6 +484,13 @@ export function claim(inbox: string, delivered: string): Taken[] {
     const ev = readJSON(from),
       line = eventLine(ev);
     try {
+      if (line && noticeable(ev)) {
+        notices ??= new Set(records(delivered).flatMap((t) => (t.ev.kind === "reconciliation" ? [mapping(t.ev)] : [])));
+        if (notices.has(mapping(ev))) {
+          unlinkSync(from);
+          continue;
+        }
+      }
       renameSync(from, line ? to : join(delivered, `${name}.invalid`));
     } catch {
       continue;
