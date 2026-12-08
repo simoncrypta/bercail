@@ -243,13 +243,15 @@ export const cutToolCall = (address: string, cwd: string) =>
 // The prompt a blocked desk shows now, as <session>.<screen hash>: the Pi
 // session its desk record names for this pid, else the pid. "" when hc gives no
 // screen or pid to tell prompts apart; undefined when hc no longer says blocked.
-// The prompt names the event, so a prompt that comes back is one file.
-export const blockedPrompt = (address: string) =>
+// The prompt names the event, so a prompt that comes back is one file. TERMINAL
+// is the desk as an hc get the caller just ran gave it; else hc is asked after
+// the screen is read.
+export const blockedPrompt = (address: string, terminal?: Json) =>
   Effect.gen(function* () {
     const read = or(at(yield* hc("read", address, "--json"), "text"), "");
     // As $(...) read it: no NUL bytes, no trailing newlines.
     const screen = text(read).replaceAll("\u0000", "").replace(/\n+$/, "");
-    const desk = yield* hc("get", address, "--json");
+    const desk = terminal ?? (yield* hc("get", address, "--json"));
     if (at(at(desk, "status"), "state") !== "blocked") {
       return undefined;
     }

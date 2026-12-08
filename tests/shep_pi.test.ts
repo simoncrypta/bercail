@@ -855,10 +855,16 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  test("a block whose one prompt spans turns is not reconstructed for the later turn", async () => {
-    // The follower names a block by its prompt, so a working flicker under the
-    // same prompt queues no second event; hc's turn still moved.
-    put("event.json", { ...ev("blocked", "t9:blocked:ses.abc:2"), agent: { address: "t9", turn: 1 } });
+  // The follower names a block by its prompt: a working flicker under the same
+  // prompt queues no second event, though hc's turn moved.
+  test.each([
+    ["one prompt across turns is not reconstructed", "ses.abc", 0],
+    ["a new prompt seen only after a follower gap gets a notice", "ses.def", 1],
+  ])("a desk's block: %s, though its earlier block was delivered", async (_, block, notices) => {
+    put("event.json", {
+      ...ev("blocked", "t9:blocked:ses.abc:2"),
+      agent: { address: "t9", turn: 1, block: "ses.abc" },
+    });
     writeFileSync(
       join(dir, "source-state.json"),
       JSON.stringify({
@@ -866,14 +872,13 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
         source: "bercail",
         kind: "reconciliation",
         observed_at: "2026-11-13T23:00:00Z",
-        desks: [{ agent: { address: "t9", status: "blocked", turn: 2 }, space: ev().space, desk: ev().desk }],
+        desks: [{ agent: { address: "t9", status: "blocked", turn: 2, block }, space: ev().space, desk: ev().desk }],
       }),
     );
     header();
     await start();
-    expect(send.mock.calls.map(([message]) => message.details)).toEqual([
-      { events: ["t9:blocked:ses.abc:2"], notices: [] },
-    ]);
+    expect(send.mock.calls.map(([message]) => message.details.events)).toEqual([["t9:blocked:ses.abc:2"]]);
+    expect(send.mock.calls[0][0].details.notices).toHaveLength(notices);
   });
 
   test("a finish the follower writes mid-drain reaches Shep once, as its event, with no reconstructed notice", async () => {

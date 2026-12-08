@@ -279,7 +279,9 @@ export const deskChanged = (
     } else if (kind === "blocked" && prompt !== "") {
       eventId = `${address}:blocked:${prompt}:${process.pid}`;
     }
-    yield* enqueue(kind, agent, space, desk, eventId);
+    // A provider error's block names its prompt too, as its source row does.
+    const block = prompt === "" || prompt === "stale" ? undefined : prompt;
+    yield* enqueue(kind, block === undefined ? agent : { ...agent, block }, space, desk, eventId);
   });
 
 const isSeq = /^[1-9][0-9]{0,15}$/;
@@ -322,7 +324,9 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
     // The desk's row in the source projection. TURN is hc's turn in the one
     // lookup STATUS came from, when it did; else the desk's turn as last known.
     // Pi starts idle: a desk that has not worked yet has no finish to reconstruct.
-    const project = (address: string, desk: Labels, status: string, turn?: string) =>
+    // BLOCK names the prompt a blocked desk shows, as just read ("" for none);
+    // else a blocked row keeps the name it has, which goes with it.
+    const project = (address: string, desk: Labels, status: string, turn?: string, block?: string) =>
       Effect.gen(function* () {
         if ((yield* inboxDir) === undefined) {
           return;
@@ -333,15 +337,17 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         }
         const space = yield* spaceInfo(desk.space, desk.cwd);
         const info = yield* deskInfo(desk.cwd, desk.app, desk.issue);
+        const agent: SourceRow["agent"] = {
+          address,
+          app: orNull(desk.app),
+          status,
+          role: role(desk.shep),
+          turn: turn === undefined ? (turns.get(address) ?? 0) : Number(turn) || 0,
+        };
+        const name = block ?? source.get(address)?.agent.block;
         source.set(address, {
           observed_at: observedAt,
-          agent: {
-            address,
-            app: orNull(desk.app),
-            status,
-            role: role(desk.shep),
-            turn: turn === undefined ? (turns.get(address) ?? 0) : Number(turn) || 0,
-          },
+          agent: status === "blocked" && name !== undefined && name !== "" ? { ...agent, block: name } : agent,
           space,
           desk: { branch: info.branch, issue: info.issue, stage: info.stage, harness: info.harness },
         });
@@ -350,10 +356,11 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
     // Whether the follower takes STATUS for a desk, and the prompt for its
     // event: a new block only while hc still shows it, read once here. Else the
     // desk keeps its status, whether it has worked, and its source row: a stale
-    // block there would come back to Shep as a reconstructed notice.
-    const takes = (address: string, status: string) =>
+    // block there would come back to Shep as a reconstructed notice. A
+    // snapshot reads it again: the desk may have worked since.
+    const takes = (address: string, status: string, snapshot: boolean) =>
       Effect.gen(function* () {
-        if (status !== "blocked" || prev.get(address) === "blocked") {
+        if (status !== "blocked" || (prev.get(address) === "blocked" && !snapshot)) {
           return { taken: true, prompt: "" };
         }
         const shown = yield* blockedPrompt(address);
@@ -369,10 +376,10 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
     };
 
     // A desk's new status, from a snapshot or a status event.
-    const status = (address: string, desk: Labels, now: string, seq: string, hasWorked: boolean) =>
+    const status = (address: string, desk: Labels, now: string, seq: string, hasWorked: boolean, snapshot = false) =>
       Effect.gen(function* () {
         const before = prev.get(address);
-        const { taken, prompt } = yield* takes(address, now);
+        const { taken, prompt } = yield* takes(address, now, snapshot);
         if (before !== undefined && (!taken || before !== now)) {
           yield* deskChanged({
             ...desk,
@@ -397,7 +404,7 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
           worked.add(address);
         }
         prev.set(address, now);
-        yield* project(address, desk, now);
+        yield* project(address, desk, now, undefined, prompt === "" ? undefined : prompt);
       });
 
     // hc gave a desk's turn: take it, and the status held for it.
@@ -447,7 +454,10 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
           if (before === undefined && (looked === "idle" || looked === "done")) {
             yield* deskCut({ ...desk, address, prev: "", status: looked, turn: Number(turn) || 0 });
           }
-          yield* before === undefined ? project(address, desk, looked, turn) : project(address, desk, before);
+          const shown = before === undefined && looked === "blocked" ? yield* blockedPrompt(address, terminal) : "";
+          yield* before === undefined
+            ? project(address, desk, looked, turn, shown ?? "")
+            : project(address, desk, before);
         }
         return desk;
       });
@@ -474,7 +484,7 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
               held.delete(address);
             }
             yield* confirm(address, Number(turn) || 0);
-            yield* status(address, desk, now, "", now === "working" || turn !== "0");
+            yield* status(address, desk, now, "", now === "working" || turn !== "0", true);
             continue;
           }
           const { type, address } = row;

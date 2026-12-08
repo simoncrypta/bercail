@@ -47,9 +47,9 @@ function mapping(ev: any): string {
     ev.space?.checkout_path,
     ev.desk?.issue,
     blocked ? "blocked" : "finished",
-    // hc's turn tells a desk's finishes apart. Not its blocks: one prompt is
-    // one block event, across the turns of working flickers.
-    blocked ? null : ev.agent?.turn,
+    // hc's turn tells a desk's finishes apart, and the prompt's name its
+    // blocks: one prompt is one block event, across the turns of working flickers.
+    blocked ? ev.agent?.block : ev.agent?.turn,
   ]);
 }
 

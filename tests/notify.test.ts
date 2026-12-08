@@ -622,6 +622,69 @@ describe("blocks", () => {
       expect(kinds()).toHaveLength(4);
     }));
 
+  test("a block's event and source row name the prompt hc showed when it began", () =>
+    Effect.gen(function* () {
+      deskRecord("s1");
+      // Still blocked through a resync that reads no screen: the name stays.
+      hcDesk(["blocked"], ["Allow this command? git push origin feat", ""]);
+      yield* following(event("working"), statusEvent("blocked"), missed(event("blocked", 2)));
+      const [feat] = events().map((e) => e.agent.block);
+      expect(feat).toMatch(/^s1\.[0-9a-f]{16}$/);
+      expect(source().desks[0]?.agent.block).toBe(feat);
+      // Working, then on a prompt hc cannot read: no name, not the last one's.
+      hcDesk(["blocked"], ["Allow this command? git push origin feat", ""]);
+      yield* following(event("blocked", 2), statusEvent("working"), statusEvent("blocked"));
+      expect(sourceStatus()).toBe("blocked");
+      expect(source().desks[0]?.agent).not.toHaveProperty("block");
+    }));
+
+  test("a snapshot, a resync's too, names the prompt hc shows now", () =>
+    Effect.gen(function* () {
+      const block = () => source().desks[0]?.agent.block;
+      hcDesk(["blocked"], ["Allow this command? git push origin main"]);
+      yield* following(event("blocked", 2));
+      const main = block();
+      expect(main).toMatch(/^4242\.[0-9a-f]{16}$/);
+      expect(kinds()).toEqual([]);
+      // The desk left one prompt for another while the stream missed it.
+      hcDesk(["blocked"], ["Allow this command? git push origin feat", "Allow this command? git push origin main"]);
+      yield* following(event("working"), statusEvent("blocked"), missed(event("blocked", 3)));
+      expect(events().map((e) => e.agent.block)).not.toContain(main);
+      expect(block()).toBe(main);
+    }));
+
+  test("a block's name goes with its row: a desk a lookup saw working has none on a later unreadable block", () =>
+    Effect.gen(function* () {
+      hcDesk(["blocked", "working", "blocked"], ["Allow this command? git push origin feat", ""]);
+      yield* following(empty, terminalEvent("labels"), terminalEvent("labels"), missed(event("blocked", 2)));
+      expect(sourceStatus()).toBe("blocked");
+      expect(source().desks[0]?.agent).not.toHaveProperty("block");
+      // Nor one a lookup meets blocked again on a screen hc cannot give.
+      hcDesk(["blocked"], ["Allow this command? git push origin feat", ""]);
+      yield* following(empty, terminalEvent("labels"), terminalEvent("labels"));
+      expect(sourceStatus()).toBe("blocked");
+      expect(source().desks[0]?.agent).not.toHaveProperty("block");
+    }));
+
+  test("a provider error's block and a blocked desk met by a lookup name their prompt", () =>
+    Effect.gen(function* () {
+      hcDesk(["blocked"], ["Allow this command? git push origin feat"]);
+      yield* following(empty, terminalEvent("labels"));
+      const feat = source().desks[0]?.agent.block;
+      expect(feat).toMatch(/^4242\.[0-9a-f]{16}$/);
+      result({
+        status: "blocked",
+        issue: "myapp-1",
+        completion: "incomplete",
+        provider_error: { completion: "incomplete", episode_id: "session-237:user-1" },
+      });
+      yield* following(event("working"), statusEvent("blocked"));
+      expect(events().map((e) => [e.event_id, e.agent.block])).toEqual([
+        ["provider-error:session-237:user-1:blocked", feat],
+      ]);
+      expect(source().desks[0]?.agent.block).toBe(feat);
+    }));
+
   test("a block whose screen hc cannot read keeps the time-based name, never a shared prompt key", () =>
     Effect.gen(function* () {
       hcDesk(["blocked"], [""]);
@@ -894,7 +957,14 @@ describe("the source projection", () => {
         expect(source().desks).toEqual([
           {
             observed_at: expect.stringMatching(at),
-            agent: { address: "t9", app: "pi", status, role: "shep-bg", turn: 1 },
+            agent: {
+              address: "t9",
+              app: "pi",
+              status,
+              role: "shep-bg",
+              turn: 1,
+              ...(status === "blocked" ? { block: "4242.3381e2344afc9b24" } : {}),
+            },
             space: { id: "sp1", name: null, repo: "myapp", checkout_path: desk, linked: true },
             desk: { branch: "feat", issue: "bg-2", stage: null, harness: "pi" },
           },

@@ -216,6 +216,58 @@ const hcEvent = (type: string, seq: number, data: object) => ({
 });
 const status = (state: string, seq: number) => hcEvent("status", seq, { status: { app: "pi", state } });
 const turn = (n: number, state: string, seq: number) => hcEvent("turn", seq, { state, turn: n });
+// The real follower and Shep's real inbox in DIR. GET is what `hc get` says
+// of the desk, and `hc read` shows the screen file.
+async function gap(get: object) {
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(dir, "get.json"), JSON.stringify({ ...get, cwd: dir }));
+  writeFileSync(join(dir, "screen"), "Allow this command?");
+  writeFileSync(
+    join(bin, "hc"),
+    `#!/bin/sh
+case "$1" in
+  events) cat "${dir}/stream.jsonl" ;;
+  get) cat "${dir}/get.json" ;;
+  read) printf '{"text":"%s"}\\n' "$(cat "${dir}/screen")" ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const env = {
+    ...process.env,
+    HC_BIN: join(bin, "hc"),
+    PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+    HOME: join(dir, "home"),
+    XDG_STATE_HOME: join(dir, "state"),
+    HERDR_APP_BIN: join(dir, "no-herdr-app"),
+    BERCAIL_SCRATCH_ROOT: join(dir, "scratch"),
+    TMPDIR: join(dir, "tmp"),
+  };
+  const follower = (...lines: ReadonlyArray<object>) => {
+    const inDir = (line: any) =>
+      line.terminals ? { terminals: line.terminals.map((t: object) => ({ ...t, cwd: dir })) } : line;
+    writeFileSync(join(dir, "stream.jsonl"), lines.map((line) => `${JSON.stringify(inDir(line))}\n`).join(""));
+    execFileSync(join(ROOT, "bin/bercail"), ["notify", "run"], { env });
+  };
+  const inbox = join(dir, "state/bercail/shep/inbox");
+  mkdirSync(inbox, { recursive: true });
+  vi.stubEnv("BERCAIL_SHEP_INBOX", inbox);
+  const send = vi.fn();
+  const ctx = {
+    hasUI: false,
+    isIdle: () => true,
+    sessionManager: { getSessionId: () => "s", getSessionFile: () => join(dir, "s.jsonl"), getSessionDir: () => dir },
+  };
+  const shep = start(registerInbox, send);
+  await shep.session_start({}, ctx);
+  const drained = () => {
+    shep.agent_settled();
+    return send.mock.calls.map(([message]) => [message.details.events.length, message.details.notices.length]);
+  };
+  return { follower, drained };
+}
+
 test.each([
   ["seen on the stream", [{ terminals: [desk("working", 0)] }, status("done", 2), turn(1, "done", 3)]],
   ["met by a lookup already ahead", [{ terminals: [] }, status("working", 2), status("done", 3), turn(1, "done", 4)]],
@@ -226,51 +278,7 @@ test.each([
 ])(
   "a desk's finish %s reaches Shep once, and its later finish in a follower gap once",
   async (_, first) => {
-    const bin = join(dir, "bin");
-    mkdirSync(bin);
-    writeFileSync(join(dir, "get.json"), JSON.stringify({ ...desk("done", 1), cwd: dir }));
-    writeFileSync(
-      join(bin, "hc"),
-      `#!/bin/sh
-case "$1" in
-  events) cat "${dir}/stream.jsonl" ;;
-  get) cat "${dir}/get.json" ;;
-  read) echo '{"text":"Allow this command?"}' ;;
-esac
-`,
-      { mode: 0o755 },
-    );
-    const env = {
-      ...process.env,
-      HC_BIN: join(bin, "hc"),
-      PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
-      HOME: join(dir, "home"),
-      XDG_STATE_HOME: join(dir, "state"),
-      HERDR_APP_BIN: join(dir, "no-herdr-app"),
-      BERCAIL_SCRATCH_ROOT: join(dir, "scratch"),
-      TMPDIR: join(dir, "tmp"),
-    };
-    const follower = (...lines: ReadonlyArray<object>) => {
-      const inDir = (line: any) =>
-        line.terminals ? { terminals: line.terminals.map((t: object) => ({ ...t, cwd: dir })) } : line;
-      writeFileSync(join(dir, "stream.jsonl"), lines.map((line) => `${JSON.stringify(inDir(line))}\n`).join(""));
-      execFileSync(join(ROOT, "bin/bercail"), ["notify", "run"], { env });
-    };
-    const inbox = join(dir, "state/bercail/shep/inbox");
-    mkdirSync(inbox, { recursive: true });
-    vi.stubEnv("BERCAIL_SHEP_INBOX", inbox);
-    const send = vi.fn();
-    const ctx = {
-      hasUI: false,
-      isIdle: () => true,
-      sessionManager: { getSessionId: () => "s", getSessionFile: () => join(dir, "s.jsonl"), getSessionDir: () => dir },
-    };
-    const shep = start(registerInbox, send);
-    await shep.session_start({}, ctx);
-    const drained = () => {
-      shep.agent_settled();
-      return send.mock.calls.map(([message]) => [message.details.events.length, message.details.notices.length]);
-    };
+    const { follower, drained } = await gap(desk("done", 1));
     follower(...first);
     expect(drained()).toEqual([[1, 0]]);
     // Other followers see the same finish, as it was and once looked at: nothing new.
@@ -289,3 +297,23 @@ esac
   },
   40000,
 );
+
+test("a desk's block reaches Shep once, and its new block prompt in a follower gap once", async () => {
+  const { follower, drained } = await gap({ ...desk("blocked", 1), pid: 4242 });
+  follower({ terminals: [desk("working", 0)] }, status("blocked", 2), turn(1, "blocked", 3));
+  expect(drained()).toEqual([[1, 0]]);
+  // Another follower sees the same prompt, after a working flicker too: nothing new.
+  follower({ terminals: [desk("blocked", 1)] });
+  expect(drained()).toEqual([[1, 0]]);
+  follower({ terminals: [desk("blocked", 2)] });
+  expect(drained()).toEqual([[1, 0]]);
+  // The desk answered, worked, and stopped on a new prompt while no follower ran.
+  writeFileSync(join(dir, "screen"), "Allow this other command?");
+  follower({ terminals: [desk("blocked", 3)] });
+  expect(drained()).toEqual([
+    [1, 0],
+    [0, 1],
+  ]);
+  follower({ terminals: [desk("blocked", 3)] });
+  expect(drained()).toHaveLength(2);
+}, 40000);

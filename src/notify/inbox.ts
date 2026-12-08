@@ -24,6 +24,9 @@ export interface Agent {
   // hc's turn, which goes up each time the status leaves working: it tells a
   // desk's finishes apart when Shep reconciles.
   readonly turn: number;
+  // The name of a block's prompt (blockedPrompt): it tells a desk's blocks
+  // apart when Shep reconciles. Only on a block that has one.
+  readonly block?: string;
 }
 
 // The inbox, once Shep has made it on its first start; before that, none.
@@ -119,6 +122,7 @@ export interface SourceRow {
     readonly status: string;
     readonly role: Agent["role"];
     readonly turn: number;
+    readonly block?: string;
   };
   readonly space: SpaceInfo;
   readonly desk: { readonly branch: Json; readonly issue: Json; readonly stage: Json; readonly harness: Json };
