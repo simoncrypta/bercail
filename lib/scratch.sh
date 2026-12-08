@@ -306,22 +306,29 @@ _scratch_tmp_tmpdirs() {
 # The top-level names under ROOT, a resolved path, that a mount shows
 # somewhere else: a bind of a folder in there. One per line. A mount that shows
 # all of ROOT elsewhere, besides the one it sits in, shows every name: then
-# the one line is "/". Only this process's mount namespace is read; a mount in
-# another one (a container, a sandbox) counts only through what its processes
-# hold.
+# the one line is "/". A btrfs top level (root /) does not count while ROOT's
+# mount is a subvolume mounted at its own root: tools mount the top level to
+# manage subvolumes and snapshots, as Omarchy does at /run/omarchy-boot/top.
+# Only this process's mount namespace is read (MOUNTINFO, for tests, stands in
+# for it); a mount in another one (a container, a sandbox) counts only through
+# what its processes hold.
 _scratch_tmp_aliased() {
-  local root="$1" dev="" mdev mroot point inside="" best=""
+  local root="$1" info="${2:-/proc/self/mountinfo}" dev="" mdev mroot point rest inside="" best="" sub=0
   # The mount the root sits in, the deepest that holds it: its device as
   # mountinfo names it (stat's differs on btrfs), and the root's path in there.
   # One slash between the two: /@ mounted at / (btrfs) would give /@var/tmp,
   # and / mounted at /tmp (tmpfs) //x.
-  while read -r _ _ mdev mroot point _; do
+  while read -r _ _ mdev mroot point rest; do
     point="$(printf '%b' "$point")"
     if [[ ( "$root" == "$point" || "$root" == "${point%/}"/* ) && ${#point} -ge ${#best} ]]; then
       mroot="$(printf '%b' "$mroot")"
-      best="$point" dev="$mdev" inside="${mroot%/}${root#"${point%/}"}"
+      best="$point" dev="$mdev" inside="${mroot%/}${root#"${point%/}"}" sub=0
+      # A btrfs subvolume below the top level, mounted at its own root, not a
+      # folder in it: the root is the subvol= of the super options, the last
+      # field after " - " and the file system type.
+      [[ "${rest#* - }" != "btrfs "* || "$mroot" == / || ",$(printf '%b' "${rest##* }")," != *",subvol=$mroot,"* ]] || sub=1
     fi
-  done </proc/self/mountinfo
+  done <"$info"
   [[ -n "$dev" ]] || return 0
   inside="${inside%/}"
   while read -r _ _ mdev mroot point _; do
@@ -331,9 +338,9 @@ _scratch_tmp_aliased() {
       mroot="${mroot#"$inside"/}"
       printf '%s\n' "${mroot%%/*}"
     elif [[ "$(printf '%b' "$point")" != "$best" && ( "$mroot" == / || "$inside/" == "${mroot%/}"/* ) ]]; then
-      printf '/\n'
+      [[ "$mroot" == / && "$sub" -eq 1 ]] || printf '/\n'
     fi
-  done </proc/self/mountinfo
+  done <"$info"
 }
 
 # 0 when a mount point is ENTRY or inside it. rm --one-file-system goes into a

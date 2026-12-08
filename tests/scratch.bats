@@ -528,6 +528,28 @@ socket_at() {
     || fail "$(cat "$BATS_TEST_TMPDIR/out")"
 }
 
+# Mountinfo fixtures exercise these layouts on hosts without btrfs. The first is
+# Omarchy's: the subvolume @ at / and the top level at /run/omarchy-boot/top.
+@test "a btrfs top level mounted beside the temp dir's subvolume does not show the temp dir elsewhere; any other view of it does" {
+  local info="$BATS_TEST_TMPDIR/mountinfo" btrfs='- btrfs /dev/mapper/root rw' out
+  source "$ROOT/lib/scratch.sh"
+  printf '%s\n' "35 2 0:32 /@ / rw shared:1 $btrfs,subvol=/@" \
+    "285 31 0:32 / /run/omarchy-boot/top rw shared:3 $btrfs,subvol=/" >"$info"
+  out="$(_scratch_tmp_aliased /var/tmp "$info")"
+  [[ -z "$out" ]] || fail "the top level read as an alias: $out"
+  printf '%s\n' "286 31 0:32 /@ /mnt/root rw $btrfs,subvol=/@" >>"$info"
+  [[ "$(_scratch_tmp_aliased /var/tmp "$info")" == / ]] || fail "a bind of the subvolume did not read as an alias"
+  # The same top level and @ on another file system are a plain folder bound at /.
+  sed -i -e '$d' -e 's/- btrfs/- ext4/' "$info"
+  [[ "$(_scratch_tmp_aliased /var/tmp "$info")" == / ]] || fail "a view of the folder above the temp dir's mount did not read as an alias"
+  # With the top level itself at /, a second mount of it shows the temp dir.
+  printf '%s\n' "35 2 0:32 / / rw $btrfs,subvol=/" "285 31 0:32 / /mnt/top rw $btrfs,subvol=/" >"$info"
+  [[ "$(_scratch_tmp_aliased /var/tmp "$info")" == / ]] || fail "a second mount of the top level did not read as an alias"
+  # A folder in @ bound as the temp dir is not the subvolume: the top level shows it.
+  printf '%s\n' "40 2 0:32 /@/srv/projects /tmp rw $btrfs,subvol=/@" "285 2 0:32 / /data rw $btrfs,subvol=/" >"$info"
+  [[ "$(_scratch_tmp_aliased /tmp "$info")" == / ]] || fail "the top level did not read as an alias of a folder bound from @"
+}
+
 @test "a process that ends while a sweep reads its links, or a zombie, does not stop the sweep, which keeps what the others hold" {
   local tmp="$BERCAIL_TMP_ROOT" real pid zparent victim _
   real="$(command -v stat)"
