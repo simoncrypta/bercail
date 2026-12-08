@@ -59,6 +59,11 @@ There is no build step for the CLI. The site build needs `npm ci` first (see
   `skills/unit-testing`. Each file's `setup` calls `isolate`; put stand-ins in
   `$BATS_TEST_TMPDIR/bin`, never the real HOME, Herdr core, or network. No `@test`
   may lean on another's state.
+- A harness or scratch proof that runs under `env -i` or a scratch HOME takes its
+  tools from `tool_path DIR TOOL...` (`tests/tool_path.sh`), before HOME moves, and
+  runs with `PATH=DIR`: real binaries, never a mise or vite-plus shim (they read
+  your config past the scratch HOME), and, listed, a `mise` and `hc` that fail
+  when called. Never link `$(command -v node)`.
 - Docs speak plainly and match the code; update `docs/` and the help text in
   `lib/help.sh` together.
 - A research job's lasting findings go into the doc that owns the topic, in a

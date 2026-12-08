@@ -4,6 +4,9 @@
 
 ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
 export ROOT
+# Beside this file: a nested fixture loads it from here with ROOT elsewhere.
+# shellcheck source=tests/tool_path.sh
+source "$(dirname "${BASH_SOURCE[0]}")/tool_path.sh"
 
 isolate() {
   # need node looks for the real node with these: a mise shim reads HOME.
@@ -158,8 +161,7 @@ need() {
 # a symlink: a test that later writes its own bin/node must not write through.
 need_node() {
   local node
-  node="$(HOME="$TEST_REAL_HOME" PATH="$TEST_REAL_PATH" mise which node 2>/dev/null ||
-    PATH="$TEST_REAL_PATH" command -v node || true)"
+  node="$(HOME="$TEST_REAL_HOME" PATH="$TEST_REAL_PATH" node -p process.execPath 2>/dev/null || true)"
   [[ -n "$node" ]] || unavailable "node not found" || return
   printf '#!/bin/sh\nexec %q "$@"\n' "$node" >"$BATS_TEST_TMPDIR/bin/node"
 }

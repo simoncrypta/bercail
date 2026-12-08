@@ -9,6 +9,8 @@ set -eu
 
 old="${1:?usage: sh tests/bash_floor.sh OLD_BASH [BERCAIL_ROOT]}"
 root="$(cd "${2:-$(dirname "$0")/..}" && pwd)"
+# shellcheck source=tests/tool_path.sh
+. "$(dirname "$0")/tool_path.sh"
 version="$(BASH_ENV='' "$old" -c 'echo "$BASH_VERSION"')"
 # shellcheck disable=SC2016 # expanded by $old
 if BASH_ENV='' "$old" -c '[ $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1])) -ge 404 ]'; then
@@ -23,20 +25,19 @@ cd "$tmp"
 mkdir "$tmp/bin" "$tmp/release"
 # Linux also has a newer system Bash: children must not escape to it.
 ln -s "$old" "$tmp/bin/bash"
-jq="$(command -v jq)" || { echo 'tests/bash_floor.sh: needs jq on PATH' >&2; exit 2; }
-# jq alone from where it is (Homebrew's on a Mac): its folder may hold a newer bash.
-ln -s "$jq" "$tmp/bin/jq"
+# jq alone from where it is (Homebrew's on a Mac): its folder may hold a newer
+# bash. Its mise fails any call, whatever /usr/bin holds.
+tool_path "$tmp/bin" jq mise || exit 2
 # The portable archive uses node; expose only that executable, not its folder.
 if command -v node >/dev/null 2>&1; then
-  node="$(node -p 'process.execPath')"
-  ln -s "$node" "$tmp/bin/node"
+  tool_path "$tmp/bin" node || exit 2
 fi
 # Client install exercises the real deploy, not external apps or package managers.
 for tool in hc herdr-app; do
   printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/$tool"
   chmod +x "$tmp/bin/$tool"
 done
-for tool in brew mise sudo pi tuicr; do
+for tool in brew sudo pi tuicr; do
   printf '#!/bin/sh\necho "unexpected %s" >&2\nexit 7\n' "$tool" >"$tmp/bin/$tool"
   chmod +x "$tmp/bin/$tool"
 done

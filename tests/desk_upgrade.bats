@@ -10,13 +10,9 @@ setup() {
   # Only plain tools on PATH: no desktop, systemd, Herdr, Pi or network. curl
   # fails, and tuicr is present so nothing tries to install it.
   TOOLS="$BATS_TEST_TMPDIR/tools"
-  mkdir -p "$TOOLS"
-  local t
-  for t in bash sh env cat cp mv rm rmdir ln mkdir chmod cmp diff dirname basename realpath readlink \
+  tool_path "$TOOLS" bash sh env cat cp mv rm rmdir ln mkdir chmod cmp diff dirname basename realpath readlink \
     find grep sed awk tr sort uniq head tail wc mktemp date git jq tar touch sha256sum id uname \
-    sleep stat cut tee xargs ls cksum gzip timeout; do
-    ln -s "$(command -v "$t")" "$TOOLS/$t" || fail "this test needs $t on PATH"
-  done
+    sleep stat cut tee xargs ls cksum gzip timeout || return
   printf '#!/bin/sh\nexit 1\n' >"$TOOLS/curl"
   printf '#!/bin/sh\nexit 0\n' >"$TOOLS/tuicr"
   chmod +x "$TOOLS/curl" "$TOOLS/tuicr"

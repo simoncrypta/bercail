@@ -66,13 +66,9 @@ this_tree() {
   # nothing installs it. pi stands in for the deploy only: the real version, a
   # catalog with the bridge, no login, and an install that fetches nothing.
   TOOLS="$BATS_TEST_TMPDIR/tools"
-  mkdir -p "$TOOLS"
-  local t
-  for t in bash sh env cat cp mv rm rmdir ln mkdir chmod cmp diff dirname basename realpath readlink \
+  tool_path "$TOOLS" bash sh env cat cp mv rm rmdir ln mkdir chmod cmp diff dirname basename realpath readlink \
     find grep sed awk tr sort uniq head tail wc mktemp date git jq tar touch sha256sum id uname \
-    sleep stat cut tee xargs ls cksum gzip timeout; do
-    ln -s "$(command -v "$t")" "$TOOLS/$t" || fail "this test needs $t on PATH"
-  done
+    sleep stat cut tee xargs ls cksum gzip timeout || return
   printf '#!/bin/sh\nexit 1\n' >"$TOOLS/curl"
   printf '#!/bin/sh\nexit 0\n' >"$TOOLS/tuicr"
   cat >"$TOOLS/pi" <<'SH'

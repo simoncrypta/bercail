@@ -17,7 +17,7 @@ mkdir -p "$evidence"
 evidence="$(cd "$evidence" && pwd)"
 real_pi="$(mise which pi 2>/dev/null || command -v pi || true)"
 # Resolved here: a mise shim on PATH would read the box's HOME.
-real_node="$(mise which node 2>/dev/null || command -v node || true)"
+real_node="$(node -p process.execPath 2>/dev/null || true)"
 
 # --- tests: tests/run.sh fails a run that wrote the real state ---
 box=""

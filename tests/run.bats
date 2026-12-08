@@ -9,7 +9,7 @@ setup() {
   # passes, so the files it runs are the ones each test writes.
   tree="$BATS_TEST_TMPDIR/tree"
   mkdir -p "$tree/tests" "$tree/lib" "$tree/node_modules/.bin"
-  cp "$ROOT/tests/run.sh" "$ROOT/tests/plan.sh" "$ROOT/tests/test_helper.bash" "$tree/tests/"
+  cp "$ROOT/tests/run.sh" "$ROOT/tests/plan.sh" "$ROOT/tests/test_helper.bash" "$ROOT/tests/tool_path.sh" "$tree/tests/"
   cp "$ROOT/lib/slots.sh" "$ROOT/lib/toml.sh" "$tree/lib/"
   ln -s "$ROOT/node_modules/bats/bin/bats" "$tree/node_modules/.bin/bats"
   printf '#!/bin/sh\nexit 0\n' >"$tree/node_modules/.bin/vp"
