@@ -53,6 +53,8 @@ routine_builtins() {
 # Each [routine.<name>] in config.toml, a JSON line each in file order:
 # {name, run, command, at, every, errors}. errors says what is wrong, in words.
 # run = "issues" adds {repo, label, source, source_command}, with their defaults.
+# The compiled bercail reads them the same way (src/routines.ts): a change here
+# goes there too, with its row in tests/routines.test.ts.
 routine_entries() {
   [[ -f "$BERCAIL_USER_CONFIG" ]] || return 0
   toml_records "$BERCAIL_USER_CONFIG" | jq -sc --arg builtins "$(routine_builtins)" '

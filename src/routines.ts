@@ -1,0 +1,141 @@
+// lib/routine.sh's reading of config.toml in TypeScript: each [routine.<name>]
+// and what is wrong with it, as routine_entries' jq program gives them, so bash
+// and the compiled bercail read one entry alike. tests/routines.test.ts holds
+// the two together. No I/O: the caller reads the file.
+import { json } from "./platform/config.ts";
+import type { TomlRecord, TomlValue } from "./platform/toml.ts";
+
+// lib/routine/*.sh, the built-ins a routine's run may name, as routine_builtins
+// lists them. tests/routines.test.ts fails when the two lists differ.
+export const ROUTINE_BUILTINS = ["cleanup", "deps", "issues", "mistakes", "rules"];
+
+// A key's value. null is jq's `.value // .raw` on a false, which has no raw,
+// and a key the routine does not write.
+type Field = TomlValue | null;
+
+// {name, run, command, at, every, errors}: errors says what is wrong, in words.
+export interface RoutineEntry {
+  readonly name: string;
+  readonly run: Field;
+  readonly command: Field;
+  readonly at: Field;
+  readonly every: Field;
+  readonly errors: ReadonlyArray<string>;
+  // Only with run = "issues", and with their defaults.
+  readonly repo?: Field;
+  readonly label?: Field;
+  readonly source?: Field;
+  readonly source_command?: Field;
+}
+
+// jq's test(): ^ is the start of the text, and $ its end or the line break
+// that ends it.
+const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\n?$/;
+const AT = /^((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?([01][0-9]|2[0-3]):[0-5][0-9]\n?$/;
+const EVERY = /^[1-9][0-9]*[hd]\n?$/;
+
+// jq's "\(v)": a string as it is, anything else as JSON.
+const shown = (v: Field) => (v === null ? "null" : typeof v === "string" ? v : json(v));
+
+const isArgv = (v: Field) => Array.isArray(v) && v.length > 0 && v.every((item) => typeof item === "string");
+const isText = (v: Field) => typeof v === "string" && v !== "";
+
+const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => {
+  const has = (key: string) => keys.has(key);
+  const at = (key: string) => keys.get(key) ?? null;
+  const given = (key: string, fallback: string) => (has(key) ? at(key) : fallback);
+  const [run, command, source, every] = [at("run"), at("command"), given("source", "beads"), at("every")];
+  const issues = run === "issues";
+
+  const runs = () => {
+    if (has("run") && has("command")) {
+      return ["run and command are both set"];
+    }
+    if (!has("run") && !has("command")) {
+      return ["no run or command"];
+    }
+    if (has("run")) {
+      return typeof run === "string" && ROUTINE_BUILTINS.includes(run)
+        ? []
+        : [`no built-in ${shown(run)} (lib/routine/<name>.sh)`];
+    }
+    return isArgv(command) ? [] : ['command must be a list of strings, like ["~/bin/check", "--json"]'];
+  };
+  const issueSource = () => {
+    if (source !== "beads" && source !== "command") {
+      return [`source must be beads or command, not ${shown(source)}`];
+    }
+    if (source === "command") {
+      if (!has("source_command")) {
+        return ['source = "command" needs source_command, like ["~/bin/issues", "--json"]'];
+      }
+      return isArgv(at("source_command"))
+        ? []
+        : ['source_command must be a list of strings, like ["~/bin/issues", "--json"]'];
+    }
+    return has("source_command") ? ['source_command is read only with source = "command"'] : [];
+  };
+  const issueKeys = () =>
+    issues
+      ? [
+          ...(has("repo") && !isText(at("repo")) ? ['repo must be a path, like "~/Work/bercail"'] : []),
+          ...(has("label") && !isText(at("label")) ? ['label must be a label, like "routine"'] : []),
+          ...issueSource(),
+        ]
+      : ["repo", "label", "source", "source_command"].flatMap((key) =>
+          has(key) ? [`${key} is read only with run = "issues"`] : [],
+        );
+  const schedule = () => {
+    if (has("at") && has("every")) {
+      return ["at and every are both set"];
+    }
+    if (!has("at") && !has("every")) {
+      return ["no at or every"];
+    }
+    if (has("at")) {
+      const when = at("at");
+      return typeof when === "string" && AT.test(when)
+        ? []
+        : [`at must be HH:MM, or a day and HH:MM such as Mon 08:00, not ${shown(when)}`];
+    }
+    return typeof every === "string" && EVERY.test(every)
+      ? []
+      : [`every must be <n>h or <n>d, at least 1h, not ${shown(every)}`];
+  };
+
+  const read = {
+    name,
+    run,
+    command,
+    at: at("at"),
+    every,
+    errors: NAME.test(name)
+      ? [...runs(), ...issueKeys(), ...schedule()]
+      : ["a name is letters, digits, - and _, at most 64 of them"],
+  };
+  return issues
+    ? {
+        ...read,
+        repo: given("repo", "~/Work/bercail"),
+        label: given("label", "routine"),
+        source,
+        source_command: at("source_command"),
+      }
+    : read;
+};
+
+// routine_entries: each [routine.<name>] of config.toml, in the order the file
+// first names them. A key's last line is its value.
+export const routineEntries = (records: ReadonlyArray<TomlRecord>): ReadonlyArray<RoutineEntry> => {
+  // Maps, for jq's order: an object would put a name of digits first.
+  const routines = new Map<string, Map<string, Field>>();
+  for (const record of records) {
+    const [table, name] = record.section ?? [];
+    if (!("key" in record) || record.section.length !== 2 || table !== "routine" || name === undefined) {
+      continue;
+    }
+    const value = "raw" in record ? record.raw : record.value === false ? null : record.value;
+    routines.set(name, (routines.get(name) ?? new Map<string, Field>()).set(record.key, value));
+  }
+  return [...routines].map(([name, keys]) => entry(name, keys));
+};

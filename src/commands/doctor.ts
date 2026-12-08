@@ -22,7 +22,8 @@ import {
 } from "../platform/posix/installSource.ts";
 import type { Catalog } from "../bstack.ts";
 import { catalog, known, releases, variant } from "../bstack.ts";
-import { at, parseJson } from "../json.ts";
+import { at } from "../json.ts";
+import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
 
 // Exit 1 with what doctor printed and nothing more.
@@ -217,61 +218,6 @@ const TODO_LIST = String.raw`.data | "ok\tlogged in; to-do list \"\(.title // .n
 // Seconds doctor_todo gives one target's check, all its calls together.
 const TODO_WAIT = 15;
 
-// lib/routine/*.sh, the built-ins a routine's run may name, as routine_builtins
-// lists them. tests/compiled.test.ts fails when the two lists differ.
-export const ROUTINE_BUILTINS = ["cleanup", "deps", "issues", "mistakes", "rules"];
-// routine_entries' jq program as lib/routine.sh writes it, on toml_records'
-// lines slurped. tests/compiled.test.ts fails when the two differ.
-export const ROUTINE_ENTRIES = String.raw`
-    def argv: type == "array" and length > 0 and all(.[]; type == "string");
-    def given($k; $d): if has($k) then .[$k] else $d end;
-    ($builtins | split("\n")) as $builtins
-    | reduce (.[] | select(has("key") and (.section | length) == 2 and .section[0] == "routine")) as $r
-        ({}; .[$r.section[1]][$r.key] = ($r.value // $r.raw))
-    | to_entries[]
-    | .key as $name | .value as $v
-    | [ if ($name | test("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$") | not) then "a name is letters, digits, - and _, at most 64 of them"
-        else
-          (if $v | has("run") and has("command") then "run and command are both set"
-           elif ($v | has("run") or has("command")) | not then "no run or command"
-           elif $v | has("run") then
-             if ($v.run | type) != "string" or ($v.run | IN($builtins[]) | not)
-             then "no built-in \($v.run) (lib/routine/<name>.sh)" else empty end
-           elif $v.command | argv | not
-           then "command must be a list of strings, like [\"~/bin/check\", \"--json\"]"
-           else empty end),
-          (if $v.run == "issues" then
-             (if $v | has("repo") and ($v.repo | type != "string" or . == "")
-              then "repo must be a path, like \"~/Work/bercail\"" else empty end),
-             (if $v | has("label") and ($v.label | type != "string" or . == "")
-              then "label must be a label, like \"routine\"" else empty end),
-             (if $v | given("source"; "beads") | IN("beads", "command") | not
-              then "source must be beads or command, not \($v.source)"
-              elif $v.source == "command" then
-                if $v | has("source_command") | not
-                then "source = \"command\" needs source_command, like [\"~/bin/issues\", \"--json\"]"
-                elif $v.source_command | argv | not
-                then "source_command must be a list of strings, like [\"~/bin/issues\", \"--json\"]"
-                else empty end
-              elif $v | has("source_command") then "source_command is read only with source = \"command\""
-              else empty end)
-           else
-             ("repo", "label", "source", "source_command") as $k
-             | select($v | has($k)) | "\($k) is read only with run = \"issues\""
-           end),
-          (if $v | has("at") and has("every") then "at and every are both set"
-           elif ($v | has("at") or has("every")) | not then "no at or every"
-           elif $v | has("at") then
-             if ($v.at | type) == "string" and ($v.at | test("^((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?([01][0-9]|2[0-3]):[0-5][0-9]$")) then empty
-             else "at must be HH:MM, or a day and HH:MM such as Mon 08:00, not \($v.at)" end
-           elif ($v.every | type) == "string" and ($v.every | test("^[1-9][0-9]*[hd]$")) then empty
-           else "every must be <n>h or <n>d, at least 1h, not \($v.every)" end)
-        end ] as $errors
-    | {name: $name, run: $v.run, command: $v.command, at: $v.at, every: $v.every, errors: $errors}
-      + if $v.run == "issues" then
-          $v | {repo: given("repo"; "~/Work/bercail"), label: given("label"; "routine"), source: given("source"; "beads"),
-                source_command}
-        else {} end`;
 // _routine_local: printf '%(%Y-%m-%d %H:%M)T' on what jq printed for tick.json's
 // at, in the local zone. A leading quote is the next character's code, else it
 // is strtoimax's number, base 0; -1 and -2 are now. None where printf fails,
@@ -1891,23 +1837,8 @@ const sections = Effect.gen(function* () {
   // named, not a failure. The loop is running when flock -n cannot take its
   // lock, asked in Bash's own words.
   const routines = Effect.gen(function* () {
-    const declared = Option.getOrElse(user.records, () => []).flatMap((record) =>
-      "key" in record && record.section.length === 2 && record.section[0] === "routine" ? [record] : [],
-    );
-    const jq = yield* found("jq");
-    if (declared.length === 0 || jq === undefined) {
-      return;
-    }
-    const records = declared.map((record) => {
-      const value = "raw" in record ? `"raw":${json(record.raw)}` : `"value":${json(record.value)}`;
-      return `{"section":${json(record.section)},"key":${json(record.key)},${value}}`;
-    });
-    const entries = yield* jqOn(
-      jq,
-      ["-sc", "--arg", "builtins", ROUTINE_BUILTINS.join("\n"), ROUTINE_ENTRIES],
-      records.join("\n"),
-    );
-    if (entries.out === "") {
+    const entries = routineEntries(Option.getOrElse(user.records, () => []));
+    if (entries.length === 0) {
       return;
     }
     yield* log("");
@@ -1918,9 +1849,10 @@ const sections = Effect.gen(function* () {
         "  missing  flock: no routine runs without it; install it (util-linux on Linux, brew install flock on macOS)",
       );
     }
-    // routine_loop_status.
+    // routine_loop_status: with no jq to read tick.json, no tick, as in Bash.
     const dir = `${yield* stateHome}/bercail/routines`;
-    const tick = (yield* jqOn(jq, ["-r", ".at // empty", `${dir}/tick.json`])).out;
+    const jq = yield* found("jq");
+    const tick = jq === undefined ? "" : (yield* jqOn(jq, ["-r", ".at // empty", `${dir}/tick.json`])).out;
     const ticked = tick === "" ? undefined : localTime(tick, yield* Clock.currentTimeMillis);
     const last = ticked === undefined ? "never ticked" : `last tick ${ticked}`;
     const lock = `${dir}/.loop.lock`;
@@ -1936,18 +1868,19 @@ const sections = Effect.gen(function* () {
       : fail(
           `  missing  routine loop: not running (${last}); the desk mod starts it while Herdr is open, or run bercail routine start`,
         );
-    for (const line of entries.out.split("\n")) {
-      const entry = yield* parseJson(line).pipe(Effect.orElseSucceed(() => null));
-      // $(jq -r .name), and _routine_label: the name as config.toml writes it.
-      const [name, errors, when, every] = ["name", "errors", "at", "every"].map((key) => at(entry, key));
-      const bare = typeof name === "string" ? captured(name) : "";
+    for (const entry of entries) {
+      // $(jq -r .name) on its entry, and _routine_label: the name as config.toml writes it.
+      const bare = captured(entry.name);
       const label = /^[A-Za-z0-9_-]+$/.test(bare) ? bare : json(bare);
-      if (Array.isArray(errors) && errors.length === 0) {
+      if (entry.errors.length === 0) {
         // _routine_schedule.
-        const schedule = typeof when === "string" ? `at ${when}` : `every ${typeof every === "string" ? every : ""}`;
+        const schedule =
+          typeof entry.at === "string"
+            ? `at ${entry.at}`
+            : `every ${typeof entry.every === "string" ? entry.every : ""}`;
         yield* log(`  ok  routine ${label}: ${captured(schedule)}`);
       } else {
-        yield* log(`  invalid  routine ${label}: ${captured(Array.isArray(errors) ? errors.join("; ") : "")}`);
+        yield* log(`  invalid  routine ${label}: ${captured(entry.errors.join("; "))}`);
       }
     }
   });

@@ -10,7 +10,6 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   readlinkSync,
   renameSync,
@@ -32,7 +31,7 @@ import deps from "../lib/deps.json" with { type: "json" };
 import manifest from "../manifest.json" with { type: "json" };
 import { catalog, known } from "../src/bstack.ts";
 import { bercail } from "../src/cli.ts";
-import { bstackProfileFiles, ROUTINE_BUILTINS, ROUTINE_ENTRIES } from "../src/commands/doctor.ts";
+import { bstackProfileFiles } from "../src/commands/doctor.ts";
 import {
   AgentShell,
   Env,
@@ -4358,15 +4357,29 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       }),
   );
 
-  it("carries lib/routine/'s built-ins and lib/routine.sh's jq program for the entries", () => {
-    const lib = join(import.meta.dirname, "../lib");
-    const names = readdirSync(join(lib, "routine")).filter((name) => name.endsWith(".sh"));
-    expect(ROUTINE_BUILTINS).toEqual(names.map((name) => name.slice(0, -3)).sort());
-    // The repo's bytes: a Windows checkout writes CRLF, and a template literal reads as LF.
-    expect(readFileSync(join(lib, "routine.sh"), "utf8").replaceAll("\r\n", "\n")).toContain(
-      `jq -sc --arg builtins "$(routine_builtins)" '${ROUTINE_ENTRIES}'\n`,
-    );
-  });
+  posixOnly("routines: each one is read with no jq, which only the loop's last tick needs", () =>
+    Effect.gen(function* () {
+      const home = todoHome();
+      const config = join(home.home, ".config/bercail/config.toml");
+      const dir = join(home.home, ".local/state/bercail/routines");
+      appendFileSync(config, '[routine.a]\nrun = "deps"\nevery = "1h"\n[routine."b c"]\nrun = "nope"\n');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, ".loop.lock"), "");
+      writeFileSync(join(dir, "tick.json"), '{"at":1765000000}');
+      // flock's stand-in reaches no real lock: the loop holds its own.
+      writeFileSync(join(home.bin, "flock"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const section = resumeRun(home, {}, linux, raw).pipe(Effect.map(({ lines }) => from(lines, "Routines (")));
+      const read = (last: string) => [
+        `Routines ([routine.<name>] in ${config}):`,
+        `  ok  routine loop: running, ${last}`,
+        "  ok  routine a: every 1h",
+        '  invalid  routine "b c": a name is letters, digits, - and _, at most 64 of them',
+      ];
+      expect(yield* section).toEqual(read("last tick 2025-12-06 05:46"));
+      rmSync(join(home.bin, "jq"));
+      expect(yield* section).toEqual(read("never ticked"));
+    }),
+  );
 
   it.live.skipIf(process.platform === "win32")(
     "gives an entire whose login check hangs and ignores TERM 10s, then kills it and what it started: not logged in",
