@@ -11,9 +11,10 @@ setup() {
   set -o pipefail
   export HERDR_APP_BIN="$BATS_TEST_TMPDIR/no-herdr-app"
   export LOG="$BATS_TEST_TMPDIR/log" HC_DATA="$BATS_TEST_TMPDIR/hc"
-  # The queue's 6s budget is for a person waiting; a loaded test machine must
-  # not turn a fixture's queue into UNKNOWN (bercail-5wm8.33).
-  export BERCAIL_SHEP_QUEUE_WAIT=120
+  # The queue's 6s and the board's 10s budgets are for a person waiting. Raised,
+  # they give the Node-run reads inside them time on a loaded test machine
+  # (bercail-5wm8.33, bercail-nkr4).
+  export BERCAIL_SHEP_QUEUE_WAIT=120 BERCAIL_SHEP_BOARD_WAIT=120
   # Only the stand-ins, then the system bins; the live cases look for Pi on the old PATH.
   OLD_PATH="$PATH"
   export PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin"
@@ -489,7 +490,7 @@ EOF
   out="$(shep board)" || fail "board beside a waiting check: $out"
   [[ "$out" == *$'\nDecisions:\n- app-1: Login first?' ]] || fail "the check did not run beside the board: $out"
   printf '%s\n' "$BATS_TEST_TMPDIR/never" >"$HC_DATA/t5.wait"
-  out="$(shep board)" || fail "board with a slow check: $out"
+  out="$(unset BERCAIL_SHEP_BOARD_WAIT; shep board)" || fail "board with a slow check: $out"
   [[ "$out" == *$'Waiting on the person:\n- nothing\nDecisions: UNKNOWN (the ledger could not be read, or its cards checked within 4s; the Decisions panel shows them)' ]] \
     || fail "a slow check is not UNKNOWN beside the rest of the board: $out"
   rm "$HC_DATA/t5.wait"
@@ -503,9 +504,14 @@ EOF
   shep question panel >/dev/null || fail "no panel"
   grep -q '^bd show app-1 --json' "$LOG" || fail "the panel did not check the issue in beads: $(cat "$LOG")"
   printf 'not json\n' >"$STATE/questions.json"
-  out="$(shep board)" || fail "board: $out"
+  out="$(unset BERCAIL_SHEP_BOARD_WAIT; shep board)" || fail "board: $out"
   [[ "$out" == *$'\nDecisions: UNKNOWN (the ledger could not be read, or its cards checked within 4s; the Decisions panel shows them)' ]] \
     || fail "an unreadable ledger is not UNKNOWN: $out"
+  # A board budget under the default 10s leaves the checks their 4s; a raised one adds to them.
+  out="$(BERCAIL_SHEP_BOARD_WAIT=9 shep board)" || fail "board: $out"
+  [[ "$out" == *'cards checked within 4s;'* ]] || fail "a 9s board cut its checks' 4s: $out"
+  out="$(shep board)" || fail "board: $out"
+  [[ "$out" == *'cards checked within 114s;'* ]] || fail "the tests' 120s board left its checks 4s: $out"
 }
 
 @test "shep brief and board show a desk's --model from its label, or its handoff when the desk is gone" {
@@ -1654,6 +1660,20 @@ EOF
   jq -e '.status == "unknown" and .error == "status sources failed or exceeded 1s; not a dispatch gate"' <<<"$out"
   out="$(BERCAIL_SHEP_QUEUE_WAIT=1 shep queue 2>&1)" && fail "$out"
   [[ "$out" == "Review queue: UNKNOWN (status sources failed or exceeded 1s); accepted work can still dispatch." ]] || fail "$out"
+}
+
+@test "a Node start slower than 4s leaves the board's Decisions and the queue's trails known under the tests' budgets" {
+  local out
+  need node
+  # Each Node process sleeps 4.5s before it runs: the ledger's checks, then bercail job list.
+  # The board reads no Entire repo, whose trail list keeps its own 6s.
+  printf 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4500);\n' >"$BATS_TEST_TMPDIR/slow.cjs"
+  out="$(NODE_OPTIONS="--require $BATS_TEST_TMPDIR/slow.cjs" shep board)" || fail "board: $out"
+  [[ "$out" == *$'\nDecisions:\n- nothing'* ]] || fail "the ledger's checks were cut off: $out"
+  trail_fixture
+  export NODE_OPTIONS="--require $BATS_TEST_TMPDIR/slow.cjs"
+  out="$(shep queue --repo "$HOME/Work/kvm" --json)" || fail "the trail list was cut off: $out"
+  jq -e '[.items[] | .trail] == [6, 7]' <<<"$out" >/dev/null || fail "queue: $out"
 }
 
 # bats test_tags=live

@@ -445,6 +445,10 @@ shep_brief() {
        end)'
 }
 
+# How long the board's status sources get, in seconds. Tests raise it, as they do
+# the queue's, and the ledger's checks get what they add over the 10.
+SHEP_BOARD_WAIT="${BERCAIL_SHEP_BOARD_WAIT:-10}"
+
 # One line per open job across the known repos, then what waits on the person:
 # desks, and the todos only they can do. A job is an issue that is not closed
 # and has a live desk or status in_progress or blocked. The rest of a repo's
@@ -453,19 +457,19 @@ shep_brief() {
 shep_board() {
   local out rc=0
   _shep_need_policy
-  out="$(_git_backend_bounded 10 "${BERCAIL_SELF:-bercail}" shep board-snapshot "$@")" || rc=$?
+  out="$(_git_backend_bounded "$SHEP_BOARD_WAIT" "${BERCAIL_SELF:-bercail}" shep board-snapshot "$@")" || rc=$?
   [[ -z "$out" ]] || printf '%s\n' "$out"
-  if ((rc)); then printf 'Board incomplete: UNKNOWN (status sources failed or exceeded 10s); dispatch is not gated on this snapshot.\n' >&2; fi
+  if ((rc)); then printf 'Board incomplete: UNKNOWN (status sources failed or exceeded %ss); dispatch is not gated on this snapshot.\n' "$SHEP_BOARD_WAIT" >&2; fi
   return "$rc"
 }
 
 _shep_board_snapshot() {
-  local repos desks records todos fd decisions queue rc=0
+  local repos desks records todos fd decisions queue rc=0 checks=$((4 + (SHEP_BOARD_WAIT > 10 ? SHEP_BOARD_WAIT - 10 : 0)))
   [[ $# -eq 0 ]] || { _shep_err "usage: bercail shep board"; return 1; }
   _shep_need_policy
   # The cards waiting on the person, from the ledger, never from Shep's prose. Their live
-  # checks run beside the board's own reads, within 4 seconds, so they cost it no time.
-  exec {fd}< <(_git_backend_bounded 4 shep_question waiting 2>/dev/null && printf 'ok\n')
+  # checks run beside the board's own reads, within 4 of its 10 seconds, so they cost it no time.
+  exec {fd}< <(_git_backend_bounded "$checks" shep_question waiting 2>/dev/null && printf 'ok\n')
   desks="$(_shep_desks_json)" || return 1
   repos="$(_shep_repos_json "$desks")" || return 1
   records="$(_shep_records_json)" || return 1
@@ -533,7 +537,7 @@ _shep_board_snapshot() {
   decisions="$(cat <&"$fd")"
   exec {fd}<&-
   if [[ "$decisions" == *$'\n'ok ]]; then printf '%s\n' "${decisions%$'\n'ok}"
-  else printf 'Decisions: UNKNOWN (the ledger could not be read, or its cards checked within 4s; the Decisions panel shows them)\n'; fi
+  else printf 'Decisions: UNKNOWN (the ledger could not be read, or its cards checked within %ss; the Decisions panel shows them)\n' "$checks"; fi
   [[ -z "$queue" ]] || printf '%s\n' "$queue"
   return "$rc"
 }
@@ -594,7 +598,9 @@ _shep_queue_trails() {
   project="${BASH_REMATCH[1]}" name="${BASH_REMATCH[2]}"
   [[ "$review" != false ]] || return 1
   if [[ -z "$review" || "$review" == null ]]; then
-    review="$(_git_backend_bounded 4 run_compiled job list --repo "$main" --json </dev/null 2>/dev/null \
+    # 4 seconds, and what a test adds to the queue's 6: it starts Node, which a
+    # loaded machine can keep past 4.
+    review="$(_git_backend_bounded $((4 + (SHEP_QUEUE_WAIT > 6 ? SHEP_QUEUE_WAIT - 6 : 0))) run_compiled job list --repo "$main" --json </dev/null 2>/dev/null \
       | jq -ce '[.[] | select(.phase == "building") | .id | ltrimstr("trail:")]' 2>/dev/null)" || return 1
   fi
   trails="$(jq -er 'join(" ")' <<<"$review" 2>/dev/null)" || return 1
