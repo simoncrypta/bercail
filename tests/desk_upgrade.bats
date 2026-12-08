@@ -37,11 +37,14 @@ need_tag() {
     || fail "release tag $1 is missing: git -C $ROOT fetch --tags"
 }
 
-# in_home HOME CMD...: run with nothing from this shell's environment.
+# in_home HOME CMD...: run with nothing from this shell's environment, not even
+# its terminal. A prompt (confirm, read_tty) reads /dev/tty whatever stdin is,
+# so under a terminal (a desk's pane, hc run) it waited there until the test
+# timed out. In a session of its own, as in CI, it reads /dev/null: no.
 in_home() {
   local home="$1"
   shift
-  env -i HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="$home/run" \
+  setsid -w env -i HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="$home/run" \
     BERCAIL_SCRATCH_ROOT="$BERCAIL_SCRATCH_ROOT" BERCAIL_TMP_ROOT="$BERCAIL_TMP_ROOT" \
     PATH="$TOOLS" TERM=dumb "$@" </dev/null
 }
@@ -170,6 +173,15 @@ reload_config() {
     deploy_configs() { source "$ROOT/lib/config.sh"; echo "went on with the old code"; }
     '"$1"'
     deploy_configs' 2>&1
+}
+
+@test "a command in_home starts has no terminal to prompt on, even when the suite runs on one" {
+  local out
+  export TOOLS BERCAIL_SCRATCH_ROOT BERCAIL_TMP_ROOT
+  export -f in_home
+  # shellcheck disable=SC2016
+  out="$(on_tty bash -c 'in_home "$1" sh -c "if (exec </dev/tty) 2>/dev/null; then echo terminal; else echo none; fi"' _ "$BATS_TEST_TMPDIR")"
+  [[ "$out" == none ]] || fail "the command could open /dev/tty and wait on a prompt there: $out"
 }
 
 # v0.15.0 is the oldest release that updates straight to this tree (docs/install.md).
