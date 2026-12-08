@@ -2273,10 +2273,15 @@ function decideCleanup(words: string[], input: GuardInput): GuardDecision {
   return { action: "ask", reason: words[1] === "cleanup" && words[2] === "--gone" ? cleanupGoneAsk : cleanupAsk };
 }
 
+// herdr-app do space.close, in any shape.
+function closesSpace(words: string[]): boolean {
+  const plain = plainWords(words);
+  return basename(plain[0] ?? "") === "herdr-app" && plain[1] === "do" && plain[2] === "space.close";
+}
+
 // Closing a Herdr space ends every terminal in it, so the person says yes first.
 function decideSpaceClose(words: string[], input: GuardInput): GuardDecision {
-  const plain = plainWords(words);
-  if (basename(plain[0] ?? "") !== "herdr-app" || plain[1] !== "do" || plain[2] !== "space.close") return allow;
+  if (!closesSpace(words)) return allow;
   if (readOnlyRole(input.role)) return block(readOnly);
   if (!input.hasUI) return block(spaceCloseHeadless);
   if (input.role === "shep-bg") return block(backgroundOnly);
@@ -4497,7 +4502,10 @@ export type GuardFacts =
   | { kind: "command"; dir: string; argv: string[]; trust: string }
   // An annotated release tag, in the repo's real path: the commit's hash, which the card shows.
   | { kind: "command"; dir: string; argv: string[]; tag: string }
-  | { kind: "cleanup"; worktree: string; branch: string | null; head: string }
+  // A Herdr space's close: the space, its folder and whether that is there, which the card shows.
+  | { kind: "command"; dir: string; argv: string[]; space: string }
+  // closedJob: the job the worktree's latest handoff names, while it reads closed.
+  | { kind: "cleanup"; worktree: string; branch: string | null; head: string; closedJob?: string }
   // The gone checkout's path as its handoffs name it, their one repo, the last one's branch,
   // and how many there are.
   | { kind: "cleanup"; gone: true; path: string; repo: string; branch: string | null; handoffs: number }
@@ -4626,7 +4634,9 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
   const program = basename(started[0] ?? "");
   if (
     wrapped &&
-    (["git", "bercail", "entire"].includes(program) || interpreters.has(program) || Object.hasOwn(notRun, program))
+    (["git", "bercail", "entire", "herdr-app"].includes(program) ||
+      interpreters.has(program) ||
+      Object.hasOwn(notRun, program))
   )
     return `it starts ${program} through op run or a runner, so its card would not pin what that acts on; run ${program} itself, as one command`;
   // What the guard reads as a cleanup or a trail merge, in any shape: only the pinned one is handed off.
@@ -4942,6 +4952,18 @@ function otherCheckoutOf(worktrees: string[], handoffs: any[], retired: any[], d
   }
 }
 
+// Gone only when lstat says so: a path it cannot read is not known to be gone, and throws.
+function isGone(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    return true;
+  }
+}
+
 // A cleanup --gone's checkout, as bercail cleanup --gone checks it, and stricter: nothing
 // at its path, and handoffs that name it, all of one repo whose top folder git no longer
 // lists it in. Dispatch retires every handoff at the path, so the repo whose policy speaks
@@ -4955,16 +4977,7 @@ async function pinGone(read: Read, path: string) {
   const root = process.env.XDG_STATE_HOME || process.env.HOME || "";
   if (!isAbsolute(root) || /(^|\/)\.\.(\/|$)/.test(root))
     fail("the state folder (XDG_STATE_HOME, else HOME) is not an absolute path without ..");
-  // Gone only when lstat says so: a folder it cannot read is not known to be gone.
-  let there = true;
-  try {
-    lstatSync(path);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-    there = false;
-  }
-  if (there) fail(`${path} is still there; bercail cleanup ${path} retires it`);
+  if (!isGone(path)) fail(`${path} is still there; bercail cleanup ${path} retires it`);
   const named = handoffsAt(path);
   if (!named.length) fail(`no handoff names ${path}, so no job waits on it`);
   const repoOf = (handoff: { repo?: unknown; branch?: unknown }) => {
@@ -5015,6 +5028,27 @@ async function pinGone(read: Read, path: string) {
   };
 }
 
+// The job the worktree's latest handoff names, when it reads closed: a cleanup card pins it,
+// so its worker runs nothing once that job is open again. A job it names but cannot read
+// throws: unread is not known to be open.
+async function closedJob(read: Read, worktree: string): Promise<string | undefined> {
+  const issue = handoffsAt(worktree).at(-1)?.issue;
+  if (issue === undefined || issue === null) return undefined;
+  if (typeof issue !== "string" || !/^(trail:[1-9][0-9]{0,8}|[a-z0-9][\w.-]*)$/i.test(issue))
+    fail(`the handoff of ${worktree} names a job the guard cannot read`);
+  const listed = await read("git", ["-C", worktree, "worktree", "list", "--porcelain"], worktree);
+  const main = listed.split("\n")[0].slice("worktree ".length);
+  const trail = issue.startsWith("trail:");
+  const out = trail
+    ? await read(process.env.BERCAIL_BIN || "bercail", ["job", "show", issue, "--repo", main, "--json"], main)
+    : await read(process.env.HANDOFF_BD_BIN || "bd", ["show", issue, "--json", "--readonly"], main);
+  const shown = JSON.parse(out);
+  const job = Array.isArray(shown) ? shown[0] : shown;
+  if (job?.id !== issue || typeof job.status !== "string")
+    fail(`the guard could not read ${issue}, the job the handoff of ${worktree} names`);
+  return job.status === "closed" || (trail && job.phase === "complete") ? issue : undefined;
+}
+
 // The objects an operation acts on now. It throws when they cannot be pinned.
 export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<GuardFacts> {
   if (op.kind === "trail merge") return pinTrail(read, op.dir, op.trail, op.job);
@@ -5024,6 +5058,7 @@ export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<G
   if (op.kind === "command" && editsConfig(op.argv)) return pinConfigEdit(read, realpathSync(op.dir), op.argv);
   if (op.kind === "command" && answersDesk(op.argv)) return pinDeskAnswer(read, op.dir, op.argv);
   if (op.kind === "command" && op.argv[0] === "git") return pinTag(read, op.dir, op.argv);
+  if (op.kind === "command" && closesSpace(op.argv)) return pinSpaceClose(read, realpathSync(op.dir), op.argv);
   if (op.kind === "command") return { kind: "command", dir: realpathSync(op.dir), argv: op.argv };
   if (op.kind === "cleanup") {
     const worktree = realpathSync(op.path);
@@ -5031,7 +5066,9 @@ export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<G
     if (realpathSync(await git("rev-parse", "--show-toplevel")) !== worktree)
       fail(`${op.path} is inside a worktree; name the worktree itself`);
     const branch = await git("symbolic-ref", "-q", "HEAD").catch(() => null);
-    return { kind: "cleanup", worktree, branch, head: await git("rev-parse", "--verify", "HEAD^{commit}") };
+    const head = await git("rev-parse", "--verify", "HEAD^{commit}");
+    const closed = await closedJob(read, worktree);
+    return { kind: "cleanup", worktree, branch, head, ...(closed ? { closedJob: closed } : {}) };
   }
   const dir = realpathSync(await read("git", ["-C", op.dir, "rev-parse", "--show-toplevel"], op.dir));
   const gitDir = realpathSync(await read("git", ["-C", dir, "rev-parse", "--absolute-git-dir"], dir));
@@ -5367,6 +5404,77 @@ async function pinDeskAnswer(read: Read, dir: string, words: string[]) {
   const desk = realpathSync(prompt.cwd);
   const answer = await read(bin, [...words.slice(1), "--dry-run"], desk);
   return { kind: "command" as const, dir: desk, argv: ["bercail", ...words.slice(1)], answer };
+}
+
+// Closing a Herdr space ends every terminal in it: none may be working or blocked, and the
+// card shows the space's folder and whether it is there. The worker pins it again, so a
+// folder that came back, or a terminal that went back to work, withdraws the card. It
+// reads and runs herdr-app as PATH finds it, never a program the command names.
+async function pinSpaceClose(read: Read, dir: string, words: string[]) {
+  const id = words[4];
+  const confirmed = words.length === 5 || (words.length === 7 && words[5] === "--confirmed" && words[6] === "true");
+  const shape = words.slice(0, 4).join(" ") === "herdr-app do space.close --id";
+  if (!shape || !id || id.startsWith("-") || !confirmed)
+    fail("a space close is handed off only as herdr-app do space.close --id <id> [--confirmed true]");
+  const spaces = JSON.parse(await read("herdr-app", ["ls"], dir))?.spaces;
+  if (!Array.isArray(spaces)) fail("herdr-app ls listed no spaces");
+  const space = spaces.find((s) => s?.id === id);
+  if (!space) fail(`no Herdr space ${id} is open`);
+  if (space.machine != null) fail(`Herdr space ${id} is on another machine, so the guard cannot check its folder`);
+  const list = (value: unknown, what: string): any[] => (Array.isArray(value) ? value : fail(`${what} is not a list`));
+  if (space.folder != null && (typeof space.folder !== "string" || !space.folder))
+    fail(`herdr-app ls names no folder path for space ${id}`);
+  const folder: string | undefined = space.folder ?? undefined;
+  // Every live terminal here as hc gets it, and those the window names, as bercail cleanup
+  // reads them: one hc no longer knows (exit 3) has ended.
+  const hc = process.env.HC_BIN || "hc";
+  const panes = list(space.tabs, `space ${id}'s tabs`).flatMap((tab) => list(tab?.terminals, "a tab's terminals"));
+  const named = panes.flatMap((pane) => [pane?.terminal, ...list(pane?.sub_agents ?? [], "a pane's agents")]);
+  const live = list(JSON.parse(await read(hc, ["ls", "--json"], dir))?.terminals, "hc's terminals")
+    .map((t) => t?.address)
+    .filter((address) => typeof address !== "string" || !address.includes("/"));
+  const records = new Map<string, any>();
+  for (const address of new Set([...named, ...live])) {
+    if (typeof address !== "string" || !address) fail(`a terminal of Herdr space ${id} or hc has no address`);
+    const shown = await read(hc, ["get", address, "--json"], dir).catch((error) =>
+      error.code === 3 ? undefined : Promise.reject(error),
+    );
+    if (shown === undefined) continue;
+    const detail = JSON.parse(shown);
+    // As bercail cleanup reads it: live or finished, else not known to have ended.
+    if (detail?.address !== address || !["live", "finished"].includes(detail.state))
+      fail(`hc gave no record of terminal ${address}`);
+    records.set(address, detail);
+  }
+  // What the close ends: each pane's terminal and the agents under it, those Herdr or
+  // bercail label for the space, and all that dies with any of them.
+  // named holds only addresses: the loop above failed on any other.
+  const ends = new Set<string>(named);
+  for (const [address, detail] of records)
+    if (detail.labels?.["herdr.space"] === id || detail.labels?.["bercail.space"] === id) ends.add(address);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [address, detail] of records)
+      if (!ends.has(address) && detail.die_with_parent === true && ends.has(detail.parent)) {
+        ends.add(address);
+        grew = true;
+      }
+  }
+  for (const address of ends) {
+    const detail = records.get(address);
+    if (detail?.state !== "live" || detail.status == null) continue;
+    const state = detail.status.state;
+    if (typeof state !== "string") fail(`terminal ${address} in Herdr space ${id} does not say its state`);
+    if (state === "working" || state === "blocked") fail(`terminal ${address} in Herdr space ${id} is ${state}`);
+  }
+  return {
+    kind: "command" as const,
+    dir,
+    argv: words,
+    space: folder
+      ? `Herdr space ${id} on ${folder}, which is ${isGone(folder) ? "gone" : "there"}`
+      : `Herdr space ${id}, which has no folder`,
+  };
 }
 
 // The fixed argv the worker runs, and where: never the text Shep wrote. A push goes

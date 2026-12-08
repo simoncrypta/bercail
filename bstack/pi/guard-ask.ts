@@ -112,7 +112,7 @@ function brief(ticket: GuardTicket, cls: GuardDefault): string {
       : f.kind === "cleanup" && "gone" in f
         ? `bercail cleanup --gone ${f.path}, the gone checkout a handoff of ${f.repo} names (branch ${f.branch ?? "none"}): it records it as retired and removes nothing`
         : f.kind === "cleanup"
-          ? `bercail cleanup of ${f.worktree} (branch ${f.branch ?? "detached"}, HEAD ${f.head})`
+          ? `bercail cleanup of ${f.worktree} (branch ${f.branch ?? "detached"}, HEAD ${f.head}${f.closedJob ? `, its job ${f.closedJob} closed` : ""})`
           : f.kind === "trail merge"
             ? `${f.job ? `bercail job merge ${f.job} --change` : "entire trail merge"} ${f.change} in ${f.checkout}: trail ${f.trailId}, head ${f.head}, into ${f.base}${f.job ? `, then closes ${f.job} once no change is open` : ""}`
             : f.deletes
@@ -129,7 +129,9 @@ function brief(ticket: GuardTicket, cls: GuardDefault): string {
           ? `It trusts this policy file:\n${f.trust}\n`
           : f.kind === "command" && "tag" in f
             ? `${f.tag}\n`
-            : "";
+            : f.kind === "command" && "space" in f
+              ? `It closes ${f.space}, where no terminal is working or blocked.\n`
+              : "";
   return `Shep ran: ${ticket.command}. On Allow, its worker guard-ask-${ticket.id} runs ${facts}, once, and only if none of that has changed. ${diff}${atDeadline(ticket, cls)}`;
 }
 

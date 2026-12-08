@@ -736,6 +736,119 @@ const handoffs = (...lines: (Record<string, unknown> | string)[]) => {
   );
 };
 
+test("a cleanup pins the job its worktree's latest handoff names while that job reads closed, and pins nothing while it cannot read it", async () => {
+  vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
+  const worktree = join(dir, "repo.topic");
+  git("worktree", "add", "-q", worktree, "feature");
+  // bd and bercail job show print each job's record from jobs.json, run in the main checkout.
+  const jobs = (records: Record<string, unknown>) => writeFileSync(join(dir, "jobs.json"), JSON.stringify(records));
+  const show = `#!/bin/sh\n[ "$PWD" = '${repo}' ] && jq -e --arg id "$2$3" '.[$id]' '${dir}/jobs.json'\n`;
+  writeFileSync(join(dir, "bin/bd"), show.replace("$2$3", "$2"), { mode: 0o755 });
+  writeFileSync(join(dir, "bin/bercail"), show.replace("$2$3", "$3"), { mode: 0o755 });
+  vi.stubEnv("BERCAIL_BIN", join(dir, "bin/bercail"));
+  const cleanup = `bercail cleanup ${worktree}`;
+  handoffs(
+    { path: worktree, issue: "bc-9" },
+    { path: join(dir, "other"), issue: "bc-8" },
+    { path: worktree, issue: "bc-1" },
+  );
+  jobs({ "bc-1": [{ id: "bc-1", status: "closed" }], "bc-8": [{ id: "bc-8", status: "open" }] });
+  expect(await pin(cleanup)).toMatchObject({ kind: "cleanup", worktree, closedJob: "bc-1" });
+  // Open again: no job is pinned, so a card on it reads as changed.
+  jobs({ "bc-1": [{ id: "bc-1", status: "open" }] });
+  expect(await pin(cleanup)).not.toHaveProperty("closedJob");
+  // A job bd cannot read is not known to be open.
+  jobs({});
+  await expect(pin(cleanup)).rejects.toThrow("bd show bc-1");
+  // A trail job, as bercail job show reads it: complete is closed.
+  handoffs({ path: worktree, issue: "trail:7" });
+  jobs({ "trail:7": { id: "trail:7", status: "open", phase: "complete" } });
+  expect(await pin(cleanup)).toMatchObject({ closedJob: "trail:7" });
+  // A handoff that names no job pins none.
+  handoffs({ path: worktree, branch: "feature" });
+  expect(await pin(cleanup)).not.toHaveProperty("closedJob");
+});
+
+test("a space close pins the space's folder and whether it is there, and pins nothing while a terminal it ends works", async () => {
+  const folder = join(dir, "repo.gone");
+  // herdr-app on PATH prints spaces.json. hc: terminals.json holds each live terminal's
+  // record; ls lists them all, get prints one.
+  writeFileSync(join(dir, "bin/herdr-app"), `#!/bin/sh\ncat '${dir}/spaces.json'\n`, { mode: 0o755 });
+  writeFileSync(
+    join(dir, "bin/hc"),
+    `#!/bin/sh\nf='${dir}/terminals.json'\n` +
+      `[ "$1" = ls ] && exec jq '{terminals: [keys[] | {address: ., state: "live"}]}' "$f"\n` +
+      `jq -e --arg a "$2" '.[$a] | select(.) | {address: (.address // $a), state: (if has("state") then .state else "live" end), parent, die_with_parent, labels, status}' "$f" || exit 3\n`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv("HC_BIN", join(dir, "bin/hc"));
+  vi.stubEnv("PATH", `${join(dir, "bin")}:${process.env.PATH}`);
+  const spaces = (...list: unknown[]) => writeFileSync(join(dir, "spaces.json"), JSON.stringify({ spaces: list }));
+  const terminals = (all: Record<string, Record<string, unknown>>) =>
+    writeFileSync(join(dir, "terminals.json"), JSON.stringify(all));
+  const close = (id: string, more = "") => `cd ${repo} && herdr-app do space.close --id ${id}${more}`;
+  const at = (state: string, more: Record<string, unknown> = {}) => ({ status: { state }, ...more });
+  // The desk t2 runs under the pane's shell t1; t3 is its sibling, labelled for the space; t4
+  // ended. t5, which dies with t2, is named nowhere; t6 outlives t2, and t7 is another space's.
+  const pane = { terminal: "t1", sub_agents: ["t2"] };
+  spaces(
+    { id: "sp1", folder, machine: null, tabs: [{ terminals: [pane, { terminal: "t4" }] }] },
+    { id: "sp2", tabs: [] },
+  );
+  const idle = {
+    t1: { status: null },
+    t2: at("done", { parent: "t1" }),
+    t3: at("idle", { parent: "t2", labels: { "bercail.space": "sp1" } }),
+    t5: at("idle", { parent: "t3", die_with_parent: true }),
+    t6: at("working", { parent: "t2", die_with_parent: false }),
+    t7: at("working", { labels: { "bercail.space": "sp9" } }),
+  };
+  terminals(idle);
+  expect(await pin(close("sp1", " --confirmed true"))).toMatchObject({
+    space: `Herdr space sp1 on ${folder}, which is gone`,
+  });
+  mkdirSync(folder);
+  expect(await pin(close("sp1"))).toMatchObject({ space: `Herdr space sp1 on ${folder}, which is there` });
+  expect(await pin(close("sp2"))).toMatchObject({ space: "Herdr space sp2, which has no folder" });
+  for (const [address, state] of [
+    ["t2", "working"],
+    ["t3", "blocked"],
+    ["t5", "working"],
+  ] as const) {
+    terminals({ ...idle, [address]: { ...idle[address], status: { state } } });
+    await expect(pin(close("sp1"))).rejects.toThrow(`terminal ${address} in Herdr space sp1 is ${state}`);
+  }
+  // A finished terminal's last status is not work.
+  terminals({ ...idle, t5: { ...idle.t5, state: "finished", status: { state: "working" } } });
+  expect(await pin(close("sp1"))).toMatchObject({ kind: "command" });
+  // What it cannot read is no reason to close: a status with no state, a record with no
+  // lifecycle state, another terminal's record, another machine's space, a folder that is
+  // not a path.
+  terminals({ ...idle, t2: { ...idle.t2, state: null } });
+  await expect(pin(close("sp1"))).rejects.toThrow("hc gave no record of terminal t2");
+  terminals({ ...idle, t5: { ...idle.t5, status: {} } });
+  await expect(pin(close("sp1"))).rejects.toThrow("terminal t5 in Herdr space sp1 does not say its state");
+  terminals({ ...idle, t2: { ...idle.t2, address: "t9" } });
+  await expect(pin(close("sp1"))).rejects.toThrow("hc gave no record of terminal t2");
+  spaces({ id: "sp1", folder, machine: "laptop", tabs: [] }, { id: "sp2", folder: 5, tabs: [] });
+  await expect(pin(close("sp1"))).rejects.toThrow("Herdr space sp1 is on another machine");
+  await expect(pin(close("sp2"))).rejects.toThrow("herdr-app ls names no folder path for space sp2");
+  await expect(pin(close("sp3"))).rejects.toThrow("no Herdr space sp3 is open");
+  // With no --id it closes the focused space; a herdr-app the command names by path, or a
+  // flag before do, is not the one the guard reads.
+  for (const command of [
+    `cd ${repo} && herdr-app do space.close`,
+    `cd ${repo} && ${join(dir, "bin/herdr-app")} do space.close --id sp1`,
+    `cd ${repo} && herdr-app -v do space.close --id sp1`,
+  ])
+    await expect(pin(command), command).rejects.toThrow(
+      "a space close is handed off only as herdr-app do space.close --id <id> [--confirmed true]",
+    );
+  expect(guardOperation("op run -- herdr-app do space.close --id sp1", repo, dir)).toMatch(
+    "it starts herdr-app through op run or a runner",
+  );
+});
+
 test("a cleanup --gone pins the path, its handoffs' one repo, the last one's branch and their count, and its worker runs bercail cleanup --gone on it", async () => {
   vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
   const gone = join(dir, "repo.gone");

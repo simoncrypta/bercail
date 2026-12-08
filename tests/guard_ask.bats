@@ -509,6 +509,106 @@ wait
     "$XDG_STATE_HOME/bercail/retired.jsonl" >/dev/null || fail "retired: $(cat "$XDG_STATE_HOME/bercail/retired.jsonl")"
 }
 
+# A stand-in's change the person cannot have seen: once $BATS_TEST_TMPDIR/after-allow
+# holds a change and the newest card is answered, `after_allow` in a stand-in is true. So
+# the worker reads it only on its last check before the run, whatever its poll.
+after_allow() {
+  cat >"$BATS_TEST_TMPDIR/bin/after-allow" <<SH
+#!/bin/sh
+grep -qx "\$1" '$BATS_TEST_TMPDIR/after-allow' 2>/dev/null || exit 1
+'$ROOT/bin/bercail' shep question json | jq -e '.questions | last | .status == "answered"' >/dev/null
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/after-allow"
+}
+
+@test "a cleanup card on a closed job runs nothing on an Allow once that job is open again" {
+  WT="$BATS_TEST_TMPDIR/repo.topic"
+  git -C "$REPO" worktree add -q "$WT" feature
+  mkdir -p "$XDG_STATE_HOME/bercail"
+  jq -nc --arg p "$WT" --arg r "$REPO" '{path: $p, repo: $r, branch: "feature", issue: "bc-1"}' \
+    >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  # bd: bc-1, closed until it is reopened after the Allow.
+  after_allow
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'SH'
+#!/bin/sh
+[ "$1 $2" = "show bc-1" ] || exit 1
+s=closed
+! after-allow reopen || s=open
+jq -nc --arg s "$s" '[{id: "bc-1", status: $s}]'
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  printf '#!/bin/sh\n[ "$1" != cleanup ] || printf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-logged"
+  export REAL="$ROOT/bin/bercail"
+  id="$(ticket "bercail cleanup $WT")"
+  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
+  token="$(card "$id")"
+  bercail shep question json | jq -e --arg t "$token" '.questions[] | select("\(.id)@\(.revision)" == $t)
+    | .brief | contains(", its job bc-1 closed)")' >/dev/null \
+    || fail "brief: $(bercail shep question json | jq -c '.questions[-1].brief')"
+  echo reopen >"$BATS_TEST_TMPDIR/after-allow"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  jq -e '.outcome == "changed" and .why == "closedJob changed"' <<<"$(event "$id")" >/dev/null \
+    || fail "reopened: $(cat "$INBOX/guard-$id.json")"
+  if grep -q '^bercail cleanup' "$LOG"; then fail "it ran: $(cat "$LOG")"; fi
+  [[ -d "$WT" ]] || fail "the worktree went"
+}
+
+@test "a space-close card runs once on an Allow, and nothing once its folder is back or what it ends works" {
+  GONE="$BATS_TEST_TMPDIR/repo.gone"
+  # The Herdr app: space sp1 on $GONE, its pane's shell t1 with the desk t2 under it; the
+  # folder comes back after the Allow. hc: t1 with no status, t2 done, and t3, which dies
+  # with t2 and nothing names, idle until it works after the Allow.
+  after_allow
+  cat >"$BATS_TEST_TMPDIR/bin/herdr-app" <<SH
+#!/bin/sh
+[ "\$1" = ls ] || { echo "herdr-app \$*" >>'$LOG'; exit; }
+! after-allow back || mkdir -p '$GONE'
+jq -nc --arg f '$GONE' '{spaces: [{id: "sp1", folder: \$f, machine: null,
+  tabs: [{terminals: [{terminal: "t1", sub_agents: ["t2"]}]}]}]}'
+SH
+  cat >"$BATS_TEST_TMPDIR/bin/hc" <<'SH'
+#!/bin/sh
+s=idle
+! after-allow working || s=working
+case "$1 $2" in
+  "ls --json") echo '{"terminals":[{"address":"t3","state":"live"}]}' ;;
+  "get t1") echo '{"address":"t1","state":"live","status":null}' ;;
+  "get t2") echo '{"address":"t2","state":"live","parent":"t1","status":{"state":"done"}}' ;;
+  "get t3") jq -nc --arg s "$s" '{address: "t3", state: "live", parent: "t2", die_with_parent: true, status: {state: $s}}' ;;
+  *) exit 3 ;;
+esac
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/herdr-app" "$BATS_TEST_TMPDIR/bin/hc"
+  close="cd $REPO && herdr-app do space.close --id sp1 --confirmed true"
+  id="$(ticket "$close")"
+  worker "$id"
+  token="$(card "$id")"
+  bercail shep question json | jq -e --arg t "$token" --arg g "$GONE" '.questions[] | select("\(.id)@\(.revision)" == $t)
+    | .brief | contains("It closes Herdr space sp1 on \($g), which is gone, where no terminal is working or blocked.")' \
+    >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1].brief')"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "close: $(cat "$INBOX/guard-$id.json")"
+  grep -qx 'herdr-app do space.close --id sp1 --confirmed true' "$LOG" || fail "argv: $(cat "$LOG")"
+  : >"$LOG"
+
+  # What the desk started goes back to work after the Allow, then the folder comes back.
+  for change in working back; do
+    : >"$BATS_TEST_TMPDIR/after-allow"
+    id="$(ticket "$close")"
+    worker "$id"
+    token="$(card "$id")"
+    echo "$change" >"$BATS_TEST_TMPDIR/after-allow"
+    pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+    why="terminal t3 in Herdr space sp1 is working"
+    [[ "$change" == working ]] || why="space changed"
+    jq -e --arg why "$why" '.outcome == "changed" and (.why | contains($why))' <<<"$(event "$id")" >/dev/null \
+      || fail "$change: $(cat "$INBOX/guard-$id.json")"
+  done
+  [[ -d "$GONE" ]] || fail "the folder never came back"
+  if grep -q '^herdr-app do' "$LOG"; then fail "it closed: $(cat "$LOG")"; fi
+}
+
 @test "bercail guard check says what changed since a card's facts were pinned" {
   id="$(ticket "git -C $REPO push origin feature")"
   input="$(jq -c '{op, facts}' "$ASKS/$id.json")"
