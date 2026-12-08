@@ -6,10 +6,11 @@
 // finished, ...), heartbeats, and a fresh snapshot after `missed`. Statuses
 // live in memory: a desk seen for the first time has no previous status, so no
 // historical transition is invented.
-import { Clock, Effect, Schema, Stream } from "effect";
+import { Clock, Effect, FileSystem, Schema, Stream } from "effect";
 import { bin } from "../dispatch/host.ts";
 import { messageOf } from "../json.ts";
-import { Proc } from "../platform/capabilities.ts";
+import { Host, Proc } from "../platform/capabilities.ts";
+import { variable } from "../platform/env.ts";
 import type { Agent, Kind, SourceRow } from "./inbox.ts";
 import { enqueue, inboxDir, isoNow, writeSourceState } from "./inbox.ts";
 import type { Json } from "./lookups.ts";
@@ -104,14 +105,32 @@ const deskOf = (
   };
 };
 
-const isLiveAgent = (terminal: Json) =>
-  at(at(terminal, "labels"), "bercail.role") === "agent" && at(terminal, "state") === "live";
+// bercail's scratch root (lib/scratch.sh) and the temp dir, as written and
+// resolved. A desk agent in one is taken for a test's on the real hc, and
+// Shep does not hear of it: a desk that needs its notices works elsewhere.
+const scratchRoots = Effect.gen(function* () {
+  const { uid } = yield* Host;
+  const fs = yield* FileSystem.FileSystem;
+  const scratch = (yield* variable("BERCAIL_SCRATCH_ROOT")) ?? (uid === undefined ? "" : `/var/tmp/bercail-${uid}`);
+  const tmp = (yield* variable("TMPDIR")) ?? "/tmp";
+  const roots = [scratch, tmp].flatMap((root) => root.replace(/\/+$/, "") || []);
+  const resolved = yield* Effect.forEach(roots, (root) => fs.realPath(root).pipe(Effect.orElseSucceed(() => root)));
+  return [...new Set([...roots, ...resolved])];
+});
 
-const snapshot = (terminals: ReadonlyArray<Json>): ReadonlyArray<Row> =>
+const under = (roots: ReadonlyArray<string>, path: string) =>
+  roots.some((root) => path === root || path.startsWith(`${root}/`));
+
+const isLiveAgent = (terminal: Json, roots: ReadonlyArray<string>) =>
+  at(at(terminal, "labels"), "bercail.role") === "agent" &&
+  at(terminal, "state") === "live" &&
+  !under(roots, field(or(at(terminal, "cwd"), "")));
+
+const snapshot = (terminals: ReadonlyArray<Json>, roots: ReadonlyArray<string>): ReadonlyArray<Row> =>
   terminals.every(validTerminal)
     ? [
         { kind: "snapshot" },
-        ...terminals.flatMap((t) => (isLiveAgent(t) ? [{ kind: "desk" as const, ...deskOf(t) }] : [])),
+        ...terminals.flatMap((t) => (isLiveAgent(t, roots) ? [{ kind: "desk" as const, ...deskOf(t) }] : [])),
       ]
     : [];
 
@@ -125,13 +144,13 @@ function keepSeq(this: unknown, key: string, value: unknown, context?: { readonl
   return value;
 }
 
-const rows = (line: string): ReadonlyArray<Row> => {
+const rows = (line: string, roots: ReadonlyArray<string>): ReadonlyArray<Row> => {
   const value = parse(line, keepSeq);
   if (!isObject(value)) {
     return [];
   }
   if (isArray(value.terminals)) {
-    return snapshot(value.terminals);
+    return snapshot(value.terminals, roots);
   }
   const params = value.params;
   if (params !== undefined && params !== null && !isObject(params)) {
@@ -139,7 +158,7 @@ const rows = (line: string): ReadonlyArray<Row> => {
   }
   const nested = at(params, "terminals");
   if (isArray(nested)) {
-    return snapshot(nested);
+    return snapshot(nested, roots);
   }
   if (value.method !== "event" || !isObject(params) || typeof params.terminal !== "string") {
     return [];
@@ -218,6 +237,7 @@ const isSeq = /^[1-9][0-9]{0,15}$/;
 // rewrite the source projection after each line that changed it.
 export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
   Effect.gen(function* () {
+    const roots = yield* scratchRoots;
     const prev = new Map<string, string>();
     // A desk this follower has met, and where it is.
     const met = new Map<string, Labels>();
@@ -301,7 +321,7 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
     const lookUp = (address: string, type: string) =>
       Effect.gen(function* () {
         const terminal = yield* hc("get", address, "--json");
-        if (terminal === undefined || !isLiveAgent(terminal)) {
+        if (terminal === undefined || !isLiveAgent(terminal, roots)) {
           forget(address);
           return undefined;
         }
@@ -325,7 +345,7 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         let dirty = false;
         observedAt = yield* isoNow;
         const seen = new Set<string>();
-        for (const row of rows(input)) {
+        for (const row of rows(input, roots)) {
           if (row.kind === "snapshot") {
             snapped = true;
             continue;

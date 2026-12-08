@@ -603,6 +603,8 @@ The follower keeps `source-state.json` beside the inbox: current desk mappings w
 - `finished`: working or blocked → done or idle
 - `blocked`: once each time the agent blocks
 
+A desk agent whose folder is under bercail's scratch root (`/var/tmp/bercail-<uid>`) or the follower's temp dir (`$TMPDIR`, else `/tmp`) is taken for one a test started on the real hc: it is neither queued nor in `source-state.json`. A desk in a worktree there gets no notices, so keep a desk that needs them elsewhere.
+
 Two keepers check it every minute and start it with `hc run --bg --no-parent --no-notify --rm`, labelled `bercail.role=notify`, when none is live: Shep's `follower.ts`, while Shep runs, and the desk mod, once a Herdr window has shown a desk (a mod's copy starts the first time it shows). Shep's keeper is the one that holds after a reboot, when Herdr brings Shep back in the Shep view and no desk has shown. Before Shep's first start it idles, and `bercail update` restarts it on new code. `run` is the only `notify` command; it is the compiled bercail's (`src/notify/`), so an install needs it (a release, or a clone after `npm ci`).
 
 ### The payload

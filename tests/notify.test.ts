@@ -51,6 +51,10 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "notify-"));
   state = join(dir, "state");
   vi.stubEnv("XDG_STATE_HOME", state);
+  // The follower's scratch and temp folders: elsewhere, as the desk checkout
+  // below is in this run's own temp folder.
+  vi.stubEnv("BERCAIL_SCRATCH_ROOT", join(dir, "scratch"));
+  vi.stubEnv("TMPDIR", join(dir, "tmp"));
   hcAnswer = () => undefined;
   herdrSpaces = undefined;
   stream = [];
@@ -389,6 +393,40 @@ describe("finishes and blocks", () => {
         space: { id: "sp2" },
         desk: { issue: "bg-1", issue_title: "Wait for CI", stage: null },
       });
+    }));
+
+  test("a desk a test started in a scratch or temp folder reaches neither the inbox nor the source", () =>
+    Effect.gen(function* () {
+      // As hc showed t4m5 on 2026-11-28: a real Pi a test started, in its scratch folder.
+      const inScratch = join(dir, "scratch/1625413/deskx");
+      const inTmp = join(dir, "tmp/bats-run-1/deskx");
+      mkdirSync(inScratch, { recursive: true });
+      mkdirSync(inTmp, { recursive: true });
+      const at = (cwd: string) => (t: Record<string, unknown>) => ({
+        ...t,
+        cwd,
+        labels: { "bercail.role": "agent", "bercail.space": "sp-bmn1-test" },
+      });
+      hcAnswer = (args) =>
+        args[0] === "get" && args[1] === "t12"
+          ? {
+              stdout: JSON.stringify({
+                address: "t12",
+                state: "live",
+                cwd: inTmp,
+                labels: { "bercail.role": "agent", "bercail.space": "sp-bmn1-test" },
+                status: { app: "pi", state: "working" },
+              }),
+            }
+          : undefined;
+      yield* following(
+        event("working", 1, at(inScratch)),
+        event("done", 1, at(inScratch)),
+        statusEvent("working", "t12"),
+        statusEvent("done", "t12"),
+      );
+      expect(events()).toEqual([]);
+      expect(source().desks).toEqual([]);
     }));
 
   test("a background Shep finishing is queued like a desk event, with its own issue", () =>

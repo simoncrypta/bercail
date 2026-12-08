@@ -163,6 +163,10 @@ esac
   vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
   vi.stubEnv("HERDR_APP_BIN", join(dir, "no-herdr-app"));
   vi.stubEnv("BERCAIL_SHEP_INBOX", inbox);
+  // The worker's folder is in this run's temp folder: the follower's scratch
+  // and temp folders are elsewhere, or it takes the worker for a test's.
+  vi.stubEnv("BERCAIL_SCRATCH_ROOT", join(dir, "scratch"));
+  vi.stubEnv("TMPDIR", join(dir, "tmp"));
   const send = vi.fn();
   const ctx = {
     hasUI: false,
