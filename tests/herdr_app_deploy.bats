@@ -166,8 +166,9 @@ app_edits_then_update() {
 @test "a new shipped layout replaces the installed one" {
   app_edits_then_update
   jq '.background = "old"' "$ROOT/bercail/layouts/bercail.json" >"$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"
-  deploy_herdr_app >/dev/null
+  out="$(deploy_herdr_app)"
   cmp -s "$ROOT/bercail/layouts/bercail.json" "$APP/layouts/bercail.json" || fail "a new shipped layout must be installed"
+  if grep -q 'kept your toast mod' <<<"$out"; then fail "no toast mod to keep: $out"; fi
 }
 
 # ...and keeps the live desks' blocks, the shown one still shown: a running desk mod
@@ -194,15 +195,26 @@ app_edits_then_update() {
   jq -e '.. | objects | select(.id == "desk-t5p")' "$APP/layouts/bercail.json" >/dev/null || fail "a second update must keep the desks"
 }
 
+# The root's toast key picks the person's toast mod; bercail ships none.
+@test "a new shipped layout keeps the person's toast mod" {
+  fresh_install
+  jq '.background = "old"' "$ROOT/bercail/layouts/bercail.json" >"$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"
+  jq '.background = "old" | .toast = "omarchy-notifications"' "$ROOT/bercail/layouts/bercail.json" >"$APP/layouts/bercail.json"
+  out="$(deploy_herdr_app)"
+  jq -e '.toast == "omarchy-notifications" and .background == "canvas"' "$APP/layouts/bercail.json" >/dev/null \
+    || fail "the new layout must keep the toast key: $(jq -c 'del(.children)' "$APP/layouts/bercail.json")"
+  grep -qF 'kept your toast mod "omarchy-notifications"' <<<"$out" || fail "update must say it kept the toast mod: $out"
+}
+
 @test "bercail's layout with only runtime changes is adopted" {
   fresh_install
   # bercail's layout as the app left it (desk and Shep blocks added, the space view
-  # shown, columns resized) is adopted.
+  # shown, columns resized), with the person's toast mod, is adopted.
   rm -f "$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"
   jq '(.. | objects | select(.id == "agent-stack")) |= (.children += [{id: "desk-t9z", type: "block", content: {terminal: "t9z"}}] | .active = "desk-t9z")
     | (.. | objects | select(.id == "shep-stack")) |= (.children += [{id: "shep-t3", type: "block", content: {terminal: "t3"}}] | .active = "shep-t3")
     | (.. | objects | select(.id == "shep") | .hidden) = true | (.. | objects | select(.id == "work") | .hidden) = false
-    | (.. | objects | select(.id == "desk") | .size.weight) = 4.2' \
+    | (.. | objects | select(.id == "desk") | .size.weight) = 4.2 | .toast = "omarchy-notifications"' \
     "$ROOT/bercail/layouts/bercail.json" >"$APP/layouts/bercail.json"
   out="$(deploy_herdr_app)"
   grep -q 'unchanged: .*bercail.json' <<<"$out" || fail "a runtime-only change should count as bercail's: $out"

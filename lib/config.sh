@@ -191,9 +191,9 @@ _herdr_app_shipped_layout() {
 
 # The layout without what the app changes at run time: the desks' and Shep's blocks
 # (and the shared agent block of older layouts), which stack child shows, which view
-# shows, and column weights.
+# shows, and column weights; and the person's toast mod, the root's toast key.
 _herdr_app_layout_shape() {
-  jq -S 'walk(if type == "object" then
+  jq -S 'del(.toast) | walk(if type == "object" then
       del(.active)
       | if .id == "shep" or .id == "work" then del(.hidden) else . end
       | if .id == "agent-stack" then .children |= map(select(.id != "agent" and (.id | startswith("desk-") | not))) else . end
@@ -204,9 +204,11 @@ _herdr_app_layout_shape() {
 
 # The shipped layout ($1) with the desk blocks of the app's copy ($2) in its agent
 # stack, and the desk it showed: a running desk mod doesn't add a block it added before.
+# The copy's root toast key (the person's toast mod) comes along too.
 _herdr_app_layout_with_desks() {
   jq --slurpfile live "$2" '
-    [$live[0] | .. | objects | select(.id == "agent-stack")][0] as $old
+    (if $live[0] | has("toast") then .toast = $live[0].toast else . end)
+    | [$live[0] | .. | objects | select(.id == "agent-stack")][0] as $old
     | [$old.children[]? | select(.id // "" | startswith("desk-"))] as $desks
     | $old.active as $shown
     | walk(if type == "object" and .id == "agent-stack" then
@@ -246,6 +248,8 @@ deploy_herdr_app_layout() {
   merged="$(mktemp)"
   if [[ -f "$dest" ]] && _herdr_app_layout_with_desks "$new" "$dest" >"$merged"; then
     out="$merged"
+    jq -e 'has("toast")' "$dest" >/dev/null 2>&1 \
+      && info "kept your toast mod $(jq -c .toast "$dest") in $dest"
   fi
   copy_file "$out" "$dest"
   [[ "$DRY_RUN" -eq 1 ]] || copy_file "$new" "$shipped" >/dev/null
