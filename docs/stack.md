@@ -35,7 +35,10 @@ without a fork ([config](config.md), [Make it yours](bstack/08-make-it-yours.md)
   [pi-claude-bridge](https://www.npmjs.com/package/pi-claude-bridge) and Claude
   Code, and with a ChatGPT plan, so one agent runs on the subscriptions you already
   pay for. Its extensions are where bercail puts the guard, the rate-limit pause
-  and the desk's record. See [bstack](bstack.md).
+  and the desk's record. See [bstack](bstack.md). [Alchemy AI](https://alchemy.run/ai/what-is-alchemy-ai)
+  (beta.88) runs Pi Durable sessions, locally on SQLite too, but that is not the
+  interactive Pi a desk runs: it loads none of Pi's extensions, and takes models
+  as Effect `LanguageModel` Layers, whose shipped backends use API keys, not plan logins.
 - **[beads](https://beads.gascity.com/).** An issue tracker in the repo, driven by
   the `bd` CLI. Agents read and write it the way you do, so the issue can be the
   job's spec: the desk reads it, reports on it, and Shep keeps the dispatch record
