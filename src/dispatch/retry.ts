@@ -13,7 +13,7 @@ import { prFacts, reserve, save } from "./issue.ts";
 import type { Job } from "./issue.ts";
 import { same } from "./model.ts";
 import type { Creation, Owner, Request, Task } from "./model.ts";
-import { findOwner, startedOwner } from "./owner.ts";
+import { claim, findOwner, startedOwner } from "./owner.ts";
 import { delivered, queue } from "./queue.ts";
 import { holds, stacked, told, worktreeOf } from "./stack.ts";
 import type { Input } from "./stack.ts";
@@ -134,7 +134,10 @@ export const retryCreation = ({ repo, value, task, prior, target, history, input
             : "original startup/session not ready or changed; do not replace it",
         );
       }
-      const { owner: original, checkoutBranch, warning } = verified;
+      const { owner: original, checkoutBranch, warning, unclaimed } = verified;
+      if (unclaimed) {
+        yield* claim(repo, unclaimed, value.id);
+      }
       const moved = ["pid", "start_ticks", "session", "session_file"] as const;
       if (binding || moved.some((key) => original[key] !== task.owner?.[key])) {
         task.owner = original;

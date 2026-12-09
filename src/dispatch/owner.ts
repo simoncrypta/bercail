@@ -2,7 +2,17 @@
 // its desk record, its Pi process and its session's claim and header.
 import { basename, join } from "node:path";
 import { Effect, Schema } from "effect";
-import { exists, FileError, nodeMessage, readDirectory, readJson, readText, realPath } from "../files.ts";
+import {
+  exists,
+  FileError,
+  nodeMessage,
+  readDirectory,
+  readJson,
+  readText,
+  realPath,
+  rename,
+  writeText,
+} from "../files.ts";
 import { decodeFields, decodeRecord, loose, nullable, parseJson } from "../json.ts";
 import type { PlatformError } from "effect/PlatformError";
 import { Processes } from "../platform/capabilities.ts";
@@ -10,17 +20,18 @@ import type { Unsupported } from "../platform/Platform.ts";
 import { variable } from "../platform/env.ts";
 import { closed, failed, owned, terminal, terminals } from "./history.ts";
 import type { Handoff, Terminal } from "./history.ts";
-import { fail, git, mainOf, state } from "./host.ts";
+import { bin, DryRun, fail, git, mainOf, run, state } from "./host.ts";
 import type { Creation, Owner } from "./model.ts";
 
 const text = loose(Schema.String);
 const number = loose(Schema.Number);
 // desk-sessions/<desk>.json, as the desk's Pi writes it. Its fields only feed
-// the checks below, which refuse when one is missing: loose is enough.
+// the checks below, which refuse when one is missing: loose is enough, but for
+// the issue, whose absence lets a desk become a job's.
 const DeskRecord = Schema.Struct({
   address: text,
   harness: text,
-  issue: text,
+  issue: nullable(Schema.String),
   space: text,
   pid: number,
   session: text,
@@ -72,13 +83,45 @@ export const live = (repo: string) =>
 
 const realOr = (path: string | null | undefined) => realPath(path ?? "");
 
-const verify = (repo: string, candidate: Terminal, id: string) =>
+const recordPath = (address: string) =>
   Effect.gen(function* () {
-    const address = String(candidate.address);
     if (!/^[a-z0-9_-]+$/i.test(address)) {
       return yield* fail("invalid desk address");
     }
-    const path = join(yield* state, "desk-sessions", `${address}.json`);
+    return join(yield* state, "desk-sessions", `${address}.json`);
+  });
+
+// The session of a desk whose label names no issue and whose record names
+// none or this one: a Pi that came back outside bercail's wrapper (Herdr's own
+// resume, or /resume in a new desk), or one a dispatch half claimed. It may
+// become the job's desk only on a session the job recorded.
+const unclaimedSession = (t: Terminal, id: string) =>
+  Effect.gen(function* () {
+    if (t.labels?.["bercail.issue"]) {
+      return null;
+    }
+    const r = yield* Effect.flatMap(recordPath(String(t.address)), readJson).pipe(
+      Effect.flatMap(decodeRecord(DeskRecord, "")),
+      Effect.orElseSucceed(() => null),
+    );
+    return r && (!r.issue || r.issue === id) && r.session ? r.session : null;
+  });
+
+// Whether pid is the terminal's foreground process or one of its ancestors.
+const fronts = (t: Terminal, pid: number) =>
+  Effect.gen(function* () {
+    let foreground = t.foreground?.pid;
+    for (let depth = 0; foreground && foreground !== pid && depth < 32; depth++) {
+      const above = foreground;
+      foreground = yield* kernel((p) => p.parent(above));
+    }
+    return foreground === pid;
+  });
+
+const verify = (repo: string, candidate: Terminal, id: string) =>
+  Effect.gen(function* () {
+    const address = String(candidate.address);
+    const path = yield* recordPath(address);
     if (!(yield* exists(path))) {
       return yield* fail(`missing desk record for ${address}; no replacement was started`);
     }
@@ -89,14 +132,16 @@ const verify = (repo: string, candidate: Terminal, id: string) =>
     const t = yield* terminal(repo, address);
     const { pid, space, session, start_ticks: ticks, cwd } = r;
     const stale = `stale or unsupported visible owner ${address}; inspect its record/profile, do not replace it`;
+    // The job's, or not yet in record or label (findOwner takes that only on the job's recorded session).
+    const issues = [r.issue ?? "", t.labels?.["bercail.issue"] ?? ""];
+    const claimed = issues.every((issue) => issue === id);
     if (
       t.state !== "live" ||
       r.harness !== "pi" ||
-      r.issue !== id ||
+      !issues.every((issue) => issue === id || !issue) ||
       r.address !== address ||
       t.labels?.["bercail.role"] !== "agent" ||
       t.labels["bercail.shep"] === "bg" ||
-      t.labels["bercail.issue"] !== id ||
       t.labels["bercail.space"] !== space ||
       !space ||
       pid === undefined ||
@@ -118,12 +163,7 @@ const verify = (repo: string, candidate: Terminal, id: string) =>
     if (!(yield* isPi(pid)) || (yield* kernel((p) => p.cwd(pid))) !== (yield* realPath(cwd))) {
       return yield* fail("record does not name a live Pi in the original checkout");
     }
-    let foreground = t.foreground?.pid;
-    for (let depth = 0; foreground && foreground !== pid && depth < 32; depth++) {
-      const above = foreground;
-      foreground = yield* kernel((p) => p.parent(above));
-    }
-    if (foreground !== pid) {
+    if (!(yield* fronts(t, pid))) {
       return yield* fail("record PID is not the visible desk's foreground Pi/ancestor");
     }
     const runtime = yield* variable("XDG_RUNTIME_DIR");
@@ -172,7 +212,7 @@ const verify = (repo: string, candidate: Terminal, id: string) =>
     if (header.type !== "session" || header.id !== session || (yield* realOr(header.cwd)) !== (yield* realPath(cwd))) {
       return yield* fail("original persisted session header mismatch");
     }
-    return {
+    const desk = {
       desk: address,
       space,
       cwd: yield* realPath(cwd),
@@ -181,10 +221,64 @@ const verify = (repo: string, candidate: Terminal, id: string) =>
       pid,
       start_ticks: ticks,
     };
+    return { desk, claimed, record: path };
+  });
+
+// What a desk findOwner took as the job's still lacks: the issue in its record
+// or its label. Its watcher delivers only a follow-up for the record's issue,
+// and question cards and the next dispatch read both.
+export interface Unclaimed {
+  readonly record: string;
+  readonly owner: Owner;
+}
+
+// Writes the job into the desk's record and label, as a spawn would have, once
+// the dispatch is accepted. Either may be done already: a retry finishes it.
+// Each write first checks the desk is still the Pi findOwner verified, and
+// names no other job: a restart since then is left alone.
+export const claim = (repo: string, { record, owner }: Unclaimed, id: string) =>
+  Effect.gen(function* () {
+    if (yield* DryRun) {
+      return;
+    }
+    // Both markers name this job or none, and the terminal still fronts the
+    // verified Pi: its record and its process. Checked again before each write.
+    const still = Effect.gen(function* () {
+      const value = yield* readJson(record);
+      const r = yield* decodeRecord(DeskRecord, `desk record ${record} cannot be read; nothing was queued`)(value);
+      const t = yield* terminal(repo, owner.desk);
+      const label = t.labels?.["bercail.issue"];
+      const ticks = yield* processTicks(owner.pid).pipe(Effect.orElseSucceed(() => ""));
+      if (
+        r.address !== owner.desk ||
+        r.pid !== owner.pid ||
+        r.start_ticks !== owner.start_ticks ||
+        r.session !== owner.session ||
+        (r.issue && r.issue !== id) ||
+        t.state !== "live" ||
+        (label && label !== id) ||
+        ticks !== owner.start_ticks ||
+        !(yield* fronts(t, owner.pid).pipe(Effect.orElseSucceed(() => false)))
+      ) {
+        return yield* fail(`desk ${owner.desk} changed since it was verified; dispatch again, nothing was queued`);
+      }
+      return { value, recorded: r.issue === id, labelled: label === id };
+    });
+    const before = yield* still;
+    if (!before.recorded) {
+      const tmp = `${record}.dispatch-${owner.desk}`;
+      yield* writeText(tmp, `${JSON.stringify(Object.assign({}, before.value, { issue: id }))}\n`, { mode: 0o600 });
+      yield* rename(tmp, record);
+    }
+    if (!(yield* still).labelled) {
+      yield* run(yield* bin("hc"), ["label", owner.desk, `bercail.issue=${id}`], repo);
+    }
   });
 
 // What findOwner holds the live desk to: the owner a follow-up bound, or the desk a started creation names.
-type Bound = Pick<Owner, "desk" | "space" | "cwd" | "session" | "branch">;
+type Bound = Pick<Owner, "desk" | "space" | "cwd" | "session" | "branch" | "resumed_from"> & {
+  readonly session_file?: string;
+};
 const Started = Schema.Struct({ desk: text, space: text, path: text, session: text, branch: text });
 
 // The desk a started creation's spawn printed, for a task no follow-up has
@@ -226,19 +320,36 @@ export const findOwner = (
         `the checkout ${path} of ${lost.desk ? `desk ${lost.desk}` : id} is gone, and bercail cleanup did not retire it. Once nothing was lost there, run it alone (the guard asks the person on a Decisions card, or runs it where the repo's shep_may_run lists cleanup): bercail cleanup --gone '${path.replaceAll("'", String.raw`'\''`)}', then dispatch again`,
       );
     }
-    const candidates = yield* Effect.filter(yield* live(repo), (t) => {
-      if (saved?.desk === t.address || handoffs.some((r) => r.desk === t.address)) {
-        return Effect.succeed(true);
-      }
-      // Labels find candidates, never establish ownership.
-      if (t.labels?.["bercail.issue"] !== id) {
-        return Effect.succeed(false);
-      }
-      return mainOf(t.cwd ?? "").pipe(
-        Effect.map((main) => main === repo),
-        Effect.orElseSucceed(() => false),
-      );
-    });
+    // The desks the job recorded: the one it bound or a creation started, else its handoffs'.
+    const known: ReadonlyArray<Bound> = saved
+      ? [saved]
+      : yield* Effect.forEach(
+          handoffs.filter((r) => started(r) && r.session && r.path),
+          (r) =>
+            Effect.map(realOr(r.path).pipe(Effect.orElseSucceed(() => r.path ?? "")), (cwd) => ({
+              desk: r.desk ?? "",
+              space: r.space ?? "",
+              cwd,
+              session: r.session ?? "",
+              branch: r.branch ?? "",
+            })),
+        );
+    const candidates = yield* Effect.filter(yield* live(repo), (t) =>
+      Effect.gen(function* () {
+        if (saved?.desk === t.address || handoffs.some((r) => r.desk === t.address)) {
+          return true;
+        }
+        // Labels find candidates, never establish ownership.
+        if (t.labels?.["bercail.issue"] !== id) {
+          const session = yield* unclaimedSession(t, id);
+          return known.some((r) => r.session === session);
+        }
+        return yield* mainOf(t.cwd ?? "").pipe(
+          Effect.map((main) => main === repo),
+          Effect.orElseSucceed(() => false),
+        );
+      }),
+    );
     if (candidates.length > 1) {
       return yield* fail(
         `ambiguous owners ${candidates.map((t) => String(t.address)).join(", ")}; reconcile the original desks explicitly, no launch occurred`,
@@ -258,14 +369,46 @@ export const findOwner = (
       }
       return null;
     }
-    const desk = yield* verify(repo, candidates[0], id);
+    const { desk, claimed, record } = yield* verify(repo, candidates[0], id);
+    // A Pi on a recorded desk's session, space and checkout under another terminal
+    // resumed that desk: it is the job's desk once no terminal of the old one is live.
+    const resumed = known.find(
+      (r) =>
+        r.desk !== desk.desk &&
+        r.session === desk.session &&
+        (!r.session_file || r.session_file === desk.session_file) &&
+        r.space === desk.space &&
+        r.cwd === desk.cwd,
+    );
+    if (!claimed && !resumed && !known.some((r) => r.desk === desk.desk && r.session === desk.session)) {
+      return yield* fail(
+        `stale or unsupported visible owner ${desk.desk}; inspect its record/profile, do not replace it`,
+      );
+    }
     // The owner is the desk: its terminal, space and checkout. A restore changes
     // its process, and a new Pi session in that terminal (/new, a restart) its session.
     const identity = ["desk", "space", "cwd"] as const;
-    if (saved && identity.some((key) => desk[key] !== saved[key])) {
+    if (!resumed && saved && identity.some((key) => desk[key] !== saved[key])) {
       return yield* changedOwner;
     }
+    // Gone: a terminal still live there, agent or not, may hold work.
+    if (resumed && (yield* terminals(repo)).some((t) => t.state === "live" && t.address === resumed.desk)) {
+      return yield* fail(
+        `recorded desk ${resumed.desk} is still live but not a verifiable desk, and desk ${desk.desk} runs its session; inspect them, no follow-up queued`,
+      );
+    }
+    const from = resumed
+      ? [...(resumed.resumed_from ?? []), resumed.desk]
+      : saved?.desk === desk.desk
+        ? (saved.resumed_from ?? [])
+        : [];
+    const mine = (address: string | null | undefined) => address === desk.desk || from.includes(address ?? "");
     const warnings: Array<string> = [];
+    if (resumed) {
+      warnings.push(
+        `Desk ${desk.desk} runs session ${desk.session} of desk ${resumed.desk}, which is gone; it is now ${id}'s desk.`,
+      );
+    }
     const before = saved?.session ?? handoffs.findLast((r) => r.desk === desk.desk && started(r))?.session;
     if (before && before !== desk.session) {
       warnings.push(
@@ -274,17 +417,13 @@ export const findOwner = (
     }
     const checkoutBranch = yield* git(desk.cwd, "branch", "--show-current");
     const branch = saved?.branch ?? handoffs.find((r) => r.branch)?.branch ?? checkoutBranch;
-    const owner: Owner = { ...desk, branch };
+    const owner: Owner = { ...desk, branch, ...(from.length ? { resumed_from: from } : undefined) };
     for (const [i, r] of handoffs.entries()) {
-      if (
-        (r.desk && r.desk !== owner.desk) ||
-        (r.branch && r.branch !== branch) ||
-        (yield* realOr(r.path)) !== owner.cwd
-      ) {
+      if ((r.desk && !mine(r.desk)) || (r.branch && r.branch !== branch) || (yield* realOr(r.path)) !== owner.cwd) {
         return yield* conflict;
       }
       // A desk's own handoff named the session it started with; the desk may have opened another since.
-      const session = r.session && r.session !== owner.session && !(r.desk === owner.desk && started(r));
+      const session = r.session && r.session !== owner.session && !(mine(r.desk) && started(r));
       if (!session && !(r.space && r.space !== owner.space)) {
         continue;
       }
@@ -295,7 +434,7 @@ export const findOwner = (
       if (!failed(r) || !later.some((l) => l.issue === r.issue)) {
         return yield* conflict;
       }
-      if (!later.some((l) => started(l) && l.desk === owner.desk && l.space === r.space)) {
+      if (!later.some((l) => started(l) && mine(l.desk) && l.space === r.space)) {
         yield* closed(repo, [r]);
       }
     }
@@ -322,7 +461,13 @@ export const findOwner = (
         `Desk ${owner.desk} is on ${checkoutBranch}, not ${branch}; the follow-up reaches it there, and the desk picks which PR or work it is for.`,
       );
     }
-    return { owner, checkoutBranch, ...(warnings.length ? { warning: warnings.join(" ") } : undefined) };
+    const unclaimedDesk: Unclaimed | undefined = claimed ? undefined : { record, owner };
+    return {
+      owner,
+      checkoutBranch,
+      ...(unclaimedDesk ? { unclaimed: unclaimedDesk } : undefined),
+      ...(warnings.length ? { warning: warnings.join(" ") } : undefined),
+    };
   });
 
 const started = (r: Handoff) => r.desk && r.ok !== false && r.agent_started !== false;

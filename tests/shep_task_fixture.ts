@@ -109,6 +109,11 @@ export class World {
   sleeps = 0;
   onSleep: () => void = () => {};
   pid = 0;
+  // hc label fails, as when the core is restarting.
+  labelFails = false;
+  // Run before each git and hc call dispatch makes: a desk may change between two reads.
+  onGit: (args: ReadonlyArray<string>) => void = () => {};
+  onHc: (args: ReadonlyArray<string>) => void = () => {};
   // The machine's memory as Host reports it, in bytes: plenty, unless a test says.
   memory = { free: 16 * 1024 ** 3, total: 32 * 1024 ** 3 };
   private nextPid = 4000;
@@ -291,7 +296,19 @@ export class World {
       const t = this.terminals.get(args[1]);
       return t ? ok(JSON.stringify(t)) : exit(1, `no terminal ${args[1]}`);
     }
-    return exit(8, `hc ${args[0]}: dispatch never writes to hc`);
+    // A label: dispatch sets one only on a desk it recognizes as the job's.
+    if (args[0] === "label") {
+      const t = this.terminals.get(args[1]);
+      if (!t || this.labelFails) {
+        return exit(1, `no terminal ${args[1]}`);
+      }
+      for (const pair of args.slice(2)) {
+        const [key, ...rest] = pair.split("=");
+        t.labels = { ...t.labels, [key]: rest.join("=") };
+      }
+      return ok();
+    }
+    return exit(8, `hc ${args[0]}: dispatch never runs, sends to or ends a terminal`);
   }
 
   // ---- processes and desks ----
@@ -348,6 +365,21 @@ export class World {
 
   deskRecord(desk: string) {
     return join(this.state, "desk-sessions", `${desk}.json`);
+  }
+
+  // A Pi in a new terminal of the desk's space and checkout, on its session:
+  // Herdr's resume or a /resume, outside the wrapper, so its record and label
+  // name no issue. The old desk's terminal is gone.
+  resumeAs(desk: string, { from = "t9", session = "s1", issue = "" } = {}) {
+    this.terminals.delete(from);
+    this.processes.delete(this.pid);
+    rmSync(join(this.claims, `${this.pid}.json`), { force: true });
+    this.pid = this.startPi();
+    this.owner(desk, session, { issue });
+    if (!issue) {
+      const t = this.terminals.get(desk)!;
+      delete t.labels!["bercail.issue"];
+    }
   }
 
   // A reboot and bercail desk restore: the same desk and session in a new Pi.
@@ -442,9 +474,9 @@ export class World {
     return this.spawns.map((args) => args.join(" "));
   }
 
-  // dispatch asked hc to change a terminal: run, send, keys, kill or rm.
+  // dispatch asked hc to change a terminal: run, send, keys, kill, rm or label.
   hcWrites() {
-    return this.calls.filter((c) => /^hc (run|send|keys|kill|rm)\b/.test(c));
+    return this.calls.filter((c) => /^hc (run|send|keys|kill|rm|label)\b/.test(c));
   }
 
   // The issues, every entry under bercail's state with each file's contents,
@@ -477,6 +509,7 @@ export class World {
               // No time limit on git: a time limit is a sleep on the simulated
               // clock. dispatch drops GIT_* from what it passes; the world adds its own.
               case "git":
+                this.onGit(args);
                 return real.run(command, args, {
                   ...options,
                   timeout: undefined,
@@ -487,6 +520,7 @@ export class World {
                 return Effect.sync(() => this.bd(args, cwd));
               case "hc":
                 this.calls.push(`hc ${args.join(" ")}`);
+                this.onHc(args);
                 return Effect.sync(() => this.hc(args));
               case "gh":
                 this.calls.push(`gh ${args.join(" ")}`);

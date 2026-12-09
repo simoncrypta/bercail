@@ -170,6 +170,209 @@ it.effect("another terminal on the desk's checkout and issue cannot take its fol
   }),
 );
 
+// bercail-xc2l: Herdr's own resume, or a /resume in a new desk, brings the job's
+// session back under another terminal, whose record and label name no issue.
+it.effect("a live Pi on the job's own session in its checkout and space becomes its desk and takes the follow-up", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.resumeAs("t5");
+    const out = yield* w.dispatch(w.request("r2"));
+    expect(out).toMatchObject({ status: "queued", owner: { desk: "t5", session: "s1", pid: w.pid }, authority: false });
+    expect(out.warning).toBe("Desk t5 runs session s1 of desk t9, which is gone; it is now app-1's desk.");
+    expect(w.task()?.owner).toMatchObject({ desk: "t5", session: "s1", space: "sp1", resumed_from: ["t9"] });
+    expect(w.queuedIds("t5")).toEqual(["r2"]);
+    // Its record and label name the job now, as its watcher and question cards read them.
+    expect(w.read(w.deskRecord("t5")).issue).toBe("app-1");
+    expect(w.hcWrites()).toEqual(["hc label t5 bercail.issue=app-1"]);
+    expect(yield* w.dispatch(w.request("r3"))).not.toHaveProperty("warning");
+    expect(w.queuedIds("t5")).toEqual(["r2", "r3"]);
+    expect(w.spawns).toEqual([]);
+  }),
+);
+
+it.effect("before any follow-up, a Pi resumed on the session the creation started becomes the job's desk", () =>
+  Effect.gen(function* () {
+    const t9 = w.terminals.get("t9")!;
+    w.partialLaunch();
+    w.spawn = w.startsT9(t9);
+    expect(yield* w.dispatch(w.request("r1", { branch: "fix" }))).toMatchObject({ status: "started" });
+    w.resumeAs("t5");
+    const out = yield* w.dispatch(w.request("r2"));
+    expect(out).toMatchObject({ status: "queued", owner: { desk: "t5", session: "s1", resumed_from: ["t9"] } });
+    expect(w.read(w.deskRecord("t5")).issue).toBe("app-1");
+    expect(w.spawns).toHaveLength(1);
+  }),
+);
+
+it.effect("a resumed desk labelled with the job takes the follow-up without a label write", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.resumeAs("t5", { issue: "app-1" });
+    const out = yield* w.dispatch(w.request("r2"));
+    expect(out).toMatchObject({ status: "queued", owner: { desk: "t5", session: "s1" } });
+    expect(out.warning).toBe("Desk t5 runs session s1 of desk t9, which is gone; it is now app-1's desk.");
+    expect(w.hcWrites()).toEqual([]);
+  }),
+);
+
+it.effect("a dry run names the resumed desk and changes neither its record nor its label", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.resumeAs("t5");
+    const out = yield* w.dispatch(w.request("r2"), { dryRun: true });
+    expect(out).toMatchObject({ status: "would-queue", owner: { desk: "t5" } });
+    expect(w.read(w.deskRecord("t5")).issue).toBe("");
+    expect(w.hcWrites()).toEqual([]);
+    expect(w.task()?.owner).toMatchObject({ desk: "t9" });
+  }),
+);
+
+it.effect(
+  "a new terminal on another session, on another job's, or beside the old desk still live, is not the job's desk",
+  () =>
+    Effect.gen(function* () {
+      yield* w.dispatch(w.request());
+      const t9 = w.terminals.get("t9")!;
+      const refusal = `checkout ${w.fix} has live desk t5; adoption never replaces a live desk: close it, or continue its own task`;
+      w.resumeAs("t5", { session: "s2" });
+      expect(yield* w.refused(w.request("r2"))).toBe(refusal);
+      w.resumeAs("t5", { from: "t5", issue: "app-9" });
+      expect(yield* w.refused(w.request("r2"))).toBe(refusal);
+      expect(w.read(w.deskRecord("t5")).issue).toBe("app-9");
+      // t9's terminal is back at a shell, without its labels: not gone.
+      w.resumeAs("t5", { from: "t5" });
+      w.term({ ...t9, foreground: { pid: 4100, name: "bash" }, labels: {} });
+      expect(yield* w.refused(w.request("r2"))).toBe(
+        "recorded desk t9 is still live but not a verifiable desk, and desk t5 runs its session; inspect them, no follow-up queued",
+      );
+      expect(w.read(w.deskRecord("t5")).issue).toBe("");
+      expect(w.task()?.owner).toMatchObject({ desk: "t9" });
+      expect(w.followUps("t5")).toEqual([]);
+      expect(w.hcWrites()).toEqual([]);
+    }),
+);
+
+it.effect("a dispatch to a resumed desk that refuses later leaves its record and label as they were", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.resumeAs("t5");
+    expect(yield* w.refused(w.request("r2", { branch: "other" }))).toContain("branch differs from original task");
+    expect(w.read(w.deskRecord("t5")).issue).toBe("");
+    expect(w.hcWrites()).toEqual([]);
+    expect(w.task()?.owner).toMatchObject({ desk: "t9" });
+  }),
+);
+
+it.effect("a resumed desk that restarts into another job after it was verified keeps that job's record and label", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.resumeAs("t5");
+    // At the checkout's branch read, after verification.
+    w.onGit = (args) => {
+      if (args.includes("--show-current")) {
+        w.onGit = () => {};
+        w.resumeAs("t5", { from: "t5", session: "s9", issue: "app-9" });
+      }
+    };
+    expect(yield* w.refused(w.request("r2"))).toBe(
+      "desk t5 changed since it was verified; dispatch again, nothing was queued",
+    );
+    expect(w.read(w.deskRecord("t5")).issue).toBe("app-9");
+    expect(w.terminals.get("t5")?.labels?.["bercail.issue"]).toBe("app-9");
+    expect(w.hcWrites()).toEqual([]);
+    expect(w.followUps()).toHaveLength(1);
+  }),
+);
+
+it.effect("a resumed desk labelled for another job after it was verified gets no record write", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.resumeAs("t5");
+    w.onGit = (args) => {
+      if (args.includes("--show-current")) {
+        w.onGit = () => {};
+        w.terminals.get("t5")!.labels!["bercail.issue"] = "app-9";
+      }
+    };
+    expect(yield* w.refused(w.request("r2"))).toBe(
+      "desk t5 changed since it was verified; dispatch again, nothing was queued",
+    );
+    expect(w.read(w.deskRecord("t5")).issue).toBe("");
+    expect(w.hcWrites()).toEqual([]);
+  }),
+);
+
+it.effect("a resumed desk whose terminal fronts another Pi after the record write is not labelled", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.resumeAs("t5");
+    // The verified Pi lives on; the terminal now shows another one.
+    w.onHc = (args) => {
+      if (args[0] === "get" && args[1] === "t5" && w.read(w.deskRecord("t5")).issue === "app-1") {
+        w.onHc = () => {};
+        w.terminals.get("t5")!.foreground = { pid: w.startPi() };
+      }
+    };
+    expect(yield* w.refused(w.request("r2"))).toBe(
+      "desk t5 changed since it was verified; dispatch again, nothing was queued",
+    );
+    expect(w.hcWrites()).toEqual([]);
+    expect(w.followUps("t5")).toEqual([]);
+  }),
+);
+
+it.effect("a resumed desk on another transcript of the same session id is not the job's desk", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.resumeAs("t5");
+    const other = join(w.sessions, "s1-copy.jsonl");
+    writeFileSync(other, readFileSync(join(w.sessions, "s1.jsonl")));
+    w.edit(w.deskRecord("t5"), (r) => ({ ...r, session_file: other }));
+    expect(yield* w.refused(w.request("r2"))).toBe(
+      "stale or unsupported visible owner t5; inspect its record/profile, do not replace it",
+    );
+    expect(w.hcWrites()).toEqual([]);
+  }),
+);
+
+it.effect("a desk record whose issue is not text is not a desk with no job", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.resumeAs("t5");
+    w.edit(w.deskRecord("t5"), (r) => ({ ...r, issue: ["app-9"] }));
+    yield* w.refused(w.request("r2"));
+    expect(w.read(w.deskRecord("t5")).issue).toEqual(["app-9"]);
+    expect(w.hcWrites()).toEqual([]);
+  }),
+);
+
+it.effect("a label that fails after the record took the issue is finished by the retry, which queues", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.resumeAs("t5");
+    w.labelFails = true;
+    yield* w.refused(w.request("r2"));
+    expect(w.read(w.deskRecord("t5")).issue).toBe("app-1");
+    expect(w.followUps("t5")).toEqual([]);
+    w.labelFails = false;
+    expect(yield* w.dispatch(w.request("r2"))).toMatchObject({ status: "queued", owner: { desk: "t5" } });
+    expect(w.terminals.get("t5")?.labels?.["bercail.issue"]).toBe("app-1");
+    expect(w.queuedIds("t5")).toEqual(["r2"]);
+  }),
+);
+
+it.effect("once cleanup retires a resumed desk's checkout, the job starts again in a new one", () =>
+  Effect.gen(function* () {
+    w.spawn = w.spawnNew();
+    yield* w.dispatch(w.job());
+    w.resumeAs("t5");
+    expect(yield* w.dispatch(w.job("r2"))).toMatchObject({ status: "queued", owner: { desk: "t5" } });
+    w.terminals.delete("t5");
+    w.retireFix();
+    expect(yield* w.dispatch(w.job("r3"))).toMatchObject({ status: "started", creation: { desk: "t10" } });
+  }),
+);
+
 // bercail-n0jv, bercail-os98: a desk moves between branches in its own checkout,
 // its stack's or others; a detached HEAD or another checkout's branch refuses.
 const detached = "desk t9 is on a detached HEAD; no follow-up queued until it is on a branch";
