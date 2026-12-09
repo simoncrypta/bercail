@@ -43,6 +43,21 @@ info() { printf '→ %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# A scratch HOME that kept the account's runtime dir shares herdr-core's socket
+# there ($XDG_RUNTIME_DIR/herdr-core/): an hc call from any bercail command
+# reaches the person's core, or, when none answers, starts one in its place that
+# serves the scratch HOME (bercail-epeh). Runs as this file loads, so every
+# command and install.sh stops before its first hc call. Unset is fine: hc then
+# keeps its socket under HOME. Without getent (macOS), no check.
+refuse_shared_runtime() {
+  local home run="/run/user/$UID"
+  [[ -n "${XDG_RUNTIME_DIR:-}" && ("$XDG_RUNTIME_DIR" == "$run" || "$XDG_RUNTIME_DIR" -ef "$run") ]] || return 0
+  home="$(getent passwd "$UID" 2>/dev/null | cut -d: -f6)" && [[ -n "$home" ]] || return 0
+  [[ "$HOME" != "$home" && ! "$HOME" -ef "$home" ]] || return 0
+  die "HOME is $HOME but XDG_RUNTIME_DIR is still your account's $run, where your Herdr core's socket is: an hc call from here would reach or replace it. Run it as: bercail sandbox <dir> -- <command>"
+}
+refuse_shared_runtime
+
 # A command ported to TypeScript (src/): a host release's compiled bercail in
 # libexec/, else the bundle a deploy from a clone writes there, else in a clone
 # its source. BERCAIL_ROOT tells it which tree it runs for. exec_compiled runs

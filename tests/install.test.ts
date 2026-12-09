@@ -10,8 +10,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -168,24 +168,26 @@ it.effect("a tool with no way for this OS is reported, not guessed, and hc never
   }).pipe(Effect.provide(host("linux", ["mise", ...present], [], runs)));
 });
 
-// The real CLI, as a person runs it, in a box: its own HOME, XDG folders,
-// 0700 runtime folder and TMPDIR, and a PATH of stand-ins. curl serves an
-// installer that records the environment it ran in; hc and herdr-core record
-// any call, which must never come.
+// The real CLI, as a person runs it, in a box bercail sandbox makes: its own
+// HOME, XDG folders, 0700 runtime folder and TMPDIR, and a PATH of stand-ins.
+// curl serves an installer that records the environment it ran in; hc and
+// herdr-core record any call, which must never come.
 const box = (curlFails: boolean) => {
-  const root = mkdtempSync(join(tmpdir(), "install-box-"));
+  // Real: the sandbox names its folders by their physical path.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "install-box-")));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const [bin, home, run, tmp] = ["bin", "home", "run", "tmp"].map((dir) => join(root, dir));
-  for (const dir of [bin!, home!, tmp!]) mkdirSync(dir);
-  mkdirSync(run!, { mode: 0o700 });
+  const [bin, home, run] = ["bin", "home", "run"].map((dir) => join(root, dir));
+  mkdirSync(bin!);
   const stub = (name: string, body: string) => {
     writeFileSync(join(bin!, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(bin!, name), 0o755);
   };
-  for (const tool of ["sh", "bash", "env", "cat"]) {
-    const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
-    symlinkSync(found, join(bin!, tool));
-  }
+  // The real tools, never a shim (tests/tool_path.sh): the installer's, and
+  // those bin/bercail's sandbox runs.
+  const tools = ["sh", "bash", "env", "cat", "dirname", "mkdir", "find", "chmod", "grep"];
+  const script = join(import.meta.dirname, "tool_path.sh");
+  const linked = spawnSync("sh", ["-c", '. "$0" && tool_path "$@"', script, bin!, ...tools], { encoding: "utf8" });
+  if (linked.status !== 0) throw new Error(`tool_path: ${linked.stderr}`);
   stub(
     "curl",
     curlFails
@@ -196,19 +198,12 @@ const box = (curlFails: boolean) => {
   stub("git", "exit 0");
   stub("hc", `echo "$*" >>"${root}/hc.log"`);
   stub("herdr-core", `echo "$*" >>"${root}/hc.log"`);
-  const result = spawnSync(process.execPath, [join(import.meta.dirname, "../src/main.ts"), "install", "--yes"], {
-    encoding: "utf8",
-    env: {
-      PATH: bin!,
-      HOME: home!,
-      TMPDIR: tmp!,
-      XDG_CONFIG_HOME: join(home!, ".config"),
-      XDG_DATA_HOME: join(home!, ".local/share"),
-      XDG_STATE_HOME: join(home!, ".local/state"),
-      XDG_CACHE_HOME: join(home!, ".cache"),
-      XDG_RUNTIME_DIR: run!,
-    },
-  });
+  const main = join(import.meta.dirname, "../src/main.ts");
+  const result = spawnSync(
+    join(import.meta.dirname, "../bin/bercail"),
+    ["sandbox", root, "--", process.execPath, main, "install", "--yes"],
+    { encoding: "utf8", env: { PATH: bin! } },
+  );
   const read = (file: string) => (existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : "");
   return { root, home: home!, run: run!, result, read };
 };

@@ -91,6 +91,45 @@ cmd_install() {
   exec bash "$root/install.sh" "$@"
 }
 
+sandbox_die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+
+# bercail sandbox DIR -- CMD: CMD in a scratch HOME whose hc calls reach a core
+# of its own. herdr-core keeps its socket in XDG_RUNTIME_DIR (HC_SOCKET overrides
+# it), so HOME, every XDG dir, the runtime dir and TMPDIR all move into DIR.
+# Here, with no lib: common.sh refuses to load in the state this repairs, and a
+# deployed bercail finds its libs under HOME, which may be the scratch one.
+# DIR, and its home, run and tmp once they exist, must be folders of yours, not
+# links, so a reused box cannot send writes elsewhere. Dropped: HC_* but HC_BIN,
+# HERDR_*, the session bus (hc would start the core under your systemd), and
+# PI_CODING_AGENT_DIR and ENTIRE_PLUGIN_DIR, which name your dirs whatever HOME is.
+cmd_sandbox() {
+  local dir="${1:-}" sub var
+  [[ -n "$dir" && "${2:-}" == -- && $# -ge 3 ]] || sandbox_die 'usage: bercail sandbox DIR -- CMD [ARGS...]'
+  shift 2
+  if [[ ! -e "$dir" && ! -L "$dir" ]]; then
+    mkdir -p -- "$(dirname -- "$dir")" && mkdir -m 0700 -- "$dir" || sandbox_die "cannot make $dir"
+  fi
+  for sub in "$dir" "$dir/home" "$dir/run" "$dir/tmp"; do
+    [[ "$sub" != "$dir" && ! -e "$sub" && ! -L "$sub" ]] \
+      || [[ -d "$sub" && ! -L "$sub" && -O "$sub" ]] || sandbox_die "$sub: not a folder of yours (a link, a file, or another user's)"
+  done
+  [[ -z "$(find "$dir" -maxdepth 0 \( -perm -020 -o -perm -002 \))" ]] || sandbox_die "$dir: others can write to it"
+  mkdir -p "$dir/home" "$dir/run" "$dir/tmp" && chmod 0700 "$dir/run" \
+    || sandbox_die "cannot make $dir/home, run and tmp"
+  dir="$(CDPATH="" cd -P -- "$dir" && pwd)" || sandbox_die "cannot enter $dir"
+  while IFS= read -r var; do
+    unset "$var"
+  done < <(compgen -e | grep -E '^(HC_|HERDR_)' | grep -vx HC_BIN)
+  unset DBUS_SESSION_BUS_ADDRESS PI_CODING_AGENT_DIR ENTIRE_PLUGIN_DIR
+  export HOME="$dir/home" XDG_RUNTIME_DIR="$dir/run" TMPDIR="$dir/tmp"
+  export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
+  export XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+  exec "$@"
+}
+
 cmd_update() {
   deploy_bash_runtime || exit 1
   if is_client_install; then
@@ -225,6 +264,9 @@ main() {
       # shellcheck source=/dev/null
       source "$(find_lib_dir)/scratch.sh"
       cmd_scratch "$@"
+      ;;
+    sandbox)
+      cmd_sandbox "$@"
       ;;
     describe)
       load_libs

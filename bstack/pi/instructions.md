@@ -48,6 +48,11 @@ another provider. These rules apply to every bstack agent.
   A push to a repo you made there runs without asking only as a tool call of its
   own, once the repos exist: `git -C <repo> push <remote> <ref>`. Inside a longer
   command it asks.
+- A proof run in a scratch HOME (an install, a deploy, anything that may call
+  `hc`) runs under `bercail sandbox "$TMPDIR/<box>" -- <command>`, never with
+  `HOME=` alone: the person's Herdr socket is in `XDG_RUNTIME_DIR`, and an `hc`
+  call from a scratch HOME that kept it reaches or replaces their core.
+  `bercail sandbox "$TMPDIR/<box>" -- hc server stop` ends a core it started.
 - Don't block on the human for reversible choices. Pick, say why in one line, go on.
   Ask before anything hard to undo: deletes, publishing, spending money. Never
   force-push or pass `--no-verify`.
