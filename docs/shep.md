@@ -629,3 +629,5 @@ Each event file is `bercail.agent_status/v2`:
 ## Why
 
 Shep's rules follow the [No AI Slop manifesto](https://www.slopmanifesto.com/); [the docs index](README.md) maps each value to what bercail does.
+
+Unlike [Vercel Board's agent swarm](https://vercel.com/docs/board/guides/agent-swarm), where workers pull tasks from a queue under leases of up to five minutes and a worker that asks a question gives its task up, Shep assigns each job to a desk you can see, since each desk's change waits on your review. A desk can wait for your answer without giving up the job, and when it is gone, dispatch can adopt its recorded checkout. Herdr shows the live status, but `hc events` has no cursor to resume from: after a [follower gap](#reconciliation-after-follower-gaps), a snapshot shows each desk's latest state, not every finish in between.
