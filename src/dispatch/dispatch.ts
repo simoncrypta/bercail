@@ -15,7 +15,7 @@ import { allIssues, issue, logicalTarget, prFacts, reserve, save, supersededBy, 
 import { checked } from "./input.ts";
 import { migrated, same, taskOf } from "./model.ts";
 import type { Adoption, Request, Task } from "./model.ts";
-import { findOwner, live, startedOwner } from "./owner.ts";
+import { claim, findOwner, live, startedOwner } from "./owner.ts";
 import { delivered, queue, queued } from "./queue.ts";
 import { retryCreation } from "./retry.ts";
 import { adoptable, blocked, hasBranch, stacked, told } from "./stack.ts";
@@ -267,7 +267,8 @@ const locked = (
       !unsettled &&
       !before.length &&
       gone.length > 0 &&
-      (!task?.owner || gone.some((r) => r.desk === task?.owner?.desk));
+      (!task?.owner ||
+        gone.some((r) => r.desk === task?.owner?.desk || task?.owner?.resumed_from?.includes(r.desk ?? "")));
     const adopting = !owner && !restart && (asked || !!task?.owner || started);
     if (!owner && !adopting && before.length) {
       return yield* fail(
@@ -386,7 +387,10 @@ const locked = (
     }
     task.owner = owner;
     if (verified) {
-      const { owner, checkoutBranch, warning } = verified;
+      const { owner, checkoutBranch, warning, unclaimed } = verified;
+      if (unclaimed) {
+        yield* claim(repo, unclaimed, value.id);
+      }
       // A desk that came up for an UNKNOWN creation settles its stack too.
       const lost = unsettled ? yield* unstack(task, owner.cwd, owner.desk) : undefined;
       // Reopen before delivery, so the job is on the board while the desk works.

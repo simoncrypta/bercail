@@ -14,6 +14,9 @@ export const Owner = Schema.Struct({
   session_file: Schema.String,
   pid: Schema.Number,
   start_ticks: Schema.String,
+  // The gone desks whose session this desk resumed under its own terminal: the
+  // handoffs that name them are its own.
+  resumed_from: Schema.optional(Schema.Array(Schema.String)),
 });
 export type Owner = typeof Owner.Type;
 
