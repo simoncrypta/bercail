@@ -27,6 +27,8 @@ const env: NodeJS.ProcessEnv = {
   XDG_CACHE_HOME: join(base, "cache"),
   XDG_RUNTIME_DIR: join(base, "runtime"),
   TMPDIR: join(base, "tmp"),
+  // Its own scratch root: under a desk, base sits in the default one, where the guard lets a push through unasked.
+  BERCAIL_SCRATCH_ROOT: join(base, "scratch"),
   PI_CODING_AGENT_DIR: join(base, "agent"),
   PI_OFFLINE: "1",
   PI_SKIP_VERSION_CHECK: "1",
