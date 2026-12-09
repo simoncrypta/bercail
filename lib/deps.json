@@ -23,7 +23,7 @@
     "source": "herdr:app",
     "min": null,
     "why": null,
-    "known": "0.1.20",
+    "known": "0.1.21",
     "pinned_in": [],
     "notes": "It updates itself. bercail/mods/bercail-spaces and bercail-agents are copies of its mods: they need the Herdr in their mod.json's cloned_from, or newer, and a changed mod upstream means a rebase (docs/development.md).",
     "install": {
