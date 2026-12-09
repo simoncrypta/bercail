@@ -213,13 +213,14 @@ main() {
       cmd_bstack "$@"
       ;;
     desk)
-      # model is compiled (src/commands/desk.ts), its words after --.
-      if [[ "${1:-}" == model ]]; then
-        compiled desk model -- "${@:2}"
-      else
-        load_libs
-        cmd_desk "$@"
-      fi
+      # model, prompt and answer are compiled (src/commands/desk.ts), their words after --.
+      case "${1:-}" in
+        model | prompt | answer) compiled desk "$1" -- "${@:2}" ;;
+        *)
+          load_libs
+          cmd_desk "$@"
+          ;;
+      esac
       ;;
     sibling)
       # A bstack lead's builder or judge, from a desk that may have no bash.

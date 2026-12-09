@@ -44,13 +44,20 @@ const show = Command.make("show", { id: idArgument, repo: repoFlag, json: jsonFl
   }).pipe(report),
 ).pipe(Command.withDescription("The trail and its comments"));
 
-const comment = Command.make("comment", { id: idArgument, repo: repoFlag }, ({ id, repo }) =>
+// job comment, and desk answer's note on a trail: TEXT is read once the trail is the repo's.
+export const commentTrail = <E, R>(repo: Option.Option<string>, id: string, text: Effect.Effect<string, E, R>) =>
   Effect.gen(function* () {
     const main = yield* forTrail(repo, id);
     // The trail must be this repo's: a comment never points at a trail that is not.
     yield* ownTrail(main, id);
-    const text = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
-    yield* addComment(main, id, text);
+    yield* addComment(main, id, yield* text);
+    return main;
+  });
+
+const comment = Command.make("comment", { id: idArgument, repo: repoFlag }, ({ id, repo }) =>
+  Effect.gen(function* () {
+    const stdin = Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
+    const main = yield* commentTrail(repo, id, stdin);
     yield* Console.log(`commented on ${id} (on this machine; bercail job show ${id} --repo ${main})`);
   }).pipe(report),
 ).pipe(Command.withDescription("Add a comment, its text on stdin"));

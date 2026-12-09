@@ -1,15 +1,22 @@
-// bercail desk model DESK PROVIDER/MODEL[:thinking] (lib/desk.sh's _desk_model,
-// before the port): asks a live Pi desk to switch model through the
+// bercail desk model DESK PROVIDER/MODEL[:thinking], desk prompt DESK and desk
+// answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run] (lib/desk.sh's,
+// before the port). model asks a live Pi desk to switch model through the
 // bercail-desk extension, a request file it takes when it is idle, never a
-// chat message. Waits a moment for the answer; a busy desk switches when its
-// run ends. bin/bercail passes the words after --; the other desk verbs are bash's.
-import { Clock, Console, Effect, FileSystem, Random } from "effect";
+// chat message; a busy desk switches when its run ends. prompt and answer read
+// and answer the confirm a desk's guard waits on, through a file its guard
+// reads, never by typing into the desk. bin/bercail passes the words after --;
+// the other desk verbs are bash's.
+import { randomBytes } from "node:crypto";
+import type { Schema } from "effect";
+import { Clock, Console, Effect, FileSystem, Option, Random } from "effect";
 import { Argument, Command } from "effect/cli";
 import { makeDirectory, readText, remove, rename, writeText } from "../files.ts";
 import { at, parseJson } from "../json.ts";
-import { Env, Paths, Proc, Processes } from "../platform/capabilities.ts";
+import { Env, Paths, Proc, Processes, Which } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
+import { holdFlock } from "../platform/flock.ts";
 import { die } from "./config.ts";
+import { commentTrail } from "./job.ts";
 
 // bash's ^[^/[:space:]]+/[^[:space:]]+$, with any Unicode space a space, as the
 // desk extension's parseModel reads it.
@@ -19,9 +26,9 @@ const THINKING = /:(off|minimal|low|medium|high|xhigh|max)$/;
 // What jq reads in text: a JSON value, or nothing where jq fails.
 const parsed = (text: string) => parseJson(text).pipe(Effect.orElseSucceed(() => undefined));
 
-// jq -r's text for one value, as $( ) keeps it.
+// jq -r's text for one value, as $( ) keeps it: no NUL, no line breaks at the end.
 const raw = (value: unknown) =>
-  (typeof value === "string" ? value : JSON.stringify(value ?? null, null, 2)).replace(/\n+$/, "");
+  (typeof value === "string" ? value : JSON.stringify(value ?? null, null, 2)).replaceAll("\0", "").replace(/\n+$/, "");
 
 // rm -f PATH: a file or a link goes and a missing one is fine; a folder, or a
 // removal that fails, is false.
@@ -44,7 +51,8 @@ const removeFile = (path: string) =>
 const fileText = (path: string) => readText(path).pipe(Effect.orElseSucceed(() => ""));
 
 // _desk_live: DESK's address and the pid of its running Pi desk agent, or dies.
-const live = (desk: string) =>
+// WHAT finishes "only a desk ..." in the error.
+const live = (desk: string, what: string) =>
   Effect.gen(function* () {
     const hc = (yield* variable("HC_BIN")) || "hc";
     const env = yield* (yield* Env).vars;
@@ -54,7 +62,7 @@ const live = (desk: string) =>
     }
     const terminal = yield* parsed(got.value.stdout);
     if (at(terminal, "state") !== "live" || at(at(terminal, "labels"), "bercail.role") !== "agent") {
-      return yield* die(`${desk} is not a live desk; only a desk (label bercail.role=agent) switches model`);
+      return yield* die(`${desk} is not a live desk; only a desk (label bercail.role=agent) ${what}`);
     }
     const address = raw(at(terminal, "address"));
     const paths = yield* Paths;
@@ -69,7 +77,7 @@ const live = (desk: string) =>
     if (!running) {
       return yield* die(`${desk} has no running Pi desk agent (${record}); start it with bercail-desk-agent`);
     }
-    return { address, pid: Number(digits), state };
+    return { address, pid: Number(digits), state, entry };
   });
 
 // _desk_model_check: dies unless Pi lists MODEL's provider/id, with the lead's
@@ -125,7 +133,7 @@ const model = Command.make("model", { words: Argument.String("word").pipe(Argume
       return yield* die(`BERCAIL_DESK_MODEL_WAIT is whole seconds, not ${given}`);
     }
     const wait = Number(given);
-    const { address, pid, state } = yield* live(desk);
+    const { address, pid, state } = yield* live(desk, "switches model");
     yield* check(model);
     const dir = `${state}/desk-commands`;
     yield* makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(Effect.catch(() => die(`cannot create ${dir}`)));
@@ -165,6 +173,268 @@ const model = Command.make("model", { words: Argument.String("word").pipe(Argume
   }),
 ).pipe(Command.withDescription("Switch a live Pi desk's model: DESK PROVIDER/MODEL[:thinking]"));
 
+const ANSWER_USAGE =
+  "usage: bercail desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]";
+
+// jq's VALUE // FALLBACK: a missing value, null and false give FALLBACK.
+const alt = (value: unknown, fallback: unknown = "") =>
+  value === undefined || value === null || value === false ? fallback : value;
+
+// jq -r's `.field // ""` as $( ) keeps it.
+const text = (value: unknown) => raw(alt(value));
+
+// jq -c's line: JSON.stringify's, with DEL escaped as jq does.
+const jqLine = (value: unknown) => JSON.stringify(value).replaceAll("\u007f", String.raw`\u007f`);
+
+// _desk_shown: text as it may be shown, with no credential in a URL
+// (scheme://user:pass@ becomes scheme://***@); cut, at most 500 characters
+// (code points, as jq counts) for what is logged. jq's \s is Unicode's White_Space.
+const CREDENTIAL = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/@\p{White_Space}]+@/gu;
+const shown = (value: string, cut = false) => {
+  const redacted = value.replaceAll(CREDENTIAL, "$1***@");
+  const points = cut ? Array.from(redacted) : [];
+  return (points.length > 500 ? `${points.slice(0, 500).join("")}…` : redacted).replace(/\n+$/, "");
+};
+
+// bash's [[:space:]] in a UTF-8 locale.
+const SPACE = /[\t-\r \u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]/gu;
+
+// bash's printf %q in a UTF-8 locale: $'...' when a character is not printable, else backslashes.
+const UNPRINTABLE = /[\p{Cc}\p{Cn}\p{Cs}\p{Zl}\p{Zp}]/u;
+// ansic_quote's escapes: ESC as \E, then BEL, VT, BS, FF, LF, CR, TAB, backslash and quote.
+const ANSI_C = new Map(Array.from("\u001b\u0007\v\b\f\n\r\t\\'", (c, i) => [c, `\\${String.raw`Eavbfnrt\'`[i]}`]));
+// A character it writes as its UTF-8 bytes in octal.
+const octal = (c: string) => Array.from(Buffer.from(c), (byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
+const quoted = (value: string) => {
+  if (value === "") {
+    return "''";
+  }
+  if (!UNPRINTABLE.test(value)) {
+    return value.replaceAll(/[ \t\n!"$&'()*,;<>?[\\\]^`{|}]|^[#~]|(?<=[:=])~/g, String.raw`\$&`);
+  }
+  return `$'${Array.from(value, (c) => ANSI_C.get(c) ?? (UNPRINTABLE.test(c) ? octal(c) : c)).join("")}'`;
+};
+
+const object = (value: unknown): value is Schema.JsonObject =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// _desk_pending: the prompt the guard of the desk at ADDRESS waits on, or
+// nothing: only one written by that desk's own Pi, PID, counts.
+const pendingPrompt = (state: string, address: string, pid: number) =>
+  Effect.gen(function* () {
+    const prompt = yield* parsed(yield* fileText(`${state}/desk-prompts/${address}.json`));
+    return object(prompt) &&
+      at(prompt, "address") === address &&
+      at(prompt, "pid") === pid &&
+      typeof at(prompt, "id") === "string"
+      ? prompt
+      : undefined;
+  });
+
+// git_backend_main: the main checkout of the repo DIR is in, by its real path, or nothing.
+const mainCheckout = (dir: string) =>
+  Effect.gen(function* () {
+    const env = yield* (yield* Env).vars;
+    const listed = yield* (yield* Proc).run("git", ["-C", dir, "worktree", "list", "--porcelain"], { env }).pipe(
+      Effect.map((result) => result.stdout),
+      Effect.orElseSucceed(() => ""),
+    );
+    const first =
+      listed
+        .split("\n")
+        .find((line) => line.startsWith("worktree "))
+        ?.slice("worktree ".length) ?? "";
+    const fs = yield* FileSystem.FileSystem;
+    const folder =
+      first !== "" &&
+      (yield* fs.stat(first).pipe(
+        Effect.map((info) => info.type === "Directory"),
+        Effect.orElseSucceed(() => false),
+      ));
+    return folder ? yield* fs.realPath(first).pipe(Effect.option) : Option.none<string>();
+  });
+
+const prompt = Command.make("prompt", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+  Effect.gen(function* () {
+    const [desk] = words;
+    if (words.length !== 1 || desk === undefined) {
+      return yield* die(ANSWER_USAGE);
+    }
+    const { address, pid, state, entry } = yield* live(desk, "has a guard prompt");
+    const pending = yield* pendingPrompt(state, address, pid);
+    if (pending === undefined) {
+      return yield* die(`${desk} has no guard prompt waiting`);
+    }
+    // Its own keys keep their place; the record's issue and title come last.
+    yield* Console.log(
+      jqLine(
+        Object.assign({}, pending, {
+          command: shown(text(at(pending, "command"))),
+          reason: shown(text(at(pending, "reason"))),
+          issue: alt(at(entry, "issue")),
+          issue_title: alt(at(entry, "issue_title")),
+        }),
+      ),
+    );
+  }),
+).pipe(Command.withDescription("Print the guard prompt a desk waits on: DESK"));
+
+// Answers the guard prompt a desk waits on through a file its guard reads, never
+// by typing into it: ID must be the prompt read with desk prompt. One grammar, in
+// this order, the one the guard reads too. One writer per desk at a time, under
+// flock; the answer carries a nonce and the guard's receipt names it, so only the
+// answer the guard took is logged on the desk's issue.
+const answer = Command.make("answer", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+  Effect.gen(function* () {
+    const [desk = "", answer = "", flag, id = ""] = words;
+    if (flag !== "--prompt" || id === "") {
+      return yield* die(ANSWER_USAGE);
+    }
+    let rest = words.slice(4);
+    let reason = "";
+    if (rest[0] === "--reason" && rest.length >= 2) {
+      reason = rest[1] ?? "";
+      rest = rest.slice(2);
+    }
+    const dry = rest[0] === "--dry-run";
+    if (!/^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/.test(desk) || !/^(yes|no)$/.test(answer) || rest.length !== (dry ? 1 : 0)) {
+      return yield* die(ANSWER_USAGE);
+    }
+    if (answer !== "yes" && reason.replaceAll(SPACE, "") === "") {
+      return yield* die("a no needs --reason: the desk shows it to its agent");
+    }
+    reason = shown(reason);
+    const { address, pid, state, entry } = yield* live(desk, "has a guard prompt");
+    const pending = yield* pendingPrompt(state, address, pid);
+    if (pending === undefined || raw(at(pending, "id")) !== id) {
+      return yield* die(`the prompt you read is gone; bercail desk prompt ${desk} shows the one waiting now`);
+    }
+    const word = answer === "yes" ? "Yes" : "No";
+    const tool = text(at(pending, "tool"));
+    const issue = text(at(entry, "issue"));
+    if (dry) {
+      const title = text(at(entry, "issue_title"));
+      const job = issue === "" ? "" : ` (${issue}${title === "" ? "" : `: ${title}`})`;
+      yield* Console.log(
+        `Answer ${word} to desk ${address}'s guard prompt${job}: ${shown(text(at(pending, "reason")))}`,
+      );
+      yield* Console.log(`Its ${tool}: ${shown(text(at(pending, "command")))}`);
+      if (answer !== "yes") {
+        yield* Console.log(`Why: ${reason}`);
+      }
+      return;
+    }
+    // Whole seconds; bash's arithmetic took no other number. Before anything is written.
+    const given = (yield* variable("BERCAIL_DESK_ANSWER_WAIT")) ?? "5";
+    if (!/^[0-9]+$/.test(given)) {
+      return yield* die(`BERCAIL_DESK_ANSWER_WAIT is whole seconds, not ${given}`);
+    }
+    const flock = yield* (yield* Which).find("flock");
+    if (Option.isNone(flock)) {
+      return yield* die(
+        "bercail desk answer needs flock, so two answers to one desk never cross (util-linux on Linux, brew install flock on macOS)",
+      );
+    }
+    const dir = `${state}/desk-prompts`;
+    yield* holdFlock(flock.value, `${dir}/${address}.answer.lock`, "-n").pipe(
+      Effect.catchTags({
+        FlockOpen: () => die(`cannot write to ${dir}`),
+        FlockFailed: () =>
+          die(
+            `another answer to desk ${address} waits for its guard; bercail desk prompt ${desk} shows what waits now`,
+          ),
+      }),
+    );
+    const file = `${dir}/${address}.answer.json`;
+    const nonce = randomBytes(16).toString("hex");
+    const reply = `${dir}/${address}.done-${nonce}.json`;
+    // mktemp's private file beside the answer, renamed into place whole.
+    const suffix = (yield* Random.nextIntBetween(0, 36 ** 6, { halfOpen: true })).toString(36).padStart(6, "0");
+    const tmp = `${dir}/.${address}.answer.${suffix}`;
+    // Made empty first, so it is ours; then a failed write or rename removes it.
+    yield* writeText(tmp, "", { mode: 0o600, flag: "wx" }).pipe(Effect.catch(() => die(`cannot write to ${dir}`)));
+    yield* writeText(tmp, `${jqLine({ id, answer, reason, nonce })}\n`).pipe(
+      Effect.andThen(rename(tmp, file)),
+      Effect.catch(() => remove(tmp).pipe(Effect.ignore, Effect.andThen(die(`cannot write to ${dir}`)))),
+    );
+    // _desk_receipt: the guard's receipt for this writer's answer, or nothing yet.
+    const receipt = Effect.map(Effect.flatMap(fileText(reply), parsed), (got) =>
+      at(got, "id") === id && at(got, "nonce") === nonce ? got : undefined,
+    );
+    const poll = (times: number) =>
+      Effect.gen(function* () {
+        for (let i = 0; i < times; i++) {
+          const got = yield* receipt;
+          if (got !== undefined) {
+            return got;
+          }
+          yield* Effect.sleep("200 millis");
+        }
+        return undefined;
+      });
+    let got = yield* poll(Number(given) * 5);
+    if (got === undefined) {
+      // Withdraw it: no other writer holds the lock, so a rename that works takes back
+      // our own answer, which the guard never had.
+      const withdrawn = `${dir}/.${address}.withdrawn.${nonce}`;
+      if (Option.isSome(yield* rename(file, withdrawn).pipe(Effect.option))) {
+        yield* remove(withdrawn).pipe(Effect.ignore);
+        return yield* die(`desk ${address} did not take the answer: its prompt may have closed. Nothing was answered.`);
+      }
+      got = yield* poll(5);
+      if (got === undefined) {
+        return yield* die(
+          `desk ${address} took the answer but did not say what became of it; the outcome is unknown: hc read ${address} shows it.`,
+        );
+      }
+    }
+    yield* removeFile(reply);
+    if (raw(at(got, "status")) !== "taken") {
+      return yield* die(`desk ${address} refused the answer: ${raw(alt(at(got, "why"), "no reason given"))}`);
+    }
+    const command = shown(text(at(pending, "command")), true);
+    yield* Console.log(`${address} answered ${word}: ${command}`);
+    if (issue === "") {
+      yield* Console.error(`warning: desk ${address} has no issue in its record, so the answer is logged nowhere`);
+      return;
+    }
+    const line = `bercail desk answer: answered ${word} to desk ${address}'s guard prompt "${shown(text(at(pending, "reason")), true)}" (its ${tool}: ${command})${reason === "" ? "" : `: ${shown(reason, true)}`}`;
+    const cwd = text(at(entry, "cwd"));
+    const main = yield* mainCheckout(cwd);
+    if (Option.isNone(main)) {
+      return yield* die(
+        `answered, but ${cwd} is no git checkout, so nothing went on ${issue}; log it there by hand: ${line}`,
+      );
+    }
+    if (issue.startsWith("trail:")) {
+      yield* commentTrail(Option.some(main.value), issue, Effect.succeed(line)).pipe(
+        Effect.catch(() =>
+          die(
+            `answered, but bercail could not comment on ${issue} in ${main.value}; log it by hand: printf '%s' ${quoted(line)} | bercail job comment ${issue} --repo ${main.value}`,
+          ),
+        ),
+      );
+      return;
+    }
+    const env = { ...(yield* (yield* Env).vars), PWD: main.value };
+    const commented = yield* (yield* Proc)
+      .run("bd", ["comment", issue, line], { cwd: main.value, env, silent: true })
+      .pipe(Effect.option);
+    if (Option.isNone(commented) || commented.value.exitCode !== 0) {
+      return yield* die(
+        `answered, but bd could not comment on ${issue} in ${main.value}; log it by hand: (cd ${main.value} && bd comment ${issue} ${quoted(line)})`,
+      );
+    }
+  }).pipe(Effect.scoped),
+).pipe(
+  Command.withDescription(
+    "Answer the guard prompt a desk waits on: DESK yes|no --prompt ID [--reason TEXT] [--dry-run]",
+  ),
+);
+
 export const deskCommand = Command.make("desk", {}, () =>
-  die("usage: bercail desk model DESK PROVIDER/MODEL[:thinking]"),
-).pipe(Command.withDescription("bercail's desks: model"), Command.withSubcommands([model]));
+  die(`usage: bercail desk model DESK PROVIDER/MODEL[:thinking] | ${ANSWER_USAGE.slice("usage: bercail ".length)}`),
+).pipe(
+  Command.withDescription("bercail's desks: model, prompt, answer"),
+  Command.withSubcommands([model, prompt, answer]),
+);

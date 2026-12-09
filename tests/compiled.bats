@@ -63,12 +63,17 @@ script_at() {
   [[ "$status" -eq 1 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"
 }
 
-@test "desk model reaches the compiled bercail with its words after --; other desk verbs stay in bash" {
+@test "desk model, prompt and answer reach the compiled bercail with their words after --; other desk verbs stay in bash" {
   compiled_at "$TREE/libexec/bercail"
   run bercail desk model --help claude-bridge/x:high
   [[ "$status" -eq 0 && "$output" == "compiled desk model -- --help claude-bridge/x:high" ]] || fail "$output"
   run bercail desk model
   [[ "$output" == "compiled desk model --" ]] || fail "$output"
+  run bercail desk prompt t9
+  [[ "$status" -eq 0 && "$output" == "compiled desk prompt -- t9" ]] || fail "$output"
+  printf '#!/bin/sh\nprintf "[%%s]" "$@"\n' >"$TREE/libexec/bercail"
+  run bercail desk answer t9 no --prompt p-1 --reason "two words" --dry-run
+  [[ "$status" -eq 0 && "$output" == "[desk][answer][--][t9][no][--prompt][p-1][--reason][two words][--dry-run]" ]] || fail "$output"
   cp -RL "$ROOT/lib/." "$TREE/lib/"
   run bercail desk models t9
   [[ "$status" -eq 1 && "$output" == "error: usage: bercail desk restore "* ]] || fail "bash's usage: $output"

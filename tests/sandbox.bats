@@ -35,6 +35,7 @@ setup() {
 
 @test "bercail sandbox gives a command its own HOME and 0700 runtime dir, so its hc calls reach only the box's socket" {
   local box="$BATS_TEST_TMPDIR/box"
+  need_compiled # desk prompt is the compiled bercail's
   XDG_RUNTIME_DIR="$ACCOUNT_RUN" HC_SOCKET="$ACCOUNT_RUN/herdr-core/default.sock" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$ACCOUNT_RUN/bus" \
     run "$ROOT/bin/bercail" sandbox "$box" -- "$ROOT/bin/bercail" desk prompt t1

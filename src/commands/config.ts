@@ -162,6 +162,7 @@ export const editConfigFile = (parsed: Flags, what: string, edit: Edit) =>
     Effect.catchTags({
       PlatformError: (error) => die(error.message),
       FlockFailed: (error) => die(error.message),
+      FlockOpen: (error) => die(error.message),
     }),
   );
 
