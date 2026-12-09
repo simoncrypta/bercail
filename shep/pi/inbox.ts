@@ -22,7 +22,7 @@ import { ANSWER_SOURCES, DEFAULT_SOURCE } from "./questions.ts";
 
 export const TYPE = "bercail-desk-event";
 const FILE = /^[A-Za-z0-9._-]+\.json$/;
-const KEEP_MS = 30 * 24 * 3600 * 1000;
+export const KEEP_MS = 30 * 24 * 3600 * 1000;
 const POLL_MS = 15000;
 type Taken = { name: string; ev: any; line: string };
 type Attempt = { session_id: string; session_file: string; session_file_existed: boolean; attempted_at: string };
@@ -154,6 +154,7 @@ const GUARD_OUTCOMES: Record<string, string> = {
   changed: "acts on something that changed since it was asked, so nothing ran; ask again only if it still matters",
   refused: "is refused by the guard now; nothing ran",
   failed: "stopped before it ran anything",
+  lost: "never ran, and the ledger prevents it from running now; ask again only if it still matters",
 };
 
 // The guard's worker on a handed-off ask, from its fields only.

@@ -30,7 +30,11 @@
    starts no second worker, and hc names are unique, so there is one per
    ticket. Shep's sweep (shep/pi/guard-sweep.ts, on its timer) withdraws a
    card still pending whose worker is gone (status "swept"), then tells Shep
-   from that record: its event, retried until it is written.
+   from that record: its event, retried until it is written. An Allow nobody
+   claimed, whose worker is gone with no event, it marks lost (bercail-wkya),
+   which the ledger's claim refuses after, then tells Shep from that record
+   that nothing ran. A claimed card is its worker's to tell, and a Deny runs
+   nothing.
 
    Left out: what the class is made of (tests/pi_guard.test.ts has each
    row), the guard's own decideLive and the ticket's bytes before the run
@@ -38,7 +42,9 @@
    and a run killed mid-way (outcome unknown), the event's file (one per
    ticket, written whole), and the gap between the last check and the run,
    which the code cannot close either: the rules speak of what the last
-   check saw.
+   check saw. And a worker hc lost track of while it lives: the claim that
+   refuses a lost card, and the sweep leaving a claimed card alone, stand
+   for it (tests/guard_ask.bats runs both).
 
    Planted bugs, each off in the real configs: BugNoDeadlineCheck, the
    default trusts the class read when the card went up; BugUpgrade, a card
@@ -52,12 +58,15 @@
    so a card whose worker died stays up (bercail-wwgh); BugSilentSweep, the
    sweep withdraws the card and tells Shep nothing; BugTellFirst, it writes
    the event before the withdrawal, which a ledger write that fails, then the
-   person's pick, can belie. *)
+   person's pick, can belie; BugNoLose, the sweep leaves an answered card
+   whose worker died as it is, so Shep hears nothing (bercail-wkya);
+   BugLoseClaimed, it marks a card its worker had claimed, and says nothing
+   ran. *)
 EXTENDS Naturals
 
 CONSTANTS MaxFlips, CanCrash,
           BugNoDeadlineCheck, BugUpgrade, BugDefaultOverAnswer, BugEarlyDefault, BugNoLastCheck, BugUnwatched,
-          BugOptInPublic, BugNoSweep, BugSilentSweep, BugTellFirst
+          BugOptInPublic, BugNoSweep, BugSilentSweep, BugTellFirst, BugNoLose, BugLoseClaimed
 
 Classes == {"defaults", "waits"}
 
@@ -69,6 +78,7 @@ VARIABLES
   past,       \* the deadline passed
   said,       \* what the card says: "defaults", "waits", or "none" before it is up
   status,     \* the ledger: "none", "pending", "answered", "withdrawn", "swept" (by the sweep)
+  lost,       \* the ledger: the sweep found the worker of this answered card gone with no event
   answer,     \* the ledger's answer: "none", "allow", "deny", "default"
   yours,      \* the person's pick, as they made it: "none", "allow", "deny"
   pc,         \* the guard, then the worker: "guard", "classify", "create", "waiting", "deadline", "claim", "check", "run", "done", "dead"
@@ -81,16 +91,17 @@ VARIABLES
   watched,    \* the worker saw the card pending, awake, in the last minutes before its deadline
   claimed,    \* the ledger's one claim
   runs,       \* times the command ran
-  event       \* the guard event: "none", "ran", "ran-default", "denied", "expired", "withdrawn", "changed", "orphaned"
+  event       \* the guard event: "none", "ran", "ran-default", "denied", "expired", "withdrawn", "changed", "orphaned",
+              \* "lost" (by the sweep: nothing ran)"
 
 env == <<optIn, world, flips, moved, past>>
-card == <<said, status, answer, yours>>
+card == <<said, status, lost, answer, yours>>
 work == <<pc, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs, event>>
 vars == <<env, card, work>>
 
 Init ==
   /\ optIn \in BOOLEAN /\ world \in Classes /\ flips = 0 /\ moved = FALSE /\ past = FALSE
-  /\ said = "none" /\ status = "none" /\ answer = "none" /\ yours = "none"
+  /\ said = "none" /\ status = "none" /\ lost = FALSE /\ answer = "none" /\ yours = "none"
   /\ pc = "guard" /\ atGuard = "none" /\ seen = "none" /\ seenMoved = FALSE /\ atDeadline = "none" /\ atLast = "none" /\ raced = FALSE /\ watched = FALSE
   /\ claimed = FALSE /\ runs = 0 /\ event = "none"
 
@@ -115,10 +126,10 @@ Move == ~moved /\ moved' = TRUE /\ UNCHANGED <<optIn, world, flips, past, card, 
    pending card off the panel. *)
 Pick(c) == /\ status = "pending" /\ (c = "deny" \/ (~past /\ ~moved))
            /\ status' = "answered" /\ answer' = c /\ yours' = c
-           /\ UNCHANGED <<env, said, work>>
+           /\ UNCHANGED <<env, said, lost, work>>
 YouAllow == Pick("allow")
 YouDeny == Pick("deny")
-YouClose == status = "pending" /\ status' = "withdrawn" /\ UNCHANGED <<env, said, answer, yours, work>>
+YouClose == status = "pending" /\ status' = "withdrawn" /\ UNCHANGED <<env, said, lost, answer, yours, work>>
 
 (* The guard, in Shep's session: a repo that opts in, and reads private,
    runs it now with no card; anything else goes to a card and its worker. *)
@@ -130,9 +141,9 @@ GuardDecides == /\ pc = "guard" /\ atGuard' = world
 
 (* The worker. It reads the class, then puts the card up saying it. *)
 Classify == pc = "classify" /\ said' = world /\ pc' = "create"
-            /\ UNCHANGED <<env, status, answer, yours, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs, event>>
+            /\ UNCHANGED <<env, status, lost, answer, yours, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs, event>>
 CardUp == pc = "create" /\ status' = "pending" /\ pc' = "waiting"
-          /\ UNCHANGED <<env, said, answer, yours, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs, event>>
+          /\ UNCHANGED <<env, said, lost, answer, yours, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs, event>>
 
 \* Each poll of the ledger, and of the facts while the card waits. A poll of a
 \* pending card before the deadline is the worker watching it.
@@ -145,7 +156,7 @@ SeesDeny == pc = "waiting" /\ status = "answered" /\ answer = "deny" /\ Stop("de
 SeesAllow == pc = "waiting" /\ status = "answered" /\ answer \in {"allow", "default"} /\ pc' = "claim"
              /\ Keep /\ UNCHANGED <<env, card, event>>
 SeesMoved == pc = "waiting" /\ status = "pending" /\ ~past /\ moved
-             /\ status' = "withdrawn" /\ Stop("changed") /\ Keep /\ UNCHANGED <<env, said, answer, yours>>
+             /\ status' = "withdrawn" /\ Stop("changed") /\ Keep /\ UNCHANGED <<env, said, lost, answer, yours>>
 \* At the deadline it reads the class and the facts again. Its read of the
 \* ledger may be one the person's pick made stale just before the deadline.
 SeesDeadline == pc = "waiting" /\ (past \/ BugEarlyDefault)
@@ -165,19 +176,20 @@ Default == /\ pc = "deadline" /\ Defaults
            /\ IF (status = "pending" \/ (BugDefaultOverAnswer /\ status = "answered")) /\ (past \/ BugEarlyDefault)
                 THEN status' = "answered" /\ answer' = "default" /\ pc' = "claim"
                 ELSE pc' = "waiting" /\ UNCHANGED <<status, answer>>
-           /\ UNCHANGED <<env, said, yours, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs, event>>
+           /\ UNCHANGED <<env, said, lost, yours, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs, event>>
 Expire == /\ pc = "deadline" /\ ~Defaults
           /\ IF status = "pending"
                THEN status' = "withdrawn" /\ Stop("expired")
                ELSE pc' = "waiting" /\ UNCHANGED <<status, event>>
-          /\ UNCHANGED <<env, said, answer, yours, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs>>
+          /\ UNCHANGED <<env, said, lost, answer, yours, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs>>
 
 \* QuestionStore.claimGuard: the person's Allow, or a default on a card that
-\* said it defaults, past its deadline; once.
+\* said it defaults, past its deadline; once, and never on a card the sweep
+\* marked lost.
 Claimable == \/ answer = "allow" /\ yours = "allow"
              \/ answer = "default" /\ (said = "defaults" \/ BugUpgrade) /\ (past \/ BugEarlyDefault)
 Claim == /\ pc = "claim"
-         /\ IF ~claimed /\ Claimable THEN claimed' = TRUE /\ pc' = "check" ELSE pc' = "done" /\ UNCHANGED claimed
+         /\ IF ~claimed /\ ~lost /\ Claimable THEN claimed' = TRUE /\ pc' = "check" ELSE pc' = "done" /\ UNCHANGED claimed
          /\ UNCHANGED <<env, card, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, runs, event>>
 
 \* The last check before the run: the facts, and on a default the class.
@@ -200,12 +212,19 @@ Crash == CanCrash /\ pc \notin {"done", "dead"} /\ pc' = "dead"
 \* Shep's sweep: a card still pending whose worker is gone is withdrawn. A card
 \* past its claim is left as it is.
 Sweep == ~BugNoSweep /\ pc = "dead" /\ status = "pending" /\ status' = "swept"
-         /\ UNCHANGED <<env, said, answer, yours, work>>
+         /\ UNCHANGED <<env, said, lost, answer, yours, work>>
 \* Then its event, once, from that record: a write that fails is tried at the
 \* next sweep, which this step's fairness stands for.
 Tell == ~BugSilentSweep /\ pc = "dead" /\ event = "none"
         /\ (status = "swept" \/ (BugTellFirst /\ status = "pending")) /\ event' = "orphaned"
         /\ UNCHANGED <<env, card, pc, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs>>
+\* An Allow or a default nobody claimed, whose worker died with no event, is
+\* marked lost, then told from that record: nothing ran.
+Lose == /\ ~BugNoLose /\ pc = "dead" /\ answer \in {"allow", "default"} /\ (~claimed \/ BugLoseClaimed)
+        /\ event = "none" /\ ~lost /\ lost' = TRUE
+        /\ UNCHANGED <<env, said, status, answer, yours, work>>
+TellLost == lost /\ event = "none" /\ event' = "lost"
+            /\ UNCHANGED <<env, card, pc, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs>>
 
 \* The chart's bound: a repo that opts in is drawn only where it runs with no
 \* card; its card is the same as any other's, and full.cfg checks it.
@@ -217,9 +236,10 @@ Ended == pc \in {"done", "dead"} /\ UNCHANGED vars
 Worker == GuardDecides \/ Classify \/ CardUp \/ Watch \/ SeesWithdrawn \/ SeesDeny \/ SeesAllow \/ SeesMoved \/ SeesDeadline
           \/ Default \/ Expire \/ Claim \/ LastCheck \/ Run
 
-Next == Tick \/ Doze \/ Lag \/ Flip \/ Move \/ YouAllow \/ YouDeny \/ YouClose \/ Worker \/ Crash \/ Sweep \/ Tell \/ Ended
+Next == Tick \/ Doze \/ Lag \/ Flip \/ Move \/ YouAllow \/ YouDeny \/ YouClose \/ Worker \/ Crash \/ Sweep \/ Tell
+        \/ Lose \/ TellLost \/ Ended
 
-Fairness == WF_vars(Tick) /\ WF_vars(Worker) /\ WF_vars(Sweep) /\ WF_vars(Tell)
+Fairness == WF_vars(Tick) /\ WF_vars(Worker) /\ WF_vars(Sweep) /\ WF_vars(Tell) /\ WF_vars(Lose) /\ WF_vars(TellLost)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -262,4 +282,8 @@ NoCardLeftPending == status = "pending" ~> status # "pending"
 OrphanedOnlySwept == event = "orphaned" => status = "swept" /\ runs = 0
 \* And it does hear of it.
 SweptIsTold == status = "swept" ~> event = "orphaned"
+\* Shep hears that nothing ran only where nothing was claimed, so nothing ran.
+LostOnlyUnclaimed == event = "lost" => lost /\ ~claimed /\ runs = 0
+\* An Allow whose worker died before it claimed it is told too (bercail-wkya).
+AllowIsTold == (pc = "dead" /\ answer \in {"allow", "default"} /\ ~claimed) ~> event # "none"
 =============================================================================
