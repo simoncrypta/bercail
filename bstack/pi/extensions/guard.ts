@@ -93,6 +93,9 @@ export type GuardInput = {
   captured?: boolean;
   /** Where a read-only role's write tool may write: the temp dirs, and new files under ROOT/.bercail/. */
   readOnlyWrites?: { tmp: string[]; root: string; exists: (path: string) => boolean };
+  /** Per hc terminal a command types into: whether it is this agent's own (itself, a
+   *  child it started, or a template sibling's lead). Missing: not looked up. */
+  terminals?: Record<string, boolean>;
   /** The agent's own TMPDIR, when it is not /tmp: a write under a literal /tmp then warns. */
   tmpdir?: string;
   /** The whole command is this one plain command: no other part, substitution or quoting. */
@@ -128,7 +131,8 @@ export type GuardDecision =
   | { action: "ask"; reason: string; warnings?: string[]; push?: PushRequest }
   | { action: "need-branch"; dir: string }
   | { action: "need-policy"; dir: string }
-  | { action: "need-entire-help"; command: string };
+  | { action: "need-entire-help"; command: string }
+  | { action: "need-terminal"; target: string };
 
 const force = "Force-push is blocked. Push without --force, or ask the person.";
 const autopilotForce =
@@ -179,6 +183,10 @@ const trustAsk =
 const protectedFile = "This file decides what bercail's guard lets through. Ask the person to edit it.";
 const answerCommand =
   "Answering one of Shep's questions is the person's pick, on a Decisions card or in Discuss. Leave it to them.";
+const hcInputUnread =
+  "The guard cannot read which terminal this hc command types into. Name it as a plain address or name, with no $( ) or backtick in the command: hc send <terminal> <text>.";
+const hcInputRefused = (target: string) =>
+  `hc send, keys and interrupt type only into your own terminals: those you started, and, for a sibling hc started from a template, its lead. ${target} is not one of them, or hc does not know it. Work reaches another desk only through Shep's dispatch: put what it needs in your report.`;
 const pickCommand =
   "The terminal picker (bercail shep pick) is the person's, at their own terminal: it answers Shep's Decisions cards as them. Leave it to them.";
 const routineAsk = "A request about a routine is the person's, sent from the Routines panel. Leave it to them.";
@@ -2396,6 +2404,38 @@ function hcChild(words: string[]): string[] | undefined {
   return words.slice(i);
 }
 
+// hc's verbs that type into a terminal, each with its options that take a value.
+const hcInputVerbs = new Map([
+  ["send", ["--if", "--timeout"]],
+  ["keys", []],
+  ["interrupt", ["--timeout"]],
+]);
+
+// The terminal an hc send, keys or interrupt types into: "" when it names none, undefined
+// for any other command. A --help before -- only prints help.
+function hcInputTarget(words: string[]): string | undefined {
+  const verb = words[1] === "--json" ? 2 : 1;
+  const values = basename(words[0] ?? "") === "hc" ? hcInputVerbs.get(words[verb]) : undefined;
+  const options = words.includes("--") ? words.slice(0, words.indexOf("--")) : words;
+  if (!values || options.includes("--help") || options.includes("-h")) return undefined;
+  for (let i = verb + 1; i < words.length; i++) {
+    if (words[i] === "--") return words[i + 1] ?? "";
+    if (values.includes(words[i])) i++;
+    else if (!words[i].startsWith("-")) return words[i];
+  }
+  return "";
+}
+
+// An agent other than Shep types only into its own terminals, as hc names them plainly.
+// Work reaches another desk through Shep's dispatch, as data, never typed in.
+function decideHcInput(words: string[], input: GuardInput, subs: boolean): GuardDecision {
+  const target = hcInputTarget(words);
+  if (target === undefined || input.role === "shep") return allow;
+  if (subs || !/^\w[\w./-]*$/.test(target)) return block(hcInputUnread);
+  if (!input.terminals || !Object.hasOwn(input.terminals, target)) return { action: "need-terminal", target };
+  return input.terminals[target] === true ? allow : block(hcInputRefused(target));
+}
+
 // Only the guard launches the worker. Runners check their entry script as its own command.
 function runsGuardAsk(words: string[]): boolean {
   if (basename(words[0] ?? "") === "guard-ask.ts") return true;
@@ -3126,7 +3166,7 @@ function decideGit(git: GitCall, input: GuardInput): GuardDecision {
 }
 
 function lookup(decision: GuardDecision): boolean {
-  return ["need-branch", "need-policy", "need-entire-help"].includes(decision.action);
+  return ["need-branch", "need-policy", "need-entire-help", "need-terminal"].includes(decision.action);
 }
 
 // A refusal wins, then a lookup, then an ask. Warnings add up, once each.
@@ -4011,6 +4051,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     decision = worse(decision, decideJob(words, here));
     if (questionOp(words, "answer")) decision = worse(decision, block(answerCommand));
     if (runsPicker(words)) decision = worse(decision, block(pickCommand));
+    decision = worse(decision, decideHcInput(words, here, segment.subs.length > 0));
     if (questionOp(words, "push-approval")) decision = worse(decision, block(pushApprovalCommand));
     if (isRoutineAsk(words)) decision = worse(decision, block(routineAsk));
     if (["guard-create", "guard-default", "guard-claim"].some((op) => questionOp(words, op)) || runsGuardAsk(words))
@@ -4162,6 +4203,30 @@ async function scratchPushAt(
     return repo.startsWith(`${root}/`) ? { dir, remote, url: repo } : undefined;
   } catch {
     return undefined;
+  }
+}
+
+// Whether hc's terminal TARGET is this agent's own: its terminal, a child it started, or,
+// when hc started it from a template (a bstack builder, judge or autopilot sibling), the
+// lead that started it. A desk, an autopilot desk too, has its space's shell as parent and
+// never types there. Not when it has no terminal, TARGET is on another machine (machine/t7:
+// a parent there is that machine's address), or hc cannot say.
+async function ownTerminal(pi: ExtensionAPI, target: string, signal: AbortSignal | undefined): Promise<boolean> {
+  const self = process.env.HC_TERMINAL_ID;
+  if (!self || target.includes("/")) return false;
+  const get = async (terminal: string) => {
+    const out = await pi.exec("hc", ["get", terminal, "--json"], { timeout: 5000, signal });
+    return out.code === 0
+      ? (JSON.parse(out.stdout) as { address?: unknown; parent?: unknown; template?: unknown })
+      : undefined;
+  };
+  try {
+    const [it, me] = await Promise.all([get(target), get(self)]);
+    if (typeof it?.address !== "string" || typeof me?.address !== "string") return false;
+    const lead = typeof me.template === "string" && it.address === me.parent;
+    return it.address === me.address || it.parent === me.address || lead;
+  } catch {
+    return false;
   }
 }
 
@@ -4445,6 +4510,7 @@ export type Lookups = {
   branch: (dir: string) => Promise<string>;
   policy: (dir: string) => Promise<Policy>;
   entireHelp: (command: string) => Promise<readonly string[]>;
+  terminal: (target: string) => Promise<boolean>;
 };
 
 // The decision on a tool call with every lookup it needs made, and the input it was
@@ -4468,7 +4534,8 @@ export async function decideLive(
     else if (decision.action === "need-entire-help") {
       const key = decision.command;
       input = { ...input, entireHelp: { ...input.entireHelp, [key]: await look.entireHelp(key) } };
-    }
+    } else if (decision.action === "need-terminal")
+      input = { ...input, terminals: { ...input.terminals, [decision.target]: await look.terminal(decision.target) } };
     decision = decideTool(tool, command, input, path);
   }
   if (lookup(decision) && !input.hasUI) decision = block(tooManyRepos);
@@ -4483,6 +4550,8 @@ export async function decideLive(
         };
       else if (decision.action === "need-entire-help")
         worst = { ...worst, entireHelp: { ...worst.entireHelp, [decision.command]: [] } };
+      else if (decision.action === "need-terminal")
+        worst = { ...worst, terminals: { ...worst.terminals, [decision.target]: false } };
       decision = decideTool(tool, command, worst, path);
     }
     if (decision.action !== "block") decision = ask(tooManyReposAsk);
@@ -6468,6 +6537,7 @@ export default function (pi: ExtensionAPI) {
       branch: (dir) => branchAt(pi, dir, ctx.signal),
       policy: async (dir) => policyFromJson(await policyJson(pi, dir, ctx.signal)),
       entireHelp: async (key) => (entireHelp[key] ??= await entireReadOnly(pi, key, ctx.cwd, ctx.signal)),
+      terminal: (target) => ownTerminal(pi, target, ctx.signal),
     };
     // Why a call beside this one keeps it from shep_may_run: one the guard would not let
     // run as it is, decided as the guard decides that call's own check, from the same

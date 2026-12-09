@@ -765,3 +765,97 @@ test("the extension reads a push's URLs with git and lets only a scratch repo th
     rmSync(scratchRoot, { recursive: true, force: true });
   }
 });
+
+test("an agent but Shep types with hc send, keys or interrupt only into its own terminals", () => {
+  const terminals = { t2: true, "rzr6-build": true, t51n: false };
+  for (const role of ["", "builder", "judge", "autopilot", "shep-bg"]) {
+    const at = { ...desk, role, terminals };
+    for (const command of [
+      "hc send t51n 'about trail 239'",
+      "hc keys t51n down enter",
+      "hc interrupt t51n",
+      "hc --json send --wait --if idle t51n hi",
+      "hc send --timeout 30 -- t51n hi",
+      "hc send t51n -- --help",
+      "bash -c 'hc send t51n hi'",
+      "hc send t2 hi && hc send t51n hi",
+      "env -C /work hc send t51n hi",
+    ])
+      expect(decided(command, at), `${role}: ${command}`).toStrictEqual({
+        action: "block",
+        reason: expect.stringMatching(/^hc send, keys and interrupt type only into your own terminals.*t51n is not/),
+      });
+    for (const command of ["hc send t2 'done: see the report'", "hc keys rzr6-build down enter", "hc interrupt t2"])
+      expect(decided(command, at), `${role}: ${command}`).toStrictEqual({ action: "allow" });
+    // A terminal the guard cannot read is refused, not looked up. A substitution anywhere
+    // may add words before the terminal, so it is refused too.
+    for (const command of [
+      "hc send $PARENT hi",
+      'hc send "$(cat lead)" hi',
+      'hc send t2 "$(cat report)"',
+      "hc send",
+      "hc interrupt",
+      "hc keys 't 2' enter",
+    ])
+      expect(decided(command, at), `${role}: ${command}`).toMatchObject({
+        action: "block",
+        reason: expect.stringMatching(/cannot read which terminal/),
+      });
+  }
+  // A terminal not yet looked up is looked up first, a name Object has included; reading
+  // one or its help types nothing.
+  expect(decided("hc send t9 hi")).toStrictEqual({ action: "need-terminal", target: "t9" });
+  expect(decided("hc send constructor hi", { ...desk, terminals })).toStrictEqual({
+    action: "need-terminal",
+    target: "constructor",
+  });
+  for (const command of ["hc read t51n", "hc get t51n", "hc ls", "hc send --help", "hc wait t51n"])
+    expect(decided(command), command).toStrictEqual({ action: "allow" });
+  // Shep dispatches and answers desks: it types into any terminal.
+  expect(decided("hc send t51n hi", { ...desk, role: "shep" })).toStrictEqual({ action: "allow" });
+});
+
+test("the extension asks hc whose terminal it is: its own, a child it started, or a template sibling's lead", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "");
+  vi.stubEnv("HC_TERMINAL_ID", "t1");
+  // t0 is the desk's space shell, its parent; t2 is the builder the desk started from a template.
+  const terminals: Record<string, { address: string; parent: string | null; template?: string }> = {
+    t0: { address: "t0", parent: null },
+    t1: { address: "t1", parent: "t0" },
+    t2: { address: "t2", parent: "t1", template: "bstack-builder" },
+    build: { address: "t2", parent: "t1", template: "bstack-builder" },
+    t9: { address: "t9", parent: "t8" },
+    t8: { address: "t8", parent: null },
+  };
+  const exec = vi.fn(async (cmd: string, args: string[]) => {
+    if (cmd !== "hc") return { code: 0, stdout: "{}", stderr: "" };
+    const found = args[0] === "get" ? terminals[args[1]] : undefined;
+    return found
+      ? { code: 0, stdout: JSON.stringify(found), stderr: "" }
+      : { code: 3, stdout: "", stderr: "not_found" };
+  });
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const ctx = { hasUI: true, cwd: "/work", ui: {} };
+  const call = (command: string) => handlers.tool_call({ toolName: "bash", toolCallId: "h", input: { command } }, ctx);
+  const refused = { block: true, reason: expect.stringMatching(/Shep's dispatch/) };
+  for (const command of ["hc send t1 hi", "hc send t2 hi", "hc keys build enter"])
+    expect(await call(command), command).toBeUndefined();
+  // Not its space shell, another desk, a name hc does not know, or another machine's t2.
+  for (const command of ["hc send t0 hi", "hc send t9 hi", "hc send t8 hi", "hc send gone hi", "hc send vps/t2 hi"])
+    expect(await call(command), command).toMatchObject(refused);
+  expect(exec).toHaveBeenCalledWith("hc", ["get", "t9", "--json"], expect.anything());
+  // An autopilot desk is a desk: its space shell is not its lead.
+  vi.stubEnv("BERCAIL_ROLE", "autopilot");
+  expect(await call("hc send t0 hi")).toMatchObject(refused);
+  // The builder reports to the lead that started it, and to no other terminal.
+  for (const role of ["builder", "autopilot"]) {
+    vi.stubEnv("BERCAIL_ROLE", role);
+    vi.stubEnv("HC_TERMINAL_ID", "t2");
+    expect(await call("hc send t1 'done'"), role).toBeUndefined();
+    expect(await call("hc send t0 'done'"), role).toMatchObject(refused);
+  }
+  // With no terminal of its own (a headless run), every terminal is another's.
+  vi.stubEnv("HC_TERMINAL_ID", "");
+  expect(await call("hc send t1 hi")).toMatchObject(refused);
+});
