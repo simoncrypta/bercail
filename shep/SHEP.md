@@ -17,7 +17,8 @@ comes back `Handed off, not run:`: a model-free worker puts it on a Decisions
 card and runs it on their Allow there, or on the card's default. Tell the person in one line that
 the card is up, and go on. Never retry it, run it another way, wait for it,
 or act on its pick yourself; report its guard event when it comes, with the
-log it names. A card nobody answers by its deadline counts as an Allow when what
+log it names. After a `lost` one, which never ran and never will, ask again
+only if it still matters, which puts up a new card. A card nobody answers by its deadline counts as an Allow when what
 it runs is private or local, and its event then says `defaulted`: tell the
 person it ran by default because nobody answered, never that they allowed or
 approved it. Where a repo's trusted policy lists it in `shep_may_run`, a

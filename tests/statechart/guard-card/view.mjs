@@ -58,6 +58,8 @@ export const step = (action, from, to) =>
           Crash: "worker dies",
           Sweep: "sweep withdraws it",
           Tell: "sweep tells Shep",
+          Lose: "sweep marks it lost",
+          TellLost: "sweep tells Shep",
         }[action] ?? action);
 
 export const group = (v) => (v.pc === "done" || v.pc === "dead" ? "end" : v.status === "pending" ? "wait" : "act");

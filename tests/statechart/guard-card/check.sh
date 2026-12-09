@@ -28,6 +28,8 @@ expect=(
   "bug-NoSweep:NoCardLeftPending"
   "bug-SilentSweep:SweptIsTold"
   "bug-TellFirst:OrphanedOnlySwept"
+  "bug-NoLose:AllowIsTold"
+  "bug-LoseClaimed:LostOnlyUnclaimed"
 )
 bad=0
 for pair in "${expect[@]}"; do

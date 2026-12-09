@@ -707,6 +707,12 @@ test("a guard event is Shep's line from its fields alone, and a malformed one is
   expect(eventLine({ ...ev, outcome: "changed", exit: undefined, log: undefined, why: "head changed" })).toBe(
     "- The trail merge of lesentiel/41 you handed off acts on something that changed since it was asked, so nothing ran; ask again only if it still matters (head changed). Tell the person in one line. [event guard:0123456789ab] (worker guard-ask-0123456789ab)",
   );
+  // The sweep's fenced loss invites a new card; a worker's own failure does not.
+  const gone = { ...ev, exit: undefined, log: undefined, why: "hc no longer knew its worker" };
+  expect(eventLine({ ...gone, outcome: "lost" })).toBe(
+    "- The trail merge of lesentiel/41 you handed off never ran, and the ledger prevents it from running now; ask again only if it still matters (hc no longer knew its worker). Tell the person in one line. [event guard:0123456789ab] (worker guard-ask-0123456789ab)",
+  );
+  expect(eventLine({ ...gone, outcome: "failed" })).not.toMatch(/ask again/);
   // Any other command, by its words.
   expect(eventLine({ ...ev, operation: "command", target: "entire trail link 41 --branch b" })).toBe(
     "- The command entire trail link 41 --branch b you handed off ran on the person's Allow, exit 0; its output is in /state/bercail/guard-asks/0123456789ab.log. Tell the person in one line. [event guard:0123456789ab] (worker guard-ask-0123456789ab)",

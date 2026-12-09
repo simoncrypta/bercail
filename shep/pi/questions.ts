@@ -265,6 +265,9 @@ export interface Question extends QuestionSpec {
   policyTrusted?: { at: string; sha256: string };
   /** Present once a guard card's worker claimed its Allow, and only then. */
   guardClaim?: { at: string };
+  /** Shep's sweep found the worker of this guard card's Allow gone before it claimed it,
+   * with no guard event: it can no longer be claimed. Told once its event is written. */
+  guardLost?: { at: string; told?: true };
   /** A land card's chain, present from its first start reservation. */
   landing?: Landing;
 }
@@ -532,6 +535,7 @@ function question(value: unknown): asserts value is Question {
       "pushed",
       "policyTrusted",
       "guardClaim",
+      "guardLost",
       "landing",
     ]),
   ]);
@@ -549,6 +553,7 @@ function question(value: unknown): asserts value is Question {
     pushed,
     policyTrusted,
     guardClaim,
+    guardLost,
     landing,
     ...fields
   } = value;
@@ -664,6 +669,17 @@ function question(value: unknown): asserts value is Question {
       fail("only the person's Allow on a guard card, or its default, is claimed by its worker");
     shape(guardClaim, ["at"], "guardClaim");
     if (!Number.isFinite(Date.parse(guardClaim.at as string))) fail("invalid guard claim time");
+  }
+  if (guardLost !== undefined) {
+    if (
+      fields.kind !== "guard" ||
+      (answer as QuestionAnswer | undefined)?.choice !== "Allow" ||
+      guardClaim !== undefined
+    )
+      fail("only a guard card's Allow nobody claimed loses its worker");
+    shape(guardLost, ["at", ...optional(guardLost, ["told"])], "guardLost");
+    if (!when(guardLost.at) || (guardLost.told !== undefined && guardLost.told !== true))
+      fail("invalid guard loss: a time, and told true or absent");
   }
   if (fields.kind === "land" && answer !== undefined && answer.source !== PUSH_SOURCE)
     fail("a land card is answered on the panel only");
@@ -1366,15 +1382,17 @@ export class QuestionStore {
           ? "not this ticket's guard card"
           : q.guardClaim
             ? `its Allow was already claimed at ${q.guardClaim.at}`
-            : q.status !== "answered" || a?.choice !== "Allow" || (a.source !== PUSH_SOURCE && !defaulted)
-              ? "not the person's Allow on the panel"
-              : defaulted
-                ? !q.guard.defaults || Date.parse(a.at) < Date.parse(q.guard.expires)
-                  ? "a default on a card that did not say it defaults, or before its deadline"
-                  : undefined
-                : Date.parse(a.at) >= Date.parse(q.guard.expires)
-                  ? `picked after it expired at ${q.guard.expires}`
-                  : undefined;
+            : q.guardLost
+              ? `Shep's sweep found its worker gone at ${q.guardLost.at}: it does not run`
+              : q.status !== "answered" || a?.choice !== "Allow" || (a.source !== PUSH_SOURCE && !defaulted)
+                ? "not the person's Allow on the panel"
+                : defaulted
+                  ? !q.guard.defaults || Date.parse(a.at) < Date.parse(q.guard.expires)
+                    ? "a default on a card that did not say it defaults, or before its deadline"
+                    : undefined
+                  : Date.parse(a.at) >= Date.parse(q.guard.expires)
+                    ? `picked after it expired at ${q.guard.expires}`
+                    : undefined;
       if (reason) return { question: q, accepted: false, reason };
       q.guardClaim = { at: new Date().toISOString() };
       return { question: q, accepted: true };
@@ -1460,6 +1478,39 @@ export class QuestionStore {
         return { question: q, accepted: false, reason: `not a pending guard card: it is ${q.status}` };
       q.status = "withdrawn";
       q.withdrawal = { requestId: guardOrphanRequest(q.guard!.ticket), reason, at: new Date().toISOString() };
+      return { question: q, accepted: true };
+    }, true);
+  }
+
+  // Shep's sweep (guard-sweep.ts): a guard card's Allow nobody claimed, whose worker is gone
+  // with no guard event. Recorded before its event, so a worker hc lost track of cannot
+  // claim it after; told after (guardLostTold), from this record.
+  loseGuard(token: string): AnswerResult {
+    return this.locked((state) => {
+      const q = this.find(state, token);
+      const reason =
+        q.kind !== "guard" || q.answer?.choice !== "Allow"
+          ? `not a guard card's Allow: it is ${q.status}`
+          : q.guardClaim
+            ? `its Allow was claimed at ${q.guardClaim.at}: its worker tells what came of it`
+            : q.guardLost
+              ? `already lost at ${q.guardLost.at}`
+              : undefined;
+      if (reason) return { question: q, accepted: false, reason };
+      q.guardLost = { at: new Date().toISOString() };
+      return { question: q, accepted: true };
+    }, true);
+  }
+
+  // The loss is told: `publish` writes its guard event (or finds the worker's there), then
+  // told, under the lock: once, whoever else tries at the same time.
+  guardLostTold(token: string, publish: (q: Question) => void): AnswerResult {
+    return this.locked((state) => {
+      const q = this.find(state, token);
+      if (!q.guardLost) return { question: q, accepted: false, reason: "not a guard card the sweep found lost" };
+      if (q.guardLost.told) return { question: q, accepted: false, reason: "its loss was already told" };
+      publish(q);
+      q.guardLost.told = true;
       return { question: q, accepted: true };
     }, true);
   }
