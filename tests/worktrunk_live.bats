@@ -175,7 +175,6 @@ _project_hook() {
   local sib out
   (cd "$REPO" && wt switch --create feat --no-cd --no-hooks </dev/null >/dev/null 2>&1) || fail "wt switch failed"
   sib="$(handoff_worktree_of "$REPO" feat)"
-  # wt fails project: here, where it finds a user pre-start hook and no project one.
   out="$(handoff_setup_worktree "$REPO" "$sib" feat 1 master 2>&1)" || fail "setup failed: $out"
   [[ -f "$sib/node_modules/a/f" ]] || fail "node_modules was not copied"
 }

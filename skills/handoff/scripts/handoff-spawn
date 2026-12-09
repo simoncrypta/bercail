@@ -356,7 +356,8 @@ _handoff_state_paths() {
 # --format=json cannot say, and its hook then fails after the checkout exists.
 # $5: {{ base }} as wt switch --create gives it, empty for an existing branch,
 # where it gives none. A checkout with no project pre-start hook runs none:
-# wt fails a project: run that finds nothing to run.
+# wt before 0.84.0 fails a project: run that finds no project hook while a
+# user one is configured.
 handoff_setup_worktree() {
   local main="$1" sibling="$2" branch="$3" owned="$4" hook_base="$5" out made bwp path left="" rerun
   local -a vars=()
