@@ -330,7 +330,7 @@
     "source": "action:jdx/mise-action",
     "min": null,
     "why": null,
-    "known": "5.5.0",
+    "known": "5.6.0",
     "pinned_in": [".github/actions/setup/action.yml:jdx/mise-action"],
     "notes": null
   },
