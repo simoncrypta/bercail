@@ -1720,14 +1720,17 @@ function entirePath(words: string[]): string[] {
 
 // The same words as cobra reads them when each flag bercail does not know takes a
 // value: it eats the next word, so `entire --verbose status trail merge` runs
-// trail merge. undefined when that reading is no different.
+// trail merge. undefined when that reading is no different. agent-help's own flags
+// (--json, --help) take no value.
 function entireValueReading(words: string[]): string[] | undefined {
   const out = [words[0]];
   let eaten = false;
+  let named = false;
   for (let i = 1; i < words.length; i++) {
     const word = words[i];
     out.push(word);
-    if (word === "--") return eaten ? [...out, ...words.slice(i + 1)] : undefined;
+    if (word === "--" || (word === "agent-help" && !named)) return eaten ? [...out, ...words.slice(i + 1)] : undefined;
+    if (!word.startsWith("-")) named = true;
     if (entireValueFlags.has(word)) {
       if (i + 1 < words.length) out.push(words[++i]);
     } else if (/^(--[^=]+|-[^-=])$/.test(word) && i + 1 < words.length) {
@@ -1910,7 +1913,8 @@ function pluginScripts(words: string[]): string[] {
   return [call.flags.get("--test"), call.flags.get("--setup")].filter((script) => script !== undefined);
 }
 
-function entireKind(words: string[]): EntireKind | undefined {
+// hidden: a substitution's output, which is not in words, is among its arguments.
+function entireKind(words: string[], hidden = false): EntireKind | undefined {
   const plugin = pluginCall(words);
   if (plugin) return pluginCallKind(plugin);
   if (words[0] !== "entire") return undefined;
@@ -1918,8 +1922,13 @@ function entireKind(words: string[]): EntireKind | undefined {
   const [cmd, sub, third] = [entireAliases[path[0]] ?? path[0], path[1], path[2]];
   const flag = (...names: string[]) => words.some((w) => names.some((n) => w === n || w.startsWith(`${n}=`)));
   const among = (word: string | undefined, list: string) => word === undefined || list.split(" ").includes(word);
-  if (cmd === undefined || among(cmd, "status why blame search activity labs recap version agent-help help"))
-    return "read";
+  if (cmd === "agent-help" || cmd === undefined) {
+    // The name a substitution gives may be a plugin's, wherever it sits.
+    if (hidden) return "ask";
+    const name = agentHelpName(words);
+    return name === undefined || entireCommands.has(name) ? "read" : "ask";
+  }
+  if (among(cmd, "status why blame search activity labs recap version help")) return "read";
   // A trail's leaves wait for its approve and merge checks, below.
   if (cmd !== "trail" && readLeaf([cmd, ...path.slice(1)])) return "read";
   if (cmd === "plugin") return among(sub, "list info search doctor") ? "read" : "person";
@@ -1967,6 +1976,15 @@ const repoForms: [verb: string[], args: RegExp[], flags: Record<string, RegExp>]
     { "--role": /^(reader|writer|admin)$/ },
   ],
 ];
+
+// The name entire agent-help is given. For a name it lacks it runs an entire-<name> plugin
+// from PATH, even one written after -- (bercail-z6ru).
+function agentHelpName(words: string[]): string | undefined {
+  const [cmd, name] = entirePath(words);
+  if (cmd !== "agent-help") return undefined;
+  const end = words.indexOf("--");
+  return name ?? (end < 0 ? undefined : words[end + 1]);
+}
 
 // entire repo's help, or agent-help's: it runs, with a warning that says how a create gets
 // to the person (bercail-1uzz asks for one).
@@ -2059,10 +2077,12 @@ function decideEntire(
   if (kind === "write" || kind === "refresh") return allow;
   if (!input.hasUI) return entireListedRead(reading, input);
   // For a name it lacks, entire may run entire-<name> from PATH, --help or not (bercail-en6a).
-  const [name] = entirePath(reading);
+  // agent-help's own --help is its help, whatever name it has (bercail-z6ru).
+  const helpName = agentHelpName(reading);
+  const name = helpName ?? entirePath(reading)[0];
   if (reading[0] === "entire" && /^[a-z][a-z0-9-]*$/.test(name ?? "") && !entireCommands.has(name))
     return ask(
-      `Allow this entire command? bercail does not know ${name} as one of entire's commands, and for a name it lacks entire may run an entire-${name} plugin from PATH, even with --help. entire --help lists entire's commands.`,
+      `Allow this entire command? bercail does not know ${name} as one of entire's commands, and for a name it lacks entire may run an entire-${name} plugin from PATH${helpName ? "" : ", even with --help"}. entire --help lists entire's commands.`,
     );
   return ask("Allow this entire command? bercail does not know it to be read-only.");
 }
@@ -2085,13 +2105,14 @@ function decideTrailWrite(create: boolean, dir: string | undefined, input: Guard
 // runs only when entire agent-help, read in the wrapper, lists it as read-only.
 // Brain and Graph are plugins agent-help does not list.
 function entireListedRead(words: string[], input: GuardInput): GuardDecision {
-  if (words[0] !== "entire" || pluginCall(words)) return block(entireUnknown);
+  if (words[0] !== "entire" || pluginCall(words) || agentHelpName(words)) return block(entireUnknown);
   const [first, sub] = entirePath(words);
   const cmd = entireAliases[first] ?? first;
   const top = input.entireHelp?.[""];
   if (!top) return { action: "need-entire-help", command: "" };
   if (top.includes(cmd)) return warn(entireListed);
-  if (sub === undefined || !/^[a-z][a-z0-9-]*$/.test(cmd)) return block(entireUnknown);
+  // For a name it lacks, entire agent-help <name> runs an entire-<name> plugin.
+  if (sub === undefined || !entireCommands.has(cmd)) return block(entireUnknown);
   const subs = input.entireHelp?.[cmd];
   if (!subs) return { action: "need-entire-help", command: cmd };
   return subs.includes(sub) ? warn(entireListed) : block(entireUnknown);
@@ -3948,7 +3969,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     const literal =
       depth === 0 && staticArgs && !segment.subs.length && raw[0] === "entire" && words.length === raw.length;
     const written = depth === 0 && !segment.subs.length ? raw : undefined;
-    const kinds = readings.map((reading) => reading && entireKind(reading));
+    const kinds = readings.map((reading) => reading && entireKind(reading, segment.subs.length > 0));
     if (kinds[1] && !help) {
       kinds.forEach((kind, i) => {
         if (kind)

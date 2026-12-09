@@ -2822,6 +2822,26 @@ test("entire update asks and names the plugin it may run, with --help too", () =
     /does not know it to be read-only/,
   );
 });
+// bercail-z6ru: agent-help hands a name it lacks to an entire-<name> plugin, even after --.
+test("entire agent-help runs only for a name entire has, and names the plugin it may run otherwise", () => {
+  // agent-help's --json takes no value, so checkpoint is the name here.
+  for (const command of ["entire agent-help", "entire agent-help --json checkpoint list", "entire agent-help brain"])
+    allowed(command, at("judge", policies.default));
+  for (const command of ["entire agent-help frob", "entire agent-help --json frob", "entire agent-help -- frob"]) {
+    const got = decision(command, at("desk", policies.default));
+    assertEqual(got.action, "ask", `${command} → ${JSON.stringify(got)}`);
+    assertMatch(got.reason ?? "", /entire may run an entire-frob plugin from PATH\. /, command);
+    // Headless, it refuses without looking anything up.
+    blocked(command, at("headless", policies.loosest), /commands bercail knows/);
+  }
+  // A substitution's output may be the name.
+  for (const command of [
+    "entire agent-help $(echo frob)",
+    "entire agent-help $(echo frob) trail",
+    "entire $(echo frob)",
+  ])
+    asked(command, at("desk", policies.default));
+});
 // Roles the policy table leaves out: the builder sibling, background Shep
 // (BERCAIL_ROLE=shep-bg, tests/shep.bats), and Shep with nobody at its screen.
 const offTable: Record<string, GuardInput> = Object.fromEntries(
@@ -3126,7 +3146,8 @@ test("headless, an entire command bercail does not know runs with a warning when
   const input = { ...at("headless", policies.loosest), entireHelp: agentHelp };
   for (const command of ["entire digest --json", "entire checkpoint show 01M7", "entire cp show 01M7"])
     warned(command, input, /entire agent-help lists it as read-only/);
-  for (const command of ["entire checkpoint frob 01M7", "entire frob", "entire session adopt x"])
+  // entire agent-help frob would run an entire-frob plugin, so the wrapper does not look it up.
+  for (const command of ["entire checkpoint frob 01M7", "entire frob", "entire frob list", "entire session adopt x"])
     blocked(command, input, /entire commands bercail knows/);
   // Not looked up yet: the wrapper reads the top level, then the command's own list.
   assertDeepEqual(decision("entire digest", at("headless", policies.loosest)), {

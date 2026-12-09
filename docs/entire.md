@@ -161,7 +161,9 @@ On top of the repo's policy, for every role:
 - **Read:** status, why, search, `checkpoint list|explain` (not
   `--generate`), `trail show|list|help`, the findings list,
   `trail comment list|show`, `trail attachment list`, `brain memories
-  list|tree`, `agent-help`, and the leaves of your commands that only read:
+  list|tree`, `agent-help` alone or with a name entire, Brain or Graph has
+  (another name may run an `entire-<name>` plugin from PATH, so it is not a read),
+  and the leaves of your commands that only read:
   `repo view|list`, `repo grant|mirror|protection list`, `repo visibility get`,
   `org|project|service-account list|get`, `org|project grant list`,
   `org|project|repo invite list`, `org team list`, `org team member list`,
