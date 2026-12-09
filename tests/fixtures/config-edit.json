@@ -1,0 +1,92 @@
+{
+  "a quote and a # in the value, the comment kept": {
+    "text": "# Shared hard cases. ~/ is literal. # inside quotes is not a comment.\n\n[layout]\nreview = \"hunk\" # comment after\nauto_review = false\n\n[\"bstack\"]\nclaude = \"x\\\"y#z\"   # keeps the variant\ngpt = \"openai/gpt-6.1-sol:high\"\nfallback = [\"claude\", \"gpt\", \"grok\"]\n\n[shep]\ncompact_at = 250000\n\n[git]\n\"~/Work/a.b\" = \"gh\"\n\"esc\\tape\" = \"gt\"\n\n[policy.\"~/Work/a.b\"]\ncommit = \"allow\"\nrules = \"\"\"\nUse gh, never gt.\nSimon merges.\"\"\"\n\n[policy.\"hash#path\"]\npush = \"main\"\n"
+  },
+  "a comment right after its value": {
+    "text": "# Shared hard cases. ~/ is literal. # inside quotes is not a comment.\n\n[layout]\nreview = \"hunk\" # comment after\nauto_review = false\n\n[\"bstack\"]\nclaude = \"claude-bridge/claude-opus-5-5#high\"   # keeps the variant\ngpt = \"openai/gpt-6.1-sol:high\"\nfallback = [\"claude\", \"gpt\", \"grok\"]\n\n[shep]\ncompact_at = 1#no space\n\n[git]\n\"~/Work/a.b\" = \"gh\"\n\"esc\\tape\" = \"gt\"\n\n[policy.\"~/Work/a.b\"]\ncommit = \"allow\"\nrules = \"\"\"\nUse gh, never gt.\nSimon merges.\"\"\"\n\n[policy.\"hash#path\"]\npush = \"main\"\n"
+  },
+  "a quoted key": {
+    "text": "# Shared hard cases. ~/ is literal. # inside quotes is not a comment.\n\n[layout]\nreview = \"hunk\" # comment after\nauto_review = false\n\n[\"bstack\"]\nclaude = \"claude-bridge/claude-opus-5-5#high\"   # keeps the variant\ngpt = \"openai/gpt-6.1-sol:high\"\nfallback = [\"claude\", \"gpt\", \"grok\"]\n\n[shep]\ncompact_at = 250000\n\n[git]\n\"~/Work/a.b\" = \"gh\"\n\"esc\\tape\" = \"gt\"\n\"/Work/x y\" = \"entire\"\n\n[policy.\"~/Work/a.b\"]\ncommit = \"allow\"\nrules = \"\"\"\nUse gh, never gt.\nSimon merges.\"\"\"\n\n[policy.\"hash#path\"]\npush = \"main\"\n"
+  },
+  "after a multi-line value": {
+    "text": "# Shared hard cases. ~/ is literal. # inside quotes is not a comment.\n\n[layout]\nreview = \"hunk\" # comment after\nauto_review = false\n\n[\"bstack\"]\nclaude = \"claude-bridge/claude-opus-5-5#high\"   # keeps the variant\ngpt = \"openai/gpt-6.1-sol:high\"\nfallback = [\"claude\", \"gpt\", \"grok\"]\n\n[shep]\ncompact_at = 250000\n\n[git]\n\"~/Work/a.b\" = \"gh\"\n\"esc\\tape\" = \"gt\"\n\n[policy.\"~/Work/a.b\"]\ncommit = \"allow\"\nrules = \"\"\"\nUse gh, never gt.\nSimon merges.\"\"\"\npush = \"main\"\n\n[policy.\"hash#path\"]\npush = \"main\"\n"
+  },
+  "a new table": {
+    "text": "# Shared hard cases. ~/ is literal. # inside quotes is not a comment.\n\n[layout]\nreview = \"hunk\" # comment after\nauto_review = false\n\n[\"bstack\"]\nclaude = \"claude-bridge/claude-opus-5-5#high\"   # keeps the variant\ngpt = \"openai/gpt-6.1-sol:high\"\nfallback = [\"claude\", \"gpt\", \"grok\"]\n\n[shep]\ncompact_at = 250000\n\n[git]\n\"~/Work/a.b\" = \"gh\"\n\"esc\\tape\" = \"gt\"\n\n[policy.\"~/Work/a.b\"]\ncommit = \"allow\"\nrules = \"\"\"\nUse gh, never gt.\nSimon merges.\"\"\"\n\n[policy.\"hash#path\"]\npush = \"main\"\n\n[routine.deps]\nat = \"08:00\"\n"
+  },
+  "a backslash in a value": {
+    "text": "# Shared hard cases. ~/ is literal. # inside quotes is not a comment.\n\n[layout]\nreview = \"hunk\" # comment after\nauto_review = false\n\n[\"bstack\"]\nclaude = \"claude-bridge/claude-opus-5-5#high\"   # keeps the variant\ngpt = \"openai/gpt-6.1-sol:high\"\nfallback = [\"claude\", \"gpt\", \"grok\"]\neffort = \"C:\\\\x\"\n\n[shep]\ncompact_at = 250000\n\n[git]\n\"~/Work/a.b\" = \"gh\"\n\"esc\\tape\" = \"gt\"\n\n[policy.\"~/Work/a.b\"]\ncommit = \"allow\"\nrules = \"\"\"\nUse gh, never gt.\nSimon merges.\"\"\"\n\n[policy.\"hash#path\"]\npush = \"main\"\n"
+  },
+  "an array may be unset": {
+    "text": ""
+  },
+  "a table written twice": {
+    "error": "[shep] or its rollover appears twice in /cfg/config.toml; remove one by hand first"
+  },
+  "a value that cannot read back": {
+    "error": "could not change [bstack] lead alone in /cfg/config.toml; change it by hand"
+  },
+  "empty: a new table": {
+    "text": "[shep]\nrollover = true\n"
+  },
+  "empty: unset": {
+    "text": ""
+  },
+  "no newline: a new table": {
+    "text": "[layout]\nreview = \"hunk\"\n\n[shep]\nrollover = false\ncompact_at = 1\n\n[tests]\nslots = 2\n\n[herdr]\nbackend = \"x\"\n\n[routine.deps]\nat = \"08:00\"\n"
+  },
+  "no newline: far from the end": {
+    "text": "[layout]\nreview = \"tuicr\"\n\n[shep]\nrollover = false\ncompact_at = 1\n\n[tests]\nslots = 2\n\n[herdr]\nbackend = \"x\"\n"
+  },
+  "no newline: after the last key": {
+    "text": "[layout]\nreview = \"hunk\"\n\n[shep]\nrollover = false\ncompact_at = 1\n\n[tests]\nslots = 2\n\n[herdr]\nbackend = \"y\"\n"
+  },
+  "no newline: two changes by repeated lines": {
+    "text": "[layout]\nreview = \"y\"\n# a\n# a\n"
+  },
+  "crlf: comment and its \\r kept": {
+    "text": "[shep]\r\nrollover = true # c\r\ncompact_at = 1\r\n\r\n[layout]\r\nreview = \"hunk\"\r\n"
+  },
+  "crlf: no comment": {
+    "text": "[shep]\r\nrollover = false # c\r\ncompact_at = 2\n\r\n[layout]\r\nreview = \"hunk\"\r\n"
+  },
+  "a byte order mark": {
+    "text": "﻿[shep]\nrollover = true\n"
+  },
+  "a raw value": {
+    "text": "[layout]\nreview = \"tuicr\"\n"
+  },
+  "indent kept": {
+    "text": "[shep]\n  rollover = true # c\n"
+  },
+  "a header in a multi-line string is none": {
+    "text": "[policy.\"~/a\"]\nrules = \"\"\"\n[shep]\nrollover = 1\n\"\"\"\n\n[shep]\nrollover = true\n"
+  },
+  "after a line it cannot read": {
+    "text": "[shep]\nrollover = true\noops\ncompact_at = 1\n\n[layout]\nreview = \"x\"\n"
+  },
+  "unset empties the last table": {
+    "text": "[layout]\nreview = \"x\"\n"
+  },
+  "unset empties a middle table": {
+    "text": "[layout]\nreview = \"x\"\n\n[tests]\nslots = 1\n"
+  },
+  "unset keeps a table with a comment": {
+    "text": "[layout]\nreview = \"x\"\n\n[shep]\n# mine\n"
+  },
+  "unset keeps a table whose header has one": {
+    "text": "[layout]\nreview = \"x\"\n\n[shep] # mine\n"
+  },
+  "unset drops an empty table with no key": {
+    "text": "[layout]\nreview = \"x\"\n"
+  },
+  "-0 and a big number stay": {
+    "text": "[shep]\ncompact_at = -0\nkeep_recent = 12345678901234567890\n"
+  },
+  "a whole number goes in bare": {
+    "text": "[shep]\ncompact_at = -12\n"
+  },
+  "a leading 0 makes a string": {
+    "text": "[shep]\ncompact_at = \"012\"\n"
+  }
+}

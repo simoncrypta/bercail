@@ -257,7 +257,7 @@ withFlock("set waits for bash's flock on config.lock, and reads the file only on
     `#!/bin/sh\nprintf '%s %s\\n' "$*" "$(readlink /proc/self/fd/3)" >"${dir}/asked"\nexec ${FLOCK} "$@"\n`,
   );
   chmodSync(join(dir, "bin/flock"), 0o755);
-  // lib/config.sh's config_copy, holding the lock until its stdin closes.
+  // A writer as bash's config_copy was, holding the lock until its stdin closes.
   const holder = spawn("bash", ["-c", 'exec {fd}>>"$1"; flock -x "$fd"; echo held; read -r _', "_", lock], {
     stdio: ["pipe", "pipe", "inherit"],
   });
@@ -352,19 +352,17 @@ const PARITY: ReadonlyArray<readonly [string, string, ConfigChange]> = [
   ["a leading 0 makes a string", "[shep]\n", set("shep", "compact_at", "012")],
 ];
 
-// lib/config.sh's _config_edit on a copy, with its error on stderr.
-const BASH_EDIT =
-  'source lib/common.sh; source lib/toml.sh; source lib/config.sh; BERCAIL_USER_CONFIG=/cfg/config.toml; _config_edit "$@"';
+// What lib/config.sh's _config_edit at 5b0933c7, the last bash editor, made of each
+// row with BERCAIL_USER_CONFIG=/cfg/config.toml: its text, or its error.
+const BASH_EDITS = JSON.parse(readFileSync(join(ROOT, "tests/fixtures/config-edit.json"), "utf8")) as Record<
+  string,
+  unknown
+>;
 
 posixOnly("the edit is bash's _config_edit, text for text and error for error", () => {
-  const copy = join(dir, "copy.toml");
+  expect(Object.keys(BASH_EDITS)).toEqual(PARITY.map(([name]) => name));
   for (const [name, text, change] of PARITY) {
-    writeFileSync(copy, text);
-    const args = [copy, change.op, change.section, change.key, ...(change.op === "set" ? [change.value] : [])];
-    const bash = spawnSync("bash", ["-c", BASH_EDIT, "_", ...args], { cwd: ROOT, env: env(), encoding: "utf8" });
-    expect(editConfig(text, "/cfg/config.toml", change), name).toEqual(
-      bash.status === 0 ? { text: readFileSync(copy, "utf8") } : { error: bash.stderr.slice("error: ".length, -1) },
-    );
+    expect(editConfig(text, "/cfg/config.toml", change), name).toEqual(BASH_EDITS[name]);
   }
 });
 

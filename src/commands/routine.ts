@@ -1,0 +1,114 @@
+// bercail routine enable and disable (lib/routine.sh's, before the port): a
+// routine's entry in config.toml, put in or taken out in one edit through
+// config set's (editConfigFile). bin/bercail passes the words after --; the
+// other routine verbs are still bash's.
+import { Effect } from "effect";
+import { Argument, Command } from "effect/cli";
+import { json } from "../platform/config.ts";
+import type { ConfigChange } from "../platform/configEdit.ts";
+import { editConfig } from "../platform/configEdit.ts";
+import { records } from "../platform/toml.ts";
+import { ROUTINE_BUILTINS, routineEntries } from "../routines.ts";
+import { die, editConfigFile, flags } from "./config.ts";
+
+const usage = die(
+  "usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start",
+);
+
+// The schedule docs/routines.md gives each built-in, which enable sets when it is given none.
+const BUILTIN_AT = new Map([
+  ["cleanup", "07:30"],
+  ["deps", "08:00"],
+  ["mistakes", "Mon 08:00"],
+  ["rules", "12:30"],
+]);
+const BUILTIN_EVERY = new Map([["issues", "4h"]]);
+
+// _routine_label: the name as config.toml writes it.
+const label = (name: string) => (/^[A-Za-z0-9_-]+$/.test(name) ? name : json(name));
+
+// jq's truthiness: a key that is there and not false (routineEntries reads false as null).
+const given = (v: unknown) => v !== null && v !== undefined;
+
+const entryOf = (text: string, name: string) => routineEntries(records(text)).find((entry) => entry.name === name);
+
+// Each change in turn, stopping at the first error.
+const apply = (text: string, file: string, changes: ReadonlyArray<ConfigChange>) =>
+  changes.reduce<ReturnType<typeof editConfig>>(
+    (edit, change) => ("error" in edit ? edit : editConfig(edit.text, file, change)),
+    { text },
+  );
+
+const words = Argument.String("word").pipe(Argument.variadic());
+
+// enable NAME [--at WHEN]: a built-in runs itself unless it runs something
+// already. --at replaces its schedule, every too; with none, it keeps its own or
+// takes the built-in's.
+const enable = Command.make("enable", { words }, ({ words }) =>
+  Effect.gen(function* () {
+    const parsed = flags(words);
+    const [name, at, when] = parsed?.args ?? [];
+    const withAt = parsed?.args.length === 3 && at === "--at" && when !== "";
+    if (!parsed || name === undefined || (parsed.args.length !== 1 && !withAt)) {
+      return yield* usage;
+    }
+    const section = `routine.${label(name)}`;
+    const set = (key: string, value: string): ConfigChange => ({ op: "set", section, key, value });
+    yield* editConfigFile(parsed, `[${section}]`, (text, file) => {
+      const entry = entryOf(text, name);
+      const changes: Array<ConfigChange> = [];
+      if (!given(entry?.run) && !given(entry?.command)) {
+        if (!ROUTINE_BUILTINS.includes(name)) {
+          return {
+            error: `no built-in ${name} (lib/routine/<name>.sh); declare [routine.${name}] with its command by hand (docs/routines.md)`,
+          };
+        }
+        changes.push(set("run", name));
+      }
+      if (withAt && when !== undefined) {
+        changes.push({ op: "unset", section, key: "every" }, set("at", when));
+      } else if (!given(entry?.at) && !given(entry?.every)) {
+        const every = BUILTIN_EVERY.get(name);
+        changes.push(every === undefined ? set("at", BUILTIN_AT.get(name) ?? "") : set("every", every));
+      }
+      const edit = apply(text, file, changes);
+      const errors = "text" in edit ? (entryOf(edit.text, name)?.errors ?? []) : [];
+      // Without the line breaks that end them, as bash's $( ) read them.
+      const said = errors.join("; ").replace(/\n+$/, "");
+      return errors.length > 0 ? { error: `routine ${label(name)}: ${said}` } : edit;
+    });
+  }),
+).pipe(Command.withDescription("Declare a built-in routine in config.toml: <name> [--at <when>] [--dry-run]"));
+
+// disable NAME: take its entry out; its state stays, so enable brings it back
+// where it was. Your own command lives only in the entry, so that one stays, as
+// does an issues routine's own source command.
+const disable = Command.make("disable", { words }, ({ words }) =>
+  Effect.gen(function* () {
+    const parsed = flags(words);
+    const [name] = parsed?.args ?? [];
+    if (!parsed || name === undefined || parsed.args.length !== 1) {
+      return yield* usage;
+    }
+    const section = `routine.${label(name)}`;
+    yield* editConfigFile(parsed, `[${section}]`, (text, file) => {
+      const entry = entryOf(text, name);
+      if (given(entry?.command) || given(entry?.source_command)) {
+        return {
+          error: `routine ${label(name)} runs your own command, which only its entry holds; bercail routine pause ${name} stops it, or remove [routine.${name}] by hand`,
+        };
+      }
+      const keys = ["run", "at", "every", "repo", "label", "source"];
+      return apply(
+        text,
+        file,
+        keys.map((key) => ({ op: "unset", section, key })),
+      );
+    });
+  }),
+).pipe(Command.withDescription("Take a routine's entry out of config.toml: <name> [--dry-run]"));
+
+export const routineCommand = Command.make("routine", {}, () => usage).pipe(
+  Command.withDescription("bercail's routines: enable and disable"),
+  Command.withSubcommands([enable, disable]),
+);

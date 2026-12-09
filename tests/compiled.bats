@@ -52,6 +52,17 @@ script_at() {
   [[ "$output" == "compiled config" ]] || fail "$output"
 }
 
+@test "routine enable and disable reach the compiled bercail with their words after --; its other verbs stay in bash" {
+  compiled_at "$TREE/libexec/bercail"
+  run bercail routine enable --dry-run deps --at 08:00
+  [[ "$status" -eq 0 && "$output" == "compiled routine enable -- --dry-run deps --at 08:00" ]] || fail "$output"
+  run bercail routine disable --help
+  [[ "$output" == "compiled routine disable -- --help" ]] || fail "$output"
+  cp -RL "$ROOT/lib/." "$TREE/lib/"
+  run bercail routine enabled deps
+  [[ "$status" -eq 1 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"
+}
+
 @test "version without a compiled bercail names the releases that have one" {
   run bercail version
   [[ "$status" -eq 1 ]] || fail "$output"

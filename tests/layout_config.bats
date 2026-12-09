@@ -204,22 +204,6 @@ EOF
   [[ -L "$cfg" && "$(stat -c %a "$real")" == 600 ]] || fail "the link or its mode changed"
 }
 
-@test "with no terminal and no card, routine enable and disable write nothing, as from an agent's shell" {
-  local out rc args cfg="$BERCAIL_USER_CONFIG"
-  mkdir -p "$BERCAIL_CONFIG_DIR"
-  printf '[shep]\nrollover = false\n\n[routine.deps]\nrun = "deps"\nat = "08:00"\n' >"$cfg"
-  cp "$cfg" "$BATS_TEST_TMPDIR/before"
-  for args in "routine enable mistakes" "routine disable deps"; do
-    rc=0
-    # shellcheck disable=SC2086 # the words of each command
-    out="$(bash "$ROOT/bin/bercail" $args </dev/null 2>&1)" || rc=$?
-    [[ "$rc" -eq 1 && "$out" == *"only from their terminal or on Shep's Decisions card"* ]] || fail "$args: rc=$rc out=$out"
-    diff "$BATS_TEST_TMPDIR/before" "$cfg" || fail "$args wrote"
-    # shellcheck disable=SC2086
-    bash "$ROOT/bin/bercail" $args --dry-run </dev/null >/dev/null || fail "$args --dry-run needs no terminal"
-  done
-}
-
 @test "a command bercail does not know prints the commands as bercail help lists them, each dispatched command among them" {
   local out help rc=0 cmd line
   out="$(bash "$ROOT/bin/bercail" nope 2>&1 >/dev/null)" || rc=$?

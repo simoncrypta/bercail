@@ -107,64 +107,17 @@ hold() {
   rm "$Q/$1.hold"
 }
 
-@test "routine enable declares a built-in at its documented schedule in one write, --at replaces its schedule, and disable takes the entry out" {
-  need node # config get is compiled
+@test "routine enable and disable reach the compiled bercail: no terminal writes nothing, a terminal writes the entry and takes it out" {
+  need node # enable and disable are compiled (tests/routine_enable.test.ts holds their cases)
   local out rc=0
-  printf '[shep]\ncompact_at = 1\n' >"$CONFIG"
-  routine enable mistakes >/dev/null
-  [[ "$(cat "$CONFIG")" == $'[shep]\ncompact_at = 1\n\n[routine.mistakes]\nrun = "mistakes"\nat = "Mon 08:00"' ]] || fail "its documented schedule: $(cat "$CONFIG")"
-  printf '[routine.deps]\nrun = "deps"\nevery = "4h"\n' >>"$CONFIG"
-  routine enable deps >/dev/null
-  [[ "$("$ROOT/bin/bercail" config get routine.deps every)" == '4h' ]] || fail "the schedule it has stays: $("$ROOT/bin/bercail" config get routine.deps every)"
-  out="$(routine enable deps --at 08:00)"
-  [[ "$out" == *$'\n-every = "4h"\n+at = "08:00"'* ]] || fail "one diff: $out"
-  out="$(routine enable deps --at 25:00 2>&1)" || rc=$?
-  [[ "$rc" -eq 1 && "$out" == *"at must be HH:MM"* ]] || fail "a bad time: rc=$rc out=$out"
-  [[ "$("$ROOT/bin/bercail" config get routine.deps at)" == '08:00' ]] || fail "a bad time writes nothing: $("$ROOT/bin/bercail" config get routine.deps at)"
-  routine disable mistakes >/dev/null
-  routine disable deps --dry-run >/dev/null
-  [[ "$(routine list)" == *deps* && "$(routine list)" != *mistakes* ]] || fail "list: $(routine list)"
+  out="$("$ROOT/bin/bercail" routine enable deps </dev/null 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"this has no terminal; nothing written"* ]] || fail "no terminal: rc=$rc out=$out"
+  [[ ! -s "$CONFIG" ]] || fail "with no terminal it wrote: $(cat "$CONFIG")"
+  out="$(routine enable deps)"
+  [[ "$out" == *$'\n+at = "08:00"'* ]] || fail "enable: $out"
+  [[ "$(cat "$CONFIG")" == $'[routine.deps]\nrun = "deps"\nat = "08:00"' ]] || fail "enable wrote: $(cat "$CONFIG")"
   routine disable deps >/dev/null
-  [[ "$(cat "$CONFIG")" == $'[shep]\ncompact_at = 1' ]] || fail "both entries gone: $(cat "$CONFIG")"
-  # Every built-in has the schedule enable gives it.
-  for name in "$ROOT"/lib/routine/*.sh; do
-    name="${name##*/}"
-    routine enable "${name%.sh}" --dry-run >/dev/null || fail "no schedule for the ${name%.sh} built-in"
-  done
-}
-
-@test "routine enable takes no name that is not a built-in nor declared, and disable leaves your own command, which only its entry holds" {
-  need node # config get is compiled
-  local out rc=0
-  declare_routine mine
-  cp "$CONFIG" "$BATS_TEST_TMPDIR/before"
-  out="$(routine enable nope 2>&1)" || rc=$?
-  [[ "$rc" -eq 1 && "$out" == *"no built-in nope"* ]] || fail "enable: rc=$rc out=$out"
-  rc=0
-  out="$(routine disable mine 2>&1)" || rc=$?
-  [[ "$rc" -eq 1 && "$out" == *"bercail routine pause mine stops it"* ]] || fail "disable: rc=$rc out=$out"
-  diff "$BATS_TEST_TMPDIR/before" "$CONFIG" || fail "changed"
-  routine enable mine --at 07:00 >/dev/null
-  [[ "$("$ROOT/bin/bercail" config get routine.mine at)" == '07:00' ]] || fail "your own routine takes a schedule: $("$ROOT/bin/bercail" config get routine.mine at)"
-}
-
-@test "routine enable issues runs it every 4h, and disable keeps an entry whose source command only it holds" {
-  local out rc=0
-  routine enable issues >/dev/null
-  [[ "$(cat "$CONFIG")" == $'[routine.issues]\nrun = "issues"\nevery = "4h"' ]] || fail "every 4h: $(cat "$CONFIG")"
-  out="$(routine enable issues --at 09:00)"
-  [[ "$out" == *$'\n-every = "4h"\n+at = "09:00"'* ]] || fail "--at replaces it: $out"
-  printf 'repo = "~/src/a"\nlabel = "night"\nsource = "beads"\n' >>"$CONFIG"
-  routine disable issues >/dev/null
-  [[ "$(cat "$CONFIG")" == "" ]] || fail "the whole entry goes: $(cat "$CONFIG")"
-  printf '[routine.issues]\nrun = "issues"\nsource = "command"\nsource_command = ["~/bin/issues", "--json"]\n' >"$CONFIG"
-  routine enable issues >/dev/null
-  [[ "$(cat "$CONFIG")" == $'[routine.issues]\nrun = "issues"\nsource = "command"\nsource_command = ["~/bin/issues", "--json"]\nevery = "4h"' ]] \
-    || fail "enable keeps the source command: $(cat "$CONFIG")"
-  cp "$CONFIG" "$BATS_TEST_TMPDIR/before"
-  out="$(routine disable issues 2>&1)" || rc=$?
-  [[ "$rc" -eq 1 && "$out" == *"bercail routine pause issues stops it"* ]] || fail "disable: rc=$rc out=$out"
-  diff "$BATS_TEST_TMPDIR/before" "$CONFIG" || fail "changed"
+  [[ ! -s "$CONFIG" ]] || fail "disable left: $(cat "$CONFIG")"
 }
 
 @test "an issues routine reads its repo, label and source, beads by default, and a source command as its list" {

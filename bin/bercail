@@ -258,10 +258,15 @@ main() {
       cmd_review_pr "$@"
       ;;
     routine)
-      load_libs
-      # shellcheck source=/dev/null
-      source "$(find_lib_dir)/routine.sh"
-      cmd_routine "$@"
+      # enable and disable are compiled (src/commands/routine.ts), their words after --.
+      if [[ "${1:-}" == enable || "${1:-}" == disable ]]; then
+        compiled routine "$1" -- "${@:2}"
+      else
+        load_libs
+        # shellcheck source=/dev/null
+        source "$(find_lib_dir)/routine.sh"
+        cmd_routine "$@"
+      fi
       ;;
     cleanup)
       load_libs

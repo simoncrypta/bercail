@@ -1,5 +1,7 @@
-// lib/config.sh's _config_edit: set or unset one key of config.toml's text, line
-// for line as bash's awk rewrites it. No I/O: the caller reads and writes.
+// bash's _config_edit, and the _config_* helpers named below, that lib/config.sh
+// had through 5b0933c7 (tests/fixtures/config-edit.json holds what it made): set or
+// unset one key of config.toml's text, line for line as its awk rewrote it. No
+// I/O: the caller reads and writes.
 import { json, knownKeys, tableName } from "./config.ts";
 import type { TomlRecord } from "./toml.ts";
 import { get, records, section, tables } from "./toml.ts";

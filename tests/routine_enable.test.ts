@@ -1,0 +1,242 @@
+// bercail routine enable and disable (src/commands/routine.ts): a routine's
+// entry put in or taken out of config.toml in one edit, through config set's
+// read, diff, card and terminal checks. In process with TestConsole and a
+// private HOME, as tests/config_set.test.ts runs config set.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { NodeServices } from "@effect/platform-node";
+import { afterEach, beforeEach, expect, it } from "@effect/vitest";
+import { ConfigProvider, Effect, Exit, Layer } from "effect";
+import { Command } from "effect/cli";
+import { TestConsole } from "effect/testing";
+import manifest from "../manifest.json" with { type: "json" };
+import { bercail } from "../src/cli.ts";
+import { Terminal } from "../src/commands/config.ts";
+import { platformLayer } from "../src/platform/layer.ts";
+
+const ROOT = join(import.meta.dirname, "..");
+// As tests/config_set.test.ts: the paths are POSIX, and a card's write takes util-linux's flock.
+const posixOnly = it.skipIf(process.platform === "win32");
+const FLOCK = spawnSync("sh", ["-c", "command -v flock"], { encoding: "utf8" }).stdout?.trim() ?? "";
+const withFlock = it.skipIf(process.platform !== "linux" || FLOCK === "");
+const USAGE =
+  "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start\n";
+
+let dir: string;
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "routine-enable-")));
+  mkdirSync(join(dir, ".config/bercail"), { recursive: true });
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const configFile = () => join(dir, ".config/bercail/config.toml");
+const read = () => readFileSync(configFile(), "utf8");
+const write = (text: string) => writeFileSync(configFile(), text);
+
+// The compiled command in this process, its words after -- as bin/bercail passes
+// them; TERMINAL stands for stdin being one. Never the desk's HC_*, BERCAIL_* or HOME.
+const routine = (words: ReadonlyArray<string>, terminal: boolean) =>
+  Effect.gen(function* () {
+    const [verb = "", ...rest] = words;
+    const exit = yield* Effect.exit(
+      Command.runWith(bercail, { version: manifest.version })(["routine", verb, "--", ...rest]),
+    );
+    const text = (lines: ReadonlyArray<unknown>) => lines.map((line) => `${String(line)}\n`).join("");
+    return {
+      stdout: text(yield* TestConsole.logLines),
+      stderr: text(yield* TestConsole.errorLines),
+      ok: Exit.isSuccess(exit),
+    };
+  }).pipe(
+    Effect.provideService(Terminal, terminal),
+    Effect.provide(
+      platformLayer({ os: "linux", target: "linux-x64" }).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, TestConsole.layer)),
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: { PATH: `${dirname(process.execPath)}:${process.env.PATH}`, HOME: dir, TMPDIR: dir },
+            }),
+          ),
+        ),
+      ),
+    ),
+    Effect.runPromise,
+  );
+const fromTerminal = (...words: Array<string>) => routine(words, true);
+const noTerminal = (...words: Array<string>) => routine(words, false);
+
+posixOnly(
+  "enable declares a built-in at its documented schedule in one write, --at replaces its schedule, and disable takes the entry out",
+  async () => {
+    write("[shep]\ncompact_at = 1\n");
+    expect((await fromTerminal("enable", "mistakes")).ok).toBe(true);
+    expect(read(), "its documented schedule").toBe(
+      '[shep]\ncompact_at = 1\n\n[routine.mistakes]\nrun = "mistakes"\nat = "Mon 08:00"\n',
+    );
+    write(`${read()}[routine.deps]\nrun = "deps"\nevery = "4h"\n`);
+    const kept = read();
+    expect((await fromTerminal("enable", "deps")).stdout, "the schedule it has stays").toBe(
+      `unchanged: ${configFile()}\n`,
+    );
+    expect(read()).toBe(kept);
+    expect((await fromTerminal("enable", "deps", "--at", "08:00")).stdout, "one diff").toContain(
+      '\n-every = "4h"\n+at = "08:00"\n',
+    );
+    const bad = await fromTerminal("enable", "deps", "--at", "25:00");
+    expect(bad.ok).toBe(false);
+    expect(bad.stderr).toBe("error: routine deps: at must be HH:MM, or a day and HH:MM such as Mon 08:00, not 25:00\n");
+    expect(read(), "a bad time writes nothing").toContain('[routine.deps]\nrun = "deps"\nat = "08:00"\n');
+    // Bash's $( ) dropped the line breaks that end the errors.
+    const kept2 = read();
+    write(`${kept2}[routine.rules]\nrun = "rules"\nat = "x\\n\\n"\n`);
+    expect((await fromTerminal("enable", "rules")).stderr, "a value ending in line breaks").toBe(
+      "error: routine rules: at must be HH:MM, or a day and HH:MM such as Mon 08:00, not x\n",
+    );
+    write(kept2);
+    await fromTerminal("disable", "mistakes");
+    expect(read(), "mistakes went, deps stays").toBe(
+      '[shep]\ncompact_at = 1\n\n[routine.deps]\nrun = "deps"\nat = "08:00"\n',
+    );
+    expect((await fromTerminal("disable", "deps", "--dry-run")).ok).toBe(true);
+    expect(read(), "a dry run writes nothing").toContain("[routine.deps]");
+    await fromTerminal("disable", "deps");
+    expect(read(), "both entries gone").toBe("[shep]\ncompact_at = 1\n");
+    // Every built-in has the schedule enable gives it.
+    for (const name of readdirSync(join(ROOT, "lib/routine")).flatMap(
+      (file) => /^(.*)\.sh$/.exec(file)?.slice(1) ?? [],
+    )) {
+      expect((await noTerminal("enable", name, "--dry-run")).stdout, name).toMatch(/\n\+(at|every) = "/);
+    }
+  },
+);
+
+posixOnly(
+  "enable takes no name that is not a built-in nor declared, and disable leaves your own command, which only its entry holds",
+  async () => {
+    const text = '[routine.mine]\ncommand = ["/bin/true", "mine"]\nevery = "4h"\n';
+    write(text);
+    expect(await fromTerminal("enable", "nope")).toEqual({
+      stdout: "",
+      stderr:
+        "error: no built-in nope (lib/routine/<name>.sh); declare [routine.nope] with its command by hand (docs/routines.md)\n",
+      ok: false,
+    });
+    expect(await fromTerminal("disable", "mine")).toEqual({
+      stdout: "",
+      stderr:
+        "error: routine mine runs your own command, which only its entry holds; bercail routine pause mine stops it, or remove [routine.mine] by hand\n",
+      ok: false,
+    });
+    expect(read(), "a refusal changed the file").toBe(text);
+    expect((await fromTerminal("enable", "mine", "--at", "07:00")).ok).toBe(true);
+    expect(read(), "your own routine takes a schedule").toBe(
+      '[routine.mine]\ncommand = ["/bin/true", "mine"]\nat = "07:00"\n',
+    );
+  },
+);
+
+posixOnly("enable issues runs it every 4h, and disable keeps an entry whose source command only it holds", async () => {
+  write("");
+  await fromTerminal("enable", "issues");
+  expect(read(), "every 4h").toBe('[routine.issues]\nrun = "issues"\nevery = "4h"\n');
+  expect((await fromTerminal("enable", "issues", "--at", "09:00")).stdout, "--at replaces it").toContain(
+    '\n-every = "4h"\n+at = "09:00"\n',
+  );
+  write(`${read()}repo = "~/src/a"\nlabel = "night"\nsource = "beads"\n`);
+  await fromTerminal("disable", "issues");
+  expect(read(), "the whole entry goes").toBe("");
+  const own = '[routine.issues]\nrun = "issues"\nsource = "command"\nsource_command = ["~/bin/issues", "--json"]\n';
+  write(own);
+  await fromTerminal("enable", "issues");
+  expect(read(), "enable keeps the source command").toBe(`${own}every = "4h"\n`);
+  const disable = await fromTerminal("disable", "issues");
+  expect(disable.ok).toBe(false);
+  expect(disable.stderr).toContain("bercail routine pause issues stops it");
+  expect(read()).toBe(`${own}every = "4h"\n`);
+});
+
+posixOnly(
+  "with no terminal and no card, enable and disable print the diff and write nothing, as from an agent's shell",
+  async () => {
+    const text = '[shep]\nrollover = false\n\n[routine.deps]\nrun = "deps"\nat = "08:00"\n';
+    write(text);
+    for (const words of [
+      ["enable", "mistakes"],
+      ["disable", "deps"],
+    ]) {
+      const run = await noTerminal(...words);
+      expect(run.ok, words.join(" ")).toBe(false);
+      expect(run.stdout, words.join(" ")).toMatch(/^--- /);
+      expect(run.stderr).toContain("only from their terminal or on Shep's Decisions card");
+      expect(read(), `${words.join(" ")} wrote`).toBe(text);
+      expect((await noTerminal(...words, "--dry-run")).ok, `${words.join(" ")} --dry-run needs no terminal`).toBe(true);
+    }
+  },
+);
+
+withFlock("enable --expect writes only the edit its card showed, and never over a change made since", async () => {
+  write("[shep]\nrollover = false\n");
+  // The hash a card's worker passes (guard.ts pinConfigEdit): of the lines a dry run adds and removes.
+  const card = async () => {
+    const { stdout } = await noTerminal("enable", "deps", "--dry-run");
+    const shown = stdout
+      .split("\n")
+      .filter((line) => /^[-+]/.test(line))
+      .join("\n");
+    return createHash("sha256").update(shown).digest("hex");
+  };
+  const hash = await card();
+  // The person declares it since, as a card's edit would not.
+  const theirs = '[shep]\nrollover = false\n\n[routine.deps]\nrun = "deps"\n';
+  write(theirs);
+  const stale = await noTerminal("enable", "deps", "--expect", hash);
+  expect(stale.stderr).toMatch(/^error: .* changed since its card: this edit is now --- .*; nothing written\n$/s);
+  expect(read(), "a stale card wrote").toBe(theirs);
+  const run = await noTerminal("enable", "deps", "--expect", await card());
+  expect(run.ok, run.stderr).toBe(true);
+  expect(read()).toBe(`${theirs}at = "08:00"\n`);
+});
+
+posixOnly(
+  "enable and disable take their name, --at with a time, --dry-run anywhere and --expect only last",
+  async () => {
+    write("");
+    const hash = "0".repeat(64);
+    for (const words of [
+      ["enable"],
+      ["enable", "deps", "x"],
+      ["enable", "deps", "--at"],
+      ["enable", "deps", "--at", ""],
+      ["enable", "deps", "--expect", hash, "--dry-run"],
+      ["enable", "deps", "--expect", "nothex"],
+      ["enable", "--expect", hash, "deps"],
+      ["disable"],
+      ["disable", "deps", "x"],
+      ["disable", "deps", "--at", "08:00"],
+    ]) {
+      expect(await noTerminal(...words), words.join(" ")).toEqual({ stdout: "", stderr: USAGE, ok: false });
+    }
+    expect((await noTerminal("enable", "--dry-run", "deps", "--at", "09:00")).stdout).toContain('+at = "09:00"\n');
+    expect(read(), "a usage error or a dry run wrote").toBe("");
+  },
+);
+
+posixOnly("a name config.toml quotes is written and named quoted, and its errors say so", async () => {
+  write('[routine."a.b"]\ncommand = ["x"]\nat = "08:00"\n');
+  expect((await fromTerminal("enable", "a b")).stderr).toBe(
+    "error: no built-in a b (lib/routine/<name>.sh); declare [routine.a b] with its command by hand (docs/routines.md)\n",
+  );
+  expect((await fromTerminal("enable", "a.b", "--at", "09:00")).stderr).toBe(
+    'error: routine "a.b": a name is letters, digits, - and _, at most 64 of them\n',
+  );
+  expect((await fromTerminal("disable", "a.b")).stderr).toBe(
+    'error: routine "a.b" runs your own command, which only its entry holds; bercail routine pause a.b stops it, or remove [routine.a.b] by hand\n',
+  );
+  write('[shep]\nrollover = true\n\n[routine."x y"]\nrun = "deps"\nat = "08:00"\n');
+  await fromTerminal("disable", "x y");
+  expect(read(), "its quoted table goes").toBe("[shep]\nrollover = true\n");
+});

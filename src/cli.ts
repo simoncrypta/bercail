@@ -4,6 +4,7 @@ import { doctor } from "./commands/doctor.ts";
 import { install } from "./commands/install.ts";
 import { jobCommand } from "./commands/job.ts";
 import { notifyCommand } from "./commands/notify.ts";
+import { routineCommand } from "./commands/routine.ts";
 import { shepCommand } from "./commands/shep.ts";
 import { siblingCommand } from "./commands/sibling.ts";
 import { version } from "./commands/version.ts";
@@ -18,6 +19,7 @@ export const bercail = Command.make("bercail").pipe(
     configCommand,
     jobCommand,
     notifyCommand,
+    routineCommand,
     shepCommand,
     siblingCommand,
   ]),
