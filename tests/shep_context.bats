@@ -246,6 +246,22 @@ desk t9 is blocked; its screen ends with:"
   grep -qx 'no report yet (5 comments; bd comments app-1)' <<<"$out" || fail "another agent's comment taken for the report: $out"
 }
 
+@test "shep brief reads a comment list and a handoff record larger than one argument may be" {
+  local out
+  brief_fixture
+  # Linux caps one argument at 32 pages (128 KiB): 200 comments of 1000 characters are past
+  # it, and so is a handoff record with a 140000-character field.
+  jq -c '.note = ("x" * 140000)' "$RECORDS" >"$BATS_TEST_TMPDIR/r.jsonl"
+  mv "$BATS_TEST_TMPDIR/r.jsonl" "$RECORDS"
+  jq -n '[range(200) | {author: "Desk", created_at: "2026-11-10T11:30:00Z", text: "note \(.) \("x" * 1000)"}]
+    + [{author: "desk t9", created_at: "2026-11-10T12:00:00Z", text: "LAST-REPORT"}]' \
+    >"$HOME/Work/app/.beads/fake/app-1.comments.json"
+  out="$(shep brief app-1 2>&1)" || fail "brief: $out"
+  grep -qx 'desk t9 blocked · space Login_App (sp1) · branch login · worktree ~/Work/app.login' <<<"$out" || fail "desk line: $out"
+  grep -qx 'latest report: comment 201 of 201, desk t9 at 2026-11-10 12:00 (11 characters):' <<<"$out" || fail "report head: $out"
+  [[ "$(tail -n 1 <<<"$out")" == LAST-REPORT ]] || fail "not the last report: $out"
+}
+
 @test "shep brief: no desk or report, a desk that is gone, and an issue no known repo has" {
   local out
   repo app

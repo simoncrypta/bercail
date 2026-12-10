@@ -359,8 +359,8 @@ shep_brief() {
     repo="$(jq -r '.[0] // ""' <<<"$hints")"
   fi
   rec="$(jq -c --arg id "$issue" --arg repo "$repo" '.[($repo + "\u001f" + $id)] // null' <<<"$records")"
-  desk="$(jq -c --arg id "$issue" --arg repo "$repo" --argjson rec "$rec" '
-    map(select(.repo == $repo)) | (map(select(.issue == $id)) | first) // (if $rec.desk then map(select(.address == $rec.desk and (.issue // $id) == $id)) | first else null end)' <<<"$desks")"
+  desk="$(printf '%s\n' "$rec" "$desks" | jq -nc --arg id "$issue" --arg repo "$repo" 'input as $rec | input
+    | map(select(.repo == $repo)) | (map(select(.issue == $id)) | first) // (if $rec.desk then map(select(.address == $rec.desk and (.issue // $id) == $id)) | first else null end)')"
   # Unambiguous hints are convenience, never a cross-repo ownership transfer.
   if [[ -n "$repo" ]]; then
     main="$(_shep_main_of "$repo")" || { _shep_err "$repo is not a git checkout"; return 1; }
@@ -401,15 +401,16 @@ shep_brief() {
   if [[ "$(jq -r '.state // empty' <<<"$desk")" == blocked ]]; then
     screen="$(_shep_screen_tail "$(jq -r .address <<<"$desk")")"
   fi
-  worktree="$(jq -r '$rec.path // .cwd // empty' --argjson rec "$rec" <<<"${desk:-null}")"
+  worktree="$(printf '%s\n' "$rec" "${desk:-null}" | jq -nr 'input as $rec | input | $rec.path // .cwd // empty')"
   if [[ -n "$worktree" && -d "$worktree" ]] && change="$(desc_change "$worktree" 2>/dev/null)" \
     && jq -e '.files > 0' <<<"$change" >/dev/null 2>&1; then
     staged="staged: $(desc_change_line "$change") · $(_shep_described "$worktree" | jq -r 'if .ok then "describe check ok" else "describe check fails: \(.why)" end')"
   fi
-  jq -nr --arg home "$HOME" --arg repo "$main" --argjson issue "$issue_json" --argjson comments "$comments" \
-    --argjson rec "$rec" --argjson desk "$desk" --arg screen "$screen" --argjson budget "$budget" --arg staged "$staged" \
-    --arg more "$more" "$SHEP_JQ_DEFS"'
-    def who: if $desk.bg then "background Shep \($desk.name // $desk.address)" else "desk \($desk.address)" end;
+  # On stdin, not in argv: Linux caps one argument at 32 pages (128 KiB), and an epic's comments outgrow it.
+  printf '%s\n' "$issue_json" "$comments" "$rec" "$desk" | jq -nr --arg home "$HOME" --arg repo "$main" \
+    --arg screen "$screen" --argjson budget "$budget" --arg staged "$staged" --arg more "$more" "$SHEP_JQ_DEFS"'
+    input as $issue | input as $comments | input as $rec | input as $desk
+    | def who: if $desk.bg then "background Shep \($desk.name // $desk.address)" else "desk \($desk.address)" end;
     def trim($n):
       if length <= $n then .
       else (($n * 2 / 3) | floor) as $h | ($n - $h) as $t
