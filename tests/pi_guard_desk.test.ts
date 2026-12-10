@@ -815,6 +815,68 @@ test("an agent but Shep types with hc send, keys or interrupt only into its own 
   expect(decided("hc send t51n hi", { ...desk, role: "shep" })).toStrictEqual({ action: "allow" });
 });
 
+test("a command handed to hc run or hc exec gets the answer it gets bare, for every role", () => {
+  const terminals = { t2: true, t51n: false };
+  const commands = [
+    "git push --force origin master",
+    "git push origin main",
+    "gh pr merge 3",
+    "git commit -m x",
+    "bercail policy trust /work",
+    "hc send t51n hi",
+    "bash -c 'hc send t51n hi'",
+    "hc send t2$(cat name) hi",
+    "hc send t2 hi",
+    "sudo --help",
+    "git status",
+  ];
+  // hc run takes one word as a shell line.
+  const line = (command: string) => `'${command.replaceAll("'", "'\\''")}'`;
+  const launchers = [
+    "hc exec",
+    "hc exec --cwd /work --env A=1 --timeout 60 -i",
+    "hc --json run --bg --name x --",
+    "hc run --rm --label k=v --parent t2",
+    "env -C /work hc run --bg",
+    "hc exec hc run --bg",
+  ];
+  for (const role of ["shep", "shep-bg", "", "lead", "builder", "judge", "autopilot"]) {
+    const at = { ...desk, role, terminals };
+    for (const command of commands) {
+      const bare = decided(command, at).action;
+      for (const wrapped of [...launchers.map((launcher) => `${launcher} ${command}`), `hc run --bg ${line(command)}`])
+        expect(decided(wrapped, at).action, `${role}: ${wrapped}`).toBe(bare);
+    }
+  }
+  for (const command of [
+    "hc exec git push --force origin master",
+    "hc exec bash -c 'hc send t51n hi'",
+    "hc exec --on vps -- gh pr merge 3",
+    "hc run --bg --name x -- env GIT_DIR=/other git push --force origin master",
+  ])
+    expect(decided(command, { ...desk, terminals }), command).toMatchObject({ action: "block" });
+  // An --env, in either form, is set for the command as env's would be.
+  for (const command of [
+    "env GIT_CONFIG_KEY_0=core.hooksPath",
+    "hc exec --env GIT_CONFIG_KEY_0=core.hooksPath",
+    "hc exec --env=GIT_CONFIG_KEY_0=core.hooksPath",
+  ])
+    expect(decided(`${command} git commit -m x`), command).toMatchObject({
+      action: "block",
+      reason: expect.stringMatching(/hooksPath/),
+    });
+  // A terminal named on another machine is that machine's, never this one's t2.
+  for (const command of ["hc exec --on vps hc send t2 hi", "hc run --on vps 'hc send t2 hi'"])
+    expect(decided(command, { ...desk, terminals }), command).toStrictEqual({
+      action: "need-terminal",
+      target: "vps/t2",
+    });
+  // A template's task is text for the agent it starts, not a command.
+  expect(decided("hc run --bg --name x bstack-builder 'git push --force origin master'")).toStrictEqual({
+    action: "allow",
+  });
+});
+
 test("the extension asks hc whose terminal it is: its own, a child it started, or a template sibling's lead", async () => {
   vi.stubEnv("BERCAIL_ROLE", "");
   vi.stubEnv("HC_TERMINAL_ID", "t1");
@@ -844,6 +906,10 @@ test("the extension asks hc whose terminal it is: its own, a child it started, o
   // Not its space shell, another desk, a name hc does not know, or another machine's t2.
   for (const command of ["hc send t0 hi", "hc send t9 hi", "hc send t8 hi", "hc send gone hi", "hc send vps/t2 hi"])
     expect(await call(command), command).toMatchObject(refused);
+  // Handed to hc exec, it is looked up the same.
+  expect(await call("hc exec bash -c 'hc send t9 hi'")).toMatchObject(refused);
+  expect(await call("hc exec bash -c 'hc send t2 hi'")).toBeUndefined();
+  expect(await call("hc exec --on vps hc send t2 hi")).toMatchObject(refused);
   expect(exec).toHaveBeenCalledWith("hc", ["get", "t9", "--json"], expect.anything());
   // An autopilot desk is a desk: its space shell is not its lead.
   vi.stubEnv("BERCAIL_ROLE", "autopilot");

@@ -96,6 +96,11 @@ export type GuardInput = {
   /** Per hc terminal a command types into: whether it is this agent's own (itself, a
    *  child it started, or a template sibling's lead). Missing: not looked up. */
   terminals?: Record<string, boolean>;
+  /** The machine hc run or exec --on starts this command on: a terminal it names is that machine's. */
+  machine?: string;
+  /** This command came through a runner from words with a substitution, whose output may
+   *  change an argument the guard reads. */
+  subbed?: true;
   /** The agent's own TMPDIR, when it is not /tmp: a write under a literal /tmp then warns. */
   tmpdir?: string;
   /** The whole command is this one plain command: no other part, substitution or quoting. */
@@ -368,9 +373,10 @@ const deskFiles = new Set(["description.md", "validate.json", "handoff-result.js
 // dirs, and a new file under the worktree's .bercail/, which git ignores. Both the
 // path as spelled and the file it lands on, through symlinks, must be one of those.
 // Pi's tools drop a .. before they open a path; the shell has the kernel follow it.
+// Those places are this machine's: none is on another (hc exec --on).
 function readOnlyWrite(path: string, input: GuardInput, cwd = input.cwd, shell = false): boolean {
   const where = input.readOnlyWrites;
-  if (!where || (cwd === undefined && !isAbsolute(path))) return false;
+  if (!where || input.machine !== undefined || (cwd === undefined && !isAbsolute(path))) return false;
   const spelled = resolve(cwd ?? "/", path);
   const opened = shell && !isAbsolute(path) ? `${cwd}/${path}` : shell ? path : spelled;
   try {
@@ -2390,18 +2396,36 @@ function runsLandWorker(words: string[]): boolean {
   );
 }
 
-// hc takes the child argv after its launch flags, with or without --.
-function hcChild(words: string[]): string[] | undefined {
+// hc run and hc exec start the argv after their launch flags, with or without --: in
+// --cwd, or on another machine (--on), whose folder the guard cannot place. hc run takes
+// one word as a shell line. Each --env goes before it as env's, so the guard reads a
+// GIT_DIR or GIT_CONFIG_* there.
+function hcChild(words: string[]): Started | undefined {
   const verb = words[1] === "--json" ? 2 : 1;
-  if (basename(words[0] ?? "") !== "hc" || !["run", "exec"].includes(words[verb])) return undefined;
+  if (!["run", "exec"].includes(words[verb])) return undefined;
+  const env: string[] = [];
+  let dir: string | null | undefined;
+  let on: string | undefined;
   let i = verb + 1;
   while (words[i]?.startsWith("-")) {
     const option = words[i++];
     if (option === "--") break;
     if (option === "--help" || option === "-h") return undefined;
-    if (["--name", "--cwd", "--on", "--label", "--parent", "--timeout", "--env"].includes(option)) i++;
+    const eq = option.indexOf("=");
+    const key = eq === -1 ? option : option.slice(0, eq);
+    if (!["--name", "--cwd", "--on", "--label", "--parent", "--timeout", "--env"].includes(key)) continue;
+    const value = eq === -1 ? (words[i++] ?? "") : option.slice(eq + 1);
+    if (key === "--env" && /^\w+=/.test(value)) env.push(value);
+    if (key === "--on") [dir, on] = [null, value];
+    if (key === "--cwd" && dir !== null) dir = value;
   }
-  return words.slice(i);
+  const argv = words.slice(i);
+  const child = words[verb] === "run" && argv.length === 1 ? ["sh", "-c", argv[0]] : argv;
+  return {
+    words: env.length && child.length ? ["env", ...env, ...child] : child,
+    ...(dir === undefined ? {} : { dir }),
+    ...(on === undefined ? {} : { on }),
+  };
 }
 
 // hc's verbs that type into a terminal, each with its options that take a value.
@@ -2427,28 +2451,22 @@ function hcInputTarget(words: string[]): string | undefined {
 }
 
 // An agent other than Shep types only into its own terminals, as hc names them plainly.
-// Work reaches another desk through Shep's dispatch, as data, never typed in.
+// Work reaches another desk through Shep's dispatch, as data, never typed in. One named
+// on another machine is that machine's, which hc addresses as machine/t7 from here.
 function decideHcInput(words: string[], input: GuardInput, subs: boolean): GuardDecision {
-  const target = hcInputTarget(words);
-  if (target === undefined || input.role === "shep") return allow;
+  const named = hcInputTarget(words);
+  if (named === undefined || input.role === "shep") return allow;
+  const target = named && input.machine ? `${input.machine}/${named}` : named;
   if (subs || !/^\w[\w./-]*$/.test(target)) return block(hcInputUnread);
   if (!input.terminals || !Object.hasOwn(input.terminals, target)) return { action: "need-terminal", target };
   return input.terminals[target] === true ? allow : block(hcInputRefused(target));
 }
 
-// Only the guard launches the worker. Runners check their entry script as its own command.
+// Only the guard launches the worker. Runners and hc check their entry script as its own command.
 function runsGuardAsk(words: string[]): boolean {
   if (basename(words[0] ?? "") === "guard-ask.ts") return true;
   const plain = plainWords(words);
-  if (plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "guard" && plain[i + 2] === "ask"))
-    return true;
-  let child = hcChild(words);
-  while (child?.length) {
-    const run = commandWords(child);
-    if (basename(run[0] ?? "") === "guard-ask.ts") return true;
-    child = hcChild(run) ?? runWords(run)?.words;
-  }
-  return false;
+  return plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "guard" && plain[i + 2] === "ask");
 }
 
 // bercail shep pick, or the question helper's pick: the person's picker on a terminal.
@@ -2737,9 +2755,10 @@ function mktempInTmp(command: string, tmpdir: string | undefined): boolean {
 // A read-only role's shell write goes where its write tool may, or into a mktemp -d
 // dir, from each dir the shell may be in. The terminal devices are not files. A
 // target the guard cannot place (a $VAR it does not know, or a relative path once
-// the cwd is lost) passes.
+// the cwd is lost) passes, but not on another machine (hc exec --on), where none is.
 function readOnlyTarget(target: string, input: GuardInput): boolean {
   if (/^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/.test(target)) return true;
+  if (input.machine !== undefined) return false;
   const path = expandDirs(target, input.home);
   if (/[$`]/.test(path) || path.startsWith("~")) return true;
   if (input.cwdsCapped && !isAbsolute(path)) return false;
@@ -3392,17 +3411,17 @@ function unparen(words: string[], quoted: boolean[]): string[] {
   return words.filter((word, i) => !(["(", ")"].includes(word) && !quoted[i]));
 }
 
-// The segment runs op that prints a secret, itself, in a sh -c script, or in a >( ),
-// whose output is the segment's.
+// The segment runs op that prints a secret, itself, in a sh -c script, in a command a
+// runner or hc starts, or in a >( ), whose output is the segment's.
 function segmentReadsSecret(segment: Segment): boolean {
   const words = commandWords(unparen(segment.words, segment.quoted));
   const script = shellScript(words.map((word, i) => (i === 0 ? basename(word) : word)));
+  const started = runWords(words)?.words;
   const outputs = segment.subs.filter((_, k) => !segment.captured[k]);
+  const bodies = [script, started && argvText(started), ...outputs];
   return (
     readsSecret(words) ||
-    [...(script === undefined ? [] : [script]), ...outputs].some((body) =>
-      segmentsOf(body, "secret").some(segmentReadsSecret),
-    )
+    bodies.some((body) => body !== undefined && segmentsOf(body, "secret").some(segmentReadsSecret))
   );
 }
 
@@ -3584,13 +3603,14 @@ const runnerLost: Record<string, string> = {
 
 /** What op run or a runner starts: its words as written, the folder it moves to (null: one
  *  the guard cannot place), and whether its first word is a file (an interpreter's). */
-type Started = { words: string[]; dir?: string | null; file?: true };
+type Started = { words: string[]; dir?: string | null; file?: true; on?: string };
 
-// The command that WORDS (commandWords' own) starts through op run or one of the runners
-// above, past their flags; undefined when it starts none. The caller checks that command
-// as its own, so a runner it starts in turn is read there.
+// The command that WORDS (commandWords' own) starts through op run, hc run or exec, or one
+// of the runners above, past their flags; undefined when it starts none. The caller checks
+// that command as its own, so a runner it starts in turn is read there.
 function runWords(words: string[]): Started | undefined {
   const name = basename(words[0] ?? "");
+  if (name === "hc") return hcChild(words);
   if (name === "op") {
     const args = opArgs(words);
     return args?.[0] === "run" && args.includes("--") ? { words: args.slice(args.indexOf("--") + 1) } : undefined;
@@ -3792,6 +3812,8 @@ function decideProduction(words: string[], input: GuardInput): GuardDecision {
   const script = input.startedFile || scriptFile.test(program) || !isAbsolute(program);
   if (script && args.some((word) => word === "--remote" || word.startsWith("--remote=")))
     return asks("a script run with --remote");
+  // On another machine (hc exec --on) the file is that machine's, not one the guard can read here.
+  if (input.machine) return asks(`${program}, on ${input.machine}, whose production_scripts may list it`);
   const named = input.home && program.startsWith("~/") ? join(input.home, program.slice(2)) : program;
   const path = /[*?[{~]/.test(named) ? undefined : placeIn(input.cwd, named);
   if (path === undefined)
@@ -4020,6 +4042,8 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     // Where the command runs: env -C, sudo -D or run0 -D moves it.
     const runDir = dropped.dir === undefined ? here.cwd : placeIn(here.cwd, dropped.dir);
     const runHere = dropped.dir === undefined ? here : { ...here, cwd: runDir, cwds: [runDir] };
+    // A substitution here, or in the words a runner started this command from.
+    const subbed = segment.subs.length > 0 || here.subbed === true;
     if (["export", "declare", "typeset", "local", "source", ".", "eval"].includes(words[0])) envSet = true;
     if (words[0] === "set" && words.some((word) => /^-[a-z]*a/.test(word) || word === "allexport")) envSet = true;
     // The program must be the first word as written: an assignment before it may change
@@ -4055,7 +4079,10 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
         // Only a bare npx PKG passes its words on as they are: npm exec reads --dry-run as its
         // own, and an npx option such as --script-shell picks what runs them.
         hiddenArgs: hiddenArgs || basename(words[0]) !== "npx" || words.length !== inner.words.length + 1 || undefined,
+        // argvText quotes the words, so the inner command shows no substitution of its own.
+        subbed: subbed || undefined,
         ...(inner.dir === undefined ? {} : { cwd: dir, cwds: [dir] }),
+        ...(inner.on === undefined ? {} : { machine: runHere.machine ? `${runHere.machine}/${inner.on}` : inner.on }),
       };
       decision = worse(decision, decideBash(argvText(inner.words), at, depth + 1));
     }
@@ -4091,7 +4118,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     // cd $(pwd): the target is the substitution's output, which words leave out. A
     // redirect can fail before cd runs, and past a definition a call may undo it, so the
     // shell is in either dir.
-    const unseen = piped || segment.subs.length > 0;
+    const unseen = piped || subbed;
     if (words[0] === "cd" || words[0] === "pushd")
       place(
         cwds.flatMap((cwd) => {
@@ -4107,7 +4134,9 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
       gitEnv = branchMoved = true;
       vars.clear();
     }
-    const forge = forgeCall(words, gitEnv || gitConfigEnv ? undefined : here.cwd);
+    // On another machine (hc exec --on) a path names that machine's checkout, not one here.
+    const remote = here.machine !== undefined;
+    const forge = forgeCall(words, gitEnv || gitConfigEnv || remote ? undefined : here.cwd);
     if (!help && isForgeMerge(forge.words)) return block(prMerge);
     // The words as written go last, so a block names what the agent wrote.
     const valueReading =
@@ -4118,7 +4147,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     const literal =
       depth === 0 && staticArgs && !segment.subs.length && raw[0] === "entire" && words.length === raw.length;
     const written = depth === 0 && !segment.subs.length ? raw : undefined;
-    const kinds = readings.map((reading) => reading && entireKind(reading, segment.subs.length > 0));
+    const kinds = readings.map((reading) => reading && entireKind(reading, subbed));
     if (kinds[1] && !help) {
       kinds.forEach((kind, i) => {
         if (kind)
@@ -4160,7 +4189,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     decision = worse(decision, decideJob(words, here));
     if (questionOp(words, "answer")) decision = worse(decision, block(answerCommand));
     if (runsPicker(words)) decision = worse(decision, block(pickCommand));
-    decision = worse(decision, decideHcInput(words, here, segment.subs.length > 0));
+    decision = worse(decision, decideHcInput(words, here, subbed));
     if (questionOp(words, "push-approval")) decision = worse(decision, block(pushApprovalCommand));
     if (isRoutineAsk(words)) decision = worse(decision, block(routineAsk));
     if (["guard-create", "guard-default", "guard-claim"].some((op) => questionOp(words, op)) || runsGuardAsk(words))
@@ -4170,7 +4199,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     if (isLand(words) && input.role !== "shep") decision = worse(decision, block(landCommand));
     if (runsLandWorker(words)) decision = worse(decision, block(landWorker));
     decision = worse(decision, decideBasecamp(words, input.role));
-    decision = worse(decision, decideWrites(words, raw, redirects, here, segment.subs.length > 0));
+    decision = worse(decision, decideWrites(words, raw, redirects, here, subbed));
     const prCheckout = words[0] === "gh" && forgePlain[1] === "pr" && forgePlain[2] === "checkout";
     const checkoutRefused = prCheckout && !help ? noChange(input.role) : undefined;
     if (checkoutRefused) decision = worse(decision, checkoutRefused);
@@ -4180,7 +4209,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     }
     const git = parseGit(words, here.cwd);
     if (git && !help) {
-      if (gitEnv || gitConfigEnv) git.dir = undefined;
+      if (gitEnv || gitConfigEnv || remote) git.dir = undefined;
       decision = worse(decision, dry ? (noChange(input.role) ?? allow) : decideGit(git, here));
       if (movesBranch(git)) branchMoved = true;
     }
