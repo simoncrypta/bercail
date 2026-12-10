@@ -187,7 +187,7 @@
     "source": "node:26",
     "min": null,
     "why": null,
-    "known": "26.14.0",
+    "known": "26.15.0",
     "pinned_in": [".github/workflows/ci.yml", ".github/actions/setup/action.yml"],
     "notes": "CI takes the newest 26.x (node-version: 26), and docs/development.md asks for Node 26. A new major is a separate move: @types/node follows it. packaging/build.sh builds each release's compiled bercail into the official Node of the version CI runs."
   },
@@ -232,7 +232,7 @@
     "source": "npm:@effect/tsgo",
     "min": null,
     "why": null,
-    "known": "0.76.0",
+    "known": "0.76.2",
     "pinned_in": ["package.json:\"@effect/tsgo\""],
     "notes": "An exact pin. Effect's diagnostics on src/ (tests/lint.sh, src/tsconfig.json); a release names the tsrs and oxlint versions it supports, which must include vite-plus's."
   },
