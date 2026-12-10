@@ -366,6 +366,8 @@ const locked = (
       );
     }
     let record: Adoption | undefined;
+    // The gone owner's, before task.owner moves on: the new desk reads its tail first.
+    const adoptSession = adoption ? task.owner?.session_file : undefined;
     if (adoption) {
       const desks = adoption.from.map((r) => r.desk);
       const goneDesks = desks.length > 1 ? `desks ${desks.join(", ")} are gone` : `desk ${desks[0]} is gone`;
@@ -433,6 +435,7 @@ const locked = (
       settles: !!ended,
       forkReason: input.forkReason,
       adoptReason: record?.reason,
+      adoptSession,
     });
     if (!record) {
       return task.stack ? { ...done, stacked: task.stack } : done;

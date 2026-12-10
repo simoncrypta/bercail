@@ -141,6 +141,8 @@ export interface Spawn {
   readonly settles?: boolean;
   readonly forkReason?: string;
   readonly adoptReason?: string;
+  // The gone owner's session file, as recorded; handoff-spawn names it while it is readable.
+  readonly adoptSession?: string;
 }
 
 const spawner = Effect.gen(function* () {
@@ -188,6 +190,7 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
       ...(parent && !opts.reuse && !opts.existing ? ["--base", parent.branch] : []),
       ...(creation.model ? ["--model", creation.model] : []),
       ...(opts.forkReason ? ["--fork-reason", opts.forkReason] : []),
+      ...(opts.adoptSession ? ["--adopt-session", opts.adoptSession] : []),
       ...(opts.adoption ? ["--adopt-reason", opts.adoptReason ?? ""] : []),
       ...(opts.reuse ? ["--reuse-worktree"] : opts.existing ? ["--existing-branch"] : []),
       ...[...opts.released].flatMap((id) => ["--released", id]),

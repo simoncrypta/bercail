@@ -1444,6 +1444,29 @@ EOF
   [[ "$out" == *"no existing worktree"* ]] || fail "adoption needs an existing checkout: $out"
 }
 
+@test "an adoption's first prompt names the gone desk's session file to read, while it is readable" {
+  local out existing file read
+  _desk_fixture adopt-session
+  git -C "$DESK_REPO" worktree add -qb feat "$DESK_REPO.feat"
+  existing="$(cd "$DESK_REPO.feat" && pwd -P)"
+  mkdir -p "$DESK_STATE/bercail"
+  jq -nc --arg p "$existing" --arg i "$ISSUE" '{path:$p,branch:"feat",issue:$i,desk:"t130",space:"sp-old"}' >"$DESK_STATE/bercail/handoffs.jsonl"
+  file="$BATS_TEST_TMPDIR/t130.jsonl"
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --adopt-session "$file" 2>&1)" && fail "$out"
+  [[ "$out" == *"--adopt-session comes with --adopt-reason"* ]] || fail "no adoption, no gone desk's session: $out"
+  # The recorded file is gone: the prompt names nothing to read.
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --adopt-session "$file" --adopt-reason 'desk t130 is gone' 2>"$BATS_TEST_TMPDIR/adopt.err")" \
+    || fail "adoption failed: $out $(cat "$BATS_TEST_TMPDIR/adopt.err")"
+  jq -e --arg f "$file" '.[-1] | startswith("Your job is beads issue") and (contains($f) | not)' "$DESK_ARGV" >/dev/null \
+    || fail "a gone session file must not be in the prompt: $(cat "$DESK_ARGV")"
+  echo '{"type":"session"}' >"$file"
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --adopt-session "$file" --adopt-reason 'desk t130 is gone' 2>"$BATS_TEST_TMPDIR/adopt.err")" \
+    || fail "adoption failed: $out $(cat "$BATS_TEST_TMPDIR/adopt.err")"
+  read="The gone desk's Pi session is $file. Read its tail first (its last turns, and any step it said it would take next), and say in your first report what you found there."
+  jq -e --arg r "$read" '.[-1] | startswith("Your job is beads issue") and endswith($r)' "$DESK_ARGV" >/dev/null \
+    || fail "the session file must be in the desk's prompt: $(cat "$DESK_ARGV")"
+}
+
 # origin has feat at $PR_HEAD, one commit past the local feat: a stale local branch.
 _desk_origin() {
   local origin="$BATS_TEST_TMPDIR/$1-origin.git"

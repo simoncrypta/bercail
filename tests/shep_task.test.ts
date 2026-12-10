@@ -1172,6 +1172,25 @@ it.effect("an adoption names the staged change the person has not reviewed, and 
   }),
 );
 
+it.effect("an adoption names the gone desk's recorded session file, for the new desk to read first", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    w.orphan();
+    yield* w.dispatch(w.request("r2"));
+    expect(w.spawnLines()).toEqual([
+      expect.stringContaining(`--adopt-session ${join(w.sessions, "s1.jsonl")} --adopt-reason desk t9 is gone`),
+    ]);
+  }),
+);
+
+it.effect("an adoption names no session file when the record has none", () =>
+  Effect.gen(function* () {
+    w.orphan();
+    yield* w.dispatch(w.request());
+    expect(w.spawnLines()).toEqual([expect.stringMatching(/^--branch fix (?!.*--adopt-session).*--adopt-reason/)]);
+  }),
+);
+
 it.effect("an adoptReason, when Shep has one, is the reason recorded", () =>
   Effect.gen(function* () {
     const reason = "desk t9 exited; Simon asked to update the PR";

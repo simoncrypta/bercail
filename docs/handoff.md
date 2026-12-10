@@ -59,7 +59,9 @@ the original desk gone, skips step 2 and the dirty copy and stack tracking. It s
 with a new session, in the existing worktree of `--branch`, and puts TEXT in
 the issue comment and the `handoffs.jsonl` line. When that worktree has staged
 changes, the comment and the desk's prompt tell it to name them in its first
-report and leave them staged unless the person asks. `--reuse-worktree`, also from
+report and leave them staged unless the person asks. `--adopt-session FILE`,
+the gone desk's Pi session, puts it in the prompt while it is readable: read its
+tail first, and say in the first report what it found. `--reuse-worktree`, also from
 dispatch only, finishes a creation that stopped before its desk: it starts the
 desk in the existing clean worktree of `--branch`, with no dirty copy, and no
 stack tracking on a PR's branch. It goes past the partial line only while that

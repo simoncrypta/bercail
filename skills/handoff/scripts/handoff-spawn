@@ -34,6 +34,7 @@ usage: handoff-spawn --info
                      [--dirty|--clean] [--space <id>] [--base <branch>]
                      [--existing-branch] [--target task:ID|pr:N]
                      [--model PROVIDER/MODEL[:thinking]] [--adopt-reason TEXT]
+                     [--adopt-session FILE]
 
   --info          print JSON facts and exit
   --check-model M exit 0 when Pi lists model M with the lead's extensions, as
@@ -85,6 +86,10 @@ usage: handoff-spawn --info
                   with a new session in the existing worktree of --branch,
                   whose original desk is gone. No new branch, no dirty copy.
                   TEXT goes on the issue and in handoffs.jsonl.
+  --adopt-session FILE
+                  with --adopt-reason: the gone desk's Pi session file. While
+                  it is readable, the first prompt tells the new desk to read
+                  its tail first.
   --reuse-worktree
                   --branch only, from bercail shep task dispatch: finish a
                   creation that stopped before its desk, in the existing clean
@@ -552,7 +557,7 @@ handoff_spawn_main() {
   local helper="${HOME:-}/.config/worktrunk/herdr-layout.sh"
   local json keep_space info=0 started=0 space="" desk=""
   local stage="" worktree="" resume="" dry=0
-  local base="" fresh="" model="" target="" fork_reason="" adopt_reason="" staged="" session="" lock="" prior path prior_main own retired created="" owned=0 reuse_space="" vacant
+  local base="" fresh="" model="" target="" fork_reason="" adopt_reason="" adopt_session="" staged="" last="" session="" lock="" prior path prior_main own retired created="" owned=0 reuse_space="" vacant
   local existing=0 reuse=0 released="" role="" check_model="" parent="" cut=""
 
   while [[ $# -gt 0 ]]; do
@@ -590,6 +595,7 @@ handoff_spawn_main() {
       --target) [[ $# -ge 2 ]] || handoff_usage; target="$2"; shift 2 ;;
       --fork-reason) [[ $# -ge 2 ]] || handoff_usage; fork_reason="$2"; shift 2 ;;
       --adopt-reason) [[ $# -ge 2 ]] || handoff_usage; adopt_reason="$2"; shift 2 ;;
+      --adopt-session) [[ $# -ge 2 ]] || handoff_usage; adopt_session="$2"; shift 2 ;;
       --existing-branch) existing=1; shift ;;
       --reuse-worktree) reuse=1; shift ;;
       --released) [[ $# -ge 2 ]] || handoff_usage; released+="$2"$'\n'; shift 2 ;;
@@ -646,6 +652,8 @@ handoff_spawn_main() {
   # Only dispatch has checked that the original desk is gone and recorded why.
   [[ -z "$adopt_reason" || ( -n "$branch" && "${BERCAIL_TASK_RESERVED:-}" == 1 ) ]] \
     || handoff_die "--adopt-reason comes from bercail shep task dispatch, which checks the original desk is gone; run that"
+  [[ -z "$adopt_session" || -n "$adopt_reason" ]] \
+    || handoff_die "--adopt-session comes with --adopt-reason: it is the gone desk's session"
   # Only dispatch has checked the partial worktree is clean with no desk, and that each released issue's desks are gone.
   [[ ( "$reuse" -eq 0 && -z "$released" ) || ( -n "$branch" && "${BERCAIL_TASK_RESERVED:-}" == 1 ) ]] \
     || handoff_die "--reuse-worktree and --released come from bercail shep task dispatch, which checks the partial creation and the superseded issues; run that"
@@ -869,9 +877,12 @@ handoff_spawn_main() {
   # unreviewed. The prompt carries it too: the comment is best effort.
   [[ -z "$adopt_reason" ]] || git -C "$sibling" diff --cached --quiet \
     || staged="The checkout holds a staged change the person has not reviewed. Name it in your first report, and leave those files staged as they are unless the person asks."
+  # What the gone desk did and was about to do is in its session, not the issue.
+  [[ ! -f "$adopt_session" || ! -r "$adopt_session" ]] \
+    || last="The gone desk's Pi session is $adopt_session. Read its tail first (its last turns, and any step it said it would take next), and say in your first report what you found there."
   handoff_issue_comment "$sibling" "$issue" "$intro${staged:+ $staged}"
 
-  prompt="$(handoff_issue_prompt "$issue" "$issue_title")${staged:+ $staged}"
+  prompt="$(handoff_issue_prompt "$issue" "$issue_title")${staged:+ $staged}${last:+ $last}"
 
   # The desk agent runs the lead from lead.json. It gets the one-line prompt
   # through WT_HERDR_AGENT_PROMPT, the issue through WT_HERDR_ISSUE and
