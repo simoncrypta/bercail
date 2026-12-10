@@ -39,6 +39,13 @@ without a fork ([config](config.md), [Make it yours](bstack/08-make-it-yours.md)
   (beta.88) runs Pi Durable sessions, locally on SQLite too, but that is not the
   interactive Pi a desk runs: it loads none of Pi's extensions, and takes models
   as Effect `LanguageModel` Layers, whose shipped backends use API keys, not plan logins.
+  The harness under it, `@earendil-works/pi-durable`, also runs as Durable Objects
+  on a local [workerd](https://workerd.dev). workerd cannot spawn processes, so a
+  host bridge serves its turns on both plans: it runs the `claude` CLI and uses Pi's
+  existing ChatGPT login. A session resumes after either one crashes mid-turn. What
+  this adds is isolation, since the Worker can be set to reach only the bridge, and
+  no desk needs that today. A desk on any Pi Durable host would still need its own
+  front end and tools.
 - **[beads](https://beads.gascity.com/).** An issue tracker in the repo, driven by
   the `bd` CLI. Agents read and write it the way you do, so the issue can be the
   job's spec: the desk reads it, reports on it, and Shep keeps the dispatch record
