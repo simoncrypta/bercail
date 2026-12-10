@@ -4,7 +4,7 @@ import { bindings, defineConfig } from "cf/config";
 export default defineConfig({
   worker: {
     name: "bercail-site",
-    compatibilityDate: "2026-12-03",
+    compatibilityDate: "2026-12-07",
     entrypoint: "worker.ts",
     assets: {
       runWorkerFirst: ["/install.sh"],

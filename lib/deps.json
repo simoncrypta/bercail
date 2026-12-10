@@ -384,7 +384,7 @@
     "source": "workerd:site/package-lock.json",
     "min": null,
     "why": null,
-    "known": "2026-12-03",
+    "known": "2026-12-07",
     "pinned_in": ["site/cloudflare.config.ts:compatibilityDate"],
     "notes": "The date in the version of the workerd site/package-lock.json locks, under cf and wrangler, so it moves when they do. Read the flags it turns on (https://developers.cloudflare.com/workers/configuration/compatibility-flags/) before you move it."
   }
