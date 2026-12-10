@@ -109,7 +109,7 @@
     "source": "npm:tla-ts",
     "min": null,
     "why": null,
-    "known": "0.0.14",
+    "known": "0.0.19",
     "pinned_in": ["lib/statechart/package.json:\"tla-ts\""],
     "notes": "The statechart skill's model checker; installed only with [bstack] statechart = true, by npm ci from lib/statechart's lockfile. Bump package.json and the lockfile together (npm install --package-lock-only --ignore-scripts in lib/statechart), then run tests/statechart/cross-check.sh against TLC 1.7.4 on bercail's specs and any others you keep: a bump lands only when every config is the same on both."
   },
