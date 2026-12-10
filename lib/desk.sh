@@ -64,6 +64,8 @@ _desk_shutdown_time() {
 #   wait    hc is still recovering this terminal; ask again shortly
 #   gone    the terminal ended, so the record is garbage
 #   skip    leave it alone, why says why
+# Its twin, restorePlan in src/desk/resume.ts, lists for desk restore --dry-run:
+# tests/desk_restore.test.ts holds the two together until the live restore is ported.
 desk_restore_plan() {
   local shutdown="$1"
   jq --argjson shutdown "$shutdown" --argjson window "$DESK_RESTORE_WINDOW" "$DESK_AT_SHELL_JQ"'

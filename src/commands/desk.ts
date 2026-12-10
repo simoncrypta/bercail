@@ -1,7 +1,9 @@
-// bercail desk restart DESK, desk model DESK PROVIDER/MODEL[:thinking], desk
-// prompt DESK and desk answer DESK yes|no --prompt ID [--reason TEXT]
-// [--dry-run] (lib/desk.sh's, before the port). restart ends an idle desk's Pi
-// and starts it again on its session in the same terminal. model asks a live
+// bercail desk restart DESK, desk restore --dry-run, desk model DESK
+// PROVIDER/MODEL[:thinking], desk prompt DESK and desk answer DESK yes|no
+// --prompt ID [--reason TEXT] [--dry-run] (lib/desk.sh's, before the port).
+// restart ends an idle desk's Pi and starts it again on its session in the
+// same terminal. restore --dry-run lists what a restore would do with each
+// desk; the live restore is still bash's. model asks a live
 // Pi desk to switch model through the bercail-desk extension, a request file it
 // takes when it is idle, never a chat message; a busy desk switches when its
 // run ends. prompt and answer read
@@ -25,13 +27,18 @@ import {
   alt,
   apiKey,
   atShell,
+  isFile,
+  items,
   jq,
   jqLine,
   jqRead,
+  jqText,
   parsed,
   piPick,
+  plainPid,
   quoted,
   raw,
+  restorePlan,
   resumeCommand,
   runs,
   same,
@@ -39,6 +46,7 @@ import {
   sessionFile,
   text,
 } from "../desk/resume.ts";
+import type { RestoreFact } from "../desk/resume.ts";
 import { die } from "./config.ts";
 import { Failed } from "./failed.ts";
 import { commentTrail } from "./job.ts";
@@ -424,9 +432,6 @@ const answer = Command.make("answer", { words: Argument.String("word").pipe(Argu
   ),
 );
 
-// jq's text for a value in a string: text as it is, anything else as JSON.
-const jqText = (value: unknown) => (typeof value === "string" ? value : jqLine(value ?? null));
-
 // Field 22 of /proc/PID/stat, the Pi's start time in clock ticks, or nothing:
 // PID as hc wrote it, digits only (bash's ^[0-9]+$), which must name a process.
 const startTicks = (pid: string) =>
@@ -438,13 +443,11 @@ const startTicks = (pid: string) =>
       )
     : Effect.succeed("");
 
-// A file the refusal reads, as jq reads it: "absent" when nothing is there
-// (a dangling link too), else jqRead's reading, undefined when it is there
-// and cannot be read.
-const jqFile = (path: string) =>
+// A file's bytes: "absent" when nothing is there (a dangling link too),
+// undefined when it is there and cannot be read.
+const fileBytes = (path: string) =>
   FileSystem.FileSystem.pipe(
-    Effect.flatMap((fs) => fs.readFileString(path)),
-    Effect.map(jqRead),
+    Effect.flatMap((fs) => fs.readFile(path)),
     Effect.catchIf(
       (error) => error.reason._tag === "NotFound",
       () => Effect.succeed("absent" as const),
@@ -452,11 +455,23 @@ const jqFile = (path: string) =>
     Effect.orElseSucceed(() => undefined),
   );
 
+// Bytes as jq reads them, readFileString's UTF-8: jqRead's reading, or "absent" or undefined as they were.
+const jqBytes = (bytes: Effect.Success<ReturnType<typeof fileBytes>>) =>
+  typeof bytes === "object" ? jqRead(new TextDecoder().decode(bytes)) : bytes;
+
+// A file the refusal reads, as jq reads it: "absent" when nothing is there
+// (a dangling link too), else jqRead's reading, undefined when it is there
+// and cannot be read.
+const jqFile = (path: string) => fileBytes(path).pipe(Effect.map(jqBytes));
+
 // An optional file's value: null when it is absent or holds nothing,
 // undefined when jq would not read it as one JSON text, which is never read as
 // no file.
 // MAX_ARG_STRLEN: the longest one argument Linux passes to a program, its NUL included.
 const ARG_MAX = 128 * 1024;
+
+// An hc terminal's address, as hc writes one.
+const ADDRESS = /^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/;
 
 // A read's size as one argument: jq -c's line, or its tokens when longer.
 const argBytes = (read: { readonly value: unknown; readonly tokens: string }) =>
@@ -465,12 +480,12 @@ const argBytes = (read: { readonly value: unknown; readonly tokens: string }) =>
 const optional = (read: Effect.Success<ReturnType<typeof jqFile>>) =>
   read === "absent" || read === null ? null : read?.value;
 
-// The follow-ups that wait in DIR for a desk's Pi: those it delivers as
-// "queued", none when there is no DIR, or -1 when they cannot be read: a
-// folder it cannot list and search, a file it listed but cannot open (a
-// dangling link, gone since) or jq would not read as one JSON text, a value
-// that is not an object.
-const queuedIn = (dir: string) =>
+// The *.json names in folder DIR, hidden ones aside, as bash's glob found
+// them: none when DIR is no folder, undefined when it is one that cannot be
+// listed and searched, or a name in it is not UTF-8. By their bytes: such a
+// name would read as another's (U+FFFD), and the file never opened could be
+// the one that counts.
+const jsonNamesIn = (dir: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const folder = yield* fs.stat(dir).pipe(
@@ -482,10 +497,8 @@ const queuedIn = (dir: string) =>
       Effect.orElseSucceed(() => undefined),
     );
     if (folder !== true) {
-      return folder === false ? 0 : -1;
+      return folder === false ? [] : undefined;
     }
-    // By their bytes: a name that is not UTF-8 would read as another's (U+FFFD),
-    // and the file never opened could be the one queued. Such a listing is unreadable.
     const listed = yield* Effect.tryPromise(() => readdir(dir, { encoding: "buffer" })).pipe(
       Effect.orElseSucceed(() => undefined),
     );
@@ -494,11 +507,24 @@ const queuedIn = (dir: string) =>
       Effect.as(true),
       Effect.orElseSucceed(() => false),
     );
-    if (names === undefined || !open) {
+    return names === undefined || !open
+      ? undefined
+      : names.filter((n) => n.endsWith(".json") && !n.startsWith(".")).toSorted();
+  });
+
+// The follow-ups that wait in DIR for a desk's Pi: those it delivers as
+// "queued", none when there is no DIR, or -1 when they cannot be read: a
+// folder it cannot list and search, a file it listed but cannot open (a
+// dangling link, gone since) or jq would not read as one JSON text, a value
+// that is not an object.
+const queuedIn = (dir: string) =>
+  Effect.gen(function* () {
+    const names = yield* jsonNamesIn(dir);
+    if (names === undefined) {
       return -1;
     }
     let queued = 0;
-    for (const name of names.filter((n) => n.endsWith(".json") && !n.startsWith(".")).toSorted()) {
+    for (const name of names) {
       const read = yield* jqFile(`${dir}/${name}`);
       if (read === "absent" || read === undefined || (read !== null && read.value !== null && !object(read.value))) {
         return -1;
@@ -577,8 +603,7 @@ const refusal = (state: string, terminal: unknown, pid: string) =>
       ) {
         return "its desk record does not name the Pi running there";
       }
-      // $r.args[]?: a list's items, an object's values, nothing for anything else.
-      if ((Array.isArray(args) ? args : object(args) ? Object.values(args) : []).some(apiKey)) {
+      if (items(args).some(apiKey)) {
         return "its flags hold an API key, which the resume line would pass to hc; restart it by hand";
       }
       if (q < 0) {
@@ -606,6 +631,32 @@ const refusal = (state: string, terminal: unknown, pid: string) =>
     };
     return yield* jq(why).pipe(Effect.map((reason) => (reason === undefined ? undefined : raw(reason))));
   });
+
+// hc ARGS's exit status, its output's bytes and their reading by jqRead, or
+// no status when it could not run or ran past WAIT seconds, when it is killed
+// with its group.
+const hcAsk = (args: ReadonlyArray<string>, wait: number) =>
+  Effect.gen(function* () {
+    const hc = (yield* variable("HC_BIN")) || "hc";
+    const env = yield* (yield* Env).vars;
+    const got = yield* (yield* Proc)
+      .run(hc, args, { env, timeout: wait * 1000, killGroup: true, stdoutEncoding: "latin1" })
+      .pipe(Effect.option);
+    const bytes = Buffer.from(Option.isSome(got) ? got.value.stdout : "", "latin1");
+    return {
+      code: Option.isSome(got) ? got.value.exitCode : undefined,
+      bytes,
+      read: jqRead(new TextDecoder().decode(bytes)),
+    };
+  });
+
+// [[ -d PATH ]].
+const isFolder = (path: string) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap((fs) => fs.stat(path)),
+    Effect.map((info) => info.type === "Directory"),
+    Effect.orElseSucceed(() => false),
+  );
 
 // given_shell: hc gave the desk its shell in place, a live terminal at its own interactive shell.
 const givenShell = (terminal: unknown) =>
@@ -662,10 +713,7 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
     const state = paths.bstackState ?? paths.state;
     // _desk_restart_get: hc get's text, whether it answered or not, as $( ) keeps it, read by jqRead.
     const get = (name: string) =>
-      proc.run(hc, ["get", name, "--json"], { env, timeout: hcWait * 1000, killGroup: true }).pipe(
-        Effect.map((got) => ({ answered: got.exitCode === 0, read: jqRead(got.stdout) })),
-        Effect.orElseSucceed(() => ({ answered: false, read: jqRead("") })),
-      );
+      hcAsk(["get", name, "--json"], hcWait).pipe(Effect.map(({ code, read }) => ({ answered: code === 0, read })));
     const first = yield* get(desk);
     if (!first.answered) {
       return yield* die(`no live terminal ${desk} (hc ls lists them)`);
@@ -675,7 +723,7 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
     // The address names the record, the follow-ups and the terminal hc is asked
     // for: text, as hc writes it, never a number a double could round to another desk's.
     const address = at(terminal, "address");
-    if (typeof address !== "string" || !/^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/.test(address)) {
+    if (typeof address !== "string" || !ADDRESS.test(address)) {
       return yield* new Failed();
     }
     const labels = at(terminal, "labels");
@@ -713,11 +761,7 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
       return yield* die(`${name} is not restarted: its desk record does not name the Pi running there`);
     }
     const fs = yield* FileSystem.FileSystem;
-    const folder = yield* fs.stat(cwd).pipe(
-      Effect.map((info) => info.type === "Directory"),
-      Effect.orElseSucceed(() => false),
-    );
-    if (!folder) {
+    if (!(yield* isFolder(cwd))) {
       return yield* die(`${name} is not restarted: its folder ${cwd} is gone`);
     }
     // The pi the desk ran, not the new shell's: its rc files may put another first.
@@ -851,11 +895,369 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
   }).pipe(Effect.scoped),
 ).pipe(Command.withDescription("Restart an idle desk's Pi on its session, in its terminal: DESK"));
 
+// --- desk restore --dry-run ---
+
+const RESTORE_USAGE = "usage: bercail desk restore --dry-run (bin/bercail runs a live restore in bash)";
+// How long one hc call of the restore may take: a core that stops answering must not hold it.
+const RESTORE_HC_WAIT = 10;
+
+// What stops the restore before it lists or does anything: hc that does not
+// answer is never "gone", and a file that cannot be read is never "none".
+const leftAlone = (why: string) =>
+  Console.error(`warning: ${why}: desks left alone`).pipe(Effect.andThen(Effect.fail(new Failed())));
+
+// $( )'s text of LINES: joined, with no line breaks at the end.
+const joined = (lines: Array<string>) => lines.join("\n").replace(/\n+$/, "");
+
+// A line break or NUL, which bash's line reads and $( ) would have split or dropped.
+const BROKEN = /[\n\0]/;
+
+// Each TEXT fits in one argument: bash passed it to jq as one.
+const fits = (...texts: Array<string>) => texts.every((text) => Buffer.byteLength(text) < ARG_MAX);
+
+// Every text in VALUE, its keys too, is well-formed Unicode: no lone surrogate.
+const wellFormed = (value: unknown): boolean =>
+  typeof value === "string"
+    ? value.isWellFormed()
+    : typeof value !== "object" ||
+      value === null ||
+      Object.entries(value).every(([k, v]) => k.isWellFormed() && wellFormed(v));
+
+// A file's bytes or hc's answer, read as the restore names desks, sessions,
+// spaces, folders and pis by: jqRead's reading, undefined when the bytes are
+// not UTF-8 or a text in them is no Unicode (a lone surrogate, as \udc00).
+// jq reads either as U+FFFD, so one transcript's id written by two writers (a
+// claim's \udc00, a record's U+FFFD) was one session to bash and two to the port.
+const sound = (bytes: Uint8Array | "absent" | undefined) => {
+  if (typeof bytes !== "object") {
+    return bytes;
+  }
+  const read = isUtf8(bytes) ? jqRead(new TextDecoder().decode(bytes)) : undefined;
+  return read === undefined || read === null || wellFormed(read.value) ? read : undefined;
+};
+
+// The bytes jq 1.8 writes for a number written LITERAL, decNumber's
+// scientific string: 1e2 as 1E+2, 1.0 as 1.0.
+const decNumberBytes = (literal: string) => {
+  const [, sign = "", whole = "", fraction = "", exponent = "0"] =
+    /^(-?)([0-9]*)(?:\.([0-9]*))?(?:[eE]([-+]?[0-9]+))?$/.exec(literal) ?? [];
+  const digits = `${whole}${fraction}`.replace(/^0+(?=.)/, "").length;
+  const e = Number(exponent) - fraction.length;
+  const adjusted = e + digits - 1;
+  if (e <= 0 && adjusted >= -6) {
+    return sign.length + (e === 0 ? digits : digits > -e ? digits + 1 : 2 - e);
+  }
+  return sign.length + digits + (digits > 1 ? 1 : 0) + 2 + String(Math.abs(adjusted)).length;
+};
+
+// The bytes of jq -c's line of {KEYS} from the object TEXT holds, or more:
+// each number the longer of as jq 1.8 writes it, from its text (1.0 stays
+// 1.0, where JSON.parse keeps 1), and as JSON.stringify does.
+const keptBytes = (text: string, keys: ReadonlyArray<string>) => {
+  const sizes = new WeakMap<WeakKey, Map<string, number>>();
+  const top: unknown = JSON.parse(
+    text,
+    function (this: WeakKey, key: string, value: unknown, context?: { source?: string }) {
+      let size: number;
+      if (typeof value === "object" && value !== null) {
+        const parts = [...(sizes.get(value) ?? new Map<string, number>())];
+        const inner = Array.isArray(value)
+          ? parts.map(([, bytes]) => bytes)
+          : parts.map(([k, bytes]) => Buffer.byteLength(jqLine(k)) + 1 + bytes);
+        size = 2 + inner.reduce((sum, bytes) => sum + bytes, 0) + Math.max(0, inner.length - 1);
+      } else {
+        const source = typeof value === "number" ? context?.source : undefined;
+        size = Math.max(Buffer.byteLength(jqLine(value)), source === undefined ? 0 : decNumberBytes(source));
+      }
+      sizes.set(this, (sizes.get(this) ?? new Map<string, number>()).set(key, size));
+      return value;
+    },
+  );
+  const kept = typeof top === "object" && top !== null ? sizes.get(top) : undefined;
+  const inner = keys.map((key) => Buffer.byteLength(jqLine(key)) + 1 + (kept?.get(key) ?? "null".length));
+  return 2 + inner.reduce((sum, bytes) => sum + bytes, 0) + inner.length - 1;
+};
+
+// hc ls's entry: a state, and when it is live an address hc would write.
+const listed = (terminal: unknown) => {
+  const [state, address] = [at(terminal, "state"), at(terminal, "address")];
+  return typeof state === "string" && (state !== "live" || (typeof address === "string" && ADDRESS.test(address)));
+};
+
+// _desk_shutdown_time: when the machine last went down, in Unix seconds: the
+// previous boot's last journal line; with no journal, this boot's start, then
+// now. Both are later than the shutdown, so they err toward leaving a desk alone.
+const shutdownTime = Effect.gen(function* () {
+  const env = yield* (yield* Env).vars;
+  const journal = yield* (yield* Proc)
+    .run("journalctl", ["-b", "-1", "-n", "1", "-o", "short-unix", "--no-pager", "-q"], { env })
+    .pipe(
+      Effect.map((got) => got.stdout),
+      Effect.orElseSucceed(() => ""),
+    );
+  // cut -d. -f1, then $( ).
+  const last = joined(journal.split("\n").map((line) => line.split(".")[0] ?? ""));
+  if (/^[0-9]+$/.test(last)) {
+    return Number(last);
+  }
+  const stat = yield* fileText("/proc/stat");
+  // awk '/^btime/ { print $2 }'.
+  const btime = joined(
+    stat
+      .split("\n")
+      .filter((line) => line.startsWith("btime"))
+      .map((line) => line.split(/[ \t]+/)[1] ?? ""),
+  );
+  return /^[0-9]+$/.test(btime) ? Number(btime) : Math.floor((yield* Clock.currentTimeMillis) / 1000);
+});
+
+// _desk_claim_sessions: the sessions live Pis claim in
+// $XDG_RUNTIME_DIR/bercail/open-sessions/PID.json. A claim counts while its
+// pid, written as digits, runs with the start ticks it wrote; one that names
+// no pid or ticks names no process. One that cannot be read stops the restore,
+// and so does a live one with no list of sessions: the extension writes one,
+// [] for an ephemeral Pi. A claim's file name is only its path, as bash's glob
+// gave it to jq, so a line break in it changes nothing.
+const claimedSessions = Effect.gen(function* () {
+  const runtime = (yield* variable("XDG_RUNTIME_DIR")) ?? "";
+  const dir = `${runtime}/bercail/open-sessions`;
+  const names = runtime === "" ? [] : yield* jsonNamesIn(dir);
+  if (names === undefined) {
+    return yield* leftAlone(`cannot read ${dir}`);
+  }
+  const sessions: Array<string> = [];
+  for (const name of names) {
+    const file = `${dir}/${name}`;
+    const read = (yield* isFile(file)) ? sound(yield* fileBytes(file)) : "absent";
+    if (read === undefined || (read !== "absent" && read !== null && read.value !== null && !object(read.value))) {
+      return yield* leftAlone(`cannot read ${file}`);
+    }
+    if (read === "absent" || read === null || !object(read.value)) {
+      continue;
+    }
+    const ticks = alt(at(read.value, "start_ticks"));
+    if (alt(at(read.value, "pid")) === "" || ticks === "") {
+      continue;
+    }
+    if (!/^[0-9]+$/.test(read.pid ?? "") || typeof ticks !== "string") {
+      return yield* leftAlone(`cannot read ${file}`);
+    }
+    if ((yield* startTicks(read.pid ?? "")) === ticks) {
+      const claimed = at(read.value, "sessions");
+      const named = items(claimed).filter((s): s is string => typeof s === "string" && s !== "");
+      // bash read them a line at a time: one over two lines was two sessions.
+      if (!Array.isArray(claimed) || named.some((session) => BROKEN.test(session))) {
+        return yield* leftAlone(`cannot read ${file}`);
+      }
+      sessions.push(...named);
+    }
+  }
+  return sessions;
+});
+
+// A record's fields the restore names a session, a space, a folder or a pi
+// by: text or nothing, never a number a double could make another's.
+const TEXT_FIELDS = ["address", "session", "space", "cwd", "pi"];
+
+// What bash's gather kept of hc get's answer.
+const KEPT = ["state", "reason", "reported", "pid", "foreground", "labels", "records"];
+
+// hc get's answer for a terminal hc listed at ASKED, or for a record's address
+// when ASKED is undefined: an object with a text state, at no other address.
+// Where at_shell compares its pids (it is not recovering), the terminal's is
+// plain digits and its foreground's plain digits or none, which jq's == and
+// samePid read alike.
+const answered = (shown: unknown, asked: string | undefined) => {
+  if (!object(shown) || typeof at(shown, "state") !== "string") {
+    return false;
+  }
+  const address = at(shown, "address");
+  if (asked !== undefined && address !== undefined && address !== asked) {
+    return false;
+  }
+  const foreground = at(shown, "foreground") ?? null;
+  if ((at(shown, "reason") ?? null) !== null || foreground === null) {
+    return true;
+  }
+  return (at(shown, "pid") ?? null) !== null && plainPid(shown) && plainPid(foreground);
+};
+
+// _desk_gather: facts for restorePlan on every live terminal hc lists and
+// every record, by address. A terminal that is not a desk is not acted on;
+// its records still count. A record is read whole, as jq reads it, or the
+// restore stops; one that holds nothing is none. So does anything bash could
+// not have passed jq whole: a fact past Linux's limit for one argument, or
+// text a line read or $( ) would have cut.
+const gather = Effect.gen(function* () {
+  const paths = yield* Paths;
+  const dir = `${paths.bstackState ?? paths.state}/desk-sessions`;
+  const hcDown = leftAlone("hc did not answer");
+  const ls = yield* hcAsk(["ls", "--json"], RESTORE_HC_WAIT);
+  const answer = ls.read?.value;
+  const terminals = object(answer) ? at(answer, "terminals") : undefined;
+  if (ls.code !== 0 || !Array.isArray(terminals) || !terminals.every(listed)) {
+    return yield* hcDown;
+  }
+  const live = new Set<string>();
+  for (const terminal of terminals) {
+    const address = at(terminal, "address");
+    if (at(terminal, "state") === "live" && typeof address === "string") {
+      live.add(address);
+    }
+  }
+  const addresses = new Set(live);
+  const names = yield* jsonNamesIn(dir);
+  if (names === undefined) {
+    return yield* leftAlone(`cannot read ${dir}`);
+  }
+  for (const name of names) {
+    if (yield* isFile(`${dir}/${name}`)) {
+      if (BROKEN.test(name)) {
+        return yield* leftAlone(`cannot read ${dir}`);
+      }
+      addresses.add(name.slice(0, -".json".length));
+    }
+  }
+  const env = yield* (yield* Env).vars;
+  const ps = yield* (yield* Proc).run("ps", ["-eo", "args="], { env }).pipe(Effect.option);
+  if (Option.isNone(ps) || ps.value.exitCode !== 0) {
+    return yield* leftAlone("ps did not answer");
+  }
+  const processes = ps.value.stdout.split("\n");
+  const claims = yield* claimedSessions;
+  // jq -s 'unique''s list, as jq writes it.
+  if (
+    addresses.size > 0 &&
+    !fits(JSON.stringify([...new Set(claims)], null, 2).replaceAll("\u007f", String.raw`\u007f`))
+  ) {
+    return yield* leftAlone("the live claims are too long to check");
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const facts: Array<RestoreFact> = [];
+  for (const address of addresses) {
+    const got = yield* hcAsk(["get", address, "--json"], RESTORE_HC_WAIT);
+    const reply = got.code === 0 ? sound(got.bytes) : undefined;
+    const shown = typeof reply === "object" ? reply?.value : undefined;
+    if (got.code !== 3 && (got.code !== 0 || !answered(shown, live.has(address) ? address : undefined))) {
+      return yield* hcDown;
+    }
+    const terminal = got.code === 0 ? shown : null;
+    if (terminal !== null && keptBytes(new TextDecoder().decode(got.bytes), KEPT) >= ARG_MAX) {
+      return yield* leftAlone(`hc's answer for ${address} is too long to check`);
+    }
+    const file = `${dir}/${address}.json`;
+    const bytes = (yield* isFile(file)) ? yield* fileBytes(file) : "absent";
+    const read = sound(bytes);
+    const record = read === "absent" || read === null ? null : read?.value;
+    if (record === null) {
+      facts.push({
+        address,
+        record,
+        mtime: 0,
+        terminal,
+        cwd_exists: false,
+        pi: null,
+        in_ps: false,
+        open_sessions: claims,
+      });
+      continue;
+    }
+    const mtime = Option.flatMap(yield* fs.stat(file).pipe(Effect.option), (info) => info.mtime);
+    // Each as the record writes it: text by then. The folder and the pi as
+    // $( ) gave them to bash, and the session as its line read did. A record
+    // names its desk, as the desk agent writes it and checks it on a resume:
+    // this address, and a space.
+    const field = (key: string) => String(alt(at(record, key)));
+    if (
+      !object(record) ||
+      !TEXT_FIELDS.every((key) => typeof alt(at(record, key)) === "string") ||
+      field("address") !== address ||
+      field("space") === "" ||
+      Option.isNone(mtime) ||
+      [field("cwd"), field("pi")].some((name) => raw(name) !== name) ||
+      BROKEN.test(field("session"))
+    ) {
+      return yield* leftAlone(`cannot read ${file}`);
+    }
+    // $(<FILE): its text as written, the line breaks at its end aside; then the pi it names.
+    const tooLong = leftAlone(`${file} is too long to check`);
+    const written = typeof bytes === "object" ? bytes : new Uint8Array();
+    let end = written.length;
+    while (written[end - 1] === 0x0a) {
+      end -= 1;
+    }
+    if (end >= ARG_MAX) {
+      return yield* tooLong;
+    }
+    const cwd = field("cwd");
+    const pick = (yield* isFolder(cwd)) ? yield* piPick(cwd, field("pi")) : undefined;
+    const pi = pick === undefined ? null : { use: pick.pi, note: pick.note, ok: pick.ok };
+    if (!fits(jqLine(pi))) {
+      return yield* tooLong;
+    }
+    // grep -qF: found in any process's arguments.
+    const session = field("session");
+    facts.push({
+      address,
+      record,
+      mtime: Math.floor(mtime.value.getTime() / 1000),
+      terminal,
+      cwd_exists: pick !== undefined,
+      pi,
+      in_ps: session !== "" && processes.some((line) => line.includes(session)),
+      open_sessions: claims,
+    });
+  }
+  // jq's sort_by: by the addresses' UTF-8 bytes.
+  return facts.toSorted((a, b) => Buffer.compare(Buffer.from(a.address), Buffer.from(b.address)));
+});
+
+// bash's printf '%-6s': the address, padded to six bytes.
+const column = (address: string) => address + " ".repeat(Math.max(0, 6 - Buffer.byteLength(address)));
+
+// The dry run of _desk_restore_pass and cmd_desk: a line per desk that would
+// be resumed, waits for hc, or stays a shell and why; a record whose terminal
+// ended is left in place.
+const restore = Command.make("restore", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+  Effect.gen(function* () {
+    if (words.length !== 1 || words[0] !== "--dry-run") {
+      return yield* die(RESTORE_USAGE);
+    }
+    const facts = yield* gather;
+    const plan = yield* restorePlan(facts, yield* shutdownTime).pipe(
+      Effect.catch(() => leftAlone("hc's answer or a desk record cannot be read")),
+    );
+    let would = 0;
+    for (const row of plan) {
+      const address = column(raw(row.address));
+      // The desk's issue as "id: title", or the bare id, so an address reads as a job.
+      const issue = alt(at(row.record, "issue"));
+      const title = alt(at(row.record, "issue_title"));
+      const named = raw(issue !== "" && title !== "" ? `${jqText(issue)}: ${jqText(title)}` : issue);
+      const tag = named === "" ? "" : `  (${named})`;
+      if (row.action === "resume") {
+        const note = raw(at(row.pi, "note"));
+        if (note !== "") {
+          yield* Console.log(`${address} ${note}`);
+        }
+        const what = [named, jqText(at(row.record, "session")), jqText(at(row.record, "cwd"))].filter((v) => v !== "");
+        yield* Console.log(`${address} would resume  ${raw(what.join("  "))}`);
+        would += 1;
+      } else if (row.action === "wait") {
+        yield* Console.log(`${address} waiting: ${raw(row.why)}${tag}`);
+      } else if (row.action === "skip") {
+        yield* Console.log(`${address} skip: ${raw(row.why)}${tag}`);
+      }
+    }
+    yield* Console.log(`${would} would come back`);
+  }),
+).pipe(Command.withDescription("List the desks a restore would bring back, and why each other one stays: --dry-run"));
+
 export const deskCommand = Command.make("desk", {}, () =>
   die(
-    `usage: bercail desk restart DESK | desk model DESK PROVIDER/MODEL[:thinking] | ${ANSWER_USAGE.slice("usage: bercail ".length)}`,
+    `usage: bercail desk restart DESK | desk restore --dry-run | desk model DESK PROVIDER/MODEL[:thinking] | ${ANSWER_USAGE.slice("usage: bercail ".length)}`,
   ),
 ).pipe(
-  Command.withDescription("bercail's desks: restart, model, prompt, answer"),
-  Command.withSubcommands([restart, model, prompt, answer]),
+  Command.withDescription("bercail's desks: restart, restore --dry-run, model, prompt, answer"),
+  Command.withSubcommands([restart, restore, model, prompt, answer]),
 );

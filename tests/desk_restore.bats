@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
-# Desks come back after a reboot: which records get resumed, what gets typed, and
-# what an update removes. Nothing here reaches a real hc core or the real home.
+# Desks come back after a reboot: what a live restore types, and what an update
+# removes. The plan and the dry run, compiled, are tests/desk_restore.test.ts's.
+# Nothing here reaches a real hc core or the real home.
 # The libraries read YES, DRY_RUN and DESK_*, and call the overrides.
 # shellcheck disable=SC2034,SC2329
 
@@ -43,21 +44,12 @@ setup() {
   mkdir -p "$BATS_TEST_TMPDIR/desk-pi"
   fake_pi "$DESK_PI_BIN" 99.0.0
 
-  SHUTDOWN=1000000
-  fresh=$((SHUTDOWN - 60))
   bare='{"state":"live","reason":null,"reported":false,"pid":7,"argv":["/usr/bin/bash"],
     "foreground":{"name":"bash","pid":7,"argv":["/usr/bin/bash"]},"labels":{"bercail.role":"agent","bercail.space":"sp1"}}'
   running='{"state":"live","reason":null,"reported":true,"pid":9,"argv":["bercail-desk-agent"],
     "foreground":{"name":"pi","pid":9,"argv":["pi"]},"labels":{"bercail.role":"agent","bercail.space":"sp1"}}'
-  busy="$(jq -c '.foreground = {name: "vim", pid: 11}' <<<"$bare")"
-  inner="$(jq -c '.reported = true' <<<"$bare")"
   parked="$(jq -c '.reason = "stopped_by_restart" | .foreground = null | .pid = null' <<<"$bare")"
-  starting="$(jq -c '.foreground = null' <<<"$bare")"
-  finished="$(jq -c '.state = "finished" | .reason = "exited"' <<<"$bare")"
-  plain="$(jq -c '.labels = {}' <<<"$bare")"
   sibling="$(jq -c '.labels = {"bercail.role": "bstack-builder", "bercail.space": "sp1"}' <<<"$bare")"
-  working="$(jq -c '.labels = {"bercail.role": "bstack-judge", "bercail.space": "sp1"}
-    | .foreground = {name: "pi", pid: 12} | .records = {"0199-judge": {"app": "pi", "state": "working"}}' <<<"$running")"
 }
 
 expect() { [[ "$1" == "$2" ]] || fail "$3: got '$1', want '$2'"; }
@@ -66,19 +58,6 @@ record() { # session [harness] [space]
   jq -cn --arg s "$1" --arg h "${2:-pi}" --arg sp "${3:-sp1}" \
     '{session: $s, harness: $h, space: $sp, cwd: "/w", issue: "x-1", args: []}'
 }
-
-fact() {
-  jq -cn --arg a "$1" --argjson r "$2" --argjson m "$3" --argjson t "$4" \
-    --argjson c "${5:-true}" --argjson p "${6:-false}" \
-    --argjson o "${7:-[]}" \
-    '{address: $a, record: $r, mtime: $m, terminal: $t, cwd_exists: $c, in_ps: $p, open_sessions: $o}'
-}
-
-verdict() {
-  printf '%s\n' "$@" | jq -s . | desk_restore_plan "$SHUTDOWN" | jq -r '.[] | "\(.address) \(.action) \(.why)"'
-}
-
-one() { verdict "$(fact t1 "$@")"; }
 
 install_hc() {
   cat >"$BATS_TEST_TMPDIR/bin/hc" <<EOF
@@ -175,19 +154,6 @@ reset_pass() {
   DESK_TYPED=()
 }
 
-claim_file() { # pid ticks session
-  mkdir -p "$XDG_RUNTIME_DIR/bercail/open-sessions"
-  jq -n --argjson pid "$1" --arg ticks "$2" --arg s "$3" \
-    '{pid: $pid, start_ticks: $ticks, sessions: [$s]}' \
-    >"$XDG_RUNTIME_DIR/bercail/open-sessions/$1.json"
-}
-
-start_ticks() {
-  local stat
-  stat="$(<"/proc/$1/stat")"
-  awk '{ print $20 }' <<<"${stat##*)}"
-}
-
 install_systemctl() {
   cat >"$BATS_TEST_TMPDIR/bin/systemctl" <<EOF
 #!/usr/bin/env bash
@@ -205,70 +171,6 @@ arrange_five() {
   terminal t3 "$running"; put_record t3 ses_up 30
   terminal t4 "$bare"
   put_record t5 ses_removed 60
-}
-
-@test "only a record written in the ten minutes before the shutdown comes back" {
-  expect "$(one "$(record ses_a)" "$fresh" "$bare")" "t1 resume " "written just before the shutdown"
-  expect "$(one "$(record ses_a)" $((SHUTDOWN - 600)) "$bare")" "t1 resume " "exactly at the window's edge"
-  expect "$(one "$(record ses_a)" $((SHUTDOWN - 601)) "$bare")" "t1 skip closed before the shutdown" "stale by a second"
-  expect "$(one "$(record ses_a)" $((SHUTDOWN - 86400)) "$bare")" "t1 skip closed before the shutdown" "stale by a day"
-  expect "$(one "$(record ses_a)" $((SHUTDOWN + 5000)) "$bare")" "t1 resume " "this boot, after a core restart"
-}
-
-@test "nothing is typed unless the desk sits at a bare shell" {
-  expect "$(one "$(record ses_a)" "$fresh" "$running")" "t1 skip already running" "an agent is up"
-  expect "$(one "$(record ses_a)" "$fresh" "$busy")" "t1 skip already running" "the shell is running something"
-  expect "$(one "$(record ses_a)" "$fresh" "$inner")" "t1 skip already running" "something reports status"
-  expect "$(one "$(record ses_a)" "$fresh" "$parked")" "t1 wait hc is recovering it" "parked by a core stop"
-  expect "$(one "$(record ses_a)" "$fresh" "$starting")" "t1 wait hc is recovering it" "shell not up yet"
-  expect "$(one "$(record ses_a)" "$fresh" null)" "t1 gone terminal ended" "terminal removed"
-  expect "$(one "$(record ses_a)" "$fresh" "$finished")" "t1 gone terminal ended" "a quit desk stays quit"
-  expect "$(one "$(record ses_a)" "$fresh" "$plain")" "t1 skip not a desk" "unlabelled terminal"
-}
-
-@test "a shell is bare only when hc shows it runs no command: Herdr's resume launcher, a script or no argv are running" {
-  local argv
-  for argv in '["/usr/bin/bash","-ic","exec \"$1\" __resume \"$2\" --first","/usr/bin/bash","/h","/f"]' \
-    '["bash","-c","x"]' '["-bash","-lic","x"]' '["bash","/s/script.sh"]' '[]' null; do
-    expect "$(one "$(record ses_a)" "$fresh" "$(jq -c --argjson a "$argv" '.foreground.argv = $a' <<<"$bare")")" \
-      "t1 skip already running" "a shell at $argv"
-  done
-  for argv in '["-bash"]' '["/usr/bin/zsh","-l"]' '["bash","-i"]'; do
-    expect "$(one "$(record ses_a)" "$fresh" "$(jq -c --argjson a "$argv" '.foreground.argv = $a' <<<"$bare")")" \
-      "t1 resume " "a shell at $argv"
-  done
-}
-
-@test "a desk without a session, folder or free session stays a shell" {
-  local got held
-  expect "$(one null 0 "$bare")" "t1 skip no record: see the desk-restore skill" "no record"
-  expect "$(one "$(record '')" "$fresh" "$bare")" "t1 skip no session yet" "never reached a turn"
-  expect "$(one "$(record ses_a pi sp2)" "$fresh" "$bare")" "t1 skip record is for another space" "wrong space"
-  expect "$(one "$(record ses_a other)" $((SHUTDOWN - 86400)) "$bare")" \
-    "t1 skip closed before the shutdown" "a pre-Pi record is stale"
-  expect "$(one "$(record ses_a)" "$fresh" "$bare" false)" "t1 skip folder is gone: /w" "worktree removed"
-  expect "$(one "$(record ses_a)" "$fresh" "$bare" true true)" "t1 skip session is open elsewhere" "a process has it"
-  got="$(verdict "$(fact t1 "$(record ses_a)" "$fresh" "$bare")" "$(fact t2 "$(record ses_a)" "$fresh" "$running")")"
-  expect "$got" $'t1 skip session is open elsewhere\nt2 skip already running' "another desk runs it"
-  got="$(verdict "$(fact t1 "$(record ses_a)" "$fresh" "$bare")" "$(fact t2 "$(record ses_a)" "$fresh" "$bare")")"
-  expect "$got" $'t1 resume \nt2 skip session is open elsewhere' "two records, one session: one desk"
-  held="$(jq -c '.labels = {} | .records = {"ses_a": {"app": "pi", "state": "idle"}}' <<<"$running")"
-  got="$(verdict "$(fact t1 "$(record ses_a)" "$fresh" "$bare")" "$(fact t9 null 0 "$held")")"
-  expect "$got" "t1 skip session is open elsewhere" "ordinary terminal records hold the session"
-  expect "$(one "$(record ses_a)" "$fresh" "$bare" true false '["ses_a"]')" \
-    "t1 skip session is open elsewhere" "a live claim holds the session"
-}
-
-@test "a Pi desk resumes" {
-  expect "$(one "$(record 0199-pi pi)" "$fresh" "$bare")" "t1 resume " "pi resumes"
-}
-
-@test "hc siblings are left alone and do not block their desk" {
-  local got
-  got="$(verdict "$(fact t1 "$(record 0199-pi pi)" "$fresh" "$bare")" "$(fact t2 null 0 "$sibling")" \
-    "$(fact t3 null 0 "$(jq -c '.reason = "stopped_by_restart" | .foreground = null' <<<"$sibling")")" \
-    "$(fact t4 null 0 "$working")")"
-  expect "$got" "t1 resume " "siblings are not resumed and do not hold the desk back"
 }
 
 restore_profile() {
@@ -394,8 +296,6 @@ restore_profile() {
   [[ ! -e "$SENT" ]] || fail "typed a resume line for a pi that cannot run: $(cat "$SENT")"
   [[ "$out" == *"t1     skip: its pi $BATS_TEST_TMPDIR/old-pi is Pi 0.75.5, older than the $min bercail needs, and bercail's pi $BATS_TEST_TMPDIR/bin/pi is Pi 0.75.5, older than the $min bercail needs; put Pi $min or newer first on PATH (bercail bstack setup installs it)  (x-1)"* ]] \
     || fail "restore says why: $out"
-  out="$(cmd_desk restore --dry-run)"
-  [[ "$out" == *"t1     skip: its pi $BATS_TEST_TMPDIR/old-pi is Pi 0.75.5"* && "$out" == *"0 would come back"* ]] || fail "dry run: $out"
 }
 
 @test "a record that names no pi resumes on bercail's pi, absolute, or stays a shell when that will not do" {
@@ -484,29 +384,14 @@ restore_profile() {
   [[ "$cmd" == *"bercail-desk-agent pi --session-id ses_a --model m" ]] || fail "a file gone: $cmd"
 }
 
-@test "no resume line types an API key, and restore leaves that desk alone" {
+@test "no resume line types an API key" {
   local flag out
   for flag in '"--api-key", "sk-canary"' '"--api-key=sk-canary"'; do
     if out="$(desk_resume_command "$(jq -c --argjson a "[$flag]" '.args = $a' <<<"$(record 0199-k)")" pi 2>&1)"; then
       fail "rendered: $out"
     fi
     [[ "$out" == *"its flags hold an API key"* && "$out" != *sk-canary* ]] || fail "$flag: $out"
-    expect "$(one "$(jq -c --argjson a "[$flag]" '.args = $a' <<<"$(record 0199-k pi)")" "$fresh" "$bare")" \
-      "t1 skip its flags hold an API key; start it by hand" "restore skips it"
   done
-}
-
-@test "--dry-run lists the right desks and changes nothing" {
-  local out
-  arrange_five
-  out="$(cmd_desk restore --dry-run)"
-  [[ ! -e "$SENT" ]] || fail "dry-run typed: $(cat "$SENT")"
-  [[ -f "$RECORDS/t5.json" ]] || fail "dry-run removed a record"
-  [[ "$out" == *"t1     would resume  x-1  ses_fresh  $BATS_TEST_TMPDIR"* ]] || fail "dry-run lists the fresh desk: $out"
-  [[ "$out" == *"t2     skip: closed before the shutdown"* ]] || fail "dry-run says why stale: $out"
-  [[ "$out" == *"t3     skip: already running"* ]] || fail "dry-run says running: $out"
-  [[ "$out" == *"t4     skip: no record"* ]] || fail "dry-run names a desk with no record: $out"
-  [[ "$out" == *"1 would come back"* ]] || fail "dry-run counts: $out"
 }
 
 @test "restore types into the fresh desk only and drops dead records" {
@@ -533,22 +418,6 @@ restore_profile() {
     || fail "the old record stays stale and siblings are not counted: $out"
 }
 
-@test "a desk is listed as id: title, resumed or skipped" {
-  local out
-  reset_pass
-  terminal t1 "$bare"
-  put_record t1 ses_titled 60
-  jq '.issue_title = "Fix login"' "$RECORDS/t1.json" >"$RECORDS/t1.json.new"
-  mv "$RECORDS/t1.json.new" "$RECORDS/t1.json"
-  out="$(cmd_desk restore --dry-run)"
-  [[ "$out" == *"t1     would resume  x-1: Fix login  ses_titled  $BATS_TEST_TMPDIR"* ]] \
-    || fail "resume line should name the title: $out"
-  terminal t1 "$(jq -c '.foreground = {name: "pi", pid: 99}' <<<"$bare")"
-  out="$(cmd_desk restore --dry-run)"
-  [[ "$out" == *"t1     skip: already running  (x-1: Fix login)"* ]] \
-    || fail "skip line should name the issue: $out"
-}
-
 @test "hc down leaves the records alone" {
   local out
   reset_pass
@@ -557,58 +426,6 @@ restore_profile() {
   touch "$BATS_TEST_TMPDIR/hc-down"
   if out="$(cmd_desk restore 2>&1)"; then fail "hc down should fail: $out"; fi
   [[ -f "$RECORDS/t1.json" ]] || fail "hc down must not read as terminals gone"
-}
-
-@test "a session in an ordinary terminal's records is not resumed" {
-  local out
-  reset_pass
-  terminal t1 "$bare"; put_record t1 ses_held 60
-  terminal t9 "$(jq -c '.labels = {} | .records = {"ses_held": {"app": "pi", "state": "idle"}}' <<<"$running")"
-  out="$(cmd_desk restore)"
-  [[ ! -e "$SENT" ]] || fail "resumed a session an ordinary terminal already holds: $(cat "$SENT")"
-  [[ "$out" == *"t1     skip: session is open elsewhere"* ]] || fail "records duplicate: $out"
-  [[ "$out" != *"t9"* ]] || fail "acted on a non-desk terminal: $out"
-}
-
-@test "a process that names the session keeps its desk from being resumed" {
-  local out
-  reset_pass
-  terminal t1 "$bare"; put_record t1 ses_ps 60
-  printf 'bash\npi --session-id ses_ps\n' >"$PS_ARGS"
-  out="$(cmd_desk restore)"
-  [[ ! -e "$SENT" ]] || fail "resumed a session a process has open: $(cat "$SENT")"
-  [[ "$out" == *"t1     skip: session is open elsewhere"* ]] || fail "in ps: $out"
-}
-
-@test "a live claim blocks restore; a dead pid does not" {
-  local out claim_pid
-  reset_pass
-  terminal t1 "$bare"; put_record t1 ses_claim 60
-  sleep 60 &
-  claim_pid=$!
-  claim_file "$claim_pid" "$(start_ticks "$claim_pid")" ses_claim
-  out="$(cmd_desk restore)"
-  [[ ! -e "$SENT" ]] || fail "live claim was resumed: $(cat "$SENT")"
-  [[ "$out" == *"session is open elsewhere"* ]] || fail "live claim: $out"
-  kill "$claim_pid"
-  wait "$claim_pid" 2>/dev/null || true
-  rm -f "$SENT"
-  DESK_TYPED=()
-  out="$(cmd_desk restore)"
-  [[ -e "$SENT" ]] || fail "a dead pid's claim blocked restore: $out"
-}
-
-@test "a claim whose start time does not match is ignored" {
-  local out claim_pid
-  reset_pass
-  terminal t1 "$bare"; put_record t1 ses_stale_claim 60
-  sleep 60 &
-  claim_pid=$!
-  claim_file "$claim_pid" 1 ses_stale_claim
-  out="$(cmd_desk restore)"
-  kill "$claim_pid"
-  wait "$claim_pid" 2>/dev/null || true
-  [[ -e "$SENT" ]] || fail "a mismatched start time blocked restore: $out"
 }
 
 @test "a terminal that is busy by send time is not typed into" {
@@ -671,19 +488,6 @@ EOF
   [[ ! -e "$SENT" ]] || fail "typed beside another restore: $(cat "$SENT")"
   cmd_desk restore >/dev/null || fail "the lock is free again"
   expect "$(cut -d' ' -f1 "$SENT")" t1 "the next restore types"
-}
-
-@test "no journal falls back to a time that leaves old desks alone" {
-  local t
-  rm -f "$BATS_TEST_TMPDIR/bin/journalctl"
-  hash -r
-  t="$(_desk_shutdown_time)"
-  [[ "$t" =~ ^[0-9]+$ && "$t" -gt 1000000000 ]] || fail "no journal still gives a time: $t"
-  printf '#!/usr/bin/env bash\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/journalctl"
-  chmod +x "$BATS_TEST_TMPDIR/bin/journalctl"
-  hash -r
-  t="$(_desk_shutdown_time)"
-  [[ "$t" =~ ^[0-9]+$ && "$t" -gt 1000000000 ]] || fail "a journal with no previous boot still gives a time: $t"
 }
 
 @test "an update removes the boot restore an older bercail installed" {

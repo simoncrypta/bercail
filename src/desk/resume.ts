@@ -1,9 +1,10 @@
 // lib/desk.sh's resume line and the Pi it runs (desk_resume_command,
 // desk_resume_args, desk_session_file, _desk_pi_pick and _desk_pi_unfit), its
-// DESK_AT_SHELL_JQ, and the jq readings desk commands share. The bash ones stay
-// for desk restore, bin/bercail-desk-agent and the cleanup routine; each pair
-// is held together by a parity test (tests/desk_restart.test.ts) until restore
-// is ported.
+// DESK_AT_SHELL_JQ and desk_restore_plan, and the jq readings desk commands
+// share. The bash ones stay for the live desk restore, bin/bercail-desk-agent
+// and the cleanup routine; each pair is held together by a parity test
+// (tests/desk_restart.test.ts, tests/desk_restore.test.ts) until the live
+// restore is ported.
 import { constants } from "node:fs";
 import { access, open } from "node:fs/promises";
 import { Effect, FileSystem, Option } from "effect";
@@ -100,6 +101,9 @@ export const text = (value: unknown) => raw(alt(value));
 // jq -c's line: JSON.stringify's, with DEL escaped as jq does.
 export const jqLine = (value: unknown) => JSON.stringify(value).replaceAll("\u007f", String.raw`\u007f`);
 
+// jq's text for a value in a string: text as it is, anything else as JSON.
+export const jqText = (value: unknown) => (typeof value === "string" ? value : jqLine(value ?? null));
+
 // bash's printf %q in a UTF-8 locale: $'...' when a character is not printable, else backslashes.
 const UNPRINTABLE = /[\p{Cc}\p{Cn}\p{Cs}\p{Zl}\p{Zp}]/u;
 // ansic_quote's escapes: ESC as \E, then BEL, VT, BS, FF, LF, CR, TAB, backslash and quote.
@@ -134,6 +138,13 @@ export const samePid = (a: unknown, b: unknown) => {
   }
   const [m, n] = [at(a, "pid"), at(b, "pid")];
   return typeof m === "number" && Number.isSafeInteger(m) && m > 0 && m === n;
+};
+
+// O's .pid, which jqRead read, as jq's == and samePid compare it alike: none,
+// or a whole number written as plain digits.
+export const plainPid = (o: unknown) => {
+  const pid = at(o, "pid") ?? null;
+  return pid === null || (Number.isSafeInteger(pid) && /^[1-9][0-9]*$/.test(writtenPid(o) ?? ""));
 };
 
 // jq's == : numbers by value, objects by their keys whatever the order, and a missing value is null.
@@ -182,31 +193,42 @@ const holds = (filter: () => boolean) => {
   }
 };
 
+// jq's .KEY: null has no fields, and anything but an object stops jq.
+const dot = (value: unknown, key: string) => {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== "object" || isList(value)) {
+    throw new JqError(`cannot index with "${key}"`);
+  }
+  return at(value, key) ?? null;
+};
+
 // DESK_AT_SHELL_JQ's at_shell: the terminal (hc get) sits at its own
 // interactive shell, by the argv hc shows for it. A shell running a command or
 // script (-c, -ic, -lic, Herdr's resume launcher) is busy, and so is one hc
-// shows no argv for. An argv jq cannot read (a number first) is no shell.
+// shows no argv for. Throws where jq stopped (a foreground that is text, a
+// number first in argv); atShell, restart's, takes that for no shell.
 const SHELLS = new Set<unknown>(["bash", "zsh", "fish", "sh", "dash", "ksh"]);
 const FLAGS = new Set<unknown>(["-i", "-l", "-li", "-il", "--login"]);
-export const atShell = (terminal: unknown) => {
-  const fg = at(terminal, "foreground");
-  const argv = at(fg, "argv");
-  return holds(() => {
-    if (!SHELLS.has(alt(at(fg, "name"))) || !samePid(fg, terminal)) {
-      return false;
-    }
-    if (!isList(argv) || argv.length === 0) {
-      return false;
-    }
-    const first = argv[0];
-    if (typeof first !== "string") {
-      // ltrimstr leaves it, and split fails.
-      throw new JqError("split input must be a string");
-    }
-    const name = first.replace(/^-/, "").split("/").at(-1) ?? "";
-    return SHELLS.has(name) && argv.slice(1).every((flag) => FLAGS.has(flag));
-  });
+const atShellJq = (terminal: unknown) => {
+  const fg = dot(terminal, "foreground");
+  if (!SHELLS.has(alt(dot(fg, "name"))) || !samePid(fg, terminal)) {
+    return false;
+  }
+  const argv = dot(fg, "argv");
+  if (!isList(argv) || argv.length === 0) {
+    return false;
+  }
+  const first = argv[0];
+  if (typeof first !== "string") {
+    // ltrimstr leaves it, and split fails.
+    throw new JqError("split input must be a string");
+  }
+  const name = first.replace(/^-/, "").split("/").at(-1) ?? "";
+  return SHELLS.has(name) && argv.slice(1).every((flag) => FLAGS.has(flag));
 };
+export const atShell = (terminal: unknown) => holds(() => atShellJq(terminal));
 
 export const runs = (path: string) =>
   Effect.tryPromise(() => access(path, constants.X_OK)).pipe(
@@ -215,7 +237,7 @@ export const runs = (path: string) =>
   );
 
 // [[ -f PATH ]]: a regular file, through links.
-const isFile = (path: string) =>
+export const isFile = (path: string) =>
   FileSystem.FileSystem.pipe(
     Effect.flatMap((fs) => fs.stat(path)),
     Effect.map((info) => info.type === "File"),
@@ -449,4 +471,130 @@ export const piPick = (cwd: string, want: string, none = "its record names no pi
       pi: want,
       note: `${why}, and ${ownWhy}; put Pi ${minimum("pi")} or newer first on PATH (bercail bstack setup installs it)`,
     };
+  });
+
+// jq's .[]?: a list's items, an object's values, nothing for anything else.
+export const items = (value: unknown): ReadonlyArray<unknown> =>
+  isList(value) ? value : typeof value === "object" && value !== null ? Object.values(value) : [];
+
+// jq's truth: all but false and null.
+const truthy = (value: unknown) => value !== undefined && value !== null && value !== false;
+
+// jq's keys[]: an object's keys, a list's indices; anything else stops jq.
+const keys = (value: unknown): ReadonlyArray<unknown> => {
+  if (isList(value)) {
+    return value.map((_, i) => i);
+  }
+  if (typeof value !== "object" || value === null) {
+    throw new JqError("has no keys");
+  }
+  return Object.keys(value);
+};
+
+// desk_restore_plan's DESK_RESTORE_WINDOW: a record this close to the shutdown was still running then.
+const RESTORE_WINDOW = 600;
+
+// What the gather knows of one terminal or record, as desk_restore_plan reads it: hc get's
+// terminal (null when gone), the record (null when none), its mtime, whether
+// its folder is there, the pi it would start on, whether a process names its
+// session, and the sessions live claims name.
+export interface RestoreFact {
+  readonly address: string;
+  readonly record: unknown;
+  readonly mtime: number;
+  readonly terminal: unknown;
+  readonly cwd_exists: boolean;
+  readonly pi?: { readonly use: string; readonly note: string; readonly ok: boolean } | null;
+  readonly in_ps: boolean;
+  readonly open_sessions?: ReadonlyArray<unknown>;
+}
+type RestoreAction = "resume" | "wait" | "gone" | "skip";
+
+// At its prompt: the terminal runs a shell and nothing has started from it.
+const bare = (t: unknown) => atShellJq(t) && !truthy(dot(t, "reported"));
+const recovering = (t: unknown) => dot(t, "reason") !== null || dot(t, "foreground") === null;
+// Running something, so its records are a session open now. A bare or
+// recovering terminal still carries the session from before the reboot.
+const hosting = (t: unknown) => t !== null && dot(t, "state") === "live" && !recovering(t) && !bare(t);
+
+// desk_restore_plan (lib/desk.sh): what to do with each desk, from facts
+// alone, for a shutdown at SHUTDOWN (Unix seconds). A fact with no record and
+// no desk label is there only so its records count. resume: type the resume
+// line; wait: hc is still recovering it; gone: the terminal ended; skip: why
+// says why. Fails where its jq stopped, on any desk: then nothing is listed.
+// Its twin in lib/desk.sh, held to this one by tests/desk_restore.test.ts
+// until the live restore is ported. Identity fields are compared as text: the
+// gather passes no session or space that is not.
+export const restorePlan = (facts: ReadonlyArray<RestoreFact>, shutdown: number) =>
+  jq(() => {
+    const all = facts.map((d) => ({ ...d, terminal: d.terminal ?? null, record: d.record ?? null, pi: d.pi ?? null }));
+    // bash's $open, then each session a desk before this one would resume ($taken).
+    const held = new Set<unknown>();
+    for (const d of all) {
+      if (truthy(dot(d.record, "session")) && hosting(d.terminal)) {
+        held.add(dot(d.record, "session"));
+      }
+    }
+    for (const d of all) {
+      if (hosting(d.terminal)) {
+        keys(alt(dot(d.terminal, "records"), {})).forEach((key) => held.add(key));
+      }
+    }
+    for (const d of all) {
+      items(alt(d.open_sessions, [])).forEach((session) => held.add(session));
+    }
+    const decide = (d: (typeof all)[number]): [RestoreAction, string] => {
+      const t = d.terminal;
+      const r = d.record;
+      if (t === null || dot(t, "state") !== "live") {
+        return ["gone", "terminal ended"];
+      }
+      const labels = dot(t, "labels");
+      if (dot(labels, "bercail.role") !== "agent") {
+        return ["skip", "not a desk"];
+      }
+      if (recovering(t)) {
+        return ["wait", "hc is recovering it"];
+      }
+      if (!bare(t)) {
+        return ["skip", "already running"];
+      }
+      if (r === null) {
+        return ["skip", "no record: see the desk-restore skill"];
+      }
+      if (dot(r, "space") !== dot(labels, "bercail.space")) {
+        return ["skip", "record is for another space"];
+      }
+      const session = alt(dot(r, "session"));
+      if (session === "") {
+        return ["skip", "no session yet"];
+      }
+      if (items(dot(r, "args")).some(apiKey)) {
+        return ["skip", "its flags hold an API key; start it by hand"];
+      }
+      if (d.mtime < shutdown - RESTORE_WINDOW) {
+        return ["skip", "closed before the shutdown"];
+      }
+      if (!truthy(d.cwd_exists)) {
+        return ["skip", `folder is gone: ${jqText(dot(r, "cwd"))}`];
+      }
+      if (d.pi?.ok === false) {
+        return ["skip", d.pi.note];
+      }
+      if (d.in_ps || held.has(session)) {
+        return ["skip", "session is open elsewhere"];
+      }
+      return ["resume", ""];
+    };
+    const out: Array<{ address: string; action: RestoreAction; why: string; record: unknown; pi: unknown }> = [];
+    for (const d of all) {
+      if (d.record !== null || dot(dot(d.terminal, "labels"), "bercail.role") === "agent") {
+        const [action, why] = decide(d);
+        out.push({ address: d.address, action, why, record: d.record, pi: d.pi });
+        if (action === "resume") {
+          held.add(dot(d.record, "session"));
+        }
+      }
+    }
+    return out;
   });
