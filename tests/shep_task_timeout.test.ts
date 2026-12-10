@@ -134,3 +134,16 @@ it.live("a reservation bd records and then times out on is left UNKNOWN, so its 
     expect(existsSync(join(dir, "spawned"))).toBe(true);
   }),
 );
+
+it.live("handoff-spawn runs under Shep's beads actor, without the beads store Shep inherited", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("BEADS_ACTOR", "shep");
+    vi.stubEnv("BEADS_DIR", join(dir, "other/.beads"));
+    vi.stubEnv(
+      "BERCAIL_HANDOFF_SPAWN",
+      script("spawn", `printf '%s %s' "\${BEADS_ACTOR-unset}" "\${BEADS_DIR-unset}" >"$TASK_DIR/spawned"; exit 1`),
+    );
+    yield* dispatch(() => null);
+    expect(readFileSync(join(dir, "spawned"), "utf8")).toBe("shep unset");
+  }),
+);

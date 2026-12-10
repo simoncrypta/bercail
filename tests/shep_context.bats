@@ -215,6 +215,37 @@ desk t9 is blocked; its screen ends with:"
   ! grep -q 'first report\|bercail handoff' <<<"$(shep brief app-1)" || fail "an older comment is in the brief"
 }
 
+@test "shep brief picks the desk's own report by its author, over a later note from Shep or a builder" {
+  local out
+  brief_fixture
+  jq -n '[
+    {author: "shep", created_at: "2026-11-10T11:00:00Z", text: "bercail handoff: stage bstack, desk agent pi"},
+    {author: "desk t9", created_at: "2026-11-10T11:30:00Z", text: "DESK-REPORT"},
+    {author: "builder t3", created_at: "2026-11-10T11:40:00Z", text: "builder note"},
+    {author: "shep", created_at: "2026-11-10T12:00:00Z", text: "LGTM from Simon; landing"}]' \
+    >"$HOME/Work/app/.beads/fake/app-1.comments.json"
+  out="$(shep brief app-1)" || fail "brief: $out"
+  grep -qx 'latest report: comment 2 of 4, desk t9 at 2026-11-10 11:30 (11 characters):' <<<"$out" || fail "report head: $out"
+  [[ "$(sed -n '/^latest report/,$p' <<<"$out" | tail -n +2)" == DESK-REPORT ]] || fail "not the desk's report: $out"
+  # A desk that is gone: its record's address still names its report.
+  rm "$HC_DATA/t9.json"
+  printf '{"terminals":[]}\n' >"$HC_DATA/ls.json"
+  out="$(shep brief app-1)" || fail "brief: $out"
+  grep -qx 'latest report: comment 2 of 4, desk t9 at 2026-11-10 11:30 (11 characters):' <<<"$out" || fail "gone desk: $out"
+  # No report from the desk yet: Shep's and the builder's notes are not one.
+  jq 'del(.[1])' "$HOME/Work/app/.beads/fake/app-1.comments.json" >"$BATS_TEST_TMPDIR/c.json"
+  mv "$BATS_TEST_TMPDIR/c.json" "$HOME/Work/app/.beads/fake/app-1.comments.json"
+  out="$(shep brief app-1)" || fail "brief: $out"
+  grep -qx 'no report yet (3 comments; bd comments app-1)' <<<"$out" || fail "a note taken for the report: $out"
+  # Nor is another agent's comment, whatever its role.
+  jq '. + [{author: "autopilot t4", created_at: "2026-11-10T12:10:00Z", text: "other job"},
+    {author: "desk t8", created_at: "2026-11-10T12:20:00Z", text: "other desk"}]' \
+    "$HOME/Work/app/.beads/fake/app-1.comments.json" >"$BATS_TEST_TMPDIR/c.json"
+  mv "$BATS_TEST_TMPDIR/c.json" "$HOME/Work/app/.beads/fake/app-1.comments.json"
+  out="$(shep brief app-1)" || fail "brief: $out"
+  grep -qx 'no report yet (5 comments; bd comments app-1)' <<<"$out" || fail "another agent's comment taken for the report: $out"
+}
+
 @test "shep brief: no desk or report, a desk that is gone, and an issue no known repo has" {
   local out
   repo app
@@ -779,7 +810,9 @@ trail_data() {
     jq --argjson n "$n" '.items[] | select(.number == $n) | . + {repoIds:["R-kvm"], changes: []}' "$d/list.json" >"$d/show-$n.json"
   done
   printf 'bercail handoff: stage bstack\n' | "$ROOT/bin/bercail" job comment trail:7 --repo "$checkout" >/dev/null
-  (cd "$checkout.fix" && printf 'The gateway closes after 15 minutes.\n' | "$ROOT/bin/bercail" job comment trail:7 >/dev/null)
+  # The desk's report and a later note from Shep, each under its BEADS_ACTOR.
+  (cd "$checkout.fix" && printf 'The gateway closes after 15 minutes.\n' | BEADS_ACTOR="desk t9" "$ROOT/bin/bercail" job comment trail:7 >/dev/null)
+  printf 'Asked Simon about the timeout.\n' | BEADS_ACTOR=shep "$ROOT/bin/bercail" job comment trail:7 --repo "$checkout" >/dev/null
 
   out="$(shep board)" || fail "board: $out"
   grep -Fxq -- '~/Work/kvm: 2 jobs, 1 other open issues' <<<"$out" || fail "$out"
@@ -788,7 +821,7 @@ trail_data() {
   grep -Fxq '~/Work/kvm: blocked, not started: trail:5 by #7' <<<"$out" || fail "$out"
   out="$(shep brief trail:7 --repo "$checkout")" || fail "brief: $out"
   grep -Fxq 'desk t9 working · space sp3 · branch fix · worktree ~/Work/kvm.fix' <<<"$out" || fail "$out"
-  [[ "$out" == *'latest report: comment 2 of 2,'*'The gateway closes after 15 minutes.'* ]] || fail "$out"
+  [[ "$out" == *'latest report: comment 2 of 3, desk t9 at '*'The gateway closes after 15 minutes.'* ]] || fail "$out"
   out="$(shep brief trail:5 --repo "$checkout")" || fail "brief: $out"
   grep -Fxq 'blocked: waits on #7' <<<"$out" || fail "$out"
 

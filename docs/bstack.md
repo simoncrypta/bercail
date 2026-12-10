@@ -68,6 +68,10 @@ The icons and the rounded pill ends are [Nerd Font](https://www.nerdfonts.com/) 
 
 bercail ships a copy of upstream's one file at a pinned commit, so it installs nothing and fetches nothing. `bercail update` deploys it to `pi/extensions/pi-emphasis/`, `bercail doctor` reports the pinned commit (`ok  pi-emphasis <commit>`), and `bercail uninstall` removes it with the profile.
 
+### Comment authors
+
+Every role but `bercail review-pr`'s reviewer loads `extensions/actor.ts`, which sets `BEADS_ACTOR` for its bash, so `bd comment` records who wrote it: `desk t9` for a desk (an autopilot desk is `autopilot t9`), `shep` for Shep, `shep-bg t7` for a background Shep, `builder t4` and `judge t5` for siblings, after their hc terminal; a headless run, with no terminal, is `headless` or `autopilot`. It replaces any `BEADS_ACTOR` the Pi inherited. The handoff notes and todo links Shep's commands write carry `shep` too, and `bercail job comment` takes the same author for a trail's comments. A desk started before `bercail update` writes as you until it is started fresh: a restore or resume replays the extensions it was recorded with. The author is provenance, not authority: nothing grants or checks anything by it, and every agent still runs as you, with your git name and logins. A comment you write yourself keeps your own name.
+
 ## Provider stops and incomplete reviews
 
 The extension classifies provider failures as `provider_safety_block`,

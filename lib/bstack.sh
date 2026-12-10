@@ -292,7 +292,7 @@ _bstack_pi_argv() {
   BSTACK_PI_ARGV=(pi)
   [[ -z "$model" ]] || BSTACK_PI_ARGV+=(--model "$(_bstack_pi_model_id "$model")")
   BSTACK_PI_ARGV+=(-e "$BSTACK_PI_BRIDGE" -e "$BSTACK_PI_DIR/extensions/fallback.ts" -e "$BSTACK_PI_DIR/extensions/guard.ts"
-    -e "$BSTACK_PI_DIR/extensions/siblings.ts" -e "$BSTACK_PI_DIR/$BSTACK_PI_EMPHASIS")
+    -e "$BSTACK_PI_DIR/extensions/siblings.ts" -e "$BSTACK_PI_DIR/$BSTACK_PI_EMPHASIS" -e "$BSTACK_PI_DIR/extensions/actor.ts")
   BSTACK_PI_ARGV+=(--prompt-template "$BSTACK_PI_DIR/prompts"
     --append-system-prompt "$BSTACK_PI_DIR/instructions.md")
   [[ -z "$brief" ]] || BSTACK_PI_ARGV+=(--append-system-prompt "$BSTACK_PI_DIR/agents/$brief.md")
@@ -361,7 +361,7 @@ _bstack_deploy_pi() {
   local work="$1" rel name fable
   # The guard puts op-shim/op first on PATH in a repo with a desk secret (lib/desk-secret.sh).
   local -a copied=(extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts guard-ask.ts
-    extensions/siblings.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op)
+    extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op)
   # The profile holds only what this installs, so a file a release dropped goes with it.
   prune_for_deploy "$BSTACK_PI_DIR" "${BSTACK_PI_RENDERED[@]}" "${copied[@]}" lead.json review.json models
   for rel in "${BSTACK_PI_RENDERED[@]}"; do
@@ -645,7 +645,7 @@ doctor_bstack() {
     log "  --  Claude auth: no subscription login (claude auth login)"
   fi
   for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts guard-ask.ts extensions/siblings.ts \
-    extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json; do
+    extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json; do
     if [[ ! -f "$BSTACK_PI_DIR/$rel" ]]; then
       log "  missing  bstack $BSTACK_PI_DIR/$rel (bercail update)"
       missing=1

@@ -724,7 +724,7 @@ EOF
   [[ -f "$(PI_DIR)/lead.json" ]] || fail "off removed nothing"
 }
 
-@test "every Pi role template and the empty-role lead runs on a scratch TMPDIR, loads bridge, fallback then guard, pi-emphasis, the prompts, instructions and skill, and unsets Anthropic env" {
+@test "every Pi role template and the empty-role lead runs on a scratch TMPDIR, loads bridge, fallback then guard, pi-emphasis, the beads actor, the prompts, instructions and skill, and unsets Anthropic env" {
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
@@ -752,6 +752,7 @@ EOF
     has_run "$2" -e npm:pi-claude-bridge@0.13.2
     has_run "$2" -e "$p/extensions/fallback.ts" -e "$p/extensions/guard.ts"
     has_run "$2" -e "$p/extensions/pi-emphasis/index.ts"
+    has_run "$2" -e "$p/extensions/actor.ts"
     has_run "$2" --prompt-template "$p/prompts"
     has_run "$2" --append-system-prompt "$p/instructions.md"
     has_run "$2" --skill "$(skill_canonical_dir bstack)"

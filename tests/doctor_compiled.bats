@@ -140,7 +140,7 @@ deployed_profile() (
   source "$ROOT/lib/common.sh"
   source "$ROOT/lib/bstack.sh"
   for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts \
-    guard-ask.ts extensions/siblings.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json; do
+    guard-ask.ts extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json; do
     mkdir -p "$(dirname "$BSTACK_PI_DIR/$rel")"
     : >"$BSTACK_PI_DIR/$rel"
   done
@@ -544,7 +544,7 @@ statechart_with_lean() {
     "an older Herdr is the one to update, its mods read where the kernel resolves .."
   assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  missing  bridge '"$(bridge_pin)"$' (bercail bstack setup)\n  --  Claude auth: no subscription login (claude auth login)\n  missing  bstack '"$HOME/.local/share/bercail/pi/instructions.md" \
     "the minimum with a leading zero is older, as sort -V orders the two, its undeclared bridge, Claude, whose status fails, and the profile still checked"
-  assert_eq 25 "$(grep -Fc "  missing  bstack $HOME/.local/share/bercail/pi/" <<<"$out")" "every profile file is named with none deployed"
+  assert_eq 26 "$(grep -Fc "  missing  bstack $HOME/.local/share/bercail/pi/" <<<"$out")" "every profile file is named with none deployed"
   assert_contains "$out" $'/pi/review.json (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-builder.md"$' (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-judge.md"$' (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-autopilot.md"$' (bercail update)\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack claude: not logged in (claude auth login)\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  missing  bstack login: none of Claude Code, openai is ready in Pi'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
     "review.json is the last profile file, with no pi-emphasis, then each template, and no login is ready"
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"

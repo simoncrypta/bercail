@@ -319,16 +319,16 @@ lesentiel:
   [[ ! -e "$LEDGER" ]] || fail "the ledger has an entry: $(cat "$LEDGER")"
 }
 
-@test "todo add --issue reads and comments the issue in the repo's own beads, not a store bercail inherited" {
+@test "todo add --issue comments the issue in the repo's own beads, not a store bercail inherited, under the caller's actor" {
   basecamp_config
   repo_with_issue app app-7 "Put the HA box on the tailnet"
   mv "$BATS_TEST_TMPDIR/bin/bd" "$BATS_TEST_TMPDIR/bin/bd-now"
-  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "$1" "${BEADS_DIR-unset}" >>"$BATS_TEST_TMPDIR/bd-env"\nexec bd-now "$@"\n' >"$BATS_TEST_TMPDIR/bin/bd"
+  printf '#!/usr/bin/env bash\nprintf "%%s %%s %%s\\n" "$1" "${BEADS_DIR-unset}" "${BEADS_ACTOR-unset}" >>"$BATS_TEST_TMPDIR/bd-env"\nexec bd-now "$@"\n' >"$BATS_TEST_TMPDIR/bin/bd"
   chmod +x "$BATS_TEST_TMPDIR/bin/bd"
-  BEADS_DIR="$BATS_TEST_TMPDIR/other/.beads" todo add "Create the tailnet login" --issue app-7 --repo "$HOME/Work/app" >/dev/null \
+  BEADS_DIR="$BATS_TEST_TMPDIR/other/.beads" BEADS_ACTOR=shep todo add "Create the tailnet login" --issue app-7 --repo "$HOME/Work/app" >/dev/null \
     || fail "add"
-  [[ "$(cat "$BATS_TEST_TMPDIR/bd-env")" == "show unset
-comment unset" ]] || fail "bd ran with: $(cat "$BATS_TEST_TMPDIR/bd-env")"
+  [[ "$(cat "$BATS_TEST_TMPDIR/bd-env")" == "show unset shep
+comment unset shep" ]] || fail "bd ran with: $(cat "$BATS_TEST_TMPDIR/bd-env")"
 }
 
 @test "todo add --issue prints bd's error when bd gives no answer in time, and writes nothing" {

@@ -31,8 +31,13 @@ export function patience(load: number, cores = availableParallelism()): number {
   return Math.round(Math.min(60_000, 10_000 * Math.max(1, load / cores)));
 }
 
-// execFileSync gave dispatch 4 MiB of output.
-const exec = runner(/^(BD_|BEADS_|GIT_)/, { GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }, 4 * 1024 * 1024);
+// execFileSync gave dispatch 4 MiB of output. Inherited store and git
+// addressing goes; BEADS_ACTOR, who writes the handoff note, stays.
+const exec = runner(
+  /^(BD_|BEADS_(?!ACTOR$)|GIT_)/,
+  { GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" },
+  4 * 1024 * 1024,
+);
 export const run = (command: string, args: ReadonlyArray<string>, cwd: string | undefined, timeout = 3000) =>
   exec(command, args, cwd, timeout);
 

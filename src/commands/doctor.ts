@@ -146,6 +146,7 @@ export const bstackProfileFiles = [
   "extensions/guard.ts",
   "guard-ask.ts",
   "extensions/siblings.ts",
+  "extensions/actor.ts",
   "extensions/review.ts",
   EMPHASIS,
   "models",

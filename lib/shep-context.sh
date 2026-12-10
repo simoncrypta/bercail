@@ -33,13 +33,14 @@ _shep_hc() { _git_backend_bounded 2 "${HC_BIN:-hc}" "$@" 2>/dev/null </dev/null;
 SHEP_BD_WAIT=2
 SHEP_BD_TRIES=1
 
-# An explicit checkout wins over inherited store/git addressing.
+# An explicit checkout wins over inherited store/git addressing. BEADS_ACTOR,
+# who writes, is not addressing: it stays.
 _shep_bd() {
   local key
   local -a clean=()
   _shep_need_policy
   while IFS= read -r key; do
-    [[ "$key" =~ ^(BD_|BEADS_|GIT_) ]] && clean+=(-u "$key")
+    [[ "$key" =~ ^(BD_|BEADS_|GIT_) && "$key" != BEADS_ACTOR ]] && clean+=(-u "$key")
   done < <(compgen -e)
   _git_backend_bounded "$SHEP_BD_WAIT" env "${clean[@]}" bd "$@"
 }
@@ -414,7 +415,18 @@ shep_brief() {
       else (($n * 2 / 3) | floor) as $h | ($n - $h) as $t
         | .[0:$h] + "\n[… \(length - $n) characters cut; the whole comment: \($more)]\n" + .[(length - $t):] end;
     ($issue.id) as $id
-    | ([$comments | to_entries[] | select((.value.text // "") | startswith("bercail handoff:") or startswith("bercail todo:") | not)]) as $reports
+    | ([$comments | to_entries[] | select((.value.text // "") | startswith("bercail handoff:") or startswith("bercail todo:") | not)]) as $all
+    # The report is the last comment the desk wrote, by an author that ends in its
+    # terminal ("desk t9", "shep-bg t7"), so a later note from Shep or another
+    # agent is not taken for it. With none, a known desk falls back only to
+    # comments from before actors; a job with no desk (a headless run) to any
+    # comment not from Shep, a builder or a judge.
+    | ($desk.address // $rec.desk // "") as $addr
+    | ([$all[] | select($addr != "" and ((.value.author // "") | endswith(" " + $addr)))]) as $own
+    | (if ($own | length) > 0 then $own
+       elif $addr != "" then
+         [$all[] | select((.value.author // "") | test("^(shep|headless|autopilot)$|^(desk|shep-bg|builder|judge|autopilot|discuss|headless) [^ ]+$") | not)]
+       else [$all[] | select((.value.author // "") | . == "shep" or test("^(builder|judge) ") | not)] end) as $reports
     | "\($id): \($issue.title // "" | flat)",
       ([$issue.status, $issue.phase,
         ($issue.priority | if type == "number" then "P\(.)" elif . == null or . == "none" then empty else "priority \(.)" end),

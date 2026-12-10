@@ -63,14 +63,18 @@ export const comments = (repo: string, id: string) =>
     return yield* Effect.forEach((yield* readText(file)).split("\n").filter(Boolean), parseJson);
   });
 
-// One line, appended: a comment never rewrites another.
+// One line, appended: a comment never rewrites another. The author is bd's:
+// BEADS_ACTOR (an agent's role and terminal), else git's user.name, else USER.
 export const addComment = (repo: string, id: string, text: string) =>
   Effect.gen(function* () {
     if (!text.trim()) {
       return yield* new JobError({ message: "the comment is empty; pass its text on stdin" });
     }
     const user = (yield* variable("USER")) || "?";
-    const author = (yield* run("git", ["config", "user.name"], repo).pipe(Effect.orElseSucceed(() => ""))) || user;
+    const author =
+      (yield* variable("BEADS_ACTOR")) ||
+      (yield* run("git", ["config", "user.name"], repo).pipe(Effect.orElseSucceed(() => ""))) ||
+      user;
     const comment = {
       text: text.replace(/\s+$/, ""),
       author,
