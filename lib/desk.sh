@@ -22,6 +22,7 @@ DESK_HERDR_RESUME_MIN=0.1.23
 # jq: the terminal (hc get) sits at its own interactive shell, by the argv hc
 # shows for it. A shell running a command or script (-c, -ic, -lic, Herdr's
 # resume launcher) is busy, and so is one hc shows no argv for.
+# Its twin in src/desk/resume.ts: tests/desk_restart.test.ts holds the two together until restore is ported.
 # shellcheck disable=SC2016 # jq's own words
 DESK_AT_SHELL_JQ='def at_shell:
   def shell: IN("bash", "zsh", "fish", "sh", "dash", "ksh");
@@ -107,6 +108,7 @@ desk_restore_plan() {
 # terminal as a quit desk does, instead of leaving a live labelled shell.
 # Same terminal settings as a desk's spawn; no prompt, the session has it. PI:
 # the Pi to run, from _desk_pi_pick.
+# Its twin in src/desk/resume.ts: tests/desk_restart.test.ts holds the two together until restore is ported.
 desk_resume_command() {
   local record="$1" pi="$2" agent cwd arg cmd args
   agent="$LOCAL_BIN/bercail-desk-agent"
@@ -124,6 +126,7 @@ desk_resume_command() {
 
 # The transcript Pi wrote RECORD's session to, while it is there. Pi records it
 # absolute; a relative one would be read from the wrong folder, so it does not count.
+# Its twin in src/desk/resume.ts: tests/desk_restart.test.ts holds the two together until restore is ported.
 desk_session_file() {
   local file
   file="$(jq -r '.session_file // ""' <<<"$1")"
@@ -137,6 +140,7 @@ desk_session_file() {
 # Pi wrote elsewhere (pi --session /other/file.jsonl). A session never written
 # (Pi writes it at its first message) takes --session-id, which creates it.
 # Never an API key: the line goes to hc and Herdr's argv.
+# Its twin in src/desk/resume.ts: tests/desk_restart.test.ts holds the two together until restore is ported.
 desk_resume_args() {
   local record="$1" args lead bridge file session
   args="$(jq -c '.args // []' <<<"$record")"
@@ -183,6 +187,7 @@ desk_resume_args() {
 # older Pi lacks flags the resume line passes (--session-id) and the bridge's
 # API. Asked in the desk's folder, where the resume line runs it: a shim (mise)
 # picks its Pi by folder. Pi 0.75 prints its version on stderr.
+# Its twin in src/desk/resume.ts: tests/desk_restart.test.ts holds the two together until restore is ported.
 _desk_pi_unfit() {
   local cwd="$1" pi="$2" out status=0
   [[ -f "$pi" && -x "$pi" ]] || { printf 'is gone'; return 0; }
@@ -204,6 +209,7 @@ _desk_pi_version_unfit() {
 # when it can run the lead, else the first pi on bercail's own PATH, made
 # absolute because the resume line runs from CWD, with DESK_PI_NOTE saying why.
 # Fails, DESK_PI_NOTE saying why, when neither can. NONE: why there is no WANT.
+# Its twin in src/desk/resume.ts: tests/desk_restart.test.ts holds the two together until restore is ported.
 _desk_pi_pick() {
   local cwd="$1" want="$2" why="${3:-its record names no pi}" own own_why
   DESK_PI="$want" DESK_PI_NOTE=""
@@ -390,6 +396,8 @@ _desk_restore_pass() {
   done < <(jq -c '.[]' <<<"$plan")
 }
 
+# bercail desk restart (src/commands/desk.ts) takes the same lock with flock -n; tests/desk_restart.test.ts
+# checks that one held here stops it.
 # fd 9, closed in the hc child by _desk_hc so a core hc starts does not keep it.
 _desk_lock_acquire() {
   command -v flock >/dev/null 2>&1 || return 0
@@ -450,124 +458,6 @@ _desk_core_resumes() {
   if version_at_least "$v" "$DESK_HERDR_RESUME_MIN"; then printf yes; else printf no; fi
 }
 
-# --- restart ---
-
-# How long `desk restart` waits for hc to give the desk its shell, then for the new Pi, in seconds.
-DESK_RESTART_WAIT="${BERCAIL_DESK_RESTART_WAIT:-60}"
-# How long one hc get may take: a core that stops answering must not hold up bercail update.
-DESK_RESTART_HC_WAIT="${BERCAIL_DESK_RESTART_HC_WAIT:-10}"
-
-_desk_restart_get() { _git_backend_bounded "$DESK_RESTART_HC_WAIT" _desk_hc get "$1" --json 2>/dev/null </dev/null; }
-
-# Why the desk in TERMINAL (hc get) may not be restarted now, or nothing: it must
-# be idle and run the Pi its record names (by start time too, when the record
-# has it), with no follow-up or model switch waiting for that Pi, and, where its
-# desk extension says so (runtime/PID.json), no unsent text or queued messages
-# in its last second. An older extension says nothing.
-_desk_restart_refusal() {
-  local terminal="$1" state address pid ticks record queued=0 model runtime
-  local -a ups
-  state="$(dirname "$(_desk_sessions_dir)")"
-  address="$(jq -r .address <<<"$terminal")"
-  pid="$(jq -r .pid <<<"$terminal")"
-  ticks="$(_desk_start_ticks "$pid" 2>/dev/null)" || ticks=""
-  record="$(jq -c 'objects' "$(_desk_sessions_dir)/$address.json" 2>/dev/null)" || record=""
-  ups=("$state/desk-follow-ups/$address"/*.json)
-  [[ ! -e "${ups[0]}" ]] || queued="$(jq -s 'map(select(.delivery == "queued")) | length' "${ups[@]}" 2>/dev/null)" || queued=-1
-  [[ ! -d "$state/desk-follow-ups/$address" || (-r "$state/desk-follow-ups/$address" && -x "$state/desk-follow-ups/$address") ]] \
-    || queued=-1
-  model="$(jq -c 'objects' "$state/desk-commands/$address.json" 2>/dev/null)" || model=""
-  runtime="$(jq -c --arg pid "$pid" --arg ticks "$ticks" 'select((.pid | tostring) == $pid and .start_ticks == $ticks)' \
-    "$state/runtime/$pid.json" 2>/dev/null)" || runtime=""
-  jq -r --argjson r "${record:-null}" --argjson q "$queued" --argjson m "${model:-null}" --argjson rt "${runtime:-null}" \
-    --arg ticks "$ticks" '
-    (.status.state // "unknown") as $s | "bercail desk restart \(.address) once it is idle" as $later
-    | if .state != "live" or .labels["bercail.role"] != "agent" then "it is not a live desk (label bercail.role=agent)"
-      elif .labels["bercail.shep"] == "bg" then "it is a background Shep: let it report, then start a new one with bercail shep bg"
-      elif .keep != true then "hc does not keep it, so ending its Pi would end the desk"
-      elif ($s | IN("idle", "done") | not) then "it is \($s); \($later)"
-      elif $r.harness != "pi" or $r.pid != .pid or ($r.session // "") == "" or $r.space != .labels["bercail.space"]
-        or $ticks == "" or (($r.start_ticks // "") != "" and $r.start_ticks != $ticks) then
-        "its desk record does not name the Pi running there"
-      elif any($r.args[]?; . == "--api-key" or startswith("--api-key=")) then
-        "its flags hold an API key, which the resume line would pass to hc; restart it by hand"
-      elif $q < 0 then "its follow-ups cannot be read"
-      elif $q > 0 then "a follow-up waits for its Pi; \($later)"
-      elif $m.pid == .pid then "a model switch waits for its Pi; \($later)"
-      elif $rt.draft == true then "its editor holds text not sent yet"
-      elif $rt.pending == true or $rt.idle == false then "Pi has messages queued; \($later)"
-      else empty end' <<<"$terminal"
-}
-
-# Ends an idle desk's Pi and starts Pi again on its session in the same
-# terminal, so it loads the code bercail update installed. SIGKILL, not TERM: Pi takes TERM as a quit and exits 0, which
-# finishes the terminal; a death by signal makes hc give a kept terminal a shell
-# in place, its labels kept, and that shell gets the restore's resume line. Done
-# only once the new Pi's desk extension wrote the record for that session file;
-# the restore's lock is held till then.
-_desk_restart() {
-  local desk="$1" file terminal address name pid why record path cwd pi command written now i
-  local shell="$DESK_AT_SHELL_JQ"' def given_shell: .state == "live" and .reason == null and .pid != null and at_shell;'
-  terminal="$(_desk_restart_get "$desk")" || die "no live terminal $desk (hc ls lists them)"
-  address="$(jq -r .address <<<"$terminal")"
-  name="$(jq -r '.labels as $l | "desk \(.address)" + if ($l["bercail.issue"] // "") == "" then ""
-    else " (\($l["bercail.issue"])\($l["bercail.issue_title"] // "" | if . != "" then ": " + . else "" end))" end' <<<"$terminal")"
-  why="$(_desk_restart_refusal "$terminal")"
-  [[ -z "$why" ]] || die "$name is not restarted: $why"
-  pid="$(jq -r .pid <<<"$terminal")"
-  file="$(_desk_sessions_dir)/$address.json"
-  record="$(jq -c . "$file")" || die "$name is not restarted: cannot read $file"
-  cwd="$(jq -r .cwd <<<"$record")"
-  [[ -d "$cwd" ]] || die "$name is not restarted: its folder $cwd is gone"
-  # The pi the desk ran, not the new shell's: its rc files may put another first.
-  # Its record names it; for a record from before that, the PATH its Pi started
-  # with finds it, from its folder.
-  pi="$(jq -r '.pi // ""' <<<"$record")"
-  if [[ -z "$pi" ]]; then
-    path="$(tr '\0' '\n' 2>/dev/null <"${BERCAIL_PROC_DIR:-/proc}/$pid/environ" | sed -n 's/^PATH=//p' | head -n 1)" || path=""
-    [[ -z "$path" ]] || pi="$(cd "$cwd" && PATH="$path" type -P pi)" || pi=""
-    [[ -z "$pi" || "$pi" == /* ]] || pi="$cwd/$pi"
-  fi
-  _desk_pi_pick "$cwd" "$pi" "its record names no pi, and the PATH its Pi started with finds none" \
-    || die "$name is not restarted: $DESK_PI_NOTE"
-  [[ -z "$DESK_PI_NOTE" ]] || warn "$name: $DESK_PI_NOTE"
-  command="$(desk_resume_command "$record" "$DESK_PI")" || return 1
-  # The restore types into bare desk shells too: one at a time.
-  _desk_lock_acquire 2>/dev/null || die "$name is not restarted: a desk restore is running; try again when it ends"
-  # Again, just before the kill: the same Pi on the same session, still idle.
-  terminal="$(_desk_restart_get "$address")" || die "hc did not answer; $name is left alone"
-  why="$(_desk_restart_refusal "$terminal")"
-  [[ -n "$why" || ("$(jq -r .pid <<<"$terminal")" == "$pid" && "$(jq -c . "$file" 2>/dev/null)" == "$record") ]] \
-    || why="its Pi or session changed since bercail first looked"
-  [[ -z "$why" ]] || die "$name is not restarted: $why"
-  kill -KILL "$pid" 2>/dev/null || die "could not end $name's Pi (pid $pid)"
-  for ((i = 0; i < DESK_RESTART_WAIT * 5; i++)); do
-    if terminal="$(_desk_restart_get "$address")"; then
-      jq -e "$shell"' .state != "live" or given_shell' <<<"$terminal" >/dev/null && break
-    fi
-    sleep 0.2
-  done
-  jq -e "$shell given_shell" <<<"$terminal" >/dev/null \
-    || die "$name's Pi ended, but hc gave it no shell; start it again: Ctrl+Shift+A in its space, then /resume session $(jq -r .session <<<"$record")"
-  _git_backend_bounded "$DESK_RESTART_WAIT" _desk_hc send "$address" "$command" >/dev/null </dev/null \
-    || die "$name is at a shell, but bercail could not type its resume line; start it again: /resume session $(jq -r .session <<<"$record")"
-  # A session Pi never wrote (no message yet) has nothing to reopen, so another file for it is fine.
-  written=false
-  ! desk_session_file "$record" >/dev/null || written=true
-  for ((i = 0; i < DESK_RESTART_WAIT * 5; i++)); do
-    now="$(jq -c . "$file" 2>/dev/null)" && terminal="$(_desk_restart_get "$address")" \
-      && jq -en --argjson n "$now" --argjson t "$terminal" --argjson old "$record" --argjson written "$written" '
-        $n.pid == $t.pid and $n.pid != $old.pid and $t.state == "live" and $t.foreground.pid == $t.pid
-        and ($n.start_ticks // "") != "" and $n.session == $old.session
-        and (($written | not) or $n.session_file == $old.session_file)' >/dev/null && break
-    now=""
-    sleep 0.2
-  done
-  [[ -n "$now" ]] || die "$name got its resume line, but no new Pi opened its session; hc read $address shows why"
-  _desk_lock_release
-  log "$name restarted on session $(jq -r .session <<<"$record")"
-}
-
 # bercail desk agent: a desk's program, picked on the desk's machine, for the
 # desk mod: bercail-desk-agent, else plain Pi.
 _desk_agent() {
@@ -583,11 +473,6 @@ cmd_desk() {
     agent)
       (($# == 0)) || die "usage: bercail desk agent"
       _desk_agent
-      ;;
-    restart)
-      (($# == 1)) || die "usage: bercail desk restart DESK"
-      _desk_restart "$1"
-      return
       ;;
   esac
   [[ "$sub" == restore ]] || die "usage: bercail desk restore [--dry-run] | desk agent | desk restart DESK | desk model DESK PROVIDER/MODEL[:thinking] | desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]"

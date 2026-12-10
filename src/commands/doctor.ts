@@ -116,7 +116,7 @@ const PI_KEYS_SHADOWED = String.raw`
   | "Pi \($a) (\($k)): the bercail layout takes \($herdr[$k]) for \($layout[$k] | tostring); bind it to another key in \($file)") catch empty`;
 
 // dep_min: the minimum lib/deps.json sets for a tool.
-const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? "";
+export const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? "";
 
 // lib/bstack.sh's BSTACK_PI_BRIDGE: the version lib/deps.json knows, exactly.
 const bridge = Option.getOrThrow(Option.fromUndefinedOr(deps.find((dep) => dep.name === "pi-claude-bridge")));
@@ -283,6 +283,20 @@ const atLeast = (version: string, min: string) => {
   const [have, need] = [wrapped(version), wrapped(min)];
   const at = have.findIndex((part, i) => part !== need[i]);
   return at < 0 || (have[at] ?? 0n) > (need[at] ?? 0n);
+};
+
+// _desk_pi_version_unfit: why a Pi whose --version exited OK or not and
+// printed OUT cannot run a desk's lead, or nothing.
+export const piVersionUnfit = (ok: boolean, out: string) => {
+  const min = minimum("pi");
+  const version = versionIn(out);
+  return !ok
+    ? "fails on --version"
+    : version === undefined
+      ? "gives no version for --version"
+      : atLeast(version, min)
+        ? undefined
+        : `is Pi ${version}, older than the ${min} bercail needs`;
 };
 
 // lib/desk.sh's DESK_PI_PROBE, which /bin/bash runs in the folder and
@@ -1147,15 +1161,7 @@ const sections = Effect.gen(function* () {
       return yield* unchecked(`${shell} -ic gave an answer doctor cannot read`);
     }
     const min = minimum("pi");
-    const version = versionIn(versionBytes.toString("latin1"));
-    const why =
-      status !== "0"
-        ? "fails on --version"
-        : version === undefined
-          ? "gives no version for --version"
-          : atLeast(version, min)
-            ? undefined
-            : `is Pi ${version}, older than the ${min} bercail needs`;
+    const why = piVersionUnfit(status === "0", versionBytes.toString("latin1"));
     if (why === undefined) {
       return yield* log(`  ok  ${name}'s first pi ${first} (desks record it)`);
     }

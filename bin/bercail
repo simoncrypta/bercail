@@ -213,9 +213,9 @@ main() {
       cmd_bstack "$@"
       ;;
     desk)
-      # model, prompt and answer are compiled (src/commands/desk.ts), their words after --.
+      # restart, model, prompt and answer are compiled (src/commands/desk.ts), their words after --.
       case "${1:-}" in
-        model | prompt | answer) compiled desk "$1" -- "${@:2}" ;;
+        restart | model | prompt | answer) compiled desk "$1" -- "${@:2}" ;;
         *)
           load_libs
           cmd_desk "$@"

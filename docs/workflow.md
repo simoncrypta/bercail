@@ -54,7 +54,7 @@ Drawn by hand, not model-checked. Each arrow:
 - `Asked -> Job: Shep writes it`: Shep's first step for any job (`shep/SHEP.md:47`).
 - `Job -> Working: dispatch`: a first desk through `handoff-spawn` (`src/dispatch/create.ts:159`).
 - `Working -> Blocked`: the guard asks before a command the policy does not allow (`bstack/pi/extensions/guard.ts:5065`), or Pi reports itself blocked.
-- `Blocked -> Working: answered`: you answer at the desk, or Shep answers from outside it with `bercail desk answer` (`src/commands/desk.ts:295`).
+- `Blocked -> Working: answered`: you answer at the desk, or Shep answers from outside it with `bercail desk answer` (`src/commands/desk.ts:274`).
 - `Working -> Staged: /validate`: its step 5 stages everything and commits nothing (`bstack/pi/prompts/validate.md:14`).
 - `Staged -> Review: desk done`: the desk mod opens Review when a desk finishes with uncommitted changes (`bercail/mods/bercail-desk/main.js:662`).
 - `Review -> Working`: you send comments back; dispatch queues them into the same desk's session (`src/dispatch/queue.ts:45`).

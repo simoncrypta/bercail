@@ -1,0 +1,1286 @@
+// bercail desk restart (src/commands/desk.ts): an idle desk's Pi ends and Pi
+// starts again on its session in the same terminal. In process with a private
+// HOME, stand-ins first on PATH, and the test clock, which a fiber moves past
+// each 0.2 s poll at once and past an hc call's time limit only once the call
+// has run a second for real. A stand-in hc: while the desk's process lives,
+// `get` prints the desk; once it is gone, the shell hc gives a kept terminal.
+// `send` logs what was typed and plays the new Pi: it runs in that shell's
+// process, and its desk extension writes the record for the same session.
+// tests/desk_restart.bats keeps a smoke through bin/bercail.
+import { spawn, spawnSync } from "node:child_process";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { NodeServices } from "@effect/platform-node";
+import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
+import { ConfigProvider, Effect, Exit, Fiber, Layer } from "effect";
+import { Command } from "effect/cli";
+import { TestClock, TestConsole } from "effect/testing";
+import deps from "../lib/deps.json" with { type: "json" };
+import manifest from "../manifest.json" with { type: "json" };
+import { bercail } from "../src/cli.ts";
+import { atShell, jqRead, piPick, resumeCommand } from "../src/desk/resume.ts";
+import { platformLayer } from "../src/platform/layer.ts";
+
+// The stand-ins are sh and bash scripts, the desk's Pi is read from /proc, and the lock is flock's.
+const linuxOnly = it.effect.skipIf(process.platform !== "linux");
+
+const ROOT = join(import.meta.dirname, "..");
+// The oldest Pi bercail takes.
+const MIN = deps.find((dep) => dep.name === "pi")?.min ?? "";
+
+let dir: string;
+let work: string;
+let deskPid: number;
+let ticks: string;
+const bin = () => join(dir, "bin");
+const pathbin = () => join(dir, "pathbin");
+const terms = () => join(dir, "terms");
+const records = () => join(dir, "state/bercail/desk-sessions");
+const record = () => join(records(), "t9.json");
+const sent = () => (existsSync(join(terms(), "sent")) ? readFileSync(join(terms(), "sent"), "utf8") : undefined);
+const readRecord = () => JSON.parse(readFileSync(record(), "utf8"));
+const writeRecord = (change: (r: Record<string, unknown>) => void) => {
+  const r = readRecord();
+  change(r);
+  writeFileSync(record(), JSON.stringify(r));
+};
+
+// hc: `get` prints terms/NAME.json while its pid lives, then the shell hc gives
+// it; HC_HANG makes a get after the first hang; terms/next and terms/next-record
+// change the desk or its record at the next get, and terms/next-cmd runs there
+// (bash); terms/raw, while it is there, is what every get prints. `send` plays
+// the new Pi.
+// $ before a brace, which the template would take for its own.
+const D = "$";
+const HC = String.raw`#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$HC_LOG"
+t="$TERMS/$2.json"
+case "$1" in
+  get)
+    [[ -f "$t" ]] || exit 3
+    [[ -z "${D}{HC_HANG:-}" ]] || ! grep -q "^get $2" "$HC_LOG.seen" 2>/dev/null || exec sleep 30
+    if grep -q "^get $2" "$HC_LOG.seen" 2>/dev/null; then
+      [[ ! -f "$TERMS/next" ]] || { jq -c --slurpfile n "$TERMS/next" '. * $n[0]' "$t" >"$t.tmp" && mv "$t.tmp" "$t" && rm "$TERMS/next"; }
+      [[ ! -f "$TERMS/next-record" ]] || { jq -c --slurpfile n "$TERMS/next-record" '. * $n[0]' "$RECORDS/$2.json" >"$t.tmp" \
+        && mv "$t.tmp" "$RECORDS/$2.json" && rm "$TERMS/next-record"; }
+      [[ ! -f "$TERMS/next-cmd" ]] || { bash "$TERMS/next-cmd" && rm "$TERMS/next-cmd"; }
+    fi
+    printf '%s\n' "$*" >>"$HC_LOG.seen"
+    if [[ -f "$TERMS/raw" ]]; then cat "$TERMS/raw"
+    elif kill -0 "$(jq -r .pid "$t")" 2>/dev/null || [[ "$(jq -r .pid "$t")" == 7777 ]]; then cat "$t"
+    elif [[ -f "$TERMS/finished" ]]; then jq -c '.state = "finished" | .reason = "exited"' "$t"
+    else
+      argv="${D}{SHELL_ARGV:-}"
+      [[ -n "$argv" ]] || argv='["/usr/bin/bash"]'
+      jq -c --argjson argv "$argv" '.pid = 7777 | .status = null | .foreground = {name: "bash", pid: 7777, argv: $argv}' "$t" \
+        | tee "$t.tmp" && mv "$t.tmp" "$t"
+    fi
+    ;;
+  send)
+    printf '%s\n' "$3" >>"$TERMS/sent"
+    jq -c --arg ticks "${D}{PI_TICKS-55}" --arg file "${D}{PI_FILE:-}" '.pid = 7777 | del(.start_ticks)
+      | if $ticks != "" then .start_ticks = $ticks else . end | if $file != "" then .session_file = $file else . end' \
+      "$RECORDS/$2.json" >"$RECORDS/$2.tmp" && mv "$RECORDS/$2.tmp" "$RECORDS/$2.json"
+    jq -c '.foreground = {name: "pi", pid: 7777} | .status = {app: "pi", state: "idle"}' "$t" >"$t.tmp" && mv "$t.tmp" "$t"
+    ;;
+esac
+`;
+
+// A pi that answers --version with VERSION, on stderr as Pi 0.75 does when asked.
+const fakePi = (path: string, version: string, stderr = false) =>
+  writeFileSync(path, `#!/bin/sh\n[ "$1" != --version ] || echo ${version} ${stderr ? ">&2" : ""}\n`, { mode: 0o755 });
+
+// The desk's Pi: a process of its own, not this one's child, so it is gone as
+// soon as it is killed. Its PATH is in its environ, as /proc shows it.
+const startPi = (path = `${pathbin()}:/usr/bin:/bin`) => {
+  deskPid = Number(
+    spawnSync("sh", ["-c", "sleep 300 >/dev/null 2>&1 </dev/null & echo $!"], { encoding: "utf8" }).stdout,
+  );
+  mkdirSync(join(dir, "proc", String(deskPid)), { recursive: true });
+  writeFileSync(join(dir, "proc", String(deskPid), "environ"), `HOME=${dir}/home\0PATH=${path}\0`);
+  const stat = readFileSync(`/proc/${deskPid}/stat`, "utf8");
+  ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+};
+
+const alive = () => {
+  try {
+    process.kill(deskPid, 0);
+  } catch {
+    return false;
+  }
+  return !/\) Z /.test(readFileSync(`/proc/${deskPid}/stat`, "utf8"));
+};
+
+// The desk as hc get prints it, in STATE, with CHANGE made to it.
+const desk = (state: string, change: (t: Record<string, any>) => void = () => {}) => {
+  const t: Record<string, any> = {
+    address: "t9",
+    state: "live",
+    reason: null,
+    keep: true,
+    pid: deskPid,
+    status: { app: "pi", state },
+    foreground: { name: "pi", pid: deskPid },
+    labels: {
+      "bercail.role": "agent",
+      "bercail.space": "sp1",
+      "bercail.issue": "app-1",
+      "bercail.issue_title": "Fix it",
+    },
+  };
+  change(t);
+  writeFileSync(join(terms(), "t9.json"), JSON.stringify(t));
+};
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "desk-restart-"));
+  for (const path of [bin(), terms(), pathbin(), records(), join(dir, "home/.local/share/bercail/pi")]) {
+    mkdirSync(path, { recursive: true });
+  }
+  mkdirSync(join(dir, "run"), { mode: 0o700 });
+  writeFileSync(
+    join(dir, "home/.local/share/bercail/pi/lead.json"),
+    JSON.stringify(["pi", "--model", "fake/opus:high"]),
+  );
+  // The pi the desk's own PATH finds, which the shell's may not.
+  fakePi(join(pathbin(), "pi"), "99.0.0");
+  writeFileSync(join(bin(), "hc"), HC, { mode: 0o755 });
+  vi.stubEnv("HOME", join(dir, "home"));
+  vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
+  vi.stubEnv("XDG_RUNTIME_DIR", join(dir, "run"));
+  vi.stubEnv("PATH", `${bin()}:${dirname(process.execPath)}:/usr/bin:/bin`);
+  vi.stubEnv("HC_BIN", join(bin(), "hc"));
+  vi.stubEnv("HC_LOG", join(dir, "hc.log"));
+  vi.stubEnv("TERMS", terms());
+  vi.stubEnv("RECORDS", records());
+  vi.stubEnv("BERCAIL_PROC_DIR", join(dir, "proc"));
+  vi.stubEnv("BERCAIL_DESK_RESTART_WAIT", "2");
+  vi.stubEnv("BERCAIL_DESK_RESTART_HC_WAIT", "1");
+  startPi();
+  desk("idle");
+  work = join(dir, "w");
+  mkdirSync(work);
+  writeFileSync(join(work, "s1.jsonl"), '{"type":"session","id":"s1"}\n');
+  writeFileSync(
+    record(),
+    JSON.stringify({
+      address: "t9",
+      session: "s1",
+      cwd: work,
+      harness: "pi",
+      space: "sp1",
+      issue: "app-1",
+      args: ["--model", "fake/opus:high"],
+      pid: deskPid,
+      start_ticks: ticks,
+      session_file: `${work}/s1.jsonl`,
+    }),
+  );
+});
+afterEach(() => {
+  try {
+    process.kill(deskPid);
+  } catch {
+    // Ended by the restart.
+  }
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// The clock: a pending 0.2 s poll (or less) wakes at once; a longer sleep, an
+// hc call's time limit, only once it has waited a second for real.
+const ticking = Effect.gen(function* () {
+  let waiting: { at: number; since: number } | undefined;
+  for (;;) {
+    const { timestamp, sleeps } = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe()));
+    const next = sleeps[0]?.[0];
+    if (
+      next !== undefined &&
+      (next - timestamp <= 200 || (waiting?.at === next && Date.now() - waiting.since > 1000))
+    ) {
+      yield* TestClock.adjust(next - timestamp);
+      waiting = undefined;
+    } else if (next !== undefined && waiting?.at !== next) {
+      waiting = { at: next, since: Date.now() };
+    }
+    yield* TestClock.withLive(Effect.sleep("5 millis"));
+  }
+}).pipe(Effect.forkChild);
+
+// The command in this process, its words after -- as bin/bercail passes them,
+// and the lines this run printed.
+const restart = (...words: Array<string>) =>
+  Effect.gen(function* () {
+    const out = (yield* TestConsole.logLines).length;
+    const err = (yield* TestConsole.errorLines).length;
+    const clock = yield* ticking;
+    const exit = yield* Effect.exit(
+      Command.runWith(bercail, { version: manifest.version })(["desk", "restart", "--", ...words]),
+    );
+    yield* Fiber.interrupt(clock);
+    return {
+      ok: Exit.isSuccess(exit),
+      stdout: (yield* TestConsole.logLines).slice(out),
+      stderr: (yield* TestConsole.errorLines).slice(err),
+    };
+  }).pipe(
+    Effect.provide(
+      platformLayer({ os: "linux", target: "linux-x64" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...process.env } as Record<string, string> })),
+        ),
+      ),
+    ),
+  );
+
+const failed = (line: string) => ({ ok: false, stdout: [], stderr: [`error: ${line}`] });
+const NAME = "desk t9 (app-1: Fix it)";
+const LATER = "bercail desk restart t9 once it is idle";
+
+linuxOnly(
+  "an idle desk's Pi ends, its shell gets the resume line on the pi its own PATH found, and the new Pi opens the session",
+  () =>
+    Effect.gen(function* () {
+      expect(yield* restart("t9")).toEqual({ ok: true, stdout: [`${NAME} restarted on session s1`], stderr: [] });
+      expect(alive(), "the old Pi still runs").toBe(false);
+      expect(sent()).toBe(
+        `cd ${work} && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent ${pathbin()}/pi --session ${work}/s1.jsonl --model fake/opus:high\n`,
+      );
+      const { pid, session, session_file } = readRecord();
+      expect([pid, session, session_file]).toEqual([7777, "s1", `${work}/s1.jsonl`]);
+    }),
+);
+
+linuxOnly("a desk whose transcript file is gone restarts on its session id", () =>
+  Effect.gen(function* () {
+    rmSync(join(work, "s1.jsonl"));
+    expect((yield* restart("t9")).ok).toBe(true);
+    expect(sent()).toMatch(/ exec bercail-desk-agent \S+\/pathbin\/pi --session-id s1 --model fake\/opus:high\n$/);
+  }),
+);
+
+linuxOnly("restart refuses a replaced transcript before ending the old Pi", () =>
+  Effect.gen(function* () {
+    writeFileSync(join(work, "s1.jsonl"), '{"type":"session","id":"other-job"}\n');
+    expect(yield* restart("t9")).toEqual(failed(`recorded transcript is not session s1: ${work}/s1.jsonl`));
+    expect(alive(), "the old Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly("a Pi that never opens the session after the resume line fails the restart", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("PI_TICKS", "");
+    expect(yield* restart("t9")).toEqual(
+      failed(`${NAME} got its resume line, but no new Pi opened its session; hc read t9 shows why`),
+    );
+  }),
+);
+
+linuxOnly("a Pi that opens another file for a session already written fails the restart", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("PI_FILE", "/s/other.jsonl");
+    expect(yield* restart("t9")).toEqual(
+      failed(`${NAME} got its resume line, but no new Pi opened its session; hc read t9 shows why`),
+    );
+  }),
+);
+
+linuxOnly("a working, blocked or unknown desk is refused, and nothing is ended or typed", () =>
+  Effect.gen(function* () {
+    for (const state of ["working", "blocked", "unknown"]) {
+      desk(state);
+      expect(yield* restart("t9")).toEqual(failed(`${NAME} is not restarted: it is ${state}; ${LATER}`));
+    }
+    // No status at all reads as unknown too.
+    desk("idle", (t) => delete t.status);
+    expect(yield* restart("t9")).toEqual(failed(`${NAME} is not restarted: it is unknown; ${LATER}`));
+    expect(alive(), "a refused desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly(
+  "a terminal that is no live desk, a background Shep, one hc does not keep, and a record of another process are refused",
+  () =>
+    Effect.gen(function* () {
+      const refused = (why: string) => failed(`${NAME} is not restarted: ${why}`);
+      desk("idle", (t) => (t.labels["bercail.role"] = "bstack-builder"));
+      expect(yield* restart("t9")).toEqual(refused("it is not a live desk (label bercail.role=agent)"));
+      desk("idle", (t) => (t.labels["bercail.shep"] = "bg"));
+      expect(yield* restart("t9")).toEqual(
+        refused("it is a background Shep: let it report, then start a new one with bercail shep bg"),
+      );
+      desk("idle", (t) => (t.keep = false));
+      expect(yield* restart("t9")).toEqual(refused("hc does not keep it, so ending its Pi would end the desk"));
+      desk("idle");
+      const kept = readFileSync(record(), "utf8");
+      const other = refused("its desk record does not name the Pi running there");
+      writeRecord((r) => (r.pid = 1));
+      expect(yield* restart("t9"), "another pid").toEqual(other);
+      // The same pid, started at another time: a process that took over a dead one's pid.
+      writeFileSync(record(), kept);
+      writeRecord((r) => (r.start_ticks = "1"));
+      expect(yield* restart("t9"), "another start").toEqual(other);
+      // The pid as text is not the number hc gives.
+      writeFileSync(record(), kept);
+      writeRecord((r) => (r.pid = String(deskPid)));
+      expect(yield* restart("t9"), "pid as text").toEqual(other);
+      // A pid a double would round to the desk's own names another process, as jq's == said.
+      writeFileSync(record(), kept.replace(`"pid":${deskPid}`, `"pid":${deskPid}.000000000000000000001`));
+      expect(readFileSync(record(), "utf8")).toContain(".000000000000000000001");
+      expect(yield* restart("t9"), "pid past a double").toEqual(other);
+      writeFileSync(record(), kept);
+      writeRecord((r) => (r.space = "sp2"));
+      expect(yield* restart("t9"), "another space").toEqual(other);
+      // A space or session written as a number names none: as doubles, two spaces past
+      // 2^53 compare equal, and so would a session and another one's transcript.
+      desk("idle", (t) => (t.labels["bercail.space"] = "SPACE"));
+      const term = join(terms(), "t9.json");
+      writeFileSync(term, readFileSync(term, "utf8").replace('"SPACE"', "9007199254740993"));
+      writeFileSync(record(), kept.replace('"space":"sp1"', '"space":9007199254740992'));
+      expect(readFileSync(record(), "utf8"), "the fixture").toContain('"space":9007199254740992');
+      expect(yield* restart("t9"), "a numeric space").toEqual(other);
+      desk("idle");
+      writeFileSync(join(work, "s1.jsonl"), '{"type":"session","id":"9007199254740992"}\n');
+      writeFileSync(record(), kept.replace('"session":"s1"', '"session":9007199254740993'));
+      expect(readFileSync(record(), "utf8"), "the fixture").toContain('"session":9007199254740993');
+      expect(yield* restart("t9"), "a numeric session").toEqual(other);
+      writeFileSync(join(work, "s1.jsonl"), '{"type":"session","id":"s1"}\n');
+      // A number past a double's range is a field that is there, not one that is missing.
+      writeFileSync(record(), kept.replace(`"start_ticks":"${ticks}"`, '"start_ticks":1e400'));
+      expect(readFileSync(record(), "utf8"), "the fixture").toContain('"start_ticks":1e400');
+      expect(yield* restart("t9"), "start ticks past a double's range").toEqual(other);
+      writeFileSync(record(), kept.replace('"args":["--model"', '"args":[1e400,"--model"'));
+      expect(readFileSync(record(), "utf8"), "the fixture").toContain('"args":[1e400,');
+      expect(yield* restart("t9"), "args past a double's range").toEqual(other);
+      // A folder that is no text names no folder.
+      writeFileSync(record(), kept.replace(`"cwd":${JSON.stringify(work)}`, '"cwd":42'));
+      expect(readFileSync(record(), "utf8"), "the fixture").toContain('"cwd":42');
+      expect(yield* restart("t9"), "a numeric folder").toEqual(other);
+      writeFileSync(record(), kept);
+      // An address hc gives as a number could round to another desk's: nothing is asked of its files.
+      desk("idle", (t) => (t.address = "ADDRESS"));
+      const term9 = join(terms(), "t9.json");
+      writeFileSync(term9, readFileSync(term9, "utf8").replace('"ADDRESS"', "9007199254740993"));
+      expect(yield* restart("t9"), "a numeric address").toEqual({ ok: false, stdout: [], stderr: [] });
+      desk("idle");
+      expect(alive(), "a refused desk's Pi was ended").toBe(true);
+      expect(yield* restart("t8")).toEqual(failed("no live terminal t8 (hc ls lists them)"));
+    }),
+);
+
+linuxOnly(
+  "a resume line or a file too long to pass one argument, a folder named with a line break at its end, or another address at the second look is left alone",
+  () =>
+    Effect.gen(function* () {
+      const kept = readFileSync(record(), "utf8");
+      const tooLong = failed(`${NAME} is not restarted: its resume line is too long to type; restart it by hand`);
+      const tooBig = failed(
+        `${NAME} is not restarted: its desk record, model switch or runtime report is too long to check; restart it by hand`,
+      );
+      // A short record whose line grows past Linux's 128 KiB once %q quotes it: the send
+      // would fail after the kill.
+      writeRecord((r) => (r.args = ["--model", "fake/opus:high", "--append-system-prompt", " ".repeat(70_000)]));
+      expect(Buffer.byteLength(readFileSync(record(), "utf8")), "the record is short").toBeLessThan(100_000);
+      expect(yield* restart("t9"), "a long line").toEqual(tooLong);
+      // A record past it that the line never carries, by bytes as jq -c writes it
+      // (a DEL is six): bash's jq never ran.
+      writeFileSync(record(), kept);
+      writeRecord((r) => (r.note = "x".repeat(140_000)));
+      expect(yield* restart("t9"), "a long record").toEqual(tooBig);
+      writeFileSync(record(), kept);
+      writeRecord((r) => (r.note = "\u007f".repeat(23_000)));
+      expect(Buffer.byteLength(readFileSync(record(), "utf8")), "short as written").toBeLessThan(100_000);
+      expect(yield* restart("t9"), "DELs jq -c writes long").toEqual(tooBig);
+      // A model switch for another Pi is passed to jq too.
+      writeFileSync(record(), kept);
+      mkdirSync(join(dir, "state/bercail/desk-commands"), { recursive: true });
+      writeFileSync(
+        join(dir, "state/bercail/desk-commands/t9.json"),
+        JSON.stringify({ pid: 1, model: "x".repeat(140_000) }),
+      );
+      expect(yield* restart("t9"), "a long model switch").toEqual(tooBig);
+      rmSync(join(dir, "state/bercail/desk-commands/t9.json"));
+      // $( ) dropped the line break bash read the folder through, so it checked another name.
+      const folder = join(dir, "w2\n");
+      mkdirSync(folder);
+      writeFileSync(record(), kept);
+      writeRecord((r) => (r.cwd = folder));
+      expect(yield* restart("t9")).toEqual(
+        failed(`${NAME} is not restarted: its desk record does not name the Pi running there`),
+      );
+      // The second look names another terminal: its files were never the ones checked.
+      writeFileSync(record(), kept);
+      desk("idle");
+      writeFileSync(join(dir, "hc.log.seen"), "");
+      writeFileSync(join(terms(), "next"), '{"address": "t8"}');
+      expect(yield* restart("t9")).toEqual({ ok: false, stdout: [], stderr: [] });
+      expect(alive(), "the desk's Pi was ended").toBe(true);
+      expect(sent()).toBeUndefined();
+    }),
+);
+
+linuxOnly("a desk that started a turn or switched session after the first look is left alone", () =>
+  Effect.gen(function* () {
+    writeFileSync(join(terms(), "next"), '{"status": {"state": "working"}}');
+    expect(yield* restart("t9")).toEqual(failed(`${NAME} is not restarted: it is working; ${LATER}`));
+    desk("idle");
+    writeFileSync(join(dir, "hc.log.seen"), "");
+    writeFileSync(join(terms(), "next-record"), '{"session": "s2", "session_file": "/s/s2.jsonl"}');
+    expect(yield* restart("t9")).toEqual(
+      failed(`${NAME} is not restarted: its Pi or session changed since bercail first looked`),
+    );
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly(
+  "a desk with a follow-up or model switch waiting, text not sent yet, or messages queued in Pi is left alone",
+  () =>
+    Effect.gen(function* () {
+      const state = join(dir, "state/bercail");
+      const ups = join(state, "desk-follow-ups/t9");
+      const runtime = join(state, "runtime", `${deskPid}.json`);
+      for (const path of [ups, join(state, "runtime"), join(state, "desk-commands")]) {
+        mkdirSync(path, { recursive: true });
+      }
+      const refused = (why: string) => failed(`${NAME} is not restarted: ${why}`);
+      writeFileSync(join(ups, "1.json"), '{"delivery": "queued"}');
+      expect(yield* restart("t9"), "follow-up").toEqual(refused(`a follow-up waits for its Pi; ${LATER}`));
+      writeFileSync(join(ups, "0.json"), "not json");
+      expect(yield* restart("t9"), "unreadable").toEqual(refused("its follow-ups cannot be read"));
+      writeFileSync(join(ups, "0.json"), "[]");
+      expect(yield* restart("t9"), "not an object").toEqual(refused("its follow-ups cannot be read"));
+      rmSync(join(ups, "0.json"));
+      chmodSync(ups, 0o000);
+      const unlistable = yield* restart("t9");
+      chmodSync(ups, 0o755);
+      expect(unlistable, "unlistable").toEqual(refused("its follow-ups cannot be read"));
+      writeFileSync(join(ups, "1.json"), '{"delivery": "submitted"}');
+      writeFileSync(
+        join(state, "desk-commands/t9.json"),
+        JSON.stringify({ id: "m1", pid: deskPid, model: "fake/fable" }),
+      );
+      expect(yield* restart("t9"), "model").toEqual(refused(`a model switch waits for its Pi; ${LATER}`));
+      rmSync(join(state, "desk-commands/t9.json"));
+      const report = (fields: Record<string, unknown>) =>
+        writeFileSync(
+          runtime,
+          JSON.stringify({ pid: deskPid, start_ticks: ticks, idle: true, pending: false, draft: false, ...fields }),
+        );
+      report({ draft: true });
+      expect(yield* restart("t9"), "draft").toEqual(refused("its editor holds text not sent yet"));
+      report({ pending: true });
+      expect(yield* restart("t9"), "pending").toEqual(refused(`Pi has messages queued; ${LATER}`));
+      report({ idle: false });
+      expect(yield* restart("t9"), "not idle").toEqual(refused(`Pi has messages queued; ${LATER}`));
+      // A report of another Pi, or of this pid started at another time, says nothing.
+      report({ draft: true, start_ticks: "1" });
+      expect(alive(), "the desk's Pi was ended").toBe(true);
+      expect(sent()).toBeUndefined();
+      expect((yield* restart("t9")).ok, "a report of another start").toBe(true);
+    }),
+);
+
+// A safety file jq would not read as one JSON text is never read as absent:
+// jq -s failed on it (follow-ups), or --argjson took two values and stopped
+// bash, or (a file jq stopped on) bash read no model switch or report. Each is
+// refused, at the first look and at the second, just before the kill.
+linuxOnly("a follow-up, model switch or runtime report jq would not read is refused at either look", () =>
+  Effect.gen(function* () {
+    const state = join(dir, "state/bercail");
+    const ups = join(state, "desk-follow-ups/t9");
+    const model = join(state, "desk-commands/t9.json");
+    const runtime = join(state, "runtime", `${deskPid}.json`);
+    for (const path of [ups, dirname(model), dirname(runtime)]) {
+      mkdirSync(path, { recursive: true });
+    }
+    const switchTo = JSON.stringify({ id: "m1", pid: deskPid, model: "fake/fable" });
+    const report = JSON.stringify({ pid: deskPid, start_ticks: ticks, idle: true, pending: false, draft: false });
+    const cases: Array<[string, string, string, string]> = [
+      ["a follow-up of a vertical tab", join(ups, "1.json"), "\v", "its follow-ups cannot be read"],
+      [
+        "two follow-ups in one file",
+        join(ups, "1.json"),
+        '{"delivery":"sent"}\n{"delivery":"sent"}',
+        "its follow-ups cannot be read",
+      ],
+      [
+        "a follow-up with a lone surrogate",
+        join(ups, "1.json"),
+        '{"delivery":"\\ud800"}',
+        "its follow-ups cannot be read",
+      ],
+      ["two model switches", model, `${switchTo}\n${switchTo}\n`, "its model switch cannot be read"],
+      ["a number, then a model switch", model, `1 ${switchTo}`, "its model switch cannot be read"],
+      ["a cut-off model switch", model, switchTo.slice(0, -1), "its model switch cannot be read"],
+      ["a model switch of a vertical tab", model, "\v", "its model switch cannot be read"],
+      ["two runtime reports", runtime, `${report}\n${report}\n`, "its runtime report cannot be read"],
+      ["a cut-off runtime report", runtime, report.slice(0, -1), "its runtime report cannot be read"],
+    ];
+    for (const [what, path, body, why] of cases) {
+      writeFileSync(path, body);
+      expect(yield* restart("t9"), `${what}, first look`).toEqual(failed(`${NAME} is not restarted: ${why}`));
+      rmSync(path);
+      rmSync(join(dir, "hc.log.seen"), { force: true });
+      writeFileSync(join(dir, "body"), body);
+      writeFileSync(join(terms(), "next-cmd"), `cp ${join(dir, "body")} ${path}\n`);
+      expect(yield* restart("t9"), `${what}, second look`).toEqual(failed(`${NAME} is not restarted: ${why}`));
+      rmSync(path);
+      rmSync(join(dir, "hc.log.seen"), { force: true });
+    }
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+    // Empty, or only jq's whitespace: nothing waits, as for no file at all.
+    writeFileSync(model, " \t\r\n");
+    writeFileSync(runtime, "");
+    writeFileSync(join(ups, "1.json"), "\n");
+    expect((yield* restart("t9")).ok, "empty files").toBe(true);
+  }),
+);
+
+// A follow-up file the listing named and jq -s then could not open failed
+// bash's count; a folder it cannot list or search is unreadable too.
+linuxOnly("a follow-up listed but not opened, or a folder that cannot be listed, is refused at either look", () =>
+  Effect.gen(function* () {
+    const ups = join(dir, "state/bercail/desk-follow-ups/t9");
+    const refused = failed(`${NAME} is not restarted: its follow-ups cannot be read`);
+    const again = () => {
+      rmSync(join(dir, "hc.log.seen"), { force: true });
+      rmSync(join(terms(), "next-cmd"), { force: true });
+    };
+    mkdirSync(ups, { recursive: true });
+    writeFileSync(join(ups, "0.json"), "{}");
+    symlinkSync(join(dir, "gone.json"), join(ups, "1.json"));
+    expect(yield* restart("t9"), "a dangling link, first look").toEqual(refused);
+    again();
+    rmSync(ups, { recursive: true });
+    writeFileSync(
+      join(terms(), "next-cmd"),
+      `mkdir -p ${ups} && printf '{}' >${ups}/0.json && ln -s ${dir}/gone.json ${ups}/1.json\n`,
+    );
+    expect(yield* restart("t9"), "a dangling link, second look").toEqual(refused);
+    again();
+    rmSync(join(ups, "1.json"));
+    chmodSync(ups, 0o000);
+    const first = yield* restart("t9");
+    chmodSync(ups, 0o755);
+    again();
+    writeFileSync(join(terms(), "next-cmd"), `chmod 000 ${ups}\n`);
+    const second = yield* restart("t9");
+    chmodSync(ups, 0o755);
+    again();
+    expect(first, "unlistable, first look").toEqual(refused);
+    expect(second, "unlistable, second look").toEqual(refused);
+    // Two names whose bytes differ, one not UTF-8: decoded, they would read as one
+    // file, and the queued one need not be the one opened.
+    writeFileSync(Buffer.concat([Buffer.from(`${ups}/`), Buffer.from([0xef, 0xbf, 0xbd]), Buffer.from(".json")]), "{}");
+    writeFileSync(
+      Buffer.concat([Buffer.from(`${ups}/`), Buffer.from([0xfe]), Buffer.from(".json")]),
+      '{"delivery":"queued"}',
+    );
+    expect(yield* restart("t9"), "a name that is not UTF-8").toEqual(refused);
+    rmSync(ups, { recursive: true });
+    mkdirSync(ups);
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+    // No folder at all: nothing waits.
+    rmSync(ups, { recursive: true });
+    expect((yield* restart("t9")).ok, "no folder").toBe(true);
+  }),
+);
+
+// hc's text is read whole, as jq reads it, at each look: bash's jq -r .address
+// stopped on what jq stops on, before anything was ended. The pid counts as
+// bash's jq -r .pid printed it, which _desk_start_ticks took only as digits;
+// 4.2e1, which jq printed as 42, is refused too.
+linuxOnly("a terminal jq would not read, or a pid not written as digits, is refused at either look", () =>
+  Effect.gen(function* () {
+    const shown = readFileSync(join(terms(), "t9.json"), "utf8");
+    const pid = `"pid":${deskPid}`;
+    const silent = { ok: false, stdout: [], stderr: [] };
+    const other = failed(`${NAME} is not restarted: its desk record does not name the Pi running there`);
+    const cases: Array<[string, string, unknown, unknown]> = [
+      ["a lone surrogate", shown.replace(/}$/, ',"note":"\\ud800"}'), silent, deskPid],
+      ["two terminals", `${shown}\n${shown}`, silent, deskPid],
+      ["nothing", "", silent, deskPid],
+      ["a pid of 42.0", shown.replace(pid, `"pid":${deskPid}.0`), other, deskPid],
+      ["a pid of 4.2e1", shown.replace(pid, `"pid":${deskPid / 10}e1`), other, deskPid],
+      ["a pid as text, the record's too", shown.replace(pid, `"pid":"${deskPid}"`), other, String(deskPid)],
+    ];
+    const again = () => {
+      rmSync(join(terms(), "raw"), { force: true });
+      rmSync(join(terms(), "next-cmd"), { force: true });
+      rmSync(join(dir, "hc.log.seen"), { force: true });
+    };
+    for (const [what, body, refused, recorded] of cases) {
+      expect(body, what).not.toBe(shown);
+      writeRecord((r) => (r.pid = recorded));
+      writeFileSync(join(terms(), "raw"), body);
+      expect(yield* restart("t9"), `${what}, first look`).toEqual(refused);
+      again();
+      writeFileSync(join(dir, "body"), body);
+      writeFileSync(join(terms(), "next-cmd"), `cp ${join(dir, "body")} ${join(terms(), "raw")}\n`);
+      expect(yield* restart("t9"), `${what}, second look`).toEqual(refused);
+      again();
+    }
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+    writeRecord((r) => (r.pid = deskPid));
+    expect((yield* restart("t9")).ok, "the desk as hc wrote it").toBe(true);
+  }),
+);
+
+// An unguarded record resumes on today's lead, which bash's --slurpfile read
+// whole: a lead jq stops on failed it before the kill. Nothing, or two lists,
+// bash read as none or the first; the port refuses them too.
+linuxOnly("an unguarded desk whose lead.json jq would not read as one list is left alone", () =>
+  Effect.gen(function* () {
+    const lead = join(dir, "home/.local/share/bercail/pi/lead.json");
+    for (const body of ['["pi","--model","fake/opus:high","\\ud800"]', '["pi"]\n["pi"]', ""]) {
+      writeFileSync(lead, body);
+      expect(yield* restart("t9"), JSON.stringify(body)).toEqual({ ok: false, stdout: [], stderr: [] });
+    }
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+    // A guarded record keeps its flags, and needs no lead.
+    writeRecord((r) => (r.args = ["-e", "/x/guard.ts"]));
+    expect((yield* restart("t9")).ok, "guarded").toBe(true);
+    expect(sent()).toContain(` --session ${work}/s1.jsonl -e /x/guard.ts\n`);
+  }),
+);
+
+linuxOnly("a lead.json that is a FIFO is not waited on: a guarded desk restarts, an unguarded one is left alone", () =>
+  Effect.gen(function* () {
+    const lead = join(dir, "home/.local/share/bercail/pi/lead.json");
+    rmSync(lead);
+    expect(spawnSync("mkfifo", [lead]).status).toBe(0);
+    expect(yield* restart("t9"), "unguarded").toEqual({ ok: false, stdout: [], stderr: [] });
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    writeRecord((r) => (r.args = ["-e", "/x/guard.ts"]));
+    expect((yield* restart("t9")).ok, "guarded").toBe(true);
+  }),
+);
+
+linuxOnly("a record that changed only past a double's precision between the looks is left alone", () =>
+  Effect.gen(function* () {
+    writeFileSync(record(), readFileSync(record(), "utf8").replace(/}$/, ',"n":9007199254740992}'));
+    writeFileSync(join(terms(), "next-cmd"), `sed -i s/9007199254740992/9007199254740993/ ${record()}\n`);
+    expect(yield* restart("t9")).toEqual(
+      failed(`${NAME} is not restarted: its Pi or session changed since bercail first looked`),
+    );
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly("a pi that names an old version on stderr before a new one on stdout is old: one stream, as 2>&1", () =>
+  Effect.gen(function* () {
+    fakePi(join(bin(), "pi"), "0.75.5");
+    writeFileSync(join(dir, "mixed"), "#!/bin/sh\necho 0.1.0 >&2\necho 99.0.0\n", { mode: 0o755 });
+    writeRecord((r) => (r.pi = `${dir}/mixed`));
+    expect(yield* restart("t9")).toEqual(
+      failed(
+        `${NAME} is not restarted: its pi ${dir}/mixed is Pi 0.1.0, older than the ${MIN} bercail needs, and bercail's pi ${bin()}/pi is Pi 0.75.5, older than the ${MIN} bercail needs; put Pi ${MIN} or newer first on PATH (bercail bstack setup installs it)`,
+      ),
+    );
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+// bash had no budget for --version; one that prints past 64 KiB is refused as
+// one that fails on it, whatever version came first.
+linuxOnly("a pi whose --version prints past 64 KiB fails on it", () =>
+  Effect.gen(function* () {
+    fakePi(join(bin(), "pi"), "0.75.5");
+    writeFileSync(join(dir, "loud"), "#!/bin/sh\necho 99.0.0\nhead -c 70000 /dev/zero | tr '\\0' x\n", { mode: 0o755 });
+    writeRecord((r) => (r.pi = `${dir}/loud`));
+    expect(yield* restart("t9")).toEqual(
+      failed(
+        `${NAME} is not restarted: its pi ${dir}/loud fails on --version, and bercail's pi ${bin()}/pi is Pi 0.75.5, older than the ${MIN} bercail needs; put Pi ${MIN} or newer first on PATH (bercail bstack setup installs it)`,
+      ),
+    );
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+// 1 MiB, its newline aside: far past any session header Pi writes.
+linuxOnly("a transcript's first line may run to 1 MiB and no further", () =>
+  Effect.gen(function* () {
+    const header = '{"type":"session","id":"s1"}';
+    const line = (size: number) => `${header.padEnd(size, " ")}\n{"type":"message"}\n`;
+    writeFileSync(join(work, "s1.jsonl"), line(2 ** 20 + 1));
+    expect(yield* restart("t9"), "1 MiB and a byte").toEqual(
+      failed(`recorded transcript is not session s1: ${work}/s1.jsonl`),
+    );
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    writeFileSync(join(work, "s1.jsonl"), line(2 ** 20));
+    expect((yield* restart("t9")).ok, "1 MiB").toBe(true);
+    expect(sent()).toContain(` --session ${work}/s1.jsonl `);
+  }),
+);
+
+linuxOnly("a long transcript is checked by its first line alone", () =>
+  Effect.gen(function* () {
+    // 2 GiB, sparse: past what one read of the whole file takes.
+    truncateSync(join(work, "s1.jsonl"), 2 ** 31);
+    expect((yield* restart("t9")).ok).toBe(true);
+    expect(sent()).toContain(` --session ${work}/s1.jsonl `);
+  }),
+);
+
+linuxOnly("a core that stops answering after the first look leaves the desk alone, and does not hang", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("HC_HANG", "1");
+    const start = Date.now();
+    expect(yield* restart("t9")).toEqual(failed(`hc did not answer; ${NAME} is left alone`));
+    expect(Date.now() - start, "waited on hc").toBeLessThan(10_000);
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+  }),
+);
+
+linuxOnly("a desk whose flags hold an API key is left alone, and the key is never sent or shown", () =>
+  Effect.gen(function* () {
+    for (const flag of [["--api-key", "sk-test-sentinel"], ["--api-key=sk-test-sentinel"]]) {
+      writeRecord((r) => (r.args = ["--model", "fake/opus:high", ...flag]));
+      const result = yield* restart("t9");
+      expect(result, flag.join(" ")).toEqual(
+        failed(
+          `${NAME} is not restarted: its flags hold an API key, which the resume line would pass to hc; restart it by hand`,
+        ),
+      );
+    }
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly("a terminal that finished instead of getting a shell fails with the steps to start it again", () =>
+  Effect.gen(function* () {
+    writeFileSync(join(terms(), "finished"), "");
+    expect(yield* restart("t9")).toEqual(
+      failed(
+        `${NAME}'s Pi ended, but hc gave it no shell; start it again: Ctrl+Shift+A in its space, then /resume session s1`,
+      ),
+    );
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+// Herdr 0.1.23 drops the resume report of a Pi ended by SIGKILL, but a bash
+// that runs its resume launcher (or any command) is not a shell to type into.
+linuxOnly(
+  "a shell that runs Herdr's resume launcher, a command, or that hc gives no argv for, gets no resume line",
+  () =>
+    Effect.gen(function* () {
+      vi.stubEnv("BERCAIL_DESK_RESTART_WAIT", "1");
+      for (const argv of [
+        ["/usr/bin/bash", "-ic", 'exec "$1" __resume "$2" --first', "/usr/bin/bash", "/h", "/f"],
+        ["bash", "-c", "sleep 9"],
+        ["-bash", "-lic", "x"],
+        ["bash", "/s/script.sh"],
+        [],
+      ]) {
+        // Each round ends a Pi: start another, and point the desk and its record at it.
+        try {
+          process.kill(deskPid);
+        } catch {
+          // The last round's restart ended it.
+        }
+        rmSync(join(dir, "hc.log.seen"), { force: true });
+        startPi();
+        desk("idle");
+        writeRecord((r) => Object.assign(r, { pid: deskPid, start_ticks: ticks, pi: `${pathbin()}/pi` }));
+        vi.stubEnv("SHELL_ARGV", JSON.stringify(argv));
+        const result = yield* restart("t9");
+        expect(result.stderr[0], JSON.stringify(argv)).toMatch(/hc gave it no shell/);
+        expect(sent(), JSON.stringify(argv)).toBeUndefined();
+      }
+    }),
+);
+
+linuxOnly("a login shell hc gives is a shell to type into", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("SHELL_ARGV", '["-bash"]');
+    expect((yield* restart("t9")).ok).toBe(true);
+    expect(sent(), "nothing typed").toMatch(/^cd /);
+  }),
+);
+
+linuxOnly("a desk whose own pi is too old restarts on bercail's pi, and says so", () =>
+  Effect.gen(function* () {
+    fakePi(join(bin(), "pi"), "99.0.0");
+    fakePi(join(pathbin(), "pi"), "0.75.5", true);
+    expect(yield* restart("t9")).toEqual({
+      ok: true,
+      stdout: [`${NAME} restarted on session s1`],
+      stderr: [
+        `warning: ${NAME}: its pi ${pathbin()}/pi is Pi 0.75.5, older than the ${MIN} bercail needs; starting ${bin()}/pi instead`,
+      ],
+    });
+    expect(sent()).toContain(` exec bercail-desk-agent ${bin()}/pi --session ${work}/s1.jsonl `);
+  }),
+);
+
+linuxOnly("a desk whose recorded pi is gone restarts on bercail's pi, not another its PATH finds", () =>
+  Effect.gen(function* () {
+    fakePi(join(bin(), "pi"), "99.0.0");
+    writeRecord((r) => (r.pi = `${dir}/gone/pi`));
+    expect((yield* restart("t9")).stderr).toEqual([
+      `warning: ${NAME}: its pi ${dir}/gone/pi is gone; starting ${bin()}/pi instead`,
+    ]);
+    expect(sent()).toContain(` exec bercail-desk-agent ${bin()}/pi --session ${work}/s1.jsonl `);
+  }),
+);
+
+linuxOnly("a desk whose own pi and bercail's will not do is left running, and nothing is typed", () =>
+  Effect.gen(function* () {
+    fakePi(join(bin(), "pi"), "0.75.5");
+    // A pi that fails on --version, though its error names a version.
+    writeFileSync(join(pathbin(), "pi"), '#!/bin/sh\necho "node 22.22.3 cannot load it" >&2\nexit 1\n');
+    const setup = "put Pi " + MIN + " or newer first on PATH (bercail bstack setup installs it)";
+    expect(yield* restart("t9")).toEqual(
+      failed(
+        `${NAME} is not restarted: its pi ${pathbin()}/pi fails on --version, and bercail's pi ${bin()}/pi is Pi 0.75.5, older than the ${MIN} bercail needs; ${setup}`,
+      ),
+    );
+    // None: the folder its PATH named was removed, as mise removes an old install.
+    rmSync(join(pathbin(), "pi"));
+    writeFileSync(join(dir, "proc", String(deskPid), "environ"), `PATH=${pathbin()}\0`);
+    expect(yield* restart("t9")).toEqual(
+      failed(
+        `${NAME} is not restarted: its record names no pi, and the PATH its Pi started with finds none, and bercail's pi ${bin()}/pi is Pi 0.75.5, older than the ${MIN} bercail needs; ${setup}`,
+      ),
+    );
+    // No environ to read: the same.
+    rmSync(join(dir, "proc", String(deskPid), "environ"));
+    expect((yield* restart("t9")).stderr[0]).toMatch(
+      /its record names no pi, and the PATH its Pi started with finds none, /,
+    );
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly("a relative PATH entry of the desk's finds its pi from the desk's folder", () =>
+  Effect.gen(function* () {
+    mkdirSync(join(work, "relbin"));
+    fakePi(join(work, "relbin/pi"), "99.0.0");
+    writeFileSync(join(dir, "proc", String(deskPid), "environ"), "PATH=relbin:/usr/bin:/bin\0");
+    expect((yield* restart("t9")).ok).toBe(true);
+    expect(sent()).toContain(` exec bercail-desk-agent ${work}/relbin/pi --session ${work}/s1.jsonl `);
+  }),
+);
+
+linuxOnly("a pi that answers by folder is asked in the desk's folder", () =>
+  Effect.gen(function* () {
+    fakePi(join(bin(), "pi"), "0.75.5");
+    // A shim, as mise's: the folder picks the Pi. The desk's folder pins an old one.
+    writeFileSync(join(dir, "shim"), "#!/bin/sh\nif [ -e .old-pi ]; then echo 0.75.5; else echo 99.0.0; fi\n", {
+      mode: 0o755,
+    });
+    writeFileSync(join(work, ".old-pi"), "");
+    writeRecord((r) => (r.pi = `${dir}/shim`));
+    expect((yield* restart("t9")).stderr[0]).toMatch(
+      `is not restarted: its pi ${dir}/shim is Pi 0.75.5, older than the ${MIN} bercail needs, and bercail's pi`,
+    );
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly("a desk restore holding the lock blocks the restart, and nothing is ended or typed", () =>
+  Effect.gen(function* () {
+    // bash's own restore lock, held as _desk_lock_acquire holds it.
+    const holder = spawn(
+      "bash",
+      [
+        "-c",
+        'source "$1/lib/common.sh" && source "$1/lib/desk.sh" && _desk_lock_acquire && echo held && exec sleep 30',
+        "_",
+        ROOT,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    yield* Effect.promise(() => new Promise((resolve) => holder.stdout.once("data", resolve)));
+    const result = yield* restart("t9");
+    holder.kill();
+    expect(result).toEqual(failed(`${NAME} is not restarted: a desk restore is running; try again when it ends`));
+    expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+// bash's arithmetic read 08 as octal and stopped; a number past 999999 is no
+// wait anyone means, and 310 nines is no finite one.
+linuxOnly("a wait that is no whole number of seconds, or other words, are refused before hc is asked", () =>
+  Effect.gen(function* () {
+    const nines = "9".repeat(310);
+    for (const [name, given] of [
+      ["BERCAIL_DESK_RESTART_WAIT", "1.5"],
+      ["BERCAIL_DESK_RESTART_WAIT", "08"],
+      ["BERCAIL_DESK_RESTART_WAIT", nines],
+      ["BERCAIL_DESK_RESTART_HC_WAIT", "Infinity"],
+      ["BERCAIL_DESK_RESTART_HC_WAIT", "08"],
+      ["BERCAIL_DESK_RESTART_HC_WAIT", "1000000"],
+      ["BERCAIL_DESK_RESTART_HC_WAIT", nines],
+    ]) {
+      vi.stubEnv("BERCAIL_DESK_RESTART_WAIT", "2");
+      vi.stubEnv("BERCAIL_DESK_RESTART_HC_WAIT", "1");
+      vi.stubEnv(name, given);
+      expect(yield* restart("t9"), `${name}=${given}`).toEqual(
+        failed(`${name} is whole seconds from 0 to 999999, not ${given}`),
+      );
+    }
+    expect(yield* restart()).toEqual(failed("usage: bercail desk restart DESK"));
+    expect(yield* restart("t9", "t8")).toEqual(failed("usage: bercail desk restart DESK"));
+    expect(existsSync(join(dir, "hc.log")), "hc was asked").toBe(false);
+    expect(alive()).toBe(true);
+  }),
+);
+
+// Parity: desk restore, bin/bercail-desk-agent and the cleanup routine still run
+// lib/desk.sh's desk_resume_command, _desk_pi_pick and DESK_AT_SHELL_JQ; the
+// port's copies (src/desk/resume.ts) must give what they give.
+const layers = () =>
+  platformLayer({ os: "linux", target: "linux-x64" }).pipe(
+    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(
+      ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...process.env } as Record<string, string> })),
+    ),
+  );
+
+// SCRIPT in a bash that sourced lib/common.sh and lib/desk.sh on the suite's
+// PATH, ARGS its $1..., run on the test's PATH. In C.UTF-8, whatever the
+// caller's locale: bash's printf %q follows the locale, and the port always
+// quotes for UTF-8, as the desk shell hc starts in the person's UTF-8 locale
+// reads the resume line. The port does not copy the C locale's quoting.
+const SUITE_PATH = process.env.PATH ?? "";
+const bash = (script: string, ...args: Array<string>) => {
+  const { status, stdout, stderr } = spawnSync(
+    "bash",
+    ["-c", `source "$0/lib/common.sh" && source "$0/lib/desk.sh" && PATH="$TEST_PATH" && ${script}`, ROOT, ...args],
+    { encoding: "utf8", env: { ...process.env, PATH: SUITE_PATH, TEST_PATH: process.env.PATH, LC_ALL: "C.UTF-8" } },
+  );
+  return { ok: status === 0, stdout, stderr: stderr === "" ? [] : stderr.replace(/\n$/, "").split("\n") };
+};
+
+// An effect of the port's, with what it printed on stderr.
+const port = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const err = (yield* TestConsole.errorLines).length;
+    const exit = yield* Effect.exit(effect);
+    return {
+      ok: Exit.isSuccess(exit),
+      value: Exit.isSuccess(exit) ? exit.value : undefined,
+      stderr: (yield* TestConsole.errorLines).slice(err),
+    };
+  }).pipe(Effect.provide(layers())) as Effect.Effect<{ ok: boolean; value: A | undefined; stderr: Array<unknown> }>;
+
+linuxOnly("the resume line is bash's desk_resume_command's, quoting, flags and refusals alike", () =>
+  Effect.gen(function* () {
+    const lead = join(dir, "home/.local/share/bercail/pi/lead.json");
+    writeFileSync(lead, JSON.stringify(["pi", "--model", "fake/opus:high", "-e", "npm:pi-claude-bridge@0.13.2"]));
+    const odd = join(dir, "a b'c$\"d\n~#é");
+    mkdirSync(odd);
+    const base = { address: "t9", session: "s1", cwd: work, harness: "pi", session_file: `${work}/s1.jsonl` };
+    const records: Array<[string, Record<string, unknown>]> = [
+      ["unguarded, its --model kept over the lead's", { ...base, args: ["--model", "fake/fable"] }],
+      ["unguarded, the lead's --model taken", { ...base, args: ["--thinking", "high"] }],
+      ["unguarded, --model=", { ...base, args: ["--model=fake/fable"] }],
+      ["no args", { ...base, args: null }],
+      ["guarded, as recorded", { ...base, args: ["-e", "/x/guard.ts", "--model", "m"] }],
+      [
+        "a reviewer, its bridge pin swapped",
+        { ...base, args: ["--extension", "npm:pi-claude-bridge@0.1.0", "-e", "/r/review.ts"] },
+      ],
+      ["the bridge swapped after the lead's merge", { ...base, args: ["-e", "npm:pi-claude-bridge@0.1.0"] }],
+      ["an API key", { ...base, args: ["--api-key=sk-test"] }],
+      ["an API key, guarded", { ...base, args: ["-e", "/x/guard.ts", "--api-key", "sk-test"] }],
+      ["a transcript never written", { ...base, session_file: `${work}/none.jsonl` }],
+      ["a relative transcript", { ...base, session_file: "s1.jsonl" }],
+      ["no transcript", { ...base, session_file: null }],
+      ["another session's transcript", { ...base, session: "s2" }],
+      ["a session that is a number", { ...base, session: 12, session_file: null }],
+      [
+        "words %q quotes",
+        {
+          ...base,
+          cwd: odd,
+          args: [
+            "",
+            "tab\there",
+            "new\nline",
+            "ünï €",
+            "~x",
+            "#h",
+            "a=~b",
+            "x:~",
+            "bell\u0007",
+            "nul\u0000split",
+            "del\u007f",
+            "{}[]*?!",
+          ],
+        },
+      ],
+    ];
+    const installed = join(dir, "home/.local/bin/bercail-desk-agent");
+    for (const agent of [false, true]) {
+      if (agent) {
+        mkdirSync(dirname(installed), { recursive: true });
+        writeFileSync(installed, "", { mode: 0o755 });
+      }
+      for (const pi of [`${pathbin()}/pi`, `${dir}/a pi`]) {
+        for (const [what, r] of records) {
+          const want = bash('desk_resume_command "$1" "$2"', JSON.stringify(r), pi);
+          const got = yield* port(resumeCommand(r, pi));
+          expect({ ok: got.ok, stdout: got.value ?? "", stderr: got.stderr }, `${what}, ${pi}, agent ${agent}`).toEqual(
+            want,
+          );
+        }
+      }
+    }
+    // Pi's own words for the lead that is gone; a jq that stops on a word that
+    // is not text fails both, bash with jq's message.
+    rmSync(lead);
+    const gone = { ...base, args: ["--thinking", "high"] };
+    expect(yield* port(resumeCommand(gone, "pi"))).toEqual({
+      ok: false,
+      value: undefined,
+      stderr: [`error: ${lead} is missing; run bercail update`],
+    });
+    expect(bash('desk_resume_command "$1" pi', JSON.stringify(gone)).stderr).toEqual([
+      `error: ${lead} is missing; run bercail update`,
+    ]);
+    writeFileSync(lead, JSON.stringify(["pi", "--model", "fake/opus:high"]));
+    const number = { ...base, args: [5, "--thinking"] };
+    expect((yield* port(resumeCommand(number, "pi"))).ok).toBe(false);
+    expect(bash('desk_resume_command "$1" pi', JSON.stringify(number)).ok).toBe(false);
+  }),
+);
+
+linuxOnly("the pi a desk starts on, and why, is bash's _desk_pi_pick's", () =>
+  Effect.gen(function* () {
+    // bercail's PATH: its stand-ins, and what bash needs without a pi.
+    const tools = join(dir, "tools");
+    mkdirSync(tools);
+    for (const tool of ["jq", "sleep"]) {
+      const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+      expect(found, tool).toMatch(/^\//);
+      symlinkSync(found, join(tools, tool));
+    }
+    vi.stubEnv("PATH", `${bin()}:${tools}`);
+    const good = join(dir, "good/pi");
+    const old = join(dir, "old/pi");
+    const fails = join(dir, "fails/pi");
+    const quiet = join(dir, "quiet/pi");
+    for (const path of [good, old, fails, quiet]) {
+      mkdirSync(dirname(path));
+    }
+    fakePi(good, "v99.0.0");
+    fakePi(old, "0.75.5", true);
+    writeFileSync(fails, "#!/bin/sh\necho 99.0.0\nexit 1\n", { mode: 0o755 });
+    writeFileSync(quiet, "#!/bin/sh\necho pi dev build\n", { mode: 0o755 });
+    // An old version on stderr, then a new one on stdout: 2>&1 reads the old first.
+    const mixed = join(dir, "mixed/pi");
+    mkdirSync(dirname(mixed));
+    writeFileSync(mixed, "#!/bin/sh\necho 0.1.0 >&2\necho 99.0.0\n", { mode: 0o755 });
+    writeFileSync(join(dir, "shim"), "#!/bin/sh\nif [ -e .old-pi ]; then echo 0.75.5; else echo 99.0.0; fi\n", {
+      mode: 0o755,
+    });
+    writeFileSync(join(work, ".old-pi"), "");
+    writeFileSync(join(dir, "plain"), "#!/bin/sh\necho 99.0.0\n");
+    const own = join(bin(), "pi");
+    const cases: Array<[string, string | undefined, Array<string>]> = [
+      ["no own pi", undefined, ["", good, old, fails, quiet, mixed, `${dir}/gone`, `${dir}/plain`, dir, `${dir}/shim`]],
+      ["a good own pi", good, ["", old, fails, mixed, `${dir}/shim`, own]],
+      ["an old own pi", old, ["", fails, quiet, own]],
+      ["a mixed own pi", mixed, ["", good, own]],
+      ["an own pi that is the desk's", fails, [own]],
+    ];
+    for (const [what, first, wants] of cases) {
+      rmSync(own, { force: true });
+      if (first !== undefined) {
+        copyFileSync(first, own);
+        accessSync(own, constants.X_OK);
+      }
+      for (const want of wants) {
+        for (const none of [undefined, "its record names no pi, and the PATH its Pi started with finds none"]) {
+          const sh = bash(
+            `rc=0; _desk_pi_pick "$1" "$2" ${none === undefined ? "" : '"$3"'} || rc=$?; printf '%s\\n%s\\n%s' "$rc" "$DESK_PI" "$DESK_PI_NOTE"`,
+            work,
+            want,
+            none ?? "",
+          );
+          const got = yield* port(piPick(work, want, none));
+          const [rc, use, note] = sh.stdout.split("\n");
+          expect(got.value, `${what}, want ${want}`).toEqual({ ok: rc === "0", pi: use, note });
+          expect(sh.stderr, `${what}, want ${want}`).toEqual([]);
+        }
+      }
+    }
+  }),
+);
+
+linuxOnly("a terminal is at its own shell when bash's DESK_AT_SHELL_JQ says it is", () =>
+  Effect.sync(() => {
+    const jq = bash('printf %s "$DESK_AT_SHELL_JQ"').stdout;
+    const at = (name: unknown, argv: unknown, fields: Record<string, unknown> = {}) => ({
+      pid: 7,
+      foreground: { name, pid: 7, argv },
+      ...fields,
+    });
+    const terminals = [
+      at("bash", ["/usr/bin/bash"]),
+      at("bash", ["-bash"]),
+      at("zsh", ["-zsh", "-l"]),
+      at("bash", ["bash", "-i", "--login"]),
+      at("bash", ["bash", "-li", "-il"]),
+      at("bash", ["/usr/bin/zsh"]),
+      at("fish", ["/bin/fish"]),
+      at("bash", ["bash", "-c", "x"]),
+      at("bash", ["bash", "-c"]),
+      at("sh", ["sh", "-i", "-c"]),
+      at("bash", ["/usr/bin/bash", "-ic", "exec x"]),
+      at("bash", ["bash", "/s/script.sh"]),
+      at("bash", ["bash", 5]),
+      at("bash", []),
+      at("bash", "bash"),
+      at("bash", null),
+      at("bash", [5]),
+      at("bash", ["a/b/"]),
+      at("bash", [""]),
+      at("pi", ["bash"]),
+      at(null, ["bash"]),
+      at("bash", ["bash"], { pid: 8 }),
+      at("bash", ["bash"], { pid: "7" }),
+      { pid: null, foreground: { name: "bash", argv: ["bash"] } },
+      { pid: 7, foreground: null },
+      { pid: 7, foreground: "bash" },
+      { pid: 7 },
+    ];
+    for (const terminal of terminals) {
+      const { status } = spawnSync("jq", ["-e", `${jq} at_shell`], { input: JSON.stringify(terminal) });
+      // No pid on either side is null == null to jq; the port names no process
+      // without one, and given_shell never takes a null pid anyway.
+      const pidless = (terminal as { pid?: unknown }).pid === null;
+      expect(atShell(terminal), JSON.stringify(terminal)).toBe(status === 0 && !pidless);
+    }
+    // A shell report with a field past a double's range is no report: given_shell
+    // never reads its reason as missing.
+    expect(jqRead('{"pid":42,"reason":1e400,"foreground":{"name":"bash","pid":42,"argv":["bash"]}}')).toBeUndefined();
+    // The foreground's pid as written, through the reader restart uses: one a double
+    // would round to the shell's is another process, as jq's == said. 42.0 is the
+    // same number to jq, but no pid as written; the port names no process by it.
+    for (const [text, jqSays, port] of [
+      ['{"pid":42,"foreground":{"name":"bash","pid":42,"argv":["bash"]}}', true, true],
+      ['{"pid":42,"foreground":{"name":"bash","pid":42.000000000000000000001,"argv":["bash"]}}', false, false],
+      ['{"pid":42,"foreground":{"name":"bash","pid":42.0,"argv":["bash"]}}', true, false],
+    ] as const) {
+      expect(spawnSync("jq", ["-e", `${jq} at_shell`], { input: text }).status === 0, text).toBe(jqSays);
+      expect(atShell(jqRead(text)?.value), text).toBe(port);
+    }
+  }),
+);
+
+// The refusal reads its files as jq did: what jq stops on is never a value or
+// nothing, a value is the one jq prints, and two texts with the same tokens are
+// one jq -c line. jqRead is stricter where jq reads more (two values, nan).
+linuxOnly("a file jq would not read as one JSON text is never a value, nor nothing", () =>
+  Effect.sync(() => {
+    const deep = (n: number) => `${"[".repeat(n)}${"]".repeat(n)}`;
+    const texts = [
+      "",
+      " \t\r\n",
+      "\v",
+      "\f{}",
+      "{}\v",
+      '{"a":1}',
+      ' {"a" : [1, 2.50, -0, 1e2, 1E400]}\r\n',
+      "9007199254740993",
+      "100000000000000000000000000001",
+      '"\\ud800"',
+      '"\\ud800\\u0041"',
+      '"\\ud800\\udc00"',
+      '"\\udc00"',
+      '"\\\\ud800"',
+      '{"\\ud800":1}',
+      '"a\tb"',
+      "{}{}",
+      '{"a":1}\n{"a":1}',
+      '1 {"a":1}',
+      '{"a":1',
+      "nan",
+      "Infinity",
+      ".5",
+      "01",
+      "﻿{}",
+      deep(10_000),
+      deep(10_001),
+    ];
+    for (const text of texts) {
+      const jq = spawnSync("jq", ["-c", "."], { input: text, encoding: "utf8" });
+      const lines = jq.stdout === "" ? [] : jq.stdout.replace(/\n$/, "").split("\n");
+      const read = jqRead(text);
+      const what = JSON.stringify(text).slice(0, 40);
+      if (jq.status !== 0) {
+        expect(read, what).toBeUndefined();
+      } else if (lines.length === 0) {
+        expect(read, what).toBeNull();
+      } else if (read !== undefined && read !== null) {
+        expect(lines, what).toHaveLength(1);
+        // jq reads a lone low half as U+FFFD; JSON.parse keeps it.
+        const value = JSON.stringify(read.value).replaceAll(/\\ud[c-f][0-9a-f]{2}/g, "\ufffd");
+        expect(value, what).toEqual(JSON.stringify(JSON.parse(lines[0] ?? "")));
+      }
+    }
+    // Same tokens, same jq -c line; a change past a double's precision is a change.
+    const line = (text: string) => spawnSync("jq", ["-c", "."], { input: text, encoding: "utf8" }).stdout;
+    for (const [a, b] of [
+      ['{"a": [1, 2]}', '{"a":[1,2]}\n'],
+      ['{"n":9007199254740992}', '{"n":9007199254740993}'],
+      ['{"n":1.0}', '{"n":1}'],
+      ['{"s":"a b"}', '{"s":"ab"}'],
+    ] as const) {
+      expect(jqRead(a)?.tokens === jqRead(b)?.tokens, `${a} ${b}`).toBe(line(a) === line(b));
+    }
+    // The top object's pid as written, which, when digits, is what jq -r .pid prints.
+    for (const [text, written] of [
+      ['{"pid": 42 }', "42"],
+      ['{"pid":42.0}', "42.0"],
+      ['{"pid":4.2e1}', "4.2e1"],
+      ['{"pid":"42"}', '"42"'],
+      ['{"pid":-0}', "-0"],
+      ['{"pid":null}', "null"],
+      ['{"pid":1,"a":{"pid":7},"pid":42}', "42"],
+      ['{"pid":100000000000000000001}', "100000000000000000001"],
+      ['{"a":{"pid":7}}', undefined],
+      ['{"pid":{"pid":7}}', undefined],
+      ['[{"pid":7}]', undefined],
+    ] as const) {
+      expect(jqRead(text)?.pid, text).toBe(written);
+      if (written !== undefined && /^[0-9]+$/.test(written)) {
+        expect(spawnSync("jq", ["-r", ".pid"], { input: text, encoding: "utf8" }).stdout, text).toBe(`${written}\n`);
+      }
+    }
+  }),
+);

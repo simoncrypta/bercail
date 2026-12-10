@@ -1,0 +1,452 @@
+// lib/desk.sh's resume line and the Pi it runs (desk_resume_command,
+// desk_resume_args, desk_session_file, _desk_pi_pick and _desk_pi_unfit), its
+// DESK_AT_SHELL_JQ, and the jq readings desk commands share. The bash ones stay
+// for desk restore, bin/bercail-desk-agent and the cleanup routine; each pair
+// is held together by a parity test (tests/desk_restart.test.ts) until restore
+// is ported.
+import { constants } from "node:fs";
+import { access, open } from "node:fs/promises";
+import { Effect, FileSystem, Option } from "effect";
+import { minimum, piVersionUnfit } from "../commands/doctor.ts";
+import { die } from "../commands/config.ts";
+import { Failed } from "../commands/failed.ts";
+import { at, parseJson } from "../json.ts";
+import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
+
+// What jq reads in text: a JSON value, or nothing where jq fails.
+export const parsed = (text: string) => parseJson(text).pipe(Effect.orElseSucceed(() => undefined));
+
+// jq's whitespace, which is JSON.parse's too: space, tab, LF and CR.
+const BLANK = /^[ \t\n\r]*$/;
+// jq 1.8 stops past this many open arrays and objects.
+const JQ_DEPTH = 10_000;
+
+// TEXT read as one JSON text, as jq reads a file: null when it holds nothing
+// but whitespace, undefined when it is not one text jq takes (two values, one
+// cut off, a vertical tab, a \uD800-\uDBFF escape with no low half after it,
+// nesting past jq's limit), else its value and tokens. tokens is the text
+// without the whitespace between them: two texts jq -c prints differently
+// never have the same tokens, numbers past a double's precision included.
+// pid: the top object's .pid as written, when it is no object or list.
+// Each object's .pid as written, for the objects jqRead made.
+const pidTexts = new WeakMap<WeakKey, string>();
+
+export const jqRead = (text: string) => {
+  if (BLANK.test(text)) {
+    return null;
+  }
+  let value: unknown;
+  // The object or list each pid is in: JSON.parse's reviver gives a number's text only as it goes.
+  const pids = pidTexts;
+  try {
+    value = JSON.parse(text, function (this: WeakKey, key: string, item: unknown, context?: { source?: string }) {
+      if (key === "pid" && context?.source !== undefined) {
+        pids.set(this, context.source);
+      }
+      // A number past a double's range (1e400) is no value the readers can hold:
+      // they would take it for a field that is not there, where jq saw one.
+      if (typeof item === "number" && !Number.isFinite(item)) {
+        throw new RangeError("number out of range");
+      }
+      return item;
+    });
+  } catch {
+    return undefined;
+  }
+  // JSON.parse took it, so every string is closed and every escape whole.
+  let tokens = "";
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charAt(i);
+    if (c === '"') {
+      let end = i + 1;
+      for (; text.charAt(end) !== '"'; end++) {
+        if (text.charAt(end) !== "\\") {
+          continue;
+        }
+        end++;
+        const code = text.charAt(end) === "u" ? Number.parseInt(text.slice(end + 1, end + 5), 16) : 0;
+        if (code >= 0xd8_00 && code <= 0xdb_ff) {
+          if (!/^\\u[dD][c-fC-F][0-9a-fA-F]{2}$/.test(text.slice(end + 5, end + 11))) {
+            return undefined;
+          }
+          end += 10;
+        }
+      }
+      tokens += text.slice(i, end + 1);
+      i = end;
+    } else if (!BLANK.test(c)) {
+      depth += c === "[" || c === "{" ? 1 : c === "]" || c === "}" ? -1 : 0;
+      if (depth > JQ_DEPTH) {
+        return undefined;
+      }
+      tokens += c;
+    }
+  }
+  return { value, tokens, pid: typeof value === "object" && value !== null ? pids.get(value) : undefined };
+};
+
+// jq -r's text for one value, as $( ) keeps it: no NUL, no line breaks at the end.
+export const raw = (value: unknown) =>
+  (typeof value === "string" ? value : JSON.stringify(value ?? null, null, 2)).replaceAll("\0", "").replace(/\n+$/, "");
+
+// jq's VALUE // FALLBACK: a missing value, null and false give FALLBACK.
+export const alt = (value: unknown, fallback: unknown = "") =>
+  value === undefined || value === null || value === false ? fallback : value;
+
+// jq -r's `.field // ""` as $( ) keeps it.
+export const text = (value: unknown) => raw(alt(value));
+
+// jq -c's line: JSON.stringify's, with DEL escaped as jq does.
+export const jqLine = (value: unknown) => JSON.stringify(value).replaceAll("\u007f", String.raw`\u007f`);
+
+// bash's printf %q in a UTF-8 locale: $'...' when a character is not printable, else backslashes.
+const UNPRINTABLE = /[\p{Cc}\p{Cn}\p{Cs}\p{Zl}\p{Zp}]/u;
+// ansic_quote's escapes: ESC as \E, then BEL, VT, BS, FF, LF, CR, TAB, backslash and quote.
+const ANSI_C = new Map(Array.from("\u001b\u0007\v\b\f\n\r\t\\'", (c, i) => [c, `\\${String.raw`Eavbfnrt\'`[i]}`]));
+// A character it writes as its UTF-8 bytes in octal.
+const octal = (c: string) => Array.from(Buffer.from(c), (byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
+export const quoted = (value: string) => {
+  if (value === "") {
+    return "''";
+  }
+  if (!UNPRINTABLE.test(value)) {
+    return value.replaceAll(/[ \t\n!"$&'()*,;<>?[\\\]^`{|}]|^[#~]|(?<=[:=])~/g, String.raw`\$&`);
+  }
+  return `$'${Array.from(value, (c) => ANSI_C.get(c) ?? (UNPRINTABLE.test(c) ? octal(c) : c)).join("")}'`;
+};
+
+// A jq filter that stopped on an error (startswith on a number, say): its
+// caller fails as the jq did.
+class JqError extends Error {}
+
+// Two objects' .pid name one process: both written as the same plain whole
+// number. An object jqRead did not make (a test's) has no written text, so its
+// pids must be numbers JSON keeps exactly. Never a double's rounding, which
+// would take 42.000000000000000000001 for 42 where jq's == did not: this gates
+// the kill and the resume line, so anything else names no process.
+const writtenPid = (o: unknown) => (typeof o === "object" && o !== null ? pidTexts.get(o) : undefined);
+
+export const samePid = (a: unknown, b: unknown) => {
+  const [x, y] = [writtenPid(a), writtenPid(b)];
+  if (x !== undefined || y !== undefined) {
+    return x !== undefined && x === y && /^[1-9][0-9]*$/.test(x);
+  }
+  const [m, n] = [at(a, "pid"), at(b, "pid")];
+  return typeof m === "number" && Number.isSafeInteger(m) && m > 0 && m === n;
+};
+
+// jq's == : numbers by value, objects by their keys whatever the order, and a missing value is null.
+export const same = (a: unknown, b: unknown): boolean => {
+  const [x, y] = [a ?? null, b ?? null];
+  if (Array.isArray(x) || Array.isArray(y)) {
+    return Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((v, i) => same(v, y[i]));
+  }
+  if (typeof x === "object" && typeof y === "object" && x !== null && y !== null) {
+    const keys = Object.keys(x);
+    return keys.length === Object.keys(y).length && keys.every((k) => Object.hasOwn(y, k) && same(at(x, k), at(y, k)));
+  }
+  return x === y;
+};
+
+// Array.isArray, its items unknown.
+const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
+
+// jq's any(.[]; COND), which stops at the first true; COND may throw JqError.
+const anyOf = (list: unknown, cond: (item: unknown) => boolean) => {
+  if (!isList(list)) {
+    throw new JqError("cannot iterate");
+  }
+  return list.some(cond);
+};
+
+// jq's startswith and test, which fail on anything but text.
+const startsWith = (item: unknown, prefix: string) => {
+  if (typeof item !== "string") {
+    throw new JqError("startswith() requires string inputs");
+  }
+  return item.startsWith(prefix);
+};
+export const apiKey = (item: unknown) => item === "--api-key" || startsWith(item, "--api-key=");
+const GUARDED = /(^|\/)(guard|review)\.ts$/;
+
+// jq -e's verdict on a filter: an error is a failure.
+const holds = (filter: () => boolean) => {
+  try {
+    return filter();
+  } catch (error) {
+    if (error instanceof JqError) {
+      return false;
+    }
+    throw error;
+  }
+};
+
+// DESK_AT_SHELL_JQ's at_shell: the terminal (hc get) sits at its own
+// interactive shell, by the argv hc shows for it. A shell running a command or
+// script (-c, -ic, -lic, Herdr's resume launcher) is busy, and so is one hc
+// shows no argv for. An argv jq cannot read (a number first) is no shell.
+const SHELLS = new Set<unknown>(["bash", "zsh", "fish", "sh", "dash", "ksh"]);
+const FLAGS = new Set<unknown>(["-i", "-l", "-li", "-il", "--login"]);
+export const atShell = (terminal: unknown) => {
+  const fg = at(terminal, "foreground");
+  const argv = at(fg, "argv");
+  return holds(() => {
+    if (!SHELLS.has(alt(at(fg, "name"))) || !samePid(fg, terminal)) {
+      return false;
+    }
+    if (!isList(argv) || argv.length === 0) {
+      return false;
+    }
+    const first = argv[0];
+    if (typeof first !== "string") {
+      // ltrimstr leaves it, and split fails.
+      throw new JqError("split input must be a string");
+    }
+    const name = first.replace(/^-/, "").split("/").at(-1) ?? "";
+    return SHELLS.has(name) && argv.slice(1).every((flag) => FLAGS.has(flag));
+  });
+};
+
+export const runs = (path: string) =>
+  Effect.tryPromise(() => access(path, constants.X_OK)).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
+// [[ -f PATH ]]: a regular file, through links.
+const isFile = (path: string) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap((fs) => fs.stat(path)),
+    Effect.map((info) => info.type === "File"),
+    Effect.orElseSucceed(() => false),
+  );
+
+// desk_session_file: the transcript Pi wrote RECORD's session to, while it is
+// there. Pi records it absolute; a relative one would be read from the wrong
+// folder, so it does not count.
+export const sessionFile = (record: unknown) =>
+  Effect.gen(function* () {
+    const file = text(at(record, "session_file"));
+    return file.startsWith("/") && (yield* isFile(file)) ? Option.some(file) : Option.none<string>();
+  });
+
+// A jq filter's result, or the failure of a jq that stopped on an error.
+export const jq = <A>(filter: () => A) =>
+  Effect.suspend(() => {
+    try {
+      return Effect.succeed(filter());
+    } catch (error) {
+      if (error instanceof JqError) {
+        return Effect.fail(new Failed());
+      }
+      throw error;
+    }
+  });
+
+// jq's test, which fails on anything but text.
+const matches = (item: unknown, pattern: RegExp) => {
+  if (typeof item !== "string") {
+    throw new JqError("cannot be matched, as it is not a string");
+  }
+  return pattern.test(item);
+};
+
+// [[ -r PATH ]].
+const readable = (path: string) =>
+  Effect.tryPromise(() => access(path, constants.R_OK)).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
+// head -n 1 FILE: its text up to the first newline, read a chunk at a time,
+// or undefined when it cannot be read or that line, its newline aside, runs
+// past 1 MiB, longer than any session header Pi writes.
+const LINE_LIMIT = 1 << 20;
+const firstLine = (path: string) =>
+  Effect.tryPromise(async () => {
+    const handle = await open(path, "r");
+    try {
+      const chunks: Array<Buffer> = [];
+      let size = 0;
+      for (;;) {
+        const { bytesRead, buffer } = await handle.read(Buffer.alloc(64 * 1024), 0, 64 * 1024, null);
+        const chunk = buffer.subarray(0, bytesRead);
+        const end = chunk.indexOf(10);
+        const kept = end < 0 ? chunk : chunk.subarray(0, end);
+        size += kept.length;
+        if (size > LINE_LIMIT) {
+          return undefined;
+        }
+        chunks.push(kept);
+        if (end >= 0 || bytesRead === 0) {
+          return new TextDecoder().decode(Buffer.concat(chunks));
+        }
+      }
+    } finally {
+      await handle.close();
+    }
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
+const BRIDGE = "npm:pi-claude-bridge@";
+const EXTENSION = new Set<unknown>(["-e", "--extension"]);
+
+// desk_resume_args: the flags, as a list, a resume of RECORD gives Pi, its
+// session first. A written transcript reopens by its path; a session never
+// written takes --session-id, which creates it. Never an API key: the line
+// goes to hc and Herdr's argv. A jq that stopped on a value of another type,
+// or a lead.json that is no list, fails with no message.
+export const resumeArgs = (record: unknown) =>
+  Effect.gen(function* () {
+    let args = alt(at(record, "args"), []);
+    const lead = `${(yield* Paths).data}/pi/lead.json`;
+    const fs = yield* FileSystem.FileSystem;
+    // As --slurpfile read it, whole: what jq stops on, two values or nothing is no list.
+    // Only a regular file: a FIFO there would hold the restart with no writer, as it held bash.
+    const leadFile = yield* fs.stat(lead).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.orElseSucceed(() => false),
+    );
+    const leadValue = leadFile
+      ? yield* fs.readFileString(lead).pipe(
+          Effect.map((body) => jqRead(body)?.value),
+          Effect.orElseSucceed(() => undefined),
+        )
+      : undefined;
+    // Old plain-Pi records have no managed profile. Resume them on today's lead,
+    // but keep a guarded lead or read-only reviewer as it was recorded, bar the bridge.
+    if (!holds(() => anyOf(args, (word) => matches(word, GUARDED)))) {
+      if (!(yield* readable(lead))) {
+        return yield* die(`${lead} is missing; run bercail update`);
+      }
+      const saved = args;
+      args = yield* jq(() => {
+        if (!isList(leadValue) || !isList(saved)) {
+          throw new JqError("not a list");
+        }
+        let rest = leadValue.slice(1);
+        if (anyOf(saved, (word) => word === "--model" || startsWith(word, "--model="))) {
+          const i = rest.indexOf("--model");
+          rest = i < 0 ? rest : [...rest.slice(0, i), ...rest.slice(i + 2)];
+        }
+        return [...rest, ...saved];
+      });
+    }
+    // The bridge the desk started on may be an older pin. Desks resumed together on
+    // two pins reinstall it over each other in Pi's one npm prefix. Take today's.
+    // jq's first(.[] | select(startswith(...))) stops at a word that is not text.
+    const first = isList(leadValue)
+      ? leadValue.find((word) => typeof word !== "string" || word.startsWith(BRIDGE))
+      : undefined;
+    const bridge = typeof first === "string" ? first : "";
+    if (bridge !== "") {
+      const list = args;
+      args = yield* jq(() => {
+        if (!isList(list)) {
+          throw new JqError("not a list");
+        }
+        return list.map((word, i) => (i > 0 && EXTENSION.has(list[i - 1]) && startsWith(word, BRIDGE) ? bridge : word));
+      });
+    }
+    if (holds(() => anyOf(args, apiKey))) {
+      return yield* die("its flags hold an API key, which a resume would pass on; start it by hand");
+    }
+    // A list by now: the guard's check or the merge read it as one.
+    const list = isList(args) ? args : [];
+    const session = raw(at(record, "session"));
+    const file = yield* sessionFile(record);
+    if (Option.isNone(file)) {
+      return ["--session-id", session, ...list];
+    }
+    // A reused path must not attach this desk's issue and role to another session.
+    const head = yield* firstLine(file.value);
+    const opened = head === undefined ? undefined : jqRead(head)?.value;
+    if (at(opened, "type") !== "session" || at(opened, "id") !== session) {
+      return yield* die(`recorded transcript is not session ${session}: ${file.value}`);
+    }
+    return ["--session", file.value, ...list];
+  });
+
+// desk_resume_command: the line typed into the bare shell. exec: quitting the
+// agent then finishes the terminal as a quit desk does, instead of leaving a
+// live labelled shell. Same terminal settings as a desk's spawn; no prompt, the
+// session has it. PI: the Pi to run, from piPick.
+export const resumeCommand = (record: unknown, pi: string) =>
+  Effect.gen(function* () {
+    const installed = `${(yield* Paths).home}/.local/bin/bercail-desk-agent`;
+    const agent = (yield* runs(installed)) ? installed : "bercail-desk-agent";
+    const args = yield* resumeArgs(record);
+    // jq -j's text for each, a NUL after it, read back NUL by NUL: a NUL in a
+    // flag splits it, as bash read it.
+    const words = args
+      .map((arg) => `${typeof arg === "string" ? arg : jqLine(arg)}\0`)
+      .join("")
+      .split("\0")
+      .slice(0, -1);
+    return [
+      `cd ${quoted(raw(at(record, "cwd")))} && TERM=xterm-256color COLORTERM=truecolor exec ${quoted(agent)} ${quoted(pi)}`,
+      ...words.map(quoted),
+    ].join(" ");
+  });
+
+// _desk_pi_unfit: why the pi at PI cannot run a desk's lead in folder CWD, or
+// nothing: it must be a file that runs and says, for --version, at least
+// lib/deps.json's minimum. Asked in the desk's folder, where the resume line
+// runs it: a shim (mise) picks its Pi by folder. Pi 0.75 prints its version on
+// stderr. Ten seconds, then its group is killed. One stream, as bash's 2>&1:
+// a version on stderr before one on stdout comes first. bash read all of it;
+// past 64 KiB the port stops it and takes it as failing on --version.
+const piUnfit = (cwd: string, pi: string) =>
+  Effect.gen(function* () {
+    if (!(yield* isFile(pi)) || !(yield* runs(pi))) {
+      return "is gone";
+    }
+    const env = yield* (yield* Env).vars;
+    const asked = yield* (yield* Proc)
+      .run("/bin/sh", ["-c", 'exec "$0" --version 2>&1', pi], {
+        cwd,
+        env,
+        timeout: 10_000,
+        killGroup: true,
+        maxBuffer: 64 * 1024,
+        stdoutEncoding: "latin1",
+      })
+      .pipe(Effect.option);
+    const ok = Option.isSome(asked) && asked.value.exitCode === 0;
+    return piVersionUnfit(ok, Option.isSome(asked) ? asked.value.stdout : "");
+  });
+
+// _desk_pi_pick: the pi a desk in folder CWD starts on: WANT, the one it ran,
+// when it can run the lead, else the first pi on bercail's own PATH, made
+// absolute because the resume line runs from CWD, with a note saying why. Not
+// ok, the note saying why, when neither can. NONE: why there is no WANT.
+export const piPick = (cwd: string, want: string, none = "its record names no pi") =>
+  Effect.gen(function* () {
+    let why = none;
+    if (want !== "") {
+      const unfit = yield* piUnfit(cwd, want);
+      if (unfit === undefined) {
+        return { ok: true, pi: want, note: "" };
+      }
+      why = `its pi ${want} ${unfit}`;
+    }
+    const found = Option.getOrElse(yield* (yield* Which).find("pi"), () => "");
+    const own = found === "" || found.startsWith("/") ? found : `${process.cwd()}/${found}`;
+    let ownWhy: string;
+    if (own === "") {
+      ownWhy = "bercail's PATH finds no pi";
+    } else if (own === want) {
+      ownWhy = "it is the first pi on bercail's PATH too";
+    } else {
+      const unfit = yield* piUnfit(cwd, own);
+      if (unfit === undefined) {
+        return { ok: true, pi: own, note: `${why}; starting ${own} instead` };
+      }
+      ownWhy = `bercail's pi ${own} ${unfit}`;
+    }
+    return {
+      ok: false,
+      pi: want,
+      note: `${why}, and ${ownWhy}; put Pi ${minimum("pi")} or newer first on PATH (bercail bstack setup installs it)`,
+    };
+  });

@@ -63,8 +63,12 @@ script_at() {
   [[ "$status" -eq 1 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"
 }
 
-@test "desk model, prompt and answer reach the compiled bercail with their words after --; other desk verbs stay in bash" {
+@test "desk restart, model, prompt and answer reach the compiled bercail with their words after --; other desk verbs stay in bash" {
   compiled_at "$TREE/libexec/bercail"
+  run bercail desk restart t9
+  [[ "$status" -eq 0 && "$output" == "compiled desk restart -- t9" ]] || fail "$output"
+  run bercail desk restart
+  [[ "$output" == "compiled desk restart --" ]] || fail "$output"
   run bercail desk model --help claude-bridge/x:high
   [[ "$status" -eq 0 && "$output" == "compiled desk model -- --help claude-bridge/x:high" ]] || fail "$output"
   run bercail desk model
