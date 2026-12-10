@@ -1,0 +1,597 @@
+{
+  "every branch in order": [
+    {
+      "address": "a0",
+      "action": "gone",
+      "why": "terminal ended",
+      "record": {
+        "session": "s0",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "a1",
+      "action": "gone",
+      "why": "terminal ended",
+      "record": {
+        "session": "s1",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "a2",
+      "action": "skip",
+      "why": "not a desk",
+      "record": {
+        "session": "s2",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "a3",
+      "action": "wait",
+      "why": "hc is recovering it",
+      "record": {
+        "session": "s3",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "a4",
+      "action": "wait",
+      "why": "hc is recovering it",
+      "record": {
+        "session": "s4",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "a5",
+      "action": "skip",
+      "why": "already running",
+      "record": {
+        "session": "s5",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "a6",
+      "action": "skip",
+      "why": "already running",
+      "record": {
+        "session": "s6",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "a7",
+      "action": "skip",
+      "why": "no record: see the desk-restore skill",
+      "record": null,
+      "pi": null
+    },
+    {
+      "address": "a8",
+      "action": "skip",
+      "why": "record is for another space",
+      "record": {
+        "session": "s8",
+        "harness": "pi",
+        "space": "sp2",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "a9",
+      "action": "skip",
+      "why": "no session yet",
+      "record": {
+        "session": "",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "b0",
+      "action": "skip",
+      "why": "no session yet",
+      "record": {
+        "session": null,
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "b1",
+      "action": "skip",
+      "why": "its flags hold an API key; start it by hand",
+      "record": {
+        "session": "s11",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": [
+          "--model",
+          "m",
+          "--api-key=k"
+        ]
+      },
+      "pi": null
+    },
+    {
+      "address": "b2",
+      "action": "skip",
+      "why": "closed before the shutdown",
+      "record": {
+        "session": "s12",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "b3",
+      "action": "skip",
+      "why": "folder is gone: /w",
+      "record": {
+        "session": "s13",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "b4",
+      "action": "skip",
+      "why": "its pi /p/pi is gone, and …",
+      "record": {
+        "session": "s14",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": {
+        "use": "/p/pi",
+        "note": "its pi /p/pi is gone, and …",
+        "ok": false
+      }
+    },
+    {
+      "address": "b5",
+      "action": "skip",
+      "why": "session is open elsewhere",
+      "record": {
+        "session": "s15",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "b6",
+      "action": "resume",
+      "why": "",
+      "record": {
+        "session": "s16",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": {
+        "use": "/p/pi",
+        "note": "its record names no pi; starting /p/pi instead",
+        "ok": true
+      }
+    },
+    {
+      "address": "b7",
+      "action": "resume",
+      "why": "",
+      "record": {
+        "session": "s17",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    }
+  ],
+  "open and taken": [
+    {
+      "address": "t1",
+      "action": "resume",
+      "why": "",
+      "record": {
+        "session": "one",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "t2",
+      "action": "skip",
+      "why": "session is open elsewhere",
+      "record": {
+        "session": "one",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "t3",
+      "action": "skip",
+      "why": "already running",
+      "record": {
+        "session": "busy-one",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "t4",
+      "action": "skip",
+      "why": "session is open elsewhere",
+      "record": {
+        "session": "busy-one",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "t6",
+      "action": "skip",
+      "why": "session is open elsewhere",
+      "record": {
+        "session": "ordinary-one",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "t7",
+      "action": "skip",
+      "why": "session is open elsewhere",
+      "record": {
+        "session": "claimed",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "t8",
+      "action": "resume",
+      "why": "",
+      "record": {
+        "session": "stale-keys",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "t9",
+      "action": "wait",
+      "why": "hc is recovering it",
+      "record": null,
+      "pi": null
+    },
+    {
+      "address": "u1",
+      "action": "skip",
+      "why": "already running",
+      "record": {
+        "session": "",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "u2",
+      "action": "skip",
+      "why": "folder is gone: /w",
+      "record": {
+        "session": "skipped-for-pi",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "u3",
+      "action": "resume",
+      "why": "",
+      "record": {
+        "session": "skipped-for-pi",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    }
+  ],
+  "odd input": [
+    {
+      "address": "o1",
+      "action": "skip",
+      "why": "already running",
+      "record": {
+        "session": "o1",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "o2",
+      "action": "skip",
+      "why": "already running",
+      "record": {
+        "session": "o2",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "o3",
+      "action": "skip",
+      "why": "not a desk",
+      "record": {
+        "session": "o3",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "o4",
+      "action": "skip",
+      "why": "its flags hold an API key; start it by hand",
+      "record": {
+        "session": "o4",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": {
+          "a": "--api-key"
+        }
+      },
+      "pi": null
+    },
+    {
+      "address": "o5",
+      "action": "resume",
+      "why": "",
+      "record": {
+        "session": "o5",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": null
+      },
+      "pi": null
+    },
+    {
+      "address": "o6",
+      "action": "resume",
+      "why": "",
+      "record": {
+        "session": "o6",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": "--api-key"
+      },
+      "pi": null
+    },
+    {
+      "address": "o7",
+      "action": "skip",
+      "why": "folder is gone: null",
+      "record": {
+        "session": "o7",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": null,
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "o8",
+      "action": "skip",
+      "why": "no session yet",
+      "record": {
+        "space": "sp1"
+      },
+      "pi": null
+    },
+    {
+      "address": "o9",
+      "action": "resume",
+      "why": "",
+      "record": {
+        "session": "o9",
+        "harness": "pi",
+        "space": null,
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "p0",
+      "action": "skip",
+      "why": "record is for another space",
+      "record": {
+        "session": "p0",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "p1",
+      "action": "resume",
+      "why": "",
+      "record": {
+        "session": "p1",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "p2",
+      "action": "skip",
+      "why": "already running",
+      "record": {
+        "session": "p2",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    },
+    {
+      "address": "p3",
+      "action": "wait",
+      "why": "hc is recovering it",
+      "record": {
+        "session": "p3",
+        "harness": "pi",
+        "space": "sp1",
+        "cwd": "/w",
+        "issue": "x-1",
+        "args": []
+      },
+      "pi": null
+    }
+  ],
+  "nothing": [],
+  "labels that are text": null,
+  "a flag that is a number": null,
+  "records that are text": null,
+  "a desk beside a terminal whose first word is a number": null,
+  "a desk beside a terminal whose foreground is text": null
+}

@@ -1,13 +1,14 @@
-// lib/desk.sh's resume line and the Pi it runs (desk_resume_command,
-// desk_resume_args, desk_session_file, _desk_pi_pick and _desk_pi_unfit), its
-// DESK_AT_SHELL_JQ and desk_restore_plan, and the jq readings desk commands
-// share. The bash ones stay for the live desk restore, bin/bercail-desk-agent
-// and the cleanup routine; each pair is held together by a parity test
-// (tests/desk_restart.test.ts, tests/desk_restore.test.ts) until the live
-// restore is ported.
+// The resume line a desk restore or restart types and the Pi it runs, the
+// restore's plan, and the jq readings desk commands share: lib/desk.sh's
+// desk_resume_command, desk_resume_args, desk_session_file, _desk_pi_pick,
+// _desk_pi_unfit, DESK_AT_SHELL_JQ and desk_restore_plan, before the port.
+// desk_resume_args, desk_session_file and _desk_pi_pick stay in bash for
+// bin/bercail-desk-agent and the cleanup routine; tests/desk_restart.test.ts
+// holds piPick to _desk_pi_pick, and the rest to what bash gave, kept in tests/fixtures.
 import { constants } from "node:fs";
 import { access, open } from "node:fs/promises";
-import { Effect, FileSystem, Option } from "effect";
+import { posix } from "node:path";
+import { Effect, FileSystem, Option, Schema } from "effect";
 import { minimum, piVersionUnfit } from "../commands/doctor.ts";
 import { die } from "../commands/config.ts";
 import { Failed } from "../commands/failed.ts";
@@ -179,6 +180,12 @@ const startsWith = (item: unknown, prefix: string) => {
   return item.startsWith(prefix);
 };
 export const apiKey = (item: unknown) => item === "--api-key" || startsWith(item, "--api-key=");
+
+// Pi's flags that pick, fork or drop the session, or where it looks for one (pi --help).
+const SELECTORS = ["--session", "--session-id", "--fork", "--session-dir"];
+const selectsSession = (item: unknown) =>
+  ["--continue", "-c", "--resume", "-r", "--no-session", ...SELECTORS].includes(String(item)) ||
+  SELECTORS.some((flag) => startsWith(item, `${flag}=`));
 const GUARDED = /(^|\/)(guard|review)\.ts$/;
 
 // jq -e's verdict on a filter: an error is a failure.
@@ -245,12 +252,19 @@ export const isFile = (path: string) =>
   );
 
 // desk_session_file: the transcript Pi wrote RECORD's session to, while it is
-// there. Pi records it absolute; a relative one would be read from the wrong
-// folder, so it does not count.
+// there, by the path Pi opens for it: Pi resolves a .. before the kernel follows
+// a link, so link/../t.jsonl is its t.jsonl, there or not whatever the link does.
+// Pi records it absolute; a relative one would be read from the wrong folder,
+// so it does not count. Taken as written: a line break a shell would trim is
+// left in, and the path then names no file (resumeArgs refuses such a path).
 export const sessionFile = (record: unknown) =>
   Effect.gen(function* () {
-    const file = text(at(record, "session_file"));
-    return file.startsWith("/") && (yield* isFile(file)) ? Option.some(file) : Option.none<string>();
+    const file = at(record, "session_file");
+    if (typeof file !== "string" || !file.startsWith("/")) {
+      return Option.none<string>();
+    }
+    const opens = posix.resolve(file);
+    return (yield* isFile(opens)) ? Option.some(opens) : Option.none<string>();
   });
 
 // A jq filter's result, or the failure of a jq that stopped on an error.
@@ -265,6 +279,10 @@ export const jq = <A>(filter: () => A) =>
       throw error;
     }
   });
+
+// jq, its stop said in words: bash printed jq's own.
+const unread = <A>(lead: string, filter: () => A) =>
+  jq(filter).pipe(Effect.catch(() => die(`${lead} or a desk record's flags cannot be read`)));
 
 // jq's test, which fails on anything but text.
 const matches = (item: unknown, pattern: RegExp) => {
@@ -284,6 +302,9 @@ const readable = (path: string) =>
 // head -n 1 FILE: its text up to the first newline, read a chunk at a time,
 // or undefined when it cannot be read or that line, its newline aside, runs
 // past 1 MiB, longer than any session header Pi writes.
+// A session id as Pi's SessionManager takes one.
+const SESSION_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+
 const LINE_LIMIT = 1 << 20;
 const firstLine = (path: string) =>
   Effect.tryPromise(async () => {
@@ -302,7 +323,8 @@ const firstLine = (path: string) =>
         }
         chunks.push(kept);
         if (end >= 0 || bytesRead === 0) {
-          return new TextDecoder().decode(Buffer.concat(chunks));
+          // A byte order mark stays: Pi reads the line as it is, and rejects one.
+          return new TextDecoder("utf-8", { ignoreBOM: true }).decode(Buffer.concat(chunks));
         }
       }
     } finally {
@@ -310,14 +332,23 @@ const firstLine = (path: string) =>
     }
   }).pipe(Effect.orElseSucceed(() => undefined));
 
+// A word of a resume line that holds a NUL, which no argument can carry.
+const nul = (word: unknown) => typeof word === "string" && word.includes("\0");
+const NUL_WHY = "a word of its resume line holds a NUL, which no argument can carry; start it by hand";
+
+// A resume line its record cannot give, WHY says why: restart dies with it, and
+// a restore skips the desk with it.
+export class Unbuildable extends Schema.TaggedError<Unbuildable>()("Unbuildable", { why: Schema.String }) {}
+
 const BRIDGE = "npm:pi-claude-bridge@";
 const EXTENSION = new Set<unknown>(["-e", "--extension"]);
 
 // desk_resume_args: the flags, as a list, a resume of RECORD gives Pi, its
 // session first. A written transcript reopens by its path; a session never
 // written takes --session-id, which creates it. Never an API key: the line
-// goes to hc and Herdr's argv. A jq that stopped on a value of another type,
-// or a lead.json that is no list, fails with no message.
+// goes to hc and Herdr's argv. A lead.json that is no list fails as its jq
+// stopped, and so does a word that is not text in the flags it gives, the
+// lead's too: bash's jq typed one written as JSON.
 export const resumeArgs = (record: unknown) =>
   Effect.gen(function* () {
     let args = alt(at(record, "args"), []);
@@ -342,7 +373,7 @@ export const resumeArgs = (record: unknown) =>
         return yield* die(`${lead} is missing; run bercail update`);
       }
       const saved = args;
-      args = yield* jq(() => {
+      args = yield* unread(lead, () => {
         if (!isList(leadValue) || !isList(saved)) {
           throw new JqError("not a list");
         }
@@ -363,28 +394,54 @@ export const resumeArgs = (record: unknown) =>
     const bridge = typeof first === "string" ? first : "";
     if (bridge !== "") {
       const list = args;
-      args = yield* jq(() => {
+      args = yield* unread(lead, () => {
         if (!isList(list)) {
           throw new JqError("not a list");
         }
         return list.map((word, i) => (i > 0 && EXTENSION.has(list[i - 1]) && startsWith(word, BRIDGE) ? bridge : word));
       });
     }
-    if (holds(() => anyOf(args, apiKey))) {
-      return yield* die("its flags hold an API key, which a resume would pass on; start it by hand");
+    const list = args;
+    if (!isList(list) || !list.every((word): word is string => typeof word === "string")) {
+      return yield* die(`${lead} or a desk record's flags cannot be read`);
     }
-    // A list by now: the guard's check or the merge read it as one.
-    const list = isList(args) ? args : [];
+    // Checked as typed: a NUL cut out or split at would make words the checks never read.
+    if ([...list, ...["session", "session_file", "cwd", "pi"].map((key) => at(record, key))].some(nul)) {
+      return yield* new Unbuildable({ why: NUL_WHY });
+    }
+    // The session is the one this line names first: a flag after it that picks or
+    // forks another, or none, would open another session than the one checked.
+    if (list.some(selectsSession)) {
+      return yield* new Unbuildable({ why: "its flags select another session than its own; start it by hand" });
+    }
+    if (list.some(apiKey)) {
+      return yield* new Unbuildable({
+        why: "its flags hold an API key, which a resume would pass on; start it by hand",
+      });
+    }
     const session = raw(at(record, "session"));
+    // A transcript path with a line break: a shell would read another name, and
+    // a missing transcript would start a new session in its place.
+    if (/\n/.test(String(at(record, "session_file") ?? ""))) {
+      return yield* new Unbuildable({ why: "its transcript's path holds a line break; start it by hand" });
+    }
     const file = yield* sessionFile(record);
     if (Option.isNone(file)) {
+      // Only what Pi reads as a session id: a name it would take for a file
+      // (a slash, a .jsonl) was a transcript the record lost, and --session-id
+      // would open a new, empty session by that name, or none.
+      if (!SESSION_ID.test(session) || session.endsWith(".jsonl")) {
+        return yield* new Unbuildable({
+          why: "its record names a transcript bercail cannot find, not a session id; start it by hand",
+        });
+      }
       return ["--session-id", session, ...list];
     }
     // A reused path must not attach this desk's issue and role to another session.
     const head = yield* firstLine(file.value);
     const opened = head === undefined ? undefined : jqRead(head)?.value;
     if (at(opened, "type") !== "session" || at(opened, "id") !== session) {
-      return yield* die(`recorded transcript is not session ${session}: ${file.value}`);
+      return yield* new Unbuildable({ why: `recorded transcript is not session ${session}: ${file.value}` });
     }
     return ["--session", file.value, ...list];
   });
@@ -397,14 +454,11 @@ export const resumeCommand = (record: unknown, pi: string) =>
   Effect.gen(function* () {
     const installed = `${(yield* Paths).home}/.local/bin/bercail-desk-agent`;
     const agent = (yield* runs(installed)) ? installed : "bercail-desk-agent";
-    const args = yield* resumeArgs(record);
-    // jq -j's text for each, a NUL after it, read back NUL by NUL: a NUL in a
-    // flag splits it, as bash read it.
-    const words = args
-      .map((arg) => `${typeof arg === "string" ? arg : jqLine(arg)}\0`)
-      .join("")
-      .split("\0")
-      .slice(0, -1);
+    const words = yield* resumeArgs(record);
+    // Unlike bash's, which split a word at a NUL: no word here holds one.
+    if (nul(pi)) {
+      return yield* new Unbuildable({ why: NUL_WHY });
+    }
     return [
       `cd ${quoted(raw(at(record, "cwd")))} && TERM=xterm-256color COLORTERM=truecolor exec ${quoted(agent)} ${quoted(pi)}`,
       ...words.map(quoted),
@@ -491,6 +545,11 @@ const keys = (value: unknown): ReadonlyArray<unknown> => {
   return Object.keys(value);
 };
 
+// Why a desk whose record's flags hold an API key stays a shell.
+const KEY = "its flags hold an API key; start it by hand";
+// Why one whose record is another harness's does, its name after.
+const HARNESS = "its record is for another harness: ";
+
 // desk_restore_plan's DESK_RESTORE_WINDOW: a record this close to the shutdown was still running then.
 const RESTORE_WINDOW = 600;
 
@@ -517,29 +576,41 @@ const recovering = (t: unknown) => dot(t, "reason") !== null || dot(t, "foregrou
 // recovering terminal still carries the session from before the reboot.
 const hosting = (t: unknown) => t !== null && dot(t, "state") === "live" && !recovering(t) && !bare(t);
 
-// desk_restore_plan (lib/desk.sh): what to do with each desk, from facts
+// bash's $open, from hc: the sessions FACTS' terminals have open now, each
+// hosting one's record session and its records. Throws where jq stopped.
+export const hostedSessions = (facts: ReadonlyArray<Pick<RestoreFact, "record" | "terminal">>) => {
+  const all = facts.map((d) => ({ terminal: d.terminal ?? null, record: d.record ?? null }));
+  const held = new Set<unknown>();
+  for (const d of all) {
+    if (truthy(dot(d.record, "session")) && hosting(d.terminal)) {
+      held.add(dot(d.record, "session"));
+    }
+  }
+  for (const d of all) {
+    if (hosting(d.terminal)) {
+      keys(alt(dot(d.terminal, "records"), {})).forEach((key) => held.add(key));
+    }
+  }
+  return held;
+};
+
+// desk_restore_plan, bash's before the port: what to do with each desk, from facts
 // alone, for a shutdown at SHUTDOWN (Unix seconds). A fact with no record and
 // no desk label is there only so its records count. resume: type the resume
 // line; wait: hc is still recovering it; gone: the terminal ended; skip: why
 // says why. Fails where its jq stopped, on any desk: then nothing is listed.
-// Its twin in lib/desk.sh, held to this one by tests/desk_restore.test.ts
-// until the live restore is ported. Identity fields are compared as text: the
-// gather passes no session or space that is not.
+// tests/desk_restore.test.ts holds it to what bash's gave on a table of facts.
+// Identity fields are compared as text: the gather passes no session or space
+// that is not. Unlike bash's, a desk that would come back but for an API key in
+// its flags keeps its session, as one whose line the lead's key stops does:
+// neither proves the session free for another desk. Unlike bash's too, a
+// record that names a harness other than pi stays a shell, and keeps its
+// session the same way: it contradicts a Pi resume of that session.
 export const restorePlan = (facts: ReadonlyArray<RestoreFact>, shutdown: number) =>
   jq(() => {
     const all = facts.map((d) => ({ ...d, terminal: d.terminal ?? null, record: d.record ?? null, pi: d.pi ?? null }));
     // bash's $open, then each session a desk before this one would resume ($taken).
-    const held = new Set<unknown>();
-    for (const d of all) {
-      if (truthy(dot(d.record, "session")) && hosting(d.terminal)) {
-        held.add(dot(d.record, "session"));
-      }
-    }
-    for (const d of all) {
-      if (hosting(d.terminal)) {
-        keys(alt(dot(d.terminal, "records"), {})).forEach((key) => held.add(key));
-      }
-    }
+    const held = hostedSessions(all);
     for (const d of all) {
       items(alt(d.open_sessions, [])).forEach((session) => held.add(session));
     }
@@ -569,9 +640,8 @@ export const restorePlan = (facts: ReadonlyArray<RestoreFact>, shutdown: number)
       if (session === "") {
         return ["skip", "no session yet"];
       }
-      if (items(dot(r, "args")).some(apiKey)) {
-        return ["skip", "its flags hold an API key; start it by hand"];
-      }
+      // Read here, where bash's jq stopped on a flag that is not text.
+      const key = items(dot(r, "args")).some(apiKey);
       if (d.mtime < shutdown - RESTORE_WINDOW) {
         return ["skip", "closed before the shutdown"];
       }
@@ -584,14 +654,20 @@ export const restorePlan = (facts: ReadonlyArray<RestoreFact>, shutdown: number)
       if (d.in_ps || held.has(session)) {
         return ["skip", "session is open elsewhere"];
       }
-      return ["resume", ""];
+      // Written by the desk agent for another harness, the session is no Pi's to
+      // resume. A record with none is from before records named it.
+      const harness = alt(dot(r, "harness"), "pi");
+      if (harness !== "pi") {
+        return ["skip", `${HARNESS}${jqText(harness)}`];
+      }
+      return key ? ["skip", KEY] : ["resume", ""];
     };
     const out: Array<{ address: string; action: RestoreAction; why: string; record: unknown; pi: unknown }> = [];
     for (const d of all) {
       if (d.record !== null || dot(dot(d.terminal, "labels"), "bercail.role") === "agent") {
         const [action, why] = decide(d);
         out.push({ address: d.address, action, why, record: d.record, pi: d.pi });
-        if (action === "resume") {
+        if (action === "resume" || why === KEY || why.startsWith(HARNESS)) {
           held.add(dot(d.record, "session"));
         }
       }

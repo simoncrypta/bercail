@@ -1,9 +1,9 @@
-// bercail desk restart DESK, desk restore --dry-run, desk model DESK
+// bercail desk restart DESK, desk restore [--dry-run], desk model DESK
 // PROVIDER/MODEL[:thinking], desk prompt DESK and desk answer DESK yes|no
 // --prompt ID [--reason TEXT] [--dry-run] (lib/desk.sh's, before the port).
 // restart ends an idle desk's Pi and starts it again on its session in the
-// same terminal. restore --dry-run lists what a restore would do with each
-// desk; the live restore is still bash's. model asks a live
+// same terminal. restore types the resume line into each desk a reboot left
+// at a bare shell, or with --dry-run lists what it would do. model asks a live
 // Pi desk to switch model through the bercail-desk extension, a request file it
 // takes when it is idle, never a chat message; a busy desk switches when its
 // run ends. prompt and answer read
@@ -27,6 +27,7 @@ import {
   alt,
   apiKey,
   atShell,
+  hostedSessions,
   isFile,
   items,
   jq,
@@ -687,6 +688,39 @@ const seconds = (name: string, fallback: string) =>
     return Number(given);
   });
 
+// hc send ADDRESS LINE, killed with its group past WAIT seconds, hc's stderr
+// shown: whether it typed the line.
+const hcSend = (address: string, line: string, wait: number) =>
+  Effect.gen(function* () {
+    const hc = (yield* variable("HC_BIN")) || "hc";
+    const env = yield* (yield* Env).vars;
+    const sent = yield* (yield* Proc)
+      .run(hc, ["send", address, line], { env, timeout: wait * 1000, killGroup: true })
+      .pipe(Effect.option);
+    if (Option.isSome(sent) && sent.value.stderr !== "") {
+      yield* Console.error(sent.value.stderr.replace(/\n$/, ""));
+    }
+    return Option.isSome(sent) && sent.value.exitCode === 0;
+  });
+
+// The lock a restore and a restart hold, for their scope, while they type into
+// bare desk shells, so two never type into one: flock -n on
+// bercail-desk-restore.lock in the runtime folder, as bash's restore took it.
+// BUSY when another holds it; MISSING when there is no flock to hold it: then
+// nothing keeps another out, so nothing is typed.
+const restoreLock = (busy: Effect.Effect<never, Failed>, missing: Effect.Effect<never, Failed>) =>
+  Effect.gen(function* () {
+    const flock = yield* (yield* Which).find("flock");
+    if (Option.isNone(flock)) {
+      return yield* missing;
+    }
+    const dir = (yield* variable("XDG_RUNTIME_DIR")) ?? (yield* variable("TMPDIR")) ?? "/tmp";
+    yield* holdFlock(flock.value, `${dir}/bercail-desk-restore.lock`, "-n").pipe(Effect.catch(() => busy));
+  });
+
+// Where flock comes from.
+const FLOCK_FIX = "(util-linux on Linux, brew install flock on macOS)";
+
 // Ends an idle desk's Pi and starts Pi again on its session in the same
 // terminal, so it loads the code bercail update installed. SIGKILL, not TERM:
 // Pi takes TERM as a quit and exits 0, which finishes the terminal; a death by
@@ -706,9 +740,6 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
     // hold up bercail update. Before anything is asked.
     const wait = yield* seconds("BERCAIL_DESK_RESTART_WAIT", "60");
     const hcWait = yield* seconds("BERCAIL_DESK_RESTART_HC_WAIT", "10");
-    const hc = (yield* variable("HC_BIN")) || "hc";
-    const env = yield* (yield* Env).vars;
-    const proc = yield* Proc;
     const paths = yield* Paths;
     const state = paths.bstackState ?? paths.state;
     // _desk_restart_get: hc get's text, whether it answered or not, as $( ) keeps it, read by jqRead.
@@ -799,21 +830,22 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
     if (pick.note !== "") {
       yield* Console.error(`warning: ${name}: ${pick.note}`);
     }
-    const command = yield* resumeCommand(record, pick.pi);
+    const command = yield* resumeCommand(record, pick.pi).pipe(
+      Effect.catchTag("Unbuildable", (unbuildable) => die(unbuildable.why)),
+    );
     // hc send takes the line as one argument: past Linux's limit for one
     // (MAX_ARG_STRLEN, 128 KiB with its NUL) the send fails, and it must fail
     // here, before the kill, not after it, as it did in bash.
     if (Buffer.byteLength(command) >= ARG_MAX) {
       return yield* die(`${name} is not restarted: its resume line is too long to type; restart it by hand`);
     }
-    // The restore types into bare desk shells too: one at a time. No flock, no lock.
-    const flock = yield* (yield* Which).find("flock");
-    if (Option.isSome(flock)) {
-      const dir = (yield* variable("XDG_RUNTIME_DIR")) ?? (yield* variable("TMPDIR")) ?? "/tmp";
-      yield* holdFlock(flock.value, `${dir}/bercail-desk-restore.lock`, "-n").pipe(
-        Effect.catch(() => die(`${name} is not restarted: a desk restore is running; try again when it ends`)),
-      );
-    }
+    // The restore types into bare desk shells too: one at a time.
+    yield* restoreLock(
+      die(`${name} is not restarted: a desk restore is running; try again when it ends`),
+      die(
+        `${name} is not restarted: bercail desk restart needs flock, so a restart and a restore never type into one desk at once ${FLOCK_FIX}`,
+      ),
+    );
     // Again, just before the kill: the same Pi on the same session, still idle.
     const again = yield* get(address);
     if (!again.answered) {
@@ -856,13 +888,7 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
         `${name}'s Pi ended, but hc gave it no shell; start it again: Ctrl+Shift+A in its space, then /resume session ${session}`,
       );
     }
-    const sent = yield* proc
-      .run(hc, ["send", address, command], { env, timeout: wait * 1000, killGroup: true })
-      .pipe(Effect.option);
-    if (Option.isSome(sent) && sent.value.stderr !== "") {
-      yield* Console.error(sent.value.stderr.replace(/\n$/, ""));
-    }
-    if (Option.isNone(sent) || sent.value.exitCode !== 0) {
+    if (!(yield* hcSend(address, command, wait))) {
       return yield* die(
         `${name} is at a shell, but bercail could not type its resume line; start it again: /resume session ${session}`,
       );
@@ -895,13 +921,15 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
   }).pipe(Effect.scoped),
 ).pipe(Command.withDescription("Restart an idle desk's Pi on its session, in its terminal: DESK"));
 
-// --- desk restore --dry-run ---
+// --- desk restore ---
 
-const RESTORE_USAGE = "usage: bercail desk restore --dry-run (bin/bercail runs a live restore in bash)";
+const RESTORE_USAGE = "usage: bercail desk restore [--dry-run]";
 // How long one hc call of the restore may take: a core that stops answering must not hold it.
 const RESTORE_HC_WAIT = 10;
+// How long a restore waits for hc to finish giving lost terminals their shells.
+const RECOVERY_WAIT = 120;
 
-// What stops the restore before it lists or does anything: hc that does not
+// What stops a pass before it lists or types anything: hc that does not
 // answer is never "gone", and a file that cannot be read is never "none".
 const leftAlone = (why: string) =>
   Console.error(`warning: ${why}: desks left alone`).pipe(Effect.andThen(Effect.fail(new Failed())));
@@ -1052,8 +1080,27 @@ const claimedSessions = Effect.gen(function* () {
       sessions.push(...named);
     }
   }
+  // jq -s 'unique''s list, as jq writes it, which bash passed jq as one argument.
+  if (!fits(JSON.stringify([...new Set(sessions)], null, 2).replaceAll("\u007f", String.raw`\u007f`))) {
+    return yield* leftAlone("the live claims are too long to check");
+  }
   return sessions;
 });
+
+// ps -eo args=, a line to each process. A ps that cannot say is never "no
+// process has it": the pass stops.
+const processList = Effect.gen(function* () {
+  const env = yield* (yield* Env).vars;
+  const ps = yield* (yield* Proc).run("ps", ["-eo", "args="], { env }).pipe(Effect.option);
+  if (Option.isNone(ps) || ps.value.exitCode !== 0) {
+    return yield* leftAlone("ps did not answer");
+  }
+  return ps.value.stdout.split("\n");
+});
+
+// grep -qF: SESSION found in any process's arguments.
+const inPs = (processes: ReadonlyArray<string>, session: string) =>
+  session !== "" && processes.some((line) => line.includes(session));
 
 // A record's fields the restore names a session, a space, a folder or a pi
 // by: text or nothing, never a number a double could make another's.
@@ -1062,17 +1109,18 @@ const TEXT_FIELDS = ["address", "session", "space", "cwd", "pi"];
 // What bash's gather kept of hc get's answer.
 const KEPT = ["state", "reason", "reported", "pid", "foreground", "labels", "records"];
 
-// hc get's answer for a terminal hc listed at ASKED, or for a record's address
-// when ASKED is undefined: an object with a text state, at no other address.
+// hc get's answer for the terminal at ASKED, listed or named by a record: an
+// object with a text state that names ASKED as its address. hc takes a name
+// for an address, so a record named for one could reach another desk's
+// terminal; an answer that names none proves no terminal, as hc names it in each.
 // Where at_shell compares its pids (it is not recovering), the terminal's is
 // plain digits and its foreground's plain digits or none, which jq's == and
 // samePid read alike.
-const answered = (shown: unknown, asked: string | undefined) => {
+const answered = (shown: unknown, asked: string) => {
   if (!object(shown) || typeof at(shown, "state") !== "string") {
     return false;
   }
-  const address = at(shown, "address");
-  if (asked !== undefined && address !== undefined && address !== asked) {
+  if (at(shown, "address") !== asked) {
     return false;
   }
   const foreground = at(shown, "foreground") ?? null;
@@ -1082,21 +1130,94 @@ const answered = (shown: unknown, asked: string | undefined) => {
   return (at(shown, "pid") ?? null) !== null && plainPid(shown) && plainPid(foreground);
 };
 
+// How many of BYTES $( ) keeps: all but the line breaks at their end.
+const untrailed = (bytes: Uint8Array) => {
+  let end = bytes.length;
+  while (bytes[end - 1] === 0x0a) {
+    end -= 1;
+  }
+  return end;
+};
+
+// hc get ADDRESS, as the restore reads it: the terminal, null when hc has none
+// (exit 3), or the pass stops. SECOND: the look just before a line is typed,
+// whose whole answer bash passed jq as one argument, its trailing line breaks
+// cut by $( ); the gather passed the fields it kept.
+const getTerminal = (address: string, second = false) =>
+  Effect.gen(function* () {
+    const got = yield* hcAsk(["get", address, "--json"], RESTORE_HC_WAIT);
+    const reply = got.code === 0 ? sound(got.bytes) : undefined;
+    const shown = typeof reply === "object" ? reply?.value : undefined;
+    if (got.code !== 3 && (got.code !== 0 || !answered(shown, address))) {
+      return yield* leftAlone("hc did not answer");
+    }
+    const terminal = got.code === 0 ? shown : null;
+    if (
+      terminal !== null &&
+      (keptBytes(new TextDecoder().decode(got.bytes), KEPT) >= ARG_MAX || (second && untrailed(got.bytes) >= ARG_MAX))
+    ) {
+      return yield* leftAlone(`hc's answer for ${address} is too long to check`);
+    }
+    return terminal;
+  });
+
+// The record at ADDRESS in DIR, read whole, as jq reads it: none when there is
+// none or it holds nothing, else it and its mtime (Unix seconds). One that
+// cannot be read, or that bash could not have passed jq whole, stops the pass.
+// Each field as the record writes it: text by then. The folder and the pi as
+// $( ) gave them to bash, and the session as its line read did. A record names
+// its desk, as the desk agent writes it and checks it on a resume: this
+// address, and a space.
+const recordAt = (dir: string, address: string) =>
+  Effect.gen(function* () {
+    const file = `${dir}/${address}.json`;
+    const bytes = (yield* isFile(file)) ? yield* fileBytes(file) : "absent";
+    const read = sound(bytes);
+    const record = read === "absent" || read === null ? null : read?.value;
+    if (record === null) {
+      return undefined;
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const mtime = Option.flatMap(yield* fs.stat(file).pipe(Effect.option), (info) => info.mtime);
+    const field = (key: string) => String(alt(at(record, key)));
+    if (
+      !object(record) ||
+      !TEXT_FIELDS.every((key) => typeof alt(at(record, key)) === "string") ||
+      field("address") !== address ||
+      field("space") === "" ||
+      Option.isNone(mtime) ||
+      [field("cwd"), field("pi")].some((name) => raw(name) !== name) ||
+      BROKEN.test(field("session"))
+    ) {
+      return yield* leftAlone(`cannot read ${file}`);
+    }
+    // $(<FILE): its text as written, the line breaks at its end aside.
+    if (untrailed(typeof bytes === "object" ? bytes : new Uint8Array()) >= ARG_MAX) {
+      return yield* leftAlone(`${file} is too long to check`);
+    }
+    return { record, field, mtime: Math.floor(mtime.value.getTime() / 1000) };
+  });
+
+// The fields of a record that the plan, the pi pick and the resume line read.
+// The rest may move while a desk waits, and change nothing typed: the old Pi's
+// pid, start_ticks and follow_up, the issue and title that only name the desk
+// in what the restore prints, and the mtime the heartbeat touches.
+const IDENTITY = ["address", "space", "harness", "session", "session_file", "cwd", "pi", "args"];
+
 // _desk_gather: facts for restorePlan on every live terminal hc lists and
-// every record, by address. A terminal that is not a desk is not acted on;
-// its records still count. A record is read whole, as jq reads it, or the
-// restore stops; one that holds nothing is none. So does anything bash could
-// not have passed jq whole: a fact past Linux's limit for one argument, or
-// text a line read or $( ) would have cut.
+// every record, by address. A terminal that is not a desk is not acted on; its
+// records still count. A record is read whole, as jq reads it, or the restore
+// stops; one that holds nothing is none.
+// So does anything bash could not have passed jq whole: a fact past Linux's
+// limit for one argument, or text a line read or $( ) would have cut.
 const gather = Effect.gen(function* () {
   const paths = yield* Paths;
   const dir = `${paths.bstackState ?? paths.state}/desk-sessions`;
-  const hcDown = leftAlone("hc did not answer");
   const ls = yield* hcAsk(["ls", "--json"], RESTORE_HC_WAIT);
   const answer = ls.read?.value;
   const terminals = object(answer) ? at(answer, "terminals") : undefined;
   if (ls.code !== 0 || !Array.isArray(terminals) || !terminals.every(listed)) {
-    return yield* hcDown;
+    return yield* leftAlone("hc did not answer");
   }
   const live = new Set<string>();
   for (const terminal of terminals) {
@@ -1118,41 +1239,17 @@ const gather = Effect.gen(function* () {
       addresses.add(name.slice(0, -".json".length));
     }
   }
-  const env = yield* (yield* Env).vars;
-  const ps = yield* (yield* Proc).run("ps", ["-eo", "args="], { env }).pipe(Effect.option);
-  if (Option.isNone(ps) || ps.value.exitCode !== 0) {
-    return yield* leftAlone("ps did not answer");
-  }
-  const processes = ps.value.stdout.split("\n");
-  const claims = yield* claimedSessions;
-  // jq -s 'unique''s list, as jq writes it.
-  if (
-    addresses.size > 0 &&
-    !fits(JSON.stringify([...new Set(claims)], null, 2).replaceAll("\u007f", String.raw`\u007f`))
-  ) {
-    return yield* leftAlone("the live claims are too long to check");
-  }
-  const fs = yield* FileSystem.FileSystem;
+  const processes = yield* processList;
+  // Bash passed the claims with each fact, so read them only when there is one.
+  const claims = addresses.size > 0 ? yield* claimedSessions : [];
   const facts: Array<RestoreFact> = [];
   for (const address of addresses) {
-    const got = yield* hcAsk(["get", address, "--json"], RESTORE_HC_WAIT);
-    const reply = got.code === 0 ? sound(got.bytes) : undefined;
-    const shown = typeof reply === "object" ? reply?.value : undefined;
-    if (got.code !== 3 && (got.code !== 0 || !answered(shown, live.has(address) ? address : undefined))) {
-      return yield* hcDown;
-    }
-    const terminal = got.code === 0 ? shown : null;
-    if (terminal !== null && keptBytes(new TextDecoder().decode(got.bytes), KEPT) >= ARG_MAX) {
-      return yield* leftAlone(`hc's answer for ${address} is too long to check`);
-    }
-    const file = `${dir}/${address}.json`;
-    const bytes = (yield* isFile(file)) ? yield* fileBytes(file) : "absent";
-    const read = sound(bytes);
-    const record = read === "absent" || read === null ? null : read?.value;
-    if (record === null) {
+    const terminal = yield* getTerminal(address);
+    const read = yield* recordAt(dir, address);
+    if (read === undefined) {
       facts.push({
         address,
-        record,
+        record: null,
         mtime: 0,
         terminal,
         cwd_exists: false,
@@ -1162,49 +1259,22 @@ const gather = Effect.gen(function* () {
       });
       continue;
     }
-    const mtime = Option.flatMap(yield* fs.stat(file).pipe(Effect.option), (info) => info.mtime);
-    // Each as the record writes it: text by then. The folder and the pi as
-    // $( ) gave them to bash, and the session as its line read did. A record
-    // names its desk, as the desk agent writes it and checks it on a resume:
-    // this address, and a space.
-    const field = (key: string) => String(alt(at(record, key)));
-    if (
-      !object(record) ||
-      !TEXT_FIELDS.every((key) => typeof alt(at(record, key)) === "string") ||
-      field("address") !== address ||
-      field("space") === "" ||
-      Option.isNone(mtime) ||
-      [field("cwd"), field("pi")].some((name) => raw(name) !== name) ||
-      BROKEN.test(field("session"))
-    ) {
-      return yield* leftAlone(`cannot read ${file}`);
-    }
-    // $(<FILE): its text as written, the line breaks at its end aside; then the pi it names.
-    const tooLong = leftAlone(`${file} is too long to check`);
-    const written = typeof bytes === "object" ? bytes : new Uint8Array();
-    let end = written.length;
-    while (written[end - 1] === 0x0a) {
-      end -= 1;
-    }
-    if (end >= ARG_MAX) {
-      return yield* tooLong;
-    }
+    const { record, field, mtime } = read;
+    // The pi it names, which bash passed jq as one argument too.
     const cwd = field("cwd");
     const pick = (yield* isFolder(cwd)) ? yield* piPick(cwd, field("pi")) : undefined;
     const pi = pick === undefined ? null : { use: pick.pi, note: pick.note, ok: pick.ok };
     if (!fits(jqLine(pi))) {
-      return yield* tooLong;
+      return yield* leftAlone(`${dir}/${address}.json is too long to check`);
     }
-    // grep -qF: found in any process's arguments.
-    const session = field("session");
     facts.push({
       address,
       record,
-      mtime: Math.floor(mtime.value.getTime() / 1000),
+      mtime,
       terminal,
       cwd_exists: pick !== undefined,
       pi,
-      in_ps: session !== "" && processes.some((line) => line.includes(session)),
+      in_ps: inPs(processes, field("session")),
       open_sessions: claims,
     });
   }
@@ -1215,49 +1285,247 @@ const gather = Effect.gen(function* () {
 // bash's printf '%-6s': the address, padded to six bytes.
 const column = (address: string) => address + " ".repeat(Math.max(0, 6 - Buffer.byteLength(address)));
 
-// The dry run of _desk_restore_pass and cmd_desk: a line per desk that would
-// be resumed, waits for hc, or stays a shell and why; a record whose terminal
-// ended is left in place.
-const restore = Command.make("restore", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+// The plan's jq stopped on a value in hc's answer or a record.
+const cannotRead = () => leftAlone("hc's answer or a desk record cannot be read");
+
+// _desk_restore_pass: one look at every desk, a line for each that is resumed,
+// waits for hc, or stays a shell and why. LIVE types the resume lines, and
+// removes the record of a terminal that ended; else it lists what it would do.
+// Every line is built before any is typed: a desk whose line cannot be (its
+// transcript now holds another session, its flags would pass an API key, the
+// line is too long for hc to take) is skipped, and its session stays held, so
+// no desk after it is resumed onto it. Just before a line is typed, hc is asked
+// for its terminal again, ps, the live claims, its folder and its pi are read
+// again, and the plan made anew for it, with each session hc has shown open in
+// a terminal this pass: a shell that got busy or went is skipped, one hc
+// recovers again waits, one whose folder or pi is gone is skipped, and one
+// whose session is open elsewhere is skipped. Then its record, read again,
+// must hold what the plan and line read (IDENTITY), and the line, built again
+// on the pi picked now, must be the one built first; else the desk is skipped,
+// its session still held. The line goes to the address hc's answer named,
+// never another name. TYPED: the terminals an earlier pass typed into, which
+// are never typed into again: the shell may still be loading its rc files, and
+// a second line would land in the agent's input. SENT: the sessions this
+// restore typed, open elsewhere for every desk after, before their Pi says so.
+// The resume line is written in bash's quoting (printf %q). bash reads it as
+// written. Another shell (zsh, fish, ksh, dash) gets it only when every word is
+// plain ASCII from a set no shell quotes or expands: no space, backslash, quote
+// or $, and no %, ~ or = to start it (fish reads %self as its pid, zsh =cmd as a
+// path). A deliberately narrow gate: a word such as café, which every shell
+// passes as it is, still skips the desk.
+const PLAIN = /^[A-Za-z0-9_/.,:@+-][A-Za-z0-9_/.,:@+=%~-]*$/;
+const isBash = (terminal: unknown) => {
+  const fg = at(terminal, "foreground");
+  const argv = at(fg, "argv");
+  const first = Array.isArray(argv) && typeof argv[0] === "string" ? argv[0] : "";
+  return at(fg, "name") === "bash" && first.replace(/^-/, "").split("/").at(-1) === "bash";
+};
+const shellReads = (line: string, terminal: unknown) =>
+  isBash(terminal) ||
+  line
+    .split(" && ")
+    .flatMap((part) => part.split(" "))
+    .every((word) => PLAIN.test(word));
+
+// Nothing is typed from DEADLINE (ms) on.
+const restorePass = (live: boolean, typed: Set<string>, sent: Set<string>, deadline = Number.POSITIVE_INFINITY) =>
   Effect.gen(function* () {
-    if (words.length !== 1 || words[0] !== "--dry-run") {
-      return yield* die(RESTORE_USAGE);
-    }
+    const paths = yield* Paths;
+    const dir = `${paths.bstackState ?? paths.state}/desk-sessions`;
     const facts = yield* gather;
-    const plan = yield* restorePlan(facts, yield* shutdownTime).pipe(
-      Effect.catch(() => leftAlone("hc's answer or a desk record cannot be read")),
-    );
-    let would = 0;
+    const shutdown = yield* shutdownTime;
+    const plan = yield* restorePlan(
+      facts.map((d) => ({ ...d, open_sessions: [...(d.open_sessions ?? []), ...sent] })),
+      shutdown,
+    ).pipe(Effect.catch(cannotRead));
+    // The sessions hc has shown open in a terminal this pass: at the gather,
+    // then at each second look.
+    const hosted = yield* jq(() => hostedSessions(facts)).pipe(Effect.catch(cannotRead));
+    // A resume row's line on PI for the shell in TERMINAL, or why it has none.
+    const build = (row: (typeof plan)[number], terminal: unknown, pi = row.pi) =>
+      resumeCommand(row.record, raw(at(pi, "use"))).pipe(
+        Effect.map((line) =>
+          Buffer.byteLength(line) >= ARG_MAX
+            ? { line: "", why: "its resume line is too long to type; start it by hand" }
+            : !shellReads(line, terminal)
+              ? {
+                  line: "",
+                  why: `its shell (${jqText(at(at(terminal, "foreground"), "name"))}) is not bash, and its resume line is not all plain ASCII words; start it by hand`,
+                }
+              : { line, why: "" },
+        ),
+        Effect.catchTag("Unbuildable", (unbuildable) => Effect.succeed({ line: "", why: unbuildable.why })),
+      );
+    // Each row with the line it types, none for a desk it does not.
+    const rows: Array<(typeof plan)[number] & { readonly line: string }> = [];
     for (const row of plan) {
+      if (typed.has(row.address)) {
+        continue;
+      }
+      if (row.action !== "resume") {
+        rows.push({ ...row, line: "" });
+        continue;
+      }
+      const built = yield* build(row, facts.find((d) => d.address === row.address)?.terminal);
+      rows.push(built.why === "" ? { ...row, line: built.line } : { ...row, ...built, action: "skip" });
+    }
+    let resumed = 0;
+    let waiting = 0;
+    for (const row of rows) {
       const address = column(raw(row.address));
       // The desk's issue as "id: title", or the bare id, so an address reads as a job.
       const issue = alt(at(row.record, "issue"));
       const title = alt(at(row.record, "issue_title"));
       const named = raw(issue !== "" && title !== "" ? `${jqText(issue)}: ${jqText(title)}` : issue);
       const tag = named === "" ? "" : `  (${named})`;
-      if (row.action === "resume") {
+      let { action, why } = row;
+      if (action === "resume") {
         const note = raw(at(row.pi, "note"));
         if (note !== "") {
           yield* Console.log(`${address} ${note}`);
         }
-        const what = [named, jqText(at(row.record, "session")), jqText(at(row.record, "cwd"))].filter((v) => v !== "");
-        yield* Console.log(`${address} would resume  ${raw(what.join("  "))}`);
-        would += 1;
-      } else if (row.action === "wait") {
-        yield* Console.log(`${address} waiting: ${raw(row.why)}${tag}`);
-      } else if (row.action === "skip") {
-        yield* Console.log(`${address} skip: ${raw(row.why)}${tag}`);
+        const what = raw(
+          [named, jqText(at(row.record, "session")), jqText(at(row.record, "cwd"))].filter((v) => v !== "").join("  "),
+        );
+        if (!live) {
+          yield* Console.log(`${address} would resume  ${what}`);
+          resumed += 1;
+          continue;
+        }
+        const fact = facts.find((d) => d.address === row.address);
+        const terminal = yield* getTerminal(row.address, true);
+        const reread = yield* recordAt(dir, row.address);
+        const record = reread?.record ?? null;
+        // The processes and live claims again, and every session hc has shown
+        // open this pass: a Pi that opened this session since the gather holds it.
+        const processes = yield* processList;
+        const claimed = yield* claimedSessions;
+        // Its folder and pi again, as the gather picked them.
+        const cwd = String(alt(at(row.record, "cwd")));
+        const pick = (yield* isFolder(cwd)) ? yield* piPick(cwd, String(alt(at(row.record, "pi")))) : undefined;
+        const pi = pick === undefined ? null : { use: pick.pi, note: pick.note, ok: pick.ok };
+        // The record's age as read now: one older than the window by now stays a shell.
+        // A record gone has its own skip below; its gathered age stands until then.
+        const mtime = reread?.mtime ?? fact?.mtime ?? 0;
+        const look = fact === undefined ? undefined : { ...fact, terminal, mtime, cwd_exists: pick !== undefined, pi };
+        const [now] =
+          look === undefined
+            ? []
+            : yield* restorePlan(
+                [
+                  {
+                    ...look,
+                    in_ps: inPs(processes, String(alt(at(look.record, "session")))),
+                    open_sessions: [...claimed, ...hosted, ...sent],
+                  },
+                ],
+                shutdown,
+              ).pipe(Effect.catch(cannotRead));
+        if (now === undefined || look === undefined) {
+          return yield* cannotRead();
+        }
+        // Whatever this desk does, what its terminal has open, by its record
+        // now, is open elsewhere for the desks after it.
+        for (const session of yield* jq(() => hostedSessions([{ terminal, record }])).pipe(Effect.catch(cannotRead))) {
+          hosted.add(session);
+        }
+        ({ action, why } = now);
+        // The record the line was built from: another session, folder, pi or
+        // flags there now, or none, is a desk bercail has not checked.
+        if (action === "resume" && !IDENTITY.every((key) => same(at(record, key), at(row.record, key)))) {
+          action = "skip";
+          why = "its record changed since bercail first looked";
+        }
+        if (action === "resume") {
+          // The line again, as it was built: a transcript that now holds
+          // another session, or a lead changed since, is not what was checked.
+          const again = yield* build(row, terminal, pi);
+          if (again.why !== "" || again.line !== row.line) {
+            action = "skip";
+            why = again.why || "its resume line changed since bercail first looked";
+          }
+        }
+        if (action === "resume") {
+          if ((yield* Clock.currentTimeMillis) >= deadline) {
+            yield* Console.error("warning: hc is still recovering desks");
+            return yield* new Failed();
+          }
+          // The address hc's answer named: getTerminal took no other.
+          if (!(yield* hcSend(row.address, row.line, RESTORE_HC_WAIT))) {
+            yield* Console.log(`${address} could not type into it`);
+            return yield* new Failed();
+          }
+          typed.add(row.address);
+          sent.add(String(alt(at(row.record, "session"))));
+          yield* Console.log(`${address} resumed  ${what}`);
+          resumed += 1;
+          continue;
+        }
+      } else if (action === "gone") {
+        if (live) {
+          yield* removeFile(`${dir}/${row.address}.json`);
+        }
+        continue;
+      }
+      if (action === "wait") {
+        waiting += 1;
+        yield* Console.log(`${address} waiting: ${raw(why)}${tag}`);
+      } else {
+        yield* Console.log(`${address} skip: ${raw(why)}${tag}`);
       }
     }
-    yield* Console.log(`${would} would come back`);
-  }),
-).pipe(Command.withDescription("List the desks a restore would bring back, and why each other one stays: --dry-run"));
+    return { resumed, waiting };
+  });
+
+// _desk_restore and cmd_desk: passes until no desk waits for hc, or until hc
+// has had two minutes to recover them, after which nothing is typed. Still
+// waiting then, or a line that did not go, is a failure. One restore or restart
+// types into desk shells at a time, and with no flock to keep the other out,
+// neither does.
+const restore = Command.make("restore", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+  Effect.gen(function* () {
+    const dry = words.length === 1 && words[0] === "--dry-run";
+    if (!dry && words.length > 0) {
+      return yield* die(RESTORE_USAGE);
+    }
+    if (dry) {
+      const pass = yield* restorePass(false, new Set(), new Set());
+      yield* Console.log(`${pass.resumed} would come back`);
+      return;
+    }
+    // Whole seconds between passes, before anything is asked.
+    const poll = yield* seconds("DESK_RESTORE_POLL", "5");
+    yield* restoreLock(
+      Console.error("warning: another desk restore is running").pipe(Effect.andThen(Effect.fail(new Failed()))),
+      die(`bercail desk restore needs flock, so a restore and a restart never type into one desk at once ${FLOCK_FIX}`),
+    );
+    const deadline = (yield* Clock.currentTimeMillis) + RECOVERY_WAIT * 1000;
+    const typed = new Set<string>();
+    const sent = new Set<string>();
+    let total = 0;
+    for (;;) {
+      const pass = yield* restorePass(true, typed, sent, deadline);
+      total += pass.resumed;
+      if (pass.waiting === 0) {
+        break;
+      }
+      const left = deadline - (yield* Clock.currentTimeMillis);
+      if (left <= 0) {
+        yield* Console.error("warning: hc is still recovering desks");
+        return yield* new Failed();
+      }
+      // Never past the deadline: a pass there types nothing.
+      yield* Effect.sleep(Math.min(poll * 1000, left));
+    }
+    yield* Console.log(`${total} came back`);
+  }).pipe(Effect.scoped),
+).pipe(Command.withDescription("Bring back the desks a reboot left at a bare shell, or list them: [--dry-run]"));
 
 export const deskCommand = Command.make("desk", {}, () =>
   die(
-    `usage: bercail desk restart DESK | desk restore --dry-run | desk model DESK PROVIDER/MODEL[:thinking] | ${ANSWER_USAGE.slice("usage: bercail ".length)}`,
+    `usage: bercail desk restart DESK | desk restore [--dry-run] | desk model DESK PROVIDER/MODEL[:thinking] | ${ANSWER_USAGE.slice("usage: bercail ".length)}`,
   ),
 ).pipe(
-  Command.withDescription("bercail's desks: restart, restore --dry-run, model, prompt, answer"),
+  Command.withDescription("bercail's desks: restart, restore, model, prompt, answer"),
   Command.withSubcommands([restart, restore, model, prompt, answer]),
 );

@@ -213,17 +213,12 @@ main() {
       cmd_bstack "$@"
       ;;
     desk)
-      # restart, model, prompt and answer are compiled (src/commands/desk.ts), their words after --,
-      # and so is restore --dry-run; a live restore is still bash's.
+      # restart, restore, model, prompt and answer are compiled (src/commands/desk.ts), their words after --.
       case "${1:-}" in
-        restart | model | prompt | answer) compiled desk "$1" -- "${@:2}" ;;
+        restart | restore | model | prompt | answer) compiled desk "$1" -- "${@:2}" ;;
         *)
-          if [[ $# -eq 2 && "$1" == restore && "$2" == --dry-run ]]; then
-            compiled desk restore -- --dry-run
-          else
-            load_libs
-            cmd_desk "$@"
-          fi
+          load_libs
+          cmd_desk "$@"
           ;;
       esac
       ;;

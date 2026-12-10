@@ -1,0 +1,326 @@
+{
+  "unguarded, its --model kept over the lead's, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl -e npm:pi-claude-bridge@0.13.2 --model fake/fable",
+    "stderr": []
+  },
+  "unguarded, the lead's --model taken, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 --thinking high",
+    "stderr": []
+  },
+  "unguarded, --model=, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl -e npm:pi-claude-bridge@0.13.2 --model=fake/fable",
+    "stderr": []
+  },
+  "no args, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "guarded, as recorded, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl -e /x/guard.ts --model m",
+    "stderr": []
+  },
+  "a reviewer, its bridge pin swapped, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl --extension npm:pi-claude-bridge@0.13.2 -e /r/review.ts",
+    "stderr": []
+  },
+  "the bridge swapped after the lead's merge, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "an API key, pi, agent false": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: its flags hold an API key, which a resume would pass on; start it by hand"
+    ]
+  },
+  "an API key, guarded, pi, agent false": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: its flags hold an API key, which a resume would pass on; start it by hand"
+    ]
+  },
+  "a transcript never written, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "a relative transcript, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "no transcript, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "another session's transcript, pi, agent false": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: recorded transcript is not session s2: @DIR@/w/s1.jsonl"
+    ]
+  },
+  "a session that is a number, pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session-id 12 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "words %q quotes, pi, agent false": {
+    "ok": true,
+    "stdout": "cd $'@DIR@/a b\\'c$\"d\\n~#é' && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 '' $'tab\\there' $'new\\nline' ünï\\ € \\~x \\#h a=\\~b x:\\~ $'bell\\a' $'del\\177' \\{\\}\\[\\]\\*\\?\\!",
+    "stderr": []
+  },
+  "unguarded, its --model kept over the lead's, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl -e npm:pi-claude-bridge@0.13.2 --model fake/fable",
+    "stderr": []
+  },
+  "unguarded, the lead's --model taken, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 --thinking high",
+    "stderr": []
+  },
+  "unguarded, --model=, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl -e npm:pi-claude-bridge@0.13.2 --model=fake/fable",
+    "stderr": []
+  },
+  "no args, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "guarded, as recorded, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl -e /x/guard.ts --model m",
+    "stderr": []
+  },
+  "a reviewer, its bridge pin swapped, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl --extension npm:pi-claude-bridge@0.13.2 -e /r/review.ts",
+    "stderr": []
+  },
+  "the bridge swapped after the lead's merge, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "an API key, a pi, agent false": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: its flags hold an API key, which a resume would pass on; start it by hand"
+    ]
+  },
+  "an API key, guarded, a pi, agent false": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: its flags hold an API key, which a resume would pass on; start it by hand"
+    ]
+  },
+  "a transcript never written, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "a relative transcript, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "no transcript, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "another session's transcript, a pi, agent false": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: recorded transcript is not session s2: @DIR@/w/s1.jsonl"
+    ]
+  },
+  "a session that is a number, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session-id 12 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "words %q quotes, a pi, agent false": {
+    "ok": true,
+    "stdout": "cd $'@DIR@/a b\\'c$\"d\\n~#é' && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 '' $'tab\\there' $'new\\nline' ünï\\ € \\~x \\#h a=\\~b x:\\~ $'bell\\a' $'del\\177' \\{\\}\\[\\]\\*\\?\\!",
+    "stderr": []
+  },
+  "unguarded, its --model kept over the lead's, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl -e npm:pi-claude-bridge@0.13.2 --model fake/fable",
+    "stderr": []
+  },
+  "unguarded, the lead's --model taken, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 --thinking high",
+    "stderr": []
+  },
+  "unguarded, --model=, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl -e npm:pi-claude-bridge@0.13.2 --model=fake/fable",
+    "stderr": []
+  },
+  "no args, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "guarded, as recorded, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl -e /x/guard.ts --model m",
+    "stderr": []
+  },
+  "a reviewer, its bridge pin swapped, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl --extension npm:pi-claude-bridge@0.13.2 -e /r/review.ts",
+    "stderr": []
+  },
+  "the bridge swapped after the lead's merge, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "an API key, pi, agent true": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: its flags hold an API key, which a resume would pass on; start it by hand"
+    ]
+  },
+  "an API key, guarded, pi, agent true": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: its flags hold an API key, which a resume would pass on; start it by hand"
+    ]
+  },
+  "a transcript never written, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "a relative transcript, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "no transcript, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "another session's transcript, pi, agent true": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: recorded transcript is not session s2: @DIR@/w/s1.jsonl"
+    ]
+  },
+  "a session that is a number, pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session-id 12 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "words %q quotes, pi, agent true": {
+    "ok": true,
+    "stdout": "cd $'@DIR@/a b\\'c$\"d\\n~#é' && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/pathbin/pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 '' $'tab\\there' $'new\\nline' ünï\\ € \\~x \\#h a=\\~b x:\\~ $'bell\\a' $'del\\177' \\{\\}\\[\\]\\*\\?\\!",
+    "stderr": []
+  },
+  "unguarded, its --model kept over the lead's, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl -e npm:pi-claude-bridge@0.13.2 --model fake/fable",
+    "stderr": []
+  },
+  "unguarded, the lead's --model taken, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 --thinking high",
+    "stderr": []
+  },
+  "unguarded, --model=, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl -e npm:pi-claude-bridge@0.13.2 --model=fake/fable",
+    "stderr": []
+  },
+  "no args, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "guarded, as recorded, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl -e /x/guard.ts --model m",
+    "stderr": []
+  },
+  "a reviewer, its bridge pin swapped, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl --extension npm:pi-claude-bridge@0.13.2 -e /r/review.ts",
+    "stderr": []
+  },
+  "the bridge swapped after the lead's merge, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "an API key, a pi, agent true": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: its flags hold an API key, which a resume would pass on; start it by hand"
+    ]
+  },
+  "an API key, guarded, a pi, agent true": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: its flags hold an API key, which a resume would pass on; start it by hand"
+    ]
+  },
+  "a transcript never written, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "a relative transcript, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "no transcript, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session-id s1 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "another session's transcript, a pi, agent true": {
+    "ok": false,
+    "stdout": "",
+    "stderr": [
+      "error: recorded transcript is not session s2: @DIR@/w/s1.jsonl"
+    ]
+  },
+  "a session that is a number, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd @DIR@/w && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session-id 12 --model fake/opus:high -e npm:pi-claude-bridge@0.13.2",
+    "stderr": []
+  },
+  "words %q quotes, a pi, agent true": {
+    "ok": true,
+    "stdout": "cd $'@DIR@/a b\\'c$\"d\\n~#é' && TERM=xterm-256color COLORTERM=truecolor exec @DIR@/home/.local/bin/bercail-desk-agent @DIR@/a\\ pi --session @DIR@/w/s1.jsonl --model fake/opus:high -e npm:pi-claude-bridge@0.13.2 '' $'tab\\there' $'new\\nline' ünï\\ € \\~x \\#h a=\\~b x:\\~ $'bell\\a' $'del\\177' \\{\\}\\[\\]\\*\\?\\!",
+    "stderr": []
+  }
+}

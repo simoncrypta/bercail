@@ -40,10 +40,11 @@ teardown() {
 desk() { "$ROOT/bin/bercail-desk-agent" "$@"; }
 expect() { [[ "$1" == "$2" ]] || fail "$3: got '$1', want '$2'"; }
 
-# The fake Pi prints its argv and the Anthropic key it got.
+# The fake Pi prints its argv and the Anthropic key it got, and a version new enough for a restore.
 fake_pi() {
   cat >"$BATS_TEST_TMPDIR/bin/pi" <<'AGENT'
 #!/usr/bin/env bash
+[[ "$1" != --version ]] || { echo 99.0.0; exit 0; }
 printf 'pi'
 for a in "$@"; do printf ' [%s]' "$a"; done
 printf ' key=%s\n' "${ANTHROPIC_API_KEY:-none}"
@@ -78,6 +79,33 @@ HC
 }
 
 record() { jq -c "$1" "$RECORDS/t9.json"; }
+
+# The line bercail desk restore types for RECORD (JSON): the compiled restore
+# through bin/bercail, the record put at t8, a bare desk shell to an hc of its
+# own that logs what it is sent. Every other terminal is a shell that is no desk:
+# it is left alone, and holds no session.
+restore_types() {
+  local box="$BATS_TEST_TMPDIR/restore"
+  need node
+  mkdir -p "$box"
+  jq '.address = "t8"' <<<"$1" >"$RECORDS/t8.json"
+  printf '#!/bin/sh\n[ "$*" = "-eo args=" ]\n' >"$box/ps"
+  printf '#!/bin/sh\necho "$(date +%%s).0 host systemd[1]: Unmounted."\n' >"$box/journalctl"
+  cat >"$box/hc" <<'HC'
+#!/usr/bin/env bash
+labels='{"bercail.role":"agent","bercail.space":"sp1"}'
+[[ "$2" == t8 ]] || labels='{}'
+case "$1" in
+  ls) echo '{"terminals":[{"address":"t8","state":"live"}]}' ;;
+  get) printf '{"address":"%s","state":"live","reason":null,"pid":7,"foreground":{"name":"bash","pid":7,"argv":["bash"]},"labels":%s}\n' "$2" "$labels" ;;
+  send) printf '%s' "$3" >"${0%/*}/sent" ;;
+esac
+HC
+  chmod +x "$box/ps" "$box/journalctl" "$box/hc"
+  PATH="$box:$PATH" HC_BIN="$box/hc" "$ROOT/bin/bercail" desk restore >"$box/out" 2>&1 || fail "restore: $(cat "$box/out")"
+  cat "$box/sent"
+  rm -f "$RECORDS/t8.json" "$box/sent"
+}
 
 # Polls a signal (a file, a pid, an mtime). The deadline is long so a loaded machine
 # still fails loudly instead of racing a fixed sleep.
@@ -170,9 +198,7 @@ arrange_lead() {
   ln -s "$ROOT/bin/bercail-desk-agent" "$BATS_TEST_TMPDIR/bin/bercail-desk-agent"
   desk --prompt 'Your job is beads issue bercail-ev6. Run it.' --model claude-bridge/fable:high >/dev/null
   expect "$(record '.args[0:2]')" '["--model","claude-bridge/fable:high"]' "the record's flags carry the swapped model"
-  # shellcheck source=/dev/null
-  cmd="$(source "$ROOT/lib/common.sh" && source "$ROOT/lib/desk.sh" \
-    && desk_resume_command "$(record '.session = "0199-r"')" "$(jq -r .pi "$RECORDS/t9.json")")"
+  cmd="$(restore_types "$(record '.session = "0199-r"')")"
   expect "$(bash -c "$cmd")" \
     "pi [--append-system-prompt] [] [--session-id] [0199-r] [--model] [claude-bridge/fable:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] key=none" \
     "the resumed desk runs Pi on the model it had"
@@ -633,8 +659,7 @@ arrange_resume() { # role args
   arrange_resume "" '[]'
   ln -s "$ROOT/bin/bercail-desk-agent" "$BATS_TEST_TMPDIR/bin/bercail-desk-agent"
   native="$(BERCAIL_ROLE=autopilot TERM=dumb "$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $native"
-  # shellcheck source=/dev/null
-  typed="$(source "$ROOT/lib/common.sh" && source "$ROOT/lib/desk.sh" && desk_resume_command "$(jq -c . "$RECORDS/t9.json")" "$BATS_TEST_TMPDIR/bin/pi")"
+  typed="$(restore_types "$(jq -c . "$RECORDS/t9.json")")"
   expect "${native% pid=*}" "$(bash -c "$typed" | sed 's/ pid=.*//')" "the same Pi argv either way"
   [[ "$native" == "pi [--append-system-prompt] [] [--session-id] [0199-s] [--model] [lead/m:high] [-e] [npm:pi-claude-bridge@0.13.0] [-e] [/g/guard.ts] pid="*" role=none "*" term=xterm-256color truecolor" ]] \
     || fail "an old plain record comes back on today's lead, as a lead: $native"

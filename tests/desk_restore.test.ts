@@ -1,9 +1,9 @@
-// bercail desk restore --dry-run (src/commands/desk.ts) and the plan it lists
-// (restorePlan, src/desk/resume.ts): which desks a reboot took would come back,
-// and why each other one stays a shell. In process with a private HOME and
-// stand-ins first on PATH: hc lists and gets terms/NAME.json, journalctl names
-// the shutdown, ps lists ps-args. The live restore is bash's until it is
-// ported; tests/desk_restore.bats holds its cases.
+// bercail desk restore (src/commands/desk.ts) and its plan (restorePlan,
+// src/desk/resume.ts): which desks a reboot took come back, the line typed into
+// each, and why each other one stays a shell; --dry-run lists the same. In
+// process with a private HOME and stand-ins first on PATH: hc lists and gets
+// terms/NAME.json and logs what it is sent, journalctl names the shutdown, ps
+// lists ps-args. tests/desk_restore.bats keeps a smoke through bin/bercail.
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -51,8 +51,9 @@ const claims = () => join(dir, "run/bercail/open-sessions");
 const deskPi = () => join(dir, "desk-pi/pi");
 
 // hc: ls lists terms/*.json, or answers what the file ls holds; get prints
-// one (3 when there is none), and both fail while hc-down is there; events
-// end after a second, by when a desk agent's Pi has gone. Every call is logged.
+// one (3 when there is none), and both fail while hc-down is there; send
+// types, and fails while send-fails is there; events end after a second, by
+// when a desk agent's Pi has gone. Every call is logged.
 const HC = String.raw`#!/usr/bin/env bash
 printf '%s\n' "$*" >>"$HC_LOG"
 [[ ! -f "$TERMS/../hc-down" ]] || exit 1
@@ -60,7 +61,11 @@ shopt -s nullglob
 case "$1" in
   ls) [[ ! -f "$TERMS/../ls" ]] || exec cat "$TERMS/../ls"
     files=("$TERMS"/*.json); jq -cn '{terminals: [inputs | {address, state}]}' "${"$"}{files[@]}" ;;
-  get) [[ -f "$TERMS/$2.json" ]] || exit 3; cat "$TERMS/$2.json" ;;
+  get) [[ -f "$TERMS/$2.json" ]] || exit 3
+    # A get after the first finds the terminal as after-NAME.json has it, once.
+    [[ ! -f "$TERMS/../after-$2.json" || ! -f "$TERMS/../got-$2" ]] || mv "$TERMS/../after-$2.json" "$TERMS/$2.json"
+    : >"$TERMS/../got-$2"; cat "$TERMS/$2.json" ;;
+  send) [[ ! -f "$TERMS/../send-fails" ]] || { echo "hc: no such pane" >&2; exit 1; } ;;
   events) sleep 1; exit 1 ;;
   *) exit 1 ;;
 esac
@@ -180,6 +185,42 @@ const dry = () => restore("--dry-run");
 const listed = (...stdout: Array<string>) => ({ ok: true, stdout, stderr: [] });
 const leftAlone = (why: string) => ({ ok: false, stdout: [], stderr: [`warning: ${why}: desks left alone`] });
 
+// The clock: a pending sleep of at most STEP ms wakes at once; a longer one,
+// an hc call's time limit, only once it has waited a second for real.
+const ticking = (step: number) =>
+  Effect.gen(function* () {
+    let waiting: { at: number; since: number } | undefined;
+    for (;;) {
+      const { timestamp, sleeps } = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe()));
+      const next = sleeps[0]?.[0];
+      if (
+        next !== undefined &&
+        (next - timestamp <= step || (waiting?.at === next && Date.now() - waiting.since > 1000))
+      ) {
+        yield* TestClock.adjust(next - timestamp);
+        waiting = undefined;
+      } else if (next !== undefined && waiting?.at !== next) {
+        waiting = { at: next, since: Date.now() };
+      }
+      yield* TestClock.withLive(Effect.sleep("5 millis"));
+    }
+  }).pipe(Effect.forkChild);
+
+// A live restore, on the clock above, and the lines it printed.
+const live = (step = 200) =>
+  Effect.gen(function* () {
+    const out = (yield* TestConsole.logLines).length;
+    const err = (yield* TestConsole.errorLines).length;
+    const clock = yield* ticking(step);
+    const exit = yield* Effect.exit(Command.runWith(bercail, { version: manifest.version })(["desk", "restore", "--"]));
+    yield* Fiber.interrupt(clock);
+    return {
+      ok: Exit.isSuccess(exit),
+      stdout: (yield* TestConsole.logLines).slice(out),
+      stderr: (yield* TestConsole.errorLines).slice(err),
+    };
+  }).pipe(Effect.provide(layers(true)));
+
 const terminal = (address: string, t: unknown) =>
   writeFileSync(join(terms(), `${address}.json`), JSON.stringify({ ...(t as object), address }));
 
@@ -202,6 +243,8 @@ const snapshot = () => {
     });
   return [...walk(join(dir, "state")), ...walk(join(dir, "run"))];
 };
+// The same, but for the lock file a live restore opens.
+const kept = () => snapshot().filter((line) => !line.includes("/bercail-desk-restore.lock"));
 const sends = () =>
   existsSync(join(dir, "hc.log"))
     ? readFileSync(join(dir, "hc.log"), "utf8")
@@ -315,13 +358,18 @@ it("a desk whose flags hold an API key is left alone", () => {
   }
 });
 
-// Parity: the live restore still runs lib/desk.sh's desk_restore_plan; the
-// port's restorePlan gives what it gives on this table, until the live
-// restore is ported. Each fact array goes to both as one JSON text, read by
-// jqRead as the gather reads hc. Identity fields are text here: the gather
-// refuses a record whose session or space is not (the dry-run cases below).
-// Where bash's jq stops on a value (labels that are text, a flag or a first
-// word that is a number), the port fails too, for every desk.
+// What lib/desk.sh's desk_restore_plan gave on each table below at 187dab55,
+// the last bash that had it, given the table as one JSON text: its rows, or
+// null where its jq stopped. restorePlan reads the same text as the gather
+// reads hc, with jqRead. Identity fields are text here: the gather refuses a
+// record whose session or space is not (the dry-run cases below). Where bash's
+// jq stopped on a value (labels that are text, a flag or a first word that is
+// a number), the port fails too, for every desk.
+const BASH_PLANS = JSON.parse(readFileSync(join(ROOT, "tests/fixtures/desk-restore-plan.json"), "utf8")) as Record<
+  string,
+  unknown
+>;
+
 it("the plan is bash's desk_restore_plan's, on a table of facts", () => {
   const r = (session: unknown, extra: object = {}) => ({ ...record(session as string), ...extra });
   const pi = (ok: boolean, note = "") => ({ use: "/p/pi", note, ok });
@@ -401,18 +449,13 @@ it("the plan is bash's desk_restore_plan's, on a table of facts", () => {
       [fact("e6", r("e6"), FRESH, bare), fact("e7", r("e7"), FRESH, { ...bare, foreground: "bash" })],
     ],
   ];
+  expect(tables.map(([what]) => what)).toEqual(Object.keys(BASH_PLANS));
   for (const [what, facts] of tables) {
-    const text = JSON.stringify(facts);
-    const sh = spawnSync(
-      "bash",
-      ["-c", 'source "$0/lib/common.sh" && source "$0/lib/desk.sh" && desk_restore_plan "$1"', ROOT, `${SHUTDOWN}`],
-      { input: text, encoding: "utf8" },
-    );
-    const got = Effect.runSyncExit(restorePlan(jqRead(text)?.value as never, SHUTDOWN));
-    if (sh.status !== 0) {
+    const got = Effect.runSyncExit(restorePlan(jqRead(JSON.stringify(facts))?.value as never, SHUTDOWN));
+    if (BASH_PLANS[what] === null) {
       expect(Exit.isFailure(got), `${what}: bash's jq stopped`).toBe(true);
     } else {
-      expect(Exit.isSuccess(got) ? got.value : got, what).toEqual(JSON.parse(sh.stdout));
+      expect(Exit.isSuccess(got) ? got.value : got, what).toEqual(BASH_PLANS[what]);
     }
   }
 });
@@ -1026,13 +1069,14 @@ linuxOnly("a lone surrogate in a record, a live claim or hc's answer stops the d
     writeFileSync(file, Buffer.concat([Buffer.from(head ?? ""), Buffer.of(0xed, 0xb0, 0x80), Buffer.from(tail ?? "")]));
     utimesSync(file, now - 60, now - 60);
     expect(yield* dry(), "raw surrogate bytes").toEqual(leftAlone(`cannot read ${file}`));
-    // A paired surrogate is one character: the desk comes back.
-    writeFileSync(file, good(String.raw`s2\ud83d\ude00`));
+    // A paired surrogate is one character: the desk comes back. (In its issue: a
+    // session id holds none, as Pi takes one, so there it would be skipped.)
+    writeFileSync(file, good("s2").replace('"x-2"', String.raw`"x-2\ud83d\ude00"`));
     utimesSync(file, now - 60, now - 60);
     expect(yield* dry(), "a paired surrogate").toEqual(
       listed(
         `t1     would resume  x-1  ses_a  ${dir}`,
-        `t2     would resume  x-2  s2\ud83d\ude00  ${dir}`,
+        `t2     would resume  x-2\ud83d\ude00  s2  ${dir}`,
         "2 would come back",
       ),
     );
@@ -1239,18 +1283,1149 @@ linuxOnly("an hc that does not answer in time, or a claims folder that cannot be
   }),
 );
 
-linuxOnly("the compiled restore only lists: any other words are its usage", () =>
+linuxOnly("the restore takes nothing or --dry-run, and a poll of whole seconds, before hc is asked", () =>
   Effect.gen(function* () {
     terminal("t1", bare);
     putRecord("t1", "ses_a", 60);
-    const usage = {
-      ok: false,
-      stdout: [],
-      stderr: ["error: usage: bercail desk restore --dry-run (bin/bercail runs a live restore in bash)"],
-    };
-    for (const words of [[], ["--dry-run", "--dry-run"], ["--yes"], ["t1"]]) {
+    const usage = { ok: false, stdout: [], stderr: ["error: usage: bercail desk restore [--dry-run]"] };
+    for (const words of [["--dry-run", "--dry-run"], ["--yes"], ["t1"], ["--dry-run", "t1"]]) {
       expect(yield* restore(...words), JSON.stringify(words)).toEqual(usage);
     }
+    for (const poll of ["1.5", "08", "-1", "1000000", "9".repeat(310)]) {
+      vi.stubEnv("DESK_RESTORE_POLL", poll);
+      expect(yield* live(), poll).toEqual({
+        ok: false,
+        stdout: [],
+        stderr: [`error: DESK_RESTORE_POLL is whole seconds from 0 to 999999, not ${poll}`],
+      });
+    }
     expect(existsSync(join(dir, "hc.log")), "hc was asked").toBe(false);
+  }),
+);
+
+// --- the live restore ---
+
+// The line a restore types into ADDRESS for SESSION, on the lead ["pi"].
+const line = (session: string, pi = deskPi(), cwd = dir) =>
+  `cd ${cwd} && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent ${pi} --session-id ${session}`;
+const typed = (address: string, session: string, pi = deskPi(), cwd = dir) =>
+  `send ${address} ${line(session, pi, cwd)}`;
+const resumed = (address: string, session: string, cwd = dir) =>
+  `${address}${" ".repeat(Math.max(1, 7 - address.length))}resumed  x-1  ${session}  ${cwd}`;
+
+linuxOnly("restore types into the fresh desk only and drops the records of terminals that ended", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    arrangeFive();
+    expect(yield* live()).toEqual(
+      listed(
+        resumed("t1", "ses_fresh"),
+        "t2     skip: closed before the shutdown  (x-1)",
+        "t3     skip: already running  (x-1)",
+        "t4     skip: no record: see the desk-restore skill",
+        "1 came back",
+      ),
+    );
+    expect(sends()).toEqual([typed("t1", "ses_fresh")]);
+    expect(existsSync(join(records(), "t5.json")), "the ended terminal's record").toBe(false);
+    expect(existsSync(join(records(), "t2.json")), "a stale record of a live terminal").toBe(true);
+  }),
+);
+
+linuxOnly(
+  "a resume line loads today's lead for a plain record, and keeps a guarded or reviewer's own, on today's bridge",
+  () =>
+    Effect.gen(function* () {
+      vi.stubEnv("DESK_RESTORE_POLL", "0");
+      writeFileSync(
+        join(dir, "home/.local/share/bercail/pi/lead.json"),
+        JSON.stringify([
+          "pi",
+          "--model",
+          "lead/model:high",
+          "-e",
+          "npm:pi-claude-bridge@0.13.0",
+          "-e",
+          "/profile/guard.ts",
+          "--append-system-prompt",
+          "/profile/instructions.md",
+        ]),
+      );
+      const desks: Array<[string, Array<string>, string]> = [
+        [
+          "t1",
+          [],
+          "--model lead/model:high -e npm:pi-claude-bridge@0.13.0 -e /profile/guard.ts --append-system-prompt /profile/instructions.md",
+        ],
+        [
+          "t2",
+          ["--model", "saved/model:low", "--tools", "read,grep"],
+          "-e npm:pi-claude-bridge@0.13.0 -e /profile/guard.ts --append-system-prompt /profile/instructions.md --model saved/model:low --tools read\\,grep",
+        ],
+        [
+          "t3",
+          ["--model=saved/model:low"],
+          "-e npm:pi-claude-bridge@0.13.0 -e /profile/guard.ts --append-system-prompt /profile/instructions.md --model=saved/model:low",
+        ],
+        [
+          "t4",
+          ["-e", "/saved/guard.ts", "--tools", "read,grep,find,ls"],
+          "-e /saved/guard.ts --tools read\\,grep\\,find\\,ls",
+        ],
+        ["t5", ["-e", "/saved/review.ts"], "-e /saved/review.ts"],
+        [
+          "t6",
+          [
+            "--model",
+            "saved/m:high",
+            "-e",
+            "npm:pi-claude-bridge@0.12.0",
+            "-e",
+            "/saved/guard.ts",
+            "--name",
+            "npm:pi-claude-bridge@0.12.0",
+          ],
+          "--model saved/m:high -e npm:pi-claude-bridge@0.13.0 -e /saved/guard.ts --name npm:pi-claude-bridge@0.12.0",
+        ],
+      ];
+      for (const [address, args] of desks) {
+        terminal(address, bare);
+        putRecord(address, `0199-${address}`, 60, deskPi(), { args });
+      }
+      expect(yield* live()).toEqual(
+        listed(...desks.map(([address]) => resumed(address, `0199-${address}`)), "6 came back"),
+      );
+      expect(sends()).toEqual(desks.map(([address, , flags]) => `${typed(address, `0199-${address}`)} ${flags}`));
+    }),
+);
+
+linuxOnly("with no deployed lead nothing is typed, a guarded desk's line neither, and the restore names the fix", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    const lead = join(dir, "home/.local/share/bercail/pi/lead.json");
+    rmSync(lead);
+    terminal("t1", bare);
+    putRecord("t1", "0199-guarded", 60, deskPi(), { args: ["-e", "/saved/guard.ts"] });
+    terminal("t2", bare);
+    putRecord("t2", "0199-old", 60);
+    const before = kept();
+    expect(yield* live()).toEqual({ ok: false, stdout: [], stderr: [`error: ${lead} is missing; run bercail update`] });
+    expect(sends()).toEqual([]);
+    expect(kept()).toEqual(before);
+  }),
+);
+
+linuxOnly("restore starts the pi the desk ran, else bercail's, and says why", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    fakePi(join(bin(), "pi"), "99.0.0");
+    fakePi(join(dir, "old-pi"), "0.75.5");
+    fakePi(join(dir, "desk-bin/pi"), "99.0.0");
+    mkdirSync(join(dir, "replaced/pi"), { recursive: true });
+    const cases = [
+      ["t1", join(dir, "gone/pi"), "is gone"],
+      ["t2", join(dir, "replaced/pi"), "is gone"],
+      ["t3", join(dir, "old-pi"), `is Pi 0.75.5, older than the ${MIN} bercail needs`],
+    ];
+    for (const [address, pi] of cases) {
+      terminal(address ?? "", bare);
+      putRecord(address ?? "", `0199-${address}`, 60, pi);
+    }
+    terminal("t4", bare);
+    putRecord("t4", "0199-ran", 60, join(dir, "desk-bin/pi"));
+    expect(yield* live()).toEqual(
+      listed(
+        ...cases.flatMap(([address, pi, why]) => [
+          `${address}     its pi ${pi} ${why}; starting ${bin()}/pi instead`,
+          resumed(address ?? "", `0199-${address}`),
+        ]),
+        resumed("t4", "0199-ran"),
+        "4 came back",
+      ),
+    );
+    expect(sends()).toEqual([
+      ...cases.map(([address]) => typed(address ?? "", `0199-${address}`, `${bin()}/pi`)),
+      typed("t4", "0199-ran", join(dir, "desk-bin/pi")),
+    ]);
+  }),
+);
+
+linuxOnly("a desk whose pi and bercail's are too old stays a shell, and its session goes to another desk", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    fakePi(join(bin(), "pi"), "0.75.5");
+    fakePi(join(dir, "old-pi"), "0.75.5");
+    terminal("t1", bare);
+    putRecord("t1", "0199-shared", 60, join(dir, "old-pi"));
+    terminal("t2", bare);
+    putRecord("t2", "0199-shared", 60);
+    terminal("t3", bare);
+    putRecord("t3", "0199-legacy", 60, "");
+    const old = `is Pi 0.75.5, older than the ${MIN} bercail needs`;
+    const fix = `put Pi ${MIN} or newer first on PATH (bercail bstack setup installs it)`;
+    expect(yield* live()).toEqual(
+      listed(
+        `t1     skip: its pi ${dir}/old-pi ${old}, and bercail's pi ${bin()}/pi ${old}; ${fix}  (x-1)`,
+        resumed("t2", "0199-shared"),
+        `t3     skip: its record names no pi, and bercail's pi ${bin()}/pi ${old}; ${fix}  (x-1)`,
+        "1 came back",
+      ),
+    );
+    expect(sends()).toEqual([typed("t2", "0199-shared")]);
+  }),
+);
+
+linuxOnly(
+  "a record that names no pi resumes on bercail's pi, made absolute, and a pi is asked in each desk's folder",
+  () =>
+    Effect.gen(function* () {
+      vi.stubEnv("DESK_RESTORE_POLL", "0");
+      fakePi(join(dir, "relbin/pi"), "99.0.0");
+      vi.stubEnv("PATH", `relbin:${process.env.PATH}`);
+      writeFileSync(join(dir, "shim"), "#!/bin/sh\nif [ -e .old-pi ]; then echo 0.75.5; else echo 99.0.0; fi\n", {
+        mode: 0o755,
+      });
+      for (const folder of ["old", "new"]) {
+        mkdirSync(join(dir, folder));
+      }
+      writeFileSync(join(dir, "old/.old-pi"), "");
+      terminal("t1", bare);
+      putRecord("t1", "0199-legacy", 60, "");
+      terminal("t2", bare);
+      putRecord("t2", "0199-old", 60, join(dir, "shim"), { cwd: join(dir, "old") });
+      terminal("t3", bare);
+      putRecord("t3", "0199-new", 60, join(dir, "shim"), { cwd: join(dir, "new") });
+      // The resume line runs from the desk's folder; bercail's relative PATH entry is its own folder's.
+      const cwd = process.cwd();
+      process.chdir(dir);
+      const got = yield* live().pipe(Effect.ensuring(Effect.sync(() => process.chdir(cwd))));
+      expect(got.stdout[0]).toBe(`t1     its record names no pi; starting ${dir}/relbin/pi instead`);
+      expect(got.stdout[1]).toBe(resumed("t1", "0199-legacy"));
+      // The shim says 0.75.5 in t2's folder only: t2 starts on bercail's pi, t3 on its own.
+      expect(got.stdout.slice(2)).toEqual([
+        `t2     its pi ${dir}/shim is Pi 0.75.5, older than the ${MIN} bercail needs; starting ${dir}/relbin/pi instead`,
+        resumed("t2", "0199-old", join(dir, "old")),
+        resumed("t3", "0199-new", join(dir, "new")),
+        "3 came back",
+      ]);
+      expect(sends()).toEqual([
+        typed("t1", "0199-legacy", `${dir}/relbin/pi`),
+        typed("t2", "0199-old", `${dir}/relbin/pi`, join(dir, "old")),
+        typed("t3", "0199-new", join(dir, "shim"), join(dir, "new")),
+      ]);
+    }),
+);
+
+linuxOnly(
+  "a fresh Pi desk comes back while a pre-Pi record stays stale, and a recovering sibling is not waited for",
+  () =>
+    Effect.gen(function* () {
+      vi.stubEnv("DESK_RESTORE_POLL", "0");
+      terminal("t1", bare);
+      putRecord("t1", "0199-pi", 60);
+      terminal("t2", bare);
+      putRecord("t2", "ses_old", 86_400, deskPi(), { harness: "other" });
+      terminal("t3", { ...sibling, reason: "stopped_by_restart", foreground: null });
+      expect(yield* live()).toEqual(
+        listed(resumed("t1", "0199-pi"), "t2     skip: closed before the shutdown  (x-1)", "1 came back"),
+      );
+      expect(sends()).toEqual([typed("t1", "0199-pi")]);
+    }),
+);
+
+linuxOnly("hc down types nothing and leaves the records alone", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    putRecord("t1", "ses_a", 60);
+    putRecord("t5", "ses_gone", 60);
+    writeFileSync(join(dir, "hc-down"), "");
+    const before = kept();
+    expect(yield* live()).toEqual(leftAlone("hc did not answer"));
+    expect(sends()).toEqual([]);
+    expect(kept()).toEqual(before);
+  }),
+);
+
+linuxOnly("a terminal busy or gone by send time is not typed into, and its record stays", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    putRecord("t1", "ses_flip", 60);
+    writeFileSync(join(dir, "after-t1.json"), JSON.stringify({ ...busy, address: "t1" }));
+    expect(yield* live()).toEqual(listed("t1     skip: already running  (x-1)", "0 came back"));
+    expect(sends()).toEqual([]);
+    // Gone between the look and the line: hc has no such terminal any more.
+    rmSync(join(dir, "got-t1"));
+    terminal("t1", bare);
+    writeFileSync(
+      join(bin(), "hc"),
+      HC.replace('[[ ! -f "$TERMS/../after-', '[[ ! -f "$TERMS/../got-$2" ]] || exit 3\n    [[ ! -f "$TERMS/../after-'),
+    );
+    expect(yield* live()).toEqual(listed("t1     skip: terminal ended  (x-1)", "0 came back"));
+    expect(sends()).toEqual([]);
+    expect(existsSync(join(records(), "t1.json"))).toBe(true);
+  }),
+);
+
+linuxOnly("hc that stops answering before the line leaves the desk alone and fails", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    putRecord("t1", "ses_a", 60);
+    writeFileSync(
+      join(bin(), "hc"),
+      HC.replace('[[ ! -f "$TERMS/../after-', '[[ ! -f "$TERMS/../got-$2" ]] || exit 1\n    [[ ! -f "$TERMS/../after-'),
+    );
+    expect(yield* live()).toEqual(leftAlone("hc did not answer"));
+    expect(sends()).toEqual([]);
+  }),
+);
+
+linuxOnly("a send that fails stops the restore there", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    putRecord("t1", "ses_send", 60);
+    terminal("t2", bare);
+    putRecord("t2", "ses_next", 60);
+    writeFileSync(join(dir, "send-fails"), "");
+    expect(yield* live()).toEqual({
+      ok: false,
+      stdout: ["t1     could not type into it"],
+      stderr: ["hc: no such pane"],
+    });
+    expect(sends()).toEqual([typed("t1", "ses_send")]);
+  }),
+);
+
+linuxOnly("restore waits out hc's recovery and types into each desk once", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", parked);
+    putRecord("t1", "ses_slow", 60);
+    writeFileSync(join(dir, "after-t1.json"), JSON.stringify({ ...bare, address: "t1" }));
+    terminal("t2", bare);
+    putRecord("t2", "ses_quick", 60);
+    expect(yield* live()).toEqual(
+      listed(
+        "t1     waiting: hc is recovering it  (x-1)",
+        resumed("t2", "ses_quick"),
+        resumed("t1", "ses_slow"),
+        "2 came back",
+      ),
+    );
+    // t2 is still a bare shell to hc on the second pass: it is not typed into again.
+    expect(sends()).toEqual([typed("t2", "ses_quick"), typed("t1", "ses_slow")]);
+  }),
+);
+
+linuxOnly("a desk hc is still recovering after two minutes fails the restore, and nothing is typed", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "5");
+    terminal("t1", parked);
+    putRecord("t1", "ses_wait", 60);
+    // Each pass, then a 5 s poll: passes at 0, 5, ... 120 s.
+    expect(yield* live(5000)).toEqual({
+      ok: false,
+      stdout: Array.from({ length: 25 }, () => "t1     waiting: hc is recovering it  (x-1)"),
+      stderr: ["warning: hc is still recovering desks"],
+    });
+    expect(sends()).toEqual([]);
+  }),
+);
+
+linuxOnly("a restore refuses while a bash flock holds the restore's lock, and runs once it is free", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    putRecord("t1", "ses_once", 60);
+    const holder = spawn(
+      "bash",
+      [
+        "-c",
+        'exec 9>"$1" && flock -n 9 && echo held && exec sleep 30',
+        "_",
+        join(dir, "run/bercail-desk-restore.lock"),
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    yield* Effect.promise(() => new Promise((resolve) => holder.stdout.once("data", resolve)));
+    const result = yield* live();
+    holder.kill();
+    yield* Effect.promise(() => new Promise((done) => holder.once("exit", done)));
+    expect(result).toEqual({ ok: false, stdout: [], stderr: ["warning: another desk restore is running"] });
+    expect(existsSync(join(dir, "hc.log")), "hc was asked").toBe(false);
+    expect(yield* live()).toEqual(listed(resumed("t1", "ses_once"), "1 came back"));
+  }),
+);
+
+// bercail-sust: every resume line is built before any is typed. A desk whose
+// line cannot be is skipped with why, and its session stays held: no other
+// desk is resumed onto a session whose transcript now holds another.
+linuxOnly(
+  "a desk whose transcript now holds another session is skipped, in the dry run and the restore, and keeps its session",
+  () =>
+    Effect.gen(function* () {
+      vi.stubEnv("DESK_RESTORE_POLL", "0");
+      const transcript = join(dir, "s1.jsonl");
+      writeFileSync(transcript, '{"type":"session","id":"other-job"}\n');
+      terminal("t1", bare);
+      putRecord("t1", "ses_a", 60, deskPi(), { session_file: transcript });
+      terminal("t2", bare);
+      putRecord("t2", "ses_b", 60);
+      terminal("t3", bare);
+      putRecord("t3", "ses_a", 60);
+      const skip = `t1     skip: recorded transcript is not session ses_a: ${transcript}  (x-1)`;
+      const held = "t3     skip: session is open elsewhere  (x-1)";
+      expect(yield* dry()).toEqual(listed(skip, `t2     would resume  x-1  ses_b  ${dir}`, held, "1 would come back"));
+      expect(yield* live()).toEqual(listed(skip, resumed("t2", "ses_b"), held, "1 came back"));
+      expect(sends()).toEqual([typed("t2", "ses_b")]);
+    }),
+);
+
+linuxOnly("a desk whose line would pass an API key, or is too long to type, is skipped; the others come back", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    // A deployed lead that holds a key reaches only a plain record's line; a guarded one keeps its own flags.
+    writeFileSync(join(dir, "home/.local/share/bercail/pi/lead.json"), '["pi","--api-key=sk-canary"]\n');
+    terminal("t1", bare);
+    putRecord("t1", "ses_key", 60);
+    terminal("t2", bare);
+    putRecord("t2", "ses_guarded", 60, deskPi(), { args: ["-e", "/g/guard.ts"] });
+    // Each space %q writes as two bytes: the record fits in one argument, its line does not.
+    terminal("t3", bare);
+    putRecord("t3", "ses_long", 60, deskPi(), { args: ["-e", "/g/guard.ts", " ".repeat(70_000)] });
+    const lines = [
+      "t1     skip: its flags hold an API key, which a resume would pass on; start it by hand  (x-1)",
+      "t3     skip: its resume line is too long to type; start it by hand  (x-1)",
+    ];
+    expect(yield* dry()).toEqual(
+      listed(lines[0] ?? "", `t2     would resume  x-1  ses_guarded  ${dir}`, lines[1] ?? "", "1 would come back"),
+    );
+    expect(yield* live()).toEqual(listed(lines[0] ?? "", resumed("t2", "ses_guarded"), lines[1] ?? "", "1 came back"));
+    expect(sends()).toEqual([`${typed("t2", "ses_guarded")} -e /g/guard.ts`]);
+    expect(JSON.stringify(readFileSync(join(dir, "hc.log"), "utf8"))).not.toContain("sk-canary");
+  }),
+);
+
+linuxOnly("what stops the dry run stops the restore before its first line, beside a desk that could come back", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    putRecord("t1", "ses_a", 60);
+    terminal("t2", bare);
+    const file = join(records(), "t2.json");
+    const cases: Array<[string, () => void, ReturnType<typeof leftAlone>]> = [
+      ["a session that is a number", () => putRecord("t2", 12 as never, 60), leftAlone(`cannot read ${file}`)],
+      [
+        "a record for another space's desk named over two lines",
+        () => putRecord("t2", "ses_b\nses_c", 60),
+        leftAlone(`cannot read ${file}`),
+      ],
+      [
+        "a terminal whose first word jq cannot read",
+        () => terminal("t2", { ...bare, foreground: { ...bare.foreground, argv: [7] } }),
+        leftAlone("hc's answer or a desk record cannot be read"),
+      ],
+      [
+        "ps that cannot say",
+        () => writeFileSync(join(bin(), "ps"), "#!/bin/sh\nexit 1\n"),
+        leftAlone("ps did not answer"),
+      ],
+    ];
+    for (const [what, arrange, stop] of cases) {
+      terminal("t2", bare);
+      rmSync(file, { force: true });
+      arrange();
+      expect(yield* dry(), what).toEqual(stop);
+      expect(yield* live(), what).toEqual(stop);
+      expect(sends(), what).toEqual([]);
+    }
+  }),
+);
+
+// --- what the live pass checks again just before it types ---
+
+// hc, with HOOK run at a get of ADDRESS after its first: something that changes
+// while the restore looks again.
+const hcHook = (address: string, hook: string) =>
+  writeFileSync(
+    join(bin(), "hc"),
+    HC.replace(
+      '[[ ! -f "$TERMS/../after-',
+      `[[ "$2" != ${address} || ! -f "$TERMS/../got-$2" ]] || { ${hook}; }\n    [[ ! -f "$TERMS/../after-`,
+    ),
+  );
+
+linuxOnly("a transcript that comes to hold another session while the restore looks again is not typed", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    const transcript = join(dir, "s1.jsonl");
+    writeFileSync(transcript, '{"type":"session","id":"ses_a"}\n');
+    terminal("t1", bare);
+    putRecord("t1", "ses_a", 60, deskPi(), { session_file: transcript });
+    terminal("t2", bare);
+    putRecord("t2", "ses_b", 60);
+    hcHook("t1", `printf '%s\\n' '{"type":"session","id":"ses_other"}' >"${transcript}"`);
+    expect(yield* live()).toEqual(
+      listed(
+        `t1     skip: recorded transcript is not session ses_a: ${transcript}  (x-1)`,
+        resumed("t2", "ses_b"),
+        "1 came back",
+      ),
+    );
+    expect(sends()).toEqual([typed("t2", "ses_b")]);
+  }),
+);
+
+// The tools the stand-ins run, and no flock.
+const noFlock = () => {
+  const tools = join(dir, "tools");
+  mkdirSync(tools);
+  for (const tool of ["bash", "cat", "jq", "mv", "sleep"]) {
+    symlinkSync(spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim(), join(tools, tool));
+  }
+  vi.stubEnv("PATH", `${bin()}:${tools}`);
+};
+
+linuxOnly("with no flock to hold the lock a restore types nothing and names the fix; the dry run still lists", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    putRecord("t1", "ses_once", 60);
+    const holder = spawn(
+      "bash",
+      [
+        "-c",
+        'exec 9>"$1" && flock -n 9 && echo held && exec sleep 30',
+        "_",
+        join(dir, "run/bercail-desk-restore.lock"),
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    yield* Effect.promise(() => new Promise((resolve) => holder.stdout.once("data", resolve)));
+    noFlock();
+    const result = yield* live();
+    const listing = yield* dry();
+    holder.kill();
+    yield* Effect.promise(() => new Promise((done) => holder.once("exit", done)));
+    expect(result).toEqual({
+      ok: false,
+      stdout: [],
+      stderr: [
+        "error: bercail desk restore needs flock, so a restore and a restart never type into one desk at once (util-linux on Linux, brew install flock on macOS)",
+      ],
+    });
+    expect(sends()).toEqual([]);
+    expect(listing).toEqual(listed(`t1     would resume  x-1  ses_once  ${dir}`, "1 would come back"));
+  }),
+);
+
+linuxOnly("a record whose address hc answers as another terminal's stops the restore: nothing is typed twice", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    // hc lists t1 alone, and answers t1 when asked for name1 by its name.
+    writeFileSync(join(dir, "ls"), JSON.stringify({ terminals: [{ address: "t1", state: "live" }] }));
+    terminal("t1", bare);
+    writeFileSync(join(terms(), "name1.json"), JSON.stringify({ ...bare, address: "t1" }));
+    putRecord("t1", "ses_t", 60);
+    putRecord("name1", "ses_n", 60);
+    const before = kept();
+    expect(yield* dry()).toEqual(leftAlone("hc did not answer"));
+    expect(yield* live()).toEqual(leftAlone("hc did not answer"));
+    expect(sends()).toEqual([]);
+    expect(kept()).toEqual(before);
+  }),
+);
+
+linuxOnly("a second look too long to have passed whole as one argument types nothing", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    putRecord("t1", "ses_a", 60);
+    // The fields the plan reads are those of a bare shell; the whole answer is not.
+    writeFileSync(join(dir, "after-t1.json"), JSON.stringify({ ...bare, address: "t1", extra: "x".repeat(140_000) }));
+    expect(yield* live()).toEqual(leftAlone("hc's answer for t1 is too long to check"));
+    expect(sends()).toEqual([]);
+  }),
+);
+
+linuxOnly("a lead whose words are not all text stops the restore before any desk is typed into", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    const lead = join(dir, "home/.local/share/bercail/pi/lead.json");
+    writeFileSync(lead, '["pi",7]\n');
+    terminal("t1", bare);
+    putRecord("t1", "ses_guarded", 60, deskPi(), { args: ["-e", "/g/guard.ts"] });
+    terminal("t2", bare);
+    putRecord("t2", "ses_plain", 60);
+    const stop = { ok: false, stdout: [], stderr: [`error: ${lead} or a desk record's flags cannot be read`] };
+    expect(yield* dry()).toEqual(stop);
+    expect(yield* live()).toEqual(stop);
+    expect(sends()).toEqual([]);
+  }),
+);
+
+linuxOnly("a desk whose record holds an API key keeps its session from another desk, as one whose lead adds it", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    putRecord("t1", "ses_k", 60, deskPi(), { args: ["--api-key=sk-canary"] });
+    terminal("t2", bare);
+    putRecord("t2", "ses_k", 60);
+    const lines = [
+      "t1     skip: its flags hold an API key; start it by hand  (x-1)",
+      "t2     skip: session is open elsewhere  (x-1)",
+    ];
+    expect(yield* dry()).toEqual(listed(...lines, "0 would come back"));
+    expect(yield* live()).toEqual(listed(...lines, "0 came back"));
+    expect(sends()).toEqual([]);
+  }),
+);
+
+linuxOnly("nothing is typed past the two minutes a restore waits for hc, however long its poll", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "125");
+    terminal("t1", parked);
+    putRecord("t1", "ses_late", 60);
+    writeFileSync(join(dir, "after-t1.json"), JSON.stringify({ ...bare, address: "t1" }));
+    expect(yield* live(5000)).toEqual({
+      ok: false,
+      stdout: ["t1     waiting: hc is recovering it  (x-1)"],
+      stderr: ["warning: hc is still recovering desks"],
+    });
+    expect(sends()).toEqual([]);
+  }),
+);
+
+// --- bercail-vpo1.43 round 3: nothing is typed on identity or facts not established ---
+
+linuxOnly("an answer that names no address proves no terminal: the restore stops, and nothing is typed twice", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    // hc lists t1 alone, and answers t1's terminal when asked for name1 by its name, naming no address.
+    writeFileSync(join(dir, "ls"), JSON.stringify({ terminals: [{ address: "t1", state: "live" }] }));
+    terminal("t1", bare);
+    writeFileSync(join(terms(), "name1.json"), JSON.stringify(bare));
+    putRecord("t1", "ses_t", 60);
+    putRecord("name1", "ses_n", 60);
+    const before = kept();
+    expect(yield* dry()).toEqual(leftAlone("hc did not answer"));
+    expect(yield* live()).toEqual(leftAlone("hc did not answer"));
+    expect(sends()).toEqual([]);
+    expect(kept()).toEqual(before);
+    // One desk whose second look names no address: no line goes to the name asked.
+    rmSync(join(dir, "ls"));
+    rmSync(join(terms(), "name1.json"));
+    rmSync(join(records(), "name1.json"));
+    writeFileSync(join(dir, "after-t1.json"), JSON.stringify(bare));
+    expect(yield* live()).toEqual(leftAlone("hc did not answer"));
+    expect(sends()).toEqual([]);
+  }),
+);
+
+// hc, which runs DIR/hook-NAME at each get of NAME after its first.
+const hcHooks = () =>
+  writeFileSync(
+    join(bin(), "hc"),
+    HC.replace(
+      '[[ ! -f "$TERMS/../after-',
+      '[[ ! -f "$TERMS/../got-$2" || ! -f "$TERMS/../hook-$2" ]] || bash "$TERMS/../hook-$2"\n    [[ ! -f "$TERMS/../after-',
+    ),
+  );
+
+linuxOnly("a record replaced or gone while the restore looks again is not typed; a heartbeat is no change", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    hcHooks();
+    for (const address of ["t1", "t2", "t3"]) {
+      terminal(address, bare);
+      putRecord(address, `ses_${address}`, 60, deskPi(), { pid: 100, start_ticks: "5" });
+    }
+    const file = (address: string) => join(records(), `${address}.json`);
+    // t1's record comes to name another session, t2's goes, and t3's old Pi's
+    // pid and ticks and its mtime move, as the record of a Pi that ran on does.
+    const next = (address: string, change: object) =>
+      JSON.stringify({ ...JSON.parse(readFileSync(file(address), "utf8")), ...change });
+    writeFileSync(join(dir, "next-t1.json"), next("t1", { session: "ses_replacement" }));
+    writeFileSync(join(dir, "next-t3.json"), next("t3", { pid: 200, start_ticks: "9", issue_title: "Renamed" }));
+    writeFileSync(join(dir, "hook-t1"), `cp "${dir}/next-t1.json" "${file("t1")}"\n`);
+    writeFileSync(join(dir, "hook-t2"), `rm "${file("t2")}"\n`);
+    writeFileSync(join(dir, "hook-t3"), `cp "${dir}/next-t3.json" "${file("t3")}"\n`);
+    const changed = (address: string) => `${address}     skip: its record changed since bercail first looked  (x-1)`;
+    expect(yield* live()).toEqual(listed(changed("t1"), changed("t2"), resumed("t3", "ses_t3"), "1 came back"));
+    expect(sends()).toEqual([typed("t3", "ses_t3")]);
+  }),
+);
+
+linuxOnly("a Pi that claims the session while the restore looks again keeps it: nothing is typed", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    hcHooks();
+    terminal("t1", bare);
+    putRecord("t1", "ses_late", 60, deskPi());
+    terminal("t2", bare);
+    putRecord("t2", "ses_free", 60, deskPi());
+    const { child, pid, ticks } = sleeper();
+    // The extension's claim, published only once t1's second look is under way.
+    writeFileSync(join(dir, "late.json"), JSON.stringify({ pid, start_ticks: ticks, sessions: ["ses_late"] }));
+    writeFileSync(join(dir, "hook-t1"), `mkdir -p "${claims()}" && cp "${dir}/late.json" "${claims()}/${pid}.json"\n`);
+    try {
+      expect(yield* live()).toEqual(
+        listed("t1     skip: session is open elsewhere  (x-1)", resumed("t2", "ses_free"), "1 came back"),
+      );
+      expect(sends()).toEqual([typed("t2", "ses_free")]);
+    } finally {
+      child.kill();
+    }
+  }),
+);
+
+linuxOnly("a session hc shows hosted at an earlier desk's second look is not typed into a later desk", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    const arrange = (session: string) => {
+      rmSync(join(dir, "got-t1"), { force: true });
+      terminal("t1", bare);
+      putRecord("t1", "ses_first", 60);
+      terminal("t2", bare);
+      putRecord("t2", session, 60);
+      // At t1's second look hc shows it running a Pi that has ses_held open.
+      const hosting = { ...running, address: "t1", records: { ses_held: { app: "pi", state: "idle" } } };
+      writeFileSync(join(dir, "after-t1.json"), JSON.stringify(hosting));
+      rmSync(join(dir, "hc.log"), { force: true });
+    };
+    arrange("ses_held");
+    expect(yield* live()).toEqual(
+      listed("t1     skip: already running  (x-1)", "t2     skip: session is open elsewhere  (x-1)", "0 came back"),
+    );
+    expect(sends()).toEqual([]);
+    arrange("ses_free");
+    expect(yield* live(), "a free session").toEqual(
+      listed("t1     skip: already running  (x-1)", resumed("t2", "ses_free"), "1 came back"),
+    );
+    expect(sends()).toEqual([typed("t2", "ses_free")]);
+  }),
+);
+
+linuxOnly("a process that names the session by the second look keeps it: nothing is typed", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    hcHooks();
+    terminal("t1", bare);
+    putRecord("t1", "ses_free", 60);
+    writeFileSync(join(dir, "hook-t1"), `printf 'pi --session-id ses_free\\n' >"${dir}/ps-args"\n`);
+    expect(yield* live()).toEqual(listed("t1     skip: session is open elsewhere  (x-1)", "0 came back"));
+    expect(sends()).toEqual([]);
+    for (const path of ["got-t1", "hook-t1", "ps-args", "hc.log"]) {
+      rmSync(join(dir, path));
+    }
+    expect(yield* live(), "no such process").toEqual(listed(resumed("t1", "ses_free"), "1 came back"));
+    expect(sends()).toEqual([typed("t1", "ses_free")]);
+  }),
+);
+
+linuxOnly("live claims too long to check by the second look stop the restore before its line", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    hcHooks();
+    terminal("t1", bare);
+    putRecord("t1", "ses_free", 60);
+    const { child, pid, ticks } = sleeper();
+    // Each a session name of its own; none is t1's.
+    const sessions = Array.from({ length: 3500 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+    writeFileSync(join(dir, "many.json"), JSON.stringify({ pid, start_ticks: ticks, sessions }));
+    writeFileSync(join(dir, "hook-t1"), `mkdir -p "${claims()}" && cp "${dir}/many.json" "${claims()}/${pid}.json"\n`);
+    try {
+      expect(yield* live()).toEqual(leftAlone("the live claims are too long to check"));
+      expect(sends()).toEqual([]);
+    } finally {
+      child.kill();
+    }
+  }),
+);
+
+// --- bercail-vpo1.43 round 5: what a restore typed, and what a desk now has, hold to the send ---
+
+linuxOnly("a session typed on one poll is not typed into another desk on a later poll", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    // t1 recovers on the first pass and is bare on the second; t2 is bare on both.
+    const arrange = (slow: string) => {
+      for (const path of ["got-t1", "hc.log"]) {
+        rmSync(join(dir, path), { force: true });
+      }
+      terminal("t1", parked);
+      putRecord("t1", slow, 60);
+      writeFileSync(join(dir, "after-t1.json"), JSON.stringify({ ...bare, address: "t1" }));
+      terminal("t2", bare);
+      putRecord("t2", "ses_quick", 60);
+    };
+    arrange("ses_quick");
+    expect(yield* live()).toEqual(
+      listed(
+        "t1     waiting: hc is recovering it  (x-1)",
+        resumed("t2", "ses_quick"),
+        "t1     skip: session is open elsewhere  (x-1)",
+        "1 came back",
+      ),
+    );
+    expect(sends()).toEqual([typed("t2", "ses_quick")]);
+    arrange("ses_slow");
+    expect(yield* live(), "distinct sessions").toEqual(
+      listed(
+        "t1     waiting: hc is recovering it  (x-1)",
+        resumed("t2", "ses_quick"),
+        resumed("t1", "ses_slow"),
+        "2 came back",
+      ),
+    );
+    expect(sends()).toEqual([typed("t2", "ses_quick"), typed("t1", "ses_slow")]);
+  }),
+);
+
+linuxOnly("the record a desk found running holds at its second look keeps its session from a later desk", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    hcHooks();
+    const arrange = (session: string) => {
+      for (const path of ["got-t1", "hc.log"]) {
+        rmSync(join(dir, path), { force: true });
+      }
+      terminal("t1", bare);
+      putRecord("t1", "ses_first", 60);
+      terminal("t2", bare);
+      putRecord("t2", session, 60);
+      // At t1's second look hc shows it running a Pi, with no records of its own,
+      // and t1's record now names ses_held.
+      writeFileSync(join(dir, "after-t1.json"), JSON.stringify({ ...running, address: "t1" }));
+      const next = { ...JSON.parse(readFileSync(join(records(), "t1.json"), "utf8")), session: "ses_held" };
+      writeFileSync(join(dir, "next-t1.json"), JSON.stringify(next));
+      writeFileSync(join(dir, "hook-t1"), `cp "${dir}/next-t1.json" "${records()}/t1.json"\n`);
+    };
+    arrange("ses_held");
+    expect(yield* live()).toEqual(
+      listed("t1     skip: already running  (x-1)", "t2     skip: session is open elsewhere  (x-1)", "0 came back"),
+    );
+    expect(sends()).toEqual([]);
+    arrange("ses_free");
+    expect(yield* live(), "an unrelated session").toEqual(
+      listed("t1     skip: already running  (x-1)", resumed("t2", "ses_free"), "1 came back"),
+    );
+    expect(sends()).toEqual([typed("t2", "ses_free")]);
+  }),
+);
+
+linuxOnly("a flag that selects another session makes no resume line, from the record or the lead", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    // t1 runs Pi on ses_b; t2's own session is ses_a, but a flag after it would make Pi open ses_b.
+    terminal("t1", running);
+    putRecord("t1", "ses_b", 60);
+    terminal("t2", bare);
+    const lead = join(dir, "home/.local/share/bercail/pi/lead.json");
+    const selectors = ["--session-id", "--session", "--fork", "--continue", "-c", "--resume", "-r", "--no-session"];
+    for (const flag of [...selectors, "--session-id=ses_b", "--session=ses_b", "--fork=ses_b", "--session-dir"]) {
+      const words =
+        flag.includes("=") || ["--continue", "-c", "--resume", "-r", "--no-session"].includes(flag)
+          ? [flag]
+          : [flag, "ses_b"];
+      for (const where of ["record", "lead"]) {
+        rmSync(join(dir, "hc.log"), { force: true });
+        writeFileSync(lead, JSON.stringify(["pi", ...(where === "lead" ? words : [])]));
+        putRecord("t2", "ses_a", 60, deskPi(), { args: where === "record" ? words : [] });
+        const out = yield* live();
+        expect(out.stdout[1], `${where} ${flag}`).toMatch(/^t2 +skip: its flags select another session than its own/);
+        expect(sends(), `${where} ${flag}`).toEqual([]);
+      }
+    }
+    // Control: other flags are kept, and the desk is typed on its own session.
+    rmSync(join(dir, "hc.log"), { force: true });
+    writeFileSync(lead, JSON.stringify(["pi", "--model", "fake/opus:high"]));
+    putRecord("t2", "ses_a", 60);
+    expect((yield* live()).stdout.at(-1)).toBe("1 came back");
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0]).toContain("--session-id ses_a --model fake/opus:high");
+  }),
+);
+
+linuxOnly("a transcript path is checked as Pi opens it: a .. after a link names Pi's file, not the kernel's", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    // The kernel reads link/../t.jsonl as real/t.jsonl; Pi resolves the .. first and opens t.jsonl here.
+    mkdirSync(join(dir, "real/sub"), { recursive: true });
+    symlinkSync(join(dir, "real/sub"), join(dir, "link"));
+    writeFileSync(join(dir, "real/t.jsonl"), '{"type":"session","id":"ses_archive"}\n');
+    writeFileSync(join(dir, "t.jsonl"), '{"type":"session","id":"ses_local"}\n');
+    putRecord("t1", "ses_archive", 60, deskPi(), { session_file: `${dir}/link/../t.jsonl` });
+    const out = yield* live();
+    expect(out.stdout[0]).toMatch(/^t1 +skip: recorded transcript is not session ses_archive: /);
+    expect(sends()).toEqual([]);
+    // Control: the same session by a path Pi opens as written is typed, by that path.
+    putRecord("t1", "ses_archive", 60, deskPi(), { session_file: join(dir, "real/t.jsonl") });
+    expect((yield* live()).stdout.at(-1)).toBe("1 came back");
+    expect(sends()[0]).toContain(`--session ${join(dir, "real/t.jsonl")}`);
+    // A .. that Pi resolves to the right transcript is typed by the path Pi opens.
+    rmSync(join(dir, "hc.log"), { force: true });
+    rmSync(join(dir, "typed-t1"), { force: true });
+    terminal("t1", bare);
+    putRecord("t1", "ses_local", 60, deskPi(), { session_file: `${dir}/link/../t.jsonl` });
+    expect((yield* live()).stdout.at(-1)).toBe("1 came back");
+    expect(sends()[0]).toContain(`--session ${join(dir, "t.jsonl")}`);
+  }),
+);
+
+linuxOnly("a transcript Pi still opens is never traded for a new session; one Pi rejects is not typed", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    const again = () => {
+      rmSync(join(dir, "hc.log"), { force: true });
+      terminal("t1", bare);
+    };
+    // The link before the .. is gone: Pi drops the component and opens report.jsonl, so does the restore.
+    again();
+    writeFileSync(join(dir, "report.jsonl"), '{"type":"session","id":"ses_r"}\n');
+    putRecord("t1", "ses_r", 60, deskPi(), { session_file: `${dir}/alias/../report.jsonl` });
+    expect((yield* live()).stdout.at(-1), "a gone link").toBe("1 came back");
+    expect(sends()[0], "a gone link").toContain(`--session ${dir}/report.jsonl`);
+    // A transcript whose name ends in a line break: never the session id, which would open a new session.
+    again();
+    writeFileSync(`${dir}/lf.jsonl\n`, '{"type":"session","id":"ses_lf"}\n');
+    putRecord("t1", "ses_lf", 60, deskPi(), { session_file: `${dir}/lf.jsonl\n` });
+    expect((yield* live()).stdout[0], "a line break").toMatch(/^t1 +skip: its transcript's path holds a line break/);
+    expect(sends(), "a line break").toEqual([]);
+    // A byte order mark Pi rejects as no session.
+    again();
+    writeFileSync(join(dir, "bom.jsonl"), '\uFEFF{"type":"session","id":"ses_bom"}\n');
+    putRecord("t1", "ses_bom", 60, deskPi(), { session_file: join(dir, "bom.jsonl") });
+    expect((yield* live()).stdout[0], "a BOM").toMatch(/^t1 +skip: recorded transcript is not session ses_bom: /);
+    expect(sends(), "a BOM").toEqual([]);
+    // Control: the same header without it is typed.
+    again();
+    writeFileSync(join(dir, "bom.jsonl"), '{"type":"session","id":"ses_bom"}\n');
+    expect((yield* live()).stdout.at(-1), "no BOM").toBe("1 came back");
+  }),
+);
+
+linuxOnly("a record that names a transcript as its session, with no file to reopen, is not typed as a session id", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    const SKIP = /^t1 +skip: its record names a transcript bercail cannot find, not a session id/;
+    for (const session of ["notebook.jsonl", `${dir}/alias/../report.jsonl`, "a/b", "-x", "s 1"]) {
+      rmSync(join(dir, "hc.log"), { force: true });
+      terminal("t1", bare);
+      putRecord("t1", session, 60);
+      expect((yield* dry()).stdout[0], session).toMatch(SKIP);
+      expect((yield* live()).stdout[0], session).toMatch(SKIP);
+      expect(sends(), session).toEqual([]);
+    }
+    // Control: an id Pi takes is typed as one.
+    rmSync(join(dir, "hc.log"), { force: true });
+    terminal("t1", bare);
+    putRecord("t1", "archive-copy", 60);
+    expect((yield* live()).stdout.at(-1)).toBe("1 came back");
+    expect(sends()[0]).toContain("--session-id archive-copy");
+  }),
+);
+
+linuxOnly("a line in bash's quoting is typed into another shell only when every word is plain", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    const shell = (name: string) => ({
+      ...bare,
+      argv: [`/usr/bin/${name}`],
+      foreground: { name, pid: 7, argv: [`/usr/bin/${name}`] },
+    });
+    const run = (term: object, prompt: string) =>
+      Effect.gen(function* () {
+        rmSync(join(dir, "hc.log"), { force: true });
+        terminal("t1", term);
+        putRecord("t1", "ses_q", 60, deskPi(), { args: ["--append-system-prompt", prompt] });
+        return { dry: yield* dry(), live: yield* live(), sends: sends() };
+      });
+    const skip = (name: string) =>
+      `t1     skip: its shell (${name}) is not bash, and its resume line is not all plain ASCII words; start it by hand  (x-1)`;
+    // fish reads $'..' as no word and %self as its pid; zsh reads =cmd as a path and \ quoting its own way.
+    for (const [name, prompt] of [
+      ["fish", "Be brief.\nUse English."],
+      ["fish", "%self"],
+      ["zsh", "=ls"],
+      ["zsh", "two words"],
+      ["dash", "Be brief.\nUse English."],
+    ] as const) {
+      const out = yield* run(shell(name), prompt);
+      expect(out.dry.stdout[0], `${name} ${prompt}`).toBe(skip(name));
+      expect(out.live.stdout[0], `${name} ${prompt}`).toBe(skip(name));
+      expect(out.sends, `${name} ${prompt}`).toEqual([]);
+    }
+    // A foreground named bash whose argv is fish's is not taken for bash.
+    const posing = { ...bare, argv: ["/usr/bin/fish"], foreground: { name: "bash", pid: 7, argv: ["/usr/bin/fish"] } };
+    expect((yield* run(posing, "%self")).sends, "bash by name only").toEqual([]);
+    // Controls: plain words into fish and zsh; anything into bash, as written.
+    expect((yield* run(shell("fish"), "Be-brief.")).sends).toHaveLength(1);
+    expect((yield* run(shell("zsh"), "Be-brief.")).sends).toHaveLength(1);
+    const bash = yield* run(bare, "Be brief.\nUse English.");
+    expect(bash.sends).toHaveLength(1);
+    expect(bash.sends[0]).toContain("--append-system-prompt $'Be brief.\\nUse English.'");
+    expect((yield* run(bare, "%self")).sends[0]).toContain("--append-system-prompt %self");
+  }),
+);
+
+linuxOnly("a record older than the window by its second look stays a shell; a heartbeat inside it does not", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    hcHooks();
+    const file = join(records(), "t1.json");
+    for (const [age, typed] of [
+      [601, false],
+      [600, true],
+      [0, true],
+    ] as const) {
+      rmSync(join(dir, "hc.log"), { force: true });
+      rmSync(join(dir, "got-t1"), { force: true });
+      terminal("t1", bare);
+      putRecord("t1", "ses_age", 60);
+      // At its second look the record's time moves to AGE seconds before the shutdown.
+      writeFileSync(join(dir, "hook-t1"), `touch -m -d @${now - age} "${file}"\n`);
+      const out = yield* live();
+      expect(out.stdout.at(-1), `${age}`).toBe(typed ? "1 came back" : "0 came back");
+      expect(sends(), `${age}`).toHaveLength(typed ? 1 : 0);
+    }
+  }),
+);
+
+linuxOnly("a checkout or Pi gone by the second look is not typed into; a Pi moved since changes the line", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    hcHooks();
+    const checkout = join(dir, "checkout");
+    const arrange = (hook: string) => {
+      for (const path of ["got-t1", "hc.log"]) {
+        rmSync(join(dir, path), { force: true });
+      }
+      for (const path of [checkout, join(dir, "moved")]) {
+        rmSync(path, { recursive: true, force: true });
+      }
+      mkdirSync(checkout);
+      fakePi(deskPi(), "99.0.0");
+      terminal("t1", bare);
+      putRecord("t1", "ses_a", 60, deskPi(), { cwd: checkout });
+      writeFileSync(join(dir, "hook-t1"), hook);
+    };
+    const moved = (path: string) => `mv "${path}" "${dir}/moved"\n`;
+    const old = `is Pi 0.75.5, older than the ${MIN} bercail needs`;
+    const fix = `put Pi ${MIN} or newer first on PATH (bercail bstack setup installs it)`;
+    // bercail's own pi is too old: with the desk's gone, there is none to start.
+    fakePi(join(bin(), "pi"), "0.75.5");
+    arrange(moved(checkout));
+    expect(yield* live(), "checkout moved").toEqual(
+      listed(`t1     skip: folder is gone: ${checkout}  (x-1)`, "0 came back"),
+    );
+    expect(sends()).toEqual([]);
+    arrange(moved(deskPi()));
+    expect(yield* live(), "pi moved, an unfit fallback").toEqual(
+      listed(
+        `t1     skip: its pi ${deskPi()} is gone, and bercail's pi ${bin()}/pi ${old}; ${fix}  (x-1)`,
+        "0 came back",
+      ),
+    );
+    expect(sends()).toEqual([]);
+    arrange("");
+    expect(yield* live(), "nothing moved").toEqual(listed(resumed("t1", "ses_a", checkout), "1 came back"));
+    expect(sends()).toEqual([typed("t1", "ses_a", deskPi(), checkout)]);
+    // A fit fallback would start another Pi than the line was built with.
+    fakePi(join(bin(), "pi"), "99.0.0");
+    arrange(moved(deskPi()));
+    expect(yield* live(), "pi moved, a fit fallback").toEqual(
+      listed(`t1     skip: its resume line changed since bercail first looked  (x-1)`, "0 came back"),
+    );
+    expect(sends()).toEqual([]);
+  }),
+);
+
+// Why a desk whose resume line would hold a NUL stays a shell: no argument carries one.
+const NUL = "a word of its resume line holds a NUL, which no argument can carry; start it by hand";
+
+linuxOnly(
+  "a word that holds a NUL makes no resume line: the desk is skipped, its session held, the word never split",
+  () =>
+    Effect.gen(function* () {
+      vi.stubEnv("DESK_RESTORE_POLL", "0");
+      writeFileSync(
+        join(dir, "home/.local/share/bercail/pi/lead.json"),
+        JSON.stringify(["pi", "--name", "lead\0word"]),
+      );
+      const guard = ["-e", "/g/guard.ts"];
+      // A transcript at the path the NUL would be dropped from.
+      writeFileSync(join(dir, "s.jsonl"), '{"type":"session","id":"ses_3"}\n');
+      const desks: Array<[string, string, object]> = [
+        ["t1", "ses_1", {}],
+        ["t2", "ses_2", { args: [...guard, "--name", "first\0second"] }],
+        ["t3", "ses_3", { args: guard, session_file: join(dir, "s\0.jsonl") }],
+        ["t4", "ses_4", { args: guard }],
+        ["t5", "ses_2", { args: guard }],
+      ];
+      for (const [address, session, extra] of desks) {
+        terminal(address, bare);
+        putRecord(address, session, 60, deskPi(), extra);
+      }
+      const lines = (t4: string) => [
+        `t1     skip: ${NUL}  (x-1)`,
+        `t2     skip: ${NUL}  (x-1)`,
+        `t3     skip: ${NUL}  (x-1)`,
+        t4,
+        "t5     skip: session is open elsewhere  (x-1)",
+      ];
+      expect(yield* dry()).toEqual(listed(...lines(`t4     would resume  x-1  ses_4  ${dir}`), "1 would come back"));
+      expect(yield* live()).toEqual(listed(...lines(resumed("t4", "ses_4")), "1 came back"));
+      expect(sends()).toEqual([`${typed("t4", "ses_4")} -e /g/guard.ts`]);
+    }),
+);
+
+linuxOnly("a fresh record for another harness is not resumed on Pi and keeps its session; one with none still is", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    terminal("t1", bare);
+    putRecord("t1", "ses_h", 60, deskPi(), { harness: "other" });
+    terminal("t2", bare);
+    putRecord("t2", "ses_h", 60);
+    // A record from before records named their harness.
+    terminal("t3", bare);
+    putRecord("t3", "ses_old", 60, deskPi(), { harness: undefined });
+    const lines = (t3: string) => [
+      "t1     skip: its record is for another harness: other  (x-1)",
+      "t2     skip: session is open elsewhere  (x-1)",
+      t3,
+    ];
+    expect(yield* dry()).toEqual(listed(...lines(`t3     would resume  x-1  ses_old  ${dir}`), "1 would come back"));
+    expect(yield* live()).toEqual(listed(...lines(resumed("t3", "ses_old")), "1 came back"));
+    expect(sends()).toEqual([typed("t3", "ses_old")]);
+  }),
+);
+
+// The port quotes a resume line as bash's %q did in a UTF-8 locale, whatever
+// bercail's own: é stays é. A C-locale bash wrote it as $'\303\251', longer.
+linuxOnly("a resume line is bounded by its UTF-8 bytes: one byte under 128 KiB is typed, 128 KiB is not", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("DESK_RESTORE_POLL", "0");
+    const head = Buffer.byteLength(`${line("ses_a")} --name `);
+    const word = `${"é".repeat(20_000)}${"a".repeat(ARG_MAX - 1 - head - 40_000)}`;
+    writeFileSync(join(dir, "home/.local/share/bercail/pi/lead.json"), JSON.stringify(["pi", "--name", word]));
+    // One byte more in t2's session makes its line one byte longer.
+    terminal("t1", bare);
+    putRecord("t1", "ses_a", 60);
+    terminal("t2", bare);
+    putRecord("t2", "ses_ab", 60);
+    expect(Buffer.byteLength(`${line("ses_a")} --name ${word}`)).toBe(ARG_MAX - 1);
+    expect(yield* live()).toEqual(
+      listed(
+        resumed("t1", "ses_a"),
+        "t2     skip: its resume line is too long to type; start it by hand  (x-1)",
+        "1 came back",
+      ),
+    );
+    expect(sends()).toEqual([`${typed("t1", "ses_a")} --name ${word}`]);
   }),
 );

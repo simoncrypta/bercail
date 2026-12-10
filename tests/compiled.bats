@@ -63,7 +63,7 @@ script_at() {
   [[ "$status" -eq 1 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"
 }
 
-@test "desk restart, model, prompt and answer reach the compiled bercail with their words after --; other desk verbs stay in bash" {
+@test "desk restart, model, prompt and answer reach the compiled bercail with their words after --; desk agent and the rest stay in bash" {
   compiled_at "$TREE/libexec/bercail"
   run bercail desk restart t9
   [[ "$status" -eq 0 && "$output" == "compiled desk restart -- t9" ]] || fail "$output"
@@ -83,16 +83,14 @@ script_at() {
   [[ "$status" -eq 1 && "$output" == "error: usage: bercail desk restore "* ]] || fail "bash's usage: $output"
 }
 
-@test "desk restore --dry-run reaches the compiled bercail; a live restore, or other words, stay in bash" {
+@test "desk restore, live or --dry-run, reaches the compiled bercail with its words after --" {
   compiled_at "$TREE/libexec/bercail"
+  run bercail desk restore
+  [[ "$status" -eq 0 && "$output" == "compiled desk restore --" ]] || fail "$output"
   run bercail desk restore --dry-run
   [[ "$status" -eq 0 && "$output" == "compiled desk restore -- --dry-run" ]] || fail "$output"
-  cp -RL "$ROOT/lib/." "$TREE/lib/"
-  export HC_BIN=false
-  run bercail desk restore
-  [[ "$status" -eq 1 && "$output" == "warning: hc did not answer: desks left alone" ]] || fail "bash's restore: $output"
   run bercail desk restore --dry-run --yes
-  [[ "$status" -eq 1 && "$output" == "error: unknown option: --yes" ]] || fail "bash's options: $output"
+  [[ "$status" -eq 0 && "$output" == "compiled desk restore -- --dry-run --yes" ]] || fail "$output"
 }
 
 @test "version without a compiled bercail names the releases that have one" {
