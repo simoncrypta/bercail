@@ -1450,7 +1450,7 @@ test("a tool the guard cannot read asks on a desk and is refused where no one ca
       assertEqual(decideTool(tool, undefined, input).action, "allow", `${tool} as ${input.role || "desk"}`);
 });
 
-test("codemode is refused for every role, and dropped from the tools each run offers", async () => {
+test("codemode is refused for every role, and turned off before Pi's codemode handler writes its section", async () => {
   for (const input of [tui, headless, auto, judge, { ...tui, role: "shep" }, { ...tui, role: "discuss" }]) {
     const got = decideTool("codemode", undefined, input) as Decision;
     assertEqual(got.action, "block", input.role || "desk");
@@ -1458,10 +1458,16 @@ test("codemode is refused for every role, and dropped from the tools each run of
   }
   const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
   const exec = vi.fn(async () => ({ code: 1, stdout: "", stderr: "" }));
-  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  let active = ["read", "bash", "codemode", "edit"];
+  const setActiveTools = vi.fn((tools: string[]) => (active = tools));
+  const on = (name: string, handler: never) => (handlers[name] = handler);
+  guard({ on, registerCommand() {}, exec, getActiveTools: () => active, setActiveTools } as never);
   const options = { selectedTools: ["read", "bash", "codemode", "edit"], sections: {} };
   await handlers.before_agent_start({ systemPromptOptions: options }, { cwd: "/work" });
-  assertDeepEqual(options.selectedTools, ["read", "bash", "edit"]);
+  assertDeepEqual(active, ["read", "bash", "edit"], "Pi's codemode handler sees it off");
+  assertDeepEqual(options.selectedTools, ["read", "bash", "edit"], "another handler's edit cannot bring it back");
+  await handlers.before_agent_start({ systemPromptOptions: { selectedTools: [], sections: {} } }, { cwd: "/work" });
+  assertEqual(setActiveTools.mock.calls.length, 1, "a run with codemode already off sets no tools");
 });
 
 test("the extension asks before a powershell or unknown tool call runs, and logs PowerShell's command but not another tool's input", async () => {

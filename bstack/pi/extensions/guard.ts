@@ -6596,9 +6596,13 @@ export default function (pi: ExtensionAPI) {
 
   // Each run starts with the policy of the repo this agent works in, and without codemode,
   // whatever defaultTools or --tools turned on, so the model is not offered a tool it refuses.
+  // It turns the tool off as well as taking it out of this run's tools: Pi 1.9.0's codemode
+  // handler, which runs after this one, writes its prompt section while the tool is active.
   pi.on("before_agent_start", async (event, ctx) => {
     const tools = event.systemPromptOptions?.selectedTools;
     if (tools?.includes("codemode")) tools.splice(tools.indexOf("codemode"), 1);
+    const active = pi.getActiveTools();
+    if (active.includes("codemode")) pi.setActiveTools(active.filter((tool) => tool !== "codemode"));
     const sections = event.systemPromptOptions?.sections;
     if (!sections) return;
     const json = await policyJson(pi, ctx.cwd, ctx.signal);

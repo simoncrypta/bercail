@@ -31,7 +31,7 @@ if [[ "$*" == *--credentials* ]]; then echo "credentials must never be requested
 case "$1" in
   --version) echo "${FAKE_PI_VERSION:-1.5.2}" ;;
   install)
-    [[ "$2" == npm:pi-claude-bridge@0.13.2 ]] || exit 2
+    [[ "$2" == npm:pi-claude-bridge@0.13.3 ]] || exit 2
     [[ -z "${FAKE_PI_INSTALL_FAIL:-}" ]] || exit 1
     mkdir -p "$HOME/.pi"
     touch "$HOME/.pi/bridge-installed"
@@ -44,7 +44,7 @@ case "$1" in
     ;;
   list)
     [[ -f "$HOME/.pi/bridge-installed" && -z "${FAKE_PI_BRIDGE_MISSING:-}" ]] || exit 0
-    printf 'User packages:\n  npm:pi-claude-bridge@0.13.2\n    /fake/bridge\n'
+    printf 'User packages:\n  npm:pi-claude-bridge@0.13.3\n    /fake/bridge\n'
     ;;
   auth)
     for id in ${FAKE_PI_READY:-}; do
@@ -53,18 +53,18 @@ case "$1" in
     printf '{"status":"not_ready"}\n'; exit 1 ;;
   -ne)
     # Fills the -e cache, and lists the models even when that install fails, exiting 0.
-    [[ "$*" == '-ne -e npm:pi-claude-bridge@0.13.2 --list-models' ]] || exit 2
+    [[ "$*" == '-ne -e npm:pi-claude-bridge@0.13.3 --list-models' ]] || exit 2
     mkdir -p "$HOME/.pi"
     printf '%s\n' "$*" >>"$HOME/.pi/cache-log"
     printf 'claude-bridge claude-opus-5-5 1M 128K yes yes\n'
     [[ -z "${FAKE_PI_CACHE_FAIL:-}" ]] || exit 0
     cache="$HOME/.pi/agent/tmp/extensions/npm/f35b2129/node_modules/pi-claude-bridge"
     mkdir -p "$cache"
-    printf '{"version":"0.13.2"}\n' >"$cache/package.json"
+    printf '{"version":"0.13.3"}\n' >"$cache/package.json"
     ;;
   --offline)
     # Like real Pi, it lists the bridge's models from any installed version.
-    [[ "$*" == '--offline -e npm:pi-claude-bridge@0.13.2 --list-models' ]] || exit 2
+    [[ "$*" == '--offline -e npm:pi-claude-bridge@0.13.3 --list-models' ]] || exit 2
     [[ -f "$HOME/.pi/bridge-installed" && -z "${FAKE_PI_BRIDGE_MISSING:-}" ]] || exit 3
     cat <<'EOF'
 provider   model                       context  max-out  thinking  images
@@ -412,7 +412,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
     || fail "review-pr's reviewer: $(cat "$p/review.json")"
   [[ -f "$p/agents/bstack-headless.md" ]] || fail "headless lead brief"
   jq -e --arg p "$p" '.[0:3] == ["pi", "--model", "claude-bridge/claude-opus-5-5:high"]
-    and (index(["-e", "npm:pi-claude-bridge@0.13.2"]) != null)
+    and (index(["-e", "npm:pi-claude-bridge@0.13.3"]) != null)
     and (index(["-e", "\($p)/extensions/fallback.ts", "-e", "\($p)/extensions/guard.ts"]) != null)
     and (index(["-e", "\($p)/extensions/pi-emphasis/index.ts"]) != null)
     and (index(["--prompt-template", "\($p)/prompts"]) != null)
@@ -436,7 +436,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
     "$t/bstack-builder-fable.md" || fail "the trial's builder runs the builder brief on Fable: $(cat "$t/bstack-builder-fable.md")"
 
   assert_eq 'mine' "$(jq -r .defaultModel "$HOME/.pi/agent/settings.json")" "unrelated settings preserved"
-  jq -e '.packages == ["npm:pi-claude-bridge@0.13.2"]' "$HOME/.pi/agent/settings.json" >/dev/null || fail "bridge installed"
+  jq -e '.packages == ["npm:pi-claude-bridge@0.13.3"]' "$HOME/.pi/agent/settings.json" >/dev/null || fail "bridge installed"
   assert_eq '{"token":"secret"}' "$(cat "$HOME/.pi/agent/auth.json")" "auth.json untouched"
 
   assert_eq "$(printf 'claude=claude-bridge/claude-opus-5-5#high\nfable=claude-bridge/claude-fable-5-2#high\ngpt=openai/gpt-6.1-astra#high')" "$(<"$p/models")" "resolved models, no xAI"
@@ -749,7 +749,7 @@ EOF
     [[ "$scratch" == "$BERCAIL_SCRATCH_ROOT/"* && ! -e "$scratch" ]] \
       || fail "$2 runs Pi on a scratch TMPDIR it removes after: $scratch"
     args=$'\n'"$(<"$FAKE_PI_LAUNCH_LOG")"$'\n'
-    has_run "$2" -e npm:pi-claude-bridge@0.13.2
+    has_run "$2" -e npm:pi-claude-bridge@0.13.3
     has_run "$2" -e "$p/extensions/fallback.ts" -e "$p/extensions/guard.ts"
     has_run "$2" -e "$p/extensions/pi-emphasis/index.ts"
     has_run "$2" -e "$p/extensions/actor.ts"
@@ -780,14 +780,14 @@ EOF
   local cache="$HOME/.pi/agent/tmp/extensions/npm/f35b2129/node_modules/pi-claude-bridge"
   mkdir -p "$cache" "$HOME/.pi/agent/tmp/extensions/npm/0ld0ld00/node_modules/pi-claude-bridge"
   printf '{"version":"0.12.0"}\n' >"$cache/package.json"
-  printf '{"version":"0.13.2"}\n' >"$HOME/.pi/agent/tmp/extensions/npm/0ld0ld00/node_modules/pi-claude-bridge/package.json"
+  printf '{"version":"0.13.3"}\n' >"$HOME/.pi/agent/tmp/extensions/npm/0ld0ld00/node_modules/pi-claude-bridge/package.json"
   deploy_bstack >/dev/null 2>"$err" || fail "deploy: $(cat "$err")"
   ! grep -q 'could not install' "$err" || fail "warned after a good install: $(cat "$err")"
   deploy_bstack >/dev/null 2>"$err" || fail "second deploy: $(cat "$err")"
-  assert_eq '-ne -e npm:pi-claude-bridge@0.13.2 --list-models' "$(cat "$HOME/.pi/cache-log")" "the old version in Pi's folder is replaced, once; another folder's pin does not count"
+  assert_eq '-ne -e npm:pi-claude-bridge@0.13.3 --list-models' "$(cat "$HOME/.pi/cache-log")" "the old version in Pi's folder is replaced, once; another folder's pin does not count"
   rm -rf "$HOME/.pi/agent/tmp"
   FAKE_PI_CACHE_FAIL=1 deploy_bstack >/dev/null 2>"$err" || fail "a failed cache install stops deploy: $(cat "$err")"
-  grep -qF 'could not install npm:pi-claude-bridge@0.13.2 for -e' "$err" || fail "no warning: $(cat "$err")"
+  grep -qF 'could not install npm:pi-claude-bridge@0.13.3 for -e' "$err" || fail "no warning: $(cat "$err")"
 }
 
 @test "deploy upgrades an older installed bridge to the pin, once, keeping other settings" {
@@ -801,11 +801,11 @@ EOF
   out="$(bstack_status)"
   grep -q 'bridge: missing' <<<"$out" || fail "status counts an older bridge as the pin: $out"
   out="$(doctor_bstack)" && fail "doctor passes an older bridge: $out"
-  grep -q 'missing  bridge npm:pi-claude-bridge@0.13.2' <<<"$out" || fail "doctor bridge: $out"
+  grep -q 'missing  bridge npm:pi-claude-bridge@0.13.3' <<<"$out" || fail "doctor bridge: $out"
   deploy_bstack >/dev/null 2>&1 || fail "deploy"
   deploy_bstack >/dev/null 2>&1 || fail "second deploy"
-  assert_eq 'install npm:pi-claude-bridge@0.13.2' "$(cat "$HOME/.pi/install-log" 2>/dev/null)" "the pin installed once"
-  jq -e '.defaultModel == "mine" and (.packages | sort) == ["npm:pi-claude-bridge@0.13.2", {source:"npm:other@1.0.0", skills:[]}]' \
+  assert_eq 'install npm:pi-claude-bridge@0.13.3' "$(cat "$HOME/.pi/install-log" 2>/dev/null)" "the pin installed once"
+  jq -e '.defaultModel == "mine" and (.packages | sort) == ["npm:pi-claude-bridge@0.13.3", {source:"npm:other@1.0.0", skills:[]}]' \
     "$HOME/.pi/agent/settings.json" >/dev/null || fail "settings: $(cat "$HOME/.pi/agent/settings.json")"
   grep -q 'bridge: present' <<<"$(bstack_status)" || fail "status after the upgrade"
 }
