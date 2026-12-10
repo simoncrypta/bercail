@@ -32,7 +32,9 @@ lib/deps.sh
 lib/uninstall.sh
 site/worker.ts
 site/github.ts
-site/wrangler.jsonc
+site/cloudflare.config.ts
+site/wrangler.config.ts
+site/package.json
 .github/workflows/
 .github/actions/
 manifest.json

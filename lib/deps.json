@@ -255,13 +255,22 @@
     "notes": "An exact pin that follows npm: GitHub has releases npm does not (1.14.0). 1.14.0's run honours set -e in the functions it runs, and an empty suite fails without --allow-empty-suite."
   },
   {
-    "name": "wrangler",
-    "source": "npm:wrangler",
+    "name": "cf",
+    "source": "npm:cf",
     "min": null,
     "why": null,
-    "known": "4.172.0",
-    "pinned_in": ["package-lock.json"],
-    "notes": "package.json allows ^4.0.0; the lockfile holds the version. site/wrangler.jsonc's compatibility_date can move with it."
+    "known": "1.0.0",
+    "pinned_in": ["site/package.json:\"cf\""],
+    "notes": "The Cloudflare CLI: it builds and deploys bercail.dev's Worker from site/cloudflare.config.ts. site/package.json allows 1.0.x and site/package-lock.json holds the version CI and desks run. Changelog: https://github.com/cloudflare/cf/blob/main/packages/cli/CHANGELOG.md. Before you take one, run npm run build:site, then cf deploy --prebuilt --dry-run in site/."
+  },
+  {
+    "name": "wrangler",
+    "source": "npm:wrangler",
+    "min": "4.163.0",
+    "why": "cf builds the Worker with it (cf migrate's Wrangler bundler); cf build and cf deploy refuse an older one.",
+    "known": "4.172.1",
+    "pinned_in": ["site/package-lock.json"],
+    "notes": "Only cf runs it now: site/package.json allows ^4.163.0, and site/package-lock.json holds the version. cf supports the latest wrangler only, so take each release. site/wrangler.config.ts, which wrangler marks experimental, holds its one build setting. Moving the Worker to the Cloudflare Vite plugin 2.0 would drop it."
   },
   {
     "name": "astro",
@@ -372,11 +381,11 @@
   },
   {
     "name": "workers-compatibility-date",
-    "source": "workerd:package-lock.json",
+    "source": "workerd:site/package-lock.json",
     "min": null,
     "why": null,
     "known": "2026-12-03",
-    "pinned_in": ["site/wrangler.jsonc:compatibility_date"],
-    "notes": "The date wrangler gives as the latest, the one in the version of the workerd it locks, so it moves when wrangler does. Read the flags it turns on (https://developers.cloudflare.com/workers/configuration/compatibility-flags/) before you move it."
+    "pinned_in": ["site/cloudflare.config.ts:compatibilityDate"],
+    "notes": "The date in the version of the workerd site/package-lock.json locks, under cf and wrangler, so it moves when they do. Read the flags it turns on (https://developers.cloudflare.com/workers/configuration/compatibility-flags/) before you move it."
   }
 ]

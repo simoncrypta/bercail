@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:site": "astro build --root site",
-    "deploy": "npm run build:site && wrangler deploy --config site/wrangler.jsonc"
+    "build:site": "astro build --root site && npm --prefix site run build",
+    "deploy": "npm run build:site && npm --prefix site run deploy"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.2.0",
@@ -17,8 +17,7 @@
     "astro": "^7.4.4",
     "bats": "1.13.0",
     "effect": "4.2.1",
-    "vite-plus": "1.9.0",
-    "wrangler": "^4.0.0"
+    "vite-plus": "1.9.0"
   },
   "overrides": {
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",

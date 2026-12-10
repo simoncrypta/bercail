@@ -295,7 +295,7 @@ const landWorker =
 const productionAsk = (what: string) =>
   `This changes production or reads its secrets: ${what}. Allow it? No leaves it for the person.`;
 const productionHeadless =
-  "A headless run does not change production or read its secrets (a wrangler deploy, delete, secret or --remote command, a script run with --remote, or one the repo's production_scripts lists). Put the command in your report, and Shep or the person runs it.";
+  "A headless run does not change production or read its secrets (a wrangler deploy, delete, secret or --remote command, a cf command that acts on Cloudflare, a script run with --remote, or one the repo's production_scripts lists). Put the command in your report, and Shep or the person runs it.";
 const rootAsk =
   "This runs as root (sudo, sudoedit, doas, pkexec or run0). Allow it? No leaves it for the person to run in their own terminal.";
 const rootHeadless =
@@ -2623,7 +2623,7 @@ function protectedTarget(
 // basecamp, typing for the person, root, production, and the names of the files it protects.
 const refusalTriggers = new RegExp(
   [
-    String.raw`\b(git|gh|gt|origin|entire(-brain|-graph)?|push|op|basecamp|wtype|ydotool|dotoolc?|xdotool|evemu-\w+|hyprctl|uinput|sudo(edit)?|doas|pkexec|run0|wrangler)\b|--remote\b`,
+    String.raw`\b(git|gh|gt|origin|entire(-brain|-graph)?|push|op|basecamp|wtype|ydotool|dotoolc?|xdotool|evemu-\w+|hyprctl|uinput|sudo(edit)?|doas|pkexec|run0|wrangler)\b|--remote\b|(?:^|[\s;&|(/])(?:cf|cloudflare)(?:@\S*)?(?=[\s;&|)]|$)`,
     String.raw`question\s+(answer|pick)|shep\s+pick|policy\s+trust|bercail\s+(todo|config\s+(set|unset)|routine\s+(enable|disable))`,
     String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|(handoffs|retired)\.jsonl|bercail/shep`,
   ].join("|"),
@@ -3669,7 +3669,111 @@ function wranglerDryRun(args: string[]): boolean {
   return deploy && dry;
 }
 
-// WORDS changes production or reads its secrets: wrangler acting on Cloudflare, a script
+// cf's options that take a value, which may come before its command.
+const cfValue = new Set(["-z", "--zone", "--profile", "-m", "--mode", "--persist-to"]);
+// cf commands that work on the project or on cf itself, not on the account.
+const cfLocal = [
+  "build",
+  "migrate",
+  "init",
+  "complete",
+  "schema",
+  "tools",
+  "cli",
+  "docs search",
+  "workers types",
+  "workers check",
+];
+// Reads, each a leaf of cf 1.0's command tree (dist/_meta/) whose handler only reads and
+// returns no credential, so the words after one are its arguments, whatever they spell. Not
+// d1 migrations list: it creates the migrations table first.
+const cfReads = [
+  "auth whoami",
+  "auth list",
+  "auth scopes",
+  "accounts list",
+  "zones list",
+  "zones get",
+  "dns records list",
+  "dns records get",
+  "workers list",
+  "workers get",
+  "workers deployments list",
+  "workers versions list",
+  "workers versions get",
+  "builds list",
+  "d1 list",
+  "d1 get",
+  "kv namespaces list",
+  "r2 buckets list",
+];
+// Options that reach the account from any command: --remote, and the hidden
+// --temporary-account and --event-code, which create one.
+const cfAccount = new Set(["remote", "temporaryaccount", "eventcode"]);
+// What cf dev may get besides, which it passes on to its server: the address, port and mode.
+const cfDevValue = new Set(["--port", "--ip", "--host", "-m", "--mode"]);
+
+// An option's key as yargs reads it: --no-dry-run=x and --dryRun are dryrun.
+const optionKey = (word: string) => word.slice(2).split("=")[0].replace(/^no-/, "").replace(/-/g, "").toLowerCase();
+
+// cf that may act on Cloudflare. Unlike wrangler, cf's resource commands reach the account
+// unless told otherwise (d1 migrations apply included), so it asks by default. It runs
+// unasked for a local command above, a read on the list, cf dev with only the words above,
+// and --help, --dry-run or --local as yargs will read them. A command the shell may give
+// other words asks (hiddenArgs), as does a "$X", glob or brace: one could become an option.
+function cfWrites(args: string[], hidden?: boolean): boolean {
+  if (hidden) return true;
+  if (args.some((word) => word.startsWith("--") && cfAccount.has(optionKey(word)))) return true;
+  if (args.some((word) => /[$`]/.test(word) || (!/\s/.test(word) && /[*?[\]{}]/.test(word)))) return true;
+  const end = args.indexOf("--");
+  const opts = end === -1 ? args : args.slice(0, end);
+  const path: string[] = [];
+  for (let i = 0; i < opts.length; i++) {
+    if (!opts[i].startsWith("-")) path.push(opts[i]);
+    else if (path.length) break;
+    else if (cfValue.has(opts[i])) i++;
+  }
+  const starts = (command: string) => command.split(" ").every((word, i) => path[i] === word);
+  if (cfLocal.some(starts) || cfReads.some(starts)) return false;
+  if (path[0] === "dev") return !cfDevArgs(args);
+  if (path.length === 0 || cfFlag(opts, "help", "h")) return false;
+  return !cfFlag(opts, "dry-run") && !cfFlag(opts, "local");
+}
+
+// ARGS are dev, -- and the options cfDevValue names, each with a value that is not an
+// option its server could read instead, such as -r.
+function cfDevArgs(args: string[]): boolean {
+  let dev = false;
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i].split("=")[0];
+    if (args[i] === "dev" && !dev) dev = true;
+    else if (cfDevValue.has(flag)) {
+      const value = flag === args[i] ? args[++i] : args[i].slice(flag.length + 1);
+      if ((value ?? "-").startsWith("-")) return false;
+    } else if (args[i] !== "--") return false;
+  }
+  return dev;
+}
+
+// OPTS turn cf's boolean NAME on: --NAME is there with no true or false after it, and no
+// other word sets it (yargs reads --NAME=x, --no-NAME, its camelCase, and SHORT, its alias,
+// alone, in a group such as -qh or with a value such as -h=false).
+function cfFlag(opts: string[], name: string, short?: string): boolean {
+  const exact = `--${name}`;
+  const key = optionKey(exact);
+  const sets = (word: string) =>
+    word.startsWith("--")
+      ? optionKey(word) === key
+      : short !== undefined && word.startsWith("-") && word.split("=")[0].includes(short);
+  return (
+    opts.includes(exact) &&
+    opts.every((word, i) =>
+      word === exact ? !/^(true|false|yes|no|on|off|0|1)$/i.test(opts[i + 1] ?? "") : !sets(word),
+    )
+  );
+}
+
+// WORDS changes production or reads its secrets: wrangler or cf acting on Cloudflare, a script
 // run with --remote, or a script its own repo lists in production_scripts. A script is a
 // file named like one, or one named by its path; a program found on PATH is not.
 function decideProduction(words: string[], input: GuardInput): GuardDecision {
@@ -3678,6 +3782,11 @@ function decideProduction(words: string[], input: GuardInput): GuardDecision {
   // npx wrangler@4 runs wrangler.
   if (basename(program).replace(/@[^@]*$/, "") === "wrangler" && wranglerWrites(args, input.hiddenArgs))
     return asks("a wrangler deploy, delete, secret or --remote command");
+  // cf installs itself as cloudflare too.
+  if (["cf", "cloudflare"].includes(basename(program).replace(/@[^@]*$/, "")) && cfWrites(args, input.hiddenArgs))
+    return asks(
+      "a cf command that acts on Cloudflare: all but a build, dev, a listed read, --help, --dry-run and --local",
+    );
   if (!input.startedFile && !program.includes("/") && !scriptFile.test(program)) return allow;
   // /usr/bin/git ... --remote is a program, not a script; bash /srv/deploy's is a file.
   const script = input.startedFile || scriptFile.test(program) || !isAbsolute(program);

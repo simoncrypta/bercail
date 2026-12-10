@@ -244,9 +244,15 @@ assert_no_writes() {
   [[ "$(arg "$close" --comment)" == "Every lookup worked in https://github.test/o/r/actions/runs/42." ]] || fail "comment: $close"
 }
 
-@test "the Workers compatibility date is the one the locked workerd supports, read with no network" {
-  printf '{"packages": {"node_modules/workerd": {"version": "1.20261118.1"}}}\n' >"$REPO/package-lock.json"
-  manifest "$(entry workers-compatibility-date workerd:package-lock.json 2026-07-01)"
+# lib/deps.json's own entry for TOOL, with known set to KNOWN.
+real_entry() {
+  jq -c --arg name "$1" --arg known "$2" '.[] | select(.name == $name) | .known = $known' "$ROOT/lib/deps.json"
+}
+
+@test "the Workers compatibility date is the one the site's locked workerd supports, read with no network" {
+  mkdir "$REPO/site"
+  printf '{"packages": {"node_modules/workerd": {"version": "1.20261118.1"}}}\n' >"$REPO/site/package-lock.json"
+  manifest "$(real_entry workers-compatibility-date 2026-07-01)"
   track check
   [[ "$rc" -eq 0 ]] || fail "rc $rc: $out"
   [[ ! -e "$STATE/curl.jsonl" && -z "$(gh_calls "api repos")" ]] || fail "looked up: $(cat "$STATE"/*.jsonl)"
@@ -287,15 +293,15 @@ assert_no_writes() {
 }
 
 @test "an npm release comes from the registry, with its publish time" {
-  manifest "$(entry wrangler npm:wrangler 4.107.0)"
-  # 4.162.0 came out 2026-11-13T17:04:39Z.
-  DEPS_TEST_NOW="$(date -u -d 2026-11-15T12:00:00Z +%s)" track check
+  manifest "$(real_entry cf 0.15.0)"
+  # 1.0.0 came out 2026-12-08T19:07:20Z.
+  DEPS_TEST_NOW="$(date -u -d 2026-12-09T12:00:00Z +%s)" track check
   [[ "$rc" -eq 0 ]] || fail "rc $rc: $out"
   local create
   create="$(gh_calls "issue create")"
-  [[ "$(arg "$create" --title)" == "deps: wrangler 4.162.0" ]] || fail "title: $create"
-  [[ "$(arg "$create" --body)" == *"released 2026-11-13."*"https://www.npmjs.com/package/wrangler/v/4.162.0"* ]] \
-    || fail "date and link: $create"
+  [[ "$(arg "$create" --title)" == "deps: cf 1.0.0" ]] || fail "title: $create"
+  [[ "$(arg "$create" --body)" == *"released 2026-12-08."*"https://www.npmjs.com/package/cf/v/1.0.0"*'`site/package.json:"cf"`'* ]] \
+    || fail "date, link and pin: $create"
   [[ "$(jq -r 'index("--max-time") as $i | .[$i + 1]' "$STATE/curl.jsonl")" == 20 ]] || fail "bounded: $(cat "$STATE/curl.jsonl")"
 }
 

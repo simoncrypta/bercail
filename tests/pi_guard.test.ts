@@ -1226,7 +1226,7 @@ test("a $( or backtick the tokenizer can't close is blocked when it names a refu
     ["x=$(echo \\'; g\\it push origin main)", /main or master/],
   ];
   // Nothing in the text the guard refuses or asks about: it runs, with a warning.
-  const unchecked = ["x=$(cat <<'EOF'\nDon't stop\nEOF\n); echo `date"];
+  const unchecked = ["x=$(cat <<'EOF'\nDon't stop\nEOF\n); echo `date", "echo `x; ls ~/Work/bercail.cf-v1 cf-notes"];
   // A protected file's name, op or basecamp in the unread rest keeps it refused, quoted or not.
   const refused = [
     "echo `x; bercail shep question 'answer' 1 a",
@@ -1239,6 +1239,9 @@ test("a $( or backtick the tokenizer can't close is blocked when it names a refu
     "echo `x; basecamp todos create x",
     "echo `x; sudo true",
     "echo `x; npx wrangler deploy",
+    "echo `x; npx cf deploy",
+    "echo `x; site/node_modules/.bin/cf@1 workers delete w",
+    "echo `x; cloudflare deploy",
     "echo `x; vpx scripts/seed.ts --remote",
   ];
   const got = decideInChild([
@@ -4359,6 +4362,112 @@ test("wrangler asks when it acts on Cloudflare, through any runner; its local st
     "wrangler whoami",
     "npm exec -- vp test",
     "npx vitest run",
+  ])
+    allowed(command, tui);
+});
+
+test("cf asks when it acts on Cloudflare, through any runner; a build, dev, a listed read, --help, --dry-run and --local run unasked", () => {
+  const remote = [
+    "cf deploy",
+    "npx cf deploy --prebuilt",
+    "npx cf@1 deploy",
+    "node_modules/.bin/cf deploy --prebuilt",
+    "site/node_modules/.bin/cloudflare deploy",
+    "pnpm exec cf deploy",
+    "bunx cf deploy",
+    "op run --env-file=.env -- npx cf deploy",
+    "env CLOUDFLARE_API_TOKEN=x npx cf deploy",
+    "cf --mode production deploy",
+    "cf previews deploy",
+    "cf workers versions create",
+    "cf workers triggers deploy --prebuilt",
+    "cf workers deployments create --worker w --strategy percentage",
+    "cf workers delete bercail-site",
+    "cf d1 delete 0f3a",
+    "cf dns records create --zone example.com --type A",
+    "cf d1 migrations apply 0f3a",
+    "cf d1 query 0f3a --sql 'DELETE FROM users'",
+    "cf kv keys put --namespace-id ns k v",
+    // Only a listed read runs, by its whole command: a Worker named get is deleted, and
+    // a read off the list (a production value, a tunnel's token) asks.
+    "cf workers delete get",
+    "cf workers delete list --force",
+    "cf kv keys get ns key",
+    "cf tunnels token get t",
+    // Listing D1 migrations creates their table on the account first.
+    "cf d1 migrations list 0f3a",
+    // Secrets ask, a list of them too, as wrangler's do.
+    "echo s3cret | cf workers secrets update --worker w --name API_KEY",
+    "cf workers secrets list --worker w",
+    "cf access token https://app.example.com",
+    "cf auth login",
+    // A dry run, local run or help only as yargs reads it: it takes --dry-run false,
+    // --no-dry-run, --dryRun=false and -h=false, and a shell word the guard cannot read
+    // could be any of them.
+    "cf deploy --dry-run false",
+    "cf deploy --dry-run=false",
+    "cf deploy --dry-run --no-dry-run",
+    "cf deploy --dry-run --dryRun=false",
+    "cf deploy -- --dry-run",
+    "cf deploy --dry-run $X",
+    'cf deploy --dry-run "$X"',
+    "cf deploy --dry-run $(echo false)",
+    "cf deploy --dry-run fals[e]",
+    "cf deploy --help false",
+    "cf deploy --help -h=false",
+    "cf deploy --help -qh false",
+    "cf deploy -h",
+    'cf d1 get "$ID"',
+    "cf kv keys put --namespace-id ns k v --local false",
+    "cf d1 raw 0f3a --sql 'DELETE FROM t' --no-local --local",
+    // cf dev passes its words on to its server; --remote reaches the account from any command.
+    "cf dev --remote",
+    "cf dev -- --remote",
+    "npx cf dev -- -r",
+    "cf dev --port -r",
+    "cf dev --port=-r",
+    "cf dev --persist-to .state",
+    "cf workers list --temporary-account",
+    "cf build --temporaryAccount",
+    "npm exec cf deploy --dry-run",
+    "echo false | xargs cf deploy --dry-run",
+    "X=false; npx cf deploy --dry-run $X",
+    "export npm_config_script_shell=/bin/echo; npx cf deploy --dry-run",
+    'sh -c "cf deploy --dry-run $(true)"',
+    "cf $CMD list",
+  ];
+  for (const command of remote) {
+    const got = decision(command, tui);
+    assertEqual(got.action, "ask", `${command} → ${JSON.stringify(got)}`);
+    assertMatch(got.reason ?? "", /a cf command that acts on Cloudflare/, command);
+    blocked(command, headless, /headless run does not change production/);
+  }
+  for (const command of [
+    "cf build",
+    "cd site && npx cf build",
+    "npx cf dev --port 8799 --ip 127.0.0.1",
+    "cf dev -- --port=8799",
+    "cf deploy --dry-run",
+    "npx cf deploy --prebuilt --dry-run",
+    "site/node_modules/.bin/cloudflare deploy --prebuilt --dry-run",
+    "cf previews deploy --dry-run",
+    "cf workers versions create --prebuilt --dry-run",
+    "cf workers triggers deploy --dry-run",
+    "cf d1 create --name db --dry-run",
+    "cf deploy --help",
+    "cf --version",
+    "cf migrate --wrangler-config site/wrangler.jsonc --dry-run",
+    "cf workers types",
+    'cf cli search "create D1 database"',
+    "cf schema d1 create",
+    "cf auth whoami",
+    "cf workers list",
+    "cf workers get bercail-site",
+    "cf workers get delete",
+    "cf --zone example.com dns records list",
+    "cf d1 raw 0f3a --sql 'SELECT * FROM t' --local",
+    "cf kv keys put --namespace-id ns k v --local --persist-to .state",
+    "cf d1 migrations list 0f3a --local",
   ])
     allowed(command, tui);
 });

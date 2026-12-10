@@ -61,7 +61,15 @@ export default defineConfig({
     // The Herdr mods get their own pass (tests/lint.sh): the jsconfig.json that
     // `herdr-app check` writes beside a mod would type-check it here and not in CI.
     // Entire's generated Pi extension is overwritten on each install, so it is not ours to lint.
-    ignorePatterns: ["bercail/mods/**", ".pi/extensions/entire/**", ...UPSTREAM_COPIES],
+    // The site's cf configs import cf and wrangler from site/'s own package, which CI's lint does
+    // not install; cf build checks them.
+    ignorePatterns: [
+      "bercail/mods/**",
+      ".pi/extensions/entire/**",
+      "site/cloudflare.config.ts",
+      "site/wrangler.config.ts",
+      ...UPSTREAM_COPIES,
+    ],
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: { "vite-plus/prefer-vite-plus-imports": "error" },
     // The compiled bercail asks src/platform/ for anything that differs by OS.

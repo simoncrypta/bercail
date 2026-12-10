@@ -83,8 +83,8 @@ lookup_node() {
     'first(.[] | select(.version | startswith($m))) | {tag: .version, published: .date, url: "https://nodejs.org/en/blog/release/\(.version)"}'
 }
 
-# The compatibility date wrangler targets with the workerd in lockfile $1: the
-# date in its version (1.20261118.1 is 2026-11-18). No network.
+# The newest compatibility date the workerd in lockfile $1 supports: the date in
+# its version (1.20261118.1 is 2026-11-18). No network.
 lookup_workerd() {
   local version
   version="$(jq -r '.packages["node_modules/workerd"].version // empty' "$ROOT/$1")" || return

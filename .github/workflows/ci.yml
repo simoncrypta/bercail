@@ -135,9 +135,16 @@ jobs:
         with:
           node-version: 26
           cache: npm
-      - run: npm ci
+          cache-dependency-path: |
+            package-lock.json
+            site/package-lock.json
+      # site/ is the Worker's own package: cf builds it with the wrangler installed there.
+      - run: npm ci && npm ci --prefix site
+      # Built once, without the token; the deploy uploads this build.
+      - run: npm run build:site
       - name: Deploy bercail.dev
         env:
+          CF_SEND_TELEMETRY: 'false'
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
@@ -147,4 +154,4 @@ jobs:
             exit 0
           fi
           export CLOUDFLARE_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-0911918246a46bfced4610f39e6b7eb5}"
-          npm run deploy
+          npm --prefix site run deploy
