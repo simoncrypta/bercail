@@ -1,5 +1,5 @@
 // The shared fixture of the tests/shep_question_cli*.test.ts files: question-cli.ts
-// run in a temp HOME with stand-ins for hc, bd and bercail, a git checkout of its own,
+// run in a temp HOME with stand-ins for hc, herdr-app, bd and bercail, a git checkout of its own,
 // and the helpers its tests share. Importing it registers the beforeEach that builds
 // them and the afterEach that removes them, for the importing file's tests.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -119,6 +119,8 @@ beforeEach(() => {
       mode: 0o755,
     });
   fake("hc", `test "$1 $2 $3" = 'get t9 --json' || exit 2\n/bin/cat '${dir}/terminal.json'`);
+  // No Herdr window: a card's space keeps no name.
+  fake("herdr-app", "exit 1");
   fake(
     "bd",
     `test "$PWD" = '${repo}' || exit 2\ntest "$1 $2 $3" = 'show app-1 --json' || exit 2\n/bin/cat '${dir}/issue.json'`,

@@ -4,16 +4,31 @@
 // Scratch and the temp dir are under that HOME too, never the real ones.
 // No GIT_* variable either, and git stops at the temp dir: an inherited GIT_DIR
 // sent fixtures' writes to the repo it named (bercail-m94t).
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+// hc and herdr-app on PATH are stand-ins that fail, and so does the test that ran
+// one: a real hc in this HOME starts a herdr-core that outlives the run
+// (bercail-r1uj). A test that needs one sets HC_BIN or HERDR_APP_BIN to its own.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll } from "vite-plus/test";
+import { afterAll, afterEach } from "vite-plus/test";
 
 for (const key of Object.keys(process.env)) {
   if (/^(HC|HERDR|BERCAIL|BEADS|BD|HANDOFF|GIT)_/.test(key) || key === "BASH_ENV") delete process.env[key];
 }
 const home = mkdtempSync(join(tmpdir(), "bercail-vitest-"));
 mkdirSync(join(home, "run"), { mode: 0o700 });
+const escaped = join(home, "escaped");
+mkdirSync(join(home, "bin"));
+for (const [tool, env] of [
+  ["hc", "HC_BIN"],
+  ["herdr-app", "HERDR_APP_BIN"],
+])
+  writeFileSync(
+    join(home, "bin", tool!),
+    `#!/bin/sh\nprintf '${tool} %s\\n' "$*" >> "\${0%/*}/../escaped"\n` +
+      `echo "tests/setup.ts: ${tool} $*: a test must not reach the real ${tool}; set ${env} to a stand-in" >&2\nexit 127\n`,
+    { mode: 0o755 },
+  );
 Object.assign(process.env, {
   TZ: "UTC",
   GIT_CEILING_DIRECTORIES: tmpdir(),
@@ -25,8 +40,22 @@ Object.assign(process.env, {
   XDG_RUNTIME_DIR: join(home, "run"),
   BERCAIL_SCRATCH_ROOT: join(home, "scratch"),
   BERCAIL_TMP_ROOT: join(home, "system-tmp"),
+  PATH: `${join(home, "bin")}:${process.env.PATH}`,
 });
 
+// After each test, and once more for the file's own afterAll hooks.
+const noEscape = () => {
+  if (!existsSync(escaped)) return;
+  const calls = readFileSync(escaped, "utf8").trim();
+  rmSync(escaped);
+  throw new Error(`a test ran hc or herdr-app from PATH, not a stand-in:\n${calls}`);
+};
+afterEach(noEscape);
+
 afterAll(() => {
-  rmSync(home, { recursive: true, force: true });
+  try {
+    noEscape();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

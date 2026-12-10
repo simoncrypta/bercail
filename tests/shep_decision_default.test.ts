@@ -258,6 +258,10 @@ test("a land card waits on the person like any card: listed, by its space, until
     mode: 0o755,
   });
   vi.stubEnv("HERDR_APP_BIN", join(dir, "herdr-app"));
+  // Ship it starts the land worker through hc: a stand-in that logs the start.
+  const started = join(dir, "hc-runs");
+  writeFileSync(join(dir, "hc"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${started}'\n`, { mode: 0o755 });
+  vi.stubEnv("HC_BIN", join(dir, "hc"));
   const spec: QuestionSpec = {
     kind: "land",
     prompt: "Land the login fix?",
@@ -299,6 +303,7 @@ test("a land card waits on the person like any card: listed, by its space, until
     "Decisions:\n- Login_App: Land the login fix?",
   );
   expect(await pick(state, "ship", token, "Ship it", "panel picker")).toMatchObject({ accepted: true });
+  expect(readFileSync(started, "utf8")).toMatch(/^run --bg --name land-q1-1 .* land run Q1@1\n$/);
   // Its chain waits on no one: it is listed apart, with how far it got.
   expect(await decisions(new QuestionStore(state).snapshot(), state)).toBe(
     "Decisions:\n- nothing\nLanding:\n- app-1: Land the login fix? · picked; waiting for its worker",
