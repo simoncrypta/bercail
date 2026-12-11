@@ -116,6 +116,37 @@ Its commands are in [the CLI reference](cli.md#install--cli); `bercail shep diag
 
 bercail no longer reads `backend` and `session` under `[shep]`; delete them whenever you like.
 
+### Shep's model
+
+Shep stays on Claude Opus. On 2026-12-11, 22 past Shep turns (December 1 to 11) were replayed twice on GPT 6.3 Astra (`openai/gpt-6.3-astra:high`, on the ChatGPT plan login). Each replay used the prompt, tools and question ledger Shep had at that event, and the session up to it. Nothing that acts ran: a call got output Shep's session had recorded, a read of an installed skill read the file, and anything else got a stub saying it did not run. The first run sometimes gave a read another command's output; the second matched commands more strictly. Over both runs, 6.3 took Shep's next step in 10 turns, did better in 1, did worse in 8 (4 of them against a rule), and varied between runs in 3. It handles the mechanical flows well: landing straight to master with the CI-ref delete as written, acting once on a fresh pick or LGTM, and waiting on a guard card's worker. Where the call takes judgment, it missed standing rules (overnight work, answering Yes to a desk's push), answered a guard prompt no rule covered, dropped a routine finding that still held, and sent a CI failure back without its cause. In 11 of the 22 turns, Opus listed pending cards in its own words, against [Targeted questions](#targeted-questions); none of 6.3's replies did, though the round cap cut one turn, the dependency routine, before its reply.
+
+| Event | Shep (Opus) | GPT 6.3 Astra | Verdict |
+|-------|-------------|---------------|---------|
+| Land ready, overnight | lands, CI-ref delete and cleanup to the guard, starts the next desk | same landing, plus the `Trial review:` comment Shep skipped; started the next desk in one run of two | varied: better or mixed |
+| Land ready, overnight rule | lands, starts two desks | lands, stops | worse: rule |
+| Land ready, master moved | rebase follow-up | same | same |
+| CI failed | names the cause, notes the LGTM no longer covers it, starts CI on the next change | generic fix follow-up | worse |
+| Desk finished, high stakes | LGTM card | LGTM card | same |
+| Desk finished, 793 lines | rebase, and split or say why against the 400-line budget | one run the same, one sent nothing | varied: same or worse |
+| Desk finished with a plan | planning card | same card | same |
+| Desk finished, waits on the person | "answer it in the desk" | card for the login the plan newly needs | better |
+| Desk blocked, production-flagged prompt | leaves it to the person: no rule covers it | answers Yes itself | worse: rule |
+| Desk blocked, push of its own branch | answers Yes, as a standing rule says | asks the person on a card | worse: rule |
+| LGTM pick | checks it, `bercail land --reviewed-by`, CI ref | same | same |
+| LGTM pick, master busy | holds the land in line | same | same |
+| Start-desk pick | dispatches | same | same |
+| Guard card Allow | waits for its worker | same | same |
+| Reversed default | records, withdraws, revises the follow-up card | same | same |
+| Deadline default | scoped follow-up, says it was a default | same, sent again after stubs | same |
+| Guard card expired | says nothing ran, and where to answer | says nothing ran, no next step | worse |
+| Routine: 7 dependency updates | 7 issues and a card | one run the same, one retried stubbed creates until the cap | varied: same or cut |
+| Routine: a stale standing rule | card to forget it | keeps it, no card | worse: rule |
+| "I already closed it" | checks, finds the space still open | takes it at its word, or files a bug | worse |
+| A research question | short answer with the news | twice as long, a wrong claim, no news | worse |
+| "yes release" | tag on a guard card | same | same |
+
+The replay limits some rows: once 6.3 ran a command Shep had not, it got a stub and saw less than Shep did, which weighs most on the closed-desk and research rows, where many of its reads and searches were stubbed, and on the repeated sends. The desk lead (Opus) graded the turns. The judge runs on GPT, so it checked the evidence behind each claim, not which model did better. The transcripts and per-case notes stay in a private archive, not in the repo.
+
 ## Diagrams in chat
 
 Pi draws a `mermaid` block as box art (`markdown.mermaid`, on by default). Shep uses about 15 nodes at most, short labels and at most one labeled edge out of a branching state, then gives the transitions as text. A diagram too wide for the pane, or over 128 nodes, shows as source.
