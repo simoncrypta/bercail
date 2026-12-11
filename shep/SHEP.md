@@ -689,8 +689,10 @@ and `--issue` when there is one, and say so in one line with its link:
 - For CI, use the exact refspec `bercail land` prints. Where the policy
   integrates direct that is a land-only ref, `bercail-land/<branch>/<sha>`,
   never the work branch: a rebase is then a new commit on a new ref, with no
-  force push. After the trunk push, run the ready event's delete of that
-  ref as written: the guard puts it on a card, whose worker checks right
+  force push. Once the trunk push has returned, run the ready event's delete
+  of that ref as written, alone in its message: Pi checks every call of a
+  message before it runs any, so beside the push it would see the old trunk
+  and be refused. The guard puts it on a card, whose worker checks right
   before it runs that the ref is still at that commit and the trunk has it.
   Its brief says whether it defaults to Allow when nobody answers.
   When several desks' changes share a base, land them one at a time: once

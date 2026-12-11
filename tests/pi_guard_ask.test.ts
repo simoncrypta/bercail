@@ -1919,6 +1919,44 @@ test("Shep's session never waits on a guard confirm: every ask is handed off or 
   }
 });
 
+// bercail-lgrx: Shep sent a ready event's trunk push and its CI-ref delete in one message.
+// Pi checks every call of a message before it runs any, so the delete read the old trunk.
+test("a CI-ref delete beside its trunk push is refused before any read; sent alone after the push, it goes to its card", async () => {
+  const shep = session("shep", (args) => {
+    markStart(args.at(-1)!, "started");
+    return { code: 0 };
+  });
+  git("push", "-q", "origin", "main");
+  execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  git("commit", "-q", "--allow-empty", "-m", "landed");
+  const sha = git("rev-parse", "HEAD");
+  const ref = `refs/heads/bercail-land/feature/${sha}`;
+  git("push", "-q", "origin", `${sha}:${ref}`);
+  const trunkPush = `git -C ${repo} push origin ${sha}:main`;
+  expect(await shep.bash(landDelete(ref, sha), { siblings: [trunkPush] })).toStrictEqual({
+    block: true,
+    reason: expect.stringMatching(
+      /^A delete of landed CI refs goes alone in its message: .* once the trunk push has returned\.$/,
+    ),
+  });
+  expect(existsSync(asks())).toBe(false);
+  // A git variable in Shep's environment, another reason it is not alone, changes neither way.
+  vi.stubEnv("GIT_CONFIG", "/dev/null");
+  expect((await shep.bash(landDelete(ref, sha), { siblings: ["pwd"] }))?.reason).toMatch(/^A delete of landed CI/);
+  expect((await shep.bash(landDelete(ref, sha)))?.reason).not.toMatch(/^A delete of landed CI/);
+  vi.stubEnv("GIT_CONFIG", undefined);
+  // Pi runs the push; the delete, sent next on its own, reads the trunk that push moved.
+  git("push", "-q", "origin", `${sha}:main`);
+  expect(await shep.bash(landDelete(ref, sha))).toMatchObject({
+    block: true,
+    reason: expect.stringMatching(/^Handed off, not run: .*delete of/),
+  });
+  const [name] = readdirSync(asks()).filter((n) => n.endsWith(".json"));
+  expect(JSON.parse(readFileSync(join(asks(), name), "utf8"))).toMatchObject({
+    facts: { kind: "push", dir: repo, url: origin, deletes: [{ ref, old: sha }] },
+  });
+});
+
 test("Shep's bercail job merge goes to a card as a trail merge; its supersede runs with a warning", async () => {
   const shep = session("shep", (args) => {
     markStart(args.at(-1)!, "started");

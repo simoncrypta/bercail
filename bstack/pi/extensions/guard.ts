@@ -117,6 +117,8 @@ export type GuardInput = {
   hiddenArgs?: boolean;
   /** The only tool call its assistant message made, so no other call of the session runs beside it. */
   alone?: boolean;
+  /** Other tool calls share its assistant message: Pi checks them all before it runs any. */
+  beside?: boolean;
   /** A desk's worktree and the branch its handoff record names, when that is not the trunk.
    * mapped: git config may send a refspec with no :dst to another branch. */
   deskBranch?: { path: string; branch: string; mapped: boolean };
@@ -152,6 +154,8 @@ const leaseAsk = ({ remote, spec, lease }: Restack) =>
   `Allow this force-with-lease push to ${remote}: ${spec.split(":")[0]} as ${lease.ref}, replacing ${lease.old}? It fails if ${lease.ref} there is no longer ${lease.old}. No keeps it local for the person.`;
 const landDeleteAsk = ({ remote, deletes }: LandDeletes) =>
   `Allow this delete on ${remote} of ${deletes.map((d) => `${d.ref} at ${d.old}`).join(", ")}? Each fails if its ref there is no longer that commit. No keeps them for the person.`;
+const landDeleteBeside =
+  "A delete of landed CI refs goes alone in its message: Pi checks every call of a message before it runs any, so the guard would read the trunk before a push beside it lands. Send it again, alone, once the trunk push has returned.";
 const mirror = "git push --mirror is blocked.";
 const deleteMain = "Deleting main or master is blocked.";
 const noVerify = "Skipping git hooks with --no-verify is blocked. Run the command so the hooks run.";
@@ -3007,9 +3011,10 @@ function pushPolicy(args: string[], dir: string | undefined, input: GuardInput, 
   // guard card that pins it (pinLease). Inside another command it is any other force push.
   const restack = input.role === "shep" && input.sole ? restackOf(args) : undefined;
   if (restack) return isMainRef(restack.lease.ref) ? block(leaseToMain) : askOr(input, leaseAsk(restack), force);
-  // A delete of landed CI refs asks the same way, and goes to a card that pins each (pinLandDeletes).
+  // A delete of landed CI refs asks the same way, and goes to a card that pins each
+  // (pinLandDeletes); only as the one call of its message (bercail-lgrx).
   const landed = input.role === "shep" && input.sole ? landDeletesOf(args) : undefined;
-  if (landed) return askOr(input, landDeleteAsk(landed), force);
+  if (landed) return input.beside ? block(landDeleteBeside) : askOr(input, landDeleteAsk(landed), force);
   const facts = pushFacts(args);
   if (facts.force) return forceFor(input);
   if (facts.plus) return block(plusRef);
@@ -6651,6 +6656,8 @@ export default function (pi: ExtensionAPI) {
       return { block: true, reason };
     }
     const command = event.toolName === "bash" ? String(input.command ?? "") : undefined;
+    // Read before whyNotAlone drops the message, whatever reason it gives.
+    const beside = (messages.get(event.toolCallId)?.length ?? 0) > 1;
     const { why: notAlone, siblings } = whyNotAlone(event, messages);
     const json = await startJson(ctx.cwd);
     const desk = process.env.HC_TERMINAL_ID;
@@ -6681,6 +6688,7 @@ export default function (pi: ExtensionAPI) {
       },
       tmpdir: process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp" ? process.env.TMPDIR : undefined,
       alone: notAlone === undefined,
+      beside,
       ...(deskBranch ? { deskBranch } : {}),
       ...(scratchPush ? { scratchPush } : {}),
     };

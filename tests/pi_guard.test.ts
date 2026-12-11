@@ -2108,6 +2108,14 @@ test("Shep's leased delete of landed CI refs asks, whatever the policy; any othe
   // Background Shep, desks and autopilot keep the block, as does Shep with no one to ask.
   for (const input of [{ ...shep, role: "shep-bg" }, tui, auto, { ...shep, hasUI: false }])
     blocked(one, input, /Force-push/);
+  // Beside another call, such as the trunk push it follows, it would be checked before that runs.
+  blocked(one, { ...shep, alone: false, beside: true }, /goes alone in its message/);
+  // Not alone for another reason (a GIT_DIR, no message seen), or a card's worker deciding it: it asks.
+  for (const input of [
+    { ...shep, alone: false },
+    { ...shep, alone: undefined },
+  ])
+    assertDeepEqual(decideBash(one, input).action, "ask");
   for (const command of [
     `cd /work && ${one}`,
     `git status && ${one}`,

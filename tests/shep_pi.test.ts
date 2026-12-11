@@ -90,10 +90,10 @@ describe("only the text, the event id and ids reach the model", () => {
     });
     const line = eventLine(ready({}))!;
     expect(line).toContain(
-      ` Delete it as written, which goes to a guard card: git -C ${dir} push --force-with-lease=${ref}:${sha} origin :${ref} [event `,
+      ` Once the trunk push has returned, delete it as written, alone in its message, which goes to a guard card: git -C ${dir} push --force-with-lease=${ref}:${sha} origin :${ref} [event `,
     );
     // The text keeps its cap.
-    expect(line.indexOf(" Delete it as written")).toBeLessThanOrEqual(2 + 300);
+    expect(line.indexOf(" Once the trunk push has returned")).toBeLessThanOrEqual(2 + 300);
     const refused =
       " Its checkout or CI ref is not one the guard's delete can name as bare words, so leave the ref for the person.";
     for (const bad of [

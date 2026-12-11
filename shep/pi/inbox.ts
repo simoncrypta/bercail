@@ -357,7 +357,7 @@ function landDelete(ev: any): string {
     /^refs\/heads\/bercail-land\/[\w./-]+$/.test(d.ref);
   if (!fits)
     return " Its checkout or CI ref is not one the guard's delete can name as bare words, so leave the ref for the person.";
-  return ` Delete it as written, which goes to a guard card: git -C ${d.dir} push --force-with-lease=${d.ref}:${d.old} origin :${d.ref}`;
+  return ` Once the trunk push has returned, delete it as written, alone in its message, which goes to a guard card: git -C ${d.dir} push --force-with-lease=${d.ref}:${d.old} origin :${d.ref}`;
 }
 
 // Only follower text and routing facts, never desk-authored titles or summaries.
