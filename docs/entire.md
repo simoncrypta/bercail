@@ -159,8 +159,8 @@ tokens.
 On top of the repo's policy, for every role:
 
 - **Read:** status, why, search, `checkpoint list|explain` (not
-  `--generate`), `trail show|list|help`, the findings list,
-  `trail comment list|show`, `trail attachment list`, `brain memories
+  `--generate`), `session list|info|current|tokens|intents`,
+  `trail show|list|help`, the findings list, `trail comment list|show`, `trail attachment list`, `brain memories
   list|tree`, `agent-help` alone or with a name entire, Brain or Graph has
   (another name may run an `entire-<name>` plugin from PATH, so it is not a read),
   and the leaves of your commands that only read:
@@ -214,7 +214,8 @@ On top of the repo's policy, for every role:
   autopilot, headless runs, and background Shep.
 - **A new repository or grant:** `entire repo create <name> --project <project>
   --visibility public|private [--json]` and `entire repo grant add
-  /et/<project>/<repo> <provider>:<handle> --role reader|writer|admin [--json]`
+  et/<project>/<repo> <provider>:<handle> --role reader|writer|admin [--json]`
+  (or `/et/<project>/<repo>`, as entire before 0.13.7 writes it)
   ask you, whatever the policy: Shep's go to a guard card that shows those
   words and never defaults, a desk's to its dialog. Any other shape is
   blocked, so nothing is left to a default or a wizard: a visibility, project

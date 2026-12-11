@@ -2865,6 +2865,8 @@ for (const command of [
   "entire checkpoint explain 01M7BPKH122DK761RTTN58R0Z0",
   "entire cp list",
   "entire session current",
+  // entire 0.13.7: what the repo's active sessions say they work on.
+  "entire session intents --json",
   "entire auth status",
   "entire agent-help trail",
   "entire repo view /gh/o/r",
@@ -3147,6 +3149,11 @@ for (const [command, question] of [
     "entire repo grant add /et/lesentiel/lesentiel-design github:alice --role admin",
     "Give github:alice admin access to the Entire repository /et/lesentiel/lesentiel-design? An account outside its org with no grant on the repo or its project is invited instead, with no access until it accepts.",
   ],
+  // entire 0.13.7's help names a repo without the leading slash.
+  [
+    "entire repo grant add et/lesentiel/lesentiel-design github:alice --role reader",
+    "Give github:alice reader access to the Entire repository et/lesentiel/lesentiel-design? An account outside its org with no grant on the repo or its project is invited instead, with no access until it accepts.",
+  ],
 ] as const) {
   test(`an Entire repo create or grant asks the person, naming what it does: ${command}`, () => {
     for (const role of ["shep", "desk"] as const) {
@@ -3261,6 +3268,8 @@ test("a trail link of a named branch follows the push rule for that branch, with
 test("entire trail writes are like gh pr edit; unknown commands ask", () => {
   for (const command of [
     "entire trail update --body x",
+    // entire 0.13.7's --intent takes its value: a narrative that says merge is no merge.
+    "entire trail update 3 --intent merge",
     "entire trail ready",
     "entire trail finding reply 1 --body x",
     "entire trail finding resolve 2",

@@ -1685,6 +1685,12 @@ test.each([
     true,
   ],
   ["a push to a private Entire origin", push(entireUrl), world(entireUrl, viewed("/et/acme/app", true)), true],
+  [
+    "a push to a private Entire origin, named as entire 0.13.7 names it",
+    push(entireUrl),
+    world(entireUrl, viewed("et/acme/app", true)),
+    true,
+  ],
   ["a push to an origin on this machine", push("/srv/app.git"), world("/srv/app.git"), true],
   [
     "a trail merge in its own private Entire repo",

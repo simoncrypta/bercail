@@ -234,7 +234,7 @@ const entirePerson =
 const repoHeadless =
   "A headless run does not create Entire repositories or grant access to them. Put what you need in your report, and Shep asks the person on a card.";
 const repoShapes =
-  "entire repo create <name> --project <project> --visibility public|private [--json], or entire repo grant add /et/<project>/<repo> <provider>:<handle> --role reader|writer|admin [--json]";
+  "entire repo create <name> --project <project> --visibility public|private [--json], or entire repo grant add et/<project>/<repo> <provider>:<handle> --role reader|writer|admin [--json]";
 const repoHelpNote = `This only printed entire repo's help. A repo create or grant goes to the person's Allow, Shep's on a guard card, only as ${repoShapes}.`;
 const repoShape = `A repo create or grant goes to the person's Allow only as ${repoShapes}, so the question shows all it does. Any other shape is the person's to run.`;
 const entireDestroy =
@@ -1764,7 +1764,7 @@ type BrainKind = "refresh" | "remember" | "spend" | "setup";
 // entire's flags that take a value, so the value is not read as a subcommand.
 const entireValueFlags = new Set(
   [
-    "--context --project --repo --branch --base --body --title --type --status --priority --assignee",
+    "--context --project --repo --branch --base --body --intent --title --type --status --priority --assignee",
     "--add-assignee --remove-assignee --branch-action --idempotency-key --trail --severity --cursor",
     "--limit -n --freshness --message -m --session --commit --checkpoint -c --line --from --cluster",
     "--agent --model",
@@ -2006,7 +2006,7 @@ function entireKind(words: string[], hidden = false): EntireKind | undefined {
     return sub === "push" ? "push" : sub === "delete" ? "destroy" : "ask";
   }
   if (cmd === "session") {
-    if (among(sub, "list info current tokens")) return "read";
+    if (among(sub, "list info current tokens intents")) return "read";
     const force = flag("--force") || words.some((w) => shortCluster(w)?.split("=")[0].includes("f"));
     return among(sub, "attach resume") && force ? "destroy" : "ask";
   }
@@ -2030,13 +2030,14 @@ function entireKind(words: string[], hidden = false): EntireKind | undefined {
 // entire repo create and repo grant add in the one shape whose words name all they do
 // (bercail-1uzz): the name, project and visibility, or the repo, user and role, each
 // written out, so none is a default the card does not show, and no wizard opens. From
-// entire 0.13.5, team:<name> grants a whole team: that stays the person's.
+// entire 0.13.5, team:<name> grants a whole team: that stays the person's. The repo is
+// et/<project>/<repo> from 0.13.7, and /et/<project>/<repo> before; both take either.
 const repoWord = /^\w[\w.-]*$/;
 const repoForms: [verb: string[], args: RegExp[], flags: Record<string, RegExp>][] = [
   [["create"], [repoWord], { "--project": repoWord, "--visibility": /^(public|private)$/ }],
   [
     ["grant", "add"],
-    [/^\/et\/\w[\w.-]*\/\w[\w.-]*$/, /^(?!team:)[a-z]+:\w[\w.-]*$/],
+    [/^\/?et\/\w[\w.-]*\/\w[\w.-]*$/, /^(?!team:)[a-z]+:\w[\w.-]*$/],
     { "--role": /^(reader|writer|admin)$/ },
   ],
 ];
@@ -6144,8 +6145,9 @@ async function privateRepo(read: Read, url: string, dir: string): Promise<{ what
       return { why: `the GitHub repo ${owner}/${name} is ${String(shown.visibility ?? "unknown").toLowerCase()}` };
     }
     const shown = JSON.parse(await read(process.env.ENTIRE_BIN || "entire", ["repo", "view", url, "--json"], dir));
+    // entire 0.13.7 names it et/<owner>/<name>; older ones put a slash before it.
     if (
-      shown?.repo === `/et/${owner}/${name}` &&
+      [`et/${owner}/${name}`, `/et/${owner}/${name}`].includes(shown?.repo) &&
       shown.private === true &&
       typeof shown.repoId === "string" &&
       shown.repoId

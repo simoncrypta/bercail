@@ -82,9 +82,9 @@
     "source": "github:entireio/cli",
     "min": "0.13.4",
     "why": "0.13.3 keeps capturing a Pi session across /reload, /new and /resume; 0.13.4 stops the pre-push hook panicking in repos with config.worktree.",
-    "known": "0.13.6",
+    "known": "0.13.7",
     "pinned_in": [],
-    "notes": "Nightlies are tagged prerelease. A settings key a newer CLI adds (redaction.drop_images in 0.13.4, redaction.images in 0.13.6) makes older CLIs reject .entire/settings.json: commit one only once the minimum has it."
+    "notes": "Nightlies are tagged prerelease. A settings key a newer CLI adds (redaction.drop_images in 0.13.4, redaction.images in 0.13.6, disable_session_intent in 0.13.7) makes older CLIs reject .entire/settings.json: commit one only once the minimum has it. trail create and update take --intent from 0.13.7; bercail writes --body, its hidden alias, until the minimum has it."
   },
   {
     "name": "entire-brain",
