@@ -1674,9 +1674,12 @@ it("a guard card's timer says whether nobody answering counts as an Allow or a D
       takes(stale, "Deny"),
       takes(stale, "Allow"),
       takes({ ...stale, status: "fresh", guard: { expires: at(9), defaults: true } }, "Allow"),
+      // Past its expiry the ledger refuses Allow, even on a fresh card; Deny stays.
+      takes({ ...stale, status: "fresh" }, "Allow"),
+      takes({ ...stale, status: "fresh" }, "Deny"),
     ],
     "a guard card's Deny and Allow",
-  ).toEqual([true, false, true]);
+  ).toEqual([true, false, true, false, true]);
   // On the panel: Allow on the stale card records nothing, Deny is sent.
   setup({ terminals: [shep], exec: panelExec({ ...PANEL_VIEW, cards: [stale] }) });
   const d = copy("decisions");
@@ -1691,6 +1694,36 @@ it("a guard card's timer says whether nobody answering counts as an Allow or a D
     answers().map((a) => a.choice),
     "Deny on a stale guard card",
   ).toEqual(["Deny"]);
+});
+
+it("a guard or land card's Discuss bar says to answer on the panel card, and its ✕ tooltip says it goes back without answering", async () => {
+  const guard = card("Q1@1", {
+    kind: "guard",
+    options: ["Allow", "Deny"],
+    guard: { expires: "2099-01-01T00:00:00.000Z", defaults: false },
+  });
+  const land = card("Q2@1", { kind: "land", options: ["Ship it", "Not yet"] });
+  setup({ terminals: [shep], exec: panelExec({ ...PANEL_VIEW, cards: [guard, land, card("Q3@1")] }) });
+  copy("decisions");
+  await tick();
+  const bar = (token: any) => {
+    herdr.props = { role: "discuss", token };
+    const b = new Shep();
+    b.init({}, cx);
+    herdr.els.length = 0;
+    b.render(cx);
+    return [
+      texts().find((x: any) => /^(read-only branch|Discuss here)/.test(x)),
+      herdr.els.find((e) => e.id === "discuss-close")?.styles.tooltip?.[0],
+    ];
+  };
+  // Q9@1 left the panel while its dialog stayed open: nothing left to answer.
+  expect([bar("Q1@1"), bar("Q2@1"), bar("Q3@1"), bar("Q9@1")], "bars").toEqual([
+    ["Discuss here · answer on the panel card", "Back, without answering"],
+    ["Discuss here · answer on the panel card", "Back, without answering"],
+    ["read-only branch · /pick answers", "Back, without answering"],
+    ["read-only branch", "Back, without answering"],
+  ]);
 });
 
 it("o or OK records the person's OK on a fresh default only, and a default alone counts in the header", async () => {

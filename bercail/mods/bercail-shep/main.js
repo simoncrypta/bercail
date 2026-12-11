@@ -575,9 +575,12 @@ export function cardWords(card, all = spaces(), backend = S.backend) {
 }
 
 // A card can be answered when the live check found nothing changed and it has choices,
-// until a two-way door's deadline: past it, the door takes Shep's recommendation.
-export const answerable = (card) =>
-  card.status === "fresh" && card.options?.length > 0 && !(card.deadline && Date.parse(card.deadline) <= Date.now());
+// until a two-way door's deadline: past it, the door takes Shep's recommendation. A guard
+// card's deadline is its expiry: past it, the ledger refuses its Allow.
+export const answerable = (card) => {
+  const due = card.guard?.expires ?? card.deadline;
+  return card.status === "fresh" && card.options?.length > 0 && !(due && Date.parse(due) <= Date.now());
+};
 
 // A default the person can OK or reverse: not yet, and the live check found nothing
 // changed since it defaulted.
@@ -1950,7 +1953,8 @@ export default class BercailShep extends View {
     });
   }
 
-  // The Discuss dialog's bar: which question, how to answer, and ✕.
+  // The Discuss dialog's bar: which question, how to answer, and ✕. A card gone from the
+  // panel (answered, defaulted or withdrawn meanwhile) has nothing left to answer.
   discussBar(t) {
     const { token, overlay } = props() ?? {};
     const c = (D.view?.cards ?? []).find((x) => x.token === token);
@@ -1978,11 +1982,15 @@ export default class BercailShep extends View {
           .text_size(11)
           .text_color(t.dim)
           .child(
-            c?.reversed
-              ? "read-only branch · you reversed its default"
-              : c?.defaulted
-                ? "read-only branch · it defaulted; /pick OKs or reverses it, closing tells Shep"
-                : "read-only branch · /pick answers",
+            c?.guard || c?.kind === "land"
+              ? "Discuss here · answer on the panel card"
+              : c?.reversed
+                ? "read-only branch · you reversed its default"
+                : c?.defaulted
+                  ? "read-only branch · it defaulted; /pick OKs or reverses it, closing tells Shep"
+                  : c
+                    ? "read-only branch · /pick answers"
+                    : "read-only branch",
           ),
       )
       .child(
@@ -1993,6 +2001,7 @@ export default class BercailShep extends View {
           .rounded(5)
           .cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Back, without answering")
           .on_click(() => closeOverlay(overlay))
           .child("✕"),
       );
