@@ -448,6 +448,30 @@ test("a push's dry run pushes nothing and runs unasked; read-only roles and an a
   for (const command of ["gt submit", "gh pr create", "git push origin feature"]) asked(command, tui);
 });
 
+// bercail-z9dk: the flag skips Graphite's check that local trunk matches origin, so PRs can
+// go up on a stale base. Any gt command, since an alias can name submit.
+test("gt with --ignore-out-of-sync-trunk is refused on a desk, Shep, autopilot and headless, with the gt sync hint", () => {
+  const desk = { ...tui, alone: true };
+  const shepDesk = { ...desk, role: "shep" };
+  for (const command of [
+    "gt submit --stack --draft --ignore-out-of-sync-trunk",
+    "gt ss --ignore-out-of-sync-trunk",
+    "gt s --ignore-out-of-sync-trunk=true",
+    "gt submit --ignoreOutOfSyncTrunk",
+    "gt submit --dry-run --ignore-out-of-sync-trunk",
+    "bash -c 'gt submit --ignore-out-of-sync-trunk'",
+  ])
+    for (const input of [desk, shepDesk, headless, auto]) blocked(command, input, /Run gt sync/);
+  // Without the flag, the same submit is decided as before.
+  asked("gt submit --stack --draft", desk);
+  asked("gt submit --stack --draft", shepDesk);
+  blocked("gt submit --stack --draft", headless, /headless run stages/);
+  allowed("gt submit --dry-run", desk);
+  asked("gt submit --no-ignore-out-of-sync-trunk", desk);
+  // After --, it is an operand, not the flag.
+  allowed("gt grep -- --ignore-out-of-sync-trunk", desk);
+});
+
 test("parameter expansions cannot preserve alias proof or masquerade as a static help executable", () => {
   for (const command of [
     'cd "${XDG_CONFIG_HOME:=/other}"; cd /work; gt submit --help',

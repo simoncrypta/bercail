@@ -150,6 +150,8 @@ const leaseShape =
 const forceFor = (input: GuardInput) =>
   block(input.role === "autopilot" ? autopilotForce : input.role === "shep" ? leaseShape : force);
 const plusRef = "A refspec starting with + is a force-push. Push the branch without +.";
+const staleTrunk =
+  "gt --ignore-out-of-sync-trunk is blocked: it skips Graphite's check that local trunk matches origin, so pull requests can go up on a stale base. Run gt sync (or fast-forward main to origin) first, then submit without the flag.";
 const leaseToMain = "A force push to main or master is blocked, lease or not.";
 const leaseAsk = ({ remote, spec, lease }: Restack) =>
   `Allow this force-with-lease push to ${remote}: ${spec.split(":")[0]} as ${lease.ref}, replacing ${lease.old}? It fails if ${lease.ref} there is no longer ${lease.old}. No keeps it local for the person.`;
@@ -4175,6 +4177,11 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     const sync = words[0] === "gh" && forgePlain[1] === "repo" && forgePlain[2] === "sync";
     if ((publishing === "push" || sync) && words.some((word) => word === "-f" || word.startsWith("--force")))
       return forceFor(input);
+    // Any gt command, since an alias can name submit; words after -- are operands.
+    const operands = words.indexOf("--");
+    const gtFlags = words[0] !== "gt" ? [] : operands < 0 ? words : words.slice(0, operands);
+    if (gtFlags.some((word) => /^--(ignore-out-of-sync-trunk|ignoreOutOfSyncTrunk)(=|$)/.test(word)))
+      return block(staleTrunk);
     if (publishing) {
       if (hasNoVerify("push", words)) return block(noVerify);
       const via = forgePlain.slice(0, words[0] === "gt" ? 2 : 3).join(" ");
