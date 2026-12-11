@@ -24,7 +24,7 @@ permissions:
 
 # The beads tests need the real bd, pinned; check and the shards both run them.
 env:
-  BD_VERSION: 1.3.4
+  BD_VERSION: 1.4.0
 
 jobs:
   check:

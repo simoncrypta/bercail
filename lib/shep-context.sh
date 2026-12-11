@@ -289,9 +289,9 @@ _shep_main_of() {
 
 # The issue as bd prints it from DIR, one JSON object. Status 1 when bd answers
 # that it has no such issue. Any other failure prints bd's own error and returns
-# bd's status, 2 in place of 1 (124 when it ran out of time). bd fails at once
-# while another bd's maintenance holds the workspace gate: SHEP_BD_TRIES tries,
-# 0.5 s apart.
+# bd's status, 2 in place of 1 (124 when it ran out of time). bd 1.3 fails at
+# once while another bd's maintenance holds the workspace gate: SHEP_BD_TRIES
+# tries, 0.5 s apart. bd 1.4 waits for the gate itself, within SHEP_BD_WAIT.
 _shep_bd_issue() {
   local raw why err rc one tries="$SHEP_BD_TRIES"
   err="$(mktemp)" || return 2

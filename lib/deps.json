@@ -67,9 +67,9 @@
     "source": "github:gastownhall/beads",
     "min": null,
     "why": null,
-    "known": "1.3.4",
+    "known": "1.4.0",
     "pinned_in": [".github/workflows/ci.yml:BD_VERSION"],
-    "notes": "1.4.0 migrates the store one way, and 1.3.x cannot read it after: back up the store, migrate it, and bump BD_VERSION in one job. bd's doctor ranks an rc above the final release.",
+    "notes": "1.4.0 refuses a store 1.3.x made until it is migrated, one way: bd migrate schema, or any command when BD_ALLOW_MIGRATE or BD_ALLOW_REMOTE_MIGRATE is set. That is the person's call, never an agent's, after a backup made with the old bd outside .beads/ (https://github.com/gastownhall/beads/releases/tag/v1.4.0). bercail never upgrades a bd that is there. bd's doctor ranks an rc above the final release.",
     "install": {
       "bin": "bd",
       "linux": "github:gastownhall/beads",
