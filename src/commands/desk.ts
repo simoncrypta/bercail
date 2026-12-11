@@ -688,6 +688,31 @@ const seconds = (name: string, fallback: string) =>
     return Number(given);
   });
 
+// The resume line is written in bash's quoting (printf %q). bash reads it as
+// written. Another shell (zsh, fish, ksh, dash) gets it only when every word is
+// plain ASCII from a set no shell quotes or expands: no space, backslash, quote
+// or $, and no %, ~ or = to start it (fish reads %self as its pid, zsh =cmd as a
+// path). A deliberately narrow gate: a word such as café, which every shell
+// passes as it is, still keeps the line from that shell.
+const PLAIN = /^[A-Za-z0-9_/.,:@+-][A-Za-z0-9_/.,:@+=%~-]*$/;
+const plainWords = (line: string) =>
+  line
+    .split(" && ")
+    .flatMap((part) => part.split(" "))
+    .every((word) => PLAIN.test(word));
+// The program ARGV starts, by its file's name: -bash, a login bash, is bash.
+const program = (argv: unknown) =>
+  Array.isArray(argv) && typeof argv[0] === "string" ? (argv[0].replace(/^-/, "").split("/").at(-1) ?? "") : "";
+// A foreground bash, by both its name and its argv.
+const isBash = (terminal: unknown) => {
+  const fg = at(terminal, "foreground");
+  return at(fg, "name") === "bash" && program(at(fg, "argv")) === "bash";
+};
+const shellReads = (line: string, terminal: unknown) => isBash(terminal) || plainWords(line);
+// Why a line that is not all plain words is not typed into SHELL.
+const notPlain = (shell: string) =>
+  `its shell (${shell === "" ? "unknown" : shell}) is not bash, and its resume line is not all plain ASCII words`;
+
 // hc send ADDRESS LINE, killed with its group past WAIT seconds, hc's stderr
 // shown: whether it typed the line.
 const hcSend = (address: string, line: string, wait: number) =>
@@ -839,6 +864,15 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
     if (Buffer.byteLength(command) >= ARG_MAX) {
       return yield* die(`${name} is not restarted: its resume line is too long to type; restart it by hand`);
     }
+    // The shell hc gives back once the Pi ends is the one it started the
+    // terminal with: a line it would read otherwise is refused before the kill.
+    const unread = (look: unknown) =>
+      plainWords(command) || program(at(look, "argv")) === "bash"
+        ? undefined
+        : `${notPlain(program(at(look, "argv")))}; restart it by hand`;
+    if (unread(terminal) !== undefined) {
+      return yield* die(`${name} is not restarted: ${unread(terminal)}`);
+    }
     // The restore types into bare desk shells too: one at a time.
     yield* restoreLock(
       die(`${name} is not restarted: a desk restore is running; try again when it ends`),
@@ -861,6 +895,7 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
     if (why === undefined && (pidOf(look) !== pid || jqRead(yield* fileText(file))?.tokens !== kept.tokens)) {
       why = "its Pi or session changed since bercail first looked";
     }
+    why ??= unread(terminal);
     if (why !== undefined) {
       return yield* die(`${name} is not restarted: ${why}`);
     }
@@ -886,6 +921,12 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
     if (last === undefined || !givenShell(last)) {
       return yield* die(
         `${name}'s Pi ended, but hc gave it no shell; start it again: Ctrl+Shift+A in its space, then /resume session ${session}`,
+      );
+    }
+    // The shell it was given, read again: one that would read the line otherwise gets none.
+    if (!shellReads(command, last)) {
+      return yield* die(
+        `${name}'s Pi ended, but ${notPlain(program(at(at(last, "foreground"), "argv")))}; start it again: /resume session ${session}`,
       );
     }
     if (!(yield* hcSend(address, command, wait))) {
@@ -1307,26 +1348,6 @@ const cannotRead = () => leftAlone("hc's answer or a desk record cannot be read"
 // are never typed into again: the shell may still be loading its rc files, and
 // a second line would land in the agent's input. SENT: the sessions this
 // restore typed, open elsewhere for every desk after, before their Pi says so.
-// The resume line is written in bash's quoting (printf %q). bash reads it as
-// written. Another shell (zsh, fish, ksh, dash) gets it only when every word is
-// plain ASCII from a set no shell quotes or expands: no space, backslash, quote
-// or $, and no %, ~ or = to start it (fish reads %self as its pid, zsh =cmd as a
-// path). A deliberately narrow gate: a word such as café, which every shell
-// passes as it is, still skips the desk.
-const PLAIN = /^[A-Za-z0-9_/.,:@+-][A-Za-z0-9_/.,:@+=%~-]*$/;
-const isBash = (terminal: unknown) => {
-  const fg = at(terminal, "foreground");
-  const argv = at(fg, "argv");
-  const first = Array.isArray(argv) && typeof argv[0] === "string" ? argv[0] : "";
-  return at(fg, "name") === "bash" && first.replace(/^-/, "").split("/").at(-1) === "bash";
-};
-const shellReads = (line: string, terminal: unknown) =>
-  isBash(terminal) ||
-  line
-    .split(" && ")
-    .flatMap((part) => part.split(" "))
-    .every((word) => PLAIN.test(word));
-
 // Nothing is typed from DEADLINE (ms) on.
 const restorePass = (live: boolean, typed: Set<string>, sent: Set<string>, deadline = Number.POSITIVE_INFINITY) =>
   Effect.gen(function* () {
@@ -1350,7 +1371,7 @@ const restorePass = (live: boolean, typed: Set<string>, sent: Set<string>, deadl
             : !shellReads(line, terminal)
               ? {
                   line: "",
-                  why: `its shell (${jqText(at(at(terminal, "foreground"), "name"))}) is not bash, and its resume line is not all plain ASCII words; start it by hand`,
+                  why: `${notPlain(jqText(at(at(terminal, "foreground"), "name")))}; start it by hand`,
                 }
               : { line, why: "" },
         ),

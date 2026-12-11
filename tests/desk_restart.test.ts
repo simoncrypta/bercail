@@ -61,7 +61,7 @@ const writeRecord = (change: (r: Record<string, unknown>) => void) => {
 };
 
 // hc: `get` prints terms/NAME.json while its pid lives, then the shell hc gives
-// it; HC_HANG makes a get after the first hang; terms/next and terms/next-record
+// it (SHELL_NAME and SHELL_ARGV, else bash); HC_HANG makes a get after the first hang; terms/next and terms/next-record
 // change the desk or its record at the next get, and terms/next-cmd runs there
 // (bash); terms/raw, while it is there, is what every get prints. `send` plays
 // the new Pi.
@@ -87,7 +87,7 @@ case "$1" in
     else
       argv="${D}{SHELL_ARGV:-}"
       [[ -n "$argv" ]] || argv='["/usr/bin/bash"]'
-      jq -c --argjson argv "$argv" '.pid = 7777 | .status = null | .foreground = {name: "bash", pid: 7777, argv: $argv}' "$t" \
+      jq -c --argjson argv "$argv" --arg name "${D}{SHELL_NAME:-bash}" '.pid = 7777 | .status = null | .foreground = {name: $name, pid: 7777, argv: $argv}' "$t" \
         | tee "$t.tmp" && mv "$t.tmp" "$t"
     fi
     ;;
@@ -252,6 +252,77 @@ const restart = (...words: Array<string>) =>
 const failed = (line: string) => ({ ok: false, stdout: [], stderr: [`error: ${line}`] });
 const NAME = "desk t9 (app-1: Fix it)";
 const LATER = "bercail desk restart t9 once it is idle";
+
+linuxOnly("a line in bash's quoting goes only to a shell that reads it; else the Pi is left running", () =>
+  Effect.gen(function* () {
+    const shell = (program: string) => desk("idle", (t) => (t.argv = [`/usr/bin/${program}`]));
+    const prompt = (text: string) =>
+      writeRecord((r) => (r.args = ["--model", "fake/opus:high", "--append-system-prompt", text]));
+    const refused = (program: string) =>
+      failed(
+        `${NAME} is not restarted: its shell (${program}) is not bash, and its resume line is not all plain ASCII words; restart it by hand`,
+      );
+    // hc started the terminal in fish, which would read $'..' as no word, and %self as its pid.
+    shell("fish");
+    for (const text of ["Be brief.\nUse English.", "%self"]) {
+      prompt(text);
+      expect(yield* restart("t9"), text).toEqual(refused("fish"));
+      expect(alive(), text).toBe(true);
+      expect(sent(), text).toBeUndefined();
+    }
+    // One whose shell hc does not show is refused alike.
+    desk("idle");
+    expect(yield* restart("t9")).toEqual(refused("unknown"));
+    expect(alive()).toBe(true);
+    // In bash, but hc gives a fish once the Pi ends: nothing typed.
+    shell("bash");
+    vi.stubEnv("SHELL_NAME", "fish");
+    vi.stubEnv("SHELL_ARGV", '["/usr/bin/fish"]');
+    expect(yield* restart("t9")).toEqual(
+      failed(
+        `${NAME}'s Pi ended, but its shell (fish) is not bash, and its resume line is not all plain ASCII words; start it again: /resume session s1`,
+      ),
+    );
+    expect(alive()).toBe(false);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly("a desk started in bash, in fish by the second look, is refused before the kill", () =>
+  Effect.gen(function* () {
+    desk("idle", (t) => (t.argv = ["/usr/bin/bash"]));
+    writeRecord((r) => (r.args = ["--model", "fake/opus:high", "--append-system-prompt", "%self"]));
+    // The first get of this test is the first look; the change shows at the next.
+    writeFileSync(join(terms(), "next"), JSON.stringify({ argv: ["/usr/bin/fish"] }));
+    expect(yield* restart("t9")).toEqual(
+      failed(
+        `${NAME} is not restarted: its shell (fish) is not bash, and its resume line is not all plain ASCII words; restart it by hand`,
+      ),
+    );
+    expect(alive()).toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly("a line in bash's quoting is typed into a desk hc started as a login bash, and gives back as one", () =>
+  Effect.gen(function* () {
+    desk("idle", (t) => (t.argv = ["-bash"]));
+    vi.stubEnv("SHELL_ARGV", '["-bash"]');
+    writeRecord((r) => (r.args = ["--model", "fake/opus:high", "--append-system-prompt", "Be brief.\nUse English."]));
+    expect((yield* restart("t9")).ok).toBe(true);
+    expect(sent()).toContain("--append-system-prompt $'Be brief.\\nUse English.'");
+  }),
+);
+
+linuxOnly("a plain line is typed into fish", () =>
+  Effect.gen(function* () {
+    desk("idle", (t) => (t.argv = ["/usr/bin/fish"]));
+    vi.stubEnv("SHELL_NAME", "fish");
+    vi.stubEnv("SHELL_ARGV", '["/usr/bin/fish"]');
+    expect((yield* restart("t9")).ok).toBe(true);
+    expect(sent()).toContain("--model fake/opus:high");
+  }),
+);
 
 linuxOnly(
   "an idle desk's Pi ends, its shell gets the resume line on the pi its own PATH found, and the new Pi opens the session",
