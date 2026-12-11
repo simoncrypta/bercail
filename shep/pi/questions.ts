@@ -698,6 +698,55 @@ export const landTerminal = (q: Pick<Question, "id" | "revision">) => `land-${q.
 // The person's positive pick on a land card's panel: the only answer its chain acts on.
 export const shipped = (q: Question) =>
   q.kind === "land" && q.status === "answered" && q.answer?.choice === q.options[0] && q.answer.source === PUSH_SOURCE;
+/** The choices that are the person's LGTM of a card's staged tree, word for word. */
+export const LGTM_CHOICES = ["LGTM", "LGTM, commit it", "LGTM, merge to master", LGTM_LAND_CHOICES[0]];
+// `bercail land --reviewed-by`'s record of the person's LGTM of TREE in REPO. It counts their
+// word on a review or action card that commits, merges or lands, or on a land card that asked
+// for an LGTM: a pick, or an OK or Reverse of a default. Their newest word on exactly that tree
+// decides, by when they said it, and it is an LGTM only as one of LGTM_CHOICES, so a later
+// "Not yet" takes an LGTM back. A planning pick binds to no tree, so it never is one. A refusal
+// with no word on the tree says why the newest answered card on WORKTREE is not one.
+export function reviewOf(
+  questions: Question[],
+  repo: string,
+  worktree: string,
+  tree: string,
+): { approved: string } | { approved: null; reason: string } {
+  const said = questions
+    .filter((q) => q.answer && q.target.repo === repo && (q.status === "answered" || q.settled?.outcome === "reversed"))
+    .map((q) => {
+      const word = q.answer!.source !== DEFAULT_SOURCE ? q.answer! : (q.settled ?? null);
+      const reason =
+        q.kind === "land" && !q.land!.review.required
+          ? "is a land card that asked for no LGTM"
+          : q.kind !== "land" &&
+              ((q.kind !== "review" && q.kind !== "action") ||
+                !["commit", "merge", "land"].includes(q.target.action ?? ""))
+            ? `is a ${q.kind} card${q.target.action ? ` to ${q.target.action}` : ""}, not a review of a staged tree`
+            : !word
+              ? "defaulted after timeout, never the person's LGTM unless they said OK to it"
+              : word.stagedTree !== tree
+                ? `was answered on the staged tree ${(word.stagedTree ?? "none").slice(0, 12)}, not ${tree.slice(0, 12)}`
+                : null;
+      return { q, at: word?.at ?? q.answer!.at, choice: word?.choice ?? null, reason };
+    })
+    .sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
+  const on = said.filter((d) => !d.reason);
+  // Two words at the same moment decide only when both are an LGTM.
+  const no = on.find((d) => d.at === on[0]?.at && !LGTM_CHOICES.includes(d.choice ?? ""));
+  if (no)
+    return {
+      approved: null,
+      reason: `${tokenOf(no.q)}, the newest answer on the staged tree ${tree.slice(0, 12)}, is ${no.choice === null ? "a Reverse" : `"${no.choice}"`}, not one of ${LGTM_CHOICES.map((c) => `"${c}"`).join(", ")}`,
+    };
+  if (on[0]) return { approved: tokenOf(on[0].q) };
+  const none = `no answered review, action or land card in this repo is the person's LGTM of the staged tree ${tree.slice(0, 12)}`;
+  const last = said.find((d) => d.q.target.worktree === worktree);
+  return {
+    approved: null,
+    reason: last ? `${none}; the newest on this worktree, ${tokenOf(last.q)} ${last.reason}` : none,
+  };
+}
 // Why the chain cannot go from its last step to `step`, or undefined: it starts with the
 // check, then stays on a step (a new detail) or moves to the next.
 function advance(last: (typeof LAND_STEPS)[number] | undefined, step: (typeof LAND_STEPS)[number]) {

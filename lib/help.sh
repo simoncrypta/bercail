@@ -120,6 +120,11 @@ Post-install CLI (bercail):
                 work branch, and in bercail's own GitHub repo the full CI must pass there.
                 Where every workflow's push trigger surely skips that ref (branches: [main]),
                 it is refused before any commit, naming the filter to widen.
+                --reviewed-by NAME needs the person's LGTM of the staged tree on record:
+                their newest answer on that tree, on a review or action card that commits,
+                merges or lands, is "LGTM", "LGTM, commit it", "LGTM, merge to master" or
+                "LGTM, ship it" (a planning pick is not one); else it is refused before
+                any commit, and a commit a hook changed is undone, its merge kept.
                 --ci-branch NAME: the commit goes to CI on origin's NAME, not the work
                 branch, which keeps its name. Desks are refused, and so, where the
                 policy says integrate = "direct", is a trunk that moved past HEAD, before

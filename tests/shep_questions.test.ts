@@ -15,7 +15,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
-import { door, QuestionStore, projection, tokenOf, type QuestionSpec } from "../shep/pi/questions.ts";
+import {
+  door,
+  QuestionStore,
+  projection,
+  reviewOf,
+  tokenOf,
+  type Question,
+  type QuestionSpec,
+} from "../shep/pi/questions.ts";
 
 const worker = fileURLToPath(new URL("./shep_questions_worker.ts", import.meta.url));
 const flock = spawnSync("which", ["flock"], { encoding: "utf8" }).stdout.trim();
@@ -806,6 +814,34 @@ describe("durable targeted questions", () => {
     }
   });
 
+  test("reviewOf takes a default of an LGTM as the person's only once they said OK to it", () => {
+    const tree = "b".repeat(40);
+    const lgtm = (topic: string) =>
+      reversible(topic, {
+        kind: "action",
+        options: ["LGTM, commit it", "Not yet"],
+        recommendation: { choice: "LGTM, commit it", why: "w" },
+        target: { ...fields(topic).target, action: "commit" },
+      });
+    const at = { status: "fresh", reasons: [], current: { head: "a".repeat(40), stagedTree: tree } };
+    const of = () => reviewOf(store.snapshot().questions, "/canonical/main", "/canonical/main.topic", tree);
+    const token = tokenOf(store.create("q", {}, () => lgtm("alpha")));
+    vi.setSystemTime("2026-11-14T12:30:00.000Z");
+    expect(store.expire(token, at).accepted).toBe(true);
+    expect(of()).toEqual({
+      approved: null,
+      reason: `no answered review, action or land card in this repo is the person's LGTM of the staged tree bbbbbbbbbbbb; the newest on this worktree, ${token} defaulted after timeout, never the person's LGTM unless they said OK to it`,
+    });
+    expect(store.settle("ok", token, "ok", null, "panel picker", at)).toMatchObject({ accepted: true });
+    expect(of()).toEqual({ approved: token });
+    // A later Reverse of another default on the tree, to Not yet, takes it back.
+    const other = tokenOf(store.create("q2", {}, () => lgtm("beta")));
+    vi.setSystemTime("2026-11-14T13:30:00.000Z");
+    expect(store.expire(other, at).accepted).toBe(true);
+    expect(store.settle("r", other, "reversed", "Not yet", "panel picker", at)).toMatchObject({ accepted: true });
+    expect(of()).toMatchObject({ approved: null, reason: expect.stringContaining(`${other}, the newest answer`) });
+  });
+
   test("a Reverse in the ledger names another choice or none, and a withdrawn question keeps only a default", () => {
     const token = tokenOf(store.create("q", {}, () => reversible()));
     const picked = tokenOf(store.create("p", {}, () => fields("plain")));
@@ -1348,5 +1384,34 @@ describe("durable targeted questions", () => {
       q.options = ["x".repeat(10000)];
     }
     expect(projection(snapshot).length).toBeLessThan(16000);
+  });
+});
+
+describe("reviewOf: the person's LGTM of a tree, for bercail land --reviewed-by", () => {
+  const tree = "b".repeat(40);
+  const card = (kind: QuestionSpec["kind"], action: string | null, choice: string, extra = {}) =>
+    ({
+      ...fields("lgtm", kind),
+      target: { ...fields("lgtm", kind).target, action },
+      options: [choice, "Not yet"],
+      id: "Q1",
+      revision: 1,
+      status: "answered",
+      answer: { requestId: "r", choice, source: "panel picker", at: "x", head: null, stagedTree: tree },
+      ...extra,
+    }) as unknown as Question;
+  const of = (q: Question) => reviewOf([q], "/canonical/main", "/canonical/main.topic", tree).approved;
+
+  test("only a card that commits, merges or lands the reviewed tree, or a land card that asked for an LGTM, is one", () => {
+    expect(of(card("review", "merge", "LGTM, merge to master"))).toBe("Q1@1");
+    expect(of(card("action", "commit", "LGTM, commit it"))).toBe("Q1@1");
+    expect(of(card("planning", null, "LGTM"))).toBeNull();
+    expect(of(card("action", "release", "LGTM"))).toBeNull();
+    expect(of(card("review", "merge", "Merge to master"))).toBeNull();
+    expect(of(card("review", "merge", "LGTM for testing only; do not merge"))).toBeNull();
+    const land = (required: boolean, choice: string) =>
+      card("land", "land", choice, { land: { review: { required } } });
+    expect(of(land(true, "LGTM, ship it"))).toBe("Q1@1");
+    expect(of(land(false, "Ship it"))).toBeNull();
   });
 });

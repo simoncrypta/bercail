@@ -299,6 +299,13 @@ land_run() {
   [[ "$branch" != "$trunk" ]] \
     || { _land_err "$root is on $trunk itself: land a desk's branch, so its CI runs before $trunk"; return 1; }
   msg="$(_desc_print commit "$root" "$reviewer")" || return 1
+  described="$(_desc_meta "$root/$DESC_FILE" tree)"
+  # A reviewer is the person's LGTM of this tree, on record: a planning pick approves a plan, not a diff.
+  if [[ -n "$reviewer" ]]; then
+    why="$(shep_question review-approval "$root" "$described")" || return 1
+    jq -e .approved <<<"$why" >/dev/null \
+      || { _land_err "refusing --reviewed-by $reviewer: $(jq -r .reason <<<"$why"); ask them for their LGTM on a review card of this tree; nothing was committed"; return 1; }
+  fi
   # Read again after the print, whose check only warns of it, so a move seen
   # there or since is refused here.
   style="$(_desc_style "$root")"
@@ -322,38 +329,42 @@ land_run() {
   fi
   # Straight to the trunk the wait reads push runs only: a ref no workflow takes could only time out.
   if [[ "$style" == commit && "$backend" != entire ]] && ((!full)); then
-    why="$(_land_no_push_ci "$root" "$(_desc_meta "$root/$DESC_FILE" tree)" "${ci:-bercail-land/$branch/<sha>}" "$trunk")"
+    why="$(_land_no_push_ci "$root" "$described" "${ci:-bercail-land/$branch/<sha>}" "$trunk")"
     [[ -z "$why" ]] || { _land_err "$why; nothing was committed"; return 1; }
   fi
   # Straight to the trunk, which takes no merge commit (a linear-history rule refuses one
   # at the push): a desk's merge of the trunk's tip lands as one commit on that tip.
+  gd="$(git -C "$root" rev-parse --absolute-git-dir)"
   if [[ "$style" == commit ]]; then
-    gd="$(git -C "$root" rev-parse --absolute-git-dir)"
     saved="$(_land_linear "$root" "$gd" "$trunk")" || return 1
+  elif [[ -n "$reviewer" && -n "$(_desc_merge_heads "$root")" ]]; then
+    # A PR branch's merge commit under a reviewer's name may be undone below: keep the merge to put back.
+    saved="$(_land_keep "$root" "$gd")" || return 1
   fi
   # On a PR branch, a merge under way is committed even when its tree is HEAD's: its trunk parent is the point.
   if [[ -z "$(_desc_merge_heads "$root")" ]] && git -C "$root" diff --cached --quiet; then
-    described="$(_desc_meta "$root/$DESC_FILE" tree)"
     [[ "$(git -C "$root" rev-parse 'HEAD^{tree}')" == "$described" ]] \
       || { _land_err "nothing is staged in $root: the desk stages its change and runs /validate"; return 1; }
     printf 'HEAD is already the described tree; no new commit\n'
   else
-    described="$(_desc_meta "$root/$DESC_FILE" tree)" pre="$(git -C "$root" rev-parse HEAD)"
+    pre="$(git -C "$root" rev-parse HEAD)"
     git -C "$root" commit -q -F - <<<"$msg" || {
       [[ -z "$saved" ]] || _land_unflatten "$root" "$gd" "$saved"
       _land_err "git commit failed in $root; its error is above, and nothing was committed"
       return 1
     }
-    # Straight to the trunk, what git wrote is read back: a hook that changed the tree changed
-    # what was described and reviewed. (A PR's commit is the forge's to show.)
+    # Straight to the trunk, or under a reviewer's name, what git wrote is read back: a hook that
+    # changed the tree changed what was described and reviewed. (A PR's commit is otherwise the forge's to show.)
     sha="$(git -C "$root" rev-parse HEAD)"
-    if [[ "$style" == commit && "$(git -C "$root" rev-parse "$sha^{tree}" "$sha^@" | tr '\n' ' ')" != "$described $pre " ]]; then
+    if [[ "$style" == commit && "$(git -C "$root" rev-parse "$sha^{tree}" "$sha^@" | tr '\n' ' ')" != "$described $pre " ]] \
+      || [[ -n "$reviewer" && "$(git -C "$root" rev-parse "$sha^{tree}")" != "$described" ]]; then
       if [[ -n "$saved" ]]; then _land_unflatten "$root" "$gd" "$saved"; else git -C "$root" reset -q --soft "$pre"; fi
       _land_err "the commit ${sha:0:12} was not the described tree ${described:0:12} on ${pre:0:12} (a hook changed it), so land undid it: what the hook made is staged in $root for the desk to review, and it runs /validate again; no CI wait was started"
       return 1
     fi
   fi
-  [[ -z "$saved" ]] || { rm -rf "$saved"; printf "the desk's merge of %s lands as one commit on its tip, not a merge commit\n" "$trunk"; }
+  [[ -z "$saved" ]] || rm -rf "$saved"
+  [[ -z "$saved" || "$style" != commit ]] || printf "the desk's merge of %s lands as one commit on its tip, not a merge commit\n" "$trunk"
   sha="$(git -C "$root" rev-parse HEAD)"
   # An Entire repo's CI is its trail's gates, which gh run list never sees: no wait to start.
   if [[ "$backend" == entire ]]; then
@@ -582,16 +593,24 @@ _land_profile() {
     else empty end' <<<"$policy"
 }
 
-# Keep ROOT's HEAD, merge and rerere files and description in a new folder, end the merge,
-# and put HEAD on TIP with the tree staged as it was. Prints the folder, for _land_unflatten.
-_land_flatten() {
-  local root="$1" gd="$2" tip="$3" saved name
+# Keep ROOT's HEAD, merge and rerere files and description in a new folder, for
+# _land_unflatten to put back. Prints the folder.
+_land_keep() {
+  local root="$1" gd="$2" saved name
   saved="$(mktemp -d)" && git -C "$root" rev-parse HEAD >"$saved/HEAD" && cp "$root/$DESC_FILE" "$saved/description.md" \
     || { rm -rf "$saved"; _land_err "could not keep $root's merge state to put back, so it was left as it is"; return 1; }
   for name in MERGE_HEAD MERGE_MSG MERGE_MODE MERGE_RR AUTO_MERGE ORIG_HEAD; do
     [[ ! -f "$gd/$name" ]] || cp "$gd/$name" "$saved/$name" \
       || { rm -rf "$saved"; _land_err "could not keep $root's $name to put back, so its merge was left as it is"; return 1; }
   done
+  printf '%s\n' "$saved"
+}
+
+# Keep ROOT's merge (_land_keep), end it, and put HEAD on TIP with the tree staged as it was.
+# Prints the folder, for _land_unflatten.
+_land_flatten() {
+  local root="$1" gd="$2" tip="$3" saved
+  saved="$(_land_keep "$root" "$gd")" || return 1
   git -C "$root" merge --quit && git -C "$root" reset -q --soft "$tip" \
     || { _land_unflatten "$root" "$gd" "$saved"; _land_err "could not put HEAD on ${tip:0:12} with the merged tree staged in $root; its merge is as it was"; return 1; }
   printf '%s\n' "$saved"
@@ -635,7 +654,8 @@ _land_linear() {
 # (which the reset rewrites) and the description, from SAVED.
 _land_unflatten() {
   local root="$1" gd="$2" saved="$3" name ok=0
-  git -C "$root" reset -q --soft "$(cat "$saved/HEAD")" || ok=1
+  # HEAD stays where a commit that failed left it: git refuses a reset in the middle of a merge.
+  [[ "$(git -C "$root" rev-parse HEAD)" == "$(cat "$saved/HEAD")" ]] || git -C "$root" reset -q --soft "$(cat "$saved/HEAD")" || ok=1
   for name in MERGE_HEAD MERGE_MSG MERGE_MODE MERGE_RR AUTO_MERGE ORIG_HEAD; do
     if [[ -f "$saved/$name" ]]; then cp "$saved/$name" "$gd/$name" || ok=1; else rm -f "$gd/$name"; fi
   done

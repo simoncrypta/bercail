@@ -13,6 +13,7 @@ import {
   mergesIn,
   QuestionStore,
   projection,
+  reviewOf,
   tokenOf,
   type Question,
   type QuestionLand,
@@ -128,6 +129,12 @@ async function main() {
     const [dir, remote, ...refspecs] = args;
     if (!dir || !remote || !refspecs.length) throw new Error("push-approval requires DIR REMOTE REFSPEC...");
     result = await approvePush(state, { dir, remote, refspecs });
+  } else if (op === "review-approval") {
+    // bercail land --reviewed-by's: the person's LGTM of the tree it commits, or why none is.
+    const [dir, tree] = args;
+    if (args.length !== 2 || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(tree!))
+      throw new Error("review-approval requires DIR and the full tree id it commits");
+    result = reviewOf(store.snapshot().questions, repoOf(dir!), realpathSync(dir!), tree!);
   } else if (op === "policy-trust") {
     // After a push the person's answer approved: the policy file it pinned, trusted once the
     // trunk on origin is its commit, and recorded so the answer trusts it once.
