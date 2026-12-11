@@ -724,7 +724,11 @@ and `--issue` when there is one, and say so in one line with its link:
   squash by the person). Never write or patch the message or body yourself.
   On `failed`, `moved` or `timeout`, report why and stop.
 - `--reviewed-by "<name>"` only when the person reviewed this change and asked
-  you to ship it. No beads ids in a commit or PR.
+  you to ship it. `bercail land` checks it: their newest answer on the staged
+  tree, on a review or action card that commits, merges or lands, is one of
+  `LGTM`, `LGTM, commit it`, `LGTM, merge to master` or `LGTM, ship it`, so
+  word a review card's approving choice exactly so. A planning pick
+  approves a plan, never a diff. No beads ids in a commit or PR.
 - When `describe check --json` says `review: required`, tell the person why
   (the `high_stakes` paths it touches, or the policy's `review = "always"`)
   and its stakes, and wait for their LGTM before you commit or merge (a
