@@ -259,9 +259,9 @@
     "source": "npm:cf",
     "min": null,
     "why": null,
-    "known": "1.0.0",
+    "known": "1.1.0",
     "pinned_in": ["site/package.json:\"cf\""],
-    "notes": "The Cloudflare CLI: it builds and deploys bercail.dev's Worker from site/cloudflare.config.ts. site/package.json allows 1.0.x and site/package-lock.json holds the version CI and desks run. Changelog: https://github.com/cloudflare/cf/blob/main/packages/cli/CHANGELOG.md. Before you take one, run npm run build:site, then cf deploy --prebuilt --dry-run in site/."
+    "notes": "The Cloudflare CLI: it builds and deploys bercail.dev's Worker from site/cloudflare.config.ts. site/package.json allows 1.1.x and site/package-lock.json holds the version CI and desks run. Changelog: https://github.com/cloudflare/cf/blob/main/packages/cli/CHANGELOG.md. Before you take one, run npm run build:site, then cf deploy --prebuilt --dry-run in site/, and diff the commands under bstack/pi/extensions/guard.ts's cfLocal and cfReads against the last version, both new subcommands (dist/_meta/) and their source: the guard runs each unasked by prefix."
   },
   {
     "name": "wrangler",
