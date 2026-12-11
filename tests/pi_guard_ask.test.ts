@@ -736,7 +736,7 @@ const handoffs = (...lines: (Record<string, unknown> | string)[]) => {
   );
 };
 
-test("a cleanup pins the job its worktree's latest handoff names while that job reads closed, and pins nothing while it cannot read it", async () => {
+test("a cleanup pins the job its worktree's latest handoff names and whether it reads closed, stales on a reopen or another job but not on a close, and pins nothing while it cannot read it", async () => {
   vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
   const worktree = join(dir, "repo.topic");
   git("worktree", "add", "-q", worktree, "feature");
@@ -753,10 +753,20 @@ test("a cleanup pins the job its worktree's latest handoff names while that job 
     { path: worktree, issue: "bc-1" },
   );
   jobs({ "bc-1": [{ id: "bc-1", status: "closed" }], "bc-8": [{ id: "bc-8", status: "open" }] });
-  expect(await pin(cleanup)).toMatchObject({ kind: "cleanup", worktree, closedJob: "bc-1" });
-  // Open again: no job is pinned, so a card on it reads as changed.
+  const closed = await pin(cleanup);
+  expect(closed).toMatchObject({ kind: "cleanup", worktree, job: "bc-1", closedJob: "bc-1" });
+  // Open again: a card asked while it was closed reads as changed.
   jobs({ "bc-1": [{ id: "bc-1", status: "open" }] });
-  expect(await pin(cleanup)).not.toHaveProperty("closedJob");
+  const open = await pin(cleanup);
+  expect(open).toMatchObject({ job: "bc-1" });
+  expect(open).not.toHaveProperty("closedJob");
+  expect(changedFacts(closed, open)).toStrictEqual(["closedJob changed"]);
+  // Closed after a card went up while it was open: no change, as long as it is the same job.
+  expect(changedFacts(open, closed)).toStrictEqual([]);
+  handoffs({ path: worktree, issue: "bc-1" }, { path: worktree, issue: "bc-2" });
+  jobs({ "bc-2": [{ id: "bc-2", status: "closed" }] });
+  expect(changedFacts(open, await pin(cleanup))).toStrictEqual(["job changed", "closedJob changed"]);
+  handoffs({ path: worktree, issue: "bc-1" });
   // A job bd cannot read is not known to be open, nor known to have changed.
   jobs({});
   await expect(pin(cleanup)).rejects.toThrow(Unchecked);
@@ -765,9 +775,11 @@ test("a cleanup pins the job its worktree's latest handoff names while that job 
   handoffs({ path: worktree, issue: "trail:7" });
   jobs({ "trail:7": { id: "trail:7", status: "open", phase: "complete" } });
   expect(await pin(cleanup)).toMatchObject({ closedJob: "trail:7" });
-  // A handoff that names no job pins none.
+  // A handoff that names no job pins none, and a closed job named later is a change.
   handoffs({ path: worktree, branch: "feature" });
-  expect(await pin(cleanup)).not.toHaveProperty("closedJob");
+  const none = await pin(cleanup);
+  expect(none).not.toHaveProperty("job");
+  expect(changedFacts(none, closed)).toStrictEqual(["job changed", "closedJob changed"]);
 });
 
 test("a space close pins the space's folder and whether it is there, and pins nothing while a terminal it ends works", async () => {

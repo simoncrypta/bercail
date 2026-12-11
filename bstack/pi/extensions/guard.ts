@@ -4812,8 +4812,8 @@ export type GuardFacts =
   | { kind: "command"; dir: string; argv: string[]; tag: string }
   // A Herdr space's close: the space, its folder and whether that is there, which the card shows.
   | { kind: "command"; dir: string; argv: string[]; space: string }
-  // closedJob: the job the worktree's latest handoff names, while it reads closed.
-  | { kind: "cleanup"; worktree: string; branch: string | null; head: string; closedJob?: string }
+  // job: the job the worktree's latest handoff names; closedJob: that job, while it reads closed.
+  | { kind: "cleanup"; worktree: string; branch: string | null; head: string; job?: string; closedJob?: string }
   // The gone checkout's path as its handoffs name it, their one repo, the last one's branch,
   // and how many there are.
   | { kind: "cleanup"; gone: true; path: string; repo: string; branch: string | null; handoffs: number }
@@ -5346,12 +5346,14 @@ async function pinGone(read: Read, path: string) {
   };
 }
 
-// The job the worktree's latest handoff names, when it reads closed: a cleanup card pins it,
-// so its worker runs nothing once that job is open again. A job it names but cannot read
-// throws Unchecked: unread is not known to be open, nor known to have changed.
-async function closedJob(read: Read, worktree: string): Promise<string | undefined> {
+// The job the worktree's latest handoff names, and it again as closedJob while it reads closed:
+// a cleanup card pins both, so its worker runs nothing once that job is open again or another
+// job is named, and a card asked while it was open runs once it closes (changedFacts). A job
+// it names but cannot read throws Unchecked: unread is not known to be open, nor known to have
+// changed.
+async function pinJob(read: Read, worktree: string): Promise<{ job?: string; closedJob?: string }> {
   const issue = handoffsAt(worktree).at(-1)?.issue;
-  if (issue === undefined || issue === null) return undefined;
+  if (issue === undefined || issue === null) return {};
   if (typeof issue !== "string" || !/^(trail:[1-9][0-9]{0,8}|[a-z0-9][\w.-]*)$/i.test(issue))
     fail(`the handoff of ${worktree} names a job the guard cannot read`);
   const listed = await read("git", ["-C", worktree, "worktree", "list", "--porcelain"], worktree);
@@ -5366,7 +5368,9 @@ async function closedJob(read: Read, worktree: string): Promise<string | undefin
   const job = Array.isArray(shown) ? shown[0] : shown;
   if (job?.id !== issue || typeof job.status !== "string")
     fail(`the guard could not read ${issue}, the job the handoff of ${worktree} names`);
-  return job.status === "closed" || (trail && job.phase === "complete") ? issue : undefined;
+  return job.status === "closed" || (trail && job.phase === "complete")
+    ? { job: issue, closedJob: issue }
+    : { job: issue };
 }
 
 // The objects an operation acts on now. It throws when they cannot be pinned.
@@ -5387,8 +5391,7 @@ export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<G
       fail(`${op.path} is inside a worktree; name the worktree itself`);
     const branch = await git("symbolic-ref", "-q", "HEAD").catch(() => null);
     const head = await git("rev-parse", "--verify", "HEAD^{commit}");
-    const closed = await closedJob(read, worktree);
-    return { kind: "cleanup", worktree, branch, head, ...(closed ? { closedJob: closed } : {}) };
+    return { kind: "cleanup", worktree, branch, head, ...(await pinJob(read, worktree)) };
   }
   const dir = realpathSync(await read("git", ["-C", op.dir, "rev-parse", "--show-toplevel"], op.dir));
   const gitDir = realpathSync(await read("git", ["-C", dir, "rev-parse", "--absolute-git-dir"], dir));
@@ -5852,7 +5855,16 @@ export function runOf(facts: GuardFacts): { argv: string[]; cwd: string } {
 // Which pinned facts differ between two pinnings of one operation.
 export function changedFacts(was: Record<string, unknown>, now: Record<string, unknown>): string[] {
   const keys = [...new Set([...Object.keys(was), ...Object.keys(now)])];
-  return keys.filter((key) => JSON.stringify(was[key]) !== JSON.stringify(now[key])).map((key) => `${key} changed`);
+  // A cleanup asked while its job was open, whose same job reads closed now: closing only makes it safer.
+  const closed = (key: string) =>
+    key === "closedJob" &&
+    was.kind === "cleanup" &&
+    was.closedJob === undefined &&
+    was.job !== undefined &&
+    was.job === now.closedJob;
+  return keys
+    .filter((key) => JSON.stringify(was[key]) !== JSON.stringify(now[key]) && !closed(key))
+    .map((key) => `${key} changed`);
 }
 
 /** A handed-off ask, under guard-asks/ (0600): what the worker runs, and for whom. */

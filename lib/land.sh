@@ -988,8 +988,8 @@ land_chain() {
   _land_step cleanup "$wt"
   if ! why="$(_land_fresh "$sha" --landed)"; then
     LAND_WARNINGS+=("the desk and its worktree stay: $why")
-  elif ! why="$(_land_decide "$bin" "bercail cleanup $wt" ask "$(jq -nc --arg wt "$wt" --arg b "$branch" --arg sha "$sha" \
-    '{kind: "cleanup", worktree: $wt, branch: $b, head: $sha}')" /)"; then
+  elif ! why="$(_land_decide "$bin" "bercail cleanup $wt" ask "$(jq -nc --arg wt "$wt" --arg b "$branch" --arg sha "$sha" --arg job "$issue" \
+    '{kind: "cleanup", worktree: $wt, branch: $b, head: $sha, job: $job}')" /)"; then
     LAND_WARNINGS+=("the desk and its worktree stay: $why")
   elif ! _land_exec 600 "$bin" cleanup "$wt"; then
     LAND_WARNINGS+=("bercail cleanup of $wt did not finish (its log says why), so the desk $desk or its worktree may stay")

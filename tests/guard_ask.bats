@@ -555,6 +555,34 @@ SH
   [[ -d "$WT" ]] || fail "the worktree went"
 }
 
+@test "a cleanup card asked while its job was open runs on an Allow once that job closes" {
+  WT="$BATS_TEST_TMPDIR/repo.topic"
+  git -C "$REPO" worktree add -q "$WT" feature
+  mkdir -p "$XDG_STATE_HOME/bercail"
+  jq -nc --arg p "$WT" --arg r "$REPO" '{path: $p, repo: $r, branch: "feature", issue: "bc-1"}' \
+    >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  # bd: bc-1, open until it is closed after the Allow.
+  after_allow
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'SH'
+#!/bin/sh
+[ "$1 $2" = "show bc-1" ] || exit 1
+s=open
+! after-allow close || s=closed
+jq -nc --arg s "$s" '[{id: "bc-1", status: $s}]'
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  printf '#!/bin/sh\n[ "$1" != cleanup ] || printf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-logged"
+  export REAL="$ROOT/bin/bercail"
+  id="$(ticket "bercail cleanup $WT")"
+  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
+  token="$(card "$id")"
+  echo close >"$BATS_TEST_TMPDIR/after-allow"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  jq -e '.outcome == "ran"' <<<"$(event "$id")" >/dev/null || fail "closed: $(cat "$INBOX/guard-$id.json")"
+  grep -qx "bercail cleanup $WT" "$LOG" || fail "argv: $(cat "$LOG")"
+}
+
 @test "a cleanup card whose job's bd show fails once at the run reads it again, and runs" {
   WT="$BATS_TEST_TMPDIR/repo.topic"
   git -C "$REPO" worktree add -q "$WT" feature
