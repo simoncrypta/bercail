@@ -554,6 +554,38 @@ SH
   [[ -d "$WT" ]] || fail "the worktree went"
 }
 
+@test "a cleanup card whose job's bd show fails once at the run reads it again, and runs" {
+  WT="$BATS_TEST_TMPDIR/repo.topic"
+  git -C "$REPO" worktree add -q "$WT" feature
+  mkdir -p "$XDG_STATE_HOME/bercail"
+  jq -nc --arg p "$WT" --arg r "$REPO" '{path: $p, repo: $r, branch: "feature", issue: "bc-1"}' \
+    >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  # bd: bc-1 stays closed, but its database is locked for one read once the card is answered.
+  after_allow
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<SH
+#!/bin/sh
+[ "\$1 \$2" = "show bc-1" ] || exit 1
+if after-allow lock && mkdir '$BATS_TEST_TMPDIR/locked' 2>/dev/null; then
+  echo "bd show locked" >>"\$LOG"
+  echo "Error: database is locked" >&2
+  exit 1
+fi
+jq -nc '[{id: "bc-1", status: "closed"}]'
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  printf '#!/bin/sh\n[ "$1" != cleanup ] || printf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-logged"
+  export REAL="$ROOT/bin/bercail"
+  id="$(ticket "bercail cleanup $WT")"
+  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
+  token="$(card "$id")"
+  echo lock >"$BATS_TEST_TMPDIR/after-allow"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  jq -e '.outcome == "ran"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  grep -qx 'bd show locked' "$LOG" || fail "no lock: $(cat "$LOG")"
+  grep -qx "bercail cleanup $WT" "$LOG" || fail "argv: $(cat "$LOG")"
+}
+
 @test "a space-close card runs once on an Allow, and nothing once its folder is back or what it ends works" {
   GONE="$BATS_TEST_TMPDIR/repo.gone"
   # The Herdr app: space sp1 on $GONE, its pane's shell t1 with the desk t2 under it; the

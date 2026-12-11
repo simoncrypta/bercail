@@ -136,15 +136,15 @@ function brief(ticket: GuardTicket, cls: GuardDefault): string {
 }
 
 // The facts the operation pins to now, and what changed, or why it no longer pins. A read
-// of the remote that fails is tried again, a poll apart; still failing, it is unchecked:
-// the worker could not tell, which is no change.
+// of the remote or of a job's issue that fails is tried again, a poll apart; still failing,
+// it is unchecked: the worker could not tell, which is no change.
 async function changed(op: GuardOp, was: GuardFacts, tries = 3): Promise<{ moved: string[]; unchecked?: string }> {
   for (let tried = 1; ; tried++) {
     try {
       return { moved: changedFacts(was, await pinOperation(op)) };
     } catch (error) {
       if (!(error instanceof Unchecked)) return { moved: [`no longer pins: ${(error as Error).message}`] };
-      if (tried >= tries) return { moved: [], unchecked: `could not check the remote: ${error.message}` };
+      if (tried >= tries) return { moved: [], unchecked: `could not check ${error.message}` };
       await sleep(poll());
     }
   }

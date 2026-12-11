@@ -757,9 +757,10 @@ test("a cleanup pins the job its worktree's latest handoff names while that job 
   // Open again: no job is pinned, so a card on it reads as changed.
   jobs({ "bc-1": [{ id: "bc-1", status: "open" }] });
   expect(await pin(cleanup)).not.toHaveProperty("closedJob");
-  // A job bd cannot read is not known to be open.
+  // A job bd cannot read is not known to be open, nor known to have changed.
   jobs({});
-  await expect(pin(cleanup)).rejects.toThrow("bd show bc-1");
+  await expect(pin(cleanup)).rejects.toThrow(Unchecked);
+  await expect(pin(cleanup)).rejects.toThrow(/^the job bc-1: .*bd show bc-1/);
   // A trail job, as bercail job show reads it: complete is closed.
   handoffs({ path: worktree, issue: "trail:7" });
   jobs({ "trail:7": { id: "trail:7", status: "open", phase: "complete" } });

@@ -5007,12 +5007,15 @@ function fail(why: string): never {
   throw new Error(why);
 }
 
-// A read of the remote that failed: a loaded machine or a dropped link says nothing of
-// what the remote holds, so it is no reason a card's facts changed. The worker tries again.
+// A read that failed of what the card pins (the remote, or a job's issue): a loaded machine,
+// a dropped link or a locked beads database says nothing of what it holds, so it is no
+// reason a card's facts changed. The worker tries again. Its message names what was read.
 export class Unchecked extends Error {}
-const unchecked = (error: Error): never => {
-  throw new Unchecked(error.message);
-};
+const unchecked =
+  (what: string) =>
+  (error: Error): never => {
+    throw new Unchecked(`${what}: ${error.message}`);
+  };
 
 // The remote's one push URL as git uses it, which git then sends to as written: a
 // group, several URLs, one with a credential, or one a url.* rule rewrites again does not
@@ -5258,7 +5261,7 @@ async function pinGone(read: Read, path: string) {
 
 // The job the worktree's latest handoff names, when it reads closed: a cleanup card pins it,
 // so its worker runs nothing once that job is open again. A job it names but cannot read
-// throws: unread is not known to be open.
+// throws Unchecked: unread is not known to be open, nor known to have changed.
 async function closedJob(read: Read, worktree: string): Promise<string | undefined> {
   const issue = handoffsAt(worktree).at(-1)?.issue;
   if (issue === undefined || issue === null) return undefined;
@@ -5267,9 +5270,11 @@ async function closedJob(read: Read, worktree: string): Promise<string | undefin
   const listed = await read("git", ["-C", worktree, "worktree", "list", "--porcelain"], worktree);
   const main = listed.split("\n")[0].slice("worktree ".length);
   const trail = issue.startsWith("trail:");
-  const out = trail
-    ? await read(process.env.BERCAIL_BIN || "bercail", ["job", "show", issue, "--repo", main, "--json"], main)
-    : await read(process.env.HANDOFF_BD_BIN || "bd", ["show", issue, "--json", "--readonly"], main);
+  const out = await (
+    trail
+      ? read(process.env.BERCAIL_BIN || "bercail", ["job", "show", issue, "--repo", main, "--json"], main)
+      : read(process.env.HANDOFF_BD_BIN || "bd", ["show", issue, "--json", "--readonly"], main)
+  ).catch(unchecked(`the job ${issue}`));
   const shown = JSON.parse(out);
   const job = Array.isArray(shown) ? shown[0] : shown;
   if (job?.id !== issue || typeof job.status !== "string")
@@ -5491,7 +5496,9 @@ async function pinLease(read: Read, dir: string, url: string, asked: string, pin
     error.code === 128 ? "" : Promise.reject(error),
   );
   if (now !== head) fail(`${branch} is at ${now || "no commit"} in ${dir}, not ${head}`);
-  const listed = await read("git", ["-C", dir, "ls-remote", "--symref", url, "HEAD", ref], dir).catch(unchecked);
+  const listed = await read("git", ["-C", dir, "ls-remote", "--symref", url, "HEAD", ref], dir).catch(
+    unchecked("the remote"),
+  );
   const there = listed.split("\n");
   const trunk = there.find((line) => line.startsWith("ref: ") && line.endsWith("\tHEAD"))?.slice(5, -5);
   if (!trunk) fail(`the guard cannot read the default branch of ${urlText(url)}`);
@@ -5513,7 +5520,9 @@ async function pinLandDeletes(read: Read, dir: string, url: string, deletes: { r
   const git = (...args: string[]) =>
     read("git", ["-C", dir, "--no-replace-objects", ...args], dir, { GIT_GRAFT_FILE: "/dev/null" });
   const refs = deletes.map((d) => d.ref);
-  const listed = await git("ls-remote", "--symref", "--end-of-options", url, "HEAD", ...refs).catch(unchecked);
+  const listed = await git("ls-remote", "--symref", "--end-of-options", url, "HEAD", ...refs).catch(
+    unchecked("the remote"),
+  );
   const there = listed.split("\n");
   const trunk = there.find((line) => line.startsWith("ref: ") && line.endsWith("\tHEAD"))?.slice(5, -5);
   const tip = there.find((line) => /^[0-9a-f]+\tHEAD$/.test(line))?.split("\t")[0];
