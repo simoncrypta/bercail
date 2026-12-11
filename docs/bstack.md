@@ -163,6 +163,12 @@ bercail's own spec is Shep's inbox, in `tests/statechart/shep-inbox/`: the model
 
 [Alchemy Domain Verify](https://alchemy.run/domain/verifying-models) (`@alchemy.run/domain` beta.88, on Effect 4.2) proves rules with Z3 against TypeScript functions themselves rather than a separate model: in a Dec 2026 spike it read the real `door()` in `shep/pi/questions.ts` and proved that a toy timeout calling it never defaults an LGTM, and a mutated copy of `door()` failed with the counterexample. It follows only relative imports, not an absolute path, and that spike did not cover the ledger's locking, crash recovery or event order, which stay with tla-ts and Lean.
 
+## The Open Factory Spec
+
+Warp's [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) (v0.1, read at `a2e08ab`) is a file format for declaring a team's agents, their workflow, its human gates, and how their work is scored. bercail has a counterpart for most of it, written as prompts and code rather than declared as data: Shep is the foreman, the bstack roles are its workers, a desk is a child run, cards are gates, and routines are scheduled automations. A spec gate waits for a human answer but does not bind it to a specific change, and the spec defines no delivery. bercail's land card binds the person's pick to a staged tree, and the guard and the land chain stay as they are. The full mapping is on bercail-ux79.
+
+The gap that matters is measurement. bercail already records what happens to a job: its follow-ups, its land results and why a landing stopped, whether a card was picked or defaulted, and the mistakes you named. Nothing joins those records per job, so nothing shows whether a new model or prompt does better on bercail's own work, and the builder trial's free-text `Trial:` lines did not fill that gap. Next is the outcome join (bercail-4ahu), then a scorer pilot (bercail-wjma): a job-outcome rubric in the spec's scorer format, run by hand on the join's sample, and used on every desk only if it predicts rework the judge and CI missed. Benchmarks, which replay past jobs under other models, and a factory defined as Effect code in the style of [Alchemy](https://alchemy.run) are deferred.
+
 ## Where to find what
 
 [The bstack guide](bstack/README.md) is the full story, with prompts to copy. Each fact lives on one page:
