@@ -837,6 +837,11 @@ test("genuine CLI help reaches the extension without write policy lookup, confir
     mkdirSync(join(dir, ".config/graphite"), { recursive: true });
     writeFileSync(join(dir, ".config/graphite/aliases"), "submit add --\n");
     expect(await call()).toMatchObject({ block: true });
+    // What an alias runs decides a push: the legacy preset's bs is gt submit.
+    writeFileSync(join(dir, ".config/graphite/aliases"), "bs submit\n");
+    expect(await call("gt bs")).toMatchObject({ block: true, reason: expect.stringMatching(/headless run stages/) });
+    writeFileSync(join(dir, ".config/graphite/aliases"), "bs log short\n");
+    expect(await call("gt bs")).toBeUndefined();
     rmSync(join(dir, ".config/graphite/aliases"));
     expect(await call()).toBeUndefined();
     for (const missingHome of [undefined, "relative/home", ""]) {
@@ -2162,7 +2167,15 @@ test("Shep's leased delete of landed CI refs asks, whatever the policy; any othe
 
 // A commit is local: under every policy it runs with a warning, and only the
 // read-only roles and background Shep are refused. A push there still asks.
-for (const command of ["git commit -m x", "git -C /work commit -qm x", "gt create -m x", "gt modify -c -m x"]) {
+for (const command of [
+  "git commit -m x",
+  "git -C /work commit -qm x",
+  "gt create -m x",
+  "gt modify -c -m x",
+  "gt c -m x",
+  "gt m -a",
+  "gt commit create -m x",
+]) {
   test(`a commit warns under every policy: ${command}`, () => {
     for (const name of policyNames) {
       const fields = policies[name];
@@ -2691,8 +2704,14 @@ for (const command of [
   test(`shell prefix allows reading: ${command}`, () => allowed(command, judge));
 }
 
+// gt s, gt ss and the noun-verb names are Graphite's own names for submit (bercail-nbfa).
 const publishers = [
   "gt submit",
+  "gt s",
+  "gt ss",
+  "gt ss --draft --no-interactive",
+  "gt stack submit",
+  "gt downstack submit",
   "gh stack submit",
   "gh pr create --fill",
   "origin stack push --all",
@@ -2718,6 +2737,43 @@ for (const command of publishers) {
     }
   });
 }
+// Graphite's alias file can name submit or merge, with flags; gt runs what it names.
+test("a Graphite alias is decided as the gt command it runs", () => {
+  const graphiteAliasRuns = new Map([
+    ["bs", ["submit"]],
+    ["uss", ["submit", "--stack"]],
+    ["fs", ["submit", "--force"]],
+    ["nv", ["submit", "--no-verify"]],
+    ["stale", ["s", "--ignore-out-of-sync-trunk"]],
+    ["dsm", ["merge"]],
+    ["bc", ["create"]],
+    ["ss", ["log", "short"]],
+  ]);
+  const desk = { ...at("desk", policies.default), graphiteAliasRuns };
+  for (const command of ["gt bs", "gt uss --draft", "gt --cwd /work bs", "bash -c 'gt bs'"]) asked(command, desk);
+  for (const command of ["gt uss -f", "gt bs -nf", "gt fs"]) blocked(command, desk, /Force-push/);
+  blocked("gt nv", desk, /--no-verify/);
+  blocked("gt stale", desk, /Run gt sync/);
+  blocked("gt dsm", desk, /gh pr merge/);
+  warned("gt bc -m x", desk);
+  // A folder in the alias is no checkout the guard trusts.
+  const loosest = {
+    ...at("desk", policies.loosest),
+    graphiteAliasRuns: new Map([["os", ["submit", "--cwd", "/other"]]]),
+  };
+  allowed("gt submit", loosest);
+  asked("gt os", loosest);
+  // Both readings are decided: c as submit pushes, and gt's c still warns as a commit.
+  warned("gt c -m x", { ...at("desk", policies.loosest), graphiteAliasRuns: new Map([["c", ["submit"]]]) });
+  // An alias never loosens a check: ss or submit defined as a log still asks.
+  asked("gt ss", desk);
+  asked("gt submit --help", {
+    ...desk,
+    graphiteAliases: ["submit"],
+    graphiteAliasRuns: new Map([["submit", ["log"]]]),
+  });
+});
+
 for (const command of publishers) {
   test(`publisher on main or unknown branch: ${command}`, () => {
     for (const branch of ["main", "master", ""]) {
@@ -2729,6 +2785,8 @@ for (const command of publishers) {
 }
 for (const command of [
   "gt merge",
+  "gt mg",
+  "gt downstack merge",
   "gh api -X PUT repos/o/r/pulls/5/merge",
   "gh api --method=PUT /repos/o/r/pulls/5/merge",
   "gh api repos/o/r/pulls/5/merge -f merge_method=squash",
@@ -2742,6 +2800,12 @@ for (const command of [
   "gh repo sync --force",
   "gt submit --force",
   "gt submit --stack --force",
+  "gt ss --force",
+  "gt s --force",
+  "gt s -f",
+  "gt ss -nf",
+  "gt submit -uf",
+  "gt upstack submit --force",
 ]) {
   test(`publisher hard block: ${command}`, () => {
     for (const role of roleNames) blocked(command, at(role, policies.loosest), /merge|Force/);
@@ -2754,6 +2818,7 @@ for (const command of [
   "gh api -X PUT -X GET repos/o/r/pulls/5/merge",
   "gh api -X GET -f '--method=PUT' repos/o/r/pulls/5/merge",
   "gt log",
+  "gt ls",
   "gh stack status",
   "origin stack list",
 ]) {

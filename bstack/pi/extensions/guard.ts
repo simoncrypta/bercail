@@ -73,6 +73,8 @@ export type GuardInput = {
   policies?: Record<string, Policy>;
   /** Graphite alias names from its config file. Missing: unknown; []: no aliases. */
   graphiteAliases?: readonly string[];
+  /** What each Graphite alias runs, as its config file said before the command. Missing: unknown. */
+  graphiteAliasRuns?: ReadonlyMap<string, readonly string[]>;
   /** Files that decide what the guard lets through: the person edits them. */
   protectedFiles?: string[];
   /** Folders whose every file is protected, such as Shep's state. */
@@ -1456,7 +1458,14 @@ function pipeFilter(segment: Segment | undefined): boolean {
   );
 }
 
-function readGraphiteAliases(): readonly string[] | undefined {
+// The proof for help and dry runs goes when the command could change the alias file; what
+// each alias runs, as read before the command, stays to expand gt with.
+function graphiteInput(): Pick<GuardInput, "graphiteAliases" | "graphiteAliasRuns"> {
+  const runs = readGraphiteAliases();
+  return { graphiteAliases: runs && [...runs.keys()], graphiteAliasRuns: runs };
+}
+
+function readGraphiteAliases(): ReadonlyMap<string, readonly string[]> | undefined {
   const home = process.env.HOME;
   if (!home || !isAbsolute(home)) return undefined;
   const config = process.env.XDG_CONFIG_HOME ?? join(home, ".config");
@@ -1464,13 +1473,13 @@ function readGraphiteAliases(): readonly string[] | undefined {
   try {
     const path = join(config, "graphite/aliases");
     if (!statSync(path).isFile()) return undefined;
-    return readFileSync(path, "utf8")
+    const lines = readFileSync(path, "utf8")
       .split("\n")
       .map((line) => line.trim())
-      .filter((line) => line && !line.startsWith("#"))
-      .map((line) => line.split(/\s+/)[0]);
+      .filter((line) => line && !line.startsWith("#"));
+    return new Map(lines.map((line) => line.split(/\s+/)).map(([name, ...runs]) => [name, runs]));
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : undefined;
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? new Map() : undefined;
   }
 }
 
@@ -1682,6 +1691,40 @@ function isForgeMerge(words: string[]): boolean {
       ghApiWrites(words) &&
       words.some((word) => /\/pulls\/\d+\/merge(?:$|\?)/.test(word)))
   );
+}
+
+// Graphite's own other names for create, modify, submit and merge: its short forms, and the
+// noun-verb names gt 1.8.7 still runs with a rename notice, or its docs list.
+const gtNames = new Map([
+  ["c", "create"],
+  ["m", "modify"],
+  ["s", "submit"],
+  ["mg", "merge"],
+  ["branch create", "create"],
+  ["downstack merge", "merge"],
+  ["commit create", "modify"],
+  ["commit amend", "modify"],
+  ["branch edit", "modify"],
+  ["branch submit", "submit"],
+  ["stack submit", "submit"],
+  ["upstack submit", "submit"],
+  ["downstack submit", "submit"],
+]);
+// Graphite's default alias, which holds until its alias file names ss.
+const gtDefaultAliases = new Map([["ss", ["submit", "--stack"]]]);
+
+// gt's words as it runs them: an alias replaced by what it runs, then Graphite's other
+// names by the command they name.
+function gtRuns(words: string[], aliases: ReadonlyMap<string, readonly string[]> | undefined): string[] {
+  const command = (from: string[], after: number) => from.findIndex((word, k) => k > after && !word.startsWith("-"));
+  const at = command(words, 0);
+  if (at < 0) return words;
+  const alias = aliases?.get(words[at]) ?? gtDefaultAliases.get(words[at]);
+  const out = alias ? [...words.slice(0, at), ...alias, ...words.slice(at + 1)] : words;
+  const next = command(out, at);
+  const pair = gtNames.get(`${out[at]} ${out[next]}`);
+  if (pair) return out.flatMap((word, k) => (k === at ? [pair] : k === next ? [] : [word]));
+  return out.map((word, k) => (k === at ? (gtNames.get(word) ?? word) : word));
 }
 
 function forgePublish(words: string[]): "commit" | "push" | undefined {
@@ -4145,7 +4188,16 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
     // On another machine (hc exec --on) a path names that machine's checkout, not one here.
     const remote = here.machine !== undefined;
     const forge = forgeCall(words, gitEnv || gitConfigEnv || remote ? undefined : here.cwd);
-    if (!help && isForgeMerge(forge.words)) return block(prMerge);
+    // gt as it may run: an alias in Graphite's file can name submit or merge, with flags and a
+    // folder of its own. gt's own reading of the words is decided too, so an alias never
+    // loosens a check.
+    const forms =
+      words[0] === "gt"
+        ? [gtRuns(forge.words, input.graphiteAliasRuns), gtRuns(forge.words, undefined)].map((run) =>
+            forgeCall(run, forge.dir),
+          )
+        : [forge];
+    if (!help && forms.some((form) => isForgeMerge(form.words))) return block(prMerge);
     // The words as written go last, so a block names what the agent wrote.
     const valueReading =
       forge.words[0] === "entire" && !pluginCall(forge.words) ? entireValueReading(forge.words) : undefined;
@@ -4172,26 +4224,41 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
         branchMoved = true;
     }
     if (forge.words[0] === "entire" && repoHelp(forge.words, help)) decision = worse(decision, warn(repoHelpNote));
-    const publishing = help ? undefined : forgePublish(forge.words);
+    // What each form publishes, and the flags it runs with: gh's as written.
+    const publishes = forms.map((form) => ({
+      ...form,
+      publishing: help ? undefined : forgePublish(form.words),
+      flags: words[0] === "gt" ? form.words : words,
+    }));
     const forgePlain = plainWords(forge.words);
     const sync = words[0] === "gh" && forgePlain[1] === "repo" && forgePlain[2] === "sync";
-    if ((publishing === "push" || sync) && words.some((word) => word === "-f" || word.startsWith("--force")))
-      return forceFor(input);
+    // gt takes short flags bundled: gt ss -nf forces too.
+    const force = (word: string) =>
+      word === "-f" || word.startsWith("--force") || (words[0] === "gt" && /^-[a-zA-Z]*f/.test(word));
+    if (sync && words.some(force)) return forceFor(input);
+    if (publishes.some(({ publishing, flags }) => publishing === "push" && flags.some(force))) return forceFor(input);
     // Any gt command, since an alias can name submit; words after -- are operands.
-    const operands = words.indexOf("--");
-    const gtFlags = words[0] !== "gt" ? [] : operands < 0 ? words : words.slice(0, operands);
+    const gtFlags =
+      words[0] !== "gt"
+        ? []
+        : forms.flatMap(({ words: run }) => (run.includes("--") ? run.slice(0, run.indexOf("--")) : run));
     if (gtFlags.some((word) => /^--(ignore-out-of-sync-trunk|ignoreOutOfSyncTrunk)(=|$)/.test(word)))
       return block(staleTrunk);
-    if (publishing) {
-      if (hasNoVerify("push", words)) return block(noVerify);
-      const via = forgePlain.slice(0, words[0] === "gt" ? 2 : 3).join(" ");
+    if (publishes.some(({ publishing, flags }) => publishing && hasNoVerify("push", flags))) return block(noVerify);
+    const via = forgePlain.slice(0, words[0] === "gt" ? 2 : 3).join(" ");
+    // Each commit, and each push to a folder, decided once.
+    const decided = new Set<string>();
+    for (const { publishing, dir } of publishes) {
+      const key = publishing === "push" ? `push ${dir}` : publishing;
+      if (!key || decided.has(key)) continue;
+      decided.add(key);
       decision = worse(
         decision,
         publishing === "commit"
           ? decideCommit(here)
           : dry
             ? (noChange(input.role) ?? allow)
-            : decidePush([], forge.dir, here, via),
+            : decidePush([], dir, here, via),
       );
     }
     const refused = sync && !help ? noChange(input.role) : undefined;
@@ -6697,7 +6764,7 @@ export default function (pi: ExtensionAPI) {
       protectedFiles,
       protectedDirs,
       todoFiles,
-      graphiteAliases: event.toolName === "bash" ? readGraphiteAliases() : undefined,
+      ...(event.toolName === "bash" ? graphiteInput() : {}),
       deskSecret: deskSecretOf(json),
       readOnlyWrites: {
         tmp: ["/tmp", process.env.TMPDIR ?? ""].filter((dir) => dir && resolve(dir) !== "/"),
@@ -6731,7 +6798,7 @@ export default function (pi: ExtensionAPI) {
         const { decision } = await decideLive(
           call.name,
           bash ? (args.command as string) : undefined,
-          { ...start, graphiteAliases: bash ? readGraphiteAliases() : undefined },
+          { ...start, ...(bash ? graphiteInput() : { graphiteAliases: undefined, graphiteAliasRuns: undefined }) },
           typeof args.path === "string" ? args.path : undefined,
           lookups,
         );
