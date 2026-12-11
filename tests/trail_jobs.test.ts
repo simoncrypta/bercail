@@ -210,7 +210,8 @@ const gone = (address: string) => {
   w.ls = w.ls.filter((t) => t.address !== address);
 };
 
-// handoff-spawn: starts desk $spawnDesk in a new worktree of the branch, adds its
+// handoff-spawn: starts desk $spawnDesk in a new worktree of the branch, cut
+// from --base when given, else from main's HEAD, adds its
 // handoff comment to the job, and logs and prints its line, as the real one does.
 const spawn = (args: ReadonlyArray<string>): ProcResult => {
   w.log.push(`spawn ${args.join(" ")}`);
@@ -221,7 +222,9 @@ const spawn = (args: ReadonlyArray<string>): ProcResult => {
   const path = wt(branch);
   if (!existsSync(path)) {
     const add = sh("git", ["worktree", "add", "-q", path, branch], w.repo);
-    if (add.status !== 0) git(w.repo, "worktree", "add", "-qb", branch, path);
+    if (add.status !== 0) {
+      git(w.repo, "worktree", "add", "-qb", branch, path, ...(args.includes("--base") ? [flag("--base")] : []));
+    }
   }
   mkdirSync(join(jobFile("")), { recursive: true });
   appendFileSync(
@@ -802,6 +805,87 @@ describe("a dispatch stacked on its blockers' work", () => {
       }),
   );
 
+  live("a stacked trail's branch is cut from its blocker's committed branch head, and that head is recorded", () =>
+    Effect.gen(function* () {
+      trail(2, "Ship the schema", "open", "review");
+      w.spawnDesk = "t22";
+      yield* dispatch((r) => ({ ...r, target: "trail:2", requestId: "p2", branch: "schema" }));
+      w.spawnDesk = "t21";
+      livePi("t22", wt("schema"), "trail:2");
+      // The parent's desk committed its work; nothing is staged.
+      writeFileSync(join(wt("schema"), "schema.txt"), "schema\n");
+      git(wt("schema"), "add", "schema.txt");
+      git(wt("schema"), "commit", "-qm", "schema");
+      const head = git(wt("schema"), "rev-parse", "HEAD");
+      trail(1, "Research the login flow", "open", "planning", "Blocked by: #2");
+      clear();
+      const parents = [{ trail: "trail:2", path: wt("schema"), branch: "schema", desk: "t22", head }];
+      const dry = yield* stacked(["trail:2"], (r) => r, true);
+      expect(dry.spawn).toEqual(expect.arrayContaining(["--base", "schema"]));
+      expect(dry.stacked.parents).toEqual(parents);
+      const answer = yield* stacked(["trail:2"]);
+      expect(answer).toMatchObject({ status: "started", creation: { desk: "t21" } });
+      expect(answer).not.toHaveProperty("warning");
+      expect(answer.stacked.parents).toEqual(parents);
+      expect(record(1).stack.parents).toEqual(parents);
+      expect(calls(/^spawn --branch login .* --base schema( |$)/)).toHaveLength(1);
+      expect(git(wt("login"), "rev-parse", "HEAD")).toBe(head);
+      expect((yield* cli(["job", "show", "trail:1", "--repo", wt("login")])).split("\n")).toContain(
+        `- trail:2: ${wt("schema")} · branch schema · head ${head} at dispatch · desk t22 live`,
+      );
+    }),
+  );
+
+  live(
+    "of two committed blockers, the branch is cut from the head that holds the other's; a head it cannot hold is named in a Not stacked warning",
+    () =>
+      Effect.gen(function* () {
+        const commit = (branch: string) => {
+          git(wt(branch), "commit", "-qm", branch);
+          return git(wt(branch), "rev-parse", "HEAD");
+        };
+        trail(2, "Ship the schema", "open", "review");
+        trail(3, "Ship the API", "open", "review");
+        trail(4, "Ship the UI", "open", "review");
+        // Gone desks whose work is committed, none staged: #3 is built on #2, #4 on main.
+        yield* parent(2, "schema", "t22");
+        const schema = commit("schema");
+        yield* parent(3, "api", "t23");
+        git(wt("api"), "merge", "-q", "schema");
+        const api = commit("api");
+        yield* parent(4, "ui", "t24");
+        const ui = commit("ui");
+        for (const address of ["t22", "t23", "t24"]) gone(address);
+
+        trail(1, "Research the login flow", "open", "planning", "Blocked by: #2, #3");
+        clear();
+        const answer = yield* stacked(["trail:2", "trail:3"]);
+        expect(answer).toMatchObject({ status: "started" });
+        expect(answer).not.toHaveProperty("warning");
+        expect(answer.stacked.parents.map((p: Json) => p.head)).toEqual([schema, api]);
+        expect(calls(/^spawn --branch login .* --base api( |$)/)).toHaveLength(1);
+        expect(git(wt("login"), "rev-parse", "HEAD")).toBe(api);
+
+        trail(5, "Wire the login page", "open", "planning", "Blocked by: #2, #4");
+        clear();
+        const split = yield* stacked(["trail:2", "trail:4"], (r) => ({
+          ...r,
+          target: "trail:5",
+          requestId: "r5",
+          branch: "page",
+        }));
+        expect(split).toMatchObject({ status: "started" });
+        expect(split.warning).toMatch(new RegExp(`^Not stacked: page was cut without trail:4's head ${ui}, `));
+        expect(calls(/^spawn --branch page .* --base schema( |$)/)).toHaveLength(1);
+        // The record keeps both heads as dispatch saw them; the warning names the one the branch lacks.
+        expect(record(5).stack.parents).toEqual([
+          { trail: "trail:2", path: wt("schema"), branch: "schema", staged: 0, head: schema },
+          { trail: "trail:4", path: wt("ui"), branch: "ui", staged: 0, head: ui },
+        ]);
+        expect(split.stacked).toEqual(record(5).stack);
+      }),
+  );
+
   live(
     "a stacked dispatch refuses unless stackedOn names exactly the open blockers and each one's recorded work is there to read",
     () =>
@@ -859,7 +943,7 @@ describe("a dispatch stacked on its blockers' work", () => {
         handoff({ ok: true, agent_started: true, path: wt("api"), branch: "api", desk: "t23", issue: "trail:3" });
         git(wt("api"), "rm", "-q", "--cached", "x");
         expect(yield* stackRefusal(["trail:2", "trail:3"])).toContain(
-          `cannot stack trail:1 on trail:3: its desk is gone, and ${wt("api")} has nothing staged`,
+          `cannot stack trail:1 on trail:3: its desk is gone, and ${wt("api")} has nothing staged or committed that the main checkout lacks`,
         );
         // Staged, but the checkout is no longer on the recorded branch.
         git(wt("api"), "add", "x");
@@ -1028,9 +1112,11 @@ describe("a dispatch stacked on its blockers' work", () => {
         trail(1, "Research the login flow", "open", "planning", "Blocked by: #2, #3");
         trail(2, "Ship the schema", "open", "complete");
         git(w.repo, "worktree", "remove", "--force", wt("schema"));
-        expect(yield* stacked(["trail:2", "trail:3"])).toMatchObject({ status: "started", retry: true });
+        const retried = yield* stacked(["trail:2", "trail:3"]);
+        expect(retried).toMatchObject({ status: "started", retry: true });
         expect(record(1).creation.status).toBe("started");
         expect(record(1).stack.parents).toEqual([{ trail: "trail:3", path: wt("api"), branch: "api", staged: 1 }]);
+        expect(retried.stacked).toEqual(record(1).stack);
         const shown = yield* cli(["job", "show", "trail:1", "--repo", wt("login")]);
         expect(shown).toContain(`- trail:3: ${wt("api")} · branch api · 1 staged file, desk gone`);
         expect(shown).not.toContain(wt("schema"));

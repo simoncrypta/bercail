@@ -22,7 +22,9 @@ const RecordView = Schema.Struct({
     Schema.Struct({
       reason: field,
       parents: loose(
-        Schema.Array(Schema.Struct({ trail: field, path: field, branch: field, desk: field, staged: field })),
+        Schema.Array(
+          Schema.Struct({ trail: field, path: field, branch: field, head: field, desk: field, staged: field }),
+        ),
       ),
     }),
   ),
@@ -96,7 +98,7 @@ export const showText = (value: Job) =>
           ...(on.length ? [`Parent worktrees at dispatch (${String(stack?.reason)}):`] : []),
           ...on.map(
             (p) =>
-              `- ${String(p.trail)}: ${String(p.path)} · branch ${String(p.branch)} · ${p.desk ? `desk ${String(p.desk)} live` : `${String(p.staged)} staged file${p.staged === 1 ? "" : "s"}, desk gone`}`,
+              `- ${String(p.trail)}: ${String(p.path)} · branch ${String(p.branch)}${p.head ? ` · head ${String(p.head)} at dispatch` : ""} · ${p.desk ? `desk ${String(p.desk)} live` : `${String(p.staged)} staged file${p.staged === 1 ? "" : "s"}, desk gone`}`,
           ),
         ]
       : value.blocked_by.length

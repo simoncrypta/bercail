@@ -38,9 +38,9 @@ export const hasBranch = (repo: string, branch: string) =>
     Effect.orElseSucceed(() => false),
   );
 
-// Whether commit is in the history of the checkout at path.
-export const holds = (path: string, commit: string) =>
-  git(path, "merge-base", "--is-ancestor", commit, "HEAD").pipe(
+// Whether commit is in the history of the checkout at path, or of tip.
+export const holds = (path: string, commit: string, tip = "HEAD") =>
+  git(path, "merge-base", "--is-ancestor", commit, tip).pipe(
     Effect.as(true),
     Effect.orElseSucceed(() => false),
   );
@@ -154,6 +154,27 @@ export const adoptable = (
   });
 export type Adoptable = Effect.Success<ReturnType<typeof adoptable>>;
 
+// The head of branch when it has a commit the main checkout lacks, else "".
+const ahead = (repo: string, branch: string) =>
+  Effect.gen(function* () {
+    const head = yield* git(repo, "rev-parse", `refs/heads/${branch}`);
+    return (yield* git(repo, "rev-list", "--max-count=1", `HEAD..${head}`)) ? head : "";
+  });
+
+// The parent a stacked branch is cut from: the first whose head holds every
+// other recorded head, else the first with a head. unstack names what it lacks.
+export const baseOf = (repo: string, stack: Stack | undefined) =>
+  Effect.gen(function* () {
+    const cut = (stack?.parents ?? []).filter((p) => p.head);
+    const all = yield* Effect.findFirst(cut, (p) =>
+      Effect.map(
+        Effect.forEach(cut, (q) => holds(repo, q.head ?? "", p.head)),
+        (held) => held.every(Boolean),
+      ),
+    );
+    return all._tag === "Some" ? all.value : cut[0];
+  });
+
 // Verify the same checkout a follow-up would reach or an adoption could continue.
 const parentWork = (repo: string, parent: string, history: ReadonlyArray<Handoff>) =>
   Effect.gen(function* () {
@@ -189,8 +210,10 @@ const parentWork = (repo: string, parent: string, history: ReadonlyArray<Handoff
       if (yield* git(left.path, "ls-files", "--unmerged")) {
         return yield* fail(`${left.path} has unmerged entries, not a staged tree`);
       }
-      if (trail && !left.staged) {
-        return yield* fail(`its desk is gone, and ${left.path} has nothing staged`);
+      if (trail && !left.staged && !(yield* ahead(repo, left.branch))) {
+        return yield* fail(
+          `its desk is gone, and ${left.path} has nothing staged or committed that the main checkout lacks`,
+        );
       }
       work = trail
         ? { ...name, path: left.path, branch: left.branch, staged: left.staged }
@@ -200,8 +223,11 @@ const parentWork = (repo: string, parent: string, history: ReadonlyArray<Handoff
     if ((yield* worktreeOf(repo, work.branch)) !== work.path) {
       return yield* fail(`${work.path} is not the worktree of ${work.branch || "a branch"}`);
     }
+    // A trail's committed work is in the new branch; what it has staged, the
+    // new desk reads in its worktree.
     if (trail) {
-      return work;
+      const head = yield* ahead(repo, work.branch);
+      return head ? { ...work, head } : work;
     }
     // The new branch starts from the parent's branch head, and dispatch commits
     // nothing: a staged change there would be missing from it.
@@ -211,8 +237,8 @@ const parentWork = (repo: string, parent: string, history: ReadonlyArray<Handoff
         `${work.path} has ${staged} staged file${staged === 1 ? "" : "s"} not committed on ${work.branch}, whose head the new branch starts from; commit them first (Shep's land, or a local commit), then dispatch again`,
       );
     }
-    const head = yield* git(repo, "rev-parse", `refs/heads/${work.branch}`);
-    if (!(yield* git(repo, "rev-list", "--max-count=1", `HEAD..${head}`))) {
+    const head = yield* ahead(repo, work.branch);
+    if (!head) {
       return yield* fail(
         `${work.branch} has no commit the main checkout lacks: nothing to start on, so dispatch without stackedOn`,
       );

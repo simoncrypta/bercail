@@ -18,7 +18,7 @@ import type { Adoption, Request, Task } from "./model.ts";
 import { claim, findOwner, live, startedOwner } from "./owner.ts";
 import { delivered, queue, queued } from "./queue.ts";
 import { retryCreation } from "./retry.ts";
-import { adoptable, blocked, hasBranch, stacked, told } from "./stack.ts";
+import { adoptable, baseOf, blocked, hasBranch, stacked, told } from "./stack.ts";
 
 // The session a creation's spawn started, and the desk it started.
 const sessionOf = (result: unknown) =>
@@ -362,10 +362,10 @@ const locked = (
       const pr = yield* prFacts(repo, target);
       existing = !pr.isCrossRepository && pr.headRefName === task.branch;
     }
-    const onTask = stack?.parents.find((p) => p.task);
-    if (onTask && (existing || (yield* hasBranch(repo, task.branch)))) {
+    const base = yield* baseOf(repo, stack);
+    if (base && (existing || (yield* hasBranch(repo, task.branch)))) {
       return yield* fail(
-        `stackedOn cuts a new branch from ${onTask.branch}, and ${task.branch} is already cut (${existing ? `the head of ${target}` : "a branch in this repo"}); dispatch without stackedOn, or pass a new branch`,
+        `stackedOn cuts a new branch from ${base.branch}, and ${task.branch} is already cut (${existing ? `the head of ${target}` : "a branch in this repo"}); dispatch without stackedOn, or pass a new branch`,
       );
     }
     if (!owner && request.stage === "autopilot" && !(adoption ? target.startsWith("pr:") : existing)) {
@@ -446,7 +446,7 @@ const locked = (
       adoptSession,
     });
     if (!record) {
-      return task.stack ? { ...done, stacked: task.stack } : done;
+      return done;
     }
     // An adoption goes on with the gone desk's work, blocked or not; the person hears what it waits on.
     const adopted = told(record, dry ? "(new)" : String((yield* spawnedOf(done.creation)).desk));

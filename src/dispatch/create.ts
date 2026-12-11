@@ -14,7 +14,7 @@ import { save } from "./issue.ts";
 import type { Job } from "./issue.ts";
 import type { Stack, Task } from "./model.ts";
 import { terminalsIn } from "./owner.ts";
-import { holds, worktreeOf } from "./stack.ts";
+import { baseOf, holds, worktreeOf } from "./stack.ts";
 import type { Adoptable } from "./stack.ts";
 
 // The answer dispatch prints, as one JSON line, its fields in the order each
@@ -104,18 +104,24 @@ const spawnTimeout = Effect.gen(function* () {
   return Number(raw);
 });
 
-// A stacked creation whose checkout lacks the parent's head verified at
-// dispatch (the parent's branch moved off it before the cut) is no stack: drop
-// it, and say so. The desk is up either way.
+// A stacked creation whose checkout lacks a parent's head verified at dispatch
+// (its branch moved off it before the cut, or another parent's head was cut
+// from) does not hold that parent. A beads task's stack, which land reads, is
+// dropped; a trail's stays as dispatch saw it. Say so; the desk is up either way.
 export const unstack = (task: Task, path: string, desk: string) =>
   Effect.gen(function* () {
-    const parent = task.stack?.parents.find((p) => p.task);
-    if (!parent || (yield* holds(path, parent.head ?? ""))) {
+    const missed = yield* Effect.filter(task.stack?.parents ?? [], (p) =>
+      p.head ? Effect.map(holds(path, p.head), (held) => !held) : Effect.succeed(false),
+    );
+    if (!missed.length) {
       return undefined;
     }
-    delete task.stack;
+    if (missed.some((p) => p.task)) {
+      delete task.stack;
+    }
+    const heads = missed.map((p) => `${String(p.task ?? p.trail)}'s head ${String(p.head)}`).join(", ");
     return {
-      warning: `Not stacked: ${task.branch} was cut without ${String(parent.task)}'s head ${String(parent.head)}, verified at dispatch (${parent.branch} moved meanwhile). Tell the person; desk ${desk} is up and needs that work brought in, or ending.`,
+      warning: `Not stacked: ${task.branch} was cut without ${heads}, verified at dispatch. Tell the person; desk ${desk} is up and needs that work brought in, or ending.`,
     };
   });
 
@@ -173,8 +179,8 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
     if (!creation) {
       return yield* Effect.die(new Error("create runs on a reserved creation"));
     }
-    // A beads stack cuts the new branch from its parent's, which gh stack then tracks.
-    const parent = opts.adoption ? undefined : task.stack?.parents.find((p) => p.task);
+    // A stack cuts the new branch from a parent's, which gh stack then tracks.
+    const parent = opts.adoption ? undefined : yield* baseOf(repo, task.stack);
     const spawn = yield* spawner;
     const secs = yield* spawnTimeout;
     const args = [
@@ -203,6 +209,7 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
         spawn: args,
         authority: false,
         ...(low ? { warning: low } : undefined),
+        ...(task.stack && !opts.adoption ? { stacked: task.stack } : undefined),
       };
       return answer;
     }
@@ -250,6 +257,7 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
         creation: raw,
         authority: false,
         ...(warning ? { warning } : undefined),
+        ...(task.stack && !opts.adoption ? { stacked: task.stack } : undefined),
       };
       return answer;
     }).pipe(

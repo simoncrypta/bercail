@@ -165,7 +165,9 @@ main checkout, and pass `--repo <checkout>` to `bercail job`.
   again once those are closed or merged. If the person wants a new desk to
   build on the parents now, dispatch with `stackedOn` naming every outstanding
   blocker (`["trail:12", "trail:15"]`) and `stackReason` saying why. Each needs
-  a live desk or a staged worktree in this repo. Leave the line in place so
+  a live desk or a staged or committed worktree in this repo. The new branch
+  is cut from a parent's committed branch head; a `Not stacked:` warning
+  names a head it missed: tell the person. Leave the line in place so
   the board still shows what must land first. Rewrite a line it cannot read as
   `Blocked by: #12, #15`. For a number no trail has, ask the person which
   trail was meant; drop a blocker only when they say so. A closed trail is
