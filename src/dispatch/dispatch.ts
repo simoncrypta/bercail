@@ -12,7 +12,7 @@ import type { Answer } from "./create.ts";
 import { closed, owned, partial, records, terminals } from "./history.ts";
 import { DryRun, fail, git, mainOf } from "./host.ts";
 import { allIssues, issue, logicalTarget, prFacts, reserve, save, supersededBy, taskField } from "./issue.ts";
-import { checked } from "./input.ts";
+import { checked, KINDS } from "./input.ts";
 import { migrated, same, taskOf } from "./model.ts";
 import type { Adoption, Request, Task } from "./model.ts";
 import { claim, findOwner, live, startedOwner } from "./owner.ts";
@@ -181,11 +181,13 @@ const locked = (
             // Only when set, so the payloads recorded before model existed still match.
             ...(raw.model ? { model: raw.model } : undefined),
             ...(raw.stackedOn ? { stackedOn: raw.stackedOn, stackReason: raw.stackReason } : undefined),
+            ...(input.kind ? { kind: input.kind } : undefined),
           }),
         )
         .digest("hex"),
       stage: input.stage,
       message: raw.message,
+      ...(input.kind ? { kind: input.kind } : undefined),
     };
     const aliases = yield* Effect.filter(all, (i) =>
       i.id !== value.id && !released.has(i.id ?? "") && taskField(i, "repo") === repo
@@ -310,6 +312,12 @@ const locked = (
     if (input.stackedOn && (owner || adoption)) {
       return yield* fail(
         `stackedOn starts a new desk, and ${value.id} has ${owner ? `live desk ${owner.desk}` : `its gone desk's checkout ${String(adoption?.path)}, which a new desk adopts`}; dispatch without stackedOn`,
+      );
+    }
+    // A follow-up saved as pending before dispatch took a kind is retried as it was sent.
+    if (owner && !input.kind && !(task?.pending && Object.hasOwn(task.pending, request.id))) {
+      return yield* fail(
+        `desk ${owner.desk} is live, so this is a follow-up: add kind, one of ${KINDS.join(", ")}, for why you send it`,
       );
     }
     // A new desk waits for the trails a "Blocked by:" line names, unless it is

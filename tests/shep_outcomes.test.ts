@@ -108,7 +108,7 @@ const world = () => {
   put(
     join(state, "handoffs.jsonl"),
     lines([
-      { repo, issue: "app-1", desk: "t1", path: repo },
+      { repo, issue: "app-1", desk: "t1", path: repo, at: "2026-12-01T07:50:00Z" },
       { issue: "app-1", desk: "t8", path: foreign },
       { issue: "app-1", desk: "t3", path: join(dir, "gone") },
       { repo: "/elsewhere", issue: "app-2", desk: "t9", path: join(dir, "gone") },
@@ -117,10 +117,14 @@ const world = () => {
   // Each desk's first prompt goes through the queue too, under its creation's id.
   queued("t1", "2026-12-01T08:00:00.000Z", "first");
   queued("t1", "2026-12-01T08:30:00.000Z", "v1-rebase", { v: 1 });
-  queued("t1", "2026-12-01T08:45:00.000Z", "stuck");
-  queued("t1", "2026-12-01T09:00:00.000Z", "fix-tests", { delivery: "queued" });
+  // Dispatch records why it sent a follow-up; v0.17 did not.
+  queued("t1", "2026-12-01T08:45:00.000Z", "stuck", { request: { id: "stuck", kind: "rebase" } });
+  queued("t1", "2026-12-01T09:00:00.000Z", "fix-tests", {
+    delivery: "queued",
+    request: { id: "fix-tests", kind: "ci" },
+  });
   queued("t2", "2026-12-01T09:05:00.000Z", "second");
-  queued("t2", "2026-12-01T09:10:00.000Z", "after-adopt");
+  queued("t2", "2026-12-01T09:10:00.000Z", "after-adopt", { request: { id: "after-adopt", kind: "ci" } });
   put(
     join(state, "shep/questions.json"),
     JSON.stringify({
@@ -181,7 +185,11 @@ const world = () => {
   );
   put(
     join(state, "shep/mistakes.jsonl"),
+    // The first two were recorded before or at app-1's first handoff, 07:50; app-2 never started.
     lines([
+      { at: "2026-12-01T07:45:00Z", key: "shep-process", what: "the job fixes it", issue: "app-1" },
+      { at: "2026-12-01T07:50:00Z", key: "same-second", what: "as the handoff", issue: "app-1" },
+      { at: "2026-12-02T09:00:00Z", key: "no-desk", what: "no request to count it after", issue: "app-2" },
       { at: "2026-12-01T09:00:00Z", key: "skipped-test", what: "no failing test first", issue: "app-1" },
       { at: "2026-12-01T09:30:00Z", key: "other-repo", what: "not ours", repo: "/elsewhere", issue: "app-1" },
     ]),
@@ -197,8 +205,10 @@ it("joins each record kind to its closed job, and leaves a job with none empty",
     issue: "app-2",
     title: "Job app-2",
     closed: "2026-12-02T10:00:00Z",
+    started: null,
     desks: [],
     requests: [],
+    followUps: { total: 0, rebase: 0, ci: 0, review: 0, decision: 0, scope: 0, none: 0 },
     lands: [],
     cards: [],
     mistakes: [],
@@ -206,15 +216,38 @@ it("joins each record kind to its closed job, and leaves a job with none empty",
     trialReview: null,
   });
   const job = jobs[1];
+  expect(job.started).toBe("2026-12-01T07:50:00.000Z");
   expect(job.desks).toEqual(["t1", "t3", "t2"]);
   expect(job.requests).toEqual([
-    { request: "first", desk: "t1", at: "2026-12-01T08:00:00.000Z", delivery: "submitted", first: true },
-    { request: "v1-rebase", desk: "t1", at: "2026-12-01T08:30:00.000Z", delivery: "submitted", first: false },
-    { request: "stuck", desk: "t1", at: "2026-12-01T08:45:00.000Z", delivery: "submitted", first: false },
-    { request: "fix-tests", desk: "t1", at: "2026-12-01T09:00:00.000Z", delivery: "queued", first: false },
-    { request: "second", desk: "t2", at: "2026-12-01T09:05:00.000Z", delivery: "submitted", first: true },
-    { request: "after-adopt", desk: "t2", at: "2026-12-01T09:10:00.000Z", delivery: "submitted", first: false },
+    { request: "first", desk: "t1", at: "2026-12-01T08:00:00.000Z", delivery: "submitted", first: true, kind: null },
+    {
+      request: "v1-rebase",
+      desk: "t1",
+      at: "2026-12-01T08:30:00.000Z",
+      delivery: "submitted",
+      first: false,
+      kind: null,
+    },
+    {
+      request: "stuck",
+      desk: "t1",
+      at: "2026-12-01T08:45:00.000Z",
+      delivery: "submitted",
+      first: false,
+      kind: "rebase",
+    },
+    { request: "fix-tests", desk: "t1", at: "2026-12-01T09:00:00.000Z", delivery: "queued", first: false, kind: "ci" },
+    { request: "second", desk: "t2", at: "2026-12-01T09:05:00.000Z", delivery: "submitted", first: true, kind: null },
+    {
+      request: "after-adopt",
+      desk: "t2",
+      at: "2026-12-01T09:10:00.000Z",
+      delivery: "submitted",
+      first: false,
+      kind: "ci",
+    },
   ]);
+  expect(job.followUps).toEqual({ total: 4, rebase: 1, ci: 2, review: 0, decision: 0, scope: 0, none: 1 });
   expect(job.lands).toEqual([
     {
       token: "Q4@1",
@@ -246,18 +279,18 @@ it("joins each record kind to its closed job, and leaves a job with none empty",
 it("prints one row per job and the totals, most recently closed first, up to --limit", () => {
   world();
   expect(outcomes("--limit", "1").split("\n")).toEqual([
-    "ISSUE  DESKS  FOLLOW-UPS  LANDS  PICKED  DEFAULTED  REVERSED  OVERRULED  MISTAKES  TRIAL",
-    "app-2  0      0           -      0       0          0         0          0         -",
+    "ISSUE  DESKS  FOLLOW-UPS  REBASE  CI  REVIEW  DECISION  SCOPE  LANDS  PICKED  DEFAULTED  REVERSED  OVERRULED  MISTAKES  TRIAL",
+    "app-2  0      0           0       0   0       0         0      -      0       0          0         0          0         -",
     "",
-    "1 closed jobs: 1 with no desk, 0 with follow-ups; lands 0 landed, 0 trunk moved, 0 CI failed, 0 other; 0 overruled; 0 mistakes",
+    "1 closed jobs: 1 with no desk, 0 with follow-ups; follow-ups 0 rebase, 0 ci, 0 review, 0 decision, 0 scope, 0 no kind; lands 0 landed, 0 trunk moved, 0 CI failed, 0 other; 0 overruled; 0 mistakes",
     "",
   ]);
   const table = outcomes().split("\n");
   expect(table[2]).toBe(
-    "app-1  3      4           behind,ci-failed  6       2          2         3          1         yes",
+    "app-1  3      4           1       2   0       0         0      behind,ci-failed  6       2          2         3          1         yes",
   );
   expect(table[4]).toBe(
-    "2 closed jobs: 1 with no desk, 1 with follow-ups; lands 0 landed, 1 trunk moved, 1 CI failed, 0 other; 3 overruled; 1 mistakes",
+    "2 closed jobs: 1 with no desk, 1 with follow-ups; follow-ups 1 rebase, 2 ci, 0 review, 0 decision, 0 scope, 1 no kind; lands 0 landed, 1 trunk moved, 1 CI failed, 0 other; 3 overruled; 1 mistakes",
   );
 });
 

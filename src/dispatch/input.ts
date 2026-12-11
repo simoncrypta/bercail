@@ -19,7 +19,11 @@ const ALLOWED = [
   "model",
   "stackedOn",
   "stackReason",
+  "kind",
 ];
+
+// Why Shep sends a follow-up, so bercail shep outcomes can tell rework from the rest.
+export const KINDS = ["rebase", "ci", "review", "decision", "scope"];
 
 // A field as the old checks coerced it: what a regex test or a template saw.
 const textOf = (value: unknown) => (value ? String(value) : undefined);
@@ -39,6 +43,7 @@ const Raw = Schema.Struct({
   model: field,
   stackedOn: field,
   stackReason: field,
+  kind: field,
 });
 
 // The request as JSON gave it, and once checked, what dispatch reads of it.
@@ -72,6 +77,10 @@ export const checked = (json: unknown) =>
       return yield* fail(
         "model takes PROVIDER/MODEL[:thinking], as pi --list-models names it (claude-bridge/claude-opus-5-5:high)",
       );
+    }
+    const kind = raw.kind;
+    if (kind !== undefined && !(typeof kind === "string" && KINDS.includes(kind))) {
+      return yield* fail(`kind is one of ${KINDS.join(", ")}: why the follow-up is sent`);
     }
     const issue = String(raw.issue);
     // The issue as given, and its task: a job never stacks on itself.
@@ -108,6 +117,7 @@ export const checked = (json: unknown) =>
       model: typeof model === "string" ? model : undefined,
       stackedOn: stack?.stackedOn,
       stackReason: stack?.stackReason,
+      kind: typeof kind === "string" ? kind : undefined,
     };
     return { raw, input };
   });

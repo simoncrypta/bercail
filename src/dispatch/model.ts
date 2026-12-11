@@ -20,12 +20,13 @@ export const Owner = Schema.Struct({
 });
 export type Owner = typeof Owner.Type;
 
-// What Shep asked for. A retry repeats its id and payload.
+// What Shep asked for. A retry repeats its id and payload. kind: why a follow-up was sent.
 export const Request = Schema.Struct({
   id: Schema.String,
   payload: Schema.String,
   stage: Schema.String,
   message: Schema.String,
+  kind: Schema.optional(Schema.String),
 });
 export type Request = typeof Request.Type;
 

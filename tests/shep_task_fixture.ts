@@ -659,7 +659,7 @@ export class World {
 
   // ---- requests, as Shep sends them ----
 
-  // A follow-up for app-1's PR, request id `id`.
+  // A follow-up for app-1's PR, request id `id`. Each request names a kind, which only a follow-up needs.
   request(id = "r1", fields: Json = {}): Json {
     return {
       repo: this.repo,
@@ -668,6 +668,7 @@ export class World {
       requestId: id,
       stage: "autopilot",
       message: "Amend with gt m -a and publish the new head",
+      kind: "review",
       ...fields,
     };
   }
@@ -690,6 +691,7 @@ export class World {
       requestId: id,
       stage: "bstack",
       message: "Build the login",
+      kind: "scope",
       ...fields,
     };
   }

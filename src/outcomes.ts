@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import { bin, git, mainOf, patience, state } from "./dispatch/host.ts";
 import { records } from "./dispatch/history.ts";
+import { KINDS } from "./dispatch/input.ts";
 import { runner } from "./exec.ts";
 import { directoryEntries, exists, readDirectory, readText } from "./files.ts";
 import { at, parseJson } from "./json.ts";
@@ -16,12 +17,14 @@ class OutcomesError extends Schema.TaggedError<OutcomesError>()("OutcomesError",
 }) {}
 
 // first: a desk's first prompt, which goes through the queue too; the rest are follow-ups.
+// kind: why dispatch sent it (KINDS), or none before dispatch recorded one.
 interface Request {
   request: string;
   desk: string;
   at: string | null;
   delivery: string;
   first: boolean;
+  kind: string | null;
 }
 // cause: behind is a trunk that moved under a good change; ci-failed is the change's own.
 interface Land {
@@ -50,8 +53,13 @@ interface Outcome {
   issue: string;
   title: string;
   closed: string | null;
+  // The job's first request: its first handoff or queued request. Only a
+  // mistake recorded after it counts against the job.
+  started: string | null;
   desks: Array<string>;
   requests: Array<Request>;
+  // The requests that are not a first prompt: in all, by kind, and with none.
+  followUps: Record<string, number>;
   lands: Array<Land>;
   cards: Array<Card>;
   mistakes: Array<{ at: string; key: string; what: string }>;
@@ -166,6 +174,8 @@ const land = (q: unknown, result: unknown): Land => {
   };
 };
 
+const count = <T>(items: Array<T>, test: (item: T) => boolean) => items.filter(test).length;
+
 // The limit most recently closed beads jobs of repo's main checkout, each with its records.
 export const outcomes = (cwd: string, limit: number) =>
   Effect.gen(function* () {
@@ -221,6 +231,7 @@ export const outcomes = (cwd: string, limit: number) =>
           first:
             request === at(at(task, "creation"), "id") ||
             (opens && at(f.value, "v") === 2 && retired.includes(request)),
+          kind: str(at(at(f.value, "request"), "kind")),
         };
       });
       const own = questions.filter(
@@ -230,21 +241,41 @@ export const outcomes = (cwd: string, limit: number) =>
           at(q, "status") !== "superseded",
       );
       const comments = list(at(issue, "comments"));
+      const ownHandoffs = handoffs.filter((h) => h.issue === id);
+      const times = [...ownHandoffs.map((h) => h.at), ...requests.map((r) => r.at)].flatMap((t) => {
+        const ms = Date.parse(t ?? "");
+        return Number.isNaN(ms) ? [] : [ms];
+      });
+      const started = times.length ? Math.min(...times) : null;
+      const sent = requests.filter((r) => !r.first);
       return {
         issue: id,
         title: str(at(issue, "title")) ?? "",
         closed,
-        desks: [
-          ...new Set([...handoffs.filter((h) => h.issue === id).map((h) => h.desk), ...requests.map((r) => r.desk)]),
-        ].filter((d): d is string => !!d),
+        started: started === null ? null : new Date(started).toISOString(),
+        desks: [...new Set([...ownHandoffs.map((h) => h.desk), ...requests.map((r) => r.desk)])].filter(
+          (d): d is string => !!d,
+        ),
         requests,
+        followUps: Object.fromEntries<number>([
+          ["total", sent.length],
+          ...[...KINDS, null].map((k): [string, number] => [k ?? "none", count(sent, (r) => r.kind === k)]),
+        ]),
         lands: own.flatMap((q) => {
           const result = at(at(q, "landing"), "result");
           return result ? [land(q, result)] : [];
         }),
         cards: own.map(card),
+        // A mistake filed under the job before it started is not the job's: often Shep's, which the job fixes.
+        // A job with no known start has none.
         mistakes: mistakes
-          .filter((m) => at(m, "issue") === id && (at(m, "repo") ?? repo) === repo)
+          .filter(
+            (m) =>
+              at(m, "issue") === id &&
+              (at(m, "repo") ?? repo) === repo &&
+              started !== null &&
+              Date.parse(str(at(m, "at")) ?? "") > started,
+          )
           .map((m) => ({ at: str(at(m, "at")) ?? "", key: str(at(m, "key")) ?? "", what: str(at(m, "what")) ?? "" })),
         trial: lastLine(comments, /^[\s*>-]*Trial:(.*)$/),
         trialReview: lastLine(comments, /^[\s*>-]*Trial review:(.*)$/),
@@ -253,14 +284,13 @@ export const outcomes = (cwd: string, limit: number) =>
     return { repo, jobs };
   });
 
-const count = <T>(items: Array<T>, test: (item: T) => boolean) => items.filter(test).length;
-
-// One row per job, then the totals.
+// One row per job, then the totals. A follow-up dispatched before kinds were recorded counts in FOLLOW-UPS only.
 export const outcomesText = ({ jobs }: { jobs: Array<Outcome> }) => {
   const head = [
     "ISSUE",
     "DESKS",
     "FOLLOW-UPS",
+    ...KINDS.map((k) => k.toUpperCase()),
     "LANDS",
     "PICKED",
     "DEFAULTED",
@@ -272,7 +302,7 @@ export const outcomesText = ({ jobs }: { jobs: Array<Outcome> }) => {
   const rows = jobs.map((j) => [
     j.issue,
     String(j.desks.length),
-    String(count(j.requests, (r) => !r.first)),
+    ...["total", ...KINDS].map((k) => String(j.followUps[k])),
     j.lands.map((l) => l.outcome).join(",") || "-",
     String(count(j.cards, (c) => c.how === "picked")),
     String(count(j.cards, (c) => c.how === "defaulted" || c.how === "default-ok")),
@@ -289,9 +319,12 @@ export const outcomesText = ({ jobs }: { jobs: Array<Outcome> }) => {
       .trimEnd();
   const lands = jobs.flatMap((j) => j.lands);
   const cards = jobs.flatMap((j) => j.cards);
+  const sum = (k: string) => jobs.reduce((n, j) => n + j.followUps[k], 0);
+  const kinds = [...KINDS.map((k) => `${sum(k)} ${k}`), `${sum("none")} no kind`];
   const total =
     `${jobs.length} closed jobs: ${count(jobs, (j) => j.desks.length === 0)} with no desk, ` +
-    `${count(jobs, (j) => j.requests.some((r) => !r.first))} with follow-ups; ` +
+    `${count(jobs, (j) => j.followUps.total > 0)} with follow-ups; ` +
+    `follow-ups ${kinds.join(", ")}; ` +
     `lands ${count(lands, (l) => l.cause === "landed")} landed, ${count(lands, (l) => l.cause === "trunk-moved")} trunk moved, ` +
     `${count(lands, (l) => l.cause === "bad-patch")} CI failed, ${count(lands, (l) => l.cause === "other")} other; ` +
     `${count(cards, (c) => c.overruled)} overruled; ${jobs.reduce((n, j) => n + j.mistakes.length, 0)} mistakes`;

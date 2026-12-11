@@ -69,6 +69,9 @@ is UNKNOWN or over budget; never hold accepted work for it.
    Say in the message what the desk does and how far: stage (the default, for the
    person's review), or commit or publish when they asked.
    - A follow-up reaches the desk's own session as data, at its next turn.
+     It needs `kind`, why you send it: `rebase` (the trunk moved), `ci` (a
+     check failed), `review` (the person asked for changes), `decision` (an
+     answer to the desk's question) or `scope` (the ask changed or grew).
      Put a change of spec in the issue too. A desk that opened a new session,
      or moved to another branch of its checkout, still takes it: repeat the
      answer's `warning` to the person in one line, without asking.

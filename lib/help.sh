@@ -48,10 +48,11 @@ Post-install CLI (bercail):
                   or cut a beads job's new branch from one task's committed branch (task:ID);
                   --wait-ready: return once a new desk's Pi is up, with the message queued;
                   --dry-run: dispatch's checks, then would-start or would-queue, and nothing created or recorded;
-                  "model":"PROVIDER/MODEL[:thinking]" starts a new desk on it; a live desk takes bercail desk model) |
+                  "model":"PROVIDER/MODEL[:thinking]" starts a new desk on it; a live desk takes bercail desk model;
+                  a follow-up needs "kind": rebase, ci, review, decision or scope, why it is sent) |
                 runtime (source/installed fingerprints and actual startup evidence; read-only) |
-                outcomes [--repo DIR] [--limit N] [--json] (per recently closed job: follow-ups, land results,
-                  card picks, defaults and reversals, mistakes, Trial: lines; read-only) |
+                outcomes [--repo DIR] [--limit N] [--json] (per recently closed job: follow-ups by kind, land results,
+                  card picks, defaults and reversals, mistakes recorded after its first request, Trial: lines; read-only) |
                 discuss TOKEN (a read-only Pi on the question's branch: what Discuss runs) |
                 repos [--json] (your known repos) | board (open jobs, what waits on you) |
                 brief ISSUE [--repo DIR] [--budget CHARS] (the desk state in that repo, describe check, latest report) |

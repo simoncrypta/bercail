@@ -14,6 +14,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { beforeEach, expect, it } from "@effect/vitest";
 import { NodeServices } from "@effect/platform-node";
@@ -48,6 +49,44 @@ it.effect("follow-ups reuse the original visible owner and reopen a closed task 
       metadata: { bercail_task: { owner: { session: "s1" } } },
     });
     expect(w.hcWrites()).toEqual([]);
+  }),
+);
+
+it.effect("a follow-up says why it is sent, and its queue file keeps that kind", () =>
+  Effect.gen(function* () {
+    expect(yield* w.refused(without(w.request(), "kind"))).toBe(
+      "desk t9 is live, so this is a follow-up: add kind, one of rebase, ci, review, decision, scope, for why you send it",
+    );
+    expect(yield* w.refused(w.request("r1", { kind: "chore" }))).toBe(
+      "kind is one of rebase, ci, review, decision, scope: why the follow-up is sent",
+    );
+    expect(w.followUps()).toEqual([]);
+    yield* w.dispatch(w.request("r1", { kind: "rebase" }));
+    expect(w.read(w.followUps("t9")[0]).request).toMatchObject({ id: "r1", kind: "rebase" });
+  }),
+);
+
+it.effect("a follow-up saved as pending before dispatch took a kind is retried without one", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    const sent = without(w.request("half"), "kind");
+    // Its payload as an older dispatch hashed it, with no kind.
+    const fields = { stage: "autopilot", message: sent.message, branch: "", forkReason: "", adoptReason: "" };
+    const old = JSON.stringify({ repo: w.repo, issue: "app-1", target: "pr:12", ...fields });
+    w.setTask({ ...w.task(), pending: { half: createHash("sha256").update(old).digest("hex") } });
+    expect(yield* w.dispatch(sent)).toMatchObject({ status: "queued", owner: { desk: "t9" } });
+    expect(w.queuedIds("t9")).toEqual(["r1", "half"]);
+    expect(w.task()).not.toHaveProperty("pending");
+  }),
+);
+
+it.effect("a first desk needs no kind", () =>
+  Effect.gen(function* () {
+    const t9 = w.terminals.get("t9")!;
+    w.partialLaunch();
+    w.spawn = w.startsT9(t9);
+    const first = without(w.request("r1", { branch: "fix" }), "kind");
+    expect(yield* w.dispatch(first)).toMatchObject({ status: "started", creation: { desk: "t9" } });
   }),
 );
 

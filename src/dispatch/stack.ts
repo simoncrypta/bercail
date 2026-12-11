@@ -28,6 +28,7 @@ export interface Input {
   readonly model?: string;
   readonly stackedOn?: ReadonlyArray<string>;
   readonly stackReason?: string;
+  readonly kind?: string;
 }
 
 // Whether branch is a local branch of repo.
