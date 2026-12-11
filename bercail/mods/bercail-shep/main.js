@@ -1954,7 +1954,8 @@ export default class BercailShep extends View {
   }
 
   // The Discuss dialog's bar: which question, how to answer, and ✕. A card gone from the
-  // panel (answered, defaulted or withdrawn meanwhile) has nothing left to answer.
+  // panel (answered, defaulted or withdrawn meanwhile), or a land card already shipped, has
+  // nothing left to answer.
   discussBar(t) {
     const { token, overlay } = props() ?? {};
     const c = (D.view?.cards ?? []).find((x) => x.token === token);
@@ -1982,15 +1983,17 @@ export default class BercailShep extends View {
           .text_size(11)
           .text_color(t.dim)
           .child(
-            c?.guard || c?.kind === "land"
-              ? "Discuss here · answer on the panel card"
-              : c?.reversed
-                ? "read-only branch · you reversed its default"
-                : c?.defaulted
-                  ? "read-only branch · it defaulted; /pick OKs or reverses it, closing tells Shep"
-                  : c
-                    ? "read-only branch · /pick answers"
-                    : "read-only branch",
+            c?.landing
+              ? "read-only branch · you shipped it; Shep tells you how it ends"
+              : c?.guard || c?.kind === "land"
+                ? "Discuss here · answer on the panel card"
+                : c?.reversed
+                  ? "read-only branch · you reversed its default"
+                  : c?.defaulted
+                    ? "read-only branch · it defaulted; /pick OKs or reverses it, closing tells Shep"
+                    : c
+                      ? "read-only branch · /pick answers"
+                      : "read-only branch",
           ),
       )
       .child(

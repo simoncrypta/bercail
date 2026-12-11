@@ -120,8 +120,9 @@ is which of `shep` and `work` is hidden.
   wrap under the time when the panel is narrow.
   Discuss opens a modal dialog (86%): a 34px bar ("Discuss", the question in
   `dim`, "read-only branch · /pick answers", or on a guard or land card
-  "Discuss here · answer on the panel card", and ✕, "Back, without
-  answering") over the branch's terminal.
+  "Discuss here · answer on the panel card", or on a land card already shipped
+  "read-only branch · you shipped it; Shep tells you how it ends", and ✕,
+  "Back, without answering") over the branch's terminal.
   Before Decisions, **Routines** (`dim`; `selected` fill while shown) shows or
   hides `shep-routines`, under Decisions in the same column (each min 120,
   sharing its height evenly when both show), hidden at first: a 32px

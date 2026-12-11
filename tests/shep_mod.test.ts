@@ -1696,14 +1696,22 @@ it("a guard card's timer says whether nobody answering counts as an Allow or a D
   ).toEqual(["Deny"]);
 });
 
-it("a guard or land card's Discuss bar says to answer on the panel card, and its ✕ tooltip says it goes back without answering", async () => {
+it("a guard or land card's Discuss bar says to answer on the panel card, a shipped land card's that it was shipped, and its ✕ tooltip says it goes back without answering", async () => {
   const guard = card("Q1@1", {
     kind: "guard",
     options: ["Allow", "Deny"],
     guard: { expires: "2099-01-01T00:00:00.000Z", defaults: false },
   });
   const land = card("Q2@1", { kind: "land", options: ["Ship it", "Not yet"] });
-  setup({ terminals: [shep], exec: panelExec({ ...PANEL_VIEW, cards: [guard, land, card("Q3@1")] }) });
+  // As the panel sends a shipped one: the pick shows as its answer, and its chain runs.
+  const shipped = card("Q4@1", {
+    kind: "land",
+    options: ["Ship it", "Not yet"],
+    status: "landing",
+    defaulted: { choice: "Ship it", at: "2026-11-14T20:00:00.000Z" },
+    landing: { step: "ci", detail: null, at: "2026-11-14T20:01:00.000Z" },
+  });
+  setup({ terminals: [shep], exec: panelExec({ ...PANEL_VIEW, cards: [guard, land, card("Q3@1"), shipped] }) });
   copy("decisions");
   await tick();
   const bar = (token: any) => {
@@ -1718,10 +1726,11 @@ it("a guard or land card's Discuss bar says to answer on the panel card, and its
     ];
   };
   // Q9@1 left the panel while its dialog stayed open: nothing left to answer.
-  expect([bar("Q1@1"), bar("Q2@1"), bar("Q3@1"), bar("Q9@1")], "bars").toEqual([
+  expect([bar("Q1@1"), bar("Q2@1"), bar("Q3@1"), bar("Q4@1"), bar("Q9@1")], "bars").toEqual([
     ["Discuss here · answer on the panel card", "Back, without answering"],
     ["Discuss here · answer on the panel card", "Back, without answering"],
     ["read-only branch · /pick answers", "Back, without answering"],
+    ["read-only branch · you shipped it; Shep tells you how it ends", "Back, without answering"],
     ["read-only branch", "Back, without answering"],
   ]);
 });
