@@ -3,6 +3,8 @@
 #                  or: bercail-desk-agent --resume
 #
 # COMMAND defaults to bstack's Pi lead: lead.json, which bercail update writes.
+# A Pi command that loads neither the guard nor the read-only reviewer's gate
+# gets the guard; when the gate it would load is missing, it does not start.
 # --model runs that Pi command on MODEL (provider/id[:thinking]) and changes
 # nothing else in it. --role autopilot runs it as bstack's autopilot.
 # --resume, which Herdr runs when it brings a kept desk back, starts the desk
@@ -27,6 +29,10 @@ declare +x RESUME_TOKEN="${OSC7577_TOKEN:-}"
 unset OSC7577_TOKEN
 
 PI_LEAD="$HOME/.local/share/bercail/pi/lead.json"
+# What a Pi desk loads to be gated, as bercail update deploys them: the guard,
+# or review-pr's review.ts, which allows nothing but reads in Pi's folder.
+PI_GUARD="$HOME/.local/share/bercail/pi/extensions/guard.ts"
+PI_REVIEW_GATE="$HOME/.local/share/bercail/pi/extensions/review.ts"
 # Every Pi desk loads it: it tells the record which session runs there.
 PI_DESK_EXTENSION="$HOME/.local/share/bercail/pi-extensions/bercail-desk.ts"
 # This script, absolute: what a resume report names, and a resume runs from the desk's folder.
@@ -108,13 +114,13 @@ if [[ "${1:-}" == --resume ]]; then
   source "$lib/desk.sh"
   resume_desk
 elif [[ ${#argv[@]} -eq 0 ]]; then
-  [[ -r "$PI_LEAD" ]] || {
-    printf 'bercail-desk-agent: %s is missing; run bercail update\n' "$PI_LEAD" >&2
-    exit 1
-  }
   while IFS= read -r -d '' arg; do
     argv+=("$arg")
-  done < <(jq -j '.[] | ., "\u0000"' "$PI_LEAD")
+  done < <(jq -j '.[] | ., "\u0000"' "$PI_LEAD" 2>/dev/null)
+  [[ "$(basename "${argv[0]:-}")" == pi ]] || {
+    printf 'bercail-desk-agent: %s is missing, or is not a Pi command; run bercail update\n' "$PI_LEAD" >&2
+    exit 1
+  }
 fi
 
 # A newly dispatched visible desk has a pinned session before the native launch;
@@ -180,7 +186,7 @@ watch_desk() {
 flag_has_value() {
   case "$1" in
     --provider | --model | --api-key | --system-prompt | --append-system-prompt | --mode \
-      | --session-dir | --name | -n | --models | --tools | -t | --exclude-tools | -xt \
+      | --session | --session-id | --fork | --export | --session-dir | --name | -n | --models | --tools | -t | --exclude-tools | -xt \
       | --thinking | --extension | -e | --skill | --prompt-template | --theme | --use-theme | --tui-mode | --agent-dir)
       return 0 ;;
   esac
@@ -199,6 +205,31 @@ omarchy_theme_applies() {
     if flag_has_value "$1" && (($# > 1)); then shift 2; else shift; fi
   done
   omarchy_pi_theme_in "$dir"
+}
+
+# The gate Pi's flags load, the guard or the reviewer's, into GATE; empty when
+# none. Only an -e that Pi reads as one counts, not a flag's value or a message.
+# Pi first takes every --agent-dir and the word after it, wherever they sit
+# before --, and parses what is left (dist/cli/agent-dir-arg.js): so does this.
+gate_of() {
+  local -a rest=()
+  GATE=""
+  while (($#)); do
+    case "$1" in
+      --) rest+=("$@"); break ;;
+      --agent-dir) shift 2 || shift $# ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  set -- ${rest[@]+"${rest[@]}"}
+  while (($#)); do
+    case "$1" in
+      --) return 0 ;;
+      -e | --extension)
+        [[ "${2:-}" != "$PI_GUARD" && "${2:-}" != "$PI_REVIEW_GATE" ]] || { GATE="$2"; return 0; } ;;
+    esac
+    if flag_has_value "$1" && (($# > 1)); then shift 2; else shift; fi
+  done
 }
 
 # Run before exec: the watcher and the harness share this pid's life. Only a
@@ -339,6 +370,20 @@ report_resume() {
   printf '\e]7577;%s:mac=%s\a' "$body" "$mac"
 }
 
+# No Pi starts without a gate, the guard or the reviewer's: not the lead, not a
+# caller's own command, not a resume. Checked before the record, so a desk that
+# does not start leaves none.
+ADD_GUARD=""
+if [[ "$(basename "${argv[0]}")" == pi ]]; then
+  gate_of "${argv[@]:1}"
+  [[ -n "$GATE" ]] || { GATE="$PI_GUARD"; ADD_GUARD=1; }
+  if [[ ! -f "$GATE" || ! -r "$GATE" ]]; then
+    [[ "${1:-}" != --resume ]] || resume_fail "$GATE is missing; run bercail update"
+    printf 'bercail-desk-agent: %s is missing, and no Pi starts without it; run bercail update\n' "$GATE" >&2
+    exit 1
+  fi
+fi
+
 WATCHED=""
 RESUMABLE=""
 remember_desk || true
@@ -365,7 +410,9 @@ if [[ -n "$role" ]]; then
 fi
 
 if [[ "$(basename "${argv[0]}")" == pi ]]; then
-  # First, so a `--` in the command cannot make it a message.
+  # First, so a `--` in the command cannot make it a message. After the
+  # record, as the desk extension: each start adds it again.
+  [[ -z "$ADD_GUARD" ]] || argv=("${argv[0]}" -e "$PI_GUARD" "${argv[@]:1}")
   if [[ -f "$PI_DESK_EXTENSION" && " ${argv[*]} " != *" $PI_DESK_EXTENSION "* ]]; then
     argv=("${argv[0]}" -e "$PI_DESK_EXTENSION" "${argv[@]:1}")
   fi

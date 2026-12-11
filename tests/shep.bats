@@ -559,16 +559,34 @@ EOF
   [[ ! -e "$HC_RUN_LOG" ]] || fail "hc run ran: $(cat "$HC_RUN_LOG")"
 }
 
-@test "shep bg refuses a missing lead or guard rather than falling back" {
-  local out
+@test "shep run, discuss and bg start no Pi without the lead's guard, and say to run bercail update" {
+  local out lead="$HOME/.local/share/bercail/pi/lead.json" ended=$'\n\nShep (pi) exited with code 1. Press Enter to close.'
+  local missing="bercail shep: bstack's lead profile $lead is missing, or names no model or guard; run bercail update"
   bg_standins
+  # Each start, refused with WANT: no Pi ran and no worker started.
+  refused() {
+    out="$(shep run </dev/null 2>&1)"
+    [[ "$out" == "$1$ended" ]] || fail "run: $out"
+    out="$(shep discuss Q1@1 </dev/null 2>&1)"
+    [[ "$out" == "$1$ended" ]] || fail "discuss: $out"
+    out="$(shep bg --issue bc-1 --cwd "$REPO" 2>&1)" && fail "bg started: $out"
+    [[ "$out" == "$1" ]] || fail "bg: $out"
+    [[ ! -s "$LOG" && ! -e "$HC_RUN_LOG" ]] || fail "started: $(cat "$LOG" "$HC_RUN_LOG" 2>&1)"
+  }
   rm "$BATS_TEST_TMPDIR/guard.ts"
-  out="$(shep bg --issue bc-1 --cwd "$REPO" 2>&1)" && fail "$out"
-  [[ "$out" == *"required guard resource missing"* ]]
-  rm "$HOME/.local/share/bercail/pi/lead.json"
-  out="$(shep bg --issue bc-1 --cwd "$REPO" 2>&1)" && fail "$out"
-  [[ "$out" == *"no generic Pi fallback"* ]]
-  [[ ! -e "$HC_RUN_LOG" ]]
+  refused "bercail shep: the guard $BATS_TEST_TMPDIR/guard.ts is missing; run bercail update"
+  # A guard named but not loaded with -e is no guard.
+  touch "$BATS_TEST_TMPDIR/guard.ts"
+  jq -n --arg guard "$BATS_TEST_TMPDIR/guard.ts" '["pi","--model","fake/lead:high","--append-system-prompt",$guard]' >"$lead"
+  refused "$missing"
+  jq -n --arg guard "$BATS_TEST_TMPDIR/guard.ts" '["pi","-e",$guard]' >"$lead"
+  refused "$missing"
+  jq -n --arg guard "$BATS_TEST_TMPDIR/guard.ts" '["pi","--model","","-e",$guard]' >"$lead"
+  refused "$missing"
+  # A relative path would be read from another folder than the one Pi runs in.
+  (cd "$BATS_TEST_TMPDIR" && jq -n '["pi","--model","fake/lead:high","-e","guard.ts"]' >"$lead" && refused "$missing")
+  rm "$lead"
+  refused "$missing"
 }
 
 @test "shep status lists live background Sheps" {

@@ -205,6 +205,9 @@ EOF
   # when the last of them is gone.
   exec 8>"$BATS_TEST_TMPDIR/desk.lock"
   flock 8
+  # The guard, which the desk agent starts no Pi without.
+  mkdir -p "$HOME/.local/share/bercail/pi/extensions"
+  : >"$HOME/.local/share/bercail/pi/extensions/guard.ts"
   run "$ROOT/bin/bercail-desk-agent" --prompt "Your job is beads issue x-1: t." pi --model m
   exec 8>&-
   flock -w 30 "$BATS_TEST_TMPDIR/desk.lock" true || fail "the desk's watcher or sweep still runs"

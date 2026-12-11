@@ -104,10 +104,18 @@ async function body(run: string): Promise<void> {
     "question-cli.ts",
   ])
     copyFileSync(join(ROOT, "shep/pi", file), join(share, "pi", file));
-  // bstack's lead: the fake model, as lead.json names a model and its extensions.
+  // bstack's lead: the fake model, as lead.json names a model and its extensions, the guard among them.
   writeFileSync(
     join(home, ".local/share/bercail/pi/lead.json"),
-    JSON.stringify(["pi", "--model", "fake/model", "-e", join(ROOT, "tests/shep_pi_provider.ts")]),
+    JSON.stringify([
+      "pi",
+      "--model",
+      "fake/model",
+      "-e",
+      join(ROOT, "tests/shep_pi_provider.ts"),
+      "-e",
+      join(ROOT, "bstack/pi/extensions/guard.ts"),
+    ]),
   );
   // A desk checkout with a handoff record, and a result whose summary must not reach Shep.
   const desk = join(run, "app.login");

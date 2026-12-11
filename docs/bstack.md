@@ -46,7 +46,7 @@ The table has one row per job, followed by the totals. `--json` gives each job's
 
 ## How it runs
 
-`bercail bstack setup` installs [Pi](https://pi.dev) (>=1.5.1) and `npm:pi-claude-bridge@0.13.3`. Claude uses your Claude Code login (`claude auth login`), not Pi's `/login anthropic` or per-token Extra Usage. GPT uses `/login openai` inside Pi. A desk runs Pi as the lead: `bercail update` writes its command line to `pi/lead.json`, and the desk shows its status and [comes back after a reboot](config.md#desks-after-a-reboot).
+`bercail bstack setup` installs [Pi](https://pi.dev) (>=1.5.1) and `npm:pi-claude-bridge@0.13.3`. Claude uses your Claude Code login (`claude auth login`), not Pi's `/login anthropic` or per-token Extra Usage. GPT uses `/login openai` inside Pi. A desk runs Pi as the lead: `bercail update` writes its command line to `pi/lead.json`, and the desk shows its status and [comes back after a reboot](config.md#desks-after-a-reboot). `bercail-desk-agent` starts no Pi without a gate: it adds the guard to a Pi command that loads neither the guard nor `bercail review-pr`'s read-only `review.ts`, and refuses when the one it would load is missing (`bercail update` puts it back).
 
 A desk uses your usual Pi settings, models and logins but leaves out the `AGENTS.md` in Pi's agent dir (`~/.pi/agent`). It keeps the project's context files and uses only the `--append-system-prompt` values from its command instead of discovering `APPEND_SYSTEM.md`. If a desk already received personal instructions before the update, start a fresh Pi session: resuming keeps the old transcript.
 

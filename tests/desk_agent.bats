@@ -14,6 +14,10 @@ setup() {
   # A key in the environment would show up as key=none failing. Tests that want one set it inline.
   unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
   fake_pi
+  # The guard, as bercail update puts it: a Pi command that does not load it gets it.
+  GUARD="$HOME/.local/share/bercail/pi/extensions/guard.ts"
+  mkdir -p "${GUARD%/*}"
+  : >"$GUARD"
   cat >"$BATS_TEST_TMPDIR/bin/other" <<'AGENT'
 #!/usr/bin/env bash
 printf 'other'
@@ -137,17 +141,17 @@ seed_issue() {
   LEAD="$HOME/.local/share/bercail/pi/lead.json"
   EXT="$HOME/.local/share/bercail/pi-extensions/bercail-desk.ts"
   got="$(desk 2>&1)" && fail "a bstack desk without its lead should not start: $got"
-  [[ "$got" == *"lead.json is missing; run bercail update"* ]] || fail "missing lead says what to run: $got"
+  [[ "$got" == *"lead.json is missing, or is not a Pi command; run bercail update"* ]] || fail "missing lead says what to run: $got"
   mkdir -p "$(dirname "$LEAD")" "$(dirname "$EXT")"
   jq -n '$ARGS.positional' --args -- pi --model claude-bridge/opus:high --append-system-prompt "/a b/instructions.md" >"$LEAD"
   expect "$(ANTHROPIC_API_KEY=secret desk --prompt 'Do bercail-1')" \
-    "pi [--append-system-prompt] [] [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] [Do bercail-1] key=none" \
-    "bstack runs the lead, the prompt as its first message, without an API key"
+    "pi [--append-system-prompt] [] [-e] [$GUARD] [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] [Do bercail-1] key=none" \
+    "bstack runs the lead, the prompt as its first message, without an API key, with the guard it lacked"
   : >"$EXT"
-  expect "$(desk)" "pi [--append-system-prompt] [] [-e] [$EXT] [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] key=none" \
+  expect "$(desk)" "pi [--append-system-prompt] [] [-e] [$EXT] [-e] [$GUARD] [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] key=none" \
     "the lead loads the desk extension"
-  expect "$(desk pi -e "$EXT" --verbose)" "pi [--append-system-prompt] [] [-e] [$EXT] [--verbose] key=none" "the desk extension is loaded once"
-  expect "$(desk pi -- '- a message')" "pi [--append-system-prompt] [] [-e] [$EXT] [--] [- a message] key=none" "the extension comes before --"
+  expect "$(desk pi -e "$EXT" --verbose)" "pi [--append-system-prompt] [] [-e] [$GUARD] [-e] [$EXT] [--verbose] key=none" "the desk extension is loaded once"
+  expect "$(desk pi -- '- a message')" "pi [--append-system-prompt] [] [-e] [$EXT] [-e] [$GUARD] [--] [- a message] key=none" "the extension comes before --"
 }
 
 # Pi on the backend would wl-copy to that machine's clipboard; OSC 52 reaches the
@@ -171,20 +175,20 @@ AGENT
 arrange_lead() {
   LEAD="$HOME/.local/share/bercail/pi/lead.json"
   mkdir -p "$(dirname "$LEAD")"
-  jq -n '$ARGS.positional' --args -- pi --model claude-bridge/opus:high -e /guard.ts \
+  jq -n '$ARGS.positional' --args -- pi --model claude-bridge/opus:high -e "$GUARD" \
     --append-system-prompt "/a b/instructions.md" --skill /s >"$LEAD"
 }
 
 @test "--model swaps the lead's model and changes nothing else" {
   arrange_lead
   expect "$(desk --prompt 'Do bercail-1' --model claude-bridge/fable:high)" \
-    "pi [--append-system-prompt] [] [--model] [claude-bridge/fable:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [Do bercail-1] key=none" \
+    "pi [--append-system-prompt] [] [--model] [claude-bridge/fable:high] [-e] [$GUARD] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [Do bercail-1] key=none" \
     "the lead runs on the given model, the rest of its argv as it was"
   expect "$(desk --model claude-bridge/fable:low --prompt x)" \
-    "pi [--append-system-prompt] [] [--model] [claude-bridge/fable:low] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [x] key=none" \
+    "pi [--append-system-prompt] [] [--model] [claude-bridge/fable:low] [-e] [$GUARD] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [x] key=none" \
     "the options come in either order"
-  expect "$(desk --model m2 pi --model=m1 --verbose)" "pi [--append-system-prompt] [] [--model=m2] [--verbose] key=none" "an equals --model is swapped in place"
-  expect "$(desk --model m2 pi --verbose -- --model)" "pi [--append-system-prompt] [] [--model] [m2] [--verbose] [--] [--model] key=none" \
+  expect "$(desk --model m2 pi --model=m1 --verbose)" "pi [--append-system-prompt] [] [-e] [$GUARD] [--model=m2] [--verbose] key=none" "an equals --model is swapped in place"
+  expect "$(desk --model m2 pi --verbose -- --model)" "pi [--append-system-prompt] [] [-e] [$GUARD] [--model] [m2] [--verbose] [--] [--model] key=none" \
     "a Pi command with no --model gets one; a message after -- is not a flag"
   local got
   got="$(desk --model m2 other --verbose 2>&1)" && fail "--model on a command that is not Pi should fail: $got"
@@ -200,7 +204,7 @@ arrange_lead() {
   expect "$(record '.args[0:2]')" '["--model","claude-bridge/fable:high"]' "the record's flags carry the swapped model"
   cmd="$(restore_types "$(record '.session = "0199-r"')")"
   expect "$(bash -c "$cmd")" \
-    "pi [--append-system-prompt] [] [--session-id] [0199-r] [--model] [claude-bridge/fable:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] key=none" \
+    "pi [--append-system-prompt] [] [--session-id] [0199-r] [--model] [claude-bridge/fable:high] [-e] [$GUARD] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] key=none" \
     "the resumed desk runs Pi on the model it had"
 }
 
@@ -216,7 +220,7 @@ for a in "$@"; do printf ' [%s]' "$a"; done
 printf ' role=%s\n' "${BERCAIL_ROLE:-none}"
 AGENT
   expect "$(desk --prompt 'Your job is beads issue bercail-ap1. Run it.' --role autopilot)" \
-    "pi [--append-system-prompt] [] [--append-system-prompt] [$prompt] [--model] [claude-bridge/opus:high] [-e] [/guard.ts] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [Your job is beads issue bercail-ap1. Run it.] role=autopilot" \
+    "pi [--append-system-prompt] [] [--append-system-prompt] [$prompt] [--model] [claude-bridge/opus:high] [-e] [$GUARD] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] [Your job is beads issue bercail-ap1. Run it.] role=autopilot" \
     "the autopilot desk gets its role and prompt"
   record '.args' | jq -e 'index("--append-system-prompt") as $i | .[$i + 1] == "/a b/instructions.md" and (any(.[]; contains("bstack-autopilot")) | not)' >/dev/null \
     || fail "a restore must not replay the autopilot prompt without its role: $(record .args)"
@@ -231,15 +235,46 @@ AGENT
   : >"$EXT"
   # The switch an older config may still carry is not read.
   printf '[bstack]\nenabled = false\n' >"$XDG_CONFIG_HOME/bercail/config.toml"
-  expect "$(ANTHROPIC_API_KEY=mine desk pi --prompt x)" "pi [--append-system-prompt] [] [-e] [$EXT] [--prompt] [x] key=none" "a given pi command"
+  expect "$(ANTHROPIC_API_KEY=mine desk pi --prompt x)" "pi [--append-system-prompt] [] [-e] [$EXT] [-e] [$GUARD] [--prompt] [x] key=none" "a given pi command"
   expect "$(desk --prompt x other --verbose)" "other [--verbose] [x]" "a given command runs as is, the prompt last"
+}
+
+@test "a Pi command that loads no guard gets it, the reviewer's gate stands in for it, and no Pi starts without one" {
+  local out cmd review="$HOME/.local/share/bercail/pi/extensions/review.ts"
+  arrange_lead
+  arrange_record
+  expect "$(desk pi --append-system-prompt "$GUARD" -- -e "$GUARD")" \
+    "pi [--append-system-prompt] [] [-e] [$GUARD] [--append-system-prompt] [$GUARD] [--] [-e] [$GUARD] key=none" \
+    "a flag's value or a message naming the guard does not load it"
+  expect "$(record .args)" "$(jq -cn --arg g "$GUARD" '["--append-system-prompt", $g]')" "the record keeps the command's own flags"
+  expect "$(desk pi --session -e "$GUARD")" "pi [--append-system-prompt] [] [-e] [$GUARD] [--session] [-e] [$GUARD] key=none" \
+    "nor does a session named -e"
+  # Pi takes --agent-dir and its word out before it parses the rest: here -e is that word.
+  expect "$(desk pi --name --agent-dir -e "$GUARD")" \
+    "pi [--append-system-prompt] [] [-e] [$GUARD] [--name] [--agent-dir] [-e] [$GUARD] key=none" \
+    "nor an -e that Pi takes as --agent-dir's folder"
+  expect "$(desk pi -e "$GUARD")" "pi [--append-system-prompt] [] [-e] [$GUARD] key=none" "a command that loads the guard gets no second"
+  out="$(desk pi -e "$review" --tools read 2>&1)" && fail "the reviewer started without its gate: $out"
+  expect "$out" "bercail-desk-agent: $review is missing, and no Pi starts without it; run bercail update" "no reviewer's gate"
+  : >"$review"
+  expect "$(desk pi -e "$review" --tools read)" "pi [--append-system-prompt] [] [-e] [$review] [--tools] [read] key=none" \
+    "review-pr's reviewer runs on its own read-only gate"
+  rm "$GUARD" "$RECORDS/t9.json"
+  for cmd in "pi --verbose" "--role autopilot" "" "pi -e $GUARD -p hi"; do
+    # shellcheck disable=SC2086
+    out="$(desk $cmd 2>&1)" && fail "started without the guard: $cmd: $out"
+    expect "$out" "bercail-desk-agent: $GUARD is missing, and no Pi starts without it; run bercail update" "$cmd"
+  done
+  [[ ! -e "$RECORDS/t9.json" ]] || fail "a desk that did not start was recorded: $(cat "$RECORDS/t9.json")"
+  expect "$(desk pi -e "$review")" "pi [--append-system-prompt] [] [-e] [$review] key=none" "the reviewer needs no guard"
+  expect "$(desk other)" "other" "a command that is not Pi has no guard to load"
 }
 
 @test "a desk writes its record and its command stays the same" {
   local got
   arrange_record
   got="$(desk --prompt 'Your job is beads issue bercail-0uo. Run it.' pi --verbose)"
-  expect "$got" "pi [--append-system-prompt] [] [--verbose] [Your job is beads issue bercail-0uo. Run it.] key=none" \
+  expect "$got" "pi [--append-system-prompt] [] [-e] [$GUARD] [--verbose] [Your job is beads issue bercail-0uo. Run it.] key=none" \
     "the desk runs its command, with an empty append"
   expect "$(record '[.address, .session, .harness, .issue, .issue_title, .space, .args]')" \
     '["t9","","pi","bercail-0uo","","sp1",["--verbose"]]' "a record, with the prompt out of its flags"
@@ -303,7 +338,7 @@ AGENT
   local got
   arrange_record
   got="$(desk --prompt 'Your job is beads issue bercail-yql. Run it.' pi --model m:high -e /x.ts --skill /s 'native')"
-  expect "$got" "pi [--append-system-prompt] [] [--model] [m:high] [-e] [/x.ts] [--skill] [/s] [native] [Your job is beads issue bercail-yql. Run it.] key=none" \
+  expect "$got" "pi [--append-system-prompt] [] [-e] [$GUARD] [--model] [m:high] [-e] [/x.ts] [--skill] [/s] [native] [Your job is beads issue bercail-yql. Run it.] key=none" \
     "a Pi desk runs its argv, with an empty append"
   expect "$(record '[.session, .harness, .issue, .args]')" '["","pi","bercail-yql",["--model","m:high","-e","/x.ts","--skill","/s"]]' \
     "Pi keeps flag values, not its first messages"
@@ -587,25 +622,25 @@ omarchy_pi_theme() { # agent_dir
   arrange_record
   omarchy_pi_theme "$HOME/.pi/agent"
   expect "$(desk --prompt 'Do it' pi --verbose)" \
-    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [--verbose] [Do it] key=none" "Omarchy's theme, for this run"
+    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [-e] [$GUARD] [--verbose] [Do it] key=none" "Omarchy's theme, for this run"
   expect "$(record .args)" '["--verbose"]' "the record does not keep the added theme"
   [[ ! -e "$HOME/.pi/agent/settings.json" ]] || fail "the desk wrote Pi's settings"
   expect "$(desk other --verbose)" "other [--verbose]" "a command that is not Pi gets no theme"
 }
 
 @test "a desk off Omarchy keeps Pi's own theme, even beside a theme file named like Omarchy's" {
-  expect "$(desk pi)" "pi [--append-system-prompt] [] key=none" "no theme at all"
+  expect "$(desk pi)" "pi [--append-system-prompt] [] [-e] [$GUARD] key=none" "no theme at all"
   mkdir -p "$HOME/.pi/agent/themes"
   : >"$HOME/.pi/agent/themes/omarchy-system.json"
-  expect "$(desk pi)" "pi [--append-system-prompt] [] key=none" "a copied theme Omarchy does not generate"
+  expect "$(desk pi)" "pi [--append-system-prompt] [] [-e] [$GUARD] key=none" "a copied theme Omarchy does not generate"
 }
 
 @test "a desk's own theme flags win over Omarchy's, but a flag's value that looks like one does not" {
   omarchy_pi_theme "$HOME/.pi/agent"
-  expect "$(desk pi --use-theme light)" "pi [--append-system-prompt] [] [--use-theme] [light] key=none" "a chosen theme stays"
-  expect "$(desk pi --no-themes)" "pi [--append-system-prompt] [] [--no-themes] key=none" "no themes stays no themes"
+  expect "$(desk pi --use-theme light)" "pi [--append-system-prompt] [] [-e] [$GUARD] [--use-theme] [light] key=none" "a chosen theme stays"
+  expect "$(desk pi --no-themes)" "pi [--append-system-prompt] [] [-e] [$GUARD] [--no-themes] key=none" "no themes stays no themes"
   expect "$(desk pi --append-system-prompt --no-themes)" \
-    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [--append-system-prompt] [--no-themes] key=none" \
+    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [-e] [$GUARD] [--append-system-prompt] [--no-themes] key=none" \
     "an append that reads --no-themes chooses no theme"
 }
 
@@ -615,15 +650,15 @@ omarchy_pi_theme() { # agent_dir
   omarchy_pi_theme "$profile"
   mkdir -p "$alias"
   ln -s "$HOME/.pi/agent/themes" "$alias/themes"
-  expect "$(desk pi --agent-dir "$profile")" "pi [--append-system-prompt] [] [--agent-dir] [$profile] key=none" \
+  expect "$(desk pi --agent-dir "$profile")" "pi [--append-system-prompt] [] [-e] [$GUARD] [--agent-dir] [$profile] key=none" \
     "an independent copy is not updated by Omarchy"
-  expect "$(PI_CODING_AGENT_DIR="$profile" desk pi)" "pi [--append-system-prompt] [] key=none" \
+  expect "$(PI_CODING_AGENT_DIR="$profile" desk pi)" "pi [--append-system-prompt] [] [-e] [$GUARD] key=none" \
     "an independent profile from the env keeps its own theme"
   expect "$(PI_CODING_AGENT_DIR="$profile" desk pi --agent-dir "$alias")" \
-    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [--agent-dir] [$alias] key=none" \
+    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [-e] [$GUARD] [--agent-dir] [$alias] key=none" \
     "the explicit profile's themes directory points at the published one"
   expect "$(PI_CODING_AGENT_DIR=\~/.pi/agent desk pi)" \
-    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] key=none" "Pi expands a leading tilde"
+    "pi [--use-theme] [omarchy-system] [--append-system-prompt] [] [-e] [$GUARD] key=none" "Pi expands a leading tilde"
 }
 
 # A desk as Herdr resumes it: a kept terminal, its record from the last run, and
@@ -633,15 +668,16 @@ arrange_resume() { # role args
   keep_desk
   WORK="$BATS_TEST_TMPDIR/work dir"
   mkdir -p "$WORK" "$RECORDS" "$HOME/.local/share/bercail/pi"
-  jq -n '["pi", "--model", "lead/m:high", "-e", "npm:pi-claude-bridge@0.13.0", "-e", "/g/guard.ts"]' >"$HOME/.local/share/bercail/pi/lead.json"
+  jq -n --arg guard "$GUARD" '["pi", "--model", "lead/m:high", "-e", "npm:pi-claude-bridge@0.13.0", "-e", $guard]' >"$HOME/.local/share/bercail/pi/lead.json"
   jq -n --arg cwd "$WORK" --arg pi "$BATS_TEST_TMPDIR/bin/pi" --arg role "$1" --argjson args "$2" \
     '{address: "t9", session: "0199-s", cwd: $cwd, harness: "pi", pi: $pi, issue: "bercail-r1", issue_title: "Resume it",
       space: "sp1", role: $role, args: $args, pid: 1}' >"$RECORDS/t9.json"
 }
 
 @test "--resume starts the desk again from its record: its folder, session, flags, role and today's bridge, no stale session" {
-  local out want pid args='["--model","saved/m:low","-e","npm:pi-claude-bridge@0.13.0","-e","/g/guard.ts","--agent-dir","/a dir"]'
-  arrange_resume autopilot '["--model", "saved/m:low", "-e", "npm:pi-claude-bridge@0.12.0", "-e", "/g/guard.ts", "--agent-dir", "/a dir"]'
+  local out want pid args
+  args="$(jq -cn --arg guard "$GUARD" '["--model","saved/m:low","-e","npm:pi-claude-bridge@0.13.0","-e",$guard,"--agent-dir","/a dir"]')"
+  arrange_resume autopilot "$(jq -cn --arg guard "$GUARD" '["--model", "saved/m:low", "-e", "npm:pi-claude-bridge@0.12.0", "-e", $guard, "--agent-dir", "/a dir"]')"
   out="$(cd "$BATS_TEST_TMPDIR" && WT_HERDR_SESSION_ID=0199-stale BERCAIL_TASK_RESERVED=1 "$ROOT/bin/bercail-desk-agent" --resume)" \
     || fail "resume: $out"
   [[ "$out" =~ pid=([0-9]+) ]] || fail "pi did not run: $out"
@@ -661,7 +697,7 @@ arrange_resume() { # role args
   native="$(BERCAIL_ROLE=autopilot TERM=dumb "$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $native"
   typed="$(restore_types "$(jq -c . "$RECORDS/t9.json")")"
   expect "${native% pid=*}" "$(bash -c "$typed" | sed 's/ pid=.*//')" "the same Pi argv either way"
-  [[ "$native" == "pi [--append-system-prompt] [] [--session-id] [0199-s] [--model] [lead/m:high] [-e] [npm:pi-claude-bridge@0.13.0] [-e] [/g/guard.ts] pid="*" role=none "*" term=xterm-256color truecolor" ]] \
+  [[ "$native" == "pi [--append-system-prompt] [] [--session-id] [0199-s] [--model] [lead/m:high] [-e] [npm:pi-claude-bridge@0.13.0] [-e] [$GUARD] pid="*" role=none "*" term=xterm-256color truecolor" ]] \
     || fail "an old plain record comes back on today's lead, as a lead: $native"
 }
 
@@ -701,6 +737,10 @@ arrange_resume() { # role args
   done
   rm "$RECORDS/t9.json"
   refused "does not name this desk's Pi session" desk --resume
+  cp "$BATS_TEST_TMPDIR/good.json" "$RECORDS/t9.json"
+  rm "$GUARD"
+  refused "cannot resume: $GUARD is missing; run bercail update" desk --resume
+  : >"$GUARD"
   jq --arg cwd "$BATS_TEST_TMPDIR/gone" '.cwd = $cwd' "$BATS_TEST_TMPDIR/good.json" >"$RECORDS/t9.json"
   refused "its folder is gone: $BATS_TEST_TMPDIR/gone" desk --resume
   local real_jq

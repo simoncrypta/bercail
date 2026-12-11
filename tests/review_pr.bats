@@ -128,7 +128,8 @@ setup() {
   export FIX LOG
   # bstack's reviewer argv, as bercail update writes it.
   PI_PROFILE="$HOME/.local/share/bercail/pi"
-  mkdir -p "$PI_PROFILE"
+  mkdir -p "$PI_PROFILE/extensions"
+  : >"$PI_PROFILE/extensions/review.ts"
   jq -n --arg d "$PI_PROFILE" '["pi", "--model", "fake/model", "-e", "\($d)/extensions/review.ts", "--tools", "read,grep,find,ls"]' \
     >"$PI_PROFILE/review.json"
   export BERCAIL_DESK_AGENT="$ROOT/bin/bercail-desk-agent"

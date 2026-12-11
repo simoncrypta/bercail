@@ -106,7 +106,15 @@ async function body(dir: string): Promise<void> {
   );
   writeFileSync(
     join(home, ".local/share/bercail/pi/lead.json"),
-    JSON.stringify(["pi", "--model", "fake/model:high", "-e", join(ROOT, "tests/shep_context_provider.ts")]),
+    JSON.stringify([
+      "pi",
+      "--model",
+      "fake/model:high",
+      "-e",
+      join(ROOT, "tests/shep_context_provider.ts"),
+      "-e",
+      join(ROOT, "bstack/pi/extensions/guard.ts"),
+    ]),
   );
   const config = join(home, ".config/bercail/config.toml");
   writeFileSync(config, `[shep]\ncompact_at = ${COMPACT_AT}\nkeep_recent = 2000\n`);

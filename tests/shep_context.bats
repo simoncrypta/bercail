@@ -1418,7 +1418,9 @@ fi
 EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/pi"
   mkdir -p "$HOME/.local/share/bercail/pi"
-  jq -n --arg p "${FAKE_PROVIDER:-fake}" '["pi","--model","\($p)/lead:high","-e","/x/provider.ts"]' >"$HOME/.local/share/bercail/pi/lead.json"
+  touch "$BATS_TEST_TMPDIR/guard.ts"
+  jq -n --arg p "${FAKE_PROVIDER:-fake}" --arg guard "$BATS_TEST_TMPDIR/guard.ts" \
+    '["pi","--model","\($p)/lead:high","-e","/x/provider.ts","-e",$guard]' >"$HOME/.local/share/bercail/pi/lead.json"
 }
 
 @test "shep run keeps the Claude bridge's reserve when compact_at is close to the window" {
@@ -1440,7 +1442,7 @@ EOF
   [[ -z "$out" ]] || fail "run printed: $out"
   jq -e '. == {compaction: {enabled: true, keepRecentTokens: 50000,
     modelOverrides: {"fake/lead": {keepRecentTokens: 50000, reserveTokens: 750000}}}}' "$file" >/dev/null || fail "settings: $(cat "$file")"
-  grep -qx "pi-list --offline --list-models lead -e /x/provider.ts" "$LOG" || fail "the window lookup: $(grep pi-list "$LOG")"
+  grep -qx "pi-list --offline --list-models lead -e /x/provider.ts -e $BATS_TEST_TMPDIR/guard.ts" "$LOG" || fail "the window lookup: $(grep pi-list "$LOG")"
   grep -qx "pi cwd=$STATE/workspace state=$STATE bin=$ROOT/bin/bercail rollover=0" "$LOG" || fail "Pi env: $(grep '^pi cwd' "$LOG")"
   args="$(sed -n 's/^pi-arg //p' "$LOG" | tr '\n' ' ')"
   [[ "$args" == *"--approve "* && "$args" == *"-e $HOME/.local/share/bercail/shep/pi/compaction.ts "* \
@@ -1479,11 +1481,7 @@ EOF
   out="$(FAKE_WINDOW=1M shep run </dev/null 2>&1)"
   [[ -z "$out" ]] && jq -e '.compaction.modelOverrides["fake/lead"] == {keepRecentTokens: 50000}' "$file" >/dev/null \
     || fail "compact_at = 0: $out $(cat "$file")"
-  rm "$HOME/.local/share/bercail/pi/lead.json" "$CONFIG"
-  : >"$LOG"
-  out="$(shep run </dev/null 2>&1)"
-  [[ -z "$out" ]] && jq -e '.compaction == {enabled: true, keepRecentTokens: 50000}' "$file" >/dev/null || fail "no lead: $out $(cat "$file")"
-  ! grep -q pi-list "$LOG" || fail "looked up a window with no lead model"
+  rm "$CONFIG"
   # A settings file that cannot be written does not keep Shep from starting.
   rm -rf "$STATE/workspace/.pi"
   printf 'not a folder\n' >"$STATE/workspace/.pi"

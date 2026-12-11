@@ -98,15 +98,26 @@ notify_restart_follower() {
   return 0
 }
 
-# Pi's argv for Shep, into SHEP_PI_ARGV: the lead's model and extensions from
-# bstack (lead.json), Shep's rules and start context, its inbox, follower
+# The path of bstack's lead.json, which every Shep's Pi takes its model and
+# extensions from. Fails, saying how to fix it, unless it names a model and
+# loads a guard, by its absolute path, that is there: no Shep runs Pi without the guard.
+_shep_lead() {
+  local lead="${BSTACK_PI_DIR:-${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi}/lead.json" guard
+  guard="$(jq -er 'select(type == "array" and .[0] == "pi" and (index("--model") as $i | $i != null and (.[$i + 1] | type == "string" and . != "")))
+    | . as $a | first(range(1; length) | select($a[. - 1] == "-e" and ($a[.] | test("^/(.*/)?guard\\.ts$"))) | $a[.])' "$lead" 2>/dev/null)" \
+    || { _shep_err "bstack's lead profile $lead is missing, or names no model or guard; run bercail update"; return 1; }
+  [[ -f "$guard" && -r "$guard" ]] || { _shep_err "the guard $guard is missing; run bercail update"; return 1; }
+  printf '%s' "$lead"
+}
+
+# Pi's argv for Shep, into SHEP_PI_ARGV: the model and extensions of the
+# lead at LEAD (_shep_lead), Shep's rules and start context, its inbox, follower
 # and compaction extensions, and its own session folder. No context files: the
 # person's global Pi persona and any AGENTS.md stay out of Shep. --approve
 # trusts the workspace, a folder only bercail writes, so Pi loads its
 # .pi/settings.json (Shep's compaction) without asking.
 shep_pi_argv() {
-  local lead="${BSTACK_PI_DIR:-${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi}/lead.json"
-  local share state id model ext rollover=0
+  local lead="$1" share state id ext rollover=0
   share="$(shep_share_dir)"
   state="$(shep_state_dir)"
   [[ "$(toml_value "$BERCAIL_USER_CONFIG" shep rollover)" != true ]] || rollover=1
@@ -116,14 +127,11 @@ shep_pi_argv() {
     GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no
     BERCAIL_ROLE=shep PI_CLIPBOARD_OSC52=1 "BERCAIL_SHEP_INBOX=$state/inbox" "BERCAIL_SHEP_STATE=$state"
     "BERCAIL_SHEP_BIN=${BERCAIL_SELF:-bercail}" "BERCAIL_SHEP_ROLLOVER=$rollover"
-    "BERCAIL_SHEP_DECISION_TIMEOUT=$(toml_value "$BERCAIL_USER_CONFIG" shep decision_timeout)" pi)
-  if [[ -r "$lead" ]]; then
-    model="$(jq -r 'index("--model") as $i | if $i then .[$i + 1] else empty end' "$lead" 2>/dev/null || true)"
-    [[ -z "$model" ]] || SHEP_PI_ARGV+=(--model "$model")
-    while IFS= read -r ext; do
-      [[ -n "$ext" ]] && SHEP_PI_ARGV+=(-e "$ext")
-    done < <(jq -r '. as $a | range(0; length) | select($a[.] == "-e") | $a[. + 1]' "$lead" 2>/dev/null || true)
-  fi
+    "BERCAIL_SHEP_DECISION_TIMEOUT=$(toml_value "$BERCAIL_USER_CONFIG" shep decision_timeout)" pi
+    --model "$(jq -r 'index("--model") as $i | .[$i + 1]' "$lead")")
+  while IFS= read -r ext; do
+    [[ -n "$ext" ]] && SHEP_PI_ARGV+=(-e "$ext")
+  done < <(jq -r '. as $a | range(0; length) | select($a[.] == "-e") | $a[. + 1]' "$lead")
   SHEP_PI_ARGV+=(-e "${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi-extensions/bercail-desk.ts" -e "$share/pi/inbox.ts" -e "$share/pi/follower.ts" -e "$share/pi/compaction.ts" -e "$share/pi/question-commands.ts" --append-system-prompt "$share/SHEP.md"
     --append-system-prompt "$state/context.md" --no-context-files --no-skills --approve
     --session-dir "$state/pi-sessions" --continue --name Shep)
@@ -136,24 +144,19 @@ shep_pi_argv() {
   return 0
 }
 
-# Pi's argv for a Discuss branch, into SHEP_DISCUSS_ARGV: the lead's model and
-# extensions (the guard among them), read-only tools and nothing discovered, so
-# the branch can read but not run, edit, spawn, send, commit or remember. The
-# guard blocks the rest under BERCAIL_ROLE=discuss. SESSION is the branch.
+# Pi's argv for a Discuss branch, into SHEP_DISCUSS_ARGV: the model and
+# extensions of the lead at LEAD (the guard among them), read-only tools and
+# nothing discovered, so the branch can read but not run, edit, spawn, send,
+# commit or remember. The guard blocks the rest under BERCAIL_ROLE=discuss.
+# SESSION is the branch.
 shep_discuss_argv() {
-  local token="$1" session="$2"
-  local lead="${BSTACK_PI_DIR:-${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi}/lead.json"
-  local model ext
+  local token="$1" session="$2" lead="$3" ext
   SHEP_DISCUSS_ARGV=(env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u BERCAIL_SHEP_INBOX
     BERCAIL_ROLE=discuss "BERCAIL_SHEP_STATE=$(shep_state_dir)" "BERCAIL_SHEP_BIN=${BERCAIL_SELF:-bercail}"
-    "BERCAIL_DISCUSS_TOKEN=$token" pi)
-  if [[ -r "$lead" ]]; then
-    model="$(jq -r 'index("--model") as $i | if $i then .[$i + 1] else empty end' "$lead" 2>/dev/null || true)"
-    [[ -z "$model" ]] || SHEP_DISCUSS_ARGV+=(--model "$model")
-    while IFS= read -r ext; do
-      [[ -n "$ext" ]] && SHEP_DISCUSS_ARGV+=(-e "$ext")
-    done < <(jq -r '. as $a | range(0; length) | select($a[.] == "-e") | $a[. + 1]' "$lead" 2>/dev/null || true)
-  fi
+    "BERCAIL_DISCUSS_TOKEN=$token" pi --model "$(jq -r 'index("--model") as $i | .[$i + 1]' "$lead")")
+  while IFS= read -r ext; do
+    [[ -n "$ext" ]] && SHEP_DISCUSS_ARGV+=(-e "$ext")
+  done < <(jq -r '. as $a | range(0; length) | select($a[.] == "-e") | $a[. + 1]' "$lead")
   SHEP_DISCUSS_ARGV+=(-e "$(shep_share_dir)/pi/discuss.ts" --tools "read,grep,find,ls" --no-extensions --no-mcp
     --no-skills --no-prompt-templates --no-context-files --session "$session")
 }
@@ -161,10 +164,14 @@ shep_discuss_argv() {
 # What the Discuss modal's terminal runs: Pi on the question's branch, made on the
 # first open and continued after.
 shep_discuss() {
-  local token="${1:-}" out session cwd code=0
+  local token="${1:-}" out session cwd lead code=0
   if [[ ! "$token" =~ ^Q[1-9][0-9]*@[1-9][0-9]*$ ]]; then
     _shep_err "usage: bercail shep discuss Qn@rev (a question token from bercail shep questions)"
     return 1
+  fi
+  if ! lead="$(_shep_lead)"; then
+    _shep_ended 1
+    return 0
   fi
   if ! out="$(shep_question discuss "$token")"; then
     _shep_ended 1
@@ -173,7 +180,7 @@ shep_discuss() {
   session="$(jq -r .session <<<"$out")"
   cwd="$(jq -r .cwd <<<"$out")"
   [[ -d "$cwd" ]] || cwd="$HOME"
-  shep_discuss_argv "$token" "$session"
+  shep_discuss_argv "$token" "$session" "$lead"
   (cd "$cwd" && "${SHEP_DISCUSS_ARGV[@]}") || code=$?
   _shep_ended "$code"
 }
@@ -280,9 +287,13 @@ _shep_pi_job() {
 
 # What the Shep view's terminal runs.
 shep_run() {
-  local state dir="" code=0 i
+  local state lead dir="" code=0 i
   if ! command -v pi >/dev/null 2>&1; then
     _shep_err "Pi is not installed; install it with: mise use -g pi (or run: bercail bstack setup)"
+    _shep_ended 1
+    return 0
+  fi
+  if ! lead="$(_shep_lead)"; then
     _shep_ended 1
     return 0
   fi
@@ -292,7 +303,7 @@ shep_run() {
   shep_settings_write "$state/workspace/.pi/settings.json" \
     || _shep_err "could not write $state/workspace/.pi/settings.json; Pi's compaction defaults apply"
   shep_context_write "$state/context.md" || _shep_err "could not write $state/context.md; Shep starts without it"
-  shep_pi_argv
+  shep_pi_argv "$lead"
   # Its own TMPDIR, removed when Shep exits, as a desk's is: bercail scratch
   # run's steps, here, so that Pi stays the job a stop signals.
   if dir="$(scratch_dir "$$")"; then
@@ -386,7 +397,7 @@ _shep_issue_title() {
 # --outlive-parent: a Shep restart does not drop the wait. --rm: `hc kill` is
 # the whole cleanup once it has reported.
 shep_bg() {
-  local issue="" cwd="$PWD" title name lead brief prompt stop="." out model ext guard main rc=0
+  local issue="" cwd="$PWD" title name lead brief prompt stop="." out model ext main rc=0
   local hc="${HC_BIN:-hc}" agent="$LOCAL_BIN/bercail-desk-agent"
   # Shep waits on it, as on a brief: bd's time under load, and another bd's maintenance.
   local SHEP_BD_WAIT=10 SHEP_BD_TRIES=10
@@ -434,12 +445,7 @@ shep_bg() {
     prompt="Your job is beads issue $issue: $title$stop Run \`bd show $issue\` (read its comments too) and do exactly what it describes, then stop."
   fi
   cmd+=("$agent" --prompt "$prompt")
-  lead="${BSTACK_PI_DIR:-${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi}/lead.json"
-  [[ -r "$lead" ]] && jq -e 'type == "array" and .[0] == "pi" and index("--model") != null
-    and any(.[]; test("(^|/)guard\\.ts$"))' "$lead" >/dev/null 2>&1 \
-    || { _shep_err "required lead model/guard profile missing or invalid: $lead; no generic Pi fallback"; return 1; }
-  guard="$(jq -r '.[] | select(test("(^|/)guard\\.ts$"))' "$lead")"
-  [[ -r "$guard" ]] || { _shep_err "required guard resource missing: $guard; no background worker started"; return 1; }
+  lead="$(_shep_lead)" || return 1
   [[ -r "$brief" && -r "$(shep_share_dir)/pi/background.ts" ]] || { _shep_err "background profile is missing; run bercail update"; return 1; }
   # Fable, deploy's fable line, when there is one: waits and watches leave Opus's limit to the desks.
   model="$(sed -n 's/^fable=//p' "$(dirname "$lead")/models" 2>/dev/null || true)"

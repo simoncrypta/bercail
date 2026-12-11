@@ -115,6 +115,9 @@ beforeEach(() => {
   }
   mkdirSync(join(dir, "run"), { mode: 0o700 });
   writeFileSync(join(dir, "home/.local/share/bercail/pi/lead.json"), '["pi"]\n');
+  // The desk agent starts no Pi without the guard bercail update puts here.
+  mkdirSync(join(dir, "home/.local/share/bercail/pi/extensions"));
+  writeFileSync(join(dir, "home/.local/share/bercail/pi/extensions/guard.ts"), "");
   writeFileSync(join(bin(), "hc"), HC, { mode: 0o755 });
   now = Math.floor(Date.now() / 1000);
   writeFileSync(
