@@ -873,6 +873,22 @@ test("a cleanup --gone pins the path, its handoffs' one repo, the last one's bra
   expect(changedFacts(facts, await pinOperation(gonePath))).toStrictEqual(["handoffs changed"]);
 });
 
+// bercail-n7yb: a checkout removed by hand left its empty folder, and --gone refused it as still there.
+test("a cleanup --gone pins a checkout whose path is an empty folder", async () => {
+  vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
+  const gone = join(dir, "repo.gone");
+  handoffs({ path: gone, repo, branch: "feature" });
+  mkdirSync(gone);
+  expect(await pinOperation(op(`bercail cleanup --gone ${gone}`))).toStrictEqual({
+    kind: "cleanup",
+    gone: true,
+    path: gone,
+    repo,
+    branch: "feature",
+    handoffs: 1,
+  });
+});
+
 // The comments bd prints for an issue, as handoff-spawn left them.
 const comments = (...texts: string[]) =>
   writeFileSync(join(dir, "comments.json"), JSON.stringify(texts.map((text) => ({ issue_id: "bc-1", text }))));
@@ -961,7 +977,32 @@ test.each([
 });
 
 test.each([
-  ["a path that is still there", () => mkdirSync(join(dir, "repo.gone")), /repo\.gone is still there/],
+  [
+    "a folder with a file in it",
+    () => {
+      mkdirSync(join(dir, "repo.gone"));
+      writeFileSync(join(dir, "repo.gone/.hidden"), "");
+    },
+    /repo\.gone is still there/,
+  ],
+  [
+    "an empty folder reached through a link in its path",
+    () => {
+      mkdirSync(join(dir, "real/repo.gone"), { recursive: true });
+      symlinkSync(join(dir, "real"), join(dir, "via"));
+      handoffs({ path: join(dir, "via/repo.gone"), repo });
+      return join(dir, "via/repo.gone");
+    },
+    /via\/repo\.gone is still there/,
+  ],
+  [
+    "a link to an empty folder",
+    () => {
+      mkdirSync(join(dir, "empty"));
+      symlinkSync(join(dir, "empty"), join(dir, "repo.gone"));
+    },
+    /repo\.gone is still there/,
+  ],
   ["a path no handoff names", () => handoffs({ path: join(dir, "other"), repo }), /no handoff names/],
   ["a handoff with no repo or branch", () => handoffs({ path: join(dir, "repo.gone") }), /name no one repo/],
   [

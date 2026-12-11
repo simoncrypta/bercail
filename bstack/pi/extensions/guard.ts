@@ -13,6 +13,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -243,7 +244,7 @@ const trailHeadless =
 const cleanupAsk =
   "Retire this worktree? bercail cleanup archives its .bercail/, ends its desk, removes the worktree and closes its space. The branch stays.";
 const cleanupGoneAsk =
-  "Record this gone checkout as retired? bercail cleanup --gone removes nothing: it notes in retired.jsonl that the checkout went with nothing lost, so its job's next dispatch starts a new desk.";
+  "Record this gone checkout as retired? bercail cleanup --gone removes nothing but an empty folder left there: it notes in retired.jsonl that the checkout went with nothing lost, so its job's next dispatch starts a new desk.";
 const cleanupHeadless =
   "bercail cleanup removes a worktree, so it runs only where the person can say yes. Leave it to Shep or the person.";
 const spaceCloseAsk = "Close this Herdr space? It ends every terminal in it.";
@@ -5200,10 +5201,17 @@ function isGone(path: string): boolean {
   }
 }
 
+// An empty folder that is itself at path, reached through no link: what a checkout
+// removed by hand can leave, and bercail cleanup --gone removes with rmdir.
+function isEmptyFolder(path: string): boolean {
+  return lstatSync(path).isDirectory() && realpathSync(path) === path && readdirSync(path).length === 0;
+}
+
 // A cleanup --gone's checkout, as bercail cleanup --gone checks it, and stricter: nothing
-// at its path, and handoffs that name it, all of one repo whose top folder git no longer
-// lists it in. Dispatch retires every handoff at the path, so the repo whose policy speaks
-// for it must own them all; their count pins them, so a later handoff there moves it.
+// at its path but an empty folder, and handoffs that name it, all of one repo whose top
+// folder git no longer lists it in. Dispatch retires every handoff at the path, so the
+// repo whose policy speaks for it must own them all; their count pins them, so a later
+// handoff there moves it.
 // A handoff from before records carried repo proposes one by its path, as worktrunk puts
 // a checkout beside the main one (<repo>.<branch, / and \ as ->), and the job's issue in
 // that repo's beads binds it: handoff-spawn commented the checkout's path and branch there.
@@ -5213,7 +5221,7 @@ async function pinGone(read: Read, path: string) {
   const root = process.env.XDG_STATE_HOME || process.env.HOME || "";
   if (!isAbsolute(root) || /(^|\/)\.\.(\/|$)/.test(root))
     fail("the state folder (XDG_STATE_HOME, else HOME) is not an absolute path without ..");
-  if (!isGone(path)) fail(`${path} is still there; bercail cleanup ${path} retires it`);
+  if (!isGone(path) && !isEmptyFolder(path)) fail(`${path} is still there; bercail cleanup ${path} retires it`);
   const named = handoffsAt(path);
   if (!named.length) fail(`no handoff names ${path}, so no job waits on it`);
   const repoOf = (handoff: { repo?: unknown; branch?: unknown }) => {
@@ -6254,7 +6262,10 @@ export const factsDir = (facts: GuardFacts) =>
 // waits. The why names the repo, so a card defaults only while it reads the same.
 export async function guardDefault(facts: GuardFacts, read: Read = readOut): Promise<GuardDefault> {
   if (facts.kind === "cleanup" && "gone" in facts)
-    return { defaults: true, why: "a cleanup --gone is local: it only records that the gone checkout is retired" };
+    return {
+      defaults: true,
+      why: "a cleanup --gone is local: it only records that the gone checkout is retired, and removes an empty folder left there",
+    };
   if (facts.kind === "cleanup")
     return { defaults: true, why: "a cleanup is local: the worktree goes, and its branch stays" };
   if (facts.kind === "command" && "trust" in facts)

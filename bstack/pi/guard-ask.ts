@@ -110,7 +110,7 @@ function brief(ticket: GuardTicket, cls: GuardDefault): string {
     f.kind === "command"
       ? `${argvText(f.argv)} in ${f.dir}, as these ${f.argv.length} words with no shell`
       : f.kind === "cleanup" && "gone" in f
-        ? `bercail cleanup --gone ${f.path}, the gone checkout a handoff of ${f.repo} names (branch ${f.branch ?? "none"}): it records it as retired and removes nothing`
+        ? `bercail cleanup --gone ${f.path}, the gone checkout a handoff of ${f.repo} names (branch ${f.branch ?? "none"}): it records it as retired and removes nothing but an empty folder left there`
         : f.kind === "cleanup"
           ? `bercail cleanup of ${f.worktree} (branch ${f.branch ?? "detached"}, HEAD ${f.head}${f.closedJob ? `, its job ${f.closedJob} closed` : ""})`
           : f.kind === "trail merge"

@@ -491,10 +491,12 @@ _cleanup_leftover_how() {
 
 # cleanup --gone <path>: a checkout a handoff started, removed without cleanup
 # (by hand, or wt remove). The person says nothing was lost; this records it.
+# An empty folder left at the path holds nothing to lose, so it goes too.
 _cleanup_gone() {
-  local path="$1" handoffs line="" repo branch
+  local path="$1" handoffs line="" repo branch empty=""
   handoffs="${XDG_STATE_HOME:-$HOME/.local/state}/bercail/handoffs.jsonl"
-  if [[ -e "$path" ]]; then
+  [[ ! -d "$path" || -L "$path" || -n "$(ls -A "$path" 2>/dev/null)" ]] || empty=1
+  if [[ -e "$path" && -z "$empty" ]]; then
     [[ "$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" != "$(cd "$path" && pwd -P)" ]] \
       || die "$path is still there; bercail cleanup $path retires it"
     die "$path is still there, but holds no checkout; if a cleanup removed it partway, $(_cleanup_leftover_how "$path")"
@@ -506,8 +508,13 @@ _cleanup_gone() {
   if [[ -n "$repo" ]] && git -C "$repo" worktree list --porcelain | grep -qxF "worktree $path"; then
     die "git still lists $path as a worktree; run git -C $repo worktree prune, then retry"
   fi
+  # rmdir removes only an empty folder, so a file written there since still stops it.
+  # It runs in the parent, once that is at its own path, so a link swapped into the
+  # path cannot point it at another folder.
+  [[ -z "$empty" ]] || (cd -P "${path%/*}/" && [[ "$(pwd -P)" == "${path%/*}" ]] && rmdir -- "${path##*/}") \
+    || die "could not remove the empty folder $path, or it is reached through a link; once it is gone, retry"
   _cleanup_retired "$path" "$repo" "$branch" true || die "could not record $path in retired.jsonl"
-  info "recorded $path as retired${branch:+; a dispatch of its job starts a new desk on $branch or a new branch}"
+  info "${empty:+removed the empty folder $path; }recorded $path as retired${branch:+; a dispatch of its job starts a new desk on $branch or a new branch}"
 }
 
 cmd_cleanup() {

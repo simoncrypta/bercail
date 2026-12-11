@@ -281,6 +281,35 @@ assert_kept() {
   if grep -q 'space.close\|^hc kill' "$CALLS"; then fail "--gone ends and closes nothing"; fi
 }
 
+@test "cleanup --gone retires a checkout whose path is an empty leftover folder, and removes the folder" {
+  local out wt handoffs="$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  desk_space alpha
+  wt="$WORK/widgets.alpha"
+  rm -rf "$wt"
+  git -C "$WORK/widgets" worktree prune
+  mkdir -p "$(dirname "$handoffs")" "$wt"
+  # As in the incident: a handoff from before records carried its repo.
+  jq -nc --arg p "$wt" '{at:"2026-11-20T10:00:00Z",path:$p,branch:"alpha",issue:"w-1",desk:"d-alpha"}' >"$handoffs"
+  : >"$wt/.hidden"
+  if out="$("$BERCAIL" cleanup --gone "$wt" 2>&1)"; then fail "a folder with a file in it is recorded gone: $out"; fi
+  assert_has "$out" "$wt is still there, but holds no checkout" "not empty"
+  [[ -f "$wt/.hidden" ]] || fail "a folder with a file in it stays"
+  rm "$wt/.hidden"
+  # An empty folder reached through a link in the path is another folder: it stays.
+  mv "$WORK" "$BATS_TEST_TMPDIR/real-work"
+  ln -s "$BATS_TEST_TMPDIR/real-work" "$WORK"
+  if out="$("$BERCAIL" cleanup --gone "$wt" 2>&1)"; then fail "an empty folder through a link is removed: $out"; fi
+  assert_has "$out" "could not remove the empty folder $wt, or it is reached through a link" "through a link"
+  [[ -d "$BATS_TEST_TMPDIR/real-work/widgets.alpha" ]] || fail "the folder through the link stays"
+  rm "$WORK"
+  mv "$BATS_TEST_TMPDIR/real-work" "$WORK"
+  out="$("$BERCAIL" cleanup --gone "$wt" 2>&1)" || fail "cleanup --gone: $out"
+  assert_has "$out" "removed the empty folder $wt; recorded $wt as retired" "the report"
+  [[ ! -e "$wt" ]] || fail "the empty folder is removed"
+  jq -se --arg p "$wt" 'length == 1 and (.[0] | .path == $p and .branch == "alpha" and .gone)' \
+    "$XDG_STATE_HOME/bercail/retired.jsonl" >/dev/null || fail "$(cat "$XDG_STATE_HOME/bercail/retired.jsonl")"
+}
+
 @test "cleanup removes nothing when the archive cannot be written" {
   local out
   desk_space alpha

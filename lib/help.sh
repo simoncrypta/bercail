@@ -155,7 +155,8 @@ Post-install CLI (bercail):
                 starts working, is replaced or joins the space meanwhile.
                 --check <worktree> makes the same refusals and changes nothing.
                 --gone <path>: a checkout removed some other way; records it retired, as
-                cleanup does, so dispatch starts its job a new desk.
+                cleanup does, so dispatch starts its job a new desk. An empty folder
+                left at the path is removed.
 EOF
 }
 
