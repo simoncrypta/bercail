@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { type El, type HerdrState, setHerdr } from "./herdr-stub.ts";
+import { type El, type HerdrState, all as under, setHerdr, text } from "./herdr-stub.ts";
 
 const repo = join(import.meta.dirname, "..");
 const shipped = JSON.parse(readFileSync(join(repo, "bercail/layouts/bercail.json"), "utf8"));
@@ -12,7 +12,7 @@ const keys = JSON.parse(readFileSync(join(repo, "bercail/keys.json"), "utf8"))["
 
 let Shep: any, Spaces: any;
 let find: any, viewOf: any, stackPlan: any, focusPlan: any, withView: any;
-let loadDecisions: any, cardWords: any, answerable: any, takes: any, routineWords: any;
+let loadDecisions: any, cardWords: any, briefShown: any, answerable: any, takes: any, routineWords: any;
 let herdr: HerdrState;
 let v: any;
 // Time stands still but for 50 ms per key event, as it passes for a person.
@@ -37,6 +37,7 @@ beforeEach(async () => {
     withView,
     loadDecisions,
     cardWords,
+    briefShown,
     answerable,
     takes,
     routineWords,
@@ -322,11 +323,40 @@ const clicks = () => herdr.els.filter((e) => e.on.on_click && !/^decision-Q\d+@\
 const answers = () =>
   herdr.execs.filter((e) => said(e).startsWith("shep question answer ")).map((e) => JSON.parse(coreArgv(e)[4]));
 const texts = () => herdr.els.flatMap(strings);
+// An element of the last frame by its id, and the tooltip on it.
+const el = (id: string) => herdr.els.find((e) => e.id === id);
+const tip = (id: string) => el(id)?.styles.tooltip?.[0];
+// A card's state line, under its title: its words and its tooltip; null when it has none.
+const stateLine = (token: string) => {
+  const e = el(`decision-state-${token}`);
+  return e ? [strings(e)[0], e.styles.tooltip?.[0]] : null;
+};
+// A card as it reads, top to bottom; and its title row: the title, then its clock when it has one.
+const reads = (token: string) => text(el(`decision-${token}`));
+const titleRow = (token: string) => text(el(`decision-head-${token}`).kids[0]);
+// A time of day as a card says it, in this machine's time zone: with the date when it is not today.
+const hhmm = (iso: string) => {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toDateString() === new Date().toDateString()
+    ? time
+    : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+};
 const copy = (role: string) => {
   herdr.props = { role };
   const c = new Shep();
   c.init({}, cx);
   return c;
+};
+// The Decisions panel for a ledger of these cards: loaded, then drawn once.
+const shown = async (cards: any[], state: Partial<HerdrState> = {}) => {
+  setup({ terminals: [shep], exec: panelExec({ ...PANEL_VIEW, cards }), ...state });
+  const d = copy("decisions");
+  await tick();
+  herdr.els.length = 0;
+  d.render(cx);
+  return d;
 };
 
 it("the shipped layout opens on the Shep view, navigator on the right", async () => {
@@ -825,23 +855,25 @@ it("the Decisions panel shows each decision's brief, Shep's pick, its state and 
   d.render(cx);
   const all = texts();
   for (const want of [
-    "Guard-empty-secret_Bercail, 347 lines, high-stakes",
+    "REVIEW · Guard-empty-secret_Bercail · 347 lines · high-stakes",
     "LGTM to land it?",
     "The guard now blocks empty secrets.",
-    "Shep recommends LGTM: tests pass",
+    "★ LGTM: tests pass",
     "1 LGTM ★",
     "2 Not yet",
     "Answer LGTM",
-    "open",
-    "stale",
-    "Changed since Shep asked: the staged change, the base. Shep must ask again.",
+    "stale: the staged change, the base",
     "Warning: desk t9 is gone or not live at its recorded address.",
-    "app",
-    "unknown",
-    "Can't check it now: the repo's policy could not be read.",
+    "PLAN · app",
+    "can't check: the repo's policy could not be read",
     "No choices: answer Shep in chat.",
   ])
     expect(all, `missing "${want}" in ${JSON.stringify(all)}`).toContain(want);
+  // The full reason is the state line's tooltip.
+  expect([tip("decision-state-Q2@3"), tip("decision-state-Q3@1")], "why stale, why unknown").toEqual([
+    "Changed since Shep asked: the staged change, the base. Shep must ask again.",
+    "Can't check it now: the repo's policy could not be read.",
+  ]);
   expect(
     all.some((x) => x.startsWith("3 waiting on you")),
     "no count in",
@@ -868,12 +900,12 @@ it("the Decisions panel shows each decision's brief, Shep's pick, its state and 
   ]);
   // A space Herdr no longer shows is said so.
   expect(cardWords(card("Q4@1", { change: { lines: 347, stakes: "high" } }), []).title, "closed space").toEqual(
-    "bercail.guard (its space is closed), 347 lines, high-stakes",
+    "REVIEW · bercail.guard (its space is closed) · 347 lines · high-stakes",
   );
   // A desk problem is a warning on a card that can still be answered.
   const warned = card("Q5@1", { warnings: ["no desk: bound to the repo and issue only"] });
   expect([cardWords(warned).word, cardWords(warned).warnings, answerable(warned)], "a warned card").toEqual([
-    "open",
+    null,
     ["Warning: no desk: bound to the repo and issue only."],
     true,
   ]);
@@ -918,11 +950,12 @@ it("a land card the person shipped shows how far its chain got, offers no choice
   herdr.els.length = 0;
   d.render(cx);
   const all = texts();
-  for (const want of [
+  for (const want of ["landing: picked; waiting for its worker", "landing: at its ci step"])
+    expect(all, `missing "${want}" in ${JSON.stringify(all)}`).toContain(want);
+  expect([tip("decision-state-Q1@1"), tip("decision-state-Q2@1")], "how far each got").toEqual([
     "You shipped it. Picked; waiting for its worker to start.",
     "You shipped it. Landing, at its ci step: waiting for CI (1 of 2 runs passed). Shep tells you how it ends.",
-  ])
-    expect(all, `missing "${want}" in ${JSON.stringify(all)}`).toContain(want);
+  ]);
   expect(cardWords(view.cards[1]).word, "its state").toEqual("landing");
   expect(answerable(view.cards[1]), "no pick on a landing card").toEqual(false);
   expect(
@@ -1557,16 +1590,17 @@ it("a two-way door counts down on its card and ticks; a defaulted one says so, o
     change: null,
     recommendation: { choice: "auth", why: "it unblocks search" },
   };
+  const due = { soon: at(29.5), past: at(-1), took: at(-4), later: at(65.5), now: at(0.5) };
   const view = {
     ...PANEL_VIEW,
     cards: [
-      card("Q1@1", { ...plan, deadline: at(29.5), defaulted: null }),
+      card("Q1@1", { ...plan, deadline: due.soon, defaulted: null }),
       card("Q2@1", { deadline: null, defaulted: null }),
-      card("Q3@1", { ...plan, deadline: at(-1), defaulted: null }),
-      card("Q4@1", { ...plan, deadline: at(-1), defaulted: null, status: "stale", reasons: ["worktree changed"] }),
-      card("Q5@1", { ...plan, deadline: at(-5), defaulted: { choice: "auth", at: at(-4) } }),
-      card("Q6@1", { ...plan, deadline: at(65.5), defaulted: null }),
-      card("Q7@1", { ...plan, deadline: at(0.5), defaulted: null }),
+      card("Q3@1", { ...plan, deadline: due.past, defaulted: null }),
+      card("Q4@1", { ...plan, deadline: due.past, defaulted: null, status: "stale", reasons: ["worktree changed"] }),
+      card("Q5@1", { ...plan, deadline: at(-5), defaulted: { choice: "auth", at: due.took } }),
+      card("Q6@1", { ...plan, deadline: due.later, defaulted: null }),
+      card("Q7@1", { ...plan, deadline: due.now, defaulted: null }),
     ],
   };
   setup({ terminals: [shep], exec: panelExec(view) });
@@ -1579,24 +1613,22 @@ it("a two-way door counts down on its card and ticks; a defaulted one says so, o
     d.render(cx);
     return texts();
   };
-  const timers = (all: any) => all.filter((x: any) => x.startsWith("two-way door: ") && !x.includes("nobody picked"));
-  expect(timers(render()), "timers (none on the card with no deadline)").toEqual([
-    "two-way door: defaults to auth in 29 min",
-    "two-way door: defaults to auth at Shep's next check",
-    "two-way door: past its deadline; it waits for you while it is stale",
-    "two-way door: defaults to auth in 1 h 5 min",
-    "two-way door: defaults to auth in under a minute",
+  // Each card's clock, beside its title: the time of day, then how long is left.
+  const clocks = () => (render(), view.cards.map((c) => titleRow(c.token)[1] ?? null));
+  expect(clocks(), "clocks (none on the defaulted card)").toEqual([
+    `auth after ${hhmm(due.soon)} if unchanged · 29 min`,
+    "no deadline",
+    `auth at Shep's next check (due ${hhmm(due.past)})`,
+    `due ${hhmm(due.past)} · waits while stale`,
+    null,
+    `auth after ${hhmm(due.later)} if unchanged · 1 h 5 min`,
+    `auth after ${hhmm(due.now)} if unchanged · under a minute`,
   ]);
   const all = texts();
-  expect(all, "no defaulted word in").toContain("defaulted");
-  expect(
-    all.some((x) =>
-      /^two-way door: nobody picked by (\d{4}-\d\d-\d\d )?\d\d:\d\d, so it took Shep's recommendation, auth\. OK keeps it as your pick; Reverse tells Shep to undo it; Close leaves it Shep's default\.$/.test(
-        x,
-      ),
-    ),
-    "no defaulted line in",
-  ).toBeTruthy();
+  expect(all, "no defaulted line in").toContain(`defaulted to auth at ${hhmm(due.took)}`);
+  expect(tip("decision-state-Q5@1"), "why it defaulted").toMatch(
+    /^two-way door: nobody picked by (\d{4}-\d\d-\d\d )?\d\d:\d\d, so it took Shep's recommendation, auth\. OK keeps it as your pick; Reverse tells Shep to undo it; Close leaves it Shep's default\.$/,
+  );
   // Past its deadline a fresh card takes no pick: only Discuss and Close click.
   expect(
     clicks().filter((id) => id.includes("Q3@1")),
@@ -1609,6 +1641,7 @@ it("a two-way door counts down on its card and ticks; a defaulted one says so, o
       .map((e) => e.id),
     "defaulted card controls",
   ).toEqual([
+    "decision-state-Q5@1",
     "decision-choice-Q5@1-0",
     "decision-choice-Q5@1-1",
     "decision-discuss-Q5@1",
@@ -1624,7 +1657,7 @@ it("a two-way door counts down on its card and ticks; a defaulted one says so, o
   // Ten minutes on, the next draw counts down.
   const was = clock;
   clock = () => was() + 10 * 60000;
-  expect(timers(render()), "no tick").toContain("two-way door: defaults to auth in 19 min");
+  expect(clocks()[0], "no tick").toEqual(`auth after ${hhmm(due.soon)} if unchanged · 19 min`);
   clock = was;
   // Its Discuss bar says it defaulted, not that /pick answers.
   herdr.props = { role: "discuss", token: "Q5@1" };
@@ -1647,19 +1680,20 @@ it("a guard card's timer says whether nobody answering counts as an Allow or a D
     defaulted: null,
     change: null,
   };
+  const [soon, past] = [at(42.5), at(-1)];
   expect(
     [
-      cardWords({ ...card("Q1@1"), ...guard, guard: { expires: at(42.5), defaults: true } }, []).timer,
-      cardWords({ ...card("Q2@1"), ...guard, guard: { expires: at(42.5), defaults: false } }, []).timer,
-      cardWords({ ...card("Q3@1"), ...guard, guard: { expires: at(-1), defaults: true } }, []).timer,
-      cardWords({ ...card("Q4@1"), ...guard, guard: { expires: at(-1), defaults: false } }, []).timer,
+      cardWords({ ...card("Q1@1"), ...guard, guard: { expires: soon, defaults: true } }, []).timer,
+      cardWords({ ...card("Q2@1"), ...guard, guard: { expires: soon, defaults: false } }, []).timer,
+      cardWords({ ...card("Q3@1"), ...guard, guard: { expires: past, defaults: true } }, []).timer,
+      cardWords({ ...card("Q4@1"), ...guard, guard: { expires: past, defaults: false } }, []).timer,
     ],
     "guard timers",
   ).toEqual([
-    "defaults to Allow in 42 min, if it still reads private or local",
-    "waits for you: a Deny in 42 min",
-    "past its deadline: it defaults to Allow if it still reads private or local",
-    "past its deadline: it counts as a Deny",
+    `an Allow after ${hhmm(soon)} if still private or local · 42 min`,
+    `a Deny after ${hhmm(soon)} · 42 min`,
+    `expired ${hhmm(past)}: an Allow if still private or local`,
+    `expired ${hhmm(past)}: a Deny`,
   ]);
   // Its Deny is taken whatever the live check says; its Allow only on a fresh card.
   const stale = {
@@ -1694,6 +1728,294 @@ it("a guard card's timer says whether nobody answering counts as an Allow or a D
     answers().map((a) => a.choice),
     "Deny on a stale guard card",
   ).toEqual(["Deny"]);
+});
+
+it("a card's title reads its kind, its issue, its size and its stakes; with no issue, where its desk is", async () => {
+  const spaces = [{ id: "sp1", name: "Guard-empty-secret_Bercail", tabs: [] }];
+  const bound = { ...card("Q1@1").target, issue: "app-1" };
+  const title = (extra: any) => cardWords(card("Q1@1", extra), spaces).title;
+  expect(
+    ["planning", "review", "action", "guard", "land"].map((kind) => title({ kind, target: bound, change: null })),
+    "each kind",
+  ).toEqual(["PLAN · app-1", "REVIEW · app-1", "ACTION · app-1", "GUARD · app-1", "LAND · app-1"]);
+  expect(title({ target: bound, change: { lines: 347, stakes: "high" } }), "size and stakes").toEqual(
+    "REVIEW · app-1 · 347 lines · high-stakes",
+  );
+  expect(title({ target: { ...bound, issue: null } }), "no issue").toEqual(
+    "REVIEW · Guard-empty-secret_Bercail · 347 lines",
+  );
+  // On the panel, the title starts each card.
+  await shown([card("Q1@1", { target: bound }), card("Q2@1")], { spaces });
+  expect([reads("Q1@1")[0], reads("Q2@1")[0]], "the cards' first words").toEqual([
+    "REVIEW · app-1 · 347 lines",
+    "REVIEW · Guard-empty-secret_Bercail · 347 lines",
+  ]);
+});
+
+it("a card with no pick left to wait for has no clock; one that is not fresh says what it waits on, and a one-way door has no deadline", async () => {
+  const at = (min: any) => new Date(Date.now() + min * 60000).toISOString();
+  const due = at(20.5);
+  const door = { kind: "planning", change: null, deadline: due, defaulted: null };
+  const took = { ...door, deadline: at(-5), defaulted: { choice: "LGTM", at: at(-4) } };
+  const guard = { kind: "guard", options: ["Allow", "Deny"], guard: { expires: due, defaults: true } };
+  const timer = (extra: any) => cardWords(card("Q1@1", extra), []).timer;
+  expect(
+    [
+      timer(took),
+      timer({ ...took, reversed: { choice: null, at: at(-1) } }),
+      timer({ kind: "land", status: "landing", landing: { step: "ci", detail: null, at: null } }),
+      timer({ ...guard, defaulted: { choice: "Allow", at: at(-1) } }),
+    ],
+    "defaulted, reversed, landing, a guard card that defaulted",
+  ).toEqual([null, null, null, null]);
+  expect(
+    [
+      timer({ ...door, status: "stale", reasons: ["base changed"], refreshing: { since: at(-1), onto: null } }),
+      timer({ ...door, status: "unavailable", reasons: [] }),
+    ],
+    "a refresh, a check that gave no answer",
+  ).toEqual([`due ${hhmm(due)} · waits while refreshing`, `due ${hhmm(due)} · waits while unknown`]);
+  // On the panel a clock stands out; "no deadline" does not.
+  await shown([card("Q1@1", door), card("Q2@1", { deadline: null, defaulted: null })]);
+  const clock = (token: string) => {
+    const e = under(el(`decision-head-${token}`).kids[0])[2]; // the row, its title, its clock
+    return [strings(e)[0], e.styles.text_color[0]];
+  };
+  expect([clock("Q1@1"), clock("Q2@1")], "each clock and its color").toEqual([
+    [`LGTM after ${hhmm(due)} if unchanged · 20 min`, "foreground"],
+    ["no deadline", "dim"],
+  ]);
+});
+
+it("a fresh card says nothing of its state; a stale, refreshing or unknown one says it in one line, with the full reason as its tooltip", async () => {
+  const refreshing = { since: "2026-11-14T20:31:00.000Z", onto: null };
+  const cards = [
+    card("Q1@1"),
+    card("Q2@1", { status: "stale", reasons: ["stagedTree changed", "base changed"] }),
+    card("Q3@1", { status: "stale", reasons: ["base changed"], refreshing }),
+    card("Q4@1", {
+      status: "unavailable",
+      reasons: ["policy unavailable; not checked", "target unavailable: no repo"],
+    }),
+    card("Q5@1", { status: "unavailable", reasons: [] }),
+  ];
+  await shown(cards);
+  // A state line's words and tooltip, then its color.
+  const line = (token: string) => [...stateLine(token)!, el(`decision-state-${token}`).styles.text_color[0]];
+  expect(stateLine("Q1@1"), "a fresh card's state line").toBeNull();
+  expect(reads("Q1@1"), "a fresh card").not.toContain("open");
+  expect(
+    cards.slice(1).map((c) => line(c.token)),
+    "state lines",
+  ).toEqual([
+    [
+      "stale: the staged change, the base",
+      "Changed since Shep asked: the staged change, the base. Shep must ask again.",
+      "blocked",
+    ],
+    [
+      "refreshing: the base",
+      `Changed since Shep asked: the base. You asked again at ${hhmm(refreshing.since)}: Shep is refreshing it, then revises or withdraws this card.`,
+      "blocked",
+    ],
+    [
+      "can't check: the repo's policy could not be read; no repo",
+      "Can't check it now: the repo's policy could not be read; no repo.",
+      "unknown",
+    ],
+    ["can't check: no answer from bercail", "Can't check it now: no answer from bercail.", "unknown"],
+  ]);
+});
+
+it("a defaulted, reversed or landing card says so in one line; OK and Reverse carry why it defaulted as their tooltip", async () => {
+  const plan = {
+    kind: "planning",
+    options: ["auth", "search"],
+    change: null,
+    recommendation: { choice: "auth", why: "it unblocks search" },
+    deadline: "2026-11-14T20:30:00.000Z",
+    defaulted: { choice: "auth", at: "2026-11-14T20:31:00.000Z" },
+  };
+  const [by, at] = [hhmm(plan.deadline), hhmm(plan.defaulted.at)];
+  const took = `two-way door: nobody picked by ${by}, so it took Shep's recommendation, auth.`;
+  const land = { kind: "land", options: ["Ship it", "Not yet"], status: "landing" };
+  const cards = [
+    card("Q1@1", plan),
+    card("Q2@1", { ...plan, status: "stale", reasons: ["head changed"] }),
+    card("Q3@1", { ...plan, status: "unavailable", reasons: ["policy unavailable; not checked"] }),
+    card("Q4@1", { ...plan, reversed: { choice: "search", at: "2026-11-14T20:40:00.000Z" } }),
+    card("Q5@1", { ...plan, reversed: { choice: null, at: "2026-11-14T20:40:00.000Z" } }),
+    card("Q6@1", { ...land, landing: { step: "ci", detail: "1 of 2 runs passed", at: null } }),
+    card("Q7@1", { ...land, landing: { step: null, detail: null, at: null } }),
+  ];
+  await shown(cards);
+  expect(
+    cards.map((c) => stateLine(c.token)),
+    "state lines",
+  ).toEqual([
+    [
+      `defaulted to auth at ${at}`,
+      `${took} OK keeps it as your pick; Reverse tells Shep to undo it; Close leaves it Shep's default.`,
+    ],
+    [
+      `defaulted to auth at ${at} · stale: new commits`,
+      `${took} Changed since: new commits. Nothing to confirm: OK and Reverse need it unchanged. Close leaves it Shep's default.`,
+    ],
+    [
+      `defaulted to auth at ${at} · can't check: the repo's policy could not be read`,
+      `${took} Can't check it now: the repo's policy could not be read. OK and Reverse wait until it can; Close leaves it Shep's default.`,
+    ],
+    [
+      "reversed to search",
+      "You reversed its default, auth, to search. Shep undoes what it did on it; the card leaves once Shep has.",
+    ],
+    [
+      "reversed",
+      "You reversed its default, auth, with no other choice. Shep undoes what it did on it or asks again; the card leaves once Shep has.",
+    ],
+    [
+      "landing: at its ci step",
+      "You shipped it. Landing, at its ci step: 1 of 2 runs passed. Shep tells you how it ends.",
+    ],
+    ["landing: picked; waiting for its worker", "You shipped it. Picked; waiting for its worker to start."],
+  ]);
+  // The explanation of a default is on the two buttons that settle it.
+  const why = tip("decision-state-Q1@1");
+  expect([tip("decision-ok-Q1@1"), tip("decision-reverse-Q1@1")], "OK and Reverse").toEqual([why, why]);
+});
+
+it("a card reads kind and clock, state, the question, Shep's recommendation, the brief, what a pick pushes, then the choices", async () => {
+  const due = new Date(Date.now() + 20.5 * 60000).toISOString();
+  const push = {
+    approves: "Push it",
+    remote: "origin",
+    refs: ["refs/heads/master"],
+    url: "git@example.invalid:team/app.git",
+  };
+  const c = card("Q1@1", {
+    kind: "action",
+    prompt: "Push it to master?",
+    options: ["Push it", "Not yet"],
+    recommendation: { choice: "Push it", why: "CI is green" },
+    push,
+    deadline: due,
+    defaulted: null,
+    status: "stale",
+    reasons: ["head changed"],
+    target: { ...card("Q1@1").target, issue: "app-1" },
+  });
+  await shown([c]);
+  expect(reads("Q1@1").slice(0, 9), "top to bottom").toEqual([
+    "ACTION · app-1 · 347 lines",
+    `due ${hhmm(due)} · waits while stale`,
+    "stale: new commits",
+    "Push it to master?",
+    "★ Push it: CI is green",
+    "The guard now blocks empty secrets.",
+    'Picking "Push it" lets Shep push the answered commit to origin (git@example.invalid:team/app.git): refs/heads/master, once.',
+    "1 Push it ★",
+    "2 Not yet",
+  ]);
+  // The question is the strongest type on the card.
+  expect(
+    under(el("decision-Q1@1"))
+      .filter((e) => e.styles.font_semibold)
+      .flatMap(strings),
+    "what is semibold",
+  ).toEqual(["Push it to master?"]);
+});
+
+it("a long brief starts cut, with More to show it whole and Less to cut it again; a guard or land card's brief is never cut", async () => {
+  const long = ["one", "two", "three", "four", "five"].map((n) => `Line ${n} of the brief.`).join("\n");
+  const cut = "Line one of the brief.\nLine two of the brief.\nLine three of the brief.…";
+  const d = await shown([
+    card("Q1@1", { brief: long }),
+    card("Q2@1", {
+      brief: long,
+      kind: "guard",
+      options: ["Allow", "Deny"],
+      guard: { expires: "2099-01-01T00:00:00.000Z", defaults: false },
+    }),
+    card("Q3@1", { brief: long, kind: "land", options: ["Ship it", "Not yet"] }),
+    card("Q4@1"),
+  ]);
+  // A card's brief as it shows, and the label of its More button, if any.
+  const brief = (token: string) => {
+    const more = el(`decision-more-${token}`);
+    return [
+      reads(token).find((x) => x.startsWith("Line ") || x.startsWith("The guard")),
+      more ? strings(more)[0] : null,
+    ];
+  };
+  const click = (id: string) => {
+    el(id).on.on_click(null, cx);
+    herdr.els.length = 0;
+    d.render(cx);
+  };
+  expect(
+    ["Q1@1", "Q2@1", "Q3@1", "Q4@1"].map(brief),
+    "a long brief, a guard card's, a land card's, a short one",
+  ).toEqual([
+    [cut, "More"],
+    [long, null],
+    [long, null],
+    ["The guard now blocks empty secrets.", null],
+  ]);
+  click("decision-more-Q1@1");
+  expect(brief("Q1@1"), "after More").toEqual([long, "Less"]);
+  click("decision-more-Q1@1");
+  expect(brief("Q1@1"), "after Less").toEqual([cut, "More"]);
+  expect(answers(), "More and Less answer nothing").toEqual([]);
+});
+
+it("a brief is long past 3 lines or 240 characters, and is cut at a word, never inside a character", () => {
+  const shows = (brief: any) => briefShown(card("Q1@1", { brief }), false);
+  const whole = (brief: any) => ({ text: brief, more: null });
+  const words = (n: number) => Array(n).fill("word").join(" "); // 5n - 1 characters
+  const three = "one\ntwo\nthree";
+  expect([shows(three), shows(`${words(48)} `), shows("a".repeat(240))], "3 lines, 240 characters").toEqual([
+    whole(three),
+    whole(`${words(48)} `),
+    whole("a".repeat(240)),
+  ]);
+  expect(shows(`${three}\nfour`), "4 lines").toEqual({ text: `${three}…`, more: "More" });
+  // 241 characters end inside the 49th word: the cut keeps 48 whole words.
+  expect(shows(`${words(48)} w`), "241 characters").toEqual({ text: `${words(48)}…`, more: "More" });
+  expect(shows(`${"a".repeat(240)} tail`), "a word that ends at 240").toEqual({
+    text: `${"a".repeat(240)}…`,
+    more: "More",
+  });
+  expect(shows("a".repeat(300)), "one word longer than the limit").toEqual({
+    text: `${"a".repeat(240)}…`,
+    more: "More",
+  });
+  expect(shows([words(30), words(30), "three", "four"].join("\n")), "3 lines past 240 characters").toEqual({
+    text: `${words(30)}\n${words(18)}…`,
+    more: "More",
+  });
+  // An emoji is one character but two UTF-16 units: a cut between them is text Herdr cannot draw.
+  const emoji = shows(`${"a".repeat(239)}😀tail`);
+  expect([emoji, emoji.text.isWellFormed()], "a cut at an emoji").toEqual([
+    { text: `${"a".repeat(239)}😀…`, more: "More" },
+    true,
+  ]);
+  expect(shows("😀".repeat(240)), "240 emoji").toEqual(whole("😀".repeat(240)));
+  expect(shows(null), "no brief").toEqual({ text: "", more: null });
+});
+
+it("a guard card, and no other, has a stripe down its left edge in the blocked color", async () => {
+  const guard = { options: ["Allow", "Deny"], guard: { expires: "2099-01-01T00:00:00.000Z", defaults: false } };
+  await shown([
+    card("Q1@1"),
+    card("Q2@1", { kind: "guard", ...guard }),
+    card("Q3@1", { kind: "land", options: ["Ship it", "Not yet"] }),
+    card("Q4@1", { kind: "planning", change: null }),
+    card("Q5@1", { kind: "action" }),
+  ]);
+  expect(
+    herdr.els.filter((e) => e.id?.startsWith("decision-guard-")).map((e) => [e.id, e.styles.w[0], e.styles.bg[0]]),
+    "stripes",
+  ).toEqual([["decision-guard-Q2@1", 3, "blocked"]]);
 });
 
 it("a guard or land card's Discuss bar says to answer on the panel card, a shipped land card's that it was shipped, and its ✕ tooltip says it goes back without answering", async () => {
@@ -1775,14 +2097,9 @@ it("o or OK records the person's OK on a fresh default only, and a default alone
   expect(answers(), "an OK on a stale default or a pending card").toEqual([]);
   herdr.els.length = 0;
   d.render(cx);
-  expect(
-    texts().some((x) =>
-      x.endsWith(
-        "Changed since: new commits. Nothing to confirm: OK and Reverse need it unchanged. Close leaves it Shep's default.",
-      ),
-    ),
-    "stale default",
-  ).toBeTruthy();
+  expect(tip("decision-state-Q2@1"), "stale default").toMatch(
+    /Changed since: new commits\. Nothing to confirm: OK and Reverse need it unchanged\. Close leaves it Shep's default\.$/,
+  );
   expect(
     herdr.els.find((e) => e.id === "decision-ok-Q2@1")?.on.on_click,
     "a stale default's OK clicks",
@@ -1850,8 +2167,8 @@ it("r reverses a fresh default, to the picked choice or none; a reversed card wa
   herdr.els.length = 0;
   d.render(cx);
   const all = texts();
-  expect(all, "no reversed word").toContain("reversed");
-  expect(all, "reversed line").toContain(
+  expect(all, "no reversed line").toContain("reversed to search");
+  expect(tip("decision-state-Q3@1"), "why it waits").toEqual(
     "You reversed its default, auth, to search. Shep undoes what it did on it; the card leaves once Shep has.",
   );
   expect(
@@ -1859,7 +2176,7 @@ it("r reverses a fresh default, to the picked choice or none; a reversed card wa
       .filter((e) => e.id?.includes("Q3@1") && !["decision-Q3@1", "decision-head-Q3@1"].includes(e.id))
       .map((e) => e.id),
     "reversed card controls",
-  ).toEqual(["decision-discuss-Q3@1", "decision-close-Q3@1"]);
+  ).toEqual(["decision-state-Q3@1", "decision-discuss-Q3@1", "decision-close-Q3@1"]);
   // The header counts the two defaults still waiting on you, not the reversed one.
   herdr.els.length = 0;
   h.render(cx);
@@ -1895,14 +2212,9 @@ it("x or Close takes any card off the panel, whatever its state, except a land c
   herdr.els.length = 0;
   d.render(cx);
   // The default its own commit moved says there is nothing to confirm, and Close is what clicks.
-  expect(
-    texts().some((x) =>
-      x.endsWith(
-        "Changed since: the branch, new commits. Nothing to confirm: OK and Reverse need it unchanged. Close leaves it Shep's default.",
-      ),
-    ),
-    "stale default",
-  ).toBeTruthy();
+  expect(tip("decision-state-Q1@1"), "stale default").toMatch(
+    /Changed since: the branch, new commits\. Nothing to confirm: OK and Reverse need it unchanged\. Close leaves it Shep's default\.$/,
+  );
   expect(
     clicks().filter((id) => id.includes("Q1@1")),
     "stale default controls",
@@ -2432,7 +2744,7 @@ it("with a backend, the Decisions panel reads, answers and discusses on it", asy
   expect(herdr.watched ?? [], `watched ${herdr.watched} here`).toHaveLength(0);
   herdr.els.length = 0;
   d.render(cx);
-  expect(texts(), "no box space name").toContain("Guard-empty-secret_Bercail, 347 lines, high-stakes");
+  expect(texts(), "no box space name").toContain("REVIEW · Guard-empty-secret_Bercail · 347 lines · high-stakes");
   // Hidden, the count still follows box's ledger on the timer.
   const before = panels().length;
   for (const f of herdr.timers) f(cx);

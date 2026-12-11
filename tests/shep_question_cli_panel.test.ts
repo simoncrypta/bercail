@@ -51,10 +51,11 @@ test("panel shows each pending question with its live state and size, and answer
   expect(view.cards[1]).toMatchObject({
     prompt: "Review this candidate?",
     options: ["yes", "no"],
-    target: { topic: "login-2", space: "sp1", worktree: repo },
+    target: { topic: "login-2", space: "sp1", worktree: repo, issue: "app-1" },
     change: { lines: 347, stakes: "high" },
   });
   expect(view.cards[2].change).toBeNull();
+  expect(view.cards[2].target.issue, "a card with no issue").toBeNull();
   terminal({ state: "dead" });
   expect(ok("panel").cards.map((c: any) => [c.status, c.warnings])).toEqual([
     ["stale", ["desk t9 is gone or not live at its recorded address"]],

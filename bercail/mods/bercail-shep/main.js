@@ -470,34 +470,37 @@ function timeLeft(ms) {
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
 }
 
-// A two-way door's countdown: until its deadline it waits for the person, then Shep's
-// next check takes the recommendation, unless the question changed since Shep asked.
-// Null for a question with no deadline. `word`: the card's state in words.
+// A card's clock, the time of day first, then how long is left. A two-way door waits for
+// the person until its deadline, then Shep's next check takes the recommendation, unless
+// the question changed since Shep asked. Null on a card with no pick left to wait for
+// (defaulted, reversed, landing). `word`: the card's state in a word.
 function countdown(card, word) {
+  if (card.defaulted || card.reversed || card.landing) return null;
   if (card.guard) return guardClock(card.guard);
-  if (!card.deadline || card.defaulted) return null;
+  if (!card.deadline) return "no deadline";
   const ms = Date.parse(card.deadline) - Date.now();
+  const due = clock(card.deadline);
   const pick = card.recommendation?.choice;
-  if (card.status !== "fresh")
-    return `two-way door: ${ms > 0 ? `due in ${timeLeft(ms)}, but` : "past its deadline;"} it waits for you while it is ${word}`;
-  return ms > 0
-    ? `two-way door: defaults to ${pick} in ${timeLeft(ms)}`
-    : `two-way door: defaults to ${pick} at Shep's next check`;
+  if (card.status !== "fresh") return `due ${due} · waits while ${word}`;
+  return ms > 0 ? `${pick} after ${due} if unchanged · ${timeLeft(ms)}` : `${pick} at Shep's next check (due ${due})`;
 }
 
 // A guard card's own deadline (bercail-mdfb): nobody answering by then counts as an Allow
 // when it runs something private or local, else as a Deny.
 function guardClock(guard) {
   const ms = Date.parse(guard.expires) - Date.now();
-  if (guard.defaults)
-    return ms > 0
-      ? `defaults to Allow in ${timeLeft(ms)}, if it still reads private or local`
-      : "past its deadline: it defaults to Allow if it still reads private or local";
-  return ms > 0 ? `waits for you: a Deny in ${timeLeft(ms)}` : "past its deadline: it counts as a Deny";
+  const at = clock(guard.expires);
+  const what = guard.defaults ? "an Allow" : "a Deny";
+  const unless = guard.defaults ? " if still private or local" : "";
+  return ms > 0 ? `${what} after ${at}${unless} · ${timeLeft(ms)}` : `expired ${at}: ${what}${unless}`;
 }
 
-// A card in words: where (the space as Herdr names it), what (size and stakes), its state,
-// and its desk warnings (a desk that is gone or elsewhere still lets the card be answered).
+// A card's kind, as its title starts.
+const KINDS = { planning: "PLAN", review: "REVIEW", action: "ACTION", guard: "GUARD", land: "LAND" };
+
+// A card in words: its kind, where (its issue, else the space as Herdr names it), what (size
+// and stakes), its clock, its state in one line (`state`) and in full (`why`), and its desk
+// warnings (a desk that is gone or elsewhere still lets the card be answered).
 // Question tokens are the ledger's keys, never shown.
 export function cardWords(card, all = spaces(), backend = S.backend) {
   const t = card.target ?? {};
@@ -507,9 +510,10 @@ export function cardWords(card, all = spaces(), backend = S.backend) {
     .split("/")
     .filter(Boolean)
     .pop();
-  const where = space?.name || (t.space ? `${folder || "a desk"} (its space is closed)` : folder || t.topic);
+  const where = t.issue || space?.name || (t.space ? `${folder || "a desk"} (its space is closed)` : folder || t.topic);
   const change = card.change;
   const what = [
+    KINDS[card.kind],
     where,
     change ? `${change.lines} ${change.lines === 1 ? "line" : "lines"}` : null,
     change?.stakes === "high" ? "high-stakes" : null,
@@ -525,44 +529,64 @@ export function cardWords(card, all = spaces(), backend = S.backend) {
     ? `two-way door: nobody picked by ${clock(card.deadline)}, so it took Shep's recommendation, ${card.defaulted.choice}.`
     : null;
   const to = card.reversed?.choice;
-  const state = card.reversed
+  const changed = reasons.join(", ");
+  const unchecked = reasons.join("; ") || "no answer from bercail";
+  const defaulted = card.defaulted ? `defaulted to ${card.defaulted.choice} at ${clock(card.defaulted.at)}` : null;
+  // A land card the person shipped: how far its chain got, step by step, until its one result.
+  const is = card.landing
     ? {
-        word: "reversed",
-        why: `You reversed its default, ${card.defaulted.choice}, ${to ? `to ${to}` : "with no other choice"}. Shep undoes what it did on it${to ? "" : " or asks again"}; the card leaves once Shep has.`,
+        word: "landing",
+        state: card.landing.step
+          ? `landing: at its ${card.landing.step} step`
+          : "landing: picked; waiting for its worker",
+        why: card.landing.step
+          ? `You shipped it. Landing, at its ${card.landing.step} step${card.landing.detail ? `: ${card.landing.detail}` : ""}. Shep tells you how it ends.`
+          : "You shipped it. Picked; waiting for its worker to start.",
       }
-    : took
+    : card.reversed
       ? {
-          word: "defaulted",
-          why:
-            card.status === "fresh"
-              ? `${took} OK keeps it as your pick; Reverse tells Shep to undo it; Close leaves it Shep's default.`
-              : card.status === "stale"
-                ? `${took} Changed since: ${reasons.join(", ")}. Nothing to confirm: OK and Reverse need it unchanged. Close leaves it Shep's default.`
-                : `${took} Can't check it now: ${reasons.join("; ") || "no answer from bercail"}. OK and Reverse wait until it can; Close leaves it Shep's default.`,
+          word: "reversed",
+          state: to ? `reversed to ${to}` : "reversed",
+          why: `You reversed its default, ${card.defaulted.choice}, ${to ? `to ${to}` : "with no other choice"}. Shep undoes what it did on it${to ? "" : " or asks again"}; the card leaves once Shep has.`,
         }
-      : card.status === "fresh"
-        ? { word: "open", why: null }
-        : card.status === "stale" && card.refreshing
+      : took
+        ? card.status === "fresh"
           ? {
-              word: "refreshing",
-              why: `Changed since Shep asked: ${reasons.join(", ")}. You asked again at ${clock(card.refreshing.since)}: Shep is refreshing it${card.refreshing.onto ? `, with the desk rebasing onto ${card.refreshing.onto.slice(0, 7)}` : ""}, then revises or withdraws this card.`,
+              word: "defaulted",
+              state: defaulted,
+              why: `${took} OK keeps it as your pick; Reverse tells Shep to undo it; Close leaves it Shep's default.`,
             }
           : card.status === "stale"
-            ? { word: "stale", why: `Changed since Shep asked: ${reasons.join(", ")}. Shep must ask again.` }
-            : { word: "unknown", why: `Can't check it now: ${reasons.join("; ") || "no answer from bercail"}.` };
-  // A land card the person shipped: how far its chain got, step by step, until its one result.
-  if (card.landing)
-    Object.assign(state, {
-      word: "landing",
-      why: card.landing.step
-        ? `You shipped it. Landing, at its ${card.landing.step} step${card.landing.detail ? `: ${card.landing.detail}` : ""}. Shep tells you how it ends.`
-        : "You shipped it. Picked; waiting for its worker to start.",
-    });
+            ? {
+                word: "defaulted",
+                state: `${defaulted} · stale: ${changed}`,
+                why: `${took} Changed since: ${changed}. Nothing to confirm: OK and Reverse need it unchanged. Close leaves it Shep's default.`,
+              }
+            : {
+                word: "defaulted",
+                state: `${defaulted} · can't check: ${unchecked}`,
+                why: `${took} Can't check it now: ${unchecked}. OK and Reverse wait until it can; Close leaves it Shep's default.`,
+              }
+        : card.status === "fresh"
+          ? { word: null, state: null, why: null }
+          : card.status === "stale" && card.refreshing
+            ? {
+                word: "refreshing",
+                state: `refreshing: ${changed}`,
+                why: `Changed since Shep asked: ${changed}. You asked again at ${clock(card.refreshing.since)}: Shep is refreshing it${card.refreshing.onto ? `, with the desk rebasing onto ${card.refreshing.onto.slice(0, 7)}` : ""}, then revises or withdraws this card.`,
+              }
+            : card.status === "stale"
+              ? {
+                  word: "stale",
+                  state: `stale: ${changed}`,
+                  why: `Changed since Shep asked: ${changed}. Shep must ask again.`,
+                }
+              : { word: "unknown", state: `can't check: ${unchecked}`, why: `Can't check it now: ${unchecked}.` };
   return {
-    title: what.join(", "),
-    ...state,
+    title: what.join(" · "),
+    ...is,
     asked: `asked ${clock(card.createdAt)}`,
-    timer: countdown(card, state.word),
+    timer: countdown(card, is.word),
     // Discuss says the same, and that its /pick does not approve the push (shep/pi/discuss.ts pushLine).
     push: card.push
       ? `Picking "${card.push.approves}" lets Shep push ${card.push.commit ? `commit ${card.push.commit}` : "the answered commit"} to ${card.push.remote} (${card.push.url}): ${card.push.refs.join(", ")}, once.` +
@@ -572,6 +596,34 @@ export function cardWords(card, all = spaces(), backend = S.backend) {
       : null,
     warnings: (card.warnings ?? []).map((x) => `Warning: ${x}.`),
   };
+}
+
+// What a card shows of its brief: a long one starts cut, so the prompt, the recommendation
+// and the choices are read first; More shows the rest. A guard card's brief holds its pinned
+// facts and a land card's each effect a pick allows, so those always show whole.
+export function briefShown(card, expanded) {
+  const brief = card.brief ?? "";
+  const lines = brief.split("\n");
+  // Characters are code points: a cut through an emoji's UTF-16 pair is no text Herdr can draw.
+  const chars = (s) => [...s];
+  const long = lines.length > 3 || chars(brief).length > 240;
+  if (!long || card.kind === "guard" || card.kind === "land") return { text: brief, more: null };
+  if (expanded) return { text: brief, more: "Less" };
+  const start = lines.slice(0, 3).join("\n");
+  // Cut before the word the limit falls in; the 241st character tells a word that ends at 240.
+  const all = chars(start);
+  const cut =
+    all.length > 240
+      ? chars(
+          all
+            .slice(0, 241)
+            .join("")
+            .replace(/\s+\S*$/, ""),
+        )
+          .slice(0, 240)
+          .join("")
+      : start;
+  return { text: `${cut.trimEnd()}…`, more: "More" };
 }
 
 // A card can be answered when the live check found nothing changed and it has choices,
@@ -933,6 +985,7 @@ export default class BercailShep extends View {
       // Whether the panel has seen a key pressed and released since it last got the keyboard.
       this.settled = false;
       this.picked = {}; // token -> the choice's index, once the person moved it
+      this.more = new Set(); // tokens whose long brief shows whole
       this.busy = new Set(); // tokens whose answer is on its way
       this.keys = false; // whether the last render had the keyboard
       this.pointer = false; // whether the left button went down in the panel and is still down
@@ -1731,9 +1784,11 @@ export default class BercailShep extends View {
     const at = this.choiceOf(c);
     const other = this.otherChoice(c);
     const rec = c.recommendation;
-    const button = (id, label, enabled, onClick) =>
+    const brief = briefShown(c, this.more.has(c.token));
+    const button = (id, label, enabled, onClick, tip = null) =>
       div()
         .id(id)
+        .when(Boolean(tip), (el) => el.tooltip(tip))
         .px(10)
         .py(3)
         .rounded(5)
@@ -1765,11 +1820,16 @@ export default class BercailShep extends View {
           }),
         )
         .child(`${j + 1} ${o}${o === rec?.choice ? " ★" : ""}`);
+    // A guard card's left edge. The card's one border color shows the selection, so the edge
+    // is a stripe over it.
+    const stripe = () =>
+      div().id(`decision-guard-${c.token}`).absolute().top(0).bottom(0).left(0).w(3).rounded_l(7).bg(t.blocked);
     // A press anywhere on the card chooses it, as a click on a choice or a button does: on the
     // press, so the card under the pointer then is the one chosen; it is revealed on release.
     return v_flex()
       .id(`decision-${c.token}`)
       .on_size_change((size) => (this.heights[c.token] = size.height / zoom()))
+      .relative()
       .flex_none()
       .p(CARD_PAD)
       .gap(6)
@@ -1780,6 +1840,7 @@ export default class BercailShep extends View {
       .on_mouse_down("left", () => {
         this.sel = this.pressed = c.token;
       })
+      .when(c.kind === "guard", (el) => el.child(stripe()))
       .child(
         v_flex()
           .id(`decision-head-${c.token}`)
@@ -1787,20 +1848,52 @@ export default class BercailShep extends View {
           .gap(6)
           .child(
             h_flex()
+              .flex_wrap()
               .gap(8)
-              .child(div().flex_1().truncate().font_semibold().text_color(t.foreground).child(w.title))
-              .child(div().flex_none().text_size(11).text_color(color).child(w.word)),
+              .items_center()
+              .text_size(12)
+              // The title grows from its own width, so in a narrow panel the clock wraps under it.
+              .child(div().flex_grow(1).truncate().text_color(t.muted).child(w.title))
+              .when(Boolean(w.timer), (el) =>
+                el.child(
+                  // On a row of its own, it is as wide as the row at most, its words wrapping.
+                  div()
+                    .min_w_0()
+                    .ml_auto()
+                    .text_right()
+                    .text_color(w.timer === "no deadline" ? t.dim : t.foreground)
+                    .child(w.timer),
+                ),
+              ),
           )
-          .child(div().text_color(t.foreground).child(c.prompt)),
+          .when(Boolean(w.state), (el) =>
+            el.child(div().id(`decision-state-${c.token}`).truncate().text_color(color).tooltip(w.why).child(w.state)),
+          )
+          .child(div().font_semibold().text_color(t.foreground).child(c.prompt)),
       )
-      .when(Boolean(c.brief), (el) => el.child(div().text_color(t.muted).child(c.brief)))
-      .when(Boolean(rec), (el) => el.child(div().text_color(t.dim).child(`Shep recommends ${rec.choice}: ${rec.why}`)))
+      .when(Boolean(rec), (el) => el.child(div().text_color(t.muted).child(`★ ${rec.choice}: ${rec.why}`)))
+      .when(Boolean(c.brief), (el) => el.child(div().text_color(t.muted).child(brief.text)))
+      .when(Boolean(brief.more), (el) =>
+        el.child(
+          h_flex().child(
+            div()
+              .id(`decision-more-${c.token}`)
+              .text_size(11)
+              .text_color(t.dim)
+              .cursor_pointer()
+              .on_click((_e, cx) => {
+                if (!this.more.delete(c.token)) this.more.add(c.token);
+                cx.notify();
+              })
+              .child(brief.more),
+          ),
+        ),
+      )
       .when(Boolean(w.push), (el) => el.child(div().text_color(t.foreground).child(w.push)))
       .when(c.options?.length > 0 && !c.reversed && !c.landing, (el) =>
         el.child(h_flex().gap(6).flex_wrap().children(c.options.map(chip))),
       )
       .when(!c.options?.length, (el) => el.child(div().text_color(t.dim).child("No choices: answer Shep in chat.")))
-      .when(Boolean(w.why), (el) => el.child(div().text_color(color).child(w.why)))
       .children(w.warnings.map((x) => div().text_color(t.unknown).child(x)))
       .child(
         h_flex()
@@ -1809,9 +1902,6 @@ export default class BercailShep extends View {
           .gap(8)
           .items_center()
           .child(div().flex_none().text_size(11).text_color(t.dim).child(w.asked))
-          .when(Boolean(w.timer), (el) =>
-            el.child(div().flex_none().text_size(11).text_color(t.foreground).child(w.timer)),
-          )
           // The buttons sit right; in a narrow panel they wrap under the time.
           .child(div().flex_1())
           .when(Boolean(c.target?.url), (el) =>
@@ -1845,6 +1935,7 @@ export default class BercailShep extends View {
                   other ? `Reverse to ${other}` : "Reverse",
                   confirmable(c) && !this.busy.has(c.token),
                   (_e, cx) => this.reverse(c, cx),
+                  w.why,
                 ),
               )
               .child(
@@ -1853,6 +1944,7 @@ export default class BercailShep extends View {
                   this.busy.has(c.token) ? "Recording…" : `OK ${c.defaulted.choice}`,
                   confirmable(c) && !this.busy.has(c.token),
                   (_e, cx) => this.confirm(c, cx),
+                  w.why,
                 ),
               ),
           )

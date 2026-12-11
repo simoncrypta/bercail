@@ -417,7 +417,7 @@ async function panel(store: QuestionStore, state: string) {
         change = { lines: c.lines, stakes: c.stakes };
       } catch {}
     }
-    const { repo, topic, worktree, space, url } = q.target;
+    const { repo, topic, worktree, space, url, issue } = q.target;
     const note = rebaseNote(check);
     // The person's Ask again, until Shep revises or withdraws it, whatever the live check
     // says now; and the trunk the desk catches up with.
@@ -441,7 +441,7 @@ async function panel(store: QuestionStore, state: string) {
       deadline: q.answer || (!note && door(q, () => mergesIn(check)).door === "two-way") ? (q.deadline ?? null) : null,
       defaulted: q.answer ? { choice: q.answer.choice, at: q.answer.at } : null,
       reversed: q.settled ? { choice: q.settled.choice, at: q.settled.at } : null,
-      target: { repo, topic, worktree, space, url: url ?? null },
+      target: { repo, topic, worktree, space, url: url ?? null, issue: issue ?? null },
       status: check.status,
       reasons: check.reasons,
       warnings: check.warnings,

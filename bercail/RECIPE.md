@@ -110,14 +110,24 @@ is which of `shep` and `work` is hidden.
   reverse"; the card's chips and buttons name the choices), then what any card takes ("d discuss · x close · ↑↓ card · Esc
   Shep", Esc only while Shep runs). Then a card per pending question
   (`chrome` fill, 1px `border`, `solid` border on the card the keys are on
-  while the panel has the keyboard, radius 8): the space's name with lines
-  and "high-stakes", "open", "stale" (`blocked`) or "unknown" (`unknown`),
-  the question, Shep's brief in `muted`,
-  "Shep recommends X: why" in `dim`, the choices as numbered chips ("1 LGTM ★",
-  the picked one filled `solid`; dimmed on a stale card), why a card is stale or
-  unknown, "asked HH:MM", a **Discuss** (or **Continue discussion**) button and
+  while the panel has the keyboard, radius 8; a guard card has a 3px `blocked`
+  stripe down its left edge): a 12px title row, "REVIEW · app-1 · 347 lines ·
+  high-stakes" in `muted` (the kind, the issue or else the space's name, lines,
+  stakes), with the clock at its right in `foreground` ("auth after 14:30 if
+  unchanged · 23 min" on a two-way planning card; "no deadline" in `dim`, as
+  on a review), which wraps under the title, and in its own words, when the
+  panel is narrow; one truncated state line unless the card is fresh
+  and waiting ("stale: …", "can't check: …", "defaulted to X at HH:MM",
+  "reversed to X", "landing: …"; `dim` on a fresh card, `blocked` on a stale
+  one, else `unknown`), whose tooltip gives the full reason; the question in
+  `foreground`, semibold; "★ X: why" in `muted`; Shep's brief in `muted`, cut
+  to 3 lines or 240 characters with a `dim` "More" under it ("Less" once shown
+  whole; a guard or land card's brief is never cut); the choices as numbered
+  chips ("1 LGTM ★", the picked one filled `solid`; dimmed on a stale card),
+  "asked HH:MM", a **Discuss** (or **Continue discussion**) button and
   an **Answer X** button (`raised`; "Pick a choice" until one is picked), which
-  wrap under the time when the panel is narrow.
+  wrap under the time when the panel is narrow. On a defaulted card, **OK X**
+  and **Reverse** carry what each does as their tooltip.
   Discuss opens a modal dialog (86%): a 34px bar ("Discuss", the question in
   `dim`, "read-only branch · /pick answers", or on a guard or land card
   "Discuss here · answer on the panel card", or on a land card already shipped
