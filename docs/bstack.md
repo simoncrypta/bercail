@@ -33,6 +33,17 @@ A desk ends every build with `/validate` ([Review it](bstack/05-review.md#valida
 
 `/validate` never commits, pushes or opens a PR. Shep reads the result in the issue's brief (the staged change's size, its [stakes](config.md#review-by-stakes-and-size), and whether its description checks out), and lands the change only with a description that does.
 
+## Where rework comes from: `bercail shep outcomes`
+
+`bercail shep outcomes [--repo DIR] [--limit N] [--json]` shows, for the repo's most recently closed beads jobs (20 by default), what bercail's records already say about each one. It writes to none of them, and reads beads with `bd export --readonly`:
+
+- **Desks and requests:** the desks its handoffs started (a handoff with no repo is placed by its checkout, as dispatch places it, or matches on the issue id once that checkout is gone), and each request Shep queued to them (`desk-follow-ups/`), with its delivery. A desk's first prompt goes through the same queue and is marked `first`; the rest are follow-ups. A desk replaced by adoption is matched to its prompt through the record's retired ids. When that prompt was never queued, a follow-up still pending at the adoption can read as `first`, so follow-ups may be undercounted. A mistake with no repo counts for every repo with that issue id.
+- **Lands:** each [land card](shep.md#one-land-card)'s result: its token, outcome, last step, commit and why. `behind` counts as a trunk that moved, `ci-failed` as a bad patch, and `landed` as landed. Any other stop counts as other.
+- **Cards:** each of the job's cards, by how it was answered (picked, defaulted, default-ok when you kept the default, reversed, withdrawn or pending) and the status it ended in. A default that Shep later withdrew stays `defaulted`, with status `withdrawn`. On a reversal, the choice is your other choice, or none. A superseded revision is left out. A pick is overruled when it is not Shep's recommendation, or on a land card, which has none, when it is Not yet. That covers a review sent back (Changes needed), and also a card landed where Shep would have held it, so read the choice in `--json`.
+- **Mistakes and the trial:** the job's entries in the [mistakes ledger](shep.md#mistakes), and the last `Trial:` and `Trial review:` lines in its comments.
+
+The table has one row per job, followed by the totals. `--json` gives each job's entries, with the fields above. Trail jobs are not read yet.
+
 ## How it runs
 
 `bercail bstack setup` installs [Pi](https://pi.dev) (>=1.5.1) and `npm:pi-claude-bridge@0.13.3`. Claude uses your Claude Code login (`claude auth login`), not Pi's `/login anthropic` or per-token Extra Usage. GPT uses `/login openai` inside Pi. A desk runs Pi as the lead: `bercail update` writes its command line to `pi/lead.json`, and the desk shows its status and [comes back after a reboot](config.md#desks-after-a-reboot).
@@ -167,7 +178,7 @@ bercail's own spec is Shep's inbox, in `tests/statechart/shep-inbox/`: the model
 
 Warp's [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) (v0.1, read at `a2e08ab`) is a file format for declaring a team's agents, their workflow, its human gates, and how their work is scored. bercail has a counterpart for most of it, written as prompts and code rather than declared as data: Shep is the foreman, the bstack roles are its workers, a desk is a child run, cards are gates, and routines are scheduled automations. A spec gate waits for a human answer but does not bind it to a specific change, and the spec defines no delivery. bercail's land card binds the person's pick to a staged tree, and the guard and the land chain stay as they are. The full mapping is on bercail-ux79.
 
-The gap that matters is measurement. bercail already records what happens to a job: its follow-ups, its land results and why a landing stopped, whether a card was picked or defaulted, and the mistakes you named. Nothing joins those records per job, so nothing shows whether a new model or prompt does better on bercail's own work, and the builder trial's free-text `Trial:` lines did not fill that gap. Next is the outcome join (bercail-4ahu), then a scorer pilot (bercail-wjma): a job-outcome rubric in the spec's scorer format, run by hand on the join's sample, and used on every desk only if it predicts rework the judge and CI missed. Benchmarks, which replay past jobs under other models, and a factory defined as Effect code in the style of [Alchemy](https://alchemy.run) are deferred.
+The gap that matters is measurement. bercail already records what happens to a job: its follow-ups, its land results and why a landing stopped, whether a card was picked or defaulted, and the mistakes you named. `bercail shep outcomes` ([above](#where-rework-comes-from-bercail-shep-outcomes)) joins those records per job, where the builder trial's free-text `Trial:` lines did not, so a new model or prompt can be held against bercail's own work. Next is a scorer pilot (bercail-wjma): a job-outcome rubric in the spec's scorer format, run by hand on the join's sample, and used on every desk only if it predicts rework the judge and CI missed. Benchmarks, which replay past jobs under other models, and a factory defined as Effect code in the style of [Alchemy](https://alchemy.run) are deferred.
 
 ## Where to find what
 

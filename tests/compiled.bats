@@ -148,6 +148,15 @@ EOF
   [[ "$status" -eq 0 && "$output" == "compiled job list" ]] || fail "binary first: $output"
 }
 
+@test "shep outcomes reaches the compiled bercail with its arguments" {
+  need node
+  cp "$ROOT/lib/"*.sh "$TREE/lib/"
+  mkdir -p "$TREE/libexec"
+  printf 'console.log(`bundle ${process.argv.slice(2).join(" ")}`);\n' >"$TREE/libexec/bercail.mjs"
+  run bercail shep outcomes --repo /r --limit 5 --json
+  [[ "$status" -eq 0 && "$output" == "bundle shep outcomes --repo /r --limit 5 --json" ]] || fail "$output"
+}
+
 @test "a clone runs src/main.ts once npm ci has run, and says to run it before" {
   need node
   script_at "$TREE/src/main.ts" source

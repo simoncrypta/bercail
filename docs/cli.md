@@ -46,6 +46,7 @@ The `bercail` CLI, the shell helpers, and the skills your agents call by name. `
 | `bercail todo target add NAME URL [--backend NAME] [--create "LIST"] [--json]` / `list [--json]` / `show NAME [--json]` / `rm NAME` | The [lists todos go to](config.md#todos), by name. `add` reads the list at URL first; a project's To-dos URL fails and lists its lists, or `--create` makes one there. `rm` drops its routes too |
 | `bercail todo route REPO TARGET` / `--default TARGET` / `--rm REPO` / `--rm --default` | Send a repo's todos (its main checkout, worktrees included) to a target, or set the default for the rest. Shep runs them; the guard blocks them from desks |
 | `bercail shep mistake KEY "WHAT" [--group ID] [--repo DIR] [--issue ID]` / `mistake group ID "NAME" --against process\|tool\|conduct [KEY...]` / `mistake list [--json]` | Shep's [mistakes ledger](shep.md#mistakes), by group: the second time a group is recorded, it asks for a fix in the system |
+| `bercail shep outcomes [--repo DIR] [--limit N] [--json]` | [Where rework comes from](bstack.md#where-rework-comes-from-bercail-shep-outcomes): per recently closed job, its desks, requests and follow-ups, land results, card picks, defaults and reversals, mistakes and `Trial:` line; read-only |
 
 ## shell
 

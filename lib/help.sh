@@ -50,6 +50,8 @@ Post-install CLI (bercail):
                   --dry-run: dispatch's checks, then would-start or would-queue, and nothing created or recorded;
                   "model":"PROVIDER/MODEL[:thinking]" starts a new desk on it; a live desk takes bercail desk model) |
                 runtime (source/installed fingerprints and actual startup evidence; read-only) |
+                outcomes [--repo DIR] [--limit N] [--json] (per recently closed job: follow-ups, land results,
+                  card picks, defaults and reversals, mistakes, Trial: lines; read-only) |
                 discuss TOKEN (a read-only Pi on the question's branch: what Discuss runs) |
                 repos [--json] (your known repos) | board (open jobs, what waits on you) |
                 brief ISSUE [--repo DIR] [--budget CHARS] (the desk state in that repo, describe check, latest report) |

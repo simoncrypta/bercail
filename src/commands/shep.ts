@@ -1,9 +1,11 @@
-// bercail shep task and bercail shep runtime: the parts of Shep ported from bash.
-import { Console, Effect, Stdio, Stream } from "effect";
+// bercail shep task, runtime and outcomes: the parts of Shep in TypeScript.
+import { resolve } from "node:path";
+import { Console, Effect, Option, Stdio, Stream } from "effect";
 import { Command, Flag } from "effect/cli";
 import { DispatchError } from "../dispatch/host.ts";
 import { taskCommand } from "../dispatch/ready.ts";
 import { parseJson } from "../json.ts";
+import { outcomes as outcomesOf, outcomesText } from "../outcomes.ts";
 import { runtimeOfInstall } from "../runtime.ts";
 import { failAs } from "./failed.ts";
 
@@ -41,7 +43,23 @@ const runtime = Command.make("runtime", {}, () =>
   }),
 ).pipe(Command.withDescription("What source, install and running desks bercail has, read-only"));
 
+const outcomes = Command.make(
+  "outcomes",
+  {
+    repo: Flag.String("repo").pipe(Flag.optional, Flag.withDescription("the jobs' repo (default: here)")),
+    limit: Flag.Int("limit").pipe(Flag.withDefault(20), Flag.withDescription("how many recently closed jobs")),
+    json: Flag.Boolean("json").pipe(Flag.withDefault(false), Flag.withDescription("print JSON")),
+  },
+  ({ repo, limit, json }) =>
+    Effect.gen(function* () {
+      const value = yield* outcomesOf(resolve(Option.getOrElse(repo, () => process.cwd())), limit);
+      yield* Console.log(json ? JSON.stringify(value) : outcomesText(value));
+    }).pipe(failAs("bercail shep outcomes")),
+).pipe(
+  Command.withDescription("Per recently closed job: its follow-ups, land results, card picks and mistakes, read-only"),
+);
+
 export const shepCommand = Command.make("shep").pipe(
-  Command.withDescription("Shep's commands ported from bash"),
-  Command.withSubcommands([task, runtime]),
+  Command.withDescription("Shep's commands in TypeScript"),
+  Command.withSubcommands([task, runtime, outcomes]),
 );
