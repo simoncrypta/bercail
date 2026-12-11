@@ -596,6 +596,24 @@ describe("dispatch of a trail", () => {
       }),
   );
 
+  live("a body stored as one line still waits on the Blocked by clause that ends it", () =>
+    Effect.gen(function* () {
+      trail(2, "Ship the schema", "open", "review");
+      trail(
+        1,
+        "Research the login flow",
+        "open",
+        "planning",
+        "Find where it expires; not before #2 merges. Blocked by: #2",
+      );
+      expect(yield* refusal()).toContain("trail:1 is blocked by #2");
+      expect(JSON.parse(yield* cli(["job", "show", "trail:1", "--repo", w.repo, "--json"])).waiting_on).toEqual(["#2"]);
+      expect(yield* cli(["job", "list", "--repo", w.repo])).toContain(
+        "trail:1: Research the login flow · planning · blocked by #2",
+      );
+    }),
+  );
+
   live("adopting a gone desk's checkout on a blocked trail goes on, and warns with its blockers", () =>
     Effect.gen(function* () {
       trail(2, "Ship the schema", "open", "review");

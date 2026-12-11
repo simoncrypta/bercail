@@ -89,6 +89,15 @@ describe("blocked by", () => {
     expect(blockedBy("No blockers; blocked by: nothing here")).toEqual({ numbers: [], malformed: null });
   });
 
+  it("reads a Blocked by clause that ends a line, as in a body stored flattened to one line", () => {
+    expect(blockedBy("Rebase once #127 is merged; not before. Blocked by: #127, #4")).toEqual({
+      numbers: ["127", "4"],
+      malformed: null,
+    });
+    expect(blockedBy("It was Blocked by: #4 until Monday.")).toEqual({ numbers: [], malformed: null });
+    expect(blockedBy("This is not blocked by: #4")).toEqual({ numbers: [], malformed: null });
+  });
+
   it("waits on a blocker that is neither closed nor merged, one it does not know, and an unreadable line", () => {
     expect(waitingOn({ body: "Blocked by: #2, #3" }, known)).toEqual([]);
     expect(waitingOn({ body: "Blocked by: #4, #9" }, known)).toEqual(["#4", "#9 (no such trail)"]);

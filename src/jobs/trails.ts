@@ -179,12 +179,18 @@ export const repoTrails = (repo: string, project = false) =>
     return yield* new JobError({ message: `more than 2000 trails in ${yield* trailProject(repo)}; the list is cut` });
   });
 
+// A line that ends in "Blocked by: #12, #15" after other words: Entire once
+// stored an updated body as one line (bercail-oas5), and a blocker still counts.
+// Only Shep's capitalized marker, so prose like "not blocked by: #4" is no blocker.
+const trailingBlockers = /\sBlocked by\s*:\s*#[1-9][0-9]{0,8}(?:\s*,\s*#[1-9][0-9]{0,8})*\s*$/;
+
 // The trail numbers a body's "Blocked by:" lines name, and the first line that
 // is not a list of #N.
 export function blockedBy(body: string) {
   const numbers: Array<string> = [];
   let malformed: string | null = null;
-  for (const line of body.split("\n").filter((l) => /^\s*blocked by\s*:/i.test(l))) {
+  const lines = body.split("\n").map((l) => (/^\s*blocked by\s*:/i.test(l) ? l : trailingBlockers.exec(l)?.[0]));
+  for (const line of lines.filter((l) => l !== undefined)) {
     const items = line
       .replace(/^\s*blocked by\s*:/i, "")
       .split(",")
@@ -253,7 +259,8 @@ export const ownTrail = (repo: string, id: string) =>
 // open trails first, the project's only for a blocker they lack.
 export const trailWaits = (repo: string, trail: Trail) =>
   Effect.gen(function* () {
-    if (!/^\s*blocked by\s*:/im.test(trail.body || "")) {
+    const { numbers, malformed } = blockedBy(trail.body || "");
+    if (!numbers.length && !malformed) {
       return [];
     }
     const known = new Map((yield* repoTrails(repo)).map((t) => [String(t.number), t]));
