@@ -11,9 +11,10 @@ import { landTerminal, QuestionStore, shipped, tokenOf, type Question } from "./
 // No answer is not gone: the sweep waits.
 export function terminalState(name: string): "live" | "gone" | "unknown" {
   const r = spawnSync(process.env.HC_BIN || "hc", ["get", name, "--json"], { encoding: "utf8", timeout: 10000 });
+  // hc writes its errors, not_found among them, on stderr.
   let shown: any = null;
   try {
-    shown = JSON.parse(r.stdout);
+    shown = JSON.parse(r.status === 0 ? r.stdout : r.stderr);
   } catch {}
   if (r.status === 0 && shown && typeof shown === "object" && typeof shown.state === "string")
     return shown.state === "live" ? "live" : "gone";

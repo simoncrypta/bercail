@@ -59,7 +59,7 @@ stand_ins() {
   printf '#!/bin/sh\nexit 1\n' >"$FAKE/herdr-app"
   # hc: terminals in $STATE/hc.json. run logs the start, as the Herdr server
   # would get it, and the test runs it; $STATE/run-fails makes it fail.
-  # $STATE/hc-down: hc answers nothing.
+  # $STATE/hc-down: hc answers nothing. Errors go to stderr, as hc writes them.
   cat >"$FAKE/hc" <<'SH'
 #!/usr/bin/env bash
 printf 'hc %s\n' "$*" >>"$LOG"
@@ -81,7 +81,7 @@ case "$1" in
       "${want[@]}" <"$st" ;;
   get)
     jq -e --arg a "$2" '.[] | select(.address == $a)' "$st" \
-      || { printf '{"error":{"kind":"not_found","message":"no terminal"}}\n'; exit 3; } ;;
+      || { printf '{"error":{"kind":"not_found","message":"no terminal"}}\n' >&2; exit 3; } ;;
   kill) jq --arg a "$2" 'map(if .address == $a then .state = "finished" else . end)' "$st" >"$st.tmp" && mv "$st.tmp" "$st" ;;
   rm) jq --arg a "$2" 'map(select(.address != $a))' "$st" >"$st.tmp" && mv "$st.tmp" "$st" ;;
 esac

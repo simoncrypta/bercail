@@ -976,7 +976,8 @@ exec "$REAL" "$@"
 }
 
 # hc as Shep's sweep reads it, about this test's workers only: live while the worker under
-# that name runs, else not found; no answer at all while $HCDIR/down exists.
+# that name runs, else not found, on stderr with exit 3 as hc writes it; no answer at all while
+# $HCDIR/down exists.
 fake_hc() {
   export HCDIR="$BATS_TEST_TMPDIR/hc"
   mkdir -p "$HCDIR"
@@ -984,7 +985,7 @@ fake_hc() {
     '[[ -e "$HCDIR/down" ]] && { echo "hc: cannot reach the server" >&2; exit 1; }' \
     '[[ "$1" == get ]] || exit 2' \
     '[[ -s "$HCDIR/$2" ]] && kill -0 "$(cat "$HCDIR/$2")" 2>/dev/null && { echo "{\"state\":\"live\"}"; exit 0; }' \
-    'echo "{\"error\":{\"kind\":\"not_found\"}}"; exit 1' >"$BATS_TEST_TMPDIR/bin/hc"
+    'echo "{\"error\":{\"kind\":\"not_found\"}}" >&2; exit 3' >"$BATS_TEST_TMPDIR/bin/hc"
   chmod +x "$BATS_TEST_TMPDIR/bin/hc"
 }
 # Ticket $1's worker, started as the guard starts it: hc knows it by its name.
