@@ -195,7 +195,10 @@ printf '%s\n' "\$*" >>"$BATS_TEST_TMPDIR/hc.log"
 EOF
   # The desk's screen: what the harness got, argv and environment.
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*"; env\n' >"$BIN/pi"
-  chmod +x "$BIN/hc" "$BIN/pi"
+  # Ahead of /usr/bin/op: a desk that calls op here gets this, which fails.
+  printf '#!/bin/sh\necho "$*" >>"%s/op.log"\necho "fake op: a desk here must not reach the real op" >&2\nexit 97\n' \
+    "$BATS_TEST_TMPDIR" >"$BIN/op"
+  chmod +x "$BIN/hc" "$BIN/pi" "$BIN/op"
   cd "$REPO"
   # The watcher and the start sweep outlive the desk and write in this HOME, so
   # bats could not remove it. They inherit fd 8 and its lock: the lock frees
@@ -208,6 +211,7 @@ EOF
   [[ "$status" -eq 0 && "$output" == *"--model m"* ]] || fail "the desk did not start: $status"
   local record="$XDG_STATE_HOME/bercail/desk-sessions/t9.json"
   [[ -s "$record" ]] || fail "no desk record"
+  [[ ! -e "$BATS_TEST_TMPDIR/op.log" ]] || fail "the desk called op: $(cat "$BATS_TEST_TMPDIR/op.log")"
   for text in "$output" "$(cat "$record")" "$(cat "$BATS_TEST_TMPDIR/hc.log")"; do
     [[ "$text" != *"$TOKEN"* && "$text" != *"$SECRET"* ]] || fail "the token or its file showed"
   done

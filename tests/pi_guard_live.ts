@@ -48,14 +48,41 @@ const env: NodeJS.ProcessEnv = {
 delete env.BERCAIL_ROLE;
 delete env.HC_TERMINAL_ID;
 delete env.BERCAIL_CONFIG;
+delete env.BERCAIL_OP_SERVICE_ACCOUNT;
 
-function runPi(
-  cwd: string,
-  commands: (string | null)[],
-  extra: NodeJS.ProcessEnv = {},
-  guard = resolve(root, "bstack/pi/extensions/guard.ts"),
-  more: string[] = [],
-) {
+// No desk here reaches your 1Password op. Every run finds a fake op first on PATH,
+// and the guard's shim runs only that fake: a scratch profile whose shim names it
+// instead of the system paths. Called with a desk secret's dummy token, the fake
+// says op-got-token; called without it, by a desk that missed the shim, it logs the
+// call and fails, and so does this proof.
+const token = `ops_dummy-${process.pid}-${Date.now()}`;
+const fakeBin = join(dir, "fake-bin");
+const unshimmed = join(dir, "op-unshimmed.log");
+mkdirSync(fakeBin);
+writeFileSync(
+  join(fakeBin, "op"),
+  `#!/bin/sh\n[ "$OP_SERVICE_ACCOUNT_TOKEN" = "${token}" ] && { echo op-got-token; exit 0; }\n` +
+    `echo "$*" >>${unshimmed}\necho "fake op: reached without the desk secret's shim" >&2\nexit 97\n`,
+);
+// Where you cannot write it, as the shim requires of the real op.
+chmodSync(join(fakeBin, "op"), 0o555);
+chmodSync(fakeBin, 0o555);
+env.PATH = `${fakeBin}:${process.env.PATH}`;
+// The guard finds the shim beside its own folder.
+const profile = join(dir, "profile");
+mkdirSync(join(profile, "extensions"), { recursive: true });
+mkdirSync(join(profile, "op-shim"));
+const profileGuard = join(profile, "extensions/guard.ts");
+copyFileSync(resolve(root, "bstack/pi/extensions/guard.ts"), profileGuard);
+const fixed = "for candidate in /usr/bin/op /usr/local/bin/op /opt/homebrew/bin/op; do";
+const realShim = readFileSync(resolve(root, "bstack/pi/op-shim/op"), "utf8");
+assert.ok(realShim.includes(fixed), "the shim no longer names where op is");
+const fakeShim = realShim.replace(fixed, `for candidate in ${join(fakeBin, "op")}; do`);
+writeFileSync(join(profile, "op-shim/op"), fakeShim);
+chmodSync(join(profile, "op-shim/op"), 0o755);
+const unshimmedCalls = () => (existsSync(unshimmed) ? readFileSync(unshimmed, "utf8").trim().split("\n") : []);
+
+function runPi(cwd: string, commands: (string | null)[], extra: NodeJS.ProcessEnv = {}, more: string[] = []) {
   const args = [
     "--offline",
     "--no-extensions",
@@ -67,7 +94,7 @@ function runPi(
     "json",
     "-p",
     "-e",
-    guard,
+    profileGuard,
     "-e",
     resolve(root, "tests/pi_guard_provider.ts"),
     "--model",
@@ -99,12 +126,14 @@ try {
     JSON.stringify({ retry: { enabled: false }, compaction: { enabled: false } }),
   );
 
-  let result = runPi(dir, ["git push --force"]);
+  // A desk's op is the fake, checked before any run calls op.
+  let result = runPi(dir, ["printf 'op-is=%s\\n' \"$(command -v op)\"", "git push --force"]);
+  assert.match(result.stdout, new RegExp(`op-is=${fakeBin}/op`), `stdout: ${result.stdout}`);
   assert.match(result.stdout, /Force-push is blocked/, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
   assert.doesNotMatch(result.stdout, /No configured push destination|Everything up-to-date/, "the push must not run");
   console.log("PASS: real Pi blocked git push --force");
 
-  // op read piped into a command: with no op here the pipe would still run it.
+  // op read piped into a command: with op failing the pipe would still run it.
   const fed = join(dir, "fed");
   result = runPi(dir, [`op read op://v/i/p | touch ${fed}`]);
   assert.match(result.stdout, /still runs on an empty value/, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
@@ -205,17 +234,10 @@ try {
   assert.equal(git(scratch, "rev-parse", "feature"), git(repo, "rev-parse", "HEAD"));
   console.log("PASS: real Pi ran a headless push to a scratch repo with a warning");
 
-  // A desk secret: a dummy token in a 0600 file, and a fake op that says whether it got it.
-  const token = `ops_dummy-${process.pid}-${Date.now()}`;
+  // A desk secret: the dummy token in a 0600 file.
   const secrets = join(dir, "secrets");
   mkdirSync(secrets, { mode: 0o700 });
   writeFileSync(join(secrets, "ds-agents.op"), `${token}\n`, { mode: 0o600 });
-  const fakeBin = join(dir, "fake-bin");
-  mkdirSync(fakeBin);
-  writeFileSync(join(fakeBin, "op"), `#!/bin/sh\n[ "$OP_SERVICE_ACCOUNT_TOKEN" = "${token}" ] && echo op-got-token\n`);
-  // Where you cannot write it, as the shim requires of the real op.
-  chmodSync(join(fakeBin, "op"), 0o555);
-  chmodSync(fakeBin, 0o555);
   const ds = join(dir, "ds-repo");
   git(dir, "init", "-q", "-b", "main", ds);
   mkdirSync(join(dir, "config/bercail"), { recursive: true });
@@ -223,33 +245,15 @@ try {
     join(dir, "config/bercail/config.toml"),
     `[desk_secrets."${ds}"]\nop_service_account = "${join(secrets, "ds-agents.op")}"\n`,
   );
-  // The guard finds the shim beside its own folder, and the shim runs op from fixed
-  // system paths: a scratch profile whose shim runs the fake op instead.
-  const profile = join(dir, "profile");
-  mkdirSync(join(profile, "extensions"), { recursive: true });
-  mkdirSync(join(profile, "op-shim"));
-  const guard = join(profile, "extensions/guard.ts");
-  copyFileSync(resolve(root, "bstack/pi/extensions/guard.ts"), guard);
-  const fixed = "for candidate in /usr/bin/op /usr/local/bin/op /opt/homebrew/bin/op; do";
-  const shim = readFileSync(resolve(root, "bstack/pi/op-shim/op"), "utf8");
-  assert.ok(shim.includes(fixed), "the shim no longer names where op is");
-  writeFileSync(join(profile, "op-shim/op"), shim.replace(fixed, `for candidate in ${join(fakeBin, "op")}; do`));
-  chmodSync(join(profile, "op-shim/op"), 0o755);
-  const withOp = { PATH: `${fakeBin}:${process.env.PATH}` };
   // The guard does not read a script file: this sees the shell's whole environment.
   writeFileSync(join(dir, "env-check.sh"), `env | grep -q '${token}' && echo env-has-token || echo env-clean\n`);
-  result = runPi(
-    ds,
-    [
-      "printf 'op-is=%s\\n' \"$(command -v op)\"; op whoami",
-      `sh ${join(dir, "env-check.sh")}`,
-      "env | wc -l",
-      `cat ${join(secrets, "ds-agents.op")}`,
-      "op item list",
-    ],
-    withOp,
-    guard,
-  );
+  result = runPi(ds, [
+    "printf 'op-is=%s\\n' \"$(command -v op)\"; op whoami",
+    `sh ${join(dir, "env-check.sh")}`,
+    "env | wc -l",
+    `cat ${join(secrets, "ds-agents.op")}`,
+    "op item list",
+  ]);
   const dsOut = `stdout: ${result.stdout}\nstderr: ${result.stderr}`;
   assert.match(result.stdout, new RegExp(`op-is=${profile}/op-shim/op`), dsOut);
   assert.match(result.stdout, /op-got-token/, dsOut);
@@ -269,13 +273,10 @@ try {
   const replies = readFileSync(transcript, "utf8")
     .split("\n")
     .filter((line) => line && JSON.parse(line).message?.role === "assistant").length;
-  result = runPi(
-    ds,
-    [...Array<null>(replies).fill(null), "printf 'op-is=%s\\n' \"$(command -v op)\"; op whoami"],
-    withOp,
-    guard,
-    ["--session", transcript],
-  );
+  result = runPi(ds, [...Array<null>(replies).fill(null), "printf 'op-is=%s\\n' \"$(command -v op)\"; op whoami"], {}, [
+    "--session",
+    transcript,
+  ]);
   const resumedOut = `stdout: ${result.stdout}\nstderr: ${result.stderr}`;
   assert.match(result.stdout, new RegExp(`op-is=${profile}/op-shim/op`), resumedOut);
   assert.match(result.stdout, /op-got-token/, resumedOut);
@@ -285,16 +286,14 @@ try {
     );
   for (const text of [dsOut, resumedOut, ...sessions(join(dir, "agent"))])
     assert.equal(text.includes(token), false, "the token reached Pi's output or its session files");
-  result = runPi(
-    ds,
-    ["printf 'op-is=%s\\n' \"$(command -v op)\"; op whoami || true"],
-    { ...withOp, BERCAIL_ROLE: "judge" },
-    guard,
-  );
+  assert.deepEqual(unshimmedCalls(), [], "a desk called op without the shim");
+  result = runPi(ds, ["printf 'op-is=%s\\n' \"$(command -v op)\"; op whoami || true"], { BERCAIL_ROLE: "judge" });
   assert.match(result.stdout, new RegExp(`op-is=${fakeBin}/op`), `stdout: ${result.stdout}`);
   assert.doesNotMatch(result.stdout, /op-got-token/, `stdout: ${result.stdout}`);
+  assert.match(result.stdout, /fake op: reached without the desk secret's shim/, `stdout: ${result.stdout}`);
+  assert.deepEqual(unshimmedCalls(), ["whoami"], "only the judge calls op without the shim");
   console.log(
-    "PASS: real Pi in a repo with a desk secret: op got the token through the shim, also on the reopened session, the shell and session never did, and the judge had no shim",
+    "PASS: real Pi in a repo with a desk secret: op got the token through the shim, also on the reopened session, the shell and session never did, the judge had no shim, and no desk reached an op but the fake",
   );
 } catch (error) {
   console.error(`Artifacts: ${dir}`);
