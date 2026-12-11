@@ -358,7 +358,7 @@ bstack_guard_worker() {
 }
 
 _bstack_deploy_pi() {
-  local work="$1" rel name fable
+  local work="$1" rel name fable gpt
   # The guard puts op-shim/op first on PATH in a repo with a desk secret (lib/desk-secret.sh).
   local -a copied=(extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts guard-ask.ts
     extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op)
@@ -396,6 +396,18 @@ _bstack_deploy_pi() {
   else
     _bstack_remove_ours "$BSTACK_PI_TEMPLATES/bstack-builder-fable.md"
   fi
+  # The builder trial's pair: a build on gpt-6.3-astra gets a judge on Fable, so no
+  # model judges its own work. Both or neither, and only on that model.
+  gpt="$(bstack_resolve_model gpt)"
+  if [[ "${gpt%%[#:]*}" == */gpt-6.3-astra && "${fable%%[#:]*}" == */claude-fable-* ]]; then
+    _bstack_pi_template "$work" bstack-builder-gpt builder "$gpt" bstack-builder \
+      "The builder on GPT, for the builder trial on low-stakes jobs."
+    _bstack_pi_template "$work" bstack-judge-fable judge "$fable" bstack-judge \
+      "The judge on Claude Fable, for a job the GPT builder built."
+  else
+    _bstack_remove_ours "$BSTACK_PI_TEMPLATES/bstack-builder-gpt.md"
+    _bstack_remove_ours "$BSTACK_PI_TEMPLATES/bstack-judge-fable.md"
+  fi
   for name in "${BSTACK_PI_RETIRED[@]}"; do
     _bstack_remove_ours "$BSTACK_PI_TEMPLATES/$name.md"
   done
@@ -406,7 +418,8 @@ _bstack_deploy_pi() {
 
 _bstack_pi_template_paths() {
   local name
-  for name in bstack-builder bstack-judge bstack-autopilot bstack-builder-fable "${BSTACK_PI_RETIRED[@]}"; do
+  for name in bstack-builder bstack-judge bstack-autopilot bstack-builder-fable bstack-builder-gpt bstack-judge-fable \
+    "${BSTACK_PI_RETIRED[@]}"; do
     printf '%s\n' "$BSTACK_PI_TEMPLATES/$name.md"
   done
 }
@@ -446,6 +459,56 @@ _bstack_pi_bridge_compaction() {
       .compaction.modelOverrides[$m].reserveTokens |= ([. // 0, $r] | max))' \
     --args -- "${models[@]}" <<<"$current" >"$work/pi-settings.json" || return 1
   copy_file "$work/pi-settings.json" "$file"
+}
+
+# A model Pi's catalog lacks (bstack/pi-models.json) goes into Pi's models.json, the
+# one place Pi reads a model's limits from, so a family can resolve to it. It
+# leaves once Pi's own catalog lists it, and so does an entry equal to it. Another
+# entry with that id stays, and so does the rest of the file.
+_bstack_pi_models() {
+  local work="$1" dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" file current='{}' result
+  file="$dir/models.json"
+  if [[ -s "$file" ]] && ! current="$(_bstack_json_object "$file")"; then
+    warn "$file is not one JSON object; add the models in bercail's bstack/pi-models.json to it by hand"
+    return 1
+  fi
+  result="$(jq -c --arg listed "$(_bstack_pi_catalog "$work" "$dir")" --slurpfile ours "$work/src/pi-models.json" '
+    ($listed | split("\n")) as $listed
+    | reduce ($ours[0].providers | to_entries[] | .key as $p | .value.models[] | [$p, .]) as [$p, $m] (.;
+      if $listed | index("\($p)/\($m.id)") then
+        if any(.providers[$p].models[]?; . == $m) then
+          .providers[$p].models -= [$m]
+          | if .providers[$p].models == [] then del(.providers[$p].models) else . end
+          | if .providers[$p] == {} then del(.providers[$p]) else . end
+          | if .providers == {} then del(.providers) else . end
+        else . end
+      elif any(.providers[$p].models[]?; .id == $m.id) then .
+      else .providers[$p].models += [$m] end)' <<<"$current")" || return 1
+  [[ "$result" != "$current" ]] || return 0
+  # A link points into the person's dotfiles, which are theirs to change.
+  if [[ -L "$file" ]]; then
+    warn "$file is a link; bstack did not change it. Its models for Pi are in bercail's bstack/pi-models.json"
+    return 1
+  fi
+  if [[ "$result" == '{}' ]]; then
+    info "remove: $file (Pi's catalog lists its models)"
+    run rm -f "$file"
+    return
+  fi
+  jq . <<<"$result" >"$work/pi-models.json" || return 1
+  copy_file "$work/pi-models.json" "$file"
+}
+
+# provider/model for each model Pi's own catalog lists, without models.json: Pi
+# run on a scratch agent dir that holds only its catalog cache, which Pi ignores
+# when its bundled catalog is newer. The dummy key makes Pi list openai's models.
+# Offline, so nothing is sent.
+_bstack_pi_catalog() {
+  local work="$1" dir="$2"
+  mkdir -p "$work/catalog"
+  [[ ! -f "$dir/models-store.json" ]] || cp "$dir/models-store.json" "$work/catalog/" || return 0
+  OPENAI_API_KEY=bercail-catalog-check PI_CODING_AGENT_DIR="$work/catalog" pi --offline --list-models 2>/dev/null \
+    | awk 'NR > 1 && NF >= 5 { print $1 "/" $2 }'
 }
 
 # Absolute, so the record names the same file from any folder.
@@ -596,7 +659,7 @@ bstack_status() {
     fi
   done
   model="$(bstack_resolve_model fable)"
-  [[ -z "$model" ]] || log "    ok  fable  $(_bstack_pi_model_id "$model") ($(bstack_model_source fable)): background Shep, the builder trial, and the stand-in for Opus and the judge"
+  [[ -z "$model" ]] || log "    ok  fable  $(_bstack_pi_model_id "$model") ($(bstack_model_source fable)): background Shep, the builder trial's judge, and the stand-in for Opus and the judge"
   log "  roles:"
   for role in "${BSTACK_ROLES[@]}"; do
     model="$(bstack_role_model "$role")"
@@ -742,13 +805,15 @@ deploy_bstack() {
   bstack_warn_old_config
   _bstack_install_pi || return 1
   _bstack_pi_cache_bridge
-  bstack_load_state reload
   work="$(mktemp -d)"
   if ! cp -R "$(install_src_dir)/bstack" "$work/src"; then
     warn "could not read bstack/ from $(install_src_dir)"
     rm -rf "$work"
     return 1
   fi
+  # Before the catalog is read, so the families see these models.
+  _bstack_pi_models "$work" || true
+  bstack_load_state reload
   _bstack_deploy_pi "$work" || result=$?
   _bstack_pi_bridge_compaction "$work" || true
   _bstack_pi_keys "$work" || true

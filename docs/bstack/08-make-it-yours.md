@@ -11,7 +11,7 @@ Everything lives under `[bstack]` in `~/.config/bercail/config.toml`:
 # Empty: auto, the newest model of that plan. A Pi model id pins one.
 claude = ""
 fable = ""
-gpt = "openai/gpt-6.2-astra"
+gpt = "openai/gpt-6.3-astra"
 # Reasoning effort of auto models: low, medium, high (default), xhigh, max, none.
 effort = "xhigh"
 # A plan (claude, gpt), fable, or a full model id.
@@ -73,7 +73,8 @@ Pi's own settings and logins stay yours: bstack passes everything with flags
 and adds only the bridge package to Pi's settings, plus a 40k compaction
 reserve for each `claude-bridge` model so Pi compacts before Claude Code
 refuses the prompt ([why](../bstack.md#how-it-runs)). A larger reserve you set
-stays.
+stays. A model bstack picks that Pi's catalog does not list yet goes into Pi's
+`models.json` with its limits, until the catalog lists it.
 
 ## Your own files
 

@@ -42,8 +42,10 @@ template in `~/.config/herdr-core/templates/`.
 |------|----------|------|
 | lead | the desk | your ask; plans, routes, checks, reports |
 | build | `bstack-builder` | code from a precise brief |
-| build, on Fable | `bstack-builder-fable` | the same, in the builder trial on low-stakes jobs through 2026-11-30 |
+| build, on GPT | `bstack-builder-gpt` | the same, in the builder trial on low-stakes jobs through 2026-12-18 |
+| build, on Fable | `bstack-builder-fable` | the same, from the Fable builder trial that ended on 2026-11-30 |
 | judge | `bstack-judge` | a second opinion on hard design calls, prose, and the intent and description check at `/validate`; the lead decides |
+| judge, on Fable | `bstack-judge-fable` | the same, for a job `bstack-builder-gpt` built |
 | autopilot | `bstack-autopilot` | an open PR to get green |
 
 By default the lead, the builder and autopilot run on Claude Opus, and the judge
@@ -57,10 +59,11 @@ A rate limit pauses a role until it resets, then the role goes on. Two move to
 Claude Fable instead: the judge while GPT is limited, and a role on Opus while a
 limit holds Opus alone ([how it runs](../bstack.md#how-it-runs)).
 
-Through 2026-11-30 the lead starts `bstack-builder-fable` on a job whose
-planned change touches no `high_stakes` path, and its report gets a `Trial:`
-line (builder model, stakes, judge rounds, mistakes). Shep adds the review
-outcome after you review it, so Opus and Fable builds can be compared.
+Through 2026-12-18 the lead starts `bstack-builder-gpt` on a job whose
+planned change touches no `high_stakes` path, and that job's judge from
+`bstack-judge-fable`, so GPT never judges its own build. Its report gets a
+`Trial:` line (builder model, stakes, judge rounds, mistakes). Shep adds the
+review outcome after you review it, so Opus and GPT builds can be compared.
 
 To run one desk's lead on another model, without changing the lead for every
 desk, hand it off with `--model` ([handoff](../handoff.md)). Only that desk's

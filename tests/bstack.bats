@@ -63,6 +63,13 @@ case "$1" in
     printf '{"version":"0.13.3"}\n' >"$cache/package.json"
     ;;
   --offline)
+    # Pi's own catalog, as the cache in a scratch agent dir has it, with a dummy key.
+    if [[ "$*" == '--offline --list-models' && -n "${PI_CODING_AGENT_DIR:-}" ]]; then
+      [[ -n "${OPENAI_API_KEY:-}" ]] || exit 0
+      printf 'provider model context max-out thinking images\n'
+      jq -r '.openai.models[] | "openai \(.id) 272K 128K yes yes"' "$PI_CODING_AGENT_DIR/models-store.json" 2>/dev/null
+      exit 0
+    fi
     # Like real Pi, it lists the bridge's models from any installed version.
     [[ "$*" == '--offline -e npm:pi-claude-bridge@0.13.3 --list-models' ]] || exit 2
     [[ -f "$HOME/.pi/bridge-installed" && -z "${FAKE_PI_BRIDGE_MISSING:-}" ]] || exit 3
@@ -86,6 +93,9 @@ xai        grok-4.6                    500K     500K     yes       yes
 xai        grok-4.7                    500K     500K     yes       yes
 xai        grok-plain                  500K     500K     no        yes
 EOF
+    # Like real Pi, it adds the models in its models.json.
+    jq -r '.providers | to_entries[] | .key as $p | .value.models[]? | "\($p) \(.id) 272K 128K yes yes"' \
+      "$HOME/.pi/agent/models.json" 2>/dev/null || true
     ;;
   *)
     [[ -n "${FAKE_PI_LAUNCH_LOG:-}" ]] || exit 2
@@ -155,7 +165,7 @@ EOF
   local out
   out="$("$ROOT/bin/bercail" reconfigure 2>&1)" || fail "reconfigure: $out"
   [[ "$out" == *"the desk runs bstack's Pi lead  review=my-review"* ]] || fail "reconfigure: $out"
-  jq -e 'index(["--model", "openai/gpt-6.1-astra:high"]) != null and any(.[]; contains("extensions/guard.ts"))' \
+  jq -e 'index(["--model", "openai/gpt-6.3-astra:high"]) != null and any(.[]; contains("extensions/guard.ts"))' \
     "$(PI_DIR)/lead.json" >/dev/null || fail "the configured lead with the guard was not deployed"
   [[ -f "$HOME/.agents/skills/bstack/SKILL.md" && -L "$HOME/.pi/agent/skills/bstack" ]] || fail "reconfigure did not refresh the skills"
   grep -qx 'diff_watch_interval_ms = 1000' "$XDG_CONFIG_HOME/tuicr/config.toml" || fail "reconfigure did not prepare tuicr"
@@ -233,7 +243,7 @@ EOF
   grep -q 'build = "grok" is ignored: build uses claude' "$err" || fail "build warning: $(cat "$err")"
   grep -q 'judge = "grok" is ignored: judge uses gpt' "$err" || fail "judge warning: $(cat "$err")"
   assert_eq "claude-bridge/claude-opus-5-5#high" "$(FAKE_PI_READY="claude-bridge openai xai" bstack_role_model build)" "build = grok takes build's default"
-  assert_eq "openai/gpt-6.1-astra#high" "$(FAKE_PI_READY="claude-bridge openai xai" bstack_role_model judge)" "judge = grok takes judge's default"
+  assert_eq "openai/gpt-6.3-astra#high" "$(FAKE_PI_READY="claude-bridge openai xai" bstack_role_model judge)" "judge = grok takes judge's default"
   [[ ! -e "$(PI_DIR)/fallback" ]] || fail "no fallback list is deployed"
   local out
   out="$(FAKE_PI_READY="claude-bridge openai xai" bstack_status 2>&1)"
@@ -403,7 +413,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   fi
   # The guard finds the op shim beside its own folder, and PATH needs it executable.
   [[ -x "$p/op-shim/op" ]] || fail "executable op shim"
-  jq -e --arg p "$p" '.[0:3] == ["pi", "--model", "openai/gpt-6.1-astra:high"]
+  jq -e --arg p "$p" '.[0:3] == ["pi", "--model", "openai/gpt-6.3-astra:high"]
     and (index(["-e", "\($p)/extensions/review.ts"]) != null) and (index(["--tools", "read,grep,find,ls"]) != null)
     and (index(["--append-system-prompt", "\($p)/agents/bstack-pr-review.md"]) != null)
     and (index("--skill") == null) and (index("\($p)/extensions/guard.ts") == null)
@@ -429,7 +439,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
     sed -n 5p "$t/$rel.md" | grep -x -- '---' >/dev/null || fail "frontmatter holds only key: value in $rel"
   done
   grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=builder [^ ]*bercail scratch run -- pi --model claude-bridge/claude-opus-5-5:high ' "$t/bstack-builder.md" || fail "builder: $(cat "$t/bstack-builder.md")"
-  grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model openai/gpt-6.1-astra:high ' "$t/bstack-judge.md" || fail "judge"
+  grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model openai/gpt-6.3-astra:high ' "$t/bstack-judge.md" || fail "judge"
   grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=autopilot [^ ]*bercail scratch run -- pi --model claude-bridge/claude-opus-5-5:high ' "$t/bstack-autopilot.md" || fail "autopilot"
   grep -q 'bstack-builder.md' "$t/bstack-builder.md" || fail "builder brief"
   grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=builder [^ ]*bercail scratch run -- pi --model claude-bridge/claude-fable-5-2:high .*agents/bstack-builder.md' \
@@ -439,7 +449,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   jq -e '.packages == ["npm:pi-claude-bridge@0.13.3"]' "$HOME/.pi/agent/settings.json" >/dev/null || fail "bridge installed"
   assert_eq '{"token":"secret"}' "$(cat "$HOME/.pi/agent/auth.json")" "auth.json untouched"
 
-  assert_eq "$(printf 'claude=claude-bridge/claude-opus-5-5#high\nfable=claude-bridge/claude-fable-5-2#high\ngpt=openai/gpt-6.1-astra#high')" "$(<"$p/models")" "resolved models, no xAI"
+  assert_eq "$(printf 'claude=claude-bridge/claude-opus-5-5#high\nfable=claude-bridge/claude-fable-5-2#high\ngpt=openai/gpt-6.3-astra#high')" "$(<"$p/models")" "resolved models, no xAI"
   # A family that lost its login: the judge moves to Fable.
   mkdir -p "$p/extensions/bercail-guard"
   printf 'old guard\n' >"$p/extensions/bercail-guard/index.ts"
@@ -504,6 +514,108 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   assert_eq '["not", "settings"]' "$(cat "$HOME/.pi/agent/settings.json")" "unreadable settings untouched"
   grep -q 'is not a JSON object; set compaction.modelOverrides reserveTokens to 40000' "$BATS_TEST_TMPDIR/pi.log" \
     || fail "says how to fix it: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+}
+
+PI_MODELS() { printf '%s' "$HOME/.pi/agent/models.json"; }
+ASTRA_6_3() { jq -c '.providers.openai.models[] | select(.id == "gpt-6.3-astra")' "$ROOT/bstack/pi-models.json"; }
+
+@test "update adds gpt-6.3-astra to Pi's models.json beside the person's models, so the judge and review-pr take it" {
+  reset_home
+  write_pi_config
+  mkdir -p "$HOME/.pi/agent"
+  printf '%s\n' '{"providers":{"ollama":{"baseUrl":"http://localhost:11434/v1","models":[{"id":"qwen"}]},
+    "openai":{"modelOverrides":{"gpt-6.2-astra":{"name":"mine"}}}}}' >"$(PI_MODELS)"
+  export FAKE_PI_READY="claude-bridge openai"
+  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "second deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  jq -e --argjson m "$(ASTRA_6_3)" '. == {providers: {ollama: {baseUrl: "http://localhost:11434/v1", models: [{id: "qwen"}]},
+      openai: {modelOverrides: {"gpt-6.2-astra": {name: "mine"}}, models: [$m]}}}' "$(PI_MODELS)" >/dev/null \
+    || fail "models.json: $(cat "$(PI_MODELS)")"
+  jq -e '.contextWindow == 272000 and .maxTokens == 128000 and .reasoning
+      and .thinkingLevelMap == {off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max"}
+      and (has("baseUrl") or has("api") | not)' \
+    <<<"$(ASTRA_6_3)" >/dev/null || fail "Pi's limits for gpt-6.3-astra, and openai's endpoint, a proxy included: $(ASTRA_6_3)"
+  grep -qx 'gpt=openai/gpt-6.3-astra#high' "$(PI_DIR)/models" || fail "pi/models: $(cat "$(PI_DIR)/models")"
+  grep -q 'BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model openai/gpt-6.3-astra:high ' "$(PI_TEMPLATES)/bstack-judge.md" \
+    || fail "judge: $(cat "$(PI_TEMPLATES)/bstack-judge.md")"
+  jq -e '.[0:3] == ["pi", "--model", "openai/gpt-6.3-astra:high"]' "$(PI_DIR)/review.json" >/dev/null \
+    || fail "review-pr: $(cat "$(PI_DIR)/review.json")"
+  grep -q 'build=claude-bridge/claude-opus-5-5#high' "$BATS_TEST_TMPDIR/pi.log" || fail "build stays on Opus: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+}
+
+@test "the builder trial's low-stakes builder runs on gpt-6.3-astra and its judge on Fable; high-stakes roles stay" {
+  reset_home
+  write_pi_config
+  local t p
+  t="$(PI_TEMPLATES)"
+  p="$(PI_DIR)"
+  FAKE_PI_READY="claude-bridge openai" deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  grep -q '^command: .* BERCAIL_ROLE=builder [^ ]*bercail scratch run -- pi --model openai/gpt-6.3-astra:high .*agents/bstack-builder.md' \
+    "$t/bstack-builder-gpt.md" || fail "the trial's builder: $(cat "$t/bstack-builder-gpt.md")"
+  grep -q '^command: .* BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model claude-bridge/claude-fable-5-2:high .*agents/bstack-judge.md' \
+    "$t/bstack-judge-fable.md" || fail "its judge, another family: $(cat "$t/bstack-judge-fable.md")"
+  grep -q 'BERCAIL_ROLE=builder [^ ]*bercail scratch run -- pi --model claude-bridge/claude-opus-5-5:high ' "$t/bstack-builder.md" \
+    || fail "high-stakes builds stay on Opus: $(cat "$t/bstack-builder.md")"
+  grep -q 'BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model openai/gpt-6.3-astra:high ' "$t/bstack-judge.md" \
+    || fail "the judge stays on GPT: $(cat "$t/bstack-judge.md")"
+  grep -q 'through 2026-12-18.*bstack-builder-gpt' <(tr '\n' ' ' <"$p/instructions.md") || fail "the lead's rule names the trial's builder"
+  grep -q 'bstack-judge-fable' "$p/instructions.md" || fail "the lead's rule names the trial's judge"
+
+  # The trial is on gpt-6.3-astra: another gpt model, or one on Fable's provider, gets no pair.
+  for pin in openai/gpt-6.1-astra claude-bridge/claude-fable-5-2; do
+    set_bstack gpt "\"$pin\""
+    FAKE_PI_READY="claude-bridge openai" deploy_bstack >/dev/null 2>&1
+    [[ ! -e "$t/bstack-builder-gpt.md" && ! -e "$t/bstack-judge-fable.md" ]] || fail "gpt = $pin: no trial pair"
+  done
+  # Its judge is on Fable: a fable pin on another model gets no pair either.
+  sed -i '/^gpt[[:space:]]*=/d' "$BERCAIL_USER_CONFIG"
+  set_bstack fable '"openai/gpt-6.3-astra"'
+  FAKE_PI_READY="claude-bridge openai" deploy_bstack >/dev/null 2>&1
+  [[ ! -e "$t/bstack-builder-gpt.md" && ! -e "$t/bstack-judge-fable.md" ]] || fail "fable = gpt-6.3-astra: no trial pair"
+  sed -i '/^fable[[:space:]]*=/d' "$BERCAIL_USER_CONFIG"
+
+  # Without a GPT model there is no trial pair, so no builder on Pi's default model.
+  sed -i '/^gpt[[:space:]]*=/d' "$BERCAIL_USER_CONFIG"
+  FAKE_PI_READY="claude-bridge openai" deploy_bstack >/dev/null 2>&1
+  [[ -e "$t/bstack-builder-gpt.md" ]] || fail "the pair is back once the pin goes"
+  FAKE_PI_READY="claude-bridge" deploy_bstack >/dev/null 2>&1
+  [[ ! -e "$t/bstack-builder-gpt.md" && ! -e "$t/bstack-judge-fable.md" ]] || fail "no GPT login: no trial pair"
+}
+
+@test "update drops its gpt-6.3-astra once Pi's catalog lists it, and never touches the person's" {
+  reset_home
+  write_pi_config
+  export FAKE_PI_READY="claude-bridge openai"
+  deploy_bstack >/dev/null 2>&1
+  jq -e '.providers.openai.models[0].id == "gpt-6.3-astra"' "$(PI_MODELS)" >/dev/null || fail "added to a new models.json"
+  printf '%s\n' '{"openai":{"models":[{"id":"gpt-6.2-astra"},{"id":"gpt-6.3-astra"}]}}' >"$HOME/.pi/agent/models-store.json"
+  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  [[ ! -e "$(PI_MODELS)" ]] || fail "the models.json bercail made goes with its last model: $(cat "$(PI_MODELS)")"
+
+  # The person's own entry for that id stays, listed or not.
+  local mine='{"providers":{"openai":{"models":[{"id":"gpt-6.3-astra","contextWindow":1050000}]}}}'
+  printf '%s\n' "$mine" >"$(PI_MODELS)"
+  deploy_bstack >/dev/null 2>&1
+  assert_eq "$mine" "$(cat "$(PI_MODELS)")" "theirs, catalog lists it"
+  rm "$HOME/.pi/agent/models-store.json"
+  deploy_bstack >/dev/null 2>&1
+  assert_eq "$mine" "$(cat "$(PI_MODELS)")" "theirs, catalog lacks it"
+
+  # A models.json that links to the person's dotfiles stays a link.
+  printf '{}\n' >"$HOME/dotfiles-models.json"
+  rm "$(PI_MODELS)"
+  ln -s "$HOME/dotfiles-models.json" "$(PI_MODELS)"
+  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  [[ -L "$(PI_MODELS)" ]] || fail "the link was replaced"
+  assert_eq '{}' "$(cat "$HOME/dotfiles-models.json")" "the linked file untouched"
+  grep -q 'models.json is a link; bstack did not change it' "$BATS_TEST_TMPDIR/pi.log" || fail "says so: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  rm "$(PI_MODELS)"
+
+  # A models.json Pi cannot read stays as it is.
+  printf '["not", "models"]\n' >"$(PI_MODELS)"
+  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  assert_eq '["not", "models"]' "$(cat "$(PI_MODELS)")" "unreadable models.json untouched"
+  grep -q 'models.json is not one JSON object' "$BATS_TEST_TMPDIR/pi.log" || fail "says so: $(cat "$BATS_TEST_TMPDIR/pi.log")"
 }
 
 PI_KEYS() { printf '%s' "$HOME/.pi/agent/keybindings.json"; }
@@ -662,7 +774,7 @@ EOF
   grep -q 'gpt.*/login openai' <<<"$out" || fail "missing login hint: $out"
   if grep -qi 'xai\|grok' <<<"$out"; then fail "status lists no xAI, even with an xai login: $out"; fi
   out="$(FAKE_PI_READY="claude-bridge openai" bstack_status)"
-  grep -q 'judge = openai/gpt-6.1-astra:high' <<<"$out" || fail "judge on GPT: $out"
+  grep -q 'judge = openai/gpt-6.3-astra:high' <<<"$out" || fail "judge on GPT: $out"
   grep -q 'on a limit: a role on Opus moves to Fable while only Opus is limited' <<<"$out" || fail "status says what a limit does: $out"
   # A dead provider and the guard's week are reports, not failures; tests/doctor_compiled.bats covers which ones.
   local log="$XDG_STATE_HOME/bercail/guard-warnings.jsonl" now
