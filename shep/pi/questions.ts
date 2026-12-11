@@ -704,18 +704,28 @@ export const LGTM_CHOICES = ["LGTM", "LGTM, commit it", "LGTM, merge to master",
 // word on a review or action card that commits, merges or lands, or on a land card that asked
 // for an LGTM: a pick, or an OK or Reverse of a default. Their newest word on exactly that tree
 // decides, by when they said it, and it is an LGTM only as one of LGTM_CHOICES, so a later
-// "Not yet" takes an LGTM back. A planning pick binds to no tree, so it never is one. A refusal
-// with no word on the tree says why the newest answered card on WORKTREE is not one.
+// "Not yet" takes an LGTM back. A card in CARRIED (on WORKTREE, its check reads it rebased onto
+// TREE, the same patch) approves too. Then every word on WORKTREE, on a carried card's job, and
+// on the tree a carried card was answered on counts as well, so no replay drops a later
+// "Not yet"; an LGTM there that was not carried approves nothing. A planning pick binds to no
+// tree, so it never is one. A refusal with no word on the tree says why the newest answered card
+// on WORKTREE is not one.
 export function reviewOf(
   questions: Question[],
   repo: string,
   worktree: string,
   tree: string,
+  carried: ReadonlySet<string> = new Set(),
 ): { approved: string } | { approved: null; reason: string } {
+  const wordOf = (q: Question) => (q.answer!.source !== DEFAULT_SOURCE ? q.answer! : (q.settled ?? null));
+  // The trees the carried cards were answered on, and their jobs.
+  const ours = questions.filter((q) => q.answer && carried.has(tokenOf(q)));
+  const from = new Set(ours.flatMap((q) => wordOf(q)?.stagedTree || []));
+  const jobs = new Set(ours.flatMap((q) => q.target.issue || []));
   const said = questions
     .filter((q) => q.answer && q.target.repo === repo && (q.status === "answered" || q.settled?.outcome === "reversed"))
     .map((q) => {
-      const word = q.answer!.source !== DEFAULT_SOURCE ? q.answer! : (q.settled ?? null);
+      const word = wordOf(q);
       const reason =
         q.kind === "land" && !q.land!.review.required
           ? "is a land card that asked for no LGTM"
@@ -725,22 +735,34 @@ export function reviewOf(
             ? `is a ${q.kind} card${q.target.action ? ` to ${q.target.action}` : ""}, not a review of a staged tree`
             : !word
               ? "defaulted after timeout, never the person's LGTM unless they said OK to it"
-              : word.stagedTree !== tree
+              : word.stagedTree !== tree &&
+                  !(
+                    (carried.size && q.target.worktree === worktree) ||
+                    jobs.has(q.target.issue ?? "") ||
+                    from.has(word.stagedTree ?? "")
+                  )
                 ? `was answered on the staged tree ${(word.stagedTree ?? "none").slice(0, 12)}, not ${tree.slice(0, 12)}`
                 : null;
-      return { q, at: word?.at ?? q.answer!.at, choice: word?.choice ?? null, reason };
+      return { q, at: word?.at ?? q.answer!.at, choice: word?.choice ?? null, staged: word?.stagedTree, reason };
     })
     .sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
   const on = said.filter((d) => !d.reason);
-  // Two words at the same moment decide only when both are an LGTM.
-  const no = on.find((d) => d.at === on[0]?.at && !LGTM_CHOICES.includes(d.choice ?? ""));
-  if (no)
+  const lgtm = (d: (typeof on)[number]) => LGTM_CHOICES.includes(d.choice ?? "");
+  // The newest LGTM that approves; any other word at the same moment or after takes it back.
+  const yes = on.find((d) => lgtm(d) && (d.staged === tree || carried.has(tokenOf(d.q))));
+  const no = on.find((d) => !lgtm(d) && (!yes || d.at >= yes.at));
+  if (no && (yes || no === on[0]))
     return {
       approved: null,
-      reason: `${tokenOf(no.q)}, the newest answer on the staged tree ${tree.slice(0, 12)}, is ${no.choice === null ? "a Reverse" : `"${no.choice}"`}, not one of ${LGTM_CHOICES.map((c) => `"${c}"`).join(", ")}`,
+      reason: `${tokenOf(no.q)}, ${no === on[0] ? "the newest answer" : "an answer"} on the staged tree ${(no.staged ?? "none").slice(0, 12)}${no.staged === tree ? "" : `, before the replay onto ${tree.slice(0, 12)}`}, is ${no.choice === null ? "a Reverse" : `"${no.choice}"`}, not one of ${LGTM_CHOICES.map((c) => `"${c}"`).join(", ")}`,
     };
-  if (on[0]) return { approved: tokenOf(on[0].q) };
+  if (yes) return { approved: tokenOf(yes.q) };
   const none = `no answered review, action or land card in this repo is the person's LGTM of the staged tree ${tree.slice(0, 12)}`;
+  if (on[0])
+    return {
+      approved: null,
+      reason: `${none}; the newest, ${tokenOf(on[0].q)}, is an LGTM of ${(on[0].staged ?? "none").slice(0, 12)} on a card whose check does not carry it here`,
+    };
   const last = said.find((d) => d.q.target.worktree === worktree);
   return {
     approved: null,

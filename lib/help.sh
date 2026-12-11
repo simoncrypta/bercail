@@ -124,7 +124,10 @@ Post-install CLI (bercail):
                 --reviewed-by NAME needs the person's LGTM of the staged tree on record:
                 their newest answer on that tree, on a review or action card that commits,
                 merges or lands, is "LGTM", "LGTM, commit it", "LGTM, merge to master" or
-                "LGTM, ship it" (a planning pick is not one); else it is refused before
+                "LGTM, ship it" (a planning pick is not one). An LGTM on the tree before an
+                exact replay counts where rebase_keeps_pick carried its card (its check
+                fresh, rebased, the same patch), and a later Not yet on the worktree or
+                job still takes it back. Else it is refused before
                 any commit, and a commit a hook changed is undone, its merge kept.
                 --ci-branch NAME: the commit goes to CI on origin's NAME, not the work
                 branch, which keeps its name. Desks are refused, and so, where the

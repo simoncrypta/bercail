@@ -134,7 +134,17 @@ async function main() {
     const [dir, tree] = args;
     if (args.length !== 2 || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(tree!))
       throw new Error("review-approval requires DIR and the full tree id it commits");
-    result = reviewOf(store.snapshot().questions, repoOf(dir!), realpathSync(dir!), tree!);
+    const worktree = realpathSync(dir!);
+    const questions = store.snapshot().questions;
+    // A card on this worktree whose check reads fresh, rebased onto TREE with the same patch:
+    // the policy's rebase_keeps_pick carried the person's word on it there.
+    const carried = new Set<string>();
+    for (const q of questions)
+      if (q.rebaseKeepsPick && q.answer && q.target.worktree === worktree) {
+        const check: { fresh: boolean; rebased?: { tree: string } } = await checkQuestion(q);
+        if (check.fresh && check.rebased?.tree === tree) carried.add(tokenOf(q));
+      }
+    result = reviewOf(questions, repoOf(dir!), worktree, tree!, carried);
   } else if (op === "policy-trust") {
     // After a push the person's answer approved: the policy file it pinned, trusted once the
     // trunk on origin is its commit, and recorded so the answer trusts it once.

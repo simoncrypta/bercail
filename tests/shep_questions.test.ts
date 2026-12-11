@@ -1414,4 +1414,58 @@ describe("reviewOf: the person's LGTM of a tree, for bercail land --reviewed-by"
     expect(of(land(true, "LGTM, ship it"))).toBe("Q1@1");
     expect(of(land(false, "Ship it"))).toBeNull();
   });
+
+  // A card Qn answered CHOICE at AT on the tree before the replay.
+  const old = (n: number, choice: string, at = "1") =>
+    card("review", "merge", choice, {
+      id: `Q${n}`,
+      answer: { requestId: `r${n}`, choice, source: "panel picker", at, stagedTree: "a".repeat(40) },
+    });
+  const carried = (qs: Question[], ...tokens: string[]) =>
+    reviewOf(qs, "/canonical/main", "/canonical/main.topic", tree, new Set(tokens));
+
+  test("a word on another tree counts only on a card whose check carried it onto this one", () => {
+    expect(carried([old(1, "LGTM, merge to master")]).approved).toBeNull();
+    expect(carried([old(1, "LGTM, merge to master")], "Q2@1").approved).toBeNull();
+    expect(carried([old(1, "LGTM, merge to master")], "Q1@1").approved).toBe("Q1@1");
+    expect(carried([old(1, "Not yet")], "Q1@1").approved).toBeNull();
+  });
+
+  test("a later Not yet on the tree before the replay still takes a carried LGTM back, on any card", () => {
+    const lgtm = old(1, "LGTM, merge to master", "1");
+    expect(carried([lgtm, old(2, "Not yet", "2")], "Q1@1")).toMatchObject({
+      approved: null,
+      reason: expect.stringContaining(
+        `Q2@1, the newest answer on the staged tree ${"a".repeat(12)}, before the replay onto`,
+      ),
+    });
+    // A Not yet on the landed tree, or on a tree between two replays on this worktree or on the
+    // job's other one, takes it back too, and a newer LGTM on a card nothing carried does not undo that.
+    const on = (n: number, choice: string, at: string, stagedTree: string, target = {}) =>
+      card("review", "merge", choice, {
+        id: `Q${n}`,
+        target: { ...lgtm.target, ...target },
+        answer: { requestId: `r${n}`, choice, source: "panel picker", at, stagedTree },
+      });
+    const between = "c".repeat(40);
+    for (const no of [
+      old(2, "Not yet", "2"),
+      on(2, "Not yet", "2", tree),
+      on(2, "Not yet", "2", between),
+      on(2, "Not yet", "2", between, { worktree: "/canonical/main.again" }),
+    ])
+      expect(carried([lgtm, no, old(3, "LGTM, merge to master", "3")], "Q1@1")).toMatchObject({
+        approved: null,
+        reason: expect.stringContaining("Q2@1, an answer on the staged tree"),
+      });
+    // Another job's worktree and tree are its own.
+    const elsewhere = on(2, "Not yet", "2", between, { worktree: "/canonical/main.other", issue: "app-2" });
+    expect(carried([lgtm, elsewhere], "Q1@1").approved).toBe("Q1@1");
+    // An LGTM nothing carried, on a tree between two replays, takes nothing back, and approves nothing.
+    expect(carried([lgtm, on(2, "LGTM, merge to master", "2", "c".repeat(40))], "Q1@1").approved).toBe("Q1@1");
+    expect(carried([old(1, "Not yet", "1"), old(3, "LGTM, merge to master", "3")], "Q1@1")).toMatchObject({
+      approved: null,
+      reason: expect.stringContaining("the newest, Q3@1, is an LGTM of"),
+    });
+  });
 });
