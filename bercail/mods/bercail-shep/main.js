@@ -417,14 +417,22 @@ export function loadDecisions() {
 // ledger on the backend can't be watched from here: the count looks every 30 seconds.
 // Data never moves the view or the keyboard: only the count and the cards change.
 function watchDecisions(cx) {
+  // A clock comes within the header's hour, then its 10 minutes, then runs out, with no
+  // ledger change: redraw while one runs, and once more when the last one drawn has run out.
+  let ran = false;
+  const redraw = (cx) => {
+    ran = Boolean(soonest());
+    cx.notify();
+  };
   cx.spawn(async (cx) => {
     for (;;) {
       await nextDecisions();
-      cx.notify();
+      redraw(cx);
     }
   });
-  cx.timer.every(30000, () => {
+  cx.timer.every(30000, (cx) => {
     if (S.backend || decisionsShown()) loadDecisions();
+    if (!D.loading && (ran || soonest())) redraw(cx); // a load redraws when it ends
   });
   cx.spawn(async (cx) => {
     await (D.loading ?? loadDecisions()); // the other copy's first load will do
@@ -470,29 +478,57 @@ function timeLeft(ms) {
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
 }
 
+// When a card's clock runs out and what it then does, in the words its card, the Next line
+// and the header share: "auth after 14:30", "a Deny after 15:00".
+function lapse(card, now = Date.now()) {
+  const g = card.guard;
+  const [what, iso] = g
+    ? [g.defaults ? "an Allow" : "a Deny", g.expires]
+    : [card.recommendation?.choice, card.deadline];
+  const at = clock(iso);
+  return { what, at, ms: Date.parse(iso) - now, words: `${what} after ${at}` };
+}
+
+// A clock within the hour shows in the header; under 10 minutes it is ansi3, there and on
+// the Next line.
+const NEAR_MS = 60 * 60000;
+const SOON_MS = 10 * 60000;
+
+// The card whose clock runs out first while it still runs, or null: a guard card's expiry
+// counts whatever its check says, a two-way door's deadline only while it is fresh (a stale
+// one waits). Of two that run out together, the first in the ledger: all are measured from
+// one now.
+function soonest(cards = D.view?.cards ?? []) {
+  const now = Date.now();
+  let next = null;
+  for (const card of cards) {
+    if (card.defaulted || card.reversed || card.landing) continue;
+    if (!card.guard && (!card.deadline || card.status !== "fresh")) continue;
+    const { ms, words } = lapse(card, now);
+    if (ms > 0 && (!next || ms < next.ms)) next = { card, ms, words };
+  }
+  return next;
+}
+
 // A card's clock, the time of day first, then how long is left. A two-way door waits for
 // the person until its deadline, then Shep's next check takes the recommendation, unless
 // the question changed since Shep asked. Null on a card with no pick left to wait for
 // (defaulted, reversed, landing). `word`: the card's state in a word.
 function countdown(card, word) {
   if (card.defaulted || card.reversed || card.landing) return null;
-  if (card.guard) return guardClock(card.guard);
+  if (card.guard) return guardClock(card);
   if (!card.deadline) return "no deadline";
-  const ms = Date.parse(card.deadline) - Date.now();
-  const due = clock(card.deadline);
-  const pick = card.recommendation?.choice;
+  const { what: pick, at: due, ms, words } = lapse(card);
   if (card.status !== "fresh") return `due ${due} · waits while ${word}`;
-  return ms > 0 ? `${pick} after ${due} if unchanged · ${timeLeft(ms)}` : `${pick} at Shep's next check (due ${due})`;
+  return ms > 0 ? `${words} if unchanged · ${timeLeft(ms)}` : `${pick} at Shep's next check (due ${due})`;
 }
 
 // A guard card's own deadline (bercail-mdfb): nobody answering by then counts as an Allow
 // when it runs something private or local, else as a Deny.
-function guardClock(guard) {
-  const ms = Date.parse(guard.expires) - Date.now();
-  const at = clock(guard.expires);
-  const what = guard.defaults ? "an Allow" : "a Deny";
-  const unless = guard.defaults ? " if still private or local" : "";
-  return ms > 0 ? `${what} after ${at}${unless} · ${timeLeft(ms)}` : `expired ${at}: ${what}${unless}`;
+function guardClock(card) {
+  const { what, at, ms, words } = lapse(card);
+  const unless = card.guard.defaults ? " if still private or local" : "";
+  return ms > 0 ? `${words}${unless} · ${timeLeft(ms)}` : `expired ${at}: ${what}${unless}`;
 }
 
 // A card's kind, as its title starts.
@@ -584,6 +620,7 @@ export function cardWords(card, all = spaces(), backend = S.backend) {
               : { word: "unknown", state: `can't check: ${unchecked}`, why: `Can't check it now: ${unchecked}.` };
   return {
     title: what.join(" · "),
+    where,
     ...is,
     asked: `asked ${clock(card.createdAt)}`,
     timer: countdown(card, is.word),
@@ -1546,6 +1583,10 @@ export default class BercailShep extends View {
     const n = waiting().length;
     const m = defaults().length;
     const open = decisionsShown();
+    // A clock that runs out within the hour takes the defaulted count's place.
+    const next = soonest();
+    const near = Boolean(next) && next.ms <= NEAR_MS;
+    const tail = near ? next.words : m ? `${m} defaulted` : "";
     return (
       div()
         .id("shep-decisions-toggle")
@@ -1554,7 +1595,7 @@ export default class BercailShep extends View {
         .py(2)
         .rounded(5)
         .cursor_pointer()
-        .text_color(n || m ? t.foreground : t.dim)
+        .text_color(near && next.ms < SOON_MS ? t.ansi3 : n || m ? t.foreground : t.dim)
         .when(open, (el) => el.bg(t.selected))
         .when(!open, (el) => el.hover((s) => s.bg(t.hover)))
         .tooltip(open ? "Hide decisions" : "Show what Shep asks you")
@@ -1565,7 +1606,7 @@ export default class BercailShep extends View {
           togglePanel(PANEL_ID, open);
           if (!open) loadDecisions();
         })
-        .child(n || m ? `Decisions ${[n || "", m ? `${m} defaulted` : ""].filter(Boolean).join(" · ")}` : "Decisions")
+        .child(n || m ? `Decisions ${[n || "", tail].filter(Boolean).join(" · ")}` : "Decisions")
     );
   }
 
@@ -1577,7 +1618,7 @@ export default class BercailShep extends View {
     // cue and its hints, wait for the release, so the chip or button pressed stays under the
     // pointer.
     if (!this.pointer || !this.frame) this.frame = this.drawn();
-    const { view, error, note, done, open, keys, hints } = this.frame;
+    const { view, error, note, done, open, keys, hints, next } = this.frame;
     const cards = view?.cards ?? [];
     const at = cards.findIndex((c) => c.token === this.sel);
     if (at < 0) this.sel = null;
@@ -1640,6 +1681,41 @@ export default class BercailShep extends View {
           )
           .child(div().text_size(11).text_color(t.dim).child(checked)),
       )
+      .when(Boolean(next), (el) =>
+        el.child(
+          h_flex()
+            .px(12)
+            .pb(4)
+            .gap(8)
+            .items_center()
+            .child(
+              div()
+                .id("decisions-next")
+                .flex_1()
+                .truncate()
+                .text_color(next.soon ? t.ansi3 : t.foreground)
+                .tooltip(next.tip)
+                .child(next.text),
+            )
+            .child(
+              div()
+                .id("decisions-show")
+                .flex_none()
+                .px(8)
+                .rounded(5)
+                .bg(t.raised)
+                .text_color(t.foreground)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover))
+                .on_click((_e, cx) => {
+                  this.choose(next.token);
+                  this.h.focus();
+                  cx.notify();
+                })
+                .child("Show"),
+            ),
+        ),
+      )
       .children(
         hints
           .map((line) => line.filter(Boolean).join(" · "))
@@ -1653,19 +1729,36 @@ export default class BercailShep extends View {
       .child(list.children(cards.map((c) => this.card(t, c, keys && c.token === this.sel))));
   }
 
-  // What the Decisions panel draws from: the ledger as loaded, and the cue with the keys the
-  // chosen card takes when the panel has the keyboard.
+  // What the Decisions panel draws from: the ledger as loaded, the Next line, and the cue
+  // with the keys the chosen card takes when the panel has the keyboard.
   drawn() {
     const view = D.view;
     const cards = view?.cards ?? [];
     const keys = this.h.is_focused();
     const c = cards.find((x) => x.token === this.sel);
     const [mine, any] = c ? cardKeys(c, this.choiceOf(c), this.busy.has(c.token)) : [[], []];
+    // The Next line names the soonest clock; the cards keep the ledger's order.
+    const first = soonest(cards);
+    const w = first && cardWords(first.card);
+    const next = first && {
+      token: first.card.token,
+      text: `Next: ${first.words} (${w.where})`,
+      tip: `${w.title} · ${w.timer}`,
+      soon: first.ms < SOON_MS,
+    };
     const hints = keys
-      ? [mine, [...any, cards.length > (c ? 1 : 0) && "↑↓ card", Boolean(shepTerminal()) && "Esc Shep"]]
+      ? [
+          mine,
+          [
+            ...any,
+            cards.length > (c ? 1 : 0) && "↑↓ card",
+            Boolean(next) && "n next",
+            Boolean(shepTerminal()) && "Esc Shep",
+          ],
+        ]
       : [[cards.length > 0 && "Click a card to use keys"]];
     const open = counts(waiting().length, defaults().length);
-    return { view, error: D.error, note: D.note, done: D.done, open, keys, hints };
+    return { view, error: D.error, note: D.note, done: D.done, open, keys, hints, next };
   }
 
   // The person chose a card (a key, a click on it): the keys act on it, once it shows.
@@ -1705,7 +1798,8 @@ export default class BercailShep extends View {
   }
 
   // What key `k` does on the panel now: `run`, and whether it records (it then acts on its
-  // release; see release). With no card chosen, ↓ chooses the first and ↑ the last.
+  // release; see release). With no card chosen, ↓ chooses the first and ↑ the last; n
+  // chooses the card on the Next line.
   action(k, cx) {
     const cards = D.view?.cards ?? [];
     const at = cards.findIndex((x) => x.token === this.sel);
@@ -1720,6 +1814,11 @@ export default class BercailShep extends View {
     if (k === "escape") {
       const shep = shepTerminal();
       return shep ? does(() => run("pane.focus", { terminal: shep.address })) : null;
+    }
+    // n goes to the card the Next line names as drawn, never one it does not show yet.
+    if (k === "n") {
+      const token = this.frame?.next?.token;
+      return cards.some((x) => x.token === token) ? does(() => this.choose(token)) : null;
     }
     if (!c) return null;
     if (k === "right" && n) return pick(((this.choiceOf(c) ?? -1) + 1) % n);

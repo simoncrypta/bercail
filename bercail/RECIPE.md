@@ -96,7 +96,9 @@ is which of `shep` and `work` is hidden.
   `solid`, and "Runs Shep on Pi, in its own session." in `dim`; without bercail: "bercail is not installed", what to do, a
   "Check again" button, and "Your spaces work without it".
   The header also has **Decisions** (with the count, "Decisions 2", in
-  `foreground` when any wait; `selected` fill while the panel shows): a click
+  `foreground` when any wait; with a clock that runs out within the hour,
+  "Decisions 5 · a Deny after 15:00", in `ansi3` under 10 minutes; `selected`
+  fill while the panel shows): a click
   shows or hides `shep-decisions`, hidden at first, in `shep-side`: a column
   left of the terminal, 2 shares of the width to the terminal's 3 (min 280,
   max 520), with a 1px `border` divider beside it and between its panels.
@@ -104,11 +106,15 @@ is which of `shep` and `work` is hidden.
   neither Shep's terminal takes the full width. Decisions has a 2px top
   edge, `accent` while the keyboard is in the panel, and a 32px row
   ("Decisions", "N waiting on you" or, with the keyboard, "keys" in `accent`,
-  "checked HH:MM"). Under it, in `dim`, "Click a card to use keys"; with the
+  "checked HH:MM"). Under it, while a clock runs, a truncated Next line
+  ("Next: a Deny after 15:00 (app-1)": the clock that runs out first and its
+  card's issue or space; `foreground`, `ansi3` under 10 minutes; its tooltip
+  the card's title and clock) with a **Show** button (`raised`) that chooses
+  that card and scrolls to it. Then, in `dim`, "Click a card to use keys"; with the
   keyboard, two lines that wrap and never truncate: what picks or records on
   the selected card now ("Enter answer · 1-2 choice", "1-2 choice · o OK · r
-  reverse"; the card's chips and buttons name the choices), then what any card takes ("d discuss · x close · ↑↓ card · Esc
-  Shep", Esc only while Shep runs). Then a card per pending question
+  reverse"; the card's chips and buttons name the choices), then what any card takes ("d discuss · x close · ↑↓ card · n next · Esc
+  Shep", n only with a Next line, Esc only while Shep runs). Then a card per pending question
   (`chrome` fill, 1px `border`, `solid` border on the card the keys are on
   while the panel has the keyboard, radius 8; a guard card has a 3px `blocked`
   stripe down its left edge): a 12px title row, "REVIEW · app-1 · 347 lines ·

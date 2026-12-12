@@ -1653,7 +1653,8 @@ it("a two-way door counts down on its card and ticks; a defaulted one says so, o
   expect(all, "panel count").toContain("6 waiting on you · 1 defaulted");
   herdr.els.length = 0;
   h.render(cx);
-  expect(texts(), "header").toContain("Decisions 6 · 1 defaulted");
+  // The header names the clock that runs out first, Q7's, in place of the defaulted count.
+  expect(texts(), "header").toContain(`Decisions 6 · auth after ${hhmm(due.now)}`);
   // Ten minutes on, the next draw counts down.
   const was = clock;
   clock = () => was() + 10 * 60000;
@@ -1668,6 +1669,190 @@ it("a two-way door counts down on its card and ticks; a defaulted one says so, o
   expect(texts(), "discuss bar").toContain(
     "read-only branch · it defaulted; /pick OKs or reverses it, closing tells Shep",
   );
+});
+
+it("the Next line names the soonest running clock with Show; n and Show choose and reveal its card; the header names it within the hour, in ansi3 under 10 minutes", async () => {
+  const at = (min: any) => new Date(Date.now() + min * 60000).toISOString();
+  const door = {
+    kind: "planning",
+    prompt: "Which desk first?",
+    options: ["auth", "search"],
+    change: null,
+    recommendation: { choice: "auth", why: "it unblocks search" },
+    defaulted: null,
+    target: { repo: "/w/app/.git", topic: "plan", worktree: "/w/app", space: null, issue: "app-1" },
+  };
+  const guard = {
+    kind: "guard",
+    options: ["Allow", "Deny"],
+    recommendation: null,
+    deadline: null,
+    defaulted: null,
+    change: null,
+    target: { repo: "/w/app/.git", topic: "push", worktree: "/w/app", space: null, issue: "app-7" },
+  };
+  const due = { door: at(100.5), guard: at(70.5) };
+  // In ledger order: a door due last, no deadline, a stale door (it waits), a default, a
+  // fresh door past its deadline, and a guard card that expires first.
+  const cards = [
+    card("Q1@1", { ...door, deadline: due.door }),
+    card("Q2@1", { deadline: null, defaulted: null }),
+    card("Q3@1", { ...door, deadline: at(5.5), status: "stale", reasons: ["worktree changed"] }),
+    card("Q4@1", { ...door, deadline: at(-5), defaulted: { choice: "auth", at: at(-4) } }),
+    card("Q5@1", { ...door, deadline: at(-1) }),
+    card("Q6@1", { ...guard, guard: { expires: due.guard, defaults: false } }),
+  ];
+  setup({
+    terminals: [shep],
+    exec: panelExec({ ...PANEL_VIEW, cards }),
+    list: { y: 0, view: 300, heights: Object.fromEntries(cards.map((c) => [c.token, 200])), laid: [] },
+  });
+  const d = copy("decisions");
+  const h = copy("header");
+  await tick();
+  // The Next line and its color, and the card with the solid border (null: none).
+  const next = () => {
+    draw(d);
+    const e = el("decisions-next");
+    return e ? [strings(e)[0], e.styles.text_color[0]] : null;
+  };
+  const chosen = () => cards.find((c) => el(`decision-${c.token}`).styles.border_color[0] === "solid")?.token ?? null;
+  const header = () => {
+    herdr.els.length = 0;
+    h.render(cx);
+    const e = el("shep-decisions-toggle");
+    return [strings(e)[0], e.styles.text_color[0]];
+  };
+  let redraws = 0;
+  const counting = { ...cx, notify: () => redraws++ };
+  // 30 seconds pass with the clock `min` minutes on: how many copies redraw.
+  const was = clock;
+  const look = (min: number) => {
+    clock = () => was() + min * 60000;
+    redraws = 0;
+    herdr.timers.forEach((f: any) => f(counting));
+    return redraws;
+  };
+  const deny = `a Deny after ${hhmm(due.guard)}`;
+  const auth = `auth after ${hhmm(due.door)}`;
+  // The guard card's clock runs out first; the stale door's and the overdue one's do not run.
+  expect(next(), "the Next line").toEqual([`Next: ${deny} (app-7)`, "foreground"]);
+  expect(tip("decisions-next"), "its tooltip").toEqual(`GUARD · app-7 · ${deny} · 1 h 10 min`);
+  expect(strings(el("decisions-show")), "its button").toEqual(["Show"]);
+  expect(
+    herdr.els.filter((e) => /^decision-Q\d+@\d+$/.test(e.id ?? "")).map((e) => e.id!.slice(9)),
+    "the cards keep ledger order",
+  ).toEqual(cards.map((c) => c.token));
+  expect(texts(), "no n without the keyboard").not.toContainEqual(expect.stringContaining("n next"));
+  // n chooses the guard card and scrolls to it; it records nothing.
+  clickIn();
+  settle(d);
+  press(d, "n");
+  await tick();
+  expect([chosen(), herdr.scrolls, answers()], "n").toEqual(["Q6@1", [5], []]);
+  expect(texts(), "the hint").toContain("1-2 choice");
+  expect(texts(), "the hint").toContain("d discuss · x close · ↑↓ card · n next · Esc Shep");
+  // Show does the same from another card, and takes the keyboard.
+  press(d, "up");
+  leave();
+  draw(d);
+  herdr.scrolls = [];
+  clickOn("decisions-show");
+  draw(d);
+  expect([chosen(), herdr.scrolls, herdr.panelFocused], "Show").toEqual(["Q6@1", [5], true]);
+  // The header keeps its counts until the clock is within the hour, then names it. No
+  // ledger change tells it: each copy redraws on its 30-second look.
+  expect(header(), "header, 70 min left").toEqual(["Decisions 5 · 1 defaulted", "foreground"]);
+  expect(look(15), "redraws with a clock running").toEqual(2);
+  expect(header(), "header, 55 min left").toEqual([`Decisions 5 · ${deny}`, "foreground"]);
+  look(65);
+  expect(header(), "header, 5 min left").toEqual([`Decisions 5 · ${deny}`, "ansi3"]);
+  expect(next(), "the Next line, 5 min left").toEqual([`Next: ${deny} (app-7)`, "ansi3"]);
+  // The guard card expires while the button is down: the line waits for the release, then
+  // names the door.
+  root().on["on_mouse_down:left"]({}, cx);
+  look(71);
+  expect(next(), "the Next line while the button is down").toEqual([`Next: ${deny} (app-7)`, "ansi3"]);
+  root().on.on_window_mouse_up({}, cx);
+  expect(next(), "the Next line past the guard's expiry").toEqual([`Next: ${auth} (app-1)`, "foreground"]);
+  expect(header(), "header past the guard's expiry").toEqual([`Decisions 5 · ${auth}`, "foreground"]);
+  settle(d); // Show's click gave the keyboard back
+  press(d, "n");
+  expect(chosen(), "n past the guard's expiry").toEqual("Q1@1");
+  // The last clock runs out: each copy redraws once more, then no more. Until the panel
+  // draws again, n goes to the card its line names, the one the person reads.
+  press(d, "down");
+  expect(look(101), "redraws once the last clock ran out").toEqual(2);
+  expect(look(102), "redraws with no clock running").toEqual(0);
+  root().on.on_key_down({ key: "n", keystroke: "n", is_held: false }, cx);
+  draw(d);
+  expect(chosen(), "n before the panel draws again").toEqual("Q1@1");
+  // Drawn again: no Next line, n does nothing, and the header counts.
+  expect(next(), "the Next line with no clock running").toBeNull();
+  press(d, "down");
+  herdr.scrolls = [];
+  press(d, "n");
+  expect([chosen(), herdr.scrolls], "n with no clock running").toEqual(["Q2@1", []]);
+  expect(texts(), "the hint with no clock running").toContain("d discuss · x close · ↑↓ card · Esc Shep");
+  expect(header(), "header with no clock running").toEqual(["Decisions 5 · 1 defaulted", "foreground"]);
+});
+
+it("a clock that runs out before the header's first look still leaves the header at its next look", async () => {
+  const door = card("Q1@1", {
+    kind: "planning",
+    options: ["auth", "search"],
+    recommendation: { choice: "auth", why: "it unblocks search" },
+    change: null,
+    deadline: new Date(Date.now() + 5000).toISOString(),
+    defaulted: null,
+  });
+  setup({ terminals: [shep], exec: panelExec({ ...PANEL_VIEW, cards: [door] }) });
+  const h = copy("header");
+  await tick();
+  const header = () => {
+    herdr.els.length = 0;
+    h.render(cx);
+    return strings(el("shep-decisions-toggle")!)[0];
+  };
+  expect(header(), "header, 5 s left").toMatch(/^Decisions 1 · auth after \d\d:\d\d$/);
+  let redraws = 0;
+  const counting = { ...cx, notify: () => redraws++ };
+  const was = clock;
+  const look = (s: number) => {
+    clock = () => was() + s * 1000;
+    redraws = 0;
+    herdr.timers.forEach((f: any) => f(counting));
+    return redraws;
+  };
+  expect(look(30), "the first look, past the clock").toEqual(1);
+  expect(header(), "header past the clock").toEqual("Decisions 1");
+  expect(look(60), "the next look").toEqual(0);
+});
+
+it("of two clocks that run out together, the Next line names the first in the ledger", async () => {
+  const due = new Date(Date.now() + 30 * 60000).toISOString();
+  const door = (token: string, issue: string) =>
+    card(token, {
+      kind: "planning",
+      options: ["auth", "search"],
+      recommendation: { choice: "auth", why: "it unblocks search" },
+      change: null,
+      deadline: due,
+      defaulted: null,
+      target: { repo: "/w/app/.git", topic: "plan", worktree: "/w/app", space: null, issue },
+    });
+  setup({
+    terminals: [shep],
+    exec: panelExec({ ...PANEL_VIEW, cards: [door("Q1@1", "app-1"), door("Q2@1", "app-2")] }),
+  });
+  const d = copy("decisions");
+  await tick();
+  // Time runs on by 1 ms each read: both clocks are measured from one now.
+  const was = clock;
+  let reads = 0;
+  clock = () => was() + ++reads;
+  draw(d);
+  expect(strings(el("decisions-next")!)[0], "the Next line").toEqual(`Next: auth after ${hhmm(due)} (app-1)`);
 });
 
 it("a guard card's timer says whether nobody answering counts as an Allow or a Deny, and its Deny is offered whatever its check says", async () => {
