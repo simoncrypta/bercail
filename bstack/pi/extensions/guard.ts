@@ -4818,7 +4818,17 @@ export type GuardFacts =
   // The gone checkout's path as its handoffs name it, their one repo, the last one's branch,
   // and how many there are.
   | { kind: "cleanup"; gone: true; path: string; repo: string; branch: string | null; handoffs: number }
-  | { kind: "trail merge"; checkout: string; trailId: string; change: string; head: string; base: string; job?: string }
+  // stack: what Entire merges with the change, as entire trail stack reads; null when it could not be read.
+  | {
+      kind: "trail merge";
+      checkout: string;
+      trailId: string;
+      change: string;
+      head: string;
+      base: string;
+      stack: { beneath: string[]; base: string } | null;
+      job?: string;
+    }
   | {
       kind: "push";
       dir: string;
@@ -5201,8 +5211,35 @@ async function pinTrail(read: Read, dir: string, trail: string | null, job?: str
     change: `${change.repository}/${change.number}`,
     head,
     base: change.base,
+    stack: await pinStack(read, job ? checkout : here, change.repository, change.number, change.base),
     ...(job ? { job } : {}),
   };
+}
+
+// The trails Entire merges with a change, bottom first, and the branch they all land on:
+// Entire's server merges a native trail with every trail beneath it in its stack
+// (entire-api/1069), and the merge names only the top one. A stack that cannot be read, in
+// any part, is null: a read that fails may hide trails beneath, so it is never no stack.
+async function pinStack(read: Read, dir: string, repo: string, number: number, base: string) {
+  let shown;
+  try {
+    shown = JSON.parse(
+      await read(process.env.ENTIRE_BIN || "entire", ["trail", "stack", `${repo}/${number}`, "--json"], dir),
+    );
+  } catch {
+    return null;
+  }
+  if (shown?.stack === null && shown.unavailable !== true) return { beneath: [], base };
+  const members = shown?.stack?.pull_requests;
+  const into = shown?.stack?.base;
+  if (!Array.isArray(members) || typeof into !== "string" || !/^[\w./-]+$/.test(into)) return null;
+  // The change itself, at the position the server counts from the bottom: a list that left
+  // out a trail beneath it would say otherwise.
+  const at = members.findIndex((m) => m?.current === true);
+  if (at < 0 || members[at].trail_number !== number || Number(shown.stack.position) !== at + 1) return null;
+  const below = members.slice(0, at).map((m) => m?.trail_number);
+  if (!below.every((n) => Number.isSafeInteger(n) && n > 0)) return null;
+  return { beneath: below.map((n) => `${repo}/${n}`), base: into };
 }
 
 // A journal in bercail's state folder, oldest first. Each line must be an object, as jq's
@@ -6365,6 +6402,8 @@ export async function guardDefault(facts: GuardFacts, read: Read = readOut): Pro
   if (facts.kind === "push" && facts.lease)
     return waits("a force-with-lease push replaces the branch's history on the remote");
   if (facts.kind === "push" && facts.deletes) return landDeleteDefault({ ...facts, deletes: facts.deletes }, read);
+  const stacked = stackWhy(facts);
+  if (stacked) return waits(stacked);
   const dir = factsDir(facts);
   try {
     const policy = await policyOf(read, dir);
@@ -6374,6 +6413,17 @@ export async function guardDefault(facts: GuardFacts, read: Read = readOut): Pro
   } catch (error) {
     return waits(`the guard could not read what it acts on (${(error as Error).message})`);
   }
+}
+
+// Why a trail merge takes more than the change it names, or may: the person's to see.
+// A ticket pinned before stacks were read has none, and counts as unread.
+function stackWhy(facts: GuardFacts): string | undefined {
+  if (facts.kind !== "trail merge") return undefined;
+  if (!facts.stack)
+    return `the stack of ${facts.change} could not be read (entire trail stack), and Entire merges any trails beneath it too`;
+  if (facts.stack.beneath.length)
+    return `Entire merges ${facts.change} with the trails beneath it in its stack (${facts.stack.beneath.join(", ")})`;
+  return undefined;
 }
 
 // The operation's name in shep_may_run: a cleanup, a trail job's merge, or a trail link.
@@ -6395,6 +6445,8 @@ export async function withoutCard(facts: GuardFacts, read: Read = readOut): Prom
       why: "its trail link is only entire trail link <n> --branch <branch> [--base <branch>] [--idempotency-key <uuid>] [--json], run as entire with no ENTIRE_BIN",
     };
   if (!name) return { run: false, why: "shep_may_run names no such operation" };
+  const stacked = stackWhy(facts);
+  if (stacked) return { run: false, why: stacked };
   const dir = factsDir(facts);
   try {
     const policy = await policyOf(read, dir);

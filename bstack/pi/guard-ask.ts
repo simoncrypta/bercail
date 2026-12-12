@@ -103,6 +103,14 @@ const atDeadline = (ticket: GuardTicket, cls: GuardDefault) =>
     ? `It defaults to Allow at ${clock(ticket.expires)}: nobody answering by then counts as an Allow, because ${cls.why}, if that still holds then.`
     : `It waits for you: nobody answering by ${clock(ticket.expires)} counts as a Deny, because ${cls.why}.`;
 
+// Where a trail's change merges, and with what: Entire takes the trails beneath it in its stack too.
+const into = (f: Extract<GuardFacts, { kind: "trail merge" }>) =>
+  !f.stack
+    ? `with any trails beneath it in its stack, into ${f.base} or the stack's base (entire trail stack could not read it, so this card cannot name them or where they land)`
+    : f.stack.beneath.length
+      ? `with the trails beneath it in its stack, bottom first ${f.stack.beneath.join(", ")}, all into ${f.stack.base}`
+      : `into ${f.base}`;
+
 // What the card says: the operation and every fact it is pinned to, and its deadline.
 function brief(ticket: GuardTicket, cls: GuardDefault): string {
   const f = ticket.facts;
@@ -114,7 +122,7 @@ function brief(ticket: GuardTicket, cls: GuardDefault): string {
         : f.kind === "cleanup"
           ? `bercail cleanup of ${f.worktree} (branch ${f.branch ?? "detached"}, HEAD ${f.head}${f.closedJob ? `, its job ${f.closedJob} closed` : ""})`
           : f.kind === "trail merge"
-            ? `${f.job ? `bercail job merge ${f.job} --change` : "entire trail merge"} ${f.change} in ${f.checkout}: trail ${f.trailId}, head ${f.head}, into ${f.base}${f.job ? `, then closes ${f.job} once no change is open` : ""}`
+            ? `${f.job ? `bercail job merge ${f.job} --change` : "entire trail merge"} ${f.change} in ${f.checkout}: trail ${f.trailId}, head ${f.head}, ${into(f)}${f.job ? `, then closes ${f.job} once no change is open` : ""}`
             : f.deletes
               ? `git push from ${f.dir} (git dir ${f.gitDir}) to ${urlText(f.url)} that deletes ${f.deletes.map((d) => `${d.ref} (at ${d.old})`).join(", ")}: each delete fails if its ref there is no longer that commit. Right before the run the worker checks each commit is on the remote's default branch; the lease guards the refs, not that branch, so a rewind of it in between is not seen`
               : f.lease

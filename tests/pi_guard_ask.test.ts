@@ -58,6 +58,14 @@ const change = (number: number, extra: Record<string, unknown> = {}) => ({
   mergeability: { head_sha: "f".repeat(40) },
   ...extra,
 });
+// What entire trail stack --json prints: the server's answer, null when in no stack.
+const stack = (value: unknown) => writeFileSync(join(dir, "stack.json"), JSON.stringify({ stack: value }));
+// The entire calls whose words start so, as "<folder>|<words>".
+const entireRan = (words: string) =>
+  readFileSync(join(dir, "entire.argv"), "utf8")
+    .trim()
+    .split("\n")
+    .filter((line) => line.split("|")[1].startsWith(words));
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "guard-ask-")));
@@ -73,9 +81,11 @@ beforeEach(() => {
   mkdirSync(bin);
   writeFileSync(
     join(bin, "entire"),
-    `#!/bin/sh\nprintf '%s|%s\\n' "$PWD" "$*" >> '${dir}/entire.argv'\ncat '${dir}/trail.json'\n`,
+    `#!/bin/sh\nprintf '%s|%s\\n' "$PWD" "$*" >> '${dir}/entire.argv'\n` +
+      `[ "$2" = stack ] && exec cat '${dir}/stack.json'\ncat '${dir}/trail.json'\n`,
     { mode: 0o755 },
   );
+  stack(null);
   vi.stubEnv("ENTIRE_BIN", join(bin, "entire"));
   writeFileSync(
     join(bin, "bd"),
@@ -712,6 +722,7 @@ test("a cleanup pins the worktree's real path, branch and HEAD; a trail merge, i
     change: "app/7",
     head: "f".repeat(40),
     base: "main",
+    stack: { beneath: [], base: "main" },
   };
   // A project trail's one open change, among closed and merged ones.
   trail([change(6, { status: "merged" }), change(7)]);
@@ -722,9 +733,8 @@ test("a cleanup pins the worktree's real path, branch and HEAD; a trail merge, i
   expect(await pin(`cd ${repo} && entire trail merge`)).toStrictEqual(merged);
   // From a linked worktree: entire reads its branch's change there, and it merges in the main checkout.
   expect(await pin(`cd ${worktree} && entire trail merge`)).toStrictEqual(merged);
-  expect(readFileSync(join(dir, "entire.argv"), "utf8").trim().split("\n").at(-1)).toBe(
-    `${worktree}|trail show --json`,
-  );
+  expect(entireRan("trail show").at(-1)).toBe(`${worktree}|trail show --json`);
+  expect(entireRan("trail stack").at(-1)).toBe(`${worktree}|trail stack app/7 --json`);
 });
 
 // A handoffs.jsonl line per handoff, as handoff-spawn writes them, under $XDG_STATE_HOME.
@@ -1127,6 +1137,7 @@ test("a trail job merge pins its trail's change as a trail merge does, and its w
     change: "app/7",
     head: "f".repeat(40),
     base: "main",
+    stack: { beneath: [] as string[], base: "main" },
     job: "trail:41",
   } as const;
   trail([change(6, { status: "merged" }), change(7)]);
@@ -1136,7 +1147,8 @@ test("a trail job merge pins its trail's change as a trail merge does, and its w
   const worktree = join(dir, "repo.topic");
   git("worktree", "add", "-q", worktree, "feature");
   expect(await pin(`cd ${worktree} && bercail job merge trail:41`)).toStrictEqual(merged);
-  expect(readFileSync(join(dir, "entire.argv"), "utf8").trim().split("\n").at(-1)).toBe(`${repo}|trail show 41 --json`);
+  expect(entireRan("trail show").at(-1)).toBe(`${repo}|trail show 41 --json`);
+  expect(entireRan("trail stack").at(-1)).toBe(`${repo}|trail stack app/7 --json`);
   expect(runOf(merged)).toStrictEqual({
     argv: ["bercail", "job", "merge", "trail:41", "--change", "app/7", "--repo", repo],
     cwd: repo,
@@ -1149,6 +1161,52 @@ test("a trail job merge pins its trail's change as a trail merge does, and its w
   );
   // Several open changes and none named: the person cannot tell which one the card merges.
   await expect(pin(`bercail job merge trail:41 --repo ${repo}`)).rejects.toThrow(/2 open changes; name one/);
+});
+
+// bercail-5gli: Entire merges a trail with every trail beneath it in its stack, so a card
+// pins them, and a stack it cannot read pins as unknown, never as no stack.
+test("a trail merge pins the trails beneath its change in its stack, bottom first, and a stack it cannot read as null", async () => {
+  trail([change(7)]);
+  const merge = op(`cd ${repo} && entire trail merge 41`);
+  const member = (n: number, extra: Record<string, unknown> = {}) => ({ trail_number: n, status: "open", ...extra });
+  // The server's stack: its members bottom first, and the change's position, counted from 1.
+  const at = (position: unknown, ...members: unknown[]) => ({
+    base: "main",
+    position,
+    pull_requests: members,
+  });
+  stack(at(3, member(5), member(6), member(7, { current: true }), member(8)));
+  const stacked = await pinOperation(merge);
+  expect(stacked).toMatchObject({ change: "app/7", stack: { beneath: ["app/5", "app/6"], base: "main" } });
+  // A trail beneath that comes or goes is a change the card did not show.
+  stack(at(2, member(6), member(7, { current: true })));
+  expect(changedFacts(stacked, await pinOperation(merge))).toStrictEqual(["stack changed"]);
+  stack(at(1, member(7, { current: true }), member(8)));
+  expect(await pinOperation(merge)).toMatchObject({ stack: { beneath: [], base: "main" } });
+  const unread = async (answer: string) => {
+    writeFileSync(join(dir, "stack.json"), answer);
+    return ((await pinOperation(merge)) as { stack: unknown }).stack;
+  };
+  for (const answer of [
+    JSON.stringify({ stack: null, unavailable: true }),
+    JSON.stringify({}),
+    "not json",
+    JSON.stringify({ stack: at(1, member(5)) }),
+    JSON.stringify({ stack: at(2, { status: "open" }, member(7, { current: true })) }),
+    JSON.stringify({ stack: { ...at(2, member(5), member(7, { current: true })), base: undefined } }),
+    JSON.stringify({ stack: { ...at(1, member(7, { current: true })), base: "main\nyes" } }),
+    // A list that leaves out trails beneath the change, or names another as current.
+    JSON.stringify({ stack: at(2, member(7, { current: true })) }),
+    JSON.stringify({ stack: at(undefined, member(7, { current: true })) }),
+    JSON.stringify({ stack: at(2, member(6), member(8, { current: true })) }),
+  ])
+    expect(await unread(answer), answer).toBeNull();
+  // entire failing on the stack alone still pins the merge, with its stack unknown.
+  writeFileSync(
+    join(dir, "bin/entire"),
+    `#!/bin/sh\n[ "$2" = stack ] && { echo 'network down' >&2; exit 1; }\ncat '${dir}/trail.json'\n`,
+  );
+  expect(await pinOperation(merge)).toMatchObject({ change: "app/7", stack: null });
 });
 
 test.each([
@@ -1648,6 +1706,7 @@ const merge: GuardFacts = {
   change: "app/7",
   head: "f".repeat(40),
   base: "main",
+  stack: { beneath: [], base: "main" },
 };
 const link = (...flags: string[]): GuardFacts => ({
   kind: "command",
@@ -1763,6 +1822,18 @@ test.each([
     false,
   ],
   ["a trail merge whose trail cannot be read", merge, world(entireUrl, viewed("/et/acme/app", true)), false],
+  [
+    "a trail merge that takes the trails beneath it in its stack",
+    { ...merge, stack: { beneath: ["app/5"], base: "main" } },
+    world(entireUrl, { ...viewed("/et/acme/app", true), ...shown("et", "acme") }),
+    false,
+  ],
+  [
+    "a trail merge whose stack could not be read",
+    { ...merge, stack: null },
+    world(entireUrl, { ...viewed("/et/acme/app", true), ...shown("et", "acme") }),
+    false,
+  ],
   ["a trail link of the current branch", link(), world(entireUrl, viewed("/et/acme/app", true)), false],
   [
     "a trail link that creates a branch",
@@ -2432,7 +2503,7 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
   writeFileSync(join(bin, "bercail"), `#!/bin/sh\ncat '${dir}/policy.json'\n`, { mode: 0o755 });
   writeFileSync(
     join(bin, "entire"),
-    `#!/bin/sh\n[ "$1" = repo ] && exec cat '${dir}/repo.json'\ncat '${dir}/trail.json'\n`,
+    `#!/bin/sh\n[ "$1" = repo ] && exec cat '${dir}/repo.json'\n[ "$2" = stack ] && exec cat '${dir}/stack.json'\ncat '${dir}/trail.json'\n`,
     { mode: 0o755 },
   );
   const world = () => {
@@ -2532,12 +2603,36 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
   vi.stubEnv("PATH", path);
   // The opt-in itself still holds.
   expect(await shep.bash(commands[0])).toBeUndefined();
+  // A job merge that Entire widens to the trails beneath it in its stack, or whose stack it
+  // cannot read, goes to a card: the opt-in named one trail.
+  stack({
+    base: "main",
+    position: 3,
+    pull_requests: [{ trail_number: 5 }, { trail_number: 6 }, { trail_number: 7, current: true }],
+  });
+  expect(await shep.bash(commands[2])).toMatchObject(
+    missed("Entire merges app/7 with the trails beneath it in its stack (app/5, app/6)"),
+  );
+  // Unavailable, or a list that leaves out what is beneath the change's position.
+  for (const answer of [
+    { stack: null, unavailable: true },
+    { stack: { base: "main", position: 2, pull_requests: [{ trail_number: 7, current: true }] } },
+  ]) {
+    writeFileSync(join(dir, "stack.json"), JSON.stringify(answer));
+    expect(await shep.bash(commands[2])).toMatchObject(
+      missed("the stack of app/7 could not be read (entire trail stack)"),
+    );
+  }
+  // At the bottom of its stack it takes no other trail.
+  stack({ base: "main", position: 1, pull_requests: [{ trail_number: 7, current: true }, { trail_number: 8 }] });
+  expect(await shep.bash(commands[2])).toBeUndefined();
+  expect(shep.ran.command).toBe(runs[2]);
   // A bare entire trail merge is not a trail job's merge, which checks the job and closes it.
   expect(await shep.bash(`cd ${repo} && entire trail merge 41`)).toMatchObject({ block: true });
   // A cleanup needs its repo private on its forge: an origin on this machine is not read so.
   git("remote", "set-url", "origin", origin);
   expect(await shep.bash(`bercail cleanup ${worktree}`)).toMatchObject(missed("the guard cannot tell whether"));
-  expect(shep.exec.mock.calls.filter(([cmd]) => cmd === "hc")).toHaveLength(12);
+  expect(shep.exec.mock.calls.filter(([cmd]) => cmd === "hc")).toHaveLength(15);
 });
 
 // bercail-c2ij: Shep's links in Lesentiel went to cards with no word of why. The issue's

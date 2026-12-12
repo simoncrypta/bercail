@@ -769,9 +769,13 @@ and `--issue` when there is one, and say so in one line with its link:
 - With git backend `entire`, a trail is the PR. Merge it only when asked, with
   `bercail job merge trail:<n> --repo <checkout>` once `entire trail show` says
   its gates pass; the guard hands it to a card for the person's Allow,
-  whatever the policy. On their Allow its worker merges the trail's one open
-  change (`--change <repo>/<n>` picks one of several) and closes the trail
-  when no change is left open; the guard event's log says which. When the log
+  unless the repo's `shep_may_run` lists it. Entire merges a trail with every
+  trail beneath it in its stack: such a merge, or one whose stack cannot be
+  read, always goes to a card, which names them or says it cannot; tell the
+  person which trails it takes. On their Allow its worker merges the
+  trail's one open change (`--change <repo>/<n>` picks one of several) and
+  closes the trail when no change is left open; the guard event's log says
+  which. When the log
   says the merge ran but the trail is not closed, close it as the log says,
   once `entire trail show <n>` shows no open change. If gates are pending, report which and hand the wait to a background
   Shep pinned to that head. Report a failed gate or changed head; do not merge.

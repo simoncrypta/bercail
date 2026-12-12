@@ -487,6 +487,43 @@ wait
   grep -qx "bercail cleanup $WT" "$LOG" || fail "argv: $(cat "$LOG")"
 }
 
+# bercail-5gli: Entire merges a trail with every trail beneath it in its stack.
+@test "a trail merge's card names each trail beneath it in its stack and waits for you, and one that came beneath since runs nothing" {
+  reversible
+  printf '#!/bin/sh\nprintf "entire %%s|%%s\\n" "$PWD" "$*" >>"$LOG"\n[ "$2" = stack ] && exec cat "$BATS_TEST_TMPDIR/stack.json"\n[ "$2" = merge ] || cat "$BATS_TEST_TMPDIR/trail.json"\n' \
+    >"$BATS_TEST_TMPDIR/bin/entire"
+  chmod +x "$BATS_TEST_TMPDIR/bin/entire"
+  jq -n '{id: "01TRAIL", number: 41, changes: [{repository: "repo", number: 7, status: "open", base: "feature",
+    current: null, mergeability: {head_sha: ("f" * 40)}}]}' >"$BATS_TEST_TMPDIR/trail.json"
+  # The stack entire trail stack --json shows: the trails $1 beneath repo/7, onto main.
+  stack() {
+    jq -n --argjson n "$1" '{stack: {base: "main", position: ($n | length + 1),
+      pull_requests: ([$n[] | {trail_number: .}] + [{trail_number: 7, current: true}])}}' \
+      >"$BATS_TEST_TMPDIR/stack.json"
+  }
+  stack '[5, 6]'
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  BERCAIL_GUARD_ASK_POLL_MS=2000 worker "$id"
+  token="$(card "$id")"
+  ledger "$id" | jq -e '(.guard | has("defaults") | not) and (.brief
+    | contains("entire trail merge repo/7 in ") and contains(", with the trails beneath it in its stack, bottom first repo/5, repo/6, all into main,")
+      and contains("It waits for you") and contains("because Entire merges repo/7 with the trails beneath it in its stack (repo/5, repo/6)."))' \
+    >/dev/null || fail "card: $(ledger "$id")"
+  pick "$token" Allow >/dev/null
+  stack '[4, 5, 6]'
+  jq -e '.outcome == "changed" and (.why | test("stack changed"))' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  if grep -qF "|trail merge" "$LOG"; then fail "merged: $(cat "$LOG")"; fi
+
+  # A stack entire cannot read: the card says there may be trails it cannot name.
+  printf '{"stack": null, "unavailable": true}\n' >"$BATS_TEST_TMPDIR/stack.json"
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+  card "$id" >/dev/null
+  ledger "$id" | jq -e '.brief | contains(", with any trails beneath it in its stack, into feature or the stack'"'"'s base (entire trail stack could not read it, so this card cannot name them or where they land), once")
+    and contains("It waits for you")' >/dev/null || fail "card: $(ledger "$id")"
+}
+
 @test "a cleanup --gone of an empty leftover folder goes on the card as a record that removes only that folder, and on an Allow retires the checkout" {
   GONE="$BATS_TEST_TMPDIR/repo.gone"
   mkdir -p "$XDG_STATE_HOME/bercail" "$GONE"
