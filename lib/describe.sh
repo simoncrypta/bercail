@@ -290,16 +290,19 @@ _desc_conventional() {
   for f in "$root"/commitlint.config.* "$root"/.commitlintrc*; do
     [[ -e "$f" ]] && return 0
   done
-  [[ -f "$root/package.json" ]] && jq -e 'has("commitlint")' "$root/package.json" >/dev/null 2>&1
+  # One JSON value, as package.json is: a stream of several is none.
+  [[ -f "$root/package.json" ]] && jq -se 'length == 1 and (.[0] | has("commitlint"))' "$root/package.json" >/dev/null 2>&1
 }
 
 # 0 when validate.json records checks for TREE.
+# One JSON value: jq would read a stream of several one at a time, and the
+# last one's verdict would stand for the file.
 _desc_evidence_ok() {
-  jq -e --arg tree "$2" '
-    type == "object" and .tree == $tree and (.checks | type == "array" and length > 0)
+  jq -se --arg tree "$2" '
+    length == 1 and (.[0] | type == "object" and .tree == $tree and (.checks | type == "array" and length > 0)
     and all(.checks[]; type == "object" and (.kind | type == "string" and length > 0)
       and (.command | type == "string" and length > 0) and (.exit_code | type == "number")
-      and (.evidence | type == "string"))' "$1" >/dev/null 2>&1
+      and (.evidence | type == "string")))' "$1" >/dev/null 2>&1
 }
 
 # The files the checks' evidence names, as "path<TAB>command" lines, so a
@@ -331,13 +334,17 @@ _desc_scratch_evidence_hint() {
 # empty sections, empty label lines, template comments, beads ids, length.
 _desc_body_problems() {
   local body="$1" title="$2" tpl="$3" ids="$4"
-  jq -nc --arg body "$body" --arg title "$title" --arg tpl "$tpl" --argjson ids "$ids" --argjson max "$DESC_MAX_LINES" '
+  # The body, template and beads ids as files, not arguments: one over Linux's
+  # 128 KiB argument limit stopped jq, and with it the check.
+  jq -nc --rawfile body <(printf '%s' "$body") --arg title "$title" --rawfile tpl <(printf '%s' "$tpl") \
+    --slurpfile idsfile <(printf '%s' "$ids") --argjson max "$DESC_MAX_LINES" '
     def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
     def heading: test("^#{1,6}\\s+\\S");
     def level: capture("^(?<h>#+)").h | length;
     def htext: sub("^#{1,6}\\s+"; "") | trim;
     def labelline: test("^[A-Za-z][^:#<]{0,40}:\\s*$");
-    ($body | split("\n")) as $b
+    $idsfile[0] as $ids
+    | ($body | split("\n")) as $b
     | [$b | to_entries[] | select(.value | heading) | {i: .key, l: (.value | level), t: (.value | htext)}] as $h
     | [$h[] | .t | ascii_downcase] as $bh
     | [$tpl | split("\n")[] | select(heading) | htext] as $th
@@ -596,6 +603,10 @@ _desc_print() {
   esac
 }
 
+# bin/bercail runs every subcommand compiled (src/commands/describe.ts); it
+# comes here only to say the usage for another word. The parity tests run this
+# against the port while land, review-pr and shep-context still use the
+# functions above.
 cmd_describe() {
   local sub="${1:-check}" json=0 dir="." root reviewer="" since="" out=""
   shift || true

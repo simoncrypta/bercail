@@ -1,6 +1,6 @@
 // src/describe.ts against lib/describe.sh while both exist: desc_template,
-// desc_change and desc_state value for value, and the commands check, template
-// and stamp byte for byte (stdout, stderr, exit status, and what stamp
+// desc_change and desc_state value for value, and the commands check, template,
+// title, body, commit and stamp byte for byte (stdout, stderr, exit status, and what stamp
 // writes), on fixture repos built with real git.
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -70,7 +70,17 @@ const compare = async (root: string, bases: ReadonlyArray<string> = [], snapshot
     stderr: state.stderr,
     value: "state" in state.value ? state.value.state : state.value,
   });
-  for (const words of [["check"], ["check", "--json"], ["template"], ["template", "--json"]]) {
+  for (const words of [
+    ["check"],
+    ["check", "--json"],
+    ["template"],
+    ["template", "--json"],
+    ["title"],
+    ["body"],
+    ["commit"],
+    ["commit", "--reviewed-by", "Simon"],
+    ["body", "--checkpoints", "HEAD~1"],
+  ]) {
     const [sub = "", ...rest] = words;
     expect(await compiledDescribe(sub, ...rest, root), words.join(" ")).toEqual(bashDescribe(root, ...words, root));
   }
@@ -389,6 +399,122 @@ posixOnly("parity: a worktree whose main is elsewhere, a local override, and the
     record("t0.json", value, 0);
     await compare(worktree);
   }
+});
+
+posixOnly("parity: a double-quoted title with a surrogate escape reads as jq reads it", async () => {
+  f = fixture();
+  // A high one with no low one after it: jq refuses, and the quoted text is the title.
+  // A lone low one: jq reads U+FFFD. A pair: one character.
+  for (const title of [String.raw`"subject \ud800"`, String.raw`"subject \udc00"`, String.raw`"subject 😀"`]) {
+    sh(`change; evidence; plain_body | description '${title}'; stamp`, f.repo);
+    await compare(f.repo);
+  }
+  const state = await native(descState(f.repo));
+  expect("state" in state ? state.state.title : state).toBe("subject 😀");
+});
+
+posixOnly("parity: validate.json read as jq reads it: surrogate escapes, and a number past a double", async () => {
+  f = fixture();
+  sh("change; evidence; plain_body | description 'file: add a line'; stamp", f.repo);
+  const evidence = join(f.repo, ".bercail/validate.json");
+  const good = readFileSync(evidence, "utf8");
+  // A high surrogate escape no low one follows: jq refuses the file, so nothing prints.
+  // A lone low one, and an unused 1e309, read fine.
+  for (const [what, text] of [
+    ["a lone high escape", good.replace('"all passed"', String.raw`"all \ud800"`)],
+    ["a lone low escape", good.replace('"all passed"', String.raw`"all \udc00"`)],
+    ["a number past a double", good.replace(/}\s*$/, ',"unused":1e309}\n')],
+    ["a malformed exit code", good.replace(/"exit_code": ?0/, '"exit_code":1e')],
+    ["a malformed unused number", good.replace(/}\s*$/, ',"unused":1e}\n')],
+    ["a malformed sum", good.replace(/}\s*$/, ',"unused":1-2}\n')],
+    ["a negative number past a double", good.replace(/}\s*$/, ',"unused":-1e309}\n')],
+    [
+      "a lone high escape a later member replaces",
+      good.replace(/}\s*$/, String.raw`,"note":"\ud800","note":"text"}` + "\n"),
+    ],
+  ] as const) {
+    writeFileSync(evidence, text);
+    await compare(f.repo);
+    const body = await compiledDescribe("body", f.repo);
+    expect(body.status, what).toBe(what.startsWith("a lone high escape") || what.startsWith("a malformed") ? 1 : 0);
+  }
+});
+
+posixOnly(
+  "parity: package.json is one JSON value; an unrelated member nested deep still leaves its commitlint",
+  async () => {
+    f = fixture();
+    // Two values: no package file at all, so no commitlint, in both.
+    sh(`printf '{}\n{"commitlint":{}}\n' >package.json; git add package.json; git commit -qm pkg`, f.repo);
+    sh("change; evidence; plain_body | description 'subject'; stamp", f.repo);
+    await compare(f.repo);
+    expect((await compiledDescribe("body", f.repo)).status, "not Conventional Commits").toBe(0);
+    // One value, with commitlint and a member 3,000 arrays deep: Conventional Commits, so 'subject' fails.
+    const deep = `${"[".repeat(3000)}0${"]".repeat(3000)}`;
+    writeFileSync(join(f.repo, "package.json"), `{"commitlint":{},"more":${deep}}\n`);
+    sh(
+      "git add package.json; git commit -qm deep; change again; evidence; plain_body | description 'subject'; stamp",
+      f.repo,
+    );
+    await compare(f.repo);
+    expect((await compiledDescribe("commit", f.repo)).status, "Conventional Commits").toBe(1);
+    // The same member in validate.json is no reason to refuse it.
+    const evidence = join(f.repo, ".bercail/validate.json");
+    writeFileSync(join(f.repo, "package.json"), "{}\n");
+    sh(
+      "git add package.json; git commit -qm flat; change more; evidence; plain_body | description 'subject'; stamp",
+      f.repo,
+    );
+    writeFileSync(evidence, readFileSync(evidence, "utf8").replace(/}\s*$/, `,"more":${deep}}\n`));
+    await compare(f.repo);
+    expect((await compiledDescribe("commit", f.repo)).status, "deep evidence").toBe(0);
+  },
+);
+
+posixOnly("parity: a 12 MB string in validate.json, plain or with an escape, still lets commit print", async () => {
+  f = fixture();
+  sh("change; evidence; plain_body | description 'subject'; stamp", f.repo);
+  const evidence = join(f.repo, ".bercail/validate.json");
+  const good = readFileSync(evidence, "utf8");
+  for (const [what, value] of [
+    ["plain", "a".repeat(12_000_000)],
+    ["with an escape", `${"a".repeat(12_000_000)}\\u00e9`],
+  ] as const) {
+    writeFileSync(evidence, good.replace(/}\s*$/, `,"unused":"${value}"}\n`));
+    const byBash = bashDescribe(f.repo, "commit", f.repo);
+    expect(byBash.status, `bash, ${what}`).toBe(0);
+    expect(await compiledDescribe("commit", f.repo), what).toEqual(byBash);
+  }
+  // Conventional Commits and the plain title: both refuse, and print nothing.
+  sh(`printf '{"commitlint":{}}\n' >package.json`, f.repo);
+  const byBash = bashDescribe(f.repo, "commit", f.repo);
+  const byPort = await compiledDescribe("commit", f.repo);
+  expect([byPort.status, byPort.stdout], "refused").toEqual([1, ""]);
+  expect(byPort).toEqual(byBash);
+});
+
+posixOnly("parity: a long beads list is no argument", async () => {
+  f = fixture();
+  sh("change; evidence; plain_body | description 'file: add a line'; stamp", f.repo);
+  // 9,000 beads ids, none in the body: past bash's old argument limit.
+  mkdirSync(join(f.repo, ".beads"));
+  writeFileSync(join(f.dir, "bin/bd"), `#!/bin/sh\nseq -f 'repo-task-%05g' 0 8999 | jq -Rn '[inputs | {id: .}]'\n`, {
+    mode: 0o755,
+  });
+  await compare(f.repo);
+  expect((await compiledDescribe("body", f.repo)).status, "a long beads list").toBe(0);
+});
+
+posixOnly("parity: a body past 128 KiB is checked and printed whole", async () => {
+  f = fixture();
+  sh(
+    "change; evidence; { plain_body; printf '%132000s\\n' '' | tr ' ' a; } | description 'file: add a line'; stamp",
+    f.repo,
+  );
+  await compare(f.repo);
+  const body = await compiledDescribe("body", f.repo);
+  expect(body.status).toBe(0);
+  expect(body.stdout).toContain(`\n${"a".repeat(132_000)}\n`);
 });
 
 posixOnly("parity: a high_stakes glob holding a line break is two pathspecs, as bash read them", async () => {

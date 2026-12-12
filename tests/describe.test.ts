@@ -1,24 +1,37 @@
-// bercail describe check, stamp and template (src/commands/describe.ts), moved
-// from tests/describe.bats: a change's description in .bercail/description.md,
-// checked against the staged tree it was stamped for, the repo's PR template,
-// and the standard's mechanical rules. The compiled command runs in this
-// process; each case builds its own repo with real git in a temp HOME. The
-// steps that are still bash's (title, body, commit, policy show, scratch dir)
-// run through bin/bercail. DESCRIBE_VIA_BASH=1 runs the same cases against
-// lib/describe.sh's cmd_describe instead, as the port was checked.
-// tests/describe.bats keeps a smoke of check and stamp through bin/bercail.
+// bercail describe (src/commands/describe.ts), moved from tests/describe.bats:
+// a change's description in .bercail/description.md, checked against the
+// staged tree it was stamped for, the repo's PR template, and the standard's
+// mechanical rules, then printed for git and the forges. The compiled command
+// runs in this process; each case builds its own repo with real git in a temp
+// HOME. The steps that are still bash's (policy show, scratch dir) run through
+// bin/bercail. DESCRIBE_VIA_BASH=1 runs the same cases against lib/describe.sh's
+// cmd_describe instead, as the port was checked. tests/describe.bats keeps a
+// smoke of check, stamp and template through bin/bercail, and the documented
+// forge commands.
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
-import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime, Sink, Stdio } from "effect";
 import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { capturedStdio } from "./parity_harness.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 // bash, git and jq build the fixtures; none is on the Windows CI job.
@@ -121,6 +134,9 @@ interface Ran {
 // folder describe reads when no other is given.
 const describe = (sub: string, ...words: Array<string>): Promise<Ran> => describeIn(repo, sub, ...words, repo);
 
+// A stdout that faults on its first write, as a broken runtime would.
+let faultyStdout = false;
+
 const describeIn = (cwd: string, sub: string, ...words: Array<string>): Promise<Ran> => {
   if (VIA_BASH) {
     const ran = spawnSync(
@@ -136,13 +152,21 @@ const describeIn = (cwd: string, sub: string, ...words: Array<string>): Promise<
     );
     return Promise.resolve({ stdout: ran.stdout, stderr: ran.stderr, status: ran.status ?? 1 });
   }
+  const captured = capturedStdio();
   return Effect.gen(function* () {
     const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["describe", sub, "--", ...words]),
+      Command.runWith(bercail, { version: manifest.version })(["describe", sub, "--", ...words]).pipe(
+        Effect.provideService(
+          Stdio.Stdio,
+          faultyStdout
+            ? Stdio.make({ ...captured.stdio, stdout: () => Sink.forEach(() => Effect.die(new Error("stdout broke"))) })
+            : captured.stdio,
+        ),
+      ),
     );
     const text = (lines: ReadonlyArray<unknown>) => lines.map((line) => `${String(line)}\n`).join("");
     return {
-      stdout: text(yield* TestConsole.logLines),
+      stdout: text(yield* TestConsole.logLines) + captured.text(),
       stderr: text(yield* TestConsole.errorLines),
       status: Exit.isSuccess(exit) ? 0 : exitCode(Cause.squash(exit.cause)),
     };
@@ -769,3 +793,326 @@ posixOnly("options: describe's errors for check, stamp and template, before it r
     status: 1,
   });
 });
+
+// title, body and commit, moved from tests/describe.bats.
+
+// The plain body as describe reads it: $(...) drops its last line break.
+const BODY = PLAIN.slice(0, -1);
+
+posixOnly(
+  "title: a YAML-quoted title gives the subject a plain one does; a subject still in quotes fails",
+  async () => {
+    await described();
+    const plain = await describe("commit");
+    expect(plain.status, plain.stderr).toBe(0);
+    const restamp = async (title: string) => {
+      sh(`plain_body | description ${title}`);
+      expect((await describe("stamp")).status).toBe(0);
+    };
+    await restamp(`'"file: add a line"'`);
+    expect(await describe("commit"), "double-quoted").toEqual(plain);
+    await restamp(`"'file: add a line'"`);
+    expect(await describe("commit"), "single-quoted").toEqual(plain);
+    await restamp(`"'file''s line: say \\"hi\\"'"`);
+    expect((await describe("title")).stdout, "single-quoted escape").toBe(`file's line: say "hi"\n`);
+    await restamp(`'"file: say \\"hi\\""'`);
+    expect((await describe("title")).stdout, "double-quoted escape").toBe(`file: say "hi"\n`);
+    await restamp(`'"\\"file: add a line\\""'`);
+    expect(await describe("commit"), "a quoted subject").toEqual({
+      stdout: "",
+      stderr:
+        "fail: the title is in quotes, and the commit subject would keep them: write title: <subject> without them\nbercail describe: not printing a description that fails the check\n",
+      status: 1,
+    });
+    await restamp(`'"file: one\\ntwo"'`);
+    const out = join(dir, "title.txt");
+    const two = await describe("title", "--out", out);
+    expect([two.status, two.stderr.split("\n")[0]], "a two-line subject").toEqual([
+      1,
+      "fail: the title holds a line break; the commit subject and the forge's title are one line",
+    ]);
+    expect(() => statSync(out), "no file for a refusal").toThrow();
+  },
+);
+
+posixOnly(
+  "title, body and commit print the text for git and the forges; with no description they say /validate",
+  async () => {
+    await described();
+    expect(await describe("title")).toEqual({ stdout: "file: add a line\n", stderr: "", status: 0 });
+    expect(await describe("body")).toEqual({ stdout: `${BODY}${NOBODY}\n`, stderr: "", status: 0 });
+    expect(await describe("commit")).toEqual({
+      stdout: `file: add a line\n\n${BODY}${NOBODY}\n`,
+      stderr: "",
+      status: 0,
+    });
+    rmSync(join(repo, ".bercail/description.md"));
+    expect(await describe("commit")).toEqual({
+      stdout: "",
+      stderr: `fail: no ${repo}/.bercail/description.md: run /validate\nbercail describe: not printing a description that fails the check\n`,
+      status: 1,
+    });
+  },
+);
+
+posixOnly("title, body and commit take no index lock, and print the check's warnings on stderr", async () => {
+  sh("change; evidence 1; plain_body | description 'file: add a line'");
+  expect((await describe("stamp")).status).toBe(0);
+  writeFileSync(join(repo, ".git/index.lock"), "");
+  const warn =
+    'warn: the check `bash tests/run.sh` exited 1: say so in the validation, or mark it "expect": "fail" when it is meant to fail\n';
+  expect(await describe("title")).toEqual({ stdout: "file: add a line\n", stderr: warn, status: 0 });
+  expect(await describe("body")).toEqual({ stdout: `${BODY}${NOBODY}\n`, stderr: warn, status: 0 });
+  expect(await describe("commit")).toEqual({
+    stdout: `file: add a line\n\n${BODY}${NOBODY}\n`,
+    stderr: warn,
+    status: 0,
+  });
+});
+
+posixOnly("--out writes the text describe prints, and a refusal removes the file", async () => {
+  await described();
+  const body = join(dir, "body.md");
+  expect(await describe("body", "--out", body)).toEqual({ stdout: "", stderr: "", status: 0 });
+  expect(readFileSync(body, "utf8")).toBe((await describe("body")).stdout);
+  const msg = join(dir, "msg");
+  expect((await describe("commit", "--out", msg)).status).toBe(0);
+  expect(readFileSync(msg, "utf8")).toBe((await describe("commit")).stdout);
+  sh("change other");
+  expect((await describe("body", "--out", body)).status, "stale").toBe(1);
+  expect(() => statSync(body), "a refusal left the older text").toThrow();
+  writeFileSync(body, "older\n");
+  expect(await describeIn(repo, "body", "--out", body, join(dir, "no-repo")), "outside a checkout").toEqual({
+    stdout: "",
+    stderr: `bercail describe: ${join(dir, "no-repo")} is not a git checkout\n`,
+    status: 1,
+  });
+  expect(() => statSync(body), "a refusal outside a checkout left the older text").toThrow();
+});
+
+posixOnly(
+  "provenance: the desk's recorded model, the reviewer only when given, the policy's form, never by hand",
+  async () => {
+    const sessions = join(dir, "home/.local/state/bercail/desk-sessions");
+    mkdirSync(sessions, { recursive: true });
+    const real = sh("pwd -P").trim();
+    writeFileSync(
+      join(sessions, "t2.json"),
+      JSON.stringify({
+        address: "t2",
+        cwd: real,
+        harness: "pi",
+        args: ["--model", "claude-bridge/claude-opus-5-5:high"],
+      }),
+    );
+    await described();
+    const line = "Written with bercail (Pi, claude-opus-5-5)";
+    expect((await describe("body")).stdout.split("\n").at(-2)).toBe(`${line}; not yet reviewed`);
+    expect((await describe("commit", "--reviewed-by", "Simon")).stdout.split("\n").at(-2)).toBe(
+      `${line}; reviewed by Simon`,
+    );
+    writeFileSync(join(repo, ".bercail/policy.toml"), 'provenance = "trailer"\n');
+    expect((await describe("commit", "--reviewed-by", "Simon")).stdout).toBe(
+      `file: add a line\n\n${BODY}\n\nAssisted-by: bercail (Pi, claude-opus-5-5)\nReviewed-by: Simon\n`,
+    );
+    expect((await describe("body")).stdout, "trailer, no reviewer").toBe(
+      `${BODY}\n\nAssisted-by: bercail (Pi, claude-opus-5-5)\n`,
+    );
+    writeFileSync(join(repo, ".bercail/policy.toml"), 'provenance = "none"\n');
+    expect((await describe("body")).stdout, "none").toBe(`${BODY}\n`);
+    expect(await describe("body", "--reviewed-by", ""), "an empty reviewer").toEqual({
+      stdout: "",
+      stderr: "bercail describe: --reviewed-by takes the reviewer's name\n",
+      status: 1,
+    });
+    writeFileSync(join(repo, ".bercail/policy.toml"), 'provenance = "always"\n');
+    expect(sh("bercail policy show . 2>&1"), "the policy says why").toContain('provenance = "always" is not allowed');
+    sh(
+      "{ plain_body; printf '\\nWritten with bercail (Pi, gpt-6); reviewed by Simon\\n'; } | description 'file: add a line'; change again; evidence",
+    );
+    expect((await describe("stamp")).status).toBe(0);
+    expect((await describe("check")).stderr, "never by hand").toContain("fail: a provenance line is written by hand");
+  },
+);
+
+posixOnly(
+  "commit: a change the person reviews first needs --reviewed-by where the repo commits straight to main",
+  async () => {
+    sh(String.raw`committed_policy 'integrate = "direct"\nhigh_stakes = ["file.txt"]\n'`);
+    await described();
+    expect(await describe("commit")).toEqual({
+      stdout: "",
+      stderr:
+        'bercail describe: 1 line in 1 file, stakes high: file.txt; the person reviews it before it is committed or merged, and this repo commits straight to main: once they gave their LGTM, pass --reviewed-by "<their name>"\n',
+      status: 1,
+    });
+    expect((await describe("commit", "--reviewed-by", "Simon")).stdout.split("\n").at(-2)).toBe(
+      "Written with bercail; reviewed by Simon",
+    );
+    expect((await describe("body")).status, "body is not gated").toBe(0);
+  },
+);
+
+posixOnly("commit: a PR repo's commit and a low-stakes change need no reviewer", async () => {
+  sh(String.raw`committed_policy 'integrate = "pr"\nhigh_stakes = ["file.txt"]\n'`);
+  await described();
+  expect((await describe("commit")).status, "a PR repo").toBe(0);
+  sh(String.raw`committed_policy 'integrate = "direct"\n'`);
+  await described();
+  expect((await describe("commit")).status, "low stakes").toBe(0);
+});
+
+posixOnly("--checkpoints: the branch's Entire-Checkpoint trailers, once each, in the provenance's block", async () => {
+  sh("git commit -qm base --allow-empty");
+  const base = sh("git rev-parse HEAD").trim();
+  sh(String.raw`git commit -q --allow-empty -m $'one\n\nEntire-Checkpoint: 01AAA'
+    git commit -q --allow-empty -m $'two\n\nEntire-Checkpoint: 01BBB\nEntire-Checkpoint: 01AAA'
+    git commit -q --allow-empty -m 'three, no agent'`);
+  await described();
+  const points = "Entire-Checkpoint: 01AAA\nEntire-Checkpoint: 01BBB";
+  expect((await describe("body", "--checkpoints", base)).stdout).toBe(`${BODY}${NOBODY}\n\n${points}\n`);
+  expect((await describe("body", "--checkpoints", "HEAD")).stdout, "nothing since HEAD").toBe(`${BODY}${NOBODY}\n`);
+  writeFileSync(join(repo, ".bercail/policy.toml"), 'provenance = "trailer"\n');
+  expect((await describe("commit", "--reviewed-by", "Simon", "--checkpoints", base)).stdout).toBe(
+    `file: add a line\n\n${BODY}\n\nAssisted-by: bercail\nReviewed-by: Simon\n${points}\n`,
+  );
+  writeFileSync(join(repo, ".bercail/policy.toml"), 'provenance = "none"\n');
+  expect((await describe("body", "--checkpoints", base)).stdout).toBe(`${BODY}\n\n${points}\n`);
+  expect(await describe("body", "--checkpoints", "nope")).toEqual({
+    stdout: "",
+    stderr: "bercail describe: --checkpoints nope names no commit; pass the base the branch's commits sit on\n",
+    status: 1,
+  });
+});
+
+posixOnly("--out makes its file before the check reads the checkout, as bash's redirection did", async () => {
+  // A PR repo with an empty template folder: the file made there is a template choice.
+  sh(String.raw`committed_policy 'integrate = "pr"\n'; mkdir -p .github/PULL_REQUEST_TEMPLATE`);
+  await described();
+  const proposal = join(repo, ".github/PULL_REQUEST_TEMPLATE/proposal.md");
+  const refused = await describe("body", "--out", proposal);
+  expect([refused.status, refused.stdout], "a template choice").toEqual([1, ""]);
+  expect(refused.stderr).toContain(
+    "fail: pick a template: template: <one of .github/PULL_REQUEST_TEMPLATE/proposal.md>",
+  );
+  expect(() => statSync(proposal), "no file for a refusal").toThrow();
+  // One in the checkout is a change outside the index: a warning, and the text.
+  const local = join(repo, "local-message");
+  const warned = await describe("body", "--out", local);
+  expect([warned.status, warned.stdout, warned.stderr]).toEqual([
+    0,
+    "",
+    "warn: changes outside the index are not in the described tree: git add them, or keep them out of the change\n",
+  ]);
+  expect(readFileSync(local, "utf8")).toBe(`${BODY}${NOBODY}\n`);
+});
+
+// setfacl, which makes new files in a folder read-only to their owner, where the host has it.
+const hasSetfacl = spawnSync("sh", ["-c", "command -v setfacl"]).status === 0;
+
+it.skipIf(process.platform === "win32" || !hasSetfacl)(
+  "--out writes through the file it opened: one made read-only by the folder's default ACL still gets the text",
+  async () => {
+    await described();
+    const folder = join(dir, "readonly");
+    mkdirSync(folder);
+    sh(`setfacl -d -m u::r--,g::---,o::--- "${folder}"`, dir);
+    const out = join(folder, "body.md");
+    expect(await describe("body", "--out", out)).toEqual({ stdout: "", stderr: "", status: 0 });
+    expect([readFileSync(out, "utf8"), statSync(out).mode & 0o777]).toEqual([`${BODY}${NOBODY}\n`, 0o400]);
+  },
+);
+
+posixOnly(
+  "validate.json is one JSON value: a stream of two, which jq would read one at a time, fails the check",
+  async () => {
+    await described();
+    sh(
+      "cat .bercail/validate.json .bercail/validate.json >.bercail/two.json && mv .bercail/two.json .bercail/validate.json",
+    );
+    const body = await describe("body", "--out", join(dir, "body.md"));
+    expect([body.status, body.stdout]).toEqual([1, ""]);
+    expect(body.stderr).toContain("does not record checks for tree");
+    expect(() => statSync(join(dir, "body.md")), "no file for a refusal").toThrow();
+  },
+);
+
+// /dev/full, which refuses every write, where the host has it.
+const hasDevFull = (() => {
+  try {
+    return statSync("/dev/full").isCharacterDevice();
+  } catch {
+    return false;
+  }
+})();
+
+it.skipIf(!hasDevFull)("a write to stdout that fails fails the command, as bash's printf did", async () => {
+  await described();
+  const full = openSync("/dev/full", "w");
+  try {
+    const ran = VIA_BASH
+      ? spawnSync(
+          "bash",
+          [
+            "-c",
+            'set -euo pipefail; source "$0/lib/common.sh"; source "$0/lib/describe.sh"; cmd_describe "$@"',
+            ROOT,
+            "body",
+            repo,
+          ],
+          { cwd: repo, stdio: ["ignore", full, "pipe"], encoding: "utf8" },
+        )
+      : spawnSync(join(ROOT, "bin/bercail"), ["describe", "body", repo], {
+          cwd: repo,
+          stdio: ["ignore", full, "pipe"],
+          encoding: "utf8",
+        });
+    expect(ran.status).toBe(1);
+    expect(ran.stderr).toMatch(/No space left on device|no space left on device/);
+  } finally {
+    closeSync(full);
+  }
+});
+
+posixOnly("--out says when it cannot remove its file after a refusal, and the file stays", async () => {
+  await described();
+  const folder = join(dir, "out");
+  mkdirSync(folder);
+  // bd, which the check runs once the file is open, takes the folder's write bit away.
+  mkdirSync(join(repo, ".beads"));
+  writeFileSync(join(dir, "bin/bd"), `#!/bin/sh\nchmod 500 "${folder}"\necho '[]'\n`, { mode: 0o755 });
+  const out = join(folder, "body.md");
+  const ran = await describe("body", "--checkpoints", "no-such-base", "--out", out);
+  chmodSync(folder, 0o700);
+  expect(ran.status).toBe(1);
+  expect(ran.stderr).toContain("--checkpoints no-such-base names no commit");
+  expect(ran.stderr, "says it is still there").toContain(`cannot remove ${VIA_BASH ? "'" : ""}${out}`);
+  expect(statSync(out).size, "the file is still there, empty").toBe(0);
+});
+
+posixOnly("--out naming a folder refuses and leaves the folder, as rm -f did", async () => {
+  await described();
+  const folder = join(dir, "a-folder");
+  mkdirSync(folder);
+  const ran = await describe("body", "--out", folder);
+  expect([ran.status, ran.stdout]).toEqual([1, ""]);
+  expect(ran.stderr).toContain(`cannot remove ${VIA_BASH ? "'" : ""}${folder}`);
+  expect(statSync(folder).isDirectory(), "the folder is still there").toBe(true);
+});
+
+it.skipIf(process.platform === "win32" || VIA_BASH)(
+  "a fault while printing says so on stderr, never on stdout",
+  async () => {
+    await described();
+    faultyStdout = true;
+    try {
+      expect(await describe("body")).toEqual({
+        stdout: "",
+        stderr: "bercail describe: internal error: stdout broke\n",
+        status: 1,
+      });
+    } finally {
+      faultyStdout = false;
+    }
+  },
+);

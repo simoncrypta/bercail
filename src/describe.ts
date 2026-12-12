@@ -106,7 +106,15 @@ export const title = (bytes: string) => {
   if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
     try {
       const parsed: unknown = JSON.parse(v);
-      return typeof parsed === "string" ? parsed.replaceAll("\0", "").replace(/\n+$/, "") : v;
+      // jq refuses a high surrogate escape no low one follows, and reads a lone
+      // low one as U+FFFD; JSON.parse keeps both.
+      if (typeof parsed !== "string" || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(parsed)) {
+        return v;
+      }
+      return parsed
+        .replaceAll(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD")
+        .replaceAll("\0", "")
+        .replace(/\n+$/, "");
     } catch {
       return v;
     }
@@ -984,4 +992,105 @@ export const stamp = (root: string) =>
       ],
     };
     return stamped;
+  });
+
+// _desc_checkpoints: the Entire-Checkpoint trailers of SINCE..HEAD, oldest
+// first, once each. A squash or a reworded amend drops them, and with them the
+// commit's link to the agent sessions that wrote it.
+const checkpoints = (root: string, since: string) =>
+  Effect.gen(function* () {
+    if (!(yield* gitOk(["-C", root, "rev-parse", "--verify", "--quiet", `${since}^{commit}`]))) {
+      return refuse(`--checkpoints ${since} names no commit; pass the base the branch's commits sit on`);
+    }
+    const log = yield* git([
+      "-C",
+      root,
+      "log",
+      "--reverse",
+      "--format=%(trailers:key=Entire-Checkpoint,valueonly)",
+      `${since}..HEAD`,
+    ]);
+    if (log.exitCode !== 0) {
+      return refuse("");
+    }
+    // awk 'NF && !seen[$0]++': a line with a word, the first time.
+    const seen = new Set<string>();
+    const lines: Array<string> = [];
+    for (const line of records(log.stdout)) {
+      if (/[^ \t]/.test(line) && !seen.has(line)) {
+        seen.add(line);
+        lines.push(`Entire-Checkpoint: ${line}`);
+      }
+    }
+    return { text: lines.join("\n") };
+  });
+
+// _desc_provenance: the provenance lines for FORM (line, trailer or none):
+// that bercail wrote it, on which agent, and who reviewed it, from facts only.
+const provenance = (form: string, agent: string, reviewer: string) => {
+  const by = agent === "" ? "bercail" : `bercail (${agent})`;
+  if (form === "none") {
+    return "";
+  }
+  if (form === "trailer") {
+    return `Assisted-by: ${by}${reviewer === "" ? "" : `\nReviewed-by: ${reviewer}`}`;
+  }
+  return `Written with ${by}; ${reviewer === "" ? "not yet reviewed" : `reviewed by ${reviewer}`}`;
+};
+
+export interface Printed {
+  // The check's problems, for stderr, whether or not it printed.
+  readonly report: ReadonlyArray<string>;
+  // The text, ending in a line break, or why there is none.
+  readonly text: string | Refusal;
+}
+
+// _desc_print: WHAT (title, body or commit) of the description at ROOT, only
+// when the check passes. body and commit end with the provenance; REVIEWER only
+// when a person reviewed this change. With SINCE, they carry the checkpoint
+// trailers of SINCE..HEAD too.
+export const printed = (what: "title" | "body" | "commit", root: string, reviewer: string, since: string) =>
+  Effect.gen(function* () {
+    const read = yield* descState(root);
+    if ("error" in read) {
+      return read;
+    }
+    const { state } = read;
+    const report = [...state.fails.map((f) => `fail: ${f}`), ...state.warns.map((w) => `warn: ${w}`)];
+    const done = (text: string | Refusal): Printed => ({ report, text });
+    if (state.fails.length > 0) {
+      return done(refuse("not printing a description that fails the check"));
+    }
+    if (what === "commit" && reviewer === "" && state.style === "commit" && state.change.review === "required") {
+      return done(
+        refuse(
+          `${changeLine(state.change)}, and this repo commits straight to main: once they gave their LGTM, pass --reviewed-by "<their name>"`,
+        ),
+      );
+    }
+    const bytes = (yield* readDescription(`${root}/${DESC_FILE}`)) ?? "";
+    let body = captured(bodyBytes(bytes));
+    let trailers = "";
+    if (since !== "") {
+      const found = yield* checkpoints(root, since);
+      if ("error" in found) {
+        return done(found);
+      }
+      trailers = found.text;
+    }
+    const policy = yield* policyAt(root);
+    const form = typeof policy.provenance === "string" && policy.provenance !== "" ? policy.provenance : "line";
+    let lines = provenance(form, captured(meta(bytes, "agent")), reviewer);
+    // Trailers share the provenance's block when it is one; git reads only the last paragraph.
+    if (trailers !== "") {
+      lines =
+        form === "trailer" && lines !== ""
+          ? `${lines}\n${trailers}`
+          : `${lines}${lines === "" ? "" : "\n\n"}${trailers}`;
+    }
+    if (lines !== "") {
+      body += `\n\n${lines}`;
+    }
+    const subject = state.title ?? "";
+    return done(what === "title" ? `${subject}\n` : what === "body" ? `${body}\n` : `${subject}\n\n${body}\n`);
   });

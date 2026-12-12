@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { vi } from "@effect/vitest";
 import type { Effect as E } from "effect";
-import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime, Sink, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
@@ -152,14 +152,17 @@ export const bashDescribe = (cwd: string, ...words: Array<string>): Ran => {
 };
 
 // bercail describe SUB WORDS..., compiled, in this process, its words after -- as bin/bercail passes them.
-export const compiledDescribe = (sub: string, ...words: Array<string>): Promise<Ran> =>
-  Effect.gen(function* () {
+export const compiledDescribe = (sub: string, ...words: Array<string>): Promise<Ran> => {
+  const captured = capturedStdio();
+  return Effect.gen(function* () {
     const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["describe", sub, "--", ...words]),
+      Command.runWith(bercail, { version: manifest.version })(["describe", sub, "--", ...words]).pipe(
+        Effect.provideService(Stdio.Stdio, captured.stdio),
+      ),
     );
     const text = (lines: ReadonlyArray<unknown>) => lines.map((line) => `${String(line)}\n`).join("");
     return {
-      stdout: text(yield* TestConsole.logLines),
+      stdout: text(yield* TestConsole.logLines) + captured.text(),
       stderr: text(yield* TestConsole.errorLines),
       status: Exit.isSuccess(exit) ? 0 : exitCode(Cause.squash(exit.cause)),
     };
@@ -174,3 +177,19 @@ export const compiledDescribe = (sub: string, ...words: Array<string>): Promise<
     ),
     Effect.runPromise,
   );
+};
+
+// A Stdio whose stdout keeps what is written to it, as bytes, for a command
+// that writes there rather than through Console.log.
+export const capturedStdio = () => {
+  const out: Array<Buffer> = [];
+  const err: Array<Buffer> = [];
+  const keep = (into: Array<Buffer>) => () =>
+    Sink.forEach((chunk: string | Uint8Array) =>
+      Effect.sync(() => {
+        into.push(Buffer.from(chunk));
+      }),
+    );
+  const stdio = Stdio.make({ args: Effect.succeed([]), stdin: Stream.empty, stdout: keep(out), stderr: keep(err) });
+  return { stdio, text: () => Buffer.concat(out).toString("utf8") };
+};

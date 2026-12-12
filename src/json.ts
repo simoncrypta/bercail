@@ -98,6 +98,81 @@ export const compact = (value: unknown): string => {
 export const isJsonObject = (value: unknown): value is Schema.JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-// The JSON in a file's text, or none where it is no JSON, as jq failing on it.
+// JSON.parse's result is JSON all the way down, so its top is all there is to
+// check: a deep check of it would recurse as deep as the text nests.
+const fromParse = (value: unknown): value is Schema.Json =>
+  value === null || ["string", "number", "boolean", "object"].includes(typeof value);
+
+const HEX4 = /^[0-9a-fA-F]{4}$/;
+const NUMBER_CHAR = /[0-9eE+\-.]/;
+const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+// TEXT, a JSON document, rewritten so JSON.parse reads what jq reads, or none
+// where jq refuses it: a \u high surrogate escape no \u low one follows is no
+// JSON (even in a member a later one of the same name replaces, which
+// JSON.parse would drop unread), a lone \u low one is U+FFFD, and a number
+// past a double's range is the largest one, not infinity. One pass, one
+// character at a time: no regular expression or walk whose stack grows with a
+// string's length or the text's nesting.
+const asJq = (text: string): string | undefined => {
+  const out: Array<string> = [];
+  let from = 0;
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"') {
+      i++;
+      let highEnds = -1;
+      while (i < text.length && text[i] !== '"') {
+        const escapeAt = i;
+        const unit =
+          text[i] === "\\" && text[i + 1] === "u" && HEX4.test(text.slice(i + 2, i + 6))
+            ? Number.parseInt(text.slice(i + 2, i + 6), 16)
+            : -1;
+        i += unit >= 0 ? 6 : text[i] === "\\" ? 2 : 1;
+        const low = unit >= 0xdc_00 && unit <= 0xdf_ff;
+        if (highEnds >= 0 && !(low && highEnds === escapeAt)) {
+          return undefined;
+        }
+        if (low && highEnds !== escapeAt) {
+          out.push(text.slice(from, escapeAt), String.raw`\ufffd`);
+          from = i;
+        }
+        highEnds = unit >= 0xd8_00 && unit <= 0xdb_ff ? i : -1;
+      }
+      if (highEnds >= 0) {
+        return undefined;
+      }
+      i++;
+    } else if (c === "-" || (c !== undefined && c >= "0" && c <= "9")) {
+      const start = i;
+      while (i < text.length && NUMBER_CHAR.test(text[i] ?? "")) {
+        i++;
+      }
+      // Only a number JSON allows, past a double's range; anything else is left
+      // for JSON.parse to refuse, as jq does.
+      const token = text.slice(start, i);
+      if (JSON_NUMBER.test(token) && Math.abs(Number(token)) === Number.POSITIVE_INFINITY) {
+        out.push(text.slice(from, start), `${c === "-" ? "-" : ""}1.7976931348623157e308`);
+        from = i;
+      }
+    } else {
+      i++;
+    }
+  }
+  out.push(text.slice(from));
+  return out.join("");
+};
+
+// The JSON in a file's text, as jq reads it, or none where jq would fail on it.
+// One value: a stream of several, which jq would take one at a time, is none.
 export const jsonOf = (text: string): Effect.Effect<Schema.Json | undefined> =>
-  parseJson(text).pipe(Effect.orElseSucceed(() => undefined));
+  Effect.sync(() => {
+    try {
+      const rewritten = asJq(text);
+      const value: unknown = rewritten === undefined ? undefined : JSON.parse(rewritten);
+      return fromParse(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  });
