@@ -275,10 +275,17 @@ main() {
       cmd_sandbox "$@"
       ;;
     describe)
-      load_libs
-      # shellcheck source=/dev/null
-      source "$(find_lib_dir)/describe.sh"
-      cmd_describe "$@"
+      # check (the default), stamp and template are compiled (src/commands/describe.ts),
+      # their words after --; title, body and commit are bash's.
+      case "${1:-check}" in
+        check | stamp | template) compiled describe "${1:-check}" -- "${@:2}" ;;
+        *)
+          load_libs
+          # shellcheck source=/dev/null
+          source "$(find_lib_dir)/describe.sh"
+          cmd_describe "$@"
+          ;;
+      esac
       ;;
     land)
       load_libs

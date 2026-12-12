@@ -13,3 +13,12 @@ export const failAs =
     Effect.catch(effect, (error) =>
       Console.error(`${prefix}: ${error.message}`).pipe(Effect.andThen(Effect.fail(new Failed()))),
     );
+
+// A failure its command has printed, with the exit status bash's would have
+// had: a set -e or pipefail exit takes the status of the command that failed.
+export class ExitWith extends Schema.TaggedError<ExitWith>()("ExitWith", { code: Schema.Number }) {
+  readonly [Runtime.errorReported] = false;
+  get [Runtime.errorExitCode]() {
+    return this.code;
+  }
+}

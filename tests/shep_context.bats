@@ -1274,6 +1274,8 @@ spaces_fixture() {
 
 @test "shep brief and queue show the job's staged size, stakes and describe check" {
   local out
+  # The compiled describe stamp.
+  need_compiled
   queue_fixture
   out="$(shep brief app-2)" || fail "brief: $out"
   grep -qx "staged: 6 lines in 1 file (1 more left out: lockfiles, generated or binary), stakes high: lib/a.sh; the person reviews it before it is committed or merged · describe check fails: no .bercail/description.md: run /validate" <<<"$out" \

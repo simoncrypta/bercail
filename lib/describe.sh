@@ -383,7 +383,7 @@ _desc_base_moved() {
 
 # Everything check knows, as JSON. Exit status is not the verdict; .fails is.
 desc_state() {
-  local root="$1" file evidence title style tree current tpl_json template meta_tpl tpl_text="" body ids line change base path cmd full why
+  local root="$1" file evidence title style tree current tpl_json template meta_tpl tpl_text="" body ids line change base path cmd full why length
   local -a fails=() warns=()
   # A second argument skips the beads-id rule: Shep's review queue reads no
   # full beads list. bercail describe never passes one.
@@ -413,7 +413,9 @@ desc_state() {
   body="$(_desc_body "$file")"
 
   [[ -n "$title" ]] || fails+=("no title: put title: <intent, 72 characters or fewer> in the frontmatter")
-  [[ "${#title}" -le 72 ]] || fails+=("the title is ${#title} characters; 72 at most (it is the commit subject)")
+  # Characters in any locale: a C locale's ${#title} counted é's two bytes.
+  length="$(jq -rn --arg t "$title" '$t | length')"
+  [[ "$length" -le 72 ]] || fails+=("the title is $length characters; 72 at most (it is the commit subject)")
   [[ "$title" != *[$'\r\n']* ]] || fails+=("the title holds a line break; the commit subject and the forge's title are one line")
   [[ ! "$title" =~ ^[\"\'].*[\"\']$ ]] || fails+=("the title is in quotes, and the commit subject would keep them: write title: <subject> without them")
   if [[ -z "$tree" ]]; then
@@ -447,7 +449,7 @@ desc_state() {
   fi
   line="$(_desc_base_moved "$root")"
   [[ -z "$line" ]] || warns+=("$line")
-  if git -C "$root" ls-files -- .bercail | grep -vx '.bercail/policy.toml' >/dev/null; then
+  if git -C "$root" ls-files -- .bercail | grep -vxF '.bercail/policy.toml' >/dev/null; then
     fails+=(".bercail/ runtime files are staged: git rm --cached them; only .bercail/policy.toml is versioned")
   fi
   if [[ -n "$(git -C "$root" status --porcelain --untracked-files=all -- . ':!.bercail' | grep -v '^[MADRC] ' || true)" ]]; then
@@ -468,7 +470,9 @@ desc_state() {
     fi
     [[ -z "$template" || ! -f "$root/$template" ]] || tpl_text="$(<"$root/$template")"
   fi
-  if _desc_conventional "$root" && [[ -n "$title" ]] && ! [[ "$title" =~ ^[a-z]+(\([^\)]+\))?!?:\ .+ ]]; then
+  # The type in ASCII letters in any locale: a UTF-8 locale's [a-z] took é.
+  local conventional='^[abcdefghijklmnopqrstuvwxyz]+(\([^)]+\))?!?: .+'
+  if _desc_conventional "$root" && [[ -n "$title" ]] && ! [[ "$title" =~ $conventional ]]; then
     fails+=("this repo uses Conventional Commits (commitlint): the title must read type(scope): subject")
   fi
   if [[ -n "$skip_ids" ]]; then ids='[]'; else ids="$(_desc_beads_ids "$root")"; fi

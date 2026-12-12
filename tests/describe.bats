@@ -2,11 +2,15 @@
 # bercail describe: a change's description in .bercail/description.md, checked
 # against the staged tree it was stamped for, the repo's PR template, and the
 # standard's mechanical rules. Each @test builds its own repo in a temp HOME.
+# check, stamp and template are compiled: their cases are in
+# tests/describe.test.ts, and here a smoke of each through bin/bercail. title,
+# body and commit are still bash's.
 
 setup() {
   load test_helper
   isolate
   need git jq
+  need_compiled
   export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/gitconfig" GIT_CONFIG_NOSYSTEM=1
   git config --global user.name test
   git config --global user.email test@example.com
@@ -56,152 +60,28 @@ described() {
   describe stamp >/dev/null || fail "stamp"
 }
 
-leftlane_template() {
-  mkdir -p .github
-  printf '# Summary\n\nLoom:\n\n# Changes\n\n# How to test\n\n# Notes for the reviewer\n' >.github/pull_request_template.md
-  git add .github && git commit -qm template
-}
-
-@test "template: .github/ wins over the root and docs/, in any case; a template dir is a choice, never a pick" {
-  mkdir -p .github docs
-  printf '# Root\n' >PULL_REQUEST_TEMPLATE.md
-  printf '# Docs\n' >docs/pull_request_template.md
-  git add . && git commit -qm templates
-  [[ "$(describe template)" == PULL_REQUEST_TEMPLATE.md ]] || fail "the root beats docs/: $(describe template)"
-  printf '# Hidden\n' >.github/pull_request_template.md
-  [[ "$(describe template)" == .github/pull_request_template.md ]] || fail ".github/ first: $(describe template)"
-
-  git rm -q PULL_REQUEST_TEMPLATE.md docs/pull_request_template.md && rm .github/pull_request_template.md
-  mkdir -p .github/PULL_REQUEST_TEMPLATE
-  printf '# Bug\n' >.github/PULL_REQUEST_TEMPLATE/bug.md
-  printf '# Feature\n' >.github/PULL_REQUEST_TEMPLATE/feature.md
-  describe template --json | jq -e '.template == null and .choices == [".github/PULL_REQUEST_TEMPLATE/bug.md", ".github/PULL_REQUEST_TEMPLATE/feature.md"]' >/dev/null \
-    || fail "a dir: $(describe template --json)"
-  [[ "$(describe template)" == "pick one: .github/PULL_REQUEST_TEMPLATE/bug.md, .github/PULL_REQUEST_TEMPLATE/feature.md" ]] \
-    || fail "$(describe template)"
-}
-
-@test "template: the policy's pr_template pins one or says none; a path outside the repo is ignored" {
-  leftlane_template
-  mkdir -p .bercail docs
-  printf '# Ours\n' >docs/pr.md
-  printf 'pr_template = "docs/pr.md"\n' >.bercail/policy.toml
-  [[ "$(describe template)" == docs/pr.md ]] || fail "pinned: $(describe template)"
-  printf 'pr_template = "none"\n' >.bercail/policy.toml
-  [[ "$(describe template)" == none ]] || fail "none: $(describe template)"
-  printf 'pr_template = "../elsewhere.md"\n' >.bercail/policy.toml
-  [[ "$(describe template 2>/dev/null)" == .github/pull_request_template.md ]] || fail "a .. path must not count"
-  "$ROOT/bin/bercail" policy show . 2>&1 | grep -q 'pr_template = "../elsewhere.md" is not allowed' || fail "the policy says why"
-}
-
-@test "stamp: needs the description, its title, and checks recorded for the staged tree; then records the tree" {
+@test "check and stamp run through bin/bercail: stamp records the tree, check passes it and fails it once stale" {
   change
-  describe stamp 2>&1 | grep -q 'write the description first' || fail "no description"
-  printf 'body\n' | description ""
-  describe stamp 2>&1 | grep -q 'has no title' || fail "no title"
+  evidence
   plain_body | description "file: add a line"
-  describe stamp 2>&1 | grep -q 'must record the checks for the staged tree' || fail "no evidence"
-  evidence
-  change more
-  describe stamp 2>&1 | grep -q 'must record the checks for the staged tree' || fail "evidence for an older tree"
-  evidence
-  describe stamp >/dev/null || fail "stamp"
-  [[ "$(sed -n 2,3p .bercail/description.md)" == "title: file: add a line"$'\n'"tree: $(git write-tree)" ]] \
-    || fail "frontmatter: $(cat .bercail/description.md)"
-  [[ "$(describe body)" == "$(plain_body)$NOBODY" ]] || fail "the body is kept: $(describe body)"
-}
-
-@test "stamp keeps .bercail/ out of git once, through info/exclude, and leaves a repo that ignores it alone" {
-  described
-  [[ "$(grep -c '^\.bercail/\*$' .git/info/exclude)" == 1 ]] || fail "excluded once: $(cat .git/info/exclude)"
-  describe stamp >/dev/null
-  [[ "$(grep -c '^\.bercail/\*$' .git/info/exclude)" == 1 ]] || fail "not twice"
-  [[ -z "$(git status --porcelain -- .bercail)" ]] || fail "status shows .bercail"
-
-  local other="$BATS_TEST_TMPDIR/other"
-  git_init "$other"
-  printf '.bercail/\n' >"$other/.gitignore"
-  git -C "$other" add .gitignore && git -C "$other" commit -qm ignore
-  cd "$other" || return 1
-  described
-  if grep -q bercail .git/info/exclude; then fail "the repo already ignores it"; fi
-}
-
-@test "check: a fresh description passes, an edit after the stamp makes it stale, and the commit keeps it fresh" {
-  described
-  describe check >/dev/null 2>&1 || fail "fresh: $(describe check 2>&1)"
+  local tree out
+  tree="$(git write-tree)"
+  out="$(describe stamp)" || fail "stamp: $out"
+  [[ "$out" == "stamped .bercail/description.md: pr style, tree ${tree:0:12}"$'\n''the change: 1 line in 1 file, stakes low' ]] \
+    || fail "stamp says: $out"
+  [[ "$(sed -n 2,3p .bercail/description.md)" == "title: file: add a line"$'\n'"tree: $tree" ]] || fail "frontmatter: $(cat .bercail/description.md)"
+  out="$(describe 2>&1)" || fail "check is the default: $out"
+  [[ "$out" == "ok .bercail/description.md: pr style, tree ${tree:0:12}"$'\n''the change: 1 line in 1 file, stakes low' ]] \
+    || fail "check says: $out"
   change again
-  describe check 2>&1 | grep -q '^fail: stale: it describes tree' || fail "stale: $(describe check 2>&1)"
-  describe body >/dev/null 2>&1 && fail "body refuses a stale description"
-  git reset -q file.txt && git checkout -q file.txt
-  change
-  git commit -qF <(describe commit) || fail "commit"
-  describe check >/dev/null 2>&1 || fail "after the commit, HEAD's tree is the one described: $(describe check 2>&1)"
-  [[ "$(git log -1 --format=%B)" == "file: add a line"$'\n\n'"$(plain_body)$NOBODY" ]] || fail "the commit message is the description: $(git log -1 --format=%B)"
+  run describe check --json
+  ((status == 1)) && jq -e '.stale == true' <<<"$output" >/dev/null || fail "stale: $output"
 }
 
-@test "check: the template's sections, in order and filled; an empty label line fails, a dropped one warns; no template comment" {
-  leftlane_template
-  change
-  evidence
-  printf '# Summary\n\nAdds a line.\n\nLoom:\n\n# Changes\n\n# Notes for the reviewer\n\nNone: small.\n\n<!-- Describe how to test -->\n' \
-    | description "file: add a line"
-  describe stamp >/dev/null
-  local out
-  out="$(describe check 2>&1)" && fail "must fail: $out"
-  grep -qF 'fail: the template section "How to test" is missing' <<<"$out" || fail "missing section: $out"
-  grep -qF 'fail: the section "Changes" is empty' <<<"$out" || fail "empty section: $out"
-  grep -qF 'fail: the line "Loom:" is empty' <<<"$out" || fail "empty label: $out"
-  grep -qF 'fail: a template comment' <<<"$out" || fail "comment: $out"
-
-  printf '# Changes\n\nOne line.\n\n# Summary\n\nAdds a line.\n\n# How to test\n\nRan the suite.\n\n# Notes for the reviewer\n\nNone: small.\n' \
-    | description "file: add a line"
-  describe stamp >/dev/null
-  out="$(describe check 2>&1)" && fail "out of order must fail: $out"
-  grep -qF 'not in the template order' <<<"$out" || fail "order: $out"
-
-  printf '# Summary\n\nAdds a line.\n\n# Changes\n\nOne line.\n\n# How to test\n\nRan the suite.\n\n# Notes for the reviewer\n\nNone: small.\n' \
-    | description "file: add a line"
-  describe stamp >/dev/null
-  out="$(describe check 2>&1)" || fail "complete: $out"
-  grep -qF 'warn: the template line "Loom:" was dropped' <<<"$out" || fail "dropped label warns: $out"
-}
-
-@test "check: a beads id in the title or body fails; a hyphenated word that is not one passes" {
-  mkdir -p .beads
-  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'SH'
-#!/usr/bin/env bash
-[[ "$*" == "list --all --json --limit 0" ]] && echo '[{"id": "repo-tj2"}, {"id": "repo-abc"}]'
-SH
-  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
-  change
-  evidence
-  printf 'Adds a line, as repo-tj2 asks.\n\nThe repo-desk mod is unchanged.\n' | description "file: add a line"
-  describe stamp >/dev/null
-  local out
-  out="$(describe check 2>&1)" && fail "a beads id must fail: $out"
-  grep -qF 'fail: repo-tj2 is a beads id' <<<"$out" || fail "names it: $out"
-  if grep -q 'repo-desk' <<<"$out"; then fail "repo-desk is not an id: $out"; fi
-  plain_body | description "repo-abc: add a line"
-  describe stamp >/dev/null
-  describe check 2>&1 | grep -qF 'fail: repo-abc is a beads id' || fail "in the title too"
-}
-
-@test "check: a title over 72 characters fails; with commitlint the title must read type(scope): subject" {
-  change
-  evidence
-  plain_body | description "$(printf 'x%.0s' {1..73})"
-  describe stamp >/dev/null
-  describe check 2>&1 | grep -qF 'fail: the title is 73 characters' || fail "long title"
-  printf '{"extends": ["@commitlint/config-conventional"]}\n' >.commitlintrc.json
-  git add .commitlintrc.json
-  evidence
-  plain_body | description "Add a line"
-  describe stamp >/dev/null
-  describe check 2>&1 | grep -qF 'Conventional Commits' || fail "conventional"
-  plain_body | description "feat(file): add a line"
-  describe stamp >/dev/null
-  describe check >/dev/null 2>&1 || fail "a conventional title passes: $(describe check 2>&1)"
+@test "template runs through bin/bercail, and a refusal names the option" {
+  [[ "$(describe template)" == none ]] || fail "template: $(describe template)"
+  run describe check --bogus
+  [[ "$status" == 1 && "$output" == "bercail describe: unknown option: --bogus" ]] || fail "$status: $output"
 }
 
 @test "title: a YAML-quoted title gives the subject a plain one does; a subject still in quotes fails" {
@@ -229,96 +109,6 @@ SH
   describe check 2>&1 | grep -qF 'fail: the title holds a line break' || fail "a two-line subject: $(describe check 2>&1)"
   describe title --out title.txt >/dev/null 2>&1 && fail "title wrote a two-line subject"
   return 0
-}
-
-@test "check: a direct-commit repo uses commit style and no template" {
-  leftlane_template
-  described
-  describe check 2>&1 | grep -qF 'the template section "Summary" is missing' || fail "pr style follows the template"
-  printf 'integrate = "direct"\n' >.bercail/policy.toml
-  describe check --json | jq -e '.style == "commit" and .template == null' >/dev/null || fail "commit style: $(describe check --json)"
-  describe check >/dev/null 2>&1 || fail "a plain commit message passes: $(describe check 2>&1)"
-  describe stamp >/dev/null
-  if grep -q '^template:' .bercail/description.md; then fail "commit style records no template"; fi
-}
-
-@test "check: staged .bercail runtime files fail; a failing check and changes outside the index warn" {
-  change
-  evidence 1
-  plain_body | description "file: add a line"
-  describe stamp >/dev/null
-  local out
-  out="$(describe check 2>&1)" || fail "warnings do not fail: $out"
-  grep -qF 'warn: the check `bash tests/run.sh` exited 1' <<<"$out" || fail "failing check: $out"
-  printf 'scratch\n' >scratch.txt
-  describe check 2>&1 | grep -qF 'warn: changes outside the index' || fail "untracked file"
-  rm scratch.txt
-  git add -f .bercail/description.md
-  evidence 1
-  describe stamp >/dev/null
-  describe check 2>&1 | grep -qF 'fail: .bercail/ runtime files are staged' || fail "staged runtime file"
-}
-
-@test "check: a nonzero check marked expect: fail does not warn; an unmarked one beside it still does" {
-  change
-  mkdir -p .bercail
-  jq -n --arg t "$(git write-tree)" '{tree: $t, checks: [
-    {kind: "test", command: "bats red-first.bats", exit_code: 1, expect: "fail", evidence: "fails on HEAD, as it should"},
-    {kind: "test", command: "bash tests/run.sh", exit_code: 2, evidence: "one failure"}]}' >.bercail/validate.json
-  plain_body | description "file: add a line"
-  describe stamp >/dev/null
-  local out
-  out="$(describe check 2>&1)" || fail "warnings do not fail: $out"
-  ! grep -qF 'bats red-first.bats' <<<"$out" || fail "an expected failure warns: $out"
-  grep -qF 'warn: the check `bash tests/run.sh` exited 2' <<<"$out" || fail "an unexpected failure is silent: $out"
-}
-
-@test "check: evidence that starts with a missing file fails; an existing file, a {a,b} group and prose pass" {
-  described
-  mkdir -p .bercail/verify "$BATS_TEST_TMPDIR/out"
-  : >.bercail/verify/tests.out
-  : >"$BATS_TEST_TMPDIR/out/a.log"
-  : >"$BATS_TEST_TMPDIR/out/b.log"
-  : >"$HOME/home.log"
-  local tree out
-  tree="$(git write-tree)"
-  # with_evidence E...: validate.json with one passing check per evidence string.
-  with_evidence() {
-    jq -n --arg t "$tree" '{tree: $t, checks: [$ARGS.positional[] | {kind: "test", command: "bash tests/run.sh", exit_code: 0, evidence: .}]}' \
-      --args -- "$@" >.bercail/validate.json
-  }
-  # shellcheck disable=SC2088 # a literal ~/ is the evidence under test
-  with_evidence ".bercail/verify/tests.out: 3 passed" "$BATS_TEST_TMPDIR/out/{a,b}.log; both passed" \
-    "~/home.log: ok" "inline/same-script: 26 ms" "all passed"
-  out="$(describe check 2>&1)" || fail "files that exist and prose pass: $out"
-  with_evidence "$BATS_TEST_TMPDIR/out/gone.log: 9 passed"
-  out="$(describe check 2>&1)" && fail "a missing absolute file passed: $out"
-  grep -qF "fail: the evidence file $BATS_TEST_TMPDIR/out/gone.log of \`bash tests/run.sh\` does not exist" <<<"$out" || fail "absolute: $out"
-  with_evidence ".bercail/verify/gone.out (expected failure)"
-  describe check 2>&1 | grep -qF "fail: the evidence file .bercail/verify/gone.out of" || fail "relative: $(describe check 2>&1)"
-  with_evidence "$BATS_TEST_TMPDIR/out/{a,c}.log: both passed"
-  describe check 2>&1 | grep -qF "fail: the evidence file $BATS_TEST_TMPDIR/out/c.log of" || fail "brace group: $(describe check 2>&1)"
-  # A live run's scratch folder: the file is missing, not the folder.
-  with_evidence "$("$ROOT/bin/bercail" scratch dir $$)/gone.log: ok"
-  out="$(describe check 2>&1)" && fail "a missing file in a live scratch passed: $out"
-  grep -qF "gone.log of \`bash tests/run.sh\` does not exist: rerun the check and point its evidence at the output" <<<"$out" || fail "live scratch: $out"
-}
-
-@test "check: a trunk with commits the branch is not on warns that the base moved, and never fails" {
-  local out moved
-  git checkout -qb feat
-  described
-  out="$(describe check 2>&1)" || fail "$out"
-  ! grep -q 'base moved' <<<"$out" || fail "a fresh base must not warn: $out"
-  git init -q --bare "$BATS_TEST_TMPDIR/origin.git"
-  git remote add origin "$BATS_TEST_TMPDIR/origin.git"
-  moved="$(git commit-tree 'main^{tree}' -p main -m 'landed elsewhere')"
-  git push -q origin "$moved:refs/heads/main"
-  out="$(describe check 2>&1)" || fail "a moved base warns, it does not fail: $out"
-  grep -qF 'warn: the base moved: origin/main has 1 commit(s) this change is not on' <<<"$out" || fail "origin moved: $out"
-  git remote remove origin
-  git update-ref refs/heads/main "$moved"
-  describe check 2>&1 | grep -qF 'warn: the base moved: main has 1 commit(s)' || fail "local trunk moved"
 }
 
 @test "title, body and commit print the text for git and the forges; with no description they say /validate" {
@@ -441,21 +231,6 @@ forge_never_runs() {
   ((status != 0)) || fail "--out took a command that prints no text"
 }
 
-@test "the staged tree comes from the index git uses, and an index it cannot read fails" {
-  described
-  local tree
-  tree="$(git write-tree)"
-  cp .git/index alternate
-  git rm -q --cached file.txt
-  (cd .. && GIT_INDEX_FILE=alternate "$ROOT/bin/bercail" describe check repo >/dev/null 2>&1) \
-    || fail "a relative GIT_INDEX_FILE is read from the repo: $(cd .. && GIT_INDEX_FILE=alternate "$ROOT/bin/bercail" describe check repo 2>&1)"
-  git read-tree "$tree"
-  chmod 000 .git/index
-  [[ -r .git/index ]] && skip "running as root: every file is readable"
-  describe check 2>&1 | grep -qF "cannot write the index's tree" || fail "an unreadable index: $(describe check 2>&1)"
-  chmod 600 .git/index
-}
-
 @test "provenance: the desk's recorded model, the reviewer only when given, the policy's form, never by hand" {
   local sessions="$XDG_STATE_HOME/bercail/desk-sessions"
   mkdir -p "$sessions"
@@ -490,178 +265,6 @@ committed_policy() {
   mkdir -p .bercail
   printf '%b' "$1" >.bercail/policy.toml
   git add -f .bercail/policy.toml && git commit -qm policy
-}
-
-@test "stakes: a staged path the policy's high_stakes names makes the change high-stakes, and stamp records it" {
-  committed_policy 'high_stakes = """\nlib/\ninstall.sh\n"""\n'
-  described
-  grep -qx 'stakes: low' .bercail/description.md && grep -qx 'review: optional' .bercail/description.md \
-    || fail "a path no glob names is low stakes: $(cat .bercail/description.md)"
-  mkdir -p lib && printf 'x\n' >lib/policy.sh
-  git add lib/policy.sh
-  evidence
-  describe stamp | grep -qx 'the change: 2 lines in 2 files, stakes high: lib/policy.sh; the person reviews it before it is committed or merged' \
-    || fail "stamp says: $(describe stamp)"
-  grep -qx 'stakes: high' .bercail/description.md && grep -qx 'review: required' .bercail/description.md \
-    || fail "frontmatter: $(cat .bercail/description.md)"
-}
-
-@test "stakes: under bercail's own policy, a change to CI's composite setup action is high-stakes, like a workflow" {
-  local path
-  mkdir -p .bercail && cp "$ROOT/.bercail/policy.toml" .bercail/policy.toml
-  git add -f .bercail/policy.toml && git commit -qm policy
-  for path in .github/actions/setup/action.yml .github/workflows/ci.yml; do
-    git reset -q
-    mkdir -p "${path%/*}" && printf 'x\n' >>"$path"
-    git add "$path"
-    describe check --json | jq -e --arg p "$path" '.change | .stakes == "high" and .high_stakes == [$p]' >/dev/null \
-      || fail "$path: $(describe check --json | jq -c .change)"
-  done
-}
-
-@test "stakes: an edit to the policy file, staged or not, makes the change high-stakes" {
-  committed_policy 'high_stakes = ["lib/"]\n'
-  mkdir -p lib && printf 'x\n' >lib/a.sh
-  git add lib/a.sh
-  printf 'high_stakes = []\n' >.bercail/policy.toml
-  describe check --json | jq -e '.change | .stakes == "high" and .high_stakes == [".bercail/policy.toml"] and .review == "required"' >/dev/null \
-    || fail "an unstaged edit lowered the stakes: $(describe check --json | jq -c .change)"
-  git add -f .bercail/policy.toml
-  describe check --json | jq -e '.change.high_stakes == [".bercail/policy.toml"]' >/dev/null \
-    || fail "a staged edit: $(describe check --json | jq -c .change)"
-}
-
-@test "stakes: once the change is committed, check measures it from the commit the stamp saw, never a made-up one" {
-  local before after
-  committed_policy 'integrate = "direct"\nhigh_stakes = ["file.txt"]\n'
-  described
-  before="$(describe check --json | jq -c .change)"
-  # A base: that is no ancestor of HEAD, here a commit of the index itself, is ignored.
-  sed -i "s/^base: .*/base: $(git commit-tree "$(git write-tree)" -p HEAD -m forged)/" .bercail/description.md
-  [[ "$(describe check --json | jq -c .change)" == "$before" ]] || fail "a forged base lowered the stakes: $(describe check --json | jq -c .change)"
-  describe stamp >/dev/null
-  git commit -qF <(describe commit --reviewed-by Simon) || fail "commit"
-  after="$(describe check --json | jq -c .change)"
-  [[ "$after" == "$before" ]] || fail "the committed change: $after, staged it was $before"
-  jq -e '.files == 1 and .lines == 1 and .stakes == "high"' <<<"$after" >/dev/null || fail "measured: $after"
-  describe commit 2>&1 | grep -qF 'pass --reviewed-by' || fail "the gate holds after the commit: $(describe commit 2>&1)"
-
-  printf 'integrate = "direct"\n' >.bercail/policy.toml
-  git add -f .bercail/policy.toml
-  change again
-  evidence
-  plain_body | description "file: add another line"
-  describe stamp >/dev/null
-  git commit -qF <(describe commit --reviewed-by Simon) || fail "commit the policy edit"
-  describe check --json | jq -e '.change.high_stakes == [".bercail/policy.toml"]' >/dev/null \
-    || fail "a committed policy edit lowered the stakes: $(describe check --json | jq -c .change)"
-}
-
-@test "stakes: a staged merge of the trunk is measured against the trunk, not as the trunk's own files, before and after its commit" {
-  local out staged later side
-  committed_policy 'high_stakes = ["lib/"]\n'
-  git checkout -qb feat
-  printf 'doc\n' >notes.md && git add notes.md && git commit -qm notes
-  # The trunk adds a high-stakes file and edits the policy, which the branch then merges.
-  git checkout -q main
-  mkdir -p lib && printf 'a\nb\n' >lib/a.sh
-  printf 'high_stakes = ["lib/"]\ndiff_budget = 500\n' >.bercail/policy.toml
-  git add lib && git add -f .bercail/policy.toml && git commit -qm 'trunk: lib'
-  git checkout -q feat
-  git merge -q --no-commit --no-ff main
-  printf 'more\n' >>notes.md && git add notes.md
-  evidence
-  plain_body | description "notes: add a line"
-  out="$(describe stamp)" || fail "stamp: $out"
-  [[ "$out" == *"the change: 2 lines in 1 file, stakes low, measured against main, the trunk side of this merge"* ]] || fail "stamp says: $out"
-  grep -qx "base: $(git rev-parse main)" .bercail/description.md || fail "the stamp's base: $(cat .bercail/description.md)"
-  staged="$(describe check --json | jq -c .change)"
-  jq -e '.files == 1 and .lines == 2 and .stakes == "low" and .high_stakes == [] and .against == "main"' <<<"$staged" >/dev/null \
-    || fail "the staged merge: $staged"
-  out="$(describe check 2>&1)" || fail "$out"
-  ! grep -q 'base moved' <<<"$out" || fail "the trunk's tip is merged in: $out"
-  # A stamp naming the branch's HEAD does not choose the range of a merge under way.
-  sed -i "s/^base: .*/base: $(git rev-parse HEAD)/" .bercail/description.md
-  [[ "$(describe check --json | jq -c .change)" == "$staged" ]] || fail "the stamp's base won: $(describe check --json | jq -c .change)"
-  describe stamp >/dev/null
-  git commit -qF <(describe commit) || fail "commit"
-  [[ "$(describe check --json | jq -c .change)" == "$staged" ]] || fail "the committed merge: $(describe check --json | jq -c .change)"
-  side="$(git rev-parse main)"
-  later="$(git commit-tree 'main^{tree}' -p main -m later)"
-  git update-ref refs/heads/main "$later"
-  out="$(describe check 2>&1)"
-  [[ "$out" == *'warn: the base moved: main has 1 commit(s)'* ]] || fail "the trunk moved past the merge: $out"
-  [[ "$out" == *"measured against ${side:0:12} on main,"* ]] || fail "the side is no longer main's tip: $out"
-}
-
-@test "stakes: against the trunk's side, the policy file still counts: one on disk the trunk lacks, ignored or not, and a mode change" {
-  git checkout -qb feat
-  git checkout -q main
-  printf 'x\n' >trunk.txt && git add trunk.txt && git commit -qm trunk
-  git checkout -q feat
-  git merge -q --no-commit --no-ff main
-  describe check --json | jq -e '.change | .against == "main" and .stakes == "low"' >/dev/null || fail "$(describe check --json | jq -c .change)"
-  mkdir -p .bercail && printf 'high_stakes = []\n' >.bercail/policy.toml
-  printf '.bercail/policy.toml\n' >>.git/info/exclude
-  describe check --json | jq -e '.change.high_stakes == [".bercail/policy.toml"]' >/dev/null \
-    || fail "an ignored policy on disk: $(describe check --json | jq -c .change)"
-  rm .bercail/policy.toml
-  git merge --abort
-  git checkout -q main
-  committed_policy 'high_stakes = []\n'
-  git checkout -q feat
-  git merge -q --no-commit --no-ff main
-  chmod +x .bercail/policy.toml && git add -f .bercail/policy.toml
-  describe check --json | jq -e '.change.high_stakes == [".bercail/policy.toml"]' >/dev/null \
-    || fail "a mode change: $(describe check --json | jq -c .change)"
-}
-
-@test "stakes: a merge of a local trunk ahead of origin's is measured from HEAD, so its unpushed commits count" {
-  committed_policy 'high_stakes = ["lib/"]\n'
-  git init -q --bare "$BATS_TEST_TMPDIR/origin.git"
-  git remote add origin "$BATS_TEST_TMPDIR/origin.git"
-  git push -q origin main
-  git fetch -q origin
-  git checkout -qb feat
-  git checkout -q main
-  mkdir -p lib && printf 'a\n' >lib/a.sh && git add lib && git commit -qm 'local only'
-  git checkout -q feat
-  git merge -q --no-commit --no-ff main
-  describe check --json | jq -e '.change | .against == null and .stakes == "high" and .high_stakes == ["lib/a.sh"]' >/dev/null \
-    || fail "the local trunk's commit was left out: $(describe check --json | jq -c .change)"
-}
-
-@test "stakes: review = always makes a low-stakes change wait for the person" {
-  mkdir -p "$XDG_CONFIG_HOME/bercail"
-  printf '[policy."%s"]\nreview = "always"\n' "$(pwd -P)" >"$XDG_CONFIG_HOME/bercail/config.toml"
-  change
-  describe check --json | jq -e '.change | .stakes == "low" and .review == "required"' >/dev/null \
-    || fail "review always: $(describe check --json | jq -c .change)"
-}
-
-@test "size: a change over the diff budget warns and never fails; lockfiles, generated and binary files are left out" {
-  local out
-  mkdir -p .bercail
-  printf 'diff_budget = 5\n' >.bercail/policy.toml
-  printf 'gen.js linguist-generated\n' >.gitattributes
-  seq 1 3 >notes.txt
-  seq 1 90 >package-lock.json
-  seq 1 90 >gen.js
-  printf '\0\1\2' >logo.bin
-  git add .gitattributes notes.txt package-lock.json gen.js logo.bin
-  evidence
-  plain_body | description "notes: add lines"
-  describe stamp >/dev/null
-  describe check --json | jq -e '.change | .lines == 4 and .files == 5 and .left_out == {files: 3, lines: 180} and .over_budget == false' >/dev/null \
-    || fail "counted: $(describe check --json | jq -c .change)"
-  [[ "$(describe check 2>&1)" != *"diff budget"* ]] || fail "4 lines warned: $(describe check 2>&1)"
-  seq 4 5 >>notes.txt
-  git add notes.txt
-  evidence
-  describe stamp >/dev/null
-  out="$(describe check 2>&1)" || fail "over the budget failed the check: $out"
-  grep -qx 'warn: the change is 6 lines added and removed, over the diff budget of 5 (lockfiles and generated files left out): split it, or say in the description why it is one change' <<<"$out" \
-    || fail "no size warning: $out"
 }
 
 @test "commit: a change the person reviews first needs --reviewed-by where the repo commits straight to main" {

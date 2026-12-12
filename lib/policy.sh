@@ -47,11 +47,16 @@ policy_trust_file() {
 }
 
 # sha256 of a file, or of stdin with no file, hex. macOS has shasum, not sha256sum.
+# Read from stdin either way: given a name with a backslash or a line break,
+# sha256sum writes a \ before the hash, and a trust kept with it matches no
+# reader that hashes the content alone.
 _policy_hash() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$@" | cut -d' ' -f1
+  if (($#)); then
+    _policy_hash <"$1"
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -d' ' -f1
   else
-    shasum -a 256 "$@" | cut -d' ' -f1
+    shasum -a 256 | cut -d' ' -f1
   fi
 }
 

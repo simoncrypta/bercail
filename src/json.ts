@@ -74,3 +74,30 @@ export const includesIn = (
     : Array.isArray(value) || typeof value === "string"
       ? Effect.succeed(value.includes(item))
       : Effect.fail(new JsonError({ message: refusal, kind: "TypeError" }));
+
+// jq -c's text of VALUE: DEL escaped in a string, a bigint as written.
+export const compact = (value: unknown): string => {
+  if (typeof value === "bigint") {
+    return String(value);
+  }
+  if (typeof value === "string") {
+    return JSON.stringify(value).replaceAll("\u007f", String.raw`\u007f`);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(compact).join(",")}]`;
+  }
+  if (typeof value === "object" && value !== null) {
+    return `{${Object.entries(value)
+      .map(([key, item]) => `${compact(key)}:${compact(item)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+};
+
+// A JSON object as jq takes one: neither an array nor null.
+export const isJsonObject = (value: unknown): value is Schema.JsonObject =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// The JSON in a file's text, or none where it is no JSON, as jq failing on it.
+export const jsonOf = (text: string): Effect.Effect<Schema.Json | undefined> =>
+  parseJson(text).pipe(Effect.orElseSucceed(() => undefined));

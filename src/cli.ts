@@ -1,6 +1,7 @@
 import { Command } from "effect/cli";
 import { configCommand } from "./commands/config.ts";
 import { deskCommand } from "./commands/desk.ts";
+import { describeCommand } from "./commands/describe.ts";
 import { doctor } from "./commands/doctor.ts";
 import { install } from "./commands/install.ts";
 import { jobCommand } from "./commands/job.ts";
@@ -19,6 +20,7 @@ export const bercail = Command.make("bercail").pipe(
     install,
     configCommand,
     deskCommand,
+    describeCommand,
     jobCommand,
     notifyCommand,
     routineCommand,

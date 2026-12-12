@@ -22,7 +22,9 @@ import {
 } from "../platform/posix/installSource.ts";
 import type { Catalog } from "../bstack.ts";
 import { catalog, known, releases, variant } from "../bstack.ts";
+import { octal, secretProblem, secretRows } from "../deskSecret.ts";
 import { at } from "../json.ts";
+import { entireCapture, physical, tilde } from "../repo.ts";
 import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
 
@@ -384,17 +386,9 @@ const readRow = (row: string) => {
   return [next(), next(), next(), row.slice(fields.next().value?.index ?? row.length).replace(/\t+$/, "")] as const;
 };
 
-// jq's @tsv escapes, which desk_secret_file's read -r keeps as written: a
-// scope or a file with a backslash in it is never the path the person wrote.
-const tsv = (field: string) => field.replaceAll(/[\\\t\n\r]/g, (c) => JSON.stringify(c).slice(1, -1));
-
 // dirname(1) of an absolute path: the last name and the slashes around it go,
 // where Node's keeps a doubled one.
 const parent = (file: string) => file.replace(/\/+[^/]*\/*$/, "") || "/";
-
-// stat -c %a: a file's permission bits in octal, private when they end in 00.
-const octal = (info: FileSystem.File.Info) => (info.mode & 0o7777).toString(8);
-const closed = (info: FileSystem.File.Info) => octal(info).endsWith("00");
 
 // What a while read -r loop reads: the lines a break ends, NULs dropped.
 const readLines = (stdout: string) =>
@@ -1174,50 +1168,8 @@ const sections = Effect.gen(function* () {
     );
   }).pipe(Effect.scoped);
 
-  // desk_secret_problem: why FILE cannot be a desk secret, the first reason
-  // that holds, or none. test -O is the effective user's, and a folder's mode
-  // its own, not the mode of what a link there names.
+  // test -O: the effective user's.
   const mine = (info: FileSystem.File.Info) => Option.getOrUndefined(info.uid) === host.uid;
-  const secretProblem = Effect.fn(function* (file: string) {
-    const dir = parent(file);
-    if (!file.startsWith("/")) {
-      return `${file} is not an absolute path`;
-    }
-    const info = yield* Effect.option(fs.lstat(file));
-    if (Option.isNone(info)) {
-      return `${file} does not exist`;
-    }
-    if (info.value.type !== "File") {
-      return `${file} is not a regular file`;
-    }
-    if (!mine(info.value)) {
-      return `${file} is not owned by you`;
-    }
-    if (!closed(info.value)) {
-      return `${file} is readable by others; chmod 600 it`;
-    }
-    const owner = yield* Effect.option(fs.stat(dir));
-    if (!Option.exists(owner, mine) || !Option.exists(yield* Effect.option(fs.lstat(dir)), closed)) {
-      return `${dir} is open to others; chmod 700 it`;
-    }
-    const git = yield* found("git");
-    const checkout =
-      git !== undefined &&
-      (yield* proc.run(git, ["-C", dir, "rev-parse"]).pipe(
-        Effect.map((result) => result.exitCode === 0),
-        Effect.orElseSucceed(() => false),
-      ));
-    if (checkout) {
-      return `${file} is inside a git checkout; move it outside every repo and worktree`;
-    }
-    if (!(info.value.size > 0)) {
-      return `${file} is empty`;
-    }
-    if (file.endsWith(".cred") && (yield* found("systemd-creds")) === undefined) {
-      return `${file} is a systemd credential and systemd-creds is not installed`;
-    }
-    return undefined;
-  });
 
   // doctor_desk_secrets: each [desk_secrets."<repo>"] of the config file bash
   // reads for it, BERCAIL_CONFIG's or XDG_CONFIG_HOME's. The repo's file must
@@ -1236,20 +1188,10 @@ const sections = Effect.gen(function* () {
     const tables = tomlRecords(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)).filter(
       (record) => record.section?.length === 2 && record.section[0] === "desk_secrets",
     );
-    const tilde = (path: string) => (path.startsWith("~/") ? `${paths.home}/${path.slice(2)}` : path);
-    // _git_backend_realpath: a folder's physical path, anything else as written.
-    const main = (path: string) =>
-      fs.stat(tilde(path)).pipe(
-        Effect.flatMap((info) => (info.type === "Directory" ? fs.realPath(tilde(path)) : Effect.succeed(tilde(path)))),
-        Effect.orElseSucceed(() => tilde(path)),
-      );
-    // desk_secret_file's rows, read into two names: an empty field is no field.
+    const main = (path: string) => physical(tilde(paths.home, path));
     const files: Array<{ readonly main: string; readonly file: string }> = [];
-    for (const record of tables) {
-      if ("value" in record && record.key === "op_service_account" && typeof record.value === "string") {
-        const [scope = "", file = ""] = [tsv(record.section[1] ?? ""), tsv(record.value)].filter(Boolean);
-        files.push({ main: yield* main(scope), file: tilde(file) });
-      }
+    for (const row of secretRows(tables)) {
+      files.push({ main: yield* main(row.scope), file: tilde(paths.home, row.file) });
     }
     const shim = `${paths.data}/pi/op-shim/op`;
     // jq -r's lines, each once: a line break in a name ends a scope.
@@ -1569,21 +1511,14 @@ const sections = Effect.gen(function* () {
     const top = toplevel.out;
     yield* log("");
     yield* log(`Entire (${top}):`);
-    // git_backend_entire_capture: settings.local.json's enabled, when it says
-    // either, has the last word. No jq, or settings it cannot read, is off too.
-    const off = log("  ok  off here (enabled: false)");
+    // git_backend_entire_capture; with no jq, bash's reads nothing, so off too.
     const jq = yield* found("jq");
-    if (jq === undefined) {
-      return yield* off;
+    if (jq === undefined || !(yield* entireCapture(top))) {
+      return yield* log("  ok  off here (enabled: false)");
     }
     const read = (...args: ReadonlyArray<string>) => jqOn(jq, args);
     const [own, local] = [`${top}/.entire/settings.json`, `${top}/.entire/settings.local.json`] as const;
     const files = (yield* regular(local)) ? [own, local] : [own];
-    const last = files.length > 1 ? (yield* read("-r", '.enabled | select(type == "boolean")', local)).out : "";
-    const enabled = last === "" ? yield* read("-r", ".enabled != false", own) : { ok: true, out: last };
-    if (!enabled.ok || enabled.out !== "true") {
-      return yield* off;
-    }
     const cli = yield* found("entire");
     if (cli === undefined) {
       return yield* log(

@@ -8,6 +8,8 @@ setup() {
   load test_helper
   isolate
   need git jq
+  # The fixtures stamp their descriptions with the compiled describe stamp.
+  need_compiled
   set -o pipefail
   export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/gitconfig" GIT_CONFIG_NOSYSTEM=1
   git config --global user.name test

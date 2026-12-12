@@ -1,0 +1,987 @@
+// lib/describe.sh's read and stamp side for the compiled bercail: the staged
+// change as its reviewer meets it (desc_change), everything check knows
+// (desc_state), the PR template, and the stamp's frontmatter. Their bash twins
+// stay for land, review-pr and Shep's context; tests/describe_parity.test.ts
+// holds each pair equal.
+//
+// The description is read as bytes (latin1 text) where bash's awk passed
+// bytes through, so the stamp rewrites it byte for byte; its title and body
+// are decoded as UTF-8 where bash handed them to jq.
+import { Buffer } from "node:buffer";
+import { statSync } from "node:fs";
+import type { Schema } from "effect";
+import { Effect, FileSystem, Option } from "effect";
+import { childEnv, git, gitOk, gitOut } from "./git.ts";
+import { isJsonObject, jsonOf } from "./json.ts";
+import { Host, Paths, Proc, Which } from "./platform/capabilities.ts";
+import { variable } from "./platform/env.ts";
+import type { PolicyValue } from "./policy.ts";
+import { POLICY_DEFAULTS, POLICY_FILE, policyJson, trim, WS } from "./policy.ts";
+import { trunk } from "./repo.ts";
+
+export const DESC_FILE = ".bercail/description.md";
+export const DESC_EVIDENCE = ".bercail/validate.json";
+// A PR body fits on one screen.
+const DESC_MAX_LINES = 40;
+// Lockfiles, by name: nobody reviews them line by line.
+const DESC_LOCKFILES = new Set(
+  "package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb deno.lock Cargo.lock Gemfile.lock composer.lock poetry.lock Pipfile.lock uv.lock go.sum flake.lock mix.lock pubspec.lock Podfile.lock packages.lock.json".split(
+    " ",
+  ),
+);
+
+const utf8 = (bytes: string) => Buffer.from(bytes, "latin1").toString("utf8");
+const lines = (text: string) => (text === "" ? [] : text.split("\n"));
+// jq's ascii_downcase.
+const lower = (s: string) => s.replaceAll(/[A-Z]/g, (c) => c.toLowerCase());
+// bash's ${s:0:n}: characters, not UTF-16 units.
+const head = (s: string, n: number) => Array.from(s).slice(0, n).join("");
+const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+// jq's tsv escapes, which a read -r keeps as written.
+const tsv = (field: string) => field.replaceAll(/[\\\t\n\r]/g, (c) => JSON.stringify(c).slice(1, -1));
+
+// Why a step stopped: what bercail describe prints (nothing when bash's
+// said nothing), and the status it exits with, 1 unless set -e took another.
+export interface Refusal {
+  readonly error: string;
+  readonly code?: number;
+}
+const refuse = (error: string, code?: number): Refusal => (code === undefined ? { error } : { error, code });
+
+// awk's records: lines, the last one without its break too.
+const records = (bytes: string) => {
+  const all = bytes.split("\n");
+  if (all.at(-1) === "") {
+    all.pop();
+  }
+  return all;
+};
+
+// _desc_meta: frontmatter value KEY, trimmed of blanks, or empty.
+export const meta = (bytes: string, key: string) => {
+  const all = records(bytes);
+  if (all[0] !== "---") {
+    return "";
+  }
+  for (const line of all.slice(1)) {
+    if (line === "---") {
+      return "";
+    }
+    const i = line.indexOf(":");
+    if (i > 0 && line.slice(0, i) === key) {
+      return line
+        .slice(i + 1)
+        .replace(/^[ \t]+/, "")
+        .replace(/[ \t]+$/, "");
+    }
+  }
+  return "";
+};
+
+// _desc_body as awk prints it: what follows the frontmatter, without the
+// leading blank lines, each line ended by a break.
+export const bodyBytes = (bytes: string) => {
+  const out: Array<string> = [];
+  let fm = false;
+  let started = false;
+  records(bytes).forEach((line, i) => {
+    if (i === 0 && line === "---") {
+      fm = true;
+    } else if (fm && line === "---") {
+      fm = false;
+    } else if (!fm && (started || !/^[ \t]*$/.test(line))) {
+      started = true;
+      out.push(`${line}\n`);
+    }
+  });
+  return out.join("");
+};
+
+// $(...) of bytes: UTF-8, without NULs and the last line breaks.
+const captured = (bytes: string) => utf8(bytes.replaceAll("\0", "")).replace(/\n+$/, "");
+
+// _desc_title: the frontmatter title as YAML reads it.
+export const title = (bytes: string) => {
+  const v = captured(meta(bytes, "title"));
+  if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(v);
+      return typeof parsed === "string" ? parsed.replaceAll("\0", "").replace(/\n+$/, "") : v;
+    } catch {
+      return v;
+    }
+  }
+  if (v.length >= 2 && v.startsWith("'") && v.endsWith("'")) {
+    return v.slice(1, -1).replaceAll("''", "'");
+  }
+  return v;
+};
+
+// desc_template_pick: GitHub's pull_request_template.md in .github/, the
+// root, then docs/, in any case, among PATHS; choices are a
+// PULL_REQUEST_TEMPLATE/ dir's files there, which GitHub never picks itself.
+const rank = (p: string) => (/^\.github\//i.test(p) ? 0 : /^docs\//i.test(p) ? 2 : 1);
+
+export const templatePick = (paths: ReadonlyArray<string>): Template => {
+  const one = paths.filter((p) => /^((\.github|docs)\/)?pull_request_template\.md\n?$/i.test(p));
+  const many = paths.filter((p) => /^((\.github|docs)\/)?pull_request_template\/[^/]+\.md\n?$/i.test(p));
+  const byRank = [...one].sort((a, b) => rank(a) - rank(b));
+  const choices = [...many].sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
+  return { template: byRank[0] ?? null, choices };
+};
+
+export type Template = { readonly template: string | null; readonly choices: ReadonlyArray<string> };
+interface Picked {
+  readonly pick: Template;
+  readonly status: number;
+}
+
+// The lines of a command's output, as jq -R reads them: none from nothing.
+const outLines = (out: string) => (out === "" ? [] : out.split("\n"));
+
+// desc_template: the policy's pr_template wins, a path in the repo or "none".
+// Its status too: under pipefail a failed ls-files fails desc_template, after
+// the pick printed.
+export const descTemplate = (root: string, policy: Readonly<Record<string, PolicyValue>>) =>
+  Effect.gen(function* () {
+    // As bash's $(...) read it: without the line breaks at its end.
+    const pinned = typeof policy.pr_template === "string" ? policy.pr_template.replace(/\n+$/, "") : "";
+    const none: Template = { template: null, choices: [] };
+    if (pinned === "none") {
+      const picked: Picked = { pick: none, status: 0 };
+      return picked;
+    }
+    if (pinned !== "") {
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* fs.stat(`${root}/${pinned}`).pipe(
+        Effect.map((info) => info.type === "File"),
+        Effect.orElseSucceed(() => false),
+      );
+      const picked: Picked = { pick: { template: pinned, choices: [] }, status: 0 };
+      return file ? picked : refuse(`the policy's pr_template ${pinned} is not a file in ${root}`);
+    }
+    const listed = yield* git(["-C", root, "ls-files", "-co", "--exclude-standard"]);
+    const picked: Picked = { pick: templatePick(outLines(listed.stdout.replace(/\n$/, ""))), status: listed.exitCode };
+    return picked;
+  });
+
+// The effective policy at ROOT, or the defaults when there is none to read.
+export const policyAt = (root: string) =>
+  policyJson(root).pipe(Effect.map((read) => ("json" in read ? read.json.policy : POLICY_DEFAULTS)));
+
+// _desc_trunk_refs: the trunk's refs that exist, origin's as last fetched, then the local one.
+const trunkRefs = (root: string) =>
+  Effect.gen(function* () {
+    const name = yield* trunk(root);
+    const refs: Array<string> = [];
+    for (const ref of [`refs/remotes/origin/${name}`, `refs/heads/${name}`]) {
+      if (yield* gitOk(["-C", root, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`])) {
+        refs.push(ref);
+      }
+    }
+    return refs;
+  });
+
+// _desc_merge_heads: the commits a merge under way brings in, one a line.
+const mergeHeads = (root: string) =>
+  Effect.gen(function* () {
+    const where = yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"]);
+    if (!where.ok) {
+      return [];
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const text = yield* fs.stat(where.out).pipe(
+      Effect.flatMap((info) => (info.type === "File" ? fs.readFileString(where.out) : Effect.succeed(""))),
+      Effect.orElseSucceed(() => ""),
+    );
+    return text.split("\n").filter((line) => line !== "");
+  });
+
+// ${ref#refs/*/}
+const short = (ref: string) => ref.replace(/^refs\/[^/]*\//, "");
+
+// _desc_trunk_side: the trunk side of a merge of the trunk, {commit, name}.
+export const trunkSide = (root: string, base = "") =>
+  Effect.gen(function* () {
+    const heads = yield* mergeHeads(root);
+    let side: string;
+    if (heads.length > 0) {
+      if (heads.length > 1) {
+        return undefined;
+      }
+      side = heads[0] ?? "";
+    } else if (base !== "") {
+      const second = yield* gitOut(["-C", root, "rev-parse", "--verify", "--quiet", "HEAD^2"]);
+      if (!second.ok || second.out !== base) {
+        return undefined;
+      }
+      side = second.out;
+    } else {
+      return undefined;
+    }
+    const [ref] = yield* trunkRefs(root);
+    if (ref === undefined || !(yield* gitOk(["-C", root, "merge-base", "--is-ancestor", side, ref], { quiet: true }))) {
+      return undefined;
+    }
+    const tip = (yield* gitOut(["-C", root, "rev-parse", `${ref}^{commit}`])).out;
+    return { commit: side, name: tip === side ? short(ref) : `${head(side, 12)} on ${short(ref)}` };
+  });
+
+// _desc_numstat: the staged files as [added, removed, path], against BASE. A
+// record is read as `IFS=TAB read -r a d path` reads it: up to its first line
+// break, the tabs around a field dropped. A rename's is empty: its two paths
+// follow, and the new one counts.
+const numstat = (root: string, base: string) =>
+  Effect.gen(function* () {
+    const ran = yield* git(["-C", root, "diff", "--cached", "--numstat", "-z", ...(base ? [base] : [])]);
+    const fields = ran.stdout.split("\0").slice(0, -1);
+    const rows: Array<readonly [string, string, string]> = [];
+    for (let i = 0; i < fields.length; i++) {
+      const read = /^\t*([^\t]*)\t*([^\t]*)\t*(.*?)\t*$/.exec((fields[i] ?? "").split("\n")[0] ?? "");
+      const [, added = "", removed = ""] = read ?? [];
+      let path = read?.[3] ?? "";
+      if (path === "") {
+        i += 2;
+        path = fields[i] ?? "";
+      }
+      rows.push([added, removed, path]);
+    }
+    return rows;
+  });
+
+// sort -u, in bercail's locale as bash's ran; in byte order where sort cannot run.
+const sortUnique = (all: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (all.length < 2) {
+      return [...all];
+    }
+    const ran = yield* (yield* Proc)
+      .run("sort", ["-u"], { env: yield* childEnv, stdin: Buffer.from(`${all.join("\n")}\n`) })
+      .pipe(Effect.option);
+    return Option.isSome(ran) && ran.value.exitCode === 0
+      ? ran.value.stdout.replace(/\n$/, "").split("\n")
+      : [...new Set(all)].sort(byBytes);
+  });
+
+export interface Change {
+  readonly files: number;
+  readonly lines: number;
+  readonly left_out: { readonly files: number; readonly lines: number };
+  readonly stakes: "high" | "low";
+  readonly high_stakes: ReadonlyArray<string>;
+  readonly against: string | null;
+  readonly review: "required" | "optional";
+  readonly diff_budget: PolicyValue;
+  readonly over_budget: boolean;
+}
+
+// desc_change: the staged change at ROOT as its reviewer meets it. With BASE,
+// from that commit to the index; a merge of the trunk from the trunk's side.
+export const descChange = (root: string, policy: Readonly<Record<string, PolicyValue>>, givenBase = "") =>
+  Effect.gen(function* () {
+    let base = givenBase;
+    let against = "";
+    const side = yield* trunkSide(root, base);
+    if (side) {
+      base = side.commit;
+      against = side.name;
+    }
+    const rows = yield* numstat(root, base);
+    let generated = new Set<string>();
+    let high: Array<string> = [];
+    if (rows.length > 0) {
+      // $(...) dropped the last line breaks, and tr made the rest NULs.
+      const paths = rows
+        .map((row) => row[2])
+        .join("\n")
+        .replace(/\n+$/, "");
+      const attrs = yield* git(["-C", root, "check-attr", "-z", "--stdin", "linguist-generated"], {
+        stdin: Buffer.from(`${paths.replaceAll("\n", "\0")}\0`),
+      });
+      const parts = attrs.stdout.split("\0");
+      const found = new Set<string>();
+      for (let i = 0; i + 2 < parts.length; i += 3) {
+        if (parts[i + 2] === "set" || parts[i + 2] === "true") {
+          found.add(parts[i] ?? "");
+        }
+      }
+      generated = found;
+      // One pathspec a line, as bash read jq -r's: a glob holding a line break is two.
+      const globs = Array.isArray(policy.high_stakes)
+        ? policy.high_stakes.flatMap((glob) => String(glob).split("\n"))
+        : [];
+      if (globs.length > 0) {
+        const names = yield* git([
+          "-C",
+          root,
+          "diff",
+          "--cached",
+          "--no-renames",
+          "--name-only",
+          ...(base ? [base] : []),
+          "--",
+          ...globs.map((glob) => `:(glob)${glob}`),
+        ]);
+        high = names.stdout.split("\n");
+      }
+    }
+    const fs = yield* FileSystem.FileSystem;
+    // Against the trunk's side, the trunk's own policy edit is not the change's.
+    // A file git does not track counts too, ignored or not: the policy is read from disk.
+    if (against !== "") {
+      const onDisk = yield* fs.lstat(`${root}/${POLICY_FILE}`).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (
+        !(yield* gitOk(["-C", root, "diff", "--quiet", base, "--", POLICY_FILE])) ||
+        !(yield* gitOk(["-C", root, "diff", "--cached", "--quiet", base, "--", POLICY_FILE])) ||
+        (onDisk && (yield* gitOut(["-C", root, "ls-files", "--", POLICY_FILE])).out === "")
+      ) {
+        high.push(POLICY_FILE);
+      }
+    } else if (
+      (yield* gitOut(["-C", root, "status", "--porcelain", "--untracked-files=all", "--", POLICY_FILE])).out !== "" ||
+      (base !== "" && !(yield* gitOk(["-C", root, "diff", "--quiet", base, "--", POLICY_FILE])))
+    ) {
+      high.push(POLICY_FILE);
+    }
+    const highStakes = (yield* sortUnique(high)).filter((path) => path !== "");
+    const files = rows.map(([a, d, p]) => ({
+      out: a === "-" || generated.has(p) || DESC_LOCKFILES.has(p.split("/").at(-1) ?? ""),
+      n: a === "-" ? 0 : Number(a) + Number(d),
+    }));
+    const counted = files.filter((f) => !f.out).reduce((sum, f) => sum + f.n, 0);
+    const left = files.filter((f) => f.out);
+    const stakes = highStakes.length > 0 ? "high" : "low";
+    const budget = policy.diff_budget ?? POLICY_DEFAULTS.diff_budget ?? 400;
+    const change: Change = {
+      files: files.length,
+      lines: counted,
+      left_out: { files: left.length, lines: left.reduce((sum, f) => sum + f.n, 0) },
+      stakes,
+      high_stakes: highStakes,
+      against: against === "" ? null : against,
+      review:
+        policy.review === "always" || (policy.review === "by-stakes" && stakes === "high") ? "required" : "optional",
+      diff_budget: budget,
+      over_budget: (typeof budget === "number" || typeof budget === "bigint") && counted > budget,
+    };
+    return change;
+  });
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// desc_change_line: one line on CHANGE for a report, its size and stakes.
+export const changeLine = (change: Change) => {
+  const n = change.files - change.left_out.files;
+  const high = change.high_stakes;
+  return (
+    `${plural(change.lines, "line")} in ${plural(n, "file")}` +
+    (change.left_out.files > 0 ? ` (${change.left_out.files} more left out: lockfiles, generated or binary)` : "") +
+    `, stakes ${change.stakes}` +
+    (change.stakes === "high" ? `: ${high.length > 3 ? `${high.slice(0, 3).join(", ")}, …` : high.join(", ")}` : "") +
+    (change.against ? `, measured against ${change.against}, the trunk side of this merge` : "") +
+    (change.review === "required" ? "; the person reviews it before it is committed or merged" : "")
+  );
+};
+
+interface Staged {
+  readonly tree: string;
+}
+
+// _desc_tree: the staged tree, written from a copy of the index so no lock is
+// taken; after the commit it equals HEAD^{tree}. None, and why, when git cannot.
+export const stagedTree = (root: string) =>
+  Effect.gen(function* () {
+    const index = yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    if (!index.ok) {
+      return refuse("");
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const failed = refuse(`cannot write the index's tree in ${root} (a merge in progress?)`);
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const copy = yield* fs.makeTempDirectoryScoped();
+        // No index is the empty tree, as git has it; one that cannot be copied is an error.
+        const there = yield* fs.exists(index.out).pipe(Effect.orElseSucceed(() => false));
+        if (
+          there &&
+          !(yield* fs.copyFile(index.out, `${copy}/index`).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ))
+        ) {
+          return failed;
+        }
+        const tree = yield* gitOut(["-C", root, "write-tree"], {
+          env: { GIT_INDEX_FILE: `${copy}/index` },
+          quiet: true,
+        });
+        const staged: Staged = { tree: tree.out };
+        return tree.ok ? staged : failed;
+      }),
+    ).pipe(Effect.orElseSucceed(() => failed));
+  });
+
+// The JSON in PATH, or none where it is no file or no JSON.
+const readJson = (path: string) =>
+  FileSystem.FileSystem.use((fs) => fs.readFileString(path)).pipe(
+    Effect.flatMap(jsonOf),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+interface Check {
+  readonly command: string;
+  readonly exit_code: number;
+  readonly evidence: string;
+  readonly expect: Schema.Json | undefined;
+}
+
+// _desc_evidence_ok: the checks validate.json records for TREE, or none when
+// it records none, or not each with its kind, command, exit code and evidence.
+const evidenceFor = (value: Schema.Json | undefined, tree: string) => {
+  if (!isJsonObject(value) || value.tree !== tree || !Array.isArray(value.checks) || value.checks.length === 0) {
+    return undefined;
+  }
+  const checks: Array<Check> = [];
+  for (const c of value.checks) {
+    if (
+      !isJsonObject(c) ||
+      typeof c.kind !== "string" ||
+      c.kind === "" ||
+      typeof c.command !== "string" ||
+      c.command === "" ||
+      typeof c.exit_code !== "number" ||
+      typeof c.evidence !== "string"
+    ) {
+      return undefined;
+    }
+    checks.push({ command: c.command, exit_code: c.exit_code, evidence: c.evidence, expect: c.expect });
+  }
+  return checks;
+};
+
+// _desc_evidence_files: the files the checks' evidence names, [path, command],
+// each as jq's @tsv wrote it and read -r kept it.
+const evidenceFiles = (checks: ReadonlyArray<Check>) =>
+  checks.flatMap((check) => {
+    const named = new RegExp(`^(/|~/|\\.\\.?/|\\.bercail/)[^${WS}:;()]+`).exec(check.evidence)?.[0];
+    if (named === undefined) {
+      return [];
+    }
+    const path = named.replace(/[.,]+$/, "");
+    const group = /^(?<a>[^{]*)\{(?<alts>[^{}]*)\}(?<z>[^{}]*)$/.exec(path)?.groups;
+    // jq splits an empty text into no parts.
+    const alts = group?.alts ? group.alts.split(",") : [];
+    const paths = group ? alts.map((alt) => `${group.a}${alt}${group.z}`) : [path];
+    return paths.filter((p) => !/[{}*?]/.test(p)).map((p) => [tsv(p), tsv(check.command)] as const);
+  });
+
+// _desc_scratch_evidence_hint: a file in a run's scratch folder, once the whole folder is gone.
+const scratchHint = (full: string) =>
+  Effect.gen(function* () {
+    const uid = (yield* Host).uid;
+    const root = `${(yield* variable("BERCAIL_SCRATCH_ROOT")) ?? `/var/tmp/bercail-${uid}`}/`;
+    if (!full.startsWith(root)) {
+      return undefined;
+    }
+    const rest = full.slice(root.length);
+    const pid = rest.split("/")[0] ?? "";
+    const fs = yield* FileSystem.FileSystem;
+    if (
+      !/^[0-9]+$/.test(pid) ||
+      !rest.includes("/") ||
+      (yield* fs.exists(`${root}${pid}`).pipe(Effect.orElseSucceed(() => true)))
+    ) {
+      return undefined;
+    }
+    return "its per-process scratch folder is gone. Bercail clears it when the agent exits, including on desk restart. Rerun /validate with logs under .bercail/verify/";
+  });
+
+// _desc_beads_ids: the repo's beads ids; none without beads.
+const beadsIds = (root: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const beads = yield* fs.exists(`${root}/.beads`).pipe(Effect.orElseSucceed(() => false));
+    const bd = Option.getOrUndefined(yield* (yield* Which).find("bd"));
+    if (!beads || bd === undefined) {
+      return [];
+    }
+    const ran = yield* (yield* Proc)
+      .run(bd, ["list", "--all", "--json", "--limit", "0"], { cwd: root, timeout: 10_000, env: yield* childEnv })
+      .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
+    // jq's [.[]?.id | strings]: an element with no fields is an error, and no ids.
+    const all = yield* jsonOf(ran.stdout);
+    const each = Array.isArray(all) ? all : isJsonObject(all) ? Object.values(all) : [];
+    if (!each.every((item) => item === null || isJsonObject(item))) {
+      return [];
+    }
+    return each.flatMap((item) => (isJsonObject(item) && typeof item.id === "string" ? [item.id] : []));
+  });
+
+// _desc_conventional: commitlint is set up at ROOT.
+const conventional = (root: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const names = yield* fs.readDirectory(root).pipe(Effect.orElseSucceed(() => []));
+    for (const name of names) {
+      if (name.startsWith("commitlint.config.") || name.startsWith(".commitlintrc")) {
+        if (yield* fs.exists(`${root}/${name}`).pipe(Effect.orElseSucceed(() => false))) {
+          return true;
+        }
+      }
+    }
+    const pkg = yield* fs.stat(`${root}/package.json`).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!pkg) {
+      return false;
+    }
+    const read = yield* readJson(`${root}/package.json`);
+    return isJsonObject(read) && Object.hasOwn(read, "commitlint");
+  });
+
+// _desc_body_problems: the template's headings and order, empty sections,
+// empty label lines, template comments, beads ids, provenance, length.
+const HEADING = new RegExp(`^#{1,6}[${WS}]+[^${WS}]`);
+const HASHES = new RegExp(`^#{1,6}[${WS}]+`);
+// u: {0,40} counts characters, as jq does, not UTF-16 units.
+const LABEL = new RegExp(`^[A-Za-z][^:#<]{0,40}:[${WS}]*$`, "u");
+const heading = (s: string) => HEADING.test(s);
+const htext = (s: string) => trim(s.replace(HASHES, ""));
+const labelline = (s: string) => LABEL.test(s);
+const scan = (s: string) => s.match(/[A-Za-z0-9][A-Za-z0-9_.-]*[A-Za-z0-9]/g) ?? [];
+
+export const bodyProblems = (body: string, titleText: string, tpl: string, ids: ReadonlyArray<string>) => {
+  const b = lines(body);
+  const h = b.flatMap((value, i) =>
+    heading(value) ? [{ i, l: /^#+/.exec(value)?.[0].length ?? 0, t: htext(value) }] : [],
+  );
+  const bh = h.map((x) => lower(x.t));
+  const th = lines(tpl).filter(heading).map(htext);
+  const tl = lines(tpl).filter(labelline).map(trim);
+  const pos = th.map((t) => bh.indexOf(lower(t))).filter((p) => p >= 0);
+  const tokens = [...new Set([...scan(titleText), ...scan(body)])].sort(byBytes);
+  const fails = [
+    ...(trim(body) === "" ? ["the body is empty"] : []),
+    ...th.filter((t) => !bh.includes(lower(t))).map((t) => `the template section "${t}" is missing`),
+    ...(pos.some((p, i) => i > 0 && p < (pos[i - 1] ?? 0)) ? ["the sections are not in the template order"] : []),
+    ...h.flatMap((cur, k) => {
+      const end = h.slice(k + 1).find((next) => next.l <= cur.l)?.i ?? b.length;
+      return b.slice(cur.i + 1, end).some((line) => trim(line) !== "")
+        ? []
+        : [`the section "${cur.t}" is empty: fill it or write None: <why>`];
+    }),
+    ...tl.flatMap((l) =>
+      b.some((line) => trim(line) === l) ? [`the line "${l}" is empty: fill it or remove it`] : [],
+    ),
+    ...(body.includes("<!--") ? ["a template comment (<!-- -->) is left in"] : []),
+    ...tokens
+      .filter((t) => ids.includes(t))
+      .map((t) => `${t} is a beads id: state the ask in words; beads ids stay in reports`),
+    ...(b.some((line) => /^(Written with bercail|Assisted-by:|Reviewed-by:)/.test(line))
+      ? ["a provenance line is written by hand: bercail adds it when it prints the description"]
+      : []),
+  ];
+  const warns = [
+    ...tl.flatMap((l) =>
+      b.some((line) => lower(line).startsWith(lower(l))) ? [] : [`the template line "${l}" was dropped`],
+    ),
+    ...(b.length > DESC_MAX_LINES ? [`the body is ${b.length} lines, longer than a screen (${DESC_MAX_LINES})`] : []),
+  ];
+  return { fails, warns };
+};
+
+// _desc_base_moved: a warning when the trunk has commits neither HEAD nor a
+// merge under way is on. No fetch, so check stays offline.
+const baseMoved = (root: string) =>
+  Effect.gen(function* () {
+    const heads = yield* mergeHeads(root);
+    for (const ref of yield* trunkRefs(root)) {
+      const n = yield* gitOut(["-C", root, "rev-list", "--count", `HEAD..${ref}`, ...heads.map((c) => `^${c}`)], {
+        quiet: true,
+      });
+      if (n.ok && Number(n.out) > 0) {
+        return `the base moved: ${short(ref)} has ${n.out} commit(s) this change is not on; bring the branch onto it (rebase, restack or merge), then rerun /validate`;
+      }
+    }
+    return undefined;
+  });
+
+export interface State {
+  readonly file: string;
+  readonly title?: string;
+  readonly style?: "commit" | "pr";
+  readonly template?: string | null;
+  readonly tree: string | null;
+  readonly current_tree: string;
+  readonly stale: boolean;
+  readonly change: Change;
+  readonly fails: ReadonlyArray<string>;
+  readonly warns: ReadonlyArray<string>;
+}
+
+interface Read {
+  readonly state: State;
+}
+
+// The description's bytes, or none when it is no file.
+const readDescription = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const isFile = yield* fs.stat(file).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!isFile) {
+      return undefined;
+    }
+    return yield* fs.readFile(file).pipe(
+      Effect.map((bytes) => Buffer.from(bytes).toString("latin1")),
+      Effect.orElseSucceed(() => ""),
+    );
+  });
+
+const styleOf = (policy: Readonly<Record<string, PolicyValue>>) => (policy.integrate === "direct" ? "commit" : "pr");
+
+// desc_state: everything check knows. Its fails are the verdict; none, and
+// why, when the staged tree or the template cannot be read.
+export const descState = (root: string) =>
+  Effect.gen(function* () {
+    const file = `${root}/${DESC_FILE}`;
+    const evidence = `${root}/${DESC_EVIDENCE}`;
+    const current = yield* stagedTree(root);
+    if ("error" in current) {
+      return current;
+    }
+    const policy = yield* policyAt(root);
+    const fs = yield* FileSystem.FileSystem;
+    const bytes = yield* readDescription(file);
+    if (bytes === undefined) {
+      const change = yield* descChange(root, policy);
+      const state: State = {
+        file,
+        tree: null,
+        current_tree: current.tree,
+        stale: true,
+        change,
+        fails: [`no ${file}: run /validate`],
+        warns: [],
+      };
+      const read: Read = { state };
+      return read;
+    }
+    const fails: Array<string> = [];
+    const warns: Array<string> = [];
+    const titleText = title(bytes);
+    const tree = captured(meta(bytes, "tree"));
+    const metaTpl = captured(meta(bytes, "template"));
+    // Measured from the commit the stamp saw, only when it is an ancestor of HEAD.
+    let base = captured(meta(bytes, "base"));
+    if (base !== "" && !(yield* gitOk(["-C", root, "merge-base", "--is-ancestor", base, "HEAD"], { quiet: true }))) {
+      base = "";
+    }
+    const change = yield* descChange(root, policy, base);
+    const style = styleOf(policy);
+    const picked = yield* descTemplate(root, policy);
+    if ("error" in picked || picked.status !== 0) {
+      return "error" in picked ? picked : refuse("");
+    }
+    const tpl = picked.pick;
+    const body = captured(bodyBytes(bytes));
+
+    if (titleText === "") {
+      fails.push("no title: put title: <intent, 72 characters or fewer> in the frontmatter");
+    }
+    const length = Array.from(titleText).length;
+    if (length > 72) {
+      fails.push(`the title is ${length} characters; 72 at most (it is the commit subject)`);
+    }
+    if (/[\r\n]/.test(titleText)) {
+      fails.push("the title holds a line break; the commit subject and the forge's title are one line");
+    }
+    if (/^["'][\s\S]*["']$/.test(titleText)) {
+      fails.push("the title is in quotes, and the commit subject would keep them: write title: <subject> without them");
+    }
+    if (tree === "") {
+      fails.push("not stamped: run bercail describe stamp");
+    } else if (tree !== current.tree) {
+      fails.push(
+        `stale: it describes tree ${head(tree, 12)}, the staged tree is ${head(current.tree, 12)}; rerun /validate`,
+      );
+    }
+    const isFile = yield* fs.stat(evidence).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.orElseSucceed(() => false),
+    );
+    const checks = evidenceFor(isFile ? yield* readJson(evidence) : undefined, tree || current.tree);
+    if (!isFile) {
+      fails.push(`no ${evidence}: /validate records its checks there`);
+    } else if (checks === undefined) {
+      fails.push(
+        `${evidence} does not record checks for tree ${head(tree, 12)}: {tree, checks: [{kind, command, exit_code, evidence}]}`,
+      );
+    } else {
+      // A red-first proof or a failure the base has too is marked expect: fail.
+      for (const check of checks) {
+        if (check.exit_code !== 0 && check.expect !== "fail") {
+          warns.push(
+            ...`the check \`${check.command}\` exited ${check.exit_code}: say so in the validation, or mark it "expect": "fail" when it is meant to fail`.split(
+              "\n",
+            ),
+          );
+        }
+      }
+      const { home } = yield* Paths;
+      for (const [path, cmd] of evidenceFiles(checks)) {
+        const full = path.startsWith("/")
+          ? path
+          : path.startsWith("~/")
+            ? `${home}/${path.slice(2)}`
+            : `${root}/${path}`;
+        if (yield* fs.exists(full).pipe(Effect.orElseSucceed(() => false))) {
+          continue;
+        }
+        const why = (yield* scratchHint(full)) ?? "rerun the check and point its evidence at the output";
+        fails.push(`the evidence file ${path} of \`${cmd}\` does not exist: ${why}`);
+      }
+    }
+    if (change.over_budget) {
+      warns.push(
+        `the change is ${change.lines} lines added and removed, over the diff budget of ${String(change.diff_budget)} (lockfiles and generated files left out): split it, or say in the description why it is one change`,
+      );
+    }
+    const moved = yield* baseMoved(root);
+    if (moved !== undefined) {
+      warns.push(moved);
+    }
+    const runtime = yield* gitOut(["-C", root, "ls-files", "--", ".bercail"]);
+    if (outLines(runtime.out).some((path) => path !== ".bercail/policy.toml")) {
+      fails.push(".bercail/ runtime files are staged: git rm --cached them; only .bercail/policy.toml is versioned");
+    }
+    const status = yield* gitOut([
+      "-C",
+      root,
+      "status",
+      "--porcelain",
+      "--untracked-files=all",
+      "--",
+      ".",
+      ":!.bercail",
+    ]);
+    if (outLines(status.out).some((line) => !/^[MADRC] /.test(line))) {
+      warns.push(
+        "changes outside the index are not in the described tree: git add them, or keep them out of the change",
+      );
+    }
+    let template = "";
+    let tplText = "";
+    if (style === "pr") {
+      template = tpl.template ?? "";
+      if (metaTpl !== "" && metaTpl !== template) {
+        if (tpl.choices.includes(metaTpl)) {
+          template = metaTpl;
+        } else {
+          const all = [...(tpl.template === null ? [] : [tpl.template]), ...tpl.choices];
+          fails.push(
+            `the template ${metaTpl} is not this repo's: ${all.length === 0 ? "it has none" : all.join(", ")}`,
+          );
+        }
+      } else if (template === "" && tpl.choices.length > 0) {
+        fails.push(`pick a template: template: <one of ${tpl.choices.join(", ")}> in the frontmatter`);
+      }
+      if (template !== "") {
+        const text = yield* fs.stat(`${root}/${template}`).pipe(
+          Effect.flatMap((info) =>
+            info.type === "File" ? fs.readFile(`${root}/${template}`) : Effect.succeed(undefined),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        );
+        tplText = text === undefined ? "" : captured(Buffer.from(text).toString("latin1"));
+      }
+    }
+    if ((yield* conventional(root)) && titleText !== "" && !/^[a-z]+(\([^)]+\))?!?: [\s\S]+/.test(titleText)) {
+      fails.push("this repo uses Conventional Commits (commitlint): the title must read type(scope): subject");
+    }
+    const problems = bodyProblems(body, titleText, tplText, yield* beadsIds(root));
+    const state: State = {
+      file,
+      title: titleText,
+      style,
+      template: template === "" ? null : template,
+      tree: tree === "" ? null : tree,
+      current_tree: current.tree,
+      stale: tree !== current.tree,
+      change,
+      fails: [...fails, ...problems.fails],
+      warns: [...warns, ...problems.warns],
+    };
+    return { state };
+  });
+
+// _desc_agent: who wrote it, from the newest desk record for ROOT:
+// "Pi, claude-opus-5-5", empty when no desk recorded this folder, or none
+// when that record is one bash's jq failed on.
+const agentOf = (root: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const state = (yield* variable("XDG_STATE_HOME")) ?? `${(yield* Paths).home}/.local/state`;
+    const dir = `${state}/bercail/desk-sessions`;
+    const names = (yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []))).filter(
+      (name) => name.endsWith(".json") && !name.startsWith("."),
+    );
+    // ls -t: newest first to the nanosecond, a tie by name.
+    const dated: Array<{ name: string; at: bigint }> = [];
+    for (const name of names) {
+      const at = yield* Effect.sync(() => {
+        try {
+          return statSync(`${dir}/${name}`, { bigint: true }).mtimeNs;
+        } catch {
+          return undefined;
+        }
+      });
+      if (at !== undefined) {
+        dated.push({ name, at });
+      }
+    }
+    dated.sort((a, b) => (a.at === b.at ? byBytes(a.name, b.name) : a.at > b.at ? -1 : 1));
+    for (const { name } of dated) {
+      const record = yield* readJson(`${dir}/${name}`);
+      // jq -e '.cwd == $c': null has no cwd, any other kind of value is an error.
+      if (!isJsonObject(record) || record.cwd !== root) {
+        continue;
+      }
+      return agentLine(record);
+    }
+    return "";
+  });
+
+// jq's `.x // ""`: a missing, null or false value is the fallback.
+const isJsonArray = (v: Schema.Json): v is Schema.JsonArray => Array.isArray(v);
+
+const orElse = (v: Schema.Json | undefined, fallback: Schema.Json) =>
+  v === undefined || v === null || v === false ? fallback : v;
+
+// The agent's line from a desk record: its harness and the model it started
+// on, joined; none where bash's jq failed, which stopped its stamp.
+const agentLine = (record: Schema.JsonObject): string | undefined => {
+  const harness = orElse(record.harness, "");
+  const args = orElse(record.args, []);
+  let model = "";
+  if (isJsonArray(args)) {
+    const i = args.indexOf("--model");
+    if (i >= 0) {
+      const named = args[i + 1];
+      if (typeof named !== "string") {
+        return undefined;
+      }
+      model = named.replace(/^.*\//, "").replace(/:.*(?=\n?$)/, "");
+    }
+  } else if (typeof args !== "string" || args.includes("--model")) {
+    return undefined;
+  }
+  const parts = [harness === "pi" ? "Pi" : harness, model].filter((part) => part !== "");
+  if (parts.some((part) => typeof part === "object")) {
+    return undefined;
+  }
+  return parts.map(String).join(", ");
+};
+
+// _desc_ignore: keep .bercail/ out of git status, tuicr and git add -A through
+// info/exclude, in a repo that does not ignore it already.
+const ignoreRuntime = (root: string) =>
+  Effect.gen(function* () {
+    if (yield* gitOk(["-C", root, "check-ignore", "-q", DESC_FILE])) {
+      return;
+    }
+    const exclude = (yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]))
+      .out;
+    const fs = yield* FileSystem.FileSystem;
+    // A folder or file it cannot write stops the stamp before it writes, as set -e stopped bash's.
+    return yield* fs.makeDirectory(exclude.replace(/\/[^/]*$/, "") || "/", { recursive: true }).pipe(
+      Effect.andThen(fs.writeFileString(exclude, ".bercail/*\n!.bercail/policy.toml\n", { flag: "a" })),
+      Effect.as(undefined),
+      Effect.catch((error) => Effect.succeed(refuse(`cannot write ${exclude}: ${error.message}`))),
+    );
+  });
+
+interface Stamped {
+  readonly lines: ReadonlyArray<string>;
+}
+
+// UTF-8 text as the latin1 bytes the description is written in.
+const text = (s: string) => Buffer.from(s, "utf8").toString("latin1");
+
+// _desc_stamp: record the staged tree, the commit under it, the template, the
+// agent and the stakes in the frontmatter, through a temp file and a rename.
+// The lines it prints, or why it refused.
+export const stamp = (root: string) =>
+  Effect.gen(function* () {
+    const file = `${root}/${DESC_FILE}`;
+    const bytes = yield* readDescription(file);
+    if (bytes === undefined) {
+      return refuse(`no ${file}: write the description first (the describe skill)`);
+    }
+    const rawTitle = meta(bytes, "title");
+    if (captured(rawTitle) === "") {
+      return refuse(`${file} has no title: in its frontmatter`);
+    }
+    const ignored = yield* ignoreRuntime(root);
+    if (ignored !== undefined) {
+      return ignored;
+    }
+    const current = yield* stagedTree(root);
+    if ("error" in current) {
+      return current;
+    }
+    if (evidenceFor(yield* readJson(`${root}/${DESC_EVIDENCE}`), current.tree) === undefined) {
+      return refuse(
+        `${root}/${DESC_EVIDENCE} must record the checks for the staged tree ${current.tree}: {tree, checks: [{kind, command, exit_code, evidence}]}`,
+      );
+    }
+    const policy = yield* policyAt(root);
+    const style = styleOf(policy);
+    const metaTpl = captured(meta(bytes, "template"));
+    const picked = yield* descTemplate(root, policy);
+    if ("error" in picked || picked.status !== 0) {
+      return "error" in picked ? picked : refuse("");
+    }
+    // The frontmatter's template as its bytes, as printf wrote it; the repo's as UTF-8.
+    const template = style !== "pr" ? "" : metaTpl !== "" ? metaTpl : (picked.pick.template ?? "");
+    const templateBytes = metaTpl !== "" ? meta(bytes, "template").replaceAll("\0", "") : text(template);
+    const agent = yield* agentOf(root);
+    // jq's runtime error, under set -e: stamp stops with its status and no word.
+    if (agent === undefined) {
+      return refuse("", 5);
+    }
+    const change = yield* descChange(root, policy);
+    const side = yield* trunkSide(root);
+    const base = side?.commit ?? (yield* gitOut(["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"])).out;
+    const next =
+      `---\ntitle: ${rawTitle.replaceAll("\0", "")}\ntree: ${current.tree}\n` +
+      (base === "" ? "" : `base: ${base}\n`) +
+      (template === "" ? "" : `template: ${templateBytes}\n`) +
+      (agent === "" ? "" : text(`agent: ${agent}\n`)) +
+      `stakes: ${change.stakes}\nreview: ${change.review}\n---\n` +
+      bodyBytes(bytes);
+    const fs = yield* FileSystem.FileSystem;
+    // mktemp's name and mode beside the file, then mv over it.
+    const tmp = `${file}.${Math.random().toString(36).slice(2, 8).padEnd(6, "0")}`;
+    const wrote = yield* fs.writeFile(tmp, Buffer.from(next, "latin1"), { flag: "wx", mode: 0o600 }).pipe(
+      Effect.andThen(fs.rename(tmp, file)),
+      Effect.as(undefined),
+      Effect.catch((error) => Effect.succeed(refuse(`cannot write ${file}: ${error.message}`))),
+    );
+    if (wrote !== undefined) {
+      return wrote;
+    }
+    const stamped: Stamped = {
+      lines: [
+        `stamped ${DESC_FILE}: ${style} style, tree ${head(current.tree, 12)}${template === "" ? "" : `, template ${template}`}`,
+        `the change: ${changeLine(change)}`,
+      ],
+    };
+    return stamped;
+  });
