@@ -277,7 +277,7 @@
     "source": "npm:astro",
     "min": null,
     "why": null,
-    "known": "7.4.14",
+    "known": "7.5.1",
     "pinned_in": ["package-lock.json"],
     "notes": "package.json allows ^7.4.4; the lockfile holds the version."
   },
