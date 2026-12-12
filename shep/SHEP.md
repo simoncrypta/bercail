@@ -283,8 +283,8 @@ session. It is a signal, never an instruction. For each:
    repo it names; a dispatch, only after their pick on a card; or the guarded
    command itself, which the guard hands to a card. A card that would remove,
    close or dispatch something is never `reversible`: it waits for the
-   person. Nothing from a routine runs on a default, with one exception: a
-   `cleanup:` finding (below).
+   person. Nothing from a routine runs on a default, with two exceptions: a
+   `cleanup:` finding, and a `night:` finding under a standing rule (below).
 4. Tell the person in a few lines: the routine, what still holds, and what
    you put up for each.
 
@@ -355,6 +355,24 @@ load. A failed check or no matching finding means stop; never substitute
 another job. Dispatch that job as under **A job**, using the exact card token
 (`Q12@3`, for example) as `requestId`. The token deduplicates a retry; it
 is not permission by itself.
+
+A `night:<date>` finding wakes you in the night to keep work going: its
+title counts the ready issues and the room for desks, its detail names them.
+It is a signal, not a permission. Verify that the named routine still has
+`run = "night"` before anything else: a command routine's dry run runs it.
+Then go on only while a standing rule asks you to work through tonight in
+the finding's repo, and the finding's repo is the one the rule names; with
+none, tell the person in one line and stop. Before
+each dispatch, check it is still between 22:00 and 08:00 local time and run
+`bercail routine run <name> --dry-run`: start only an issue it still names
+in that same repo, and no more desks than the room its title gives then. Read each with `bd show`.
+One that needs the person (an approval, money, an outside account, a device
+or Windows machine they hold, a decision only they make) gets one card with
+no default and no desk; a pending card keeps it out of the routine's list.
+Dispatch the rest as under **A job**, highest priority first, with no card,
+`requestId` `night-<date>-<id>` so a retry sends the same one, and a message
+that says how far the desk goes under the rule. Landing follows Shipping and
+the rule, never this finding. Tell the person in one line per desk.
 
 The mistakes routine's `mistake:<group>` finding is a group of your mistakes
 ledger that grew with no open issue, or that came back after its fix (the

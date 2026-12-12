@@ -52,7 +52,8 @@ routine_builtins() {
 
 # Each [routine.<name>] in config.toml, a JSON line each in file order:
 # {name, run, command, at, every, errors}. errors says what is wrong, in words.
-# run = "issues" adds {repo, label, source, source_command}, with their defaults.
+# run = "issues" adds {repo, label, source, source_command}, with their defaults;
+# run = "night" adds {repo}.
 # The compiled bercail reads them the same way (src/routines.ts): a change here
 # goes there too, with its row in tests/routines.test.ts.
 routine_entries() {
@@ -75,9 +76,12 @@ routine_entries() {
            elif $v.command | argv | not
            then "command must be a list of strings, like [\"~/bin/check\", \"--json\"]"
            else empty end),
+          (if $v.run | IN("issues", "night") then
+             if $v | has("repo") and ($v.repo | type != "string" or . == "")
+             then "repo must be a path, like \"~/Work/bercail\"" else empty end
+           elif $v | has("repo") then "repo is read only with run = \"issues\" or \"night\""
+           else empty end),
           (if $v.run == "issues" then
-             (if $v | has("repo") and ($v.repo | type != "string" or . == "")
-              then "repo must be a path, like \"~/Work/bercail\"" else empty end),
              (if $v | has("label") and ($v.label | type != "string" or . == "")
               then "label must be a label, like \"routine\"" else empty end),
              (if $v | given("source"; "beads") | IN("beads", "command") | not
@@ -91,7 +95,7 @@ routine_entries() {
               elif $v | has("source_command") then "source_command is read only with source = \"command\""
               else empty end)
            else
-             ("repo", "label", "source", "source_command") as $k
+             ("label", "source", "source_command") as $k
              | select($v | has($k)) | "\($k) is read only with run = \"issues\""
            end),
           (if $v | has("at") and has("every") then "at and every are both set"
@@ -106,6 +110,7 @@ routine_entries() {
       + if $v.run == "issues" then
           $v | {repo: given("repo"; "~/Work/bercail"), label: given("label"; "routine"), source: given("source"; "beads"),
                 source_command}
+        elif $v.run == "night" then $v | {repo: given("repo"; "~/Work/bercail")}
         else {} end'
 }
 
@@ -607,7 +612,7 @@ routine_run() {
     error="timed out after ${limit}s"
   elif (($(wc -c <"$out") > ROUTINE_OUTPUT_MAX)); then
     error="output over 64 KB"
-  elif ((rc == 75)) && [[ ! -s "$out" && -s "$err" && $(jq -r .run <<<"$entry") == issues ]]; then
+  elif ((rc == 75)) && [[ ! -s "$out" && -s "$err" && $(jq -r .run <<<"$entry") =~ ^(issues|night)$ ]]; then
     # No selection was made: keep the previous offer's hash, but meet this slot.
     load="$(tail -n 1 "$err" | cut -c1-300)" findings=""
   elif ((rc != 0)); then

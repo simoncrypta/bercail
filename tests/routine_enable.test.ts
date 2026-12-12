@@ -159,6 +159,12 @@ posixOnly("enable issues runs it every 4h, and disable keeps an entry whose sour
   expect(read()).toBe(`${own}every = "4h"\n`);
 });
 
+posixOnly("enable night runs it every hour, its window being the routine's own", async () => {
+  write("");
+  await fromTerminal("enable", "night");
+  expect(read()).toBe('[routine.night]\nrun = "night"\nevery = "1h"\n');
+});
+
 posixOnly(
   "with no terminal and no card, enable and disable print the diff and write nothing, as from an agent's shell",
   async () => {

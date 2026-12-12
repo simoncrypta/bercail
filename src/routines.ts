@@ -7,7 +7,7 @@ import type { TomlRecord, TomlValue } from "./platform/toml.ts";
 
 // lib/routine/*.sh, the built-ins a routine's run may name, as routine_builtins
 // lists them. tests/routines.test.ts fails when the two lists differ.
-export const ROUTINE_BUILTINS = ["cleanup", "deps", "entire-dispatch", "issues", "mistakes", "rules"];
+export const ROUTINE_BUILTINS = ["cleanup", "deps", "entire-dispatch", "issues", "mistakes", "night", "rules"];
 
 // A key's value. null is jq's `.value // .raw` on a false, which has no raw,
 // and a key the routine does not write.
@@ -21,7 +21,7 @@ export interface RoutineEntry {
   readonly at: Field;
   readonly every: Field;
   readonly errors: ReadonlyArray<string>;
-  // Only with run = "issues", and with their defaults.
+  // Only with run = "issues", and with their defaults; repo with run = "night" too.
   readonly repo?: Field;
   readonly label?: Field;
   readonly source?: Field;
@@ -46,6 +46,7 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
   const given = (key: string, fallback: string) => (has(key) ? at(key) : fallback);
   const [run, command, source, every] = [at("run"), at("command"), given("source", "beads"), at("every")];
   const issues = run === "issues";
+  const night = run === "night";
 
   const runs = () => {
     if (has("run") && has("command")) {
@@ -75,14 +76,19 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
     }
     return has("source_command") ? ['source_command is read only with source = "command"'] : [];
   };
+  const repo = () => {
+    if (!has("repo")) {
+      return [];
+    }
+    if (issues || night) {
+      return isText(at("repo")) ? [] : ['repo must be a path, like "~/Work/bercail"'];
+    }
+    return ['repo is read only with run = "issues" or "night"'];
+  };
   const issueKeys = () =>
     issues
-      ? [
-          ...(has("repo") && !isText(at("repo")) ? ['repo must be a path, like "~/Work/bercail"'] : []),
-          ...(has("label") && !isText(at("label")) ? ['label must be a label, like "routine"'] : []),
-          ...issueSource(),
-        ]
-      : ["repo", "label", "source", "source_command"].flatMap((key) =>
+      ? [...(has("label") && !isText(at("label")) ? ['label must be a label, like "routine"'] : []), ...issueSource()]
+      : ["label", "source", "source_command"].flatMap((key) =>
           has(key) ? [`${key} is read only with run = "issues"`] : [],
         );
   const schedule = () => {
@@ -110,18 +116,19 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
     at: at("at"),
     every,
     errors: NAME.test(name)
-      ? [...runs(), ...issueKeys(), ...schedule()]
+      ? [...runs(), ...repo(), ...issueKeys(), ...schedule()]
       : ["a name is letters, digits, - and _, at most 64 of them"],
   };
-  return issues
-    ? {
-        ...read,
-        repo: given("repo", "~/Work/bercail"),
-        label: given("label", "routine"),
-        source,
-        source_command: at("source_command"),
-      }
-    : read;
+  if (issues) {
+    return {
+      ...read,
+      repo: given("repo", "~/Work/bercail"),
+      label: given("label", "routine"),
+      source,
+      source_command: at("source_command"),
+    };
+  }
+  return night ? { ...read, repo: given("repo", "~/Work/bercail") } : read;
 };
 
 // routine_entries: each [routine.<name>] of config.toml, in the order the file

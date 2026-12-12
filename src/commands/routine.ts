@@ -23,7 +23,10 @@ const BUILTIN_AT = new Map([
   ["mistakes", "Mon 08:00"],
   ["rules", "12:30"],
 ]);
-const BUILTIN_EVERY = new Map([["issues", "4h"]]);
+const BUILTIN_EVERY = new Map([
+  ["issues", "4h"],
+  ["night", "1h"],
+]);
 
 // _routine_label: the name as config.toml writes it.
 const label = (name: string) => (/^[A-Za-z0-9_-]+$/.test(name) ? name : json(name));

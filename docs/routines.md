@@ -1,6 +1,6 @@
 # routines
 
-A routine is a query that runs outside Shep's session. It reads something, prints what it found, and only what is new or changed counts. A run that found something new or changed sends Shep one event, and Shep decides what each finding becomes. This page covers the runner, its state and its locks, the event, [the scheduler](#the-scheduler) that runs each routine when it is due, the built-in [cleanup](#the-cleanup-routine), [deps](#the-deps-routine), [entire-dispatch](#the-entire-dispatch-routine), [issues](#the-issues-routine), [mistakes](#the-mistakes-routine) and [rules](#the-rules-routine) routines, and [the Routines panel](#the-routines-panel) in Shep's view. `bercail routine run` runs one now, and `--dry-run` prints what a run would find, without keeping it. The plan is bercail-2qig.
+A routine is a query that runs outside Shep's session. It reads something, prints what it found, and only what is new or changed counts. A run that found something new or changed sends Shep one event, and Shep decides what each finding becomes. This page covers the runner, its state and its locks, the event, [the scheduler](#the-scheduler) that runs each routine when it is due, the built-in [cleanup](#the-cleanup-routine), [deps](#the-deps-routine), [entire-dispatch](#the-entire-dispatch-routine), [issues](#the-issues-routine), [mistakes](#the-mistakes-routine), [night](#the-night-routine) and [rules](#the-rules-routine) routines, and [the Routines panel](#the-routines-panel) in Shep's view. `bercail routine run` runs one now, and `--dry-run` prints what a run would find, without keeping it. The plan is bercail-2qig.
 
 ## Declare one
 
@@ -28,7 +28,7 @@ at = "12:30"
 - Each has one of `at = "HH:MM"` (a daily local slot), `at = "Mon HH:MM"` (a weekly one; `Mon` to `Sun`), or `every = "<n>h"` or `"<n>d"` (at least `1h`).
 - A name is letters, digits, `-` and `_`, at most 64 of them.
 
-`bercail routine enable <name>` declares a built-in at the schedule this page gives it (cleanup `07:30`, deps `08:00`, entire-dispatch `08:00`, issues every `4h`, mistakes `Mon 08:00`, rules `12:30`), or keeps the one it has; `--at <when>` sets it, in place of an `every` too, and a routine that ran already keeps the next due time it has. `bercail routine disable <name>` takes a built-in's entry out of `config.toml`; its state stays, paused or not, for the next `enable`. It refuses your own command routine or command issue source, which only its entry holds: pause it, or remove it by hand. Each prints the lines it changed, and takes `--dry-run`. Shep's goes to a [guard card](shep.md#guard-asks) that shows them; anything else writes only from your terminal, as [`bercail config set`](config.md) does.
+`bercail routine enable <name>` declares a built-in at the schedule this page gives it (cleanup `07:30`, deps `08:00`, entire-dispatch `08:00`, issues every `4h`, mistakes `Mon 08:00`, night every `1h`, rules `12:30`), or keeps the one it has; `--at <when>` sets it, in place of an `every` too, and a routine that ran already keeps the next due time it has. `bercail routine disable <name>` takes a built-in's entry out of `config.toml`; its state stays, paused or not, for the next `enable`. It refuses your own command routine or command issue source, which only its entry holds: pause it, or remove it by hand. Each prints the lines it changed, and takes `--dry-run`. Shep's goes to a [guard card](shep.md#guard-asks) that shows them; anything else writes only from your terminal, as [`bercail config set`](config.md) does.
 
 `bercail doctor` names a bad entry, such as `invalid  routine nowhen: no at or every`, and a key nothing reads. Neither counts as a failure. `bercail routine list` names a bad entry too, and `bercail routine run` refuses one.
 
@@ -68,7 +68,7 @@ A run comes to one of these outcomes, as in the [statechart](../tests/statechart
 
 - **Skipped (paused):** the routine was paused when the run had taken its locks. Its query does not run.
 - **Skipped (overlap):** another run of it holds its lock.
-- **Skipped (load):** 2 routines are already running, or the [issues routine](#the-issues-routine) found no room for another desk.
+- **Skipped (load):** 2 routines are already running, or the [issues](#the-issues-routine) or [night](#the-night-routine) routine found no room for another desk.
 - **Skipped (done):** a scheduled run's slot is no longer the routine's next due: a run met it already, by hand too.
 - **Skipped (early):** the clock went back after the tick chose the slot, and the run's own clock says it is not due yet. The slot stays due.
 - **Skipped (tried):** another run of the slot ran its query under 15 minutes ago and could not write its state; see [the scheduler](#the-scheduler).
@@ -210,6 +210,31 @@ source_command = ["~/bin/ready-issues", "--json"]
 ```
 
 The script runs in the repo. It must filter for **ready items carrying `BERCAIL_ROUTINE_LABEL`** and print one JSON object per line, for example `{"id":"app-7","title":"Document the importer","priority":1,"url":"https://example.org/issues/7","created":"2026-11-20T08:00:00Z"}`. Return no rows for no matches, nonzero for a failed lookup. Use IDs that Shep can bind to jobs in that checkout; a URL alone is not a dispatch target. As with a command routine, your script runs even on `--dry-run`: use a read-only query.
+
+## The night routine
+
+`run = "night"` keeps work going while you sleep: from 22:00 to 08:00 local time it wakes Shep when its repo has ready work and room for a desk, and Shep starts desks under your standing night rule, with no card per issue. `bercail routine enable night` declares it to run every hour:
+
+```toml
+[routine.night]
+run = "night"
+every = "1h"
+repo = "~/Work/bercail"   # the default
+```
+
+An `every` routine runs an hour after its last start, not on the hour, so the first wake of a night comes within the hour after 22:00. Outside the night a run reads nothing and is quiet.
+
+In the night it only reads: `hc`'s desks, the test slots, the memory free, the repo's review queue, `bd ready`, the handoff records and the question ledger. It skips for load, sending no event, while two desks are working, a test run waits for a slot, the review queue is over its `review_budget`, or the memory free (Linux's MemAvailable) is under 4 GiB, as [dispatch's Low memory](shep.md#dispatch) reads it.
+
+It names every ready issue (any label), highest priority first, then the oldest, and leaves out:
+
+- an issue not open, or one a dispatch already recorded its task on.
+- an epic, or an issue whose title starts with `Plan`: those are yours to split, and wait for you on the board.
+- one with a live desk or a handoff record in the repo, as the issues routine reads them.
+- one with a card still pending on it, of any kind: once Shep asks you about an issue, it waits for your answer.
+- one you declined on a routine's card: **Skip this issue**, or **Not now** under 7 days old.
+
+A run with any left prints one finding, keyed `night:<date>` by the evening the night started, such as `night:2026-12-12` until 08:00 on the 13th. Its title gives the count, the hour and the room, `3 ready issues at 23:00, room for 1 desk`, where the room is two desks less those working. Its detail names the first 10 by id, priority and title, and counts the rest. The hour in the title makes each hour's finding changed, so every hour with work and room sends Shep one event, even when the list is the same; a second run in the same hour is quiet unless the list or the room changed. Whether an issue needs you (an approval, money, an outside account, a Windows machine) is not something beads records, so Shep reads each issue before it starts a desk, and asks you a card for one that does ([SHEP.md](../shep/SHEP.md#routine-events)). The routine starts nothing and merges nothing.
 
 ## The mistakes routine
 

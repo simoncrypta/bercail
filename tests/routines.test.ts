@@ -135,6 +135,14 @@ const PARITY: ReadonlyArray<readonly [string, string]> = [
       routine("raw", issues, hourly, "repo = ~/Work/x", "label = todo"),
   ],
   [
+    "night: its repo's default, a repo as written or of the wrong type, and the issues keys it does not read",
+    routine("defaults", 'run = "night"', hourly) +
+      routine("written", 'run = "night"', hourly, 'repo = "~/Work/x"') +
+      routine("typed", 'run = "night"', hourly, "repo = 1") +
+      routine("empty", 'run = "night"', hourly, 'repo = ""') +
+      routine("issues", 'run = "night"', hourly, 'label = "x"', 'source = "beads"', 'source_command = ["x"]'),
+  ],
+  [
     "the issues keys on another routine, named in jq's order whatever the file's",
     routine("built-in", deps, hourly, 'source_command = ["x"]', 'source = "command"', 'label = "x"', 'repo = "x"') +
       routine("command", 'command = ["x"]', hourly, "label = false", 'source = "beads"') +
