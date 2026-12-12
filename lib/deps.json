@@ -268,9 +268,9 @@
     "source": "npm:wrangler",
     "min": "4.163.0",
     "why": "cf builds the Worker with it (cf migrate's Wrangler bundler); cf build and cf deploy refuse an older one.",
-    "known": "4.172.1",
+    "known": "4.173.1",
     "pinned_in": ["site/package-lock.json"],
-    "notes": "Only cf runs it now: site/package.json allows ^4.163.0, and site/package-lock.json holds the version. cf supports the latest wrangler only, so take each release. site/wrangler.config.ts, which wrangler marks experimental, holds its one build setting. Moving the Worker to the Cloudflare Vite plugin 2.0 would drop it."
+    "notes": "Only cf runs it now: site/package.json allows ^4.163.0, and site/package-lock.json holds the version. cf supports the latest wrangler only, so take each release. site/wrangler.config.ts, which wrangler marks experimental, holds its one build setting. Moving the Worker to the Cloudflare Vite plugin 2.0 would drop it. cf's @cloudflare/runtime-types pins an exact miniflare and workerd too: when its pins differ from wrangler's, update it with wrangler."
   },
   {
     "name": "astro",
