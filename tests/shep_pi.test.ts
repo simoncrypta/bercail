@@ -381,6 +381,7 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
       on: (name: string, fn: any) => {
         handlers[name] = fn;
       },
+      events: { on: (name: string, fn: any) => (handlers[name] = fn) },
       sendMessage: send,
     } as any);
     runtimes.push(handlers);
@@ -982,6 +983,19 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
       question: { token: "Q4@2", prompt: "Which first?", topic: "plan" },
       summary: null,
       ...extra,
+    });
+
+    test("a rollover holds settled and timed deliveries until cancellation", async () => {
+      header();
+      await start();
+      handlers["shep:rollover"]?.(true);
+      await arrive("a.json", ev());
+      await handlers.agent_settled({}, ctx);
+      expect(send).not.toHaveBeenCalled();
+      expect(stamped("a.json")).toBeUndefined();
+      handlers["shep:rollover"]?.(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(send).toHaveBeenCalledTimes(1);
     });
 
     test("two events a second apart while busy arrive as one message after agent_settled, and both get receipts", async () => {

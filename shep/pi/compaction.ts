@@ -227,16 +227,25 @@ export default function (pi: ExtensionAPI) {
   let asked = false;
   let broken = false;
   let skipped = false;
+  let closed = false;
+  pi.on("session_shutdown", () => {
+    closed = true;
+  });
 
   // Starts /shep-rollover once Pi is idle (a threshold check can come mid-run).
   const rollSoon = (ctx: any) => {
     asked = true;
     const started = Date.now();
     const tick = () => {
+      if (closed) return;
       if (!ctx.isIdle() && Date.now() - started < 600000) return void setTimeout(tick, 250);
       try {
+        // Pi can queue this command before the inbox's agent_settled handler.
+        // Hold deliveries now so no deferred turn outlives the old session.
+        pi.events.emit("shep:rollover", true);
         pi.sendUserMessage("/shep-rollover", { expandPromptTemplates: true });
       } catch (e) {
+        pi.events.emit("shep:rollover", false);
         broken = true;
         log(`rollover failed, compaction resumes: ${message(e)}`);
       }
@@ -271,32 +280,42 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("shep-rollover", {
     description: "Start a fresh Shep session seeded with the job board and the standing rules",
     handler: async (_args, ctx) => {
-      await ctx.waitForIdle();
-      const previous = ctx.sessionManager.getSessionFile() ?? "";
-      let board: string;
-      let questions: string;
+      pi.events.emit("shep:rollover", true);
       try {
-        board = await deps.board();
-        questions = deps.questions();
+        await ctx.waitForIdle();
+        if (closed) return;
+        const previous = ctx.sessionManager.getSessionFile() ?? "";
+        const board = await deps.board();
+        if (closed) return;
+        // A user turn may have started while the board was being fetched.
+        await ctx.waitForIdle();
+        if (closed) return;
+        const text = seed({
+          board,
+          rules: deps.rules(),
+          questions: deps.questions(),
+          previous,
+          at: new Date().toISOString(),
+        });
+        const result = await ctx.newSession({
+          parentSession: previous || undefined,
+          setup: async (sm) => {
+            sm.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: Date.now() });
+          },
+        });
+        if (!result.cancelled) {
+          log(`rolled over from ${previous}`);
+          return;
+        }
+        broken = true;
+        log("rollover cancelled, compaction resumes");
       } catch (e) {
+        if (closed) return;
         broken = true;
         log(`rollover failed, compaction resumes: ${message(e)}`);
         ctx.ui.notify(`Shep rollover failed: ${message(e)}`, "error");
-        return;
       }
-      const text = seed({ board, rules: deps.rules(), questions, previous, at: new Date().toISOString() });
-      const result = await ctx.newSession({
-        parentSession: previous || undefined,
-        setup: async (sm) => {
-          sm.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: Date.now() });
-        },
-      });
-      if (result.cancelled) {
-        broken = true;
-        log("rollover cancelled, compaction resumes");
-      } else {
-        log(`rolled over from ${previous}`);
-      }
+      if (!closed) pi.events.emit("shep:rollover", false);
     },
   });
 

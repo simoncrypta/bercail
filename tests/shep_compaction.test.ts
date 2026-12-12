@@ -240,6 +240,7 @@ function fakePi() {
   return {
     handlers,
     commands,
+    events: { emit: vi.fn() },
     sent,
     on: (name: string, fn: (...args: any[]) => any) => {
       handlers[name] = fn;
@@ -420,6 +421,29 @@ describe("registration, the log, and the rollover switch, through the default ex
     pi.handlers.agent_end!({}, idle({}, "2020-01-01T12:00:00"));
     await tick();
     expect(pi.sent).toHaveLength(1);
+  });
+
+  test("the inbox is held before Pi can queue a rollover ahead of a settled inbox turn", async () => {
+    const pi = shep("1");
+    const send = vi.spyOn(pi, "sendUserMessage");
+    pi.handlers.agent_end!({}, idle({}, "2020-01-01T12:00:00"));
+    await vi.waitFor(() => expect(send).toHaveBeenCalled());
+    expect(pi.events.emit).toHaveBeenCalledWith("shep:rollover", true);
+    expect(pi.events.emit).toHaveBeenCalledBefore(send);
+  });
+
+  test("shutdown retires a scheduled rollover before it can read the old context", () => {
+    vi.useFakeTimers();
+    try {
+      const pi = shep("1");
+      const isIdle = vi.fn(() => true);
+      pi.handlers.agent_end!({}, { ...idle({}, "2020-01-01T12:00:00"), isIdle });
+      pi.handlers.session_shutdown?.({});
+      vi.runAllTimers();
+      expect(isIdle).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("no rollover while Pi is busy; it starts once Pi is idle", async () => {

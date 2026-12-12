@@ -217,7 +217,6 @@ async function body(dir: string): Promise<void> {
   // Past compact_at, Pi compacts on its own, with Shep's summary.
   await shep.type("big");
   await waitFor("the big reply", () => replies(session).some((r) => r.startsWith("Shep big:")), { timeout: 60 });
-  await shep.type("next");
   if (await waitFor("a threshold compaction", () => compactions(session).length === 2, { timeout: 90 })) {
     c = compactions(session)[1]!;
     if (c.details?.reason !== "threshold" || !(c.summary ?? "").includes("- live-1: Live job"))
@@ -225,6 +224,8 @@ async function body(dir: string): Promise<void> {
     else if ((c.tokensBefore ?? 0) <= COMPACT_AT) fail(`compacted under compact_at: tokensBefore ${c.tokensBefore}`);
     else pass(`past compact_at (${c.tokensBefore} > ${COMPACT_AT} tokens) Pi compacts with Shep's summary`);
   }
+  // Pi can discard input while automatic compaction is still running.
+  await shep.type("next");
   await answered("next", 90);
   await shep.stop(10);
 

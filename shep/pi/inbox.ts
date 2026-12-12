@@ -654,6 +654,7 @@ export default function (pi: ExtensionAPI) {
   let helper: ReturnType<typeof spawn> | null = null;
   let closed: Promise<void> = Promise.resolve();
   let active = false;
+  let rollingOver = false;
   const pending = new Set<string>();
   const status = (text?: string) => {
     if (ctx?.hasUI) ctx.ui.setStatus("shep-inbox", text);
@@ -748,7 +749,7 @@ export default function (pi: ExtensionAPI) {
       const ready = records(delivered).filter((t) => !receipt(t.ev) && !t.ev.delivery_error && !pending.has(id(t.ev)));
       // While Shep's run goes, hold what is ready for one message at agent_settled,
       // so a burst of picks costs one model call, not one each in the middle of other work.
-      if (!ready.length || !ctx.isIdle()) return;
+      if (rollingOver || !ready.length || !ctx.isIdle()) return;
       const sessionFile = ctx.sessionManager.getSessionFile();
       if (!sessionFile) {
         status("Inbox pending: no persistent session file available");
@@ -792,6 +793,12 @@ export default function (pi: ExtensionAPI) {
   const later = () => {
     if (active && !soon) soon = setTimeout(drain, 200);
   };
+  // Pi defers turns queued at agent_settled until after all its handlers.
+  // Leave deliveries on disk for the new session, or resume if the switch fails.
+  pi.events?.on("shep:rollover", (held) => {
+    rollingOver = held === true;
+    if (!rollingOver) later();
+  });
   const settled = () => {
     if (soon) clearTimeout(soon);
     drain();
