@@ -2,18 +2,21 @@
 // argv `bercail shep discuss` builds (shep_discuss_argv) and a fake model. The model
 // gets only the read-only tools and the conversation up to the question; its bash
 // call (hc send) is refused and runs nothing; Shep's session is only read.
-// Usage: node tests/shep_discuss_live.ts ROOT PI
+// With --argv-only, as CI runs it with no Pi, it stops once the argv loads the lead's guard.
+// Usage: node tests/shep_discuss_live.ts ROOT PI|--argv-only
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-const [ROOT, PI] = process.argv.slice(2) as [string, string];
+const [ROOT, arg] = process.argv.slice(2) as [string, string | undefined];
 const fail = (msg: string): never => {
   console.error(`FAIL: ${msg}`);
   process.exit(1);
 };
+if (!arg) fail("usage: node tests/shep_discuss_live.ts ROOT PI|--argv-only");
+const PI = arg === "--argv-only" ? undefined : arg;
 const eq = (got: unknown, want: unknown, what: string) =>
   isDeepStrictEqual(got, want) || fail(`${what}: ${JSON.stringify(got)}`);
 
@@ -22,7 +25,7 @@ try {
   const state = join(tmp, "state/bercail/shep");
   const bin = join(tmp, "bin");
   const env: NodeJS.ProcessEnv = {
-    PATH: `${bin}:${dirname(PI)}:/usr/bin:/bin`,
+    PATH: `${bin}:${PI ? `${dirname(PI)}:` : ""}/usr/bin:/bin`,
     HOME: join(tmp, "home"),
     XDG_STATE_HOME: join(tmp, "state"),
     XDG_CONFIG_HOME: join(tmp, "config"),
@@ -112,12 +115,19 @@ try {
     "bash",
     [
       "-c",
-      `${libs}; out="$(shep_question discuss Q1@1)" || exit 1; shep_discuss_argv Q1@1 "$(jq -r .session <<<"$out")"; printf '%s\\0' "\${SHEP_DISCUSS_ARGV[@]}"`,
+      `${libs}; lead="$(_shep_lead)" || exit 1; out="$(shep_question discuss Q1@1)" || exit 1; shep_discuss_argv Q1@1 "$(jq -r .session <<<"$out")" "$lead"; printf '%s\\0' "\${SHEP_DISCUSS_ARGV[@]}"`,
     ],
     { env, encoding: "utf8" },
   );
   if (built.status !== 0) fail(`argv: ${built.stderr}`);
   const argv = built.stdout.split("\0").slice(0, -1);
+  if (argv[argv.indexOf(join(ROOT, "bstack/pi/extensions/guard.ts")) - 1] !== "-e")
+    fail(`the argv does not load the guard: ${argv.join(" ")}`);
+  if (!PI) {
+    console.log("ok: the Discuss argv loads the lead's guard");
+    rmSync(tmp, { recursive: true, force: true });
+    process.exit(0);
+  }
   const branch = argv[argv.indexOf("--session") + 1]!;
   const run = spawnSync(argv[0]!, [...argv.slice(1), "-p", "Why A?"], {
     env,

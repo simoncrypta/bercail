@@ -26,6 +26,11 @@ setup() {
   node "$ROOT/tests/shep_inbox_live.ts" "$ROOT" "$pi"
 }
 
+# The live Discuss proof's own argv, which CI cannot run Pi on, carries the guard.
+@test "the Discuss proof builds its argv as shep discuss does, with the lead's guard" {
+  node "$ROOT/tests/shep_discuss_live.ts" "$ROOT" --argv-only
+}
+
 # bats test_tags=live
 @test "live: Discuss runs the installed Pi on a read-only branch at the question" {
   local pi

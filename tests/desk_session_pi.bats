@@ -19,18 +19,16 @@ setup() {
   node "$ROOT/tests/desk_session_pi_live.ts" "$ROOT" "$pi"
 }
 
-# The first system prompt of a headless desk Pi run with ARGS, on a scratch
-# agent dir that holds personal AGENTS.md and APPEND_SYSTEM.md, in a project
-# with its own AGENTS.md. Sets $prompt.
-desk_first_prompt() {
-  local pi version share="$HOME/.local/share/bercail" profile="$TMPDIR/personal pi" project="$TMPDIR/project"
-  pi="$(real_pi)"
-  [[ -n "$pi" ]] || skip "Pi not found; live proof not run"
-  version="$("$pi" --version 2>/dev/null || true)"
-  pi_at_least "$version" 1.5 || skip "Pi $version is older than 1.5.0; live proof not run"
-
-  mkdir -p "$profile/extensions" "$project" "$share/pi-extensions"
+# Runs PI with ARGS as a headless desk (bercail-desk-agent), with the desk
+# extension and the guard where bercail update deploys them, on a scratch agent
+# dir that holds personal AGENTS.md and APPEND_SYSTEM.md, in a project with its
+# own AGENTS.md.
+desk_pi_run() {
+  local pi="$1" share="$HOME/.local/share/bercail" profile="$TMPDIR/personal pi" project="$TMPDIR/project"
+  shift
+  mkdir -p "$profile/extensions" "$project" "$share/pi-extensions" "$share/pi/extensions"
   cp "$ROOT/config/pi/extensions/bercail-desk.ts" "$share/pi-extensions/"
+  cp "$ROOT/bstack/pi/extensions/guard.ts" "$share/pi/extensions/"
   cp "$ROOT/tests/desk_session_pi_provider.ts" "$profile/extensions/"
   printf '%s\n' '{"defaultProvider":"fake","defaultModel":"model"}' >"$profile/settings.json"
   printf '%s\n' 'PERSONAL_AGENTS_SENTINEL' >"$profile/AGENTS.md"
@@ -41,6 +39,26 @@ desk_first_prompt() {
   run env -u HC_TERMINAL_ID -u PI_CODING_AGENT_SESSION_DIR PI_CODING_AGENT_DIR="$profile" \
     "$ROOT/bin/bercail-desk-agent" "$pi" --offline --no-tools --no-mcp \
     --session-dir "$TMPDIR/sessions" -p "$@" </dev/null
+}
+
+# The live half's desk gets past the desk agent's gate, which refuses a Pi
+# without the guard: CI has no Pi to run that proof.
+@test "the first-prompt proof's desk starts Pi with the guard" {
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s"\necho OK\n' "$BATS_TEST_TMPDIR/argv" >"$BATS_TEST_TMPDIR/bin/pi"
+  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
+  desk_pi_run "$BATS_TEST_TMPDIR/bin/pi" ping
+  [[ "$status" == 0 && "$output" == OK ]] || fail "the desk did not start Pi: $output"
+  grep -qx "$HOME/.local/share/bercail/pi/extensions/guard.ts" "$BATS_TEST_TMPDIR/argv" || fail "Pi without the guard: $(cat "$BATS_TEST_TMPDIR/argv")"
+}
+
+# The first system prompt of the desk_pi_run of the installed Pi with ARGS. Sets $prompt.
+desk_first_prompt() {
+  local pi version
+  pi="$(real_pi)"
+  [[ -n "$pi" ]] || skip "Pi not found; live proof not run"
+  version="$("$pi" --version 2>/dev/null || true)"
+  pi_at_least "$version" 1.5 || skip "Pi $version is older than 1.5.0; live proof not run"
+  desk_pi_run "$pi" "$@"
   [[ "$status" == 0 && "$output" == OK ]] || fail "Pi with its configured model: $output"
   prompt="$(jq -c 'first(select(.message.role == "system") | .message)' "$TMPDIR/sessions/"*.jsonl)"
   [[ "$prompt" == *PROJECT_AGENTS_SENTINEL* ]] || fail "the first prompt lost the project's AGENTS.md"
