@@ -19,6 +19,7 @@ const usage = die(
 const BUILTIN_AT = new Map([
   ["cleanup", "07:30"],
   ["deps", "08:00"],
+  ["entire-dispatch", "08:00"],
   ["mistakes", "Mon 08:00"],
   ["rules", "12:30"],
 ]);

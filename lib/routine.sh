@@ -1115,7 +1115,7 @@ cmd_routine() {
 # doctor: each routine, and what is wrong with a bad one. Without flock no
 # routine can run, so that fails; a bad entry is named, not a failure.
 doctor_routines() {
-  local entries entry line failures=0
+  local entries entry line left failures=0
   entries="$(routine_entries)"
   [[ -n "$entries" ]] || return 0
   log ""
@@ -1133,6 +1133,11 @@ doctor_routines() {
   while IFS= read -r entry; do
     if jq -e '.errors == []' <<<"$entry" >/dev/null; then
       log "  ok  routine $(jq -r .name <<<"$entry"): $(_routine_schedule "$entry")"
+      # What an entire-dispatch run could not fit in its dispatch.
+      if [[ "$(jq -r .run <<<"$entry")" == entire-dispatch ]] \
+        && left="$(cat "$(routine_dir)/$(jq -r .name <<<"$entry")/left-out" 2>/dev/null)" && [[ -n "$left" ]]; then
+        log "  warning  routine $(jq -r .name <<<"$entry"): its last dispatch left out $left; a dispatch takes at most 5 repos, in one jurisdiction"
+      fi
     else
       log "  invalid  routine $(_routine_label "$(jq -r .name <<<"$entry")"): $(jq -r '.errors | join("; ")' <<<"$entry")"
     fi

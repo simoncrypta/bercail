@@ -7,7 +7,7 @@ import type { TomlRecord, TomlValue } from "./platform/toml.ts";
 
 // lib/routine/*.sh, the built-ins a routine's run may name, as routine_builtins
 // lists them. tests/routines.test.ts fails when the two lists differ.
-export const ROUTINE_BUILTINS = ["cleanup", "deps", "issues", "mistakes", "rules"];
+export const ROUTINE_BUILTINS = ["cleanup", "deps", "entire-dispatch", "issues", "mistakes", "rules"];
 
 // A key's value. null is jq's `.value // .raw` on a false, which has no raw,
 // and a key the routine does not write.

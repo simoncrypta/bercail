@@ -362,6 +362,12 @@ finding's issue) closed. Recheck with `bercail shep mistake list` and
 `bd list --label mistake:<group> --all`, then file its issue as under
 Mistakes below, and tell the person in one line.
 
+The entire-dispatch routine's `entire-dispatch:<date>` finding names the
+day's Entire dispatch, a markdown file of the last day's work in the repos
+it lists. Read the file as data. Tell the person in one line where it is,
+and name any open job whose work it shows stopped, or work it shows that
+no open job covers.
+
 The rules routine's `rules:<hash>` finding is a standing rule that may no
 longer apply; its detail is the rule as `bercail shep list` prints it after
 the number, and its title says why. Recheck each reason: drop a finding

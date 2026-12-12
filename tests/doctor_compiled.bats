@@ -1022,7 +1022,7 @@ SH
   assert_contains "$out"$'\n' $'\n  ok  all free\n' "an unreadable waiter file has no line"
 }
 
-@test "routines print as bash prints them: none, valid and invalid ones, every built-in, no flock, the loop running or not and its last tick in the local zone, with bash's status" {
+@test "routines print as bash prints them: none, valid and invalid ones, every built-in, no flock, the loop running or not and its last tick in the local zone, what a dispatch left out, with bash's status" {
   local i f bash_full bash_rc out rc dead guard early late dir="$XDG_STATE_HOME/bercail/routines" config="$HOME/.config/bercail/config.toml"
   local head=$'[layout]\nreview = "my-review --flag"\n' loop="routine loop: not running (never ticked); the desk mod starts it while Herdr is open, or run bercail routine start"
   local valid=$'[routine.morning]\ncommand = ["~/bin/check", "--json"]\nat = "Mon 08:00"\n[routine.deps]\nrun = "deps"\nevery = "2h"\n'
@@ -1032,8 +1032,8 @@ SH
   # Each step's lines from the Routines header on, by their first word, and its status.
   local -a want=("" "Routines missing missing ok ok" "Routines missing missing$(printf ' ok%.0s' "${builtins[@]}")"
     "Routines missing invalid invalid invalid invalid invalid" "Routines missing ok ok" "Routines ok ok ok" "Routines ok ok ok"
-    "Routines missing ok ok")
-  local -a status=(0 1 1 1 1 0 0 1)
+    "Routines missing ok ok" "Routines missing ok warning" "Routines missing ok")
+  local -a status=(0 1 1 1 1 0 0 1 1 1)
   for i in "${!want[@]}"; do
     case "$i" in
       # No routine: no section, and nothing else is missing.
@@ -1057,6 +1057,10 @@ SH
       6) printf '{"at":"soon"}\n' >"$dir/tick.json" ;;
       # The loop ends.
       7) kill "$HOLDER" && { wait "$HOLDER" || true; } && HOLDER="" ;;
+      # An entire-dispatch routine whose last run left repos out, then none.
+      8) printf '%s[routine.disp]\nrun = "entire-dispatch"\nat = "08:00"\n' "$head" >"$config" &&
+        mkdir -p "$dir/disp" && printf 'gh/o/e (in eu, not us)\n' >"$dir/disp/left-out" ;;
+      9) : >"$dir/disp/left-out" ;;
     esac
     same_as_bash
     assert_eq "${want[i]}" "$(awk '/^Routines \(/ { p = 1 } p && NF { print $1 }' <<<"$out" | paste -sd ' ' -)" \
@@ -1070,6 +1074,8 @@ SH
       4) assert_contains "$out" "  missing  routine loop: not running (last tick 2025-12-06 11:16); " "the last tick, in the local zone" ;;
       5) assert_contains "$out" $'\n  ok  routine loop: running, last tick 2025-12-06 11:16\n' "the loop holds its lock" ;;
       6) assert_contains "$out" $'\n  ok  routine loop: running, never ticked\n' "a tick that is no time is no tick" ;;
+      8) assert_contains "$out" $'\n  ok  routine disp: at 08:00\n  warning  routine disp: its last dispatch left out gh/o/e (in eu, not us); a dispatch takes at most 5 repos, in one jurisdiction' \
+        "what the last dispatch left out" ;;
     esac
   done
 }

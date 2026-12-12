@@ -1821,6 +1821,23 @@ const sections = Effect.gen(function* () {
             ? `at ${entry.at}`
             : `every ${typeof entry.every === "string" ? entry.every : ""}`;
         yield* log(`  ok  routine ${label}: ${captured(schedule)}`);
+        // What an entire-dispatch run could not fit in its dispatch: $(cat <dir>/<name>/left-out).
+        const left =
+          entry.run === "entire-dispatch"
+            ? captured(
+                yield* fs.readFile(`${dir}/${bare}/left-out`).pipe(
+                  Effect.map((bytes) => Buffer.from(bytes).toString("latin1")),
+                  Effect.orElseSucceed(() => ""),
+                ),
+              )
+            : "";
+        if (left !== "") {
+          yield* logBytes(
+            `  warning  routine ${bare}: its last dispatch left out `,
+            Buffer.from(left, "latin1"),
+            "; a dispatch takes at most 5 repos, in one jurisdiction",
+          );
+        }
       } else {
         yield* log(`  invalid  routine ${label}: ${captured(entry.errors.join("; "))}`);
       }
