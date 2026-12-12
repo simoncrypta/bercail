@@ -187,8 +187,8 @@ Post the chart and the report on the beads issue (`bd comment <id>`) for the
 owner's intent check before code, and again at /validate. One line for each bug:
 the rule, the owner's sentence for it, and the path as the report numbers it. Say
 what the model leaves out, the command that makes the files again, and the
-engine and version that ran: the first line of `tlc.out` (`TLC2 Version 0.0.19
-(rev: tla-ts)` is tla-ts 0.0.19). For a proof, give its verdict, the rules it
+engine and version that ran: the first line of `tlc.out` (`TLC2 Version 0.0.21
+(rev: tla-ts)` is tla-ts 0.0.21). For a proof, give its verdict, the rules it
 proves, the bounds it drops, any supporting lemmas a `--view` hides, and the
 Lean version from `report.md`. If the proof was skipped, say why. A chart or
 proof from a run older than the spec, the config, the view, the `.lean` file or
