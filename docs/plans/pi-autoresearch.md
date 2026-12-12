@@ -286,7 +286,8 @@ off until all gates pass:
    including at final remeasurement, and plant a failed rollback leaving an
    in-scope edit: no next attempt or export may proceed. Plant a failure of each
    gate. If not feasible, stop here and propose the upstream change. No default
-   deployment.
+   deployment. Done 12 Dec 2026: feasible without an upstream change. See
+   [Spike findings](#spike-findings-build-job-1).
 2. **Proposal and explicit card.** Add the report convention, evidence validation,
    non-defaulting panel-only run action and once-only bound claim. Model-check
    approval/claim/recovery and replay on the real ledger. Cover no answer,
@@ -308,6 +309,103 @@ off until all gates pass:
    winner -> `/validate` with no source commit or publication. Run the unit
    suite, verify-bercail and relevant live proofs. Guard/card changes are
    high-stakes and require Simon's LGTM independently of a run pick.
+
+## Spike findings (build job 1)
+
+12 Dec 2026, bercail-br92.1, on `pi-autoresearch@2.0.0` (gitHead `4a82acab`) and
+Pi 1.10.0. Every planted failure ran in a fresh throwaway source repo with a
+linked runner worktree and a scratch HOME holding canary credentials, driven by
+a scripted offline model. Each ran once on upstream alone and once behind a
+spike gate. The harness, logs, `results.json` and the full table (`report.md`)
+are in `~/Work/worktree-archives/bercail/autoresearch-safety-spike-2026-12-12/`.
+None of that code is in bercail.
+
+**Verdict: feasible without an upstream change.** Of 33 planted failures, 32
+did what they planted on upstream alone (its own pause held during an attempt).
+Behind the gate, none did, and three export checks held. The driver records
+these outcomes and does not assert them. The gate's design, which job 3 builds for real:
+
+- **An adapter, not a sibling extension.** It imports upstream's extension
+  unmodified and hands it a proxied `ExtensionAPI`. Pi runs an extension command
+  before any `input` handler, so only a wrapper sees `/autoresearch`.
+- **The proxy.** It wraps the tools' `execute`, allows only pause, help and
+  finalize from the command, and drops upstream's shortcuts and its `input`
+  handler. Finalize becomes pause plus stop, never the skill. The loop starts
+  from `.auto/prompt.md` only with a live claim. Continuation runs only while the
+  record allows another attempt. Upstream's messages are filtered, and the
+  experiment tools stay off without a live claim.
+- **The runner's tools.** The model gets read, edit, write and the two
+  experiment tools. The gate registers Pi's own read, write and edit
+  definitions with `operations` that check the final path Pi opens, symlinks
+  resolved. Reads stay inside the worktree. Writes stay inside scope (plus
+  `.auto/ideas.md`), only while the run is live, and a refused write creates
+  nothing, not even its folder. The person's `!` commands (`user_bash`) are
+  refused too.
+- **The record outside the worktree.** It reserves each attempt before it
+  runs, binds `init_experiment` once to the card's metric, direction and base,
+  and turns a spent budget into stopped. Pause, Esc or a restart after init
+  becomes paused, and a process that dies mid-attempt becomes uncertain. A
+  pause or finalize typed during an attempt holds once the attempt ends. Only a
+  fresh card resumes.
+- **Checks before and after every attempt.** Frozen measure, checks, config,
+  prompt, benchmark and test files are digest-checked and must exist. No hook
+  folder may exist, the effective git hooks may not change, and no edit may
+  fall outside scope. The hooks digest covers names, modes, link targets and
+  the bodies they lead to. After a logged attempt, the code tree, index and non-session
+  untracked files must equal the last accepted state, or, when upstream's
+  verdict is keep, the new commit must touch only scope. Otherwise the run is
+  uncertain and nothing goes on. A run with no metric keeps its unfinished
+  edit, as upstream does, and still counts.
+- **The candidate sandbox.** The frozen measure and check scripts run the
+  candidate under bwrap, started from `env -i`: no network, its own pid
+  namespace, a tmpfs HOME, the worktree read-only with the git dir masked.
+- **Export only from stopped.** It rechecks the frozen files, remeasures base
+  and winner in the same sandbox, and writes the scoped patch only when the
+  winner passes its checks and beats base. It carries the Entire trailers.
+
+What the planted failures showed:
+
+- Upstream activates from `.auto/prompt.md` at session start, and from typed
+  `/skill:autoresearch-create` text with no skill loaded.
+- Upstream reports a rollback that failed as done, after a discard, a crash or
+  failed checks: an `index.lock` left the edit, and the next attempt ran on top
+  of it. A keep whose commit failed is still logged as KEEP. A commit another
+  writer made during a discard stays in the branch. A segment reset lifts
+  `maxIterations`.
+- `workingDir` pointed at the source checkout made upstream revert and clean
+  there: it deleted an untracked file and an uncommitted edit, and committed
+  `.auto` onto that checkout's branch.
+- A candidate's detached child outlives Esc, and its benchmark outlives a
+  SIGKILL of Pi. The sandbox's pid namespace and `--die-with-parent` end both.
+- Pi rewrites tool paths before use: a leading `@`, `~`, `file://` and unicode
+  spaces (`dist/utils/paths.js:100`), then for reads tries filename variants
+  (`dist/core/tools/path-utils.js:72`). Gates that checked the spelled path
+  leaked canaries through both, the second via a curly-quote variant that was
+  a symlink. Checking at file access closed both.
+- `bwrap --clearenv` cleans only the child. bwrap's own pid 1 keeps Pi's
+  environment, which the candidate reads at `/proc/1/environ`. A positive
+  control without `env -i` showed it.
+- Isolation: across 17 probes (credentials, env, the source checkout and its
+  git refs, the record, hooks, network, sockets, other processes' environ),
+  upstream's benchmark reached 16, and so did an unsandboxed remeasurement.
+  Behind the gate, 0 were reached in the run and 0 in the final remeasurement.
+  The inherited-fd probe had no positive control.
+- Entire, enabled in a throwaway repo: its hooks ran on every experiment
+  commit, and the export carried all four `Entire-Checkpoint` trailers from
+  base to winner. Its Pi hook is project-local (`.pi/extensions/entire`), so a
+  runner started with `--no-extensions` loads it with `-e`. Its gitignored
+  `settings.local.json` needs a copy in a new worktree.
+- The bridge's provider query runs Claude Code with `tools: []`
+  (`pi-claude-bridge/src/index.ts:2094`), so the model's only tools are Pi's.
+  One live run on Claude Max (`claude-opus-5-5`, `pi-claude-bridge@0.13.3`, no
+  API-key variables) took 20 seconds and 3 attempts, with $0 of reported usage.
+  The gate blocked its first `bash` call and refused continuation at 3/3. That
+  run used an earlier gate and was not repeated.
+
+Shortcuts and `/reload` were not exercised interactively, only restarts.
+The deadline watchdog, a `timeout_seconds` cap, compaction keeping the
+authorization, provider fallback after a stop, the card and claim, the visible
+desk and the model check stay with jobs 2 to 4.
 
 ## Open questions for Simon
 
