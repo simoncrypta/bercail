@@ -7,7 +7,7 @@
     "deploy": "npm run build:site && npm --prefix site run deploy"
   },
   "devDependencies": {
-    "@cloudflare/oxlint-config": "0.2.0",
+    "@cloudflare/oxlint-config": "0.3.0",
     "@earendil-works/pi-ai": "^1.10.0",
     "@earendil-works/pi-coding-agent": "^1.10.0",
     "@effect/platform-node": "4.2.1",

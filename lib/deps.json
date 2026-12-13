@@ -262,7 +262,7 @@
     "source": "npm:@cloudflare/oxlint-config",
     "min": null,
     "why": null,
-    "known": "0.2.0",
+    "known": "0.3.0",
     "pinned_in": ["package.json:\"@cloudflare/oxlint-config\""],
     "notes": "An exact pin. The lint preset on src/ only (src/lint.config.ts): a newer one can add rules that fail it. Its oxlint and tsrs peers are vite-plus's."
   },
