@@ -3758,7 +3758,9 @@ const cfLocal = [
 ];
 // Reads, each a leaf of cf 1.0's command tree (dist/_meta/) whose handler only reads and
 // returns no credential, so the words after one are its arguments, whatever they spell. Not
-// d1 migrations list: it creates the migrations table first.
+// d1 migrations list: it creates the migrations table first. service-tokens get returns the
+// token's client_id, name and expiry; its client_secret comes back only from create and rotate.
+// workers scripts list is not on it: cf has no such command (Unknown command: list).
 const cfReads = [
   "auth whoami",
   "auth list",
@@ -3773,6 +3775,8 @@ const cfReads = [
   "workers deployments list",
   "workers versions list",
   "workers versions get",
+  "workers scripts search",
+  "zero-trust access service-tokens get",
   "builds list",
   "d1 list",
   "d1 get",
@@ -3780,7 +3784,8 @@ const cfReads = [
   "r2 buckets list",
 ];
 // Options that reach the account from any command: --remote, and the hidden
-// --temporary-account and --event-code, which create one.
+// --temporary-account and --event-code, which create one. Matched by the part before a dot:
+// yargs reads --temporary-account.x as an object, which cf takes as true.
 const cfAccount = new Set(["remote", "temporaryaccount", "eventcode"]);
 // What cf dev may get besides, which it passes on to its server: the address, port and mode.
 const cfDevValue = new Set(["--port", "--ip", "--host", "-m", "--mode"]);
@@ -3795,7 +3800,7 @@ const optionKey = (word: string) => word.slice(2).split("=")[0].replace(/^no-/, 
 // other words asks (hiddenArgs), as does a "$X", glob or brace: one could become an option.
 function cfWrites(args: string[], hidden?: boolean): boolean {
   if (hidden) return true;
-  if (args.some((word) => word.startsWith("--") && cfAccount.has(optionKey(word)))) return true;
+  if (args.some((word) => word.startsWith("--") && cfAccount.has(optionKey(word).split(".")[0]))) return true;
   if (args.some((word) => /[$`]/.test(word) || (!/\s/.test(word) && /[*?[\]{}]/.test(word)))) return true;
   const end = args.indexOf("--");
   const opts = end === -1 ? args : args.slice(0, end);

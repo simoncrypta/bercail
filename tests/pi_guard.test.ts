@@ -4543,6 +4543,12 @@ test("cf asks when it acts on Cloudflare, through any runner; a build, dev, a li
     "cf workers delete list --force",
     "cf kv keys get ns key",
     "cf tunnels token get t",
+    // A service token's secret comes back from create and rotate.
+    "cf zero-trust access service-tokens create --name ci",
+    "cf zero-trust access service-tokens rotate 4b21a277",
+    "cf zero-trust access service-tokens list",
+    // Not a cf command, so not a vetted read.
+    "cf workers scripts list",
     // Listing D1 migrations creates their table on the account first.
     "cf d1 migrations list 0f3a",
     // Secrets ask, a list of them too, as wrangler's do.
@@ -4577,6 +4583,10 @@ test("cf asks when it acts on Cloudflare, through any runner; a build, dev, a li
     "cf dev --port=-r",
     "cf dev --persist-to .state",
     "cf workers list --temporary-account",
+    "cf workers scripts search --name w --temporary-account.x",
+    "cf zero-trust access service-tokens get 02eef08b --temporary-account.x",
+    "cf workers list --remote.x=1",
+    "cf workers list --event-code.x y",
     "cf build --temporaryAccount",
     "npm exec cf deploy --dry-run",
     "echo false | xargs cf deploy --dry-run",
@@ -4613,6 +4623,10 @@ test("cf asks when it acts on Cloudflare, through any runner; a build, dev, a li
     "cf workers list",
     "cf workers get bercail-site",
     "cf workers get delete",
+    "cf workers scripts search --name lesentiel-canary",
+    "cf workers scripts search",
+    "cf zero-trust access service-tokens get 02eef08b-1799-4f87-8b91-a2702e7c3d2e",
+    "cf --zone example.com zero-trust access service-tokens get 02eef08b",
     "cf --zone example.com dns records list",
     "cf d1 raw 0f3a --sql 'SELECT * FROM t' --local",
     "cf kv keys put --namespace-id ns k v --local --persist-to .state",
