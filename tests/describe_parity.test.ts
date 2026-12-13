@@ -147,44 +147,60 @@ posixOnly("parity: lockfiles, linguist-generated and binary files, a rename, and
   await compare(f.repo, ["HEAD~1", "HEAD~2"]);
 });
 
-posixOnly(
-  "parity: a merge of the trunk under way and after its commit, a moved base, a local trunk ahead of origin's",
-  async () => {
-    f = fixture();
-    sh(
-      `committed_policy 'high_stakes = ["lib/"]\\n'
-      git checkout -qb feat
-      printf 'doc\\n' >notes.md && git add notes.md && git commit -qm notes
-      git checkout -q main
-      mkdir -p lib && printf 'a\\nb\\n' >lib/a.sh
-      printf 'high_stakes = ["lib/"]\\ndiff_budget = 500\\n' >.bercail/policy.toml
-      git add lib && git add -f .bercail/policy.toml && git commit -qm 'trunk: lib'
-      git checkout -q feat
-      git merge -q --no-commit --no-ff main
-      printf 'more\\n' >>notes.md && git add notes.md
-      evidence; plain_body | description 'notes: add a line'; stamp`,
-      f.repo,
-    );
-    const main = sh("git rev-parse main", f.repo).trim();
-    await compare(f.repo, [main, "HEAD"]);
-    sh("git commit -qm merge", f.repo);
-    await compare(f.repo, [main, "HEAD^2", "HEAD~1"]);
-    sh("git update-ref refs/heads/main \"$(git commit-tree 'main^{tree}' -p main -m later)\"", f.repo);
-    await compare(f.repo, [main]);
-    // origin as last fetched, its HEAD naming the trunk, and a local trunk ahead of it.
-    sh(
-      `git init -q --bare "${f.dir}/origin.git" && git remote add origin "${f.dir}/origin.git"
-     git push -q origin main && git fetch -q origin && git remote set-head origin main
-     git checkout -q main && printf 'c\\n' >>lib/a.sh && git commit -qam 'local only'
-     git checkout -q feat && git merge -q --no-commit --no-ff main`,
-      f.repo,
-    );
-    await compare(f.repo, [sh("git rev-parse main", f.repo).trim()]);
-    // A merge of two heads at once is no merge of the trunk.
-    sh("git merge --abort && git branch other HEAD~1 && git merge -q --no-commit --no-ff main other || true", f.repo);
-    await compare(f.repo);
-  },
-);
+// One history of a feature branch merging the trunk, step by step. Each case
+// below replays the steps before its own, so none runs past the time limit.
+const mergeUnderWay = `committed_policy 'high_stakes = ["lib/"]\\n'
+  git checkout -qb feat
+  printf 'doc\\n' >notes.md && git add notes.md && git commit -qm notes
+  git checkout -q main
+  mkdir -p lib && printf 'a\\nb\\n' >lib/a.sh
+  printf 'high_stakes = ["lib/"]\\ndiff_budget = 500\\n' >.bercail/policy.toml
+  git add lib && git add -f .bercail/policy.toml && git commit -qm 'trunk: lib'
+  git checkout -q feat
+  git merge -q --no-commit --no-ff main
+  printf 'more\\n' >>notes.md && git add notes.md
+  evidence; plain_body | description 'notes: add a line'; stamp`;
+const mergeCommitted = "git commit -qm merge";
+const trunkMoved = "git update-ref refs/heads/main \"$(git commit-tree 'main^{tree}' -p main -m later)\"";
+// origin as last fetched, its HEAD naming the trunk, and a local trunk ahead of it.
+const originBehind = (dir: string) =>
+  [
+    `git init -q --bare "${dir}/origin.git" && git remote add origin "${dir}/origin.git"`,
+    "git push -q origin main && git fetch -q origin && git remote set-head origin main",
+    "git checkout -q main && printf 'c\\n' >>lib/a.sh && git commit -qam 'local only'",
+    "git checkout -q feat && git merge -q --no-commit --no-ff main",
+  ].join("\n");
+
+posixOnly("parity: a merge of the trunk under way and after its commit", async () => {
+  f = fixture();
+  sh(mergeUnderWay, f.repo);
+  const main = sh("git rev-parse main", f.repo).trim();
+  await compare(f.repo, [main, "HEAD"]);
+  sh(mergeCommitted, f.repo);
+  await compare(f.repo, [main, "HEAD^2", "HEAD~1"]);
+});
+
+posixOnly("parity: a merged trunk that moved on, then a local trunk ahead of origin's merged again", async () => {
+  f = fixture();
+  sh(`${mergeUnderWay}\n${mergeCommitted}`, f.repo);
+  const main = sh("git rev-parse main", f.repo).trim();
+  sh(trunkMoved, f.repo);
+  await compare(f.repo, [main]);
+  sh(originBehind(f.dir), f.repo);
+  await compare(f.repo, [sh("git rev-parse main", f.repo).trim()]);
+});
+
+posixOnly("parity: a merge of two heads at once is no merge of the trunk", async () => {
+  f = fixture();
+  sh([mergeUnderWay, mergeCommitted, trunkMoved, originBehind(f.dir)].join("\n"), f.repo);
+  sh(
+    `git merge --abort && git checkout -qb other HEAD~1 && git commit -q --allow-empty -m other
+    git checkout -q feat && git merge -q --no-commit --no-ff main other`,
+    f.repo,
+  );
+  expect(readFileSync(join(f.repo, ".git/MERGE_HEAD"), "utf8").trim().split("\n"), "heads merged").toHaveLength(2);
+  await compare(f.repo);
+});
 
 posixOnly("parity: trunk names from origin/HEAD, init.defaultBranch, master and main", async () => {
   f = fixture();
@@ -202,63 +218,83 @@ posixOnly("parity: trunk names from origin/HEAD, init.defaultBranch, master and 
   await compare(f.repo);
 });
 
-posixOnly(
-  "parity: evidence missing, for another tree, malformed, failing, and naming files there and gone",
-  async () => {
-    f = fixture();
-    sh("change; plain_body | description 'file: add a line'", f.repo);
+// A described change with no evidence yet: the evidence cases write their own.
+const described = (repo: string) => {
+  sh("change; plain_body | description 'file: add a line'", repo);
+  return sh("git write-tree", repo).trim();
+};
+const writeEvidence = (value: unknown) => writeFileSync(join(f.repo, ".bercail/validate.json"), JSON.stringify(value));
+const check = (e: string, extra: Record<string, unknown> = {}) => ({
+  kind: "test",
+  command: "bash tests/run.sh",
+  exit_code: 0,
+  evidence: e,
+  ...extra,
+});
+
+posixOnly("parity: evidence missing, not JSON, and for another tree", async () => {
+  f = fixture();
+  described(f.repo);
+  await compare(f.repo);
+  writeFileSync(join(f.repo, ".bercail/validate.json"), "not json");
+  await compare(f.repo);
+  writeEvidence({ tree: "0000", checks: [check("ok")] });
+  await compare(f.repo);
+});
+
+posixOnly("parity: evidence with no checks, or a check whose kind is empty", async () => {
+  f = fixture();
+  const tree = described(f.repo);
+  for (const bad of [
+    { tree, checks: [] },
+    { tree, checks: [{ ...check("ok"), kind: "" }] },
+  ]) {
+    writeEvidence(bad);
     await compare(f.repo);
-    const tree = sh("git write-tree", f.repo).trim();
-    const evidence = (value: unknown) => writeFileSync(join(f.repo, ".bercail/validate.json"), JSON.stringify(value));
-    const check = (e: string, extra: Record<string, unknown> = {}) => ({
-      kind: "test",
-      command: "bash tests/run.sh",
-      exit_code: 0,
-      evidence: e,
-      ...extra,
-    });
-    writeFileSync(join(f.repo, ".bercail/validate.json"), "not json");
+  }
+});
+
+posixOnly("parity: evidence with a string exit code, or an array for its object", async () => {
+  f = fixture();
+  const tree = described(f.repo);
+  for (const bad of [{ tree, checks: [{ ...check("ok"), exit_code: "0" }] }, [{ tree }]]) {
+    writeEvidence(bad);
     await compare(f.repo);
-    for (const bad of [
-      { tree: "0000", checks: [check("ok")] },
-      { tree, checks: [] },
-      { tree, checks: [{ ...check("ok"), kind: "" }] },
-      { tree, checks: [{ ...check("ok"), exit_code: "0" }] },
-      [{ tree }],
-    ]) {
-      evidence(bad);
-      await compare(f.repo);
-    }
-    sh(
-      `mkdir -p .bercail/verify "${f.dir}/out" && : >.bercail/verify/tests.out && : >"${f.dir}/out/a.log" && : >"$HOME/home.log"`,
-      f.repo,
-    );
-    const live = sh(`"$ROOT/bin/bercail" scratch dir ${process.pid}`, f.repo);
-    evidence({
-      tree,
-      checks: [
-        check(".bercail/verify/tests.out: 3 passed"),
-        check(".bercail/verify/gone.out, then more."),
-        check(`${f.dir}/out/{a,b}.log; both`),
-        check(`${f.dir}/out/{}.log`),
-        check(`${f.dir}/out/*.log`),
-        check("~/home.log: ok"),
-        check("~/gone.log: ok"),
-        check("../up/gone.log"),
-        check("inline/same-script: 26 ms"),
-        check(`${live}/gone.log`),
-        check(`${f.dir}/scratch/424242/gone.log`),
-        check(`${f.dir}/scratch/424242`),
-        check(`${f.dir}/scratch/x1/gone.log`),
-        check("./tab\tgone.log", { command: "back\\slash\tand tab" }),
-        check("all passed", { exit_code: 3, command: "two\nlines" }),
-        check("fine", { exit_code: 1, expect: "fail" }),
-        check("fine", { exit_code: 2.5 }),
-      ],
-    });
-    await compare(f.repo);
-  },
-);
+  }
+});
+
+posixOnly("parity: evidence failing, and naming files there and gone", async () => {
+  f = fixture();
+  const tree = described(f.repo);
+  sh(
+    `mkdir -p .bercail/verify "${f.dir}/out" && : >.bercail/verify/tests.out && : >"${f.dir}/out/a.log" && : >"$HOME/home.log"`,
+    f.repo,
+  );
+  const live = sh(`"$ROOT/bin/bercail" scratch dir ${process.pid}`, f.repo);
+  writeEvidence({
+    tree,
+    checks: [
+      check(".bercail/verify/tests.out: 3 passed"),
+      check(".bercail/verify/gone.out, then more."),
+      check(`${f.dir}/out/{a,b}.log; both`),
+      check(`${f.dir}/out/{}.log`),
+      check(`${f.dir}/out/*.log`),
+      check("~/home.log: ok"),
+      check("~/gone.log: ok"),
+      check("../up/gone.log"),
+      check("inline/same-script: 26 ms"),
+      check(`${live}/gone.log`),
+      check(`${f.dir}/scratch/424242/gone.log`),
+      check(`${f.dir}/scratch/424242`),
+      check(`${f.dir}/scratch/x1/gone.log`),
+      check("./tab\tgone.log", { command: "back\\slash\tand tab" }),
+      check("all passed", { exit_code: 3, command: "two\nlines" }),
+      check("fine", { exit_code: 1, expect: "fail" }),
+      check("fine", { exit_code: 2.5 }),
+    ],
+  });
+  await compare(f.repo);
+});
 
 posixOnly(
   "parity: commit and pr styles, templates and their choices, and Conventional Commits",
