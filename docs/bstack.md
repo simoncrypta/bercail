@@ -182,7 +182,43 @@ Warp's [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) (v0.
 
 The gap that matters is measurement. bercail already records what happens to a job: its follow-ups, its land results and why a landing stopped, whether a card was picked or defaulted, and the mistakes you named. `bercail shep outcomes` ([above](#where-rework-comes-from-bercail-shep-outcomes)) joins those records per job, where the builder trial's free-text `Trial:` lines did not, so a new model or prompt can be held against bercail's own work.
 
-A scorer pilot (bercail-wjma) wrote one rubric in the spec's scorer format, [`scorers/job-outcome/scorer.md`](../scorers/job-outcome/scorer.md), with automatic scoring off (`samplingRate: 0`). It scored 32 desk hand-ins blind and flagged 26 of them. Those included all 5 hand-ins later sent back for a review change, a proof to redo, or a mistake by the desk, but also 21 of the other 27. So 5 of its 26 flags hit such a case, close to the sample's 5 in 32. In two of the five, the /validate judge had already named the gap. The pilot did not show that it finds rework the judge and CI miss, so it does not run on every desk. Benchmarks, which replay past jobs under other models, and a factory defined as Effect code in the style of [Alchemy](https://alchemy.run) are deferred.
+A scorer pilot (bercail-wjma) wrote one rubric in the spec's scorer format, [`scorers/job-outcome/scorer.md`](../scorers/job-outcome/scorer.md), with automatic scoring off (`samplingRate: 0`). It scored 32 desk hand-ins blind and flagged 26 of them. Those included all 5 hand-ins later sent back for a review change, a proof to redo, or a mistake by the desk, but also 21 of the other 27. So 5 of its 26 flags hit such a case, close to the sample's 5 in 32. In two of the five, the /validate judge had already named the gap. The pilot did not show that it finds rework the judge and CI miss, so it does not run on every desk. A factory defined as Effect code in the style of [Alchemy](https://alchemy.run) waits for the benchmark pilot below.
+
+### Benchmarks: replaying past jobs
+
+`benchmarks/replay/` replays past bercail jobs, shaped like the spec's benchmark tasks (SPEC.md §5.8). Each task in `tasks.ts` has:
+
+- a brief for its prompt, rebuilt from public history, mostly in the words of the fix's commit message: the problem and what done looks like, without how it was fixed. It is not the text the job's agent was given, which stays private;
+- the landed fix's parent as its start, and the fix as its reference;
+- the test files the fix landed with as its check;
+- for a known regression, the commit that broke what the check tests.
+
+`bash benchmarks/replay/run.sh` checks each task's start and reference in one test slot, and for a regression the commit before it too. Each tree gets the commit's files and the reference's check files, as the only commit of a new repo, so it reaches neither later history nor this clone. Then it runs `npm ci` and the check, with the environment `tests/run.sh` gives the suite. A trial passes when no test in its JUnit results failed and the check exited 0, and fails when a test failed, including a test file that could not load. It is infra when the tree could not be judged: a missing commit, an install that failed or timed out, or a check that timed out, wrote no results, or exited non-zero with no failed test. An infra at the check step that comes back on a rerun is most likely the tree's. The run prints a table and keeps `results.jsonl` and each trial's logs in `--out` (a temp folder by default). `--task SLUG` picks tasks, and `--keep` keeps the trees (about 1 GB each).
+
+The pilot, on 2026-12-13, ran its 9 trials in about 3 minutes, and gave the same results in six runs:
+
+| Task | Before the regression | Start | Reference |
+|------|-----------------------|-------|-----------|
+| `desk restart` quoting (TypeScript, fixed in `fda488c7`) | | fail, 41 of 43 | pass, 43 of 43 |
+| routine output order (bash, `aa6ee61c`) | | fail, 55 of 57 | pass, 57 of 57 |
+| a force push hidden from the guard (`ebf114b5`) | | fail, 521 of 538 | pass, 538 of 538 |
+| the board under a slow `bd` (`e68c2c8a`) | pass, 1 of 1 | fail, 0 of 1 | pass, 1 of 1 |
+
+The board task is a known regression. `e0e270e5` moved bercail's `bd` calls behind one wrapper with a 2-second bound, which cut the board's `bd list` from 10 seconds, and `e68c2c8a` gave it 4. Its check is the board test the fix added, a `bd` that takes 3 seconds, and leaves out its test of the cleanup routine: it passes the commit before `e0e270e5`, fails the start, and passes the fix. The rest of that test file tests features newer than the regression. The `desk restart` bug is not a regression: the bash `desk restart` it was ported from typed the same line.
+
+What it does not show:
+
+- It runs no agent. The reference is the fix that landed, so the replay tests the checks and the harness, not how well a model, a prompt or a bercail version does the job. A headless `pi -p` run would not measure that either: it has no desk, judge, `/validate` or cards.
+- The check is the tests written with the fix, and it pins the fix's own design. The `desk restart` test compares the whole refusal message. The routine test seeds a `state.json` list the fix invented. The guard brief names two shapes, and 17 of its test's cases fail on the start, among them backticks, `${ pwd; }` and `sh -o errexit`. A fix written from the prompt alone could fail all three. A live run needs checks cut down to the behavior the prompt asks for, or a score per test, before its passes mean anything. The checks also say nothing about docs or the rest of the suite.
+- The start is the fix's parent on master, not the commit its desk began on.
+- The check files are in the tree from the start. A live trial must give the agent the start alone, and add the check once it is done.
+- The board check is timed: a 3-second `bd` against the fix's 4-second bound, so a loaded machine could fail the reference. It tests only the board half of the fix: raising that one bound passes it.
+- A timeout counts as infra. A hung bats test fails itself after 5 minutes, as in `tests/run.sh`, so only a hung install or test runner times out.
+- Checks run with the person's HOME, PATH and network, as `tests/run.sh` does: each test isolates itself, and `npm ci` may fetch what its cache lacks.
+- The briefs are rebuilt after the fact, from commit messages that also describe the fix, so they may say more or less than the agent was first told.
+- It needs GNU `timeout`.
+
+The next step is a live run with the real roles. For each task and each bercail version compared, a desk on a scratch worktree at the start gets the brief as its issue. The real lead, builder and judge take it to `/validate`, then the same check runs on the staged tree, and the session gives the time and the cost. That spends model quota, so it waits for the person's yes.
 
 ## Where to find what
 
