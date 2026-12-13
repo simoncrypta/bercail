@@ -2819,6 +2819,21 @@ test("Shep's listed cleanup runs with no card beside calls the guard lets run, a
   );
 });
 
+// Each git step beside it runs, but the guard refuses the second of two (bercail-bwm3).
+test("Shep's listed cleanup runs with no card beside one git step, and goes to a card beside two", async () => {
+  const worktree = join(dir, "lesentiel.cleanup");
+  git("worktree", "add", "-q", worktree, "feature");
+  const { shep, world } = lesentiel(() => ({ policy: { shep_may_run: ["cleanup"] }, entire: true }));
+  world(repo, worktree);
+  const cleanup = `bercail cleanup ${worktree}`;
+  expect(await shep.bash(cleanup, { siblings: [`git -C ${repo} reset HEAD`] })).toBeUndefined();
+  const why =
+    "it was one of 3 tool calls in its message, and the guard refuses the second of two that change HEAD, the index or refs; send it alone";
+  const steps = [`git -C ${repo} reset HEAD`, `git -C ${repo} stash pop`];
+  expect(await shep.bash(cleanup, { siblings: steps })).toMatchObject(handedOff(why));
+  expect(shep.ran.command).toBe(cleanup);
+});
+
 // A sibling is decided from the input its own check starts with: the policy this link
 // looked up does not stretch the sibling's lookups, so nine repos' pushes ask beside it.
 test("a listed link's sibling gets the guard's decision on it alone, not one made with the link's lookups", async () => {

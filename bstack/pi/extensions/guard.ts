@@ -122,6 +122,9 @@ export type GuardInput = {
   alone?: boolean;
   /** Other tool calls share its assistant message: Pi checks them all before it runs any. */
   beside?: boolean;
+  /** Filled in as the guard reads the command: each git step in it that changes HEAD, the
+   *  index or refs (changesRepo), as git <subcommand>. */
+  gitSteps?: string[];
   /** A desk's worktree and the branch its handoff record names, when that is not the trunk.
    * mapped: git config may send a refspec with no :dst to another branch. */
   deskBranch?: { path: string; branch: string; mapped: boolean };
@@ -2962,6 +2965,48 @@ function gitWrite(sub: string, args: string[]): boolean {
   return false;
 }
 
+// A git step that changes HEAD, the index or refs: two at once race on index.lock, or one
+// moves HEAD under the other (bercail-bwm3).
+// Help, a dry run and apply's reports read only, as the first word after the subcommand,
+// where no option before it can take it as its value (commit --message --dry-run), and no
+// --no-* or --apply after it may undo it (apply --check --no-check).
+function changesRepo({ sub, args }: GitCall): boolean {
+  const undone = args.some((arg) => arg === "--apply" || arg.startsWith("--no-"));
+  const first = undone ? "" : (args[0] ?? "");
+  if (["--help", "-h", "--dry-run"].includes(first)) return false;
+  if (["add", "stage", "rm", "mv"].includes(sub) && shortCluster(first)?.includes("n")) return false;
+  const opts = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+  const flags = opts.map((arg) => shortCluster(arg) ?? "");
+  const steps = "add stage rm mv commit reset rebase merge pull cherry-pick revert am checkout switch";
+  if (`${steps} update-ref update-index read-tree`.split(" ").includes(sub)) return true;
+  if (sub === "tag") return tagWrites(args);
+  if (sub === "branch") return branchWrites(args);
+  // These report on the patch instead of applying it, unless --apply is given too.
+  const reports = ["--check", "--stat", "--numstat", "--summary"];
+  if (sub === "apply" && reports.includes(first)) return false;
+  // -p and -C take a value in the same word: -C3 is no --3way.
+  if (sub === "apply")
+    return opts.some(
+      (arg, k) =>
+        ["--index", "--cached", "--3way", "--intent-to-add"].includes(arg) || /[3N]/.test(flags[k].split(/[pC]/)[0]),
+    );
+  if (sub === "restore") return opts.some((arg, k) => arg === "--staged" || flags[k].split("s")[0].includes("S"));
+  if (sub === "stash") return !["list", "show", "create"].includes(args[0]);
+  return false;
+}
+
+// A git branch that makes, moves, copies or deletes a ref; a listing does not.
+function branchWrites(args: string[]): boolean {
+  if (args.some((arg) => /^--(delete|move|copy|force)$/.test(arg) || /[dDmMcCf]/.test(shortCluster(arg) ?? "")))
+    return true;
+  const list = /^--(list|all|remotes|show-current|contains|no-contains|merged|no-merged|points-at)(=|$)/;
+  const listing = args.some((arg) => list.test(arg) || /[lar]/.test(shortCluster(arg) ?? ""));
+  return !listing && args.some((arg) => !arg.startsWith("-"));
+}
+
+const gitBeside = (step: string, earlier: string) =>
+  `${step} changes HEAD, the index or refs, and so does ${earlier} in an earlier call of this message. Pi runs a message's tool calls at once, so the two would race on .git/index.lock or move HEAD under each other. Send it again, alone, once that call has returned, or chain the steps with && in one call.`;
+
 function publish(kind: "push" | "release", input: GuardInput, what = "this push"): GuardDecision {
   if (kind === "release")
     return askOr(
@@ -4318,6 +4363,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     }
     const git = parseGit(words, here.cwd);
     if (git && !help) {
+      if (changesRepo(git)) input.gitSteps?.push(`git ${git.sub}`);
       if (gitEnv || gitConfigEnv || remote) git.dir = undefined;
       decision = worse(decision, dry ? (noChange(input.role) ?? allow) : decideGit(git, here));
       if (movesBranch(git)) branchMoved = true;
@@ -6878,6 +6924,9 @@ export default function (pi: ExtensionAPI) {
   // The tool calls the last assistant message held, by call ID: Pi checks every call of a
   // message before it runs any, then runs them together.
   const messages = new Map<string, ToolCall[]>();
+  // The first git step that changes HEAD, the index or refs a call of a message ran with: no
+  // later call of that message may run another beside it.
+  const gitStepOf = new WeakMap<ToolCall[], string>();
   pi.on("message_end", async (event) => {
     const { message } = event as { message: { role?: string; content?: unknown } };
     if (message.role !== "assistant") return;
@@ -6903,7 +6952,8 @@ export default function (pi: ExtensionAPI) {
     }
     const command = event.toolName === "bash" ? String(input.command ?? "") : undefined;
     // Read before whyNotAlone drops the message, whatever reason it gives.
-    const beside = (messages.get(event.toolCallId)?.length ?? 0) > 1;
+    const message = messages.get(event.toolCallId);
+    const beside = (message?.length ?? 0) > 1;
     const { why: notAlone, siblings } = whyNotAlone(event, messages);
     const json = await startJson(ctx.cwd);
     const desk = process.env.HC_TERMINAL_ID;
@@ -6948,29 +6998,41 @@ export default function (pi: ExtensionAPI) {
     // run as it is, decided as the guard decides that call's own check, from the same
     // input with none of this call's lookups.
     const start = guardInput;
+    const gitSteps: string[] = [];
     const notBeside = async () => {
       if (!siblings.length) return notAlone;
+      // Calls of the message with a git step: past one, the guard refuses the later ones.
+      let steps = gitSteps.length ? 1 : 0;
       for (const call of siblings) {
         const args = call.arguments as { command?: unknown; path?: unknown };
         const bash = call.name === "bash";
         // Not a command Pi would run; the guard decides nothing on it.
         if (bash && typeof args.command !== "string")
           return `it was one of ${siblings.length + 1} tool calls in its message, and a bash call beside it has no command; send it alone`;
+        const own: string[] = [];
         const { decision } = await decideLive(
           call.name,
           bash ? (args.command as string) : undefined,
-          { ...start, ...(bash ? graphiteInput() : { graphiteAliases: undefined, graphiteAliasRuns: undefined }) },
+          {
+            ...start,
+            gitSteps: own,
+            ...(bash ? graphiteInput() : { graphiteAliases: undefined, graphiteAliasRuns: undefined }),
+          },
           typeof args.path === "string" ? args.path : undefined,
           lookups,
         );
         if (decision.action !== "allow")
           return `it was one of ${siblings.length + 1} tool calls in its message, and the guard ${decision.action === "block" ? "refuses" : "asks about"} a ${call.name} call beside it; send it alone`;
+        if (own.length && ++steps > 1)
+          return `it was one of ${siblings.length + 1} tool calls in its message, and the guard refuses the second of two that change HEAD, the index or refs; send it alone`;
       }
       return undefined;
     };
-    const live = await decideLive(event.toolName, command, guardInput, input.path, lookups);
+    const live = await decideLive(event.toolName, command, { ...guardInput, gitSteps }, input.path, lookups);
     let decision = live.decision;
     guardInput = live.input;
+    const earlier = message && gitStepOf.get(message);
+    if (earlier && gitSteps.length && decision.action !== "block") decision = block(gitBeside(gitSteps[0], earlier));
     // A push it would ask about that the person's Decisions answer approves: the answer
     // is spent on it, and it runs with a warning naming the answer. None: it asks.
     if (decision.action === "ask" && decision.push) {
@@ -7025,6 +7087,7 @@ export default function (pi: ExtensionAPI) {
     } else if (decision.action === "block") {
       return refuse(decision.reason);
     }
+    if (message && gitSteps.length && !earlier) gitStepOf.set(message, gitSteps[0]);
     const warnings = "warnings" in decision ? (decision.warnings ?? []) : [];
     if (warnings.length) {
       logWarning(event.toolName, logged, "warning", warnings, guardInput);

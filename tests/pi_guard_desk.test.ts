@@ -925,3 +925,113 @@ test("the extension asks hc whose terminal it is: its own, a child it started, o
   vi.stubEnv("HC_TERMINAL_ID", "");
   expect(await call("hc send t1 hi")).toMatchObject(refused);
 });
+
+test("the extension refuses a git step that changes HEAD, the index or refs while an earlier call of its message does too", async () => {
+  vi.stubEnv("HC_TERMINAL_ID", "t1");
+  vi.stubEnv("BERCAIL_ROLE", "");
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  const exec = vi.fn(async () => ({ code: 0, stdout: JSON.stringify({ repo: "/work", policy: {} }), stderr: "" }));
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const ctx = { hasUI: true, cwd: "/work", ui: { confirm: vi.fn(async () => true) } };
+  // One assistant message of these bash calls, checked in order as Pi does before it runs any.
+  const batch = async (...commands: string[]) => {
+    const calls = commands.map((command, i) => ({
+      type: "toolCall",
+      id: `c${i}`,
+      name: "bash",
+      arguments: { command },
+    }));
+    await handlers.message_end({ message: { role: "assistant", content: calls } }, ctx);
+    const results = [];
+    for (const { id, arguments: input } of calls)
+      results.push(await handlers.tool_call({ toolName: "bash", toolCallId: id, input }, ctx));
+    return results;
+  };
+  const refused = (now: string, earlier: string) => ({
+    block: true,
+    reason: expect.stringMatching(
+      new RegExp(`^${now} changes HEAD, the index or refs, and so does ${earlier} in an earlier call`),
+    ),
+  });
+  // The rebase follow-ups that raced: commit, rebase and soft reset; reset, fast-forward and apply.
+  expect(await batch("git commit -qm wip", "git rebase origin/master", "git reset --soft origin/master")).toStrictEqual(
+    [undefined, refused("git rebase", "git commit"), refused("git reset", "git commit")],
+  );
+  expect(
+    await batch(
+      "git reset --hard origin/master",
+      "git -C /work merge --ff-only feature",
+      "git apply --index fix.patch",
+    ),
+  ).toStrictEqual([undefined, refused("git merge", "git reset"), refused("git apply", "git reset")]);
+  // Within one call the shell runs them one after another; a later message starts over.
+  expect(await batch("git add -A && git commit -qm wip && git rebase origin/master")).toStrictEqual([undefined]);
+  expect(await batch("git stash")).toStrictEqual([undefined]);
+  // Reads, a worktree-only apply and git's help run beside one, and so does the first such step.
+  expect(
+    await batch(
+      "git status",
+      "git log --oneline -3",
+      "git checkout feature",
+      "git apply fix.patch",
+      "git stash list",
+      "git switch --help",
+    ),
+  ).toStrictEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
+  // Git's other names for staging, its plumbing, and branch, tag and apply flags that write.
+  for (const [step, command] of [
+    ["git stage", "git stage -A"],
+    ["git update-index", "git update-index --refresh"],
+    ["git read-tree", "git read-tree HEAD"],
+    ["git branch", "git branch -m old new"],
+    ["git branch", "git branch topic"],
+    ["git tag", "git tag -d v1"],
+    ["git apply", "git apply -3v fix.patch"],
+    ["git apply", "git apply -N fix.patch"],
+    ["git restore", "git restore -SW ."],
+    ...[
+      "pull",
+      "cherry-pick abc",
+      "revert abc",
+      "am fix.mbox",
+      "rm -q a",
+      "mv a b",
+      "update-ref refs/heads/x HEAD",
+    ].map((args) => [`git ${args.split(" ")[0]}`, `git ${args}`]),
+    // A read flag past the first word may be a value or a path, and --apply or a --no-* may undo it.
+    ["git commit", "git commit -m --dry-run"],
+    ["git checkout", "git checkout HEAD -- --help"],
+    ["git add", "git add -- -notes"],
+    ["git apply", "git apply --check --index --apply fix.patch"],
+    ["git commit", "git commit --message --dry-run"],
+    ["git apply", "git apply --index --directory --check fix.patch"],
+    ["git add", "git add -A -n"],
+    ["git apply", "git apply --check --no-check --index -"],
+    ["git apply", "git apply --stat --no-stat --cached fix.patch"],
+    ["git commit", "git commit --dry-run --no-dry-run -qm wip"],
+  ])
+    expect(await batch("git commit -qm wip", command), command).toStrictEqual([undefined, refused(step, "git commit")]);
+  // Their listings, and help, dry runs and checks as the first word, read only.
+  for (const command of [
+    "git branch --contains HEAD",
+    "git branch -vv",
+    "git tag -l",
+    "git apply -C3 --stat fix.patch",
+    "git apply --check --index fix.patch",
+    "git add -n .",
+    "git commit --dry-run",
+    "git stash --help",
+    "git stash create",
+    "git apply --stat --cached fix.patch",
+    'git branch -al "feat*"',
+  ])
+    expect(await batch("git commit -qm wip", command), command).toStrictEqual([undefined, undefined]);
+  // Inside a shell it starts, or a substitution, it is the same step.
+  expect(
+    await batch("git switch feature", "bash -c 'cd /work && git stash pop'", "echo $(git checkout -)"),
+  ).toStrictEqual([undefined, refused("git stash", "git switch"), refused("git checkout", "git switch")]);
+  // A step the guard refused runs nothing, so the next one is the first.
+  expect(await batch("git commit --no-verify -qm wip", "git commit -qm wip", "git rebase origin/master")).toStrictEqual(
+    [{ block: true, reason: expect.stringMatching(/--no-verify/) }, undefined, refused("git rebase", "git commit")],
+  );
+});
