@@ -346,10 +346,10 @@ AGENT
   expect "$(record '[.session, .issue, .args]')" '["0199-a","bercail-yql",["--thinking","high"]]' \
     "Pi's resume names its session and keeps the terminal's issue"
   desk pi --session=0199-b -c --resume --fork 0199-c --name desk >/dev/null
-  expect "$(record '[.session, .args]')" '["0199-b",["--name","desk"]]' \
+  expect "$(record '[.session, .args]')" '["",["--name","desk"]]' \
     "Pi does not replay continue, resume or fork beside its session"
   desk pi --session 0199-d --continue --verbose >/dev/null
-  expect "$(record '[.session, .args]')" '["0199-d",["--verbose"]]' \
+  expect "$(record '[.session, .args]')" '["",["--verbose"]]' \
     "--continue is dropped and the session flag is not recorded twice"
   desk pi --session-id=0199-e --verbose >/dev/null
   expect "$(record '[.session, .args]')" '["0199-e",["--verbose"]]' "an equals session flag is recorded once"
@@ -791,5 +791,30 @@ JQ
   expect "$(record '[.session, .session_file, .args]')" "$(jq -cn --arg f "$dir/rel dir/s.jsonl" '["0199-f", $f, ["--verbose"]]')" \
     "the record names the file and the session in it"
   desk pi --session 0199-d --verbose >/dev/null
-  expect "$(record '[.session, .session_file]')" '["0199-d",null]' "a session id is not a file"
+  expect "$(record '[.session, .session_file]')" '["",null]' "a session id is not a file"
+  (cd "$dir" && desk pi --session nope.jsonl >/dev/null)
+  expect "$(record '[.session, .session_file]')" '["",null]' "a path that is no file names no session"
+  printf '{"type":"message"}\n' >"$dir/nohdr.jsonl"
+  (cd "$dir" && desk pi --session nohdr.jsonl >/dev/null)
+  expect "$(record '[.session, .session_file]')" '["",null]' "a file with no session header names no session"
+}
+
+# Pi's --session takes a full or partial id and opens the session it matches;
+# --session-id takes the text as the exact id, and opens a new, empty session
+# for a prefix. Only the desk extension knows which session Pi opened.
+@test "a desk started on a --session id prefix is not resumed until Pi names the session it opened" {
+  local id=0199a7c4-5e2f-7b31-9d40-6a1e2f3b4c5d file out
+  arrange_resume "" '[]'
+  file="$BATS_TEST_TMPDIR/sessions/2026-12-13T00-00-00-000Z_$id.jsonl"
+  mkdir -p "${file%/*}"
+  printf '{"type":"session","id":"%s","cwd":"%s"}\n' "$id" "$WORK" >"$file"
+  (cd "$WORK" && desk pi --session "${id:0:8}" --verbose >/dev/null)
+  rm -f "$BATS_TEST_TMPDIR/pi-ran"
+  if out="$(desk --resume 2>&1)"; then fail "Herdr's resume replayed the prefix: $out"; fi
+  [[ "$out" == *"does not name this desk's Pi session"* && ! -e "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "$out"
+  # What the desk extension writes once Pi has opened the session.
+  jq --arg id "$id" --arg f "$file" '.session = $id | .session_file = $f' "$RECORDS/t9.json" >"$RECORDS/x" \
+    && mv "$RECORDS/x" "$RECORDS/t9.json"
+  out="$(desk --resume)" || fail "resume: $out"
+  [[ "$out" == "pi [--append-system-prompt] [] [--session] [$file] [--model] [lead/m:high] "* ]] || fail "not the opened transcript: $out"
 }

@@ -240,7 +240,7 @@ gate_of() {
 # terminal, Pi saves its session, and its flags hold no API key, which Herdr's
 # argv would show.
 remember_desk() {
-  local harness pi session="" session_flag="" session_file="" id issue="" issue_title="" space record tmp flags="[]" arg name
+  local harness pi session="" session_flag="" session_file="" file issue="" issue_title="" space record tmp flags="[]" arg name
   local hcjson="" ephemeral="" secret=""
   local dir="${XDG_STATE_HOME:-$HOME/.local/state}/bercail/desk-sessions"
   local -a rest=()
@@ -291,18 +291,22 @@ remember_desk() {
     fi
     rest+=("$arg")
   done
-  # A transcript named by path, as Pi tells one (a / or .jsonl), from this folder:
-  # recorded now, so a Pi that dies before its desk extension writes the record
-  # still resumes it. The session is the id in its header.
-  if [[ "$session_flag" == --session && ( "$session" == */* || "$session" == *.jsonl ) ]]; then
-    session_file="$session"
-    [[ "$session_file" != \~/* ]] || session_file="$HOME/${session_file#\~/}"
-    [[ "$session_file" == /* ]] || session_file="$PWD/$session_file"
-    if [[ -f "$session_file" ]]; then
-      id="$(head -n 1 -- "$session_file" | jq -r 'select(.type == "session") | .id // empty' 2>/dev/null)" || id=""
-      [[ -z "$id" ]] || session="$id"
-    else
-      session_file=""
+  # --session picks a session by path, or by a full or partial id. Only Pi knows
+  # which one that opens, and its desk extension records it: a prefix replayed as
+  # --session-id would open a new, empty session. A transcript named by path, as
+  # Pi tells one (a / or .jsonl), from this folder, is recorded now, so a Pi that
+  # dies before its desk extension writes the record still resumes it: the
+  # session is the id in its header.
+  if [[ "$session_flag" == --session ]]; then
+    file="$session"
+    session=""
+    if [[ "$file" == */* || "$file" == *.jsonl ]]; then
+      [[ "$file" != \~/* ]] || file="$HOME/${file#\~/}"
+      [[ "$file" == /* ]] || file="$PWD/$file"
+      if [[ -f "$file" ]]; then
+        session="$(head -n 1 -- "$file" | jq -r 'select(.type == "session") | .id // empty' 2>/dev/null)" || session=""
+        [[ -z "$session" ]] || session_file="$file"
+      fi
     fi
   fi
   hcjson="${HCJSON:-}"

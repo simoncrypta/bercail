@@ -27,7 +27,7 @@ import * as PlatformError from "effect/PlatformError";
 import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { applyClaim, sessionIDs } from "../config/pi/extensions/bercail-desk.ts";
+import { applyClaim, applyDesk, sessionIDs } from "../config/pi/extensions/bercail-desk.ts";
 import deps from "../lib/deps.json" with { type: "json" };
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
@@ -1044,6 +1044,31 @@ linuxOnly(
         child.kill();
       }
     }),
+);
+
+// Pi's --session takes a partial id; the same text after --session-id is an
+// exact one, and opens a new, empty session. Only the extension knows which opened.
+linuxOnly("a desk started on a --session id prefix would not resume until Pi's extension names its session", () =>
+  Effect.gen(function* () {
+    terminal("t1", bare);
+    const id = "0199a7c4-5e2f-7b31-9d40-6a1e2f3b4c5d";
+    const sessions = join(dir, "pi-sessions");
+    const transcript = join(sessions, `2026-12-13T00-00-00-000Z_${id}.jsonl`);
+    mkdirSync(sessions, { recursive: true });
+    writeFileSync(
+      transcript,
+      `{"type":"session","version":3,"id":"${id}","timestamp":"2026-12-13T00:00:00.000Z","cwd":"${dir}"}\n`,
+    );
+    yield* agentWrites(["--session", id.slice(0, 8)]);
+    expect(yield* dry()).toEqual(listed("t1     skip: no session yet", "0 would come back"));
+    const record = join(records(), "t1.json");
+    const pi = SessionManager.open(transcript, sessions);
+    const opened = { session: pi.getSessionId(), session_file: pi.getSessionFile() };
+    expect(applyDesk(record, { address: "t1", pid: JSON.parse(readFileSync(record, "utf8")).pid, ...opened })).toBe(
+      true,
+    );
+    expect(yield* dry()).toEqual(listed(`t1     would resume  ${id}  ${dir}`, "1 would come back"));
+  }),
 );
 
 linuxOnly("a lone surrogate in a record, a live claim or hc's answer stops the dry run; a paired one does not", () =>
