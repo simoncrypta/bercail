@@ -46,18 +46,21 @@ const op = (command: string, cwd = "/nowhere") => {
   return got;
 };
 const pin = (command: string, cwd?: string) => pinOperation(op(command, cwd));
-// The trail entire trail show prints: changes with their state, head and base.
+// The trail entire trail show prints: changes with their state, repo, branch, head and base.
 const trail = (changes: Record<string, unknown>[]) =>
   writeFileSync(join(dir, "trail.json"), JSON.stringify({ id: "01TRAIL", number: 41, changes }));
 const change = (number: number, extra: Record<string, unknown> = {}) => ({
   repository: "app",
+  repositoryId: "01REPO",
   number,
   status: "open",
+  branch: "feature",
   base: "main",
   current: null,
-  mergeability: { head_sha: "f".repeat(40) },
+  mergeability: { head_sha: git("rev-parse", "feature") },
   ...extra,
 });
+const publishBranches = () => git("push", "-q", "origin", "main", "feature");
 // What entire trail stack --json prints: the server's answer, null when in no stack.
 const stack = (value: unknown) => writeFileSync(join(dir, "stack.json"), JSON.stringify({ stack: value }));
 // The entire calls whose words start so, as "<folder>|<words>".
@@ -82,10 +85,12 @@ beforeEach(() => {
   writeFileSync(
     join(bin, "entire"),
     `#!/bin/sh\nprintf '%s|%s\\n' "$PWD" "$*" >> '${dir}/entire.argv'\n` +
-      `[ "$2" = stack ] && exec cat '${dir}/stack.json'\ncat '${dir}/trail.json'\n`,
+      `[ "$2" = stack ] && exec cat '${dir}/stack.json'\n[ "$1" = repo ] && exec cat '${dir}/repo.json'\n` +
+      `cat '${dir}/trail.json'\n`,
     { mode: 0o755 },
   );
   stack(null);
+  writeFileSync(join(dir, "repo.json"), JSON.stringify({ repoId: "01REPO" }));
   vi.stubEnv("ENTIRE_BIN", join(bin, "entire"));
   writeFileSync(
     join(bin, "bd"),
@@ -720,11 +725,12 @@ test("a cleanup pins the worktree's real path, branch and HEAD; a trail merge, i
     checkout: repo,
     trailId: "01TRAIL",
     change: "app/7",
-    head: "f".repeat(40),
+    head: git("rev-parse", "feature"),
     base: "main",
     stack: { beneath: [], base: "main" },
   };
   // A project trail's one open change, among closed and merged ones.
+  publishBranches();
   trail([change(6, { status: "merged" }), change(7)]);
   expect(await pin(`cd ${repo} && entire trail merge 41`)).toStrictEqual(merged);
   // Through a change, or the branch: the change show says it came through.
@@ -1135,7 +1141,7 @@ test("a trail job merge pins its trail's change as a trail merge does, and its w
     checkout: repo,
     trailId: "01TRAIL",
     change: "app/7",
-    head: "f".repeat(40),
+    head: git("rev-parse", "feature"),
     base: "main",
     stack: { beneath: [] as string[], base: "main" },
     job: "trail:41",
@@ -1163,9 +1169,76 @@ test("a trail job merge pins its trail's change as a trail merge does, and its w
   await expect(pin(`bercail job merge trail:41 --repo ${repo}`)).rejects.toThrow(/2 open changes; name one/);
 });
 
+test("a bare trail merge refuses a change behind its base on origin until its branch catches up", async () => {
+  publishBranches();
+  trail([change(7)]);
+  const merge = op(`cd ${repo} && entire trail merge 41`);
+  // Only origin has the new commits. Checking them must not move the checkout's refs.
+  const there = (...args: string[]) => execFileSync("git", ["-C", origin, ...args], { encoding: "utf8" }).trim();
+  const tip = there("commit-tree", "main^{tree}", "-p", "main", "-m", "next");
+  there("update-ref", "refs/heads/main", tip);
+  const refs = git("for-each-ref");
+  await expect(pinOperation(merge)).rejects.toThrow(/app\/7 .*behind main on origin/);
+  const head = there("commit-tree", "main^{tree}", "-p", "main", "-m", "caught up");
+  there("update-ref", "refs/heads/feature", head);
+  trail([change(7, { mergeability: { head_sha: head } })]);
+  await expect(pinOperation(merge)).resolves.toMatchObject({ head });
+  expect(git("for-each-ref")).toBe(refs);
+  expect(existsSync(join(repo, ".git/FETCH_HEAD"))).toBe(false);
+});
+
+test("a bare trail merge ignores local replacements that make the branch appear up to date", async () => {
+  git("commit", "-q", "--allow-empty", "-m", "next");
+  git("checkout", "-q", "feature");
+  git("commit", "-q", "--allow-empty", "-m", "topic");
+  publishBranches();
+  git("replace", "--graft", "feature", "main");
+  trail([change(7)]);
+  await expect(pin(`cd ${repo} && entire trail merge 41`)).rejects.toThrow(/behind main on origin/);
+});
+
+test.each([
+  [
+    "a head origin's branch is not at",
+    { mergeability: { head_sha: "e".repeat(40) } },
+    /origin's feature is [0-9a-f]{12}, not eeeeeeeeeeee/,
+  ],
+  ["another repo's change", { repositoryId: "01OTHER" }, /app\/7 is a change of app, not of the repo/],
+  ["a change with no branch", { branch: null }, /no branch for app\/7/],
+  ["a change whose base is missing", { base: "gone" }, /origin has no commit for gone/],
+])("a bare trail merge of %s does not pin", async (_name, extra, why) => {
+  publishBranches();
+  trail([change(7, extra)]);
+  await expect(pin(`cd ${repo} && entire trail merge 41`)).rejects.toThrow(why);
+});
+
+test("a bare trail merge cannot match two missing repository IDs", async () => {
+  publishBranches();
+  writeFileSync(join(dir, "repo.json"), "{}");
+  trail([change(7, { repositoryId: undefined })]);
+  await expect(pin(`cd ${repo} && entire trail merge 41`)).rejects.toThrow(/no repo ID/);
+});
+
+test("a bare trail merge reports missing history in a shallow clone instead of calling the change behind", async () => {
+  git("checkout", "-q", "feature");
+  git("commit", "-q", "--allow-empty", "-m", "after");
+  publishBranches();
+  const shallow = join(dir, "shallow");
+  execFileSync("git", ["clone", "-q", "-b", "main", "--depth=1", "--no-single-branch", `file://${origin}`, shallow]);
+  trail([change(7)]);
+  await expect(pin(`cd ${shallow} && entire trail merge 41`)).rejects.toThrow(/shallow clone/);
+});
+
+test("a bare trail merge whose origin cannot be read is unchecked", async () => {
+  trail([change(7)]);
+  git("remote", "set-url", "origin", join(dir, "gone.git"));
+  await expect(pin(`cd ${repo} && entire trail merge 41`)).rejects.toThrow(Unchecked);
+});
+
 // bercail-5gli: Entire merges a trail with every trail beneath it in its stack, so a card
 // pins them, and a stack it cannot read pins as unknown, never as no stack.
 test("a trail merge pins the trails beneath its change in its stack, bottom first, and a stack it cannot read as null", async () => {
+  publishBranches();
   trail([change(7)]);
   const merge = op(`cd ${repo} && entire trail merge 41`);
   const member = (n: number, extra: Record<string, unknown> = {}) => ({ trail_number: n, status: "open", ...extra });
@@ -1204,7 +1277,8 @@ test("a trail merge pins the trails beneath its change in its stack, bottom firs
   // entire failing on the stack alone still pins the merge, with its stack unknown.
   writeFileSync(
     join(dir, "bin/entire"),
-    `#!/bin/sh\n[ "$2" = stack ] && { echo 'network down' >&2; exit 1; }\ncat '${dir}/trail.json'\n`,
+    `#!/bin/sh\n[ "$2" = stack ] && { echo 'network down' >&2; exit 1; }\n` +
+      `[ "$1" = repo ] && exec cat '${dir}/repo.json'\ncat '${dir}/trail.json'\n`,
   );
   expect(await pinOperation(merge)).toMatchObject({ change: "app/7", stack: null });
 });
@@ -1667,12 +1741,16 @@ test("each pinned fact that moves is named: a -C destination, the push URL, the 
   const atRepo = await pinOperation(fromRepo);
   git("remote", "set-url", "origin", origin);
   expect(changedFacts(atRepo, await pinOperation(fromRepo))).toStrictEqual(["url changed"]);
+  publishBranches();
   trail([change(6, { status: "merged" }), change(7)]);
   const merge = op(`cd ${repo} && entire trail merge 41`);
   const before = await pinOperation(merge);
   trail([change(6, { status: "merged" }), change(8)]);
   expect(changedFacts(before, await pinOperation(merge))).toStrictEqual(["change changed"]);
-  trail([change(6, { status: "merged" }), change(7, { mergeability: { head_sha: "e".repeat(40) } })]);
+  git("checkout", "-q", "feature");
+  git("commit", "-q", "--allow-empty", "-m", "next");
+  publishBranches();
+  trail([change(6, { status: "merged" }), change(7)]);
   expect(changedFacts(before, await pinOperation(merge))).toStrictEqual(["head changed"]);
 });
 
@@ -2628,6 +2706,9 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
   expect(await shep.bash(commands[2])).toBeUndefined();
   expect(shep.ran.command).toBe(runs[2]);
   // A bare entire trail merge is not a trail job's merge, which checks the job and closes it.
+  // Its origin is read as git reads it, here rewritten to the local one.
+  git("config", `url.${origin}.insteadOf`, url);
+  publishBranches();
   expect(await shep.bash(`cd ${repo} && entire trail merge 41`)).toMatchObject({ block: true });
   // A cleanup needs its repo private on its forge: an origin on this machine is not read so.
   git("remote", "set-url", "origin", origin);

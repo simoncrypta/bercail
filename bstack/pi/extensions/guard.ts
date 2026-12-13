@@ -5207,18 +5207,87 @@ async function pinTrail(read: Read, dir: string, trail: string | null, job?: str
     !change.base
   )
     fail("entire trail show names no one open change with a head and a base");
-  // A change of another trail is not this job's to merge or close.
-  if (job && `trail:${shown.number}` !== job) fail(`${change.repository}/${change.number} is not a change of ${job}`);
+  const target = `${change.repository}/${change.number}`;
+  // A job checks its own base when it runs. A bare merge needs that check on every pin, including after Allow.
+  if (job && `trail:${shown.number}` !== job) fail(`${target} is not a change of ${job}`);
+  if (!job) await onBase(read, checkout, change, target);
   return {
     kind: "trail merge" as const,
     checkout,
     trailId: shown.id,
-    change: `${change.repository}/${change.number}`,
+    change: target,
     head,
     base: change.base,
     stack: await pinStack(read, job ? checkout : here, change.repository, change.number, change.base),
     ...(job ? { job } : {}),
   };
+}
+
+// Local replacements and grafts can give a commit parents it does not have on origin.
+const historyGit =
+  (read: Read, dir: string) =>
+  (...args: string[]) =>
+    read("git", ["-C", dir, "--no-replace-objects", ...args], dir, { GIT_GRAFT_FILE: "/dev/null" });
+
+// As in src/jobs/merge.ts, the gates must have run on a head that contains the base's tip.
+// Entire gives us the base's name but not its commit, so check in the change's own repo.
+async function onBase(
+  read: Read,
+  checkout: string,
+  c: { repository: string; repositoryId?: unknown; branch?: unknown; base: string; mergeability: { head_sha: string } },
+  target: string,
+) {
+  let repoId;
+  try {
+    repoId = JSON.parse(await read(process.env.ENTIRE_BIN || "entire", ["repo", "view", "--json"], checkout))?.repoId;
+  } catch (error) {
+    throw new Unchecked(`entire repo view in ${checkout}: ${readFailure(error)}`);
+  }
+  if (typeof repoId !== "string" || !repoId) fail(`entire repo view gave no repo ID for ${checkout}`);
+  if (c.repositoryId !== repoId)
+    fail(`${target} is a change of ${c.repository}, not of the repo in ${checkout}: merge it from ${c.repository}`);
+  const { branch, base } = c;
+  if (typeof branch !== "string" || !branch) fail(`entire trail show gives no branch for ${target}`);
+  const head = c.mergeability.head_sha;
+  const git = historyGit(read, checkout);
+  const ref = `refs/heads/${base}`;
+  const topic = `refs/heads/${branch}`;
+  // Read both tips together. Match the full ref, not a suffix matched by ls-remote.
+  const remoteFailed = (error: unknown): never => {
+    throw new Unchecked(`${target} against ${base} on origin: ${readFailure(error)}`);
+  };
+  const listed = await git("ls-remote", "--end-of-options", "origin", ref, topic).catch(remoteFailed);
+  const refs = listed.split("\n").map((line) => line.split("\t"));
+  const tip = refs.find(([, name]) => name === ref)?.[0];
+  if (!tip || !objectId.test(tip)) fail(`origin has no commit for ${base}`);
+  const current = refs.find(([, name]) => name === topic)?.[0];
+  if (current !== head)
+    fail(
+      `origin's ${branch} is ${current?.slice(0, 12) || "missing"}, not ${head.slice(0, 12)}. Wait for Entire to show the branch's head and its gates`,
+    );
+  // Fetch missing commits without moving the checkout's refs or overwriting FETCH_HEAD.
+  const missing = async (sha: string) => (await git("cat-file", "-t", sha).catch(() => "")) !== "commit";
+  const want: string[] = [];
+  if (await missing(tip)) want.push(ref);
+  if (await missing(head)) want.push(topic);
+  if (want.length) {
+    for (const name of want)
+      await git("check-ref-format", name).catch(() => fail(`${name} is not a branch git can name`));
+    const flags = ["--no-tags", "--no-write-fetch-head", "--no-prune", "--refmap=", "--recurse-submodules=no"];
+    await git("fetch", "--quiet", ...flags, "origin", ...want).catch(remoteFailed);
+  }
+  const holds = await git("merge-base", "--is-ancestor", "--end-of-options", tip, head).then(
+    () => true,
+    (error) =>
+      error.code === 1 ? false : fail(`git merge-base could not compare ${target} with ${base}: ${readFailure(error)}`),
+  );
+  if (holds) return;
+  // A shallow clone may lack the history that joins them: not knowing is not behind.
+  if ((await git("rev-parse", "--is-shallow-repository")) === "true")
+    fail(`${checkout} is a shallow clone. Run git fetch --unshallow origin there to check ${target} against ${base}`);
+  fail(
+    `${target} at ${head.slice(0, 12)} is behind ${base} on origin (${tip.slice(0, 12)}). Bring ${branch} up to date with ${base}, let its gates pass, and merge again`,
+  );
 }
 
 // The trails Entire merges with a change, bottom first, and the branch they all land on:
@@ -5647,11 +5716,9 @@ async function pinLease(read: Read, dir: string, url: string, asked: string, pin
 // the commit its lease names, and that commit is on the remote's default branch, read now
 // and found in this checkout. The trunk's commit is not pinned, so the trunk moving on
 // does not stale the card; each pinning, the worker's last one too, reads it again. The
-// history is the commits' own: no replace refs, and an empty graft file in place of the
-// checkout's, which change what this checkout reads and not what the remote holds.
+// history is the commits' own, as it is for a trail merge.
 async function pinLandDeletes(read: Read, dir: string, url: string, deletes: { ref: string; old: string }[]) {
-  const git = (...args: string[]) =>
-    read("git", ["-C", dir, "--no-replace-objects", ...args], dir, { GIT_GRAFT_FILE: "/dev/null" });
+  const git = historyGit(read, dir);
   const refs = deletes.map((d) => d.ref);
   const listed = await git("ls-remote", "--symref", "--end-of-options", url, "HEAD", ...refs).catch(
     unchecked("the remote"),

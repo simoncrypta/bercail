@@ -389,17 +389,53 @@ exit $rc
   grep -q "Command failed" "$ASKS/$id.log" || fail "log: $(cat "$ASKS/$id.log")"
 }
 
-@test "a worker stopped while it runs ends what it started and says the outcome is unknown" {
-  printf '#!/bin/sh
-[ "$2" = merge ] || { cat "$BATS_TEST_TMPDIR/trail.json"; exit 0; }
+# An open change on origin, based on main or on another branch in its stack.
+trail_change() {
+  git -C "$REPO" push -q origin "${1:-main}" HEAD:refs/heads/topic
+  jq -n --arg head "$(git -C "$REPO" rev-parse HEAD)" --arg base "${1:-main}" \
+    '{id: "01TRAIL", number: 41, changes: [{repository: "repo", repositoryId: "R1", number: 7,
+      status: "open", base: $base, branch: "topic", current: null, mergeability: {head_sha: $head}}]}' >"$BATS_TEST_TMPDIR/trail.json"
+  echo '{"stack":null}' >"$BATS_TEST_TMPDIR/stack.json"
+  cat >"$BATS_TEST_TMPDIR/bin/entire" <<'SH'
+#!/bin/sh
+printf 'entire %s|%s\n' "$PWD" "$*" >>"$LOG"
+case "$1 $2" in
+  'repo view') echo '{"repoId":"R1"}'; exit ;;
+  'trail show') exec cat "$BATS_TEST_TMPDIR/trail.json" ;;
+  'trail stack') exec cat "$BATS_TEST_TMPDIR/stack.json" ;;
+  'trail merge') ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/entire"
+}
+
+slow_merge() {
+  trail_change
+  cat >>"$BATS_TEST_TMPDIR/bin/entire" <<'SH'
 sleep 60 &
 echo $! > "$BATS_TEST_TMPDIR/child.pid"
 wait
-' \
-    >"$BATS_TEST_TMPDIR/bin/entire"
-  chmod +x "$BATS_TEST_TMPDIR/bin/entire"
-  jq -n '{id: "01TRAIL", number: 41, changes: [{repository: "repo", number: 7, status: "open", base: "main",
-    current: null, mergeability: {head_sha: ("f" * 40)}}]}' >"$BATS_TEST_TMPDIR/trail.json"
+SH
+}
+
+@test "an Allow runs no bare trail merge when its base advances on origin before the worker runs" {
+  trail_change
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+  token="$(card "$id")"
+  kill -STOP "${WORKERS[-1]}"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  tip="$(git -C "$ORIGIN" commit-tree 'main^{tree}' -p main -m next)"
+  git -C "$ORIGIN" update-ref refs/heads/main "$tip"
+  kill -CONT "${WORKERS[-1]}"
+  ev="$(event "$id")"
+  jq -e '.outcome == "changed" and (.why | contains("behind main"))' <<<"$ev" >/dev/null || fail "event: $ev"
+  if grep -qF '|trail merge' "$LOG"; then fail "merged: $(cat "$LOG")"; fi
+}
+
+@test "a worker stopped while it runs ends what it started and says the outcome is unknown" {
+  slow_merge
   id="$(ticket "cd $REPO && entire trail merge 41")"
   worker "$id"
   pick "$(card "$id")" Allow >/dev/null
@@ -448,11 +484,7 @@ wait
   # Stand-ins at the process boundary: bercail cleanup and entire log what they ran.
   WT="$BATS_TEST_TMPDIR/repo.topic"
   git -C "$REPO" worktree add -q "$WT" feature
-  printf '#!/bin/sh\nprintf "entire %%s|%%s\\n" "$PWD" "$*" >>"$LOG"\n[ "$2" = merge ] || cat "$BATS_TEST_TMPDIR/trail.json"\n' \
-    >"$BATS_TEST_TMPDIR/bin/entire"
-  chmod +x "$BATS_TEST_TMPDIR/bin/entire"
-  jq -n '{id: "01TRAIL", number: 41, changes: [{repository: "repo", number: 7, status: "open", base: "main",
-    current: null, mergeability: {head_sha: ("f" * 40)}}]}' >"$BATS_TEST_TMPDIR/trail.json"
+  trail_change
   id="$(ticket "cd $REPO && entire trail merge 41")"
   worker "$id"
   pick "$(card "$id")" Allow >/dev/null
@@ -490,11 +522,7 @@ wait
 # bercail-5gli: Entire merges a trail with every trail beneath it in its stack.
 @test "a trail merge's card names each trail beneath it in its stack and waits for you, and one that came beneath since runs nothing" {
   reversible
-  printf '#!/bin/sh\nprintf "entire %%s|%%s\\n" "$PWD" "$*" >>"$LOG"\n[ "$2" = stack ] && exec cat "$BATS_TEST_TMPDIR/stack.json"\n[ "$2" = merge ] || cat "$BATS_TEST_TMPDIR/trail.json"\n' \
-    >"$BATS_TEST_TMPDIR/bin/entire"
-  chmod +x "$BATS_TEST_TMPDIR/bin/entire"
-  jq -n '{id: "01TRAIL", number: 41, changes: [{repository: "repo", number: 7, status: "open", base: "feature",
-    current: null, mergeability: {head_sha: ("f" * 40)}}]}' >"$BATS_TEST_TMPDIR/trail.json"
+  trail_change feature
   # The stack entire trail stack --json shows: the trails $1 beneath repo/7, onto main.
   stack() {
     jq -n --argjson n "$1" '{stack: {base: "main", position: ($n | length + 1),
@@ -1238,16 +1266,7 @@ sweep() { bercail shep question expire | jq -r '.[]'; }
 
 @test "a worker killed after it claimed the Allow is left to its worker: the sweep says nothing" {
   fake_hc
-  printf '#!/bin/sh
-[ "$2" = merge ] || { cat "$BATS_TEST_TMPDIR/trail.json"; exit 0; }
-sleep 60 &
-echo $! > "$BATS_TEST_TMPDIR/child.pid"
-wait
-' \
-    >"$BATS_TEST_TMPDIR/bin/entire"
-  chmod +x "$BATS_TEST_TMPDIR/bin/entire"
-  jq -n '{id: "01TRAIL", number: 41, changes: [{repository: "repo", number: 7, status: "open", base: "main",
-    current: null, mergeability: {head_sha: ("f" * 40)}}]}' >"$BATS_TEST_TMPDIR/trail.json"
+  slow_merge
   id="$(ticket "cd $REPO && entire trail merge 41")"
   hc_worker "$id"
   pick "$(card "$id")" Allow >/dev/null
