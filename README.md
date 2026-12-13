@@ -2,9 +2,19 @@
 
 **Run several AI coding agents in parallel and see where you’re needed.**
 
-Tell Shep what you want to get done. Shep gives each job to a coding agent
-in its own workspace, called a *desk*. From one screen, you can see who’s
-working, who’s waiting for an answer, and which changes are ready to review.
+## The bigger idea
+
+Five agents can write code at once. You still have to understand what
+you’re shipping, one change at a time.
+
+Bercail is built around that constraint. You define what a good result looks
+like. Agents work in parallel and bring back changes you can inspect, along
+with the evidence that they work. Shep, your coordinator, keeps track of
+who’s working, who needs a decision, and what’s ready for review.
+
+You spend your time deciding what to build, weighing trade-offs, and
+reviewing the result. **You should be able to explain why a change belongs
+in your project, even if you didn’t write a line of it.**
 
 ## Quick start
 
@@ -35,21 +45,32 @@ With packslip alone, run `packslip install github.com/simoncrypta/bercail`.
 
 ![Shep's view: the Decisions and Routines panels left of Shep's terminal, and the spaces and agents on the right, with one desk done, one working and one blocked](bercail/preview.png)
 
-## What you get
+## How it works
 
-- **Keep working while agents work.** Each desk has its own copy of the code.
-  Open any desk to follow along or give feedback without interrupting
-  your own work.
-- **Answer questions in one place.** Shep gathers decisions in a single panel
-  with the options and, when it has a recommendation, the reasoning behind it.
-  You can answer without reading through every agent’s conversation.
-- **Review changes with context.** Each desk runs tests, describes what changed,
-  and gets a second opinion. You can review the code and request changes
-  before anything is committed.
-- **Stay in control of what ships.** When you’re ready, Shep handles the commit,
-  follows your project’s rules, and watches the checks in the background.
-  Changes to files your project marks as high-stakes always wait for your
-  explicit approval.
+1. **Describe the outcome.** Tell Shep what you want in your own words.
+   Shep writes down what counts as done and how to check it.
+2. **Work in parallel.** Shep assigns the job to a *desk*, a
+   coding agent with its own checkout. You can open any desk to follow
+   along without disturbing your own work.
+3. **Make decisions in one place.** When an agent needs your input, Shep
+   brings you the question, the options, and a recommendation when it has
+   one. You can answer without reading through every agent’s conversation.
+4. **Review the result.** The desk runs tests, describes the change, and
+   gets a second opinion. It leaves the code uncommitted so you can read
+   the diff and ask for revisions.
+5. **Ship when you’re ready.** Shep commits the change, watches the checks
+   in the background, and follows your project’s merge rules. Changes to
+   files marked as high-stakes always wait for your explicit approval.
+
+## The tech behind it
+
+| Tool | What it does |
+| --- | --- |
+| [Herdr](https://herdr.dev) | Shows Shep, your decisions, and all your desks in one window. |
+| [Pi](https://pi.dev) | Runs Shep and the coding agents using your ChatGPT plan, Claude plan, or both. |
+| Git worktrees | Give each desk its own checkout so agents can edit the same project in parallel. |
+| [Beads](https://beads.gascity.com/) or [Entire](docs/entire.md) | Keep the job description and acceptance criteria with the project. |
+| [tuicr](https://github.com/agavra/tuicr) | Opens each change for review in the terminal. |
 
 ## Finish setup
 
