@@ -7,6 +7,16 @@ export default defineConfig({
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "Date",
+          property: "now",
+          message: "Use Clock.currentTimeMillis so TestClock can drive deadlines.",
+        },
+      ],
+    },
     options: { typeAware: true, typeCheck: true },
   },
 });
