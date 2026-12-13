@@ -688,7 +688,7 @@ describe("doctor", () => {
     mkdirSync(join(home, ".config/worktrunk"));
     mkdirSync(share, { recursive: true });
     mkdirSync(bin);
-    for (const cmd of ["herdr-app", "hc", "git", "wt", "bd", "fzf", "jq", "hunk", "pi"]) {
+    for (const cmd of ["herdr-app", "hc", "git", "wt", "bd", "fzf", "jq", "bgrep", "hunk", "pi"]) {
       writeFileSync(join(bin, cmd), "#!/bin/sh\n");
       chmodSync(join(bin, cmd), 0o755);
     }
@@ -749,6 +749,7 @@ describe("doctor", () => {
       yield* run.pipe(Effect.provide(host(linux, { ...env, HERDR_APP_CONFIG_DIR: "" })));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain(`  ok  wt (${bin}/wt)`);
+      expect(lines).toContain(`  ok  bgrep (${bin}/bgrep)`);
       expect(lines).toContain(`  ok  hunk (${bin}/hunk) (configured review)`);
       expect(preSkills(lines).slice(-7)).toEqual([
         "Integration:",
@@ -759,6 +760,17 @@ describe("doctor", () => {
         MODS_OK,
         KEYS_OK,
       ]);
+    }),
+  );
+
+  posixOnly("fails without bgrep, which bercail install pins for desks' search", () =>
+    Effect.gen(function* () {
+      const { bin, env, helper } = healthyHome();
+      writeFileSync(helper, "");
+      rmSync(join(bin, "bgrep"));
+      const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
+      expect(yield* TestConsole.logLines).toContain("  missing  bgrep");
+      expect(exit._tag).toBe("Failure");
     }),
   );
 

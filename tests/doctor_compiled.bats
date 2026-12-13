@@ -169,7 +169,7 @@ pi_defaults() (
 # the times in them.
 healthy_host() {
   local cmd
-  for cmd in hc git bd fzf my-review; do tool "$cmd"; done
+  for cmd in hc git bd fzf bgrep my-review; do tool "$cmd"; done
   # pi prints bstack's minimum for --version and lists the bridge's models.
   cat >"$BIN/pi" <<SH
 #!/bin/sh

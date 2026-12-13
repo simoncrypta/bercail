@@ -983,6 +983,7 @@ deploy_configs() {
   record_install_source
   ensure_pi
   ensure_tuicr
+  ensure_bgrep
   ensure_statechart_tools || true
   sync_omarchy_default_agent
 }

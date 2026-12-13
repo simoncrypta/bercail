@@ -122,7 +122,13 @@ esac
 SH
   printf '%s\n' '#!/bin/sh' "echo '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'" >"$tools/claude"
   printf '#!/bin/sh\nexit 1\n' >"$tools/curl"
-  chmod +x "$tools/pi" "$tools/claude" "$tools/curl"
+  # No bgrep yet, as on a machine updating from a bercail before it: mise makes one.
+  cat >"$tools/mise" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$HOME/mise.argv"
+case "$*" in "use -g http:bgrep["*) printf '#!/bin/sh\nexit 0\n' >"${0%/*}/bgrep" && chmod +x "${0%/*}/bgrep" ;; esac
+SH
+  chmod +x "$tools/pi" "$tools/claude" "$tools/curl" "$tools/mise"
   : >"$HOME/.config/hypr/bindings.conf"
   # env -i must keep isolate's roots: doctor also inspects scratch and running processes.
   local -a isolated=(env -i HOME="$HOME" PATH="$tools" SHELL=/bin/bash TMPDIR="$TMPDIR"
@@ -130,6 +136,7 @@ SH
   output="$("${isolated[@]}" INSTALL_SRC="$ROOT" BERCAIL_NO_PROMPT=1 "$ROOT/bin/bercail" update 2>&1)" || fail "deploy: $output"
   rm "$BERCAIL_SOURCE_PATH_FILE"
   [[ -f "$BERCAIL_SHARE_DIR/libexec/bercail.mjs" ]] || fail "no compiled bercail deployed: $output"
+  [[ "$(cat "$HOME/mise.argv")" == "use -g http:bgrep["*",checksum=sha256:"*"]@0.1.7" ]] || fail "update installs the pinned bgrep: $(cat "$HOME/mise.argv")"
   output="$("${isolated[@]}" "$HOME/.local/bin/bercail" doctor 2>&1)" || rc=$?
   [[ "$rc" -eq 0 ]] || fail "doctor: $output"
   [[ "$output" == *"no leftover scratch in $BERCAIL_SCRATCH_ROOT"* ]] || fail "doctor did not inspect the test's scratch root: $output"

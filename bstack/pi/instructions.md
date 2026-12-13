@@ -41,6 +41,10 @@ another provider. These rules apply to every bstack agent.
   docs from the web instead of guessing.
 - Prove it works on the real thing: run the test, the command, the app. "It
   compiles" and "it should work" are not proof. Say exactly what you ran.
+- Search with `bgrep` where you would run `rg`: same flags, exit codes and
+  `--json`. When it is not found, crashes or exits 2, run the same search with
+  `rg`. It exits 2 on what it lacks: `--pre`, Shift_JIS, EUC-JP, GBK and Big5,
+  PCRE2 recursion and conditionals. Neither unpacks a multi-entry `.zip`.
 - Scratch (a base checkout, a copy of the worktree, a test log, a brief, a JSON
   dump) goes in the folder your `TMPDIR` environment variable names, your own:
   bercail removes it when you exit, and `mktemp` uses it. Never write a literal

@@ -243,6 +243,44 @@ install_dependencies_with() {
   done
 }
 
+# ensure_bgrep on OS $1 and machine $2, with mise and no bgrep; mise's argv
+# goes to $out/mise.log. Sets out and rc.
+ensure_bgrep_on() {
+  out="$BATS_TEST_TMPDIR/ensure-bgrep"
+  mkdir -p "$out"
+  if (
+    os="$1" machine="$2"
+    detect_os() { printf '%s' "$os"; }
+    detect_arch() { printf '%s' "$machine"; }
+    has_mise() { return 0; }
+    dep_present() { [[ "$1" != bgrep ]]; }
+    run() { printf '%s\n' "$*" >>"$out/mise.log"; }
+    ensure_mise_shims() { :; }
+    ensure_bgrep
+  ) >"$out/output" 2>&1; then rc=0; else rc=$?; fi
+}
+
+@test "ensure_bgrep installs the build lib/deps.json pins for this CPU with mise" {
+  local machine asset
+  for machine in x86_64:linux-x86_64-baseline aarch64:linux-arm64; do
+    asset="${machine#*:}"
+    rm -rf "$BATS_TEST_TMPDIR/ensure-bgrep"
+    ensure_bgrep_on linux "${machine%%:*}"
+    assert_eq 0 "$rc" "ensure_bgrep ($asset)"
+    [[ "$(cat "$out/mise.log")" =~ ^mise\ use\ -g\ http:bgrep\[url=https://blood-lang\.org/releases/bgrep/v0\.1\.7/bgrep-0\.1\.7-$asset\.tar\.gz,checksum=sha256:[0-9a-f]{64}\]@0\.1\.7$ ]] \
+      || fail "$asset: $(cat "$out/mise.log")"
+  done
+}
+
+@test "ensure_bgrep on a machine with no bgrep build, or after the compiled install asked, installs nothing and says rg searches" {
+  ensure_bgrep_on macos x86_64
+  [[ ! -e "$out/mise.log" ]] || fail "Intel macOS: $(cat "$out/mise.log")"
+  assert_contains "$(cat "$out/output")" "missing bgrep, so desks search with rg" "Intel macOS"
+  rm -rf "$out"
+  BERCAIL_DEPS_ASKED=1 ensure_bgrep_on linux x86_64
+  [[ ! -e "$out/mise.log" ]] || fail "asked already: $(cat "$out/mise.log")"
+}
+
 @test "check_herdr_app tells the herdr terminal from the app" {
   check_herdr_app_with herdr
   assert_contains "$out" "found herdr, the Herdr terminal: bercail needs the Herdr app" \

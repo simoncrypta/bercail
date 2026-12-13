@@ -173,6 +173,27 @@
     "install": { "linux": "fzf", "macos": "fzf", "windows": "fzf" }
   },
   {
+    "name": "bgrep",
+    "source": "blood:bgrep",
+    "min": null,
+    "why": null,
+    "known": "0.1.7",
+    "pinned_in": ["lib/deps.json:http:bgrep["],
+    "notes": "Blood's ripgrep-compatible search, which desks run in place of rg (bstack/pi/instructions.md), with rg as their fallback. bercail install pins each build below by the sha256 in the release's SHA256SUMS.txt (https://blood-lang.org/releases/bgrep/v<version>/SHA256SUMS.txt): a bump changes each URL, @version and checksum together. Linux x64 takes the baseline build, which runs without AVX2. It has no build for Intel macOS or musl.",
+    "install": {
+      "linux": {
+        "x64": "http:bgrep[url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-linux-x86_64-baseline.tar.gz,checksum=sha256:a90b04b757c5e06066c7af1ce5783b796010681f3ec817fd2c4b42e4e2b57d59]@0.1.7",
+        "arm64": "http:bgrep[url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-linux-arm64.tar.gz,checksum=sha256:43a42d64d1d865c31e8c68d7f28cbd7e5e68468a47aa822eaf2ba8f5c8079907]@0.1.7"
+      },
+      "macos": {
+        "arm64": "http:bgrep[url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-macos-arm64.tar.gz,checksum=sha256:703ec8375514d3df9766e55b6d1fb4808be2fe4a436f2adfa0be6fab77621880]@0.1.7"
+      },
+      "windows": {
+        "x64": "http:bgrep[url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-windows-x86_64.zip,checksum=sha256:3b605dbf4b978b3103d4e05b08bbd99ee5a716c74cdace4392500c1c24a27502]@0.1.7"
+      }
+    }
+  },
+  {
     "name": "git",
     "source": "github:git-for-windows/git",
     "min": null,

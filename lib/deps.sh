@@ -430,6 +430,21 @@ ensure_pi() {
   dep_present pi || { ! deps_asked && maybe_mise_install pi pi; } || warn "missing pi (install with: mise use -g pi)"
 }
 
+# bgrep for desks' search, on update as on install: the build lib/deps.json pins
+# for this OS and CPU, through mise. Without it, desks search with rg.
+ensure_bgrep() {
+  local cpu spec
+  dep_present bgrep && return 0
+  case "$(detect_arch)" in
+    x86_64 | amd64) cpu=x64 ;;
+    aarch64 | arm64) cpu=arm64 ;;
+  esac
+  spec="$(jq -r --arg os "$(detect_os)" --arg cpu "${cpu:-}" \
+    '.[] | select(.name == "bgrep") | .install[$os][$cpu] // empty' "$BERCAIL_DEPS_JSON" 2>/dev/null)" || spec=""
+  { ! deps_asked && [[ -n "$spec" ]] && maybe_mise_install bgrep "$spec"; } \
+    || warn "missing bgrep, so desks search with rg: it installs with mise (https://mise.jdx.dev), on Linux, Apple silicon and Windows x64"
+}
+
 # The statechart skill checks TLA+ specs with tla-ts, a TLA+ model checker in
 # TypeScript. It is opt-in ([bstack] statechart = true): off, nothing is
 # installed. On, bercail installs it with npm from its own lockfile
@@ -636,7 +651,7 @@ _doctor_versioned_bin() {
 
 doctor_dependencies() {
   local missing=0 cmd
-  for cmd in herdr-app hc git wt bd fzf jq; do
+  for cmd in herdr-app hc git wt bd fzf jq bgrep; do
     if [[ "$cmd" == wt ]]; then
       _doctor_versioned_bin wt "$(dep_min worktrunk)" || missing=$((missing + 1))
     elif dep_present "$cmd"; then
