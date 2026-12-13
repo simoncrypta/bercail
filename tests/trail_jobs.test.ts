@@ -555,6 +555,81 @@ describe("dispatch of a trail", () => {
     }),
   );
 
+  const follow = (r: Json) => ({ ...r, requestId: "r2", kind: "scope", successor: "trail:2", branch: undefined });
+
+  live("a closed trail's live desk gets the successor once, without moving either job", () =>
+    Effect.gen(function* () {
+      trail(1, "Research", "open", "planning");
+      trail(2, "Results", "open", "planning");
+      yield* dispatch();
+      livePi("t21", wt("login"), "trail:1");
+      trails().get(1)!.status = "closed";
+      const before = record(1);
+      const owner = { desk: "t21", session: "s-t21", cwd: wt("login") };
+      expect(yield* dispatch(follow, true)).toMatchObject({ dry_run: true, status: "would-queue", owner });
+      expect(record(1)).toEqual(before);
+      expect(existsSync(join(w.state, "desk-follow-ups"))).toBe(false);
+      expect(yield* refusal((r) => ({ ...follow(r), kind: undefined }))).toContain("add kind");
+
+      const sent = yield* dispatch(follow);
+      expect(sent).toMatchObject({ status: "queued", owner, authority: false });
+      expect(JSON.parse(readFileSync(sent.path, "utf8"))).toMatchObject({
+        issue: "trail:1",
+        owner,
+        request: { id: "r2", kind: "scope", successor: "trail:2", message: "Do the research" },
+        delivery: "queued",
+        authority: false,
+      });
+      expect(record(1)).toMatchObject({ target: "trail:1", owner, creation: before.creation });
+      expect(existsSync(jobFile("2.json"))).toBe(false);
+      expect(calls(/^entire trail (update|comment|link)/)).toEqual([]);
+
+      gone("t21");
+      expect(yield* dispatch(follow)).toMatchObject({ retry: true, path: sent.path, owner });
+      trail(3, "Other work", "open", "planning");
+      expect(yield* refusal((r) => ({ ...follow(r), successor: "trail:3" }))).toContain("requestId payload changed");
+    }),
+  );
+
+  live("a successor cannot start a desk, retry a creation or adopt a gone desk's checkout", () =>
+    Effect.gen(function* () {
+      trail(1, "Research", "closed", "complete");
+      trail(2, "Results", "open", "planning");
+      expect(yield* refusal(follow)).toContain("live desk");
+      expect(existsSync(jobFile("1.json"))).toBe(false);
+      trail(1, "Research", "open", "planning");
+      yield* dispatch();
+      gone("t21");
+      trails().get(1)!.status = "closed";
+      const before = record(1);
+      expect(yield* refusal((r) => ({ ...follow(r), requestId: "r1" }))).toContain("requestId payload changed");
+      expect(yield* refusal(follow)).toContain("live desk");
+      expect(record(1)).toEqual(before);
+      expect(calls(/^spawn /)).toHaveLength(1);
+      expect(existsSync(join(w.state, "desk-follow-ups"))).toBe(false);
+    }),
+  );
+
+  live("only a closed trail takes a distinct open successor in its own repo", () =>
+    Effect.gen(function* () {
+      trail(1, "Research", "open", "planning");
+      trail(2, "Results", "open", "planning");
+      expect(yield* refusal(follow)).toContain("closed trail");
+      expect(yield* refusal((r) => ({ ...follow(r), issue: "app-1", target: "task:app-1" }))).toContain("closed trail");
+      trails().get(1)!.status = "closed";
+      for (const successor of [null, ["trail:2"], "task:app-2", "trail:1"]) {
+        expect(yield* refusal((r) => ({ ...follow(r), successor }))).toContain("another trail:N");
+      }
+      for (const status of ["closed", "unknown"]) {
+        trails().get(2)!.status = status;
+        expect(yield* refusal(follow)).toContain("successor trail:2 is not open");
+      }
+      trail(2, "Web only", "open", "planning", "", "web");
+      expect(yield* refusal(follow)).toContain(`trail:2 is not a trail of ${w.repo}`);
+      expect(calls(/^spawn /)).toEqual([]);
+    }),
+  );
+
   live(
     "a Blocked by line keeps a trail blocked until its blockers close or merge, and names an unknown number or an unreadable line",
     () =>

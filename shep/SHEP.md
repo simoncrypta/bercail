@@ -170,9 +170,12 @@ main checkout, and pass `--repo <checkout>` to `bercail job`.
   names a head it missed: tell the person. Leave the line in place so
   the board still shows what must land first. Rewrite a line it cannot read as
   `Blocked by: #12, #15`. For a number no trail has, ask the person which
-  trail was meant; drop a blocker only when they say so. A closed trail is
-  refused too: reopen it with the command dispatch gives only when the person
-  wants the job back.
+  trail was meant; drop a blocker only when they say so.
+- Reopen a closed trail only when the person wants that job back. If its live
+  desk has work for a new open trail in this repo, send a follow-up with the
+  closed trail as `target` and the new one as `successor: "trail:<n>"`. Tell
+  the desk to read and report on the successor. Keep that pair for later
+  follow-ups: the desk still belongs to the closed trail.
 - Its record and comments stay on this machine: `bercail job show trail:<n>
   --repo <checkout>`. Entire refuses trail comments from an agent, so the
   handoff, a todo's link and the desk's report are local comments. Review

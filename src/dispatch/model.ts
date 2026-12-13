@@ -27,6 +27,7 @@ export const Request = Schema.Struct({
   stage: Schema.String,
   message: Schema.String,
   kind: Schema.optional(Schema.String),
+  successor: Schema.optional(Schema.String),
 });
 export type Request = typeof Request.Type;
 

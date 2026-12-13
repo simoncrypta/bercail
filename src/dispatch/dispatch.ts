@@ -74,7 +74,7 @@ const locked = (
     if (typeof raw.issue !== "string") {
       return yield* fail(`bd does not know ${String(raw.issue)} in ${repo}`);
     }
-    const value = yield* issue(repo, input.issue);
+    const value = yield* issue(repo, input.issue, input.successor);
     let task: Task | undefined = yield* migrated(yield* taskOf(value.task, value.id));
     const target = yield* logicalTarget(raw.target || (isTrail(value.id) ? value.id : ""));
     if (isTrail(value.id) !== isTrail(target) || (isTrail(target) && target !== value.id)) {
@@ -165,6 +165,10 @@ const locked = (
         }
       }
     }
+    const followUp = {
+      ...(input.kind ? { kind: input.kind } : undefined),
+      ...(input.successor ? { successor: input.successor } : undefined),
+    };
     const request: Request = {
       id: raw.requestId,
       payload: createHash("sha256")
@@ -181,13 +185,13 @@ const locked = (
             // Only when set, so the payloads recorded before model existed still match.
             ...(raw.model ? { model: raw.model } : undefined),
             ...(raw.stackedOn ? { stackedOn: raw.stackedOn, stackReason: raw.stackReason } : undefined),
-            ...(input.kind ? { kind: input.kind } : undefined),
+            ...followUp,
           }),
         )
         .digest("hex"),
       stage: input.stage,
       message: raw.message,
-      ...(input.kind ? { kind: input.kind } : undefined),
+      ...followUp,
     };
     const aliases = yield* Effect.filter(all, (i) =>
       i.id !== value.id && !released.has(i.id ?? "") && taskField(i, "repo") === repo
@@ -256,6 +260,9 @@ const locked = (
     const fromCreation = gone.some(its) && !before.some(its) ? undefined : created;
     const verified = yield* findOwner(repo, value.id, target, task?.owner ?? fromCreation, fork, history);
     const owner = verified?.owner ?? null;
+    if (input.successor && !owner) {
+      return yield* fail(`${value.id} has no live desk; dispatch ${input.successor} directly instead`);
+    }
     // No live owner, and the records name the desk a spawn started: it is gone,
     // so a new desk adopts its checkout. A failed spawn's record may name a desk
     // it found there but never started; older records have no flags.

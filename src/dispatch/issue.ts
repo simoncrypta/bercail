@@ -22,17 +22,28 @@ export interface Job {
 
 const Issue = Schema.Struct({ id: text, metadata: loose(Schema.Struct({ bercail_task: field })) });
 
-// A closed trail takes no desk; waiting is what its "Blocked by:" line still waits on.
-export const issue = (repo: string, id: string) =>
+// A closed trail takes only a follow-up naming its open successor, never a new desk.
+export const issue = (repo: string, id: string, successor?: string) =>
   Effect.gen(function* () {
     if (isTrail(id)) {
       const trail = yield* ownTrail(repo, id);
-      if (trail.status === "closed") {
+      if (successor) {
+        if (trail.status !== "closed") {
+          return yield* fail("successor is only for a closed trail's live desk");
+        }
+        if ((yield* ownTrail(repo, successor)).status !== "open") {
+          return yield* fail(`successor ${successor} is not open; name an open trail of this repo`);
+        }
+      } else if (trail.status === "closed") {
         return yield* fail(
-          `${id} is closed; reopen it with entire trail update ${yield* trailNumber(id)} --status open`,
+          `${id} is closed; reopen it with entire trail update ${yield* trailNumber(id)} --status open, or name an open successor for a follow-up to its live desk`,
         );
       }
-      const job: Job = { id, waiting: yield* trailWaits(repo, trail), task: yield* readRecord(repo, id) };
+      const job: Job = {
+        id,
+        waiting: successor ? undefined : yield* trailWaits(repo, trail),
+        task: yield* readRecord(repo, id),
+      };
       return job;
     }
     const raw = yield* bd(repo, "show", id, "--json");

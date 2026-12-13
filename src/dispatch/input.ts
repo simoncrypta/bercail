@@ -20,6 +20,7 @@ const ALLOWED = [
   "stackedOn",
   "stackReason",
   "kind",
+  "successor",
 ];
 
 // Why Shep sends a follow-up, so bercail shep outcomes can tell rework from the rest.
@@ -44,6 +45,7 @@ const Raw = Schema.Struct({
   stackedOn: field,
   stackReason: field,
   kind: field,
+  successor: field,
 });
 
 // The request as JSON gave it, and once checked, what dispatch reads of it.
@@ -83,6 +85,13 @@ export const checked = (json: unknown) =>
       return yield* fail(`kind is one of ${KINDS.join(", ")}: why the follow-up is sent`);
     }
     const issue = String(raw.issue);
+    const successor = raw.successor;
+    if (
+      successor !== undefined &&
+      (!isTrail(issue) || typeof successor !== "string" || !isTrail(successor) || successor === issue)
+    ) {
+      return yield* fail("successor must be another trail:N, for a follow-up to a closed trail's live desk");
+    }
     // The issue as given, and its task: a job never stacks on itself.
     const itself = new Set<unknown>([raw.issue, `task:${issue}`]);
     // A trail stacks on the trails it waits on; a beads issue on one task's branch.
@@ -118,6 +127,7 @@ export const checked = (json: unknown) =>
       stackedOn: stack?.stackedOn,
       stackReason: stack?.stackReason,
       kind: typeof kind === "string" ? kind : undefined,
+      successor,
     };
     return { raw, input };
   });
