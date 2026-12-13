@@ -363,10 +363,10 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
   let ui: { setStatus: ReturnType<typeof vi.fn>; notify: ReturnType<typeof vi.fn> };
   let ctx: any;
   let idle: boolean;
-  const runtimes: Record<string, (...args: any[]) => any>[] = [];
+  const runtimes: { handlers: typeof handlers; context: typeof ctx }[] = [];
   const put = (name = "event.json", value: any = ev()) => writeFileSync(join(inbox, name), JSON.stringify(value));
   const record = () => JSON.parse(readFileSync(join(delivered, "event.json"), "utf8"));
-  const header = (id = "ses-1") => writeFileSync(file, `${JSON.stringify({ type: "session", id })}\n`);
+  const header = (id = "ses-1", path = file) => writeFileSync(path, `${JSON.stringify({ type: "session", id })}\n`);
   const persist = (events = [ev().event_id], newline = true, customType = TYPE) => {
     appendFileSync(
       file,
@@ -374,7 +374,7 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
         (newline ? "\n" : ""),
     );
   };
-  const start = async () => {
+  const start = async (context = ctx) => {
     handlers = {};
     send = vi.fn();
     register({
@@ -384,8 +384,8 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
       events: { on: (name: string, fn: any) => (handlers[name] = fn) },
       sendMessage: send,
     } as any);
-    runtimes.push(handlers);
-    await handlers.session_start({}, ctx);
+    runtimes.push({ handlers, context });
+    await handlers.session_start({}, context);
     await vi.advanceTimersByTimeAsync(200);
   };
   const tick = () => vi.advanceTimersByTimeAsync(15200);
@@ -433,7 +433,7 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
     vi.setSystemTime(new Date("2026-11-14T00:00:00.000Z"));
   });
   afterEach(async () => {
-    for (const runtime of runtimes.splice(0)) await runtime.session_shutdown?.({}, ctx);
+    for (const runtime of runtimes.splice(0)) await runtime.handlers.session_shutdown?.({}, runtime.context);
     vi.useRealTimers();
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
@@ -580,12 +580,20 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
     expect(record().persisted_entry_id).toBe("entry-1");
   });
 
-  test("a second live consumer cannot enqueue from the same inbox", async () => {
+  test.each([
+    ["the same", "ses-1"],
+    ["a different", "ses-2"],
+  ])("a second live consumer in %s Pi session cannot enqueue from the same inbox", async (_, id) => {
     header();
+    const secondFile = join(dir, `${id}.jsonl`);
+    if (secondFile !== file) header(id, secondFile);
     await start();
     const firstSend = send;
     put();
-    await start();
+    await start({
+      ...ctx,
+      sessionManager: { ...ctx.sessionManager, getSessionId: () => id, getSessionFile: () => secondFile },
+    });
     expect(send).not.toHaveBeenCalled();
     await tick();
     expect(firstSend).toHaveBeenCalledTimes(1);
