@@ -172,6 +172,8 @@ tla-ts is young. `tests/statechart/cross-check.sh [spec-dir...]` runs every conf
 
 bercail's own spec is Shep's inbox, in `tests/statechart/shep-inbox/`: the model, a config for the chart, the configs with planted bugs, and `check.sh`, which runs them all and rewrites the chart and the graph that `tests/shep_inbox_statechart.test.ts` replays on `shep/pi/inbox.ts` on every test run. CI runs `check.sh` on tla-ts on every push and fails when it writes anything other than what the repo keeps (see [development](development.md#statecharts)). The guard card's spec, in `tests/statechart/guard-card/`, also has a Lean proof, `GuardCard.lean`: its eight safety rules hold for any number of class flips, where TLC checks two. Its `check.sh` proves it when Lean is there and keeps the result in `proof/`.
 
+[Tear](https://github.com/anomalyco/tear) 0.3.1 and `tests/shep_pi.test.ts` each caught all five bugs planted in copies of `inbox.ts`. The graph replay caught four because it runs only one consumer and can't test the lock. We left Tear out of the playbook: its model tests need Bun, and seeded runs don't guarantee coverage of every edge in the TLA+ replay graph.
+
 [Alchemy Domain Verify](https://alchemy.run/domain/verifying-models) (`@alchemy.run/domain` beta.88, on Effect 4.2) proves rules with Z3 against TypeScript functions themselves rather than a separate model: in a Dec 2026 spike it read the real `door()` in `shep/pi/questions.ts` and proved that a toy timeout calling it never defaults an LGTM, and a mutated copy of `door()` failed with the counterexample. It follows only relative imports, not an absolute path, and that spike did not cover the ledger's locking, crash recovery or event order, which stay with tla-ts and Lean.
 
 ## The Open Factory Spec
