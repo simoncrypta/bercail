@@ -195,6 +195,54 @@ test("allowed: reads, autopilot's branch pushes and commits, quoted text, git -C
   allowed("git -C /tmp/repo push origin feature", auto);
 });
 
+// bercail-5rx7: git reads a substitution as -C's folder, and bash reads -o's value before
+// the script, so the push is still git's subcommand and the script still runs.
+test.each([
+  "git -C $(pwd) push --force origin f",
+  'git -C "$(pwd)" push --force origin f',
+  "git -C `pwd` push --force origin f",
+  "git -C ${ pwd; } push --force origin f",
+  "git -C $(pwd)/sub push --force origin f",
+  "git -C sub$(pwd) push --force origin f",
+])("blocked: a substitution as git -C's folder, %s", (command) => {
+  blocked(command, auto, /Force-push/);
+});
+
+// It may also print nothing or a space, and leave no word or split one: the stricter reading wins.
+test("blocked: a substitution that prints nothing or a space", () => {
+  blocked("git $(true) push --force origin f", auto, /Force-push/);
+  blocked("git `true` push --force origin f", auto, /Force-push/);
+  blocked("gh pr $(true) merge", auto, /gh pr merge/);
+  blocked("git push$(true) --force origin f", auto, /Force-push/);
+  blocked('git push$(printf " ")origin --force f', auto, /Force-push/);
+  blocked('git commit "--no-verify$(true)" -m x', auto, /--no-verify/);
+  blocked("op $(true) read foo | cat", tui, /empty/);
+  blocked("bash -c 'op $(true) read foo' | cat", tui, /empty/);
+  blocked("bash -c 'op --account $(echo test) read foo' | cat", tui, /empty/);
+  blocked("hc $(true) send t1 hi", { ...tui, terminals: { t1: false } }, /which terminal/);
+  // The substitution's text is no check of the parent's: ${pw:?} there exits only its subshell.
+  blocked('pw=$(op read foo); x=$(echo "${pw:?}"); send "$pw"', tui, /empty/);
+});
+
+test.each([
+  "bash -euo pipefail -c 'git push --force origin f'",
+  "bash -o pipefail -c 'git push --force origin f'",
+  "bash +o pipefail -c 'git push --force origin f'",
+  "bash -O extglob -c 'git push --force origin f'",
+  "bash -oc pipefail 'git push --force origin f'",
+  "bash -c -e 'git push --force origin f'",
+  "bash -c -- 'git push --force origin f'",
+  "bash -c + 'git push --force origin f'",
+  "bash +c 'git push --force origin f'",
+  "bash -noprofile -c 'git push --force origin f'",
+  "bash -posix -c 'git push --force origin f'",
+  "bash -c -- '+x; git push --force origin f'",
+  "bash --rcfile /dev/null -c 'git push --force origin f'",
+  "sh -o errexit -c 'git push --force origin f'",
+])("blocked: a script behind a shell's options, %s", (command) => {
+  blocked(command, auto, /Force-push/);
+});
+
 const gitHelpBuiltins = [
   "add",
   "commit",

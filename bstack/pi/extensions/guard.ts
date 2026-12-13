@@ -800,8 +800,13 @@ function redirectAt(command: string, i: number): { op: string; end: number } | u
   return op ? { op, end: ends[op.length - 1] } : undefined;
 }
 
-// tag keeps the mktemp -d dirs of nested commands apart.
-function tokenize(command: string, tag = ""): Token[] {
+// What a $( ), backtick or ${ cmd; } stands as in its word: a word of unknown value.
+const subWord = "$(…)";
+
+// tag keeps the mktemp -d dirs of nested commands apart. split: read an unquoted
+// substitution as ending its word and a quoted one as nothing, as when it prints a space
+// or nothing (git push$(printf " ")origin, git "$(true)" push).
+function tokenize(command: string, tag = "", split = false): Token[] {
   const tokens: (Token | Token[])[] = [];
   let temps = 0;
   const tempDir = () => `${tempPrefix}${tag}.${temps++}`;
@@ -838,17 +843,22 @@ function tokenize(command: string, tag = ""): Token[] {
         }
         break;
       }
-      // A sub the top could not close. Breaking on an empty word would leave i where it
-      // is and loop forever, so the rest is left unchecked.
+      // A sub that does not close leaves the rest unchecked. One that does keeps its place
+      // in the word, as subWord (git -C $(pwd) push), unless split.
       const sub = scanSub(command, i);
       if (sub) {
-        if (sub.end < 0 && !word) {
+        if (sub.end < 0) {
           tokens.push({ kind: "unclosed" });
           i = command.length;
           break;
         }
-        if (sub.end < 0 || !sub.temp) break;
-        word += tempDir();
+        if (split && !sub.temp) break;
+        if (sub.temp) word += tempDir();
+        else {
+          tokens.push({ kind: "sub", value: sub.body, output: sub.output });
+          word += subWord;
+          inexact = true;
+        }
         i = sub.end;
         continue;
       }
@@ -900,7 +910,11 @@ function tokenize(command: string, tag = ""): Token[] {
           }
           if (sub) {
             if (sub.temp) word += tempDir();
-            else tokens.push({ kind: "sub", value: sub.body, output: sub.output });
+            else {
+              tokens.push({ kind: "sub", value: sub.body, output: sub.output });
+              if (!split) word += subWord;
+              inexact = true;
+            }
             i = sub.end;
             continue;
           }
@@ -1012,7 +1026,8 @@ function tokenize(command: string, tag = ""): Token[] {
       i += op.length;
       continue;
     }
-    const sub = subAt(i);
+    // A <( ) or >( ); unless split, readWord keeps any other sub in its word.
+    const sub = split || "<>".includes(c) ? subAt(i) : undefined;
     if (sub) {
       tokens.push({ kind: "sub", value: sub.body, output: sub.output });
       i = glued = sub.end;
@@ -1065,7 +1080,7 @@ function functionHead(words: string[], verbatim: boolean[]): number {
   return bare(0, functionName) && parens(1) ? 3 : 0;
 }
 
-function segmentsOf(command: string, tag = ""): Segment[] {
+function segmentsOf(command: string, tag = "", split = false): Segment[] {
   const out: Segment[] = [];
   let words: string[] = [];
   let quoted: boolean[] = [];
@@ -1120,7 +1135,7 @@ function segmentsOf(command: string, tag = ""): Segment[] {
     redirects = [];
     before = op;
   };
-  for (const token of tokenize(command, tag)) {
+  for (const token of tokenize(command, tag, split)) {
     const bare = token.kind === "word" && !token.literal ? token.value : undefined;
     if (pattern && (token.kind === "word" || token.kind === "op")) {
       if (bare === ")") {
@@ -1637,27 +1652,26 @@ function pushFacts(args: string[]): PushFacts {
   };
 }
 
-function shellScript(words: string[]): string | undefined {
+function shellScripts(words: string[]): string[] {
   const cmd = words[0];
   // util-linux script runs -c's command in $SHELL on a new terminal; its one operand is the
   // log file, so -c may come after it.
   if (cmd === "script")
     for (let i = 1; i < words.length && words[i] !== "--"; i++) {
       const word = words[i];
-      if (word.startsWith("--command=")) return word.slice(10);
-      if (word === "--command" || shortCluster(word)?.includes("c")) return words[i + 1];
+      if (word.startsWith("--command=")) return [word.slice(10)];
+      if (word === "--command" || shortCluster(word)?.includes("c")) return words.slice(i + 1, i + 2);
     }
-  if (cmd !== "bash" && cmd !== "sh" && cmd !== "dash" && cmd !== "eval") return undefined;
   // eval joins its words with spaces and runs that, after an optional --.
-  if (cmd === "eval") return words.slice(words[1] === "--" ? 2 : 1).join(" ") || undefined;
-  for (let i = 1; i < words.length; i++) {
-    const word = words[i];
-    if (word === "-c" || word === "--command") return words[i + 1];
-    const cluster = shortCluster(word);
-    if (cluster?.includes("c")) return words[i + 1];
-    if (!word.startsWith("-")) break;
-  }
-  return undefined;
+  if (cmd === "eval") return [words.slice(words[1] === "--" ? 2 : 1).join(" ")].filter(Boolean);
+  if (cmd !== "bash" && cmd !== "sh" && cmd !== "dash") return [];
+  // Which word is -c's script turns on options bash and dash read apart (-o's value, bash's
+  // -noprofile, +c), so once an option holds a c, each word that is no option is checked.
+  const args = words.slice(1);
+  const command = args.some((word) => word === "--command" || (/^[-+][^-]/.test(word) && word.includes("c")));
+  const end = args.findIndex((word) => word === "--" || word === "-");
+  const after = end < 0 ? [] : args.slice(end + 1);
+  return command ? [...new Set([...args.filter((word) => !/^[-+]/.test(word)), ...after])] : [];
 }
 
 function plainWords(words: string[]): string[] {
@@ -3465,15 +3479,18 @@ function unparen(words: string[], quoted: boolean[]): string[] {
 
 // The segment runs op that prints a secret, itself, in a sh -c script, in a command a
 // runner or hc starts, or in a >( ), whose output is the segment's.
-function segmentReadsSecret(segment: Segment): boolean {
+function segmentReadsSecret(segment: Segment, split = false): boolean {
   const words = commandWords(unparen(segment.words, segment.quoted));
-  const script = shellScript(words.map((word, i) => (i === 0 ? basename(word) : word)));
+  const scripts = shellScripts(words.map((word, i) => (i === 0 ? basename(word) : word)));
   const started = runWords(words)?.words;
   const outputs = segment.subs.filter((_, k) => !segment.captured[k]);
-  const bodies = [script, started && argvText(started), ...outputs];
+  const bodies = [...scripts, started && argvText(started), ...outputs];
   return (
     readsSecret(words) ||
-    bodies.some((body) => body !== undefined && segmentsOf(body, "secret").some(segmentReadsSecret))
+    bodies.some(
+      (body) =>
+        body !== undefined && segmentsOf(body, "secret", split).some((inner) => segmentReadsSecret(inner, split)),
+    )
   );
 }
 
@@ -3556,8 +3573,8 @@ function refersTo(text: string, name: string): boolean {
 // and what it fed still ran, typing or sending an empty password. True when, in this command,
 // op's secret goes into a pipe or straight into a command, or a variable that holds
 // it is used, or exported, before a check stops the shell when it is empty.
-function feedsEmptySecret(command: string): boolean {
-  const segments = segmentsOf(command, "secret");
+function feedsEmptySecret(command: string, split = false): boolean {
+  const segments = segmentsOf(command, "secret", split);
   // Names that hold op's secret and are not checked yet; true when exported.
   const unchecked = new Map<string, boolean>();
   // Names a [ -n "$X" ] && earlier in this && chain vouches for.
@@ -3566,8 +3583,8 @@ function feedsEmptySecret(command: string): boolean {
   for (let i = 0; i < segments.length; i++) {
     const segment = segments[i];
     if (segment.before !== "&&") guarded.clear();
-    read ||= segmentReadsSecret(segment);
-    if (segmentReadsSecret(segment) && segment.after === "|") return true;
+    read ||= segmentReadsSecret(segment, split);
+    if (segmentReadsSecret(segment, split) && segment.after === "|") return true;
     // { op read; } | curl: the group's output, op's included, goes into the pipe.
     const closes = segment.words.some((word) => ["}", "done", "fi", "esac"].includes(word) || word.endsWith(")"));
     if (read && closes && segment.after === "|") return true;
@@ -3600,7 +3617,7 @@ function feedsEmptySecret(command: string): boolean {
     // A >( )'s output is shown, not held: an assignment from one holds a /dev/fd path.
     const readers = segment.subs
       .filter((_, k) => segment.captured[k])
-      .flatMap((sub) => segmentsOf(sub, "secret").filter(segmentReadsSecret));
+      .flatMap((sub) => segmentsOf(sub, "secret", split).filter((inner) => segmentReadsSecret(inner, split)));
     if (readers.some(joinsErrors)) return true;
     if (readers.length === 0) continue;
     const assigned = assignedNames(segment);
@@ -3939,15 +3956,21 @@ function decideWrites(
   return decision;
 }
 
-export function decideBash(command: string, input: GuardInput, depth = 0): GuardDecision {
+export function decideBash(command: string, input: GuardInput, depth = 0, split?: boolean): GuardDecision {
   if (depth > 4) return block("This command is nested too deep to check. Split it into a simpler command.");
-  if (feedsEmptySecret(command)) return block(emptySecret);
+  const segments = segmentsOf(command, `${depth}`, split);
+  // A $( ) is a word of unknown value, which may also print nothing, a space, or a flag:
+  // read it as a word and as split, the stricter wins (git -C $(pwd) push, git $(true) push).
+  if (split === undefined && segments.some((segment) => segment.subs.length))
+    return worse(decideBash(command, input, depth, false), decideBash(command, input, depth, true));
+  // bash -c 'op $(x) read' | cat: the $( ) is in the script, so no fork above saw it.
+  if ((split === undefined ? [false, true] : [split]).some((way) => feedsEmptySecret(command, way)))
+    return block(emptySecret);
   const secret = input.deskSecret;
   if (secret && namesSecret(command, secret, input.home)) return block(secretFile);
   if (secret && (/\$\{?OP_SERVICE_ACCOUNT_TOKEN/.test(command) || /\/proc\/\S*environ/.test(command)))
     return block(printsToken);
   let decision: GuardDecision = mktempInTmp(command, input.tmpdir) ? warn(tmpWrite(input.tmpdir!)) : allow;
-  const segments = segmentsOf(command, `${depth}`);
   const configEdit = segments.some((s) => editsConfig(commandWords(unparen(s.words, s.quoted))));
   if (configEdit && !(depth === 0 && dryConfigRun(command, input)))
     decision = input.role === "shep" ? ask(configEditAsk) : block(configEditRefused);
@@ -4184,8 +4207,8 @@ export function decideBash(command: string, input: GuardInput, depth = 0): Guard
         }),
       );
     else if (words[0] === "popd") place(defined ? [...cwds, undefined] : [undefined]);
-    const script = shellScript(words);
-    if (script) decision = worse(decision, decideBash(script, { ...here, hiddenArgs: true }, depth + 1));
+    for (const script of shellScripts(words))
+      decision = worse(decision, decideBash(script, { ...here, hiddenArgs: true }, depth + 1));
     // What eval or source sets stays set, and the guard cannot see what that is.
     if (words[0] === "eval" || words[0] === "source" || words[0] === ".") {
       gitEnv = branchMoved = true;
