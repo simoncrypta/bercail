@@ -9,7 +9,17 @@ import { afterEach, expect, it, vi } from "@effect/vitest";
 import { descChange, descState, descTemplate, policyAt } from "../src/describe.ts";
 import { compact } from "../src/json.ts";
 import type { Fixture } from "./parity_harness.ts";
-import { bash, bashDescribe, cleanup, compiledDescribe, fixture, native, nativeRan, sh } from "./parity_harness.ts";
+import {
+  bash,
+  bashDescribe,
+  bashDescribeEach,
+  cleanup,
+  compiledDescribe,
+  fixture,
+  native,
+  nativeRan,
+  sh,
+} from "./parity_harness.ts";
 
 const posixOnly = it.skipIf(process.platform === "win32");
 
@@ -70,7 +80,7 @@ const compare = async (root: string, bases: ReadonlyArray<string> = [], snapshot
     stderr: state.stderr,
     value: "state" in state.value ? state.value.state : state.value,
   });
-  for (const words of [
+  const commands = [
     ["check"],
     ["check", "--json"],
     ["template"],
@@ -80,9 +90,11 @@ const compare = async (root: string, bases: ReadonlyArray<string> = [], snapshot
     ["commit"],
     ["commit", "--reviewed-by", "Simon"],
     ["body", "--checkpoints", "HEAD~1"],
-  ]) {
+  ];
+  const byBashEach = bashDescribeEach(root, commands);
+  for (const [i, words] of commands.entries()) {
     const [sub = "", ...rest] = words;
-    expect(await compiledDescribe(sub, ...rest, root), words.join(" ")).toEqual(bashDescribe(root, ...words, root));
+    expect(await compiledDescribe(sub, ...rest, root), words.join(" ")).toEqual(byBashEach[i]);
   }
   if (!snapshot) {
     expect(await compiledDescribe("stamp", root), "stamp").toEqual(bashDescribe(root, "stamp", root));
@@ -296,37 +308,45 @@ posixOnly("parity: evidence failing, and naming files there and gone", async () 
   await compare(f.repo);
 });
 
+// Templates in .github/ and docs/, and a described change: then each step's
+// policy or frontmatter edit. The Conventional Commits case replays them all.
+const templates = `mkdir -p .github/PULL_REQUEST_TEMPLATE docs
+  printf '# Summary\\n\\nLoom:\\n\\n# Changes\\n' >.github/PULL_REQUEST_TEMPLATE/feature.md
+  printf '# Bug\\n\\nSteps:\\n' >.github/PULL_REQUEST_TEMPLATE/bug.md
+  printf '# Root\\n' >docs/PULL_REQUEST_TEMPLATE.md
+  git add -A && git commit -qm templates
+  change; evidence; printf '# Summary\\n\\nAdds.\\n\\nLoom: yes\\n\\n# Changes\\n\\nOne.\\n' | description 'feat: add'`;
+const styleSteps = [
+  "git rm -q docs/PULL_REQUEST_TEMPLATE.md && evidence",
+  "sed -i '2a template: .github/PULL_REQUEST_TEMPLATE/feature.md' .bercail/description.md",
+  "sed -i 's|^template: .*|template: docs/other.md|' .bercail/description.md",
+  "mkdir -p .bercail docs && printf 'pr_template = \"docs/pr.md\"\\n' >.bercail/policy.toml && printf '# Ours\\n\\nNotes:\\n' >docs/pr.md",
+  "printf 'pr_template = \"docs/none.md\"\\n' >.bercail/policy.toml",
+  "printf 'pr_template = \"none\"\\n' >.bercail/policy.toml",
+  "printf 'integrate = \"direct\"\\n' >.bercail/policy.toml",
+];
+
 posixOnly(
-  "parity: commit and pr styles, templates and their choices, and Conventional Commits",
+  "parity: commit and pr styles, templates and their choices",
   async () => {
     f = fixture();
-    sh(
-      `mkdir -p .github/PULL_REQUEST_TEMPLATE docs
-     printf '# Summary\\n\\nLoom:\\n\\n# Changes\\n' >.github/PULL_REQUEST_TEMPLATE/feature.md
-     printf '# Bug\\n\\nSteps:\\n' >.github/PULL_REQUEST_TEMPLATE/bug.md
-     printf '# Root\\n' >docs/PULL_REQUEST_TEMPLATE.md
-     git add -A && git commit -qm templates
-     change; evidence; printf '# Summary\\n\\nAdds.\\n\\nLoom: yes\\n\\n# Changes\\n\\nOne.\\n' | description 'feat: add'`,
-      f.repo,
-    );
+    sh(templates, f.repo);
     await compare(f.repo);
-    sh("git rm -q docs/PULL_REQUEST_TEMPLATE.md && evidence", f.repo);
-    await compare(f.repo);
-    sh("sed -i '2a template: .github/PULL_REQUEST_TEMPLATE/feature.md' .bercail/description.md", f.repo);
-    await compare(f.repo);
-    sh("sed -i 's|^template: .*|template: docs/other.md|' .bercail/description.md", f.repo);
-    await compare(f.repo);
-    sh(
-      "mkdir -p .bercail docs && printf 'pr_template = \"docs/pr.md\"\\n' >.bercail/policy.toml && printf '# Ours\\n\\nNotes:\\n' >docs/pr.md",
-      f.repo,
-    );
-    await compare(f.repo);
-    sh("printf 'pr_template = \"docs/none.md\"\\n' >.bercail/policy.toml", f.repo);
-    await compare(f.repo);
-    sh("printf 'pr_template = \"none\"\\n' >.bercail/policy.toml", f.repo);
-    await compare(f.repo);
-    sh("printf 'integrate = \"direct\"\\n' >.bercail/policy.toml", f.repo);
-    await compare(f.repo);
+    for (const step of styleSteps) {
+      sh(step, f.repo);
+      await compare(f.repo);
+    }
+  },
+  120_000,
+);
+
+posixOnly(
+  "parity: Conventional Commits from commitlint's config files and package.json",
+  async () => {
+    f = fixture();
+    for (const step of [templates, ...styleSteps]) {
+      sh(step, f.repo);
+    }
     const titles = ["feat(x): add", "Add a line", "fix!: break", "feat(a\\\\b): x", "feat(): x"];
     for (const [i, setup] of [
       "printf '{}' >commitlint.config.js",
@@ -389,23 +409,37 @@ posixOnly(
   120_000,
 );
 
-posixOnly("parity: the policy file's own edits, runtime files staged, and changes outside the index", async () => {
+// A stamped change, then the policy file written, excluded and staged.
+const stamped = "change; evidence; plain_body | description 'file: add'; stamp";
+const policyEdits = [
+  "printf 'high_stakes = []\\n' >.bercail/policy.toml",
+  "printf '.bercail/policy.toml\\n' >>.git/info/exclude",
+  "git add -f .bercail/policy.toml",
+];
+
+posixOnly("parity: the policy file's own edits, written, excluded and staged", async () => {
   f = fixture();
-  sh("change; evidence; plain_body | description 'file: add'; stamp", f.repo);
-  sh("printf 'high_stakes = []\\n' >.bercail/policy.toml", f.repo);
-  await compare(f.repo);
-  sh("printf '.bercail/policy.toml\\n' >>.git/info/exclude", f.repo);
-  await compare(f.repo);
-  sh("git add -f .bercail/policy.toml", f.repo);
-  await compare(f.repo);
+  sh(stamped, f.repo);
+  for (const edit of policyEdits) {
+    sh(edit, f.repo);
+    await compare(f.repo);
+  }
+});
+
+posixOnly("parity: runtime files staged, and changes outside the index", async () => {
+  f = fixture();
+  for (const step of [stamped, ...policyEdits]) {
+    sh(step, f.repo);
+  }
   sh("git add -f .bercail/description.md && printf 'x\\n' >>file.txt && printf 'u\\n' >new.txt", f.repo);
   await compare(f.repo);
   sh("git add new.txt && chmod +x new.txt", f.repo);
   await compare(f.repo);
 });
 
-posixOnly("parity: a worktree whose main is elsewhere, a local override, and the desk record stamp names", async () => {
-  f = fixture();
+// A described change in a worktree of repo, a local override keyed to
+// ~/../repo, and three desk records: two for the worktree, one elsewhere.
+const worktreeWithRecords = () => {
   sh(`git worktree add -q -b feature "${f.dir}/repo.feature"`, f.repo);
   const worktree = join(f.dir, "repo.feature");
   mkdirSync(join(f.home, ".config/bercail"), { recursive: true });
@@ -424,10 +458,26 @@ posixOnly("parity: a worktree whose main is elsewhere, a local override, and the
   record("t1.json", { cwd: worktree, harness: "pi", args: ["--model", "old/model-1:low"] }, 3600);
   record("t2.json", { cwd: worktree, harness: "pi", args: ["--model", "claude-bridge/claude-opus-5-5:high"] }, 60);
   record("t3.json", { cwd: "/elsewhere", harness: "pi", args: ["--model", "other/model"] }, 1);
+  return { worktree, record };
+};
+
+posixOnly("parity: a worktree whose main is elsewhere, a local override, and the desk record stamp names", async () => {
+  f = fixture();
+  const { worktree, record } = worktreeWithRecords();
   await compare(worktree);
   for (const value of [
     { cwd: worktree, harness: "codex" },
     { cwd: worktree, args: ["--model"] },
+  ]) {
+    record("t0.json", value, 0);
+    await compare(worktree);
+  }
+});
+
+posixOnly("parity: the newest desk record malformed, in a worktree whose main is elsewhere", async () => {
+  f = fixture();
+  const { worktree, record } = worktreeWithRecords();
+  for (const value of [
     { cwd: worktree, harness: 7, args: "--model x" },
     { cwd: worktree, harness: "pi", args: "plain" },
     { cwd: worktree, harness: { a: 1 } },
@@ -449,31 +499,47 @@ posixOnly("parity: a double-quoted title with a surrogate escape reads as jq rea
   expect("state" in state ? state.state.title : state).toBe("subject 😀");
 });
 
-posixOnly("parity: validate.json read as jq reads it: surrogate escapes, and a number past a double", async () => {
+// A stamped change whose validate.json each EDIT rewrites, compared after
+// each: body refuses only a file jq refuses.
+const jqReadsEvidence = async (edits: ReadonlyArray<readonly [string, (good: string) => string]>) => {
   f = fixture();
   sh("change; evidence; plain_body | description 'file: add a line'; stamp", f.repo);
   const evidence = join(f.repo, ".bercail/validate.json");
   const good = readFileSync(evidence, "utf8");
-  // A high surrogate escape no low one follows: jq refuses the file, so nothing prints.
-  // A lone low one, and an unused 1e309, read fine.
-  for (const [what, text] of [
-    ["a lone high escape", good.replace('"all passed"', String.raw`"all \ud800"`)],
-    ["a lone low escape", good.replace('"all passed"', String.raw`"all \udc00"`)],
-    ["a number past a double", good.replace(/}\s*$/, ',"unused":1e309}\n')],
-    ["a malformed exit code", good.replace(/"exit_code": ?0/, '"exit_code":1e')],
-    ["a malformed unused number", good.replace(/}\s*$/, ',"unused":1e}\n')],
-    ["a malformed sum", good.replace(/}\s*$/, ',"unused":1-2}\n')],
-    ["a negative number past a double", good.replace(/}\s*$/, ',"unused":-1e309}\n')],
-    [
-      "a lone high escape a later member replaces",
-      good.replace(/}\s*$/, String.raw`,"note":"\ud800","note":"text"}` + "\n"),
-    ],
-  ] as const) {
-    writeFileSync(evidence, text);
+  for (const [what, edit] of edits) {
+    writeFileSync(evidence, edit(good));
     await compare(f.repo);
     const body = await compiledDescribe("body", f.repo);
     expect(body.status, what).toBe(what.startsWith("a lone high escape") || what.startsWith("a malformed") ? 1 : 0);
   }
+};
+
+posixOnly("parity: validate.json read as jq reads it: surrogate escapes", async () => {
+  // A high surrogate escape no low one follows: jq refuses the file, so nothing prints.
+  // A lone low one reads fine.
+  await jqReadsEvidence([
+    ["a lone high escape", (good) => good.replace('"all passed"', String.raw`"all \ud800"`)],
+    ["a lone low escape", (good) => good.replace('"all passed"', String.raw`"all \udc00"`)],
+    [
+      "a lone high escape a later member replaces",
+      (good) => good.replace(/}\s*$/, String.raw`,"note":"\ud800","note":"text"}` + "\n"),
+    ],
+  ]);
+});
+
+posixOnly("parity: validate.json read as jq reads it: an unused number past a double", async () => {
+  await jqReadsEvidence([
+    ["a number past a double", (good) => good.replace(/}\s*$/, ',"unused":1e309}\n')],
+    ["a negative number past a double", (good) => good.replace(/}\s*$/, ',"unused":-1e309}\n')],
+  ]);
+});
+
+posixOnly("parity: validate.json read as jq reads it: malformed numbers", async () => {
+  await jqReadsEvidence([
+    ["a malformed exit code", (good) => good.replace(/"exit_code": ?0/, '"exit_code":1e')],
+    ["a malformed unused number", (good) => good.replace(/}\s*$/, ',"unused":1e}\n')],
+    ["a malformed sum", (good) => good.replace(/}\s*$/, ',"unused":1-2}\n')],
+  ]);
 });
 
 posixOnly(
