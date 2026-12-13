@@ -1,9 +1,5 @@
 # install
 
-## With Shep (recommended)
-
-[Shep](https://x.ai/bot/Yber1TlDZinVy6FQZcPsF) is a Grok Bot template that knows how to install and set up bercail. Add it, connect this computer to it, and ask it to set up bercail. It asks before it runs anything.
-
 ## Install it yourself
 
 The current release and its version pin are in the [README](../README.md#or-install-it-yourself). Below, `<version>` stands for that release.
@@ -119,7 +115,6 @@ Then, in a repo:
 
 ```bash
 dev          # this directory's space, with its desk agent
-# or: t      # open the Herdr app
 ```
 
 A space starts its desk as [bstack](bstack.md)'s Pi lead on its own, shown in the desk column. Quit it and it stays quit until `Ctrl+Shift+A` or `dev`, even across a reboot; one still running at shutdown [comes back](config.md#desks-after-a-reboot).

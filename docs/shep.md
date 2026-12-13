@@ -4,10 +4,6 @@
 
 Shep ships with bercail. Its runtime steps are one file, [`shep/SHEP.md`](../shep/SHEP.md); this page is the contract behind them. bercail starts Pi in Shep's own folder and session, on the models bstack already uses. Nothing to set up beyond bercail.
 
-## Let Shep set it up
-
-[Shep](https://x.ai/bot/Yber1TlDZinVy6FQZcPsF) is also a Grok Bot template. Add it, connect this computer to it, and ask it to set up bercail. It installs bercail and checks your plans and repos, asking before it runs anything.
-
 ## How Shep runs a job
 
 1. Shep writes the job as a [beads](https://beads.gascity.com/) issue, or in an Entire repo as a [trail](#trails-as-jobs): the ask, the repo, links, the main user workflow, the local setup the desk may do, what done looks like, and the proof: the repo's tests and verify skill, recorded by /validate in `.bercail/validate.json`, never bespoke evidence manifests or checker scripts.
