@@ -316,6 +316,18 @@ real_entry() {
   [[ "$(arg "$create" --body)" == *"released 2026-11-10."*"> Herdr 0.1.15"* ]] || fail "date and notes: $create"
 }
 
+@test "a Blood release comes from its latest.json, with its date and notes" {
+  manifest "$(entry bgrep blood:bgrep 0.1.6)"
+  # 0.1.7 came out 2026-12-11T05:09:05Z.
+  DEPS_TEST_NOW="$(date -u -d 2026-12-12T12:00:00Z +%s)" track check
+  [[ "$rc" -eq 0 ]] || fail "rc $rc: $out"
+  local create
+  create="$(gh_calls "issue create")"
+  [[ "$(arg "$create" --title)" == "deps: bgrep 0.1.7" ]] || fail "title: $create"
+  [[ "$(arg "$create" --body)" == *"released 2026-12-11."*"https://blood-lang.org/changelog#bgrep"*"> - Fixed a Windows crash"* ]] \
+    || fail "date, link and notes: $create"
+}
+
 @test "Node is tracked within its major" {
   manifest "$(entry node node:26 26.13.0)"
   track check

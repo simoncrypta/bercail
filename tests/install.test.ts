@@ -40,9 +40,10 @@ const host = (
   answers: Array<string>,
   runs: Array<Run>,
   failing: ReadonlyArray<string> = [],
+  target = os === "linux" ? "linux-x64" : "windows-x64",
 ) =>
   Layer.mergeAll(
-    Layer.succeed(Platform, { os, target: os === "linux" ? "linux-x64" : "windows-x64" }),
+    Layer.succeed(Platform, { os, target }),
     Layer.succeed(Which, {
       find: (command) => Effect.succeed(present.includes(command) ? Option.some(`/bin/${command}`) : Option.none()),
     }),
@@ -80,7 +81,7 @@ const host = (
 
 const install = (...args: Array<string>) => Command.runWith(command, { version: manifest.version })(args);
 
-const LINUX_TOOLS = ["pi", "herdr-app", "hc", "wt", "tuicr", "bd", "jq", "fzf", "git"];
+const LINUX_TOOLS = ["pi", "herdr-app", "hc", "wt", "tuicr", "bd", "jq", "fzf", "bgrep", "git"];
 
 it.effect("asks before each missing tool and runs only what was answered yes, never herdr-core's installer", () => {
   const runs: Array<Run> = [];
@@ -104,7 +105,7 @@ it.effect("asks before each missing tool and runs only what was answered yes, ne
   }).pipe(Effect.provide(host("linux", [...present, "mise"], ["y", "Y", "n"], runs)));
 });
 
-it.effect("on Windows installs MinGit and git-wt with mise and Herdr with its PowerShell installer", () => {
+it.effect("on Windows installs MinGit, git-wt and bgrep with mise and Herdr with its PowerShell installer", () => {
   const runs: Array<Run> = [];
   return Effect.gen(function* () {
     const exit = yield* Effect.exit(install("--yes"));
@@ -112,9 +113,46 @@ it.effect("on Windows installs MinGit and git-wt with mise and Herdr with its Po
     expect(runs.map((r) => r.argv)).toEqual([
       ["powershell", "-NoProfile", "-Command", "irm https://releases.herdr.dev/app/install.ps1 | iex"],
       ["mise", "use", "-g", "worktrunk"],
+      [
+        "mise",
+        "use",
+        "-g",
+        expect.stringMatching(
+          /^http:bgrep\[url=\S+\/bgrep-0\.1\.7-windows-x86_64\.zip,checksum=sha256:[0-9a-f]{64}\]@0\.1\.7$/,
+        ),
+      ],
       ["mise", "use", "-g", "github:git-for-windows/git[asset_pattern=MinGit-*-64-bit.zip,bin_path=cmd]"],
     ]);
   }).pipe(Effect.provide(host("windows", ["mise", "pi", "hc", "tuicr", "bd", "jq", "fzf", "wt"], [], runs)));
+});
+
+it.effect("installs bgrep's build for this CPU, pinned by its checksum, and reports a CPU it has none for", () => {
+  const installed = (target: string) => {
+    const runs: Array<Run> = [];
+    const present = [...LINUX_TOOLS.filter((t) => t !== "bgrep"), "git-wt"];
+    return Effect.exit(install("--yes")).pipe(
+      Effect.map(() => runs.map((r) => r.argv)),
+      Effect.provide(
+        host(target.startsWith("linux") ? "linux" : "windows", [...present, "mise"], [], runs, [], target),
+      ),
+    );
+  };
+  return Effect.gen(function* () {
+    const spec = (asset: string) =>
+      new RegExp(
+        `^http:bgrep\\[url=https://blood-lang\\.org/releases/bgrep/v0\\.1\\.7/bgrep-0\\.1\\.7-${asset},checksum=sha256:[0-9a-f]{64}\\]@0\\.1\\.7$`,
+      );
+    expect(yield* installed("linux-x64")).toEqual([
+      ["mise", "use", "-g", expect.stringMatching(spec("linux-x86_64-baseline\\.tar\\.gz"))],
+    ]);
+    expect(yield* installed("linux-arm64")).toEqual([
+      ["mise", "use", "-g", expect.stringMatching(spec("linux-arm64\\.tar\\.gz"))],
+    ]);
+    expect(yield* installed("windows-arm64")).toEqual([]);
+    expect(yield* TestConsole.errorLines).toContain(
+      "warning: missing bgrep: not on PATH, and bercail does not install bgrep on windows-arm64",
+    );
+  });
 });
 
 it.effect("--yes asks nothing, and an install that exits non-zero leaves the tool missing", () => {
@@ -161,8 +199,8 @@ it.effect("a tool with no way for this OS is reported, not guessed, and hc never
     expect(Exit.isFailure(exit)).toBe(true);
     expect(runs).toEqual([]);
     expect(yield* TestConsole.errorLines).toEqual([
-      "warning: missing hc: not on PATH, and bercail does not install herdr-core on linux",
-      "warning: missing git: not on PATH, and bercail does not install git on linux",
+      "warning: missing hc: not on PATH, and bercail does not install herdr-core on linux-x64",
+      "warning: missing git: not on PATH, and bercail does not install git on linux-x64",
       "error: 2 tool(s) still missing; run bercail install again once fixed",
     ]);
   }).pipe(Effect.provide(host("linux", ["mise", ...present], [], runs)));
@@ -214,7 +252,7 @@ it.skipIf(process.platform === "win32")(
     const { home, run, result, read } = box(false);
     expect(result.status).toBe(0);
     expect(read("curl.log")).toBe("-fsSL https://releases.herdr.dev/app/install.sh\n");
-    expect(read("mise.log").split("\n").filter(Boolean)).toHaveLength(6);
+    expect(read("mise.log").split("\n").filter(Boolean)).toHaveLength(7);
     const installer = readFileSync(join(home, "installer.env"), "utf8");
     expect(installer).toContain(`XDG_RUNTIME_DIR=${run}\n`);
     expect(installer).toContain(`HOME=${home}\n`);

@@ -77,6 +77,12 @@ lookup_herdr() {
   jq --arg date "$date" '{tag: .version, published: $date, url: "https://herdr.dev/changelog", notes: .notes}' <<<"$body"
 }
 
+# Blood's tools publish latest.json beside each release, with its date and notes.
+lookup_blood() {
+  fetch "https://blood-lang.org/releases/$1/latest.json" | jq --arg tool "$1" \
+    '{tag: .version, published: .published_at, url: "https://blood-lang.org/changelog#\($tool)", notes: .notes}'
+}
+
 # The newest release of major $1; index.json lists the newest first.
 lookup_node() {
   fetch https://nodejs.org/dist/index.json | jq --arg m "v$1." \
@@ -101,6 +107,7 @@ lookup() {
     github:* | action:*) lookup_github "${source#*:}" ;;
     npm:*) lookup_npm "${source#npm:}" ;;
     herdr:app | herdr:core) lookup_herdr "${source#herdr:}" ;;
+    blood:*) lookup_blood "${source#blood:}" ;;
     node:*) lookup_node "${source#node:}" ;;
     workerd:*) lookup_workerd "${source#workerd:}" ;;
     *) printf 'unknown source %s\n' "$source" >&2; return 1 ;;
@@ -340,12 +347,12 @@ check_pins() {
   local bad=0 name known ref file key lineno line found
   if ! jq -e 'type == "array" and all(.[]; (.name | type) == "string" and (.known | type) == "string"
       and (.pinned_in | type) == "array" and has("min") and has("why") and has("notes")
-      and (.source | test("^(github:|action:|git:)[^/]+/[^/]+$|^npm:.|^herdr:(app|core)$|^node:[0-9]+$|^workerd:."))
+      and (.source | test("^(github:|action:|git:)[^/]+/[^/]+$|^npm:.|^herdr:(app|core)$|^blood:[a-z]+$|^node:[0-9]+$|^workerd:."))
       and if (.source | startswith("git:")) then (.known | test("^[0-9a-f]{40}$"))
         and ((has("paths") | not) or (.paths | type == "array" and length > 0 and all(.[]; type == "string" and length > 0)))
       else has("paths") | not end)' \
     "$MANIFEST" >/dev/null; then
-    printf '::error file=lib/deps.json::every entry needs name, source (github:, action:, git:, npm:, herdr:app, herdr:core, node:<major> or workerd:<lockfile>), min, why, known, pinned_in and notes; a git: entry knows a full commit, and only a git: entry may list paths, as git pathspecs\n'
+    printf '::error file=lib/deps.json::every entry needs name, source (github:, action:, git:, npm:, herdr:app, herdr:core, blood:<tool>, node:<major> or workerd:<lockfile>), min, why, known, pinned_in and notes; a git: entry knows a full commit, and only a git: entry may list paths, as git pathspecs\n'
     return 1
   fi
   while IFS=$'\t' read -r name known ref; do

@@ -47,7 +47,7 @@ doctor_with_hunk_review() {
 [layout]
 review = "hunk"
 EOF
-  for cmd in herdr-app hc git wt bd fzf pi; do
+  for cmd in herdr-app hc git wt bd fzf bgrep pi; do
     ln -s /bin/true "$case_dir/bin/$cmd"
   done
   # The config reader runs jq, so this one is real.

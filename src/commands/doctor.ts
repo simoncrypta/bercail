@@ -2060,7 +2060,7 @@ const sections = Effect.gen(function* () {
   yield* log(`Platform: ${yield* host.name}`);
   yield* log("");
   yield* log("Dependencies:");
-  for (const cmd of ["herdr-app", "hc", "git", host.worktrunk, "bd", "fzf", "jq"]) {
+  for (const cmd of ["herdr-app", "hc", "git", host.worktrunk, "bd", "fzf", "jq", "bgrep"]) {
     yield* cmd === host.worktrunk ? versioned(cmd, minimum("worktrunk")) : present(cmd);
   }
   if ((yield* found("herdr-app")) === undefined && (yield* found("herdr")) !== undefined) {

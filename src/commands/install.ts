@@ -1,7 +1,8 @@
 // bercail install, the part ported so far: the tools lib/deps.json says
 // bercail needs. An entry's install map gives each OS a mise spec, run as
 // `mise use -g <spec>`, or the argv of the tool's own installer when mise has
-// none (Herdr); a tool missing on an OS it leaves out is reported. Each
+// none (Herdr), or a spec per CPU for a download pinned by its checksum
+// (bgrep); a tool missing on an OS or CPU it leaves out is reported. Each
 // missing tool is asked about first. Deploying bercail's files is still bash's.
 import { Console, Effect, Option, Schema, Terminal } from "effect";
 import { Command, Flag } from "effect/cli";
@@ -11,7 +12,10 @@ import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
 import { Failed } from "./failed.ts";
 
-const Way = Schema.Union([Schema.String, Schema.NonEmptyArray(Schema.String)]);
+const Run = Schema.Union([Schema.String, Schema.NonEmptyArray(Schema.String)]);
+const PerCpu = Schema.Struct({ x64: Schema.optional(Schema.String), arm64: Schema.optional(Schema.String) });
+const Way = Schema.Union([Run, PerCpu]);
+const isRun = Schema.is(Run);
 const Deps = Schema.Array(
   Schema.Struct({
     name: Schema.String,
@@ -27,11 +31,14 @@ const Deps = Schema.Array(
 );
 
 // Each tool bercail needs, in lib/deps.json's order, with the command
-// that shows it is there and how this OS installs it.
-const installs = (os: Os) =>
-  Schema.decodeUnknownSync(Deps)(deps).flatMap(({ name, install }) =>
-    install === undefined ? [] : [{ name, bin: install.bin ?? name, way: install[os] }],
-  );
+// that shows it is there and how this OS installs it, on CPU (x64 or arm64).
+const installs = (os: Os, cpu: "x64" | "arm64") =>
+  Schema.decodeUnknownSync(Deps)(deps).flatMap(({ name, install }) => {
+    const way = install?.[os];
+    return install === undefined
+      ? []
+      : [{ name, bin: install.bin ?? name, way: way === undefined || isRun(way) ? way : way[cpu] }];
+  });
 
 export const install = Command.make(
   "install",
@@ -48,7 +55,7 @@ export const install = Command.make(
   },
   ({ yes, dryRun }) =>
     Effect.gen(function* () {
-      const { os } = yield* Platform;
+      const { os, target } = yield* Platform;
       const which = yield* Which;
       const host = yield* Host;
       const proc = yield* Proc;
@@ -70,7 +77,8 @@ export const install = Command.make(
           Effect.orElseSucceed(() => false),
         );
 
-      for (const tool of installs(os)) {
+      // Platform's targets end in x64 or arm64, the only CPUs bercail builds for.
+      for (const tool of installs(os, target.endsWith("-arm64") ? "arm64" : "x64")) {
         // worktrunk is git-wt on Windows, where wt is Windows Terminal.
         const bin = tool.name === "worktrunk" ? host.worktrunk : tool.bin;
         if (Option.isSome(yield* which.find(bin))) {
@@ -78,7 +86,7 @@ export const install = Command.make(
           continue;
         }
         if (tool.way === undefined) {
-          yield* lack(`missing ${bin}: not on PATH, and bercail does not install ${tool.name} on ${os}`);
+          yield* lack(`missing ${bin}: not on PATH, and bercail does not install ${tool.name} on ${target}`);
           continue;
         }
         if (typeof tool.way === "string" && !hasMise) {
