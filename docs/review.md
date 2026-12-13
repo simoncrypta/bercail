@@ -8,6 +8,8 @@ It opens when the desk agent finishes a turn (done, or working → idle) and the
 
 The desk mod reads `config.toml` when it loads, so a change to `review` or `auto_review` reaches it after the mod reloads (an app restart does it). With [focus follows the mouse](config.md#focus-follows-the-mouse) on, the keyboard goes to the desk or the Review tab, whichever is under the pointer.
 
+To see which lines are staged in `tuicr -w` (tuicr 0.31.0 or later), add `staged_markers = true` at the top level of `~/.config/tuicr/config.toml`. Filled dots mark staged lines and hollow dots mark unstaged lines. With markers on, watch mode reads two extra diffs on each refresh.
+
 Inside tuicr, `j`/`k` move around. tuicr exports your comments to the clipboard, to paste to the desk agent, or to the GitHub PR.
 
 ## Someone else's PR: `bercail review-pr`

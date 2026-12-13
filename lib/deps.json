@@ -57,7 +57,7 @@
     "source": "github:agavra/tuicr",
     "min": "0.29.0",
     "why": "From 0.29.0, q keeps a session that holds comments from tuicr review add. Older tuicr deletes it, review-pr's seeded drafts with it, when a reviewed mark is set and the TUI has not loaded them yet.",
-    "known": "0.30.0",
+    "known": "0.31.0",
     "pinned_in": [],
     "notes": "tuicr ignores config keys it does not know, so a key bercail ships that needs a newer tuicr fails silently: raise the minimum with it.",
     "install": { "linux": "github:agavra/tuicr", "macos": "github:agavra/tuicr", "windows": "github:agavra/tuicr" }
