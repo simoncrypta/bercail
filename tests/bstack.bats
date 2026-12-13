@@ -143,6 +143,13 @@ write_config() {
 PI_DIR() { printf '%s' "$HOME/.local/share/bercail/pi"; }
 PI_TEMPLATES() { printf '%s' "$XDG_CONFIG_HOME/herdr-core/templates"; }
 
+# Whether stdin names xAI or grok outside the run's temp path, whose random name can hold "xai".
+names_xai() {
+  local text
+  text="$(cat)"
+  grep -qi 'xai\|grok' <<<"${text//"$BATS_RUN_TMPDIR"/}"
+}
+
 write_pi_config() {
   write_config <<'EOF'
 [bstack]
@@ -248,7 +255,7 @@ EOF
   local out
   out="$(FAKE_PI_READY="claude-bridge openai xai" bstack_status 2>&1)"
   grep -q 'fallback is ignored' <<<"$out" || fail "status warns too: $out"
-  if grep -rq 'xai\|grok' "$(PI_DIR)/models" "$(PI_TEMPLATES)"; then fail "a pinned grok reaches no model or seat"; fi
+  if names_xai <<<"$(cat "$(PI_DIR)/models" "$(PI_TEMPLATES)"/*)"; then fail "a pinned grok reaches no model or seat"; fi
 }
 
 @test "handoff stages bstack and autopilot run Pi on the lead and resume by its uuid" {
@@ -777,7 +784,7 @@ EOF
   grep -q 'judge = claude-bridge/claude-fable-5-2:high' <<<"$out" || fail "judge on Fable until ChatGPT is connected: $out"
   grep -q 'fable  claude-bridge/claude-fable-5-2:high (auto)' <<<"$out" || fail "status names the Fable model: $out"
   grep -q 'gpt.*/login openai' <<<"$out" || fail "missing login hint: $out"
-  if grep -qi 'xai\|grok' <<<"$out"; then fail "status lists no xAI, even with an xai login: $out"; fi
+  if names_xai <<<"$out"; then fail "status lists no xAI, even with an xai login: $out"; fi
   out="$(FAKE_PI_READY="claude-bridge openai" bstack_status)"
   grep -q 'judge = openai/gpt-6.3-astra:high' <<<"$out" || fail "judge on GPT: $out"
   grep -q 'on a limit: a role on Opus moves to Fable while only Opus is limited' <<<"$out" || fail "status says what a limit does: $out"
@@ -832,7 +839,7 @@ EOF
   FAKE_PI_READY="claude-bridge" bstack_setup >"$BATS_TEST_TMPDIR/setup.log" 2>&1 || fail "setup: $(cat "$BATS_TEST_TMPDIR/setup.log")"
   [[ -f "$(PI_DIR)/instructions.md" ]] || fail "setup deploys"
   grep -q '/login openai' "$BATS_TEST_TMPDIR/setup.log" || fail "setup hints: $(cat "$BATS_TEST_TMPDIR/setup.log")"
-  if grep -qi 'xai\|grok' "$BATS_TEST_TMPDIR/setup.log"; then fail "setup names no xAI: $(cat "$BATS_TEST_TMPDIR/setup.log")"; fi
+  if names_xai <"$BATS_TEST_TMPDIR/setup.log"; then fail "setup names no xAI: $(cat "$BATS_TEST_TMPDIR/setup.log")"; fi
   local sub out
   for sub in on off; do
     if out="$(cmd_bstack "$sub" 2>&1)"; then fail "bstack $sub ran: $out"; fi
