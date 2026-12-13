@@ -33,9 +33,9 @@ script_at() {
 
 @test "version runs the release's compiled bercail with its arguments" {
   compiled_at "$TREE/libexec/bercail"
-  run bercail version --help
+  run bercail version --json x
   [[ "$status" -eq 0 ]] || fail "$output"
-  [[ "$output" == "compiled version --help" ]] || fail "$output"
+  [[ "$output" == "compiled version --json x" ]] || fail "$output"
 }
 
 @test "config get, set and unset reach the compiled bercail with their words after --, so a key can look like a flag" {
@@ -56,8 +56,8 @@ script_at() {
   compiled_at "$TREE/libexec/bercail"
   run bercail routine enable --dry-run deps --at 08:00
   [[ "$status" -eq 0 && "$output" == "compiled routine enable -- --dry-run deps --at 08:00" ]] || fail "$output"
-  run bercail routine disable --help
-  [[ "$output" == "compiled routine disable -- --help" ]] || fail "$output"
+  run bercail routine disable --json
+  [[ "$output" == "compiled routine disable -- --json" ]] || fail "$output"
   cp -RL "$ROOT/lib/." "$TREE/lib/"
   run bercail routine enabled deps
   [[ "$status" -eq 1 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"
@@ -69,8 +69,8 @@ script_at() {
   [[ "$status" -eq 0 && "$output" == "compiled desk restart -- t9" ]] || fail "$output"
   run bercail desk restart
   [[ "$output" == "compiled desk restart --" ]] || fail "$output"
-  run bercail desk model --help claude-bridge/x:high
-  [[ "$status" -eq 0 && "$output" == "compiled desk model -- --help claude-bridge/x:high" ]] || fail "$output"
+  run bercail desk model --json claude-bridge/x:high
+  [[ "$status" -eq 0 && "$output" == "compiled desk model -- --json claude-bridge/x:high" ]] || fail "$output"
   run bercail desk model
   [[ "$output" == "compiled desk model --" ]] || fail "$output"
   run bercail desk prompt t9

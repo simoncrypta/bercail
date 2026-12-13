@@ -151,6 +151,12 @@ cmd_update() {
 cmd_reconfigure() {
   ! is_client_install \
     || die "this is a client install: skills, Pi and bstack live on the backend; run bercail reconfigure there"
+  # With no usable source-path, the tree is a curl install's release, which only
+  # bercail update downloads: going on would write config, then stop at the first skill.
+  local src
+  src="$(install_src_dir)"
+  [[ -f "$src/install.sh" && -d "$src/config" ]] \
+    || die "no bercail tree at $src to deploy from, and $BERCAIL_SOURCE_PATH_FILE names none: run ./install.sh in your clone, or bercail update for the latest release"
   # shellcheck disable=SC2034 # read by lib/omarchy.sh
   RECONFIGURE=1
   prompt_user_config
@@ -185,10 +191,35 @@ update_from_tree() {
   exec bash "$src/bin/bercail" update "$@"
 }
 
+# CMD [WORDS...]: whether a --help or -h among the words asks about CMD. Words
+# after -- are another command's (sandbox, scratch run), and config's words past
+# its verb are TOML names, which may look like flags.
+asks_help() {
+  local cmd="$1" word
+  shift
+  [[ "$cmd" != help && "$cmd" != -h && "$cmd" != --help ]] || return 1
+  [[ "$cmd" != config || $# -le 2 ]] || return 1
+  for word in "$@"; do
+    [[ "$word" != -- ]] || return 1
+    [[ "$word" != --help && "$word" != -h ]] || return 0
+  done
+  return 1
+}
+
 main() {
   local cmd="${1:-help}"
   shift || true
   bercail_mark_packaged
+
+  # A question is answered with CMD's line in bercail help, and CMD never runs,
+  # even when printing fails. Not handed to CMD: some verbs ignore their words
+  # (shep run starts Shep), install.sh installs a runtime before it reads its
+  # flags, and a compiled command's own help needs the compiled bercail.
+  if asks_help "$cmd" "$@"; then
+    load_libs
+    help_command "$cmd" || { help_commands >&2; exit 1; }
+    exit 0
+  fi
 
   case "$cmd" in
     install)
