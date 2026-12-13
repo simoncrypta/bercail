@@ -391,8 +391,7 @@ _shep_issue_title() {
 
 # A background Shep: Pi on the lead's setup (guard and repo policy included) in
 # a background hc terminal with no space, so nothing in the app moves. Its
-# labels make it a desk to the notify follower, so its finish or block reaches
-# Shep's inbox as a desk event; bercail.shep=bg marks it as Shep's own worker.
+# labels let the follower report blocks but leave the finish to the worker.
 # --no-notify: the event is the report, not a note typed into Shep's prompt.
 # --outlive-parent: a Shep restart does not drop the wait. --rm: `hc kill` is
 # the whole cleanup once it has reported.
@@ -420,8 +419,8 @@ shep_bg() {
   name="shep-bg-$(printf '%s' "${issue,,}" | tr -c 'a-z0-9_-' '-')"
   # Trail numbers repeat across projects: a trail's worker is named by its main
   # checkout too (a hash of its path, after a hint of its name), cut to fit hc's 32.
+  main="$(_shep_main_of "$cwd" 2>/dev/null)" || main="$cwd"
   if _shep_is_trail "$issue"; then
-    main="$(_shep_main_of "$cwd" 2>/dev/null)" || main="$cwd"
     name="$(basename "$main")"
     name="$(printf '%s' "${name,,}" | tr -c 'a-z0-9_-' '-')"
     name="shep-bg-${name:0:$((18 - ${#issue}))}-$(printf '%s' "$main" | sha256sum | cut -c1-4)-trail-${issue#trail:}"
@@ -433,11 +432,12 @@ shep_bg() {
   fi
   [[ -x "$agent" ]] || agent="bercail-desk-agent"
   brief="$(shep_share_dir)/BACKGROUND.md"
+  title="${title%.}"
   # hc run starts the worker from the Herdr server, so only this env prefix reaches it.
   cmd=(env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u BERCAIL_SHEP_INBOX
     BERCAIL_ROLE=shep-bg "BERCAIL_ISSUE=$issue" "BERCAIL_BG_BRIEF=$brief"
+    "BERCAIL_SHEP_STATE=$(shep_state_dir)" "BERCAIL_BG_MAIN=$main" "BERCAIL_ISSUE_TITLE=$title"
     TERM=xterm-256color COLORTERM=truecolor)
-  title="${title%.}"
   [[ "$title" != *… ]] || stop=""
   if _shep_is_trail "$issue"; then
     prompt="Your job is $issue: $title$stop Run \`bercail job show $issue\` (its body and comments) and do exactly what it describes, then stop."

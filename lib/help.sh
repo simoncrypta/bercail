@@ -40,7 +40,8 @@ Post-install CLI (bercail):
   notify        run: the desk follower that feeds Shep's inbox (Shep and the desk mod start it)
   shep          Shep, the orchestrator on Pi: status (queued, awaiting persistence, persisted) | run |
                 Each ISSUE or ID below is a beads id, or trail:N in an Entire repo (bercail job).
-                bg --issue ID [--cwd DIR] (waits and reports: bash under the guard, no commit, push or edit) |
+                bg --issue ID [--cwd DIR] (waits and reports its finish directly to Shep's inbox;
+                  bash under the guard, no commit, push or edit) |
                 task dispatch [--wait-ready] [--dry-run] (JSON stdin; a first visible desk, or a follow-up into the original desk's session,
                   shown at its next turn even while it works, including on another branch of its checkout;
                   a gone owner's checkout gets a new desk, unasked;

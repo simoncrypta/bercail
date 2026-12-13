@@ -1,6 +1,16 @@
 // The background Shep's extension with no Pi: it pins the brief it was started
 // with, and its trail wait runs against a fake entire on PATH.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
@@ -12,6 +22,11 @@ let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "shep-bg-"));
   vi.stubEnv("BERCAIL_ISSUE", "bc-1");
+  vi.stubEnv("BERCAIL_ISSUE_TITLE", "Wait for CI");
+  mkdirSync(join(dir, "inbox"));
+  vi.stubEnv("BERCAIL_SHEP_STATE", dir);
+  vi.stubEnv("BERCAIL_BG_MAIN", process.cwd());
+  vi.stubEnv("HC_TERMINAL_ID", "t20");
 });
 
 afterEach(() => {
@@ -22,7 +37,7 @@ afterEach(() => {
 
 // Registers the extension on a fake Pi: its handlers, tools and pinned entries.
 function start() {
-  const handlers: Record<string, (event?: any) => any> = {};
+  const handlers: Record<string, (event?: any, ctx?: any) => any> = {};
   const tools: Record<string, any> = {};
   const entries: [string, any][] = [];
   const sent: string[] = [];
@@ -32,7 +47,9 @@ function start() {
     appendEntry: (type: string, data: unknown) => entries.push([type, data]),
     sendUserMessage: (text: string) => sent.push(text),
   } as any);
-  return { handlers, tools, entries, sent };
+  const settle = (aborted: boolean, session = "run-1") =>
+    handlers.agent_settled({ aborted }, { sessionManager: { getSessionId: () => session } });
+  return { handlers, tools, entries, sent, settle };
 }
 
 // `entire trail show --json` for change lesentiel/31: its head, whether it is
@@ -249,26 +266,47 @@ test("two ci waits at once each return their own run", async () => {
   ]);
 });
 
+test("a finish is private and unique to the worker session, even when the issue and terminal are reused", () => {
+  const inbox = join(dir, "inbox");
+  start().settle(false);
+  start().settle(false);
+  start().settle(false, "run-2");
+  expect(readdirSync(inbox).sort()).toEqual(["shep-bg-run-1.json", "shep-bg-run-2.json"]);
+  const file = join(inbox, "shep-bg-run-1.json");
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+    schema: "bercail.agent_status/v2",
+    kind: "finished",
+    event_id: "shep-bg-run-1",
+    agent: { role: "shep-bg", address: "t20" },
+    space: { id: null, checkout_path: process.cwd(), linked: false },
+    desk: { issue: "bc-1", issue_title: "Wait for CI", stage: null, result: null },
+    text: "bc-1: Wait for CI. Background Shep t20 finished.",
+  });
+});
+
 // bercail-uomd: a stop key mid-wait cancels every wait and ends the run; the
 // worker gets one turn to report, so Shep never sees a silent finish.
 test("a run stopped mid-wait asks the worker once for its report, and a second stop ends it", async () => {
-  const { handlers, tools, sent } = start();
+  const { settle, tools, sent } = start();
   const stop = new AbortController();
   const waiting = tools.shep_wait.execute("call-1", { kind: "delay", target: "60" }, stop.signal);
   stop.abort();
   await expect(waiting).rejects.toThrow("wait cancelled; outcome incomplete");
-  handlers.agent_settled({ aborted: true });
+  settle(true);
+  expect(existsSync(join(dir, "inbox/shep-bg-run-1.json"))).toBe(false);
   expect(sent).toEqual([
     "Your run was stopped before it finished, so its waits were cancelled. Do not wait again. Write your report on the issue now: what you saw, what was cancelled with its exact targets, and the next action for Shep. Then stop.",
   ]);
-  handlers.agent_settled({ aborted: true });
+  settle(true);
+  expect(readdirSync(join(dir, "inbox"))).toEqual(["shep-bg-run-1.json"]);
   expect(sent).toHaveLength(1);
 });
 
 test("a run stopped with no wait cancelled, or a finished one, asks for nothing", () => {
-  const { handlers, sent } = start();
-  handlers.agent_settled({ aborted: true });
-  handlers.agent_settled({ aborted: false });
+  const { settle, sent } = start();
+  settle(true);
+  settle(false);
   expect(sent).toEqual([]);
 });
 

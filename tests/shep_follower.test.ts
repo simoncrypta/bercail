@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -17,6 +18,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
+import background from "../shep/pi/background.ts";
 import register from "../shep/pi/follower.ts";
 import registerInbox, { TYPE } from "../shep/pi/inbox.ts";
 
@@ -31,7 +33,11 @@ const runtimes: Record<string, (...args: any[]) => any>[] = [];
 // Registers an extension on a fake Pi: its handlers, and what it sends.
 function start(extension: typeof register, send = vi.fn()) {
   const handlers: Record<string, (...args: any[]) => any> = {};
-  extension({ on: (name: string, fn: () => void) => (handlers[name] = fn), sendMessage: send } as any);
+  extension({
+    on: (name: string, fn: () => void) => (handlers[name] = fn),
+    sendMessage: send,
+    registerTool: vi.fn(),
+  } as any);
   runtimes.push(handlers);
   return handlers;
 }
@@ -113,35 +119,15 @@ fi
   });
 });
 
-// The 2026-12-02 trace: Shep came back after a reboot with no follower running,
-// and a background Shep it had started then finished. The fake hc runs what
-// `hc run` is given (the real `bercail notify run`), and streams the worker
-// going from working to done for `hc events`.
-test("a Shep that comes back with no follower gets a background Shep's finish once", async () => {
+// After a reboot, even the first snapshot the keeper gets from `bercail notify run`
+// can be too late: the background worker finished and its terminal is gone.
+test("a background Shep removed during a follower gap reaches the restarted Shep once", async () => {
   const bin = join(dir, "bin");
   const home = join(dir, "home");
   const inbox = join(dir, "state/bercail/shep/inbox");
   mkdirSync(bin);
   mkdirSync(home);
-  const worker = (status: string) => ({
-    address: "t5pf",
-    name: "shep-bg-lesentiel-3049-trail-251",
-    state: "live",
-    status: { state: status, app: "pi" },
-    cwd: dir,
-    title: "bg",
-    labels: {
-      "bercail.role": "agent",
-      "bercail.shep": "bg",
-      "bercail.issue": "trail:251",
-      "bercail.issue_title": "Wait: gates on trails 243 and 248",
-    },
-  });
-  writeFileSync(
-    join(dir, "stream.jsonl"),
-    `${JSON.stringify({ seq: 1, terminals: [worker("working")] })}\n` +
-      `${JSON.stringify({ method: "event", params: { seq: 2, terminal: "t5pf", type: "status", data: { status: { app: "pi", state: "done" } } } })}\n`,
-  );
+  writeFileSync(join(dir, "stream.jsonl"), '{"seq":1,"terminals":[]}\n');
   writeFileSync(
     join(bin, "hc"),
     `#!/bin/sh
@@ -163,11 +149,18 @@ esac
   vi.stubEnv("HOME", home);
   vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
   vi.stubEnv("HERDR_APP_BIN", join(dir, "no-herdr-app"));
+  vi.stubEnv("BERCAIL_SHEP_INBOX", undefined);
+  vi.stubEnv("BERCAIL_SHEP_STATE", dirname(inbox));
+  vi.stubEnv("BERCAIL_ISSUE", "trail:251");
+  vi.stubEnv("BERCAIL_ISSUE_TITLE", "Wait: gates on trails 243 and 248");
+  vi.stubEnv("BERCAIL_BG_MAIN", join(dir, "lesentiel"));
+  vi.stubEnv("HC_TERMINAL_ID", "t5pf");
+  const worker = start(background);
+  const finish = () => worker.agent_settled({ aborted: false }, { sessionManager: { getSessionId: () => "worker-1" } });
+  await finish();
+  expect(existsSync(join(inbox, "shep-bg-worker-1.json"))).toBe(true);
+
   vi.stubEnv("BERCAIL_SHEP_INBOX", inbox);
-  // The worker's folder is in this run's temp folder: the follower's scratch
-  // and temp folders are elsewhere, or it takes the worker for a test's.
-  vi.stubEnv("BERCAIL_SCRATCH_ROOT", join(dir, "scratch"));
-  vi.stubEnv("TMPDIR", join(dir, "tmp"));
   const send = vi.fn();
   const ctx = {
     hasUI: false,
@@ -184,18 +177,19 @@ esac
   // Once the follower has read the whole stream, drain the inbox once more.
   const exited = join(dir, "follower.exit");
   await until(() => existsSync(exited), 30000);
-  await settle(300);
+  await finish(); // The same settle after claim must not queue a second event.
+  expect(readdirSync(inbox)).toEqual([]);
   shep.agent_settled();
   const log = join(dir, "follower.log");
   expect(send, existsSync(log) ? readFileSync(log, "utf8") : "no follower ran").toHaveBeenCalledTimes(1);
   expect(readFileSync(exited, "utf8")).toBe("0\n");
   const [message] = send.mock.calls[0];
   expect(message.customType).toBe(TYPE);
-  expect(message.details).toMatchObject({ notices: [] });
-  expect(message.details.events).toHaveLength(1);
+  expect(message.details).toEqual({ notices: [], events: ["shep-bg-worker-1"] });
   expect(message.content).toContain(
-    "- trail:251: Wait: gates on trails 243 and 248. Background Shep t5pf finished. [event t5pf:finished:",
+    "- trail:251: Wait: gates on trails 243 and 248. Background Shep t5pf finished. [event shep-bg-worker-1]",
   );
+  expect(message.content).toContain(`desk t5pf, repo lesentiel, issue trail:251, checkout ${process.cwd()}`);
 }, 40000);
 
 // The 2026-12-02 trace: desks t5ks and t5m6 finished, and Shep got those

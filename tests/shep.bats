@@ -445,6 +445,7 @@ EOF
     --label "bercail.issue_title=Wait for CI on PR 12, then merge it" --
     env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u BERCAIL_SHEP_INBOX
     BERCAIL_ROLE=shep-bg BERCAIL_ISSUE=bc-1 "BERCAIL_BG_BRIEF=$SHARE/BACKGROUND.md"
+    "BERCAIL_SHEP_STATE=$STATE" "BERCAIL_BG_MAIN=$REPO" "BERCAIL_ISSUE_TITLE=Wait for CI on PR 12, then merge it"
     TERM=xterm-256color COLORTERM=truecolor bercail-desk-agent
     --prompt 'Your job is beads issue bc-1: Wait for CI on PR 12, then merge it. Run `bd show bc-1` (read its comments too) and do exactly what it describes, then stop.'
     pi --model fake/lead:high -e npm:pi-claude-bridge@0.12.0 -e /x/fallback.ts -e "$BATS_TEST_TMPDIR/guard.ts"
@@ -736,9 +737,11 @@ export default function(pi:any) {
 }
 EOF
   out="$(cd "$BATS_TEST_TMPDIR/work" && PI_OFFLINE=1 BERCAIL_BIN="$ROOT/bin/bercail" BERCAIL_ROLE=shep-bg BERCAIL_ISSUE=bc-1 BERCAIL_BG_BRIEF="$BATS_TEST_TMPDIR/brief" PROBE_OUT="$BATS_TEST_TMPDIR/profile.json" \
+    HC_TERMINAL_ID=t20 BERCAIL_SHEP_STATE="$STATE" BERCAIL_BG_MAIN="$PWD" BERCAIL_ISSUE_TITLE='Wait for CI' \
     "$pi" --offline --no-extensions --tools read,grep,find,ls,bash,shep_wait --no-skills --no-prompt-templates --no-context-files --no-mcp --no-session \
     -e "$ROOT/bstack/pi/extensions/guard.ts" -e "$ROOT/shep/pi/background.ts" -e "$ROOT/tests/shep_pi_provider.ts" -e "$BATS_TEST_TMPDIR/probe.ts" --model fake/model -p inspect 2>&1)" || fail "$out"
   jq -e '(.tools | sort) == ["bash","find","grep","ls","read","shep_wait"] and .skills == []' "$BATS_TEST_TMPDIR/profile.json"
+  jq -es 'length == 1 and .[0].text == "bc-1: Wait for CI. Background Shep t20 finished."' "$STATE/inbox/"*.json
 }
 
 @test "Discuss runs a read-only Pi on a branch of Shep's session at the question, and reopens on it" {

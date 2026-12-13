@@ -219,7 +219,7 @@ const empty = JSON.stringify({ terminals: [] });
 // they run out) after `turn` turns for Pi `pid`, and `read` shows the next of
 // SCREENS the same way.
 const hcDesk = (statuses: ReadonlyArray<string>, screens: ReadonlyArray<string> = [""]) => {
-  const t9 = { statuses, screens, pid: 4242, turn: 1, gets: 0, reads: 0 };
+  const t9 = { statuses, screens, pid: 4242, turn: 1, gets: 0, reads: 0, shep: "" };
   hcAnswer = (args) => {
     if (args[0] === "get" && args[1] === "t9") {
       const status = t9.statuses[Math.min(t9.gets++, t9.statuses.length - 1)];
@@ -232,7 +232,7 @@ const hcDesk = (statuses: ReadonlyArray<string>, screens: ReadonlyArray<string> 
           cwd: desk,
           turn: t9.turn,
           status: { state: status, app: "pi" },
-          labels: { "bercail.role": "agent", "bercail.space": "sp1" },
+          labels: { "bercail.role": "agent", "bercail.space": "sp1", "bercail.shep": t9.shep },
         }),
       };
     }
@@ -373,7 +373,6 @@ describe("finishes and blocks", () => {
                   "bercail.space": "sp2",
                   "bercail.issue": "bg-1",
                   "bercail.issue_title": "Wait for CI",
-                  "bercail.shep": "bg",
                 },
                 status: { app: "pi", state: "idle" },
               }),
@@ -393,7 +392,7 @@ describe("finishes and blocks", () => {
       );
       expect(events()).toHaveLength(1);
       expect(events()[0]).toMatchObject({
-        agent: { address: "t12", title: "New desk", role: "shep-bg" },
+        agent: { address: "t12", title: "New desk", role: "desk" },
         space: { id: "sp2" },
         desk: { issue: "bg-1", issue_title: "Wait for CI", stage: null },
       });
@@ -433,7 +432,7 @@ describe("finishes and blocks", () => {
       expect(source().desks).toEqual([]);
     }));
 
-  test("a background Shep finishing is queued like a desk event, with its own issue", () =>
+  test("a background Shep shares a checkout with a desk: only its block and the desk's finish are queued", () =>
     Effect.gen(function* () {
       const main = join(dir, "main");
       git("init", "-q", main);
@@ -472,17 +471,23 @@ describe("finishes and blocks", () => {
             },
           ],
         });
-      yield* following(snapshot("working"), snapshot("done"));
-      const byAddress = new Map(events().map((e) => [e.agent.address, e]));
+      hcAnswer = (args) =>
+        args.join(" ") === "get t20 --json" ? { stdout: '{"status":{"state":"blocked"}}' } : undefined;
+      yield* following(snapshot("working"), statusEvent("blocked", "t20"), missed(snapshot("done")));
+      const queued = events();
+      expect(queued).toHaveLength(2);
+      expect(source().desks.map((d) => d.agent.address)).toEqual(["t9"]);
+      const byAddress = new Map(queued.map((e) => [e.agent.address, e]));
       expect(byAddress.get("t20")).toMatchObject({
-        kind: "finished",
+        kind: "blocked",
         agent: { role: "shep-bg" },
         space: { id: null, checkout_path: main },
         desk: { issue: "bc-1", issue_title: "Wait for CI", stage: null, result: null },
-        text: "bc-1: Wait for CI. Background Shep t20 finished.",
+        text: "bc-1: Wait for CI. Background Shep t20 is blocked.",
       });
       const own = byAddress.get("t9");
       expect(own).toMatchObject({
+        kind: "finished",
         agent: { role: "desk" },
         desk: { issue: "old-1", result: { status: "ready" } },
         text: "old-1: Old job. Desk t9 finished.",
@@ -935,7 +940,21 @@ describe("the inbox", () => {
 });
 
 describe("the source projection", () => {
-  test("first-seen terminal states reconcile for Shep without invented events", () =>
+  test("a background Shep finish leaves neither an event nor a row for Shep to reconstruct", () =>
+    Effect.gen(function* () {
+      const bg = withLabels({ "bercail.shep": "bg" });
+      for (const status of ["done", "idle"]) {
+        yield* following(event("working", 0, bg), statusEvent(status));
+        expect(events()).toEqual([]);
+        expect(source().desks).toEqual([]);
+        // On restart a lookup alone can replace the old working row.
+        hcDesk([status]).shep = "bg";
+        yield* following(event("working", 0, bg), terminalEvent("restarted"));
+        expect(source().desks).toEqual([]);
+      }
+    }));
+
+  test("only a first-seen background Shep block reconciles, without invented events", () =>
     Effect.gen(function* () {
       hcDesk(["blocked"], ["Allow this command?"]);
       result({ issue: "myapp-1", summary: "untrusted-answer", status: "ready" });
@@ -954,6 +973,10 @@ describe("the source projection", () => {
         // row: no event id, title, issue title or result in it.
         const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
         expect((source() as Source & { observed_at?: string }).observed_at).toMatch(at);
+        if (status !== "blocked") {
+          expect(source().desks).toEqual([]);
+          continue;
+        }
         expect(source().desks).toEqual([
           {
             observed_at: expect.stringMatching(at),
@@ -963,7 +986,7 @@ describe("the source projection", () => {
               status,
               role: "shep-bg",
               turn: 1,
-              ...(status === "blocked" ? { block: "4242.3381e2344afc9b24" } : {}),
+              block: "4242.3381e2344afc9b24",
             },
             space: { id: "sp1", name: null, repo: "myapp", checkout_path: desk, linked: true },
             desk: { branch: "feat", issue: "bg-2", stage: null, harness: "pi" },

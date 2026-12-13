@@ -4,7 +4,8 @@
 // OS sandbox: trusted extensions still run with the user's permissions.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { Type } from "typebox";
 
 // Between two reads of a trail's gates or a CI run's status.
@@ -162,16 +163,49 @@ export default function (pi: ExtensionAPI) {
           "A background Shep waits and reports; it has no edit, write or agent tools. Put the next step in your report on the issue: Shep or the original desk does it.",
       };
   });
-  // A stop key mid-wait cancels every wait and ends the run with no report, and
-  // Shep sees only a finish. Ask once for the report; a second stop ends it.
+  // The terminal can disappear while the follower is down. One Pi session
+  // owns one finish, even if the issue or the terminal address is used again.
+  const finish = (session: string) => {
+    const {
+      BERCAIL_SHEP_STATE: state,
+      HC_TERMINAL_ID: address,
+      BERCAIL_BG_MAIN: main,
+      BERCAIL_ISSUE_TITLE: title = "",
+    } = process.env;
+    if (!state || !address || !main) throw new Error("missing worker details; start with bercail shep bg --issue ID");
+    const id = `shep-bg-${session}`;
+    const name = `${id}.json`;
+    const inbox = join(state, "inbox");
+    if (existsSync(join(inbox, name)) || existsSync(join(state, "delivered", name))) return;
+    const job = title ? `${issue}: ${title}` : issue;
+    const event = {
+      source: "bercail",
+      schema: "bercail.agent_status/v2",
+      kind: "finished",
+      sink: "shep",
+      at: new Date().toISOString(),
+      event_id: id,
+      agent: { address, app: "pi", status: "done", previous_status: "working", title: null, role: "shep-bg" },
+      space: { id: null, name: null, repo: basename(main), checkout_path: cwd, linked: main !== cwd },
+      desk: { branch: null, issue, issue_title: title, stage: null, harness: "pi", result: null },
+      text: `${job}${job.endsWith("…") ? "" : "."} Background Shep ${address} finished.`,
+    };
+    mkdirSync(inbox, { recursive: true, mode: 0o700 });
+    const tmp = join(inbox, `.${name}.${process.pid}.tmp`);
+    writeFileSync(tmp, `${JSON.stringify(event)}\n`, { mode: 0o600, flush: true });
+    renameSync(tmp, join(inbox, name));
+  };
+  // A stop key mid-wait cancels every wait. Ask once for the report before
+  // sending the finish; a second stop ends it.
   let asked = false;
-  pi.on("agent_settled", (event) => {
+  pi.on("agent_settled", (event, ctx) => {
     asked = event.aborted && cancelled && !asked;
     cancelled = false;
     if (asked)
       pi.sendUserMessage(
         "Your run was stopped before it finished, so its waits were cancelled. Do not wait again. Write your report on the issue now: what you saw, what was cancelled with its exact targets, and the next action for Shep. Then stop.",
       );
+    else finish(ctx.sessionManager.getSessionId());
   });
   pi.on("session_start", () => {
     if (!issue) throw new Error("BERCAIL_ISSUE is unset; start the background Shep with bercail shep bg --issue ID");

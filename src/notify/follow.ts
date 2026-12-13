@@ -199,6 +199,10 @@ const rows = (line: string, roots: ReadonlyArray<string>): ReadonlyArray<Row> =>
 const role = (shep: string): Agent["role"] => (shep === "bg" ? "shep-bg" : "desk");
 const orNull = (value: string) => (value === "" ? null : value);
 
+// Background Shep queues its own finish. A done or idle source row would let
+// Shep reconstruct a second one even without a follower event.
+const bgFinish = (desk: Labels, status: string) => desk.shep === "bg" && (status === "done" || status === "idle");
+
 // The agent an event names.
 const agentOf = (
   change: Labels & { readonly address: string; readonly turn: number },
@@ -274,7 +278,7 @@ export const deskChanged = (
       if (episode !== "") {
         eventId = `provider-error:${text(episode)}:blocked`;
       }
-    } else if (prompt === "stale") {
+    } else if (prompt === "stale" || bgFinish(change, status)) {
       return;
     } else if (kind === "blocked" && prompt !== "") {
       eventId = `${address}:blocked:${prompt}:${process.pid}`;
@@ -331,7 +335,7 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         if ((yield* inboxDir) === undefined) {
           return;
         }
-        if (status === "idle" && !worked.has(address) && (turn ?? "0") === "0") {
+        if (bgFinish(desk, status) || (status === "idle" && !worked.has(address) && (turn ?? "0") === "0")) {
           source.delete(address);
           return;
         }
