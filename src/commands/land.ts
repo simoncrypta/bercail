@@ -1,0 +1,99 @@
+// bercail land <worktree> (lib/land.sh's cmd_land, but for land ask, land run
+// and land --wait, which bin/bercail still sends to bash): Shep commits a
+// desk's described change and starts the background wait for its CI.
+// bin/bercail passes the words after --.
+import { Console, Effect } from "effect";
+import { Argument, Command } from "effect/cli";
+import { branchOk, landRun } from "../land.ts";
+import { messageOf } from "../json.ts";
+import { variable } from "../platform/env.ts";
+import { Failed } from "./failed.ts";
+
+const LAND_USAGE =
+  "usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME] | bercail land ask <worktree>";
+
+const fail = (message: string) =>
+  Console.error(`bercail land: ${message}`).pipe(Effect.andThen(Effect.fail(new Failed())));
+
+const words = Argument.String("word").pipe(Argument.variadic());
+
+export const landCommand = Command.make("land", { words }, ({ words }) =>
+  Effect.gen(function* () {
+    if ((yield* variable("BERCAIL_ROLE")) !== "shep") {
+      return yield* fail(
+        "landing is Shep's (BERCAIL_ROLE=shep): a desk stages its change and finishes with /validate, and Shep lands it",
+      );
+    }
+    if (words[0] === "ask" || words[0] === "run") {
+      return yield* fail(`land ${words[0]} runs in bash: run it through bin/bercail`);
+    }
+    // cmd_land's options, read in its order: the first bad one is the error.
+    let dir = "";
+    let reviewer = "";
+    let sha = "";
+    let full = "";
+    let ci = "";
+    let desk = "";
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i] ?? "";
+      const value = words[i + 1] ?? "";
+      if (word === "--reviewed-by") {
+        if (value === "" || value.includes("\n")) {
+          return yield* fail("--reviewed-by takes the reviewer's name");
+        }
+        reviewer = value;
+        i++;
+      } else if (word === "--wait") {
+        if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value)) {
+          return yield* fail("--wait takes the full commit id");
+        }
+        sha = value;
+        i++;
+      } else if (word === "--full") {
+        if (!(yield* branchOk(value))) {
+          return yield* fail("--full takes the branch land committed on");
+        }
+        full = value;
+        i++;
+      } else if (word === "--branch") {
+        if (!(yield* branchOk(value))) {
+          return yield* fail("--branch takes the branch land committed on");
+        }
+        desk = value;
+        i++;
+      } else if (word === "--ci-branch") {
+        if (!(yield* branchOk(value))) {
+          return yield* fail("--ci-branch takes the name of the branch of origin the commit is pushed to for CI");
+        }
+        ci = value;
+        i++;
+      } else if (word.startsWith("-")) {
+        return yield* fail(`unknown option: ${word}; ${LAND_USAGE}`);
+      } else if (dir !== "") {
+        return yield* fail(LAND_USAGE);
+      } else {
+        dir = word;
+      }
+    }
+    if (dir === "") {
+      return yield* fail(LAND_USAGE);
+    }
+    if (full + desk !== "" && sha === "") {
+      return yield* fail("--full and --branch go with --wait SHA");
+    }
+    if (full !== "" && desk !== "") {
+      return yield* fail("--full names the branch already; drop --branch");
+    }
+    if (sha !== "") {
+      return yield* fail("land --wait runs in bash: run it through bin/bercail");
+    }
+    yield* landRun(dir, reviewer, ci);
+  }).pipe(
+    // A fault says so on stderr, never on stdout, which Shep reads.
+    Effect.catchDefect((defect) => fail(`internal error: ${messageOf(defect)}`)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Commit a desk's described change and wait for its CI: <worktree> [--reviewed-by NAME] [--ci-branch NAME]",
+  ),
+);

@@ -166,10 +166,11 @@ const asJq = (text: string): string | undefined => {
 
 // The JSON in a file's text, as jq reads it, or none where jq would fail on it.
 // One value: a stream of several, which jq would take one at a time, is none.
+// jq skips one BOM at the start of its input.
 export const jsonOf = (text: string): Effect.Effect<Schema.Json | undefined> =>
   Effect.sync(() => {
     try {
-      const rewritten = asJq(text);
+      const rewritten = asJq(text.startsWith("\uFEFF") ? text.slice(1) : text);
       const value: unknown = rewritten === undefined ? undefined : JSON.parse(rewritten);
       return fromParse(value) ? value : undefined;
     } catch {

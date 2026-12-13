@@ -288,13 +288,24 @@ main() {
       esac
       ;;
     land)
-      load_libs
-      # shellcheck source=/dev/null
-      source "$(find_lib_dir)/land.sh"
       # The background CI wait runs this bercail.
       BERCAIL_SELF="$(bercail_bin_dir)/bercail"
       export BERCAIL_SELF
-      cmd_land "$@"
+      # land <worktree> is compiled (src/commands/land.ts), its words after --;
+      # land ask, land run and the wait (any --wait word) are bash's.
+      local word bash_land=0
+      [[ "${1:-}" != ask && "${1:-}" != run ]] || bash_land=1
+      for word in "$@"; do
+        [[ "$word" != --wait ]] || bash_land=1
+      done
+      if ((bash_land == 0)); then
+        compiled land -- "$@"
+      else
+        load_libs
+        # shellcheck source=/dev/null
+        source "$(find_lib_dir)/land.sh"
+        cmd_land "$@"
+      fi
       ;;
     guard)
       # The guard's worker for an ask it handed off from Shep's session, and a

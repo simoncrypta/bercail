@@ -805,6 +805,24 @@ SH
   same_as_bash
 }
 
+@test "a todo list whose basecamp is killed by a signal is unreachable with 128 and the signal, as bash's \$? reads it" {
+  local cmd bash_full bash_rc out rc
+  for cmd in herdr-app hc git bd fzf pi; do tool "$cmd"; done
+  todo_target basecamp 111
+  # Logged in; asked for the list, it is killed by TERM before it prints anything.
+  cat >"$BIN/basecamp" <<'SH'
+#!/bin/sh
+case "$*" in
+  'auth status --json') echo '{"ok":true,"data":{"authenticated":true}}' ;;
+  'todolists show 333 --in 222 --account 111 --json') kill -TERM "$$" ;;
+  *) exit 9 ;;
+esac
+SH
+  chmod +x "$BIN/basecamp"
+  same_as_bash
+  assert_contains "$out" $'\n'"  unreachable  todos home: basecamp, logged in, but to-do list 333 does not answer: basecamp todolists show failed: exit 143"$'\n' "the list's line"
+}
+
 @test "an Entire repo prints as bash prints it, whatever entire, Brain, Pi, the settings and gh say, with bash's status" {
   local cmd hook i bash_full bash_rc out rc repo="$BATS_TEST_TMPDIR/work/repo" plugins="$HOME/.local/share/entire/plugins/bin"
   local trust="$HOME/.pi/agent/trust.json" extension=.pi/extensions/entire/index.ts

@@ -2,10 +2,11 @@
 // checkout, its trunk, whether Entire captures it, and config.toml's path, as
 // bash's git_backend_* functions give them.
 import { posix } from "node:path";
-import { Effect, FileSystem } from "effect";
-import { Paths } from "./platform/capabilities.ts";
+import { Console, Effect, FileSystem, Option } from "effect";
+import { Paths, Proc, Which } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
-import { gitOk, gitOut } from "./git.ts";
+import { records as tomlRecords } from "./platform/toml.ts";
+import { childEnv, gitOk, gitOut } from "./git.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
 
 // ~/ at the start of PATH is HOME, as bash expands it in config.toml's keys.
@@ -101,4 +102,249 @@ export const entireCapture = (root: string) =>
     const read = yield* readJsonFile(own);
     // jq's .enabled != false: null has none, any other kind of value is an error.
     return read.ok && (read.value === null || (isJsonObject(read.value) && read.value.enabled !== false));
+  });
+
+// lib/git-backend.sh's git_backend, for the compiled bercail: gh, gt, origin or
+// entire, and its warnings on stderr. tests/land_parity.test.ts holds it
+// to bash's while bash still has it.
+const BACKENDS = ["gh", "gt", "origin", "entire"] as const;
+export type Backend = (typeof BACKENDS)[number];
+const isBackend = (value: unknown): value is Backend => BACKENDS.some((name) => name === value);
+
+const decodeUtf8 = (bytes: Uint8Array) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+
+// A regular file's bytes (links followed), or none.
+const fileBytes = (path: string) =>
+  FileSystem.FileSystem.use((fs) =>
+    fs.stat(path).pipe(
+      Effect.flatMap((info) => (info.type === "File" ? fs.readFile(path) : Effect.undefined)),
+      Effect.orElseSucceed(() => undefined),
+    ),
+  );
+
+// A regular file, links followed.
+export const isFile = (path: string) =>
+  FileSystem.FileSystem.use((fs) => fs.stat(path)).pipe(
+    Effect.map((info) => info.type === "File"),
+    Effect.orElseSucceed(() => false),
+  );
+
+// git_backend_override: this repo's [git] entry, keyed by its main checkout. A
+// value other than the four is ignored.
+const backendOverride = (root: string) =>
+  Effect.gen(function* () {
+    const bytes = yield* fileBytes(yield* configFile);
+    const main = bytes === undefined ? undefined : yield* mainCheckout(root);
+    if (bytes === undefined || main === undefined) {
+      return undefined;
+    }
+    const { home } = yield* Paths;
+    for (const record of tomlRecords(decodeUtf8(bytes))) {
+      if (!("key" in record) || record.section.length !== 1 || record.section[0] !== "git") {
+        continue;
+      }
+      // jq's (.value // .raw), as a tab-separated line that read -r splits.
+      const value = "value" in record && record.value !== false ? record.value : "raw" in record ? record.raw : null;
+      if (isBackend(value)) {
+        const key = record.key.replaceAll(/^\t+|\t+$/g, "");
+        if ((yield* physical(tilde(home, key))) === main) {
+          return value;
+        }
+      }
+    }
+    return undefined;
+  });
+
+// handoff-spawn's warnings, on stderr as bash printed them.
+const warn = (text: string) => Console.error(`handoff-spawn: ${text}`);
+
+// jq -r's text of one output: a string as it is, anything else as JSON, pretty.
+const jqRaw = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
+
+// git_backend_graphite_tracks: a non-trunk refs/branch-metadata ref, or a
+// parented row in .graphite_metadata.db, is Graphite. No gt command.
+const graphiteTracks = (root: string) =>
+  Effect.gen(function* () {
+    const common = yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      quiet: true,
+    });
+    const cfg = `${common.out}/.graphite_repo_config`;
+    if (!common.ok || common.out === "" || !(yield* isFile(cfg))) {
+      return false;
+    }
+    const main = (yield* mainCheckout(root)) ?? "";
+    // jq -r '[.trunk, .trunks[]?.name] | map(select(. != null)) | .[]', or nothing where it failed.
+    const config = yield* jsonOf(decodeUtf8((yield* fileBytes(cfg)) ?? new Uint8Array()));
+    let trunks = "";
+    if (isJsonObject(config) || config === null) {
+      const listed = isJsonObject(config) ? config.trunks : null;
+      const items = Array.isArray(listed) ? listed : isJsonObject(listed) ? Object.values(listed) : [];
+      if (items.every((item) => item === null || isJsonObject(item))) {
+        const names = [
+          isJsonObject(config) ? config.trunk : null,
+          ...items.map((item) => (isJsonObject(item) ? item.name : null)),
+        ];
+        trunks = names.flatMap((name) => (name === null || name === undefined ? [] : [jqRaw(name)])).join("\n");
+      }
+    }
+    const refs = (yield* gitOut(["-C", root, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/branch-metadata/"], {
+      quiet: true,
+    })).out;
+    // grep -qvxF -e "$trunks": a ref that is none of the trunks' lines.
+    const known = new Set(trunks.split("\n"));
+    if (refs !== "" && refs.split("\n").some((ref) => !known.has(ref))) {
+      return true;
+    }
+    const db = `${posix.dirname(cfg)}/.graphite_metadata.db`;
+    if (yield* isFile(db)) {
+      const sqlite = (yield* variable("HANDOFF_SQLITE3_BIN")) ?? "sqlite3";
+      const ran = yield* (yield* Proc)
+        .run(
+          sqlite,
+          ["-readonly", db, "select 1 from branch_metadata where coalesce(parent_branch_name, '') <> '' limit 1"],
+          { env: yield* childEnv },
+        )
+        .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })));
+      if (ran.exitCode !== 0) {
+        yield* warn(
+          `cannot read ${db} (sqlite3 missing, database busy, or unknown schema); skipping Graphite. Set "${main}" = "gt" or "gh" under [git] in bercail config.toml to override.`,
+        );
+        return false;
+      }
+      if (ran.stdout.replace(/\n+$/, "") !== "") {
+        return true;
+      }
+    }
+    yield* warn(
+      `gt has a config here but tracks no branch, so not using Graphite. If this repo uses it, set "${main}" = "gt" under [git] in bercail config.toml.`,
+    );
+    return false;
+  });
+
+// $(git remote get-url origin), or none.
+const originUrl = (root: string) =>
+  gitOut(["-C", root, "remote", "get-url", "origin"], { quiet: true }).pipe(
+    Effect.map((read) => (read.ok ? read.out : undefined)),
+  );
+
+// git_backend_entire_remote: origin is a repo hosted on Entire (et/), not a mirror.
+const entireRemote = (root: string) =>
+  Effect.map(originUrl(root), (url) => url !== undefined && /^entire:\/\/[^/]+\/et\/[^/]+\/[^/]+$/s.test(url));
+
+// bash's [[:space:]] in a UTF-8 locale: glibc's iswspace, whose class is ASCII's
+// six and Unicode's Zl, Zp and Zs but the <noBreak> ones (U+00A0, U+2007, U+202F),
+// as localedata/unicode-gen/unicode_utils.py's is_space builds it.
+const SPACE = String.raw`[ \t\n\v\f\r\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]`;
+
+// git_backend_origin_remote: origin's URL is an Origin git host,
+// origin(-<alnum>).cursor.com, with /org/repo or /git/org/repo.
+export const originRemote = (url: string) => {
+  let u = url.replace(new RegExp(`${SPACE}+$`), "").replace(new RegExp(`^${SPACE}+`), "");
+  u = u.replace(/\.git$/, "").replace(/\/$/, "");
+  let host: string;
+  let path: string;
+  const scp = /^([^@:/]+@)?([^:/]+):(.+)$/s.exec(u);
+  const full = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/@]+@)?([^/:]+)(:[0-9]+)?(\/.*)?$/s.exec(u);
+  if (!u.includes("://") && scp) {
+    host = scp[2] ?? "";
+    path = scp[3] ?? "";
+  } else if (full) {
+    host = full[2] ?? "";
+    path = full[4] ?? "";
+  } else {
+    return false;
+  }
+  if (!/^origin(-[a-z0-9]+)?\.cursor\.com$/s.test(host.toLowerCase())) {
+    return false;
+  }
+  path = path
+    .replace(/^\//, "")
+    .replace(/\.git$/, "")
+    .replace(/\/$/, "");
+  if (path === "") {
+    return false;
+  }
+  // IFS=/ read -r -a: the first line, its empty segments dropped.
+  const kept = (path.split("\n")[0] ?? "").split("/").filter((seg) => seg !== "");
+  return (
+    (kept.length === 3 && kept[0]?.toLowerCase() === "git") || (kept.length === 2 && kept[0]?.toLowerCase() !== "git")
+  );
+};
+
+// git_backend_origin_owns: 0 when Origin's mirrorStatus is no-mirror or
+// outbound, 130 when the probe was interrupted, else 1 (with a warning that
+// names the override when it could not tell).
+const originOwns = (root: string) =>
+  Effect.gen(function* () {
+    const main = (yield* mainCheckout(root)) ?? root;
+    const unknown = (why: string) =>
+      warn(
+        `could not tell whether Origin owns this repo (${why}); using gh. Set "${main}" = "origin" or "gh" under [git] in bercail config.toml.`,
+      ).pipe(Effect.as(1));
+    if (Option.isNone(yield* (yield* Which).find("origin"))) {
+      return yield* unknown("origin is not on PATH");
+    }
+    // _git_backend_bounded 10: its group killed past ten seconds, 124.
+    const ran = yield* (yield* Proc)
+      .run("origin", ["repo", "view", "--json", "mirrorStatus"], {
+        cwd: root,
+        env: yield* childEnv,
+        timeout: 10_000,
+        killGroup: true,
+        boundChild: true,
+        // A probe that SIGINT killed is 130, as Ctrl-C's.
+        keepOutputOnSignal: true,
+      })
+      .pipe(
+        Effect.catchTag("ProcTimeout", () => Effect.succeed({ exitCode: 124, stdout: "", stderr: "" })),
+        Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })),
+      );
+    if (ran.stderr !== "") {
+      yield* Console.error(ran.stderr.replace(/\n$/, ""));
+    }
+    if (ran.exitCode === 130) {
+      return 130;
+    }
+    if (ran.exitCode === 124) {
+      return yield* unknown("origin repo view timed out");
+    }
+    if (ran.exitCode !== 0) {
+      return yield* unknown("origin repo view failed");
+    }
+    // jq -r '.mirrorStatus // empty'
+    const read = yield* jsonOf(ran.stdout);
+    const status = isJsonObject(read) ? read.mirrorStatus : undefined;
+    const text = status === undefined || status === null || status === false ? "" : jqRaw(status);
+    if (text === "no-mirror" || text === "outbound") {
+      return 0;
+    }
+    return text === "" ? yield* unknown("mirrorStatus missing") : 1;
+  });
+
+// git_backend: the repo's [git] entry, Graphite's tracking evidence, an origin
+// hosted on Entire, an Origin remote that owns the repo, else gh. 130 when
+// Ctrl-C stopped the Origin probe: no backend is guessed then.
+export const gitBackend = (root: string) =>
+  Effect.gen(function* () {
+    const override = yield* backendOverride(root);
+    if (override !== undefined) {
+      return override;
+    }
+    if (yield* graphiteTracks(root)) {
+      return "gt" as const;
+    }
+    if (yield* entireRemote(root)) {
+      return "entire" as const;
+    }
+    const url = yield* originUrl(root);
+    if (url !== undefined && originRemote(url)) {
+      const owns = yield* originOwns(root);
+      if (owns === 0) {
+        return "origin" as const;
+      }
+      if (owns === 130) {
+        return 130 as const;
+      }
+    }
+    return "gh" as const;
   });

@@ -178,7 +178,7 @@ export const policyAt = (root: string) =>
   policyJson(root).pipe(Effect.map((read) => ("json" in read ? read.json.policy : POLICY_DEFAULTS)));
 
 // _desc_trunk_refs: the trunk's refs that exist, origin's as last fetched, then the local one.
-const trunkRefs = (root: string) =>
+export const trunkRefs = (root: string) =>
   Effect.gen(function* () {
     const name = yield* trunk(root);
     const refs: Array<string> = [];
@@ -191,17 +191,19 @@ const trunkRefs = (root: string) =>
   });
 
 // _desc_merge_heads: the commits a merge under way brings in, one a line.
-const mergeHeads = (root: string) =>
+export const mergeHeads = (root: string) =>
   Effect.gen(function* () {
     const where = yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"]);
     if (!where.ok) {
       return [];
     }
+    // grep . reads the file's bytes: a leading BOM is part of its first line.
     const fs = yield* FileSystem.FileSystem;
-    const text = yield* fs.stat(where.out).pipe(
-      Effect.flatMap((info) => (info.type === "File" ? fs.readFileString(where.out) : Effect.succeed(""))),
-      Effect.orElseSucceed(() => ""),
+    const bytes = yield* fs.stat(where.out).pipe(
+      Effect.flatMap((info) => (info.type === "File" ? fs.readFile(where.out) : Effect.succeed(new Uint8Array()))),
+      Effect.orElseSucceed(() => new Uint8Array()),
     );
+    const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
     return text.split("\n").filter((line) => line !== "");
   });
 
@@ -264,10 +266,18 @@ const sortUnique = (all: ReadonlyArray<string>) =>
       return [...all];
     }
     const ran = yield* (yield* Proc)
-      .run("sort", ["-u"], { env: yield* childEnv, stdin: Buffer.from(`${all.join("\n")}\n`) })
+      .run("sort", ["-u"], {
+        env: yield* childEnv,
+        stdin: Buffer.from(`${all.join("\n")}\n`),
+        stdoutEncoding: "latin1",
+      })
       .pipe(Effect.option);
+    // Its first line keeps a leading BOM: it is a path's.
     return Option.isSome(ran) && ran.value.exitCode === 0
-      ? ran.value.stdout.replace(/\n$/, "").split("\n")
+      ? new TextDecoder("utf-8", { ignoreBOM: true })
+          .decode(Buffer.from(ran.value.stdout, "latin1"))
+          .replace(/\n$/, "")
+          .split("\n")
       : [...new Set(all)].sort(byBytes);
   });
 
@@ -516,9 +526,18 @@ const beadsIds = (root: string) =>
     if (!beads || bd === undefined) {
       return [];
     }
-    const ran = yield* (yield* Proc)
-      .run(bd, ["list", "--all", "--json", "--limit", "0"], { cwd: root, timeout: 10_000, env: yield* childEnv })
-      .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
+    const ran = yield* (
+      (yield* Proc)
+        // As bash's pipe into jq: what bd printed counts, however bd ended (a signal, its time limit).
+        .run(bd, ["list", "--all", "--json", "--limit", "0"], {
+          cwd: root,
+          timeout: 10_000,
+          env: yield* childEnv,
+          keepOutputOnSignal: true,
+          keepOutputOnTimeout: true,
+        })
+        .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })))
+    );
     // jq's [.[]?.id | strings]: an element with no fields is an error, and no ids.
     const all = yield* jsonOf(ran.stdout);
     const each = Array.isArray(all) ? all : isJsonObject(all) ? Object.values(all) : [];
@@ -604,7 +623,7 @@ export const bodyProblems = (body: string, titleText: string, tpl: string, ids: 
 
 // _desc_base_moved: a warning when the trunk has commits neither HEAD nor a
 // merge under way is on. No fetch, so check stays offline.
-const baseMoved = (root: string) =>
+export const baseMoved = (root: string) =>
   Effect.gen(function* () {
     const heads = yield* mergeHeads(root);
     for (const ref of yield* trunkRefs(root)) {
@@ -652,7 +671,8 @@ const readDescription = (file: string) =>
     );
   });
 
-const styleOf = (policy: Readonly<Record<string, PolicyValue>>) => (policy.integrate === "direct" ? "commit" : "pr");
+export const styleOf = (policy: Readonly<Record<string, PolicyValue>>) =>
+  policy.integrate === "direct" ? "commit" : "pr";
 
 // desc_state: everything check knows. Its fails are the verdict; none, and
 // why, when the staged tree or the template cannot be read.
@@ -904,8 +924,12 @@ const ignoreRuntime = (root: string) =>
     if (yield* gitOk(["-C", root, "check-ignore", "-q", DESC_FILE])) {
       return;
     }
-    const exclude = (yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]))
-      .out;
+    // A read that names where to write: one that failed stops the stamp with git's status, as set -e did.
+    const where = yield* git(["-C", root, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
+    if (where.exitCode !== 0) {
+      return refuse("", where.exitCode);
+    }
+    const exclude = where.stdout.replaceAll("\0", "").replace(/\n+$/, "");
     const fs = yield* FileSystem.FileSystem;
     // A folder or file it cannot write stops the stamp before it writes, as set -e stopped bash's.
     return yield* fs.makeDirectory(exclude.replace(/\/[^/]*$/, "") || "/", { recursive: true }).pipe(

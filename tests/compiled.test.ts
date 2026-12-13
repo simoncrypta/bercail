@@ -262,13 +262,14 @@ it.effect("proc gives the child an empty, closed stdin and only the environment 
   }).pipe(Effect.provide(host(linux))),
 );
 
-posixOnly("a signaled child fails proc unless the caller asks to keep its output", () =>
+posixOnly("a signaled child fails proc, or its status is 128 + its signal when kept", () =>
   Effect.gen(function* () {
     const proc = yield* Proc;
     const args = ["-c", 'printf row; printf diagnostic >&2; kill -TERM "$$"'];
     expect((yield* Effect.flip(proc.run("/bin/sh", args)))._tag).toBe("ProcError");
     expect(yield* proc.run("/bin/sh", args, { keepOutputOnSignal: true })).toEqual({
-      exitCode: 1,
+      exitCode: 143,
+      signal: "SIGTERM",
       stdout: "row",
       stderr: "diagnostic",
     });
@@ -313,6 +314,32 @@ it.effect("proc's output budget is each run's: the same run twice starts from no
     const ok = (yield* Proc).run(process.execPath, ["-e", 'process.stdout.write("ok")'], { maxBuffer: 3 });
     expect((yield* ok).stdout).toBe("ok");
     expect((yield* ok).stdout).toBe("ok");
+  }).pipe(Effect.provide(host(linux))),
+);
+
+it.effect("proc's output budget is each execution's: the same run twice at once shares none", () =>
+  Effect.gen(function* () {
+    const ok = (yield* Proc).run(process.execPath, ["-e", 'process.stdout.write("ok")'], { maxBuffer: 3 });
+    const both = yield* Effect.all([ok, ok], { concurrency: "unbounded" });
+    expect(both.map((ran) => ran.stdout)).toEqual(["ok", "ok"]);
+  }).pipe(Effect.provide(host(linux))),
+);
+
+// Live: the time limit runs on the real clock.
+it.live("proc's boundChild status is each execution's: a child still running at its limit times out", () =>
+  Effect.gen(function* () {
+    const lock = join(mkdtempSync(join(tmpdir(), "proc-lock-")), "lock");
+    // Node, not a shell: the first to make the lock answers at once, the other sleeps past the limit.
+    const script =
+      'try { require("node:fs").mkdirSync(process.argv[1]); process.stdout.write("done") } catch { setTimeout(() => {}, 4000) }';
+    const job = (yield* Proc).run(process.execPath, ["-e", script, lock], {
+      timeout: 500,
+      killGroup: true,
+      boundChild: true,
+    });
+    const results = yield* Effect.all([Effect.result(job), Effect.result(job)], { concurrency: "unbounded" });
+    const tags = results.map((r) => (r._tag === "Success" ? `ok ${r.success.exitCode}` : r.failure._tag)).sort();
+    expect(tags).toEqual(["ProcTimeout", "ok 0"]);
   }).pipe(Effect.provide(host(linux))),
 );
 

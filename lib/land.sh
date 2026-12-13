@@ -283,6 +283,9 @@ _land_stacked() {
     "$issue" "$parent" "${head:0:12}" "$trunk" "${task:+, and $task is not closed as landed there}" "$parent" "$trunk"
 }
 
+# bin/bercail runs land <worktree> compiled (src/land.ts); land_run and the
+# helpers only it calls stay as the reference tests/land.test.ts and
+# tests/land_parity.test.ts hold the port to, while land --wait, ask and run are bash's.
 # Commit the described tree, unless HEAD already is it (a land rerun after its
 # commit), then start the wait on that commit. Where the policy integrates
 # straight to the trunk, not once it moved past HEAD: the trunk takes no merge,

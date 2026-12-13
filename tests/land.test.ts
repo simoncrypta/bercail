@@ -1,0 +1,2463 @@
+// bercail land <worktree> (src/commands/land.ts), moved from tests/land.bats:
+// Shep commits a desk's described change and starts the background wait for
+// its CI in an hc terminal. Each case builds its own repo with real git in a
+// temp HOME, with stand-ins for hc (runs the wait in the foreground), gh
+// (answers from $RUNS), bd and entire first on PATH. The compiled command runs
+// as bin/bercail runs it, a child with its words after --; LAND_VIA_BASH=1 runs
+// the same cases against lib/land.sh's cmd_land instead, as the port was
+// checked. The wait itself is still bash's: the hc stand-in runs it through
+// bin/bercail in both, and tests/land.bats keeps its cases.
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { constants, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
+
+const ROOT = join(import.meta.dirname, "..");
+// bash, git and jq build the fixtures; none is on the Windows CI job.
+const posixOnly = it.skipIf(process.platform === "win32");
+const VIA_BASH = process.env.LAND_VIA_BASH === "1";
+// A land runs Node, then the wait through bin/bercail: seconds, not milliseconds.
+const SLOW = 120_000;
+
+// $ before a brace, which the template would take for its own.
+const D = "$";
+// tests/land.bats's helpers, for the fixtures.
+const PRELUDE = String.raw`
+set -euo pipefail
+fail() { printf 'FAIL: %s\n' "$*" >&2; return 1; }
+# A staged change with evidence and a stamped description titled $1.
+described() {
+  printf 'new\n' >>file.txt
+  git add file.txt
+  mkdir -p .bercail
+  jq -n --arg t "$(git write-tree)" \
+    '{tree: $t, checks: [{kind: "test", command: "bash tests/run.sh", exit_code: 0, evidence: "all passed"}]}' >.bercail/validate.json
+  printf -- '---\ntitle: %s\n---\nAdds a line for readers of file.txt.\n\nValidation: bash tests/run.sh passed.\n' \
+    "${D}{1:-file: add a line}" >.bercail/description.md
+  "$ROOT/bin/bercail" describe stamp >/dev/null || fail "stamp"
+}
+# CI runs for the commit, one per argument, each newer than the one before:
+# name:status:conclusion[:workflow file[:branch[:headBranch:headSha[:event]]]].
+runs() {
+  local spec id=0
+  for spec in "$@"; do
+    IFS=: read -r name status conclusion workflow branch head_branch head_sha event <<<"$spec"
+    id=$((id + 1))
+    jq -nc --arg n "$name" --arg s "$status" --arg c "$conclusion" --arg w "$workflow" --arg b "$branch" \
+      --arg hb "$head_branch" --arg hs "$head_sha" --arg e "${D}{event:-push}" --argjson id "$id" '
+      {databaseId: $id, attempt: 1, workflowDatabaseId: (if $w == "" then $n else $w end), name: $n, status: $s,
+       conclusion: $c, workflow: $w, branch: $b, event: $e, url: "https://github.com/o/r/actions/runs/\($id)"}
+      + (if $hs == "" then {} else {headBranch: $hb, headSha: $hs} end)'
+  done | jq -s . >"$RUNS"
+}
+# A committed policy that integrates straight to the trunk.
+direct() {
+  mkdir -p .bercail
+  printf 'integrate = "direct"\n' >.bercail/policy.toml
+  git add -f .bercail/policy.toml && git commit -qm policy
+}
+# bercail's own repo landing straight to its trunk: integrate direct, origin
+# pushes to bercail's GitHub repo, and its ci.yml on the trunk.
+gated() {
+  mkdir -p .bercail .github/workflows
+  printf 'integrate = "direct"\n' >.bercail/policy.toml
+  printf 'name: CI\non: push\n' >.github/workflows/ci.yml
+  git add -f .bercail/policy.toml .github/workflows/ci.yml && git commit -qm gated
+  git branch -f main HEAD
+  git remote add origin "${D}{1:-https://github.com/simoncrypta/bercail.git}"
+}
+# A direct repo where the desk's job bercail-c1 was dispatched stacked on task
+# bercail-p1 (open): its branch, feature, is cut from the parent branch's
+# stack-base commit, kept as the parent's head in bercail-c1's task record,
+# with the child's own change staged on top. bd answers show from $BD/<id>.json.
+stacked() {
+  direct
+  git branch -f main HEAD
+  git checkout -qb parent
+  printf 'parent\n' >parent.txt
+  git add parent.txt && git commit -qm "stack base: parent work, unreviewed"
+  git branch -qD feature && GIT_COMMITTER_DATE=2026-01-01T00:00:00Z git checkout -qb feature
+  mkdir -p "$XDG_STATE_HOME/bercail"
+  jq -nc --arg p "$(git rev-parse --show-toplevel)" --arg at 2026-01-01T00:00:01Z \
+    '{at: $at, path: $p, branch: "feature", issue: "bercail-c1", base: "parent"}' \
+    >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  jq -n --arg h "$(git rev-parse HEAD)" '[{id: "bercail-c1", status: "in_progress", metadata: {bercail_task: {stack: {reason: "asked",
+    parents: [{task: "task:bercail-p1", path: "/elsewhere", branch: "parent", head: $h}]}}}}]' >"$BD/bercail-c1.json"
+  parent in_progress
+  described "file: add a line"
+}
+# The parent issue's status $1, closed with the reason $2.
+parent() { jq -n --arg s "$1" --arg r "${D}{2:-}" '[{id: "bercail-p1", status: $s, close_reason: $r}]' >"$BD/bercail-p1.json"; }
+# The desk restacks: HEAD on the trunk's tip, its index as it was, and the description restamped.
+restack() { git reset -q --soft main; "$ROOT/bin/bercail" describe stamp >/dev/null; }
+# The desk restacks early: HEAD on the trunk's tip with only its own change staged.
+own_change() {
+  git reset -q --soft main && git read-tree main && git add file.txt
+  retree
+}
+# validate.json and the stamp for the staged tree.
+retree() {
+  jq --arg t "$(git write-tree)" '.tree = $t' .bercail/validate.json >"$TMPDIR/v" && mv "$TMPDIR/v" .bercail/validate.json
+  "$ROOT/bin/bercail" describe stamp >/dev/null
+}
+# The desk's handoff line, updated by jq with the arguments given.
+handoff() { jq -c "$@" "$XDG_STATE_HOME/bercail/handoffs.jsonl" >"$TMPDIR/h" && mv "$TMPDIR/h" "$XDG_STATE_HOME/bercail/handoffs.jsonl"; }
+# A trunk commit on main with FILE (relative) set to the text $2, on the parent $3 (main).
+on_trunk() {
+  local blob
+  blob="$(printf '%s' "$2" | git hash-object -w --stdin)"
+  git update-ref refs/heads/main "$(git commit-tree -p "${D}{3:-main}" -m "trunk: $1" \
+    "$(git ls-tree "${D}{3:-main}" | grep -v "	$1\$" | { cat; printf '100644 blob %s\t%s\n' "$blob" "$1"; } | git mktree)")"
+}
+# The task record pins $1 as the parent's head.
+pinned() { jq --arg h "$1" '.[0].metadata.bercail_task.stack.parents[0].head = $h' "$BD/bercail-c1.json" >"$TMPDIR/r" && mv "$TMPDIR/r" "$BD/bercail-c1.json"; }
+# The trunk gets a commit of its own, and the desk merges it into feature, uncommitted.
+merged() {
+  git branch -f main HEAD
+  git checkout -q main
+  printf 'trunk\n' >trunk.txt && git add trunk.txt && git commit -qm trunk
+  git checkout -q feature
+  git merge -q --no-commit --no-ff main
+}
+`;
+
+// The stand-ins at the process boundary, each logging its argv to $LOG.
+const STAND_INS: Record<string, string> = {
+  // hc: logs its argv, then runs the command after -- where hc run would start it.
+  hc: String.raw`#!/usr/bin/env bash
+printf 'hc %s\n' "$*" >>"$LOG"
+while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+shift
+"$@" >>"$LOG" 2>&1 || exit 1
+printf '{"address":"t1","name":"land-x"}\n'
+`,
+  // gh: tests/land.bats's, which the wait reads: run list from $RUNS by its
+  // --branch, --workflow and --event; api as GitHub's REST API; workflow list.
+  gh: String.raw`#!/usr/bin/env bash
+printf 'gh %s\n' "$*" >>"$LOG"
+case "$1 $2" in
+  "run list") ;;
+  "workflow list") exec jq '[.[] | {id: .workflowDatabaseId, path: ".github/workflows/\(.workflow)"}] | unique' "$RUNS" ;;
+  api\ *) [[ "$*" != *actions/runs* ]] || exec jq '{workflow_runs: (.[-100:] | reverse | map({id: .databaseId,
+      run_attempt: .attempt, workflow_id: .workflowDatabaseId, name, html_url: .url, head_sha: .headSha,
+      head_branch: .headBranch, event, status, conclusion, check_suite_id: (.databaseId + 5000)}))}' "$RUNS"
+    [[ "$*" =~ commits/([0-9a-f]+)/check-suites ]] || exit 1
+    exec jq --arg c "${D}{BASH_REMATCH[1]}" '[.[] | select(.headSha == $c)] | {total_count: length, check_suites:
+      (reverse | .[:100] | map({id: (.databaseId + 5000), app: {slug: "github-actions"}, head_branch: .headBranch, status, conclusion}
+        + (.suite // {})))}' "$RUNS" ;;
+  *) exit 1 ;;
+esac
+branch="" workflow="" commit="" event="" limit=1000
+while (($#)); do
+  case "$1" in
+    --commit) commit="$2" ;;
+    --branch) branch="$2" ;;
+    --workflow) workflow="$2" ;;
+    --event) event="$2" ;;
+    --limit) limit="$2" ;;
+  esac
+  shift
+done
+jq --arg b "$branch" --arg w "$workflow" --arg c "$commit" --arg e "$event" --argjson l "$limit" \
+  'if type == "array" then map(select(($b == "" or .branch == "" or .branch == $b) and ($w == "" or .workflow == $w) and ($e == "" or .event == $e))
+    | .headBranch = (.headBranch // $b) | .headSha = (.headSha // $c)
+    | if $c != "" or $b != "" then . + (.filtered // {}) else . end) | map(select(.hidden | not)) | .[-$l:] else . end' "$RUNS"
+`,
+  // bd: show answers from $BD/<id>.json, else as bd does for an id it does not know.
+  bd: String.raw`#!/usr/bin/env bash
+printf 'bd %s\n' "$*" >>"$LOG"
+[[ "$1" == show && -f "$BD/$2.json" ]] || { printf '{"error":"no issues found matching %s"}\n' "$2"; exit 1; }
+cat "$BD/$2.json"
+`,
+  // entire: land never asks it; a call is logged and fails.
+  entire: '#!/bin/sh\nprintf \'entire %s\\n\' "$*" >>"$LOG"\nexit 1\n',
+  // The Node this suite runs on, for describe stamp: never a version manager's shim.
+  node: `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`,
+};
+
+let dir: string;
+let repo: string;
+let log: string;
+let inbox: string;
+
+// A bash script with the helpers, in CWD: its stdout; a failure fails the test.
+const sh = (script: string, cwd = repo) => {
+  const ran = spawnSync("bash", ["-c", `${PRELUDE}\n${script}`], {
+    cwd,
+    env: { ...process.env, ROOT },
+    encoding: "utf8",
+  });
+  if (ran.status !== 0) {
+    throw new Error(`${script}\nexited ${ran.status}: ${ran.stderr}`);
+  }
+  return ran.stdout.replace(/\n$/, "");
+};
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "land-"));
+  const home = join(dir, "home");
+  for (const sub of ["bin", "home", "tmp", "run", "bd"]) {
+    mkdirSync(join(dir, sub), { mode: 0o700 });
+  }
+  for (const [name, text] of Object.entries(STAND_INS)) {
+    writeFileSync(join(dir, "bin", name), text, { mode: 0o755 });
+  }
+  for (const [name, value] of Object.entries(process.env)) {
+    if (/^(GIT_|BERCAIL_|HC_|XDG_)/.test(name) && value !== undefined) {
+      vi.stubEnv(name, undefined);
+    }
+  }
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
+  vi.stubEnv("XDG_STATE_HOME", join(home, ".local/state"));
+  vi.stubEnv("XDG_DATA_HOME", join(home, ".local/share"));
+  vi.stubEnv("XDG_CACHE_HOME", join(home, ".cache"));
+  vi.stubEnv("XDG_RUNTIME_DIR", join(dir, "run"));
+  vi.stubEnv("TMPDIR", join(dir, "tmp"));
+  vi.stubEnv("BERCAIL_SCRATCH_ROOT", join(dir, "scratch"));
+  vi.stubEnv("GIT_CONFIG_GLOBAL", join(dir, "gitconfig"));
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  vi.stubEnv("GIT_CEILING_DIRECTORIES", dir);
+  vi.stubEnv("PATH", `${join(dir, "bin")}:/usr/bin:/bin`);
+  vi.stubEnv("BERCAIL_ROLE", "shep");
+  vi.stubEnv("BERCAIL_LAND_POLL", "0");
+  vi.stubEnv("BERCAIL_LAND_TIMEOUT", "0");
+  log = join(dir, "log");
+  vi.stubEnv("LOG", log);
+  vi.stubEnv("RUNS", join(dir, "runs.json"));
+  vi.stubEnv("BD", join(dir, "bd"));
+  writeFileSync(log, "");
+  inbox = join(home, ".local/state/bercail/shep/inbox");
+  mkdirSync(inbox, { recursive: true });
+  sh(
+    "git config --global user.name test && git config --global user.email test@example.com && git config --global init.defaultBranch main",
+    dir,
+  );
+  repo = join(dir, "repo");
+  mkdirSync(repo);
+  sh(
+    "git init -q && printf 'base\\n' >file.txt && git add file.txt && git commit -qm base && git checkout -qb feature",
+  );
+});
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+interface Ran {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly status: number;
+}
+
+// bercail land WORDS..., from the repo, as bin/bercail runs it: compiled, its
+// words after --; or, with LAND_VIA_BASH=1, bash's cmd_land under bin/bercail's
+// set -euo pipefail with its libs. The wait it starts runs this checkout's bin/bercail.
+const land = (...words: Array<string>): Ran => {
+  const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: join(ROOT, "bin/bercail") };
+  const ran = VIA_BASH
+    ? spawnSync(
+        "bash",
+        [
+          "-c",
+          'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$@"',
+          ROOT,
+          ...words,
+        ],
+        { cwd: repo, env, encoding: "utf8" },
+      )
+    : spawnSync(process.execPath, [join(ROOT, "src/main.ts"), "land", "--", ...words], {
+        cwd: repo,
+        env,
+        encoding: "utf8",
+      });
+  // A shell's $?: a land killed by a signal is 128 and its number, as bash's own SIGINT ends it.
+  return {
+    stdout: ran.stdout,
+    stderr: ran.stderr,
+    status: ran.status ?? 128 + (ran.signal ? constants.signals[ran.signal] : 0),
+  };
+};
+
+const head = () => sh("git rev-parse HEAD");
+const short = (sha: string) => sha.slice(0, 12);
+const logText = () => readFileSync(log, "utf8");
+const clearLog = () => writeFileSync(log, "");
+const events = () => readdirSync(inbox).filter((name) => name.endsWith(".json"));
+const clearInbox = () => {
+  for (const name of events()) {
+    rmSync(join(inbox, name));
+  }
+};
+// The one event in Shep's inbox.
+const event = () => {
+  const all = events();
+  expect(all, "one event").toHaveLength(1);
+  return JSON.parse(readFileSync(join(inbox, all[0] ?? ""), "utf8"));
+};
+// XDG_STATE_HOME as the hc argv carries it.
+const state = () => process.env.XDG_STATE_HOME ?? "";
+// The hc line land logs for SHA and the wait's words after the sha.
+const hcLine = (sha: string, ...wait: Array<string>) =>
+  `hc run --bg --name land-${short(sha)} --cwd ${repo} --outlive-parent --no-notify --rm --label bercail.land=wait --label bercail.land_head=${sha} -- env BERCAIL_ROLE=shep XDG_STATE_HOME=${state()} ${ROOT}/bin/bercail land --wait ${sha} ${wait.join(" ")} ${repo}`;
+// What land prints once it started the wait, by the push line for Shep.
+const startedText = (sha: string, subject: string, next: string) =>
+  `committed ${short(sha)} on feature: ${subject}\nwaiting for CI on it in hc terminal land-${short(sha)}; the result comes to Shep as a land event\nnext: ${next}\n`;
+// The hc and gh calls in the log: a wait started, or gh asked.
+const started = () =>
+  logText()
+    .split("\n")
+    .filter((line) => /^(hc|gh) /.test(line));
+// Land refused, nothing committed, no wait started, no event.
+const refusedWith = (ran: Ran, before: string, stderr: string) => {
+  expect(ran).toEqual({ stdout: "", stderr, status: 1 });
+  expect(head(), "no commit").toBe(before);
+  expect(started(), "hc or gh ran").toEqual([]);
+  expect(events(), "an event").toEqual([]);
+};
+const green = () => sh("runs CI:completed:success");
+
+posixOnly(
+  "a green branch is committed with its described text, its wait started with hc's exact argv, and reaches Shep as ready",
+  () => {
+    sh('described "file: add a line"');
+    green();
+    const ran = land(repo);
+    const sha = head();
+    expect(ran).toEqual({
+      stdout: startedText(sha, "file: add a line", `git -C ${repo} push origin feature, so its CI runs`),
+      stderr: "",
+      status: 0,
+    });
+    expect(sh("git log -1 --format=%B")).toBe(
+      "file: add a line\n\nAdds a line for readers of file.txt.\n\nValidation: bash tests/run.sh passed.\n\nWritten with bercail; not yet reviewed\n",
+    );
+    expect(sh("git diff --cached --name-only"), "the staged change was committed").toBe("");
+    expect(logText().split("\n")[0]).toBe(hcLine(sha, "--branch", "feature"));
+    expect(logText()).toContain(`gh run list --commit ${sha} --branch feature --event push`);
+    const ev = event();
+    expect(ev).toMatchObject({
+      source: "bercail",
+      kind: "land",
+      land: { status: "ready", head: sha, branch: "feature" },
+      space: { checkout_path: repo },
+    });
+    expect(ev.text).toBe(
+      `feature at ${short(sha)} in repo is ready to land: CI passed. Land that commit the way the repo policy says (straight to main: git push origin ${sha}:main).`,
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "in an Entire repo land commits and starts no CI wait: the trail's gates decide",
+  () => {
+    sh("git remote add origin entire://aws-us-east-2.entire.io/et/acme/widgets");
+    sh('described "file: add a line"');
+    const ran = land(repo);
+    const sha = head();
+    expect(ran).toEqual({
+      stdout: `committed ${short(sha)} on feature: file: add a line\nno CI wait: in an Entire repo the trail's gates decide (entire trail show <n>, from the repo's main checkout)\nnext: git -C ${repo} push origin feature, then link it to its trail\n`,
+      stderr: "",
+      status: 0,
+    });
+    expect(sh("git log -1 --format=%s")).toBe("file: add a line");
+    expect(logText(), "a wait was started or gh asked").toBe("");
+    expect(events()).toEqual([]);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "an interrupted backend probe commits nothing and starts no wait, with 130",
+  () => {
+    sh("git remote add origin https://origin.cursor.com/git/acme/widgets");
+    writeFileSync(join(dir, "bin/origin"), "#!/bin/sh\nexit 130\n", { mode: 0o755 });
+    sh("described");
+    const before = head();
+    expect(land(repo)).toEqual({ stdout: "", stderr: "", status: 130 });
+    expect(head()).toBe(before);
+    expect(logText()).toBe("");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a CI branch name past ASCII letters, digits and ._/- gets the push in bash's own quoting, said so, in a UTF-8 locale",
+  () => {
+    vi.stubEnv("LC_ALL", "C.UTF-8");
+    sh("described");
+    for (const [name, quoted, again] of [
+      ["it's-ci", String.raw`it\'s-ci`, ""],
+      ["it’s-ci", "it’s-ci", "HEAD is already the described tree; no new commit\n"],
+      ["café-ci", "café-ci", "HEAD is already the described tree; no new commit\n"],
+    ]) {
+      sh(`runs ${JSON.stringify(`CI:completed:success::${name}`)}`);
+      clearLog();
+      const ran = land(repo, "--ci-branch", name ?? "");
+      const sha = head();
+      expect(ran, name).toEqual({
+        stdout: `${again}${startedText(sha, "file: add a line", `git -C ${repo} push origin ${sha}^{commit}:refs/heads/${quoted}, so its CI runs on that exact commit (quoted for bash)`)}`,
+        stderr: "",
+        status: 0,
+      });
+      expect(logText().split("\n")[0]).toBe(hcLine(sha, "--branch", "feature", "--ci-branch", name ?? ""));
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a commit pushed for CI under another branch name lands with --ci-branch, and the desk's branch keeps its name",
+  () => {
+    sh("described");
+    sh("runs CI:completed:success::feature-restacked");
+    const ran = land(repo, "--ci-branch", "feature-restacked");
+    const sha = head();
+    expect(ran).toEqual({
+      stdout: startedText(
+        sha,
+        "file: add a line",
+        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/feature-restacked', so its CI runs on that exact commit`,
+      ),
+      stderr: "",
+      status: 0,
+    });
+    expect(sh("git symbolic-ref --short HEAD")).toBe("feature");
+    expect(logText().split("\n")[0]).toBe(hcLine(sha, "--branch", "feature", "--ci-branch", "feature-restacked"));
+    expect(logText()).toContain(`gh run list --commit ${sha} --branch feature-restacked --event push`);
+    const ev = event();
+    expect(ev.land).toMatchObject({ status: "ready", head: sha, branch: "feature" });
+    expect(ev.land.delete, "a named CI branch is the person's to keep").toBeUndefined();
+  },
+  SLOW,
+);
+
+posixOnly(
+  "--ci-branch on the trunk, not a branch name as written, or in an Entire repo is refused before any commit or wait",
+  () => {
+    sh("described");
+    const before = head();
+    refusedWith(
+      land(repo, "--ci-branch", "main"),
+      before,
+      "bercail land: --ci-branch main is the trunk: pushing the commit there lands it before its CI; nothing was committed\n",
+    );
+    sh("git checkout -q main && git checkout -q feature");
+    for (const name of ["-x", "@{-1}", ""]) {
+      refusedWith(
+        land(repo, "--ci-branch", name),
+        before,
+        "bercail land: --ci-branch takes the name of the branch of origin the commit is pushed to for CI\n",
+      );
+    }
+    sh("git remote add origin entire://aws-us-east-2.entire.io/et/acme/widgets");
+    refusedWith(
+      land(repo, "--ci-branch", "elsewhere"),
+      before,
+      "bercail land: --ci-branch is for a CI wait, and an Entire repo's trail gates decide; nothing was committed\n",
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "in bercail's own direct repo, --ci-branch outside bercail-land/ is refused before any commit or wait",
+  () => {
+    sh("gated; described");
+    refusedWith(
+      land(repo, "--ci-branch", "feature-restacked"),
+      head(),
+      "bercail land: --ci-branch feature-restacked is not under bercail-land/, where the full CI runs; nothing was committed\n",
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "in bercail's own direct repo, --ci-branch under bercail-land/ waits for ci.yml on the exact commit there",
+  () => {
+    sh("gated; described");
+    const ref = "bercail-land/feature";
+    sh(`runs CI:completed:success:ci.yml:${ref}`);
+    const ran = land(repo, "--ci-branch", ref);
+    const sha = head();
+    expect(ran).toEqual({
+      stdout: startedText(
+        sha,
+        "file: add a line",
+        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ref}', so the full CI runs on that exact commit`,
+      ),
+      stderr: "",
+      status: 0,
+    });
+    expect(logText().split("\n")[0]).toBe(hcLine(sha, "--full", "feature", "--ci-branch", ref));
+    expect(logText()).toContain(
+      `gh run list --repo github.com/simoncrypta/bercail --workflow ci.yml --commit ${sha} --branch ${ref} --event push`,
+    );
+    expect(event().land).toMatchObject({ status: "ready", branch: "feature" });
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a desk running land is refused, and nothing is committed or waited on",
+  () => {
+    sh("described");
+    const before = head();
+    for (const role of ["", "autopilot", "judge", "shep-bg"]) {
+      vi.stubEnv("BERCAIL_ROLE", role);
+      refusedWith(
+        land(repo),
+        before,
+        "bercail land: landing is Shep's (BERCAIL_ROLE=shep): a desk stages its change and finishes with /validate, and Shep lands it\n",
+      );
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "each option error, in cmd_land's order, refuses before anything is read or committed",
+  () => {
+    sh("described");
+    const before = head();
+    const usage =
+      "usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME] | bercail land ask <worktree>";
+    for (const [words, said] of [
+      [[repo, "--reviewed-by"], "--reviewed-by takes the reviewer's name"],
+      [[repo, "--reviewed-by", "a\nb"], "--reviewed-by takes the reviewer's name"],
+      [[repo, "--full", "-x"], "--full takes the branch land committed on"],
+      [[repo, "--branch", "../x"], "--branch takes the branch land committed on"],
+      [[repo, "--wait", "abc"], "--wait takes the full commit id"],
+      [[repo, "--frob"], `unknown option: --frob; ${usage}`],
+      [["-"], `unknown option: -; ${usage}`],
+      [[repo, repo], usage],
+      [[], usage],
+      [["--ci-branch", "x"], usage],
+      [[repo, "--full", "feature"], "--full and --branch go with --wait SHA"],
+      [[repo, "--branch", "feature"], "--full and --branch go with --wait SHA"],
+      [
+        [repo, "--wait", before, "--full", "feature", "--branch", "feature"],
+        "--full names the branch already; drop --branch",
+      ],
+      // The first bad option is the one named, whatever follows.
+      [[repo, "--frob", "--reviewed-by"], `unknown option: --frob; ${usage}`],
+    ] as const) {
+      refusedWith(land(...words), before, `bercail land: ${said}\n`);
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a stale description is refused before any commit",
+  () => {
+    sh("described; printf 'more\\n' >>file.txt; git add file.txt");
+    const ran = land(repo);
+    expect(ran.stderr).toMatch(
+      /^fail: .*stale.*\nbercail describe: not printing a description that fails the check\n$/s,
+    );
+    refusedWith(ran, head(), ran.stderr);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a described change on the trunk itself, or on no branch, is refused: it has no branch CI to wait for",
+  () => {
+    sh("git checkout -q main; described");
+    const before = head();
+    refusedWith(
+      land(repo),
+      before,
+      `bercail land: ${repo} is on main itself: land a desk's branch, so its CI runs before main\n`,
+    );
+    sh("git checkout -q --detach");
+    refusedWith(
+      land(repo),
+      before,
+      `bercail land: ${repo} is on no branch: land a desk's branch, so its CI runs before the trunk\n`,
+    );
+    refusedWith(
+      land(join(dir, "nowhere")),
+      before,
+      `bercail describe: ${join(dir, "nowhere")} is not a git checkout\n`,
+    );
+  },
+  SLOW,
+);
+
+// The check's warning, and land's refusal, of a trunk REF one commit past the change.
+const MOVED = (ref: string) =>
+  `the base moved: ${ref} has 1 commit(s) this change is not on; bring the branch onto it (rebase, restack or merge), then rerun /validate`;
+
+posixOnly(
+  "where the policy integrates direct, a trunk that moved past the change is refused before any commit, with /validate on the new base for the desk",
+  () => {
+    sh("direct");
+    const base = head();
+    for (const [ref, name] of [
+      ["refs/heads/main", "main"],
+      ["refs/remotes/origin/main", "origin/main"],
+    ] as const) {
+      sh(
+        `described; git update-ref ${ref} "$(git commit-tree -p ${base} -m later "$(git rev-parse '${base}^{tree}')")"`,
+      );
+      refusedWith(
+        land(repo),
+        base,
+        `warn: ${MOVED(name)}\nbercail land: refusing to commit: ${MOVED(name)}; send that to the desk; no commit was made\n`,
+      );
+      expect(sh("git diff --cached --name-only"), "the staged change is kept").toBe("file.txt");
+      sh(`git update-ref ${ref} ${base}; git reset -q --hard`);
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a trunk that moves while land reads it is refused, not only warned of",
+  () => {
+    sh("direct; described");
+    const before = head();
+    // git: after the first count of the trunk's commits HEAD is not on, the trunk moves.
+    writeFileSync(
+      join(dir, "bin/git"),
+      `#!/usr/bin/env bash
+/usr/bin/git "$@"
+rc=$?
+if [[ "$*" == *"rev-list --count HEAD..refs/heads/main" && ! -e "${dir}/moved" ]]; then
+  : >"${dir}/moved"
+  /usr/bin/git update-ref refs/heads/main "$(/usr/bin/git commit-tree -p main -m later "$(/usr/bin/git rev-parse 'main^{tree}')")"
+fi
+exit "$rc"
+`,
+      { mode: 0o755 },
+    );
+    const ran = land(repo);
+    expect(existsSync(join(dir, "moved")), "the trunk never moved").toBe(true);
+    refusedWith(
+      ran,
+      before,
+      `bercail land: refusing to commit: ${MOVED("main")}; send that to the desk; no commit was made\n`,
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a rerun after the commit is refused once the trunk moved past it, and starts no wait",
+  () => {
+    sh("direct; described");
+    green();
+    expect(land(repo).status, "first land").toBe(0);
+    const before = head();
+    clearLog();
+    clearInbox();
+    sh(`git update-ref refs/heads/main "$(git commit-tree -p main -m later "$(git rev-parse 'main^{tree}')")"`);
+    refusedWith(
+      land(repo),
+      before,
+      `warn: ${MOVED("main")}\nbercail land: refusing to commit: ${MOVED("main")}; send that to the desk; no commit was made\n`,
+    );
+  },
+  SLOW,
+);
+
+// Land is refused before any commit or wait, with the reason WHY after the issue.
+const refusedStacked = (why: string) => {
+  const before = head();
+  const index = sh("git write-tree");
+  const ran = land(repo);
+  expect(ran.status, ran.stderr).toBe(1);
+  expect(ran.stdout).toBe("");
+  expect(ran.stderr).toContain(`bercail land: refusing to commit: bercail-c1 ${why}`);
+  expect(ran.stderr).toMatch(/; no commit was made\n$/);
+  expect(head(), "a commit was made").toBe(before);
+  expect(sh("git write-tree"), "the index changed").toBe(index);
+  expect(started(), "hc or gh ran").toEqual([]);
+  return ran;
+};
+// The parent's head as cut, which stacked() commits on parent.
+const cut = () => sh("git rev-parse parent");
+
+posixOnly(
+  "a stack check whose bd a signal kills says so, with its status, and commits nothing",
+  () => {
+    sh("stacked");
+    writeFileSync(join(dir, "bin/bd"), `#!/usr/bin/env bash\nprintf 'bd %s\\n' "$*" >>"$LOG"\nkill -TERM "$$"\n`, {
+      mode: 0o755,
+    });
+    const before = head();
+    const ran = land(repo);
+    expect(ran.status).not.toBe(0);
+    expect(ran.stderr).toContain(`bd show bercail-c1 in ${repo} failed: status 143`);
+    expect(ran.stderr).not.toContain("command not found");
+    expect(head()).toBe(before);
+    expect(started()).toEqual([]);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a bd answer is taken at its word while a helper bd started holds its stdout: the stack is still refused by name",
+  () => {
+    sh("stacked");
+    writeFileSync(
+      join(dir, "bin/bd"),
+      (STAND_INS.bd ?? "").replace(
+        'printf \'bd %s\\n\' "$*" >>"$LOG"\n',
+        'printf \'bd %s\\n\' "$*" >>"$LOG"\nsleep 15 2>/dev/null &\n',
+      ),
+      { mode: 0o755 },
+    );
+    expect(readFileSync(join(dir, "bin/bd"), "utf8")).toContain("sleep 15");
+    const t0 = Date.now();
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+    expect(Date.now() - t0, "no wait for the helper").toBeLessThan(8000);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a desk stacked on a parent that has not landed is refused by name: as cut, past a moved trunk, restacked early, at the parent's own commit, or with the parent closed unlanded",
+  () => {
+    sh("stacked");
+    const CUT = cut();
+    const ran = refusedStacked(
+      `is stacked on bercail-p1, which cannot be shown landed: its head as cut, ${short(CUT)}, does not merge into main without changing it, and bercail-p1 is not closed as landed there. Land bercail-p1 first; then the desk moves HEAD to main's tip with only its own change staged, and runs /validate again; no commit was made`,
+    );
+    expect(ran.stderr).toBe(
+      `bercail land: refusing to commit: bercail-c1 is stacked on bercail-p1, which cannot be shown landed: its head as cut, ${short(CUT)}, does not merge into main without changing it, and bercail-p1 is not closed as landed there. Land bercail-p1 first; then the desk moves HEAD to main's tip with only its own change staged, and runs /validate again; no commit was made\n`,
+    );
+    expect(logText(), "bd was asked for the job, then its parent").toBe(
+      "bd show bercail-c1 --json\nbd show bercail-p1 --json\n",
+    );
+    // The trunk moved on its own: the stack is still what is named.
+    const base = sh("git rev-parse main");
+    sh(`git update-ref refs/heads/main "$(git commit-tree -p main -m later "$(git rev-parse 'main^{tree}')")"`);
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+    sh(`git update-ref refs/heads/main ${base}`);
+    // Restacked early: the parent's work is in the staged change. A close that is not a land on the trunk proves nothing.
+    sh("restack");
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+    sh('parent closed "dropped"');
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+    sh(`parent closed "Landed on main as ${CUT.slice(0, 7)}"`);
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+    // A parent issue bd does not know.
+    rmSync(join(dir, "bd/bercail-p1.json"));
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+    // Nothing of its own: the parent's commit itself, described as HEAD's tree.
+    sh(`parent in_progress; git reset -q --hard ${CUT}; retree`);
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a desk whose job bd cannot read is refused, with bd's error",
+  () => {
+    sh("stacked");
+    writeFileSync(join(dir, "bd/bercail-c1.json"), "not json\n");
+    const ran = land(repo);
+    refusedWith(ran, head(), ran.stderr);
+    expect(ran.stderr).toBe(
+      `bd show bercail-c1 in ${repo} failed: bd answered with no JSON\nbercail land: refusing to commit: bd could not read bercail-c1 to check what it is stacked on (its error is above); rerun once bd answers; no commit was made\n`,
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a desk handoff-spawn cut from another local branch, with no dispatch record of a stack, is refused until the cut it recorded is on the trunk",
+  () => {
+    sh("stacked");
+    const CUT = cut();
+    const plain = () =>
+      writeFileSync(join(dir, "bd/bercail-c1.json"), '[{"id": "bercail-c1", "status": "in_progress"}]');
+    // bd has bercail-c1 without dispatch's task record, then has no bercail-c1.
+    plain();
+    sh(`handoff --arg c ${CUT} '. + {cut: $c, parent: "parent"}'`);
+    refusedStacked(`is stacked on parent, which cannot be shown landed: its head as cut, ${short(CUT)}`);
+    rmSync(join(dir, "bd/bercail-c1.json"));
+    refusedStacked("is stacked on parent");
+    plain();
+    // A line that names no local parent (a commit, tag or remote base), or dispatch's record without a stack, is no stack.
+    green();
+    for (const update of ["del(.parent)", '. + {parent: "main"}', 'del(.cut, .parent) | .base = "main"']) {
+      sh(`handoff '${update}'`);
+      expect(land(repo).status, update).toBe(0);
+      sh(`git reset -q --soft HEAD^; handoff --arg c ${CUT} '. + {base: "parent", cut: $c, parent: "parent"}'`);
+    }
+    writeFileSync(
+      join(dir, "bd/bercail-c1.json"),
+      '[{"id": "bercail-c1", "status": "in_progress", "metadata": {"bercail_task": {"v": 2}}}]',
+    );
+    expect(land(repo).status, "Not stacked record").toBe(0);
+    sh("git reset -q --soft HEAD^");
+    plain();
+    // The parent lands: the recorded cut is on the trunk.
+    sh(`git branch -f main ${CUT}`);
+    expect(land(repo).status, "after the parent landed").toBe(0);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a desk on a handoff line from before the cut was recorded is checked at its branch's creation entry from before that line, whatever its bare base names today",
+  () => {
+    sh("stacked");
+    const CUT = cut();
+    writeFileSync(join(dir, "bd/bercail-c1.json"), '[{"id": "bercail-c1", "status": "in_progress"}]');
+    refusedStacked(
+      `was cut from parent at ${short(CUT)}, which does not merge into main without changing it, and its handoff line is too old to say whether parent was a branch, so it is refused as a parent that cannot be shown landed: land parent first if it is a branch with work to land; if not, the change needs a desk on a branch cut from main; no commit was made`,
+    );
+    // The parent branch gone and a tag of its name on the trunk: still checked, by its cut.
+    sh("git branch -qD parent && git tag parent main");
+    refusedStacked(`was cut from parent at ${short(CUT)}`);
+    sh(`handoff '.base = "refs/heads/parent"'`);
+    refusedStacked(
+      `was cut from parent at ${short(CUT)}, which does not merge into main without changing it (an old handoff line)`,
+    );
+    // A literal tag or remote ref, or a commit, is no parent.
+    green();
+    for (const base of ["refs/tags/parent", "refs/remotes/origin/parent", CUT]) {
+      sh(`handoff --arg b ${base} '.base = $b'`);
+      expect(land(repo).status, base).toBe(0);
+      sh("git reset -q --soft HEAD^");
+    }
+    sh(`handoff '.base = "parent"'`);
+    // The parent's work lands on the trunk: only the child's change is committed.
+    sh(`git branch -f main ${CUT}`);
+    expect(land(repo).status, "the cut on the trunk").toBe(0);
+    expect(sh("git diff --name-only main HEAD")).toBe("file.txt");
+    sh(`git reset -q --soft HEAD^; git branch -f main "$(git rev-parse ${CUT}^)"`);
+    // Restacked early, then the branch made again on the trunk, the parent's work still staged, in the second of
+    // its handoff line or later: its creation entry is not the cut. Nor is any, on a line with no time.
+    sh(
+      'git reset -q --soft main; git checkout -q --detach && git branch -qD feature && GIT_COMMITTER_DATE=2026-01-01T00:00:01Z git checkout -qb feature; "$ROOT/bin/bercail" describe stamp >/dev/null',
+    );
+    clearLog();
+    for (const update of [".", '.at = "2000-01-01T00:00:00Z"', "del(.at)"]) {
+      sh(`handoff '${update}'`);
+      refusedStacked(
+        "was cut from parent, as its handoff records, and neither a task record, the handoff line nor a creation entry of feature from before that line says at what commit, so parent cannot be shown landed; no commit was made",
+      );
+    }
+    // Created long ago and restacked early: the creation entry expires, and the reset left is no cut.
+    sh(`handoff '.at = "2026-01-01T00:00:01Z"'`);
+    sh(
+      `git checkout -q --detach && git branch -qD feature; GIT_COMMITTER_DATE="2000-01-01T00:00:00Z" git checkout -qb feature ${CUT}; git reset -q --soft main; git reflog expire --expire=2001-01-01 --expire-unreachable=2001-01-01 refs/heads/feature`,
+    );
+    expect(sh("git reflog show --format=%gs refs/heads/feature")).toBe("reset: moving to main");
+    sh('"$ROOT/bin/bercail" describe stamp >/dev/null');
+    clearLog();
+    refusedStacked("was cut from parent, as its handoff records, and neither a task record");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a stacked desk lands, restacked, once its parent closed as landed on a commit the trunk has, changed after the cut",
+  () => {
+    sh("stacked");
+    // The parent landed changed (a review fix), as a commit of its own.
+    const landed = sh(
+      `printf 'parent, reviewed\\n' >"$TMPDIR/blob"; git commit-tree -p main -m "parent: its own commit" "$(git ls-tree main | { cat; printf '100644 blob %s\\tparent.txt\\n' "$(git hash-object -w "$TMPDIR/blob")"; } | git mktree)"`,
+    );
+    sh(
+      `git update-ref refs/heads/main ${landed}; parent closed "Landed on main as ${landed.slice(0, 7)} (Simon's LGTM)"; git reset -q --soft main; git reset -q -- parent.txt; retree`,
+    );
+    green();
+    const ran = land(repo);
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(sh("git rev-parse HEAD^")).toBe(landed);
+    expect(sh("git diff --name-only HEAD^ HEAD")).toBe("file.txt");
+    const again = land(repo);
+    expect(again.status, again.stderr).toBe(0);
+    expect(again.stdout).toMatch(/^HEAD is already the described tree; no new commit\n/);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a parent whose work the trunk does not hold exactly is not shown landed: a near patch, or a merge with its own resolution",
+  () => {
+    sh("stacked");
+    const base = sh("git rev-parse main");
+    // Patch ids ignore whitespace, even in a string.
+    sh(
+      `pinned "$(git commit-tree -p ${base} -m parent "$(git ls-tree ${base} | { cat; printf '100644 blob %s\\tp.py\\n' "$(printf 'print("hello world")\\n' | git hash-object -w --stdin)"; } | git mktree)")"`,
+    );
+    sh(`on_trunk p.py 'print("helloworld")\n'; own_change`);
+    refusedStacked("is stacked on bercail-p1");
+    // The trunk merged both sides of the parent's merge, not its resolution.
+    sh(`git update-ref refs/heads/main ${base}`);
+    const a = sh(`on_trunk a.txt 'a\n' ${base}; git rev-parse main`);
+    const b = sh(`on_trunk b.txt 'b\n' ${base}; git rev-parse main`);
+    sh(
+      `git update-ref refs/heads/main "$(git commit-tree -p ${a} -p ${b} -m merge "$(git ls-tree ${a} | { cat; git ls-tree ${b} | grep '	b.txt$'; } | git mktree)")"`,
+    );
+    sh(
+      `pinned "$(git commit-tree -p ${a} -p ${b} -m "parent: resolved" "$(git ls-tree main | { cat; printf '100644 blob %s\\tresolution.txt\\n' "$(printf 'r\\n' | git hash-object -w --stdin)"; } | git mktree)")"; own_change`,
+    );
+    refusedStacked("is stacked on bercail-p1");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a stacked desk lands once its parent's work merges into a moved trunk without changing it, as a cherry-pick puts it there",
+  () => {
+    sh("stacked");
+    sh(String.raw`printf '1\n2\n3\n4\n5\n6\n' >lines.txt && git add lines.txt
+base="$(git rev-parse main)"
+git update-ref refs/heads/main "$(git commit-tree -p "$base" -m lines "$(git ls-tree "$base" | { cat; printf '100644 blob %s\tlines.txt\n' "$(git hash-object -w lines.txt)"; } | git mktree)")"
+printf '1\n2\n3\n4\n5\nsix\n' >lines.txt && git add lines.txt
+pinned "$(git commit-tree -p main -m "parent: line 6" "$(git ls-tree main | grep -v '	lines.txt$' | { cat; printf '100644 blob %s\tlines.txt\n' "$(git hash-object -w lines.txt)"; } | git mktree)")"
+on_trunk lines.txt "$(printf '1\n2\n3\nfour\n5\n6\n')"$'\n'
+on_trunk lines.txt "$(printf '1\n2\n3\nfour\n5\nsix\n')"$'\n'
+git reset -q --soft main
+git checkout -q main -- lines.txt
+retree`);
+    green();
+    const ran = land(repo);
+    expect(ran.status, ran.stderr).toBe(0);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a stacked desk lands while its parent's issue is open once the parent's head as cut is on the trunk, as it is or as the same patch",
+  () => {
+    sh("stacked");
+    const CUT = cut();
+    green();
+    const base = sh("git rev-parse main");
+    sh(`git branch -f main ${CUT}`);
+    expect(land(repo).status, "land on the parent's head").toBe(0);
+    expect(sh("git rev-parse HEAD^")).toBe(CUT);
+    // The same patch in another commit, and the desk restacked on it.
+    sh(
+      `git reset -q --soft ${CUT}; git update-ref refs/heads/main "$(git commit-tree -p ${base} -m "parent: its own commit" "$(git rev-parse "${CUT}^{tree}")")"; restack`,
+    );
+    expect(land(repo).status, "land on the parent's patch").toBe(0);
+    expect(sh("git rev-parse HEAD^")).toBe(sh("git rev-parse main"));
+    expect(sh("git diff --name-only HEAD^ HEAD")).toBe("file.txt");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a PR branch whose trunk moved is committed with a warning and waited on: the PR's merge checks it",
+  () => {
+    const base = head();
+    // No policy (the default), then integrate = "pr".
+    for (const policy of ["", 'integrate = "pr"']) {
+      sh(`mkdir -p .bercail; printf '%s\\n' '${policy}' >.bercail/policy.toml; described`);
+      green();
+      sh(`git update-ref refs/heads/main "$(git commit-tree -p ${base} -m later "$(git rev-parse '${base}^{tree}')")"`);
+      const ran = land(repo);
+      const sha = head();
+      expect(ran, policy).toEqual({
+        stdout: startedText(sha, "file: add a line", `git -C ${repo} push origin feature, so its CI runs`),
+        stderr: `warn: ${MOVED("main")}\n`,
+        status: 0,
+      });
+      expect(sh("git rev-parse HEAD^")).toBe(base);
+      expect(logText().split("\n")[0]).toBe(hcLine(sha, "--branch", "feature"));
+      sh(`git reset -q --hard ${base}; git update-ref refs/heads/main ${base}`);
+      clearLog();
+      clearInbox();
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a staged merge of the trunk's tip lands as one commit on that tip, with the merge's exact tree, and a rerun makes no second commit",
+  () => {
+    sh("direct; merged; described");
+    const tree = sh("git write-tree");
+    green();
+    const ran = land(repo);
+    const sha = head();
+    expect(ran).toEqual({
+      stdout: `the desk's merge of main lands as one commit on its tip, not a merge commit\n${startedText(sha, "file: add a line", `git -C ${repo} push origin '${sha}^{commit}:refs/heads/bercail-land/feature/${sha}', so its CI runs on that exact commit`)}`,
+      stderr: "",
+      status: 0,
+    });
+    expect(sh("git log -1 --format=%P")).toBe(sh("git rev-parse main"));
+    expect(sh("git rev-parse 'HEAD^{tree}'")).toBe(tree);
+    expect(sh("git rev-list --merges main..HEAD")).toBe("");
+    expect(existsSync(join(repo, ".git/MERGE_HEAD")), "the merge is still under way").toBe(false);
+    expect(logText().split("\n")[0]).toBe(
+      hcLine(sha, "--branch", "feature", "--ci-branch", `bercail-land/feature/${sha}`),
+    );
+    clearInbox();
+    const again = land(repo);
+    expect(again.stdout).toBe(
+      `HEAD is already the described tree; no new commit\n${startedText(sha, "file: add a line", `git -C ${repo} push origin '${sha}^{commit}:refs/heads/bercail-land/feature/${sha}', so its CI runs on that exact commit`)}`,
+    );
+    expect(head(), "the rerun made a commit").toBe(sha);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a merge of the trunk's tip that land committed before is flattened onto that tip on a rerun",
+  () => {
+    sh("direct; merged; described");
+    const tree = sh("git write-tree");
+    sh("git commit -q -F - <<<'file: add a line'");
+    expect(sh("git rev-list --merges main..HEAD")).not.toBe("");
+    green();
+    const ran = land(repo);
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stdout).toMatch(
+      /^the desk's merge of main lands as one commit on its tip, not a merge commit\ncommitted /,
+    );
+    expect(sh("git log -1 --format=%P")).toBe(sh("git rev-parse main"));
+    expect(sh("git rev-parse 'HEAD^{tree}'")).toBe(tree);
+    expect(event().land.head, "the wait is not on the flat commit").toBe(head());
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a committed merge with more staged on top and described from that merge is refused: the flat commit would carry what was not described",
+  () => {
+    sh("direct; merged; described; git commit -q -F - <<<'file: add a line'");
+    const before = head();
+    sh('described "file: one more line"');
+    expect(sh("sed -n 's/^base: //p' .bercail/description.md")).toBe(before);
+    const tip = sh("git rev-parse main");
+    refusedWith(
+      land(repo),
+      before,
+      `bercail land: the description in ${repo} was measured from ${short(before)}, not main's tip (${short(tip)}), where its merge lands as one commit: the desk puts its change on main's tip as one staged change (git reset --soft ${short(tip)}) and runs /validate again; nothing was committed\n`,
+    );
+    expect(sh("git diff --cached --name-only")).toBe("file.txt");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a committed merge of another branch is refused before any commit, never flattened",
+  () => {
+    sh(
+      "direct; git branch -f main HEAD; git checkout -qb side; printf 'side\\n' >side.txt && git add side.txt && git commit -qm side; git checkout -q feature; git merge -q --no-ff -m 'merge side' side; described",
+    );
+    refusedWith(
+      land(repo),
+      head(),
+      `bercail land: ${repo}'s branch holds a merge commit other than HEAD's merge of main's tip (${short(sh("git rev-parse main"))}), and main takes no merge commit: the desk brings its change onto main's tip as one staged change and runs /validate again; nothing was committed\n`,
+    );
+    expect(sh("git diff --cached --name-only")).toBe("file.txt");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a commit a hook changed is undone, with or without a merge, and starts no wait",
+  () => {
+    sh("direct");
+    // pre-commit: a formatter that rewrites the staged file.
+    writeFileSync(join(repo, ".git/hooks/pre-commit"), "#!/bin/sh\nprintf formatted >file.txt && git add file.txt\n", {
+      mode: 0o755,
+    });
+    let before = head();
+    sh("described");
+    const tree = sh("git write-tree");
+    let ran = land(repo);
+    expect(ran.stderr).toMatch(
+      new RegExp(
+        `^bercail land: the commit [0-9a-f]{12} was not the described tree ${short(tree)} on ${short(before)} \\(a hook changed it\\), so land undid it: what the hook made is staged in ${repo} for the desk to review, and it runs /validate again; no CI wait was started\\n$`,
+      ),
+    );
+    refusedWith(ran, before, ran.stderr);
+    expect(sh("git show :file.txt")).toBe("formatted");
+    sh("git reset -q --hard; merged");
+    before = head();
+    sh("described");
+    ran = land(repo);
+    expect(ran.stderr).toMatch(/a hook changed it.*no CI wait was started\n$/s);
+    refusedWith(ran, before, ran.stderr);
+    expect(readFileSync(join(repo, ".git/MERGE_HEAD"), "utf8")).toBe(`${sh("git rev-parse main")}\n`);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a merge of anything but the trunk's tip is refused before any commit, and the merge is left as it was",
+  () => {
+    sh(
+      "direct; git branch -f main HEAD; git checkout -qb side; printf 'side\\n' >side.txt && git add side.txt && git commit -qm side; git checkout -q feature",
+    );
+    const before = head();
+    sh("git merge -q --no-commit --no-ff side; described");
+    refusedWith(
+      land(repo),
+      before,
+      `bercail land: ${repo} is merging something other than main's tip (${short(sh("git rev-parse main"))}), and main takes no merge commit: the desk merges only main's tip, or ends the merge, and runs /validate again; nothing was committed\n`,
+    );
+    expect(readFileSync(join(repo, ".git/MERGE_HEAD"), "utf8")).toBe(`${sh("git rev-parse side")}\n`);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a merge that holds an autostash is refused, and left as it was",
+  () => {
+    sh("direct; merged; described");
+    const before = head();
+    writeFileSync(join(repo, ".git/MERGE_AUTOSTASH"), `${before}\n`);
+    refusedWith(
+      land(repo),
+      before,
+      `bercail land: ${repo}'s merge holds an autostash, which ending the merge would move to the stash list: the desk commits or drops what it stashed, and runs /validate again; nothing was committed\n`,
+    );
+    expect(existsSync(join(repo, ".git/MERGE_HEAD"))).toBe(true);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a commit that fails after the flattening puts the desk's merge back as it was",
+  () => {
+    sh("direct; merged; described");
+    const before = head();
+    const tree = sh("git write-tree");
+    const desc = readFileSync(join(repo, ".bercail/description.md"), "utf8");
+    // As rerere leaves a resolved conflict; ending the merge removes it.
+    writeFileSync(join(repo, ".git/MERGE_RR"), "rr\n");
+    writeFileSync(join(repo, ".git/hooks/pre-commit"), "#!/bin/sh\necho refused >&2\nexit 1\n", { mode: 0o755 });
+    refusedWith(
+      land(repo),
+      before,
+      `refused\nbercail land: git commit failed in ${repo}; its error is above, and nothing was committed\n`,
+    );
+    expect(readFileSync(join(repo, ".git/MERGE_HEAD"), "utf8")).toBe(`${sh("git rev-parse main")}\n`);
+    expect(sh("git write-tree")).toBe(tree);
+    expect(readFileSync(join(repo, ".bercail/description.md"), "utf8")).toBe(desc);
+    expect(readFileSync(join(repo, ".git/MERGE_RR"), "utf8")).toBe("rr\n");
+    expect(readdirSync(join(dir, "tmp")), "the kept merge state is removed").toEqual([]);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a merge that cannot be put back after a failed commit stops land there, its saved state kept and named",
+  () => {
+    sh("direct; merged; described");
+    const before = head();
+    // The hook fails the commit and leaves the description unwritable, so it cannot be put back.
+    writeFileSync(join(repo, ".git/hooks/pre-commit"), "#!/bin/sh\nchmod 444 .bercail/description.md\nexit 1\n", {
+      mode: 0o755,
+    });
+    const ran = land(repo);
+    expect(ran.stdout).toBe("");
+    expect(ran.status).toBe(1);
+    const kept = new RegExp(
+      String.raw`^bercail land: could not put all of ${repo}'s merge back; its saved state is in (${join(dir, "tmp")}/\S+)\n$`,
+    ).exec(ran.stderr.replace(/^cp: .*\n/m, ""));
+    expect(kept, ran.stderr).not.toBeNull();
+    expect(readFileSync(join(kept?.[1] ?? "", "HEAD"), "utf8"), "the saved state").toBe(`${before}\n`);
+    expect(head()).toBe(before);
+    expect(started()).toEqual([]);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a staged merge whose tree is the trunk's own tip is refused: nothing to land",
+  () => {
+    sh(String.raw`direct; git branch -f main HEAD
+printf 'same\n' >>file.txt && git commit -qam same
+git checkout -q main
+printf 'same\n' >>file.txt && git commit -qam 'same on the trunk'
+git checkout -q feature
+git merge -q --no-commit --no-ff main
+jq -n --arg t "$(git write-tree)" '{tree: $t, checks: [{kind: "test", command: "bash tests/run.sh", exit_code: 0, evidence: "all passed"}]}' >.bercail/validate.json
+printf -- '---\ntitle: merge the trunk\n---\nBrings the branch onto the trunk.\n\nValidation: bash tests/run.sh passed.\n' >.bercail/description.md
+"$ROOT/bin/bercail" describe stamp >/dev/null`);
+    refusedWith(
+      land(repo),
+      head(),
+      `bercail land: the merged tree in ${repo} is main's own tip: main already has this change, so there is nothing to land; nothing was committed\n`,
+    );
+    expect(existsSync(join(repo, ".git/MERGE_HEAD")), "the merge is gone").toBe(true);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "on a PR branch, a staged merge of the trunk whose tree is HEAD's is still committed as the merge, never taken as already landed",
+  () => {
+    sh(String.raw`git branch -f main HEAD
+printf 'same\n' >>file.txt && git commit -qam same
+git checkout -q main
+printf 'same\n' >>file.txt && git commit -qam 'same on the trunk'
+git checkout -q feature
+git merge -q --no-commit --no-ff main
+mkdir -p .bercail
+jq -n --arg t "$(git write-tree)" '{tree: $t, checks: [{kind: "test", command: "bash tests/run.sh", exit_code: 0, evidence: "all passed"}]}' >.bercail/validate.json
+printf -- '---\ntitle: merge the trunk\n---\nBrings the branch onto the trunk.\n\nValidation: bash tests/run.sh passed.\n' >.bercail/description.md
+"$ROOT/bin/bercail" describe stamp >/dev/null`);
+    const base = head();
+    green();
+    const ran = land(repo);
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stdout).toMatch(/^committed /);
+    expect(sh("git rev-parse HEAD^1 HEAD^2")).toBe(`${base}\n${sh("git rev-parse main")}`);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a rerun after the commit waits on HEAD without a second commit",
+  () => {
+    sh("described");
+    green();
+    expect(land(repo).status, "first land").toBe(0);
+    const sha = head();
+    clearInbox();
+    clearLog();
+    const ran = land(repo);
+    expect(ran).toEqual({
+      stdout: `HEAD is already the described tree; no new commit\n${startedText(sha, "file: add a line", `git -C ${repo} push origin feature, so its CI runs`)}`,
+      stderr: "",
+      status: 0,
+    });
+    expect(head()).toBe(sha);
+    expect(logText().split("\n")[0]).toBe(hcLine(sha, "--branch", "feature"));
+    expect(event().land.status).toBe("ready");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "nothing staged and HEAD not the described tree is refused, and starts no wait",
+  () => {
+    sh("described; git commit -qm 'by hand'; printf 'more\\n' >>file.txt; git commit -qam more");
+    // The check fails first: the description's tree is not what is staged.
+    const ran = land(repo);
+    expect(ran.status).toBe(1);
+    expect(ran.stderr).toContain("bercail describe: not printing a description that fails the check");
+    expect(logText()).toBe("");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "in bercail's own direct repo, land prints a push of the exact commit to its own land ref and waits for ci.yml there",
+  () => {
+    sh("gated; described; runs CI:completed:success:ci.yml");
+    const ran = land(repo);
+    const sha = head();
+    const ref = `bercail-land/feature/${sha}`;
+    expect(ran).toEqual({
+      stdout: startedText(
+        sha,
+        "file: add a line",
+        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ref}', so the full CI runs on that exact commit`,
+      ),
+      stderr: "",
+      status: 0,
+    });
+    const lines = logText().split("\n");
+    expect(lines[0]).toBe(hcLine(sha, "--full", "feature"));
+    expect(lines).toContain(
+      `gh run list --repo github.com/simoncrypta/bercail --commit ${sha} --branch ${ref} --event push --json databaseId,attempt,workflowDatabaseId,name,status,conclusion,url --limit 50`,
+    );
+    expect(logText()).not.toContain("--branch feature ");
+    const ev = event();
+    expect(ev.land).toMatchObject({ status: "ready", head: sha, branch: "feature" });
+    expect(ev.text).toMatch(new RegExp(`git push origin ${sha}:main\\), then delete its CI ref\\.$`));
+  },
+  SLOW,
+);
+
+posixOnly(
+  "in bercail's own direct repo, a candidate that deletes ci.yml or says integrate = pr still waits for ci.yml on its land ref",
+  () => {
+    const desk = join(dir, "desk");
+    sh(`gated; git checkout -q main; git worktree add -q ${desk} feature`);
+    sh(
+      "git rm -q .github/workflows/ci.yml; printf 'integrate = \"pr\"\\n' >.bercail/policy.toml; git add -f .bercail/policy.toml; described; runs Deps:completed:success:deps.yml",
+      desk,
+    );
+    const ran = land(desk);
+    expect(ran.status, ran.stderr).toBe(0);
+    const sha = sh("git rev-parse HEAD", desk);
+    expect(ran.stdout).toContain(
+      `push origin '${sha}^{commit}:refs/heads/bercail-land/feature/${sha}', so the full CI runs on that exact commit`,
+    );
+    expect(event().land.status, "not gated on ci.yml").toBe("timeout");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "another direct repo, or bercail fetched from but pushed elsewhere, waits on a land ref of the commit, never the desk's branch",
+  () => {
+    for (const remote of ["https://github.com/acme/widgets.git", "fork"]) {
+      sh(`git reset -q --hard "$(git rev-list --max-parents=0 HEAD)"; git remote remove origin 2>/dev/null || true`);
+      clearInbox();
+      clearLog();
+      sh(
+        remote === "fork"
+          ? "gated; git remote set-url --push origin git@github.com:someone/bercail.git"
+          : `gated ${remote}`,
+      );
+      sh("described");
+      green();
+      const ran = land(repo);
+      const sha = head();
+      const ref = `bercail-land/feature/${sha}`;
+      expect(ran, remote).toEqual({
+        stdout: startedText(
+          sha,
+          "file: add a line",
+          `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ref}', so its CI runs on that exact commit`,
+        ),
+        stderr: "",
+        status: 0,
+      });
+      expect(logText().split("\n")[0]).toBe(hcLine(sha, "--branch", "feature", "--ci-branch", ref));
+      expect(logText()).toContain(`gh run list --commit ${sha} --branch ${ref} --event push`);
+      expect(logText()).not.toMatch(/--workflow|--repo/);
+      const ev = event();
+      expect(ev.land).toMatchObject({
+        status: "ready",
+        branch: "feature",
+        delete: { dir: repo, ref: `refs/heads/${ref}`, old: sha },
+      });
+      expect(ev.text).toMatch(new RegExp(`git push origin ${sha}:main\\), then delete its CI ref\\.$`));
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a direct repo whose workflows run on pushes to named branches only is refused before any commit, naming the filter to widen",
+  () => {
+    sh(String.raw`gated https://github.com/acme/widgets.git
+printf 'name: CI\non:\n  push:\n    branches:\n      - main\n      - "ci/**"\n  pull_request:\n' >.github/workflows/ci.yml
+printf 'name: Lint\non: pull_request\n' >.github/workflows/lint.yml
+git add .github/workflows
+described`);
+    refusedWith(
+      land(repo),
+      head(),
+      "bercail land: no workflow in .github/workflows runs on a push to bercail-land/feature/<sha>, where land's wait reads CI; ci.yml runs on pushes to main, ci/**; lint.yml has no push trigger for branches. Add 'bercail-land/**' to a push branches filter, in this change or on main first, or land with a --ci-branch one of them takes other than main; nothing was committed\n",
+    );
+    // A --ci-branch the filter takes lands, and the wait reads CI there.
+    sh("runs CI:completed:success::ci/feature");
+    const ran = land(repo, "--ci-branch", "ci/feature");
+    const sha = head();
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(logText()).toContain(`gh run list --commit ${sha} --branch ci/feature --event push`);
+    expect(event().land.status).toBe("ready");
+    // A --ci-branch no workflow takes is named in the refusal, as the branch to add.
+    sh("git reset -q --soft HEAD^");
+    clearLog();
+    clearInbox();
+    refusedWith(
+      land(repo, "--ci-branch", "elsewhere"),
+      head(),
+      "bercail land: no workflow in .github/workflows runs on a push to elsewhere, where land's wait reads CI; ci.yml runs on pushes to main, ci/**; lint.yml has no push trigger for branches. Add 'elsewhere' to a push branches filter, in this change or on main first, or land with a --ci-branch one of them takes other than main; nothing was committed\n",
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a direct repo is refused only when its push filters read as skipping the land ref: a filter or shape land cannot rule out starts the wait",
+  () => {
+    sh("gated https://github.com/acme/widgets.git");
+    const base = head();
+    // Each workflow's on:, as printf %b writes it. A yes is a filter that runs on
+    // the land ref or one land cannot prove does not; a no, one GitHub skips it on.
+    const takes: ReadonlyArray<readonly [string, boolean]> = [
+      [String.raw`\n  push:\n    branches: [main]`, false],
+      [String.raw`\n  push:\n    tags: [v*]\n  pull_request:`, false],
+      [String.raw`\n  push:\n    branches: ['release/**', '!bercail-land/**']`, false],
+      [" [pull_request, workflow_dispatch]", false],
+      [String.raw`\r\n  push:\r\n    branches:\r\n    - main\r`, false],
+      [String.raw`\n  push:\n    branches: [main, "bercail-land/**"]`, true],
+      [String.raw`\n  push:\n    branches: ['bercail-land/*/[0-9a-f]+']`, true],
+      [String.raw`\n  push:\n    branches: ['bercail-land/**/feature/*']`, true],
+      [' ["pull_request", "push"]', true],
+      [String.raw`\n- pull_request\n- push`, true],
+      [String.raw`\n  push:\n    branches: [main,\n      'bercail-land/**']`, true],
+      [String.raw`\n  push:\n    branches-ignore: ['bercail-land/**']`, true],
+      [String.raw`\n  push:\n    branches: &b [main]`, true],
+      [String.raw`\n  push :`, true],
+      [String.raw`\n  push:\n    branches:\n      - '[a-z]ercail-land/**'`, true],
+      [String.raw`\n  push:\n    branches: ['it''s-main']`, true],
+      [" ! push", true],
+      [String.raw`\n  push:\n    tags: [v*]\xc2\x85    branches: [bercail-land/**]`, true],
+      [String.raw` push\nname: "demo\non:\n  push:\n    branches: [main]\ndemo"`, true],
+      [String.raw`\n  push:\n    branches:\n      - main\n      - ! bercail-land/**`, true],
+      [String.raw` push\rjobs:\r  a:\r    runs-on: x\r`, true],
+    ];
+    for (const [filter, runs] of takes) {
+      sh(`git reset -q --hard ${base}`);
+      clearInbox();
+      clearLog();
+      sh(
+        `printf 'on:%b\\n' ${shellQuote(filter)} >.github/workflows/ci.yml; git add .github/workflows; described; runs CI:completed:success`,
+      );
+      const ran = land(repo);
+      if (runs) {
+        expect(ran.status, `${filter}: ${ran.stderr}`).toBe(0);
+        expect(logText(), filter).toContain(`gh run list --commit ${head()} --branch bercail-land/feature/`);
+      } else {
+        expect(ran.status, filter).toBe(1);
+        expect(ran.stderr, filter).toContain("no workflow in .github/workflows runs on a push");
+        expect(head(), filter).toBe(base);
+      }
+    }
+    // An indented root hides the real on: from the column-0 one inside a quoted name.
+    sh(String.raw`git reset -q --hard ${base}
+printf "  on: push\n  name: 'demo''\non:\n  push:\n    branches: [main]\nlast: demo'\n" >.github/workflows/ci.yml
+git add .github/workflows; described`);
+    expect(land(repo).status, "refused an indented root").toBe(0);
+    // A workflow that does run on the land ref is enough, beside one that does not, whatever its file is called.
+    sh(String.raw`git reset -q --hard ${base}
+git mv .github/workflows/ci.yml .github/workflows/café.yml
+printf 'on:\n  push:\n    branches: [main]\n' >.github/workflows/main.yml
+git add .github/workflows; described`);
+    expect(land(repo).status, "refused beside café.yml's on: push").toBe(0);
+  },
+  SLOW * 3,
+);
+
+// A word as bash's single quotes keep it.
+const shellQuote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
+
+posixOnly(
+  "a PR repo, with no policy or integrate = pr, still pushes the desk's branch and waits on it: its PR needs the branch",
+  () => {
+    sh("git remote add origin https://github.com/acme/widgets.git");
+    for (const policy of ["", 'integrate = "pr"']) {
+      sh(`git reset -q --hard "$(git rev-list --max-parents=0 HEAD)"`);
+      clearInbox();
+      clearLog();
+      sh(`mkdir -p .bercail; printf '%s\\n' '${policy}' >.bercail/policy.toml; described`);
+      green();
+      const ran = land(repo);
+      const sha = head();
+      expect(ran, policy).toEqual({
+        stdout: startedText(sha, "file: add a line", `git -C ${repo} push origin feature, so its CI runs`),
+        stderr: "",
+        status: 0,
+      });
+      expect(logText().split("\n")[0]).toBe(hcLine(sha, "--branch", "feature"));
+      expect(logText()).toContain(`gh run list --commit ${sha} --branch feature --event push`);
+      const ev = event();
+      expect(ev.land.status).toBe("ready");
+      expect(ev.land.delete, "the PR's branch is not land's to delete").toBeUndefined();
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "an origin that pushes to bercail and to another URL is refused before any commit, never a branch wait",
+  () => {
+    sh(String.raw`gated git@github.com:simoncrypta/bercail
+git remote set-url --add --push origin git@github.com:simoncrypta/bercail
+git remote set-url --add --push origin https://example.com/mirror.git
+described`);
+    refusedWith(
+      land(repo),
+      head(),
+      "bercail land: origin pushes to 2 URLs, one of them simoncrypta/bercail's: land waits on one pushed ref, so give origin one push URL; nothing was committed\n",
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where git cannot read origin's push URL, land refuses before any commit, never a branch wait",
+  () => {
+    sh("gated; described");
+    writeFileSync(
+      join(dir, "bin/git"),
+      '#!/usr/bin/env bash\n[[ "$*" != *"remote get-url --push"* ]] || { echo "fatal: bad config line 9" >&2; exit 128; }\nexec /usr/bin/git "$@"\n',
+      { mode: 0o755 },
+    );
+    refusedWith(
+      land(repo),
+      head(),
+      `bercail land: git could not read origin's push URL in ${repo} (fatal: bad config line 9); nothing was committed\n`,
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a desk branch with no commit yet stops where bash's set -e stopped it, with git's error and status, before any commit",
+  () => {
+    sh("git checkout -q --orphan fresh; described");
+    expect(land(repo)).toEqual({
+      stdout: "",
+      stderr:
+        "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'\n",
+      status: 128,
+    });
+    expect(sh("git rev-parse --verify --quiet HEAD || echo none")).toBe("none");
+    expect(started()).toEqual([]);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "an hc that cannot start the wait leaves the commit, says to rerun land, and fails",
+  () => {
+    sh("described");
+    vi.stubEnv("HC_BIN", join(dir, "no-hc"));
+    const ran = land(repo);
+    const sha = head();
+    expect(sh("git log -1 --format=%s")).toBe("file: add a line");
+    expect(ran.stdout).toBe("");
+    expect(ran.status).toBe(1);
+    // The line before it is the shell's, or the compiled bercail's, that it could not run hc.
+    expect(ran.stderr).toMatch(
+      new RegExp(
+        String.raw`no-hc: (No such file or directory|command not found)\nbercail land: committed ${short(sha)} on feature, but hc could not start the CI wait \(its error is above\); rerun the same bercail land command\n$`,
+      ),
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a stdout that cannot be written fails land after the commit and the wait's start, as bash's printf did",
+  () => {
+    sh("described");
+    green();
+    const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: join(ROOT, "bin/bercail") };
+    const script = VIA_BASH
+      ? 'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1" >/dev/full'
+      : `${JSON.stringify(process.execPath)} "$0/src/main.ts" land -- "$1" >/dev/full`;
+    const ran = spawnSync("bash", ["-c", script, ROOT, repo], { cwd: repo, env, encoding: "utf8" });
+    expect(ran.status).toBe(1);
+    expect(ran.stderr).toMatch(
+      VIA_BASH
+        ? /printf: write error: No space left on device\n$/
+        : /^bercail land: cannot write to stdout: .*no space left on device.*\n$/i,
+    );
+    expect(sh("git log -1 --format=%s")).toBe("file: add a line");
+    expect(started()[0]).toBe(hcLine(head(), "--branch", "feature"));
+  },
+  SLOW,
+);
+
+it.skipIf(process.platform === "win32" || VIA_BASH)(
+  "the compiled land sends land ask, land run and land --wait back to bash, which bin/bercail runs them in",
+  () => {
+    sh("described");
+    const before = head();
+    for (const [words, said] of [
+      [["ask", repo], "land ask runs in bash: run it through bin/bercail"],
+      [["run", "Q1@1"], "land run runs in bash: run it through bin/bercail"],
+      [["--wait", before, repo], "land --wait runs in bash: run it through bin/bercail"],
+    ] as const) {
+      refusedWith(land(...words), before, `bercail land: ${said}\n`);
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "the handoff line and Shep's state are read under XDG_STATE_HOME as written: a .. after a link is the kernel's to resolve",
+  () => {
+    // logical/link/.. is physical to the kernel, and logical once normalized.
+    mkdirSync(join(dir, "logical"));
+    mkdirSync(join(dir, "physical/path"), { recursive: true });
+    symlinkSync("../physical/path", join(dir, "logical/link"));
+    vi.stubEnv("XDG_STATE_HOME", `${dir}/logical/link/..`);
+    writeFileSync(
+      join(dir, "bin/node"),
+      `#!/bin/sh\ncase "$1" in */question-cli.ts) printf 'question %s\\n' "$BERCAIL_SHEP_STATE" >>"$LOG"; echo '{"approved":false,"reason":"no card"}'; exit 0 ;; esac\nexec ${JSON.stringify(process.execPath)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    sh("stacked");
+    expect(existsSync(join(dir, "physical/bercail/handoffs.jsonl")), "the line is where the kernel put it").toBe(true);
+    const before = head();
+    expect(land(repo, "--reviewed-by", "Simon")).toEqual({
+      stdout: "",
+      stderr:
+        "bercail land: refusing --reviewed-by Simon: no card; ask them for their LGTM on a review card of this tree; nothing was committed\n",
+      status: 1,
+    });
+    expect(logText()).toBe(`question ${dir}/logical/link/../bercail/shep\n`);
+    expect(head()).toBe(before);
+    clearLog();
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+    expect(logText()).toBe("bd show bercail-c1 --json\nbd show bercail-p1 --json\n");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a backend probe killed by SIGINT commits nothing and starts no wait, with 130",
+  () => {
+    sh("git remote add origin https://origin.cursor.com/git/acme/widgets");
+    writeFileSync(join(dir, "bin/origin"), '#!/bin/sh\nkill -INT "$$"\nsleep 5\n', { mode: 0o755 });
+    sh("described");
+    const before = head();
+    expect(land(repo)).toEqual({ stdout: "", stderr: "", status: 130 });
+    expect(head()).toBe(before);
+    expect(logText()).toBe("");
+  },
+  SLOW,
+);
+
+// A helper the probe leaves running with land's stdout pipe still open: the probe's own
+// end is its answer, and the helper is ended with it, as bash's bounded runs did.
+const HELPER = "sleep 15 2>/dev/null &\n";
+
+posixOnly(
+  "a backend probe killed by SIGINT while a helper it started holds its stdout still stops land with 130",
+  () => {
+    sh("git remote add origin https://origin.cursor.com/git/acme/widgets");
+    writeFileSync(join(dir, "bin/origin"), `#!/bin/sh\n${HELPER}kill -INT "$$"\nexit 42\n`, { mode: 0o755 });
+    sh("direct; described");
+    const before = head();
+    const t0 = Date.now();
+    expect(land(repo)).toEqual({ stdout: "", stderr: "", status: 130 });
+    expect(Date.now() - t0, "no wait for the helper").toBeLessThan(8000);
+    expect(head()).toBe(before);
+    expect(logText()).toBe("");
+  },
+  SLOW,
+);
+
+// setsid, which puts the probe's helper in a session of its own, where the host has it.
+const hasSetsid = spawnSync("setsid", ["--version"]).status === 0;
+
+for (const held of ["stderr", "stdout"] as const) {
+  it.skipIf(process.platform === "win32" || !hasSetsid)(
+    `a backend probe killed by SIGINT while a helper in another session holds its ${held} still stops land with 130`,
+    () => {
+      sh("git remote add origin https://origin.cursor.com/git/acme/widgets");
+      // The helper leaves the probe's group for a session of its own, which land may not kill.
+      const quiet = held === "stderr" ? ">/dev/null" : "2>/dev/null";
+      writeFileSync(
+        join(dir, "bin/origin"),
+        `#!/usr/bin/env bash\nsetsid sh -c 'echo $$ >"${dir}/helper.pid"; exec sleep 14' ${quiet} &\nwhile ! test -s "${dir}/helper.pid"; do sleep .01; done\nkill -INT "$$"\nexit 42\n`,
+        { mode: 0o755 },
+      );
+      sh("direct; described");
+      const before = head();
+      const ran = land(repo);
+      try {
+        expect([ran.stdout, ran.status]).toEqual(["", 130]);
+        expect(ran.stderr).not.toContain("timed out");
+        expect(head()).toBe(before);
+        expect(logText()).toBe("");
+      } finally {
+        spawnSync("kill", [readFileSync(join(dir, "helper.pid"), "utf8").trim()]);
+      }
+    },
+    SLOW,
+  );
+}
+
+// A git that runs, prints what git prints, then dies of SIGNAL, for the calls matching PATTERN.
+const gitDies = (pattern: string, signal: "TERM" | "INT") =>
+  writeFileSync(
+    join(dir, "bin/git"),
+    `#!/usr/bin/env bash\nif [[ "$*" == ${pattern} ]]; then /usr/bin/git "$@" || exit 2; kill -${signal} "$$"; fi\nexec /usr/bin/git "$@"\n`,
+    { mode: 0o755 },
+  );
+// A direct repo where every path is high stakes, with the change described.
+const HIGH = String.raw`mkdir -p .bercail
+printf 'integrate = "direct"\nhigh_stakes = ["**"]\n' >.bercail/policy.toml
+git add -f .bercail/policy.toml && git commit -qm policy
+described`;
+
+for (const [what, setup, pattern] of [
+  ["the staged names", HIGH, "*'diff --cached --no-renames --name-only '*"],
+  ["the staged sizes", HIGH, "*'diff --cached --numstat -z'*"],
+] as const) {
+  posixOnly(
+    `a git that prints ${what} and then dies of SIGTERM is read as bash read it: high stakes still want --reviewed-by`,
+    () => {
+      sh(setup);
+      gitDies(pattern, "TERM");
+      const before = head();
+      const ran = land(repo);
+      expect(ran.status).toBe(1);
+      expect(ran.stderr).toContain("stakes high: file.txt; the person reviews it before it is committed or merged");
+      expect(head()).toBe(before);
+      expect(started()).toEqual([]);
+    },
+    SLOW,
+  );
+}
+
+posixOnly(
+  "a git that SIGINT kills stops land with 130, as it stopped bash, before any commit",
+  () => {
+    sh(HIGH);
+    gitDies("*'diff --cached --no-renames --name-only '*", "INT");
+    const before = head();
+    const ran = land(repo);
+    expect([ran.stdout, ran.status]).toEqual(["", 130]);
+    expect(head()).toBe(before);
+    expect(started()).toEqual([]);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a git that prints the trunk's name and then dies of SIGTERM still names the trunk: land refuses on it",
+  () => {
+    sh("direct; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/feature; described");
+    gitDies("*'symbolic-ref --quiet refs/remotes/origin/HEAD'*", "TERM");
+    const before = head();
+    const ran = land(repo);
+    expect(ran.status).toBe(1);
+    expect(ran.stderr).toContain("is on feature itself");
+    expect(head()).toBe(before);
+    expect(started()).toEqual([]);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a rerun whose HEAD-tree read prints and then dies of SIGTERM still waits on HEAD, with no new commit",
+  () => {
+    sh("direct; described; git commit -qm done");
+    green();
+    gitDies("*'rev-parse HEAD^{tree}'*", "TERM");
+    const before = head();
+    const ran = land(repo);
+    expect(ran.status).toBe(0);
+    expect(ran.stdout).toContain("HEAD is already the described tree; no new commit");
+    expect(head()).toBe(before);
+    expect(started().join("\n")).toContain(`land_head=${before}`);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a commit readback missing its last line break, then SIGTERM, is not the described commit: land undoes it and starts no wait",
+  () => {
+    sh("direct; described");
+    const before = head();
+    writeFileSync(
+      join(dir, "bin/git"),
+      `#!/usr/bin/env bash\nif [[ "$*" == *'^{tree} '* ]]; then /usr/bin/git "$@" | head -c -1; kill -TERM "$$"; fi\nexec /usr/bin/git "$@"\n`,
+      { mode: 0o755 },
+    );
+    const ran = land(repo);
+    expect(ran.status).toBe(1);
+    expect(ran.stderr).toContain("(a hook changed it), so land undid it");
+    expect(head()).toBe(before);
+    expect(started()).toEqual([]);
+  },
+  SLOW,
+);
+
+// A bd that answers its list, with a beads id the title names, then ends as END says.
+const beadsList = (end: string) =>
+  writeFileSync(
+    join(dir, "bin/bd"),
+    `#!/usr/bin/env bash\nprintf 'bd %s\\n' "$*" >>"$LOG"\n[[ $1 == list ]] || exit 1\nprintf '[{"id":"example-123"}]\\n'\n${end}\n`,
+    { mode: 0o755 },
+  );
+
+for (const [how, end] of [
+  ["a signal", 'kill -TERM "$$"'],
+  ["its time limit", "exec sleep 25"],
+] as const) {
+  posixOnly(
+    `a beads id in the title is refused even when bd's list ends by ${how} after its answer`,
+    () => {
+      sh("direct; mkdir .beads");
+      beadsList(end);
+      sh("described 'file: add a line for example-123'");
+      const before = head();
+      const ran = land(repo);
+      expect(ran.status).toBe(1);
+      expect(ran.stderr).toContain("fail: example-123 is a beads id");
+      expect(head()).toBe(before);
+      expect(started()).toEqual([]);
+    },
+    SLOW,
+  );
+}
+
+posixOnly(
+  "a beads list with no id the title names lets land commit, however bd ended",
+  () => {
+    sh("direct; mkdir .beads");
+    beadsList('kill -TERM "$$"');
+    sh("described");
+    green();
+    const before = head();
+    const ran = land(repo);
+    // (bash's shell also reports the signal that ended bd, on stderr.)
+    expect(ran.status).toBe(0);
+    expect(ran.stderr).not.toContain("beads id");
+    expect(sh("git rev-parse HEAD^")).toBe(before);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a backend probe that itself never ends is still stopped at its ten seconds, and land goes on with gh",
+  () => {
+    sh("git remote add origin https://origin.cursor.com/git/acme/widgets");
+    writeFileSync(join(dir, "bin/origin"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+    sh("described");
+    green();
+    const t0 = Date.now();
+    const ran = land(repo);
+    // land asks once, and the wait it starts once more: ten seconds each, never the probe's thirty.
+    expect(Date.now() - t0, "stopped at its time limit").toBeLessThan(45_000);
+    expect(ran.stderr).toContain("origin repo view timed out");
+    expect(ran.status).toBe(0);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a backend probe that answers while a helper it started holds its stdout is taken at its word: Origin, so --ci-branch xyz is waited on",
+  () => {
+    sh(String.raw`gated
+git remote set-url origin https://origin.cursor.com/acme/widgets
+git remote set-url --push origin https://github.com/simoncrypta/bercail.git
+described`);
+    writeFileSync(
+      join(dir, "bin/origin"),
+      `#!/bin/sh\nsleep 15 2>/dev/null &\necho $! >"${dir}/helper.pid"\nprintf '{"mirrorStatus":"outbound"}\\n'\nexit 0\n`,
+      {
+        mode: 0o755,
+      },
+    );
+    const before = head();
+    const t0 = Date.now();
+    const ran = land(repo, "--ci-branch", "xyz");
+    expect(Date.now() - t0, "no wait for the helper").toBeLessThan(8000);
+    expect([ran.stderr, ran.status]).toEqual(["", 0]);
+    expect(sh("git rev-parse HEAD^"), "committed on the old HEAD").toBe(before);
+    expect(started().join("\n"), "the wait on xyz").toContain("--ci-branch xyz");
+    const helper = Number(readFileSync(join(dir, "helper.pid"), "utf8"));
+    expect(spawnSync("kill", ["-0", String(helper)]).status, "the helper was ended").not.toBe(0);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "in a UTF-8 locale, a fetch URL padded with U+3000 is still an Origin remote: its probe runs, and its SIGINT stops land with 130",
+  () => {
+    vi.stubEnv("LC_ALL", "C.UTF-8");
+    sh(String.raw`gated
+git remote set-url origin $'\u3000https://origin.cursor.com/acme/widgets'
+git remote set-url --push origin https://github.com/simoncrypta/bercail.git
+described`);
+    writeFileSync(join(dir, "bin/origin"), '#!/bin/sh\nkill -INT "$$"\nsleep 5\n', { mode: 0o755 });
+    expect(sh("git remote get-url origin | od -An -tx1 | head -1")).toContain("e3 80 80 68");
+    const before = head();
+    expect(land(repo)).toEqual({ stdout: "", stderr: "", status: 130 });
+    expect(head()).toBe(before);
+    expect(logText()).toBe("");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a git dir git cannot read stops land with git's status, as set -e did, before any commit or wait",
+  () => {
+    sh("described");
+    writeFileSync(
+      join(dir, "bin/git"),
+      '#!/usr/bin/env bash\n[[ "$*" != *"rev-parse --absolute-git-dir"* ]] || { echo "fatal: no git dir" >&2; exit 128; }\nexec /usr/bin/git "$@"\n',
+      { mode: 0o755 },
+    );
+    const before = head();
+    expect(land(repo)).toEqual({ stdout: "", stderr: "fatal: no git dir\n", status: 128 });
+    expect(head()).toBe(before);
+    expect(started()).toEqual([]);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a HEAD git cannot read after the commit stops land with git's status, as set -e did, and starts no wait",
+  () => {
+    sh("described");
+    // The commit is made; the hook then leaves a config git cannot read.
+    writeFileSync(join(repo, ".git/hooks/post-commit"), "#!/bin/sh\nprintf '[invalid\\n' >>.git/config\n", {
+      mode: 0o755,
+    });
+    const before = head();
+    const ran = land(repo);
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toMatch(/^fatal: bad config line \d+ in file \.git\/config\n$/);
+    expect(ran.status).toBe(128);
+    expect(started(), "a wait was started").toEqual([]);
+    sh("sed -i '$d' .git/config");
+    expect(sh("git rev-parse HEAD^")).toBe(before);
+    expect(sh("git log -1 --format=%s")).toBe("file: add a line");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a branch name's leading U+FEFF is part of it: the desk's branch, origin/HEAD's trunk and --ci-branch keep it",
+  () => {
+    vi.stubEnv("LC_ALL", "C.UTF-8");
+    const BOM = "\uFEFF";
+    // The desk's branch is U+FEFF then main, and the trunk is main: a desk branch.
+    sh("git branch -m $'\\xef\\xbb\\xbfmain'; described");
+    const ran = land(repo, "--ci-branch", `${BOM}ci`);
+    const sha = head();
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(sh("git symbolic-ref --short HEAD")).toBe(`${BOM}main`);
+    expect(sh("git log -1 --format=%s")).toBe("file: add a line");
+    expect(logText().split("\n")[0]).toBe(hcLine(sha, "--branch", `${BOM}main`, "--ci-branch", `${BOM}ci`));
+    // origin/HEAD names the same U+FEFF main: the desk is on the trunk.
+    sh(
+      "git reset -q --soft HEAD^; git symbolic-ref refs/remotes/origin/HEAD $'refs/remotes/origin/\\xef\\xbb\\xbfmain'",
+    );
+    clearLog();
+    clearInbox();
+    refusedWith(
+      land(repo),
+      head(),
+      `bercail land: ${repo} is on ${BOM}main itself: land a desk's branch, so its CI runs before ${BOM}main\n`,
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "where the policy integrates direct, a commit that fails puts the desk's merge back even when the commit cannot write to land's stdout",
+  () => {
+    sh("direct; merged; described");
+    const before = head();
+    const gd = join(repo, ".git");
+    const files = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"].map((name) => readFileSync(join(gd, name), "utf8"));
+    writeFileSync(join(repo, ".git/hooks/pre-commit"), "#!/bin/sh\necho refused >&2\nexit 1\n", { mode: 0o755 });
+    // git commit prints on land's own stdout, /dev/full, and logs that the write failed.
+    writeFileSync(
+      join(dir, "bin/git"),
+      '#!/usr/bin/env bash\n[[ "$*" != *"commit -q -F -"* ]] || echo "said on stdout" || echo "commit stdout: refused" >>"$LOG"\nexec /usr/bin/git "$@"\n',
+      { mode: 0o755 },
+    );
+    const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: join(ROOT, "bin/bercail") };
+    const script = VIA_BASH
+      ? 'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1" >/dev/full'
+      : `${JSON.stringify(process.execPath)} "$0/src/main.ts" land -- "$1" >/dev/full`;
+    const ran = spawnSync("bash", ["-c", script, ROOT, repo], { cwd: repo, env, encoding: "utf8" });
+    expect(ran.status, ran.stderr).toBe(1);
+    expect(ran.stderr).toContain(
+      `bercail land: git commit failed in ${repo}; its error is above, and nothing was committed\n`,
+    );
+    expect(head()).toBe(before);
+    expect(["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"].map((name) => readFileSync(join(gd, name), "utf8"))).toEqual(
+      files,
+    );
+    expect(logText(), "the commit wrote to land's stdout itself").toContain("commit stdout: refused\n");
+    expect(started()).toEqual([]);
+  },
+  SLOW,
+);
+
+posixOnly(
+  "under LC_ALL=C, a push filter's pattern is still read as UTF-8 characters: the compiled land commits and waits where bash refused",
+  () => {
+    vi.stubEnv("LC_ALL", "C");
+    sh(String.raw`gated https://github.com/acme/widgets.git
+printf "name: CI\non:\n  push:\n    branches: ['é?x']\n" >.github/workflows/ci.yml
+git add .github/workflows
+described`);
+    sh("runs CI:completed:success::xyz");
+    const before = head();
+    const ran = land(repo, "--ci-branch", "xyz");
+    if (VIA_BASH) {
+      // The stated difference: bash's pattern follows the locale, where é is two characters.
+      expect(ran.status).toBe(1);
+      expect(head()).toBe(before);
+      expect(started()).toEqual([]);
+      return;
+    }
+    const sha = head();
+    expect(ran).toEqual({
+      stdout: startedText(
+        sha,
+        "file: add a line",
+        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/xyz', so its CI runs on that exact commit`,
+      ),
+      stderr: "",
+      status: 0,
+    });
+    expect(sh("git rev-parse HEAD^")).toBe(before);
+    expect(logText().split("\n")[0]).toBe(hcLine(sha, "--branch", "feature", "--ci-branch", "xyz"));
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a Graphite config with only the trunk's metadata keeps the full CI: a BOM before the config, or a U+FEFF trunk, is no tracked branch",
+  () => {
+    sh("gated; described");
+    const before = head();
+    for (const setup of [
+      String.raw`printf '\xef\xbb\xbf{"trunk":"main"}\n' >.git/.graphite_repo_config; git update-ref refs/branch-metadata/main HEAD`,
+      String.raw`git update-ref -d refs/branch-metadata/main; printf '{"trunk":"\xef\xbb\xbfmain"}\n' >.git/.graphite_repo_config; git update-ref $'refs/branch-metadata/\xef\xbb\xbfmain' HEAD`,
+    ]) {
+      sh(setup);
+      refusedWith(
+        land(repo, "--ci-branch", "xyz"),
+        before,
+        `handoff-spawn: gt has a config here but tracks no branch, so not using Graphite. If this repo uses it, set "${repo}" = "gt" under [git] in bercail config.toml.\nbercail land: --ci-branch xyz is not under bercail-land/, where the full CI runs; nothing was committed\n`,
+      );
+    }
+  },
+  SLOW,
+);
+
+// util-linux's script, which gives a command a terminal; BSD's takes other words.
+const SCRIPT = spawnSync("sh", ["-c", "command -v script && script --version"], { encoding: "utf8" });
+const script = SCRIPT.status === 0 ? SCRIPT.stdout.split("\n")[0] : undefined;
+
+it.skipIf(process.platform === "win32" || script === undefined)(
+  "the commit's hooks see land's own stdout and stderr: one that refuses a terminal refuses under one, and commits without",
+  () => {
+    sh("described");
+    green();
+    writeFileSync(
+      join(repo, ".git/hooks/pre-commit"),
+      "#!/bin/sh\nif test -t 2; then echo 'refusing interactive commit' >&2; exit 1; fi\n",
+      { mode: 0o755 },
+    );
+    const before = head();
+    const env = {
+      ...process.env,
+      BERCAIL_ROOT: ROOT,
+      BERCAIL_SELF: join(ROOT, "bin/bercail"),
+      SHELL: "/bin/bash",
+      ROOT,
+      REPO: repo,
+      LAND: VIA_BASH
+        ? 'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1"'
+        : `exec ${JSON.stringify(process.execPath)} "$0/src/main.ts" land -- "$1"`,
+    };
+    const ran = spawnSync(script ?? "script", ["-qec", 'bash -c "$LAND" "$ROOT" "$REPO"', "/dev/null"], {
+      cwd: repo,
+      env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    expect(ran.status, ran.stdout).toBe(1);
+    expect(ran.stdout).toContain("refusing interactive commit");
+    expect(ran.stdout).toContain(
+      `bercail land: git commit failed in ${repo}; its error is above, and nothing was committed`,
+    );
+    expect(head()).toBe(before);
+    expect(started()).toEqual([]);
+    // The same hook on pipes lets the commit through.
+    const piped = land(repo);
+    expect(piped.status, piped.stderr).toBe(0);
+    expect(sh("git rev-parse HEAD^")).toBe(before);
+    expect(logText().split("\n")[0]).toBe(hcLine(head(), "--branch", "feature"));
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a git killed by a signal on a read land needs stops land with 128 and the signal, as set -e did, before any commit or wait",
+  () => {
+    sh("described");
+    writeFileSync(
+      join(dir, "bin/git"),
+      '#!/usr/bin/env bash\n[[ "$*" != *"rev-parse --absolute-git-dir"* ]] || { kill -"$SIG" "$$"; sleep 5; exit 1; }\nexec /usr/bin/git "$@"\n',
+      { mode: 0o755 },
+    );
+    const before = head();
+    for (const [signal, status] of [
+      ["INT", 130],
+      ["TERM", 143],
+    ] as const) {
+      vi.stubEnv("SIG", signal);
+      const ran = land(repo);
+      expect({ stdout: ran.stdout, status: ran.status }, `${signal}: ${ran.stderr}`).toEqual({ stdout: "", status });
+      expect(head()).toBe(before);
+      expect(started()).toEqual([]);
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a handoff line of U+3000 is no JSON whitespace: the lines read end there, and a record after it cannot replace the desk's stack",
+  () => {
+    sh("stacked");
+    const file = join(state(), "bercail/handoffs.jsonl");
+    const own = readFileSync(file, "utf8");
+    // jq stops at the U+3000 line; JS's trim would skip it, and the incomplete record after it would name the desk.
+    writeFileSync(file, `${own}\u3000\n{"path":${JSON.stringify(JSON.parse(own).path)}}\n`);
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "the handoff file's BOM is skipped only at its start, as jq reads it: a later line that has one ends the lines read",
+  () => {
+    sh("stacked");
+    const file = join(state(), "bercail/handoffs.jsonl");
+    const own = readFileSync(file, "utf8");
+    writeFileSync(file, `\uFEFF${own}`);
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+    clearLog();
+    writeFileSync(file, `{"path":"/elsewhere"}\n\uFEFF${own}`);
+    const before = head();
+    const ran = land(repo);
+    expect(logText(), "bd was asked").not.toContain("bd show");
+    // No handoff line names the desk: it lands as any desk does, on its own HEAD.
+    const sha = head();
+    const ci = `bercail-land/feature/${sha}`;
+    expect(ran).toEqual({
+      stdout: startedText(
+        sha,
+        "file: add a line",
+        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ci}', so its CI runs on that exact commit`,
+      ),
+      stderr: "",
+      status: 0,
+    });
+    expect(sh("git rev-parse HEAD^")).toBe(before);
+    expect(logText().split("\n")[0]).toBe(hcLine(sha, "--branch", "feature", "--ci-branch", ci));
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a staged name that is U+FEFF, or starts with it, is high stakes: a direct land wants --reviewed-by, naming it, and starts no wait",
+  () => {
+    sh(String.raw`git config core.quotePath false
+mkdir -p .bercail
+printf 'integrate = "direct"\nhigh_stakes = ["**"]\n' >.bercail/policy.toml
+git add -f .bercail/policy.toml && git commit -qm policy`);
+    green();
+    const before = head();
+    for (const name of ["\uFEFF", "\uFEFFfile"]) {
+      // The only staged path.
+      vi.stubEnv("NAME", name);
+      sh(String.raw`git reset -q; printf 'hi\n' >"$NAME"; git add -- "$NAME"
+jq -n --arg t "$(git write-tree)" \
+  '{tree: $t, checks: [{kind: "test", command: "bash tests/run.sh", exit_code: 0, evidence: "all passed"}]}' >.bercail/validate.json
+printf -- '---\ntitle: x: add\n---\nAdds a line.\n\nValidation: bash tests/run.sh passed.\n' >.bercail/description.md
+"$ROOT/bin/bercail" describe stamp >/dev/null`);
+      refusedWith(
+        land(repo),
+        before,
+        `bercail describe: 1 line in 1 file, stakes high: ${name}; the person reviews it before it is committed or merged, and this repo commits straight to main: once they gave their LGTM, pass --reviewed-by "<their name>"\n`,
+      );
+      rmSync(join(repo, name));
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "in bercail's own direct repo, a fetch URL of U+FEFF then entire:// is no Entire remote: the push URL's full CI is waited for",
+  () => {
+    sh(String.raw`gated
+git remote set-url origin $'\xef\xbb\xbfentire://aws-us-east-2.entire.io/et/acme/widgets'
+git remote set-url --push origin https://github.com/simoncrypta/bercail.git
+described; runs CI:completed:success:ci.yml`);
+    const before = head();
+    const ran = land(repo);
+    const sha = head();
+    const ref = `bercail-land/feature/${sha}`;
+    expect(ran).toEqual({
+      stdout: startedText(
+        sha,
+        "file: add a line",
+        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ref}', so the full CI runs on that exact commit`,
+      ),
+      stderr: "",
+      status: 0,
+    });
+    expect(sh("git rev-parse HEAD^")).toBe(before);
+    expect(logText().split("\n")[0]).toBe(hcLine(sha, "--full", "feature"));
+  },
+  SLOW,
+);
+
+// util-linux's setsid --wait, which runs land as its own session's leader.
+const SETSID = spawnSync("sh", ["-c", "command -v setsid && setsid --version"], { encoding: "utf8" });
+const setsid = SETSID.status === 0 && SETSID.stdout.includes("util-linux") ? SETSID.stdout.split("\n")[0] : undefined;
+const inSession = it.skipIf(process.platform === "win32" || setsid === undefined);
+// land REPO as land() runs it, but as the leader of its own session, so a signal to it reaches no other process.
+const landInSession = (): Ran => {
+  const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: join(ROOT, "bin/bercail") };
+  const words = VIA_BASH
+    ? [
+        "bash",
+        "-c",
+        'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1"',
+        ROOT,
+        repo,
+      ]
+    : [process.execPath, join(ROOT, "src/main.ts"), "land", "--", repo];
+  const ran = spawnSync(setsid ?? "setsid", ["--wait", ...words], { cwd: repo, env, encoding: "utf8" });
+  return { stdout: ran.stdout, stderr: ran.stderr, status: ran.status ?? -1 };
+};
+
+// land REPO as landInSession runs it, with SIGINT at its default, as a Ctrl-C finds it, and the
+// status a shell would give: 128 + the signal when land itself died of one.
+const landInGroup = (): Ran => {
+  const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: join(ROOT, "bin/bercail") };
+  const words = VIA_BASH
+    ? [
+        "bash",
+        "-c",
+        'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1"',
+        ROOT,
+        repo,
+      ]
+    : [process.execPath, join(ROOT, "src/main.ts"), "land", "--", repo];
+  const ran = spawnSync("env", ["--default-signal=INT", setsid ?? "setsid", "--wait", ...words], {
+    cwd: repo,
+    env,
+    encoding: "utf8",
+  });
+  const signal = ran.signal === null ? undefined : constants.signals[ran.signal];
+  return { stdout: ran.stdout, stderr: ran.stderr, status: signal === undefined ? (ran.status ?? -1) : 128 + signal };
+};
+
+for (const style of ["direct", "pr"] as const) {
+  inSession(
+    `a Ctrl-C while land asks git whether anything is staged commits nothing (${style}), as bash`,
+    () => {
+      sh(style === "direct" ? "direct; described" : "described");
+      const before = head();
+      const index = sh("git write-tree");
+      // Armed once land has its git dir; then its own session's group gets SIGINT, git first.
+      writeFileSync(
+        join(dir, "bin/git"),
+        `#!/usr/bin/env bash
+[[ "$*" != *"rev-parse --absolute-git-dir"* ]] || : >"${dir}/armed"
+if [[ -e "${dir}/armed" && "$*" == *"diff --cached --quiet" ]]; then kill -INT 0; exit 130; fi
+exec /usr/bin/git "$@"
+`,
+        { mode: 0o755 },
+      );
+      const ran = landInGroup();
+      expect([ran.stdout, ran.status], "stopped by the interrupt").toEqual(["", 130]);
+      expect(head(), "no commit").toBe(before);
+      expect(sh("git write-tree"), "the staged change is as it was").toBe(index);
+      expect(started(), "no wait").toEqual([]);
+    },
+    SLOW,
+  );
+}
+
+inSession(
+  "where the policy integrates direct, a SIGINT to land while its commit fails still puts the desk's merge back",
+  () => {
+    sh("direct; merged; described");
+    const before = head();
+    const gd = join(repo, ".git");
+    const names = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"];
+    const files = names.map((name) => readFileSync(join(gd, name), "utf8"));
+    // The commit signals land itself, its parent, and fails.
+    writeFileSync(
+      join(dir, "bin/git"),
+      '#!/usr/bin/env bash\n[[ "$*" != *"commit -q -F -"* ]] || { kill -INT "$PPID"; exit 1; }\nexec /usr/bin/git "$@"\n',
+      { mode: 0o755 },
+    );
+    const ran = landInSession();
+    // bash saw the commit fail and stopped with 1; the compiled land stops for the interrupt, with 130.
+    expect(ran).toEqual(
+      VIA_BASH
+        ? {
+            stdout: "",
+            stderr: `bercail land: git commit failed in ${repo}; its error is above, and nothing was committed\n`,
+            status: 1,
+          }
+        : { stdout: "", stderr: "", status: 130 },
+    );
+    expect(head()).toBe(before);
+    expect(names.map((name) => readFileSync(join(gd, name), "utf8"))).toEqual(files);
+    expect(started()).toEqual([]);
+  },
+  SLOW,
+);
+
+inSession(
+  "where the policy integrates direct, a SIGINT to land while its commit goes through keeps the commit",
+  () => {
+    sh("direct; merged; described");
+    green();
+    const tip = sh("git rev-parse main");
+    // The commit is made, then signals land itself, its parent.
+    writeFileSync(
+      join(dir, "bin/git"),
+      '#!/usr/bin/env bash\n[[ "$*" != *"commit -q -F -"* ]] || { /usr/bin/git "$@"; rc=$?; kill -INT "$PPID"; exit "$rc"; }\nexec /usr/bin/git "$@"\n',
+      { mode: 0o755 },
+    );
+    const ran = landInSession();
+    expect(sh("git rev-parse HEAD^@"), "the commit was undone").toBe(tip);
+    expect(sh("git log -1 --format=%s")).toBe("file: add a line");
+    expect(existsSync(join(repo, ".git/MERGE_HEAD"))).toBe(false);
+    if (VIA_BASH) {
+      // bash saw the commit go through and went on to the wait.
+      expect({ stderr: ran.stderr, status: ran.status }).toEqual({ stderr: "", status: 0 });
+      expect(logText().split("\n")[0]).toBe(
+        hcLine(head(), "--branch", "feature", "--ci-branch", `bercail-land/feature/${head()}`),
+      );
+      return;
+    }
+    // The compiled land stops for the interrupt once the commit is made, with 130 and no wait.
+    expect(ran).toEqual({
+      stdout: "",
+      stderr: "",
+      status: 130,
+    });
+    expect(started()).toEqual([]);
+    expect(readdirSync(join(dir, "tmp")), "the saved merge was left behind").toEqual([]);
+  },
+  SLOW,
+);
+
+inSession(
+  "where the policy integrates direct, a SIGINT to land while a hook changes its commit still undoes the commit and puts the merge back",
+  () => {
+    sh(String.raw`direct; merged; described
+printf '#!/bin/sh\nprintf "hook\\n" >>file.txt\ngit add file.txt\n' >.git/hooks/pre-commit
+chmod +x .git/hooks/pre-commit`);
+    green();
+    const before = head();
+    const gd = join(repo, ".git");
+    const names = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"];
+    const files = names.map((name) => readFileSync(join(gd, name), "utf8"));
+    // The commit is made, the hook's line in it, then signals land itself, its parent.
+    writeFileSync(
+      join(dir, "bin/git"),
+      '#!/usr/bin/env bash\n[[ "$*" != *"commit -q -F -"* ]] || { /usr/bin/git "$@"; rc=$?; kill -INT "$PPID"; exit "$rc"; }\nexec /usr/bin/git "$@"\n',
+      { mode: 0o755 },
+    );
+    const ran = landInSession();
+    if (VIA_BASH) {
+      // bash went on to read the commit back, and stopped on the hook's change.
+      expect({ stdout: ran.stdout, status: ran.status }, ran.stderr).toEqual({ stdout: "", status: 1 });
+      expect(ran.stderr).toContain("(a hook changed it), so land undid it");
+    } else {
+      expect(ran).toEqual({ stdout: "", stderr: "", status: 130 });
+    }
+    expect(head(), "the hook's commit was kept").toBe(before);
+    expect(names.map((name) => readFileSync(join(gd, name), "utf8"))).toEqual(files);
+    expect(sh("git show :file.txt"), "the hook's edit is not staged").toBe("base\nnew\nhook");
+    expect(started()).toEqual([]);
+    expect(readdirSync(join(dir, "tmp")), "the saved merge was left behind").toEqual([]);
+  },
+  SLOW,
+);
+
+inSession(
+  "where the policy integrates direct, a SIGINT to land while its flatten fails still puts the desk's merge back",
+  () => {
+    sh("direct; merged; described");
+    green();
+    const before = head();
+    const gd = join(repo, ".git");
+    const names = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"];
+    const files = names.map((name) => readFileSync(join(gd, name), "utf8"));
+    // The flatten's reset onto the tip signals land itself, its parent, and fails.
+    writeFileSync(
+      join(dir, "bin/git"),
+      `#!/usr/bin/env bash\n[[ "$*" != *'reset -q --soft '* ]] || { kill -INT "$PPID"; exit 1; }\nexec /usr/bin/git "$@"\n`,
+      { mode: 0o755 },
+    );
+    const ran = landInSession();
+    expect(ran).toEqual({
+      stdout: "",
+      stderr: `bercail land: could not put HEAD on ${short(sh("git rev-parse main"))} with the merged tree staged in ${repo}; its merge is as it was\n`,
+      // bash saw the reset fail and stopped with 1; the compiled land stops for the interrupt, with 130.
+      status: VIA_BASH ? 1 : 130,
+    });
+    expect(head()).toBe(before);
+    expect(names.map((name) => readFileSync(join(gd, name), "utf8"))).toEqual(files);
+    expect(started()).toEqual([]);
+    expect(readdirSync(join(dir, "tmp")), "the saved merge was left behind").toEqual([]);
+  },
+  SLOW,
+);
+
+for (const step of ["merge --quit", "reset -q --soft "]) {
+  inSession(
+    `where the policy integrates direct, a SIGINT to land once its flatten's ${step.trim()} went through carries the merge to its one commit`,
+    () => {
+      sh("direct; merged; described");
+      green();
+      const tip = sh("git rev-parse main");
+      vi.stubEnv("STEP", step);
+      // The step is made, then signals land itself, its parent (under bash, the $(...) it runs in).
+      writeFileSync(
+        join(dir, "bin/git"),
+        '#!/usr/bin/env bash\n[[ "$*" != *"$STEP"* ]] || { /usr/bin/git "$@"; rc=$?; kill -INT "$PPID"; exit "$rc"; }\nexec /usr/bin/git "$@"\n',
+        { mode: 0o755 },
+      );
+      const ran = landInSession();
+      // Never left dismantled: the merge is one commit on the trunk's tip, with the described text.
+      expect(sh("git rev-parse HEAD^@"), ran.stderr).toBe(tip);
+      expect(sh("git rev-parse HEAD^{tree}")).toBe(sh("sed -n 's/^tree: //p' .bercail/description.md"));
+      expect(sh("git log -1 --format=%s")).toBe("file: add a line");
+      expect(existsSync(join(repo, ".git/MERGE_HEAD"))).toBe(false);
+      expect(readdirSync(join(dir, "tmp")), "the saved merge was left behind").toEqual([]);
+      if (VIA_BASH) {
+        // bash's $(...) took the signal for its child's and went on to the wait.
+        expect({ stderr: ran.stderr, status: ran.status }).toEqual({ stderr: "", status: 0 });
+        expect(logText().split("\n")[0]).toBe(
+          hcLine(head(), "--branch", "feature", "--ci-branch", `bercail-land/feature/${head()}`),
+        );
+        return;
+      }
+      // The compiled land carries the step through to the commit's readback, then stops with 130 and no wait.
+      expect(ran).toEqual({ stdout: "", stderr: "", status: 130 });
+      expect(started()).toEqual([]);
+    },
+    SLOW,
+  );
+}
+
+posixOnly(
+  "where the policy integrates direct, a MERGE_HEAD that starts with a BOM names no trunk tip: land refuses the merge and leaves it",
+  () => {
+    sh(String.raw`direct; merged; described
+{ printf '\xef\xbb\xbf'; cat .git/MERGE_HEAD; } >.git/MERGE_HEAD.new && mv -f .git/MERGE_HEAD.new .git/MERGE_HEAD`);
+    const before = head();
+    const merge = readFileSync(join(repo, ".git/MERGE_HEAD"), "latin1");
+    refusedWith(
+      land(repo),
+      before,
+      `bercail land: ${repo} is merging something other than main's tip (${short(sh("git rev-parse main"))}), and main takes no merge commit: the desk merges only main's tip, or ends the merge, and runs /validate again; nothing was committed\n`,
+    );
+    expect(readFileSync(join(repo, ".git/MERGE_HEAD"), "latin1"), "the merge was changed").toBe(merge);
+  },
+  SLOW,
+);

@@ -1,0 +1,1154 @@
+// lib/land.sh's land_run for the compiled bercail: check the description,
+// commit the staged tree with its text, and start the background wait for its
+// CI in an hc terminal. The wait itself (land --wait), land ask and land run
+// are still bash's; tests/land_parity.test.ts holds the helpers both have to
+// bash's while bash still has them.
+import { Buffer } from "node:buffer";
+import type { Schema } from "effect";
+import { Console, Effect, FileSystem, Option, Stdio, Stream } from "effect";
+import { Failed, ExitWith } from "./commands/failed.ts";
+import { quoted } from "./desk/resume.ts";
+import { baseMoved, DESC_FILE, meta, mergeHeads, policyAt, printed, styleOf, trunkRefs } from "./describe.ts";
+import { childEnv, git, gitOk, gitOut } from "./git.ts";
+import { isJsonObject, jsonOf, messageOf } from "./json.ts";
+import type { Env } from "./platform/capabilities.ts";
+import { Paths, Proc, Which } from "./platform/capabilities.ts";
+import { configValue, UserConfig } from "./platform/config.ts";
+import { variable } from "./platform/env.ts";
+import { policyJson } from "./policy.ts";
+import { gitBackend, isFile, mainCheckout, trunk as trunkOf } from "./repo.ts";
+
+// lib/common.sh's BERCAIL_UPSTREAM.
+const UPSTREAM = "https://github.com/simoncrypta/bercail";
+
+// _land_err: one line on stderr.
+const err = (text: string) => Console.error(`bercail land: ${text}`);
+// _land_err, then land_run's return 1.
+const stop = (text: string) => err(text).pipe(Effect.andThen(Effect.fail(new Failed())));
+
+// TEXT on stdout, through its own stream.
+const write = (text: string) =>
+  Stdio.Stdio.use((stdio) => Stream.make(Buffer.from(text)).pipe(Stream.run(stdio.stdout({ endOnDone: false }))));
+// printf to stdout, through its own stream: a write that fails fails land, as
+// bash's printf did under set -e.
+const say = (text: string) =>
+  write(text).pipe(Effect.catch((error) => stop(`cannot write to stdout: ${messageOf(error.cause ?? error)}`)));
+
+// $(...)'s text: the last line breaks dropped.
+const captured = (text: string) => text.replace(/\n+$/, "");
+// $(git ...) under set -e: what it printed, or land stops with git's status.
+const must = (args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const ran = yield* git(args);
+    if (ran.exitCode !== 0) {
+      return yield* new ExitWith({ code: ran.exitCode });
+    }
+    return captured(ran.stdout.replaceAll("\0", ""));
+  });
+// The text as bash's mapfile -t reads it: one element a line.
+const mapfile = (text: string) => (text === "" ? [] : text.replace(/\n$/, "").split("\n"));
+// A JSON value as jq read it; undefined where jq stopped on an error.
+type Json = Schema.Json | undefined;
+// jq -r's text of one output: a string as it is, anything else as JSON, pretty.
+const jqRaw = (value: Json) => (typeof value === "string" ? value : JSON.stringify(value ?? null, null, 2));
+// jq's `A // B`: B when A is missing, null or false.
+const or = (value: Json, fallback: Schema.Json): Json =>
+  value === undefined || value === null || value === false ? fallback : value;
+// jq's .key on a value it did not check: null on null, an error on anything but an object.
+const field = (value: Json, key: string): Json =>
+  value === null ? null : isJsonObject(value) ? (value[key] ?? null) : undefined;
+// jq's .[]? : an array's items, an object's values, nothing for anything else.
+const items = (value: Json): ReadonlyArray<Schema.Json> =>
+  Array.isArray(value) ? (value as ReadonlyArray<Schema.Json>) : isJsonObject(value) ? Object.values(value) : [];
+// bash's ${s:0:n}: characters.
+const chars = (s: string, n: number) => Array.from(s).slice(0, n).join("");
+
+// _desc_root: the checkout's top, or describe's word that it is none.
+const descRoot = (dir: string) =>
+  Effect.gen(function* () {
+    const top = yield* gitOut(["-C", dir, "rev-parse", "--show-toplevel"], { quiet: true });
+    if (!top.ok) {
+      yield* Console.error(`bercail describe: ${dir} is not a git checkout`);
+      return yield* new Failed();
+    }
+    return top.out;
+  });
+
+// _land_branch_ok: NAME is a branch name as written. check-ref-format --branch
+// also expands @{-1}, which a push destination cannot.
+export const branchOk = (name: string) =>
+  Effect.gen(function* () {
+    const read = yield* gitOut(["check-ref-format", "--branch", name], { quiet: true });
+    return read.ok && !name.startsWith("-") && read.out === name;
+  });
+
+// _land_ci_bad: why the wait cannot read CI on branch CI, or nothing.
+export const ciBad = (ci: string, full: boolean, trunk: string, backend: string) => {
+  if (backend === "entire") {
+    return "--ci-branch is for a CI wait, and an Entire repo's trail gates decide";
+  }
+  if (ci === trunk) {
+    return `--ci-branch ${ci} is the trunk: pushing the commit there lands it before its CI`;
+  }
+  if (full && !ci.startsWith("bercail-land/")) {
+    return `--ci-branch ${ci} is not under bercail-land/, where the full CI runs`;
+  }
+  return "";
+};
+
+// _land_full: 0 when ROOT is bercail's own repo landing straight to its trunk
+// on gh, 1 when not, 2 with why when it cannot tell, which is never a no. Read
+// from the main checkout's policy and origin's push URL, never the desk's files.
+export const landFull = (root: string, backend: string) =>
+  Effect.gen(function* () {
+    const github = UPSTREAM.replace(/^https:\/\/github\.com\//, "");
+    // Exit 2 is no origin at all; any other failure is a config git could not read.
+    const ran = yield* git(["-C", root, "remote", "get-url", "--push", "--all", "origin"], { quiet: true });
+    const out = captured(ran.stdout + ran.stderr);
+    if (ran.exitCode === 2) {
+      return { rc: 1 } as const;
+    }
+    if (ran.exitCode !== 0) {
+      return {
+        rc: 2,
+        why: `git could not read origin's push URL in ${root} (${out.replaceAll("\n", " ")})`,
+      } as const;
+    }
+    const urls = out.split("\n");
+    const ours = urls
+      .map((url) => url.replace(/\/$/, "").replace(/\.git$/, ""))
+      .filter((url) =>
+        [`https://github.com/${github}`, `git@github.com:${github}`, `ssh://git@github.com/${github}`].includes(url),
+      );
+    if (ours.length === 0) {
+      return { rc: 1 } as const;
+    }
+    if (urls.length !== 1) {
+      return {
+        rc: 2,
+        why: `origin pushes to ${urls.length} URLs, one of them ${github}'s: land waits on one pushed ref, so give origin one push URL`,
+      } as const;
+    }
+    const main = yield* mainCheckout(root);
+    const policy = main === undefined ? undefined : yield* policyJson(main);
+    if (policy === undefined || "error" in policy) {
+      return { rc: 2, why: `the policy of ${github}'s main checkout cannot be read` } as const;
+    }
+    return { rc: backend === "gh" && policy.json.policy.integrate === "direct" ? 0 : 1 } as const;
+  });
+
+// _land_push_filter: how the workflow file BYTES (latin1) filters the branches
+// its push trigger runs on: any, none, or branches then one pattern a line.
+// Anything else, or a shape of on: not read here (multi-line, anchored,
+// escaped, block-scalar YAML), is maybe, which land takes as a run. Paths
+// filters are not read: they can only stop a run the branches let through.
+// The awk program's own logic, rule for rule, on bytes as LC_ALL=C read them.
+export const pushFilter = (bytes: string) => {
+  let odd = false;
+  let on = false;
+  let push = false;
+  let inon = false;
+  let inpush = false;
+  let seen1 = 0;
+  let c1 = 0;
+  let c2 = 0;
+  let cur = "";
+  let bad = false;
+  let flow = false;
+  let item = false;
+  let k = "";
+  let v = "";
+  let raw = "";
+  let line0 = "";
+  const seen = new Set<string>();
+  const list = new Map<string, string>();
+  const unq = (given: string) => {
+    let s = given.replace(/^[ \t]+/, "").replace(/[ \t]+$/, "");
+    if (/^".*"$/s.test(s) || /^'.*'$/s.test(s)) {
+      s = s.slice(1, -1);
+    }
+    if (/["'\\]/.test(s)) {
+      bad = true;
+    }
+    return s;
+  };
+  const add = (key: string, value: string) => {
+    seen.add(key);
+    if (flow) {
+      const inner = value.slice(1, Math.max(1, value.length - 1));
+      for (const part of inner === "" ? [] : inner.split(",")) {
+        if (unq(part) !== "") {
+          list.set(key, `${list.get(key) ?? ""}${unq(part)}\n`);
+        }
+      }
+    } else if (value !== "") {
+      list.set(key, `${list.get(key) ?? ""}${value}\n`);
+    }
+    if (bad) {
+      odd = true;
+    }
+  };
+  // A line of on:, its events or push in a shape not read here.
+  const check = () => {
+    if (
+      bad ||
+      /(^[ \t]*(-[ \t]+)?|[:,[{][ \t]*)[&*!]|^[ \t]*<<|[-:][ \t]*[|>][-+0-9]*$|[\t\r]/.test(line0) ||
+      (!item && k === "") ||
+      (flow && !raw.endsWith("]")) ||
+      (raw.startsWith("{") && !raw.endsWith("}")) ||
+      (item && /: /.test(v))
+    ) {
+      odd = true;
+    }
+  };
+  const records = bytes === "" ? [] : (bytes.endsWith("\n") ? bytes.slice(0, -1) : bytes).split("\n");
+  for (const record of records) {
+    // A control character, or a YAML line break beyond LF (NEL, LS, PS), splits lines unseen here.
+    line0 = record.replace(/\r$/, "");
+    if (
+      Array.from(line0).some(
+        (c) => (c >= "\u0001" && c <= "\u0008") || (c >= "\u000b" && c <= "\u001f") || c === "\u007f",
+      ) ||
+      ["\u00c2\u0085", "\u00e2\u0080\u00a8", "\u00e2\u0080\u00a9"].some((nl) => line0.includes(nl))
+    ) {
+      odd = true;
+    }
+    line0 = line0.replace(/(^|[ \t])#.*$/s, "");
+    if (/^[ \t]*$/.test(line0) || /^(---|\.\.\.)/.test(line0)) {
+      continue;
+    }
+    // An indented root, and the escapes inside a quote, are not read here either.
+    if (seen1++ === 0 && /^[ \t]/.test(line0)) {
+      odd = true;
+    }
+    if (/''|\\"/.test(line0)) {
+      odd = true;
+    }
+    let line = line0.replace(/^ +/, "");
+    const ind = line0.length - line.length;
+    bad = false;
+    item = false;
+    if (/^-( |$)/.test(line)) {
+      item = true;
+      line = line.slice(2);
+    }
+    k = "";
+    v = line;
+    const colon = line.indexOf(":") + 1;
+    if (!item && colon > 0 && (colon === line.length || line[colon] === " ")) {
+      k = unq(line.slice(0, colon - 1));
+      v = line.slice(colon);
+    }
+    // A flow list is told from a quoted scalar before its quotes go.
+    raw = v.replace(/^[ \t]+/, "").replace(/[ \t]+$/, "");
+    flow = raw.startsWith("[");
+    v = flow ? raw : unq(raw);
+    // Anywhere in the file: a quote or flow list left open, a top-level line that is no key,
+    // or a second on: could be a multi-line scalar that shows an on: that is not one.
+    if (
+      ((k !== "" || item) &&
+        ((raw.startsWith('"') && !/."$/s.test(raw)) ||
+          (raw.startsWith("'") && !/.'$/s.test(raw)) ||
+          (flow && !raw.endsWith("]")))) ||
+      (ind === 0 && !item && k === "") ||
+      (ind === 0 && k === "on" && on)
+    ) {
+      odd = true;
+    }
+    if (ind === 0 && !(inon && item)) {
+      inon = false;
+    }
+    if (ind === 0 && k === "on") {
+      on = inon = true;
+      c1 = -1;
+    }
+    if (!inon) {
+      continue;
+    }
+    if (ind === 0 && !item) {
+      check();
+      if (raw.startsWith("{")) {
+        odd = true;
+      } else if (v === "") {
+        continue;
+      } else {
+        add("on", v);
+        push = /\npush\n/.test(`\n${list.get("on") ?? ""}`);
+        if (!/^([a-z_]+\n)+$/.test(list.get("on") ?? "")) {
+          odd = true;
+        }
+      }
+      inon = false;
+      continue;
+    }
+    if (c1 < 0) {
+      c1 = ind;
+    }
+    if (ind <= c1) {
+      check();
+      inpush = false;
+      cur = "";
+      c2 = -1;
+      // An event name GitHub could know; any other token is not read here.
+      if (!/^[a-z_]+$/.test(item ? v : k)) {
+        odd = true;
+      }
+      if (item) {
+        if (v === "push") {
+          push = true;
+        }
+        continue;
+      }
+      if (k !== "push") {
+        continue;
+      }
+      push = inpush = true;
+      if (v !== "" && v !== "null" && v !== "~" && v !== "{}") {
+        odd = true;
+      }
+      continue;
+    }
+    if (!inpush) {
+      continue;
+    }
+    check();
+    if (c2 < 0 && !item) {
+      c2 = ind;
+    }
+    if (!item && ind === c2) {
+      cur = k;
+      add(cur, v);
+      continue;
+    }
+    if (item && cur !== "" && ind >= c2) {
+      add(cur, v);
+    }
+  }
+  if (odd || !on) {
+    return "maybe\n";
+  }
+  if (!push) {
+    return "none\n";
+  }
+  if (seen.has("branches-ignore")) {
+    return "maybe\n";
+  }
+  if (seen.has("branches")) {
+    const branches = list.get("branches") ?? "";
+    return /(^|\n)[^!\n]/.test(branches) ? `branches\n${branches}` : "maybe\n";
+  }
+  return seen.has("tags") || seen.has("tags-ignore") ? "none\n" : "any\n";
+};
+
+// UTF-8 text from latin1 bytes, as a UTF-8 locale's bash reads them.
+const utf8 = (bytes: string) => Buffer.from(bytes, "latin1").toString("utf8");
+
+// _land_no_push_ci: why no workflow in TREE runs on a push to REF, where
+// land's wait reads push runs, with the filter to widen, or nothing. It refuses
+// only what it can prove: each workflow has no push trigger for branches, or
+// each pattern of its push branches that is not a ! exclusion starts, before
+// any glob character, with text that a push to REF cannot (a <sha> in REF, a
+// commit not made yet, is unknown text). A workflow it cannot read counts as one
+// that runs, and a repo with no workflow is not this check's to refuse.
+export const noPushCi = (root: string, tree: string, ref: string, trunk: string) =>
+  Effect.gen(function* () {
+    const at = ref.indexOf("<sha>");
+    const known = Array.from(at < 0 ? ref : ref.slice(0, at));
+    const listed = yield* git(["-C", root, "ls-tree", "-z", "--name-only", tree, ".github/workflows/"], {
+      quiet: true,
+    });
+    // read -d '': each path its NUL ends.
+    const paths = listed.stdout.split("\0").slice(0, -1);
+    let said = "";
+    for (const path of paths) {
+      if (!path.endsWith(".yml") && !path.endsWith(".yaml")) {
+        continue;
+      }
+      const blob = yield* git(["-C", root, "cat-file", "blob", `${tree}:${path}`], {
+        quiet: true,
+        stdoutEncoding: "latin1",
+      });
+      const f = mapfile(utf8(pushFilter(blob.stdout)));
+      const kind = f[0] ?? "maybe";
+      const name = path.slice(path.lastIndexOf("/") + 1);
+      if (kind === "none") {
+        said += `; ${name} has no push trigger for branches`;
+        continue;
+      }
+      if (kind !== "branches") {
+        return "";
+      }
+      const patterns = f.slice(1);
+      for (const pat of patterns) {
+        if (pat.startsWith("!")) {
+          continue;
+        }
+        // Its literal start; a ? or + makes the character before it optional or repeated.
+        const all = Array.from(pat);
+        const stopAt = all.findIndex((c) => "*?+[\\".includes(c));
+        let lit = stopAt < 0 ? all : all.slice(0, stopAt);
+        if (stopAt >= 0 && !"*[\\".includes(all[stopAt] ?? "")) {
+          lit = lit.slice(0, -1);
+        }
+        const n = Math.min(lit.length, known.length);
+        if (lit.slice(0, n).join("") === known.slice(0, n).join("")) {
+          return "";
+        }
+      }
+      said += `; ${name} runs on pushes to ${patterns.join(", ")}`;
+    }
+    if (said === "") {
+      return "";
+    }
+    const pat = ref.includes("<sha>") ? "'bercail-land/**'" : `'${ref}'`;
+    return `no workflow in .github/workflows runs on a push to ${ref}, where land's wait reads CI${said}. Add ${pat} to a push branches filter, in this change or on ${trunk} first, or land with a --ci-branch one of them takes other than ${trunk}`;
+  });
+
+// A JSON value's lines, as a stream jq reads one line at a time and stops at
+// the first it cannot parse or index: the values before it. jq skips a BOM
+// only at the input's start, which reading the file already dropped.
+const jsonLines = (text: string) =>
+  Effect.gen(function* () {
+    const values: Array<unknown> = [];
+    for (const line of text.split("\n")) {
+      if (line.startsWith("\uFEFF")) {
+        break;
+      }
+      // jq skips JSON's whitespace; a line break ends the line already.
+      if (/^[ \t\r]*$/.test(line)) {
+        continue;
+      }
+      const value = yield* jsonOf(line);
+      if (value === undefined) {
+        break;
+      }
+      values.push(value);
+    }
+    return values;
+  });
+
+// _shep_bd_issue with SHEP_BD_WAIT=10 and one try: the issue as bd prints it
+// from DIR, one JSON object, 1 when bd answers that it has no such issue, or
+// bd's own error on stderr and 2 (124 when it ran out of time). _shep_bd's
+// env: no inherited store or git addressing; BEADS_ACTOR stays.
+const bdIssue = (dir: string, id: string) =>
+  Effect.gen(function* () {
+    const vars = yield* childEnv;
+    const env = Object.fromEntries(
+      Object.entries(vars).filter(([key]) => !/^(BD_|BEADS_|GIT_)/.test(key) || key === "BEADS_ACTOR"),
+    );
+    const ran = yield* (yield* Proc)
+      .run("bd", ["show", id, "--json"], {
+        cwd: dir === "" ? undefined : dir,
+        env,
+        timeout: 10_000,
+        killGroup: true,
+        boundChild: true,
+        // A bd a signal killed is 128 + it, as _git_backend_bounded's status: not a missing bd.
+        keepOutputOnSignal: true,
+      })
+      .pipe(
+        Effect.catchTag("ProcTimeout", () => Effect.succeed({ exitCode: 124, stdout: "", stderr: "" })),
+        Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "bd: command not found\n" })),
+      );
+    let rc = ran.exitCode;
+    const raw = captured(ran.stdout);
+    let why = "";
+    if (rc !== 0) {
+      // jq -r '.error? // empty'
+      const read = yield* jsonOf(raw);
+      const error = isJsonObject(read) ? or(read.error, "") : "";
+      why = error === "" ? "" : captured(jqRaw(error));
+    }
+    if (rc === 0) {
+      // jq -c 'if type == "array" then .[0] else . end', then select(type == "object" and .id).
+      const read = raw === "" ? undefined : yield* jsonOf(raw);
+      if (read !== undefined) {
+        const one = Array.isArray(read) ? (items(read)[0] ?? null) : read;
+        return isJsonObject(one) && or(one.id, false) !== false ? ({ rc: 0, job: one } as const) : ({ rc: 1 } as const);
+      }
+      rc = 2;
+      why = "bd answered with no JSON";
+    } else if (rc === 1 && why.startsWith("no issues found")) {
+      return { rc: 1 } as const;
+    }
+    const said = captured(ran.stderr);
+    why = rc === 124 ? `no answer within 10 seconds${said === "" ? "" : `: ${said}`}` : why || said;
+    yield* Console.error(`bd show ${id} in ${dir} failed: ${why || `status ${rc}`}`);
+    return { rc: rc === 1 ? 2 : rc } as const;
+  });
+
+// Days from 1970-01-01 to the first of MONTH in YEAR, proleptic Gregorian.
+const daysTo = (year: number, month: number) => {
+  const y = month <= 2 ? year - 1 : year;
+  const era = Math.floor(y / 400);
+  const yoe = y - era * 400;
+  const doy = Math.floor((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5);
+  return era * 146_097 + yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy - 719_468;
+};
+
+// jq's fromdateiso8601: glibc's strptime "%Y-%m-%dT%H:%M:%SZ" (blanks before a
+// number skipped, a year of up to four digits, seconds up to 61) and timegm, which
+// carries a day past its month's end into the next. None where it fails.
+export const fromIso = (value: Json) => {
+  const m =
+    typeof value === "string"
+      ? /^[ \t\n\v\f\r]*(\d{1,4})-[ \t\n\v\f\r]*(\d{1,2})-[ \t\n\v\f\r]*(\d{1,2})T[ \t\n\v\f\r]*(\d{1,2}):[ \t\n\v\f\r]*(\d{1,2}):[ \t\n\v\f\r]*(\d{1,2})Z$/.exec(
+          value,
+        )
+      : null;
+  const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = m ? m.slice(1).map(Number) : [];
+  if (!m || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 61) {
+    return undefined;
+  }
+  const at = (daysTo(year, month) + day - 1) * 86_400 + hour * 3600 + minute * 60 + second;
+  // timegm's -1 is its error too, and jq takes it so.
+  return at === -1 ? undefined : at;
+};
+
+// _land_stacked: why a stacked desk cannot land yet, or nothing. A desk cut
+// from another desk's branch holds that parent's commit until the parent
+// lands. Dispatch's stackedOn pins the parent task and its head in the job's
+// task record; a handoff-spawn --base cut with no such record has its handoff
+// line, which names the local parent and the cut; a line from before it did has
+// only the base, so the branch's creation entry in its reflog from before that
+// line is the cut. The parent is landed once that commit merges into the trunk
+// cleanly without changing its tree, or the parent task closed as "Landed on
+// <trunk> as <commit>" with that commit on the trunk. Anything it cannot prove is refused.
+const stacked = (root: string, trunk: string, branch: string) =>
+  Effect.gen(function* () {
+    const paths = yield* Paths;
+    const fs = yield* FileSystem.FileSystem;
+    // notify_handoffs_file: under XDG_STATE_HOME as written, a .. after a link the kernel's to resolve.
+    const handoffs = yield* fs
+      .readFileString(paths.join(paths.bstackState ?? paths.state, "handoffs.jsonl"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    // jq -c 'select(.path == $p)' | tail -n 1: a value that is no object stops jq.
+    let line: Json = null;
+    for (const value of yield* jsonLines(handoffs)) {
+      if (value !== null && !isJsonObject(value)) {
+        break;
+      }
+      if (isJsonObject(value) && value.path === root) {
+        line = value;
+      }
+    }
+    const issueOf = or(field(line, "issue"), "");
+    const issue = issueOf === undefined ? "" : captured(jqRaw(issueOf));
+    if (issue === "" || issue.startsWith("trail:")) {
+      return "";
+    }
+    const main = (yield* mainCheckout(root)) ?? "";
+    let read = yield* bdIssue(main, issue);
+    if (read.rc >= 2) {
+      return `bd could not read ${issue} to check what it is stacked on (its error is above); rerun once bd answers`;
+    }
+    let task = "";
+    let parent = "";
+    let head = "";
+    let old = "";
+    if (read.rc === 0) {
+      // jq -r '[.metadata.bercail_task.stack.parents[]? | select(.task)][0] // {} | .task // "", .head // ""'
+      const stack = field(field(field(read.job, "metadata"), "bercail_task"), "stack");
+      const parents = field(stack, "parents");
+      let f: Array<string> = [];
+      if (stack !== undefined && parents !== undefined && items(parents).every((p) => p === null || isJsonObject(p))) {
+        const first = or(
+          items(parents).find((p) => or(field(p, "task"), false) !== false),
+          {},
+        );
+        f = mapfile(`${jqRaw(or(field(first, "task"), ""))}\n${jqRaw(or(field(first, "head"), ""))}`);
+      }
+      task = (f[0] ?? "").replace(/^task:/, "");
+      parent = task;
+      head = f[1] ?? "";
+    }
+    if (task === "") {
+      // A dispatch record without a stack is dispatch's answer (a Not stacked cut).
+      if (read.rc === 0) {
+        const record = field(field(read.job, "metadata"), "bercail_task");
+        if (record !== undefined && or(record, false) !== false) {
+          return "";
+        }
+      }
+      const base = captured(jqRaw(or(field(line, "base"), "")));
+      if (base === "") {
+        return "";
+      }
+      if (isJsonObject(line) && Object.hasOwn(line, "cut")) {
+        parent = captured(jqRaw(or(line.parent, "")));
+        head = captured(jqRaw(line.cut ?? null));
+        if (parent === "" || parent === trunk) {
+          return "";
+        }
+      } else {
+        parent = base.replace(/^refs\/heads\//, "");
+        old = base.startsWith("refs/heads/")
+          ? " (an old handoff line)"
+          : `, and its handoff line is too old to say whether ${base} was a branch`;
+        if (
+          parent === trunk ||
+          base.startsWith("refs/tags/") ||
+          base.startsWith("refs/remotes/") ||
+          /^[0-9a-f]{40}$/.test(base)
+        ) {
+          return "";
+        }
+        // The cut is the branch's creation entry, written before its handoff line: one in a
+        // later second or the same (a branch made again since), or none (expired, or a line
+        // with no time), says nothing of the handoff's cut.
+        const at = fromIso(or(field(line, "at"), "")) ?? 0;
+        const log = yield* gitOut(
+          ["-C", root, "reflog", "show", "--date=unix", "--format=%H %gd %gs", `refs/heads/${branch}`, "--"],
+          { quiet: true },
+        );
+        const last = log.out.split("\n").at(-1) ?? "";
+        const created = /^([0-9a-f]+) [^ ]*@\{([0-9]+)\} branch: Created from /.exec(last);
+        if (created && Number(created[2]) < at) {
+          head = created[1] ?? "";
+        } else {
+          return `${issue} was cut from ${parent}, as its handoff records, and neither a task record, the handoff line nor a creation entry of ${branch} from before that line says at what commit, so ${parent} cannot be shown landed`;
+        }
+      }
+    }
+    const [ref] = yield* trunkRefs(root);
+    if (ref === undefined) {
+      return `${issue} is stacked on ${parent}, and there is no ${trunk} here to show it landed`;
+    }
+    if (head !== "") {
+      const scratch = yield* fs.makeTempDirectory().pipe(Effect.orElseSucceed(() => undefined));
+      if (scratch !== undefined) {
+        const objects = (yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-path", "objects"]))
+          .out;
+        const merged = yield* gitOut(["-C", root, "merge-tree", "--write-tree", ref, head], {
+          quiet: true,
+          env: {
+            GIT_OBJECT_DIRECTORY: scratch,
+            GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects).replaceAll("\u007f", String.raw`\u007f`),
+          },
+        });
+        yield* fs.remove(scratch, { recursive: true }).pipe(Effect.ignore);
+        const tree = merged.ok ? merged.out : "";
+        if (tree !== "" && tree === (yield* gitOut(["-C", root, "rev-parse", `${ref}^{tree}`])).out) {
+          return "";
+        }
+      }
+    }
+    if (task !== "") {
+      read = yield* bdIssue(main, task);
+      if (read.rc >= 2) {
+        return `bd could not read ${task}, the task ${issue} is stacked on (its error is above); rerun once bd answers`;
+      }
+      const job = read.rc === 0 ? read.job : undefined;
+      const landed = job !== undefined && job.status === "closed" ? captured(jqRaw(or(job.close_reason, ""))) : "";
+      const m = /^Landed on ([^ ]+) as ([0-9a-f]{7,40})([^0-9a-f]|$)/s.exec(landed);
+      if (
+        m &&
+        m[1] === trunk &&
+        (yield* gitOk(["-C", root, "merge-base", "--is-ancestor", m[2] ?? "", ref], { quiet: true }))
+      ) {
+        return "";
+      }
+    }
+    const cut = chars(head, 12);
+    if (old !== "") {
+      return `${issue} was cut from ${parent} at ${cut}, which does not merge into ${trunk} without changing it${old}, so it is refused as a parent that cannot be shown landed: land ${parent} first if it is a branch with work to land; if not, the change needs a desk on a branch cut from ${trunk}`;
+    }
+    return `${issue} is stacked on ${parent}, which cannot be shown landed: its head as cut, ${cut}, does not merge into ${trunk} without changing it${task === "" ? "" : `, and ${task} is not closed as landed there`}. Land ${parent} first; then the desk moves HEAD to ${trunk}'s tip with only its own change staged, and runs /validate again`;
+  });
+
+// The merge files _land_keep keeps and _land_unflatten puts back.
+const MERGE_FILES = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "AUTO_MERGE", "ORIG_HEAD"];
+
+// _land_keep: ROOT's HEAD, merge and rerere files and description, in a new
+// folder for unflatten to put back. The folder, or none once it said why.
+const keep = (root: string, gd: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const saved = yield* fs.makeTempDirectory().pipe(Effect.orElseSucceed(() => undefined));
+    const head = saved === undefined ? undefined : yield* gitOut(["-C", root, "rev-parse", "HEAD"]);
+    const kept =
+      saved !== undefined &&
+      head !== undefined &&
+      head.ok &&
+      (yield* fs.writeFileString(`${saved}/HEAD`, `${head.out}\n`).pipe(
+        Effect.andThen(fs.copyFile(`${root}/${DESC_FILE}`, `${saved}/description.md`)),
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      ));
+    if (!kept) {
+      if (saved !== undefined) {
+        yield* fs.remove(saved, { recursive: true }).pipe(Effect.ignore);
+      }
+      yield* err(`could not keep ${root}'s merge state to put back, so it was left as it is`);
+      return undefined;
+    }
+    for (const name of MERGE_FILES) {
+      if (!(yield* isFile(`${gd}/${name}`))) {
+        continue;
+      }
+      const copied = yield* fs.copyFile(`${gd}/${name}`, `${saved}/${name}`).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!copied) {
+        yield* fs.remove(saved, { recursive: true }).pipe(Effect.ignore);
+        yield* err(`could not keep ${root}'s ${name} to put back, so its merge was left as it is`);
+        return undefined;
+      }
+    }
+    return saved;
+  });
+
+// _land_unflatten: put back a desk's merge as keep found it: HEAD, the merge's
+// own files, ORIG_HEAD (which the reset rewrites) and the description.
+const unflatten = (root: string, gd: string, saved: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    let ok = true;
+    // HEAD stays where a commit that failed left it: git refuses a reset in the middle of a merge.
+    const was = captured(yield* fs.readFileString(`${saved}/HEAD`).pipe(Effect.orElseSucceed(() => "")));
+    if (
+      (yield* gitOut(["-C", root, "rev-parse", "HEAD"])).out !== was &&
+      !(yield* gitOk(["-C", root, "reset", "-q", "--soft", was]))
+    ) {
+      ok = false;
+    }
+    for (const name of MERGE_FILES) {
+      if (yield* isFile(`${saved}/${name}`)) {
+        ok =
+          (yield* fs.copyFile(`${saved}/${name}`, `${gd}/${name}`).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          )) && ok;
+      } else {
+        // rm -f, whose failure counts for nothing.
+        yield* fs.remove(`${gd}/${name}`).pipe(Effect.ignore);
+      }
+    }
+    ok =
+      (yield* fs.copyFile(`${saved}/description.md`, `${root}/${DESC_FILE}`).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      )) && ok;
+    // The only copy stays when any of it could not be put back.
+    if (!ok) {
+      yield* err(`could not put all of ${root}'s merge back; its saved state is in ${saved}`);
+      return false;
+    }
+    yield* fs.remove(saved, { recursive: true }).pipe(Effect.ignore);
+    return true;
+  });
+
+// _land_flatten: keep ROOT's merge, end it, and put HEAD on TIP with the tree
+// staged as it was. The folder for unflatten, or none once it said why.
+const flatten = (root: string, gd: string, tip: string) =>
+  Effect.gen(function* () {
+    const saved = yield* keep(root, gd);
+    if (saved === undefined) {
+      return undefined;
+    }
+    if (
+      !(yield* gitOk(["-C", root, "merge", "--quit"])) ||
+      !(yield* gitOk(["-C", root, "reset", "-q", "--soft", tip]))
+    ) {
+      yield* unflatten(root, gd, saved);
+      yield* err(
+        `could not put HEAD on ${chars(tip, 12)} with the merged tree staged in ${root}; its merge is as it was`,
+      );
+      return undefined;
+    }
+    return saved;
+  });
+
+// _land_linear: where the trunk takes no merge commit, a merge of the trunk's
+// tip, under way or committed as HEAD, is flattened onto the tip, so land
+// commits its exact tree as one commit whose only parent is the tip. Any other
+// merge is refused, as is a description not measured from the tip. The tip
+// to flatten onto, "" with no merge, or none once it said why: the caller
+// flattens, in the step an interrupt waits out.
+const linear = (root: string, gd: string, trunk: string) =>
+  Effect.gen(function* () {
+    const [ref] = yield* trunkRefs(root);
+    const tip = ref === undefined ? "" : (yield* gitOut(["-C", root, "rev-parse", `${ref}^{commit}`])).out;
+    const heads = (yield* mergeHeads(root)).join("\n");
+    if (heads !== "") {
+      if (tip === "" || heads !== tip) {
+        yield* err(
+          `${root} is merging something other than ${trunk}'s tip${tip === "" ? "" : ` (${chars(tip, 12)})`}, and ${trunk} takes no merge commit: the desk merges only ${trunk}'s tip, or ends the merge, and runs /validate again; nothing was committed`,
+        );
+        return undefined;
+      }
+      if (
+        yield* FileSystem.FileSystem.use((fs) => fs.exists(`${gd}/MERGE_AUTOSTASH`)).pipe(
+          Effect.orElseSucceed(() => false),
+        )
+      ) {
+        yield* err(
+          `${root}'s merge holds an autostash, which ending the merge would move to the stash list: the desk commits or drops what it stashed, and runs /validate again; nothing was committed`,
+        );
+        return undefined;
+      }
+    } else if (tip === "" || (yield* gitOut(["-C", root, "rev-list", "--merges", `${tip}..HEAD`])).out === "") {
+      return "";
+    } else if ((yield* gitOut(["-C", root, "rev-parse", "HEAD^@"])).out.split("\n").slice(1).join("\n") !== tip) {
+      yield* err(
+        `${root}'s branch holds a merge commit other than HEAD's merge of ${trunk}'s tip (${chars(tip, 12)}), and ${trunk} takes no merge commit: the desk brings its change onto ${trunk}'s tip as one staged change and runs /validate again; nothing was committed`,
+      );
+      return undefined;
+    }
+    const bytes = yield* descriptionBytes(root);
+    const base = captured(meta(bytes, "base"));
+    if (base !== tip) {
+      const fix =
+        heads !== ""
+          ? "the desk runs /validate again"
+          : `the desk puts its change on ${trunk}'s tip as one staged change (git reset --soft ${chars(tip, 12)}) and runs /validate again`;
+      yield* err(
+        `the description in ${root} was measured from ${chars(base, 12)}, not ${trunk}'s tip (${chars(tip, 12)}), where its merge lands as one commit: ${fix}; nothing was committed`,
+      );
+      return undefined;
+    }
+    if (captured(meta(bytes, "tree")) === (yield* gitOut(["-C", root, "rev-parse", `${tip}^{tree}`])).out) {
+      yield* err(
+        `the merged tree in ${root} is ${trunk}'s own tip: ${trunk} already has this change, so there is nothing to land; nothing was committed`,
+      );
+      return undefined;
+    }
+    return tip;
+  });
+
+// The description's bytes (latin1), or "" when it cannot be read.
+const descriptionBytes = (root: string) =>
+  FileSystem.FileSystem.use((fs) => fs.readFile(`${root}/${DESC_FILE}`)).pipe(
+    Effect.map((bytes) => Buffer.from(bytes).toString("latin1")),
+    Effect.orElseSucceed(() => ""),
+  );
+
+// shep_question review-approval ROOT TREE: the question ledger's CLI, run as
+// bash runs it, its JSON answer; none once it failed, its error on stderr.
+const reviewApproval = (root: string, tree: string) =>
+  Effect.gen(function* () {
+    if (Option.isNone(yield* (yield* Which).find("node"))) {
+      yield* Console.error("bercail shep: question commands need Node (installed with Pi)");
+      return undefined;
+    }
+    const paths = yield* Paths;
+    const { records } = yield* UserConfig;
+    const timeout = Option.match(records, {
+      onNone: () => "",
+      onSome: (all) => configValue(all, ["shep"], "decision_timeout") ?? "",
+    });
+    const env = {
+      ...(yield* childEnv),
+      // shep_state_dir, as written.
+      BERCAIL_SHEP_STATE: paths.join(paths.bstackState ?? paths.state, "shep"),
+      BERCAIL_SHEP_BIN: (yield* variable("BERCAIL_SELF")) ?? "bercail",
+      BERCAIL_SHEP_DECISION_TIMEOUT: timeout,
+    };
+    const script = `${(yield* variable("BERCAIL_ROOT")) ?? "."}/shep/pi/question-cli.ts`;
+    const ran = yield* (yield* Proc)
+      .run("node", [script, "review-approval", root, tree], { env })
+      .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })));
+    if (ran.stderr !== "") {
+      yield* Console.error(ran.stderr.replace(/\n$/, ""));
+    }
+    return ran.exitCode === 0 ? captured(ran.stdout) : undefined;
+  });
+
+// The guard's refspec characters, listed: a range like a-z follows the locale.
+const PLAIN = /^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-]*$/;
+
+// What land's one uninterruptible step left: a status to exit with, a stop
+// (its reason, or "" once said), or the commit made or found, and whether a
+// flattened merge went into it.
+type LandStep =
+  | { readonly code: number }
+  | { readonly failed: string }
+  | { readonly flat: boolean; readonly same: boolean };
+
+// land_run: commit the described tree, unless HEAD already is it (a land rerun
+// after its commit), then start the wait on that commit. Where the policy
+// integrates straight to the trunk, not once it moved past HEAD: the trunk
+// takes no merge, so that commit could not land as it is. A PR's merge is the
+// forge's to check.
+export const landRun = (dir: string, reviewer: string, given: string) =>
+  Effect.gen(function* () {
+    let ci = given;
+    const root = yield* descRoot(dir);
+    const branch = yield* gitOut(["-C", root, "symbolic-ref", "--quiet", "--short", "HEAD"], { quiet: true });
+    if (!branch.ok) {
+      return yield* stop(`${root} is on no branch: land a desk's branch, so its CI runs before the trunk`);
+    }
+    const trunk = yield* trunkOf(root);
+    if (branch.out === trunk) {
+      return yield* stop(`${root} is on ${trunk} itself: land a desk's branch, so its CI runs before ${trunk}`);
+    }
+    const print = yield* printed("commit", root, reviewer, "");
+    if (!("report" in print)) {
+      if (print.error !== "") {
+        yield* Console.error(`bercail describe: ${print.error}`);
+      }
+      return yield* new Failed();
+    }
+    for (const line of print.report) {
+      yield* Console.error(line);
+    }
+    if (typeof print.text !== "string") {
+      if (print.text.error !== "") {
+        yield* Console.error(`bercail describe: ${print.text.error}`);
+      }
+      return yield* new Failed();
+    }
+    const msg = captured(print.text);
+    const subject = msg.split("\n")[0] ?? "";
+    const described = captured(meta(yield* descriptionBytes(root), "tree"));
+    // A reviewer is the person's LGTM of this tree, on record: a planning pick approves a plan, not a diff.
+    if (reviewer !== "") {
+      const answer = yield* reviewApproval(root, described);
+      if (answer === undefined) {
+        return yield* new Failed();
+      }
+      const read = yield* jsonOf(answer);
+      if (or(field(read, "approved"), false) === false) {
+        const reason = field(read, "reason");
+        return yield* stop(
+          `refusing --reviewed-by ${reviewer}: ${reason === undefined ? "" : captured(jqRaw(reason))}; ask them for their LGTM on a review card of this tree; nothing was committed`,
+        );
+      }
+    }
+    // Read again after the print, whose check only warns of it, so a move seen
+    // there or since is refused here.
+    const style = styleOf(yield* policyAt(root));
+    if (style === "commit") {
+      const why = yield* stacked(root, trunk, branch.out);
+      if (why !== "") {
+        return yield* stop(`refusing to commit: ${why}; no commit was made`);
+      }
+      const moved = yield* baseMoved(root);
+      if (moved !== undefined) {
+        return yield* stop(`refusing to commit: ${moved}; send that to the desk; no commit was made`);
+      }
+    }
+    // Before the commit: an interrupted backend probe (130) commits nothing.
+    const backend = yield* gitBackend(root);
+    if (backend === 130) {
+      return yield* new ExitWith({ code: 130 });
+    }
+    const full = yield* landFull(root, backend);
+    if (full.rc === 2) {
+      return yield* stop(`${full.why}; nothing was committed`);
+    }
+    // The desk's branch goes with the wait, so it never reads HEAD again.
+    const wait = full.rc === 0 ? ["--full", branch.out] : ["--branch", branch.out];
+    if (ci !== "") {
+      const why = ciBad(ci, full.rc === 0, trunk, backend);
+      if (why !== "") {
+        return yield* stop(`${why}; nothing was committed`);
+      }
+      wait.push("--ci-branch", ci);
+    }
+    // Straight to the trunk the wait reads push runs only: a ref no workflow takes could only time out.
+    if (style === "commit" && backend !== "entire" && full.rc !== 0) {
+      const why = yield* noPushCi(root, described, ci || `bercail-land/${branch.out}/<sha>`, trunk);
+      if (why !== "") {
+        return yield* stop(`${why}; nothing was committed`);
+      }
+    }
+    // Straight to the trunk, which takes no merge commit (a linear-history rule refuses one
+    // at the push): a desk's merge of the trunk's tip lands as one commit on that tip.
+    const gd = yield* must(["-C", root, "rev-parse", "--absolute-git-dir"]);
+    // One step an interrupt waits out, from the flatten (or keep) through the commit, its readback
+    // and any undo: a merge is never left dismantled nor a hook's commit kept. linear's checks, and
+    // with no merge owned everything up to the commit, change nothing and stay interruptible, so a
+    // Ctrl-C there commits nothing. A pending interrupt stops land with 130 once the step is done.
+    // A required HEAD read that fails after a flatten stops land as set -e did, and can leave the
+    // saved merge in TMPDIR.
+    const step: LandStep = yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        let saved = "";
+        if (style === "commit") {
+          const tip = yield* restore(linear(root, gd, trunk));
+          const flat = tip === undefined ? undefined : tip === "" ? "" : yield* flatten(root, gd, tip);
+          if (flat === undefined) {
+            return { failed: "" };
+          }
+          saved = flat;
+        } else if (reviewer !== "" && (yield* mergeHeads(root)).length > 0) {
+          // A PR branch's merge commit under a reviewer's name may be undone below: keep the merge to put back.
+          const kept = yield* keep(root, gd);
+          if (kept === undefined) {
+            return { failed: "" };
+          }
+          saved = kept;
+        }
+        // The commit stands, or there was none to make: the saved merge goes.
+        const release = (same: boolean) =>
+          Effect.as(
+            saved === ""
+              ? Effect.void
+              : FileSystem.FileSystem.use((fs) => fs.remove(saved, { recursive: true })).pipe(Effect.ignore),
+            { flat: saved !== "", same },
+          );
+        // On a PR branch, a merge under way is committed even when its tree is HEAD's: its trunk parent is the point.
+        // Whether there is a commit to make, and the HEAD it goes on: no change yet.
+        type Ready = { readonly code: number } | { readonly nothing: true } | { readonly pre: string };
+        const preflight = Effect.gen(function* (): Effect.fn.Return<
+          Ready,
+          ExitWith,
+          Env | FileSystem.FileSystem | Proc
+        > {
+          if ((yield* mergeHeads(root)).length === 0) {
+            const diff = yield* git(["-C", root, "diff", "--cached", "--quiet"]);
+            // A git a signal killed says nothing of the index. With no merge owned it stops land, as
+            // the signal stopped bash; after a flatten the step goes on to a verified commit or the undo.
+            if (diff.exitCode > 128 && saved === "") {
+              return { code: diff.exitCode };
+            }
+            if (diff.exitCode === 0) {
+              return { nothing: true };
+            }
+          }
+          return { pre: yield* must(["-C", root, "rev-parse", "HEAD"]) };
+        });
+        const ready = saved === "" ? yield* restore(preflight) : yield* preflight;
+        if ("code" in ready) {
+          return { code: ready.code };
+        }
+        if ("nothing" in ready) {
+          if ((yield* gitOut(["-C", root, "rev-parse", "HEAD^{tree}"])).out !== described) {
+            return { failed: `nothing is staged in ${root}: the desk stages its change and runs /validate` };
+          }
+          return yield* release(true);
+        }
+        const { pre } = ready;
+        // On land's own stdout and stderr, as under bash: a hook sees the caller's terminal, or its pipes.
+        const commit = yield* git(["-C", root, "commit", "-q", "-F", "-"], {
+          stdin: Buffer.from(`${msg}\n`),
+          inheritOutput: true,
+        });
+        if (commit.exitCode !== 0) {
+          // set -e: a merge that could not be put back stops land there, with its own error alone.
+          return saved === "" || (yield* unflatten(root, gd, saved))
+            ? { failed: `git commit failed in ${root}; its error is above, and nothing was committed` }
+            : { failed: "" };
+        }
+        // Straight to the trunk, or under a reviewer's name, what git wrote is read back: a hook that
+        // changed the tree changed what was described and reviewed. (A PR's commit is otherwise the forge's to show.)
+        const sha = yield* must(["-C", root, "rev-parse", "HEAD"]);
+        // As bash's $(git rev-parse … | tr '\n' ' '): every record ends in a space, none added or dropped.
+        const wrote = (yield* git(["-C", root, "rev-parse", `${sha}^{tree}`, `${sha}^@`])).stdout
+          .replaceAll("\0", "")
+          .replaceAll("\n", " ");
+        if (
+          (style === "commit" && wrote !== `${described} ${pre} `) ||
+          (reviewer !== "" && (yield* gitOut(["-C", root, "rev-parse", `${sha}^{tree}`])).out !== described)
+        ) {
+          if (saved !== "") {
+            if (!(yield* unflatten(root, gd, saved))) {
+              return { failed: "" };
+            }
+          } else {
+            const reset = yield* git(["-C", root, "reset", "-q", "--soft", pre]);
+            if (reset.exitCode !== 0) {
+              return { code: reset.exitCode };
+            }
+          }
+          return {
+            failed: `the commit ${chars(sha, 12)} was not the described tree ${chars(described, 12)} on ${chars(pre, 12)} (a hook changed it), so land undid it: what the hook made is staged in ${root} for the desk to review, and it runs /validate again; no CI wait was started`,
+          };
+        }
+        return yield* release(false);
+      }),
+    );
+    if ("code" in step) {
+      return yield* new ExitWith({ code: step.code });
+    }
+    if ("failed" in step) {
+      return yield* step.failed === "" ? new Failed() : stop(step.failed);
+    }
+    if (step.same) {
+      yield* say("HEAD is already the described tree; no new commit\n");
+    }
+    if (step.flat && style === "commit") {
+      yield* say(`the desk's merge of ${trunk} lands as one commit on its tip, not a merge commit\n`);
+    }
+    const sha = yield* must(["-C", root, "rev-parse", "HEAD"]);
+    const short = chars(sha, 12);
+    // An Entire repo's CI is its trail's gates, which gh run list never sees: no wait to start.
+    if (backend === "entire") {
+      yield* say(`committed ${short} on ${branch.out}: ${subject}\n`);
+      yield* say(
+        "no CI wait: in an Entire repo the trail's gates decide (entire trail show <n>, from the repo's main checkout)\n",
+      );
+      yield* say(`next: git -C ${quoted(root)} push origin ${quoted(branch.out)}, then link it to its trail\n`);
+      return;
+    }
+    // Straight to the trunk: CI on a land ref of this commit, so the desk's branch stays off origin.
+    if (style === "commit" && ci === "" && full.rc !== 0) {
+      ci = `bercail-land/${branch.out}/${sha}`;
+      wait.push("--ci-branch", ci);
+    }
+    const name = `land-${short}`;
+    const hc = (yield* variable("HC_BIN")) ?? "hc";
+    const paths = yield* Paths;
+    const state = (yield* variable("XDG_STATE_HOME")) ?? `${paths.home}/.local/state`;
+    const self = (yield* variable("BERCAIL_SELF")) ?? "bercail";
+    // hc run starts the wait from the Herdr server, so only this env prefix reaches it.
+    const started = yield* (yield* Proc)
+      .run(
+        hc,
+        [
+          "run",
+          "--bg",
+          "--name",
+          name,
+          "--cwd",
+          root,
+          "--outlive-parent",
+          "--no-notify",
+          "--rm",
+          "--label",
+          "bercail.land=wait",
+          "--label",
+          `bercail.land_head=${sha}`,
+          "--",
+          "env",
+          "BERCAIL_ROLE=shep",
+          `XDG_STATE_HOME=${state}`,
+          self,
+          "land",
+          "--wait",
+          sha,
+          ...wait,
+          root,
+        ],
+        { env: yield* childEnv },
+      )
+      .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: `${hc}: command not found\n` })));
+    if (started.stderr !== "") {
+      yield* Console.error(started.stderr.replace(/\n$/, ""));
+    }
+    if (started.exitCode !== 0) {
+      return yield* stop(
+        `committed ${short} on ${branch.out}, but hc could not start the CI wait (its error is above); rerun the same bercail land command`,
+      );
+    }
+    yield* say(`committed ${short} on ${branch.out}: ${subject}\n`);
+    yield* say(`waiting for CI on it in hc terminal ${name}; the result comes to Shep as a land event\n`);
+    const ref = full.rc === 0 ? ci || `bercail-land/${branch.out}/${sha}` : ci;
+    const what = full.rc === 0 ? "the full" : "its";
+    if (ref !== "" && PLAIN.test(ref)) {
+      // In single quotes: PowerShell reads {commit} as a script block, bash and the guard read the same word.
+      yield* say(
+        `next: git -C ${quoted(root)} push origin '${sha}^{commit}:refs/heads/${ref}', so ${what} CI runs on that exact commit\n`,
+      );
+    } else if (ref !== "") {
+      // PowerShell takes a curly quote as a quote too: past that alphabet, only bash's quoting holds.
+      yield* say(
+        `next: git -C ${quoted(root)} push origin ${sha}^{commit}:refs/heads/${quoted(ref)}, so ${what} CI runs on that exact commit (quoted for bash)\n`,
+      );
+    } else {
+      yield* say(`next: git -C ${quoted(root)} push origin ${quoted(branch.out)}, so its CI runs\n`);
+    }
+  });

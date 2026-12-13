@@ -65,6 +65,8 @@ export interface ProcResult {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
+  // With keepOutputOnSignal, the signal that ended the child, when one did.
+  readonly signal?: string;
 }
 
 export interface ProcOptions {
@@ -81,12 +83,21 @@ export interface ProcOptions {
   // Default UTF-8. Use latin1 to compare byte strings such as POSIX paths without loss.
   readonly stdoutEncoding?: "utf8" | "latin1";
   readonly stderrEncoding?: "utf8" | "latin1";
-  // Drain a signaled child's output and return exitCode 1 instead of failing with ProcError.
+  // Drain a signaled child's output and return exitCode 128 + its signal, as
+  // bash's $? does, instead of failing with ProcError.
   readonly keepOutputOnSignal?: boolean;
   // POSIX: run the child in its own process group, and when the run ends kill
   // the whole group, KILL 100ms after TERM: a probe leaves no helper behind,
   // and one that ignores TERM cannot outlast its timeout.
   readonly killGroup?: boolean;
+  // As bash's _git_backend_bounded: the time limit bounds the child, not its
+  // pipes. Once it has ended, what it left in its group (with killGroup) is
+  // killed at once, and its status stands even if its pipes outlast the limit,
+  // with the output read by then.
+  readonly boundChild?: boolean;
+  // At the time limit, succeed with exit status 124 and what was read by then,
+  // as a reader of the child's pipe under timeout(1) saw it, not ProcTimeout.
+  readonly keepOutputOnTimeout?: boolean;
   // stdin, stdout and stderr on /dev/null: nothing the child or what it
   // leaves running prints is read, and none of them holds a pipe of the run's.
   readonly silent?: boolean;

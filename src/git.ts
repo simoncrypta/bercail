@@ -1,18 +1,41 @@
 // git as bercail's bash runs it: argv, an exit status that is a result, and
 // bercail's own environment. What git says on stderr goes to bercail's, as it
-// did from bash, unless the call is quiet (bash's 2>/dev/null). Under
+// did from bash, unless the call is quiet (bash's 2>/dev/null). Its stdout is
+// UTF-8 text with a leading U+FEFF kept, as $(...) keeps it: a name or URL that
+// starts with one is not the name without it. Under
 // `bercail describe` OptionalLocks is false, as its bash exported
 // GIT_OPTIONAL_LOCKS=0: no read refreshes the index.
+import { Buffer } from "node:buffer";
 import { Console, Context, Effect } from "effect";
 import { Env, Proc } from "./platform/capabilities.ts";
 
 export const OptionalLocks = Context.Reference<boolean>("bercail/git/OptionalLocks", { defaultValue: () => true });
+
+// Whether a git that SIGINT killed interrupts bercail itself, as a shell does when
+// its foreground child dies of SIGINT (bash: 130 for the whole script). The
+// compiled bercail's main sets it; an in-process test leaves it off.
+export const InterruptOnChildSigint = Context.Reference<boolean>("bercail/git/InterruptOnChildSigint", {
+  defaultValue: () => false,
+});
+
+// SIGINT to this process, returning once the runtime's own handler has seen it.
+const interruptSelf = Effect.promise(
+  () =>
+    new Promise<void>((resolve) => {
+      process.once("SIGINT", () => resolve());
+      process.kill(process.pid, "SIGINT");
+    }),
+);
 
 interface GitOptions {
   readonly cwd?: string;
   readonly stdin?: Uint8Array;
   readonly env?: Readonly<Record<string, string>>;
   readonly quiet?: boolean;
+  // latin1 for a blob's bytes as they are.
+  readonly stdoutEncoding?: "latin1";
+  // git writes to bercail's own stdout and stderr, as a shell's child does: its hooks see them.
+  readonly inheritOutput?: boolean;
 }
 
 // A child's environment: bercail's, with GIT_OPTIONAL_LOCKS=0 where it is set.
@@ -21,15 +44,37 @@ export const childEnv = Effect.gen(function* () {
   return (yield* OptionalLocks) ? vars : { ...vars, GIT_OPTIONAL_LOCKS: "0" };
 });
 
+// git's UTF-8 text, a leading BOM included.
+const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
+
 // A git that cannot start exits 127, as a shell's would.
 export const git = (args: ReadonlyArray<string>, options: GitOptions = {}) =>
   Effect.gen(function* () {
     const env = { ...(yield* childEnv), ...options.env };
     const ran = yield* (yield* Proc)
-      .run("git", args, { cwd: options.cwd, stdin: options.stdin, env })
-      .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })));
+      .run("git", args, {
+        cwd: options.cwd,
+        stdin: options.stdin,
+        env,
+        stdoutEncoding: "latin1",
+        inheritOutput: options.inheritOutput,
+        // Always: a git a signal killed still printed what it printed, which bash's
+        // $(...) kept, and its status is 128 + the signal.
+        keepOutputOnSignal: true,
+      })
+      .pipe(
+        Effect.map((read) =>
+          options.stdoutEncoding === "latin1"
+            ? read
+            : { ...read, stdout: utf8.decode(Buffer.from(read.stdout, "latin1")) },
+        ),
+        Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })),
+      );
     if (!options.quiet && ran.stderr !== "") {
       yield* Console.error(ran.stderr.replace(/\n$/, ""));
+    }
+    if ("signal" in ran && ran.signal === "SIGINT" && (yield* InterruptOnChildSigint)) {
+      yield* interruptSelf;
     }
     return ran;
   });

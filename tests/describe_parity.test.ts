@@ -634,6 +634,25 @@ posixOnly("parity: a high_stakes glob holding a line break is two pathspecs, as 
   ]);
 });
 
+posixOnly("parity: a staged name that is U+FEFF, or starts with it, is high stakes under that very name", async () => {
+  f = fixture();
+  sh(`git config core.quotePath false; committed_policy 'integrate = "direct"\\nhigh_stakes = ["**"]\\n'`, f.repo);
+  for (const name of ["\uFEFF", "\uFEFFfile"]) {
+    // The only staged path.
+    vi.stubEnv("NAME", name);
+    sh(
+      `git reset -q; printf 'hi\\n' >"$NAME"; git add -- "$NAME"; evidence; plain_body | description 'x: add'; stamp`,
+      f.repo,
+    );
+    await compare(f.repo);
+    const state = await native(descState(f.repo));
+    expect(
+      "state" in state ? [state.state.change.high_stakes, state.state.change.review] : state,
+      JSON.stringify(name),
+    ).toEqual([[name], "required"]);
+  }
+});
+
 posixOnly("parity: a high_stakes line is trimmed of jq's white space, not JavaScript's", async () => {
   // U+0085 is white space to jq, not to JavaScript; U+FEFF the other way round.
   f = fixture();
@@ -794,6 +813,31 @@ posixOnly("parity: a title's length is its characters in any locale", async () =
     "the title is 73 characters; 72 at most (it is the commit subject)",
   ]);
 });
+
+posixOnly(
+  "stamp: a git that names info/exclude and then dies of SIGTERM writes nowhere, as set -e stopped bash",
+  async () => {
+    f = fixture();
+    sh("change; evidence; plain_body | description 'file: add'", f.repo);
+    sh("printf '# default\\n' >.git/info/exclude; printf 'sentinel\\n' >.git/info/excl", f.repo);
+    // The path cut short, as a git killed mid-write might leave it, and the whole one.
+    for (const cut of ["| head -c -4", ""]) {
+      writeFileSync(
+        join(f.dir, "bin/git"),
+        `#!/usr/bin/env bash\nif [[ "$*" == *'--git-path info/exclude'* ]]; then /usr/bin/git "$@" ${cut}; kill -TERM "$$"; fi\nexec /usr/bin/git "$@"\n`,
+        { mode: 0o755 },
+      );
+      const before = readFileSync(join(f.repo, ".bercail/description.md"), "latin1");
+      const byBash = bashDescribe(f.repo, "stamp", f.repo);
+      const byPort = await compiledDescribe("stamp", f.repo);
+      expect([byPort.status, byPort.stdout], cut).toEqual([byBash.status, ""]);
+      expect(byPort.status, cut).toBe(143);
+      expect(readFileSync(join(f.repo, ".git/info/excl"), "utf8"), cut).toBe("sentinel\n");
+      expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8"), cut).toBe("# default\n");
+      expect(readFileSync(join(f.repo, ".bercail/description.md"), "latin1"), cut).toBe(before);
+    }
+  },
+);
 
 posixOnly("stamp: an info/exclude it cannot write stops it before it writes", async () => {
   f = fixture();

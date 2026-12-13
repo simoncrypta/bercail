@@ -1,7 +1,11 @@
+import { constants } from "node:os";
 import { Effect, Layer, Stream } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Proc, ProcError, ProcOutputLimit, ProcTimeout } from "./capabilities.ts";
+
+// Signal numbers by name, for a signaled child's status.
+const signals: Readonly<Record<string, number | undefined>> = constants.signals;
 
 // Every OS: Effect's spawner takes argv and finds .exe on Windows' PATH. The
 // child stays in bercail's process group, as under a shell: whatever it leaves
@@ -49,47 +53,90 @@ export const ProcLive = Layer.effect(
             read[name] += decoder?.decode() ?? "";
             return read[name];
           });
-        const run = Effect.gen(function* () {
+        // Each execution has its own: what it read, and the child's own status once known.
+        const execution = Effect.suspend(() => {
           const read: Read = { stdout: "", stderr: "", size: 0 };
-          const child = yield* spawner.spawn(
-            ChildProcess.make(command, args, {
-              cwd: options?.cwd,
-              env: options?.env,
-              detached: options?.killGroup ?? false,
-              forceKillAfter: options?.killGroup ? 100 : undefined,
-              stdin: options?.silent
-                ? "ignore"
-                : options?.stdin === undefined
-                  ? Stream.empty
-                  : Stream.make(options.stdin),
-              stdout: options?.silent ? "ignore" : options?.inheritOutput ? "inherit" : "pipe",
-              stderr: options?.silent ? "ignore" : options?.inheritOutput ? "inherit" : "pipe",
-            }),
-          );
-          const termination = options?.keepOutputOnSignal
-            ? child.exitStatus.pipe(Effect.map((status) => (status._tag === "Exited" ? status.code : 1)))
-            : child.exitCode;
-          const [stdout, stderr, exitCode] = yield* Effect.all(
-            [collect(read, "stdout", child.stdout), collect(read, "stderr", child.stderr), termination],
-            { concurrency: "unbounded" },
-          );
-          return { exitCode, stdout, stderr };
-        }).pipe(
-          Effect.scoped,
-          Effect.catchIf(
-            (error) => error._tag !== "ProcOutputLimit",
-            (cause) => Effect.fail(new ProcError({ command, cause })),
-          ),
-        );
-        const timeout = options?.timeout;
-        return timeout === undefined
-          ? run
-          : run.pipe(
-              Effect.timeoutOrElse({
-                duration: timeout,
-                orElse: () => Effect.fail(new ProcTimeout({ command, timeout })),
+          let status: number | undefined;
+          const run = Effect.gen(function* () {
+            const child = yield* spawner.spawn(
+              ChildProcess.make(command, args, {
+                cwd: options?.cwd,
+                env: options?.env,
+                detached: options?.killGroup ?? false,
+                forceKillAfter: options?.killGroup ? 100 : undefined,
+                stdin: options?.silent
+                  ? "ignore"
+                  : options?.stdin === undefined
+                    ? Stream.empty
+                    : Stream.make(options.stdin),
+                stdout: options?.silent ? "ignore" : options?.inheritOutput ? "inherit" : "pipe",
+                stderr: options?.silent ? "ignore" : options?.inheritOutput ? "inherit" : "pipe",
               }),
             );
+            // A signal's status is bash's $?: 128 and its number (130 for SIGINT).
+            let died: string | undefined;
+            const termination = options?.keepOutputOnSignal
+              ? child.exitStatus.pipe(
+                  Effect.map((status) => {
+                    if (status._tag === "Exited") {
+                      return status.code;
+                    }
+                    died = status.signal;
+                    return 128 + (signals[status.signal] ?? 0);
+                  }),
+                )
+              : child.exitCode;
+            // boundChild, as bash's _git_backend_bounded: once the child itself has
+            // ended, what it left running in its group is killed, and its status is
+            // kept. (Windows has no process group to signal: there the scope's end does it.)
+            const ended = options?.boundChild
+              ? termination.pipe(
+                  Effect.tap((code) =>
+                    Effect.sync(() => {
+                      status = code;
+                      if (options.killGroup && process.platform !== "win32") {
+                        try {
+                          process.kill(-Number(child.pid), "SIGKILL");
+                        } catch {
+                          // The group is gone already.
+                        }
+                      }
+                    }),
+                  ),
+                )
+              : termination;
+            const [stdout, stderr, exitCode] = yield* Effect.all(
+              [collect(read, "stdout", child.stdout), collect(read, "stderr", child.stderr), ended],
+              { concurrency: "unbounded" },
+            );
+            return died === undefined ? { exitCode, stdout, stderr } : { exitCode, stdout, stderr, signal: died };
+          }).pipe(
+            Effect.scoped,
+            Effect.catchIf(
+              (error) => error._tag !== "ProcOutputLimit",
+              (cause) => Effect.fail(new ProcError({ command, cause })),
+            ),
+          );
+          const timeout = options?.timeout;
+          return timeout === undefined
+            ? run
+            : run.pipe(
+                Effect.timeoutOrElse({
+                  duration: timeout,
+                  // boundChild: a child that ended in time is its own answer, even when
+                  // something outside its group still holds a pipe; the time limit is
+                  // the child's, not its pipes'. keepOutputOnTimeout: what was read by
+                  // the limit, with 124, as a pipe's reader saw it under timeout(1).
+                  orElse: () =>
+                    options?.boundChild && status !== undefined
+                      ? Effect.succeed({ exitCode: status, stdout: read.stdout, stderr: read.stderr })
+                      : options?.keepOutputOnTimeout
+                        ? Effect.succeed({ exitCode: 124, stdout: read.stdout, stderr: read.stderr })
+                        : Effect.fail(new ProcTimeout({ command, timeout })),
+                }),
+              );
+        });
+        return execution;
       },
     });
   }),

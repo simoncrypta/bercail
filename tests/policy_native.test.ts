@@ -104,6 +104,17 @@ posixOnly("parity: a trusted file applies whole; untrusted, its looser values fa
   expect((await same(f.repo))?.untrusted).toEqual(["push"]);
 });
 
+posixOnly("parity: a trust file a hand edit left with a BOM still trusts, as jq reads it", async () => {
+  f = fixture();
+  write(join(f.repo, ".bercail/policy.toml"), "push = 'main'\n");
+  sh(
+    `trust "$(pwd -P)" .bercail/policy.toml && t="$XDG_STATE_HOME/bercail/policy-trust.json" && { printf '\\xef\\xbb\\xbf'; cat "$t"; } >"$t.new" && mv "$t.new" "$t"`,
+    f.repo,
+  );
+  const json = await same(f.repo);
+  expect([json?.trusted, json?.untrusted, json?.policy.push]).toEqual([true, [], "main"]);
+});
+
 posixOnly("parity: each bad value, unknown key, raw value and unreadable line warns and is left out", async () => {
   f = fixture();
   write(
