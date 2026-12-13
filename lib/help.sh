@@ -253,9 +253,9 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   bercail bstack status  what is logged in, each model (auto or pinned), each role
   Roles: lead (the bstack agent) and build (bstack-builder) on Claude Opus; judge
   (bstack-judge) and review-pr's reviewer on GPT Astra, which review while the
-  lead decides; background Shep on Claude Fable. Through 2026-12-18 the builder
-  trial builds low-stakes jobs on GPT (bstack-builder-gpt), judged on Fable
-  (bstack-judge-fable). In Pi: /validate,
+  lead decides; background Shep on GPT. Through 2027-01-08 the lead trial runs
+  some low-stakes desks' leads on GPT, and low-stakes jobs build on GPT
+  (bstack-builder-gpt), judged on Fable (bstack-judge-fable). In Pi: /validate,
   /handoff, /bstack-setup, /how, /why, /unslop, /autopilot (a PR to green;
   pushes, never merges), /pr-review (bercail review-pr's read-only decisions
   pass), /statechart.

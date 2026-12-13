@@ -447,8 +447,10 @@ shep_bg() {
   cmd+=("$agent" --prompt "$prompt")
   lead="$(_shep_lead)" || return 1
   [[ -r "$brief" && -r "$(shep_share_dir)/pi/background.ts" ]] || { _shep_err "background profile is missing; run bercail update"; return 1; }
-  # Fable, deploy's fable line, when there is one: waits and watches leave Opus's limit to the desks.
-  model="$(sed -n 's/^fable=//p' "$(dirname "$lead")/models" 2>/dev/null || true)"
+  # Deploy's gpt line, else its fable line: waits and watches run on the ChatGPT plan,
+  # and leave the Claude plan's limit to the desks.
+  model="$(sed -n 's/^gpt=//p' "$(dirname "$lead")/models" 2>/dev/null || true)"
+  [[ -n "$model" ]] || model="$(sed -n 's/^fable=//p' "$(dirname "$lead")/models" 2>/dev/null || true)"
   model="${model/\#/:}"
   [[ -n "$model" ]] || model="$(jq -r 'index("--model") as $i | .[$i + 1]' "$lead")"
   cmd+=(pi --model "$model")

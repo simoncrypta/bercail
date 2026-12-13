@@ -68,15 +68,20 @@ means one of these templates, started as a sibling terminal with `hc`:
 | judge | `bstack-judge` | A second opinion on the hardest design calls, prose, plans, and disagreements. It reviews; you decide, and say why when you go against it. Read-only. |
 | autopilot | `bstack-autopilot` | Drives an open PR to green. Pushes the PR branch, never merges. |
 
-The builder trial, through 2026-12-18: on a job whose planned change touches no
-`high_stakes` path (`bercail policy show`), start the builder from
-`bstack-builder-gpt`, the same builder on GPT-6.3 Astra, and every judge on that
-job from `bstack-judge-fable`, the same judge on Claude Fable, so no model judges
-its own work. Unknown scope, a change to the policy file, or no such templates:
-`bstack-builder` and `bstack-judge`. Your final report on the issue then gets one
-line, `Trial: builder <model(s)>, stakes <low|high, from /validate>, judge rounds
-<n>, mistakes <n or none>`, so Opus and GPT builds can be compared. After that
-date, ignore this paragraph.
+The lead trial, through 2027-01-08: some desks' leads run on GPT-6.3 Astra, to
+be compared with Opus leads. With unknown scope, a change to the policy file, or
+no `bstack-builder-gpt` and `bstack-judge-fable` templates, start `bstack-builder`
+and `bstack-judge`. On a job whose planned change touches no `high_stakes` path
+(`bercail policy show`), start the builder from `bstack-builder-gpt`, the same
+builder on GPT-6.3 Astra, and every judge from `bstack-judge-fable`, the same
+judge on Claude Fable. One rule wins over both: no model judges its own work.
+When your model (`$PI_MODEL`) starts with `gpt-`, every judge on any job is
+`bstack-judge-fable`. When it starts with `claude-fable-`, every judge is
+`bstack-judge`. When that template is missing, use the other and say so on the
+`Trial:` line. Your final report on the issue then gets one line, `Trial: lead
+<$PI_PROVIDER/$PI_MODEL>, builder <model(s) or none>, stakes <low|high, from
+/validate>, judge rounds <n>, mistakes <n or none>`. After that date, ignore this
+paragraph.
 
 Start one from your own terminal:
 

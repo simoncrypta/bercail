@@ -18,10 +18,10 @@ sign-ins that are still missing:
 | Claude (Pro or Max) | `claude auth login` in a terminal. The bridge runs Claude Code on your plan |
 | ChatGPT (Plus or Pro) | `/login openai` inside Pi, choose Sign in with ChatGPT |
 
-Claude does the work: the lead, the builder, Shep and autopilot run on Opus,
-and background Shep on Fable, which has a limit of its own on the same plan.
-ChatGPT runs the judge, a second opinion from another provider, and review-pr's
-reviewer; without it both run on Fable. Run `bercail update` after a new sign-in.
+Claude does the work: the lead, the builder, Shep and autopilot run on Opus.
+ChatGPT runs the judge, a second opinion from another provider, review-pr's
+reviewer, and background Shep; without it all three run on Fable, which has a
+limit of its own on the Claude plan. Run `bercail update` after a new sign-in.
 
 Setup does not ask about models. Each plan you are signed in to gets its newest
 model: the newest Claude Opus and Claude Fable, and the newest GPT Astra (Sol

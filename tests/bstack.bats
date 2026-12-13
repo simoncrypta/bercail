@@ -543,7 +543,7 @@ ASTRA_6_3() { jq -c '.providers.openai.models[] | select(.id == "gpt-6.3-astra")
   grep -q 'build=claude-bridge/claude-opus-5-5#high' "$BATS_TEST_TMPDIR/pi.log" || fail "build stays on Opus: $(cat "$BATS_TEST_TMPDIR/pi.log")"
 }
 
-@test "the builder trial's low-stakes builder runs on gpt-6.3-astra and its judge on Fable; high-stakes roles stay" {
+@test "the lead trial's low-stakes builder runs on gpt-6.3-astra and its judge on Fable; high-stakes roles stay" {
   reset_home
   write_pi_config
   local t p
@@ -558,8 +558,13 @@ ASTRA_6_3() { jq -c '.providers.openai.models[] | select(.id == "gpt-6.3-astra")
     || fail "high-stakes builds stay on Opus: $(cat "$t/bstack-builder.md")"
   grep -q 'BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model openai/gpt-6.3-astra:high ' "$t/bstack-judge.md" \
     || fail "the judge stays on GPT: $(cat "$t/bstack-judge.md")"
-  grep -q 'through 2026-12-18.*bstack-builder-gpt' <(tr '\n' ' ' <"$p/instructions.md") || fail "the lead's rule names the trial's builder"
-  grep -q 'bstack-judge-fable' "$p/instructions.md" || fail "the lead's rule names the trial's judge"
+  local rule
+  rule="$(tr '\n' ' ' <"$p/instructions.md")"
+  [[ "$rule" == *"lead trial, through 2027-01-08"*"touches no \`high_stakes\` path"*bstack-builder-gpt*"every judge from \`bstack-judge-fable\`"* ]] \
+    || fail "the lead's rule: the trial's builder, and Fable judging every low-stakes job"
+  [[ "$rule" == *'One rule wins over both: no model judges its own work'*'starts with `gpt-`, every judge on any job is `bstack-judge-fable`'*'starts with `claude-fable-`, every judge is `bstack-judge`'* ]] \
+    || fail "a GPT lead never gets a GPT judge, nor a Fable lead a Fable judge"
+  [[ "$rule" == *'`Trial: lead <$PI_PROVIDER/$PI_MODEL>, builder '* ]] || fail "the Trial: line names the lead's model"
 
   # The trial is on gpt-6.3-astra: another gpt model, or one on Fable's provider, gets no pair.
   for pin in openai/gpt-6.1-astra claude-bridge/claude-fable-5-2; do

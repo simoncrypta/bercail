@@ -396,14 +396,15 @@ _bstack_deploy_pi() {
   else
     _bstack_remove_ours "$BSTACK_PI_TEMPLATES/bstack-builder-fable.md"
   fi
-  # The builder trial's pair: a build on gpt-6.3-astra gets a judge on Fable, so no
-  # model judges its own work. Both or neither, and only on that model.
+  # The lead trial's pair: a low-stakes build on gpt-6.3-astra, and a judge on Fable
+  # for it and for a lead on GPT, so no model judges its own work. Both or neither,
+  # and only on that model.
   gpt="$(bstack_resolve_model gpt)"
   if [[ "${gpt%%[#:]*}" == */gpt-6.3-astra && "${fable%%[#:]*}" == */claude-fable-* ]]; then
     _bstack_pi_template "$work" bstack-builder-gpt builder "$gpt" bstack-builder \
-      "The builder on GPT, for the builder trial on low-stakes jobs."
+      "The builder on GPT, for low-stakes jobs in the lead trial."
     _bstack_pi_template "$work" bstack-judge-fable judge "$fable" bstack-judge \
-      "The judge on Claude Fable, for a job the GPT builder built."
+      "The judge on Claude Fable, for a low-stakes job or a lead on GPT."
   else
     _bstack_remove_ours "$BSTACK_PI_TEMPLATES/bstack-builder-gpt.md"
     _bstack_remove_ours "$BSTACK_PI_TEMPLATES/bstack-judge-fable.md"
@@ -659,7 +660,7 @@ bstack_status() {
     fi
   done
   model="$(bstack_resolve_model fable)"
-  [[ -z "$model" ]] || log "    ok  fable  $(_bstack_pi_model_id "$model") ($(bstack_model_source fable)): background Shep, the builder trial's judge, and the stand-in for Opus and the judge"
+  [[ -z "$model" ]] || log "    ok  fable  $(_bstack_pi_model_id "$model") ($(bstack_model_source fable)): the lead trial's judge, the stand-in for Opus and the judge, and background Shep without a GPT model"
   log "  roles:"
   for role in "${BSTACK_ROLES[@]}"; do
     model="$(bstack_role_model "$role")"

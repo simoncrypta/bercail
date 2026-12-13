@@ -262,7 +262,7 @@ the tool left no result, so what it did is unknown, and offer to resume the
 desk. When they agree, send it a follow-up: check what the cut step did, then
 go on.
 
-Report each event id once. A report with a `Trial:` line (the builder trial)
+Report each event id once. A report with a `Trial:` line (the lead trial)
 gets its review outcome once the person has reviewed or landed it: `bd comment
 <id> "Trial review: none | changes asked: <what> | not reviewed"`.
 
