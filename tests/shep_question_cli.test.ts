@@ -345,6 +345,7 @@ describe("a merge pick stays fresh across its own steps, and only those", () => 
     });
     expect(ok("push-approval", undefined, [repo, "origin", `${git("rev-parse", "HEAD")}^{commit}:${ref}`])).toEqual({
       approved: "Q2@1",
+      url: remote,
     });
   });
 

@@ -1102,7 +1102,10 @@ test("the extension spends the person's answer on the push it would ask about, t
     if (args[0] === "policy")
       return { code: 0, stdout: JSON.stringify({ repo: "/work", policy: { push: "ask" } }), stderr: "" };
     if (args[2] === "policy-trust") return { code: 0, stdout: JSON.stringify(trust), stderr: "" };
-    const out = answers-- > 0 ? { approved: "Q7@1" } : { approved: null, reason: "Q7@1 already approved a push" };
+    const out =
+      answers-- > 0
+        ? { approved: "Q7@1", url: "/srv/origin.git" }
+        : { approved: null, reason: "Q7@1 already approved a push" };
     return { code: 0, stdout: JSON.stringify(out), stderr: "" };
   });
   // What policy-trust says after the push: the card pinned no policy file, then it did.
@@ -1110,23 +1113,40 @@ test("the extension spends the person's answer on the push it would ask about, t
   const confirm = vi.fn(async () => false);
   guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
   const ctx = { hasUI: true, cwd: "/work", ui: { confirm } };
-  // Pi ends the assistant message, then checks each of its tool calls.
+  // Pi ends the assistant message, then checks each of its tool calls; it runs each input as the guard left it.
+  const inputs: Record<string, { command: string }> = {};
   const bash = async (toolCallId: string, command: string, siblings: string[] = []) => {
     const calls = [toolCallId, ...siblings].map((id) => ({ type: "toolCall", id }));
     await handlers.message_end({ message: { role: "assistant", content: [{ type: "text" }, ...calls] } }, ctx);
-    return handlers.tool_call({ toolName: "bash", toolCallId, input: { command } }, ctx);
+    inputs[toolCallId] = { command };
+    return handlers.tool_call({ toolName: "bash", toolCallId, input: inputs[toolCallId] }, ctx);
   };
   const helper = () => exec.mock.calls.filter(([, args]) => args[0] === "shep").map(([cmd, args]) => [cmd, ...args]);
   try {
     expect(await bash("p1", approvedPush)).toBeUndefined();
     expect(confirm).not.toHaveBeenCalled();
     assertDeepEqual(helper(), [["bercail", "shep", "question", "push-approval", "/work", "origin", approvedSpec]]);
+    // Pi runs the push to the URL the card showed, never the remote Shep named: to a
+    // remote of a fresh name, which only the command's own config turns into that URL.
+    const git = realpathSync(spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim());
+    const name =
+      /push --no-follow-tags --recurse-submodules=check (bercail-push-[0-9a-f]{16}) /.exec(inputs.p1.command)?.[1] ??
+      "none";
+    const pinned =
+      `cd /work && GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=remote.${name}.url GIT_CONFIG_VALUE_0=${name}` +
+      ` GIT_CONFIG_KEY_1=remote.${name}.pushurl GIT_CONFIG_VALUE_1=${name}` +
+      ` GIT_CONFIG_KEY_2=url./srv/origin.git.insteadOf GIT_CONFIG_VALUE_2=${name}` +
+      ` ${git} -C /work push --no-follow-tags --recurse-submodules=check ${name} '${approvedSpec}'`;
+    assertEqual(inputs.p1.command, pinned);
     const shown = (await handlers.tool_result(
       { toolName: "bash", toolCallId: "p1", content: [{ type: "text", text: "out" }], isError: false },
       {},
     )) as { content: { text: string }[] };
     assertEqual(shown.content[0].text.split("\n").length, 1);
-    assertMatch(shown.content[0].text, /^bercail guard warning: Allowed this push without asking: .*Q7@1/);
+    assertEqual(
+      shown.content[0].text,
+      `bercail guard warning: Allowed this push without asking: the person's Decisions answer Q7@1 approves it, once. Say so in your report. It pushes to /srv/origin.git, the URL the card showed, not through origin, so origin's remote-tracking refs do not move: before a cleanup or a release base reads them, check that origin still pushes to that URL, then fetch it.`,
+    );
     assertDeepEqual(exec.mock.calls.at(-1)?.slice(0, 2), ["bercail", ["shep", "question", "policy-trust", "Q7@1"]]);
     const logged = readFileSync(join(dir, "state/bercail/guard-warnings.jsonl"), "utf8").trim().split("\n");
     assertDeepEqual(
@@ -1162,14 +1182,15 @@ test("the extension spends the person's answer on the push it would ask about, t
       ((await bash("p2", approvedPush)) as Decision).reason ?? "",
       new RegExp(`^${plainAsk.replace(/[?^{}]/g, "\\$&")} Shep's session never waits on a confirm`),
     );
-    // Beside another call of its message, or with a GIT_DIR bash would inherit or a
-    // GIT_CONFIG only git config reads, it looks for no answer.
+    // Beside another call of its message, or with a GIT_DIR or GIT_CONFIG_* bash would
+    // inherit or a GIT_CONFIG only git config reads, it looks for no answer.
     exec.mockClear();
     answers = 1;
     await bash("p3", approvedPush, ["p4"]);
     for (const [key, value] of [
       ["GIT_DIR", "/elsewhere/.git"],
       ["GIT_CONFIG", "/dev/null"],
+      ["GIT_CONFIG_COUNT", "1"],
     ]) {
       vi.stubEnv(key, value);
       await bash(`p-${key}`, approvedPush);

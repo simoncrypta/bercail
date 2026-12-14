@@ -360,7 +360,7 @@ export const unsettled = (q: Question) => q.status === "answered" && q.answer?.s
 
 // What the guard asks about: one git push, from dir, of objects named by hash.
 export type PushRequest = { dir: string; remote: string; refspecs: string[] };
-export type PushApproval = { approved: string } | { approved: null; reason: string };
+export type PushApproval = { approved: string; url: string } | { approved: null; reason: string };
 // <hash>^{commit} or <hash>^{tag}, which no ref can shadow, to a full ref (guard.ts hashRefspec).
 const hashRefspec = /^([0-9a-f]{40}|[0-9a-f]{64})\^\{(commit|tag)\}:(refs\/(heads|tags)\/[\w./-]+)$/;
 
@@ -368,7 +368,8 @@ const hashRefspec = /^([0-9a-f]{40}|[0-9a-f]{64})\^\{(commit|tag)\}:(refs\/(head
 // choice, its push not yet claimed, the same repo, remote, URL and refs, one answered
 // commit for every ref (a tag: an annotated tag of it, or it), no config that pushes
 // more, and a live check that is fresh. Its push is then recorded on it, under the
-// ledger's lock, so no other push can use it.
+// ledger's lock, so no other push can use it. With the URL the card showed, which the
+// guard pushes to.
 export async function approvePush(state: string, push: PushRequest): Promise<PushApproval> {
   const refused = (reason: string): PushApproval => ({ approved: null, reason });
   const sent = push.refspecs.map((spec) => hashRefspec.exec(spec));
@@ -422,7 +423,7 @@ export async function approvePush(state: string, push: PushRequest): Promise<Pus
       continue;
     }
     const result = store.claimPush(t, check, { remote: push.remote, refspecs: push.refspecs });
-    if (result.accepted) return { approved: t };
+    if (result.accepted) return { approved: t, url: p.url };
     reasons.push(`${t} ${result.reason}`);
   }
   return refused(reasons.join("; ") || "no answered question in this repo approves a push");

@@ -2092,7 +2092,8 @@ function session(
     if (cmd === "hc") return { stdout: "", stderr: "", ...hc(args) };
     if (args[0] === "policy")
       return { code: 0, stdout: JSON.stringify({ repo: args.at(-1), policy: { push: "ask" } }), stderr: "" };
-    if (args[0] === "shep") return { code: 0, stdout: JSON.stringify({ approved: approve }), stderr: "" };
+    if (args[0] === "shep")
+      return { code: 0, stdout: JSON.stringify({ approved: approve, url: "/srv/app.git" }), stderr: "" };
     return { code: 0, stdout: "{}", stderr: "" };
   });
   const confirm = vi.fn(async () => false);
@@ -2574,11 +2575,17 @@ test.each([
 ])("a push the person's answer approves runs in Shep's session with no handoff: %s", async (_name, spec) => {
   approve = "Q7@1";
   try {
+    // No git variable of Shep's own, which bash would read and the guard's reads drop.
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", undefined);
     const shep = session("shep");
     const head = git("rev-parse", "HEAD");
     git("tag", "-a", "-m", "v9.0.0", "v9.0.0", head);
     const tag = git("rev-parse", "refs/tags/v9.0.0");
     expect(await shep.bash(`git -C ${repo} push origin ${spec(head, tag)}`)).toBeUndefined();
+    // To the URL the card showed, with the refspec as Shep wrote it.
+    expect(shep.ran.command).toMatch(
+      /GIT_CONFIG_KEY_2=url\.\/srv\/app\.git\.insteadOf GIT_CONFIG_VALUE_2=(bercail-push-[0-9a-f]{16}) \S+ -C \S+ push --no-follow-tags --recurse-submodules=check \1 '[0-9a-f]{40}\^\{(commit|tag)\}:refs\//,
+    );
     expect(shep.exec.mock.calls.some(([cmd]) => cmd === "hc")).toBe(false);
     expect(existsSync(asks())).toBe(false);
   } finally {

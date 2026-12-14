@@ -39,9 +39,9 @@ describe("an answer that approves a push", () => {
       spec({ options: ["Push it", "Not yet"], push: { approves: "Push it", remote: "origin", refs: [ref] }, ...extra }),
     );
   // The real guard in Shep's session lets COMMAND run on the answer, with no confirm and no
-  // guard card. bercail's policy asks about every push and release; its shep question is
-  // question-cli.ts, with this ledger; the rest runs.
-  async function expectGuardRuns(command: string) {
+  // guard card, and returns what Pi then runs. bercail's policy asks about every push and
+  // release; its shep question is question-cli.ts, with this ledger; the rest runs.
+  async function expectGuardRuns(command: string): Promise<string> {
     const state = join(dir, "guard-state");
     for (const [key, value] of Object.entries({ HOME: dir, XDG_STATE_HOME: state, BERCAIL_ROLE: "shep" }))
       vi.stubEnv(key, value);
@@ -58,18 +58,25 @@ describe("an answer that approves a push", () => {
     const confirm = vi.fn(async () => false);
     guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
     const ctx = { hasUI: true, cwd: dir, ui: { confirm }, sessionManager: { getSessionId: () => "shep-session" } };
+    const input = { command };
     try {
       await handlers.message_end({ message: { role: "assistant", content: [{ type: "toolCall", id: "c1" }] } }, ctx);
-      expect(await handlers.tool_call({ toolName: "bash", toolCallId: "c1", input: { command } }, ctx)).toBeUndefined();
+      expect(await handlers.tool_call({ toolName: "bash", toolCallId: "c1", input }, ctx)).toBeUndefined();
       expect(confirm).not.toHaveBeenCalled();
       expect(existsSync(join(state, "bercail/guard-asks"))).toBe(false);
       expect(readFileSync(join(state, "bercail/guard-warnings.jsonl"), "utf8")).toContain(
         "Allowed this push without asking: the person's Decisions answer Q1@1 approves it, once.",
       );
+      return input.command;
     } finally {
       vi.unstubAllEnvs();
     }
   }
+  const tip = (gitDir: string) =>
+    spawnSync("git", ["--git-dir", gitDir, "rev-parse", "-q", "--verify", ref], {
+      env,
+      encoding: "utf8",
+    }).stdout.trim();
   beforeEach(() => {
     ref = git("symbolic-ref", "HEAD");
     origin = join(dir, "origin.git");
@@ -125,7 +132,7 @@ describe("an answer that approves a push", () => {
   test("the person's pick of the approving choice approves exactly that push, once", () => {
     ask();
     pick("p1", "Push it");
-    expect(approval([head()])).toEqual({ approved: "Q1@1" });
+    expect(approval([head()])).toEqual({ approved: "Q1@1", url: origin });
     expect(ok("json").questions[0].pushed).toMatchObject({ remote: "origin", refspecs: [head()] });
     // The same answer cannot approve a second push.
     expect(approval([head()])).toEqual({
@@ -215,6 +222,43 @@ describe("an answer that approves a push", () => {
     expect(ok("json").questions[0].pushed).toBeUndefined();
   });
 
+  test("the guard pushes to the URL the card showed, whatever the remote or git config says by the time it runs", async () => {
+    // A file:// URL, which git would also read as the name of a remote.
+    const card = `file://${origin}`;
+    git("remote", "set-url", "origin", card);
+    git("remote", "set-url", "--push", "origin", card);
+    ask();
+    pick("p1", "Push it");
+    const sha = git("rev-parse", "HEAD");
+    const run = await expectGuardRuns(`git -C ${repo} push origin ${head()}`);
+    // After the guard's check, before Pi runs the push, another process points every way
+    // git could read the remote or its URL at another repo.
+    const moved = join(dir, "moved.git");
+    execFileSync("git", ["init", "-q", "--bare", moved], { env });
+    git("remote", "set-url", "origin", moved);
+    git("remote", "set-url", "--push", "origin", moved);
+    git("config", `remote.${card}.url`, moved);
+    git("config", "--add", `url.${moved}.insteadOf`, card);
+    git("config", "--add", `url.${moved}.pushInsteadOf`, card);
+    git("config", "--add", `url.${moved}.insteadOf`, "bercail-push-");
+    git("config", "--add", `url.${moved}.pushInsteadOf`, "bercail-push-");
+    // The name it pushes under is in nothing written before the push runs.
+    expect(readFileSync(join(dir, "guard-state/bercail/guard-warnings.jsonl"), "utf8")).not.toMatch(/bercail-push-/);
+    execFileSync("bash", ["-c", run], { env, stdio: "ignore" });
+    expect(tip(origin)).toBe(sha);
+    expect(tip(moved)).toBe("");
+  });
+
+  test("the guard's push sends the approved ref, though config set after its check would push submodules alone", async () => {
+    ask();
+    pick("p1", "Push it");
+    const sha = git("rev-parse", "HEAD");
+    const run = await expectGuardRuns(`git -C ${repo} push origin ${head()}`);
+    git("config", "push.recurseSubmodules", "only");
+    execFileSync("bash", ["-c", run], { env, stdio: "ignore" });
+    expect(tip(origin)).toBe(sha);
+  });
+
   test("refuses the push from another repo, and while nobody has picked", () => {
     ask();
     expect(approval([head()]).reason).toBe("no answered question in this repo approves a push");
@@ -241,7 +285,7 @@ describe("an answer that approves a push", () => {
       encoding: "utf8",
     }).trim();
     expect(approval([`${sibling}^{commit}:${ref}`]).reason).toMatch(/Q1@1 approves only /);
-    expect(approval([head()])).toEqual({ approved: "Q1@1" });
+    expect(approval([head()])).toEqual({ approved: "Q1@1", url: origin });
   });
 
   test("a push sends one approved commit to every ref, not the answered HEAD to one and its child to another", () => {
@@ -256,7 +300,7 @@ describe("an answer that approves a push", () => {
     git("tag", "-a", "v1.0.0", "-m", "v1.0.0", answered);
     const tag = `${git("rev-parse", "v1.0.0")}^{tag}:refs/tags/v1.0.0`;
     expect(approval([`${child}^{commit}:${ref}`, tag]).reason).toBe(`Q1@1 approves only ${answered}`);
-    expect(approval([head(), tag])).toEqual({ approved: "Q1@1" });
+    expect(approval([head(), tag])).toEqual({ approved: "Q1@1", url: origin });
   });
 
   // bercail-o5kw: Q731 asked from the main checkout, whose master was behind the commit
@@ -281,7 +325,7 @@ describe("an answer that approves a push", () => {
     test("approves the tag of the commit its base names, not the checkout's HEAD", () => {
       expect(ok("json").questions[0].push.commit).toBe(tagged);
       expect(approval([tagOf(behind)]).reason).toBe(`Q1@1 approves only ${tagged}`);
-      expect(approval([tagOf(tagged)])).toEqual({ approved: "Q1@1" });
+      expect(approval([tagOf(tagged)])).toEqual({ approved: "Q1@1", url: origin });
     });
 
     test("lets the guard run that tag push from the checkout, with no card", async () => {
@@ -329,7 +373,7 @@ describe("an answer that approves a push", () => {
     pick("p1", "Push it");
     expect(approval([tag]).reason).toMatch(/approves a push to origin/);
     expect(approval([`${git("rev-parse", "v1.0.0")}^{tag}:${ref}`]).reason).toBe("only a tag ref takes a tag object");
-    expect(approval([head(), tag])).toEqual({ approved: "Q1@1" });
+    expect(approval([head(), tag])).toEqual({ approved: "Q1@1", url: origin });
   });
 
   // bercail-eq46: the guard in Shep's session, with this ledger behind push-approval.
@@ -354,12 +398,11 @@ describe("an answer that approves a push", () => {
     );
     ask({ repo: wt, kind: "action", action: "push" });
     pick("p1", "Push it");
-    const command = `git -C ${wt} push origin ${sha}^{commit}:${ref}`;
-    await expectGuardRuns(command);
+    const run = await expectGuardRuns(`git -C ${wt} push origin ${sha}^{commit}:${ref}`);
     expect(ok("json").questions[0].pushed).toMatchObject({ remote: "origin", refspecs: [`${sha}^{commit}:${ref}`] });
     // Pi runs what the guard let through: the commit reaches origin from the desk's worktree.
-    execFileSync("sh", ["-c", command], { env, stdio: "ignore" });
-    expect(execFileSync("git", ["--git-dir", origin, "rev-parse", ref], { env, encoding: "utf8" }).trim()).toBe(sha);
+    execFileSync("bash", ["-c", run], { env, stdio: "ignore" });
+    expect(tip(origin)).toBe(sha);
   });
 });
 

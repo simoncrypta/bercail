@@ -309,8 +309,9 @@ const tooManyCwds =
   "The guard lost track of the folder (more cds than it follows), so it cannot place a relative path. Write the target as an absolute path.";
 const lostCwd =
   "The guard lost track of the folder after a cd it could not follow, so it checked a relative write target by its name only.";
-const pushApproved = (token: string) =>
-  `Allowed this push without asking: the person's Decisions answer ${token} approves it, once. Say so in your report.`;
+// Never the name it pushes under: the warning is logged before the push runs.
+const pushApproved = (token: string, remote: string, url: string) =>
+  `Allowed this push without asking: the person's Decisions answer ${token} approves it, once. Say so in your report. It pushes to ${url}, the URL the card showed, not through ${remote}, so ${remote}'s remote-tracking refs do not move: before a cleanup or a release base reads them, check that ${remote} still pushes to that URL, then fetch it.`;
 const pushApprovalCommand =
   "Which Decisions answer approves a push is the guard's to check and spend. Push, and the guard checks.";
 const guardAskCommand =
@@ -4781,18 +4782,24 @@ async function entireReadOnly(
 }
 
 // The person's Decisions answer that approves this push, spent on it (bercail shep
-// question push-approval claims it under the ledger's lock), or undefined: then it asks.
+// question push-approval claims it under the ledger's lock), and the push URL its card
+// showed; or undefined: then it asks.
 async function pushApproval(
   pi: ExtensionAPI,
   push: PushRequest,
   signal: AbortSignal | undefined,
-): Promise<string | undefined> {
+): Promise<{ token: string; url: string } | undefined> {
   const args = ["shep", "question", "push-approval", push.dir, push.remote, ...push.refspecs];
   try {
     const result = await pi.exec(process.env.BERCAIL_BIN || "bercail", args, { timeout: 30000, signal });
-    const approved = (JSON.parse(result.stdout) as { approved?: unknown }).approved;
-    return result.code === 0 && typeof approved === "string" && /^Q[1-9]\d*@[1-9]\d*$/.test(approved)
-      ? approved
+    const { approved, url } = JSON.parse(result.stdout) as { approved?: unknown; url?: unknown };
+    // A URL with a space or a newline is none: it goes in a config key.
+    return result.code === 0 &&
+      typeof approved === "string" &&
+      /^Q[1-9]\d*@[1-9]\d*$/.test(approved) &&
+      typeof url === "string" &&
+      /^\S+$/.test(url)
+      ? { token: approved, url }
       : undefined;
   } catch {
     return undefined;
@@ -6239,12 +6246,9 @@ async function optedIn(
   if (typeof op === "string" || !mayRunOp(op)) return undefined;
   const beside = await notBeside();
   if (beside) return { missed: beside };
-  // Before any read: a PATH the reads and bash would search differently.
-  if (!absolutePath()) return { missed: "Shep's PATH has a folder that is not absolute" };
-  const git = Object.keys(process.env).find(
-    (key) => gitPlace.test(key) || gitConfigVar.test(key) || key.startsWith("GIT_ALTERNATE"),
-  );
-  if (git) return { missed: `Shep's environment sets ${git}, which bash would read and the guard's reads drop` };
+  // Before any read.
+  const differs = bashDiffers();
+  if (differs) return { missed: differs };
   let facts: GuardFacts;
   try {
     facts = await pinOperation(op);
@@ -6255,13 +6259,30 @@ async function optedIn(
   const verdict = await withoutCard(facts);
   if (!verdict.run) return { missed: verdict.why };
   const { argv, cwd } = runOf(facts);
-  // The program by its real path, as the guard's reads found it on PATH: bash's own lookup
-  // could find another.
   const program = executable(argv[0]);
   if (!program) return { missed: `the guard found no ${argv[0]} to run on Shep's PATH` };
-  const run = `cd ${shellWord(cwd)} && GIT_TERMINAL_PROMPT=0 ${argvText([program, ...argv.slice(1)])}`;
+  const run = pinnedCommand(program, argv.slice(1), cwd);
   return { command: run, why: `${verdict.why} It runs as: ${run}` };
 }
+
+// Why bash would not run a pinned argv as the guard read it: a PATH it would search
+// differently, or a git variable in Shep's environment that the guard's reads drop
+// (cleanEnv), so bash would read another repo or config. Undefined when it would.
+function bashDiffers(): string | undefined {
+  if (!absolutePath()) return "Shep's PATH has a folder that is not absolute";
+  const git = Object.keys(process.env).find(
+    (key) => gitPlace.test(key) || gitConfigVar.test(key) || key.startsWith("GIT_ALTERNATE"),
+  );
+  if (git) return `Shep's environment sets ${git}, which bash would read and the guard's reads drop`;
+  return undefined;
+}
+
+// What bash runs for a pinned argv, in its folder, with env (NAME=value): the program by
+// the real path the guard found it at (executable), since bash's own lookup could find another.
+const pinnedCommand = (program: string, args: string[], cwd: string, env: string[] = []) => {
+  const set = ["GIT_TERMINAL_PROMPT=0", ...env].map((word) => word.replace(/=(.*)$/s, (_, v) => `=${shellWord(v)}`));
+  return `cd ${shellWord(cwd)} && ${set.join(" ")} ${argvText([program, ...args])}`;
+};
 
 // An operation shep_may_run could name, read from Shep's words: a cleanup, a trail job's
 // merge, or an entire trail link of any shape (withoutCard says which shape it takes).
@@ -7070,12 +7091,38 @@ export default function (pi: ExtensionAPI) {
     const earlier = message && gitStepOf.get(message);
     if (earlier && gitSteps.length && decision.action !== "block") decision = block(gitBeside(gitSteps[0], earlier));
     // A push it would ask about that the person's Decisions answer approves: the answer
-    // is spent on it, and it runs with a warning naming the answer. None: it asks.
+    // is spent on it, and Pi runs the pinned push in place of Shep's words, to the URL
+    // the card showed. It pushes to a remote of a fresh name, which one insteadOf rule of
+    // the command's own turns into that URL. git rewrites a URL once, so an edit to the
+    // remote, a url.* rule or a remote named as the URL cannot move it; only config that
+    // knows the name could, and the guard neither logs nor warns with it. It runs with a
+    // warning naming the answer. None, or bash would not run it as pinned: it asks.
     if (decision.action === "ask" && decision.push) {
-      const token = await pushApproval(pi, decision.push, ctx.signal);
-      if (token) {
-        decision = { action: "allow", warnings: [...(decision.warnings ?? []), pushApproved(token)] };
-        pushed.set(event.toolCallId, token);
+      const push = decision.push;
+      const git = bashDiffers() ? undefined : executable("git");
+      const approved = git && (await pushApproval(pi, push, ctx.signal));
+      if (git && approved) {
+        const name = `bercail-push-${randomBytes(8).toString("hex")}`;
+        const config = [
+          [`remote.${name}.url`, name],
+          [`remote.${name}.pushurl`, name],
+          [`url.${approved.url}.insteadOf`, name],
+        ];
+        const env = [
+          `GIT_CONFIG_COUNT=${config.length}`,
+          ...config.flatMap(([key, value], i) => [`GIT_CONFIG_KEY_${i}=${key}`, `GIT_CONFIG_VALUE_${i}=${value}`]),
+        ];
+        // check, whatever config says: it never pushes a submodule, and refuses a commit
+        // whose submodules' commits are on no remote.
+        const flags = ["--no-follow-tags", "--recurse-submodules=check"];
+        const args = ["-C", push.dir, "push", ...flags, name, ...push.refspecs];
+        const run = pinnedCommand(git, args, push.dir, env);
+        (event.input as { command: string }).command = run;
+        decision = {
+          action: "allow",
+          warnings: [...(decision.warnings ?? []), pushApproved(approved.token, push.remote, approved.url)],
+        };
+        pushed.set(event.toolCallId, approved.token);
       }
     }
     const shown = command ?? (knowsTool(event.toolName) ? (input.path ?? "") : callText(event.toolName, input));
