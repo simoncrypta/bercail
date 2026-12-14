@@ -5270,19 +5270,34 @@ async function pinTrail(read: Read, dir: string, trail: string | null, job?: str
   const worktrees = await read("git", ["-C", here, "worktree", "list", "--porcelain"], here);
   const checkout = realpathSync(worktrees.split("\n")[0].slice("worktree ".length));
   const args = ["trail", "show", ...(trail ? [trail] : []), "--json"];
+  let out: string | undefined;
+  // What entire showed rides on the reasons below that it gives no pin, for the worker's log
+  // (bercail-6kii); never in the message, which goes on cards and events.
+  const unpinned = (error: Error): never => {
+    throw Object.assign(error, out === undefined ? {} : { shown: out });
+  };
   let shown;
   try {
     // A job merge runs in the main checkout, so it is read there: what entire shows is what runs.
-    shown = JSON.parse(await read(process.env.ENTIRE_BIN || "entire", args, job ? checkout : here));
+    out = await read(process.env.ENTIRE_BIN || "entire", args, job ? checkout : here);
+    shown = JSON.parse(out);
   } catch (error) {
-    fail(`entire trail show failed: ${(error as Error).message} (trails need the network and Entire's login)`);
+    // JSON.parse's message quotes the output.
+    const why = error instanceof SyntaxError ? "its output is not JSON" : (error as Error).message;
+    unpinned(new Error(`entire trail show failed: ${why} (trails need the network and Entire's login)`));
   }
   const changes = Array.isArray(shown?.changes) ? shown.changes : [];
   // A project trail's one open change; through a change or the branch, that change.
   const named = trail === null || trail.includes("/");
   const open = changes.filter((c: { status?: unknown }) => c?.status === "open");
   const change = named ? changes.find((c: { current?: unknown }) => c?.current === true) : open[0];
-  if (!named && open.length !== 1) fail(`the trail has ${open.length} open changes; name one as <repo>/<number>`);
+  if (!named && open.length !== 1)
+    unpinned(new Error(`the trail has ${open.length} open changes; name one as <repo>/<number>`));
+  // Entire gives an open change null mergeability while it has no snapshot or could not read
+  // one (entire agent-help trail show): unknown, which is no reason the card's head moved. A
+  // change or base that moved too shows once Entire reads it again; until then nothing runs.
+  if (change?.status === "open" && change.mergeability == null)
+    unpinned(new Unchecked("the change's head: entire trail show gives no merge state for it now"));
   const head = change?.mergeability?.head_sha;
   if (
     typeof shown?.id !== "string" ||
@@ -5296,7 +5311,7 @@ async function pinTrail(read: Read, dir: string, trail: string | null, job?: str
     typeof change.base !== "string" ||
     !change.base
   )
-    fail("entire trail show names no one open change with a head and a base");
+    unpinned(new Error("entire trail show names no one open change with a head and a base"));
   const target = `${change.repository}/${change.number}`;
   // A job checks its own base when it runs. A bare merge needs that check on every pin, including after Allow.
   if (job && `trail:${shown.number}` !== job) fail(`${target} is not a change of ${job}`);

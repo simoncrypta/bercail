@@ -145,14 +145,21 @@ function brief(ticket: GuardTicket, cls: GuardDefault): string {
 
 // The facts the operation pins to now, and what changed, or why it no longer pins. A read
 // of the remote or of a job's issue that fails is tried again, a poll apart; still failing,
-// it is unchecked: the worker could not tell, which is no change.
-async function changed(op: GuardOp, was: GuardFacts, tries = 3): Promise<{ moved: string[]; unchecked?: string }> {
+// it is unchecked: the worker could not tell, which is no change. shown: what entire showed
+// that gave no pin.
+async function changed(
+  op: GuardOp,
+  was: GuardFacts,
+  tries = 3,
+): Promise<{ moved: string[]; unchecked?: string; shown?: string }> {
   for (let tried = 1; ; tried++) {
     try {
       return { moved: changedFacts(was, await pinOperation(op)) };
     } catch (error) {
-      if (!(error instanceof Unchecked)) return { moved: [`no longer pins: ${(error as Error).message}`] };
-      if (tried >= tries) return { moved: [], unchecked: `could not check ${error.message}` };
+      const { shown } = error as { shown?: string };
+      const kept = shown === undefined ? {} : { shown };
+      if (!(error instanceof Unchecked)) return { moved: [`no longer pins: ${(error as Error).message}`], ...kept };
+      if (tried >= tries) return { moved: [], unchecked: `could not check ${error.message}`, ...kept };
       await sleep(poll());
     }
   }
@@ -259,6 +266,13 @@ async function ask(id: string) {
 async function handle(ticket: GuardTicket) {
   const id = ticket.id;
   const worker = `guard-ask-${id}`;
+  // What entire showed that gave no pin goes in the ticket's log, which its event names.
+  const keep = (shown?: string) => {
+    if (shown === undefined) return {};
+    const log = join(guardAsks(), `${id}.log`);
+    writeFileSync(log, `entire trail show gave this, which did not pin:\n${shown}\n`, { mode: 0o600, flag: "a" });
+    return { log };
+  };
   // Whether nobody answering counts as an Allow: read before the card goes up, so the card
   // says it. A card going up with less than most of its hour left waits for the person.
   const read = await guardDefault(ticket.facts);
@@ -347,10 +361,10 @@ async function handle(ticket: GuardTicket) {
     }
     seenAt = now;
     // A card it could not check stays up: the next poll checks again, and so does the run.
-    const { moved } = await changed(ticket.op, ticket.facts);
+    const { moved, shown } = await changed(ticket.op, ticket.facts);
     if (moved.length) {
       if (withdraw(`changed since it was asked: ${moved.join(", ")}`))
-        return report(ticket, "changed", { why: moved.join(", ") });
+        return report(ticket, "changed", { why: moved.join(", "), ...keep(shown) });
       continue;
     }
     await sleep(poll());
@@ -369,9 +383,10 @@ async function handle(ticket: GuardTicket) {
   const again = guardOperation(ticket.command, ticket.cwd, process.env.HOME);
   if (typeof again === "string" || JSON.stringify(again) !== JSON.stringify(ticket.op))
     return report(ticket, "changed", { why: "the command no longer reads as the same operation", ...defaulted });
-  const { moved, unchecked } = await changed(ticket.op, ticket.facts);
-  if (moved.length) return report(ticket, "changed", { why: moved.join(", "), ...defaulted });
-  if (unchecked) return report(ticket, "failed", { why: `${unchecked}, so it ran nothing`, ...defaulted });
+  const { moved, unchecked, shown } = await changed(ticket.op, ticket.facts);
+  if (moved.length) return report(ticket, "changed", { why: moved.join(", "), ...keep(shown), ...defaulted });
+  if (unchecked)
+    return report(ticket, "failed", { why: `${unchecked}, so it ran nothing`, ...keep(shown), ...defaulted });
   // A default runs only while it still reads as the card said, right before the run, and
   // soon after its deadline.
   if (defaulted.defaulted) {

@@ -519,6 +519,62 @@ SH
   grep -qx "bercail cleanup $WT" "$LOG" || fail "argv: $(cat "$LOG")"
 }
 
+# bercail-6kii: trail 108's card was withdrawn as moved, its worker's log empty, while entire
+# still showed its one open change at the pinned head.
+@test "a trail job merge card stays up while entire shows its change with no merge state, runs nothing while it has none at the run, and logs what entire showed" {
+  trail_change
+  printf '#!/bin/sh\n[ "$1 $2" = "job merge" ] || exec "%s" "$@"\nprintf "job %%s|%%s\\n" "$PWD" "$*" >>"$LOG"\n' "$ROOT/bin/bercail" \
+    >"$BATS_TEST_TMPDIR/bin/bercail-job"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-job"
+  export BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-job"
+  shown="$BATS_TEST_TMPDIR/trail.json"
+  pinned="$(cat "$shown")"
+  shows() { grep -c '|trail show' "$LOG"; }
+  # What entire shows next, swapped in whole: the worker polls it.
+  show() { jq "$1" <<<"$pinned" >"$shown.tmp" && mv -f "$shown.tmp" "$shown"; }
+
+  id="$(ticket "bercail job merge trail:41 --repo $REPO")"
+  worker "$id"
+  token="$(card "$id")"
+  # Entire has no merge state for the change for a few polls: the card stays up.
+  show '.changes[0].mergeability = null'
+  from="$(shows)"
+  for _ in $(seq 100); do [[ "$(shows)" -ge $((from + 3)) ]] && break; sleep 0.1; done
+  [[ "$(shows)" -ge $((from + 3)) && ! -e "$INBOX/guard-$id.json" ]] \
+    || fail "dropped while entire had no merge state: $(cat "$INBOX/guard-$id.json" 2>/dev/null)"
+  show .
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .target == "repo/7"' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  grep -qx "job $REPO|job merge trail:41 --change repo/7 --repo $REPO" "$LOG" || fail "argv: $(cat "$LOG")"
+
+  # None from the Allow on: its run could not check, runs nothing, and logs what entire showed.
+  : >"$LOG"
+  id="$(ticket "bercail job merge trail:41 --repo $REPO")"
+  worker "$id"
+  token="$(card "$id")"
+  kill -STOP "${WORKERS[-1]}"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  show '.changes[0].mergeability = null'
+  kill -CONT "${WORKERS[-1]}"
+  ev="$(event "$id")"
+  jq -e --arg log "$ASKS/$id.log" '.outcome == "failed" and .log == $log
+    and (.why | test("could not check the change.s head: .*so it ran nothing"))' <<<"$ev" >/dev/null || fail "event: $ev"
+  grep -qF '"mergeability": null' "$ASKS/$id.log" || fail "log: $(cat "$ASKS/$id.log")"
+  ! grep -q '^job ' "$LOG" || fail "ran: $(cat "$LOG")"
+
+  # Merged since: the card is withdrawn, and its log holds what entire showed.
+  show .
+  id="$(ticket "bercail job merge trail:41 --repo $REPO")"
+  worker "$id"
+  card "$id" >/dev/null
+  show '.changes[0].status = "merged" | .changes[0].mergeability = null'
+  ev="$(event "$id")"
+  jq -e --arg log "$ASKS/$id.log" '.outcome == "changed" and .log == $log
+    and (.why | test("no longer pins: the trail has 0 open changes"))' <<<"$ev" >/dev/null || fail "event: $ev"
+  grep -qF '"status": "merged"' "$ASKS/$id.log" || fail "log: $(cat "$ASKS/$id.log")"
+}
+
 # bercail-5gli: Entire merges a trail with every trail beneath it in its stack.
 @test "a trail merge's card names each trail beneath it in its stack and waits for you, and one that came beneath since runs nothing" {
   reversible

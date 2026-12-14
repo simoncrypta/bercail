@@ -47,8 +47,8 @@ const op = (command: string, cwd = "/nowhere") => {
 };
 const pin = (command: string, cwd?: string) => pinOperation(op(command, cwd));
 // The trail entire trail show prints: changes with their state, repo, branch, head and base.
-const trail = (changes: Record<string, unknown>[]) =>
-  writeFileSync(join(dir, "trail.json"), JSON.stringify({ id: "01TRAIL", number: 41, changes }));
+const trail = (changes: Record<string, unknown>[], extra: Record<string, unknown> = {}) =>
+  writeFileSync(join(dir, "trail.json"), JSON.stringify({ id: "01TRAIL", number: 41, ...extra, changes }));
 const change = (number: number, extra: Record<string, unknown> = {}) => ({
   repository: "app",
   repositoryId: "01REPO",
@@ -1169,6 +1169,46 @@ test("a trail job merge pins its trail's change as a trail merge does, and its w
   await expect(pin(`bercail job merge trail:41 --repo ${repo}`)).rejects.toThrow(/2 open changes; name one/);
 });
 
+// bercail-6kii: trail 108's card was withdrawn as moved while entire still showed its one
+// open change at the pinned head. Entire 0.13.5 shows assignees, and an open change's
+// mergeability is null while it has no snapshot or could not read one.
+test("a trail merge whose open change entire shows with no merge state is unchecked, not moved, and carries what entire showed", async () => {
+  const assigned = { status: "open", assignees: ["ulid:01KX97HZFKM3P3CM6PGV109DN9"] };
+  const shown = () => readFileSync(join(dir, "trail.json"), "utf8");
+  const merge = op(`bercail job merge trail:41 --repo ${repo}`);
+  trail([change(7)], assigned);
+  const was = await pinOperation(merge);
+  expect(was).toMatchObject({ change: "app/7", head: git("rev-parse", "feature"), job: "trail:41" });
+
+  trail([change(7, { mergeability: null })], assigned);
+  const read = pinOperation(merge);
+  await expect(read).rejects.toThrow(Unchecked);
+  await expect(read).rejects.toMatchObject({
+    message: "the change's head: entire trail show gives no merge state for it now",
+    shown: shown(),
+  });
+  // Through the change, as a bare merge names it, the same.
+  trail([change(7, { current: true, mergeability: null })], assigned);
+  await expect(pinOperation(op(`cd ${repo} && entire trail merge app/7`))).rejects.toThrow(Unchecked);
+  // A merged change has none either, and that one moved.
+  trail([change(7, { status: "merged", mergeability: null })], assigned);
+  const merged = pinOperation(merge);
+  await expect(merged).rejects.not.toThrow(Unchecked);
+  await expect(merged).rejects.toMatchObject({
+    message: "the trail has 0 open changes; name one as <repo>/<number>",
+    shown: shown(),
+  });
+  // Output that is not JSON goes with the error, never in its message.
+  writeFileSync(join(dir, "trail.json"), "Please log in to Entire");
+  const garbled = pinOperation(merge);
+  await expect(garbled).rejects.toMatchObject({
+    message: "entire trail show failed: its output is not JSON (trails need the network and Entire's login)",
+    shown: "Please log in to Entire",
+  });
+  trail([change(7)], assigned);
+  expect(changedFacts(was, await pinOperation(merge))).toStrictEqual([]);
+});
+
 test("a bare trail merge refuses a change behind its base on origin until its branch catches up", async () => {
   publishBranches();
   trail([change(7)]);
@@ -1692,14 +1732,6 @@ test.each([
       return `cd ${repo} && entire trail merge 41`;
     },
     /2 open changes; name one/,
-  ],
-  [
-    "a change with no head yet",
-    async () => {
-      trail([change(7, { current: true, mergeability: null })]);
-      return `cd ${repo} && entire trail merge app/7`;
-    },
-    /no one open change/,
   ],
   [
     "a trail entire cannot show",
