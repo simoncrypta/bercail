@@ -294,16 +294,23 @@ fetch_release_tree() {
   mv "$tmp" "$BERCAIL_RELEASE_DIR"
 }
 
+# Whether the clone at $1 has changes a deploy would copy. Untracked files deploy
+# too, whatever status.showUntrackedFiles says; a status that fails counts.
+clone_has_changes() {
+  local status
+  status="$(git -C "$1" status --porcelain --untracked-files=normal 2>&1)" || return 0
+  [[ -n "$status" ]]
+}
+
 # A client's update copies its clone as it sits, so a clone left behind would
 # redeploy old files and report success. Go on only from a clean clone at the
 # release upstream names: the tag BERCAIL_REF, else the latest. BERCAIL_REF=HEAD
-# takes the clone as it sits.
+# takes the clone as it sits. A clean clone behind it is checked out there when
+# the person at the terminal says yes.
 check_client_clone() {
-  local src="$1" ref="${BERCAIL_REF:-}" at status q changes=""
+  local src="$1" ref="${BERCAIL_REF:-}" at q changes="" want reply=""
   at="$(git -C "$src" describe --tags --always 2>/dev/null)"
-  # Untracked files deploy too, whatever status.showUntrackedFiles says.
-  status="$(git -C "$src" status --porcelain --untracked-files=normal 2>&1)" || status=failed
-  [[ -z "$status" ]] || changes=1
+  clone_has_changes "$src" && changes=1
   printf -v q '%q' "$src"
   if [[ "$ref" == HEAD ]]; then
     warn "deploying $src as it sits ($at${changes:+, with changes}): a dev build, not a release"
@@ -318,11 +325,28 @@ check_client_clone() {
     warn "cannot fetch the tag $ref from $BERCAIL_UPSTREAM into $src; nothing was updated. Retry, or deploy the clone as it sits with BERCAIL_REF=HEAD"
     return 1
   fi
-  if [[ "$(git -C "$src" rev-parse HEAD)" != "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" ]]; then
-    warn "$src is at $at, not bercail $ref; nothing was updated. Check out the release, then update again:
+  want="$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')"
+  if [[ "$(git -C "$src" rev-parse HEAD)" != "$want" ]]; then
+    # Not confirm: with no terminal it reads stdin, and no terminal means no.
+    if [[ -z "$changes" && "${BERCAIL_NO_PROMPT:-0}" != 1 ]] && { : </dev/tty; } 2>/dev/null; then
+      printf '%s is at %s, not bercail %s. Check out %s there (detached HEAD) and update? [y/N] ' \
+        "$src" "$at" "$ref" "$ref" >/dev/tty
+      read -r reply </dev/tty || reply=""
+    fi
+    if [[ ! "$reply" =~ ^[Yy]$ ]]; then
+      warn "$src is at $at, not bercail $ref; nothing was updated. Check out the release, then update again:
   git -C $q fetch --no-tags $BERCAIL_UPSTREAM refs/tags/$ref && git -C $q switch --detach FETCH_HEAD
 or deploy the clone as it sits with BERCAIL_REF=HEAD bercail update"
-    return 1
+      return 1
+    fi
+    # An ignored file the release tracks stays the person's: git keeps it and stops.
+    if ! git -C "$src" switch --quiet --detach --no-overwrite-ignore "$want" \
+      || [[ "$(git -C "$src" rev-parse HEAD)" != "$want" ]]; then
+      warn "could not check out $ref in $src; nothing was updated. See where it is with git -C $q status"
+      return 1
+    fi
+    # An edit made while the question waited came along with the switch.
+    clone_has_changes "$src" && changes=1
   fi
   if [[ -n "$changes" ]]; then
     warn "$src is on $ref but has changes (git -C $q status); nothing was updated. Commit or stash them, or deploy the clone as it sits with BERCAIL_REF=HEAD bercail update"

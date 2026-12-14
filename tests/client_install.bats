@@ -98,14 +98,32 @@ EOF
   printf '# not redeployed\n' >>"$HOME/.local/share/bercail/lib/common.sh"
 }
 
-# Upstream cuts release $1, a commit past the one the clone sits on.
+# Upstream cuts release $1, a commit past the one the clone sits on; with $2,
+# that commit adds the file $2.
 upstream_release() {
   local work="$BATS_TEST_TMPDIR/up-work"
   git clone -q "$UP" "$work"
+  [[ -z "${2:-}" ]] || { printf 'release\n' >"$work/$2" && git -C "$work" add "$2"; }
   git -C "$work" commit -q --allow-empty -m "release: $1"
   git -C "$work" tag "$1"
   git -C "$work" push -q origin HEAD:master "$1"
   printf '%s\n' "$1" >"$BATS_TEST_TMPDIR/latest"
+}
+
+# Run CMD... with no controlling terminal, as the post-update hook or CI does:
+# update's question reads /dev/tty, so from a desk's pane it would wait there.
+no_tty() {
+  need setsid
+  setsid -w "$@" </dev/null
+}
+
+# bercail update from a terminal where the person types $1 at any question.
+# Sets $out and $status.
+update_typing() {
+  need script
+  status=0
+  out="$(printf '%s\n' "$1" | SHELL=/bin/bash timeout 60 script -qec "$(printf '%q ' "$HOME/.local/bin/bercail" update)" /dev/null 2>&1)" || status=$?
+  out="${out//$'\r'/}"
 }
 
 redeployed() {
@@ -169,9 +187,10 @@ expect_client_only() {
 @test "update on a client refuses a clone behind the latest release, and names the checkout" {
   clone_install
   upstream_release v99.0.0
-  run "$HOME/.local/bin/bercail" update
-  [[ "$status" -ne 0 ]] || fail "updated a stale clone: $output"
+  run no_tty "$HOME/.local/bin/bercail" update
+  [[ "$status" -eq 1 ]] || fail "updated a stale clone: $output"
   ! redeployed || fail "redeployed the stale clone: $output"
+  ! grep -qE '\[y/N\]|/dev/tty' <<<"$output" || fail "reached for a terminal it has not got: $output"
   grep -q "$CLONE is at v$VERSION, not bercail v99.0.0" <<<"$output" || fail "no reason: $output"
   grep -qF "git -C $CLONE fetch --no-tags https://github.com/simoncrypta/bercail refs/tags/v99.0.0 && git -C $CLONE switch --detach FETCH_HEAD" <<<"$output" \
     || fail "no checkout command: $output"
@@ -181,8 +200,8 @@ expect_client_only() {
   CLONE="$HOME/Work/my bercail"
   clone_install
   upstream_release v99.0.0
-  run "$HOME/.local/bin/bercail" update
-  [[ "$status" -ne 0 ]] || fail "updated a stale clone: $output"
+  run no_tty "$HOME/.local/bin/bercail" update
+  [[ "$status" -eq 1 ]] || fail "updated a stale clone: $output"
   checkout="$(sed -n 's/^  \(git -C .*\)$/\1/p' <<<"$output")"
   [[ -n "$checkout" ]] || fail "no checkout command: $output"
   eval "$checkout" || fail "the printed command failed: $checkout"
@@ -195,9 +214,91 @@ expect_client_only() {
   upstream_release v99.0.0
   git -C "$CLONE" commit -q --allow-empty -m "not the release"
   git -C "$CLONE" tag v99.0.0
-  run "$HOME/.local/bin/bercail" update
-  [[ "$status" -ne 0 ]] || fail "took the local tag: $output"
+  run no_tty "$HOME/.local/bin/bercail" update
+  [[ "$status" -eq 1 ]] || fail "took the local tag: $output"
   ! redeployed || fail "redeployed: $output"
+}
+
+@test "update on a client, asked on a terminal, checks out the latest release in a clean clone and deploys it" {
+  clone_install
+  upstream_release v99.0.0
+  update_typing y
+  [[ "$status" -eq 0 ]] || fail "update: $out"
+  grep -qF "$CLONE is at v$VERSION, not bercail v99.0.0. Check out v99.0.0 there (detached HEAD) and update? [y/N]" <<<"$out" \
+    || fail "no question: $out"
+  [[ "$(git -C "$CLONE" rev-parse HEAD)" == "$(git -C "$UP" rev-parse 'v99.0.0^{commit}')" ]] \
+    || fail "clone not on v99.0.0: $(git -C "$CLONE" log --oneline -1)"
+  ! git -C "$CLONE" symbolic-ref -q HEAD >/dev/null || fail "moved a branch: $(git -C "$CLONE" symbolic-ref HEAD)"
+  redeployed || fail "did not redeploy: $out"
+}
+
+@test "update on a client, answered no on a terminal, leaves a stale clone where it is and deploys nothing" {
+  clone_install
+  upstream_release v99.0.0
+  before="$(git -C "$CLONE" rev-parse HEAD)"
+  update_typing n
+  [[ "$status" -eq 1 ]] || fail "updated after no: $out"
+  grep -qF '[y/N]' <<<"$out" || fail "never asked: $out"
+  grep -qF "git -C $CLONE fetch --no-tags https://github.com/simoncrypta/bercail refs/tags/v99.0.0" <<<"$out" \
+    || fail "no checkout command: $out"
+  [[ "$(git -C "$CLONE" rev-parse HEAD)" == "$before" ]] || fail "moved the clone after no"
+  ! redeployed || fail "redeployed: $out"
+}
+
+@test "update on a client does not ask, even on a terminal, under BERCAIL_NO_PROMPT or with changes in the clone" {
+  clone_install
+  upstream_release v99.0.0
+  before="$(git -C "$CLONE" rev-parse HEAD)"
+  BERCAIL_NO_PROMPT=1 update_typing y
+  [[ "$status" -eq 1 ]] || fail "updated under BERCAIL_NO_PROMPT: $out"
+  ! grep -qF '[y/N]' <<<"$out" || fail "asked under BERCAIL_NO_PROMPT: $out"
+  printf 'local\n' >"$CLONE/untracked.txt"
+  update_typing y
+  [[ "$status" -eq 1 ]] || fail "updated a changed clone: $out"
+  ! grep -qF '[y/N]' <<<"$out" || fail "asked about a changed clone: $out"
+  [[ "$(git -C "$CLONE" rev-parse HEAD)" == "$before" ]] || fail "moved the clone"
+  ! redeployed || fail "redeployed: $out"
+}
+
+@test "update on a client, answered yes, checks out its own clone, not the repo GIT_DIR names" {
+  clone_install
+  git clone -q "$UP" "$HOME/other"
+  other="$(git -C "$HOME/other" rev-parse HEAD)"
+  upstream_release v99.0.0
+  GIT_DIR="$HOME/other/.git" GIT_WORK_TREE="$HOME/other" update_typing y
+  [[ "$status" -eq 0 ]] || fail "update: $out"
+  [[ "$(git -C "$HOME/other" rev-parse HEAD)" == "$other" ]] || fail "checked out the other repo"
+  git -C "$HOME/other" symbolic-ref -q HEAD >/dev/null || fail "detached the other repo"
+  [[ "$(git -C "$CLONE" rev-parse HEAD)" == "$(git -C "$UP" rev-parse 'v99.0.0^{commit}')" ]] \
+    || fail "clone not on v99.0.0: $(git -C "$CLONE" log --oneline -1)"
+  redeployed || fail "did not redeploy: $out"
+}
+
+@test "update on a client, answered yes, keeps an ignored file the release would overwrite, and deploys nothing" {
+  clone_install
+  upstream_release v99.0.0 local.conf
+  printf 'local.conf\n' >>"$CLONE/.git/info/exclude"
+  printf 'mine\n' >"$CLONE/local.conf"
+  before="$(git -C "$CLONE" rev-parse HEAD)"
+  update_typing y
+  [[ "$status" -eq 1 ]] || fail "went on: $out"
+  [[ "$(cat "$CLONE/local.conf")" == mine ]] || fail "overwrote the ignored file: $(cat "$CLONE/local.conf")"
+  [[ "$(git -C "$CLONE" rev-parse HEAD)" == "$before" ]] || fail "moved the clone"
+  grep -qF "could not check out v99.0.0 in $CLONE; nothing was updated" <<<"$out" || fail "no reason: $out"
+  ! grep -qF 'switch --detach FETCH_HEAD' <<<"$out" || fail "offered a checkout that overwrites it: $out"
+  ! redeployed || fail "redeployed: $out"
+}
+
+@test "update on a client, answered yes, refuses a clone that has changes once it is checked out" {
+  clone_install
+  upstream_release v99.0.0
+  # Stands in for an edit made while the question waited: one the switch carries along.
+  printf '#!/bin/sh\nprintf "late\\n" >late.txt\n' >"$CLONE/.git/hooks/post-checkout"
+  chmod +x "$CLONE/.git/hooks/post-checkout"
+  update_typing y
+  [[ "$status" -eq 1 ]] || fail "deployed a changed clone: $out"
+  grep -qF "$CLONE is on v99.0.0 but has changes" <<<"$out" || fail "no reason: $out"
+  ! redeployed || fail "redeployed: $out"
 }
 
 @test "update on a client refuses a clone on the release with changes in it" {

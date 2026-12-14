@@ -185,6 +185,9 @@ update_from_tree() {
   if [[ "$src" == "$BERCAIL_RELEASE_DIR" || "$src" -ef "$BERCAIL_RELEASE_DIR" ]]; then
     fetch_release_tree || exit 1
   elif is_client_install && [[ -e "$src/.git" ]]; then
+    # The clone is checked, and maybe checked out, as itself: never a repo the
+    # environment names, as in a git hook's.
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
     check_client_clone "$src" || exit 1
   fi
   [[ -f "$src/bin/bercail" ]] || return 0
