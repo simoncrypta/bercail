@@ -1087,7 +1087,7 @@ SH
     case "$i" in
       1) assert_contains "$out" $'\n\nRoutines ([routine.<name>] in '"$config"$'):\n  missing  flock: no routine runs without it; install it (util-linux on Linux, brew install flock on macOS)\n  missing  '"$loop"$'\n  ok  routine morning: at Mon 08:00\n  ok  routine deps: every 2h' \
         "the header, no flock, no loop, then each routine and when it runs" ;;
-      3) assert_contains "$out" $'\n  missing  '"$loop"$'\n  invalid  routine "bad name": a name is letters, digits, - and _, at most 64 of them\n  invalid  routine nope: no built-in nope (lib/routine/<name>.sh)\n  invalid  routine both: run and command are both set\n  invalid  routine nolist: command must be a list of strings, like ["~/bin/check", "--json"]\n  invalid  routine late: every must be <n>h or <n>d, at least 1h, not 12345678901234567890' \
+      3) assert_contains "$out" $'\n  missing  '"$loop"$'\n  invalid  routine "bad name": a name is letters, digits, - and _, at most 64 of them\n  invalid  routine nope: no built-in nope (lib/routine/<name>.sh)\n  invalid  routine both: run and command are both set\n  invalid  routine nolist: command must be a list of strings, like ["~/bin/check", "--json"]\n  invalid  routine late: every must be <n>m, <n>h or <n>d, at least 1m, not 12345678901234567890' \
         "each invalid routine says what is wrong with it" ;;
       4) assert_contains "$out" "  missing  routine loop: not running (last tick 2025-12-06 11:16); " "the last tick, in the local zone" ;;
       5) assert_contains "$out" $'\n  ok  routine loop: running, last tick 2025-12-06 11:16\n' "the loop holds its lock" ;;

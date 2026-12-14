@@ -265,6 +265,11 @@ the tool left no result, so what it did is unknown, and offer to resume the
 desk. When they agree, send it a follow-up: check what the cut step did, then
 go on.
 
+When a desk finishes in the repo of a `run = "night"` routine (`bercail
+routine list --json` names it) and a standing rule keeps work going there
+now, do not wait for its next run: dry-run it now and act on its `night:`
+finding as under Routine events, even one marked `same`.
+
 Report each event id once. A report with a `Trial:` line (the lead trial)
 gets its review outcome once the person has reviewed or landed it: `bd comment
 <id> "Trial review: none | changes asked: <what> | not reviewed"`.
@@ -359,15 +364,16 @@ another job. Dispatch that job as under **A job**, using the exact card token
 (`Q12@3`, for example) as `requestId`. The token deduplicates a retry; it
 is not permission by itself.
 
-A `night:<date>` finding wakes you in the night to keep work going: its
+A `night:<date>` finding wakes you in the routine's hours (22:00 to 08:00
+unless its `hours` says otherwise) to keep work going: its
 title counts the ready issues and the room for desks, its detail names them.
 It is a signal, not a permission. Verify that the named routine still has
 `run = "night"` before anything else: a command routine's dry run runs it.
-Then go on only while a standing rule asks you to work through tonight in
-the finding's repo, and the finding's repo is the one the rule names; with
-none, tell the person in one line and stop. Before
-each dispatch, check it is still between 22:00 and 08:00 local time and run
-`bercail routine run <name> --dry-run`: start only an issue it still names
+Then go on only while a standing rule asks you to keep work going now (through
+tonight, or all day) in the finding's repo, and the finding's repo is the one
+the rule names; with none, tell the person in one line and stop. Before each
+dispatch, run `bercail routine run <name> --dry-run`, which finds nothing
+outside the routine's hours: start only an issue it still names
 in that same repo, and no more desks than the room its title gives then. Read each with `bd show`.
 One that needs the person (an approval, money, an outside account, a device
 or Windows machine they hold, a decision only they make) gets one card with

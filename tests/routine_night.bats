@@ -256,3 +256,48 @@ loaded() {
   [[ "$out" == "night: emitted, 1 found (0 new, 1 changed)"* ]] || fail "the 01:00 run: $out"
   assert_eq 2 "$(find "$STATE/inbox" -name 'routine*' | wc -l)" "the events in Shep's inbox"
 }
+
+@test "the night routine keeps the hours its entry gives: all of them, keyed by each day, or a window within the day" {
+  issue app-1 2 2026-11-01T08:00:00Z
+  printf 'hours = "all"\n' >>"$CONFIG"
+  clock $((DAY + 12 * 3600))
+  finds 2026-11-24 "1 ready issue at 12:00, room for 2 desks" "app-1 (P2): Issue app-1"
+  clock $((DAY + 86400 + 1800))
+  finds 2026-11-25 "1 ready issue at 00:00, room for 2 desks" "app-1 (P2): Issue app-1"
+  sed -i 's/^hours = .*/hours = "09-17"/' "$CONFIG"
+  local at
+  for at in $((9 * 3600 - 1)) $((17 * 3600)) $((23 * 3600)); do
+    clock $((DAY + at))
+    quiet
+  done
+  clock $((DAY + 9 * 3600))
+  finds 2026-11-24 "1 ready issue at 09:00, room for 2 desks" "app-1 (P2): Issue app-1"
+  clock $((DAY + 17 * 3600 - 1))
+  finds 2026-11-24 "1 ready issue at 16:00, room for 2 desks" "app-1 (P2): Issue app-1"
+}
+
+@test "all day every 30 minutes, a daytime dry run names the ready issues, and under load names none" {
+  local out
+  printf '[routine.night]\nrun = "night"\nevery = "30m"\nhours = "all"\nrepo = "~/Work/app"\n' >"$CONFIG"
+  issue app-1 2 2026-11-01T08:00:00Z
+  clock $((DAY + 14 * 3600 + 1800))
+  out="$(routine run night --dry-run)" || fail "the 14:30 dry run: $out"
+  [[ "$out" == *"1 ready issue at 14:00, room for 2 desks"* ]] || fail "the 14:30 dry run: $out"
+  desk t1 "$APP" working
+  desk t2 "$APP" working
+  out="$(routine run night --dry-run)" || fail "the dry run under load: $out"
+  [[ "$out" == *"skipped (load): 2 desks are working (t1, t2)"* && "$out" != *"ready issue"* ]] || fail "under load: $out"
+}
+
+@test "with two desks working elsewhere and none in its repo, the night routine still offers room for one, under the other load checks" {
+  issue app-1 2 2026-11-01T08:00:00Z
+  git_init "$HOME/Work/other"
+  desk t1 "$HOME/Work/other" working
+  desk t2 "$HOME/Work/other" working
+  finds 2026-11-24 "1 ready issue at 23:00, room for 1 desk" "app-1 (P2): Issue app-1"
+  memory 3145728
+  loaded "3.0 GiB of memory free, under 4 GiB"
+  memory 8388608
+  desk t3 "$APP" working
+  loaded "3 desks are working (t1, t2, t3)"
+}

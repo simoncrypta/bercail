@@ -65,13 +65,15 @@ ready_repo() {
 }
 
 # The live desks, as _shep_desks_json gives them, and how many are working;
-# load once WORKING of them work.
+# load once WORKING of them work. FLOOR, a repo's main checkout: no load
+# while none of them works there, so one desk of that repo always can.
 ready_desks() {
-  local busy
+  local floor="${1-}" busy
   desks="$(_shep_desks_json)" || _source_failed "hc did not list the desks"
-  busy="$(jq -c '[.[] | select(.state == "working" and (.bg | not)) | .address]' <<<"$desks")"
+  busy="$(jq -c '[.[] | select(.state == "working" and (.bg | not))]' <<<"$desks")"
   working="$(jq length <<<"$busy")"
-  ((working < WORKING)) || _load "$working desks are working ($(jq -r 'join(", ")' <<<"$busy"))"
+  ((working < WORKING)) || { [[ -n "$floor" ]] && jq -e --arg r "$floor" 'all(.repo != $r)' <<<"$busy" >/dev/null; } \
+    || _load "$working desks are working ($(jq -r 'map(.address) | join(", ")' <<<"$busy"))"
 }
 
 # Load while a test run waits for a slot (lib/slots.sh): its file, while its pid lives.

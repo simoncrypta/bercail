@@ -548,6 +548,16 @@ EOF
   [[ "$out" == "check: emitted, 1 found (1 new, 0 changed); run "* ]] || fail "$out"
 }
 
+@test "an every routine is next due that many minutes, hours or days after its start" {
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/common.sh"
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/routine.sh"
+  [[ "$(_routine_next_due '{"at":null,"every":"30m"}' 1000)" == 2800 ]] || fail "30m"
+  [[ "$(_routine_next_due '{"at":null,"every":"2h"}' 1000)" == 8200 ]] || fail "2h"
+  [[ "$(_routine_next_due '{"at":null,"every":"1d"}' 1000)" == 87400 ]] || fail "1d"
+}
+
 @test "an at routine is next due at its local time, also across a clock change" {
   [[ -e /usr/share/zoneinfo/America/Toronto && -e /usr/share/zoneinfo/Australia/Lord_Howe ]] || unavailable "no tz database"
   # shellcheck source=/dev/null
@@ -783,20 +793,20 @@ GATE
 @test "list shows each routine's schedule, next due, last outcome and pause, and names a bad entry" {
   declare_routine daily 'at = "07:30"'
   declare_routine often 'every = "1d"'
-  printf '[routine.broken]\nevery = "30m"\n' >>"$CONFIG"
+  printf '[routine.broken]\nevery = "30s"\n' >>"$CONFIG"
   findings often '{"key":"a","title":"A"}'
   routine run often >/dev/null
   routine pause daily >/dev/null
   out="$(routine list)"
   grep -qE '^daily +at 07:30 +next [0-9-]+ 07:30 +never run +paused$' <<<"$out" || fail "daily: $out"
   grep -qE '^often +every 1d +next [0-9-]+ [0-9:]+ +emitted +active$' <<<"$out" || fail "often: $out"
-  grep -qx 'broken  invalid: no run or command; every must be <n>h or <n>d, at least 1h, not 30m' <<<"$out" || fail "broken: $out"
+  grep -qx 'broken  invalid: no run or command; every must be <n>m, <n>h or <n>d, at least 1m, not 30s' <<<"$out" || fail "broken: $out"
 }
 
 @test "list --json gives each routine's schedule, state, last run and last findings, a bad entry's errors, and the loop" {
   declare_routine daily 'at = "07:30"'
   declare_routine often 'every = "1d"'
-  printf '[routine.broken]\nevery = "30m"\n' >>"$CONFIG"
+  printf '[routine.broken]\nevery = "30s"\n' >>"$CONFIG"
   findings often '{"key":"a","title":"A"}' '{"key":"b","title":"B","detail":"why"}'
   routine run often >/dev/null
   findings often '{"key":"a","title":"A"}' '{"key":"b","title":"B","detail":"why"}'
@@ -815,7 +825,7 @@ GATE
     and .found.findings == [{key: "a", title: "A", detail: null, repo: null, issue: null, status: "new"},
       {key: "b", title: "B", detail: "why", repo: null, issue: null, status: "new"}]' \
     <<<"$out" >/dev/null || fail "often: $(jq -c '.routines[1]' <<<"$out")"
-  jq -e '.routines[2] | .name == "broken" and .errors == ["no run or command", "every must be <n>h or <n>d, at least 1h, not 30m"]
+  jq -e '.routines[2] | .name == "broken" and .errors == ["no run or command", "every must be <n>m, <n>h or <n>d, at least 1m, not 30s"]
     and .paused == null and .next_due == null' <<<"$out" >/dev/null || fail "broken: $(jq -c '.routines[2]' <<<"$out")"
 }
 
@@ -1052,7 +1062,7 @@ EOF
   out="$(doctor_config; doctor_routines)" || fail "a bad routine is not a failure: $out"
   grep -qx '  invalid  routine both: run and command are both set' <<<"$out" || fail "$out"
   grep -qx '  invalid  routine nowhen: no at or every' <<<"$out" || fail "$out"
-  grep -qx '  invalid  routine toosoon: every must be <n>h or <n>d, at least 1h, not 0h' <<<"$out" || fail "$out"
+  grep -qx '  invalid  routine toosoon: every must be <n>m, <n>h or <n>d, at least 1m, not 0h' <<<"$out" || fail "$out"
   grep -qx '  invalid  routine "has.dot": a name is letters, digits, - and _, at most 64 of them' <<<"$out" || fail "$out"
   grep -qx '  ok  routine good: every 2h' <<<"$out" || fail "$out"
   grep -q 'unknown  \[routine.typo\] evry (nothing reads it)' <<<"$out" || fail "$out"

@@ -1,24 +1,23 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# The night routine, run = "night" (docs/routines.md#the-night-routine). From
-# 22:00 to 08:00 local time it wakes Shep when its repo has ready work and
-# room for a desk, so Shep starts desks under the person's standing night
-# rule (shep/SHEP.md). Outside those hours it reads nothing and prints
-# nothing. It only reads: hc's desks, the test slots, the memory free, the
-# review queue, bd ready, the handoff records and the question ledger. It
-# starts no desk and keeps no state.
+# The night routine, run = "night" (docs/routines.md#the-night-routine). In
+# its hours, 22:00 to 08:00 local time unless hours says otherwise, it wakes
+# Shep when its repo has ready work and room for a desk, so Shep starts desks
+# under the person's standing rule (shep/SHEP.md). Outside them it reads
+# nothing and prints nothing. It only reads: hc's desks, the test slots, the
+# memory free, the review queue, bd ready, the handoff records and the
+# question ledger. It starts no desk and keeps no state.
 #
-# It prints at most one finding, keyed by the night, titled with the hour, so
-# each hour with work and room sends Shep one event, and a second run in the
-# same hour none. Under load it offers nothing, with status 75, and a source
-# that fails fails the run: lib/routine/ready/common.sh says how.
+# It prints at most one finding, keyed by the day its hours began, titled
+# with the hour, so each hour with work and room sends Shep one event, and a
+# second run in the same hour none unless the list or the room changed. Under
+# load it offers nothing, with status 75, and a source that fails fails the
+# run: lib/routine/ready/common.sh says how.
 set -euo pipefail
 
 # shellcheck source=lib/routine/ready/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ready/common.sh"
 
-# The night, in local hours: from FROM until UNTIL the next morning.
-FROM=22 UNTIL=8
 # Under this much memory free, as dispatch's Low memory warning reads it.
 LOW_MEMORY=$((4 * 1024 * 1024)) # KiB
 # The candidates the detail names; the title counts them all.
@@ -27,15 +26,22 @@ SHOWN=10
 name="${1:?usage: night.sh <routine name>}"
 
 entry="$(routine_entry "$name" --valid)" || exit 1
+# Its hours, local: from FROM until UNTIL, the next day when UNTIL comes first.
+hours="$(jq -r .hours <<<"$entry")"
+if [[ "$hours" == all ]]; then from=0 until=24; else from=$((10#${hours%-*})) until=$((10#${hours#*-})); fi
 now="$(_routine_now)"
 printf -v hour '%(%H)T' "$now"
-((10#$hour >= FROM || 10#$hour < UNTIL)) || exit 0
-# The night is named by the evening it starts: 12 hours back is that day.
-printf -v night '%(%Y-%m-%d)T' $((now - 43200))
+((from < until ? 10#$hour >= from && 10#$hour < until : 10#$hour >= from || 10#$hour < until)) || exit 0
+# Named by the day its hours began: before FROM, that is yesterday, and
+# noon yesterday is that whatever a change of clock did overnight.
+day=$now
+((10#$hour >= from)) || day=$((now - (10#$hour + 12) * 3600))
+printf -v night '%(%Y-%m-%d)T' "$day"
 ready_repo "$name" "$(jq -r .repo <<<"$entry")"
 
-ready_desks
-room=$((WORKING - working))
+# The floor: with none of the repo's own desks working, room for one.
+ready_desks "$main"
+room=$((working < WORKING ? WORKING - working : 1))
 ready_slots
 # Linux's MemAvailable; with no /proc/meminfo (macOS), no memory check.
 # BERCAIL_MEMINFO stands in for it in tests.

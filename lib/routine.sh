@@ -53,7 +53,7 @@ routine_builtins() {
 # Each [routine.<name>] in config.toml, a JSON line each in file order:
 # {name, run, command, at, every, errors}. errors says what is wrong, in words.
 # run = "issues" adds {repo, label, source, source_command}, with their defaults;
-# run = "night" adds {repo}.
+# run = "night" adds {repo, hours}.
 # The compiled bercail reads them the same way (src/routines.ts): a change here
 # goes there too, with its row in tests/routines.test.ts.
 routine_entries() {
@@ -81,6 +81,12 @@ routine_entries() {
              then "repo must be a path, like \"~/Work/bercail\"" else empty end
            elif $v | has("repo") then "repo is read only with run = \"issues\" or \"night\""
            else empty end),
+          (if $v.run == "night" then
+             if $v | has("hours") and ($v.hours | type != "string"
+                 or ((. == "all" or (test("^([01][0-9]|2[0-3])-([01][0-9]|2[0-3])$") and .[0:2] != .[3:5])) | not))
+             then "hours must be all or two different hours, like 22-08, not \($v.hours)" else empty end
+           elif $v | has("hours") then "hours is read only with run = \"night\""
+           else empty end),
           (if $v.run == "issues" then
              (if $v | has("label") and ($v.label | type != "string" or . == "")
               then "label must be a label, like \"routine\"" else empty end),
@@ -103,14 +109,14 @@ routine_entries() {
            elif $v | has("at") then
              if ($v.at | type) == "string" and ($v.at | test("^((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?([01][0-9]|2[0-3]):[0-5][0-9]$")) then empty
              else "at must be HH:MM, or a day and HH:MM such as Mon 08:00, not \($v.at)" end
-           elif ($v.every | type) == "string" and ($v.every | test("^[1-9][0-9]*[hd]$")) then empty
-           else "every must be <n>h or <n>d, at least 1h, not \($v.every)" end)
+           elif ($v.every | type) == "string" and ($v.every | test("^[1-9][0-9]*[mhd]$")) then empty
+           else "every must be <n>m, <n>h or <n>d, at least 1m, not \($v.every)" end)
         end ] as $errors
     | {name: $name, run: $v.run, command: $v.command, at: $v.at, every: $v.every, errors: $errors}
       + if $v.run == "issues" then
           $v | {repo: given("repo"; "~/Work/bercail"), label: given("label"; "routine"), source: given("source"; "beads"),
                 source_command}
-        elif $v.run == "night" then $v | {repo: given("repo"; "~/Work/bercail")}
+        elif $v.run == "night" then $v | {repo: given("repo"; "~/Work/bercail"), hours: given("hours"; "22-08")}
         else {} end'
 }
 
@@ -144,7 +150,8 @@ _routine_next_due() {
   at="$(jq -r '.at // ""' <<<"$entry")" every="$(jq -r '.every // ""' <<<"$entry")"
   if [[ -n "$every" ]]; then
     n="${every%?}"
-    [[ "$every" == *h ]] && printf '%s' $((from + n * 3600)) || printf '%s' $((from + n * 86400))
+    local -A unit=([m]=60 [h]=3600 [d]=86400)
+    printf '%s' $((from + n * ${unit[${every: -1}]}))
     return 0
   fi
   [[ "$at" != *" "* ]] || day="${days[${at%% *}]}" at="${at#* }"

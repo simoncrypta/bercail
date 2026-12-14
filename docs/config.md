@@ -47,6 +47,12 @@ repo = "~/Work/bercail"              # the main checkout whose issues it reads
 label = "routine"                    # only issues with this label
 source = "beads"                     # bd; or "command", with source_command = ["~/bin/my-issues"]
 
+[routine.night]                      # optional: the night built-in, with its defaults
+run = "night"
+every = "1h"                         # or "30m"
+repo = "~/Work/bercail"
+hours = "22-08"                      # from 22:00 until 08:00; "all" for any hour
+
 [herdr]                              # optional: bercail on another Herdr machine
 backend = ""                         # its name in `hc machine ls`; empty: this computer
 ```

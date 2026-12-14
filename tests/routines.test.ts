@@ -58,7 +58,7 @@ it("reads each routine in the order the file first names it, with what is wrong 
       errors: [
         "no built-in nope (lib/routine/<name>.sh)",
         'label is read only with run = "issues"',
-        "every must be <n>h or <n>d, at least 1h, not 0h",
+        "every must be <n>m, <n>h or <n>d, at least 1m, not 0h",
       ],
     },
   ]);
@@ -74,7 +74,7 @@ it("carries lib/routine/'s built-ins", () => {
 it("a number past 2^53 stays as written, in the entry and in its error", () => {
   const [entry] = entries('[routine.big]\nrun = "deps"\nevery = 12345678901234567890\n');
   expect(entry?.every).toBe(12_345_678_901_234_567_890n);
-  expect(entry?.errors).toEqual(["every must be <n>h or <n>d, at least 1h, not 12345678901234567890"]);
+  expect(entry?.errors).toEqual(["every must be <n>m, <n>h or <n>d, at least 1m, not 12345678901234567890"]);
 });
 
 // [routine.NAME] with LINES under it.
@@ -143,6 +143,19 @@ const PARITY: ReadonlyArray<readonly [string, string]> = [
       routine("issues", 'run = "night"', hourly, 'label = "x"', 'source = "beads"', 'source_command = ["x"]'),
   ],
   [
+    "night: its hours, all or two different hours, and hours on another routine",
+    ["all", "22-08", "09-17", "00-23", "22-08\\n"]
+      .map((hours, i) => routine(`ok-${i}`, 'run = "night"', hourly, `hours = "${hours}"`))
+      .join("") +
+      ["22-22", "22-22\\n", "24-08", "8-17", "22-8", "22:00-08:00", "22-08 ", "ALL", "x22-08", ""]
+        .map((hours, i) => routine(`bad-${i}`, 'run = "night"', hourly, `hours = "${hours}"`))
+        .join("") +
+      routine("number", 'run = "night"', hourly, "hours = 22") +
+      routine("no", 'run = "night"', hourly, "hours = false") +
+      routine("issues", issues, hourly, 'hours = "all"') +
+      routine("command", 'command = ["x"]', hourly, 'hours = "all"'),
+  ],
+  [
     "the issues keys on another routine, named in jq's order whatever the file's",
     routine("built-in", deps, hourly, 'source_command = ["x"]', 'source = "command"', 'label = "x"', 'repo = "x"') +
       routine("command", 'command = ["x"]', hourly, "label = false", 'source = "beads"') +
@@ -164,9 +177,9 @@ const PARITY: ReadonlyArray<readonly [string, string]> = [
       routine("yes", deps, "at = true"),
   ],
   [
-    "when it runs: an every of hours or days, at least one",
-    ["1h", "30d", "100h"].map((every, i) => routine(`ok-${i}`, deps, `every = "${every}"`)).join("") +
-      ["0h", "01h", "1m", "h", "1H", "1h30", "-1h", "1 h", ""]
+    "when it runs: an every of minutes, hours or days, at least one",
+    ["1h", "30d", "100h", "1m", "30m"].map((every, i) => routine(`ok-${i}`, deps, `every = "${every}"`)).join("") +
+      ["0h", "0m", "01h", "1s", "h", "1M", "1H", "1h30", "-1h", "1 h", ""]
         .map((every, i) => routine(`bad-${i}`, deps, `every = "${every}"`))
         .join("") +
       routine("number", deps, "every = 2") +

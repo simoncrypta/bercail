@@ -102,7 +102,7 @@ const disable = Command.make("disable", { words }, ({ words }) =>
           error: `routine ${label(name)} runs your own command, which only its entry holds; bercail routine pause ${name} stops it, or remove [routine.${name}] by hand`,
         };
       }
-      const keys = ["run", "at", "every", "repo", "label", "source"];
+      const keys = ["run", "at", "every", "repo", "hours", "label", "source"];
       return apply(
         text,
         file,

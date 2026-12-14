@@ -124,6 +124,7 @@ routine command
 routine at
 routine every
 routine repo
+routine hours
 routine label
 routine source
 routine source_command'

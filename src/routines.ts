@@ -21,8 +21,10 @@ export interface RoutineEntry {
   readonly at: Field;
   readonly every: Field;
   readonly errors: ReadonlyArray<string>;
-  // Only with run = "issues", and with their defaults; repo with run = "night" too.
+  // Only with run = "issues", and with their defaults; repo with run = "night"
+  // too, and hours with it alone.
   readonly repo?: Field;
+  readonly hours?: Field;
   readonly label?: Field;
   readonly source?: Field;
   readonly source_command?: Field;
@@ -32,7 +34,8 @@ export interface RoutineEntry {
 // that ends it.
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\n?$/;
 const AT = /^((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?([01][0-9]|2[0-3]):[0-5][0-9]\n?$/;
-const EVERY = /^[1-9][0-9]*[hd]\n?$/;
+const EVERY = /^[1-9][0-9]*[mhd]\n?$/;
+const HOURS = /^([01][0-9]|2[0-3])-([01][0-9]|2[0-3])\n?$/;
 
 // jq's "\(v)": a string as it is, anything else as JSON.
 const shown = (v: Field) => (v === null ? "null" : typeof v === "string" ? v : json(v));
@@ -85,6 +88,19 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
     }
     return ['repo is read only with run = "issues" or "night"'];
   };
+  const hours = () => {
+    if (!has("hours")) {
+      return [];
+    }
+    if (!night) {
+      return ['hours is read only with run = "night"'];
+    }
+    const window = at("hours");
+    return typeof window === "string" &&
+      (window === "all" || (HOURS.test(window) && window.slice(0, 2) !== window.slice(3, 5)))
+      ? []
+      : [`hours must be all or two different hours, like 22-08, not ${shown(window)}`];
+  };
   const issueKeys = () =>
     issues
       ? [...(has("label") && !isText(at("label")) ? ['label must be a label, like "routine"'] : []), ...issueSource()]
@@ -106,7 +122,7 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
     }
     return typeof every === "string" && EVERY.test(every)
       ? []
-      : [`every must be <n>h or <n>d, at least 1h, not ${shown(every)}`];
+      : [`every must be <n>m, <n>h or <n>d, at least 1m, not ${shown(every)}`];
   };
 
   const read = {
@@ -116,7 +132,7 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
     at: at("at"),
     every,
     errors: NAME.test(name)
-      ? [...runs(), ...repo(), ...issueKeys(), ...schedule()]
+      ? [...runs(), ...repo(), ...hours(), ...issueKeys(), ...schedule()]
       : ["a name is letters, digits, - and _, at most 64 of them"],
   };
   if (issues) {
@@ -128,7 +144,7 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
       source_command: at("source_command"),
     };
   }
-  return night ? { ...read, repo: given("repo", "~/Work/bercail") } : read;
+  return night ? { ...read, repo: given("repo", "~/Work/bercail"), hours: given("hours", "22-08") } : read;
 };
 
 // routine_entries: each [routine.<name>] of config.toml, in the order the file
