@@ -104,6 +104,9 @@ export type GuardInput = {
   /** This command came through a runner from words with a substitution, whose output may
    *  change an argument the guard reads. */
   subbed?: true;
+  /** This command came through a runner or sh -c from words with a substitution or an inexact
+   *  word, so a git push in it asks (bercail-9bfs). Read by nothing else. */
+  unreadPush?: true;
   /** The agent's own TMPDIR, when it is not /tmp: a write under a literal /tmp then warns. */
   tmpdir?: string;
   /** The whole command is this one plain command: no other part, substitution or quoting. */
@@ -189,6 +192,11 @@ const readOnlyTool =
 const unknownBranch = "Could not read the current branch, so this push is blocked. Push the branch by name.";
 const unknownBranchAsk =
   "Could not read the current branch. Allow this push? Say yes only if it is not main or master.";
+// Neither names the word: it may hold a credential.
+const unreadPush =
+  "This push has a word with $ or a backtick, so the guard cannot read it: the word could name main, add --force, or become more words. Write the remote and branch out.";
+const unreadPushAsk =
+  "This push has a word with $ or a backtick, so the guard cannot read it: the word could name main, add --force, or become more words. Allow it?";
 const scratchPushed = (url: string) =>
   `This push goes to ${url}, a repo in bercail's scratch folder on this machine, so it ran without asking.`;
 const tooManyRepos = "This command touches too many repos to check. Split it into one command per repo.";
@@ -827,7 +835,8 @@ function tokenize(command: string, tag = "", split = false): Token[] {
   };
   // quoted: it had quotes; literal: quotes or a backslash, so ( or case in it is text.
   // inexact: the shell may pass it otherwise than it reads here: a $ outside quotes can
-  // split it, and inside double quotes a backslash stays before most characters.
+  // split it, inside double quotes a backslash stays before most characters, and a $'...'
+  // may hold an escape the guard does not decode ($'m\x61in' is main).
   const readWord = () => {
     const start = i;
     let word = "";
@@ -867,7 +876,7 @@ function tokenize(command: string, tag = "", split = false): Token[] {
       }
       // $'...' ends at the first ' no backslash escapes.
       if (ch === "$" && command[i + 1] === "'") {
-        quoted = true;
+        quoted = inexact = true;
         let text = "";
         i += 2;
         while (i < command.length && command[i] !== "'") {
@@ -3270,7 +3279,9 @@ function decideCommit(input: GuardInput): GuardDecision {
   return warn(input.role === "shep" ? shepCommit : deskCommit);
 }
 
-function decideGit(git: GitCall, input: GuardInput): GuardDecision {
+// unread: the segment has a substitution, which the split reading leaves out, or a word bash
+// may pass otherwise than the guard reads it.
+function decideGit(git: GitCall, input: GuardInput, unread: boolean): GuardDecision {
   const { sub, args } = git;
   if (hasNoVerify(sub, args) && ["commit", "push", "merge", "rebase"].includes(sub)) return block(noVerify);
   const risky = git.config.find((key) => riskyConfig.test(key)) ?? (sub === "config" ? configWrite(args) : undefined);
@@ -3284,7 +3295,11 @@ function decideGit(git: GitCall, input: GuardInput): GuardDecision {
       deskBranch: git.global.length === 0 ? input.deskBranch : undefined,
       scratchPush: plainGlobal(git.global) ? input.scratchPush : undefined,
     };
-    return decidePush(args, git.dir, here, undefined, approvable(git, input));
+    const decision = decidePush(args, git.dir, here, undefined, approvable(git, input));
+    // A $( ), backtick or $NAME may name main, add --force, or become more words (bercail-9bfs);
+    // a $(mktemp -d) is in the words as a tempPrefix path. A refusal keeps its own reason.
+    const hidden = unread || args.some((arg) => /[$`]/.test(arg) || arg.includes(tempPrefix));
+    return hidden && decision.action !== "block" ? worse(decision, askOr(input, unreadPushAsk, unreadPush)) : decision;
   }
   if (sub === "tag" && tagWrites(args)) return decideRelease(git.dir, input);
   if (sub === "commit") return decideCommit(input);
@@ -4169,6 +4184,9 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     const runHere = dropped.dir === undefined ? here : { ...here, cwd: runDir, cwds: [runDir] };
     // A substitution here, or in the words a runner started this command from.
     const subbed = segment.subs.length > 0 || here.subbed === true;
+    // A git push whose words the guard may misread asks (bercail-9bfs), here or in what a runner
+    // or sh -c starts from these words, which show it neither.
+    const unread = subbed || segment.inexact || here.unreadPush === true;
     if (["export", "declare", "typeset", "local", "source", ".", "eval"].includes(words[0])) envSet = true;
     if (words[0] === "set" && words.some((word) => /^-[a-z]*a/.test(word) || word === "allexport")) envSet = true;
     // The program must be the first word as written: an assignment before it may change
@@ -4206,6 +4224,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
         hiddenArgs: hiddenArgs || basename(words[0]) !== "npx" || words.length !== inner.words.length + 1 || undefined,
         // argvText quotes the words, so the inner command shows no substitution of its own.
         subbed: subbed || undefined,
+        unreadPush: unread || undefined,
         ...(inner.dir === undefined ? {} : { cwd: dir, cwds: [dir] }),
         ...(inner.on === undefined ? {} : { machine: runHere.machine ? `${runHere.machine}/${inner.on}` : inner.on }),
       };
@@ -4253,7 +4272,10 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
       );
     else if (words[0] === "popd") place(defined ? [...cwds, undefined] : [undefined]);
     for (const script of shellScripts(words))
-      decision = worse(decision, decideBash(script, { ...here, hiddenArgs: true }, depth + 1));
+      decision = worse(
+        decision,
+        decideBash(script, { ...here, hiddenArgs: true, unreadPush: unread || undefined }, depth + 1),
+      );
     // What eval or source sets stays set, and the guard cannot see what that is.
     if (words[0] === "eval" || words[0] === "source" || words[0] === ".") {
       gitEnv = branchMoved = true;
@@ -4365,7 +4387,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     if (git && !help) {
       if (changesRepo(git)) input.gitSteps?.push(`git ${git.sub}`);
       if (gitEnv || gitConfigEnv || remote) git.dir = undefined;
-      decision = worse(decision, dry ? (noChange(input.role) ?? allow) : decideGit(git, here));
+      decision = worse(decision, dry ? (noChange(input.role) ?? allow) : decideGit(git, here, unread));
       if (movesBranch(git)) branchMoved = true;
     }
     if (decision.action === "block") return decision;

@@ -1957,9 +1957,20 @@ const commands: [string, string, string[]][] = [
   ["git push --tags", "feature", ["ask", "ask", "ask", "allow", "allow"]],
   ["git push --follow-tags origin feature", "feature", ["ask", "ask", "ask", "ask", "allow"]],
   ["gh release create v1.2.0", "feature", ["ask", "ask", "ask", "allow", "allow"]],
+  // A word with $ or a backtick may name main, add --force, or become more words (bercail-9bfs).
+  ["git push origin $(echo main)", "feature", ["ask", "ask", "ask", "ask", "ask"]],
+  ["git push origin HEAD:$(echo main)", "feature", ["ask", "ask", "ask", "ask", "ask"]],
+  ["git push origin $B", "feature", ["ask", "ask", "ask", "ask", "ask"]],
+  ["git push origin feature $(echo --force)", "feature", ["ask", "ask", "ask", "ask", "ask"]],
+  ["git push $(echo --force origin) v1.2.0", "feature", ["ask", "ask", "ask", "ask", "ask"]],
+  ['git push origin "$BRANCH"', "feature", ["ask", "ask", "ask", "ask", "ask"]],
+  ['git push origin "$(git branch --show-current)"', "feature", ["ask", "ask", "ask", "ask", "ask"]],
+  ["git push origin `git branch --show-current`", "feature", ["ask", "ask", "ask", "ask", "ask"]],
+  ["git push origin $'m\\x61in'", "feature", ["ask", "ask", "ask", "ask", "ask"]],
 ];
 // Autopilot keeps its own rules: commit, push its branch, never main, no release unless allowed.
 const autopilotAnswer = (command: string, branch: string, name: PolicyName) => {
+  if (/[$`]/.test(command)) return "block";
   if (/tag|release|v1\.2\.0/.test(command)) return policies[name].agentMayRelease ? "allow" : "block";
   if (/main/.test(command) || branch === "main") return "block";
   if (branch === "") return command.endsWith("push") ? "block" : "allow";
@@ -1985,6 +1996,42 @@ for (const [command, branch, answers] of commands) {
       }
     }));
 }
+
+test("a push with a $ or backtick asks without naming the word, and never loosens a refusal", () => {
+  const loosest = at("desk", policies.loosest);
+  // A secret in the word stays out of the question, which replaces the one naming the remote.
+  const got = decision('git push "https://x:$TOKEN@github.com/o/r" feature', at("desk", policies.default));
+  assertEqual(got.action, "ask");
+  assertEqual(/TOKEN|github/.test(got.reason ?? ""), false, got.reason);
+  // Inside a sh -c script, and where an assignment's substitution feeds the push.
+  asked("bash -c 'git push origin $(echo main)'", loosest);
+  asked('bash -c "git push origin $(echo main)"', loosest);
+  asked('bash -c "git push origin feature $(echo --force)"', loosest);
+  asked('B=$(echo main) git push origin "$B"', loosest);
+  // A $(mktemp -d) is read as a new folder, but it is still a $ in the push's words.
+  asked("git push -o build=$(mktemp -d) origin feature", loosest);
+  asked('d=$(mktemp -d); git push "$d/repo" feature', loosest);
+  // bash decodes $'m\x61in' to main; the guard does not, nor in what sh -c or a runner starts.
+  asked("bash -c $'git push origin m\\x61in'", loosest);
+  asked("bash -euo pipefail -c $'git push origin m\\x61in'", loosest);
+  asked("op run -- git push origin $'m\\x61in'", loosest);
+  blocked("op run -- git push origin $'m\\x61in'", at("autopilot", policies.loosest));
+  // Autopilot with a UI is asked, but --all is still refused, and so is a force push.
+  const autopilot = { ...at("autopilot", policies.loosest), hasUI: true };
+  asked("git push origin $B", autopilot);
+  blocked('git push --all origin "$FOO"', autopilot, /main or master/);
+  // The sh -c script still follows its cd, so the push from main is refused.
+  blocked(
+    'bash -c "cd /work && git push origin $(echo main)"',
+    { ...autopilot, branches: { "/work": "main" } },
+    /main or master/,
+  );
+  // A refusal keeps its own reason, headless too.
+  blocked("git push --force origin $B", loosest, /^Force-push is blocked/);
+  blocked("git push --force origin $B", at("headless", policies.loosest), /^Force-push is blocked/);
+  // A forge's substitution is its text, not the push's words.
+  allowed('gh pr create --body "$(cat body.md)"', loosest);
+});
 
 // A redirect is no word of its command, wherever it stands: git 2>&1 push origin main
 // is git push origin main, and the & or | inside it ends nothing (bercail-4gz2).
