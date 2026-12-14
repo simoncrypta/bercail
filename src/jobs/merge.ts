@@ -1,7 +1,12 @@
 // Closing a trail job: merge its change, or supersede it with where its work landed.
 import { Effect } from "effect";
+import { quoted } from "../desk/resume.ts";
 import { errorText } from "../exec.ts";
-import { decodeRecord } from "../json.ts";
+import { realPath } from "../files.ts";
+import { at, decodeRecord, jsonOf } from "../json.ts";
+import { Env, Proc } from "../platform/capabilities.ts";
+import { variable } from "../platform/env.ts";
+import { readRecord } from "./records.ts";
 import { Change, entire, entireText, isTrail, JobError, ownTrail, run, trailNumber, trailShow } from "./trails.ts";
 import type { Trail } from "./trails.ts";
 
@@ -93,7 +98,64 @@ export const mergeJob = (repo: string, id: string, change: string) =>
           }),
       ),
     );
-    return `merged ${target}; closed ${id}`;
+    return `merged ${target}; closed ${id}${yield* retire(repo, id)}`;
+  });
+
+// A JSON value that is text, else nothing.
+const textOf = (value: unknown) => (typeof value === "string" ? value : undefined);
+
+// The closed job's desk goes with it, as a landing's does: its worktree's cleanup runs here
+// where the guard would run it with no card (the repo's trusted shep_may_run lists cleanup),
+// since Shep's own cleanup beside another call goes to a card. Elsewhere it says why, and
+// names the command to send alone when a card is all it needs. Cleanup's refusals hold: work
+// nobody reviewed, a desk at work, a question about it. The merge stands whatever happens
+// here. Nothing is printed when the job has no desk worktree on record, or it is gone.
+const retire = (repo: string, id: string) =>
+  Effect.gen(function* () {
+    const cwd = at(at(yield* readRecord(repo, id).pipe(Effect.orElseSucceed(() => null)), "owner"), "cwd");
+    const wt = typeof cwd === "string" ? yield* realPath(cwd).pipe(Effect.orElseSucceed(() => "")) : "";
+    if (!wt) {
+      return "";
+    }
+    const command = `bercail cleanup ${quoted(wt)}`;
+    // The guard's own name for bercail, as its card worker runs it; else the one on PATH.
+    const self = (yield* variable("BERCAIL_BIN")) || "bercail";
+    const stays = `\nits desk's worktree ${wt} stays`;
+    const decided = yield* run(self, ["guard", "decide"], "/", 60_000, JSON.stringify({ command, cwd: "/" })).pipe(
+      Effect.flatMap(jsonOf),
+      Effect.map((value) => ({ value, error: "" })),
+      Effect.catchTag("RunError", (error) =>
+        Effect.succeed({ value: undefined, error: (error.stderr || error.message).trim().split("\n")[0] }),
+      ),
+    );
+    if (decided.error) {
+      return `${stays}: the guard could not decide on its cleanup (${decided.error})`;
+    }
+    const facts = at(decided.value, "facts");
+    if (at(decided.value, "action") !== "ask" || at(facts, "kind") !== "cleanup" || at(facts, "worktree") !== wt) {
+      const why = textOf(at(decided.value, "why")) ?? textOf(at(decided.value, "reason"));
+      return `${stays}: the guard could not pin its cleanup${why ? ` (${why})` : ""}`;
+    }
+    // The guard pins a cleanup to the job its worktree's latest handoff names, and to that
+    // job closed: closedJob is this trail only when the handoff names it and it reads closed.
+    if (at(facts, "closedJob") !== id) {
+      return `${stays}: the guard does not read it as the worktree of ${id}, closed (its latest handoff names ${textOf(at(facts, "job")) ?? "no job"})`;
+    }
+    const verdict = at(decided.value, "withoutCard");
+    if (at(verdict, "run") !== true) {
+      return `${stays}: ${textOf(at(verdict, "why")) ?? "the guard cannot say whether it may run with no card"}. Retire it with this command alone in its message: ${command}`;
+    }
+    // Both of cleanup's streams: what it did, and its warnings or refusal.
+    const vars = yield* (yield* Env).vars;
+    const env = Object.fromEntries(Object.entries(vars).filter(([key]) => !key.startsWith("GIT_")));
+    const ran = yield* (yield* Proc).run(self, ["cleanup", wt], { cwd: "/", timeout: 600_000, env }).pipe(
+      Effect.map((r) => ({ ok: r.exitCode === 0, text: `${r.stdout}${r.stderr}`.trim() })),
+      Effect.orElseSucceed(() => ({ ok: false, text: `${self} cleanup could not run, or ran out of time` })),
+    );
+    if (!ran.ok) {
+      return `\nbercail cleanup of its desk's worktree ${wt} did not finish:\n${ran.text}`;
+    }
+    return `\nretired its desk's worktree ${wt}, with no card: the repo's trusted policy lists cleanup in shep_may_run${ran.text ? `\n${ran.text}` : ""}`;
   });
 
 // A change merges only when its branch on origin is the head Entire shows and holds its

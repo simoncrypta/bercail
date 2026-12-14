@@ -77,7 +77,7 @@ The trail is the PR.
 | Open | `bercail describe commit --out .bercail/commit.md && git commit -F .bercail/commit.md`, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && entire trail create --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)"`, which publishes the branch |
 | Update | commit, `git push`, then `bercail describe body --out .bercail/body.md && entire trail update --body "$(cat .bercail/body.md)"` |
 | Ready for review | `entire trail ready` |
-| Merge | you, or Shep when you ask: `bercail job merge trail:<n>`, once the trail's gates pass on a head that holds its base's tip (a change behind its base is refused: merge the base in, or `entire trail update-branch`, and let the gates run again); it closes the trail once no change is open. Entire merges a trail with every trail beneath it in its stack; Shep's card names them, and such a merge never runs without your Allow |
+| Merge | you, or Shep when you ask: `bercail job merge trail:<n>`, once the trail's gates pass on a head that holds its base's tip (a change behind its base is refused: merge the base in, or `entire trail update-branch`, and let the gates run again); it closes the trail once no change is open, and then retires the trail's desk where `shep_may_run` lists `cleanup`. Entire merges a trail with every trail beneath it in its stack; Shep's card names them, and such a merge never runs without your Allow |
 
 entire takes the body only as an argument, and PowerShell joins the lines of a `$(...)` with
 spaces: in PowerShell, pass `--body (Get-Content -Raw .bercail/body.md)` in

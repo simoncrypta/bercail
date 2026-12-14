@@ -66,8 +66,8 @@ export const trailNumber = (id: string): Effect.Effect<string, JobError> => {
 
 // execFileSync gave jobs 8 MiB of output.
 const exec = runner(/^GIT_/, { GIT_TERMINAL_PROMPT: "0" }, 8 * 1024 * 1024);
-export const run = (command: string, args: ReadonlyArray<string>, cwd: string, timeout = 20_000) =>
-  exec(command, args, cwd, timeout);
+export const run = (command: string, args: ReadonlyArray<string>, cwd: string, timeout = 20_000, stdin?: string) =>
+  exec(command, args, cwd, timeout, stdin);
 
 // The main checkout of the repo DIR is in: one repo, one key, from any worktree.
 export const mainOf = (dir: string) =>

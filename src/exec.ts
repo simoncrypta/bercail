@@ -31,7 +31,7 @@ const errno = (cause: unknown): string | undefined => {
 // run(command, args, cwd, timeout ms) for a module whose children get
 // bercail's environment minus the variables `drop` matches, plus `extra`, and
 // may print maxBuffer bytes on stdout and stderr together, as execFileSync's
-// option of that name allowed.
+// option of that name allowed. stdin, when given, is the child's input.
 export const runner =
   (drop: RegExp, extra: Readonly<Record<string, string>>, maxBuffer: number) =>
   (
@@ -39,12 +39,14 @@ export const runner =
     args: ReadonlyArray<string>,
     cwd: string | undefined,
     timeout: number,
+    stdin?: string,
   ): Effect.Effect<string, RunError, Proc | Env> =>
     Effect.gen(function* () {
       const vars = yield* (yield* Env).vars;
       const env = { ...Object.fromEntries(Object.entries(vars).filter(([key]) => !drop.test(key))), ...extra };
       const line = [command, ...args].join(" ");
-      const result = yield* (yield* Proc).run(command, args, { cwd, timeout, env, maxBuffer }).pipe(
+      const input = stdin === undefined ? {} : { stdin: new TextEncoder().encode(stdin) };
+      const result = yield* (yield* Proc).run(command, args, { cwd, timeout, env, maxBuffer, ...input }).pipe(
         Effect.catchTags({
           ProcTimeout: () =>
             Effect.fail(

@@ -33,6 +33,7 @@ import {
   type GuardOp,
   type GuardTicket,
   Unchecked,
+  withoutCard,
 } from "./extensions/guard.ts";
 
 const bin = () => process.env.BERCAIL_BIN || "bercail";
@@ -419,8 +420,9 @@ async function check() {
   console.log(JSON.stringify({ reasons: moved }));
 }
 
-// What the guard decides on a command Shep would run, and the operation and facts it pins
-// to, for the land worker's veto before each effect (lib/land.sh). It reads; it runs nothing.
+// What the guard decides on a command Shep would run, the operation and facts it pins to,
+// and whether the repo's shep_may_run lets it run with no card: the land worker's veto
+// before each effect (lib/land.sh), and job merge's on its cleanup. It reads; it runs nothing.
 async function decide() {
   const { command, cwd } = JSON.parse(readFileSync(0, "utf8"));
   if (typeof command !== "string" || typeof cwd !== "string" || !command || !cwd)
@@ -442,6 +444,7 @@ async function decide() {
       op: typeof op === "string" ? null : op,
       facts,
       why,
+      withoutCard: facts ? await withoutCard(facts) : null,
     }),
   );
 }

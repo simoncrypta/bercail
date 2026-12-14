@@ -791,7 +791,12 @@ and `--issue` when there is one, and say so in one line with its link:
   person which trails it takes. On their Allow its worker merges the
   trail's one open change (`--change <repo>/<n>` picks one of several) and
   closes the trail when no change is left open; the guard event's log says
-  which. When the log
+  which. Once it closes the trail, it retires the desk's worktree too where
+  the repo's `shep_may_run` lists cleanup, and says so; run no cleanup of
+  your own after it. Where cleanup is not listed, it names the `bercail
+  cleanup <worktree>` to send, alone in its message. A desk with more to do
+  on the job once this change merges goes too when it sits idle and clean:
+  send it its next step first, since cleanup spares a desk at work. When the log
   says the merge ran but the trail is not closed, close it as the log says,
   once `entire trail show <n>` shows no open change. If gates are pending, report which and hand the wait to a background
   Shep pinned to that head. Report a failed gate or changed head; do not merge.

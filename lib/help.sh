@@ -84,7 +84,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 list [--repo DIR] [--json] (the repo's open trails, ready or blocked, with the local job record) |
                 id trail:N [--repo DIR] (its Entire id and URL, project-wide: what a question binds to) |
                 merge trail:N [--change REPO/N] [--repo DIR] (Shep: merge its open change, then close it
-                once no change is open) |
+                once no change is open, and clean up its desk where shep_may_run lists cleanup) |
                 supersede trail:N --with trail:M|COMMIT [--repo DIR] (close it, with a Superseded by: line)
   todo          What only you can do, on one of your todo lists (targets; Basecamp for now):
                 add "TITLE" [--notes TEXT] [--due YYYY-MM-DD] [--issue ID|trail:N] [--repo DIR] [--target NAME] |
