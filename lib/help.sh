@@ -131,6 +131,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 fresh, rebased, the same patch), and a later Not yet on the worktree or
                 job still takes it back. Else it is refused before
                 any commit, and a commit a hook changed is undone, its merge kept.
+                --new-branch NAME (gt, PRs only): commit on the desk's HEAD without
+                rebasing and track NAME in Graphite. CI runs on NAME. A changed tree or
+                a failed gt track leaves the change staged on the desk's branch.
                 --ci-branch NAME: the commit goes to CI on origin's NAME, not the work
                 branch, which keeps its name. Desks are refused, and so, where the
                 policy says integrate = "direct", is a trunk that moved past HEAD, before

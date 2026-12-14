@@ -10,7 +10,7 @@ import { variable } from "../platform/env.ts";
 import { Failed } from "./failed.ts";
 
 const LAND_USAGE =
-  "usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME] | bercail land ask <worktree>";
+  "usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME] [--new-branch NAME] | bercail land ask <worktree>";
 
 const fail = (message: string) =>
   Console.error(`bercail land: ${message}`).pipe(Effect.andThen(Effect.fail(new Failed())));
@@ -34,6 +34,7 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
     let full = "";
     let ci = "";
     let desk = "";
+    let newBranch = "";
     for (let i = 0; i < words.length; i++) {
       const word = words[i] ?? "";
       const value = words[i + 1] ?? "";
@@ -61,6 +62,12 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
         }
         desk = value;
         i++;
+      } else if (word === "--new-branch") {
+        if (!(yield* branchOk(value))) {
+          return yield* fail("--new-branch takes a valid branch name; nothing was committed");
+        }
+        newBranch = value;
+        i++;
       } else if (word === "--ci-branch") {
         if (!(yield* branchOk(value))) {
           return yield* fail("--ci-branch takes the name of the branch of origin the commit is pushed to for CI");
@@ -87,13 +94,13 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
     if (sha !== "") {
       return yield* fail("land --wait runs in bash: run it through bin/bercail");
     }
-    yield* landRun(dir, reviewer, ci);
+    yield* landRun(dir, reviewer, ci, newBranch);
   }).pipe(
     // A fault says so on stderr, never on stdout, which Shep reads.
     Effect.catchDefect((defect) => fail(`internal error: ${messageOf(defect)}`)),
   ),
 ).pipe(
   Command.withDescription(
-    "Commit a desk's described change and wait for its CI: <worktree> [--reviewed-by NAME] [--ci-branch NAME]",
+    "Commit a desk's described change and wait for its CI: <worktree> [--reviewed-by NAME] [--ci-branch NAME] [--new-branch NAME (Graphite)]",
   ),
 );

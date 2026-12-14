@@ -859,6 +859,78 @@ const reviewApproval = (root: string, tree: string) =>
 // The guard's refspec characters, listed: a range like a-z follows the locale.
 const PLAIN = /^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-]*$/;
 
+// Graphite uses its own trunk, not necessarily origin/HEAD. Never let gt auto-init and guess one.
+const graphitePlan = (root: string, desk: string, rerun: boolean) =>
+  Effect.gen(function* () {
+    const common = yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const config = common.ok
+      ? yield* FileSystem.FileSystem.use((fs) => fs.readFileString(`${common.out}/.graphite_repo_config`)).pipe(
+          Effect.flatMap(jsonOf),
+          Effect.orElseSucceed(() => undefined),
+        )
+      : undefined;
+    const trunk = or(field(config, "trunk"), field(items(field(config, "trunks"))[0], "name") ?? null);
+    if (typeof trunk !== "string" || !(yield* branchOk(trunk))) {
+      return yield* stop("no trunk in .graphite_repo_config; initialize Graphite first; nothing was committed");
+    }
+    const remote = `refs/remotes/origin/${trunk}`;
+    const local = yield* gitOut(["-C", root, "rev-parse", "--verify", "--quiet", `refs/heads/${trunk}`]);
+    const upstream = yield* gitOut(["-C", root, "rev-parse", "--verify", "--quiet", remote]);
+    const behind =
+      local.ok &&
+      upstream.ok &&
+      local.out !== upstream.out &&
+      (yield* gitOk(["-C", root, "merge-base", "--is-ancestor", local.out, upstream.out]));
+    if (rerun) {
+      return { trunk, behind, cut: undefined };
+    }
+    // A desk with no work of its own starts a stack. Otherwise it is the previous PR.
+    const head = yield* must(["-C", root, "rev-parse", "HEAD"]);
+    const ancestor = yield* git(["-C", root, "merge-base", "--is-ancestor", head, remote], { quiet: true });
+    if (ancestor.exitCode !== 0 && ancestor.exitCode !== 1) {
+      return yield* stop(`cannot read origin/${trunk}; fetch it first; nothing was committed`);
+    }
+    if (
+      ancestor.exitCode === 0 &&
+      (!local.ok || !(yield* gitOk(["-C", root, "merge-base", "--is-ancestor", local.out, head])))
+    ) {
+      return yield* stop(
+        `the local ${trunk} at ${chars(local.out, 12) || "(missing)"} is not under HEAD ${chars(head, 12)}, so Graphite would restack the new branch onto it: the desk brings its change onto ${trunk} and runs /validate again; nothing was committed`,
+      );
+    }
+    return { trunk, behind, cut: { head, parent: ancestor.exitCode === 0 ? trunk : desk } };
+  });
+
+// Only HEAD moved, not the desk ref. Point back without another checkout hook or touching the index.
+const undoBranch = (root: string, desk: string, name: string) =>
+  Effect.gen(function* () {
+    if (
+      !(yield* gitOk(["-C", root, "symbolic-ref", "HEAD", `refs/heads/${desk}`])) ||
+      !(yield* gitOk(["-C", root, "branch", "-D", name]))
+    ) {
+      return yield* stop(`could not restore ${desk} and remove ${name}; check the branches in ${root} before retrying`);
+    }
+  });
+
+const trackBranch = (root: string, name: string, parent: string) =>
+  Effect.gen(function* () {
+    const ran = yield* (yield* Proc)
+      .run("gt", ["--cwd", root, "track", name, "--parent", parent, "--no-interactive"], {
+        env: yield* childEnv,
+        timeout: 30_000,
+        killGroup: true,
+        keepOutputOnTimeout: true,
+      })
+      .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stderr: "could not run gt track" })));
+    if (ran.stderr !== "") {
+      yield* Console.error(ran.stderr.replace(/\n$/, ""));
+    }
+    if (ran.exitCode === 124) {
+      yield* err("gt track timed out after 30 seconds");
+    }
+    return ran.exitCode === 0;
+  });
+
 // What land's one uninterruptible step left: a status to exit with, a stop
 // (its reason, or "" once said), or the commit made or found, and whether a
 // flattened merge went into it.
@@ -872,17 +944,35 @@ type LandStep =
 // integrates straight to the trunk, not once it moved past HEAD: the trunk
 // takes no merge, so that commit could not land as it is. A PR's merge is the
 // forge's to check.
-export const landRun = (dir: string, reviewer: string, given: string) =>
+export const landRun = (dir: string, reviewer: string, given: string, newBranch: string) =>
   Effect.gen(function* () {
     let ci = given;
     const root = yield* descRoot(dir);
-    const branch = yield* gitOut(["-C", root, "symbolic-ref", "--quiet", "--short", "HEAD"], { quiet: true });
-    if (!branch.ok) {
+    // Undo needs the exact name: symbolic-ref --short can say heads/login when a tag is also named login.
+    const branch =
+      newBranch === ""
+        ? yield* gitOut(["-C", root, "symbolic-ref", "--quiet", "--short", "HEAD"], { quiet: true })
+        : yield* gitOut(["-C", root, "branch", "--show-current"], { quiet: true });
+    if (!branch.ok || branch.out === "") {
       return yield* stop(`${root} is on no branch: land a desk's branch, so its CI runs before the trunk`);
     }
     const trunk = yield* trunkOf(root);
     if (branch.out === trunk) {
       return yield* stop(`${root} is on ${trunk} itself: land a desk's branch, so its CI runs before ${trunk}`);
+    }
+    const target = newBranch || branch.out;
+    const rerun = newBranch === branch.out;
+    const exists = `${newBranch} exists; land --new-branch commits only once; nothing was committed`;
+    if (newBranch !== "") {
+      if (ci !== "" && ci !== newBranch) {
+        return yield* stop(`gt submit publishes ${newBranch}, not --ci-branch ${ci}; nothing was committed`);
+      }
+      if ((yield* mergeHeads(root)).length > 0) {
+        return yield* stop("finish the merge under way before land --new-branch; nothing was committed");
+      }
+      if (!rerun && (yield* gitOk(["-C", root, "show-ref", "--verify", "--quiet", `refs/heads/${newBranch}`]))) {
+        return yield* stop(exists);
+      }
     }
     const print = yield* printed("commit", root, reviewer, "");
     if (!("report" in print)) {
@@ -921,6 +1011,9 @@ export const landRun = (dir: string, reviewer: string, given: string) =>
     // there or since is refused here.
     const style = styleOf(yield* policyAt(root));
     if (style === "commit") {
+      if (newBranch !== "") {
+        return yield* stop('land --new-branch is not for integrate = "direct"; nothing was committed');
+      }
       const why = yield* stacked(root, trunk, branch.out);
       if (why !== "") {
         return yield* stop(`refusing to commit: ${why}; no commit was made`);
@@ -935,12 +1028,17 @@ export const landRun = (dir: string, reviewer: string, given: string) =>
     if (backend === 130) {
       return yield* new ExitWith({ code: 130 });
     }
+    if (newBranch !== "" && backend !== "gt") {
+      return yield* stop("land --new-branch needs git backend gt; nothing was committed");
+    }
+    const stack = newBranch !== "" ? yield* graphitePlan(root, branch.out, rerun) : undefined;
+    const graphite = stack?.cut;
     const full = yield* landFull(root, backend);
     if (full.rc === 2) {
       return yield* stop(`${full.why}; nothing was committed`);
     }
     // The desk's branch goes with the wait, so it never reads HEAD again.
-    const wait = full.rc === 0 ? ["--full", branch.out] : ["--branch", branch.out];
+    const wait = full.rc === 0 ? ["--full", target] : ["--branch", target];
     if (ci !== "") {
       const why = ciBad(ci, full.rc === 0, trunk, backend);
       if (why !== "") {
@@ -958,9 +1056,9 @@ export const landRun = (dir: string, reviewer: string, given: string) =>
     // Straight to the trunk, which takes no merge commit (a linear-history rule refuses one
     // at the push): a desk's merge of the trunk's tip lands as one commit on that tip.
     const gd = yield* must(["-C", root, "rev-parse", "--absolute-git-dir"]);
-    // One step an interrupt waits out, from the flatten (or keep) through the commit, its readback
-    // and any undo: a merge is never left dismantled nor a hook's commit kept. linear's checks, and
-    // with no merge owned everything up to the commit, change nothing and stay interruptible, so a
+    // One step an interrupt waits out, from the flatten, keep or branch switch through the commit,
+    // its readback, tracking and any undo. A merge is never left dismantled nor a hook's commit kept.
+    // linear's checks and everything before the first write stay interruptible, so a
     // Ctrl-C there commits nothing. A pending interrupt stops land with 130 once the step is done.
     // A required HEAD read that fails after a flatten stops land as set -e did, and can leave the
     // saved merge in TMPDIR.
@@ -1016,35 +1114,61 @@ export const landRun = (dir: string, reviewer: string, given: string) =>
           return { code: ready.code };
         }
         if ("nothing" in ready) {
+          if (graphite !== undefined) {
+            return {
+              failed: `nothing is staged in ${root}: the desk stages its change and runs /validate; nothing was committed`,
+            };
+          }
           if ((yield* gitOut(["-C", root, "rev-parse", "HEAD^{tree}"])).out !== described) {
             return { failed: `nothing is staged in ${root}: the desk stages its change and runs /validate` };
           }
           return yield* release(true);
         }
+        if (rerun) {
+          return { failed: exists };
+        }
         const { pre } = ready;
+        if (graphite !== undefined) {
+          if (pre !== graphite.head) {
+            return { failed: "HEAD moved; the desk runs /validate again; nothing was committed" };
+          }
+          if (!(yield* gitOk(["-C", root, "switch", "-q", "-c", newBranch]))) {
+            // A failing post-checkout hook reports failure *after* git switched branches.
+            if ((yield* gitOut(["-C", root, "symbolic-ref", "HEAD"])).out === `refs/heads/${newBranch}`) {
+              yield* undoBranch(root, branch.out, newBranch);
+            }
+            return { failed: `git switch failed in ${root}; nothing was committed` };
+          }
+        }
         // On land's own stdout and stderr, as under bash: a hook sees the caller's terminal, or its pipes.
         const commit = yield* git(["-C", root, "commit", "-q", "-F", "-"], {
           stdin: Buffer.from(`${msg}\n`),
           inheritOutput: true,
         });
         if (commit.exitCode !== 0) {
+          if (graphite !== undefined) {
+            yield* undoBranch(root, branch.out, newBranch);
+          }
           // set -e: a merge that could not be put back stops land there, with its own error alone.
           return saved === "" || (yield* unflatten(root, gd, saved))
             ? { failed: `git commit failed in ${root}; its error is above, and nothing was committed` }
             : { failed: "" };
         }
-        // Straight to the trunk, or under a reviewer's name, what git wrote is read back: a hook that
-        // changed the tree changed what was described and reviewed. (A PR's commit is otherwise the forge's to show.)
+        // Straight to the trunk, on a new branch or under a reviewer's name, a hook must not change the tree.
         const sha = yield* must(["-C", root, "rev-parse", "HEAD"]);
         // As bash's $(git rev-parse … | tr '\n' ' '): every record ends in a space, none added or dropped.
         const wrote = (yield* git(["-C", root, "rev-parse", `${sha}^{tree}`, `${sha}^@`])).stdout
           .replaceAll("\0", "")
           .replaceAll("\n", " ");
         if (
-          (style === "commit" && wrote !== `${described} ${pre} `) ||
+          ((style === "commit" || graphite !== undefined) && wrote !== `${described} ${pre} `) ||
+          (graphite !== undefined &&
+            (yield* gitOut(["-C", root, "rev-parse", `refs/heads/${branch.out}`])).out !== pre) ||
           (reviewer !== "" && (yield* gitOut(["-C", root, "rev-parse", `${sha}^{tree}`])).out !== described)
         ) {
-          if (saved !== "") {
+          if (graphite !== undefined) {
+            yield* undoBranch(root, branch.out, newBranch);
+          } else if (saved !== "") {
             if (!(yield* unflatten(root, gd, saved))) {
               return { failed: "" };
             }
@@ -1056,6 +1180,12 @@ export const landRun = (dir: string, reviewer: string, given: string) =>
           }
           return {
             failed: `the commit ${chars(sha, 12)} was not the described tree ${chars(described, 12)} on ${chars(pre, 12)} (a hook changed it), so land undid it: what the hook made is staged in ${root} for the desk to review, and it runs /validate again; no CI wait was started`,
+          };
+        }
+        if (graphite !== undefined && !(yield* trackBranch(root, newBranch, graphite.parent))) {
+          yield* undoBranch(root, branch.out, newBranch);
+          return {
+            failed: `gt track failed (its error is above), so land undid the commit: the change is staged on ${branch.out} in ${root}; nothing was committed`,
           };
         }
         return yield* release(false);
@@ -1131,11 +1261,23 @@ export const landRun = (dir: string, reviewer: string, given: string) =>
     }
     if (started.exitCode !== 0) {
       return yield* stop(
-        `committed ${short} on ${branch.out}, but hc could not start the CI wait (its error is above); rerun the same bercail land command`,
+        `committed ${short} on ${target}, but hc could not start the CI wait (its error is above); rerun the same bercail land command`,
       );
     }
-    yield* say(`committed ${short} on ${branch.out}: ${subject}\n`);
+    const where = graphite === undefined ? target : `new branch ${target}, tracked in Graphite on ${graphite.parent}`;
+    yield* say(`committed ${short} on ${where}: ${subject}\n`);
     yield* say(`waiting for CI on it in hc terminal ${name}; the result comes to Shep as a land event\n`);
+    if (newBranch !== "") {
+      yield* say(
+        `next: gt submit --no-stack --no-interactive --cwd ${quoted(root)}, so its PR opens and its CI runs\n`,
+      );
+      if (stack?.behind) {
+        yield* say(
+          `note: the local ${stack.trunk} is behind origin/${stack.trunk}; gt submit stops on an out-of-sync trunk, so fast-forward it first with git merge --ff-only origin/${stack.trunk} where it is checked out, not gt sync, which can restack this branch\n`,
+        );
+      }
+      return;
+    }
     const ref = full.rc === 0 ? ci || `bercail-land/${branch.out}/${sha}` : ci;
     const what = full.rc === 0 ? "the full" : "its";
     if (ref !== "" && PLAIN.test(ref)) {

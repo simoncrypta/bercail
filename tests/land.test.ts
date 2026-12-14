@@ -532,12 +532,13 @@ posixOnly(
     sh("described");
     const before = head();
     const usage =
-      "usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME] | bercail land ask <worktree>";
+      "usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME] [--new-branch NAME] | bercail land ask <worktree>";
     for (const [words, said] of [
       [[repo, "--reviewed-by"], "--reviewed-by takes the reviewer's name"],
       [[repo, "--reviewed-by", "a\nb"], "--reviewed-by takes the reviewer's name"],
       [[repo, "--full", "-x"], "--full takes the branch land committed on"],
       [[repo, "--branch", "../x"], "--branch takes the branch land committed on"],
+      [[repo, "--new-branch", "../x"], "--new-branch takes a valid branch name; nothing was committed"],
       [[repo, "--wait", "abc"], "--wait takes the full commit id"],
       [[repo, "--frob"], `unknown option: --frob; ${usage}`],
       [["-"], `unknown option: -; ${usage}`],

@@ -724,7 +724,10 @@ and `--issue` when there is one, and say so in one line with its link:
   (none with git backend `entire`: the trail's gates decide, below). On trunk or detached HEAD,
   stop and identify the desk branch. If the waiter could not start after
   the commit, rerun the same `bercail land` command.
-- For CI, use the exact refspec `bercail land` prints. Where the policy
+  For a new PR branch in a `gt` repo, run `bercail land <worktree> --new-branch NAME`,
+  never `gt create` or `git commit-tree`. If a hook changed the tree, send the
+  staged result back to the desk for /validate and ask for review again.
+- For CI, use the exact command `bercail land` prints. Where the policy
   integrates direct that is a land-only ref, `bercail-land/<branch>/<sha>`,
   never the work branch: a rebase is then a new commit on a new ref, with no
   force push. Once the trunk push has returned, run the ready event's delete
@@ -739,9 +742,13 @@ and `--issue` when there is one, and say so in one line with its link:
   To publish the commit under another branch name (a restack that would
   need a force push), run land with `--ci-branch <name>`; never rename the
   desk's branch for CI, which breaks dispatch to its desk.
-  Where land started a waiter, only its `land`
-  event with `ready` lets you push to trunk, or open the PR or trail the
-  policy names, and only for its exact commit. With git backend `entire` no
+  With `--new-branch`, use the printed `gt submit` to open the PR and start
+  CI. If land says the local trunk is behind, fast-forward it first with
+  `git merge --ff-only` where it is checked out, never `gt sync` or
+  `gt restack`, which can rebase the approved branch.
+  Otherwise, where land started a waiter, only its `land` event with `ready`
+  lets you push to trunk, or open the PR or trail the policy names, and only
+  for its exact commit. With git backend `entire` no
   event comes: link that commit's branch to its trail and let its gates
   decide (below). For direct integration use `git push origin <sha>:<trunk>`,
   never the moving branch. Where the guard would ask about that push, ask it
