@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   argvText,
+  blobSha256,
   changedFacts,
   cleanEnv,
   decideLive,
@@ -20,6 +21,7 @@ import {
   onDisk,
   opTarget,
   opWhat,
+  originTip,
   pinOperation,
   policyFromJson,
   readOut,
@@ -139,7 +141,9 @@ function brief(ticket: GuardTicket, cls: GuardDefault): string {
             ? `${f.tag}\n`
             : f.kind === "command" && "space" in f
               ? `It closes ${f.space}, where no terminal is working or blocked.\n`
-              : "";
+              : f.kind === "trail merge" && f.policyTrust
+                ? `It changes the repo's .bercail/policy.toml: once the merge ran and ${f.base} on origin holds it, your Allow fast-forwards ${f.checkout} there and trusts that file, sha256 ${f.policyTrust.sha256}, as bercail policy trust would. Its diff against ${f.base} on origin:\n${f.policyTrust.diff}\n`
+                : "";
   return `Shep ran: ${ticket.command}. On Allow, its worker guard-ask-${ticket.id} runs ${facts}, once, and only if none of that has changed. ${diff}${atDeadline(ticket, cls)}`;
 }
 
@@ -404,8 +408,61 @@ async function handle(ticket: GuardTicket) {
   }
   const log = join(guardAsks(), `${id}.log`);
   const ran = await run(ticket, log);
+  const f = ticket.facts;
   if (ran.exit === undefined) report(ticket, "unknown", { why: "killed before it finished", log, ...defaulted });
+  else if (f.kind === "trail merge" && f.policyTrust && ran.exit === 0 && !defaulted.defaulted)
+    report(ticket, "ran", { exit: ran.exit, log, why: await trustMerged(f, f.policyTrust.sha256, log) });
   else report(ticket, "ran", { exit: ran.exit, log, ...defaulted });
+}
+
+// After a trail merge the person allowed that changes the policy file, and that exited 0:
+// once the trunk on origin holds exactly the file its card showed, fast-forward the main
+// checkout to it and trust that file, as a land card's pick does (lib/land.sh). The worker
+// does not know the landed commit, so bercail policy trust-pinned trusts the file only
+// while the checkout's copy is that sha256. What it did, for the event.
+async function trustMerged(f: Extract<GuardFacts, { kind: "trail merge" }>, want: string, log: string) {
+  const trunk = f.base;
+  const ref = `refs/heads/${trunk}`;
+  const not = (why: string) =>
+    `did not trust .bercail/policy.toml sha256 ${want.slice(0, 12)}: ${why}; once ${f.checkout} holds it, the person runs bercail policy trust ${f.checkout}`;
+  const git = (...args: string[]) =>
+    readOut("git", ["-C", f.checkout, "--no-replace-objects", ...args], f.checkout, { GIT_GRAFT_FILE: "/dev/null" });
+  try {
+    const tip = await originTip(f.checkout, trunk);
+    if (!tip) return not(`origin has no ${trunk}`);
+    const got = await blobSha256(f.checkout, `${tip}:.bercail/policy.toml`);
+    if (got !== want) return not(`${trunk} on origin at ${tip.slice(0, 12)} has sha256 ${got.slice(0, 12)}`);
+    if ((await git("symbolic-ref", "--quiet", "HEAD").catch(() => "")) !== ref)
+      return not(`${f.checkout} is not on ${trunk}, so it was not fast-forwarded`);
+    if (await git("status", "--porcelain", "--untracked-files=no"))
+      return not(`${f.checkout} has changes, so it was not fast-forwarded`);
+    if (
+      !(await git("merge-base", "--is-ancestor", "HEAD", tip).then(
+        () => true,
+        () => false,
+      ))
+    )
+      return not(`${f.checkout} has commits ${trunk} on origin does not, so it was not fast-forwarded`);
+    // An ignored file in the way, such as a local policy.toml, stops the merge instead of being overwritten.
+    await git("merge", "--ff-only", "--no-overwrite-ignore", "-q", tip);
+  } catch (error) {
+    writeFileSync(log, `${(error as Error).message}\n`, { flag: "a" });
+    return not("git failed (the log says why)");
+  }
+  const fd = openSync(log, "a", 0o600);
+  try {
+    execFileSync(bin(), ["policy", "trust-pinned", want, f.checkout, f.checkout], {
+      cwd: f.checkout,
+      env: cleanEnv(),
+      stdio: ["ignore", fd, fd],
+      timeout: 60000,
+    });
+  } catch {
+    return not("bercail policy trust-pinned refused it (the log says why)");
+  } finally {
+    closeSync(fd);
+  }
+  return `trusted ${f.checkout}/.bercail/policy.toml, sha256 ${want.slice(0, 12)}, as its card said`;
 }
 
 // A guard card's live check: what changed since its facts were pinned.

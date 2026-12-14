@@ -32,6 +32,7 @@ import guard, {
   readOut,
   runOf,
   Unchecked,
+  withoutCard,
   type GuardFacts,
   type Read,
 } from "../bstack/pi/extensions/guard.ts";
@@ -1146,6 +1147,7 @@ test("a trail job merge pins its trail's change as a trail merge does, and its w
     stack: { beneath: [] as string[], base: "main" },
     job: "trail:41",
   } as const;
+  publishBranches();
   trail([change(6, { status: "merged" }), change(7)]);
   expect(await pin(`bercail job merge trail:41 --repo ${repo}`)).toStrictEqual(merged);
   expect(await pin(`cd ${repo} && bercail job merge trail:41`)).toStrictEqual(merged);
@@ -1169,6 +1171,104 @@ test("a trail job merge pins its trail's change as a trail merge does, and its w
   await expect(pin(`bercail job merge trail:41 --repo ${repo}`)).rejects.toThrow(/2 open changes; name one/);
 });
 
+// bercail-vjph: Lesentiel's trail 108 merged a new policy file that nothing then trusted.
+test("a trail merge that edits the policy file pins its head's file's sha256, waits for the person, and never runs under shep_may_run", async () => {
+  const text = 'push = "main"\nmerge_reversible = true\n';
+  git("checkout", "-q", "feature");
+  mkdirSync(join(repo, ".bercail"));
+  writeFileSync(join(repo, ".bercail/policy.toml"), text);
+  git("add", "-f", ".bercail/policy.toml");
+  git("commit", "-q", "-m", "policy");
+  git("checkout", "-q", "main");
+  publishBranches();
+  trail([change(7)]);
+  const hash = createHash("sha256").update(text).digest("hex");
+  // Its diff shows as text even where an attribute would make git call it binary.
+  writeFileSync(join(repo, ".git/info/attributes"), ".bercail/policy.toml -diff\n");
+  // origin/HEAD names the trunk even beside a local branch that git would abbreviate it like.
+  git("update-ref", "refs/remotes/origin/main", "main");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  git("branch", "origin/main", "main");
+
+  const job = await pin(`bercail job merge trail:41 --repo ${repo}`);
+  const bare = await pin(`cd ${repo} && entire trail merge 41`);
+
+  const diff = git("diff", "--text", "main", "feature", "--", ".bercail/policy.toml");
+  expect(job).toMatchObject({ head: git("rev-parse", "feature"), policyTrust: { sha256: hash, diff } });
+  expect(diff).toContain('+push = "main"');
+  expect(bare).toMatchObject({ policyTrust: { sha256: hash, diff } });
+  const why = "app/7 changes the repo's .bercail/policy.toml, and only the person's Allow trusts it";
+  expect(await guardDefault(job)).toStrictEqual({ defaults: false, why });
+  expect(await withoutCard(job)).toStrictEqual({ run: false, why });
+});
+
+test("a trail merge pins no policy file when its change leaves that file alone, deletes it, takes other trails with it, or lands off the trunk", async () => {
+  mkdirSync(join(repo, ".bercail"));
+  writeFileSync(join(repo, ".bercail/policy.toml"), 'push = "ask"\n');
+  git("add", "-f", ".bercail/policy.toml");
+  git("commit", "-q", "-m", "policy");
+  git("branch", "-f", "feature");
+  git("checkout", "-q", "feature");
+  writeFileSync(join(repo, "app.txt"), "app\n");
+  git("add", "app.txt");
+  git("commit", "-q", "-m", "app");
+  git("checkout", "-q", "main");
+  publishBranches();
+  trail([change(7)]);
+
+  const untouched = await pin(`bercail job merge trail:41 --repo ${repo}`);
+  git("checkout", "-q", "feature");
+  git("rm", "-q", ".bercail/policy.toml");
+  git("commit", "-q", "-m", "no policy");
+  git("checkout", "-q", "main");
+  publishBranches();
+  trail([change(7)]);
+  const deleted = await pin(`bercail job merge trail:41 --repo ${repo}`);
+  // The change edits it now, but with a trail beneath it, or onto release as the trunk.
+  git("checkout", "-q", "feature");
+  mkdirSync(join(repo, ".bercail"), { recursive: true });
+  writeFileSync(join(repo, ".bercail/policy.toml"), 'push = "main"\n');
+  git("add", "-f", ".bercail/policy.toml");
+  git("commit", "-q", "-m", "looser");
+  git("checkout", "-q", "main");
+  publishBranches();
+  trail([change(7)]);
+  stack({ base: "main", position: 2, pull_requests: [{ trail_number: 6 }, { trail_number: 7, current: true }] });
+  const stacked = await pin(`bercail job merge trail:41 --repo ${repo}`);
+  stack(null);
+  git("update-ref", "refs/remotes/origin/release", "main");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release");
+  const elsewhere = await pin(`bercail job merge trail:41 --repo ${repo}`);
+  // With no origin/HEAD, the trunk is main, not the branch the main checkout has out.
+  git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+  git("branch", "release", "main");
+  git("push", "-q", "origin", "release");
+  git("checkout", "-q", "release");
+  trail([change(7, { base: "release" })]);
+  const checkedOut = await pin(`bercail job merge trail:41 --repo ${repo}`);
+
+  for (const facts of [untouched, deleted, stacked, elsewhere, checkedOut])
+    expect(facts).not.toHaveProperty("policyTrust");
+  expect(checkedOut).toMatchObject({ base: "release", stack: { beneath: [], base: "release" } });
+  expect(stacked).toMatchObject({ stack: { beneath: ["app/6"] } });
+  expect(elsewhere).toMatchObject({ head: git("rev-parse", "feature") });
+});
+
+test("a trail merge whose policy file holds a byte a card cannot show makes no card", async () => {
+  git("checkout", "-q", "feature");
+  mkdirSync(join(repo, ".bercail"));
+  writeFileSync(join(repo, ".bercail/policy.toml"), 'push = "main"\0\n');
+  git("add", "-f", ".bercail/policy.toml");
+  git("commit", "-q", "-m", "policy");
+  git("checkout", "-q", "main");
+  publishBranches();
+  trail([change(7)]);
+
+  const pinned = pin(`bercail job merge trail:41 --repo ${repo}`);
+
+  await expect(pinned).rejects.toThrow(/policy\.toml at [0-9a-f]{12} holds text a card cannot show as it is/);
+});
+
 // bercail-6kii: trail 108's card was withdrawn as moved while entire still showed its one
 // open change at the pinned head. Entire 0.13.5 shows assignees, and an open change's
 // mergeability is null while it has no snapshot or could not read one.
@@ -1176,6 +1276,7 @@ test("a trail merge whose open change entire shows with no merge state is unchec
   const assigned = { status: "open", assignees: ["ulid:01KX97HZFKM3P3CM6PGV109DN9"] };
   const shown = () => readFileSync(join(dir, "trail.json"), "utf8");
   const merge = op(`bercail job merge trail:41 --repo ${repo}`);
+  publishBranches();
   trail([change(7)], assigned);
   const was = await pinOperation(merge);
   expect(was).toMatchObject({ change: "app/7", head: git("rev-parse", "feature"), job: "trail:41" });
@@ -2203,6 +2304,7 @@ test("Shep's bercail job merge goes to a card as a trail merge; its supersede ru
     markStart(args.at(-1)!, "started");
     return { code: 0 };
   });
+  publishBranches();
   trail([change(7)]);
   const got = await shep.bash(`bercail job merge trail:41 --repo ${repo}`);
   expect(got).toMatchObject({
@@ -2609,10 +2711,20 @@ test("a trail link defaults only with the entire the guard reads with, and its r
 
 test("where its repo's trusted policy lists it in shep_may_run and reads private, Shep's link, merge and cleanup run with no card", async () => {
   const url = "entire://aws-us-east-2.entire.io/et/acme/app";
+  publishBranches();
   git("remote", "set-url", "origin", url);
   const worktree = join(dir, "repo.topic");
   git("worktree", "add", "-q", worktree, "feature");
   const bin = join(dir, "bin");
+  // Entire's git remote helper, here serving the local origin: a job merge reads its base there.
+  writeFileSync(
+    join(bin, "git-remote-entire"),
+    `#!/bin/sh\nwhile read -r line; do case "$line" in\n` +
+      `capabilities) printf 'connect\\n\\n' ;;\n` +
+      `"connect "*) printf '\\n'; exec git "\${line#connect git-}" '${origin}' ;;\n` +
+      `*) exit 1 ;;\nesac; done\n`,
+    { mode: 0o755 },
+  );
   // bercail policy show and entire, as this repo's would answer; entire on PATH, as the link runs it.
   let mayRun = ["cleanup", "trail link", "trail merge"];
   let isPrivate = true;
