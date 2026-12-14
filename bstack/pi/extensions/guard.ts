@@ -92,6 +92,8 @@ export type GuardInput = {
   branchMoved?: boolean;
   /** The repo has a desk secret: the guard keeps its file, the token and the vault out of sight. */
   deskSecret?: DeskSecret;
+  /** The call's own input, for a tool other than bash: a web or MCP call's URL, query and payload. */
+  toolArgs?: unknown;
   /** Within one command: this text runs in a $( ), so what it prints is captured, not shown. */
   captured?: boolean;
   /** Where a read-only role's write tool may write: the temp dirs, and new files under ROOT/.bercail/. */
@@ -332,21 +334,46 @@ const tmpWrite = (tmpdir: string) =>
   `This writes under /tmp, which holds RAM and keeps a file for days. Put scratch in $TMPDIR (${tmpdir}) or a mktemp -d folder instead: bercail removes it when you exit.`;
 
 // Tools that run no command of their own: Pi's path tools; tool_search, whose tools come
-// back through tool_call when called; Omarchy's web_fetch and web_search, a fetch no more
-// than the curl bash already runs; and bercail's own.
+// back through tool_call when called; and bercail's own.
 const knownTools = new Set([
   "read",
   "grep",
   "find",
   "ls",
   "tool_search",
-  "web_fetch",
-  "web_search",
   "shep_wait",
   "shep_question",
   "shep_question_withdraw",
 ]);
 const knowsTool = (tool: string) => tool === "bash" || tool === "edit" || tool === "write" || knownTools.has(tool);
+// Omarchy's web tools: a fetch no more than the curl bash already runs, but a page is
+// untrusted text. The lead, the builder and Shep, foreground or background, read it;
+// Discuss, the judge, and autopilot, which pushes unattended, do not.
+const webTools = new Set(["web_fetch", "web_search"]);
+const webRoles = new Set(["", "lead", "builder", "shep", "shep-bg"]);
+const webRefused = (tool: string) =>
+  `The ${tool} tool is for a desk's lead, a builder and Shep: a fetched page is untrusted text, and this role's word carries weight. Work from the repo, or leave the page for a desk to read.`;
+// A 1Password service-account token, a desk secret's kind: ops_ and a Base64 JSON object
+// of a few hundred characters, as gitleaks reads it.
+const opsToken = /ops_eyJ[A-Za-z0-9+/_-]{250,}/;
+const tokenOut =
+  "This call would send a 1Password service-account token off the machine, in its URL, query or payload. Never put a token in a tool call: op reads the desk secret for you.";
+// A web or MCP call's URL, query or payload holds a token, as sent or percent-decoded: %
+// is no Base64 character, so decoding keeps every token sent as is.
+function sendsToken(args: unknown): boolean {
+  const text = JSON.stringify(args) ?? "";
+  return opsToken.test(text.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))));
+}
+// What the log keeps of a web call: web_fetch's host, never its path or query; nothing of a search.
+function webHost(tool: string, args: unknown): string {
+  const url = (args as { url?: unknown } | undefined)?.url;
+  if (tool !== "web_fetch" || typeof url !== "string") return "";
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
 const unknownToolAsk = (tool: string) =>
   tool === "powershell"
     ? "The guard cannot read PowerShell yet, so it did not check this command. Allow it?"
@@ -4430,6 +4457,8 @@ export function decideTool(
   if (tool === "bash") return input.role === "discuss" ? block(discussOnly) : decideBash(command ?? "", input);
   if (tool === "codemode") return block(codemodeOff);
   if (knowsTool(tool)) return allow;
+  if (sendsToken(input.toolArgs)) return block(tokenOut);
+  if (webTools.has(tool)) return webRoles.has(input.role) ? allow : block(webRefused(tool));
   // A tool the guard cannot read (Pi's powershell, an MCP or extension tool) could run a
   // command it never sees, so the person says yes first.
   if (input.role === "discuss") return block(discussOnly);
@@ -7032,7 +7061,7 @@ export default function (pi: ExtensionAPI) {
       protectedFiles,
       protectedDirs,
       todoFiles,
-      ...(event.toolName === "bash" ? graphiteInput() : {}),
+      ...(event.toolName === "bash" ? graphiteInput() : { toolArgs: event.input }),
       deskSecret: deskSecretOf(json),
       readOnlyWrites: {
         tmp: ["/tmp", process.env.TMPDIR ?? ""].filter((dir) => dir && resolve(dir) !== "/"),
@@ -7073,7 +7102,9 @@ export default function (pi: ExtensionAPI) {
           {
             ...start,
             gitSteps: own,
-            ...(bash ? graphiteInput() : { graphiteAliases: undefined, graphiteAliasRuns: undefined }),
+            ...(bash
+              ? graphiteInput()
+              : { graphiteAliases: undefined, graphiteAliasRuns: undefined, toolArgs: call.arguments }),
           },
           typeof args.path === "string" ? args.path : undefined,
           lookups,
@@ -7126,8 +7157,15 @@ export default function (pi: ExtensionAPI) {
       }
     }
     const shown = command ?? (knowsTool(event.toolName) ? (input.path ?? "") : callText(event.toolName, input));
-    // Another tool's input may hold a token in any field: the log keeps its name only.
-    const logged = knowsTool(event.toolName) || event.toolName === "powershell" ? shown : "";
+    // Another tool's input may hold a token in any field: the log keeps its name only, and a
+    // web fetch's host. Nothing of a call that sends a token, PowerShell's included.
+    const logged = knowsTool(event.toolName)
+      ? shown
+      : sendsToken(input)
+        ? ""
+        : event.toolName === "powershell"
+          ? shown
+          : webHost(event.toolName, input);
     // Shep never waits on a confirm: an ask runs with no card where its repo opts in
     // (shep_may_run), goes to a worker, or is refused. Only beside calls the guard lets run
     // as they are, so nothing it would ask about runs beside it (bercail-dt2d).
@@ -7171,6 +7209,7 @@ export default function (pi: ExtensionAPI) {
       return refuse(decision.reason);
     }
     if (message && gitSteps.length && !earlier) gitStepOf.set(message, gitSteps[0]);
+    if (webTools.has(event.toolName)) appendLog("guard-web.jsonl", logged, guardInput, { tool: event.toolName });
     const warnings = "warnings" in decision ? (decision.warnings ?? []) : [];
     if (warnings.length) {
       logWarning(event.toolName, logged, "warning", warnings, guardInput);
