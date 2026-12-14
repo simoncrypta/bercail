@@ -178,6 +178,17 @@ EOF
   grep -qx 'diff_watch_interval_ms = 1000' "$XDG_CONFIG_HOME/tuicr/config.toml" || fail "reconfigure did not prepare tuicr"
 }
 
+@test "reconfigure with no bercail tree to deploy from stops before it changes anything, and says how to get one" {
+  reset_home
+  local out rc=0 before
+  before="$(find "$HOME" | sort)"
+  out="$(INSTALL_SRC="$BERCAIL_SHARE_DIR/release" "$ROOT/bin/bercail" reconfigure 2>&1)" || rc=$?
+  assert_eq 1 "$rc" "reconfigure from a missing tree"
+  [[ "$out" == *"no bercail tree at $BERCAIL_SHARE_DIR/release"*"install.sh"*"bercail update"* ]] || fail "no cause and fix: $out"
+  [[ "$out" != *"skill source missing"* ]] || fail "it went on to deploy skills: $out"
+  assert_eq "$before" "$(find "$HOME" | sort)" "it wrote to HOME"
+}
+
 # Set KEY in [bstack], the last section of the config in these cases.
 set_bstack() {
   sed -i "/^$1[[:space:]]*=/d" "$BERCAIL_USER_CONFIG"

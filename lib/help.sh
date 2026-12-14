@@ -5,7 +5,7 @@
 # does not know prints only this.
 help_commands() {
   cat <<'EOF'
-Post-install CLI (bercail):
+Post-install CLI (bercail); a --help or -h before -- prints the command's usage and runs nothing:
   help          This help
   version       The version and the build it runs (the compiled bercail, in the linux-x64, linux-arm64,
                 darwin-arm64 and windows-x64 releases)
@@ -171,6 +171,15 @@ Post-install CLI (bercail):
                 cleanup does, so dispatch starts its job a new desk. An empty folder
                 left at the path is removed.
 EOF
+}
+
+# bercail CMD --help: CMD's entry in help_commands, as bercail CMD. Fails for a
+# command it does not list.
+help_command() {
+  help_commands | awk -v cmd="$1" '
+    /^  [a-z]/ { on = ($1 == cmd); if (on) { found = 1; sub(/^  /, "bercail ") } }
+    on
+    END { exit !found }'
 }
 
 show_help() {

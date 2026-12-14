@@ -218,6 +218,53 @@ EOF
   [[ "$(grep -c . <<<"$out")" -gt 15 ]] || fail "the list is short: $out"
 }
 
+@test "a --help or -h before -- prints the command's usage and exits 0, from a clone or a deployed CLI, and runs nothing" {
+  local cmd flag out rc tool before bercail deployed="$BATS_TEST_TMPDIR/deployed/bercail"
+  local -a asks=()
+  for tool in hc pi npm curl mise tuicr wt bd claude; do
+    printf '#!/bin/sh\necho "%s $*" >>"%s"\n' "$tool" "$BATS_TEST_TMPDIR/calls" >"$BATS_TEST_TMPDIR/bin/$tool"
+    chmod +x "$BATS_TEST_TMPDIR/bin/$tool"
+  done
+  # Deployed: no install.sh beside it and no compiled bercail, its lib under HOME.
+  mkdir -p "${deployed%/*}" "$HOME/.local/share/bercail"
+  cp "$ROOT/bin/bercail" "$deployed"
+  cp -RL "$ROOT/lib" "$HOME/.local/share/bercail/lib"
+  before="$(find "$HOME" | sort)"
+  while IFS= read -r cmd; do
+    asks+=("$cmd --help" "$cmd -h")
+  done < <(sed -n '/^main() {/,/^}/s/^    \([a-z-]*\))$/\1/p' "$ROOT/bin/bercail")
+  # Verbs that run despite their words, at any depth (shep run starts Shep).
+  asks+=("shep run --help" "shep question expire --help" "routine run verify -h" "install --client box --help")
+  for bercail in "$ROOT/bin/bercail" "$deployed"; do
+    for flag in "${asks[@]}"; do
+      read -ra flag <<<"$flag"
+      cmd="${flag[0]}" rc=0
+      out="$(cd "$HOME" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash "$bercail" "${flag[@]}" 2>&1)" || rc=$?
+      [[ "$rc" -eq 0 ]] || fail "$bercail ${flag[*]} exits $rc: $out" || return
+      [[ "$out" == "bercail $cmd "* ]] || fail "$bercail ${flag[*]} does not print its usage: $out" || return
+    done
+  done
+  # Help that fails to print (a closed pipe kills its awk) still runs nothing.
+  mkdir -p "$BATS_TEST_TMPDIR/sigpipe"
+  printf '#!/bin/sh\nexit 141\n' >"$BATS_TEST_TMPDIR/sigpipe/awk"
+  chmod +x "$BATS_TEST_TMPDIR/sigpipe/awk"
+  rc=0
+  (cd "$HOME" && PATH="$BATS_TEST_TMPDIR/sigpipe:$BATS_TEST_TMPDIR/bin:$PATH" \
+    bash "$ROOT/bin/bercail" reconfigure --help >/dev/null 2>&1) || rc=$?
+  assert_eq 1 "$rc" "reconfigure --help whose help fails"
+  # bercail -h --help is still bercail help.
+  out="$(bash "$ROOT/bin/bercail" -h --help)" || fail "bercail -h --help: $out" || return
+  [[ "$out" == "bercail v"* ]] || fail "bercail -h --help is not bercail help: $out"
+  assert_eq "$before" "$(find "$HOME" | sort)" "--help wrote to HOME"
+  [[ ! -e "$BATS_TEST_TMPDIR/calls" ]] || fail "--help ran tools: $(cat "$BATS_TEST_TMPDIR/calls")"
+  # Past --, the words are the command sandbox runs. It prints each word it got,
+  # with sh's builtin printf: uutils' printf (Ubuntu 26.04) takes --help as its own.
+  printf '#!/bin/sh\nprintf "[%%s]" "$@"\n' >"$BATS_TEST_TMPDIR/argv"
+  chmod +x "$BATS_TEST_TMPDIR/argv"
+  out="$(bash "$ROOT/bin/bercail" sandbox "$BATS_TEST_TMPDIR/box" -- "$BATS_TEST_TMPDIR/argv" --help -h)"
+  assert_eq "[--help][-h]" "$out" "sandbox's command gets its --help and -h"
+}
+
 @test "doctor checks the Herdr app and herdr-core" {
   doctor_with_hunk_review
   assert_contains "$out" "ok  herdr-app" "doctor checks the Herdr app"

@@ -65,7 +65,9 @@ posixOnly("bercail config get prints a value as bercail reads it, and exits 1 fo
   expect(cli("get", 'policy."~/Work/a.b"', "commit")).toEqual({ stdout: "allow\n", stderr: "", status: 0 });
   expect(cli("get", "--help", "--version"), "words like flags").toEqual({ stdout: "v\n", stderr: "", status: 0 });
   expect(cli("get", "layout", "no_such")).toEqual({ stdout: "", stderr: "", status: 1 });
-  expect(cli("get", "--help"), "one word is usage, not help").toEqual({ stdout: "", stderr: USAGE, status: 1 });
+  const help = cli("get", "--help");
+  expect([help.status, help.stderr], "config get --help: bercail help's config line").toEqual([0, ""]);
+  expect(help.stdout).toMatch(/^bercail config {2,}A config\.toml value/);
   expect(cli("set", "layout", "review"), "set's usage, as get's").toEqual({ stdout: "", stderr: USAGE, status: 1 });
 });
 
