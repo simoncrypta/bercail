@@ -1,10 +1,11 @@
-// bercail land <worktree> (lib/land.sh's cmd_land, but for land ask, land run
-// and land --wait, which bin/bercail still sends to bash): Shep commits a
-// desk's described change and starts the background wait for its CI.
-// bin/bercail passes the words after --.
+// bercail land <worktree> and land --wait (lib/land.sh's cmd_land, but for
+// land ask and land run, which bin/bercail still sends to bash): Shep commits a
+// desk's described change and starts the background wait for its CI, which
+// runs land --wait. bin/bercail passes the words after --.
 import { Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 import { branchOk, landRun } from "../land.ts";
+import { landWait } from "../landWait.ts";
 import { messageOf } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { Failed } from "./failed.ts";
@@ -91,10 +92,11 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
     if (full !== "" && desk !== "") {
       return yield* fail("--full names the branch already; drop --branch");
     }
-    if (sha !== "") {
-      return yield* fail("land --wait runs in bash: run it through bin/bercail");
+    // The wait follows a commit land made; a new branch is land's to make, before it.
+    if (newBranch !== "" && sha !== "") {
+      return yield* fail("--new-branch goes with land <worktree>, not --wait");
     }
-    yield* landRun(dir, reviewer, ci, newBranch);
+    yield* sha === "" ? landRun(dir, reviewer, ci, newBranch) : landWait(sha, dir, full, ci, desk);
   }).pipe(
     // A fault says so on stderr, never on stdout, which Shep reads.
     Effect.catchDefect((defect) => fail(`internal error: ${messageOf(defect)}`)),

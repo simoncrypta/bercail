@@ -1,13 +1,15 @@
-// src/land.ts and src/repo.ts's gitBackend against lib/land.sh and
-// lib/git-backend.sh while both exist: the push filter output for output, the
-// CI branch checks, origin's reading for the full wait, the push-CI refusal,
-// and the git backend with its warnings and status, on fixture repos built
-// with real git.
+// src/land.ts, src/landWait.ts and src/repo.ts's gitBackend against
+// lib/land.sh and lib/git-backend.sh while both exist: the push filter output
+// for output, the CI branch checks, origin's reading for the full wait, the
+// push-CI refusal, the git backend with its warnings and status, the wait's
+// latest runs, CI verdict and land event, on fixture repos built with real git.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "@effect/vitest";
+import { compact } from "../src/json.ts";
 import { branchOk, ciBad, fromIso, landFull, noPushCi, pushFilter } from "../src/land.ts";
+import { landCi, landEvent, landLatest } from "../src/landWait.ts";
 import { gitBackend } from "../src/repo.ts";
 import type { Fixture } from "./parity_harness.ts";
 import { cleanup, fixture, nativeRan, ROOT, sh } from "./parity_harness.ts";
@@ -479,3 +481,637 @@ posixOnly("a handoff line's time is read as jq's fromdateiso8601 reads it", () =
     expect(String(fromIso(time) ?? "none"), JSON.stringify(time)).toBe(want[i]);
   });
 });
+
+// A generator of the same inputs on every run: mulberry32 from SEED.
+const random = (seed: number) => {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d_2b_79_f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+};
+const pickOf =
+  (r: () => number) =>
+  <const L extends ReadonlyArray<unknown>>(...list: L): L[number] =>
+    list[Math.floor(r() * list.length)];
+
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+// gh as the wait asks it, answering case $CASE from $CASES/$CASE.<kind> (and its
+// .err and .rc), its argv logged to $CASES/$CASE.$WHO.log. An api call with no
+// answer fails.
+const CASE_GH = String.raw`#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$CASES/$CASE.$WHO.log"
+case "$*" in
+  "api "*actions/runs*) k=runs ;;
+  "api "*check-suites*) k=suites ;;
+  "workflow list"*) k=workflows ;;
+  "run list"*"--workflow ci.yml"*) k=ciyml ;;
+  "run list"*"--event push"*) k=push ;;
+  "run list"*"--event pull_request"*) k=pull_request ;;
+  *) exit 1 ;;
+esac
+f="$CASES/$CASE.$k"
+[[ -e "$f" || "$k" != runs && "$k" != suites ]] || exit 1
+[[ ! -e "$f.err" ]] || cat "$f.err" >&2
+[[ ! -e "$f" ]] || cat "$f"
+exit "$(cat "$f.rc" 2>/dev/null || echo 0)"
+`;
+
+// Each of CASES (kind -> text, and kind.rc, kind.err) written under DIR as case i.
+const writeCases = (dir: string, cases: ReadonlyArray<Readonly<Record<string, string>>>) => {
+  mkdirSync(dir, { recursive: true });
+  cases.forEach((files, i) => {
+    for (const [name, text] of Object.entries(files)) {
+      writeFileSync(join(dir, `${i}.${name}`), text);
+    }
+  });
+};
+
+// FN ARGS... from lib/land.sh for each case 0..N-1, in one bash: each case's
+// stdout, then "status N" on a line where FN returned N, not 0.
+const bashEach = (cwd: string, n: number, fn: string, ...args: Array<string>) => {
+  const ran = spawnSync(
+    "bash",
+    [
+      "-c",
+      String.raw`set -o pipefail; source "$0/lib/common.sh"; for n in "${"$"}{BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"
+      n="$1"; shift
+      for ((i = 0; i < n; i++)); do CASE=$i "$@" || printf 'status %s\n' "$?"; printf '\x1e\n'; done`,
+      ROOT,
+      String(n),
+      fn,
+      ...args,
+    ],
+    { cwd, env: { ...process.env, WHO: "bash" }, encoding: "utf8" },
+  );
+  if (ran.status !== 0) {
+    throw new Error(`bash exited ${ran.status}: ${ran.stderr}`);
+  }
+  return ran.stdout.split("\x1e\n").slice(0, n);
+};
+
+// One of gh api's answers for the latest runs and a commit's suites, mostly
+// whole, sometimes cut, joined, or of another shape. OBJECT names the list
+// given as an object, which the port refuses: the runs', or the suites'.
+const latestCase = (r: () => number) => {
+  const pick = pickOf(r);
+  const runs: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < Math.floor(r() * 6); i++) {
+    const run: Record<string, unknown> = {
+      id: pick(1, 2, 3, 4, 5, "3"),
+      run_attempt: pick(1, 2),
+      workflow_id: pick(10, 11, "10"),
+      name: pick("CI", "Lint", "Déploiement"),
+      html_url: `https://github.com/o/r/actions/runs/${i}`,
+      head_sha: r() < 0.85 ? SHA : "f".repeat(40),
+      head_branch: r() < 0.85 ? "feature" : pick("other", "feature "),
+      event: pick("push", "pull_request"),
+      status: pick("completed", "completed", "in_progress"),
+      conclusion: pick("success", "success", "failure", null),
+      check_suite_id: pick(100 + i, 100 + i, 100 + i, 100, `${100 + i}`, "é", "\u{1F600}", "\uFF61", null),
+    };
+    if (r() < 0.05) {
+      delete run[pick("check_suite_id", "status", "head_branch")];
+    }
+    runs.push(run);
+  }
+  const suites: Array<unknown> = runs
+    .filter((run) => run.head_sha === SHA && r() < 0.93)
+    .map((run) => ({
+      id: r() < 0.9 ? run.check_suite_id : 999,
+      app: { slug: r() < 0.93 ? "github-actions" : "dependabot" },
+      head_branch: r() < 0.93 ? run.head_branch : "other",
+      status: r() < 0.93 ? run.status : "queued",
+      conclusion: r() < 0.93 ? run.conclusion : "failure",
+    }));
+  if (r() < 0.1) {
+    suites.push({ id: 555, app: { slug: "github-actions" }, head_branch: "feature", status: "completed" });
+  }
+  if (r() < 0.05) {
+    suites.push(pick(null, 5, { app: 5 }, { app: null }));
+  }
+  let object: "workflow_runs" | "check_suites" | undefined;
+  let runsDoc: unknown = { total_count: runs.length, workflow_runs: runs };
+  let suitesDoc: unknown = {
+    total_count: r() < 0.9 ? suites.length : pick(suites.length + 1, `${suites.length}`, null),
+    check_suites: suites,
+  };
+  if (r() < 0.1) {
+    runsDoc = pick(
+      null,
+      [],
+      { workflow_runs: null },
+      { workflow_runs: Object.fromEntries(runs.map((run, i) => [`r${i}`, run])) },
+      { workflow_runs: [null, 5] },
+      7,
+    );
+  }
+  if (r() < 0.1) {
+    suitesDoc = pick(
+      null,
+      [],
+      { total_count: 0, check_suites: {} },
+      { total_count: 2, check_suites: "ab" },
+      { total_count: 1, check_suites: true },
+      { total_count: 2, check_suites: -2 },
+      {},
+    );
+  }
+  const isObject = (doc: unknown, key: string) => {
+    const list = doc !== null && typeof doc === "object" ? (doc as Record<string, unknown>)[key] : undefined;
+    return list !== null && typeof list === "object" && !Array.isArray(list);
+  };
+  // The runs are read first: an object there decides before the suites are asked.
+  object = isObject(runsDoc, "workflow_runs")
+    ? "workflow_runs"
+    : isObject(suitesDoc, "check_suites")
+      ? "check_suites"
+      : undefined;
+  const text = (doc: unknown) =>
+    pick(
+      `${JSON.stringify(doc)}\n`,
+      `${JSON.stringify(doc)}\n`,
+      `${JSON.stringify(doc, null, 2)}\n`,
+      JSON.stringify(doc),
+      `\uFEFF${JSON.stringify(doc)}\n`,
+    );
+  const files: Record<string, string> = { runs: text(runsDoc), suites: text(suitesDoc) };
+  const text0 = { ...files };
+  if (r() < 0.08) {
+    const kind = pick("runs", "suites");
+    files[kind] = pick("", "\n", `${files[kind]} {}`, (files[kind] ?? "").slice(0, -3), "null null", "[1] [2]\n");
+  }
+  if (r() < 0.05) {
+    files[`${pick("runs", "suites")}.rc`] = pick("1", "143");
+  }
+  // CLEAN: each answer whole, so the port reaches the object.
+  return {
+    files,
+    object,
+    clean: Object.keys(files).length === 2 && files.runs === text0.runs && files.suites === text0.suites,
+  };
+};
+
+posixOnly("the latest runs read from gh api are bash's _land_latest's, on 300 generated answers", async () => {
+  f = fixture();
+  const cases = join(f.dir, "cases");
+  vi.stubEnv("CASES", cases);
+  writeFileSync(join(f.dir, "bin/gh"), CASE_GH, { mode: 0o755 });
+  const r = random(46);
+  const all = Array.from({ length: 300 }, () => latestCase(r));
+  writeCases(
+    cases,
+    all.map((one) => one.files),
+  );
+  const want = bashEach(f.repo, all.length, "_land_latest", SHA, "feature");
+  vi.stubEnv("WHO", "ts");
+  let objects = 0;
+  for (const [i, { files, object, clean }] of all.entries()) {
+    vi.stubEnv("CASE", String(i));
+    const got = (await nativeRan(landLatest(f.repo, SHA, "feature", ""))).value;
+    // Status 2 is bash's answer that could not be read whole, the port's note.
+    const text =
+      got === undefined
+        ? ""
+        : "note" in got
+          ? got.note === "gh api's answer could not be read whole"
+            ? "status 2\n"
+            : got.note
+          : `${compact(got)}\n`;
+    const label = `case ${i}: ${JSON.stringify(files)}`;
+    const log = (who: string) =>
+      existsSync(join(cases, `${i}.${who}.log`)) ? readFileSync(join(cases, `${i}.${who}.log`), "utf8") : "";
+    // A list given as an object is the port's own refusal, wherever it reads one: bash read it in input order.
+    const refused = object === undefined ? undefined : `gh api gave ${object} as an object, not a list`;
+    if (refused !== undefined && (clean || text === refused)) {
+      expect(text, label).toBe(refused);
+      expect(log("bash").startsWith(log("ts")), `${label}: gh's argv`).toBe(true);
+      objects++;
+      continue;
+    }
+    expect(text, label).toBe(want[i]);
+    expect(log("ts"), `${label}: gh's argv`).toBe(log("bash"));
+  }
+  // The generator reaches each answer: the runs, none, none read whole, and a list as an object.
+  expect(want.filter((line) => line.startsWith("[")).length).toBeGreaterThan(30);
+  expect(want.filter((line) => line === "").length).toBeGreaterThan(30);
+  expect(want.filter((line) => line === "status 2\n").length).toBeGreaterThan(5);
+  expect(objects).toBeGreaterThan(3);
+});
+
+posixOnly(
+  "the card's CI gate is never green on a gh api answer it cannot read whole: the filtered search's older green run does not decide",
+  () => {
+    f = fixture();
+    const cases = join(f.dir, "cases");
+    vi.stubEnv("CASES", cases);
+    writeFileSync(join(f.dir, "bin/gh"), CASE_GH, { mode: 0o755 });
+    // The latest runs: run 7 of workflow 5, red, in red suite 1. The filtered search: an older green run 6.
+    const run = {
+      id: 7,
+      run_attempt: 1,
+      workflow_id: 5,
+      name: "CI",
+      html_url: "u7",
+      head_sha: SHA,
+      head_branch: "feature",
+      event: "push",
+      status: "completed",
+      conclusion: "failure",
+      check_suite_id: 1,
+    };
+    const runs = `${JSON.stringify({ workflow_runs: [run] })}\n`;
+    const suites =
+      '{"total_count":1,"check_suites":[{"id":1,"app":{"slug":"github-actions"},"head_branch":"feature","status":"completed","conclusion":"failure"}]}\n';
+    const push = `[{"databaseId":6,"attempt":1,"workflowDatabaseId":5,"headSha":"${SHA}","headBranch":"feature","status":"completed","conclusion":"success"}]\n`;
+    const deep = `"unused":${"[".repeat(3200)}0${"]".repeat(3200)},`;
+    const failed = '{"passed":0,"total":1,"state":"failed","why":".github/workflows/ci.yml failure"}\n';
+    const unread = '{"state":"pending","passed":0,"total":0,"why":"gh api\'s answer could not be read whole"}\n';
+    const noList = '{"state":"pending","passed":0,"total":0,"why":"gh run list printed no list of runs"}\n';
+    const green = '{"passed":1,"total":1,"state":"green"}\n';
+    // DOC, one line, padded with spaces to 8,192 bytes with its line break.
+    const padded = (doc: string) => `${doc.replace(/\n$/, "").padEnd(8191, " ")}\n`;
+    // The run's and its suite's conclusion, the filtered search's red.
+    const concluded = (conclusion: string) => ({
+      runs: runs.replace('"failure"', `"${conclusion}"`),
+      suites: suites.replace('"failure"', `"${conclusion}"`),
+      push: push.replace('"success"', '"failure"'),
+    });
+    const all: ReadonlyArray<readonly [string, Record<string, string>, string]> = [
+      ["one document each", { runs, suites, push }, failed],
+      // No latest runs (gh api fails): the filtered search's list decides, one document or none.
+      ["the filtered search's green list", { push }, green],
+      ["the filtered search's green list, then {}", { push: `${push}\n{}\n` }, noList],
+      ["the filtered search's green list, then a red document", { push: `${push}${runs}` }, noList],
+      // A raw NUL, which $(...) would drop: no answer. An escaped one is read.
+      ["a run and suite concluded suc NUL cess", concluded("suc\0cess"), unread],
+      [
+        "a run and suite concluded suc\\u0000cess",
+        concluded(String.raw`suc\u0000cess`),
+        '{"passed":0,"total":1,"state":"failed","why":".github/workflows/ci.yml suc\\u0000cess"}\n',
+      ],
+      ["the filtered search's run concluded suc NUL cess", { push: push.replace('"success"', '"suc\0cess"') }, noList],
+      ["the filtered search's green list with a NUL on stderr", { push, "push.err": "\0" }, noList],
+      ["a second document after the suites", { runs, suites: `${suites}\n{}\n`, push }, unread],
+      ["a second document after the runs", { runs: `${runs}\n{}\n`, suites, push }, unread],
+      ["no suites", { runs, suites: "", push }, unread],
+      ["a member nested 3,200 deep, which jq reads", { runs: runs.replace("[{", `[{${deep}`), suites, push }, failed],
+      // Read whole, but not every run of the commit: the filtered search decides.
+      [
+        "a suite more than listed",
+        { runs, suites: suites.replace('"total_count":1', '"total_count":2'), push },
+        '{"passed":1,"total":1,"state":"green"}\n',
+      ],
+      // An answer bercail could not keep whole, though gh gave it whole: no temporary file, or a
+      // write to it that failed after a prefix, gh's whole answer read or cut short. Never gh's
+      // failure, so never the filtered search's older green run.
+      ["no temporary file for gh's answer", { runs, suites, push, mktempfail: "" }, unread],
+      [
+        "the runs' answer cut short in its file, gh writing on",
+        { runs, suites, push, catfail: "workflow_runs" },
+        unread,
+      ],
+      // The file stops taking gh's answer, and gh, writing on, dies of SIGPIPE (141): gh's
+      // failure to bash's old reading, so the filtered search's older green run decided.
+      [
+        "the runs' answer cut short in its file, gh killed by SIGPIPE",
+        { runs, suites, push, catpipe: "", "runs.rc": "141" },
+        unread,
+      ],
+      [
+        "the filtered list cut short in its file",
+        { push, catfail: "databaseId" },
+        '{"state":"pending","passed":0,"total":0,"why":"gh run list failed: bercail could not keep gh\'s answer"}\n',
+      ],
+      // Kept whole, then read back short: a green document padded to 8,192 bytes, then a red
+      // one. The prefix the failed read gives is a whole green answer, so only the read's
+      // status tells it from gh's.
+      [
+        "a green runs answer then a red one, read back short",
+        {
+          runs: `${padded(runs.replaceAll('"failure"', '"success"'))}${runs}`,
+          suites: suites.replace('"failure"', '"success"'),
+          push,
+          trcut: "",
+        },
+        unread,
+      ],
+      [
+        "a green filtered list then a red one, read back short",
+        { push: `${padded(push)}${push.replace('"success"', '"failure"')}`, trcut: "" },
+        '{"state":"pending","passed":0,"total":0,"why":"gh run list failed: bercail could not keep gh\'s answer"}\n',
+      ],
+      // One document each, read whole, and jq cannot join them (killed, as on no memory): no
+      // verdict, never the filtered search, which jq's own shape error (5) leaves to decide.
+      ["the join of one document each killed", { runs, suites, push, jqkill: "" }, unread],
+    ];
+    writeCases(
+      cases,
+      all.map(([, files]) => files),
+    );
+    // cat and mktemp as _land_gh runs them (cat with no file, mktemp with no word), failing where
+    // the case says: cat keeps a prefix of an answer holding CATFAIL, then fails, having read
+    // gh's output to its end; with CATPIPE it stops after a prefix of the first answer, unread
+    // past it, once; MKTEMPFAIL fails the first mktemp only. Every other call is the real one,
+    // so the filtered search's green list is there to be read where bash fell back on it.
+    const real = (tool: string) => spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(
+      join(f.dir, "bin/cat"),
+      `#!/usr/bin/env bash
+m="$CASES/$CASE.catfail"
+if (($# == 0)) && [[ -e "$CASES/$CASE.catpipe" ]]; then rm -f "$CASES/$CASE.catpipe"; head -c 40; exit 1; fi
+if (($# == 0)) && [[ -e "$m" ]]; then
+  data="$(${real("cat")})"
+  if grep -qF -- "$(<"$m")" <<<"$data"; then printf '%s' "\${data:0:40}"; exit 1; fi
+  printf '%s' "$data"; exit 0
+fi
+exec ${real("cat")} "$@"
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(f.dir, "bin/mktemp"),
+      `#!/bin/sh
+if [ $# -eq 0 ] && [ -e "$CASES/$CASE.mktempfail" ]; then rm -f "$CASES/$CASE.mktempfail"; exit 1; fi
+exec ${real("mktemp")} "$@"
+`,
+      { mode: 0o755 },
+    );
+    // tr reading a kept answer back (tr -d with a file on stdin): with TRCUT, its second such
+    // read of a non-empty answer gives the first 8,192 bytes and fails, once. jq, with JQKILL,
+    // is killed (SIGKILL) on _land_latest's join (jq -sc --arg sha), as on running out of memory.
+    // Never a signal that dumps core (ABRT, XFSZ, SEGV, QUIT): the host reports each as a crash.
+    writeFileSync(
+      join(f.dir, "bin/tr"),
+      `#!/usr/bin/env bash\nm="$CASES/$CASE.trcut"\nif [[ -e "$m" && "$1" == -d && -s /dev/stdin ]]; then\n  if [[ -e "$m.seen" ]]; then rm -f "$m" "$m.seen"; head -c 8192; exit 1; fi\n  : >"$m.seen"\nfi\nexec ${real("tr")} "$@"\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(f.dir, "bin/jq"),
+      `#!/usr/bin/env bash\nif [[ -e "$CASES/$CASE.jqkill" && "$1" == -sc && "$2" == --arg && "$3" == sha ]]; then kill -KILL "$$"; fi\nexec ${real("jq")} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const got = bashEach(
+      f.repo,
+      all.length,
+      "_land_gate",
+      "github.com/o/r",
+      SHA,
+      "feature",
+      '[{"id":5,"path":".github/workflows/ci.yml"}]',
+    );
+    for (const [i, [label, , want]] of all.entries()) {
+      expect(got[i], label).toBe(want);
+    }
+  },
+);
+
+posixOnly(
+  "the writer that keeps gh's answer ignores SIGXFSZ, so a file-size limit fails its write, never dumps core",
+  () => {
+    f = fixture();
+    // No limit is set and no signal sent: the writer, a cat with no word, records how its shell
+    // inherited SIGXFSZ (trap -p shows an inherited ignore, and nothing for the default), then is
+    // the real cat. No /proc and no signal number, so it holds on macOS too.
+    const real = spawnSync("sh", ["-c", "command -v cat"], { encoding: "utf8" }).stdout.trim();
+    const seen = join(f.dir, "xfsz");
+    writeFileSync(join(f.dir, "bin/gh"), "#!/bin/sh\nprintf '{}'\n", { mode: 0o755 });
+    writeFileSync(
+      join(f.dir, "bin/cat"),
+      `#!/usr/bin/env bash\nif (($# == 0)); then\n  t=$(trap -p XFSZ)\n  echo "\${t:-default}" >>"${seen}"\nfi\nexec ${real} "$@"\n`,
+      { mode: 0o755 },
+    );
+    for (const both of ["both", "out"]) {
+      const ran = bash(f.repo, "", "_land_gh", both, "api", "x");
+      expect([ran.stdout, ran.status], both).toEqual(["{}", 0]);
+    }
+    expect(readFileSync(seen, "utf8")).toBe("trap -- '' SIGXFSZ\ntrap -- '' SIGXFSZ\n");
+  },
+);
+
+// One of the answers _land_ci reads: the filtered search's lists by event, or
+// the latest runs and their suites, then ci.yml's runs or the workflows.
+const ciCase = (r: () => number) => {
+  const pick = pickOf(r);
+  // A third of the cases have only green runs, so ready, and the ci.yml check after it, come up often.
+  const green = r() < 0.35;
+  const table = () =>
+    Array.from({ length: Math.floor(r() * 5) }, (_, i) => ({
+      databaseId: pick(1, 2, 3, 4, i + 1),
+      attempt: pick(1, 1, 2),
+      workflowDatabaseId: pick(10, 11, 12, "10"),
+      name: pick("CI", "Lint", "Deps"),
+      status: green ? "completed" : pick("completed", "completed", "completed", "in_progress", "queued"),
+      conclusion: green
+        ? pick("success", "success", "skipped")
+        : pick("success", "success", "failure", "cancelled", "skipped", "neutral", null, ""),
+      url: `https://github.com/o/r/actions/runs/${i}`,
+    }));
+  const answer = (doc: unknown, odd = 0.05) =>
+    r() < 0.06
+      ? { rc: pick("1", "4", "143"), err: pick("HTTP 502\nretry later\n", "boom") }
+      : r() < odd
+        ? { text: pick('{"a":1}\n', "[null]\n", "[5]\n", "[1] [2]\n", "[", "") }
+        : { text: `${JSON.stringify(doc)}\n` };
+  const files: Record<string, string> = {};
+  const put = (kind: string, doc: unknown, odd?: number) => {
+    const one = answer(doc, odd);
+    if (one.text !== undefined) {
+      files[kind] = one.text;
+    }
+    if (one.rc !== undefined) {
+      files[`${kind}.rc`] = one.rc;
+      files[`${kind}.err`] = one.err;
+    }
+  };
+  const push = table();
+  const pr = table();
+  const latest = r() < 0.35;
+  if (latest) {
+    const runs = [
+      ...push.map((run) => ({ ...run, event: "push" })),
+      ...pr.map((run) => ({ ...run, event: "pull_request" })),
+    ].map((run, i) => ({
+      id: run.databaseId,
+      run_attempt: run.attempt,
+      workflow_id: run.workflowDatabaseId,
+      name: run.name,
+      html_url: run.url,
+      head_sha: SHA,
+      head_branch: "feature",
+      event: run.event,
+      status: run.status,
+      conclusion: run.conclusion,
+      check_suite_id: 500 + i,
+    }));
+    files.runs = `${JSON.stringify({ workflow_runs: runs })}\n`;
+    files.suites = `${JSON.stringify({
+      total_count: runs.length,
+      check_suites: runs.map((run) => ({
+        id: run.check_suite_id,
+        app: { slug: "github-actions" },
+        head_branch: "feature",
+        status: run.status,
+        conclusion: run.conclusion,
+      })),
+    })}\n`;
+    put("workflows", [
+      { id: pick(10, 11, 12), path: ".github/workflows/ci.yml" },
+      { id: 13, path: ".github/workflows/lint.yml" },
+    ]);
+  }
+  put("push", push);
+  put("pull_request", pr);
+  put(
+    "ciyml",
+    table().map((run) => ({
+      databaseId: run.databaseId,
+      attempt: run.attempt,
+      headSha: r() < 0.85 ? SHA : "f".repeat(40),
+      headBranch: r() < 0.85 ? "feature" : "other",
+      status: pick(run.status, run.status, "in_progress"),
+      conclusion: run.conclusion,
+    })),
+    0.2,
+  );
+  return { files, pr: r() < 0.5, repo: r() < 0.4 ? "github.com/simoncrypta/bercail" : "" };
+};
+
+posixOnly("_land_ci's verdict, note and gh calls are bash's, on 160 generated run tables", async () => {
+  f = fixture();
+  const cases = join(f.dir, "cases");
+  vi.stubEnv("CASES", cases);
+  writeFileSync(join(f.dir, "bin/gh"), CASE_GH, { mode: 0o755 });
+  const r = random(146);
+  const all = Array.from({ length: 160 }, () => ciCase(r));
+  writeCases(
+    cases,
+    all.map((one) => one.files),
+  );
+  // bash's loop takes each case's repo and pr from its own files.
+  all.forEach((one, i) => {
+    writeFileSync(join(cases, `${i}.args`), `${one.repo}\n${one.pr ? "1" : ""}\n`);
+  });
+  const ran = spawnSync(
+    "bash",
+    [
+      "-c",
+      String.raw`set -o pipefail; source "$0/lib/common.sh"; for n in "${"$"}{BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"
+      for ((i = 0; i < $1; i++)); do { read -r repo; read -r pr; } <"$CASES/$i.args"; CASE=$i _land_ci "$PWD" "$2" feature "$repo" "$pr"; printf '\x1e\n'; done`,
+      ROOT,
+      String(all.length),
+      SHA,
+    ],
+    { cwd: f.repo, env: { ...process.env, WHO: "bash" }, encoding: "utf8" },
+  );
+  expect(ran.status, ran.stderr).toBe(0);
+  const want = ran.stdout.split("\x1e\n");
+  vi.stubEnv("WHO", "ts");
+  const seen = new Set<string>();
+  for (const [i, one] of all.entries()) {
+    vi.stubEnv("CASE", String(i));
+    const got = await nativeRan(landCi(f.repo, SHA, "feature", one.repo, one.pr));
+    const label = `case ${i}: ${JSON.stringify(one)}`;
+    expect(`${compact(got.value)}\n`, label).toBe(want[i]);
+    expect(got.stderr, label).toBe("");
+    const log = (who: string) =>
+      existsSync(join(cases, `${i}.${who}.log`)) ? readFileSync(join(cases, `${i}.${who}.log`), "utf8") : "";
+    expect(log("ts"), `${label}: gh's argv`).toBe(log("bash"));
+    seen.add(`${got.value.status}${got.value.note === undefined ? "" : `: ${got.value.note.replace(/:.*$/, "")}`}`);
+  }
+  // The generator reaches each verdict and these notes; tests/land.test.ts pins the others.
+  expect([...seen].sort()).toEqual(
+    expect.arrayContaining([
+      "failed",
+      "ready",
+      "pending: CI still running",
+      "pending: gh run list failed",
+      "pending: gh run list printed no list of runs",
+      "pending: no CI run for it yet",
+      "pending: no ci.yml run for it yet",
+      "pending: ci.yml still running",
+      "pending: gh run list --workflow ci.yml printed no list of runs",
+    ]),
+  );
+});
+
+posixOnly("the land event for each verdict is bash's _land_event's, but for its time", async () => {
+  f = fixture();
+  const { repo } = f;
+  sh("git checkout -qb feature && git commit -q --allow-empty -m change", repo);
+  const sha = sh("git rev-parse HEAD", repo).trim();
+  const AT = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/g;
+  const runs = [
+    { name: "CI", conclusion: "success", url: "u1" },
+    { name: "Lint", conclusion: null, url: "u2" },
+    { name: null, conclusion: "failure", url: null },
+    { name: { a: 1 }, conclusion: false, url: "u4" },
+    { name: "Déploiement \u007f", conclusion: "cancelled", url: "u5" },
+  ];
+  const cis = [
+    { status: "ready", runs: [runs[0]] },
+    { status: "ready", runs: [] },
+    { status: "failed", runs },
+    { status: "failed", runs: [runs[1]] },
+    { status: "timeout", runs: [], note: "no CI run for it yet: is the branch pushed to origin, with its PR open?" },
+    { status: "timeout", runs: [runs[0]], note: "gh run list failed: HTTP 502 \uFEFFretry" },
+    { status: "timeout", runs: [] },
+    { status: "pending", runs: [] },
+  ];
+  const handoffs = [
+    "",
+    `${JSON.stringify({ path: repo, issue: "job-1", issue_title: 'Fix "it"' })}\n`,
+    `${JSON.stringify({ path: repo, issue: 7, issue_title: false })}\n${JSON.stringify({ path: "/x", issue: "other" })}\n`,
+    `${JSON.stringify({ path: repo, issue: "job-2" })}\n5\n${JSON.stringify({ path: repo, issue: "after" })}\n`,
+  ];
+  mkdirSync(join(f.home, ".local/state/bercail"), { recursive: true });
+  for (const [h, handoff] of handoffs.entries()) {
+    writeFileSync(join(f.home, ".local/state/bercail/handoffs.jsonl"), handoff);
+    for (const ci of cis) {
+      for (const ref of ["feature", `bercail-land/feature/${sha}`, "feature-restacked"]) {
+        for (const moved of [false, true]) {
+          if (moved && !(h === 0 && ci.status === "ready")) {
+            continue;
+          }
+          const label = `${JSON.stringify(ci)} on ${ref}, handoff ${h}${moved ? ", moved" : ""}`;
+          if (moved) {
+            sh('git update-ref refs/heads/feature "$(git commit-tree -p HEAD -m later "HEAD^{tree}")"', repo);
+          }
+          const ran = bash(repo, "", "_land_event", repo, sha, "feature", JSON.stringify(ci), "120", ref);
+          expect(ran.status, `${label}: ${ran.stderr}`).toBe(0);
+          const ts = await nativeRan(landEvent(repo, sha, "feature", ci as never, "120", ref));
+          const want = Buffer.from(ran.stdout, "latin1").toString("utf8");
+          expect(`${compact(ts.value)}\n`.replace(AT, "AT"), label).toBe(want.replace(AT, "AT"));
+          if (moved) {
+            sh(`git update-ref refs/heads/feature ${sha}`, repo);
+          }
+        }
+      }
+    }
+  }
+});
+
+posixOnly(
+  "notify_desk_info's result is null unless handoff-result.json holds one JSON value whose fields jq reads",
+  () => {
+    f = fixture();
+    const { repo } = f;
+    mkdirSync(join(repo, ".bercail"), { recursive: true });
+    for (const [text, want] of [
+      ["", null],
+      ["{} {}", null],
+      ["5 {}", null],
+      ['{"status":"done"} 5', null],
+      ["5", null],
+      ['{"status":"done","summary":"ok"}', { status: "done", summary: "ok", session_id: null }],
+    ] as const) {
+      writeFileSync(join(repo, ".bercail/handoff-result.json"), `${text}\n`);
+      const ran = bash(repo, "", "notify_desk_info", repo, "");
+      expect(ran.status, `${text}: ${ran.stderr}`).toBe(0);
+      expect(JSON.parse(ran.stdout).result, text).toEqual(want);
+    }
+  },
+);

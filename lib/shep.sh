@@ -62,9 +62,11 @@ notify_desk_info() {
       [[ -n "$handoff" ]] || handoff='{}'
     fi
     if [[ -r "$path/.bercail/handoff-result.json" ]]; then
-      result="$(jq -c '{status, summary:((.summary // "") | .[0:500]), session_id, issue}
-        + (if .provider_error then {provider_error, reason, completion, prior_result} else {} end)' \
-        "$path/.bercail/handoff-result.json" 2>/dev/null || printf 'null')"
+      # null unless the file holds one JSON value whose fields jq reads: none or several would break --argjson r.
+      [[ "$(jq -s length "$path/.bercail/handoff-result.json" 2>/dev/null)" == 1 ]] \
+        && result="$(jq -c '{status, summary:((.summary // "") | .[0:500]), session_id, issue}
+          + (if .provider_error then {provider_error, reason, completion, prior_result} else {} end)' \
+          "$path/.bercail/handoff-result.json" 2>/dev/null)" || result=null
     fi
   fi
   jq -nc --arg branch "$branch" --arg agent "$agent" --arg li "$issue" --arg lt "$issue_title" \

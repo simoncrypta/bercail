@@ -1,5 +1,6 @@
 // JSON read from other programs and from bercail's own files: parsed as
 // JSON.parse does, then decoded into the fields bercail reads.
+import { Buffer } from "node:buffer";
 import { Effect, Predicate, Schema } from "effect";
 
 // kind is the name String(error) gave the old code's error: a parse failure
@@ -75,23 +76,39 @@ export const includesIn = (
       ? Effect.succeed(value.includes(item))
       : Effect.fail(new JsonError({ message: refusal, kind: "TypeError" }));
 
-// jq -c's text of VALUE: DEL escaped in a string, a bigint as written.
+// A scalar's jq -c text: DEL escaped in a string, a bigint as written.
+const scalar = (value: unknown): string =>
+  typeof value === "bigint"
+    ? String(value)
+    : typeof value === "string"
+      ? JSON.stringify(value).replaceAll("\u007f", String.raw`\u007f`)
+      : (JSON.stringify(value) ?? "null");
+// jq -c's text of VALUE. One loop over a stack of what is left to write, so a
+// value nested deeper than the call stack holds is written whole, as jq writes it.
 export const compact = (value: unknown): string => {
-  if (typeof value === "bigint") {
-    return String(value);
+  const out: Array<string> = [];
+  // Last first: text to write as it is, or a value in a box.
+  const todo: Array<string | { readonly value: unknown }> = [{ value }];
+  while (todo.length > 0) {
+    const next = todo.pop() ?? "";
+    if (typeof next === "string") {
+      out.push(next);
+    } else if (typeof next.value === "object" && next.value !== null) {
+      const array = Array.isArray(next.value);
+      const entries: ReadonlyArray<readonly [string | undefined, unknown]> = Array.isArray(next.value)
+        ? next.value.map((item: unknown) => [undefined, item] as const)
+        : Object.entries(next.value);
+      out.push(array ? "[" : "{");
+      todo.push(array ? "]" : "}");
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const [key, item] = entries[i] ?? [];
+        todo.push({ value: item }, `${i > 0 ? "," : ""}${key === undefined ? "" : `${scalar(key)}:`}`);
+      }
+    } else {
+      out.push(scalar(next.value));
+    }
   }
-  if (typeof value === "string") {
-    return JSON.stringify(value).replaceAll("\u007f", String.raw`\u007f`);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(compact).join(",")}]`;
-  }
-  if (typeof value === "object" && value !== null) {
-    return `{${Object.entries(value)
-      .map(([key, item]) => `${compact(key)}:${compact(item)}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
+  return out.join("");
 };
 
 // A JSON object as jq takes one: neither an array nor null.
@@ -164,16 +181,112 @@ const asJq = (text: string): string | undefined => {
   return out.join("");
 };
 
+// jsonOf's parse, with SEE shown each value, the object or array holding it,
+// its key there, and its text as written.
+const parsed = (
+  text: string,
+  see?: (holder: object, key: string, item: unknown, source: string | undefined) => void,
+): Schema.Json | undefined => {
+  try {
+    const rewritten = asJq(text.startsWith("\uFEFF") ? text.slice(1) : text);
+    const value: unknown =
+      rewritten === undefined
+        ? undefined
+        : see === undefined
+          ? JSON.parse(rewritten)
+          : JSON.parse(rewritten, function (this: object, key: string, item: unknown, context?: { source?: string }) {
+              see(this, key, item, context?.source);
+              return item;
+            });
+    return fromParse(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 // The JSON in a file's text, as jq reads it, or none where jq would fail on it.
 // One value: a stream of several, which jq would take one at a time, is none.
 // jq skips one BOM at the start of its input.
-export const jsonOf = (text: string): Effect.Effect<Schema.Json | undefined> =>
+export const jsonOf = (text: string): Effect.Effect<Schema.Json | undefined> => Effect.sync(() => parsed(text));
+
+// A whole number as written: no fraction, exponent or -0.
+const WHOLE = /^(?:0|-?[1-9]\d*)$/;
+
+// jsonOf's value, and inexact(object, key): whether the number at object[key]
+// is not written as a whole number a double holds exactly (1.0, 1e2, 2^53 + 1).
+// jq 1.7+ keeps such a literal, so its == and tostring tell apart what a double
+// reads as one. JSON.parse's reviver sees each literal's text. It recurses, so a
+// document nested deeper than its stack holds, which JSON.parse alone reads, is
+// none: a caller treats it as an answer it could not read whole.
+export const jsonRead = (text: string) =>
   Effect.sync(() => {
-    try {
-      const rewritten = asJq(text.startsWith("\uFEFF") ? text.slice(1) : text);
-      const value: unknown = rewritten === undefined ? undefined : JSON.parse(rewritten);
-      return fromParse(value) ? value : undefined;
-    } catch {
-      return undefined;
-    }
+    const loose = new WeakMap<object, Set<string>>();
+    const value = parsed(text, (holder, key, item, source) => {
+      if (typeof item === "number" && !(WHOLE.test(source ?? "") && Number.isSafeInteger(item))) {
+        loose.set(holder, (loose.get(holder) ?? new Set()).add(key));
+      }
+    });
+    return value === undefined
+      ? undefined
+      : {
+          value,
+          inexact: (object: Schema.Json, key: string) => isJsonObject(object) && loose.get(object)?.has(key) === true,
+        };
   });
+
+// jq's order of JSON values: null, false, true, numbers, strings (by their
+// UTF-8 bytes), arrays (item by item), then objects (by their sorted keys,
+// then their values in that order). Numbers compare as doubles.
+const rank = (value: Schema.Json) =>
+  value === null
+    ? 0
+    : value === false
+      ? 1
+      : value === true
+        ? 2
+        : typeof value === "number"
+          ? 3
+          : typeof value === "string"
+            ? 4
+            : Array.isArray(value)
+              ? 5
+              : 6;
+export const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+export const jqCompare = (a: Schema.Json, b: Schema.Json): number => {
+  const kind = rank(a) - rank(b);
+  if (kind !== 0) {
+    return Math.sign(kind);
+  }
+  if (typeof a === "number" && typeof b === "number") {
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+  if (typeof a === "string" && typeof b === "string") {
+    return byBytes(a, b);
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    const [x, y] = [a as ReadonlyArray<Schema.Json>, b as ReadonlyArray<Schema.Json>];
+    for (let i = 0; i < Math.min(x.length, y.length); i++) {
+      const item = jqCompare(x[i] ?? null, y[i] ?? null);
+      if (item !== 0) {
+        return item;
+      }
+    }
+    return Math.sign(x.length - y.length);
+  }
+  if (isJsonObject(a) && isJsonObject(b)) {
+    const keys = Object.keys(a).sort(byBytes);
+    const order = jqCompare(keys, Object.keys(b).sort(byBytes));
+    if (order !== 0) {
+      return order;
+    }
+    for (const key of keys) {
+      const item = jqCompare(a[key] ?? null, b[key] ?? null);
+      if (item !== 0) {
+        return item;
+      }
+    }
+  }
+  return 0;
+};
+// jq's ==.
+export const jqEqual = (a: Schema.Json, b: Schema.Json) => jqCompare(a, b) === 0;
