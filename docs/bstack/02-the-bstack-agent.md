@@ -35,10 +35,10 @@ paid API workloads. The linked plan lists the safety gates and open questions.
 
 ## The roles
 
-Every role but the lead is an `hc` sibling agent the lead starts from a
-template in `~/.config/herdr-core/templates/`.
+Every role but the lead is an `hc` sibling agent the lead starts with
+`bercail sibling ROLE`, from the role's argv in `~/.local/share/bercail/pi/roles.json`.
 
-| Role | Template | Gets |
+| Role | Name | Gets |
 |------|----------|------|
 | lead | the desk | your ask; plans, routes, checks, reports |
 | build | `bstack-builder` | code from a precise brief |
@@ -65,7 +65,7 @@ leads. On a job whose planned change touches no `high_stakes` path, every lead
 starts `bstack-builder-gpt` and that job's judge from `bstack-judge-fable`, so
 both kinds of lead are judged alike. A lead on GPT takes `bstack-judge-fable`
 on every job, and a lead on Fable `bstack-judge`, so no model judges its own
-work while both templates are there. Every lead's report gets a `Trial:` line
+work while both roles are there. Every lead's report gets a `Trial:` line
 (lead model, builder model, stakes, judge rounds, mistakes). Shep adds the
 review outcome after you review it.
 

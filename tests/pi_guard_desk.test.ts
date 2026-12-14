@@ -877,15 +877,16 @@ test("a command handed to hc run or hc exec gets the answer it gets bare, for ev
   });
 });
 
-test("the extension asks hc whose terminal it is: its own, a child it started, or a template sibling's lead", async () => {
+test("the extension asks hc whose terminal it is: its own, a child it started, or a bstack sibling's lead", async () => {
   vi.stubEnv("BERCAIL_ROLE", "");
   vi.stubEnv("HC_TERMINAL_ID", "t1");
-  // t0 is the desk's space shell, its parent; t2 is the builder the desk started from a template.
-  const terminals: Record<string, { address: string; parent: string | null; template?: string }> = {
+  // t0 is the desk's space shell, its parent; t2 is the builder the desk started with bercail sibling.
+  const terminals: Record<string, { address: string; parent: string | null; labels?: Record<string, string> }> = {
     t0: { address: "t0", parent: null },
-    t1: { address: "t1", parent: "t0" },
-    t2: { address: "t2", parent: "t1", template: "bstack-builder" },
-    build: { address: "t2", parent: "t1", template: "bstack-builder" },
+    // A label anyone may change: it lets nothing through.
+    t1: { address: "t1", parent: "t0", labels: { "bercail.role": "bstack-builder" } },
+    t2: { address: "t2", parent: "t1" },
+    build: { address: "t2", parent: "t1" },
     t9: { address: "t9", parent: "t8" },
     t8: { address: "t8", parent: null },
   };
@@ -914,13 +915,18 @@ test("the extension asks hc whose terminal it is: its own, a child it started, o
   // An autopilot desk is a desk: its space shell is not its lead.
   vi.stubEnv("BERCAIL_ROLE", "autopilot");
   expect(await call("hc send t0 hi")).toMatchObject(refused);
-  // The builder reports to the lead that started it, and to no other terminal.
+  // A sibling bercail started (BERCAIL_SIBLING=1) reports to the lead that started it, and to no other terminal.
+  vi.stubEnv("BERCAIL_SIBLING", "1");
   for (const role of ["builder", "autopilot"]) {
     vi.stubEnv("BERCAIL_ROLE", role);
     vi.stubEnv("HC_TERMINAL_ID", "t2");
     expect(await call("hc send t1 'done'"), role).toBeUndefined();
     expect(await call("hc send t0 'done'"), role).toMatchObject(refused);
   }
+  // A terminal with no BERCAIL_SIBLING types into no parent, whatever its label says.
+  vi.stubEnv("BERCAIL_SIBLING", "");
+  vi.stubEnv("HC_TERMINAL_ID", "t2");
+  expect(await call("hc send t1 'done'")).toMatchObject(refused);
   // With no terminal of its own (a headless run), every terminal is another's.
   vi.stubEnv("HC_TERMINAL_ID", "");
   expect(await call("hc send t1 hi")).toMatchObject(refused);

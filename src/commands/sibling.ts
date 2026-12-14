@@ -1,11 +1,14 @@
-// bercail sibling TEMPLATE --name NAME [--cwd DIR] BRIEF: a bstack lead's
-// builder or judge, started as an hc sibling with the lead's space and issue
-// labels, without the shell a desk on Windows does not have.
+// bercail sibling ROLE --name NAME [--cwd DIR] BRIEF: a bstack lead's builder,
+// judge or autopilot, started as an hc sibling with the lead's space and issue
+// labels. hc runs the role's argv from roles.json, which bercail update writes,
+// with no shell, and the brief goes to Pi as its first message.
 import { resolve } from "node:path";
-import { Console, Effect, Option, Schema } from "effect";
+import { Clock, Console, Effect, Option, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { bin, run } from "../dispatch/host.ts";
-import { at, parseJson } from "../json.ts";
+import { readJson } from "../files.ts";
+import { at, isJsonObject, parseJson } from "../json.ts";
+import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { failAs } from "./failed.ts";
 
@@ -14,6 +17,9 @@ class SiblingError extends Schema.TaggedError<SiblingError>()("SiblingError", { 
 // The caller's labels the sibling carries too.
 const COPIED = ["bercail.space", "bercail.issue", "bercail.issue_title"];
 
+// A role's argv in roles.json: its program, then its words.
+const Argv = Schema.NonEmptyArray(Schema.String);
+
 // hc's own words when it said any, on one line.
 const hcError = (error: { readonly message: string; readonly stderr?: string | undefined }) =>
   new SiblingError({ message: (error.stderr?.trim() || error.message).split("\n").join(" ") });
@@ -21,14 +27,14 @@ const hcError = (error: { readonly message: string; readonly stderr?: string | u
 export const siblingCommand = Command.make(
   "sibling",
   {
-    template: Argument.String("template").pipe(
-      Argument.withDescription("the hc template: bstack-builder, bstack-judge, …"),
+    role: Argument.String("role").pipe(
+      Argument.withDescription("the bstack role: bstack-builder, bstack-judge, bstack-autopilot, …"),
     ),
     name: Flag.String("name").pipe(Flag.withDescription("the sibling's terminal name")),
     cwd: Flag.String("cwd").pipe(Flag.optional, Flag.withDescription("its folder (default: here)")),
     brief: Argument.String("brief").pipe(Argument.withDescription("its task")),
   },
-  ({ template, name, cwd, brief }) =>
+  ({ role, name, cwd, brief }) =>
     Effect.gen(function* () {
       const caller = yield* variable("HC_TERMINAL_ID");
       if (!caller) {
@@ -36,6 +42,14 @@ export const siblingCommand = Command.make(
           message: "not in an hc terminal (HC_TERMINAL_ID is empty); ask the person to open a desk",
         });
       }
+      const file = `${(yield* Paths).data}/pi/roles.json`;
+      const roles = yield* readJson(file).pipe(
+        Effect.mapError(() => new SiblingError({ message: `cannot read ${file}; run bercail update` })),
+      );
+      const known = isJsonObject(roles) ? Object.keys(roles).join(", ") : "";
+      const argv: ReadonlyArray<string> = yield* Schema.decodeUnknownEffect(Argv)(at(roles, role)).pipe(
+        Effect.mapError(() => new SiblingError({ message: `no bstack role ${role} in ${file} (it has: ${known})` })),
+      );
       const hc = yield* bin("hc");
       const self = yield* parseJson(yield* run(hc, ["get", caller, "--json"], undefined, 30_000));
       const copied = COPIED.flatMap((key) => {
@@ -43,9 +57,46 @@ export const siblingCommand = Command.make(
         return typeof value === "string" && value ? ["--label", `${key}=${value}`] : [];
       });
       const dir = resolve(Option.getOrElse(cwd, () => process.cwd()));
-      const task = `${brief}\n\nReport with hc send ${caller} when done or stuck.`;
+      const task = [
+        `You are ${role}. Your rules are in your system prompt. Work only the task below.`,
+        brief,
+        `Report with hc send ${caller} when done or stuck.`,
+      ].join("\n\n");
       const args = ["run", "--bg", "--json", "--name", name, "--cwd", dir];
-      args.push("--label", `bercail.role=${template}`, ...copied, template, task);
-      yield* Console.log(yield* run(hc, args, undefined, 30_000));
+      args.push("--label", `bercail.role=${role}`, ...copied, "--", ...argv, task);
+      const started = yield* run(hc, args, undefined, 30_000);
+      const address = at(yield* parseJson(started), "address");
+      if (typeof address !== "string") {
+        return yield* new SiblingError({ message: `hc started no terminal: ${started}` });
+      }
+      // hc gives an argv run no launch task, so it would count the sibling, idle
+      // as Pi starts, as stopped: return once Pi is at work on the brief.
+      const unknown = new SiblingError({
+        message: `${name} started, but hc cannot say whether it took the brief: hc read ${name}`,
+      });
+      const deadline = (yield* Clock.currentTimeMillis) + 60_000;
+      while ((yield* Clock.currentTimeMillis) < deadline) {
+        const now = yield* run(hc, ["get", address, "--json"], undefined, 30_000).pipe(
+          Effect.flatMap(parseJson),
+          Effect.mapError(() => unknown),
+        );
+        const turn = at(now, "turn");
+        const status = at(at(now, "status"), "state");
+        if (at(now, "state") !== "live") {
+          return yield* new SiblingError({ message: `${name} exited before it took the brief: hc read ${name}` });
+        }
+        if ((typeof turn === "number" && turn > 0) || status === "working" || status === "done") {
+          return yield* Console.log(started);
+        }
+        if (status === "blocked" || status === "error") {
+          return yield* new SiblingError({ message: `${name} is ${status} before it took the brief: hc read ${name}` });
+        }
+        yield* Effect.sleep("500 millis");
+      }
+      return yield* new SiblingError({
+        message: `${name} has not started on the brief after a minute: hc read ${name}`,
+      });
     }).pipe(Effect.catchTags({ RunError: (error) => Effect.fail(hcError(error)) }), failAs("bercail sibling")),
-).pipe(Command.withDescription("Start a bstack sibling (builder, judge) with this desk's space and issue labels"));
+).pipe(
+  Command.withDescription("Start a bstack role (builder, judge, autopilot) with this desk's space and issue labels"),
+);

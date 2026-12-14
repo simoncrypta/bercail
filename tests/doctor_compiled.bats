@@ -135,21 +135,17 @@ installed_skills() (
   done
 )
 
-# bstack's deployed Pi profile and Herdr templates: each file doctor_bstack wants.
+# bstack's deployed Pi profile: each file doctor_bstack wants.
 deployed_profile() (
   source "$ROOT/lib/common.sh"
   source "$ROOT/lib/bstack.sh"
   for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts \
-    guard-ask.ts extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json; do
+    guard-ask.ts extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json roles.json; do
     mkdir -p "$(dirname "$BSTACK_PI_DIR/$rel")"
     : >"$BSTACK_PI_DIR/$rel"
   done
   # What a deploy writes with no model in Pi's catalog.
   printf 'claude=\nfable=\ngpt=\n' >"$BSTACK_PI_DIR/models"
-  mkdir -p "$BSTACK_PI_TEMPLATES"
-  for rel in bstack-builder.md bstack-judge.md bstack-autopilot.md; do
-    printf '# synthetic\n# %s\n' "$BSTACK_MARKER" >"$BSTACK_PI_TEMPLATES/$rel"
-  done
 )
 
 # The pi-emphasis line, its revision from lib/deps.json.
@@ -329,25 +325,6 @@ EOF
   assert_contains "$out" $'claude auth status --json)\n  missing  bstack '"$share/agents/bstack-headless.md (bercail update)"$'\n  missing  bstack '"$share/extensions/guard.ts (bercail update)"$'\n  missing  bstack '"$share/models (bercail update)"$'\n'"$(emphasis_ok)"$'\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack gpt: not logged in (/login openai (inside pi))'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
     "each file that is not deployed is named in order, and pi-emphasis still reported"
   rm -r "$share"
-  deployed_profile
-
-  # A folder and a dangling link are missing; a file without the marker is yours, and passes.
-  local templates="$XDG_CONFIG_HOME/herdr-core/templates"
-  rm "$templates/bstack-builder.md" "$templates/bstack-judge.md"
-  mkdir "$templates/bstack-builder.md"
-  ln -s "$BATS_TEST_TMPDIR/gone" "$templates/bstack-judge.md"
-  printf '# synthetic\n' >"$templates/bstack-autopilot.md"
-  same_as_bash
-  assert_eq 1 "$rc" "a template that is not deployed fails"
-  assert_contains "$out" "$(emphasis_ok)"$'\n  missing  bstack '"$templates/bstack-builder.md (bercail update)"$'\n  missing  bstack '"$templates/bstack-judge.md (bercail update)"$'\n  yours  '"$templates/bstack-autopilot.md (not managed by bstack)"$'\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack gpt: not logged in (/login openai (inside pi))'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
-    "each template is named in order, a folder or a dangling link missing and one without the marker yours"
-  [[ "$out" != *synthetic* ]] || fail "no template text is shown"
-  rm -r "$templates/bstack-builder.md" "$templates/bstack-judge.md"
-  : >"$templates/bstack-builder.md"
-  ln -s "$BATS_TEST_TMPDIR/layout.json" "$templates/bstack-judge.md"
-  same_as_bash
-  assert_eq 0 "$rc" "a template bstack does not manage only reports"
-  rm -r "$templates"
   deployed_profile
 
   # A working bridge and an API-key login are not a Claude subscription.
@@ -544,9 +521,9 @@ statechart_with_lean() {
     "an older Herdr is the one to update, its mods read where the kernel resolves .."
   assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  missing  bridge '"$(bridge_pin)"$' (bercail bstack setup)\n  --  Claude auth: no subscription login (claude auth login)\n  missing  bstack '"$HOME/.local/share/bercail/pi/instructions.md" \
     "the minimum with a leading zero is older, as sort -V orders the two, its undeclared bridge, Claude, whose status fails, and the profile still checked"
-  assert_eq 26 "$(grep -Fc "  missing  bstack $HOME/.local/share/bercail/pi/" <<<"$out")" "every profile file is named with none deployed"
-  assert_contains "$out" $'/pi/review.json (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-builder.md"$' (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-judge.md"$' (bercail update)\n  missing  bstack '"$XDG_CONFIG_HOME/herdr-core/templates/bstack-autopilot.md"$' (bercail update)\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack claude: not logged in (claude auth login)\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  missing  bstack login: none of Claude Code, openai is ready in Pi'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
-    "review.json is the last profile file, with no pi-emphasis, then each template, and no login is ready"
+  assert_eq 27 "$(grep -Fc "  missing  bstack $HOME/.local/share/bercail/pi/" <<<"$out")" "every profile file is named with none deployed"
+  assert_contains "$out" $'/pi/roles.json (bercail update)\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack claude: not logged in (claude auth login)\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  missing  bstack login: none of Claude Code, openai is ready in Pi'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
+    "roles.json is the last profile file, with no pi-emphasis, and no login is ready"
   assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
   assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
   assert_contains "$out" "ok  Herdr keys layout:bercail" "jq reads keys.json where the kernel resolves .. after a link"

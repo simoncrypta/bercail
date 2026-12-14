@@ -143,6 +143,26 @@ write_config() {
 PI_DIR() { printf '%s' "$HOME/.local/share/bercail/pi"; }
 PI_TEMPLATES() { printf '%s' "$XDG_CONFIG_HOME/herdr-core/templates"; }
 
+# Fails unless roles.json starts NAME as hc runs it with no shell: env with no
+# Anthropic key and no git editor, BERCAIL_ROLE=ROLE as a lead's sibling, bercail
+# scratch run, then Pi on MODEL with the BRIEF's prompt.
+role_is() { # name role model brief
+  local p
+  p="$(PI_DIR)"
+  jq -e --arg n "$1" --arg r "BERCAIL_ROLE=$2" --arg m "$3" --arg b "$p/agents/$4.md" '.[$n] as $a
+    | $a[0:12] == ["env", "-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_BASE_URL", "-u", "ANTHROPIC_AUTH_TOKEN",
+        "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_MERGE_AUTOEDIT=no", $r, "BERCAIL_SIBLING=1"]
+    and ($a[12] | endswith("bercail")) and $a[13:19] == ["scratch", "run", "--", "pi", "--model", $m]
+    and ($a | index(["--append-system-prompt", $b]) != null)' "$p/roles.json" >/dev/null \
+    || fail "$1 is not $2 on $3: $(jq -c --arg n "$1" '.[$n]' "$p/roles.json")"
+}
+
+# Fails when roles.json has any of NAMES.
+no_role() {
+  jq -e '[has($ARGS.positional[])] | any | not' --args "$@" <"$(PI_DIR)/roles.json" >/dev/null \
+    || fail "roles.json has one of $*: $(jq -c keys "$(PI_DIR)/roles.json")"
+}
+
 # Whether stdin names xAI or grok outside the run's temp path, whose random name can hold "xai".
 names_xai() {
   local text
@@ -400,16 +420,15 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   [[ "$(stat -c %Y "$p/extensions/fallback.ts")" != 1500 ]] || fail "a rewritten fallback.ts kept its old time"
 }
 
-@test "deploy installs the bridge and renders the Pi profile and hc templates, preserving unrelated settings" {
+@test "deploy installs the bridge and renders the Pi profile and the roles bercail sibling starts, preserving unrelated settings" {
   reset_home
   write_pi_config
   mkdir -p "$HOME/.pi/agent"
   printf '{"defaultModel":"mine"}\n' >"$HOME/.pi/agent/settings.json"
   printf '{"token":"secret"}\n' >"$HOME/.pi/agent/auth.json"
   export FAKE_PI_READY="claude-bridge openai xai"
-  local p t rel
+  local p rel
   p="$(PI_DIR)"
-  t="$(PI_TEMPLATES)"
   deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
   # Each file is its source; the one rewrite is @pi_dir@ in the Markdown.
   while IFS= read -r rel; do
@@ -449,19 +468,14 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
     || fail "the desk's lead: $(cat "$p/lead.json")"
   [[ ! -e "$p/fallback" ]] || fail "no runtime fallback list"
 
-  for rel in bstack-builder bstack-judge bstack-autopilot; do
-    [[ -f "$t/$rel.md" ]] || fail "missing template $rel"
-    sed -n 1p "$t/$rel.md" | grep -x -- '---' >/dev/null || fail "frontmatter starts $rel"
-    sed -n 2p "$t/$rel.md" | grep -x "name: $rel" >/dev/null || fail "name $rel"
-    sed -n 3p "$t/$rel.md" | grep "managed by bercail (bstack)" >/dev/null || fail "marker in the description of $rel"
-    sed -n 5p "$t/$rel.md" | grep -x -- '---' >/dev/null || fail "frontmatter holds only key: value in $rel"
-  done
-  grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=builder [^ ]*bercail scratch run -- pi --model claude-bridge/claude-opus-5-5:high ' "$t/bstack-builder.md" || fail "builder: $(cat "$t/bstack-builder.md")"
-  grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model openai/gpt-6.3-astra:high ' "$t/bstack-judge.md" || fail "judge"
-  grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=autopilot [^ ]*bercail scratch run -- pi --model claude-bridge/claude-opus-5-5:high ' "$t/bstack-autopilot.md" || fail "autopilot"
-  grep -q 'bstack-builder.md' "$t/bstack-builder.md" || fail "builder brief"
-  grep -q '^command: env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no BERCAIL_ROLE=builder [^ ]*bercail scratch run -- pi --model claude-bridge/claude-fable-5-2:high .*agents/bstack-builder.md' \
-    "$t/bstack-builder-fable.md" || fail "the trial's builder runs the builder brief on Fable: $(cat "$t/bstack-builder-fable.md")"
+  role_is bstack-builder builder claude-bridge/claude-opus-5-5:high bstack-builder
+  role_is bstack-judge judge openai/gpt-6.3-astra:high bstack-judge
+  role_is bstack-autopilot autopilot claude-bridge/claude-opus-5-5:high bstack-autopilot
+  # The trials' builders and judge, on their own models with the role's brief.
+  role_is bstack-builder-fable builder claude-bridge/claude-fable-5-2:high bstack-builder
+  role_is bstack-builder-gpt builder openai/gpt-6.3-astra:high bstack-builder
+  role_is bstack-judge-fable judge claude-bridge/claude-fable-5-2:high bstack-judge
+  [[ ! -e "$(PI_TEMPLATES)" ]] || fail "deploy writes no herdr-core template: $(ls "$(PI_TEMPLATES)")"
 
   assert_eq 'mine' "$(jq -r .defaultModel "$HOME/.pi/agent/settings.json")" "unrelated settings preserved"
   jq -e '.packages == ["npm:pi-claude-bridge@0.13.3"]' "$HOME/.pi/agent/settings.json" >/dev/null || fail "bridge installed"
@@ -473,35 +487,31 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   printf 'old guard\n' >"$p/extensions/bercail-guard/index.ts"
   FAKE_PI_READY="claude-bridge" deploy_bstack >/dev/null 2>&1
   [[ ! -d "$p/extensions/bercail-guard" ]] || fail "update removes the old managed guard"
-  grep -q 'BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model claude-bridge/claude-fable-5-2:high ' "$t/bstack-judge.md" || fail "judge falls through to Fable"
+  role_is bstack-judge judge claude-bridge/claude-fable-5-2:high bstack-judge
   jq -e '.[0:3] == ["pi", "--model", "claude-bridge/claude-fable-5-2:high"]' "$p/review.json" >/dev/null \
     || fail "review-pr's reviewer follows the judge: $(cat "$p/review.json")"
   FAKE_PI_READY="openai" deploy_bstack >/dev/null 2>&1
-  [[ ! -e "$t/bstack-builder-fable.md" ]] || fail "no Fable model: no trial builder on Pi's default model"
+  # No Fable model: no trial role on Pi's default model.
+  no_role bstack-builder-fable bstack-judge-fable
   unset FAKE_PI_READY
 }
 
-@test "an update removes the council seats older releases rendered, and keeps the person's bstack templates" {
+@test "an update removes the herdr-core templates older releases rendered, and keeps the person's bstack templates" {
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
   local t name
   t="$(PI_TEMPLATES)"
   mkdir -p "$t"
-  for name in bstack-council-claude bstack-council-gpt bstack-council-grok; do
+  for name in bstack-builder bstack-judge bstack-autopilot bstack-builder-fable bstack-builder-gpt bstack-judge-fable \
+    bstack-council-claude bstack-council-gpt bstack-council-grok; do
     printf -- '---\nname: %s\ndescription: x (managed by bercail (bstack))\n---\n' "$name" >"$t/$name.md"
   done
   # A person's own template, whose prompt quotes the marker.
   printf -- '---\nname: bstack-my-review\ndescription: My reviewer\n---\nKeep the managed by bercail (bstack) line.\n' \
     >"$t/bstack-my-review.md"
   deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
-  for name in bstack-council-claude bstack-council-gpt bstack-council-grok; do
-    [[ ! -e "$t/$name.md" ]] || fail "an update keeps the retired seat $name"
-  done
-  [[ -f "$t/bstack-my-review.md" ]] || fail "an update removed a template bercail never rendered"
-  for name in bstack-builder bstack-judge bstack-autopilot; do
-    [[ -f "$t/$name.md" ]] || fail "an update removed the role it renders: $name"
-  done
+  [[ "$(ls "$t")" == bstack-my-review.md ]] || fail "an update keeps a template it rendered, or removed the person's: $(ls "$t")"
   if grep -rq council "$(PI_DIR)"; then fail "the Pi profile still names the council: $(grep -rl council "$(PI_DIR)")"; fi
   unset FAKE_PI_READY
 }
@@ -554,8 +564,7 @@ ASTRA_6_3() { jq -c '.providers.openai.models[] | select(.id == "gpt-6.3-astra")
       and (has("baseUrl") or has("api") | not)' \
     <<<"$(ASTRA_6_3)" >/dev/null || fail "Pi's limits for gpt-6.3-astra, and openai's endpoint, a proxy included: $(ASTRA_6_3)"
   grep -qx 'gpt=openai/gpt-6.3-astra#high' "$(PI_DIR)/models" || fail "pi/models: $(cat "$(PI_DIR)/models")"
-  grep -q 'BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model openai/gpt-6.3-astra:high ' "$(PI_TEMPLATES)/bstack-judge.md" \
-    || fail "judge: $(cat "$(PI_TEMPLATES)/bstack-judge.md")"
+  role_is bstack-judge judge openai/gpt-6.3-astra:high bstack-judge
   jq -e '.[0:3] == ["pi", "--model", "openai/gpt-6.3-astra:high"]' "$(PI_DIR)/review.json" >/dev/null \
     || fail "review-pr: $(cat "$(PI_DIR)/review.json")"
   grep -q 'build=claude-bridge/claude-opus-5-5#high' "$BATS_TEST_TMPDIR/pi.log" || fail "build stays on Opus: $(cat "$BATS_TEST_TMPDIR/pi.log")"
@@ -564,37 +573,36 @@ ASTRA_6_3() { jq -c '.providers.openai.models[] | select(.id == "gpt-6.3-astra")
 @test "the lead trial's low-stakes builder runs on gpt-6.3-astra and its judge on Fable; high-stakes roles stay" {
   reset_home
   write_pi_config
-  local t
-  t="$(PI_TEMPLATES)"
+  local p
+  p="$(PI_DIR)"
   FAKE_PI_READY="claude-bridge openai" deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
-  grep -q '^command: .* BERCAIL_ROLE=builder [^ ]*bercail scratch run -- pi --model openai/gpt-6.3-astra:high .*agents/bstack-builder.md' \
-    "$t/bstack-builder-gpt.md" || fail "the trial's builder: $(cat "$t/bstack-builder-gpt.md")"
-  grep -q '^command: .* BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model claude-bridge/claude-fable-5-2:high .*agents/bstack-judge.md' \
-    "$t/bstack-judge-fable.md" || fail "its judge, another family: $(cat "$t/bstack-judge-fable.md")"
-  grep -q 'BERCAIL_ROLE=builder [^ ]*bercail scratch run -- pi --model claude-bridge/claude-opus-5-5:high ' "$t/bstack-builder.md" \
-    || fail "high-stakes builds stay on Opus: $(cat "$t/bstack-builder.md")"
-  grep -q 'BERCAIL_ROLE=judge [^ ]*bercail scratch run -- pi --model openai/gpt-6.3-astra:high ' "$t/bstack-judge.md" \
-    || fail "the judge stays on GPT: $(cat "$t/bstack-judge.md")"
+  role_is bstack-builder-gpt builder openai/gpt-6.3-astra:high bstack-builder
+  # Its judge, another family.
+  role_is bstack-judge-fable judge claude-bridge/claude-fable-5-2:high bstack-judge
+  # High-stakes builds stay on Opus, and the judge on GPT.
+  role_is bstack-builder builder claude-bridge/claude-opus-5-5:high bstack-builder
+  role_is bstack-judge judge openai/gpt-6.3-astra:high bstack-judge
 
   # The trial is on gpt-6.3-astra: another gpt model, or one on Fable's provider, gets no pair.
   for pin in openai/gpt-6.1-astra claude-bridge/claude-fable-5-2; do
     set_bstack gpt "\"$pin\""
     FAKE_PI_READY="claude-bridge openai" deploy_bstack >/dev/null 2>&1
-    [[ ! -e "$t/bstack-builder-gpt.md" && ! -e "$t/bstack-judge-fable.md" ]] || fail "gpt = $pin: no trial pair"
+    no_role bstack-builder-gpt bstack-judge-fable
   done
   # Its judge is on Fable: a fable pin on another model gets no pair either.
   sed -i '/^gpt[[:space:]]*=/d' "$BERCAIL_USER_CONFIG"
   set_bstack fable '"openai/gpt-6.3-astra"'
   FAKE_PI_READY="claude-bridge openai" deploy_bstack >/dev/null 2>&1
-  [[ ! -e "$t/bstack-builder-gpt.md" && ! -e "$t/bstack-judge-fable.md" ]] || fail "fable = gpt-6.3-astra: no trial pair"
+  no_role bstack-builder-gpt bstack-judge-fable
   sed -i '/^fable[[:space:]]*=/d' "$BERCAIL_USER_CONFIG"
 
   # Without a GPT model there is no trial pair, so no builder on Pi's default model.
   sed -i '/^gpt[[:space:]]*=/d' "$BERCAIL_USER_CONFIG"
   FAKE_PI_READY="claude-bridge openai" deploy_bstack >/dev/null 2>&1
-  [[ -e "$t/bstack-builder-gpt.md" ]] || fail "the pair is back once the pin goes"
+  jq -e 'has("bstack-builder-gpt")' "$p/roles.json" >/dev/null || fail "the pair is back once the pin goes"
   FAKE_PI_READY="claude-bridge" deploy_bstack >/dev/null 2>&1
-  [[ ! -e "$t/bstack-builder-gpt.md" && ! -e "$t/bstack-judge-fable.md" ]] || fail "no GPT login: no trial pair"
+  # No GPT login: no trial pair.
+  no_role bstack-builder-gpt bstack-judge-fable
 }
 
 @test "update drops its gpt-6.3-astra once Pi's catalog lists it, and never touches the person's" {
@@ -748,7 +756,6 @@ PI_KEYS() { printf '%s' "$HOME/.pi/agent/keybindings.json"; }
   printf 'my own builder\n' >"$(PI_TEMPLATES)/bstack-builder.md"
   FAKE_PI_READY="claude-bridge" deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy"
   grep -qx 'my own builder' "$(PI_TEMPLATES)/bstack-builder.md" || fail "their template changed"
-  grep -q 'keeping your' "$BATS_TEST_TMPDIR/pi.log" || fail "says it kept theirs: $(cat "$BATS_TEST_TMPDIR/pi.log")"
 }
 
 @test "uninstall removes only the Pi profile; deploy has no switch, whatever enabled or harness say" {
@@ -757,10 +764,12 @@ PI_KEYS() { printf '%s' "$HOME/.pi/agent/keybindings.json"; }
   export FAKE_PI_READY="claude-bridge"
   deploy_bstack >/dev/null 2>&1
   mkdir -p "$(PI_TEMPLATES)"
+  # One an older release rendered.
+  printf -- '---\nname: bstack-judge\ndescription: x (managed by bercail (bstack))\n---\n' >"$(PI_TEMPLATES)/bstack-judge.md"
   printf 'mine\n' >"$(PI_TEMPLATES)/reviewer.md"
   printf 'mine\n' >"$(PI_TEMPLATES)/bstack-mine.md"
   remove_bstack >/dev/null 2>&1
-  [[ ! -d "$(PI_DIR)" && ! -e "$(PI_TEMPLATES)/bstack-builder.md" ]] || fail "remove takes the profile"
+  [[ ! -d "$(PI_DIR)" && ! -e "$(PI_TEMPLATES)/bstack-judge.md" ]] || fail "remove takes the profile and an old release's template"
   [[ -f "$(PI_TEMPLATES)/reviewer.md" && -f "$(PI_TEMPLATES)/bstack-mine.md" ]] || fail "remove keeps the person's templates"
 
   # Keys left from an older bercail change nothing: bstack is Pi and always deployed.
@@ -770,7 +779,7 @@ enabled = false
 harness = "old"
 EOF
   deploy_bstack >/dev/null 2>&1 || fail "leftover keys deploy"
-  [[ -f "$(PI_DIR)/lead.json" && -f "$(PI_TEMPLATES)/bstack-builder.md" ]] || fail "leftover keys still get Pi"
+  [[ -f "$(PI_DIR)/lead.json" ]] && jq -e 'has("bstack-builder")' "$(PI_DIR)/roles.json" >/dev/null || fail "leftover keys still get Pi"
   doctor_bstack | grep 'ok  bstack (lead=' >/dev/null || fail "doctor checks bstack whatever enabled says"
   unset FAKE_PI_READY
 }
@@ -851,16 +860,17 @@ EOF
   [[ -f "$(PI_DIR)/lead.json" ]] || fail "off removed nothing"
 }
 
-@test "every Pi role template and the empty-role lead runs on a scratch TMPDIR, loads bridge, fallback then guard, pi-emphasis, the beads actor, the prompts, instructions and skill, and unsets Anthropic env" {
+@test "every bstack role and the empty-role lead runs on a scratch TMPDIR, loads bridge, fallback then guard, pi-emphasis, the beads actor, the prompts, instructions and skill, and unsets Anthropic env" {
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
   deploy_bstack >/dev/null 2>&1
   export ANTHROPIC_API_KEY=secret ANTHROPIC_BASE_URL=https://wrong ANTHROPIC_AUTH_TOKEN=secret
   export FAKE_PI_LAUNCH_LOG="$BATS_TEST_TMPDIR/pi-launch"
-  # The templates start Pi through this checkout's bercail scratch run.
+  # The roles start Pi through this checkout's bercail scratch run.
   ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
-  local template p args scratch
+  local name p args scratch
+  local -a names argv
   p="$(PI_DIR)"
   # The fake logs one argument a line: WHAT... must be whole arguments, in order.
   has_run() { # who what...
@@ -869,26 +879,30 @@ EOF
     run="$(printf '%s\n' "$@")"
     [[ "$args" == *$'\n'"$run"$'\n'* ]] || fail "$who starts pi without '$*': $args"
   }
-  launched() {
+  launched() { # who argv...
     rm -f "$FAKE_PI_LAUNCH_LOG" "$FAKE_PI_LAUNCH_LOG.env"
-    eval "$1"
+    "${@:2}"
     scratch="$(sed -n 's/^TMPDIR=//p' "$FAKE_PI_LAUNCH_LOG.env")"
     [[ "$scratch" == "$BERCAIL_SCRATCH_ROOT/"* && ! -e "$scratch" ]] \
-      || fail "$2 runs Pi on a scratch TMPDIR it removes after: $scratch"
+      || fail "$1 runs Pi on a scratch TMPDIR it removes after: $scratch"
     args=$'\n'"$(<"$FAKE_PI_LAUNCH_LOG")"$'\n'
-    has_run "$2" -e npm:pi-claude-bridge@0.13.3
-    has_run "$2" -e "$p/extensions/fallback.ts" -e "$p/extensions/guard.ts"
-    has_run "$2" -e "$p/extensions/pi-emphasis/index.ts"
-    has_run "$2" -e "$p/extensions/actor.ts"
-    has_run "$2" --prompt-template "$p/prompts"
-    has_run "$2" --append-system-prompt "$p/instructions.md"
-    has_run "$2" --skill "$(skill_canonical_dir bstack)"
-    if grep -q '^ANTHROPIC_' "$FAKE_PI_LAUNCH_LOG.env"; then fail "Anthropic env leaked from $2"; fi
+    has_run "$1" -e npm:pi-claude-bridge@0.13.3
+    has_run "$1" -e "$p/extensions/fallback.ts" -e "$p/extensions/guard.ts"
+    has_run "$1" -e "$p/extensions/pi-emphasis/index.ts"
+    has_run "$1" -e "$p/extensions/actor.ts"
+    has_run "$1" --prompt-template "$p/prompts"
+    has_run "$1" --append-system-prompt "$p/instructions.md"
+    has_run "$1" --skill "$(skill_canonical_dir bstack)"
+    if grep -q '^ANTHROPIC_' "$FAKE_PI_LAUNCH_LOG.env"; then fail "Anthropic env leaked from $1"; fi
   }
-  for template in "$(PI_TEMPLATES)"/bstack-*.md; do
-    launched "$(awk '/^command: / { sub(/^command: /, ""); print }' "$template")" "$template"
+  mapfile -t names < <(jq -r 'keys[]' "$p/roles.json")
+  ((${#names[@]} == 6)) || fail "roles: ${names[*]}"
+  for name in "${names[@]}"; do
+    mapfile -t argv < <(jq -r --arg n "$name" '.[$n][]' "$p/roles.json")
+    launched "$name" "${argv[@]}"
   done
-  launched "$(bstack_pi_command '' "$(bstack_role_model lead)")" lead
+  bstack_pi_command '' "$(bstack_role_model lead)"
+  launched lead "${BSTACK_PI_COMMAND[@]}"
   _bstack_pi_claude_ready || fail "Claude auth probe also sanitizes env"
   unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN FAKE_PI_LAUNCH_LOG FAKE_PI_READY
 }
@@ -896,7 +910,7 @@ EOF
 @test "git in a role's Pi opens no editor: a commit with no -m returns at once" {
   ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
   pi_runs_git_editors
-  no_git_editor_opened "$(export GIT_MERGE_AUTOEDIT=yes; eval "$(bstack_pi_command builder '')")"
+  no_git_editor_opened "$(export GIT_MERGE_AUTOEDIT=yes; bstack_pi_command builder ''; "${BSTACK_PI_COMMAND[@]}")"
 }
 
 @test "deploy installs the pinned bridge in Pi's -e cache, and only warns when it cannot" {
@@ -990,8 +1004,10 @@ EOF
   mkdir -p "$LOCAL_BIN"
   printf '#!/bin/sh\n' >"$LOCAL_BIN/bercail"
   chmod +x "$LOCAL_BIN/bercail"
-  [[ "$(bstack_pi_command judge '')" == *"BERCAIL_ROLE=judge $LOCAL_BIN/bercail scratch run -- pi "* ]] \
-    || fail "installed: $(bstack_pi_command judge '')"
-  [[ "$(BERCAIL_PACKAGED=1 bstack_pi_command judge '')" == *"BERCAIL_ROLE=judge bercail scratch run -- pi "* ]] \
-    || fail "packaged, past an old ~/.local/bin/bercail: $(BERCAIL_PACKAGED=1 bstack_pi_command judge '')"
+  bstack_pi_command judge ''
+  [[ "${BSTACK_PI_COMMAND[*]}" == *"BERCAIL_ROLE=judge BERCAIL_SIBLING=1 $LOCAL_BIN/bercail scratch run -- pi "* ]] \
+    || fail "installed: ${BSTACK_PI_COMMAND[*]}"
+  BERCAIL_PACKAGED=1 bstack_pi_command judge ''
+  [[ "${BSTACK_PI_COMMAND[*]}" == *"BERCAIL_ROLE=judge BERCAIL_SIBLING=1 bercail scratch run -- pi "* ]] \
+    || fail "packaged, past an old ~/.local/bin/bercail: ${BSTACK_PI_COMMAND[*]}"
 }

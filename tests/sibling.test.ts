@@ -1,25 +1,35 @@
 // bercail sibling (src/commands/sibling.ts): a bstack lead's builder or judge,
-// started through hc with the lead's labels. A Proc stand-in records each hc
-// call's argv as the array a child would get, answers `get` with the caller's
-// labels and `run` with what the lead checks. No shell, so it runs on Windows too.
+// started through hc with the lead's labels, as the argv roles.json gives its
+// role. A Proc stand-in records each hc call's argv as the array a child would
+// get, answers `get` with the caller's labels or the sibling's next state, and
+// `run` with what hc prints. No shell, so it runs on Windows too.
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
-import { ConfigProvider, Effect, Exit, Layer, Stream } from "effect";
+import { ConfigProvider, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import { Command } from "effect/cli";
-import { TestConsole } from "effect/testing";
+import { TestClock, TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
 import { Proc } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 
-const STARTED = '{"first_message":{"sent":true}}';
+const STARTED = '{"address":"t658","state":"live"}';
+const ROLES = `${process.env.HOME}/.local/share/bercail/pi/roles.json`;
+const BUILDER = ["env", "BERCAIL_ROLE=builder", "bercail", "scratch", "run", "--", "pi", "--model", "m"];
 
 let calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
 let self = "{}";
+// What hc get says of the sibling, one state a call, text as it is; the last one stays.
+let states: Array<object | string> = [];
+const working = { state: "live", turn: 0, status: { app: "pi", state: "working" } };
 beforeEach(() => {
   calls = [];
+  states = [working];
   vi.stubEnv("HC_BIN", "hc-stand-in");
   vi.stubEnv("HC_TERMINAL_ID", "t657");
+  mkdirSync(`${process.env.HOME}/.local/share/bercail/pi`, { recursive: true });
+  writeFileSync(ROLES, JSON.stringify({ "bstack-builder": BUILDER, "bstack-judge": ["pi"] }));
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -36,7 +46,12 @@ const hc = Layer.succeed(
     run: (command, args) =>
       Effect.sync(() => {
         calls.push({ command, args });
-        return { exitCode: 0, stdout: args[0] === "get" ? self : STARTED, stderr: "" };
+        const sibling = () => {
+          const next = states.length > 1 ? states.shift() : states[0];
+          return typeof next === "string" ? next : JSON.stringify(next);
+        };
+        const stdout = args[0] !== "get" ? STARTED : args[1] === "t657" ? self : sibling();
+        return { exitCode: 0, stdout, stderr: "" };
       }),
   }),
 );
@@ -59,7 +74,7 @@ const sibling = (...words: Array<string>) =>
     ),
   );
 
-it.effect("starts the template with the caller's space and issue labels and a report line to the caller", () =>
+it.effect("runs the role's argv with the caller's space and issue labels, and the brief as Pi's first message", () =>
   Effect.gen(function* () {
     caller({
       "bercail.role": "agent",
@@ -89,10 +104,13 @@ it.effect("starts the template with the caller's space and issue labels and a re
           "bercail.issue=app-1",
           "--label",
           "bercail.issue_title=Repair login",
-          "bstack-builder",
-          "Fix the form.\nRun it.\n\nReport with hc send t657 when done or stuck.",
+          "--",
+          ...BUILDER,
+          "You are bstack-builder. Your rules are in your system prompt. Work only the task below.\n\n" +
+            "Fix the form.\nRun it.\n\nReport with hc send t657 when done or stuck.",
         ],
       },
+      { command: "hc-stand-in", args: ["get", "t658", "--json"] },
     ]);
   }),
 );
@@ -118,5 +136,98 @@ it.effect("outside an hc terminal it says so and starts nothing", () =>
       stderr: ["bercail sibling: not in an hc terminal (HC_TERMINAL_ID is empty); ask the person to open a desk"],
     });
     expect(calls).toEqual([]);
+  }),
+);
+
+it.effect("a role roles.json does not have names the ones it has and starts nothing", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.space": "s1" });
+    expect(yield* sibling("bstack-judge-fable", "--name", "j", "Review it.")).toEqual({
+      ok: false,
+      stdout: [],
+      stderr: [`bercail sibling: no bstack role bstack-judge-fable in ${ROLES} (it has: bstack-builder, bstack-judge)`],
+    });
+    expect(calls).toEqual([]);
+  }),
+);
+
+it.effect("with no roles.json it asks for bercail update and starts nothing", () =>
+  Effect.gen(function* () {
+    rmSync(ROLES);
+    caller({ "bercail.space": "s1" });
+    expect(yield* sibling("bstack-builder", "--name", "b", "Fix it.")).toEqual({
+      ok: false,
+      stdout: [],
+      stderr: [`bercail sibling: cannot read ${ROLES}; run bercail update`],
+    });
+    expect(calls).toEqual([]);
+  }),
+);
+
+// The forked command's polls: each time it has asked hc of the sibling once
+// more, half a second on the TestClock, POLLS times.
+const waited = (polls: number) =>
+  Effect.gen(function* () {
+    for (let i = 1; i <= polls; i++) {
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(calls.filter((call) => call.args[1] === "t658")).toHaveLength(i), { interval: 1 }),
+      );
+      yield* TestClock.adjust("500 millis");
+    }
+  });
+
+it.effect("returns only once Pi is at work on the brief, which hc cannot know with no launch task", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.space": "s1" });
+    const idle = { state: "live", turn: 0, status: { app: "pi", state: "idle" } };
+    states = [{ state: "live", turn: 0, status: null }, idle, working];
+    const run = yield* Effect.forkChild(sibling("bstack-judge", "--name", "j", "Review it."));
+    yield* waited(2);
+    expect(yield* Fiber.join(run)).toEqual({ ok: true, stdout: [STARTED], stderr: [] });
+    expect(calls.filter((call) => call.args[1] === "t658")).toHaveLength(3);
+  }),
+);
+
+it.effect("a sibling that exits before it takes the brief fails with what to read", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.space": "s1" });
+    states = [{ state: "finished", turn: 0 }];
+    expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).stderr).toEqual([
+      "bercail sibling: j exited before it took the brief: hc read j",
+    ]);
+  }),
+);
+
+it.effect("a sibling blocked or in error before it takes the brief fails with what to read", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.space": "s1" });
+    for (const state of ["blocked", "error"]) {
+      states = [{ state: "live", turn: 0, status: { app: "pi", state } }];
+      expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).stderr.at(-1), state).toBe(
+        `bercail sibling: j is ${state} before it took the brief: hc read j`,
+      );
+    }
+  }),
+);
+
+it.effect("a sibling hc cannot describe once started fails saying it was started", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.space": "s1" });
+    states = ["not json"];
+    expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).stderr).toEqual([
+      "bercail sibling: j started, but hc cannot say whether it took the brief: hc read j",
+    ]);
+  }),
+);
+
+it.effect("a sibling still idle after a minute fails with what to do", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.space": "s1" });
+    states = [{ state: "live", turn: 0, status: { app: "pi", state: "idle" } }];
+    const run = yield* Effect.forkChild(sibling("bstack-judge", "--name", "j", "Review it."));
+    yield* waited(120);
+    expect((yield* Fiber.join(run)).stderr).toEqual([
+      "bercail sibling: j has not started on the brief after a minute: hc read j",
+    ]);
   }),
 );

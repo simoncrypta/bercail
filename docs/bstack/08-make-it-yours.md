@@ -58,8 +58,8 @@ profile data and lists the providers found dead in the last day. See
 - **The lead on the desk**, on the lead's model, with bercail's instructions
   (`pi/instructions.md`), its prompt templates (`/validate`, `/handoff`, ...), and
   bercail's skills.
-- **The roles as `hc` templates** in `~/.config/herdr-core/templates/`, each with
-  its own model and brief.
+- **The roles** in `pi/roles.json`: the argv `hc` runs for each, with no shell,
+  each with its own model and brief.
 - **A guard** that blocks force-push, `--no-verify`, and `gh pr merge` for every
   role, and autopilot's push to `main` or `master`. Other commits, pushes, and
   tags follow the repo's trusted [git policy](../config.md#git-policy-per-repo):
@@ -78,12 +78,13 @@ stays. A model bstack picks that Pi's catalog does not list yet goes into Pi's
 
 ## Your own files
 
-The templates in `~/.config/herdr-core/templates/bstack-*.md` each carry a
-`managed by bercail (bstack)` line. Delete that line and bercail never touches
-the file again; `bercail doctor` lists it as yours. An update removes the
-council seats (`bstack-council-*.md`) releases before v0.18 rendered, when they
-still have that line. `~/.local/share/bercail/pi/` has no line: it belongs to
-bercail, and every update rewrites it.
+Older releases wrote the roles as herdr-core templates in
+`~/.config/herdr-core/templates/bstack-*.md`, each with a
+`managed by bercail (bstack)` line, and before v0.18 the council seats
+(`bstack-council-*.md`). An update removes each one that still has that line,
+and leaves a template without it, which `bercail sibling` does not start.
+`~/.local/share/bercail/pi/` has no line: it belongs to bercail, and every
+update rewrites it.
 
 ## Skills
 

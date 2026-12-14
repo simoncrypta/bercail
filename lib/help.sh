@@ -28,7 +28,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 model DESK PROVIDER/MODEL[:thinking] (switch a live desk's model) |
                 prompt DESK (the guard prompt it waits on, as JSON) |
                 answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run] (answer that prompt; no needs a reason)
-  sibling       A bstack lead's helper: sibling TEMPLATE --name NAME [--cwd DIR] BRIEF starts the hc template
+  sibling       A bstack lead's helper: sibling ROLE --name NAME [--cwd DIR] BRIEF starts the bstack role
                 with this desk's space and issue labels and a line asking it to report back here
   update        Re-sync configs, Herdr layout and mod, helper, and skills (a client: the
                 Herdr layout, mods and keys, and the CLI; from a clone, only a clean
@@ -275,7 +275,7 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   checked with tla-ts, proved in Lean, and replayed on the real code.
   Pi >=1.5.1 with pi-claude-bridge@0.13.3. Claude uses claude auth login; GPT
   uses /login openai in pi. bercail update renders
-  ~/.local/share/bercail/pi/ and herdr-core templates, and sets a 40k compaction
+  ~/.local/share/bercail/pi/, roles.json included, and sets a 40k compaction
   reserve per claude-bridge model in Pi's settings.json, so Pi compacts before
   Claude Code refuses a prompt near the window. Every role loads the
   bridge, the rate-limit extension, pi-emphasis (status pills and icons in
@@ -331,8 +331,7 @@ Config:
   ~/.local/share/bercail/statechart.env       where tla-ts and Lean are, for the statechart skill
   ~/.local/state/bercail/desk-sessions/       which session runs in which desk
   /var/tmp/bercail-<uid>/                     each agent run's TMPDIR, removed when it ends
-  ~/.local/share/bercail/pi/                  bstack's Pi profile
-  ~/.config/herdr-core/templates/bstack-*.md  bstack roles as hc templates
+  ~/.local/share/bercail/pi/                  bstack's Pi profile; roles.json is each role's argv
 
 Agent skills (\`handoff\`, \`bstack\`, \`how\`, \`why\`, \`unslop\`, \`autopilot\`, \`desk-restore\`, \`unit-testing\`, \`describe\`):
   Installed to ~/.agents/skills/<id> (https://agentskills.io), with a link in

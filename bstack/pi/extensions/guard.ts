@@ -97,7 +97,7 @@ export type GuardInput = {
   /** Where a read-only role's write tool may write: the temp dirs, and new files under ROOT/.bercail/. */
   readOnlyWrites?: { tmp: string[]; root: string; exists: (path: string) => boolean };
   /** Per hc terminal a command types into: whether it is this agent's own (itself, a
-   *  child it started, or a template sibling's lead). Missing: not looked up. */
+   *  child it started, or, for a bstack sibling, its lead). Missing: not looked up. */
   terminals?: Record<string, boolean>;
   /** The machine hc run or exec --on starts this command on: a terminal it names is that machine's. */
   machine?: string;
@@ -211,7 +211,7 @@ const answerCommand =
 const hcInputUnread =
   "The guard cannot read which terminal this hc command types into. Name it as a plain address or name, with no $( ) or backtick in the command: hc send <terminal> <text>.";
 const hcInputRefused = (target: string) =>
-  `hc send, keys and interrupt type only into your own terminals: those you started, and, for a sibling hc started from a template, its lead. ${target} is not one of them, or hc does not know it. Work reaches another desk only through Shep's dispatch: put what it needs in your report.`;
+  `hc send, keys and interrupt type only into your own terminals: those you started, and, for a bstack sibling, its lead. ${target} is not one of them, or hc does not know it. Work reaches another desk only through Shep's dispatch: put what it needs in your report.`;
 const pickCommand =
   "The terminal picker (bercail shep pick) is the person's, at their own terminal: it answers Shep's Decisions cards as them. Leave it to them.";
 const routineAsk = "A request about a routine is the person's, sent from the Routines panel. Leave it to them.";
@@ -4522,23 +4522,22 @@ async function scratchPushAt(
 }
 
 // Whether hc's terminal TARGET is this agent's own: its terminal, a child it started, or,
-// when hc started it from a template (a bstack builder, judge or autopilot sibling), the
-// lead that started it. A desk, an autopilot desk too, has its space's shell as parent and
-// never types there. Not when it has no terminal, TARGET is on another machine (machine/t7:
-// a parent there is that machine's address), or hc cannot say.
+// when it is a bstack builder, judge or autopilot sibling (started with BERCAIL_SIBLING=1,
+// fixed in its environment where a label could be changed), the lead that started it. A
+// desk, an autopilot desk too, has its space's shell as parent and never types there. Not
+// when it has no terminal, TARGET is on another machine (machine/t7: a parent there is
+// that machine's address), or hc cannot say.
 async function ownTerminal(pi: ExtensionAPI, target: string, signal: AbortSignal | undefined): Promise<boolean> {
   const self = process.env.HC_TERMINAL_ID;
   if (!self || target.includes("/")) return false;
   const get = async (terminal: string) => {
     const out = await pi.exec("hc", ["get", terminal, "--json"], { timeout: 5000, signal });
-    return out.code === 0
-      ? (JSON.parse(out.stdout) as { address?: unknown; parent?: unknown; template?: unknown })
-      : undefined;
+    return out.code === 0 ? (JSON.parse(out.stdout) as { address?: unknown; parent?: unknown }) : undefined;
   };
   try {
     const [it, me] = await Promise.all([get(target), get(self)]);
     if (typeof it?.address !== "string" || typeof me?.address !== "string") return false;
-    const lead = typeof me.template === "string" && it.address === me.parent;
+    const lead = process.env.BERCAIL_SIBLING === "1" && it.address === me.parent;
     return it.address === me.address || it.parent === me.address || lead;
   } catch {
     return false;

@@ -106,7 +106,6 @@ printf '%s\t%s\t%s\n' tests "$tests_rc" "bash tests/run.sh" >>"$evidence/summary
 check "tests pass" test "$tests_rc" -eq 0
 
 profile="$HOME/.local/share/bercail/pi"
-templates="$XDG_CONFIG_HOME/herdr-core/templates"
 out_has() { grep -qF -- "$2" "$evidence/$1.out"; }
 absent() { [[ -f "$1" ]] && ! grep -qE -- "$2" "$1"; }
 
@@ -169,7 +168,8 @@ check "review-pr's reviewer is read-only" jq -e 'index(["--tools", "read,grep,fi
 check "/validate is deployed, and no /ready" test -f "$profile/prompts/validate.md" -a ! -e "$profile/prompts/ready.md"
 check "the describe skill and its standard are deployed" test -f "$HOME/.agents/skills/describe/standard.md"
 check "review-pr's reviewer reads the description standard" grep -qF describe/standard.md "$profile/review.json"
-check "the builder runs the pinned claude" grep -qF -- '--model claude-bridge/claude-opus-5-5:high ' "$templates/bstack-builder.md"
+check "the builder runs the pinned claude" jq -e '.["bstack-builder"] | index(["--model", "claude-bridge/claude-opus-5-5:high"]) != null' "$profile/roles.json"
+check "the builder is no herdr-core template" test ! -e "$XDG_CONFIG_HOME/herdr-core/templates/bstack-builder.md"
 check "the lead loads the guard" grep -qF extensions/guard.ts "$profile/lead.json"
 
 step describe-template 0 "$bercail" describe template "$repo"

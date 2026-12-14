@@ -154,10 +154,9 @@ export const bstackProfileFiles = [
   "models",
   "lead.json",
   "review.json",
+  "roles.json",
 ] as const;
 
-// doctor_bstack's Herdr role templates, in its order; bstack-builder-fable is optional.
-const TEMPLATES = ["bstack-builder.md", "bstack-judge.md", "bstack-autopilot.md"];
 // bstack_pi_dead's filter: the last record per provider of the last day.
 const DEAD = String.raw`[inputs | fromjson? | objects | select(((.at // "") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) > now - 86400)]
     | group_by(.provider) | map(last) | .[] | [.provider, .at, .model, .reason] | @tsv`;
@@ -179,8 +178,6 @@ const providers = (family: Family): ReadonlyArray<Provider> =>
 const LOGIN = { claude: "claude auth login", gpt: "/login openai (inside pi)" };
 // _bstack_pi_connected_ids's verdict on pi auth check --json.
 const PI_READY = '.status == "ready"';
-// lib/bstack.sh's BSTACK_MARKER: a template with it anywhere is bstack's.
-const BSTACK_MARKER = "managed by bercail (bstack)";
 
 // The vendored pi-emphasis commit lib/deps.json knows, as jq's .known[0:12].
 const EMPHASIS_REV = (deps.find((dep) => dep.name === "pi-emphasis")?.known ?? "").slice(0, 12);
@@ -906,8 +903,8 @@ const sections = Effect.gen(function* () {
 
   // One banner for both the verdict and the report. Preserve its BOM when
   // decoding; only take a version from UTF-8 text without a NUL. Then the
-  // bridge, the Claude login, bstack's deployed profile and its Herdr
-  // templates, old Pi or not, then its models and logins.
+  // bridge, the Claude login and bstack's deployed profile, old Pi or not,
+  // then, where hc runs (not Windows yet), its models and logins.
   const bstackPi = Effect.fn(function* (dir: string) {
     const before = failures;
     const pi = yield* found("pi");
@@ -958,27 +955,9 @@ const sections = Effect.gen(function* () {
     if (yield* regular(paths.join(profile, EMPHASIS))) {
       yield* log(`  ok  pi-emphasis ${EMPHASIS_REV} (reply pills and icons)`);
     }
+    // herdr-core's folder: an OS whose hc this doctor asks, as below.
     if (paths.herdrTemplates === undefined) {
       return;
-    }
-    // _bstack_ours asks grep, whose output is never shown; no grep or an
-    // unreadable file is yours.
-    const grep = yield* found("grep");
-    for (const name of TEMPLATES) {
-      const file = `${paths.herdrTemplates}/${name}`;
-      if (!(yield* regular(file))) {
-        yield* fail(`  missing  bstack ${file} (bercail update)`);
-        continue;
-      }
-      const ours =
-        grep !== undefined &&
-        (yield* proc.run(grep, ["-qF", BSTACK_MARKER, file]).pipe(
-          Effect.map((result) => result.exitCode === 0),
-          Effect.orElseSucceed(() => false),
-        ));
-      if (!ours) {
-        yield* log(`  yours  ${file} (not managed by bstack)`);
-      }
     }
     if (paths.bstackState !== undefined) {
       yield* deadProviders(paths.bstackState);

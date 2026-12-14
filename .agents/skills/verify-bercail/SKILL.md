@@ -62,7 +62,7 @@ higher is a crash.
 | deployed files | the lead's `lead.json` loads the guard, review-pr's `review.json` has only read tools and the description standard, `/validate` is there and `/ready` is not, the `describe` skill is installed |
 | `bercail describe template` on this checkout | the command loads and finds no PR template here |
 | `bercail policy show --json` on this checkout | reads `.bercail/policy.toml`, and a fresh HOME has not trusted it, so push stays `ask` |
-| the pinned Claude model | the `bstack-builder` template runs it |
+| the pinned Claude model | the `bstack-builder` role in `roles.json` runs it |
 | `bercail routine run`, `run --dry-run`, `list` on a `[routine.verify]` command routine | its one finding is emitted as one event in Shep's inbox, the same finding again is quiet, a dry run prints the changed finding, and `list` shows the last outcome |
 | `bercail routine enable deps`, `config get`, `routine disable deps` | enable prints the lines it adds, at the deps built-in's documented `08:00`, bercail reads that back, and disable takes the entry out |
 | `bercail routine run --dry-run` on a `[routine.tidy]` of the cleanup built-in | it runs from this checkout, finds nothing on a fresh HOME, and writes no `seen-done.json` |

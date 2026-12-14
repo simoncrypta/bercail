@@ -64,9 +64,9 @@ another provider. These rules apply to every bstack agent.
 ## Roles (hc sibling agents)
 
 Pi has no subagents. Wherever a skill or playbook names a `bstack-*` subagent, it
-means one of these templates, started as a sibling terminal with `hc`:
+means one of these roles, started as a sibling terminal with `hc`:
 
-| Role | Template | Use it for |
+| Role | Name | Use it for |
 |------|----------|------------|
 | build | `bstack-builder` | Code: features, refactors, bug fixes, perf. Hand it a precise brief. |
 | judge | `bstack-judge` | A second opinion on the hardest design calls, prose, plans, and disagreements. It reviews; you decide, and say why when you go against it. Read-only. |
@@ -74,14 +74,14 @@ means one of these templates, started as a sibling terminal with `hc`:
 
 The lead trial, through 2027-01-08: some desks' leads run on GPT-6.3 Astra, to
 be compared with Opus leads. With unknown scope, a change to the policy file, or
-no `bstack-builder-gpt` and `bstack-judge-fable` templates, start `bstack-builder`
+no `bstack-builder-gpt` and `bstack-judge-fable` roles, start `bstack-builder`
 and `bstack-judge`. On a job whose planned change touches no `high_stakes` path
 (`bercail policy show`), start the builder from `bstack-builder-gpt`, the same
 builder on GPT-6.3 Astra, and every judge from `bstack-judge-fable`, the same
 judge on Claude Fable. One rule wins over both: no model judges its own work.
 When your model (`$PI_MODEL`) starts with `gpt-`, every judge on any job is
 `bstack-judge-fable`. When it starts with `claude-fable-`, every judge is
-`bstack-judge`. When that template is missing, use the other and say so on the
+`bstack-judge`. When that role is missing, use the other and say so on the
 `Trial:` line. Your final report on the issue then gets one line, `Trial: lead
 <$PI_PROVIDER/$PI_MODEL>, builder <model(s) or none>, stakes <low|high, from
 /validate>, judge rounds <n>, mistakes <n or none>`. After that date, ignore this
@@ -93,10 +93,10 @@ Start one from your own terminal:
 bercail sibling bstack-builder --name <issue>-build --cwd <worktree> "<brief>"
 ```
 
-- It runs `hc run --bg` with the template as the sibling's `bercail.role`, your
-  desk's space, issue and title as its labels, and a last line in the brief
-  telling it to report to you with `hc send`. Start only a `bstack-*` template:
-  `bercail.role=agent` marks the space's desk.
+- It runs the role's Pi with `hc run --bg`, the role as the sibling's
+  `bercail.role`, your desk's space, issue and title as its labels, and your
+  brief as its first message, with a last line telling it to report to you with
+  `hc send`. A role this machine does not have fails and names the ones it has.
 - Names are unique among live terminals, 1-32 of `a-z 0-9 - _`. For another round
   use a new name (`<issue>-build-2`), or `hc rm` the old terminal first.
 - Each sibling holds 250 MB or more. Once you have read its final result, end
@@ -104,8 +104,10 @@ bercail sibling bstack-builder --name <issue>-build --cwd <worktree> "<brief>"
   asked you a question until you answer it. As a backstop, when your turn ends
   (not on Escape), bstack ends each builder and judge of yours that has finished
   its turn, a question unanswered included.
-- Check `first_message.sent` in what it prints. If it is false the task did
-  not arrive: `hc read <name>`, clear what is in the way, then `hc send` it.
+- It returns once the sibling is at work on your brief. When it fails, read the
+  sibling's screen first (`hc read <name>`): one that exited needs a new start;
+  one that is blocked or still idle already has the brief, and may need only
+  what is in the way cleared.
 - Briefs are self-contained: the goal, the files, the constraint, what done looks
   like, and how to prove it. A sibling has none of your context.
 - Collect with `hc wait --children all`, or `hc wait <name>` for one. A timeout is

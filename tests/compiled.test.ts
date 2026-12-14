@@ -552,11 +552,6 @@ describe("doctor", () => {
   const fixtureVerdict = (line: unknown) => [NO_CLAUDE, NO_GPT, NO_LOGIN, LEAD_OK].includes(String(line));
   const earlier = TestConsole.logLines.pipe(Effect.map((lines) => lines.filter((line) => !fixtureVerdict(line))));
   const noProfile = (share: string, rel: string) => `  missing  bstack ${share}/pi/${rel} (bercail update)`;
-  // doctor_bstack's Herdr role templates, in its order; bstack-builder-fable is optional.
-  const TEMPLATES = ["bstack-builder.md", "bstack-judge.md", "bstack-autopilot.md"];
-  const MARKER = "managed by bercail (bstack)";
-  const noTemplate = (dir: string, name: string) => `  missing  bstack ${dir}/${name} (bercail update)`;
-  const yours = (dir: string, name: string) => `  yours  ${dir}/${name} (not managed by bstack)`;
   const LAYOUT_OK = "  ok  Herdr layout bercail";
   const MODS_OK = "  ok  Herdr mod bercail-desk";
   const KEYS_OK = "  ok  Herdr keys layout:bercail";
@@ -748,15 +743,8 @@ describe("doctor", () => {
       mkdirSync(dirname(join(share, "pi", rel)), { recursive: true });
       writeFileSync(join(share, "pi", rel), rel === "models" ? MODELS : `${rel}\n`);
     }
-    // bstack's Herdr role templates: scripts that must never run, their text never shown.
-    const templates = join(home, ".config/herdr-core/templates");
-    mkdirSync(templates, { recursive: true });
-    for (const name of TEMPLATES) {
-      writeFileSync(join(templates, name), `#!/bin/sh\ntouch "$HOME/ran"\n# synthetic ${MARKER}\n`, { mode: 0o755 });
-    }
     writeFileSync(join(bin, "grep"), '#!/bin/sh\ncommand -p grep "$@"\n', { mode: 0o755 });
     return {
-      templates,
       skills,
       pi,
       home,
@@ -1923,11 +1911,7 @@ esac
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }, system))));
         after?.();
         const lines = yield* TestConsole.logLines;
-        // With no grep, the templates are not provably bstack's either.
-        const templates = existsSync(join(home.bin, "grep"))
-          ? []
-          : TEMPLATES.map((name) => yours(home.templates, name));
-        expect(lines.slice(-9 - templates.length)).toEqual([
+        expect(lines.slice(-9)).toEqual([
           ...(line === undefined ? [notOurs(home.pi, "unit-testing")] : []),
           notOurs(home.pi, "describe"),
           ...(line === undefined ? [] : [line]),
@@ -1935,7 +1919,6 @@ esac
           BRIDGE_OK,
           CLAUDE_NONE,
           EMPHASIS_OK,
-          ...templates,
           GUARD_OK,
           ...verdicts(),
         ]);
@@ -2515,146 +2498,6 @@ esac
         ]);
       }),
   );
-
-  // Name, what each home gets beside its managed templates, and the lines from
-  // pi-emphasis's to the notice; a missing or old one fails doctor, yours never.
-  const templateCases: ReadonlyArray<
-    [string, (home: ReturnType<typeof healthyHome>) => { env?: Record<string, string>; lines: ReadonlyArray<string> }]
-  > = [
-    [
-      "names each one missing in doctor_bstack's order when none is deployed",
-      ({ templates }) => {
-        rmSync(templates, { recursive: true });
-        return { lines: [EMPHASIS_OK, ...TEMPLATES.map((name) => noTemplate(templates, name))] };
-      },
-    ],
-    [
-      "names a folder and a dangling link, and a file without the marker as yours",
-      ({ home, templates }) => {
-        const [builder, judge, autopilot] = TEMPLATES.map((name) => join(templates, name));
-        rmSync(builder!);
-        mkdirSync(builder!);
-        rmSync(judge!);
-        symlinkSync(join(home, "gone"), judge!);
-        writeFileSync(autopilot!, '#!/bin/sh\ntouch "$HOME/ran"\n# synthetic\n');
-        return {
-          lines: [
-            EMPHASIS_OK,
-            noTemplate(templates, TEMPLATES[0]!),
-            noTemplate(templates, TEMPLATES[1]!),
-            yours(templates, TEMPLATES[2]!),
-          ],
-        };
-      },
-    ],
-    [
-      "takes the literal marker anywhere in a file a link reaches, and yours does not fail",
-      ({ home, templates }) => {
-        writeFileSync(join(home, "elsewhere"), `synthetic\nx${MARKER}y\n`);
-        rmSync(join(templates, TEMPLATES[0]!));
-        symlinkSync(join(home, "elsewhere"), join(templates, TEMPLATES[0]!));
-        writeFileSync(join(templates, TEMPLATES[1]!), "Managed by bercail (bstack)\n");
-        writeFileSync(join(templates, TEMPLATES[2]!), "managed by bercail bstack\n");
-        return { lines: [EMPHASIS_OK, yours(templates, TEMPLATES[1]!), yours(templates, TEMPLATES[2]!)] };
-      },
-    ],
-    [
-      "is checked beside an old Pi, whose failure yours does not clear",
-      ({ bin, templates }) => {
-        piPrints(bin, "pi 0.0\n");
-        writeFileSync(join(templates, TEMPLATES[2]!), "");
-        return {
-          lines: [piOld("pi 0.0"), BRIDGE_OK, CLAUDE_NONE, EMPHASIS_OK, yours(templates, TEMPLATES[2]!)],
-        };
-      },
-    ],
-    [
-      "take the configured grep's status for the fixed marker in each path, its output never shown",
-      ({ bin, templates }) => {
-        writeFileSync(join(bin, "grep.argv"), "");
-        writeFileSync(
-          join(bin, "grep"),
-          '#!/bin/sh\nprintf "%s\\n" "$@" >>"$0.argv"\necho synthetic; echo synthetic >&2\ncase "$3" in *autopilot.md) exit 1 ;; esac\n',
-          { mode: 0o755 },
-        );
-        for (const name of TEMPLATES) {
-          writeFileSync(join(templates, name), "");
-        }
-        return { lines: [EMPHASIS_OK, yours(templates, TEMPLATES[2]!)] };
-      },
-    ],
-    [
-      "reports each as yours with no grep on PATH",
-      ({ bin, templates }) => {
-        rmSync(join(bin, "grep"));
-        return { lines: [EMPHASIS_OK, ...TEMPLATES.map((name) => yours(templates, name))] };
-      },
-    ],
-    [
-      "are under XDG_CONFIG_HOME as spelled, .. after a link left to the kernel",
-      ({ home, templates }) => {
-        mkdirSync(join(home, "inner"));
-        mkdirSync(join(home, "alias"));
-        symlinkSync(join(home, "inner"), join(home, "alias/back"));
-        mkdirSync(join(home, "herdr-core"));
-        renameSync(templates, join(home, "herdr-core/templates"));
-        rmSync(join(home, "herdr-core/templates", TEMPLATES[1]!));
-        const spelled = `${home}/alias/back/..`;
-        return {
-          env: { XDG_CONFIG_HOME: spelled },
-          lines: [EMPHASIS_OK, noTemplate(`${spelled}/herdr-core/templates`, TEMPLATES[1]!)],
-        };
-      },
-    ],
-    [
-      "are under HOME/.config when XDG_CONFIG_HOME is empty",
-      ({ templates }) => {
-        rmSync(join(templates, TEMPLATES[0]!));
-        return { env: { XDG_CONFIG_HOME: "" }, lines: [EMPHASIS_OK, noTemplate(templates, TEMPLATES[0]!)] };
-      },
-    ],
-    [
-      "keep a relative XDG_CONFIG_HOME as written",
-      ({ home }) => {
-        const xdg = relative(process.cwd(), join(home, "relative config"));
-        return {
-          env: { XDG_CONFIG_HOME: xdg },
-          lines: [EMPHASIS_OK, ...TEMPLATES.map((name) => noTemplate(`${xdg}/herdr-core/templates`, name))],
-        };
-      },
-    ],
-    [
-      "are not checked without Pi",
-      ({ bin, templates }) => {
-        rmSync(join(bin, "pi"));
-        rmSync(templates, { recursive: true });
-        return { lines: ["  missing  pi (bercail bstack setup)"] };
-      },
-    ],
-  ];
-  for (const [name, arrange] of templateCases) {
-    posixOnly(`bstack's Herdr templates ${name}`, () =>
-      Effect.gen(function* () {
-        const home = healthyHome();
-        vi.stubEnv("HOME", home.home);
-        writeFileSync(home.helper, "");
-        const { env = {}, lines } = arrange(home);
-        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...home.env, ...env }))));
-        const all = yield* earlier;
-        const tail = existsSync(join(home.bin, "pi")) ? [GUARD_OK] : [];
-        expect(all.slice(-tail.length - lines.length)).toEqual([...lines, ...tail]);
-        expect(exit._tag).toBe(lines.some((line) => /^  (missing|old)  /.test(line)) ? "Failure" : "Success");
-        expect(all.filter((line) => /synthetic|fable/.test(String(line)))).toEqual([]);
-        expect(existsSync(join(home.home, "ran"))).toBe(false);
-        const argv = join(home.bin, "grep.argv");
-        if (existsSync(argv)) {
-          expect(readFileSync(argv, "utf8")).toBe(
-            TEMPLATES.map((name) => `-qF\n${MARKER}\n${home.templates}/${name}\n`).join(""),
-          );
-        }
-      }),
-    );
-  }
 
   // doctor_bstack's line for each row bstack_pi_dead prints.
   const dead = (provider: string, model: string, at: string, why: string) =>
