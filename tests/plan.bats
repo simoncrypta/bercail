@@ -17,7 +17,6 @@ setup() {
   printf '# seconds\ntests/a.bats\t100\ntests/b.bats\t60\ntests/c.bats\t50\ntests/d.bats\t10\n' >"$tree/tests/weights.tsv"
   printf 'x\n' >"$tree/docs/guide.md"
   printf 'x\n' >"$tree/docs/config.md"
-  printf 'x\n' >"$tree/docs/keys.md"
   printf 'x\n' >"$tree/lib/land.sh"
   git_init "$tree"
   git -C "$tree" add -A
@@ -73,11 +72,6 @@ plan() {
     || fail "docs: $(plan --affected base)"
   git -C "$tree" checkout -q -- docs/config.md
   [[ "$(plan --affected base)" == tests/suite.bats ]] || fail "guide only: $(plan --affected base)"
-}
-
-@test "a keys doc change runs Vitest for the mod bindings" {
-  printf 'more\n' >>"$tree/docs/keys.md"
-  [[ "$(plan --affected base)" == $'tests/suite.bats\nvitest' ]] || fail "keys: $(plan --affected base)"
 }
 
 @test "changed unit tests run themselves alongside the smoke test" {

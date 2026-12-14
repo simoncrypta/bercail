@@ -56,10 +56,11 @@ There is no build step for the CLI. The site build needs `npm ci` first (see
   `local` everything, `jq` for JSON, errors on stderr with a fix in the message.
 - Secrets never go in argv or output. Pass them on stdin, in a 0600 file, or through
   a curl header file (`-H @file`). Tests grep argv logs and output for the secret.
-- A behavior change comes with a test in `tests/` that fails without it, written to
-  `skills/unit-testing`. Each file's `setup` calls `isolate`; put stand-ins in
-  `$BATS_TEST_TMPDIR/bin`, never the real HOME, Herdr core, or network. No `@test`
-  may lean on another's state.
+- A code behavior change comes with a test in `tests/` that fails without it,
+  written to `skills/unit-testing`. A prose-only change, prompts and skills
+  included, needs none (`docs/development.md#tests`). Each file's `setup` calls
+  `isolate`; put stand-ins in `$BATS_TEST_TMPDIR/bin`, never the real HOME,
+  Herdr core, or network. No `@test` may lean on another's state.
 - A harness or scratch proof that runs under `env -i` or a scratch HOME takes its
   tools from `tool_path DIR TOOL...` (`tests/tool_path.sh`), before HOME moves, and
   runs with `PATH=DIR`: real binaries, never a mise or vite-plus shim (they read

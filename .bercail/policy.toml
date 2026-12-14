@@ -11,7 +11,7 @@ rules = """
 master is unreleased trunk: a finished branch merges straight to master, no pull request.
 Desks stage their changes and leave them uncommitted for review in tuicr; Shep merges the branch to master once the person has reviewed it.
 Use gh and gh stack for git hosting; never gt.
-A behavior change comes with a test in tests/ that fails without it.
+A code behavior change comes with a test in tests/ that fails without it. A prose-only change, prompts and skills included, needs none.
 """
 review = "by-stakes"
 # A change that touches one of these waits for Simon's review before Shep

@@ -25,8 +25,6 @@ all_items() {
 readers() {
   case "$1" in
     docs/config.md) printf '%s\n' tests/layout_config.bats vitest ;;
-    docs/cli.md) printf '%s\n' tests/review_pr.bats ;;
-    docs/keys.md | docs/shep.md) printf '%s\n' vitest ;;
     docs/*.md | AGENTS.md | LICENSE) ;;
     tests/*.bats)
       [[ "$1" =~ ^tests/[[:alnum:]_]+\.bats$ && -f "$1" ]] || return 1

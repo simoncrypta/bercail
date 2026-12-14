@@ -658,55 +658,6 @@ test("Shep may withdraw a default the person has not answered, never one they sa
   });
 });
 
-test("Shep's rules say what it does on an OK and on a Reverse, and the docs list their keys", () => {
-  const rules = readFileSync(new URL("../shep/SHEP.md", import.meta.url), "utf8").replace(/\s+/g, " ");
-  expect(rules).toContain("Until the person says OK, it is never an LGTM: no `--reviewed-by`.");
-  expect(rules).toContain(
-    "makes it the person's pick, with the full weight of one: an LGTM where the card asked for one.",
-  );
-  expect(rules).toContain("Undo what you did on the default, only what you took");
-  expect(rules).toContain("Never withdraw it before you have handled it.");
-  expect(rules).toContain("A Close by the person (an event with `closed`)");
-  const docs = readFileSync(new URL("../docs/shep.md", import.meta.url), "utf8");
-  expect(docs).toContain("| o | OK a defaulted card: keep its default as your pick |");
-  expect(docs).toContain("| r | Reverse a defaulted card, to the picked choice when it is not the default |");
-  expect(docs).toContain("| x | Close the card: off the panel, with no answer; a default stays Shep's |");
-});
-
-test("Shep waits for desk proof before revising a stale card on Ask again, unless the same patch replayed", () => {
-  const rules = readFileSync(new URL("../shep/SHEP.md", import.meta.url), "utf8").replace(/\s+/g, " ");
-  const reask = rules.match(/- On a reask event, (.*?) - /)?.[1];
-  expect(reask).toMatch(
-    /not a pick.*rebase onto the current base.*desk's report.*`bercail describe check <worktree>`.*`reviseToken`/,
-  );
-  expect(reask).toMatch(/new base.*conflicts.*patch changed/);
-  // The same patch replayed with no conflict needs no full /validate before the revision; a land does.
-  expect(reask).toMatch(
-    /`git -C <worktree> write-tree`.*`stagedTree`.*merge-tree --write-tree --merge-base=<asked base> <new base> <asked stagedTree>`.*revise right away\. Otherwise.*describe check.*Landing it still needs/,
-  );
-});
-
-test("Shep records a desk's Brain memory without a card, and the desks are told so", () => {
-  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\s+/g, " ");
-  const rules = read("../shep/SHEP.md");
-  expect(rules).toContain("Record it without asking, from the repo's main checkout:");
-  expect(rules).toContain("Show the text, path and fact id in your report;");
-  expect(rules).not.toMatch(/only on their yes/i);
-  expect(read("../docs/shep.md")).not.toMatch(/remember` only on your yes/);
-  expect(read("../bstack/pi/instructions.md")).not.toContain("once the person agrees");
-});
-
-test("Shep takes the ask for a stack as the yes to commit its staged parent, never as an LGTM", () => {
-  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\s+/g, " ");
-  const rules = read("../shep/SHEP.md");
-  expect(rules).toContain("a standing rule asking for stacks, authorizes one local commit");
-  expect(rules).toContain("of a parent whose work is only staged");
-  expect(rules).toContain("a stack's temporary local commit, undone after its dispatch, is not that commit");
-  expect(read("../docs/shep.md")).toContain(
-    "your ask for the stack (or a standing rule asking for stacks) lets Shep commit it",
-  );
-});
-
 test("an OK or Reverse whose event could not be written is sent at Shep's next expire run, once", async () => {
   const token = ask();
   vi.setSystemTime("2026-11-19T12:30:00.000Z");

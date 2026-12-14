@@ -27,6 +27,8 @@ npm run build:site && (cd site && npx cf dev)   # the bercail.dev site locally
 
 ### Tests
 
+Test what bercail does, not how a repo file is worded. A change to the prose of docs, a prompt, a skill, `SHEP.md` or a template needs no new test, and no test asserts that such a file holds or lacks some text. Keep the checks that deploy a skill, load a prompt, run a documented command, or check that a file a program parses still parses (JSON, TOML, a schema): a break there breaks a run.
+
 Keep Bats smoke tests where a TypeScript unit test would miss the shell entry point, downloaded archive or installed files. These files carry `# bats file_tags=smoke`. Run just them with `bash tests/run.sh $(grep -l '^# bats file_tags=smoke$' tests/*.bats)`. They still run in the default suite.
 
 | Smoke file in `tests/` | What it protects |

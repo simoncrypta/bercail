@@ -17,6 +17,11 @@ assuming the rule holds.
 
 ## Before you write one
 
+- **Test code, not prose.** A test runs the code and checks what it does. A
+  change to the prose of docs, a prompt, a skill or a template needs no new
+  test; never add one that asserts a repo file holds or lacks some text.
+  Checking that a file a program parses still parses (JSON, TOML, a schema)
+  is fine.
 - **Timely.** Follow the `bstack` skill's bug fix and feature playbooks: when
   there is a cheap test path, write the failing test first. Run it before the
   change and keep the output. It must fail on its assertion, not on a typo, a
@@ -147,6 +152,7 @@ shows it, and include the command.
    loosened assertions, new skips, retries, or deleted cases the issue didn't
    ask for.
 7. **Does it test behavior?** Mocks of the code's own functions, assertions on
-   call order, names that don't say what should happen.
+   call order, names that don't say what should happen, or assertions only on
+   the wording of a doc, prompt, skill or template.
 8. **Is a live proof hiding in the unit suite?** Real `gh`, Pi, Herdr, or
    network calls in a file that runs by default.

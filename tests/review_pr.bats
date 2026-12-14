@@ -1159,7 +1159,6 @@ SH
   assert_has "$("$BERCAIL" review-pr)" "open [N]" "review-pr usage"
   assert_has "$("$BERCAIL" review-pr)" "close [<PR url> | N] [--force]" "review-pr usage lists close"
   assert_has "$("$BERCAIL" help)" "review-pr close" "bercail help lists close"
-  assert_has "$(<"$ROOT/docs/cli.md")" "review-pr close" "docs/cli.md lists close"
   assert_has "$("$BERCAIL" review-pr https://github.com/acme/widgets/issues/1 2>&1 || true)" "not a pull request URL" "bad URL"
 }
 

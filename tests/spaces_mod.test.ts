@@ -919,8 +919,7 @@ it("closing the last space prunes its git cache and cancels its watch without re
   expect(herdr.watches, "canceled watch does not rearm").toHaveLength(1);
 });
 
-it("Ctrl+Shift+J is review-next in the bercail layout, and docs/keys.md says so", () => {
+it("Ctrl+Shift+J is review-next in the bercail layout", () => {
   const keys = JSON.parse(readFileSync(join(root, "bercail/keys.json"), "utf8"));
   expect(keys["layout:bercail"]["ctrl-shift-j"]).toBe("bercail-spaces.review-next");
-  expect(readFileSync(join(root, "docs/keys.md"), "utf8")).toMatch(/^\| `Ctrl\+Shift\+J` \|/m);
 });

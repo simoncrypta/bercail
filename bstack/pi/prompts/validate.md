@@ -8,7 +8,7 @@ Start by running `git status --short`, then look for this repo's verify skill: a
 Fix what fails at each step, then rerun that step. Note every command, its exit code, and where its evidence is.
 
 1. Re-read the job (the beads issue when there is one) and check each part of it is done.
-2. Run the tests that cover the diff. Check new and changed tests against the `unit-testing` skill's review list: each fails without the change and touches no real state.
+2. Run the tests that cover the diff. Check new and changed tests against the `unit-testing` skill's review list: each fails without the change and touches no real state. A prose-only change needs no new test; never add one that pins a repo file's wording.
 3. When the repo has a verify skill, read it and follow it from launch to cleanup.
 4. Run the `unslop` skill on the diff: debug output, dead code, narrating comments, unrelated edits.
 5. Stage everything with `git add`. Desks stage their work for the person's review; Shep or the person commits and integrates it the way the repo's git policy says. So stage, and do not commit, even when the policy lets agents commit.
