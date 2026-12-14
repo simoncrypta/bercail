@@ -8,7 +8,8 @@
 // words of the fix's commit message: the problem and what done looks like,
 // without how it was fixed. It is not the text the job's agent was given.
 // successCriteria describes the landed check, for the reader; an agent never
-// gets it.
+// gets it. A new or changed task is checked against the rules in docs/bstack.md
+// (Benchmarks: replaying past jobs) before review.
 import { Schema } from "effect";
 
 const Sha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
