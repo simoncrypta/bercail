@@ -182,7 +182,19 @@ Warp's [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) (v0.
 
 The gap that matters is measurement. bercail already records what happens to a job: its follow-ups, its land results and why a landing stopped, whether a card was picked or defaulted, and the mistakes you named. `bercail shep outcomes` ([above](#where-rework-comes-from-bercail-shep-outcomes)) joins those records per job, where the builder trial's free-text `Trial:` lines did not, so a new model or prompt can be held against bercail's own work.
 
-A scorer pilot (bercail-wjma) wrote one rubric in the spec's scorer format, [`scorers/job-outcome/scorer.md`](../scorers/job-outcome/scorer.md), with automatic scoring off (`samplingRate: 0`). It scored 32 desk hand-ins blind and flagged 26 of them. Those included all 5 hand-ins later sent back for a review change, a proof to redo, or a mistake by the desk, but also 21 of the other 27. So 5 of its 26 flags hit such a case, close to the sample's 5 in 32. In two of the five, the /validate judge had already named the gap. The pilot did not show that it finds rework the judge and CI miss, so it does not run on every desk. A factory defined as Effect code in the style of [Alchemy](https://alchemy.run) waits for the benchmark pilot below.
+A scorer pilot (bercail-wjma) wrote one rubric in the spec's scorer format, [`scorers/job-outcome/scorer.md`](../scorers/job-outcome/scorer.md), with automatic scoring off (`samplingRate: 0`). It scored 32 desk hand-ins blind and flagged 26 of them. Those included all 5 hand-ins later sent back for a review change, a proof to redo, or a mistake by the desk, but also 21 of the other 27. So 5 of its 26 flags hit such a case, close to the sample's 5 in 32. In two of the five, the /validate judge had already named the gap. The pilot did not show that it finds rework the judge and CI miss, so it does not run on every desk.
+
+Factory definitions written as Effect code stay inside bercail, in one internal module, `src/factory/`. It will hold Effect Schemas and pure checks over them, with no services, no I/O and no runtime. The module does not exist yet. It is created once two areas of bercail import the same shape, for example when a live benchmark run's configurations and the compiled bercail both name bstack's roles and model families. Until then, the benchmark's types stay in `benchmarks/replay/`.
+
+Once created, the module imports nothing else from `src/`. The lint override that enforces this needs `patterns: ["../**"]`. It must also repeat the PLATFORM_ONLY paths in `vite.config.ts`, because it would otherwise replace them. The guard, the question ledger and the land chain never import the module. A definition may name a card kind, a role or the land chain, with a test holding each name to the runtime's own list. It never sets a guard rule, an approval or a land step.
+
+The module becomes a package of its own only when a second build artifact with its own `package.json` needs the types. A deployed Pi extension does not count, because it is copied file by file. The module moves to a separate repo only when all of these hold:
+
+- a consumer outside bercail commits to using it;
+- its shapes have gone four weeks without a breaking change;
+- the Open Factory Spec is past v0.1;
+- no high-stakes file imports it;
+- someone takes on publishing it and tracking bercail's exact `effect` pin.
 
 ### Benchmarks: replaying past jobs
 
