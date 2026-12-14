@@ -205,6 +205,16 @@ The module becomes a package of its own only when a second build artifact with i
 - the test files the fix landed with as its check;
 - for a known regression, the commit that broke what the check tests.
 
+Whoever adds or reviews a task, or a benchmark claim, checks it against the source, not memory or a summary:
+
+- Every fact in a brief is in public history: the fix's commit message, its diff, or a public PR. The job's issue, the prompt its agent got, its session and any trace or log stay private and out of Git, even reworded.
+- Each SHA is pasted from `git rev-parse` and is on `origin/master`. `tests/benchmarks_replay.test.ts` checks the rest: `start` is the reference's parent, and a regression sits between its `before` and the start.
+- A regression is a claim about a diff: `git show` of the commit changes what the check tests. A bug the code always had, like the `desk restart` quoting, is not a regression.
+- The check fails on `start` and passes on `reference` and on `before`, in a `run.sh` run, and the table below copies that run's `results.jsonl`.
+- A role, card kind, land choice or high-stakes path that a task or configuration names matches the runtime's own list: the templates in `lib/bstack.sh`, `QuestionSpec["kind"]`, `LAND_CHOICES` and `LGTM_LAND_CHOICES` in `shep/pi/questions.ts`, and `high_stakes` in `.bercail/policy.toml`.
+- A number in a claim comes with the command that reproduces it. A follow-up that waits on another issue ("once X lands") is read against what that issue leaves when it is done (`bd show`).
+- A result counts only on the pinned dependencies: `npm ls effect` exits 0, or run `npm ci` first. The replay's trees run `npm ci` themselves.
+
 `bash benchmarks/replay/run.sh` checks each task's start and reference in one test slot, and for a regression the commit before it too. Each tree gets the commit's files and the reference's check files, as the only commit of a new repo, so it reaches neither later history nor this clone. Then it runs `npm ci` and the check, with the environment `tests/run.sh` gives the suite. A trial passes when no test in its JUnit results failed and the check exited 0, and fails when a test failed, including a test file that could not load. It is infra when the tree could not be judged: a missing commit, an install that failed or timed out, or a check that timed out, wrote no results, or exited non-zero with no failed test. An infra at the check step that comes back on a rerun is most likely the tree's. The run prints a table and keeps `results.jsonl` and each trial's logs in `--out` (a temp folder by default). `--task SLUG` picks tasks, and `--keep` keeps the trees (about 1 GB each).
 
 The pilot, on 2026-12-13, ran its 9 trials in about 3 minutes, and gave the same results in six runs:
