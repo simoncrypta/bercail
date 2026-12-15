@@ -4921,6 +4921,7 @@ export type GuardFacts =
   // and how many there are.
   | { kind: "cleanup"; gone: true; path: string; repo: string; branch: string | null; handoffs: number }
   // stack: what Entire merges with the change, as entire trail stack reads; null when it could not be read.
+  // policyTrust: the .bercail/policy.toml it puts on the trunk, when it edits it: its sha256 and its diff.
   | {
       kind: "trail merge";
       checkout: string;
@@ -4930,6 +4931,7 @@ export type GuardFacts =
       base: string;
       stack: { beneath: string[]; base: string } | null;
       job?: string;
+      policyTrust?: { sha256: string; diff: string };
     }
   | {
       kind: "push";
@@ -5322,7 +5324,9 @@ async function pinTrail(read: Read, dir: string, trail: string | null, job?: str
   const target = `${change.repository}/${change.number}`;
   // A job checks its own base when it runs. A bare merge needs that check on every pin, including after Allow.
   if (job && `trail:${shown.number}` !== job) fail(`${target} is not a change of ${job}`);
-  if (!job) await onBase(read, checkout, change, target);
+  const tip = job ? await originTips(read, checkout, change, target) : await onBase(read, checkout, change, target);
+  const stack = await pinStack(read, job ? checkout : here, change.repository, change.number, change.base);
+  const policyTrust = await policyEdit(read, checkout, change.base, stack, tip, head);
   return {
     kind: "trail merge" as const,
     checkout,
@@ -5330,9 +5334,87 @@ async function pinTrail(read: Read, dir: string, trail: string | null, job?: str
     change: target,
     head,
     base: change.base,
-    stack: await pinStack(read, job ? checkout : here, change.repository, change.number, change.base),
+    stack,
     ...(job ? { job } : {}),
+    ...(policyTrust ? { policyTrust } : {}),
   };
+}
+
+// When a trail merge lands its change alone on the main checkout's trunk, and the change
+// edits the policy file there: its head's file's sha256, as bercail policy trust hashes it,
+// and its diff against the trunk's tip TIP, which the card shows. The person's Allow trusts
+// that file once the trunk on origin holds it. Undefined when the change leaves the file
+// alone or deletes it, takes other trails with it, or lands on another branch.
+async function policyEdit(
+  read: Read,
+  checkout: string,
+  base: string,
+  stack: { beneath: string[]; base: string } | null,
+  tip: string,
+  head: string,
+) {
+  if (!stack || stack.beneath.length || stack.base !== base) return undefined;
+  const git = historyGit(read, checkout);
+  // The trunk as git_backend_trunk reads it: origin/HEAD, else init.defaultBranch, master, main.
+  const has = (name: string) =>
+    git("show-ref", "--verify", "--quiet", `refs/heads/${name}`).then(
+      () => true,
+      () => false,
+    );
+  const origin = await git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD").catch(() => "");
+  const trunk = origin.startsWith("refs/remotes/origin/")
+    ? origin.slice("refs/remotes/origin/".length)
+    : await git("config", "--get", "init.defaultBranch")
+        .catch(() => "")
+        .then(async (named) => (named && (await has(named)) ? named : (await has("master")) ? "master" : "main"));
+  if (base !== trunk) return undefined;
+  const compare = (...args: string[]) =>
+    git(
+      "diff",
+      "--no-color",
+      "--no-ext-diff",
+      // Every byte as text, as bercail policy preview shows it: no binary stub, no textconv.
+      "--text",
+      "--no-textconv",
+      "--no-renames",
+      ...args,
+      "--end-of-options",
+      tip,
+      head,
+      "--",
+      policyFile,
+    ).catch((error) => fail(`git diff could not compare ${policyAt(head)}: ${readFailure(error)}`));
+  const status = await compare("--name-status");
+  if (!status || status.startsWith("D")) return undefined;
+  const diff = await compare();
+  if (!diff.isWellFormed() || /\uFFFD|(?![\t\n])\p{Cc}|[\p{Cf}\p{Zl}\p{Zp}]/u.test(diff))
+    fail(
+      `${policyAt(head)} holds text a card cannot show as it is: a byte that is not UTF-8, or a control or bidi character`,
+    );
+  const sha256 = await blobSha256(checkout, `${head}:${policyFile}`).catch((error) =>
+    fail(`${policyAt(head)} could not be read: ${(error as Error).message}`),
+  );
+  return { sha256, diff };
+}
+
+const policyAt = (head: string) => `${policyFile} at ${head.slice(0, 12)}`;
+
+const policyFile = ".bercail/policy.toml";
+
+// The sha256 of the blob SPEC (<commit>:<path>) in DIR's repo, of its bytes as bercail policy
+// trust hashes a file. Not through Read, which gives text.
+export function blobSha256(dir: string, spec: string): Promise<string> {
+  return new Promise((done, failed) =>
+    execFile(
+      "git",
+      ["-C", dir, "--no-replace-objects", "cat-file", "blob", spec],
+      { cwd: dir, env: { ...cleanEnv(), GIT_GRAFT_FILE: "/dev/null" }, encoding: "buffer", maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout) =>
+        error
+          ? failed(new Error(`git cat-file blob ${spec}: ${error.message.split("\n")[0]}`))
+          : done(createHash("sha256").update(stdout).digest("hex")),
+    ),
+  );
 }
 
 // Local replacements and grafts can give a commit parents it does not have on origin.
@@ -5358,6 +5440,32 @@ async function onBase(
   if (typeof repoId !== "string" || !repoId) fail(`entire repo view gave no repo ID for ${checkout}`);
   if (c.repositoryId !== repoId)
     fail(`${target} is a change of ${c.repository}, not of the repo in ${checkout}: merge it from ${c.repository}`);
+  const tip = await originTips(read, checkout, c, target);
+  const { branch, base } = c;
+  const head = c.mergeability.head_sha;
+  const git = historyGit(read, checkout);
+  const holds = await git("merge-base", "--is-ancestor", "--end-of-options", tip, head).then(
+    () => true,
+    (error) =>
+      error.code === 1 ? false : fail(`git merge-base could not compare ${target} with ${base}: ${readFailure(error)}`),
+  );
+  if (holds) return tip;
+  // A shallow clone may lack the history that joins them: not knowing is not behind.
+  if ((await git("rev-parse", "--is-shallow-repository")) === "true")
+    fail(`${checkout} is a shallow clone. Run git fetch --unshallow origin there to check ${target} against ${base}`);
+  return fail(
+    `${target} at ${head.slice(0, 12)} is behind ${base} on origin (${tip.slice(0, 12)}). Bring ${String(branch)} up to date with ${base}, let its gates pass, and merge again`,
+  );
+}
+
+// The base's tip on origin, read together with the change's branch, which must be at the head
+// Entire shows, and both commits fetched into the checkout.
+async function originTips(
+  read: Read,
+  checkout: string,
+  c: { branch?: unknown; base: string; mergeability: { head_sha: string } },
+  target: string,
+) {
   const { branch, base } = c;
   if (typeof branch !== "string" || !branch) fail(`entire trail show gives no branch for ${target}`);
   const head = c.mergeability.head_sha;
@@ -5377,7 +5485,7 @@ async function onBase(
     fail(
       `origin's ${branch} is ${current?.slice(0, 12) || "missing"}, not ${head.slice(0, 12)}. Wait for Entire to show the branch's head and its gates`,
     );
-  // Fetch missing commits without moving the checkout's refs or overwriting FETCH_HEAD.
+  // Fetch only the missing commits.
   const missing = async (sha: string) => (await git("cat-file", "-t", sha).catch(() => "")) !== "commit";
   const want: string[] = [];
   if (await missing(tip)) want.push(ref);
@@ -5385,21 +5493,36 @@ async function onBase(
   if (want.length) {
     for (const name of want)
       await git("check-ref-format", name).catch(() => fail(`${name} is not a branch git can name`));
-    const flags = ["--no-tags", "--no-write-fetch-head", "--no-prune", "--refmap=", "--recurse-submodules=no"];
-    await git("fetch", "--quiet", ...flags, "origin", ...want).catch(remoteFailed);
+    await fetchOnly(git, want).catch(remoteFailed);
   }
-  const holds = await git("merge-base", "--is-ancestor", "--end-of-options", tip, head).then(
-    () => true,
-    (error) =>
-      error.code === 1 ? false : fail(`git merge-base could not compare ${target} with ${base}: ${readFailure(error)}`),
+  return tip;
+}
+
+// Fetch REFS from origin without moving the checkout's refs or overwriting FETCH_HEAD.
+const fetchOnly = (git: ReturnType<typeof historyGit>, refs: string[]) =>
+  git(
+    "fetch",
+    "--quiet",
+    "--no-tags",
+    "--no-write-fetch-head",
+    "--no-prune",
+    "--refmap=",
+    "--recurse-submodules=no",
+    "origin",
+    ...refs,
   );
-  if (holds) return;
-  // A shallow clone may lack the history that joins them: not knowing is not behind.
-  if ((await git("rev-parse", "--is-shallow-repository")) === "true")
-    fail(`${checkout} is a shallow clone. Run git fetch --unshallow origin there to check ${target} against ${base}`);
-  fail(
-    `${target} at ${head.slice(0, 12)} is behind ${base} on origin (${tip.slice(0, 12)}). Bring ${branch} up to date with ${base}, let its gates pass, and merge again`,
-  );
+
+// BRANCH's tip on DIR's origin, its commit fetched; undefined when origin has no such branch.
+export async function originTip(dir: string, branch: string): Promise<string | undefined> {
+  const git = historyGit(readOut, dir);
+  const ref = `refs/heads/${branch}`;
+  const listed = await git("ls-remote", "--end-of-options", "origin", ref);
+  const tip = listed
+    .split("\n")
+    .map((line) => line.split("\t"))
+    .find(([, name]) => name === ref)?.[0];
+  if (tip && (await git("cat-file", "-t", tip).catch(() => "")) !== "commit") await fetchOnly(git, [ref]);
+  return tip;
 }
 
 // The trails Entire merges with a change, bottom first, and the branch they all land on:
@@ -6600,8 +6723,8 @@ export async function guardDefault(facts: GuardFacts, read: Read = readOut): Pro
   if (facts.kind === "push" && facts.lease)
     return waits("a force-with-lease push replaces the branch's history on the remote");
   if (facts.kind === "push" && facts.deletes) return landDeleteDefault({ ...facts, deletes: facts.deletes }, read);
-  const stacked = stackWhy(facts);
-  if (stacked) return waits(stacked);
+  const held = cardWhy(facts);
+  if (held) return waits(held);
   const dir = factsDir(facts);
   try {
     const policy = await policyOf(read, dir);
@@ -6613,10 +6736,13 @@ export async function guardDefault(facts: GuardFacts, read: Read = readOut): Pro
   }
 }
 
-// Why a trail merge takes more than the change it names, or may: the person's to see.
-// A ticket pinned before stacks were read has none, and counts as unread.
-function stackWhy(facts: GuardFacts): string | undefined {
+// Why a trail merge is the person's to answer on a card: it takes more than the change it
+// names, or may, or it changes the policy file their Allow trusts. A ticket pinned before
+// stacks were read has none, and counts as unread.
+function cardWhy(facts: GuardFacts): string | undefined {
   if (facts.kind !== "trail merge") return undefined;
+  if (facts.policyTrust)
+    return `${facts.change} changes the repo's .bercail/policy.toml, and only the person's Allow trusts it`;
   if (!facts.stack)
     return `the stack of ${facts.change} could not be read (entire trail stack), and Entire merges any trails beneath it too`;
   if (facts.stack.beneath.length)
@@ -6643,8 +6769,8 @@ export async function withoutCard(facts: GuardFacts, read: Read = readOut): Prom
       why: "its trail link is only entire trail link <n> --branch <branch> [--base <branch>] [--idempotency-key <uuid>] [--json], run as entire with no ENTIRE_BIN",
     };
   if (!name) return { run: false, why: "shep_may_run names no such operation" };
-  const stacked = stackWhy(facts);
-  if (stacked) return { run: false, why: stacked };
+  const held = cardWhy(facts);
+  if (held) return { run: false, why: held };
   const dir = factsDir(facts);
   try {
     const policy = await policyOf(read, dir);

@@ -575,6 +575,101 @@ SH
   grep -qF '"status": "merged"' "$ASKS/$id.log" || fail "log: $(cat "$ASKS/$id.log")"
 }
 
+# A trail change on branch topic whose head writes $1 to the policy file, over main on origin.
+# The stand-in's merge pushes ${2:-topic} to origin's main, as Entire's lands the change. Prints
+# the sha256 of $1.
+policy_trail() {
+  trail_change
+  git -C "$REPO" checkout -q -b topic
+  mkdir -p "$REPO/.bercail"
+  printf '%s' "$1" >"$REPO/.bercail/policy.toml"
+  git -C "$REPO" add -f .bercail/policy.toml
+  git -C "$REPO" commit -q -m policy
+  git -C "$REPO" checkout -q main
+  git -C "$REPO" push -qf origin topic
+  jq --arg head "$(git -C "$REPO" rev-parse topic)" '.changes[0].mergeability.head_sha = $head' \
+    "$BATS_TEST_TMPDIR/trail.json" >"$BATS_TEST_TMPDIR/trail.tmp"
+  mv -f "$BATS_TEST_TMPDIR/trail.tmp" "$BATS_TEST_TMPDIR/trail.json"
+  sed -i "s|  'trail merge') ;;|  'trail merge') git push -q origin ${2:-topic}:refs/heads/main ;;|" "$BATS_TEST_TMPDIR/bin/entire"
+  printf '%s' "$1" | sha256sum | cut -d' ' -f1
+}
+
+# The sha256 the person's trust records for the repo, or none.
+trusted() { jq -r --arg m "$(realpath "$REPO")" '.[$m].sha256 // "none"' "$XDG_STATE_HOME/bercail/policy-trust.json" 2>/dev/null || echo none; }
+
+# bercail-vjph: Lesentiel's trail 108 merged a new policy file that nothing then trusted.
+@test "on the person's Allow a trail merge that edits the policy file fast-forwards the main checkout and trusts exactly the file its card showed" {
+  hash="$(policy_trail $'push = "main"\n')"
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+  token="$(card "$id")"
+  ledger "$id" | jq -e --arg h "$hash" '(.brief | contains("trusts that file, sha256 \($h)") and contains("+push = \"main\""))
+    and (.guard | has("defaults") | not)' >/dev/null || fail "card: $(ledger "$id")"
+
+  pick "$token" Allow >/dev/null
+  ev="$(event "$id")"
+
+  jq -e --arg why "trusted $(realpath "$REPO")/.bercail/policy.toml, sha256 ${hash:0:12}, as its card said" \
+    '.outcome == "ran" and .exit == 0 and .why == $why' <<<"$ev" >/dev/null || fail "event: $ev"
+  [[ "$(git -C "$REPO" rev-parse HEAD)" == "$(git -C "$REPO" rev-parse topic)" ]] || fail "not fast-forwarded"
+  [[ "$(trusted)" == "$hash" ]] || fail "trusted $(trusted)"
+}
+
+@test "a trail merge whose trunk on origin then holds another policy file than its card showed trusts nothing and says so" {
+  hash="$(policy_trail $'push = "main"\n' other)"
+  git -C "$REPO" checkout -q -b other topic
+  printf 'push = "branch"\n' >"$REPO/.bercail/policy.toml"
+  git -C "$REPO" commit -q -am other
+  git -C "$REPO" checkout -q main
+  head="$(git -C "$REPO" rev-parse HEAD)"
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+
+  pick "$(card "$id")" Allow >/dev/null
+  ev="$(event "$id")"
+
+  jq -e --arg h "${hash:0:12}" '.outcome == "ran" and .exit == 0
+    and (.why | test("^did not trust .bercail/policy.toml sha256 \($h): main on origin at [0-9a-f]{12} has sha256 [0-9a-f]{12}; "))' \
+    <<<"$ev" >/dev/null || fail "event: $ev"
+  [[ "$(git -C "$REPO" rev-parse HEAD)" == "$head" ]] || fail "fast-forwarded"
+  [[ "$(trusted)" == none ]] || fail "trusted $(trusted)"
+}
+
+@test "a trail merge that edits the policy file and exits with an error trusts nothing, even with that file on the trunk" {
+  hash="$(policy_trail $'push = "main"\n')"
+  sed -i 's|git push -q origin topic:refs/heads/main ;;|git push -q origin topic:refs/heads/main; exit 7 ;;|' "$BATS_TEST_TMPDIR/bin/entire"
+  head="$(git -C "$REPO" rev-parse HEAD)"
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+  token="$(card "$id")"
+  ledger "$id" | jq -e --arg h "$hash" '.guard.facts.policyTrust.sha256 == $h' >/dev/null || fail "card: $(ledger "$id")"
+
+  pick "$token" Allow >/dev/null
+  ev="$(event "$id")"
+
+  jq -e '.outcome == "ran" and .exit == 7 and (has("why") | not)' <<<"$ev" >/dev/null || fail "event: $ev"
+  [[ "$(git -C "$ORIGIN" rev-parse refs/heads/main)" == "$(git -C "$REPO" rev-parse topic)" ]] || fail "trunk did not move"
+  [[ "$(git -C "$REPO" rev-parse HEAD)" == "$head" ]] || fail "fast-forwarded"
+  [[ "$(trusted)" == none ]] || fail "trusted $(trusted)"
+}
+
+@test "a trail merge's trust never overwrites an ignored policy file in the main checkout" {
+  hash="$(policy_trail $'push = "main"\n')"
+  printf '.bercail/policy.toml\n' >>"$REPO/.git/info/exclude"
+  mkdir -p "$REPO/.bercail"
+  printf 'local\n' >"$REPO/.bercail/policy.toml"
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+
+  pick "$(card "$id")" Allow >/dev/null
+  ev="$(event "$id")"
+
+  jq -e --arg h "${hash:0:12}" '.outcome == "ran" and .exit == 0
+    and (.why | startswith("did not trust .bercail/policy.toml sha256 \($h): git failed"))' <<<"$ev" >/dev/null || fail "event: $ev"
+  [[ "$(cat "$REPO/.bercail/policy.toml")" == local ]] || fail "overwrote: $(cat "$REPO/.bercail/policy.toml")"
+  [[ "$(trusted)" == none ]] || fail "trusted $(trusted)"
+}
+
 # bercail-5gli: Entire merges a trail with every trail beneath it in its stack.
 @test "a trail merge's card names each trail beneath it in its stack and waits for you, and one that came beneath since runs nothing" {
   reversible
