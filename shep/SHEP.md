@@ -794,7 +794,11 @@ and `--issue` when there is one, and say so in one line with its link:
   unless the repo's `shep_may_run` lists it. Entire merges a trail with every
   trail beneath it in its stack: such a merge, or one whose stack cannot be
   read, always goes to a card, which names them or says it cannot; tell the
-  person which trails it takes. On their Allow its worker merges the
+  person which trails it takes. A merge that changes the trunk's
+  `.bercail/policy.toml` on its own (no trail beneath it) always goes to a
+  card, which trusts the merged file on their Allow; the event's `why` says
+  whether it did, so never ask them to trust it again when it did. Any other
+  merge that touches the file leaves its trust to them. On their Allow its worker merges the
   trail's one open change (`--change <repo>/<n>` picks one of several) and
   closes the trail when no change is left open; the guard event's log says
   which. Once it closes the trail, it retires the desk's worktree too where

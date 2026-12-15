@@ -4070,13 +4070,17 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(home.home, "scratch/.7"), "");
       writeFileSync(join(home.bin, "du"), '#!/bin/sh\nprintf "8.0K\\t%s\\n" "$2"\n', { mode: 0o755 });
-      // No ps here: no run is alive. spawn returns once the holder is sleep.
+      // No ps here: no run is alive. spawn can return before the holder's exec is done, while
+      // its environ still reads empty (seen under load in CI), so the test waits for it.
       const holder = spawn("sleep", ["300"], { env: { TMPDIR: dir }, stdio: "ignore" });
+      const environ = () => readFileSync(`/proc/${holder.pid}/environ`, "latin1");
       const section = (platform: Platform["Service"]) =>
         resumeRun(home, {}, platform, raw).pipe(Effect.map(({ lines }) => lines.slice(lines.indexOf(SCRATCH) + 1, -3)));
       const leftover = [`  leftover  ${dir} (8.0K; bercail scratch sweep removes it)`];
       return Effect.gen(function* () {
-        expect(readFileSync(`/proc/${holder.pid}/environ`, "latin1")).toBe(`TMPDIR=${dir}\0`);
+        yield* Effect.promise(() =>
+          vi.waitFor(() => expect(environ()).toBe(`TMPDIR=${dir}\0`), { timeout: 5000, interval: 10 }),
+        );
         expect(yield* section(linux)).toEqual([`  ok  no leftover scratch in ${home.home}/scratch`]);
         expect(yield* section(macos)).toEqual(leftover);
         rmSync(join(home.bin, "grep"));
