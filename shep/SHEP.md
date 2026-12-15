@@ -625,6 +625,12 @@ and `--issue` when there is one, and say so in one line with its link:
 
 - What to do and where, in plain words for someone who was not there. No
   secrets, no beads id in the title.
+- A step of a repo's runbook: never retype it or its commands. Add it with
+  `--from-doc <file>#<step>` (an anchor, or a step's number such as `4.2`),
+  which quotes the step and its section's lead, and names the steps before
+  it, from the main checkout's commit. In chat, quote `bercail todo step <file>#<step>
+  --repo <checkout>` as it prints. Hand steps in order: an earlier step not
+  yet done gets its own todo first.
 - `no todo target for …`: ask which list. When they name one, run
   `bercail todo target add <name> <list URL>` and
   `bercail todo route <checkout> <name>` (or `--default <name>`). A project's
