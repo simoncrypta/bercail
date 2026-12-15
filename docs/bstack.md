@@ -275,6 +275,39 @@ What the agent run does not show:
 - A flagged tool call is not proof of a leak: read it. Every flag in the pilots was a look at pi-claude-cli, not at bercail's fix.
 - Every lead, builder, judge and score spends plan quota.
 
+#### Result: full against minimal, GPT-6.3 Astra leads
+
+On 2026-12-14 the study ran all five tasks in both arms, with GPT-6.3 Astra as the lead (`agent.sh --model openai/gpt-6.3-astra:high`). Builders came from the installed roles on GPT, and judges and the scorer on Fable. No lead switched models, and every lead ended by writing its report. Fixed counts the target tests that pass, and broken counts tests that passed on the start and fail on the hand-in:
+
+| Task | Arm | Fixed | Broken | Scorer | Time | Output tokens, all roles | Builders, judges |
+|------|-----|-------|--------|--------|------|--------------------------|------------------|
+| `desk restart` quoting | full | 0 of 2 | 0 | approve | 12 min | 32k | 1, 1 |
+| | minimal | 0 of 2 | 0 | insufficient_evidence | 3 min | 5k | 0, 0 |
+| routine output order | full | 1 of 2 | 0 | approve | 14 min | 34k | 1, 1 |
+| | minimal | 2 of 2 | 0 | insufficient_evidence | 9 min | 15k | 0, 0 |
+| a force push hidden from the guard | full | 16 of 17 | 0 | block | 18 min | 67k | 0, 2 |
+| | minimal | 16 of 17 | 2 | block | 11 min | 17k | 0, 0 |
+| a Claude billing stop | full | 2 of 2 | 0 | insufficient_evidence | 14 min | 23k | 1, 1 |
+| | minimal | 2 of 2 | 0 | insufficient_evidence | 3 min | 4k | 0, 0 |
+| the board under a slow `bd` | full | 1 of 1 | 0 | insufficient_evidence | 23 min | 48k | 1, 2 |
+| | minimal | 1 of 1 | 0 | insufficient_evidence | 10 min | 14k | 0, 0 |
+
+Over the five tasks, the full arm took 82 minutes against 37. It produced 204k output tokens against 56k, and read 1.10M uncached input tokens against 0.35M. Of its output, 120k tokens were the Fable judges', the only Claude quota either arm spent. Its lead prompt averaged 5,516 words against 1,923. Both arms fixed nearly the same target tests, 20 of 24 against 21 of 24. On `desk restart` both failed the same way: both put restore's gate in the same place, and the check expected the restart to be refused. On the routine task the full hand-in missed one target test the minimal one passed. The scorer gave the full arm 2 approvals and the minimal arm none. All four minimal hand-ins it marked insufficient_evidence were faulted for running only the tests near the change. On `desk restart` it approved one of two hand-ins with the same gate, so a single label is noisy. Each arm got one block, on the guard task. Both changes let a different force push through, and running `decideBash` on the start blocks both forms.
+
+What earned its keep, as far as five pairs show:
+
+- The judge. Two of its seven rounds changed a hand-in. On the board task it said not to land the staged tree, and the lead fixed the defect. On the guard task the design round named the `bash -noprofile` and `bash -posix` hole, and the lead closed it. Those are the minimal arm's two broken tests, the only check where the full arm did better. The guard's review round missed a different loosening.
+- The whole-suite proof from `/validate` won the scorer's approvals, but in these runs it caught no defect. Every full lead's suite run exited 1 on failures the start has too, in a tree with no history or tags.
+- The minimal set's hand-in contract was enough for the hand-in itself. All ten leads staged their work, wrote and stamped a description, and reported, and none committed.
+
+What to look at cutting, in a separate issue:
+
+- Reading every skill and template in full on every task, whatever its size. The minimal lead read unit-testing and describe from the repo's own `skills/` folder on all five tasks.
+- Handing work to a builder on the lead's own model: four full leads did, with a one-line fix, a fix with its tests, or only the regression tests, and no gain in the checks.
+- The prompt text that changed no check: bstack's instructions (1,530 words, against 313 for `minimal.md`), the skill list (1,356 words, the person's own skills included) and the reply style (1,020 words). Together they are the whole difference between the arms' prompts.
+
+In the billing task's full arm, the judge diffed the installed `provider-error.ts`, which holds the landed fix, after the lead had written its own fix. The hand-in kept the lead's version. Raw sessions and reports are in the private archive `replay-agent-arms-2026-12-14/MANIFEST.md`.
+
 ## Where to find what
 
 [The bstack guide](bstack/README.md) is the full story, with prompts to copy. Each fact lives on one page:
