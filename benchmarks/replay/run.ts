@@ -22,7 +22,8 @@ export type Outcome = "pass" | "fail" | "infra";
 
 export interface Trial {
   task: string;
-  version: Version;
+  // hand-in: the tree an agent staged (agent.ts).
+  version: Version | "hand-in";
   commit: string;
   outcome: Outcome;
   step: "tree" | "setup" | "check";
@@ -30,6 +31,8 @@ export interface Trial {
   tests: number;
   skipped: number;
   failed: Array<string>;
+  // The tests that ran and passed, by name: agent.ts scores a hand-in by them.
+  passed: Array<string>;
   // Each check file's blob in the tree checked: the same in every trial of a task.
   check: Record<string, string>;
   seconds: number;
@@ -41,15 +44,18 @@ export interface Options {
   setup: ReadonlyArray<string>;
   timeout: number;
   keep: boolean;
+  // Words the check's lines run behind, outside their timeout: agent.ts takes a
+  // test slot for each (lib/slots.sh), as run.sh does for its whole run.
+  wrap?: ReadonlyArray<string>;
 }
 
-const git = (repo: string, args: Array<string>) =>
+export const git = (repo: string, args: Array<string>) =>
   spawnSync("git", ["-C", repo, ...args], { encoding: "buffer", maxBuffer: 1 << 28 });
 
 // The environment tests/run.sh gives the suite: no GIT_* or BASH_ENV from the
 // shell that started it, a temp dir of the trial's own, and git stops there.
 // A hung bats test fails itself, as there, rather than time the trial out.
-const environment = (trial: string, extra: Record<string, string>) => ({
+export const environment = (trial: string, extra: Record<string, string>) => ({
   ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_|^BASH_ENV$/.test(key))),
   BATS_TEST_TIMEOUT: process.env.BATS_TEST_TIMEOUT ?? "300",
   TMPDIR: join(trial, "tmp"),
@@ -60,12 +66,20 @@ const environment = (trial: string, extra: Record<string, string>) => ({
 // Runs a bash line in the tree, its output appended to log: its exit status,
 // or null when it ran out of time. GNU timeout ends the line's whole process
 // group, with 124, or 137 once it had to kill.
-const sh = (line: string, cwd: string, env: NodeJS.ProcessEnv, log: string, seconds: number) => {
+export const sh = (
+  line: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  log: string,
+  seconds: number,
+  wrap: ReadonlyArray<string> = [],
+) => {
   const fd = openSync(log, "a");
   const began = Date.now();
   try {
     writeFileSync(fd, `$ ${line}\n`);
-    const result = spawnSync("timeout", ["-k", "10", String(seconds), "bash", "-c", line], {
+    const argv = [...wrap, "timeout", "-k", "10", String(seconds), "bash", "-c", line];
+    const result = spawnSync(argv[0]!, argv.slice(1), {
       cwd,
       env,
       stdio: ["ignore", fd, fd],
@@ -92,22 +106,33 @@ export const junit = (xml: string) =>
     skipped: /<skipped\b/.test(match[2] ?? ""),
   }));
 
-// The tree a trial checks: the commit's files and the task's check files from
-// the reference, as the only commit of a new repo, so nothing in it reaches
-// the start's future or the repo it came from.
-const tree = (task: Task, commit: string, dir: string, options: Options): string | Record<string, string> => {
-  for (const sha of [commit, task.reference]) {
-    if (git(options.repo, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0) {
-      return `${sha} is not in ${options.repo}; git fetch origin there`;
+// The tree a trial checks: the commit's files, from source, and the task's
+// check files from the reference, as the only commit of a new repo, so nothing
+// in it reaches the start's future or the repo it came from. Without check
+// files it is the tree an agent starts from.
+export const tree = (
+  task: Task,
+  commit: string,
+  dir: string,
+  options: Options,
+  source = options.repo,
+  files: ReadonlyArray<string> = task.check.files,
+): string | Record<string, string> => {
+  for (const [repo, sha] of [
+    [source, commit],
+    [options.repo, task.reference],
+  ] as const) {
+    if (git(repo, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0) {
+      return `${sha} is not in ${repo}; git fetch origin there`;
     }
   }
   mkdirSync(dir, { recursive: true });
-  const archive = git(options.repo, ["archive", commit]);
+  const archive = git(source, ["archive", commit]);
   const untar = spawnSync("tar", ["-x", "-C", dir], { input: archive.stdout });
   if (archive.status !== 0 || untar.status !== 0) {
     return `git archive ${commit} | tar -x failed: ${archive.stderr.toString()}${untar.stderr.toString()}`;
   }
-  for (const file of task.check.files) {
+  for (const file of files) {
     const shown = git(options.repo, ["show", `${task.reference}:${file}`]);
     if (shown.status !== 0) {
       return `${file} is not in ${task.reference}`;
@@ -139,7 +164,7 @@ const tree = (task: Task, commit: string, dir: string, options: Options): string
     return `git init in the tree failed: ${init.stderr}`;
   }
   return Object.fromEntries(
-    task.check.files.map((file) => [
+    files.map((file) => [
       file,
       git(dir, ["rev-parse", `HEAD:${file}`])
         .stdout.toString()
@@ -148,11 +173,27 @@ const tree = (task: Task, commit: string, dir: string, options: Options): string
   );
 };
 
-export const runTrial = (task: Task, version: Version, options: Options): Trial => {
+export const runTrial = (task: Task, version: Version, options: Options): Trial =>
+  checkCommit(
+    task,
+    version,
+    { before: task.regression?.before ?? "", start: task.start, reference: task.reference }[version],
+    resolve(options.out, task.slug, version),
+    options,
+  );
+
+// One trial of commit, from source, in the folder trial.
+export const checkCommit = (
+  task: Task,
+  version: Trial["version"],
+  commit: string,
+  trial: string,
+  options: Options,
+  source = options.repo,
+): Trial => {
   const began = Date.now();
-  const commit = { before: task.regression?.before ?? "", start: task.start, reference: task.reference }[version];
   // Absolute: the check runs in the tree, and finds its report folder by this path.
-  const trial = resolve(options.out, task.slug, version);
+  trial = resolve(trial);
   const dir = join(trial, "tree");
   const reports = join(trial, "report");
   const result = (outcome: Outcome, step: Trial["step"], reason: string, extra: Partial<Trial> = {}): Trial => ({
@@ -165,6 +206,7 @@ export const runTrial = (task: Task, version: Version, options: Options): Trial 
     tests: 0,
     skipped: 0,
     failed: [],
+    passed: [],
     check: {},
     ...extra,
     seconds: Math.round((Date.now() - began) / 1000),
@@ -173,7 +215,7 @@ export const runTrial = (task: Task, version: Version, options: Options): Trial 
     rmSync(trial, { recursive: true, force: true });
     mkdirSync(join(trial, "tmp"), { recursive: true });
     mkdirSync(reports, { recursive: true });
-    const check = tree(task, commit, dir, options);
+    const check = tree(task, commit, dir, options, source);
     if (typeof check === "string") {
       return result("infra", "tree", check);
     }
@@ -185,13 +227,16 @@ export const runTrial = (task: Task, version: Version, options: Options): Trial 
         return result("infra", "setup", `${line}: ${why}`, { check });
       }
     }
-    const statuses = task.check.run.map((line) => sh(line, dir, env, join(trial, "check.log"), options.timeout));
+    const statuses = task.check.run.map((line) =>
+      sh(line, dir, env, join(trial, "check.log"), options.timeout, options.wrap),
+    );
     const cases = readdirSync(reports)
       .filter((file) => file.endsWith(".xml"))
       .flatMap((file) => junit(readFileSync(join(reports, file), "utf8")));
     const failed = cases.filter((test) => test.failed).map((test) => test.name);
     const skipped = cases.filter((test) => test.skipped).length;
-    const seen = { check, tests: cases.length, skipped, failed };
+    const passed = cases.filter((test) => !test.failed && !test.skipped).map((test) => test.name);
+    const seen = { check, tests: cases.length, skipped, failed, passed };
     const exit = statuses.find((status) => status !== 0);
     if (statuses.includes(null)) {
       return result("infra", "check", `timed out after ${options.timeout}s`, seen);

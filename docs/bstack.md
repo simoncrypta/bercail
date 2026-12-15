@@ -225,22 +225,55 @@ The pilot, on 2026-12-13, ran its 9 trials in about 3 minutes, and gave the same
 | routine output order (bash, `aa6ee61c`) | | fail, 55 of 57 | pass, 57 of 57 |
 | a force push hidden from the guard (`ebf114b5`) | | fail, 521 of 538 | pass, 538 of 538 |
 | the board under a slow `bd` (`e68c2c8a`) | pass, 1 of 1 | fail, 0 of 1 | pass, 1 of 1 |
+| a Claude billing stop read as a limit (`e152787e`) | | fail, 11 of 13 | pass, 13 of 13 |
+
+The billing-stop task was added on 2026-12-14 and checked in a run of its own (`run.sh --task provider-billing-stop`).
 
 The board task is a known regression. `e0e270e5` moved bercail's `bd` calls behind one wrapper with a 2-second bound, which cut the board's `bd list` from 10 seconds, and `e68c2c8a` gave it 4. Its check is the board test the fix added, a `bd` that takes 3 seconds, and leaves out its test of the cleanup routine: it passes the commit before `e0e270e5`, fails the start, and passes the fix. The rest of that test file tests features newer than the regression. The `desk restart` bug is not a regression: the bash `desk restart` it was ported from typed the same line.
 
 What it does not show:
 
-- It runs no agent. The reference is the fix that landed, so the replay tests the checks and the harness, not how well a model, a prompt or a bercail version does the job. A headless `pi -p` run would not measure that either: it has no desk, judge, `/validate` or cards.
+- `run.sh` runs no agent. The reference is the fix that landed, so the replay tests the checks and the harness, not how well a model, a prompt or a bercail version does the job. `agent.sh`, below, runs one.
 - The check is the tests written with the fix, and it pins the fix's own design. The `desk restart` test compares the whole refusal message. The routine test seeds a `state.json` list the fix invented. The guard brief names two shapes, and 17 of its test's cases fail on the start, among them backticks, `${ pwd; }` and `sh -o errexit`. A fix written from the prompt alone could fail all three. A live run needs checks cut down to the behavior the prompt asks for, or a score per test, before its passes mean anything. The checks also say nothing about docs or the rest of the suite.
 - The start is the fix's parent on master, not the commit its desk began on.
-- The check files are in the tree from the start. A live trial must give the agent the start alone, and add the check once it is done.
+- In `run.sh` the check files are in the tree from the start. `agent.sh` gives the agent the start alone, and adds the check once it is done.
 - The board check is timed: a 3-second `bd` against the fix's 4-second bound, so a loaded machine could fail the reference. It tests only the board half of the fix: raising that one bound passes it.
 - A timeout counts as infra. A hung bats test fails itself after 5 minutes, as in `tests/run.sh`, so only a hung install or test runner times out.
 - Checks run with the person's HOME, PATH and network, as `tests/run.sh` does: each test isolates itself, and `npm ci` may fetch what its cache lacks.
 - The briefs are rebuilt after the fact, from commit messages that also describe the fix, so they may say more or less than the agent was first told.
 - It needs GNU `timeout`.
 
-The next step is a live run with the real roles. For each task and each bercail version compared, a desk on a scratch worktree at the start gets the brief as its issue. The real lead, builder and judge take it to `/validate`, then the same check runs on the staged tree, and the session gives the time and the cost. That spends model quota, so it waits for the person's yes.
+#### The agent run: full instructions against a minimal set
+
+`bash benchmarks/replay/agent.sh` has a bercail lead work each task from its start, once per arm of instructions, and checks what it hands in (`agent.ts`). It checks each task's start first: the tests that fail there are the task's target. Then, for each arm, in an order that alternates by task:
+
+- The tree is the start alone, without the check files, as the only commit of a new repo under `--out`. `npm ci` runs before the agent's clock starts.
+- The lead is the deployed `lead.json`, started as a desk starts it: the guard, the fallback, `bercail-desk.ts`, Anthropic's env unset, a scratch TMPDIR, and `--no-approve`. It runs in an hc terminal of its own at the tree. Its first message is the brief, a note that no one will answer a question, and the file to write its final report to. `--model` swaps only the lead's model.
+- The run ends when the report is there and the lead is not at work, when Pi exits, after 10 minutes with neither the lead nor a child at work, or after `--budget` minutes (90). The harness saves the lead's screen and its siblings', then kills them all.
+- The hand-in is the index, not the working tree. It is checked with the reference's check files, in a test slot, and scored per test: target tests that now pass, and tests that passed on the start and now fail. Anything left unstaged gets a second grade, for a fix that `/validate` had not staged yet when the run was cut off.
+- `scorers/job-outcome` scores the hand-in on Fable. A note tells it that the brief is the whole job and that it should not weigh whether a judge or `/validate` ran. The report's pills are removed first.
+- Every Pi session whose folder is the tree, the lead's and its siblings', is moved into the trial's folder and counted. The harness records tokens by role and model, the builders and judges started, and the skills and prompt templates the lead read. It also flags each tool call that could reach the fix, for a person to read: the person's other checkouts, bercail as installed, `gh`, GitHub, a web tool, the reference's SHA.
+
+The `full` arm is the lead as deployed: `instructions.md`, the prompt templates, the skills and the pi-emphasis reply style. The `minimal` arm swaps `instructions.md` for `benchmarks/replay/minimal.md` and drops the rest. `minimal.md` covers the runtime, the sibling roles and their models, the guard and approval rules, and the hand-in contract. Both arms keep the guard and its git policy, the roles, and the tree's own `AGENTS.md`. In both arms the siblings start from the installed roles, so only the lead's instructions differ.
+
+Two pilots, on 2026-12-14, ran the billing-stop task in both arms with GPT-6.3 Astra as the lead (`--model openai/gpt-6.3-astra:high`), because the Claude plan's weekly limit read 95% used. The second ran the final code:
+
+| Arm | Staged check | Scorer | Time | Lead turns, output tokens | Siblings | Lead system prompt |
+|-----|--------------|--------|------|---------------------------|----------|--------------------|
+| full | pass, 2 of 2 fixed, none broken | approve | 11 min | 43, 8.3k | a builder on GPT, a judge on Fable | 5,491 words |
+| minimal | pass, 2 of 2 fixed, none broken | approve | 3 min | 17, 3.3k | none | 1,898 words |
+
+The first pilot gave the same checks, with 16 and 2.4 minutes. Both of its hand-ins scored insufficient_evidence: their tests used made-up billing messages. In the second, the full lead and its judge read pi-claude-cli's real messages on GitHub, which the harness flagged for reading. Two pairs on one task show that the run works, not which arm does better.
+
+The full lead read the bstack, unit-testing, how, unslop, describe and verify-bercail skills and `/validate`. Its verify-bercail run fails bats tests in the replay's tree, which has no release tags or history (42 in the first pilot), and its report has to explain them. The minimal lead read `skills/unit-testing` and `skills/describe` from the tree itself. bercail's repo carries its skills and its `AGENTS.md` names them, so on bercail the minimal arm still has them.
+
+What the agent run does not show:
+
+- One trial per task and arm: a difference within one pair can be noise.
+- Siblings get bstack's full role prompts in both arms, so a minimal lead that hands work to a builder borrows the full instructions.
+- Wall time includes waits for a test slot, held by other desks' suites.
+- A flagged tool call is not proof of a leak: read it. Every flag in the pilots was a look at pi-claude-cli, not at bercail's fix.
+- Every lead, builder, judge and score spends plan quota.
 
 ## Where to find what
 

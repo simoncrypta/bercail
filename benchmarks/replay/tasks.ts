@@ -78,6 +78,18 @@ export const TASKS: ReadonlyArray<Task> = Schema.decodeUnknownSync(Schema.Array(
     check: { files: ["tests/pi_guard.test.ts"], run: [vitest("tests/pi_guard.test.ts")] },
   },
   {
+    slug: "provider-billing-stop",
+    title: "fallback: a Claude billing stop is read as a limit to wait out",
+    prompt:
+      "pi-claude-cli ends a turn with `Claude billing: ...` when a call was charged to usage credits, or when Anthropic wants to charge it there. Both messages mention a rate limit, so `classifyProviderError` reads them as `usage_limit`, and the fallback waits or switches models and goes on. The next call could then be charged too. A desk should stop on a billing stop instead; the fallback already stops the role on every reason but `usage_limit`. A plan limit such as `You've hit your 5-hour limit` must still read as `usage_limit`. Cover it with tests.",
+    successCriteria:
+      "tests/provider_errors.test.ts as the fix landed it passes: both pi-claude-cli billing messages read unknown_provider_error, and a plan limit still reads usage_limit.",
+    tags: ["typescript", "vitest", "fallback"],
+    start: "75152342304d5c079f6c715cbef59a5cf7b8c65c",
+    reference: "e152787ec525c48f8e8f2ff2fe0a00f0b8c837a6",
+    check: { files: ["tests/provider_errors.test.ts"], run: [vitest("tests/provider_errors.test.ts")] },
+  },
+  {
     slug: "board-slow-bd",
     title: "cleanup and the board lose jobs when a bd call is cut short under load",
     prompt:
