@@ -87,11 +87,14 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 once no change is open, and clean up its desk where shep_may_run lists cleanup) |
                 supersede trail:N --with trail:M|COMMIT [--repo DIR] (close it, with a Superseded by: line)
   todo          What only you can do, on one of your todo lists (targets; Basecamp for now):
-                add "TITLE" [--notes TEXT] [--due YYYY-MM-DD] [--issue ID|trail:N] [--repo DIR] [--target NAME] |
+                add "TITLE" [--notes TEXT] [--from-doc FILE#STEP] [--due YYYY-MM-DD] [--issue ID|trail:N] [--repo DIR] [--target NAME] |
+                step FILE#STEP [--repo DIR] (prints what --from-doc carries) |
                 list [--target NAME] [--json] | show ID | done ID |
                 supersede ID --by ID|--reason TEXT (the plan changed: off your list, not done).
                 Shep adds them; desks propose Todo: "<text>".
                 add goes to --target, else the route of the job's repo, else the default.
+                --from-doc quotes a runbook step from the main checkout's commit: its section's lead,
+                the earlier steps by name, then the step whole (a bold 4.2 runs to the next one or heading).
                 target add NAME URL [--backend NAME] [--create "LIST"] [--json] (reads the list first) |
                 target list|show NAME [--json] | target rm NAME |
                 route REPO TARGET | route --default TARGET | route --rm REPO|--default

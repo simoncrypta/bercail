@@ -319,6 +319,137 @@ lesentiel:
   [[ ! -e "$LEDGER" ]] || fail "the ledger has an entry: $(cat "$LEDGER")"
 }
 
+# A main checkout at ~/Work/ops whose docs/run.md, committed, has section 1's
+# lead and sub-steps 1.1 to 1.3, and an appendix with a second step 1.
+runbook_repo() {
+  local dir="$HOME/Work/ops"
+  git init -q -b main "$dir"
+  mkdir -p "$dir/docs"
+  cat >"$dir/docs/run.md" <<'EOF'
+# Runbook
+
+## Steps
+
+### 1. Prepare the box
+
+**Who.** You, from the main checkout.
+
+**1.1 Build,** in the main checkout:
+
+```sh
+make image
+```
+
+**1.2 Probe,** with the image from 1.1:
+
+```sh
+# needs the image
+sudo bash probe.sh
+```
+
+Pass: it prints pass.
+
+**1.3 Start:**
+
+```sh
+sudo systemctl start app
+```
+
+## Appendix
+
+### 1. The old setup
+EOF
+  git -C "$dir" add -A
+  git -C "$dir" -c user.name=t -c user.email=t@example.invalid commit -q -m runbook
+}
+
+@test "todo add --from-doc carries the step whole, its section's lead and the steps before it by name, as the main checkout's commit has them" {
+  local out at expected
+  basecamp_config
+  runbook_repo
+  git -C "$HOME/Work/ops" worktree add -q "$HOME/Work/ops.desk" -b desk
+  sed -i 's/probe.sh/edited.sh/' "$HOME/Work/ops/docs/run.md"
+  at="$(git -C "$HOME/Work/ops" rev-parse --short HEAD) (main)"
+  expected="From docs/run.md#1.2 at $at:
+
+Its section:
+
+### 1. Prepare the box
+
+**Who.** You, from the main checkout.
+
+The steps before it, named here, not quoted (each is its own todo):
+
+**1.1 Build,** in the main checkout:
+
+The step:
+
+**1.2 Probe,** with the image from 1.1:
+
+\`\`\`sh
+# needs the image
+sudo bash probe.sh
+\`\`\`
+
+Pass: it prints pass."
+  out="$(todo add "Run the probe on the box" --notes "After the deploy." --from-doc docs/run.md#1.2 --repo "$HOME/Work/ops.desk" 2>&1)" \
+    || fail "add: $out"
+  [[ "$out" == "bercail todo: warning: docs/run.md in $WORK/ops differs from its commit; the todo quotes $at
+added to config: Run the probe on the box · https://3.basecamp.com/1/buckets/2/todos/900" ]] || fail "add: $out"
+  [[ "$(todo list --json | jq -r '.[0].notes')" == "After the deploy.
+
+$expected" ]] || fail "notes: $(todo list --json | jq -r '.[0].notes')"
+  # The same text to quote in chat, from the checkout it is asked in.
+  [[ "$(cd "$HOME/Work/ops.desk" && todo step docs/run.md#1.2 2>/dev/null)" == "$expected" ]] || fail "step"
+  # A heading's anchor names the whole section, its last sub-step included.
+  out="$(todo step docs/run.md#1-prepare-the-box --repo "$HOME/Work/ops" 2>/dev/null)" || fail "by anchor: $out"
+  [[ "$out" == *"
+**1.3 Start:**
+
+\`\`\`sh
+sudo systemctl start app
+\`\`\`" ]] || fail "by anchor: $out"
+  # Steps with no heading above them still name the ones before.
+  printf '**1 Build:**\n\n```sh\nmake image\n```\n\n**2 Run:** ./run\n' >"$HOME/Work/ops/docs/flat.md"
+  git -C "$HOME/Work/ops" add docs/flat.md
+  git -C "$HOME/Work/ops" -c user.name=t -c user.email=t@example.invalid commit -qm flat
+  out="$(todo step docs/flat.md#2 --repo "$HOME/Work/ops" 2>/dev/null)" || fail "flat: $out"
+  [[ "$out" == "From docs/flat.md#2 at $(git -C "$HOME/Work/ops" rev-parse --short HEAD) (main):
+
+The steps before it, named here, not quoted (each is its own todo):
+
+**1 Build:**
+
+The step:
+
+**2 Run:** ./run" ]] || fail "flat: $out"
+}
+
+@test "todo add --from-doc refuses a step it cannot name exactly, or that only a branch has, and adds nothing" {
+  local out dir="$HOME/Work/ops.desk"
+  basecamp_config
+  runbook_repo
+  git -C "$HOME/Work/ops" worktree add -q "$dir" -b desk
+  printf '\n**1.4 Stop:** sudo systemctl stop app\n' >>"$dir/docs/run.md"
+  git -C "$dir" -c user.name=t -c user.email=t@example.invalid commit -qam "step 1.4"
+  : >"$LOG"
+  out="$(todo add "Stop the app" --from-doc docs/run.md#1.4 --repo "$dir" 2>&1)" && fail "a branch-only step passed: $out"
+  [[ "$out" == "bercail todo: no step 1.4 in docs/run.md at "*" (main) in $WORK/ops: name a heading's anchor or a step's label as the doc has it, and land a desk's branch before handing out its step" ]] \
+    || fail "branch-only: $out"
+  out="$(todo add "Prepare" --from-doc docs/run.md#1 --repo "$dir" 2>&1)" && fail "an ambiguous label passed: $out"
+  [[ "$out" == "bercail todo: 1 names several steps in docs/run.md at "*" (main), so none is quoted:
+5: ### 1. Prepare the box
+32: ### 1. The old setup" ]] || fail "ambiguous: $out"
+  for ref in "" docs/run.md /etc/run.md#1.2 ../ops/docs/run.md#1.2; do
+    out="$(todo add "Probe" --from-doc "$ref" --repo "$dir" 2>&1)" && fail "'$ref' passed: $out"
+    [[ "$out" == "bercail todo: --from-doc takes FILE#STEP"* ]] || fail "'$ref': $out"
+  done
+  out="$(todo add "Probe" --repo "$dir" --from-doc 2>&1)" && fail "a --from-doc with no value passed: $out"
+  [[ "$out" == "bercail todo: --from-doc takes FILE#STEP"* ]] || fail "no value: $out"
+  ! grep -q '^basecamp' "$LOG" || fail "basecamp ran: $(cat "$LOG")"
+  [[ ! -e "$LEDGER" ]] || fail "the ledger has an entry: $(cat "$LEDGER")"
+}
+
 @test "todo add --issue comments the issue in the repo's own beads, not a store bercail inherited, under the caller's actor" {
   basecamp_config
   repo_with_issue app app-7 "Put the HA box on the tailnet"
