@@ -907,6 +907,50 @@ EOF
   unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN FAKE_PI_LAUNCH_LOG FAKE_PI_READY
 }
 
+# bats test_tags=live
+@test "live: a deployed builder's and judge's first Pi prompt keep the project's AGENTS.md but not the person's own Pi" {
+  local pi name out prompt profile="$BATS_TEST_TMPDIR/personal pi" project="$BATS_TEST_TMPDIR/project" sessions="$BATS_TEST_TMPDIR/sessions"
+  local -a argv
+  pi="$(HOME="$TEST_REAL_HOME" PATH="$TEST_REAL_PATH" real_pi)"
+  [[ -n "$pi" ]] || skip "Pi not found; live proof not run"
+  reset_home
+  write_pi_config
+  export FAKE_PI_READY="claude-bridge openai"
+  deploy_bstack >/dev/null 2>&1 || fail "deploy"
+  ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
+  # The installed Pi on the role's argv, offline on a fake provider: no bridge to
+  # install and no model to reach.
+  cat >"$FAKE_BIN/pi" <<PI
+#!/usr/bin/env bash
+args=()
+while ((\$#)); do
+  case "\$1" in
+    -e) [[ "\$2" == npm:* ]] || args+=("\$1" "\$2"); shift 2 ;;
+    --model) shift 2 ;;
+    *) args+=("\$1"); shift ;;
+  esac
+done
+exec $(printf %q "$pi") --offline --no-tools --no-mcp --session-dir "\$SESSIONS" "\${args[@]}" -p ping
+PI
+  mkdir -p "$profile/extensions" "$project"
+  cp "$ROOT/tests/desk_session_pi_provider.ts" "$profile/extensions/"
+  printf '%s\n' '{"defaultProvider":"fake","defaultModel":"model"}' >"$profile/settings.json"
+  printf '%s\n' 'PERSONAL_AGENTS_SENTINEL' >"$profile/AGENTS.md"
+  printf '%s\n' 'PERSONAL_APPEND_SENTINEL' >"$profile/APPEND_SYSTEM.md"
+  printf '%s\n' 'PROJECT_AGENTS_SENTINEL' >"$project/AGENTS.md"
+  cd "$project" || fail "no project folder"
+  for name in bstack-builder bstack-judge; do
+    mapfile -t argv < <(jq -r --arg n "$name" '.[$n][]' "$(PI_DIR)/roles.json")
+    out="$(env -u HC_TERMINAL_ID PI_CODING_AGENT_DIR="$profile" SESSIONS="$sessions/$name" "${argv[@]}" </dev/null 2>&1)" ||
+      fail "$name on the fake model: $out"
+    [[ "$out" == OK ]] || fail "$name on the fake model: $out"
+    prompt="$(jq -nc 'first(inputs | select(.message.role == "system") | .message)' "$sessions/$name/"*.jsonl)"
+    [[ "$prompt" == *PROJECT_AGENTS_SENTINEL* ]] || fail "$name's first prompt lost the project's AGENTS.md"
+    [[ "$prompt" != *PERSONAL_AGENTS_SENTINEL* && "$prompt" != *PERSONAL_APPEND_SENTINEL* ]] ||
+      fail "$name's first prompt holds the person's own Pi instructions"
+  done
+}
+
 @test "git in a role's Pi opens no editor: a commit with no -m returns at once" {
   ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
   pi_runs_git_editors
