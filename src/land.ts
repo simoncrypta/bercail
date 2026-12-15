@@ -1,6 +1,6 @@
 // lib/land.sh's land_run for the compiled bercail: check the description,
 // commit the staged tree with its text, and start the background wait for its
-// CI in an hc terminal. The wait itself (land --wait), land ask and land run
+// CI in an hc terminal (land --wait, src/landWait.ts). land ask and land run
 // are still bash's; tests/land_parity.test.ts holds the helpers both have to
 // bash's while bash still has them.
 import { Buffer } from "node:buffer";
@@ -19,23 +19,23 @@ import { policyJson } from "./policy.ts";
 import { gitBackend, isFile, mainCheckout, trunk as trunkOf } from "./repo.ts";
 
 // lib/common.sh's BERCAIL_UPSTREAM.
-const UPSTREAM = "https://github.com/simoncrypta/bercail";
+export const UPSTREAM = "https://github.com/simoncrypta/bercail";
 
 // _land_err: one line on stderr.
 const err = (text: string) => Console.error(`bercail land: ${text}`);
 // _land_err, then land_run's return 1.
-const stop = (text: string) => err(text).pipe(Effect.andThen(Effect.fail(new Failed())));
+export const stop = (text: string) => err(text).pipe(Effect.andThen(Effect.fail(new Failed())));
 
 // TEXT on stdout, through its own stream.
 const write = (text: string) =>
   Stdio.Stdio.use((stdio) => Stream.make(Buffer.from(text)).pipe(Stream.run(stdio.stdout({ endOnDone: false }))));
 // printf to stdout, through its own stream: a write that fails fails land, as
 // bash's printf did under set -e.
-const say = (text: string) =>
+export const say = (text: string) =>
   write(text).pipe(Effect.catch((error) => stop(`cannot write to stdout: ${messageOf(error.cause ?? error)}`)));
 
 // $(...)'s text: the last line breaks dropped.
-const captured = (text: string) => text.replace(/\n+$/, "");
+export const captured = (text: string) => text.replace(/\n+$/, "");
 // $(git ...) under set -e: what it printed, or land stops with git's status.
 const must = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -48,23 +48,23 @@ const must = (args: ReadonlyArray<string>) =>
 // The text as bash's mapfile -t reads it: one element a line.
 const mapfile = (text: string) => (text === "" ? [] : text.replace(/\n$/, "").split("\n"));
 // A JSON value as jq read it; undefined where jq stopped on an error.
-type Json = Schema.Json | undefined;
+export type Json = Schema.Json | undefined;
 // jq -r's text of one output: a string as it is, anything else as JSON, pretty.
-const jqRaw = (value: Json) => (typeof value === "string" ? value : JSON.stringify(value ?? null, null, 2));
+export const jqRaw = (value: Json) => (typeof value === "string" ? value : JSON.stringify(value ?? null, null, 2));
 // jq's `A // B`: B when A is missing, null or false.
-const or = (value: Json, fallback: Schema.Json): Json =>
+export const or = (value: Json, fallback: Schema.Json): Json =>
   value === undefined || value === null || value === false ? fallback : value;
 // jq's .key on a value it did not check: null on null, an error on anything but an object.
-const field = (value: Json, key: string): Json =>
+export const field = (value: Json, key: string): Json =>
   value === null ? null : isJsonObject(value) ? (value[key] ?? null) : undefined;
 // jq's .[]? : an array's items, an object's values, nothing for anything else.
 const items = (value: Json): ReadonlyArray<Schema.Json> =>
   Array.isArray(value) ? (value as ReadonlyArray<Schema.Json>) : isJsonObject(value) ? Object.values(value) : [];
 // bash's ${s:0:n}: characters.
-const chars = (s: string, n: number) => Array.from(s).slice(0, n).join("");
+export const chars = (s: string, n: number) => Array.from(s).slice(0, n).join("");
 
 // _desc_root: the checkout's top, or describe's word that it is none.
-const descRoot = (dir: string) =>
+export const descRoot = (dir: string) =>
   Effect.gen(function* () {
     const top = yield* gitOut(["-C", dir, "rev-parse", "--show-toplevel"], { quiet: true });
     if (!top.ok) {
@@ -405,7 +405,7 @@ export const noPushCi = (root: string, tree: string, ref: string, trunk: string)
   });
 
 // A JSON value's lines, as a stream jq reads one line at a time and stops at
-// the first it cannot parse or index: the values before it. jq skips a BOM
+// the first it cannot parse: the values before it. jq skips a BOM
 // only at the input's start, which reading the file already dropped.
 const jsonLines = (text: string) =>
   Effect.gen(function* () {
@@ -506,6 +506,25 @@ export const fromIso = (value: Json) => {
   return at === -1 ? undefined : at;
 };
 
+// The last handoff record for ROOT, or null, as jq -c 'select(.path == $p)' |
+// tail -n 1 read notify_handoffs_file: under XDG_STATE_HOME as written, a ..
+// after a link the kernel's to resolve. A value that is no object is jq's error
+// for that value alone: jq goes on to the next.
+export const handoffFor = (root: string) =>
+  Effect.gen(function* () {
+    const paths = yield* Paths;
+    const handoffs = yield* FileSystem.FileSystem.use((fs) =>
+      fs.readFileString(paths.join(paths.bstackState ?? paths.state, "handoffs.jsonl")),
+    ).pipe(Effect.orElseSucceed(() => ""));
+    let line: Json = null;
+    for (const value of yield* jsonLines(handoffs)) {
+      if (isJsonObject(value) && value.path === root) {
+        line = value;
+      }
+    }
+    return line;
+  });
+
 // _land_stacked: why a stacked desk cannot land yet, or nothing. A desk cut
 // from another desk's branch holds that parent's commit until the parent
 // lands. Dispatch's stackedOn pins the parent task and its head in the job's
@@ -517,22 +536,8 @@ export const fromIso = (value: Json) => {
 // <trunk> as <commit>" with that commit on the trunk. Anything it cannot prove is refused.
 const stacked = (root: string, trunk: string, branch: string) =>
   Effect.gen(function* () {
-    const paths = yield* Paths;
     const fs = yield* FileSystem.FileSystem;
-    // notify_handoffs_file: under XDG_STATE_HOME as written, a .. after a link the kernel's to resolve.
-    const handoffs = yield* fs
-      .readFileString(paths.join(paths.bstackState ?? paths.state, "handoffs.jsonl"))
-      .pipe(Effect.orElseSucceed(() => ""));
-    // jq -c 'select(.path == $p)' | tail -n 1: a value that is no object stops jq.
-    let line: Json = null;
-    for (const value of yield* jsonLines(handoffs)) {
-      if (value !== null && !isJsonObject(value)) {
-        break;
-      }
-      if (isJsonObject(value) && value.path === root) {
-        line = value;
-      }
-    }
+    const line = yield* handoffFor(root);
     const issueOf = or(field(line, "issue"), "");
     const issue = issueOf === undefined ? "" : captured(jqRaw(issueOf));
     if (issue === "" || issue.startsWith("trail:")) {

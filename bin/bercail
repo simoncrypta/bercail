@@ -325,14 +325,9 @@ main() {
       # The background CI wait runs this bercail.
       BERCAIL_SELF="$(bercail_bin_dir)/bercail"
       export BERCAIL_SELF
-      # land <worktree> is compiled (src/commands/land.ts), its words after --;
-      # land ask, land run and the wait (any --wait word) are bash's.
-      local word bash_land=0
-      [[ "${1:-}" != ask && "${1:-}" != run ]] || bash_land=1
-      for word in "$@"; do
-        [[ "$word" != --wait ]] || bash_land=1
-      done
-      if ((bash_land == 0)); then
+      # land <worktree> and the wait (land --wait) are compiled
+      # (src/commands/land.ts), their words after --; land ask and land run are bash's.
+      if [[ "${1:-}" != ask && "${1:-}" != run ]]; then
         compiled land -- "$@"
       else
         load_libs

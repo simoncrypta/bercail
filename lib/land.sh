@@ -283,9 +283,10 @@ _land_stacked() {
     "$issue" "$parent" "${head:0:12}" "$trunk" "${task:+, and $task is not closed as landed there}" "$parent" "$trunk"
 }
 
-# bin/bercail runs land <worktree> compiled (src/land.ts); land_run and the
-# helpers only it calls stay as the reference tests/land.test.ts and
-# tests/land_parity.test.ts hold the port to, while land --wait, ask and run are bash's.
+# bin/bercail runs land <worktree> and land --wait compiled (src/land.ts,
+# src/landWait.ts); land_run, land_wait and the helpers only they call stay as
+# the reference tests/land.test.ts and tests/land_parity.test.ts hold the port
+# to, while land ask and run are bash's.
 # Commit the described tree, unless HEAD already is it (a land rerun after its
 # commit), then start the wait on that commit. Where the policy integrates
 # straight to the trunk, not once it moved past HEAD: the trunk takes no merge,
@@ -407,6 +408,52 @@ land_run() {
   fi
 }
 
+# Whether TEXT holds one JSON value: gh's answer is one document, and a stream
+# of several is no answer, as the compiled wait reads it.
+_land_one() {
+  [[ "$(jq -s length <<<"$1" 2>/dev/null)" == 1 ]]
+}
+
+# timeout 60 gh ARGS </dev/null, read to its end as $(...) reads it, with its
+# stderr when the first word is both, else without: its status. $(...) would
+# drop a NUL unseen, and no JSON holds one raw, so on a zero exit an answer with
+# one prints nothing, which no reader takes for one document; a failure prints
+# what gh said without it, for its note. An answer bercail could not keep whole
+# (no temporary file, or one it could not write) is LAND_GH_UNREAD, never gh's
+# own failure: a caller that falls back on gh failing must not fall back on a
+# prefix of an answer, or on none.
+LAND_GH_UNREAD=250
+_land_gh() {
+  local both="$1" out rc wrote
+  shift
+  out="$(mktemp 2>/dev/null)" || { printf "bercail could not keep gh's answer"; return "$LAND_GH_UNREAD"; }
+  # The writer ignores SIGXFSZ: past a file-size limit its write fails (EFBIG) and it
+  # exits non-zero, rather than dying of a signal that dumps core.
+  if [[ "$both" == both ]]; then
+    timeout 60 gh "$@" </dev/null 2>&1 | { trap '' XFSZ; cat >"$out"; }
+    rc="${PIPESTATUS[0]}" wrote="${PIPESTATUS[1]}"
+  else
+    timeout 60 gh "$@" </dev/null 2>/dev/null | { trap '' XFSZ; cat >"$out"; }
+    rc="${PIPESTATUS[0]}" wrote="${PIPESTATUS[1]}"
+  fi
+  if ((wrote != 0)); then
+    rm -f "$out"
+    printf "bercail could not keep gh's answer"
+    return "$LAND_GH_UNREAD"
+  fi
+  ((rc != 0)) || tr -d '\0' <"$out" | cmp -s - "$out" || : >"$out"
+  # Read back whole, or not at all: a read that failed may have given a prefix.
+  local text
+  if ! text="$(tr -d '\0' <"$out")"; then
+    rm -f "$out"
+    printf "bercail could not keep gh's answer"
+    return "$LAND_GH_UNREAD"
+  fi
+  rm -f "$out"
+  printf '%s' "$text"
+  return "$rc"
+}
+
 # The push runs of BRANCH at SHA as {status, runs, note}, and with PR set its
 # pull_request runs too (a PR repo's CI may run on its PR only), the latest run
 # of each workflow and event only, so a run that a newer run of the same commit
@@ -415,22 +462,25 @@ land_run() {
 # or none passed, else pending. With the GitHub repo REPO (host/owner/name), read
 # there, and ready only once the latest run of the workflow file ci.yml on
 # exactly SHA and BRANCH passed too. The runs are _land_latest's when it has
-# them all, else GitHub's filtered run search's.
+# them all, else GitHub's filtered run search's; none when its answer could not
+# be read whole. Each gh call has 60 seconds, as _land_latest's: a gh that never
+# answers could hold the wait past its limit.
 _land_ci() {
   local root="$1" sha="$2" branch="$3" repo="${4:-}" pr="${5:-}" raw ci on all='[]' latest
   local -a pin=() events=(push)
   [[ -z "$repo" ]] || pin=(--repo "$repo")
   [[ -z "$pr" ]] || events=(push pull_request)
-  latest="$(cd "$root" && _land_latest "$sha" "$branch" "$repo")"
+  latest="$(cd "$root" && _land_latest "$sha" "$branch" "$repo")" \
+    || { printf '%s\n' '{"status":"pending","runs":[],"note":"gh api'\''s answer could not be read whole"}'; return 0; }
   [[ -z "$latest" ]] || all="$(jq -c 'map(select(.event | IN($ARGS.positional[])))' --args "${events[@]}" <<<"$latest")"
   # One list per event, as gh run list takes one --event: a list of every event
   # could be cut short by others' runs before a failed one.
   for on in "${events[@]}"; do
     [[ -z "$latest" ]] || break
-    raw="$(cd "$root" && gh run list "${pin[@]}" --commit "$sha" --branch "$branch" --event "$on" \
-      --json databaseId,attempt,workflowDatabaseId,name,status,conclusion,url --limit 50 2>&1)" \
+    raw="$(cd "$root" && _land_gh both run list "${pin[@]}" --commit "$sha" --branch "$branch" --event "$on" \
+      --json databaseId,attempt,workflowDatabaseId,name,status,conclusion,url --limit 50)" \
       || { jq -nc --arg e "${raw//$'\n'/ }" '{status: "pending", runs: [], note: "gh run list failed: \($e)"}'; return 0; }
-    all="$(jq -ec --argjson all "$all" --arg on "$on" 'select(type == "array") | $all + map(.event = $on)' <<<"$raw" 2>/dev/null)" \
+    all="$(_land_one "$raw" && jq -ec --argjson all "$all" --arg on "$on" 'select(type == "array") | $all + map(.event = $on)' <<<"$raw" 2>/dev/null)" \
       || { printf '%s\n' '{"status":"pending","runs":[],"note":"gh run list printed no list of runs"}'; return 0; }
   done
   ci="$(jq -ec --arg pr "$pr" '
@@ -446,16 +496,16 @@ _land_ci() {
   [[ -n "$repo" && "$(jq -r .status <<<"$ci")" == ready ]] || { printf '%s\n' "$ci"; return 0; }
   # By the workflow's file, not its name: another workflow called CI is not it.
   if [[ -n "$latest" ]]; then
-    raw="$(cd "$root" && gh workflow list "${pin[@]}" --json id,path --limit 1000 2>&1)" \
+    raw="$(cd "$root" && _land_gh both workflow list "${pin[@]}" --json id,path --limit 1000)" \
       || { jq -c --arg e "${raw//$'\n'/ }" '.status = "pending" | .note = "gh workflow list failed: \($e)"' <<<"$ci"; return 0; }
-    raw="$(jq -c --argjson runs "$latest" '[.[] | select(.path == ".github/workflows/ci.yml") | .id] as $ci
+    raw="$(_land_one "$raw" && jq -c --argjson runs "$latest" '[.[] | select(.path == ".github/workflows/ci.yml") | .id] as $ci
       | [$runs[] | select(.event == "push" and (.workflowDatabaseId | IN($ci[])))]' <<<"$raw" 2>/dev/null)" || raw=""
   else
-    raw="$(cd "$root" && gh run list "${pin[@]}" --workflow ci.yml --commit "$sha" --branch "$branch" --event push \
-      --json databaseId,attempt,headSha,headBranch,status,conclusion --limit 50 2>&1)" \
+    raw="$(cd "$root" && _land_gh both run list "${pin[@]}" --workflow ci.yml --commit "$sha" --branch "$branch" --event push \
+      --json databaseId,attempt,headSha,headBranch,status,conclusion --limit 50)" \
       || { jq -c --arg e "${raw//$'\n'/ }" '.status = "pending" | .note = "gh run list --workflow ci.yml failed: \($e)"' <<<"$ci"; return 0; }
   fi
-  jq -ec --argjson ci "$ci" --arg sha "$sha" --arg branch "$branch" '
+  _land_one "$raw" && jq -ec --argjson ci "$ci" --arg sha "$sha" --arg branch "$branch" '
     select(type == "array")
     | (map(select(.headSha == $sha and .headBranch == $branch)) | sort_by(.databaseId, .attempt) | last) as $run
     | if $run == null then $ci + {status: "pending", note: "no ci.yml run for it yet: is it pushed to origin?"}
@@ -561,15 +611,30 @@ land_wait() {
 # suites are exactly SHA's on BRANCH. Short of all of them, a red run that fell
 # off the list could leave a green one to decide; and a run whose status or
 # conclusion is not its suite's, read after the list, may be an attempt a rerun
-# replaced. Either way, nothing, and the caller reads the filtered search.
+# replaced. Either way, nothing, and the caller reads the filtered search. A gh
+# that answered with anything but one JSON document, or an answer bercail could
+# not keep whole, returns 2: that poll has no verdict, since the filtered search
+# could then pass a run this answer shows red.
 _land_latest() {
   local sha="$1" branch="$2" repo="${3:-}" slug="{owner}/{repo}" runs suites
   local -a host=()
   [[ -z "$repo" ]] || slug="$repo"
   [[ "$repo" != */*/* ]] || host=(--hostname "${repo%%/*}") slug="${repo#*/}"
-  runs="$(timeout 60 gh api "${host[@]}" "repos/$slug/actions/runs?per_page=100" </dev/null 2>/dev/null)" || return 0
-  suites="$(timeout 60 gh api "${host[@]}" "repos/$slug/commits/$sha/check-suites?per_page=100" </dev/null 2>/dev/null)" || return 0
-  printf '%s\n%s\n' "$runs" "$suites" | jq -sc --arg sha "$sha" --arg branch "$branch" '
+  local rc=0
+  runs="$(_land_gh out api "${host[@]}" "repos/$slug/actions/runs?per_page=100")" || rc=$?
+  ((rc != LAND_GH_UNREAD)) || return 2
+  ((rc == 0)) || return 0
+  _land_one "$runs" || return 2
+  suites="$(_land_gh out api "${host[@]}" "repos/$slug/commits/$sha/check-suites?per_page=100")" || rc=$?
+  ((rc != LAND_GH_UNREAD)) || return 2
+  ((rc == 0)) || return 0
+  _land_one "$suites" || return 2
+  # Each answer is its own document: jq skips a BOM only at the start of its input.
+  suites="${suites#$'\xef\xbb\xbf'}"
+  # jq's runtime error (5) is an answer of another shape: no runs, and the filtered
+  # search decides. Any other failure (no memory, a signal) is no verdict.
+  local joined jrc=0
+  joined="$(jq -sc --arg sha "$sha" --arg branch "$branch" '
     select(.[1].total_count == (.[1].check_suites | length))
     | ([.[1].check_suites[] | select(.app.slug == "github-actions" and .head_branch == $branch)]
       | map({key: (.id | tostring), value: .}) | from_entries) as $suite
@@ -578,7 +643,9 @@ _land_latest() {
       and all(.[]; [.status, .conclusion] == ($suite[.check_suite_id | tostring] | [.status, .conclusion])))
     | map({databaseId: .id, attempt: .run_attempt, workflowDatabaseId: .workflow_id, name, url: .html_url,
         headSha: .head_sha, headBranch: .head_branch, event, status, conclusion})' \
-    2>/dev/null || true
+    2>/dev/null <<<"$runs"$'\n'"$suites")" || jrc=$?
+  ((jrc == 0 || jrc == 5)) || return 2
+  [[ -z "$joined" ]] || printf '%s\n' "$joined"
 }
 
 # Why ROOT's repo cannot land from one card, or nothing: integration direct with
@@ -828,19 +895,21 @@ _land_remote() {
 # {state, passed, total, why}: green when each one's latest run is completed
 # with success; failed once any is completed otherwise; else pending. A list as
 # long as its limit may be cut short, so it is never green. The runs are
-# _land_latest's when it has them all, else GitHub's filtered run search's.
+# _land_latest's when it has them all, else GitHub's filtered run search's;
+# pending when either answer could not be read whole.
 _land_gate() {
   local github="$1" sha="$2" branch="$3" ids="$4" limit="${BERCAIL_LAND_RUN_LIMIT:-100}" raw
-  raw="$(_land_latest "$sha" "$branch" "$github")"
+  raw="$(_land_latest "$sha" "$branch" "$github")" \
+    || { jq -nc '{state: "pending", passed: 0, total: 0, why: "gh api'\''s answer could not be read whole"}'; return 0; }
   if [[ -n "$raw" ]]; then
     # All of them, so never cut short.
     raw="$(jq -c 'map(select(.event == "push"))' <<<"$raw")" limit=101
   else
-    raw="$(timeout 60 gh run list --repo "$github" --commit "$sha" --branch "$branch" --event push \
-      --json databaseId,workflowDatabaseId,headBranch,headSha,attempt,status,conclusion --limit "$limit" </dev/null 2>&1)" \
+    raw="$(_land_gh both run list --repo "$github" --commit "$sha" --branch "$branch" --event push \
+      --json databaseId,workflowDatabaseId,headBranch,headSha,attempt,status,conclusion --limit "$limit")" \
       || { jq -nc --arg e "${raw//$'\n'/ }" '{state: "pending", passed: 0, total: 0, why: "gh run list failed: \($e)"}'; return 0; }
   fi
-  jq -ec --arg sha "$sha" --arg branch "$branch" --argjson ids "$ids" --argjson limit "$limit" '
+  _land_one "$raw" && jq -ec --arg sha "$sha" --arg branch "$branch" --argjson ids "$ids" --argjson limit "$limit" '
     select(type == "array") | . as $all
     | [$ids[] as $w | {path: $w.path, run: ([$all[] | select(.workflowDatabaseId == $w.id and .headSha == $sha and .headBranch == $branch)]
         | sort_by(.databaseId, .attempt) | last)}] as $req

@@ -16,6 +16,7 @@ import { TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
 import { OptionalLocks } from "../src/git.ts";
+import { Env } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 
 export const ROOT = join(import.meta.dirname, "..");
@@ -102,25 +103,34 @@ export const bash = (fn: string, ...args: Array<string>) => {
   return { stdout: ran.stdout, stderr: ran.stderr, status: ran.status ?? 1 };
 };
 
-// The port's EFFECT in this process, with this case's environment: its value,
-// and what it printed on stderr.
-export const nativeRan = <A, Err>(effect: E.Effect<A, Err, any>): Promise<{ value: A; stderr: string }> =>
-  Effect.gen(function* () {
+// The port's EFFECT in this process, with this case's environment and VARS over
+// it: its value, and what it printed on stderr. The environment is read at the
+// call, its children's too: a test that changes process.env later, or one still
+// running past its timeout, cannot change what this run sees.
+export const nativeRan = <A, Err>(
+  effect: E.Effect<A, Err, any>,
+  vars: Readonly<Record<string, string>> = {},
+): Promise<{ value: A; stderr: string }> => {
+  const env = Object.fromEntries(
+    Object.entries({ ...process.env, ...vars }).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]])),
+  );
+  const namesIntact = Object.getOwnPropertyNames(process.env).every((name) => !name.includes("\uFFFD"));
+  return Effect.gen(function* () {
     const value = yield* effect as E.Effect<A, Err, never>;
     const stderr = (yield* TestConsole.errorLines).map((line) => `${String(line)}\n`).join("");
     return { value, stderr };
   }).pipe(
     Effect.provideService(OptionalLocks, false),
+    Effect.provideService(Env, Env.of({ namesIntact: Effect.succeed(namesIntact), vars: Effect.succeed(env) })),
     Effect.provide(
       platformLayer({ os: "linux", target: "linux-x64" }).pipe(
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, TestConsole.layer)),
-        Layer.provideMerge(
-          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...process.env } as Record<string, string> })),
-        ),
+        Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
       ),
     ),
     Effect.runPromise,
   );
+};
 
 export const native = <A, Err>(effect: E.Effect<A, Err, any>): Promise<A> => nativeRan(effect).then((ran) => ran.value);
 

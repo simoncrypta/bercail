@@ -75,16 +75,17 @@ const payload = (kind: Kind, agent: Agent, space: SpaceInfo, desk: DeskInfo, eve
   }));
 
 // tr -c 'A-Za-z0-9._-' '_', byte by byte as tr reads UTF-8.
-const fileSafe = (name: string) =>
+export const fileSafe = (name: string) =>
   Array.from(Buffer.from(name, "utf8"), (byte) =>
     /[A-Za-z0-9._-]/.test(String.fromCharCode(byte)) ? String.fromCharCode(byte) : "_",
   ).join("");
 
-// A file written whole into dir as name: a private temp file beside it, then a rename.
-const writeWhole = (dir: string, prefix: string, target: string, data: string) =>
+// A file written whole into dir as name: a private temp file beside it, then a
+// rename. Its name is appended to dir as written: a .. after a link is the kernel's.
+export const writeWhole = (dir: string, prefix: string, target: string, data: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const tmp = posix.join(dir, `${prefix}${randomBytes(6).toString("hex")}`);
+    const tmp = `${dir}/${prefix}${randomBytes(6).toString("hex")}`;
     yield* fs.writeFileString(tmp, data, { mode: 0o600, flag: "wx" });
     yield* fs.rename(tmp, target).pipe(Effect.tapError(() => fs.remove(tmp).pipe(Effect.ignore)));
   });
