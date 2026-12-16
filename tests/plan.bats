@@ -28,14 +28,23 @@ plan() {
   bash "$tree/tests/plan.sh" "$@"
 }
 
-@test "the shards of the real suite are disjoint, and together are every .bats file" {
-  local n i
-  for n in 1 3 8; do
+@test "the shards of the real suite are disjoint, and together are every .bats file and every file vp test runs" {
+  local n i specs
+  (cd "$ROOT" && { printf '%s\n' tests/*.bats; node_modules/.bin/vp test list --filesOnly; } | sort) >"$BATS_TEST_TMPDIR/suite"
+  grep -q '\.test\.ts$' "$BATS_TEST_TMPDIR/suite" || fail "vp test listed no files"
+  for n in 1 4 8; do
     for ((i = 1; i <= n; i++)); do
       bash "$ROOT/tests/plan.sh" --shard "$i/$n"
     done | sort >"$BATS_TEST_TMPDIR/dealt"
-    (cd "$ROOT" && printf '%s\n' tests/*.bats) | diff - "$BATS_TEST_TMPDIR/dealt" || fail "$n shards do not deal each file once"
+    diff "$BATS_TEST_TMPDIR/suite" "$BATS_TEST_TMPDIR/dealt" || fail "$n shards do not deal each file once"
   done
+  # vp test takes a file as a substring filter: what it runs for each of CI's
+  # four shards, together, is still each file once.
+  for ((i = 1; i <= 4; i++)); do
+    mapfile -t specs < <(bash "$ROOT/tests/plan.sh" --shard "$i/4" | grep '\.test\.ts$')
+    ((${#specs[@]} == 0)) || (cd "$ROOT" && node_modules/.bin/vp test list --filesOnly "${specs[@]}")
+  done | sort >"$BATS_TEST_TMPDIR/ran"
+  grep '\.test\.ts$' "$BATS_TEST_TMPDIR/suite" | diff - "$BATS_TEST_TMPDIR/ran" || fail "the shards' vp test runs do not run each file once"
 }
 
 @test "a shard takes the longest file left while it has the least, and a file the table lacks counts as its mean" {
@@ -49,8 +58,16 @@ plan() {
   [[ "$( (plan --shard 1/2; plan --shard 2/2) | wc -l)" == 10 ]] || fail "without a table the files were not all dealt"
 }
 
-@test "vitest is in no shard, and --vitest lists only it" {
-  if plan --shard 1/1 | grep -qx vitest; then fail "a shard took vitest"; fi
+@test "a shard deals the .test.ts files in place of vitest, each counting double" {
+  rm "$tree"/tests/*.bats
+  touch "$tree"/tests/{a,b}.bats "$tree"/tests/{x,y,z}.test.ts
+  printf 'tests/a.bats\t100\ntests/b.bats\t90\ntests/x.test.ts\t55\ntests/y.test.ts\t10\n' >"$tree/tests/weights.tsv"
+  # Longest first: z, which the table lacks, at twice the mean 63.75, x at
+  # 110, a 100, b 90, y 20.
+  [[ "$(plan --shard 1/2 | paste -sd ' ')" == "tests/z.test.ts tests/b.bats" ]] \
+    || fail "shard 1: $(plan --shard 1/2 | paste -sd ' ')"
+  [[ "$(plan --shard 2/2 | paste -sd ' ')" == "tests/x.test.ts tests/a.bats tests/y.test.ts" ]] \
+    || fail "shard 2: $(plan --shard 2/2 | paste -sd ' ')"
   [[ "$(plan --vitest)" == vitest ]] || fail "--vitest: $(plan --vitest)"
   plan | grep -qx vitest || fail "the whole suite has no vitest"
 }

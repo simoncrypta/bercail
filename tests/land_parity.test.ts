@@ -350,117 +350,128 @@ const sameBackend = async (root: string, label: string) => {
   ).toEqual({ stdout: ran.stdout, stderr: ran.stderr, status: ran.status });
 };
 
-posixOnly(
-  "the git backend, its warnings and its status are bash's: override, Graphite, Entire, Origin, gh",
-  async () => {
+// One test a backend, and one an Origin URL: on a busy CI runner all of them in one test
+// passed Vitest's 30 s timeout, where it took 10 s on a desk.
+posixOnly("the git backend, its warnings and its status are bash's: plain, then Graphite", async () => {
+  f = fixture();
+  const { repo } = f;
+  const common = sh("git rev-parse --path-format=absolute --git-common-dir", repo).trim();
+  await sameBackend(repo, "plain");
+  // Graphite: a config alone, a trunk's metadata, a tracked branch, then the store.
+  writeFileSync(
+    join(common, ".graphite_repo_config"),
+    '{"trunk":"main","trunks":[{"name":"main"},{"name":"sandbox"}]}\n',
+  );
+  await sameBackend(repo, "config alone");
+  sh("git update-ref refs/branch-metadata/sandbox HEAD", repo);
+  await sameBackend(repo, "a trunk's metadata");
+  for (const config of ['"main"', "[1, 2]", '{"trunk": 5}', '{"trunks": "x"}', '{"trunks": [1]}', "not json"]) {
+    writeFileSync(join(common, ".graphite_repo_config"), `${config}\n`);
+    await sameBackend(repo, `config ${config}`);
+  }
+  writeFileSync(join(common, ".graphite_repo_config"), '{"trunk":"main"}\n');
+  sh("git update-ref refs/branch-metadata/stack/one HEAD", repo);
+  await sameBackend(repo, "a tracked branch");
+  sh("git update-ref -d refs/branch-metadata/stack/one && git update-ref -d refs/branch-metadata/sandbox", repo);
+  // A trunk's metadata alone is no Graphite: jq drops the config's leading BOM, and a
+  // ref name's leading U+FEFF is part of it.
+  writeFileSync(join(common, ".graphite_repo_config"), '\uFEFF{"trunk":"main"}\n');
+  sh("git update-ref refs/branch-metadata/main HEAD", repo);
+  await sameBackend(repo, "a BOM before the config, the trunk's metadata");
+  sh("git update-ref -d refs/branch-metadata/main", repo);
+  writeFileSync(join(common, ".graphite_repo_config"), '{"trunk":"\uFEFFmain"}\n');
+  sh("git update-ref $'refs/branch-metadata/\\xef\\xbb\\xbfmain' HEAD", repo);
+  await sameBackend(repo, "a U+FEFF trunk and its metadata");
+  // The other way: U+FEFF main's metadata, with main the trunk, is a tracked branch, before Entire.
+  writeFileSync(join(common, ".graphite_repo_config"), '{"trunk":"main"}\n');
+  sh("git remote add origin entire://aws-us-east-2.entire.io/et/acme/widgets", repo);
+  await sameBackend(repo, "U+FEFF main's metadata in an Entire repo");
+  sh("git remote remove origin && git update-ref -d $'refs/branch-metadata/\\xef\\xbb\\xbfmain'", repo);
+  writeFileSync(join(common, ".graphite_metadata.db"), "");
+  vi.stubEnv("HANDOFF_SQLITE3_BIN", join(f.dir, "no-sqlite3"));
+  await sameBackend(repo, "no sqlite3");
+  vi.stubEnv("HANDOFF_SQLITE3_BIN", undefined);
+  if (spawnSync("sqlite3", ["-version"]).status === 0) {
+    await sameBackend(repo, "an unknown schema");
+    sh(
+      `rm -f ${common}/.graphite_metadata.db && sqlite3 ${common}/.graphite_metadata.db "create table branch_metadata (branch_name text primary key, parent_branch_name text); insert into branch_metadata values ('main', null);"`,
+      repo,
+    );
+    await sameBackend(repo, "no parented row");
+    sh(`sqlite3 ${common}/.graphite_metadata.db "insert into branch_metadata values ('feat', 'main');"`, repo);
+    await sameBackend(repo, "a parented row");
+  }
+});
+
+posixOnly("the git backend, its warnings and its status are bash's: a [git] override in config.toml", async () => {
+  f = fixture();
+  const { repo } = f;
+  // [git] in config.toml, by the main checkout, ~ expanded, a bad value ignored.
+  const config = join(f.dir, "config.toml");
+  vi.stubEnv("BERCAIL_CONFIG", config);
+  for (const text of [
+    `[git] # by main checkout\n"${repo}" = "gt"\n`,
+    `[git]\n"${repo}" = "maybe"\n`,
+    `["git"]\n"${repo}" = "origin"\n`,
+    `[git]\n"${repo}" = entire\n`,
+    `[bstack]\n"${repo}" = "gt"\n`,
+    `[git]\n"${f.dir}/other" = "gt"\n"${repo}" = "entire"\n`,
+    `[git]\n"~/../repo" = "gt"\n`,
+    `[git]\n"${repo}" = false\n`,
+  ]) {
+    writeFileSync(config, text);
+    await sameBackend(repo, text);
+  }
+});
+
+posixOnly("the git backend, its warnings and its status are bash's: Entire, and a GitHub mirror on it", async () => {
+  f = fixture();
+  const { repo } = f;
+  // Entire: a repo hosted there, and a GitHub mirror on it, which stays gh.
+  for (const url of [
+    "entire://aws-us-east-2.entire.io/et/acme/widgets",
+    "entire://aws-us-east-2.entire.io/gh/acme/widgets",
+    "https://github.com/acme/widgets.git",
+  ]) {
+    sh(`git remote remove origin 2>/dev/null || true; git remote add origin ${url}`, repo);
+    await sameBackend(repo, url);
+  }
+});
+
+// Origin: a host that may own it, then what its CLI says, or that there is none.
+for (const url of [
+  "git@origin.cursor.com:acme/widgets.git",
+  "https://origin.cursor.com/git/acme/widgets.git",
+  "https://origin-staging.cursor.com/acme/widgets",
+  "https://ORIGIN.cursor.com/Git/acme/widgets/",
+  "https://origin.cursor.com/git/acme",
+  "https://github.com/origin.cursor.com/acme/widgets.git",
+  "ssh://git@origin.cursor.com:22/acme/widgets",
+]) {
+  posixOnly(`the git backend, its warnings and its status are bash's: Origin at ${url}`, async () => {
     f = fixture();
     const { repo } = f;
-    const common = sh("git rev-parse --path-format=absolute --git-common-dir", repo).trim();
-    await sameBackend(repo, "plain");
-    // Graphite: a config alone, a trunk's metadata, a tracked branch, then the store.
-    writeFileSync(
-      join(common, ".graphite_repo_config"),
-      '{"trunk":"main","trunks":[{"name":"main"},{"name":"sandbox"}]}\n',
-    );
-    await sameBackend(repo, "config alone");
-    sh("git update-ref refs/branch-metadata/sandbox HEAD", repo);
-    await sameBackend(repo, "a trunk's metadata");
-    for (const config of ['"main"', "[1, 2]", '{"trunk": 5}', '{"trunks": "x"}', '{"trunks": [1]}', "not json"]) {
-      writeFileSync(join(common, ".graphite_repo_config"), `${config}\n`);
-      await sameBackend(repo, `config ${config}`);
-    }
-    writeFileSync(join(common, ".graphite_repo_config"), '{"trunk":"main"}\n');
-    sh("git update-ref refs/branch-metadata/stack/one HEAD", repo);
-    await sameBackend(repo, "a tracked branch");
-    sh("git update-ref -d refs/branch-metadata/stack/one && git update-ref -d refs/branch-metadata/sandbox", repo);
-    // A trunk's metadata alone is no Graphite: jq drops the config's leading BOM, and a
-    // ref name's leading U+FEFF is part of it.
-    writeFileSync(join(common, ".graphite_repo_config"), '\uFEFF{"trunk":"main"}\n');
-    sh("git update-ref refs/branch-metadata/main HEAD", repo);
-    await sameBackend(repo, "a BOM before the config, the trunk's metadata");
-    sh("git update-ref -d refs/branch-metadata/main", repo);
-    writeFileSync(join(common, ".graphite_repo_config"), '{"trunk":"\uFEFFmain"}\n');
-    sh("git update-ref $'refs/branch-metadata/\\xef\\xbb\\xbfmain' HEAD", repo);
-    await sameBackend(repo, "a U+FEFF trunk and its metadata");
-    // The other way: U+FEFF main's metadata, with main the trunk, is a tracked branch, before Entire.
-    writeFileSync(join(common, ".graphite_repo_config"), '{"trunk":"main"}\n');
-    sh("git remote add origin entire://aws-us-east-2.entire.io/et/acme/widgets", repo);
-    await sameBackend(repo, "U+FEFF main's metadata in an Entire repo");
-    sh("git remote remove origin && git update-ref -d $'refs/branch-metadata/\\xef\\xbb\\xbfmain'", repo);
-    writeFileSync(join(common, ".graphite_metadata.db"), "");
-    vi.stubEnv("HANDOFF_SQLITE3_BIN", join(f.dir, "no-sqlite3"));
-    await sameBackend(repo, "no sqlite3");
-    vi.stubEnv("HANDOFF_SQLITE3_BIN", undefined);
-    if (spawnSync("sqlite3", ["-version"]).status === 0) {
-      await sameBackend(repo, "an unknown schema");
-      sh(
-        `rm -f ${common}/.graphite_metadata.db && sqlite3 ${common}/.graphite_metadata.db "create table branch_metadata (branch_name text primary key, parent_branch_name text); insert into branch_metadata values ('main', null);"`,
-        repo,
-      );
-      await sameBackend(repo, "no parented row");
-      sh(`sqlite3 ${common}/.graphite_metadata.db "insert into branch_metadata values ('feat', 'main');"`, repo);
-      await sameBackend(repo, "a parented row");
-    }
-    sh(`rm -f ${common}/.graphite_repo_config ${common}/.graphite_metadata.db`, repo);
-    // [git] in config.toml, by the main checkout, ~ expanded, a bad value ignored.
-    const config = join(f.dir, "config.toml");
-    vi.stubEnv("BERCAIL_CONFIG", config);
-    for (const text of [
-      `[git] # by main checkout\n"${repo}" = "gt"\n`,
-      `[git]\n"${repo}" = "maybe"\n`,
-      `["git"]\n"${repo}" = "origin"\n`,
-      `[git]\n"${repo}" = entire\n`,
-      `[bstack]\n"${repo}" = "gt"\n`,
-      `[git]\n"${f.dir}/other" = "gt"\n"${repo}" = "entire"\n`,
-      `[git]\n"~/../repo" = "gt"\n`,
-      `[git]\n"${repo}" = false\n`,
-    ]) {
-      writeFileSync(config, text);
-      await sameBackend(repo, text);
-    }
-    vi.stubEnv("BERCAIL_CONFIG", undefined);
-    // Entire: a repo hosted there, and a GitHub mirror on it, which stays gh.
-    for (const url of [
-      "entire://aws-us-east-2.entire.io/et/acme/widgets",
-      "entire://aws-us-east-2.entire.io/gh/acme/widgets",
-      "https://github.com/acme/widgets.git",
-    ]) {
-      sh(`git remote remove origin 2>/dev/null || true; git remote add origin ${url}`, repo);
-      await sameBackend(repo, url);
-    }
-    // Origin: a host that may own it, then what its CLI says, or that there is none.
     const bin = join(f.dir, "bin");
-    for (const url of [
-      "git@origin.cursor.com:acme/widgets.git",
-      "https://origin.cursor.com/git/acme/widgets.git",
-      "https://origin-staging.cursor.com/acme/widgets",
-      "https://ORIGIN.cursor.com/Git/acme/widgets/",
-      "https://origin.cursor.com/git/acme",
-      "https://github.com/origin.cursor.com/acme/widgets.git",
-      "ssh://git@origin.cursor.com:22/acme/widgets",
+    sh(`git remote add origin ${url}`, repo);
+    for (const answer of [
+      'echo \'{"mirrorStatus":"no-mirror"}\'',
+      'echo \'{"mirrorStatus":"outbound"}\'',
+      'echo \'{"mirrorStatus":"inbound"}\'',
+      "echo '{}'",
+      "echo nope",
+      "echo failed >&2; exit 1",
+      "exit 130",
+      'kill -INT "$$"',
+      'kill -TERM "$$"',
     ]) {
-      sh(`git remote remove origin 2>/dev/null || true; git remote add origin ${url}`, repo);
-      for (const answer of [
-        'echo \'{"mirrorStatus":"no-mirror"}\'',
-        'echo \'{"mirrorStatus":"outbound"}\'',
-        'echo \'{"mirrorStatus":"inbound"}\'',
-        "echo '{}'",
-        "echo nope",
-        "echo failed >&2; exit 1",
-        "exit 130",
-        'kill -INT "$$"',
-        'kill -TERM "$$"',
-      ]) {
-        writeFileSync(join(bin, "origin"), `#!/bin/sh\n${answer}\n`, { mode: 0o755 });
-        await sameBackend(repo, `${url}: ${answer}`);
-      }
-      sh(`rm -f ${bin}/origin`, repo);
-      vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
-      await sameBackend(repo, `${url}: no origin`);
-      vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+      writeFileSync(join(bin, "origin"), `#!/bin/sh\n${answer}\n`, { mode: 0o755 });
+      await sameBackend(repo, `${url}: ${answer}`);
     }
-  },
-);
+    sh(`rm -f ${bin}/origin`, repo);
+    vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+    await sameBackend(repo, `${url}: no origin`);
+  });
+}
 
 posixOnly("a handoff line's time is read as jq's fromdateiso8601 reads it", () => {
   const times = [

@@ -71,7 +71,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: bash .github/scripts/deps-track.sh stale
       # A PR's base ref is data, never shell code. Git refs cannot contain spaces.
-      - if: ${{ !cancelled() && steps.lint.outcome != 'skipped' }}
+      # A plan the shards run leaves no run here: tests/run.sh with no
+      # arguments would run everything.
+      - if: ${{ !cancelled() && steps.lint.outcome != 'skipped' && steps.plan.outputs.run }}
         name: Run tests
         env:
           PLAN: ${{ steps.plan.outputs.args }}
@@ -79,7 +81,9 @@ jobs:
           read -ra args <<<"$PLAN"
           bash tests/run.sh "${args[@]}"
 
-  # On a full plan, a lint or Vitest failure must not hide Bats failures.
+  # A full plan, or one with Vitest, runs here: the Bats and Vitest files
+  # dealt to four shards. They run when check fails, so a lint failure hides
+  # no test failure.
   test:
     name: test (${{ matrix.shard }}/4)
     needs: check

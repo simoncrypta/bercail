@@ -5,7 +5,9 @@
 # With no arguments, the TypeScript unit tests (tests/*.test.ts) run after them
 # with vp test. The live proofs (real Pi, tagged `live`) run only with --live.
 # --shard I/N, --affected BASE and --vitest run what tests/plan.sh lists for
-# them instead: CI's shards, and the tests a branch's change needs.
+# them instead: CI's shards, and the tests a branch's change needs. A shard
+# runs its .test.ts files with vp test after its .bats files. Each of the three
+# prints each file's time as a `weight` line, the line tests/weights.tsv takes.
 # Either run fails when a test wrote the person's bercail or Herdr state or
 # left a process running (canary, below).
 # Each run first takes one of the machine's test slots (lib/slots.sh), and
@@ -37,12 +39,14 @@ if ! slot_held; then
   slot_run tests/run.sh bash "$PWD/tests/run.sh" "$@"
   exit
 fi
-vitest=$(($# == 0)) bats_run=1 weights=0
+vitest=$(($# == 0)) bats_run=1 weights=0 specs=()
 if [[ "${1:-}" =~ ^--(shard|affected|vitest)$ ]]; then
   items="$(bash tests/plan.sh "$@")"
   mapfile -t files < <(grep '\.bats$' <<<"$items" || true)
+  mapfile -t specs < <(grep '\.test\.ts$' <<<"$items" || true)
   vitest=0 also=""
   ! grep -qx vitest <<<"$items" || vitest=1 also=" and vitest"
+  ((!${#specs[@]})) || vitest=1 also=" and ${#specs[@]} .test.ts files"
   printf 'tests/run.sh: %s runs %d .bats files%s\n' "$*" "${#files[@]}" "$also"
   # Each test's time, to see what makes a shard long, and each file's below.
   set -- --timing ${files[@]+"${files[@]}"}
@@ -224,7 +228,14 @@ if [[ -f "$tmp/report.xml" ]]; then
   sed -nE 's|^<testsuite name="([^"]*)".* time="([^"]*)".*|weight tests/\1\t\2|p' "$tmp/report.xml"
 fi
 if ((vitest)); then
-  "$vp" test --maxWorkers "$share" || rc=$?
+  reporters=()
+  ((!weights)) || reporters=(--reporter=default --reporter=junit --outputFile.junit="$tmp/vitest.xml")
+  "$vp" test --maxWorkers "$share" ${specs[@]+"${specs[@]}"} ${reporters[@]+"${reporters[@]}"} || rc=$?
+fi
+# And each Vitest file's, from its junit report.
+if [[ -f "$tmp/vitest.xml" ]]; then
+  awk -F'"' '/^ *<testsuite name="tests\// {
+    for (k = 3; k < NF; k += 2) if ($k ~ / time=$/) printf "weight %s\t%.3f\n", $2, $(k + 1) }' "$tmp/vitest.xml"
 fi
 canary
 exit "$rc"
