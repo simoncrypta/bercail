@@ -179,6 +179,60 @@ arrange_lead() {
     --append-system-prompt "/a b/instructions.md" --skill /s >"$LEAD"
 }
 
+gpt_profile() {
+  FALLBACK="${GUARD%/*}/fallback.ts"
+  : >"$FALLBACK"
+  : >"${GUARD%/*}/provider-error.ts"
+  printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"${GUARD%/*}/../models"
+}
+
+@test "GPT-only custom Pi commands load the runtime pin exactly once before any message" {
+  gpt_profile
+  local out
+  out="$(desk pi --model openai/gpt-6.3-astra --name "$FALLBACK" -- -e "$FALLBACK")"
+  [[ "$out" == *"[-e] [$GUARD]"* && "$out" == *"[-e] [$FALLBACK]"*"[--model]"* ]] || fail "$out"
+  out="$(desk pi --model openai/gpt-6.3-astra --extension "$FALLBACK")"
+  [[ "$out" == *"[--extension] [$FALLBACK]"* && "$out" != *"[-e] [$FALLBACK]"* ]] || fail "$out"
+}
+
+@test "GPT-only passes the parsed seat to Pi, not a review path in a name or message" {
+  gpt_profile
+  local review="${GUARD%/*}/review.ts"
+  : >"$review"
+  printf '#!/bin/sh\necho "$BERCAIL_GPT_SEAT"\n' >"$BATS_TEST_TMPDIR/bin/pi"
+  expect "$(desk pi --model openai/gpt-6.3-astra --name "$review" -- -e "$review")" gpt 'work desk'
+  expect "$(desk pi --model openai/gpt-6.2-sol --extension "$review")" judge 'review desk'
+}
+
+@test "GPT-only resume adds the runtime pin to a guarded saved command on the original session" {
+  arrange_resume '' "$(jq -cn --arg guard "$GUARD" '["--model","openai/gpt-6.3-astra","-e",$guard]')"
+  gpt_profile
+  local out
+  out="$(desk --resume)"
+  [[ "$out" == *"[-e] [$FALLBACK]"*"[--session-id] [0199-s]"*"[-e] [$GUARD]"* ]] || fail "$out"
+}
+
+@test "GPT-only refuses to start without the runtime pin or its provider helper" {
+  local rel out
+  for rel in fallback.ts provider-error.ts; do
+    gpt_profile
+    rm -f "${GUARD%/*}/$rel"
+    if out="$(desk pi --model openai/gpt-6.3-astra -e "$FALLBACK" 2>&1)"; then fail "started: $out"; fi
+    [[ "$out" == *"$rel"* ]] || fail "$out"
+  done
+}
+
+@test "GPT-only desk refuses Claude, the judge model and old saved model flags" {
+  arrange_lead
+  gpt_profile
+  local got model
+  for model in claude-bridge/fable openai/gpt-6.2-sol:low ''; do
+    got="$(desk --model "$model" 2>&1)" && fail "started $got"
+    [[ "$got" == *GPT-only* ]] || fail "$got"
+  done
+  [[ "$(desk --model openai/gpt-6.3-astra:medium)" == *'[openai/gpt-6.3-astra:medium]'* ]]
+}
+
 @test "--model swaps the lead's model and changes nothing else" {
   arrange_lead
   expect "$(desk --prompt 'Do bercail-1' --model claude-bridge/fable:high)" \

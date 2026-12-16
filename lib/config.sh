@@ -44,6 +44,8 @@ auto_review = true
 
 [bstack]
 # Pi with your own logins. `bercail bstack setup` shows what's missing.
+# true: Astra for work, Sol for review. Overrides the pins and roles below.
+gpt_only = false
 # A model per provider. Empty: auto, the newest model of each connected plan
 # (re-picked on bercail update). Set a provider/model id to pin one; :high sets its level.
 claude = ""
@@ -98,6 +100,7 @@ bstack effort
 bstack lead
 bstack build
 bstack judge
+bstack gpt_only
 bstack statechart
 shep compact_at
 shep keep_recent
@@ -969,7 +972,7 @@ deploy_configs() {
   fi
   deploy_herdr_app
   deploy_skills
-  deploy_bstack || true
+  if ! deploy_bstack && _bstack_gpt_only; then return 1; fi
   deploy_shep
   if [[ ! -f "$WORKTRUNK_CONFIG_DIR/config.toml" ]] || [[ "$FORCE" -eq 1 ]]; then
     deploy_install_file "config/worktrunk/config.toml" "$WORKTRUNK_CONFIG_DIR/config.toml"

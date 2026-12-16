@@ -4,6 +4,7 @@
 // sends its prompt when Pi is idle, and appends the turn to the request's out
 // file in Pi's json-mode shape (a session line, each assistant message_end, then
 // agent_settled), so one parser reads a desk turn and a headless `pi -p`.
+import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -17,7 +18,9 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE = /^[A-Za-z0-9._-]+\.json$/;
@@ -55,7 +58,51 @@ export function decide(cwd: string, toolName: string, input: unknown): string | 
   return null;
 }
 
-export type Request = { name: string; prompt: string; out: string; pid: number };
+function identity(ctx: ExtensionContext) {
+  const pin = (globalThis as Record<symbol, string | undefined>)[Symbol.for("bercail.fallback.pin")];
+  return {
+    pid: process.pid,
+    session: ctx.sessionManager.getSessionId(),
+    model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
+    pin: pin ?? null,
+  };
+}
+
+// Reconfigure can finish while the desk is busy. Read the published argv and
+// pin now, not when the extension loaded or the caller queued the request.
+const profile = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+function matchesProfile({ model, pin }: ReturnType<typeof identity>): boolean {
+  // A failed first write can leave both files mixed. Recheck the requested
+  // mode with the same installed helper as the CLI before trusting either.
+  const ready = spawnSync("bash", ["-c", 'source "$1/../lib/pi-log.sh" && pi_profile_ready "$1"', "review", profile], {
+    stdio: "ignore",
+    timeout: 5000,
+  });
+  if (ready.status !== 0) throw new Error("Reviewer profile is not ready; run bercail reconfigure.");
+  const argv = JSON.parse(readFileSync(join(profile, "review.json"), "utf8"));
+  if (!model || !Array.isArray(argv) || argv[0] !== "pi") return false;
+  const explicit = argv[1] === "--model" && argv[2]?.split(":")[0] === model;
+  const models = readFileSync(join(profile, "models"), "utf8").replaceAll(/#\w+$/gm, "").trimEnd();
+  if (pin !== null) {
+    const provider = model.split("/")[0];
+    return (
+      explicit &&
+      pin === model &&
+      model === `${provider}/gpt-6.2-sol` &&
+      models === `gpt_only=true\ngpt=${provider}/gpt-6.3-astra\njudge=${model}`
+    );
+  }
+  // The mixed profile omits --model when Pi should choose its default.
+  return /^claude=.*\nfable=.*\ngpt=.*$/.test(models) && (explicit || argv[1] === "-e");
+}
+
+export type Request = {
+  name: string;
+  prompt: string;
+  out: string;
+  pid: number;
+  reviewer?: ReturnType<typeof identity>;
+};
 
 function alive(pid: number): boolean {
   try {
@@ -96,7 +143,7 @@ export function take(root: string): Request | null {
     if (!req || typeof req.prompt !== "string" || !req.prompt || typeof req.out !== "string") continue;
     if (!Number.isInteger(req.pid) || !alive(req.pid as number)) continue;
     if (!isAbsolute(req.out) || !inside(root, dirname(req.out))) continue;
-    return { name, prompt: req.prompt, out: req.out, pid: req.pid as number };
+    return { name, prompt: req.prompt, out: req.out, pid: req.pid as number, reviewer: req.reviewer };
   }
   return null;
 }
@@ -113,7 +160,15 @@ export default function (pi: ExtensionAPI) {
 
   let poll: ReturnType<typeof setInterval> | null = null;
   let current: Request | null = null;
-  let ctxNow: any = null;
+  let ctxNow: ExtensionContext | null = null;
+
+  const publish = () => {
+    if (!ctxNow) return;
+    const file = join(ctxNow.cwd, "desk/pi.json");
+    const tmp = `${file}.${process.pid}`;
+    writeFileSync(tmp, `${JSON.stringify(identity(ctxNow))}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
+  };
 
   const stop = () => {
     if (poll) clearInterval(poll);
@@ -131,7 +186,12 @@ export default function (pi: ExtensionAPI) {
     if (!req) return;
     current = req;
     try {
-      line(req.out, { type: "session", id: ctx.sessionManager.getSessionId?.() ?? "" });
+      // The picker can change the model while a request waits in the inbox.
+      const live = identity(ctx);
+      if (!isDeepStrictEqual(req.reviewer, live) || !matchesProfile(live)) {
+        throw new Error("Review desk changed; /quit Pi when idle and reopen the stack.");
+      }
+      line(req.out, { type: "session", id: live.session });
       pi.sendUserMessage(req.prompt);
     } catch (e) {
       try {
@@ -156,14 +216,11 @@ export default function (pi: ExtensionAPI) {
     ctxNow = ctx;
     const desk = join(ctx.cwd, "desk");
     mkdirSync(join(desk, "inbox"), { recursive: true });
-    writeFileSync(
-      join(desk, "pi.json"),
-      `${JSON.stringify({ pid: process.pid, session: ctx.sessionManager.getSessionId?.() ?? "" })}\n`,
-      { mode: 0o600 },
-    );
+    publish();
     poll = setInterval(tick, POLL_MS);
     poll.unref?.();
   });
+  pi.on("model_select", publish);
   pi.on("session_shutdown", () => {
     stop();
     ctxNow = null;

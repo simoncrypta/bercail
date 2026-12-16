@@ -45,6 +45,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  Reflect.deleteProperty(globalThis, Symbol.for("bercail.fallback.pin"));
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -93,6 +94,7 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
   };
   const ctx: any = {
     model,
+    abort: vi.fn(),
     mode: "json",
     ui: { notify: vi.fn(), setStatus: vi.fn() },
     sessionManager: { getBranch: () => branch, getSessionId: () => "session-1b44" },
@@ -103,6 +105,8 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
   fallback(api);
   const emit = (name: string, event: unknown = {}) => handlers.get(name)?.(event, ctx);
   return {
+    emit,
+    ctx,
     setModel,
     entries: (customType: string) => branch.filter((entry) => entry.customType === customType),
     // One turn that ends with MESSAGE, through to the settle hook, with the clock run past any pause.
@@ -176,6 +180,99 @@ it("a judge on Fable does not dodge a plan window on the other Claude provider",
   expect(judge.setModel).not.toHaveBeenCalled();
   expect(judge.entries("bercail-fallback-pause").map((entry) => entry.data.until)).toEqual([now + hour * 1000]);
 });
+
+it("GPT-only blocks a judge switched to the author's model or a Claude provider, even after redeploy", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
+  const judge = host({ provider: "openai", id: "gpt-6.2-sol" }, ["openai", "pi-claude-cli"]);
+  await judge.emit("session_start");
+  await judge.emit("turn_start");
+  expect(judge.ctx.abort).not.toHaveBeenCalled();
+  writeFileSync(join(dir, "profile/models"), cliLines);
+  for (const model of [opus, { provider: "openai", id: "gpt-6.3-astra" }]) {
+    judge.ctx.model = model;
+    await judge.emit("model_select", { model });
+    await judge.emit("turn_start");
+    expect(await judge.emit("session_before_compact")).toEqual({ cancel: true });
+  }
+  expect(judge.ctx.abort).toHaveBeenCalledTimes(2);
+});
+
+it("GPT-only keeps the original Sol pin when /reload rebuilds extensions after a mixed deploy", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  const sol = { provider: "openai", id: "gpt-6.2-sol" };
+  writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
+  await host(sol, ["openai"]).emit("session_start");
+  writeFileSync(join(dir, "profile/models"), cliLines);
+  const reloaded = host(sol, ["openai", "pi-claude-cli"]);
+  await reloaded.emit("session_start", { reason: "reload" });
+  await reloaded.turn({
+    role: "assistant",
+    stopReason: "error",
+    provider: sol.provider,
+    model: sol.id,
+    errorMessage: "429 rate_limit_error",
+  });
+  expect(reloaded.setModel).not.toHaveBeenCalled();
+  reloaded.ctx.model = cliFable;
+  expect(await reloaded.emit("input")).toEqual({ action: "handled" });
+  expect(await reloaded.emit("session_before_compact")).toEqual({ cancel: true });
+});
+
+it("GPT-only honors the parsed review seat without inferring it from argv", async () => {
+  vi.stubEnv("BERCAIL_GPT_SEAT", "judge");
+  writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
+  const reviewer = host({ provider: "openai", id: "gpt-6.2-sol" }, ["openai"]);
+  await reviewer.emit("turn_start");
+  expect(reviewer.ctx.abort).not.toHaveBeenCalled();
+  reviewer.ctx.model = { provider: "openai", id: "gpt-6.3-astra" };
+  await reviewer.emit("turn_start");
+  expect(reviewer.ctx.abort).toHaveBeenCalledOnce();
+});
+
+it("GPT-only ignores a review path in a desk name or message when enforcing the work pin", async () => {
+  const review = join(dir, "profile/extensions/review.ts");
+  writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
+  const argv = process.argv;
+  try {
+    process.argv = ["pi", "--name", review, "--", "-e", review];
+    const desk = host({ provider: "openai", id: "gpt-6.3-astra" }, ["openai"]);
+    await desk.emit("turn_start");
+    expect(desk.ctx.abort).not.toHaveBeenCalled();
+    desk.ctx.model = { provider: "openai", id: "gpt-6.2-sol" };
+    await desk.emit("turn_start");
+    expect(desk.ctx.abort).toHaveBeenCalledOnce();
+  } finally {
+    process.argv = argv;
+  }
+});
+
+it.each(["429 rate_limit_error", "402 out of credits"])(
+  "GPT-only judge never borrows Fable on %s",
+  async (errorMessage) => {
+    vi.stubEnv("BERCAIL_ROLE", "judge");
+    const sol = { provider: "openai", id: "gpt-6.2-sol" };
+    writeFileSync(join(dir, "claude.log"), "");
+    writeFileSync(
+      join(dir, "profile/models"),
+      `gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n${bridgeLines}`,
+    );
+    const judge = host(sol, ["openai", "claude-bridge", "pi-claude-cli"]);
+
+    const result = await judge.turn({
+      role: "assistant",
+      stopReason: "error",
+      provider: sol.provider,
+      model: sol.id,
+      errorMessage,
+    });
+
+    expect(judge.setModel).not.toHaveBeenCalled();
+    expect(readFileSync(join(dir, "claude.log"), "utf8")).toBe("");
+    expect(result.continue).toBe(errorMessage.startsWith("429"));
+    expect(judge.entries("bercail-fallback-pause")).toHaveLength(result.continue ? 1 : 0);
+  },
+);
 
 it("a judge whose Pi loaded only pi-claude-cli takes its Fable, not the bridge's", async () => {
   vi.stubEnv("BERCAIL_ROLE", "judge");

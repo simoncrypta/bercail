@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -20,6 +21,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 type Env = Record<string, string | undefined>;
@@ -268,6 +270,13 @@ export async function switchModel(
   const level = pi.getThinkingLevel();
   const want = parseModel(request.model);
   if (!want) return { status: "refused", from, reason: `not provider/model[:thinking]: ${String(request.model)}` };
+  const profile = join(homedir(), ".local/share/bercail/pi/models");
+  const pin = (globalThis as Record<symbol, string | undefined>)[Symbol.for("bercail.fallback.pin")];
+  if (
+    (pin !== undefined || (existsSync(profile) && /^gpt_only=true$/m.test(readFileSync(profile, "utf8")))) &&
+    `${want.provider}/${want.id}` !== (pin ?? `${ctx.model?.provider}/${ctx.model?.id}`)
+  )
+    return { status: "refused", from, reason: "GPT-only pins the model for each role" };
   const model = ctx.modelRegistry.find(want.provider, want.id);
   if (!model) return { status: "refused", from, reason: `Pi has no model ${want.provider}/${want.id}` };
   if (!(await pi.setModel(model)))

@@ -1,8 +1,7 @@
 # bstack
 
-You run inside bercail's Pi setup (bstack). Bring-your-own logins: Claude Opus
-does the work and makes the decisions, and GPT judges, as a second opinion from
-another provider. These rules apply to every bstack agent.
+You run inside bercail's Pi setup (bstack). The lead decides and a different
+model reviews. These rules apply to every bstack agent.
 
 ## The job
 
@@ -72,6 +71,16 @@ means one of these roles, started as a sibling terminal with `hc`:
 | judge | `bstack-judge` | A second opinion on the hardest design calls, prose, plans, and disagreements. It reviews; you decide, and say why when you go against it. Read-only. |
 | autopilot | `bstack-autopilot` | Drives an open PR to green. Pushes the PR branch, never merges. |
 
+@gpt_only@
+GPT-only, at all stakes: the lead, `bstack-builder` and `bstack-autopilot` run on
+GPT-6.3 Astra. Use only `bstack-judge` on GPT-6.2 Sol for independent review.
+If Sol cannot run, or worked on the change, report review blocked. Never substitute
+Claude, another Astra session or your own approval.
+
+Stay on your assigned model. Never switch off-role through Pi's picker, RPC or
+another command. Do not use `/bug`: Pi can send a conversation summary to the
+selected model without going through bercail's routing checks.
+@mixed@
 The lead trial, through 2027-01-08: some desks' leads run on GPT-6.3 Astra, to
 be compared with Opus leads. With unknown scope, a change to the policy file, or
 no `bstack-builder-gpt` and `bstack-judge-fable` roles, start `bstack-builder`
@@ -81,11 +90,13 @@ builder on GPT-6.3 Astra, and every judge from `bstack-judge-fable`, the same
 judge on Claude Fable. One rule wins over both: no model judges its own work.
 When your model (`$PI_MODEL`) starts with `gpt-`, every judge on any job is
 `bstack-judge-fable`. When it starts with `claude-fable-`, every judge is
-`bstack-judge`. When that role is missing, use the other and say so on the
-`Trial:` line. Your final report on the issue then gets one line, `Trial: lead
+`bstack-judge`. If that role is missing, use the other only if its model did
+not work on the change, and say so on the `Trial:` line. Otherwise report review
+blocked. Your final report on the issue then gets one line, `Trial: lead
 <$PI_PROVIDER/$PI_MODEL>, builder <model(s) or none>, stakes <low|high, from
 /validate>, judge rounds <n>, mistakes <n or none>`. After that date, ignore this
 paragraph.
+@end@
 
 Start one from your own terminal:
 

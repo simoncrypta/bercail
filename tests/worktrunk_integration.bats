@@ -60,6 +60,13 @@ custom = "echo custom-user-hook"
 EOF
 }
 
+@test "GPT-only full deploy reports a failed profile instead of continuing past it" {
+  mkdir -p "$BERCAIL_CONFIG_DIR"
+  printf '[bstack]\ngpt_only = true\n' >"$BERCAIL_USER_CONFIG"
+  if deploy_configs >"$deploy_log" 2>&1; then fail "deploy succeeded without a usable Pi"; fi
+  grep -F 'bstack needs Pi' "$deploy_log" || fail "did not reach bstack: $(cat "$deploy_log")"
+}
+
 @test "existing worktrunk config checksum is unchanged across install and update" {
   local before
   seed_existing_worktrunk_config

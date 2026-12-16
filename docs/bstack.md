@@ -4,7 +4,7 @@
 
 It borrows from [pstack](https://github.com/cursor/plugins/tree/main/pstack) (rigor, playbooks, roles by model strength, `how`/`why`/`unslop`), [cursor-team-kit](https://github.com/cursor/plugins/tree/main/cursor-team-kit) (babysit-pr and CI loops, which became autopilot), and [gstack](https://github.com/garrytan/gstack), on top of [Shep](shep.md)'s handoff workflow ([credits](credits.md)).
 
-Every install runs bstack: the desk agent is its Pi lead.
+Every install runs bstack: the desk agent is its Pi lead. The defaults below use both plans. With [GPT-only desks](bstack/08-make-it-yours.md#gpt-only-desks), bercail routes work to Astra and review to Sol, with no Claude fallback. This does not lock Pi's own model picker, RPC or `/bug` summaries.
 
 ```bash
 bercail bstack setup     # installs Pi and the Claude bridge; models are picked for you

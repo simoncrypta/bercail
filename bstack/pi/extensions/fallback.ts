@@ -48,7 +48,41 @@ const sleep = (ms: number, signal: AbortSignal | undefined) =>
     );
   });
 
+function routes() {
+  const models = new Map<string, string>();
+  for (const line of (read("models") ?? "").split(/\r?\n/)) {
+    const [, spec, model] =
+      line
+        .trim()
+        .replace(efforts, "")
+        .match(/^(\w+)=(.+)$/) ?? [];
+    if (spec) models.set(spec, model);
+  }
+  return models;
+}
+
 export default function (pi: ExtensionAPI) {
+  // Pi rebuilds extension factories on /reload. Keep the first pin in this
+  // process, not in the environment inherited by a new desk or sibling.
+  const key = Symbol.for("bercail.fallback.pin");
+  const globals = globalThis as Record<symbol, string | undefined>;
+  const start = routes();
+  if (start.get("gpt_only") === "true") {
+    const reviewer = process.env.BERCAIL_ROLE === "judge" || process.env.BERCAIL_GPT_SEAT === "judge";
+    globals[key] ??= start.get(reviewer ? "judge" : "gpt") ?? "";
+  }
+  const pin = globals[key];
+  const gptOnly = pin !== undefined;
+  const refused = (ctx: ExtensionContext) => {
+    if (!gptOnly || (ctx.model && `${ctx.model.provider}/${ctx.model.id}` === pin)) return false;
+    ctx.ui.notify(`GPT-only requires ${pin || "a ready profile"}; check bercail bstack status.`, "error");
+    return true;
+  };
+  if (gptOnly) {
+    pi.on("input", (_, ctx) => (refused(ctx) ? { action: "handled" } : undefined));
+    pi.on("session_before_compact", (_, ctx) => (refused(ctx) ? { cancel: true } : undefined));
+    pi.on("session_before_tree", (_, ctx) => (refused(ctx) ? { cancel: true } : undefined));
+  }
   // The desk's own model and thinking level: what it started with, or what the person picked since.
   let desk: { name: string; level: Level } | undefined;
   let switching = false;
@@ -265,6 +299,7 @@ export default function (pi: ExtensionAPI) {
   // Why NAME cannot run now, or nothing.
   // A limit comes last: a model the pause waits for must have nothing else in its way.
   const unusable = async (name: string, ctx: ExtensionContext) => {
+    if (gptOnly && name !== pin) return `GPT-only requires ${pin}`;
     const provider = name.split("/")[0];
     if (dead.has(provider)) return blocked(name);
     const model = find(ctx, name);
@@ -358,7 +393,7 @@ export default function (pi: ExtensionAPI) {
   });
   // Back to the desk's model once its limit has lifted, before the next request.
   const restore = async (ctx: any) => {
-    if (safety || !desk || !ctx.model) return;
+    if (gptOnly || safety || !desk || !ctx.model) return;
     const from = `${ctx.model.provider}/${ctx.model.id}`;
     if (from === desk.name || attempted.has(desk.name) || blocked(desk.name)) return;
     const model = find(ctx, desk.name);
@@ -378,6 +413,7 @@ export default function (pi: ExtensionAPI) {
     await restore(ctx);
   });
   pi.on("turn_start", async (_event, ctx) => {
+    if (refused(ctx)) return ctx.abort();
     response = undefined;
     rejection = undefined;
     assistant = undefined;
@@ -471,16 +507,9 @@ export default function (pi: ExtensionAPI) {
     // either: a role on the claude line's model takes Fable on its own provider, and the judge
     // takes Fable on the first Claude provider this Pi loaded, the fable line's first.
     const judge = process.env.BERCAIL_ROLE === "judge";
-    const models = new Map<string, string>();
-    for (const line of (read("models") ?? "").split(/\r?\n/)) {
-      const [, spec, model] =
-        line
-          .trim()
-          .replace(efforts, "")
-          .match(/^(\w+)=(.+)$/) ?? [];
-      if (spec) models.set(spec, model);
-    }
-    const [claude, fable] = [models.get("claude"), models.get("fable")];
+    const models = routes();
+    const claude = models.get("claude");
+    const fable = gptOnly || models.get("gpt_only") === "true" ? undefined : models.get("fable");
     const provider = (name: string) => name.split("/")[0];
     const id = (name: string) => name.slice(name.indexOf("/") + 1);
     let standIn: string | undefined;

@@ -335,6 +335,12 @@ handoff_pi_model_check() {
   if handoff_pi_has_thinking "$id"; then
     id="${id%:*}"
   fi
+  local models="${lead%/*}/models"
+  pi_profile_ready "${lead%/*}" || exit 1
+  if [[ -f "$models" ]] && grep -qxF gpt_only=true "$models"; then
+    [[ "$id" == "$(awk -F '[=#]' '$1 == "gpt" { print $2 }' "$models")" ]] \
+      || handoff_die "GPT-only refuses --model $model; use the deployed lead (bercail bstack status)"
+  fi
   while IFS= read -r -d '' ext; do
     argv+=(-e "$ext")
   done < <(jq -j '. as $a | range(1; length - 1) | select($a[.] == "-e") | $a[. + 1], "\u0000"' "$lead")
@@ -353,6 +359,7 @@ handoff_pi_prepare() {
   HANDOFF_PI_LEAD=""
   lead="$(handoff_pi_lead_file)"
   guard="$(handoff_pi_guard_path)"
+  HANDOFF_PI_BLOCK="$(pi_profile_ready "${lead%/*}" 2>&1)" || return 1
   if [[ ! -f "$lead" ]]; then
     HANDOFF_PI_BLOCK="Pi lead profile is missing (${lead}). Run bercail update."
     return 1

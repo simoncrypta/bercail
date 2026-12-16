@@ -33,6 +33,7 @@ PI_LEAD="$HOME/.local/share/bercail/pi/lead.json"
 # or review-pr's review.ts, which allows nothing but reads in Pi's folder.
 PI_GUARD="$HOME/.local/share/bercail/pi/extensions/guard.ts"
 PI_REVIEW_GATE="$HOME/.local/share/bercail/pi/extensions/review.ts"
+PI_FALLBACK="$HOME/.local/share/bercail/pi/extensions/fallback.ts"
 # Every Pi desk loads it: it tells the record which session runs there.
 PI_DESK_EXTENSION="$HOME/.local/share/bercail/pi-extensions/bercail-desk.ts"
 # This script, absolute: what a resume report names, and a resume runs from the desk's folder.
@@ -213,7 +214,7 @@ omarchy_theme_applies() {
 # before --, and parses what is left (dist/cli/agent-dir-arg.js): so does this.
 gate_of() {
   local -a rest=()
-  GATE=""
+  GATE="" PI_MODEL_ARG="" HAS_FALLBACK=""
   while (($#)); do
     case "$1" in
       --) rest+=("$@"); break ;;
@@ -225,8 +226,11 @@ gate_of() {
   while (($#)); do
     case "$1" in
       --) return 0 ;;
+      --model) PI_MODEL_ARG="${2:-}" ;;
+      --model=*) PI_MODEL_ARG="${1#*=}" ;;
       -e | --extension)
-        [[ "${2:-}" != "$PI_GUARD" && "${2:-}" != "$PI_REVIEW_GATE" ]] || { GATE="$2"; return 0; } ;;
+        if [[ "${2:-}" == "$PI_FALLBACK" ]]; then HAS_FALLBACK=1; fi
+        if [[ -z "$GATE" && ( "${2:-}" == "$PI_GUARD" || "${2:-}" == "$PI_REVIEW_GATE" ) ]]; then GATE="$2"; fi ;;
     esac
     if flag_has_value "$1" && (($# > 1)); then shift 2; else shift; fi
   done
@@ -381,6 +385,31 @@ ADD_GUARD=""
 if [[ "$(basename "${argv[0]}")" == pi ]]; then
   gate_of "${argv[@]:1}"
   [[ -n "$GATE" ]] || { GATE="$PI_GUARD"; ADD_GUARD=1; }
+  if [[ -f "$HOME/.config/bercail/config.toml" ]]; then
+    # shellcheck source=lib/pi-log.sh
+    source "$lib/pi-log.sh"
+    pi_profile_ready "${PI_LEAD%/*}" || exit 1
+  fi
+  # Restores replay the old --model even after a profile change.
+  models="${PI_LEAD%/*}/models"
+  if [[ -f "$models" ]] && grep -qxF gpt_only=true "$models"; then
+    seat=gpt
+    [[ "$GATE" != "$PI_REVIEW_GATE" ]] || seat=judge
+    export BERCAIL_GPT_SEAT="$seat"
+    pin="$(awk -F '[=#]' -v seat="$seat" '$1 == seat { print $2 }' "$models")"
+    if [[ -z "$pin" || "${PI_MODEL_ARG%%:*}" != "$pin" ]]; then
+      printf 'bercail-desk-agent: GPT-only needs %s; check bercail bstack status and start a fresh desk\n' "${pin:-a ready profile}" >&2
+      exit 1
+    fi
+    # A custom or saved command can have the right startup model but no runtime pin.
+    for file in "$PI_FALLBACK" "${PI_FALLBACK%/*}/provider-error.ts"; do
+      if [[ ! -f "$file" || ! -r "$file" ]]; then
+        printf 'bercail-desk-agent: GPT-only needs %s; run bercail reconfigure\n' "$file" >&2
+        exit 1
+      fi
+    done
+    [[ -n "$HAS_FALLBACK" ]] || argv=("${argv[0]}" -e "$PI_FALLBACK" "${argv[@]:1}")
+  fi
   if [[ ! -f "$GATE" || ! -r "$GATE" ]]; then
     [[ "${1:-}" != --resume ]] || resume_fail "$GATE is missing; run bercail update"
     printf 'bercail-desk-agent: %s is missing, and no Pi starts without it; run bercail update\n' "$GATE" >&2

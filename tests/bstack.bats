@@ -70,6 +70,13 @@ case "$1" in
       jq -r '.openai.models[] | "openai \(.id) 272K 128K yes yes"' "$PI_CODING_AGENT_DIR/models-store.json" 2>/dev/null
       exit 0
     fi
+    if [[ "$*" == '--offline --list-models' ]]; then
+      printf 'provider model context max-out thinking images\n'
+      for id in ${FAKE_GPT_MODELS-gpt-6.3-astra gpt-6.2-sol}; do
+        printf 'openai %s 272K 128K yes yes\n' "$id"
+      done
+      exit 0
+    fi
     # Like real Pi, it lists the bridge's models from any installed version.
     [[ "$*" == '--offline -e npm:pi-claude-bridge@0.13.3 --list-models' ]] || exit 2
     [[ -f "$HOME/.pi/bridge-installed" && -z "${FAKE_PI_BRIDGE_MISSING:-}" ]] || exit 3
@@ -430,11 +437,11 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   local p rel
   p="$(PI_DIR)"
   deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
-  # Each file is its source; the one rewrite is @pi_dir@ in the Markdown.
+  # Markdown gets the profile directory and the mixed-plan instructions.
   while IFS= read -r rel; do
     case "$rel" in
       */UPSTREAM.md) continue ;;
-      *.md) diff <(sed "s|@pi_dir@|$p|g" "$ROOT/bstack/pi/$rel") "$p/$rel" || fail "$rel is not its source, rendered" ;;
+      *.md) diff <(sed -E -e "s|@pi_dir@|$p|g" -e '/^@gpt_only@$/,/^@(mixed|end)@$/d; /^@end@$/d' "$ROOT/bstack/pi/$rel") "$p/$rel" || fail "$rel is not its source, rendered" ;;
       *) cmp "$ROOT/bstack/pi/$rel" "$p/$rel" || fail "$rel is not its source" ;;
     esac
   done < <(cd "$ROOT/bstack/pi" && find . -type f | sed 's|^\./||')
@@ -782,6 +789,110 @@ EOF
   [[ -f "$(PI_DIR)/lead.json" ]] && jq -e 'has("bstack-builder")' "$(PI_DIR)/roles.json" >/dev/null || fail "leftover keys still get Pi"
   doctor_bstack | grep 'ok  bstack (lead=' >/dev/null || fail "doctor checks bstack whatever enabled says"
   unset FAKE_PI_READY
+}
+
+@test "GPT-only overrides pins for every role and keeps the guard and read-only reviewer" {
+  export FAKE_PI_READY='openai claude-bridge'
+  write_config <<'EOF'
+[bstack]
+gpt_only = true
+lead = "claude"
+build = "fable"
+judge = "openai/gpt-6.3-astra#low"
+gpt = "claude-bridge/claude-opus-5"
+fable = "claude-bridge/claude-fable-5-2"
+EOF
+  deploy_bstack
+  local p lead=openai/gpt-6.3-astra:high judge=openai/gpt-6.2-sol:high
+  p="$(PI_DIR)"
+  role_is bstack-builder builder "$lead" bstack-builder
+  role_is bstack-autopilot autopilot "$lead" bstack-autopilot
+  role_is bstack-judge judge "$judge" bstack-judge
+  no_role bstack-builder-fable bstack-judge-fable bstack-builder-gpt
+  jq -es --arg guard "$p/extensions/guard.ts" --arg lead "$lead" '
+    .[0][1:3] == ["--model",$lead] and ([.[0], .[1][]] | all(index(["-e",$guard]) != null and all(contains("claude") | not)))' \
+    "$p/lead.json" "$p/roles.json" >/dev/null
+  jq -e --arg judge "$judge" --arg gate "$p/extensions/review.ts" '
+    .[1:3] == ["--model",$judge] and index(["-e",$gate,"--tools","read,grep,find,ls"]) != null' "$p/review.json" >/dev/null
+  assert_eq $'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high' "$(<"$p/models")"
+  [[ "$(bstack_status)" == *"judge = $judge"* ]]
+  doctor_bstack
+}
+
+@test "GPT-only refuses the old mixed desk even when the first invalidation write fails" {
+  export FAKE_PI_READY='openai claude-bridge' FAKE_PI_LAUNCH_LOG="$HOME/launched"
+  write_pi_config
+  deploy_bstack
+  write_config <<<'[bstack]
+gpt_only = true'
+  cp() { return 1; }
+  if deploy_bstack; then fail 'replaced an unwritable profile'; fi
+  grep -q '^claude=claude-bridge/' "$(PI_DIR)/models"
+  if "$ROOT/bin/bercail-desk-agent"; then fail 'started the old mixed lead'; fi
+  [[ ! -e "$FAKE_PI_LAUNCH_LOG" ]]
+}
+
+@test "GPT-only publishes readiness last even when rollback cannot clear the new lead" {
+  export FAKE_PI_READY=openai FAKE_PI_LAUNCH_LOG="$HOME/launched"
+  write_config <<<'[bstack]
+gpt_only = true'
+  local p failed=0
+  p="$(PI_DIR)"
+  cp() {
+    if [[ "$1" == */roles.json && "$2" == "$p/roles.json."*/f ]]; then failed=1; return 1; fi
+    [[ "$failed" == 0 ]] || return 1
+    command cp "$@"
+  }
+  if deploy_bstack; then fail 'published an incomplete profile'; fi
+  [[ "$failed" == 1 ]]
+  jq -e '.[0] == "pi"' "$p/lead.json" >/dev/null
+  [[ "$(<"$p/models")" == 'gpt_only=true' ]]
+  if "$ROOT/bin/bercail-desk-agent"; then fail 'started an incomplete profile'; fi
+  [[ ! -e "$FAKE_PI_LAUNCH_LOG" ]]
+}
+
+@test "GPT-only reconfigure fails with commands disabled if a stale extension cannot be replaced" {
+  export FAKE_PI_READY='openai claude-bridge'
+  write_pi_config
+  deploy_bstack
+  local p out
+  p="$(PI_DIR)"
+  echo stale >"$p/extensions/fallback.ts"
+  write_config <<<'[bstack]
+gpt_only = true'
+  printf '#!/bin/sh\necho 99.0.0\n' >"$FAKE_BIN/tuicr"
+  cat >"$FAKE_BIN/cp" <<'SH'
+#!/usr/bin/env bash
+if [[ "$1" == */src/pi/extensions/fallback.ts ]]; then echo 'cannot copy fallback.ts' >&2; exit 1; fi
+exec /bin/cp "$@"
+SH
+  chmod +x "$FAKE_BIN/tuicr" "$FAKE_BIN/cp"
+  if out="$("$ROOT/bin/bercail" reconfigure 2>&1)"; then fail "reported success with stale fallback.ts"; fi
+  [[ "$out" == *'cannot copy fallback.ts'* ]] || fail "$out"
+  jq -e '. == {}' "$p/roles.json" >/dev/null
+  jq -es 'all(. == [])' "$p/lead.json" "$p/review.json" >/dev/null
+  assert_eq 'gpt_only=true' "$(<"$p/models")"
+}
+
+@test "GPT-only refuses a missing login, Astra or Sol without leaving old commands runnable" {
+  export FAKE_PI_READY='openai claude-bridge'
+  local p models out
+  p="$(PI_DIR)"
+  for models in gpt-6.3-astra gpt-6.2-sol both; do
+    write_pi_config
+    deploy_bstack
+    write_config <<<'[bstack]
+gpt_only = true'
+    export FAKE_GPT_MODELS="$models"
+    if [[ "$models" == both ]]; then
+      export FAKE_PI_READY=claude-bridge FAKE_GPT_MODELS='gpt-6.3-astra gpt-6.2-sol'
+    fi
+    if out="$(deploy_bstack 2>&1)"; then fail "accepted $models: $out"; fi
+    [[ "$out" == *GPT-only* ]] || fail "$models: $out"
+    jq -e '. == {}' "$p/roles.json" >/dev/null
+    jq -es 'all(. == [])' "$p/lead.json" "$p/review.json" >/dev/null
+    [[ "$(<"$p/models")" == 'gpt_only=true' ]]
+  done
 }
 
 @test "status and doctor report roles and missing logins" {

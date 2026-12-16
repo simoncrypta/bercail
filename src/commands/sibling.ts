@@ -6,9 +6,10 @@ import { resolve } from "node:path";
 import { Clock, Console, Effect, Option, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { bin, run } from "../dispatch/host.ts";
-import { readJson } from "../files.ts";
+import { readJson, readText } from "../files.ts";
 import { at, isJsonObject, parseJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
+import { configValue, UserConfig } from "../platform/config.ts";
 import { variable } from "../platform/env.ts";
 import { failAs } from "./failed.ts";
 
@@ -42,7 +43,8 @@ export const siblingCommand = Command.make(
           message: "not in an hc terminal (HC_TERMINAL_ID is empty); ask the person to open a desk",
         });
       }
-      const file = `${(yield* Paths).data}/pi/roles.json`;
+      const profile = `${(yield* Paths).data}/pi`;
+      const file = `${profile}/roles.json`;
       const roles = yield* readJson(file).pipe(
         Effect.mapError(() => new SiblingError({ message: `cannot read ${file}; run bercail update` })),
       );
@@ -50,6 +52,23 @@ export const siblingCommand = Command.make(
       const argv: ReadonlyArray<string> = yield* Schema.decodeUnknownEffect(Argv)(at(roles, role)).pipe(
         Effect.mapError(() => new SiblingError({ message: `no bstack role ${role} in ${file} (it has: ${known})` })),
       );
+      // As in pi_profile_ready, the old argv can outlive a failed deploy.
+      const { records } = yield* UserConfig;
+      if (Option.isSome(records) && configValue(records.value, ["bstack"], "gpt_only") === "true") {
+        const models = yield* readText(`${profile}/models`).pipe(Effect.orElseSucceed(() => ""));
+        const pins = models.replaceAll(/#\w+$/gm, "").trimEnd();
+        const model = role === "bstack-judge" ? "gpt-6.2-sol" : "gpt-6.3-astra";
+        const index = argv.indexOf("--model");
+        const ready = ["openai", "openai-codex"].some(
+          (provider) =>
+            pins === `gpt_only=true\ngpt=${provider}/gpt-6.3-astra\njudge=${provider}/gpt-6.2-sol` &&
+            index >= 0 &&
+            argv[index + 1]?.split(":", 1)[0] === `${provider}/${model}`,
+        );
+        if (!ready) {
+          return yield* new SiblingError({ message: "GPT-only profile is not ready; run bercail reconfigure" });
+        }
+      }
       const hc = yield* bin("hc");
       const self = yield* parseJson(yield* run(hc, ["get", caller, "--json"], undefined, 30_000));
       const copied = COPIED.flatMap((key) => {

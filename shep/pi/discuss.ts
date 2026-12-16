@@ -538,7 +538,8 @@ export default function (pi: ExtensionAPI) {
         "\n\n## Discuss branch\n" +
         "This is a branch of the session above, opened by the person to talk over one question before answering it. " +
         "You can read files; you cannot run commands, edit, spawn or message desks, commit, merge, push, or record memories or rules. " +
-        "Do not say you did any of those. Help the person decide: lay out what each choice means, with evidence. " +
+        "Do not say you did any of those. In GPT-only mode, stay on Astra. Do not switch models or use /bug. " +
+        "Help the person decide: lay out what each choice means, with evidence. " +
         "They answer with /pick; you never answer for them. When the question says it defaulted, nobody picked by its deadline " +
         "and it took Shep's recommendation; it was reversible, and the person may be here to disagree: help them say what " +
         "they would change; /pick lets them OK or reverse it. Shep reads this branch's last reply when it closes.\n" +

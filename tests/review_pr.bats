@@ -241,9 +241,10 @@ SH
 # stands in for review.ts, taking desk/inbox/ requests one at a time and
 # writing each turn to its out file. A desk turn reads FAKE_* from the
 # waiting CLI's environment, as if the CLI had picked the reply.
-sid="" prompt="" print=0 prev=""
+sid="" prompt="" print=0 prev="" model="local/default"
 for arg in "$@"; do
   [[ "$prev" == --session-id ]] && sid="$arg"
+  [[ "$prev" == --model ]] && model="${arg%%:*}"
   [[ "$arg" == -p ]] && print=1
   prev="$arg"
 done
@@ -284,12 +285,14 @@ fi
 printf '%s\n' "$PWD" >"$LOG/desk.pwd"
 printf '%s\n' "$@" >"$LOG/desk.argv"
 mkdir -p desk/inbox
-jq -n --argjson pid "$$" --arg s "$sid" '{pid: $pid, session: $s}' >desk/pi.json
+jq -n --argjson pid "$$" --arg s "$sid" --arg model "$model" --arg seat "${BERCAIL_GPT_SEAT:-}" \
+  '{pid: $pid, session: $s, model: $model, pin: (if $seat == "judge" then $model else null end)}' >desk/pi.json
 # Until the test's temp dir goes, so a desk the test missed still ends.
 while [[ -d "$LOG" ]]; do
   for req in desk/inbox/*.json; do
     [[ -f "$req" ]] || continue
     mv "$req" "$req.taken" || continue
+    jq -c .reviewer "$req.taken" >>"$LOG/reviewers"
     caller="$(jq -r .pid "$req.taken")" OUT="$(jq -r .out "$req.taken")" prompt="$(jq -r .prompt "$req.taken")"
     rm -f "$req.taken"
     kill -0 "$caller" 2>/dev/null || continue
@@ -947,6 +950,87 @@ SH
 @test "a gather with no ready card starts no stack summary, so none holds the stack" {
   space_7
   [[ ! -e "$REVIEWS/stack-7/summary.log" ]] || fail "a summary was started for a stack with no ready card"
+}
+
+publish_sol() {
+  mkdir -p "$HOME/.config/bercail"
+  printf '[bstack]\ngpt_only = true\n' >"$HOME/.config/bercail/config.toml"
+  printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"$PI_PROFILE/models"
+  : >"$PI_PROFILE/extensions/fallback.ts"
+  : >"$PI_PROFILE/extensions/provider-error.ts"
+  jq --arg d "$PI_PROFILE" '.[2] = "openai/gpt-6.2-sol:high" | . + ["-e", "\($d)/extensions/fallback.ts"]' \
+    "$PI_PROFILE/review.json" >"$LOG/sol.json"
+  cp -f "$LOG/sol.json" "$PI_PROFILE/review.json"
+}
+
+@test "a mixed Pi-default reviewer serves passes and summaries only with a known live identity" {
+  local stack="$REVIEWS/stack-7" change out
+  jq 'del(.[1:3])' "$PI_PROFILE/review.json" >"$LOG/default.json"
+  cp -f "$LOG/default.json" "$PI_PROFILE/review.json"
+  ready_7
+  jq -e '.status == "ready"' "$stack/stack-summary.json" >/dev/null
+  jq -se 'length == 2 and all(.model == "local/default" and has("pin") and .pin == null)' "$LOG/reviewers"
+  cp -f "$stack/desk/pi.json" "$LOG/identity"
+  : >"$LOG/pi.runs"
+  for change in 'del(.model)' '.model = ""' '.pin = "openai/gpt-6.2-sol"' '.session = "other"'; do
+    jq "$change" "$LOG/identity" >"$stack/desk/pi.json"
+    out="$("$BERCAIL" review-pr run 7 --stack "$stack" 2>&1)" && fail "accepted $change"
+    assert_has "$out" '/quit' "refused $change"
+  done
+  [[ ! -s "$LOG/pi.runs" ]] || fail 'sent to an unverified Pi default'
+}
+
+@test "a mixed review desk cannot take new passes or summaries after switching to GPT-only; quitting resumes on Sol" {
+  local stack="$REVIEWS/stack-7" pid session out
+  ready_7
+  pid="$(jq -r .pid "$stack/desk/pi.json")"
+  session="$(jq -r .session "$stack/desk/pi.json")"
+  publish_sol
+  rm -f "$stack/stack-summary.json"
+  : >"$LOG/pi.runs"
+  : >"$LOG/hc"
+  out="$("$BERCAIL" review-pr run 7 --stack "$stack" 2>&1)" && fail "old reviewer got a pass"
+  assert_has "$out" '/quit' 'recovery for a stale desk'
+  out="$("$BERCAIL" review-pr summarize --stack "$stack" 2>&1)" && fail "old reviewer got a summary"
+  assert_has "$out" '/quit' 'recovery for a stale desk'
+  [[ ! -s "$LOG/pi.runs" ]] || fail 'queued work on the old reviewer'
+  if grep -qE '^(kill|rm|run) ' "$LOG/hc"; then fail 'interrupted or replaced the old desk'; fi
+  kill "$pid"
+  wait_gone "$pid" 'old reviewer'
+  : >"$LOG/reviewers"
+  "$BERCAIL" review-pr run 7 --stack "$stack"
+  settle
+  assert_eq "ready $session" "$(jq -r '"\(.status) \(.session_id)"' "$stack/stack-summary.json")" 'same session'
+  assert_eq openai/gpt-6.2-sol "$(jq -r .pin "$stack/desk/pi.json")" 'restarted on Sol'
+  jq -se --slurpfile live "$stack/desk/pi.json" 'length == 2 and all(. == $live[0])' "$LOG/reviewers" \
+    || fail 'pass and summary did not target the verified reviewer'
+}
+
+@test "a review desk must prove the live model and pin, even after the caller waited for the desk" {
+  local stack="$REVIEWS/stack-7" session change out
+  publish_sol
+  space_7
+  session="$(jq -r .session_id "$stack/desk.json")"
+  cp -f "$stack/desk/pi.json" "$LOG/identity"
+  : >"$LOG/hc"
+  for change in 'del(.pin)' '.pin = null' '.model = "openai/gpt-6.3-astra"' '.session = "other"' 'del(.pid)'; do
+    jq "$change" "$LOG/identity" >"$stack/desk/pi.json"
+    out="$("$BERCAIL" review-pr run 7 --stack "$stack" 2>&1)" && fail "reused $change"
+    assert_has "$out" '/quit' "refused $change"
+  done
+  # A caller can have passed preflight before the profile or desk changed.
+  jq '.pin = null' "$LOG/identity" >"$stack/desk/pi.json"
+  (
+    # shellcheck source=/dev/null
+    source "$ROOT/lib/common.sh"
+    # shellcheck source=/dev/null
+    source "$ROOT/lib/review.sh"
+    _review_load --stack "$stack"
+    _review_turn "$stack/probe.jsonl" "$stack/probe.err" 'probe' "$session" && fail 'queued after a change'
+    assert_has "$(<"$stack/probe.err")" '/quit' 'queue refusal'
+  )
+  [[ ! -s "$LOG/pi.runs" ]] || fail 'sent to an unverified reviewer'
+  if grep -qE '^(kill|rm|run) ' "$LOG/hc"; then fail 'interrupted or replaced an unverified desk'; fi
 }
 
 @test "one read-only visible desk session, cached ready-stack summary, invalidation, failure, and busy desk protection" {

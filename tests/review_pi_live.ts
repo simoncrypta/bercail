@@ -4,7 +4,8 @@
 // reads its reply, and stops a held one with a cancel.
 // Usage: node tests/review_pi_live.ts ROOT PI
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Term, fail, fails, killAll, pass, sleep, waitFor } from "./live_term.ts";
@@ -54,9 +55,18 @@ async function body(run: string): Promise<void> {
     TERM: "xterm-256color",
     __MISE_BASH_ENV_LOADED: "1",
   });
-  // The reviewer as review.json has it, on the fake model.
+  const share = join(home, ".local/share/bercail");
+  mkdirSync(join(share, "lib"), { recursive: true });
+  for (const script of ["pi-log.sh", "toml.sh"]) copyFileSync(join(ROOT, "lib", script), join(share, "lib", script));
+  const profile = join(share, "pi");
+  const extension = join(profile, "extensions/review.ts");
+  mkdirSync(join(profile, "extensions"), { recursive: true });
+  copyFileSync(join(ROOT, "bstack/pi/extensions/review.ts"), extension);
+  writeFileSync(join(profile, "models"), "claude=\nfable=\ngpt=\n");
   const argv = [
     PI,
+    "--model",
+    "fake-review/model",
     "--offline",
     "--no-extensions",
     "--no-mcp",
@@ -66,14 +76,12 @@ async function body(run: string): Promise<void> {
     "-e",
     join(ROOT, "tests/review_pi_provider.ts"),
     "-e",
-    join(ROOT, "bstack/pi/extensions/review.ts"),
+    extension,
     "--tools",
     "read,grep,find,ls",
-    "--model",
-    "fake-review/model",
-    "--session-dir",
-    join(stack, "sessions"),
   ];
+  writeFileSync(join(profile, "review.json"), JSON.stringify(["pi", ...argv.slice(1)]));
+  argv.push("--session-dir", join(stack, "sessions"));
 
   const headless = (prompt: string): string => {
     const r = spawnSync(argv[0]!, [...argv.slice(1), "-p", "--mode", "json", "--", prompt], {
@@ -153,7 +161,7 @@ async function body(run: string): Promise<void> {
   }
 }
 
-const run = `/tmp/review-pi-live.${process.pid}`;
+const run = join(tmpdir(), `review-pi-live.${process.pid}`);
 mkdirSync(run);
 try {
   await body(run);

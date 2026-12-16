@@ -30,6 +30,7 @@ export const ConfigFile = Schema.Struct({
       lead: key(Schema.String),
       build: key(Schema.String),
       judge: key(Schema.String),
+      gpt_only: key(Schema.Boolean),
       statechart: key(Schema.Boolean),
     }),
   ),

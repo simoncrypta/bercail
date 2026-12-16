@@ -172,6 +172,7 @@ healthy_host() {
 case "\$*" in
   --version) echo '$(pi_min)';;
   '--offline -e $(bridge_pin) --list-models') printf 'provider model context max-out thinking\nclaude-bridge sample 1 1 no\nopenai gpt-6.10-astra 1 1 yes\n';;
+  '--offline --list-models') printf 'provider model context max-out thinking\nopenai gpt-6.3-astra 1 1 yes\nopenai gpt-6.2-sol 1 1 yes\n';;
   'auth check --provider openai --no-refresh --json') printf '%s\n' "\${FAKE_OPENAI_STATUS:-null}";;
   *) exit 1;;
 esac
@@ -235,6 +236,20 @@ push = "main"
 merge_style = "squash"
 [broken
 EOF
+}
+
+@test "GPT-only doctor needs both models and the matching profile, not the Claude bridge" {
+  local dead guard early late
+  healthy_host
+  printf '[bstack]\ngpt_only = true\n' >>"$HOME/.config/bercail/config.toml"
+  printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"$HOME/.local/share/bercail/pi/models"
+  export FAKE_OPENAI_STATUS='{"status":"ready"}'
+  same_as_bash
+  assert_eq 0 "$rc" "$out"
+  assert_contains "$out" 'ok  bstack (lead=openai/gpt-6.3-astra:high)' "Astra is the lead"
+  export FAKE_OPENAI_STATUS=null
+  same_as_bash
+  assert_eq 1 "$rc" "a Claude login cannot replace the GPT pair"
 }
 
 @test "a healthy host and a config.toml with problems print as bash prints them" {

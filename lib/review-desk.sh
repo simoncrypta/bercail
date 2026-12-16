@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # One read-only Pi session, shown on the review space's desk and driven by the
-# CLI. The reviewer is bstack's review.json argv: the lead's model, read-only
+# CLI. The reviewer is bstack's review.json argv: the judge's model, read-only
 # tools, the pr-review rules, and review.ts, which keeps reads in the stack dir
 # and, in the desk, takes the CLI's turns from desk/inbox/.
 
@@ -11,6 +11,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/pi-log.sh"
 # The reviewer's argv, into R_PI.
 _review_pi_argv() {
   local file="${BSTACK_PI_DIR:-$BERCAIL_SHARE_DIR/pi}/review.json" arg
+  pi_profile_ready "${file%/*}" || exit 1
   [[ -r "$file" ]] || die "review-pr needs bstack's Pi profile ($file); run bercail update"
   R_PI=()
   while IFS= read -r -d '' arg; do
@@ -18,16 +19,41 @@ _review_pi_argv() {
   done < <(jq -j '.[] | ., "\u0000"' "$file")
 }
 
-# The desk's Pi, when it runs: review.ts writes desk/pi.json at its start.
+# A missing or unreadable record is not evidence that Pi quit.
 _review_desk_pid() {
-  local pid
-  pid="$(jq -r '.pid // empty' "$R_STACK/desk/pi.json" 2>/dev/null)" || return 1
-  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
-  printf '%s' "$pid"
+  jq -ser 'select(length == 1) | .[0].pid | select(type == "number" and . > 0 and floor == .)' \
+    "$R_STACK/desk/pi.json" 2>/dev/null
+}
+
+# A running desk keeps its original pin across reconfigure. Check both that
+# pin (null in mixed mode) and the actual selection, not just the launch argv.
+_review_desk_identity() {
+  local session="$1" models="${BSTACK_PI_DIR:-$BERCAIL_SHARE_DIR/pi}/models" model pin='' pid
+  _review_pi_argv
+  case "${R_PI[1]:-}" in
+    --model)
+      model="${R_PI[2]:-}"
+      model="${model%%:*}"
+      [[ -n "$model" ]] || die 'empty reviewer model; run bercail reconfigure' ;;
+    -e) model='' ;; # No resolved mixed judge: Pi chooses the model.
+    *) die 'invalid reviewer profile; run bercail reconfigure' ;;
+  esac
+  if [[ -f "$models" ]] && grep -qxF gpt_only=true "$models"; then
+    pin="$(awk -F '[=#]' '$1 == "judge" {print $2}' "$models")"
+    [[ -n "$pin" && "$pin" == "$model" ]] || die 'reviewer profile is incomplete; run bercail reconfigure'
+  fi
+  if pid="$(_review_desk_pid)" && kill -0 "$pid" 2>/dev/null &&
+    jq -ce --argjson pid "$pid" --arg session "$session" --arg model "$model" --arg pin "$pin" '
+      select(.pid == $pid and .session == $session and has("pin")
+        and (.model | type == "string" and test("^[^/ ]+/.+$")) and ($model == "" or .model == $model)
+        and .pin == (if $pin == "" then null else $pin end))' "$R_STACK/desk/pi.json"; then
+    return 0
+  fi
+  die 'cannot verify the review desk model and pin; let it finish, /quit Pi there and reopen the stack'
 }
 
 _review_desk_session() (
-  local space="${1:-}" session old facts shell i
+  local space="${1:-}" session old facts shell i pid
   _review_pi_argv
   _review_lock_wait "$R_STACK/desk-init" 30 || die "the review desk is busy starting"
   trap '_review_unlock "$R_STACK/desk-init"' EXIT
@@ -41,14 +67,19 @@ _review_desk_session() (
   old="$(_wt_herdr_space_desk "$space")"
   if [[ -n "$old" ]]; then
     facts="$("$HC" get "$old" --json)" || die "could not inspect the review desk $old"
+    pid="$(_review_desk_pid)" || pid=''
     if [[ "$(jq -r '.labels["bercail.review.session"] // empty' <<<"$facts")" == "$session" ]] \
-      && _review_desk_pid >/dev/null; then
+      && [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      _review_desk_identity "$session" >/dev/null || exit 1
       printf '%s\n' "$session"
       exit 0
     fi
     # Never replace a desk that may be doing the person's work.
     jq -e '.status.state | IN("idle", "done")' <<<"$facts" >/dev/null \
       || die "review desk $old is working; let it finish before opening the review session"
+    if [[ -z "$pid" ]] || kill -0 "$pid" 2>/dev/null; then
+      die "cannot verify review desk $old; /quit Pi when idle and close that terminal before reopening the stack"
+    fi
     "$HC" kill "$old" >/dev/null || exit 1
     "$HC" rm "$old" >/dev/null || exit 1
   fi
@@ -65,6 +96,7 @@ _review_desk_session() (
     || die "could not attach the review desk to $session"
   for ((i = 0; i < 120; i++)); do
     if _review_desk_pid >/dev/null; then
+      _review_desk_identity "$session" >/dev/null || exit 1
       printf '%s\n' "$session"
       exit 0
     fi
@@ -79,25 +111,27 @@ _review_desk_session() (
 # stack dir, in a new session. Run it in the background (&): headless, it execs
 # Pi in place, so killing the job kills Pi.
 _review_turn() {
-  local out="$1" err="$2" prompt="$3" desk="${4:-}" req pid
+  local out="$1" err="$2" prompt="$3" desk="${4:-}" req pid reviewer
   : >"$out"
   : >"$err"
   if [[ -z "$desk" ]]; then
     _review_pi_argv
     cd "$R_STACK" || return 1
     exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN \
-      "${R_PI[@]}" -p --mode json --session-dir "$R_STACK/sessions" -- "$prompt" >"$out" 2>"$err"
+      BERCAIL_GPT_SEAT=judge "${R_PI[@]}" -p --mode json --session-dir "$R_STACK/sessions" -- "$prompt" >"$out" 2>"$err"
   fi
   rm -f "$out.cancel"
-  pid="$(_review_desk_pid)" || { printf 'the review desk is not running\n' >>"$err"; return 1; }
+  # Another pass may have held desk-pass since preflight.
+  reviewer="$(_review_desk_identity "$desk" 2>>"$err")" || return 1
+  pid="$(jq -r .pid <<<"$reviewer")"
   mkdir -p "$R_STACK/desk/inbox"
   req="$R_STACK/desk/inbox/$(date +%s%N)-$BASHPID.json"
-  jq -n --arg prompt "$prompt" --arg out "$out" --argjson pid "$BASHPID" \
-    '{prompt: $prompt, out: $out, pid: $pid}' >"$req.tmp" && mv "$req.tmp" "$req"
+  jq -n --arg prompt "$prompt" --arg out "$out" --argjson pid "$BASHPID" --argjson reviewer "$reviewer" \
+    '{prompt: $prompt, out: $out, pid: $pid, reviewer: $reviewer}' >"$req.tmp" && mv "$req.tmp" "$req" || return 1
   until grep -q '"type":"agent_settled"' "$out"; do
     # Only this desk can finish the turn: a desk started in its place never
     # saw the request, and waiting on it would never end.
-    if [[ "$(_review_desk_pid)" != "$pid" ]]; then
+    if [[ "$(_review_desk_pid)" != "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
       rm -f "$req"
       printf 'the review desk exited before the turn finished\n' >>"$err"
       return 1

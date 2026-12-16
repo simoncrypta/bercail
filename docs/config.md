@@ -9,6 +9,7 @@ auto_review = true
 focus_follows_mouse = false        # true: the terminal under the pointer gets the keyboard
 
 [bstack]
+gpt_only = false                     # true: bercail routes work to Astra, review to Sol. No Pi session lock.
 claude = ""
 gpt = ""
 effort = "high"

@@ -1937,6 +1937,23 @@ STUB
   [[ ! -e "$DESK_REPO.feat" ]] || fail "no worktree when the model cannot be checked"
 }
 
+@test "GPT-only headless handoff blocks a stale mixed lead without a model override" {
+  _pi_ready
+  mkdir -p "$HOME/.config/bercail"
+  printf '[bstack]\ngpt_only = true\n' >"$HOME/.config/bercail/config.toml"
+  if handoff_pi_prepare; then fail 'headless handoff accepted the old profile'; fi
+  [[ "$HANDOFF_PI_BLOCK" == *GPT-only* ]]
+}
+
+@test "GPT-only handoff rejects even a listed Claude override before dispatch" {
+  local out
+  _pi_ready
+  _pi_lists_models
+  printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"$HANDOFF_PI_PROFILE/models"
+  out="$("$ROOT/skills/handoff/scripts/handoff-spawn" --check-model claude-bridge/fable:low 2>&1)" && fail "accepted Fable"
+  [[ "$out" == *GPT-only* ]] || fail "$out"
+}
+
 @test "--check-model says whether Pi lists a model, for Shep too, and starts nothing" {
   local out rc=0 spawn="$ROOT/skills/handoff/scripts/handoff-spawn"
   _pi_ready

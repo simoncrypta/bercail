@@ -14,6 +14,8 @@
 source "$(dirname "${BASH_SOURCE[0]}")/shep-context.sh"
 # shellcheck source=lib/scratch.sh
 source "$(dirname "${BASH_SOURCE[0]}")/scratch.sh"
+# shellcheck source=lib/pi-log.sh
+source "$(dirname "${BASH_SOURCE[0]}")/pi-log.sh"
 
 SHEP_SKILLS=(handoff desk-restore how why unslop describe)
 SHEP_USAGE="usage: bercail shep run | status | runtime | outcomes [--repo DIR] [--limit N] [--json] | task dispatch (JSON stdin) | bg --issue ID [--cwd DIR] | discuss Qn@rev | repos [--json] | brief ISSUE [--repo DIR] [--budget CHARS] | board | queue [--repo DIR] [--json] | remember \"RULE\" [--scope SCOPE] | forget N | list | mistake KEY \"WHAT\" [--group ID] [--repo DIR] [--issue ID] | mistake group ID \"NAME\" --against process|tool|conduct [KEY...] | mistake list | diagram [FILE] | pick | questions [--json [--all]] | question create|revise|reply|answer|withdraw|get|check|thread|panel|expire|waiting|discuss|closed|push-approval|policy-trust"
@@ -105,6 +107,7 @@ notify_restart_follower() {
 # loads a guard, by its absolute path, that is there: no Shep runs Pi without the guard.
 _shep_lead() {
   local lead="${BSTACK_PI_DIR:-${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi}/lead.json" guard
+  pi_profile_ready "${lead%/*}" || return 1
   guard="$(jq -er 'select(type == "array" and .[0] == "pi" and (index("--model") as $i | $i != null and (.[$i + 1] | type == "string" and . != "")))
     | . as $a | first(range(1; length) | select($a[. - 1] == "-e" and ($a[.] | test("^/(.*/)?guard\\.ts$"))) | $a[.])' "$lead" 2>/dev/null)" \
     || { _shep_err "bstack's lead profile $lead is missing, or names no model or guard; run bercail update"; return 1; }

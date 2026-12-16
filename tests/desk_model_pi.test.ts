@@ -126,6 +126,7 @@ describe("a model request file", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -154,6 +155,33 @@ describe("a model request file", () => {
     expect(s.thinking).toBe("high");
     expect(answer().model).toBe("fake/fable:high");
     expect(args()[1]).toBe("fake/fable:high");
+  });
+
+  test("GPT-only refuses a desk model change before touching the model or the record", async () => {
+    const s = session();
+    const profile = join(dir, "home/.local/share/bercail/pi");
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(join(profile, "models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
+    ask("fake/fable");
+    await modelWatch(s.pi, s.ctx)();
+    expect(answer()).toMatchObject({ status: "refused", reason: expect.stringContaining("GPT-only") });
+    expect(s.calls).toEqual([]);
+    expect(args()).toEqual(base.args);
+  });
+
+  test("GPT-only still refuses desk switches after a mixed deploy and Pi reload", async () => {
+    const s = session();
+    const key = Symbol.for("bercail.fallback.pin");
+    Reflect.set(globalThis, key, "fake/opus");
+    try {
+      ask("fake/fable");
+      await modelWatch(s.pi, s.ctx)();
+      expect(answer().status).toBe("refused");
+      expect(s.calls).toEqual([]);
+      expect(args()).toEqual(base.args);
+    } finally {
+      Reflect.deleteProperty(globalThis, key);
+    }
   });
 
   test("an unknown model is refused and changes nothing", async () => {

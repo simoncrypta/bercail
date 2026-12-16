@@ -39,6 +39,27 @@ BSTACK_PI_KEYS='{"app.message.dequeue":"alt+q","app.models.reorderUp":"shift+up"
 # shellcheck source=lib/toml.sh
 source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
 
+_bstack_gpt_only() {
+  [[ "$(toml_value "$BERCAIL_USER_CONFIG" bstack gpt_only false)" == true ]]
+}
+
+# No family fallback or pins here: different providers or efforts on Astra
+# would still have Astra judging its own work.
+_bstack_gpt_pair() {
+  local provider lead judge effort
+  for provider in openai openai-codex; do
+    grep -qxF "$provider" <<<"$BSTACK_CONNECTED" || continue
+    lead="$provider/gpt-6.3-astra"
+    judge="$provider/gpt-6.2-sol"
+    grep -qxF "$lead" <<<"$BSTACK_MODELS" && grep -qxF "$judge" <<<"$BSTACK_MODELS" || continue
+    effort="$(_bstack_variant "$lead")"
+    BSTACK_ASTRA="$lead${effort:+#$effort}"
+    effort="$(_bstack_variant "$judge")"
+    BSTACK_SOL="$judge${effort:+#$effort}"
+    break
+  done
+}
+
 # The judge is GPT, a second opinion from another provider; every other role is
 # Claude Opus.
 _bstack_role_default() {
@@ -77,6 +98,10 @@ bstack_warn_old_config() {
 # default model.
 bstack_resolve_model() {
   local spec="$1" model
+  if [[ ${BSTACK_GPT_ONLY:-0} == 1 ]]; then
+    [[ "$spec" != gpt ]] || printf '%s' "$BSTACK_ASTRA"
+    return 0
+  fi
   case "$spec" in
     claude|fable|gpt) ;;
     *) printf '%s' "$spec"; return 0 ;;
@@ -103,6 +128,10 @@ bstack_model_source() {
 # connected. A full model id is used as is; grok, from older configs, is not.
 bstack_role_model() {
   local role="$1" spec family model
+  if [[ ${BSTACK_GPT_ONLY:-0} == 1 ]]; then
+    if [[ "$role" == judge ]]; then printf '%s' "$BSTACK_SOL"; else printf '%s' "$BSTACK_ASTRA"; fi
+    return 0
+  fi
   spec="$(toml_value "$BERCAIL_USER_CONFIG" bstack "$role")"
   [[ -n "$spec" && "$spec" != grok ]] || spec="$(_bstack_role_default "$role")"
   case "$spec" in
@@ -132,10 +161,13 @@ _bstack_family_label() {
 bstack_load_state() {
   [[ "${1:-}" == reload ]] && BSTACK_STATE_LOADED=0
   [[ "${BSTACK_STATE_LOADED:-0}" -eq 1 ]] && return 0
+  BSTACK_GPT_ONLY=0 BSTACK_ASTRA='' BSTACK_SOL=''
+  _bstack_gpt_only && BSTACK_GPT_ONLY=1
   BSTACK_CONNECTED="$(_bstack_pi_connected_ids)"
   BSTACK_MODELS=""
   BSTACK_VARIANTS=""
   [[ -z "$BSTACK_CONNECTED" ]] || _bstack_pi_load_models
+  if [[ $BSTACK_GPT_ONLY == 1 ]]; then _bstack_gpt_pair; fi
   BSTACK_STATE_LOADED=1
 }
 
@@ -243,7 +275,7 @@ _bstack_pi_providers() {
 _bstack_pi_connected_ids() {
   local provider
   dep_present pi || return 0
-  _bstack_pi_claude_ready && printf '%s\n' claude-bridge
+  [[ ${BSTACK_GPT_ONLY:-0} == 0 ]] && _bstack_pi_claude_ready && printf '%s\n' claude-bridge
   for provider in openai openai-codex; do
     if pi auth check --provider "$provider" --no-refresh --json 2>/dev/null \
       | jq -e '.status == "ready"' >/dev/null 2>&1; then
@@ -256,7 +288,11 @@ _bstack_pi_connected_ids() {
 # Pi clamps a thinking level the model lacks, so a model that thinks offers them all.
 _bstack_pi_load_models() {
   local table
-  table="$(pi --offline -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null || true)"
+  if [[ ${BSTACK_GPT_ONLY:-0} == 1 ]]; then
+    table="$(pi --offline --list-models 2>/dev/null)" || return 0
+  else
+    table="$(pi --offline -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null || true)"
+  fi
   BSTACK_MODELS="$(awk 'NR > 1 && NF >= 5 { print $1 "/" $2 }' <<<"$table")"
   BSTACK_VARIANTS="$(awk 'NR > 1 && NF >= 5 { print $1 "/" $2, ($5 == "yes" ? "low,medium,high,xhigh,max" : "") }' <<<"$table")"
 }
@@ -287,13 +323,19 @@ _bstack_pi_model_id() {
   printf '%s' "${1/\#/:}"
 }
 
+_bstack_pi_model_argv() {
+  BSTACK_PI_ARGV=(pi)
+  [[ -z "$1" ]] || BSTACK_PI_ARGV+=(--model "$(_bstack_pi_model_id "$1")")
+  [[ ${BSTACK_GPT_ONLY:-0} == 1 ]] || BSTACK_PI_ARGV+=(-e "$BSTACK_PI_BRIDGE")
+  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/fallback.ts")
+}
+
 # The pi argv a bstack agent runs, into BSTACK_PI_ARGV. Skills are named because
 # settings.json may filter them out.
 _bstack_pi_argv() {
-  local model="$1" brief="${2:-}" id
-  BSTACK_PI_ARGV=(pi)
-  [[ -z "$model" ]] || BSTACK_PI_ARGV+=(--model "$(_bstack_pi_model_id "$model")")
-  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_BRIDGE" -e "$BSTACK_PI_DIR/extensions/fallback.ts" -e "$BSTACK_PI_DIR/extensions/guard.ts"
+  local brief="${2:-}" id
+  _bstack_pi_model_argv "$1"
+  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/guard.ts"
     -e "$BSTACK_PI_DIR/extensions/siblings.ts" -e "$BSTACK_PI_DIR/$BSTACK_PI_EMPHASIS" -e "$BSTACK_PI_DIR/extensions/actor.ts")
   BSTACK_PI_ARGV+=(--prompt-template "$BSTACK_PI_DIR/prompts"
     --append-system-prompt "$BSTACK_PI_DIR/instructions.md")
@@ -312,11 +354,8 @@ _bstack_pi_argv() {
 # standard are its whole brief. --no-approve: no project's .pi/ ever loads, so
 # a PR's own extensions never run, whatever Pi's trust settings say.
 _bstack_pi_review_argv() {
-  local model="$1"
-  BSTACK_PI_ARGV=(pi)
-  [[ -z "$model" ]] || BSTACK_PI_ARGV+=(--model "$(_bstack_pi_model_id "$model")")
-  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_BRIDGE" -e "$BSTACK_PI_DIR/extensions/fallback.ts"
-    -e "$BSTACK_PI_DIR/extensions/review.ts" --tools "read,grep,find,ls"
+  _bstack_pi_model_argv "$1"
+  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/review.ts" --tools "read,grep,find,ls"
     --no-skills --no-prompt-templates --no-context-files --no-approve
     --append-system-prompt "$BSTACK_PI_DIR/agents/bstack-pr-review.md"
     --append-system-prompt "$(skill_canonical_dir describe)/standard.md")
@@ -362,48 +401,52 @@ _bstack_deploy_pi() {
   local -a copied=(extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts guard-ask.ts
     extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op)
   # The profile holds only what this installs, so a file a release dropped goes with it.
-  prune_for_deploy "$BSTACK_PI_DIR" "${BSTACK_PI_RENDERED[@]}" "${copied[@]}" lead.json review.json roles.json models
+  prune_for_deploy "$BSTACK_PI_DIR" "${BSTACK_PI_RENDERED[@]}" "${copied[@]}" lead.json review.json roles.json models || return 1
+  # Callers test deploy's status, so errexit cannot protect the launch commands.
   for rel in "${BSTACK_PI_RENDERED[@]}"; do
-    _bstack_render "$work/src/pi/$rel" "$work/pi-rendered"
-    copy_file "$work/pi-rendered" "$BSTACK_PI_DIR/$rel"
+    _bstack_render "$work/src/pi/$rel" "$work/pi-rendered" || return 1
+    copy_file "$work/pi-rendered" "$BSTACK_PI_DIR/$rel" || return 1
   done
   for rel in "${copied[@]}"; do
-    copy_file "$work/src/pi/$rel" "$BSTACK_PI_DIR/$rel"
+    copy_file "$work/src/pi/$rel" "$BSTACK_PI_DIR/$rel" || return 1
   done
-  run chmod 755 "$BSTACK_PI_DIR/op-shim/op"
+  run chmod 755 "$BSTACK_PI_DIR/op-shim/op" || return 1
   # The desk's lead, as a JSON argv: bercail-desk-agent runs it with the
   # Anthropic env unset.
   _bstack_pi_argv "$(bstack_role_model lead)"
-  jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/lead.json"
-  copy_file "$work/lead.json" "$BSTACK_PI_DIR/lead.json"
+  jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/lead.json" || return 1
   _bstack_pi_review_argv "$(bstack_role_model judge)"
-  jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/review.json"
-  copy_file "$work/review.json" "$BSTACK_PI_DIR/review.json"
+  jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/review.json" || return 1
 
   # The roles a lead starts with bercail sibling: code from a brief, a read-only
   # second opinion from another provider, and a PR driven to green.
-  : >"$work/roles.jsonl"
-  _bstack_pi_role "$work" bstack-builder builder "$(bstack_role_model build)"
-  _bstack_pi_role "$work" bstack-judge judge "$(bstack_role_model judge)"
-  _bstack_pi_role "$work" bstack-autopilot autopilot "$(bstack_role_model lead)"
+  : >"$work/roles.jsonl" || return 1
+  _bstack_pi_role "$work" bstack-builder builder "$(bstack_role_model build)" || return 1
+  _bstack_pi_role "$work" bstack-judge judge "$(bstack_role_model judge)" || return 1
+  _bstack_pi_role "$work" bstack-autopilot autopilot "$(bstack_role_model lead)" || return 1
   # The builder trial's builder, on Fable; with no Fable model it would run Pi's default.
   fable="$(bstack_resolve_model fable)"
-  [[ -z "$fable" ]] || _bstack_pi_role "$work" bstack-builder-fable builder "$fable"
+  [[ -z "$fable" ]] || _bstack_pi_role "$work" bstack-builder-fable builder "$fable" || return 1
   # The lead trial's pair: a low-stakes build on gpt-6.3-astra, and a judge on Fable
   # for it and for a lead on GPT, so no model judges its own work. Both or neither,
   # and only on that model.
   gpt="$(bstack_resolve_model gpt)"
   if [[ "${gpt%%[#:]*}" == */gpt-6.3-astra && "${fable%%[#:]*}" == */claude-fable-* ]]; then
-    _bstack_pi_role "$work" bstack-builder-gpt builder "$gpt"
-    _bstack_pi_role "$work" bstack-judge-fable judge "$fable"
+    _bstack_pi_role "$work" bstack-builder-gpt builder "$gpt" || return 1
+    _bstack_pi_role "$work" bstack-judge-fable judge "$fable" || return 1
   fi
-  jq -s add "$work/roles.jsonl" >"$work/roles.json"
-  copy_file "$work/roles.json" "$BSTACK_PI_DIR/roles.json"
+  jq -s add "$work/roles.jsonl" >"$work/roles.json" || return 1
   for name in "${BSTACK_PI_RETIRED[@]}"; do
-    _bstack_remove_ours "$BSTACK_PI_TEMPLATES/$name.md"
+    _bstack_remove_ours "$BSTACK_PI_TEMPLATES/$name.md" || return 1
   done
-  _bstack_resolved_text >"$work/resolved"
-  copy_file "$work/resolved" "$BSTACK_PI_DIR/models"
+  _bstack_resolved_text >"$work/models" || return 1
+  # Publish the GPT-only pair last. A failed rollback can leave argv behind,
+  # but launchers cannot use it without this marker.
+  [[ $BSTACK_GPT_ONLY == 1 ]] || copy_file "$work/models" "$BSTACK_PI_DIR/models" || return 1
+  for rel in lead.json review.json roles.json; do
+    copy_file "$work/$rel" "$BSTACK_PI_DIR/$rel" || return 1
+  done
+  [[ $BSTACK_GPT_ONLY != 1 ]] || copy_file "$work/models" "$BSTACK_PI_DIR/models" || return 1
   info "bstack (pi): lead=$(bstack_role_model lead || true) build=$(bstack_role_model build || true) judge=$(bstack_role_model judge || true) (empty: Pi's default model)"
 }
 
@@ -584,7 +627,7 @@ _bstack_remove_pi_keys() {
 _bstack_install_pi() {
   dep_present pi || { ! deps_asked && maybe_mise_install pi pi; } || return 1
   _bstack_pi_version_ok || { warn "bstack needs Pi >=$(dep_min pi)"; return 1; }
-  _bstack_pi_bridge_present || run pi install "$BSTACK_PI_BRIDGE"
+  _bstack_gpt_only || _bstack_pi_bridge_present || run pi install "$BSTACK_PI_BRIDGE"
 }
 
 # Roles load the bridge with -e, from the one npm folder Pi shares between all
@@ -626,6 +669,14 @@ bstack_status() {
   else
     log "  pi: missing (bercail bstack setup installs it)"
   fi
+  if [[ $BSTACK_GPT_ONLY == 1 ]]; then
+    log '  GPT-only: pins and role overrides ignored; rate limits pause on the same model.'
+    [[ -n "$BSTACK_SOL" ]] || { warn "$BSTACK_PAIR_MISSING"; return 1; }
+    for role in "${BSTACK_ROLES[@]}"; do
+      log "    $role = $(_bstack_pi_model_id "$(bstack_role_model "$role")")"
+    done
+    return 0
+  fi
   if _bstack_pi_bridge_present; then
     log "  bridge: present ($BSTACK_PI_BRIDGE)"
   else
@@ -664,11 +715,9 @@ bstack_status() {
 # Guided: install Pi and the bridge, then render the agents. Models are picked
 # automatically (auto); a model set in config.toml stays.
 bstack_setup() {
-  bstack_load_state reload
-  log "bstack setup: Pi, with your own Claude and ChatGPT logins."
-  _bstack_install_pi || die "bstack on Pi needs pi; install it (mise use -g pi), then run: bercail bstack setup"
-  deploy_bstack
+  deploy_bstack || return 1
   bstack_status
+  [[ $BSTACK_GPT_ONLY == 0 ]] || return 0
   log ""
   log "next: run claude auth login for Claude; type the /login lines above in pi for other missing logins, then run: bercail update"
 }
@@ -686,16 +735,18 @@ doctor_bstack() {
     log "  old  pi $(pi --version 2>/dev/null) (bstack needs >=$(dep_min pi))"
     missing=1
   fi
-  if _bstack_pi_bridge_present; then
-    log "  ok  bridge $BSTACK_PI_BRIDGE"
-  else
-    log "  missing  bridge $BSTACK_PI_BRIDGE (bercail bstack setup)"
-    missing=1
-  fi
-  if _bstack_pi_claude_ready; then
-    log "  ok  Claude auth (claude auth status --json)"
-  else
-    log "  --  Claude auth: no subscription login (claude auth login)"
+  if [[ $BSTACK_GPT_ONLY == 0 ]]; then
+    if _bstack_pi_bridge_present; then
+      log "  ok  bridge $BSTACK_PI_BRIDGE"
+    else
+      log "  missing  bridge $BSTACK_PI_BRIDGE (bercail bstack setup)"
+      missing=1
+    fi
+    if _bstack_pi_claude_ready; then
+      log "  ok  Claude auth (claude auth status --json)"
+    else
+      log "  --  Claude auth: no subscription login (claude auth login)"
+    fi
   fi
   for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts guard-ask.ts extensions/siblings.ts \
     extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json roles.json; do
@@ -719,9 +770,17 @@ doctor_bstack() {
     log "  guard  $warnings warning(s) and $refusals refusal(s) in the last 7 days; most often ($times): $top"
     log "        (jq . ${XDG_STATE_HOME:-$HOME/.local/state}/bercail/guard-warnings.jsonl)"
   fi
+  if [[ $BSTACK_GPT_ONLY == 1 && -z "$BSTACK_SOL" ]]; then
+    log "  missing  $BSTACK_PAIR_MISSING"
+    return 1
+  fi
   if [[ -f "$BSTACK_PI_DIR/models" ]] && [[ "$(_bstack_resolved_text)" != "$(<"$BSTACK_PI_DIR/models")" ]]; then
     log "  stale  bstack models (a login or model changed since the last deploy; bercail update)"
     missing=1
+  fi
+  if [[ $BSTACK_GPT_ONLY == 1 ]]; then
+    [[ $missing != 0 ]] || log "  ok  bstack (lead=$(_bstack_pi_model_id "$BSTACK_ASTRA"))"
+    return "$missing"
   fi
   for family in "${BSTACK_FAMILIES[@]}"; do
     if bstack_family_connected "$family"; then
@@ -749,7 +808,11 @@ doctor_bstack() {
 
 # Replace @pi_dir@ with bstack's Pi profile dir.
 _bstack_render() {
-  awk -v pi_dir="$BSTACK_PI_DIR" '{ gsub("@pi_dir@", pi_dir); print }' "$1" >"$2"
+  awk -v pi_dir="$BSTACK_PI_DIR" -v only="$BSTACK_GPT_ONLY" '
+    /^@gpt_only@$/ { skip = !only; next }
+    /^@mixed@$/ { skip = only; next }
+    /^@end@$/ { skip = 0; next }
+    !skip { gsub("@pi_dir@", pi_dir); print }' "$1" >"$2"
 }
 
 _bstack_ours() {
@@ -767,17 +830,39 @@ _bstack_remove_ours() {
 # limit of its own, as deploy would render it now.
 _bstack_resolved_text() {
   local spec
+  if [[ $BSTACK_GPT_ONLY == 1 ]]; then
+    printf 'gpt_only=true\ngpt=%s\njudge=%s\n' "$BSTACK_ASTRA" "$BSTACK_SOL"
+    return
+  fi
   for spec in claude fable gpt; do
     printf '%s=%s\n' "$spec" "$(bstack_resolve_model "$spec")"
   done
 }
 
+BSTACK_PAIR_MISSING='GPT-only needs gpt-6.3-astra and gpt-6.2-sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure'
+
+# Neither yesterday's Claude roles nor a partially published profile may run.
+_bstack_disable_pi() {
+  local work="$1"
+  printf 'gpt_only=true\n' >"$work/disabled" || return 1
+  printf '{}\n' >"$work/empty-roles" || return 1
+  printf '[]\n' >"$work/empty-command" || return 1
+  copy_file "$work/disabled" "$BSTACK_PI_DIR/models" || return 1
+  copy_file "$work/empty-roles" "$BSTACK_PI_DIR/roles.json" || return 1
+  copy_file "$work/empty-command" "$BSTACK_PI_DIR/lead.json" || return 1
+  copy_file "$work/empty-command" "$BSTACK_PI_DIR/review.json"
+}
+
 deploy_bstack() {
   local work result=0
-  bstack_warn_old_config
-  _bstack_install_pi || return 1
-  _bstack_pi_cache_bridge
-  work="$(mktemp -d)"
+  work="$(mktemp -d)" || return 1
+  if _bstack_gpt_only; then
+    _bstack_disable_pi "$work" || { rm -rf "$work"; return 1; }
+  else
+    bstack_warn_old_config
+  fi
+  _bstack_install_pi || { rm -rf "$work"; return 1; }
+  _bstack_gpt_only || _bstack_pi_cache_bridge
   if ! cp -R "$(install_src_dir)/bstack" "$work/src"; then
     warn "could not read bstack/ from $(install_src_dir)"
     rm -rf "$work"
@@ -786,8 +871,19 @@ deploy_bstack() {
   # Before the catalog is read, so the families see these models.
   _bstack_pi_models "$work" || true
   bstack_load_state reload
-  _bstack_deploy_pi "$work" || result=$?
-  _bstack_pi_bridge_compaction "$work" || true
+  if [[ $BSTACK_GPT_ONLY == 1 && -z "$BSTACK_SOL" ]]; then
+    warn "$BSTACK_PAIR_MISSING"
+    rm -rf "$work"
+    return 1
+  fi
+  if ! _bstack_deploy_pi "$work"; then
+    result=1
+    if [[ $BSTACK_GPT_ONLY == 1 ]] && ! _bstack_disable_pi "$work"; then
+      warn "could not clear all launch commands; GPT-only remains blocked until reconfigure succeeds"
+    fi
+    warn "could not deploy the bstack profile; fix the error above and run bercail reconfigure"
+  fi
+  [[ $BSTACK_GPT_ONLY == 1 ]] || _bstack_pi_bridge_compaction "$work" || true
   _bstack_pi_keys "$work" || true
   rm -rf "$work"
   return "$result"

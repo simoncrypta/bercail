@@ -1,10 +1,19 @@
 // review.ts's rules with no Pi installed: what the reviewer may read, and which
 // desk requests it takes.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import { decide, inside as isInside, take, toolPath } from "../bstack/pi/extensions/review.ts";
 
 let dir: string;
@@ -62,6 +71,138 @@ describe("the reviewer reads only the stack dir", () => {
     expect(isInside(stack, stack)).toBe(true);
     expect(isInside(stack, `${stack}-other`)).toBe(false);
   });
+});
+
+describe("review desk dispatch", () => {
+  const key = Symbol.for("bercail.fallback.pin");
+  const sol = "openai/gpt-6.2-sol";
+  const astra = "openai/gpt-6.3-astra";
+  const profile = () => join(dir, "pi");
+  function requestMode(gptOnly: boolean) {
+    const config = join(dir, ".config/bercail");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "config.toml"), `[bstack]\ngpt_only = ${gptOnly} # requested mode\n`);
+  }
+  function publish(pin: string | null, model: string | null) {
+    const argv = model ? ["pi", "--model", `${model}:high`, "-e", "review.ts"] : ["pi", "-e", "review.ts"];
+    writeFileSync(join(profile(), "review.json"), JSON.stringify(argv));
+    writeFileSync(
+      join(profile(), "models"),
+      pin ? `gpt_only=true\ngpt=${astra}#high\njudge=${pin}#high\n` : `claude=\nfable=\ngpt=${astra}\n`,
+    );
+  }
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, key);
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+  async function desk(pin: string | null, model: string | null) {
+    vi.stubEnv("HOME", dir);
+    mkdirSync(join(dir, "lib"));
+    for (const script of ["pi-log.sh", "toml.sh"]) {
+      copyFileSync(new URL(`../lib/${script}`, import.meta.url), join(dir, "lib", script));
+    }
+    mkdirSync(join(profile(), "extensions"), { recursive: true });
+    const file = join(profile(), "extensions/review.ts");
+    copyFileSync(new URL("../bstack/pi/extensions/review.ts", import.meta.url), file);
+    const review = (await import(file)).default;
+    publish(pin, model);
+    vi.useFakeTimers();
+    if (pin) Reflect.set(globalThis, key, pin);
+    let idle = false;
+    const handlers = new Map<string, (...args: any[]) => void>();
+    const sendUserMessage = vi.fn();
+    const ctx = {
+      cwd: stack,
+      hasUI: true,
+      model: { provider: "openai", id: (model ?? sol).split("/")[1]! },
+      sessionManager: { getSessionId: () => "session" },
+      isIdle: () => idle,
+      hasPendingMessages: () => false,
+    };
+    const identity = () => JSON.parse(readFileSync(join(stack, "desk/pi.json"), "utf8"));
+    review({ on: handlers.set.bind(handlers), sendUserMessage });
+    handlers.get("session_start")!({}, ctx);
+    const reviewer = identity();
+    expect(reviewer).toEqual({ pid: process.pid, session: "session", model: model ?? sol, pin });
+    return {
+      sendUserMessage,
+      queue(prompt: string) {
+        const out = join(stack, prompt === "summary" ? "summary.jsonl" : "pr-7/abc/pass.jsonl");
+        writeFileSync(join(stack, "desk/inbox/1.json"), JSON.stringify({ pid: process.pid, prompt, out, reviewer }));
+        vi.advanceTimersByTime(500);
+        expect(sendUserMessage).not.toHaveBeenCalled();
+        return out;
+      },
+      select(id: string) {
+        ctx.model.id = id;
+        handlers.get("model_select")!({ model: ctx.model }, ctx);
+        expect(identity()).toEqual({ ...reviewer, model: `openai/${id}` });
+      },
+      finish() {
+        idle = true;
+        vi.advanceTimersByTime(500);
+        idle = false;
+      },
+    };
+  }
+
+  test("the review desk publishes its actual selection and refuses requests for a previous selection", async () => {
+    const host = await desk(sol, sol);
+    const out = host.queue("pass");
+    host.select("gpt-6.3-astra");
+    host.finish();
+    expect(host.sendUserMessage).not.toHaveBeenCalled();
+    expect(readFileSync(out, "utf8")).toContain('"type":"agent_settled"');
+    host.select("gpt-6.2-sol");
+    host.queue("retry");
+    host.finish();
+    expect(host.sendUserMessage).toHaveBeenCalledWith("retry");
+  });
+
+  test.each([null, sol])("a disabled profile stops a queued request (pin: %s)", async (pin) => {
+    const host = await desk(pin, sol);
+    const out = host.queue("pass");
+    writeFileSync(join(profile(), "models"), "gpt_only=true\n");
+    host.finish();
+    expect(host.sendUserMessage).not.toHaveBeenCalled();
+    expect(readFileSync(out, "utf8")).toContain('"type":"agent_settled"');
+  });
+
+  for (const prompt of ["pass", "summary"]) {
+    test(`queued ${prompt} stops when GPT-only is requested but invalidation left both mixed files intact`, async () => {
+      requestMode(false);
+      const host = await desk(null, astra);
+      const out = host.queue(prompt);
+      requestMode(true);
+      host.finish();
+      expect(host.sendUserMessage).not.toHaveBeenCalled();
+      expect(readFileSync(out, "utf8")).toContain('"type":"agent_settled"');
+    });
+    test.each([
+      ["mixed to GPT-only", null, sol, sol, sol],
+      ["GPT-only to mixed", sol, sol, null, sol],
+      ["new mixed reviewer", null, astra, null, sol],
+    ] as const)(`queued ${prompt} refuses a changed profile: %s`, async (_, pin, model, nextPin, nextModel) => {
+      const host = await desk(pin, model);
+      const out = host.queue(prompt);
+      publish(nextPin, nextModel);
+      host.finish();
+      expect(host.sendUserMessage).not.toHaveBeenCalled();
+      expect(readFileSync(out, "utf8")).toContain('"type":"agent_settled"');
+    });
+    test.each([
+      ["mixed", null, astra],
+      ["Pi default", null, null],
+      ["GPT-only", sol, sol],
+    ] as const)(`queued ${prompt} accepts a stable profile: %s`, async (_, pin, model) => {
+      if (model) requestMode(pin !== null);
+      const host = await desk(pin, model);
+      host.queue(prompt);
+      host.finish();
+      expect(host.sendUserMessage).toHaveBeenCalledExactlyOnceWith(prompt);
+    });
+  }
 });
 
 describe("the desk takes live, well-formed requests in order", () => {

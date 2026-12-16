@@ -32,6 +32,8 @@ beforeEach(() => {
   writeFileSync(ROLES, JSON.stringify({ "bstack-builder": BUILDER, "bstack-judge": ["pi"] }));
 });
 afterEach(() => {
+  rmSync(`${process.env.HOME}/.config/bercail/config.toml`, { force: true });
+  rmSync(`${process.env.HOME}/.local/share/bercail/pi/models`, { force: true });
   vi.unstubAllEnvs();
 });
 
@@ -112,6 +114,26 @@ it.effect("runs the role's argv with the caller's space and issue labels, and th
       },
       { command: "hc-stand-in", args: ["get", "t658", "--json"] },
     ]);
+  }),
+);
+
+it.effect("GPT-only blocks mixed and incomplete roles before hc, then accepts a published Astra builder", () =>
+  Effect.gen(function* () {
+    const config = `${process.env.HOME}/.config/bercail`;
+    const models = `${process.env.HOME}/.local/share/bercail/pi/models`;
+    mkdirSync(config, { recursive: true });
+    writeFileSync(`${config}/config.toml`, "[bstack]\ngpt_only = true\n");
+    const launch = () => sibling("bstack-builder", "--name", "b", "Build it.");
+    writeFileSync(models, "claude=claude-bridge/claude-opus-5\n");
+    expect((yield* launch()).ok).toBe(false);
+    const astra = "openai/gpt-6.3-astra:high";
+    writeFileSync(ROLES, JSON.stringify({ "bstack-builder": [...BUILDER.slice(0, -1), astra] }));
+    writeFileSync(models, "gpt_only=true\n");
+    expect((yield* launch()).ok).toBe(false);
+    expect(calls).toEqual([]);
+    writeFileSync(models, "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n");
+    expect((yield* launch()).ok).toBe(true);
+    expect(calls[1]?.args).toContain(astra);
   }),
 );
 

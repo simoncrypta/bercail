@@ -268,15 +268,21 @@ macOS:
 bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   bercail bstack setup   install Pi and the Claude bridge (models are picked for you)
   bercail bstack status  what is logged in, each model (auto or pinned), each role
-  Roles: lead (the bstack agent) and build (bstack-builder) on Claude Opus; judge
+  Mixed roles: lead (the bstack agent) and build (bstack-builder) on Claude Opus; judge
   (bstack-judge) and review-pr's reviewer on GPT Astra, which review while the
   lead decides; background Shep on GPT. Through 2027-01-08 the lead trial runs
   some low-stakes desks' leads on GPT, and low-stakes jobs build on GPT
   (bstack-builder-gpt), judged on Fable (bstack-judge-fable). In Pi: /validate,
   /handoff, /bstack-setup, /how, /why, /unslop, /autopilot (a PR to green;
-  pushes, never merges), /pr-review (bercail review-pr's read-only decisions
-  pass), /statechart.
-  Settings: [bstack] in config.toml. statechart = true installs tla-ts (npm),
+  pushes, never merges), /pr-review (manual prompt on the current model in
+  mixed mode), /statechart. For a Sol pass in GPT-only mode, use review-pr <url>.
+  Settings: [bstack] in config.toml. gpt_only = true overrides pins and roles:
+  GPT-6.3 Astra works, GPT-6.2 Sol reviews. Both required, no Claude fallback.
+  This governs bercail routing, not Pi's picker, RPC or direct summaries.
+  Stay on the assigned model and do not use /bug in GPT-only sessions.
+  Run bercail reconfigure, then start fresh desks. The defaults use both plans.
+  In an old review desk, let the turn finish, /quit Pi and reopen the stack.
+  statechart = true installs tla-ts (npm),
   Lean 4 (mise) and the statechart skill: TLA+ models of stateful changes,
   checked with tla-ts, proved in Lean, and replayed on the real code.
   Pi >=1.5.1 with pi-claude-bridge@0.13.3. Claude uses claude auth login; GPT

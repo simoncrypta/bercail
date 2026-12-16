@@ -2,6 +2,36 @@
 
 bstack is opinions in files. Change the ones that don't fit.
 
+## GPT-only desks
+
+A handoff's `--model` changes one lead. To exclude Claude from bercail's
+routing, set `gpt_only = true` under `[bstack]`, run `bercail reconfigure`,
+then check `bercail bstack status` and `bercail doctor`. Start fresh desks:
+running sessions still have their old instructions and extensions.
+
+This overrides the pins, role choices and lead trial below. One signed-in
+provider (`openai`, then `openai-codex`) must list both `gpt-6.3-astra` for
+work and `gpt-6.2-sol` for `bstack-judge` and `review-pr`. Launchers refuse
+an old mixed profile or an incomplete GPT-only install, even if reconfigure
+could not replace the old files. Check `/login` in Pi, `pi --offline --list-models`
+and the reported install error, then reconfigure again.
+
+`bercail sibling` starts the builder on Astra and the independent judge on
+Sol through `hc`. A limit pauses the same model. If Sol is unavailable,
+review stays blocked. `bercail desk model` can change thinking effort but
+not the assigned model. `/reload` keeps the running desk's pin. An old
+[review desk](../review.md) must match the published model and pin before
+bercail sends it another pass or summary.
+
+**This is not a Pi session-wide lock.** Pi's model picker, model cycling and
+RPC can change the selection outside bercail. Even an export-only `/bug`
+report can send conversation content directly to the selected model for a
+summary. Do not switch off-role or use `/bug` in a GPT-only session. If the
+selection changed, quit Pi and start a fresh desk.
+
+To restore the normal routing below, set `gpt_only = false`, reconfigure
+and start fresh sessions.
+
 ## Models and roles
 
 Everything lives under `[bstack]` in `~/.config/bercail/config.toml`:
