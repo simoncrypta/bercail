@@ -108,6 +108,8 @@ bercail sibling bstack-builder --name <issue>-build --cwd <worktree> "<brief>"
   `bercail.role`, your desk's space, issue and title as its labels, and your
   brief as its first message, with a last line telling it to report to you with
   `hc send`. A role this machine does not have fails and names the ones it has.
+- A judge on your own model starts on another model instead, and says which;
+  with none set up, it starts nothing: report review blocked.
 - Names are unique among live terminals, 1-32 of `a-z 0-9 - _`. For another round
   use a new name (`<issue>-build-2`), or `hc rm` the old terminal first.
 - Each sibling holds 250 MB or more. Once you have read its final result, end

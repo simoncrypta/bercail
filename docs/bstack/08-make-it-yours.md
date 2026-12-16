@@ -89,7 +89,9 @@ profile data and lists the providers found dead in the last day. See
   (`pi/instructions.md`), its prompt templates (`/validate`, `/handoff`, ...), and
   bercail's skills.
 - **The roles** in `pi/roles.json`: the argv `hc` runs for each, with no shell,
-  each with its own model and brief.
+  each with its own model and brief. `bstack-judge-sol` and `bstack-judge-claude`
+  stand in for a judge on the lead's own model
+  ([how](../bstack.md#roles-and-models)).
 - **A guard** that blocks force-push, `--no-verify`, and `gh pr merge` for every
   role, and autopilot's push to `main` or `master`. Other commits, pushes, and
   tags follow the repo's trusted [git policy](../config.md#git-policy-per-repo):

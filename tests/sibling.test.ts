@@ -28,6 +28,8 @@ beforeEach(() => {
   states = [working];
   vi.stubEnv("HC_BIN", "hc-stand-in");
   vi.stubEnv("HC_TERMINAL_ID", "t657");
+  // The Pi running these tests sets its own model in its shell.
+  vi.stubEnv("PI_MODEL", "");
   mkdirSync(`${process.env.HOME}/.local/share/bercail/pi`, { recursive: true });
   writeFileSync(ROLES, JSON.stringify({ "bstack-builder": BUILDER, "bstack-judge": ["pi"] }));
 });
@@ -134,6 +136,84 @@ it.effect("GPT-only blocks mixed and incomplete roles before hc, then accepts a 
     writeFileSync(models, "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n");
     expect((yield* launch()).ok).toBe(true);
     expect(calls[1]?.args).toContain(astra);
+  }),
+);
+
+// A role's argv as bercail update writes it, on MODEL.
+const on = (role: string, model: string) => ["env", `BERCAIL_ROLE=${role}`, "pi", "--model", model];
+const ASTRA = on("judge", "openai/gpt-6.3-astra:high");
+const SOL = on("judge", "openai/gpt-6.2-sol:high");
+const OPUS = on("judge", "claude-bridge/claude-opus-5-5:high");
+// The argv hc was asked to run, between -- and the brief.
+const ran = () => calls[1]?.args.slice(calls[1].args.indexOf("--") + 1, -1);
+
+it.effect("an Astra lead's judge on Astra, under default routing, runs on Sol, whatever the provider and effort", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.space": "s1" });
+    vi.stubEnv("PI_MODEL", "gpt-6.3-astra");
+    const astra = on("judge", "openai-codex/gpt-6.3-astra:high");
+    writeFileSync(
+      ROLES,
+      JSON.stringify({ "bstack-judge": astra, "bstack-judge-sol": SOL, "bstack-judge-claude": OPUS }),
+    );
+    const result = yield* sibling("bstack-judge", "--name", "j", "Review it.");
+    expect(result).toEqual({
+      ok: true,
+      stdout: [STARTED],
+      stderr: [
+        "bercail sibling: bstack-judge runs on gpt-6.3-astra, your own model; starting it on openai/gpt-6.2-sol:high",
+      ],
+    });
+    expect(ran()).toEqual(SOL);
+    expect(calls[1]?.args).toContain("bercail.role=bstack-judge");
+  }),
+);
+
+it.effect("a lead on Sol, the judge's pin, gets its judge on Claude", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.space": "s1" });
+    vi.stubEnv("PI_MODEL", "gpt-6.2-sol");
+    writeFileSync(ROLES, JSON.stringify({ "bstack-judge": SOL, "bstack-judge-sol": SOL, "bstack-judge-claude": OPUS }));
+    expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).ok).toBe(true);
+    expect(ran()).toEqual(OPUS);
+  }),
+);
+
+it.effect("a judge on the lead's model with no stand-in on another model starts nothing", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.space": "s1" });
+    vi.stubEnv("PI_MODEL", "gpt-6.2-sol");
+    // A stand-in on the lead's model, or on none (Pi's default), is no stand-in.
+    writeFileSync(
+      ROLES,
+      JSON.stringify({
+        "bstack-judge": SOL,
+        "bstack-judge-sol": SOL,
+        "bstack-judge-claude": ["env", "BERCAIL_ROLE=judge", "pi"],
+      }),
+    );
+    expect(yield* sibling("bstack-judge", "--name", "j", "Review it.")).toEqual({
+      ok: false,
+      stdout: [],
+      stderr: [
+        "bercail sibling: bstack-judge runs on gpt-6.2-sol, your own model, and no judge on another model is set up; report review blocked",
+      ],
+    });
+    expect(calls).toEqual([]);
+  }),
+);
+
+it.effect("a judge on another model than the lead's, and a builder on the lead's, run as written", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.space": "s1" });
+    vi.stubEnv("PI_MODEL", "claude-opus-5-5");
+    const builder = on("builder", "claude-bridge/claude-opus-5-5:high");
+    writeFileSync(ROLES, JSON.stringify({ "bstack-judge": ASTRA, "bstack-judge-sol": SOL, "bstack-builder": builder }));
+    expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).stderr).toEqual([]);
+    expect(ran()).toEqual(ASTRA);
+    calls = [];
+    expect((yield* sibling("bstack-builder", "--name", "b", "Build it.")).stderr).toEqual([]);
+    expect(ran()).toEqual(builder);
   }),
 );
 

@@ -21,6 +21,18 @@ const COPIED = ["bercail.space", "bercail.issue", "bercail.issue_title"];
 // A role's argv in roles.json: its program, then its words.
 const Argv = Schema.NonEmptyArray(Schema.String);
 
+// The judges bercail update writes for a judge on the desk lead's own model, in
+// the order one is taken: Sol, then Claude where Claude is allowed.
+const STAND_INS = ["bstack-judge-sol", "bstack-judge-claude"];
+
+// The model an argv runs, without its provider or effort: Astra on openai and
+// on openai-codex, at any effort, is one model. Empty: Pi's default model.
+const modelOf = (argv: ReadonlyArray<string>) => {
+  const index = argv.indexOf("--model");
+  const model = index >= 0 ? (argv[index + 1] ?? "") : "";
+  return model.slice(model.lastIndexOf("/") + 1).split(":", 1)[0] ?? "";
+};
+
 // hc's own words when it said any, on one line.
 const hcError = (error: { readonly message: string; readonly stderr?: string | undefined }) =>
   new SiblingError({ message: (error.stderr?.trim() || error.message).split("\n").join(" ") });
@@ -49,7 +61,7 @@ export const siblingCommand = Command.make(
         Effect.mapError(() => new SiblingError({ message: `cannot read ${file}; run bercail update` })),
       );
       const known = isJsonObject(roles) ? Object.keys(roles).join(", ") : "";
-      const argv: ReadonlyArray<string> = yield* Schema.decodeUnknownEffect(Argv)(at(roles, role)).pipe(
+      let argv: ReadonlyArray<string> = yield* Schema.decodeUnknownEffect(Argv)(at(roles, role)).pipe(
         Effect.mapError(() => new SiblingError({ message: `no bstack role ${role} in ${file} (it has: ${known})` })),
       );
       // As in pi_profile_ready, the old argv can outlive a failed deploy.
@@ -68,6 +80,30 @@ export const siblingCommand = Command.make(
         if (!ready) {
           return yield* new SiblingError({ message: "GPT-only profile is not ready; run bercail reconfigure" });
         }
+      }
+      // No model judges its own work. The lead's model is not always the profile's:
+      // a desk started before gpt_only changed keeps its own.
+      const lead = yield* variable("PI_MODEL");
+      const own = modelOf(argv);
+      if (lead && argv.includes("BERCAIL_ROLE=judge") && own === modelOf(["--model", lead])) {
+        const standIn = STAND_INS.flatMap((name) => {
+          const other = Schema.decodeUnknownOption(Argv)(at(roles, name));
+          if (Option.isNone(other)) {
+            return [];
+          }
+          // One with no --model would run Pi's default model, which can be the lead's.
+          const model = modelOf(other.value);
+          return model && model !== own ? [other.value] : [];
+        })[0];
+        if (standIn === undefined) {
+          return yield* new SiblingError({
+            message: `${role} runs on ${own}, your own model, and no judge on another model is set up; report review blocked`,
+          });
+        }
+        argv = standIn;
+        yield* Console.error(
+          `bercail sibling: ${role} runs on ${own}, your own model; starting it on ${standIn[standIn.indexOf("--model") + 1]}`,
+        );
       }
       const hc = yield* bin("hc");
       const self = yield* parseJson(yield* run(hc, ["get", caller, "--json"], undefined, 30_000));

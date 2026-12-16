@@ -482,6 +482,9 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   role_is bstack-builder-fable builder claude-bridge/claude-fable-5-2:high bstack-builder
   role_is bstack-builder-gpt builder openai/gpt-6.3-astra:high bstack-builder
   role_is bstack-judge-fable judge claude-bridge/claude-fable-5-2:high bstack-judge
+  # The judges bercail sibling takes for a judge on the lead's own model: Sol, then Claude.
+  role_is bstack-judge-sol judge openai/gpt-6.1-sol:high bstack-judge
+  role_is bstack-judge-claude judge claude-bridge/claude-opus-5-5:high bstack-judge
   [[ ! -e "$(PI_TEMPLATES)" ]] || fail "deploy writes no herdr-core template: $(ls "$(PI_TEMPLATES)")"
 
   assert_eq 'mine' "$(jq -r .defaultModel "$HOME/.pi/agent/settings.json")" "unrelated settings preserved"
@@ -497,9 +500,11 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   role_is bstack-judge judge claude-bridge/claude-fable-5-2:high bstack-judge
   jq -e '.[0:3] == ["pi", "--model", "claude-bridge/claude-fable-5-2:high"]' "$p/review.json" >/dev/null \
     || fail "review-pr's reviewer follows the judge: $(cat "$p/review.json")"
+  # No GPT login: no Sol stand-in on Pi's default model.
+  no_role bstack-judge-sol
   FAKE_PI_READY="openai" deploy_bstack >/dev/null 2>&1
-  # No Fable model: no trial role on Pi's default model.
-  no_role bstack-builder-fable bstack-judge-fable
+  # No Fable or Claude model: no trial role or Claude stand-in on Pi's default model.
+  no_role bstack-builder-fable bstack-judge-fable bstack-judge-claude
   unset FAKE_PI_READY
 }
 
@@ -808,7 +813,7 @@ EOF
   role_is bstack-builder builder "$lead" bstack-builder
   role_is bstack-autopilot autopilot "$lead" bstack-autopilot
   role_is bstack-judge judge "$judge" bstack-judge
-  no_role bstack-builder-fable bstack-judge-fable bstack-builder-gpt
+  no_role bstack-builder-fable bstack-judge-fable bstack-builder-gpt bstack-judge-sol bstack-judge-claude
   jq -es --arg guard "$p/extensions/guard.ts" --arg lead "$lead" '
     .[0][1:3] == ["--model",$lead] and ([.[0], .[1][]] | all(index(["-e",$guard]) != null and all(contains("claude") | not)))' \
     "$p/lead.json" "$p/roles.json" >/dev/null
@@ -1007,7 +1012,7 @@ gpt_only = true'
     if grep -q '^ANTHROPIC_' "$FAKE_PI_LAUNCH_LOG.env"; then fail "Anthropic env leaked from $1"; fi
   }
   mapfile -t names < <(jq -r 'keys[]' "$p/roles.json")
-  ((${#names[@]} == 6)) || fail "roles: ${names[*]}"
+  ((${#names[@]} == 8)) || fail "roles: ${names[*]}"
   for name in "${names[@]}"; do
     mapfile -t argv < <(jq -r --arg n "$name" '.[$n][]' "$p/roles.json")
     launched "$name" "${argv[@]}"
