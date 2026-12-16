@@ -4,8 +4,9 @@
 # `vitest` for the TypeScript tests (vp test). tests/run.sh runs them; CI asks
 # first, to skip the setup of a shard with nothing to run.
 #   --affected BASE  only what the change since BASE needs (affected, below)
-#   --shard I/N      only the .bats files of shard I of N: longest first by
-#                    tests/weights.tsv, each to the shard with the least so far
+#   --shard I/N      only the files of shard I of N, the .bats files and, in
+#                    place of vitest, the tests/*.test.ts files: longest first
+#                    by tests/weights.tsv, each to the shard with the least so far
 #   --vitest         only vitest
 # The same tree gives every shard the same split, so each file runs in exactly
 # one of them. A file missing from weights.tsv counts as the mean; a stale
@@ -71,6 +72,21 @@ affected() {
   } | sort -u
 }
 
+# The items on stdin, with vitest as the files vp test runs (vite.config.ts's
+# include), for shard.
+vitest_files() {
+  local item specs
+  shopt -s nullglob
+  specs=(tests/*.test.ts)
+  while IFS= read -r item; do
+    if [[ "$item" == vitest ]]; then
+      ((${#specs[@]} == 0)) || printf '%s\n' "${specs[@]}"
+    else
+      printf '%s\n' "$item"
+    fi
+  done
+}
+
 # Shard I of N of the items on stdin, longest first: bats starts the files in
 # that order, so a long test does not start last.
 shard() {
@@ -79,7 +95,13 @@ shard() {
       while ((getline line <"tests/weights.tsv") > 0)
         if (line !~ /^#/ && split(line, f, "\t") == 2) { w[f[1]] = f[2]; sum += f[2]; known++ }
     }
-    { print ($0 in w ? w[$0] : (known ? sum / known : 1)), $0 }' |
+    {
+      t = $0 in w ? w[$0] : (known ? sum / known : 1)
+      # tests/run.sh runs two bats jobs a core but one Vitest worker, and the
+      # Vitest files are CPU-bound: a second of one takes a shard twice as long.
+      if ($0 ~ /\.test\.ts$/) t *= 2
+      print t, $0
+    }' |
     sort -t$'\t' -k1,1gr -k2,2 |
     awk -F'\t' -v i="$i" -v n="$n" '{
       best = 1
@@ -101,12 +123,12 @@ done
 if [[ -n "$part" ]]; then
   [[ "$part" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) ||
     { printf 'tests/plan.sh: --shard takes I/N with 1 <= I <= N, not %s\n' "$part" >&2; exit 2; }
-  [[ -z "$only" ]] || { printf 'tests/plan.sh: --shard picks .bats files and --vitest none; give one\n' >&2; exit 2; }
-  only=bats i="${BASH_REMATCH[1]}" n="${BASH_REMATCH[2]}"
+  [[ -z "$only" ]] || { printf 'tests/plan.sh: --shard deals files and --vitest lists vitest; give one\n' >&2; exit 2; }
+  only=shard i="${BASH_REMATCH[1]}" n="${BASH_REMATCH[2]}"
 fi
 if [[ -n "$base" ]]; then affected "$base"; else all_items; fi |
   case "$only" in
-    bats) { grep -v '^vitest$' || true; } | shard "$i" "$n" ;;
+    shard) vitest_files | shard "$i" "$n" ;;
     vitest) grep -x vitest || true ;;
     *) cat ;;
   esac

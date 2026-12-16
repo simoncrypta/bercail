@@ -15,7 +15,6 @@ printf '%s\n' "$*" >>"$BATS_TEST_TMPDIR/plan.log"
 case "${1:-}" in
   '') printf '%s\n' tests/a.bats tests/b.bats vitest ;;
   --affected) cat "$BATS_TEST_TMPDIR/affected" ;;
-  --vitest) printf 'vitest\n' ;;
   --shard) printf 'tests/b.bats\n' ;;
 esac
 EOF
@@ -43,23 +42,16 @@ adapt() {
   grep -Fxq 'statechart=1' "$GITHUB_OUTPUT"
 }
 
-@test "a branch whose change needs part of the suite and vitest asks for the Windows job too" {
+@test "a branch whose change needs part of the suite and vitest runs nothing in check, and the whole suite in the shards" {
   printf '%s\n' tests/a.bats vitest >"$BATS_TEST_TMPDIR/affected"
   adapt push refs/heads/feature --check
-  [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--affected origin/master\nrun=1\nbats=1\nvitest=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ "$(cat "$GITHUB_OUTPUT")" == $'full=1\nvitest=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
 }
 
 @test "a PR plans against its base branch" {
   BASE_REF=release adapt pull_request refs/pull/7/merge --check
   [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--affected origin/release\nrun=1\nbats=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
-}
-
-@test "a branch whose change needs everything runs vitest in check and the bats in the shards" {
-  printf '%s\n' tests/a.bats tests/b.bats vitest >"$BATS_TEST_TMPDIR/affected"
-  adapt push refs/heads/feature --check
-  [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--vitest\nrun=1\nvitest=1\nfull=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
-  [[ "$output" == *"the shards run the .bats files"* ]] || fail "$output"
 }
 
 @test "a land candidate, master, a tag, the nightly and a manual run test everything, whatever the change" {
@@ -68,7 +60,7 @@ adapt() {
     : >"$GITHUB_OUTPUT"
     : >"$BATS_TEST_TMPDIR/plan.log"
     adapt "${event%%:*}" "${event#*:}" --check
-    [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--vitest\nrun=1\nvitest=1\nfull=1' ]] || fail "$event: $(cat "$GITHUB_OUTPUT")"
+    [[ "$(cat "$GITHUB_OUTPUT")" == $'full=1\nvitest=1' ]] || fail "$event: $(cat "$GITHUB_OUTPUT")"
     if grep -q -- --affected "$BATS_TEST_TMPDIR/plan.log"; then fail "$event planned against a base"; fi
   done
 }

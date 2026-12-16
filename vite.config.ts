@@ -104,7 +104,8 @@ export default defineConfig({
   },
   // The TypeScript unit tests. The shell tests and the live proofs are bats (tests/run.sh).
   test: {
-    include: ["tests/**/*.test.ts"],
+    // Flat: tests/plan.sh deals these files to CI's shards by the same glob.
+    include: ["tests/*.test.ts"],
     setupFiles: ["tests/setup.ts"],
     // A guard against a hung test, not a speed check: tests that start the
     // question CLI a dozen times take over 5 seconds on a busy 4-core runner.
