@@ -18,6 +18,7 @@ type Change = {
   status?: string;
   current?: boolean;
   readyForReview?: boolean;
+  autoMerge?: { enabled?: boolean } | null;
   mergeability?: { head_sha?: string; mergeable?: boolean; gates?: Gate[] } | null;
 };
 type TrailGate = { state: "ready" | "pending" | "failed" | "moved"; text: string };
@@ -32,20 +33,25 @@ function trailGate(show: { changes?: Change[] }, head: string): TrailGate {
   const name = `${change.repository}/${change.number}`;
   if (change.status === "merged" || change.status === "closed")
     return { state: "failed", text: `${name} is already ${change.status}` };
+  // From entire 0.14.1: a change with auto-merge on merges by itself, so nobody runs trail merge.
+  const auto = change.autoMerge?.enabled === true ? "; auto-merge is on, so Entire merges it" : "";
+  const pass = auto && `${auto} once every blocking gate passes`;
   const m = change.mergeability;
   // Null is unknown, never mergeable (entire agent-help trail show).
-  if (!m?.head_sha) return { state: "pending", text: `${name} has no gate state yet` };
+  if (!m?.head_sha) return { state: "pending", text: `${name} has no gate state yet${pass}` };
   if (!m.head_sha.startsWith(head)) return { state: "moved", text: `${name} is at ${m.head_sha}, not ${head}` };
   const gates = (m.gates ?? []).filter((g) => g.blocking);
   // From entire 0.13.5: nobody is asked to approve a draft until entire trail ready.
   const draft = change.readyForReview === false ? "; a draft, so approvals wait on entire trail ready" : "";
   const failed = gates.filter((g) => g.status === "failed" || g.outcome === "failed").map((g) => g.gate_key);
-  if (failed.length) return { state: "failed", text: `${name} at ${m.head_sha}: ${failed.join(", ")} failed${draft}` };
-  if (m.mergeable === true) return { state: "ready", text: `${name} at ${m.head_sha}: every blocking gate passed` };
+  if (failed.length)
+    return { state: "failed", text: `${name} at ${m.head_sha}: ${failed.join(", ")} failed${draft}${pass}` };
+  if (m.mergeable === true)
+    return { state: "ready", text: `${name} at ${m.head_sha}: every blocking gate passed${auto}` };
   const waiting = gates.filter((g) => g.status !== "passed" && g.status !== "skipped").map((g) => g.gate_key);
   return {
     state: "pending",
-    text: `${name} at ${m.head_sha}: waiting on ${waiting.join(", ") || "mergeability"}${draft}`,
+    text: `${name} at ${m.head_sha}: waiting on ${waiting.join(", ") || "mergeability"}${draft}${pass}`,
   };
 }
 
@@ -139,9 +145,7 @@ export default function (pi: ExtensionAPI) {
             head,
           );
           if (gate.state === "ready")
-            return text(
-              `ready: ${gate.text}. Report it on the issue and stop; Shep runs the follow-up, such as the merge.`,
-            );
+            return text(`ready: ${gate.text}. Report it on the issue and stop; Shep runs the follow-up.`);
           if (gate.state !== "pending")
             throw new Error(`${gate.state}: ${gate.text}. Report it on the issue and stop.`);
           if (Date.now() + POLL_MS > end)

@@ -212,6 +212,19 @@ On top of the repo's policy, for every role:
   `--force`, which skips the gates, or with a flag before `merge` that bercail
   does not know. Every other role is blocked: the lead, its siblings,
   autopilot, headless runs, and background Shep.
+- **Auto-merge** (entire 0.14.1): only you switch it on. With it on, Entire
+  merges the change once its blocking gates pass, so the guard blocks `trail
+  auto-merge` and `trail create|link --auto-merge` for every role, as it
+  blocks a merge. Only `trail auto-merge [<trail>] --off`, in literal words
+  with only the flags it takes, is a trail write. A repository's admins can
+  switch it on for each new change by default, and `trail create` and `link`
+  then say so with the command that switches it off: a desk or Shep that did
+  not get the ask runs it at once, checks in `entire trail show <trail>
+  --json` that the change's `autoMerge.enabled` is false, and tells you. That is recovery, not a
+  safeguard: a merge already under way goes ahead, and an entire older than
+  0.14.1 prints nothing. bercail writes no `--no-auto-merge` while its
+  minimum entire is older than 0.14.1. Shep's queue and trail wait add `auto-merge is on` to the
+  change's gates.
 - **A new repository or grant:** `entire repo create <name> --project <project>
   --visibility public|private [--json]` and `entire repo grant add
   et/<project>/<repo> <provider>:<handle> --role reader|writer|admin [--json]`
@@ -231,6 +244,8 @@ On top of the repo's policy, for every role:
   amend, reset or delete (`session attach --force`, `checkpoint delete`).
 - **A flag bercail does not know** may take the next word as its value, the way
   cobra reads it, so `entire --json 3 trail merge` merges trail 3.
+  `--repo` is one of entire's own value flags and can itself be another
+  flag's value, so the guard reads entire's words with it in place.
   The guard decides both readings and takes the stricter.
 - **Brain and Graph**, as `entire brain|graph` or as `entire-brain|entire-graph`:
   - Reads (`brief`, `recall`, `query`, `status`, `inspect`, Graph's queries,
