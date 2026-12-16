@@ -82,6 +82,29 @@ const routine = (name: string, ...lines: ReadonlyArray<string>) => `[routine.${n
 const hourly = 'every = "1h"';
 const deps = 'run = "deps"';
 const issues = 'run = "issues"';
+const night = 'run = "night"';
+const budgetModes =
+  routine("defaults", night, hourly) +
+  routine("blocking", night, hourly, 'review_budget_mode = "blocking"') +
+  routine("advisory", night, hourly, 'review_budget_mode = "advisory"') +
+  routine("unknown", night, hourly, 'review_budget_mode = "off"') +
+  routine("no", night, hourly, "review_budget_mode = false") +
+  routine("issues", issues, hourly, 'review_budget_mode = "advisory"') +
+  routine("command", 'command = ["x"]', hourly, 'review_budget_mode = "blocking"');
+
+it("only night reads review_budget_mode, defaulting to blocking only when omitted", () => {
+  const invalid = "review_budget_mode must be blocking or advisory, not ";
+  const misplaced = 'review_budget_mode is read only with run = "night"';
+  expect(entries(budgetModes).map(({ review_budget_mode, errors }) => [review_budget_mode, errors])).toEqual([
+    ["blocking", []],
+    ["blocking", []],
+    ["advisory", []],
+    ["off", [`${invalid}off`]],
+    [null, [`${invalid}null`]],
+    [undefined, [misplaced]],
+    [undefined, [misplaced]],
+  ]);
+});
 
 // One row per kind of entry routine_entries' jq program tells apart.
 const PARITY: ReadonlyArray<readonly [string, string]> = [
@@ -155,6 +178,7 @@ const PARITY: ReadonlyArray<readonly [string, string]> = [
       routine("issues", issues, hourly, 'hours = "all"') +
       routine("command", 'command = ["x"]', hourly, 'hours = "all"'),
   ],
+  ["night: review_budget_mode defaults, valid and invalid values, and other routines", budgetModes],
   [
     "the issues keys on another routine, named in jq's order whatever the file's",
     routine("built-in", deps, hourly, 'source_command = ["x"]', 'source = "command"', 'label = "x"', 'repo = "x"') +

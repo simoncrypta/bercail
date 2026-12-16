@@ -85,13 +85,13 @@ ready_slots() {
   done
 }
 
-# Load while more than the repo's review_budget waits on review.
+# Night can treat an overage as advisory. An unreadable queue still fails the run.
 ready_queue() {
   local queue over
   queue="$(shep_queue --repo "$main" --json 2>/dev/null)" && jq -e '.repo | type == "object"' <<<"$queue" >/dev/null 2>&1 \
     || _source_failed "the review queue of $main could not be read (bercail shep queue --repo $main --json)"
   over="$(jq -r '.repo | select(.over) | "\(.lines) lines wait on review in \(.path), over its budget of \(.budget)"' <<<"$queue")"
-  [[ -z "$over" ]] || _load "$over"
+  [[ -z "$over" || "${1:-blocking}" == advisory ]] || _load "$over"
 }
 
 # The ids of ISSUES (a JSON array of {id}) with a handoff record in this repo,

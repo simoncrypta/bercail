@@ -53,7 +53,7 @@ routine_builtins() {
 # Each [routine.<name>] in config.toml, a JSON line each in file order:
 # {name, run, command, at, every, errors}. errors says what is wrong, in words.
 # run = "issues" adds {repo, label, source, source_command}, with their defaults;
-# run = "night" adds {repo, hours}.
+# run = "night" adds {repo, hours, review_budget_mode}.
 # The compiled bercail reads them the same way (src/routines.ts): a change here
 # goes there too, with its row in tests/routines.test.ts.
 routine_entries() {
@@ -66,6 +66,7 @@ routine_entries() {
         ({}; .[$r.section[1]][$r.key] = ($r.value // $r.raw))
     | to_entries[]
     | .key as $name | .value as $v
+    | ($v | given("review_budget_mode"; "blocking")) as $budget_mode
     | [ if ($name | test("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$") | not) then "a name is letters, digits, - and _, at most 64 of them"
         else
           (if $v | has("run") and has("command") then "run and command are both set"
@@ -82,11 +83,15 @@ routine_entries() {
            elif $v | has("repo") then "repo is read only with run = \"issues\" or \"night\""
            else empty end),
           (if $v.run == "night" then
-             if $v | has("hours") and ($v.hours | type != "string"
+             (if $v | has("hours") and ($v.hours | type != "string"
                  or ((. == "all" or (test("^([01][0-9]|2[0-3])-([01][0-9]|2[0-3])$") and .[0:2] != .[3:5])) | not))
-             then "hours must be all or two different hours, like 22-08, not \($v.hours)" else empty end
-           elif $v | has("hours") then "hours is read only with run = \"night\""
-           else empty end),
+              then "hours must be all or two different hours, like 22-08, not \($v.hours)" else empty end),
+             (if $budget_mode | IN("blocking", "advisory") | not
+              then "review_budget_mode must be blocking or advisory, not \($budget_mode)" else empty end)
+           else
+             ("hours", "review_budget_mode") as $k
+             | select($v | has($k)) | "\($k) is read only with run = \"night\""
+           end),
           (if $v.run == "issues" then
              (if $v | has("label") and ($v.label | type != "string" or . == "")
               then "label must be a label, like \"routine\"" else empty end),
@@ -116,7 +121,8 @@ routine_entries() {
       + if $v.run == "issues" then
           $v | {repo: given("repo"; "~/Work/bercail"), label: given("label"; "routine"), source: given("source"; "beads"),
                 source_command}
-        elif $v.run == "night" then $v | {repo: given("repo"; "~/Work/bercail"), hours: given("hours"; "22-08")}
+        elif $v.run == "night" then
+          $v | {repo: given("repo"; "~/Work/bercail"), hours: given("hours"; "22-08"), review_budget_mode: $budget_mode}
         else {} end'
 }
 

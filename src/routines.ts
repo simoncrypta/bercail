@@ -21,10 +21,12 @@ export interface RoutineEntry {
   readonly at: Field;
   readonly every: Field;
   readonly errors: ReadonlyArray<string>;
-  // Only with run = "issues", and with their defaults; repo with run = "night"
-  // too, and hours with it alone.
+  // Both issues and night read repo, each with its own keys below.
   readonly repo?: Field;
+  // night
   readonly hours?: Field;
+  readonly review_budget_mode?: Field;
+  // issues
   readonly label?: Field;
   readonly source?: Field;
   readonly source_command?: Field;
@@ -50,6 +52,7 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
   const [run, command, source, every] = [at("run"), at("command"), given("source", "beads"), at("every")];
   const issues = run === "issues";
   const night = run === "night";
+  const budgetMode = given("review_budget_mode", "blocking");
 
   const runs = () => {
     if (has("run") && has("command")) {
@@ -92,15 +95,21 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
     if (!has("hours")) {
       return [];
     }
-    if (!night) {
-      return ['hours is read only with run = "night"'];
-    }
     const window = at("hours");
     return typeof window === "string" &&
       (window === "all" || (HOURS.test(window) && window.slice(0, 2) !== window.slice(3, 5)))
       ? []
       : [`hours must be all or two different hours, like 22-08, not ${shown(window)}`];
   };
+  const nightKeys = () =>
+    night
+      ? [
+          ...hours(),
+          ...(budgetMode === "blocking" || budgetMode === "advisory"
+            ? []
+            : [`review_budget_mode must be blocking or advisory, not ${shown(budgetMode)}`]),
+        ]
+      : ["hours", "review_budget_mode"].flatMap((key) => (has(key) ? [`${key} is read only with run = "night"`] : []));
   const issueKeys = () =>
     issues
       ? [...(has("label") && !isText(at("label")) ? ['label must be a label, like "routine"'] : []), ...issueSource()]
@@ -132,7 +141,7 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
     at: at("at"),
     every,
     errors: NAME.test(name)
-      ? [...runs(), ...repo(), ...hours(), ...issueKeys(), ...schedule()]
+      ? [...runs(), ...repo(), ...nightKeys(), ...issueKeys(), ...schedule()]
       : ["a name is letters, digits, - and _, at most 64 of them"],
   };
   if (issues) {
@@ -144,7 +153,9 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
       source_command: at("source_command"),
     };
   }
-  return night ? { ...read, repo: given("repo", "~/Work/bercail"), hours: given("hours", "22-08") } : read;
+  return night
+    ? { ...read, repo: given("repo", "~/Work/bercail"), hours: given("hours", "22-08"), review_budget_mode: budgetMode }
+    : read;
 };
 
 // routine_entries: each [routine.<name>] of config.toml, in the order the file

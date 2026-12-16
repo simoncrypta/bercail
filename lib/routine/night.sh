@@ -52,7 +52,7 @@ if [[ -r "$meminfo" ]]; then
   ((free >= LOW_MEMORY)) \
     || _load "$(awk -v f="$free" 'BEGIN { printf "%.1f GiB of memory free, under 4 GiB", f / 1048576 }')"
 fi
-ready_queue
+ready_queue "$(jq -r .review_budget_mode <<<"$entry")"
 
 # The person's word on each issue of this repo, as {issue, held}: a card
 # still pending holds it; so does a Skip, or a Not now under 7 days, on a

@@ -160,12 +160,12 @@ posixOnly("enable issues runs it every 4h, and disable keeps an entry whose sour
 });
 
 posixOnly(
-  "enable night runs it every hour, its window being the routine's own, and disable takes its hours too",
+  "enable night runs it every hour by default, and disable removes both its hours and its review budget mode",
   async () => {
     write("");
     await fromTerminal("enable", "night");
     expect(read()).toBe('[routine.night]\nrun = "night"\nevery = "1h"\n');
-    write(`${read()}hours = "all"\n`);
+    write(`${read()}hours = "all"\nreview_budget_mode = "advisory"\n`);
     await fromTerminal("disable", "night");
     expect(read(), "the whole entry goes").toBe("");
   },

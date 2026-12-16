@@ -128,6 +128,7 @@ routine at
 routine every
 routine repo
 routine hours
+routine review_budget_mode
 routine label
 routine source
 routine source_command'

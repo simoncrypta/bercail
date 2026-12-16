@@ -82,6 +82,7 @@ export const ConfigFile = Schema.Struct({
         every: key(Schema.String),
         repo: key(Schema.String),
         hours: key(Schema.String),
+        review_budget_mode: key(Schema.String),
         label: key(Schema.String),
         source: key(Schema.String),
         source_command: key(Argv),

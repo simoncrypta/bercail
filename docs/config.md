@@ -53,6 +53,7 @@ run = "night"
 every = "1h"                         # or "30m"
 repo = "~/Work/bercail"
 hours = "22-08"                      # from 22:00 until 08:00; "all" for any hour
+review_budget_mode = "blocking"      # "advisory" lets night offer work over the review budget
 
 [herdr]                              # optional: bercail on another Herdr machine
 backend = ""                         # its name in `hc machine ls`; empty: this computer

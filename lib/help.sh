@@ -163,6 +163,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 the Routines panel's Ask Shep) | tick (start each one that is due) |
                 loop (a tick a minute; the hidden terminal bercail-routines runs it) | start (that terminal)
                 The issues built-in offers one ready, labelled issue from beads or a command. Only Start opens a desk.
+                The night built-in skips work over the review budget unless review_budget_mode = "advisory".
                 The cleanup built-in also finds a desk idle past a timed step its last turn promised; Shep asks before resuming it.
   cleanup       Retire a finished worktree: cleanup <worktree> copies its .bercail/ to
                 ~/Work/worktree-archives/<repo>/, ends its desk and what it started,

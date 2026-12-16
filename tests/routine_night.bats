@@ -216,6 +216,37 @@ loaded() {
   finds 2026-11-24 "1 ready issue at 23:00, room for 2 desks" "app-1 (P2): Issue app-1"
 }
 
+@test "an advisory review budget lets night send ready work to Shep while the queue still reports the overage" {
+  local out
+  issue app-1 2 2026-11-01T08:00:00Z
+  issue app-2 1 2026-11-01T08:00:00Z
+  card app-2 decision:app-2 >/dev/null
+  issue app-9 2 2026-10-01T08:00:00Z '{"status": "in_progress"}'
+  git -C "$APP" worktree add -q -b export "$APP.export"
+  seq 1 5561 >"$APP.export/export.txt"
+  git -C "$APP.export" add export.txt
+  jq -nc --arg p "$APP.export" '{v: 1, path: $p, branch: "export", issue: "app-9", desk: "t9"}' >"$RECORDS"
+  desk t9 "$APP.export" "done" app-9
+  loaded "5561 lines wait on review in $APP, over its budget of 1000"
+
+  printf 'review_budget_mode = "advisory"\n' >>"$CONFIG"
+  memory 3145728
+  loaded "3.0 GiB of memory free, under 4 GiB"
+  memory 8388608
+  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
+  touch "$XDG_STATE_HOME/bercail/test-slots/wait.$$"
+  loaded "a test run waits for a slot"
+  rm "$XDG_STATE_HOME/bercail/test-slots/wait.$$"
+
+  out="$(routine run night --dry-run)"
+  [[ "$out" == *"1 ready issue at 23:00, room for 2 desks"*"app-1 (P2): Issue app-1"* ]] || fail "dry run: $out"
+  out="$(routine run night)"
+  [[ "$out" == "night: emitted, 1 found (1 new, 0 changed)"* ]] || fail "night run: $out"
+  assert_eq 1 "$(find "$STATE/inbox" -name 'routine*' | wc -l)" "events sent to Shep"
+  out="$("$ROOT/bin/bercail" shep queue --repo "$APP" --json)"
+  jq -e '.repo | .over and .lines == 5561 and .budget == 1000' <<<"$out" >/dev/null || fail "queue: $out"
+}
+
 @test "the night routine names 10 issues and counts the rest" {
   local i detail=()
   for i in $(seq 10 21); do issue "app-$i" 2 "2026-11-$i""T08:00:00Z"; done
