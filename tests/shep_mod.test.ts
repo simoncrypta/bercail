@@ -2886,6 +2886,230 @@ it("no scripted command (keys.json, the palette, herdr-app do) answers or opens 
   ).toBeFalsy();
 });
 
+it("an answer blocks another pick or Close across copies until a read started after the answer returns", async () => {
+  const d = await shown([card("Q1@1")]);
+  const other = copy("decisions");
+  await tick();
+  const old = Promise.withResolvers<void>();
+  const fresh = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  let reads = 0;
+  herdr.exec = async (cmd, args) => {
+    if (said([cmd, ...args]) === "shep question panel") {
+      if (++reads === 1) {
+        await old.promise;
+        return panelExec(PANEL_VIEW)(cmd, args);
+      }
+      await fresh.promise;
+      return panelExec({ ...PANEL_VIEW, cards: [] })(cmd, args);
+    }
+    await answer.promise;
+    return panelExec(PANEL_VIEW)(cmd, args);
+  };
+  const before = loadDecisions();
+  draw(other);
+  const close = el("decision-close-Q1@1").on.on_click;
+  draw(d);
+  clickOn("decision-accept-Q1@1");
+  close(null, cx); // the other copy has not redrawn yet
+  answer.resolve();
+  await tick();
+  old.resolve();
+  await before;
+  await tick();
+  settle(d);
+  press(d, "down", "enter", "x");
+  await tick();
+  draw(other);
+  expect(clicks()).not.toContain("decision-close-Q1@1");
+  fresh.resolve();
+  await tick();
+  draw(d);
+  expect(texts()).toContain("Nothing waits on you.");
+  expect(answers().map((a) => a.choice)).toEqual(["LGTM"]);
+});
+
+it("Close racing an answer elsewhere shows neither Answering nor a withdrawal error on the next card", async () => {
+  const d = await shown([card("Q1@1")]);
+  const reply = Promise.withResolvers<void>();
+  herdr.exec = async (cmd, args) => {
+    if (said([cmd, ...args]).startsWith("shep question answer ")) {
+      await reply.promise;
+      return { code: 1, stdout: "", stderr: "question is answered; only a pending question can be withdrawn" };
+    }
+    return panelExec({ ...PANEL_VIEW, cards: [card("Q2@1")] })(cmd, args);
+  };
+  clickOn("decision-close-Q1@1");
+  draw(d);
+  const during = texts();
+  reply.resolve();
+  await tick();
+  draw(d);
+  expect(el("decision-Q2@1")).toBeDefined();
+  expect(texts().join(" ")).not.toMatch(/withdrawn|Not recorded/);
+  expect(during).not.toContain("Answering…");
+  expect(answers().map((a) => a.outcome)).toEqual(["closed"]);
+});
+
+it.each([false, true])(
+  "both inbox failures stay visible without reopening either answered card (watch first: %s)",
+  async (watchFirst) => {
+    const d = await shown([card("Q1@1", { target: { issue: "app-1" } }), card("Q2@1", { target: { issue: "app-2" } })]);
+    const reply = Promise.withResolvers<void>();
+    herdr.exec = async (cmd, args) => {
+      if (said([cmd, ...args]).startsWith("shep question answer ")) {
+        await reply.promise;
+        return { code: 1, stdout: "", stderr: "EEXIST: file already exists, mkdir 'inbox'" };
+      }
+      return panelExec({ ...PANEL_VIEW, cards: [] })(cmd, args);
+    };
+    clickOn("decision-accept-Q1@1");
+    draw(d);
+    clickOn("decision-accept-Q2@1");
+    if (watchFirst) await loadDecisions();
+    reply.resolve();
+    await tick();
+    draw(d);
+    expect(el("decision-Q1@1")).toBeUndefined();
+    expect(el("decision-Q2@1")).toBeUndefined();
+    expect(texts()).toContainEqual(expect.stringMatching(/app-1.*LGTM to land it\?.*EEXIST.*inbox/));
+    expect(texts()).toContainEqual(expect.stringMatching(/app-2.*LGTM to land it\?.*EEXIST.*inbox/));
+    expect(texts().join(" ")).not.toMatch(/Not recorded|Answering/);
+    clickOn("decision-dismiss-Q1@1");
+    await loadDecisions();
+    draw(d);
+    expect(texts().join(" ")).not.toContain("app-1");
+    expect(texts().join(" ")).toContain("app-2");
+    expect(answers().map((a) => a.token)).toEqual(["Q1@1", "Q2@1"]);
+  },
+);
+
+it.each(["fresh", "stale"])("a held Answer click checks the same revision after a refresh (%s)", async (status) => {
+  const d = await shown([card("Q1@1")]);
+  const answer = el("decision-accept-Q1@1").on.on_click;
+  root().on["on_mouse_down:left"]({}, cx);
+  herdr.exec = panelExec({ ...PANEL_VIEW, cards: [card("Q1@1", { status })] });
+  await loadDecisions();
+  draw(d);
+  answer(null, cx);
+  root().on.on_window_mouse_up({}, cx);
+  await tick();
+  expect(answers().map((a) => [a.token, a.choice])).toEqual(status === "fresh" ? [["Q1@1", "LGTM"]] : []);
+});
+
+it("a delivery warning keeps the diagnostic but not the ledger's revision keys", async () => {
+  const d = await shown([card("Q1@1")]);
+  herdr.exec = (cmd, args) =>
+    said([cmd, ...args]).startsWith("shep question answer ")
+      ? { code: 1, stdout: "", stderr: "corrupt questions.json at Q41@1: missing current revision; not overwritten" }
+      : panelExec({ ...PANEL_VIEW, cards: [] })(cmd, args);
+  clickOn("decision-accept-Q1@1");
+  await tick();
+  draw(d);
+  expect(texts().join(" ")).toMatch(/corrupt questions.json.*missing current revision/);
+  expect(texts().join(" ")).not.toMatch(/Q\d+@\d+/);
+});
+
+it("a missed mouse release cannot pin an answered card or submit its old button", async () => {
+  const d = await shown([card("Q1@1")]);
+  const accept = el("decision-accept-Q1@1").on.on_click;
+  root().on["on_mouse_down:left"]({}, cx);
+  herdr.exec = panelExec({ ...PANEL_VIEW, cards: [] });
+  await loadDecisions();
+  draw(d);
+  root().on.on_window_mouse_move({ bounds: {}, pressed_button: "left" }, cx);
+  draw(d);
+  expect(el("decision-Q1@1"), "during the drag").toBeDefined();
+  accept(null, cx);
+  root().on.on_window_mouse_move({ bounds: {}, pressed_button: null }, cx);
+  await tick();
+  draw(d);
+  expect(texts()).toContain("Nothing waits on you.");
+  expect(answers()).toEqual([]);
+});
+
+it("switching windows releases the pressed frame when the ledger shows the land chain before Close replies", async () => {
+  const d = await shown([card("Q1@1", { kind: "land" })]);
+  const reply = Promise.withResolvers<void>();
+  const landing = card("Q1@1", { kind: "land", status: "landing", landing: { step: "ci" } });
+  herdr.exec = async (cmd, args) => {
+    if (said([cmd, ...args]).startsWith("shep question answer ")) {
+      await reply.promise;
+      return { code: 1, stdout: "", stderr: "question is answered" };
+    }
+    return panelExec({ ...PANEL_VIEW, cards: [landing] })(cmd, args);
+  };
+  clickOn("decision-close-Q1@1");
+  draw(d);
+  root().on["on_mouse_down:left"]({}, cx);
+  await loadDecisions();
+  windowActive = false;
+  for (const timer of herdr.timers) timer(cx);
+  windowActive = true;
+  draw(d);
+  expect(el("decision-close-Q1@1")).toBeUndefined();
+  reply.resolve();
+  await tick();
+  draw(d);
+  expect(el("decision-Q1@1")).toBeDefined();
+  expect(texts().join(" ")).not.toMatch(/question is answered|Answering|Closing/);
+});
+
+it("a failed refresh after an accepted pick shows the read error and reopening checks without another pick", async () => {
+  const d = await shown([card("Q1@1")]);
+  const header = copy("header");
+  await tick();
+  const toggle = () => {
+    draw(header);
+    el("shep-decisions-toggle").on.on_click();
+  };
+  toggle();
+  await tick();
+  draw(d);
+  herdr.exec = (cmd, args) =>
+    said([cmd, ...args]) === "shep question panel"
+      ? { code: 1, stdout: "", stderr: "backend offline" }
+      : panelExec(PANEL_VIEW)(cmd, args);
+  clickOn("decision-accept-Q1@1");
+  await tick();
+  draw(d);
+  expect(texts()).toContain("Can't read Shep's questions: backend offline");
+  expect(texts()).not.toContain("Answering…");
+  settle(d);
+  press(d, "down", "enter", "x");
+  await tick();
+  toggle();
+  herdr.exec = panelExec({ ...PANEL_VIEW, cards: [] });
+  toggle();
+  await tick();
+  draw(d);
+  expect(texts()).toContain("Nothing waits on you.");
+  expect(answers()).toHaveLength(1);
+});
+
+it("a backend error stays with its open card through other picks and clears when that revision leaves", async () => {
+  const view = { ...PANEL_VIEW, cards: [card("Q1@1"), card("Q2@1")] };
+  const d = await shown(view.cards);
+  herdr.exec = (cmd, args) => {
+    if (said([cmd, ...args]).startsWith("shep question answer ")) throw new Error("backend offline");
+    return panelExec(view)(cmd, args);
+  };
+  clickOn("decision-accept-Q1@1");
+  await tick();
+  draw(d);
+  expect(clicks()).toContain("decision-accept-Q1@1");
+  herdr.exec = panelExec({ ...view, cards: [card("Q1@1")] });
+  clickOn("decision-accept-Q2@1");
+  await tick();
+  draw(d);
+  expect(texts().join(" ")).toContain("backend offline");
+  herdr.exec = panelExec({ ...view, cards: [card("Q1@2")] });
+  await loadDecisions();
+  draw(d);
+  expect(texts().join(" ")).not.toContain("backend offline");
+  expect(answers().map((a) => a.token)).toEqual(["Q1@1", "Q2@1"]);
+});
+
 it("a ledger change during a load is read by one more load", async () => {
   // A question written while a load runs may not be in what it read: the count must not
   // stay behind until some later write.

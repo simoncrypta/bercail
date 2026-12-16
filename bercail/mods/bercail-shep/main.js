@@ -339,6 +339,12 @@ export function overBlock(e, last, left = -Infinity) {
 // Shared by every copy: the last panel JSON, its error, the load in flight (and whether
 // the ledger changed during it), and the copies waiting to redraw.
 const D = { view: null, error: null, loading: null, again: false, waiters: [], note: null, done: null };
+// One action per revision across panel copies, through the read that checks its result.
+const records = new Map();
+// A shared read can retire several cards whose inbox deliveries failed.
+const failures = new Map();
+// Store errors can quote internal revision keys, including another card's.
+const diagnostic = (text) => text.replace(/Q\d+@\d+/g, "a question");
 
 function decisionsChanged() {
   const waiting = D.waiters;
@@ -388,12 +394,27 @@ export function loadDecisions() {
     D.again = true;
     return D.loading;
   }
+  // A read already in flight when the answer returned cannot unlock its card.
+  const checking = new Set([...records.values()].filter((r) => r.busy === "checking"));
   // Shep's ledger is where bercail runs: on the backend when there is one.
   D.loading = readBackend()
     .then(() => bercail(["shep", "question", "panel"], { timeout: 60000, on: S.backend }))
     .then((r) => {
       if (r.code !== 0) throw new Error(r.stderr.trim() || `bercail shep question panel exited ${r.code}`);
-      D.view = JSON.parse(r.stdout);
+      const view = JSON.parse(r.stdout);
+      if (!Array.isArray(view?.cards)) throw new Error("no cards from bercail");
+      for (const [token, record] of records) {
+        if (!view.cards.some((c) => c.token === token && !c.landing)) {
+          // The ledger can commit a pick before writing Shep's inbox fails.
+          if (record.failure) failures.set(token, record.failure);
+          records.delete(token);
+        } else if (checking.has(record)) {
+          if (record.note) records.set(token, { note: record.note });
+          else records.delete(token);
+        }
+      }
+      if (D.done && !view.cards.some((c) => c.token === D.done.token)) D.done = null;
+      D.view = view;
       D.error = null;
     })
     .catch((e) => {
@@ -1023,7 +1044,6 @@ export default class BercailShep extends View {
       this.settled = false;
       this.picked = {}; // token -> the choice's index, once the person moved it
       this.more = new Set(); // tokens whose long brief shows whole
-      this.busy = new Set(); // tokens whose answer is on its way
       this.keys = false; // whether the last render had the keyboard
       this.pointer = false; // whether the left button went down in the panel and is still down
       this.pressed = null; // the card that press went down on
@@ -1033,6 +1053,7 @@ export default class BercailShep extends View {
       // cue never says keys work here, and the keys start over (unsettle).
       cx.timer.every(50, (cx) => {
         const focused = this.h.is_focused();
+        if (this.pointer && !window.is_window_active()) this.endPress(cx);
         if (this.settled && (!focused || !window.is_window_active())) this.unsettle();
         if (focused !== this.keys && !this.pointer) cx.notify();
       });
@@ -1159,9 +1180,10 @@ export default class BercailShep extends View {
       case "empty":
         return this.empty(t);
       case "decisions":
-        return this.decisions(t).on_window_mouse_move((e) => {
+        return this.decisions(t).on_window_mouse_move((e, cx) => {
           F.edges.decisions = e.bounds.x + e.bounds.width;
           this.at = e.bounds;
+          if (this.pointer && !e.pressed_button) this.endPress(cx);
         });
       case "routines":
         return this.routines(t).on_window_mouse_move((e) => (F.edges.routines = e.bounds.x + e.bounds.width));
@@ -1610,6 +1632,14 @@ export default class BercailShep extends View {
     );
   }
 
+  // A release outside the window can be missed. Never keep drawing the pressed
+  // frame after the window loses focus or a move shows the button is up.
+  endPress(cx) {
+    this.pointer = false;
+    this.pressed = null;
+    cx.notify();
+  }
+
   // The Decisions panel: the keyboard is here once the person clicks in it; showing it
   // from the header leaves the keyboard where it was. Keys never come from a command
   // (nextCommand): only this panel.
@@ -1659,10 +1689,8 @@ export default class BercailShep extends View {
       })
       .on_window_mouse_up("left", (_e, cx) => {
         if (!this.pointer) return;
-        this.pointer = false;
         if (this.pressed !== null) this.choose(this.pressed);
-        this.pressed = null;
-        cx.notify();
+        this.endPress(cx);
       })
       .child(
         h_flex()
@@ -1722,9 +1750,27 @@ export default class BercailShep extends View {
           .filter(Boolean)
           .map((x) => div().px(12).pb(4).text_color(t.dim).child(x)),
       )
-      .when(Boolean(error), (el) => el.child(say(`Can't read Shep's questions: ${error}`, t.blocked)))
-      .when(Boolean(note), (el) => el.child(say(note, t.blocked)))
-      .when(Boolean(done), (el) => el.child(say(done)))
+      .when(Boolean(error), (el) => el.child(say(`Can't read Shep's questions: ${diagnostic(error)}`, t.blocked)))
+      .when(Boolean(note), (el) => el.child(say(diagnostic(note), t.blocked)))
+      .when(Boolean(done), (el) => el.child(say(done.text)))
+      .children(
+        this.frame.failures.map(([token, message]) =>
+          h_flex()
+            .items_center()
+            .pr(12)
+            .child(say(diagnostic(message), t.blocked).flex_1())
+            .child(
+              div()
+                .id(`decision-dismiss-${token}`)
+                .cursor_pointer()
+                .on_click(() => {
+                  failures.delete(token);
+                  decisionsChanged();
+                })
+                .child("Dismiss"),
+            ),
+        ),
+      )
       .when(!cards.length && !error, (el) => el.child(say(view ? "Nothing waits on you." : "Loading…")))
       .child(list.children(cards.map((c) => this.card(t, c, keys && c.token === this.sel))));
   }
@@ -1736,7 +1782,7 @@ export default class BercailShep extends View {
     const cards = view?.cards ?? [];
     const keys = this.h.is_focused();
     const c = cards.find((x) => x.token === this.sel);
-    const [mine, any] = c ? cardKeys(c, this.choiceOf(c), this.busy.has(c.token)) : [[], []];
+    const [mine, any] = c ? cardKeys(c, this.choiceOf(c), records.get(c.token)?.busy) : [[], []];
     // The Next line names the soonest clock; the cards keep the ledger's order.
     const first = soonest(cards);
     const w = first && cardWords(first.card);
@@ -1758,7 +1804,18 @@ export default class BercailShep extends View {
         ]
       : [[cards.length > 0 && "Click a card to use keys"]];
     const open = counts(waiting().length, defaults().length);
-    return { view, error: D.error, note: D.note, done: D.done, open, keys, hints, next };
+    return {
+      view,
+      error: D.error,
+      note: D.note,
+      done: D.done,
+      records: new Map(records),
+      failures: [...failures],
+      open,
+      keys,
+      hints,
+      next,
+    };
   }
 
   // The person chose a card (a key, a click on it): the keys act on it, once it shows.
@@ -1879,7 +1936,10 @@ export default class BercailShep extends View {
   card(t, c, on) {
     const w = cardWords(c);
     const color = c.status === "fresh" ? t.dim : c.status === "stale" ? t.blocked : t.unknown;
-    const can = pickable(c) && !this.busy.has(c.token);
+    const record = this.frame.records.get(c.token);
+    const busy = record?.busy;
+    const can = pickable(c) && !busy;
+    const note = busy === "checking" && !this.frame.error ? null : record?.note;
     const at = this.choiceOf(c);
     const other = this.otherChoice(c);
     const rec = c.recommendation;
@@ -1994,6 +2054,14 @@ export default class BercailShep extends View {
       )
       .when(!c.options?.length, (el) => el.child(div().text_color(t.dim).child("No choices: answer Shep in chat.")))
       .children(w.warnings.map((x) => div().text_color(t.unknown).child(x)))
+      .when(Boolean(note), (el) => el.child(div().text_color(t.blocked).child(diagnostic(note))))
+      .when(busy === "checking", (el) =>
+        el.child(
+          div()
+            .text_color(t.dim)
+            .child(this.frame.error ? "Waiting for a fresh check." : "Checking…"),
+        ),
+      )
       .child(
         h_flex()
           .flex_wrap()
@@ -2015,15 +2083,17 @@ export default class BercailShep extends View {
             el.child(
               button(
                 `decision-reask-${c.token}`,
-                this.busy.has(c.token) ? "Asking…" : c.refreshing ? "Asked again" : "Ask again",
-                !this.busy.has(c.token),
+                busy === "reask" ? "Asking…" : c.refreshing ? "Asked again" : "Ask again",
+                !busy,
                 (_e, cx) => this.reask(c, cx),
               ),
             ),
           )
           .when(closable(c), (el) =>
             el.child(
-              button(`decision-close-${c.token}`, "Close", !this.busy.has(c.token), (_e, cx) => this.closeCard(c, cx)),
+              button(`decision-close-${c.token}`, busy === "closed" ? "Closing…" : "Close", !busy, (_e, cx) =>
+                this.closeCard(c, cx),
+              ),
             ),
           )
           .when(Boolean(c.defaulted) && !c.reversed, (el) =>
@@ -2031,8 +2101,8 @@ export default class BercailShep extends View {
               .child(
                 button(
                   `decision-reverse-${c.token}`,
-                  other ? `Reverse to ${other}` : "Reverse",
-                  confirmable(c) && !this.busy.has(c.token),
+                  busy === "reversed" ? "Reversing…" : other ? `Reverse to ${other}` : "Reverse",
+                  confirmable(c) && !busy,
                   (_e, cx) => this.reverse(c, cx),
                   w.why,
                 ),
@@ -2040,8 +2110,8 @@ export default class BercailShep extends View {
               .child(
                 button(
                   `decision-ok-${c.token}`,
-                  this.busy.has(c.token) ? "Recording…" : `OK ${c.defaulted.choice}`,
-                  confirmable(c) && !this.busy.has(c.token),
+                  busy === "ok" ? "Recording…" : `OK ${c.defaulted.choice}`,
+                  confirmable(c) && !busy,
                   (_e, cx) => this.confirm(c, cx),
                   w.why,
                 ),
@@ -2051,7 +2121,7 @@ export default class BercailShep extends View {
             el.child(
               button(
                 `decision-accept-${c.token}`,
-                this.busy.has(c.token) ? "Answering…" : at === null ? "Pick a choice" : `Answer ${c.options[at]}`,
+                busy === "answer" ? "Answering…" : at === null ? "Pick a choice" : `Answer ${c.options[at]}`,
                 can && at !== null && takes(c, c.options[at]),
                 (_e, cx) => this.accept(c, cx),
               ),
@@ -2097,8 +2167,16 @@ export default class BercailShep extends View {
   // A pick, an OK, a Reverse, a Close or an Ask again: once per card at a time, recorded
   // on the machine with the ledger. `done`: what the panel says once it is accepted.
   record(c, fields, cx, done = null) {
-    if (this.busy.has(c.token)) return;
-    this.busy.add(c.token);
+    // A reload replaces even unchanged cards while a press holds the old frame.
+    // Keep the choice the person saw, but check it against the current revision.
+    const current = D.view.cards.find((card) => card.token === c.token);
+    if (records.get(c.token)?.busy || !current || !closable(current)) return;
+    if (!fields.outcome && (current.defaulted || !takes(current, fields.choice))) return;
+    if (fields.outcome === "reask" && !reaskable(current)) return;
+    if ((fields.outcome === "ok" || fields.outcome === "reversed") && !confirmable(current)) return;
+    records.set(c.token, { busy: fields.outcome ?? "answer" });
+    D.note = null;
+    decisionsChanged();
     const input = JSON.stringify({
       requestId: `panel-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
       token: c.token,
@@ -2106,26 +2184,26 @@ export default class BercailShep extends View {
       source: "panel picker",
     });
     cx.spawn(async (cx) => {
-      let r;
+      let note = null;
+      let failure = null;
       try {
-        r = await readBackend().then(() =>
-          bercail(["shep", "question", "answer", input], { timeout: 60000, on: S.backend }),
-        );
+        await readBackend();
+        const r = await bercail(["shep", "question", "answer", input], { timeout: 60000, on: S.backend });
+        if (r.code !== 0) throw new Error(r.stderr.trim() || `exit ${r.code}`);
+        const out = JSON.parse(r.stdout);
+        if (typeof out?.accepted !== "boolean") throw new Error("no answer from bercail");
+        if (!out.accepted) note = `Not recorded: ${out.reason ?? "no answer from bercail"}.`;
       } catch (e) {
-        r = { code: 1, stdout: "", stderr: String(e?.message ?? e) };
+        const reason = String(e?.message ?? e);
+        note = `Couldn't confirm: ${reason}`;
+        // Close reports a settled revision on stderr, not as an accepted:false reply.
+        if (fields.outcome !== "closed" || !/question is (answered|withdrawn|superseded)\b/.test(reason))
+          failure = `${cardWords(c).title}: couldn't confirm “${c.prompt}”: ${reason}`;
       }
-      let out = null;
-      try {
-        out = JSON.parse(r.stdout);
-      } catch {}
-      D.note =
-        r.code !== 0
-          ? `Not recorded: ${r.stderr.trim() || `exit ${r.code}`}`
-          : out?.accepted
-            ? null
-            : `Not recorded: ${out?.reason ?? "no answer from bercail"}.`;
-      D.done = r.code === 0 && out?.accepted ? done : null;
-      this.busy.delete(c.token);
+      D.done = !note && done ? { token: c.token, text: done } : null;
+      if (records.has(c.token)) records.set(c.token, { busy: "checking", note, failure });
+      else if (failure) failures.set(c.token, failure); // the watcher saw the card leave before the reply
+      decisionsChanged();
       await loadDecisions();
       cx.notify();
     });
