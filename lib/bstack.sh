@@ -298,7 +298,7 @@ _bstack_pi_load_models() {
 }
 
 # The newest plain release of a spec in the catalog on stdin, or nothing. GPT
-# takes astra, then sol, then a plain release.
+# takes astra, then sol, then a plain release; sol takes only sol.
 _bstack_pi_pick_model() {
   local list provider model=""
   list="$(cat)"
@@ -311,6 +311,13 @@ _bstack_pi_pick_model() {
         model="$(grep -E "^$provider/gpt-[0-9][0-9.]*-astra\$" <<<"$list" | sort -V | tail -1 | grep . \
           || grep -E "^$provider/gpt-[0-9][0-9.]*-sol\$" <<<"$list" | sort -V | tail -1 | grep . \
           || grep -E "^$provider/gpt-[0-9][0-9.]*\$" <<<"$list" | sort -V | tail -1)"
+        [[ -z "$model" ]] || break
+      done
+      ;;
+    sol)
+      for provider in openai openai-codex; do
+        grep -qxF "$provider" <<<"$BSTACK_CONNECTED" || continue
+        model="$(grep -E "^$provider/gpt-[0-9][0-9.]*-sol\$" <<<"$list" | sort -V | tail -1)"
         [[ -z "$model" ]] || break
       done
       ;;
@@ -396,7 +403,7 @@ bstack_guard_worker() {
 }
 
 _bstack_deploy_pi() {
-  local work="$1" rel name fable gpt
+  local work="$1" rel name fable gpt model
   # The guard puts op-shim/op first on PATH in a repo with a desk secret (lib/desk-secret.sh).
   local -a copied=(extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts guard-ask.ts
     extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op)
@@ -434,6 +441,14 @@ _bstack_deploy_pi() {
   if [[ "${gpt%%[#:]*}" == */gpt-6.3-astra && "${fable%%[#:]*}" == */claude-fable-* ]]; then
     _bstack_pi_role "$work" bstack-builder-gpt builder "$gpt" || return 1
     _bstack_pi_role "$work" bstack-judge-fable judge "$fable" || return 1
+  fi
+  # The judges bercail sibling starts instead of one on the lead's own model:
+  # Sol, then Claude. GPT-only has neither: its judge is Sol already.
+  if [[ $BSTACK_GPT_ONLY != 1 ]]; then
+    model="$(_bstack_pick_model sol <<<"$BSTACK_MODELS" || true)"
+    [[ -z "$model" ]] || _bstack_pi_role "$work" bstack-judge-sol judge "$model" || return 1
+    model="$(bstack_resolve_model claude)"
+    [[ -z "$model" ]] || _bstack_pi_role "$work" bstack-judge-claude judge "$model" || return 1
   fi
   jq -s add "$work/roles.jsonl" >"$work/roles.json" || return 1
   for name in "${BSTACK_PI_RETIRED[@]}"; do
