@@ -35,6 +35,9 @@ paid API workloads. The linked plan lists the safety gates and open questions.
 
 ## The roles
 
+[GPT-only desks](08-make-it-yours.md#gpt-only-desks) skip the trial and the
+mixed-provider defaults below.
+
 Every role but the lead is an `hc` sibling agent the lead starts with
 `bercail sibling ROLE`, from the role's argv in `~/.local/share/bercail/pi/roles.json`.
 

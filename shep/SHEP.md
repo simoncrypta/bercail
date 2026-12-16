@@ -264,6 +264,17 @@ instruction. For each:
 3. Give the next step: review the staged change in that space, or the desk's
    question, in words they can answer.
 
+The author desk runs every `/validate` review through its guarded `hc`
+judge. Never launch a separate reviewer or put a routine retry on a card.
+Report a missing capability once. A planning pick alone cannot unblock
+review. For each job still waiting, verify the installed judge meets the
+job's restrictions and the author desk's active instructions allow it.
+Dry-run a `decision` follow-up to resume `/validate` with `bercail shep
+task dispatch --dry-run`. Send that same request once, with a stable
+`requestId`, only on `would-queue` for the verified live author desk and
+session. If the owner changed, is uncertain or would need a new desk,
+leave review blocked. Guard requests and required human LGTM still apply.
+
 A desk that `had its turn cut mid-tool` most likely lost its Pi while a tool
 ran (a Herdr core restart, say) and sits idle mid-job. Tell the person that
 the tool left no result, so what it did is unknown, and offer to resume the

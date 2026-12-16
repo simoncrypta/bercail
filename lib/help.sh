@@ -315,7 +315,9 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   unfinished role stays incomplete, with sanitized reason data and no switch or
   self-approval.
   Pi's native/provider retries run before final settlement and are not suppressed
-  by this extension. The lead starts roles as hc siblings.
+  by this extension. In an interactive desk, the lead starts roles as hc
+  siblings, with a fresh judge for each /validate revision. If none qualifies, review
+  stays blocked. Shep reports the gap once, without a decision per retry.
 
 Config:
   ~/.config/bercail/config.toml               review, [bstack], [git], [policy."<repo>"], [tests] slots, [routine.<name>]

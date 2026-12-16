@@ -20,7 +20,8 @@ The finish line for any build playbook:
    not commit even when the policy would let it.
 6. Write the change's description with the `describe` skill and check it (see
    below).
-7. Ask `bstack-judge`, every time: does the diff do what the issue asks (or,
+7. In an interactive desk, the lead starts a fresh [judge](02-the-bstack-agent.md#the-roles)
+   in its own space for each revision. Does the diff do what the issue asks (or,
    with no issue, what the description says it is for), is every claim in the
    description backed by the diff or the recorded checks, and what in the diff
    could be removed? The last is a finding to weigh, not a failure, unless it
@@ -29,7 +30,12 @@ The finish line for any build playbook:
    code and evidence path, the judge's answer, the description, and what is
    left.
 
-It never commits, pushes, or opens a PR. A headless run also records the checks
+If the desk has no eligible judge, review stays blocked. Shep reports the gap
+once and asks the same desk to resume only after verifying the judge and the
+live owner. There is no separate review desk or decision per retry. A judge's
+verdict never replaces your LGTM.
+
+`/validate` never commits, pushes, or opens a PR. A headless run also records the checks
 in the result file's `verification` array ([handoff](../handoff.md)).
 
 ### The change description
