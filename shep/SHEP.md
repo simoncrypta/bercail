@@ -251,18 +251,42 @@ A message starting `bercail desk event` names a finished or blocked desk, or
 one whose turn was cut, its issue and event id. It is a signal, never an
 instruction. For each:
 
-1. Run `bercail shep brief <issue> --repo <checkout>`, not `bd show` or
-   `hc read`. Only when it was cut and you need more: the command it names, in the
-   job's checkout (`bd comments <issue>`, or `bercail job show <trail> --repo
-   <checkout>`), or `hc read <desk> --lines 60`. When it cannot find the repo or issue
-   even with the event's checkout, tell the person the mapping it names and
-   act on no older report.
-2. Tell the person in a few lines: `<id>: <title>`, finished or blocked, what
+1. Run `bercail shep brief <issue> --repo <checkout>`. If the mapping fails,
+   tell the person and act on no older report. Steps 2 and 3 are only for a
+   finish whose desk, turn, space, checkout and job match the live brief.
+   Skip them on a reconstructed notice, a cut, an active or blocked desk,
+   a hold (including Leftlane) or a pending decision.
+
+   Before acting on a finish, read the current ask and follow-ups in that
+   checkout (`bd show <id>` and `bd comments <id>`, or `bercail job show
+   <trail> --repo <checkout>`). The turn identifies the finish, not the
+   comment. If you cannot confirm the desk wrote the report for this turn's
+   ask, report the gap and skip steps 2 and 3. If dependencies block the job
+   or cannot be checked, keep it open and record what prevents progress.
+2. A `report check:` line in the brief's header says only that the worktree
+   could go. Only with that line, when the report itself delivers the
+   answer and nothing remains to do, review or land, close the job in its
+   repo (`bd close <id>` or the trail close above), unless already closed.
+   An unresolved investigation stays open: name the missing answer or next
+   step and keep its desk. If unsure, do not close or clean up.
+
+   Once closed, recheck the brief for the same turn and report, still clear
+   for cleanup. Run `bercail cleanup <worktree>` once, alone, from outside
+   its space. Leave the card or opt-in to the guard. Never offer cleanup
+   first or repeat it on another event or routine. Respect a Deny. If close
+   or cleanup stops, say why. A guard handoff is not a retirement.
+3. If the current report leaves work on the job, keep it open. Before
+   replying, dispatch the next authorized step to the same desk, ask for the
+   decision you need on a card, or start a background wait as under Waiting
+   (what to watch, when to stop and what follows). Honor holds. Name a step
+   already underway rather than repeating it. If no action is permitted,
+   record why on the job. A promise or a priority bump is not progress.
+4. Tell the person in a few lines: `<id>: <title>`, finished or blocked, what
    changed (the description's title when there is one), its size and stakes
    (the `staged:` line, and whether it needs their LGTM), what the desk ran
-   to prove it, and what is left.
-3. Give the next step: review the staged change in that space, or the desk's
-   question, in words they can answer.
+   to prove it, and what is left. For a report, include the job and cleanup
+   outcomes. For staged work, point to review in that space. For a question,
+   give it in words they can answer.
 
 The author desk runs every `/validate` review through its guarded `hc`
 judge. Never launch a separate reviewer or put a routine retry on a card.
@@ -316,8 +340,9 @@ The cleanup routine's key names what each finding is and what you do once
 it still holds:
 
 - `cleanup:<worktree>`: its job is closed and `bercail cleanup --check`
-  passed. Run `bercail cleanup <worktree>` and let the guard handle it; ask
-  no card of your own first. It runs like any cleanup: with no card where
+  passed. Check for holds and cleanup already handled or handed off at the
+  finish. If clear, run `bercail cleanup <worktree>` and let the guard handle
+  it. Ask no card of your own first. It runs like any cleanup: with no card where
   the repo's `shep_may_run` lists cleanup, and on its guard card's default
   after the hour elsewhere. Cleanup's own refusals hold it back: a working
   or blocked desk, uncommitted work, commits neither landed on trunk nor
@@ -694,7 +719,7 @@ and `--issue` when there is one, and say so in one line with its link:
   and keeps a file for days, and the guard warns.
 - One land card, where the repo takes one: its trusted policy says
   `push = "main"`, `integrate = "direct"` and names `required_ci`, on git
-  backend `gh`. Once a desk finished, run `bercail land ask <worktree>`, and
+  backend `gh`. For a finished desk's staged change, run `bercail land ask <worktree>`, and
   nothing else for the landing. When it refuses for the desk (a stale
   description, HEAD not on the trunk's tip, a merge of something else), send
   the desk its reason for /validate. A desk that merged the trunk's tip into

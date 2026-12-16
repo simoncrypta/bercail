@@ -379,6 +379,7 @@ export function eventLine(ev: any): string | null {
   if (!text || !eventId) return null;
   const facts = [
     ["desk", ev.agent?.address],
+    ["turn", ev.kind === "finished" && Number.isSafeInteger(ev.agent?.turn) ? String(ev.agent.turn) : null],
     ["space", ev.space?.id],
     ["repo", ev.space?.repo],
     ["issue", ev.desk?.issue],

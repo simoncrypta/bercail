@@ -59,6 +59,10 @@ case "$1" in
   show) cat "$dir/$2.json" 2>/dev/null \
           || { printf '{"error":"no issues found matching the provided IDs","schema_version":1}\n'; exit 1; } ;;
   comments) cat "$dir/$2.comments.json" 2>/dev/null || printf '[]\n' ;;
+  blocked)
+    [[ "$*" == 'blocked --flags --json' ]] && read -r id || exit 2
+    if [[ -f "$dir/$id.blocked.json" ]]; then cat "$dir/$id.blocked.json"
+    else jq -nc --arg id "$id" '[{id:$id, is_blocked:false}]'; fi ;;
   *) exit 2 ;;
 esac
 EOF
@@ -188,6 +192,143 @@ brief_fixture() {
     for i in $(seq 1 30); do printf 'screen line %s   \n' "$i"; done
     printf '────────────\n\n   \nAllow git push origin main? [y/n]\n'
   } >"$HC_DATA/t9.screen"
+}
+
+# A desk that reported from a linked checkout, with the real cleanup preflight.
+report_desk() {
+  local out
+  brief_fixture
+  export BERCAIL_HERDR_LAYOUT="$ROOT/config/worktrunk/herdr-layout.sh"
+  wt="$HOME/Work/app.login"
+  jq '.status.state = "done" | .turn = 3 | .pid = 101' "$HC_DATA/t9.json" >"$HC_DATA/t.tmp"
+  mv -f "$HC_DATA/t.tmp" "$HC_DATA/t9.json"
+  printf '[{"author":"desk t9","text":"Still investigating."}]\n' >"$HOME/Work/app/.beads/fake/app-1.comments.json"
+  out="$(shep brief app-1 --repo "$wt")" || fail "$out"
+  [[ "$out" == *'desk t9 done · turn 3'*'report check: HEAD on main · cleanup --check passed'* ]] || fail "$out"
+  [[ "$out" == *'Still investigating.' && -d "$wt" && ! -e "$XDG_STATE_HOME/bercail/retired.jsonl" ]] || fail "$out"
+  ! grep -q '^bd close' "$LOG" || fail 'brief closed a job'
+}
+
+next_turn() {
+  jq '.turn = 4' "$HC_DATA/t9.json" >"$HC_DATA/t.tmp"
+  mv -f "$HC_DATA/t.tmp" "$HC_DATA/t9.json"
+}
+
+@test "shep brief keeps the old report but withholds the report check after a newer ask" {
+  local wt out
+  report_desk
+  printf '[{"author":"desk t9","text":"Inventory complete."},{"author":"shep","text":"Check the archive too."}]\n' \
+    >"$HOME/Work/app/.beads/fake/app-1.comments.json"
+  next_turn
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" == *'comment 1 of 2'*'Inventory complete.' && "$out" != *'report check:'* ]] || fail "$out"
+}
+
+@test "shep brief shows the live turn even for a staged finish" {
+  local wt out
+  report_desk
+  next_turn
+  echo change >"$wt/file"
+  git -C "$wt" add file
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" == *'desk t9 done · turn 4'*'staged:'* && "$out" != *'report check:'* ]] || fail "$out"
+}
+
+@test "shep brief holds the report check until the blocking beads issue closes" {
+  local wt out status
+  report_desk
+  for status in open closed; do
+    jq -n --arg s "$status" '[{id:"app-1", is_blocked:($s == "open")}]' >"$HOME/Work/app/.beads/fake/app-1.blocked.json"
+    jq -n --arg s "$status" '{id:"app-1", status:"in_progress", dependencies:[{id:"app-2", dependency_type:"blocks", status:$s}]}' \
+      >"$HOME/Work/app/.beads/fake/app-1.json"
+    out="$(shep brief app-1)" || fail "$out"
+    if [[ "$status" == open ]]; then
+      [[ "$out" == *'blocked: waits on app-2'* && "$out" != *'report check:'* ]] || fail "$out"
+    else
+      [[ "$out" != *'blocked:'* && "$out" == *'report check:'* ]] || fail "$out"
+    fi
+  done
+}
+
+@test "shep brief can check blockers without GNU timeout" {
+  local wt out tools="$BATS_TEST_TMPDIR/tools"
+  report_desk
+  tool_path "$tools" bash dirname git jq env cat tr cut grep awk sort sleep mktemp mkdir rm head tail sed wc \
+    readlink stat date ps find pgrep id basename flock realpath xargs uname
+  out="$(PATH="$BATS_TEST_TMPDIR/bin:$tools" shep brief app-1 --repo "$wt")" || fail "$out"
+  [[ "$out" == *'report check:'* ]] || fail "$out"
+}
+
+@test "shep brief checks inherited blockers and withholds the report check on an unread flag" {
+  local wt out dir="$HOME/Work/app/.beads/fake"
+  report_desk
+  printf '{"id":"app-1","status":"in_progress","dependencies":[{"id":"app-2","dependency_type":"parent-child","status":"open"}]}\n' >"$dir/app-1.json"
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" == *'report check:'* ]] || fail "an open parent alone is no blocker: $out"
+  printf '[{"id":"app-1","is_blocked":true}]\n' >"$dir/app-1.blocked.json"
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" == *'blocked:'* && "$out" != *'report check:'* ]] || fail "$out"
+  printf '[]\n' >"$dir/app-1.blocked.json"
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" == *'could not check'* && "$out" != *'report check:'* ]] || fail "$out"
+}
+
+@test "shep brief keeps a valid report check across a malformed handoff line" {
+  local wt out
+  report_desk
+  printf 'not json\n' >>"$RECORDS"
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" == *'report check:'* ]] || fail "$out"
+  record --arg p "$wt" '{path:$p, branch:"login", issue:"app-2", desk:"t7", space:"sp1"}'
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" != *'report check:'* ]] || fail "$out"
+}
+
+@test "shep brief pairs the live turn with a read-only cleanup check and drops it when the worktree locks" {
+  local wt out
+  report_desk
+  git -C "$HOME/Work/app" worktree lock "$wt"
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" != *'report check:'* ]] || fail "$out"
+}
+
+@test "shep brief withholds the report check when the desk resumes or blocks" {
+  local wt out state
+  report_desk
+  for state in working blocked; do
+    jq --arg s "$state" '.status.state = $s' "$HC_DATA/t9.json" >"$HC_DATA/t.tmp"
+    mv -f "$HC_DATA/t.tmp" "$HC_DATA/t9.json"
+    out="$(shep brief app-1)" || fail "$out"
+    [[ "$out" == *"desk t9 $state"* && "$out" != *'report check:'* ]] || fail "$out"
+  done
+}
+
+@test "shep brief withholds the report check for dirty, staged or pushed but unlanded work" {
+  local wt out
+  report_desk
+  echo change >"$wt/file"
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" != *'report check:'* ]] || fail "$out"
+  git -C "$wt" add file
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" == *'staged:'* && "$out" != *'report check:'* ]] || fail "$out"
+  git -C "$wt" -c user.name=t -c user.email=t@example.invalid commit -qm change
+  git -C "$wt" update-ref refs/remotes/origin/login HEAD
+  "$ROOT/bin/bercail" cleanup --check "$wt" || fail 'a remote branch alone satisfies cleanup'
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" != *'report check:'* ]] || fail "$out"
+}
+
+@test "shep brief needs the current desk's own report and the latest handoff on the checkout" {
+  local wt out
+  report_desk
+  printf '[{"author":"someone","text":"All done"}]\n' >"$HOME/Work/app/.beads/fake/app-1.comments.json"
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" == *'All done'* && "$out" != *'report check:'* ]] || fail "$out"
+  printf '[{"author":"desk t9","text":"Done"}]\n' >"$HOME/Work/app/.beads/fake/app-1.comments.json"
+  record --arg p "$wt" '{path:$p, branch:"login", issue:"app-2", desk:"t7", space:"sp1"}'
+  out="$(shep brief app-1)" || fail "$out"
+  [[ "$out" != *'report check:'* ]] || fail "$out"
 }
 
 @test "shep brief: the issue, its desk, the blocked desk's question, and the latest report cut to the budget" {

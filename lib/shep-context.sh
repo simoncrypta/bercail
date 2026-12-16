@@ -42,7 +42,18 @@ _shep_bd() {
   while IFS= read -r key; do
     [[ "$key" =~ ^(BD_|BEADS_|GIT_) && "$key" != BEADS_ACTOR ]] && clean+=(-u "$key")
   done < <(compgen -e)
-  _git_backend_bounded "$SHEP_BD_WAIT" env "${clean[@]}" bd "$@"
+  if [[ "$1" == blocked ]]; then
+    _git_backend_bounded "$SHEP_BD_WAIT" _shep_bd_blocked "$2" "${clean[@]}"
+  else
+    _git_backend_bounded "$SHEP_BD_WAIT" env "${clean[@]}" bd "$@"
+  fi
+}
+
+# Set stdin inside the bounded worker: background commands inherit /dev/null.
+_shep_bd_blocked() {
+  local issue="$1"
+  shift
+  env "$@" bd blocked --flags --json <<<"$issue"
 }
 
 # A trail job, trail:N (src/jobs/), wherever a beads id goes in an Entire repo.
@@ -248,7 +259,7 @@ _shep_desk_json() {
   local detail main
   detail="$("$1" get "$2" --json 2>/dev/null </dev/null)" || return 1
   main="$(_shep_main_of "$(jq -r '.cwd // ""' <<<"$detail")")" || main=""
-  jq -c --arg repo "$main" '{address, name, cwd, pid, repo:$repo, state: (.status.state // "unknown"),
+  jq -c --arg repo "$main" '{address, name, cwd, pid, turn, repo:$repo, state: (.status.state // "unknown"),
     issue: .labels["bercail.issue"], title: .labels["bercail.issue_title"], space: .labels["bercail.space"],
     model: .labels["bercail.model"], bg: (.labels["bercail.shep"] == "bg")}' <<<"$detail"
 }
@@ -327,9 +338,31 @@ _shep_screen_tail() {
   _shep_hc read "$1" | sed 's/[[:space:]]*$//' | grep -v '^[─━═[:space:]]*$' | tail -n 15 | cut -c1-200 | head -c 1200 || true
 }
 
+# Cleanup also accepts a commit held only by a remote topic branch. A report
+# with nothing to land needs HEAD on trunk, and the same handoff by job and path.
+_shep_report_check() {
+  local wt="$1" main="$2" branch trunk ref
+  branch="$(git -C "$wt" symbolic-ref -q --short HEAD)" || return 1
+  jq -nRe --arg branch "$branch" '
+    (input | fromjson) as $r | (input | fromjson) as $d | (input | fromjson) as $desks
+    | last(inputs | fromjson? | select(type == "object" and .path == $r.path)) as $last
+    | ($d.state | IN("done", "idle")) and ($d.bg | not) and ($d.turn | type == "number" and . > 0)
+      and $d.space and $d.space == $r.space and $d.cwd == $r.path and $d.address == $r.desk
+      and $d.issue == $r.issue and $r.branch == $branch
+      and ($last | {issue,desk,space,branch}) == ($r | {issue,desk,space,branch})
+      and all($desks[] | select(.address != $d.address);
+        .space != $d.space and .cwd != $d.cwd and (.repo != $d.repo or .issue != $d.issue))' - "$(notify_handoffs_file)" >/dev/null || return 1
+  trunk="$(git_backend_trunk "$main")" || return 1
+  ref="refs/heads/$trunk"
+  if git -C "$wt" remote get-url origin >/dev/null 2>&1; then ref="refs/remotes/origin/$trunk"; fi
+  git -C "$wt" merge-base --is-ancestor HEAD "$ref" || return 1
+  "$BERCAIL_SELF" cleanup --check "$wt" </dev/null >/dev/null 2>&1 || return 1
+  printf '%s' "$trunk"
+}
+
 shep_brief() {
   local issue="" repo="" budget="$SHEP_BRIEF_BUDGET" records desks rec desk main="" issue_json="" comments screen="" candidate
-  local worktree change staged="" hints more rc=0 unread=""
+  local worktree change staged="" trunk="" blocked="" hints more rc=0 unread=""
   local usage="usage: bercail shep brief ISSUE [--repo DIR] [--budget CHARS]"
   # Shep waits on the brief: give bd the time it takes under load, and wait out
   # another bd's maintenance for 5 s (bercail-jbzc).
@@ -396,6 +429,12 @@ shep_brief() {
     ((rc == 0)) || return 1
     comments="$(cd "$main" && _shep_bd comments "$issue" --json 2>/dev/null </dev/null | jq -c 'if type == "array" then . else [] end' 2>/dev/null)" || comments='[]'
     more="bd comments $issue"
+    # An epic's blocker can block its child without a blocks edge in bd show.
+    if jq -e '(.state | IN("done", "idle")) and .turn > 0 and (.bg | not)' <<<"$desk" >/dev/null; then
+      blocked="$(cd "$main" && _shep_bd blocked "$issue" 2>/dev/null | jq -er --arg id "$issue" '
+        select(length == 1) | .[0] | select(.id == $id and (.is_blocked | type == "boolean"))
+        | if .is_blocked then "dependency (see bd blocked)" else "" end' 2>/dev/null)" || blocked="could not check dependencies (bd blocked)"
+    fi
   fi
   [[ -n "$comments" ]] || comments='[]'
   if [[ "$(jq -r '.state // empty' <<<"$desk")" == blocked ]]; then
@@ -405,10 +444,12 @@ shep_brief() {
   if [[ -n "$worktree" && -d "$worktree" ]] && change="$(desc_change "$worktree" 2>/dev/null)" \
     && jq -e '.files > 0' <<<"$change" >/dev/null 2>&1; then
     staged="staged: $(desc_change_line "$change") · $(_shep_described "$worktree" | jq -r 'if .ok then "describe check ok" else "describe check fails: \(.why)" end')"
+  elif [[ -z "$blocked" && -d "$worktree" && "$rec" != null && "$desk" != null && "$comments" != '[]' ]]; then
+    trunk="$(printf '%s\n' "$rec" "$desk" "$desks" | _shep_report_check "$worktree" "$main" 2>/dev/null)" || trunk=""
   fi
   # On stdin, not in argv: Linux caps one argument at 32 pages (128 KiB), and an epic's comments outgrow it.
-  printf '%s\n' "$issue_json" "$comments" "$rec" "$desk" | jq -nr --arg home "$HOME" --arg repo "$main" \
-    --arg screen "$screen" --argjson budget "$budget" --arg staged "$staged" --arg more "$more" "$SHEP_JQ_DEFS"'
+  printf '%s\n' "$issue_json" "$comments" "$rec" "$desk" | jq -nr --arg home "$HOME" --arg repo "$main" --arg trunk "$trunk" \
+    --arg screen "$screen" --argjson budget "$budget" --arg staged "$staged" --arg blocked "$blocked" --arg more "$more" "$SHEP_JQ_DEFS"'
     input as $issue | input as $comments | input as $rec | input as $desk
     | def who: if $desk.bg then "background Shep \($desk.name // $desk.address)" else "desk \($desk.address)" end;
     def trim($n):
@@ -416,6 +457,7 @@ shep_brief() {
       else (($n * 2 / 3) | floor) as $h | ($n - $h) as $t
         | .[0:$h] + "\n[… \(length - $n) characters cut; the whole comment: \($more)]\n" + .[(length - $t):] end;
     ($issue.id) as $id
+    | ($issue.waiting_on // [$issue.dependencies[]? | select(.dependency_type == "blocks" and .status != "closed") | .id]) as $waiting
     | ([$comments | to_entries[] | select((.value.text // "") | startswith("bercail handoff:") or startswith("bercail todo:") | not)]) as $all
     # The report is the last comment the desk wrote, by an author that ends in its
     # terminal ("desk t9", "shep-bg t7"), so a later note from Shep or another
@@ -435,14 +477,21 @@ shep_brief() {
         | map(select(. != null and . != "")) | join(" "))
         + (if ($issue.labels // []) | length > 0 then " · labels \($issue.labels | join(", "))" else "" end)
         + " · repo \($repo | tilde)",
-      (if ($issue.waiting_on // []) | length > 0 then "blocked: waits on \($issue.waiting_on | join(", "))"
+      (if ($waiting | length) > 0 then "blocked: waits on \($waiting | join(", "))"
+       elif $blocked != "" then "blocked: \($blocked)"
        elif ($issue.blocked_by // []) | length > 0 then "ready: \($issue.blocked_by | join(", ")) closed or merged" else empty end),
       ([ (if $desk then "\(who) \($desk.state)\($desk | stale_code)" elif $rec.desk then "desk \($rec.desk) gone" else "no desk" end),
+         (if $desk.turn then "turn \($desk.turn)" else empty end),
          (if ($desk.space // $rec.space) then "space " + ([$rec.label, ($desk.space // $rec.space)] | map(select(.)) | if length == 2 then "\(.[0]) (\(.[1]))" else .[0] end) else empty end),
          (if $rec.branch then "branch \($rec.branch)" else empty end),
          (if ($rec.path // $desk.cwd) then "worktree \(($rec.path // $desk.cwd) | tilde)" else empty end),
          ((if $desk then $desk.model else $rec.model end) | if . then "model \(.)" else empty end) ] | join(" · ")),
-      (if $staged != "" then $staged else empty end),
+      (if $staged != "" then $staged
+       elif $trunk != "" and $issue.id == $desk.issue and ($issue.status | IN("open", "in_progress", "closed"))
+         and ($waiting | length == 0) and (($issue.changes // []) | length == 0)
+         and $reports[-1].key == ($comments | length) - 1 and $reports[-1].value.author == "desk " + $addr
+         and ($reports[-1].value.text | strings | test("\\S"))
+       then "report check: HEAD on \($trunk) · cleanup --check passed" else empty end),
       (if $desk.stale_code then "\(who) may run bercail code older than what is installed; restart it: \($desk | restart)" else empty end),
       ($comments[] | (.text // "") | select(startswith("bercail todo:")) | "todo:" + ltrimstr("bercail todo:") | flat),
       (if $screen != "" then "\(who) is blocked; its screen ends with:", ($screen | split("\n")[] | "  | " + .),

@@ -169,7 +169,7 @@ bercail works the repos out each time from `config.toml`'s `[git]` and `[policy.
 
 ### Briefs and the board
 
-`bercail shep brief <id>` is what Shep reads for a desk event, in place of `bd show` and `hc read --lines 60`:
+`bercail shep brief <id>` is what Shep reads first for a desk event:
 
 ```
 app-1: Fix the login timeout
@@ -181,6 +181,10 @@ desk t9 is blocked; its screen ends with:
 latest report: comment 2 of 3, desk t9 at 2026-11-11 00:43 (812 characters):
 Staged, uncommitted. What changed: …
 ```
+
+The desk line shows the live turn, even for staged work. Shep matches it to the finish event and reads the job and follow-ups before acting. The turn alone cannot date a comment. For a report with no staged change, the brief can add `report check: HEAD on main · cleanup --check passed`. It checks the live desk against the handoff, requires its own report to be the last comment and runs the [cleanup preflight](cli.md). A blocker or an unreadable dependency check withholds the line. For Beads, `bd blocked --flags` catches blockers inherited from a parent that `bd show` doesn't list. It also requires HEAD on the local tracking ref for the trunk (local trunk without an origin). A commit on a remote topic branch alone can pass cleanup but still needs to land.
+
+The brief never closes a job or retires a desk. When the turn and desk still match and the report answers the latest ask in full, Shep closes the job, checks the brief again and sends cleanup through the guard with its report. A hold still applies. An unresolved investigation stays open. The daily routine is a backstop, not a second cleanup request.
 
 The repo is `--repo DIR`, else the issue's handoff record, its live desk, or the known repo whose `bd` has it (a trail gets no beads scan). The brief gives `bd` 10 seconds and briefly retries while another `bd`'s maintenance holds the workspace. When `bd` still fails, it prints bd's own error; it says `bd does not know` only when bd answers that it has no such issue, and `no known repo has` only when every known repo's `bd` said so. The desk is the live terminal labelled with the issue, else the record's (`gone` when it ended), with `model …` when handed off with `--model`. A `staged:` line gives the staged change's size and [stakes](config.md#review-by-stakes-and-size), whether it needs your LGTM, and what [`bercail describe check`](cli.md) says. A blocked desk adds the end of its screen (up to 15 lines). The report is the latest comment the desk wrote, by its [author](bstack.md#comment-authors) (`desk t9`, `shep-bg t7`), so a later note from Shep or another agent is not taken for it. With none, it falls back to the latest comment that is not the handoff note or a todo link and was written before agents had their own authors (for a job with no desk, any not from Shep, a builder or a judge); past `--budget` characters (1500) it keeps its first two thirds and last third and points to `bd comments <id>` (a trail: `bercail job show <trail> --repo <checkout>`).
 

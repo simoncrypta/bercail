@@ -39,6 +39,11 @@ describe("only the text, the event id and ids reach the model", () => {
     expect(eventLine({ ...ev(), text: "a\nb" }), "newlines are flattened").toMatch(/^- a b /);
   });
 
+  test("a finish names its turn so Shep can tell an old event from the desk's latest report", () => {
+    const finish = ev();
+    expect(eventLine({ ...finish, agent: { ...finish.agent, turn: 3 } })).toContain("desk t9, turn 3,");
+  });
+
   test("a desk whose turn was cut reaches the model like a finish", () => {
     const cut = {
       ...ev("cut", "t9:cut:s1.e1:2"),
