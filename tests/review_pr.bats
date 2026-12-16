@@ -647,50 +647,24 @@ JS
   [[ "$(git -C "$WORK" config --get core.symlinks || true)" != false ]] || fail "source repo's symlink policy changed"
 }
 
-@test "card: why, decisions (kind, file:line, stated or undocumented, fits intent), unmet intent, questions, CI; a contradicting description, an old card" {
+@test "the shipped card and dir find the review worktree's stack; state includes the pass and the description's question" {
   local card stack="$REVIEWS/stack-7" dir="$REVIEWS/stack-7/pr-7/$SHA7"
   reviewed_7
   card="$(cd "$BATS_TEST_TMPDIR/work/widgets.review-7" && "$BERCAIL" review-pr card)"
   assert_has "$card" "PR #7  Retry flaky uploads" "card title"
-  assert_has "$card" "by dana · main ← retry · ${SHA7:0:7}" "card author, base, head"
-  assert_has "$card" "  Best guess: make uploads resilient by retrying failures.  [diff]" "inferred intent"
-  assert_has "$card" 'Confidence: medium' "intent confidence"
-  assert_has "$card" 'Evidence: lib/retry.sh:1' "intent evidence"
-  assert_has "$card" 'less · issue #12: The code retries' "clue divergence"
-  assert_has "$card" 'stale · PR body:' "stale description is shown"
-  assert_has "$card" 'Right thing to build: Resilience is worth building' "intent assessment"
-  assert_has "$card" "Decisions (3, 2 undocumented)" "decision counts"
-  assert_has "$card" "  1. [approach] Retries live in a new retry.sh helper" "decision"
-  assert_has "$card" "     lib/retry.sh:3-9  stated: commit $SHA7: use a retry helper · fits intent: yes" "commit-documented decision"
-  assert_has "$card" "     lib/upload.sh:12  UNDOCUMENTED · fits intent: partial" "undocumented decision"
-  assert_has "$card" "     over: exponential backoff" "alternative"
-  assert_has "$card" $'Intent with no change\n  - Log each retry  [issue #12]' "unmet intent"
-  assert_has "$card" "  2. outside.txt:40  Was dropping the timeout intended?" "anchored question"
-  assert_has "$card" "  3. (whole PR)  The issue asks to log each retry; is that in another PR?" "whole-PR question"
-  assert_has "$card" $'Description: thin\n  Missing: validation, risks' "description grade and missing parts"
-  assert_has "$card" "CI  1 fail · 1 pending · 1 pass" "CI counts"
-  assert_has "$card" "  fail     lint (CI)  https://ci/lint" "failing check with its link"
+  assert_has "$card" $'Description: thin\n  Missing: validation, risks' "the saved pass reached the card"
   assert_has "$(status_of "$stack" 7)" "ready: 3 decisions" "pass status in state"
   assert_eq "$dir" "$(cd "$BATS_TEST_TMPDIR/work/widgets.review-7" && "$BERCAIL" review-pr dir)" "dir"
 
-  # The card and state render the saved review.json; these need no new pass.
+  # State reads the saved review.json without a new pass.
   cp "$dir/review.json" "$LOG/review.saved"
   jq '.description = {grade: "contradicts", missing: ["validation"], template: "partial",
       contradictions: [{claim: "Retries now back off.", detail: "retry sleeps 0 seconds between tries.",
         evidence: [{file: "retry.sh", line: 1, side: "new"}]}],
       questions: [{text: "The body says retries back off; retry.sh sleeps 0. Which is meant?"}]}' \
     "$LOG/review.saved" >"$dir/review.json"
-  card="$("$BERCAIL" review-pr card --stack "$stack")"
-  assert_has "$card" "Description: contradicts · template partial" "the grade and the template"
-  assert_has "$card" "  Missing: validation" "missing apart from contradictions"
-  assert_has "$card" $'  Contradicts the diff: Retries now back off.  [retry.sh:1]\n     retry sleeps 0 seconds between tries.' "the contradiction at its line"
   "$BERCAIL" review-pr state --stack "$stack" | jq -e '.prs[0].questions | any(.text | startswith("The body says retries back off"))' >/dev/null \
     || fail "the description's question goes to the author drafts"
-
-  jq 'del(.description)' "$LOG/review.saved" >"$dir/review.json"
-  card="$("$BERCAIL" review-pr card --stack "$stack")"
-  assert_has "$card" "Decisions (3, 2 undocumented)" "an old card still renders"
-  if grep -q '^Description:' <<<"$card"; then fail "an old card shows no grade it never had"; fi
 }
 
 @test "a PR's description is graded against the template at its base, not its head" {

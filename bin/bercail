@@ -342,12 +342,17 @@ main() {
       exec node "$(bstack_guard_worker)" "$@"
       ;;
     review-pr)
-      load_libs
-      # shellcheck source=/dev/null
-      source "$(find_lib_dir)/review.sh"
-      BERCAIL_SELF="$(bercail_bin_dir)/bercail"
-      export BERCAIL_SELF
-      cmd_review_pr "$@"
+      case "${1:-}" in
+        dir | card) compiled review-pr "$1" -- "${@:2}" ;;
+        *)
+          load_libs
+          # shellcheck source=/dev/null
+          source "$(find_lib_dir)/review.sh"
+          BERCAIL_SELF="$(bercail_bin_dir)/bercail"
+          export BERCAIL_SELF
+          cmd_review_pr "$@"
+          ;;
+      esac
       ;;
     routine)
       # enable and disable are compiled (src/commands/routine.ts), their words after --.

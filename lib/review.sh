@@ -1155,7 +1155,7 @@ review_run() {
   review_run_waiting
 }
 
-# --- card, rows, ui -------------------------------------------------------------
+# --- rows, ui -------------------------------------------------------------------
 
 # Questions for the author, in seeding order: each decision's (anchored at its
 # first evidence), each unmet promise's, the description's, then the whole-PR ones.
@@ -1167,67 +1167,6 @@ def questions: [ (.decisions // [] | .[] | select(.question) | {text: .question,
   (.description.questions // [] | .[] | {text: .text, at: null}),
   (.questions // [] | .[] | {text: (if type == "object" then .text else . end), at: null}) | select(.text) ];
 '
-
-review_card() {
-  _review_load "$@"
-  local pr review="null" ci="[]" thin
-  pr="$(jq -c --argjson n "$R_N" '.prs[] | select(.number == $n)' "$R_STACK/stack.json")"
-  thin="$(jq -c '.thin // []' <<<"$pr")"
-  [[ -f "$R_DIR/review.json" ]] && review="$(jq -c . "$R_DIR/review.json" 2>/dev/null || printf null)"
-  [[ -f "$R_DIR/ci.json" ]] && ci="$(jq -c . "$R_DIR/ci.json" 2>/dev/null || printf '[]')"
-  jq -nr --argjson p "$pr" --argjson r "$review" --argjson ci "$ci" \
-    --arg status "$(_review_status "$R_DIR" "$thin")" "$REVIEW_JQ_DEFS"'
-    def pad($w): (. + "          ")[0:$w];
-    def order: {fail: 0, pending: 1, cancel: 2, pass: 3, skipping: 4}[.bucket // "pending"] // 5;
-    "PR #\($p.number)  \($p.title)",
-    "by \($p.author) · \($p.base) ← \($p.head) · \($p.head_sha[0:7])\(if $p.draft then " · draft" else "" end)",
-    $p.url,
-    (if ($p.thin | length) > 0 then "thin: \($p.thin | join(", "))" else empty end),
-    "",
-    (if $r == null then "Decisions pass: \($status)"
-     else
-       (if $r.intent_analysis then "Inferred intent (best guess)" else "Saved review context (Re-review for code-based intent)" end),
-       "  \($r.why // "(not given)")\(if $r.why_source then "  [\($r.why_source)]" else "" end)",
-       (if $r.intent_analysis then
-         "  Confidence: \($r.intent_analysis.confidence)",
-         "  Evidence: \($r.intent_analysis.evidence | map(loc) | join(", "))",
-         "  Right thing to build: \($r.intent_analysis.assessment)",
-         "", "Clue comparison",
-         ($r.intent_analysis.clues[] | "  \(.alignment) · \(.source): \(.detail)")
-        else empty end),
-       "",
-       "Decisions (\($r.decisions | length), \([$r.decisions[] | select(.stated == null)] | length) undocumented)",
-       ($r.decisions | to_entries[] | .key as $i | .value |
-         "  \($i + 1). [\(.kind // "?")] \(.statement // "")",
-         "     \((.evidence // [])[0] | loc)  \(if .stated == null then "UNDOCUMENTED" else "stated: \(.stated)" end) · fits intent: \(.fits_intent // "unclear")",
-         (if .alternative then "     over: \(.alternative)" else empty end)),
-       (if ($r.unmet_intent | length) > 0
-        then "", "Intent with no change",
-             ($r.unmet_intent[] | "  - \(.promise)\(if .source then "  [\(.source)]" else "" end)")
-        else empty end),
-       (if $r.description then
-         "", "Description: \($r.description.grade)\(if $r.description.template != "none" then " · template \($r.description.template)" else "" end)",
-         (if ($r.description.missing | length) > 0 then "  Missing: \($r.description.missing | join(", "))" else empty end),
-         ($r.description.contradictions[] | ((.evidence // [])[0] | loc) as $at
-           | "  Contradicts the diff: \(.claim)\(if $at != "" then "  [\($at)]" else "" end)", "     \(.detail)")
-        else empty end),
-       ($r | questions) as $q
-       | (if ($q | length) > 0
-          then "", "Questions for the author",
-               ($q | to_entries[] | "  \(.key + 1). \(if .value.at.file then (.value.at | loc) else "(whole PR)" end)  \(.value.text)")
-          else empty end)
-     end),
-    "",
-    (if ($ci | length) == 0 then "CI  no checks"
-     else
-       (reduce $ci[] as $c ({}; .[$c.bucket // "pending"] += 1)) as $k
-       | "CI  \([("fail", "pending", "cancel", "pass", "skipping") | select($k[.]) | "\($k[.]) \(.)"] | join(" · "))",
-         ($ci | sort_by(order) | .[] |
-           "  \(.bucket // "pending" | pad(8)) \(.name)\(if (.workflow // "") != "" then " (\(.workflow))" else "" end)\(if (.bucket == "fail" or .bucket == "pending") and (.link // "") != "" then "  \(.link)" else "" end)")
-     end),
-    "",
-    "[t] tuicr with these questions as [AI Agent] drafts · [o] open in the browser"'
-}
 
 # A file's JSON, or $2 when it is missing or not JSON.
 _review_json() {
@@ -1684,7 +1623,6 @@ cmd_review_pr() {
   case "$sub" in
     ""|help|-h|--help) review_usage ;;
     run) shift; review_run "$@" ;;
-    card) shift; review_card "$@" ;;
     ui) shift; review_ui "$@" ;;
     state) shift; review_state "$@" ;;
     summarize) shift; review_summarize "$@" ;;
@@ -1692,7 +1630,6 @@ cmd_review_pr() {
     checkout) shift; review_checkout "$@" ;;
     rereview) shift; review_rereview "$@" ;;
     open) shift; review_open "$@" ;;
-    dir) shift; _review_load "$@"; printf '%s\n' "$R_DIR" ;;
     close) shift; review_close "$@" ;;
     *) review_start "$@" ;;
   esac

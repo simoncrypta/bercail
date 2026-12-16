@@ -152,8 +152,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 gathers every PR, with one detached sibling worktree and a Stack tab.
                 Cards run in parallel; thin PRs wait. enter: select PR, d: parent diff,
                 t: tuicr with [AI Agent] drafts. Then: run | card | ui | select | checkout |
-                rereview | open | dir. When done, review-pr close <PR url> removes the
-                worktree, the run dir, and the space.
+                rereview | open | dir. card [N] and dir [N] read the saved stack without
+                starting a pass. When done, review-pr close <PR url> removes the worktree,
+                the run dir, and the space.
   routine       Your [routine.<name>] queries (docs/routines.md): list [--json] | show <name> [--run <id>] |
                 run <name> [--dry-run] (now, under its locks; new findings or a pause send Shep one event;
                 --dry-run prints what it found and writes nothing) |
