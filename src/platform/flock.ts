@@ -7,11 +7,13 @@ export class FlockFailed extends Schema.TaggedError<FlockFailed>()("FlockFailed"
 export class FlockOpen extends Schema.TaggedError<FlockOpen>()("FlockOpen", { message: Schema.String }) {}
 
 // bash's `exec {fd}>>FILE; flock -x $fd`, held until the scope closes; with HOW
-// -n, flock -n, which fails at once when another holds it. Node has
+// -n, flock -n, which fails at once when another holds it; with WAIT, flock -w
+// WAIT, which fails once it waited that many seconds. Node has
 // no flock(2), so the flock program (FLOCK, its path) takes it on our descriptor
 // as its fd 3: the lock belongs to the open file, not to the process that asked,
-// and stays held after flock exits, against bash's flock on the same file too.
-export const holdFlock = (flock: string, file: string, how: "-x" | "-n" = "-x") =>
+// and stays held after flock exits. A child that inherits the returned fd keeps
+// the lock even if this process dies.
+export const holdFlock = (flock: string, file: string, how: "-x" | "-n" = "-x", wait?: number) =>
   Effect.acquireRelease(
     Effect.try({
       try: () => openSync(file, "a"),
@@ -19,9 +21,11 @@ export const holdFlock = (flock: string, file: string, how: "-x" | "-n" = "-x") 
     }),
     (fd) => Effect.sync(() => closeSync(fd)),
   ).pipe(
-    Effect.flatMap((fd) =>
+    Effect.tap((fd) =>
       Effect.callback<void, FlockFailed>((resume) => {
-        const child = spawn(flock, [how, "3"], { stdio: ["ignore", "inherit", "inherit", fd] });
+        const child = spawn(flock, [how, ...(wait === undefined ? [] : ["-w", String(wait)]), "3"], {
+          stdio: ["ignore", "inherit", "inherit", fd],
+        });
         child.once("error", (cause) =>
           resume(Effect.fail(new FlockFailed({ message: `could not run ${flock}: ${cause.message}` }))),
         );

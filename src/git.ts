@@ -36,6 +36,11 @@ interface GitOptions {
   readonly stdoutEncoding?: "latin1";
   // git writes to bercail's own stdout and stderr, as a shell's child does: its hooks see them.
   readonly inheritOutput?: boolean;
+  // timeout(1)'s limit, in milliseconds: git in its own process group, the group
+  // killed past it, and 124 with what it printed by then.
+  readonly timeout?: number;
+  // stderr straight to this open file descriptor, as 2>>FILE.
+  readonly stderrFd?: number;
 }
 
 // A child's environment: bercail's, with GIT_OPTIONAL_LOCKS=0 where it is set.
@@ -58,6 +63,10 @@ export const git = (args: ReadonlyArray<string>, options: GitOptions = {}) =>
         env,
         stdoutEncoding: "latin1",
         inheritOutput: options.inheritOutput,
+        stderrFd: options.stderrFd,
+        ...(options.timeout === undefined
+          ? null
+          : { timeout: options.timeout, killGroup: true, keepOutputOnTimeout: true }),
         // Always: a git a signal killed still printed what it printed, which bash's
         // $(...) kept, and its status is 128 + the signal.
         keepOutputOnSignal: true,

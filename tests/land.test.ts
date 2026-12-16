@@ -1615,18 +1615,62 @@ posixOnly(
 );
 
 it.skipIf(process.platform === "win32" || VIA_BASH)(
-  "the compiled land sends land ask and land run back to bash, which bin/bercail runs them in",
+  "bin/bercail sends land ask and land run to the compiled bercail, as every land",
   () => {
-    sh("described");
-    const before = head();
+    // hc must be able to signal the worker by the pid it started, not a shell waiting for it.
+    writeFileSync(
+      join(dir, "bin/node"),
+      `#!/bin/sh\nprintf 'node %s\\n' "$*" >>"$LOG"\necho $$ >"$LOG.pid"\nexec ${JSON.stringify(process.execPath)} "$@"\n`,
+      { mode: 0o755 },
+    );
     for (const [words, said] of [
-      [["ask", repo], "land ask runs in bash: run it through bin/bercail"],
-      [["run", "Q1@1"], "land run runs in bash: run it through bin/bercail"],
+      [["ask", "-x"], "usage: bercail land ask <worktree>"],
+      [["run", "Q01@1"], "land run takes a card's Qn@rev token"],
     ] as const) {
-      refusedWith(land(...words), before, `bercail land: ${said}\n`);
+      const ran = spawnSync(join(ROOT, "bin/bercail"), ["land", ...words], { cwd: repo, encoding: "utf8" });
+      if (words[0] === "run") {
+        expect(readFileSync(`${log}.pid`, "utf8").trim()).toBe(String(ran.pid));
+      }
+      expect({ stdout: ran.stdout, stderr: ran.stderr, status: ran.status }).toEqual({
+        stdout: "",
+        stderr: `bercail land: ${said}\n`,
+        status: 1,
+      });
     }
+    expect(
+      logText()
+        .split("\n")
+        .filter((line) => line.startsWith("node ")),
+    ).toEqual([`node ${ROOT}/src/main.ts land -- ask -x`, `node ${ROOT}/src/main.ts land -- run Q01@1`]);
   },
   SLOW,
+);
+
+it.skipIf(process.platform === "win32" || VIA_BASH)(
+  "a worker that claimed its card but cannot open its log records unknown once and tells Shep",
+  () => {
+    mkdirSync(join(inbox, "../../land/Q1-1.log"), { recursive: true });
+    writeFileSync(
+      join(dir, "bin/node"),
+      `#!/bin/sh
+echo "$2" >>"$LOG"
+case "$2" in
+  land-claim) echo '{"accepted":true}' ;;
+  land-result) cat >"$LOG.result" ;;
+  land-tell) exit 0 ;;
+  *) exit 1 ;;
+esac\n`,
+      { mode: 0o755 },
+    );
+    const ran = land("run", "Q1@1");
+    expect(logText()).toBe("land-claim\nland-result\nland-tell\n");
+    expect(ran.status).toBe(0);
+    expect(JSON.parse(readFileSync(`${log}.result`, "utf8"))).toMatchObject({
+      token: "Q1@1",
+      outcome: "unknown",
+      commit: null,
+    });
+  },
 );
 
 posixOnly(

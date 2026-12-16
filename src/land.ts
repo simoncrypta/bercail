@@ -1,28 +1,28 @@
 // lib/land.sh's land_run for the compiled bercail: check the description,
 // commit the staged tree with its text, and start the background wait for its
-// CI in an hc terminal (land --wait, src/landWait.ts). land ask and land run
-// are still bash's; tests/land_parity.test.ts holds the helpers both have to
-// bash's while bash still has them.
+// CI in an hc terminal (land --wait, src/landWait.ts). The land card's ask and
+// worker are src/landCard.ts. tests/land_parity.test.ts holds the helpers both
+// have to lib/land.sh's, which stays as the reference LAND_VIA_BASH=1 runs.
 import { Buffer } from "node:buffer";
 import type { Schema } from "effect";
-import { Console, Effect, FileSystem, Option, Stdio, Stream } from "effect";
+import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
 import { Failed, ExitWith } from "./commands/failed.ts";
 import { quoted } from "./desk/resume.ts";
 import { baseMoved, DESC_FILE, meta, mergeHeads, policyAt, printed, styleOf, trunkRefs } from "./describe.ts";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
 import { isJsonObject, jsonOf, messageOf } from "./json.ts";
 import type { Env } from "./platform/capabilities.ts";
-import { Paths, Proc, Which } from "./platform/capabilities.ts";
-import { configValue, UserConfig } from "./platform/config.ts";
+import { Paths, Proc } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
 import { policyJson } from "./policy.ts";
 import { gitBackend, isFile, mainCheckout, trunk as trunkOf } from "./repo.ts";
+import { shepQuestion } from "./shepQuestion.ts";
 
 // lib/common.sh's BERCAIL_UPSTREAM.
 export const UPSTREAM = "https://github.com/simoncrypta/bercail";
 
 // _land_err: one line on stderr.
-const err = (text: string) => Console.error(`bercail land: ${text}`);
+export const err = (text: string) => Console.error(`bercail land: ${text}`);
 // _land_err, then land_run's return 1.
 export const stop = (text: string) => err(text).pipe(Effect.andThen(Effect.fail(new Failed())));
 
@@ -37,7 +37,7 @@ export const say = (text: string) =>
 // $(...)'s text: the last line breaks dropped.
 export const captured = (text: string) => text.replace(/\n+$/, "");
 // $(git ...) under set -e: what it printed, or land stops with git's status.
-const must = (args: ReadonlyArray<string>) =>
+export const must = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const ran = yield* git(args);
     if (ran.exitCode !== 0) {
@@ -46,7 +46,7 @@ const must = (args: ReadonlyArray<string>) =>
     return captured(ran.stdout.replaceAll("\0", ""));
   });
 // The text as bash's mapfile -t reads it: one element a line.
-const mapfile = (text: string) => (text === "" ? [] : text.replace(/\n$/, "").split("\n"));
+export const mapfile = (text: string) => (text === "" ? [] : text.replace(/\n$/, "").split("\n"));
 // A JSON value as jq read it; undefined where jq stopped on an error.
 export type Json = Schema.Json | undefined;
 // jq -r's text of one output: a string as it is, anything else as JSON, pretty.
@@ -707,7 +707,7 @@ const keep = (root: string, gd: string) =>
 
 // _land_unflatten: put back a desk's merge as keep found it: HEAD, the merge's
 // own files, ORIG_HEAD (which the reset rewrites) and the description.
-const unflatten = (root: string, gd: string, saved: string) =>
+export const unflatten = (root: string, gd: string, saved: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     let ok = true;
@@ -747,7 +747,7 @@ const unflatten = (root: string, gd: string, saved: string) =>
 
 // _land_flatten: keep ROOT's merge, end it, and put HEAD on TIP with the tree
 // staged as it was. The folder for unflatten, or none once it said why.
-const flatten = (root: string, gd: string, tip: string) =>
+export const flatten = (root: string, gd: string, tip: string) =>
   Effect.gen(function* () {
     const saved = yield* keep(root, gd);
     if (saved === undefined) {
@@ -824,42 +824,18 @@ const linear = (root: string, gd: string, trunk: string) =>
   });
 
 // The description's bytes (latin1), or "" when it cannot be read.
-const descriptionBytes = (root: string) =>
+export const descriptionBytes = (root: string) =>
   FileSystem.FileSystem.use((fs) => fs.readFile(`${root}/${DESC_FILE}`)).pipe(
     Effect.map((bytes) => Buffer.from(bytes).toString("latin1")),
     Effect.orElseSucceed(() => ""),
   );
 
-// shep_question review-approval ROOT TREE: the question ledger's CLI, run as
-// bash runs it, its JSON answer; none once it failed, its error on stderr.
+// shep_question review-approval ROOT TREE: the question ledger's JSON answer;
+// none once it failed, its error on stderr.
 const reviewApproval = (root: string, tree: string) =>
-  Effect.gen(function* () {
-    if (Option.isNone(yield* (yield* Which).find("node"))) {
-      yield* Console.error("bercail shep: question commands need Node (installed with Pi)");
-      return undefined;
-    }
-    const paths = yield* Paths;
-    const { records } = yield* UserConfig;
-    const timeout = Option.match(records, {
-      onNone: () => "",
-      onSome: (all) => configValue(all, ["shep"], "decision_timeout") ?? "",
-    });
-    const env = {
-      ...(yield* childEnv),
-      // shep_state_dir, as written.
-      BERCAIL_SHEP_STATE: paths.join(paths.bstackState ?? paths.state, "shep"),
-      BERCAIL_SHEP_BIN: (yield* variable("BERCAIL_SELF")) ?? "bercail",
-      BERCAIL_SHEP_DECISION_TIMEOUT: timeout,
-    };
-    const script = `${(yield* variable("BERCAIL_ROOT")) ?? "."}/shep/pi/question-cli.ts`;
-    const ran = yield* (yield* Proc)
-      .run("node", [script, "review-approval", root, tree], { env })
-      .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })));
-    if (ran.stderr !== "") {
-      yield* Console.error(ran.stderr.replace(/\n$/, ""));
-    }
-    return ran.exitCode === 0 ? captured(ran.stdout) : undefined;
-  });
+  Effect.map(shepQuestion(["review-approval", root, tree]), (ran) =>
+    ran.code === 0 ? captured(ran.stdout) : undefined,
+  );
 
 // The guard's refspec characters, listed: a range like a-z follows the locale.
 const PLAIN = /^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-]*$/;

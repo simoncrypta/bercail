@@ -61,7 +61,12 @@ compiled() {
   }
   # shellcheck source=/dev/null
   source "$lib/common.sh"
-  run_compiled "$@"
+  # The card worker traps signals sent to the pid hc started. Leave no shell in between.
+  if [[ "$1" == land && "${3:-}" == run ]]; then
+    exec_compiled "$@"
+  else
+    run_compiled "$@"
+  fi
 }
 
 load_libs() {
@@ -322,19 +327,11 @@ main() {
       esac
       ;;
     land)
-      # The background CI wait runs this bercail.
+      # The background CI wait, and a land card's worker, run this bercail.
       BERCAIL_SELF="$(bercail_bin_dir)/bercail"
       export BERCAIL_SELF
-      # land <worktree> and the wait (land --wait) are compiled
-      # (src/commands/land.ts), their words after --; land ask and land run are bash's.
-      if [[ "${1:-}" != ask && "${1:-}" != run ]]; then
-        compiled land -- "$@"
-      else
-        load_libs
-        # shellcheck source=/dev/null
-        source "$(find_lib_dir)/land.sh"
-        cmd_land "$@"
-      fi
+      # Compiled (src/commands/land.ts), its words after --.
+      compiled land -- "$@"
       ;;
     guard)
       # The guard's worker for an ask it handed off from Shep's session, and a

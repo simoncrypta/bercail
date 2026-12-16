@@ -104,6 +104,14 @@ export interface ProcOptions {
   // stdout and stderr go to bercail's own, for a long child the person
   // watches (an install); the result holds neither.
   readonly inheritOutput?: boolean;
+  // stdout, or stderr, written straight to this open file descriptor, as a
+  // shell's >>FILE: the result holds none of it.
+  readonly stdoutFd?: number;
+  readonly stderrFd?: number;
+  // Inherit this open file as fd 3, e.g. the lock on an in-flight push.
+  readonly inheritFd?: number;
+  // Called with the child's pid once it started, which with killGroup is its group's id.
+  readonly started?: (pid: number) => void;
 }
 
 // A program and its argv, never a shell string: nothing in bercail depends on

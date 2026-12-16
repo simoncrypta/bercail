@@ -1,7 +1,7 @@
 // A land card's chain around its worker (docs/plans/one-pick-landing.md, sections 3 to 5):
 // start the worker on the person's Ship it, sweep picks with no live worker and chains
 // whose worker died, and write each result's one land event. The worker itself is
-// `bercail land run` (lib/land.sh); nothing here runs an effect.
+// `bercail land run` (src/landCard.ts); nothing here runs an effect.
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";

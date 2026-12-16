@@ -9,7 +9,7 @@ import { Clock, Effect, FileSystem } from "effect";
 import { ExitWith } from "./commands/failed.ts";
 import { policyAt, styleOf } from "./describe.ts";
 import { childEnv, gitOut } from "./git.ts";
-import { byBytes, compact, isJsonObject, jqCompare, jqEqual, jsonRead, messageOf } from "./json.ts";
+import { byBytes, compact, isJsonObject, jqCompare, jqEqual, jsonOf, jsonRead, messageOf } from "./json.ts";
 import type { Json } from "./land.ts";
 import {
   captured,
@@ -439,6 +439,124 @@ export const landCi = (root: string, sha: string, branch: string, repo: string, 
     return withCiYml(ci, runs?.value, sha, branch);
   });
 
+// What the card's worker knows of CI: _land_gate's {passed, total, state, why}.
+export interface Gate {
+  readonly passed: number;
+  readonly total: number;
+  readonly state: "green" | "failed" | "pending";
+  readonly why?: string;
+}
+const pendingGate = (why: string): Gate => ({ passed: 0, total: 0, state: "pending", why });
+const NO_GATE = pendingGate("gh run list printed no list of runs");
+
+// _land_gate: the required workflows IDS ({path, id} each) and their push runs
+// of SHA on BRANCH in the GitHub repo GITHUB: green when each one's latest run
+// passed; failed once any is completed otherwise; else pending. A list as long
+// as its limit (BERCAIL_LAND_RUN_LIMIT, 100) may be cut short, so it is never
+// green. The runs are landLatest's when it has them all, else GitHub's
+// filtered run search's; pending, with landLatest's note, when either answer
+// could not be read whole. gh runs from /, the worker's folder.
+export const landGate = (
+  github: string,
+  sha: string,
+  branch: string,
+  workflows: ReadonlyArray<{ readonly path: string; readonly id: number }>,
+) =>
+  Effect.gen(function* () {
+    const limitText = (yield* variable("BERCAIL_LAND_RUN_LIMIT")) ?? "100";
+    const found = yield* landLatest("/", sha, branch, github);
+    if (found !== undefined && "note" in found) {
+      return pendingGate(found.note);
+    }
+    let all: ReadonlyArray<Schema.Json>;
+    let limit: Schema.Json | undefined;
+    if (found !== undefined) {
+      // All of them, so never cut short.
+      all = found.filter((run) => of(run, "event") === "push");
+      limit = 101;
+    } else {
+      const ran = yield* gh("/", [
+        "run",
+        "list",
+        "--repo",
+        github,
+        "--commit",
+        sha,
+        "--branch",
+        branch,
+        "--event",
+        "push",
+        "--json",
+        "databaseId,workflowDatabaseId,headBranch,headSha,attempt,status,conclusion",
+        "--limit",
+        limitText,
+      ]);
+      if (ran.code !== 0) {
+        return pendingGate(`gh run list failed: ${said(ran)}`);
+      }
+      const read = yield* listOf(ran);
+      if (read === undefined || !Array.isArray(read.value)) {
+        return NO_GATE;
+      }
+      if (!exact(read, read.value, ["databaseId", "attempt", "workflowDatabaseId"])) {
+        return pendingGate(inexact("run list"));
+      }
+      all = read.value as ReadonlyArray<Schema.Json>;
+      // jq's --argjson limit: a limit that is no JSON number fails it.
+      limit = yield* jsonOf(limitText);
+    }
+    if (typeof limit !== "number") {
+      return NO_GATE;
+    }
+    const total = workflows.length;
+    let passed = 0;
+    const failed: Array<string> = [];
+    const missing: Array<string> = [];
+    const waiting: Array<string> = [];
+    for (const { path, id } of workflows) {
+      const mine: Array<JsonObject> = [];
+      for (const run of all) {
+        if (run !== null && !isJsonObject(run)) {
+          return NO_GATE;
+        }
+        if (
+          run !== null &&
+          jqEqual(of(run, "workflowDatabaseId"), id) &&
+          of(run, "headSha") === sha &&
+          of(run, "headBranch") === branch
+        ) {
+          mine.push(run);
+        }
+      }
+      const latest = sortBy(mine, (r) => [of(r, "databaseId"), of(r, "attempt")]).at(-1);
+      if (!latest) {
+        missing.push(`${path} has no run`);
+      } else if (latest.status !== "completed") {
+        waiting.push(`${path} is ${tostring(of(latest, "status"))}`);
+      } else if (latest.conclusion !== "success") {
+        failed.push(`${path} ${tostring(of(latest, "conclusion"))}`);
+      } else {
+        passed++;
+      }
+    }
+    if (failed.length > 0) {
+      return { passed, total, state: "failed", why: failed.join(", ") } satisfies Gate;
+    }
+    if (all.length >= limit) {
+      return {
+        passed,
+        total,
+        state: "pending",
+        why: `the run list may be cut short at ${tostring(limit)} runs`,
+      } satisfies Gate;
+    }
+    if (passed === total) {
+      return { passed, total, state: "green" } satisfies Gate;
+    }
+    const why = [...missing, ...waiting].join(", ");
+    return { passed, total, state: "pending", why } satisfies Gate;
+  });
+
 // The facts _land_event writes an event from: no desk-authored text but the
 // handoff's issue and title.
 interface EventFacts {
@@ -547,7 +665,7 @@ const enqueue = (line: string, id: Schema.Json) =>
 // space, a sign, an exponent) of seconds, or with an s, m, h or d after it; not
 // below zero, and no leading -, which sleep reads as an option. None for
 // anything else, as for strtod's hex and inf, which sleep takes but no wait needs.
-const interval = (text: string) => {
+export const interval = (text: string) => {
   const m = /^(?!-)[ \t\n\v\f\r]*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)([smhd]?)$/.exec(text);
   const ms = m ? Number(m[1]) * ({ "": 1, s: 1, m: 60, h: 3600, d: 86_400 }[m[2] ?? ""] ?? 1) * 1000 : Number.NaN;
   return ms >= 0 && Number.isFinite(ms) ? ms : undefined;

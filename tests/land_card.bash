@@ -1,9 +1,19 @@
 # shellcheck shell=bash
 # The land card's fixture, loaded by tests/land_card.bats and
-# tests/land_card_stops.bats after isolate: a main checkout whose origin is a
+# tests/land_card.test.ts: a main checkout whose origin is a
 # bare repo behind a stand-in ssh as git@github.com:o/app.git, a desk worktree
 # with a described staged change, stand-ins for gh, hc, bd and the Herdr app at
 # the process boundary, and the helpers their tests share.
+
+# Only the card harness needs this PATH. Keep links apart from bin/, where
+# a case may replace git or node with a stand-in. Call before isolate.
+land_tools() {
+  local tools="$BATS_TEST_TMPDIR/tools"
+  tool_path "$tools" bash sh node git jq flock setsid timeout mise hc \
+    awk basename cat chmod cmp cp cut date dirname env find grep head id ln ls \
+    mkdir mktemp mv paste readlink realpath rm sed seq sha256sum sleep sort stat tail tr uname wc
+  export PATH="$tools"
+}
 
 # The repos, the desk and its staged change; poll and timeout 0.
 land_setup() {

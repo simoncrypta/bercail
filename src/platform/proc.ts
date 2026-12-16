@@ -64,15 +64,21 @@ export const ProcLive = Layer.effect(
                 env: options?.env,
                 detached: options?.killGroup ?? false,
                 forceKillAfter: options?.killGroup ? 100 : undefined,
+                additionalFds: options?.inheritFd === undefined ? undefined : { fd3: options.inheritFd },
                 stdin: options?.silent
                   ? "ignore"
                   : options?.stdin === undefined
                     ? Stream.empty
                     : Stream.make(options.stdin),
-                stdout: options?.silent ? "ignore" : options?.inheritOutput ? "inherit" : "pipe",
-                stderr: options?.silent ? "ignore" : options?.inheritOutput ? "inherit" : "pipe",
+                stdout: options?.silent
+                  ? "ignore"
+                  : (options?.stdoutFd ?? (options?.inheritOutput ? "inherit" : "pipe")),
+                stderr: options?.silent
+                  ? "ignore"
+                  : (options?.stderrFd ?? (options?.inheritOutput ? "inherit" : "pipe")),
               }),
             );
+            options?.started?.(Number(child.pid));
             // A signal's status is bash's $?: 128 and its number (130 for SIGINT).
             let died: string | undefined;
             const termination = options?.keepOutputOnSignal

@@ -1,10 +1,11 @@
-// bercail land <worktree> and land --wait (lib/land.sh's cmd_land, but for
-// land ask and land run, which bin/bercail still sends to bash): Shep commits a
-// desk's described change and starts the background wait for its CI, which
-// runs land --wait. bin/bercail passes the words after --.
+// bercail land (lib/land.sh's cmd_land): Shep commits a desk's described
+// change and starts the background wait for its CI, which runs land --wait; or
+// puts up one land card (land ask), whose pick starts its worker (land run).
+// bin/bercail passes the words after --.
 import { Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 import { branchOk, landRun } from "../land.ts";
+import { landAsk, landChain } from "../landCard.ts";
 import { landWait } from "../landWait.ts";
 import { messageOf } from "../json.ts";
 import { variable } from "../platform/env.ts";
@@ -25,8 +26,17 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
         "landing is Shep's (BERCAIL_ROLE=shep): a desk stages its change and finishes with /validate, and Shep lands it",
       );
     }
-    if (words[0] === "ask" || words[0] === "run") {
-      return yield* fail(`land ${words[0]} runs in bash: run it through bin/bercail`);
+    if (words[0] === "ask") {
+      if (words.length !== 2 || (words[1] ?? "").startsWith("-")) {
+        return yield* fail("usage: bercail land ask <worktree>");
+      }
+      return yield* landAsk(words[1] ?? "");
+    }
+    if (words[0] === "run") {
+      if (words.length !== 2) {
+        return yield* fail("usage: bercail land run Qn@rev (only the person's pick starts it)");
+      }
+      return yield* landChain(words[1] ?? "");
     }
     // cmd_land's options, read in its order: the first bad one is the error.
     let dir = "";
@@ -103,6 +113,6 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
   ),
 ).pipe(
   Command.withDescription(
-    "Commit a desk's described change and wait for its CI: <worktree> [--reviewed-by NAME] [--ci-branch NAME] [--new-branch NAME (Graphite)]",
+    "Commit a desk's described change and wait for its CI: <worktree> [--reviewed-by NAME] [--ci-branch NAME] [--new-branch NAME (Graphite)]; or put up one land card: ask <worktree>",
   ),
 );

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "@effect/vitest";
 import { compact } from "../src/json.ts";
 import { branchOk, ciBad, fromIso, landFull, noPushCi, pushFilter } from "../src/land.ts";
-import { landCi, landEvent, landLatest } from "../src/landWait.ts";
+import { landCi, landEvent, landGate, landLatest } from "../src/landWait.ts";
 import { gitBackend } from "../src/repo.ts";
 import type { Fixture } from "./parity_harness.ts";
 import { cleanup, fixture, nativeRan, ROOT, sh } from "./parity_harness.ts";
@@ -768,7 +768,7 @@ posixOnly(
 
 posixOnly(
   "the card's CI gate is never green on a gh api answer it cannot read whole: the filtered search's older green run does not decide",
-  async () => {
+  async ({ signal }) => {
     f = fixture();
     const cases = join(f.dir, "cases");
     vi.stubEnv("CASES", cases);
@@ -928,8 +928,20 @@ exec ${real("mktemp")} "$@"
       "feature",
       '[{"id":5,"path":".github/workflows/ci.yml"}]',
     );
-    for (const [i, [label, , want]] of all.entries()) {
+    for (const [i, [label, files, want]] of all.entries()) {
       expect(got[i], label).toBe(want);
+      // Only bash copies through files and pipes into jq. Both gates read the same gh answers.
+      if (Object.keys(files).every((key) => ["runs", "suites", "push", "push.err"].includes(key))) {
+        signal.throwIfAborted();
+        const gate = landGate("github.com/o/r", SHA, "feature", [{ id: 5, path: ".github/workflows/ci.yml" }]);
+        const ran = await track(nativeRan(gate, { CASES: cases, CASE: String(i), WHO: "ts" }));
+        // The reviver can hit Node's stack limit before jq's. It must not fall back to green.
+        if (files.runs?.includes(deep) && ran.value.state === "pending") {
+          expect(ran.value, label).toEqual(JSON.parse(unread));
+        } else {
+          expect(ran.value, label).toEqual(JSON.parse(want));
+        }
+      }
     }
   },
 );
