@@ -3325,11 +3325,51 @@ for (const command of [
   "entire trail --unknown-flag finding dismiss 2",
   "entire api -X POST /api/v1/trails/3/findings/2/dismiss",
   "entire api /api/v1/trails/3/findings/2 -f status=dismissed",
+  // entire 0.14.1: with auto-merge on, Entire merges the change once its gates pass.
+  "entire trail auto-merge",
+  "entire trail auto-merge 3 --head 0123456789abcdef0123456789abcdef01234567",
+  "entire trail auto-merge 3 --off=false",
+  "entire trail auto-merge 3 --off --off=false",
+  "entire trail auto-merge 3 --head --off",
+  "entire trail auto-merge 3 -- --off",
+  "entire trail create --title x --auto-merge",
+  "entire trail link 3 --branch b --auto-merge=true",
+  // --repo can be another flag's value, so it does not take the verb or the flag with it.
+  "entire trail --title --repo create --body show --auto-merge",
+  "entire trail --branch --repo link --branch show 3 --auto-merge",
+  "entire trail --branch --repo auto-merge --branch=feat",
+  "entire trail auto-merge --off --branch --repo --off=false --branch feat",
+  // Only literal words, and only the flags it takes, leave it off.
+  "entire trail auto-merge 3 --off $(printf -- --off=false)",
+  "entire trail auto-merge --off --branch $BRANCH",
+  "entire trail auto-merge --off --branch feat*",
+  "entire trail auto-merge --off --branch $(mktemp -d)",
+  "entire trail auto-merge \\\n#--off --off",
+  // bash passes the empty word, so --off=false is no --branch value.
+  "entire trail auto-merge --off --branch '' --off=false",
+  'entire trail auto-merge --off --branch "a\\b" --off=false',
+  "entire trail auto-merge 3 --off --frob",
+  // entire refuses --head with --off; the guard does not read that shape as off.
+  "entire trail auto-merge 3 --head 0123456789abcdef0123456789abcdef01234567 --off",
 ]) {
   test(`approving a trail, dismissing a finding, or merging through entire api, is the person's: ${command}`, () => {
     for (const input of everyoneBut(true)) blocked(command, input, /person's call/);
   });
 }
+test("an auto-merge a flag bercail does not know could hide is blocked", () => {
+  // The words as written read as an unknown command, which stops a read-only role first.
+  for (const input of everyoneBut(true)) blocked("entire --json 3 trail link --json --auto-merge", input);
+  blocked("entire --json 3 trail link --json --auto-merge", at("desk", policies.loosest), /person's call/);
+});
+test("a trail create or link that does not switch auto-merge on is decided as a push", () => {
+  for (const role of ["desk", "headless"] as const)
+    for (const flag of ["--no-auto-merge", "--auto-merge=false"])
+      assertDeepEqual(
+        decision(`entire trail create --title x ${flag}`, at(role, policies.loosest)),
+        decision("entire trail create --title x", at(role, policies.loosest)),
+      );
+  allowed("entire trail create --title x --no-auto-merge", at("desk", policies.loosest));
+});
 test("unclassified entire api calls ask, but agent-help stays a read", () => {
   asked("entire api /api/v1/clusters", at("shep", policies.loosest));
   allowed("entire agent-help trail merge", at("desk", policies.loosest));
@@ -3517,6 +3557,14 @@ test("entire trail writes are like gh pr edit; unknown commands ask", () => {
     "entire trail finding resolve 2",
     "entire trail comment add 3 --body x",
     "entire trail attachment add 3 f",
+    // entire 0.14.1: switching auto-merge off is always fine.
+    "entire trail auto-merge 3 --off",
+    "entire trail auto-merge --branch feat --off=true",
+    "entire trail auto-merge 3 --repo gh/o/r --project=gh/o --off",
+    // The switch-off entire prints when it cannot name the change.
+    "entire trail auto-merge --branch='feature/fix+note' --off",
+    // A file named auto-merge is no auto-merge.
+    "entire trail attachment add --trail 3 auto-merge",
   ]) {
     for (const role of ["desk", "shep", "headless", "autopilot"] as const) allowed(command, at(role, policies.default));
     blocked(command, at("judge", policies.default), /read-only/);

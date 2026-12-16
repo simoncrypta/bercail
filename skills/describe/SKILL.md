@@ -103,8 +103,12 @@ to plain git. On `gh` and
 with the description as the squash commit's message. bercail never force-pushes there. On `entire`
 (a repo hosted on Entire), the trail is the PR, and Entire writes the merge.
 The person merges, or Shep when they ask and the guard's prompt gets their yes.
-The guard stops every other agent at a merge and everyone at a trail approval,
-and nothing auto-merges.
+The guard stops every other agent at a merge, and everyone at a trail approval
+or at switching auto-merge on. Where a repository switches auto-merge on by
+default, `entire trail create` and `link` say so: unless the person asked for
+it, run the switch-off command it prints at once, check in `entire trail show
+<trail> --json` that the new change's `autoMerge.enabled` is false, and tell
+them, saying so if a merge was already under way.
 
 A squash or a reworded amend drops each commit's `Entire-Checkpoint` trailer,
 the link to the agent sessions that wrote it. `--checkpoints <base>` carries

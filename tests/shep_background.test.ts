@@ -146,7 +146,7 @@ test("a trail wait reads the gates until they pass on the expected head, and nev
   const log = fakeEntire(unknown, show(HEAD, false, "pending"), show(HEAD, true, "passed"));
   const result = await wait({ kind: "trail", target: "lesentiel/31", head: HEAD.slice(0, 12) });
   expect(result.content[0].text).toBe(
-    `ready: lesentiel/31 at ${HEAD}: every blocking gate passed. Report it on the issue and stop; Shep runs the follow-up, such as the merge.`,
+    `ready: lesentiel/31 at ${HEAD}: every blocking gate passed. Report it on the issue and stop; Shep runs the follow-up.`,
   );
   expect(log()).toBe("trail show lesentiel/31 --json\n".repeat(3));
 });
@@ -186,6 +186,17 @@ test("a trail wait that stops on a draft's approvals names entire trail ready", 
   fakeEntire(JSON.stringify(draft));
   await expect(wait({ kind: "trail", target: "32", head: HEAD })).rejects.toThrow(
     `failed: lesentiel/31 at ${HEAD}: approvals failed; a draft, so approvals wait on entire trail ready. Report it on the issue and stop.`,
+  );
+});
+
+// entire 0.14.1's autoMerge: a change with it on merges by itself, so the report says so.
+test("a trail wait on a change with auto-merge on says Entire merges it", async () => {
+  const auto = JSON.parse(show(HEAD, true, "passed"));
+  auto.changes[0].autoMerge = { enabled: true, available: true };
+  fakeEntire(JSON.stringify(auto));
+  const result = await wait({ kind: "trail", target: "32", head: HEAD });
+  expect(result.content[0].text).toBe(
+    `ready: lesentiel/31 at ${HEAD}: every blocking gate passed; auto-merge is on, so Entire merges it. Report it on the issue and stop; Shep runs the follow-up.`,
   );
 });
 

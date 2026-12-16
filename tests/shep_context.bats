@@ -1031,6 +1031,32 @@ trail_data() {
   jq -e '.items[1].gates.text == "waiting on approvals"' <<<"$out" >/dev/null || fail "ready: $out"
 }
 
+@test "shep queue: a trail change with auto-merge on says Entire merges it once its gates pass" {
+  local out
+  trail_fixture
+  jq '.changes[0].autoMerge = {enabled: true, available: true}' "$HC_DATA/entire/show-7.json" >"$HC_DATA/entire/show.tmp"
+  mv "$HC_DATA/entire/show.tmp" "$HC_DATA/entire/show-7.json"
+  out="$(shep queue --repo "$HOME/Work/kvm" --json)" || fail "queue: $out"
+  jq -e '.items[1].gates == {state: "pending", text: "waiting on approvals; auto-merge is on, so Entire merges it once every blocking gate passes"}' <<<"$out" >/dev/null \
+    || fail "pending: $out"
+  jq '.changes[0].mergeability.gates[0].status = "passed" | .changes[0].mergeability.mergeable = true' "$HC_DATA/entire/show-7.json" >"$HC_DATA/entire/show.tmp"
+  mv "$HC_DATA/entire/show.tmp" "$HC_DATA/entire/show-7.json"
+  out="$(shep queue --repo "$HOME/Work/kvm" --json)" || fail "queue: $out"
+  jq -e '.items[1].gates == {state: "ready", text: "every blocking gate passed; auto-merge is on, so Entire merges it"}' <<<"$out" >/dev/null \
+    || fail "ready: $out"
+  # No gate state yet: what Entire says of auto-merge still shows.
+  jq '.changes[0].mergeability = null' "$HC_DATA/entire/show-7.json" >"$HC_DATA/entire/show.tmp"
+  mv "$HC_DATA/entire/show.tmp" "$HC_DATA/entire/show-7.json"
+  out="$(shep queue --repo "$HOME/Work/kvm" --json)" || fail "queue: $out"
+  jq -e '.items[1].gates == {state: "unknown", text: "no gate state yet; auto-merge is on, so Entire merges it once every blocking gate passes"}' <<<"$out" >/dev/null \
+    || fail "unknown: $out"
+  # Available but off reads as before.
+  jq '.changes[0].autoMerge.enabled = false' "$HC_DATA/entire/show-7.json" >"$HC_DATA/entire/show.tmp"
+  mv "$HC_DATA/entire/show.tmp" "$HC_DATA/entire/show-7.json"
+  out="$(shep queue --repo "$HOME/Work/kvm" --json)" || fail "queue: $out"
+  jq -e '.items[1].gates.text == "no gate state yet"' <<<"$out" >/dev/null || fail "off: $out"
+}
+
 @test "shep queue: a failed or malformed trail read is UNKNOWN, never a queue without the trail" {
   local out file body
   trail_fixture

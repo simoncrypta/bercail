@@ -239,7 +239,7 @@ const guardReloaded =
 const pushAllEntire =
   "In an Entire repo, pushing every branch (--all, --branches, a refs/heads/* glob) would also push Entire's shadow branches, which hold unredacted snapshots. Push the branch by name.";
 const entireMerge =
-  "Approving or merging an Entire trail, or dismissing its findings, is the person's call. Do not do it.";
+  "Approving or merging an Entire trail, switching its auto-merge on, or dismissing its findings, is the person's call. Do not do it.";
 const shepMerge =
   "Shep merges a trail only as a plain entire trail merge [<trail>], when the person asks: no --force, which skips the trail's gates, and no flag before merge that bercail does not know.";
 const entirePerson =
@@ -1821,7 +1821,7 @@ const entireValueFlags = new Set(
     "--context --project --repo --branch --base --body --intent --title --type --status --priority --assignee",
     "--add-assignee --remove-assignee --branch-action --idempotency-key --trail --severity --cursor",
     "--limit -n --freshness --message -m --session --commit --checkpoint -c --line --from --cluster",
-    "--agent --model",
+    "--agent --model --head",
   ]
     .join(" ")
     .split(" "),
@@ -2031,8 +2031,10 @@ function pluginScripts(words: string[]): string[] {
   return [call.flags.get("--test"), call.flags.get("--setup")].filter((script) => script !== undefined);
 }
 
-// hidden: a substitution's output, which is not in words, is among its arguments.
-function entireKind(words: string[], hidden = false): EntireKind | undefined {
+// hidden: a substitution's output, which is not in words, is among its arguments. written:
+// the words as given, which the value reading may have cut a flag from. exact: bash passes
+// these words as read (no empty word dropped, no word it may read otherwise).
+function entireKind(words: string[], hidden = false, written = words, exact = !hidden): EntireKind | undefined {
   const plugin = pluginCall(words);
   if (plugin) return pluginCallKind(plugin);
   if (words[0] !== "entire") return undefined;
@@ -2068,6 +2070,11 @@ function entireKind(words: string[], hidden = false): EntireKind | undefined {
     // Anywhere in the path: a value flag bercail does not know must not hide them.
     if (path.includes("approve")) return "approve";
     if (path.includes("merge")) return "merge";
+    // entire 0.14.1: with auto-merge on, Entire merges the change once its blocking gates pass.
+    // Switching it off is always fine.
+    if (sub === "auto-merge") return autoMergeOff(words, exact) ? "write" : "approve";
+    if (among(sub, "create link") && written.some((w) => /^--auto-merge(=(?!(false|0|f|F|FALSE|False)$)|$)/.test(w)))
+      return "approve";
     if (path.includes("finding") && path.includes("dismiss")) return "approve";
     if (readLeaf(path)) return "read";
     if (among(sub, "approvals list sessions show stack timeline watch help")) return "read";
@@ -2079,6 +2086,25 @@ function entireKind(words: string[], hidden = false): EntireKind | undefined {
     if (among(sub, "ready retarget comment rerun-review unlink attachment")) return "write";
   }
   return "ask";
+}
+
+// entire trail auto-merge [<trail>] --off in literal words and only the flags it takes. Any
+// other shape may switch it on: a flag bercail does not know may take --off as its value.
+const autoMergeFlags = new Set(["--branch", "--repo", "--project", "--context"]);
+function autoMergeOff(words: string[], exact: boolean): boolean {
+  // A variable, glob or $(mktemp -d) (tempPrefix) may expand to more words, such as
+  // --off=false, and a # after a line continuation the guard drops starts a comment.
+  if (!exact || words.some((word) => /[$`*?[\]{}~#\\\s]/.test(word) || word.includes(tempPrefix))) return false;
+  let off = false;
+  let args = 0;
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i];
+    if (word === "--off" || word === "--off=true") off = true;
+    else if (autoMergeFlags.has(word)) i++;
+    else if (word.startsWith("-") ? !autoMergeFlags.has(word.split("=")[0]) || !word.includes("=") : ++args > 3)
+      return false;
+  }
+  return off;
 }
 
 // entire repo create and repo grant add in the one shape whose words name all they do
@@ -4323,15 +4349,19 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
         : [forge];
     if (!help && forms.some((form) => isForgeMerge(form.words))) return block(prMerge);
     // The words as written go last, so a block names what the agent wrote.
-    const valueReading =
-      forge.words[0] === "entire" && !pluginCall(forge.words) ? entireValueReading(forge.words) : undefined;
-    const readings = [valueReading, forge.words];
+    // entire's own words keep --repo: it is one of entire's value flags, and can itself be
+    // another flag's value, so stripping it with the next word could drop the verb. forge.dir
+    // still takes the folder's trust away.
+    const entire = forge.words[0] === "entire" && !pluginCall(forge.words);
+    const ownWords = entire ? words : forge.words;
+    const readings = [entire ? entireValueReading(ownWords) : undefined, ownWords];
     // entire itself, as Shep wrote it: no substitution, no shell it runs in, and no prefix or
     // wrapper (env -C, sudo, …) that commandWords dropped and that could change its folder or argv.
     const literal =
       depth === 0 && staticArgs && !segment.subs.length && raw[0] === "entire" && words.length === raw.length;
     const written = depth === 0 && !segment.subs.length ? raw : undefined;
-    const kinds = readings.map((reading) => reading && entireKind(reading, subbed));
+    const exact = !unread && !raw.includes("");
+    const kinds = readings.map((reading) => reading && entireKind(reading, subbed, ownWords, exact));
     if (kinds[1] && !help) {
       kinds.forEach((kind, i) => {
         if (kind)

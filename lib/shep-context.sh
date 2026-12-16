@@ -697,14 +697,17 @@ _shep_queue_trail_change() {
         | if all(.[]; type == "number") then . else error("no finding counts") end' 2>/dev/null)" || return 1
   jq -c --arg repo "$main" --arg name "$name" --argjson t "$trail" --argjson f "$counts" '
     # Null is unknown, never mergeable (entire agent-help trail show). From entire
-    # 0.13.5, readyForReview false is a draft, whose approvals nobody is asked for yet.
+    # 0.13.5, readyForReview false is a draft, whose approvals nobody is asked for yet. From
+    # 0.14.1, a change with auto-merge on merges by itself, so nobody runs trail merge.
     def gates: .mergeability as $m
-      | (if .readyForReview == false then "; a draft, so approvals wait on entire trail ready" else "" end) as $draft
-      | if ($m.head_sha // "") == "" then {state: "unknown", text: "no gate state yet"}
+      | (if .autoMerge.enabled == true then "; auto-merge is on, so Entire merges it" else "" end) as $auto
+      | (if $auto == "" then "" else "\($auto) once every blocking gate passes" end) as $pass
+      | (if .readyForReview == false then "; a draft, so approvals wait on entire trail ready" else "" end + $pass) as $draft
+      | if ($m.head_sha // "") == "" then {state: "unknown", text: "no gate state yet\($pass)"}
         else [$m.gates[]? | select(.blocking)] as $g
         | [$g[] | select(.status == "failed" or .outcome == "failed") | .gate_key] as $failed
         | if ($failed | length) > 0 then {state: "failed", text: "\($failed | join(", ")) failed\($draft)"}
-          elif $m.mergeable == true then {state: "ready", text: "every blocking gate passed"}
+          elif $m.mergeable == true then {state: "ready", text: "every blocking gate passed\($auto)"}
           else {state: "pending", text: "waiting on \([$g[] | select(.status | IN("passed", "skipped") | not) | .gate_key]
                   | if length > 0 then join(", ") else "mergeability" end)\($draft)"} end end;
     {kind: "trail", repo: $repo, trail: $t.number, repository: $name, number, title: $t.title, url, branch,

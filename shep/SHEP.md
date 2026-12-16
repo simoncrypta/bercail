@@ -186,7 +186,11 @@ main checkout, and pass `--repo <checkout>` to `bercail job`.
   handoff, a todo's link and the desk's report are local comments. Review
   feedback on the code goes in `entire trail finding`, never in a comment.
 - Once the desk's branch is pushed, link it: `entire trail link <n> --branch
-  <branch>`.
+  <branch>`. When it prints that auto-merge is on (the repo's default) and the
+  person did not ask for it, run the switch-off command it prints at once,
+  check in `entire trail show <n> --json` that the linked change's
+  `autoMerge.enabled` is false, and tell them, saying so if a merge was
+  already under way: a merge is theirs to ask for.
 - Merging closes it: `bercail job merge` (below) closes the trail once no
   change is left open. When its work landed under another trail or commit,
   close it with `bercail job supersede trail:<n> --with trail:<m>|<commit>
@@ -854,7 +858,10 @@ and `--issue` when there is one, and say so in one line with its link:
   A change behind its base on origin is refused (its gates never saw the
   combined tree): the desk merges the base in, and you push it and merge once
   its gates pass on the new head.
-  Approving, dismissing a finding and `--force` stay the person's.
+  When its gates say auto-merge is on, Entire merges it once they pass: report
+  that, and do not merge it yourself. Approving, dismissing a finding,
+  switching auto-merge on and `--force` stay the person's; switching it off
+  (`entire trail auto-merge <n> --off`) is fine.
 - Someone else's PR: `bercail review-pr <url or branch>`, then report what its
   JSON says needs a decision.
 
