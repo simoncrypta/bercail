@@ -131,7 +131,7 @@ describe.skipIf(process.platform === "win32")("review-pr saved stack", () => {
   });
 
   it("refuses an unknown argument, absent stack, absent PR or missing run", () => {
-    expect(run(["card", "--wrong"])).toEqual(failed("unknown argument: --wrong"));
+    expect(run(["card", "--wrong"]), "a usage error").toEqual({ ...failed("unknown argument: --wrong"), status: 2 });
     expect(run(["dir"], home)).toEqual(
       failed("no review stack here; pass --stack DIR (bercail review-pr <url> prints it)"),
     );
@@ -147,7 +147,7 @@ describe.skipIf(process.platform === "win32")("review-pr saved stack", () => {
   });
 
   it("reports a missing stack argument or broken stack", () => {
-    expect(run(["dir", "--stack"])).toEqual(failed("--stack needs a value"));
+    expect(run(["dir", "--stack"]), "a usage error").toEqual({ ...failed("--stack needs a value"), status: 2 });
     writeFileSync(join(stack, "stack.json"), "{");
     expect(run(["card"])).toEqual(failed(`cannot read review stack at ${stack}/stack.json`));
   });

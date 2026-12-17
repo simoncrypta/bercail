@@ -9,7 +9,7 @@ import { landAsk, landChain } from "../landCard.ts";
 import { landWait } from "../landWait.ts";
 import { messageOf } from "../json.ts";
 import { variable } from "../platform/env.ts";
-import { Failed } from "./failed.ts";
+import { Failed, usage } from "./failed.ts";
 
 const LAND_USAGE =
   "usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME] [--new-branch NAME] | bercail land ask <worktree>";
@@ -28,13 +28,13 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
     }
     if (words[0] === "ask") {
       if (words.length !== 2 || (words[1] ?? "").startsWith("-")) {
-        return yield* fail("usage: bercail land ask <worktree>");
+        return yield* usage("bercail land: usage: bercail land ask <worktree>");
       }
       return yield* landAsk(words[1] ?? "");
     }
     if (words[0] === "run") {
       if (words.length !== 2) {
-        return yield* fail("usage: bercail land run Qn@rev (only the person's pick starts it)");
+        return yield* usage("bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)");
       }
       return yield* landChain(words[1] ?? "");
     }
@@ -51,13 +51,13 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
       const value = words[i + 1] ?? "";
       if (word === "--reviewed-by") {
         if (value === "" || value.includes("\n")) {
-          return yield* fail("--reviewed-by takes the reviewer's name");
+          return yield* usage("bercail land: --reviewed-by takes the reviewer's name");
         }
         reviewer = value;
         i++;
       } else if (word === "--wait") {
         if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value)) {
-          return yield* fail("--wait takes the full commit id");
+          return yield* usage("bercail land: --wait takes the full commit id");
         }
         sha = value;
         i++;
@@ -86,25 +86,25 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
         ci = value;
         i++;
       } else if (word.startsWith("-")) {
-        return yield* fail(`unknown option: ${word}; ${LAND_USAGE}`);
+        return yield* usage(`bercail land: unknown option: ${word}; ${LAND_USAGE}`);
       } else if (dir !== "") {
-        return yield* fail(LAND_USAGE);
+        return yield* usage(`bercail land: ${LAND_USAGE}`);
       } else {
         dir = word;
       }
     }
     if (dir === "") {
-      return yield* fail(LAND_USAGE);
+      return yield* usage(`bercail land: ${LAND_USAGE}`);
     }
     if (full + desk !== "" && sha === "") {
-      return yield* fail("--full and --branch go with --wait SHA");
+      return yield* usage("bercail land: --full and --branch go with --wait SHA");
     }
     if (full !== "" && desk !== "") {
-      return yield* fail("--full names the branch already; drop --branch");
+      return yield* usage("bercail land: --full names the branch already; drop --branch");
     }
     // The wait follows a commit land made; a new branch is land's to make, before it.
     if (newBranch !== "" && sha !== "") {
-      return yield* fail("--new-branch goes with land <worktree>, not --wait");
+      return yield* usage("bercail land: --new-branch goes with land <worktree>, not --wait");
     }
     yield* sha === "" ? landRun(dir, reviewer, ci, newBranch) : landWait(sha, dir, full, ci, desk);
   }).pipe(

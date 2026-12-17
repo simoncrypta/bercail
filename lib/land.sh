@@ -1111,11 +1111,11 @@ cmd_land() {
   }
   case "${1:-}" in
     ask)
-      [[ $# -eq 2 && "$2" != -* ]] || { _land_err "usage: bercail land ask <worktree>"; return 1; }
+      [[ $# -eq 2 && "$2" != -* ]] || usage "bercail land: usage: bercail land ask <worktree>"
       land_ask "$2"
       return ;;
     run)
-      [[ $# -eq 2 ]] || { _land_err "usage: bercail land run Qn@rev (only the person's pick starts it)"; return 1; }
+      [[ $# -eq 2 ]] || usage "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)"
       land_chain "$2"
       return ;;
   esac
@@ -1123,11 +1123,11 @@ cmd_land() {
     case "$1" in
       --reviewed-by)
         reviewer="${2:-}"
-        [[ -n "$reviewer" && "$reviewer" != *$'\n'* ]] || { _land_err "--reviewed-by takes the reviewer's name"; return 1; }
+        [[ -n "$reviewer" && "$reviewer" != *$'\n'* ]] || usage "bercail land: --reviewed-by takes the reviewer's name"
         shift ;;
       --wait)
         sha="${2:-}"
-        [[ "$sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { _land_err "--wait takes the full commit id"; return 1; }
+        [[ "$sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || usage "bercail land: --wait takes the full commit id"
         shift ;;
       --full)
         full="${2:-}"
@@ -1143,14 +1143,14 @@ cmd_land() {
         _land_branch_ok "$ci" \
           || { _land_err "--ci-branch takes the name of the branch of origin the commit is pushed to for CI"; return 1; }
         shift ;;
-      -*) _land_err "unknown option: $1; $LAND_USAGE"; return 1 ;;
-      *) [[ -z "$dir" ]] || { _land_err "$LAND_USAGE"; return 1; }; dir="$1" ;;
+      -*) usage "bercail land: unknown option: $1; $LAND_USAGE" ;;
+      *) [[ -z "$dir" ]] || usage "bercail land: $LAND_USAGE"; dir="$1" ;;
     esac
     shift
   done
-  [[ -n "$dir" ]] || { _land_err "$LAND_USAGE"; return 1; }
-  [[ -z "$full$desk" || -n "$sha" ]] || { _land_err "--full and --branch go with --wait SHA"; return 1; }
-  [[ -z "$full" || -z "$desk" ]] || { _land_err "--full names the branch already; drop --branch"; return 1; }
+  [[ -n "$dir" ]] || usage "bercail land: $LAND_USAGE"
+  [[ -z "$full$desk" || -n "$sha" ]] || usage "bercail land: --full and --branch go with --wait SHA"
+  [[ -z "$full" || -z "$desk" ]] || usage "bercail land: --full names the branch already; drop --branch"
   if [[ -n "$sha" ]]; then
     land_wait "$sha" "$dir" "$full" "$ci" "$desk"
   else

@@ -615,24 +615,24 @@ cmd_describe() {
       --json) json=1 ;;
       --reviewed-by)
         reviewer="${2:-}"
-        [[ -n "$reviewer" && "$reviewer" != *$'\n'* ]] || { _desc_err "--reviewed-by takes the reviewer's name"; return 1; }
+        [[ -n "$reviewer" && "$reviewer" != *$'\n'* ]] || usage "bercail describe: --reviewed-by takes the reviewer's name"
         shift ;;
       --checkpoints)
         since="${2:-}"
-        [[ -n "$since" ]] || { _desc_err "--checkpoints takes the base ref, as in --checkpoints origin/main"; return 1; }
+        [[ -n "$since" ]] || usage "bercail describe: --checkpoints takes the base ref, as in --checkpoints origin/main"
         shift ;;
       --out)
         out="${2:-}"
-        [[ -n "$out" ]] || { _desc_err "--out takes the file to write the text to"; return 1; }
+        [[ -n "$out" ]] || usage "bercail describe: --out takes the file to write the text to"
         shift ;;
-      -*) _desc_err "unknown option: $1"; return 1 ;;
+      -*) usage "bercail describe: unknown option: $1" ;;
       *) dir="$1" ;;
     esac
     shift
   done
   # A refusal of any kind removes the file, so no older text ships.
   if [[ -n "$out" ]]; then
-    [[ "$sub" == title || "$sub" == body || "$sub" == commit ]] || { _desc_err "--out goes with title, body or commit"; return 1; }
+    [[ "$sub" == title || "$sub" == body || "$sub" == commit ]] || usage "bercail describe: --out goes with title, body or commit"
     rm -f -- "$out"
   fi
   root="$(_desc_root "$dir")" || return 1
@@ -655,6 +655,6 @@ cmd_describe() {
       # The text as a file, for a forge's --body-file or git commit -F, in any shell.
       _desc_print "$sub" "$root" "$reviewer" "$since" >"$out" || { rm -f -- "$out"; return 1; }
       ;;
-    *) _desc_err "usage: bercail describe template|stamp|check [--json] [dir] | title|body|commit [--reviewed-by NAME] [--checkpoints BASE] [--out FILE] [dir]"; return 1 ;;
+    *) usage "bercail describe: usage: bercail describe template|stamp|check [--json] [dir] | title|body|commit [--reviewed-by NAME] [--checkpoints BASE] [--out FILE] [dir]" ;;
   esac
 }

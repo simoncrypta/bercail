@@ -60,7 +60,7 @@ script_at() {
   [[ "$output" == "compiled routine disable -- --json" ]] || fail "$output"
   cp -RL "$ROOT/lib/." "$TREE/lib/"
   run bercail routine enabled deps
-  [[ "$status" -eq 1 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"
+  [[ "$status" -eq 2 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"
 }
 
 @test "desk restart, model, prompt and answer reach the compiled bercail with their words after --; desk agent and the rest stay in bash" {
@@ -80,7 +80,7 @@ script_at() {
   [[ "$status" -eq 0 && "$output" == "[desk][answer][--][t9][no][--prompt][p-1][--reason][two words][--dry-run]" ]] || fail "$output"
   cp -RL "$ROOT/lib/." "$TREE/lib/"
   run bercail desk models t9
-  [[ "$status" -eq 1 && "$output" == "error: usage: bercail desk restore "* ]] || fail "bash's usage: $output"
+  [[ "$status" -eq 2 && "$output" == "error: usage: bercail desk restore "* ]] || fail "bash's usage: $output"
 }
 
 @test "desk restore, live or --dry-run, reaches the compiled bercail with its words after --" {

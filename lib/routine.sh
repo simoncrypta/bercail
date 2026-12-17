@@ -1108,25 +1108,25 @@ cmd_routine() {
     list)
       if [[ $# -eq 1 ]]; then routine_list
       elif [[ $# -eq 2 && "$2" == --json ]]; then routine_list_json
-      else die "$usage"; fi
+      else usage "error: $usage"; fi
       ;;
-    ask) [[ $# -eq 2 || $# -eq 3 ]] || die "$usage"; routine_ask "${@:2}" ;;
+    ask) [[ $# -eq 2 || $# -eq 3 ]] || usage "error: $usage"; routine_ask "${@:2}" ;;
     show)
       if [[ $# -eq 2 ]]; then routine_show "$name"
       elif [[ $# -eq 4 && "$3" == --run ]]; then routine_show "$name" "$4"
-      else die "$usage"; fi
+      else usage "error: $usage"; fi
       ;;
     run)
       if [[ $# -eq 2 ]]; then routine_run "$name"
       elif [[ $# -eq 3 && "$3" == --dry-run ]]; then routine_run "$name" 1
-      else die "$usage"; fi
+      else usage "error: $usage"; fi
       ;;
-    pause) [[ $# -eq 2 ]] || die "$usage"; routine_pause "$name" true; log "$name: paused" ;;
-    resume) [[ $# -eq 2 ]] || die "$usage"; routine_pause "$name" false; log "$name: resumed" ;;
-    tick) [[ $# -eq 1 ]] || die "$usage"; routine_tick ;;
-    loop) [[ $# -eq 1 ]] || die "$usage"; routine_loop ;;
-    start) [[ $# -eq 1 ]] || die "$usage"; routine_start_loop; log "the routine loop runs as hc terminal $ROUTINE_LOOP" ;;
-    *) die "$usage" ;;
+    pause) [[ $# -eq 2 ]] || usage "error: $usage"; routine_pause "$name" true; log "$name: paused" ;;
+    resume) [[ $# -eq 2 ]] || usage "error: $usage"; routine_pause "$name" false; log "$name: resumed" ;;
+    tick) [[ $# -eq 1 ]] || usage "error: $usage"; routine_tick ;;
+    loop) [[ $# -eq 1 ]] || usage "error: $usage"; routine_loop ;;
+    start) [[ $# -eq 1 ]] || usage "error: $usage"; routine_start_loop; log "the routine loop runs as hc terminal $ROUTINE_LOOP" ;;
+    *) usage "error: $usage" ;;
   esac
 }
 

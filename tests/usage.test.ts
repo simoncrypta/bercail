@@ -1,0 +1,100 @@
+// The usage contract of the compiled bercail (src/usage.ts, docs/cli.md#exit-codes):
+// a usage error is one line on stderr, nothing on stdout, and exit 2; help asked
+// for still prints on stdout and succeeds.
+import { NodeServices } from "@effect/platform-node";
+import { expect, it } from "@effect/vitest";
+import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime } from "effect";
+import { Command } from "effect/cli";
+import { TestConsole } from "effect/testing";
+import manifest from "../manifest.json" with { type: "json" };
+import { bercail } from "../src/cli.ts";
+import { platformLayer } from "../src/platform/layer.ts";
+import { usageContract } from "../src/usage.ts";
+
+// The status the compiled bercail exits with for ERROR.
+const exitCode = (error: unknown) =>
+  typeof error === "object" && error !== null && Runtime.errorExitCode in error
+    ? Number((error as Record<string, unknown>)[Runtime.errorExitCode])
+    : 1;
+
+// bercail ARGS in this process, as src/main.ts runs the tree.
+const run = (...args: Array<string>) =>
+  Effect.gen(function* () {
+    const exit = yield* Effect.exit(Command.runWith(bercail, { version: manifest.version })(args).pipe(usageContract));
+    const text = (lines: ReadonlyArray<unknown>) => lines.map((line) => `${String(line)}\n`).join("");
+    return {
+      stdout: text(yield* TestConsole.logLines),
+      stderr: text(yield* TestConsole.errorLines),
+      status: Exit.isSuccess(exit) ? 0 : exitCode(Cause.squash(exit.cause)),
+    };
+  }).pipe(
+    Effect.provide(
+      platformLayer({ os: "linux", target: "linux-x64" }).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, TestConsole.layer)),
+        Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+      ),
+    ),
+    Effect.runPromise,
+  );
+
+const usage = (stderr: string) => ({ stdout: "", stderr: `${stderr}\n`, status: 2 });
+
+it("an unknown command is one line with one suggestion and the command's --help, exit 2", async () => {
+  expect(await run("job", "shwo", "x")).toEqual(
+    usage('bercail job: unknown command "shwo" (did you mean "show"?); run bercail job --help'),
+  );
+  expect(await run("nosuch")).toEqual(usage('bercail: unknown command "nosuch"; run bercail --help'));
+});
+
+it("an unknown option is one line with one suggestion, exit 2; --log-level and --wizard are unknown", async () => {
+  expect(await run("job", "show", "trail:1", "--rep", "x")).toEqual(
+    usage("bercail job show: unknown option --rep (did you mean --repo?); run bercail job show --help"),
+  );
+  expect(await run("--log-level", "debug", "version")).toEqual(
+    usage("bercail: unknown option --log-level; run bercail --help"),
+  );
+  expect(await run("--wizard")).toEqual(usage("bercail: unknown option --wizard; run bercail --help"));
+});
+
+it("a missing or extra argument is one line, exit 2", async () => {
+  expect(await run("job", "show")).toEqual(usage("bercail job show: missing <trail>; run bercail job show --help"));
+  expect(await run("job", "show", "trail:1", "trail:2")).toEqual(
+    usage('bercail job show: unexpected argument "trail:2"; run bercail job show --help'),
+  );
+});
+
+it("a group run with no command is a usage error, not its help", async () => {
+  expect(await run("shep")).toEqual(usage("bercail shep: needs a command; run bercail shep --help"));
+  expect(await run()).toEqual(usage("bercail: needs a command; run bercail --help"));
+});
+
+it("--help prints help on stdout and succeeds", async () => {
+  const help = await run("job", "--help");
+  expect([help.status, help.stderr]).toEqual([0, ""]);
+  expect(help.stdout).toContain("A trail job in an Entire repo");
+  expect(help.stdout).not.toContain("--log-level");
+  expect(help.stdout).not.toContain("--wizard");
+});
+
+it("an option missing its value, or given with words it does not go with, exits 2", async () => {
+  expect(await run("describe", "check", "--", "--out", "x.md")).toEqual(
+    usage("bercail describe: --out goes with title, body or commit"),
+  );
+  expect(await run("describe", "title", "--", "--checkpoints")).toEqual(
+    usage("bercail describe: --checkpoints takes the base ref, as in --checkpoints origin/main"),
+  );
+  expect(await run("desk", "answer", "--", "t9", "no", "--prompt", "p-1")).toEqual(
+    usage("error: a no needs --reason: the desk shows it to its agent"),
+  );
+});
+
+it("a command's own usage line exits 2", async () => {
+  expect(await run("config", "get", "--", "layout")).toEqual(
+    usage(
+      "error: usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run]",
+    ),
+  );
+  expect(await run("shep", "task")).toEqual(
+    usage("bercail shep task: usage: bercail shep task dispatch (JSON on stdin)"),
+  );
+});

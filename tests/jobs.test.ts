@@ -160,17 +160,17 @@ it.effect("stdout and stderr share the 8 MiB, and the error names entire's first
 describe("the job command", () => {
   const run = (...args: Array<string>) => Command.runWith(bercail, { version: manifest.version })(args);
 
-  it.effect("with no op is a usage error, in a checkout or not", () =>
+  it.effect("with no op is a usage error, in a checkout", () =>
     Effect.gen(function* () {
       const failure = yield* Effect.flip(run("job"));
-      expect(failure).toMatchObject({ _tag: "Failed" });
+      expect(failure).toMatchObject({ _tag: "ExitWith", code: 2 });
       expect((yield* TestConsole.errorLines).join("\n")).toContain("bercail job: usage: bercail job show trail:<n>");
     }).pipe(Effect.provide(host())),
   );
 
   it.effect("shep task with no op is a usage error", () =>
     Effect.gen(function* () {
-      expect(yield* Effect.flip(run("shep", "task"))).toMatchObject({ _tag: "Failed" });
+      expect(yield* Effect.flip(run("shep", "task"))).toMatchObject({ _tag: "ExitWith", code: 2 });
       expect(yield* TestConsole.errorLines).toContain(
         "bercail shep task: usage: bercail shep task dispatch (JSON on stdin)",
       );

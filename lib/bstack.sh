@@ -925,10 +925,10 @@ remove_bstack() {
 cmd_bstack() {
   local sub="${1:-status}"
   shift || true
-  [[ $# -eq 0 ]] || die "unknown option: $1"
+  [[ $# -eq 0 ]] || usage "error: unknown option: $1"
   case "$sub" in
     status) bstack_status ;;
     setup) bstack_setup ;;
-    *) die "usage: bercail bstack status|setup" ;;
+    *) usage "error: usage: bercail bstack status|setup" ;;
   esac
 }

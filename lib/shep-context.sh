@@ -211,7 +211,7 @@ shep_repos() {
   case "${1:-}" in
     --json) json=1 ;;
     "") ;;
-    *) _shep_err "usage: bercail shep repos [--json]"; return 1 ;;
+    *) usage "bercail shep: usage: bercail shep repos [--json]" ;;
   esac
   out="$(_shep_repos_json)"
   if ((json)); then
@@ -372,14 +372,14 @@ shep_brief() {
       --repo=*) repo="${1#*=}"; shift ;;
       --budget) budget="${2:-}"; shift 2 || shift $# ;;
       --budget=*) budget="${1#*=}"; shift ;;
-      -*) _shep_err "$usage"; return 1 ;;
-      *) [[ -z "$issue" ]] || { _shep_err "$usage"; return 1; }; issue="$1"; shift ;;
+      -*) usage "bercail shep: $usage" ;;
+      *) [[ -z "$issue" ]] || usage "bercail shep: $usage"; issue="$1"; shift ;;
     esac
   done
-  [[ -n "$issue" ]] || { _shep_err "$usage"; return 1; }
+  [[ -n "$issue" ]] || usage "bercail shep: $usage"
   _shep_job_id_ok "$issue" || return 1
   _shep_need_policy
-  [[ "$budget" =~ ^[0-9]+$ && "$budget" -ge 200 ]] || { _shep_err "--budget takes a number of characters, 200 or more"; return 1; }
+  [[ "$budget" =~ ^[0-9]+$ && "$budget" -ge 200 ]] || usage "bercail shep: --budget takes a number of characters, 200 or more"
   records="$(_shep_records_json)"
   desks="$(_shep_desks_json)"
   if [[ -n "$repo" ]]; then
@@ -514,8 +514,9 @@ SHEP_BOARD_WAIT="${BERCAIL_SHEP_BOARD_WAIT:-10}"
 # that is gone.
 shep_board() {
   local out rc=0
+  [[ $# -eq 0 ]] || usage "bercail shep: usage: bercail shep board"
   _shep_need_policy
-  out="$(_git_backend_bounded "$SHEP_BOARD_WAIT" "${BERCAIL_SELF:-bercail}" shep board-snapshot "$@")" || rc=$?
+  out="$(_git_backend_bounded "$SHEP_BOARD_WAIT" "${BERCAIL_SELF:-bercail}" shep board-snapshot)" || rc=$?
   [[ -z "$out" ]] || printf '%s\n' "$out"
   if ((rc)); then printf 'Board incomplete: UNKNOWN (status sources failed or exceeded %ss); dispatch is not gated on this snapshot.\n' "$SHEP_BOARD_WAIT" >&2; fi
   return "$rc"
@@ -523,7 +524,7 @@ shep_board() {
 
 _shep_board_snapshot() {
   local repos desks records todos fd decisions queue rc=0 checks=$((4 + (SHEP_BOARD_WAIT > 10 ? SHEP_BOARD_WAIT - 10 : 0)))
-  [[ $# -eq 0 ]] || { _shep_err "usage: bercail shep board"; return 1; }
+  [[ $# -eq 0 ]] || usage "bercail shep: usage: bercail shep board"
   _shep_need_policy
   # The cards waiting on the person, from the ledger, never from Shep's prose. Their live
   # checks run beside the board's own reads, within 4 of its 10 seconds, so they cost it no time.
@@ -974,12 +975,25 @@ _shep_queue_text() {
 # loaded machine cannot turn their queue into UNKNOWN.
 SHEP_QUEUE_WAIT="${BERCAIL_SHEP_QUEUE_WAIT:-6}"
 
+# shep queue's words, into the caller's repo and json, or its usage line.
+_shep_queue_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo) repo="${2:-}"; shift 2 || shift $# ;;
+      --repo=*) repo="${1#*=}"; shift ;;
+      --json) json=1; shift ;;
+      *) usage "bercail shep: usage: bercail shep queue [--repo DIR] [--json]" ;;
+    esac
+  done
+}
+
 shep_queue() {
-  local out rc=0
+  local out rc=0 repo="" json=0
+  _shep_queue_args "$@"
   _shep_need_policy
   out="$(_git_backend_bounded "$SHEP_QUEUE_WAIT" "${BERCAIL_SELF:-bercail}" shep queue-snapshot "$@")" || rc=$?
   if ((rc)); then
-    if [[ " $* " == *" --json "* ]]; then
+    if ((json)); then
       printf '{"schema":"bercail.queue/v1","status":"unknown","items":null,"repos":null,"error":"status sources failed or exceeded %ss; not a dispatch gate"}\n' "$SHEP_QUEUE_WAIT"
     else
       printf 'Review queue: UNKNOWN (status sources failed or exceeded %ss); accepted work can still dispatch.\n' "$SHEP_QUEUE_WAIT" >&2
@@ -991,15 +1005,7 @@ shep_queue() {
 
 _shep_queue_snapshot() {
   local repo="" main="" queue budget json=0 repos desks records backends path
-  local usage="usage: bercail shep queue [--repo DIR] [--json]"
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --repo) repo="${2:-}"; shift 2 || shift $# ;;
-      --repo=*) repo="${1#*=}"; shift ;;
-      --json) json=1; shift ;;
-      *) _shep_err "$usage"; return 1 ;;
-    esac
-  done
+  _shep_queue_args "$@"
   _shep_need_policy
   if [[ -n "$repo" ]]; then
     main="$(_shep_main_of "$repo")" || { _shep_err "$repo is not a git checkout"; return 1; }
@@ -1051,13 +1057,13 @@ shep_remember() {
     case "$1" in
       --scope) scope="${2:-}"; shift 2 || shift $# ;;
       --scope=*) scope="${1#*=}"; shift ;;
-      -*) _shep_err "$usage"; return 1 ;;
-      *) [[ -z "$rule" ]] || { _shep_err "$usage (quote the rule)"; return 1; }; rule="$1"; shift ;;
+      -*) usage "bercail shep: $usage" ;;
+      *) [[ -z "$rule" ]] || usage "bercail shep: $usage (quote the rule)"; rule="$1"; shift ;;
     esac
   done
   rule="$(printf '%s' "$rule" | tr '\n\t\r' '   ' | sed 's/  */ /g; s/^ //; s/ $//')"
   scope="$(printf '%s' "$scope" | tr -d '[]\n\t\r' | sed 's/^ *//; s/ *$//')"
-  [[ -n "$rule" && -n "$scope" ]] || { _shep_err "$usage"; return 1; }
+  [[ -n "$rule" && -n "$scope" ]] || usage "bercail shep: $usage"
   file="$(shep_prefs_file)"
   mkdir -p "$(dirname "$file")"
   [[ -s "$file" ]] || printf '%s\n\n' "$SHEP_PREFS_HEAD" >"$file"
@@ -1074,7 +1080,7 @@ shep_remember() {
 
 shep_list() {
   local rules
-  [[ $# -eq 0 ]] || { _shep_err "usage: bercail shep list"; return 1; }
+  [[ $# -eq 0 ]] || usage "bercail shep: usage: bercail shep list"
   rules="$(_shep_rules)"
   if [[ -z "$rules" ]]; then
     printf 'no standing rules yet; add one with: bercail shep remember "RULE" [--scope SCOPE]\n'
@@ -1086,7 +1092,7 @@ shep_list() {
 # Drops rule N (as list numbers them), keeping every other line.
 shep_forget() {
   local n="${1:-}" file count gone tmp
-  [[ $# -eq 1 && "$n" =~ ^[0-9]+$ && "$n" -ge 1 ]] || { _shep_err "usage: bercail shep forget N (N from bercail shep list)"; return 1; }
+  [[ $# -eq 1 && "$n" =~ ^[0-9]+$ && "$n" -ge 1 ]] || usage "bercail shep: usage: bercail shep forget N (N from bercail shep list)"
   file="$(shep_prefs_file)"
   count="$(_shep_rules | grep -c '' || true)"
   [[ "$n" -le "$count" ]] || { _shep_err "there is no rule $n; bercail shep list shows $count"; return 1; }
@@ -1146,16 +1152,16 @@ shep_mistake() {
       --repo=*) repo="${1#*=}"; shift ;;
       --issue) issue="${2:-}"; shift 2 || shift $# ;;
       --issue=*) issue="${1#*=}"; shift ;;
-      -*) _shep_err "$SHEP_MISTAKE_USAGE"; return 1 ;;
+      -*) usage "bercail shep: $SHEP_MISTAKE_USAGE" ;;
       *)
         if [[ -z "$key" ]]; then key="$1"
         elif [[ -z "$what" ]]; then what="$1"
-        else _shep_err "$SHEP_MISTAKE_USAGE (quote WHAT)"; return 1; fi
+        else usage "bercail shep: $SHEP_MISTAKE_USAGE (quote WHAT)"; fi
         shift ;;
     esac
   done
   what="$(printf '%s' "$what" | tr '\n\t\r' '   ' | sed 's/  */ /g; s/^ //; s/ $//')"
-  [[ -n "$key" && -n "$what" ]] || { _shep_err "$SHEP_MISTAKE_USAGE"; return 1; }
+  [[ -n "$key" && -n "$what" ]] || usage "bercail shep: $SHEP_MISTAKE_USAGE"
   [[ "$key" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || { _shep_err "$SHEP_MISTAKE_KEY_ERR"; return 1; }
   [[ -z "$issue" ]] || _shep_job_id_ok "$issue" || return 1
   if [[ -n "$repo" ]]; then
@@ -1201,7 +1207,7 @@ _shep_mistake_group() {
     case "$1" in
       --against) against="${2:-}"; shift 2 || shift $# ;;
       --against=*) against="${1#*=}"; shift ;;
-      -*) _shep_err "$usage"; return 1 ;;
+      -*) usage "bercail shep: $usage" ;;
       *)
         if [[ -z "$id" ]]; then id="$1"
         elif [[ -z "$name" ]]; then name="$1"
@@ -1210,10 +1216,10 @@ _shep_mistake_group() {
     esac
   done
   name="$(printf '%s' "$name" | tr '\n\t\r' '   ' | sed 's/  */ /g; s/^ //; s/ $//')"
-  [[ -n "$id" && -n "$name" ]] || { _shep_err "$usage"; return 1; }
+  [[ -n "$id" && -n "$name" ]] || usage "bercail shep: $usage"
   [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,15}$ ]] || { _shep_err "ID is a short name in A-Z, a-z, 0-9 and -, such as G2"; return 1; }
   [[ "$against" =~ ^(process|tool|conduct)$ ]] \
-    || { _shep_err "--against is process, tool or conduct: what the group's mistakes count against, and so what fixes them"; return 1; }
+    || usage "bercail shep: --against is process, tool or conduct: what the group's mistakes count against, and so what fixes them"
   for key in "${keys[@]}"; do
     [[ "$key" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || { _shep_err "$SHEP_MISTAKE_KEY_ERR"; return 1; }
   done
@@ -1235,7 +1241,7 @@ _shep_mistake_list() {
   case "$*" in
     --json) json=1 ;;
     "") ;;
-    *) _shep_err "$SHEP_MISTAKE_USAGE"; return 1 ;;
+    *) usage "bercail shep: $SHEP_MISTAKE_USAGE" ;;
   esac
   file="$(shep_mistakes_file)"
   if [[ ! -s "$file" ]]; then

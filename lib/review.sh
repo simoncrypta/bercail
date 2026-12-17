@@ -434,10 +434,11 @@ _review_load() {
   R_N=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --stack) R_STACK="${2:-}"; shift 2 ;;
-      --head) head="${2:-}"; shift 2 ;;
+      --stack | --head) [[ $# -ge 2 ]] || usage "error: $1 needs a value"
+        if [[ "$1" == --stack ]]; then R_STACK="$2"; else head="$2"; fi
+        shift 2 ;;
       [0-9]*) R_N="$1"; shift ;;
-      *) die "unknown argument: $1" ;;
+      *) usage "error: unknown argument: $1" ;;
     esac
   done
   if [[ -z "$R_STACK" ]]; then
@@ -536,11 +537,11 @@ review_start() {
     case "$arg" in
       --no-run) run=0 ;;
       http://*|https://*) url="$arg" ;;
-      -*) die "usage: bercail review-pr <PR url or branch> [--no-run]" ;;
+      -*) usage "error: usage: bercail review-pr <PR url or branch> [--no-run]" ;;
       *) branch="$arg" ;;
     esac
   done
-  [[ -n "$url" || -n "$branch" ]] || die "usage: bercail review-pr <PR url or branch> [--no-run]"
+  [[ -n "$url" || -n "$branch" ]] || usage "error: usage: bercail review-pr <PR url or branch> [--no-run]"
   _review_need jq git
   R_BACKEND=gh
   t0="$(_review_now)"
@@ -854,10 +855,11 @@ review_run() {
   local stack="" head="" n=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --stack) stack="${2:-}"; shift 2 ;;
-      --head) head="${2:-}"; shift 2 ;;
+      --stack | --head) [[ $# -ge 2 ]] || usage "error: $1 needs a value"
+        if [[ "$1" == --stack ]]; then stack="$2"; else head="$2"; fi
+        shift 2 ;;
       [0-9]*) n="$1"; shift ;;
-      *) die "unknown argument: $1" ;;
+      *) usage "error: unknown argument: $1" ;;
     esac
   done
   local -a load=()
@@ -1132,9 +1134,9 @@ review_close() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --force) force=1; shift ;;
-      --stack) [[ -n "${2:-}" ]] || die "$usage"; stack="$2"; shift 2 ;;
+      --stack) [[ -n "${2:-}" ]] || usage "error: $usage"; stack="$2"; shift 2 ;;
       http://*|https://*) url="$1"; shift ;;
-      *) [[ "$1" =~ ^[0-9]+$ ]] || die "$usage"; n="$1"; shift ;;
+      *) [[ "$1" =~ ^[0-9]+$ ]] || usage "error: $usage"; n="$1"; shift ;;
     esac
   done
   root="$(_review_root)"

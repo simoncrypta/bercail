@@ -37,7 +37,7 @@ _scratch_root_ok() {
 # still be in use.
 scratch_dir() {
   local pid="$1" root dir
-  [[ "$pid" =~ ^[0-9]+$ ]] || die "$SCRATCH_USAGE"
+  [[ "$pid" =~ ^[0-9]+$ ]] || usage "error: $SCRATCH_USAGE"
   root="$(scratch_root)"
   if [[ ! -e "$root" && ! -L "$root" ]]; then
     mkdir -p "${root%/*}" || return 1
@@ -458,10 +458,10 @@ scratch_sweep() {
       --dry-run) dry=1; shift ;;
       --days) days="${2:-}"; shift 2 || shift $# ;;
       --days=*) days="${1#*=}"; shift ;;
-      *) die "$SCRATCH_USAGE" ;;
+      *) usage "error: $SCRATCH_USAGE" ;;
     esac
   done
-  [[ "$days" =~ ^[1-9][0-9]{0,3}$ && "$days" -le 3650 ]] || die "--days takes a whole number of days, 1 to 3650: $days"
+  [[ "$days" =~ ^[1-9][0-9]{0,3}$ && "$days" -le 3650 ]] || usage "error: --days takes a whole number of days, 1 to 3650: $days"
   if [[ "$dry" -eq 1 ]]; then
     _scratch_each_ended _scratch_would_remove
   else
@@ -476,7 +476,7 @@ scratch_sweep() {
 scratch_run() {
   local dir="" rc=0
   [[ "${1:-}" != -- ]] || shift
-  [[ $# -gt 0 ]] || die "$SCRATCH_USAGE"
+  [[ $# -gt 0 ]] || usage "error: $SCRATCH_USAGE"
   if dir="$(scratch_dir "$$")"; then
     export TMPDIR="$dir"
     # shellcheck disable=SC2064 # dir is fixed now
@@ -547,8 +547,8 @@ cmd_scratch() {
   shift || true
   case "$sub" in
     run) scratch_run "$@" ;;
-    dir) [[ $# -eq 1 ]] || die "$SCRATCH_USAGE"; scratch_dir "$1" ;;
+    dir) [[ $# -eq 1 ]] || usage "error: $SCRATCH_USAGE"; scratch_dir "$1" ;;
     sweep) scratch_sweep "$@" ;;
-    *) die "$SCRATCH_USAGE" ;;
+    *) usage "error: $SCRATCH_USAGE" ;;
   esac
 }

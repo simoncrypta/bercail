@@ -22,3 +22,7 @@ export class ExitWith extends Schema.TaggedError<ExitWith>()("ExitWith", { code:
     return this.code;
   }
 }
+
+// A usage error: LINE on stderr, exit 2 (docs/cli.md#exit-codes). The caller
+// writes the whole line, its command's prefix included, as bash's usage does.
+export const usage = (line: string) => Console.error(line).pipe(Effect.andThen(Effect.fail(new ExitWith({ code: 2 }))));

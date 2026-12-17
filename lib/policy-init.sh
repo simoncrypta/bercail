@@ -110,9 +110,9 @@ _policy_init() {
     case "$option" in
       --repo|--profile|--backend|--verify)
         [[ "$#" -ge 2 && -n "$2" && "$2" != --* ]] \
-          || { _policy_err "$option requires a value"; return 1; }
+          || usage "bercail policy: $option requires a value"
         [[ " ${seen[*]} " != *" $option "* ]] \
-          || { _policy_err "duplicate option: $option"; return 1; }
+          || usage "bercail policy: duplicate option: $option"
         seen+=("$option")
         case "$option" in
           --repo) repo="$2" ;; --profile) profile="$2" ;;
@@ -120,24 +120,24 @@ _policy_init() {
         esac
         shift 2 ;;
       --write)
-        [[ "$write" == 0 ]] || { _policy_err "duplicate option: --write"; return 1; }
+        [[ "$write" == 0 ]] || usage "bercail policy: duplicate option: --write"
         write=1; shift ;;
-      *) _policy_err "unknown option: $option; use policy init --repo DIR --profile guarded|branch-pr|branch-trail --backend gh|entire [--verify NAME] [--write]"; return 1 ;;
+      *) usage "bercail policy: unknown option: $option; use policy init --repo DIR --profile guarded|branch-pr|branch-trail --backend gh|entire [--verify NAME] [--write]" ;;
     esac
   done
   [[ -n "$repo" && -n "$profile" && -n "$backend" ]] \
-    || { _policy_err "init requires explicit --repo DIR, --profile guarded|branch-pr|branch-trail and --backend gh|entire; preview is the default"; return 1; }
+    || usage "bercail policy: init requires explicit --repo DIR, --profile guarded|branch-pr|branch-trail and --backend gh|entire; preview is the default"
   [[ "$profile" == guarded || "$profile" == branch-pr || "$profile" == branch-trail ]] \
-    || { _policy_err "unknown profile: $profile (use guarded, branch-pr or branch-trail)"; return 1; }
+    || usage "bercail policy: unknown profile: $profile (use guarded, branch-pr or branch-trail)"
   [[ "$backend" == gh || "$backend" == entire ]] \
-    || { _policy_err "unsupported backend: $backend (this scaffold supports gh or entire)"; return 1; }
+    || usage "bercail policy: unsupported backend: $backend (this scaffold supports gh or entire)"
   [[ "$profile" != branch-pr || "$backend" == gh ]] \
-    || { _policy_err "branch-pr requires --backend gh; use branch-trail for Entire"; return 1; }
+    || usage "bercail policy: branch-pr requires --backend gh; use branch-trail for Entire"
   [[ "$profile" != branch-trail || "$backend" == entire ]] \
-    || { _policy_err "branch-trail requires --backend entire; use branch-pr for gh"; return 1; }
+    || usage "bercail policy: branch-trail requires --backend entire; use branch-pr for gh"
   if [[ -n "$verify" ]]; then
     [[ "$verify" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && "${#verify}" -le 57 ]] \
-      || { _policy_err "invalid verification name: use lowercase letters, digits and single hyphens; verify-NAME must be at most 64 characters"; return 1; }
+      || usage "bercail policy: invalid verification name: use lowercase letters, digits and single hyphens; verify-NAME must be at most 64 characters"
   fi
   [[ -z "${GIT_DIR+x}${GIT_WORK_TREE+x}${GIT_COMMON_DIR+x}${GIT_INDEX_FILE+x}" ]] \
     || { _policy_err "unset GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR and GIT_INDEX_FILE before init; --repo must select the checkout"; return 1; }

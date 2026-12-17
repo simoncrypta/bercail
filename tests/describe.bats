@@ -79,7 +79,7 @@ described() {
 @test "template runs through bin/bercail, and a refusal names the option" {
   [[ "$(describe template)" == none ]] || fail "template: $(describe template)"
   run describe check --bogus
-  [[ "$status" == 1 && "$output" == "bercail describe: unknown option: --bogus" ]] || fail "$status: $output"
+  [[ "$status" == 2 && "$output" == "bercail describe: unknown option: --bogus" ]] || fail "$status: $output"
 }
 
 # The documented forge commands, which take the title and body from files

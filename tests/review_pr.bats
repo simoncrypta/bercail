@@ -1107,13 +1107,18 @@ publish_sol() {
   [[ ! -e "$REVIEWS/stack-8/pr-8/$sha/run.json" ]] || fail "the new head gets no run.json from it"
 }
 
-@test "help and usage list review-pr; bad URLs are refused" {
+@test "help lists review-pr, an unknown command is one line that points at it, and bad URLs are refused" {
   assert_has "$("$BERCAIL" help)" "review-pr" "bercail help lists review-pr"
-  assert_has "$("$BERCAIL" nope 2>&1 || true)" "review-pr" "usage lists review-pr"
+  run "$BERCAIL" nope
+  [[ "$status" -eq 2 && "$output" == "error: unknown command: nope; run bercail help" ]] || fail "unknown: $status $output"
   assert_has "$("$BERCAIL" review-pr)" "open [N]" "review-pr usage"
   assert_has "$("$BERCAIL" review-pr)" "close [<PR url> | N] [--force]" "review-pr usage lists close"
   assert_has "$("$BERCAIL" help)" "review-pr close" "bercail help lists close"
   assert_has "$("$BERCAIL" review-pr https://github.com/acme/widgets/issues/1 2>&1 || true)" "not a pull request URL" "bad URL"
+  for sub in run ui; do
+    run "$BERCAIL" review-pr "$sub" --bogus
+    [[ "$status" -eq 2 && "$output" == "error: unknown argument: --bogus" ]] || fail "$sub --bogus: $status $output"
+  done
 }
 
 # The reviewer is read-only by its argv; review.ts keeps reads in the stack dir

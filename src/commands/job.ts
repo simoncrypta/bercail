@@ -13,7 +13,7 @@ import { mergeJob, supersedeJob } from "../jobs/merge.ts";
 import { addComment } from "../jobs/records.ts";
 import { job, list, listText, showText } from "../jobs/show.ts";
 import { JobError, mainOf, ownTrail, trailNumber, trailShow } from "../jobs/trails.ts";
-import { failAs } from "./failed.ts";
+import { failAs, usage } from "./failed.ts";
 
 const repoFlag = Flag.String("repo").pipe(Flag.optional, Flag.withDescription("the trail's repo (default: here)"));
 const jsonFlag = Flag.Boolean("json").pipe(Flag.withDefault(false), Flag.withDescription("print JSON"));
@@ -116,10 +116,7 @@ const USAGE =
 
 // No op is a usage error, once the folder is known to be a checkout.
 export const jobCommand = Command.make("job", {}, () =>
-  Effect.gen(function* () {
-    yield* repoOf(Option.none());
-    return yield* new JobError({ message: USAGE });
-  }).pipe(report),
+  repoOf(Option.none()).pipe(report, Effect.andThen(usage(`bercail job: ${USAGE}`))),
 ).pipe(
   Command.withDescription("A trail job in an Entire repo"),
   Command.withSubcommands([show, comment, listCommand, id, merge, supersede]),

@@ -59,10 +59,10 @@ entire_remote() {
       profile) run policy init --repo "$REPO" --backend gh ;;
       backend) run policy init --repo "$REPO" --profile guarded ;;
     esac
-    [[ "$status" -ne 0 && "$output" == *'requires explicit'* ]] || fail "missing $args accepted: $output"
+    [[ "$status" -eq 2 && "$output" == *'requires explicit'* ]] || fail "missing $args accepted: $output"
   done
   run policy init
-  [[ "$status" -ne 0 && "$output" == *'requires explicit'* ]] || fail "empty init accepted: $output"
+  [[ "$status" -eq 2 && "$output" == *'requires explicit'* ]] || fail "empty init accepted: $output"
   [[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]] || fail "refusal wrote files"
 }
 
@@ -70,16 +70,16 @@ entire_remote() {
   local option
   for option in --trusted --yes --verified --apply --force --output; do
     run init_guarded "$option"
-    [[ "$status" -ne 0 && "$output" == *"unknown option: $option"* ]] || fail "unsupported shortcut accepted: $output"
+    [[ "$status" -eq 2 && "$output" == *"unknown option: $option"* ]] || fail "unsupported shortcut accepted: $output"
   done
   run init_guarded --profile branch-pr
-  [[ "$status" -ne 0 && "$output" == *'duplicate option: --profile'* ]] || fail "duplicate accepted: $output"
+  [[ "$status" -eq 2 && "$output" == *'duplicate option: --profile'* ]] || fail "duplicate accepted: $output"
   run policy init --repo "$REPO" --profile permissive --backend gh --write
-  [[ "$status" -ne 0 && "$output" == *'unknown profile: permissive'* ]] || fail "profile accepted: $output"
+  [[ "$status" -eq 2 && "$output" == *'unknown profile: permissive'* ]] || fail "profile accepted: $output"
   run policy init --repo "$REPO" --profile guarded --backend unknown --write
-  [[ "$status" -ne 0 && "$output" == *'unsupported backend: unknown'* ]] || fail "backend accepted: $output"
+  [[ "$status" -eq 2 && "$output" == *'unsupported backend: unknown'* ]] || fail "backend accepted: $output"
   run init_guarded --verify
-  [[ "$status" -ne 0 && "$output" == *'requires a value'* ]] || fail "missing value accepted: $output"
+  [[ "$status" -eq 2 && "$output" == *'requires a value'* ]] || fail "missing value accepted: $output"
   [[ ! -e "$REPO/.bercail" ]] || fail "invalid arguments wrote files"
 }
 
@@ -234,7 +234,7 @@ entire_remote() {
   local name
   for name in '../outside' '/outside' 'a/b' 'Upper' '-x' 'x-' 'x--y' "$(printf '%058d' 0)"; do
     run init_guarded --verify "$name" --write
-    [[ "$status" -ne 0 && "$output" == *'invalid verification name'* ]] || fail "name accepted ($name): $output"
+    [[ "$status" -eq 2 && "$output" == *'invalid verification name'* ]] || fail "name accepted ($name): $output"
     [[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]] || fail "invalid name wrote files"
   done
 }
@@ -342,9 +342,9 @@ entire_remote() {
   run policy init --repo "$REPO" --profile guarded --backend entire
   [[ "$status" -eq 0 && "$output" == *'push = "ask"'* && "$output" == *'project-level Trail'* ]] || fail "Entire guarded failed: $output"
   run policy init --repo "$REPO" --profile branch-pr --backend entire --write
-  [[ "$status" -ne 0 && "$output" == *'branch-pr requires --backend gh'* ]] || fail "Entire PR profile accepted: $output"
+  [[ "$status" -eq 2 && "$output" == *'branch-pr requires --backend gh'* ]] || fail "Entire PR profile accepted: $output"
   run policy init --repo "$REPO" --profile branch-trail --backend gh --write
-  [[ "$status" -ne 0 && "$output" == *'branch-trail requires --backend entire'* ]] || fail "gh Trail profile accepted: $output"
+  [[ "$status" -eq 2 && "$output" == *'branch-trail requires --backend entire'* ]] || fail "gh Trail profile accepted: $output"
   [[ ! -e "$REPO/.bercail" && ! -e "$TOOL_CALLS" ]] || fail "profile failure wrote or probed"
 }
 
@@ -502,7 +502,7 @@ entire_remote() {
   run init_entire --write
   [[ "$status" -ne 0 && "$output" == *'not a directory'* ]] || fail "Entire unsafe policy parent accepted: $output"
   run init_entire --verify ../outside --write
-  [[ "$status" -ne 0 && "$output" == *'invalid verification name'* && ! -e "$TOOL_CALLS" ]] || fail "Entire traversal accepted or probed: $output"
+  [[ "$status" -eq 2 && "$output" == *'invalid verification name'* && ! -e "$TOOL_CALLS" ]] || fail "Entire traversal accepted or probed: $output"
 }
 
 @test "concurrent static file creation is never overwritten" {

@@ -8,7 +8,7 @@ import { Argument, Command } from "effect/cli";
 import { changeLine, DESC_FILE, descState, descTemplate, policyAt, printed, stamp } from "../describe.ts";
 import { gitOut, OptionalLocks } from "../git.ts";
 import { compact, messageOf } from "../json.ts";
-import { ExitWith, Failed } from "./failed.ts";
+import { ExitWith, Failed, usage } from "./failed.ts";
 
 const fail = (message: string) =>
   (message === "" ? Effect.void : Console.error(`bercail describe: ${message}`)).pipe(
@@ -92,7 +92,7 @@ const run = (sub: Sub) =>
     Effect.gen(function* () {
       const parsed = parse(sub, words);
       if ("error" in parsed) {
-        return yield* fail(parsed.error);
+        return yield* usage(`bercail describe: ${parsed.error}`);
       }
       // Once the options read well, a refusal leaves no file, so no older text ships.
       const fs = yield* FileSystem.FileSystem;

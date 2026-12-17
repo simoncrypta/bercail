@@ -2,13 +2,12 @@
 import { resolve } from "node:path";
 import { Console, Effect, Option, Stdio, Stream } from "effect";
 import { Command, Flag } from "effect/cli";
-import { DispatchError } from "../dispatch/host.ts";
 import { taskCommand } from "../dispatch/ready.ts";
 import { parseJson } from "../json.ts";
 import { outcomes as outcomesOf, outcomesText } from "../outcomes.ts";
 import { reported } from "../reasons.ts";
 import { runtimeOfInstall } from "../runtime.ts";
-import { failAs } from "./failed.ts";
+import { failAs, usage } from "./failed.ts";
 
 // JSON on stdin; the answer on stdout, as one JSON line, or a refusal's error
 // document on stderr.
@@ -34,9 +33,7 @@ const dispatch = Command.make(
 
 // No op is a usage error.
 const task = Command.make("task", {}, () =>
-  Effect.fail(new DispatchError({ message: "usage: bercail shep task dispatch (JSON on stdin)" })).pipe(
-    failAs("bercail shep task"),
-  ),
+  usage("bercail shep task: usage: bercail shep task dispatch (JSON on stdin)"),
 ).pipe(Command.withDescription("Dispatch to desks"), Command.withSubcommands([dispatch]));
 
 const runtime = Command.make("runtime", {}, () =>

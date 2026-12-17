@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 
-# The commands, once: bercail help shows them in full, and a command bercail
-# does not know prints only this.
+# The commands, once: bercail help shows them in full, and help_command prints
+# one command's entry.
 help_commands() {
   cat <<'EOF'
 Post-install CLI (bercail); a --help or -h before -- prints the command's usage and runs nothing:
@@ -184,13 +184,17 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
 EOF
 }
 
-# bercail CMD --help: CMD's entry in help_commands, as bercail CMD. Fails for a
-# command it does not list.
+# bercail CMD --help: CMD's entry in help_commands, as bercail CMD; 3 for a
+# command it does not list. ENVIRON, not -v, so awk takes CMD as written. A
+# list that failed to print is 1, whatever its status, so 3 is only a miss.
 help_command() {
-  help_commands | awk -v cmd="$1" '
-    /^  [a-z]/ { on = ($1 == cmd); if (on) { found = 1; sub(/^  /, "bercail ") } }
+  help_commands | cmd="$1" awk '
+    /^  [a-z]/ { on = ($1 == ENVIRON["cmd"]); if (on) { found = 1; sub(/^  /, "bercail ") } }
     on
-    END { exit !found }'
+    END { exit found ? 0 : 3 }' || {
+    local codes=("${PIPESTATUS[@]}")
+    return $((codes[0] ? 1 : codes[1]))
+  }
 }
 
 show_help() {

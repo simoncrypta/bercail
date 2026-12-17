@@ -14,7 +14,7 @@ import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
-import { Failed } from "./failed.ts";
+import { Failed, usage } from "./failed.ts";
 
 const runName = (sha: string) => {
   const name = sha.replace(/\/+$/, "");
@@ -219,7 +219,7 @@ const read = (sub: "dir" | "card" | "state") =>
           if (word === "--stack" || word === "--head") {
             const value = words[++i];
             if (value === undefined) {
-              return yield* die(`${word} needs a value`);
+              return yield* usage(`error: ${word} needs a value`);
             }
             if (word === "--stack") {
               stack = value;
@@ -229,7 +229,7 @@ const read = (sub: "dir" | "card" | "state") =>
           } else if (/^[0-9]+$/.test(word)) {
             number = word;
           } else {
-            return yield* die(`unknown argument: ${word}`);
+            return yield* usage(`error: unknown argument: ${word}`);
           }
         }
         if (!stack) {

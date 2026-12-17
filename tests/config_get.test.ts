@@ -68,7 +68,7 @@ posixOnly("bercail config get prints a value as bercail reads it, and exits 1 fo
   const help = cli("get", "--help");
   expect([help.status, help.stderr], "config get --help: bercail help's config line").toEqual([0, ""]);
   expect(help.stdout).toMatch(/^bercail config {2,}A config\.toml value/);
-  expect(cli("set", "layout", "review"), "set's usage, as get's").toEqual({ stdout: "", stderr: USAGE, status: 1 });
+  expect(cli("set", "layout", "review"), "set's usage, as get's").toEqual({ stdout: "", stderr: USAGE, status: 2 });
 });
 
 it("a whole number prints as written, past 2^53 and -0 too, and DEL is escaped in an array", async () => {

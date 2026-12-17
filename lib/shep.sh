@@ -170,10 +170,8 @@ shep_discuss_argv() {
 # first open and continued after.
 shep_discuss() {
   local token="${1:-}" out session cwd lead code=0
-  if [[ ! "$token" =~ ^Q[1-9][0-9]*@[1-9][0-9]*$ ]]; then
-    _shep_err "usage: bercail shep discuss Qn@rev (a question token from bercail shep questions)"
-    return 1
-  fi
+  [[ "$token" =~ ^Q[1-9][0-9]*@[1-9][0-9]*$ ]] \
+    || usage "bercail shep: usage: bercail shep discuss Qn@rev (a question token from bercail shep questions)"
   if ! lead="$(_shep_lead)"; then
     _shep_ended 1
     return 0
@@ -412,10 +410,10 @@ shep_bg() {
       --issue=*) issue="${1#*=}"; shift ;;
       --cwd) cwd="${2:-}"; shift 2 || shift $# ;;
       --cwd=*) cwd="${1#*=}"; shift ;;
-      *) _shep_err "usage: bercail shep bg --issue ID [--cwd DIR]"; return 1 ;;
+      *) usage "bercail shep: usage: bercail shep bg --issue ID [--cwd DIR]" ;;
     esac
   done
-  [[ -n "$issue" ]] || { _shep_err "usage: bercail shep bg --issue ID [--cwd DIR]"; return 1; }
+  [[ -n "$issue" ]] || usage "bercail shep: usage: bercail shep bg --issue ID [--cwd DIR]"
   _shep_job_id_ok "$issue" || return 1
   cwd="$(cd "$cwd" 2>/dev/null && pwd -P)" || { _shep_err "no folder $cwd; pass the repo's checkout with --cwd"; return 1; }
   title="$(_shep_issue_title "$cwd" "$issue")" || rc=$?
@@ -500,7 +498,7 @@ shep_question() {
 # deletes controls and splits on Unicode spaces first (docs/shep.md#diagrams-in-chat).
 shep_diagram() {
   local src="${1:--}"
-  [[ $# -le 1 ]] || { _shep_err "usage: bercail shep diagram [FILE] (stdin without one)"; return 1; }
+  [[ $# -le 1 ]] || usage "bercail shep: usage: bercail shep diagram [FILE] (stdin without one)"
   [[ "$src" == - || -r "$src" ]] || { _shep_err "cannot read $src; pass a Mermaid file, or the diagram on stdin"; return 1; }
   cat -- "$src" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' | LC_ALL=C awk '
     function add(st,   w) {
@@ -557,9 +555,9 @@ cmd_shep() {
         1:--json:) shep_question pending ;;
         2:--json:--all | 2:--all:--json) shep_question json ;;
         0::) shep_question list ;;
-        *) _shep_err "usage: bercail shep questions [--json [--all]]"; return 1 ;;
+        *) usage "bercail shep: usage: bercail shep questions [--json [--all]]" ;;
       esac ;;
     question) shift; shep_question "$@" ;;
-    *) _shep_err "$SHEP_USAGE"; return 1 ;;
+    *) usage "bercail shep: $SHEP_USAGE" ;;
   esac
 }

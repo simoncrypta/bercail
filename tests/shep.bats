@@ -645,9 +645,9 @@ EOF
   done
   # One word that holds both flags is not them, and a typo is no listing.
   run shep questions "--json --all"
-  [[ "$status" == 1 && "$output" == *'usage: bercail shep questions [--json [--all]]'* ]] || fail "one word: $output"
+  [[ "$status" == 2 && "$output" == *'usage: bercail shep questions [--json [--all]]'* ]] || fail "one word: $output"
   run shep questions --json --typo
-  [[ "$status" == 1 && "$output" == *'usage: bercail shep questions [--json [--all]]'* ]] || fail "typo: $output"
+  [[ "$status" == 2 && "$output" == *'usage: bercail shep questions [--json [--all]]'* ]] || fail "typo: $output"
 }
 
 @test "shep pick answers a card from a person's terminal, and refuses a pipe or an agent's shell" {

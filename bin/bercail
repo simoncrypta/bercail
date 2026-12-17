@@ -112,7 +112,10 @@ sandbox_die() {
 # PI_CODING_AGENT_DIR and ENTIRE_PLUGIN_DIR, which name your dirs whatever HOME is.
 cmd_sandbox() {
   local dir="${1:-}" sub var
-  [[ -n "$dir" && "${2:-}" == -- && $# -ge 3 ]] || sandbox_die 'usage: bercail sandbox DIR -- CMD [ARGS...]'
+  [[ -n "$dir" && "${2:-}" == -- && $# -ge 3 ]] || {
+    printf 'error: usage: bercail sandbox DIR -- CMD [ARGS...]\n' >&2
+    exit 2
+  }
   shift 2
   if [[ ! -e "$dir" && ! -L "$dir" ]]; then
     mkdir -p -- "$(dirname -- "$dir")" && mkdir -m 0700 -- "$dir" || sandbox_die "cannot make $dir"
@@ -214,6 +217,12 @@ asks_help() {
   return 1
 }
 
+# A usage error with no lib loaded (docs/cli.md#exit-codes).
+unknown_command() {
+  printf 'error: unknown command: %s; run bercail help\n' "$1" >&2
+  exit 2
+}
+
 main() {
   local cmd="${1:-help}"
   shift || true
@@ -225,7 +234,8 @@ main() {
   # flags, and a compiled command's own help needs the compiled bercail.
   if asks_help "$cmd" "$@"; then
     load_libs
-    help_command "$cmd" || { help_commands >&2; exit 1; }
+    # 3 is a command help does not list; any other failure, help that did not print.
+    help_command "$cmd" || { (($? != 3)) || unknown_command "$cmd"; exit 1; }
     exit 0
   fi
 
@@ -381,7 +391,7 @@ main() {
             FORCE=1
             shift
             ;;
-          *) die "unknown option: $1" ;;
+          *) usage "error: unknown option: $1" ;;
         esac
       done
       cmd_update
@@ -409,10 +419,7 @@ main() {
       uninstall_bercail
       ;;
     *)
-      load_libs
-      help_commands >&2
-      printf "\nRun 'bercail help' for the shell commands, keys, and files.\n" >&2
-      exit 1
+      unknown_command "$cmd"
       ;;
   esac
 }

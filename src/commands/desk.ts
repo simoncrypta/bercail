@@ -49,7 +49,7 @@ import {
 } from "../desk/resume.ts";
 import type { RestoreFact } from "../desk/resume.ts";
 import { die } from "./config.ts";
-import { Failed } from "./failed.ts";
+import { Failed, usage } from "./failed.ts";
 import { commentTrail } from "./job.ts";
 
 // bash's ^[^/[:space:]]+/[^[:space:]]+$, with any Unicode space a space, as the
@@ -216,7 +216,7 @@ const model = Command.make("model", { words: Argument.String("word").pipe(Argume
   Effect.gen(function* () {
     const [desk, model] = words;
     if (words.length !== 2 || desk === undefined || model === undefined) {
-      return yield* die("usage: bercail desk model DESK PROVIDER/MODEL[:thinking]");
+      return yield* usage("error: usage: bercail desk model DESK PROVIDER/MODEL[:thinking]");
     }
     if (!SHAPE.test(model)) {
       return yield* die(
@@ -332,7 +332,7 @@ const prompt = Command.make("prompt", { words: Argument.String("word").pipe(Argu
   Effect.gen(function* () {
     const [desk] = words;
     if (words.length !== 1 || desk === undefined) {
-      return yield* die(ANSWER_USAGE);
+      return yield* usage(`error: ${ANSWER_USAGE}`);
     }
     const { address, pid, state, entry } = yield* live(desk, "guard");
     const pending = yield* pendingPrompt(state, address, pid);
@@ -362,7 +362,7 @@ const answer = Command.make("answer", { words: Argument.String("word").pipe(Argu
   Effect.gen(function* () {
     const [desk = "", answer = "", flag, id = ""] = words;
     if (flag !== "--prompt" || id === "") {
-      return yield* die(ANSWER_USAGE);
+      return yield* usage(`error: ${ANSWER_USAGE}`);
     }
     let rest = words.slice(4);
     let reason = "";
@@ -372,10 +372,10 @@ const answer = Command.make("answer", { words: Argument.String("word").pipe(Argu
     }
     const dry = rest[0] === "--dry-run";
     if (!/^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/.test(desk) || !/^(yes|no)$/.test(answer) || rest.length !== (dry ? 1 : 0)) {
-      return yield* die(ANSWER_USAGE);
+      return yield* usage(`error: ${ANSWER_USAGE}`);
     }
     if (answer !== "yes" && reason.replaceAll(SPACE, "") === "") {
-      return yield* die("a no needs --reason: the desk shows it to its agent");
+      return yield* usage("error: a no needs --reason: the desk shows it to its agent");
     }
     reason = shown(reason);
     const { address, pid, state, entry } = yield* live(desk, "guard");
@@ -831,7 +831,7 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
   Effect.gen(function* () {
     const [desk] = words;
     if (words.length !== 1 || desk === undefined) {
-      return yield* die("usage: bercail desk restart DESK");
+      return yield* usage("error: usage: bercail desk restart DESK");
     }
     // How long it waits for hc to give the desk its shell, then for the new Pi;
     // and how long one hc get may take: a core that stops answering must not
@@ -1580,7 +1580,7 @@ const restore = Command.make("restore", { words: Argument.String("word").pipe(Ar
   Effect.gen(function* () {
     const dry = words.length === 1 && words[0] === "--dry-run";
     if (!dry && words.length > 0) {
-      return yield* die(RESTORE_USAGE);
+      return yield* usage(`error: ${RESTORE_USAGE}`);
     }
     if (dry) {
       const pass = yield* restorePass(false, new Set(), new Set());
@@ -1616,8 +1616,8 @@ const restore = Command.make("restore", { words: Argument.String("word").pipe(Ar
 ).pipe(Command.withDescription("Bring back the desks a reboot left at a bare shell, or list them: [--dry-run]"));
 
 export const deskCommand = Command.make("desk", {}, () =>
-  die(
-    `usage: bercail desk restart DESK | desk restore [--dry-run] | desk model DESK PROVIDER/MODEL[:thinking] | ${ANSWER_USAGE.slice("usage: bercail ".length)}`,
+  usage(
+    `error: usage: bercail desk restart DESK | desk restore [--dry-run] | desk model DESK PROVIDER/MODEL[:thinking] | ${ANSWER_USAGE.slice("usage: bercail ".length)}`,
   ),
 ).pipe(
   Command.withDescription("bercail's desks: restart, restore, model, prompt, answer"),

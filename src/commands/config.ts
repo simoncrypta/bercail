@@ -16,14 +16,14 @@ import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { holdFlock } from "../platform/flock.ts";
 import { section } from "../platform/toml.ts";
-import { Failed } from "./failed.ts";
+import { Failed, usage as usageError } from "./failed.ts";
 
 const USAGE =
   "usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run]";
 
 export const die = (message: string) =>
   Console.error(`error: ${message}`).pipe(Effect.andThen(Effect.fail(new Failed())));
-const usage = die(USAGE);
+const usage = usageError(`error: ${USAGE}`);
 
 // bash's [[ -t 0 ]]: a write needs the person's terminal, or a card's --expect.
 export const Terminal = Context.Reference<boolean>("bercail/config/Terminal", { defaultValue: () => isatty(0) });

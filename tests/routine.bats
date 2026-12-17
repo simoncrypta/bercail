@@ -892,7 +892,7 @@ GATE
   run routine ask check ' '
   [[ "$status" -eq 1 && "$output" == *"say what should change"* ]] || fail "empty: $output"
   run routine ask check one two
-  [[ "$status" -eq 1 && "$output" == *"usage: bercail routine"* ]] || fail "two words: $output"
+  [[ "$status" -eq 2 && "$output" == *"usage: bercail routine"* ]] || fail "two words: $output"
 }
 
 @test "ask refuses an empty or long request, a routine that is not declared, and no Shep inbox, and writes nothing" {

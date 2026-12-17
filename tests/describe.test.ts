@@ -752,19 +752,20 @@ posixOnly(
 );
 
 posixOnly("options: describe's errors for check, stamp and template, before it reads the checkout", async () => {
-  const err = (message: string) => ({ stdout: "", stderr: `bercail describe: ${message}\n`, status: 1 });
-  expect(await describeIn(repo, "check", "--bogus"), "unknown option").toEqual(err("unknown option: --bogus"));
+  const err = (message: string, status = 1) => ({ stdout: "", stderr: `bercail describe: ${message}\n`, status });
+  // An option error is a usage error, exit 2 (docs/cli.md#exit-codes).
+  expect(await describeIn(repo, "check", "--bogus"), "unknown option").toEqual(err("unknown option: --bogus", 2));
   expect(await describeIn(repo, "stamp", "--out", "x.md"), "--out").toEqual(
-    err("--out goes with title, body or commit"),
+    err("--out goes with title, body or commit", 2),
   );
   expect(await describeIn(repo, "template", "--out"), "--out alone").toEqual(
-    err("--out takes the file to write the text to"),
+    err("--out takes the file to write the text to", 2),
   );
   expect(await describeIn(repo, "check", "--reviewed-by", ""), "an empty reviewer").toEqual(
-    err("--reviewed-by takes the reviewer's name"),
+    err("--reviewed-by takes the reviewer's name", 2),
   );
   expect(await describeIn(repo, "check", "--checkpoints"), "no base").toEqual(
-    err("--checkpoints takes the base ref, as in --checkpoints origin/main"),
+    err("--checkpoints takes the base ref, as in --checkpoints origin/main", 2),
   );
   expect(await describeIn(repo, "check", join(dir, "nowhere")), "not a checkout").toEqual(
     err(`${join(dir, "nowhere")} is not a git checkout`),
@@ -923,7 +924,7 @@ posixOnly(
     expect(await describe("body", "--reviewed-by", ""), "an empty reviewer").toEqual({
       stdout: "",
       stderr: "bercail describe: --reviewed-by takes the reviewer's name\n",
-      status: 1,
+      status: 2,
     });
     writeFileSync(join(repo, ".bercail/policy.toml"), 'provenance = "always"\n');
     expect(sh("bercail policy show . 2>&1"), "the policy says why").toContain('provenance = "always" is not allowed');

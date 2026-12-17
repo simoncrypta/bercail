@@ -347,8 +347,8 @@ const started = () =>
     .split("\n")
     .filter((line) => /^(hc|gh) /.test(line));
 // Land refused, nothing committed, no wait started, no event.
-const refusedWith = (ran: Ran, before: string, stderr: string) => {
-  expect(ran).toEqual({ stdout: "", stderr, status: 1 });
+const refusedWith = (ran: Ran, before: string, stderr: string, status = 1) => {
+  expect(ran).toEqual({ stdout: "", stderr, status });
   expect(head(), "no commit").toBe(before);
   expect(started(), "hc or gh ran").toEqual([]);
   expect(events(), "an event").toEqual([]);
@@ -589,7 +589,11 @@ posixOnly(
             [[repo, "--wait", before, "--new-branch", "feat"], "--new-branch goes with land <worktree>, not --wait"],
           ] as const)),
     ] as const) {
-      refusedWith(land(...words), before, `bercail land: ${said}\n`);
+      // Each is a usage error, exit 2 (docs/cli.md#exit-codes), but a branch name git
+      // refuses: that check runs git, which can fail for its own reasons.
+      const git =
+        said.startsWith("--full takes") || said.startsWith("--branch takes") || said.startsWith("--new-branch takes");
+      refusedWith(land(...words), before, `bercail land: ${said}\n`, git ? 1 : 2);
     }
   },
   SLOW,
@@ -1634,7 +1638,7 @@ it.skipIf(process.platform === "win32" || VIA_BASH)(
       expect({ stdout: ran.stdout, stderr: ran.stderr, status: ran.status }).toEqual({
         stdout: "",
         stderr: `bercail land: ${said}\n`,
-        status: 1,
+        status: words[0] === "ask" ? 2 : 1,
       });
     }
     expect(
@@ -2574,8 +2578,8 @@ const asked = () =>
     .split("\n")
     .filter((line) => line.startsWith("gh "));
 // The wait refused before gh was asked: no event.
-const waitRefused = (ran: Ran, stderr: string) => {
-  expect(ran).toEqual({ stdout: "", stderr, status: 1 });
+const waitRefused = (ran: Ran, stderr: string, status = 1) => {
+  expect(ran).toEqual({ stdout: "", stderr, status });
   expect(events(), "an event").toEqual([]);
   expect(asked(), "gh was asked").toEqual([]);
 };
@@ -2899,7 +2903,7 @@ posixOnly(
     for (const words of [["--full", "../x"], ["--full", "-x"], ["--full"]]) {
       waitRefused(waitOn(sha, ...words), "bercail land: --full takes the branch land committed on\n");
     }
-    waitRefused(land("--full", "feature", repo), "bercail land: --full and --branch go with --wait SHA\n");
+    waitRefused(land("--full", "feature", repo), "bercail land: --full and --branch go with --wait SHA\n", 2);
     sh("git remote set-url origin https://github.com/acme/widgets.git");
     waitRefused(
       waitOn(sha, "--full", "feature"),

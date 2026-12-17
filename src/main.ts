@@ -9,9 +9,11 @@ import { bercail } from "./cli.ts";
 import { InterruptOnChildSigint } from "./git.ts";
 import { platformLayer } from "./platform/layer.ts";
 import { detect } from "./platform/Platform.ts";
+import { usageContract } from "./usage.ts";
 
 bercail.pipe(
   Command.run({ version: manifest.version }),
+  usageContract,
   // A git that SIGINT killed interrupts bercail, as it would a shell script.
   Effect.provideService(InterruptOnChildSigint, true),
   Effect.provide(Layer.unwrap(Effect.map(detect(), platformLayer)).pipe(Layer.provideMerge(NodeServices.layer))),

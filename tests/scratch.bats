@@ -337,7 +337,7 @@ socket_at() {
   scratch sweep --days 1 >/dev/null
   [[ ! -e "$tmp/three" && ! -e "$tmp/one" ]] || fail "--days 1 kept: $(ls -A "$tmp")"
   run scratch sweep --days 0
-  [[ "$status" -ne 0 && "$output" == *"--days takes a whole number of days, 1 to 3650"* ]] || fail "--days 0: $output"
+  [[ "$status" -eq 2 && "$output" == *"--days takes a whole number of days, 1 to 3650"* ]] || fail "--days 0: $output"
   : >"$tmp/fresh"
   run scratch sweep --days 1152921504606846976
   [[ "$status" -ne 0 && -e "$tmp/fresh" ]] || fail "a huge --days ran: $output"

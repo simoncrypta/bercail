@@ -12,7 +12,7 @@ The `bercail` CLI, the shell helpers, and the skills your agents call by name. `
 | `./install.sh --client <machine>` (`bercail install --client <machine>`) | Only the Herdr app half, for a laptop whose bercail runs on `<machine>` (its name in `hc machine ls`): the CLI, the layout, the mods, the keys and `[herdr] backend`. `update`, `dry-run` and `doctor` stay client-only after it; `reconfigure` refuses. From a clone, `update` deploys only a clean checkout of the latest release, and in a terminal offers to check it out in a clean clone (`BERCAIL_REF=<tag>` names another, `BERCAIL_REF=HEAD` takes it as it sits). See [install](install.md#a-laptop-with-bercail-on-another-machine) |
 | `./install.sh --help` | Installer help |
 | `bercail help` | This reference, preceded by `bercail v<version>` and `Build: <commit>` (or `Build: dirty` or `Build: unknown`) |
-| `bercail <command> ... --help` (`-h`) | That command's usage, its line from `bercail help`, and nothing run. A `--help` or `-h` anywhere before `--` asks it (`bercail shep run --help`); after `--` it is the inner command's (`bercail sandbox DIR -- CMD --help`), and `config`'s words past its verb are TOML names |
+| `bercail <command> ... --help` (`-h`) | That command's usage, its line from `bercail help`, and nothing run. A `--help` or `-h` anywhere before `--` asks it (`bercail shep run --help`); after `--` it is the inner command's (`bercail sandbox DIR -- CMD --help`), and `config`'s words past its verb are TOML names. For a command bercail does not know, it is the one-line [usage error](#exit-codes) |
 | `bercail version` | The version and the build it runs (`bercail <version> linux-x64`). The first command ported to TypeScript ([the compiled bercail](development.md#the-compiled-bercail)): only the linux-x64, linux-arm64, darwin-arm64 and windows-x64 releases have it |
 | `bercail doctor` | Deps, Herdr layout, mod and keys, skills, the first `pi` an interactive `$SHELL` finds (a warning when it is older than `lib/deps.json`'s minimum, with its version, its folder and, as a hint, the line of the shell's rc file that names that folder: new desks record that `pi`), each [desk secret](config.md#a-desk-secret-per-repo) (`present, 0600, service account`, never the token), each [todo target](config.md#todos) (whether its list answers, never the token), scratch folders that agent runs left behind, who holds or waits for a [test slot](development.md#test-slots), and each [routine](routines.md), with what is wrong with a bad one (with a routine declared, no `flock` or no [routine loop](routines.md#the-scheduler) running is a failure). On a client: the Herdr app, the layout, mods and keys, and that the backend answers with the same version and, when known, the same commit the client was deployed from |
 | `bercail scratch sweep` | Remove the scratch folders of agent runs that have ended (`/var/tmp/bercail-<uid>/`, see [bstack](bstack.md#how-it-runs)). `bercail doctor` lists them with their size. `scratch run -- CMD` and `scratch dir PID` are what the roles and the desk agent run |
@@ -48,6 +48,18 @@ The `bercail` CLI, the shell helpers, and the skills your agents call by name. `
 | `bercail todo route REPO TARGET` / `--default TARGET` / `--rm REPO` / `--rm --default` | Send a repo's todos (its main checkout, worktrees included) to a target, or set the default for the rest. Shep runs them; the guard blocks them from desks |
 | `bercail shep mistake KEY "WHAT" [--group ID] [--repo DIR] [--issue ID]` / `mistake group ID "NAME" --against process\|tool\|conduct [KEY...]` / `mistake list [--json]` | Shep's [mistakes ledger](shep.md#mistakes), by group: the second time a group is recorded, it asks for a fix in the system |
 | `bercail shep outcomes [--repo DIR] [--limit N] [--json]` | [Where rework comes from](bstack.md#where-rework-comes-from-bercail-shep-outcomes): per recently closed job, its desks, requests and follow-ups by kind, land results, card picks, defaults and reversals, mistakes since its first request and `Trial:` line; read-only |
+
+## exit codes
+
+- **0**: done, an empty result, a no-op, help, or the version.
+- **1**: an operational failure.
+- **2**: a usage error: an unknown command or option, a missing or extra argument, an option missing its value or given one it does not take, or options that do not go together. It prints one line on stderr and nothing on stdout: `error: unknown command: nosuch; run bercail help`, a command's own `usage:` line, or, for a compiled command, `bercail job: unknown command "shwo" (did you mean "show"?); run bercail job --help`.
+- **130** (128+n): canceled or signaled.
+- `sandbox`, `scratch run` and `guard` exit with their child's code.
+
+Two commands keep a code they documented first. `config get` exits 1 for a key that is not set. `cleanup` and `cleanup --check` exit 2 when the Herdr app, hc, its helpers or Shep's question ledger did not answer, and cleanup's own usage errors still exit 1 until it is ported. `land` exits 1 for a branch name git refuses: that check runs git, which can fail for its own reasons.
+
+Not yet moved, and still 1: `install`'s options, `shep question`'s verbs, `shep task dispatch` with no JSON on stdin, and the format checks of `desk model` and of a PR URL. `shep brief` and `shep queue` take a `--repo` with no value after it as no `--repo`. Some commands (`uninstall`, `doctor`) ignore extra words. A word with a line break in it is printed as it is, so its usage error takes more than one line.
 
 ## shell
 

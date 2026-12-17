@@ -204,18 +204,73 @@ EOF
   [[ -L "$cfg" && "$(stat -c %a "$real")" == 600 ]] || fail "the link or its mode changed"
 }
 
-@test "a command bercail does not know prints the commands as bercail help lists them, each dispatched command among them" {
-  local out help rc=0 cmd line
-  out="$(bash "$ROOT/bin/bercail" nope 2>&1 >/dev/null)" || rc=$?
-  [[ "$rc" -eq 1 ]] || fail "an unknown command exits 1, got $rc"
+@test "an unknown command, asked for help or not, is one line on stderr and exits 2" {
+  local args rc out
+  for args in nope "nope --help" "nope -h" --version; do
+    rc=0
+    # shellcheck disable=SC2086 # each word its own argument
+    out="$(bash "$ROOT/bin/bercail" $args 2>"$BATS_TEST_TMPDIR/err")" || rc=$?
+    [[ "$rc" -eq 2 && -z "$out" ]] || fail "$args: rc=$rc stdout=$out" || return
+    assert_eq "error: unknown command: ${args%% *}; run bercail help" "$(cat "$BATS_TEST_TMPDIR/err")" "$args"
+  done
+}
+
+@test "bercail help lists each command bercail dispatches" {
+  local help cmd
   help="$(bash "$ROOT/bin/bercail" help)"
-  while IFS= read -r line; do
-    [[ -z "$line" || "$line" == Run* ]] || grep -qxF -- "$line" <<<"$help" || fail "not in bercail help: $line"
-  done <<<"$out"
   while IFS= read -r cmd; do
-    grep -q "^  $cmd " <<<"$out" || fail "bercail dispatches $cmd but the list leaves it out: $out"
+    grep -q "^  $cmd " <<<"$help" || fail "bercail dispatches $cmd but bercail help leaves it out"
   done < <(sed -n '/^main() {/,/^}/s/^    \([a-z-]*\))$/\1/p' "$ROOT/bin/bercail")
-  [[ "$(grep -c . <<<"$out")" -gt 15 ]] || fail "the list is short: $out"
+}
+
+@test "a bash usage error is its one line on stderr, with its command's prefix, and exits 2" {
+  local args line rc out
+  while IFS='|' read -r args line; do
+    rc=0
+    # shellcheck disable=SC2086 # each word its own argument
+    out="$(cd "$HOME" && bash "$ROOT/bin/bercail" $args </dev/null 2>"$BATS_TEST_TMPDIR/err")" || rc=$?
+    [[ "$rc" -eq 2 && -z "$out" ]] || fail "$args: rc=$rc stdout=$out stderr=$(cat "$BATS_TEST_TMPDIR/err")" || return
+    assert_eq "$line" "$(cat "$BATS_TEST_TMPDIR/err")" "$args"
+  done <<'USAGE'
+sandbox|error: usage: bercail sandbox DIR -- CMD [ARGS...]
+bstack status x|error: unknown option: x
+update --bogus|error: unknown option: --bogus
+shep brief|bercail shep: usage: bercail shep brief ISSUE [--repo DIR] [--budget CHARS]
+todo step|bercail todo: usage: bercail todo step FILE#STEP [--repo DIR]
+policy show --bogus|bercail policy: unknown option: --bogus
+describe nope --bogus|bercail describe: unknown option: --bogus
+describe nope --out|bercail describe: --out takes the file to write the text to
+policy init --repo|bercail policy: --repo requires a value
+scratch sweep --days 0|error: --days takes a whole number of days, 1 to 3650: 0
+shep board x|bercail shep: usage: bercail shep board
+shep queue --json x|bercail shep: usage: bercail shep queue [--repo DIR] [--json]
+shep board-snapshot x|bercail shep: usage: bercail shep board
+review-pr run --stack|error: --stack needs a value
+review-pr ui --head|error: --head needs a value
+USAGE
+}
+
+@test "help that fails to print exits 1, not as an unknown command, and a name is looked up as written" {
+  local rc=0
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/awk"
+  chmod +x "$BATS_TEST_TMPDIR/bin/awk"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash "$ROOT/bin/bercail" desk --help >/dev/null 2>"$BATS_TEST_TMPDIR/err" || rc=$?
+  [[ "$rc" -eq 1 && ! -s "$BATS_TEST_TMPDIR/err" ]] || fail "desk --help with awk failing: rc=$rc $(cat "$BATS_TEST_TMPDIR/err")"
+  rm -f "$BATS_TEST_TMPDIR/bin/awk"
+  # 3 too: the lookup's own code for a command it does not list.
+  for code in 1 3; do
+    printf '#!/bin/sh\nexit %s\n' "$code" >"$BATS_TEST_TMPDIR/bin/cat"
+    chmod +x "$BATS_TEST_TMPDIR/bin/cat"
+    rc=0
+    PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash "$ROOT/bin/bercail" desk --help >/dev/null 2>"$BATS_TEST_TMPDIR/err" || rc=$?
+    rm -f "$BATS_TEST_TMPDIR/bin/cat"
+    [[ "$rc" -eq 1 && ! -s "$BATS_TEST_TMPDIR/err" ]] || fail "desk --help with cat exiting $code: rc=$rc $(<"$BATS_TEST_TMPDIR/err")" || return
+  done
+  rc=0
+  bash "$ROOT/bin/bercail" '\150elp' --help >/dev/null 2>"$BATS_TEST_TMPDIR/err" || rc=$?
+  [[ "$rc" -eq 2 ]] || fail "an escaped name is not help: rc=$rc"
+  assert_eq 'error: unknown command: \150elp; run bercail help' "$(cat "$BATS_TEST_TMPDIR/err")" "its line"
 }
 
 @test "a --help or -h before -- prints the command's usage and exits 0, from a clone or a deployed CLI, and runs nothing" {

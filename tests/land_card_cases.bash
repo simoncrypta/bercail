@@ -799,8 +799,8 @@ merge_as_it_was() {
 # card no one picked, and one the ledger does not know.
 lc_run_words() {
   local token
-  said 1 "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)" "$BERCAIL" land run
-  said 1 "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)" "$BERCAIL" land run Q1@1 Q1@1
+  said 2 "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)" "$BERCAIL" land run
+  said 2 "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)" "$BERCAIL" land run Q1@1 Q1@1
   said 1 "bercail land: land run takes a card's Qn@rev token" "$BERCAIL" land run Q01@1
   said 1 "bercail land: landing is Shep's (BERCAIL_ROLE=shep): a desk stages its change and finishes with /validate, and Shep lands it" \
     env BERCAIL_ROLE=desk "$BERCAIL" land run Q1@1
@@ -813,9 +813,9 @@ lc_run_words() {
 # land ask's words and refusals, word for word, with their status and no card.
 lc_ask_words() {
   local trunk_wt
-  said 1 "bercail land: usage: bercail land ask <worktree>" "$BERCAIL" land ask
-  said 1 "bercail land: usage: bercail land ask <worktree>" "$BERCAIL" land ask "$WT" "$WT"
-  said 1 "bercail land: usage: bercail land ask <worktree>" "$BERCAIL" land ask -x
+  said 2 "bercail land: usage: bercail land ask <worktree>" "$BERCAIL" land ask
+  said 2 "bercail land: usage: bercail land ask <worktree>" "$BERCAIL" land ask "$WT" "$WT"
+  said 2 "bercail land: usage: bercail land ask <worktree>" "$BERCAIL" land ask -x
   said 1 "bercail land: landing is Shep's (BERCAIL_ROLE=shep): a desk stages its change and finishes with /validate, and Shep lands it" \
     env BERCAIL_ROLE=desk "$BERCAIL" land ask "$WT"
   said 1 "bercail describe: $HOME/nowhere is not a git checkout" "$BERCAIL" land ask "$HOME/nowhere"

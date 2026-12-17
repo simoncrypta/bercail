@@ -42,6 +42,9 @@ log() { printf '%s\n' "$*"; }
 info() { printf '→ %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+# A usage error: LINE on stderr, exit 2 (docs/cli.md#exit-codes). The caller
+# writes the whole line, its command's prefix included.
+usage() { printf '%s\n' "$*" >&2; exit 2; }
 
 # A scratch HOME that kept the account's runtime dir shares herdr-core's socket
 # there ($XDG_RUNTIME_DIR/herdr-core/): an hc call from any bercail command

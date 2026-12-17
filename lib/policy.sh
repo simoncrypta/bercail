@@ -194,7 +194,7 @@ _policy_show() {
   while (($#)); do
     case "$1" in
       --json) json=1 ;;
-      -*) _policy_err "unknown option: $1"; return 1 ;;
+      -*) usage "bercail policy: unknown option: $1" ;;
       *) dir="$1" ;;
     esac
     shift
@@ -330,7 +330,7 @@ _policy_trust() {
 # refuses it rather than trust whatever the repo holds by then.
 _policy_trust_pinned() {
   [[ $# -eq 3 && "$1" =~ ^[0-9a-f]{64}$ && "$2" == /* ]] \
-    || { _policy_err "usage: bercail policy trust-pinned SHA256 MAIN_CHECKOUT REPO"; return 1; }
+    || usage "bercail policy: usage: bercail policy trust-pinned SHA256 MAIN_CHECKOUT REPO"
   _policy_trust_apply "$3" "$1" "$2"
 }
 
@@ -361,6 +361,6 @@ cmd_policy() {
     trust) _policy_trust "$@" ;;
     trust-pinned) _policy_trust_pinned "$@" ;;
     untrust) _policy_untrust "$@" ;;
-    *) _policy_err "usage: bercail policy show [--json] [repo] | preview [repo] | trust [repo] | untrust [repo] | init --repo DIR --profile guarded|branch-pr|branch-trail --backend gh|entire [--verify NAME] [--write]"; return 1 ;;
+    *) usage "bercail policy: usage: bercail policy show [--json] [repo] | preview [repo] | trust [repo] | untrust [repo] | init --repo DIR --profile guarded|branch-pr|branch-trail --backend gh|entire [--verify NAME] [--write]" ;;
   esac
 }

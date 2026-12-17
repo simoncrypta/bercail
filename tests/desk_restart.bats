@@ -111,5 +111,5 @@ teardown() {
   out="$(PATH="$HOME/.local/bin:$PATH" "$ROOT/bin/bercail" desk agent)" || fail "$out"
   [[ "$out" == "pi "*" 0" ]] || fail "a folder: $out"
   run "$ROOT/bin/bercail" desk agent --model x
-  [[ "$status" -eq 1 && "$output" == *"usage: bercail desk agent"* ]] || fail "args: $output"
+  [[ "$status" -eq 2 && "$output" == *"usage: bercail desk agent"* ]] || fail "args: $output"
 }

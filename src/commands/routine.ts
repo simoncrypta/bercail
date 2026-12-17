@@ -9,10 +9,11 @@ import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { ROUTINE_BUILTINS, routineEntries } from "../routines.ts";
-import { die, editConfigFile, flags } from "./config.ts";
+import { editConfigFile, flags } from "./config.ts";
+import { usage as usageError } from "./failed.ts";
 
-const usage = die(
-  "usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start",
+const usage = usageError(
+  "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start",
 );
 
 // The schedule docs/routines.md gives each built-in, which enable sets when it is given none.

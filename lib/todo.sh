@@ -258,8 +258,7 @@ _todo_doc_step() {
   local main="$1" ref="$2" path step doc at text rc=0
   path="${ref%#*}" step="${ref##*#}"
   if [[ "$ref" != *#* || -z "$path" || -z "$step" || "$path" == /* || "/$path/" == */../* ]]; then
-    _todo_err "--from-doc takes FILE#STEP: the doc's path from the repo's root, then a heading's anchor or a step's label (docs/runbook.md#4.2)"
-    return 1
+    usage "bercail todo: --from-doc takes FILE#STEP: the doc's path from the repo's root, then a heading's anchor or a step's label (docs/runbook.md#4.2)"
   fi
   at="$(git -C "$main" rev-parse --short HEAD 2>/dev/null)" \
     || { _todo_err "$main has no commit to read $path from; pass the repo's checkout with --repo"; return 1; }
@@ -285,11 +284,11 @@ todo_step() {
     case "$1" in
       --repo) repo="${2:-}"; shift 2 || shift $# ;;
       --repo=*) repo="${1#*=}"; shift ;;
-      -*) _todo_err "$usage"; return 1 ;;
-      *) [[ -z "$ref" ]] || { _todo_err "$usage"; return 1; }; ref="$1"; shift ;;
+      -*) usage "bercail todo: $usage" ;;
+      *) [[ -z "$ref" ]] || usage "bercail todo: $usage"; ref="$1"; shift ;;
     esac
   done
-  [[ -n "$ref" ]] || { _todo_err "$usage"; return 1; }
+  [[ -n "$ref" ]] || usage "bercail todo: $usage"
   main="$(_todo_repo_key "$repo")" || { _todo_err "no folder $repo; pass the repo's checkout with --repo"; return 1; }
   _todo_doc_step "$main" "$ref"
 }
@@ -318,14 +317,14 @@ todo_add() {
       --repo=*) repo="${1#*=}"; shift ;;
       --target) target="${2:-}"; shift 2 || shift $# ;;
       --target=*) target="${1#*=}"; shift ;;
-      --) [[ $# -eq 2 && -z "$title" ]] || { _todo_err "$TODO_USAGE (-- goes last, before the title)"; return 1; }; title="$2"; shift 2 ;;
-      -*) _todo_err "$TODO_USAGE"; return 1 ;;
-      *) [[ -z "$title" ]] || { _todo_err "$TODO_USAGE (quote the title)"; return 1; }; title="$1"; shift ;;
+      --) [[ $# -eq 2 && -z "$title" ]] || usage "bercail todo: $TODO_USAGE (-- goes last, before the title)"; title="$2"; shift 2 ;;
+      -*) usage "bercail todo: $TODO_USAGE" ;;
+      *) [[ -z "$title" ]] || usage "bercail todo: $TODO_USAGE (quote the title)"; title="$1"; shift ;;
     esac
   done
   title="$(printf '%s' "$title" | tr '\n\t\r' '   ' | sed 's/  */ /g; s/^ //; s/ $//')"
-  [[ -n "$title" ]] || { _todo_err "$TODO_USAGE"; return 1; }
-  [[ -z "$due" || "$due" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { _todo_err "--due takes a date as YYYY-MM-DD"; return 1; }
+  [[ -n "$title" ]] || usage "bercail todo: $TODO_USAGE"
+  [[ -z "$due" || "$due" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage "bercail todo: --due takes a date as YYYY-MM-DD"
   # The issue's or doc's repo is the one it was asked from when --repo does not name it.
   [[ -z "$issue" && "$from_doc" -eq 0 ]] || repo="${repo:-$PWD}"
   if [[ -n "$repo" ]]; then
@@ -336,7 +335,7 @@ todo_add() {
     _todo_job show "$issue" --repo "$main" --json </dev/null >/dev/null 2>&1 \
       || { _todo_err "Entire has no $issue for $main (bercail job show $issue --repo $main); pass its checkout with --repo"; return 1; }
   elif [[ -n "$issue" ]]; then
-    [[ "$issue" =~ ^[A-Za-z0-9._-]+$ ]] || { _todo_err "issue id '$issue' is neither a beads id nor a trail (trail:N)"; return 1; }
+    [[ "$issue" =~ ^[A-Za-z0-9._-]+$ ]] || usage "bercail todo: issue id '$issue' is neither a beads id nor a trail (trail:N)"
     # Before the backend: a todo must not point at an issue that is not there.
     # A bd that fails has printed its error.
     rc=0
@@ -345,7 +344,7 @@ todo_add() {
     ((rc == 0)) || return 1
   fi
   if ((from_doc)); then
-    doc="$(_todo_doc_step "$main" "$doc")" || return 1
+    doc="$(_todo_doc_step "$main" "$doc")" || return
     notes="${notes:+$notes$'\n\n'}$doc"
   fi
   # The job is local to the person's machine: the backend's reader gets the id only as a last line.
@@ -410,7 +409,7 @@ todo_list() {
       --json) json=1; shift ;;
       --target) only="${2:-}"; shift 2 || shift $# ;;
       --target=*) only="${1#*=}"; shift ;;
-      *) _todo_err "usage: bercail todo list [--target NAME] [--json]"; return 1 ;;
+      *) usage "bercail todo: usage: bercail todo list [--target NAME] [--json]" ;;
     esac
   done
   state="$(_todo_state)" || return 1
@@ -454,7 +453,7 @@ _todo_for_id() {
 todo_show() {
   local item sup rc=0
   _todo_for_id "$@" || rc=$?
-  ((rc != 2)) || { _todo_err "usage: bercail todo show ID [--target NAME]"; return 1; }
+  ((rc != 2)) || usage "bercail todo: usage: bercail todo show ID [--target NAME]"
   ((rc == 0)) || return 1
   item="$(_todo_call "$TODO_TIMEOUT" show "$TODO_ID")" || return 1
   sup="$(_todo_ledger_closed | jq -c --arg id "$(jq -r .id <<<"$item")" 'map(select(.id == $id and .superseded)) | first // empty')"
@@ -474,7 +473,7 @@ todo_show() {
 todo_done() {
   local item id rc=0
   _todo_for_id "$@" || rc=$?
-  ((rc != 2)) || { _todo_err "usage: bercail todo done ID [--target NAME]"; return 1; }
+  ((rc != 2)) || usage "bercail todo: usage: bercail todo done ID [--target NAME]"
   ((rc == 0)) || return 1
   item="$(_todo_call "$TODO_TIMEOUT" show "$TODO_ID")" || return 1
   id="$(jq -r .id <<<"$item")"
@@ -508,7 +507,7 @@ todo_supersede() {
   reason="$(printf '%s' "$reason" | tr '\n\t\r' '   ' | sed 's/  */ /g; s/^ //; s/ $//')"
   [[ -n "$by$reason" ]] || rc=2
   ((rc == 2)) || _todo_for_id "${rest[@]}" || rc=$?
-  ((rc != 2)) || { _todo_err "usage: bercail todo supersede ID (--by ID | --reason TEXT | both) [--target NAME]"; return 1; }
+  ((rc != 2)) || usage "bercail todo: usage: bercail todo supersede ID (--by ID | --reason TEXT | both) [--target NAME]"
   ((rc == 0)) || return 1
   item="$(_todo_call "$TODO_TIMEOUT" show "$TODO_ID")" || return 1
   id="$(jq -r .id <<<"$item")"
@@ -554,7 +553,7 @@ todo_target_list() {
   case "${1:-}" in
     --json) json=1 ;;
     "") ;;
-    *) _todo_err "usage: bercail todo target list [--json]"; return 1 ;;
+    *) usage "bercail todo: usage: bercail todo target list [--json]" ;;
   esac
   view="$(_todo_targets_view "$(_todo_state)")" || return 1
   if ((json)); then
@@ -573,7 +572,7 @@ todo_target_show() {
     2:--json) json=1 ;;
     *) name="" ;;
   esac
-  [[ -n "$name" && "$name" != -* ]] || { _todo_err "usage: bercail todo target show NAME [--json]"; return 1; }
+  [[ -n "$name" && "$name" != -* ]] || usage "bercail todo: usage: bercail todo target show NAME [--json]"
   view="$(_todo_targets_view "$(_todo_state)")" || return 1
   view="$(jq -c --arg n "$name" '.[] | select(.name == $n)' <<<"$view")"
   [[ -n "$view" ]] || { _todo_err "no todo target \"$name\" (bercail todo target list)"; return 1; }
@@ -595,13 +594,13 @@ todo_target_add() {
       --create) create="${2:-}"; shift 2 || shift $# ;;
       --create=*) create="${1#*=}"; shift ;;
       --json) json=1; shift ;;
-      -*) _todo_err "$TODO_TARGET_USAGE"; return 1 ;;
+      -*) usage "bercail todo: $TODO_TARGET_USAGE" ;;
       *)
-        if [[ -z "$name" ]]; then name="$1"; elif [[ -z "$url" ]]; then url="$1"; else _todo_err "$TODO_TARGET_USAGE"; return 1; fi
+        if [[ -z "$name" ]]; then name="$1"; elif [[ -z "$url" ]]; then url="$1"; else usage "bercail todo: $TODO_TARGET_USAGE"; fi
         shift ;;
     esac
   done
-  [[ -n "$name" && -n "$url" ]] || { _todo_err "$TODO_TARGET_USAGE"; return 1; }
+  [[ -n "$name" && -n "$url" ]] || usage "bercail todo: $TODO_TARGET_USAGE"
   [[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] \
     || { _todo_err "a target name is 1-32 of a-z 0-9 - _, starting with a letter or digit: $name"; return 1; }
   [[ "$name" != config ]] \
@@ -631,7 +630,7 @@ todo_target_add() {
 
 todo_target_rm() {
   local name="${1:-}" state
-  [[ $# -eq 1 && -n "$name" ]] || { _todo_err "usage: bercail todo target rm NAME"; return 1; }
+  [[ $# -eq 1 && -n "$name" ]] || usage "bercail todo: usage: bercail todo target rm NAME"
   state="$(_todo_state)" || return 1
   [[ "$name" != config || "$(jq -r '.targets.config.from // ""' <<<"$state")" != config.toml ]] \
     || { _todo_err "\"config\" is [todo] in $BERCAIL_USER_CONFIG; delete [todo] and its table there to remove it"; return 1; }
@@ -646,14 +645,14 @@ todo_route() {
   local state key
   case "${1:-}" in
     --default)
-      [[ $# -eq 2 ]] || { _todo_err "$TODO_ROUTE_USAGE"; return 1; }
+      [[ $# -eq 2 ]] || usage "bercail todo: $TODO_ROUTE_USAGE"
       state="$(_todo_state)" || return 1
       _todo_use "$state" "$2" || return 1
       _todo_save --arg t "$2" '.default = $t' || return 1
       printf 'default: %s\n' "$2"
       ;;
     --rm)
-      [[ $# -eq 2 ]] || { _todo_err "$TODO_ROUTE_USAGE"; return 1; }
+      [[ $# -eq 2 ]] || usage "bercail todo: $TODO_ROUTE_USAGE"
       if [[ "$2" == --default ]]; then
         _todo_save 'del(.default)' || return 1
         printf 'no default\n'
@@ -663,9 +662,9 @@ todo_route() {
       _todo_save --arg r "$key" 'if .routes then del(.routes[$r]) else . end' || return 1
       printf 'no route for %s\n' "$key"
       ;;
-    -* | "") _todo_err "$TODO_ROUTE_USAGE"; return 1 ;;
+    -* | "") usage "bercail todo: $TODO_ROUTE_USAGE" ;;
     *)
-      [[ $# -eq 2 ]] || { _todo_err "$TODO_ROUTE_USAGE"; return 1; }
+      [[ $# -eq 2 ]] || usage "bercail todo: $TODO_ROUTE_USAGE"
       key="$(_todo_repo_key "$1")" || { _todo_err "no folder $1: route a repo's checkout"; return 1; }
       state="$(_todo_state)" || return 1
       _todo_use "$state" "$2" || return 1
@@ -683,7 +682,7 @@ cmd_todo_target() {
     list) todo_target_list "$@" ;;
     show) todo_target_show "$@" ;;
     rm) todo_target_rm "$@" ;;
-    *) _todo_err "$TODO_TARGET_USAGE"; return 1 ;;
+    *) usage "bercail todo: $TODO_TARGET_USAGE" ;;
   esac
 }
 
@@ -766,6 +765,6 @@ cmd_todo() {
     supersede) todo_supersede "$@" ;;
     target) cmd_todo_target "$@" ;;
     route) todo_route "$@" ;;
-    *) _todo_err "$TODO_USAGE"; return 1 ;;
+    *) usage "bercail todo: $TODO_USAGE" ;;
   esac
 }

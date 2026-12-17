@@ -162,8 +162,8 @@ _desk_agent() {
 }
 
 cmd_desk() {
-  [[ "${1:-}" == agent ]] || die "usage: bercail desk restore [--dry-run] | desk agent | desk restart DESK | desk model DESK PROVIDER/MODEL[:thinking] | desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]"
-  (($# == 1)) || die "usage: bercail desk agent"
+  [[ "${1:-}" == agent ]] || usage "error: usage: bercail desk restore [--dry-run] | desk agent | desk restart DESK | desk model DESK PROVIDER/MODEL[:thinking] | desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]"
+  (($# == 1)) || usage "error: usage: bercail desk agent"
   _desk_agent
 }
 
