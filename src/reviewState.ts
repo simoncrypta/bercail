@@ -54,14 +54,14 @@ const ciCounts = (dir: string) =>
     return Object.fromEntries(counts);
   });
 
-// A pass this gather started can finish before the caller sees the report.
-export const reviewReport = (stack: string, s: typeof StateStack.Type, url: string, started: ReadonlySet<number>) =>
+// By report time the pass may have finished or another gather may have replaced its head.
+export const reviewReport = (stack: string, s: typeof StateStack.Type, url: string, startedDirs: ReadonlySet<string>) =>
   Effect.gen(function* () {
     const prs = [];
     for (const pr of s.prs) {
       const dir = `${stack}/pr-${pr.number}/${pr.head_sha}`;
       let pass = "started";
-      if (!started.has(pr.number)) {
+      if (!startedDirs.has(dir)) {
         const { lock, ready } = yield* savedPass(dir);
         pass = lock === "live" ? "running" : ready ? "done" : "waiting";
       }

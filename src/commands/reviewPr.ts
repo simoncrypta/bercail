@@ -160,15 +160,15 @@ const report = Command.make(
   {
     stack: Argument.String("stack"),
     url: Argument.String("url"),
-    started: Argument.Int("pr").pipe(Argument.variadic()),
+    startedDirs: Argument.String("run-dir").pipe(Argument.variadic()),
   },
-  ({ stack, url, started }) =>
+  ({ stack, url, startedDirs }) =>
     Effect.gen(function* () {
       const data = yield* savedStack(`${stack}/stack.json`);
       if (!data?.prs.length) {
         return yield* new Failed();
       }
-      yield* writeResult(yield* reviewReport(stack, data, url, new Set(started)));
+      yield* writeResult(yield* reviewReport(stack, data, url, new Set(startedDirs)));
     }).pipe(Effect.mapError(() => new Failed())),
 );
 

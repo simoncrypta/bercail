@@ -532,7 +532,7 @@ _review_busy() {
 review_start() {
   local url="" branch="" run=1 arg host owner repo n slug t0 tmp order trunk
   local source="" root sha base main sibling space="" gather dir desk_ready=0
-  local -a numbers=() jobs=() fetch_args=() to_spawn=()
+  local -a numbers=() jobs=() fetch_args=() to_spawn=() started_dirs=()
   for arg in "$@"; do
     case "$arg" in
       --no-run) run=0 ;;
@@ -720,10 +720,11 @@ review_start() {
     dir="$R_STACK/pr-$num/$head_sha"
     _review_need pi
     _review_spawn "$dir/pass.log" "$(_review_self)" review-pr run "$num" --head "$head_sha" --stack "$R_STACK"
+    started_dirs+=("$dir")
   done
-  [[ "$desk_ready" != 1 || ${#to_spawn[@]} -gt 0 ]] || _review_spawn_summary
+  [[ "$desk_ready" != 1 || ${#started_dirs[@]} -gt 0 ]] || _review_spawn_summary
 
-  run_compiled review-pr report -- "$R_STACK" "$url" "${to_spawn[@]}" \
+  run_compiled review-pr report -- "$R_STACK" "$url" "${started_dirs[@]}" \
     || die "could not report the review stack at $R_STACK; check stack.json and retry"
 }
 

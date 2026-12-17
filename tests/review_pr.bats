@@ -1249,10 +1249,12 @@ if [[ $5 == 21 ]]; then
   mv -f "$9/new" "$9/stack.json"
 fi
 SH
-  (cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22) >/dev/null
+  (cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22) >"$LOG/report"
   assert_eq replacement "$(jq -r '.prs[2].head_sha' "$stack/stack.json")" "the tip changed"
   assert_eq "21 $sha21"$'\n'"23 $sha23" "$(<"$LOG/queued")" "queued non-thin heads"
   assert_eq 'launched 23' "$(<"$stack/pr-23/$sha23/pass.log")" "original head's log"
+  assert_eq 'started replacement waiting' "$(jq -r '[.prs[0].pass, .prs[2].head_sha, .prs[2].pass] | join(" ")' "$LOG/report")" \
+    "only the unchanged head is reported started"
 }
 
 @test "a failed stack.md write leaves the previous stack, notes and diff in place" {

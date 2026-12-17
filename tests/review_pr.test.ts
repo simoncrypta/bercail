@@ -487,8 +487,8 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
 
   describe("report", () => {
     const url = `${pr.url}/files`;
-    const invoke = (...spawned: number[]) => run(["report", stack, url, ...spawned.map(String)], home);
-    const report = (...spawned: number[]) => {
+    const invoke = (...spawned: string[]) => run(["report", stack, url, ...spawned], home);
+    const report = (...spawned: string[]) => {
       const out = invoke(...spawned);
       expect(out.status, out.stderr).toBe(0);
       const value = JSON.parse(out.stdout);
@@ -573,8 +573,9 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
         7,
         numbers.map((number) => ({ ...pr, number })),
       );
+      const runDir = (n: number) => join(stack, `pr-${n}`, sha);
       const passFiles = (n: number, status?: string, pid?: string) => {
-        const path = join(stack, `pr-${n}`, sha);
+        const path = runDir(n);
         mkdirSync(path, { recursive: true });
         if (pid) symlinkSync(pid, join(path, "pass.lock"));
         if (status) writeFileSync(join(path, "run.json"), JSON.stringify({ status }));
@@ -584,10 +585,29 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       passFiles(10, undefined, "gone");
       passFiles(8, "ready", String(process.pid));
       passFiles(4, "ready", String(process.pid));
-      expect(report(...spawned)).toMatchObject({
+      expect(report(...spawned.map(runDir))).toMatchObject({
         pass,
         next: pass === "waiting" ? `bercail review-pr run --stack ${stack}` : null,
         prs: numbers.map((number, i) => ({ number, pass: passes[i] })),
+      });
+    });
+
+    it("does not mark a replacement head or another PR at the launched head as started", () => {
+      const replacement = `${sha.slice(0, -1)}b`;
+      const current = join(stack, "pr-7", replacement);
+      saveStack(7, [
+        { ...pr, head_sha: replacement },
+        { ...pr, number: 8 },
+      ]);
+      mkdirSync(current);
+      writeFileSync(join(current, "run.json"), JSON.stringify({ status: "ready" }));
+      expect(report(dir)).toMatchObject({
+        prs: [
+          { number: 7, head_sha: replacement, dir: current, pass: "done" },
+          { number: 8, head_sha: sha, pass: "waiting" },
+        ],
+        pass: "waiting",
+        next: `bercail review-pr run --stack ${stack}`,
       });
     });
 
