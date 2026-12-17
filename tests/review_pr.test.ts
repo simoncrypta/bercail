@@ -23,13 +23,12 @@ let stack: string;
 let dir: string;
 
 const save = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value));
-const run = (args: string[], cwd = stack, fromEnv = "", pwd?: string, input?: string) => {
+const run = (args: string[], cwd = stack, fromEnv = "", pwd?: string) => {
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
-    [join(root, "src/main.ts"), "review-pr", args[0]!, ...(input === undefined ? ["--"] : []), ...args.slice(1)],
+    [join(root, "src/main.ts"), "review-pr", args[0]!, "--", ...args.slice(1)],
     {
       cwd,
-      input,
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
       env: {
@@ -417,22 +416,65 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
     }
   });
 
-  it("valid-summary silently accepts exactly one valid JSON value on stdin", () => {
-    const check = (input: string) => run(["valid-summary"], home, "", undefined, input);
+  const session = (id: string) => JSON.stringify({ type: "session", id });
+  const end = (text: string, stopReason = "stop", errorMessage?: string) =>
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text }], stopReason, errorMessage },
+    });
+
+  describe("summary-result", () => {
+    const fingerprint = blob("input");
+    const desk = { fingerprint, session_id: "desk" };
+    const result = (events?: string[], rc = 0) => {
+      if (events) writeFileSync(join(stack, "summary.jsonl"), events.join("\n") + "\n");
+      return run(["summary-result", stack, fingerprint, desk.session_id, String(rc)], home);
+    };
     const json = JSON.stringify(summary);
-    expect(check(`${json}\n`)).toEqual(silent(0));
-    for (const bad of ["", "{}", "{private model text", `${json}\n${json}`]) {
-      expect(check(bad), bad).toEqual(silent(1));
-    }
+    const ready = ok(JSON.stringify({ ...summary, status: "ready", ...desk }));
+    const failure = ok(
+      JSON.stringify({
+        status: "failed",
+        ...desk,
+        reason: "the desk did not return a valid stack summary; see summary.err and summary.log",
+      }),
+    );
+
+    it("accepts exactly one raw summary, without echoing malformed or invalid replies", () => {
+      expect(result([end(`${json}\n`)])).toEqual(ready);
+      for (const bad of ["", "{}", "{private model text", `${json}\n${json}`]) {
+        expect(result([end(bad)]), bad).toEqual(failure);
+      }
+    });
+
+    it("keeps extra fields and number spellings from the last complete fence but uses the desk identity", () => {
+      const model = { ...summary, extra: 1, status: "failed", fingerprint: "old", session_id: "model" };
+      const decimal = (value: object) => JSON.stringify(value).replace('"extra":1', '"extra":1.0');
+      const events = [
+        "not JSON",
+        session("log"),
+        end("```\n{}\n```\nFinal:\n```json"),
+        end(decimal(model)),
+        end("```\nAfterword\n```\n{}"),
+      ];
+      expect(result(events)).toEqual(ok(decimal({ ...model, status: "ready", ...desk })));
+    });
+
+    it("accepts a retry but fails on a nonzero exit or a final assistant error or abort", () => {
+      const error = end("", "error", "private provider error");
+      const tool = JSON.stringify({ type: "message_end", message: { role: "toolResult", stopReason: "stop" } });
+      expect(result([error, end(json)])).toEqual(ready);
+      expect(result([end(json)], 3)).toEqual(failure);
+      expect(result([end(json), error, tool])).toEqual(failure);
+      expect(result([end(json, "aborted")])).toEqual(failure);
+    });
+
+    it("fails silently when summary.jsonl is missing", () => {
+      expect(result()).toEqual(silent(1));
+    });
   });
 
   describe("pass-result", () => {
-    const session = (id: string) => JSON.stringify({ type: "session", id });
-    const end = (text: string, stopReason = "stop", errorMessage?: string) =>
-      JSON.stringify({
-        type: "message_end",
-        message: { role: "assistant", content: [{ type: "text", text }], stopReason, errorMessage },
-      });
     const pass = (events: string[], rc = 0, err = "") => {
       writeFileSync(join(dir, "pass.jsonl"), events.join("\n") + "\n");
       writeFileSync(join(dir, "pass.err"), err);

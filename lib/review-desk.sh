@@ -146,12 +146,6 @@ _review_turn_cancel() {
   : >"$1.cancel"
 }
 
-# The reply text of a turn: every assistant text block, in order.
-_review_turn_text() {
-  jq -rR 'fromjson? | select(.type? == "message_end" and .message.role? == "assistant")
-    | .message.content[]? | select(.type? == "text") | .text // empty' "$1"
-}
-
 # The turn's session id, from its session line.
 _review_turn_session() {
   jq -rRn 'first(inputs | fromjson? | select(.type? == "session") | .id // empty | select(. != "")) // ""' "$1" 2>/dev/null
@@ -173,7 +167,7 @@ _review_summary_due() {
 
 review_summarize() (
   _review_load "$@"
-  local tmp fingerprint session="" text block reason="" rc=0 child=""
+  local tmp fingerprint session rc=0 child=""
   tmp="$(mktemp -d)"
   trap 'if [[ -n "$child" ]]; then
     _review_turn_cancel "$R_STACK/summary.jsonl"
@@ -196,17 +190,7 @@ review_summarize() (
   child=$!
   wait "$child" || rc=$?
   child=""
-  pi_turn_failed "$R_STACK/summary.jsonl" && rc=1
-  text="$(_review_turn_text "$R_STACK/summary.jsonl")"
-  block="$(_review_json_block <<<"$text")"
-  [[ -n "$block" ]] || block="$text"
-  if [[ "$rc" -eq 0 ]] && run_compiled review-pr valid-summary <<<"$block"; then
-    jq --arg f "$fingerprint" --arg s "$session" '. + {status: "ready", fingerprint: $f, session_id: $s}' <<<"$block" >"$tmp/result.json"
-  else
-    reason="the desk did not return a valid stack summary; see summary.err and summary.log"
-    jq -n --arg f "$fingerprint" --arg s "$session" --arg reason "$reason" \
-      '{status: "failed", fingerprint: $f, session_id: $s, reason: $reason}' >"$tmp/result.json"
-  fi
+  run_compiled review-pr summary-result -- "$R_STACK" "$fingerprint" "$session" "$rc" >"$tmp/result.json" || exit 1
   # A gather or another pass may have changed the cards while this summary ran.
   _review_summary_input "$tmp/current.json" || exit 0
   if [[ "$(git hash-object --no-filters "$tmp/current.json")" != "$fingerprint" ]]; then
@@ -216,7 +200,7 @@ review_summarize() (
     exit 0
   fi
   _review_write "$R_STACK/stack-summary.json" <"$tmp/result.json"
-  [[ -z "$reason" ]]
+  jq -e '.status == "ready"' "$tmp/result.json" >/dev/null
 )
 
 # Only a stack that needs its summary starts one: a summarizer with nothing to

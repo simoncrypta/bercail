@@ -4,12 +4,12 @@ import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { readText, realPath } from "../files.ts";
 import { gitOut } from "../git.ts";
-import { compact, jsonOf } from "../json.ts";
+import { compact } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, saved } from "../reviewCard.ts";
-import { passResult } from "../reviewPass.ts";
-import { reviewState, snapshot, Stack, StateStack, summaryBytes, validSummary } from "../reviewState.ts";
+import { passResult, summaryResult } from "../reviewPass.ts";
+import { reviewState, snapshot, Stack, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
 import { Failed } from "./failed.ts";
 
@@ -21,26 +21,33 @@ const runName = (sha: string) => {
 const savedStack = (file: string) =>
   saved(file, StateStack).pipe(Effect.map((s) => (s?.prs.every((row) => runName(row.head_sha)) ? s : undefined)));
 
-// Internal calls from run_compiled. A refusal is silent: never echo model output.
-const checkSummary = Command.make("valid-summary", {}, () =>
-  Effect.gen(function* () {
-    const text = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
-    if (!validSummary(yield* jsonOf(text))) {
-      return yield* new Failed();
-    }
-  }).pipe(Effect.mapError(() => new Failed())),
-);
-
 // A short write must not leave the desk using a partial result or snapshot.
 const write = (bytes: Buffer) =>
   Stdio.Stdio.use((stdio) => Stream.run(Stream.make(bytes), stdio.stdout({ endOnDone: false })));
+
+const writeResult = (value: unknown) => write(Buffer.from(`${compact(value)}\n`));
 
 const result = Command.make(
   "pass-result",
   { dir: Argument.String("dir"), pr: Argument.Int("pr"), sha: Argument.String("sha"), rc: Argument.Int("rc") },
   ({ dir, pr, sha, rc }) =>
     passResult(dir, pr, sha, rc).pipe(
-      Effect.flatMap((value) => write(Buffer.from(`${compact(value)}\n`))),
+      Effect.flatMap(writeResult),
+      Effect.mapError(() => new Failed()),
+    ),
+);
+
+const summary = Command.make(
+  "summary-result",
+  {
+    stack: Argument.String("stack"),
+    fingerprint: Argument.String("fingerprint"),
+    session: Argument.String("session"),
+    rc: Argument.Int("rc"),
+  },
+  ({ stack, fingerprint, session, rc }) =>
+    summaryResult(stack, fingerprint, session, rc).pipe(
+      Effect.flatMap(writeResult),
       Effect.mapError(() => new Failed()),
     ),
 );
@@ -143,5 +150,5 @@ const read = (sub: "dir" | "card" | "state") =>
 
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
-  Command.withSubcommands([read("dir"), read("card"), read("state"), summaryInput, result, checkSummary]),
+  Command.withSubcommands([read("dir"), read("card"), read("state"), summaryInput, result, summary]),
 );

@@ -898,15 +898,6 @@ review_start() {
 
 # --- bercail review-pr run ------------------------------------------------------
 
-# The last fenced json block (or bare ``` block) of the agent's reply.
-_review_json_block() {
-  awk '
-    /^[[:space:]]*```(json)?[[:space:]]*$/ && !inb { inb = 1; buf = ""; next }
-    inb && /^[[:space:]]*```[[:space:]]*$/ { inb = 0; last = buf; found = 1; next }
-    inb { buf = buf $0 "\n" }
-    END { if (found) printf "%s", last }'
-}
-
 # run.json for a pass that stops before it writes one (killed, or an error).
 _review_run_died() {
   [[ -f "$R_DIR/run.json" ]] && return 0

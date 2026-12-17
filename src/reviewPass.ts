@@ -1,10 +1,9 @@
-// A finished decisions pass. The caller owns the pass lock and publishes the
-// card before marking the run ready.
+// Finished review turns. The caller owns the locks and publishes the results.
 import { Effect, FileSystem, Predicate, Stream } from "effect";
 import type { Schema } from "effect";
 import { readText } from "./files.ts";
 import { isJsonObject, jsonOf, savedJson } from "./json.ts";
-import { validReply } from "./reviewState.ts";
+import { validReply, validSummary } from "./reviewState.ts";
 
 // The last closed JSON or unlabelled fence, otherwise the whole reply.
 const block = (text: string) => {
@@ -59,7 +58,15 @@ const turn = (file: string) =>
       ),
     );
     const text = parts.join("\n").replace(/\n+$/, "");
-    return { session, text, last };
+    const { stopReason, errorMessage } = last;
+    const failure =
+      stopReason === "error" || stopReason === "aborted"
+        ? typeof errorMessage === "string"
+          ? errorMessage
+          : stopReason
+        : undefined;
+    const reply: unknown = yield* savedJson(block(text));
+    return { session, failure, hasText: !!text, reply };
   });
 
 const hasDiff = (dir: string) =>
@@ -73,19 +80,16 @@ const hasDiff = (dir: string) =>
 
 export const passResult = (dir: string, pr: number, sha: string, rc: number) =>
   Effect.gen(function* () {
-    const { session, text, last } = yield* turn(`${dir}/pass.jsonl`);
-    const reply = yield* savedJson(block(text));
+    const { session, failure, hasText, reply } = yield* turn(`${dir}/pass.jsonl`);
     const run = { session_id: session || null, summary: "" };
     if (isJsonObject(reply) && typeof reply.blocked === "string") {
       const reason = reply.blocked.replace(/\n+$/, "");
       return { ...run, status: "blocked", ...(reason && { reason }) };
     }
-    const { stopReason, errorMessage } = last;
-    const failed = stopReason === "error" || stopReason === "aborted";
-    if (rc !== 0 || failed || !text) {
-      const error = failed ? (typeof errorMessage === "string" ? errorMessage : stopReason) : "";
+    const failed = failure !== undefined;
+    if (rc !== 0 || failed || !hasText) {
       const detail =
-        error.split("\n").at(-1) ||
+        failure?.split("\n").at(-1) ||
         (yield* readText(`${dir}/pass.err`).pipe(Effect.orElseSucceed(() => ""))).replace(/\n$/, "").split("\n").at(-1);
       const reason = rc !== 0 ? `pi exited ${rc}` : failed ? "pi failed" : "no reply";
       return { ...run, status: "failed", reason: detail ? `${reason}: ${detail}` : reason };
@@ -125,5 +129,20 @@ export const passResult = (dir: string, pr: number, sha: string, rc: number) =>
         questions,
         description,
       },
+    };
+  });
+
+export const summaryResult = (stack: string, fingerprint: string, session: string, rc: number) =>
+  Effect.gen(function* () {
+    const { reply, failure } = yield* turn(`${stack}/summary.jsonl`);
+    // The desk and the input snapshot identify this turn, not the model's reply.
+    if (rc === 0 && failure === undefined && validSummary(reply)) {
+      return { ...reply, status: "ready", fingerprint, session_id: session };
+    }
+    return {
+      status: "failed",
+      fingerprint,
+      session_id: session,
+      reason: "the desk did not return a valid stack summary; see summary.err and summary.log",
     };
   });
