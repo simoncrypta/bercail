@@ -23,7 +23,6 @@
 # a snapshot of the changed text files at that sha, and cannot see the worktree.
 # Agents never post to GitHub.
 
-REVIEW_SCHEMA="bercail.review/v1"
 REVIEW_PR_FIELDS="number,title,body,url,author,isDraft,baseRefName,headRefName,headRefOid,baseRefOid,isCrossRepository,closingIssuesReferences,files,statusCheckRollup"
 
 # shellcheck source=lib/stack.sh
@@ -941,7 +940,7 @@ review_run_one() {
   _review_load "$@"
   _review_need pi jq
   _review_pi_argv
-  local t0 rc=0 session text block status reason="" summary="" prompt err gathered desk=""
+  local t0 rc=0 result status prompt gathered desk=""
   _review_lock_wait "$R_STACK/context" 15 || die "the review stack is busy gathering; try again"
   if ! _review_lock "$R_DIR/pass"; then
     _review_unlock "$R_STACK/context"
@@ -981,46 +980,13 @@ review_run_one() {
   R_CHILD=""
   _review_unlock "$R_STACK/desk-pass"
 
-  session="$(_review_turn_session "$R_DIR/pass.jsonl")"
-  text="$(_review_turn_text "$R_DIR/pass.jsonl")"
-  block="$(_review_json_block <<<"$text")"
-  [[ -n "$block" ]] || block="$text"
-  # Pi exits 0 when the provider failed.
-  if [[ "$rc" -eq 0 ]] && pi_turn_failed "$R_DIR/pass.jsonl"; then
-    rc=failed
+  result="$(run_compiled review-pr pass-result -- "$R_DIR" "$R_N" "$R_SHA" "$rc")" || return 1
+  status="$(jq -er .status <<<"$result")"
+  if [[ "$status" == ready ]]; then
+    jq '.review' <<<"$result" | _review_write "$R_DIR/review.json"
   fi
-  if jq -se 'length == 1 and (.[0] | type == "object" and (.blocked | type) == "string")' <<<"$block" >/dev/null 2>&1; then
-    status=blocked
-    reason="$(jq -r '.blocked' <<<"$block")"
-  # New passes need intent and description even though older saved cards do not.
-  elif [[ "$rc" == 0 ]] && run_compiled review-pr valid-reply <<<"$block" \
-    && jq -e '.intent_analysis != null and .description != null' <<<"$block" >/dev/null \
-    && { [[ ! -s "$R_DIR/diff.patch" ]] || jq -e '.intent_analysis.evidence | length > 0' <<<"$block" >/dev/null; }; then
-    status=ready
-    jq --arg schema "$REVIEW_SCHEMA" --argjson pr "$R_N" --arg sha "$R_SHA" --arg session "$session" '
-      {schema: $schema, pr: $pr, head_sha: $sha, session_id: $session,
-       why: .why, why_source: (.why_source // null), intent_analysis: .intent_analysis, decisions: .decisions,
-       unmet_intent: (.unmet_intent // []), questions: (.questions // []), description: .description}' <<<"$block" \
-      | _review_write "$R_DIR/review.json"
-    summary="$(jq -r '"\(.decisions | length) decisions, \([.decisions[] | select(.stated == null)] | length) undocumented, \(.unmet_intent | length) unmet, description \(.description.grade), \(([.decisions[] | select(.question)] | length) + ([.unmet_intent[] | select(.question)] | length) + (.description.questions // [] | length) + (.questions | length)) questions"' "$R_DIR/review.json")"
-  else
-    status=failed
-    err="$(_review_turn_error "$R_DIR/pass.jsonl" "$R_DIR/pass.err")"
-    if [[ "$rc" == failed ]]; then
-      reason="pi failed${err:+: $err}"
-    elif [[ "$rc" != 0 ]]; then
-      reason="pi exited $rc${err:+: $err}"
-    elif [[ -n "$text" ]]; then
-      reason="the reply is not a valid decisions JSON block"
-    else
-      reason="no reply${err:+: $err}"
-    fi
-  fi
-  jq -n --arg status "$status" --arg summary "$summary" --arg session "$session" --arg reason "$reason" \
-    --argjson seconds "$(_review_since "$t0")" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    {status: $status, summary: $summary, session_id: (if $session == "" then null else $session end),
-     seconds: $seconds, finished_at: $at} + (if $reason == "" then {} else {reason: $reason} end)' \
-    | _review_write "$R_DIR/run.json"
+  jq --argjson seconds "$(_review_since "$t0")" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    'del(.review) + {seconds: $seconds, finished_at: $at}' <<<"$result" | _review_write "$R_DIR/run.json"
 
   cat "$R_DIR/run.json"
   [[ -z "$desk" || "$status" != ready ]] || _review_spawn_summary

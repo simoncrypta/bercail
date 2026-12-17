@@ -1,4 +1,5 @@
 // lib/review.sh still runs the desk. Both sides use the same card checks.
+import { Buffer } from "node:buffer";
 import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { readText, realPath } from "../files.ts";
@@ -7,7 +8,8 @@ import { compact, jsonOf } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, saved } from "../reviewCard.ts";
-import { reviewState, snapshot, Stack, StateStack, summaryBytes, validReply, validSummary } from "../reviewState.ts";
+import { passResult } from "../reviewPass.ts";
+import { reviewState, snapshot, Stack, StateStack, summaryBytes, validSummary } from "../reviewState.ts";
 import { die } from "./config.ts";
 import { Failed } from "./failed.ts";
 
@@ -20,15 +22,28 @@ const savedStack = (file: string) =>
   saved(file, StateStack).pipe(Effect.map((s) => (s?.prs.every((row) => runName(row.head_sha)) ? s : undefined)));
 
 // Internal calls from run_compiled. A refusal is silent: never echo model output.
-const validate = (name: string, accepts: (value: unknown) => boolean) =>
-  Command.make(name, {}, () =>
-    Effect.gen(function* () {
-      const text = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
-      if (!accepts(yield* jsonOf(text))) {
-        return yield* new Failed();
-      }
-    }).pipe(Effect.mapError(() => new Failed())),
-  );
+const checkSummary = Command.make("valid-summary", {}, () =>
+  Effect.gen(function* () {
+    const text = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
+    if (!validSummary(yield* jsonOf(text))) {
+      return yield* new Failed();
+    }
+  }).pipe(Effect.mapError(() => new Failed())),
+);
+
+// A short write must not leave the desk using a partial result or snapshot.
+const write = (bytes: Buffer) =>
+  Stdio.Stdio.use((stdio) => Stream.run(Stream.make(bytes), stdio.stdout({ endOnDone: false })));
+
+const result = Command.make(
+  "pass-result",
+  { dir: Argument.String("dir"), pr: Argument.Int("pr"), sha: Argument.String("sha"), rc: Argument.Int("rc") },
+  ({ dir, pr, sha, rc }) =>
+    passResult(dir, pr, sha, rc).pipe(
+      Effect.flatMap((value) => write(Buffer.from(`${compact(value)}\n`))),
+      Effect.mapError(() => new Failed()),
+    ),
+);
 
 const summaryInput = Command.make("summary-input", { stack: Argument.String("stack") }, ({ stack }) =>
   Effect.gen(function* () {
@@ -40,9 +55,7 @@ const summaryInput = Command.make("summary-input", { stack: Argument.String("sta
     if (!input) {
       return yield* new Failed();
     }
-    // A short write must not leave the desk hashing a partial snapshot.
-    const stdio = yield* Stdio.Stdio;
-    yield* Stream.run(Stream.make(summaryBytes(input)), stdio.stdout({ endOnDone: false }));
+    yield* write(summaryBytes(input));
   }).pipe(Effect.mapError(() => new Failed())),
 );
 
@@ -130,12 +143,5 @@ const read = (sub: "dir" | "card" | "state") =>
 
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
-  Command.withSubcommands([
-    read("dir"),
-    read("card"),
-    read("state"),
-    summaryInput,
-    validate("valid-reply", validReply),
-    validate("valid-summary", validSummary),
-  ]),
+  Command.withSubcommands([read("dir"), read("card"), read("state"), summaryInput, result, checkSummary]),
 );

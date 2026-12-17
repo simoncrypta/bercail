@@ -417,17 +417,117 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
     }
   });
 
-  it.each([
-    ["valid-reply", reply],
-    ["valid-summary", summary],
-  ] as const)("%s silently accepts exactly one valid JSON value on stdin", (command, value) => {
-    const check = (input: string) => run([command], home, "", undefined, input);
-    const json = JSON.stringify(value);
+  it("valid-summary silently accepts exactly one valid JSON value on stdin", () => {
+    const check = (input: string) => run(["valid-summary"], home, "", undefined, input);
+    const json = JSON.stringify(summary);
     expect(check(`${json}\n`)).toEqual(silent(0));
-    if (command === "valid-reply") expect(check(JSON.stringify(legacy))).toEqual(silent(0));
     for (const bad of ["", "{}", "{private model text", `${json}\n${json}`]) {
       expect(check(bad), bad).toEqual(silent(1));
     }
+  });
+
+  describe("pass-result", () => {
+    const session = (id: string) => JSON.stringify({ type: "session", id });
+    const end = (text: string, stopReason = "stop", errorMessage?: string) =>
+      JSON.stringify({
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text }], stopReason, errorMessage },
+      });
+    const pass = (events: string[], rc = 0, err = "") => {
+      writeFileSync(join(dir, "pass.jsonl"), events.join("\n") + "\n");
+      writeFileSync(join(dir, "pass.err"), err);
+      const out = run(["pass-result", dir, "7", sha, String(rc)], home);
+      expect(out).toEqual({ status: 0, stdout: expect.stringMatching(/^[^\n]+\n$/), stderr: "" });
+      return JSON.parse(out.stdout);
+    };
+    const failure = (reason: string, session_id: string | null = null) => ({
+      status: "failed",
+      summary: "",
+      session_id,
+      reason,
+    });
+    const invalid = "the reply is not a valid decisions JSON block";
+    const json = JSON.stringify(reply);
+    const card = { schema: "bercail.review/v1", pr: 7, head_sha: sha };
+
+    it("uses the first nonempty session and the last complete fence across assistant messages", () => {
+      const review = {
+        ...reply,
+        decisions: [
+          { ...decision, stated: "commit abc" },
+          { ...decision, question: "Why?" },
+          { ...decision, stated: null },
+        ],
+        unmet_intent: [{ promise: "Log retries", question: "When?" }],
+        description: { ...description, questions: [{ text: "Which retry count?" }] },
+        questions: [{ text: "Ready?" }],
+      };
+      writeFileSync(join(dir, "diff.patch"), "+retry\n");
+      const events = [
+        "not JSON",
+        session(""),
+        session("first"),
+        end('```json\n{"blocked":"old"}\n```'),
+        session("second"),
+        end("Final:\n  ```json"),
+        end(JSON.stringify({ ...review, extra: true })),
+        end("```\nAfterword\n```\n{}"),
+      ];
+      expect(pass(events)).toEqual({
+        status: "ready",
+        session_id: "first",
+        summary: "3 decisions, 2 undocumented, 1 unmet, description thin, 4 questions",
+        review: { ...card, session_id: "first", ...review },
+      });
+    });
+
+    it("rejects legacy cards, missing intent or description, malformed and multiple JSON values", () => {
+      const bad = [legacy, { ...legacy, description }, { ...legacy, intent_analysis: intent }, { ...reply, why: "" }];
+      const inputs = bad.map((value) => JSON.stringify(value));
+      for (const text of [...inputs, "{}", "{private model text", `${json}\n${json}`, `{"blocked":"old"}\n${json}`]) {
+        expect(pass([session("s"), end(text)]), text).toEqual(failure(invalid, "s"));
+      }
+    });
+
+    it("requires intent evidence only for a nonempty diff and fills missing fields in a raw reply", () => {
+      const analysis = { ...intent, evidence: [] };
+      const bare = { why: reply.why, why_source: "diff", intent_analysis: analysis, decisions: [], description };
+      const events = [end(JSON.stringify(bare))];
+      writeFileSync(join(dir, "diff.patch"), "+retry\n");
+      expect(pass(events)).toEqual(failure(invalid));
+      writeFileSync(join(dir, "diff.patch"), "");
+      expect(pass(events)).toEqual({
+        status: "ready",
+        session_id: null,
+        summary: "0 decisions, 0 undocumented, 0 unmet, description thin, 0 questions",
+        review: { ...card, session_id: "", ...bare, unmet_intent: [], questions: [] },
+      });
+    });
+
+    it("the last assistant message decides whether a zero exit failed or a retry succeeded", () => {
+      const error = end("", "error", "429 rate limited");
+      const tool = JSON.stringify({ type: "message_end", message: { role: "toolResult", stopReason: "stop" } });
+      expect(pass([end(json), error, tool], 0, "ignored")).toEqual(failure("pi failed: 429 rate limited"));
+      expect(pass([end(json, "aborted")])).toEqual(failure("pi failed: aborted"));
+      expect(pass([error, end(json)])).toEqual({
+        status: "ready",
+        session_id: null,
+        summary: "1 decisions, 1 undocumented, 1 unmet, description thin, 0 questions",
+        review: { ...card, session_id: "", ...reply },
+      });
+    });
+
+    it("uses the last stderr line for an exit or missing reply", () => {
+      expect(pass([end(json)], 3, "first\nprovider error\n")).toEqual(failure("pi exited 3: provider error"));
+      expect(pass([], 0, "first\nlast")).toEqual(failure("no reply: last"));
+      expect(pass([end("")])).toEqual(failure("no reply"));
+    });
+
+    it("a blocked reply wins over a nonzero exit or provider failure and omits an empty reason", () => {
+      const blocked = { status: "blocked", summary: "", session_id: null };
+      expect(pass([end('```\n{"blocked":"empty"}\n```')], 3)).toEqual({ ...blocked, reason: "empty" });
+      expect(pass([end('{"blocked":""}', "error")])).toEqual(blocked);
+    });
   });
 
   it("summary-input writes sorted JSON plus LF in stack order, preserving saved numbers and extra fields", () => {

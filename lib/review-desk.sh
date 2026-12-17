@@ -157,16 +157,6 @@ _review_turn_session() {
   jq -rRn 'first(inputs | fromjson? | select(.type? == "session") | .id // empty | select(. != "")) // ""' "$1" 2>/dev/null
 }
 
-# Why a turn failed, from Pi's last assistant message or stderr.
-_review_turn_error() {
-  local out="$1" err="$2" msg
-  msg="$(jq -rR 'fromjson? | select(.type? == "message_end" and .message.role? == "assistant")
-    | if .message.stopReason == "error" or .message.stopReason == "aborted"
-      then (.message.errorMessage // .message.stopReason) else "" end' "$out" 2>/dev/null | tail -1)"
-  [[ -n "$msg" ]] || msg="$(tail -1 "$err" 2>/dev/null || true)"
-  printf '%s' "${msg%%$'\n'*}"
-}
-
 # An immutable input snapshot and its hash tie a summary to these exact cards,
 # not just their head SHAs (a re-review can change the decisions at the same SHA).
 _review_summary_input() {
