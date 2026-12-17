@@ -269,6 +269,10 @@ const cleanupHeadless =
 const spaceCloseAsk = "Close this Herdr space? It ends every terminal in it.";
 const spaceCloseHeadless =
   "Closing a Herdr space ends its terminals, so it runs only where the person can say yes. Leave it to Shep or the person.";
+const toolUpdateAsk =
+  "Update this program on this machine? bercail tool update downloads its release, checks the checksum and replaces the program PATH finds.";
+const toolUpdateHeadless =
+  "bercail tool update replaces a program on this machine, so it runs only where the person can say yes. Leave it to Shep or the person.";
 const brainSetup =
   "This Brain or Graph command sets it up, syncs memories, runs background work, or runs a binary it names. Suggest it to the person; do not run it.";
 const brainSpend =
@@ -2535,6 +2539,16 @@ function decideSpaceClose(words: string[], input: GuardInput): GuardDecision {
   return { action: "ask", reason: spaceCloseAsk };
 }
 
+// bercail tool update replaces a program every session runs, so the person says yes first.
+function decideToolUpdate(words: string[], input: GuardInput): GuardDecision {
+  const plain = plainWords(words);
+  if (basename(plain[0] ?? "") !== "bercail" || plain[1] !== "tool" || plain[2] !== "update") return allow;
+  if (readOnlyRole(input.role)) return block(readOnly);
+  if (!input.hasUI) return block(toolUpdateHeadless);
+  if (input.role === "shep-bg") return block(backgroundOnly);
+  return ask(toolUpdateAsk);
+}
+
 // bercail job merge and supersede run entire trail merge and update for a trail
 // job, so each gets the answer that entire command gets.
 function decideJob(words: string[], input: GuardInput): GuardDecision {
@@ -4517,6 +4531,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     if (isPolicyTrust(words)) decision = worse(decision, input.role === "shep" ? ask(trustAsk) : block(trustCommand));
     if (!help) decision = worse(decision, decideCleanup(words, here));
     decision = worse(decision, decideSpaceClose(words, here));
+    decision = worse(decision, decideToolUpdate(words, here));
     decision = worse(decision, decideJob(words, here));
     if (questionOp(words, "answer")) decision = worse(decision, block(answerCommand));
     if (runsPicker(words)) decision = worse(decision, block(pickCommand));

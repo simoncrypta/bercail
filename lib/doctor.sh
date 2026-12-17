@@ -310,7 +310,7 @@ doctor_entire() {
   if version_at_least "${ver:-0}" "$min"; then
     log "  ok  entire $ver"
   else
-    log "  old  entire ${ver:-(unknown version)}; bercail needs $min: older ones refuse the --no-auto-merge that keeps a repository default from switching auto-merge on for a trail create or link (update it: https://docs.entire.com/installation)"
+    log "  old  entire ${ver:-(unknown version)}; bercail needs $min: older ones refuse the --no-auto-merge that keeps a repository default from switching auto-merge on for a trail create or link (update it: bercail tool update entire --path <its path>)"
   fi
   if ! hooks="$(git rev-parse --path-format=absolute --git-path hooks 2>/dev/null)"; then
     log "  unknown  Entire's git hooks: git rev-parse --git-path hooks failed (git 2.31 or newer names the folder)"

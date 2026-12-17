@@ -96,7 +96,7 @@ enabled() {
 @test "entire 0.14.0 is old and says why; 0.14.1 is ok" {
   enabled
   out="$(ENTIRE_FAKE_VERSION=0.14.0 GH_VISIBILITY=PRIVATE doctor_entire)" || fail "an old entire fails doctor: $out"
-  grep -qF 'old  entire 0.14.0; bercail needs 0.14.1: older ones refuse the --no-auto-merge that keeps a repository default from switching auto-merge on for a trail create or link (update it: https://docs.entire.com/installation)' <<<"$out" \
+  grep -qF 'old  entire 0.14.0; bercail needs 0.14.1: older ones refuse the --no-auto-merge that keeps a repository default from switching auto-merge on for a trail create or link (update it: bercail tool update entire --path <its path>)' <<<"$out" \
     || fail "0.14.0: $out"
   out="$(ENTIRE_FAKE_VERSION=0.14.1 GH_VISIBILITY=PRIVATE doctor_entire)"
   grep -qF 'ok  entire 0.14.1' <<<"$out" || fail "0.14.1: $out"
