@@ -106,6 +106,7 @@ resume_desk() {
   export TERM=xterm-256color COLORTERM=truecolor
 }
 
+dispatch=0
 argv=("$@")
 if [[ "${1:-}" == --resume ]]; then
   ((nargs == 1)) || { printf 'bercail-desk-agent: --resume takes no other argument\n' >&2; exit 1; }
@@ -115,6 +116,7 @@ if [[ "${1:-}" == --resume ]]; then
   source "$lib/desk.sh"
   resume_desk
 elif [[ ${#argv[@]} -eq 0 ]]; then
+  dispatch=1
   while IFS= read -r -d '' arg; do
     argv+=("$arg")
   done < <(jq -j '.[] | ., "\u0000"' "$PI_LEAD" 2>/dev/null)
@@ -385,23 +387,26 @@ ADD_GUARD=""
 if [[ "$(basename "${argv[0]}")" == pi ]]; then
   gate_of "${argv[@]:1}"
   [[ -n "$GATE" ]] || { GATE="$PI_GUARD"; ADD_GUARD=1; }
-  if [[ -f "$HOME/.config/bercail/config.toml" ]]; then
+  # Only a new lead uses the published dispatch profile. A restore may
+  # replay any saved model, either via --resume or an explicit Pi command.
+  if [[ $dispatch == 1 && -f "$HOME/.config/bercail/config.toml" ]]; then
     # shellcheck source=lib/pi-log.sh
     source "$lib/pi-log.sh"
     pi_profile_ready "${PI_LEAD%/*}" || exit 1
   fi
-  # Restores replay the old --model even after a profile change.
   models="${PI_LEAD%/*}/models"
   if [[ -f "$models" ]] && grep -qxF gpt_only=true "$models"; then
     seat=gpt
     [[ "$GATE" != "$PI_REVIEW_GATE" ]] || seat=judge
     export BERCAIL_GPT_SEAT="$seat"
-    pin="$(awk -F '[=#]' -v seat="$seat" '$1 == seat { print $2 }' "$models")"
-    if [[ -z "$pin" || "${PI_MODEL_ARG%%:*}" != "$pin" ]]; then
-      printf 'bercail-desk-agent: GPT-only needs %s; check bercail bstack status and start a fresh desk\n' "${pin:-a ready profile}" >&2
-      exit 1
+    if [[ $dispatch == 1 ]]; then
+      pin="$(awk -F '[=#]' '$1 == "gpt" { print $2 }' "$models")"
+      if [[ -z "$pin" || "${PI_MODEL_ARG%%:*}" != "$pin" ]]; then
+        printf 'bercail-desk-agent: GPT-only dispatch needs %s; check bercail bstack status\n' "${pin:-a ready profile}" >&2
+        exit 1
+      fi
     fi
-    # A custom or saved command can have the right startup model but no runtime pin.
+    # Saved and custom commands may not load the quota handler.
     for file in "$PI_FALLBACK" "${PI_FALLBACK%/*}/provider-error.ts"; do
       if [[ ! -f "$file" || ! -r "$file" ]]; then
         printf 'bercail-desk-agent: GPT-only needs %s; run bercail reconfigure\n' "$file" >&2

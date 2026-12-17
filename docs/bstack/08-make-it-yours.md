@@ -6,8 +6,11 @@ bstack is opinions in files. Change the ones that don't fit.
 
 A handoff's `--model` changes one lead. To exclude Claude from bercail's
 routing, set `gpt_only = true` under `[bstack]`, run `bercail reconfigure`,
-then check `bercail bstack status` and `bercail doctor`. Start fresh desks:
-running sessions still have their old instructions and extensions.
+then check `bercail bstack status` and `bercail doctor`. Reconfigure does
+not replace the code in a running Pi. If an older Shep reports `GPT-only
+requires …`, wait until it is idle, quit its terminal and choose **Start
+Shep** after deploying the fix. See [stale code](../shep.md#stale-code)
+for restarting desks on the same session.
 
 This overrides the pins, role choices and lead trial below. One signed-in
 provider (`openai`, then `openai-codex`) must list both `gpt-6.3-astra` for
@@ -17,17 +20,17 @@ could not replace the old files. Check `/login` in Pi, `pi --offline --list-mode
 and the reported install error, then reconfigure again.
 
 `bercail sibling` starts the builder on Astra and the independent judge on
-Sol through `hc`. A limit pauses the same model. If Sol is unavailable,
-review stays blocked. `bercail desk model` can change thinking effort but
-not the assigned model. `/reload` keeps the running desk's pin. An old
+Sol through `hc`. If Sol is unavailable, review stays blocked. An old
 [review desk](../review.md) must match the published model and pin before
-bercail sends it another pass or summary.
+bercail sends it another pass or summary. Switching back to Sol cannot turn
+another model's work into independent review.
 
-**This is not a Pi session-wide lock.** Pi's model picker, model cycling and
-RPC can change the selection outside bercail. Even an export-only `/bug`
-report can send conversation content directly to the selected model for a
-summary. Do not switch off-role or use `/bug` in a GPT-only session. If the
-selection changed, quit Pi and start a fresh desk.
+**GPT-only guides dispatch, not the session.** Pi can resume a saved model
+or use one you pick. A limit pauses the run without an automatic Claude
+fallback. You can use [`bercail desk model`](../config.md#a-desks-model)
+to continue on another available model without resending the request.
+Even an export-only `/bug` report can send conversation content directly
+to the selected model for a summary.
 
 To restore the normal routing below, set `gpt_only = false`, reconfigure
 and start fresh sessions.

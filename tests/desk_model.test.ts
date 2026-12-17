@@ -3,8 +3,17 @@
 // process with a private HOME, stand-in hc and pi first on PATH, and the test
 // clock: the desk's answer is written by a fiber that moves the clock past each
 // 0.2 s poll. tests/desk_model.bats keeps the live proof on the installed Pi.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
@@ -26,10 +35,10 @@ const request = () => join(commands(), "t9.json");
 const log = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "");
 
 // A terminal hc get prints by name.
-const terminal = (name: string, address: string, role: string) =>
+const terminal = (name: string, address: string, role: string, extra = {}) =>
   writeFileSync(
     join(dir, "terms", `${name}.json`),
-    JSON.stringify({ address, state: "live", labels: { "bercail.role": role, "bercail.space": "sp1" } }),
+    JSON.stringify({ address, state: "live", labels: { "bercail.role": role, "bercail.space": "sp1" }, ...extra }),
   );
 
 // The desk agent's record: t9 runs Pi as PID.
@@ -145,12 +154,23 @@ posixOnly("a desk by name gets a request for its own Pi, and says what it switch
   }),
 );
 
+posixOnly("a switch that raced Esc reports the model change and the stopped run", () =>
+  Effect.gen(function* () {
+    const result = yield* withAnswer(
+      (id) => ({ id, status: "switched", model: "fake/fable", from: "fake/opus", stopped: "by the person" }),
+      "t9",
+      "fake/fable",
+    );
+    expect(result.stdout).toEqual(["t9 switched to fake/fable (was fake/opus); run stopped by the person"]);
+  }),
+);
+
 posixOnly("a busy desk keeps the request for its next idle moment, and nothing is typed into it", () =>
   Effect.gen(function* () {
     const result = yield* model("t9", "fake/fable");
     expect(result).toEqual({
       ok: true,
-      stdout: ["t9 is busy: it switches to fake/fable when its current run ends"],
+      stdout: ["t9: requested fake/fable; switch unconfirmed"],
       stderr: [],
     });
     const body = readFileSync(request(), "utf8");
@@ -250,22 +270,85 @@ posixOnly("the desk's own refusal fails the command with its reason", () =>
   }),
 );
 
-posixOnly("an answer to another request is not this one's: the desk is still busy", () =>
+posixOnly("an answer to another request leaves this switch unconfirmed", () =>
   Effect.gen(function* () {
     const result = yield* withAnswer(() => ({ id: "1-2-3", status: "refused", reason: "old" }), "t9", "fake/fable");
     expect(result).toEqual({
       ok: true,
-      stdout: ["t9 is busy: it switches to fake/fable when its current run ends"],
+      stdout: ["t9: requested fake/fable; switch unconfirmed"],
       stderr: [],
     });
   }),
 );
 
-posixOnly("only a running Pi desk takes a model", () =>
+it.effect.skipIf(process.platform !== "linux")(
+  "only a verified builder or judge of the live desk gets a session-bound switch",
+  () =>
+    Effect.gen(function* () {
+      // hc runs `bercail scratch run`, which starts Pi as its child.
+      copyFileSync("/bin/sleep", join(dir, "pi"));
+      const pi = spawn(join(dir, "pi"), ["60"]);
+      try {
+        const pid = pi.pid!;
+        const start_ticks = readFileSync(`/proc/${pid}/stat`, "utf8").split(" ")[21];
+        const owner = { pid, start_ticks, session: "s8", role: "builder" };
+        const folder = join(dir, "state/bercail/desk-siblings");
+        mkdirSync(folder);
+        const publish = (data: object) =>
+          writeFileSync(join(folder, "t8.json"), JSON.stringify({ address: "t8", ...data }));
+        const child = (role: string, patch = {}) =>
+          terminal("t8", "t8", role, { parent: "t9", pid: process.pid, ...patch });
+        const ask = () => model("t8", "fake/fable");
+        publish(owner);
+        child("bstack-builder", { parent: "other" });
+        expect((yield* ask()).ok).toBe(false);
+        child("bstack-builder", { pid: process.pid + 10000 });
+        expect((yield* ask()).ok).toBe(false);
+        child("bstack-builder", { labels: { "bercail.role": "bstack-builder", "bercail.space": "other" } });
+        expect((yield* ask()).ok).toBe(false);
+        child("bstack-autopilot");
+        expect((yield* ask()).ok).toBe(false);
+        child("bstack-judge");
+        expect((yield* ask()).ok).toBe(false);
+        child("bstack-builder");
+        const node = spawn(process.execPath, ["-e", "process.title='pi';setTimeout(()=>{},60000)"]);
+        try {
+          publish({
+            ...owner,
+            pid: node.pid,
+            start_ticks: readFileSync(`/proc/${node.pid}/stat`, "utf8").split(" ")[21],
+          });
+          expect((yield* ask()).stderr[0]).toContain("native Pi");
+        } finally {
+          node.kill();
+        }
+        publish({ ...owner, start_ticks: "0" });
+        expect((yield* ask()).ok).toBe(false);
+        const path = join(commands(), "t8.json");
+        expect(existsSync(path)).toBe(false);
+        for (const [role, name] of [
+          ["builder", "bstack-builder-gpt"],
+          ["judge", "bstack-judge-fable"],
+          ["judge", "bstack-judge-sol"],
+          ["judge", "bstack-judge-claude"],
+        ] as const) {
+          child(name);
+          publish({ ...owner, role });
+          expect((yield* ask()).ok, name).toBe(true);
+          expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ ...owner, role, model: "fake/fable" });
+        }
+        expect(log("hc.log")).not.toMatch(/send|interrupt|keys/);
+      } finally {
+        pi.kill();
+      }
+    }),
+);
+
+posixOnly("a builder with no parent and a desk with no live Pi take no model request", () =>
   Effect.gen(function* () {
     terminal("t8", "t8", "bstack-builder");
     expect((yield* model("t8", "fake/fable")).stderr).toEqual([
-      "error: t8 is not a live desk; only a desk (label bercail.role=agent) switches model",
+      "error: cannot verify t8 as a running Pi builder of its desk; nothing asked",
     ]);
     expect((yield* model("t7", "fake/fable")).stderr).toEqual(["error: no live terminal t7 (hc ls lists them)"]);
     // A pid that has exited.

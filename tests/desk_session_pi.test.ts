@@ -198,6 +198,7 @@ describe("the extension's events", () => {
     chmodSync(live, 0o640);
     handlers = {};
     desk({
+      events: { on: vi.fn() },
       on(name: string, fn: (event: unknown, ctx: unknown) => unknown) {
         handlers[name] = fn;
       },

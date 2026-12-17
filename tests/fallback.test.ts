@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import deskExtension, { modelWatch, startTicks } from "../config/pi/extensions/bercail-desk.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const now = Date.parse("2026-11-28T12:00:00Z");
@@ -81,6 +83,9 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
   const handlers = new Map<string, Function>();
   const setModel = vi.fn(async (_model: unknown) => true);
   const api: any = {
+    events: new EventEmitter(),
+    getSessionName: () => "desk",
+    setSessionName: vi.fn(),
     on: (name: string, handler: Function) => handlers.set(name, handler),
     getThinkingLevel: () => "high",
     setThinkingLevel: () => {},
@@ -97,16 +102,23 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
     abort: vi.fn(),
     mode: "json",
     ui: { notify: vi.fn(), setStatus: vi.fn() },
-    sessionManager: { getBranch: () => branch, getSessionId: () => "session-1b44" },
+    sessionManager: {
+      getBranch: () => branch,
+      getSessionId: () => "session-1b44",
+      getSessionFile: () => join(dir, "session.jsonl"),
+    },
     modelRegistry: {
       find: (provider: string, id: string) => (loaded.includes(provider) ? { provider, id } : undefined),
     },
   };
+  deskExtension(api);
   fallback(api);
   const emit = (name: string, event: unknown = {}) => handlers.get(name)?.(event, ctx);
   return {
     emit,
     ctx,
+    idle: modelWatch(api, { ...ctx, isIdle: () => true }),
+    setSessionName: api.setSessionName,
     setModel,
     entries: (customType: string) => branch.filter((entry) => entry.customType === customType),
     // One turn that ends with MESSAGE, through to the settle hook, with the clock run past any pause.
@@ -125,6 +137,129 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
     },
   };
 }
+
+it("a weekly pause refuses the same plan, then takes one desk switch and continues before reset", async () => {
+  vi.stubEnv("HC_TERMINAL_ID", "t9");
+  const desk = host(opus, ["pi-claude-cli", "openai"]);
+  const commands = join(dir, "bercail/desk-commands");
+  mkdirSync(commands, { recursive: true });
+  const ask = (model: string) =>
+    writeFileSync(join(commands, "t9.json"), JSON.stringify({ id: model, pid: process.pid, model }));
+  const reply = () => JSON.parse(readFileSync(join(commands, "t9.done.json"), "utf8"));
+  let switchedAt = Infinity;
+  desk.setModel.mockImplementation(async () => {
+    switchedAt = Date.now();
+    return true;
+  });
+  setTimeout(() => ask("pi-claude-cli/claude-fable-5-2"), 500);
+  setTimeout(() => {
+    expect(reply()).toMatchObject({ status: "refused", reason: expect.stringContaining("limited") });
+    ask("openai/gpt-6.3-astra:high");
+  }, 1500);
+  const result = await desk.turn(limit({ ...opusLimit, rateLimitType: "seven_day" }));
+  expect(switchedAt).toBeLessThan(now + 5000);
+  expect(desk.setModel.mock.calls).toEqual([[{ provider: "openai", id: "gpt-6.3-astra" }]]);
+  expect(reply()).toMatchObject({ status: "switched", model: "openai/gpt-6.3-astra:high" });
+  expect(desk.entries("bercail-desk-model")).toHaveLength(1);
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { to: "openai/gpt-6.3-astra" } }] });
+});
+
+it("Esc during model selection stops the run and the switch receipt says so", async () => {
+  vi.stubEnv("HC_TERMINAL_ID", "t9");
+  const desk = host(opus, ["pi-claude-cli", "openai"]);
+  const commands = join(dir, "bercail/desk-commands");
+  mkdirSync(commands, { recursive: true });
+  writeFileSync(join(commands, "t9.json"), JSON.stringify({ id: "switch", pid: process.pid, model: "openai/astra" }));
+  let dialog: { handleInput(key: string): void };
+  desk.ctx.mode = "tui";
+  desk.ctx.ui.custom = (build: Function) => {
+    dialog = build(null, null, { matches: () => true }, () => {});
+  };
+  desk.setModel.mockImplementation(async (model) => {
+    desk.emit("model_select", { model });
+    dialog.handleInput("Esc");
+    return true;
+  });
+  const result = await desk.turn(limit(opusLimit));
+  expect(result.continue).toBe(false);
+  expect(desk.ctx.abort).toHaveBeenCalledOnce();
+  expect(desk.setSessionName).toHaveBeenLastCalledWith("desk");
+  expect(JSON.parse(readFileSync(join(commands, "t9.done.json"), "utf8"))).toMatchObject({
+    status: "switched",
+    stopped: "by the person",
+  });
+});
+
+it.skipIf(process.platform !== "linux").each(["lead", "builder", "judge"])(
+  "GPT-only %s takes explicit idle and paused switches, but not to a still-limited provider",
+  async (role) => {
+    vi.stubEnv("HC_TERMINAL_ID", "t9");
+    if (role !== "lead") {
+      vi.stubEnv("BERCAIL_SIBLING", "1");
+      vi.stubEnv("BERCAIL_ROLE", role);
+    }
+    writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
+    const desk = host({ provider: "openai", id: role === "judge" ? "gpt-6.2-sol" : "gpt-6.3-astra" }, [
+      "openai",
+      "fake",
+    ]);
+    const commands = join(dir, "bercail/desk-commands");
+    mkdirSync(commands, { recursive: true });
+    const owner = {
+      pid: process.pid,
+      session: desk.ctx.sessionManager.getSessionId(),
+      start_ticks: startTicks(readFileSync("/proc/self/stat", "utf8")),
+      role: process.env.BERCAIL_ROLE,
+    };
+    const ask = (id: string, model: string) =>
+      writeFileSync(join(commands, "t9.json"), JSON.stringify({ ...owner, id, model }));
+    const reply = () => JSON.parse(readFileSync(join(commands, "t9.done.json"), "utf8"));
+    ask("idle", "openai/manual");
+    await desk.idle();
+    expect(reply()).toMatchObject({ id: "idle", status: "switched", model: "openai/manual:high" });
+    desk.ctx.model = { provider: "openai", id: "manual" };
+    ask("limited", "openai/another");
+    setTimeout(() => {
+      expect(reply()).toMatchObject({ id: "limited", status: "refused", reason: expect.stringContaining("limited") });
+      ask("paused", "fake/available");
+    }, 1500);
+    let resumed = Infinity;
+    desk.ctx.ui.setStatus.mockImplementation((_: string, status: string) => {
+      if (!status) resumed = Date.now();
+    });
+    const result = await desk.turn(
+      {
+        role: "assistant",
+        stopReason: "error",
+        provider: "openai",
+        model: "manual",
+        errorMessage: "429 rate_limit_error",
+      },
+      { "retry-after": "10" },
+    );
+    expect(reply()).toMatchObject({ id: "paused", status: "switched", model: "fake/available:high" });
+    expect(resumed).toBeLessThan(now + 10_000);
+    expect(result).toMatchObject({ continue: true, entries: [{ details: { to: "fake/available" } }] });
+    expect(desk.setModel).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("a refused switch leaves the original quota deadline intact", async () => {
+  vi.stubEnv("HC_TERMINAL_ID", "t9");
+  const desk = host(opus, ["pi-claude-cli"]);
+  const commands = join(dir, "bercail/desk-commands");
+  mkdirSync(commands, { recursive: true });
+  writeFileSync(join(commands, "t9.json"), JSON.stringify({ id: "unknown", pid: process.pid, model: "missing/model" }));
+  let resumed = Infinity;
+  desk.ctx.ui.setStatus.mockImplementation((_: string, status: string) => {
+    if (!status) resumed = Date.now();
+  });
+  const result = await desk.turn(limit({ ...opusLimit, resetsAt: now / 1000 + 10 }));
+  expect(JSON.parse(readFileSync(join(commands, "t9.done.json"), "utf8")).status).toBe("refused");
+  expect(resumed).toBe(now + 10_000);
+  expect(result.continue).toBe(true);
+  expect(desk.setModel).not.toHaveBeenCalled();
+});
 
 it("a pi-claude-cli limit pauses until the reset its diagnostic names", async () => {
   const desk = host(opus, ["pi-claude-cli"]);
@@ -181,24 +316,47 @@ it("a judge on Fable does not dodge a plan window on the other Claude provider",
   expect(judge.entries("bercail-fallback-pause").map((entry) => entry.data.until)).toEqual([now + hour * 1000]);
 });
 
-it("GPT-only blocks a judge switched to the author's model or a Claude provider, even after redeploy", async () => {
-  vi.stubEnv("BERCAIL_ROLE", "judge");
+it("GPT-only does not veto input, compaction, navigation or turns on a resumed or manually selected model", async () => {
   writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
-  const judge = host({ provider: "openai", id: "gpt-6.2-sol" }, ["openai", "pi-claude-cli"]);
-  await judge.emit("session_start");
-  await judge.emit("turn_start");
-  expect(judge.ctx.abort).not.toHaveBeenCalled();
-  writeFileSync(join(dir, "profile/models"), cliLines);
-  for (const model of [opus, { provider: "openai", id: "gpt-6.3-astra" }]) {
-    judge.ctx.model = model;
-    await judge.emit("model_select", { model });
-    await judge.emit("turn_start");
-    expect(await judge.emit("session_before_compact")).toEqual({ cancel: true });
-  }
-  expect(judge.ctx.abort).toHaveBeenCalledTimes(2);
+  const desk = host(opus, ["openai", "pi-claude-cli"]);
+  await desk.emit("session_start", { reason: "resume" });
+  await desk.emit("turn_start");
+  desk.ctx.model = { provider: "openai", id: "manual" };
+  await desk.emit("model_select", { model: desk.ctx.model });
+  for (const hook of ["input", "session_before_compact", "session_before_tree", "turn_start"])
+    expect(await desk.emit(hook)).toBeUndefined();
+  expect(desk.ctx.abort).not.toHaveBeenCalled();
+  expect(desk.ctx.ui.notify).not.toHaveBeenCalled();
+  expect(desk.setModel).not.toHaveBeenCalled();
 });
 
-it("GPT-only keeps the original Sol pin when /reload rebuilds extensions after a mixed deploy", async () => {
+it("Shep started before GPT-only reconfigure can reload on its original model despite a legacy Astra pin", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "shep");
+  const profile = join(dir, "profile/models");
+  writeFileSync(profile, cliLines);
+  await host(opus, ["pi-claude-cli"]).emit("session_start");
+  writeFileSync(profile, "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
+  // The old extension wrote this on reload. Updating its file did not clear it.
+  Reflect.set(globalThis, Symbol.for("bercail.fallback.pin"), "openai/gpt-6.3-astra");
+  const shep = host(opus, ["pi-claude-cli", "openai"]);
+  await shep.emit("session_start", { reason: "reload" });
+  expect(await shep.emit("input")).toBeUndefined();
+  await shep.emit("turn_start");
+  expect(shep.ctx.abort).not.toHaveBeenCalled();
+  expect(shep.ctx.ui.notify).not.toHaveBeenCalled();
+  expect(shep.setModel).not.toHaveBeenCalled();
+});
+
+it("a review desk retains its dispatch identity without locking the session", async () => {
+  vi.stubEnv("BERCAIL_GPT_SEAT", "judge");
+  writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
+  const reviewer = host(opus, ["pi-claude-cli"]);
+  await reviewer.emit("turn_start");
+  expect(reviewer.ctx.abort).not.toHaveBeenCalled();
+  expect(Reflect.get(globalThis, Symbol.for("bercail.fallback.pin"))).toBe("openai/gpt-6.2-sol");
+});
+
+it("turning GPT-only off restores mixed fallback after reload", async () => {
   vi.stubEnv("BERCAIL_ROLE", "judge");
   const sol = { provider: "openai", id: "gpt-6.2-sol" };
   writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
@@ -213,38 +371,7 @@ it("GPT-only keeps the original Sol pin when /reload rebuilds extensions after a
     model: sol.id,
     errorMessage: "429 rate_limit_error",
   });
-  expect(reloaded.setModel).not.toHaveBeenCalled();
-  reloaded.ctx.model = cliFable;
-  expect(await reloaded.emit("input")).toEqual({ action: "handled" });
-  expect(await reloaded.emit("session_before_compact")).toEqual({ cancel: true });
-});
-
-it("GPT-only honors the parsed review seat without inferring it from argv", async () => {
-  vi.stubEnv("BERCAIL_GPT_SEAT", "judge");
-  writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
-  const reviewer = host({ provider: "openai", id: "gpt-6.2-sol" }, ["openai"]);
-  await reviewer.emit("turn_start");
-  expect(reviewer.ctx.abort).not.toHaveBeenCalled();
-  reviewer.ctx.model = { provider: "openai", id: "gpt-6.3-astra" };
-  await reviewer.emit("turn_start");
-  expect(reviewer.ctx.abort).toHaveBeenCalledOnce();
-});
-
-it("GPT-only ignores a review path in a desk name or message when enforcing the work pin", async () => {
-  const review = join(dir, "profile/extensions/review.ts");
-  writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
-  const argv = process.argv;
-  try {
-    process.argv = ["pi", "--name", review, "--", "-e", review];
-    const desk = host({ provider: "openai", id: "gpt-6.3-astra" }, ["openai"]);
-    await desk.emit("turn_start");
-    expect(desk.ctx.abort).not.toHaveBeenCalled();
-    desk.ctx.model = { provider: "openai", id: "gpt-6.2-sol" };
-    await desk.emit("turn_start");
-    expect(desk.ctx.abort).toHaveBeenCalledOnce();
-  } finally {
-    process.argv = argv;
-  }
+  expect(reloaded.setModel).toHaveBeenCalledWith(cliFable);
 });
 
 it.each(["429 rate_limit_error", "402 out of credits"])(

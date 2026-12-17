@@ -13,8 +13,8 @@ export default function (pi: ExtensionAPI) {
   const kind = role || (terminal ? "desk" : "headless");
   process.env.BEADS_ACTOR = role === "shep" ? "shep" : terminal ? `${kind} ${terminal}` : kind;
   // The agent dir's AGENTS.md is the person's own Pi, and can say coding is out
-  // of scope. A sibling or a headless run has no desk extension to drop it
-  // (bercail-gy0l). The project's and its ancestors' stay.
+  // of scope. Siblings use the desk extension only for model switches, and
+  // headless runs do not load it. The project's and its ancestors' stay.
   pi.on("before_agent_start", (event) => {
     const agentDir = resolve(getAgentDir());
     const options = event.systemPromptOptions;

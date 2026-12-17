@@ -152,6 +152,10 @@ function line(out: string, value: unknown) {
   appendFileSync(out, `${JSON.stringify(value)}\n`, { mode: 0o600 });
 }
 
+function reviewError(out: string, errorMessage: string) {
+  line(out, { type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage } });
+}
+
 export default function (pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     const reason = decide(ctx.cwd, event.toolName, event.input);
@@ -159,7 +163,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   let poll: ReturnType<typeof setInterval> | null = null;
-  let current: Request | null = null;
+  let current: (Request & { wrongReviewer?: boolean }) | null = null;
   let ctxNow: ExtensionContext | null = null;
 
   const publish = () => {
@@ -195,15 +199,7 @@ export default function (pi: ExtensionAPI) {
       pi.sendUserMessage(req.prompt);
     } catch (e) {
       try {
-        line(req.out, {
-          type: "message_end",
-          message: {
-            role: "assistant",
-            content: [],
-            stopReason: "error",
-            errorMessage: String((e as Error)?.message ?? e),
-          },
-        });
+        reviewError(req.out, String((e as Error)?.message ?? e));
         line(req.out, { type: "agent_settled", aborted: false });
       } catch {}
       current = null;
@@ -228,13 +224,20 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_end", (event) => {
     if (!current) return;
     for (const message of (event as { messages?: any[] }).messages ?? []) {
-      if (message?.role === "assistant") line(current.out, { type: "message_end", message });
+      if (message?.role !== "assistant") continue;
+      // A manual switch is allowed, but switching back cannot turn another
+      // model's work into an independent Sol pass.
+      const pin = current.reviewer?.pin;
+      if (pin && `${message.provider}/${message.model}` !== pin) current.wrongReviewer = true;
+      if (!current.wrongReviewer) line(current.out, { type: "message_end", message });
     }
   });
   pi.on("agent_settled", (event) => {
     if (!current) return;
-    const out = current.out;
+    const { out, wrongReviewer } = current;
     current = null;
+    if (wrongReviewer)
+      reviewError(out, "A different model contributed to the review. Rerun with an independent Sol reviewer.");
     line(out, { type: "agent_settled", aborted: (event as { aborted?: boolean }).aborted === true });
     try {
       unlinkSync(`${out}.cancel`);

@@ -139,6 +139,13 @@ describe("review desk dispatch", () => {
         handlers.get("model_select")!({ model: ctx.model }, ctx);
         expect(identity()).toEqual({ ...reviewer, model: `openai/${id}` });
       },
+      answer(...models: string[]) {
+        for (const model of models) {
+          const message = { role: "assistant", provider: "openai", model, stopReason: "stop", content: [] };
+          handlers.get("agent_end")!({ messages: [message] }, ctx);
+        }
+        handlers.get("agent_settled")!({ aborted: false }, ctx);
+      },
       finish() {
         idle = true;
         vi.advanceTimersByTime(500);
@@ -158,6 +165,22 @@ describe("review desk dispatch", () => {
     host.queue("retry");
     host.finish();
     expect(host.sendUserMessage).toHaveBeenCalledWith("retry");
+  });
+
+  test.each(["pass", "summary"])("a manual switch cannot count another model's %s as Sol's review", async (prompt) => {
+    const host = await desk(sol, sol);
+    const out = host.queue(prompt);
+    host.finish();
+    expect(host.sendUserMessage).toHaveBeenCalledWith(prompt);
+    host.select("gpt-6.3-astra");
+    host.select("gpt-6.2-sol");
+    host.answer("gpt-6.3-astra", "gpt-6.2-sol");
+    const events = readFileSync(out, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(events.at(-2)).toMatchObject({ type: "message_end", message: { stopReason: "error" } });
+    expect(events.at(-1)).toMatchObject({ type: "agent_settled" });
   });
 
   test.each([null, sol])("a disabled profile stops a queued request (pin: %s)", async (pin) => {
@@ -198,9 +221,12 @@ describe("review desk dispatch", () => {
     ] as const)(`queued ${prompt} accepts a stable profile: %s`, async (_, pin, model) => {
       if (model) requestMode(pin !== null);
       const host = await desk(pin, model);
-      host.queue(prompt);
+      const out = host.queue(prompt);
       host.finish();
       expect(host.sendUserMessage).toHaveBeenCalledExactlyOnceWith(prompt);
+      host.answer((model ?? sol).split("/")[1]!);
+      const lines = readFileSync(out, "utf8").trim().split("\n");
+      expect(JSON.parse(lines.at(-2)!)).toMatchObject({ type: "message_end", message: { stopReason: "stop" } });
     });
   }
 });

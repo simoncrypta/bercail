@@ -5,8 +5,7 @@
 // same terminal. restore types the resume line into each desk a reboot left
 // at a bare shell, or with --dry-run lists what it would do. model asks a live
 // Pi desk to switch model through the bercail-desk extension, a request file it
-// takes when it is idle, never a chat message; a busy desk switches when its
-// run ends. prompt and answer read
+// takes when idle or paused on quota, never a chat message. prompt and answer read
 // and answer the confirm a desk's guard waits on, through a file its guard
 // reads, never by typing into the desk. bin/bercail passes the words after --;
 // the other desk verbs are bash's.
@@ -18,6 +17,7 @@ import type { Schema } from "effect";
 import { Clock, Console, Effect, FileSystem, Option, Random } from "effect";
 import { Argument, Command } from "effect/cli";
 import { makeDirectory, readText, remove, rename, writeText } from "../files.ts";
+import { isPi } from "../dispatch/owner.ts";
 import { at } from "../json.ts";
 import { Env, Paths, Proc, Processes, Which } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
@@ -77,9 +77,7 @@ const removeFile = (path: string) =>
 
 const fileText = (path: string) => readText(path).pipe(Effect.orElseSucceed(() => ""));
 
-// _desk_live: DESK's address and the pid of its running Pi desk agent, or dies.
-// WHAT finishes "only a desk ..." in the error.
-const live = (desk: string, what: string) =>
+const lookupTerminal = (desk: string) =>
   Effect.gen(function* () {
     const hc = (yield* variable("HC_BIN")) || "hc";
     const env = yield* (yield* Env).vars;
@@ -87,13 +85,78 @@ const live = (desk: string, what: string) =>
     if (got._tag === "None" || got.value.exitCode !== 0) {
       return yield* die(`no live terminal ${desk} (hc ls lists them)`);
     }
-    const terminal = yield* parsed(got.value.stdout);
-    if (at(terminal, "state") !== "live" || at(at(terminal, "labels"), "bercail.role") !== "agent") {
-      return yield* die(`${desk} is not a live desk; only a desk (label bercail.role=agent) ${what}`);
+    return yield* parsed(got.value.stdout);
+  });
+
+// hc runs the scratch wrapper, not Pi. Verify its child against the sibling's
+// own session record, not just labels anyone can set on a terminal.
+const siblingModel = (terminal: unknown, state: string, address: string, role: string) =>
+  Effect.gen(function* () {
+    const entry = yield* parsed(yield* fileText(`${state}/desk-siblings/${address}.json`));
+    const pid = at(entry, "pid");
+    const session = at(entry, "session");
+    const ticks = at(entry, "start_ticks");
+    const parent = at(terminal, "parent");
+    const wrapper = at(terminal, "pid");
+    if (
+      at(entry, "address") !== address ||
+      at(entry, "role") !== role ||
+      typeof pid !== "number" ||
+      !Number.isSafeInteger(pid) ||
+      pid <= 0 ||
+      typeof session !== "string" ||
+      !session ||
+      !ticks ||
+      typeof parent !== "string" ||
+      !ADDRESS.test(parent) ||
+      typeof wrapper !== "number" ||
+      wrapper <= 0 ||
+      (yield* startTicks(String(pid))) !== ticks ||
+      (yield* (yield* Processes).parent(pid).pipe(Effect.orElseSucceed(() => undefined))) !== wrapper
+    ) {
+      return undefined;
     }
+    // npm Pi runs as node. Its process title alone cannot identify the program.
+    if (!(yield* isPi(pid).pipe(Effect.orElseSucceed(() => false)))) {
+      return yield* die(`${address}: sibling switches require a native Pi executable on Linux; nothing asked`);
+    }
+    const lead = yield* lookupTerminal(parent);
+    const labels = at(terminal, "labels");
+    const owner = at(lead, "labels");
+    if (
+      at(lead, "address") !== parent ||
+      at(lead, "state") !== "live" ||
+      at(owner, "bercail.role") !== "agent" ||
+      !at(owner, "bercail.space") ||
+      at(owner, "bercail.space") !== at(labels, "bercail.space") ||
+      at(owner, "bercail.issue") !== at(labels, "bercail.issue")
+    ) {
+      return undefined;
+    }
+    return { address, pid, state, entry, binding: { session, start_ticks: ticks, role } };
+  });
+
+const live = (desk: string, action: "model" | "guard") =>
+  Effect.gen(function* () {
+    const terminal = yield* lookupTerminal(desk);
     const address = raw(at(terminal, "address"));
     const paths = yield* Paths;
     const state = paths.bstackState ?? paths.state;
+    const role = at(at(terminal, "labels"), "bercail.role");
+    const runningTerminal = at(terminal, "state") === "live" && ADDRESS.test(address);
+    if (runningTerminal && action === "model" && typeof role === "string") {
+      const sibling = /^bstack-(?:builder(?:-gpt|-fable)?|judge(?:-fable|-sol|-claude)?)$/.test(role)
+        ? role.split("-")[1]
+        : undefined;
+      if (sibling) {
+        const target = yield* siblingModel(terminal, state, address, sibling);
+        return target ?? (yield* die(`cannot verify ${desk} as a running Pi ${sibling} of its desk; nothing asked`));
+      }
+    }
+    if (!runningTerminal || role !== "agent") {
+      const what = action === "model" ? "switches model" : "has a guard prompt";
+      return yield* die(`${desk} is not a live desk; only a desk (label bercail.role=agent) ${what}`);
+    }
     const record = `${state}/desk-sessions/${address}.json`;
     const entry = yield* parsed(yield* fileText(record));
     const pid = at(entry, "harness") === "pi" ? at(entry, "pid") : undefined;
@@ -104,7 +167,13 @@ const live = (desk: string, what: string) =>
     if (!running) {
       return yield* die(`${desk} has no running Pi desk agent (${record}); start it with bercail-desk-agent`);
     }
-    return { address, pid: Number(digits), state, entry };
+    const ticks = at(entry, "start_ticks");
+    const session = at(entry, "session");
+    if (action === "model" && ticks && (yield* startTicks(digits)) !== ticks) {
+      return yield* die(`${desk} has a stale Pi record; nothing asked`);
+    }
+    const binding = ticks ? { start_ticks: ticks, session } : {};
+    return { address, pid: Number(digits), state, entry, binding };
   });
 
 // _desk_model_check: dies unless Pi lists MODEL's provider/id, with the lead's
@@ -160,7 +229,7 @@ const model = Command.make("model", { words: Argument.String("word").pipe(Argume
       return yield* die(`BERCAIL_DESK_MODEL_WAIT is whole seconds, not ${given}`);
     }
     const wait = Number(given);
-    const { address, pid, state } = yield* live(desk, "switches model");
+    const { address, pid, state, binding } = yield* live(desk, "model");
     yield* check(model);
     const dir = `${state}/desk-commands`;
     yield* makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(Effect.catch(() => die(`cannot create ${dir}`)));
@@ -174,7 +243,7 @@ const model = Command.make("model", { words: Argument.String("word").pipe(Argume
     // mktemp's private file beside the request, renamed into place whole.
     const suffix = (yield* Random.nextIntBetween(0, 36 ** 6, { halfOpen: true })).toString(36).padStart(6, "0");
     const request = `${dir}/.${address}.json.${suffix}`;
-    const body = `${JSON.stringify({ id, pid, model }, null, 2)}\n`;
+    const body = `${JSON.stringify({ id, pid, model, ...binding }, null, 2)}\n`;
     yield* writeText(request, body, { mode: 0o600, flag: "wx" }).pipe(
       Effect.catch(() => die(`cannot write to ${dir}`)),
     );
@@ -191,14 +260,18 @@ const model = Command.make("model", { words: Argument.String("word").pipe(Argume
       }
     }
     if (answer === undefined) {
-      yield* Console.log(`${address} is busy: it switches to ${model} when its current run ends`);
+      yield* Console.log(`${address}: requested ${model}; switch unconfirmed`);
     } else if (at(answer, "status") === "switched") {
-      yield* Console.log(`${address} switched to ${raw(at(answer, "model"))} (was ${raw(at(answer, "from"))})`);
+      const stopped = at(answer, "stopped");
+      const suffix = stopped ? `; run stopped ${shown(raw(stopped))}` : "";
+      yield* Console.log(
+        `${address} switched to ${raw(at(answer, "model"))} (was ${raw(at(answer, "from"))})${suffix}`,
+      );
     } else {
       return yield* die(`${address} refused ${model}: ${raw(at(answer, "reason"))}`);
     }
   }),
-).pipe(Command.withDescription("Switch a live Pi desk's model: DESK PROVIDER/MODEL[:thinking]"));
+).pipe(Command.withDescription("Switch a Pi desk or native Linux Pi builder or judge: DESK PROVIDER/MODEL[:thinking]"));
 
 const ANSWER_USAGE =
   "usage: bercail desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]";
@@ -261,7 +334,7 @@ const prompt = Command.make("prompt", { words: Argument.String("word").pipe(Argu
     if (words.length !== 1 || desk === undefined) {
       return yield* die(ANSWER_USAGE);
     }
-    const { address, pid, state, entry } = yield* live(desk, "has a guard prompt");
+    const { address, pid, state, entry } = yield* live(desk, "guard");
     const pending = yield* pendingPrompt(state, address, pid);
     if (pending === undefined) {
       return yield* die(`${desk} has no guard prompt waiting`);
@@ -305,7 +378,7 @@ const answer = Command.make("answer", { words: Argument.String("word").pipe(Argu
       return yield* die("a no needs --reason: the desk shows it to its agent");
     }
     reason = shown(reason);
-    const { address, pid, state, entry } = yield* live(desk, "has a guard prompt");
+    const { address, pid, state, entry } = yield* live(desk, "guard");
     const pending = yield* pendingPrompt(state, address, pid);
     if (pending === undefined || raw(at(pending, "id")) !== id) {
       return yield* die(`the prompt you read is gone; bercail desk prompt ${desk} shows the one waiting now`);

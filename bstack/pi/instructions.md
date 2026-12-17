@@ -72,14 +72,14 @@ means one of these roles, started as a sibling terminal with `hc`:
 | autopilot | `bstack-autopilot` | Drives an open PR to green. Pushes the PR branch, never merges. |
 
 @gpt_only@
-GPT-only, at all stakes: the lead, `bstack-builder` and `bstack-autopilot` run on
-GPT-6.3 Astra. Use only `bstack-judge` on GPT-6.2 Sol for independent review.
-If Sol cannot run, or worked on the change, report review blocked. Never substitute
-Claude, another Astra session or your own approval.
+GPT-only, at all stakes: dispatch work to GPT-6.3 Astra (`bstack-builder`
+or `bstack-autopilot`) and independent review to GPT-6.2 Sol (`bstack-judge`).
+If Sol cannot run, worked on the change or did not perform the whole review,
+report review blocked. Never substitute another session or your own approval.
 
-Stay on your assigned model. Never switch off-role through Pi's picker, RPC or
-another command. Do not use `/bug`: Pi can send a conversation summary to the
-selected model without going through bercail's routing checks.
+This guides dispatch, not the person's choice of model. Keep their selection
+when continuing or resuming a session. Do not switch models on your own or
+use `/bug`: Pi can send a conversation summary to the selected model.
 @mixed@
 The lead trial, through 2027-01-08: some desks' leads run on GPT-6.3 Astra, to
 be compared with Opus leads. With unknown scope, a change to the policy file, or
