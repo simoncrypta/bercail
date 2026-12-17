@@ -647,7 +647,7 @@ JS
   [[ "$(git -C "$WORK" config --get core.symlinks || true)" != false ]] || fail "source repo's symlink policy changed"
 }
 
-@test "the shipped card and dir find the review worktree's stack; state includes the pass and the description's question" {
+@test "the shipped card and dir find the review worktree's stack; state includes the pass" {
   local card stack="$REVIEWS/stack-7" dir="$REVIEWS/stack-7/pr-7/$SHA7"
   reviewed_7
   card="$(cd "$BATS_TEST_TMPDIR/work/widgets.review-7" && "$BERCAIL" review-pr card)"
@@ -655,16 +655,6 @@ JS
   assert_has "$card" $'Description: thin\n  Missing: validation, risks' "the saved pass reached the card"
   assert_has "$(status_of "$stack" 7)" "ready: 3 decisions" "pass status in state"
   assert_eq "$dir" "$(cd "$BATS_TEST_TMPDIR/work/widgets.review-7" && "$BERCAIL" review-pr dir)" "dir"
-
-  # State reads the saved review.json without a new pass.
-  cp "$dir/review.json" "$LOG/review.saved"
-  jq '.description = {grade: "contradicts", missing: ["validation"], template: "partial",
-      contradictions: [{claim: "Retries now back off.", detail: "retry sleeps 0 seconds between tries.",
-        evidence: [{file: "retry.sh", line: 1, side: "new"}]}],
-      questions: [{text: "The body says retries back off; retry.sh sleeps 0. Which is meant?"}]}' \
-    "$LOG/review.saved" >"$dir/review.json"
-  "$BERCAIL" review-pr state --stack "$stack" | jq -e '.prs[0].questions | any(.text | startswith("The body says retries back off"))' >/dev/null \
-    || fail "the description's question goes to the author drafts"
 }
 
 @test "a PR's description is graded against the template at its base, not its head" {
@@ -1024,11 +1014,9 @@ publish_sol() {
   jq '.status = "blocked"' "$LOG/ready-run.json" >"$dir/run.json"
   "$BERCAIL" review-pr summarize --stack "$stack"
   assert_eq "$before" "$(grep -c 'Stack summary mode' "$LOG/pi.runs")" "summary waits for every card"
-  assert_eq waiting "$("$BERCAIL" review-pr state --stack "$stack" | jq -r .summary.status)" "old summary hidden while a card is not ready"
   cp "$LOG/ready-run.json" "$dir/run.json"
   jq '.decisions[0].statement = "A new decision at the same SHA"' "$dir/review.json" >"$LOG/new-card.json"
   cp "$LOG/new-card.json" "$dir/review.json"
-  assert_eq waiting "$("$BERCAIL" review-pr state --stack "$stack" | jq -r .summary.status)" "a changed card invalidates the old summary"
   FAKE_PI=noblock "$BERCAIL" review-pr summarize --stack "$stack" && fail "invalid stack summary accepted"
   assert_eq failed "$("$BERCAIL" review-pr state --stack "$stack" | jq -r .summary.status)" "summary failure is visible"
   "$BERCAIL" review-pr summarize --stack "$stack"
@@ -1051,7 +1039,6 @@ publish_sol() {
   )
   grep -q ' review-pr run ' "$LOG/ui-spawns" && fail "ui implicitly reran a ready card"
   cmp -s "$LOG/foreign-card.json" "$dir/review.json" || fail "ui changed a ready card"
-  assert_eq 'Re-review for code-based intent.' "$("$BERCAIL" review-pr state --stack "$stack" | jq -r '.prs[0].intent')" "legacy context is not labeled inferred intent"
 
   cp "$LOG/desk.json" "$LOG/desk.saved.json"
   jq '.status.state = "working" | .labels["bercail.review.session"] = "other-session"' "$LOG/desk.saved.json" >"$LOG/desk.json"

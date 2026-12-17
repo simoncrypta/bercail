@@ -343,7 +343,7 @@ main() {
       ;;
     review-pr)
       case "${1:-}" in
-        dir | card) compiled review-pr "$1" -- "${@:2}" ;;
+        dir | card | state) compiled review-pr "$1" -- "${@:2}" ;;
         *)
           load_libs
           # shellcheck source=/dev/null

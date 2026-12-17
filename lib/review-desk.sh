@@ -187,22 +187,6 @@ _review_summary_input() {
   rm -f "$rows"
 }
 
-_review_summary_state() {
-  local input="$1" fingerprint
-  if ! _review_summary_input "$input"; then
-    printf '%s\n' '{"status":"waiting","reason":"Stack summary follows when every card is ready."}'
-    return
-  fi
-  fingerprint="$(git hash-object --no-filters "$input")"
-  if _review_locked "$R_STACK/summary"; then
-    printf '%s\n' '{"status":"running"}'
-  elif jq -e --arg f "$fingerprint" '.fingerprint == $f' "$R_STACK/stack-summary.json" >/dev/null 2>&1; then
-    cat "$R_STACK/stack-summary.json"
-  else
-    printf '%s\n' '{"status":"waiting","reason":"Waiting for the desk to summarize the ready stack."}'
-  fi
-}
-
 # True when every card is ready and no ready summary has this input. Writes the
 # input to FILE.
 _review_summary_due() {

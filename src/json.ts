@@ -83,9 +83,15 @@ const scalar = (value: unknown): string =>
     : typeof value === "string"
       ? JSON.stringify(value).replaceAll("\u007f", String.raw`\u007f`)
       : (JSON.stringify(value) ?? "null");
+// A jq-written file can distinguish 1.0 from 1. A symbol survives a row's
+// object spread but cannot collide with a JSON key or appear in the output.
+const numbers = Symbol("saved numbers");
+type WithNumbers = { [numbers]?: Map<string, string> };
+export const literalAt = (obj: object, key: string) => (obj as WithNumbers)[numbers]?.get(key);
+
 // jq -c's text of VALUE. One loop over a stack of what is left to write, so a
 // value nested deeper than the call stack holds is written whole, as jq writes it.
-export const compact = (value: unknown): string => {
+export const compact = (value: unknown, sortKeys = false): string => {
   const out: Array<string> = [];
   // Last first: text to write as it is, or a value in a box.
   const todo: Array<string | { readonly value: unknown }> = [{ value }];
@@ -97,12 +103,15 @@ export const compact = (value: unknown): string => {
       const array = Array.isArray(next.value);
       const entries: ReadonlyArray<readonly [string | undefined, unknown]> = Array.isArray(next.value)
         ? next.value.map((item: unknown) => [undefined, item] as const)
-        : Object.entries(next.value);
+        : sortKeys
+          ? Object.entries(next.value).sort(([a], [b]) => byBytes(a, b))
+          : Object.entries(next.value);
       out.push(array ? "[" : "{");
       todo.push(array ? "]" : "}");
       for (let i = entries.length - 1; i >= 0; i--) {
         const [key, item] = entries[i] ?? [];
-        todo.push({ value: item }, `${i > 0 ? "," : ""}${key === undefined ? "" : `${scalar(key)}:`}`);
+        const literal = typeof item === "number" ? literalAt(next.value, key ?? String(i)) : undefined;
+        todo.push(literal ?? { value: item }, `${i > 0 ? "," : ""}${key === undefined ? "" : `${scalar(key)}:`}`);
       }
     } else {
       out.push(scalar(next.value));
@@ -208,6 +217,16 @@ const parsed = (
 // One value: a stream of several, which jq would take one at a time, is none.
 // jq skips one BOM at the start of its input.
 export const jsonOf = (text: string): Effect.Effect<Schema.Json | undefined> => Effect.sync(() => parsed(text));
+
+// For files already serialized by jq that must round-trip through compact.
+export const savedJson = (text: string) =>
+  Effect.sync(() =>
+    parsed(text, (holder: WithNumbers, key, item, source) => {
+      if (typeof item === "number" && source !== undefined && source !== String(item)) {
+        (holder[numbers] ??= new Map()).set(key, source);
+      }
+    }),
+  );
 
 // A whole number as written: no fraction, exponent or -0.
 const WHOLE = /^(?:0|-?[1-9]\d*)$/;

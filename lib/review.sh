@@ -549,22 +549,6 @@ _review_stack_get() {
   jq -r "$1" "$R_STACK/stack.json"
 }
 
-# One line about a PR's pass: running, else from run.json, else waiting.
-_review_status() {
-  local dir="$1" thin="$2"
-  if _review_locked "$dir/pass"; then
-    printf 'running'
-  elif [[ -L "$dir/pass.lock" && ! -f "$dir/run.json" ]]; then
-    printf 'failed: the pass stopped before it finished; bercail review-pr run'
-  elif [[ -f "$dir/run.json" ]]; then
-    jq -r 'if .status == "ready" then "ready: \(.summary)" else "\(.status): \(.reason // .summary // "")" end' "$dir/run.json"
-  elif [[ "$thin" != "[]" ]]; then
-    printf 'waiting: thin (%s); bercail review-pr run' "$(jq -r 'join(", ")' <<<"$thin")"
-  else
-    printf 'waiting: bercail review-pr run'
-  fi
-}
-
 _review_ci_counts() {
   jq -c 'reduce .[]? as $c ({}; .[$c.bucket // "pending"] += 1)' "$1" 2>/dev/null || printf '{}'
 }
@@ -1155,69 +1139,16 @@ review_run() {
   review_run_waiting
 }
 
-# --- rows, ui -------------------------------------------------------------------
+# --- ui -------------------------------------------------------------------------
 
 # Questions for the author, in seeding order: each decision's (anchored at its
 # first evidence), each unmet promise's, the description's, then the whole-PR ones.
 REVIEW_JQ_DEFS='
-def loc: if . == null or .file == null then ""
-  else .file + (if .line then ":\(.line)" + (if (.end_line // .line) != .line then "-\(.end_line)" else "" end) else "" end) end;
 def questions: [ (.decisions // [] | .[] | select(.question) | {text: .question, at: ((.evidence // [])[0])}),
   (.unmet_intent // [] | .[] | select(.question) | {text: .question, at: null}),
   (.description.questions // [] | .[] | {text: .text, at: null}),
   (.questions // [] | .[] | {text: (if type == "object" then .text else . end), at: null}) | select(.text) ];
 '
-
-# A file's JSON, or $2 when it is missing or not JSON.
-_review_json() {
-  jq -c . "$1" 2>/dev/null || printf '%s' "$2"
-}
-
-# Everything the Stack tab mod (bercail-review) shows, as one JSON document. It
-# only reads the run dir: stack.json, stack.md, and per PR run.json, review.json
-# and ci.json, with the pass status the card prints.
-review_state() {
-  _review_load "$@"
-  local pr n sha thin dir status i=0 tmp
-  tmp="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf $(printf '%q' "$tmp")" EXIT
-  # Files, not arguments: a stack's cards outgrow one argv string.
-  if [[ "$(jq '.prs | length' "$R_STACK/stack.json")" -gt 1 && -f "$R_STACK/stack.md" ]]; then
-    cp "$R_STACK/stack.md" "$tmp/header"
-  else
-    : >"$tmp/header"
-  fi
-  while IFS= read -r pr; do
-    n="$(jq -r '.number' <<<"$pr")"
-    sha="$(jq -r '.head_sha' <<<"$pr")"
-    thin="$(jq -c '.thin // []' <<<"$pr")"
-    dir="$R_STACK/pr-$n/$sha"
-    status="$(_review_status "$dir" "$thin")"
-    _review_json "$dir/review.json" null >"$tmp/review"
-    _review_json "$dir/ci.json" '[]' >"$tmp/ci"
-    i=$((i + 1))
-    jq -n --argjson p "$pr" --arg dir "$dir" --arg status "$status" \
-      --slurpfile review "$tmp/review" --slurpfile ci "$tmp/ci" \
-      "$REVIEW_JQ_DEFS"'
-      $review[0] as $review
-      | $p + {dir: $dir, status: $status, pass: ($status | split(":")[0]),
-        intent: (if $review.intent_analysis != null then $review.why
-          elif $review != null then "Re-review for code-based intent."
-          else "Awaiting code-based intent inference." end),
-        review: $review, ci: ($ci[0] // []),
-        questions: (if $review == null then [] else [$review | questions[] | {text, at: (.at | loc | select(. != "") // null)}] end)}' \
-      >"$tmp/pr-$(printf '%04d' "$i")"
-  done < <(jq -c '.prs[]' "$R_STACK/stack.json")
-  _review_summary_state "$tmp/summary-input.json" >"$tmp/summary.json"
-  jq -n --slurpfile s "$R_STACK/stack.json" --slurpfile prs <(cat "$tmp"/pr-* 2>/dev/null) --arg stack "$R_STACK" \
-    --slurpfile summary "$tmp/summary.json" \
-    --rawfile header "$tmp/header" '
-    $s[0] as $s | {schema: "bercail.review-ui/v1", stack: $stack,
-      repo: "\($s.owner)/\($s.repo)",
-      root: $s.root, current: $s.current, source: $s.source,
-      header: (if $header == "" then null else $header end), prs: $prs, summary: $summary[0]}'
-}
 
 # The Stack tab mod, when Herdr has it.
 _review_has_mod() {
@@ -1624,7 +1555,6 @@ cmd_review_pr() {
     ""|help|-h|--help) review_usage ;;
     run) shift; review_run "$@" ;;
     ui) shift; review_ui "$@" ;;
-    state) shift; review_state "$@" ;;
     summarize) shift; review_summarize "$@" ;;
     select) shift; review_select "$@" ;;
     checkout) shift; review_checkout "$@" ;;

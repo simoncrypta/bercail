@@ -1,11 +1,11 @@
 import { Effect, FileSystem, Schema } from "effect";
 import { readText } from "./files.ts";
-import { jsonOf, nullable } from "./json.ts";
+import { at as field, literalAt, nullable, savedJson } from "./json.ts";
 import { Processes } from "./platform/capabilities.ts";
 import { isFile } from "./repo.ts";
 
-// Older passes have no intent analysis or description. Like state and open,
-// accept whole-PR questions as either plain strings or objects with text.
+// Older passes have no intent analysis or description. Like open, accept
+// whole-PR questions as either plain strings or objects with text.
 const text = nullable(Schema.String);
 export const ReviewPr = Schema.Struct({
   number: Schema.Int,
@@ -18,14 +18,15 @@ export const ReviewPr = Schema.Struct({
   draft: nullable(Schema.Boolean),
   thin: nullable(Schema.Array(Schema.String)),
 });
-const Evidence = Schema.Struct({
+export const Evidence = Schema.Struct({
   file: Schema.String,
   line: nullable(Schema.Int),
   end_line: nullable(Schema.Int),
+  side: Schema.optional(Schema.Unknown),
 });
 const evidence = Schema.Array(Evidence);
 const Question = Schema.Struct({ text: Schema.String });
-const Review = Schema.Struct({
+export const Review = Schema.Struct({
   why: text,
   why_source: text,
   intent_analysis: nullable(
@@ -64,38 +65,49 @@ const Review = Schema.Struct({
 const Checks = Schema.Array(Schema.Struct({ name: text, bucket: text, workflow: text, link: text }));
 const Pass = Schema.Struct({ status: Schema.String, reason: text, summary: text });
 
-const saved = <A>(file: string, schema: Schema.Decoder<A>) =>
+// Narrow in place: the Stack tab and the summary hash need fields the CLI
+// doesn't display, including fields added by newer versions of the writer.
+export const saved = <S extends Schema.Constraint>(file: string, schema: S) =>
   Effect.gen(function* () {
     if (!(yield* isFile(file))) {
       return undefined;
     }
-    return yield* readText(file).pipe(
-      Effect.flatMap(jsonOf),
-      Effect.flatMap(Schema.decodeUnknownEffect(schema)),
+    const value = yield* readText(file).pipe(
+      Effect.flatMap(savedJson),
       Effect.orElseSucceed(() => undefined),
     );
+    return Schema.is(schema)(value) ? value : undefined;
   });
 
-const passStatus = (dir: string, thin: ReadonlyArray<string>) =>
+export const reviewLock = (path: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const pid = yield* fs.readLink(`${dir}/pass.lock`).pipe(Effect.orElseSucceed(() => undefined));
-    if (
-      pid &&
-      /^\d+$/.test(pid) &&
-      (yield* (yield* Processes).alive(Number(pid)).pipe(Effect.orElseSucceed(() => false)))
-    ) {
-      return "running";
+    const pid = yield* fs.readLink(path).pipe(Effect.orElseSucceed(() => undefined));
+    if (pid === undefined) {
+      return undefined;
     }
+    return /^\d+$/.test(pid) && (yield* (yield* Processes).alive(Number(pid)).pipe(Effect.orElseSucceed(() => false)))
+      ? "live"
+      : "dead";
+  });
+
+export const passStatus = (dir: string, thin: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const lock = yield* reviewLock(`${dir}/pass.lock`);
     const run = yield* saved(`${dir}/run.json`, Pass);
+    const ready = run?.status === "ready";
+    if (lock === "live") {
+      return { status: "running", ready };
+    }
     if (run) {
-      const detail = run.status === "ready" ? (run.summary ?? null) : (run.reason ?? run.summary ?? "");
-      return `${run.status}: ${detail}`.replace(/\n+$/, "");
+      const detail = ready ? (run.summary ?? null) : (run.reason ?? run.summary ?? "");
+      return { status: `${run.status}: ${detail}`.replace(/\n+$/, ""), ready };
     }
-    if (pid !== undefined) {
-      return "failed: the pass stopped before it finished; bercail review-pr run";
+    if (lock === "dead") {
+      return { status: "failed: the pass stopped before it finished; bercail review-pr run", ready };
     }
-    return thin.length ? `waiting: thin (${thin.join(", ")}); bercail review-pr run` : "waiting: bercail review-pr run";
+    const why = thin.length ? `thin (${thin.join(", ")}); ` : "";
+    return { status: `waiting: ${why}bercail review-pr run`, ready };
   });
 
 const location = (at?: typeof Evidence.Type) => {
@@ -105,7 +117,34 @@ const location = (at?: typeof Evidence.Type) => {
   if (!at.line) {
     return at.file;
   }
-  return `${at.file}:${at.line}${at.end_line && at.end_line !== at.line ? `-${at.end_line}` : ""}`;
+  const line = literalAt(at, "line") ?? at.line;
+  const end = at.end_line && at.end_line !== at.line ? `-${literalAt(at, "end_line") ?? at.end_line}` : "";
+  return `${at.file}:${line}${end}`;
+};
+
+const list = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
+
+// tuicr seeds drafts in this order, even from older, incomplete cards.
+export const questions = (r: unknown) => {
+  const out: Array<{ text: string; at: string | null }> = [];
+  const ask = (text: unknown, anchor?: unknown) => {
+    if (typeof text === "string") {
+      out.push({ text, at: Schema.is(Evidence)(anchor) ? location(anchor) || null : null });
+    }
+  };
+  for (const d of list(field(r, "decisions"))) {
+    ask(field(d, "question"), list(field(d, "evidence"))[0]);
+  }
+  for (const u of list(field(r, "unmet_intent"))) {
+    ask(field(u, "question"));
+  }
+  for (const q of list(field(field(r, "description"), "questions"))) {
+    ask(field(q, "text"));
+  }
+  for (const q of list(field(r, "questions"))) {
+    ask(typeof q === "string" ? q : field(q, "text"));
+  }
+  return out;
 };
 
 const decisions = (r: typeof Review.Type) => {
@@ -126,13 +165,6 @@ const decisions = (r: typeof Review.Type) => {
       lines.push(`  ${c.alignment} · ${c.source}: ${c.detail}`);
     }
   }
-  // The same seeding order as tuicr: decisions, unmet intent, description, PR.
-  const questions: Array<string> = [];
-  const ask = (q: string | null | undefined, at?: string) => {
-    if (typeof q === "string") {
-      questions.push(`  ${questions.length + 1}. ${at ?? "(whole PR)"}  ${q}`);
-    }
-  };
   const undocumented = r.decisions.filter((d) => typeof d.stated !== "string").length;
   lines.push("", `Decisions (${r.decisions.length}, ${undocumented} undocumented)`);
   for (const [i, d] of r.decisions.entries()) {
@@ -144,13 +176,11 @@ const decisions = (r: typeof Review.Type) => {
     if (typeof d.alternative === "string") {
       lines.push(`     over: ${d.alternative}`);
     }
-    ask(d.question, d.evidence?.[0] && at);
   }
   if (r.unmet_intent?.length) {
     lines.push("", "Intent with no change");
     for (const u of r.unmet_intent) {
       lines.push(`  - ${u.promise}${typeof u.source === "string" ? `  [${u.source}]` : ""}`);
-      ask(u.question);
     }
   }
   const desc = r.description;
@@ -163,14 +193,9 @@ const decisions = (r: typeof Review.Type) => {
       const at = location(c.evidence?.[0]);
       lines.push(`  Contradicts the diff: ${c.claim}${at ? `  [${at}]` : ""}`, `     ${c.detail}`);
     }
-    for (const q of desc.questions ?? []) {
-      ask(q.text);
-    }
   }
-  for (const q of r.questions ?? []) {
-    ask(typeof q === "string" ? q : q.text);
-  }
-  return questions.length ? lines.concat("", "Questions for the author", questions) : lines;
+  const drafts = questions(r).map((q, i) => `  ${i + 1}. ${q.at ?? "(whole PR)"}  ${q.text}`);
+  return drafts.length ? lines.concat("", "Questions for the author", drafts) : lines;
 };
 
 const order = ["fail", "pending", "cancel", "pass", "skipping"];
@@ -211,7 +236,7 @@ export const reviewCard = (pr: typeof ReviewPr.Type, dir: string) =>
     if (thin.length) {
       lines.push(`thin: ${thin.join(", ")}`);
     }
-    const body = review ? decisions(review) : [`Decisions pass: ${yield* passStatus(dir, thin)}`];
+    const body = review ? decisions(review) : [`Decisions pass: ${(yield* passStatus(dir, thin)).status}`];
     return [
       ...lines,
       "",
