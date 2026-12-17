@@ -586,7 +586,7 @@ _review_busy() {
 }
 
 review_start() {
-  local url="" branch="" run=1 arg host owner repo n slug t0 tmp order via trunk
+  local url="" branch="" run=1 arg host owner repo n slug t0 tmp order trunk
   local source="" root sha base main sibling space="" gather dir thin desk_ready=0
   local -a numbers=() jobs=() fetch_args=() to_spawn=()
   declare -A spawned=()
@@ -656,7 +656,6 @@ review_start() {
   order="$(<"$tmp/order.json")"
   jq -e --argjson n "$n" '.numbers | index($n) != null' <<<"$order" >/dev/null \
     || die "stack discovery did not include PR #$n"
-  via="$(jq -r '.via' <<<"$order")"
   trunk="$(jq -r '.trunk' <<<"$order")"
   while IFS= read -r arg; do
     [[ -n "$arg" ]] && numbers+=("$arg")
@@ -733,23 +732,15 @@ review_start() {
   done
   _review_wait_all "${jobs[@]}" || die "could not diff or snapshot a PR in the stack"
 
-  run_compiled review-pr prepare -- "$tmp" "$REVIEW_LOCKISH" "${numbers[@]}" >"$tmp/prs.json" \
-    || die "could not prepare the review notes; check the gathered PR data and retry"
+  run_compiled review-pr prepare -- "$tmp" "$REVIEW_LOCKISH" "$host" "$owner" "$repo" "$R_BACKEND" "$sibling" "$main" \
+    || die "could not prepare the review notes for stack #$root; check the gathered PR data and retry"
   for num in "${numbers[@]}"; do
     prdir="$R_STACK/pr-$num/${heads[$num]}"
     _review_write "$prdir/diff.patch" <"$tmp/diff-$num"
     _review_write "$prdir/intent.md" <"$tmp/intent-$num.md"
   done
 
-  jq --arg host "$host" --arg owner "$owner" --arg repo "$repo" --arg via "$via" --arg trunk "$trunk" --arg git "$R_BACKEND" \
-    --arg wt "$sibling" --arg main "$main" --argjson root "$root" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{schema: "bercail.stack/v1", host: $host, owner: $owner, repo: $repo, git: $git, via: $via, trunk: $trunk,
-      root: $root, current: $root, worktree: $wt, source: $main, space: null, gathered_at: $at,
-      prs: .}' "$tmp/prs.json" >"$tmp/stack.json"
-  run_compiled review-pr stack-md -- "$tmp" >"$tmp/stack.md" \
-    || die "could not render stack.md for PR #$root; check the gathered PR data and retry"
-
-  sha="$(jq -r --argjson n "$root" '.prs[] | select(.number == $n) | .head_sha' "$tmp/stack.json")"
+  sha="${heads[$root]}"
   _review_ensure_worktree "$main" "$sibling" "$sha" >&2 \
     || die "could not put the review worktree $sibling at $sha"
   _review_write_marker "$sibling" "$R_STACK"

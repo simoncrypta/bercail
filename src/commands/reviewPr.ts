@@ -5,6 +5,7 @@ import { Argument, Command } from "effect/cli";
 import { readText, realPath, writeText } from "../files.ts";
 import { gitOut } from "../git.ts";
 import { compact } from "../json.ts";
+import { isoNow } from "../notify/inbox.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, saved, tuicrDrafts } from "../reviewCard.ts";
@@ -65,20 +66,37 @@ const seedInput = Command.make("seed-input", { dir: Argument.String("dir") }, ({
   }).pipe(Effect.mapError(() => new Failed())),
 );
 
-// Write only inside the gather's scratch directory. Bash publishes the notes
-// after every PR in the batch has been prepared.
+const Order = Schema.Struct({
+  via: Schema.NonEmptyString,
+  trunk: Schema.NonEmptyString,
+  numbers: Schema.NonEmptyArray(Schema.Int.check(Schema.isGreaterThan(0))),
+});
+
+// Only write in gather scratch. Bash publishes after the entire stack succeeds.
 const prepare = Command.make(
   "prepare",
   {
     dir: Argument.String("dir"),
     pattern: Argument.String("lockish"),
-    prs: Argument.Int("pr").pipe(Argument.variadic()),
+    host: Argument.String("host"),
+    owner: Argument.String("owner"),
+    repo: Argument.String("repo"),
+    git: Argument.String("git"),
+    worktree: Argument.String("worktree"),
+    source: Argument.String("source"),
   },
-  ({ dir, pattern, prs }) =>
+  ({ dir, pattern, host, owner, repo, git, worktree, source }) =>
     Effect.gen(function* () {
+      const order = yield* saved(`${dir}/order.json`, Order);
+      if (!order || !host || !owner || !repo || !git || !worktree || !source) {
+        return yield* new Failed();
+      }
+      const { via, trunk, numbers } = order;
+      const root = numbers[0];
       const lockish = yield* Effect.try(() => new RegExp(pattern));
-      const rows = [];
-      for (const n of prs) {
+      const save = (name: string, text: string) => writeText(`${dir}/${name}`, text, { mode: 0o600, flag: "wx" });
+      const prs = [];
+      for (const n of numbers) {
         const pr = yield* saved(`${dir}/pr-${n}.json`, GatheredPr);
         const base = (yield* readText(`${dir}/base-${n}`)).replace(/\n+$/, "");
         if (pr?.number !== n || !runName(pr.headRefOid) || !base || /\s/.test(base)) {
@@ -86,22 +104,28 @@ const prepare = Command.make(
         }
         const row = stackRow(pr, base);
         const md = yield* intentMarkdown(dir, pr, row, lockish);
-        yield* writeText(`${dir}/intent-${n}.md`, md, { mode: 0o600, flag: "wx" });
-        rows.push(row);
+        yield* save(`intent-${n}.md`, md);
+        prs.push(row);
       }
-      yield* writeResult(rows);
+      const stack = {
+        schema: "bercail.stack/v1",
+        host,
+        owner,
+        repo,
+        git,
+        via,
+        trunk,
+        root,
+        current: root,
+        worktree,
+        source,
+        space: null,
+        gathered_at: yield* isoNow,
+        prs,
+      };
+      yield* save("stack.json", `${JSON.stringify(stack, null, 2)}\n`);
+      yield* save("stack.md", stackMarkdown(stack));
     }).pipe(Effect.mapError(() => new Failed())),
-);
-
-const stackMd = Command.make("stack-md", { stack: Argument.String("stack") }, ({ stack }) =>
-  Effect.gen(function* () {
-    const data = yield* savedStack(`${stack}/stack.json`);
-    const markdown = data && stackMarkdown(data);
-    if (!markdown) {
-      return yield* new Failed();
-    }
-    yield* write(Buffer.from(markdown));
-  }).pipe(Effect.mapError(() => new Failed())),
 );
 
 const summaryInput = Command.make("summary-input", { stack: Argument.String("stack") }, ({ stack }) =>
@@ -207,7 +231,6 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("card"),
     read("state"),
     prepare,
-    stackMd,
     seedInput,
     summaryInput,
     result,

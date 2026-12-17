@@ -487,7 +487,6 @@ JS
   for f in intent.md diff.patch ci.json pr.json; do [[ -s "$dir/$f" ]] || fail "missing $dir/$f"; done
   [[ -s "$REVIEWS/stack-8/stack.json" ]] || fail "missing stack.json"
   local sib="$BATS_TEST_TMPDIR/work/widgets.review-8"
-  assert_eq "widgets.review-8 8 8" "$(jq -r '"\(.worktree | split("/")[-1]) \(.root) \(.current)"' "$REVIEWS/stack-8/stack.json")" "stack.json"
   assert_eq "$sib" "$(jq -r .worktree "$REVIEWS/stack-8/stack.json")" "sibling of the source checkout"
   assert_eq "$SHA8" "$(git -C "$sib" rev-parse HEAD)" "worktree at the PR head"
   git -C "$sib" symbolic-ref -q HEAD >/dev/null && fail "the review worktree must be detached"
@@ -1230,6 +1229,34 @@ cross_repo_prs() {
   jq '.isCrossRepository = false' "$FIX/pr-71.json" >"$FIX/pr-71.json.new" && mv "$FIX/pr-71.json.new" "$FIX/pr-71.json"
   jq '.isCrossRepository = true' "$FIX/pr-72.json" >"$FIX/pr-72.json.new" && mv "$FIX/pr-72.json.new" "$FIX/pr-72.json"
   jq '.isCrossRepository = false' "$FIX/pr-73.json" >"$FIX/pr-73.json.new" && mv "$FIX/pr-73.json.new" "$FIX/pr-73.json"
+}
+
+@test "a failed stack.md write leaves the previous stack, notes and diff in place" {
+  stack_source
+  three_prs
+  cd "$WORK"
+  local url=https://github.com/acme/widgets/pull/22 first="$stack/pr-21/$sha21"
+  "$BERCAIL" review-pr "$url" --no-run >/dev/null
+  cp "$stack/stack.json" "$LOG/before.json"
+  cp "$stack/stack.md" "$LOG/before.md"
+  printf 'saved notes\n' >"$first/intent.md"
+  printf 'saved diff\n' >"$first/diff.patch"
+
+  # Block the last scratch write, after all three notes have been prepared.
+  mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
+  cat >"$FAKE_BIN/node" <<'SH'
+#!/usr/bin/env bash
+if [[ $2 == review-pr && $3 == prepare ]]; then mkdir "$5/stack.md"; fi
+exec "${0%/*}/real-node" "$@"
+SH
+  chmod +x "$FAKE_BIN/node"
+  run "$BERCAIL" review-pr "$url" --no-run
+  assert_eq 1 "$status" 'gather refused'
+  assert_eq 'saved notes' "$(<"$first/intent.md")" 'previous notes'
+  assert_eq 'saved diff' "$(<"$first/diff.patch")" 'previous diff'
+  cmp "$LOG/before.md" "$stack/stack.md"
+  cmp "$LOG/before.json" "$stack/stack.json"
+  [[ ! -L "$stack/context.lock" ]] || fail 'gather kept its lock'
 }
 
 @test "a middle PR gathers its 3-PR stack root to tip, diffs each PR against its parent, and a dirty worktree refuses a regather" {

@@ -433,7 +433,9 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
     });
 
   describe("prepare", () => {
-    const prepare = (...numbers: string[]) => run(["prepare", dir, "^built/", ...numbers]);
+    const order = { via: "graphite", trunk: "release/v2", numbers: [7] };
+    const metadata = ["git.example", "acme", "widgets", "gh", "/review wt", "/source repo"];
+    const prepare = (args = metadata) => run(["prepare", dir, "^built/", ...args]);
     const trunk = "b".repeat(40);
     const gather = (n: number, input: object, base = trunk, issues: object[] = [], commits = "") => {
       save(`pr-${n}.json`, { number: n, headRefOid: sha, ...input });
@@ -441,10 +443,10 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       writeFileSync(join(dir, `issues-${n}.jsonl`), issues.map((issue) => JSON.stringify(issue) + "\n").join(""));
       writeFileSync(join(dir, `commits-${n}`), commits);
     };
-    const rows = (...numbers: string[]) => {
-      const { status, stdout, stderr } = prepare(...numbers);
-      expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
-      return JSON.parse(stdout);
+    const prepared = (...numbers: number[]) => {
+      save("order.json", { ...order, numbers });
+      expect(prepare()).toEqual(silent(0));
+      return JSON.parse(readFileSync(join(dir, "stack.json"), "utf8"));
     };
     const note = (n: number) => readFileSync(join(dir, `intent-${n}.md`), "utf8");
     const check = (cases: [input: object, linear: string[], thin: string[]][]) => {
@@ -453,11 +455,11 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
         gather(number, input);
         return { number, linear, thin };
       });
-      expect(rows(...expected.map(({ number }) => String(number)))).toMatchObject(expected);
+      expect(prepared(...expected.map(({ number }) => number)).prs).toMatchObject(expected);
       return expected.map(({ number }) => note(number));
     };
 
-    it("returns stack rows in argument order with pinned bases, flags and pending intent", () => {
+    it("writes a private stack in discovery order with pinned bases, flags and pending intent", () => {
       const second = "c".repeat(40);
       const last = "d".repeat(40);
       gather(7, {
@@ -488,11 +490,27 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
         thin: ["empty_body", "no_linked_issue"],
         intent,
       };
-      expect(rows("7", "3", "9")).toEqual([
-        { ...pr, draft: true, base_sha: trunk, linked: [12, 3, null, 12], linear: ["ENG-7"], intent },
-        sparse,
-        { ...sparse, number: 9, title: "Tests", draft: null, head_sha: last, base_sha: second },
-      ]);
+      expect(prepared(7, 3, 9)).toEqual({
+        schema: "bercail.stack/v1",
+        host: "git.example",
+        owner: "acme",
+        repo: "widgets",
+        git: "gh",
+        via: "graphite",
+        trunk: "release/v2",
+        root: 7,
+        current: 7,
+        worktree: "/review wt",
+        source: "/source repo",
+        space: null,
+        gathered_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
+        prs: [
+          { ...pr, draft: true, base_sha: trunk, linked: [12, 3, null, 12], linear: ["ENG-7"], intent },
+          sparse,
+          { ...sparse, number: 9, title: "Tests", draft: null, head_sha: last, base_sha: second },
+        ],
+      });
+      for (const file of ["stack.json", "stack.md"]) expect(statSync(join(dir, file)).mode & 0o777).toBe(0o600);
     });
 
     it("renders the draft with its flags, fetched issues, raw pinned commits and caller-marked files", () => {
@@ -517,7 +535,7 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       };
       const commits = `\ufeffcommit ${sha}\nretry\n\n  Keep the timeout.\n`;
       gather(7, input, trunk, issues, commits);
-      expect(rows("7")).toMatchObject([{ number: 7, linear: ["LEF-42"], thin: ["restates_title"] }]);
+      expect(prepared(7).prs).toMatchObject([{ number: 7, linear: ["LEF-42"], thin: ["restates_title"] }]);
       const md = note(7);
       expect(statSync(join(dir, "intent-7.md")).mode & 0o777).toBe(0o600);
       expect(md).toBe(`# PR #7: Retry flaky uploads
@@ -659,43 +677,28 @@ Retry
       gather(8, { title: "Later" });
       if (raw === undefined) rmSync(join(dir, file));
       else writeFileSync(join(dir, file), raw);
-      expect(prepare("7", "8")).toEqual(silent(1));
+      save("order.json", { ...order, numbers: [7, 8] });
+      expect(prepare()).toEqual(silent(1));
     });
 
-    it("refuses a repeated PR argument", () => {
+    it.each(["intent-7.md", "stack.json", "stack.md"])("refuses to replace an existing %s", (file) => {
       gather(7, { title: "Docs" });
-      expect(prepare("7", "7")).toEqual(silent(1));
-    });
-
-    it("refuses to replace an existing intent file", () => {
-      gather(7, { title: "Docs" });
-      const path = join(dir, "intent-7.md");
+      save("order.json", order);
+      const path = join(dir, file);
       writeFileSync(path, "original");
-      expect(prepare("7")).toEqual(silent(1));
+      expect(prepare()).toEqual(silent(1));
       expect(readFileSync(path, "utf8")).toBe("original");
     });
-  });
 
-  describe("stack-md", () => {
-    const first = {
-      ...pr,
-      number: 12,
-      base: "release/v2",
-      base_sha: "0123456789".repeat(4),
-      intent: "Awaiting code-based intent inference.",
-    };
-    const last = { ...pr, title: "`é` & $1%", base: "retry", head: "log", head_sha: "deadbeef".repeat(5), intent: "" };
-
-    it("renders stack.json in gathered order without any run directories", () => {
-      const gathered = join(home, "temporary stack");
-      mkdirSync(gathered);
-      const prs = [first, { ...last, base_sha: first.head_sha }];
-      writeFileSync(
-        join(gathered, "stack.json"),
-        JSON.stringify({ ...meta, current: 7, via: "graphite", trunk: "release/v2", space: null, prs }),
+    it("renders stack.md in discovery order without any run directories", () => {
+      gather(12, { title: pr.title, baseRefName: "release/v2", headRefName: "retry" }, "0123456789".repeat(4));
+      gather(
+        7,
+        { title: "`é` & $1%", baseRefName: "retry", headRefName: "log", headRefOid: "deadbeef".repeat(5) },
+        sha,
       );
-      expect(run(["stack-md", gathered], home)).toEqual(
-        ok(`# Stack #7 acme/widgets
+      prepared(12, 7);
+      expect(readFileSync(join(dir, "stack.md"), "utf8")).toBe(`# Stack #12 acme/widgets
 
 via graphite, trunk release/v2
 
@@ -705,26 +708,36 @@ via graphite, trunk release/v2
 ## Intent
 
 - #12: Awaiting code-based intent inference.
-- #7: \`é\` & $1%`),
-      );
+- #7: Awaiting code-based intent inference.
+`);
     });
 
-    it.each([undefined, "{"])("fails silently for a missing or invalid stack.json: %s", (raw) => {
-      if (raw !== undefined) writeFileSync(join(home, "stack.json"), raw);
-      expect(run(["stack-md", home], stack)).toEqual(silent(1));
+    it.each(metadata)("refuses a stack with a blank value in place of %s", (field) => {
+      gather(7, { title: "Docs" });
+      save("order.json", order);
+      expect(prepare(metadata.map((value) => (value === field ? "" : value)))).toEqual(silent(1));
     });
 
-    it("refuses a stack without its gathered trunk", () => {
-      writeFileSync(
-        join(stack, "stack.json"),
-        JSON.stringify({ ...meta, trunk: null, current: 12, root: 12, prs: [first] }),
-      );
-      expect(run(["stack-md", stack], home)).toEqual(silent(1));
+    it.each([undefined, "{"])("fails silently for a missing or malformed order.json: %s", (raw) => {
+      gather(7, { title: "Docs" });
+      if (raw !== undefined) writeFileSync(join(dir, "order.json"), raw);
+      expect(prepare()).toEqual(silent(1));
     });
 
-    it("writes nothing if a later PR lacks base_sha", () => {
-      saveStack(7, [first, last]);
-      expect(run(["stack-md", stack], home)).toEqual(silent(1));
+    it.each([
+      { trunk: null },
+      { trunk: "" },
+      { via: null },
+      { via: "" },
+      { numbers: [] },
+      { numbers: [0] },
+      { numbers: ["7"] },
+      { numbers: [7, 7] },
+    ])("refuses invalid discovery data: %j", (change) => {
+      gather(0, { title: "Zero" });
+      gather(7, { title: "Docs" });
+      save("order.json", { ...order, ...change });
+      expect(prepare()).toEqual(silent(1));
     });
   });
 

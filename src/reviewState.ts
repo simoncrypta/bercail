@@ -8,6 +8,7 @@ import { at, compact, nullable } from "./json.ts";
 import { isFile } from "./repo.ts";
 import type { Evidence } from "./reviewCard.ts";
 import { passStatus, questions, Review, reviewLock, ReviewPr, saved } from "./reviewCard.ts";
+import type { stackRow } from "./reviewFlags.ts";
 
 export const Stack = Schema.Struct({ current: Schema.Int, prs: Schema.Array(ReviewPr) });
 const text = nullable(Schema.String);
@@ -21,23 +22,21 @@ export const StateStack = Schema.Struct({
   source: text,
 });
 
-// Only the gather needs these fields. Older saved stacks still open without them.
-const gatheredRow = Schema.is(Schema.Struct({ base_sha: Schema.NonEmptyString, intent: text }));
-
-export const stackMarkdown = (s: typeof StateStack.Type) => {
-  if (!s.root || !s.owner || !s.repo || !s.via || !s.trunk || !s.prs.length) {
-    return undefined;
-  }
+export const stackMarkdown = (s: {
+  root: number;
+  owner: string;
+  repo: string;
+  via: string;
+  trunk: string;
+  prs: ReadonlyArray<ReturnType<typeof stackRow>>;
+}) => {
   const lines = [`# Stack #${s.root} ${s.owner}/${s.repo}`, "", `via ${s.via}, trunk ${s.trunk}`, ""];
   const intents = [];
   for (const [i, pr] of s.prs.entries()) {
-    if (!gatheredRow(pr)) {
-      return undefined;
-    }
-    const base = `${pr.base ?? null} @ ${pr.base_sha.slice(0, 7)}`;
-    const head = `${pr.head ?? null} @ ${pr.head_sha.slice(0, 7)}`;
-    lines.push(`${i + 1}. #${pr.number} ${pr.title ?? null} — base ${base} — head ${head}`);
-    intents.push(`- #${pr.number}: ${(pr.intent === "" ? pr.title : pr.intent) ?? null}`);
+    const base = `${pr.base} @ ${pr.base_sha.slice(0, 7)}`;
+    const head = `${pr.head} @ ${pr.head_sha.slice(0, 7)}`;
+    lines.push(`${i + 1}. #${pr.number} ${pr.title} — base ${base} — head ${head}`);
+    intents.push(`- #${pr.number}: ${pr.intent}`);
   }
   return [...lines, "", "## Intent", "", ...intents, ""].join("\n");
 };
