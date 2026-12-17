@@ -407,7 +407,14 @@ expect_client_only() {
   client_install
   out="$("$HOME/.local/bin/bercail" dry-run 2>&1)" || fail "dry-run: $out"
   grep -q 'would record a client install' <<<"$out" || fail "no client plan: $out"
-  ! grep -qE '\.agents/skills|worktrunk|bercail-desk-agent' <<<"$out" || fail "dry-run plans the full install: $out"
+  # The source lines name this checkout and its branch, which can say worktrunk.
+  local plan="${out//"$ROOT"/SRC}" branch
+  branch="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD || true)"
+  if [[ -n "$branch" ]]; then
+    plan="${plan//"($branch @"/(BRANCH @}"
+    plan="${plan//"'$branch'"/BRANCH}"
+  fi
+  ! grep -qE '\.agents/skills|worktrunk|bercail-desk-agent' <<<"$plan" || fail "dry-run plans the full install: $out"
 }
 
 @test "install --client sets the backend in an existing config and keeps the rest" {
