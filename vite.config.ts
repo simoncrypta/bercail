@@ -54,6 +54,8 @@ export default defineConfig({
       "bercail/mods/bercail-pane/**",
       // Written by `entire enable --agent pi` and overwritten on each install: not ours to format.
       ".pi/extensions/entire/**",
+      // The tracker's GNU fixtures: excerpts of ftp.gnu.org's listings, kept in the server's layout.
+      "tests/fixtures/deps/ftp.gnu.org/**",
       ...UPSTREAM_COPIES,
     ],
   },

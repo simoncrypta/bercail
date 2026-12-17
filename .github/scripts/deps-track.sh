@@ -83,6 +83,35 @@ lookup_blood() {
     '{tag: .version, published: .published_at, url: "https://blood-lang.org/changelog#\($tool)", notes: .notes}'
 }
 
+# The names an Apache index at URL $1 links to, one a line.
+links() {
+  local page
+  page="$(fetch "$1")" || return
+  grep -oE 'href="[^"]*"' <<<"$page" | cut -d'"' -f2 || true
+}
+
+# GNU package $1's newest release on ftp.gnu.org and, where GNU patches it
+# there (bash), its newest official patch: <release>.<patch level>, as
+# BASH_VERSION reads. The newest file's Last-Modified dates it.
+lookup_gnu() {
+  local base="https://ftp.gnu.org/gnu/$1" names release patch level=0 file date
+  names="$(links "$base/")" || return
+  # Only X.Y: a snapshot X.Y.N.tar.gz is X.Y plus patches 1 to N, which the patches folder holds.
+  release="$(grep -E "^$1-[0-9]+\.[0-9]+\.tar\.gz\$" <<<"$names" | sed "s/^$1-//; s/\.tar\.gz\$//" | sort -V | tail -1)" || true
+  [[ -n "$release" ]] || { printf 'no %s-X.Y.tar.gz in %s/\n' "$1" "$base" >&2; return 1; }
+  file="$base/$1-$release.tar.gz"
+  if grep -qxF "$1-$release-patches/" <<<"$names"; then
+    names="$(links "$base/$1-$release-patches/")" || return
+    patch="$(grep -E "^$1${release//./}-[0-9]{3}\$" <<<"$names" | sort -V | tail -1)" || true
+    # A folder whose patches it cannot read would pass for patch level 0.
+    [[ -n "$patch" ]] || { printf 'no %s%s-NNN in %s/%s-%s-patches/\n' "$1" "${release//./}" "$base" "$1" "$release" >&2; return 1; }
+    level=$((10#${patch##*-})) file="$base/$1-$release-patches/$patch"
+  fi
+  fetch -I -D "$TMP/headers" -o /dev/null "$file" >/dev/null || return
+  date="$(sed -n 's/^last-modified: *//Ip' "$TMP/headers" | tr -d '\r')"
+  jq -n --arg tag "$release.$level" --arg date "$date" --arg url "$file" '{tag: $tag, published: $date, url: $url}'
+}
+
 # The newest release of major $1; index.json lists the newest first.
 lookup_node() {
   fetch https://nodejs.org/dist/index.json | jq --arg m "v$1." \
@@ -110,6 +139,7 @@ lookup() {
     blood:*) lookup_blood "${source#blood:}" ;;
     node:*) lookup_node "${source#node:}" ;;
     workerd:*) lookup_workerd "${source#workerd:}" ;;
+    gnu:*) lookup_gnu "${source#gnu:}" ;;
     *) printf 'unknown source %s\n' "$source" >&2; return 1 ;;
   esac
 }
@@ -347,12 +377,12 @@ check_pins() {
   local bad=0 name known ref file key lineno line found
   if ! jq -e 'type == "array" and all(.[]; (.name | type) == "string" and (.known | type) == "string"
       and (.pinned_in | type) == "array" and has("min") and has("why") and has("notes")
-      and (.source | test("^(github:|action:|git:)[^/]+/[^/]+$|^npm:.|^herdr:(app|core)$|^blood:[a-z]+$|^node:[0-9]+$|^workerd:."))
+      and (.source | test("^(github:|action:|git:)[^/]+/[^/]+$|^npm:.|^herdr:(app|core)$|^blood:[a-z]+$|^node:[0-9]+$|^workerd:.|^gnu:[a-z]+$"))
       and if (.source | startswith("git:")) then (.known | test("^[0-9a-f]{40}$"))
         and ((has("paths") | not) or (.paths | type == "array" and length > 0 and all(.[]; type == "string" and length > 0)))
       else has("paths") | not end)' \
     "$MANIFEST" >/dev/null; then
-    printf '::error file=lib/deps.json::every entry needs name, source (github:, action:, git:, npm:, herdr:app, herdr:core, blood:<tool>, node:<major> or workerd:<lockfile>), min, why, known, pinned_in and notes; a git: entry knows a full commit, and only a git: entry may list paths, as git pathspecs\n'
+    printf '::error file=lib/deps.json::every entry needs name, source (github:, action:, git:, npm:, herdr:app, herdr:core, blood:<tool>, node:<major>, workerd:<lockfile> or gnu:<package>), min, why, known, pinned_in and notes; a git: entry knows a full commit, and only a git: entry may list paths, as git pathspecs\n'
     return 1
   fi
   while IFS=$'\t' read -r name known ref; do
