@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { nullable } from "./json.ts";
 
 const optionalText = nullable(Schema.String);
+const closingIssue = Schema.NullOr(Schema.Struct({ number: nullable(Schema.Int) }));
 export const GatheredPr = Schema.Struct({
   number: Schema.Int,
   title: Schema.String,
@@ -10,9 +11,9 @@ export const GatheredPr = Schema.Struct({
   author: nullable(Schema.Struct({ login: optionalText })),
   baseRefName: optionalText,
   headRefName: optionalText,
-  headRefOid: optionalText,
+  headRefOid: Schema.String,
   isDraft: nullable(Schema.Boolean),
-  closingIssuesReferences: nullable(Schema.Array(Schema.Unknown)),
+  closingIssuesReferences: nullable(Schema.Array(closingIssue)),
   files: nullable(
     Schema.Array(
       Schema.Struct({
@@ -38,7 +39,7 @@ const normalize = (s: string) =>
     .trim()
     .toLowerCase();
 
-export const reviewFlags = (pr: typeof GatheredPr.Type) => {
+const reviewFlags = (pr: typeof GatheredPr.Type) => {
   // Only a branch segment's leading ID is case insensitive. Scan the raw body
   // for links even when a template comment hides them from the thin check.
   const branch = (pr.headRefName ?? "").split("/").map((s) => s.match(/^[a-z]{2,6}-\d+/i)?.[0]?.toUpperCase());
@@ -66,3 +67,19 @@ export const reviewFlags = (pr: typeof GatheredPr.Type) => {
   }
   return { linear, thin };
 };
+
+// The diff's pinned base can be the previous PR's head, not the forge's baseRefOid.
+export const stackRow = (pr: typeof GatheredPr.Type, base: string) => ({
+  number: pr.number,
+  title: pr.title,
+  author: pr.author?.login ?? null,
+  url: pr.url ?? null,
+  draft: pr.isDraft ?? null,
+  base: pr.baseRefName ?? null,
+  head: pr.headRefName ?? null,
+  head_sha: pr.headRefOid,
+  base_sha: base,
+  linked: (pr.closingIssuesReferences ?? []).map((ref) => ref?.number ?? null),
+  ...reviewFlags(pr),
+  intent: "Awaiting code-based intent inference.",
+});

@@ -1,6 +1,6 @@
 import { Effect, FileSystem, Schema } from "effect";
 import { jsonOf, nullable } from "./json.ts";
-import type { GatheredPr, reviewFlags } from "./reviewFlags.ts";
+import type { GatheredPr, stackRow } from "./reviewFlags.ts";
 
 const issue = Schema.decodeUnknownEffect(
   Schema.Struct({
@@ -14,8 +14,8 @@ const issue = Schema.decodeUnknownEffect(
 // The prompt treats fetched issues as stronger clues than the PR's own prose.
 export const intentMarkdown = (
   dir: string,
-  pr: typeof GatheredPr.Type,
-  { linear, thin }: ReturnType<typeof reviewFlags>,
+  { body, files }: typeof GatheredPr.Type,
+  pr: ReturnType<typeof stackRow>,
   lockish: RegExp,
 ) =>
   Effect.gen(function* () {
@@ -26,11 +26,11 @@ export const intentMarkdown = (
     const lines = [
       `# PR #${pr.number}: ${pr.title}`,
       "",
-      `- url: ${pr.url ?? null}`,
-      `- author: ${pr.author?.login ?? null}`,
-      `- base: ${pr.baseRefName ?? null}, head: ${pr.headRefName ?? null} @ ${pr.headRefOid ?? null}`,
-      ...(pr.isDraft ? ["- draft"] : []),
-      `- thin: ${thin.join(", ") || "none"}`,
+      `- url: ${pr.url}`,
+      `- author: ${pr.author}`,
+      `- base: ${pr.base}, head: ${pr.head} @ ${pr.head_sha}`,
+      ...(pr.draft ? ["- draft"] : []),
+      `- thin: ${pr.thin.join(", ") || "none"}`,
       "",
       "## Comparison clues",
       "",
@@ -43,7 +43,7 @@ export const intentMarkdown = (
     ];
     if (!issues.trim()) {
       lines.push(
-        pr.closingIssuesReferences?.length || linear.length
+        pr.linked.length || pr.linear.length
           ? "Linked issue content was not fetched; comparison is unavailable."
           : "No linked issue clues to compare; still infer intent from the code.",
       );
@@ -54,8 +54,13 @@ export const intentMarkdown = (
         lines.push(`### #${row.number} ${row.title}`, "", row.url, "", row.body ?? "", "");
       }
     }
-    if (linear.length) {
-      lines.push("", "## Linear", "", `Detected, not fetched: ${linear.join(", ")}. An id alone is not issue content.`);
+    if (pr.linear.length) {
+      lines.push(
+        "",
+        "## Linear",
+        "",
+        `Detected, not fetched: ${pr.linear.join(", ")}. An id alone is not issue content.`,
+      );
     }
     lines.push(
       "",
@@ -65,12 +70,12 @@ export const intentMarkdown = (
       "",
       "## PR body (weak hint)",
       "",
-      pr.body && /\P{White_Space}/u.test(pr.body) ? pr.body : "(empty)",
+      body && /\P{White_Space}/u.test(body) ? body : "(empty)",
       "",
       "## Changed files",
       "",
     );
-    for (const file of pr.files ?? []) {
+    for (const file of files ?? []) {
       const kind = file.changeType.replaceAll(/[A-Z]/g, (c) => c.toLowerCase());
       // jq's $ also matches before a final newline in a path.
       const note = lockish.test(file.path.replace(/\n$/, "")) ? " [lock or generated: name only]" : "";

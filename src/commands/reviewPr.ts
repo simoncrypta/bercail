@@ -8,7 +8,7 @@ import { compact } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, saved, tuicrDrafts } from "../reviewCard.ts";
-import { GatheredPr, reviewFlags } from "../reviewFlags.ts";
+import { GatheredPr, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import { reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
@@ -77,18 +77,19 @@ const prepare = Command.make(
   ({ dir, pattern, prs }) =>
     Effect.gen(function* () {
       const lockish = yield* Effect.try(() => new RegExp(pattern));
-      const flags: Record<number, ReturnType<typeof reviewFlags>> = {};
+      const rows = [];
       for (const n of prs) {
         const pr = yield* saved(`${dir}/pr-${n}.json`, GatheredPr);
-        if (pr?.number !== n || flags[n]) {
+        const base = (yield* readText(`${dir}/base-${n}`)).replace(/\n+$/, "");
+        if (pr?.number !== n || !runName(pr.headRefOid) || !base || /\s/.test(base)) {
           return yield* new Failed();
         }
-        const row = reviewFlags(pr);
+        const row = stackRow(pr, base);
         const md = yield* intentMarkdown(dir, pr, row, lockish);
         yield* writeText(`${dir}/intent-${n}.md`, md, { mode: 0o600, flag: "wx" });
-        flags[n] = row;
+        rows.push(row);
       }
-      yield* writeResult(flags);
+      yield* writeResult(rows);
     }).pipe(Effect.mapError(() => new Failed())),
 );
 

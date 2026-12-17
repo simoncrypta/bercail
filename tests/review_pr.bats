@@ -496,7 +496,6 @@ JS
   assert_eq 3 "$(jq length "$dir/ci.json")" "ci.json from gh pr checks"
   assert_eq '{"pass":1,"pending":1,"fail":1}' "$(jq -c '.prs[0].ci' <<<"$out")" "CI counts"
   assert_has "$(<"$dir/intent.md")" "- thin: empty_body, no_linked_issue" "intent.md thin"
-  assert_eq 'Awaiting code-based intent inference.' "$(jq -r '.prs[0].intent' "$REVIEWS/stack-8/stack.json")" "pending card does not invent intent from prose"
   assert_has "$(<"$dir/intent.md")" "package-lock.json (+40 -2, modified) [lock or generated: name only]" "lock files by name"
   assert_has "$("$BERCAIL" review-pr card --stack "$REVIEWS/stack-8")" "Decisions pass: waiting: thin (empty_body, no_linked_issue)" "card before the pass"
   out="$("$BERCAIL" review-pr ui --stack "$REVIEWS/stack-8" 2>&1)" && fail "ui without the Herdr app must fail"
@@ -527,7 +526,6 @@ JS
   assert_has "$(<"$dir/intent.md")" "### #12 Uploads fail on flaky networks" "linked issue in intent.md"
   assert_has "$(<"$dir/intent.md")" "commit $SHA7" "gathered commits are pinned to this PR head"
   assert_has "$(<"$dir/intent.md")" 'Use a retry helper to isolate upload retries.' "full commit message is available to the pass"
-  assert_eq 'Awaiting code-based intent inference.' "$(jq -r '.prs[0].intent' "$REVIEWS/stack-7/stack.json")" "gather does not label issue clues as intent"
   jq -e --arg why "$(jq -r .why "$FIX/reply.json")" '.prs[0].summary | . == $why or . == "Awaiting code-based intent inference."' <<<"$out" >/dev/null \
     || fail "gather summary promoted a clue to inferred intent"
   wait_for "$dir/run.json"

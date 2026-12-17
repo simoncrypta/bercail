@@ -690,8 +690,10 @@ review_start() {
   fi
 
   local prev="" base_sha head_sha prdir
+  local -A heads=()
   for num in "${numbers[@]}"; do
     head_sha="$(jq -r '.headRefOid' "$tmp/pr-$num.json")"
+    heads["$num"]="$head_sha"
     if [[ -z "$prev" ]]; then
       base_sha="$(jq -r '.baseRefOid // empty' "$tmp/pr-$num.json")"
       if [[ -z "$base_sha" ]]; then
@@ -718,7 +720,7 @@ review_start() {
   jobs=()
 
   for num in "${numbers[@]}"; do
-    head_sha="$(jq -r '.headRefOid' "$tmp/pr-$num.json")"
+    head_sha="${heads[$num]}"
     base_sha="$(<"$tmp/base-$num")"
     prdir="$R_STACK/pr-$num/$head_sha"
     (
@@ -731,30 +733,19 @@ review_start() {
   done
   _review_wait_all "${jobs[@]}" || die "could not diff or snapshot a PR in the stack"
 
-  run_compiled review-pr prepare -- "$tmp" "$REVIEW_LOCKISH" "${numbers[@]}" >"$tmp/flags.json" \
+  run_compiled review-pr prepare -- "$tmp" "$REVIEW_LOCKISH" "${numbers[@]}" >"$tmp/prs.json" \
     || die "could not prepare the review notes; check the gathered PR data and retry"
-  local -a pr_rows=()
   for num in "${numbers[@]}"; do
-    head_sha="$(jq -r '.headRefOid' "$tmp/pr-$num.json")"
-    base_sha="$(<"$tmp/base-$num")"
-    prdir="$R_STACK/pr-$num/$head_sha"
+    prdir="$R_STACK/pr-$num/${heads[$num]}"
     _review_write "$prdir/diff.patch" <"$tmp/diff-$num"
     _review_write "$prdir/intent.md" <"$tmp/intent-$num.md"
-    jq -nc --slurpfile pr "$prdir/pr.json" --slurpfile flags "$tmp/flags.json" --arg base "$base_sha" \
-      '$pr[0] as $p | ($flags[0][$p.number | tostring] // error("missing review flags")) as $f |
-       {number: $p.number, title: $p.title, author: $p.author.login, url: $p.url, draft: $p.isDraft,
-        base: $p.baseRefName, head: $p.headRefName, head_sha: $p.headRefOid, base_sha: $base,
-        linked: [$p.closingIssuesReferences[]?.number], linear: $f.linear, thin: $f.thin,
-        intent: "Awaiting code-based intent inference."}' >"$tmp/row-$num.json"
-    pr_rows+=("$tmp/row-$num.json")
   done
 
-  jq -n --arg host "$host" --arg owner "$owner" --arg repo "$repo" --arg via "$via" --arg trunk "$trunk" --arg git "$R_BACKEND" \
+  jq --arg host "$host" --arg owner "$owner" --arg repo "$repo" --arg via "$via" --arg trunk "$trunk" --arg git "$R_BACKEND" \
     --arg wt "$sibling" --arg main "$main" --argjson root "$root" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    --slurpfile prs <(cat "${pr_rows[@]}") \
     '{schema: "bercail.stack/v1", host: $host, owner: $owner, repo: $repo, git: $git, via: $via, trunk: $trunk,
       root: $root, current: $root, worktree: $wt, source: $main, space: null, gathered_at: $at,
-      prs: $prs}' >"$tmp/stack.json"
+      prs: .}' "$tmp/prs.json" >"$tmp/stack.json"
   run_compiled review-pr stack-md -- "$tmp" >"$tmp/stack.md" \
     || die "could not render stack.md for PR #$root; check the gathered PR data and retry"
 

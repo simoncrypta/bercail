@@ -434,24 +434,66 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
 
   describe("prepare", () => {
     const prepare = (...numbers: string[]) => run(["prepare", dir, "^built/", ...numbers]);
-    const gather = (n: number, input: object, issues: object[] = [], commits = "") => {
-      save(`pr-${n}.json`, { number: n, ...input });
+    const trunk = "b".repeat(40);
+    const gather = (n: number, input: object, base = trunk, issues: object[] = [], commits = "") => {
+      save(`pr-${n}.json`, { number: n, headRefOid: sha, ...input });
+      writeFileSync(join(dir, `base-${n}`), `${base}\n`);
       writeFileSync(join(dir, `issues-${n}.jsonl`), issues.map((issue) => JSON.stringify(issue) + "\n").join(""));
       writeFileSync(join(dir, `commits-${n}`), commits);
     };
-    const check = (rows: [input: object, linear: string[], thin: string[], issues?: object[], commits?: string][]) => {
-      const expected: Record<number, object> = {};
-      const numbers = rows.map(([input, linear, thin, issues, commits], i) => {
-        const number = 7 + i;
-        gather(number, input, issues, commits);
-        expected[number] = { linear, thin };
-        return String(number);
-      });
+    const rows = (...numbers: string[]) => {
       const { status, stdout, stderr } = prepare(...numbers);
       expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
-      expect(JSON.parse(stdout)).toEqual(expected);
-      return numbers.map((n) => readFileSync(join(dir, `intent-${n}.md`), "utf8"));
+      return JSON.parse(stdout);
     };
+    const note = (n: number) => readFileSync(join(dir, `intent-${n}.md`), "utf8");
+    const check = (cases: [input: object, linear: string[], thin: string[]][]) => {
+      const expected = cases.map(([input, linear, thin], i) => {
+        const number = 7 + i;
+        gather(number, input);
+        return { number, linear, thin };
+      });
+      expect(rows(...expected.map(({ number }) => String(number)))).toMatchObject(expected);
+      return expected.map(({ number }) => note(number));
+    };
+
+    it("returns stack rows in argument order with pinned bases, flags and pending intent", () => {
+      const second = "c".repeat(40);
+      const last = "d".repeat(40);
+      gather(7, {
+        title: pr.title,
+        url: pr.url,
+        author: { login: pr.author, name: "Dana" },
+        isDraft: true,
+        baseRefName: pr.base,
+        headRefName: pr.head,
+        body: "See ENG-7.",
+        closingIssuesReferences: [{ number: 12 }, { number: 3 }, {}, { number: 12 }],
+      });
+      gather(3, { title: "Docs", headRefOid: second, baseRefOid: trunk, isDraft: false }, sha);
+      gather(9, { title: "Tests", headRefOid: last, closingIssuesReferences: null }, second);
+      const intent = "Awaiting code-based intent inference.";
+      const sparse = {
+        number: 3,
+        title: "Docs",
+        author: null,
+        url: null,
+        draft: false,
+        base: null,
+        head: null,
+        head_sha: second,
+        base_sha: sha,
+        linked: [],
+        linear: [],
+        thin: ["empty_body", "no_linked_issue"],
+        intent,
+      };
+      expect(rows("7", "3", "9")).toEqual([
+        { ...pr, draft: true, base_sha: trunk, linked: [12, 3, null, 12], linear: ["ENG-7"], intent },
+        sparse,
+        { ...sparse, number: 9, title: "Tests", draft: null, head_sha: last, base_sha: second },
+      ]);
+    });
 
     it("renders the draft with its flags, fetched issues, raw pinned commits and caller-marked files", () => {
       const issues = [
@@ -474,7 +516,9 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
         ],
       };
       const commits = `\ufeffcommit ${sha}\nretry\n\n  Keep the timeout.\n`;
-      const [md] = check([[input, ["LEF-42"], ["restates_title"], issues, commits]]);
+      gather(7, input, trunk, issues, commits);
+      expect(rows("7")).toMatchObject([{ number: 7, linear: ["LEF-42"], thin: ["restates_title"] }]);
+      const md = note(7);
       expect(statSync(join(dir, "intent-7.md")).mode & 0o777).toBe(0o600);
       expect(md).toBe(`# PR #7: Retry flaky uploads
 
@@ -552,7 +596,7 @@ Retry
           ["empty_body", "no_linked_issue"],
         ],
       ]);
-      expect(empty).toContain("- url: null\n- author: null\n- base: null, head: null @ null");
+      expect(empty).toContain(`- url: null\n- author: null\n- base: null, head: null @ ${sha}`);
       expect(empty).toContain("## Commit messages\n\n(none)\n\n## PR body (weak hint)\n\n(empty)");
       expect(noLink).toContain("No linked issue clues to compare; still infer intent from the code.");
       expect(noLink).toContain(`## PR body (weak hint)\n\n${retry.body}`);
@@ -592,14 +636,23 @@ Retry
       ]);
     });
 
+    const later = (change: object) => JSON.stringify({ number: 8, title: "Later", headRefOid: sha, ...change });
     it.each([
       ["pr-8.json", undefined],
       ["pr-8.json", "{"],
-      ["pr-8.json", '{"number":8}'],
-      ["pr-8.json", '{"number":8,"title":"Docs","body":42}'],
-      ["pr-8.json", '{"number":9,"title":"Mismatch"}'],
+      ["pr-8.json", later({ title: undefined })],
+      ["pr-8.json", later({ body: 42 })],
+      ["pr-8.json", later({ number: 9 })],
+      ["pr-8.json", later({ headRefOid: undefined })],
+      ["pr-8.json", later({ headRefOid: "" })],
+      ["pr-8.json", later({ headRefOid: "../other" })],
+      ["pr-8.json", later({ closingIssuesReferences: [{ number: "3" }] })],
+      ["base-8", undefined],
+      ["base-8", "\n"],
+      ["base-8", `${trunk}\n${sha}\n`],
       ["issues-8.jsonl", undefined],
       ["issues-8.jsonl", "{private issue text"],
+      ["issues-8.jsonl", '{"number":3}'],
       ["commits-8", undefined],
     ] as const)("fails silently for missing or invalid %s: %s", (file, raw) => {
       gather(7, { title: "Docs" });
