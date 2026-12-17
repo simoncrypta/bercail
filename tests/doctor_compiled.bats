@@ -877,7 +877,7 @@ SH
         printf '{"%s": false}\n' "$repo" >"$trust" && printf '{"telemetry": true}\n' >.entire/settings.json ;;
       # A current one, logged in; no extension, no saved trust; local settings
       # that recommend the rest and keep checkpoints here.
-      3) export ENTIRE_IS=0.13.4 ENTIRE_OUT="" && cp .git/hooks/commit-msg .git/hooks/pre-push && rm "$extension" "$trust" &&
+      3) export ENTIRE_IS=0.14.1 ENTIRE_OUT="" && cp .git/hooks/commit-msg .git/hooks/pre-push && rm "$extension" "$trust" &&
         jq -n "$good"' + {strategy_options: {push_sessions: false}}' >.entire/settings.local.json ;;
       # As recommended, to a checkpoint repo that is public, private, then unknown.
       4) rm .entire/settings.local.json && git checkout -q HEAD -- .entire .pi && printf '{"%s": true}\n' "${repo%/*}" >"$trust" ;;
@@ -895,7 +895,7 @@ SH
       # no version; an entire that prints one and fails; a checkpoint_remote that
       # is no object.
       10) export ENTIRE_IS=nightly ;;
-      11) export ENTIRE_IS=0.13.9 ENTIRE_EXIT=3 ;;
+      11) export ENTIRE_IS=0.14.2 ENTIRE_EXIT=3 ;;
       12) export ENTIRE_EXIT=0 BRAIN_IS=dev ;;
       13) export BRAIN_IS=0.6.0 && printf '{"strategy_options": {"checkpoint_remote": "github:acme/x"}}\n' >.entire/settings.local.json ;;
       # An AGENTS.md bigger than a pipe is committed all the same. Checkpoints

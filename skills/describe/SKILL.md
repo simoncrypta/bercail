@@ -104,11 +104,10 @@ with the description as the squash commit's message. bercail never force-pushes 
 (a repo hosted on Entire), the trail is the PR, and Entire writes the merge.
 The person merges, or Shep when they ask and the guard's prompt gets their yes.
 The guard stops every other agent at a merge, and everyone at a trail approval
-or at switching auto-merge on. Where a repository switches auto-merge on by
-default, `entire trail create` and `link` say so: unless the person asked for
-it, run the switch-off command it prints at once, check in `entire trail show
-<trail> --json` that the new change's `autoMerge.enabled` is false, and tell
-them, saying so if a merge was already under way.
+or at switching auto-merge on. Every `entire trail create` and `link` that
+makes a change passes `--no-auto-merge`, which the guard requires: a repository
+that switches auto-merge on by default would otherwise merge the change once
+its gates pass, with no ask.
 
 A squash or a reworded amend drops each commit's `Entire-Checkpoint` trailer,
 the link to the agent sessions that wrote it. `--checkpoints <base>` carries
@@ -122,7 +121,7 @@ are none, so the commands below always pass it.
 | `gh` stack | `gh stack submit --auto`, then the `gh pr edit` above in each layer's worktree | the same, in the layer's worktree | each PR squash-merged as above |
 | `gt` | Stop unless the native path proves the exact authorized effects. Implicit lease-force submit is not fast-forward-only | Same preflight. Amend, restack and rewrite are not plain commits | The description must match the reviewed change |
 | `origin` | as `gh`, with `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && origin pr create --title "$(cat .bercail/title.txt)" --body-file .bercail/body.md --status open` (`--stack-on <parent>` for a stack) | commit the fix, push, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && origin pr edit <n> --title "$(cat .bercail/title.txt)" --body-file .bercail/body.md` | `bercail describe title --out .bercail/title.txt && bercail describe body --checkpoints origin/<base> --out .bercail/body.md && origin pr merge <n> --squash --subject "$(cat .bercail/title.txt)" --body-file .bercail/body.md` (one PR at a time: a stack merge takes no message) |
-| `entire` | `bercail describe commit --out .bercail/commit.md && git commit -F .bercail/commit.md`, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && entire trail create --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)"`: it publishes the branch (`--base <parent>` for a stack). A trail job already has its trail: push, then `entire trail link <n> --branch <branch>`, and leave its title and body, which hold the ask and any `Blocked by:` line | commit the fix, push, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && entire trail update --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)"`, except on a trail job, whose body stays | the person, or Shep when they ask, merges once the trail's gates pass (Shep: `bercail job merge trail:<n>`, which closes a trail job once no change is open); it takes no message, so the trail carries the description |
+| `entire` | `bercail describe commit --out .bercail/commit.md && git commit -F .bercail/commit.md`, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && entire trail create --no-auto-merge --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)"`: it publishes the branch (`--base <parent>` for a stack). A trail job already has its trail: push, then `entire trail link <n> --no-auto-merge --branch <branch>`, and leave its title and body, which hold the ask and any `Blocked by:` line | commit the fix, push, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && entire trail update --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)"`, except on a trail job, whose body stays | the person, or Shep when they ask, merges once the trail's gates pass (Shep: `bercail job merge trail:<n>`, which closes a trail job once no change is open); it takes no message, so the trail carries the description |
 
 - `entire` takes the body only as an argument, and PowerShell joins the lines
   of a `$(...)` with spaces. In PowerShell, pass `--body (Get-Content -Raw

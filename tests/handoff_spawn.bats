@@ -1095,7 +1095,7 @@ EOF
   printf '%s' "$out" | jq -e '.git == "entire" and .agent_started == true' >/dev/null || fail "spawn json: $out"
   [[ ! -s "$log" ]] || fail "no gh, gt or entire call at spawn: $(cat "$log")"
   grep -q 'Git backend is entire' "$BD_COMMENTS" || fail "the desk hears its backend: $(cat "$BD_COMMENTS")"
-  grep -q 'entire trail create --base parent-branch' "$BD_COMMENTS" || fail "the desk names the base: $(cat "$BD_COMMENTS")"
+  grep -q 'entire trail create --no-auto-merge --base parent-branch' "$BD_COMMENTS" || fail "the desk names the base: $(cat "$BD_COMMENTS")"
 }
 
 @test "a title is truncated, one line, and a missing bd or issue is a bare id" {

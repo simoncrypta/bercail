@@ -74,7 +74,7 @@ The trail is the PR.
 
 | Step | Command |
 |------|---------|
-| Open | `bercail describe commit --out .bercail/commit.md && git commit -F .bercail/commit.md`, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && entire trail create --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)"`, which publishes the branch |
+| Open | `bercail describe commit --out .bercail/commit.md && git commit -F .bercail/commit.md`, then `bercail describe title --out .bercail/title.txt && bercail describe body --out .bercail/body.md && entire trail create --no-auto-merge --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)"`, which publishes the branch |
 | Update | commit, `git push`, then `bercail describe body --out .bercail/body.md && entire trail update --body "$(cat .bercail/body.md)"` |
 | Ready for review | `entire trail ready` |
 | Merge | you, or Shep when you ask: `bercail job merge trail:<n>`, once the trail's gates pass on a head that holds its base's tip (a change behind its base is refused: merge the base in, or `entire trail update-branch`, and let the gates run again); it closes the trail once no change is open, and then retires the trail's desk where `shep_may_run` lists `cleanup`. Entire merges a trail with every trail beneath it in its stack; Shep's card names them, and such a merge never runs without your Allow |
@@ -86,7 +86,7 @@ place of `--body "$(cat .bercail/body.md)"`.
 Supported so far:
 
 - **Stacks:** Entire has none. A dependent's trail names its parent
-  (`entire trail create --base <parent>`), and `entire trail retarget` moves it
+  (`entire trail create --no-auto-merge --base <parent>`), and `entire trail retarget` moves it
   once the parent lands. `handoff-spawn --base` tells the desk so.
 - **CI:** the trail's gates decide the merge, and `entire trail show` reads
   them. Autopilot does not watch a trail yet.
@@ -187,7 +187,7 @@ On top of the repo's policy, for every role:
 - **Publish:** `trail create`, `trail link`, `trail ci-pr`, `trail update-branch`
   and `checkpoint push` count as pushes. The policy's `push` decides, and the
   question names the command (`Allow this push by entire trail create?`). A
-  link written as `entire trail link <n> --branch <b> [--base <b>] [--json]`,
+  link written as `entire trail link <n> --no-auto-merge --branch <b> [--base <b>] [--json]`,
   as `entire` itself in plain words, with no wrapper, in a checkout the guard
   can place, is decided as a push of
   `<b>`, not of the checkout's current branch: under `push = "branch"` a link
@@ -217,14 +217,20 @@ On top of the repo's policy, for every role:
   auto-merge` and `trail create|link --auto-merge` for every role, as it
   blocks a merge. Only `trail auto-merge [<trail>] --off`, in literal words
   with only the flags it takes, is a trail write. A repository's admins can
-  switch it on for each new change by default, and `trail create` and `link`
-  then say so with the command that switches it off: a desk or Shep that did
-  not get the ask runs it at once, checks in `entire trail show <trail>
-  --json` that the change's `autoMerge.enabled` is false, and tells you. That is recovery, not a
-  safeguard: a merge already under way goes ahead, and an entire older than
-  0.14.1 prints nothing. bercail writes no `--no-auto-merge` while its
-  minimum entire is older than 0.14.1. Shep's queue and trail wait add `auto-merge is on` to the
-  change's gates.
+  switch it on for each new change by default, so the guard refuses, for every
+  role, a `trail create` or `link` that makes a change unless bash passes it
+  `--no-auto-merge` as the guard reads it: as `entire` itself with no
+  wrapper, not after a flag bercail does not know (right after `create` or a
+  link's trail number avoids that), with no later `--no-auto-merge=false`,
+  and in words bash passes as written: each unquoted letters, digits and
+  `./:@=,+%-` (but no `name=value`, which `set -k` takes as an assignment),
+  one quoted string with no expansion, or only a whole `"$( )"`, which
+  counts only as a flag's value (`--body "$(cat .bercail/body.md)"`). Any
+  other word, such as one with an escape, a line continuation, a tilde, a
+  glob or a variable to expand, or a process substitution, leaves it
+  unread. `--no-branch` counts the same way. Every create and link bercail writes that makes a change passes it,
+  and bercail needs entire 0.14.1, the first that takes it.
+  Shep's queue and trail wait add `auto-merge is on` to the change's gates.
 - **A new repository or grant:** `entire repo create <name> --project <project>
   --visibility public|private [--json]` and `entire repo grant add
   et/<project>/<repo> <provider>:<handle> --role reader|writer|admin [--json]`

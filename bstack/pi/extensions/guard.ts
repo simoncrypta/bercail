@@ -240,6 +240,8 @@ const pushAllEntire =
   "In an Entire repo, pushing every branch (--all, --branches, a refs/heads/* glob) would also push Entire's shadow branches, which hold unredacted snapshots. Push the branch by name.";
 const entireMerge =
   "Approving or merging an Entire trail, switching its auto-merge on, or dismissing its findings, is the person's call. Do not do it.";
+const autoMergeDefault =
+  'A trail create or link that makes a change needs --no-auto-merge: where the repository switches auto-merge on by default, Entire would merge that change once its gates pass, with no ask to the person. Write it right after create, or after a link\'s trail number, as entire itself with no wrapper, in words bash passes as written (docs/entire.md), such as entire trail create --no-auto-merge --title "$(cat .bercail/title.txt)" --body "$(cat .bercail/body.md)".';
 const shepMerge =
   "Shep merges a trail only as a plain entire trail merge [<trail>], when the person asks: no --force, which skips the trail's gates, and no flag before merge that bercail does not know.";
 const entirePerson =
@@ -810,7 +812,7 @@ type Redirect = { fd: string; op: string; target: string | undefined; text: stri
 // Shell words, redirects, operators, substitutions, and lines of unquoted heredocs.
 type Token =
   | { kind: "op"; op: string }
-  | { kind: "word"; value: string; quoted: boolean; literal: boolean; inexact: boolean }
+  | { kind: "word"; value: string; quoted: boolean; literal: boolean; inexact: boolean; plain: boolean }
   | ({ kind: "redirect" } & Redirect)
   | { kind: "sub"; value: string; output?: boolean }
   | { kind: "doc"; value: string }
@@ -864,13 +866,20 @@ function tokenize(command: string, tag = "", split = false): Token[] {
   // quoted: it had quotes; literal: quotes or a backslash, so ( or case in it is text.
   // inexact: the shell may pass it otherwise than it reads here: a $ outside quotes can
   // split it, inside double quotes a backslash stays before most characters, and a $'...'
-  // may hold an escape the guard does not decode ($'m\x61in' is main).
+  // may hold an escape the guard does not decode ($'m\x61in' is main). plain: bash passes
+  // it as one word, as read here: unquoted text of [\w./:@=,+%-] that is no assignment, or
+  // one quoted string that holds no expansion, or only a whole $( ).
   const readWord = () => {
     const start = i;
     let word = "";
     let quoted = false;
     let escaped = false;
     let inexact = false;
+    // The word's pieces so far: none, plain unquoted text, one quoted string, or anything else.
+    let shape = "" as "" | "bare" | "quoted" | "mixed";
+    const piece = (kind: "bare" | "quoted" | "mixed") => {
+      shape = shape === "" || (shape === "bare" && kind === "bare") ? kind : "mixed";
+    };
     while (i < command.length) {
       const ch = command[i];
       if (" \t\n;|&".includes(ch)) break;
@@ -893,6 +902,7 @@ function tokenize(command: string, tag = "", split = false): Token[] {
           break;
         }
         if (split && !sub.temp) break;
+        piece("mixed");
         if (sub.temp) word += tempDir();
         else {
           tokens.push({ kind: "sub", value: sub.body, output: sub.output });
@@ -904,6 +914,7 @@ function tokenize(command: string, tag = "", split = false): Token[] {
       }
       // $'...' ends at the first ' no backslash escapes.
       if (ch === "$" && command[i + 1] === "'") {
+        piece("mixed");
         quoted = inexact = true;
         let text = "";
         i += 2;
@@ -920,6 +931,7 @@ function tokenize(command: string, tag = "", split = false): Token[] {
         continue;
       }
       if (ch === "'") {
+        piece("quoted");
         quoted = true;
         const end = command.indexOf("'", i + 1);
         if (end < 0) {
@@ -934,9 +946,14 @@ function tokenize(command: string, tag = "", split = false): Token[] {
       if (ch === '"') {
         quoted = true;
         i++;
+        // Its subs, and whether it holds text, or a backslash or $ that is no sub.
+        let subs = 0;
+        let text = false;
+        let other = false;
         while (i < command.length && command[i] !== '"') {
           if (command[i] === "\\" && i + 1 < command.length) {
             if (!'$`"\\\n'.includes(command[i + 1])) inexact = true;
+            other = true;
             word += literal(command[i + 1]);
             i += 2;
             continue;
@@ -949,6 +966,9 @@ function tokenize(command: string, tag = "", split = false): Token[] {
             break;
           }
           if (sub) {
+            // Only a $( ) counts as a whole one: not a backtick or ${ cmd; }.
+            if (command.startsWith("$(", i)) subs++;
+            else other = true;
             if (sub.temp) word += tempDir();
             else {
               tokens.push({ kind: "sub", value: sub.body, output: sub.output });
@@ -958,13 +978,17 @@ function tokenize(command: string, tag = "", split = false): Token[] {
             i = sub.end;
             continue;
           }
+          if (command[i] === "$") other = true;
+          text = true;
           word += command[i];
           i++;
         }
         if (command[i] === '"') i++;
+        piece(!other && (subs === 0 || (subs === 1 && !text)) ? "quoted" : "mixed");
         continue;
       }
       if (ch === "\\") {
+        piece("mixed");
         if (command[i + 1] === "\n") {
           i += 2;
           continue;
@@ -978,11 +1002,14 @@ function tokenize(command: string, tag = "", split = false): Token[] {
       // them: time (cd x; true)>/dev/null. An a=( stays in its word.
       if (ch === ")" && word) break;
       if (ch === "$") inexact = true;
+      piece(/[\w./:@=,+%-]/.test(ch) ? "bare" : "mixed");
       word += ch;
       i++;
       if (ch === ")" || word === "(") break;
     }
-    return { word, quoted, literal: escaped || quoted, inexact };
+    // Under set -k, bash takes a bare a=b after the command as an assignment, not a word.
+    const plain = shape === "quoted" || (shape === "bare" && !/^[A-Za-z_]\w*\+?=/.test(word));
+    return { word, quoted, literal: escaped || quoted, inexact, plain };
   };
   // A redirect's target: one shell word, undefined when there is none, a process
   // substitution comes next, or the word holds a substitution.
@@ -1073,9 +1100,9 @@ function tokenize(command: string, tag = "", split = false): Token[] {
       i = glued = sub.end;
       continue;
     }
-    const { word, quoted, literal, inexact } = readWord();
+    const { word, quoted, literal, inexact, plain } = readWord();
     if (!literal && redirectFd.test(word) && "<>".includes(command[i] ?? "\0") && command[i + 1] !== "(") fd = word;
-    else if (word || quoted) tokens.push({ kind: "word", value: word, quoted, literal, inexact });
+    else if (word || quoted) tokens.push({ kind: "word", value: word, quoted, literal, inexact, plain });
   }
   return tokens.flat();
 }
@@ -1083,7 +1110,8 @@ function tokenize(command: string, tag = "", split = false): Token[] {
 // One simple command, with the operators before and after it ("" at either end).
 // marked keeps literalDollar where words has the $ back; quoted: each word had quotes.
 // captured: whether each sub's stdout is captured by the expansion.
-// inexact: a word the shell may pass otherwise than read here (readWord's inexact).
+// inexact: a word the shell may pass otherwise than read here (readWord's inexact); plain:
+// every word is one bash passes as one, as read here (readWord's plain).
 // redirects: in order and in marked form, kept out of words so none hides the verb.
 // docs: the command's unquoted heredoc lines.
 // A case arm's command is a segment of its own, with ) before it; its pattern is dropped.
@@ -1102,6 +1130,7 @@ type Segment = {
   redirects: Redirect[];
   unclosed: boolean;
   inexact: boolean;
+  plain: boolean;
   pastFunction: boolean;
 };
 
@@ -1133,6 +1162,7 @@ function segmentsOf(command: string, tag = "", split = false): Segment[] {
   let before = "";
   let unclosed = false;
   let inexact = false;
+  let allPlain = true;
   // The case commands open; a header being read ("selector", then "in" once it has one);
   // whether an arm's pattern is being read, up to its ).
   let cases = 0;
@@ -1162,10 +1192,12 @@ function segmentsOf(command: string, tag = "", split = false): Segment[] {
         redirects,
         unclosed,
         inexact,
+        plain: allPlain,
         pastFunction,
       });
     }
     inexact = false;
+    allPlain = true;
     words = [];
     quoted = [];
     verbatim = [];
@@ -1220,6 +1252,7 @@ function segmentsOf(command: string, tag = "", split = false): Segment[] {
       quoted.push(token.quoted);
       verbatim.push(token.literal);
       inexact ||= token.inexact;
+      allPlain &&= token.plain;
     }
   }
   if (header) unclosed = true;
@@ -1714,6 +1747,22 @@ function shellScripts(words: string[]): string[] {
   return command ? [...new Set([...args.filter((word) => !/^[-+]/.test(word)), ...after])] : [];
 }
 
+// raw from the program words starts with, empty words included, when commandWords dropped
+// only those and a prefix (an assignment, a wrapper); whole when it dropped no prefix.
+function emptiesKept(raw: string[], words: string[]): { words: string[]; whole: boolean } | undefined {
+  for (let k = 0; k < raw.length; k++) {
+    const rest = raw.slice(k);
+    const kept = rest.filter((word) => word !== "");
+    if (
+      rest[0] !== "" &&
+      kept.length === words.length &&
+      kept.every((word, j) => word === words[j] || (j === 0 && basename(word) === words[0]))
+    )
+      return { words: [words[0], ...rest.slice(1)], whole: k === 0 };
+  }
+  return undefined;
+}
+
 function plainWords(words: string[]): string[] {
   return words.filter((word) => !word.startsWith("-"));
 }
@@ -1799,6 +1848,7 @@ function forgePublish(words: string[]): "commit" | "push" | undefined {
 // starting from `entire agent-help`).
 // trail: a trail write on entire.com that pushes no git ref (create --no-branch, update).
 // repo: a repository created, or access to one granted, which only the person's Allow runs.
+// autoMergeDefault: a create or link whose change could take the repository's auto-merge default.
 type EntireKind =
   | "read"
   | "push"
@@ -1810,6 +1860,7 @@ type EntireKind =
   | "person"
   | "destroy"
   | "repo"
+  | "autoMergeDefault"
   | BrainKind;
 // Brain and Graph (bercail-shr): a local index rebuild, a repository memory, a
 // model call on the person's tokens, and setup, sync or background work.
@@ -1839,7 +1890,7 @@ function entirePath(words: string[]): string[] {
 // The same words as cobra reads them when each flag bercail does not know takes a
 // value: it eats the next word, so `entire --verbose status trail merge` runs
 // trail merge. undefined when that reading is no different. agent-help's own flags
-// (--json, --help) take no value.
+// (--json, --help) take no value, nor does entire 0.14.1's --no-auto-merge.
 function entireValueReading(words: string[]): string[] | undefined {
   const out = [words[0]];
   let eaten = false;
@@ -1851,7 +1902,7 @@ function entireValueReading(words: string[]): string[] | undefined {
     if (!word.startsWith("-")) named = true;
     if (entireValueFlags.has(word)) {
       if (i + 1 < words.length) out.push(words[++i]);
-    } else if (/^(--[^=]+|-[^-=])$/.test(word) && i + 1 < words.length) {
+    } else if (word !== "--no-auto-merge" && /^(--[^=]+|-[^-=])$/.test(word) && i + 1 < words.length) {
       i++;
       eaten = true;
     }
@@ -2033,8 +2084,15 @@ function pluginScripts(words: string[]): string[] {
 
 // hidden: a substitution's output, which is not in words, is among its arguments. written:
 // the words as given, which the value reading may have cut a flag from. exact: bash passes
-// these words as read (no empty word dropped, no word it may read otherwise).
-function entireKind(words: string[], hidden = false, written = words, exact = !hidden): EntireKind | undefined {
+// these words as read (no empty word dropped, no word it may read otherwise). plain: bash
+// passes them one for one, empty ones included, though a whole quoted $( ) may hold any text.
+function entireKind(
+  words: string[],
+  hidden = false,
+  written = words,
+  exact = !hidden,
+  plain = false,
+): EntireKind | undefined {
   const plugin = pluginCall(words);
   if (plugin) return pluginCallKind(plugin);
   if (words[0] !== "entire") return undefined;
@@ -2075,17 +2133,39 @@ function entireKind(words: string[], hidden = false, written = words, exact = !h
     if (sub === "auto-merge") return autoMergeOff(words, exact) ? "write" : "approve";
     if (among(sub, "create link") && written.some((w) => /^--auto-merge(=(?!(false|0|f|F|FALSE|False)$)|$)/.test(w)))
       return "approve";
+    // --no-branch=false still links a branch.
+    // Each reading of a flag bercail does not know is decided on its own.
+    const on = (name: string) => plain && entireBool(words, name);
+    const branchless = sub === "create" && on("--no-branch");
+    // A repository can switch auto-merge on for each new change by default: a change a
+    // create or link makes declines it, or it could merge with no ask (bercail-i1ij).
+    if ((sub === "create" || sub === "link") && !branchless && !on("--no-auto-merge")) return "autoMergeDefault";
     if (path.includes("finding") && path.includes("dismiss")) return "approve";
     if (readLeaf(path)) return "read";
     if (among(sub, "approvals list sessions show stack timeline watch help")) return "read";
-    // --no-branch=false still links a branch.
-    if (sub === "create" && words.some((w) => w === "--no-branch" || w === "--no-branch=true")) return "trail";
+    if (branchless) return "trail";
     if (among(sub, "create link ci-pr update-branch")) return "push";
     if (sub === "finding") return among(third, "list show") ? "read" : "write";
     if (sub === "update") return "trail";
     if (among(sub, "ready retarget comment rerun-review unlink attachment")) return "write";
   }
   return "ask";
+}
+
+// A boolean flag of entire's as cobra reads the words: its last --name or --name=<bool>
+// before --, outside a value bercail knows a flag takes. A word the guard cannot read (a
+// substitution's or variable's, a mktemp -d folder) may be that flag switched off, unless it
+// is such a value.
+function entireBool(words: string[], name: string): boolean {
+  let on = false;
+  for (let i = 1; i < words.length && words[i] !== "--"; i++) {
+    const word = words[i];
+    if (!/^--[\w-]+=/.test(word) && (/[$`]/.test(word) || word.includes(tempPrefix))) return false;
+    if (word === name) on = true;
+    else if (word.startsWith(`${name}=`)) on = /^(1|t|T|TRUE|true|True)$/.test(word.slice(name.length + 1));
+    else if (entireValueFlags.has(word)) i++;
+  }
+  return on;
 }
 
 // entire trail auto-merge [<trail>] --off in literal words and only the flags it takes. Any
@@ -2207,6 +2287,7 @@ function decideEntire(
   // Memories go through Shep.
   if (kind === "remember") return input.role === "shep" ? allow : block(brainRemember);
   if (readOnlyRole(input.role)) return block(readOnly);
+  if (kind === "autoMergeDefault") return block(autoMergeDefault);
   if (kind === "push") {
     const verb = entirePath(reading).slice(0, 2).join(" ");
     // A plain link is decided as a push of the branch it names (bercail-23ek); else as a bare
@@ -4353,7 +4434,10 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     // another flag's value, so stripping it with the next word could drop the verb. forge.dir
     // still takes the folder's trust away.
     const entire = forge.words[0] === "entire" && !pluginCall(forge.words);
-    const ownWords = entire ? words : forge.words;
+    // entire's words as bash passes them, empty ones included: an empty value (--project "")
+    // would take the next word, the verb, in their place.
+    const kept = entire ? emptiesKept(raw, words) : undefined;
+    const ownWords = entire ? (kept?.words ?? words) : forge.words;
     const readings = [entire ? entireValueReading(ownWords) : undefined, ownWords];
     // entire itself, as Shep wrote it: no substitution, no shell it runs in, and no prefix or
     // wrapper (env -C, sudo, …) that commandWords dropped and that could change its folder or argv.
@@ -4361,7 +4445,20 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
       depth === 0 && staticArgs && !segment.subs.length && raw[0] === "entire" && words.length === raw.length;
     const written = depth === 0 && !segment.subs.length ? raw : undefined;
     const exact = !unread && !raw.includes("");
-    const kinds = readings.map((reading) => reading && entireKind(reading, subbed, ownWords, exact));
+    // The words bash passes, one for one: no wrapper or runner that may add some, each word
+    // plain, and no process substitution, which passes a word the guard does not read.
+    const plainArgv =
+      kept?.whole === true &&
+      !here.hiddenArgs &&
+      !here.unreadPush &&
+      !segment.unclosed &&
+      segment.plain &&
+      !/[<>]\(/.test(command);
+    // Empty words the guard cannot place leave the command unread.
+    const unplaced = entire && !kept && raw.includes("");
+    const kinds = readings.map(
+      (reading) => reading && (unplaced ? "ask" : entireKind(reading, subbed, ownWords, exact, plainArgv)),
+    );
     if (kinds[1] && !help) {
       kinds.forEach((kind, i) => {
         if (kind)
@@ -6652,7 +6749,7 @@ async function landDeleteDefault(
   }
 }
 
-// entire trail link <P> --branch B [--base B] [--json]: a link of the branch it names, in
+// entire trail link <P> --no-auto-merge --branch B [--base B] [--json], flags in any order: a link of the branch it names, in
 // the checkout's origin's project. Any other flag (a create, a status, another repo), or
 // none naming the branch (the checkout's current one, which can move), waits. A retry
 // also takes the --idempotency-key <uuid> Entire prints when a link fails, for the same
@@ -6675,7 +6772,7 @@ function linkedBranch(words: string[], retry = false): string | undefined {
     const flag = flags[i];
     if (values.has(flag)) return undefined;
     values.set(flag, "");
-    if (flag === "--json") continue;
+    if (flag === "--json" || flag === "--no-auto-merge") continue;
     const value = ["--branch", "--base"].includes(flag)
       ? /^[\w./-]+$/
       : retry && flag === "--idempotency-key"
@@ -6684,7 +6781,7 @@ function linkedBranch(words: string[], retry = false): string | undefined {
     if (!value?.test(flags[i + 1] ?? "") || flags[i + 1].startsWith("-")) return undefined;
     values.set(flag, flags[++i]);
   }
-  return values.get("--branch");
+  return values.has("--no-auto-merge") ? values.get("--branch") : undefined;
 }
 
 // What a repo's trusted policy and Entire settings say, as bercail policy show reads them.
@@ -6825,7 +6922,7 @@ export async function withoutCard(facts: GuardFacts, read: Read = readOut): Prom
   if (!name && facts.kind === "command" && facts.argv[1] === "trail" && facts.argv[2] === "link")
     return {
       run: false,
-      why: "its trail link is only entire trail link <n> --branch <branch> [--base <branch>] [--idempotency-key <uuid>] [--json], run as entire with no ENTIRE_BIN",
+      why: "its trail link is only entire trail link <n> --no-auto-merge --branch <branch> [--base <branch>] [--idempotency-key <uuid>] [--json], run as entire with no ENTIRE_BIN",
     };
   if (!name) return { run: false, why: "shep_may_run names no such operation" };
   const held = cardWhy(facts);

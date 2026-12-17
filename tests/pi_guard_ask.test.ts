@@ -1922,7 +1922,7 @@ const merge: GuardFacts = {
 const link = (...flags: string[]): GuardFacts => ({
   kind: "command",
   dir: "/r",
-  argv: ["entire", "trail", "link", "87", ...flags],
+  argv: ["entire", "trail", "link", "87", ...flags, "--no-auto-merge"],
 });
 const viewed = (repo: string, isPrivate: unknown): Record<string, string> => ({
   [`entire repo view ${entireUrl} --json`]: JSON.stringify({ repo, private: isPrivate, repoId: "01REPO" }),
@@ -2047,6 +2047,12 @@ test.each([
   ],
   ["a trail link of the current branch", link(), world(entireUrl, viewed("/et/acme/app", true)), false],
   [
+    "a trail link that takes the repository's auto-merge default",
+    { ...link(), argv: ["entire", "trail", "link", "87", "--branch", "b"] } as GuardFacts,
+    world(entireUrl, viewed("/et/acme/app", true)),
+    false,
+  ],
+  [
     "a trail link that creates a branch",
     link("--branch", "b", "--branch-action", "create"),
     world(entireUrl, viewed("/et/acme/app", true)),
@@ -2054,7 +2060,10 @@ test.each([
   ],
   [
     "a trail link to a path that is named entire",
-    { ...link("--branch", "b"), argv: ["/tmp/x/entire", "trail", "link", "87", "--branch", "b"] } as GuardFacts,
+    {
+      ...link("--branch", "b"),
+      argv: ["/tmp/x/entire", "trail", "link", "87", "--branch", "b", "--no-auto-merge"],
+    } as GuardFacts,
     world(entireUrl, viewed("/et/acme/app", true)),
     false,
   ],
@@ -2336,8 +2345,8 @@ test("Shep's quoted Brain memory, its trail link, and an Entire repo create or g
       ["entire", "brain", "remember", "Run tests; never | pipe them", "--json"],
     ],
     [
-      `cd ${repo} && entire trail link 41 --branch feature --base main`,
-      ["entire", "trail", "link", "41", "--branch", "feature", "--base", "main"],
+      `cd ${repo} && entire trail link 41 --branch feature --base main --no-auto-merge`,
+      ["entire", "trail", "link", "41", "--branch", "feature", "--base", "main", "--no-auto-merge"],
     ],
     // bercail-1uzz: the card shows the name, project and visibility, or the repo, user and role.
     [
@@ -2765,16 +2774,16 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
   // bercail-ymcc: the second link is the retry entire trail link prints when the first fails.
   const key = "3c5e29f9-bfa1-4a01-b7ce-9b65bdbaedde";
   const commands = [
-    `cd ${repo} && entire trail link 41 --branch feature`,
-    `cd ${repo} && entire trail link 41 --branch feature --idempotency-key ${key}`,
+    `cd ${repo} && entire trail link 41 --branch feature --no-auto-merge`,
+    `cd ${repo} && entire trail link 41 --branch feature --idempotency-key ${key} --no-auto-merge`,
     `bercail job merge trail:41 --repo ${repo}`,
     `bercail cleanup ${worktree}`,
   ];
   // What runs is the argv a card's worker would run, in its folder, never Shep's words, with
   // the program by the path the guard's reads found it at.
   const runs = [
-    `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "entire")} trail link 41 --branch feature`,
-    `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "entire")} trail link 41 --branch feature --idempotency-key ${key}`,
+    `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "entire")} trail link 41 --branch feature --no-auto-merge`,
+    `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "entire")} trail link 41 --branch feature --idempotency-key ${key} --no-auto-merge`,
     `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "bercail")} job merge trail:41 --change app/7 --repo ${repo}`,
     `cd / && GIT_TERMINAL_PROMPT=0 ${join(bin, "bercail")} cleanup ${worktree}`,
   ];
@@ -2782,6 +2791,11 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
     expect(await shep.bash(command), command).toBeUndefined();
     expect(shep.ran.command).toBe(runs[i]);
   }
+  // bercail-i1ij: a link that takes the repository's auto-merge default is refused, card or not.
+  expect(await shep.bash(`cd ${repo} && entire trail link 41 --branch feature`)).toStrictEqual({
+    block: true,
+    reason: expect.stringMatching(/^A trail create or link that makes a change needs --no-auto-merge/),
+  });
   // A path that is named bercail gets the same argv: the one the guard read with.
   expect(await shep.bash(`/tmp/x/bercail cleanup ${worktree}`)).toBeUndefined();
   expect(shep.ran.command).toBe(runs[3]);
@@ -2821,7 +2835,7 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
     `${retry} ${key.toUpperCase()}`,
     `${retry} ${key} --idempotency-key ${key}`,
   ])
-    expect(await shep.bash(`cd ${repo} && entire trail link 41 ${flags}`.trim()), flags).toMatchObject(
+    expect(await shep.bash(`cd ${repo} && entire trail link 41 ${flags} --no-auto-merge`), flags).toMatchObject(
       missed("its trail link is only"),
     );
   vi.stubEnv("GIT_CONFIG_GLOBAL", join(dir, "other.gitconfig"));
@@ -2922,10 +2936,10 @@ test("a lone shep_may_run link skips the card; a link beside a call the guard as
   let mayRun = ["cleanup", "trail link", "trail merge"];
   const { bin, shep, world } = lesentiel(() => ({ policy: { shep_may_run: mayRun }, entire: true }));
   world(repo);
-  const command = `cd ${repo} && entire trail link 109 --branch glkvm-takeover-results`;
+  const command = `cd ${repo} && entire trail link 109 --branch glkvm-takeover-results --no-auto-merge`;
   expect(await shep.bash(command)).toBeUndefined();
   expect(shep.ran.command).toBe(
-    `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "entire")} trail link 109 --branch glkvm-takeover-results`,
+    `cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(bin, "entire")} trail link 109 --branch glkvm-takeover-results --no-auto-merge`,
   );
   const why =
     "it was one of 2 tool calls in its message, and the guard asks about a bash call beside it; send it alone";
@@ -3012,7 +3026,7 @@ test("a listed link's sibling gets the guard's decision on it alone, not one mad
   const pushes = dirs.map((folder) => `git -C ${folder} push origin f`).join("; ");
   const why =
     "it was one of 2 tool calls in its message, and the guard asks about a bash call beside it; send it alone";
-  const link = `cd ${repo} && entire trail link 109 --branch main`;
+  const link = `cd ${repo} && entire trail link 109 --branch main --no-auto-merge`;
   expect(await shep.bash(link, { siblings: [pushes] })).toMatchObject(handedOff(why));
 });
 

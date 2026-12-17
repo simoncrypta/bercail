@@ -4048,7 +4048,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     const says = `*--show-toplevel) echo "${repo}" ;; *hooks) echo "${repo}/hooks" ;; *) exit 1 ;;`;
     writeFileSync(join(home.bin, "git"), `#!/bin/sh\ncase "$*" in ${says} esac\n`);
     const entire = join(home.bin, "entire");
-    const script = `#!/bin/sh\ncase "$1" in version) echo 'Entire CLI 0.13.4' ;; *)\n${auth} ;;\nesac\n`;
+    const script = `#!/bin/sh\ncase "$1" in version) echo 'Entire CLI 0.14.1' ;; *)\n${auth} ;;\nesac\n`;
     writeFileSync(entire, script, { mode: 0o755 });
     return { ...home, repo, entire };
   };

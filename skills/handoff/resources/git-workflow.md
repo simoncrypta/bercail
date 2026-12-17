@@ -14,7 +14,7 @@ uncommitted changes only). When the user later asks to commit/submit:
 | `gh` | `gh stack init <parent> <child>` adopts existing branches; `gh stack add <child>` extends a stack from its tip. Publish with `gh stack submit`, update with `gh stack sync`. |
 | `gt` | `gt create` for a new branch, `gt track --parent <parent>` for an existing branch, `gt submit`, and `gt get` for remote stack updates. |
 | `origin` | `origin stack track <child> --onto <parent>` before publication. Open the child with `origin pr create --stack-on <parent-PR> --status open`; update with `origin stack get`, `origin stack restack`, and `origin stack push --all`. |
-| `entire` | A repo hosted on Entire, where the trail is the PR. No native stacks: the child's trail names its parent (`entire trail create --base <parent>`), and `entire trail retarget` moves it once the parent lands. |
+| `entire` | A repo hosted on Entire, where the trail is the PR. No native stacks: the child's trail names its parent (`entire trail create --no-auto-merge --base <parent>`), and `entire trail retarget` moves it once the parent lands. |
 
 `--base <parent>` dependents are stacks, not hand-made PRs that merely target
 another PR's branch. Keep the parent relation in the selected backend. Never

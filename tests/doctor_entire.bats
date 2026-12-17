@@ -22,7 +22,7 @@ setup() {
   cat >"$BIN/entire" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
-  "version "*) echo "Entire CLI ${ENTIRE_FAKE_VERSION:-0.13.4}" ;;
+  "version "*) echo "Entire CLI ${ENTIRE_FAKE_VERSION:-0.14.1}" ;;
   "auth status") [ -z "$ENTIRE_LOGGED_OUT" ] ;;
   *) exit 2 ;;
 esac
@@ -65,7 +65,7 @@ enabled() {
 @test "an enabled repo set up as recommended is all ok, with a private checkpoint repo" {
   enabled
   out="$(GH_VISIBILITY=PRIVATE doctor_entire)" || fail "rc: $out"
-  grep -qF 'ok  entire 0.13.4' <<<"$out" || fail "version: $out"
+  grep -qF 'ok  entire 0.14.1' <<<"$out" || fail "version: $out"
   grep -qF 'ok  git hooks in' <<<"$out" || fail "hooks: $out"
   grep -qF 'ok  Pi extension committed' <<<"$out" || fail "extension: $out"
   grep -qF "ok  Pi trusts $REPO" <<<"$out" || fail "trust from the parent's saved decision: $out"
@@ -93,13 +93,13 @@ enabled() {
   grep -qF 'ok  checkpoints stay in this clone (push_sessions: false)' <<<"$out" || fail "local only: $out"
 }
 
-@test "entire 0.13.3 is old and says why; 0.13.4 is ok" {
+@test "entire 0.14.0 is old and says why; 0.14.1 is ok" {
   enabled
-  out="$(ENTIRE_FAKE_VERSION=0.13.3 GH_VISIBILITY=PRIVATE doctor_entire)" || fail "an old entire fails doctor: $out"
-  grep -qF 'old  entire 0.13.3; bercail needs 0.13.4: older ones panic on pre-push with config.worktree, and before 0.13.3 stop capturing a desk after /reload, /new or /resume (update it: https://docs.entire.com/installation)' <<<"$out" \
-    || fail "0.13.3: $out"
-  out="$(ENTIRE_FAKE_VERSION=0.13.4 GH_VISIBILITY=PRIVATE doctor_entire)"
-  grep -qF 'ok  entire 0.13.4' <<<"$out" || fail "0.13.4: $out"
+  out="$(ENTIRE_FAKE_VERSION=0.14.0 GH_VISIBILITY=PRIVATE doctor_entire)" || fail "an old entire fails doctor: $out"
+  grep -qF 'old  entire 0.14.0; bercail needs 0.14.1: older ones refuse the --no-auto-merge that keeps a repository default from switching auto-merge on for a trail create or link (update it: https://docs.entire.com/installation)' <<<"$out" \
+    || fail "0.14.0: $out"
+  out="$(ENTIRE_FAKE_VERSION=0.14.1 GH_VISIBILITY=PRIVATE doctor_entire)"
+  grep -qF 'ok  entire 0.14.1' <<<"$out" || fail "0.14.1: $out"
 }
 
 @test "no entire, a missing hook, an old entire, an untracked extension and no trust are said, and never fail doctor" {

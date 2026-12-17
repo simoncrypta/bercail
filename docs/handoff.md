@@ -129,7 +129,7 @@ result before publishing. Ordinary GitHub repos make no Origin API call.
 | `gh` | `gh stack init` adopts existing parent/child branches; `gh stack add` extends a stack. Publish with `gh stack submit`; update with `gh stack sync`. |
 | `gt` | `gt create` or `gt track --parent` records branches; `gt submit` publishes and `gt get` fetches stack updates. |
 | `origin` | `origin stack track --onto` records local parents. Publish child PRs with `origin pr create --stack-on <parent-PR> --status open`; update with `origin stack get`, `origin stack restack`, and `origin stack push --all`. |
-| `entire` | No stacks. The child's trail names its parent branch (`entire trail create --base <parent>`); once the parent lands, `entire trail retarget --base <trunk>` moves it. |
+| `entire` | No stacks. The child's trail names its parent branch (`entire trail create --no-auto-merge --base <parent>`); once the parent lands, `entire trail retarget --base <trunk>` moves it. |
 
 Never hand-make a dependent PR that merely targets another PR's branch, and
 never run `gt` in a `gh` repo. Handoff stages work without committing or

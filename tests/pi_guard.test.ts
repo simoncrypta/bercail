@@ -159,7 +159,7 @@ test("background Shep reads, checks and comments, and commits, pushes, tags or e
     "git tag v1.0.0",
     "gh release create v1.0.0",
     "gh pr create --fill",
-    "entire trail link 32 --branch feature",
+    "entire trail link 32 --branch feature --no-auto-merge",
     "git add .",
     "git checkout -- .",
     "git reset --hard",
@@ -3361,14 +3361,107 @@ test("an auto-merge a flag bercail does not know could hide is blocked", () => {
   for (const input of everyoneBut(true)) blocked("entire --json 3 trail link --json --auto-merge", input);
   blocked("entire --json 3 trail link --json --auto-merge", at("desk", policies.loosest), /person's call/);
 });
-test("a trail create or link that does not switch auto-merge on is decided as a push", () => {
+// bercail-i1ij: a repository can switch auto-merge on for each new change by default, so a
+// change a create or link makes declines it.
+for (const command of [
+  "entire trail create --title x",
+  "entire trail create --title x --auto-merge=false",
+  "entire trail create --no-branch=false --title x",
+  "entire trail create --repo gh/o/r --title x",
+  "entire trail link 3 --branch b",
+  "entire trail link 3 --branch-action create --base main",
+  // Another flag's value, after --, or switched back off is no decline.
+  "entire trail create --title --no-auto-merge",
+  "entire trail create --title --no-branch",
+  "entire trail link 3 --branch --no-auto-merge",
+  "entire trail link 3 --branch b -- --no-auto-merge",
+  "entire trail link 3 --branch b --no-auto-merge --no-auto-merge=false",
+  "entire trail link 3 --branch b --no-auto-merge=0",
+  // An unknown flag may take it as its value.
+  "entire trail link 3 --branch b --json --no-auto-merge",
+  // bash passes the empty word, so the guard reads the override as no flag's value.
+  'entire trail create --title x --no-auto-merge --body "" --no-auto-merge=false',
+  'entire trail link 3 --branch b --no-auto-merge --base "" --no-auto-merge=false --base main',
+  // A word the guard cannot read may be the override, unless it is a flag's value.
+  "entire trail link 3 --branch b --no-auto-merge $(printf %s --no-auto-merge=false)",
+  'entire trail link 3 --branch b --no-auto-merge "$(printf %s --no-auto-merge=false)"',
+  'entire trail link 3 --branch b --no-auto-merge "--no-auto-merge=$X"',
+  "entire trail link 3 --branch b --no-auto-merge $X",
+  "entire trail link 3 --branch b --no-auto-merge *",
+  "entire trail link 109 --branch ma$(echo in) --no-auto-merge",
+  "entire trail link 109 --branch $BRANCH --no-auto-merge",
+  // An empty value takes no verb: this is a create.
+  'entire trail --project "" create --title x',
+  // bash drops a line continuation in double quotes too, so this is the override.
+  'entire trail link 3 --no-auto-merge --branch b "--no-auto-merge\\\n=false"',
+  // "$@" and "${a[@]}" may be more words than a flag's value.
+  'entire trail create --no-auto-merge --title x --body "$@"',
+  'entire trail link 3 --no-auto-merge --branch b --base "${a[@]}"',
+  // A wrapper may add words.
+  "xargs entire trail link 3 --branch b --no-auto-merge",
+]) {
+  test(`a trail create or link without --no-auto-merge is refused: ${command}`, () => {
+    for (const role of ["desk", "shep", "headless", "autopilot"] as const)
+      blocked(command, at(role, policies.loosest), /needs --no-auto-merge/);
+  });
+}
+test("a trail create or link that declines auto-merge is decided as a push", () => {
   for (const role of ["desk", "headless"] as const)
-    for (const flag of ["--no-auto-merge", "--auto-merge=false"])
+    for (const flag of ["--no-auto-merge", "--no-auto-merge=true", "--no-auto-merge --json"])
       assertDeepEqual(
         decision(`entire trail create --title x ${flag}`, at(role, policies.loosest)),
-        decision("entire trail create --title x", at(role, policies.loosest)),
+        decision("entire trail ci-pr", at(role, policies.loosest)),
       );
-  allowed("entire trail create --title x --no-auto-merge", at("desk", policies.loosest));
+  for (const command of [
+    'entire trail create --title "$(cat t)" --body "$(cat b)" --no-auto-merge',
+    'entire trail create --no-auto-merge --title "$(cat t)" --body ""',
+    "entire trail link 3 --no-auto-merge --branch b --json",
+    'entire trail --project "" create --no-auto-merge --title x',
+  ])
+    allowed(command, at("desk", policies.loosest));
+  // An intent-only trail makes no change, unless bash passes a later --no-branch=false.
+  warned("entire trail create --no-branch --title x", at("shep", policies.default), /entire\.com/);
+  for (const command of [
+    'entire trail create --no-branch --title x --body "" --no-branch=false',
+    "entire trail create --no-branch --title x $(printf -- --no-branch=false)",
+    'entire trail create --no-branch --title x "--no-branch\\\n=false"',
+    'entire trail create --no-branch --title x --body "${a[@]}"',
+  ])
+    blocked(command, at("shep", policies.default), /needs --no-auto-merge/);
+});
+// The guard's tokenizer reads some words otherwise than bash: a # after a line continuation
+// starts a comment (bercail-7906), and $ then a continuation then @ is still "$@". Neither
+// such word, nor one bash may expand or take as an assignment, counts as a decline or an
+// intent-only trail.
+for (const command of [
+  "entire trail link 3 --branch b \\\n# --no-auto-merge",
+  "entire trail create --title x \\\n#--no-branch",
+  'entire trail create --no-branch --title x --body "$\\\n@"',
+  'entire trail link 3 --no-auto-merge --branch b --base "$\\\n{a[@]}"',
+  "entire trail link 3 --no-auto-merge --branch b ~",
+  "entire trail create --no-branch --title x ~",
+  'entire trail create --no-branch --title x "a"*',
+  'entire trail create --no-auto-merge --title "x $(cat t)"',
+  'entire trail create --no-auto-merge --title "$X"',
+  "entire trail link 3 --no-auto-merge --branch b <(echo x)",
+  // Under set -k, bash takes a bare a=b as an assignment, and the next word is the value.
+  "entire trail create --title x --body a=b --no-branch",
+  "entire trail create --title x --body a=b --no-auto-merge",
+  "entire trail link 3 --branch feature --base a=b --no-auto-merge --base main",
+  // Only a whole $( ) counts, not a backtick.
+  'entire trail create --no-auto-merge --title x --body "`cat b`"',
+]) {
+  test(`a decline or --no-branch counts only in words bash passes as the guard reads them: ${command}`, () => {
+    blocked(command, at("shep", policies.default), /needs --no-auto-merge/);
+  });
+}
+test("quoted text with no expansion is as written, whatever it holds", () => {
+  allowed('entire trail create --no-auto-merge --title x --body "a=b"', at("desk", policies.loosest));
+  warned(
+    "entire trail create --no-branch --title \"Why does it fail? [x] ~\" --body '$X' --type task --json",
+    at("shep", policies.default),
+    /entire\.com/,
+  );
 });
 test("unclassified entire api calls ask, but agent-help stays a read", () => {
   asked("entire api /api/v1/clusters", at("shep", policies.loosest));
@@ -3479,8 +3572,8 @@ for (const command of [
   });
 }
 for (const command of [
-  "entire trail create --title x",
-  "entire trail link 3",
+  "entire trail create --title x --no-auto-merge",
+  "entire trail link 3 --no-auto-merge",
   "entire trail ci-pr",
   "entire checkpoint push",
 ]) {
@@ -3504,7 +3597,7 @@ for (const command of [
 // bercail-23ek: Shep in Lesentiel's main checkout (on main, push = branch) links a desk's
 // pushed branch to its trail. The link pushes the branch it names, not the checkout's.
 test("a trail link of a named branch follows the push rule for that branch, with the trail warning for Shep", () => {
-  const link = "entire trail link 109 --branch glkvm-takeover-results";
+  const link = "entire trail link 109 --branch glkvm-takeover-results --no-auto-merge";
   for (const command of [link, `cd /work && ${link} --json`]) {
     const got = decision(command, at("shep", policies.branch, "main"));
     assertEqual(got.action, "allow", `${command} → ${JSON.stringify(got)}`);
@@ -3513,33 +3606,38 @@ test("a trail link of a named branch follows the push rule for that branch, with
     allowed(command, at("desk", policies.branch, "main"));
   }
   // The main branch, or no branch named (the checkout's own, main here), asks as a push to main.
-  for (const command of ["entire trail link 109 --branch main", "entire trail link 109"])
+  for (const command of [
+    "entire trail link 109 --branch main --no-auto-merge",
+    "entire trail link 109 --no-auto-merge",
+  ])
     asked(command, at("shep", policies.branch, "main"));
   // Another repo or login, or words bash may pass otherwise: read as before, as the checkout's own branch.
   for (const command of [
     ...["--repo gh/acme/other", "--repo=gh/acme/other", "-R gh/acme/other", "--project et/other", "--context work"].map(
       (flag) => `${link} ${flag}`,
     ),
-    "entire trail link 109 --branch=glkvm-takeover-results",
-    "entire trail link 109 --branch ma$(echo in)",
-    "entire trail link 109 --branch $BRANCH",
-    "entire trail link 109 --branch 'feature'",
-    "entire trail link 109 --branch feature --branch main",
-    "entire trail link 109 --branch feature --branch-action create",
+    "entire trail link 109 --branch=glkvm-takeover-results --no-auto-merge",
+    "entire trail link 109 --branch 'feature' --no-auto-merge",
+    "entire trail link 109 --branch feature --branch main --no-auto-merge",
+    "entire trail link 109 --branch feature --branch-action create --no-auto-merge",
     // A retry key widens only shep_may_run's link, not the push rule (bercail-ymcc).
     `${link} --idempotency-key 3c5e29f9-bfa1-4a01-b7ce-9b65bdbaedde`,
-    // A prefix or wrapper the guard reads past can change the folder or the argv.
-    `env -C /other ${link}`,
-    `env --chdir=/other ${link}`,
-    `GIT_DIR=/other/.git ${link}`,
     `/tmp/x/${link}`,
-    `env -C /other bash -c '${link}'`,
-    `bash -c '${link}'`,
     // A redirect, 2>&1 included, is not the command as Shep wrote it.
     `${link} 2>&1`,
   ])
     asked(command, at("shep", policies.branch, "main"));
-  blocked(`sudo ${link}`, at("shep", policies.branch, "main"), /Shep does not run commands as root/);
+  // A prefix or wrapper the guard reads past can change the folder or the argv, so its
+  // --no-auto-merge does not count.
+  for (const command of [
+    `env -C /other ${link}`,
+    `env --chdir=/other ${link}`,
+    `GIT_DIR=/other/.git ${link}`,
+    `env -C /other bash -c '${link}'`,
+    `bash -c '${link}'`,
+    `sudo ${link}`,
+  ])
+    blocked(command, at("shep", policies.branch, "main"), /needs --no-auto-merge/);
   // Autopilot pushes only its own pull request's branch: a named one in another repo is not that.
   asked(`${link} --repo gh/acme/other`, { ...at("autopilot", policies.branch, "main"), hasUI: true });
   blocked(`${link} --repo gh/acme/other`, at("autopilot", policies.branch, "main"));
@@ -3606,10 +3704,14 @@ test("headless, an entire command bercail does not know runs with a warning when
   blocked("entire brain memories bogus", input);
 });
 test("entire --repo does not lend cwd trust, and a trail checkout moves the branch", () => {
-  asked("entire trail create --repo gh/o/r --title x", at("desk", policies.loosest));
-  blocked("entire trail create --repo gh/o/r --title x", at("headless", policies.loosest), /headless run/);
+  asked("entire trail create --repo gh/o/r --title x --no-auto-merge", at("desk", policies.loosest));
+  blocked(
+    "entire trail create --repo gh/o/r --title x --no-auto-merge",
+    at("headless", policies.loosest),
+    /headless run/,
+  );
   asked("entire trail checkout 3 && git push", at("desk", policies.branch));
-  asked("entire trail create --title x --checkout && git push", at("desk", policies.branch));
+  asked("entire trail create --title x --no-auto-merge --checkout && git push", at("desk", policies.branch));
 });
 
 // bercail-vzm1: an intent-only trail pushes nothing, so its question says what it is.
@@ -3631,7 +3733,10 @@ test("a desk asks to create an intent-only trail on entire.com, never a git push
   blocked(intentTrail, { ...at("shep", policies.default), role: "shep-bg" }, /background Shep/i);
 });
 test("a trail create that links a branch is still a push, and says so", () => {
-  for (const command of ["entire trail create --title x", "entire trail create --no-branch=false --title x"]) {
+  for (const command of [
+    "entire trail create --title x --no-auto-merge",
+    "entire trail create --no-branch=false --title x --no-auto-merge",
+  ]) {
     asked(command, at("shep", policies.default));
     assertMatch(reasonOf(command, at("desk", policies.default)), /^Allow this push by entire trail create\?/);
   }

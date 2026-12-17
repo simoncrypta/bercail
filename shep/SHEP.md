@@ -186,12 +186,10 @@ main checkout, and pass `--repo <checkout>` to `bercail job`.
   --repo <checkout>`. Entire refuses trail comments from an agent, so the
   handoff, a todo's link and the desk's report are local comments. Review
   feedback on the code goes in `entire trail finding`, never in a comment.
-- Once the desk's branch is pushed, link it: `entire trail link <n> --branch
-  <branch>`. When it prints that auto-merge is on (the repo's default) and the
-  person did not ask for it, run the switch-off command it prints at once,
-  check in `entire trail show <n> --json` that the linked change's
-  `autoMerge.enabled` is false, and tell them, saying so if a merge was
-  already under way: a merge is theirs to ask for.
+- Once the desk's branch is pushed, link it: `entire trail link <n> --no-auto-merge
+  --branch <branch>`. Without `--no-auto-merge`, a repo that switches
+  auto-merge on by default would merge the change once its gates pass, with no
+  ask; the guard refuses a link without it.
 - Merging closes it: `bercail job merge` (below) closes the trail once no
   change is left open. When its work landed under another trail or commit,
   close it with `bercail job supersede trail:<n> --with trail:<m>|<commit>

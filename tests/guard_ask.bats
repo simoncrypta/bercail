@@ -1029,19 +1029,19 @@ arg[--json]" ]] || fail "argv: $(cat "$LOG")"
 @test "a command whose argument changed after its card runs nothing on an Allow" {
   argv_entire
   # Its ticket rewritten once the card is up, and before it: neither runs.
-  id="$(ticket "cd $REPO && entire trail link 41 --branch feature --base main")"
+  id="$(ticket "cd $REPO && entire trail link 41 --branch feature --no-auto-merge --base main")"
   BERCAIL_GUARD_ASK_POLL_MS=200 worker "$id"
   token="$(card "$id")"
   bercail shep question json | jq -e --arg t "$token" '.questions[] | select("\(.id)@\(.revision)" == $t)
-    | .brief | contains("entire trail link 41 --branch feature --base main in ")' >/dev/null || fail "brief"
+    | .brief | contains("entire trail link 41 --branch feature --no-auto-merge --base main in ")' >/dev/null || fail "brief"
   jq '.command |= sub("main$"; "other") | .op.argv[-1] = "other" | .facts.argv[-1] = "other"' "$ASKS/$id.json" >"$ASKS/$id.tmp"
   mv "$ASKS/$id.tmp" "$ASKS/$id.json"
   pick "$token" Allow >/dev/null
   jq -e '.outcome == "changed" and .why == "its ticket changed since the card went up"' <<<"$(event "$id")" >/dev/null \
     || fail "event: $(cat "$INBOX/guard-$id.json")"
 
-  id="$(ticket "cd $REPO && entire trail link 41 --branch feature --base main")"
-  jq --arg c "cd $REPO && entire trail link 41 --branch feature --base other" '.command = $c' "$ASKS/$id.json" >"$ASKS/$id.tmp"
+  id="$(ticket "cd $REPO && entire trail link 41 --branch feature --no-auto-merge --base main")"
+  jq --arg c "cd $REPO && entire trail link 41 --branch feature --no-auto-merge --base other" '.command = $c' "$ASKS/$id.json" >"$ASKS/$id.tmp"
   mv "$ASKS/$id.tmp" "$ASKS/$id.json"
   worker "$id"
   pick "$(card "$id")" Allow >/dev/null
@@ -1069,12 +1069,12 @@ arg[--json]" ]] || fail "argv: $(cat "$LOG")"
 
 @test "Shep's trail link runs on an Allow as its words, in the checkout its cd names" {
   argv_entire
-  id="$(ticket "cd $REPO && entire trail link 41 --branch feature --base main")"
+  id="$(ticket "cd $REPO && entire trail link 41 --branch feature --no-auto-merge --base main")"
   worker "$id"
   pick "$(card "$id")" Allow >/dev/null
   jq -e '.outcome == "ran" and .exit == 0 and .operation == "command"' <<<"$(event "$id")" >/dev/null \
     || fail "event: $(cat "$INBOX/guard-$id.json")"
-  [[ "$(grep -v '^notify-send' "$LOG" | tr '\n' ' ')" == "entire $REPO arg[trail] arg[link] arg[41] arg[--branch] arg[feature] arg[--base] arg[main] " ]] \
+  [[ "$(grep -v '^notify-send' "$LOG" | tr '\n' ' ')" == "entire $REPO arg[trail] arg[link] arg[41] arg[--branch] arg[feature] arg[--no-auto-merge] arg[--base] arg[main] " ]] \
     || fail "argv: $(cat "$LOG")"
 }
 

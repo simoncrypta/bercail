@@ -868,7 +868,7 @@ handoff_spawn_main() {
     elif [[ -n "$base" && "$backend" == entire ]] && handoff_is_trail "$issue"; then
       intro="$(printf '%s This job is already %s: do not create another trail. Shep links this branch to it, on %s, once it is pushed.' "$intro" "$issue" "$base")"
     elif [[ -n "$base" && "$backend" == entire ]]; then
-      intro="$(printf '%s Entire has no stacks: open the trail with entire trail create --base %s, and once %s lands, move it with entire trail retarget.' "$intro" "$base" "$base")"
+      intro="$(printf '%s Entire has no stacks: open the trail with entire trail create --no-auto-merge --base %s, and once %s lands, move it with entire trail retarget.' "$intro" "$base" "$base")"
     fi
   fi
   [[ -z "$adopt_reason" ]] \
