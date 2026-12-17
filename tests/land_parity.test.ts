@@ -16,6 +16,9 @@ import type { Fixture } from "./parity_harness.ts";
 import { cleanup, fixture, nativeRan, ROOT, sh } from "./parity_harness.ts";
 
 const posixOnly = it.skipIf(process.platform === "win32");
+// Each test runs bash and the port over dozens of fixture cases: 20 s on a CI shard beside
+// the land card files, past Vitest's 30 s beside land.test.ts as well (run 50133887624).
+vi.setConfig({ testTimeout: 120_000 });
 
 let f: Fixture | undefined;
 // Work a test started that can outlive it: a timeout ends the test, not its bash or its port
