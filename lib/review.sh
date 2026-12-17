@@ -463,10 +463,6 @@ _review_stack_get() {
   jq -r "$1" "$R_STACK/stack.json"
 }
 
-_review_ci_counts() {
-  jq -c 'reduce .[]? as $c ({}; .[$c.bucket // "pending"] += 1)' "$1" 2>/dev/null || printf '{}'
-}
-
 # Detach the decisions pass from whoever asked (Shep's shell, the Stack tab).
 _review_spawn() {
   local log="$1"
@@ -525,63 +521,10 @@ _review_parse_url() {
   R_WANT="${BASH_REMATCH[4]}"
 }
 
-# The review-pr JSON for the stack in R_STACK, on one line, so a caller's
-# `| tail -1` gets all of it. SPAWNED are the PRs whose pass this run started.
-_review_report() {
-  local url="$1" num row_sha row_dir row_pass row_sum row_ci rows="[]" agg_pass next=""
-  shift
-  local -A spawned=()
-  for num in "$@"; do spawned["$num"]=1; done
-  while IFS= read -r num; do
-    row_sha="$(jq -r --argjson n "$num" '.prs[] | select(.number == $n) | .head_sha' "$R_STACK/stack.json")"
-    row_dir="$R_STACK/pr-$num/$row_sha"
-    if [[ -n "${spawned[$num]:-}" ]]; then
-      row_pass=started
-    elif _review_locked "$row_dir/pass"; then
-      row_pass=running
-    elif [[ -f "$row_dir/run.json" && "$(jq -r '.status' "$row_dir/run.json")" == ready ]]; then
-      row_pass="done"
-    else
-      row_pass=waiting
-    fi
-    row_sum="$(jq -er 'select(.intent_analysis != null) | .why' "$row_dir/review.json" 2>/dev/null \
-      || printf 'Awaiting code-based intent inference.')"
-    row_ci="$(_review_ci_counts "$row_dir/ci.json")"
-    rows="$(jq -nc --argjson rows "$rows" --argjson n "$num" --arg pass "$row_pass" --arg dir "$row_dir" \
-      --arg summary "$row_sum" --argjson ci "$row_ci" \
-      '$rows + [{number: $n, pass: $pass, dir: $dir, summary: $summary, ci: $ci}]')"
-  done < <(jq -r '.prs[].number' "$R_STACK/stack.json")
-  if jq -ne --argjson rows "$rows" 'any($rows[]; .pass == "started")' >/dev/null; then
-    agg_pass=started
-  elif jq -ne --argjson rows "$rows" 'any($rows[]; .pass == "running")' >/dev/null; then
-    agg_pass=running
-  elif jq -ne --argjson rows "$rows" 'any($rows[]; .pass == "waiting")' >/dev/null; then
-    agg_pass=waiting
-    next="bercail review-pr run --stack $R_STACK"
-  else
-    agg_pass="done"
-  fi
-
-  jq -nc --slurpfile stack "$R_STACK/stack.json" --argjson rows "$rows" --arg pass "$agg_pass" \
-    --arg url "$url" --arg stackdir "$R_STACK" --arg next "$next" '
-    $stack[0] as $s | {
-      schema: "bercail.review-pr/v1", url: $url, repo: "\($s.owner)/\($s.repo)",
-      stack: $stackdir, worktree: $s.worktree, space: $s.space,
-      prs: [$s.prs[] as $p | ($rows[] | select(.number == $p.number)) as $r | {
-        number: $p.number, title: $p.title, author: $p.author, url: $p.url, head_sha: $p.head_sha,
-        dir: $r.dir, summary: $r.summary, linked: $p.linked, linear: $p.linear, ci: $r.ci,
-        thin: $p.thin, pass: $r.pass}],
-      thin: ([$s.prs[].thin[]] | length > 0),
-      pass: $pass,
-      next: (if $next == "" then null else $next end),
-      gather_s: ($s.gather_s // null)
-    }'
-}
-
 # Refuse to gather again, but print the stack already there, so the caller
 # still learns where it is and how its passes stand.
 _review_busy() {
-  [[ ! -f "$R_STACK/stack.json" ]] || _review_report "$1" || true
+  [[ ! -f "$R_STACK/stack.json" ]] || run_compiled review-pr report -- "$R_STACK" "$1" || true
   die "the review stack is busy $2; try again when it ends ($R_STACK)"
 }
 
@@ -589,7 +532,6 @@ review_start() {
   local url="" branch="" run=1 arg host owner repo n slug t0 tmp order trunk
   local source="" root sha base main sibling space="" gather dir thin desk_ready=0
   local -a numbers=() jobs=() fetch_args=() to_spawn=()
-  declare -A spawned=()
   for arg in "$@"; do
     case "$arg" in
       --no-run) run=0 ;;
@@ -787,11 +729,11 @@ review_start() {
     dir="$R_STACK/pr-$spawn_n/$spawn_sha"
     _review_need pi
     _review_spawn "$dir/pass.log" "$(_review_self)" review-pr run "$spawn_n" --head "$spawn_sha" --stack "$R_STACK"
-    spawned["$spawn_n"]=1
   done
   [[ "$desk_ready" != 1 || ${#to_spawn[@]} -gt 0 ]] || _review_spawn_summary
 
-  _review_report "$url" "${!spawned[@]}"
+  run_compiled review-pr report -- "$R_STACK" "$url" "${to_spawn[@]}" \
+    || die "could not report the review stack at $R_STACK; check stack.json and retry"
 }
 
 # --- bercail review-pr run ------------------------------------------------------

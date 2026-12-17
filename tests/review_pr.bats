@@ -478,12 +478,9 @@ JS
 @test "a thin PR: run dir, detached worktree, CI kept from a failing gh pr checks, JSON stops with thin flags; ui needs the Herdr app; run by name, code-inferred intent without linked issues" {
   local out dir
   out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/8)"
-  assert_eq '["empty_body","no_linked_issue"]' "$(jq -c '.prs[0].thin' <<<"$out")" "thin flags in the JSON"
   assert_eq 'true waiting' "$(jq -r '"\(.thin) \(.pass)"' <<<"$out")" "a thin PR waits"
-  assert_eq "bercail review-pr run --stack $REVIEWS/stack-8" "$(jq -r '.next' <<<"$out")" "next command"
   [[ ! -e "$LOG/pi.argv" ]] || fail "a thin PR must not start the pass"
   dir="$REVIEWS/stack-8/pr-8/$SHA8"
-  assert_eq "$dir" "$(jq -r '.prs[0].dir' <<<"$out")" "run dir in the JSON"
   for f in intent.md diff.patch ci.json pr.json; do [[ -s "$dir/$f" ]] || fail "missing $dir/$f"; done
   [[ -s "$REVIEWS/stack-8/stack.json" ]] || fail "missing stack.json"
   local sib="$BATS_TEST_TMPDIR/work/widgets.review-8"
@@ -493,7 +490,6 @@ JS
   [[ "$(git -C "$WORK" worktree list --porcelain)" == *"$sib"* ]] || fail "worktree registered to the source git"
   # gh pr checks exited 8 (pending, failing): its JSON is kept.
   assert_eq 3 "$(jq length "$dir/ci.json")" "ci.json from gh pr checks"
-  assert_eq '{"pass":1,"pending":1,"fail":1}' "$(jq -c '.prs[0].ci' <<<"$out")" "CI counts"
   assert_has "$(<"$dir/intent.md")" "- thin: empty_body, no_linked_issue" "intent.md thin"
   assert_has "$(<"$dir/intent.md")" "package-lock.json (+40 -2, modified) [lock or generated: name only]" "lock files by name"
   assert_has "$("$BERCAIL" review-pr card --stack "$REVIEWS/stack-8")" "Decisions pass: waiting: thin (empty_body, no_linked_issue)" "card before the pass"
@@ -1494,6 +1490,9 @@ stack_numbers() { discover "$1" | jq -r '.numbers | join(" ")'; }
   assert_has "$(<"$LOG/busy.err")" "the review stack is busy running a pass; try again when it ends ($REVIEWS/stack-7)" "the error names the stack dir"
   touch "$LOG/pi.release"
   settle
+  # A saved summary can exceed the limit for a single command argument.
+  local card="$REVIEWS/stack-7/pr-7/$SHA7/review.json"
+  jq '.why = ("x" * 180000)' "$card" >"$card.new" && mv -f "$card.new" "$card"
   # A gather holds the stack's context lock, so a second gather waits.
   rm -f "$LOG/gh.held" "$LOG/gh.release"
   (cd "$WORK" && FAKE_GH_HOLD=1 "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run) >"$LOG/gather-hold" &
@@ -1503,9 +1502,11 @@ stack_numbers() { discover "$1" | jq -r '.numbers | join(" ")'; }
   out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run 2>"$LOG/busy.err")" \
     && fail "a second gather ran"
   assert_has "$(<"$LOG/busy.err")" "review stack is busy gathering; try again when it ends ($REVIEWS/stack-7)" "a second gather waits"
-  assert_eq "$REVIEWS/stack-7" "$(jq -r .stack <<<"$out")" "and prints the last gather's stack"
   touch "$LOG/gh.release"
   wait_exit "$holder" "the held gather"
+  assert_eq "$REVIEWS/stack-7" "$(jq -r .stack <<<"$out")" "and prints the last gather's stack"
+  assert_eq 180000 "$(jq '.prs[0].summary | length' <<<"$out")" "busy report keeps the full summary"
+  assert_eq 180000 "$(jq '.prs[0].summary | length' "$LOG/gather-hold")" "gather keeps the full summary"
 }
 
 @test "graphite: a 5-PR stack entered from the middle syncs with gt only in a private clone; a fork entry reviews alone" {

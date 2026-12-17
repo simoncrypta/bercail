@@ -68,6 +68,8 @@ const reviewFlags = (pr: typeof GatheredPr.Type) => {
   return { linear, thin };
 };
 
+export const pendingIntent = "Awaiting code-based intent inference.";
+
 // The diff's pinned base can be the previous PR's head, not the forge's baseRefOid.
 export const stackRow = (pr: typeof GatheredPr.Type, base: string) => ({
   number: pr.number,
@@ -81,5 +83,5 @@ export const stackRow = (pr: typeof GatheredPr.Type, base: string) => ({
   base_sha: base,
   linked: (pr.closingIssuesReferences ?? []).map((ref) => ref?.number ?? null),
   ...reviewFlags(pr),
-  intent: "Awaiting code-based intent inference.",
+  intent: pendingIntent,
 });

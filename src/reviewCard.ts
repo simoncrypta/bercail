@@ -91,11 +91,16 @@ export const reviewLock = (path: string) =>
       : "dead";
   });
 
-export const passStatus = (dir: string, thin: ReadonlyArray<string>) =>
+export const savedPass = (dir: string) =>
   Effect.gen(function* () {
     const lock = yield* reviewLock(`${dir}/pass.lock`);
     const run = yield* saved(`${dir}/run.json`, Pass);
-    const ready = run?.status === "ready";
+    return { lock, run, ready: run?.status === "ready" };
+  });
+
+export const passStatus = (dir: string, thin: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const { lock, run, ready } = yield* savedPass(dir);
     if (lock === "live") {
       return { status: "running", ready };
     }

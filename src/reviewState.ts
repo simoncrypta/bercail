@@ -7,8 +7,9 @@ import { gitOut } from "./git.ts";
 import { at, compact, nullable } from "./json.ts";
 import { isFile } from "./repo.ts";
 import type { Evidence } from "./reviewCard.ts";
-import { passStatus, questions, Review, reviewLock, ReviewPr, saved } from "./reviewCard.ts";
+import { passStatus, questions, Review, reviewLock, ReviewPr, saved, savedPass } from "./reviewCard.ts";
 import type { stackRow } from "./reviewFlags.ts";
+import { pendingIntent } from "./reviewFlags.ts";
 
 export const Stack = Schema.Struct({ current: Schema.Int, prs: Schema.Array(ReviewPr) });
 const text = nullable(Schema.String);
@@ -40,6 +41,66 @@ export const stackMarkdown = (s: {
   }
   return [...lines, "", "## Intent", "", ...intents, ""].join("\n");
 };
+
+const buckets = Schema.Array(Schema.NullOr(Schema.Struct({ bucket: text })));
+const ciCounts = (dir: string) =>
+  Effect.gen(function* () {
+    const checks = yield* saved(`${dir}/ci.json`, buckets);
+    const counts = new Map<string, number>();
+    for (const check of checks ?? []) {
+      const bucket = check?.bucket ?? "pending";
+      counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
+    }
+    return Object.fromEntries(counts);
+  });
+
+// A pass this gather started can finish before the caller sees the report.
+export const reviewReport = (stack: string, s: typeof StateStack.Type, url: string, started: ReadonlySet<number>) =>
+  Effect.gen(function* () {
+    const prs = [];
+    for (const pr of s.prs) {
+      const dir = `${stack}/pr-${pr.number}/${pr.head_sha}`;
+      let pass = "started";
+      if (!started.has(pr.number)) {
+        const { lock, ready } = yield* savedPass(dir);
+        pass = lock === "live" ? "running" : ready ? "done" : "waiting";
+      }
+      const review = yield* saved(`${dir}/review.json`, Schema.Unknown);
+      const why = at(review, "why");
+      prs.push({
+        number: pr.number,
+        title: pr.title ?? null,
+        author: pr.author ?? null,
+        url: pr.url ?? null,
+        head_sha: pr.head_sha,
+        dir,
+        summary:
+          Predicate.isNotNullish(at(review, "intent_analysis")) && typeof why === "string"
+            ? why.replace(/\n+$/, "")
+            : pendingIntent,
+        linked: at(pr, "linked") ?? null,
+        linear: at(pr, "linear") ?? null,
+        ci: yield* ciCounts(dir),
+        thin: pr.thin ?? [],
+        pass,
+      });
+    }
+    const passes = new Set(prs.map((pr) => pr.pass));
+    const pass = ["started", "running", "waiting"].find((status) => passes.has(status)) ?? "done";
+    return {
+      schema: "bercail.review-pr/v1",
+      url,
+      repo: `${s.owner ?? null}/${s.repo ?? null}`,
+      stack,
+      worktree: at(s, "worktree") ?? null,
+      space: at(s, "space") ?? null,
+      prs,
+      thin: prs.some((pr) => pr.thin.length > 0),
+      pass,
+      next: pass === "waiting" ? `bercail review-pr run --stack ${stack}` : null,
+      gather_s: at(s, "gather_s") ?? null,
+    };
+  });
 
 const texts = Schema.Array(Schema.String);
 export const validSummary = Schema.is(
@@ -153,7 +214,7 @@ export const reviewState = (stack: string, s: typeof StateStack.Type) =>
           ? (at(review, "why") ?? null)
           : Predicate.isNotNullish(review)
             ? "Re-review for code-based intent."
-            : "Awaiting code-based intent inference.",
+            : pendingIntent,
         review: review ?? null,
         ci: ci ?? [],
         questions: questions(review),

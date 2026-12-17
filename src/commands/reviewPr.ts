@@ -12,7 +12,7 @@ import { reviewCard, saved, tuicrDrafts } from "../reviewCard.ts";
 import { GatheredPr, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
-import { reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
+import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
 import { Failed } from "./failed.ts";
 
@@ -128,6 +128,23 @@ const prepare = Command.make(
     }).pipe(Effect.mapError(() => new Failed())),
 );
 
+const report = Command.make(
+  "report",
+  {
+    stack: Argument.String("stack"),
+    url: Argument.String("url"),
+    started: Argument.Int("pr").pipe(Argument.variadic()),
+  },
+  ({ stack, url, started }) =>
+    Effect.gen(function* () {
+      const data = yield* savedStack(`${stack}/stack.json`);
+      if (!data?.prs.length) {
+        return yield* new Failed();
+      }
+      yield* writeResult(yield* reviewReport(stack, data, url, new Set(started)));
+    }).pipe(Effect.mapError(() => new Failed())),
+);
+
 const summaryInput = Command.make("summary-input", { stack: Argument.String("stack") }, ({ stack }) =>
   Effect.gen(function* () {
     const data = yield* savedStack(`${stack}/stack.json`);
@@ -231,6 +248,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("card"),
     read("state"),
     prepare,
+    report,
     seedInput,
     summaryInput,
     result,

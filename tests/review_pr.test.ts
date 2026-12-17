@@ -432,6 +432,129 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       message: { role: "assistant", content: [{ type: "text", text }], stopReason, errorMessage },
     });
 
+  describe("report", () => {
+    const url = `${pr.url}/files`;
+    const invoke = (...spawned: number[]) => run(["report", stack, url, ...spawned.map(String)], home);
+    const report = (...spawned: number[]) => {
+      const out = invoke(...spawned);
+      expect(out.status, out.stderr).toBe(0);
+      const value = JSON.parse(out.stdout);
+      expect(out).toEqual(ok(JSON.stringify(value)));
+      return value;
+    };
+    const awaiting = "Awaiting code-based intent inference.";
+
+    it("projects only public fields and counts each check, including unnamed and unfamiliar buckets", () => {
+      const flags = { linked: [12, 3], linear: ["ENG-7"], thin: ["empty_body", "no_linked_issue"] };
+      const prs = [{ ...pr, ...flags, draft: true, intent: "stale", base_sha: sha }];
+      writeFileSync(
+        join(stack, "stack.json"),
+        JSON.stringify({ ...meta, current: 7, worktree: "/review wt", space: "s1", gather_s: 2.5, prs }),
+      );
+      save("ci.json", [
+        { bucket: "pass" },
+        { bucket: "fail" },
+        { bucket: "pending" },
+        { name: "starting" },
+        { bucket: "pass" },
+        { bucket: "other" },
+        { bucket: "__proto__" },
+      ]);
+      expect(report()).toEqual({
+        schema: "bercail.review-pr/v1",
+        url,
+        repo: "acme/widgets",
+        stack,
+        worktree: "/review wt",
+        space: "s1",
+        prs: [
+          {
+            number: 7,
+            title: pr.title,
+            author: pr.author,
+            url: pr.url,
+            head_sha: sha,
+            dir,
+            summary: awaiting,
+            ...flags,
+            ci: { pass: 2, fail: 1, pending: 2, other: 1, ["__proto__"]: 1 },
+            pass: "waiting",
+          },
+        ],
+        thin: true,
+        pass: "waiting",
+        next: `bercail review-pr run --stack ${stack}`,
+        gather_s: 2.5,
+      });
+    });
+
+    it("keeps a large multiline intent on one JSON line, trimming only trailing LFs and ignoring legacy context", () => {
+      const why = `  first\n${"x".repeat(170000)}\nlast  `;
+      const other = join(stack, "pr-3", sha);
+      saveStack(7, [pr, { ...pr, number: 3 }]);
+      save("review.json", { ...reply, why: `${why}\n\n` });
+      writeFileSync(join(dir, "ci.json"), "{");
+      mkdirSync(other, { recursive: true });
+      writeFileSync(join(other, "review.json"), JSON.stringify(legacy));
+      const result = report();
+      expect(result).toMatchObject({ gather_s: null, thin: false });
+      expect(result.prs).toEqual([
+        expect.objectContaining({ number: 7, summary: why, ci: {} }),
+        expect.objectContaining({ number: 3, dir: other, summary: awaiting, ci: {} }),
+      ]);
+    });
+
+    it.each([
+      { pass: "done", numbers: [7], spawned: [], passes: ["done"] },
+      { pass: "waiting", numbers: [3, 10, 7], spawned: [], passes: ["waiting", "waiting", "done"] },
+      { pass: "running", numbers: [3, 8, 7], spawned: [], passes: ["waiting", "running", "done"] },
+      {
+        pass: "started",
+        numbers: [7, 8, 3, 4, 10],
+        spawned: [4, 7],
+        passes: ["started", "running", "waiting", "started", "waiting"],
+      },
+    ])("keeps stack order and reports $pass across mixed locks, saved runs and newly spawned passes", (test) => {
+      const { numbers, spawned, passes, pass } = test;
+      saveStack(
+        7,
+        numbers.map((number) => ({ ...pr, number })),
+      );
+      const passFiles = (n: number, status?: string, pid?: string) => {
+        const path = join(stack, `pr-${n}`, sha);
+        mkdirSync(path, { recursive: true });
+        if (pid) symlinkSync(pid, join(path, "pass.lock"));
+        if (status) writeFileSync(join(path, "run.json"), JSON.stringify({ status }));
+      };
+      passFiles(7, "ready", "gone");
+      passFiles(3, "failed");
+      passFiles(10, undefined, "gone");
+      passFiles(8, "ready", String(process.pid));
+      passFiles(4, "ready", String(process.pid));
+      expect(report(...spawned)).toMatchObject({
+        pass,
+        next: pass === "waiting" ? `bercail review-pr run --stack ${stack}` : null,
+        prs: numbers.map((number, i) => ({ number, pass: passes[i] })),
+      });
+    });
+
+    it.each([undefined, "{private", "{}", '{"current":7,"prs":[]}'])(
+      "fails silently for a missing or malformed stack: %s",
+      (raw) => {
+        const file = join(stack, "stack.json");
+        if (raw === undefined) rmSync(file);
+        else writeFileSync(file, raw);
+        expect(invoke()).toEqual(silent(1));
+      },
+    );
+
+    it.each([7, 8])("writes no partial report for a path in the head of PR #%i", (bad) => {
+      const rows = [7, 8].map((number) => ({ ...pr, number, head_sha: number === bad ? `../pr-7/${sha}` : sha }));
+      saveStack(7, rows);
+      expect(invoke()).toEqual(silent(1));
+    });
+  });
+
   describe("prepare", () => {
     const order = { via: "graphite", trunk: "release/v2", numbers: [7] };
     const metadata = ["git.example", "acme", "widgets", "gh", "/review wt", "/source repo"];
