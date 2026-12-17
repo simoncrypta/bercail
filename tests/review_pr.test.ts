@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -431,6 +433,57 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       type: "message_end",
       message: { role: "assistant", content: [{ type: "text", text }], stopReason, errorMessage },
     });
+
+  describe("eligible", () => {
+    const eligible = () => run(["eligible", stack], home);
+
+    it("lists only passes due at the prepared heads in stack order, leaving runs and locks alone", () => {
+      const head = (n: number) => String(n).padStart(40, "0");
+      const path = (n: number) => join(stack, `pr-${n}`, head(n));
+      const row = (number: number, pass?: object, pid?: string) => {
+        mkdirSync(path(number), { recursive: true });
+        if (pass) writeFileSync(join(path(number), "run.json"), JSON.stringify(pass));
+        if (pid) symlinkSync(pid, join(path(number), "pass.lock"));
+        return { ...pr, number, head_sha: head(number) };
+      };
+      save("run.json", { status: "ready" }); // Earlier head of #7.
+      const stale = "2147483647";
+      const failed = { status: "failed", reason: "retry" };
+      saveStack(7, [
+        row(7),
+        row(8, undefined, String(process.pid)),
+        row(3, failed),
+        row(6, undefined, stale),
+        row(9, { status: "ready" }, stale),
+        row(12, { status: "blocked" }),
+        { ...row(11), thin: ["empty_body"] },
+        row(4, { status: "ready", summary: 42 }),
+        row(5, { status: "running" }),
+      ]);
+      expect(eligible()).toEqual(ok("7\n3\n6\n12\n5"));
+      expect(readlinkSync(join(path(6), "pass.lock"))).toBe(stale);
+      expect(readFileSync(join(path(3), "run.json"), "utf8")).toBe(JSON.stringify(failed));
+      expect(readdirSync(path(7))).toEqual([]);
+    });
+
+    it("writes zero bytes for a lone thin PR", () => {
+      saveStack(7, [{ ...pr, thin: ["no_linked_issue"] }]);
+      expect(eligible()).toEqual(silent(0));
+    });
+
+    it.each([
+      { bad: "missing stack", prs: undefined },
+      { bad: "empty stack", prs: [] },
+      { bad: "head path", prs: [pr, { ...pr, number: 8, head_sha: "../pr-7" }] },
+      { bad: "missing thin", prs: [pr, { ...pr, number: 8, thin: undefined }] },
+      { bad: "duplicate number", prs: [pr, pr] },
+      { bad: "nonpositive number", prs: [pr, { ...pr, number: 0 }] },
+    ])("fails silently without emitting earlier numbers: $bad", ({ prs }) => {
+      if (prs) saveStack(7, prs);
+      else rmSync(join(stack, "stack.json"));
+      expect(eligible()).toEqual(silent(1));
+    });
+  });
 
   describe("report", () => {
     const url = `${pr.url}/files`;

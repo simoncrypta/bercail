@@ -530,7 +530,7 @@ _review_busy() {
 
 review_start() {
   local url="" branch="" run=1 arg host owner repo n slug t0 tmp order trunk
-  local source="" root sha base main sibling space="" gather dir thin desk_ready=0
+  local source="" root sha base main sibling space="" gather dir desk_ready=0
   local -a numbers=() jobs=() fetch_args=() to_spawn=()
   for arg in "$@"; do
     case "$arg" in
@@ -703,32 +703,22 @@ review_start() {
     fi
   fi
 
-  for num in "${numbers[@]}"; do
-    thin="$(jq -c --argjson n "$num" '.prs[] | select(.number == $n) | .thin' "$R_STACK/stack.json")"
-    head_sha="$(jq -r --argjson n "$num" '.prs[] | select(.number == $n) | .head_sha' "$R_STACK/stack.json")"
-    dir="$R_STACK/pr-$num/$head_sha"
-    if [[ "$run" -eq 0 || "$thin" != "[]" ]]; then
-      continue
-    fi
-    if _review_locked "$dir/pass"; then
-      continue
-    fi
-    if [[ -f "$dir/run.json" && "$(jq -r '.status' "$dir/run.json")" == ready ]]; then
-      continue
-    fi
-    to_spawn+=("$num")
-  done
+  if [[ "$run" -eq 1 ]]; then
+    run_compiled review-pr eligible -- "$R_STACK" >"$tmp/eligible" \
+      || die "could not select passes for $R_STACK; check stack.json and retry"
+    mapfile -t to_spawn <"$tmp/eligible"
+  fi
 
   gather="$(_review_since "$t0")"
   jq --argjson g "$gather" '.gather_s = $g' "$R_STACK/stack.json" | _review_write "$R_STACK/stack.json"
   _review_unlock "$R_STACK/context"
 
-  local spawn_n spawn_sha
-  for spawn_n in "${to_spawn[@]}"; do
-    spawn_sha="$(jq -r --argjson n "$spawn_n" '.prs[] | select(.number == $n) | .head_sha' "$R_STACK/stack.json")"
-    dir="$R_STACK/pr-$spawn_n/$spawn_sha"
+  # Another gather can replace stack.json after unlock. Queue only the heads we prepared.
+  for num in "${to_spawn[@]}"; do
+    head_sha="${heads[$num]}"
+    dir="$R_STACK/pr-$num/$head_sha"
     _review_need pi
-    _review_spawn "$dir/pass.log" "$(_review_self)" review-pr run "$spawn_n" --head "$spawn_sha" --stack "$R_STACK"
+    _review_spawn "$dir/pass.log" "$(_review_self)" review-pr run "$num" --head "$head_sha" --stack "$R_STACK"
   done
   [[ "$desk_ready" != 1 || ${#to_spawn[@]} -gt 0 ]] || _review_spawn_summary
 

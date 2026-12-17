@@ -1227,6 +1227,29 @@ cross_repo_prs() {
   jq '.isCrossRepository = false' "$FIX/pr-73.json" >"$FIX/pr-73.json.new" && mv "$FIX/pr-73.json.new" "$FIX/pr-73.json"
 }
 
+@test "a gather queues only its own heads even if the stack changes between launches" {
+  stack_source
+  three_prs
+  # Simulate another gather publishing a new tip after the context lock is released.
+  cat >"$FAKE_BIN/setsid" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ $3 == review-pr && $4 == run && $6 == --head && $8 == --stack ]]
+[[ ! -L "$9/context.lock" ]]
+printf '%s %s\n' "$5" "$7" >>"$LOG/queued"
+printf 'launched %s\n' "$5"
+if [[ $5 == 21 ]]; then
+  mkdir -p "$9/pr-23/replacement"
+  jq '.prs[2].head_sha = "replacement"' "$9/stack.json" >"$9/new"
+  mv -f "$9/new" "$9/stack.json"
+fi
+SH
+  (cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22) >/dev/null
+  assert_eq replacement "$(jq -r '.prs[2].head_sha' "$stack/stack.json")" "the tip changed"
+  assert_eq "21 $sha21"$'\n'"23 $sha23" "$(<"$LOG/queued")" "queued non-thin heads"
+  assert_eq 'launched 23' "$(<"$stack/pr-23/$sha23/pass.log")" "original head's log"
+}
+
 @test "a failed stack.md write leaves the previous stack, notes and diff in place" {
   stack_source
   three_prs

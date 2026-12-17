@@ -8,7 +8,7 @@ import { compact } from "../json.ts";
 import { isoNow } from "../notify/inbox.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
-import { reviewCard, saved, tuicrDrafts } from "../reviewCard.ts";
+import { reviewCard, reviewLock, saved, tuicrDrafts } from "../reviewCard.ts";
 import { GatheredPr, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
@@ -126,6 +126,33 @@ const prepare = Command.make(
       yield* save("stack.json", `${JSON.stringify(stack, null, 2)}\n`);
       yield* save("stack.md", stackMarkdown(stack));
     }).pipe(Effect.mapError(() => new Failed())),
+);
+
+// An unreadable display field must not cause a ready pass to run again.
+const Ready = Schema.Struct({ status: Schema.Literal("ready") });
+const eligible = Command.make("eligible", { stack: Argument.String("stack") }, ({ stack }) =>
+  Effect.gen(function* () {
+    const data = yield* savedStack(`${stack}/stack.json`);
+    if (!data?.prs.length) {
+      return yield* new Failed();
+    }
+    const seen = new Set<number>();
+    const lines = [];
+    for (const { number, head_sha, thin } of data.prs) {
+      if (!thin || number <= 0 || seen.has(number)) {
+        return yield* new Failed();
+      }
+      seen.add(number);
+      const dir = `${stack}/pr-${number}/${head_sha}`;
+      if (thin.length || (yield* reviewLock(`${dir}/pass.lock`)) === "live") {
+        continue;
+      }
+      if (!(yield* saved(`${dir}/run.json`, Ready))) {
+        lines.push(`${number}\n`);
+      }
+    }
+    yield* write(Buffer.from(lines.join("")));
+  }).pipe(Effect.mapError(() => new Failed())),
 );
 
 const report = Command.make(
@@ -248,6 +275,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("card"),
     read("state"),
     prepare,
+    eligible,
     report,
     seedInput,
     summaryInput,
