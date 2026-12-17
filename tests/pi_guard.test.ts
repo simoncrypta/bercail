@@ -3268,7 +3268,7 @@ for (const command of [
     for (const input of everyoneBut(false)) blocked(command, input, /person's call/);
   });
 }
-// bercail job merge runs entire trail merge, then closes the trail: the same answers.
+// bercail job merge runs entire trail merge: the same answers.
 for (const command of [
   "bercail job merge trail:3",
   "bercail job merge trail:3 --change app/9 --repo ~/Work/app",

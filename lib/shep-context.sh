@@ -136,10 +136,11 @@ _shep_open_issues() {
     | {id, title, status, labels: (.labels // [])}]' <<<"$raw" 2>/dev/null
 }
 
-# An Entire repo's open trails, as {issues, complete, review}: the trails still
-# in flight in the issues' shape, with what their "Blocked by:" line still waits
-# on, how many are complete but still open (merged, and nobody closed them), and
+# An Entire repo's open trails, as {issues, review}: the trails still in flight
+# in the issues' shape, with what their "Blocked by:" line still waits on, and
 # the numbers of those in review (phase building), which the queue reads from it.
+# A complete trail (its changes merged) is done: Entire keeps a trail with
+# changes open, and it is no job.
 # A trail is in progress once dispatched (it has a job record) or past planning
 # (it has a branch). Fails when Entire does not answer.
 _shep_open_trails() {
@@ -150,17 +151,15 @@ _shep_open_trails() {
   jq -ce '{issues: [.[] | select(.phase != "complete")
       | {id, title, phase, labels: [], waiting: .waiting_on,
          status: (if .record != null or ((.phase // "planning") | IN("planning", "draft") | not) then "in_progress" else "open" end)}],
-     complete: ([.[] | select(.phase == "complete")] | length),
      review: [.[] | select(.phase == "building") | .id | ltrimstr("trail:")]}' <<<"$raw" 2>/dev/null
 }
 
 # Known repos as a JSON array: path, git backend, policy (trusted, untrusted,
 # none), open issue count (null without beads or trails), where bercail saw the
 # repo, and the open issues themselves for the board: beads issues, and in an
-# Entire repo its open trails (complete: the trails left to close). DESKS, the
-# live desks as JSON, saves a second scan. The repos are read at once: a bd
-# list or a trail list takes up to seconds, and one after another they outgrew
-# the board's cap (bercail-tzx7).
+# Entire repo its open trails. DESKS, the live desks as JSON, saves a second
+# scan. The repos are read at once: a bd list or a trail list takes up to
+# seconds, and one after another they outgrew the board's cap (bercail-tzx7).
 _shep_repos_json() {
   local main from fd out=""
   local -a fds=()
@@ -190,7 +189,7 @@ _shep_repo_json() {
     | {path: $path, backend: (if $backend == "" then null else $backend end),
      policy: (if $policy == "" then null else $policy end),
      open: (if $all == null then null else ($all | length) end), from: ($from | split(",")), issues: $all, beads:$beads,
-     entire: ($backend == "entire"), complete: (if ($trails | type) == "object" then $trails.complete else null end),
+     entire: ($backend == "entire"),
      review: (if ($trails | type) == "object" then $trails.review elif $trails == false then false else null end)}'
 }
 
@@ -216,7 +215,7 @@ shep_repos() {
   esac
   out="$(_shep_repos_json)"
   if ((json)); then
-    jq 'map(del(.issues, .beads, .entire, .complete, .review))' <<<"$out"
+    jq 'map(del(.issues, .beads, .entire, .review))' <<<"$out"
     return 0
   fi
   jq -r --arg home "$HOME" --arg state "$(shep_state_dir)" "$SHEP_JQ_DEFS"'
@@ -568,8 +567,6 @@ _shep_board_snapshot() {
       ($repos[] | . as $r | [($r.issues // [])[] | select(.phase and .status == "open" and ((.waiting // []) | length == 0))
          | select(.id as $x | $jobs | any(.repo == $r.path and .id == $x) | not) | .id]
        | select(length > 0) | "\($r.path | tilde): ready, not started: " + join(", ")),
-      ($repos[] | select((.complete // 0) > 0)
-       | "\(.path | tilde): \(.complete) complete trail\(if .complete == 1 then "" else "s" end) still open; close each with entire trail update N --status closed (bercail job list --repo \(.path | tilde))"),
       ([ $desks[] | select(.issue and ((.repo + "\u001f" + .issue) as $x | $open | index($x) | not)) | "\(who(.)) \(.state) (\(.issue))" ]
        | if length > 0 then "Desks on closed or unknown issues: " + join(", ") else empty end),
       ($desks[] | select(.stale_code) | "\(who(.)) may run bercail code older than what is installed; restart it: \(restart)"),

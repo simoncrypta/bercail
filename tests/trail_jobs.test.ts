@@ -53,7 +53,7 @@ interface World {
   pis: Map<number, { ticks: string; cwd: string }>;
   log: Array<string>;
   entireDown: boolean;
-  updateDown: boolean;
+  downAfterMerge: boolean;
   mergeHeld: boolean;
   shape: string;
   page: number;
@@ -158,8 +158,11 @@ const entire = (args: ReadonlyArray<string>, cwd: string): ProcResult => {
       });
     }
     case "trail update": {
-      if (w.updateDown) return failed("dial tcp: network is unreachable");
       const t = mine.get(Number(args[2]))!;
+      // As Entire's API: a trail with changes takes its phase from them, and keeps its status.
+      if (flag("--status") && t.changes?.length) {
+        return failed("Error: HTTP 409: only trails without changes can be opened or closed");
+      }
       if (flag("--status")) t.status = flag("--status");
       if (args.includes("--body")) t.body = flag("--body");
       return ok(t);
@@ -170,7 +173,9 @@ const entire = (args: ReadonlyArray<string>, cwd: string): ProcResult => {
         for (const c of Array.isArray(t.changes) ? t.changes : []) {
           if (`${c.repository}/${c.number}` === args[2]) c.status = "merged";
         }
+        if (Array.isArray(t.changes) && t.changes.every((c: Json) => c.status === "merged")) t.phase = "complete";
       }
+      w.entireDown = w.downAfterMerge;
       return ok(`Merged ${args[2]}`);
     }
     case "repo view":
@@ -458,7 +463,7 @@ beforeEach(() => {
     pis: new Map(),
     log: [],
     entireDown: false,
-    updateDown: false,
+    downAfterMerge: false,
     mergeHeld: false,
     shape: "",
     page: 100,
@@ -1329,26 +1334,39 @@ People's discussion on Entire: entire trail comment list --trail 4`);
 });
 
 describe("bercail job merge and supersede", () => {
-  live("job merge merges a trail's one open change and closes the trail in the same step", () =>
+  live("job merge merges a trail's one open change and reports the trail complete, with no close Entire refuses", () =>
     Effect.gen(function* () {
       trail(3, "Ship the export", "open", "building");
       changes(3, "app/9:open", "app/7:merged");
-      expect(yield* cli(["job", "merge", "trail:3", "--repo", w.repo])).toBe("merged app/9; closed trail:3");
+      expect(yield* cli(["job", "merge", "trail:3", "--repo", w.repo])).toBe("merged app/9; trail:3 is complete");
       expect(calls(/^entire trail merge app\/9$/)).toHaveLength(1);
-      expect(trails().get(3)!.status).toBe("closed");
+      expect(calls(/^entire trail update/)).toEqual([]);
+      expect(trails().get(3)).toMatchObject({ status: "open", phase: "complete" });
       expect(
         trails()
           .get(3)!
           .changes.every((c: Json) => c.status === "merged"),
       ).toBe(true);
-      // Merged on entire.com and left open: job merge names the close, and writes nothing.
+      // Merged on entire.com, or by an earlier run: done, and nothing merges again.
       trail(4, "Merged by hand", "open", "complete");
       changes(4, "app/12:merged");
       clear();
-      const byHand = yield* cliError(["job", "merge", "trail:4", "--repo", w.repo]);
-      expect(byHand).toContain(
-        "trail:4 has no open change: its work is merged; close it with entire trail update 4 --status closed once",
+      expect(yield* cli(["job", "merge", "trail:4", "--repo", w.repo])).toBe(
+        "trail:4 is already merged: app/12; nothing to merge",
       );
+      expect(yield* cli(["job", "merge", "trail:4", "--change", "app/12", "--repo", w.repo])).toBe(
+        "trail:4 is already merged: app/12; nothing to merge",
+      );
+      // A change the trail does not hold is no merge done.
+      expect(yield* cliError(["job", "merge", "trail:4", "--change", "app/99", "--repo", w.repo])).toContain(
+        "app/99 is not an open change of trail:4; its open changes: none",
+      );
+      // Its changes closed unmerged: nothing to merge, and no close Entire refuses.
+      trail(5, "Dropped", "open", "building");
+      changes(5, "app/13:closed");
+      const dropped = yield* cliError(["job", "merge", "trail:5", "--repo", w.repo]);
+      expect(dropped).toContain("trail:5 has no open change to merge: app/13 closed");
+      expect(dropped).not.toContain("supersede");
       expect(calls(/^entire trail (merge|update)/)).toEqual([]);
     }),
   );
@@ -1370,6 +1388,13 @@ describe("bercail job merge and supersede", () => {
           "merged app/9; trail:3 stays open for api/10",
         );
         expect(trails().get(3)!.status).toBe("open");
+        // No change left open, but Entire does not read the trail complete: job merge says what it reads.
+        trail(6, "One dropped", "open", "building");
+        changes(6, "app/9:open", "api/10:closed");
+        expect(yield* cli(["job", "merge", "trail:6", "--repo", w.repo])).toBe(
+          "merged app/9; trail:6 has no open change, phase building",
+        );
+        expect(calls(/^entire trail update/)).toEqual([]);
       }),
   );
 
@@ -1401,7 +1426,7 @@ describe("bercail job merge and supersede", () => {
         git(w.repo, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main");
         git(w.repo, "push", "-q", "origin", "b9");
         trails().get(3)!.changes[0].mergeability.head_sha = git(w.repo, "rev-parse", "HEAD");
-        expect(yield* cli(["job", "merge", "trail:3", "--repo", w.repo])).toBe("merged app/9; closed trail:3");
+        expect(yield* cli(["job", "merge", "trail:3", "--repo", w.repo])).toBe("merged app/9; trail:3 is complete");
       }),
   );
 
@@ -1442,7 +1467,7 @@ describe("bercail job merge and supersede", () => {
   );
 
   live(
-    "job merge closes nothing when Entire refuses the merge, names the close when it fails, and leaves a closed trail alone",
+    "job merge closes nothing when Entire refuses the merge, merges nothing again after a merge it could not confirm, and leaves a closed trail alone",
     () =>
       Effect.gen(function* () {
         trail(3, "Held", "open", "building");
@@ -1452,21 +1477,26 @@ describe("bercail job merge and supersede", () => {
         expect(held).toContain(`entire trail merge app/9 failed in ${w.repo}, and nothing was closed:`);
         expect(held).toContain("blocking gates pending: approvals");
         expect(calls(/^entire trail update/)).toEqual([]);
-        // The close fails after the merge: it says so, and names the close to run.
+        // Entire cannot be read after the merge: it says so, and a rerun merges nothing again.
         w.mergeHeld = false;
-        w.updateDown = true;
+        w.downAfterMerge = true;
         expect(yield* cliError(["job", "merge", "trail:3", "--repo", w.repo])).toMatch(
-          /merged app\/9, but trail:3 is not closed: .*network is unreachable.*; close it with entire trail update 3 --status closed once entire trail show 3 shows no open change$/,
+          /entire trail merge app\/9 ran, but trail:3 could not be read again: .*network is unreachable.*; entire trail show 3 shows whether it merged$/,
         );
+        w.downAfterMerge = false;
+        w.entireDown = false;
         expect(trails().get(3)).toMatchObject({ status: "open", changes: [{ status: "merged" }] });
-        w.updateDown = false;
-        trails().get(3)!.status = "closed";
         clear();
+        expect(yield* cli(["job", "merge", "trail:3", "--repo", w.repo])).toBe(
+          "trail:3 is already merged: app/9; nothing to merge",
+        );
+        expect(calls(/^entire trail (merge|update)/)).toEqual([]);
+        trails().get(3)!.status = "closed";
         expect(yield* cli(["job", "merge", "trail:3", "--repo", w.repo])).toBe("trail:3 is already closed");
-        // A closed trail with a change still open is not merged until it is reopened.
+        // A closed trail with a change still open merges nothing, and Entire will not reopen it.
         changes(3, "app/9:merged", "api/11:open");
         expect(yield* cliError(["job", "merge", "trail:3", "--repo", w.repo])).toContain(
-          "trail:3 is closed with api/11 open; reopen it with entire trail update 3 --status open first",
+          "trail:3 is closed with api/11 open, and Entire opens or closes only trails without changes; nothing was merged",
         );
         expect(calls(/^entire trail (merge|update)/)).toEqual([]);
 

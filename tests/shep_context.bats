@@ -994,7 +994,8 @@ trail_data() {
   grep -Fxq 'ready: #7 closed or merged' <<<"$out" || fail "$out"
   out="$(shep board)" || fail "board: $out"
   grep -Fxq '~/Work/kvm: ready, not started: trail:5' <<<"$out" || fail "$out"
-  [[ "$out" == *'1 complete trail still open; close each with entire trail update N --status closed'* && "$out" != *'trail:7'* ]] || fail "$out"
+  # Complete #8 is done: no job line, and no close Entire refuses for a trail with changes.
+  [[ "$out" != *'trail:7'* && "$out" != *'trail:8'* && "$out" != *'complete trail'* && "$out" != *'--status closed'* ]] || fail "$out"
 }
 
 @test "shep board reports an unavailable or unreadable trail list as incomplete" {

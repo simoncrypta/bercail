@@ -32,27 +32,31 @@ const changesOf = (trail: Trail, id: string) =>
       raw: c,
     }));
   });
-const openOf = (changes: ReadonlyArray<{ change: string; status: unknown }>) =>
-  changes.flatMap((c) => (c.status === "open" ? [c.change] : []));
+const withStatus = (changes: ReadonlyArray<{ change: string; status: unknown }>, status: string) =>
+  changes.flatMap((c) => (c.status === status ? [c.change] : []));
+const openOf = (changes: ReadonlyArray<{ change: string; status: unknown }>) => withStatus(changes, "open");
 
-// Merge one change of the trail, then close the trail in the same step unless
-// another change, in any repo, is still open: Entire leaves a merged trail open.
-// Under Shep it is the guard worker's pinned run, on the person's Allow.
+// Merge one change of the trail. Entire opens or closes only trails without changes:
+// one with changes stays open, and its phase reads complete once none is left open,
+// which is done. Under Shep it is the guard worker's pinned run, on the person's Allow.
 export const mergeJob = (repo: string, id: string, change: string) =>
   Effect.gen(function* () {
     const trail = yield* ownTrail(repo, id);
     const changes = yield* changesOf(trail, id);
     const open = openOf(changes);
+    const merged = withStatus(changes, "merged");
     const n = yield* trailNumber(id);
-    // Another change may open meanwhile: the close comes after a fresh look.
-    const close = `entire trail update ${n} --status closed once entire trail show ${n} shows no open change`;
     if (trail.status === "closed") {
       if (!open.length) {
         return `${id} is already closed`;
       }
       return yield* new JobError({
-        message: `${id} is closed with ${open.join(", ")} open; reopen it with entire trail update ${n} --status open first`,
+        message: `${id} is closed with ${open.join(", ")} open, and Entire opens or closes only trails without changes; nothing was merged`,
       });
+    }
+    // Merged on entire.com, or by a run that could not read the trail after.
+    if (!open.length && merged.length && (!change || merged.includes(change))) {
+      return `${id} is already merged: ${merged.join(", ")}; nothing to merge`;
     }
     if (change && !open.includes(change)) {
       return yield* new JobError({
@@ -63,8 +67,8 @@ export const mergeJob = (repo: string, id: string, change: string) =>
       return yield* new JobError({
         message: open.length
           ? `${id} has ${open.length} open changes (${open.join(", ")}); pass the one to merge with --change`
-          : changes.some((c) => c.status === "merged")
-            ? `${id} has no open change: its work is merged; close it with ${close}`
+          : changes.length
+            ? `${id} has no open change to merge: ${changes.map((c) => `${c.change} ${String(c.status)}`).join(", ")}`
             : `${id} has no change to merge; when its work landed elsewhere, close it with bercail job supersede ${id} --with trail:<n>|<commit>`,
       });
     }
@@ -72,14 +76,16 @@ export const mergeJob = (repo: string, id: string, change: string) =>
     yield* onBase(repo, trail.repoId, changes.find((c) => c.change === target)?.raw ?? {}, target);
     // No --force: the trail's gates decide, and Entire says which failed.
     const out = yield* entireText(repo, ["trail", "merge", target]);
-    const after = yield* Effect.flatMap(trailShow(repo, id), (shown) => changesOf(shown, id)).pipe(
+    const shown = yield* trailShow(repo, id).pipe(
+      Effect.flatMap((t) => Effect.map(changesOf(t, id), (after) => ({ phase: t.phase, after }))),
       Effect.mapError(
         (error) =>
           new JobError({
-            message: `entire trail merge ${target} ran, but ${id} could not be read again, so it is not closed: ${error.message}; close it with ${close}`,
+            message: `entire trail merge ${target} ran, but ${id} could not be read again: ${error.message}; entire trail show ${n} shows whether it merged`,
           }),
       ),
     );
+    const after = shown.after;
     const status = after.find((c) => c.change === target)?.status || "gone";
     if (status !== "merged") {
       return yield* new JobError({
@@ -90,21 +96,14 @@ export const mergeJob = (repo: string, id: string, change: string) =>
     if (left.length) {
       return `merged ${target}; ${id} stays open for ${left.join(", ")}`;
     }
-    yield* entire(repo, ["trail", "update", n, "--status", "closed", "--json"]).pipe(
-      Effect.mapError(
-        (error) =>
-          new JobError({
-            message: `merged ${target}, but ${id} is not closed: ${error.message}; close it with ${close}`,
-          }),
-      ),
-    );
-    return `merged ${target}; closed ${id}${yield* retire(repo, id)}`;
+    const done = shown.phase === "complete" ? "is complete" : `has no open change, phase ${String(shown.phase)}`;
+    return `merged ${target}; ${id} ${done}${yield* retire(repo, id)}`;
   });
 
 // A JSON value that is text, else nothing.
 const textOf = (value: unknown) => (typeof value === "string" ? value : undefined);
 
-// The closed job's desk goes with it, as a landing's does: its worktree's cleanup runs here
+// The finished job's desk goes with it, as a landing's does: its worktree's cleanup runs here
 // where the guard would run it with no card (the repo's trusted shep_may_run lists cleanup),
 // since Shep's own cleanup beside another call goes to a card. Elsewhere it says why, and
 // names the command to send alone when a card is all it needs. Cleanup's refusals hold: work
@@ -137,9 +136,10 @@ const retire = (repo: string, id: string) =>
       return `${stays}: the guard could not pin its cleanup${why ? ` (${why})` : ""}`;
     }
     // The guard pins a cleanup to the job its worktree's latest handoff names, and to that
-    // job closed: closedJob is this trail only when the handoff names it and it reads closed.
+    // job done: closedJob is this trail only when the handoff names it and it reads closed,
+    // or its phase complete.
     if (at(facts, "closedJob") !== id) {
-      return `${stays}: the guard does not read it as the worktree of ${id}, closed (its latest handoff names ${textOf(at(facts, "job")) ?? "no job"})`;
+      return `${stays}: the guard does not read it as the worktree of ${id}, closed or complete (its latest handoff names ${textOf(at(facts, "job")) ?? "no job"})`;
     }
     const verdict = at(decided.value, "withoutCard");
     if (at(verdict, "run") !== true) {

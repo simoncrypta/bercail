@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# bercail job merge retires the closed trail's desk itself where the repo's
+# bercail job merge retires the complete trail's desk itself where the repo's
 # trusted policy lists cleanup in shep_may_run, so Shep has no separate cleanup
 # to send. Real git, guard decision and bercail cleanup; stand-ins for entire,
 # gh, hc and the Herdr app from tests/land_card.bash, at the process boundary.
@@ -24,7 +24,8 @@ setup() {
   mkdir -p "$GH/o"
   stand_ins
   # gh: the repo is private. entire: trail N in $STATE/trail-N.json; trail 3's
-  # change app/9 merges, and a trail's status updates, as Entire keeps them.
+  # change app/9 merges and its phase reads complete once all are merged, and a
+  # trail with changes refuses a status, as Entire keeps them.
   cat >"$FAKE/gh" <<'SH'
 #!/usr/bin/env bash
 printf 'gh %s\n' "$*" >>"$LOG"
@@ -37,8 +38,9 @@ t="$STATE/trail-3.json"
 case "$1 $2" in
   "trail show") cat "$STATE/trail-$3.json" ;;
   "repo view") printf '{"id":"R-app"}\n' ;;
-  "trail merge") jq --arg c "$3" '.changes |= map(if "\(.repository)/\(.number)" == $c then .status = "merged" else . end)' "$t" >"$t.tmp" && mv "$t.tmp" "$t" ;;
-  "trail update") t="$STATE/trail-$3.json" && jq --arg s "$5" '.status = $s' "$t" >"$t.tmp" && mv "$t.tmp" "$t" && cat "$t" ;;
+  "trail merge") jq --arg c "$3" '.changes |= map(if "\(.repository)/\(.number)" == $c then .status = "merged" else . end)
+    | if all(.changes[]; .status == "merged") then .phase = "complete" else . end' "$t" >"$t.tmp" && mv "$t.tmp" "$t" ;;
+  "trail update") printf 'Error: HTTP 409: only trails without changes can be opened or closed\n' >&2; exit 1 ;;
   *) exit 2 ;;
 esac
 SH
@@ -81,12 +83,13 @@ repo_with() {
     owner: {desk: "t9", space: "sp1", cwd: $wt, branch: "export"}}' >"$jobs/3.json"
 }
 
-@test "job merge retires the closed trail's desk where the trusted policy lists cleanup in shep_may_run" {
+@test "job merge retires the complete trail's desk where the trusted policy lists cleanup in shep_may_run" {
   local out
   repo_with '["cleanup", "trail merge"]'
   out="$("$BERCAIL" job merge trail:3 --repo "$MAIN" 2>&1)" || fail "job merge: $out"
-  [[ "$(jq -r .status "$STATE/trail-3.json")" == closed ]] || fail "the trail is open: $(cat "$STATE/trail-3.json")"
-  [[ "$out" == "merged app/9; closed trail:3"$'\n'"retired its desk's worktree $WT, with no card: the repo's trusted policy lists cleanup in shep_may_run"* ]] \
+  [[ "$(jq -r '"\(.status) \(.phase)"' "$STATE/trail-3.json")" == "open complete" ]] || fail "the trail: $(cat "$STATE/trail-3.json")"
+  ! grep -q '^entire trail update' "$LOG" || fail "job merge tried to close it: $(grep '^entire' "$LOG")"
+  [[ "$out" == "merged app/9; trail:3 is complete"$'\n'"retired its desk's worktree $WT, with no card: the repo's trusted policy lists cleanup in shep_may_run"* ]] \
     || fail "job merge said: $out"
   [[ ! -e "$WT" ]] || fail "the worktree stays"
   grep -qx 'hc kill t9' "$LOG" || fail "the desk was not ended: $(grep '^hc' "$LOG")"
@@ -97,20 +100,20 @@ repo_with() {
   local out
   repo_with '["trail merge"]'
   out="$("$BERCAIL" job merge trail:3 --repo "$MAIN" 2>&1)" || fail "job merge: $out"
-  [[ "$(jq -r .status "$STATE/trail-3.json")" == closed ]] || fail "the trail is open"
-  [[ "$out" == "merged app/9; closed trail:3"$'\n'"its desk's worktree $WT stays: the trusted policy that $WT reads does not list \"cleanup\" in shep_may_run. Retire it with this command alone in its message: bercail cleanup $WT" ]] \
+  [[ "$(jq -r .phase "$STATE/trail-3.json")" == complete ]] || fail "the trail is not complete"
+  [[ "$out" == "merged app/9; trail:3 is complete"$'\n'"its desk's worktree $WT stays: the trusted policy that $WT reads does not list \"cleanup\" in shep_may_run. Retire it with this command alone in its message: bercail cleanup $WT" ]] \
     || fail "job merge said: $out"
   [[ -d "$WT" ]] || fail "the worktree went"
   ! grep -q '^hc kill' "$LOG" || fail "a terminal was ended: $(grep '^hc' "$LOG")"
 }
 
-@test "job merge keeps the merge and the close, and the worktree, when cleanup refuses work nobody reviewed" {
+@test "job merge keeps the merge, and the worktree, when cleanup refuses work nobody reviewed" {
   local out
   repo_with '["cleanup", "trail merge"]'
   printf 'more\n' >>"$WT/export.txt"
   out="$("$BERCAIL" job merge trail:3 --repo "$MAIN" 2>&1)" || fail "job merge: $out"
-  [[ "$(jq -r .status "$STATE/trail-3.json")" == closed ]] || fail "the trail is open"
-  [[ "$out" == "merged app/9; closed trail:3"$'\n'"bercail cleanup of its desk's worktree $WT did not finish:"$'\n'"error: refusing to clean up $WT: it holds work nobody reviewed (1 changed files"* ]] \
+  [[ "$(jq -r .phase "$STATE/trail-3.json")" == complete ]] || fail "the trail is not complete"
+  [[ "$out" == "merged app/9; trail:3 is complete"$'\n'"bercail cleanup of its desk's worktree $WT did not finish:"$'\n'"error: refusing to clean up $WT: it holds work nobody reviewed (1 changed files"* ]] \
     || fail "job merge said: $out"
   [[ "$(cat "$WT/export.txt")" == $'export\nmore' ]] || fail "the work is gone"
   ! grep -q '^hc kill' "$LOG" || fail "a terminal was ended: $(grep '^hc' "$LOG")"
@@ -123,7 +126,7 @@ repo_with() {
   jq '.number = 4 | .id = "T4" | .changes = []' "$STATE/trail-3.json" >"$STATE/trail-4.json"
   jq -nc --arg p "$WT" '{path: $p, issue: "trail:4", branch: "export", stage: "bstack"}' >>"$XDG_STATE_HOME/bercail/handoffs.jsonl"
   out="$("$BERCAIL" job merge trail:3 --repo "$MAIN" 2>&1)" || fail "job merge: $out"
-  [[ "$out" == "merged app/9; closed trail:3"$'\n'"its desk's worktree $WT stays: the guard does not read it as the worktree of trail:3, closed (its latest handoff names trail:4)" ]] \
+  [[ "$out" == "merged app/9; trail:3 is complete"$'\n'"its desk's worktree $WT stays: the guard does not read it as the worktree of trail:3, closed or complete (its latest handoff names trail:4)" ]] \
     || fail "job merge said: $out"
   [[ -d "$WT" ]] || fail "the worktree went"
   ! grep -q '^hc kill' "$LOG" || fail "a terminal was ended: $(grep '^hc' "$LOG")"

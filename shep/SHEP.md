@@ -190,13 +190,13 @@ main checkout, and pass `--repo <checkout>` to `bercail job`.
   --branch <branch>`. Without `--no-auto-merge`, a repo that switches
   auto-merge on by default would merge the change once its gates pass, with no
   ask; the guard refuses a link without it.
-- Merging closes it: `bercail job merge` (below) closes the trail once no
-  change is left open. When its work landed under another trail or commit,
-  close it with `bercail job supersede trail:<n> --with trail:<m>|<commit>
-  --repo <checkout>`, which adds a `Superseded by:` line to its body. A job
-  done and reported with nothing to publish or link: `entire trail update <n>
-  --status closed`. The board counts complete trails still open (merged on
-  entire.com): close those too.
+- Merging finishes it: once `bercail job merge` (below) leaves no change open,
+  the trail's phase is `complete`, which is done. Entire opens or closes only
+  trails without changes, so never try to close a trail with changes. When its
+  work landed under another trail or commit, close it with `bercail job
+  supersede trail:<n> --with trail:<m>|<commit> --repo <checkout>`, which adds
+  a `Superseded by:` line to its body. A job done and reported with nothing to
+  publish or link: `entire trail update <n> --status closed`.
 
 Every coding job and follow-up has a visible desk, never a headless fallback. A
 backend limit goes in the desk's report, not an append-only or raw Git
@@ -848,16 +848,16 @@ and `--issue` when there is one, and say so in one line with its link:
   card, which trusts the merged file on their Allow; the event's `why` says
   whether it did, so never ask them to trust it again when it did. Any other
   merge that touches the file leaves its trust to them. On their Allow its worker merges the
-  trail's one open change (`--change <repo>/<n>` picks one of several) and
-  closes the trail when no change is left open; the guard event's log says
-  which. Once it closes the trail, it retires the desk's worktree too where
+  trail's one open change (`--change <repo>/<n>` picks one of several); once
+  no change is left open the trail is complete (Entire keeps it open), and
+  the guard event's log says so. It then retires the desk's worktree too where
   the repo's `shep_may_run` lists cleanup, and says so; run no cleanup of
   your own after it. Where cleanup is not listed, it names the `bercail
   cleanup <worktree>` to send, alone in its message. A desk with more to do
   on the job once this change merges goes too when it sits idle and clean:
   send it its next step first, since cleanup spares a desk at work. When the log
-  says the merge ran but the trail is not closed, close it as the log says,
-  once `entire trail show <n>` shows no open change. If gates are pending, report which and hand the wait to a background
+  says the merge ran but the trail could not be read again, check
+  `entire trail show <n>`; never merge it again. If gates are pending, report which and hand the wait to a background
   Shep pinned to that head. Report a failed gate or changed head; do not merge.
   A change behind its base on origin is refused (its gates never saw the
   combined tree): the desk merges the base in, and you push it and merge once

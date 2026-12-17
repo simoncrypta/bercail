@@ -492,7 +492,7 @@ SH
     || fail "merge"
   grep -qx "entire $REPO|trail merge repo/7" "$LOG" || fail "argv: $(cat "$LOG")"
 
-  # A trail job merge: bercail job merge on the pinned change, which merges and then closes.
+  # A trail job merge: bercail job merge on the pinned change; the card promises no close Entire refuses.
   printf '#!/bin/sh\n[ "$1 $2" = "job merge" ] || exec "%s" "$@"\nprintf "job %%s|%%s\\n" "$PWD" "$*" >>"$LOG"\n' "$ROOT/bin/bercail" \
     >"$BATS_TEST_TMPDIR/bin/bercail-job"
   chmod +x "$BATS_TEST_TMPDIR/bin/bercail-job"
@@ -500,7 +500,7 @@ SH
   BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-job" worker "$id"
   token="$(card "$id")"
   bercail shep question json | jq -e --arg t "$token" '.questions[] | select("\(.id)@\(.revision)" == $t)
-    | .brief | contains("bercail job merge trail:41 --change repo/7") and contains("then closes trail:41")
+    | .brief | contains("bercail job merge trail:41 --change repo/7") and (contains("closes") | not)
       and (contains("config.toml") | not)' >/dev/null \
     || fail "brief: $(bercail shep question json | jq -c '.questions[-1].brief')"
   pick "$token" Allow >/dev/null

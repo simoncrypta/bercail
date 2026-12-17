@@ -4,7 +4,7 @@
 //   bercail job comment trail:<n> [--repo DIR]         add a comment, text on stdin
 //   bercail job list [--repo DIR] [--json]             the repo's open trails, with their records
 //   bercail job id trail:<n> [--repo DIR]              the trail's Entire id and URL, for a question
-//   bercail job merge trail:<n> [--change R/N] [--repo DIR]   merge its change; close it once none is open
+//   bercail job merge trail:<n> [--change R/N] [--repo DIR]   merge its change; complete once none is open
 //   bercail job supersede trail:<n> --with trail:<m>|<commit> [--repo DIR]   close it with a pointer
 import { resolve } from "node:path";
 import { Console, Effect, Option, Stdio, Stream } from "effect";
