@@ -5,10 +5,16 @@
 # POSIX sh: the runner's /bin/bash is 3.2.
 set -eu
 
+# The GNU Bash it builds, <release>.<patch level> as BASH_VERSION reads; sums
+# below pin that release and each of its patches (lib/deps.json tracks it).
+version=5.3.20
+release=${version%.*}
+level=${version##*.}
+prefix=bash$(printf '%s' "$release" | tr -d .)
 # GNU's server, then its mirror redirector: static files, safe from either
 # because each must match its SHA-256 below.
 mirrors='https://ftp.gnu.org/gnu/bash https://ftpmirror.gnu.org/bash'
-# bash-5.3 patch 20: the release and its official patches, in the order they apply.
+# The release and its official patches, in the order they apply.
 sums='0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba  bash-5.3.tar.gz
 1f608434364af86b9b45c8b0ea3fb3b165fb830d27697e6cdfc7ac17dee3287f  bash53-001
 e385548a00130765ec7938a56fbdca52447ab41fabc95a25f19ade527e282001  bash53-002
@@ -37,6 +43,11 @@ export MACOSX_DEPLOYMENT_TARGET=11.0
 die() { printf 'packaging/build-bash.sh: %s\n' "$*" >&2; exit 1; }
 
 [ "$#" -eq 1 ] || die 'usage: sh packaging/build-bash.sh OUT'
+files="$(printf '%s\n' "$sums" | awk '{print $2}')"
+last="$(printf '%03d' "$level")"
+[ "$files" = "$(awk -v r="$release" -v p="$prefix" -v n="$level" \
+  'BEGIN { print "bash-" r ".tar.gz"; for (i = 1; i <= n; i++) printf "%s-%03d\n", p, i }')" ] \
+  || die "the SHA-256 list is not bash-$release.tar.gz and its patches 001 to $last: move version and sums together"
 [ "$(uname -s)" = Darwin ] || die 'builds the macOS bash, so it runs on macOS'
 case "$(uname -m)" in
   arm64) target=darwin-arm64 arch=arm64 ;;
@@ -51,10 +62,9 @@ out="$(cd "$1" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-files="$(printf '%s\n' "$sums" | awk '{print $2}')"
 mkdir "$work/bash-source"
 for file in $files; do
-  case "$file" in bash53-*) path="bash-5.3-patches/$file" ;; *) path="$file" ;; esac
+  case "$file" in "$prefix"-*) path="bash-$release-patches/$file" ;; *) path="$file" ;; esac
   for mirror in $mirrors; do
     curl -fsSL --retry 3 --connect-timeout 20 -o "$work/bash-source/$file" "$mirror/$path" && continue 2
   done
@@ -64,10 +74,10 @@ printf '%s\n' "$sums" | (cd "$work/bash-source" && shasum -a 256 -c -) >"$work/s
   || { cat "$work/sums.log" >&2; die 'a download does not match its pinned SHA-256'; }
 # Ships the checked upstream files as they are, and builds from them.
 COPYFILE_DISABLE=1 tar -cf "$out/source.tar" -C "$work" bash-source
-tar -xzf "$work/bash-source/bash-5.3.tar.gz" -C "$work"
-cd "$work/bash-5.3"
+tar -xzf "$work/bash-source/bash-$release.tar.gz" -C "$work"
+cd "$work/bash-$release"
 for file in $files; do
-  case "$file" in bash53-*) patch -s -p0 <"$work/bash-source/$file" || die "$file does not apply" ;; esac
+  case "$file" in "$prefix"-*) patch -s -p0 <"$work/bash-source/$file" || die "$file does not apply" ;; esac
 done
 # shellcheck disable=SC2086 # one word per flag
 ./configure $flags >"$work/configure.log" 2>&1 || { tail -n 50 "$work/configure.log" >&2; die 'configure failed'; }
@@ -88,6 +98,8 @@ done
 ./bash -c '((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) &&
   declare -A seen=([a]=1) && [[ -v seen[a] ]] && mapfile -t -d "" lines < <(printf "1\0002\000") &&
   ((${#lines[@]} == 2)) && compgen -e | grep -qx PATH' || die "the built bash cannot run bercail"
+built="$(./bash -c 'echo "${BASH_VERSION%%(*}"')"
+[ "$built" = "$version" ] || die "built bash $built, not $version"
 codesign --force --sign - bash
 codesign --verify --strict --verbose=2 bash
 
@@ -107,9 +119,9 @@ cat >"$out/README" <<EOF
 GNU Bash for bercail on macOS
 
 macOS ships bash 3.2 as /bin/bash; bercail needs 4.4 or later, so its macOS
-archives carry GNU Bash 5.3 patch 20, built unmodified from the source in
-source.tar.xz: GNU's release bash-5.3.tar.gz and its official patches
-bash53-001 to bash53-020, as published on https://ftp.gnu.org/gnu/bash/
+archives carry GNU Bash $release patch $level, built unmodified from the source in
+source.tar.xz: GNU's release bash-$release.tar.gz and its official patches
+$prefix-001 to $prefix-$last, as published on https://ftp.gnu.org/gnu/bash/
 (SHA-256 in build-bash.sh).
 Bash is free software under the GNU General Public License, version 3 or later
 (COPYING). build-bash.sh is the script that built it; build-darwin-*.txt names
@@ -118,9 +130,9 @@ the Mac, SDK and compiler of each build.
 To rebuild it on a Mac with Apple's command line tools:
 
   tar -xf source.tar.xz
-  tar -xzf bash-source/bash-5.3.tar.gz
-  cd bash-5.3
-  for p in ../bash-source/bash53-*; do patch -p0 <"\$p"; done
+  tar -xzf bash-source/bash-$release.tar.gz
+  cd bash-$release
+  for p in ../bash-source/$prefix-*; do patch -p0 <"\$p"; done
   MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET ./configure $flags
   make
   codesign --force --sign - bash

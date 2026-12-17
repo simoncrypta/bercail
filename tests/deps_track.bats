@@ -42,7 +42,8 @@ case "$1 $2" in
     cat "$STATE/runs.json" ;;
 esac
 EOF
-  # curl: the fixture at the URL's path, and its .headers file for -D.
+  # curl: the fixture at the URL's path, index.html for a folder, and its
+  # .headers file for -D.
   cat >"$bin/curl" <<'EOF'
 #!/usr/bin/env bash
 jq -cn '$ARGS.positional' --args -- "$@" >>"$STATE/curl.jsonl"
@@ -54,6 +55,7 @@ while (($#)); do
   esac
   shift
 done
+[[ "$url" != */ ]] || url+=index.html
 [[ -f "$FIX/$url" ]] || { echo 'curl: (22) The requested URL returned error: 404' >&2; exit 22; }
 [[ -z "$headers" ]] || cp "$FIX/$url.headers" "$headers"
 cat "$FIX/$url"
@@ -326,6 +328,85 @@ real_entry() {
   [[ "$(arg "$create" --title)" == "deps: bgrep 0.1.7" ]] || fail "title: $create"
   [[ "$(arg "$create" --body)" == *"released 2026-12-11."*"https://blood-lang.org/changelog#bgrep"*"> - Fixed a Windows crash"* ]] \
     || fail "date, link and notes: $create"
+}
+
+# An Apache index of ftp.gnu.org/gnu/bash/ linking each name, in a fixture root
+# of the test's own that FIX then points at.
+gnu_listing() {
+  FIX="$BATS_TEST_TMPDIR/fix"
+  local name
+  mkdir -p "$FIX/ftp.gnu.org/gnu/bash"
+  {
+    printf '<html>\n <body>\n  <table>\n'
+    for name; do printf '<tr><td><a href="%s">%s</a></td></tr>\n' "$name" "$name"; done
+    printf '</table>\n</body></html>\n'
+  } >"$FIX/ftp.gnu.org/gnu/bash/index.html"
+}
+
+@test "GNU Bash is its newest release and official patch, dated by the patch" {
+  manifest "$(real_entry bash 5.3.19)"
+  # bash53-020 was last modified Mon, 14 Sep 2026 18:16:33 GMT.
+  DEPS_TEST_NOW="$(date -u -d 2026-09-15T12:00:00Z +%s)" track check
+  [[ "$rc" -eq 0 ]] || fail "rc $rc: $out"
+  local create
+  create="$(gh_calls "issue create")"
+  [[ "$(arg "$create" --title)" == "deps: bash 5.3.20" ]] || fail "title: $create"
+  [[ "$(arg "$create" --body)" == *"5.3.19 → **5.3.20**, released 2026-09-14."* ]] || fail "delta: $create"
+  [[ "$(arg "$create" --body)" == *"https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-020"*'`packaging/build-bash.sh:version=`'* ]] \
+    || fail "link and pin: $create"
+}
+
+@test "a GNU Bash release with no patches yet is <release>.0, and its rc is ignored" {
+  gnu_listing bash-5.3.tar.gz bash-5.4-rc1.tar.gz bash-5.4.tar.gz bash-5.4.tar.gz.sig
+  : >"$FIX/ftp.gnu.org/gnu/bash/bash-5.4.tar.gz"
+  printf 'HTTP/1.1 200 OK\r\nLast-Modified: Mon, 07 Dec 2026 10:00:00 GMT\r\n\r\n' >"$FIX/ftp.gnu.org/gnu/bash/bash-5.4.tar.gz.headers"
+  manifest "$(entry bash gnu:bash 5.3.20)"
+  DEPS_TEST_NOW="$(date -u -d 2026-12-08T12:00:00Z +%s)" track check
+  [[ "$rc" -eq 0 ]] || fail "rc $rc: $out"
+  local create
+  create="$(gh_calls "issue create")"
+  [[ "$(arg "$create" --title)" == "deps: bash 5.4.0" ]] || fail "title: $create"
+  [[ "$(arg "$create" --body)" == *"released 2026-12-07."*"https://ftp.gnu.org/gnu/bash/bash-5.4.tar.gz"* ]] || fail "date and link: $create"
+}
+
+@test "a GNU snapshot tarball is ignored: the patches folder gives the level" {
+  gnu_listing bash-5.3.tar.gz bash-5.3.20.tar.gz bash-5.3-patches/
+  local patches="$FIX/ftp.gnu.org/gnu/bash/bash-5.3-patches"
+  mkdir -p "$patches"
+  printf '<a href="bash53-020">bash53-020</a>\n<a href="bash53-021">bash53-021</a>\n' >"$patches/index.html"
+  : >"$patches/bash53-021"
+  printf 'HTTP/1.1 200 OK\r\nLast-Modified: Mon, 07 Dec 2026 10:00:00 GMT\r\n\r\n' >"$patches/bash53-021.headers"
+  manifest "$(entry bash gnu:bash 5.3.20)"
+  DEPS_TEST_NOW="$(date -u -d 2026-12-08T12:00:00Z +%s)" track check
+  [[ "$rc" -eq 0 ]] || fail "rc $rc: $out"
+  [[ "$(arg "$(gh_calls "issue create")" --title)" == "deps: bash 5.3.21" ]] || fail "title: $(gh_calls "issue create") $out"
+}
+
+@test "a GNU listing with only a release candidate fails the row" {
+  gnu_listing bash-5.4-rc1.tar.gz bash-5.4-rc1.tar.gz.sig
+  manifest "$(entry bash gnu:bash 5.3.20)"
+  track check
+  [[ "$rc" -eq 1 ]] || fail "rc $rc: $out"
+  [[ "$out" == *"bash: **failed:** gnu:bash: no bash-X.Y.tar.gz in https://ftp.gnu.org/gnu/bash/"* ]] || fail "$out"
+}
+
+@test "a GNU patches folder that cannot be read fails the row with curl's error" {
+  gnu_listing bash-5.3.tar.gz bash-5.3-patches/
+  manifest "$(entry bash gnu:bash 5.3.20)"
+  track check
+  [[ "$rc" -eq 1 ]] || fail "rc $rc: $out"
+  [[ "$out" == *"bash: **failed:** gnu:bash: curl: (22) The requested URL returned error: 404"* ]] || fail "$out"
+}
+
+@test "a GNU patches folder with no patch it can read fails the row instead of reading patch level 0" {
+  gnu_listing bash-5.4.tar.gz bash-5.4-patches/
+  mkdir -p "$FIX/ftp.gnu.org/gnu/bash/bash-5.4-patches"
+  printf '<a href="bash54-0001">bash54-0001</a>\n' >"$FIX/ftp.gnu.org/gnu/bash/bash-5.4-patches/index.html"
+  manifest "$(entry bash gnu:bash 5.3.20)"
+  track check
+  [[ "$rc" -eq 1 ]] || fail "rc $rc: $out"
+  [[ "$out" == *"bash: **failed:** gnu:bash: no bash54-NNN in https://ftp.gnu.org/gnu/bash/bash-5.4-patches/"* ]] || fail "$out"
+  [[ -z "$(gh_calls "issue create" | jq -c 'select(index("deps:bash"))')" ]] || fail "opened a bash issue: $(gh_calls "issue create")"
 }
 
 @test "Node is tracked within its major" {

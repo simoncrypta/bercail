@@ -383,6 +383,15 @@
     "notes": "apple-codesign: signs the macOS bercail ad hoc from Linux (packaging/build.sh). The repo releases several crates; take the apple-codesign/<version> tag, and update APPLE_CODESIGN_SHA256 with it."
   },
   {
+    "name": "bash",
+    "source": "gnu:bash",
+    "min": null,
+    "why": null,
+    "known": "5.3.20",
+    "pinned_in": ["packaging/build-bash.sh:version="],
+    "notes": "The GNU Bash the macOS archives carry in libexec/bash, built by packaging/build-bash.sh from GNU's release and official patches on ftp.gnu.org, each pinned by SHA-256; its version is <release>.<patch level>, as BASH_VERSION reads. To take one, add each new file to build-bash.sh's sums with its SHA-256 (check it against GNU's .sig), move version=, and run release.yml by hand so both Macs build it. A new X.Y also moves the bash-5.3 COPYING path in packaging/build.sh and the bash-5.3 folder tests/packaging.bats builds, and one with no patch yet needs build-bash.sh's README to drop its patch range and loop."
+  },
+  {
     "name": "actions/upload-artifact",
     "source": "action:actions/upload-artifact",
     "min": null,

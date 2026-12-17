@@ -113,6 +113,20 @@ good_checksums() {
   [[ ! -e "$REPO/dist" ]] || fail "it built: $(ls "$REPO/dist")"
 }
 
+@test "build-bash.sh stops when version= is not the release and patches its SHA-256 list pins" {
+  # Linux here, so a build-bash.sh past the check stops at the Darwin one.
+  printf '#!/bin/sh\necho Linux\n' >"$BATS_TEST_TMPDIR/bin/uname"
+  chmod +x "$BATS_TEST_TMPDIR/bin/uname"
+  run sh "$REPO/packaging/build-bash.sh" "$BATS_TEST_TMPDIR/out"
+  [[ "$status" -eq 1 && "$output" == "packaging/build-bash.sh: builds the macOS bash, so it runs on macOS" ]] \
+    || fail "version= and sums agree, status $status: $output"
+  sed -i 's/^version=.*/version=9.9.9/' "$REPO/packaging/build-bash.sh"
+  grep -qx 'version=9.9.9' "$REPO/packaging/build-bash.sh"
+  run sh "$REPO/packaging/build-bash.sh" "$BATS_TEST_TMPDIR/out"
+  [[ "$status" -eq 1 ]] || fail "status $status: $output"
+  [[ "$output" == *"the SHA-256 list is not bash-9.9.tar.gz and its patches 001 to 009"* ]] || fail "$output"
+}
+
 @test "the portable and darwin archives carry the Macs' bash with its source and license, the others none" {
   good_checksums
   run bash "$REPO/packaging/build.sh" "$MACS"
