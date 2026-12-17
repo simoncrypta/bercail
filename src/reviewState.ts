@@ -21,6 +21,27 @@ export const StateStack = Schema.Struct({
   source: text,
 });
 
+// Only the gather needs these fields. Older saved stacks still open without them.
+const gatheredRow = Schema.is(Schema.Struct({ base_sha: Schema.NonEmptyString, intent: text }));
+
+export const stackMarkdown = (s: typeof StateStack.Type) => {
+  if (!s.root || !s.owner || !s.repo || !s.via || !s.trunk || !s.prs.length) {
+    return undefined;
+  }
+  const lines = [`# Stack #${s.root} ${s.owner}/${s.repo}`, "", `via ${s.via}, trunk ${s.trunk}`, ""];
+  const intents = [];
+  for (const [i, pr] of s.prs.entries()) {
+    if (!gatheredRow(pr)) {
+      return undefined;
+    }
+    const base = `${pr.base ?? null} @ ${pr.base_sha.slice(0, 7)}`;
+    const head = `${pr.head ?? null} @ ${pr.head_sha.slice(0, 7)}`;
+    lines.push(`${i + 1}. #${pr.number} ${pr.title ?? null} — base ${base} — head ${head}`);
+    intents.push(`- #${pr.number}: ${(pr.intent === "" ? pr.title : pr.intent) ?? null}`);
+  }
+  return [...lines, "", "## Intent", "", ...intents, ""].join("\n");
+};
+
 const texts = Schema.Array(Schema.String);
 export const validSummary = Schema.is(
   Schema.Struct({ overview: Schema.NonEmptyString, order: texts, risks: texts, start_here: texts }),

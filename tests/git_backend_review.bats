@@ -96,6 +96,7 @@ JSON
 
 # Origin is explicit here so the live forge is never contacted by the fixture.
 origin_config() {
+  need node
   printf '[git]\n"%s" = "origin"\n' "$WORK" >"$BERCAIL_CONFIG"
   printf 'origin.cursor.com/acme/widgets\n' >"$WORK/.git/bercail-review-repo"
 }

@@ -423,6 +423,58 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       message: { role: "assistant", content: [{ type: "text", text }], stopReason, errorMessage },
     });
 
+  describe("stack-md", () => {
+    const first = {
+      ...pr,
+      number: 12,
+      base: "release/v2",
+      base_sha: "0123456789".repeat(4),
+      intent: "Awaiting code-based intent inference.",
+    };
+    const last = { ...pr, title: "`é` & $1%", base: "retry", head: "log", head_sha: "deadbeef".repeat(5), intent: "" };
+
+    it("renders stack.json in gathered order without any run directories", () => {
+      const gathered = join(home, "temporary stack");
+      mkdirSync(gathered);
+      const prs = [first, { ...last, base_sha: first.head_sha }];
+      writeFileSync(
+        join(gathered, "stack.json"),
+        JSON.stringify({ ...meta, current: 7, via: "graphite", trunk: "release/v2", space: null, prs }),
+      );
+      expect(run(["stack-md", gathered], home)).toEqual(
+        ok(`# Stack #7 acme/widgets
+
+via graphite, trunk release/v2
+
+1. #12 Retry flaky uploads — base release/v2 @ 0123456 — head retry @ aaaaaaa
+2. #7 \`é\` & $1% — base retry @ aaaaaaa — head log @ deadbee
+
+## Intent
+
+- #12: Awaiting code-based intent inference.
+- #7: \`é\` & $1%`),
+      );
+    });
+
+    it.each([undefined, "{"])("fails silently for a missing or invalid stack.json: %s", (raw) => {
+      if (raw !== undefined) writeFileSync(join(home, "stack.json"), raw);
+      expect(run(["stack-md", home], stack)).toEqual(silent(1));
+    });
+
+    it("refuses a stack without its gathered trunk", () => {
+      writeFileSync(
+        join(stack, "stack.json"),
+        JSON.stringify({ ...meta, trunk: null, current: 12, root: 12, prs: [first] }),
+      );
+      expect(run(["stack-md", stack], home)).toEqual(silent(1));
+    });
+
+    it("writes nothing if a later PR lacks base_sha", () => {
+      saveStack(7, [first, last]);
+      expect(run(["stack-md", stack], home)).toEqual(silent(1));
+    });
+  });
+
   describe("seed-input", () => {
     it("writes one tuicr note per question in card order, anchored only at the first decision evidence", () => {
       save("review.json", {

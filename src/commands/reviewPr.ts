@@ -9,7 +9,7 @@ import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, saved, tuicrDrafts } from "../reviewCard.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
-import { reviewState, snapshot, Stack, StateStack, summaryBytes } from "../reviewState.ts";
+import { reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
 import { Failed } from "./failed.ts";
 
@@ -60,6 +60,17 @@ const seedInput = Command.make("seed-input", { dir: Argument.String("dir") }, ({
     }
     const lines = tuicrDrafts(review).map((draft) => `${compact(draft)}\n`);
     yield* write(Buffer.from(lines.join("")));
+  }).pipe(Effect.mapError(() => new Failed())),
+);
+
+const stackMd = Command.make("stack-md", { stack: Argument.String("stack") }, ({ stack }) =>
+  Effect.gen(function* () {
+    const data = yield* savedStack(`${stack}/stack.json`);
+    const markdown = data && stackMarkdown(data);
+    if (!markdown) {
+      return yield* new Failed();
+    }
+    yield* write(Buffer.from(markdown));
   }).pipe(Effect.mapError(() => new Failed())),
 );
 
@@ -161,5 +172,14 @@ const read = (sub: "dir" | "card" | "state") =>
 
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
-  Command.withSubcommands([read("dir"), read("card"), read("state"), seedInput, summaryInput, result, summary]),
+  Command.withSubcommands([
+    read("dir"),
+    read("card"),
+    read("state"),
+    stackMd,
+    seedInput,
+    summaryInput,
+    result,
+    summary,
+  ]),
 );

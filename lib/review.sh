@@ -493,21 +493,6 @@ _review_intent_md() {
   ' "$pr"
 }
 
-_review_stack_md() {
-  local stack="$1" trunk="$2" via="$3"
-  jq -r --arg trunk "$trunk" --arg via "$via" '
-    "# Stack #\(.root) \(.owner)/\(.repo)",
-    "",
-    "via \($via), trunk \($trunk)",
-    "",
-    (.prs | to_entries[] | "\(.key + 1). #\(.value.number) \(.value.title) — base \(.value.base) @ \(.value.base_sha[0:7]) — head \(.value.head) @ \(.value.head_sha[0:7])"),
-    "",
-    "## Intent",
-    "",
-    (.prs[] | "- #\(.number): \(if .intent == "" then .title else .intent end)")
-  ' "$stack"
-}
-
 # --- the stack ----------------------------------------------------------------
 
 # Sets R_STACK, R_N (the PR, default the stack's current), R_SHA (--head, else
@@ -840,7 +825,8 @@ review_start() {
     '{schema: "bercail.stack/v1", host: $host, owner: $owner, repo: $repo, git: $git, via: $via, trunk: $trunk,
       root: $root, current: $root, worktree: $wt, source: $main, space: null, gathered_at: $at,
       prs: $prs}' >"$tmp/stack.json"
-  _review_stack_md "$tmp/stack.json" "$trunk" "$via" >"$tmp/stack.md"
+  run_compiled review-pr stack-md -- "$tmp" >"$tmp/stack.md" \
+    || die "could not render stack.md for PR #$root; check the gathered PR data and retry"
 
   sha="$(jq -r --argjson n "$root" '.prs[] | select(.number == $n) | .head_sha' "$tmp/stack.json")"
   _review_ensure_worktree "$main" "$sibling" "$sha" >&2 \
