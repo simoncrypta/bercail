@@ -137,9 +137,9 @@ const eligible = Command.make("eligible", { stack: Argument.String("stack") }, (
       return yield* new Failed();
     }
     const seen = new Set<number>();
-    const lines = [];
+    const pairs = [];
     for (const { number, head_sha, thin } of data.prs) {
-      if (!thin || number <= 0 || seen.has(number)) {
+      if (!thin || number <= 0 || seen.has(number) || head_sha.includes("\0")) {
         return yield* new Failed();
       }
       seen.add(number);
@@ -148,10 +148,10 @@ const eligible = Command.make("eligible", { stack: Argument.String("stack") }, (
         continue;
       }
       if (!(yield* saved(`${dir}/run.json`, Ready))) {
-        lines.push(`${number}\n`);
+        pairs.push(`${number}\0${head_sha}\0`);
       }
     }
-    yield* write(Buffer.from(lines.join("")));
+    yield* write(Buffer.from(pairs.join("")));
   }).pipe(Effect.mapError(() => new Failed())),
 );
 

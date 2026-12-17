@@ -438,7 +438,7 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
     const eligible = () => run(["eligible", stack], home);
 
     it("lists only passes due at the prepared heads in stack order, leaving runs and locks alone", () => {
-      const head = (n: number) => String(n).padStart(40, "0");
+      const head = (n: number) => (n === 3 ? "retry\nuploads" : String(n).padStart(40, "0"));
       const path = (n: number) => join(stack, `pr-${n}`, head(n));
       const row = (number: number, pass?: object, pid?: string) => {
         mkdirSync(path(number), { recursive: true });
@@ -460,7 +460,8 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
         row(4, { status: "ready", summary: 42 }),
         row(5, { status: "running" }),
       ]);
-      expect(eligible()).toEqual(ok("7\n3\n6\n12\n5"));
+      const stdout = [7, 3, 6, 12, 5].map((n) => `${n}\0${head(n)}\0`).join("");
+      expect(eligible()).toEqual({ ...silent(0), stdout });
       expect(readlinkSync(join(path(6), "pass.lock"))).toBe(stale);
       expect(readFileSync(join(path(3), "run.json"), "utf8")).toBe(JSON.stringify(failed));
       expect(readdirSync(path(7))).toEqual([]);
@@ -475,6 +476,7 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       { bad: "missing stack", prs: undefined },
       { bad: "empty stack", prs: [] },
       { bad: "head path", prs: [pr, { ...pr, number: 8, head_sha: "../pr-7" }] },
+      { bad: "NUL in head", prs: [pr, { ...pr, number: 8, head_sha: "retry\0uploads" }] },
       { bad: "missing thin", prs: [pr, { ...pr, number: 8, thin: undefined }] },
       { bad: "duplicate number", prs: [pr, pr] },
       { bad: "nonpositive number", prs: [pr, { ...pr, number: 0 }] },

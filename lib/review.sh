@@ -529,10 +529,16 @@ _review_busy() {
   die "the review stack is busy $2; try again when it ends ($R_STACK)"
 }
 
+# Finish selecting every (PR, head) pair before launching any passes.
+_review_eligible() {
+  run_compiled review-pr eligible -- "$R_STACK" >"$1" \
+    || die "could not select passes for $R_STACK; check stack.json and retry"
+}
+
 review_start() {
   local url="" branch="" run=1 arg host owner repo n slug t0 tmp order trunk
   local source="" root sha base main sibling space="" gather dir desk_ready=0
-  local -a numbers=() jobs=() fetch_args=() to_spawn=() started_dirs=()
+  local -a numbers=() jobs=() fetch_args=() started_dirs=()
   for arg in "$@"; do
     case "$arg" in
       --no-run) run=0 ;;
@@ -704,10 +710,10 @@ review_start() {
     fi
   fi
 
+  local eligible=/dev/null
   if [[ "$run" -eq 1 ]]; then
-    run_compiled review-pr eligible -- "$R_STACK" >"$tmp/eligible" \
-      || die "could not select passes for $R_STACK; check stack.json and retry"
-    mapfile -t to_spawn <"$tmp/eligible"
+    eligible="$tmp/eligible"
+    _review_eligible "$eligible"
   fi
 
   gather="$(_review_since "$t0")"
@@ -715,13 +721,12 @@ review_start() {
   _review_unlock "$R_STACK/context"
 
   # Another gather can replace stack.json after unlock. Queue only the heads we prepared.
-  for num in "${to_spawn[@]}"; do
-    head_sha="${heads[$num]}"
+  while IFS= read -r -d '' num && IFS= read -r -d '' head_sha; do
     dir="$R_STACK/pr-$num/$head_sha"
     _review_need pi
     _review_spawn "$dir/pass.log" "$(_review_self)" review-pr run "$num" --head "$head_sha" --stack "$R_STACK"
     started_dirs+=("$dir")
-  done
+  done <"$eligible"
   [[ "$desk_ready" != 1 || ${#started_dirs[@]} -gt 0 ]] || _review_spawn_summary
 
   run_compiled review-pr report -- "$R_STACK" "$url" "${started_dirs[@]}" \
@@ -819,36 +824,24 @@ review_run_one() {
 # No N: one PR runs even if thin. A longer stack starts every non-thin
 # PR that is not already ready or running.
 review_run_waiting() {
-  local pr n sha thin dir out rc=0
-  if _review_herdr; then _review_desk_session >/dev/null || return 1; fi
+  local n sha tmp i=0 rc=0
   local -a pids=()
-  local tmp
+  if _review_herdr; then _review_desk_session >/dev/null || return 1; fi
   tmp="$(mktemp -d)"
-  local i=0
-  while IFS= read -r pr; do
-    n="$(jq -r '.number' <<<"$pr")"
-    sha="$(jq -r '.head_sha' <<<"$pr")"
-    thin="$(jq -c '.thin // []' <<<"$pr")"
-    dir="$R_STACK/pr-$n/$sha"
-    [[ "$thin" == "[]" ]] || continue
-    _review_locked "$dir/pass" && continue
-    if [[ -f "$dir/run.json" && "$(jq -r '.status' "$dir/run.json")" == ready ]]; then
-      continue
-    fi
+  # shellcheck disable=SC2064
+  trap "rm -rf $(printf '%q' "$tmp")" EXIT
+  _review_eligible "$tmp/eligible"
+  while IFS= read -r -d '' n && IFS= read -r -d '' sha; do
     "$(_review_self)" review-pr run "$n" --head "$sha" --stack "$R_STACK" >"$tmp/$i.json" 2>"$tmp/$i.err" &
     pids+=("$!")
     i=$((i + 1))
-  done < <(jq -c '.prs[]' "$R_STACK/stack.json")
-  local pid
-  for pid in "${pids[@]+"${pids[@]}"}"; do
-    wait "$pid" || rc=1
-  done
+  done <"$tmp/eligible"
   if [[ "$i" -eq 0 ]]; then
     printf '%s\n' '{"prs":[]}'
   else
+    _review_wait_all "${pids[@]}" || rc=1
     jq -s '.' "$tmp"/*.json
   fi
-  rm -rf "$tmp"
   return "$rc"
 }
 

@@ -1332,6 +1332,17 @@ SH
   assert_source_untouched
 }
 
+@test "run refuses a damaged stack before starting even the first eligible pass" {
+  local stack="$REVIEWS/stack-7"
+  mkdir -p "$stack/pr-7/first" "$stack/pr-8/last"
+  printf '%s\n' '{"current":7,"prs":[{"number":7,"head_sha":"first","thin":[]},{"number":8,"head_sha":"last"}]}' >"$stack/stack.json"
+
+  run "$BERCAIL" review-pr run --stack "$stack"
+  [[ ! -s "$LOG/pi.runs" ]] || fail 'started a pass before validating the whole stack'
+  assert_eq 1 "$status" 'refused the incomplete second row'
+  assert_has "$output" 'check stack.json' 'repair hint'
+}
+
 @test "a stack: non-thin PRs pass in parallel, a thin PR only when named, all on the desk session; a middle PR re-reviewed alone and opened in tuicr directly" {
   local launcher desk_session n wt current head out
   stack_source
