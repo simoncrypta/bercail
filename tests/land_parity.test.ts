@@ -1111,7 +1111,7 @@ posixOnly("_land_ci's verdict, note and gh calls are bash's, on 160 generated ru
     expect(log("ts"), `${label}: gh's argv`).toBe(log("bash"));
     seen.add(`${got.value.status}${got.value.note === undefined ? "" : `: ${got.value.note.replace(/:.*$/, "")}`}`);
   }
-  // The generator reaches each verdict and these notes; tests/land.test.ts pins the others.
+  // The generator reaches each verdict and these notes; tests/land_wait.test.ts pins the others.
   expect([...seen].sort()).toEqual(
     expect.arrayContaining([
       "failed",

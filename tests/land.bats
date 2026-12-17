@@ -2,8 +2,8 @@
 # One smoke of bercail land through bin/bercail, which runs land <worktree> and
 # the wait it starts (land --wait) compiled: the commit, the wait's gh calls, the
 # land event in Shep's inbox and the line Shep receives. Their own cases are in
-# tests/land.test.ts. Stand-ins for hc (runs the wait in the foreground) and gh
-# (answers run list from $RUNS); a temp HOME.
+# the test files that import tests/land_fixture.ts. Stand-ins for hc (runs the
+# wait in the foreground) and gh (answers run list from $RUNS); a temp HOME.
 
 setup() {
   load test_helper
