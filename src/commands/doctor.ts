@@ -1539,7 +1539,7 @@ const sections = Effect.gen(function* () {
     yield* log(
       mine.ok
         ? `  ok  entire ${mine.version}`
-        : `  old  entire ${mine.shown}; bercail needs ${min}: older ones refuse the --no-auto-merge that keeps a repository default from switching auto-merge on for a trail create or link (update it: https://docs.entire.com/installation)`,
+        : `  old  entire ${mine.shown}; bercail needs ${min}: older ones refuse the --no-auto-merge that keeps a repository default from switching auto-merge on for a trail create or link (update it: bercail tool update entire --path <its path>)`,
     );
     const where = yield* said(git, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
     const hooks = where.ok ? where.out : "";

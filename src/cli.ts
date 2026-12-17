@@ -11,6 +11,7 @@ import { reviewPrCommand } from "./commands/reviewPr.ts";
 import { routineCommand } from "./commands/routine.ts";
 import { shepCommand } from "./commands/shep.ts";
 import { siblingCommand } from "./commands/sibling.ts";
+import { toolCommand } from "./commands/tool.ts";
 import { version } from "./commands/version.ts";
 
 // The commands ported from bash: bin/bercail forwards these and runs the rest.
@@ -30,5 +31,6 @@ export const bercail = Command.make("bercail").pipe(
     routineCommand,
     shepCommand,
     siblingCommand,
+    toolCommand,
   ]),
 );

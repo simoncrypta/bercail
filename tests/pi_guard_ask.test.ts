@@ -1612,6 +1612,16 @@ test("a policy trust pins bercail itself in the repo's real path, the file's sha
   await expect(pin(`bercail policy trust ${repo}`, dir)).rejects.toThrow(/does not exist; nothing to trust/);
 });
 
+test("a tool update goes to a command card that pins its folder and words, runs them as an argv, and never defaults", async () => {
+  const argv = ["bercail", "tool", "update", "entire", "--version", "0.14.1", "--path", "/home/me/.local/bin/entire"];
+  const command = `cd ${repo} && bercail tool update entire --version 0.14.1 --path /home/me/.local/bin/entire`;
+  expect(op(command)).toStrictEqual({ kind: "command", dir: repo, argv });
+  const facts = await pin(command);
+  expect(facts).toStrictEqual({ kind: "command", dir: repo, argv });
+  expect(runOf(facts)).toStrictEqual({ argv, cwd: repo });
+  expect((await guardDefault(facts)).defaults).toBe(false);
+});
+
 test("an annotated release tag pins the repo's real path, its git dir and a commit by hash, runs git tag -a on it, never defaults, and is stale once its repo moves", async () => {
   symlinkSync(repo, join(dir, "here"));
   const head = git("rev-parse", "HEAD");

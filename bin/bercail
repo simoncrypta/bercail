@@ -265,6 +265,10 @@ main() {
       # A bstack lead's builder or judge, from a desk that may have no bash.
       compiled sibling "$@"
       ;;
+    tool)
+      # bercail tool update: a tool from its release, checked against its checksums.
+      compiled tool "$@"
+      ;;
     notify)
       # The desk follower (src/notify/), kept alive by the desk mod.
       compiled notify "$@"

@@ -4407,6 +4407,27 @@ test("closing a Herdr space asks the person in every role that can write, and no
     allowed(command, tui);
 });
 
+test("updating a tool asks the person in every role that can write, and nowhere runs unasked", () => {
+  const shep = { role: "shep", hasUI: true, cwd: "/work", policies: none };
+  const updates = [
+    "bercail tool update entire",
+    "bin/bercail tool update entire --version 0.14.1",
+    "/home/me/.local/bin/bercail tool update entire",
+    "env FOO=1 bercail tool update entire",
+  ];
+  for (const command of updates) {
+    for (const input of [tui, shep, { ...tui, role: "builder" }]) {
+      const got = decision(command, input);
+      assertEqual(got.action, "ask", `${command} → ${JSON.stringify(got)}`);
+      assertMatch(got.reason ?? "", /replaces the program PATH finds/, command);
+    }
+    for (const input of [headless, auto]) blocked(command, input, /only where the person can say yes/);
+    blocked(command, { ...tui, role: "shep-bg" }, /background Shep waits and reports/);
+    blocked(command, judge, /read-only/);
+  }
+  for (const command of ["bercail tool", "echo bercail tool update entire"]) allowed(command, tui);
+});
+
 test("reading lib/cleanup.sh or asking bercail cleanup for help runs with no card", () => {
   const shep = { role: "shep", hasUI: true, cwd: "/work", policies: none };
   const reads = [
