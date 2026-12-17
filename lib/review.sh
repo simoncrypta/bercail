@@ -423,32 +423,6 @@ _review_issues() {
   done
 }
 
-# Linear ids (LEF-123) in the title or body, or leading the branch name. Only
-# recorded: Shep fetches them.
-_review_linear_ids() {
-  {
-    jq -r '.title, (.body // "")' "$1"
-    jq -r '.headRefName' "$1" | tr '/' '\n' | { grep -oiE '^[a-z]{2,6}-[0-9]+' || true; } | tr '[:lower:]' '[:upper:]'
-  } | { grep -oE '\b[A-Z][A-Z0-9]{1,5}-[0-9]{1,6}\b' || true; } \
-    | { grep -vE '^(UTF|SHA|ISO|RFC|CVE|GPT|HTTP|TLS|SSL|PEP|ES|MD|PR|CI|ID)-' || true; } | sort -u | jq -Rnc '[inputs]'
-}
-
-# Thin rules, no model: empty body, a body that only restates the title, no
-# linked issue (GitHub closing issue or Linear id), or "part N of M" and nothing
-# else. A JSON array of flags.
-_review_thin() {
-  jq -c --argjson linear "$2" '
-    def norm: ascii_downcase | gsub("[^a-z0-9]+"; " ") | sub("^ "; "") | sub(" $"; "");
-    def part: "(?i)\\b(part|pr)\\s*\\d+\\s*(of|/)\\s*\\d+";
-    ((.body // "") | gsub("<!--[\\s\\S]*?-->"; "")) as $body
-    | ($body | norm) as $b | (.title | norm) as $t
-    | [ (if $b == "" then "empty_body" else empty end),
-        (if $b != "" and ($b == $t or ($t | contains($b))) then "restates_title" else empty end),
-        (if (.closingIssuesReferences | length) == 0 and ($linear | length) == 0 then "no_linked_issue" else empty end),
-        (if ($body | test(part)) and (($body | gsub(part; "") | norm) as $rest | $rest == "" or $rest == $t)
-         then "part_n_of_m_only" else empty end) ]' "$1"
-}
-
 _review_intent_md() {
   local pr="$1" issues="$2" linear="$3" thin="$4" commits="$5"
   jq -r --slurpfile issues "$issues" --argjson linear "$linear" --argjson thin "$thin" \
@@ -801,6 +775,8 @@ review_start() {
   done
   _review_wait_all "${jobs[@]}" || die "could not diff or snapshot a PR in the stack"
 
+  run_compiled review-pr classify -- "$tmp"/pr-*.json >"$tmp/flags.json" \
+    || die "could not classify the stack; check the gathered PR data and retry"
   local -a pr_rows=()
   for num in "${numbers[@]}"; do
     head_sha="$(jq -r '.headRefOid' "$tmp/pr-$num.json")"
@@ -808,8 +784,8 @@ review_start() {
     prdir="$R_STACK/pr-$num/$head_sha"
     _review_write "$prdir/diff.patch" <"$tmp/diff-$num"
     [[ -f "$tmp/issues-$num.jsonl" ]] || : >"$tmp/issues-$num.jsonl"
-    linear="$(_review_linear_ids "$prdir/pr.json")"
-    thin="$(_review_thin "$prdir/pr.json" "$linear")"
+    linear="$(jq -ce --arg n "$num" '.[$n].linear' "$tmp/flags.json")"
+    thin="$(jq -ce --arg n "$num" '.[$n].thin' "$tmp/flags.json")"
     _review_intent_md "$prdir/pr.json" "$tmp/issues-$num.jsonl" "$linear" "$thin" "$tmp/commits-$num" | _review_write "$prdir/intent.md"
     jq -nc --slurpfile pr "$prdir/pr.json" --argjson thin "$thin" --argjson linear "$linear" --arg base "$base_sha" \
       '$pr[0] as $p | {number: $p.number, title: $p.title, author: $p.author.login, url: $p.url, draft: $p.isDraft,

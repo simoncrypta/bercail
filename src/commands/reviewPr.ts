@@ -8,6 +8,7 @@ import { compact } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, saved, tuicrDrafts } from "../reviewCard.ts";
+import { GatheredPr, reviewFlags } from "../reviewFlags.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import { reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
@@ -60,6 +61,20 @@ const seedInput = Command.make("seed-input", { dir: Argument.String("dir") }, ({
     }
     const lines = tuicrDrafts(review).map((draft) => `${compact(draft)}\n`);
     yield* write(Buffer.from(lines.join("")));
+  }).pipe(Effect.mapError(() => new Failed())),
+);
+
+const classify = Command.make("classify", { files: Argument.String("file").pipe(Argument.variadic()) }, ({ files }) =>
+  Effect.gen(function* () {
+    const flags: Record<number, ReturnType<typeof reviewFlags>> = {};
+    for (const file of files) {
+      const pr = yield* saved(file, GatheredPr);
+      if (!pr || flags[pr.number]) {
+        return yield* new Failed();
+      }
+      flags[pr.number] = reviewFlags(pr);
+    }
+    yield* writeResult(flags);
   }).pipe(Effect.mapError(() => new Failed())),
 );
 
@@ -176,6 +191,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("dir"),
     read("card"),
     read("state"),
+    classify,
     stackMd,
     seedInput,
     summaryInput,

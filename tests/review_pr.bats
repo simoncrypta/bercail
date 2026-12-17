@@ -457,40 +457,6 @@ SH
   mkdir -p "$MOD" && : >"$MOD/main.js"
 }
 
-# --- thin rules -------------------------------------------------------------------
-@test "thin rules: empty, restates title, no linked issue, part N of M only" {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/review.sh"
-  t() { # title body closing linear -> flags
-    jq -n --arg t "$1" --arg b "$2" --argjson c "$3" '{title: $t, body: $b, closingIssuesReferences: $c}' >"$BATS_TEST_TMPDIR/t.json"
-    _review_thin "$BATS_TEST_TMPDIR/t.json" "$4"
-  }
-  assert_eq '["empty_body","no_linked_issue"]' "$(t "Docs" "" '[]' '[]')" "empty body"
-  assert_eq '["empty_body","no_linked_issue"]' "$(t "Docs" "<!-- template -->" '[]' '[]')" "a template comment is empty"
-  assert_eq '["restates_title"]' "$(t "Retry flaky uploads" "Retry flaky uploads." '[{"number":1}]' '[]')" "restates title"
-  assert_eq '["restates_title"]' "$(t "Retry flaky uploads" "retry" '[{"number":1}]' '[]')" "body inside the title"
-  assert_eq '["no_linked_issue"]' "$(t "Retry" "Adds a helper so uploads retry." '[]' '[]')" "no linked issue"
-  assert_eq '[]' "$(t "Retry" "Adds a helper so uploads retry." '[]' '["LEF-123"]')" "a Linear id is a linked issue"
-  assert_eq '["part_n_of_m_only"]' "$(t "Retry" "Part 2 of 3" '[{"number":1}]' '[]')" "part N of M only"
-  assert_eq '["part_n_of_m_only"]' "$(t "Retry: storage" "Part 2/3 — retry: storage" '[{"number":1}]' '[]')" "part N of M plus the title"
-  assert_eq '[]' "$(t "Retry" "Part 2 of 3: adds the backoff schedule." '[{"number":1}]' '[]')" "part N of M with more"
-}
-
-@test "Linear ids come from the title, body and branch, not PR-12, CI-123 or a branch word" {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/review.sh"
-  jq -n '{title: "Retry", body: "See PR-12 and CI-123.", headRefName: "retry"}' >"$BATS_TEST_TMPDIR/l.json"
-  assert_eq '[]' "$(_review_linear_ids "$BATS_TEST_TMPDIR/l.json")" "PR-12 and CI-123 are not Linear ids"
-  jq -n '{title: "LEF-42 retry", body: "See UTF-8 and SHA-256, also ENG-7.", headRefName: "dana/lef-99-retry"}' >"$BATS_TEST_TMPDIR/l.json"
-  assert_eq '["ENG-7","LEF-42","LEF-99"]' "$(_review_linear_ids "$BATS_TEST_TMPDIR/l.json")" "Linear ids"
-  jq -n '{title: "x", body: "", headRefName: "review-pr-slice-1"}' >"$BATS_TEST_TMPDIR/l.json"
-  assert_eq '[]' "$(_review_linear_ids "$BATS_TEST_TMPDIR/l.json")" "a branch word is not a Linear id"
-}
-
 @test "intent.md: code-first inference, missing issue clues and stale-description policy" {
   # shellcheck source=/dev/null
   source "$ROOT/lib/common.sh"
@@ -1252,7 +1218,6 @@ assert_source_untouched() {
 
 # Three dependent PRs pushed as pull heads, #21 <- #22 <- #23. #22 is thin.
 three_prs() {
-  local n
   git -C "$seed" switch -q main
   git -C "$seed" switch -qc s1
   mkdir -p "$seed/lib"
@@ -1275,11 +1240,9 @@ three_prs() {
 
   pr_stack 21 "$sha21" "Stack one" "Adds the first slice." main s1 "$main_sha"
   pr_stack 22 "$sha22" "Stack two" "" s1 s2 "$sha21"
-  pr_stack 23 "$sha23" "Stack three" "Adds the third slice." s2 s3 "$sha22"
-  for n in 21 23; do
-    jq --argjson c "$linked" '.closingIssuesReferences = $c' "$FIX/pr-$n.json" >"$FIX/pr-$n.json.new"
-    mv "$FIX/pr-$n.json.new" "$FIX/pr-$n.json"
-  done
+  pr_stack 23 "$sha23" "Stack three" "Adds the third slice for ENG-23." s2 s3 "$sha22"
+  jq --argjson c "$linked" '.closingIssuesReferences = $c' "$FIX/pr-21.json" >"$FIX/pr-21.json.new"
+  mv "$FIX/pr-21.json.new" "$FIX/pr-21.json"
   jq -n --argjson n 21 --arg base main --arg head s1 '[{number:$n, baseRefName:$base, headRefName:$head, url:"https://github.com/acme/widgets/pull/21"}]' >"$FIX/list-head-s1.json"
   jq -n --argjson n 22 --arg base s1 --arg head s2 '[{number:$n, baseRefName:$base, headRefName:$head, url:"https://github.com/acme/widgets/pull/22"}]' >"$FIX/list-head-s2.json"
   jq -n --argjson n 22 --arg base s1 --arg head s2 '[{number:$n, baseRefName:$base, headRefName:$head, url:"https://github.com/acme/widgets/pull/22"}]' >"$FIX/list-base-s1.json"
@@ -1318,6 +1281,8 @@ cross_repo_prs() {
   assert_eq "$sha21" "$(git -C "$sib" rev-parse HEAD)" "worktree starts at the root head"
   assert_has "$(<"$stack/stack.md")" "1. #21" "stack.md order"
   assert_eq '[] ["empty_body","no_linked_issue"] []' "$(jq -r '[.prs[].thin | tojson] | join(" ")' <<<"$out")" "thin is per PR"
+  assert_eq '[[],[],["ENG-23"]]' "$(jq -c '[.prs[].linear]' <<<"$out")" "Linear ids stay with their PR"
+  assert_has "$(<"$stack/pr-23/$sha23/intent.md")" "Detected, not fetched: ENG-23" "Linear clue reached intent.md"
   assert_eq 'waiting waiting waiting' "$(jq -r '[.prs[].pass] | join(" ")' <<<"$out")" "--no-run waits"
   mid="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/23 --no-run)"
   assert_eq "$stack $sib" "$(jq -r '"\(.stack) \(.worktree)"' <<<"$mid")" "top PR is the same space"

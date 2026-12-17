@@ -423,6 +423,91 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       message: { role: "assistant", content: [{ type: "text", text }], stopReason, errorMessage },
     });
 
+  describe("classify", () => {
+    const check = (rows: [input: object, linear: string[], thin: string[]][]) => {
+      const expected: Record<number, object> = {};
+      const files = rows.map(([input, linear, thin], i) => {
+        const number = 7 + i;
+        save(`${number}.json`, { number, ...input });
+        expected[number] = { linear, thin };
+        return join(dir, `${number}.json`);
+      });
+      const { status, stdout, stderr } = run(["classify", ...files]);
+      expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+      expect(JSON.parse(stdout)).toEqual(expected);
+    };
+
+    it("orders thin flags and counts either a closing issue or a Linear ID as a link", () => {
+      const linked = { closingIssuesReferences: [{ number: 1 }] };
+      const upload = { title: "Retry flaky uploads", ...linked };
+      const retry = { title: "Retry", body: "Adds a helper so uploads retry.", closingIssuesReferences: [] };
+      check([
+        [{ title: "Docs", body: "" }, [], ["empty_body", "no_linked_issue"]],
+        [{ title: "Docs", body: "<!-- template -->" }, [], ["empty_body", "no_linked_issue"]],
+        [{ ...upload, body: "Retry flaky uploads." }, [], ["restates_title"]],
+        [{ ...upload, body: "retry" }, [], ["restates_title"]],
+        [retry, [], ["no_linked_issue"]],
+        [{ ...retry, headRefName: "dana/lef-123-retry" }, ["LEF-123"], []],
+        [{ ...linked, title: "Retry", body: "Part 2 of 3" }, [], ["part_n_of_m_only"]],
+        [{ ...linked, title: "Retry: storage", body: "Part 2/3 — retry: storage" }, [], ["part_n_of_m_only"]],
+        [{ ...linked, title: "Retry", body: "Part 2 of 3: adds the backoff schedule." }, [], []],
+        [{ title: "Retry PR2/3", body: "pr2/3" }, [], ["restates_title", "no_linked_issue", "part_n_of_m_only"]],
+        [{ title: "Docs", body: "<!--\nPart 1/2\nENG-8\n-->" }, ["ENG-8"], ["empty_body"]],
+        [{ ...linked, title: "Docs", body: "Part\u0085٢/٣" }, [], ["part_n_of_m_only"]],
+        [{ ...linked, title: "Docs", body: "Part\ufeff2/3" }, [], []],
+        [{ ...linked, title: "Docs", body: "①Part 2/3" }, [], ["part_n_of_m_only"]],
+        [{ ...linked, title: "Docs", body: "ⒶPart 2/3" }, [], []],
+        [{ ...linked, title: "Docs", body: "²Part 2/3" }, [], []],
+        [
+          { title: "Docs", body: null, headRefName: null, closingIssuesReferences: null },
+          [],
+          ["empty_body", "no_linked_issue"],
+        ],
+      ]);
+    });
+
+    it("sorts unique Linear IDs from raw prose and branch segment starts, ignoring reserved prefixes", () => {
+      check([
+        [{ title: "Retry", body: "See PR-12 and CI-123.", headRefName: "retry" }, [], ["no_linked_issue"]],
+        [
+          { title: "LEF-42 retry", body: "See UTF-8 and SHA-256, also ENG-7.", headRefName: "dana/lef-99-retry" },
+          ["ENG-7", "LEF-42", "LEF-99"],
+          [],
+        ],
+        [{ title: "x", body: "", headRefName: "review-pr-slice-1" }, [], ["empty_body", "no_linked_issue"]],
+        [{ title: "Docs", body: "éAA-7 AA-7é 👋BB-8" }, ["BB-8"], []],
+        [{ title: "Docs", body: "ÅA-8 AA-6１ AA-7१" }, [], ["no_linked_issue"]],
+        [{ title: "Docs", body: "AB0-1 AB-15 AB-2" }, ["AB-15", "AB-2", "AB0-1"], []],
+        [
+          { title: "ISO-1 RFC-2 CVE-3 GPT-4 HTTP-5 TLS-6 SSL-7 PEP-8 ES-9 MD-10 ID-11" },
+          [],
+          ["empty_body", "no_linked_issue"],
+        ],
+        [
+          {
+            title: "ZZ-2 ZZ-10 A1-1 ABCDEF-123456",
+            body: "ZZ-2 ab-1 A-1 ABCDEFG-1 AB-1234567 xAB-1 AB-2x _AB-3 AB-4_",
+            headRefName: "zz-2/Ab-5-retry/a1-6/cd-1234567/ef-7more",
+          },
+          ["A1-1", "AB-5", "ABCDEF-123456", "EF-7", "ZZ-10", "ZZ-2"],
+          [],
+        ],
+      ]);
+    });
+
+    it.each([
+      undefined,
+      "{",
+      '{"number":8}',
+      '{"number":8,"title":"Docs","body":42}',
+      '{"number":7,"title":"Duplicate"}',
+    ])("fails silently when a later PR is missing, invalid or duplicated: %s", (raw) => {
+      save("first.json", { number: 7, title: "Docs" });
+      if (raw !== undefined) writeFileSync(join(dir, "later.json"), raw);
+      expect(run(["classify", "first.json", "later.json"], dir)).toEqual(silent(1));
+    });
+  });
+
   describe("stack-md", () => {
     const first = {
       ...pr,
