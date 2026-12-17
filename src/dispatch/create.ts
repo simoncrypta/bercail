@@ -9,7 +9,7 @@ import { Host, Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { closed, idle, partial, terminal } from "./history.ts";
 import type { Handoff } from "./history.ts";
-import { DispatchError, DryRun, fail, git, run } from "./host.ts";
+import { DispatchError, DryRun, fail, git, run, unknownOutcome } from "./host.ts";
 import { save } from "./issue.ts";
 import type { Job } from "./issue.ts";
 import type { Stack, Task } from "./model.ts";
@@ -270,5 +270,6 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
           yield* save(repo, value, task);
         }),
       ),
+      Effect.mapError((error) => unknownOutcome(error.message, creation.id)),
     );
   });

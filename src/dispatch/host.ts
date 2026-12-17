@@ -7,6 +7,7 @@ import { realPath } from "../files.ts";
 import { parseJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
+import { CommandError, step } from "../reasons.ts";
 
 // timedOut: a bd call ran out of time and may still have written.
 export class DispatchError extends Schema.TaggedError<DispatchError>()("DispatchError", {
@@ -15,6 +16,27 @@ export class DispatchError extends Schema.TaggedError<DispatchError>()("Dispatch
 }) {}
 
 export const fail = (message: string) => Effect.fail(new DispatchError({ message }));
+
+const DISPATCH = ["bercail", "shep", "task", "dispatch"];
+
+// The request may have been recorded, or have started a desk: only a rerun of
+// that request, with its own JSON, settles it. A v0.17 creation's id may be a
+// number.
+export const unknownOutcome = (message: string, requestId: unknown) =>
+  new CommandError({
+    reason: "unknown_outcome",
+    message,
+    next: [step(DISPATCH, `with request ${String(requestId)}'s own JSON on stdin`)],
+    data: { requestId },
+  });
+
+export const lockHeld = (lock: string) =>
+  new CommandError({
+    reason: "dispatch_lock_held",
+    message: `dispatch lock held: ${lock}; inspect the previous invocation before removing a stale lock`,
+    next: [step(DISPATCH, "once the dispatch that holds the lock ends, with the same JSON on stdin")],
+    data: { lock },
+  });
 
 // --dry-run: save, queue and create write nothing; dispatch's checks around
 // them run as in a real dispatch.

@@ -62,8 +62,8 @@ const host = (slow: Slow) => {
   );
 };
 // it.live: dispatch reads the real clock, for its time limits and file names.
-const dispatch = (slow: Slow) =>
-  Effect.flip(taskCommand(request(), { waitReady: false, dryRun: false })).pipe(Effect.provide(host(slow)));
+const dispatch = (slow: Slow, body: object = request()) =>
+  Effect.flip(taskCommand(body, { waitReady: false, dryRun: false })).pipe(Effect.provide(host(slow)));
 
 // A repo, its issue in a file that a bd stand-in reads and writes, no live
 // desks, and a handoff-spawn that only says it ran.
@@ -107,13 +107,23 @@ it("bd's time limit grows with the load per core, from 10 seconds to a minute", 
   expect(patience(300, 16)).toBe(60_000);
 });
 
-it.live("a bd call that runs out of time says to retry the identical request, and frees the dispatch lock", () =>
+it.live("a bd call that runs out of time is an unknown_outcome, and frees the dispatch lock", () =>
   Effect.gen(function* () {
     const error = yield* dispatch((args) => (args[0] === "show" ? "before" : null));
+    expect(error).toMatchObject({ reason: "unknown_outcome", data: { requestId: "r1" } });
     expect(error.message).toMatch(
       /^bd show did not answer in [0-9.]+s \(load [0-9.]+\); this request may be partly recorded, so retry the identical request \(the same JSON\), never a reworded one$/,
     );
     expect(existsSync(join(repo, ".git/bercail-task.lock"))).toBe(false);
+  }),
+);
+
+it.live("a bd read that runs out of time for a request with no id is no unknown outcome: nothing was recorded", () =>
+  Effect.gen(function* () {
+    const { requestId: _, ...noId } = request();
+    const error = yield* dispatch((args) => (args[0] === "show" ? "before" : null), noId);
+    expect(error.message).toMatch(/^bd show did not answer/);
+    expect(error).not.toHaveProperty("reason");
   }),
 );
 

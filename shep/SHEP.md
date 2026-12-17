@@ -89,34 +89,42 @@ is UNKNOWN or over budget; never hold accepted work for it.
    start it only once its answer has no such warning. A follow-up does not
    check memory.
 
-When dispatch refuses:
+When dispatch refuses, stdout is empty and the last line on stderr is one JSON
+document: `reason`, `message`, `next` (commands, each with its `argv` and
+`when`) and `data`. Act on `reason`; only `dispatch_refused` is told apart
+by its `message`:
 
 - No response: retry that request's own `requestId` and payload, never a new
   one.
-- `creation outcome UNKNOWN` or a spawn timeout: retry the creation's own
-  `requestId` and payload (the task record holds both). When it says the
+- `unknown_outcome` (a creation that may have started a desk, or a bd call
+  that may have written): retry `data.requestId` with its own payload (for a
+  creation, the task record holds it), never a new id. When the retry's answer says the
   partial creation's space is still open, tell the person what holds it and
   ask them to close it, then retry.
   When that fails, give the person its `next`, or the error, and look up the
   original desk's handoff record, worktree and space for them.
-- A changed payload for a known `requestId`: send the original payload
-  again; new work is a new id.
-- An invalid or missing field: fix the inputs from the issue, board or PR.
-  A long spec goes in the issue, not the message.
-- `dispatch lock held`: retry once the other spawn ends. A lock no running
-  dispatch holds: tell the person; never remove a lock yourself.
-- An owner UNKNOWN, ambiguous or stale, or a records lookup that failed: tell
-  the person what it names and let them reconcile it. "Stale" alone does not
-  mean the desk is gone.
-- Adoption refused for a live original owner: dispatch normally to that owner.
-- A live desk on the checkout or of a superseded issue, or several live
-  owners: name them with their addresses; the person settles it. Never close
-  one.
-- Another issue owns the target: continue that issue. When the person says
-  this one replaces it, run `bd supersede <that> --with <this>` on their yes,
-  then dispatch again.
-- `already owns another logical target`, or parallel work the person wants
-  beside a live owner: a separate issue with `forkReason`, never a takeover.
+- `dispatch_lock_held`: retry once the other dispatch ends. A lock no running
+  dispatch holds (`data.lock`): tell the person; never remove a lock yourself.
+- `target_owned`: `data.owner` holds `data.target`. Another issue: continue
+  that issue. When the person says this one replaces it, run
+  `bd supersede <owner> --with <this>` on their yes, then dispatch again. This
+  issue, bound to another target: a separate issue with `forkReason`, never a
+  takeover.
+- `dispatch_refused`, by what its `message` names:
+  - A changed payload for a known `requestId`: send the original payload
+    again; new work is a new id.
+  - An invalid or missing field: fix the inputs from the issue, board or PR.
+    A long spec goes in the issue, not the message.
+  - An owner UNKNOWN, ambiguous or stale, or a records lookup that failed:
+    tell the person what it names and let them reconcile it. "Stale" alone
+    does not mean the desk is gone.
+  - Adoption refused for a live original owner: dispatch normally to that
+    owner.
+  - A live desk on the checkout or of a superseded issue, or several live
+    owners: name them with their addresses; the person settles it. Never
+    close one.
+- Parallel work the person wants beside a live owner: a separate issue with
+  `forkReason`, never a takeover.
 - Never prepare a branch or checkout by hand.
 
 When the original desk is gone and its checkout remains, dispatch adopts it by

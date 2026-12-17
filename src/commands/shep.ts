@@ -6,10 +6,12 @@ import { DispatchError } from "../dispatch/host.ts";
 import { taskCommand } from "../dispatch/ready.ts";
 import { parseJson } from "../json.ts";
 import { outcomes as outcomesOf, outcomesText } from "../outcomes.ts";
+import { reported } from "../reasons.ts";
 import { runtimeOfInstall } from "../runtime.ts";
 import { failAs } from "./failed.ts";
 
-// JSON on stdin; the answer on stdout, as one JSON line.
+// JSON on stdin; the answer on stdout, as one JSON line, or a refusal's error
+// document on stderr.
 const dispatch = Command.make(
   "dispatch",
   {
@@ -27,7 +29,7 @@ const dispatch = Command.make(
       const text = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
       const answer = yield* taskCommand(yield* parseJson(text), flags);
       yield* Console.log(JSON.stringify(answer));
-    }).pipe(failAs("bercail shep task")),
+    }).pipe(reported("dispatch_refused")),
 ).pipe(Command.withDescription("Start a task's first desk, or queue a follow-up to its desk (JSON on stdin)"));
 
 // No op is a usage error.

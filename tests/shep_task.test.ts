@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { beforeEach, expect, it } from "@effect/vitest";
 import { NodeServices } from "@effect/platform-node";
-import { ConfigProvider, Effect, FileSystem, Layer, Stdio, Stream } from "effect";
+import { ConfigProvider, Effect, FileSystem, Layer, Runtime, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
@@ -139,6 +139,132 @@ it.effect("dispatch is the only task command, and an unknown flag is refused bef
     );
     expect(w.calls).toEqual([]);
     expect(w.followUps()).toEqual([]);
+  }),
+);
+
+// A refused dispatch as Shep reads it (shep/SHEP.md, "When dispatch refuses"):
+// nothing on stdout, the error document as the last line on stderr, and the exit code.
+const refusal = (stdin: unknown) =>
+  Effect.gen(function* () {
+    const error = yield* Effect.flip(cli(["shep", "task", "dispatch"], stdin));
+    expect(yield* TestConsole.logLines).toEqual([]);
+    const last = (yield* TestConsole.errorLines).at(-1);
+    return { exit: Runtime.getErrorExitCode(error), document: JSON.parse(String(last)) as Json };
+  });
+const DISPATCH = ["bercail", "shep", "task", "dispatch"];
+
+it.effect("a held dispatch lock is refused as dispatch_lock_held, naming the lock", () =>
+  Effect.gen(function* () {
+    mkdirSync(join(w.repo, ".git/bercail-task.lock"));
+    expect(yield* refusal(w.request())).toEqual({
+      exit: 1,
+      document: {
+        reason: "dispatch_lock_held",
+        message: expect.stringMatching(/^dispatch lock held: \/.*\/bercail-task\.lock; /),
+        next: [
+          {
+            command: "bercail shep task dispatch",
+            argv: DISPATCH,
+            when: "once the dispatch that holds the lock ends, with the same JSON on stdin",
+          },
+        ],
+        data: { lock: expect.stringMatching(/\/\.git\/bercail-task\.lock$/) },
+      },
+    });
+  }),
+);
+
+it.effect("a spawn that runs out of time is an unknown_outcome naming its request", () =>
+  Effect.gen(function* () {
+    w.slowLaunch();
+    expect(yield* refusal(w.create("r1"))).toEqual({
+      exit: 1,
+      document: {
+        reason: "unknown_outcome",
+        message: expect.stringContaining("handoff-spawn did not finish in 1s"),
+        next: [{ command: "bercail shep task dispatch", argv: DISPATCH, when: "with request r1's own JSON on stdin" }],
+        data: { requestId: "r1" },
+      },
+    });
+  }),
+);
+
+it.effect("a new request while the creation is UNKNOWN is an unknown_outcome naming the creation's request", () =>
+  Effect.gen(function* () {
+    w.slowLaunch();
+    yield* w.refused(w.create("r1"));
+    expect(yield* refusal(w.create("r9"))).toEqual({
+      exit: 1,
+      document: {
+        reason: "unknown_outcome",
+        message: expect.stringContaining("creation outcome UNKNOWN; retry its own requestId (r1)"),
+        next: [{ command: "bercail shep task dispatch", argv: DISPATCH, when: "with request r1's own JSON on stdin" }],
+        data: { requestId: "r1" },
+      },
+    });
+    expect(w.spawns).toHaveLength(1);
+  }),
+);
+
+it.effect("a new request while a partial creation is UNKNOWN is an unknown_outcome naming the creation's request", () =>
+  Effect.gen(function* () {
+    w.orphan();
+    w.partialThen("s-pinned", w.spawn);
+    yield* w.refused(w.create("r1", "fix"));
+    expect(yield* refusal(w.request("r3"))).toEqual({
+      exit: 1,
+      document: {
+        reason: "unknown_outcome",
+        message: expect.stringMatching(/^original owner missing\/stale; .*retry request r1$/),
+        next: [{ command: "bercail shep task dispatch", argv: DISPATCH, when: "with request r1's own JSON on stdin" }],
+        data: { requestId: "r1" },
+      },
+    });
+  }),
+);
+
+it.effect("a target another issue owns is target_owned, naming that issue", () =>
+  Effect.gen(function* () {
+    w.put({ id: "app-2", title: "Alias", metadata: {} });
+    expect(yield* refusal(w.request("r1", { issue: "app-2" }))).toEqual({
+      exit: 1,
+      document: {
+        reason: "target_owned",
+        message: expect.stringMatching(/^logical target already owned by app-1; /),
+        next: [{ command: "bd show app-1", argv: ["bd", "show", "app-1"], when: "to continue that issue" }],
+        data: { owner: "app-1", target: "pr:12" },
+      },
+    });
+  }),
+);
+
+it.effect("an issue bound to another target is target_owned, naming the target it holds", () =>
+  Effect.gen(function* () {
+    yield* w.dispatch(w.request());
+    expect(yield* refusal(w.request("r2", { target: "task:app-1" }))).toEqual({
+      exit: 1,
+      document: {
+        reason: "target_owned",
+        message: "issue already owns another logical target; use a separate issue with an explicit forkReason",
+        next: [],
+        data: { owner: "app-1", target: "pr:12" },
+      },
+    });
+  }),
+);
+
+it.effect("any other refusal is dispatch_refused, with its words as the message", () =>
+  Effect.gen(function* () {
+    expect(yield* refusal(without(w.request(), "kind"))).toEqual({
+      exit: 1,
+      document: {
+        reason: "dispatch_refused",
+        message:
+          "desk t9 is live, so this is a follow-up: add kind, one of rebase, ci, review, decision, scope, for why you send it",
+        next: [],
+        data: {},
+      },
+    });
   }),
 );
 

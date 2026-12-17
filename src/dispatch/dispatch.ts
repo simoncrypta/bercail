@@ -7,10 +7,11 @@ import { Clock, Effect, Exit, Schema } from "effect";
 import { entryAt, makeDirectory, remove } from "../files.ts";
 import { at, decodeFields, includesIn, nullable } from "../json.ts";
 import { isTrail } from "../jobs/trails.ts";
+import { CommandError, step } from "../reasons.ts";
 import { checkModel, create, Spawned, unstack } from "./create.ts";
 import type { Answer } from "./create.ts";
 import { closed, owned, partial, records, terminals } from "./history.ts";
-import { DryRun, fail, git, mainOf } from "./host.ts";
+import { DispatchError, DryRun, fail, git, lockHeld, mainOf, unknownOutcome } from "./host.ts";
 import { allIssues, issue, logicalTarget, prFacts, reserve, save, supersededBy, taskField } from "./issue.ts";
 import { checked, KINDS } from "./input.ts";
 import { migrated, same, taskOf } from "./model.ts";
@@ -51,11 +52,17 @@ export const dispatch = (json: unknown) =>
       );
     }
     if (held) {
-      return yield* fail(`dispatch lock held: ${lock}; inspect the previous invocation before removing a stale lock`);
+      return yield* lockHeld(lock);
     }
     // A dispatch stopped by a signal leaves the lock, as a killed one did: what
-    // it had started is for a person to inspect.
+    // it had started is for a person to inspect. A bd call that ran out of
+    // time may still have written this request; one with no id writes nothing.
     return yield* locked(repo, raw, input).pipe(
+      Effect.mapError((error) =>
+        error instanceof DispatchError && error.timedOut && input.requestId
+          ? unknownOutcome(error.message, input.requestId)
+          : error,
+      ),
       Effect.onExit((exit) =>
         dry || Exit.hasInterrupts(exit) ? Effect.void : Effect.ignore(remove(lock, { recursive: true })),
       ),
@@ -109,9 +116,11 @@ const locked = (
     }
     if (task && task.target !== target && !task.aliases?.includes(target)) {
       if (task.target !== `task:${value.id}` || !target.startsWith("pr:") || !task.owner) {
-        return yield* fail(
-          "issue already owns another logical target; use a separate issue with an explicit forkReason",
-        );
+        return yield* new CommandError({
+          reason: "target_owned",
+          message: "issue already owns another logical target; use a separate issue with an explicit forkReason",
+          data: { owner: value.id, target: task.target },
+        });
       }
       const pr = yield* prFacts(repo, target);
       if (pr.isCrossRepository || pr.headRefName !== task.owner.branch) {
@@ -210,9 +219,12 @@ const locked = (
     const other = history.filter((r) => r.issue !== value.id && r.target === target);
     if ((aliases.length || other.length) && !input.forkReason) {
       const owner = aliases[0]?.id || other[0]?.issue;
-      return yield* fail(
-        `logical target already owned by ${String(owner)}; continue that issue, close it with bd supersede ${String(owner)} --with ${value.id}, or use an explicit forkReason on a separate exploration issue`,
-      );
+      return yield* new CommandError({
+        reason: "target_owned",
+        message: `logical target already owned by ${String(owner)}; continue that issue, close it with bd supersede ${String(owner)} --with ${value.id}, or use an explicit forkReason on a separate exploration issue`,
+        next: [step(["bd", "show", String(owner)], "to continue that issue")],
+        data: { owner: String(owner), target },
+      });
     }
     // A retry of a follow-up: it was queued once, and is never sent again.
     const sent = yield* queued(repo, value.id, request);
@@ -280,9 +292,8 @@ const locked = (
         gone.some((r) => r.desk === task?.owner?.desk || task?.owner?.resumed_from?.includes(r.desk ?? "")));
     const adopting = !owner && !restart && (asked || !!task?.owner || started);
     if (!owner && !adopting && before.length) {
-      return yield* fail(
-        `original owner missing/stale; inspect the recorded checkout/space, no replacement was started${unsettled ? `. Its creation is UNKNOWN: retry request ${String(task?.creation?.id)}` : ""}`,
-      );
+      const message = `original owner missing/stale; inspect the recorded checkout/space, no replacement was started${unsettled ? `. Its creation is UNKNOWN: retry request ${String(task?.creation?.id)}` : ""}`;
+      return yield* unsettled ? unknownOutcome(message, task?.creation?.id) : fail(message);
     }
     if (owner && input.model) {
       return yield* fail(
@@ -311,9 +322,8 @@ const locked = (
       yield* closed(repo, ended);
     }
     if (task && !owner && !restart && (!adopting || (unsettled && !ended))) {
-      return yield* fail(
-        `creation outcome UNKNOWN; retry its own requestId${task.creation ? ` (${task.creation.id})` : ""} to finish a partial creation, or inspect the worktree/space facts; do not launch another`,
-      );
+      const message = `creation outcome UNKNOWN; retry its own requestId${task.creation ? ` (${task.creation.id})` : ""} to finish a partial creation, or inspect the worktree/space facts; do not launch another`;
+      return yield* task.creation ? unknownOutcome(message, task.creation.id) : fail(message);
     }
     const adoption = adopting ? yield* adoptable(repo, value.id, target, task, history, raw.branch) : null;
     if (input.stackedOn && (owner || adoption)) {
