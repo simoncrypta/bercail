@@ -1,6 +1,15 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { validReply, validSummary } from "../src/reviewState.ts";
@@ -423,25 +432,104 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       message: { role: "assistant", content: [{ type: "text", text }], stopReason, errorMessage },
     });
 
-  describe("classify", () => {
-    const check = (rows: [input: object, linear: string[], thin: string[]][]) => {
+  describe("prepare", () => {
+    const prepare = (...numbers: string[]) => run(["prepare", dir, "^built/", ...numbers]);
+    const gather = (n: number, input: object, issues: object[] = [], commits = "") => {
+      save(`pr-${n}.json`, { number: n, ...input });
+      writeFileSync(join(dir, `issues-${n}.jsonl`), issues.map((issue) => JSON.stringify(issue) + "\n").join(""));
+      writeFileSync(join(dir, `commits-${n}`), commits);
+    };
+    const check = (rows: [input: object, linear: string[], thin: string[], issues?: object[], commits?: string][]) => {
       const expected: Record<number, object> = {};
-      const files = rows.map(([input, linear, thin], i) => {
+      const numbers = rows.map(([input, linear, thin, issues, commits], i) => {
         const number = 7 + i;
-        save(`${number}.json`, { number, ...input });
+        gather(number, input, issues, commits);
         expected[number] = { linear, thin };
-        return join(dir, `${number}.json`);
+        return String(number);
       });
-      const { status, stdout, stderr } = run(["classify", ...files]);
+      const { status, stdout, stderr } = prepare(...numbers);
       expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
       expect(JSON.parse(stdout)).toEqual(expected);
+      return numbers.map((n) => readFileSync(join(dir, `intent-${n}.md`), "utf8"));
     };
 
-    it("orders thin flags and counts either a closing issue or a Linear ID as a link", () => {
+    it("renders the draft with its flags, fetched issues, raw pinned commits and caller-marked files", () => {
+      const issues = [
+        { number: 12, title: "Upload failed", url: "issue/12", body: "Try again.\nKeep the timeout." },
+        { number: 3, title: "Backoff", url: "issue/3", body: null },
+      ];
+      const input = {
+        title: pr.title,
+        url: pr.url,
+        author: { login: pr.author },
+        baseRefName: pr.base,
+        headRefName: "dana/lef-42-retry",
+        headRefOid: sha,
+        isDraft: true,
+        body: "Retry",
+        closingIssuesReferences: issues.map(({ number, url }) => ({ number, url })),
+        files: [
+          { path: "built/out.ts", additions: 40, deletions: 2, changeType: "MODIFIED" },
+          { path: "package-lock.json", additions: 1, deletions: 0, changeType: "ADDED" },
+        ],
+      };
+      const commits = `\ufeffcommit ${sha}\nretry\n\n  Keep the timeout.\n`;
+      const [md] = check([[input, ["LEF-42"], ["restates_title"], issues, commits]]);
+      expect(statSync(join(dir, "intent-7.md")).mode & 0o777).toBe(0o600);
+      expect(md).toBe(`# PR #7: Retry flaky uploads
+
+- url: ${pr.url}
+- author: dana
+- base: main, head: dana/lef-42-retry @ ${sha}
+- draft
+- thin: restates_title
+
+## Comparison clues
+
+Infer intent from diff.patch first, then compare it with these clues.
+Issues may be loose or sloppy; commit messages are further clues.
+PR title/body are the weakest clues and may be stale.
+
+## Linked issues
+
+### #12 Upload failed
+
+issue/12
+
+Try again.
+Keep the timeout.
+
+### #3 Backoff
+
+issue/3
+
+
+
+
+## Linear
+
+Detected, not fetched: LEF-42. An id alone is not issue content.
+
+## Commit messages
+
+${commits}
+
+## PR body (weak hint)
+
+Retry
+
+## Changed files
+
+- built/out.ts (+40 -2, modified) [lock or generated: name only]
+- package-lock.json (+1 -0, added)
+`);
+    });
+
+    it("orders thin flags and distinguishes missing links from unfetched GitHub and Linear clues in the notes", () => {
       const linked = { closingIssuesReferences: [{ number: 1 }] };
       const upload = { title: "Retry flaky uploads", ...linked };
       const retry = { title: "Retry", body: "Adds a helper so uploads retry.", closingIssuesReferences: [] };
-      check([
+      const [empty, , unfetched, , noLink, linear] = check([
         [{ title: "Docs", body: "" }, [], ["empty_body", "no_linked_issue"]],
         [{ title: "Docs", body: "<!-- template -->" }, [], ["empty_body", "no_linked_issue"]],
         [{ ...upload, body: "Retry flaky uploads." }, [], ["restates_title"]],
@@ -464,6 +552,15 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
           ["empty_body", "no_linked_issue"],
         ],
       ]);
+      expect(empty).toContain("- url: null\n- author: null\n- base: null, head: null @ null");
+      expect(empty).toContain("## Commit messages\n\n(none)\n\n## PR body (weak hint)\n\n(empty)");
+      expect(noLink).toContain("No linked issue clues to compare; still infer intent from the code.");
+      expect(noLink).toContain(`## PR body (weak hint)\n\n${retry.body}`);
+      const missing = "Linked issue content was not fetched; comparison is unavailable.";
+      expect(unfetched).toContain(`${missing}\n\n## Commit messages`);
+      expect(linear).toContain("- thin: none");
+      expect(linear).toContain(`${missing}\n\n## Linear\n\nDetected, not fetched: LEF-123`);
+      expect(linear).not.toContain("Intent unknown");
     });
 
     it("sorts unique Linear IDs from raw prose and branch segment starts, ignoring reserved prefixes", () => {
@@ -496,15 +593,33 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
     });
 
     it.each([
-      undefined,
-      "{",
-      '{"number":8}',
-      '{"number":8,"title":"Docs","body":42}',
-      '{"number":7,"title":"Duplicate"}',
-    ])("fails silently when a later PR is missing, invalid or duplicated: %s", (raw) => {
-      save("first.json", { number: 7, title: "Docs" });
-      if (raw !== undefined) writeFileSync(join(dir, "later.json"), raw);
-      expect(run(["classify", "first.json", "later.json"], dir)).toEqual(silent(1));
+      ["pr-8.json", undefined],
+      ["pr-8.json", "{"],
+      ["pr-8.json", '{"number":8}'],
+      ["pr-8.json", '{"number":8,"title":"Docs","body":42}'],
+      ["pr-8.json", '{"number":9,"title":"Mismatch"}'],
+      ["issues-8.jsonl", undefined],
+      ["issues-8.jsonl", "{private issue text"],
+      ["commits-8", undefined],
+    ] as const)("fails silently for missing or invalid %s: %s", (file, raw) => {
+      gather(7, { title: "Docs" });
+      gather(8, { title: "Later" });
+      if (raw === undefined) rmSync(join(dir, file));
+      else writeFileSync(join(dir, file), raw);
+      expect(prepare("7", "8")).toEqual(silent(1));
+    });
+
+    it("refuses a repeated PR argument", () => {
+      gather(7, { title: "Docs" });
+      expect(prepare("7", "7")).toEqual(silent(1));
+    });
+
+    it("refuses to replace an existing intent file", () => {
+      gather(7, { title: "Docs" });
+      const path = join(dir, "intent-7.md");
+      writeFileSync(path, "original");
+      expect(prepare("7")).toEqual(silent(1));
+      expect(readFileSync(path, "utf8")).toBe("original");
     });
   });
 

@@ -457,41 +457,6 @@ SH
   mkdir -p "$MOD" && : >"$MOD/main.js"
 }
 
-@test "intent.md: code-first inference, missing issue clues and stale-description policy" {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/review.sh"
-  local issues="$BATS_TEST_TMPDIR/intent-issues.jsonl" commits="$BATS_TEST_TMPDIR/intent-commits.txt" md
-  cp "$FIX/issue-12.json" "$issues"
-  printf 'commit %s\nretry\n\nUse a retry helper to isolate upload retries.\n' "$SHA7" >"$commits"
-  md="$(_review_intent_md "$FIX/pr-7.json" "$issues" '[]' '[]' "$commits")"
-  assert_has "$md" 'Infer intent from diff.patch first, then compare it with these clues.' "gathered code-first policy"
-  assert_has "$md" 'PR title/body are the weakest clues and may be stale.' "PR prose is not source of truth"
-  assert_has "$md" "commit $SHA7" "commit provenance"
-  printf '%s\n' "$md" >"$BATS_TEST_TMPDIR/intent-sources.md"
-  "$NODE" - "$BATS_TEST_TMPDIR/intent-sources.md" <<'JS'
-const assert = require("node:assert/strict");
-const text = require("node:fs").readFileSync(process.argv[2], "utf8");
-const at = (heading) => {
-  const i = text.indexOf(heading);
-  assert.ok(i >= 0, `missing ${heading}`);
-  return i;
-};
-assert.ok(at("## Linked issues") < at("## Commit messages") && at("## Commit messages") < at("## PR body (weak hint)"));
-JS
-  : >"$issues"
-  jq '.closingIssuesReferences = [] | .body = "Retries uploads forever to prevent failures. This description may be stale."' "$FIX/pr-7.json" >"$BATS_TEST_TMPDIR/no-issue.json"
-  md="$(_review_intent_md "$BATS_TEST_TMPDIR/no-issue.json" "$issues" '[]' '[]' "$commits")"
-  assert_has "$md" 'No linked issue clues to compare; still infer intent from the code.' "missing issues do not prevent inference"
-  assert_has "$md" 'Retries uploads forever' "body retained as a weak hint"
-  md="$(_review_intent_md "$FIX/pr-7.json" "$issues" '[]' '[]' "$commits")"
-  assert_has "$md" 'Linked issue content was not fetched; comparison is unavailable.' "a failed issue fetch is a missing clue"
-  md="$(_review_intent_md "$BATS_TEST_TMPDIR/no-issue.json" "$issues" '["LEF-42"]' '[]' "$commits")"
-  assert_has "$md" 'Detected, not fetched: LEF-42' "Linear ids remain unfetched clues"
-  if grep -qF 'Intent unknown' <<<"$md"; then fail "missing clues produced unknown intent"; fi
-}
-
 # The reply the reviewer copies must have the fields the run's validator reads.
 @test "bstack-pr-review's reply schema has the intent fields and values the validator accepts" {
   "$NODE" - "$ROOT/bstack/pi/agents/bstack-pr-review.md" <<'JS'

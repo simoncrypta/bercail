@@ -1,12 +1,28 @@
 import { Schema } from "effect";
 import { nullable } from "./json.ts";
 
+const optionalText = nullable(Schema.String);
 export const GatheredPr = Schema.Struct({
   number: Schema.Int,
   title: Schema.String,
-  body: nullable(Schema.String),
-  headRefName: nullable(Schema.String),
+  body: optionalText,
+  url: optionalText,
+  author: nullable(Schema.Struct({ login: optionalText })),
+  baseRefName: optionalText,
+  headRefName: optionalText,
+  headRefOid: optionalText,
+  isDraft: nullable(Schema.Boolean),
   closingIssuesReferences: nullable(Schema.Array(Schema.Unknown)),
+  files: nullable(
+    Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        additions: nullable(Schema.Int),
+        deletions: nullable(Schema.Int),
+        changeType: Schema.String,
+      }),
+    ),
+  ),
 });
 
 const reserved = /^(UTF|SHA|ISO|RFC|CVE|GPT|HTTP|TLS|SSL|PEP|ES|MD|PR|CI|ID)-/;

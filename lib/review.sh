@@ -317,7 +317,7 @@ _review_read_marker() {
 
 # --- snapshot -----------------------------------------------------------------
 
-# One ERE for the shell predicate and the jq test, so the two call sites cannot drift.
+# Keep this pattern valid in both Bash (snapshot) and JavaScript (intent.md).
 REVIEW_LOCKISH='(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|uv\.lock|composer\.lock|go\.sum|mix\.lock|Podfile\.lock|flake\.lock)$|(^|/)(dist|vendor|node_modules)/|\.(min\.js|map|snap)$|[._-]generated[._-]'
 
 _review_safe_path() {
@@ -421,50 +421,6 @@ _review_issues() {
   jq -r '.closingIssuesReferences[]?.url // empty' "$1" | while IFS= read -r url; do
     _stack_gh issue view "$url" --json number,title,body,url 2>/dev/null | jq -c . || true
   done
-}
-
-_review_intent_md() {
-  local pr="$1" issues="$2" linear="$3" thin="$4" commits="$5"
-  jq -r --slurpfile issues "$issues" --argjson linear "$linear" --argjson thin "$thin" \
-    --rawfile commits "$commits" --arg lockish "$REVIEW_LOCKISH" '
-    def lockish: test($lockish);
-    "# PR #\(.number): \(.title)",
-    "",
-    "- url: \(.url)",
-    "- author: \(.author.login)",
-    "- base: \(.baseRefName), head: \(.headRefName) @ \(.headRefOid)",
-    (if .isDraft then "- draft" else empty end),
-    "- thin: \(if ($thin | length) == 0 then "none" else ($thin | join(", ")) end)",
-    "",
-    "## Comparison clues",
-    "",
-    "Infer intent from diff.patch first, then compare it with these clues.",
-    "Issues may be loose or sloppy; commit messages are further clues.",
-    "PR title/body are the weakest clues and may be stale.",
-    "",
-    "## Linked issues",
-    "",
-    (if ($issues | length) == 0 then
-       (if ((.closingIssuesReferences // []) | length) > 0 or ($linear | length) > 0
-        then "Linked issue content was not fetched; comparison is unavailable."
-        else "No linked issue clues to compare; still infer intent from the code." end)
-     else ($issues[] | "### #\(.number) \(.title)\n\n\(.url)\n\n\(.body // "")\n") end),
-    (if ($linear | length) > 0
-      then "", "## Linear", "", "Detected, not fetched: \($linear | join(", ")). An id alone is not issue content."
-      else empty end),
-    "",
-    "## Commit messages",
-    "",
-    (if ($commits | test("\\S")) then $commits else "(none)" end),
-    "",
-    "## PR body (weak hint)",
-    "",
-    (if (.body // "" | test("\\S")) then .body else "(empty)" end),
-    "",
-    "## Changed files",
-    "",
-    (.files[]? | "- \(.path) (+\(.additions) -\(.deletions), \(.changeType | ascii_downcase))\(if (.path | lockish) then " [lock or generated: name only]" else "" end)")
-  ' "$pr"
 }
 
 # --- the stack ----------------------------------------------------------------
@@ -631,7 +587,7 @@ _review_busy() {
 
 review_start() {
   local url="" branch="" run=1 arg host owner repo n slug t0 tmp order via trunk
-  local source="" root sha base main sibling space="" gather dir linear thin desk_ready=0
+  local source="" root sha base main sibling space="" gather dir thin desk_ready=0
   local -a numbers=() jobs=() fetch_args=() to_spawn=()
   declare -A spawned=()
   for arg in "$@"; do
@@ -775,22 +731,20 @@ review_start() {
   done
   _review_wait_all "${jobs[@]}" || die "could not diff or snapshot a PR in the stack"
 
-  run_compiled review-pr classify -- "$tmp"/pr-*.json >"$tmp/flags.json" \
-    || die "could not classify the stack; check the gathered PR data and retry"
+  run_compiled review-pr prepare -- "$tmp" "$REVIEW_LOCKISH" "${numbers[@]}" >"$tmp/flags.json" \
+    || die "could not prepare the review notes; check the gathered PR data and retry"
   local -a pr_rows=()
   for num in "${numbers[@]}"; do
     head_sha="$(jq -r '.headRefOid' "$tmp/pr-$num.json")"
     base_sha="$(<"$tmp/base-$num")"
     prdir="$R_STACK/pr-$num/$head_sha"
     _review_write "$prdir/diff.patch" <"$tmp/diff-$num"
-    [[ -f "$tmp/issues-$num.jsonl" ]] || : >"$tmp/issues-$num.jsonl"
-    linear="$(jq -ce --arg n "$num" '.[$n].linear' "$tmp/flags.json")"
-    thin="$(jq -ce --arg n "$num" '.[$n].thin' "$tmp/flags.json")"
-    _review_intent_md "$prdir/pr.json" "$tmp/issues-$num.jsonl" "$linear" "$thin" "$tmp/commits-$num" | _review_write "$prdir/intent.md"
-    jq -nc --slurpfile pr "$prdir/pr.json" --argjson thin "$thin" --argjson linear "$linear" --arg base "$base_sha" \
-      '$pr[0] as $p | {number: $p.number, title: $p.title, author: $p.author.login, url: $p.url, draft: $p.isDraft,
+    _review_write "$prdir/intent.md" <"$tmp/intent-$num.md"
+    jq -nc --slurpfile pr "$prdir/pr.json" --slurpfile flags "$tmp/flags.json" --arg base "$base_sha" \
+      '$pr[0] as $p | ($flags[0][$p.number | tostring] // error("missing review flags")) as $f |
+       {number: $p.number, title: $p.title, author: $p.author.login, url: $p.url, draft: $p.isDraft,
         base: $p.baseRefName, head: $p.headRefName, head_sha: $p.headRefOid, base_sha: $base,
-        linked: [$p.closingIssuesReferences[]?.number], linear: $linear, thin: $thin,
+        linked: [$p.closingIssuesReferences[]?.number], linear: $f.linear, thin: $f.thin,
         intent: "Awaiting code-based intent inference."}' >"$tmp/row-$num.json"
     pr_rows+=("$tmp/row-$num.json")
   done
