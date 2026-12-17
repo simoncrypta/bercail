@@ -170,21 +170,7 @@ _review_turn_error() {
 # An immutable input snapshot and its hash tie a summary to these exact cards,
 # not just their head SHAs (a re-review can change the decisions at the same SHA).
 _review_summary_input() {
-  local dest="$1" pr n sha dir rows="$1.rows"
-  : >"$rows"
-  while IFS= read -r pr; do
-    n="$(jq -r .number <<<"$pr")" sha="$(jq -r .head_sha <<<"$pr")"
-    dir="$R_STACK/pr-$n/$sha"
-    if [[ ! -f "$dir/review.json" ]] || ! jq -e '.status == "ready"' "$dir/run.json" >/dev/null 2>&1 \
-      || ! _review_valid_reply <"$dir/review.json"; then
-      rm -f "$rows"
-      return 1
-    fi
-    jq -cn --argjson pr "$pr" --slurpfile r "$dir/review.json" '$pr + {review: $r[0]}' >>"$rows"
-  done < <(jq -c '.prs[]' "$R_STACK/stack.json")
-  jq -cnS --slurpfile s "$R_STACK/stack.json" --slurpfile prs "$rows" '
-    $s[0] | {repo: "\(.owner)/\(.repo)", root, via, trunk, prs: $prs}' >"$dest"
-  rm -f "$rows"
+  run_compiled review-pr summary-input -- "$R_STACK" >"$1"
 }
 
 # True when every card is ready and no ready summary has this input. Writes the
@@ -193,12 +179,6 @@ _review_summary_due() {
   _review_summary_input "$1" || return 1
   ! jq -e --arg f "$(git hash-object --no-filters "$1")" '.fingerprint == $f and .status == "ready"' \
     "$R_STACK/stack-summary.json" >/dev/null 2>&1
-}
-
-_review_valid_summary() {
-  jq -se 'def texts: type == "array" and all(.[]; type == "string");
-    length == 1 and (.[0] | type == "object" and (.overview | type == "string" and length > 0)
-      and (.order | texts) and (.risks | texts) and (.start_here | texts))' >/dev/null 2>&1
 }
 
 review_summarize() (
@@ -230,7 +210,7 @@ review_summarize() (
   text="$(_review_turn_text "$R_STACK/summary.jsonl")"
   block="$(_review_json_block <<<"$text")"
   [[ -n "$block" ]] || block="$text"
-  if [[ "$rc" -eq 0 ]] && _review_valid_summary <<<"$block"; then
+  if [[ "$rc" -eq 0 ]] && run_compiled review-pr valid-summary <<<"$block"; then
     jq --arg f "$fingerprint" --arg s "$session" '. + {status: "ready", fingerprint: $f, session_id: $s}' <<<"$block" >"$tmp/result.json"
   else
     reason="the desk did not return a valid stack summary; see summary.err and summary.log"

@@ -936,56 +936,6 @@ _review_run_finish() {
   _review_unlock "$R_STACK/desk-pass"
 }
 
-# Validate the model's untrusted output before a card or tuicr ever reads it.
-# Older saved cards remain valid summary inputs without intent_analysis.
-_review_valid_reply() {
-  jq -se '
-    def text: type == "string";
-    def optional_text: . == null or text;
-    def line: if type == "number" then . > 0 and . == floor else false end;
-    def evidence:
-      type == "object" and (.file | text) and
-      (.file | test("^/|(^|/)\\.\\.(/|$)") | not) and
-      (.line == null or (.line | line)) and
-      (.end_line == null or ((.end_line | line) and .line != null and .end_line >= .line)) and
-      (.side == null or (.side | IN("old", "new")));
-    def inference:
-      type == "object" and (.confidence | IN("high", "medium", "low")) and
-      (.evidence | type == "array") and all(.evidence[]; evidence and (.file | length > 0)) and
-      (.clues | type == "array" and length > 0) and all(.clues[];
-        type == "object" and (.source | text and length > 0) and (.detail | text and length > 0) and
-        (.alignment | IN("agrees", "more", "less", "different", "stale", "unavailable"))) and
-      (.assessment | text and length > 0);
-    def description:
-      type == "object" and (.grade | IN("complete", "thin", "contradicts")) and
-      (.template | IN("follows", "partial", "ignored", "none")) and
-      (.missing | type == "array") and all(.missing[]; IN("intent", "why", "how", "validation", "risks")) and
-      (.contradictions | type == "array") and all(.contradictions[];
-        type == "object" and (.claim | text and length > 0) and (.detail | text and length > 0) and
-        (.evidence | type == "array" and length > 0) and all(.evidence[]; evidence)) and
-      ((.questions // []) | type == "array") and all((.questions // [])[]; type == "object" and (.text | text)) and
-      (if (.contradictions | length) > 0 then .grade == "contradicts"
-       elif (.missing | length) > 0 then .grade == "thin"
-       else .grade == "complete" end);
-    def review: type == "object" and (.why | text) and (.why_source | optional_text) and
-    (.description == null or (.description | description)) and
-    (.intent_analysis == null or ((.why | length > 0) and .why_source == "diff" and (.intent_analysis | inference))) and
-    (.decisions | type == "array") and
-    all(.decisions[];
-      type == "object" and (.statement | text) and
-      (.kind | IN("approach", "scope", "dependency", "schema", "api", "behavior", "migration", "flag")) and
-      (.fits_intent | IN("yes", "partial", "no", "unclear")) and
-      (.stated | optional_text) and (.alternative | optional_text) and (.question | optional_text) and
-      (.evidence | type == "array") and all(.evidence[]; evidence)) and
-    ((.unmet_intent // []) | type == "array") and
-    all((.unmet_intent // [])[];
-      type == "object" and (.promise | text) and (.source | optional_text) and (.question | optional_text)) and
-    ((.questions // []) | type == "array") and
-    all((.questions // [])[]; type == "object" and (.text | text));
-    length == 1 and (.[0] | review)
-  ' >/dev/null 2>&1
-}
-
 # One pass. Holds the stack lock only long enough to register this PR's pass lock.
 review_run_one() {
   _review_load "$@"
@@ -1042,7 +992,8 @@ review_run_one() {
   if jq -se 'length == 1 and (.[0] | type == "object" and (.blocked | type) == "string")' <<<"$block" >/dev/null 2>&1; then
     status=blocked
     reason="$(jq -r '.blocked' <<<"$block")"
-  elif [[ "$rc" == 0 ]] && _review_valid_reply <<<"$block" \
+  # New passes need intent and description even though older saved cards do not.
+  elif [[ "$rc" == 0 ]] && run_compiled review-pr valid-reply <<<"$block" \
     && jq -e '.intent_analysis != null and .description != null' <<<"$block" >/dev/null \
     && { [[ ! -s "$R_DIR/diff.patch" ]] || jq -e '.intent_analysis.evidence | length > 0' <<<"$block" >/dev/null; }; then
     status=ready

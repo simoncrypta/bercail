@@ -1,20 +1,50 @@
-// Saved PRs only. Gathering, running the decisions pass and managing the
-// worktree still belong to lib/review.sh.
-import { Console, Effect, FileSystem } from "effect";
+// lib/review.sh still runs the desk. Both sides use the same card checks.
+import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { readText, realPath } from "../files.ts";
 import { gitOut } from "../git.ts";
-import { compact } from "../json.ts";
+import { compact, jsonOf } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, saved } from "../reviewCard.ts";
-import { reviewState, Stack, StateStack } from "../reviewState.ts";
+import { reviewState, snapshot, Stack, StateStack, summaryBytes, validReply, validSummary } from "../reviewState.ts";
 import { die } from "./config.ts";
+import { Failed } from "./failed.ts";
 
 const runName = (sha: string) => {
   const name = sha.replace(/\/+$/, "");
   return !!name && name !== "." && name !== ".." && !name.includes("/");
 };
+
+const savedStack = (file: string) =>
+  saved(file, StateStack).pipe(Effect.map((s) => (s?.prs.every((row) => runName(row.head_sha)) ? s : undefined)));
+
+// Internal calls from run_compiled. A refusal is silent: never echo model output.
+const validate = (name: string, accepts: (value: unknown) => boolean) =>
+  Command.make(name, {}, () =>
+    Effect.gen(function* () {
+      const text = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
+      if (!accepts(yield* jsonOf(text))) {
+        return yield* new Failed();
+      }
+    }).pipe(Effect.mapError(() => new Failed())),
+  );
+
+const summaryInput = Command.make("summary-input", { stack: Argument.String("stack") }, ({ stack }) =>
+  Effect.gen(function* () {
+    const data = yield* savedStack(`${stack}/stack.json`);
+    if (!data?.prs.some((pr) => pr.number === data.current)) {
+      return yield* new Failed();
+    }
+    const { input } = yield* snapshot(stack, data);
+    if (!input) {
+      return yield* new Failed();
+    }
+    // A short write must not leave the desk hashing a partial snapshot.
+    const stdio = yield* Stdio.Stdio;
+    yield* Stream.run(Stream.make(summaryBytes(input)), stdio.stdout({ endOnDone: false }));
+  }).pipe(Effect.mapError(() => new Failed())),
+);
 
 // Bash prints the logical working directory, including a symlink the caller
 // came through. PWD inherited from a caller that changed cwd can be stale.
@@ -69,8 +99,8 @@ const read = (sub: "dir" | "card" | "state") =>
         if (!stack || !(yield* isFile(file))) {
           return yield* die("no review stack here; pass --stack DIR (bercail review-pr <url> prints it)");
         }
-        const data = yield* saved(file, sub === "state" ? StateStack : Stack);
-        if (!data || (sub === "state" && data.prs.some((row) => !runName(row.head_sha)))) {
+        const data = yield* sub === "state" ? savedStack(file) : saved(file, Stack);
+        if (!data) {
           return yield* die(`cannot read review stack at ${file}`);
         }
         const n = number ?? String(data.current);
@@ -100,5 +130,12 @@ const read = (sub: "dir" | "card" | "state") =>
 
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
-  Command.withSubcommands([read("dir"), read("card"), read("state")]),
+  Command.withSubcommands([
+    read("dir"),
+    read("card"),
+    read("state"),
+    summaryInput,
+    validate("valid-reply", validReply),
+    validate("valid-summary", validSummary),
+  ]),
 );

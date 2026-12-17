@@ -21,8 +21,12 @@ export const StateStack = Schema.Struct({
   source: text,
 });
 
-// The renderer tolerates incomplete cards. The summary writer only accepts
-// _review_valid_reply, including for cards saved before intent analysis.
+const texts = Schema.Array(Schema.String);
+export const validSummary = Schema.is(
+  Schema.Struct({ overview: Schema.NonEmptyString, order: texts, risks: texts, start_here: texts }),
+);
+
+// The renderer tolerates incomplete cards. A pass or summary must not.
 const validEvidence = (e: typeof Evidence.Type) =>
   !e.file.startsWith("/") &&
   !e.file.split("/").includes("..") &&
@@ -31,8 +35,8 @@ const validEvidence = (e: typeof Evidence.Type) =>
   (Predicate.isNullish(e.side) || e.side === "old" || e.side === "new");
 
 const kinds = new Set(["approach", "scope", "dependency", "schema", "api", "behavior", "migration", "flag"]);
-const summaryCard = (r: typeof Review.Type) => {
-  if (typeof r.why !== "string" || r.questions?.some((q) => typeof q === "string")) {
+export const validReply = (r: unknown): r is typeof Review.Type => {
+  if (!Schema.is(Review)(r) || typeof r.why !== "string" || r.questions?.some((q) => typeof q === "string")) {
     return false;
   }
   const intent = r.intent_analysis;
@@ -81,10 +85,7 @@ const summary = (stack: string, input: unknown) =>
     }
     const result = yield* saved(`${stack}/stack-summary.json`, Schema.Struct({ fingerprint: Schema.String }));
     if (result) {
-      // _review_summary_input writes jq -cnS output, including the final LF.
-      const hash = yield* gitOut(["hash-object", "--no-filters", "--stdin"], {
-        stdin: Buffer.from(`${compact(input, true)}\n`),
-      });
+      const hash = yield* gitOut(["hash-object", "--no-filters", "--stdin"], { stdin: summaryBytes(input) });
       if (hash.ok && hash.out && hash.out === result.fingerprint) {
         return result;
       }
@@ -92,21 +93,37 @@ const summary = (stack: string, input: unknown) =>
     return { status: "waiting", reason: "Waiting for the desk to summarize the ready stack." };
   });
 
-export const reviewState = (stack: string, s: typeof StateStack.Type) =>
+// Older summary fingerprints hash jq -cnS output, including its final LF.
+export const summaryBytes = (input: unknown) => Buffer.from(`${compact(input, true)}\n`);
+
+// Each card is read once: hash exactly what the desk or Stack tab sees.
+export const snapshot = (stack: string, s: typeof StateStack.Type) =>
   Effect.gen(function* () {
     const repo = `${s.owner ?? null}/${s.repo ?? null}`;
     const root = s.root ?? null;
-    const header = `${stack}/stack.md`;
-    const rows = [];
+    const runs = [];
     const cards = [];
     for (const pr of s.prs) {
       const dir = `${stack}/pr-${pr.number}/${pr.head_sha}`;
       const { status, ready } = yield* passStatus(dir, pr.thin ?? []);
       const review = yield* saved(`${dir}/review.json`, Schema.Unknown);
-      const ci = yield* saved(`${dir}/ci.json`, Schema.Unknown);
-      if (ready && Schema.is(Review)(review) && summaryCard(review)) {
+      runs.push({ pr, dir, status, review });
+      if (ready && validReply(review)) {
         cards.push({ ...pr, review });
       }
+    }
+    const input =
+      cards.length === runs.length ? { repo, root, via: s.via ?? null, trunk: s.trunk ?? null, prs: cards } : undefined;
+    return { repo, root, runs, input };
+  });
+
+export const reviewState = (stack: string, s: typeof StateStack.Type) =>
+  Effect.gen(function* () {
+    const { repo, root, runs, input } = yield* snapshot(stack, s);
+    const header = `${stack}/stack.md`;
+    const rows = [];
+    for (const { pr, dir, status, review } of runs) {
+      const ci = yield* saved(`${dir}/ci.json`, Schema.Unknown);
       rows.push({
         ...pr,
         dir,
@@ -131,9 +148,8 @@ export const reviewState = (stack: string, s: typeof StateStack.Type) =>
       source: s.source ?? null,
       header: rows.length > 1 && (yield* isFile(header)) ? (yield* readText(header)) || null : null,
       prs: rows,
-      summary:
-        cards.length === rows.length
-          ? yield* summary(stack, { repo, root, via: s.via ?? null, trunk: s.trunk ?? null, prs: cards })
-          : { status: "waiting", reason: "Stack summary follows when every card is ready." },
+      summary: input
+        ? yield* summary(stack, input)
+        : { status: "waiting", reason: "Stack summary follows when every card is ready." },
     };
   });

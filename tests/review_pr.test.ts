@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { validReply, validSummary } from "../src/reviewState.ts";
 
 const root = join(import.meta.dirname, "..");
 const tools = join(process.env.HOME!, "tools");
@@ -22,12 +23,13 @@ let stack: string;
 let dir: string;
 
 const save = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value));
-const run = (args: string[], cwd = stack, fromEnv = "", pwd?: string) => {
+const run = (args: string[], cwd = stack, fromEnv = "", pwd?: string, input?: string) => {
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
-    [join(root, "src/main.ts"), "review-pr", args[0]!, "--", ...args.slice(1)],
+    [join(root, "src/main.ts"), "review-pr", args[0]!, ...(input === undefined ? ["--"] : []), ...args.slice(1)],
     {
       cwd,
+      input,
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
       env: {
@@ -361,6 +363,118 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
   it("state refuses a path in a different row before reading that run", () => {
     saveStack(7, [pr, { ...pr, number: 8, head_sha: "../pr-7" }]);
     expect(run(["state"])).toEqual(failed(`cannot read review stack at ${stack}/stack.json`));
+  });
+
+  const evidence = [{ file: "lib/retry.sh", line: 1, side: "new" }];
+  const clue = { source: "issue #12", alignment: "less", detail: "Missing backoff" };
+  const intent = { confidence: "medium", evidence, clues: [clue], assessment: "Useful" };
+  const decision = { kind: "approach", statement: "Retry", evidence, fits_intent: "yes" };
+  const description = { grade: "thin", missing: ["risks"], template: "none", contradictions: [] };
+  const legacy = {
+    why: "Retry failures",
+    why_source: "diff",
+    decisions: [decision],
+    unmet_intent: [{ promise: "Log retries" }],
+    questions: [],
+  };
+  const reply = { ...legacy, intent_analysis: intent, description };
+  const summary = { overview: "Two changes", order: ["#8", "#7"], risks: [], start_here: ["retry.sh"] };
+  const silent = (status: number) => ({ status, stdout: "", stderr: "" });
+
+  it("validReply requires every field read by the card and tuicr to have the right shape", () => {
+    expect(validReply(reply)).toBe(true);
+    expect(validReply(legacy)).toBe(true);
+    const analysis = (change: object) => ({ intent_analysis: { ...intent, ...change } });
+    const desc = (change: object) => ({ description: { ...description, ...change } });
+    for (const change of [
+      { why: "" },
+      { why_source: "issue #12" },
+      analysis({ confidence: "certain" }),
+      analysis({ evidence: "a" }),
+      analysis({ evidence: [{ file: "../outside" }] }),
+      analysis({ clues: [{ ...clue, alignment: "okay" }] }),
+      analysis({ clues: [] }),
+      analysis({ assessment: 42 }),
+      { decisions: ["not an object"] },
+      { decisions: [{ ...decision, evidence: { file: "a", line: 1 } }] },
+      { unmet_intent: ["not an object"] },
+      { questions: [{ text: 42 }] },
+      desc({ grade: "fine" }),
+      desc({ missing: ["style"] }),
+      desc({ grade: "complete" }),
+      desc({ template: "yes" }),
+      desc({ grade: "contradicts", contradictions: [{ claim: "it retries" }] }),
+      desc({ grade: "contradicts", contradictions: [{ claim: "a", detail: "b", evidence: [] }] }),
+    ]) {
+      expect(validReply({ ...reply, ...change }), JSON.stringify(change)).toBe(false);
+    }
+  });
+
+  it("validSummary requires a nonempty overview and three arrays of strings", () => {
+    expect(validSummary(summary)).toBe(true);
+    for (const change of [{ overview: "" }, { overview: 2 }, { order: "#7" }, { risks: [1] }, { start_here: null }]) {
+      expect(validSummary({ ...summary, ...change }), JSON.stringify(change)).toBe(false);
+    }
+  });
+
+  it.each([
+    ["valid-reply", reply],
+    ["valid-summary", summary],
+  ] as const)("%s silently accepts exactly one valid JSON value on stdin", (command, value) => {
+    const check = (input: string) => run([command], home, "", undefined, input);
+    const json = JSON.stringify(value);
+    expect(check(`${json}\n`)).toEqual(silent(0));
+    if (command === "valid-reply") expect(check(JSON.stringify(legacy))).toEqual(silent(0));
+    for (const bad of ["", "{}", "{private model text", `${json}\n${json}`]) {
+      expect(check(bad), bad).toEqual(silent(1));
+    }
+  });
+
+  it("summary-input writes sorted JSON plus LF in stack order, preserving saved numbers and extra fields", () => {
+    const other = { ...pr, number: 8, labels: ["résumé"] };
+    saveStack(7, [other, pr]);
+    const first = join(stack, "pr-8", sha);
+    mkdirSync(first, { recursive: true });
+    writeFileSync(join(first, "run.json"), JSON.stringify({ status: "ready" }));
+    const old = { why: "Old context", decisions: [] };
+    writeFileSync(join(first, "review.json"), JSON.stringify(old));
+    save("run.json", { status: "ready" });
+    const decimal = (text: string) => text.replace('"line":1', '"line":1.0');
+    writeFileSync(join(dir, "review.json"), decimal(JSON.stringify(reply)));
+    const prs = [
+      { ...other, review: old },
+      { ...pr, review: reply },
+    ];
+    const expected = sorted({ repo: "acme/widgets", root: 7, via: "github", trunk: "main", prs });
+    expect(run(["summary-input", stack], home)).toEqual(ok(decimal(expected)));
+  });
+
+  it("summary-input refuses unreadable stacks, a missing current PR and paths in place of heads", () => {
+    const input = () => run(["summary-input", stack], home);
+    writeFileSync(join(stack, "stack.json"), "{");
+    expect(input()).toEqual(silent(1));
+    save("run.json", { status: "ready" });
+    save("review.json", reply);
+    saveStack(9, [pr]);
+    expect(input()).toEqual(silent(1));
+    saveStack(7, [{ ...pr, head_sha: `../pr-7/${sha}` }]);
+    expect(input()).toEqual(silent(1));
+  });
+
+  it("summary-input writes nothing if a later card is missing, blocked or invalid", () => {
+    saveStack(7, [pr, { ...pr, number: 8 }]);
+    save("run.json", { status: "ready" });
+    save("review.json", reply);
+    const input = () => run(["summary-input", stack], home);
+    expect(input()).toEqual(silent(1));
+    const last = join(stack, "pr-8", sha);
+    mkdirSync(last, { recursive: true });
+    writeFileSync(join(last, "review.json"), JSON.stringify(legacy));
+    writeFileSync(join(last, "run.json"), JSON.stringify({ status: "blocked" }));
+    expect(input()).toEqual(silent(1));
+    writeFileSync(join(last, "run.json"), JSON.stringify({ status: "ready" }));
+    writeFileSync(join(last, "review.json"), JSON.stringify({ ...reply, why: "" }));
+    expect(input()).toEqual(silent(1));
   });
 
   it("state shows a summary only for the exact ready cards it was made from", () => {

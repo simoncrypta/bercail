@@ -542,29 +542,6 @@ assert.ok(statuses.every((status) => analysis.clues[0].alignment.includes(status
 JS
 }
 
-@test "a reply is refused unless every field has the shape the card and tuicr read" {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/review.sh"
-  local bad
-  _review_valid_reply <"$FIX/reply.json" || fail "the fixture reply is valid"
-  jq 'del(.intent_analysis, .description)' "$FIX/reply.json" | _review_valid_reply \
-    || fail "a card saved before intent_analysis and description stays valid"
-  for bad in '.why = ""' '.why_source = "issue #12"' \
-    '.intent_analysis.confidence = "certain"' '.intent_analysis.evidence = "a"' \
-    '.intent_analysis.evidence[0].file = "../outside"' '.intent_analysis.clues[0].alignment = "okay"' \
-    '.intent_analysis.clues = []' '.intent_analysis.assessment = 42' \
-    '.decisions = ["not an object"]' '.decisions[0].evidence = {file:"a",line:1}' \
-    '.unmet_intent = ["not an object"]' '.questions = [{text:42}]' '., .' \
-    '.description.grade = "fine"' '.description.missing = ["style"]' \
-    '.description.grade = "complete"' '.description.template = "yes"' \
-    '.description.grade = "contradicts" | .description.contradictions = [{claim:"it retries"}]' \
-    '.description.grade = "contradicts" | .description.contradictions = [{claim:"a", detail:"b", evidence:[]}]'; do
-    if jq "$bad" "$FIX/reply.json" | _review_valid_reply; then fail "a malformed reply is valid: $bad"; fi
-  done
-}
-
 # --- review-pr <url>: a thin PR stops at the JSON --------------------------------
 @test "a thin PR: run dir, detached worktree, CI kept from a failing gh pr checks, JSON stops with thin flags; ui needs the Herdr app; run by name, code-inferred intent without linked issues" {
   local out dir
