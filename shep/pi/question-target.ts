@@ -848,14 +848,19 @@ const githubOf = (url: string) =>
 export function landFacts(dir: string, issue: string) {
   text(dir, "worktree");
   text(issue, "issue");
-  if (!/^\w[\w.-]*$/.test(issue)) fail("a land card's job is a beads issue");
+  const onTrail = /^trail:[1-9]\d{0,8}$/.test(issue);
+  if (!onTrail && !/^\w[\w.-]*$/.test(issue)) fail("a land card's job is a beads issue");
   const worktree = realpathSync(git(realpathSync(dir), "rev-parse", "--show-toplevel"));
   const repo = identity(worktree);
-  const jobs = JSON.parse(run("bd", ["show", issue, "--json"], worktree));
-  if (!Array.isArray(jobs) || jobs.length !== 1 || jobs[0]?.id !== issue)
-    fail("issue does not match the repo's beads job");
+  const job = onTrail ? trailJob(issue, worktree, repo) : null;
+  let task = job?.shown.record;
+  if (!job) {
+    const jobs = JSON.parse(run("bd", ["show", issue, "--json"], worktree));
+    if (!Array.isArray(jobs) || jobs.length !== 1 || jobs[0]?.id !== issue)
+      fail("issue does not match the repo's beads job");
+    task = jobs[0].metadata?.bercail_task;
+  }
   const warnings: string[] = [];
-  const task = jobs[0].metadata?.bercail_task;
   const recorded = task?.owner?.desk;
   const desk = typeof recorded === "string" && /^[a-zA-Z0-9_-]+$/.test(recorded) ? recorded : null;
   let found: { space: string; session: string } | string = `${issue}'s handoff record names no desk`;
@@ -889,7 +894,8 @@ export function landFacts(dir: string, issue: string) {
   // The repo's policy, as its main checkout has it: a desk that edits the file on its branch
   // does not change the policy that lands it.
   const policy = policyOf(main, repo, bin);
-  const required: string[] = Array.isArray(policy.policy.required_ci) ? policy.policy.required_ci : [];
+  // A trail card waits for its trail's gates, never required_ci.
+  const required: string[] = !job && Array.isArray(policy.policy.required_ci) ? policy.policy.required_ci : [];
   const workflows =
     required.length && github
       ? JSON.parse(
@@ -941,6 +947,10 @@ export function landFacts(dir: string, issue: string) {
     baseRef: trunk,
     base,
   };
+  // A trail card commits a merge of the trunk's tip under way, as asked.
+  const merging = job ? mergeHead(worktree) : null;
+  if (merging) target.mergeHead = merging;
+  const onBranch = job ? trailChange(job, (target.branch ?? "").replace(/^refs\/heads\//, "")) : null;
   // The default adds no permission. Keep the policy hash of land cards already in flight.
   const pinnedPolicy = { ...policy.policy };
   if (pinnedPolicy.rebase_keeps_pick === false) delete pinnedPolicy.rebase_keeps_pick;
@@ -959,9 +969,147 @@ export function landFacts(dir: string, issue: string) {
     bercail: bin,
     review: { required: reviewRequired, highStakes: described?.change?.high_stakes ?? [] },
     reviewer,
+    profile: job ? "trail" : "direct",
+    ...(job && {
+      trail: {
+        id: issue,
+        trailId: job.shown.trail_id,
+        url: job.shown.url,
+        change: onBranch!.change,
+        gates: onBranch!.gates,
+      },
+    }),
   } as QuestionLand;
-  return { target, land, warnings, policy };
+  // What land-create checks of a trail beside the pinned facts: the trail's status, the change
+  // on the branch as Entire shows it, and the branch on origin.
+  const trail = job && {
+    status: job.shown.status,
+    found: onBranch!.found,
+    remoteBranch: remoteTip(worktree, url, target.branch ?? ""),
+  };
+  return { target, land, warnings, policy, trail };
 }
+
+// A trail job, read only where the repo's policy lands one (integrate = "pr"): through bercail
+// job show, the one trail reader, its trail of this repo and the machine's record of its desk
+// and branch; through entire, from the main checkout as job merge reads it, the trail's
+// changes with their gates and auto-merge, and this repo's ID.
+function trailJob(issue: string, worktree: string, repo: string) {
+  const bin = bercail();
+  const main = realpathSync(git(worktree, "worktree", "list", "--porcelain").split("\n")[0]!.slice(9));
+  if (policyOf(main, repo, bin).policy.integrate !== "pr")
+    fail(`a land card's job is a beads issue, or a trail:<n> where the repo's policy says integrate = "pr"`);
+  let shown;
+  try {
+    shown = JSON.parse(run(bin, ["job", "show", issue, "--repo", worktree, "--json"], worktree, 60000));
+  } catch (error) {
+    fail(`bercail job show ${issue}: ${((error as { stderr?: string }).stderr || (error as Error).message).trim()}`);
+  }
+  if (shown?.id !== issue || typeof shown.trail_id !== "string" || !shown.trail_id || typeof shown.url !== "string")
+    fail(`${issue} does not match the repo's Entire trail`);
+  const entire = process.env.ENTIRE_BIN || "entire";
+  const raw = JSON.parse(run(entire, ["trail", "show", issue.slice(6), "--json"], main, 60000));
+  if (raw?.id !== shown.trail_id) fail(`entire trail show gives another trail than ${issue}`);
+  const repoId = JSON.parse(run(entire, ["repo", "view", "--json"], main, 60000))?.repoId;
+  if (typeof repoId !== "string" || !repoId) fail(`entire repo view gives no repo ID for ${main}`);
+  return { shown, changes: Array.isArray(raw.changes) ? raw.changes : [], repoId };
+}
+
+// The trail's change of this repo on BRANCH: the open one, else one merged there; its
+// blocking gates once Entire shows its merge state, sorted.
+function trailChange(job: NonNullable<ReturnType<typeof trailJob>>, branch: string) {
+  const name = (c: any) => `${c.repository}/${c.number}`;
+  const mine = job.changes.filter((c: any) => c?.repositoryId === job.repoId);
+  const here = mine.filter((c: any) => c.branch === branch);
+  const open = here.filter((c: any) => c.status === "open");
+  if (open.length > 1) fail(`${branch} has ${open.length} open changes on its trail: ${open.map(name).join(", ")}`);
+  const found = open[0] ?? here.find((c: any) => c.status === "merged") ?? null;
+  return {
+    found,
+    change: found ? name(found) : null,
+    gates: found?.mergeability ? blockingGates(found.mergeability) : null,
+  };
+}
+
+// A change's blocking gates, as land pins them: key, type and definition, sorted.
+export const blockingGates = (mergeability: { gates?: unknown }) =>
+  (Array.isArray(mergeability.gates) ? mergeability.gates : [])
+    .filter((g: any) => g?.blocking === true)
+    .map((g: any) => ({ key: g.gate_key, type: g.gate_type, definition: g.gate_definition_id ?? null }))
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+
+// REF's commit on the remote at URL, or "" when it has none.
+function remoteTip(cwd: string, url: string, ref: string): string {
+  const listed = run("git", ["ls-remote", "--end-of-options", url, ref], cwd, 60000);
+  return (
+    listed
+      .split("\n")
+      .find((line) => line.endsWith(`\t${ref}`))
+      ?.split("\t")[0] ?? ""
+  );
+}
+
+// A history read with no replace refs or grafts, which could give a commit parents it lacks.
+function history(cwd: string, args: string[]) {
+  return session(cwd, (run, dir) => run(["--no-replace-objects", ...args], { GIT_GRAFT_FILE: join(dir, "none") }));
+}
+export const isAncestor = (cwd: string, older: string, newer: string) =>
+  history(cwd, ["merge-base", "--is-ancestor", older, newer]).status === 0;
+
+// The commits on HEAD that BASE does not have, newest first.
+export function branchCommits(cwd: string, base: string, head: string): string[] {
+  const listed = history(cwd, ["rev-list", `${base}..${head}`]);
+  if (listed.error || listed.status !== 0) fail(`git rev-list ${base.slice(0, 12)}..${head.slice(0, 12)} failed`);
+  return listed.stdout.split("\n").filter(Boolean);
+}
+
+// Whether OID is the commit of TREE on PARENTS with the commit text of sha256 TEXT, from its
+// object's own headers and bytes.
+export function commitIs(cwd: string, oid: string, tree: string, parents: string[], text: string): boolean {
+  const read = headers(cwd, oid);
+  const body = read && message(cwd, oid);
+  return (
+    !!read &&
+    !!body &&
+    read.tree === tree &&
+    JSON.stringify(read.parents) === JSON.stringify(parents) &&
+    createHash("sha256").update(body).digest("hex") === text
+  );
+}
+
+// The part of a merge of the trunk's tip a person wrote: the staged tree against git's own
+// merge of HEAD and MERGE_HEAD, conflict markers and all where git could not merge, and its
+// size in lines. Why not, when git's merge exits other than 0 or 1.
+export function mergeReview(cwd: string, head: string, merging: string, tree: string) {
+  return session(cwd, (run, dir) => {
+    const env = { GIT_GRAFT_FILE: join(dir, "none") };
+    const merged = run(["--no-replace-objects", "merge-tree", "--write-tree", head, merging], env);
+    if (merged.error || (merged.status !== 0 && merged.status !== 1))
+      return `git merge-tree of HEAD and ${merging.slice(0, 12)} exited ${merged.status ?? "on a signal"}`;
+    const ours = merged.stdout.split("\n")[0]!;
+    const diff = (...args: string[]) =>
+      run(["--no-replace-objects", "diff", "--no-color", "--no-ext-diff", "--no-textconv", ...args, ours, tree], env)
+        .stdout;
+    const lines = diff("--numstat")
+      .split("\n")
+      .reduce(
+        (sum, line) =>
+          sum +
+          line
+            .split("\t")
+            .slice(0, 2)
+            .reduce((n, v) => n + (Number(v) || 0), 0),
+        0,
+      );
+    return { diff: diff(), lines, conflicted: merged.status === 1 };
+  });
+}
+
+// Whether TREE's .bercail/policy.toml differs from BASE's, a deletion too.
+export const policyTouched = (cwd: string, base: string, tree: string) =>
+  spawnSync("git", ["--no-replace-objects", "-C", cwd, "diff", "--quiet", base, tree, "--", ".bercail/policy.toml"], {
+    env: targetEnv(),
+  }).status !== 0;
 
 // The staged change to the repo's policy file, when there is one: the new file's sha256, as
 // bercail policy trust hashes it, and its diff against HEAD. Null when the file is the same,
@@ -982,7 +1130,9 @@ export function policyChange(worktree: string): { sha256: string; diff: string }
 // No pass for one commit of the tree: the chain makes that commit itself. Its worker, once
 // it made that commit, names it: HEAD is then that one commit of the pinned tree on the
 // pinned HEAD, and nothing else may differ; once it pushed that commit to the trunk
-// (`landed`), the trunk's commit on the remote is that commit.
+// (`landed`), the trunk's commit on the remote is that commit. A trail card's commit is on
+// the pinned HEAD and the merge under way, if any; once merged, the trunk holds it; its
+// change, null when asked, may then be the chain's own link; its gates are the worker's.
 export function checkLand(question: Question, commit?: string, landed = false) {
   const reasons: string[] = [];
   let current: QuestionTarget | null = null;
@@ -993,18 +1143,38 @@ export function checkLand(question: Question, commit?: string, landed = false) {
   try {
     const now = landFacts(question.target.worktree!, question.target.issue!);
     ({ target: current, warnings } = now);
+    const t = question.target;
+    const trail = question.land!.profile === "trail";
     const own =
       commit !== undefined &&
       now.target.head === commit &&
-      committedOnce(question.target.worktree!, question.target.head!, commit, question.target.stagedTree);
+      (trail
+        ? headers(t.worktree!, commit)?.tree === t.stagedTree &&
+          JSON.stringify(headers(t.worktree!, commit)?.parents) ===
+            JSON.stringify([t.head, ...(t.mergeHead ? [t.mergeHead] : [])])
+        : committedOnce(t.worktree!, t.head!, commit, t.stagedTree));
     if (commit !== undefined && !own) reasons.push(`HEAD is not the chain's commit ${commit}`);
-    const want = { ...question.target, ...(landed ? { base: commit! } : {}) };
+    const want = { ...t, ...(landed && !trail ? { base: commit! } : {}) };
+    const merged = landed && trail && !!now.target.base && isAncestor(t.worktree!, commit!, now.target.base);
+    if (landed && trail && !merged) reasons.push(`${t.baseRef} on the remote does not hold ${commit}`);
+    if (trail && !own && (t.mergeHead ?? null) !== (now.target.mergeHead ?? null)) reasons.push("mergeHead changed");
     for (const key of Object.keys(want) as (keyof QuestionTarget)[])
-      if (want[key] !== now.target[key] && !(key === "head" && own)) reasons.push(`${key} changed`);
+      if (
+        want[key] !== now.target[key] &&
+        !(key === "head" && own) &&
+        !(trail && key === "mergeHead") &&
+        !(key === "base" && merged)
+      )
+        reasons.push(`${key} changed`);
     // ciRef is the card's own name for its CI branch, and policyTrust follows from the
     // pinned tree: neither is a fact read here.
     for (const key of Object.keys(question.land!) as (keyof QuestionLand)[])
-      if (
+      if (key === "trail") {
+        const [was, is] = [question.land!.trail!, now.land.trail];
+        const linked = was.change === null && commit !== undefined;
+        if (!is || was.id !== is.id || was.trailId !== is.trailId || was.url !== is.url) reasons.push("trail changed");
+        else if (was.change !== is.change && !linked) reasons.push("change changed");
+      } else if (
         key !== "ciRef" &&
         key !== "policyTrust" &&
         JSON.stringify(question.land![key]) !== JSON.stringify(now.land[key])

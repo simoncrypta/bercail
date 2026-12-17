@@ -66,12 +66,17 @@ export interface QuestionSpec {
 /** What a land card pins beside its target, whose baseRef is the trunk and base the
  * trunk's commit on the remote. Read again at the pick and before each effect. */
 export interface QuestionLand {
-  /** origin's one push URL, and the GitHub repo it names. */
+  /** How it lands: direct, its own commit pushed to the trunk once required CI passed; trail,
+   * the desk's branch pushed and merged as its trail's change once the trail's gates passed.
+   * Absent on a card asked before trails, which is direct. */
+  profile?: "direct" | "trail";
+  /** origin's one push URL, and the GitHub repo it names (a trail card's may name none). */
   url: string;
-  github: string;
+  github: string | null;
   /** The new branch the chain pushes its commit to for CI, one per card: a retry after a
-   * stop never rewrites an earlier card's. Not on the remote when it was asked. */
-  ciRef: string;
+   * stop never rewrites an earlier card's. Not on the remote when it was asked. Null on a
+   * trail card, which pushes the desk's own branch. */
+  ciRef: string | null;
   /** The sha256 of the staged .bercail/policy.toml when the change edits it: the pick trusts
    * exactly that file once its commit is on the trunk. Null when the policy is untouched. */
   policyTrust: string | null;
@@ -93,6 +98,22 @@ export interface QuestionLand {
   review: { required: boolean; highStakes: string[] };
   /** The person's global user.name for Reviewed-by, when review is required. */
   reviewer: string | null;
+  /** A trail card's trail: its job, Entire ID and page, and its change of this repo on the
+   * desk's branch with that change's blocking gates; both null until the chain links it. */
+  trail?: LandTrail;
+}
+export interface LandTrail {
+  id: string;
+  trailId: string;
+  url: string;
+  change: string | null;
+  gates: LandGate[] | null;
+}
+/** A blocking gate as Entire names it: gate_key, gate_type and gate_definition_id. */
+export interface LandGate {
+  key: string;
+  type: string;
+  definition: string | null;
 }
 /** A land card's choices: no recommendation, no default, and the first lands it. */
 export const LAND_CHOICES = ["Ship it", "Not yet"];
@@ -100,6 +121,12 @@ export const LGTM_LAND_CHOICES = ["LGTM, ship it", "Not yet"];
 /** The chain's steps, in order: the facts checked again, then each effect. The job closes
  * last, once its desk is retired and the main checkout synced. */
 export const LAND_STEPS = ["check", "commit", "push", "ci", "trunk", "cleanup", "sync", "close"] as const;
+/** A trail card's: the branch linked to its trail, the trail's gates, and job merge, which
+ * also closes the trail once no change is open, so there is no close step. */
+export const TRAIL_LAND_STEPS = ["check", "commit", "push", "link", "gates", "merge", "cleanup", "sync"] as const;
+export type LandStep = (typeof LAND_STEPS)[number] | (typeof TRAIL_LAND_STEPS)[number];
+const trailCard = (q: Pick<QuestionSpec, "land">) => q.land?.profile === "trail";
+const stepsOf = (q: Pick<QuestionSpec, "land">): readonly LandStep[] => (trailCard(q) ? TRAIL_LAND_STEPS : LAND_STEPS);
 export const LAND_OUTCOMES = [
   "changed",
   "refused",
@@ -115,13 +142,13 @@ export interface Landing {
   /** One per attempt to start its worker: the hc terminal, and when. */
   starts: { terminal: string; at: string }[];
   claim?: { at: string };
-  steps: { step: (typeof LAND_STEPS)[number]; at: string; detail?: string }[];
+  steps: { step: LandStep; at: string; detail?: string }[];
   result?: LandResult;
 }
 export interface LandResult {
   outcome: (typeof LAND_OUTCOMES)[number];
   /** The last step the ledger has, or null when the chain recorded none. */
-  step: (typeof LAND_STEPS)[number] | null;
+  step: LandStep | null;
   commit: string | null;
   /** Why it stopped, in the worker's words from facts: absent when it landed. */
   why?: string;
@@ -410,12 +437,24 @@ function land(value: QuestionSpec) {
     "bercail",
     "review",
     "reviewer",
+    ...optional(l, ["profile", "trail"]),
   ]);
-  for (const key of ["url", "github", "bercail"] as const) text(l[key], key);
-  if (typeof l.ciRef !== "string" || !/^refs\/heads\/bercail-land\/[\w./-]+\/[0-9a-f]{12}$/.test(l.ciRef))
-    fail("a land card pushes for CI to a new branch of its own, refs/heads/bercail-land/<branch>/<id>");
-  if (l.policyTrust !== null && !/^[0-9a-f]{64}$/.test(l.policyTrust as string))
-    fail("a land card trusts a policy file by its sha256, or none");
+  if (l.profile !== undefined && l.profile !== "direct" && l.profile !== "trail")
+    fail("a land card's profile is direct or trail");
+  const trail = l.profile === "trail";
+  if (trail !== (l.trail !== undefined)) fail("a trail card, and only it, pins its trail");
+  for (const key of ["url", "bercail"] as const) text(l[key], key);
+  if (!trail || l.github !== null) text(l.github, "github");
+  if (trail) {
+    if (l.ciRef !== null) fail("a trail card pushes the desk's own branch, with no CI branch of its own");
+    if (l.policyTrust !== null) fail("a trail card trusts no policy file");
+    located(undefined, "trail", () => landTrail(l.trail!, t.issue));
+  } else {
+    if (typeof l.ciRef !== "string" || !/^refs\/heads\/bercail-land\/[\w./-]+\/[0-9a-f]{12}$/.test(l.ciRef))
+      fail("a land card pushes for CI to a new branch of its own, refs/heads/bercail-land/<branch>/<id>");
+    if (l.policyTrust !== null && !/^[0-9a-f]{64}$/.test(l.policyTrust as string))
+      fail("a land card trusts a policy file by its sha256, or none");
+  }
   if (l.registered !== true || l.clean !== true)
     fail("a land card is asked on a linked worktree git lists, with nothing unstaged or untracked");
   shape(l.description, ["tree", "message"], "description");
@@ -433,7 +472,9 @@ function land(value: QuestionSpec) {
   )
     fail("a land card pins its tree, description, policy, bercail and review");
   l.review.highStakes.forEach((path, i) => text(path, `review.highStakes[${i}]`));
-  if (!Array.isArray(l.requiredCi) || !l.requiredCi.length)
+  if (trail && (!Array.isArray(l.requiredCi) || l.requiredCi.length))
+    fail("a trail card waits for its trail's gates, not required_ci");
+  if (!trail && (!Array.isArray(l.requiredCi) || !l.requiredCi.length))
     fail("a land card waits for the policy's required_ci: name each workflow and its ID");
   for (const [i, run] of l.requiredCi.entries()) {
     shape(run, ["path", "id"], `requiredCi[${i}]`);
@@ -447,8 +488,10 @@ function land(value: QuestionSpec) {
   if (typeof l.handoffBranch !== "string" || `refs/heads/${l.handoffBranch}` !== t.branch)
     fail("a land card's branch is the one its job's handoff record names");
   if (t.branch === `refs/heads/${t.baseRef}`) fail("a land card lands a desk's branch, never the trunk itself");
-  if (t.head !== t.base)
+  if (!trail && t.head !== t.base)
     fail("a land card's HEAD is the trunk's commit on the remote, so its commit has that one parent");
+  if (trail && t.mergeHead !== undefined && t.mergeHead !== t.base)
+    fail("a trail card merges in only the trunk's commit on the remote");
   const choices = l.review.required ? LGTM_LAND_CHOICES : LAND_CHOICES;
   if (
     value.options.length !== choices.length ||
@@ -458,6 +501,27 @@ function land(value: QuestionSpec) {
     value.push
   )
     fail(`a land card offers ${choices.join(" and ")} only, with no recommendation, default or push`);
+}
+// A trail card's trail: its job's trail, and the change on the desk's branch with its blocking
+// gates, at least one of them CI (a plugin or checks gate); or neither, before the link.
+function landTrail(tr: LandTrail, issue: string | null) {
+  shape(tr, ["id", "trailId", "url", "change", "gates"]);
+  if (tr.id !== issue || !/^trail:[1-9]\d{0,8}$/.test(tr.id)) fail("a trail card's trail is its job, trail:<n>");
+  text(tr.trailId, "trailId");
+  text(tr.url, "url");
+  if (tr.change !== null && !/^[\w.-]+\/[1-9]\d*$/.test(tr.change as string))
+    fail("a trail card's change is <repo>/<n>, or null before its link");
+  if ((tr.change === null) !== (tr.gates === null)) fail("a trail card pins its change's gates, and only with it");
+  if (tr.gates === null) return;
+  if (!Array.isArray(tr.gates)) fail("a trail card's gates are a list");
+  tr.gates.forEach((g, i) => {
+    shape(g, ["key", "type", "definition"], `gates[${i}]`);
+    text(g.key, `gates[${i}].key`);
+    text(g.type, `gates[${i}].type`);
+    if (g.definition !== null) text(g.definition, `gates[${i}].definition`);
+  });
+  if (!tr.gates.some((g) => g.type === "plugin" || g.type === "checks"))
+    fail("a trail card's change has a blocking CI gate, a plugin or checks gate");
 }
 // A guard card: Allow or Deny, nothing Shep recommends, on one ticket. Its own deadline
 // is `expires`, where it counts as a Deny, or as an Allow when it says it defaults.
@@ -771,15 +835,16 @@ export function reviewOf(
 }
 // Why the chain cannot go from its last step to `step`, or undefined: it starts with the
 // check, then stays on a step (a new detail) or moves to the next.
-function advance(last: (typeof LAND_STEPS)[number] | undefined, step: (typeof LAND_STEPS)[number]) {
-  const from = last === undefined ? -1 : LAND_STEPS.indexOf(last);
-  const to = LAND_STEPS.indexOf(step);
+function advance(steps: readonly LandStep[], last: LandStep | undefined, step: LandStep) {
+  const from = last === undefined ? -1 : steps.indexOf(last);
+  const to = steps.indexOf(step);
   if (to === -1) return "unknown land step";
   if (to !== from && to !== from + 1) return `${step} cannot follow ${last ?? "the claim"}`;
 }
-// Landed means the trunk push ran: a chain stopped before it ended otherwise.
-const pastTrunk = (step: (typeof LAND_STEPS)[number] | null) =>
-  step !== null && LAND_STEPS.indexOf(step) >= LAND_STEPS.indexOf("trunk");
+// Landed means the trunk push ran, or on a trail card the job merge: a chain stopped before
+// it ended otherwise.
+const pastTrunk = (q: Pick<QuestionSpec, "land">, step: LandStep | null) =>
+  step !== null && stepsOf(q).indexOf(step) >= stepsOf(q).indexOf(trailCard(q) ? "merge" : "trunk");
 // A land card's chain: starts on its own terminal, then a claim before any step or result,
 // steps one after another, and a result that names the last step and, when landed, the
 // commit, after the trunk push.
@@ -798,7 +863,8 @@ function landed(q: Question) {
   if (!l.claim && (l.steps.length || l.result)) fail("a land chain is claimed before any step or result");
   l.steps.forEach((s, i) => {
     shape(s, ["step", "at", ...optional(s, ["detail"])], `steps[${i}]`);
-    if (advance(l.steps[i - 1]?.step, s.step) || !when(s.at)) fail("land steps are known steps, one after another");
+    if (advance(stepsOf(q), l.steps[i - 1]?.step, s.step) || !when(s.at))
+      fail("land steps are known steps, one after another");
     if (s.detail !== undefined) text(s.detail, `steps[${i}].detail`);
   });
   const r = l.result;
@@ -816,7 +882,7 @@ function landed(q: Question) {
     !LAND_OUTCOMES.includes(r.outcome) ||
     r.step !== (l.steps.at(-1)?.step ?? null) ||
     (r.commit !== null && !sha(r.commit)) ||
-    (r.outcome === "landed" && (r.commit === null || !pastTrunk(r.step))) ||
+    (r.outcome === "landed" && (r.commit === null || !pastTrunk(q, r.step))) ||
     !Array.isArray(r.warnings) ||
     !when(r.at) ||
     (r.told !== undefined && r.told !== true)
@@ -1493,13 +1559,13 @@ export class QuestionStore {
   }
 
   // The step the claimed chain starts now; the same step again updates what it says.
-  landStep(token: string, step: (typeof LAND_STEPS)[number], detail?: string): AnswerResult {
-    if (!LAND_STEPS.includes(step)) fail("unknown land step");
+  landStep(token: string, step: LandStep, detail?: string): AnswerResult {
+    if (![...LAND_STEPS, ...TRAIL_LAND_STEPS].includes(step)) fail("unknown land step");
     if (detail !== undefined) text(detail);
-    return this.landing(token, (_q, l) => {
+    return this.landing(token, (q, l) => {
       if (!l.claim) return "its chain is not claimed";
       if (l.result) return `its chain ended: ${l.result.outcome}`;
-      const refused = advance(l.steps.at(-1)?.step, step);
+      const refused = advance(stepsOf(q), l.steps.at(-1)?.step, step);
       if (refused) return refused;
       l.steps.push({ step, at: new Date().toISOString(), ...(detail === undefined ? {} : { detail }) });
     });
@@ -1510,11 +1576,11 @@ export class QuestionStore {
     token: string,
     result: Pick<LandResult, "outcome" | "commit" | "why" | "trusted" | "warnings" | "log">,
   ): AnswerResult {
-    return this.landing(token, (_q, l) => {
+    return this.landing(token, (q, l) => {
       if (!l.claim) return "its chain is not claimed";
       if (l.result) return `its chain already ended: ${l.result.outcome}`;
-      if (result.outcome === "landed" && !pastTrunk(l.steps.at(-1)?.step ?? null))
-        return "landed only once the chain is past its trunk push";
+      if (result.outcome === "landed" && !pastTrunk(q, l.steps.at(-1)?.step ?? null))
+        return `landed only once the chain is past its ${trailCard(q) ? "merge" : "trunk push"}`;
       l.result = {
         outcome: result.outcome,
         step: l.steps.at(-1)?.step ?? null,

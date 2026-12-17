@@ -156,6 +156,108 @@ const CASES: ReadonlyArray<readonly [string, string, "compiled"?]> = [
     "lc_ask_interrupted_create",
     "compiled",
   ],
+  // Trail repos (step 8): compiled only, as lib/land.sh has no trail profile.
+  [
+    "a trail card lands one commit: pushed, linked with auto-merge off, merged once at its gates, the desk gone, main synced",
+    "lc_trail_plain",
+    "compiled",
+  ],
+  [
+    "a trail card that stopped leaves its commit on the branch, and the next card's one commit goes on top of it",
+    "lc_trail_follow_up",
+    "compiled",
+  ],
+  [
+    "a trail card commits the desk's merge of the trunk's tip with HEAD then MERGE_HEAD as parents, and shows the hand resolution",
+    "lc_trail_merged_in",
+    "compiled",
+  ],
+  ["land ask refuses a trail change it cannot land from one card, and says why", "lc_trail_ask_refusals", "compiled"],
+  [
+    "HEAD, MERGE_HEAD or the trunk moved after the pick stops a trail card at changed, and nothing is committed",
+    "lc_trail_moved",
+    "compiled",
+  ],
+  [
+    "a failed blocking gate stops a trail card at ci-failed, and job merge never runs",
+    "lc_trail_gate_failed",
+    "compiled",
+  ],
+  [
+    "a change that conflicts with the trunk stops a trail card at behind, and job merge never runs",
+    "lc_trail_gate_conflict",
+    "compiled",
+  ],
+  [
+    "a trunk that moves during the gates stops a trail card at behind, and job merge never runs",
+    "lc_trail_gate_trunk_moves",
+    "compiled",
+  ],
+  [
+    "another head on the branch stops a trail card at changed, and job merge never runs",
+    "lc_trail_gate_other_head",
+    "compiled",
+  ],
+  [
+    "another set of blocking gates stops a trail card at changed, and job merge never runs",
+    "lc_trail_gate_other_set",
+    "compiled",
+  ],
+  [
+    "a gate with no evaluation stops a trail card at ci-timeout naming it, and job merge never runs",
+    "lc_trail_gate_pending",
+    "compiled",
+  ],
+  [
+    "a gate evaluated at another commit stops a trail card at ci-timeout naming it, and job merge never runs",
+    "lc_trail_gate_other_sha",
+    "compiled",
+  ],
+  [
+    "a trail whose only CI gates are disabled stops its card at refused, and job merge never runs",
+    "lc_trail_gate_disabled",
+    "compiled",
+  ],
+  [
+    "a head that moves while the guard decides on the merge is seen by the last gates read: changed, and job merge never runs",
+    "lc_trail_head_moves_before_merge",
+    "compiled",
+  ],
+  [
+    "a merge of another head than the chain's ends a trail card at unknown, naming both",
+    "lc_trail_merge_other_head",
+    "compiled",
+  ],
+  [
+    "a merge of a newer head that holds the chain's commit ends a trail card at unknown, and nothing is cleaned up",
+    "lc_trail_merge_newer_head",
+    "compiled",
+  ],
+  [
+    "a merge commit of the base and the chain's commit with another tree ends a trail card at unknown",
+    "lc_trail_merge_base_tree",
+    "compiled",
+  ],
+  [
+    "a merge commit of the base and the chain's commit with its tree lands the trail card",
+    "lc_trail_merge_commit",
+    "compiled",
+  ],
+  [
+    "a policy that changes after the gates pass stops a trail card at changed before job merge",
+    "lc_trail_policy_drift",
+    "compiled",
+  ],
+  [
+    "a policy that changes during the last gates read before job merge stops a trail card at changed",
+    "lc_trail_policy_drift_last_read",
+    "compiled",
+  ],
+  [
+    "another open change on the trail lands with a warning naming it, and the trail stays open",
+    "lc_trail_other_open_change",
+    "compiled",
+  ],
 ];
 
 // FN in tests/land_card_cases.bash, set up as bats sets up a test of NAME: its status

@@ -272,6 +272,8 @@ function routineAskLine(ev: any): string | null {
 
 const LAND_SCHEMA = "bercail.land/v2";
 const LAND_STEPS = ["check", "commit", "push", "ci", "trunk", "close", "cleanup", "sync"];
+// A trail card's (a job trail:<n>): its branch linked, its trail's gates, and job merge.
+const TRAIL_LAND_STEPS = ["check", "commit", "push", "link", "gates", "merge", "cleanup", "sync"];
 // What a stopped chain means, and what Shep does next. The job stays open, and nothing in it
 // is a command for the person: Shep and the desk do the rest.
 const LAND_STOPS: Record<string, string> = {
@@ -293,6 +295,14 @@ const LAND_NEXT: Record<string, string> = {
   "push-failed": "Find out why from the log, then ask a new land card once the push can work",
   unknown: "Read the log and the ledger's last step to see how far it got before you report",
 };
+// A stopped trail card's: its commit may be on the pushed branch, which the next card builds on.
+const TRAIL_STOPS: Record<string, string> = {
+  "ci-failed": "stopped before landing: a blocking gate of its trail failed",
+  "ci-timeout": "stopped before landing: its trail's blocking gates gave no result at its commit within two hours",
+  behind: "stopped before landing: its change conflicts with the trunk, or the trunk moved",
+};
+const TRAIL_NEXT =
+  "The next card works on the pushed branch: have the desk add its fix on top, or merge the trunk's new tip into the branch (never a rebase), and run /validate, then ask a new land card";
 
 // A land card's chain, from the land worker's fields only. A landed result may carry what
 // did not hold after the trunk push (close, cleanup, sync): Shep handles those itself.
@@ -301,9 +311,17 @@ function landLine(ev: any): string | null {
   const eventId = one(ev.event_id);
   const word = (v: unknown) => (typeof v === "string" && /^[\w./@:-]{1,200}$/.test(v) ? v : null);
   const [repo, issue, branch, trunk] = [ev.repo, ev.issue, ev.branch, ev.trunk].map(word);
+  const trail = issue?.startsWith("trail:") ?? false;
+  const change = typeof ev.change === "string" && /^[\w.-]+\/[1-9]\d*$/.test(ev.change) ? ev.change : null;
   const commit = typeof ev.commit === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(ev.commit) ? ev.commit : null;
   const said =
-    ev.outcome === "landed" ? "landed" : Object.hasOwn(LAND_STOPS, ev.outcome) ? LAND_STOPS[ev.outcome] : null;
+    ev.outcome === "landed"
+      ? "landed"
+      : trail && Object.hasOwn(TRAIL_STOPS, ev.outcome)
+        ? TRAIL_STOPS[ev.outcome]
+        : Object.hasOwn(LAND_STOPS, ev.outcome)
+          ? LAND_STOPS[ev.outcome]
+          : null;
   if (
     !token ||
     !/^Q[1-9]\d*@[1-9]\d*$/.test(token) ||
@@ -314,7 +332,8 @@ function landLine(ev: any): string | null {
     !trunk ||
     !said ||
     (ev.outcome === "landed" && !commit) ||
-    (ev.step !== null && !LAND_STEPS.includes(ev.step)) ||
+    (ev.step !== null && !(trail ? TRAIL_LAND_STEPS : LAND_STEPS).includes(ev.step)) ||
+    (trail && ev.outcome === "landed" && !change) ||
     !Array.isArray(ev.warnings) ||
     !ev.warnings.every((w: unknown) => one(w))
   )
@@ -328,12 +347,20 @@ function landLine(ev: any): string | null {
     const left = ev.warnings.length
       ? ` Not done after it landed: ${ev.warnings.map(one).join("; ")}. Handle that yourself or with the desk; never hand the person a command.`
       : "";
-    return `- ${issue} landed on ${trunk} as ${commit!.slice(0, 12)} in ${repo} from the person's pick on ${token} (branch ${branch}).${trusted}${left} Tell the person in one line${log}. [event ${eventId}]`;
+    const how = trail ? `landed: merged ${change} into ${trunk}, with` : `landed on ${trunk} as`;
+    return `- ${issue} ${how} ${commit!.slice(0, 12)} in ${repo} from the person's pick on ${token} (branch ${branch}).${trusted}${left} Tell the person in one line${log}. [event ${eventId}]`;
   }
   const why = one(ev.why) ? ` (${one(ev.why)})` : "";
   const at = ev.step ? ` at its ${ev.step} step` : "";
   const made = commit ? `, after it made ${commit.slice(0, 12)}` : "";
-  return `- ${issue}'s land card ${token} (branch ${branch} in ${repo}) ${said}${at}${made}${why}. The job stays open. ${LAND_NEXT[ev.outcome]}; never hand the person a command. Tell the person in one line${log}. [event ${eventId}]`;
+  const next =
+    trail && commit && ["ci-failed", "ci-timeout", "behind"].includes(ev.outcome) ? TRAIL_NEXT : LAND_NEXT[ev.outcome];
+  // An unknown end at a trail's merge step: job merge may have merged it, and closed the trail.
+  const open =
+    trail && ev.outcome === "unknown" && ev.step === "merge"
+      ? `The merge may have run: check ${issue} and ${trunk} on the remote before anything else`
+      : `The job stays open. ${next}`;
+  return `- ${issue}'s land card ${token} (branch ${branch} in ${repo}) ${said}${at}${made}${why}. ${open}; never hand the person a command. Tell the person in one line${log}. [event ${eventId}]`;
 }
 
 // A ready event's delete of its own CI ref, bercail-land/<its branch>/<its head>, written

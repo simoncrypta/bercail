@@ -730,6 +730,46 @@ test("a land event is Shep's line from its fields alone, never a command for the
     expect(eventLine(bad), JSON.stringify(bad)).toBeNull();
 });
 
+test("a trail card's land event says which change merged, and sends a stopped one back to the pushed branch", () => {
+  const sha = "76d6a4f91b2f77e82054244a440aed4280fc9f0b";
+  const ev = {
+    source: "bercail",
+    schema: "bercail.land/v2",
+    kind: "land",
+    sink: "shep",
+    event_id: "land:Q12@1",
+    question: "Q12@1",
+    repo: "lesentiel",
+    issue: "trail:44",
+    branch: "pay",
+    trunk: "main",
+    change: "lesentiel/41",
+    commit: sha,
+    outcome: "landed",
+    step: "sync",
+    why: null,
+    warnings: [],
+    log: "/state/bercail/land/Q12-1.log",
+  };
+  expect(eventLine(ev)).toBe(
+    "- trail:44 landed: merged lesentiel/41 into main, with 76d6a4f91b2f in lesentiel from the person's pick on Q12@1 (branch pay). Tell the person in one line; its log is /state/bercail/land/Q12-1.log. [event land:Q12@1]",
+  );
+  expect(eventLine({ ...ev, outcome: "ci-failed", step: "gates", why: "rwx failed on lesentiel/41" })).toBe(
+    "- trail:44's land card Q12@1 (branch pay in lesentiel) stopped before landing: a blocking gate of its trail failed at its gates step, after it made 76d6a4f91b2f (rwx failed on lesentiel/41). The job stays open. The next card works on the pushed branch: have the desk add its fix on top, or merge the trunk's new tip into the branch (never a rebase), and run /validate, then ask a new land card; never hand the person a command. Tell the person in one line; its log is /state/bercail/land/Q12-1.log. [event land:Q12@1]",
+  );
+  // An unknown end at its merge step: the merge may have run.
+  expect(eventLine({ ...ev, outcome: "unknown", step: "merge", why: "bercail job merge exited 1" })).toBe(
+    "- trail:44's land card Q12@1 (branch pay in lesentiel) stopped in a state the chain cannot vouch for: part of its last step may have happened, and nothing is retried at its merge step, after it made 76d6a4f91b2f (bercail job merge exited 1). The merge may have run: check trail:44 and main on the remote before anything else; never hand the person a command. Tell the person in one line; its log is /state/bercail/land/Q12-1.log. [event land:Q12@1]",
+  );
+  expect(eventLine({ ...ev, outcome: "unknown", step: "gates", why: "x" })).toContain("The job stays open.");
+  for (const bad of [
+    { ...ev, change: null },
+    { ...ev, step: "trunk" },
+    { ...ev, issue: "app-1", step: "merge" },
+  ])
+    expect(eventLine(bad), JSON.stringify(bad)).toBeNull();
+});
+
 test("a guard event is Shep's line from its fields alone, and a malformed one is dropped", () => {
   const ev = {
     source: "bercail",

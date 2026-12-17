@@ -422,6 +422,18 @@ not a boundary the code enforces.
 
 ### 10. Trail repos, right after v1
 
+Built in bercail-7y9n, in the compiled bercail (`src/landCard.ts`), as
+[shep.md](../shep.md#a-trail-repos-land-card) describes it. Where it differs
+from the text below: a commit already on the branch counts only when an
+earlier land card made it, not on a review card's LGTM, so #44's shape lands
+through today's flow; the link takes no idempotency key, since the guard reads
+one only in `shep_may_run`'s retry shape and the chain never replays, so a link
+it cannot read back is `unknown`; the gate set of a change not linked yet is
+the first Entire shows at the commit, never pinned again, and at least one CI
+gate must pass there, not only be disabled; a change to the policy file is
+refused; there is no close step; and after the merge the trunk must be the
+commit, or a merge of the pinned trunk and it with its tree.
+
 Step 8 lands a trail repo, such as lesentiel, from one land card too. The
 profile is backend `entire`, with a trusted policy whose `push` lets a branch
 push through (`branch` or `main`) and `integrate = "pr"`, where the trail is

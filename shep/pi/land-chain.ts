@@ -73,6 +73,12 @@ export function startLand(state: string, token: string): { started: boolean; rea
 // The repo's name, from its git dir: the folder the main checkout is in.
 const repoName = (repo: string) => basename(repo.replace(/\/\.git$/, ""));
 
+// A trail card's change: the one it pinned, else the one its link step named.
+const changeOf = (q: Question) =>
+  q.land?.trail?.change ??
+  q.landing!.steps.findLast((s) => s.step === "link" && /^[\w.-]+\/[1-9]\d*$/.test(s.detail ?? ""))?.detail ??
+  null;
+
 // A result's one land event, from the ledger's record and its fields alone.
 export function landEvent(q: Question) {
   const r = q.landing!.result!;
@@ -89,6 +95,7 @@ export function landEvent(q: Question) {
     issue: q.target.issue,
     branch: q.target.branch!.replace(/^refs\/heads\//, ""),
     trunk: q.target.baseRef,
+    change: changeOf(q),
     commit: r.commit,
     outcome: r.outcome,
     step: r.step,

@@ -208,3 +208,95 @@ policy_change() {
   git -C "$WT" cat-file blob :.bercail/policy.toml | sha256sum | cut -d' ' -f1
 }
 trusted_hash() { jq -r --arg m "$MAIN" '.[$m].sha256' "$XDG_STATE_HOME/bercail/policy-trust.json"; }
+
+# A trail repo beside land_setup's: the same origin with the backend set to entire
+# in config.toml, a trusted policy that pushes branches and integrates by pr, and
+# a desk on branch pay for trail:7, its job record naming the desk, with a
+# described staged change on the trunk's tip. WT is that desk's worktree; the
+# stand-in entire keeps the trail in $STATE/entire.json.
+trail_setup() {
+  mkdir -p "$XDG_CONFIG_HOME/bercail"
+  printf '[git]\n"%s" = "entire"\n' "$MAIN" >"$XDG_CONFIG_HOME/bercail/config.toml"
+  printf 'push = "branch"\nintegrate = "pr"\n' >"$MAIN/.bercail/policy.toml"
+  git -C "$MAIN" commit -qam 'policy: trails'
+  git -C "$MAIN" push -q origin master
+  "$BERCAIL" policy trust "$MAIN" >/dev/null
+  WT="$(cd "$HOME/Work" && pwd -P)/app.pay"
+  desk "$WT" pay trail:7 t7 sp7
+  local jobs
+  jobs="$XDG_STATE_HOME/bercail/jobs/app-$(printf '%s' "$MAIN" | sha256sum | cut -c1-12)"
+  mkdir -p "$jobs"
+  printf '{"branch":"pay","owner":{"desk":"t7"}}\n' >"$jobs/7.json"
+  jq -n '{id: "01TRAIL7", number: 7, url: "https://entire.io/gh/o/-/trails/7", title: "Pay", status: "open",
+    phase: "active", body: "", repoIds: ["R1"], project: {reference: {forge: "gh", project: "o"}}, changes: []}' \
+    >"$STATE/entire.json"
+  jq -n '[{gate_key: "rwx", gate_type: "plugin", gate_definition_id: "gd-rwx", blocking: true, status: "passed"},
+    {gate_key: "up_to_date", gate_type: "up_to_date", gate_definition_id: null, blocking: false, status: "passed"}]' \
+    >"$STATE/gates.json"
+  entire_stand_in
+  printf 'pay\n' >"$WT/pay.txt"
+  git -C "$WT" add pay.txt
+  described "$WT" "pay: add it"
+}
+
+# entire: the trail in $STATE/entire.json, each command logged to $LOG. show
+# fills in an open change's mergeability: its head is its branch on origin, the
+# gates are $STATE/gates.json evaluated there, clean and mergeable; then it runs
+# $STATE/on-show and applies the jq filter in $STATE/show.jq, if any. merge runs
+# $STATE/on-merge, then moves origin's trunk to the branch: a fast-forward, or a
+# merge commit, always with $STATE/merge-commit, and with the trunk's own tree when
+# that file says base-tree.
+entire_stand_in() {
+  cat >"$FAKE/entire" <<'SH'
+#!/usr/bin/env bash
+printf 'entire %s\n' "$*" >>"$LOG"
+st="$STATE/entire.json"
+origin="$(cat "$STATE/origin")"
+tip() { git --git-dir="$origin" rev-parse --verify --quiet "refs/heads/$1" || true; }
+show() {
+  [[ ! -x "$STATE/on-show" ]] || "$STATE/on-show"
+  local heads='{}' b
+  for b in $(jq -r '.changes[].branch' "$st"); do
+    heads="$(jq -c --arg b "$b" --arg h "$(tip "$b")" '. + {($b): $h}' <<<"$heads")"
+  done
+  jq --argjson heads "$heads" --slurpfile gates "$STATE/gates.json" --arg current "${1:-}" '
+    .changes |= map(. as $c | if .status == "open" then .mergeability = {head_sha: $heads[$c.branch],
+      conflict_status: "clean", mergeable: true, gates: [$gates[0][] | .evaluated_at_sha = $heads[$c.branch]]}
+      else . end | if "\(.repository)/\(.number)" == $current then .current = true else . end)' "$st" \
+    | jq "$(cat "$STATE/show.jq" 2>/dev/null || echo .)"
+}
+case "$1 $2" in
+  "repo view") printf '{"id":"R1","repoId":"R1"}\n' ;;
+  "trail show")
+    if [[ "$3" == */* ]]; then show "$3"; else [[ "$3" == 7 ]] || exit 1; show; fi ;;
+  "trail stack") printf '{"stack":null}\n' ;;
+  "trail link")
+    while [[ $# -gt 0 ]]; do case "$1" in --branch) b="$2" ;; --base) base="$2" ;; esac; shift; done
+    jq --arg b "$b" --arg base "$base" '.changes += [{repository: "app", repositoryId: "R1",
+      number: (([.changes[].number] | max // 0) + 1), branch: $b, base: $base, status: "open",
+      url: "https://entire.io/gh/o/app/trails/x", autoMerge: {enabled: false}, mergeability: null}]' "$st" >"$st.tmp" \
+      && mv "$st.tmp" "$st"
+    printf '{}\n' ;;
+  "trail merge")
+    [[ ! -x "$STATE/on-merge" ]] || "$STATE/on-merge"
+    n="${3#*/}"
+    b="$(jq -r --argjson n "$n" '.changes[] | select(.number == $n) | .branch' "$st")"
+    head="$(tip "$b")" trunk="$(tip master)" mode="$(cat "$STATE/merge-commit" 2>/dev/null || true)"
+    if [[ -z "$mode" ]] && git --git-dir="$origin" merge-base --is-ancestor "$trunk" "$head"; then
+      git --git-dir="$origin" update-ref refs/heads/master "$head"
+    else
+      tree="$(git --git-dir="$origin" merge-tree --write-tree "$trunk" "$head")" || exit 1
+      [[ "$mode" != base-tree ]] || tree="$(git --git-dir="$origin" rev-parse "$trunk^{tree}")"
+      git --git-dir="$origin" update-ref refs/heads/master \
+        "$(git --git-dir="$origin" commit-tree -p "$trunk" -p "$head" -m "Merge $3" "$tree")"
+    fi
+    jq --argjson n "$n" '.changes |= map(if .number == $n then .status = "merged" else . end)
+      | if [.changes[] | select(.status == "open")] == [] then .phase = "complete" else . end' "$st" >"$st.tmp" \
+      && mv "$st.tmp" "$st"
+    echo "merged $3" ;;
+  *) exit 2 ;;
+esac
+SH
+  chmod +x "$FAKE/entire"
+  printf '%s\n' "$ORIGIN" >"$STATE/origin"
+}

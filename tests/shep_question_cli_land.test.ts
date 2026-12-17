@@ -243,8 +243,10 @@ describe("a land card", () => {
         bercail: join(dir, "bin/bercail-1"),
         review: { required: false, highStakes: [] },
         reviewer: null,
+        profile: "direct",
       },
     });
+    expect(JSON.parse(created.stdout).land.trail).toBeUndefined();
     // Its CI branch is its own, named from the request; the brief is each effect with its target.
     const card = JSON.parse(created.stdout);
     expect(card.land.ciRef).toMatch(/^refs\/heads\/bercail-land\/login\/[0-9a-f]{12}$/);

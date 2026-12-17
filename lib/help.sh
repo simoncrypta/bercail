@@ -145,7 +145,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 direct, a desk's merge of the trunk's tip lands as one commit on that tip.
                 land ask WORKTREE puts up one land card where the repo's trusted policy says
                 push = "main", integrate = "direct" and names required_ci: the person's pick
-                commits, pushes, waits for CI, lands, cleans up, syncs main and closes the job
+                commits, pushes, waits for CI, lands, cleans up, syncs main and closes the job;
+                or, on git backend entire with integrate = "pr", for a trail:<n> job: commits,
+                pushes the desk's branch, links it, waits for the trail's gates and merges it
   guard         The guard's worker for an ask it handed from Shep's session to a Decisions card:
                 ask ID (only the guard starts it) | check (a guard card's live check, JSON stdin)
                 | decide (its decision on a command as Shep, JSON stdin; the land worker's veto)

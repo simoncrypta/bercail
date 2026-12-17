@@ -21,12 +21,18 @@ import {
   shipped,
 } from "./questions.ts";
 import {
+  blockingGates,
+  branchCommits,
   captureTarget,
   checkLand,
   checkQuestion,
+  commitIs,
+  isAncestor,
   landFacts,
   mergeReversible,
+  mergeReview,
   policyChange,
+  policyTouched,
   pushedPolicy,
   repoOf,
   withTarget,
@@ -237,7 +243,7 @@ async function main() {
         throw new Error("land-create fields must be requestId, prompt, origin, worktree and issue");
       let read: QuestionSpec | Error;
       try {
-        read = landSpec(input);
+        read = landSpec(input, store.snapshot().questions);
       } catch (error) {
         read = error as Error;
       }
@@ -348,11 +354,12 @@ const landing = (q: Question) => shipped(q) && !q.landing?.result;
 // not check out. Its CI branch is named from the request, so a replay names the same one.
 // The brief is each effect the pick allows, with its target, written from those facts. The
 // store checks every fact is there.
-function landSpec(input: Record<string, any>): QuestionSpec {
-  const { target, land: read, warnings, policy } = landFacts(input.worktree, input.issue);
+function landSpec(input: Record<string, any>, questions: Question[]): QuestionSpec {
+  const { target, land: read, warnings, policy, trail } = landFacts(input.worktree, input.issue);
   if (warnings.length) throw new Error(`a land card binds to its desk: ${warnings.join("; ")}`);
   // The profile one pick lands, read from the policy this card pins, whose hash its checks compare.
   const p = policy.policy;
+  if (trail) return trailSpec(input, questions, target, read, policy, trail);
   if (!policy.trusted || p.push !== "main" || p.integrate !== "direct" || !p.required_ci?.length)
     throw new Error(
       'a land card lands only where the trusted policy says push = "main", integrate = "direct" and names required_ci',
@@ -372,11 +379,137 @@ function landSpec(input: Record<string, any>): QuestionSpec {
   };
 }
 
+// A trail card's spec, where the trusted policy lands a trail: one commit on HEAD, or the
+// commit that finishes a merge of the trunk's tip, pushed to the desk's branch, which must
+// hold only commits earlier land cards made for it.
+function trailSpec(
+  input: Record<string, any>,
+  questions: Question[],
+  target: QuestionSpec["target"],
+  read: QuestionLand,
+  policy: { trusted?: boolean; policy: Record<string, any> },
+  trail: NonNullable<ReturnType<typeof landFacts>["trail"]>,
+): QuestionSpec {
+  const p = policy.policy;
+  if (!policy.trusted || p.integrate !== "pr" || !["branch", "main"].includes(p.push))
+    throw new Error(
+      'a land card lands a trail only where the trusted policy says integrate = "pr" and push = "branch" or "main"',
+    );
+  const { worktree, head, stagedTree, baseRef: trunk, mergeHead } = target as { [K in keyof typeof target]-?: string };
+  const branch = (target.branch ?? "").replace(/^refs\/heads\//, "");
+  const id = read.trail!.id;
+  const base = target.base ?? "";
+  if (!base) throw new Error(`could not read ${trunk} on ${read.url}`);
+  if (trail.status !== "open") throw new Error(`${id} is ${trail.status}: a land card lands an open trail's change`);
+  const c = trail.found;
+  const change = read.trail!.change;
+  if (c && c.status !== "open")
+    throw new Error(`${change}, ${branch}'s change on ${id}, is already ${c.status}: hand the desk a new branch`);
+  if (c && c.base !== trunk)
+    throw new Error(
+      `${change} is stacked on ${c.base}, not ${trunk}: the trail it sits on lands first, from its own card`,
+    );
+  if (c && c.autoMerge?.enabled === true)
+    throw new Error(`${change} has auto-merge on, so Entire could merge it on its own: switch auto-merge off for it`);
+  if (c && !c.mergeability) throw new Error(`Entire shows no gates for ${change} yet: ask again once it does`);
+  if (c && !blockingGates(c.mergeability).some((g) => g.type === "plugin" || g.type === "checks"))
+    throw new Error(`${change} has no blocking CI gate, a plugin or checks gate, so nothing would check its head`);
+  // The shapes: one commit on HEAD, which holds the trunk's tip, the branch on origin at HEAD
+  // (or absent while HEAD is that tip); or the commit that finishes merging that tip in.
+  const remote = trail.remoteBranch;
+  const pushed = `${branch} on origin is ${remote.slice(0, 12) || "missing"}`;
+  if (mergeHead) {
+    if (mergeHead !== base)
+      throw new Error(`${worktree} is merging something other than ${trunk} on origin (${base.slice(0, 12)})`);
+    if (remote !== head)
+      throw new Error(`${pushed}, not HEAD ${head.slice(0, 12)}: a merge goes onto the pushed branch`);
+  } else {
+    if (!isAncestor(worktree, base, head))
+      throw new Error(
+        `HEAD in ${worktree} does not hold ${trunk} on origin (${base.slice(0, 12)}): the desk merges ${trunk}'s tip into its branch, never a rebase, stages the result and runs /validate again`,
+      );
+    if (remote !== (head === base ? "" : head))
+      throw new Error(`${pushed}, not ${head === base ? "absent" : `HEAD ${head.slice(0, 12)}`}`);
+  }
+  const commits = branchCommits(worktree, base, head);
+  for (const sha of commits) {
+    const made = questions.find(
+      (q) =>
+        q.kind === "land" &&
+        shipped(q) &&
+        q.landing?.result?.commit === sha &&
+        q.target.repo === target.repo &&
+        q.target.issue === target.issue &&
+        q.target.branch === target.branch,
+    );
+    const parents = made ? [made.target.head!, ...(made.target.mergeHead ? [made.target.mergeHead] : [])] : [];
+    if (!made || !commitIs(worktree, sha, made.target.stagedTree!, parents, made.land!.description.message))
+      throw new Error(
+        `${sha.slice(0, 12)} on ${branch} is no commit an earlier land card made for it: land the branch as before, with bercail land`,
+      );
+  }
+  if (policyTouched(worktree, base, stagedTree))
+    throw new Error("it changes .bercail/policy.toml: land it through today's flow, whose guard card trusts the file");
+  const review = mergeHead ? mergeReview(worktree, head, mergeHead, stagedTree) : null;
+  if (typeof review === "string") throw new Error(review);
+  const land = { ...read, ciRef: null, policyTrust: null };
+  return {
+    kind: "land",
+    prompt: input.prompt,
+    options: land.review.required ? LGTM_LAND_CHOICES : LAND_CHOICES,
+    brief: trailBrief(target, land, commits, review),
+    origin: input.origin,
+    target,
+    land,
+  };
+}
+
+// A trail card's effects, with each target; the commits already on the branch; and on a
+// merge, the part a person wrote.
+function trailBrief(
+  t: QuestionSpec["target"],
+  l: QuestionLand,
+  commits: string[],
+  review: { diff: string; lines: number; conflicted: boolean } | null,
+): string {
+  const short = (sha: string | null | undefined) => (sha ?? "?").slice(0, 12);
+  const branch = (t.branch ?? "").replace(/^refs\/heads\//, "");
+  const { id, url, change } = l.trail!;
+  const lines = [
+    t.mergeHead
+      ? `Commit tree ${short(t.stagedTree)} on ${branch} as the merge of ${short(t.head)} and ${t.baseRef}'s tip ${short(t.mergeHead)}.`
+      : `Commit tree ${short(t.stagedTree)} on ${branch} (parent ${short(t.head)}; ${t.baseRef} on ${l.url} is ${short(t.base)}).`,
+    `Push it to ${l.url} as ${branch}, with no force.`,
+    change
+      ? `It is already ${id}'s change ${change} (${url}).`
+      : `Link ${branch} to ${id} (${url}) as a change into ${t.baseRef}, with auto-merge off.`,
+    change
+      ? `Wait up to two hours for its blocking gates (${l.trail!.gates!.map((g) => g.key).join(", ")}) to pass on that commit.`
+      : "Wait up to two hours for its blocking gates, the set Entire gives once it is linked, to pass on that commit.",
+    `Merge it with bercail job merge ${id}; once no change is open, ${id} reads complete.`,
+    `Clean up the desk ${t.desk} and its worktree ${t.worktree}.`,
+    `Fast-forward the main checkout to ${t.baseRef} once it holds the commit.`,
+  ];
+  if (l.review.required)
+    lines.push(
+      `It touches high-stakes paths (${l.review.highStakes.join(", ")}): the commit names ${l.reviewer} as Reviewed-by, as a record of this pick.`,
+    );
+  lines.push("If anything it was pinned to changes, it stops there and the job stays open.");
+  const parts = [lines.join(" ")];
+  if (commits.length)
+    parts.push(`Already on ${branch}, each from an earlier land card: ${commits.map(short).join(", ")}.`);
+  if (review)
+    parts.push(
+      `What the desk wrote in the merge, ${review.lines} lines against git's own merge of HEAD and ${t.baseRef}${review.conflicted ? " (its conflict markers included)" : ""}:\n${review.diff}`,
+    );
+  return parts.join("\n\n");
+}
+
 // What a pick on the card allows, effect by effect, with each target, and the policy diff
 // it trusts.
 function landBrief(t: QuestionSpec["target"], l: QuestionLand, policyDiff: string | null): string {
   const short = (sha: string | null) => (sha ?? "?").slice(0, 12);
-  const ci = l.ciRef.replace(/^refs\/heads\//, "");
+  const ci = l.ciRef!.replace(/^refs\/heads\//, "");
   const lines = [
     `Commit tree ${short(t.stagedTree)} on ${(t.branch ?? "").replace(/^refs\/heads\//, "")} (parent ${short(t.head)}, ${t.baseRef} on ${l.url}).`,
     `Push it to ${l.url} as the new branch ${ci}.`,

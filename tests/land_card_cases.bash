@@ -104,6 +104,7 @@ log_steps() {
 # one pick lands it: one commit on the trunk, the job closed, the desk and worktree gone, main synced, one event
 lc_one_pick() {
   local base token out sha ci_ref
+  entire_stand_in
   base="$(trunk)"
   echo "7 completed success" >"$STATE/ci"
   echo "9 completed failure" >>"$STATE/ci"
@@ -151,6 +152,8 @@ lc_one_pick() {
     || fail "event: $(events)"
   [[ -s "$XDG_STATE_HOME/bercail/land/Q1-1.log" ]] || fail "no log"
   [[ "$(stat -c %a "$XDG_STATE_HOME/bercail/land/Q1-1.log")" == 600 ]] || fail "the log is not private"
+  # None of a trail card's effects.
+  ! grep -q '^entire ' "$LOG" || fail "entire ran: $(grep '^entire ' "$LOG")"
 }
 
 # required CI that GitHub's filtered search misses lands, read from the latest runs on its CI branch's commit
@@ -1369,4 +1372,451 @@ SH
   [[ "$rc" == 130 && "$out" == "$token is up on the Decisions panel: Ship it or Not yet. No LGTM needed. Its pick runs the rest, and the result comes to you as one land event." ]] \
     || fail "exited $rc: $out"
   [[ "$(card "$token" | jq -r .status)" == pending ]] || fail "card: $(card "$token")"
+}
+
+# The trail cases (step 8, compiled only): tests/land_card.bash's trail_setup, a
+# desk on pay for trail:7 in a repo whose backend is entire.
+
+# The trail as the stand-in entire keeps it.
+trail_json() { jq -c "${1:-.}" "$STATE/entire.json"; }
+# The argv entire and the ledger's job merge got.
+entire_calls() { grep "^entire $1" "$LOG" || true; }
+
+# landed, plain: one commit on the trunk's tip, the branch pushed and linked with
+# auto-merge off, gates read at that commit, job merge run once, the desk gone,
+# main fast-forwarded, no bd close, one event naming the change
+lc_trail_plain() {
+  local base token out sha
+  trail_setup
+  base="$(trunk)"
+  out="$("$BERCAIL" land ask "$WT")" || fail "ask: $out"
+  token="$(grep -o '^Q[0-9]*@[0-9]*' <<<"$out")"
+  card "$token" | jq -e '.land.profile == "trail" and .land.ciRef == null and .land.requiredCi == []
+    and .land.trail == {id: "trail:7", trailId: "01TRAIL7", url: "https://entire.io/gh/o/-/trails/7", change: null, gates: null}' \
+    >/dev/null || fail "card: $(card "$token" | jq -c .land)"
+  [[ "$(card "$token" | jq -r .brief)" == *"Link pay to trail:7 (https://entire.io/gh/o/-/trails/7) as a change into master, with auto-merge off."* ]] \
+    || fail "brief: $(card "$token" | jq -r .brief)"
+  pick "$token" >/dev/null
+  out="$(run_worker 2>&1)" || fail "worker: $out"
+  [[ "$out" == "$token: landed" ]] || fail "worker said: $out $(cat "$XDG_STATE_HOME/bercail/land/Q1-1.log")"
+  sha="$(card "$token" | jq -r .landing.result.commit)"
+  [[ "$(git --git-dir="$ORIGIN" rev-list --parents -n 1 "$sha")" == "$sha $base" ]] || fail "not one commit on $base"
+  [[ "$(git --git-dir="$ORIGIN" rev-parse "$sha^{tree}")" == "$(card "$token" | jq -r .target.stagedTree)" ]] || fail "tree"
+  [[ "$(ref refs/heads/pay)" == "$sha" && "$(trunk)" == "$sha" ]] || fail "branch $(ref refs/heads/pay), trunk $(trunk)"
+  [[ "$(entire_calls 'trail link')" == "entire trail link 7 --no-auto-merge --branch pay --base master --json" ]] \
+    || fail "link: $(entire_calls 'trail link')"
+  [[ "$(entire_calls 'trail merge')" == "entire trail merge app/1" ]] || fail "merge: $(entire_calls 'trail merge')"
+  trail_json '.phase == "complete" and .changes[0].status == "merged"' | grep -qx true || fail "trail: $(trail_json)"
+  ! grep -q '^bd close' "$LOG" || fail "bd close ran"
+  [[ ! -e "$WT" ]] || fail "the worktree stays"
+  [[ "$(git -C "$MAIN" rev-parse HEAD)" == "$sha" ]] || fail "main is not fast-forwarded"
+  card "$token" | jq -e '.landing.result | .outcome == "landed" and .step == "sync" and .warnings == []' >/dev/null \
+    || fail "result: $(card "$token" | jq -c .landing)"
+  card "$token" | jq -e '[.landing.steps[].step] | unique == (["check", "commit", "push", "link", "gates", "merge", "cleanup", "sync"] | unique)' \
+    >/dev/null || fail "steps: $(card "$token" | jq -c '[.landing.steps[] | [.step, .detail]]')"
+  events | jq -e --arg sha "$sha" '.issue == "trail:7" and .change == "app/1" and .outcome == "landed" and .commit == $sha' \
+    >/dev/null || fail "event: $(events)"
+  [[ "$(events | jq -s length)" == 1 ]] || fail "events: $(events)"
+  # None of a direct card's effects: no CI branch, no gh, no trunk push of its own.
+  [[ -z "$(git --git-dir="$ORIGIN" for-each-ref refs/heads/bercail-land)" ]] && ! grep -q '^gh ' "$LOG" \
+    || fail "a direct card's effect ran: $(grep '^gh ' "$LOG")"
+}
+
+# A commit on origin's BRANCH (master by default) on top of its tip, with FILE changed.
+remote_commit() {
+  local branch="${1:-master}" file="${2:-moved.txt}" tip blob tree
+  tip="$(git --git-dir="$ORIGIN" rev-parse "refs/heads/$branch")"
+  blob="$(printf '%s\n' "$branch moved" | git --git-dir="$ORIGIN" hash-object -w --stdin)"
+  tree="$( (git --git-dir="$ORIGIN" ls-tree "$tip" | grep -v "	$file$"; printf '100644 blob %s\t%s\n' "$blob" "$file") \
+    | git --git-dir="$ORIGIN" mktree)"
+  git --git-dir="$ORIGIN" update-ref "refs/heads/$branch" "$(git --git-dir="$ORIGIN" commit-tree -p "$tip" -m moved "$tree")"
+}
+
+# The chain of a picked card ends: the worker's line.
+trail_run() {
+  local token
+  token="$(ask)" || fail "ask: $("$BERCAIL" land ask "$WT" 2>&1)"
+  pick "$token" | jq -e .accepted >/dev/null || fail "pick"
+  run_worker 2>&1 || fail "worker"
+}
+
+# An open change of this repo on pay already linked into BASE (master), auto-merge off.
+linked() {
+  jq --arg base "${1:-master}" '.changes += [{repository: "app", repositoryId: "R1", number: 1, branch: "pay",
+    base: $base, status: "open", url: "https://entire.io/gh/o/app/trails/1", autoMerge: {enabled: false}}]' \
+    "$STATE/entire.json" >"$STATE/entire.tmp" && mv "$STATE/entire.tmp" "$STATE/entire.json"
+}
+
+# A chain that stops at its gates with OUTCOME and a why that matches WHY: nothing
+# merged, the trunk where SETUP left it, the commit pushed to pay.
+trail_gate_stop() {
+  local outcome="$1" want="Q1@1: $1 ($2)" out sha
+  out="$(trail_run)"
+  # WHY is a glob.
+  # shellcheck disable=SC2053
+  [[ "$out" == $want ]] || fail "worker said: $out"
+  [[ -z "$(entire_calls 'trail merge')" ]] || fail "job merge ran: $(entire_calls 'trail merge')"
+  sha="$(card Q1@1 | jq -r .landing.result.commit)"
+  [[ "$(ref refs/heads/pay)" == "$sha" || "$outcome" == changed ]] || fail "pay is $(ref refs/heads/pay), not $sha"
+  ! git --git-dir="$ORIGIN" merge-base --is-ancestor "$sha" master || fail "the trunk holds $sha"
+  events | jq -e --arg o "$outcome" '.outcome == $o and .issue == "trail:7"' >/dev/null || fail "event: $(events)"
+}
+
+# ci-failed for a failed blocking gate
+lc_trail_gate_failed() {
+  trail_setup
+  jq '.[0].status = "failed"' "$STATE/gates.json" >"$STATE/g.tmp" && mv "$STATE/g.tmp" "$STATE/gates.json"
+  trail_gate_stop ci-failed "rwx failed on app/1"
+  card Q1@1 | jq -e '.landing.result.step == "gates"' >/dev/null || fail "$(card Q1@1 | jq -c .landing.result)"
+}
+
+# behind for a conflict with the trunk
+lc_trail_gate_conflict() {
+  trail_setup
+  printf '.changes |= map(if .mergeability then .mergeability.conflict_status = "conflict" else . end)\n' >"$STATE/show.jq"
+  trail_gate_stop behind "app/1 conflicts with master (conflict)"
+}
+
+# behind for a trunk that moves during the gates
+lc_trail_gate_trunk_moves() {
+  trail_setup
+  printf '#!/bin/sh\n[ -e "%s/armed" ] && [ ! -e "%s/fired" ] || exit 0\n: >"%s/fired"\n. "%s/moves"\n' \
+    "$STATE" "$STATE" "$STATE" "$STATE" >"$STATE/on-show"
+  printf 'ORIGIN=%q\n%s\nremote_commit master\n' "$ORIGIN" "$(declare -f remote_commit)" >"$STATE/moves"
+  chmod +x "$STATE/on-show"
+  ledger_node <<SH
+[ "\$2" != land-step ] || [ "\$4" != link ] || : >"$STATE/armed"
+SH
+  trail_gate_stop behind "master is now * on the remote, not *"
+}
+
+# changed for another head on the branch
+lc_trail_gate_other_head() {
+  trail_setup
+  printf '#!/bin/sh\n[ -e "%s/armed" ] && [ ! -e "%s/fired" ] || exit 0\n: >"%s/fired"\n. "%s/moves"\n' \
+    "$STATE" "$STATE" "$STATE" "$STATE" >"$STATE/on-show"
+  printf 'ORIGIN=%q\n%s\nremote_commit pay other.txt\n' "$ORIGIN" "$(declare -f remote_commit)" >"$STATE/moves"
+  chmod +x "$STATE/on-show"
+  ledger_node <<SH
+[ "\$2" != land-step ] || [ "\$4" != link ] || : >"$STATE/armed"
+SH
+  trail_gate_stop changed "pay is now * on the remote, not *"
+}
+
+# changed for another gate set than the card pinned
+lc_trail_gate_other_set() {
+  trail_setup
+  linked
+  # Until the pick, Entire shows rwx alone as blocking; then approvals too.
+  printf '.changes |= map(if .mergeability and .status == "open" then .mergeability.gates += [{gate_key: "approvals",
+    gate_type: "approvals", gate_definition_id: null, blocking: true, status: "passed"}] else . end)\n' >"$STATE/show.jq.on"
+  printf '#!/bin/sh\n[ ! -e "%s/armed" ] || cp "%s/show.jq.on" "%s/show.jq"\n' "$STATE" "$STATE" "$STATE" >"$STATE/on-show"
+  chmod +x "$STATE/on-show"
+  ledger_node <<SH
+[ "\$2" != land-claim ] || : >"$STATE/armed"
+SH
+  trail_gate_stop changed "app/1's blocking gates are now approvals, rwx"
+  card Q1@1 | jq -e '.land.trail.gates == [{key: "rwx", type: "plugin", definition: "gd-rwx"}]' >/dev/null \
+    || fail "pinned: $(card Q1@1 | jq -c .land.trail)"
+}
+
+# ci-timeout for a gate with no evaluation, naming it
+lc_trail_gate_pending() {
+  trail_setup
+  jq '.[0].status = "pending"' "$STATE/gates.json" >"$STATE/g.tmp" && mv "$STATE/g.tmp" "$STATE/gates.json"
+  trail_gate_stop ci-timeout "rwx is pending, not passed at *"
+}
+
+# ci-timeout for a gate evaluated at another commit, naming it
+lc_trail_gate_other_sha() {
+  trail_setup
+  printf '.changes |= map(if .mergeability then .mergeability.gates[0].evaluated_at_sha = "%s" else . end)\n' \
+    "$(printf 'f%.0s' {1..40})" >"$STATE/show.jq"
+  trail_gate_stop ci-timeout "rwx was evaluated at ffffffffffff, not passed at *"
+}
+
+# refused when the only CI gates are skipped as disabled
+lc_trail_gate_disabled() {
+  trail_setup
+  jq '.[0] += {status: "skipped", state: "disabled"}' "$STATE/gates.json" >"$STATE/g.tmp" && mv "$STATE/g.tmp" "$STATE/gates.json"
+  trail_gate_stop refused "app/1's only CI gates are skipped as disabled, so nothing checked *"
+}
+
+# the head moves while the guard decides on the merge: the last gates read, right
+# before job merge, sees it, changed, and job merge never ran
+lc_trail_head_moves_before_merge() {
+  trail_setup
+  # The guard decides the merge, then the branch moves.
+  cat >"$STATE/guard" <<SH
+#!/usr/bin/env bash
+input="\$(cat)"
+out="\$(printf '%s\n' "\$input" | "$ROOT/bin/bercail" guard decide)" || exit
+printf '%s\n' "\$out"
+if [[ "\$input" == *"job merge"* ]]; then
+  ORIGIN=$(printf %q "$ORIGIN")
+  $(declare -f remote_commit)
+  remote_commit pay late.txt
+fi
+SH
+  chmod +x "$STATE/guard"
+  trail_gate_stop changed "on the read right before the merge: pay is now * on the remote, not *"
+  card Q1@1 | jq -e '.landing.result.step == "merge"' >/dev/null || fail "$(card Q1@1 | jq -c .landing.result)"
+}
+
+# a stand-in merge that merges another head: unknown, with both heads
+lc_trail_merge_other_head() {
+  local out sha main
+  trail_setup
+  main="$(git -C "$MAIN" rev-parse HEAD)"
+  printf 'ORIGIN=%q\n%s\n' "$ORIGIN" "$(declare -f remote_commit)" >"$STATE/moves"
+  # Another head: one on the trunk's tip without the chain's commit, or (contains) one more
+  # commit on top of it; or (base-tree) the chain's own head, merged with the trunk's tree.
+  case "${1:-}" in
+    contains) printf 'remote_commit pay other.txt\n' >>"$STATE/moves" ;;
+    base-tree) echo base-tree >"$STATE/merge-commit" ;;
+    *) printf 'git --git-dir="$ORIGIN" update-ref refs/heads/pay master\nremote_commit pay other.txt\n' >>"$STATE/moves" ;;
+  esac
+  printf '#!/bin/sh\n. "%s/moves"\n' "$STATE" >"$STATE/on-merge"
+  chmod +x "$STATE/on-merge"
+  out="$(trail_run)"
+  sha="$(card Q1@1 | jq -r .landing.result.commit)"
+  [[ "$out" == "Q1@1: unknown (bercail job merge exited 0: app/1 reads merged at no head, and master on the remote is $(trunk | cut -c1-12), not the chain's ${sha:0:12} nor its merge onto $(card Q1@1 | jq -r .target.base | cut -c1-12) with tree $(card Q1@1 | jq -r .target.stagedTree | cut -c1-12))" ]] \
+    || fail "worker said: $out"
+  [[ -z "${1:-}" ]] || git --git-dir="$ORIGIN" merge-base --is-ancestor "$sha" master || fail "the trunk does not hold $sha"
+  [[ "${1:-}" != base-tree || "$(git --git-dir="$ORIGIN" rev-list --parents -n 1 master | cut -d' ' -f2-)" == "$(card Q1@1 | jq -r .target.base) $sha" ]] \
+    || fail "not a merge of the base and $sha"
+  [[ "$(entire_calls 'trail merge')" == "entire trail merge app/1" ]] || fail "merge: $(entire_calls 'trail merge')"
+  # Nothing cleaned up or synced.
+  [[ -d "$WT" ]] && ! grep -qx 'hc kill t7' "$LOG" && [[ "$(git -C "$MAIN" rev-parse HEAD)" == "$main" ]] \
+    || fail "cleaned up or synced: $(grep '^hc' "$LOG")"
+  card Q1@1 | jq -e '.landing.result.step == "merge"' >/dev/null || fail "$(card Q1@1 | jq -c .landing.result)"
+}
+
+# a stand-in merge of a head that holds the chain's commit and one more: unknown, nothing
+# cleaned up
+lc_trail_merge_newer_head() {
+  lc_trail_merge_other_head contains
+}
+
+# a stand-in merge commit of the base and the chain's commit with the base's tree: unknown,
+# nothing cleaned up
+lc_trail_merge_base_tree() {
+  lc_trail_merge_other_head base-tree
+}
+
+# a merge commit of the base and the chain's commit with its tree lands
+lc_trail_merge_commit() {
+  local out sha
+  trail_setup
+  echo merged >"$STATE/merge-commit"
+  out="$(trail_run)"
+  [[ "$out" == "Q1@1: landed" ]] || fail "worker said: $out"
+  sha="$(card Q1@1 | jq -r .landing.result.commit)"
+  [[ "$(git --git-dir="$ORIGIN" rev-list --parents -n 1 master | cut -d' ' -f2-)" == "$(card Q1@1 | jq -r .target.base) $sha" ]] \
+    || fail "not a merge commit: $(git --git-dir="$ORIGIN" rev-list --parents -n 1 master)"
+  [[ "$(git -C "$MAIN" rev-parse HEAD)" == "$(trunk)" && ! -e "$WT" ]] || fail "not synced or cleaned up"
+}
+
+# a policy that changes after the gates pass stops the chain at changed before job merge
+lc_trail_policy_drift() {
+  local out
+  trail_setup
+  ledger_node <<SH
+[ "\$2" != land-step ] || [ "\$4" != merge ] || printf 'push = "ask"\nintegrate = "pr"\n' >"$MAIN/.bercail/policy.toml"
+SH
+  out="$(trail_run)"
+  [[ "$out" == "Q1@1: changed ("*"policy changed"*")" ]] || fail "worker said: $out"
+  [[ -z "$(entire_calls 'trail merge')" ]] || fail "job merge ran"
+  card Q1@1 | jq -e '.landing.result.step == "merge"' >/dev/null || fail "$(card Q1@1 | jq -c .landing.result)"
+  [[ -d "$WT" ]] || fail "the worktree went"
+}
+
+# a policy that changes during the gates read after the guard's answer on the merge: changed,
+# and job merge never runs
+lc_trail_policy_drift_last_read() {
+  local out
+  trail_setup
+  cat >"$STATE/guard" <<SH
+#!/usr/bin/env bash
+in="\$(cat)"
+out="\$(printf '%s\\n' "\$in" | "$ROOT/bin/bercail" guard decide)"
+rc=\$?
+[[ "\$in" != *"job merge"* ]] || : >"$STATE/merge-decided"
+printf '%s\\n' "\$out"
+exit "\$rc"
+SH
+  chmod +x "$STATE/guard"
+  printf '#!/bin/sh\n[ ! -e "%s/merge-decided" ] || printf '"'"'push = "ask"\\nintegrate = "pr"\\n'"'"' >"%s/.bercail/policy.toml"\n' \
+    "$STATE" "$MAIN" >"$STATE/on-show"
+  chmod +x "$STATE/on-show"
+  out="$(trail_run)"
+  [[ -e "$STATE/merge-decided" ]] || fail "the guard never decided on the merge"
+  [[ "$out" == "Q1@1: changed ("*"policy changed"*")" ]] || fail "worker said: $out"
+  [[ -z "$(entire_calls 'trail merge')" ]] || fail "job merge ran"
+  card Q1@1 | jq -e '.landing.result.step == "merge"' >/dev/null || fail "$(card Q1@1 | jq -c .landing.result)"
+  [[ -d "$WT" ]] || fail "the worktree went"
+}
+
+# another open change on the trail: landed, with a warning naming it, and the trail open
+lc_trail_other_open_change() {
+  local out
+  trail_setup
+  jq '.changes += [{repository: "app", repositoryId: "R1", number: 9, branch: "other", base: "master", status: "open",
+    url: "https://entire.io/gh/o/app/trails/9", autoMerge: {enabled: false}}]' "$STATE/entire.json" >"$STATE/e.tmp" \
+    && mv "$STATE/e.tmp" "$STATE/entire.json"
+  out="$(trail_run)"
+  [[ "$out" == "Q1@1: landed" ]] || fail "worker said: $out"
+  card Q1@1 | jq -e '.landing.result.warnings == ["trail:7 stays open for app/9"]' >/dev/null \
+    || fail "warnings: $(card Q1@1 | jq -c .landing.result.warnings)"
+  [[ "$(entire_calls 'trail merge')" == "entire trail merge app/10" ]] || fail "merge: $(entire_calls 'trail merge')"
+  trail_json '.phase' | grep -qx '"active"' || fail "trail: $(trail_json)"
+  [[ ! -e "$WT" ]] || fail "the worktree stays"
+}
+
+# landed, follow-up: card 1 stops at ci-failed with its commit on pay, and the desk adds
+# its fix on top; card 2's commit has that one commit as its parent. A card for another
+# branch vouches for no commit of pay's.
+lc_trail_follow_up() {
+  local out first second file="$SHEP/questions.json"
+  trail_setup
+  jq '.[0].status = "failed"' "$STATE/gates.json" >"$STATE/g.tmp" && mv "$STATE/g.tmp" "$STATE/gates.json"
+  out="$(trail_run)"
+  [[ "$out" == "Q1@1: ci-failed ("* ]] || fail "first worker said: $out"
+  first="$(card Q1@1 | jq -r .landing.result.commit)"
+  [[ "$(git -C "$WT" rev-parse HEAD)" == "$first" && "$(ref refs/heads/pay)" == "$first" ]] || fail "first commit"
+  jq '.[0].status = "passed"' "$STATE/gates.json" >"$STATE/g.tmp" && mv "$STATE/g.tmp" "$STATE/gates.json"
+  printf 'fix\n' >>"$WT/pay.txt"
+  git -C "$WT" add pay.txt
+  described "$WT" "pay: fix it"
+  cp "$file" "$STATE/questions.json"
+  jq '.questions[0].target.branch = "refs/heads/other" | .questions[0].land.handoffBranch = "other"' "$STATE/questions.json" >"$file"
+  out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "asked on another branch's card: $out"
+  [[ "$out" == *"${first:0:12} on pay is no commit an earlier land card made for it"* ]] || fail "other branch: $out"
+  cp "$STATE/questions.json" "$file"
+  out="$(trail_run)"
+  [[ "$out" == "Q2@1: landed" ]] || fail "second worker said: $out"
+  second="$(card Q2@1 | jq -r .landing.result.commit)"
+  [[ "$(git --git-dir="$ORIGIN" rev-list --parents -n 1 "$second")" == "$second $first" ]] || fail "not one commit on $first"
+  [[ "$(trunk)" == "$second" ]] || fail "trunk $(trunk)"
+  card Q2@1 | jq -e '.land.trail.change == "app/1" and .land.trail.gates == [{key: "rwx", type: "plugin", definition: "gd-rwx"}]
+    and ([.landing.steps[] | select(.step == "link") | .detail] == ["already linked as app/1"])' >/dev/null \
+    || fail "card: $(card Q2@1 | jq -c '[.land.trail, .landing.steps]')"
+  [[ "$(entire_calls 'trail link' | wc -l)" == 1 ]] || fail "linked again: $(entire_calls 'trail link')"
+}
+
+# landed, merged-in: the trunk moved past card 1's commit on pay, and the desk merges its tip
+# in by hand. Card 2 commits the merge, HEAD then MERGE_HEAD, of the staged tree; the earlier
+# commit stays as it was, the push is not forced, and the brief's diff is the hand
+# resolution against git's own merge, its conflict markers included.
+lc_trail_merged_in() {
+  local out first second moved brief
+  trail_setup
+  jq '.[0].status = "failed"' "$STATE/gates.json" >"$STATE/g.tmp" && mv "$STATE/g.tmp" "$STATE/gates.json"
+  out="$(trail_run)"
+  [[ "$out" == "Q1@1: ci-failed ("* ]] || fail "first worker said: $out"
+  first="$(card Q1@1 | jq -r .landing.result.commit)"
+  jq '.[0].status = "passed"' "$STATE/gates.json" >"$STATE/g.tmp" && mv "$STATE/g.tmp" "$STATE/gates.json"
+  remote_commit master moved.txt
+  remote_commit master pay.txt
+  moved="$(trunk)"
+  git -C "$WT" fetch -q origin
+  ! git -C "$WT" merge -q --no-commit origin/master >/dev/null 2>&1 || fail "the merge did not conflict"
+  printf 'pay\nmaster moved\n' >"$WT/pay.txt"
+  git -C "$WT" add pay.txt
+  described "$WT" "Merge master into pay"
+  out="$("$BERCAIL" land ask "$WT")" || fail "ask: $out"
+  card Q2@1 | jq -e --arg h "$first" --arg m "$moved" '.target.head == $h and .target.mergeHead == $m' >/dev/null \
+    || fail "target: $(card Q2@1 | jq -c .target)"
+  brief="$(card Q2@1 | jq -r .brief)"
+  [[ "$brief" == *"Already on pay, each from an earlier land card: ${first:0:12}."* \
+    && "$brief" == *"What the desk wrote in the merge, "*" lines against git's own merge of HEAD and master (its conflict markers included):"* \
+    && "$brief" == *"-<<<<<<< "* && "$brief" == *"pay.txt"* && "$brief" != *"moved.txt"* && "$brief" != *"file.txt"* ]] \
+    || fail "brief: $brief"
+  pick Q2@1 >/dev/null
+  out="$(run_worker 2>&1)" || fail "worker: $out"
+  [[ "$out" == "Q2@1: landed" ]] || fail "second worker said: $out"
+  second="$(card Q2@1 | jq -r .landing.result.commit)"
+  [[ "$(git --git-dir="$ORIGIN" rev-list --parents -n 1 "$second")" == "$second $first $moved" ]] || fail "not the merge of HEAD then MERGE_HEAD"
+  [[ "$(git --git-dir="$ORIGIN" rev-parse "$second^{tree}")" == "$(card Q2@1 | jq -r .target.stagedTree)" ]] || fail "tree"
+  [[ "$(git --git-dir="$ORIGIN" rev-list --parents -n 1 "$first")" == "$first $(card Q1@1 | jq -r .target.head)" ]] || fail "first rewritten"
+  grep -qF "${first:0:7}..${second:0:7}" "$XDG_STATE_HOME/bercail/land/Q2-1.log" && ! grep -q 'forced update' "$XDG_STATE_HOME/bercail/land/Q2-1.log" \
+    || fail "the push: $(cat "$XDG_STATE_HOME/bercail/land/Q2-1.log")"
+  [[ "$(trunk)" == "$second" ]] || fail "trunk $(trunk)"
+}
+
+# land ask refuses, with the reason: a change to the policy file; a merge of anything but
+# the trunk's tip; an existing link stacked on another base, with auto-merge on, with no
+# gates yet or no blocking CI gate; a commit on the branch a declined card asked about,
+# committed by hand, which no land card made
+lc_trail_ask_refusals() {
+  local out first gd
+  trail_setup
+  refused() {
+    out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "asked: $out"
+    [[ "$out" == *"$1"* ]] || fail "want $1: $out"
+  }
+  printf 'diff_budget = 9\n' >>"$WT/.bercail/policy.toml"
+  git -C "$WT" add -f .bercail/policy.toml
+  described "$WT" "policy: a budget"
+  refused "it changes .bercail/policy.toml: land it through today's flow, whose guard card trusts the file"
+  git -C "$WT" checkout -q HEAD -- .bercail/policy.toml
+  described "$WT" "pay: add it"
+  gd="$(git -C "$WT" rev-parse --absolute-git-dir)"
+  git -C "$MAIN" commit -q --allow-empty -m "not the trunk"
+  git -C "$MAIN" rev-parse HEAD >"$gd/MERGE_HEAD"
+  refused "is merging something other than master on origin"
+  rm "$gd/MERGE_HEAD"
+  git -C "$MAIN" reset -q --hard HEAD~1
+  linked develop
+  refused "app/1 is stacked on develop, not master: the trail it sits on lands first, from its own card"
+  jq '.changes[0].base = "master" | .changes[0].autoMerge.enabled = true' "$STATE/entire.json" >"$STATE/e.tmp" \
+    && mv "$STATE/e.tmp" "$STATE/entire.json"
+  refused "app/1 has auto-merge on"
+  jq '.changes[0].autoMerge.enabled = false' "$STATE/entire.json" >"$STATE/e.tmp" && mv "$STATE/e.tmp" "$STATE/entire.json"
+  printf '.changes |= map(.mergeability = null)\n' >"$STATE/show.jq"
+  refused "Entire shows no gates for app/1 yet"
+  rm "$STATE/show.jq"
+  jq '.[0].blocking = false' "$STATE/gates.json" >"$STATE/g.tmp" && mv "$STATE/g.tmp" "$STATE/gates.json"
+  refused "app/1 has no blocking CI gate, a plugin or checks gate"
+  jq '.changes = []' "$STATE/entire.json" >"$STATE/e.tmp" && mv "$STATE/e.tmp" "$STATE/entire.json"
+  pick "$(ask)" "Not yet" | jq -e .accepted >/dev/null || fail "decline"
+  "$BERCAIL" describe commit "$WT" >"$STATE/message"
+  git -C "$WT" commit -q --cleanup=verbatim -F "$STATE/message"
+  first="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" push -q origin pay
+  printf 'more\n' >>"$WT/pay.txt"
+  git -C "$WT" add pay.txt
+  described "$WT" "pay: more"
+  refused "${first:0:12} on pay is no commit an earlier land card made for it"
+  [[ "$(question json | jq '.questions | length')" == 1 ]] || fail "a refusal put up a card"
+}
+
+# HEAD, MERGE_HEAD or the trunk moved between the ask and the pick: changed, nothing committed
+lc_trail_moved() {
+  local fact token out base head gd n=0
+  trail_setup
+  gd="$(git -C "$WT" rev-parse --absolute-git-dir)"
+  for fact in head mergeHead base; do
+    n=$((n + 1))
+    base="$(trunk)"
+    token="$(ask)" || fail "ask $fact"
+    pick "$token" | jq -e .accepted >/dev/null || fail "pick $fact"
+    case "$fact" in
+      head) git -C "$WT" commit -q --allow-empty -m "a desk commit" ;;
+      mergeHead) printf '%s\n' "$base" >"$gd/MERGE_HEAD" ;;
+      base) remote_commit master ;;
+    esac
+    head="$(git -C "$WT" rev-parse HEAD)"
+    out="$(run_worker 2>&1)" || fail "worker: $out"
+    [[ "$out" == "$token: changed ("*"$fact changed"*")" ]] || fail "$fact: worker said: $out"
+    card "$token" | jq -e '.landing.result | .outcome == "changed" and .step == "check" and .commit == null' >/dev/null \
+      || fail "$fact: result $(card "$token" | jq -c .landing.result)"
+    [[ "$(git -C "$WT" rev-parse HEAD)" == "$head" && -z "$(ref refs/heads/pay)" ]] || fail "$fact: committed or pushed"
+    case "$fact" in
+      head) git -C "$WT" reset -q --soft HEAD~1 ;;
+      mergeHead) rm "$gd/MERGE_HEAD" ;;
+      base) git --git-dir="$ORIGIN" update-ref refs/heads/master "$base" ;;
+    esac
+  done
+  [[ -z "$(entire_calls 'trail link')" ]] || fail "linked: $(entire_calls 'trail link')"
 }

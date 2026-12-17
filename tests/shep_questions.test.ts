@@ -1133,6 +1133,64 @@ describe("durable targeted questions", () => {
     expect(store.snapshot().questions.map(tokenOf)).toEqual(["Q1@1", token]);
   });
 
+  test("a trail card pins its trail and change instead of a CI branch, takes its own steps, and lands only from its merge", () => {
+    const gates = [{ key: "rwx", type: "plugin", definition: "gd-rwx" }];
+    const trail = { id: "trail:7", trailId: "01TRAIL7", url: "https://entire.io/t/7", change: null, gates: null };
+    const onTrail = { issue: "trail:7", topic: "land-trail:7" };
+    const land = (changes: Record<string, unknown> = {}) => ({
+      land: { ...pinned, profile: "trail", github: null, ciRef: null, requiredCi: [], trail, ...changes },
+    });
+    const refused: [string, Partial<QuestionSpec["target"]>, Record<string, unknown>, RegExp][] = [
+      ["a profile it does not know", {}, { land: { ...pinned, profile: "gt" } }, /profile is direct or trail/],
+      ["a direct card with a trail", {}, { land: { ...pinned, trail } }, /a trail card, and only it, pins its trail/],
+      [
+        "no trail",
+        onTrail,
+        { land: { ...pinned, profile: "trail", github: null, ciRef: null, requiredCi: [] } },
+        /a trail card, and only it, pins its trail/,
+      ],
+      ["a CI branch", onTrail, land({ ciRef: pinned.ciRef }), /the desk's own branch, with no CI branch/],
+      ["required_ci", onTrail, land({ requiredCi: pinned.requiredCi }), /trail's gates, not required_ci/],
+      ["a policy trust", onTrail, land({ policyTrust: "a".repeat(64) }), /trusts no policy file/],
+      ["another job's trail", onTrail, land({ trail: { ...trail, id: "trail:8" } }), /trail is its job, trail:<n>/],
+      ["a change with no gates", onTrail, land({ trail: { ...trail, change: "app/1" } }), /gates, and only with it/],
+      [
+        "no CI gate",
+        onTrail,
+        land({
+          trail: { ...trail, change: "app/1", gates: [{ key: "approvals", type: "approvals", definition: null }] },
+        }),
+        /blocking CI gate, a plugin or checks gate/,
+      ],
+      ["a merge of another commit", { ...onTrail, mergeHead: "c".repeat(40) }, land(), /only the trunk's commit/],
+    ];
+    for (const [id, target, extra, why] of refused) expect(() => landCard(id, target, extra), id).toThrow(why);
+    // Its HEAD may hold commits of its own, and a merge of the trunk's tip under way.
+    const token = landCard(
+      "trail",
+      { ...onTrail, head: "c".repeat(40), mergeHead: "a".repeat(40) },
+      land({ trail: { ...trail, change: "app/1", gates } }),
+    );
+    ship(token);
+    store.claimLand(token);
+    const result = { outcome: "landed" as const, commit: "c".repeat(40), warnings: [], log: "/state/land/Q1-1.log" };
+    for (const step of ["check", "commit", "push", "link", "gates"] as const)
+      expect(store.landStep(token, step).accepted, step).toBe(true);
+    expect(store.landStep(token, "ci").reason).toBe("unknown land step");
+    expect(store.landStep(token, "trunk").reason).toBe("unknown land step");
+    expect(store.landResult(token, result).reason).toBe("landed only once the chain is past its merge");
+    store.landStep(token, "merge");
+    expect(store.landResult(token, result).accepted).toBe(true);
+    // A card asked before profiles, with none, is direct: its steps, and landed past its trunk push.
+    const direct = landCard("direct", { issue: "app-2", worktree: "/w/2", branch: "refs/heads/b2" });
+    ship(direct);
+    store.claimLand(direct);
+    for (const step of ["check", "commit", "push"] as const) store.landStep(direct, step);
+    expect(store.landStep(direct, "link").reason).toBe("unknown land step");
+    expect(store.landStep(direct, "ci").accepted).toBe(true);
+    expect(new QuestionStore(state).snapshot().questions.map((q) => q.land?.profile)).toEqual(["trail", undefined]);
+  });
+
   test("a land claim needs the person's Ship it on the panel, once, with no other chain for the worktree, branch or job", () => {
     const first = landCard("first");
     // Discuss can talk, not pick: an agent can type into it.

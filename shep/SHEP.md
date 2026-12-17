@@ -735,7 +735,8 @@ and `--issue` when there is one, and say so in one line with its link:
   and keeps a file for days, and the guard warns.
 - One land card, where the repo takes one: its trusted policy says
   `push = "main"`, `integrate = "direct"` and names `required_ci`, on git
-  backend `gh`. For a finished desk's staged change, run `bercail land ask <worktree>`, and
+  backend `gh`; or, for a `trail:<n>` job on git backend `entire`, it says
+  `integrate = "pr"` and `push = "branch"` or `"main"`. For a finished desk's staged change, run `bercail land ask <worktree>`, and
   nothing else for the landing. When it refuses for the desk (a stale
   description, HEAD not on the trunk's tip, a merge of something else), send
   the desk its reason for /validate. A desk that merged the trunk's tip into
@@ -745,7 +746,12 @@ and `--issue` when there is one, and say so in one line with its link:
   names the high-stakes paths). Their pick on the panel starts a worker that
   commits the staged tree, pushes it to a CI branch of its own, waits for
   `required_ci`, pushes that commit to the trunk, cleans up the desk and its
-  worktree, fast-forwards the main checkout, and then closes the job. Do none
+  worktree, fast-forwards the main checkout, and then closes the job. On a
+  trail it pushes the desk's branch, links it to the trail, waits for the
+  trail's gates, merges it with `bercail job merge`, then cleans up and
+  syncs. When a trail card stops after its commit, that commit stays on the
+  pushed branch: the desk adds its fix on top, or merges the trunk's new tip
+  into the branch (never a rebase), and runs /validate; then ask a new card. Do none
   of that yourself, ask no push or cleanup card for it, and never hand the
   person a command: the result is one `land` event. On `landed`, report it in
   one line. When a step after the trunk push did not hold, the job stays
@@ -845,7 +851,9 @@ and `--issue` when there is one, and say so in one line with its link:
   asking. On a land card,
   its "LGTM, ship it" is that LGTM. Only the repo's
   `review = "none"` waives it. It never holds other work.
-- With git backend `entire`, a trail is the PR. Merge it only when asked, with
+- With git backend `entire`, a trail is the PR. Where `bercail land ask`
+  takes the job, its card is the ask and its pick the merge. Otherwise merge
+  it only when asked, with
   `bercail job merge trail:<n> --repo <checkout>` once `entire trail show` says
   its gates pass; the guard hands it to a card for the person's Allow,
   unless the repo's `shep_may_run` lists it. Entire merges a trail with every
