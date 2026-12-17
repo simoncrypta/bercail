@@ -1,9 +1,9 @@
 # shellcheck shell=bash
 # The land card's cases (bercail land ask and land run), one function each, run
-# by tests/land_card.test.ts after tests/land_card.bash's land_setup, in the
-# compiled bercail or, with LAND_VIA_BASH=1, in lib/land.sh's cmd_land
-# (land_mode). They moved from tests/land_card.bats and
-# tests/land_card_stops.bats, whose names they keep (tests/land_card.test.ts);
+# by the tests/land_card*.test.ts files (tests/land_card_fixture.ts) after
+# tests/land_card.bash's land_setup, in the compiled bercail or, with
+# LAND_VIA_BASH=1, in lib/land.sh's cmd_land (land_mode). They moved from
+# tests/land_card.bats and tests/land_card_stops.bats, whose names they keep;
 # the cases after lc_guard_cannot_pin are new with the port.
 
 # This run's bercail, $SELF, which the card pins and its worker runs: land in the

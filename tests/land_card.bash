@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # The land card's fixture, loaded by tests/land_card.bats and
-# tests/land_card.test.ts: a main checkout whose origin is a
+# tests/land_card_fixture.ts: a main checkout whose origin is a
 # bare repo behind a stand-in ssh as git@github.com:o/app.git, a desk worktree
 # with a described staged change, stand-ins for gh, hc, bd and the Herdr app at
 # the process boundary, and the helpers their tests share.
