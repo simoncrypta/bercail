@@ -1,13 +1,13 @@
 // lib/review.sh still runs the desk. Both sides use the same card checks.
 import { Buffer } from "node:buffer";
-import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
+import { Console, Effect, FileSystem, Schema, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { readText, realPath } from "../files.ts";
 import { gitOut } from "../git.ts";
 import { compact } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
-import { reviewCard, saved } from "../reviewCard.ts";
+import { reviewCard, saved, tuicrDrafts } from "../reviewCard.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import { reviewState, snapshot, Stack, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
@@ -50,6 +50,17 @@ const summary = Command.make(
       Effect.flatMap(writeResult),
       Effect.mapError(() => new Failed()),
     ),
+);
+
+const seedInput = Command.make("seed-input", { dir: Argument.String("dir") }, ({ dir }) =>
+  Effect.gen(function* () {
+    const review = yield* saved(`${dir}/review.json`, Schema.Record(Schema.String, Schema.Unknown));
+    if (!review) {
+      return yield* new Failed();
+    }
+    const lines = tuicrDrafts(review).map((draft) => `${compact(draft)}\n`);
+    yield* write(Buffer.from(lines.join("")));
+  }).pipe(Effect.mapError(() => new Failed())),
 );
 
 const summaryInput = Command.make("summary-input", { stack: Argument.String("stack") }, ({ stack }) =>
@@ -150,5 +161,5 @@ const read = (sub: "dir" | "card" | "state") =>
 
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
-  Command.withSubcommands([read("dir"), read("card"), read("state"), summaryInput, result, summary]),
+  Command.withSubcommands([read("dir"), read("card"), read("state"), seedInput, summaryInput, result, summary]),
 );

@@ -1095,6 +1095,20 @@ publish_sol() {
 }
 
 # --- open: tuicr pr N directly, seeded with [AI Agent] questions ------------------
+@test "open: a broken review leaves seeding open for a retry, even with a draft larger than an argument" {
+  local dir="$REVIEWS/stack-7/pr-7/$SHA7"
+  space_7
+  printf '{' >"$dir/review.json"
+  run "$BERCAIL" review-pr open --stack "$REVIEWS/stack-7"
+  assert_eq 1 "$status" "cannot read the review"
+  assert_has "$output" "$dir/review.json" "open names the broken file"
+  [[ ! -e "$dir/seeded.json" && ! -e "$LOG/tuicr.add" ]] || fail "a broken card must not seed"
+
+  jq -n '{questions: ["retry?" * 30000]}' >"$dir/review.json"
+  "$BERCAIL" review-pr open --stack "$REVIEWS/stack-7" >/dev/null
+  jq -e '.comments[0].content == ("[AI Agent] " + ("retry?" * 30000))' "$dir/seeded.json" >/dev/null
+}
+
 @test "open: a Review #N tab on tuicr pr N (no desk mod), waits for tuicr, seeds [AI Agent] notes once, made fresh, one tuicr per space" {
   local out dir="$REVIEWS/stack-7/pr-7/$SHA7"
   space_7
@@ -1114,12 +1128,9 @@ publish_sol() {
   assert_eq gh:acme/widgets/pr/7 "$(jq -r .session <<<"$out")" "session slug"
   assert_eq 3 "$(jq '.comments | length' "$dir/seeded.json")" "three questions seeded"
   assert_eq 'c1 c2 c3' "$(jq -r '[.comments[].id] | join(" ")' "$dir/seeded.json")" "tuicr ids saved"
-  assert_eq '{"content":"[AI Agent] Why 5 retries with no backoff? The issue asks for backoff.","type":"note","username":"bstack","file":"lib/upload.sh","side":"new","line":12}' \
-    "$(sed -n 1p "$LOG/tuicr.add")" "an anchored question"
+  assert_eq 'c1 lib/upload.sh 12' "$(jq -r '.comments[0] | "\(.id) \(.file) \(.line)"' "$dir/seeded.json")" "saved anchor"
   assert_eq '{"content":"[AI Agent] (outside.txt:40) Was dropping the timeout intended?","type":"note","username":"bstack"}' \
     "$(sed -n 2p "$LOG/tuicr.add")" "a line tuicr can't anchor becomes a review comment"
-  assert_eq '{"content":"[AI Agent] The issue asks to log each retry; is that in another PR?","type":"note","username":"bstack"}' \
-    "$(sed -n 3p "$LOG/tuicr.add")" "a whole-PR question has no file"
   # Again: the Review tab is made fresh (its tuicr may be gone), and nothing is seeded twice.
   : >"$LOG/herdr"
   (cd "$BATS_TEST_TMPDIR/work/widgets.review-7" && BERCAIL_REVIEW_OPEN_WAIT=5 "$BERCAIL" review-pr open) >/dev/null 2>&1

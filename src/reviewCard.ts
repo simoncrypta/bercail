@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Schema } from "effect";
+import { Effect, FileSystem, Predicate, Schema } from "effect";
 import { readText } from "./files.ts";
 import { at as field, literalAt, nullable, savedJson } from "./json.ts";
 import { Processes } from "./platform/capabilities.ts";
@@ -125,11 +125,11 @@ const location = (at?: typeof Evidence.Type) => {
 const list = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
 
 // tuicr seeds drafts in this order, even from older, incomplete cards.
-export const questions = (r: unknown) => {
-  const out: Array<{ text: string; at: string | null }> = [];
+const authorQuestions = (r: unknown) => {
+  const out: Array<{ text: string; anchor: typeof Evidence.Type | undefined }> = [];
   const ask = (text: unknown, anchor?: unknown) => {
     if (typeof text === "string") {
-      out.push({ text, at: Schema.is(Evidence)(anchor) ? location(anchor) || null : null });
+      out.push({ text, anchor: Schema.is(Evidence)(anchor) ? anchor : undefined });
     }
   };
   for (const d of list(field(r, "decisions"))) {
@@ -146,6 +146,25 @@ export const questions = (r: unknown) => {
   }
   return out;
 };
+
+export const questions = (r: unknown) =>
+  authorQuestions(r).map(({ text, anchor }) => ({ text, at: location(anchor) || null }));
+
+export const tuicrDrafts = (r: unknown) =>
+  authorQuestions(r).map(({ text, anchor }) => {
+    const note = { content: `[AI Agent] ${text}`, type: "note", username: "bstack" };
+    if (!anchor) {
+      return note;
+    }
+    const { file, side, line, end_line } = anchor;
+    const at = { ...note, file, side: side ?? "new" };
+    if (Predicate.isNullish(line)) {
+      return at;
+    }
+    return Predicate.isNotNullish(end_line) && end_line !== line
+      ? { ...at, start_line: line, end_line }
+      : { ...at, line };
+  });
 
 const decisions = (r: typeof Review.Type) => {
   const intent = r.intent_analysis;

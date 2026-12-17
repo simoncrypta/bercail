@@ -1049,15 +1049,6 @@ review_run() {
 
 # --- ui -------------------------------------------------------------------------
 
-# Questions for the author, in seeding order: each decision's (anchored at its
-# first evidence), each unmet promise's, the description's, then the whole-PR ones.
-REVIEW_JQ_DEFS='
-def questions: [ (.decisions // [] | .[] | select(.question) | {text: .question, at: ((.evidence // [])[0])}),
-  (.unmet_intent // [] | .[] | select(.question) | {text: .question, at: null}),
-  (.description.questions // [] | .[] | {text: .text, at: null}),
-  (.questions // [] | .[] | {text: (if type == "object" then .text else . end), at: null}) | select(.text) ];
-'
-
 # The Stack tab mod, when Herdr has it.
 _review_has_mod() {
   [[ -f "$HERDR_APP_CONFIG_DIR/mods/bercail-review/main.js" ]]
@@ -1207,7 +1198,7 @@ review_open() {
     return
   fi
   _review_need tuicr jq
-  local owner repo space want slug="" i secs payload out id seeded="[]"
+  local owner repo space want slug="" i secs drafts payload out id seeded=""
   _review_lock "$R_DIR/open" || die "PR #$R_N is already being opened in tuicr"
   trap 'rm -f "$R_DIR/open.lock"' EXIT
   owner="$(_review_stack_get .owner)"
@@ -1235,7 +1226,11 @@ review_open() {
     jq -n --arg s "$slug" '{session: $s, comments: [], note: "no review.json yet: nothing to seed"}'
     return 0
   fi
+  # Read every draft first: a failed reader must not mark the PR as seeded.
+  drafts="$(run_compiled review-pr seed-input -- "$R_DIR")" \
+    || die "could not read questions from $R_DIR/review.json; repair the file or rerun the review"
   while IFS= read -r payload; do
+    [[ -n "$payload" ]] || continue
     if ! out="$(tuicr review add --session "$slug" --input - <<<"$payload" 2>/dev/null)"; then
       # A line tuicr can't anchor: the question goes in as a review comment naming it.
       payload="$(jq -c '{content: ("[AI Agent] (\(.file):\(.line // .start_line // "")) " + (.content | ltrimstr("[AI Agent] "))),
@@ -1243,16 +1238,11 @@ review_open() {
       out="$(tuicr review add --session "$slug" --input - <<<"$payload")" || { warn "tuicr did not take: $payload"; continue; }
     fi
     id="$(jq -r '.id // .comment.id // empty' <<<"$out" 2>/dev/null || true)"
-    seeded="$(jq -c --arg id "$id" --argjson p "$payload" \
-      '. + [{id: $id, file: ($p.file // null), line: ($p.line // $p.start_line // null), content: $p.content}]' <<<"$seeded")"
-  done < <(jq -c "$REVIEW_JQ_DEFS"'questions[] |
-    {content: ("[AI Agent] " + .text), type: "note", username: "bstack"}
-    + (if .at.file then {file: .at.file, side: (.at.side // "new")}
-         + (if .at.line and (.at.end_line // .at.line) != .at.line then {start_line: .at.line, end_line: .at.end_line}
-            elif .at.line then {line: .at.line} else {} end)
-       else {} end)' "$R_DIR/review.json")
-  jq -n --arg s "$slug" --argjson c "$seeded" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{session: $s, seeded_at: $at, comments: $c}' | _review_write "$R_DIR/seeded.json"
+    seeded+="$(jq -c --arg id "$id" \
+      '{id: $id, file: (.file // null), line: (.line // .start_line // null), content}' <<<"$payload")"$'\n'
+  done <<<"$drafts"
+  jq -s --arg s "$slug" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{session: $s, seeded_at: $at, comments: .}' <<<"$seeded" | _review_write "$R_DIR/seeded.json"
   cat "$R_DIR/seeded.json"
 }
 

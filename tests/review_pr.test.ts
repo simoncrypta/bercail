@@ -423,6 +423,57 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       message: { role: "assistant", content: [{ type: "text", text }], stopReason, errorMessage },
     });
 
+  describe("seed-input", () => {
+    it("writes one tuicr note per question in card order, anchored only at the first decision evidence", () => {
+      save("review.json", {
+        decisions: [
+          {
+            question: "Why five?",
+            evidence: [
+              { file: "upload.sh", line: 12 },
+              { file: "ignored.sh", line: 3 },
+            ],
+          },
+          { question: "Drop this?", evidence: [{ file: "retry.sh", side: "old", line: 2, end_line: 8 }] },
+          { question: "Why here?", evidence: [{ file: "README.md", line: null, side: null }] },
+          { question: "Which limit?", evidence: [{ file: "env", side: "new", line: 1, end_line: 1 }] },
+          { question: "Why now?" },
+          {},
+        ],
+        unmet_intent: [{ question: "Log retries?", evidence }],
+        description: { questions: [{ text: "Update the description?" }] },
+        questions: ['What about "retry"?\nAnd backoff?', {}, { text: "Ready?" }],
+      });
+      const note = (content: string, anchor = {}) =>
+        JSON.stringify({ content: `[AI Agent] ${content}`, type: "note", username: "bstack", ...anchor });
+      const lines = [
+        note("Why five?", { file: "upload.sh", side: "new", line: 12 }),
+        note("Drop this?", { file: "retry.sh", side: "old", start_line: 2, end_line: 8 }),
+        note("Why here?", { file: "README.md", side: "new" }),
+        note("Which limit?", { file: "env", side: "new", line: 1 }),
+        note("Why now?"),
+        note("Log retries?"),
+        note("Update the description?"),
+        note('What about "retry"?\nAnd backoff?'),
+        note("Ready?"),
+      ];
+      expect(run(["seed-input", dir], home)).toEqual(ok(lines.join("\n")));
+    });
+
+    it("writes zero bytes for a saved review with no questions", () => {
+      save("review.json", {});
+      expect(run(["seed-input", dir], home)).toEqual(silent(0));
+    });
+
+    it.each([undefined, "{bad json", "null", "[]", '{"questions":["Private?"]}\n{}'])(
+      "fails silently unless review.json contains one object: %s",
+      (raw) => {
+        if (raw !== undefined) writeFileSync(join(dir, "review.json"), raw);
+        expect(run(["seed-input", dir], home)).toEqual(silent(1));
+      },
+    );
+  });
+
   describe("summary-result", () => {
     const fingerprint = blob("input");
     const desk = { fingerprint, session_id: "desk" };
