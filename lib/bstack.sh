@@ -391,6 +391,9 @@ bstack_pi_command() {
 _bstack_pi_role() {
   local work="$1" name="$2" role="$3" model="$4"
   bstack_pi_command "$role" "$model" "bstack-$role"
+  if [[ "$role" == builder || "$role" == judge ]]; then
+    BSTACK_PI_COMMAND+=(-e "$BERCAIL_SHARE_DIR/pi-extensions/bercail-desk.ts")
+  fi
   jq -n --arg name "$name" '{($name): $ARGS.positional}' --args -- "${BSTACK_PI_COMMAND[@]}" >>"$work/roles.jsonl"
 }
 
@@ -425,6 +428,8 @@ _bstack_deploy_pi() {
   _bstack_pi_review_argv "$(bstack_role_model judge)"
   jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/review.json" || return 1
 
+  # Reconfigure and bstack setup render roles without the full install's finalizer.
+  deploy_install_file config/pi/extensions/bercail-desk.ts "$BERCAIL_SHARE_DIR/pi-extensions/bercail-desk.ts" || return 1
   # The roles a lead starts with bercail sibling: code from a brief, a read-only
   # second opinion from another provider, and a PR driven to green.
   : >"$work/roles.jsonl" || return 1
@@ -685,7 +690,7 @@ bstack_status() {
     log "  pi: missing (bercail bstack setup installs it)"
   fi
   if [[ $BSTACK_GPT_ONLY == 1 ]]; then
-    log '  GPT-only: pins and role overrides ignored; rate limits pause on the same model.'
+    log '  GPT-only dispatch ignores pins and role overrides. Sessions can switch models manually.'
     [[ -n "$BSTACK_SOL" ]] || { warn "$BSTACK_PAIR_MISSING"; return 1; }
     for role in "${BSTACK_ROLES[@]}"; do
       log "    $role = $(_bstack_pi_model_id "$(bstack_role_model "$role")")"

@@ -1,3 +1,4 @@
+import type { QuotaPause } from "../../../config/pi/extensions/bercail-desk.ts";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -35,17 +36,15 @@ function read(name: string): string | undefined {
 
 const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
 
-const sleep = (ms: number, signal: AbortSignal | undefined) =>
+const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((done) => {
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        done();
-      },
-      { once: true },
-    );
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      done();
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener("abort", finish, { once: true });
   });
 
 function routes() {
@@ -62,26 +61,13 @@ function routes() {
 }
 
 export default function (pi: ExtensionAPI) {
-  // Pi rebuilds extension factories on /reload. Keep the first pin in this
-  // process, not in the environment inherited by a new desk or sibling.
-  const key = Symbol.for("bercail.fallback.pin");
-  const globals = globalThis as Record<symbol, string | undefined>;
   const start = routes();
-  if (start.get("gpt_only") === "true") {
-    const reviewer = process.env.BERCAIL_ROLE === "judge" || process.env.BERCAIL_GPT_SEAT === "judge";
-    globals[key] ??= start.get(reviewer ? "judge" : "gpt") ?? "";
-  }
-  const pin = globals[key];
-  const gptOnly = pin !== undefined;
-  const refused = (ctx: ExtensionContext) => {
-    if (!gptOnly || (ctx.model && `${ctx.model.provider}/${ctx.model.id}` === pin)) return false;
-    ctx.ui.notify(`GPT-only requires ${pin || "a ready profile"}; check bercail bstack status.`, "error");
-    return true;
-  };
-  if (gptOnly) {
-    pi.on("input", (_, ctx) => (refused(ctx) ? { action: "handled" } : undefined));
-    pi.on("session_before_compact", (_, ctx) => (refused(ctx) ? { cancel: true } : undefined));
-    pi.on("session_before_tree", (_, ctx) => (refused(ctx) ? { cancel: true } : undefined));
+  const gptOnly = start.get("gpt_only") === "true";
+  // review.ts needs the original reviewer identity across /reload to verify
+  // new passes. It does not restrict the model used by the session.
+  if (gptOnly && process.env.BERCAIL_GPT_SEAT === "judge") {
+    const globals = globalThis as Record<symbol, string | undefined>;
+    globals[Symbol.for("bercail.fallback.pin")] ??= start.get("judge") ?? "";
   }
   // The desk's own model and thinking level: what it started with, or what the person picked since.
   let desk: { name: string; level: Level } | undefined;
@@ -299,7 +285,6 @@ export default function (pi: ExtensionAPI) {
   // Why NAME cannot run now, or nothing.
   // A limit comes last: a model the pause waits for must have nothing else in its way.
   const unusable = async (name: string, ctx: ExtensionContext) => {
-    if (gptOnly && name !== pin) return `GPT-only requires ${pin}`;
     const provider = name.split("/")[0];
     if (dead.has(provider)) return blocked(name);
     const model = find(ctx, name);
@@ -310,8 +295,7 @@ export default function (pi: ExtensionAPI) {
   // Wait until UNTIL, or until the person presses Esc or Pi is told to stop. Pi gives this hook no
   // abort signal, and waits for it before it exits, so the pause listens itself: the shown dialog
   // takes the keys, and SIGTERM or SIGHUP (a closed pane) ends the wait. The dialog also makes Pi
-  // report the desk as blocked, so hc shows it and Shep gets a blocked desk event. Returns why it
-  // stopped early, or nothing.
+  // report the desk as blocked, so hc shows it and Shep gets a blocked desk event.
   const pause = async (pausedUntil: number, text: string, ctx: ExtensionContext) => {
     ctx.ui.setStatus("bercail-fallback", `paused until ${clock(pausedUntil)}`);
     ctx.ui.notify(text, "warning");
@@ -340,14 +324,28 @@ export default function (pi: ExtensionAPI) {
           blocked: { kind: "question", message: `limit: paused until ${clock(pausedUntil)}` },
         },
       );
+    const wait: QuotaPause = {
+      ctx,
+      signal: halt.signal,
+      check: async (name) => {
+        const reason = await unusable(name, ctx);
+        return halt.signal.aborted ? "the pause was cancelled" : reason;
+      },
+    };
+    if (process.env.HC_TERMINAL_ID) pi.events.emit("bercail:quota-pause", wait);
+    let switched: string | undefined;
     try {
-      while (Date.now() < pausedUntil && !halt.signal.aborted)
-        await sleep(Math.min(pausedUntil - Date.now(), pauseTick), halt.signal);
+      while (Date.now() < pausedUntil && !halt.signal.aborted) {
+        switched = await wait.poll?.();
+        if (switched || halt.signal.aborted) break;
+        await sleep(Math.min(pausedUntil - Date.now(), wait.poll ? 1000 : pauseTick), halt.signal);
+      }
     } finally {
+      if (wait.poll) pi.events.emit("bercail:quota-pause", null);
       close?.(undefined);
       for (const off of signals) off();
     }
-    return halt.signal.aborted ? String(halt.signal.reason) : undefined;
+    return { stopped: halt.signal.aborted ? String(halt.signal.reason) : undefined, switched };
   };
 
   // A sibling role that cannot go on tells the agent that started it.
@@ -413,7 +411,6 @@ export default function (pi: ExtensionAPI) {
     await restore(ctx);
   });
   pi.on("turn_start", async (_event, ctx) => {
-    if (refused(ctx)) return ctx.abort();
     response = undefined;
     rejection = undefined;
     assistant = undefined;
@@ -552,10 +549,12 @@ export default function (pi: ExtensionAPI) {
       const text = `Rate limit: ${current} is ${blocked(current)}. Paused until ${clock(resume)}; then the same request goes on.${ctx.mode === "tui" ? " Esc stops waiting." : ""}`;
       noteSession(current, resume);
       pi.appendEntry("bercail-fallback-pause", { model: current, until: resume, text, skipped });
-      const stopped = await pause(resume, text, ctx);
+      const { stopped, switched } = await pause(resume, text, ctx);
       ctx.ui.setStatus("bercail-fallback", undefined);
       if (stopped) {
-        noteSession(current);
+        // continue:false alone lets Pi start another turn for queued work.
+        ctx.abort();
+        noteSession(switched ?? current);
         return {
           entries: [
             ...event.entries,
@@ -567,6 +566,11 @@ export default function (pi: ExtensionAPI) {
           ],
           continue: false,
         };
+      }
+      if (switched) {
+        noteSession(switched);
+        const note = `Model switched: continuing the same request on ${switched}.`;
+        return proceed(event, current, switched, note, skipped);
       }
       // Whichever reset first; the role's own model when both have.
       let to =

@@ -1,6 +1,6 @@
 // `bercail desk model` on the desk's side: the bercail-desk extension in a fake
 // Pi session. A request file switches the model; chat text never does.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
@@ -48,6 +48,7 @@ function session({ idle = true, login = true } = {}) {
     ctx: {} as any,
   };
   s.pi = {
+    events: { on: vi.fn() },
     on(name: string, fn: (event: unknown, ctx: unknown) => unknown) {
       s.handlers[name] = fn;
     },
@@ -148,6 +149,24 @@ describe("a model request file", () => {
     ).toBe(true);
   });
 
+  test.skipIf(process.platform !== "linux")("a --no-session lead accepts its empty restore id", async () => {
+    const s = session();
+    s.ctx.sessionManager.getSessionFile = () => undefined;
+    desk(s.pi);
+    const id = ask("fake/fable");
+    await s.handlers.session_start!({}, s.ctx);
+    try {
+      const { session, start_ticks } = JSON.parse(readFileSync(record, "utf8"));
+      expect(session).toBe("");
+      expect(start_ticks).toMatch(/^\d+$/);
+      writeFileSync(request, JSON.stringify({ id, pid: process.pid, session, start_ticks, model: "fake/fable" }));
+      await modelWatch(s.pi, s.ctx)();
+      expect(answer()).toMatchObject({ id, status: "switched", model: "fake/fable:high" });
+    } finally {
+      await s.handlers.session_shutdown!({}, s.ctx);
+    }
+  });
+
   test("without a level the desk keeps its own, and the record says which", async () => {
     const s = session();
     ask("fake/fable");
@@ -157,28 +176,26 @@ describe("a model request file", () => {
     expect(args()[1]).toBe("fake/fable:high");
   });
 
-  test("GPT-only refuses a desk model change before touching the model or the record", async () => {
+  test("GPT-only accepts a manual switch and saves it for resume", async () => {
     const s = session();
     const profile = join(dir, "home/.local/share/bercail/pi");
     mkdirSync(profile, { recursive: true });
     writeFileSync(join(profile, "models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
     ask("fake/fable");
     await modelWatch(s.pi, s.ctx)();
-    expect(answer()).toMatchObject({ status: "refused", reason: expect.stringContaining("GPT-only") });
-    expect(s.calls).toEqual([]);
-    expect(args()).toEqual(base.args);
+    expect(answer()).toMatchObject({ status: "switched", model: "fake/fable:high" });
+    expect(args()[1]).toBe("fake/fable:high");
   });
 
-  test("GPT-only still refuses desk switches after a mixed deploy and Pi reload", async () => {
+  test("a pin left in memory by a previous extension cannot veto a switch after reload", async () => {
     const s = session();
     const key = Symbol.for("bercail.fallback.pin");
     Reflect.set(globalThis, key, "fake/opus");
     try {
       ask("fake/fable");
       await modelWatch(s.pi, s.ctx)();
-      expect(answer().status).toBe("refused");
-      expect(s.calls).toEqual([]);
-      expect(args()).toEqual(base.args);
+      expect(answer().status).toBe("switched");
+      expect(args()[1]).toBe("fake/fable:high");
     } finally {
       Reflect.deleteProperty(globalThis, key);
     }
@@ -218,6 +235,44 @@ describe("a model request file", () => {
     expect(s.model.id).toBe("fable");
     expect(existsSync(request)).toBe(false);
   });
+
+  test.skipIf(process.platform !== "linux")(
+    "a sibling publishes its own Pi, refuses stale sessions and never becomes a restorable desk",
+    async () => {
+      vi.stubEnv("BERCAIL_SIBLING", "1");
+      vi.stubEnv("BERCAIL_ROLE", "judge");
+      const s = session();
+      desk(s.pi);
+      await s.handlers.session_start!({}, s.ctx);
+      try {
+        const path = join(dir, "state/bercail/desk-siblings/t9.json");
+        expect(existsSync(path)).toBe(true);
+        const inode = statSync(path).ino;
+        await s.handlers.session_info_changed!({}, s.ctx);
+        expect(statSync(path).ino, "renaming a session keeps the same owner").toBe(inode);
+        const owner = JSON.parse(readFileSync(path, "utf8"));
+        expect(owner).toMatchObject({
+          address: "t9",
+          role: "judge",
+          pid: process.pid,
+          session: "uuid-1",
+          start_ticks: expect.stringMatching(/^\d+$/),
+        });
+        const tick = modelWatch(s.pi, s.ctx);
+        for (const stale of [{ session: "old" }, { start_ticks: "0" }, { role: "builder" }]) {
+          writeFileSync(request, JSON.stringify({ ...owner, ...stale, id: "wrong", model: "fake/fable" }));
+          await tick();
+          expect(s.calls).toEqual([]);
+        }
+        writeFileSync(request, JSON.stringify({ ...owner, id: "right", model: "fake/fable" }));
+        await tick();
+        expect(answer()).toMatchObject({ id: "right", status: "switched" });
+        expect(existsSync(record)).toBe(false);
+      } finally {
+        await s.handlers.session_shutdown!({}, s.ctx);
+      }
+    },
+  );
 
   test("a request for another process is stale: dropped, not applied", async () => {
     const s = session();

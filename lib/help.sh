@@ -25,7 +25,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
   desk          Desk agents: restore [--dry-run] (bring back what a reboot took) |
                 agent (a desk's program, for the desk mod: bercail-desk-agent, else plain Pi) |
                 restart DESK (an idle desk's Pi again on its session, to load updated code) |
-                model DESK PROVIDER/MODEL[:thinking] (switch a live desk's model) |
+                model DESK PROVIDER/MODEL[:thinking] (switch at idle or resume a quota pause, including in GPT-only mode.
+                  Builders and judges require native Pi on Linux. No reply means unconfirmed) |
                 prompt DESK (the guard prompt it waits on, as JSON) |
                 answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run] (answer that prompt; no needs a reason)
   sibling       A bstack lead's helper: sibling ROLE --name NAME [--cwd DIR] BRIEF starts the bstack role
@@ -280,9 +281,10 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   mixed mode), /statechart. For a Sol pass in GPT-only mode, use review-pr <url>.
   Settings: [bstack] in config.toml. gpt_only = true overrides pins and roles:
   GPT-6.3 Astra works, GPT-6.2 Sol reviews. Both required, no Claude fallback.
-  This governs bercail routing, not Pi's picker, RPC or direct summaries.
-  Stay on the assigned model and do not use /bug in GPT-only sessions.
-  Run bercail reconfigure, then start fresh desks. The defaults use both plans.
+  This governs new dispatches, not manual switches or saved session models.
+  A model switch cannot substitute for an independent Sol review.
+  Run bercail reconfigure. Set gpt_only = false and reconfigure for mixed defaults.
+  After upgrading, quit an idle Shep still reporting 'GPT-only requires' and choose Start Shep.
   In an old review desk, let the turn finish, /quit Pi and reopen the stack.
   statechart = true installs tla-ts (npm),
   Lean 4 (mise) and the statechart skill: TLA+ models of stateful changes,

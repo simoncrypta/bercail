@@ -4,7 +4,17 @@
 // session as DATA, one of them while a run is busy.
 // Usage: node tests/desk_model_pi_live.ts ROOT PI
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Term, fail, fails, pass, sleep, waitFor } from "./live_term.ts";
@@ -19,10 +29,11 @@ type Entry = {
   modelId?: string;
   customType?: string;
   details?: { authority?: boolean; requestId?: string };
-  data?: { to?: string };
+  data?: { to?: string; aborted?: boolean };
   message?: {
     role?: string;
     model?: string;
+    content?: unknown;
     stopReason?: string;
     customType?: string;
     details?: { authority?: boolean; requestId?: string };
@@ -51,15 +62,22 @@ async function main(run: string): Promise<void> {
     join(fake, "hc"),
     "#!/bin/bash\n" +
       `printf '%s\\n' "$*" >>${hcLog}\n` +
+      `if [[ $1 == label && -f '${project}/cancel' ]]; then echo ready >'${project}/labeling'; sleep 2; fi\n` +
       "[[ $1 == get ]] || exit 0\n" +
       `echo '{"address":"t9","state":"live","labels":{"bercail.role":"agent","bercail.space":"sp1"}}'\n`,
     { mode: 0o755 },
   );
   symlinkSync(PI, join(fake, "pi"));
+  // A manual session on a model outside the GPT-only dispatch pair.
+  const profile = join(home, ".local/share/bercail/pi");
+  mkdirSync(join(profile, "extensions"));
+  for (const file of ["fallback.ts", "provider-error.ts"])
+    copyFileSync(join(ROOT, "bstack/pi/extensions", file), join(profile, "extensions", file));
   writeFileSync(
-    join(home, ".local/share/bercail/pi/lead.json"),
-    JSON.stringify(["pi", "--model", "fake/opus:high", "-e", PROVIDER]),
+    join(profile, "models"),
+    "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n",
   );
+  writeFileSync(join(profile, "lead.json"), JSON.stringify(["pi", "--model", "fake/opus:high", "-e", PROVIDER]));
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(
       ([k]) => !/^(HC_|PI_|HERDR_|BERCAIL_|BEADS_|BD_|GIT_)/.test(k) && k !== "BASH_ENV",
@@ -112,7 +130,7 @@ async function main(run: string): Promise<void> {
     "#!/bin/bash\n" +
       `printf '{"address":"t9","session":"","cwd":"${project}","harness":"pi","space":"sp1",` +
       `"issue":"app-1","args":["--model","fake/opus:high"],"pid":%s}\\n' $$ >${record}\n` +
-      `exec pi --offline -ne -e ${PROVIDER} -e ${EXT} --model fake/opus:high --session-dir ${sessions} ` +
+      `exec pi --offline -ne -e ${PROVIDER} -e ${EXT} -e ${profile}/extensions/fallback.ts --model fake/opus:high --session-dir ${sessions} ` +
       "--no-skills --no-prompt-templates --no-context-files --tools bash\n",
     { mode: 0o755 },
   );
@@ -273,12 +291,92 @@ async function main(run: string): Promise<void> {
     if (last.model !== "opus" || !isDeepStrictEqual(recorded().args, ["--model", "fake/opus:high"]))
       fail(`a /model chat message switched the desk: ${last.model} ${readFileSync(record, "utf8")}`);
     if (!fails.length) pass("the session logs each switch, and a /model chat message switches nothing");
+
+    await tui.send("quota run\r", 20);
+    const quota = () => entries(sessionFile()).slice(log.length);
+    if (
+      !(await waitFor("the pause after a write", () => quota().some((e) => e.customType === "bercail-fallback-pause"), {
+        term: tui,
+      }))
+    )
+      return;
+    if (!(await swap("fake/fable:low", "fake/fable:low", "fake/opus:high"))) return;
+    if (
+      !(await waitFor(
+        "the same run finishes on fable",
+        () => quota().some((e) => e.message?.model === "fable" && e.message.stopReason === "stop"),
+        { term: tui },
+      ))
+    )
+      return;
+    if (
+      recorded().session !== session ||
+      recorded().pid !== owner.pid ||
+      readFileSync(join(project, "writes"), "utf8") !== "once" ||
+      !quota().some(
+        (e) => e.message?.model === "fable" && JSON.stringify(e.message.content).includes("write confirmed"),
+      ) ||
+      quota().filter((e) => e.message?.role === "user").length !== 1 ||
+      quota().filter((e) => e.customType === "bercail-fallback").length !== 1
+    )
+      fail("quota switch replaced the session, lost the tool result or replayed the request");
+    else pass("one continuation in the original Pi with the completed write intact");
+
+    // Esc while hc is labeling the accepted switch must win even with a queued steer.
+    if (!(await swap("fake/opus:high", "fake/opus:high", "fake/fable:low"))) return;
+    const start = entries(sessionFile()).length;
+    const canceled = () => entries(sessionFile()).slice(start);
+    await tui.send("quota run cancel\r", 20);
+    if (
+      !(await waitFor("second pause", () => canceled().some((e) => e.customType === "bercail-fallback-pause"), {
+        term: tui,
+      }))
+    )
+      return;
+    const path = follow("during-pause", "stack-child");
+    if (
+      !(await waitFor(
+        "follow-up submitted during pause",
+        () => JSON.parse(readFileSync(path, "utf8")).delivery === "submitted",
+        { term: tui },
+      ))
+    )
+      return;
+    const commands = join(state, "bercail/desk-commands");
+    writeFileSync(join(project, "cancel"), "");
+    writeFileSync(
+      join(commands, "t9.json"),
+      JSON.stringify({ id: "cancel", pid: owner.pid, session, start_ticks: owner.start_ticks, model: "fake/fable" }),
+    );
+    if (!(await waitFor("labeling the switch", () => readFileSync(join(project, "labeling"), "utf8"), { term: tui })))
+      return;
+    await tui.send("\x1b");
+    if (
+      !(await waitFor("canceled run settled", () => canceled().some((e) => e.customType === "fixture-settled"), {
+        term: tui,
+      }))
+    )
+      return;
+    const receipt = JSON.parse(readFileSync(join(commands, "t9.done.json"), "utf8"));
+    const stopped = canceled();
+    const logAfterPause = stopped.slice(stopped.findIndex((e) => e.customType === "bercail-fallback-pause"));
+    if (
+      receipt.id !== "cancel" ||
+      receipt.status !== "switched" ||
+      !receipt.stopped ||
+      !logAfterPause.some((e) => e.customType === "fixture-settled" && e.data?.aborted) ||
+      logAfterPause.some((e) => e.message?.role === "assistant") ||
+      logAfterPause.filter(arrived("during-pause")).length !== 1 ||
+      readFileSync(join(project, "writes"), "utf8") !== "onceonce"
+    )
+      fail(`Esc did not stop with the follow-up intact: ${JSON.stringify({ receipt, logAfterPause })}`);
+    else pass("Esc stops the switched run and retains the follow-up once");
   } finally {
     await tui.stop(5);
   }
 }
 
-const run = `/tmp/desk-model-pi.${process.pid}`;
+const run = join(tmpdir(), `desk-model-pi.${process.pid}`);
 mkdirSync(run);
 try {
   await main(run);

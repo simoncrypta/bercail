@@ -162,6 +162,12 @@ role_is() { # name role model brief
     and ($a[12] | endswith("bercail")) and $a[13:19] == ["scratch", "run", "--", "pi", "--model", $m]
     and ($a | index(["--append-system-prompt", $b]) != null)' "$p/roles.json" >/dev/null \
     || fail "$1 is not $2 on $3: $(jq -c --arg n "$1" '.[$n]' "$p/roles.json")"
+  if [[ "$2" == builder || "$2" == judge ]]; then
+    local ext="$HOME/.local/share/bercail/pi-extensions/bercail-desk.ts"
+    cmp "$ROOT/config/pi/extensions/bercail-desk.ts" "$ext" || fail "bstack did not install the model listener"
+    jq -e --arg n "$1" --arg ext "$ext" '.[$n] | index(["-e", $ext]) != null' "$p/roles.json" >/dev/null ||
+      fail "$1 cannot receive desk model requests"
+  fi
 }
 
 # Fails when roles.json has any of NAMES.
@@ -824,6 +830,20 @@ EOF
   doctor_bstack
 }
 
+@test "turning GPT-only off restores mixed dispatch on the next deploy" {
+  export FAKE_PI_READY='openai claude-bridge'
+  write_config <<<'[bstack]
+gpt_only = true'
+  deploy_bstack
+  role_is bstack-judge judge openai/gpt-6.2-sol:high bstack-judge
+  write_config <<<'[bstack]
+gpt_only = false'
+  deploy_bstack
+  role_is bstack-builder builder claude-bridge/claude-opus-5-5:high bstack-builder
+  role_is bstack-judge judge openai/gpt-6.3-astra:high bstack-judge
+  grep -q '^fable=claude-bridge/' "$(PI_DIR)/models"
+}
+
 @test "GPT-only refuses the old mixed desk even when the first invalidation write fails" {
   export FAKE_PI_READY='openai claude-bridge' FAKE_PI_LAUNCH_LOG="$HOME/launched"
   write_pi_config
@@ -877,6 +897,19 @@ SH
   jq -e '. == {}' "$p/roles.json" >/dev/null
   jq -es 'all(. == [])' "$p/lead.json" "$p/review.json" >/dev/null
   assert_eq 'gpt_only=true' "$(<"$p/models")"
+}
+
+@test "GPT-only keeps roles disabled when the sibling model listener cannot be installed" {
+  export FAKE_PI_READY=openai
+  write_config <<<'[bstack]
+gpt_only = true'
+  cp() {
+    [[ "$1" != */config/pi/extensions/bercail-desk.ts ]] || return 1
+    command cp "$@"
+  }
+  if deploy_bstack; then fail 'published roles without their listener'; fi
+  jq -e '. == {}' "$(PI_DIR)/roles.json" >/dev/null
+  assert_eq 'gpt_only=true' "$(<"$(PI_DIR)/models")"
 }
 
 @test "GPT-only refuses a missing login, Astra or Sol without leaving old commands runnable" {
