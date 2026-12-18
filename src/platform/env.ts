@@ -20,3 +20,9 @@ export const EnvLive = Layer.succeed(
 // One variable. Empty is unset, as the old `process.env.X || fallback` read it.
 export const variable = (name: string): Effect.Effect<string | undefined> =>
   Config.option(Config.String(name)).pipe(Effect.map(Option.getOrUndefined), Effect.orDie);
+
+// The ten seconds land gives a backend probe and bd list before it stops them,
+// or BERCAIL_TEST_BOUND_MS (1 to 9999 ms): a test that waits them out sets it shorter.
+export const boundMs = variable("BERCAIL_TEST_BOUND_MS").pipe(
+  Effect.map((ms) => (ms !== undefined && /^[1-9][0-9]{0,3}$/.test(ms) ? Number(ms) : 10_000)),
+);

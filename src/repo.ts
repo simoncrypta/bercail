@@ -4,7 +4,7 @@
 import { posix } from "node:path";
 import { Console, Effect, FileSystem, Option } from "effect";
 import { Paths, Proc, Which } from "./platform/capabilities.ts";
-import { variable } from "./platform/env.ts";
+import { boundMs, variable } from "./platform/env.ts";
 import { records as tomlRecords } from "./platform/toml.ts";
 import { childEnv, gitOk, gitOut } from "./git.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
@@ -289,7 +289,7 @@ const originOwns = (root: string) =>
       .run("origin", ["repo", "view", "--json", "mirrorStatus"], {
         cwd: root,
         env: yield* childEnv,
-        timeout: 10_000,
+        timeout: yield* boundMs,
         killGroup: true,
         boundChild: true,
         // A probe that SIGINT killed is 130, as Ctrl-C's.

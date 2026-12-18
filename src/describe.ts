@@ -14,7 +14,7 @@ import { Effect, FileSystem, Option } from "effect";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
 import { Host, Paths, Proc, Which } from "./platform/capabilities.ts";
-import { variable } from "./platform/env.ts";
+import { boundMs, variable } from "./platform/env.ts";
 import type { PolicyValue } from "./policy.ts";
 import { POLICY_DEFAULTS, POLICY_FILE, policyJson, trim, WS } from "./policy.ts";
 import { trunk } from "./repo.ts";
@@ -531,7 +531,7 @@ const beadsIds = (root: string) =>
         // As bash's pipe into jq: what bd printed counts, however bd ended (a signal, its time limit).
         .run(bd, ["list", "--all", "--json", "--limit", "0"], {
           cwd: root,
-          timeout: 10_000,
+          timeout: yield* boundMs,
           env: yield* childEnv,
           keepOutputOnSignal: true,
           keepOutputOnTimeout: true,

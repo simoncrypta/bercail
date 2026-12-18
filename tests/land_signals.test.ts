@@ -75,6 +75,8 @@ for (const held of ["stderr", "stdout"] as const) {
     `a backend probe killed by SIGINT while a helper in another session holds its ${held} still stops land with 130`,
     () => {
       sh("git remote add origin https://origin.cursor.com/git/acme/widgets");
+      // land waits for the probe's output up to its time limit: one second here, not ten.
+      vi.stubEnv("BERCAIL_TEST_BOUND_MS", "1000");
       // The helper leaves the probe's group for a session of its own, which land may not kill.
       const quiet = held === "stderr" ? ">/dev/null" : "2>/dev/null";
       writeFileSync(
@@ -211,6 +213,8 @@ for (const [how, end] of [
     `a beads id in the title is refused even when bd's list ends by ${how} after its answer`,
     () => {
       sh("direct; mkdir .beads");
+      // bd's time limit: one second here, not ten.
+      vi.stubEnv("BERCAIL_TEST_BOUND_MS", "1000");
       beadsList(end);
       sh("described 'file: add a line for example-123'");
       const before = head();
@@ -242,16 +246,18 @@ posixOnly(
 );
 
 posixOnly(
-  "a backend probe that itself never ends is still stopped at its ten seconds, and land goes on with gh",
+  "a backend probe that itself never ends is still stopped at its time limit, and land goes on with gh",
   () => {
     sh("git remote add origin https://origin.cursor.com/git/acme/widgets");
+    // Ten seconds in use; one here (BERCAIL_TEST_BOUND_MS).
+    vi.stubEnv("BERCAIL_TEST_BOUND_MS", "1000");
     writeFileSync(join(dir, "bin/origin"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
     sh("described");
     green();
     const t0 = Date.now();
     const ran = land(repo);
-    // land asks once, and the wait it starts once more: ten seconds each, never the probe's thirty.
-    expect(Date.now() - t0, "stopped at its time limit").toBeLessThan(45_000);
+    // land asks once, and the wait it starts once more: its limit each, never the probe's thirty.
+    expect(Date.now() - t0, "stopped at its time limit").toBeLessThan(VIA_BASH ? 45_000 : 15_000);
     expect(ran.stderr).toContain("origin repo view timed out");
     expect(ran.status).toBe(0);
   },
