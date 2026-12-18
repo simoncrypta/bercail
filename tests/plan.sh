@@ -43,13 +43,23 @@ affected() {
   fi
   [[ -f tests/readers.tsv && -f tests/weights.tsv ]] ||
     { printf 'tests/plan.sh: no tests/readers.tsv (bash tests/trace.sh) or tests/weights.tsv; running everything\n' >&2; all_items; return; }
-  picked="$(printf '%s\n%s\n' "$diff" "$new" | { grep . || true; } | sort -u | traced)"
+  picked="$(printf '%s\n%s\n' "$diff" "$new" | { grep . || true; } | sort -u |
+    traced "$(retraced "$since")")"
   if [[ "$picked" == "*" ]]; then all_items; else printf '%s\n' "$picked"; fi
 }
 
+# The test files whose row in tests/readers.tsv is new or changed since
+# commit $1, space-separated: a retrace moves only their own selection.
+retraced() {
+  LC_ALL=C comm -13 <(git show "$1:tests/readers.tsv" 2>/dev/null | LC_ALL=C sort) <(LC_ALL=C sort tests/readers.tsv) |
+    cut -f1 | paste -sd' ' || true
+}
+
 # The test files the changed paths on stdin need, sorted, or `*` for
-# everything. A path's readers are the rows that list it, and the rows marked
-# `*`, which copy the whole tree and read the copy. Everything for a path no
+# everything, with why on stderr. A change to tests/readers.tsv runs
+# tests/plan.bats and the test files whose rows changed ($1, from retraced):
+# no test reads the real table. A path's readers are the rows that list it,
+# and the rows marked `*`, which copy the whole tree and read the copy. Everything for a path no
 # row lists, a removed test file, and what a trace cannot follow: the npm
 # packages (node_modules is not watched) and CI's own files. A doc, AGENTS.md
 # and LICENSE count only their listed readers: the copiers' use of them is
@@ -59,7 +69,7 @@ affected() {
 # check job runs a selection alone, and a quarter is what each of its four
 # shards takes.
 traced() {
-  awk -F'\t' -v tests="$(compgen -G 'tests/*.bats' | paste -sd' ' || true) $(compgen -G 'tests/*.test.ts' | paste -sd' ' || true)" '
+  awk -F'\t' -v retraced="$1" -v tests="$(compgen -G 'tests/*.bats' | paste -sd' ' || true) $(compgen -G 'tests/*.test.ts' | paste -sd' ' || true)" '
     FILENAME == "tests/weights.tsv" { if ($0 !~ /^#/ && NF == 2) { weight[$1] = $2; total += $2; weighed++ } next }
     FILENAME == "tests/readers.tsv" {
       row[$1] = 1
@@ -68,22 +78,32 @@ traced() {
       next
     }
     { changed[$0] = 1 }
-    function everything() { print "*"; exit }
+    function everything(why) { print "tests/plan.sh: running everything: " why >"/dev/stderr"; print "*"; exit }
     END {
       n = split(tests, t, " ")
       for (i = 1; i <= n; i++) { exists[t[i]] = 1; if (!(t[i] in row)) pick[t[i]] = 1 }
       pick["tests/suite.bats"] = 1
       for (path in changed) {
-        if (path ~ /^(package(-lock)?\.json$|\.github\/)/) everything()
-        if (path ~ /^tests\/[^\/]+\.(bats|test\.ts)$/) { if (!(path in exists)) everything(); pick[path] = 1; continue }
+        if (path ~ /^(package(-lock)?\.json$|\.github\/)/) everything(path " changed, which a trace cannot follow")
+        if (path ~ /^tests\/[^\/]+\.(bats|test\.ts)$/) {
+          if (!(path in exists)) everything(path " is gone")
+          pick[path] = 1
+          continue
+        }
+        if (path == "tests/readers.tsv") {
+          pick["tests/plan.bats"] = 1
+          k = split(retraced, r, " "); for (i = 1; i <= k; i++) pick[r[i]] = 1
+          continue
+        }
         doc = path ~ /^docs\/.*\.md$/ || path == "AGENTS.md" || path == "LICENSE"
-        if (!(path in readers) && !doc) everything()
+        if (!(path in readers) && !doc) everything(path " is in no row of tests/readers.tsv")
         k = split(readers[path], r, " "); for (i = 1; i <= k; i++) pick[r[i]] = 1
         if (!doc) for (c in copier) pick[c] = 1
       }
       for (f in pick) if (!(f in exists)) delete pick[f]
       for (f in pick) sum += (f in weight) ? weight[f] : weighed ? total / weighed : 0
-      if (sum * 4 > total) everything()
+      if (sum * 4 > total)
+        everything(sprintf("the selection weighs %.0f%% of tests/weights.tsv, over a quarter", 100 * sum / total))
       for (f in pick) print f | "LC_ALL=C sort"
     }' tests/weights.tsv tests/readers.tsv -
 }

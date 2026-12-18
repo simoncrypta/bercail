@@ -135,13 +135,26 @@ traced() {
     || fail "untraced: $(plan --affected base)"
 }
 
-@test "a change to the shard weights runs the tests that read them, and one to the readers table everything" {
+@test "a change to the shard weights runs the tests that read them" {
   traced
   printf 'tests/desk.bats\t5\n' >>"$tree/tests/weights.tsv"
   [[ "$(plan --affected base)" == $'tests/c.bats\ntests/plan.bats\ntests/suite.bats' ]] || fail "$(plan --affected base)"
-  git -C "$tree" checkout -q -- tests/weights.tsv
-  printf 'tests/x.bats\tx\n' >>"$tree/tests/readers.tsv"
-  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "table: $(plan --affected base)"
+}
+
+# A desk that adds or moves a test file retraces it, as docs/development.md asks.
+@test "a retrace runs the planner's tests and the test files whose rows it added or changed, not the copiers" {
+  traced
+  # new.bats is in the base with no row yet; the retrace gives it one, and a
+  # new row for desk.bats, in a commit of their own, as CI plans them.
+  : >"$tree/tests/new.bats"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm new
+  git -C "$tree" branch -qf base
+  sed -i 's|^tests/desk.bats\t.*|tests/desk.bats\ttests/desk.bats lib/land.sh|' "$tree/tests/readers.tsv"
+  printf 'tests/new.bats\ttests/new.bats\n' >>"$tree/tests/readers.tsv"
+  git -C "$tree" commit -qam retrace
+  [[ "$(plan --affected base)" == $'tests/desk.bats\ntests/new.bats\ntests/plan.bats\ntests/suite.bats' ]] \
+    || fail "$(plan --affected base)"
 }
 
 @test "--smoke adds the smoke files to a selection, and is only for --affected" {
@@ -160,7 +173,8 @@ traced() {
 @test "a selection heavier than a quarter of the weights runs everything, a file they lack weighing their mean" {
   traced
   printf 'more\n' >>"$tree/lib/heavy.sh"
-  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "$(plan --affected base)"
+  run --separate-stderr plan --affected base
+  [[ "$output" == "$(plan)" && "$stderr" == *"over a quarter"* ]] || fail "$output $stderr"
   git -C "$tree" checkout -q -- lib/heavy.sh
   # a, b and c weigh the mean of suite's 10 and e's 30: 70 of 40.
   printf '%s\n' $'tests/suite.bats\t10' $'tests/e.bats\t30' >"$tree/tests/weights.tsv"
@@ -177,12 +191,16 @@ traced() {
   mkdir -p "$tree/tests/sub" "$tree/.github"
   for path in lib/help.sh tests/test_helper.bash tests/sub/x.test.ts package.json package-lock.json .github/ci.yml; do
     printf 'more\n' >>"$tree/$path"
-    [[ "$(plan --affected base)" == "$(plan)" ]] || fail "$path did not run everything"
+    run --separate-stderr plan --affected base
+    [[ "$output" == "$(plan)" ]] || fail "$path did not run everything"
+    # The CI log says why.
+    [[ "$stderr" == "tests/plan.sh: running everything: $path "* ]] || fail "$path: no reason: $stderr"
     rm "$tree/$path"
     git -C "$tree" restore .
   done
   rm "$tree/tests/a.bats"
-  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "a removed test"
+  run --separate-stderr plan --affected base
+  [[ "$output" == "$(plan)" && "$stderr" == *"tests/a.bats is gone"* ]] || fail "a removed test: $stderr"
   git -C "$tree" restore .
   rm "$tree/tests/readers.tsv"
   run --separate-stderr plan --affected base
