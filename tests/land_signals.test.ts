@@ -265,9 +265,11 @@ posixOnly(
 git remote set-url origin https://origin.cursor.com/acme/widgets
 git remote set-url --push origin https://github.com/simoncrypta/bercail.git
 described`);
+    // The helper outlives any sane land by far, so the bound can be loose on a
+    // crowded CI shard: a land that waited for it would take its whole minute.
     writeFileSync(
       join(dir, "bin/origin"),
-      `#!/bin/sh\nsleep 15 2>/dev/null &\necho $! >"${dir}/helper.pid"\nprintf '{"mirrorStatus":"outbound"}\\n'\nexit 0\n`,
+      `#!/bin/sh\nsleep 60 2>/dev/null &\necho $! >"${dir}/helper.pid"\nprintf '{"mirrorStatus":"outbound"}\\n'\nexit 0\n`,
       {
         mode: 0o755,
       },
@@ -275,12 +277,16 @@ described`);
     const before = head();
     const t0 = Date.now();
     const ran = land(repo, "--ci-branch", "xyz");
-    expect(Date.now() - t0, "no wait for the helper").toBeLessThan(8000);
-    expect([ran.stderr, ran.status]).toEqual(["", 0]);
-    expect(sh("git rev-parse HEAD^"), "committed on the old HEAD").toBe(before);
-    expect(started().join("\n"), "the wait on xyz").toContain("--ci-branch xyz");
     const helper = Number(readFileSync(join(dir, "helper.pid"), "utf8"));
-    expect(spawnSync("kill", ["-0", String(helper)]).status, "the helper was ended").not.toBe(0);
+    try {
+      expect(Date.now() - t0, "no wait for the helper").toBeLessThan(30_000);
+      expect([ran.stderr, ran.status]).toEqual(["", 0]);
+      expect(sh("git rev-parse HEAD^"), "committed on the old HEAD").toBe(before);
+      expect(started().join("\n"), "the wait on xyz").toContain("--ci-branch xyz");
+      expect(spawnSync("kill", ["-0", String(helper)]).status, "the helper was ended").not.toBe(0);
+    } finally {
+      spawnSync("kill", [String(helper)]);
+    }
   },
   SLOW,
 );
