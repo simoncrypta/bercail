@@ -1,6 +1,7 @@
+import { once } from "node:events";
 import { readFileSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { isolate, ROOT } from "./shell.ts";
 
 it("a child cannot run Node until the case asks for it", () => {
@@ -9,6 +10,41 @@ it("a child cannot run Node until the case asks for it", () => {
   expect(run(node)).toEqual({ status: 127, output: expect.stringContaining("add needNode()") });
   needNode();
   expect(run(node)).toEqual({ status: 0, output: `${process.execPath}\n` });
+});
+
+it("a background command runs in the case's own environment and process group, all of it reaped at teardown", async () => {
+  const { dir, home, start, stub } = isolate();
+  // Each leaves a child in its group; one keeps running, the other exits first.
+  stub("stays", 'sleep 30 & echo "$! $PWD $HOME"; exec sleep 30');
+  stub("exits", 'sleep 30 & echo "$!"');
+  const alive = (pid: number) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  // Registered first, so this checks the result of start's cleanup.
+  onTestFinished(async () => {
+    try {
+      expect(stays.signalCode).toBe("SIGKILL");
+      // A killed process answers kill 0 until it is reaped.
+      await vi.waitFor(() => expect([left, orphan].filter(alive)).toEqual([]));
+    } finally {
+      for (const pid of [left, orphan]) if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+  const stays = start(["stays"]);
+  const [line] = await once(stays.stdout, "data");
+  const [pid, ...rest] = String(line).trimEnd().split(" ");
+  const left = Number(pid);
+  expect(rest.join(" ")).toBe(`${dir} ${home}`);
+  expect(process.kill(-stays.pid!, 0)).toBe(true);
+  const exits = start(["exits"]);
+  const [out] = await once(exits.stdout, "data");
+  const orphan = Number(String(out).trim());
+  await once(exits, "exit");
+  expect(alive(orphan)).toBe(true);
 });
 
 it("a desktop command absent from the host stays absent", () => {

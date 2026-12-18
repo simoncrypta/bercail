@@ -3228,7 +3228,7 @@ test("a push hc runs on another machine gets no local checkout's policy, even on
     asked(command, main);
 });
 // Roles the policy table leaves out: the builder sibling, background Shep
-// (BERCAIL_ROLE=shep-bg, tests/shep.bats), and Shep with nobody at its screen.
+// (BERCAIL_ROLE=shep-bg, tests/shep_bg.test.ts), and Shep with nobody at its screen.
 const offTable: Record<string, GuardInput> = Object.fromEntries(
   [
     ["builder", "builder", true],

@@ -1,0 +1,164 @@
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, type TestContext } from "vite-plus/test";
+import { cli, read, shep } from "./shep.ts";
+
+it("question commands use Shep's scratch state and never infer an answer", (ctx) => {
+  const { state, command, checked } = shep(ctx);
+  expect(JSON.parse(checked("questions", "--json", "--all"))).toMatchObject({
+    version: 1,
+    questions: [],
+    selected: null,
+  });
+  expect(statSync(join(state, "questions.lock")).isFile()).toBe(true);
+  const list = checked("questions");
+  expect(list).toContain("no action authority");
+  expect(list).toContain("0 pending");
+  expect(command("question", "check", "Q1@1")).toEqual({
+    status: 1,
+    output: expect.stringContaining("unknown question revision"),
+  });
+  expect(existsSync(join(state, "questions.json"))).toBe(false);
+});
+
+function cards(ctx: TestContext) {
+  const shell = shep(ctx);
+  const { dir, run, checked } = shell;
+  const repo = join(dir, "repo");
+  expect(run(["git", "init", "-q", repo]).status).toBe(0);
+  function question(action: string, data: object) {
+    return run([...cli, "question", action], { input: JSON.stringify(data) });
+  }
+  function create(requestId: string, extra: object = {}) {
+    return question("create", {
+      requestId,
+      kind: "planning",
+      prompt: "Which desk first?",
+      options: ["auth", "search"],
+      origin: { event: "chat", session: "shep-1", entry: null },
+      repo,
+      issue: null,
+      topic: requestId,
+      desk: null,
+      base: null,
+      action: null,
+      ...extra,
+    });
+  }
+  const list = (...flags: string[]) => JSON.parse(checked("questions", ...flags));
+  return { ...shell, question, create, list };
+}
+
+it("questions --json lists what waits on the person, and --all the whole ledger", (ctx) => {
+  const { create, question, list, command } = cards(ctx);
+  for (const id of ["kept", "moot"]) expect(create(id).status).toBe(0);
+  expect(question("withdraw", { requestId: "w", token: "Q2@1", reason: "moot" }).status).toBe(0);
+  expect(list("--json")).toEqual({ landing: [], pending: [expect.objectContaining({ id: "Q1", revision: 1 })] });
+  for (const flags of [
+    ["--json", "--all"],
+    ["--all", "--json"],
+  ])
+    expect(list(...flags).questions).toMatchObject([{ status: "pending" }, { status: "withdrawn" }]);
+  for (const flags of [["--json --all"], ["--json", "--typo"]])
+    expect(command("questions", ...flags)).toEqual({
+      status: 2,
+      output: expect.stringContaining("usage: bercail shep questions [--json [--all]]"),
+    });
+});
+
+it("shep pick answers a card from a person's terminal, and refuses a pipe or an agent's shell", (ctx) => {
+  const { create, run, env, list, unavailable } = cards(ctx);
+  env.SHELL = "/bin/bash";
+  if (run(["script", "-qec", "true", "/dev/null"]).status !== 0) unavailable(ctx, "no util-linux script for a pty");
+  expect(create("plan").status).toBe(0);
+  delete env.PI_CODING_AGENT;
+  const terminal = ["script", "-qec", '"$ROOT/bin/bercail" shep pick', "/dev/null"];
+  expect(run([...cli, "pick"], { input: "1\n1\n" })).toEqual({
+    status: 1,
+    output: expect.stringContaining("bercail shep pick is the person's, at a terminal; run it in a terminal"),
+  });
+  expect(run(terminal, { env: { PI_CODING_AGENT: "true" }, input: "1\n1\n" })).toEqual({
+    status: 1,
+    output: expect.stringContaining("this shell has PI_CODING_AGENT set, so it is an agent's"),
+  });
+  expect(list("--json").pending).toMatchObject([{ status: "pending" }]);
+  const pick = run(terminal, { input: "1\n2\n" });
+  expect(pick.status, pick.output).toBe(0);
+  expect(pick.output).toContain('Recorded "search" as the terminal picker.');
+  expect(pick.output).toContain("nothing waits on you");
+  expect(list("--json", "--all").questions[0].answer).toMatchObject({ choice: "search", source: "terminal picker" });
+});
+
+it("[shep] decision_timeout sets a reversible question's deadline, in the helper and in Shep's Pi", (ctx) => {
+  const { create, config, launch } = cards(ctx);
+  function timeout(value: string) {
+    writeFileSync(config, `[shep]\ndecision_timeout = ${value}\n`);
+  }
+  const ask = (id: string) => create(id, { recommendation: { choice: "auth", why: "smaller" }, reversible: true });
+  function minutes(id: string) {
+    const result = ask(id);
+    expect(result.status, result.output).toBe(0);
+    const { deadline, createdAt } = JSON.parse(result.output);
+    return deadline ? (Date.parse(deadline) - Date.parse(createdAt)) / 60_000 : null;
+  }
+  expect(minutes("r1")).toBe(30);
+  timeout("5");
+  expect(minutes("r2")).toBe(5);
+  timeout("0");
+  expect(minutes("r3")).toBeNull();
+  timeout('"soon"');
+  expect(ask("r4")).toEqual({
+    status: 1,
+    output: expect.stringContaining("[shep] decision_timeout must be a whole number of minutes, not soon"),
+  });
+  timeout("45");
+  expect(launch("run").lines).toContain("pi timeout=45");
+});
+
+it("Discuss runs a read-only Pi on a branch of Shep's session at the question, and reopens on it", (ctx) => {
+  const { state, share, create, launch } = cards(ctx);
+  const sessions = join(state, "pi-sessions");
+  mkdirSync(sessions, { recursive: true });
+  mkdirSync(join(state, "workspace"));
+  // a1 asked the question. The later turn must not appear in the branch.
+  writeFileSync(
+    join(sessions, "2026-11-15T12-00-00-000Z_shep-1.jsonl"),
+    `{"type":"session","version":3,"id":"shep-1","timestamp":"2026-11-15T12:00:00Z","cwd":"/w"}
+{"type":"message","id":"u1","parentId":null,"timestamp":"t","message":{"role":"user","content":"next?"}}
+{"type":"message","id":"a1","parentId":"u1","timestamp":"t","message":{"role":"assistant","content":[{"type":"text","text":"A or B?"}]}}
+{"type":"message","id":"u2","parentId":"a1","timestamp":"t","message":{"role":"user","content":"later"}}
+`,
+  );
+  expect(
+    create("r1", {
+      prompt: "Which first?",
+      options: ["A", "B"],
+      topic: "plan",
+      origin: { event: "chat", session: "shep-1", entry: "a1" },
+    }).status,
+  ).toBe(0);
+  const { lines, argv, args } = launch("discuss", "Q1@1");
+  expect(lines).toContain(`pi cwd=${state}/workspace inbox= role=discuss anthropic=unset discuss=Q1@1`);
+  for (const want of [
+    "--model fake/lead:high",
+    "-e npm:pi-claude-bridge@0.12.0",
+    "-e /x/fallback.ts",
+    `-e ${share}/pi/discuss.ts`,
+    "--tools read,grep,find,ls",
+    "--no-extensions",
+    "--no-mcp",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-context-files",
+  ])
+    expect(args).toContain(` ${want} `);
+  expect(args).not.toMatch(
+    /inbox\.ts|question-commands\.ts|compaction\.ts|--continue|--session-dir|--skill|--append-system-prompt|--approve/,
+  );
+  expect(argv).toContain("--session");
+  const branch = argv[argv.indexOf("--session") + 1]!;
+  expect(branch.startsWith(`${state}/discuss/sessions/`)).toBe(true);
+  expect(JSON.parse(read(branch).trimEnd().split("\n").at(-1)!).id).toBe("a1");
+  expect(readdirSync(sessions, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())).toHaveLength(1);
+  expect(launch("discuss", "Q1@1").argv).toContain(branch);
+});

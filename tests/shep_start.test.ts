@@ -1,0 +1,260 @@
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { expect, it } from "vite-plus/test";
+import { cli, read, shep } from "./shep.ts";
+import { isolate, ROOT } from "./shell.ts";
+
+it("a start runs Pi with no question and no config", (ctx) => {
+  const { command, config, log } = shep(ctx);
+  expect(command("run")).toEqual({ status: 0, output: "" });
+  expect(read(log).match(/^pi cwd=/gm)).toHaveLength(1);
+  expect(existsSync(config)).toBe(false);
+});
+
+it("Pi runs in its own folder and sessions on the lead model, with Shep rules and inbox only", (ctx) => {
+  const { state, share, home, launch } = shep(ctx);
+  const { args, lines } = launch("run");
+  expect(lines).toContain(`pi cwd=${state}/workspace inbox=${state}/inbox role=shep anthropic=unset discuss=`);
+  for (const want of [
+    "--model fake/lead:high",
+    "-e npm:pi-claude-bridge@0.12.0",
+    "-e /x/fallback.ts",
+    `-e ${share}/pi/inbox.ts`,
+    `-e ${share}/pi/follower.ts`,
+    `-e ${share}/pi/compaction.ts`,
+    `-e ${share}/pi/question-commands.ts`,
+    `--append-system-prompt ${share}/SHEP.md`,
+    `--append-system-prompt ${state}/context.md`,
+    "--no-context-files",
+    "--approve",
+    `--session-dir ${state}/pi-sessions`,
+    "--continue",
+    `--skill ${home}/.agents/skills/handoff`,
+    `--skill ${home}/.agents/skills/describe`,
+  ])
+    expect(args).toContain(` ${want} `);
+  expect(args).not.toMatch(/instructions\.md|\/x\/bstack|desk-restore/);
+  for (const name of ["inbox", "delivered"]) expect(statSync(join(state, name)).isDirectory()).toBe(true);
+});
+
+it("Shep starts Pi with PI_CLIPBOARD_OSC52=1", (ctx) => {
+  const { env, launch } = shep(ctx);
+  env.PI_CLIPBOARD_OSC52 = "";
+  expect(launch("run").lines).toContain("pi-osc52 1");
+});
+
+it("git in Shep's Pi opens no editor: a commit with no -m returns at once", (ctx) => {
+  const { pi, env, checked, home } = shep(ctx);
+  env.GIT_MERGE_AUTOEDIT = "yes";
+  // As in test_helper.bash's pi_runs_git_editors, leave a marker if any of
+  // the three commands asks for an editor, even if it doesn't wait for one.
+  pi(`set -e
+    git init -q
+    git config user.email test@example.com
+    git config user.name test
+    git config core.editor 'touch "$HOME/opened" && false'
+    git config sequence.editor 'touch "$HOME/opened" && false'
+    git commit --allow-empty -qm base
+    git switch -qc side
+    git commit --allow-empty -qm side
+    git switch -q -
+    printf '%s\\n' '#!/bin/sh' '! grep -q "why this merge is necessary" "$1" || touch "$HOME/opened"' >.git/hooks/prepare-commit-msg
+    chmod +x .git/hooks/prepare-commit-msg
+    git commit --allow-empty || :
+    git rebase -i --root
+    git merge --no-ff side`);
+  const output = checked("run");
+  expect(existsSync(join(home, "opened"))).toBe(false);
+  expect(output).toContain("Aborting commit due to empty commit message.");
+  expect(output).toContain("Successfully rebased");
+  expect(output).toContain("Merge made by");
+});
+
+function theme(folder: string, name: string) {
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, name), "");
+}
+
+it("Shep's Pi on Omarchy runs on Omarchy's theme for that run only, not in Pi's settings", (ctx) => {
+  const { home, launch } = shep(ctx);
+  theme(join(home, ".local/state/omarchy/current/theme"), "pi.json");
+  theme(join(home, ".pi/agent/themes"), "omarchy-system.json");
+  expect(launch("run").args).toContain(" --use-theme omarchy-system ");
+  expect(existsSync(join(home, ".pi/agent/settings.json"))).toBe(false);
+});
+
+it("Shep's Pi keeps its own theme off Omarchy or in an independent Pi profile", (ctx) => {
+  const { home, dir, env, launch } = shep(ctx);
+  theme(join(home, ".pi/agent/themes"), "omarchy-system.json");
+  expect(launch("run").args).not.toContain("--use-theme");
+  theme(join(home, ".local/state/omarchy/current/theme"), "pi.json");
+  env.PI_CODING_AGENT_DIR = join(dir, "profile");
+  theme(join(env.PI_CODING_AGENT_DIR, "themes"), "omarchy-system.json");
+  expect(launch("run").args).not.toContain("--use-theme");
+});
+
+it("Shep runs on a scratch TMPDIR of its own, gone once it exits", (ctx) => {
+  const { env, pi, stub, checked, log } = shep(ctx);
+  pi('echo "$TMPDIR" >>"$LOG"; mktemp >>"$LOG"');
+  // On a loaded machine Shep can read on while the grep for holders is still exiting.
+  stub("grep", '/usr/bin/grep "$@"; rc=$?; case "$*" in *environ*) exec >&-; sleep 0.3;; esac; exit "$rc"');
+  checked("run");
+  const [seen, made] = read(log).trimEnd().split("\n").slice(-2) as [string, string];
+  expect(seen).toBe(join(env.BERCAIL_SCRATCH_ROOT!, basename(seen)));
+  expect(basename(seen)).toMatch(/^\d+$/);
+  expect(made.startsWith(`${seen}/`)).toBe(true);
+  expect(existsSync(seen)).toBe(false);
+  expect(readdirSync(env.TMPDIR!)).toEqual([]);
+});
+
+it("no Pi: it says how to install it", () => {
+  const { run } = isolate();
+  // Even /usr/bin may have a pi.
+  const result = run([
+    "bash",
+    "-ec",
+    `mkdir tools
+    for tool in bash dirname; do ln -s "$(command -v "$tool")" tools/; done
+    PATH="$PWD/tools" exec "$ROOT/bin/bercail" shep run`,
+  ]);
+  expect(result.status).toBe(0);
+  expect(result.output).toContain("Pi is not installed; install it with: mise use -g pi");
+  expect(result.output).toContain("Press Enter to close");
+});
+
+it("the shep usage names every subcommand", () => {
+  const result = isolate().run([...cli, "unknown"]);
+  expect(result.status).toBe(2);
+  expect(result.output).toContain("usage: bercail shep");
+  const commands =
+    "run status runtime outcomes bg discuss repos brief board queue remember forget list diagram pick questions";
+  for (const name of [...commands.split(" "), "task dispatch", "mistake KEY", "mistake group", "mistake list"]) {
+    expect(result.output).toMatch(new RegExp(`(?:bercail shep |\\| )${name}\\b`));
+  }
+  const actions =
+    "create revise reply answer withdraw get check thread panel expire waiting discuss closed push-approval policy-trust";
+  const question = result.output.match(/\bquestion ([\w|-]+)/)?.[1];
+  expect(question?.split("|")).toEqual(expect.arrayContaining(actions.split(" ")));
+});
+
+it("no key on any command line", (ctx) => {
+  const { launch, log } = shep(ctx);
+  expect(launch("run").lines).toContainEqual(expect.stringMatching(/^pi cwd=/));
+  expect(read(log)).not.toContain("sk-ant-test");
+});
+
+function diagram(source: string, file?: string) {
+  const { run, dir } = isolate();
+  if (file) writeFileSync(join(dir, file), source);
+  const args = file ? [file] : [];
+  const result = run(["bash", "-c", 'exec "$@" 2>err', "diagram", ...cli, "diagram", ...args], {
+    input: file ? "" : source,
+  });
+  return { ...result, error: read(join(dir, "err")) };
+}
+
+it("shep diagram drops click and link statements, after a ; and in any case too", () => {
+  const result = diagram(`flowchart TD
+  A["go; click A"] --> B; click A "https://evil.example/a"
+  CLICK B href "https://evil.example/b" %% why
+  click C call cb()
+  B --> C
+  linkStyle 0 stroke:red
+classDiagram
+  link K "https://evil.example/k"
+`);
+  expect(result).toEqual({
+    status: 0,
+    output: `flowchart TD
+  A["go; click A"] --> B
+  %% why
+  B --> C
+  linkStyle 0 stroke:red
+classDiagram
+`,
+    error: "bercail shep: dropped 4 click/link statement(s)\n",
+  });
+});
+
+it("shep diagram drops a click behind a control character or a Unicode space, which Pi's renderer still reads", () => {
+  // The renderer deletes controls and splits words on Unicode spaces.
+  const clicks = [
+    "  \u00a0click A",
+    "  cl\u0085ick A",
+    "  \u3000click A",
+    "\ufeffclick A",
+    "  cl\x01ick A",
+    "  click\rA",
+    "  cl\0ick A",
+  ];
+  const chart = "flowchart TD\n  A --> B\n";
+  expect(diagram(chart + clicks.map((c) => `${c} "u"\n`).join(""))).toEqual({
+    status: 0,
+    output: chart,
+    error: "bercail shep: dropped 7 click/link statement(s)\n",
+  });
+});
+
+it("shep diagram prints a file with no links as it is, and says how to pass one it cannot read", () => {
+  const chart = `stateDiagram-v2
+  [*] --> Idle
+  Idle --> Run : start; Run --> [*]
+  Run --> clickable
+  %%{init: {"theme": "dark"}}%%
+`;
+  // Relative, so awk could mistake the name for a variable assignment.
+  expect(diagram(chart, "a=chart.mmd")).toEqual({ status: 0, output: chart, error: "" });
+  const { run, dir } = isolate();
+  const missing = join(dir, "none.mmd");
+  expect(run([...cli, "diagram", missing])).toEqual({
+    status: 1,
+    output: `bercail shep: cannot read ${missing}; pass a Mermaid file, or the diagram on stdin\n`,
+  });
+});
+
+function deploy(stale = false) {
+  const { run, home } = isolate();
+  const share = join(home, ".local/share/bercail/shep");
+  if (stale) {
+    mkdirSync(join(share, "pi"), { recursive: true });
+    writeFileSync(join(share, "pi/dropped.ts"), "export default () => {};\n");
+  }
+  const result = run([
+    "bash",
+    "-euo",
+    "pipefail",
+    "-c",
+    `export INSTALL_SRC="$ROOT"
+    for l in common config bstack shep; do source "$ROOT/lib/$l.sh"; done
+    deploy_shep`,
+  ]);
+  expect(result.status, result.output).toBe(0);
+  return share;
+}
+
+it("deploy installs Shep rules, the background brief and Pi extensions", () => {
+  const share = deploy();
+  for (const rel of [
+    "SHEP.md",
+    "BACKGROUND.md",
+    "pi/inbox.ts",
+    "pi/follower.ts",
+    "pi/compaction.ts",
+    "pi/questions.ts",
+    "pi/question-commands.ts",
+    "pi/question-target.ts",
+    "pi/question-cli.ts",
+    "pi/discuss.ts",
+    "pi/land-chain.ts",
+    "pi/guard-sweep.ts",
+    "pi/picker.ts",
+  ]) {
+    expect(readFileSync(join(share, rel)).equals(readFileSync(join(ROOT, "shep", rel))), rel).toBe(true);
+  }
+});
+
+it("deploy drops a Shep extension file the release no longer ships", () => {
+  const share = deploy(true);
+  expect(existsSync(join(share, "pi/dropped.ts"))).toBe(false);
+  expect(read(join(share, "pi/questions.ts"))).toBe(read(join(ROOT, "shep/pi/questions.ts")));
+});

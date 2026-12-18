@@ -140,7 +140,9 @@ tests/shell_block.bats	10.112
 tests/shell_rc.test.ts	0.064
 tests/shell.test.ts	0.718
 tests/shep_background.test.ts	0.524
-tests/shep.bats	104.569
+tests/shep.bats	0
+tests/shep_bg.test.ts	34.360
+tests/shep_cards.test.ts	7.427
 tests/shep_compaction.test.ts	0.562
 tests/shep_context.bats	461.794
 tests/shep_decision_default.test.ts	4.705
@@ -161,6 +163,8 @@ tests/shep_question_cli.test.ts	16.120
 tests/shep_question_commands.test.ts	0.528
 tests/shep_questions.test.ts	3.290
 tests/shep_runtime.test.ts	7.108
+tests/shep_start.test.ts	8.274
+tests/shep_stop.test.ts	19.328
 tests/shep_task_delivery.test.ts	0.164
 tests/shep_task.test.ts	26.122
 tests/shep_task_timeout.test.ts	0.618

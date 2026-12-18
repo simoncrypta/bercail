@@ -40,8 +40,8 @@ readers() {
       printf '%s\n' tests/routine.bats "tests/routine_${name%.sh}.bats" ;;
     lib/cleanup.sh)
       printf '%s\n' tests/{cleanup,routine_cleanup,land_card,job_merge}.bats vitest ;;
-    lib/shep-context.sh) printf '%s\n' tests/{shep,shep_context,todo,routine_rules,routine_mistakes,routine_cleanup,routine_deps}.bats vitest ;;
-    shep/SHEP.md | shep/pi/compaction.ts) printf '%s\n' tests/shep.bats vitest ;;
+    lib/shep-context.sh) printf '%s\n' tests/{shep_context,todo,routine_rules,routine_mistakes,routine_cleanup,routine_deps}.bats vitest ;;
+    shep/SHEP.md | shep/pi/compaction.ts) printf '%s\n' vitest ;;
     *) return 1 ;;
   esac
 }

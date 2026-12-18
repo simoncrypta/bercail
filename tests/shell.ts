@@ -1,7 +1,8 @@
 // Like test_helper.bash's isolate, but for Vitest cases that still drive Bash.
 // setup.ts guards hc and herdr-app for the file. Give each case its own HOME
 // and stand-ins ahead of those guards, without changing the worker's environment.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   accessSync,
   constants,
@@ -18,7 +19,7 @@ import { onTestFinished, type TestContext } from "vite-plus/test";
 
 export const ROOT = join(import.meta.dirname, "..");
 
-type Options = { env?: NodeJS.ProcessEnv; cwd?: string };
+type Options = { env?: NodeJS.ProcessEnv; cwd?: string; input?: string };
 
 export function isolate() {
   const dir = mkdtempSync(join(tmpdir(), "bercail-shell-"));
@@ -97,11 +98,31 @@ export function isolate() {
     if (onPath(name)) stub(name, `printf '${name} %s\\n' "$*" >> "\${0%/*}/../desktop-calls"`);
   }
 
+  function start(argv: string[]) {
+    const child = spawn("bash", ["-c", 'exec "$@" 2>&1', "start", ...argv], {
+      cwd: dir,
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    // The whole group, even once the command has exited: what it started stays in it.
+    onTestFinished(async () => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
+      }
+      if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+    });
+    return child;
+  }
+
   function run(argv: string[], opts: Options = {}) {
     // Merge at the source so writes stay in order, as in bats run.
     const result = spawnSync("bash", ["-c", 'exec "$@" 2>&1', "run", ...argv], {
       cwd: opts.cwd ?? dir,
       env: { ...env, ...opts.env },
+      input: opts.input,
       timeout: 120_000,
       encoding: "utf8",
     });
@@ -130,5 +151,5 @@ export function isolate() {
       unavailable(ctx, `no npm ci in ${ROOT}`);
     }
   }
-  return { dir, home, env, stub, run, need, needNode, needCompiled, unavailable };
+  return { dir, home, env, stub, run, start, need, needNode, needCompiled, unavailable };
 }

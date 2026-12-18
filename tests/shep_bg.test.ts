@@ -1,0 +1,263 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { expect, it, type TestContext } from "vite-plus/test";
+import { read, shep } from "./shep.ts";
+
+// bd knows bc-1 only in repo. hc logs run's argv and answers get/ls from the env.
+function background(ctx: TestContext) {
+  const shell = shep(ctx);
+  const { dir, stub, env, checked, command } = shell;
+  const repo = join(dir, "repo");
+  const calls = join(dir, "hc-run");
+  mkdirSync(repo);
+  env.REPO = repo;
+  env.HC_RUN_LOG = calls;
+  stub(
+    "bd",
+    `if [ "$PWD" = "$REPO" ] && [ "$1 $2" = 'show bc-1' ]; then
+      printf '%s\\n' '[{"id":"bc-1","title":"Wait for CI on PR 12,\\nthen merge it."}]'
+    else
+      echo '{"error":"no issues found matching the provided IDs","schema_version":1}'
+      exit 1
+    fi`,
+  );
+  stub(
+    "hc",
+    `case "$1" in
+    get) [ "$2" = "$HC_LIVE" ] || { echo '{"error":{"kind":"not_found"}}'; exit 5; }
+         echo '{"state":"live"}' ;;
+    ls) echo "$HC_LS" ;;
+    run) printf '%s\\n' "$@" >"$HC_RUN_LOG"
+         while [ "$#" -gt 0 ] && [ "$1" != --name ]; do shift; done
+         printf '{"address":"t20","agent":"env","cwd":"/x","name":"%s","state":"live","turn":0}\\n' "$2" ;;
+  esac`,
+  );
+  const bg = (issue = "bc-1", cwd = repo) => JSON.parse(checked("bg", "--issue", issue, "--cwd", cwd));
+  function refused(...args: string[]) {
+    const result = command("bg", ...args);
+    expect(result.status, result.output).toBe(args.length ? 1 : 2);
+    return result.output.trimEnd();
+  }
+  return { ...shell, repo, calls, bg, refused };
+}
+
+it("shep bg runs bash and shep_wait on the lead's guard as shep-bg, with no lead skills and one assigned issue", (ctx) => {
+  const { repo, calls, share, state, guard, bg } = background(ctx);
+  const title = "Wait for CI on PR 12, then merge it";
+  expect(bg()).toEqual({ address: "t20", name: "shep-bg-bc-1", cwd: "/x", issue: "bc-1", issue_title: title });
+  expect(read(calls).trimEnd().split("\n")).toEqual([
+    "run",
+    "--bg",
+    "--json",
+    "--name",
+    "shep-bg-bc-1",
+    "--cwd",
+    repo,
+    "--outlive-parent",
+    "--no-notify",
+    "--rm",
+    "--label",
+    "bercail.role=agent",
+    "--label",
+    "bercail.shep=bg",
+    "--label",
+    "bercail.issue=bc-1",
+    "--label",
+    `bercail.issue_title=${title}`,
+    "--",
+    "env",
+    "-u",
+    "ANTHROPIC_API_KEY",
+    "-u",
+    "ANTHROPIC_BASE_URL",
+    "-u",
+    "ANTHROPIC_AUTH_TOKEN",
+    "-u",
+    "BERCAIL_SHEP_INBOX",
+    "BERCAIL_ROLE=shep-bg",
+    "BERCAIL_ISSUE=bc-1",
+    `BERCAIL_BG_BRIEF=${share}/BACKGROUND.md`,
+    `BERCAIL_SHEP_STATE=${state}`,
+    `BERCAIL_BG_MAIN=${repo}`,
+    `BERCAIL_ISSUE_TITLE=${title}`,
+    "TERM=xterm-256color",
+    "COLORTERM=truecolor",
+    "bercail-desk-agent",
+    "--prompt",
+    `Your job is beads issue bc-1: ${title}. Run \`bd show bc-1\` (read its comments too) and do exactly what it describes, then stop.`,
+    "pi",
+    "--model",
+    "fake/lead:high",
+    "-e",
+    "npm:pi-claude-bridge@0.12.0",
+    "-e",
+    "/x/fallback.ts",
+    "-e",
+    guard,
+    "-e",
+    `${share}/pi/background.ts`,
+    "--no-extensions",
+    "--no-mcp",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-context-files",
+    "--no-approve",
+    "--tools",
+    "read,grep,find,ls,bash,shep_wait",
+    "--system-prompt",
+    `${share}/BACKGROUND.md`,
+  ]);
+});
+
+it("shep bg runs on the GPT model deploy resolved, else Fable, else the lead's", (ctx) => {
+  const { bg, calls, lead } = background(ctx);
+  const fable = "claude-bridge/claude-fable-5-2#high";
+  function model(gpt: string, fallback: string) {
+    writeFileSync(
+      join(dirname(lead), "models"),
+      `claude=claude-bridge/claude-opus-5-5#high\nfable=${fallback}\ngpt=${gpt}\n`,
+    );
+    bg();
+    return read(calls);
+  }
+  expect(model("openai/gpt-6.3-astra#high", fable)).toContain("\npi\n--model\nopenai/gpt-6.3-astra:high\n-e\n");
+  expect(model("", fable)).toContain("\npi\n--model\nclaude-bridge/claude-fable-5-2:high\n-e\n");
+  expect(model("", "")).toContain("\npi\n--model\nfake/lead:high\n-e\n");
+});
+
+it("shep bg refuses a live duplicate, an issue bd does not know there, and no issue", (ctx) => {
+  const { dir, repo, env, calls, refused } = background(ctx);
+  env.HC_LIVE = "shep-bg-bc-1";
+  expect(refused("--issue", "bc-1", "--cwd", repo)).toMatch(/shep-bg-bc-1 is already running.*hc kill shep-bg-bc-1/);
+  delete env.HC_LIVE;
+  const unknown = refused("--issue", "bc-1");
+  expect(unknown).toContain(`bd does not know bc-1 in ${dir}`);
+  expect(unknown).toContain("--cwd");
+  expect(refused()).toContain("usage: bercail shep bg --issue ID");
+  expect(existsSync(calls)).toBe(false);
+});
+
+it("shep bg keys a trail's worker by main checkout, not by the trail number alone", (ctx) => {
+  const { dir, env, stub, run, calls, bg, refused } = background(ctx);
+  const repo = join(dir, "app");
+  let other = join(dir, "other/app");
+  // The worker name keeps only four hex digits; don't let the fixtures collide.
+  const hash = (path: string) => createHash("sha256").update(path).digest("hex").slice(0, 4);
+  while (hash(other) === hash(repo)) other = `${dirname(other)}x/app`;
+  function git(cwd: string, ...args: string[]) {
+    const result = run(["git", "-C", cwd, ...args]);
+    expect(result.status, result.output).toBe(0);
+  }
+  for (const [cwd, project] of [
+    [repo, "proj"],
+    [other, "proj2"],
+  ] as const) {
+    mkdirSync(cwd, { recursive: true });
+    git(cwd, "init", "-q");
+    git(cwd, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "base", "--allow-empty");
+    git(cwd, "remote", "add", "origin", `entire://entire.example/et/${project}/app`);
+  }
+  env.ENTIRE_BIN = join(dir, "bin/entire");
+  stub(
+    "entire",
+    `case "$1 $2 $3" in
+    'repo view --json') echo '{"id":"R-app"}' ;;
+    'trail show 3') echo '{"number":3,"id":"T3","title":"Wait for the trail gates","status":"open","phase":"planning","repoIds":["R-app"],"changes":[]}' ;;
+    *) exit 1 ;;
+  esac`,
+  );
+  const name = `shep-bg-app-${hash(repo)}-trail-3`;
+  expect(bg("trail:3", repo)).toMatchObject({ name, issue: "trail:3", issue_title: "Wait for the trail gates" });
+  expect(read(calls)).toContain("\nbercail.issue=trail:3\n");
+  expect(read(calls)).toContain("Run `bercail job show trail:3` (its body and comments)");
+  git(repo, "worktree", "add", "-qb", "wait", `${repo}.wait`);
+  env.HC_LIVE = name;
+  expect(refused("--issue", "trail:3", "--cwd", `${repo}.wait`)).toContain(`${name} is already running`);
+  expect(bg("trail:3", other).name).toBe(`shep-bg-app-${hash(other)}-trail-3`);
+  delete env.HC_LIVE;
+  expect(refused("--issue", "trail:8", "--cwd", repo)).toContain(`Entire has no trail:8 for ${repo}`);
+});
+
+it("shep mistake accepts a trail id but not a malformed one", (ctx) => {
+  const { state, dir, run, checked, command } = shep(ctx);
+  const app = join(dir, "app");
+  expect(run(["git", "init", "-q", app]).status).toBe(0);
+  checked("mistake", "group", "G1", "Wrong trail", "--against", "process");
+  checked(
+    "mistake",
+    "wrong-trail",
+    "Read the gates on the wrong head",
+    "--group",
+    "G1",
+    "--repo",
+    app,
+    "--issue",
+    "trail:3",
+  );
+  expect(JSON.parse(read(join(state, "mistakes.jsonl"))).issue).toBe("trail:3");
+  expect(command("mistake", "wrong-trail", "x", "--issue", "trail:x;y")).toEqual({
+    status: 1,
+    output: expect.stringContaining("is neither a beads id nor a trail (trail:N)"),
+  });
+});
+
+it("shep bg prints bd's error when bd gives no answer in time, not that bd does not know the issue", (ctx) => {
+  const { refused, repo, calls, stub } = background(ctx);
+  stub("bd", "exec sleep 30");
+  expect(refused("--issue", "bc-1", "--cwd", repo)).toBe(`bd show bc-1 in ${repo} failed: no answer within 10 seconds`);
+  expect(existsSync(calls)).toBe(false);
+});
+
+it("shep bg prints bd's error when another bd's maintenance holds the workspace, not that bd does not know the issue", (ctx) => {
+  const { refused, repo, calls, stub } = background(ctx);
+  const error =
+    "a maintenance operation is running on this workspace; retry when it completes: workspacegate: held by another bd process: workspace gate busy";
+  stub("bd", `echo '${JSON.stringify({ error })}'; exit 1`);
+  expect(refused("--issue", "bc-1", "--cwd", repo)).toBe(`bd show bc-1 in ${repo} failed: ${error}`);
+  expect(existsSync(calls)).toBe(false);
+});
+
+it("shep run, discuss and bg start no Pi without the lead's guard, and say to run bercail update", (ctx) => {
+  const { repo, lead, guard, log, calls, refused, checked } = background(ctx);
+  const missing = `bercail shep: bstack's lead profile ${lead} is missing, or names no model or guard; run bercail update`;
+  function denied(message = missing) {
+    const ended = `${message}\n\nShep (pi) exited with code 1. Press Enter to close.`;
+    expect(checked("run")).toBe(ended);
+    expect(checked("discuss", "Q1@1")).toBe(ended);
+    expect(refused("--issue", "bc-1", "--cwd", repo)).toBe(message);
+    expect(read(log)).toBe("");
+    expect(existsSync(calls)).toBe(false);
+  }
+  unlinkSync(guard);
+  denied(`bercail shep: the guard ${guard} is missing; run bercail update`);
+  writeFileSync(guard, "");
+  for (const profile of [
+    ["pi", "--model", "fake/lead:high", "--append-system-prompt", guard],
+    ["pi", "-e", guard],
+    ["pi", "--model", "", "-e", guard],
+    // Relative to the launcher, not Pi's workspace.
+    ["pi", "--model", "fake/lead:high", "-e", "guard.ts"],
+  ]) {
+    writeFileSync(lead, JSON.stringify(profile));
+    denied();
+  }
+  unlinkSync(lead);
+  denied();
+});
+
+it("shep status lists live background Sheps", (ctx) => {
+  const { env, checked } = background(ctx);
+  env.HC_LS = JSON.stringify({
+    terminals: [
+      {
+        address: "t20",
+        name: "shep-bg-bc-1",
+        state: "live",
+        status: { state: "working" },
+        labels: { "bercail.issue": "bc-1", "bercail.issue_title": "Wait for CI" },
+      },
+    ],
+  });
+  expect(checked("status")).toMatch(/background Sheps:\n- shep-bg-bc-1 \(t20\) working: bc-1 Wait for CI$/);
+});
