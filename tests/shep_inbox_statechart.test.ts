@@ -82,14 +82,19 @@ const drainDone = (s: number) =>
   Object.values(graph.states[s].vars.pc).every((pc) => pc !== "claimed" && pc !== "reconciled");
 
 // For each step: the way to it, the step, and the way out of a drain it leaves half done.
+// A path that repeats another, or that a longer one starts with, is dropped: each path
+// replays from an empty world and compares after every step, so the longer one makes
+// the same comparisons. That halves the steps replayed.
 function stepPaths(): number[][] {
   const to = shortest(graph.states.flatMap((s, i) => (s.start ? [i] : [])));
-  return graph.steps.map(([from, , next], k) => {
+  const paths = graph.steps.map(([from, , next], k) => {
     if (!to.has(from)) throw new Error(`TLC lists state ${from}, but no path reaches it`);
     const out = drainDone(next) ? [] : [...shortest([next], drainDone)].find(([s]) => drainDone(s))?.[1];
     if (!out) throw new Error(`a drain never ends after step ${k}`);
     return [...to.get(from)!, k, ...out];
   });
+  const starts = new Set(paths.flatMap((p) => p.slice(1).map((_, n) => p.slice(0, n + 1).join())));
+  return [...new Map(paths.filter((p) => !starts.has(p.join())).map((p) => [p.join(), p])).values()];
 }
 
 type Rt = {
