@@ -25,8 +25,10 @@ tests/deploy_copy.bats	1.815
 tests/deps.bats	4.482
 tests/deps_track.bats	23.177
 tests/describe.bats	73.437
-tests/describe_parity_edges.test.ts	227.670
+tests/describe_parity_edges.test.ts	111.760
+tests/describe_parity_json.test.ts	29.796
 tests/describe_parity_merge.test.ts	42.988
+tests/describe_parity_reads.test.ts	86.114
 tests/describe_parity_styles.test.ts	110.869
 tests/describe_parity.test.ts	150.747
 tests/describe.test.ts	17.729
