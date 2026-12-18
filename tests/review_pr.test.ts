@@ -684,6 +684,7 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
       writeFileSync(join(dir, `base-${n}`), `${base}\n`);
       writeFileSync(join(dir, `issues-${n}.jsonl`), issues.map((issue) => JSON.stringify(issue) + "\n").join(""));
       writeFileSync(join(dir, `commits-${n}`), commits);
+      save(`checks-${n}.json`, []);
     };
     const prepared = (...numbers: number[]) => {
       save("order.json", { ...order, numbers });
@@ -753,6 +754,101 @@ CI  1 fail · 2 pending · 1 cancel · 1 pass
         ],
       });
       for (const file of ["stack.json", "stack.md"]) expect(statSync(join(dir, file)).mode & 0o777).toBe(0o600);
+    });
+
+    const gatherChecks = (n: number, raw: string, statusCheckRollup?: object[]) => {
+      gather(n, { title: pr.title, statusCheckRollup });
+      writeFileSync(join(dir, `checks-${n}.json`), raw);
+    };
+    const ci = (n: number) => {
+      const file = `ci-${n}.json`;
+      expect(readdirSync(dir)).toContain(file);
+      expect(statSync(join(dir, file)).mode & 0o777).toBe(0o600);
+      return readFileSync(join(dir, file), "utf8");
+    };
+
+    it.each(["gh", "gt"])("keeps %s checks verbatim and falls back to the PR rollup only without an array", (git) => {
+      const raw = '[\n  {"bucket":"pass", "extra":[9007199254740993,1.00e-3]}\n]';
+      const rollup = [
+        { name: "lint", workflowName: "CI", conclusion: "FAILURE", status: "COMPLETED", detailsUrl: "https://ci/lint" },
+      ];
+      gatherChecks(7, `${raw}\n\n`, rollup);
+      gatherChecks(8, "[]", rollup);
+      gatherChecks(9, "", rollup);
+      gatherChecks(10, "{}", rollup);
+      gatherChecks(11, "[invalid", rollup);
+      gatherChecks(12, "");
+      save("order.json", { ...order, numbers: [7, 8, 9, 10, 11, 12] });
+      expect(prepare(metadata.with(3, git))).toEqual(silent(0));
+      expect(ci(7)).toBe(`${raw}\n`);
+      expect(ci(8)).toBe("[]\n");
+      for (const n of [9, 10, 11]) {
+        expect(JSON.parse(ci(n))).toEqual([
+          { name: "lint", workflow: "CI", state: "FAILURE", link: "https://ci/lint", bucket: "fail" },
+        ]);
+      }
+      expect(JSON.parse(ci(12))).toEqual([]);
+    });
+
+    it.each(["gh", "origin"])("maps %s states, names and links using the backend's own defaults", (git) => {
+      const buckets = [
+        // State, GitHub rollup, Origin checks.
+        ["SUCCESS", "pass", "pass"],
+        ["FAILURE", "fail", "fail"],
+        ["ERROR", "fail", "fail"],
+        ["TIMED_OUT", "fail", "fail"],
+        ["ACTION_REQUIRED", "fail", "fail"],
+        ["STARTUP_FAILURE", "fail", "pending"],
+        ["FAILING", "pending", "fail"],
+        ["CANCELLED", "cancel", "cancel"],
+        ["SKIPPED", "skipping", "skipping"],
+        ["NEUTRAL", "skipping", "skipping"],
+        ["DéLAYED", "pending", "pending"],
+      ];
+      const checks = [
+        ...buckets.map(([state]) => ({ name: "test", conclusion: state.toLowerCase(), status: "completed" })),
+        { conclusion: "", state: "error", status: "success", context: "build", targetUrl: "target" },
+        { conclusion: null, state: "", status: "success", name: "", context: "x", detailsUrl: "", targetUrl: "y" },
+        { state: "success", status: "error", name: null, context: "test", detailsUrl: null, targetUrl: "url" },
+        { name: "lint", status: "queued", workflowName: "CI", detailsUrl: "details", targetUrl: "ignored" },
+        {},
+      ];
+      const origin = git === "origin";
+      if (origin) gatherChecks(7, JSON.stringify(checks));
+      else gatherChecks(7, "", checks);
+      save("order.json", order);
+      expect(prepare(metadata.with(3, git))).toEqual(silent(0));
+      const test = { name: "test", workflow: "", link: "" };
+      expect(JSON.parse(ci(7))).toEqual([
+        ...buckets.map(([state, gh, org]) => ({ ...test, state, bucket: origin ? org : gh })),
+        origin
+          ? { name: null, workflow: "", link: "", state: "", bucket: "pending" }
+          : { name: "build", workflow: "", link: "target", state: "ERROR", bucket: "fail" },
+        { name: "", workflow: "", link: "", state: "SUCCESS", bucket: "pass" },
+        origin
+          ? { name: null, workflow: "", link: "", state: "ERROR", bucket: "fail" }
+          : { name: "test", workflow: "", link: "url", state: "SUCCESS", bucket: "pass" },
+        { name: "lint", workflow: origin ? "" : "CI", link: "details", state: "QUEUED", bucket: "pending" },
+        { name: origin ? null : "", workflow: "", link: "", state: "", bucket: "pending" },
+      ]);
+    });
+
+    it("refuses a malformed GitHub rollup only when the checks need it", () => {
+      const malformed = [{ status: 42 }];
+      gatherChecks(7, "[]", malformed);
+      gatherChecks(8, "", malformed);
+      save("order.json", { ...order, numbers: [7, 8] });
+      expect(prepare()).toEqual(failed("could not read GitHub check rollup for PR #8"));
+    });
+
+    it.each(["", '{"message":"private"}', "[private"])("refuses Origin checks without an array: %s", (raw) => {
+      gather(7, { title: pr.title });
+      gatherChecks(8, raw, [{ conclusion: "success" }]);
+      save("order.json", { ...order, numbers: [7, 8] });
+      const out = prepare(metadata.with(3, "origin"));
+      expect(out).toMatchObject({ status: 1, stdout: "" });
+      expect(out.stderr).toContain("could not read Origin checks for PR #8");
+      expect(out.stderr).not.toContain("private");
     });
 
     it("renders the draft with its flags, fetched issues, raw pinned commits and caller-marked files", () => {
@@ -914,6 +1010,7 @@ Retry
       ["issues-8.jsonl", "{private issue text"],
       ["issues-8.jsonl", '{"number":3}'],
       ["commits-8", undefined],
+      ["checks-8.json", undefined],
     ] as const)("fails silently for missing or invalid %s: %s", (file, raw) => {
       gather(7, { title: "Docs" });
       gather(8, { title: "Later" });
@@ -923,7 +1020,7 @@ Retry
       expect(prepare()).toEqual(silent(1));
     });
 
-    it.each(["intent-7.md", "stack.json", "stack.md"])("refuses to replace an existing %s", (file) => {
+    it.each(["intent-7.md", "ci-7.json", "stack.json", "stack.md"])("refuses to replace an existing %s", (file) => {
       gather(7, { title: "Docs" });
       save("order.json", order);
       const path = join(dir, file);

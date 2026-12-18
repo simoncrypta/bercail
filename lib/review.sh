@@ -374,9 +374,6 @@ _review_template() {
 
 # --- gather helpers -----------------------------------------------------------
 
-# gh pr checks exits non-zero while checks are pending or failing (and when
-# there are none) but still prints the JSON. Without JSON, the rollup from gh
-# pr view stands in, in the same shape.
 _review_pr_view() {
   local n="$1" slug="$2"
   if [[ "${R_BACKEND:-gh}" == origin ]]; then
@@ -391,34 +388,14 @@ _review_pr_view() {
   fi
 }
 
-_review_ci() {
-  local n="$1" slug="$2" dir="$3" raw
+# Pending and failing checks can still return valid JSON on a nonzero exit.
+_review_checks() {
+  local n="$1" slug="$2"
   if [[ "${R_BACKEND:-gh}" == origin ]]; then
-    raw="$(origin pr checks "$n" -R "${slug#*/}" --json name,status,conclusion,detailsUrl 2>/dev/null)" || true
-    if ! jq -e 'type == "array"' <<<"$raw" >/dev/null 2>&1; then
-      printf 'could not read Origin checks for PR #%s\n' "$n" >&2
-      return 1
-    fi
-    jq '[.[] | ((.conclusion // .status // "") | ascii_upcase) as $s |
-      {name, state:$s, workflow:"", link:(.detailsUrl // ""),
-       bucket:(if $s == "SUCCESS" then "pass" elif ($s | IN("FAILURE","FAILING","ERROR","TIMED_OUT","ACTION_REQUIRED")) then "fail"
-         elif $s == "CANCELLED" then "cancel" elif ($s | IN("SKIPPED","NEUTRAL")) then "skipping" else "pending" end)}]' <<<"$raw" | _review_write "$dir/ci.json"
-    return
+    origin pr checks "$n" -R "${slug#*/}" --json name,status,conclusion,detailsUrl 2>/dev/null || true
+  else
+    _stack_gh pr checks "$n" -R "$slug" --json name,bucket,state,workflow,link 2>/dev/null || true
   fi
-  raw="$(_stack_gh pr checks "$n" -R "$slug" --json name,bucket,state,workflow,link 2>/dev/null)" || true
-  if jq -e 'type == "array"' <<<"$raw" >/dev/null 2>&1; then
-    printf '%s\n' "$raw" | _review_write "$dir/ci.json"
-    return 0
-  fi
-  jq '[.statusCheckRollup[]? |
-      ([.conclusion, .state, .status] | map(select(. != null and . != "")) | first // "" | ascii_upcase) as $s |
-      {name: (.name // .context // ""), workflow: (.workflowName // ""), state: $s,
-       link: (.detailsUrl // .targetUrl // ""),
-       bucket: (if $s == "SUCCESS" then "pass"
-         elif ($s | IN("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")) then "fail"
-         elif $s == "CANCELLED" then "cancel"
-         elif ($s | IN("SKIPPED", "NEUTRAL")) then "skipping"
-         else "pending" end)}]' "$dir/pr.json" | _review_write "$dir/ci.json"
 }
 
 # Closing issues (GitHub), one JSON object per line.
@@ -636,7 +613,7 @@ review_start() {
     _review_write "$prdir/pr.json" <"$tmp/pr-$num.json"
     printf '%s\n' "$base_sha" >"$tmp/base-$num"
     fetch_args+=("$num" "$head_sha")
-    _review_ci "$num" "$slug" "$prdir" &
+    _review_checks "$num" "$slug" >"$tmp/checks-$num.json" &
     jobs+=("$!")
     _review_issues "$prdir/pr.json" >"$tmp/issues-$num.jsonl" &
     jobs+=("$!")
@@ -661,9 +638,10 @@ review_start() {
   _review_wait_all "${jobs[@]}" || die "could not diff or snapshot a PR in the stack"
 
   run_compiled review-pr prepare -- "$tmp" "$REVIEW_LOCKISH" "$host" "$owner" "$repo" "$R_BACKEND" "$sibling" "$main" \
-    || die "could not prepare the review notes for stack #$root; check the gathered PR data and retry"
+    || die "could not prepare the review notes and checks for stack #$root; check the gathered PR data and retry"
   for num in "${numbers[@]}"; do
     prdir="$R_STACK/pr-$num/${heads[$num]}"
+    _review_write "$prdir/ci.json" <"$tmp/ci-$num.json"
     _review_write "$prdir/diff.patch" <"$tmp/diff-$num"
     _review_write "$prdir/intent.md" <"$tmp/intent-$num.md"
   done
