@@ -1,6 +1,7 @@
 # Seconds the tests of each file took, summed, on the 4-vCPU CI runner (run
 # 50221526964, 2026-12-18; a .test.ts row sums its cases' Vitest times).
 # Tests moved since that run use local Vitest times until the next refresh.
+# shep_context.bats sums its remaining cases from run 50314615876.
 # tests/plan.sh deals the files to CI shards by them. A file missing here counts
 # as the mean, so a stale table only unbalances; a file with only live tests is
 # 0. docs/development.md#ci says how to refresh it.
@@ -142,9 +143,10 @@ tests/shell.test.ts	0.718
 tests/shep_background.test.ts	0.524
 tests/shep.bats	0
 tests/shep_bg.test.ts	34.360
+tests/shep_brief_cli.test.ts	45.431
 tests/shep_cards.test.ts	7.427
 tests/shep_compaction.test.ts	0.562
-tests/shep_context.bats	409.034
+tests/shep_context.bats	261.285
 tests/shep_context_run.test.ts	8.073
 tests/shep_decision_default.test.ts	4.705
 tests/shep_discuss.test.ts	0.215
@@ -163,6 +165,7 @@ tests/shep_question_cli_rebase.test.ts	13.037
 tests/shep_question_cli.test.ts	16.120
 tests/shep_question_commands.test.ts	0.528
 tests/shep_questions.test.ts	3.290
+tests/shep_report_check.test.ts	47.915
 tests/shep_repos.test.ts	6.459
 tests/shep_rules.test.ts	20.850
 tests/shep_runtime.test.ts	7.108

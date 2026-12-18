@@ -1,21 +1,18 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type TestContext } from "vite-plus/test";
-import { isolate, ROOT } from "./shell.ts";
+import { isolateCli, ROOT, writeJson } from "./shell.ts";
+export { json, writeJson } from "./shell.ts";
 
 export const cli = [join(ROOT, "bin/bercail"), "todo"];
 export const url = "https://3.basecamp.com/1/buckets/2/todos";
 export const homeList = "https://3.basecamp.com/111/buckets/222/todolists/334";
 export const lesentiel = "https://app.basecamp.com/1234567/buckets/7654321/todolists/1111111";
 export const read = (file: string) => readFileSync(file, "utf8");
-export const json = (file: string) => JSON.parse(read(file));
-export const writeJson = (file: string, data: unknown) => writeFileSync(file, JSON.stringify(data));
 
 export function todo(ctx: TestContext) {
-  const shell = isolate();
-  const { dir, home, env, run, stub } = shell;
-  shell.need(ctx, "git", "jq");
-  const log = join(dir, "log");
+  const shell = isolateCli(ctx);
+  const { dir, home, env, run, stub, log } = shell;
   const bc = join(dir, "bc");
   const todos = join(bc, "todos.json");
   const configDir = join(home, ".config/bercail");
@@ -25,19 +22,7 @@ export function todo(ctx: TestContext) {
   const ledger = join(state, "todos.jsonl");
   for (const path of [configDir, join(state, "shep"), join(home, "Work")]) mkdirSync(path, { recursive: true });
   const work = realpathSync(join(home, "Work"));
-  Object.assign(env, {
-    PATH: `${dir}/bin:/usr/bin:/bin`,
-    HERDR_APP_BIN: join(dir, "no-herdr-app"),
-    BASECAMP_BIN: "basecamp",
-    ENTIRE_BIN: "entire",
-    GH_BIN: "gh",
-    GIT_ALLOW_PROTOCOL: "file",
-    LOG: log,
-    BC_DATA: bc,
-  });
-  writeFileSync(log, "");
-  for (const name of ["basecamp", "hc", "bd", "gh", "mise", "entire", "pi", "curl", "wget"])
-    stub(name, `printf '${name} %s\\n' "$*" >>"$LOG"; exit 1`);
+  env.BC_DATA = bc;
 
   function checked(argv: string[], status = 0, cwd = dir) {
     const result = run(argv, { cwd });
@@ -129,7 +114,6 @@ todolist = "333"
   }
   return {
     ...shell,
-    log,
     bc,
     todos,
     config,

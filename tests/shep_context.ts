@@ -1,44 +1,42 @@
 import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type TestContext } from "vite-plus/test";
-import { cli, read } from "./shep.ts";
-import { isolate } from "./shell.ts";
-
-export const json = (file: string) => JSON.parse(read(file));
-export const writeJson = (file: string, data: unknown) => writeFileSync(file, JSON.stringify(data));
+import { cli } from "./shep.ts";
+import { isolateCli, writeJson } from "./shell.ts";
+export { json, writeJson } from "./shell.ts";
 
 export function shepContext(ctx: TestContext) {
-  const shell = isolate();
+  const shell = isolateCli(ctx);
   const { dir, home, env, run, stub } = shell;
-  shell.need(ctx, "git", "jq");
   shell.needCompiled(ctx);
   const state = join(home, ".local/state/bercail/shep");
   const configDir = join(home, ".config/bercail");
   const config = join(configDir, "config.toml");
   const records = join(state, "../handoffs.jsonl");
   const repos = join(state, "repos");
-  const log = join(dir, "log");
   const hc = join(dir, "hc");
   for (const path of [configDir, state, hc, join(home, "Work")]) mkdirSync(path, { recursive: true });
   const work = realpathSync(join(home, "Work"));
-  Object.assign(env, {
-    PATH: `${dir}/bin:/usr/bin:/bin`,
-    HERDR_APP_BIN: join(dir, "no-herdr-app"),
-    BASECAMP_BIN: "basecamp",
-    ENTIRE_BIN: "entire",
-    GH_BIN: "gh",
-    GIT_ALLOW_PROTOCOL: "file",
-    LOG: log,
-    HC_DATA: hc,
-  });
-  writeFileSync(log, "");
-  for (const name of ["pi", "gh", "mise", "entire", "basecamp", "curl", "wget"])
-    stub(name, `printf '${name} %s\\n' "$*" >>"$LOG"; exit 1`);
+  env.HC_DATA = hc;
+  // The interactive 6s and 10s budgets can expire during Node startup on a loaded runner.
+  env.BERCAIL_SHEP_QUEUE_WAIT = "120";
+  env.BERCAIL_SHEP_BOARD_WAIT = "120";
   stub(
     "bd",
     `printf 'bd %s in %s\\n' "$*" "$PWD" >>"$LOG"
+    dir="$PWD/.beads/fake"
     case "$1" in
-      list) cat "$PWD/.beads/fake/list.json" 2>/dev/null ;;
+      list)
+        ids=$(printf '%s\\n' "$@" | sed -n '/^--id$/{n;p;}')
+        if [ -n "$ids" ]; then
+          for id in $(printf '%s' "$ids" | tr , ' '); do cat "$dir/$id.json" 2>/dev/null; done | jq -s 'flatten(1)'
+        else cat "$dir/list.json" 2>/dev/null; fi ;;
+      show) cat "$dir/$2.json" 2>/dev/null || { echo '{"error":"no issues found matching the provided IDs","schema_version":1}'; exit 1; } ;;
+      comments) cat "$dir/$2.comments.json" 2>/dev/null || echo '[]' ;;
+      blocked)
+        [ "$*" = 'blocked --flags --json' ] && read -r id || exit 2
+        if [ -f "$dir/$id.blocked.json" ]; then cat "$dir/$id.blocked.json"
+        else jq -nc --arg id "$id" '[{id:$id, is_blocked:false}]'; fi ;;
       *) exit 2 ;;
     esac`,
   );
@@ -47,6 +45,7 @@ export function shepContext(ctx: TestContext) {
     `case "$1" in
       ls) printf 'hc ls %s\\n' "$*" >>"$LOG"; cat "$HC_DATA/ls.json" ;;
       get) cat "$HC_DATA/$2.json" 2>/dev/null || { echo '{"error":{"kind":"not_found"}}'; exit 5; } ;;
+      read) cat "$HC_DATA/$2.screen" 2>/dev/null || exit 5 ;;
       *) exit 2 ;;
     esac`,
   );
@@ -82,13 +81,13 @@ export function shepContext(ctx: TestContext) {
   const terminals: { address: string; cwd: string; state: string }[] = [];
   // Herdr is up with no desks until a case adds one.
   writeJson(join(hc, "ls.json"), { terminals });
-  function desk(address: string, cwd: string, status: string) {
+  function desk(address: string, cwd: string, status: string, labels: Record<string, string> = {}) {
     const terminal = { address, cwd, state: "live" };
     writeJson(join(hc, `${address}.json`), {
       ...terminal,
       name: null,
       status: { app: "pi", state: status },
-      labels: { "bercail.role": "agent" },
+      labels: { "bercail.role": "agent", ...labels },
     });
     terminals.push(terminal);
     writeJson(join(hc, "ls.json"), { terminals });
@@ -101,8 +100,9 @@ export function shepContext(ctx: TestContext) {
     config,
     records,
     repos,
-    log,
+    hc,
     work,
+    git,
     checked,
     ok,
     fail,
@@ -113,4 +113,35 @@ export function shepContext(ctx: TestContext) {
     desk,
     record,
   };
+}
+
+export function briefFixture(ctx: TestContext) {
+  const shell = shepContext(ctx);
+  const { repo, worktree, desk, record, hc, ok } = shell;
+  const app = repo("app");
+  const wt = worktree(app, "login");
+  const fake = join(app, ".beads/fake");
+  const issue = join(fake, "app-1.json");
+  const comments = join(fake, "app-1.comments.json");
+  const blocked = join(fake, "app-1.blocked.json");
+  const terminal = join(hc, "t9.json");
+  writeJson(issue, {
+    id: "app-1",
+    title: "Fix the\nlogin",
+    status: "in_progress",
+    priority: 1,
+    issue_type: "bug",
+    labels: ["auth", "web"],
+  });
+  writeJson(comments, [
+    { author: "Simon", created_at: "2026-11-10T11:00:00Z", text: "bercail handoff: stage bstack, desk agent pi" },
+    { author: "Desk", created_at: "2026-11-10T11:30:00Z", text: "first report" },
+    { author: "Desk", created_at: "2026-11-10T12:00:05Z", text: `REPORT-HEAD ${"x".repeat(2600)} REPORT-TAIL` },
+  ]);
+  record({ path: wt, branch: "login", issue: "app-1", desk: "t9", space: "sp1", label: "Login_App" });
+  desk("t9", wt, "blocked", { "bercail.issue": "app-1", "bercail.space": "sp1" });
+  const screen = Array.from({ length: 30 }, (_, i) => `screen line ${i + 1}   \n`).join("");
+  writeFileSync(join(hc, "t9.screen"), `${screen}────────────\n\n   \nAllow git push origin main? [y/n]\n`);
+  const brief = (...args: string[]) => ok("brief", "app-1", ...args);
+  return { ...shell, app, wt, issue, comments, blocked, terminal, brief };
 }

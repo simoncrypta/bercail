@@ -19,6 +19,9 @@ import { onTestFinished, type TestContext } from "vite-plus/test";
 
 export const ROOT = join(import.meta.dirname, "..");
 
+export const json = (file: string) => JSON.parse(readFileSync(file, "utf8"));
+export const writeJson = (file: string, data: unknown) => writeFileSync(file, JSON.stringify(data));
+
 type Options = { env?: NodeJS.ProcessEnv; cwd?: string; input?: string };
 
 export function isolate() {
@@ -152,4 +155,25 @@ export function isolate() {
     }
   }
   return { dir, home, env, stub, run, start, need, needNode, needCompiled, unavailable };
+}
+
+// CLI fixtures replace only the stand-ins they need. The rest log and fail.
+export function isolateCli(ctx: TestContext) {
+  const shell = isolate();
+  const { dir, env, stub } = shell;
+  shell.need(ctx, "git", "jq");
+  const log = join(dir, "log");
+  Object.assign(env, {
+    PATH: `${dir}/bin:/usr/bin:/bin`,
+    HERDR_APP_BIN: join(dir, "no-herdr-app"),
+    BASECAMP_BIN: "basecamp",
+    ENTIRE_BIN: "entire",
+    GH_BIN: "gh",
+    GIT_ALLOW_PROTOCOL: "file",
+    LOG: log,
+  });
+  writeFileSync(log, "");
+  for (const name of ["basecamp", "hc", "bd", "gh", "mise", "entire", "pi", "curl", "wget"])
+    stub(name, `printf '${name} %s\\n' "$*" >>"$LOG"; exit 1`);
+  return { ...shell, log };
 }

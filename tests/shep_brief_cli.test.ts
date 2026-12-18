@@ -1,0 +1,274 @@
+import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, type TestContext } from "vite-plus/test";
+import { briefFixture, json, shepContext, writeJson } from "./shep_context.ts";
+
+const deskLine = "desk t9 blocked · space Login_App (sp1) · branch login · worktree ~/Work/app.login";
+
+function reportBody(out: string) {
+  const lines = out.split("\n");
+  const heading = lines.findIndex((line) => line.startsWith("latest report"));
+  expect(heading, out).toBeGreaterThan(-1);
+  return lines.slice(heading + 1).join("\n");
+}
+
+it("shep brief: the issue, its desk, the blocked desk's question, and the latest report cut to the budget", (ctx) => {
+  const { brief } = briefFixture(ctx);
+  // Outside the repo, only the handoff record names the checkout.
+  const out = brief();
+  const lines = out.split("\n");
+  expect(lines.slice(0, 4)).toEqual([
+    "app-1: Fix the login",
+    "in_progress P1 bug · labels auth, web · repo ~/Work/app",
+    deskLine,
+    "desk t9 is blocked; its screen ends with:",
+  ]);
+  const screen = lines.filter((line) => line.startsWith("  | "));
+  expect(screen).toHaveLength(15);
+  expect(screen[0]).toBe("  | screen line 17");
+  expect(screen.at(-1)).toBe("  | Allow git push origin main? [y/n]");
+  expect(lines).toContain("(the whole screen: hc read t9 --lines 60)");
+  expect(lines).toContain("latest report: comment 3 of 3, Desk at 2026-11-10 12:00 (2624 characters):");
+  const report = reportBody(out);
+  expect(report).toMatch(
+    /^REPORT-HEAD .*\n\[… 1124 characters cut; the whole comment: bd comments app-1\]\n.* REPORT-TAIL$/s,
+  );
+  expect(report.length).toBeLessThanOrEqual(1500 + 70);
+  expect(out).not.toMatch(/first report|bercail handoff/);
+  const shorter = reportBody(brief("--budget", "300"));
+  expect(shorter.length).toBeLessThanOrEqual(300 + 70);
+  expect(shorter).toContain("2324 characters cut");
+});
+
+it("shep brief picks the desk's own report by its author, over a later note from Shep or a builder", (ctx) => {
+  const { brief, comments, hc, terminal } = briefFixture(ctx);
+  const notes = [
+    { author: "shep", created_at: "2026-11-10T11:00:00Z", text: "bercail handoff: stage bstack, desk agent pi" },
+    { author: "desk t9", created_at: "2026-11-10T11:30:00Z", text: "DESK-REPORT" },
+    { author: "builder t3", created_at: "2026-11-10T11:40:00Z", text: "builder note" },
+    { author: "shep", created_at: "2026-11-10T12:00:00Z", text: "LGTM from Simon; landing" },
+  ];
+  writeJson(comments, notes);
+  const out = brief();
+  const heading = "latest report: comment 2 of 4, desk t9 at 2026-11-10 11:30 (11 characters):";
+  expect(out.split("\n")).toContain(heading);
+  expect(reportBody(out)).toBe("DESK-REPORT");
+  // A gone desk's record still names its report.
+  rmSync(terminal);
+  writeJson(join(hc, "ls.json"), { terminals: [] });
+  expect(brief().split("\n")).toContain(heading);
+  notes.splice(1, 1);
+  writeJson(comments, notes);
+  expect(brief().split("\n")).toContain("no report yet (3 comments; bd comments app-1)");
+  writeJson(comments, [
+    ...notes,
+    { author: "autopilot t4", created_at: "2026-11-10T12:10:00Z", text: "other job" },
+    { author: "desk t8", created_at: "2026-11-10T12:20:00Z", text: "other desk" },
+  ]);
+  expect(brief().split("\n")).toContain("no report yet (5 comments; bd comments app-1)");
+});
+
+it("shep brief reads a comment list and a handoff record larger than one argument may be", (ctx) => {
+  const { brief, comments, records } = briefFixture(ctx);
+  // Both inputs exceed Linux's 128 KiB limit on a single argument.
+  writeFileSync(records, `${JSON.stringify({ ...json(records), note: "x".repeat(140000) })}\n`);
+  writeJson(comments, [
+    ...Array.from({ length: 200 }, (_, i) => ({
+      author: "Desk",
+      created_at: "2026-11-10T11:30:00Z",
+      text: `note ${i} ${"x".repeat(1000)}`,
+    })),
+    { author: "desk t9", created_at: "2026-11-10T12:00:00Z", text: "LAST-REPORT" },
+  ]);
+  const lines = brief().split("\n");
+  expect(lines).toContain(deskLine);
+  expect(lines).toContain("latest report: comment 201 of 201, desk t9 at 2026-11-10 12:00 (11 characters):");
+  expect(lines.at(-1)).toBe("LAST-REPORT");
+});
+
+it("shep brief: no desk or report, a desk that is gone, and an issue no known repo has", (ctx) => {
+  const { dir, repo, repos, record, ok, fail } = shepContext(ctx);
+  const app = repo("app");
+  const fake = join(app, ".beads/fake");
+  writeFileSync(repos, `${app}\n`);
+  writeJson(join(fake, "app-2.json"), {
+    id: "app-2",
+    title: "Plan the API",
+    status: "open",
+    priority: 2,
+    issue_type: "task",
+    labels: [],
+  });
+  writeJson(join(fake, "app-2.comments.json"), [
+    { author: "Simon", created_at: "2026-11-10T11:00:00Z", text: "bercail handoff: stage bstack" },
+  ]);
+  writeJson(join(fake, "app-3.json"), [{ id: "app-3", title: "Old job", status: "open", labels: [] }]);
+  record({ path: `${app}.old`, repo: app, branch: "old", issue: "app-3", desk: "t5", space: "sp5" });
+  expect(ok("brief", "app-2")).toBe(`app-2: Plan the API
+open P2 task · repo ~/Work/app
+no desk
+no report yet (1 comment; bd comments app-2)`);
+  expect(ok("brief", "app-3")).toBe(`app-3: Old job
+open · repo ~/Work/app
+desk t5 gone · space sp5 · branch old · worktree ~/Work/app.old
+no report yet (0 comments; bd comments app-3)`);
+  expect(fail("brief", "app-9")).toBe("bercail shep: no known repo has app-9; pass its checkout with --repo");
+  expect(fail("brief", "app-2", "--repo", dir)).toContain("is not a git checkout");
+  expect(fail("brief", "app 2;x")).toContain("is neither a beads id nor a trail (trail:N)");
+});
+
+function delayedShow(ctx: TestContext, delay: string) {
+  const { dir, repo, stub, ok } = shepContext(ctx);
+  const app = repo("app");
+  writeJson(join(app, ".beads/fake/app-2.json"), { id: "app-2", title: "Plan the API", status: "open", labels: [] });
+  renameSync(join(dir, "bin/bd"), join(dir, "bin/bd-now"));
+  stub("bd", `if [ "$1" = show ]; then\n${delay}\nfi\nexec bd-now "$@"`);
+  return ok("brief", "app-2", "--repo", app).split("\n")[0];
+}
+
+it("shep brief waits out a bd whose workspace gate is busy for a moment", (ctx) => {
+  const first = delayedShow(
+    ctx,
+    `if [ ! -e "$HOME/gate-was-busy" ]; then
+    : >"$HOME/gate-was-busy"
+    echo '{"error":"a maintenance operation is running on this workspace; retry when it completes: workspacegate: held by another bd process: workspace gate busy"}'
+    exit 1
+  fi`,
+  );
+  expect(first).toBe("app-2: Plan the API");
+});
+
+it("shep brief waits for a bd that takes 3 seconds, as one under load does", (ctx) => {
+  expect(delayedShow(ctx, "sleep 3")).toBe("app-2: Plan the API");
+});
+
+const diskFailure = 'echo "Error: failed to open database: disk I/O error" >&2\nexit 1';
+
+it("shep brief prints bd's own error when bd fails, not that bd does not know the issue", (ctx) => {
+  const { repo, stub, fail } = shepContext(ctx);
+  const app = repo("app");
+  stub("bd", diskFailure);
+  expect(fail("brief", "app-2", "--repo", app)).toBe(
+    `bd show app-2 in ${app} failed: Error: failed to open database: disk I/O error`,
+  );
+});
+
+it("shep brief does not say no known repo has an issue when bd failed in one", (ctx) => {
+  const { repo, repos, stub, fail } = shepContext(ctx);
+  const app = repo("app");
+  writeFileSync(repos, `${app}\n`);
+  stub("bd", diskFailure);
+  expect(fail("brief", "app-2")).toBe(`bd show app-2 in ${app} failed: Error: failed to open database: disk I/O error
+bercail shep: no known repo that bd could read has app-2; pass its checkout with --repo`);
+});
+
+it("a brief identifies a failed desk scan and leaves an absent issue title blank", (ctx) => {
+  const { repo, hc, ok, fail } = shepContext(ctx);
+  const app = repo("app");
+  writeJson(join(app, ".beads/fake/app-1.json"), { id: "app-1", title: null });
+  expect(ok("brief", "app-1", "--repo", app).split("\n")[0]).toBe("app-1: ");
+  writeJson(join(hc, "ls.json"), {});
+  expect(fail("brief", "app-1", "--repo", app)).toBe("bercail shep: hc did not list the desks");
+});
+
+it("shep brief reads a bd that answers with no JSON as a failure, not an unknown issue", (ctx) => {
+  const { repo, stub, fail } = shepContext(ctx);
+  const app = repo("app");
+  stub("bd", "echo broken");
+  expect(fail("brief", "app-2", "--repo", app)).toBe(`bd show app-2 in ${app} failed: bd answered with no JSON`);
+});
+
+it("shep brief says bd does not know an issue only when bd answers that it has none", (ctx) => {
+  const { repo, fail } = shepContext(ctx);
+  const app = repo("app");
+  expect(fail("brief", "app-9", "--repo", app)).toBe(
+    `bercail shep: bd does not know app-9 in ${app}; pass its checkout with --repo`,
+  );
+});
+
+it("brief and board keep identical issue ids tied to their original repos", (ctx) => {
+  const { repo, worktree, repos, record, desk, issues, hc, ok, fail, checked } = shepContext(ctx);
+  function job(name: string, address: string) {
+    const app = repo(name);
+    const branch = `fix-${name}`;
+    const path = worktree(app, branch);
+    const space = `sp${name}`;
+    issues(app, ["same-1", `Job ${name}`, "in_progress"]);
+    writeJson(join(app, ".beads/fake/same-1.json"), { id: "same-1", title: `Job ${name}`, status: "in_progress" });
+    record({ path, branch, issue: "same-1", desk: address, space });
+    desk(address, path, "working", { "bercail.issue": "same-1", "bercail.space": space });
+    return app;
+  }
+  const a = job("a", "t9");
+  const b = job("b", "t8");
+  writeFileSync(repos, `${a}\n${b}\n`);
+  expect(fail("brief", "same-1")).toContain("more than one repo");
+  const brief = ok("brief", "same-1", "--repo", a);
+  expect(brief).toContain("desk t9");
+  expect(brief).not.toContain("desk t8");
+  expect(brief).toContain("fix-a");
+  const board = ok("board");
+  expect(board).toMatch(/Job a.*desk t9.*fix-a/);
+  expect(board).toMatch(/Job b.*desk t8.*fix-b/);
+
+  // Run the board's command, including the quoting around the checkout.
+  function suggestedBrief() {
+    const out = ok("board");
+    const command = out.match(/desk t9 finished; read its report in (.*), then review/)?.[1];
+    expect(command, out).toBe(`bercail shep brief same-1 --repo '${a}'`);
+    return checked(["bash", "-c", `"$ROOT/bin/"${command}`]);
+  }
+  desk("t9", `${a}.fix-a`, "done", { "bercail.issue": "same-1", "bercail.space": "spa" });
+  const done = suggestedBrief();
+  expect(done).toContain("desk t9 done");
+  expect(done).toContain("fix-a");
+  // Even with b's desk gone and issue closed, its handoff still names same-1.
+  issues(b, ["same-1", "Job b", "closed"]);
+  rmSync(join(hc, "t8.json"));
+  const ls = join(hc, "ls.json");
+  writeJson(ls, { terminals: json(ls).terminals.filter((t: { address: string }) => t.address !== "t8") });
+  expect(suggestedBrief()).toContain("desk t9 done");
+});
+
+it("a v0.17 request ledger no longer keeps a closed issue on the board, the queue or the brief", (ctx) => {
+  const { repo, worktree, repos, git, record, stub, ok } = shepContext(ctx);
+  const app = repo("app");
+  writeFileSync(repos, `${app}\n`);
+  const old = worktree(app, "old");
+  writeFileSync(join(old, "notes.md"), "1\n2\n");
+  git(old, "add", "notes.md");
+  record({ path: old, branch: "old", issue: "app-3", desk: "t5" });
+  const request = {
+    id: "amend2",
+    outcome: "publish",
+    authoring: "gt m -a",
+    status: "queued",
+    next: "Original desk processes this work",
+  };
+  const issue = {
+    id: "app-3",
+    title: "Old job",
+    status: "closed",
+    labels: [],
+    metadata: { bercail_task: { requests: [request] } },
+  };
+  writeJson(join(app, ".beads/fake/app-3.json"), issue);
+  writeJson(join(app, ".beads/fake/list.json"), [issue]);
+  // The old handoff also has an open PR on its branch.
+  git(app, "remote", "add", "origin", "git@github.com:o/app.git");
+  stub(
+    "gh",
+    `printf 'gh %s in %s\\n' "$*" "$PWD" >>"$LOG"
+    case "$1 $2" in
+    "api user") echo simon ;;
+    "pr list") echo '[{"number":15,"title":"Old job PR","url":"https://github.com/o/app/pull/15","isDraft":false,"reviewDecision":"","headRefName":"old","reviewRequests":[],"files":[{"path":"x.md","additions":3,"deletions":0}]}]' ;;
+    *) exit 2 ;;
+  esac`,
+  );
+  const { items } = JSON.parse(ok("queue", "--repo", app, "--json"));
+  expect(items).toContainEqual(expect.objectContaining({ issue: "app-3", title: "Old job", state: "unknown" }));
+  expect(items).toContainEqual(expect.objectContaining({ kind: "pr", number: 15 }));
+  expect(items).not.toContainEqual(expect.objectContaining({ state: "outstanding" }));
+  expect(ok("brief", "app-3", "--repo", app)).not.toMatch(/amend2|request/);
+  expect(ok("board")).not.toMatch(/amend2|requested work remains/);
+});
