@@ -82,10 +82,8 @@ export const compare = async (root: string, bases: ReadonlyArray<string> = [], s
     sameJson(`desc_change ${base}`, bash("desc_change", root, base), await nativeRan(descChange(root, policy, base)));
   }
   const state = await nativeRan(descState(root));
-  sameJson("desc_state", bash("desc_state", root), {
-    stderr: state.stderr,
-    value: "state" in state.value ? state.value.state : state.value,
-  });
+  const value = "state" in state.value ? state.value.state : state.value;
+  sameJson("desc_state", bash("desc_state", root), { stderr: state.stderr, value });
   const commands = [
     ["check"],
     ["check", "--json"],
@@ -104,7 +102,7 @@ export const compare = async (root: string, bases: ReadonlyArray<string> = [], s
   }
   if (!snapshot) {
     expect(await compiledDescribe("stamp", root), "stamp").toEqual(bashDescribe(root, "stamp", root));
-    return;
+    return value;
   }
   // Stamp twice from one snapshot of the whole fixture: bash's, then the port's.
   const copy = `${f.dir}.snapshot`;
@@ -121,4 +119,5 @@ export const compare = async (root: string, bases: ReadonlyArray<string> = [], s
   expect(written(root), "what stamp wrote").toEqual(bashWrote);
   restore();
   rmSync(copy, { recursive: true, force: true });
+  return value;
 };

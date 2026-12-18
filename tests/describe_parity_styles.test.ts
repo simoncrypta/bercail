@@ -1,5 +1,8 @@
 // src/describe.ts against lib/describe.sh (tests/describe_parity_fixture.ts): commit and
 // PR styles, templates, and Conventional Commits.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect } from "@effect/vitest";
 import { sh } from "./parity_harness.ts";
 import { compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
 
@@ -48,16 +51,21 @@ const compareTitles = async (setup: string, titles = ["feat(x): add", "Add a lin
   for (const step of [...templateSteps, ...policySteps, setup]) {
     sh(step, repo);
   }
+  const path = join(repo, ".bercail/description.md");
+  const description = readFileSync(path, "utf8");
   for (const title of titles) {
-    sh(`sed -i "s|^title: .*|title: ${title}|" .bercail/description.md`, repo);
-    await compare(repo);
+    writeFileSync(
+      path,
+      description.replace(/^title: .*/m, () => `title: ${title}`),
+    );
+    expect(await compare(repo)).toMatchObject({ title });
   }
 };
 
 posixOnly("parity: Conventional Commits from commitlint.config.js", () => compareTitles(commitlintConfig));
 
 posixOnly("parity: breaking changes and unusual scopes with commitlint.config.js", () =>
-  compareTitles(commitlintConfig, ["fix!: break", "feat(a\\\\b): x", "feat(): x"]),
+  compareTitles(commitlintConfig, ["fix!: break", String.raw`feat(a\b): x`, "feat(): x"]),
 );
 
 posixOnly("parity: a dangling .commitlintrc.yml symlink", () => compareTitles("ln -s gone .commitlintrc.yml"));
