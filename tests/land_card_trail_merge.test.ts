@@ -1,5 +1,6 @@
-// The land card in a trail repo (step 8), compiled only: what job merge merged,
-// a policy that drifts before it, and another open change on the trail.
+// The land card in a trail repo (step 8), compiled only: what job merge merged. A
+// policy that drifts before it and another open change on the trail are in
+// tests/land_card_trail_drift.test.ts.
 import { type Case, landCards } from "./land_card_fixture.ts";
 
 const CASES: ReadonlyArray<Case> = [
@@ -26,21 +27,6 @@ const CASES: ReadonlyArray<Case> = [
   [
     "a merge commit of the base and the chain's commit with its tree lands the trail card",
     "lc_trail_merge_commit",
-    "compiled",
-  ],
-  [
-    "a policy that changes after the gates pass stops a trail card at changed before job merge",
-    "lc_trail_policy_drift",
-    "compiled",
-  ],
-  [
-    "a policy that changes during the last gates read before job merge stops a trail card at changed",
-    "lc_trail_policy_drift_last_read",
-    "compiled",
-  ],
-  [
-    "another open change on the trail lands with a warning naming it, and the trail stays open",
-    "lc_trail_other_open_change",
     "compiled",
   ],
 ];

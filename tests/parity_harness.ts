@@ -1,5 +1,5 @@
 // For the tests that hold a TypeScript port to its bash twin while both exist
-// (tests/policy_native.test.ts, tests/describe_parity.test.ts): a temp HOME per
+// (tests/policy_native.test.ts, tests/describe_parity*.test.ts): a temp HOME per
 // case, fixture repos built with real git in bash, a bash function run as a
 // child process, and the port run in this process, both with
 // GIT_OPTIONAL_LOCKS=0 as bercail describe runs them.
