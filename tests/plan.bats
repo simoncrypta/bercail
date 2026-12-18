@@ -100,7 +100,7 @@ plan() {
 @test "production changes include indirect readers, even when none of their tests changed" {
   mkdir -p "$tree/skills/handoff/scripts"
   touch "$tree/skills/handoff/scripts/handoff-spawn"
-  [[ "$(plan --affected base)" == $'tests/bstack.bats\ntests/handoff_beads.bats\ntests/handoff_spawn.bats\ntests/skills_deploy.bats\ntests/suite.bats\ntests/usage_limit_reason.bats\ntests/worktrunk_live.bats' ]]
+  [[ "$(plan --affected base)" == $'tests/bstack.bats\ntests/handoff_beads.bats\ntests/handoff_spawn.bats\ntests/skills_deploy.bats\ntests/suite.bats\ntests/worktrunk_live.bats\nvitest' ]]
 }
 
 @test "an unmapped change, a shared fixture, or a removed test runs everything" {

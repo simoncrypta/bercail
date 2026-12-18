@@ -1,5 +1,6 @@
 # Seconds the tests of each file took, summed, on the 4-vCPU CI runner (run
-# 50221526964, 2026-12-18; a .test.ts row sums its cases' Vitest times):
+# 50221526964, 2026-12-18; a .test.ts row sums its cases' Vitest times).
+# Tests moved since that run use local Vitest times until the next refresh.
 # tests/plan.sh deals the files to CI shards by them. A file missing here counts
 # as the mean, so a stale table only unbalances; a file with only live tests is
 # 0. docs/development.md#ci says how to refresh it.
@@ -35,13 +36,12 @@ tests/describe.test.ts	17.729
 tests/desk_agent.bats	87.351
 tests/desk_answer.bats	0
 tests/desk_answer.test.ts	1.976
+tests/desk_install.test.ts	0.403
 tests/desk_model.bats	0
 tests/desk_model_pi.test.ts	0.049
 tests/desk_model.test.ts	0.784
 tests/desk_mod.test.ts	0.369
-tests/desk_restart.bats	5.533
-tests/desk_restart.test.ts	15.177
-tests/desk_restore.bats	1.887
+tests/desk_restart.test.ts	20.710
 tests/desk_restore.test.ts	35.307
 tests/desk_secret.bats	14.359
 tests/desk_session_pi.bats	0.368
@@ -57,6 +57,7 @@ tests/git_backend.bats	6.548
 tests/git_backend_review.bats	19.819
 tests/guard_ask.bats	435.650
 tests/handoff_beads.bats	33.606
+tests/handoff_provider_errors.test.ts	1.173
 tests/handoff_spawn.bats	103.373
 tests/herdr_app_deploy.bats	64.443
 tests/herdr_layout_worktree.bats	24.162
@@ -109,7 +110,6 @@ tests/policy.bats	48.272
 tests/policy_init.bats	41.228
 tests/policy_init_skill.test.ts	0.336
 tests/policy_native.test.ts	3.047
-tests/provider_errors.bats	6.488
 tests/provider_errors.test.ts	0.057
 tests/release_smoke.bats	0.801
 tests/review_mod.test.ts	1.595
@@ -138,6 +138,7 @@ tests/sandbox.test.ts	0.834
 tests/scratch.bats	70.474
 tests/shell_block.bats	10.112
 tests/shell_rc.test.ts	0.064
+tests/shell.test.ts	0.718
 tests/shep_background.test.ts	0.524
 tests/shep.bats	104.569
 tests/shep_compaction.test.ts	0.562
@@ -174,10 +175,10 @@ tests/statechart.bats	66.603
 tests/suite.bats	7.631
 tests/todo.bats	133.974
 tests/toml.test.ts	0.291
-tests/tool_path.bats	1.960
+tests/tool_path.test.ts	0.218
 tests/tool.test.ts	0.112
 tests/trail_jobs.test.ts	11.957
-tests/usage_limit_reason.bats	6.269
+tests/usage_limit_reason.test.ts	2.102
 tests/usage.test.ts	0.133
 tests/worker_release.test.ts	0.040
 tests/worktrunk_integration.bats	419.559
