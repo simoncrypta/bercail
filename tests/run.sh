@@ -8,6 +8,8 @@
 # them instead: CI's shards, and the tests a branch's change needs. A shard
 # runs its .test.ts files with vp test after its .bats files. Each of the three
 # prints each file's time as a `weight` line, the line tests/weights.tsv takes.
+# A full run that passes records the checkout's tree in .bercail/tests-passed;
+# --once runs the full suite unless that record names the tree as it is now.
 # Either run fails when a test wrote the person's bercail or Herdr state or
 # left a process running (canary, below).
 # Each run first takes one of the machine's test slots (lib/slots.sh), and
@@ -33,13 +35,38 @@ bats=node_modules/.bin/bats vp=node_modules/.bin/vp
 for tool in "$bats" "$vp"; do
   [[ -x "$tool" ]] || { printf 'tests/run.sh: %s is missing; run npm ci\n' "${tool##*/}" >&2; exit 1; }
 done
+# The checkout's tree as a commit of every change would have it, untracked
+# files too and ignored ones not. Only the checkout's own repo counts: a repo
+# above a copy of the runner would answer for a tree that is not its own. A
+# copy of the index keeps the tracked files an ignore pattern matches (git add
+# -f), and its mtime (-p), or git would trust a file rewritten in the same
+# second as its entry.
+tree_id() {
+  local dir rc=0
+  [[ -e .git ]] || return 1
+  dir="$(mktemp -d)" || return 1
+  cp -p "$(git rev-parse --git-path index)" "$dir/index" 2>/dev/null || true
+  GIT_INDEX_FILE="$dir/index" git add -A 2>/dev/null && GIT_INDEX_FILE="$dir/index" git write-tree 2>/dev/null || rc=1
+  rm -rf "$dir"
+  return "$rc"
+}
+if [[ "${1:-}" == --once ]]; then
+  (($# == 1)) || { printf 'tests/run.sh: --once runs the full suite and takes no other argument\n' >&2; exit 2; }
+  shift
+  if tree="$(tree_id)" && [[ "$tree" == "$(cat .bercail/tests-passed 2>/dev/null)" ]]; then
+    printf 'tests/run.sh: the full suite already passed on this tree (%s); not running it again\n' "$tree"
+    exit 0
+  fi
+fi
 # shellcheck source=lib/slots.sh
 source lib/slots.sh
 if ! slot_held; then
   slot_run tests/run.sh bash "$PWD/tests/run.sh" "$@"
   exit
 fi
-vitest=$(($# == 0)) bats_run=1 weights=0 specs=()
+full=$(($# == 0)) tree=""
+((!full)) || tree="$(tree_id)" || tree=""
+vitest=$full bats_run=1 weights=0 specs=()
 if [[ "${1:-}" =~ ^--(shard|affected|vitest)$ ]]; then
   items="$(bash tests/plan.sh "$@")"
   mapfile -t files < <(grep '\.bats$' <<<"$items" || true)
@@ -238,4 +265,11 @@ if [[ -f "$tmp/vitest.xml" ]]; then
     for (k = 3; k < NF; k += 2) if ($k ~ / time=$/) printf "weight %s\t%.3f\n", $2, $(k + 1) }' "$tmp/vitest.xml"
 fi
 canary
+# Only a pass on a tree that held still through the run counts for --once.
+if ((full)); then
+  rm -f .bercail/tests-passed
+  if ((rc == 0)) && [[ -n "$tree" && "$(tree_id)" == "$tree" ]]; then
+    mkdir -p .bercail && printf '%s\n' "$tree" >.bercail/tests-passed
+  fi
+fi
 exit "$rc"

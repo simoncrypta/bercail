@@ -24,9 +24,11 @@ then starts when one frees.
 
 ## Tests
 
-First, `tests/run.sh` (the unit suite, every test in its own throwaway HOME),
+First, `tests/run.sh --once` (the unit suite, every test in its own throwaway HOME),
 which fails when a test wrote the real bercail or Herdr state or left a process
-running (`docs/development.md`). The live proofs (`tests/run.sh --live`) are not part of it.
+running (`docs/development.md`). When a full `tests/run.sh` already passed on
+this exact tree, untracked files included, it says so and runs nothing. The
+live proofs (`tests/run.sh --live`) are not part of it.
 
 Run it from the checkout you are proving, or a `git clone --no-local` of it
 with the diff applied. Not a `cp -a`: a worktree's `.git` is a pointer to the
@@ -74,7 +76,7 @@ higher is a crash.
 `.bercail/verify/<timestamp>/` (gitignored):
 
 - `summary.tsv`: step, exit code, command.
-- `tests.out`: the suite's output.
+- `tests.out`: the suite's output, or the one line saying it already passed on this tree.
 - `checks.tsv`: `ok` or `FAIL` for each claim about the state the run left.
 - `<step>.out`: each step's output.
 - `hc-calls.log`: every call to the stand-in.

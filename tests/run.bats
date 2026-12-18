@@ -178,6 +178,95 @@ ran_file() {
     >"$tree/tests/$1.bats"
 }
 
+# A git tree for --once, which ignores .bercail/ and node_modules/ as the repo does.
+git_tree() {
+  git -C "$tree" init -q
+  printf '.bercail/\nnode_modules/\n' >"$tree/.gitignore"
+}
+
+# verify-bercail runs --once, so a desk's full run is not repeated on the same tree.
+@test "run.sh --once skips a tree whose full run passed, and runs once a file changes" {
+  ran_file a
+  git_tree
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh"
+  [[ "$status" -eq 0 && "$(cat "$MEET/ran")" == a ]] || fail "status $status: $output"
+  : >"$MEET/ran"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --once
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ ! -s "$MEET/ran" ]] || fail "--once ran the suite again on the same tree"
+  [[ "$output" == *"already passed on this tree"* ]] || fail "no word on the skip: $output"
+  printf '# changed\n' >>"$tree/tests/a.bats"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --once
+  [[ "$status" -eq 0 && "$(cat "$MEET/ran")" == a ]] || fail "--once skipped a changed tree: $output"
+}
+
+@test "run.sh --once runs a tree again after a full run on it failed" {
+  ran_file a
+  git_tree
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh"
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  printf '#!/bin/sh\nexit 1\n' >"$tree/node_modules/.bin/vp"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh"
+  [[ "$status" -ne 0 ]] || fail "a failing vp test passed the run: $output"
+  printf '#!/bin/sh\nexit 0\n' >"$tree/node_modules/.bin/vp"
+  : >"$MEET/ran"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --once
+  [[ "$status" -eq 0 && "$(cat "$MEET/ran")" == a ]] || fail "--once skipped a tree whose last full run failed: $output"
+}
+
+@test "run.sh --once runs a tree that only a partial run passed" {
+  ran_file a
+  git_tree
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" tests/a.bats
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  : >"$MEET/ran"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --once
+  [[ "$status" -eq 0 && "$(cat "$MEET/ran")" == a ]] || fail "--once skipped a tree only tests/a.bats passed on: $output"
+}
+
+@test "run.sh --once runs a tree that changed during its full run" {
+  ran_file a
+  git_tree
+  # shellcheck disable=SC2016 # expands when the test runs
+  printf '%s\n' 'load test_helper' 'setup() { isolate; }' '@test "edits" {' '  echo late >>"$MEET/../tree/late"' '}' \
+    >"$tree/tests/edits.bats"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh"
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  # Back to the tree the run started on, which it did not test as it was.
+  rm "$tree/late"
+  : >"$MEET/ran"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --once
+  [[ "$status" -eq 0 && "$(cat "$MEET/ran")" == a ]] || fail "--once skipped a tree that changed during its full run: $output"
+}
+
+@test "run.sh --once runs a tree whose tracked file under an ignore pattern changed" {
+  ran_file a
+  git_tree
+  printf '*.db\n' >>"$tree/.gitignore"
+  printf 'one\n' >"$tree/kept.db"
+  git -C "$tree" add -f kept.db
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh"
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  printf 'two\n' >"$tree/kept.db"
+  : >"$MEET/ran"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --once
+  [[ "$status" -eq 0 && "$(cat "$MEET/ran")" == a ]] || fail "--once skipped a change to a tracked, ignored file: $output"
+}
+
+@test "run.sh --once keeps no record in a tree whose only repo is above it" {
+  ran_file a
+  local outer="$BATS_TEST_TMPDIR/outer"
+  git init -q "$outer"
+  printf 'tree/\n' >"$outer/.gitignore"
+  mv "$tree" "$outer/tree"
+  tree="$outer/tree"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh"
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  : >"$MEET/ran"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --once
+  [[ "$status" -eq 0 && "$(cat "$MEET/ran")" == a ]] || fail "--once took the outer repo's tree for this one: $output"
+}
+
 # CI's shards (tests/plan.sh): each runs its own files, and vitest runs alone.
 @test "run.sh --shard runs only that shard's files, and --vitest only vp test" {
   ran_file a

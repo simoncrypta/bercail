@@ -19,11 +19,12 @@ real_pi="$(mise which pi 2>/dev/null || command -v pi || true)"
 # Resolved here: a mise shim on PATH would read the box's HOME.
 real_node="$(node -p process.execPath 2>/dev/null || true)"
 
-# --- tests: tests/run.sh fails a run that wrote the real state ---
+# --- tests: tests/run.sh fails a run that wrote the real state; --once skips
+# a tree whose full run already passed ---
 box=""
 trap 'rm -rf ${box:+"$box"}' EXIT
 tests_rc=0
-bash "$repo/tests/run.sh" >"$evidence/tests.out" 2>&1 </dev/null || tests_rc=$?
+bash "$repo/tests/run.sh" --once >"$evidence/tests.out" 2>&1 </dev/null || tests_rc=$?
 
 # --- launch: nothing below can reach the real HOME or a real Herdr core ---
 box="$(mktemp -d)"
@@ -102,7 +103,7 @@ check() {
 : >"$evidence/summary.tsv"
 : >"$evidence/checks.tsv"
 
-printf '%s\t%s\t%s\n' tests "$tests_rc" "bash tests/run.sh" >>"$evidence/summary.tsv"
+printf '%s\t%s\t%s\n' tests "$tests_rc" "bash tests/run.sh --once" >>"$evidence/summary.tsv"
 check "tests pass" test "$tests_rc" -eq 0
 
 profile="$HOME/.local/share/bercail/pi"

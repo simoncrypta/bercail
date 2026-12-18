@@ -33,6 +33,7 @@ npm ci                                    # once: bats-core and vite-plus are pi
 bash tests/run.sh                         # the unit suite: bats, then vp test (CI runs this); waits for a free test slot
 bash tests/run.sh tests/land.bats         # one area
 bash tests/run.sh --affected origin/master   # what your change needs, as CI runs a branch (tests/plan.sh)
+bash tests/run.sh --once                  # the full suite, unless it already passed on this exact tree
 node_modules/.bin/bats -f 'regex' tests/land.bats     # the tests whose names match
 bash tests/run.sh --live                  # the real-Pi live proofs, tagged live
 npm exec -- vp test -t 'regex'            # the TypeScript tests whose names match
@@ -41,6 +42,9 @@ npm exec -- vp check --fix                # format, lint and type-check the Type
 herdr-app check bercail/mods/bercail-desk # each mod you touch
 .agents/skills/verify-bercail/run.sh      # throwaway-HOME drive; evidence in .bercail/verify/
 ```
+
+Iterate with `--affected origin/master`; verify-bercail's `--once` then runs the
+full suite once a tree.
 
 A desk may see `waiting for a test slot`: the machine runs at most `[tests] slots`
 suites at once (`tests/run.sh` and the verify run), and yours starts when one frees.
