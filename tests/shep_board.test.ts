@@ -1,0 +1,332 @@
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it } from "vite-plus/test";
+import { cli, read } from "./shep.ts";
+import { json, shepContext, writeJson } from "./shep_context.ts";
+
+it("shep board: a line per job in each known repo, other repos, stray desks, and what waits on the person", (ctx) => {
+  const { repo, repos, issues, record, desk, hc, ok } = shepContext(ctx);
+  const app = repo("app");
+  const docs = repo("docs");
+  const tools = repo("tools");
+  rmSync(join(tools, ".beads"), { recursive: true });
+  writeFileSync(repos, `${app}\n${docs}\n${tools}\n`);
+  issues(
+    app,
+    ["app-1", "Fix the login", "in_progress"],
+    ["app-2", "Add the export, a title long enough that the board has to cut it short now", "open"],
+    ["app-3", "Old job", "open"],
+    ["app-4", "Backlog", "open"],
+    ["app-5", "Done already", "closed"],
+    ["app-6", "Wait for CI", "open"],
+    ["app-7", "Blocked on a decision", "blocked"],
+  );
+  issues(docs, ["docs-1", "Write the guide", "open"]);
+  record({ path: `${app}.login`, repo: app, branch: "login", issue: "app-1", desk: "t9" });
+  record({ path: `${app}.export`, repo: app, branch: "export", issue: "app-2", desk: "t8" });
+  record({ path: `${app}.old`, repo: app, branch: "old", issue: "app-3", desk: "t5" });
+  desk("t9", app, "blocked", { "bercail.issue": "app-1" });
+  desk("t8", app, "done", { "bercail.issue": "app-2" });
+  desk("t20", app, "idle", { "bercail.issue": "app-6", "bercail.shep": "bg" }, "shep-bg-app-6");
+  desk("t7", app, "done", { "bercail.issue": "app-5" });
+  desk("t6", tools, "blocked");
+  expect(ok("board")).toBe(`~/Work/app: 4 jobs, 2 other open issues (1 handed off to a desk that is gone)
+- app-1: Fix the login [in_progress] · desk t9 blocked · login
+- app-2: Add the export, a title long enough that the board has to cut it shor… · desk t8 done · export
+- app-6: Wait for CI · background Shep shep-bg-app-6 idle · -
+- app-7: Blocked on a decision [blocked] · no desk · -
+Other repos: ~/Work/docs (1 open), ~/Work/tools (no beads)
+Desks on closed or unknown issues: desk t7 done (app-5)
+Waiting on the person:
+- app-1: Fix the login: desk t9 is blocked; bercail shep brief app-1 --repo '${app}' shows what it asks
+- app-2: Add the export, a title long enough that the board has to cut it shor…: desk t8 finished; read its report in bercail shep brief app-2 --repo '${app}', then review its staged changes in its space
+- app-6: Wait for CI: background Shep shep-bg-app-6 finished; report it from bercail shep brief app-6 --repo '${app}', then hc kill shep-bg-app-6
+- desk t6 (~/Work/tools) is blocked
+Decisions:
+- nothing`);
+  for (const id of ["t9", "t8", "t20", "t7", "t6"]) rmSync(join(hc, `${id}.json`));
+  writeJson(join(hc, "ls.json"), { terminals: [] });
+  issues(app, ["app-4", "Backlog", "open"]);
+  expect(ok("board")).toBe(`Other repos: ~/Work/app (1 open), ~/Work/docs (1 open), ~/Work/tools (no beads)
+Waiting on the person:
+- nothing
+Decisions:
+- nothing`);
+});
+
+it("shep board, brief and queue read a handoff record set larger than one argument may be", (ctx) => {
+  const { repo, worktree, git, issues, record, github, desk, ok } = shepContext(ctx);
+  const app = repo("app");
+  const path = worktree(app, "login");
+  git(app, "remote", "add", "origin", "git@github.com:o/app.git");
+  issues(app, ["app-1", "Fix the login", "in_progress"]);
+  writeJson(join(app, ".beads/fake/app-1.json"), { id: "app-1", title: "Fix the login", status: "in_progress" });
+  record({ path, branch: "login", issue: "app-1", desk: "t9" });
+  // Both the records and the queue's branch list exceed Linux's 128 KiB argument limit.
+  for (let i = 0; i < 700; i++) {
+    const branch = `${i}-${"x".repeat(200)}`;
+    record({ path: `${app}.${branch}`, branch, issue: `app-old-${i}`, desk: "t5", repo: app });
+  }
+  github([
+    {
+      number: 7,
+      title: "Login PR",
+      url: "u7",
+      isDraft: false,
+      reviewDecision: "",
+      headRefName: "login",
+      reviewRequests: [],
+      files: [],
+    },
+  ]);
+  desk("t9", path, "blocked", { "bercail.issue": "app-1" });
+  expect(ok("board")).toContain("- app-1: Fix the login [in_progress] · desk t9 blocked · login");
+  expect(ok("brief", "app-1")).toContain("desk t9 blocked · branch login");
+  expect(JSON.parse(ok("queue", "--json")).items).toMatchObject([{ kind: "pr", number: 7, branch: "login" }]);
+});
+
+it("shep board and queue over 450 handoff records, 18 desks and 6 staged jobs read each desk once and at once, the repos at once, and the issues in one bd call", (ctx) => {
+  const { repo, repos, worktree, issues, git, record, records, desk, barrier, beforeRead, env, log, ok } =
+    shepContext(ctx);
+  barrier(200); // Up to 10s, with separate meetings for the two snapshots.
+  beforeRead(
+    "bd",
+    `case " $* " in
+    *' --id '*) ;;
+    ' list '*) meet repos "\${PWD##*/}" 4 || exit 1 ;;
+  esac`,
+  );
+  beforeRead(
+    "hc",
+    `if [ "$1" = get ]; then
+    printf 'hc get %s\\n' "$2" >>"$LOG"
+    meet "desks-$MEET" "$2" 18 || exit 1
+  fi`,
+  );
+  const paths = ["a", "b", "c", "d"].map((name) => {
+    const main = repo(name);
+    for (let i = 0; i < 111; i++) {
+      record({ path: `${main}.gone${i}`, branch: `gone${i}`, issue: `${name}-old-${i}`, desk: "t-old", repo: main });
+    }
+    if (name !== "a") issues(main, [`${name}-1`, "Backlog", "open"]);
+    return main;
+  });
+  writeFileSync(repos, `${paths.join("\n")}\n`);
+  const [a, b] = paths;
+  const jobs = Array.from({ length: 6 }, (_, i) => i + 1);
+  issues(a, ...jobs.map((n): [string, string, string] => [`a-${n}`, `Job ${n}`, "in_progress"]));
+  const reads = [];
+  for (const n of jobs) {
+    const id = `a-${n}`;
+    const branch = `job${n}`;
+    const address = `t-a-${branch}`;
+    writeJson(join(a, `.beads/fake/${id}.json`), { id, title: `Job ${id}`, status: "in_progress" });
+    const path = worktree(a, branch);
+    writeFileSync(join(path, "notes.md"), "1\n2\n3\n");
+    git(path, "add", "notes.md");
+    record({ path, branch, issue: id, desk: address });
+    desk(address, path, "done", { "bercail.issue": id });
+    reads.push(`hc get ${address}`);
+  }
+  for (let n = 1; n <= 12; n++) {
+    desk(`t-idle-${n}`, b, "idle");
+    reads.push(`hc get t-idle-${n}`);
+  }
+  expect(read(records).trimEnd().split("\n")).toHaveLength(450);
+  const deskReads = () =>
+    read(log)
+      .split("\n")
+      .filter((line) => line.startsWith("hc get "))
+      .sort();
+  env.MEET = "board";
+  const board = ok("board-snapshot");
+  expect(board).toContain("~/Work/a: 6 jobs");
+  expect(board).toContain("Review queue: 18 lines in 6 changes");
+  expect(board).toContain("Other repos: ~/Work/b (1 open), ~/Work/c (1 open), ~/Work/d (1 open)");
+  expect(deskReads()).toEqual(reads.sort());
+  writeFileSync(log, "");
+  env.MEET = "queue";
+  const { items } = JSON.parse(ok("queue-snapshot", "--json"));
+  expect(items.map(({ issue, state }: { issue: string; state: string }) => [issue, state]).sort()).toEqual(
+    jobs.map((n) => [`a-${n}`, "review"]),
+  );
+  expect(deskReads()).toEqual(reads);
+  expect(read(log).match(/^bd .*/gm)).toEqual([expect.stringMatching(/^bd list (.* )?--id /)]);
+});
+
+it("shep board lists the ledger's pending cards under Decisions, and nothing once they are answered", (ctx) => {
+  const { repo, checked, ok, state, env, herdr, hc, dir, log } = shepContext(ctx);
+  const app = repo("app");
+  const card = {
+    kind: "planning",
+    origin: { event: "chat", session: "shep-1", entry: null },
+    repo: app,
+    base: null,
+    action: null,
+  };
+  function question(verb: string, body: object) {
+    checked([...cli, "question", verb], 0, { input: JSON.stringify(body) });
+  }
+  question("create", {
+    ...card,
+    requestId: "r1",
+    prompt: "Which desk first?",
+    options: ["auth", "search"],
+    issue: null,
+    topic: "plan",
+    desk: null,
+  });
+  expect(ok("board")).toMatch(/\nDecisions:\n- app: Which desk first\?$/);
+  question("answer", { requestId: "a1", token: "Q1@1", choice: "auth", source: "panel picker" });
+  expect(ok("board")).toMatch(/\nDecisions:\n- nothing$/);
+
+  // The check can finish only once the queue has started. If it outlasts 4s,
+  // the board must still print with Decisions marked UNKNOWN.
+  const issue = join(app, ".beads/fake/app-1");
+  writeJson(`${issue}.json`, [{ id: "app-1", title: "Fix the login", status: "in_progress", labels: [] }]);
+  mkdirSync(join(state, "../desk-sessions"));
+  writeJson(join(state, "../desk-sessions/t5.json"), {});
+  question("create", {
+    ...card,
+    requestId: "r2",
+    prompt: "Login first?",
+    options: ["yes", "no"],
+    issue: "app-1",
+    topic: "login",
+    desk: "t5",
+  });
+  herdr(`: >"$HC_DATA/queue-read"
+echo '{"spaces":[]}'`);
+  const gate = join(hc, "t5.wait");
+  writeFileSync(gate, join(hc, "queue-read"));
+  expect(ok("board")).toMatch(/\nDecisions:\n- app-1: Login first\?$/);
+  writeFileSync(gate, join(dir, "never"));
+  delete env.BERCAIL_SHEP_BOARD_WAIT;
+  const unknown =
+    "Decisions: UNKNOWN (the ledger could not be read, or its cards checked within 4s; the Decisions panel shows them)";
+  const slow = ok("board");
+  expect(slow.endsWith(`Waiting on the person:\n- nothing\n${unknown}`), slow).toBe(true);
+  rmSync(gate);
+
+  // Only the panel checks the card against Beads.
+  env.BERCAIL_SHEP_BOARD_WAIT = "120";
+  writeFileSync(`${issue}.wait`, join(dir, "never"));
+  expect(ok("board")).toMatch(/\nDecisions:\n- app-1: Login first\?$/);
+  rmSync(`${issue}.wait`);
+  writeFileSync(log, "");
+  ok("question", "panel");
+  expect(read(log)).toMatch(/^bd show app-1 --json/m);
+  writeFileSync(join(state, "questions.json"), "not json\n");
+  delete env.BERCAIL_SHEP_BOARD_WAIT;
+  const broken = ok("board");
+  expect(broken.endsWith(`\n${unknown}`), broken).toBe(true);
+  env.BERCAIL_SHEP_BOARD_WAIT = "9";
+  expect(ok("board")).toContain("cards checked within 4s;");
+  env.BERCAIL_SHEP_BOARD_WAIT = "120";
+  expect(ok("board")).toContain("cards checked within 114s;");
+});
+
+it("shep brief and board show a desk's --model from its label, or its handoff when the desk is gone", (ctx) => {
+  const { repo, repos, issues, record, desk, ok } = shepContext(ctx);
+  const app = repo("app");
+  writeFileSync(repos, `${app}\n`);
+  issues(
+    app,
+    ["app-1", "Fix the login", "in_progress"],
+    ["app-2", "Old job", "in_progress"],
+    ["app-3", "Plain", "in_progress"],
+  );
+  for (const issue of json(join(app, ".beads/fake/list.json")).slice(0, 2))
+    writeJson(join(app, `.beads/fake/${issue.id}.json`), issue);
+  record({
+    path: `${app}.login`,
+    repo: app,
+    branch: "login",
+    issue: "app-1",
+    desk: "t9",
+    model: "claude-bridge/fable:low",
+  });
+  record({
+    path: `${app}.old`,
+    repo: app,
+    branch: "old",
+    issue: "app-2",
+    desk: "t5",
+    model: "claude-bridge/fable:high",
+  });
+  record({ path: `${app}.plain`, repo: app, branch: "plain", issue: "app-3", desk: "t4" });
+  desk("t9", app, "working", { "bercail.issue": "app-1", "bercail.model": "claude-bridge/fable:high" });
+  desk("t4", app, "working", { "bercail.issue": "app-3" });
+  expect(ok("brief", "app-1").split("\n")).toContain(
+    "desk t9 working · branch login · worktree ~/Work/app.login · model claude-bridge/fable:high",
+  );
+  expect(ok("brief", "app-2").split("\n")).toContain(
+    "desk t5 gone · branch old · worktree ~/Work/app.old · model claude-bridge/fable:high",
+  );
+  const lines = ok("board").split("\n");
+  expect(lines).toContain(
+    "- app-1: Fix the login [in_progress] · desk t9 working · login · model claude-bridge/fable:high",
+  );
+  expect(lines).toContain("- app-2: Old job [in_progress] · desk t5 gone · old · model claude-bridge/fable:high");
+  expect(lines).toContain("- app-3: Plain [in_progress] · desk t4 working · plain");
+});
+
+it("shep brief and board mark a desk whose own Pi runs bercail code older than what is installed, with the restart Shep runs", (ctx) => {
+  const { repo, repos, issues, desk, hc, home, env, checked, ok } = shepContext(ctx);
+  const app = repo("app");
+  writeFileSync(repos, `${app}\n`);
+  issues(app, ["app-1", "Fix the login", "in_progress"], ["app-3", "Plain", "in_progress"]);
+  writeJson(join(app, ".beads/fake/app-1.json"), {
+    id: "app-1",
+    title: "Fix the login",
+    status: "in_progress",
+    labels: [],
+  });
+  desk("t9", app, "working", { "bercail.issue": "app-1" });
+  desk("t4", app, "working", { "bercail.issue": "app-3" });
+  for (const [name, pid] of [
+    ["t9", 4242],
+    ["t4", 4343],
+  ] as const) {
+    const file = join(hc, `${name}.json`);
+    writeJson(file, { ...json(file), pid });
+  }
+  const extensions = join(home, ".local/share/bercail/pi/extensions");
+  mkdirSync(extensions, { recursive: true });
+  const guard = join(extensions, "guard.ts");
+  writeFileSync(guard, "");
+  utimesSync(guard, 3000, 3000);
+  const proc = env.BERCAIL_PROC_DIR!;
+  const ticks = Number(checked(["getconf", "CLK_TCK"]));
+  function pi(pid: number, ppid: number, started: number, terminal: string) {
+    const dir = join(proc, String(pid));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(proc, "stat"), "cpu 0\nbtime 1000\n");
+    writeFileSync(join(dir, "comm"), "pi\n");
+    writeFileSync(join(dir, "cmdline"), `pi\0-e\0${guard}\0`);
+    writeFileSync(join(dir, "environ"), `HOME=${home}\0HC_TERMINAL_ID=${terminal}\0`);
+    writeFileSync(join(dir, "stat"), `${pid} (pi) S ${ppid} ${"0 ".repeat(17)}${(started - 1000) * ticks}\n`);
+  }
+  pi(4242, 1, 2000, "t9");
+  pi(4343, 1, 4000, "t4");
+  pi(4444, 77, 2000, "t4"); // An old Pi in t4's shell, not the desk's own.
+  const restart =
+    "desk t9 may run bercail code older than what is installed; restart it: bercail desk restart t9 once it is idle";
+  const brief = ok("brief", "app-1").split("\n");
+  expect(brief).toContain("desk t9 working, may run stale code · worktree ~/Work/app");
+  expect(brief).toContain(restart);
+  const board = ok("board");
+  const lines = board.split("\n");
+  expect(lines).toContain("- app-1: Fix the login [in_progress] · desk t9 working, may run stale code · -");
+  expect(lines).toContain("- app-3: Plain [in_progress] · desk t4 working · -");
+  expect(lines).toContain(restart);
+  expect(board).not.toMatch(/^Waiting on the person:.*older than what is installed/ms);
+});
+
+it("the job board is already readable while a slow review queue is still running", (ctx) => {
+  const { hc, herdr, checked } = shepContext(ctx);
+  herdr(`grep -q '^Waiting on the person:' "$HC_DATA/board" && touch "$HC_DATA/board.ready"
+exit 1`);
+  checked(["bash", "-c", 'exec "$@" >"$HC_DATA/board"', "bash", ...cli, "board"]);
+  expect(existsSync(join(hc, "board.ready"))).toBe(true);
+});

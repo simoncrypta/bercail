@@ -2,9 +2,8 @@
 // src/jobs (bercail job) and src/dispatch (bercail shep task dispatch). Entire,
 // hc, handoff-spawn and the kernel's view of a desk's Pi are fakes at the Proc,
 // Processes and Env boundaries; git is real, in a temp HOME, because merge-base,
-// worktrees, staged files and a remote's refs are what these checks read. Shep's
-// board and brief print `bercail job list|show --json` in Bash: what they read is
-// proven here, their text in tests/shep_context.bats.
+// worktrees, staged files and a remote's refs are what these checks read. See
+// tests/shep_trails.test.ts for how the board and brief show these jobs.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {

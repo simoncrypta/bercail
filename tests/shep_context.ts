@@ -1,9 +1,14 @@
-import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type TestContext } from "vite-plus/test";
 import { cli } from "./shep.ts";
 import { isolateCli, writeJson } from "./shell.ts";
 export { json, writeJson } from "./shell.ts";
+
+// A .wait file names the signal a read must see before it can answer (at most 30s).
+const waitForGate = `if [ -f "$gate" ]; then
+  for i in $(seq 300); do [ -e "$(cat "$gate")" ] && break; sleep 0.1; done
+fi`;
 
 export function shepContext(ctx: TestContext) {
   const shell = isolateCli(ctx);
@@ -31,7 +36,10 @@ export function shepContext(ctx: TestContext) {
         if [ -n "$ids" ]; then
           for id in $(printf '%s' "$ids" | tr , ' '); do cat "$dir/$id.json" 2>/dev/null; done | jq -s 'flatten(1)'
         else cat "$dir/list.json" 2>/dev/null; fi ;;
-      show) cat "$dir/$2.json" 2>/dev/null || { echo '{"error":"no issues found matching the provided IDs","schema_version":1}'; exit 1; } ;;
+      show)
+        gate="$dir/$2.wait"
+        ${waitForGate}
+        cat "$dir/$2.json" 2>/dev/null || { echo '{"error":"no issues found matching the provided IDs","schema_version":1}'; exit 1; } ;;
       comments) cat "$dir/$2.comments.json" 2>/dev/null || echo '[]' ;;
       blocked)
         [ "$*" = 'blocked --flags --json' ] && read -r id || exit 2
@@ -44,14 +52,17 @@ export function shepContext(ctx: TestContext) {
     "hc",
     `case "$1" in
       ls) printf 'hc ls %s\\n' "$*" >>"$LOG"; cat "$HC_DATA/ls.json" ;;
-      get) cat "$HC_DATA/$2.json" 2>/dev/null || { echo '{"error":{"kind":"not_found"}}'; exit 5; } ;;
+      get)
+        gate="$HC_DATA/$2.wait"
+        ${waitForGate}
+        cat "$HC_DATA/$2.json" 2>/dev/null || { echo '{"error":{"kind":"not_found"}}'; exit 5; } ;;
       read) cat "$HC_DATA/$2.screen" 2>/dev/null || exit 5 ;;
       *) exit 2 ;;
     esac`,
   );
 
-  function checked(argv: string[], status = 0) {
-    const result = run(argv);
+  function checked(argv: string[], status = 0, opts?: Parameters<typeof run>[1]) {
+    const result = run(argv, opts);
     expect(result.status, result.output).toBe(status);
     return result.output.replace(/\n+$/, "");
   }
@@ -81,11 +92,17 @@ export function shepContext(ctx: TestContext) {
   const terminals: { address: string; cwd: string; state: string }[] = [];
   // Herdr is up with no desks until a case adds one.
   writeJson(join(hc, "ls.json"), { terminals });
-  function desk(address: string, cwd: string, status: string, labels: Record<string, string> = {}) {
+  function desk(
+    address: string,
+    cwd: string,
+    status: string,
+    labels: Record<string, string> = {},
+    name: string | null = null,
+  ) {
     const terminal = { address, cwd, state: "live" };
     writeJson(join(hc, `${address}.json`), {
       ...terminal,
-      name: null,
+      name,
       status: { app: "pi", state: status },
       labels: { "bercail.role": "agent", ...labels },
     });
@@ -93,6 +110,87 @@ export function shepContext(ctx: TestContext) {
     writeJson(join(hc, "ls.json"), { terminals });
   }
   const record = (row: object) => appendFileSync(records, `${JSON.stringify(row)}\n`);
+  function herdr(body: string) {
+    env.HERDR_APP_BIN = join(dir, "bin/herdr-app");
+    stub("herdr-app", body);
+  }
+  function github(prs: object[]) {
+    const file = join(hc, "prs.json");
+    writeJson(file, prs);
+    stub(
+      "gh",
+      `printf 'gh %s in %s\\n' "$*" "$PWD" >>"$LOG"
+      case "$1 $2" in
+        "api user") echo simon ;;
+        "pr list") cat "$HC_DATA/prs.json" ;;
+        *) exit 2 ;;
+      esac`,
+    );
+    return file;
+  }
+  function entire() {
+    const data = join(hc, "entire");
+    mkdirSync(data);
+    stub(
+      "entire",
+      `printf 'entire %s\\n' "$*" >>"$LOG"
+      d="$HC_DATA/entire"
+      case "$1 $2 $3" in
+        'repo view --json') echo '{"id":"R-kvm"}' ;;
+        'trail list --project')
+          [ "$4" = et/lab ] || exit 2
+          case " $* " in
+            *' --repo entire://aws-us-east-2.entire.io/et/lab/kvm '*) ;;
+            *' --repo '*) exit 2 ;;
+            *) if [ -f "$d/list-project.json" ]; then cat "$d/list-project.json"; exit; fi ;;
+          esac
+          page=$(printf '%s\\n' "$*" | sed -n 's/.* --page-token \\([^ ]*\\).*/\\1/p')
+          cat "$d/list\${page:+-$page}.json" ;;
+        'trail show '*) cat "$d/show-$3.json" ;;
+        'trail finding list')
+          [ "$4" = --trail ] || exit 2
+          case " $* " in
+            *' --project et/lab '*) cat "$d/findings-$(echo "$5" | tr / -).json" ;;
+            *) exit 2 ;;
+          esac ;;
+        *) exit 2 ;;
+      esac`,
+    );
+    return data;
+  }
+  function beforeRead(name: string, body: string) {
+    renameSync(join(dir, "bin", name), join(dir, "bin", `${name}-data`));
+    stub(name, `${body}\nexec ${name}-data "$@"`);
+  }
+  // meet GROUP NAME N: each reader waits for N distinct names. Serial reads time out.
+  function barrier(attempts = 100) {
+    stub(
+      "meet",
+      `group="$HC_DATA/meet/$1"
+      mkdir -p "$group" && touch "$group/$2" || exit 1
+      count=$3
+      for i in $(seq ${attempts}); do
+        set -- "$group"/*
+        [ "$#" -ge "$count" ] && exit 0
+        sleep 0.05
+      done
+      exit 1`,
+    );
+  }
+  function routineQueue(...args: string[]) {
+    return JSON.parse(
+      checked(
+        [
+          "bash",
+          "-c",
+          'unset BERCAIL_SHEP_QUEUE_WAIT; source "$ROOT/lib/routine/ready/common.sh"; shep_queue "$@" --json',
+          "bash",
+          ...args,
+        ],
+        1,
+      ),
+    );
+  }
   return {
     ...shell,
     state,
@@ -112,6 +210,12 @@ export function shepContext(ctx: TestContext) {
     issues,
     desk,
     record,
+    herdr,
+    github,
+    entire,
+    beforeRead,
+    barrier,
+    routineQueue,
   };
 }
 
