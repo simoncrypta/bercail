@@ -21,7 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { NodeServices } from "@effect/platform-node";
-import { describe, expect, it, vi } from "@effect/vitest";
+import { describe, expect, it, onTestFinished, vi } from "@effect/vitest";
 import { ConfigProvider, Console, Effect, Fiber, FileSystem, Layer, Option } from "effect";
 import { Command } from "effect/cli";
 import * as PlatformError from "effect/PlatformError";
@@ -701,9 +701,17 @@ describe("doctor", () => {
     writeFileSync(join(bin, `pi.${to}.err`), err);
     writeFileSync(join(bin, `pi.${to}.status`), String(status));
   };
+
+  // Leaving hundreds of installs for the file's afterAll can exhaust its 10 seconds.
+  const doctorHome = () => {
+    const home = mkdtempSync(join(process.env.HOME!, "doctor-"));
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    return home;
+  };
+
   // Only the worktrunk helper is absent. The default jq accepts the keys and bridge settings.
   const healthyHome = () => {
-    const home = mkdtempSync(join(process.env.HOME!, "doctor-"));
+    const home = doctorHome();
     const bin = join(home, "bin");
     const share = join(home, ".local/share/bercail");
     mkdirSync(join(home, ".config/bercail"), { recursive: true });
@@ -755,6 +763,16 @@ describe("doctor", () => {
       env: { HOME: home, SHELL: "/bin/zsh", PATH: bin },
     };
   };
+
+  it.skipIf(process.platform === "win32")("removes every doctor home at test finish", () => {
+    const homes: string[] = [];
+    // Finish hooks run last in, first out: check after both homes' cleanup hooks.
+    onTestFinished(() => {
+      expect(homes.filter(existsSync)).toEqual([]);
+    });
+    homes.push(healthyHome().home, healthyHome().home);
+    expect(homes.map(existsSync)).toEqual([true, true]);
+  });
 
   posixOnly("passes when every tool is there, the shell block is in, and config.toml is read", () =>
     Effect.gen(function* () {
@@ -4785,7 +4803,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
 
   it.effect("runs on this host's own Layers, with none of its tools or folders", () =>
     Effect.gen(function* () {
-      const dir = mkdtempSync(join(process.env.HOME!, "doctor-"));
+      const dir = doctorHome();
       const env = { HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PATH: dir, Path: dir };
       const platform = yield* detect();
       // Whole, through raw: on Linux and macOS its last line is the temp dir's.
