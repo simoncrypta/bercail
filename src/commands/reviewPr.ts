@@ -17,6 +17,7 @@ import { reviewSnapshot } from "../reviewSnapshot.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
 import { Failed, usage } from "./failed.ts";
+import { reviewForge } from "./reviewForge.ts";
 
 const runName = (sha: string) => {
   const name = sha.replace(/\/+$/, "");
@@ -314,6 +315,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("card"),
     read("state"),
     read("load"),
+    reviewForge,
     sourceSnapshot,
     prepare,
     eligible,
