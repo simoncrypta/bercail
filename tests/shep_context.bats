@@ -1616,6 +1616,22 @@ EOF
     '["pi","--model","\($p)/lead:high","-e","/x/provider.ts","-e",$guard]' >"$HOME/.local/share/bercail/pi/lead.json"
 }
 
+@test "shep run starts the compiled CLI only once for settings and context before Pi" {
+  local bin="$BATS_TEST_TMPDIR/bin"
+  settings_pi
+  mv -f "$bin/node" "$bin/real-node"
+  cat >"$bin/node" <<'SH'
+#!/usr/bin/env bash
+printf 'node\n' >>"$LOG"
+exec "${0%/*}/real-node" "$@"
+SH
+  chmod +x "$bin/node"
+  FAKE_WINDOW=1M shep run </dev/null
+  [[ $(grep -c '^node$' "$LOG") == 1 ]] || fail "expected one Node startup: $(grep -c '^node$' "$LOG")"
+  [[ -s "$STATE/context.md" && -s "$STATE/workspace/.pi/settings.json" ]]
+  grep -q '^pi cwd=' "$LOG"
+}
+
 @test "shep run keeps the Claude bridge's reserve when compact_at is close to the window" {
   local out file="$STATE/workspace/.pi/settings.json"
   export FAKE_PROVIDER=claude-bridge
@@ -1678,10 +1694,21 @@ EOF
   # A settings file that cannot be written does not keep Shep from starting.
   rm -rf "$STATE/workspace/.pi"
   printf 'not a folder\n' >"$STATE/workspace/.pi"
+  rm "$STATE/context.md"
   : >"$LOG"
   out="$(shep run </dev/null 2>&1)"
-  [[ "$out" == *"could not write $file; Pi's compaction defaults apply"* ]] && grep -q '^pi cwd=' "$LOG" \
+  [[ "$out" == *"could not write $file; Pi's compaction defaults apply"* && -s "$STATE/context.md" ]] && grep -q '^pi cwd=' "$LOG" \
     || fail "unwritable settings: $out $(cat "$LOG")"
+}
+
+@test "an unwritable start context still leaves Pi its compaction settings" {
+  local out
+  settings_pi
+  mkdir "$STATE/context.md"
+  out="$(FAKE_WINDOW=1M shep run </dev/null 2>&1)"
+  [[ "$out" == *"could not write $STATE/context.md; Shep starts without it"* ]] || fail "context: $out"
+  [[ -s "$STATE/workspace/.pi/settings.json" ]]
+  grep -q '^pi cwd=' "$LOG"
 }
 
 @test "shep run gives Shep a start context with the known repos, the todo targets and their routes, and the standing rules" {

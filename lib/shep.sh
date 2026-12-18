@@ -302,10 +302,8 @@ shep_run() {
   fi
   state="$(shep_state_dir)"
   mkdir -p "$state/workspace" "$state/pi-sessions" "$state/inbox" "$state/delivered"
-  # Neither may keep Shep from starting.
-  shep_settings_write "$state/workspace/.pi/settings.json" \
-    || _shep_err "could not write $state/workspace/.pi/settings.json; Pi's compaction defaults apply"
-  shep_context_write "$state/context.md" || _shep_err "could not write $state/context.md; Shep starts without it"
+  _shep_context start "$state" "$BSTACK_PI_BRIDGE_RESERVE" \
+    || _shep_err "could not prepare Shep's settings and context; starting Pi anyway"
   shep_pi_argv "$lead"
   # Its own TMPDIR, removed when Shep exits, as a desk's is: bercail scratch
   # run's steps, here, so that Pi stays the job a stop signals.

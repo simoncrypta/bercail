@@ -29,7 +29,10 @@ const showRepos = (arg: string) =>
     }
   });
 
-const start = (file: string) =>
+const warn = (path: string, fallback: string) => () =>
+  Console.error(`bercail shep: could not write ${path}; ${fallback}`);
+
+const writeContext = (file: string) =>
   Effect.gen(function* () {
     const all = yield* repos();
     const targets = yield* run(yield* self, ["todo", "target", "list"], undefined, 10_000).pipe(
@@ -176,10 +179,21 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
       case "forget":
       case "mistake":
         return yield* store(verb, args);
-      case "settings":
-        return yield* settings(args[0], Number(args[1])).pipe(failAs("bercail shep"));
-      case "start":
-        return yield* start(args[0]).pipe(failAs("bercail shep"));
+      case "start": {
+        // Load the CLI once. Neither write may keep the other or Pi from starting.
+        const file = `${args[0]}/workspace/.pi/settings.json`;
+        const prompt = `${args[0]}/context.md`;
+        return yield* Effect.all(
+          [
+            settings(file, Number(args[1])).pipe(
+              failAs("bercail shep"),
+              Effect.catch(warn(file, "Pi's compaction defaults apply")),
+            ),
+            writeContext(prompt).pipe(failAs("bercail shep"), Effect.catch(warn(prompt, "Shep starts without it"))),
+          ],
+          { concurrency: "unbounded", discard: true },
+        );
+      }
       // Other Bash areas still consume these projections directly.
       case "desks":
         return yield* Console.log(compact(yield* desks().pipe(Effect.mapError(() => new Failed()))));

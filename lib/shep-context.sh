@@ -9,8 +9,6 @@ _shep_need_policy() {
 }
 
 _shep_context() { run_compiled shep context -- "$@"; }
-shep_context_write() { _shep_context start "$1"; }
-shep_settings_write() { _shep_context settings "$1" "$BSTACK_PI_BRIDGE_RESERVE"; }
 shep_prefs_file() { printf '%s/preferences.md' "$(shep_state_dir)"; }
 shep_mistake() { _shep_context mistake "$@"; }
 # Issues and night extend the whole scan, not the trail list's deadline.

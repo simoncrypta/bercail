@@ -197,10 +197,22 @@ EOF
 # Starts bercail shep run in the background ($1: setsid for a process group of
 # its own) and waits for the fake Pi's pids. Sets RUN_PID.
 start_run() {
-  local i
+  local load cpus scale=1 deadline
+  # Allow 5s plus 5s per full machine's worth of load, up to 20s. On CI a
+  # burst can slow startup before it shows in the one-minute average.
+  if [[ -r /proc/loadavg ]] && cpus="$(nproc 2>/dev/null)"; then
+    read -r load _ </proc/loadavg
+    scale=$((1 + ${load%.*} / cpus))
+  fi
+  if [[ -n "${CI:-}" ]] && ((scale < 2)); then scale=2; fi
+  ((scale <= 4)) || scale=4
+  deadline=$(($(date +%s%N) + 5 * scale * 1000000000))
   ${1:-} "$ROOT/bin/bercail" shep run </dev/null >"$BATS_TEST_TMPDIR/out" 2>&1 &
   RUN_PID=$!
-  for ((i = 0; i < 50; i++)); do [[ -s "$PIDS" ]] && break; sleep 0.1; done
+  while [[ ! -s "$PIDS" ]] && kill -0 "$RUN_PID" 2>/dev/null; do
+    (($(date +%s%N) < deadline)) || break
+    sleep 0.1
+  done
   [[ -s "$PIDS" ]] || fail "the fake Pi never started"
 }
 
@@ -220,9 +232,11 @@ gone_within() {
 # A failed test must not leave its fake Pi or helper running. Only this test's
 # processes: they carry its PIDS.
 teardown() {
-  local p
-  [[ -f "${PIDS:-}" ]] || return 0
-  for p in $(<"$PIDS") ${RUN_PID:-}; do
+  local p pids=""
+  # A launcher that never reached Pi has no pid file yet.
+  [[ -n "${PIDS:-}" ]] || return 0
+  [[ ! -f "$PIDS" ]] || pids="$(<"$PIDS")"
+  for p in $pids ${RUN_PID:-}; do
     ! grep -qxzF "PIDS=$PIDS" "/proc/$p/environ" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true
   done
 }
