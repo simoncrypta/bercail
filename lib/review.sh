@@ -470,6 +470,13 @@ review_start() {
   mapfile -t heads < <(jq -r '.prs[].head_sha' "$tmp/stack.json")
   wait "$!" || exit $?
   [[ ${#heads[@]} -eq ${#numbers[@]} ]] || die "incomplete review stack for #$root"
+
+  # A refused switch must leave the previous stack and its per-head notes together.
+  sha="${heads[0]}"
+  _review_ensure_worktree "$main" "$sibling" "$sha" >&2 \
+    || die "could not put the review worktree $sibling at $sha"
+  _review_write_marker "$sibling" "$R_STACK"
+
   for i in "${!numbers[@]}"; do
     num="${numbers[$i]}"
     prdir="$R_STACK/pr-$num/${heads[$i]}"
@@ -483,11 +490,6 @@ review_start() {
     _review_write "$prdir/diff.patch" <"$tmp/diff-$num"
     _review_write "$prdir/intent.md" <"$tmp/intent-$num.md"
   done
-
-  sha="${heads[0]}"
-  _review_ensure_worktree "$main" "$sibling" "$sha" >&2 \
-    || die "could not put the review worktree $sibling at $sha"
-  _review_write_marker "$sibling" "$R_STACK"
   _review_write "$R_STACK/stack.json" <"$tmp/stack.json"
   _review_write "$R_STACK/stack.md" <"$tmp/stack.md"
   R_WT="$sibling"

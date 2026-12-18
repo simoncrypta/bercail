@@ -1382,17 +1382,31 @@ SH
   assert_eq '23 21,22,23 waiting,thin,waiting true' "$("$BERCAIL" review-pr state --stack "$stack" | jq -r '
     "\(.current) \([.prs[].number] | join(",")) \([.prs[] | if (.thin | length) > 0 then "thin" else .pass end] | join(",")) \(.header | test("1. #21"))"')" \
     "state: the Stack tab's input for a real stack"
-  # A failed regather must not publish a new stack.json that resets current to the root.
+  # An edited PR body at the same head would overwrite the selected PR's notes.
   "$BERCAIL" review-pr select 22 --stack "$stack"
   assert_eq "$sha22" "$(git -C "$sib" rev-parse HEAD)" "select middle"
-  cp "$stack/stack.json" "$LOG/stack-before-dirty.json"
+  local url=https://github.com/acme/widgets/pull/22 body="Adds the second slice for ENG-22."
+  pr_stack 22 "$sha22" "Stack two" "$body" s1 s2 "$sha21"
+  mkdir "$LOG/before" "$LOG/after"
+  cp -Rf "$stack"/stack.{json,md} "$stack"/pr-* "$LOG/before/"
   printf 'note\n' >"$sib/review-pr-dirty-note"
-  assert_has "$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22 --no-run 2>&1 || true)" \
-    "local changes" "dirty review worktree refuses regather"
-  cmp -s "$LOG/stack-before-dirty.json" "$stack/stack.json" || fail "failed gather rewrote stack.json"
+  cd "$WORK"
+  run "$BERCAIL" review-pr "$url" --no-run
+  assert_eq 1 "$status" "dirty regather refused"
+  assert_has "$output" "local changes" "dirty review worktree refuses regather"
+  assert_eq note "$(<"$sib/review-pr-dirty-note")" "local edit stays"
   assert_eq 22 "$(jq -r .current "$stack/stack.json")" "current stays on the selected middle"
   assert_eq "$sha22" "$(git -C "$sib" rev-parse HEAD)" "dirty refuse leaves the worktree"
+  [[ ! -L "$stack/context.lock" ]] || fail "gather kept its lock"
+  cp -Rf "$stack"/stack.{json,md} "$stack"/pr-* "$LOG/after/"
+  diff -r "$LOG/before" "$LOG/after"
+
   rm -f "$sib/review-pr-dirty-note"
+  "$BERCAIL" review-pr "$url" --no-run >/dev/null
+  assert_eq 21 "$(jq -r .current "$stack/stack.json")" "retry selects the root"
+  assert_eq "$sha21" "$(git -C "$sib" rev-parse HEAD)" "retry checks out the root"
+  assert_eq "$body" "$(jq -r .body "$stack/pr-22/$sha22/pr.json")" "retry saves the edited body"
+  assert_has "$(<"$stack/pr-22/$sha22/intent.md")" "Detected, not fetched: ENG-22" "retry updates the notes"
   assert_source_untouched
 }
 
