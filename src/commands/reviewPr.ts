@@ -4,7 +4,7 @@ import { Console, Effect, FileSystem, Schema, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { readText, realPath, writeText } from "../files.ts";
 import { gitOut } from "../git.ts";
-import { compact } from "../json.ts";
+import { compact, nullable } from "../json.ts";
 import { isoNow } from "../notify/inbox.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
@@ -203,7 +203,13 @@ const localStack = Effect.gen(function* () {
   return (yield* readText(marker).pipe(Effect.orElseSucceed(() => ""))).replace(/\n+$/, "");
 });
 
-const read = (sub: "dir" | "card" | "state") =>
+const LoadStack = Schema.Struct({
+  ...StateStack.fields,
+  worktree: nullable(Schema.String),
+  git: nullable(Schema.String),
+});
+
+const read = (sub: "dir" | "card" | "state" | "load") =>
   Command.make(
     sub,
     {
@@ -260,6 +266,20 @@ const read = (sub: "dir" | "card" | "state") =>
         ) {
           return yield* die(`no run dir for PR #${n} at ${sha}`);
         }
+        if (sub === "load") {
+          if (!Schema.is(LoadStack)(data)) {
+            return yield* die(`cannot read review stack at ${file}`);
+          }
+          const { worktree, git, via, owner, repo, source, root, prs } = data;
+          const backend = git ?? (via === "origin" ? "origin" : via === "graphite" ? "gt" : "gh");
+          const url = prs.find((row) => row.number === root)?.url;
+          // _review_load reads NUL-terminated fields so paths can contain newlines.
+          const fields = [stack, n, sha, worktree, backend, String(prs.length), owner, repo, source, url];
+          if (fields.some((field) => field?.includes("\0"))) {
+            return yield* die(`cannot read review stack at ${file}`);
+          }
+          return yield* write(Buffer.from(`${fields.join("\0")}\0`)).pipe(Effect.mapError(() => new Failed()));
+        }
         if (sub === "state") {
           const state = yield* reviewState(stack, data).pipe(Effect.catch((error) => die(error.message)));
           return yield* Console.log(compact(state));
@@ -274,6 +294,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("dir"),
     read("card"),
     read("state"),
+    read("load"),
     prepare,
     eligible,
     report,

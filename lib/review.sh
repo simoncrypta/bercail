@@ -283,8 +283,14 @@ _review_ensure_worktree() {
   fi
 }
 
+# An empty path must not resolve to the caller's checkout or Herdr space.
+_review_need_worktree() {
+  [[ -n "$1" ]] || die "no review worktree in $R_STACK/stack.json; run review-pr <url> again"
+}
+
 _review_check_worktree() {
   local wt="$1" gd
+  _review_need_worktree "$wt"
   gd="$(git -C "$wt" rev-parse --absolute-git-dir)" || return 1
   [[ ! -L "$wt" && -f "$gd/bercail-review-stack" && "$(<"$gd/bercail-review-stack")" == "$R_STACK" ]] \
     || die "refusing to switch $wt: not this stack's review worktree"
@@ -425,43 +431,16 @@ _review_issues() {
 
 # --- the stack ----------------------------------------------------------------
 
-# Sets R_STACK, R_N (the PR, default the stack's current), R_SHA (--head, else
-# the PR's head in stack.json), R_DIR, R_WT from --stack DIR,
-# $BERCAIL_REVIEW_STACK, the stack dir, or the sibling worktree's gitdir marker.
+# Use one snapshot for the command. Workers still recheck the head after locking.
 _review_load() {
-  local top head=""
-  R_STACK="${BERCAIL_REVIEW_STACK:-}"
-  R_N=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --stack | --head) [[ $# -ge 2 ]] || usage "error: $1 needs a value"
-        if [[ "$1" == --stack ]]; then R_STACK="$2"; else head="$2"; fi
-        shift 2 ;;
-      [0-9]*) R_N="$1"; shift ;;
-      *) usage "error: unknown argument: $1" ;;
-    esac
-  done
-  if [[ -z "$R_STACK" ]]; then
-    if [[ -f "$PWD/stack.json" ]]; then
-      R_STACK="$PWD"
-    elif top="$(_review_read_marker)"; then
-      R_STACK="$top"
-    fi
-  fi
-  [[ -n "$R_STACK" && -f "$R_STACK/stack.json" ]] \
-    || die "no review stack here; pass --stack DIR (bercail review-pr <url> prints it)"
-  [[ -n "$R_N" ]] || R_N="$(jq -r '.current' "$R_STACK/stack.json")"
-  R_SHA="$(jq -r --argjson n "$R_N" '.prs[] | select(.number == $n) | .head_sha' "$R_STACK/stack.json")"
-  [[ -n "$R_SHA" && "$R_SHA" != null ]] || die "PR #$R_N is not in the stack at $R_STACK"
-  R_SHA="${head:-$R_SHA}"
+  local -a fields
+  mapfile -d '' -t fields < <(run_compiled review-pr load -- "$@")
+  wait "$!" || exit $?
+  [[ ${#fields[@]} -eq 10 ]] || die "incomplete review context; run review-pr <url> again"
+  R_STACK="${fields[0]}" R_N="${fields[1]}" R_SHA="${fields[2]}"
+  R_WT="${fields[3]}" R_BACKEND="${fields[4]}" R_COUNT="${fields[5]}"
+  R_OWNER="${fields[6]}" R_REPO="${fields[7]}" R_SOURCE="${fields[8]}" R_ROOT_URL="${fields[9]}"
   R_DIR="$R_STACK/pr-$R_N/$R_SHA"
-  [[ -d "$R_DIR" ]] || die "no run dir for PR #$R_N at $R_SHA"
-  R_WT="$(jq -r '.worktree' "$R_STACK/stack.json")"
-  R_BACKEND="$(jq -r '.git // (if .via == "origin" then "origin" elif .via == "graphite" then "gt" else "gh" end)' "$R_STACK/stack.json")"
-}
-
-_review_stack_get() {
-  jq -r "$1" "$R_STACK/stack.json"
 }
 
 # Detach the decisions pass from whoever asked (Shep's shell, the Stack tab).
@@ -765,7 +744,6 @@ _review_run_finish() {
 
 # One pass. Holds the stack lock only long enough to register this PR's pass lock.
 review_run_one() {
-  _review_load "$@"
   _review_need pi jq
   _review_pi_argv
   local t0 rc=0 result status prompt gathered desk=""
@@ -859,18 +837,15 @@ review_run() {
   local -a load=()
   [[ -z "$stack" ]] || load+=(--stack "$stack")
   if [[ -n "$n" ]]; then
+    load+=("$n")
     [[ -z "$head" ]] || load+=(--head "$head")
-    review_run_one "$n" "${load[@]}"
-    return
   fi
   _review_load "${load[@]}"
-  local count
-  count="$(jq '.prs | length' "$R_STACK/stack.json")"
-  if [[ "$count" -eq 1 ]]; then
-    review_run_one "$R_N" "${load[@]}"
-    return
+  if [[ -n "$n" || "$R_COUNT" -eq 1 ]]; then
+    review_run_one
+  else
+    review_run_waiting
   fi
-  review_run_waiting
 }
 
 # --- ui -------------------------------------------------------------------------
@@ -902,6 +877,7 @@ _review_mod_tab() {
 # Sets R_SPACE, the review space in the Herdr app, or dies saying what to do.
 _review_space_id() {
   _review_herdr || die "the Herdr app is not running; review-pr shows its stack there. Open it, then: bercail review-pr $1"
+  _review_need_worktree "$R_WT"
   R_SPACE="$(_wt_herdr_space_by_folder "$R_WT")"
   [[ -n "$R_SPACE" ]] || die "no Herdr space on $R_WT; run bercail review-pr <url> again"
 }
@@ -979,11 +955,10 @@ review_checkout() {
 review_rereview() {
   _review_load "$@"
   if _review_herdr; then _review_desk_session >/dev/null || return 1; fi
-  local self url source
+  local self
   self="$(_review_self)"
-  url="$(jq -r '.root as $r | .prs[] | select(.number == $r) | .url' "$R_STACK/stack.json")"
-  source="$(_review_stack_get .source)"
-  (cd "$source" && "$self" review-pr "$url" --no-run) >&2 || die "could not gather the stack again"
+  [[ -n "$R_SOURCE" && -n "$R_ROOT_URL" ]] || die "missing source or root URL in $R_STACK/stack.json; run review-pr <url> again"
+  (cd "$R_SOURCE" && "$self" review-pr "$R_ROOT_URL" --no-run) >&2 || die "could not gather the stack again"
   # A gather puts the worktree and current back on the root: this PR again.
   "$self" review-pr select "$R_N" --stack "$R_STACK" >&2 || die "could not move the review worktree back to #$R_N"
   exec "$self" review-pr run "$R_N" --stack "$R_STACK"
@@ -1014,30 +989,29 @@ _review_review_tab() {
 
 review_open() {
   _review_load "$@"
+  [[ -n "$R_OWNER" && -n "$R_REPO" ]] || die "missing owner or repo in $R_STACK/stack.json; run review-pr <url> again"
   if [[ "$R_BACKEND" == origin ]]; then
     # tuicr pr supports GitHub/GitLab, not Origin. Keep this forge-native.
     _review_need origin jq
-    origin pr view "$R_N" -R "$(_review_stack_get .owner)/$(_review_stack_get .repo)" --web >/dev/null \
+    origin pr view "$R_N" -R "$R_OWNER/$R_REPO" --web >/dev/null \
       || die "could not open Origin PR #$R_N"
     jq -n --argjson number "$R_N" --arg url "$(jq -r .url "$R_DIR/pr.json")" --arg context "$R_DIR" \
       '{number:$number, url:$url, context:$context, note:"Origin opened in the browser; review cards remain in the local context, not seeded into tuicr."}'
     return
   fi
   _review_need tuicr jq
-  local owner repo space want slug="" i secs drafts payload out id seeded=""
+  local space want slug="" i secs drafts payload out id seeded=""
   _review_lock "$R_DIR/open" || die "PR #$R_N is already being opened in tuicr"
   trap 'rm -f "$R_DIR/open.lock"' EXIT
-  owner="$(_review_stack_get .owner)"
-  repo="$(_review_stack_get .repo)"
   _review_space_id "open $R_N"
   space="$R_SPACE"
-  want=":${owner,,}/${repo,,}/pr/$R_N"
+  want=":${R_OWNER,,}/${R_REPO,,}/pr/$R_N"
   _review_review_tab "$space"
 
   # tuicr errors on a PR slug it has not opened: wait for its live session.
   secs="${BERCAIL_REVIEW_OPEN_WAIT:-60}"
   for ((i = 0; i < secs * 2; i++)); do
-    slug="$(_review_tuicr_slug "$owner/$repo" "$want")"
+    slug="$(_review_tuicr_slug "$R_OWNER/$R_REPO" "$want")"
     [[ -n "$slug" ]] && break
     sleep 0.5
   done

@@ -1332,6 +1332,48 @@ SH
   assert_source_untouched
 }
 
+# Enough for a headless pass, but no worktree or repository metadata.
+sparse_stack() {
+  stack="$REVIEWS/stack-7"
+  mkdir -p "$stack/pr-7/first"
+  printf '%s\n' '{"current":7,"prs":[{"number":7,"head_sha":"first"}]}' >"$stack/stack.json"
+}
+
+@test "missing stack metadata stops commands that need a worktree or repository" {
+  local sub
+  sparse_stack
+  for sub in select checkout open rereview; do
+    run "$BERCAIL" review-pr "$sub" --stack "$stack"
+    assert_eq 1 "$status" "$sub refused"
+    assert_has "$output" 'stack.json' "$sub identifies the incomplete stack"
+    [[ ! -L "$stack/context.lock" && ! -L "$stack/pr-7/first/open.lock" ]] || fail "$sub kept a lock"
+  done
+}
+
+@test "without a review worktree, ui and run leave the caller's space and desk alone" {
+  local sub
+  sparse_stack
+  herdr_up
+  cd "$WORK"
+  : >"$LOG/hc"
+  for sub in ui run; do
+    run "$BERCAIL" review-pr "$sub" --stack "$stack"
+    assert_eq 1 "$status" "$sub refused"
+    assert_has "$output" 'stack.json' "$sub identifies the missing worktree"
+  done
+  if grep -qE '^(kill|rm|run) ' "$LOG/hc"; then fail 'changed a desk'; fi
+  if grep -q '^do tab.new ' "$LOG/herdr"; then fail 'opened a tab'; fi
+  [[ ! -e "$stack/desk.json" && ! -s "$LOG/pi.runs" ]] || fail 'started a reviewer'
+}
+
+@test "run rejects the PR directory itself as a head before writing a pass result" {
+  sparse_stack
+  run "$BERCAIL" review-pr run 7 --head . --stack "$stack"
+  assert_eq 1 "$status" 'invalid head'
+  [[ ! -e "$stack/pr-7/run.json" ]] || fail 'wrote a pass result outside the run directory'
+  assert_has "$output" 'no run dir for PR #7' 'same refusal as review-pr dir'
+}
+
 @test "run refuses a damaged stack before starting even the first eligible pass" {
   local stack="$REVIEWS/stack-7"
   mkdir -p "$stack/pr-7/first" "$stack/pr-8/last"

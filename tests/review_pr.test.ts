@@ -152,6 +152,50 @@ describe.skipIf(process.platform === "win32")("review-pr saved stack", () => {
     expect(run(["card"])).toEqual(failed(`cannot read review stack at ${stack}/stack.json`));
   });
 
+  describe("load", () => {
+    const writeStack = (fields: object) =>
+      writeFileSync(join(stack, "stack.json"), JSON.stringify({ current: 7, prs: [pr], ...fields }));
+    const loaded = (...fields: string[]) => ({ status: 0, stdout: `${fields.join("\0")}\0`, stderr: "" });
+
+    it("uses the requested stack, PR and head but the root PR's URL and the saved git backend", () => {
+      const head = "earlier\nrun";
+      const worktree = "/review wt\n";
+      const source = "/source\trepo";
+      mkdirSync(join(stack, "pr-9", head), { recursive: true });
+      writeStack({
+        ...meta,
+        current: 8,
+        prs: [{ ...pr, number: 8, url: "url-8" }, pr, { ...pr, number: 9, url: "url-9" }],
+        git: "origin",
+        via: "graphite",
+        worktree,
+        source,
+      });
+      expect(run(["load", "9", "--head", head, "--stack", "stack 7"], home, home)).toEqual(
+        loaded("stack 7", "9", head, worktree, "origin", "3", "acme", "widgets", source, pr.url),
+      );
+    });
+
+    it.each([
+      { via: "origin", backend: "origin" },
+      { via: "graphite", backend: "gt" },
+      { via: undefined, backend: "gh" },
+    ])("uses the current head, empty metadata and $backend for a sparse stack via $via", ({ via, backend }) => {
+      writeStack({ via, prs: [{ number: 8, head_sha: "other" }, pr] });
+      expect(run(["load"], home, stack)).toEqual(loaded(stack, "7", sha, "", backend, "2", "", "", "", ""));
+    });
+
+    it("rejects a head that traverses to an existing run", () => {
+      const head = `../pr-7/${sha}`;
+      expect(run(["load", "--head", head])).toEqual(failed(`no run dir for PR #7 at ${head}`));
+    });
+
+    it("writes no fields if the worktree contains a NUL", () => {
+      writeStack({ worktree: "/review\0wt" });
+      expect(run(["load"])).toMatchObject({ status: 1, stdout: "" });
+    });
+  });
+
   it("card shows a thin draft, waiting, running and interrupted passes, and a saved reason", () => {
     mkdirSync(join(stack, "pr-8", sha), { recursive: true });
     const status = (text: string) =>

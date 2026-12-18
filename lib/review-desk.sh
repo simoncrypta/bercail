@@ -57,7 +57,10 @@ _review_desk_session() (
   _review_pi_argv
   _review_lock_wait "$R_STACK/desk-init" 30 || die "the review desk is busy starting"
   trap '_review_unlock "$R_STACK/desk-init"' EXIT
-  [[ -n "$space" ]] || space="$(_wt_herdr_space_by_folder "$R_WT")"
+  if [[ -z "$space" ]]; then
+    _review_need_worktree "$R_WT"
+    space="$(_wt_herdr_space_by_folder "$R_WT")"
+  fi
   [[ -n "$space" ]] || die "no Herdr space on $R_WT; run bercail review-pr <url> again"
   session="$(jq -r '.session_id // empty' "$R_STACK/desk.json" 2>/dev/null || true)"
   if [[ -z "$session" ]]; then
