@@ -9,12 +9,14 @@ import { bercail } from "../src/cli.ts";
 import { Failed } from "../src/commands/failed.ts";
 import { cleanup, fixture, nativeRan, ROOT, sh, type Fixture } from "./parity_harness.ts";
 
-describe.skipIf(process.platform === "win32")("review-pr snapshot", () => {
+describe.skipIf(process.platform === "win32")("review-pr gather-git", () => {
   const tools = join(process.env.HOME!, "tools");
   let f: Fixture;
+  let dir: string;
   let dest: string;
   let source: string;
-  let base: string;
+  let base: string | undefined;
+  let backend: string;
 
   beforeAll(() => {
     execFileSync("bash", ["-c", 'source tests/tool_path.sh; tool_path "$1" bash git cat hc mise', "bash", tools], {
@@ -24,9 +26,12 @@ describe.skipIf(process.platform === "win32")("review-pr snapshot", () => {
   beforeEach(() => {
     vi.stubEnv("PATH", tools);
     f = fixture();
-    dest = join(f.dir, "review inputs");
+    dir = join(f.dir, "review inputs");
+    mkdirSync(dir);
+    dest = join(dir, "snapshot-7");
     source = join(dest, "source");
     base = sh("git rev-parse HEAD", f.repo).trim();
+    backend = "gh";
   });
   afterEach(() => {
     cleanup(f);
@@ -34,18 +39,85 @@ describe.skipIf(process.platform === "win32")("review-pr snapshot", () => {
   });
 
   const commit = () => sh("git add .; git commit -qm change; git rev-parse HEAD", f.repo).trim();
-  const snapshot = (head: string) =>
-    nativeRan(
-      Command.runWith(bercail, { version: manifest.version })([
-        "review-pr",
-        "snapshot",
-        "--",
-        f.repo,
-        base,
-        head,
-        dest,
-      ]).pipe(Effect.match({ onSuccess: () => 0, onFailure: (error) => (error instanceof Failed ? 1 : error) })),
+  const snapshot = (...heads: string[]) => {
+    const numbers = heads.map((headRefOid, i) => {
+      const number = 7 - i;
+      const pr = { number, title: "test", baseRefOid: base, headRefOid };
+      writeFileSync(join(dir, `pr-${number}.json`), JSON.stringify(pr));
+      return number;
+    });
+    writeFileSync(join(dir, "order.json"), JSON.stringify({ via: backend, trunk: "main", numbers }));
+    const args = ["review-pr", "gather-git", "--", f.repo, dir, backend];
+    return nativeRan(
+      Command.runWith(bercail, { version: manifest.version })(args).pipe(
+        Effect.match({ onSuccess: () => 0, onFailure: (error) => (error instanceof Failed ? 1 : error) }),
+      ),
     );
+  };
+
+  it("falls back to trunk, then pins each private patch and log to its parent head in stack order", async () => {
+    const trunk = base;
+    base = undefined;
+    sh("git switch -qc topic", f.repo);
+    writeFileSync(join(f.repo, "file.txt"), Buffer.from([0xff, 0x0a]));
+    const parent = commit();
+    writeFileSync(join(f.repo, "child.txt"), "child");
+    const child = commit();
+
+    expect(await snapshot(parent, child)).toEqual({ value: 0, stderr: "" });
+    expect(readdirSync(source)).toEqual(["file.txt"]);
+    expect(readdirSync(join(dir, "snapshot-6/source"))).toEqual(["child.txt"]);
+    for (const [n, from, to] of [
+      [7, trunk, parent],
+      [6, parent, child],
+    ] as const) {
+      const expected = {
+        base: Buffer.from(`${from}\n`),
+        diff: execFileSync("git", ["diff", "--no-ext-diff", `${from}...${to}`], { cwd: f.repo }),
+        commits: execFileSync("git", ["log", "--format=commit %H%n%B", `${from}..${to}`, "--"], { cwd: f.repo }),
+      };
+      for (const [name, bytes] of Object.entries(expected)) {
+        const file = join(dir, `${name}-${n}`);
+        expect(readFileSync(file)).toEqual(bytes);
+        expect(lstatSync(file).mode & 0o777).toBe(0o600);
+      }
+    }
+  });
+
+  it("rejects a revision expression even when it resolves to the real base", async () => {
+    writeFileSync(join(f.repo, "file.txt"), "changed");
+    base = "HEAD~1";
+    const out = await snapshot(commit());
+    expect(out.value).toBe(1);
+    expect(out.stderr).toContain("PR #7 has no base sha");
+  });
+
+  const cloneOrigin = () => {
+    sh("git clone -q . ../origin; git remote add origin ../origin", f.repo);
+    return join(f.dir, "origin");
+  };
+
+  it("fetches an Origin head and a base no longer on trunk by object ID", async () => {
+    backend = "origin";
+    const remote = cloneOrigin();
+    const branch = (name: string) =>
+      sh(`git switch -qc ${name} main; git commit -q --allow-empty -m ${name}; git rev-parse HEAD`, remote).trim();
+    base = branch("former-base");
+    const head = branch("topic");
+    expect(await snapshot(head)).toEqual({ value: 0, stderr: "" });
+    expect(sh(`git cat-file -t ${base}; git cat-file -t ${head}`, f.repo)).toBe("commit\ncommit\n");
+  });
+
+  it("refuses a moved pull head after fetching its objects without writing FETCH_HEAD", async () => {
+    const remote = cloneOrigin();
+    sh("git commit -q --allow-empty -m moved; git update-ref refs/pull/7/head HEAD", remote);
+    const moved = sh("git rev-parse HEAD", remote).trim();
+    const out = await snapshot("a".repeat(40));
+    expect(out.value).toBe(1);
+    expect(out.stderr).toContain("run review-pr again");
+    expect(sh(`git cat-file -t ${moved}`, f.repo)).toBe("commit\n");
+    expect(existsSync(join(f.repo, ".git/FETCH_HEAD"))).toBe(false);
+  });
 
   it("takes only head changes since the fork and ranks templates at the pinned base", async () => {
     sh("git branch topic", f.repo);
@@ -109,8 +181,9 @@ describe.skipIf(process.platform === "win32")("review-pr snapshot", () => {
     expect(readFileSync(join(source, "pull_request_template.md"), "utf8")).toBe("head only");
   });
 
-  it.each(["diff-tree", "ls-tree"])("rejects partial output from a failed %s", async (listing) => {
+  it.each(["diff-tree", "ls-tree", "diff", "log"])("rejects partial output from a failed %s", async (listing) => {
     writeFileSync(join(f.repo, "file.txt"), "changed");
+    commit();
     writeFileSync(join(f.repo, "second.txt"), "second");
     const head = commit();
     vi.stubEnv("REAL_GIT", join(tools, "git"));

@@ -218,52 +218,6 @@ _review_sibling_path() {
   printf '%s.review-%s' "$main" "$root"
 }
 
-# Pull refs and the root base commit into the source object DB. No branch ref
-# is a destination, and FETCH_HEAD is left alone (other worktrees share it).
-_review_fetch_objects() {
-  local main="$1" trunk="$2" base="$3"
-  shift 3
-  local n sha
-  local -a specs=() missing=()
-  while [[ $# -ge 2 ]]; do
-    n="$1"
-    sha="$2"
-    shift 2
-    if ! git -C "$main" cat-file -e "$sha^{commit}" 2>/dev/null; then
-      if [[ "${R_BACKEND:-gh}" == origin ]]; then
-        specs+=("$sha")
-      else
-        specs+=("refs/pull/$n/head")
-      fi
-      missing+=("$n" "$sha")
-    fi
-  done
-  if ! git -C "$main" cat-file -e "$base^{commit}" 2>/dev/null; then
-    specs+=("refs/heads/${trunk}")
-  fi
-  if [[ ${#specs[@]} -gt 0 ]]; then
-    GIT_TERMINAL_PROMPT=0 git -C "$main" fetch --quiet --no-write-fetch-head --no-tags --refmap= \
-      --no-recurse-submodules origin "${specs[@]}" >&2 \
-      || { printf 'git fetch of pull refs failed in %s\n' "$main" >&2; return 1; }
-  fi
-  if ! git -C "$main" cat-file -e "$base^{commit}" 2>/dev/null; then
-    GIT_TERMINAL_PROMPT=0 git -C "$main" fetch --quiet --no-write-fetch-head --no-tags --refmap= \
-      --no-recurse-submodules origin "$base" >&2 \
-      || { printf 'could not fetch base %s into %s\n' "$base" "$main" >&2; return 1; }
-  fi
-  git -C "$main" cat-file -e "$base^{commit}" 2>/dev/null \
-    || { printf 'base %s is not in the source object database\n' "$base" >&2; return 1; }
-  local i
-  for ((i = 0; i < ${#missing[@]}; i += 2)); do
-    n="${missing[$i]}"
-    sha="${missing[$((i + 1))]}"
-    git -C "$main" cat-file -e "$sha^{commit}" 2>/dev/null || {
-      printf 'head %s is not on pull/%s/head (pushed since?); run review-pr again\n' "$sha" "$n" >&2
-      return 1
-    }
-  done
-}
-
 _review_ensure_worktree() {
   local main="$1" sibling="$2" sha="$3" a b
   if [[ -e "$sibling" ]]; then
@@ -403,9 +357,9 @@ _review_eligible() {
 }
 
 review_start() {
-  local url="" branch="" run=1 arg host owner repo n slug t0 tmp order trunk
-  local source="" root sha base main sibling space="" gather dir desk_ready=0
-  local -a numbers=() jobs=() fetch_args=() started_dirs=()
+  local url="" branch="" run=1 arg host owner repo n slug t0 tmp order
+  local source="" root sha main sibling space="" gather dir desk_ready=0
+  local -a numbers=() jobs=() heads=() started_dirs=()
   for arg in "$@"; do
     case "$arg" in
       --no-run) run=0 ;;
@@ -475,7 +429,6 @@ review_start() {
   order="$(<"$tmp/order.json")"
   jq -e --argjson n "$n" '.numbers | index($n) != null' <<<"$order" >/dev/null \
     || die "stack discovery did not include PR #$n"
-  trunk="$(jq -r '.trunk' <<<"$order")"
   while IFS= read -r arg; do
     [[ -n "$arg" ]] && numbers+=("$arg")
   done < <(jq -r '.numbers[]' <<<"$order")
@@ -505,50 +458,23 @@ review_start() {
       || die "could not gather PR data for the stack"
   fi
 
-  local prev="" base_sha head_sha prdir
-  local -A heads=()
-  for num in "${numbers[@]}"; do
-    head_sha="$(jq -r '.headRefOid' "$tmp/pr-$num.json")"
-    heads["$num"]="$head_sha"
-    if [[ -z "$prev" ]]; then
-      base_sha="$(jq -r '.baseRefOid // empty' "$tmp/pr-$num.json")"
-      if [[ -z "$base_sha" ]]; then
-        base_sha="$(git -C "$main" rev-parse --verify "$trunk" 2>/dev/null || true)"
-      fi
-      [[ -n "$base_sha" ]] || die "PR #$num has no base sha (baseRefOid or trunk $trunk)"
-    else
-      base_sha="$prev"
-    fi
-    prev="$head_sha"
-    prdir="$R_STACK/pr-$num/$head_sha"
-    mkdir -p "$prdir"
-    _review_write "$prdir/pr.json" <"$tmp/pr-$num.json"
-    printf '%s\n' "$base_sha" >"$tmp/base-$num"
-    fetch_args+=("$num" "$head_sha")
-  done
   run_compiled review-pr forge -- details "${forge[@]}" "${numbers[@]}" &
   jobs+=("$!")
-  _review_fetch_objects "$main" "$trunk" "$(<"$tmp/base-$root")" "${fetch_args[@]}" &
+  run_compiled review-pr gather-git -- "$main" "$tmp" "$R_BACKEND" &
   jobs+=("$!")
-  _review_wait_all "${jobs[@]}" || die "gather failed while fetching checks, issues, or heads"
-  jobs=()
-
-  for num in "${numbers[@]}"; do
-    head_sha="${heads[$num]}"
-    base_sha="$(<"$tmp/base-$num")"
-    (
-      git -C "$main" --no-pager diff --no-ext-diff "$base_sha...$head_sha" >"$tmp/diff-$num" \
-        && git -C "$main" --no-pager log --no-show-signature --no-decorate --format='commit %H%n%B' "$base_sha..$head_sha" -- >"$tmp/commits-$num" \
-        && run_compiled review-pr snapshot -- "$main" "$base_sha" "$head_sha" "$tmp/snapshot-$num"
-    ) &
-    jobs+=("$!")
-  done
-  _review_wait_all "${jobs[@]}" || die "could not diff or snapshot a PR in the stack"
+  _review_wait_all "${jobs[@]}" || die "gather failed while reading forge or Git inputs"
 
   run_compiled review-pr prepare -- "$tmp" "$host" "$owner" "$repo" "$R_BACKEND" "$sibling" "$main" \
     || die "could not prepare the review notes and checks for stack #$root; check the gathered PR data and retry"
-  for num in "${numbers[@]}"; do
-    prdir="$R_STACK/pr-$num/${heads[$num]}"
+  local i prdir head_sha
+  mapfile -t heads < <(jq -r '.prs[].head_sha' "$tmp/stack.json")
+  wait "$!" || exit $?
+  [[ ${#heads[@]} -eq ${#numbers[@]} ]] || die "incomplete review stack for #$root"
+  for i in "${!numbers[@]}"; do
+    num="${numbers[$i]}"
+    prdir="$R_STACK/pr-$num/${heads[$i]}"
+    mkdir -p "$prdir"
+    _review_write "$prdir/pr.json" <"$tmp/pr-$num.json"
     rm -rf "$prdir/source"
     mv "$tmp/snapshot-$num/source" "$prdir/source"
     rm -f "$prdir/template.md"
@@ -558,7 +484,7 @@ review_start() {
     _review_write "$prdir/intent.md" <"$tmp/intent-$num.md"
   done
 
-  sha="${heads[$root]}"
+  sha="${heads[0]}"
   _review_ensure_worktree "$main" "$sibling" "$sha" >&2 \
     || die "could not put the review worktree $sibling at $sha"
   _review_write_marker "$sibling" "$R_STACK"

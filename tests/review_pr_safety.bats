@@ -37,13 +37,22 @@ dirty_review_worktree() {
   printf 'user edit\n' >>"$owned/renamed.txt"
 }
 
+gather_git() {
+  local dir="$BATS_TEST_TMPDIR/$2"
+  mkdir "$dir"
+  printf '{"via":"gh","trunk":"%s","numbers":[99]}\n' "${3:-main}" >"$dir/order.json"
+  printf '{"number":99,"title":"paths","baseRefOid":"%s","headRefOid":"%s"}\n' "$base" "$2" >"$dir/pr-99.json"
+  run_compiled review-pr gather-git -- "$1" "$dir" gh
+}
+
 @test "snapshots preserve special filenames and renames, and skip submodule pointers" {
   need_compiled
-  run_compiled review-pr snapshot -- "$main" "$base" "$head" "$BATS_TEST_TMPDIR/snapshot"
+  gather_git "$main" "$head"
+  local source="$BATS_TEST_TMPDIR/$head/snapshot-99/source"
   for name in "${names[@]}" renamed.txt; do
-    cmp "$main/$name" "$BATS_TEST_TMPDIR/snapshot/source/$name" || fail "snapshot changed path $name"
+    cmp "$main/$name" "$source/$name" || fail "snapshot changed path $name"
   done
-  [[ ! -e "$BATS_TEST_TMPDIR/snapshot/source/libs/dep" ]] || fail 'snapshot tried to copy a submodule'
+  [[ ! -e "$source/libs/dep" ]] || fail 'snapshot tried to copy a submodule'
 }
 
 @test "a legacy private bare review clone is not taken for the main checkout" {
@@ -89,7 +98,20 @@ dirty_review_worktree() {
   [[ "$(git -C "$owned" branch --show-current)" == user-review ]] || fail 'detached the review user branch'
 }
 
+@test "a missing base cannot turn a trunk name into a fetch destination" {
+  need_compiled
+  local clone="$BATS_TEST_TMPDIR/fetch"
+  git clone -q --no-local "$main" "$clone"
+  git -C "$main" commit -q --allow-empty -m next
+  base="$(git -C "$main" rev-parse HEAD)"
+  local rc=0 out
+  out="$(gather_git "$clone" "$head" main:refs/heads/unwanted 2>&1)" || rc=$?
+  ! git -C "$clone" show-ref --verify --quiet refs/heads/unwanted || fail 'object fetch wrote a branch'
+  [[ "$rc" == 1 && "$out" == *'invalid review trunk'* ]] || fail "unexpected result: $rc $out"
+}
+
 @test "repeated pull-head fetches add objects without changing refs, config or FETCH_HEAD" {
+  need_compiled
   local clone="$BATS_TEST_TMPDIR/fetch" version sha
   git clone -q --no-local "$main" "$clone"
   git -C "$clone" for-each-ref >"$BATS_TEST_TMPDIR/refs-before"
@@ -100,7 +122,7 @@ dirty_review_worktree() {
     git -C "$main" commit -qam "$version"
     sha="$(git -C "$main" rev-parse HEAD)"
     git -C "$main" update-ref refs/pull/99/head "$sha"
-    _review_fetch_objects "$clone" main "$base" 99 "$sha"
+    gather_git "$clone" "$sha"
     git -C "$clone" cat-file -e "$sha^{commit}" || fail 'missing fetched commit'
   done
   git -C "$clone" for-each-ref >"$BATS_TEST_TMPDIR/refs-after"

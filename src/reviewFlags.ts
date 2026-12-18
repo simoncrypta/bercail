@@ -1,6 +1,13 @@
 import { Schema } from "effect";
 import { nullable } from "./json.ts";
 
+export const Order = Schema.Struct({
+  via: Schema.NonEmptyString,
+  trunk: Schema.NonEmptyString,
+  numbers: Schema.NonEmptyArray(Schema.Int.check(Schema.isGreaterThan(0))),
+});
+
+export const reviewOid = /^[0-9a-f]{40}([0-9a-f]{24})?$/i;
 const optionalText = nullable(Schema.String);
 const closingIssue = Schema.NullOr(Schema.Struct({ number: nullable(Schema.Int) }));
 export const GatheredPr = Schema.Struct({
@@ -10,6 +17,7 @@ export const GatheredPr = Schema.Struct({
   url: optionalText,
   author: nullable(Schema.Struct({ login: optionalText })),
   baseRefName: optionalText,
+  baseRefOid: optionalText,
   headRefName: optionalText,
   headRefOid: Schema.String,
   isDraft: nullable(Schema.Boolean),

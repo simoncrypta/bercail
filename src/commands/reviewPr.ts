@@ -10,14 +10,14 @@ import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, reviewLock, saved, tuicrDrafts } from "../reviewCard.ts";
 import { reviewChecks } from "../reviewChecks.ts";
-import { GatheredPr, stackRow } from "../reviewFlags.ts";
+import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
-import { reviewSnapshot } from "../reviewSnapshot.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
 import { Failed, usage } from "./failed.ts";
 import { reviewForge } from "./reviewForge.ts";
+import { reviewGit } from "./reviewGit.ts";
 
 const runName = (sha: string) => {
   const name = sha.replace(/\/+$/, "");
@@ -68,23 +68,6 @@ const seedInput = Command.make("seed-input", { dir: Argument.String("dir") }, ({
     yield* write(Buffer.from(lines.join("")));
   }).pipe(Effect.mapError(() => new Failed())),
 );
-
-const sourceSnapshot = Command.make(
-  "snapshot",
-  {
-    main: Argument.String("main"),
-    base: Argument.String("base"),
-    head: Argument.String("head"),
-    dir: Argument.String("dir"),
-  },
-  ({ main, base, head, dir }) => reviewSnapshot(main, base, head, dir).pipe(Effect.mapError(() => new Failed())),
-);
-
-const Order = Schema.Struct({
-  via: Schema.NonEmptyString,
-  trunk: Schema.NonEmptyString,
-  numbers: Schema.NonEmptyArray(Schema.Int.check(Schema.isGreaterThan(0))),
-});
 
 // Only write in gather scratch. Bash publishes after the entire stack succeeds.
 const prepare = Command.make(
@@ -316,7 +299,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("state"),
     read("load"),
     reviewForge,
-    sourceSnapshot,
+    reviewGit,
     prepare,
     eligible,
     report,

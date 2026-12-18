@@ -1287,6 +1287,7 @@ failed_listing() {
   local dir="$REVIEWS/stack-7/pr-7/$SHA7"
   cp "$dir/source/lib/retry.sh" "$LOG/before"
   printf 'previous template\n' >"$dir/template.md"
+  printf 'previous PR\n' >"$dir/pr.json"
   export REAL_GIT LISTING="$1"
   REAL_GIT="$(command -v git)"
   cat >"$FAKE_BIN/git" <<'SH'
@@ -1300,6 +1301,7 @@ SH
   assert_has "$output" 'path listing failed' 'git diagnostic'
   cmp "$LOG/before" "$dir/source/lib/retry.sh"
   assert_eq 'previous template' "$(<"$dir/template.md")" 'previous template'
+  assert_eq 'previous PR' "$(<"$dir/pr.json")" 'previous PR'
   [[ ! -L "$REVIEWS/stack-7/context.lock" ]] || fail 'gather kept its lock'
 }
 
@@ -1319,6 +1321,7 @@ SH
   "$BERCAIL" review-pr "$url" --no-run >/dev/null
   cp "$stack/stack.json" "$LOG/before.json"
   cp "$stack/stack.md" "$LOG/before.md"
+  printf 'saved PR\n' >"$first/pr.json"
   printf 'saved notes\n' >"$first/intent.md"
   printf 'saved source\n' >"$first/source/previous"
   printf 'saved template\n' >"$first/template.md"
@@ -1335,6 +1338,7 @@ SH
   chmod +x "$FAKE_BIN/node"
   run "$BERCAIL" review-pr "$url" --no-run
   assert_eq 1 "$status" 'gather refused'
+  assert_eq 'saved PR' "$(<"$first/pr.json")" 'previous PR'
   assert_eq 'saved notes' "$(<"$first/intent.md")" 'previous notes'
   assert_eq 'saved source' "$(<"$first/source/previous")" 'previous source'
   assert_eq 'saved template' "$(<"$first/template.md")" 'previous template'

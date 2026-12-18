@@ -14,16 +14,16 @@ const safe = (path: string) =>
   !/[:\n]/.test(path) &&
   path.split("/").every((part) => part && part !== "." && part !== ".." && part !== ".git" && basename(part) === part);
 
-// Read blobs, never the checkout: a symlink becomes a regular file containing its target.
-const blob = (cwd: string, object: string, path: string, checkBinary: boolean) =>
+// Stream Git's bytes straight to disk, including patches too large to buffer.
+const gitFile = (cwd: string, args: ReadonlyArray<string>, path: string, checkBinary = false) =>
   Effect.gen(function* () {
     const file = yield* Effect.acquireRelease(
       Effect.tryPromise(() => open(path, "wx+", 0o600)),
       (handle) => Effect.promise(() => handle.close()),
     );
-    const result = yield* git(["cat-file", "blob", object], { cwd, stdoutFd: file.fd });
+    const result = yield* git(args, { cwd, stdoutFd: file.fd });
     if (result.exitCode !== 0) {
-      return yield* Effect.fail("could not read review blob");
+      return yield* Effect.fail("could not read review input");
     }
     if (!checkBinary) {
       return false;
@@ -34,9 +34,16 @@ const blob = (cwd: string, object: string, path: string, checkBinary: boolean) =
   }).pipe(Effect.scoped);
 
 // The caller publishes only after every PR in the stack has succeeded.
-export const reviewSnapshot = (cwd: string, base: string, head: string, dir: string) =>
+export const reviewSnapshot = (cwd: string, base: string, head: string, scratch: string, n: number) =>
   Effect.gen(function* () {
+    yield* gitFile(cwd, ["--no-pager", "diff", "--no-ext-diff", `${base}...${head}`], `${scratch}/diff-${n}`);
+    yield* gitFile(
+      cwd,
+      ["--no-pager", "log", "--no-show-signature", "--no-decorate", "--format=commit %H%n%B", `${base}..${head}`, "--"],
+      `${scratch}/commits-${n}`,
+    );
     const fs = yield* FileSystem.FileSystem;
+    const dir = `${scratch}/snapshot-${n}`;
     const source = `${dir}/source`;
     yield* fs.makeDirectory(dir, { mode: 0o700 });
     yield* fs.makeDirectory(source, { mode: 0o700 });
@@ -81,7 +88,8 @@ export const reviewSnapshot = (cwd: string, base: string, head: string, dir: str
         continue;
       }
       const tmp = `${dir}/blob`;
-      if (yield* blob(cwd, oid, tmp, true)) {
+      // A symlink becomes a regular file containing its target, never a checkout read.
+      if (yield* gitFile(cwd, ["cat-file", "blob", oid], tmp, true)) {
         yield* fs.remove(tmp);
         continue;
       }
@@ -96,6 +104,6 @@ export const reviewSnapshot = (cwd: string, base: string, head: string, dir: str
     }
     const { template } = templatePick(paths.stdout.split("\n"));
     if (template) {
-      yield* blob(cwd, `${base}:${template}`, `${dir}/template.md`, false);
+      yield* gitFile(cwd, ["cat-file", "blob", `${base}:${template}`], `${dir}/template.md`);
     }
   });

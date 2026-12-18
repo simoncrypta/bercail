@@ -5,11 +5,10 @@ import { writeText } from "../files.ts";
 import { at, compact, isJsonObject, savedJson } from "../json.ts";
 import { Env, Proc } from "../platform/capabilities.ts";
 import { saved } from "../reviewCard.ts";
-import { GatheredPr } from "../reviewFlags.ts";
+import { GatheredPr, reviewOid } from "../reviewFlags.ts";
 import { ExitWith, Failed } from "./failed.ts";
 
 const fields = "number,title,body,url,author,isDraft,baseRefName,headRefName,headRefOid,baseRefOid";
-const oid = /^[0-9a-f]{40}([0-9a-f]{24})?$/i;
 const gathered = Schema.is(GatheredPr);
 const scratch = { mode: 0o600, flag: "wx" } as const;
 
@@ -87,12 +86,11 @@ export const reviewForge = Command.make(
           }
           const raw = yield* savedJson(stdout);
           const pr = origin && isJsonObject(raw) ? originView(raw) : raw;
-          const base = at(pr, "baseRefOid") ?? "";
           if (
             !gathered(pr) ||
             pr.number !== n ||
-            !oid.test(pr.headRefOid) ||
-            (base !== "" && (typeof base !== "string" || !oid.test(base)))
+            !reviewOid.test(pr.headRefOid) ||
+            (pr.baseRefOid && !reviewOid.test(pr.baseRefOid))
           ) {
             yield* Console.error(`invalid PR data for #${n}`);
             return yield* new Failed();
