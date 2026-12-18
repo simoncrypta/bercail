@@ -1,8 +1,8 @@
 // The shared fixture of the files that test bercail land <worktree> and land --wait
 // (src/commands/land.ts), moved from tests/land.bats: tests/land.test.ts, land_refused,
-// land_stacked, land_push, land_signals and land_wait. Shep commits a desk's described
-// change and starts the background wait for its CI in an hc terminal; the wait polls the
-// commit's CI and writes one land event into Shep's inbox. Each case builds its own repo
+// land_stacked, land_push, land_signals, land_wait and land_wait_gh. Shep commits a
+// desk's described change and starts the background wait for its CI in an hc terminal;
+// the wait polls the commit's CI and writes one land event into Shep's inbox. Each case builds its own repo
 // with real git in a temp HOME, with stand-ins for hc (runs the wait in the foreground),
 // gh (answers from $RUNS), bd and entire first on PATH. The compiled command runs as
 // bin/bercail runs it, a child with its words after --; LAND_VIA_BASH=1 runs the same
@@ -13,7 +13,7 @@
 // over files so that tests/plan.sh can deal them to different CI shards: together they
 // took about 450 seconds on CI in one file.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
@@ -374,3 +374,39 @@ const SETSID = spawnSync("sh", ["-c", "command -v setsid && setsid --version"], 
 export const setsid =
   SETSID.status === 0 && SETSID.stdout.includes("util-linux") ? SETSID.stdout.split("\n")[0] : undefined;
 export const inSession = it.skipIf(process.platform === "win32" || setsid === undefined);
+
+// land --wait's helpers, for tests/land_wait.test.ts and tests/land_wait_gh.test.ts.
+// land --wait SHA WORDS... REPO, as the hc terminal runs it.
+export const waitOn = (sha: string, ...words: Array<string>) => land("--wait", sha, ...words, repo);
+// What the wait prints once it wrote its event.
+export const said = (sha: string, status: string): Ran => ({
+  stdout: `CI on ${short(sha)}: ${status}\n`,
+  stderr: "",
+  status: 0,
+});
+// The gh calls in the log.
+export const asked = () =>
+  logText()
+    .split("\n")
+    .filter((line) => line.startsWith("gh "));
+// The wait refused before gh was asked: no event.
+export const waitRefused = (ran: Ran, stderr: string, status = 1) => {
+  expect(ran).toEqual({ stdout: "", stderr, status });
+  expect(events(), "an event").toEqual([]);
+  expect(asked(), "gh was asked").toEqual([]);
+};
+// An event's time, as date -u +%Y-%m-%dT%H:%M:%SZ writes it.
+export const AT = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/g;
+// The gh stand-in moved aside, once, for a gh that wraps it.
+export const wrapGh = (script: string) => {
+  if (!existsSync(join(dir, "gh.real"))) {
+    writeFileSync(join(dir, "gh.real"), readFileSync(join(dir, "bin/gh")), { mode: 0o755 });
+  }
+  writeFileSync(join(dir, "bin/gh"), `#!/usr/bin/env bash\nREAL=${JSON.stringify(join(dir, "gh.real"))}\n${script}`, {
+    mode: 0o755,
+  });
+};
+// gh answering from files in the test's folder, by its words: api's runs and
+// suites, run list (and ci.yml's), workflow list. Each case is a shell line.
+export const ghFrom = (cases: string) =>
+  wrapGh(`printf 'gh %s\\n' "$*" >>"$LOG"\ncd ${JSON.stringify(dir)}\ncase "$*" in\n${cases}\nesac\nexit 1\n`);
