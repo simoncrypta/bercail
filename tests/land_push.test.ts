@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "@effect/vitest";
 import {
   ROOT,
+  MAIN,
   posixOnly,
   VIA_BASH,
   SLOW,
@@ -365,7 +366,7 @@ it.skipIf(process.platform === "win32" || VIA_BASH)(
       logText()
         .split("\n")
         .filter((line) => line.startsWith("node ")),
-    ).toEqual([`node ${ROOT}/src/main.ts land -- ask -x`, `node ${ROOT}/src/main.ts land -- run Q01@1`]);
+    ).toEqual([`node ${MAIN} land -- ask -x`, `node ${MAIN} land -- run Q01@1`]);
   },
   SLOW,
 );

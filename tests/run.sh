@@ -112,6 +112,17 @@ export PARALLEL_HOME="$tmp" TMPDIR="$tmp"
 # Tests start Node on bercail's TypeScript thousands of times: Node compiles
 # each module once for the run instead of once a process.
 export NODE_COMPILE_CACHE="$tmp/node-compile-cache"
+# And each start loads src's modules one by one: packed once into one file, as
+# a release ships it, bercail starts in a quarter of the time. bin/bercail
+# (lib/common.sh) and the land tests run it for this checkout only; without
+# it they run src/main.ts.
+if [[ -f src/main.ts ]]; then
+  if "$vp" pack src/main.ts --no-config -f esm --platform node -d "$tmp/bundle" >"$tmp/pack.log" 2>&1; then
+    export TESTS_BUNDLE="$tmp/bundle/main.mjs" TESTS_BUNDLE_OF="$PWD"
+  else
+    printf 'tests/run.sh: vp pack failed, so the tests run src/main.ts:\n%s\n' "$(tail -5 "$tmp/pack.log")" >&2
+  fi
+fi
 
 # The person's bercail and Herdr state, which no test may write (bercail-fss).
 # Shep and other desks write most of it during the run, so there a file counts

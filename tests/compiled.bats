@@ -169,6 +169,17 @@ EOF
   [[ "$output" == "source job show trail:1 for $TREE" ]] || fail "$output"
 }
 
+@test "a clone runs a test run's bundle of its own src, and src when the bundle is another checkout's" {
+  need node
+  script_at "$TREE/src/main.ts" source
+  mkdir -p "$TREE/node_modules/effect"
+  script_at "$BATS_TEST_TMPDIR/bundle.mjs" bundle
+  TESTS_BUNDLE="$BATS_TEST_TMPDIR/bundle.mjs" TESTS_BUNDLE_OF="$TREE" run bercail job show trail:1
+  [[ "$status" -eq 0 && "$output" == "bundle job show trail:1 for $TREE" ]] || fail "$output"
+  TESTS_BUNDLE="$BATS_TEST_TMPDIR/bundle.mjs" TESTS_BUNDLE_OF="$BATS_TEST_TMPDIR/other" run bercail job show trail:1
+  [[ "$status" -eq 0 && "$output" == "source job show trail:1 for $TREE" ]] || fail "$output"
+}
+
 @test "a failing compiled command's exit status is bercail's" {
   mkdir -p "$TREE/libexec"
   printf '#!/bin/sh\necho "no such trail" >&2\nexit 3\n' >"$TREE/libexec/bercail"

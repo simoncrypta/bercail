@@ -81,7 +81,10 @@ _compiled() {
   elif [[ -f "$bin/bercail.mjs" ]]; then
     BERCAIL_ROOT="$root" ${how:+"$how"} node "$bin/bercail.mjs" "$@"
   elif [[ -f "$root/src/main.ts" && -d "$root/node_modules/effect" ]]; then
-    BERCAIL_ROOT="$root" ${how:+"$how"} node "$root/src/main.ts" "$@"
+    # A test run's bundle of this checkout's src (tests/run.sh), else src.
+    local main="$root/src/main.ts"
+    [[ -z "${TESTS_BUNDLE:-}" || "${TESTS_BUNDLE_OF:-}" != "$root" ]] || main="$TESTS_BUNDLE"
+    BERCAIL_ROOT="$root" ${how:+"$how"} node "$main" "$@"
   else
     printf 'error: bercail %s needs the compiled bercail, and %s has none\n' "$1" "$root" >&2
     printf 'the linux-x64, linux-arm64, darwin-arm64 and windows-x64 releases have it: mise use -g packslip:github.com/simoncrypta/bercail\n' >&2

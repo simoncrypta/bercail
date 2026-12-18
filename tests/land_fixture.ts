@@ -22,6 +22,11 @@ export const ROOT = join(import.meta.dirname, "..");
 // bash, git and jq build the fixtures; none is on the Windows CI job.
 export const posixOnly = it.skipIf(process.platform === "win32");
 export const VIA_BASH = process.env.LAND_VIA_BASH === "1";
+// The compiled bercail as bin/bercail runs it: tests/run.sh's bundle of this checkout, else src.
+export const MAIN =
+  process.env.TESTS_BUNDLE && process.env.TESTS_BUNDLE_OF === ROOT
+    ? process.env.TESTS_BUNDLE
+    : join(ROOT, "src/main.ts");
 // A land runs Node, then the wait through bin/bercail: seconds, not milliseconds.
 export const SLOW = 120_000;
 
@@ -299,7 +304,7 @@ export const land = (...words: Array<string>): Ran => {
         ],
         { cwd: repo, env, encoding: "utf8" },
       )
-    : spawnSync(process.execPath, [join(ROOT, "src/main.ts"), "land", "--", ...words], {
+    : spawnSync(process.execPath, [MAIN, "land", "--", ...words], {
         cwd: repo,
         env,
         encoding: "utf8",

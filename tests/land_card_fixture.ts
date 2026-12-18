@@ -60,6 +60,9 @@ land_mode
         LC_ALL: "C.UTF-8",
         CI: process.env.CI,
         LAND_VIA_BASH: VIA_BASH ? "1" : "",
+        // tests/run.sh's bundle, which bin/bercail runs in place of src (lib/common.sh).
+        TESTS_BUNDLE: process.env.TESTS_BUNDLE,
+        TESTS_BUNDLE_OF: process.env.TESTS_BUNDLE_OF,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });

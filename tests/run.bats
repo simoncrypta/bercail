@@ -338,6 +338,39 @@ EOF
     fail "weight lines: $(grep '^weight ' <<<"$output")"
 }
 
+# A vp whose pack writes a bundle where -d says, or fails with VP_PACK_FAILS set.
+packing_vp() {
+  mkdir -p "$tree/src"
+  : >"$tree/src/main.ts"
+  cat >"$tree/node_modules/.bin/vp" <<'SH'
+#!/bin/sh
+[ "$1" = pack ] || exit 0
+[ -z "$VP_PACK_FAILS" ] || { echo "pack: no such entry" >&2; exit 1; }
+while [ "$1" != -d ]; do shift; done
+mkdir -p "$2" && echo bundle >"$2/main.mjs"
+SH
+}
+
+@test "run.sh packs the checkout's src and gives its tests the bundle and whose it is" {
+  packing_vp
+  # shellcheck disable=SC2016 # expands when the test runs
+  printf '%s\n' 'load test_helper' 'setup() { isolate; }' '@test "sees the bundle" {' \
+    '  [[ "$(cat "$TESTS_BUNDLE")" == bundle && "$TESTS_BUNDLE_OF" == "$WANT" ]]' '}' >"$tree/tests/a.bats"
+  run env WANT="$tree" PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" tests/a.bats
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+}
+
+@test "run.sh runs its tests without a bundle of this checkout when vp pack fails, and says so" {
+  packing_vp
+  # shellcheck disable=SC2016 # expands when the test runs
+  printf '%s\n' 'load test_helper' 'setup() { isolate; }' '@test "sees no bundle of this checkout" {' \
+    '  [[ "${TESTS_BUNDLE_OF:-}" != "$WANT" ]]' '}' >"$tree/tests/a.bats"
+  run env VP_PACK_FAILS=1 WANT="$tree" PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" tests/a.bats
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  grep -qF 'vp pack failed, so the tests run src/main.ts' <<<"$output" || fail "no word of the failed pack: $output"
+  grep -qF 'pack: no such entry' <<<"$output" || fail "the pack's error is missing: $output"
+}
+
 @test "run.sh --shard with nothing to run passes, and still fails a process left running" {
   ran_file a
   run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --shard 2/2

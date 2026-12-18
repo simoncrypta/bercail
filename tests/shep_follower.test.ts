@@ -177,6 +177,8 @@ esac
   // Once the follower has read the whole stream, drain the inbox once more.
   const exited = join(dir, "follower.exit");
   await until(() => existsSync(exited), 30000);
+  // Shep drains 200 ms after the inbox changes, which a quick follower beats: wait for the drain too.
+  await until(() => readdirSync(inbox).length === 0);
   await finish(); // The same settle after claim must not queue a second event.
   expect(readdirSync(inbox)).toEqual([]);
   shep.agent_settled();

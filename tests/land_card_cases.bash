@@ -36,7 +36,12 @@ case "${1:-}" in
   land)
     export BERCAIL_SELF
     shift
-    [[ "${LAND_VIA_BASH:-}" == 1 ]] || BERCAIL_ROOT="$ROOT" exec node "$ROOT/src/main.ts" land -- "$@"
+    if [[ "${LAND_VIA_BASH:-}" != 1 ]]; then
+      # tests/run.sh's bundle of this checkout, as bin/bercail runs it (lib/common.sh), else src.
+      main="$ROOT/src/main.ts"
+      [[ -z "${TESTS_BUNDLE:-}" || "${TESTS_BUNDLE_OF:-}" != "$ROOT" ]] || main="$TESTS_BUNDLE"
+      BERCAIL_ROOT="$ROOT" exec node "$main" land -- "$@"
+    fi
     libs
     # shellcheck source=/dev/null
     source "$ROOT/lib/land.sh"
