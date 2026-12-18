@@ -1,11 +1,12 @@
 // lib/review.sh still runs the desk. Both sides use the same card checks.
 import { Buffer } from "node:buffer";
-import { Console, Effect, FileSystem, Schema, Stdio, Stream } from "effect";
+import { Console, Effect, FileSystem, Predicate, Schema, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { readText, realPath, writeText } from "../files.ts";
 import { gitOut } from "../git.ts";
-import { compact, nullable } from "../json.ts";
+import { compact, isJsonObject, literalAt, nullable, savedJson } from "../json.ts";
 import { isoNow } from "../notify/inbox.ts";
+import { Env, Proc } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, reviewLock, saved, tuicrDrafts } from "../reviewCard.ts";
@@ -58,15 +59,62 @@ const summary = Command.make(
     ),
 );
 
-const seedInput = Command.make("seed-input", { dir: Argument.String("dir") }, ({ dir }) =>
-  Effect.gen(function* () {
-    const review = yield* saved(`${dir}/review.json`, Schema.Record(Schema.String, Schema.Unknown));
-    if (!review) {
-      return yield* new Failed();
+// A successful add is not retried just because tuicr returned no usable ID.
+const draftId = (reply: Schema.Json | undefined) => {
+  if (isJsonObject(reply)) {
+    for (const row of [reply, reply.comment]) {
+      if (isJsonObject(row) && Predicate.isNotNullish(row.id) && row.id !== false) {
+        return typeof row.id === "string" ? row.id : (literalAt(row, "id") ?? compact(row.id));
+      }
     }
-    const lines = tuicrDrafts(review).map((draft) => `${compact(draft)}\n`);
-    yield* write(Buffer.from(lines.join("")));
-  }).pipe(Effect.mapError(() => new Failed())),
+  }
+  return "";
+};
+
+const seed = Command.make(
+  "seed",
+  { dir: Argument.String("dir"), session: Argument.String("session") },
+  ({ dir, session }) =>
+    Effect.gen(function* () {
+      const review = yield* saved(`${dir}/review.json`, Schema.Record(Schema.String, Schema.Unknown));
+      if (!review) {
+        return yield* new Failed();
+      }
+      const proc = yield* Proc;
+      const env = yield* (yield* Env).vars;
+      const drafts = tuicrDrafts(review);
+      const add = (draft: (typeof drafts)[number]) =>
+        proc
+          .run("tuicr", ["review", "add", "--session", session, "--input", "-"], {
+            env,
+            stdin: Buffer.from(`${compact(draft)}\n`),
+          })
+          .pipe(
+            Effect.map(({ exitCode, stdout }) => (exitCode === 0 ? stdout : undefined)),
+            Effect.orElseSucceed(() => undefined),
+          );
+      const comments = [];
+      for (const [i, draft] of drafts.entries()) {
+        let { content } = draft;
+        let file = "file" in draft ? draft.file : null;
+        let line = "line" in draft ? draft.line : "start_line" in draft ? draft.start_line : null;
+        let out = yield* add(draft);
+        if (out === undefined) {
+          // A line outside the diff becomes a whole-PR note naming its original location.
+          content = `[AI Agent] (${file}:${line ?? ""}) ${content.slice("[AI Agent] ".length)}`;
+          file = null;
+          line = null;
+          out = yield* add({ content, type: draft.type, username: draft.username });
+          if (out === undefined) {
+            yield* Console.error(`warning: tuicr did not take: draft ${i + 1}`);
+            continue;
+          }
+        }
+        comments.push({ id: draftId(yield* savedJson(out)), file, line, content });
+      }
+      const receipt = { session, seeded_at: yield* isoNow, comments };
+      yield* write(Buffer.from(`${JSON.stringify(receipt, null, 2).replaceAll("\u007f", String.raw`\u007f`)}\n`));
+    }).pipe(Effect.mapError(() => new Failed())),
 );
 
 // Only write in gather scratch. Bash publishes after the entire stack succeeds.
@@ -303,7 +351,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     prepare,
     eligible,
     report,
-    seedInput,
+    seed,
     summaryInput,
     result,
     summary,

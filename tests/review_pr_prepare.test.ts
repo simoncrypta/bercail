@@ -1,8 +1,8 @@
-// bercail review-pr's saved stack (tests/review_pr_fixture.ts): prepare, seed-input and
+// bercail review-pr's saved stack (tests/review_pr_fixture.ts): prepare, seed and
 // summary-result.
 import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import {
   blob,
   dir,
@@ -19,6 +19,7 @@ import {
   silent,
   stack,
   summary,
+  tools,
   run,
 } from "./review_pr_fixture.ts";
 
@@ -431,8 +432,60 @@ via graphite, trunk release/v2
     });
   });
 
-  describe("seed-input", () => {
-    it("writes one tuicr note per question in card order, anchored only at the first decision evidence", () => {
+  describe("seed", () => {
+    const slug = "gh:acme/widgets/pr/7";
+    const tuicr = join(tools, "tuicr");
+    const note = (content: string, anchor = {}) =>
+      JSON.stringify({ content: `[AI Agent] ${content}`, type: "note", username: "bstack", ...anchor });
+    const comment = (content: string, id = "draft", file: string | null = null, line: number | null = null) => ({
+      id,
+      file,
+      line,
+      content: `[AI Agent] ${content}`,
+    });
+
+    beforeEach(() => {
+      writeFileSync(join(home, "calls"), "");
+      writeFileSync(join(home, "count"), "0\n");
+      writeFileSync(
+        tuicr,
+        `#!/bin/sh
+set -eu
+bad() { echo "unexpected tuicr call: $*" >> "$HOME/calls"; exit 2; }
+[ "$#" = 6 ] && [ "$*" = 'review add --session ${slug} --input -' ] || bad "$@"
+IFS= read -r line || bad 'missing line'
+if IFS= read -r extra || [ -n "$extra" ]; then bad 'extra input'; fi
+printf '%s\\n' "$line" >> "$HOME/calls"
+read -r n < "$HOME/count"
+echo "$((n + 1))" > "$HOME/count"
+reply='{"id":"draft"}'
+if [ -f "$HOME/reply-$n" ]; then IFS= read -r reply < "$HOME/reply-$n"; fi
+[ -n "$reply" ] || { printf 'refused: %s\\n' "$line" >&2; exit 1; }
+printf '%s\\n' "$reply"
+`,
+        { mode: 0o700 },
+      );
+    });
+    afterEach(() => rmSync(tuicr, { force: true }));
+
+    const seed = (lines: string[], replies: (string | null)[] = []) => {
+      // A null reply rejects this add. Unspecified calls return the default draft ID.
+      replies.forEach((reply, i) => writeFileSync(join(home, `reply-${i}`), `${reply ?? ""}\n`));
+      const out = run(["seed", dir, slug], home);
+      expect(readFileSync(join(home, "calls"), "utf8")).toBe(lines.map((line) => `${line}\n`).join(""));
+      expect(readdirSync(dir)).not.toContain("seeded.json");
+      return out;
+    };
+    const receipt = (out: ReturnType<typeof run>, comments: object[], stderr = "") => {
+      expect(out).toEqual({ status: 0, stdout: expect.stringMatching(/\n$/), stderr });
+      expect(JSON.parse(out.stdout)).toEqual({
+        session: slug,
+        seeded_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
+        comments,
+      });
+    };
+
+    it("sends one tuicr note per question in card order, anchored only at the first decision evidence", () => {
       save("review.json", {
         decisions: [
           {
@@ -452,8 +505,6 @@ via graphite, trunk release/v2
         description: { questions: [{ text: "Update the description?" }] },
         questions: ['What about "retry"?\nAnd backoff?', {}, { text: "Ready?" }],
       });
-      const note = (content: string, anchor = {}) =>
-        JSON.stringify({ content: `[AI Agent] ${content}`, type: "note", username: "bstack", ...anchor });
       const lines = [
         note("Why five?", { file: "upload.sh", side: "new", line: 12 }),
         note("Drop this?", { file: "retry.sh", side: "old", start_line: 2, end_line: 8 }),
@@ -465,19 +516,57 @@ via graphite, trunk release/v2
         note('What about "retry"?\nAnd backoff?'),
         note("Ready?"),
       ];
-      expect(run(["seed-input", dir], home)).toEqual(ok(lines.join("\n")));
+      receipt(seed(lines), [
+        comment("Why five?", "draft", "upload.sh", 12),
+        comment("Drop this?", "draft", "retry.sh", 2),
+        comment("Why here?", "draft", "README.md"),
+        comment("Which limit?", "draft", "env", 1),
+        comment("Why now?"),
+        comment("Log retries?"),
+        comment("Update the description?"),
+        comment('What about "retry"?\nAnd backoff?'),
+        comment("Ready?"),
+      ]);
     });
 
-    it("writes zero bytes for a saved review with no questions", () => {
+    it("retries a rejected range as a whole-PR note naming its first line", () => {
+      save("review.json", {
+        decisions: [{ question: "Drop this?", evidence: [{ file: "retry.sh", side: "old", line: 2, end_line: 8 }] }],
+      });
+      const range = note("Drop this?", { file: "retry.sh", side: "old", start_line: 2, end_line: 8 });
+      const fallback = "(retry.sh:2) Drop this?";
+      receipt(seed([range, note(fallback)], [null]), [comment(fallback)]);
+    });
+
+    it("warns without echoing a refused draft and keeps sending later questions", () => {
+      save("review.json", { decisions: [{ question: "Retry?", evidence }], questions: ["Ready?"] });
+      const anchor = note("Retry?", { file: "lib/retry.sh", side: "new", line: 1 });
+      const fallback = note("(lib/retry.sh:1) Retry?");
+      const out = seed([anchor, fallback, note("Ready?")], [null, null]);
+      receipt(out, [comment("Ready?")], "warning: tuicr did not take: draft 1\n");
+    });
+
+    it("uses id before comment.id and keeps the draft with an empty ID on malformed output", () => {
+      const questions = ["First?", "Second?", "Third?"];
+      save("review.json", { questions });
+      const replies = ['{"id":9007199254740993,"comment":{"id":"ignored"}}', '{"comment":{"id":"c2"}}', "{bad"];
+      const out = seed(
+        questions.map((q) => note(q)),
+        replies,
+      );
+      receipt(out, [comment("First?", "9007199254740993"), comment("Second?", "c2"), comment("Third?", "")]);
+    });
+
+    it("returns an empty receipt without calling tuicr for a saved review with no questions", () => {
       save("review.json", {});
-      expect(run(["seed-input", dir], home)).toEqual(silent(0));
+      receipt(seed([]), []);
     });
 
     it.each([undefined, "{bad json", "null", "[]", '{"questions":["Private?"]}\n{}'])(
       "fails silently unless review.json contains one object: %s",
       (raw) => {
         if (raw !== undefined) writeFileSync(join(dir, "review.json"), raw);
-        expect(run(["seed-input", dir], home)).toEqual(silent(1));
+        expect(seed([])).toEqual(silent(1));
       },
     );
   });

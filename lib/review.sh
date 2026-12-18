@@ -818,7 +818,7 @@ review_open() {
     return
   fi
   _review_need tuicr jq
-  local space want slug="" i secs drafts payload out id seeded=""
+  local space want slug="" i secs seeded
   _review_lock "$R_DIR/open" || die "PR #$R_N is already being opened in tuicr"
   trap 'rm -f "$R_DIR/open.lock"' EXIT
   _review_space_id "open $R_N"
@@ -844,23 +844,10 @@ review_open() {
     jq -n --arg s "$slug" '{session: $s, comments: [], note: "no review.json yet: nothing to seed"}'
     return 0
   fi
-  # Read every draft first: a failed reader must not mark the PR as seeded.
-  drafts="$(run_compiled review-pr seed-input -- "$R_DIR")" \
+  # Don't pipe into _review_write: a failed producer must not mark the PR as seeded.
+  seeded="$(run_compiled review-pr seed -- "$R_DIR" "$slug")" \
     || die "could not read questions from $R_DIR/review.json; repair the file or rerun the review"
-  while IFS= read -r payload; do
-    [[ -n "$payload" ]] || continue
-    if ! out="$(tuicr review add --session "$slug" --input - <<<"$payload" 2>/dev/null)"; then
-      # A line tuicr can't anchor: the question goes in as a review comment naming it.
-      payload="$(jq -c '{content: ("[AI Agent] (\(.file):\(.line // .start_line // "")) " + (.content | ltrimstr("[AI Agent] "))),
-        type, username}' <<<"$payload")"
-      out="$(tuicr review add --session "$slug" --input - <<<"$payload")" || { warn "tuicr did not take: $payload"; continue; }
-    fi
-    id="$(jq -r '.id // .comment.id // empty' <<<"$out" 2>/dev/null || true)"
-    seeded+="$(jq -c --arg id "$id" \
-      '{id: $id, file: (.file // null), line: (.line // .start_line // null), content}' <<<"$payload")"$'\n'
-  done <<<"$drafts"
-  jq -s --arg s "$slug" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{session: $s, seeded_at: $at, comments: .}' <<<"$seeded" | _review_write "$R_DIR/seeded.json"
+  _review_write "$R_DIR/seeded.json" <<<"$seeded"
   cat "$R_DIR/seeded.json"
 }
 

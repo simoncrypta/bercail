@@ -1,5 +1,5 @@
 // bercail review-pr's saved stack (tests/review_pr_fixture.ts): dir, card and state, the
-// reply and summary shapes, eligible and report. prepare, seed-input and summary-result
+// reply and summary shapes, eligible and report. prepare, seed and summary-result
 // are in tests/review_pr_prepare.test.ts, pass-result in tests/review_pr_pass.test.ts.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
