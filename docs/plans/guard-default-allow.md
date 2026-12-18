@@ -23,8 +23,9 @@ card) and bercail-23ek (a link asks where the policy says `push = branch`).
   under `[policy."<path>"]` in his own config. He approves the opt-in once.
 - In Shep's session, an ask that resolves to one of those operations, pinned as
   today, runs right away with a warning, instead of going to a card, when the
-  pinned target's repo lists it and reads private (the same reading as below,
-  without `merge_reversible`: the opt-in is the grant), and the call is alone
+  pinned target's repo lists it and, for a link or merge, reads private (the
+  same reading as below, without `merge_reversible`: the opt-in is the grant),
+  and the call is alone
   in its message. What runs is the argv a card's worker would run (`runOf`), in
   its folder, put in Pi's bash input in place of Shep's words: a program named
   `bercail` or `entire` elsewhere never gets the grant, and the program goes by
@@ -38,8 +39,10 @@ card) and bercail-23ek (a link asks where the policy says `push = branch`).
   it: it checks the job and closes it. A bare `entire trail merge` goes to a
   card. It runs with no `--force`, so entire checks the trail's gates on the
   head it merges: a merge whose gates have not passed fails there.
-- A cleanup counts only when its worktree's `origin` is private on its forge,
-  as read below; an origin on this machine is not read so, and goes to a card.
+- A listed cleanup, and `cleanup --gone`, runs whatever its origin's
+  visibility: it is local and publishes nothing, and cleanup's own refusals
+  guard the work. Simon dropped the private check for it on bercail-n664q
+  (2026-12-18), since bercail itself is public.
 - Anything else asks as before, and the timeout-Allow rule below stays for
   repos without the opt-in: a public remote, an unreadable one, a deploy, a
   release, a tag, a force push, a delete, a spend.

@@ -164,7 +164,7 @@ scratch_repo() {
   [[ "$(field "$REPO" '.untrusted | join(",")')" == shep_may_run ]] || fail "the untrusted list is not named"
   policy trust "$REPO" >/dev/null
   [[ "$(field "$REPO" '.policy.shep_may_run | join(",")')" == "cleanup,trail link,trail merge" ]] || fail "a trusted list did not count"
-  [[ "$(field "$REPO" '.prompt')" == *"Shep runs these here with no guard card while the repo reads private, and the guard warns: cleanup, trail link, trail merge."* ]] \
+  [[ "$(field "$REPO" '.prompt')" == *"Shep runs these here with no guard card (a trail link or merge only while the repo reads private), and the guard warns: cleanup, trail link, trail merge."* ]] \
     || fail "prompt: $(field "$REPO" '.prompt')"
   policy untrust "$REPO" >/dev/null
   printf '[policy."%s"]\nshep_may_run = ["trail link"]\n' "$REPO" >"$CONFIG"
