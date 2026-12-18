@@ -197,8 +197,9 @@ ran_file() {
   ran_file a
   ran_file b
   touch "$tree/tests/x.test.ts" "$tree/tests/y.test.ts"
-  # Longest first: a 10, x 8 and y 6 (counted double), b 1.
-  printf 'tests/a.bats\t10\ntests/b.bats\t1\ntests/x.test.ts\t4\ntests/y.test.ts\t3\n' >"$tree/tests/weights.tsv"
+  # Each kind dealt on its own: a to shard 1, b to shard 2, and x and y, at 0,
+  # both to shard 1.
+  printf 'tests/a.bats\t10\ntests/b.bats\t1\ntests/x.test.ts\t0\ntests/y.test.ts\t0\n' >"$tree/tests/weights.tsv"
   # A vp that logs its arguments and writes the junit report it is asked for.
   cat >"$tree/node_modules/.bin/vp" <<'EOF'
 #!/bin/sh
@@ -210,14 +211,15 @@ for a; do
   esac
 done
 EOF
-  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --shard 1/2
-  [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$(sort "$MEET/ran" | paste -sd ' ')" == "a b" ]] || fail "shard 1 ran: $(cat "$MEET/ran")"
-  : >"$MEET/ran"
   run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --shard 2/2
   [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$(cat "$MEET/ran")" =~ ^vp\ test\ --maxWorkers\ [0-9]+\ tests/x\.test\.ts\ tests/y\.test\.ts\ --reporter ]] ||
-    fail "shard 2 ran: $(cat "$MEET/ran")"
+  [[ "$(cat "$MEET/ran")" == b ]] || fail "shard 2 ran: $(cat "$MEET/ran")"
+  : >"$MEET/ran"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --shard 1/2
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ "$(head -1 "$MEET/ran")" == a ]] || fail "shard 1 ran: $(cat "$MEET/ran")"
+  [[ "$(sed -n 2p "$MEET/ran")" =~ ^vp\ test\ --maxWorkers\ [0-9]+\ tests/x\.test\.ts\ tests/y\.test\.ts\ --reporter ]] ||
+    fail "shard 1 ran: $(cat "$MEET/ran")"
   grep -qx $'weight tests/x.test.ts\t1.235' <<<"$output" || fail "no weight line: $output"
 }
 

@@ -58,15 +58,15 @@ plan() {
   [[ "$( (plan --shard 1/2; plan --shard 2/2) | wc -l)" == 10 ]] || fail "without a table the files were not all dealt"
 }
 
-@test "a shard deals the .test.ts files in place of vitest, each counting double" {
+@test "a shard deals the .test.ts files in place of vitest, apart from the .bats files, so each shard gets its share of both" {
   rm "$tree"/tests/*.bats
   touch "$tree"/tests/{a,b}.bats "$tree"/tests/{x,y,z}.test.ts
-  printf 'tests/a.bats\t100\ntests/b.bats\t90\ntests/x.test.ts\t55\ntests/y.test.ts\t10\n' >"$tree/tests/weights.tsv"
-  # Longest first: z, which the table lacks, at twice the mean 63.75, x at
-  # 110, a 100, b 90, y 20.
-  [[ "$(plan --shard 1/2 | paste -sd ' ')" == "tests/z.test.ts tests/b.bats" ]] \
+  printf 'tests/a.bats\t120\ntests/b.bats\t100\ntests/x.test.ts\t40\ntests/y.test.ts\t40\ntests/z.test.ts\t20\n' >"$tree/tests/weights.tsv"
+  # Each kind goes longest first to the shard with the least of it so far:
+  # a to 1, b to 2; x to 1, y to 2, z to 1.
+  [[ "$(plan --shard 1/2 | paste -sd ' ')" == "tests/a.bats tests/x.test.ts tests/z.test.ts" ]] \
     || fail "shard 1: $(plan --shard 1/2 | paste -sd ' ')"
-  [[ "$(plan --shard 2/2 | paste -sd ' ')" == "tests/x.test.ts tests/a.bats tests/y.test.ts" ]] \
+  [[ "$(plan --shard 2/2 | paste -sd ' ')" == "tests/b.bats tests/y.test.ts" ]] \
     || fail "shard 2: $(plan --shard 2/2 | paste -sd ' ')"
   [[ "$(plan --vitest)" == vitest ]] || fail "--vitest: $(plan --vitest)"
   plan | grep -qx vitest || fail "the whole suite has no vitest"

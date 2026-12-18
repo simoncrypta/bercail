@@ -6,7 +6,8 @@
 #   --affected BASE  only what the change since BASE needs (affected, below)
 #   --shard I/N      only the files of shard I of N, the .bats files and, in
 #                    place of vitest, the tests/*.test.ts files: longest first
-#                    by tests/weights.tsv, each to the shard with the least so far
+#                    by tests/weights.tsv, each to the shard with the least of
+#                    its kind so far
 #   --vitest         only vitest
 # The same tree gives every shard the same split, so each file runs in exactly
 # one of them. A file missing from weights.tsv counts as the mean; a stale
@@ -88,25 +89,21 @@ vitest_files() {
 }
 
 # Shard I of N of the items on stdin, longest first: bats starts the files in
-# that order, so a long test does not start last.
+# that order, so a long test does not start last. tests/run.sh runs the .bats
+# files, then the .test.ts files, so each kind is dealt on its own.
 shard() {
   local i="$1" n="$2"
   awk -v OFS='\t' 'BEGIN {
       while ((getline line <"tests/weights.tsv") > 0)
         if (line !~ /^#/ && split(line, f, "\t") == 2) { w[f[1]] = f[2]; sum += f[2]; known++ }
     }
-    {
-      t = $0 in w ? w[$0] : (known ? sum / known : 1)
-      # tests/run.sh runs two bats jobs a core but one Vitest worker, and the
-      # Vitest files are CPU-bound: a second of one takes a shard twice as long.
-      if ($0 ~ /\.test\.ts$/) t *= 2
-      print t, $0
-    }' |
+    { print $0 in w ? w[$0] : (known ? sum / known : 1), $0 }' |
     sort -t$'\t' -k1,1gr -k2,2 |
     awk -F'\t' -v i="$i" -v n="$n" '{
+      kind = $2 ~ /\.test\.ts$/
       best = 1
-      for (s = 2; s <= n; s++) if (load[s] < load[best]) best = s
-      load[best] += $1
+      for (s = 2; s <= n; s++) if (load[kind, s] < load[kind, best]) best = s
+      load[kind, best] += $1
       if (best == i) print $2
     }'
 }
