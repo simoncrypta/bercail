@@ -1,16 +1,17 @@
 // bercail routine enable and disable (lib/routine.sh's, before the port): a
 // routine's entry in config.toml, put in or taken out in one edit through
-// config set's (editConfigFile). bin/bercail passes the words after --; the
-// other routine verbs are still bash's.
-import { Effect } from "effect";
+// config set's (editConfigFile). The Bash runner also sends query output to
+// the internal findings command. Both callers pass arguments after --.
+import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { json } from "../platform/config.ts";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
+import { routineFindings } from "../routineFindings.ts";
 import { ROUTINE_BUILTINS, routineEntries } from "../routines.ts";
 import { editConfigFile, flags } from "./config.ts";
-import { usage as usageError } from "./failed.ts";
+import { Failed, usage as usageError } from "./failed.ts";
 
 const usage = usageError(
   "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start",
@@ -113,7 +114,19 @@ const disable = Command.make("disable", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("Take a routine's entry out of config.toml: <name> [--dry-run]"));
 
+// Only a validation error goes to stderr: the runner records it as bad output.
+const findings = Command.make("findings", { file: Argument.String("file") }, ({ file }) =>
+  Effect.gen(function* () {
+    // jsonOf handles a BOM per line, after the check for a blank line.
+    const bytes = yield* FileSystem.FileSystem.use((fs) => fs.readFile(file));
+    const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+    const rows = yield* routineFindings(text).pipe(Effect.tapError((message) => Console.error(message)));
+    const stdio = yield* Stdio.Stdio;
+    yield* Stream.make(`${JSON.stringify(rows)}\n`).pipe(Stream.run(stdio.stdout({ endOnDone: false })));
+  }).pipe(Effect.mapError(() => new Failed())),
+);
+
 export const routineCommand = Command.make("routine", {}, () => usage).pipe(
   Command.withDescription("bercail's routines: enable and disable"),
-  Command.withSubcommands([enable, disable]),
+  Command.withSubcommands([enable, disable, findings]),
 );

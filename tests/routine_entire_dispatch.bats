@@ -10,7 +10,7 @@ assert_contains() { [[ "$1" == *"$2"* ]] || fail "$3: '$2' not in: $1"; }
 setup() {
   load test_helper
   isolate
-  need git jq flock sha256sum
+  need git jq flock node
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH" TZ=UTC HC_BIN="$BATS_TEST_TMPDIR/bin/hc"
   export ENTIRE_LOG="$BATS_TEST_TMPDIR/entire.argv" ENTIRE_VIEWS="$BATS_TEST_TMPDIR/views"
   unset HC_TERMINAL_ID ENTIRE_FAIL

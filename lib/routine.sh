@@ -354,48 +354,6 @@ _routine_exec() {
   return "$rc"
 }
 
-# The query's output OUT as a JSON array of findings in FILE, or the error on
-# stderr. Findings go through files: 64 KB of them, with their hashes, is more
-# than one argument may hold.
-_routine_findings() {
-  local got
-  if ! got="$(jq -Rsc '
-      def str($f; $n): if .[$f] == null or (.[$f] | type) == "string" then .[$f]
-        else error("line \($n): \($f) must be a string") end;
-      [split("\n") | to_entries[] | select(.value | test("\\S")) | .key += 1
-       | .key as $n
-       | (try (.value | fromjson) catch null)
-       | if type != "object" then error("line \($n) is not a JSON object")
-         elif (.key | type) != "string" or .key == "" then error("line \($n) has no key")
-         elif (.title | type) != "string" then error("line \($n) has no title")
-         else {key, title, detail: str("detail"; $n), repo: str("repo"; $n), issue: str("issue"; $n)} end]
-      | ([group_by(.key)[] | select(length > 1)][0]) as $twice
-      | if $twice then error("key \($twice[0].key) is there twice: \($twice | map(.title) | join(", "))") else . end
-    ' "$1" 2>&1 >"$2")"; then
-    printf '%s\n' "$(sed -n 's/^jq: error ([^)]*): //p' <<<"$got" | head -n 1)" >&2
-    return 1
-  fi
-}
-
-# Add to each finding in FILE its hash: sha256 of its canonical JSON line.
-# One file a finding, so one sha256sum hashes them all.
-_routine_hashed() {
-  local file="$1" dir rc=0
-  local -a parts
-  # Nothing to hash. Some splits (uutils, Ubuntu 26.04's) write an empty file for empty
-  # input, which would hash as a finding.
-  [[ "$(jq length "$file")" != 0 ]] || return 0
-  dir="$(mktemp -d "$file.XXXXXX")" || return 1
-  jq -cS '.[]' "$file" | split -l 1 -a 4 - "$dir/f." || rc=1
-  parts=("$dir"/f.*)
-  ((rc == 0)) && sha256sum "${parts[@]}" | cut -d' ' -f1 >"$dir/hashes" || rc=1
-  ((rc == 0)) && jq -c --rawfile h "$dir/hashes" '($h | split("\n") | map(select(. != ""))) as $h
-    | if ($h | length) != length then error("\($h | length) hashes for \(length) findings") else . end
-    | to_entries | map(.value + {hash: $h[.key]})' "$file" >"$dir/hashed" && mv -f "$dir/hashed" "$file" || rc=1
-  rm -rf "$dir"
-  return "$rc"
-}
-
 # Under the state lock: write the events in state.json's outbox into Shep's
 # inbox, each whole (tmp, then mv) as <event id>.json, then take them out. An
 # id already queued or delivered was written by a flush that stopped before
@@ -631,10 +589,13 @@ routine_run() {
   elif ((rc != 0)); then
     tail="$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | cut -c1-300 || true)"
     error="exit $rc${tail:+: $tail}"
-  elif ! _routine_findings "$out" "$findings" 2>"$err"; then
-    error="bad output: $(cat "$err")"
-  elif ! _routine_hashed "$findings"; then
-    error="could not hash what it found"
+  # With hashes, 64 KB of findings can exceed the limit for one argument.
+  elif ! run_compiled routine findings -- "$out" 2>"$err" >"$findings"; then
+    if [[ -s "$err" ]]; then
+      error="bad output: $(<"$err")"
+    else
+      error="could not hash what it found"
+    fi
   fi
   [[ -z "$error" ]] || findings=""
   end="$(_routine_now)"

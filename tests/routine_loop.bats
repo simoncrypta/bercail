@@ -7,7 +7,7 @@
 setup() {
   load test_helper
   isolate
-  need flock jq sha256sum
+  need flock jq sha256sum node
   REAL_DATE="$(command -v date)"
   export PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin"
   export MEET="$BATS_TEST_TMPDIR/meet" Q="$BATS_TEST_TMPDIR/q" CLOCK="$BATS_TEST_TMPDIR/clock"

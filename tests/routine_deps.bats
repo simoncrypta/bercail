@@ -8,7 +8,7 @@ assert_eq() { [[ "$1" == "$2" ]] || fail "$3: expected '$1' got '$2'"; }
 setup() {
   load test_helper
   isolate
-  need git jq flock sha256sum
+  need git jq flock node
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH" TZ=UTC HC_BIN="$BATS_TEST_TMPDIR/bin/hc"
   export GH_ISSUES="$BATS_TEST_TMPDIR/gh.json" GH_LOG="$BATS_TEST_TMPDIR/gh.argv" BEADS="$BATS_TEST_TMPDIR/beads.json"
   unset GH_FAIL STUB_BD_FAIL

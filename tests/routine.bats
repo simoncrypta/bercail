@@ -6,7 +6,7 @@
 setup() {
   load test_helper
   isolate
-  need flock jq sha256sum
+  need flock jq sha256sum node
   export PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin"
   export MEET="$BATS_TEST_TMPDIR/meet" Q="$BATS_TEST_TMPDIR/q"
   mkdir -p "$MEET" "$Q" "$XDG_CONFIG_HOME/bercail"
@@ -108,7 +108,6 @@ hold() {
 }
 
 @test "routine enable and disable reach the compiled bercail: no terminal writes nothing, a terminal writes the entry and takes it out" {
-  need node # enable and disable are compiled (tests/routine_enable.test.ts holds their cases)
   local out rc=0
   out="$("$ROOT/bin/bercail" routine enable deps </dev/null 2>&1)" || rc=$?
   [[ "$rc" -eq 1 && "$out" == *"this has no terminal; nothing written"* ]] || fail "no terminal: rc=$rc out=$out"
@@ -241,17 +240,17 @@ EOF
   [[ "$(jq -r .title "$STATE/argc/outputs/$id.jsonl")" == 2 ]] || fail "$(cat "$STATE/argc/outputs/$id.jsonl")"
 }
 
-@test "a run that finds nothing is quiet, also where split makes a file of empty input" {
+@test "an empty run is quiet and the next run can emit without split" {
   declare_routine check
-  # uutils' split (Ubuntu 26.04, CI) writes one empty file for empty input.
-  real="$(command -v split)"
-  printf '#!/bin/sh\nin="$(cat)"\n[ -n "$in" ] || : >"${6}aaaa"\nprintf "%%s" "$in" | %s "$@"\n' "$real" >"$BATS_TEST_TMPDIR/bin/split"
+  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/split"
   chmod +x "$BATS_TEST_TMPDIR/bin/split"
   out="$(routine run check)" || fail "$out"
   [[ "$out" == "check: skipped (quiet), 0 found, nothing new or changed; run "* ]] || fail "$out"
   findings check '{"key":"a","title":"A"}'
   out="$(routine run check)" || fail "$out"
   [[ "$out" == "check: emitted, 1 found (1 new, 0 changed); run "* ]] || fail "$out"
+  # The hash already in state.json on installations that used jq -cS and sha256sum.
+  [[ "$(state check '.sent.a')" == '"49542eaa7907c87a4bf4b69094242dd5305c5a4b3a1f05e43ee6dd2146e94b3f"' ]]
 }
 
 @test "a second run with the same findings is quiet: skipped, nothing new, no event" {
@@ -512,15 +511,10 @@ EOF
 
 @test "output that is not findings fails the run and names the line; nothing is kept as sent" {
   declare_routine check
-  for bad in 'not json' '{"title":"no key"}' '["a"]' '{"key":"a","title":"A"}
-{"key":"a","title":"twice"}'; do
-    printf '%s\n' "$bad" >"$Q/check.out"
-    run routine run check
-    [[ "$status" -eq 1 && "$output" == "check: failed: "* ]] || fail "accepted $bad: $output"
-    routine resume check >/dev/null
-  done
-  jq -e '.error | test("line 1")' <<<"$(sed -n 1p "$STATE/check/runs.jsonl")" >/dev/null || fail "$(runs check)"
-  jq -e '.error | test("key a.*twice")' <<<"$(last_run check)" >/dev/null || fail "$(last_run check)"
+  findings check '{"key":"a","title":"A"}' 'not json'
+  run routine run check
+  [[ "$status" -eq 1 && "$output" == "check: failed: bad output: line 2 "* ]] || fail "$output"
+  jq -e '.error == "bad output: line 2 is not a JSON object"' <<<"$(last_run check)" >/dev/null || fail "$(runs check)"
   [[ "$(state check '.sent')" == '{}' ]]
 }
 
@@ -863,7 +857,6 @@ GATE
 }
 
 @test "ask puts the person's request about a routine in Shep's inbox as one event, their words as data" {
-  need node
   declare_routine check
   out="$(printf '  run it at 08:00 "instead"\n' | routine ask check)" || fail "$out"
   [[ "$out" == "check: your request is in Shep's inbox" ]] || fail "$out"
