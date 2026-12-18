@@ -38,11 +38,12 @@ dirty_review_worktree() {
 }
 
 @test "snapshots preserve special filenames and renames, and skip submodule pointers" {
-  _review_snapshot "$main" "$head" "$base" "$BATS_TEST_TMPDIR/source"
+  need_compiled
+  run_compiled review-pr snapshot -- "$main" "$base" "$head" "$BATS_TEST_TMPDIR/snapshot"
   for name in "${names[@]}" renamed.txt; do
-    cmp "$main/$name" "$BATS_TEST_TMPDIR/source/$name" || fail "snapshot changed path $name"
+    cmp "$main/$name" "$BATS_TEST_TMPDIR/snapshot/source/$name" || fail "snapshot changed path $name"
   done
-  [[ ! -e "$BATS_TEST_TMPDIR/source/libs/dep" ]] || fail 'snapshot tried to copy a submodule'
+  [[ ! -e "$BATS_TEST_TMPDIR/snapshot/source/libs/dep" ]] || fail 'snapshot tried to copy a submodule'
 }
 
 @test "a legacy private bare review clone is not taken for the main checkout" {

@@ -29,8 +29,6 @@ REVIEW_PR_FIELDS="number,title,body,url,author,isDraft,baseRefName,headRefName,h
 source "$(dirname "${BASH_SOURCE[0]}")/stack.sh"
 # shellcheck source=lib/review-desk.sh
 source "$(dirname "${BASH_SOURCE[0]}")/review-desk.sh"
-# shellcheck source=lib/describe.sh
-source "$(dirname "${BASH_SOURCE[0]}")/describe.sh"
 
 _review_root() {
   printf '%s/bercail/reviews' "${XDG_STATE_HOME:-$HOME/.local/state}"
@@ -321,57 +319,6 @@ _review_read_marker() {
   printf '%s' "$stack"
 }
 
-# --- snapshot -----------------------------------------------------------------
-
-# Keep this pattern valid in both Bash (snapshot) and JavaScript (intent.md).
-REVIEW_LOCKISH='(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|uv\.lock|composer\.lock|go\.sum|mix\.lock|Podfile\.lock|flake\.lock)$|(^|/)(dist|vendor|node_modules)/|\.(min\.js|map|snap)$|[._-]generated[._-]'
-
-_review_safe_path() {
-  local p="$1" part
-  [[ -n "$p" && "$p" != /* && "$p" != -* && "$p" != *:* && "$p" != *$'\n'* ]] || return 1
-  local -a parts=()
-  IFS=/ read -r -a parts <<<"$p"
-  for part in "${parts[@]}"; do
-    [[ -n "$part" && "$part" != "." && "$part" != ".." && "$part" != ".git" ]] || return 1
-  done
-}
-
-# Changed text files at SHA, as regular files. A symlink blob is its target
-# text, never a link. Lock and generated paths are omitted. Nothing is written
-# outside DEST, and nothing is copied to the pass's cwd.
-_review_snapshot() {
-  local main="$1" sha="$2" base="$3" dest="$4" mb path blob entry
-  rm -rf "$dest"
-  mkdir -p "$dest"
-  mb="$(git -C "$main" merge-base "$base" "$sha")" || return 1
-  while IFS= read -r -d '' path; do
-    _review_safe_path "$path" || { printf 'skipping unsafe path %s\n' "$path" >&2; continue; }
-    [[ "$path" =~ $REVIEW_LOCKISH ]] && continue
-    entry="$(git --literal-pathspecs -C "$main" ls-tree "$sha" -- "$path")" || return 1
-    # A gitlink points into another repository, not a text file at this head.
-    [[ "$entry" == "160000 "* ]] && continue
-    blob="$(mktemp)"
-    git -C "$main" --no-pager show "$sha:$path" >"$blob" || { rm -f "$blob"; return 1; }
-    # grep treats NUL as end of pattern, so compare sizes instead.
-    if [[ "$(head -c 8192 "$blob" | wc -c)" != "$(head -c 8192 "$blob" | tr -d '\0' | wc -c)" ]]; then
-      rm -f "$blob"
-      continue
-    fi
-    mkdir -p "$dest/$(dirname "$path")"
-    mv "$blob" "$dest/$path"
-  done < <(git -C "$main" diff-tree -r --no-commit-id --name-only --diff-filter=ACMRT -M -z "$mb" "$sha")
-}
-
-# The repo's PR template at the PR's base, not its head, so the PR cannot change
-# what its own description is graded against. No single template: no file.
-_review_template() {
-  local main="$1" base="$2" dest="$3" path
-  rm -f "$dest"
-  path="$(git -C "$main" ls-tree -r --name-only "$base" | desc_template_pick | jq -r '.template // empty')"
-  [[ -n "$path" ]] || return 0
-  git -C "$main" --no-pager show "$base:$path" >"$dest"
-}
-
 # --- gather helpers -----------------------------------------------------------
 
 _review_pr_view() {
@@ -626,21 +573,23 @@ review_start() {
   for num in "${numbers[@]}"; do
     head_sha="${heads[$num]}"
     base_sha="$(<"$tmp/base-$num")"
-    prdir="$R_STACK/pr-$num/$head_sha"
     (
       git -C "$main" --no-pager diff --no-ext-diff "$base_sha...$head_sha" >"$tmp/diff-$num" \
         && git -C "$main" --no-pager log --no-show-signature --no-decorate --format='commit %H%n%B' "$base_sha..$head_sha" -- >"$tmp/commits-$num" \
-        && _review_snapshot "$main" "$head_sha" "$base_sha" "$prdir/source" \
-        && _review_template "$main" "$base_sha" "$prdir/template.md"
+        && run_compiled review-pr snapshot -- "$main" "$base_sha" "$head_sha" "$tmp/snapshot-$num"
     ) &
     jobs+=("$!")
   done
   _review_wait_all "${jobs[@]}" || die "could not diff or snapshot a PR in the stack"
 
-  run_compiled review-pr prepare -- "$tmp" "$REVIEW_LOCKISH" "$host" "$owner" "$repo" "$R_BACKEND" "$sibling" "$main" \
+  run_compiled review-pr prepare -- "$tmp" "$host" "$owner" "$repo" "$R_BACKEND" "$sibling" "$main" \
     || die "could not prepare the review notes and checks for stack #$root; check the gathered PR data and retry"
   for num in "${numbers[@]}"; do
     prdir="$R_STACK/pr-$num/${heads[$num]}"
+    rm -rf "$prdir/source"
+    mv "$tmp/snapshot-$num/source" "$prdir/source"
+    rm -f "$prdir/template.md"
+    [[ ! -f "$tmp/snapshot-$num/template.md" ]] || mv "$tmp/snapshot-$num/template.md" "$prdir/template.md"
     _review_write "$prdir/ci.json" <"$tmp/ci-$num.json"
     _review_write "$prdir/diff.patch" <"$tmp/diff-$num"
     _review_write "$prdir/intent.md" <"$tmp/intent-$num.md"

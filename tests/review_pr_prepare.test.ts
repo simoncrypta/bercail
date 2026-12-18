@@ -26,7 +26,7 @@ savedStack(() => {
   describe("prepare", () => {
     const order = { via: "graphite", trunk: "release/v2", numbers: [7] };
     const metadata = ["git.example", "acme", "widgets", "gh", "/review wt", "/source repo"];
-    const prepare = (args = metadata) => run(["prepare", dir, "^built/", ...args]);
+    const prepare = (args = metadata) => run(["prepare", dir, ...args]);
     const trunk = "b".repeat(40);
     const gather = (n: number, input: object, base = trunk, issues: object[] = [], commits = "") => {
       save(`pr-${n}.json`, { number: n, headRefOid: sha, ...input });
@@ -200,7 +200,7 @@ savedStack(() => {
       expect(out.stderr).not.toContain("private");
     });
 
-    it("renders the draft with its flags, fetched issues, raw pinned commits and caller-marked files", () => {
+    it("renders the draft with its flags, fetched issues, raw pinned commits and lock or generated files", () => {
       const issues = [
         { number: 12, title: "Upload failed", url: "issue/12", body: "Try again.\nKeep the timeout." },
         { number: 3, title: "Backoff", url: "issue/3", body: null },
@@ -216,8 +216,9 @@ savedStack(() => {
         body: "Retry",
         closingIssuesReferences: issues.map(({ number, url }) => ({ number, url })),
         files: [
-          { path: "built/out.ts", additions: 40, deletions: 2, changeType: "MODIFIED" },
+          { path: "dist/out.ts", additions: 40, deletions: 2, changeType: "MODIFIED" },
           { path: "package-lock.json", additions: 1, deletions: 0, changeType: "ADDED" },
+          { path: "built/out.ts", additions: 1, deletions: 0, changeType: "ADDED" },
         ],
       };
       const commits = `\ufeffcommit ${sha}\nretry\n\n  Keep the timeout.\n`;
@@ -269,8 +270,9 @@ Retry
 
 ## Changed files
 
-- built/out.ts (+40 -2, modified) [lock or generated: name only]
-- package-lock.json (+1 -0, added)
+- dist/out.ts (+40 -2, modified) [lock or generated: name only]
+- package-lock.json (+1 -0, added) [lock or generated: name only]
+- built/out.ts (+1 -0, added)
 `);
     });
 

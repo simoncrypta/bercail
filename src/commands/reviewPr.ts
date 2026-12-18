@@ -13,6 +13,7 @@ import { reviewChecks } from "../reviewChecks.ts";
 import { GatheredPr, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
+import { reviewSnapshot } from "../reviewSnapshot.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
 import { Failed, usage } from "./failed.ts";
@@ -67,6 +68,17 @@ const seedInput = Command.make("seed-input", { dir: Argument.String("dir") }, ({
   }).pipe(Effect.mapError(() => new Failed())),
 );
 
+const sourceSnapshot = Command.make(
+  "snapshot",
+  {
+    main: Argument.String("main"),
+    base: Argument.String("base"),
+    head: Argument.String("head"),
+    dir: Argument.String("dir"),
+  },
+  ({ main, base, head, dir }) => reviewSnapshot(main, base, head, dir).pipe(Effect.mapError(() => new Failed())),
+);
+
 const Order = Schema.Struct({
   via: Schema.NonEmptyString,
   trunk: Schema.NonEmptyString,
@@ -78,7 +90,6 @@ const prepare = Command.make(
   "prepare",
   {
     dir: Argument.String("dir"),
-    pattern: Argument.String("lockish"),
     host: Argument.String("host"),
     owner: Argument.String("owner"),
     repo: Argument.String("repo"),
@@ -86,7 +97,7 @@ const prepare = Command.make(
     worktree: Argument.String("worktree"),
     source: Argument.String("source"),
   },
-  ({ dir, pattern, host, owner, repo, git, worktree, source }) =>
+  ({ dir, host, owner, repo, git, worktree, source }) =>
     Effect.gen(function* () {
       const order = yield* saved(`${dir}/order.json`, Order);
       if (!order || !host || !owner || !repo || !git || !worktree || !source) {
@@ -94,7 +105,6 @@ const prepare = Command.make(
       }
       const { via, trunk, numbers } = order;
       const root = numbers[0];
-      const lockish = yield* Effect.try(() => new RegExp(pattern));
       const save = (name: string, text: string) => writeText(`${dir}/${name}`, text, { mode: 0o600, flag: "wx" });
       const prs = [];
       for (const n of numbers) {
@@ -111,7 +121,7 @@ const prepare = Command.make(
           );
         }
         const row = stackRow(pr, base);
-        const md = yield* intentMarkdown(dir, pr, row, lockish);
+        const md = yield* intentMarkdown(dir, pr, row);
         yield* save(`ci-${n}.json`, ci);
         yield* save(`intent-${n}.md`, md);
         prs.push(row);
@@ -304,6 +314,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("card"),
     read("state"),
     read("load"),
+    sourceSnapshot,
     prepare,
     eligible,
     report,

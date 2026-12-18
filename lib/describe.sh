@@ -41,7 +41,7 @@ _desc_root() {
 # The PR template among the repo paths on stdin, as {template, choices}:
 # GitHub's pull_request_template.md in .github/, the root, then docs/, in any
 # case. choices are the files of a PULL_REQUEST_TEMPLATE/ dir there, which
-# GitHub never picks on its own. review-pr runs this on a ref's paths.
+# GitHub never picks on its own.
 desc_template_pick() {
   jq -Rnc '
     def rank: if test("^\\.github/"; "i") then 0 elif test("^docs/"; "i") then 2 else 1 end;
@@ -605,8 +605,7 @@ _desc_print() {
 
 # bin/bercail runs every subcommand compiled (src/commands/describe.ts); it
 # comes here only to say the usage for another word. The parity tests run this
-# against the port while land, review-pr and shep-context still use the
-# functions above.
+# against the port while land and shep-context still use the functions above.
 cmd_describe() {
   local sub="${1:-check}" json=0 dir="." root reviewer="" since="" out=""
   shift || true

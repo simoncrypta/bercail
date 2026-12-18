@@ -1,6 +1,7 @@
 import { Effect, FileSystem, Schema } from "effect";
 import { jsonOf, nullable } from "./json.ts";
 import type { GatheredPr, stackRow } from "./reviewFlags.ts";
+import { lockish } from "./reviewSnapshot.ts";
 
 const issue = Schema.decodeUnknownEffect(
   Schema.Struct({
@@ -12,12 +13,7 @@ const issue = Schema.decodeUnknownEffect(
 );
 
 // The prompt treats fetched issues as stronger clues than the PR's own prose.
-export const intentMarkdown = (
-  dir: string,
-  { body, files }: typeof GatheredPr.Type,
-  pr: ReturnType<typeof stackRow>,
-  lockish: RegExp,
-) =>
+export const intentMarkdown = (dir: string, { body, files }: typeof GatheredPr.Type, pr: ReturnType<typeof stackRow>) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const raw = yield* fs.readFile(`${dir}/commits-${pr.number}`);

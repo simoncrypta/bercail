@@ -39,6 +39,8 @@ interface GitOptions {
   // timeout(1)'s limit, in milliseconds: git in its own process group, the group
   // killed past it, and 124 with what it printed by then.
   readonly timeout?: number;
+  // Stream large blobs to disk instead of buffering them in the CLI.
+  readonly stdoutFd?: number;
   // stderr straight to this open file descriptor, as 2>>FILE.
   readonly stderrFd?: number;
 }
@@ -63,6 +65,7 @@ export const git = (args: ReadonlyArray<string>, options: GitOptions = {}) =>
         env,
         stdoutEncoding: "latin1",
         inheritOutput: options.inheritOutput,
+        stdoutFd: options.stdoutFd,
         stderrFd: options.stderrFd,
         ...(options.timeout === undefined
           ? null

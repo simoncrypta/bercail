@@ -1255,6 +1255,37 @@ SH
     "only the unchanged head is reported started"
 }
 
+failed_listing() {
+  cd "$WORK" || return 1
+  local url=https://github.com/acme/widgets/pull/7
+  "$BERCAIL" review-pr "$url" --no-run >/dev/null
+  local dir="$REVIEWS/stack-7/pr-7/$SHA7"
+  cp "$dir/source/lib/retry.sh" "$LOG/before"
+  printf 'previous template\n' >"$dir/template.md"
+  export REAL_GIT LISTING="$1"
+  REAL_GIT="$(command -v git)"
+  cat >"$FAKE_BIN/git" <<'SH'
+#!/usr/bin/env bash
+if [[ " $* " == *" $LISTING "* ]]; then echo 'path listing failed' >&2; exit 1; fi
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$FAKE_BIN/git"
+  run "$BERCAIL" review-pr "$url" --no-run
+  assert_eq 1 "$status" 'gather refused'
+  assert_has "$output" 'path listing failed' 'git diagnostic'
+  cmp "$LOG/before" "$dir/source/lib/retry.sh"
+  assert_eq 'previous template' "$(<"$dir/template.md")" 'previous template'
+  [[ ! -L "$REVIEWS/stack-7/context.lock" ]] || fail 'gather kept its lock'
+}
+
+@test "a failed path listing refuses the gather before replacing the previous source snapshot" {
+  failed_listing diff-tree
+}
+
+@test "a failed template listing refuses the gather rather than reporting no template" {
+  failed_listing 'ls-tree -r --name-only'
+}
+
 @test "a failed stack.md write leaves the previous stack, CI, notes and diff in place" {
   stack_source
   three_prs
@@ -1264,6 +1295,8 @@ SH
   cp "$stack/stack.json" "$LOG/before.json"
   cp "$stack/stack.md" "$LOG/before.md"
   printf 'saved notes\n' >"$first/intent.md"
+  printf 'saved source\n' >"$first/source/previous"
+  printf 'saved template\n' >"$first/template.md"
   printf 'saved diff\n' >"$first/diff.patch"
   printf '[]\n' >"$first/ci.json"
 
@@ -1278,6 +1311,8 @@ SH
   run "$BERCAIL" review-pr "$url" --no-run
   assert_eq 1 "$status" 'gather refused'
   assert_eq 'saved notes' "$(<"$first/intent.md")" 'previous notes'
+  assert_eq 'saved source' "$(<"$first/source/previous")" 'previous source'
+  assert_eq 'saved template' "$(<"$first/template.md")" 'previous template'
   assert_eq 'saved diff' "$(<"$first/diff.patch")" 'previous diff'
   assert_eq '[]' "$(<"$first/ci.json")" 'previous checks'
   cmp "$LOG/before.md" "$stack/stack.md"
