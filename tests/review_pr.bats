@@ -1230,6 +1230,31 @@ cross_repo_prs() {
   jq '.isCrossRepository = false' "$FIX/pr-73.json" >"$FIX/pr-73.json.new" && mv "$FIX/pr-73.json.new" "$FIX/pr-73.json"
 }
 
+@test "a zero-padded PR URL uses the same full view for discovery and gather" {
+  cp -f "$FIX/pr-7.json" "$FIX/pr-007.json"
+  cd "$WORK"
+  local url=https://github.com/acme/widgets/pull/007 out
+  out="$("$BERCAIL" review-pr "$url" --no-run)"
+  assert_eq "$url 7" "$(jq -r '"\(.url) \(.prs[0].number)"' <<<"$out")" 'original URL, numeric PR'
+  assert_eq 1 "$(grep -c '^pr view .*closingIssuesReferences' "$LOG/gh")" 'one full view'
+}
+
+@test "a mismatched forge response stops the gather before replacing any saved PR" {
+  stack_source
+  three_prs
+  local saved="$stack/pr-21/$sha21/pr.json"
+  mkdir -p "${saved%/*}"
+  printf 'previous PR\n' >"$saved"
+  jq '.number = 24' "$FIX/pr-23.json" >"$FIX/wrong.json"
+  mv -f "$FIX/wrong.json" "$FIX/pr-23.json"
+  cd "$WORK"
+  run "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22 --no-run
+  assert_eq 1 "$status" 'mismatched PR refused'
+  assert_eq 'previous PR' "$(<"$saved")" 'previous PR untouched'
+  assert_has "$output" 'invalid PR data for #23' 'names the refused PR'
+  [[ ! -L "$stack/context.lock" && ! -e "$stack/stack.json" ]] || fail 'lock or stack left behind'
+}
+
 @test "a gather queues only its own heads even if the stack changes between launches" {
   stack_source
   three_prs

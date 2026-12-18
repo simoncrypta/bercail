@@ -23,8 +23,6 @@
 # a snapshot of the changed text files at that sha, and cannot see the worktree.
 # Agents never post to GitHub.
 
-REVIEW_PR_FIELDS="number,title,body,url,author,isDraft,baseRefName,headRefName,headRefOid,baseRefOid,isCrossRepository,closingIssuesReferences,files,statusCheckRollup"
-
 # shellcheck source=lib/stack.sh
 source "$(dirname "${BASH_SOURCE[0]}")/stack.sh"
 # shellcheck source=lib/review-desk.sh
@@ -319,40 +317,6 @@ _review_read_marker() {
   printf '%s' "$stack"
 }
 
-# --- gather helpers -----------------------------------------------------------
-
-_review_pr_view() {
-  local n="$1" slug="$2"
-  if [[ "${R_BACKEND:-gh}" == origin ]]; then
-    local raw
-    raw="$(origin pr view "$n" -R "${slug#*/}" --json number,title,body,url,author,isDraft,baseRefName,headRefName,headRefOid,baseRefOid,files)" || return 1
-    jq '. + {isCrossRepository:false, closingIssuesReferences:[], statusCheckRollup:[]}
-      | .author = (if (.author | type) == "object" then .author + {login:(.author.login // .author.displayName // .author.id // "")}
-                   else {login:(.author // "")} end)
-      | .files = [.files[]? | . + {changeType:(.changeKind // "modified")} ]' <<<"$raw"
-  else
-    _stack_gh pr view "$n" -R "$slug" --json "$REVIEW_PR_FIELDS"
-  fi
-}
-
-# Pending and failing checks can still return valid JSON on a nonzero exit.
-_review_checks() {
-  local n="$1" slug="$2"
-  if [[ "${R_BACKEND:-gh}" == origin ]]; then
-    origin pr checks "$n" -R "${slug#*/}" --json name,status,conclusion,detailsUrl 2>/dev/null || true
-  else
-    _stack_gh pr checks "$n" -R "$slug" --json name,bucket,state,workflow,link 2>/dev/null || true
-  fi
-}
-
-# Closing issues (GitHub), one JSON object per line.
-_review_issues() {
-  local url
-  jq -r '.closingIssuesReferences[]?.url // empty' "$1" | while IFS= read -r url; do
-    _stack_gh issue view "$url" --json number,title,body,url 2>/dev/null | jq -c . || true
-  done
-}
-
 # --- the stack ----------------------------------------------------------------
 
 # Use one snapshot for the command. Workers still recheck the head after locking.
@@ -477,6 +441,8 @@ review_start() {
   fi
   _review_parse_url "$url"
   host="$R_HOST" owner="$R_OWNER" repo="$R_REPO" n="$R_WANT"
+  # The forge and discovery name their scratch files by the numeric PR.
+  if [[ "$n" =~ ^0+([0-9]+)$ ]]; then n="${BASH_REMATCH[1]}"; fi
   slug="$host/$owner/$repo"
 
   source="$(_review_find_source "$host" "$owner" "$repo" || true)"
@@ -484,7 +450,8 @@ review_start() {
     R_BACKEND="$(git_backend "$source")"
   fi
   if [[ "$R_BACKEND" == origin ]]; then _review_need origin; else _review_need gh; fi
-  _review_pr_view "$n" "$slug" >"$tmp/pr-$n.json" 2>"$tmp/view.err" \
+  local -a forge=("$R_BACKEND" "$slug" "$tmp" "$STACK_GH_TIMEOUT")
+  run_compiled review-pr forge -- views "${forge[@]}" "$n" 2>"$tmp/view.err" \
     || die "PR view $n -R $slug: $(<"$tmp/view.err")"
   if [[ -z "$source" ]]; then
     source="$(_review_fallback_checkout "$host" "$owner" "$repo")" || die "no checkout for $slug"
@@ -529,15 +496,13 @@ review_start() {
   fi
 
   local num
+  local -a remaining=()
   for num in "${numbers[@]}"; do
-    if [[ ! -s "$tmp/pr-$num.json" ]]; then
-      _review_pr_view "$num" "$slug" >"$tmp/pr-$num.json" 2>"$tmp/view-$num.err" &
-      jobs+=("$!")
-    fi
+    [[ "$num" == "$n" ]] || remaining+=("$num")
   done
-  if [[ ${#jobs[@]} -gt 0 ]]; then
-    _review_wait_all "${jobs[@]}" || die "gh pr view failed for a PR in the stack"
-    jobs=()
+  if ((${#remaining[@]})); then
+    run_compiled review-pr forge -- views "${forge[@]}" "${remaining[@]}" \
+      || die "could not gather PR data for the stack"
   fi
 
   local prev="" base_sha head_sha prdir
@@ -560,11 +525,9 @@ review_start() {
     _review_write "$prdir/pr.json" <"$tmp/pr-$num.json"
     printf '%s\n' "$base_sha" >"$tmp/base-$num"
     fetch_args+=("$num" "$head_sha")
-    _review_checks "$num" "$slug" >"$tmp/checks-$num.json" &
-    jobs+=("$!")
-    _review_issues "$prdir/pr.json" >"$tmp/issues-$num.jsonl" &
-    jobs+=("$!")
   done
+  run_compiled review-pr forge -- details "${forge[@]}" "${numbers[@]}" &
+  jobs+=("$!")
   _review_fetch_objects "$main" "$trunk" "$(<"$tmp/base-$root")" "${fetch_args[@]}" &
   jobs+=("$!")
   _review_wait_all "${jobs[@]}" || die "gather failed while fetching checks, issues, or heads"
