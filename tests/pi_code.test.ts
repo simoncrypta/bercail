@@ -1,0 +1,250 @@
+import { once } from "node:events";
+import {
+  appendFileSync,
+  copyFileSync,
+  cpSync,
+  lstatSync,
+  lutimesSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { expect, it, type TestContext } from "vite-plus/test";
+import { isolateCli, ROOT, writeJson } from "./shell.ts";
+
+function piCode(ctx: TestContext) {
+  const shell = isolateCli(ctx);
+  const { home, env, run, stub } = shell;
+  const share = join(home, ".local/share/bercail");
+  const guard = join(share, "pi/extensions/guard.ts");
+  const proc = env.BERCAIL_PROC_DIR!;
+  const hc = join(shell.dir, "hc");
+  env.HC_DATA = hc;
+  mkdirSync(hc);
+  stub(
+    "hc",
+    `printf '%s\\n' "$*" >>"$HC_DATA/calls"
+[ "$1" = get ] && cat "$HC_DATA/$2.json" 2>/dev/null || exit 5`,
+  );
+
+  function code(rel: string, epoch: number, text = "") {
+    const file = join(share, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${text}\n`);
+    utimesSync(file, epoch, epoch);
+  }
+
+  function checked(argv: string[]) {
+    const result = run(argv);
+    expect(result.status, result.output).toBe(0);
+    return result.output;
+  }
+  const ticks = Number(checked(["getconf", "CLK_TCK"]));
+  // A fake /proc booted at 1000. Field 22 of stat is the start tick since boot.
+  function processAt(pid: number, ppid: number, started: number, terminal: string, ...argv: string[]) {
+    const dir = join(proc, String(pid));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(proc, "stat"), "cpu 0\nbtime 1000\n");
+    writeFileSync(join(dir, "comm"), `${argv[0]}\n`);
+    writeFileSync(join(dir, "cmdline"), `${argv.join("\0")}\0`);
+    writeFileSync(join(dir, "environ"), `HOME=${home}\0HC_TERMINAL_ID=${terminal}\0`);
+    writeFileSync(join(dir, "stat"), `${pid} (${argv[0]}) S ${ppid} ${"0 ".repeat(17)}${(started - 1000) * ticks}\n`);
+  }
+  function libs(command: string) {
+    return checked([
+      "bash",
+      "-c",
+      `set -euo pipefail
+      source "$ROOT/lib/common.sh"
+      for n in "\${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done
+      "$1"`,
+      "libs",
+      command,
+    ]);
+  }
+  const report = () => libs("pi_code_report");
+  const deploy = () => libs("deploy_shep");
+  const staleJson = () => libs("pi_code_stale_json");
+  return { ...shell, share, guard, hc, code, processAt, report, deploy, staleJson };
+}
+
+it("update names each live Pi whose loaded code or its imports changed after it started, and how to restart it", (ctx) => {
+  const { home, share, guard, hc, code, processAt, report } = piCode(ctx);
+  code("pi-extensions/bercail-desk.ts", 1500);
+  code("pi/extensions/guard.ts", 3000);
+  code("pi/extensions/fallback.ts", 1500, 'import { x } from "./provider-error.ts";');
+  code("pi/extensions/provider-error.ts", 3000);
+  code("shep/pi/inbox.ts", 1500, 'import { y } from "./questions.ts";');
+  code("shep/pi/questions.ts", 3000);
+  code("shep/pi/background.ts", 1500);
+  // Shep's Pi is a child of the terminal's bercail shep run.
+  processAt(100, 1, 2000, "t1", "bash", "bercail", "shep", "run");
+  processAt(
+    101,
+    100,
+    2000,
+    "t1",
+    "pi",
+    "-e",
+    `${share}/pi-extensions/bercail-desk.ts`,
+    "-e",
+    `${share}/shep/pi/inbox.ts`,
+  );
+  processAt(200, 1, 2000, "t2", "bash", "bercail-desk-agent", "pi", "-e", guard);
+  processAt(201, 200, 2000, "t2", "pi", "-e", guard);
+  processAt(301, 1, 4000, "t3", "pi", "-e", guard);
+  processAt(
+    401,
+    1,
+    2000,
+    "t4",
+    "pi",
+    "-e",
+    `${share}/pi/extensions/fallback.ts`,
+    "-e",
+    `${share}/shep/pi/background.ts`,
+  );
+  // Started from the desk's shell, not the desk itself.
+  processAt(501, 999, 2000, "t2", "pi", `--extension=${guard}`);
+  processAt(601, 1, 2000, "t6", "pi", "-e", `${home}/elsewhere/guard.ts`);
+  processAt(701, 1, 2000, "t7", "grep", "-e", guard);
+  writeJson(join(hc, "t1.json"), { pid: 100, labels: { "bercail.role": "shep" } });
+  writeJson(join(hc, "t2.json"), {
+    pid: 201,
+    status: { state: "working" },
+    labels: { "bercail.role": "agent", "bercail.issue": "app-1", "bercail.issue_title": "Fix it" },
+  });
+  writeJson(join(hc, "t4.json"), {
+    pid: 401,
+    name: "bg-app-2",
+    cwd: "/w/app",
+    labels: { "bercail.role": "agent", "bercail.shep": "bg", "bercail.issue": "app-2" },
+  });
+  expect(report()).toBe(`
+Pi that may still run bercail code older than what is installed (restart each to load it):
+  - Shep (t1): quit the Shep terminal, then Start Shep; it continues its session · changed: questions.ts
+  - desk t2 (app-1: Fix it) is working; bercail desk restart t2 restarts it once it is idle · changed: guard.ts
+  - background Shep bg-app-2 (t4): let it report, then start a new one if app-2 still needs it: bercail shep bg --issue app-2 --cwd /w/app · changed: provider-error.ts
+  - pid 501 (started from t2): quit it and start it again · changed: guard.ts
+`);
+});
+
+it("update leaves an idle desk on older code running and names the restart, which is Shep's to run", async (ctx) => {
+  const { guard, hc, code, processAt, report, start } = piCode(ctx);
+  code("pi/extensions/guard.ts", 3000);
+  const desk = start(["sleep", "300"]);
+  const exit = once(desk, "exit");
+  processAt(desk.pid!, 1, 2000, "t5", "pi", "-e", guard);
+  writeJson(join(hc, "t5.json"), {
+    address: "t5",
+    state: "live",
+    keep: true,
+    pid: desk.pid,
+    status: { state: "done" },
+    labels: { "bercail.role": "agent", "bercail.issue": "app-5", "bercail.issue_title": "Ship it" },
+  });
+  const out = report();
+  // It was our signal, not update's, that ended the desk.
+  expect(desk.kill("SIGUSR1")).toBe(true);
+  expect(await exit).toEqual([null, "SIGUSR1"]);
+  expect(out).toMatch(
+    /  - desk t5 \(app-5: Ship it\) is done; bercail desk restart t5 restarts it once it is idle · changed: guard\.ts\n$/,
+  );
+  expect(readFileSync(join(hc, "calls"), "utf8")).toBe("get t5 --json\n");
+});
+
+it("update says nothing when every live Pi started after its code last changed", (ctx) => {
+  const { code, processAt, guard, report } = piCode(ctx);
+  code("pi/extensions/guard.ts", 1500);
+  processAt(201, 1, 2000, "t2", "pi", "-e", guard);
+  expect(report()).toBe("");
+});
+
+it("a loaded file changed in the second its Pi started, removed since, or behind an old symlink counts as changed", (ctx) => {
+  const { code, home, share, guard, processAt, staleJson } = piCode(ctx);
+  code("pi/extensions/guard.ts", 2000);
+  code("pi/extensions/fallback.ts", 1500, 'import { x } from "./gone.ts";');
+  code("pi/extensions/review.ts", 3000);
+  const link = join(share, "pi/extensions/link.ts");
+  symlinkSync("review.ts", link);
+  lutimesSync(link, 1500, 1500);
+  processAt(201, 1, 2000, "t2", "pi", "-e", guard, "-e", `${share}/pi/extensions/fallback.ts`);
+  processAt(202, 1, 2000, "t3", "node", `${home}/bin/pi`, "-e", link);
+  expect(JSON.parse(staleJson())).toMatchObject([
+    { pid: 201, changed: [guard, join(share, "pi/extensions/gone.ts")] },
+    { pid: 202, changed: [link] },
+  ]);
+});
+
+it("with a Herdr core that does not answer, the update's list names each Pi by its pid and does not wait on hc", (ctx) => {
+  const { dir, code, guard, processAt, stub, report } = piCode(ctx);
+  code("pi/extensions/guard.ts", 3000);
+  processAt(201, 1, 2000, "t2", "pi", "-e", guard);
+  processAt(202, 1, 2000, "t3", "pi", "-e", guard);
+  const calls = join(dir, "hc-calls");
+  stub("hc", `echo "$*" >>'${calls}'; sleep 30`);
+  const start = performance.now();
+  const lines = report().split("\n");
+  expect(performance.now() - start).toBeLessThan(10_000);
+  expect(lines).toContain("  - pid 201 (started from t2): quit it and start it again · changed: guard.ts");
+  expect(lines).toContain("  - pid 202 (started from t3): quit it and start it again · changed: guard.ts");
+  // Once hc has timed out, the update asks it no more.
+  expect(readFileSync(calls, "utf8")).toBe("get t2 --json\n");
+});
+
+it("a redeploy keeps the time of a file whose content it did not change, so only a changed file makes a Pi stale", (ctx) => {
+  const { dir, env, share, processAt, deploy, staleJson } = piCode(ctx);
+  const src = join(dir, "src");
+  const pi = join(share, "shep/pi");
+  const questions = join(src, "shep/pi/questions.ts");
+  cpSync(join(ROOT, "shep"), join(src, "shep"), { recursive: true });
+  env.INSTALL_SRC = src;
+  deploy();
+  for (const file of readdirSync(pi)) utimesSync(join(pi, file), 1500, 1500);
+  processAt(101, 1, 2000, "t1", "pi", "-e", join(pi, "inbox.ts"));
+  deploy();
+  expect(staleJson()).toBe("[]\n");
+  appendFileSync(questions, "// B\n");
+  deploy();
+  expect(JSON.parse(staleJson())).toMatchObject([{ changed: [join(pi, "questions.ts")] }]);
+  // B arrived at 3000 and a Pi loaded it at 4000; back to A is a change for that Pi.
+  utimesSync(join(pi, "questions.ts"), 3000, 3000);
+  processAt(102, 1, 4000, "t2", "pi", "-e", join(pi, "inbox.ts"));
+  copyFileSync(join(ROOT, "shep/pi/questions.ts"), questions);
+  deploy();
+  const stale: { pid: number; changed: string[] }[] = JSON.parse(staleJson());
+  expect(stale.filter(({ pid }) => pid === 102)).toMatchObject([{ changed: [join(pi, "questions.ts")] }]);
+});
+
+it("a deploy replaces links and folders where its files go with files of its own, and leaves the links' targets alone", (ctx) => {
+  const { dir, env, share, deploy } = piCode(ctx);
+  const elsewhere = join(dir, "elsewhere");
+  const pi = join(share, "shep/pi");
+  const inbox = join(pi, "inbox.ts");
+  const questions = join(pi, "questions.ts");
+  mkdirSync(join(elsewhere, "pi"), { recursive: true });
+  mkdirSync(dirname(pi), { recursive: true });
+  env.INSTALL_SRC = ROOT;
+  writeFileSync(join(elsewhere, "pi/inbox.ts"), "mine\n");
+  writeFileSync(join(elsewhere, "questions.ts"), "mine\n");
+  symlinkSync(join(elsewhere, "pi"), pi);
+  deploy();
+  expect(lstatSync(pi).isDirectory()).toBe(true);
+  unlinkSync(questions);
+  symlinkSync(join(elsewhere, "questions.ts"), questions);
+  unlinkSync(inbox);
+  mkdirSync(inbox);
+  writeFileSync(join(inbox, "old.ts"), "");
+  deploy();
+  for (const file of [inbox, questions]) {
+    expect(lstatSync(file).isFile()).toBe(true);
+    expect(readFileSync(file)).toEqual(readFileSync(join(ROOT, "shep/pi", basename(file))));
+  }
+  expect(readFileSync(join(elsewhere, "pi/inbox.ts"), "utf8")).toBe("mine\n");
+  expect(readFileSync(join(elsewhere, "questions.ts"), "utf8")).toBe("mine\n");
+});

@@ -22,6 +22,6 @@ diff "$d"/LICENSE bstack/pi/extensions/pi-emphasis/LICENSE
 ```
 
 A newer commit is copied in whole. Then update the commit and the sha256 here, and
-`known` in `lib/deps.json`; `tests/pi_emphasis.bats` checks that the three agree.
+`known` in `lib/deps.json`; `tests/pi_emphasis.test.ts` checks that the three agree.
 Before taking it, read its diff for a new import, a network call, a shortcut, or
 a new prompt section, and run `bash tests/run.sh --live tests/pi_emphasis.bats`.

@@ -14,8 +14,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, test, type TestContext, vi } from "vite-plus/test";
 import register, { claim, eventLine, eventMessage, prune, TYPE } from "../shep/pi/inbox.ts";
+import { isolateCli, ROOT, writeJson } from "./shell.ts";
 
 const ev = (kind = "finished", id = "t9:finished:1:2") => ({
   source: "bercail",
@@ -342,6 +343,64 @@ describe("claims preserve events and prune only old receipts", () => {
     expect(existsSync(join(delivered, "t9_finished_1.json"))).toBe(false);
     expect(existsSync(join(delivered, "t9_blocked_2.json"))).toBe(true);
   });
+});
+
+function inboxStatus(ctx: TestContext) {
+  const { home, run, stub } = isolateCli(ctx);
+  const state = join(home, ".local/state/bercail/shep");
+  const inbox = join(state, "inbox");
+  const delivered = join(state, "delivered");
+  mkdirSync(inbox, { recursive: true });
+  mkdirSync(delivered);
+  stub(
+    "hc",
+    `[ "$1" = ls ] || exit 1
+    echo '{"terminals":[]}'`,
+  );
+  function status() {
+    const result = run([join(ROOT, "bin/bercail"), "shep", "status"]);
+    expect(result.status, result.output).toBe(0);
+    return result.output;
+  }
+  return { inbox, delivered, status };
+}
+
+it("shep status does not call an interrupted claim or legacy stamp persisted", (ctx) => {
+  const { inbox, delivered, status } = inboxStatus(ctx);
+  writeJson(join(inbox, "queued.json"), { event_id: "queued" });
+  writeJson(join(delivered, "claimed.json"), { event_id: "claimed" });
+  writeJson(join(delivered, "legacy.json"), {
+    event_id: "old",
+    delivered_at: "yesterday",
+    delivered_session: "old-session",
+  });
+  writeJson(join(delivered, "held.json"), { event_id: "held", delivery_error: "prior session unavailable" });
+  writeJson(join(delivered, "saved.json"), {
+    event_id: "saved",
+    persisted_entry_id: "entry-1",
+    persisted_at: "2026-11-14T00:00:00Z",
+  });
+  writeFileSync(join(delivered, "bad.json.invalid"), "{");
+  const output = status();
+  expect(output).toContain("desk notices: 1 queued, 3 awaiting persistence (1 uncertain), 1 persisted to session");
+  expect(output).toContain("last persisted: saved at 2026-11-14T00:00:00Z");
+  expect(output).toContain("Persistence is not handled, action-completed, or read by the person.");
+});
+
+it("shep status shows retained malformed records separately", (ctx) => {
+  const { delivered, status } = inboxStatus(ctx);
+  writeFileSync(join(delivered, "bad.json"), "{");
+  writeJson(join(delivered, "junk.json.invalid"), {});
+  const output = status();
+  expect(output).toContain("desk notices: 0 queued, 1 awaiting persistence (0 uncertain), 0 persisted to session");
+  expect(output).toContain("quarantined: 1");
+});
+
+it("the Discuss proof builds its argv as shep discuss does, with the lead's guard", (ctx) => {
+  const { run, needNode } = isolateCli(ctx);
+  needNode();
+  const result = run(["node", join(ROOT, "tests/shep_discuss_live.ts"), ROOT, "--argv-only"]);
+  expect(result.status, result.output).toBe(0);
 });
 
 describe("the extension acts only in Shep's Pi", () => {

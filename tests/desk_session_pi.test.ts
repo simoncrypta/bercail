@@ -2,7 +2,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, test, vi } from "vite-plus/test";
 import desk, {
   applyClaim,
   applyDesk,
@@ -14,6 +14,7 @@ import desk, {
   startTicks,
   writeAtomic,
 } from "../config/pi/extensions/bercail-desk.ts";
+import { isolateCli, ROOT } from "./shell.ts";
 
 // A Pi with no /proc/self/stat (macOS): only that one read fails.
 const proc = vi.hoisted(() => ({ missing: false }));
@@ -172,6 +173,18 @@ describe("the files", () => {
     writeAtomic(file, "x\n", 0o600);
     expect(mode(file)).toBe(0o600);
   });
+});
+
+it("the first-prompt proof's desk starts Pi with the guard", (ctx) => {
+  const { dir, home, log, run, stub } = isolateCli(ctx);
+  stub(
+    "pi",
+    `printf '%s\\n' "$@" >"$LOG"
+echo OK`,
+  );
+  const result = run(["bash", join(ROOT, "tests/fixtures/desk_session_pi.sh"), join(dir, "bin/pi"), "ping"]);
+  expect(result).toEqual({ status: 0, output: "OK\n" });
+  expect(readFileSync(log, "utf8").split("\n")).toContain(join(home, ".local/share/bercail/pi/extensions/guard.ts"));
 });
 
 describe("the extension's events", () => {

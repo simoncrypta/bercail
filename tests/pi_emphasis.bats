@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # pi-emphasis, vendored at a commit (bstack/pi/extensions/pi-emphasis/UPSTREAM.md).
-# The unit half checks the copy against its record. The live half installs bercail
+# pi_emphasis.test.ts checks the copy against its record. This proof installs bercail
 # into a throwaway HOME, fresh and as an update from v0.17.4 (the last release
 # without it), runs the deployed lead on the installed Pi in a terminal
 # (tests/pi_emphasis_live.ts), and uninstalls. Deploy, doctor and each role's argv
@@ -9,29 +9,6 @@
 setup() {
   load test_helper
   isolate
-  VENDOR="$ROOT/bstack/pi/extensions/pi-emphasis"
-}
-
-@test "the vendored pi-emphasis is the commit lib/deps.json and UPSTREAM.md record, byte for byte" {
-  local known sum
-  known="$(jq -r '.[] | select(.name == "pi-emphasis") | .known' "$ROOT/lib/deps.json")"
-  [[ "$known" =~ ^[0-9a-f]{40}$ ]] || fail "lib/deps.json knows no pi-emphasis commit: $known"
-  grep -q "^- Commit: $known " "$VENDOR/UPSTREAM.md" || fail "UPSTREAM.md names another commit than lib/deps.json ($known)"
-  sum="$(sed -n 's/^- index.ts sha256: //p' "$VENDOR/UPSTREAM.md")"
-  [[ "$(sha256sum "$VENDOR/index.ts" | cut -d' ' -f1)" == "$sum" ]] \
-    || fail "index.ts is not the copy UPSTREAM.md records (sha256 $sum); copy upstream's in whole"
-  grep -q '^MIT License$' "$VENDOR/LICENSE" && grep -q 'Copyright (c) 2026 John Lindquist' "$VENDOR/LICENSE" \
-    || fail "the license must ship with the copy"
-}
-
-@test "the vendored pi-emphasis imports only Pi's types, fetches nothing and binds no key" {
-  local imports
-  imports="$(grep -E '^[[:space:]]*import\b' "$VENDOR/index.ts")"
-  [[ "$imports" == 'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";' ]] \
-    || fail "a new commit imports more than Pi's types; read it before shipping: $imports"
-  if grep -nE '\bfetch\(|require\(|import\(|registerShortcut|registerCommand|registerTool' "$VENDOR/index.ts"; then
-    fail "a new commit fetches, loads code, or adds a key, command or tool: check it against bercail's extensions"
-  fi
 }
 
 # in_home HOME CMD...: run with only plain tools, the stand-in pi, and nothing from this shell.
