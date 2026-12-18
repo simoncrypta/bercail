@@ -3,12 +3,13 @@
 # Prints what a unit run runs, one item a line: each tests/*.bats file, and
 # `vitest` for the TypeScript tests (vp test). tests/run.sh runs them; CI asks
 # first, to skip the setup of a shard with nothing to run.
-#   --affected BASE  only what the change since BASE needs (affected, below)
+#   --affected BASE  only what the change since BASE needs (affected, below):
+#                    .bats and .test.ts files, or everything
 #   --shard I/N      only the files of shard I of N, the .bats files and, in
 #                    place of vitest, the tests/*.test.ts files: longest first
 #                    by tests/weights.tsv, each to the shard with the least of
 #                    its kind so far
-#   --vitest         only vitest
+#   --vitest         only vitest, or the .test.ts files --affected names
 # The same tree gives every shard the same split, so each file runs in exactly
 # one of them. A file missing from weights.tsv counts as the mean; a stale
 # table only unbalances the shards.
@@ -21,38 +22,13 @@ all_items() {
   printf '%s\n' tests/*.bats vitest
 }
 
-# Reviewed readers, including indirect CLI calls (e.g. a land runs cleanup).
-# Don't guess from matching filenames: unknown paths and shared helpers need
-# the full suite. A .bats file is a standalone suite, not a shared .bash file.
-readers() {
-  case "$1" in
-    docs/config.md) printf '%s\n' tests/layout_config.bats vitest ;;
-    docs/*.md | AGENTS.md | LICENSE) ;;
-    tests/*.bats)
-      [[ "$1" =~ ^tests/[[:alnum:]_]+\.bats$ && -f "$1" ]] || return 1
-      printf '%s\n' "$1" ;;
-    tests/*.test.ts) [[ -f "$1" ]] || return 1; printf '%s\n' vitest ;;
-    skills/handoff/scripts/handoff-spawn)
-      printf '%s\n' tests/{bstack,handoff_beads,handoff_spawn,skills_deploy,worktrunk_live}.bats vitest ;;
-    skills/handoff/SKILL.md) printf '%s\n' tests/{doctor_stale,skills_deploy}.bats ;;
-    lib/routine/cleanup.sh | lib/routine/deps.sh | lib/routine/mistakes.sh | lib/routine/rules.sh)
-      local name="${1##*/}"
-      printf '%s\n' tests/routine.bats "tests/routine_${name%.sh}.bats" ;;
-    lib/cleanup.sh)
-      printf '%s\n' tests/{cleanup,routine_cleanup,land_card,job_merge}.bats vitest ;;
-    lib/shep-context.sh) printf '%s\n' tests/{shep_context,routine_rules,routine_mistakes,routine_cleanup,routine_deps}.bats vitest ;;
-    shep/SHEP.md | shep/pi/compaction.ts) printf '%s\n' vitest ;;
-    *) return 1 ;;
-  esac
-}
-
 # What the change since BASE (committed, staged, unstaged or new; both sides
-# of a rename) needs: the readers of each changed path, and tests/suite.bats
-# always. Everything, when the base is unknown or a path has no entry in
-# readers. CI runs this on a branch; master and the nightly run run it all.
+# of a rename) needs, by tests/readers.tsv: the test files that opened each
+# changed path when tests/trace.sh recorded them (traced, below), and
+# tests/suite.bats always. Everything, when the base or the table is missing.
+# CI runs this on a branch; master and the nightly run run it all.
 affected() {
-  local base="$1" since path diff new
-  local -a changed
+  local base="$1" since diff new picked
   if ! since="$(git merge-base "$base" HEAD 2>/dev/null)"; then
     printf 'tests/plan.sh: no merge base with %s; running everything\n' "$base" >&2
     all_items
@@ -64,13 +40,51 @@ affected() {
     all_items
     return
   fi
-  mapfile -t changed < <(printf '%s\n%s\n' "$diff" "$new" | grep . | sort -u)
-  {
-    printf 'tests/suite.bats\n'
-    for path in ${changed[@]+"${changed[@]}"}; do
-      readers "$path" || { all_items; return; }
-    done
-  } | sort -u
+  [[ -f tests/readers.tsv && -f tests/weights.tsv ]] ||
+    { printf 'tests/plan.sh: no tests/readers.tsv (bash tests/trace.sh) or tests/weights.tsv; running everything\n' >&2; all_items; return; }
+  picked="$(printf '%s\n%s\n' "$diff" "$new" | { grep . || true; } | sort -u | traced)"
+  if [[ "$picked" == "*" ]]; then all_items; else printf '%s\n' "$picked"; fi
+}
+
+# The test files the changed paths on stdin need, sorted, or `*` for
+# everything. A path's readers are the rows that list it, and the rows marked
+# `*`, which copy the whole tree and read the copy. Everything for a path no
+# row lists, a removed test file, and what a trace cannot follow: the npm
+# packages (node_modules is not watched) and CI's own files. A doc, AGENTS.md
+# and LICENSE count only their listed readers: the copiers' use of them is
+# not a test of them. A test file runs itself, and one with no row (added
+# since the recording) runs every time. A selection heavier than a quarter of
+# tests/weights.tsv (a file it lacks weighs the mean) is everything too: CI's
+# check job runs a selection alone, and a quarter is what each of its four
+# shards takes.
+traced() {
+  awk -F'\t' -v tests="$(compgen -G 'tests/*.bats' | paste -sd' ' || true) $(compgen -G 'tests/*.test.ts' | paste -sd' ' || true)" '
+    FILENAME == "tests/weights.tsv" { if ($0 !~ /^#/ && NF == 2) { weight[$1] = $2; total += $2; weighed++ } next }
+    FILENAME == "tests/readers.tsv" {
+      row[$1] = 1
+      if ($2 == "*") copier[$1] = 1
+      else { n = split($2, p, " "); for (i = 1; i <= n; i++) readers[p[i]] = readers[p[i]] " " $1 }
+      next
+    }
+    { changed[$0] = 1 }
+    function everything() { print "*"; exit }
+    END {
+      n = split(tests, t, " ")
+      for (i = 1; i <= n; i++) { exists[t[i]] = 1; if (!(t[i] in row)) pick[t[i]] = 1 }
+      pick["tests/suite.bats"] = 1
+      for (path in changed) {
+        if (path ~ /^(package(-lock)?\.json$|\.github\/)/) everything()
+        if (path ~ /^tests\/[^\/]+\.(bats|test\.ts)$/) { if (!(path in exists)) everything(); pick[path] = 1; continue }
+        doc = path ~ /^docs\/.*\.md$/ || path == "AGENTS.md" || path == "LICENSE"
+        if (!(path in readers) && !doc) everything()
+        k = split(readers[path], r, " "); for (i = 1; i <= k; i++) pick[r[i]] = 1
+        if (!doc) for (c in copier) pick[c] = 1
+      }
+      for (f in pick) if (!(f in exists)) delete pick[f]
+      for (f in pick) sum += (f in weight) ? weight[f] : weighed ? total / weighed : 0
+      if (sum * 4 > total) everything()
+      for (f in pick) print f | "LC_ALL=C sort"
+    }' tests/weights.tsv tests/readers.tsv -
 }
 
 # The items on stdin, with vitest as the files vp test runs (vite.config.ts's
@@ -126,6 +140,6 @@ fi
 if [[ -n "$base" ]]; then affected "$base"; else all_items; fi |
   case "$only" in
     shard) vitest_files | shard "$i" "$n" ;;
-    vitest) grep -x vitest || true ;;
+    vitest) grep -E '^(vitest|tests/[^/]+\.test\.ts)$' || true ;;
     *) cat ;;
   esac

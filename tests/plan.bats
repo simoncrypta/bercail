@@ -82,44 +82,110 @@ plan() {
   [[ "$status" -eq 2 ]] || fail "--shard with --vitest: $status $output"
 }
 
-@test "a docs change runs its readers and the smoke file; a doc no test reads runs only the smoke file" {
+# A recorded table for the tree, committed into base: a and b opened
+# lib/land.sh, b also the npm and CI files, b and d the docs, c copied the
+# whole tree, e is heavy, plan the weights, gone is a test file since removed,
+# and the others opened only their own files.
+traced() {
+  printf '%s\n' $'tests/a.bats\tlib/land.sh tests/a.bats' $'tests/b.bats\t.github/ci.yml docs/config.md lib/land.sh package-lock.json package.json' \
+    $'tests/c.bats\t*' $'tests/d.bats\tdocs/config.md' $'tests/desk.bats\ttests/desk.bats' \
+    $'tests/e.bats\tlib/heavy.sh' $'tests/layout_config.bats\ttests/layout_config.bats' \
+    $'tests/plan.bats\ttests/plan.sh tests/weights.tsv' $'tests/review_pr.bats\ttests/review_pr.bats' \
+    $'tests/gone.bats\tlib/land.sh' \
+    $'tests/spaces.bats\ttests/spaces.bats' $'tests/suite.bats\ttests/suite.bats' >"$tree/tests/readers.tsv"
+  local f
+  for f in a b c d desk layout_config plan review_pr spaces suite; do printf 'tests/%s.bats\t10\n' "$f"; done \
+    >"$tree/tests/weights.tsv"
+  printf 'tests/e.bats\t2000\n' >>"$tree/tests/weights.tsv"
+  printf 'x\n' >"$tree/lib/heavy.sh"
+  : >"$tree/tests/plan.bats"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm traced
+  git -C "$tree" branch -qf base
+}
+
+@test "a changed path runs the test files that opened it, the whole-tree copiers and the smoke file" {
+  traced
+  printf 'more\n' >>"$tree/lib/land.sh"
+  [[ "$(plan --affected base)" == $'tests/a.bats\ntests/b.bats\ntests/c.bats\ntests/suite.bats' ]] \
+    || fail "$(plan --affected base)"
+}
+
+@test "a doc runs only the test files that opened it, not the copiers, and one no test opened only the smoke file" {
+  traced
   printf 'more\n' >>"$tree/docs/config.md"
   printf 'more\n' >>"$tree/docs/guide.md"
-  [[ "$(plan --affected base)" == $'tests/layout_config.bats\ntests/suite.bats\nvitest' ]] \
-    || fail "docs: $(plan --affected base)"
+  [[ "$(plan --affected base)" == $'tests/b.bats\ntests/d.bats\ntests/suite.bats' ]] || fail "docs: $(plan --affected base)"
   git -C "$tree" checkout -q -- docs/config.md
   [[ "$(plan --affected base)" == tests/suite.bats ]] || fail "guide only: $(plan --affected base)"
 }
 
-@test "changed unit tests run themselves alongside the smoke test" {
+@test "changed test files run themselves, and one the table has no row for runs on every change" {
+  traced
   printf 'more\n' >>"$tree/tests/a.bats"
   touch "$tree/tests/new.bats" "$tree/tests/foo.test.ts"
-  [[ "$(plan --affected base)" == $'tests/a.bats\ntests/new.bats\ntests/suite.bats\nvitest' ]]
+  [[ "$(plan --affected base)" == $'tests/a.bats\ntests/foo.test.ts\ntests/new.bats\ntests/suite.bats' ]] \
+    || fail "$(plan --affected base)"
+  [[ "$(plan --affected base --vitest)" == tests/foo.test.ts ]] || fail "--vitest: $(plan --affected base --vitest)"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm new
+  git -C "$tree" branch -qf base
+  printf 'more\n' >>"$tree/docs/guide.md"
+  [[ "$(plan --affected base)" == $'tests/foo.test.ts\ntests/new.bats\ntests/suite.bats' ]] \
+    || fail "untraced: $(plan --affected base)"
 }
 
-@test "production changes include indirect readers, even when none of their tests changed" {
-  mkdir -p "$tree/skills/handoff/scripts"
-  touch "$tree/skills/handoff/scripts/handoff-spawn"
-  [[ "$(plan --affected base)" == $'tests/bstack.bats\ntests/handoff_beads.bats\ntests/handoff_spawn.bats\ntests/skills_deploy.bats\ntests/suite.bats\ntests/worktrunk_live.bats\nvitest' ]]
+@test "a change to the shard weights runs the tests that read them, and one to the readers table everything" {
+  traced
+  printf 'tests/desk.bats\t5\n' >>"$tree/tests/weights.tsv"
+  [[ "$(plan --affected base)" == $'tests/c.bats\ntests/plan.bats\ntests/suite.bats' ]] || fail "$(plan --affected base)"
+  git -C "$tree" checkout -q -- tests/weights.tsv
+  printf 'tests/x.bats\tx\n' >>"$tree/tests/readers.tsv"
+  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "table: $(plan --affected base)"
 }
 
-@test "an unmapped change, a shared fixture, or a removed test runs everything" {
+@test "a selection heavier than a quarter of the weights runs everything, a file they lack weighing their mean" {
+  traced
+  printf 'more\n' >>"$tree/lib/heavy.sh"
+  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "$(plan --affected base)"
+  git -C "$tree" checkout -q -- lib/heavy.sh
+  # a, b and c weigh the mean of suite's 10 and e's 30: 70 of 40.
+  printf '%s\n' $'tests/suite.bats\t10' $'tests/e.bats\t30' >"$tree/tests/weights.tsv"
+  git -C "$tree" commit -qam weights
+  git -C "$tree" branch -qf base
+  printf 'more\n' >>"$tree/lib/land.sh"
+  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "unweighed: $(plan --affected base)"
+}
+
+@test "a path no row lists, a removed test, the npm packages, CI's files or no table runs everything" {
   local path
-  # help.sh also supplies installation and upgrade summaries, not just help.
-  for path in lib/land.sh lib/help.sh tests/test_helper.bash; do
+  traced
+  # vp test runs no .test.ts file below tests/.
+  mkdir -p "$tree/tests/sub" "$tree/.github"
+  for path in lib/help.sh tests/test_helper.bash tests/sub/x.test.ts package.json package-lock.json .github/ci.yml; do
     printf 'more\n' >>"$tree/$path"
     [[ "$(plan --affected base)" == "$(plan)" ]] || fail "$path did not run everything"
     rm "$tree/$path"
     git -C "$tree" restore .
   done
   rm "$tree/tests/a.bats"
-  [[ "$(plan --affected base)" == "$(plan)" ]]
+  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "a removed test"
+  git -C "$tree" restore .
+  rm "$tree/tests/readers.tsv"
+  run --separate-stderr plan --affected base
+  [[ "$status" -eq 0 && "$output" == "$(plan)" && "$stderr" == *"no tests/readers.tsv"* ]] || fail "no table: $output $stderr"
+  git -C "$tree" restore .
+  rm "$tree/tests/weights.tsv"
+  run --separate-stderr plan --affected base
+  [[ "$status" -eq 0 && "$output" == "$(plan)" && "$stderr" == *"tests/weights.tsv"* ]] || fail "no weights: $output $stderr"
 }
 
 @test "a committed change counts, and so do both sides of a rename" {
+  traced
   git -C "$tree" mv lib/land.sh docs/land.md
   git -C "$tree" commit -qm moved
-  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "a rename out of lib: $(plan --affected base | paste -sd ' ')"
+  [[ "$(plan --affected base)" == $'tests/a.bats\ntests/b.bats\ntests/c.bats\ntests/suite.bats' ]] \
+    || fail "a rename out of lib: $(plan --affected base | paste -sd ' ')"
   git -C "$tree" reset -q --hard base
   printf 'more\n' >>"$tree/docs/guide.md"
   git -C "$tree" commit -qam guide

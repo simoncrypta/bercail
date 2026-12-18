@@ -4,3 +4,5 @@ tests/statechart/shep-inbox/sha256sums linguist-generated=true
 tests/statechart/shep-inbox/chart/** linguist-generated=true
 # git archive (packaging/build.sh, GitHub source archives) writes the commit into build-id.
 build-id export-subst
+# Written by tests/trace.sh: which files each test file read.
+tests/readers.tsv linguist-generated=true

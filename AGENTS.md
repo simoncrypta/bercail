@@ -34,6 +34,7 @@ bash tests/run.sh                         # the unit suite: bats, then vp test (
 bash tests/run.sh tests/land.bats         # one area
 bash tests/run.sh --affected origin/master   # what your change needs, as CI runs a branch (tests/plan.sh)
 bash tests/run.sh --once                  # the full suite, unless it already passed on this exact tree
+bash tests/trace.sh tests/x.bats          # record which files a test file reads (tests/readers.tsv), after adding or moving it
 node_modules/.bin/bats -f 'regex' tests/land.bats     # the tests whose names match
 bash tests/run.sh --live                  # the real-Pi live proofs, tagged live
 npm exec -- vp test -t 'regex'            # the TypeScript tests whose names match
