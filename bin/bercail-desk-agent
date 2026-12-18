@@ -46,6 +46,9 @@ BERCAIL="$(dirname "$SELF")/bercail"
 # bercail's own lib, beside this script in a clone or release, else the deployed copy.
 lib="$(dirname "$SELF")/../lib"
 [[ -f "$lib/common.sh" && -f "$lib/desk.sh" ]] || lib="$HOME/.local/share/bercail/lib"
+# Its physical path, as bin/bercail's find_lib_dir: the libs sourced later come
+# from the release this desk started on, even after an update.
+lib="$(cd -P "$lib" 2>/dev/null && pwd)" || lib="$HOME/.local/share/bercail/lib"
 
 prompt=""
 model=""

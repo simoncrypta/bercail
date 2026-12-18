@@ -86,3 +86,38 @@ it("a deploy onto a folder, or a link to one, fails and leaves the folder as it 
   expect(readdirSync(elsewhere)).toEqual([]);
   expect(readdirSync(bin).sort()).toEqual(["linked", "occupied"]);
 });
+
+// The installed lib/ folder (deploy_lib_folder): each case is a Bash function in
+// deploy_lib_cases.bash, which prints why when it fails.
+const LIB_FOLDER_CASES: [string, string][] = [
+  ["a bercail that starts, or loads a lib or the compiled bercail late, during an update gets one release", "case_1"],
+  [
+    "two updates that overlap run one after the other, and leave each folder and a held bercail on one release",
+    "case_2",
+  ],
+  [
+    "a deploy of lib/ moves an older install's folder aside, adds a folder only for a changed release, and drops a folder a day after it is replaced",
+    "case_3",
+  ],
+  ["a bercail on a release that had no compiled bercail does not run a later release's", "case_4"],
+  ["a deploy whose release is replaced while it copies, as another download does, publishes nothing", "case_5"],
+  ["a deploy that dies right after it points lib/ at its folder leaves the folder it replaced for a day", "case_6"],
+  [
+    "an update to a release from before lib/ was a link gives it a folder of its own, not the one a bercail is on",
+    "case_7",
+  ],
+  [
+    "an update stopped between the renames that make an older install's lib/ folder a link leaves a bercail that runs",
+    "case_8",
+  ],
+];
+
+for (const [name, fn] of LIB_FOLDER_CASES) {
+  it(name, () => {
+    const { run, dir } = isolate();
+    const result = run(["bash", "-c", 'set -e; source "$ROOT/tests/deploy_lib_cases.bash"; "$1"', "case", fn], {
+      env: { T: join(dir, "case") },
+    });
+    expect(result.status, result.output).toBe(0);
+  });
+}

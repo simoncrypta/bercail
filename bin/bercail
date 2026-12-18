@@ -24,21 +24,31 @@ bercail_mark_packaged() {
   fi
 }
 
+# The lib folder, as its physical path: the installed lib/ is a link that an
+# update points at a new folder (deploy_lib), and the folder it named stays as
+# it was. Resolved once, below, so every lib this process sources, late ones
+# included, comes from one release.
 find_lib_dir() {
   local bin dir="${BERCAIL_LIB:-}"
-  if [[ -n "$dir" && -d "$dir" ]]; then
-    printf '%s' "$dir"
+  if [[ -n "${_bercail_lib:-}" ]]; then
+    printf '%s' "$_bercail_lib"
     return 0
   fi
-  bin="$(bercail_bin_dir)"
-  if [[ -f "$bin/../lib/common.sh" ]]; then
-    printf '%s' "$(cd "$bin/../lib" && pwd)"
-    return 0
+  if [[ -z "$dir" || ! -d "$dir" ]]; then
+    bin="$(bercail_bin_dir)"
+    dir="$bin/../lib"
+    [[ -f "$dir/common.sh" ]] || dir="${HOME}/.local/share/bercail/lib"
+    # An update stopped between moving an older install's lib/ folder aside and
+    # linking the new one leaves none: the newest, so the next update can run.
+    if [[ ! -d "$dir" ]]; then
+      dir="$(ls -1dt "${HOME}"/.local/share/bercail/lib-??????/common.sh 2>/dev/null | head -n 1)"
+      dir="${dir%/common.sh}"
+    fi
+    [[ -n "$dir" && -d "$dir" ]] || return 1
   fi
-  dir="${HOME}/.local/share/bercail/lib"
-  [[ -d "$dir" ]] || return 1
-  printf '%s' "$dir"
+  cd -P "$dir" && pwd
 }
+_bercail_lib="$(find_lib_dir)" || _bercail_lib=""
 
 # macOS's /bin/bash is 3.2 and lib/ needs 4.4: run again under bercail's own
 # bash (lib/bash-runtime.sh), before bash reads the rest of this file.
@@ -199,7 +209,27 @@ update_from_tree() {
     check_client_clone "$src" || exit 1
   fi
   [[ -f "$src/bin/bercail" ]] || return 0
+  if [[ -L "$BERCAIL_SHARE_DIR/lib" ]] && ! grep -q '^deploy_lib_folder()' "$src/lib/config.sh" 2>/dev/null; then
+    lib_as_folder || exit 1
+  fi
   exec bash "$src/bin/bercail" update "$@"
+}
+
+# lib/ as a folder again, a copy of the one it names, before a release from
+# before lib/ was a link deploys: it copies its libs through lib/, into the
+# folder a running bercail may be on. A bercail that starts between the two
+# steps takes the newest folder (find_lib_dir).
+lib_as_folder() {
+  local lib="$BERCAIL_SHARE_DIR/lib" tmp pinned
+  info "this release keeps lib/ as a folder: copying $lib to one"
+  # The folder it named is replaced: a day from now, as deploy_lib_folder stamps it.
+  pinned="$(readlink "$lib")" || pinned=""
+  if [[ "$pinned" == lib-?????? ]]; then touch -c "$BERCAIL_SHARE_DIR/$pinned" || true; fi
+  if ! tmp="$(mktemp -d "$BERCAIL_SHARE_DIR/lib.XXXXXX")" || ! cp -R "$lib/." "$tmp/" || ! rm -f "$lib" || ! mv "$tmp" "$lib"; then
+    [[ -z "${tmp:-}" ]] || rm -rf "$tmp"
+    printf 'error: could not make %s a folder for this older release; nothing was updated. Run bercail update again\n' "$lib" >&2
+    return 1
+  fi
 }
 
 # CMD [WORDS...]: whether a --help or -h among the words asks about CMD. Words
@@ -217,7 +247,12 @@ asks_help() {
   return 1
 }
 
-# A usage error with no lib loaded (docs/cli.md#exit-codes).
+# Usage errors with no lib loaded (docs/cli.md#exit-codes).
+unknown_option() {
+  printf 'error: unknown option: %s\n' "$1" >&2
+  exit 2
+}
+
 unknown_command() {
   printf 'error: unknown command: %s; run bercail help\n' "$1" >&2
   exit 2
@@ -386,18 +421,19 @@ main() {
       cmd_cleanup "$@"
       ;;
     update)
-      update_from_tree "$@"
-      load_libs
-      while [[ $# -gt 0 ]]; do
-        case "$1" in
-          --force|-f)
-            # shellcheck disable=SC2034 # read by lib/config.sh and lib/shell-rc.sh
-            FORCE=1
-            shift
-            ;;
-          *) usage "error: unknown option: $1" ;;
+      # Its words before update_from_tree, so a bad one changes nothing
+      # (lib_as_folder). common.sh, which load_libs sources, sets FORCE=0.
+      local word force=0
+      for word in "$@"; do
+        case "$word" in
+          --force|-f) force=1 ;;
+          *) unknown_option "$word" ;;
         esac
       done
+      update_from_tree "$@"
+      load_libs
+      # shellcheck disable=SC2034 # read by lib/config.sh and lib/shell-rc.sh
+      FORCE="$force"
       cmd_update
       ;;
     reconfigure)

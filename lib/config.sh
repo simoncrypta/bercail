@@ -13,10 +13,13 @@ restart_update() {
   local lib rel
   # The libs v0.14.0's list leaves out, which the new ones load. Fetched with its
   # own deploy_install_file, so a restart whose download fails still runs.
+  # A lib/ that is a link names a folder no deploy changes, and it has them all.
   lib="$(dirname "${BASH_SOURCE[0]}")"
-  for rel in skills/handoff/scripts/toml.sh skills/handoff/scripts/pi-log.sh lib/shep-context.sh lib/describe.sh lib/desk-secret.sh lib/deps.json; do
-    deploy_install_file "$rel" "$lib/${rel##*/}" || warn "could not fetch $rel; run bercail update again"
-  done
+  if [[ ! -L "$lib" ]]; then
+    for rel in skills/handoff/scripts/toml.sh skills/handoff/scripts/pi-log.sh lib/shep-context.sh lib/describe.sh lib/desk-secret.sh lib/deps.json; do
+      deploy_install_file "$rel" "$lib/${rel##*/}" || warn "could not fetch $rel; run bercail update again"
+    done
+  fi
   [[ "${FORCE:-0}" -ne 1 ]] || args+=(--force)
   # The release v0.14.0 already resolved, so both halves read the same one.
   if [[ -z "${BERCAIL_REF:-}" && "${GITHUB_RAW_BASE:-}" == https://raw.githubusercontent.com/simoncrypta/bercail/?* ]]; then
@@ -464,13 +467,132 @@ deploy_bercail_config() {
 }
 
 deploy_lib() {
-  deploy_tree "$(install_src_dir)/lib" "${BERCAIL_SHARE_DIR}/lib"
-  # Installed lib/ has no adjacent skills tree.
-  deploy_install_file "skills/handoff/scripts/git-backend.sh" "${BERCAIL_SHARE_DIR}/lib/git-backend.sh"
-  deploy_install_file "skills/handoff/scripts/pi-log.sh" "${BERCAIL_SHARE_DIR}/lib/pi-log.sh"
-  deploy_install_file "skills/handoff/scripts/toml.sh" "${BERCAIL_SHARE_DIR}/lib/toml.sh"
+  local rc=0 id
+  [[ "$DRY_RUN" -eq 1 ]] || _lib_lock || return 1
+  id="$(tree_build_id "$(install_src_dir)")"
   deploy_build_id
   deploy_compiled
+  deploy_lib_folder "$id" || rc=$?
+  exec 9>&-
+  return "$rc"
+}
+
+# "1" unless lib/ is a folder an older install made (deploy_configs).
+_lib_before_cli() {
+  [[ -d "$BERCAIL_SHARE_DIR/lib" && ! -L "$BERCAIL_SHARE_DIR/lib" ]] || printf 1
+}
+
+# One deploy of lib/ at a time: another's could put its compiled bercail beside
+# these libs, or remove a folder this one has just replaced. flock(2) on
+# lib.lock through fd 9, so the lock goes when the deploy ends, however it ends:
+# flock(1), or perl's flock where there is none (macOS). With neither, no lock.
+_lib_lock() {
+  command -v flock >/dev/null 2>&1 || command -v perl >/dev/null 2>&1 || return 0
+  mkdir -p "$BERCAIL_SHARE_DIR" && exec 9>>"$BERCAIL_SHARE_DIR/lib.lock" || return 1
+  _lib_flock -n && return 0
+  info "waiting for another bercail update to finish $BERCAIL_SHARE_DIR/lib"
+  _lib_flock || { exec 9>&-; return 1; }
+}
+
+# The lock on fd 9; -n fails at once when another holds it.
+_lib_flock() {
+  if command -v flock >/dev/null 2>&1; then
+    flock "$@" -x 9
+  else
+    # shellcheck disable=SC2016 # perl's own variables
+    perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; exit(flock($f, LOCK_EX | ($ARGV[0] ? LOCK_NB : 0)) ? 0 : 1)' "${1:+1}"
+  fi
+}
+
+# The installed lib/ is a link to a lib-XXXXXX folder beside it that no deploy
+# changes: the libs, the tree's build-id, and hard links to the compiled bercail
+# this deploy put in libexec/ (deploy_lib holds the lock, and a deploy renames
+# over those files, never writes them in place). Its libexec/ is there even when
+# empty, so a bercail on it never runs a later deploy's. A changed release goes
+# into a new folder, and one rename points the link at it.
+# A bercail resolves the link once as it starts (find_lib_dir in bin/bercail),
+# so one that starts, or loads a lib or runs the compiled bercail late, during
+# an update gets one release. ID: the tree's build-id when the deploy began; a
+# tree that is another release by the time its libs are copied (another update
+# or install downloaded over it) publishes nothing.
+deploy_lib_folder() {
+  local id="$1" share="$BERCAIL_SHARE_DIR" dest="$BERCAIL_SHARE_DIR/lib" src new old="" cur aside="" rel
+  src="$(install_src_dir)"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    info "[dry-run] would deploy $src/lib to $dest"
+    return 0
+  fi
+  ensure_dir "$share"
+  new="$(mktemp -d "$share/lib-XXXXXX")" || return 1
+  # The three links into the skills tree go in as files: there is no skills
+  # tree beside the installed lib/.
+  if ! (cp -R "$src/lib/." "$new/" && find "$new" -type l -delete \
+    && for rel in git-backend.sh pi-log.sh toml.sh; do cp "$src/skills/handoff/scripts/$rel" "$new/$rel" || exit 1; done \
+    && find "$new" -name '*.sh' -exec chmod +x {} + \
+    && tree_build_id "$src" >"$new/build-id" && mkdir -p "$new/libexec" && _lib_link_in "$share/libexec" "$new/libexec"); then
+    rm -rf "$new"
+    warn "could not copy $src/lib into $new; the installed lib/ is as it was"
+    return 1
+  fi
+  if [[ "$(cat "$new/build-id")" != "$id" ]]; then
+    rm -rf "$new"
+    warn "$src changed while this update copied it (another update or install ran); the installed lib/ is as it was: run bercail update again"
+    return 1
+  fi
+  if [[ -L "$dest" ]] && diff -r "$dest/" "$new" >/dev/null 2>&1; then
+    rm -rf "$new"
+    info "unchanged: $dest"
+    return 0
+  fi
+  info "install: $dest -> ${new##*/}"
+  if [[ -L "$dest" ]]; then
+    old="$(readlink "$dest")" || old=""
+    # The folder lib/ names now stays a day from here: stamped before the
+    # rename, so a deploy that dies just after it has stamped it already.
+    if [[ "$old" == lib-?????? && -d "$share/$old" ]] && ! touch -c "$share/$old"; then
+      rm -rf "$new"
+      warn "could not stamp $share/$old as replaced; the installed lib/ is as it was"
+      return 1
+    fi
+  elif [[ -d "$dest" ]]; then
+    # A folder from before this layout moves aside, into a lib-* folder: a
+    # bercail that starts between this rename and the next finds no lib/, and
+    # takes the newest folder (find_lib_dir).
+    if ! aside="$(mktemp -d "$share/lib-XXXXXX")" || ! mv "$dest" "$aside/"; then
+      [[ -z "$aside" ]] || rmdir "$aside"
+      rm -rf "$new"
+      warn "could not move the folder $dest aside; the installed lib/ is as it was"
+      return 1
+    fi
+  fi
+  # mv -T is GNU's, -h BSD's: either renames the link over the link, never into
+  # the folder it names.
+  if ! { ln -s "${new##*/}" "$new.link" && { mv -Tf "$new.link" "$dest" 2>/dev/null || mv -hf "$new.link" "$dest"; }; }; then
+    rm -rf "$new" "$new.link"
+    if [[ -n "$aside" ]] && ! { mv "$aside/lib" "$dest" && rmdir "$aside"; }; then
+      warn "could not point $dest at its new folder, nor put the old one back: move $aside/lib to $dest"
+      return 1
+    fi
+    warn "could not point $dest at its new folder; the installed lib/ is as it was"
+    return 1
+  fi
+  # Any other folder of ours untouched for a day goes, but the one lib/ names.
+  cur="$(readlink "$dest")" || return 0
+  find "$share" -mindepth 1 -maxdepth 1 \( -name 'lib-??????' -o -name 'lib-??????.link' \) ! -name "$cur" \
+    -mmin +1440 -exec rm -rf {} +
+}
+
+# FROM's files as hard links in the folder TO, or copies where a link cannot be
+# made. Nothing at FROM, nothing in TO.
+_lib_link_in() {
+  local from="$1" to="$2" rel files
+  [[ -d "$from" ]] || return 0
+  files="$(cd "$from" && find . -type f)" || return 1
+  while IFS= read -r rel; do
+    [[ -n "$rel" ]] || continue
+    rel="${rel#./}"
+    mkdir -p "$(dirname "$to/$rel")" && { ln "$from/$rel" "$to/$rel" 2>/dev/null || cp -p "$from/$rel" "$to/$rel"; } || return 1
+  done <<<"$files"
 }
 
 # The commit the tree just copied is, beside the installed lib/ that
@@ -524,9 +646,10 @@ deploy_compiled() {
   # and a bundle of older code is worse than none.
   prune_for_deploy "$dest" bercail.mjs
   # vp can leave missing dependencies as external imports and still exit 0.
+  # Without fd 9: a process either leaves running must not hold deploy_lib's lock.
   if log="$(cd "$src" && node_modules/.bin/vp pack src/main.ts --no-config -f esm --platform node \
-    --target "node${node#v}" -d "$out" 2>&1)" &&
-    log="$(node "$out/main.mjs" --version 2>&1)"; then
+    --target "node${node#v}" -d "$out" 2>&1 9>&-)" &&
+    log="$(node "$out/main.mjs" --version 2>&1 9>&-)"; then
     copy_file "$out/main.mjs" "$dest/bercail.mjs"
   else
     run rm -rf "$dest"
@@ -838,7 +961,6 @@ deploy_finalize_permissions() {
     "$BERCAIL_SHELL_DIR/bercail.sh" \
     "$BERCAIL_SHELL_DIR/bercail.zsh" \
     "$BERCAIL_SHELL_DIR/bercail.inc.sh" 2>/dev/null || true
-  find "${BERCAIL_SHARE_DIR}/lib" -name '*.sh' -exec chmod +x {} + 2>/dev/null || true
 }
 
 # A name hc machine ls shows, and nothing that would break the TOML string or the
@@ -898,7 +1020,7 @@ set_herdr_backend() {
 # Shep, tuicr or Omarchy parts: they run on the backend. $1: the backend to set,
 # or empty to keep the one config.toml names.
 deploy_client() {
-  local backend="${1:-}"
+  local backend="${1:-}" lib_first
   # shellcheck source=lib/toml.sh
   source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
   describe_install_source
@@ -909,14 +1031,16 @@ deploy_client() {
     [[ -n "$backend" ]] || warn "no [herdr] backend in $BERCAIL_USER_CONFIG: the mods run bercail on this computer, which has none. Set it with: bercail install --client <machine>"
   fi
   ensure_dir "$BERCAIL_SHARE_DIR"
+  # lib/ and the CLI in deploy_configs' order, for its reasons.
+  lib_first="$(_lib_before_cli)"
+  if [[ -n "$lib_first" ]]; then deploy_lib; fi
   if [[ "${BERCAIL_PACKAGED:-0}" == 1 ]]; then
     info "keeping bercail from mise/packslip on PATH; not copying $LOCAL_BIN/bercail"
   else
     deploy_install_file bin/bercail "$LOCAL_BIN/bercail"
     run chmod +x "$LOCAL_BIN/bercail"
   fi
-  deploy_lib
-  find "${BERCAIL_SHARE_DIR}/lib" -name '*.sh' -exec chmod +x {} + 2>/dev/null || true
+  if [[ -z "$lib_first" ]]; then deploy_lib; fi
   deploy_herdr_app
   record_install_source
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -935,7 +1059,7 @@ deploy_configs() {
     "bin/bercail|${LOCAL_BIN}/bercail"
     "bin/bercail-desk-agent|${LOCAL_BIN}/bercail-desk-agent"
   )
-  local entry rel dest running
+  local entry rel dest running lib_first
 
   describe_install_source
   prompt_user_config
@@ -948,6 +1072,12 @@ deploy_configs() {
   ensure_dir "$BERCAIL_SHARE_DIR"
 
   running="$(_running_install_sum)"
+  # lib/ before the CLI that resolves it once as it starts (find_lib_dir), so
+  # that CLI never meets the folder an older install made; but on the update
+  # that turns that folder into a link, the CLI first: its two renames leave a
+  # moment with no lib/, which only this CLI gets past (it takes the newest).
+  lib_first="$(_lib_before_cli)"
+  if [[ -n "$lib_first" ]]; then deploy_lib; fi
   for entry in "${files[@]}"; do
     rel="${entry%%|*}"
     dest="${entry#*|}"
@@ -963,8 +1093,8 @@ deploy_configs() {
     fi
   done
 
+  if [[ -z "$lib_first" ]]; then deploy_lib; fi
   deploy_bercail_config
-  deploy_lib
   # This update replaced the CLI that is running it: the new lib/config.sh
   # takes over as it loads (restart_update, at its top).
   if [[ "$(_running_install_sum)" != "$running" ]]; then

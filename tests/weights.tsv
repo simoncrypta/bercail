@@ -22,7 +22,7 @@ tests/config_get.test.ts	3.709
 tests/config_set.test.ts	0.745
 tests/config.test.ts	0.029
 tests/deploy_compiled.bats	4.756
-tests/deploy_copy.test.ts	0.296
+tests/deploy_copy.test.ts	7.665
 tests/deps.bats	4.482
 tests/deps_track.bats	23.177
 tests/describe.bats	73.437

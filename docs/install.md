@@ -52,7 +52,17 @@ Bercail runs on the Herdr app. When it is missing, the installer runs [herdr.dev
 
 It also installs what bercail needs, and does a little extra on Omarchy, Linux, and macOS. See [development](development.md#dependencies) for the list and [platforms](development.md#platforms) for the details. Every file it writes is listed in [config](config.md#files-bercail-manages).
 
-The installer and `bercail update` replace a changed copy of the CLI, its libraries and its Pi modules by writing the new file beside it and renaming it over, so a `bercail` command or Pi that already opened it finishes reading the old file. Where a deploy keeps a symlink you put in place of a file, it writes through it, so the target (your dotfiles, say) is rewritten in place; bstack's and Shep's Pi folders replace such links with files.
+The installer and `bercail update` replace a changed copy of the CLI and its Pi modules by writing the new file beside it and renaming it over, so a `bercail` command or Pi that already opened it finishes reading the old file. Where a deploy keeps a symlink you put in place of a file, it writes through it, so the target (your dotfiles, say) is rewritten in place; bstack's and Shep's Pi folders replace such links with files.
+
+The libraries go in whole. `~/.local/share/bercail/lib` is a link to a `lib-XXXXXX` folder beside it that no deploy changes, holding the libs, the release's `build-id` and its compiled bercail (an empty `libexec/` when it has none). When the release changed, the deploy fills a new folder and points the link at it in one rename. A `bercail` resolves the link once as it starts, so one that starts, loads a lib late, or runs the compiled bercail late during an update gets one release. Two updates fill and publish their folders one at a time: a lock on `lib.lock` beside the folders, which goes when its update ends however it ends; the second says it is waiting. One whose source's build-id changed while it copied (another update or install downloaded over it) publishes nothing and says to run it again. The folder an update replaced is stamped as it is replaced and stays a day; after that, a later deploy removes it.
+
+What this does not cover:
+
+- A `bercail` that runs on more than a day past an update can find a lib it loads late gone.
+- `~/.local/bin/bercail` itself is a separate file, replaced in the same update just after the libraries (before them on the first update onto this layout). The files an update deploys after the libraries (skills, Pi modules) are not part of the folder.
+- The first update onto this layout, the one that turns the older `lib` folder into the link, cannot pin a `bercail` started before it is done. If it stops between its two renames and leaves no `lib`, `bercail` takes the newest folder until the next update links one.
+- `bercail update` to a release from before this layout first makes `lib` a folder again, a copy, since that release deploys through it; that release's piped `install.sh` writes into the folder `lib` names.
+- The source is not locked: two updates or installs at once, or a clone edited while it deploys, can still give a folder two releases' files when the build-id does not tell them apart (it reads `dirty` or `unknown`, or the release changes and changes back).
 
 ## From herdr.dev
 

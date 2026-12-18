@@ -63,20 +63,23 @@ refuse_shared_runtime
 
 # A command ported to TypeScript (src/): a host release's compiled bercail in
 # libexec/, else the bundle a deploy from a clone writes there, else in a clone
-# its source. BERCAIL_ROOT tells it which tree it runs for. exec_compiled runs
-# it in this process's place.
+# its source. An installed lib/ folder holds its own release's libexec/
+# (deploy_lib_folder). BERCAIL_ROOT tells it which tree it runs for.
+# exec_compiled runs it in this process's place.
 run_compiled() { _compiled "" "$@"; }
 exec_compiled() { _compiled exec "$@"; }
 
 # _compiled HOW CMD...: HOW is exec, or empty to run it as a child.
 _compiled() {
-  local how="$1" root
+  local how="$1" root bin
   shift
-  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  if [[ -x "$root/libexec/bercail" ]]; then
-    BERCAIL_ROOT="$root" ${how:+"$how"} "$root/libexec/bercail" "$@"
-  elif [[ -f "$root/libexec/bercail.mjs" ]]; then
-    BERCAIL_ROOT="$root" ${how:+"$how"} node "$root/libexec/bercail.mjs" "$@"
+  bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  root="$(cd "$bin/.." && pwd)"
+  if [[ -d "$bin/libexec" ]]; then bin+=/libexec; else bin="$root/libexec"; fi
+  if [[ -x "$bin/bercail" ]]; then
+    BERCAIL_ROOT="$root" ${how:+"$how"} "$bin/bercail" "$@"
+  elif [[ -f "$bin/bercail.mjs" ]]; then
+    BERCAIL_ROOT="$root" ${how:+"$how"} node "$bin/bercail.mjs" "$@"
   elif [[ -f "$root/src/main.ts" && -d "$root/node_modules/effect" ]]; then
     BERCAIL_ROOT="$root" ${how:+"$how"} node "$root/src/main.ts" "$@"
   else
@@ -234,10 +237,14 @@ tree_build_id() {
   printf '%s\n' "$id"
 }
 
-# The commit of the bercail running this, from the tree its lib/ sits in: never
-# the recorded source or the working directory.
+# The commit of the bercail running this: an installed lib/ folder's own
+# build-id (deploy_lib_folder), else the tree's its lib/ sits in. Never the
+# recorded source or the working directory.
 bercail_build_id() {
-  tree_build_id "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  local lib
+  lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  [[ -f "$lib/build-id" ]] || lib="$lib/.."
+  tree_build_id "$lib"
 }
 
 is_client_install() {
