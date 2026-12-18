@@ -1,0 +1,151 @@
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { expect, it, type TestContext } from "vite-plus/test";
+import { handoff } from "./handoff.ts";
+
+const session = "11111111-2222-4333-8444-555555555555";
+const safety = "content was flagged for possible cybersecurity risk";
+const read = (path: string) => readFileSync(path, "utf8");
+
+function headless(ctx: TestContext) {
+  const shell = handoff(ctx);
+  const { dir, home, script } = shell;
+  const state = join(dir, ".bercail");
+  const file = join(state, "handoff-result.json");
+  const calls = join(home, "provider-calls");
+  const result = () => JSON.parse(read(file));
+  function blocked(resume = "", dry = "0") {
+    const run = script('handoff_run_headless bstack "$PWD" example-237 "$1" "$2"', resume, dry);
+    expect(run.status, run.output).toBe(1);
+    expect(existsSync(calls)).toBe(false);
+    return run.output;
+  }
+  return { ...shell, state, file, result, blocked };
+}
+
+it("a partial Pi profile blocks before execution and tells the person to update", (ctx) => {
+  const { script, helper } = handoff(ctx);
+  unlinkSync(helper);
+  const result = script('handoff_pi_prepare || { echo "$HANDOFF_PI_BLOCK"; exit 1; }');
+  expect(result).toEqual({ status: 1, output: "Pi provider-error helper is missing. Run bercail update.\n" });
+});
+
+it("an unavailable TypeScript runtime blocks before making any provider request", (ctx) => {
+  const { stub, blocked, result } = headless(ctx);
+  stub("node", "exit 1");
+  blocked();
+  expect(result()).toMatchObject({
+    status: "blocked",
+    summary: expect.stringContaining("Node.js with built-in TypeScript support"),
+  });
+});
+
+function ready(summary: string, evidence: string) {
+  return {
+    status: "ready",
+    summary,
+    candidate: "old-tree",
+    verification: [{ kind: "test", command: "offline test", exit_code: 0, evidence, candidate: "old-tree" }],
+  };
+}
+
+function prior(ctx: TestContext, review = false) {
+  const shell = headless(ctx);
+  const { state, file } = shell;
+  mkdirSync(state);
+  const log = "earlier candidate log\n";
+  const data = review
+    ? ready("old candidate review", "proof.txt")
+    : {
+        ...ready("earlier candidate evidence", "start.log"),
+        provider_error: { evidence: { source: "start.log", event_index: 1 } },
+      };
+  const original = `${JSON.stringify(data)}\n`;
+  writeFileSync(file, original);
+  writeFileSync(join(state, "start.log"), log);
+  function preserved(path: string) {
+    expect(path).toBeTypeOf("string");
+    const snapshot = read(path);
+    expect(snapshot).toBe(original);
+    const source = review ? "start.log" : JSON.parse(snapshot).provider_error.evidence.source;
+    expect(read(join(dirname(path), source))).toBe(log);
+  }
+  return { ...shell, preserved };
+}
+
+function preflight(ctx: TestContext, missing: "helper" | "runtime") {
+  const { helper, stub, blocked, result, preserved } = prior(ctx);
+  if (missing === "helper") unlinkSync(helper);
+  else stub("node", "exit 1");
+  blocked(session);
+  const data = result();
+  expect(data.status).toBe("blocked");
+  expect(data).not.toHaveProperty("verification");
+  preserved(data.prior_result);
+}
+
+it("a resumed missing-helper preflight preserves the prior result and its adjacent log", (ctx) => {
+  preflight(ctx, "helper");
+});
+
+it("a resumed incompatible-runtime preflight preserves the prior result and its adjacent log", (ctx) => {
+  preflight(ctx, "runtime");
+});
+
+it("a blocked preflight dry-run leaves the prior result and log untouched without history writes", (ctx) => {
+  const { stub, blocked, file, state, preserved } = prior(ctx);
+  stub("node", "exit 1");
+  expect(blocked(session, "1")).toContain("Node.js with built-in TypeScript support");
+  preserved(file);
+  expect(existsSync(join(state, "handoff-history"))).toBe(false);
+});
+
+it("safety takes precedence over plan limits in final assistant selection", (ctx) => {
+  const { dir, script } = handoff(ctx);
+  writeFileSync(
+    join(dir, "pi.log"),
+    `{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"${safety}; You have hit your ChatGPT usage limit; 429"}}\n`,
+  );
+  expect(script("handoff_pi_usage_limit_reason pi.log")).toEqual({ status: 0, output: "" });
+});
+
+const incomplete = { status: "blocked", reason: "provider_safety_block", completion: "incomplete" };
+
+it("headless safety leaves a prewritten ready review incomplete and preserves candidate evidence", (ctx) => {
+  const { dir, env, stub, blocked, result, file } = headless(ctx);
+  const evidence = join(dir, "proof-old-tree.txt");
+  writeFileSync(evidence, "completed evidence for old-tree\n");
+  // A native retry succeeds after the block. It must not count as approval.
+  stub(
+    "pi",
+    `echo '${JSON.stringify(ready("earlier review approved", "proof-old-tree.txt"))}' >"$BERCAIL_RESULT_PATH"
+    echo '{"type":"message_end","message":{"role":"assistant","provider":"offline","model":"test","stopReason":"error","errorMessage":"${safety}; 429; Authorization: Bearer secret-canary-237"}}'
+    echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"approved"}]}}'`,
+  );
+  Object.assign(env, { BERCAIL_ROLE: "judge", BERCAIL_PHASE: "final-review", BERCAIL_CANDIDATE: "new-tree" });
+  const output = blocked();
+  const data = result();
+  expect(data).toMatchObject({
+    ...incomplete,
+    provider_error: { reason: incomplete.reason, phase: "final-review", candidate: "new-tree" },
+    candidate: "old-tree",
+    verification: [{ candidate: "old-tree", exit_code: 0 }],
+  });
+  expect(data.summary).toContain("incomplete");
+  expect(data.summary).not.toContain("approved");
+  expect(read(evidence)).toBe("completed evidence for old-tree\n");
+  expect(read(file) + output).not.toMatch(/secret-canary-237|Do this part yourself/);
+});
+
+it("resumed safety with no new result keeps earlier candidate evidence as a non-authoritative snapshot", (ctx) => {
+  const { stub, blocked, preserved, result } = prior(ctx, true);
+  stub(
+    "pi",
+    `echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"${safety}"}}'`,
+  );
+  blocked(session);
+  const data = result();
+  expect(data).toMatchObject(incomplete);
+  expect(data).not.toHaveProperty("verification");
+  preserved(data.prior_result);
+});

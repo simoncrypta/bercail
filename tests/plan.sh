@@ -33,7 +33,7 @@ readers() {
       printf '%s\n' "$1" ;;
     tests/*.test.ts) [[ -f "$1" ]] || return 1; printf '%s\n' vitest ;;
     skills/handoff/scripts/handoff-spawn)
-      printf '%s\n' tests/{bstack,handoff_beads,handoff_spawn,skills_deploy,usage_limit_reason,worktrunk_live}.bats ;;
+      printf '%s\n' tests/{bstack,handoff_beads,handoff_spawn,skills_deploy,worktrunk_live}.bats vitest ;;
     skills/handoff/SKILL.md) printf '%s\n' tests/{doctor_stale,skills_deploy}.bats ;;
     lib/routine/cleanup.sh | lib/routine/deps.sh | lib/routine/mistakes.sh | lib/routine/rules.sh)
       local name="${1##*/}"

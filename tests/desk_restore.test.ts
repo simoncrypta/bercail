@@ -3,7 +3,7 @@
 // each, and why each other one stays a shell; --dry-run lists the same. In
 // process with a private HOME and stand-ins first on PATH: hc lists and gets
 // terms/NAME.json and logs what it is sent, journalctl names the shutdown, ps
-// lists ps-args. tests/desk_restore.bats keeps a smoke through bin/bercail.
+// lists ps-args. compiled.bats checks that bin/bercail forwards to it.
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,

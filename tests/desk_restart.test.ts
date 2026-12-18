@@ -6,7 +6,7 @@
 // `get` prints the desk; once it is gone, the shell hc gives a kept terminal.
 // `send` logs what was typed and plays the new Pi: it runs in that shell's
 // process, and its desk extension writes the record for the same session.
-// tests/desk_restart.bats keeps a smoke through bin/bercail.
+// The /validate case goes through bin/bercail. The desk mod's launcher is in desk_install.test.ts.
 import { spawn, spawnSync } from "node:child_process";
 import {
   accessSync,
@@ -35,11 +35,11 @@ import { bercail } from "../src/cli.ts";
 import { die } from "../src/commands/config.ts";
 import { atShell, jqRead, piPick, resumeCommand } from "../src/desk/resume.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { isolate, ROOT } from "./shell.ts";
 
 // The stand-ins are sh and bash scripts, the desk's Pi is read from /proc, and the lock is flock's.
 const linuxOnly = it.effect.skipIf(process.platform !== "linux");
 
-const ROOT = join(import.meta.dirname, "..");
 // The oldest Pi bercail takes.
 const MIN = deps.find((dep) => dep.name === "pi")?.min ?? "";
 
@@ -201,6 +201,70 @@ afterEach(() => {
   vi.unstubAllEnvs();
   rmSync(dir, { recursive: true, force: true });
 });
+
+it.skipIf(process.platform !== "linux")(
+  "evidence /validate left in the old Pi's scratch fails describe check after a restart, saying why and what to do",
+  (ctx) => {
+    const { run, env, need, needCompiled } = isolate();
+    need(ctx, "git", "jq");
+    needCompiled(ctx);
+    // Use this file's desk and hc, but keep scratch and the sweep's temp root private.
+    Object.assign(env, {
+      HOME: join(dir, "home"),
+      XDG_STATE_HOME: join(dir, "state"),
+      HC_BIN: join(bin(), "hc"),
+      HC_LOG: join(dir, "hc.log"),
+      BERCAIL_PROC_DIR: join(dir, "proc"),
+      BERCAIL_DESK_RESTART_WAIT: "2",
+      BERCAIL_DESK_RESTART_HC_WAIT: "1",
+    });
+    const cli = join(ROOT, "bin/bercail");
+    const checked = (...argv: string[]) => {
+      const result = run(argv, { cwd: work });
+      expect(result.status, result.output).toBe(0);
+      return result.output.trimEnd();
+    };
+    checked(
+      "bash",
+      "-ec",
+      `git init -q
+    echo base >file.txt
+    git add file.txt
+    git -c user.name=test -c user.email=test@example.com commit -qm base
+    echo new >>file.txt
+    git add file.txt`,
+    );
+    const tree = checked("git", "write-tree");
+    const scratch = checked(cli, "scratch", "dir", String(deskPid));
+    writeFileSync(join(scratch, "tests.log"), "ok\n");
+    mkdirSync(join(work, ".bercail"));
+    writeFileSync(
+      join(work, ".bercail/validate.json"),
+      JSON.stringify({
+        tree,
+        checks: [
+          { kind: "test", command: "bash tests/run.sh", exit_code: 0, evidence: `${scratch}/tests.log: 3 passed` },
+        ],
+      }),
+    );
+    writeFileSync(
+      join(work, ".bercail/description.md"),
+      "---\ntitle: file: add a line\n---\nAdds a line.\n\nValidation: bash tests/run.sh passed.\n",
+    );
+    checked(cli, "describe", "stamp");
+    checked(cli, "describe", "check");
+    checked(cli, "desk", "restart", "t9");
+    checked(cli, "scratch", "sweep");
+    expect(existsSync(scratch)).toBe(false);
+    const result = run([cli, "describe", "check"], { cwd: work });
+    expect(result.status).toBe(1);
+    expect(result.output).toContain(
+      `fail: the evidence file ${scratch}/tests.log of \`bash tests/run.sh\` does not exist: its per-process scratch folder is gone.`,
+    );
+    expect(result.output).toContain("including on desk restart. Rerun /validate with logs under .bercail/verify/");
+    expect(checked("git", "write-tree")).toBe(tree);
+  },
+);
 
 // The clock: a pending 0.2 s poll (or less) wakes at once; a longer sleep, an
 // hc call's time limit, only once it has waited a second for real.

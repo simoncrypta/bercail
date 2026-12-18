@@ -111,6 +111,8 @@ export function isolate() {
 
   function unavailable(ctx: TestContext, reason: string) {
     if (process.env.CI) throw new Error(`${reason}; CI must provide it (.github/workflows/ci.yml)`);
+    // Vitest can report a skip even if onTestFinished throws.
+    finish();
     ctx.skip(reason);
   }
   function need(ctx: TestContext, ...tools: string[]) {

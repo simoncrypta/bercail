@@ -14,6 +14,22 @@ setup() {
   [[ ${#missing[@]} -eq 0 ]] || fail "no isolate in setup: ${missing[*]}"
 }
 
+@test "a test file that loads test_helper from elsewhere has tool_path" {
+  local dir="$BATS_TEST_TMPDIR/nested" out
+  mkdir -p "$dir"
+  cat >"$dir/nested.bats" <<FIXTURE
+setup() {
+  load "$ROOT/tests/test_helper"
+  isolate
+}
+@test "nested" {
+  tool_path "\$BATS_TEST_TMPDIR/tools" sh
+  [[ -x "\$BATS_TEST_TMPDIR/tools/sh" ]]
+}
+FIXTURE
+  out="$("$ROOT/node_modules/.bin/bats" "$dir/nested.bats" 2>&1)" || fail "$out"
+}
+
 @test "a test cannot see the desk it was started from" {
   [[ "$HOME" == "$BATS_TEST_TMPDIR/home" ]] || fail "HOME is $HOME"
   [[ "$XDG_STATE_HOME" == "$HOME/.local/state" ]] || fail "XDG_STATE_HOME is $XDG_STATE_HOME"
