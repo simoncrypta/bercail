@@ -2732,7 +2732,7 @@ test("a trail link defaults only with the entire the guard reads with, and its r
   expect(await guardDefault(link("--branch", "b"), read)).toMatchObject({ defaults: false });
 });
 
-test("where its repo's trusted policy lists it in shep_may_run and reads private, Shep's link, merge and cleanup run with no card", async () => {
+test("where its repo's trusted policy lists it in shep_may_run, Shep's link and merge run with no card while it reads private, and its cleanup always", async () => {
   const url = "entire://aws-us-east-2.entire.io/et/acme/app";
   publishBranches();
   git("remote", "set-url", "origin", url);
@@ -2834,6 +2834,11 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
     world();
     expect(await shep.bash(commands[0]), JSON.stringify(mayRun)).toMatchObject(missed(why));
   }
+  // A cleanup is local and publishes nothing, so it runs in a public repo too (bercail-n664q).
+  mayRun = ["cleanup"];
+  world();
+  expect(await shep.bash(commands[3])).toBeUndefined();
+  expect(shep.ran.command).toBe(runs[3]);
   mayRun = ["cleanup", "trail link", "trail merge"];
   isPrivate = true;
   world();
@@ -2889,10 +2894,11 @@ test("where its repo's trusted policy lists it in shep_may_run and reads private
   git("config", `url.${origin}.insteadOf`, url);
   publishBranches();
   expect(await shep.bash(`cd ${repo} && entire trail merge 41`)).toMatchObject({ block: true });
-  // A cleanup needs its repo private on its forge: an origin on this machine is not read so.
+  // And with an origin on this machine, which the guard reads as neither private nor public.
   git("remote", "set-url", "origin", origin);
-  expect(await shep.bash(`bercail cleanup ${worktree}`)).toMatchObject(missed("the guard cannot tell whether"));
-  expect(shep.exec.mock.calls.filter(([cmd]) => cmd === "hc")).toHaveLength(15);
+  expect(await shep.bash(`bercail cleanup ${worktree}`)).toBeUndefined();
+  expect(shep.ran.command).toBe(runs[3]);
+  expect(shep.exec.mock.calls.filter(([cmd]) => cmd === "hc")).toHaveLength(14);
 });
 
 // bercail-c2ij: Shep's links in Lesentiel went to cards with no word of why. The issue's
@@ -3063,8 +3069,8 @@ test("a cleanup's miss reason names no credential from its origin or a read's er
   const { bin, shep, world } = lesentiel(() => ({ policy: { shep_may_run: ["cleanup"] }, entire: true }));
   world(repo, worktree);
   git("remote", "set-url", "origin", `https://x-token:${secret}@example.invalid/acme/app.git`);
-  const first = await shep.bash(`bercail cleanup ${worktree}`);
-  expect(first).toMatchObject(handedOff("the guard cannot tell whether this origin is private"));
+  // A listed cleanup reads no origin, so it runs: the misses below are the guard's reads failing.
+  expect(await shep.bash(`bercail cleanup ${worktree}`)).toBeUndefined();
   // bercail policy show fails quoting a token, then prints a token where its JSON should be.
   const policyShow = (script: string) => writeFileSync(join(bin, "bercail"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   policyShow(`echo "fatal: Authorization: Bearer ${secret}" >&2\nexit 3`);
@@ -3076,7 +3082,8 @@ test("a cleanup's miss reason names no credential from its origin or a read's er
     handedOff("the guard could not read what it acts on (a read gave output that is not the JSON it expects)"),
   );
   const log = readFileSync(join(dir, "state/bercail/guard-warnings.jsonl"), "utf8");
-  for (const text of [first?.reason, second?.reason, third?.reason, log]) expect(text).not.toContain(secret);
+  const ran = readFileSync(join(dir, "state/bercail/guard-approvals.jsonl"), "utf8");
+  for (const text of [second?.reason, third?.reason, log, ran]) expect(text).not.toContain(secret);
 });
 
 // bercail-cty3: dispatch told Shep to run bercail cleanup --gone for two gone Lesentiel
@@ -3085,13 +3092,15 @@ test("Shep's cleanup --gone runs with no card where its handoff's repo lists cle
   let mayRun = ["cleanup"];
   const { bin, shep, world } = lesentiel(() => ({ policy: { shep_may_run: mayRun }, entire: true }));
   world(repo);
+  // An origin on this machine, which reads neither private nor public: a cleanup is local (bercail-n664q).
+  git("remote", "set-url", "origin", origin);
   const gone = join(dir, "glkvm-readonly-wave4");
   handoffs({ path: gone, repo, branch: "glkvm-readonly-wave4" });
   const command = `bercail cleanup --gone '${gone}'`;
   expect(await shep.bash(command)).toBeUndefined();
   expect(shep.ran.command).toBe(`cd / && GIT_TERMINAL_PROMPT=0 ${join(bin, "bercail")} cleanup --gone ${gone}`);
   expect(readFileSync(join(dir, "state/bercail/guard-approvals.jsonl"), "utf8")).toContain(
-    'lists \\"cleanup\\" in shep_may_run, and a gone checkout of the private Entire repo et/lesentiel/lesentiel',
+    'lists \\"cleanup\\" in shep_may_run, and a cleanup --gone is local and publishes nothing',
   );
   mayRun = [];
   world(repo);

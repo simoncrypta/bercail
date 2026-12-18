@@ -7,6 +7,8 @@ integrate = "direct"
 rebase_keeps_pick = true
 release = "Bump the version in lib/common.sh, manifest.json, and the README's release link and pin, commit that on master, then tag it v<version> and push the tag (docs/development.md#releasing)."
 agent_may_release = false
+# cleanup already refuses a busy desk and work a removal would lose; Simon dropped its card (Q2050).
+shep_may_run = ["cleanup"]
 rules = """
 master is unreleased trunk: a finished branch merges straight to master, no pull request.
 Desks stage their changes and leave them uncommitted for review in tuicr; Shep merges the branch to master once the person has reviewed it.

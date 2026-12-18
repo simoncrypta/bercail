@@ -6815,8 +6815,9 @@ async function policyOf(
 }
 
 // The repo an operation acts on, read private or local, in words that name it by its
-// forge's ID and URL; or why not. A cleanup's is its worktree's origin. A push goes to
-// the checkout's own origin, with Entire's checkpoints nowhere else. A trail's change, or
+// forge's ID and URL; or why not. A cleanup is local and publishes nothing, so no origin
+// is read for it (bercail-n664q). A push goes to the checkout's own origin, with
+// Entire's checkpoints nowhere else. A trail's change, or
 // the trail a link names, is in the checkout's own Entire-native repo, whose project is
 // the trail's audience. It throws on a read that fails.
 async function privateTarget(
@@ -6825,10 +6826,8 @@ async function privateTarget(
   dir: string,
   entire: boolean,
 ): Promise<{ what: string } | { why: string }> {
-  if (facts.kind === "cleanup") {
-    const seen = await privateRepo(read, await ownOrigin(read, dir), dir);
-    return "what" in seen ? { what: `${"gone" in facts ? "a gone checkout" : "a worktree"} of ${seen.what}` } : seen;
-  }
+  if (facts.kind === "cleanup")
+    return { what: `${"gone" in facts ? "a cleanup --gone" : "a cleanup"} is local and publishes nothing` };
   if (facts.kind === "push") {
     // The policy read speaks for this repo's own remote, and Entire's hook pushes beside it.
     if ((await ownOrigin(read, dir)) !== facts.url)
@@ -6930,7 +6929,8 @@ function mayRunName(facts: GuardFacts): string | undefined {
 }
 
 // Whether Shep runs these pinned facts with no card: the repo's trusted policy lists the
-// operation in shep_may_run (Simon's opt-in, bercail-mdfb), and its target reads private.
+// operation in shep_may_run (Simon's opt-in, bercail-mdfb), and its target reads private
+// or, for a cleanup, is local.
 // The warning it runs with, or why it goes to a card. It never throws.
 export async function withoutCard(facts: GuardFacts, read: Read = readOut): Promise<{ run: boolean; why: string }> {
   const name = mayRunName(facts);
