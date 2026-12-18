@@ -177,7 +177,9 @@ tests/spaces_mod.test.ts	0.072
 tests/stack_membership.test.ts	0.024
 tests/statechart.bats	66.603
 tests/suite.bats	7.631
-tests/todo.bats	133.974
+tests/todo_add.test.ts	26.109
+tests/todo_board.test.ts	26.790
+tests/todo.test.ts	15.441
 tests/toml.test.ts	0.291
 tests/tool_path.test.ts	0.218
 tests/tool.test.ts	0.112
