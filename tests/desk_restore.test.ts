@@ -32,6 +32,7 @@ import deps from "../lib/deps.json" with { type: "json" };
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
 import { jqRead, restorePlan } from "../src/desk/resume.ts";
+import { Proc } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 
 // The stand-ins are bash scripts, and a claim names a process by its /proc start time.
@@ -160,8 +161,27 @@ const statGone = Layer.effect(
   }),
 ).pipe(Layer.provide(NodeServices.layer));
 
+// The children bercail runs now, through Proc: the clock below waits for them.
+let children = 0;
+const counted = Layer.effect(
+  Proc,
+  Effect.gen(function* () {
+    const proc = yield* Proc;
+    return {
+      ...proc,
+      run: (...args: Parameters<typeof proc.run>) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => children++),
+          () => proc.run(...args),
+          () => Effect.sync(() => children--),
+        ),
+    };
+  }),
+);
+
 const layers = (stat: boolean) =>
-  platformLayer({ os: "linux", target: "linux-x64" }).pipe(
+  counted.pipe(
+    Layer.provideMerge(platformLayer({ os: "linux", target: "linux-x64" })),
     Layer.provideMerge(stat ? NodeServices.layer : Layer.merge(NodeServices.layer, statGone)),
     Layer.provideMerge(
       ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...process.env } as Record<string, string> })),
@@ -188,33 +208,26 @@ const dry = () => restore("--dry-run");
 const listed = (...stdout: Array<string>) => ({ ok: true, stdout, stderr: [] });
 const leftAlone = (why: string) => ({ ok: false, stdout: [], stderr: [`warning: ${why}: desks left alone`] });
 
-// The clock: a pending sleep of at most STEP ms wakes at once; a longer one,
-// an hc call's time limit, only once it has waited a second for real.
-const ticking = (step: number) =>
-  Effect.gen(function* () {
-    let waiting: { at: number; since: number } | undefined;
-    for (;;) {
-      const { timestamp, sleeps } = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe()));
-      const next = sleeps[0]?.[0];
-      if (
-        next !== undefined &&
-        (next - timestamp <= step || (waiting?.at === next && Date.now() - waiting.since > 1000))
-      ) {
-        yield* TestClock.adjust(next - timestamp);
-        waiting = undefined;
-      } else if (next !== undefined && waiting?.at !== next) {
-        waiting = { at: next, since: Date.now() };
-      }
-      yield* TestClock.withLive(Effect.sleep("5 millis"));
+// The clock: the next pending sleep wakes at once, but never while a child
+// runs. A child's time limit is a sleep too, and a child slowed by a loaded
+// machine is not one that hangs.
+const ticking = Effect.gen(function* () {
+  for (;;) {
+    const { timestamp, sleeps } = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe()));
+    const next = sleeps[0]?.[0];
+    if (next !== undefined && children === 0) {
+      yield* TestClock.adjust(next - timestamp);
     }
-  }).pipe(Effect.forkChild);
+    yield* TestClock.withLive(Effect.sleep("5 millis"));
+  }
+}).pipe(Effect.forkChild);
 
 // A live restore, on the clock above, and the lines it printed.
-const live = (step = 200) =>
+const live = () =>
   Effect.gen(function* () {
     const out = (yield* TestConsole.logLines).length;
     const err = (yield* TestConsole.errorLines).length;
-    const clock = yield* ticking(step);
+    const clock = yield* ticking;
     const exit = yield* Effect.exit(Command.runWith(bercail, { version: manifest.version })(["desk", "restore", "--"]));
     yield* Fiber.interrupt(clock);
     return {
@@ -1654,7 +1667,7 @@ linuxOnly("a desk hc is still recovering after two minutes fails the restore, an
     terminal("t1", parked);
     putRecord("t1", "ses_wait", 60);
     // Each pass, then a 5 s poll: passes at 0, 5, ... 120 s.
-    expect(yield* live(5000)).toEqual({
+    expect(yield* live()).toEqual({
       ok: false,
       stdout: Array.from({ length: 25 }, () => "t1     waiting: hc is recovering it  (x-1)"),
       stderr: ["warning: hc is still recovering desks"],
@@ -1918,7 +1931,7 @@ linuxOnly("nothing is typed past the two minutes a restore waits for hc, however
     terminal("t1", parked);
     putRecord("t1", "ses_late", 60);
     writeFileSync(join(dir, "after-t1.json"), JSON.stringify({ ...bare, address: "t1" }));
-    expect(yield* live(5000)).toEqual({
+    expect(yield* live()).toEqual({
       ok: false,
       stdout: ["t1     waiting: hc is recovering it  (x-1)"],
       stderr: ["warning: hc is still recovering desks"],
