@@ -5,6 +5,7 @@
 setup() {
   load test_helper
   isolate
+  need node
   # A failure anywhere in a pipeline fails the check it feeds.
   set -o pipefail
   export HERDR_APP_BIN="$BATS_TEST_TMPDIR/no-herdr-app"
@@ -493,7 +494,6 @@ EOF
 @test "shep bg keys a trail's worker by main checkout, not by the trail number alone" {
   local out app other="$BATS_TEST_TMPDIR/other/app"
   bg_standins
-  need node
   REPO="$BATS_TEST_TMPDIR/app"
   git_init "$REPO"
   REPO="$(cd "$REPO" && pwd -P)"
@@ -612,7 +612,6 @@ EOF
 }
 
 @test "question commands use Shep's scratch state and never infer an answer" {
-  need node
   run shep questions --json --all
   [[ "$status" == 0 ]] || fail "question snapshot failed: $output"
   jq -e '.version == 1 and .questions == [] and .selected == null' <<<"$output" >/dev/null
@@ -626,7 +625,6 @@ EOF
 
 @test "questions --json lists what waits on the person, and --all the whole ledger" {
   local repo="$BATS_TEST_TMPDIR/repo" id all
-  need node
   git init -q "$repo"
   for id in kept moot; do
     jq -n --arg repo "$repo" --arg id "$id" '{requestId:$id, kind:"planning", prompt:"Which desk first?",
@@ -652,7 +650,6 @@ EOF
 
 @test "shep pick answers a card from a person's terminal, and refuses a pipe or an agent's shell" {
   local repo="$BATS_TEST_TMPDIR/repo" out
-  need node
   script -qec true /dev/null >/dev/null 2>&1 || skip "no util-linux script for a pty"
   reset
   git init -q "$repo"
@@ -674,7 +671,6 @@ EOF
 
 @test "[shep] decision_timeout sets a reversible question's deadline, in the helper and in Shep's Pi" {
   local repo="$BATS_TEST_TMPDIR/repo" out
-  need node
   reset
   git init -q "$repo"
   # The minutes between a reversible question's ask and its deadline, or none.
@@ -746,7 +742,6 @@ EOF
 
 @test "Discuss runs a read-only Pi on a branch of Shep's session at the question, and reopens on it" {
   local repo="$BATS_TEST_TMPDIR/repo" args branch want
-  need node
   reset
   git init -q "$repo"
   # Shep's session: the turn that asked (a1), then something later that is not in the branch.

@@ -536,16 +536,18 @@ cmd_shep() {
     runtime) run_compiled shep runtime ;;
     outcomes) shift; run_compiled shep outcomes "$@" ;;
     discuss) shift; shep_discuss "$@" ;;
-    repos) shift; shep_repos "$@" ;;
-    brief) shift; shep_brief "$@" ;;
-    board) shift; shep_board "$@" ;;
-    board-snapshot) shift; _shep_board_snapshot "$@" ;;
-    queue) shift; shep_queue "$@" ;;
-    queue-snapshot) shift; _shep_queue_snapshot "$@" ;;
-    remember) shift; shep_remember "$@" ;;
-    forget) shift; shep_forget "$@" ;;
-    list) shift; shep_list "$@" ;;
-    mistake) shift; shep_mistake "$@" ;;
+    repos | brief | board | board-snapshot | queue | queue-snapshot | remember | forget | list | mistake)
+      _shep_context "$@" ;;
+    # Read-only inputs to the compiled board, still owned by their Bash libraries.
+    stale-code) pi_code_stale_json ;;
+    board-todos)
+      # shellcheck source=lib/todo.sh
+      source "$(dirname "${BASH_SOURCE[0]}")/todo.sh"
+      todo_board_json ;;
+    board-routines)
+      # shellcheck source=lib/routine.sh
+      source "$(dirname "${BASH_SOURCE[0]}")/routine.sh"
+      routine_board_line ;;
     diagram) shift; shep_diagram "$@" ;;
     # The person's terminal picker for the Decisions cards; the guard refuses it to agents.
     pick) shift; shep_question pick "$@" ;;

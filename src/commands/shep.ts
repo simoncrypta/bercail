@@ -1,4 +1,4 @@
-// bercail shep task, runtime and outcomes: the parts of Shep in TypeScript.
+// Shep's compiled commands.
 import { resolve } from "node:path";
 import { Console, Effect, Option, Stdio, Stream } from "effect";
 import { Command, Flag } from "effect/cli";
@@ -8,6 +8,7 @@ import { outcomes as outcomesOf, outcomesText } from "../outcomes.ts";
 import { reported } from "../reasons.ts";
 import { runtimeOfInstall } from "../runtime.ts";
 import { failAs, usage } from "./failed.ts";
+import { contextCommand } from "./shepContext.ts";
 
 // JSON on stdin; the answer on stdout, as one JSON line, or a refusal's error
 // document on stderr.
@@ -60,5 +61,5 @@ const outcomes = Command.make(
 
 export const shepCommand = Command.make("shep").pipe(
   Command.withDescription("Shep's commands in TypeScript"),
-  Command.withSubcommands([task, runtime, outcomes]),
+  Command.withSubcommands([task, runtime, outcomes, contextCommand]),
 );

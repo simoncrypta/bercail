@@ -8,6 +8,7 @@
 setup() {
   load test_helper
   isolate
+  need_compiled
   set -o pipefail
   export HERDR_APP_BIN="$BATS_TEST_TMPDIR/no-herdr-app"
   export LOG="$BATS_TEST_TMPDIR/log" HC_DATA="$BATS_TEST_TMPDIR/hc"
@@ -160,6 +161,18 @@ EOF
   [[ "$out" == "~/Work/a  gt  policy trusted    2 open  (config, extras, trust)
 ~/Work/b  gh  policy untrusted  UNKNOWN (beads unavailable)  (extras)
 ~/Work/c  gh  no policy         no beads  (extras)" ]] || fail "repos: $out"
+}
+
+@test "shep repos counts a list larger than one argument and never counts a failed read as zero" {
+  repo app
+  printf '%s\n' "$HOME/Work/app" >"$STATE/repos"
+  local file="$HOME/Work/app/.beads/fake/list.json" out
+  jq -nc '[range(2500) | {id: "app-\(.)", title:"A backlog entry", status:"open"}]' >"$file"
+  out="$(shep repos --json)" || fail "large list: $out"
+  jq -e '.[0].open == 2500' <<<"$out"
+  printf '{"error":"not a list"}\n' >"$file"
+  out="$(shep repos --json)" || fail "bad list: $out"
+  jq -e 'length == 1 and .[0].open == null' <<<"$out"
 }
 
 @test "shep repos counts the open issues of a bd that takes 3 seconds, as one under load does" {
@@ -479,6 +492,16 @@ EOF
 bercail shep: no known repo that bd could read has app-2; pass its checkout with --repo" ]] || fail "error: $out"
 }
 
+@test "a brief identifies a failed desk scan and leaves an absent issue title blank" {
+  repo app
+  printf '{"id":"app-1","title":null}\n' >"$HOME/Work/app/.beads/fake/app-1.json"
+  run shep brief app-1 --repo "$HOME/Work/app"
+  [[ "$status" == 0 && "${lines[0]}" == 'app-1: ' ]] || fail "brief: $output"
+  printf '{}\n' >"$HC_DATA/ls.json"
+  run shep brief app-1 --repo "$HOME/Work/app"
+  [[ "$status" == 1 && "$output" == 'bercail shep: hc did not list the desks' ]] || fail "failed scan: $output"
+}
+
 @test "shep brief reads a bd that answers with no JSON as a failure, not an unknown issue" {
   local out
   repo app
@@ -497,7 +520,6 @@ bercail shep: no known repo that bd could read has app-2; pass its checkout with
 
 @test "shep board: a line per job in each known repo, other repos, stray desks, and what waits on the person" {
   local out want
-  need node
   repo app
   repo docs
   repo tools
@@ -543,7 +565,6 @@ Decisions:
 
 @test "shep board, brief and queue read a handoff record set larger than one argument may be" {
   local out pad
-  need node
   repo app
   worktree app login
   git -C "$HOME/Work/app" remote add origin git@github.com:o/app.git
@@ -575,20 +596,8 @@ GH
   jq -e '[.items[] | {kind, number, branch}] == [{kind: "pr", number: 7, branch: "login"}]' <<<"$out" >/dev/null || fail "queue: $out"
 }
 
-# The board's or the queue's snapshot, $1, with no deadline: every bounded read
-# runs to its end, so a stand-in that waits for the others is cut off by no bound.
-unbounded() {
-  bash -c 'set -uo pipefail; source "$ROOT/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done
-    _shep_need_policy
-    source "$ROOT/lib/todo.sh"
-    source "$ROOT/lib/routine.sh"
-    _git_backend_bounded() { shift; "$@"; }
-    "$@"' _ "$@"
-}
-
 @test "shep board and queue over 450 handoff records, 18 desks and 6 staged jobs read each desk once and at once, the repos at once, and the issues in one bd call" {
   local name n out want
-  need node
   # This machine's shape on 2026-11-24 (bercail-tzx7). The reads that cost it 17s:
   # each read one after another, the desks twice, and a bd show per staged job.
   # A stand-in that must run beside the others waits at meet GROUP NAME N until N
@@ -642,12 +651,12 @@ EOF
 
   want="$(for n in {1..6}; do echo "hc get t-a-job$n"; done; for n in {1..12}; do echo "hc get t-idle-$n"; done)"
 
-  out="$(MEET=board unbounded _shep_board_snapshot 2>&1)" || fail "board: $out"
+  out="$(MEET=board shep board-snapshot 2>&1)" || fail "board: $out"
   [[ "$out" == *"~/Work/a: 6 jobs"* && "$out" == *"Review queue: 18 lines in 6 changes"* \
     && "$out" == *"Other repos: ~/Work/b (1 open), ~/Work/c (1 open), ~/Work/d (1 open)"* ]] || fail "board: $out"
   [[ "$(grep '^hc get ' "$LOG" | sort)" == "$(sort <<<"$want")" ]] || fail "the board's desk reads: $(grep '^hc get ' "$LOG")"
   : >"$LOG"
-  out="$(MEET=queue unbounded _shep_queue_snapshot --json)" || fail "queue: $out"
+  out="$(MEET=queue shep queue-snapshot --json)" || fail "queue: $out"
   jq -e '[.items[] | [.issue, .state]] | sort == [range(1; 7) | ["a-\(.)", "review"]]' <<<"$out" >/dev/null || fail "queue: $out"
   [[ "$(grep '^hc get ' "$LOG" | sort)" == "$(sort <<<"$want")" ]] || fail "the queue's desk reads: $(grep '^hc get ' "$LOG")"
   [[ "$(grep -c '^bd ' "$LOG")" -eq 1 ]] && grep -Eq '^bd list (.* )?--id ' "$LOG" || fail "the queue's bd calls: $(grep '^bd ' "$LOG")"
@@ -655,7 +664,6 @@ EOF
 
 @test "shep board lists the ledger's pending cards under Decisions, and nothing once they are answered" {
   local out
-  need node
   repo app
   jq -n --arg repo "$HOME/Work/app" '{requestId:"r1", kind:"planning", prompt:"Which desk first?", options:["auth","search"],
     origin:{event:"chat", session:"shep-1", entry:null}, repo:$repo, issue:null, topic:"plan", desk:null, base:null, action:null}' \
@@ -881,7 +889,6 @@ GH
 # $HC_DATA/entire/: list.json (list-<token>.json for a later page), show-<n>.json
 # and findings-<repo>-<n>.json. bercail job list reads the trails, on Node.
 trail_fixture() {
-  need node
   repo kvm
   rmdir "$HOME/Work/kvm/.beads/fake" "$HOME/Work/kvm/.beads"
   git -C "$HOME/Work/kvm" remote add origin entire://aws-us-east-2.entire.io/et/lab/kvm
@@ -1095,10 +1102,16 @@ EOF
 
 @test "shep queue: a trail worker that dies is UNKNOWN, never a trail with nothing in review" {
   trail_fixture
-  run bash -c 'set -euo pipefail; for f in common git-backend shep-context; do source "$ROOT/lib/$f.sh"; done
-    _shep_queue_trail() { kill -KILL "$BASHPID"; }
-    _shep_queue_trails "$HOME/Work/kvm"'
+  mv "$ENTIRE_BIN" "$ENTIRE_BIN.ok"
+  cat >"$ENTIRE_BIN" <<'EOF'
+#!/bin/sh
+if [ "$1 $2 $3" = 'trail show 7' ]; then kill -KILL "$$"; fi
+exec "$0.ok" "$@"
+EOF
+  chmod +x "$ENTIRE_BIN"
+  run shep queue --repo "$HOME/Work/kvm" --json
   [[ "$status" -ne 0 ]] || fail "a dead worker read as: $output"
+  jq -e '.status == "unknown" and .items == null' <<<"$output"
 }
 
 @test "shep queue: a trail's open changes have their findings read at once" {
@@ -1152,6 +1165,18 @@ EOF
     findings: [range(100) | {body: ("x" * 4000), severity: "medium", status: "open"}]}' >"$HC_DATA/entire/findings-kvm-9.json"
   out="$(shep queue --repo "$HOME/Work/kvm")" || fail "queue: $out"
   [[ "$out" == *"- trail 7: Read the gateway frames · change kvm/9 · 100 open findings (100 medium) · "* ]] || fail "$out"
+}
+
+@test "the job board is already readable while a slow review queue is still running" {
+  export BOARD="$BATS_TEST_TMPDIR/board"
+  cat >"$HERDR_APP_BIN" <<'EOF'
+#!/bin/sh
+grep -q '^Waiting on the person:' "$BOARD" && touch "$BOARD.ready"
+exit 1
+EOF
+  chmod +x "$HERDR_APP_BIN"
+  shep board >"$BOARD"
+  [[ -e "$BOARD.ready" ]] || fail "the queue held back the first part of the board"
 }
 
 @test "shep board ends with the review queue, and leaves it out when nothing waits" {
@@ -1442,8 +1467,6 @@ spaces_fixture() {
 
 @test "shep brief and queue show the job's staged size, stakes and describe check" {
   local out
-  # The compiled describe stamp.
-  need_compiled
   queue_fixture
   out="$(shep brief app-2)" || fail "brief: $out"
   grep -qx "staged: 6 lines in 1 file (1 more left out: lockfiles, generated or binary), stakes high: lib/a.sh; the person reviews it before it is committed or merged · describe check fails: no .bercail/description.md: run /validate" <<<"$out" \
@@ -1839,6 +1862,16 @@ EOF
     || fail "queue: $(jq -c '[.items[] | {issue, title, state, why}]' <<<"$out")"
 }
 
+@test "a desk lookup that answers for another terminal cannot hide a working desk" {
+  repo a
+  desk t1 "$HOME/Work/a" working
+  desk t2 "$HOME/Work/a" idle
+  cp -f "$HC_DATA/t2.json" "$HC_DATA/t1.json"
+  run shep queue --repo "$HOME/Work/a" --json
+  [[ "$status" -ne 0 ]] || fail "wrong terminal accepted: $output"
+  jq -e '.status == "unknown" and .items == null' <<<"$output"
+}
+
 @test "a staged item the queue cannot build is UNKNOWN, never an empty queue" {
   local path
   repo a
@@ -1846,12 +1879,11 @@ EOF
   path="$HOME/Work/a.feat"
   seq 1 3 >"$path/notes.md"
   git -C "$path" add notes.md
-  run bash -c 'set -euo pipefail; source "$ROOT/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done
-    _shep_need_policy
-    _shep_queue_state() { printf "not json\n"; }
-    _shep_queue_json "$(jq -nc --arg m "$HOME/Work/a" "[{path: \$m, backend: \"gh\"}]")" \
-      "$(jq -nc --arg p "$1" "[{address: \"t1\", cwd: \$p, state: \"idle\", issue: \"a-1\"}]")" "{}"' _ "$path"
+  desk t1 "$path" idle '{"bercail.issue":"a-1"}'
+  printf 'not an index' >"$(git -C "$path" rev-parse --path-format=absolute --git-path index)"
+  run shep queue --repo "$HOME/Work/a" --json
   [[ "$status" -ne 0 ]] || fail "an unbuilt item read as: $output"
+  jq -e '.status == "unknown" and .items == null' <<<"$output"
 }
 
 @test "slow or failed PR status is bounded UNKNOWN, never an invented empty queue" {
@@ -1871,21 +1903,42 @@ EOF
   jq -e '.status == "unknown" and .items == null' <<<"$out"
 }
 
+@test "issues and night use the routine's queue budget, not the interactive default" {
+  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/hc"
+  run bash -c 'unset BERCAIL_SHEP_QUEUE_WAIT; source "$ROOT/lib/routine/ready/common.sh"; shep_queue --json'
+  [[ "$status" -ne 0 ]] || fail "hc failed but the queue said: $output"
+  jq -e '.status == "unknown" and .error == "status sources failed or exceeded 30s; not a dispatch gate"' <<<"$output"
+}
+
+@test "the routine's longer queue budget does not extend the trail list's own deadline" {
+  trail_fixture
+  mv "$ENTIRE_BIN" "$ENTIRE_BIN.ok"
+  cat >"$ENTIRE_BIN" <<'EOF'
+#!/bin/sh
+if [ "$1 $2" = 'trail list' ]; then sleep 5; fi
+exec "$0.ok" "$@"
+EOF
+  chmod +x "$ENTIRE_BIN"
+  run bash -c 'unset BERCAIL_SHEP_QUEUE_WAIT; source "$ROOT/lib/routine/ready/common.sh"; shep_queue --repo "$HOME/Work/kvm" --json'
+  [[ "$status" == 1 ]] || fail "inner timeout exited $status: $output"
+  jq -e '.status == "unknown" and .items == null' <<<"$output"
+}
+
 @test "BERCAIL_SHEP_QUEUE_WAIT sets the queue's budget: a source past it, though inside its own bound, makes the queue UNKNOWN" {
   local out
   # herdr-app answers inside its own 2s bound, but after the queue's 1s.
   printf '#!/bin/sh\nsleep 1.5\necho '\''{"spaces":[]}'\''\n' >"$HERDR_APP_BIN"
   chmod +x "$HERDR_APP_BIN"
-  out="$(BERCAIL_SHEP_QUEUE_WAIT=1 shep queue --json)" && fail "a 1s budget let a 1.5s source through: $out"
-  jq -e '.status == "unknown" and .error == "status sources failed or exceeded 1s; not a dispatch gate"' <<<"$out"
+  BERCAIL_SHEP_QUEUE_WAIT=1 run shep queue --json
+  [[ "$status" == 124 ]] || fail "outer timeout exited $status: $output"
+  jq -e '.status == "unknown" and .error == "status sources failed or exceeded 1s; not a dispatch gate"' <<<"$output"
   out="$(BERCAIL_SHEP_QUEUE_WAIT=1 shep queue 2>&1)" && fail "$out"
   [[ "$out" == "Review queue: UNKNOWN (status sources failed or exceeded 1s); accepted work can still dispatch." ]] || fail "$out"
 }
 
 @test "a Node start slower than 4s leaves the board's Decisions and the queue's trails known under the tests' budgets" {
   local out
-  need node
-  # Each Node process sleeps 4.5s before it runs: the ledger's checks, then bercail job list.
+  # Each Node process sleeps 4.5s before it runs, including the ledger's checks.
   # The board reads no Entire repo, whose trail list keeps its own 6s.
   printf 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4500);\n' >"$BATS_TEST_TMPDIR/slow.cjs"
   out="$(NODE_OPTIONS="--require $BATS_TEST_TMPDIR/slow.cjs" shep board)" || fail "board: $out"

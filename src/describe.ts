@@ -24,7 +24,7 @@ export const DESC_EVIDENCE = ".bercail/validate.json";
 // A PR body fits on one screen.
 const DESC_MAX_LINES = 40;
 // Lockfiles, by name: nobody reviews them line by line.
-const DESC_LOCKFILES = new Set(
+export const DESC_LOCKFILES = new Set(
   "package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb deno.lock Cargo.lock Gemfile.lock composer.lock poetry.lock Pipfile.lock uv.lock go.sum flake.lock mix.lock pubspec.lock Podfile.lock packages.lock.json".split(
     " ",
   ),
@@ -676,7 +676,7 @@ export const styleOf = (policy: Readonly<Record<string, PolicyValue>>) =>
 
 // desc_state: everything check knows. Its fails are the verdict; none, and
 // why, when the staged tree or the template cannot be read.
-export const descState = (root: string) =>
+export const descState = (root: string, skipIds = false) =>
   Effect.gen(function* () {
     const file = `${root}/${DESC_FILE}`;
     const evidence = `${root}/${DESC_EVIDENCE}`;
@@ -833,7 +833,7 @@ export const descState = (root: string) =>
     if ((yield* conventional(root)) && titleText !== "" && !/^[a-z]+(\([^)]+\))?!?: [\s\S]+/.test(titleText)) {
       fails.push("this repo uses Conventional Commits (commitlint): the title must read type(scope): subject");
     }
-    const problems = bodyProblems(body, titleText, tplText, yield* beadsIds(root));
+    const problems = bodyProblems(body, titleText, tplText, skipIds ? [] : yield* beadsIds(root));
     const state: State = {
       file,
       title: titleText,

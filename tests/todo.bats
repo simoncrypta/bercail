@@ -6,6 +6,7 @@
 setup() {
   load test_helper
   isolate
+  need node
   set -o pipefail
   export LOG="$BATS_TEST_TMPDIR/log" BC_DATA="$BATS_TEST_TMPDIR/bc" HC_DATA="$BATS_TEST_TMPDIR/hc"
   export HERDR_APP_BIN="$BATS_TEST_TMPDIR/no-herdr-app"
@@ -492,7 +493,6 @@ EOF
 
 @test "todo add --issue trail:N links the todo in the trail's comments on this machine, and a trail Entire does not have writes nothing" {
   local out file
-  need node
   basecamp_config
   git init -q -b main "$HOME/Work/app"
   git -C "$HOME/Work/app" remote add origin entire://entire.example/et/proj/app
