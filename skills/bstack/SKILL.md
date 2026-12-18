@@ -70,8 +70,9 @@ each step ending in something you can check.
    `statechart` skill (`[bstack] statechart` is off) or it cannot run the
    spec, report the check as blocked and ask the owner to turn it on or waive
    it: a hand-drawn chart is not a check.
-3. Settle the interface from the caller's side before the inside. On a hard
-   design fork, ask `bstack-judge`, or sketch two versions and compare.
+3. Settle the interface from the caller's side before the inside, and check the
+   plan against the [design review list](#design-review-list). On a hard design
+   fork, ask `bstack-judge`, or sketch two versions and compare.
 4. Build it in small steps that each end green (`bstack-builder`, with a brief per step).
    New behavior gets tests that follow the `unit-testing` skill.
 5. Drive the real path the user takes: the CLI, the app, the endpoint.
@@ -135,3 +136,36 @@ The person reviewed in tuicr, committed, and opened the PR with the description
 2. Rebase on the current base. Drop work that is already merged or no longer needed.
 3. Finish the remaining part with the playbook that fits it.
 4. Keep the original author's credit (`Co-authored-by:` when you commit, if asked to).
+
+## Design review list
+
+Rules a reviewer can check on a plan or a diff, from ESR's
+[The Art of Unix Programming, ch. 1](https://cscie28.dce.harvard.edu/reference/programming/unix-esr.html).
+A finding names the rule, the `file:line` or plan step, and the smaller or
+plainer shape. It is a finding to weigh, not a failure.
+
+1. **Smallest change that does the job.** Look for an option, flag, layer,
+   wrapper, config key or file the issue does not ask for and no caller or
+   test uses, and code kept in case. The fix is to delete it.
+2. **Data over logic.** Look for three or more branches on one key that differ
+   only in values, where a table, map or `jq` lookup would do, and a constant,
+   list or rule written in two places with nothing that fails when they drift.
+3. **Least surprise.** Look for a flag, name, output or exit code that differs
+   from the same thing in the repo's other commands, then git's: a usage error
+   in another shape or exit code, machine output without the repo's flag for
+   it, output on success that nobody reads, a word the repo uses for something
+   else.
+4. **Fail visibly and safely.** Look for a silent fallback, a `|| true`,
+   `2>/dev/null` or catch on a failure the caller needs to see, and a default
+   that hides missing input. An error says what failed and what to do. When a
+   read fails or state is unknown, the code stops before it writes.
+5. **Measure before optimizing.** Look for a cache, a parallel path or a
+   rewrite for speed with no before and after numbers, taken the same way, in
+   the report. A plan names the measurement it will take.
+6. **Small pieces, clean interfaces.** Look for a function or file whose
+   one-line description needs "and", a caller that reads another module's
+   private names or file format, or a decision (which, when, how many) fixed
+   inside a helper whose callers need it to differ.
+7. **Text a person can read and grep.** Look for opaque state where lines of
+   text, TSV or JSON would do, colour, prompts or progress in piped output,
+   and a name built at runtime or shortened so a search for the word misses it.

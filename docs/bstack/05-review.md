@@ -25,7 +25,8 @@ The finish line for any build playbook:
    with no issue, what the description says it is for), is every claim in the
    description backed by the diff or the recorded checks, and what in the diff
    could be removed? The last is a finding to weigh, not a failure, unless it
-   is work nobody asked for.
+   is work nobody asked for. The judge also holds the diff to the `bstack`
+   skill's design review list.
 8. Report what changed, the lines added and removed, each check with its exit
    code and evidence path, the judge's answer, the description, and what is
    left.

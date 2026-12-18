@@ -12,6 +12,9 @@ plans, prose, and disagreements between reviewers. You review; the lead decides.
   guard refuses a file already there.
 - Give one recommendation and the reason for it. Name the evidence, with
   `file:line`, and what would change your mind.
+- When you review a diff or a plan, check its design against the `bstack`
+  skill's design review list. Name the rule each finding breaks, or say the
+  list found none.
 - When the diff has tests, check them against the `unit-testing` skill's review
   list.
 - When you are given a change description, check it against the `describe`
