@@ -21,7 +21,7 @@ tests/config_get.test.ts	3.709
 tests/config_set.test.ts	0.745
 tests/config.test.ts	0.029
 tests/deploy_compiled.bats	4.756
-tests/deploy_copy.bats	1.815
+tests/deploy_copy.test.ts	0.296
 tests/deps.bats	4.482
 tests/deps_track.bats	23.177
 tests/describe.bats	73.437
@@ -134,10 +134,10 @@ tests/routine_night.bats	85.176
 tests/routine_rules.bats	71.924
 tests/routines.test.ts	0.469
 tests/run.bats	27.658
-tests/sandbox.bats	3.427
+tests/sandbox.test.ts	0.834
 tests/scratch.bats	70.474
 tests/shell_block.bats	10.112
-tests/shell_rc.bats	0.744
+tests/shell_rc.test.ts	0.064
 tests/shep_background.test.ts	0.524
 tests/shep.bats	104.569
 tests/shep_compaction.test.ts	0.562
