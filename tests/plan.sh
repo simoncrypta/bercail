@@ -10,6 +10,7 @@
 #                    by tests/weights.tsv, each to the shard with the least of
 #                    its kind so far
 #   --vitest         only vitest, or the .test.ts files --affected names
+#   --smoke          with --affected, the smoke files (file_tags=smoke) too
 # The same tree gives every shard the same split, so each file runs in exactly
 # one of them. A file missing from weights.tsv counts as the mean; a stale
 # table only unbalances the shards.
@@ -26,7 +27,7 @@ all_items() {
 # of a rename) needs, by tests/readers.tsv: the test files that opened each
 # changed path when tests/trace.sh recorded them (traced, below), and
 # tests/suite.bats always. Everything, when the base or the table is missing.
-# CI runs this on a branch; master and the nightly run run it all.
+# CI runs this on a branch and a land candidate; the nightly run runs it all.
 affected() {
   local base="$1" since diff new picked
   if ! since="$(git merge-base "$base" HEAD 2>/dev/null)"; then
@@ -122,12 +123,13 @@ shard() {
     }'
 }
 
-base="" part="" only=""
+base="" part="" only="" smoke=0
 while (($#)); do
   case "$1" in
     --affected) base="${2:?--affected needs a base, such as origin/master}"; shift 2 ;;
     --shard) part="${2:?--shard needs I/N}"; shift 2 ;;
     --vitest) only=vitest; shift ;;
+    --smoke) smoke=1; shift ;;
     *) printf 'tests/plan.sh: unknown option %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -137,7 +139,14 @@ if [[ -n "$part" ]]; then
   [[ -z "$only" ]] || { printf 'tests/plan.sh: --shard deals files and --vitest lists vitest; give one\n' >&2; exit 2; }
   only=shard i="${BASH_REMATCH[1]}" n="${BASH_REMATCH[2]}"
 fi
+[[ -n "$base" || "$smoke" -eq 0 ]] || { printf 'tests/plan.sh: --smoke goes with --affected\n' >&2; exit 2; }
 if [[ -n "$base" ]]; then affected "$base"; else all_items; fi |
+  if ((smoke)); then
+    # Everything has them already.
+    { cat; grep -l '^# bats file_tags=smoke$' tests/*.bats || true; } | LC_ALL=C sort -u
+  else
+    cat
+  fi |
   case "$only" in
     shard) vitest_files | shard "$i" "$n" ;;
     vitest) grep -E '^(vitest|tests/[^/]+\.test\.ts)$' || true ;;

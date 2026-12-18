@@ -144,6 +144,19 @@ traced() {
   [[ "$(plan --affected base)" == "$(plan)" ]] || fail "table: $(plan --affected base)"
 }
 
+@test "--smoke adds the smoke files to a selection, and is only for --affected" {
+  traced
+  printf '# bats file_tags=smoke\n' >"$tree/tests/spaces.bats"
+  git -C "$tree" commit -qam smoke
+  git -C "$tree" branch -qf base
+  printf 'more\n' >>"$tree/docs/guide.md"
+  [[ "$(plan --affected base --smoke)" == $'tests/spaces.bats\ntests/suite.bats' ]] || fail "$(plan --affected base --smoke)"
+  printf 'more\n' >>"$tree/lib/help.sh"
+  [[ "$(plan --affected base --smoke)" == "$(plan)" ]] || fail "everything: $(plan --affected base --smoke)"
+  run plan --smoke
+  [[ "$status" -eq 2 ]] || fail "--smoke alone: status $status: $output"
+}
+
 @test "a selection heavier than a quarter of the weights runs everything, a file they lack weighing their mean" {
   traced
   printf 'more\n' >>"$tree/lib/heavy.sh"

@@ -341,7 +341,7 @@ posixOnly(
     const sha = head();
     waitRefused(
       waitOn(sha),
-      `bercail land: ${repo} lands on its full CI run: wait with --full <branch>, as bercail land ${repo} starts it\n`,
+      `bercail land: ${repo} lands on its CI run on a land ref: wait with --full <branch>, as bercail land ${repo} starts it\n`,
     );
     for (const words of [["--full", "../x"], ["--full", "-x"], ["--full"]]) {
       waitRefused(waitOn(sha, ...words), "bercail land: --full takes the branch land committed on\n");
@@ -439,7 +439,7 @@ posixOnly(
     sha = head();
     waitRefused(
       waitOn(sha, "--full", "feature", "--ci-branch", "feature-restacked"),
-      "bercail land: --ci-branch feature-restacked is not under bercail-land/, where the full CI runs; no wait started\n",
+      "bercail land: --ci-branch feature-restacked is not under bercail-land/, where land's CI runs; no wait started\n",
     );
     expect(logText(), "hc or gh ran").toBe("");
   },

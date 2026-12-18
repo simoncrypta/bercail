@@ -43,7 +43,7 @@ posixOnly(
       stdout: startedText(
         sha,
         "file: add a line",
-        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ref}', so the full CI runs on that exact commit`,
+        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ref}', so land's CI runs on that exact commit`,
       ),
       stderr: "",
       status: 0,
@@ -74,7 +74,7 @@ posixOnly(
     expect(ran.status, ran.stderr).toBe(0);
     const sha = sh("git rev-parse HEAD", desk);
     expect(ran.stdout).toContain(
-      `push origin '${sha}^{commit}:refs/heads/bercail-land/feature/${sha}', so the full CI runs on that exact commit`,
+      `push origin '${sha}^{commit}:refs/heads/bercail-land/feature/${sha}', so land's CI runs on that exact commit`,
     );
     expect(event().land.status, "not gated on ci.yml").toBe("timeout");
   },

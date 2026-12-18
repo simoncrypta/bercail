@@ -126,7 +126,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 inbox (ready, failed, moved or timeout); in an Entire repo no wait, as the
                 trail's gates decide. It never pushes. Use its printed refspec: a direct
                 land goes to CI on a land-only ref, bercail-land/<branch>/<sha>, never the
-                work branch, and in bercail's own GitHub repo the full CI must pass there.
+                work branch, and in bercail's own GitHub repo its land CI must pass there.
                 Where every workflow's push trigger surely skips that ref (branches: [main]),
                 it is refused before any commit, naming the filter to widen.
                 --reviewed-by NAME needs the person's LGTM of the staged tree on record:

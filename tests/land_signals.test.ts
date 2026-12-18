@@ -461,7 +461,7 @@ posixOnly(
       refusedWith(
         land(repo, "--ci-branch", "xyz"),
         before,
-        `handoff-spawn: gt has a config here but tracks no branch, so not using Graphite. If this repo uses it, set "${repo}" = "gt" under [git] in bercail config.toml.\nbercail land: --ci-branch xyz is not under bercail-land/, where the full CI runs; nothing was committed\n`,
+        `handoff-spawn: gt has a config here but tracks no branch, so not using Graphite. If this repo uses it, set "${repo}" = "gt" under [git] in bercail config.toml.\nbercail land: --ci-branch xyz is not under bercail-land/, where land's CI runs; nothing was committed\n`,
       );
     }
   },
@@ -627,7 +627,7 @@ described; runs CI:completed:success:ci.yml`);
       stdout: startedText(
         sha,
         "file: add a line",
-        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ref}', so the full CI runs on that exact commit`,
+        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ref}', so land's CI runs on that exact commit`,
       ),
       stderr: "",
       status: 0,

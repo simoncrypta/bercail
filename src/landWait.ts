@@ -706,7 +706,7 @@ export const landWait = (sha: string, dir: string, full: string, named: string, 
     if (gated.rc === 0) {
       if (full === "") {
         return yield* stop(
-          `${root} lands on its full CI run: wait with --full <branch>, as bercail land ${root} starts it`,
+          `${root} lands on its CI run on a land ref: wait with --full <branch>, as bercail land ${root} starts it`,
         );
       }
       branch = full;

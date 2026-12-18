@@ -173,7 +173,7 @@ posixOnly(
     refusedWith(
       land(repo, "--ci-branch", "feature-restacked"),
       head(),
-      "bercail land: --ci-branch feature-restacked is not under bercail-land/, where the full CI runs; nothing was committed\n",
+      "bercail land: --ci-branch feature-restacked is not under bercail-land/, where land's CI runs; nothing was committed\n",
     );
   },
   SLOW,
@@ -191,7 +191,7 @@ posixOnly(
       stdout: startedText(
         sha,
         "file: add a line",
-        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ref}', so the full CI runs on that exact commit`,
+        `git -C ${repo} push origin '${sha}^{commit}:refs/heads/${ref}', so land's CI runs on that exact commit`,
       ),
       stderr: "",
       status: 0,

@@ -91,7 +91,7 @@ export const ciBad = (ci: string, full: boolean, trunk: string, backend: string)
     return `--ci-branch ${ci} is the trunk: pushing the commit there lands it before its CI`;
   }
   if (full && !ci.startsWith("bercail-land/")) {
-    return `--ci-branch ${ci} is not under bercail-land/, where the full CI runs`;
+    return `--ci-branch ${ci} is not under bercail-land/, where land's CI runs`;
   }
   return "";
 };
@@ -1260,7 +1260,7 @@ export const landRun = (dir: string, reviewer: string, given: string, newBranch:
       return;
     }
     const ref = full.rc === 0 ? ci || `bercail-land/${branch.out}/${sha}` : ci;
-    const what = full.rc === 0 ? "the full" : "its";
+    const what = full.rc === 0 ? "land's" : "its";
     if (ref !== "" && PLAIN.test(ref)) {
       // In single quotes: PowerShell reads {commit} as a script block, bash and the guard read the same word.
       yield* say(

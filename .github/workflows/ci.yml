@@ -1,8 +1,10 @@
 name: CI
 
 # bercail land waits for CI on the branch. Keep a selected run in one job:
-# GitHub rounds each runner up to the next minute, even an empty shard.
-# Master and release tags always get the full suite (docs/development.md#ci).
+# GitHub rounds each runner up to the next minute, even an empty shard. A
+# land candidate runs what its change needs; master runs no tests for a
+# commit that passed there, and the nightly and tags run the full suite
+# (docs/development.md#ci).
 on:
   push:
     branches: ['**']
@@ -16,7 +18,9 @@ on:
 # A newer push to the same PR or branch, master included, cancels the run it
 # supersedes. A tag run never cancels: it is the release and the deploy.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The nightly has a group of its own: a master push that runs no tests
+  # must not cancel the full run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
@@ -32,13 +36,14 @@ jobs:
     # the free 4-vCPU runner. tests/run.sh sizes its jobs to the cores it gets.
     runs-on: ${{ vars.CI_TEST_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
-    # actions: read lets the tracker check below list deps.yml's runs.
+    # actions: read lets the plan find a master commit's land run, and the
+    # tracker check below list deps.yml's runs.
     permissions:
       contents: read
       actions: read
     outputs:
       full: ${{ steps.plan.outputs.full }}
-      vitest: ${{ steps.plan.outputs.vitest }}
+      windows: ${{ steps.plan.outputs.windows }}
     env:
       SHELLCHECK_VERSION: 0.12.0
     steps:
@@ -47,8 +52,11 @@ jobs:
           # desk_upgrade.bats updates from real release tags, and the plan
           # diffs a branch against master.
           fetch-depth: 0
+      # The token reads whether a master commit passed on its land candidate.
       - name: Plan
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/test-plan.sh --check
       # Pinned: a newer shellcheck warns about more, and that should not turn
       # an unrelated push red. vp check and the mods' lint come from npm ci.
@@ -81,9 +89,8 @@ jobs:
           read -ra args <<<"$PLAN"
           bash tests/run.sh "${args[@]}"
 
-  # A full plan, or one with Vitest, runs here: the Bats and Vitest files
-  # dealt to four shards. They run when check fails, so a lint failure hides
-  # no test failure.
+  # A full plan runs here: the Bats and Vitest files dealt to four shards.
+  # They run when check fails, so a lint failure hides no test failure.
   test:
     name: test (${{ matrix.shard }}/4)
     needs: check
@@ -113,11 +120,12 @@ jobs:
         run: bash tests/run.sh --shard ${{ matrix.shard }}/4
 
   # The compiled bercail's tests on native Windows, whenever the plan runs
-  # Vitest: its Windows Layers on the OS they are for, and doctor on this host's.
-  # The tests that run sh or need an execute bit skip here.
+  # one of them: its Windows Layers on the OS they are for, and doctor on this
+  # host's. The plan names them all. The tests that run sh or need an execute
+  # bit skip here.
   windows:
     needs: check
-    if: ${{ !cancelled() && needs.check.outputs.vitest == '1' }}
+    if: ${{ !cancelled() && needs.check.outputs.windows != '' }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -126,7 +134,7 @@ jobs:
       - name: Vitest (the compiled bercail)
         env:
           HOME: ${{ runner.temp }}
-        run: npm exec -- vp test tests/compiled.test.ts tests/config.test.ts tests/toml.test.ts tests/sibling.test.ts tests/install.test.ts
+        run: npm exec -- vp test ${{ needs.check.outputs.windows }}
 
   deploy:
     if: startsWith(github.ref, 'refs/tags/v')

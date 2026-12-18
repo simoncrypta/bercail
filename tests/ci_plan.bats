@@ -5,6 +5,7 @@
 setup() {
   load test_helper
   isolate
+  need jq
   tree="$BATS_TEST_TMPDIR/tree"
   mkdir -p "$tree/.github/scripts" "$tree/tests"
   cp "$ROOT/.github/scripts/test-plan.sh" "$tree/.github/scripts/"
@@ -19,9 +20,17 @@ case "${1:-}" in
 esac
 EOF
   printf 'tests/a.bats\n' >"$BATS_TEST_TMPDIR/affected"
-  export BD_VERSION=1.2.3 GITHUB_OUTPUT="$BATS_TEST_TMPDIR/output"
+  # A gh that answers through its --jq from $BATS_TEST_TMPDIR/runs.json.
+  # shellcheck disable=SC2016 # expands in the stand-in
+  printf '%s\n' '#!/usr/bin/env bash' 'while (($#)); do [[ "$1" != --jq ]] || jq -r "$2" "$BATS_TEST_TMPDIR/runs.json"; shift; done' \
+    >"$BATS_TEST_TMPDIR/bin/gh"
+  chmod +x "$BATS_TEST_TMPDIR/bin/gh"
+  export BD_VERSION=1.2.3 GITHUB_OUTPUT="$BATS_TEST_TMPDIR/output" GITHUB_REPOSITORY=o/r GITHUB_SHA=abc123
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
   : >"$GITHUB_OUTPUT"
 }
+
+windows=$'windows=tests/compiled.test.ts tests/config.test.ts tests/toml.test.ts tests/sibling.test.ts tests/install.test.ts'
 
 # Runs the adapter for EVENT and REF with the options after them.
 adapt() {
@@ -46,7 +55,13 @@ adapt() {
   printf '%s\n' tests/a.bats vitest >"$BATS_TEST_TMPDIR/affected"
   adapt push refs/heads/feature --check
   [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$(cat "$GITHUB_OUTPUT")" == $'full=1\nvitest=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
+  [[ "$(cat "$GITHUB_OUTPUT")" == $'full=1\n'"$windows" ]] || fail "$(cat "$GITHUB_OUTPUT")"
+}
+
+@test "a selection with one of the Windows tests asks for all of them on Windows" {
+  printf '%s\n' tests/a.bats tests/toml.test.ts >"$BATS_TEST_TMPDIR/affected"
+  adapt push refs/heads/feature --check
+  [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--affected origin/master\nrun=1\nbats=1\n'"$windows" ]] || fail "$(cat "$GITHUB_OUTPUT")"
 }
 
 @test "a PR plans against its base branch" {
@@ -54,15 +69,56 @@ adapt() {
   [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--affected origin/release\nrun=1\nbats=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
 }
 
-@test "a land candidate, master, a tag, the nightly and a manual run test everything, whatever the change" {
+@test "a land candidate runs what its change needs and the smoke files" {
+  adapt push refs/heads/bercail-land/login/0123456789ab --check
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--affected origin/master --smoke\nrun=1\nbats=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
+}
+
+# GitHub's recent runs, as actions/runs lists them: decoys that must not count
+# (a red land run, another commit's, a manual one, another workflow's, a work
+# branch's, one with no branch), then, for BRANCH, this commit's green ci.yml
+# push run number 7.
+runs() {
+  jq -n --arg b "${1:-}" '[
+      {head_sha: "abc123", event: "push", path: ".github/workflows/ci.yml", conclusion: "failure", head_branch: "bercail-land/x/abc123"},
+      {head_sha: "def456", event: "push", path: ".github/workflows/ci.yml", conclusion: "success", head_branch: "bercail-land/x/def456"},
+      {head_sha: "abc123", event: "workflow_dispatch", path: ".github/workflows/ci.yml", conclusion: "success", head_branch: "bercail-land/x/abc123"},
+      {head_sha: "abc123", event: "push", path: ".github/workflows/deps.yml", conclusion: "success", head_branch: "bercail-land/x/abc123"},
+      {head_sha: "abc123", event: "push", path: ".github/workflows/ci.yml", conclusion: "success", head_branch: "feature"},
+      {head_sha: "abc123", event: "push", path: ".github/workflows/ci.yml", conclusion: "success", head_branch: null}
+    ] | to_entries | map(.value + {html_url: "https://github.com/o/r/actions/runs/\(.key)"})
+    + (if $b == "" then [] else [{head_sha: "abc123", event: "push", path: ".github/workflows/ci.yml",
+      conclusion: "success", head_branch: $b, html_url: "https://github.com/o/r/actions/runs/7"}] end)
+    | {workflow_runs: .}' >"$BATS_TEST_TMPDIR/runs.json"
+}
+
+@test "a master push of a commit that passed on a land candidate runs no tests, and names that run" {
+  runs bercail-land/x/abc123
+  adapt push refs/heads/master --check
+  [[ "$status" -eq 0 && "$(cat "$GITHUB_OUTPUT")" == 'args=' ]] || fail "status $status: $(cat "$GITHUB_OUTPUT")"
+  [[ "$output" == *"https://github.com/o/r/actions/runs/7"* ]] || fail "no run named: $output"
+}
+
+@test "master without a passed land candidate, or when GitHub fails, and a tag, the nightly and a manual run test everything" {
   local event
-  for event in push:refs/heads/bercail-land/login/0123456789ab push:refs/heads/master push:refs/tags/v1.2.3 schedule:refs/heads/master workflow_dispatch:refs/heads/feature; do
+  runs
+  adapt push refs/heads/master --check
+  [[ "$(cat "$GITHUB_OUTPUT")" == $'full=1\n'"$windows" ]] || fail "decoys only: $(cat "$GITHUB_OUTPUT")"
+  # The others never skip, even with a land run of this commit.
+  runs bercail-land/x/abc123
+  for event in push:refs/tags/v1.2.3 schedule:refs/heads/master workflow_dispatch:refs/heads/master; do
     : >"$GITHUB_OUTPUT"
     : >"$BATS_TEST_TMPDIR/plan.log"
     adapt "${event%%:*}" "${event#*:}" --check
-    [[ "$(cat "$GITHUB_OUTPUT")" == $'full=1\nvitest=1' ]] || fail "$event: $(cat "$GITHUB_OUTPUT")"
+    [[ "$(cat "$GITHUB_OUTPUT")" == $'full=1\n'"$windows" ]] || fail "$event: $(cat "$GITHUB_OUTPUT")"
     if grep -q -- --affected "$BATS_TEST_TMPDIR/plan.log"; then fail "$event planned against a base"; fi
   done
+  # gh prints an API error's body on stdout, and fails.
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "{\"message\":\"Bad credentials\"}"' 'exit 1' >"$BATS_TEST_TMPDIR/bin/gh"
+  : >"$GITHUB_OUTPUT"
+  adapt push refs/heads/master --check
+  [[ "$(cat "$GITHUB_OUTPUT")" == $'full=1\n'"$windows" ]] || fail "gh failed: $(cat "$GITHUB_OUTPUT") $output"
 }
 
 @test "a shard runs its part of the whole suite, never only a branch's change" {

@@ -11,8 +11,8 @@
 #   bercail land --wait SHA [--full BRANCH | --branch BRANCH] [--ci-branch NAME] <worktree>
 #                                          what the background terminal runs
 #
-# bercail's own repo selects its tests on a branch push, so there land waits for
-# its full CI run on a land-only ref of the exact commit instead (_land_full).
+# bercail's own repo runs its land CI on a land-only ref, so there land waits
+# for ci.yml's run on that ref of the exact commit instead (_land_full).
 # Any other repo that commits straight to its trunk waits on such a ref too,
 # bercail-land/<branch>/<sha>: a desk branch on origin could take a rebase only
 # by force. A PR repo pushes the desk's branch, which its PR needs.
@@ -39,8 +39,8 @@ _land_err() {
 }
 
 # Whether ROOT is bercail's own repo landing straight to its trunk on gh, whose
-# CI selects tests on a branch push and runs them all on bercail-land/**: then
-# land waits for ci.yml's full run there. Read from the main checkout's policy
+# CI on bercail-land/** is a land's, and whose master push skips the tests of a
+# commit that passed there: then land waits for ci.yml's run there. Read from the main checkout's policy
 # and origin's push URL, never the desk's files. 0 yes, 1 no; 2, with why on
 # stdout, when it cannot tell, which is never a no.
 _land_full() {
@@ -81,7 +81,7 @@ _land_ci_bad() {
   elif [[ "$ci" == "$trunk" ]]; then
     printf -- '--ci-branch %s is the trunk: pushing the commit there lands it before its CI' "$ci"
   elif ((full)) && [[ "$ci" != bercail-land/* ]]; then
-    printf -- '--ci-branch %s is not under bercail-land/, where the full CI runs' "$ci"
+    printf -- "--ci-branch %s is not under bercail-land/, where land's CI runs" "$ci"
   fi
 }
 
@@ -392,7 +392,7 @@ land_run() {
   printf 'committed %s on %s: %s\n' "${sha:0:12}" "$branch" "$(head -n 1 <<<"$msg")"
   printf 'waiting for CI on it in hc terminal %s; the result comes to Shep as a land event\n' "$name"
   ref="$ci" what=its
-  ((!full)) || ref="${ci:-bercail-land/$branch/$sha}" what="the full"
+  ((!full)) || ref="${ci:-bercail-land/$branch/$sha}" what="land's"
   # The guard's refspec characters, listed: a range like a-z follows the locale.
   local plain="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-"
   if [[ -n "$ref" && -z "${ref//["$plain"]/}" ]]; then
@@ -573,7 +573,7 @@ land_wait() {
   ((rc != 2)) || { _land_err "$why; no wait started"; return 1; }
   if ((rc == 0)); then
     [[ -n "$full" ]] \
-      || { _land_err "$root lands on its full CI run: wait with --full <branch>, as bercail land $root starts it"; return 1; }
+      || { _land_err "$root lands on its CI run on a land ref: wait with --full <branch>, as bercail land $root starts it"; return 1; }
     branch="$full" ref="bercail-land/$full/$sha" repo="${BERCAIL_UPSTREAM#https://}"
   else
     [[ -z "$full" ]] || { _land_err "--full is for bercail's own repo landing straight to its trunk on gh, and $root is not that"; return 1; }
