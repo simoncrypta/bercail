@@ -9,6 +9,7 @@ import { isoNow } from "../notify/inbox.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, reviewLock, saved, tuicrDrafts } from "../reviewCard.ts";
+import { reviewChecks } from "../reviewChecks.ts";
 import { GatheredPr, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
@@ -102,8 +103,16 @@ const prepare = Command.make(
         if (pr?.number !== n || !runName(pr.headRefOid) || !base || /\s/.test(base)) {
           return yield* new Failed();
         }
+        const raw = yield* readText(`${dir}/checks-${n}.json`);
+        const ci = yield* reviewChecks(git, raw, pr);
+        if (ci === undefined) {
+          return yield* die(
+            `could not read ${git === "origin" ? "Origin checks" : "GitHub check rollup"} for PR #${n}`,
+          );
+        }
         const row = stackRow(pr, base);
         const md = yield* intentMarkdown(dir, pr, row, lockish);
+        yield* save(`ci-${n}.json`, ci);
         yield* save(`intent-${n}.md`, md);
         prs.push(row);
       }

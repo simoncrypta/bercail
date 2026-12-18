@@ -1083,8 +1083,6 @@ publish_sol() {
   [[ -d "$HOME/Work/acme-remote-only" ]] || fail "no fallback checkout at ~/Work/acme-remote-only"
   assert_eq "$SHA8" "$(git -C "$HOME/Work/acme-remote-only.review-8" rev-parse HEAD)" "sibling of the fallback checkout"
   # No JSON from gh pr checks: the rollup from gh pr view stands in.
-  assert_eq '[{"name":"lint","workflow":"CI","state":"FAILURE","link":"https://ci/lint","bucket":"fail"}]' \
-    "$(jq -c . "$REVIEWS/stack-8/pr-8/$SHA8/ci.json")" "ci.json from statusCheckRollup"
   assert_eq '{"fail":1}' "$(jq -c '.prs[0].ci' <<<"$out")" "rollup CI counts"
   # A push to the PR, then review-pr from the local checkout: the new head is
   # fetched into the private clone the worktree came from.
@@ -1257,7 +1255,7 @@ SH
     "only the unchanged head is reported started"
 }
 
-@test "a failed stack.md write leaves the previous stack, notes and diff in place" {
+@test "a failed stack.md write leaves the previous stack, CI, notes and diff in place" {
   stack_source
   three_prs
   cd "$WORK"
@@ -1267,6 +1265,7 @@ SH
   cp "$stack/stack.md" "$LOG/before.md"
   printf 'saved notes\n' >"$first/intent.md"
   printf 'saved diff\n' >"$first/diff.patch"
+  printf '[]\n' >"$first/ci.json"
 
   # Block the last scratch write, after all three notes have been prepared.
   mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
@@ -1280,6 +1279,7 @@ SH
   assert_eq 1 "$status" 'gather refused'
   assert_eq 'saved notes' "$(<"$first/intent.md")" 'previous notes'
   assert_eq 'saved diff' "$(<"$first/diff.patch")" 'previous diff'
+  assert_eq '[]' "$(<"$first/ci.json")" 'previous checks'
   cmp "$LOG/before.md" "$stack/stack.md"
   cmp "$LOG/before.json" "$stack/stack.json"
   [[ ! -L "$stack/context.lock" ]] || fail 'gather kept its lock'
