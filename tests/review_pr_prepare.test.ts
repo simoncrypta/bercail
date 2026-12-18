@@ -546,6 +546,16 @@ printf '%s\\n' "$reply"
       receipt(out, [comment("Ready?")], "warning: tuicr did not take: draft 1\n");
     });
 
+    it("warns by ordinal without retrying a refused whole-PR note and keeps accepted notes in order", () => {
+      const questions = ["First?", "Private?", "Third?"];
+      save("review.json", { questions });
+      const out = seed(
+        questions.map((q) => note(q)),
+        ['{"id":"c1"}', null, '{"id":"c3"}'],
+      );
+      receipt(out, [comment("First?", "c1"), comment("Third?", "c3")], "warning: tuicr did not take: draft 2\n");
+    });
+
     it("uses id before comment.id and keeps the draft with an empty ID on malformed output", () => {
       const questions = ["First?", "Second?", "Third?"];
       save("review.json", { questions });

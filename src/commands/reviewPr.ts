@@ -99,16 +99,16 @@ const seed = Command.make(
         let file = "file" in draft ? draft.file : null;
         let line = "line" in draft ? draft.line : "start_line" in draft ? draft.start_line : null;
         let out = yield* add(draft);
-        if (out === undefined) {
+        if (out === undefined && file) {
           // A line outside the diff becomes a whole-PR note naming its original location.
           content = `[AI Agent] (${file}:${line ?? ""}) ${content.slice("[AI Agent] ".length)}`;
           file = null;
           line = null;
           out = yield* add({ content, type: draft.type, username: draft.username });
-          if (out === undefined) {
-            yield* Console.error(`warning: tuicr did not take: draft ${i + 1}`);
-            continue;
-          }
+        }
+        if (out === undefined) {
+          yield* Console.error(`warning: tuicr did not take: draft ${i + 1}`);
+          continue;
         }
         comments.push({ id: draftId(yield* savedJson(out)), file, line, content });
       }
