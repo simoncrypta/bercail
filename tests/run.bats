@@ -289,17 +289,8 @@ git_tree() {
   # Each kind dealt on its own: a to shard 1, b to shard 2, and x and y, at 0,
   # both to shard 1.
   printf 'tests/a.bats\t10\ntests/b.bats\t1\ntests/x.test.ts\t0\ntests/y.test.ts\t0\n' >"$tree/tests/weights.tsv"
-  # A vp that logs its arguments and writes the junit report it is asked for.
-  cat >"$tree/node_modules/.bin/vp" <<'EOF'
-#!/bin/sh
-echo vp "$@" >>"$MEET/ran"
-for a; do
-  case "$a" in
-    --outputFile.junit=*) printf '%s\n' '<testsuites name="vitest tests" time="1">' \
-      '    <testsuite name="tests/x.test.ts" tests="1" time="1.23456">' >"${a#*=}" ;;
-  esac
-done
-EOF
+  # A vp that logs its arguments.
+  printf '#!/bin/sh\necho vp "$@" >>"$MEET/ran"\n' >"$tree/node_modules/.bin/vp"
   run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --shard 2/2
   [[ "$status" -eq 0 ]] || fail "status $status: $output"
   [[ "$(cat "$MEET/ran")" == b ]] || fail "shard 2 ran: $(cat "$MEET/ran")"
@@ -309,7 +300,42 @@ EOF
   [[ "$(head -1 "$MEET/ran")" == a ]] || fail "shard 1 ran: $(cat "$MEET/ran")"
   [[ "$(sed -n 2p "$MEET/ran")" =~ ^vp\ test\ --maxWorkers\ [0-9]+\ tests/x\.test\.ts\ tests/y\.test\.ts\ --reporter ]] ||
     fail "shard 1 ran: $(cat "$MEET/ran")"
-  grep -qx $'weight tests/x.test.ts\t1.235' <<<"$output" || fail "no weight line: $output"
+}
+
+@test "run.sh --shard weighs a .test.ts file by its cases' times summed, not its wall time" {
+  ran_file a
+  touch "$tree/tests/x.test.ts" "$tree/tests/y.test.ts"
+  # x's three cases ran side by side: 1, 0.5 and 0.25 s in 1.2 s of wall time, one
+  # named over two lines. y's one case was skipped.
+  cat >"$tree/node_modules/.bin/vp" <<'EOF'
+#!/bin/sh
+for a; do
+  case "$a" in
+    --outputFile.junit=*) cat >"${a#*=}" <<'XML' ;;
+<testsuites name="vitest tests" tests="4" time="1.3">
+    <testsuite name="tests/x.test.ts" tests="3" time="1.23456">
+        <testcase classname="tests/x.test.ts" name="one &quot;a&quot;" time="1.0">
+        </testcase>
+        <testcase classname="tests/x.test.ts" name="two" time="0.5">
+        </testcase>
+        <testcase classname="tests/x.test.ts" name="three, over
+two lines" time="0.25">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/y.test.ts" tests="1" time="0.01">
+        <testcase classname="tests/y.test.ts" name="skipped" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+</testsuites>
+XML
+  esac
+done
+EOF
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --shard 1/1
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ "$(grep '^weight ' <<<"$output")" == $'weight tests/x.test.ts\t1.750\nweight tests/y.test.ts\t0.000' ]] ||
+    fail "weight lines: $(grep '^weight ' <<<"$output")"
 }
 
 @test "run.sh --shard with nothing to run passes, and still fails a process left running" {

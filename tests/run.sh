@@ -259,10 +259,15 @@ if ((vitest)); then
   ((!weights)) || reporters=(--reporter=default --reporter=junit --outputFile.junit="$tmp/vitest.xml")
   "$vp" test --maxWorkers "$share" ${specs[@]+"${specs[@]}"} ${reporters[@]+"${reporters[@]}"} || rc=$?
 fi
-# And each Vitest file's, from its junit report.
+# And each Vitest file's, its cases' times summed from its junit report, as
+# bats sums them, not its wall time: a file whose cases run side by side
+# weighs more than its wall time. A case's name may run over lines, so its
+# time is read where its tag ends; escaped text never holds a raw " time="N">.
 if [[ -f "$tmp/vitest.xml" ]]; then
-  awk -F'"' '/^ *<testsuite name="tests\// {
-    for (k = 3; k < NF; k += 2) if ($k ~ / time=$/) printf "weight %s\t%.3f\n", $2, $(k + 1) }' "$tmp/vitest.xml"
+  awk -F'"' '/^ *<testsuite name="tests\// { f = $2; order[++n] = f; next }
+    /^ *<testsuite / { f = ""; next }
+    f != "" && / time="[0-9.]+">$/ { sum[f] += $(NF - 1) }
+    END { for (i = 1; i <= n; i++) printf "weight %s\t%.3f\n", order[i], sum[order[i]] }' "$tmp/vitest.xml"
 fi
 canary
 # Only a pass on a tree that held still through the run counts for --once.

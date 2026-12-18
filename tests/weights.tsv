@@ -1,5 +1,5 @@
 # Seconds the tests of each file took, summed, on the 4-vCPU CI runner (run
-# 50221526964, 2026-12-18; a .test.ts row is the file's Vitest time):
+# 50221526964, 2026-12-18; a .test.ts row sums its cases' Vitest times):
 # tests/plan.sh deals the files to CI shards by them. A file missing here counts
 # as the mean, so a stale table only unbalances; a file with only live tests is
 # 0. docs/development.md#ci says how to refresh it.
@@ -67,15 +67,15 @@ tests/job_merge.bats	19.175
 tests/jobs.test.ts	0.470
 tests/land.bats	11.933
 tests/land_card.bats	47.581
-tests/land_card_signals.test.ts	99.775
-tests/land_card_stops.test.ts	70.927
-tests/land_card.test.ts	116.806
-tests/land_card_trail_drift.test.ts	30.850
-tests/land_card_trail_gates.test.ts	151.400
-tests/land_card_trail_merge.test.ts	88.461
-tests/land_card_trail.test.ts	118.394
-tests/land_card_trunk.test.ts	119.054
-tests/land_card_trust.test.ts	83.049
+tests/land_card_signals.test.ts	432.570
+tests/land_card_stops.test.ts	320.172
+tests/land_card.test.ts	491.332
+tests/land_card_trail_drift.test.ts	85.259
+tests/land_card_trail_gates.test.ts	603.911
+tests/land_card_trail_merge.test.ts	417.691
+tests/land_card_trail.test.ts	550.142
+tests/land_card_trunk.test.ts	497.611
+tests/land_card_trust.test.ts	259.025
 tests/land_gt.bats	129.950
 tests/land_parity.test.ts	66.020
 tests/land_push.test.ts	91.498
