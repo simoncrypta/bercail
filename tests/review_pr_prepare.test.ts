@@ -1,6 +1,6 @@
 // bercail review-pr's saved stack (tests/review_pr_fixture.ts): prepare, seed and
 // summary-result.
-import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import {
@@ -433,7 +433,19 @@ via graphite, trunk release/v2
   });
 
   describe("seed", () => {
-    const slug = "gh:acme/widgets/pr/7";
+    const slug = "gh:Acme/Widgets/pr/7";
+    const active = { kind: "pr", active: true, slug };
+    const others = [
+      { ...active, slug: "gh:other-acme/widgets/pr/7" },
+      { ...active, slug: "gh:acme/other/pr/7" },
+      { ...active, slug: "gh:acme/widgets/pr/70" },
+      { ...active, slug: "gh:acme/widgets/pr/7", active: false },
+      { ...active, slug: "gh:acme/widgets/pr/7", kind: "branch" },
+      { ...active, slug: null },
+      { ...active, slug: `bad\n${slug}` },
+      { ...active, slug: `bad\0${slug}` },
+    ];
+    const list = (sessions: object[]) => writeFileSync(join(home, "sessions"), `${JSON.stringify(sessions)}\n`);
     const tuicr = join(tools, "tuicr");
     const note = (content: string, anchor = {}) =>
       JSON.stringify({ content: `[AI Agent] ${content}`, type: "note", username: "bstack", ...anchor });
@@ -445,6 +457,7 @@ via graphite, trunk release/v2
     });
 
     beforeEach(() => {
+      list([active]);
       writeFileSync(join(home, "calls"), "");
       writeFileSync(join(home, "count"), "0\n");
       writeFileSync(
@@ -452,6 +465,15 @@ via graphite, trunk release/v2
         `#!/bin/sh
 set -eu
 bad() { echo "unexpected tuicr call: $*" >> "$HOME/calls"; exit 2; }
+if [ "$#" = 4 ] && [ "$*" = 'review list --repo acme/widgets' ]; then
+  IFS= read -r sessions < "$HOME/sessions"
+  printf '%s\\n' "$sessions"
+  echo 'private list diagnostic' >&2
+  status=0
+  if [ ! -s "$HOME/calls" ] && [ -f "$HOME/fail-first" ]; then status=1; fi
+  echo list >> "$HOME/calls"
+  exit "$status"
+fi
 [ "$#" = 6 ] && [ "$*" = 'review add --session ${slug} --input -' ] || bad "$@"
 IFS= read -r line || bad 'missing line'
 if IFS= read -r extra || [ -n "$extra" ]; then bad 'extra input'; fi
@@ -468,16 +490,19 @@ printf '%s\\n' "$reply"
     });
     afterEach(() => rmSync(tuicr, { force: true }));
 
-    const seed = (lines: string[], replies: (string | null)[] = []) => {
+    const seed = (lines: string[], replies: (string | null)[] = [], polls = 1) => {
       // A null reply rejects this add. Unspecified calls return the default draft ID.
       replies.forEach((reply, i) => writeFileSync(join(home, `reply-${i}`), `${reply ?? ""}\n`));
-      const out = run(["seed", dir, slug], home);
-      expect(readFileSync(join(home, "calls"), "utf8")).toBe(lines.map((line) => `${line}\n`).join(""));
-      expect(readdirSync(dir)).not.toContain("seeded.json");
+      const out = run(["seed", dir, "acme/widgets", "7", "1"], home);
+      const calls = "list\n".repeat(polls) + lines.map((line) => `${line}\n`).join("");
+      expect(readFileSync(join(home, "calls"), "utf8")).toBe(calls);
       return out;
     };
     const receipt = (out: ReturnType<typeof run>, comments: object[], stderr = "") => {
       expect(out).toEqual({ status: 0, stdout: expect.stringMatching(/\n$/), stderr });
+      const file = join(dir, "seeded.json");
+      expect(readFileSync(file, "utf8")).toBe(out.stdout);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
       expect(JSON.parse(out.stdout)).toEqual({
         session: slug,
         seeded_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
@@ -567,16 +592,75 @@ printf '%s\\n' "$reply"
       receipt(out, [comment("First?", "9007199254740993"), comment("Second?", "c2"), comment("Third?", "")]);
     });
 
-    it("returns an empty receipt without calling tuicr for a saved review with no questions", () => {
+    it("publishes an empty receipt without adding drafts for a saved review with no questions", () => {
       save("review.json", {});
       receipt(seed([]), []);
     });
 
-    it.each([undefined, "{bad json", "null", "[]", '{"questions":["Private?"]}\n{}'])(
-      "fails silently unless review.json contains one object: %s",
+    it("adds drafts to the first active matching PR using its original slug spelling", () => {
+      list([...others, active, { ...active, slug: "gh:acme/widgets/pr/7" }]);
+      save("review.json", { questions: ["Ready?"] });
+      receipt(seed([note("Ready?")]), [comment("Ready?")]);
+    });
+
+    it("publishes the same escaped receipt bytes it prints", () => {
+      save("review.json", { questions: ["First\u007f?"] });
+      const out = seed([note("First\u007f?").replace("\u007f", String.raw`\u007f`)]);
+      receipt(out, [comment("First\u007f?")]);
+      expect(out.stdout).toContain(String.raw`First\u007f?`);
+    });
+
+    it("retries a failed list even when its stdout names the matching session", () => {
+      writeFileSync(join(home, "fail-first"), "");
+      save("review.json", { questions: ["Ready?"] });
+      receipt(seed([note("Ready?")], [], 2), [comment("Ready?")]);
+    });
+
+    it("times out after two polls in one second without adding drafts or publishing a receipt", () => {
+      list(others);
+      save("review.json", { questions: ["Private?"] });
+      expect(seed([], [], 2)).toEqual(failed("tuicr did not open PR #7 within 1s; see its Review #7 tab"));
+      expect(readdirSync(dir)).not.toContain("seeded.json");
+    });
+
+    it("returns the original receipt after finding the session even without a saved review", () => {
+      const file = join(dir, "seeded.json");
+      const saved = '{ "session": "previous", "comments": [] }';
+      writeFileSync(file, saved);
+      expect(seed([])).toEqual({
+        status: 0,
+        stdout: saved,
+        stderr: `→ already seeded; delete ${file} to seed again\n`,
+      });
+      expect(readFileSync(file, "utf8")).toBe(saved);
+    });
+
+    it("refuses to add drafts when the receipt path is not a file", () => {
+      const marker = join(dir, "seeded.json");
+      mkdirSync(marker);
+      save("review.json", { questions: ["Already added?"] });
+      expect(seed([])).toEqual(failed(`cannot read ${marker}`));
+      expect(readdirSync(marker)).toEqual([]);
+    });
+
+    it("does not mark a missing review as seeded", () => {
+      const out = seed([]);
+      expect(out).toEqual({ status: 0, stdout: expect.stringMatching(/\n$/), stderr: "" });
+      expect(JSON.parse(out.stdout)).toEqual({
+        session: slug,
+        comments: [],
+        note: "no review.json yet: nothing to seed",
+      });
+      expect(readdirSync(dir)).not.toContain("seeded.json");
+    });
+
+    it.each(["{bad json", "null", "[]", '{"questions":["Private?"]}\n{}'])(
+      "refuses to seed unless review.json contains one object: %s",
       (raw) => {
-        if (raw !== undefined) writeFileSync(join(dir, "review.json"), raw);
-        expect(seed([])).toEqual(silent(1));
+        const file = join(dir, "review.json");
+        writeFileSync(file, raw);
+        expect(seed([])).toEqual(failed(`could not read questions from ${file}; repair the file or rerun the review`));
+        expect(readdirSync(dir)).not.toContain("seeded.json");
       },
     );
   });

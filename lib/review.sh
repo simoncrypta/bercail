@@ -784,13 +784,6 @@ review_rereview() {
 
 # --- open: tuicr, seeded with the questions --------------------------------------
 
-# The live tuicr session for a PR (its slug ends with $2), or nothing.
-_review_tuicr_slug() {
-  tuicr review list --repo "$1" 2>/dev/null | jq -r --arg want "$2" '
-    first(.[]? | select(.kind == "pr" and .active == true and (.slug | ascii_downcase | endswith($want))) | .slug) // empty' \
-    2>/dev/null || true
-}
-
 # The space's "Review #N" tab on `tuicr pr N`, made fresh: one tuicr per review
 # space, so any Review tab goes first. A tab can't tell whether its tuicr still
 # runs, and tuicr keeps the drafts in its session, not in the tab.
@@ -818,37 +811,11 @@ review_open() {
     return
   fi
   _review_need tuicr jq
-  local space want slug="" i secs seeded
   _review_lock "$R_DIR/open" || die "PR #$R_N is already being opened in tuicr"
   trap 'rm -f "$R_DIR/open.lock"' EXIT
   _review_space_id "open $R_N"
-  space="$R_SPACE"
-  want=":${R_OWNER,,}/${R_REPO,,}/pr/$R_N"
-  _review_review_tab "$space"
-
-  # tuicr errors on a PR slug it has not opened: wait for its live session.
-  secs="${BERCAIL_REVIEW_OPEN_WAIT:-60}"
-  for ((i = 0; i < secs * 2; i++)); do
-    slug="$(_review_tuicr_slug "$R_OWNER/$R_REPO" "$want")"
-    [[ -n "$slug" ]] && break
-    sleep 0.5
-  done
-  [[ -n "$slug" ]] || die "tuicr did not open PR #$R_N within ${secs}s; see its Review #$R_N tab"
-
-  if [[ -f "$R_DIR/seeded.json" ]]; then
-    info "already seeded; delete $R_DIR/seeded.json to seed again" >&2
-    cat "$R_DIR/seeded.json"
-    return 0
-  fi
-  if [[ ! -f "$R_DIR/review.json" ]]; then
-    jq -n --arg s "$slug" '{session: $s, comments: [], note: "no review.json yet: nothing to seed"}'
-    return 0
-  fi
-  # Don't pipe into _review_write: a failed producer must not mark the PR as seeded.
-  seeded="$(run_compiled review-pr seed -- "$R_DIR" "$slug")" \
-    || die "could not read questions from $R_DIR/review.json; repair the file or rerun the review"
-  _review_write "$R_DIR/seeded.json" <<<"$seeded"
-  cat "$R_DIR/seeded.json"
+  _review_review_tab "$R_SPACE"
+  run_compiled review-pr seed -- "$R_DIR" "$R_OWNER/$R_REPO" "$R_N" "${BERCAIL_REVIEW_OPEN_WAIT:-60}"
 }
 
 # --- close: the worktree, the run dir, and the space -------------------------

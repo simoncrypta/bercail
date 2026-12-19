@@ -2,10 +2,10 @@
 import { Buffer } from "node:buffer";
 import { Console, Effect, FileSystem, Predicate, Schema, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
-import { readText, realPath, writeText } from "../files.ts";
+import { entryAt, readText, realPath, writeText } from "../files.ts";
 import { gitOut } from "../git.ts";
-import { compact, isJsonObject, literalAt, nullable, savedJson } from "../json.ts";
-import { isoNow } from "../notify/inbox.ts";
+import { compact, isJsonObject, jsonOf, literalAt, nullable, savedJson } from "../json.ts";
+import { isoNow, writeWhole } from "../notify/inbox.ts";
 import { Env, Proc } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
@@ -71,28 +71,85 @@ const draftId = (reply: Schema.Json | undefined) => {
   return "";
 };
 
+const asciiLower = (s: string) => s.replaceAll(/[A-Z]/g, (c) => c.toLowerCase());
+
+const activeSession = (list: Schema.Json | undefined, suffix: string) => {
+  if (!Array.isArray(list)) {
+    return undefined;
+  }
+  for (const row of list) {
+    if (!isJsonObject(row) || row.kind !== "pr" || row.active !== true) {
+      continue;
+    }
+    const slug = row.slug;
+    if (typeof slug === "string" && !/[\0\r\n]/.test(slug) && asciiLower(slug).endsWith(suffix)) {
+      return slug;
+    }
+  }
+  return undefined;
+};
+
+const present = (path: string) => entryAt(path).pipe(Effect.catch(() => die(`cannot check ${path}`)));
+
+const receiptText = (value: unknown) => `${JSON.stringify(value, null, 2).replaceAll("\u007f", String.raw`\u007f`)}\n`;
+
 const seed = Command.make(
   "seed",
-  { dir: Argument.String("dir"), session: Argument.String("session") },
-  ({ dir, session }) =>
+  {
+    dir: Argument.String("dir"),
+    repo: Argument.String("repo"),
+    pr: Argument.Int("pr"),
+    seconds: Argument.Int("seconds"),
+  },
+  ({ dir, repo, pr, seconds }) =>
     Effect.gen(function* () {
-      const review = yield* saved(`${dir}/review.json`, Schema.Record(Schema.String, Schema.Unknown));
-      if (!review) {
-        return yield* new Failed();
-      }
       const proc = yield* Proc;
       const env = yield* (yield* Env).vars;
+      const tuicr = (args: Array<string>, stdin?: Buffer) =>
+        proc.run("tuicr", ["review", ...args], { env, stdin }).pipe(
+          Effect.map(({ exitCode, stdout }) => (exitCode === 0 ? stdout : undefined)),
+          Effect.orElseSucceed(() => undefined),
+        );
+
+      // Even on a repeat open the new tab must have reached this PR, not another active review.
+      const suffix = `:${asciiLower(repo)}/pr/${pr}`;
+      let session;
+      for (let i = 0; i < seconds * 2; i++) {
+        const list = yield* tuicr(["list", "--repo", repo]);
+        session = activeSession(yield* jsonOf(list ?? ""), suffix);
+        if (session) {
+          break;
+        }
+        yield* Effect.sleep("500 millis");
+      }
+      if (!session) {
+        return yield* die(`tuicr did not open PR #${pr} within ${seconds}s; see its Review #${pr} tab`);
+      }
+
+      // Only an absent receipt permits new adds. An unreadable one may already record them.
+      const marker = `${dir}/seeded.json`;
+      if (yield* present(marker)) {
+        if (!(yield* isFile(marker))) {
+          return yield* die(`cannot read ${marker}`);
+        }
+        const fs = yield* FileSystem.FileSystem;
+        const bytes = yield* fs.readFile(marker).pipe(Effect.catch(() => die(`cannot read ${marker}`)));
+        yield* Console.error(`→ already seeded; delete ${marker} to seed again`);
+        return yield* write(Buffer.from(bytes));
+      }
+      const reviewPath = `${dir}/review.json`;
+      if (!(yield* present(reviewPath))) {
+        return yield* write(
+          Buffer.from(receiptText({ session, comments: [], note: "no review.json yet: nothing to seed" })),
+        );
+      }
+      const review = yield* saved(reviewPath, Schema.Record(Schema.String, Schema.Unknown));
+      if (!review) {
+        return yield* die(`could not read questions from ${reviewPath}; repair the file or rerun the review`);
+      }
       const drafts = tuicrDrafts(review);
-      const add = (draft: (typeof drafts)[number]) =>
-        proc
-          .run("tuicr", ["review", "add", "--session", session, "--input", "-"], {
-            env,
-            stdin: Buffer.from(`${compact(draft)}\n`),
-          })
-          .pipe(
-            Effect.map(({ exitCode, stdout }) => (exitCode === 0 ? stdout : undefined)),
-            Effect.orElseSucceed(() => undefined),
-          );
+      const args = ["add", "--session", session, "--input", "-"];
+      const add = (draft: (typeof drafts)[number]) => tuicr(args, Buffer.from(`${compact(draft)}\n`));
       const comments = [];
       for (const [i, draft] of drafts.entries()) {
         let { content } = draft;
@@ -112,8 +169,9 @@ const seed = Command.make(
         }
         comments.push({ id: draftId(yield* savedJson(out)), file, line, content });
       }
-      const receipt = { session, seeded_at: yield* isoNow, comments };
-      yield* write(Buffer.from(`${JSON.stringify(receipt, null, 2).replaceAll("\u007f", String.raw`\u007f`)}\n`));
+      const receipt = receiptText({ session, seeded_at: yield* isoNow, comments });
+      yield* writeWhole(dir, "seeded.json.", marker, receipt).pipe(Effect.catch(() => die(`cannot write ${marker}`)));
+      yield* write(Buffer.from(receipt));
     }).pipe(Effect.mapError(() => new Failed())),
 );
 
