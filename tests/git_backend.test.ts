@@ -7,15 +7,10 @@ import { shellChild } from "./shell_child.ts";
 
 async function fixture() {
   const { dir, need, source } = shellChild();
-  const { bash, ok, env } = await source('set -o pipefail\nsource "$ROOT/lib/git-backend.sh"');
-  async function setup(script: string, ...args: string[]) {
-    const { status, output } = await bash(`set -eo pipefail\n${script}`, ...args);
-    if (status !== 0) throw new Error(`${script}: ${output}`);
-    return output;
-  }
+  const { direct, bash, stdout, ok, env } = await source('set -o pipefail\nsource "$ROOT/lib/git-backend.sh"');
   async function repo(name: string) {
     const path = join(dir, name);
-    await setup(
+    await direct(
       `mkdir -p "$1"
        git -C "$1" init -q
        git -C "$1" config user.email test@example.com
@@ -27,14 +22,16 @@ async function fixture() {
     );
     return path;
   }
-  const git = (path: string, ...args: string[]) => setup('git -C "$@" 2>/dev/null', path, ...args);
-  const gitDir = (path: string) => git(path, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const git = (path: string, ...args: string[]) => direct('git -C "$@"', path, ...args);
+  // Bats used $(git_dir …) only as a path, in a redirect or an argument: its status didn't count.
+  const gitDir = async (path: string) =>
+    (await stdout('git -C "$1" rev-parse --path-format=absolute --git-common-dir', path)).output;
   async function graphite(path: string, trunk = "master", trunks = [trunk]) {
     const config = { trunk, trunks: trunks.map((name) => ({ name })) };
     writeFileSync(join(await gitDir(path), ".graphite_repo_config"), `${JSON.stringify(config)}\n`);
   }
   const remote = (path: string, url: string) =>
-    setup('git -C "$1" remote remove origin 2>/dev/null || true\ngit -C "$1" remote add origin "$2"', path, url);
+    direct('git -C "$1" remote remove origin 2>/dev/null || true\ngit -C "$1" remote add origin "$2"', path, url);
   function origin(name: string) {
     const bin = join(dir, `${name}-bin`);
     mkdirSync(bin);
@@ -45,9 +42,9 @@ async function fixture() {
   }
 
   // Most callers compare only stdout, not the exit status or warnings.
-  const backend = async (path: string) => (await bash('git_backend "$1" 2>/dev/null', path)).output;
+  const backend = async (path: string) => (await stdout('git_backend "$1"', path)).output;
   const usesGt = async (path: string) => (await backend(path)) === "gt";
-  return { dir, env, need, setup, repo, git, gitDir, graphite, remote, origin, bash, ok, backend, usesGt };
+  return { dir, env, need, direct, repo, git, gitDir, graphite, remote, origin, bash, stdout, ok, backend, usesGt };
 }
 
 it("an auto-created Graphite config, even with a trunk ref, is not Graphite", async () => {
@@ -80,7 +77,7 @@ it("metadata refs of any configured trunk do not count", async () => {
 });
 
 it("the metadata store counts only rows with a parent; unreadable skips Graphite and warns", async (ctx) => {
-  const { dir, env, need, setup, repo, gitDir, graphite, usesGt, bash } = await fixture();
+  const { dir, env, need, direct, repo, gitDir, graphite, usesGt, bash } = await fixture();
   const path = await repo("gt-db");
   await graphite(path);
   env.HANDOFF_SQLITE3_BIN = join(dir, "no-sqlite3");
@@ -96,7 +93,7 @@ it("the metadata store counts only rows with a parent; unreadable skips Graphite
   expect(await warning()).toContain("under [git]");
   rmSync(join(await gitDir(path), ".graphite_metadata.db"), { force: true });
   async function row(branch: string, parent?: string) {
-    await setup(
+    await direct(
       'sqlite3 "$1" "$2"',
       join(await gitDir(path), ".graphite_metadata.db"),
       `create table if not exists branch_metadata (branch_name text primary key, parent_branch_name text);
@@ -113,7 +110,7 @@ it("the metadata store counts only rows with a parent; unreadable skips Graphite
 });
 
 it("[git] in config.toml settles the backend for one repo, from any worktree", async () => {
-  const { dir, env, repo, git, graphite, bash, backend, usesGt } = await fixture();
+  const { dir, env, repo, git, graphite, stdout, backend, usesGt } = await fixture();
   const plain = await repo("ov-plain");
   const real = await repo("ov-real");
   const sibling = join(dir, "ov-real.feat");
@@ -135,7 +132,7 @@ it("[git] in config.toml settles the backend for one repo, from any worktree", a
   expect(await usesGt(real)).toBe(false);
   expect(await usesGt(sibling)).toBe(false);
   expect(await usesGt(plain)).toBe(true);
-  expect((await bash('git_backend "$1" >/dev/null', plain)).output).toBe("");
+  expect((await stdout('git_backend "$1" 2>&1 >/dev/null', plain)).output).toBe("");
   writeFileSync(
     cfg,
     `[bstack]
@@ -147,14 +144,14 @@ it("[git] in config.toml settles the backend for one repo, from any worktree", a
 `,
   );
   expect(await usesGt(real)).toBe(true);
-  expect(await backend(plain)).toBe("gh");
+  expect((await stdout('git_backend "$1" 2>/dev/null', plain)).output).toBe("gh");
   writeFileSync(cfg, `["git"]\n"${plain}" = "origin"\n`);
   expect(await backend(plain)).toBe("origin");
   const home = join(dir, "ov-home");
   mkdirSync(home);
   const local = await repo("ov-home/repo");
   writeFileSync(cfg, '[git]\n"~/repo" = "gt"\n');
-  expect((await bash('HOME="$1" git_backend "$2" 2>/dev/null', home, local)).output).toBe("gt");
+  expect((await stdout('HOME="$1" git_backend "$2"', home, local)).output).toBe("gt");
   rmSync(cfg, { force: true });
   expect(await usesGt(real)).toBe(true);
 });
@@ -168,14 +165,14 @@ it("a [graphite] entry no longer chooses the backend", async () => {
 });
 
 it("Origin host match is offline; a GitHub remote is never probed", async () => {
-  const { repo, origin, remote, bash, ok } = await fixture();
+  const { repo, origin, remote, stdout, ok } = await fixture();
   const path = await repo("ori-off");
   const { bin, log, script } = origin("ori-off");
   script(`printf '%s\\n' "$*" >>"${log}"
 printf '%s\\n' '{"mirrorStatus":"no-mirror"}'`);
   writeFileSync(log, "");
   await remote(path, "https://github.com/acme/widgets.git");
-  expect((await bash('PATH="$1:$PATH" git_backend "$2" 2>/dev/null', bin, path)).output).toBe("gh");
+  expect((await stdout('PATH="$1:$PATH" git_backend "$2"', bin, path)).output).toBe("gh");
   expect(statSync(log, { throwIfNoEntry: false })?.size ?? 0).toBe(0);
   const matches = () => ok("git_backend_origin_remote", path);
   expect(await matches()).toBe(false);
@@ -190,7 +187,7 @@ printf '%s\\n' '{"mirrorStatus":"no-mirror"}'`);
 });
 
 it("Origin ownership is mirrorStatus; unknown ownership warns and stays gh", async () => {
-  const { dir, env, repo, remote, origin, bash, ok } = await fixture();
+  const { dir, env, repo, remote, origin, stdout, ok } = await fixture();
   const path = await repo("ori-own");
   await remote(path, "https://origin.cursor.com/acme/widgets.git");
   const { bin, log, script } = origin("ori-own");
@@ -202,7 +199,7 @@ fi
 exit 1`);
   env.BERCAIL_ORIGIN_LOG = log;
   const ownership = async (status: string) =>
-    (await bash('PATH="$1:$PATH" ORIGIN_STATUS="$2" git_backend "$3" 2>/dev/null', bin, status, path)).output;
+    (await stdout('PATH="$1:$PATH" ORIGIN_STATUS="$2" git_backend "$3"', bin, status, path)).output;
   for (const status of ["no-mirror", "outbound"]) {
     writeFileSync(log, "");
     expect(await ownership(status)).toBe("origin");
@@ -213,23 +210,23 @@ exit 1`);
   expect(await ownership("other")).toBe("gh");
   writeFileSync(log, "");
   const missing = join(dir, "ori-missing.err");
-  expect((await bash('PATH=/usr/bin:/bin git_backend "$1" 2>"$2"', path, missing)).output).toBe("gh");
+  expect((await stdout('PATH=/usr/bin:/bin git_backend "$1" 2>"$2"', path, missing)).output).toBe("gh");
   expect(await ok("grep", "-q", "\\[git\\]", missing)).toBe(true);
   script("printf 'origin: not logged in\\n' >&2\nexit 1");
   const failed = join(dir, "ori-fail.err");
-  expect((await bash('PATH="$1:$PATH" git_backend "$2" 2>"$3"', bin, path, failed)).output).toBe("gh");
+  expect((await stdout('PATH="$1:$PATH" git_backend "$2" 2>"$3"', bin, path, failed)).output).toBe("gh");
   expect(await ok("grep", "-q", "origin repo view failed", failed)).toBe(true);
   expect(await ok("grep", "-q", "\\[git\\]", failed)).toBe(true);
   script("exit 130");
   const interrupted = join(dir, "ori-int.err");
   // The caller must get 130 and no backend, not be interrupted itself.
-  const result = await bash('PATH="$1:$PATH" git_backend "$2" 2>"$3"', bin, path, interrupted);
+  const result = await stdout('PATH="$1:$PATH" git_backend "$2" 2>"$3"', bin, path, interrupted);
   expect(result).toEqual({ status: 130, output: "" });
   expect(await ok("grep", "-q", "using gh", interrupted)).toBe(false);
 });
 
 it("the shared bounder cleans up children on success and preserves command streams and exit status", async (ctx) => {
-  const { dir, need, bash } = await fixture();
+  const { dir, need, stdout } = await fixture();
   need(ctx, "timeout");
   const pidFile = join(dir, "child");
   // The bounder gives this sleep a group of its own, outside start's group.
@@ -248,8 +245,8 @@ it("the shared bounder cleans up children on success and preserves command strea
   onTestFinished(stopChild);
   for (const code of [0, 42]) {
     pending = true;
-    const result = await bash(
-      `exec timeout 8 bash -c "$1" _ "$ROOT/lib/git-backend.sh" "$2" "$3" 2>/dev/null`,
+    const result = await stdout(
+      `exec timeout 8 bash -c "$1" _ "$ROOT/lib/git-backend.sh" "$2" "$3"`,
       `source "$1"
       capture="$(_git_backend_bounded 2 bash -c '
         sleep 60 &
@@ -265,7 +262,7 @@ it("the shared bounder cleans up children on success and preserves command strea
       String(code),
     );
     const child = readFileSync(pidFile, "utf8").trimEnd();
-    const state = await bash('ps -o stat= -p "$1" 2>/dev/null || true', child);
+    const state = await stdout('ps -o stat= -p "$1" 2>/dev/null || true', child);
     stopChild();
     expect(result).toEqual({ status: code, output: "out" });
     expect(readFileSync(join(dir, "err"), "utf8").replaceAll("\0", "").replace(/\n+$/, "")).toBe("err");
@@ -274,17 +271,17 @@ it("the shared bounder cleans up children on success and preserves command strea
 });
 
 it("graphite config path is resolved against the repo root", async () => {
-  const { dir, repo, git, bash } = await fixture();
+  const { dir, repo, git, direct, stdout, usesGt } = await fixture();
   const path = await repo("gt-rel");
-  const printed = await git(path, "rev-parse", "--git-path", ".graphite_repo_config");
+  const printed = await direct('out="$(git -C "$1" rev-parse --git-path .graphite_repo_config)"', path);
   const cfg = printed.startsWith("/") ? printed : `${path}/${printed}`;
   mkdirSync(dirname(cfg), { recursive: true });
   writeFileSync(cfg, '{"trunk":"master"}\n');
   await git(path, "update-ref", "refs/branch-metadata/feat", "HEAD");
-  expect((await bash('git_backend_graphite_config "$1" 2>/dev/null', path)).output).toBe(cfg);
-  const other = (fn: string) => bash(`cd "$1" && ${fn} "$2" 2>/dev/null`, dir, path);
-  expect((await other("git_backend")).output).toBe("gt");
-  expect(await other("git_backend_graphite_config")).toEqual({ status: 0, output: cfg });
+  expect((await stdout('git_backend_graphite_config "$1"', path)).output).toBe(cfg);
+  await direct('cd "$1"', dir);
+  expect(await usesGt(path)).toBe(true);
+  expect(await stdout('git_backend_graphite_config "$1"', path)).toEqual({ status: 0, output: cfg });
 });
 
 it("an origin hosted on Entire (et/) is entire, offline; a GitHub mirror on Entire stays gh", async () => {

@@ -61,7 +61,7 @@ tests/guard_ask.bats	346.860
 tests/handoff_beads.bats	55.508
 tests/handoff_provider_errors.test.ts	1.709
 tests/handoff_spawn.bats	107.780
-tests/herdr_app_deploy.bats	104.885
+tests/herdr_app_deploy.test.ts	6.237
 tests/herdr_layout_worktree.test.ts	3.000
 tests/install.test.ts	3.938
 tests/install_compiled.bats	36.400
@@ -89,7 +89,7 @@ tests/land_signals.test.ts	129.901
 tests/land_stacked.test.ts	53.007
 tests/land_wait.test.ts	25.666
 tests/land_wait_gh.test.ts	24.224
-tests/layout_config.bats	47.059
+tests/layout_config.test.ts	7.816
 tests/lint_grep_q.test.ts	0.034
 tests/mise_install.bats	2.599
 tests/node_modules_fresh.test.ts	0.046

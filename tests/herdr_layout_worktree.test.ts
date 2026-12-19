@@ -39,11 +39,11 @@ async function fixture() {
   for (const name of ["herdr-app", "hc"]) {
     writeFileSync(join(bin, name), readFileSync(join(ROOT, "tests/fixtures", `layout-${name}`)), { mode: 0o777 });
   }
-  const { direct, predicate, bash, ok } = await source('source "$ROOT/config/worktrunk/herdr-layout.sh"');
+  const { direct, predicate, bash, stdout, ok } = await source('source "$ROOT/config/worktrunk/herdr-layout.sh"');
   const clear = () => writeFileSync(log, "");
   const logged = (flags: string, pattern: string) => ok("grep", flags, "--", pattern, log);
   // As Bats' [[ "$(cat …)" == … ]]: only the text counts, not cat's status.
-  const shown = async () => (await bash('cat "$FAKE_STATE/shown" 2>/dev/null')).output;
+  const shown = async () => (await stdout('cat "$FAKE_STATE/shown"')).output;
   const label = (path: string) => direct('out="$(_wt_generate_session_name "$1")"', path);
   async function openSpace() {
     await direct(create, checkout);
@@ -200,7 +200,7 @@ it("handoff refuses to replace a live desk agent", async () => {
 it("handoff requires a prompt", async () => {
   const { openSpace, predicate, checkout } = await fixture();
   await openSpace();
-  expect(await predicate(handoff, checkout)).toBe(false);
+  expect(await predicate(`${handoff} 2>/dev/null`, checkout)).toBe(false);
 });
 
 it("default agent is bercail-desk-agent with no prompt; issue labels only when set", async () => {
@@ -240,7 +240,7 @@ it("a space with no Shell terminal gets no desk", async () => {
   await openSpace();
   await direct(`cp "$FAKE_STATE/spaces.json" "$FAKE_STATE/spaces.bak"
     jq 'map(if .id == "sp-child" then .tabs = [] else . end)' "$FAKE_STATE/spaces.bak" >"$FAKE_STATE/spaces.json"`);
-  expect(await predicate(startDefault, checkout)).toBe(false);
+  expect(await predicate(`${startDefault} 2>/dev/null`, checkout)).toBe(false);
   expect(await logged("-q", "^hc run")).toBe(false);
 });
 
@@ -277,8 +277,8 @@ it("with neither a window nor hc, post-start skips the space and a handoff fails
   const { state, hc, predicate, checkout, logged } = await fixture();
   writeFileSync(join(state, "down"), "");
   writeFileSync(hc, "#!/bin/sh\nexit 1\n");
-  expect(await predicate(create, checkout)).toBe(true);
-  expect(await predicate(`WT_HERDR_AGENT_PROMPT=x ${handoff}`, checkout)).toBe(false);
+  expect(await predicate(`${create} 2>/dev/null`, checkout)).toBe(true);
+  expect(await predicate(`WT_HERDR_AGENT_PROMPT=x ${handoff} 2>/dev/null`, checkout)).toBe(false);
   expect(await logged("-q", "^herdr-app do\\|^hc run")).toBe(false);
 });
 
@@ -293,7 +293,7 @@ it("with no window, post-start makes the space a kept labelled Shell and starts 
   expect(space).toMatch(/^sp[0-9a-f]{32}$/);
   expect(
     await predicate(`jq -e --arg f "$FEATURE" '.[0] | .cwd == $f and .parent == null
-    and (.labels["herdr.tab"] | test("^tb[0-9a-f]{32}$")) and .labels["bercail.space_name"] == "Main_Feature"' <<<"$shells"`),
+    and (.labels["herdr.tab"] | test("^tb[0-9a-f]{32}$")) and .labels["bercail.space_name"] == "Main_Feature"' <<<"$shells" >/dev/null`),
   ).toBe(true);
   expect(
     await logged("-q", `^run --bg --keep --no-parent --no-notify --cwd ${feature} --label herdr.space=${space} `),
@@ -302,7 +302,7 @@ it("with no window, post-start makes the space a kept labelled Shell and starts 
   expect(
     await predicate(
       `jq -e --arg p "$1" --arg s "$2" --arg f "$FEATURE" '
-    length == 1 and .[0].parent == $p and .[0].labels["bercail.space"] == $s and .[0].cwd == $f' <<<"$desks"`,
+    length == 1 and .[0].parent == $p and .[0].labels["bercail.space"] == $s and .[0].cwd == $f' <<<"$desks" >/dev/null`,
       shell,
       space,
     ),
@@ -324,7 +324,7 @@ it("with no window, post-start reuses its space and desk, and a handoff refuses 
   expect(await count(shells)).toBe(true);
   expect(
     await predicate(
-      `${desks} | jq -e --arg d "$desk" --arg s "$space" 'length == 1 and .[0].address == $d and .[0].labels["bercail.space"] == $s'`,
+      `${desks} | jq -e --arg d "$desk" --arg s "$space" 'length == 1 and .[0].address == $d and .[0].labels["bercail.space"] == $s' >/dev/null`,
     ),
   ).toBe(true);
   expect(await logged("-Eq", "^(kill|rm|run) ")).toBe(false);
@@ -394,9 +394,9 @@ it("with no window, a terminal of any space or a desk on the main checkout keeps
     folder,
   );
   expect(await predicate('wt_herdr_main_space "$1"', folder)).toBe(true);
-  expect(await predicate(`${shells} | jq -e 'length == 1 and .[0].labels["bercail.space_name"] == "_Main"'`)).toBe(
-    true,
-  );
+  expect(
+    await predicate(`${shells} | jq -e 'length == 1 and .[0].labels["bercail.space_name"] == "_Main"' >/dev/null`),
+  ).toBe(true);
 });
 
 it("with no window, a window's Shell someone cd'd into the checkout does not get its desk", async () => {
@@ -408,7 +408,7 @@ it("with no window, a window's Shell someone cd'd into the checkout does not get
   expect(await predicate(create, checkout)).toBe(true);
   expect(
     await predicate(
-      `${desks} | jq -e 'length == 1 and .[0].labels["bercail.space"] != "sp-main" and .[0].parent != "t1"'`,
+      `${desks} | jq -e 'length == 1 and .[0].labels["bercail.space"] != "sp-main" and .[0].parent != "t1"' >/dev/null`,
     ),
   ).toBe(true);
 });
@@ -446,7 +446,7 @@ it("with no window, a main checkout with no space gets a plain Shell space throu
   expect(await predicate('wt_herdr_main_space "$1"', repo)).toBe(true);
   expect(
     await predicate(
-      `${shells} | jq -e --arg r "$1" 'length == 1 and .[0].cwd == $r and .[0].labels["bercail.space_name"] == "Trunk_Repo"'`,
+      `${shells} | jq -e --arg r "$1" 'length == 1 and .[0].cwd == $r and .[0].labels["bercail.space_name"] == "Trunk_Repo"' >/dev/null`,
       repo,
     ),
   ).toBe(true);

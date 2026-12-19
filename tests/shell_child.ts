@@ -26,7 +26,11 @@ export function shellChild() {
     const exited = once(child, "exit").then(() => ({ value: "", done: true }) as const);
     const overrides: NodeJS.ProcessEnv = {};
     const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
+    // Where Bats left a stream on the test's own output: a regular file, never
+    // /dev/null, and never the marker's stdout.
+    const ambient = quote(join(dir, "diagnostics"));
 
+    // Keep stderr apart from stdout unless the case redirects it, as in Bats.
     // Only the caller can write the marker. Bash variables can't contain NUL,
     // so even a multiline command substitution has an unambiguous end.
     async function action(command: string, ...args: string[]) {
@@ -39,7 +43,7 @@ export function shellChild() {
         out=
         ${command}
         printf 'after rc=%s\\n%s\\0' "$rc" "$out"
-      } </dev/null 2>/dev/null\n`);
+      } </dev/null 2>>${ambient}\n`);
       let reply = "";
       while (!reply.endsWith("\0")) {
         const { value, done } = await Promise.race([replies.next(), exited]);
@@ -52,21 +56,23 @@ export function shellChild() {
     }
     // errexit on once, as Bats starts a test; after that the shell keeps
     // whatever option state the sourced code leaves.
-    await action(`set -e\ncd "$ROOT"\n${script} >/dev/null\nrc=0`);
+    await action(`set -e\ncd "$ROOT"\n${script} >>${ambient}\nrc=0`);
     // Direct predicates must return. A substitution (including Bats run) can
     // exit with an ordinary failure status as long as its caller survives.
     // Each runs as a condition, as Bats' && and run did, so set -e inside it doesn't apply.
     const ok = async (...args: string[]) =>
-      (await action('if "$@" >/dev/null; then rc=0; else rc=$?; fi', ...args)).status === 0;
-    const bash = (body: string, ...args: string[]) =>
-      action(`if out="$(\nexec 2>&1\n${body}\n)"; then rc=0; else rc=$?; fi`, ...args);
+      (await action(`if "$@" >>${ambient}; then rc=0; else rc=$?; fi`, ...args)).status === 0;
+    const stdout = (body: string, ...args: string[]) =>
+      action(`if out="$(\n${body}\n)"; then rc=0; else rc=$?; fi`, ...args);
+    // Bats run merges both streams inside the substitution.
+    const bash = (body: string, ...args: string[]) => stdout(`exec 2>&1\n${body}`, ...args);
     // A bare call (unlike `call || fail`), in the caller under its errexit.
     // Keep assignments there too: the next action sees what this one changed.
     const direct = async (body: string, ...args: string[]) =>
-      (await action(`{\n${body}\n} >/dev/null\nrc=$?`, ...args)).output;
+      (await action(`{\n${body}\n} >>${ambient}\nrc=$?`, ...args)).output;
     const predicate = async (body: string, ...args: string[]) =>
-      (await action(`if {\n${body}\n} >/dev/null; then rc=0; else rc=$?; fi`, ...args)).status === 0;
-    return { env: overrides, ok, bash, direct, predicate };
+      (await action(`if {\n${body}\n} >>${ambient}; then rc=0; else rc=$?; fi`, ...args)).status === 0;
+    return { env: overrides, ok, bash, stdout, direct, predicate };
   }
   return { dir, bin, env, need, source };
 }
