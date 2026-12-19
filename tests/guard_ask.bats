@@ -1135,7 +1135,7 @@ ledger() { bercail shep question json | jq -c --arg t "$1" '.questions[] | selec
   worker "$id"
   card "$id" >/dev/null
   ledger "$id" | jq -e --arg o "$ORIGIN" '.guard.defaults.why
-    == "each ref it deletes is land'"'"'s own, at a commit on the default branch of the repo \($o) on this machine at the last check"' \
+    == "each ref it deletes is land'"'"'s own, at a commit on the default branch of the repo \($o) on this machine, or one whose change it made again, at the last check"' \
     >/dev/null || fail "card: $(ledger "$id")"
   before "$id" 5
   jq -e '.outcome == "ran" and .exit == 0 and .defaulted == true' <<<"$(event "$id")" >/dev/null \
