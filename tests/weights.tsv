@@ -141,7 +141,7 @@ tests/routine_rules.bats	47.580
 tests/routines.test.ts	0.482
 tests/run.bats	59.248
 tests/sandbox.test.ts	0.871
-tests/scratch.bats	66.041
+tests/scratch.test.ts	35.328
 tests/shell.test.ts	0.973
 tests/shell_block.test.ts	0.571
 tests/shell_child.test.ts	0.599
