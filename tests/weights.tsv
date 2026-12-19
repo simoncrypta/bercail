@@ -9,7 +9,7 @@ tests/actor_pi.bats	0
 tests/actor_pi.test.ts	0.018
 tests/agents_mod.test.ts	0.053
 tests/autopilot_state.bats	12.686
-tests/bash_runtime.bats	18.400
+tests/bash_runtime.test.ts	0.420
 tests/behaviors.test.ts	0.039
 tests/benchmarks_replay.test.ts	1.800
 tests/benchmarks_replay_agent.test.ts	2.033
@@ -97,7 +97,7 @@ tests/old_names.test.ts	0.478
 tests/omarchy.test.ts	1.293
 tests/omarchy_post_update.test.ts	2.434
 tests/packaged_install.bats	6.641
-tests/packaging.bats	9.570
+tests/packaging.test.ts	0.637
 tests/pane_mod.test.ts	0.221
 tests/pi_code.test.ts	8.501
 tests/pi_emphasis.bats	0
