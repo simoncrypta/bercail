@@ -50,7 +50,9 @@ export function shellChild() {
       if (!match) throw new Error(`Unexpected Bash reply: ${reply}`);
       return { status: Number(match[1]), output: match[2] };
     }
-    await action(`set -e\ncd "$ROOT"\n${script} >/dev/null\nset +e\nrc=0`);
+    // errexit on once, as Bats starts a test; after that the shell keeps
+    // whatever option state the sourced code leaves.
+    await action(`set -e\ncd "$ROOT"\n${script} >/dev/null\nrc=0`);
     // Direct predicates must return. A substitution (including Bats run) can
     // exit with an ordinary failure status as long as its caller survives.
     // Each runs as a condition, as Bats' && and run did, so set -e inside it doesn't apply.
@@ -58,7 +60,13 @@ export function shellChild() {
       (await action('if "$@" >/dev/null; then rc=0; else rc=$?; fi', ...args)).status === 0;
     const bash = (body: string, ...args: string[]) =>
       action(`if out="$(\nexec 2>&1\n${body}\n)"; then rc=0; else rc=$?; fi`, ...args);
-    return { env: overrides, ok, bash };
+    // A bare call (unlike `call || fail`), in the caller under its errexit.
+    // Keep assignments there too: the next action sees what this one changed.
+    const direct = async (body: string, ...args: string[]) =>
+      (await action(`{\n${body}\n} >/dev/null\nrc=$?`, ...args)).output;
+    const predicate = async (body: string, ...args: string[]) =>
+      (await action(`if {\n${body}\n} >/dev/null; then rc=0; else rc=$?; fi`, ...args)).status === 0;
+    return { env: overrides, ok, bash, direct, predicate };
   }
   return { dir, bin, env, need, source };
 }

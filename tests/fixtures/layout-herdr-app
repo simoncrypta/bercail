@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+printf 'herdr-app %s\n' "$*" >>"$CALL_LOG"
+[[ -f "$FAKE_STATE/down" ]] && exit 1
+spaces="$FAKE_STATE/spaces.json"
+[[ -f "$spaces" ]] || printf '[{"id":"sp-parent","name":"Main","folder":"/main","tabs":[{"terminals":[{"terminal":"t1"}]}]}]' >"$spaces"
+[[ -f "$FAKE_STATE/shown" ]] || printf 'sp-parent' >"$FAKE_STATE/shown"
+case "$1 ${2:-}" in
+  "status ") printf '{"space":"%s"}\n' "$(cat "$FAKE_STATE/shown")" ;;
+  "ls ") jq '{spaces: .}' "$spaces" ;;
+  "do space.new")
+    name="$4"; folder="$6"
+    jq --arg n "$name" --arg f "$folder" \
+      '. + [{id:"sp-child",name:$n,folder:$f,tabs:[{terminals:[{terminal:"t9"}]}]}]' "$spaces" >"$spaces.tmp"
+    mv "$spaces.tmp" "$spaces"
+    printf 'sp-child' >"$FAKE_STATE/shown"
+    printf '{"space":"sp-child","tab":"tb1","terminal":"t9"}\n' ;;
+  "do space.select") printf '%s' "$4" >"$FAKE_STATE/shown"; echo '{"ok":true}' ;;
+  "do space.close")
+    jq --arg id "$4" 'map(select(.id != $id))' "$spaces" >"$spaces.tmp"
+    mv "$spaces.tmp" "$spaces"; echo '{"ok":true}' ;;
+  *) echo '{"ok":true}' ;;
+esac

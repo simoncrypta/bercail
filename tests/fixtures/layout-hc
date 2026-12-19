@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+printf 'hc %s\n' "$*" >>"$CALL_LOG"
+[[ "$1" != run ]] || printf 'TERM=%s\n' "$TERM" >>"$CALL_LOG"
+case "$1" in
+  ls)
+    all='[{"address":"t9","state":"live","labels":{}}]'
+    [[ ! -f "$FAKE_STATE/desk" ]] \
+      || all='[{"address":"t9","state":"live","labels":{}},{"address":"t5","state":"live","labels":{"bercail.role":"agent","bercail.space":"sp-child"}}]'
+    # --label K=V filters, as hc's do.
+    want='[]'
+    while [[ $# -gt 0 ]]; do
+      [[ "$1" != --label ]] || want="$(jq -c --arg kv "$2" '. + [$kv]' <<<"$want")"
+      shift
+    done
+    jq -c --argjson w "$want" '{terminals: [.[] | select(. as $t | all($w[]; $t.labels[split("=")[0]] == (split("=")[1:] | join("="))))
+      | {address, state}]}' <<<"$all" ;;
+  get)
+    if [[ "$2" == t5 ]]; then
+      echo '{"address":"t5","labels":{"bercail.role":"agent","bercail.space":"sp-child"}}'
+    else
+      # A terminal's live folder, when $FAKE_STATE/cwd-<address> names one.
+      jq -nc --arg a "$2" --arg c "$(cat "$FAKE_STATE/cwd-$2" 2>/dev/null)" \
+        '{address: $a, labels: {}} + (if $c == "" then {} else {cwd: $c} end)'
+    fi ;;
+  run) echo '{"address":"t10"}' ;;
+  *) echo '{}' ;;
+esac

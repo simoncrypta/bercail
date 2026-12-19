@@ -62,7 +62,7 @@ tests/handoff_beads.bats	55.508
 tests/handoff_provider_errors.test.ts	1.709
 tests/handoff_spawn.bats	107.780
 tests/herdr_app_deploy.bats	104.885
-tests/herdr_layout_worktree.bats	30.221
+tests/herdr_layout_worktree.test.ts	3.000
 tests/install.test.ts	3.938
 tests/install_compiled.bats	36.400
 tests/install_ref.bats	43.949
@@ -204,5 +204,5 @@ tests/trail_jobs.test.ts	12.729
 tests/usage.test.ts	0.088
 tests/usage_limit_reason.test.ts	2.829
 tests/worker_release.test.ts	0.068
-tests/worktrunk_integration.bats	619.947
+tests/worktrunk_integration.test.ts	7.387
 tests/worktrunk_live.bats	0
