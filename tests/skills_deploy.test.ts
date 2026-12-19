@@ -1,0 +1,277 @@
+// Skill recipes, their Pi links, and the libraries installed from handoff.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, vi } from "vite-plus/test";
+import { shellChild } from "./shell_child.ts";
+
+vi.setConfig({ testTimeout: 300_000 });
+
+async function fixture() {
+  const { dir, env, source } = shellChild();
+  env.BATS_TEST_TMPDIR = dir;
+  // deploy_lib bundles with Node. Leave the case bin (including its failing
+  // node) off PATH, and use the runner's binary rather than a version shim.
+  const guards = env.PATH!.split(":")[0]!;
+  writeFileSync(join(guards, "node"), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`, {
+    mode: 0o777,
+  });
+  const { direct, predicate } = await source(`{
+    for tool in curl mise brew wget op; do
+      command -v "$tool" >/dev/null 2>&1 || continue
+      printf '#!/bin/sh\\necho "%s $*" >>"$BATS_TEST_TMPDIR/blocked"\\nexit 127\\n' "$tool" >"\${PATH%%:*}/$tool"
+      chmod +x "\${PATH%%:*}/$tool"
+    done
+    mkdir -p "$XDG_CONFIG_HOME"
+    source "$ROOT/lib/common.sh"
+    source "$ROOT/lib/config.sh"
+    source "$ROOT/lib/skills.sh"
+    export INSTALL_SRC="$ROOT"
+    export BERCAIL_CONFIG_DIR="$XDG_CONFIG_HOME/bercail"
+    export BERCAIL_USER_CONFIG="$BERCAIL_CONFIG_DIR/config.toml"
+    export AGENTS_SKILLS_DIR="$HOME/.agents/skills"
+    YES=1 DRY_RUN=0
+
+    need_tag() {
+      git -C "$ROOT" rev-parse -q --verify "refs/tags/$1" >/dev/null || {
+        echo "release tag $1 is missing: git -C $ROOT fetch --tags" >&2
+        return 1
+      }
+    }
+    old_review_skill() {
+      need_tag "$1"
+      mkdir -p "$AGENTS_SKILLS_DIR/review" "$HOME/.pi/agent/skills"
+      git -C "$ROOT" archive "$1" skills/review | tar -x --strip-components=2 -C "$AGENTS_SKILLS_DIR/review"
+      ln -s "$AGENTS_SKILLS_DIR/review" "$HOME/.pi/agent/skills/review"
+    }
+    review_releases() {
+      local tag
+      git -C "$ROOT" tag -l 'v*' | while IFS= read -r tag; do
+        git -C "$ROOT" cat-file -e "$tag:skills/review/SKILL.md" 2>/dev/null && printf '%s\\n' "$tag"
+      done
+    }
+  }`);
+  const deploy = () => direct("deploy_skills >/dev/null");
+  const quietDeploy = () => direct("deploy_skills >/dev/null 2>&1");
+  const uninstall = () => direct("remove_managed_skills >/dev/null");
+  // The digest is of this older release's text, not the person's edits.
+  const council = () =>
+    direct(`mkdir -p "$AGENTS_SKILLS_DIR/council" "$HOME/.pi/agent/skills"
+    printf -- '---\\nname: council\\n---\\n\\nLaunch every \`bstack-council-*\` subagent.\\n' >"$AGENTS_SKILLS_DIR/council/SKILL.md"
+    printf 'SKILL.md\\nMANIFEST\\n' >"$AGENTS_SKILLS_DIR/council/MANIFEST"
+    ln -s "$AGENTS_SKILLS_DIR/council" "$HOME/.pi/agent/skills/council"
+    BERCAIL_RETIRED_SKILL_FILES=(
+      "council/SKILL.md e96b7755055330174617ea71f5b56f9410f0ad3c4abd73de8ed18e86704c1ba3"
+      "council/MANIFEST acdcb3c48ccf4ce67b0a88f86261ab8a4f28ca34ab7d342f272391975ca8fb7f"
+    )`);
+  const review = () => direct("old_review_skill v0.17.4");
+  return { dir, direct, predicate, deploy, quietDeploy, uninstall, council, review };
+}
+
+it("deploy_skills installs canonical skills and links them for pi", async () => {
+  const { direct, deploy, predicate } = await fixture();
+  await direct(`rm -rf "$HOME/.agents" "$HOME/.pi"
+    mkdir -p "$AGENTS_SKILLS_DIR/handoff"
+    : >"$AGENTS_SKILLS_DIR/handoff/MANIFEST"`);
+  await deploy();
+  const failure = await direct(`for id in "\${BERCAIL_SKILL_IDS[@]}"; do
+    diff -r "$ROOT/skills/$id" "$AGENTS_SKILLS_DIR/$id" || { _sc_out="skill $id is not its source"; break; }
+    [[ -L "$HOME/.pi/agent/skills/$id" ]] || { _sc_out="pi link for $id missing"; break; }
+  done`);
+  expect(failure).toBe("");
+  expect(await predicate(`[[ -z "$(find "$AGENTS_SKILLS_DIR" -path '*/scripts/*' -type f ! -perm -u+x)" ]]`)).toBe(
+    true,
+  );
+  expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/handoff/MANIFEST" ]]')).toBe(true);
+});
+
+it("deploy_skills removes the handoff resources an older release installed", async () => {
+  const { direct, deploy, predicate } = await fixture();
+  await direct(String.raw`mkdir -p "$AGENTS_SKILLS_DIR/handoff/resources"
+    printf 'old\n' >"$AGENTS_SKILLS_DIR/handoff/resources/handoff.md"
+    printf 'old\n' >"$AGENTS_SKILLS_DIR/handoff/resources/keys.md"
+    printf 'mine\n' >"$AGENTS_SKILLS_DIR/handoff/resources/notes.md"`);
+  await deploy();
+  expect(
+    await predicate(
+      '[[ ! -e "$AGENTS_SKILLS_DIR/handoff/resources/handoff.md" && ! -e "$AGENTS_SKILLS_DIR/handoff/resources/keys.md" ]]',
+    ),
+  ).toBe(true);
+  expect(await predicate('[[ -f "$AGENTS_SKILLS_DIR/handoff/resources/notes.md" ]]')).toBe(true);
+  const missing = await direct(String.raw`while IFS= read -r link; do
+    [[ -e "$AGENTS_SKILLS_DIR/handoff/$link" ]] || { _sc_out="$link"; break; }
+  done < <(grep -oE 'resources/[a-z-]+\.md' "$AGENTS_SKILLS_DIR/handoff/SKILL.md" | sort -u)`);
+  expect(missing).toBe("");
+});
+
+it("deploy_skills removes the council skill an older release installed, and its pi link", async () => {
+  const { council, deploy, predicate } = await fixture();
+  await council();
+  await deploy();
+  expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/council" ]]')).toBe(true);
+  expect(await predicate('[[ ! -L "$HOME/.pi/agent/skills/council" ]]')).toBe(true);
+});
+
+it("deploy_skills keeps the files someone added to the old council skill, their own MANIFEST too", async () => {
+  const { council, direct, quietDeploy, predicate } = await fixture();
+  await council();
+  await direct(String.raw`printf 'mine\n' >"$AGENTS_SKILLS_DIR/council/my-notes.md"
+    printf 'my manifest\n' >"$AGENTS_SKILLS_DIR/council/MANIFEST"`);
+  await quietDeploy();
+  expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/council/SKILL.md" ]]')).toBe(true);
+  expect(await predicate('grep -qx mine "$AGENTS_SKILLS_DIR/council/my-notes.md"')).toBe(true);
+  expect(await predicate(`grep -qx 'my manifest' "$AGENTS_SKILLS_DIR/council/MANIFEST"`)).toBe(true);
+});
+
+it("deploy_skills keeps a council skill folder that is a link, and the files behind it", async () => {
+  const { council, direct, deploy, predicate } = await fixture();
+  await council();
+  await direct(`mv "$AGENTS_SKILLS_DIR/council" "$BATS_TEST_TMPDIR/my-council"
+    ln -s "$BATS_TEST_TMPDIR/my-council" "$AGENTS_SKILLS_DIR/council"`);
+  await deploy();
+  expect(
+    await predicate('[[ -f "$BATS_TEST_TMPDIR/my-council/SKILL.md" && -f "$BATS_TEST_TMPDIR/my-council/MANIFEST" ]]'),
+  ).toBe(true);
+  expect(await predicate('[[ -L "$HOME/.pi/agent/skills/council" ]]')).toBe(true);
+});
+
+it("deploy_skills keeps a council skill that is not bercail's, even one that names a seat", async () => {
+  const { council, direct, deploy, predicate } = await fixture();
+  await council();
+  await direct(
+    String.raw`printf -- '---\nname: council\n---\n\nNot the bstack-council-gpt seat.\n' >"$AGENTS_SKILLS_DIR/council/SKILL.md"`,
+  );
+  await deploy();
+  expect(await predicate(`grep -q 'Not the bstack-council-gpt seat' "$AGENTS_SKILLS_DIR/council/SKILL.md"`)).toBe(true);
+  expect(await predicate('[[ -L "$HOME/.pi/agent/skills/council" ]]')).toBe(true);
+});
+
+it("uninstall removes the council skill an older release installed", async () => {
+  const { council, uninstall, predicate } = await fixture();
+  await council();
+  await uninstall();
+  expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/council" && ! -L "$HOME/.pi/agent/skills/council" ]]')).toBe(
+    true,
+  );
+});
+
+it("over 30 releases shipped the review skill that deploy_skills removes", async () => {
+  const { direct, predicate } = await fixture();
+  await direct('need_tag v0.17.4\nn="$(review_releases | wc -l)"');
+  expect(await predicate("((n > 30))")).toBe(true);
+});
+
+// Keep the deploy in the caller, with the release stream on stdin, not in a predicate.
+async function removesReviewSkills(fourth: number) {
+  const { dir, direct, predicate } = await fixture();
+  await direct(
+    `n=0
+    need_tag v0.17.4
+    while IFS= read -r tag; do
+      old_review_skill "$tag"
+      deploy_skills >/dev/null
+      # A failed check writes its message to a file, as Bats' fail printed one: no shell variable the code could see.
+      [[ ! -e "$AGENTS_SKILLS_DIR/review" ]] || { echo "an update keeps $tag's review skill: $(find "$AGENTS_SKILLS_DIR/review")" >"$BATS_TEST_TMPDIR/failure"; break; }
+      [[ ! -L "$HOME/.pi/agent/skills/review" ]] || { echo "an update keeps the pi link to $tag's review skill" >"$BATS_TEST_TMPDIR/failure"; break; }
+      n=$((n + 1))
+    done < <(review_releases | awk -v k="$1" 'NR % 4 == k')`,
+    String(fourth),
+  );
+  const failure = join(dir, "failure");
+  expect(existsSync(failure) ? readFileSync(failure, "utf8") : "").toBe("");
+  expect(await predicate("((n > 0))")).toBe(true);
+}
+
+it("deploy_skills removes the review skill the 1st, 5th, ... release installed, and its pi link", () =>
+  removesReviewSkills(1));
+it("deploy_skills removes the review skill the 2nd, 6th, ... release installed, and its pi link", () =>
+  removesReviewSkills(2));
+it("deploy_skills removes the review skill the 3rd, 7th, ... release installed, and its pi link", () =>
+  removesReviewSkills(3));
+it("deploy_skills removes the review skill the 4th, 8th, ... release installed, and its pi link", () =>
+  removesReviewSkills(0));
+
+it("deploy_skills keeps a review script someone edited and a file they added, and removes the rest", async () => {
+  const { review, direct, quietDeploy, predicate } = await fixture();
+  await review();
+  await direct(String.raw`printf '# mine\n' >>"$AGENTS_SKILLS_DIR/review/scripts/publish-github.sh"
+    printf 'mine\n' >"$AGENTS_SKILLS_DIR/review/notes.md"`);
+  await quietDeploy();
+  expect(
+    await predicate(
+      '[[ ! -e "$AGENTS_SKILLS_DIR/review/SKILL.md" && ! -e "$AGENTS_SKILLS_DIR/review/scripts/wait-comments.sh" ]]',
+    ),
+  ).toBe(true);
+  expect(await predicate(`grep -qx '# mine' "$AGENTS_SKILLS_DIR/review/scripts/publish-github.sh"`)).toBe(true);
+  expect(await predicate('grep -qx mine "$AGENTS_SKILLS_DIR/review/notes.md"')).toBe(true);
+});
+
+it("deploy_skills keeps a review skill whose scripts folder is a link, and the files behind it", async () => {
+  const { review, direct, quietDeploy, predicate } = await fixture();
+  await review();
+  await direct(`mv "$AGENTS_SKILLS_DIR/review/scripts" "$BATS_TEST_TMPDIR/my-scripts"
+    ln -s "$BATS_TEST_TMPDIR/my-scripts" "$AGENTS_SKILLS_DIR/review/scripts"`);
+  await quietDeploy();
+  expect(
+    await predicate(
+      '[[ -f "$BATS_TEST_TMPDIR/my-scripts/wait-comments.sh" && -f "$BATS_TEST_TMPDIR/my-scripts/publish-github.sh" ]]',
+    ),
+  ).toBe(true);
+  expect(await predicate('[[ -L "$AGENTS_SKILLS_DIR/review/scripts" ]]')).toBe(true);
+});
+
+it("a dry run names each review file it would remove once, and removes none", async () => {
+  const { review, direct, predicate } = await fixture();
+  await review();
+  await direct('out="$(DRY_RUN=1 deploy_skills 2>&1)"');
+  expect(await predicate('[[ "$(grep -c "remove: $AGENTS_SKILLS_DIR/review/SKILL.md$" <<<"$out")" == 1 ]]')).toBe(true);
+  expect(await predicate('[[ -f "$AGENTS_SKILLS_DIR/review/SKILL.md" && -L "$HOME/.pi/agent/skills/review" ]]')).toBe(
+    true,
+  );
+});
+
+it("deploy_skills keeps a folder of the old council skill that bercail never shipped there", async () => {
+  const { council, direct, quietDeploy, predicate } = await fixture();
+  await council();
+  await direct('mkdir "$AGENTS_SKILLS_DIR/council/scripts"');
+  await quietDeploy();
+  expect(await predicate('[[ -d "$AGENTS_SKILLS_DIR/council/scripts" ]]')).toBe(true);
+});
+
+it("uninstall removes the review skill an older release installed", async () => {
+  const { review, uninstall, predicate } = await fixture();
+  await review();
+  await uninstall();
+  expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/review" && ! -L "$HOME/.pi/agent/skills/review" ]]')).toBe(true);
+});
+
+it("deploy_skills preserves a foreign path in the pi skills dir", async () => {
+  const { direct, predicate } = await fixture();
+  await direct(String.raw`rm -rf "$HOME/.agents" "$HOME/.pi"
+    mkdir -p "$HOME/.pi/agent/skills/handoff"
+    printf 'foreign\n' >"$HOME/.pi/agent/skills/handoff/SKILL.md"
+    output="$(deploy_skills 2>&1)"`);
+  expect(await predicate(`grep -q 'preserving pre-existing skill path' <<<"$output"`)).toBe(true);
+  expect(await predicate(`grep -qx 'foreign' "$HOME/.pi/agent/skills/handoff/SKILL.md"`)).toBe(true);
+});
+
+it("uninstall scrubs the pi skill links", async () => {
+  const { direct, deploy, uninstall, predicate } = await fixture();
+  await direct('rm -rf "$HOME/.agents" "$HOME/.pi"');
+  await deploy();
+  expect(await predicate('[[ -L "$HOME/.pi/agent/skills/handoff" ]]')).toBe(true);
+  await uninstall();
+  expect(await predicate('[[ ! -e "$HOME/.pi/agent/skills/handoff" ]]')).toBe(true);
+  expect(await predicate('[[ ! -d "$AGENTS_SKILLS_DIR/handoff" ]]')).toBe(true);
+});
+
+async function copiedLibrary(name: string) {
+  const { direct, predicate } = await fixture();
+  await direct("deploy_lib >/dev/null");
+  expect(await predicate('cmp -s "$ROOT/skills/handoff/scripts/$1" "$BERCAIL_SHARE_DIR/lib/$1"', name)).toBe(true);
+  expect(await predicate('cmp -s "$ROOT/skills/handoff/scripts/$1" "$ROOT/lib/$1"', name)).toBe(true);
+  if (name !== "git-backend.sh") expect(await predicate('[[ ! -L "$BERCAIL_SHARE_DIR/lib/$1" ]]', name)).toBe(true);
+}
+
+it("deploy_lib copies git-backend.sh next to the other libs", () => copiedLibrary("git-backend.sh"));
+it("deploy_lib copies pi-log.sh next to the other libs", () => copiedLibrary("pi-log.sh"));
+it("deploy_lib copies toml.sh next to the other libs", () => copiedLibrary("toml.sh"));

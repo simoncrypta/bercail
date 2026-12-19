@@ -31,6 +31,7 @@ export function shellChild() {
     const ambient = quote(join(dir, "diagnostics"));
 
     // Keep stderr apart from stdout unless the case redirects it, as in Bats.
+    // Reserve _sc_out for replies. The case owns its variables, including out.
     // Only the caller can write the marker. Bash variables can't contain NUL,
     // so even a multiline command substitution has an unambiguous end.
     async function action(command: string, ...args: string[]) {
@@ -40,9 +41,9 @@ export function shellChild() {
       child.stdin!.write(`{
         set -- ${args.map(quote).join(" ")}
         ${exports.join("\n")}
-        out=
+        _sc_out=
         ${command}
-        printf 'after rc=%s\\n%s\\0' "$rc" "$out"
+        printf 'after rc=%s\\n%s\\0' "$rc" "\${_sc_out-}"
       } </dev/null 2>>${ambient}\n`);
       let reply = "";
       while (!reply.endsWith("\0")) {
@@ -63,16 +64,28 @@ export function shellChild() {
     const ok = async (...args: string[]) =>
       (await action(`if "$@" >>${ambient}; then rc=0; else rc=$?; fi`, ...args)).status === 0;
     const stdout = (body: string, ...args: string[]) =>
-      action(`if out="$(\n${body}\n)"; then rc=0; else rc=$?; fi`, ...args);
+      action(`if _sc_out="$(\n${body}\n)"; then rc=0; else rc=$?; fi`, ...args);
     // Bats run merges both streams inside the substitution.
     const bash = (body: string, ...args: string[]) => stdout(`exec 2>&1\n${body}`, ...args);
+    // Bats' if out="$(…)": the case's out is set, as the next call will see it.
+    const assignOut = (body: string, ...args: string[]) =>
+      action(`if out="$(\n${body}\n)"; then rc=0; else rc=$?; fi\n_sc_out=$out`, ...args);
     // A bare call (unlike `call || fail`), in the caller under its errexit.
-    // Keep assignments there too: the next action sees what this one changed.
+    // Assign _sc_out in the body only when TypeScript needs a value back.
     const direct = async (body: string, ...args: string[]) =>
       (await action(`{\n${body}\n} >>${ambient}\nrc=$?`, ...args)).output;
+    // Bats' local out shadows the value but inherits its export flag. Until
+    // assignment a child process still gets the exported outer value.
+    const localOut = (reader: "shell" | "child") =>
+      direct(
+        `if [[ -v out && \${out@a} != *x* ]]; then unset out
+         elif [[ $1 == shell && -v out ]]; then unset out; export out
+         fi`,
+        reader,
+      );
     const predicate = async (body: string, ...args: string[]) =>
       (await action(`if {\n${body}\n} >>${ambient}; then rc=0; else rc=$?; fi`, ...args)).status === 0;
-    return { env: overrides, ok, bash, stdout, direct, predicate };
+    return { env: overrides, ok, bash, stdout, localOut, assignOut, direct, predicate };
   }
   return { dir, bin, env, need, source };
 }

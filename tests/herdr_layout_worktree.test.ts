@@ -39,12 +39,14 @@ async function fixture() {
   for (const name of ["herdr-app", "hc"]) {
     writeFileSync(join(bin, name), readFileSync(join(ROOT, "tests/fixtures", `layout-${name}`)), { mode: 0o777 });
   }
-  const { direct, predicate, bash, stdout, ok } = await source('source "$ROOT/config/worktrunk/herdr-layout.sh"');
+  const { direct, predicate, bash, stdout, ok, localOut } = await source(
+    'source "$ROOT/config/worktrunk/herdr-layout.sh"',
+  );
   const clear = () => writeFileSync(log, "");
   const logged = (flags: string, pattern: string) => ok("grep", flags, "--", pattern, log);
   // As Bats' [[ "$(cat …)" == … ]]: only the text counts, not cat's status.
   const shown = async () => (await stdout('cat "$FAKE_STATE/shown"')).output;
-  const label = (path: string) => direct('out="$(_wt_generate_session_name "$1")"', path);
+  const label = (path: string) => direct('got="$(_wt_generate_session_name "$1")"\n_sc_out=$got', path);
   async function openSpace() {
     await direct(create, checkout);
     clear();
@@ -87,6 +89,7 @@ async function fixture() {
     desks,
     count,
     need,
+    localOut,
     direct,
     predicate,
     bash,
@@ -188,9 +191,10 @@ it("handoff starts the desk agent under the Shell, no tab of its own, with its p
 });
 
 it("handoff refuses to replace a live desk agent", async () => {
-  const { openSpace, state, bash, checkout, logged } = await fixture();
+  const { openSpace, state, localOut, bash, checkout, logged } = await fixture();
   await openSpace();
   writeFileSync(join(state, "desk"), "");
+  await localOut("shell");
   const { status, output } = await bash(`WT_HERDR_AGENT_PROMPT=bercail-0s2 ${handoff}`, checkout);
   expect(status, output).not.toBe(0);
   expect(output).toContain("already has desk t5");
@@ -261,7 +265,8 @@ it("layout close finds the space by worktree path after the checkout's branch ch
   const path = realpathSync(wt);
   await direct('wt_herdr_layout_create Branch-a_Main "$1"', wt);
   const id = await direct(
-    `out="$(jq -r --arg f "$1" '.[] | select(.folder == $f) | .id' "$FAKE_STATE/spaces.json")"`,
+    `id="$(jq -r --arg f "$1" '.[] | select(.folder == $f) | .id' "$FAKE_STATE/spaces.json")"
+    _sc_out=$id`,
     path,
   );
   expect(id).not.toBe("");
@@ -288,8 +293,8 @@ it("with no window, post-start makes the space a kept labelled Shell and starts 
   expect(await predicate(create, checkout)).toBe(true);
   await direct(`shells="$(${shells})"`);
   expect(await predicate('[[ "$(jq length <<<"$shells")" -eq 1 ]]')).toBe(true);
-  const shell = await direct(`out="$(jq -r '.[0].address' <<<"$shells")"`);
-  const space = await direct(`out="$(jq -r '.[0].labels["herdr.space"]' <<<"$shells")"`);
+  const shell = await direct(`shell="$(jq -r '.[0].address' <<<"$shells")"\n_sc_out=$shell`);
+  const space = await direct(`space="$(jq -r '.[0].labels["herdr.space"]' <<<"$shells")"\n_sc_out=$space`);
   expect(space).toMatch(/^sp[0-9a-f]{32}$/);
   expect(
     await predicate(`jq -e --arg f "$FEATURE" '.[0] | .cwd == $f and .parent == null
@@ -331,7 +336,7 @@ it("with no window, post-start reuses its space and desk, and a handoff refuses 
 });
 
 it("a terminal that ends between hc ls and hc get leaves the desk's ownership known, and the desk starts", async () => {
-  const { headless, hc, direct, bash, checkout, count, desks } = await fixture();
+  const { headless, hc, direct, localOut, bash, checkout, count, desks } = await fixture();
   await headless();
   renameSync(hc, `${hc}-core`);
   writeFileSync(
@@ -343,6 +348,7 @@ exec "\${0%/*}/hc-core" "$@"
     { mode: 0o777 },
   );
   await direct(`jq -n '[{address:"t-gone",cwd:"/elsewhere",parent:null,labels:{},state:"live"}]' >"$HC_STATE"`);
+  await localOut("shell");
   const { status, output } = await bash(`WT_HERDR_AGENT_PROMPT=bercail-0s1 ${handoff}`, checkout);
   expect(status, output).toBe(0);
   expect(output).not.toContain("UNKNOWN");

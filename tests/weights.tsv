@@ -44,7 +44,8 @@ tests/desk_model.test.ts	0.876
 tests/desk_model_pi.test.ts	0.051
 tests/desk_restart.test.ts	22.191
 tests/desk_restore.test.ts	33.973
-tests/desk_secret.bats	11.216
+tests/desk_secret.bats	0
+tests/desk_secret.test.ts	2.242
 tests/desk_session_pi.bats	0
 tests/desk_session_pi.test.ts	0.231
 tests/desk_upgrade.bats	358.213
@@ -188,7 +189,7 @@ tests/shep_trails.test.ts	78.323
 tests/shep_views.test.ts	0.067
 tests/sibling.test.ts	0.278
 tests/siblings_pi.test.ts	0.122
-tests/skills_deploy.bats	168.316
+tests/skills_deploy.test.ts	10.245
 tests/slots.bats	11.994
 tests/spaces_mod.test.ts	0.102
 tests/stack_membership.test.ts	0.062

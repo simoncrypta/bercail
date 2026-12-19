@@ -80,13 +80,13 @@ grep -Fxq "$FZF_SELECT" "$FZF_INPUT" || exit 1
 printf '%s\\n' "$FZF_SELECT"
 exit "$FZF_STATUS"`,
   );
-  const { bash, ok, env } = await source('source "$ROOT/config/shell/bercail.inc.sh"');
+  const { bash, ok, env, localOut } = await source('source "$ROOT/config/shell/bercail.inc.sh"');
   function setList(json: string, status = 0) {
     writeFileSync(list, `${json}\n`);
     env.WT_LIST_STATUS = String(status);
   }
   const run = (...args: string[]) => bash('"$@"', ...args);
-  return { run, ok, env, root: setup.ROOT, setList, list, wt, git, herdr, input };
+  return { run, ok, env, localOut, root: setup.ROOT, setList, list, wt, git, herdr, input };
 }
 
 it("wts opens the space of the worktree worktrunk lists for the branch", async () => {
@@ -337,7 +337,8 @@ it("wtd does not close the space when remove fails", async () => {
 });
 
 it("the shell block leaves a person's t and d alone and defines none of its own", async () => {
-  const { run, root } = await fixture();
+  const { run, root, localOut } = await fixture();
+  await localOut("child");
   const result = await run(
     "bash",
     "-c",

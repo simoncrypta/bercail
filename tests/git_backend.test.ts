@@ -7,7 +7,9 @@ import { shellChild } from "./shell_child.ts";
 
 async function fixture() {
   const { dir, need, source } = shellChild();
-  const { direct, bash, stdout, ok, env } = await source('set -o pipefail\nsource "$ROOT/lib/git-backend.sh"');
+  const { direct, bash, stdout, ok, env, localOut } = await source(
+    'set -o pipefail\nsource "$ROOT/lib/git-backend.sh"',
+  );
   async function repo(name: string) {
     const path = join(dir, name);
     await direct(
@@ -44,7 +46,24 @@ async function fixture() {
   // Most callers compare only stdout, not the exit status or warnings.
   const backend = async (path: string) => (await stdout('git_backend "$1"', path)).output;
   const usesGt = async (path: string) => (await backend(path)) === "gt";
-  return { dir, env, need, direct, repo, git, gitDir, graphite, remote, origin, bash, stdout, ok, backend, usesGt };
+  return {
+    dir,
+    env,
+    need,
+    direct,
+    localOut,
+    repo,
+    git,
+    gitDir,
+    graphite,
+    remote,
+    origin,
+    bash,
+    stdout,
+    ok,
+    backend,
+    usesGt,
+  };
 }
 
 it("an auto-created Graphite config, even with a trunk ref, is not Graphite", async () => {
@@ -187,7 +206,7 @@ printf '%s\\n' '{"mirrorStatus":"no-mirror"}'`);
 });
 
 it("Origin ownership is mirrorStatus; unknown ownership warns and stays gh", async () => {
-  const { dir, env, repo, remote, origin, stdout, ok } = await fixture();
+  const { dir, env, repo, remote, origin, localOut, stdout, ok } = await fixture();
   const path = await repo("ori-own");
   await remote(path, "https://origin.cursor.com/acme/widgets.git");
   const { bin, log, script } = origin("ori-own");
@@ -218,6 +237,7 @@ exit 1`);
   expect(await ok("grep", "-q", "origin repo view failed", failed)).toBe(true);
   expect(await ok("grep", "-q", "\\[git\\]", failed)).toBe(true);
   script("exit 130");
+  await localOut("shell");
   const interrupted = join(dir, "ori-int.err");
   // The caller must get 130 and no backend, not be interrupted itself.
   const result = await stdout('PATH="$1:$PATH" git_backend "$2" 2>"$3"', bin, path, interrupted);
@@ -226,8 +246,9 @@ exit 1`);
 });
 
 it("the shared bounder cleans up children on success and preserves command streams and exit status", async (ctx) => {
-  const { dir, need, stdout } = await fixture();
+  const { dir, need, localOut, stdout } = await fixture();
   need(ctx, "timeout");
+  await localOut("child");
   const pidFile = join(dir, "child");
   // The bounder gives this sleep a group of its own, outside start's group.
   let pending = false;
@@ -273,7 +294,10 @@ it("the shared bounder cleans up children on success and preserves command strea
 it("graphite config path is resolved against the repo root", async () => {
   const { dir, repo, git, direct, stdout, usesGt } = await fixture();
   const path = await repo("gt-rel");
-  const printed = await direct('out="$(git -C "$1" rev-parse --git-path .graphite_repo_config)"', path);
+  const printed = await direct(
+    'printed="$(git -C "$1" rev-parse --git-path .graphite_repo_config)"\n_sc_out=$printed',
+    path,
+  );
   const cfg = printed.startsWith("/") ? printed : `${path}/${printed}`;
   mkdirSync(dirname(cfg), { recursive: true });
   writeFileSync(cfg, '{"trunk":"master"}\n');

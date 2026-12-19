@@ -16,7 +16,7 @@ async function fixture() {
   stub("uname", '[ "$1" = -s ] && echo Linux && exit 0\nexec /usr/bin/uname "$@"');
   env.PATH = `${bin}:${env.PATH}`;
   env.BATS_TEST_TMPDIR = dir;
-  const { direct, predicate, bash, stdout } = await source(`{
+  const { direct, predicate, bash, stdout, assignOut } = await source(`{
     for lib in common detect config skills doctor shell-rc uninstall; do
       source "$ROOT/lib/$lib.sh"
     done
@@ -40,7 +40,8 @@ async function fixture() {
     return direct(`jq '.["layout:bercail"] += {"ctrl-shift-r": "old.review", "ctrl-shift-f": "old.files", "ctrl-alt-q": "old.dropped"}' "$ROOT/bercail/keys.json" >"$BERCAIL_SHARE_DIR/herdr-app/keys.json"
       jq '.["layout:bercail"] += {"ctrl-shift-r": "old.review", "ctrl-shift-f": "my.files", "ctrl-alt-q": "old.dropped", "ctrl-shift-x": "mine.cmd"}
         | del(.["layout:bercail"]["ctrl-shift-s"])' "$APP/keys.json" >"$K" && mv "$K" "$APP/keys.json"
-      out="$(deploy_herdr_app 2>&1)"`);
+      out="$(deploy_herdr_app 2>&1)"
+      _sc_out=$out`);
   }
   async function appEditsThenUpdate() {
     await freshInstall();
@@ -70,6 +71,7 @@ async function fixture() {
     predicate,
     bash,
     stdout,
+    assignOut,
     deploy,
     quietDeploy,
     freshInstall,
@@ -127,22 +129,22 @@ it("doctor reports key conflicts", async () => {
   await recordedKeysUpdate();
   await quietDeploy();
   await editKeys('.terminal = {"alt-shift-up": "send:x"}');
-  const out = await direct('out="$(doctor_herdr_app 2>&1)"');
+  const out = await direct('out="$(doctor_herdr_app 2>&1)"\n_sc_out=$out');
   expect(await reported(out, "conflict  Herdr key ctrl-shift-f: yours is my.files"), out).toBe(true);
   expect(await reported(out, "conflict  Herdr key alt-shift-up: the terminal section binds it"), out).toBe(true);
   expect(await reported(out, "conflict  Herdr key ctrl-shift-s: not in layout:bercail"), out).toBe(true);
   await direct(
     `jq 'del(.terminal) | .["layout:bercail"] = $ours[0]["layout:bercail"]' --slurpfile ours "$ROOT/bercail/keys.json" "$APP/keys.json" >"$K" && mv "$K" "$APP/keys.json"`,
   );
-  const clean = await direct('out="$(doctor_herdr_app 2>&1)"');
+  const clean = await direct('out="$(doctor_herdr_app 2>&1)"\n_sc_out=$out');
   expect(await reported(clean, "conflict"), clean).toBe(false);
 });
 
 it("doctor names each Pi app key the bercail layout takes before Pi sees it", async () => {
-  const { deploy, stub, bash, direct, reported, editKeys } = await fixture();
+  const { deploy, stub, assignOut, direct, reported, editKeys } = await fixture();
   await deploy();
   stub("pi", "exit 0");
-  const { status, output } = await bash("doctor_herdr_app");
+  const { status, output } = await assignOut("doctor_herdr_app 2>&1");
   expect(status, output).toBe(0);
   expect(
     await reported(
@@ -158,7 +160,7 @@ it("doctor names each Pi app key the bercail layout takes before Pi sees it", as
     echo '{"app.message.dequeue": "alt+q", "app.clear": 7, "app.session.new": "ctrl+esc"}' >"$HOME/.pi/agent/keybindings.json"`);
   await editKeys(`.terminal = {"alt-down": "terminal"} | .["layout:bercail"]["ctrl-escape"] = "x.y"
     | .["layout:bercail"]["ctrl-shift-a"] = "mine.agent"`);
-  const moved = await bash("doctor_herdr_app");
+  const moved = await assignOut("doctor_herdr_app 2>&1");
   expect(await reported(moved.output, "app.message.dequeue\\|reorderDown"), moved.output).toBe(false);
   expect(
     await reported(
@@ -194,7 +196,7 @@ it("a new shipped layout replaces the installed one", async () => {
   const { appEditsThenUpdate, direct, same, reported } = await fixture();
   await appEditsThenUpdate();
   await direct(oldLayout);
-  const out = await direct('out="$(deploy_herdr_app)"');
+  const out = await direct('out="$(deploy_herdr_app)"\n_sc_out=$out');
   expect(await same("layouts/bercail.json")).toBe(true);
   expect(await reported(out, "kept your toast mod"), out).toBe(false);
 });
@@ -232,7 +234,7 @@ it("a new shipped layout keeps the person's toast mod", async () => {
   await direct(
     `jq '.background = "old" | .toast = "omarchy-notifications"' "$ROOT/bercail/layouts/bercail.json" >"$APP/layouts/bercail.json"`,
   );
-  const out = await direct('out="$(deploy_herdr_app)"');
+  const out = await direct('out="$(deploy_herdr_app)"\n_sc_out=$out');
   expect(await layout('.toast == "omarchy-notifications" and .background == "canvas"')).toBe(true);
   expect(await reported(out, 'kept your toast mod "omarchy-notifications"', "-qF"), out).toBe(true);
 });
@@ -245,7 +247,8 @@ it("bercail's layout with only runtime changes is adopted", async () => {
     | (.. | objects | select(.id == "shep-stack")) |= (.children += [{id: "shep-t3", type: "block", content: {terminal: "t3"}}] | .active = "shep-t3")
     | (.. | objects | select(.id == "shep") | .hidden) = true | (.. | objects | select(.id == "work") | .hidden) = false
     | (.. | objects | select(.id == "desk") | .size.weight) = 4.2 | .toast = "omarchy-notifications"' "$ROOT/bercail/layouts/bercail.json" >"$APP/layouts/bercail.json"
-    out="$(deploy_herdr_app)"`);
+    out="$(deploy_herdr_app)"
+    _sc_out=$out`);
   expect(await reported(out, "unchanged: .*bercail.json"), out).toBe(true);
   expect(await layout('.. | objects | select(.id == "desk-t9z") | .content.terminal == "t9z"')).toBe(true);
   expect(await predicate('[[ -f "$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json" ]]')).toBe(true);
@@ -263,9 +266,9 @@ it("an existing unowned layout is kept unless --force", async () => {
 });
 
 it("doctor checks the layout, mod and keys", async () => {
-  const { freshInstall, deploy, direct, stdout, predicate, reported, editKeys } = await fixture();
+  const { freshInstall, deploy, direct, assignOut, predicate, reported, editKeys } = await fixture();
   await freshInstall();
-  const doctor = () => stdout("doctor_herdr_app");
+  const doctor = () => assignOut("doctor_herdr_app");
   const clean = await doctor();
   expect(clean.status, clean.output).toBe(0);
   await direct(`echo stale >>"$APP/mods/bercail-desk/main.js"

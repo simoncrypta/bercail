@@ -13,7 +13,7 @@ async function fixture() {
   mkdirSync(join(home, ".config"));
   // Leave the case bin off PATH unless the invocation asks for it.
   env.BATS_TEST_TMPDIR = dir;
-  const { direct, predicate, bash, stdout, ok } = await source(`{
+  const { direct, predicate, bash, stdout, ok, localOut, assignOut } = await source(`{
     for lib in common detect deps config; do source "$ROOT/lib/$lib.sh"; done
     export INSTALL_SRC="$ROOT"
     export BERCAIL_CONFIG_DIR="$XDG_CONFIG_HOME/bercail"
@@ -24,7 +24,7 @@ async function fixture() {
     warn() { printf '%s\\n' "$*" >&2; }
   }`);
   // When a substitution supplies an argument to an assertion only its text counts.
-  const text = (command: string) => direct(`printf -v out %s "$(${command})"`);
+  const text = (command: string) => direct(`printf -v _sc_out %s "$(${command})"`);
   // Match in the shell that sourced the libraries: shopt (notably nocasematch) applies here too.
   async function equal(actual: string | number, expected: string, context = "") {
     expect(
@@ -56,8 +56,9 @@ async function fixture() {
       PATH="$case_dir/bin" doctor_dependencies`);
   }
   async function commands() {
-    const list = await direct(String.raw`out=
-      while IFS= read -r cmd; do out+="$cmd"$'\n'; done < <(sed -n '/^main() {/,/^}/s/^    \([a-z-]*\))$/\1/p' "$ROOT/bin/bercail")`);
+    const list = await direct(
+      String.raw`while IFS= read -r cmd; do _sc_out+="$cmd"$'\n'; done < <(sed -n '/^main() {/,/^}/s/^    \([a-z-]*\))$/\1/p' "$ROOT/bin/bercail")`,
+    );
     return list.split("\n").slice(0, -1);
   }
   async function usage(args: string, error: string, fromHome = false) {
@@ -77,6 +78,8 @@ async function fixture() {
     predicate,
     bash,
     stdout,
+    localOut,
+    assignOut,
     ok,
     text,
     equal,
@@ -104,10 +107,10 @@ it("a new install writes [bstack] with the claude lead and no switch or agent co
     expect(await contains(config, 'lead = "claude"'), config).toBe(true);
     expect(await contains(config, "enabled"), config).toBe(false);
   }
-  const config = await direct('out="$(default_user_config)"');
+  const config = await direct('cfg="$(default_user_config)"\n_sc_out=$cfg');
   await checkLead(config);
   expect(await contains(config, "command = "), config).toBe(false);
-  await checkLead(await direct('out="$(BSTACK_NEW_INSTALL=0 default_user_config)"'));
+  await checkLead(await direct('cfg="$(BSTACK_NEW_INSTALL=0 default_user_config)"\n_sc_out=$cfg'));
 });
 
 it("prompt_user_config writes the default review and [bstack] with no switch", async () => {
@@ -144,7 +147,8 @@ it("doctor takes the configured review command as it is: no tuicr, no minimum ve
 });
 
 it("doctor names the config keys nothing reads, a [git] value that is no backend, and a line it cannot read", async () => {
-  const { writeConfig, stdout, equal } = await fixture();
+  const { writeConfig, localOut, stdout, equal } = await fixture();
+  await localOut("shell");
   writeConfig(`[layout]
 review = "tuicr"
 reveiw = "hunk"
@@ -189,20 +193,23 @@ token = "ops_x"
 });
 
 it("doctor has nothing to say about the config docs/config.md shows, the example, or a new install's", async () => {
-  const { config, direct, ok, equal } = await fixture();
+  const { config, direct, localOut, ok, equal } = await fixture();
+  await localOut("shell");
   await direct(`mkdir -p "$BERCAIL_CONFIG_DIR"
     awk '/^\`\`\`toml$/ { on = 1; next } /^\`\`\`$/ { exit } on' "$ROOT/docs/config.md" >"$BERCAIL_USER_CONFIG"`);
   expect(await ok("grep", "-q", "^\\[shep\\]", config)).toBe(true);
-  await equal(await direct('out="$(doctor_config)"'), "");
+  const doctor = () => direct('out="$(doctor_config)"\n_sc_out=$out');
+  await equal(await doctor(), "");
   await direct('cp "$ROOT/config/bercail/config.toml.example" "$BERCAIL_USER_CONFIG"');
-  await equal(await direct('out="$(doctor_config)"'), "");
+  await equal(await doctor(), "");
   await direct('default_user_config >"$BERCAIL_USER_CONFIG"');
-  await equal(await direct('out="$(doctor_config)"'), "");
+  await equal(await doctor(), "");
 });
 
 it("bercail config set from a terminal writes through a link, keeping it and its mode; with no terminal it writes nothing", async (ctx) => {
-  const { need, direct, bash, text, predicate, equal, contains } = await fixture();
+  const { need, direct, localOut, bash, text, predicate, equal, contains } = await fixture();
   need(ctx, "node");
+  await localOut("child");
   await direct(
     `printf '#!/bin/sh\\nexec %q "$@"\\n' "$1" >"$BATS_TEST_TMPDIR/bin/node"
     cfg="$BERCAIL_USER_CONFIG" real="$BATS_TEST_TMPDIR/dotfiles/config.toml"
@@ -225,7 +232,8 @@ it("bercail config set from a terminal writes through a link, keeping it and its
     tty="$(SHELL=/bin/bash script -qec "$(printf '%q ' ${set})" /dev/null </dev/null)" || code=$?
     printf '%s\\n' "\${tty//$'\\r'/}"
     exit "$code"
-  )"`);
+  )"
+  _sc_out=$out`);
   expect(await predicate(`[[ "$1" == "--- $cfg -> $real\n+++ $cfg -> $real\n"* ]]`, diff), diff).toBe(true);
   expect(await contains(diff, "\n-rollover = false # mine\n+rollover = true # mine"), diff).toBe(true);
   await equal(await text('cat "$real"'), "[shep]\nrollover = true # mine");
@@ -233,7 +241,8 @@ it("bercail config set from a terminal writes through a link, keeping it and its
 });
 
 it("an unknown command, asked for help or not, is one line on stderr and exits 2", async () => {
-  const { usage } = await fixture();
+  const { usage, localOut } = await fixture();
+  await localOut("child");
   for (const args of ["nope", "nope --help", "nope -h", "--version"]) {
     await usage(args, `error: unknown command: ${args.split(" ")[0]}; run bercail help`);
   }
@@ -248,7 +257,8 @@ it("bercail help lists each command bercail dispatches", async () => {
 });
 
 it("a bash usage error is its one line on stderr, with its command's prefix, and exits 2", async () => {
-  const { usage } = await fixture();
+  const { usage, localOut } = await fixture();
+  await localOut("child");
   for (const [args, error] of [
     ["sandbox", "error: usage: bercail sandbox DIR -- CMD [ARGS...]"],
     ["bstack status x", "error: unknown option: x"],
@@ -290,7 +300,8 @@ it("help that fails to print exits 1, not as an unknown command, and a name is l
 });
 
 it("a --help or -h before -- prints the command's usage and exits 0, from a clone or a deployed CLI, and runs nothing", async () => {
-  const { bin, dir, direct, stdout, commands, predicate, text, equal } = await fixture();
+  const { bin, dir, direct, stdout, localOut, assignOut, commands, predicate, text, equal } = await fixture();
+  await localOut("child");
   for (const tool of ["hc", "pi", "npm", "curl", "mise", "tuicr", "wt", "bd", "claude"]) {
     writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >>"${dir}/calls"\n`, { mode: 0o777 });
   }
@@ -299,12 +310,13 @@ it("a --help or -h before -- prints the command's usage and exits 0, from a clon
     mkdir -p "$BATS_TEST_TMPDIR/deployed" "$HOME/.local/share/bercail"
     cp "$ROOT/bin/bercail" "$deployed"
     cp -RL "$ROOT/lib" "$HOME/.local/share/bercail/lib"
-    out="$(find "$HOME" | sort)"`);
+    before="$(find "$HOME" | sort)"
+    _sc_out=$before`);
   const asks = (await commands()).flatMap((cmd) => [`${cmd} --help`, `${cmd} -h`]);
   asks.push("shep run --help", "shep question expire --help", "routine run verify -h", "install --client box --help");
   for (const cli of ["$ROOT/bin/bercail", "$deployed"]) {
     for (const ask of asks) {
-      const { status, output } = await stdout(
+      const { status, output } = await assignOut(
         `cd "$HOME" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash "${cli}" "$@" 2>&1`,
         ...ask.split(" "),
       );
@@ -316,8 +328,9 @@ it("a --help or -h before -- prints the command's usage and exits 0, from a clon
   await direct(`mkdir -p "$BATS_TEST_TMPDIR/sigpipe"
     printf '#!/bin/sh\\nexit 141\\n' >"$BATS_TEST_TMPDIR/sigpipe/awk"
     chmod +x "$BATS_TEST_TMPDIR/sigpipe/awk"`);
-  const code = await direct(`out=0
-    (cd "$HOME" && PATH="$BATS_TEST_TMPDIR/sigpipe:$BATS_TEST_TMPDIR/bin:$PATH" bash "$ROOT/bin/bercail" reconfigure --help >/dev/null 2>&1) || out=$?`);
+  const code = await direct(`rc=0
+    (cd "$HOME" && PATH="$BATS_TEST_TMPDIR/sigpipe:$BATS_TEST_TMPDIR/bin:$PATH" bash "$ROOT/bin/bercail" reconfigure --help >/dev/null 2>&1) || rc=$?
+    _sc_out=$rc`);
   await equal(code, "1");
   const help = await stdout('bash "$ROOT/bin/bercail" -h --help');
   expect(help.status, help.output).toBe(0);
@@ -329,7 +342,7 @@ it("a --help or -h before -- prints the command's usage and exits 0, from a clon
   writeFileSync(join(dir, "argv"), '#!/bin/sh\nprintf "[%s]" "$@"\n', { mode: 0o777 });
   await equal(
     await direct(
-      'out="$(bash "$ROOT/bin/bercail" sandbox "$BATS_TEST_TMPDIR/box" -- "$BATS_TEST_TMPDIR/argv" --help -h)"',
+      'out="$(bash "$ROOT/bin/bercail" sandbox "$BATS_TEST_TMPDIR/box" -- "$BATS_TEST_TMPDIR/argv" --help -h)"\n_sc_out=$out',
     ),
     "[--help][-h]",
   );
