@@ -5440,6 +5440,9 @@ function fail(why: string): never {
 // a dropped link or a locked beads database says nothing of what it holds, so it is no
 // reason a card's facts changed. The worker tries again. Its message names what was read.
 export class Unchecked extends Error {}
+
+// What may not go to a card at all: handOff gives Shep its message as the whole refusal.
+class Refused extends Error {}
 const unchecked =
   (what: string) =>
   (error: Error): never => {
@@ -6350,9 +6353,14 @@ async function pinTag(read: Read, dir: string, words: string[]) {
 async function pinDeskAnswer(read: Read, dir: string, words: string[]) {
   if (!deskYes(words)) fail("a desk answer's Yes is handed off only as bercail desk answer DESK yes --prompt ID");
   const bin = process.env.BERCAIL_BIN || "bercail";
-  const prompt = JSON.parse(await read(bin, ["desk", "prompt", words[3]], dir)) as { id?: unknown; cwd?: unknown };
+  const prompt = JSON.parse(await read(bin, ["desk", "prompt", words[3]], dir)) as Partial<DeskPrompt>;
   if (prompt.id !== words[6] || typeof prompt.cwd !== "string" || !isAbsolute(prompt.cwd))
     fail(`desk ${words[3]} has another prompt waiting now, or none`);
+  // A command the guard cannot read, no standing rule can vouch for (bercail-j89f).
+  if (Array.isArray(prompt.may) && prompt.may.includes("unknown"))
+    throw new Refused(
+      `Shep may not answer Yes to desk ${words[3]}'s guard prompt, under any rule: the guard cannot read what its command does. It asked: ${prompt.reason} Answer No with a reason (bercail desk answer ${words[3]} no --prompt ${words[6]} --reason "<why>"), or leave it to the person.`,
+    );
   const desk = realpathSync(prompt.cwd);
   const answer = await read(bin, [...words.slice(1), "--dry-run"], desk);
   return { kind: "command" as const, dir: desk, argv: ["bercail", ...words.slice(1)], answer };
@@ -6567,6 +6575,7 @@ async function handOff(
   try {
     facts = await pinOperation(op);
   } catch (error) {
+    if (error instanceof Refused) return { handed: false, reason: error.message };
     return refused((error as Error).message);
   }
   // Its card binds to the repo of the folder it acts in, read as the ledger reads it (repoOf
@@ -7111,6 +7120,8 @@ export type DeskPrompt = {
   tool: string;
   command: string;
   reason: string;
+  // What the command may do, as the guard read it: "unknown" when it cannot read it.
+  may: Reach[];
   at: string;
 };
 export type DeskAnswer = { id: string; answer: "yes" | "no"; reason: string };
@@ -7215,6 +7226,7 @@ function deskPromptOf(
   tool: string,
   command: string,
   reason: string,
+  may: Reach[],
 ): DeskPrompt | undefined {
   const address = process.env.HC_TERMINAL_ID ?? "";
   if (role !== "" || !/^[\w.-]+$/.test(address)) return undefined;
@@ -7229,6 +7241,7 @@ function deskPromptOf(
     // Whole, so a card for its Yes shows all of what runs; desk answer cuts what it logs.
     command: redactUrls(command),
     reason: redactUrls(reason),
+    may,
     at: new Date().toISOString(),
   };
 }
@@ -7700,7 +7713,7 @@ export default function (pi: ExtensionAPI) {
         guardInput.role === ""
           ? deskQuestion(decision.reason, decision.may, desk ? deskJobAt(desk, ctx.cwd) : undefined)
           : decision.reason;
-      const prompt = deskPromptOf(guardInput.role, ctx, event.toolName, shown, question);
+      const prompt = deskPromptOf(guardInput.role, ctx, event.toolName, shown, question, decision.may ?? []);
       const asked = prompt
         ? await confirmOrAnswer(ctx.ui.confirm.bind(ctx.ui), "Allow this command?", prompt)
         : { yes: await ctx.ui.confirm("Allow this command?", question) };

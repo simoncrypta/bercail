@@ -30,6 +30,7 @@ import guard, {
   pinOperation,
   runOf,
 } from "../bstack/pi/extensions/guard.ts";
+import { brief } from "../bstack/pi/guard-ask.ts";
 
 const none = { "/work": defaultPolicy, "/other": defaultPolicy };
 const own = { path: "/work", branch: "feature", mapped: false };
@@ -236,6 +237,82 @@ test("a desk answer's card pinned in Shep's session pins the same in its worker,
   });
 });
 
+// bercail-j89f: Shep answered Yes to entire update --help under the read-only Entire rule, though
+// the desk's prompt said the guard could not read it; the card led with how its worker runs.
+test("a desk answer's card starts with the desk's own prompt, before what its worker runs", () => {
+  const id = "0b7f3c1e-2a4d-4e5f-8a9b-0c1d2e3f4a5b";
+  const asked =
+    "Answer Yes to desk t1's guard prompt (x-1: Fix it): Allow this push to origin: main?\nIts bash: git push origin main";
+  const argv = ["bercail", "desk", "answer", "t1", "yes", "--prompt", id];
+  const ticket = {
+    v: 1 as const,
+    id: "abc",
+    at: "2026-12-19T10:00:00.000Z",
+    expires: "2026-12-19T11:00:00.000Z",
+    command: argv.join(" "),
+    cwd: "/",
+    reason: "Answer Yes to a desk's guard prompt?",
+    op: { kind: "command" as const, dir: "/", argv },
+    facts: { kind: "command" as const, dir: "/work", argv, answer: asked },
+    shep: { terminal: "shep", session: "s1" },
+  };
+  const text = brief(ticket, { defaults: false, why: "a desk answer waits for you" });
+  expect(text.startsWith(`${asked}\nShep ran: ${argv.join(" ")}. On Allow,`), text).toBe(true);
+  expect(text.split(asked)).toHaveLength(2);
+});
+
+test("Shep's Yes to a desk prompt the guard cannot read is refused at once, with the prompt, and no card", async () => {
+  fresh();
+  const id = "0b7f3c1e-2a4d-4e5f-8a9b-0c1d2e3f4a5b";
+  const asked = "Allow this entire command? bercail does not know update as one of entire's commands.";
+  const bin = mkdtempSync(join(tmpdir(), "desk-answer-"));
+  // bercail desk prompt as the CLI prints it, and a log of every call.
+  const prompt = (may: string[]) =>
+    writeFileSync(
+      join(bin, "bercail"),
+      `#!/bin/sh\necho "$*" >> "${bin}/calls"\n[ "$2" = prompt ] && cat <<'EOF'\n${JSON.stringify({ id, cwd: "/", reason: asked, may })}\nEOF\n`,
+      { mode: 0o755 },
+    );
+  vi.stubEnv("BERCAIL_BIN", join(bin, "bercail"));
+  vi.stubEnv("BERCAIL_ROLE", "shep");
+  vi.stubEnv("HC_TERMINAL_ID", "shep");
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  const exec = vi.fn(async (_program: string) => ({ code: 1, stdout: "", stderr: "no hc here" }));
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const ctx = { hasUI: true, cwd: "/", ui: {}, sessionManager: { getSessionId: () => "s1" } };
+  const yes = (call: string) =>
+    handlers.tool_call(
+      { toolName: "bash", toolCallId: call, input: { command: `bercail desk answer t1 yes --prompt ${id}` } },
+      ctx,
+    );
+  const asks = join(process.env.XDG_STATE_HOME!, "bercail/guard-asks");
+  rmSync(asks, { recursive: true, force: true });
+  try {
+    for (const may of [["unknown"], ["publish", "unknown"]]) {
+      prompt(may);
+      rmSync(join(bin, "calls"), { force: true });
+      expect(await yes("y"), may.join()).toStrictEqual({
+        block: true,
+        reason:
+          `Shep may not answer Yes to desk t1's guard prompt, under any rule: the guard cannot read what its command does. ` +
+          `It asked: ${asked} Answer No with a reason (bercail desk answer t1 no --prompt ${id} --reason "<why>"), or leave it to the person.`,
+      });
+      // Nothing past the prompt's read: no dry run, no ticket, no worker.
+      expect(readFileSync(join(bin, "calls"), "utf8")).toBe("desk prompt t1\n");
+      expect(existsSync(asks) ? readdirSync(asks) : []).toStrictEqual([]);
+      expect(exec.mock.calls.filter(([program]) => program === "hc")).toStrictEqual([]);
+    }
+    // A prompt the guard read goes on toward its card as before.
+    prompt(["publish"]);
+    rmSync(join(bin, "calls"), { force: true });
+    const handed = (await yes("p")) as { reason: string };
+    expect(handed.reason).not.toMatch(/Shep may not answer Yes/);
+    expect(readFileSync(join(bin, "calls"), "utf8")).toContain(`desk answer t1 yes --prompt ${id} --dry-run`);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
 // A prompt as the desk's guard publishes it, and a confirm the test settles by hand.
 function asking(id = "11111111-2222-4333-8444-555555555555"): DeskPrompt {
   return {
@@ -248,6 +325,7 @@ function asking(id = "11111111-2222-4333-8444-555555555555"): DeskPrompt {
     tool: "bash",
     command: "git push origin main",
     reason: "Allow this push to origin: main? No keeps it local for the person.",
+    may: ["publish"],
     at: "2026-11-25T00:00:00.000Z",
   };
 }
@@ -483,7 +561,9 @@ test("a desk's prompt names what its command may do and the desk's job, and says
     );
     await until(() => existsSync(join(deskPrompts(), "t1.json")));
     // What bercail desk answer --dry-run prints, and so the card Shep's Yes raises shows.
-    const { reason } = JSON.parse(readFileSync(join(deskPrompts(), "t1.json"), "utf8")) as DeskPrompt;
+    const { reason, may } = JSON.parse(readFileSync(join(deskPrompts(), "t1.json"), "utf8")) as DeskPrompt;
+    // What it may do goes in the file too, for Shep's guard to read (bercail-j89f).
+    expect(may).toStrictEqual(["publish"]);
     expect(reason).toBe(
       "Allow this push to origin: main? No keeps it local for the person. It may publish (send work or changes past this machine). " +
         'The desk\'s job: a bstack desk, which stages only; its request says "no push". ' +

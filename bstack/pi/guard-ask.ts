@@ -114,8 +114,9 @@ const into = (f: Extract<GuardFacts, { kind: "trail merge" }>) =>
       ? `with the trails beneath it in its stack, bottom first ${f.stack.beneath.join(", ")}, all into ${f.stack.base}`
       : `into ${f.base}`;
 
-// What the card says: the operation and every fact it is pinned to, and its deadline.
-function brief(ticket: GuardTicket, cls: GuardDefault): string {
+// What the card says: the operation and every fact it is pinned to, and its deadline. A desk
+// answer's starts with the desk's prompt, what the person is asked to say Yes to.
+export function brief(ticket: GuardTicket, cls: GuardDefault): string {
   const f = ticket.facts;
   const facts =
     f.kind === "command"
@@ -134,18 +135,17 @@ function brief(ticket: GuardTicket, cls: GuardDefault): string {
   const diff =
     f.kind === "command" && "diff" in f
       ? `It changes config.toml so:\n${f.diff}\n`
-      : f.kind === "command" && "answer" in f
-        ? `${f.answer}\n`
-        : f.kind === "command" && "trust" in f
-          ? `It trusts this policy file:\n${f.trust}\n`
-          : f.kind === "command" && "tag" in f
-            ? `${f.tag}\n`
-            : f.kind === "command" && "space" in f
-              ? `It closes ${f.space}, where no terminal is working or blocked.\n`
-              : f.kind === "trail merge" && f.policyTrust
-                ? `It changes the repo's .bercail/policy.toml: once the merge ran and ${f.base} on origin holds it, your Allow fast-forwards ${f.checkout} there and trusts that file, sha256 ${f.policyTrust.sha256}, as bercail policy trust would. Its diff against ${f.base} on origin:\n${f.policyTrust.diff}\n`
-                : "";
-  return `Shep ran: ${ticket.command}. On Allow, its worker guard-ask-${ticket.id} runs ${facts}, once, and only if none of that has changed. ${diff}${atDeadline(ticket, cls)}`;
+      : f.kind === "command" && "trust" in f
+        ? `It trusts this policy file:\n${f.trust}\n`
+        : f.kind === "command" && "tag" in f
+          ? `${f.tag}\n`
+          : f.kind === "command" && "space" in f
+            ? `It closes ${f.space}, where no terminal is working or blocked.\n`
+            : f.kind === "trail merge" && f.policyTrust
+              ? `It changes the repo's .bercail/policy.toml: once the merge ran and ${f.base} on origin holds it, your Allow fast-forwards ${f.checkout} there and trusts that file, sha256 ${f.policyTrust.sha256}, as bercail policy trust would. Its diff against ${f.base} on origin:\n${f.policyTrust.diff}\n`
+              : "";
+  const desk = f.kind === "command" && "answer" in f ? `${f.answer}\n` : "";
+  return `${desk}Shep ran: ${ticket.command}. On Allow, its worker guard-ask-${ticket.id} runs ${facts}, once, and only if none of that has changed. ${diff}${atDeadline(ticket, cls)}`;
 }
 
 // The facts the operation pins to now, and what changed, or why it no longer pins. A read
