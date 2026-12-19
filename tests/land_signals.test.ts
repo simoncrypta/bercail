@@ -306,7 +306,9 @@ git remote set-url origin $'\u3000https://origin.cursor.com/acme/widgets'
 git remote set-url --push origin https://github.com/simoncrypta/bercail.git
 described`);
     writeFileSync(join(dir, "bin/origin"), '#!/bin/sh\nkill -INT "$$"\nsleep 5\n', { mode: 0o755 });
-    expect(sh("git remote get-url origin | od -An -tx1 | head -1")).toContain("e3 80 80 68");
+    // The URL's bytes read here, not through od | head, which pipefail fails
+    // when head exits before od is done writing.
+    expect(Buffer.from(sh("git remote get-url origin")).toString("hex", 0, 4)).toBe("e3808068");
     const before = head();
     expect(land(repo)).toEqual({ stdout: "", stderr: "", status: 130 });
     expect(head()).toBe(before);
