@@ -11,6 +11,7 @@ import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineFindings } from "../routineFindings.ts";
 import { routineList } from "../routineList.ts";
+import { routineResultCommand } from "../routineResult.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
 import { ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
@@ -165,6 +166,19 @@ const ask = Command.make("ask", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("Ask Shep to change a routine: <name> [<request>] (else on stdin)"));
 
+// result CTX FINDINGS ERROR: routine_run's _routine_result, under its state lock.
+const result = Command.make("result", { words }, ({ words }) =>
+  Effect.gen(function* () {
+    const [ctx, findingsFile, error] = words;
+    if (ctx === undefined || findingsFile === undefined || error === undefined || words.length !== 3) {
+      return yield* usage;
+    }
+    yield* routineResultCommand(ctx, findingsFile, error).pipe(
+      Effect.catchTag("RoutineListError", (failure) => die(failure.message)),
+    );
+  }),
+);
+
 // Only a validation error goes to stderr: the runner records it as bad output.
 const findings = Command.make("findings", { file: Argument.String("file") }, ({ file }) =>
   Effect.gen(function* () {
@@ -179,5 +193,5 @@ const findings = Command.make("findings", { file: Argument.String("file") }, ({ 
 
 export const routineCommand = Command.make("routine", {}, () => usage).pipe(
   Command.withDescription("bercail's routines: list, show, pause, resume, ask, enable and disable"),
-  Command.withSubcommands([list, show, pausing("pause"), pausing("resume"), ask, enable, disable, findings]),
+  Command.withSubcommands([list, show, pausing("pause"), pausing("resume"), ask, enable, disable, findings, result]),
 );

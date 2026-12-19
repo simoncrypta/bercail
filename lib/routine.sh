@@ -23,7 +23,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
 ROUTINE_SLOTS=2
 ROUTINE_OUTPUT_MAX=65536
 ROUTINE_KEEP_RUNS=100
-ROUTINE_KEEP_OUTPUTS=10
 # A tick a minute. A slot whose run could not write its state is tried again
 # after 15 minutes, not every tick.
 ROUTINE_TICK=60
@@ -383,8 +382,9 @@ _routine_flush() {
 }
 
 # The state lock's half of a run's end: from state.json as it is now, the
-# outcome, the state to write, the run's line, what it found and the event, as
-# one JSON object in $_routine_result. FINDINGS is their file, or empty for a
+# compiled routine result (src/routineResult.ts) gives the outcome, the state
+# to write, the run's line, what it found and the event, as one JSON object in
+# $_routine_result. FINDINGS is their file, or empty for a
 # failed run. Unless DRY is 1 it writes what an emitted run found, the run's
 # line, then state.json with the event in its outbox: that one rename counts
 # the findings sent and keeps their event, so a failed write or a crash loses
@@ -395,48 +395,9 @@ _routine_flush() {
 # both that slot and the run's start, so no slot runs twice and a clock that
 # went back strands nothing (RoutineRun.tla's OneRunPerSlot, NextAfterLast).
 _routine_finish() {
-  local name="$1" dry="$2" ctx="$3" findings="$4" error="$5" dir state top start next
-  local -a slurp=(--argjson f '[null]')
-  [[ -z "$findings" ]] || slurp=(--slurpfile f "$findings")
+  local name="$1" dry="$2" ctx="$3" findings="$4" error="$5" dir
   dir="$(routine_dir)/$name"
-  state="$(routine_state "$name")" || return 1
-  start="$(jq -r .start_s <<<"$ctx")"
-  top="$(jq -r --argjson c "$ctx" '[.slot // 0, $c.slot // 0,
-    (if .next_due != null and .next_due <= $c.start_s then .next_due else 0 end)] | max' <<<"$state")" || return 1
-  next="$(_routine_next_due "$(jq -c .entry <<<"$ctx")" $((top > start ? top : start)))"
-  _routine_result="$(jq -c --argjson c "$ctx" "${slurp[@]}" --arg err "$error" --argjson top "$top" --argjson next "$next" \
-    --argjson keep "$ROUTINE_KEEP_OUTPUTS" '
-    . as $s | $f[0] as $f
-    | {id: $c.id, due: $c.due, start: $c.start, end: $c.end} as $run
-    | "routine:\($c.name):\($c.slot_stamp // $c.id)" as $eid
-    # Its fields only: no finding text or error, which the query wrote.
-    | def event($o; $counts): {source: "bercail", schema: "bercail.routine/v1", kind: "routine", sink: "shep",
-        at: $c.end, event_id: $eid, routine: $c.name, run: $c.id, outcome: $o, counts: $counts,
-        show: "bercail routine show \($c.name) --run \($c.id)"};
-    if $c.load != "" then
-        {state: ($s + {next_due: $next}), run: ($run + {outcome: "skipped", reason: "load", detail: $c.load, counts: null, event: null, error: null})}
-      elif $f == null then
-        ($s.failures + 1) as $n
-        | (($s.paused | not) and $n >= 3) as $now
-        | {state: ($s + {failures: $n, paused: ($s.paused or $n >= 3), next_due: $next}),
-           run: ($run + {outcome: "failed", reason: null, counts: null, event: (if $now then $eid else null end), error: $err}),
-           paused_now: $now, findings: null, event: (if $now then event("paused"; null) else null end)}
-      else
-        ($f | map(. + {status: ($s.sent[.key] as $h
-          | if $h == null then "new" elif $h == .hash then "same" else "changed" end)})) as $a
-        | {found: ($a | length), new: ([$a[] | select(.status == "new")] | length),
-           changed: ([$a[] | select(.status == "changed")] | length)} as $counts
-        | (if $counts.new + $counts.changed > 0 then "emitted" else "skipped" end) as $o
-        | {state: ($s + {failures: 0, next_due: $next, sent: ($a | map({(.key): .hash}) | add // {}), kept: $c.id}),
-           run: ($run + {outcome: $o, reason: (if $o == "skipped" then "quiet" else null end), counts: $counts,
-                         event: (if $o == "emitted" then $eid else null end), error: null}),
-           paused_now: false,
-           findings: ($a | map(del(.hash))),
-           event: (if $o == "emitted" then event($o; $counts) else null end)}
-      end
-    | if .event then .state.outbox += [.event] else . end
-    | if .run.outcome == "emitted" then .state.outputs = ((.state.outputs + [$c.id]) | .[-$keep:]) else . end
-    | if $top > 0 then .state.slot = $top else . end' <<<"$state")" || return 1
+  _routine_result="$(run_compiled routine result -- "$ctx" "$findings" "$error")" || return 1
   [[ -n "$_routine_result" ]] || return 1
   [[ "$dry" == 1 ]] && return 0
   if jq -e '.run.outcome == "emitted"' <<<"$_routine_result" >/dev/null; then

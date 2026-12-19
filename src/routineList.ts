@@ -18,6 +18,9 @@ export class RoutineListError extends Schema.TaggedError<RoutineListError>()("Ro
 
 export const failed = (message: string) => new RoutineListError({ message });
 
+// The emitted runs whose findings are kept (lib/routine.sh's ROUTINE_KEEP_OUTPUTS before the port).
+export const KEEP_OUTPUTS = 10;
+
 const UNIT: Readonly<Record<string, number>> = { m: 60, h: 3600, d: 86_400 };
 // %u, not %a: Monday is 1 and Sunday 7, whatever the locale.
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];

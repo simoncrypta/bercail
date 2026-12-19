@@ -8,10 +8,7 @@ import type { Schema } from "effect";
 import { isJsonObject } from "./json.ts";
 import { UserConfig } from "./platform/config.ts";
 import { routineEntries } from "./routines.ts";
-import { bare, failed, out, routineFiles, schedule, shown, values } from "./routineList.ts";
-
-// lib/routine.sh's ROUTINE_KEEP_OUTPUTS: the emitted runs whose findings are kept.
-const KEEP_OUTPUTS = 10;
+import { KEEP_OUTPUTS, bare, failed, out, routineFiles, schedule, shown, values } from "./routineList.ts";
 
 // jq's .KEY: null on null, the field (or null) on an object, an error on anything else.
 const field = (file: string, value: Schema.Json | undefined, key: string) =>
