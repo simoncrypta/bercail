@@ -178,7 +178,10 @@ On top of the repo's policy, for every role:
   joined to another. So is a last `-h`, on entire's own commands run as
   `entire` itself, which all take `-h` as their help flag, and on a Brain or
   Graph command the guard lists, other than setup
-  (`entire brain remember -h`).
+  (`entire brain remember -h`). A Brain or Graph setup or model-spending
+  command (`setup`, `connect`, `init`, `publish`, `distill`, …) reads as
+  itself with `--help` or `-h` too: one that ignores the flag would set up or
+  spend for real, and `entire agent-help` lists no plugin command as read-only.
   `entire repo`'s help and `entire agent-help repo …` run with a warning that
   says how a create or grant reaches you (below). Another plugin is its own program, so its
   `--help` is not. Anywhere else, `--help` and

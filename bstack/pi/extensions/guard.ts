@@ -141,12 +141,17 @@ export type GuardInput = {
 /** A git push a Decisions answer may approve: commit hashes to full refs, from dir. */
 export type PushRequest = { dir: string; remote: string; refspecs: string[] };
 
+/** What an asked command may do that a desk's job may not cover (bercail-2zui). unknown:
+ *  the guard cannot read what it does, so it may write, spend or publish. */
+export type Reach = "publish" | "spend" | "setup" | "delete" | "unknown";
+
 // warnings: lines the command runs with, shown in its result and logged. push: an ask
-// that the person's Decisions answer may approve instead (approvable).
+// that the person's Decisions answer may approve instead (approvable). may: what it may
+// do, for a desk's prompt.
 export type GuardDecision =
   | { action: "allow"; approved?: string[]; warnings?: string[] }
   | { action: "block"; reason: string }
-  | { action: "ask"; reason: string; warnings?: string[]; push?: PushRequest }
+  | { action: "ask"; reason: string; warnings?: string[]; push?: PushRequest; may?: Reach[] }
   | { action: "need-branch"; dir: string }
   | { action: "need-policy"; dir: string }
   | { action: "need-entire-help"; command: string }
@@ -401,13 +406,13 @@ const codemodeOff =
 
 const allow: GuardDecision = { action: "allow" };
 const block = (reason: string): GuardDecision => ({ action: "block", reason });
-const ask = (reason: string): GuardDecision => ({ action: "ask", reason });
+const ask = (reason: string, may?: Reach): GuardDecision => ({ action: "ask", reason, ...(may ? { may: [may] } : {}) });
 const approve = (reason: string): GuardDecision => ({ action: "allow", approved: [reason] });
 const warn = (warning: string): GuardDecision => ({ action: "allow", warnings: [warning] });
 
 // A UI asks the person; with no one to ask, it is a refusal.
-const askOr = (input: GuardInput, question: string, refusal: string): GuardDecision =>
-  input.hasUI ? ask(question) : block(refusal);
+const askOr = (input: GuardInput, question: string, refusal: string, may?: Reach): GuardDecision =>
+  input.hasUI ? ask(question, may) : block(refusal);
 
 function readOnlyRole(role: string): boolean {
   return role === "judge" || role === "discuss";
@@ -1461,10 +1466,13 @@ function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly str
   // entire's own commands, Brain and Graph parse flags anywhere: a last --help with no flag
   // before it, which could take it as a value, prints help. So does -h, on entire's own
   // commands run as entire itself (none of them gives -h another meaning), and on the Brain
-  // and Graph commands the guard lists, setup aside. Another plugin is its own program.
+  // and Graph commands the guard lists, setup aside. Another plugin is its own program. A
+  // Brain or Graph setup or spend command reads as itself, help or not: one that ignores the
+  // flag would set up or spend for real, and agent-help lists no plugin command (bercail-2zui).
   if (/^entire(-brain|-graph)?$/.test(name)) {
     const last = words.at(-1);
     const call = pluginCall([name, ...words.slice(1)]);
+    if (call && ["setup", "spend"].includes(pluginKind.get(call.key) ?? "")) return false;
     const shortHelp = call ? pluginKind.has(call.key) && pluginCallKind(call) !== "setup" : words[0] === "entire";
     return (
       words.length > 2 &&
@@ -2288,12 +2296,12 @@ function decideEntire(
     // The words as written: no wrapper, path to entire, or selector forgeCall drops.
     const question = written && repoCard(written);
     if (!question) return block(repoShape);
-    return noChange(input.role) ?? askOr(input, question, repoHeadless);
+    return noChange(input.role) ?? askOr(input, question, repoHeadless, "publish");
   }
   if (kind === "person") return block(entirePerson);
   if (kind === "destroy") return block(entireDestroy);
   if (kind === "setup") return block(brainSetup);
-  if (kind === "spend") return askOr(input, brainSpendAsk, brainSpend);
+  if (kind === "spend") return askOr(input, brainSpendAsk, brainSpend, "spend");
   // Memories go through Shep.
   if (kind === "remember") return input.role === "shep" ? allow : block(brainRemember);
   if (readOnlyRole(input.role)) return block(readOnly);
@@ -2319,8 +2327,9 @@ function decideEntire(
   if (reading[0] === "entire" && /^[a-z][a-z0-9-]*$/.test(name ?? "") && !entireCommands.has(name))
     return ask(
       `Allow this entire command? bercail does not know ${name} as one of entire's commands, and for a name it lacks entire may run an entire-${name} plugin from PATH${helpName ? "" : ", even with --help"}. entire --help lists entire's commands.`,
+      "unknown",
     );
-  return ask("Allow this entire command? bercail does not know it to be read-only.");
+  return ask("Allow this entire command? bercail does not know it to be read-only.", "unknown");
 }
 
 // Shep's trail writes run with a warning: the person is fine with the team seeing
@@ -2334,7 +2343,7 @@ function decideTrailWrite(create: boolean, dir: string | undefined, input: Guard
   const policy = policyFor(dir, input);
   if (!isPolicy(policy)) return policy;
   if (policy.push !== "ask") return approve(because(policy, "push", policy.push));
-  return askOr(input, trailAsk, trailHeadless);
+  return askOr(input, trailAsk, trailHeadless, "publish");
 }
 
 // A headless run has no one to ask, so an entire command bercail does not know
@@ -2567,7 +2576,7 @@ function decideCleanup(words: string[], input: GuardInput): GuardDecision {
   if (readOnlyRole(input.role)) return block(readOnly);
   if (!input.hasUI) return block(cleanupHeadless);
   if (input.role === "shep-bg") return block(backgroundOnly);
-  return { action: "ask", reason: words[1] === "cleanup" && words[2] === "--gone" ? cleanupGoneAsk : cleanupAsk };
+  return ask(words[1] === "cleanup" && words[2] === "--gone" ? cleanupGoneAsk : cleanupAsk, "delete");
 }
 
 // herdr-app do space.close, in any shape.
@@ -2582,7 +2591,7 @@ function decideSpaceClose(words: string[], input: GuardInput): GuardDecision {
   if (readOnlyRole(input.role)) return block(readOnly);
   if (!input.hasUI) return block(spaceCloseHeadless);
   if (input.role === "shep-bg") return block(backgroundOnly);
-  return { action: "ask", reason: spaceCloseAsk };
+  return ask(spaceCloseAsk, "delete");
 }
 
 // bercail tool update replaces a program every session runs, so the person says yes first.
@@ -2592,7 +2601,7 @@ function decideToolUpdate(words: string[], input: GuardInput): GuardDecision {
   if (readOnlyRole(input.role)) return block(readOnly);
   if (!input.hasUI) return block(toolUpdateHeadless);
   if (input.role === "shep-bg") return block(backgroundOnly);
-  return ask(toolUpdateAsk);
+  return ask(toolUpdateAsk, "setup");
 }
 
 // bercail job merge and supersede run entire trail merge and update for a trail
@@ -3217,8 +3226,9 @@ function publish(kind: "push" | "release", input: GuardInput, what = "this push"
       input,
       "Allow this tag or release? This repo's policy leaves releases to the person.",
       headlessRelease,
+      "publish",
     );
-  return askOr(input, `Allow ${what}? No keeps it local for the person.`, headless);
+  return askOr(input, `Allow ${what}? No keeps it local for the person.`, headless, "publish");
 }
 
 // What a push sends, for its question: each ref and where it goes, so a command
@@ -3320,11 +3330,12 @@ function pushPolicy(args: string[], dir: string | undefined, input: GuardInput, 
   // Shep's restack push, as the whole command, asks under every policy, so it goes to a
   // guard card that pins it (pinLease). Inside another command it is any other force push.
   const restack = input.role === "shep" && input.sole ? restackOf(args) : undefined;
-  if (restack) return isMainRef(restack.lease.ref) ? block(leaseToMain) : askOr(input, leaseAsk(restack), force);
+  if (restack)
+    return isMainRef(restack.lease.ref) ? block(leaseToMain) : askOr(input, leaseAsk(restack), force, "publish");
   // A delete of landed CI refs asks the same way, and goes to a card that pins each
   // (pinLandDeletes); only as the one call of its message (bercail-lgrx).
   const landed = input.role === "shep" && input.sole ? landDeletesOf(args) : undefined;
-  if (landed) return input.beside ? block(landDeleteBeside) : askOr(input, landDeleteAsk(landed), force);
+  if (landed) return input.beside ? block(landDeleteBeside) : askOr(input, landDeleteAsk(landed), force, "publish");
   const facts = pushFacts(args);
   if (facts.force) return forceFor(input);
   if (facts.plus) return block(plusRef);
@@ -3365,7 +3376,7 @@ function pushPolicy(args: string[], dir: string | undefined, input: GuardInput, 
     if (dests.includes("")) {
       const branch = branchOf(dir, input);
       if (typeof branch !== "string") return branch;
-      if (branch === "") return worse(decision, askOr(input, unknownBranchAsk, unknownBranch));
+      if (branch === "") return worse(decision, askOr(input, unknownBranchAsk, unknownBranch, "publish"));
       if (isMainRef(branch)) return block(toMain);
     }
     return worse(decision, approve("autopilot pushes its pull request branch"));
@@ -3494,7 +3505,9 @@ function decideGit(git: GitCall, input: GuardInput, unread: boolean): GuardDecis
     // A $( ), backtick or $NAME may name main, add --force, or become more words (bercail-9bfs);
     // a $(mktemp -d) is in the words as a tempPrefix path. A refusal keeps its own reason.
     const hidden = unread || args.some((arg) => /[$`]/.test(arg) || arg.includes(tempPrefix));
-    return hidden && decision.action !== "block" ? worse(decision, askOr(input, unreadPushAsk, unreadPush)) : decision;
+    return hidden && decision.action !== "block"
+      ? worse(decision, askOr(input, unreadPushAsk, unreadPush, "publish"))
+      : decision;
   }
   if (sub === "tag" && tagWrites(args)) return decideRelease(git.dir, input);
   if (sub === "commit") return decideCommit(input);
@@ -3509,7 +3522,8 @@ function lookup(decision: GuardDecision): boolean {
   return ["need-branch", "need-policy", "need-entire-help", "need-terminal"].includes(decision.action);
 }
 
-// A refusal wins, then a lookup, then an ask. Warnings add up, once each.
+// A refusal wins, then a lookup, then an ask. Warnings add up, once each, and so does
+// what two asks may do.
 function worse(current: GuardDecision, next: GuardDecision): GuardDecision {
   if (next.action === "block" || current.action === "block") return next.action === "block" ? next : current;
   if (lookup(next)) return next;
@@ -3517,8 +3531,10 @@ function worse(current: GuardDecision, next: GuardDecision): GuardDecision {
   const warned = (d: GuardDecision) => ("warnings" in d && d.warnings) || [];
   const warnings = [...new Set([...warned(current), ...warned(next)])];
   const extra = warnings.length ? { warnings } : {};
-  if (next.action === "ask") return { ...next, ...extra };
-  if (current.action === "ask") return { ...current, ...extra };
+  const reach = (d: GuardDecision) => (d.action === "ask" && d.may) || [];
+  const may = [...new Set([...reach(current), ...reach(next)])];
+  if (next.action === "ask") return { ...next, ...extra, ...(may.length ? { may } : {}) };
+  if (current.action === "ask") return { ...current, ...extra, ...(may.length ? { may } : {}) };
   const approved = [
     ...(current.action === "allow" ? (current.approved ?? []) : []),
     ...(next.action === "allow" ? (next.approved ?? []) : []),
@@ -4127,7 +4143,8 @@ function cfFlag(opts: string[], name: string, short?: string): boolean {
 // file named like one, or one named by its path; a program found on PATH is not.
 function decideProduction(words: string[], input: GuardInput): GuardDecision {
   const [program, ...args] = words;
-  const asks = (what: string) => noChange(input.role) ?? askOr(input, productionAsk(what), productionHeadless);
+  const asks = (what: string) =>
+    noChange(input.role) ?? askOr(input, productionAsk(what), productionHeadless, "publish");
   // npx wrangler@4 runs wrangler.
   if (basename(program).replace(/@[^@]*$/, "") === "wrangler" && wranglerWrites(args, input.hiddenArgs))
     return asks("a wrangler deploy, delete, secret or --remote command");
@@ -4372,7 +4389,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     if (runsAsRoot(words, dropped))
       decision = worse(
         decision,
-        input.role === "shep" ? block(rootShep) : (noChange(input.role) ?? askOr(here, rootAsk, rootHeadless)),
+        input.role === "shep" ? block(rootShep) : (noChange(input.role) ?? askOr(here, rootAsk, rootHeadless, "setup")),
       );
     // Where the command runs: env -C, sudo -D or run0 -D moves it.
     const runDir = dropped.dir === undefined ? here.cwd : placeIn(here.cwd, dropped.dir);
@@ -4652,7 +4669,7 @@ export function decideTool(
   if (input.role === "discuss") return block(discussOnly);
   if (readOnlyRole(input.role)) return block(readOnly);
   if (input.role === "shep" || input.role === "shep-bg") return block(unknownToolShep(tool));
-  return askOr(input, unknownToolAsk(tool), unknownToolHeadless(tool));
+  return askOr(input, unknownToolAsk(tool), unknownToolHeadless(tool), "unknown");
 }
 
 // What a desk's prompt shows of a call to a tool the guard does not know: powershell's
@@ -5092,7 +5109,7 @@ export async function decideLive(
         worst = { ...worst, terminals: { ...worst.terminals, [decision.target]: false } };
       decision = decideTool(tool, command, worst, path);
     }
-    if (decision.action !== "block") decision = ask(tooManyReposAsk);
+    if (decision.action !== "block") decision = ask(tooManyReposAsk, "unknown");
   }
   return { decision, input };
 }
@@ -7184,6 +7201,101 @@ function deskPromptOf(
   };
 }
 
+/** A desk's job, for its prompt: the stage its handoff record names, and the message of
+ *  each request Shep dispatched to it on that issue, oldest first. */
+export type DeskJob = { stage: string; requests: string[] };
+
+const reachText: Record<Reach, string> = {
+  publish: "publish (send work or changes past this machine)",
+  spend: "spend the person's model tokens",
+  setup: "change this machine's setup",
+  delete: "end or delete work on this machine",
+  unknown: "do what the guard cannot read: write, spend or publish",
+};
+
+const reachVerb: Record<Exclude<Reach, "unknown">, string> = {
+  publish: "publish",
+  spend: "spend tokens",
+  setup: "change setup",
+  delete: "delete work",
+};
+
+// Words in a request that rule some reach out: a plan-only job does none of it, a no-push
+// or stage-only one publishes nothing. Only the words matched are quoted on the prompt:
+// the follow-up files are not the guard's, so the rest of a sentence could be anyone's.
+const jobLimits: [RegExp, Reach[]][] = [
+  [/\b(plan|planning|research|investigation) only\b|\bchange nothing\b/i, ["publish", "spend", "setup", "delete"]],
+  [
+    /\bno (push|commit)\b|\b(do not|don't|never) (push|commit)\b|\bwithout pushing\b|\b(stage|local|locally) only\b/i,
+    ["publish"],
+  ],
+];
+
+// The prompt a desk's guard shows, and the card Shep's Yes raises shows: the question, what
+// the command may do, the desk's job, and "Past the job" where the job rules that out
+// (bercail-2zui). A bstack desk stages only: commit, push and release wait for an ask.
+export function deskQuestion(reason: string, may: Reach[] | undefined, job: DeskJob | undefined): string {
+  const parts = [reason];
+  if (may?.length) parts.push(`It may ${may.map((reach) => reachText[reach]).join(", and ")}.`);
+  if (!job) return parts.join(" ");
+  const bstack = job.stage === "bstack";
+  const limits: { says: string; rules: Reach[] }[] = bstack
+    ? [{ says: "a bstack desk stages only", rules: ["publish"] }]
+    : [];
+  for (const message of job.requests)
+    for (const [words, rules] of jobLimits) {
+      const matched = words.exec(message)?.[0];
+      const says = `its request says "${matched}"`;
+      if (matched && !limits.some((limit) => limit.says === says)) limits.push({ says, rules });
+    }
+  const stage = bstack ? "a bstack desk, which stages only" : `stage ${job.stage || "unknown"}`;
+  parts.push(`The desk's job: ${[stage, ...limits.slice(bstack ? 1 : 0).map((limit) => limit.says)].join("; ")}.`);
+  // The latest words that rule it out: a request's, over the stage's.
+  for (const reach of may ?? []) {
+    const limit = limits.findLast((each) => reach === "unknown" || each.rules.includes(reach));
+    if (limit)
+      parts.push(
+        reach === "unknown"
+          ? `It may be past the job: the guard cannot read what it does, and ${limit.says}.`
+          : `Past the job: it may ${reachVerb[reach]}, and ${limit.says}.`,
+      );
+  }
+  return parts.join(" ");
+}
+
+// The job of the desk at ADDRESS working in CWD: its last handoff record there, and the
+// requests delivered to it on that record's issue. undefined: no record.
+function deskJobAt(address: string, cwd: string): DeskJob | undefined {
+  let record: { stage?: unknown; issue?: unknown } | undefined;
+  try {
+    const lines = readFileSync(join(stateDir(), "handoffs.jsonl"), "utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0 && !record; i--) {
+      try {
+        const line = JSON.parse(lines[i]);
+        if (line?.desk === address && line?.path === cwd) record = line;
+      } catch {}
+    }
+  } catch {}
+  if (typeof record?.issue !== "string") return undefined;
+  const requests: string[] = [];
+  const dir = join(stateDir(), "desk-follow-ups", address);
+  let files: string[] = [];
+  try {
+    files = readdirSync(dir)
+      .filter((file) => file.endsWith(".json"))
+      .sort();
+  } catch {}
+  for (const file of files) {
+    try {
+      const got = JSON.parse(readFileSync(join(dir, file), "utf8"));
+      const message = got?.request?.message;
+      if (got?.delivery === "submitted" && got.issue === record.issue && typeof message === "string")
+        requests.push(message);
+    } catch {}
+  }
+  return { stage: typeof record.stage === "string" ? record.stage : "", requests };
+}
+
 const answeredYes =
   "This prompt was answered Yes from outside the desk (bercail desk answer), on the person's Allow on a Decisions card or from their terminal. Say so in your report.";
 
@@ -7551,10 +7663,15 @@ export default function (pi: ExtensionAPI) {
     };
     if (decision.action === "ask") {
       if (!ctx.hasUI) return refuse(headless);
-      const prompt = deskPromptOf(guardInput.role, ctx, event.toolName, shown, decision.reason);
+      const desk = process.env.HC_TERMINAL_ID;
+      const question =
+        guardInput.role === ""
+          ? deskQuestion(decision.reason, decision.may, desk ? deskJobAt(desk, ctx.cwd) : undefined)
+          : decision.reason;
+      const prompt = deskPromptOf(guardInput.role, ctx, event.toolName, shown, question);
       const asked = prompt
         ? await confirmOrAnswer(ctx.ui.confirm.bind(ctx.ui), "Allow this command?", prompt)
-        : { yes: await ctx.ui.confirm("Allow this command?", decision.reason) };
+        : { yes: await ctx.ui.confirm("Allow this command?", question) };
       if (asked.answer?.answer === "no")
         return refuse(
           `Answered No from outside the desk (bercail desk answer): ${redactUrls(asked.answer.reason)} It asked: ${redactUrls(decision.reason)} Leave it for the person.`,

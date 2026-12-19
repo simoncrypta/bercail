@@ -1012,6 +1012,7 @@ test("Shep's plain push of a hash to a full ref asks with the push an answer may
     action: "ask",
     reason: plainAsk,
     push: { dir: "/work", remote: "origin", refspecs: [approvedSpec] },
+    may: ["publish"],
   });
   // Without -C it is the folder Shep is in.
   expect(decideBash(`git push origin ${approvedSpec}`, shep)).toMatchObject({ push: { dir: "/work" } });
@@ -1527,6 +1528,7 @@ test("a tool the guard cannot read asks on a desk and is refused where no one ca
   assertDeepEqual(decideTool("powershell", ps, tui), {
     action: "ask",
     reason: "The guard cannot read PowerShell yet, so it did not check this command. Allow it?",
+    may: ["unknown"],
   });
   const mcp = decideTool("mcp__ops__run", '{"cmd":"make deploy"}', tui) as Decision;
   assertEqual(mcp.action, "ask");
@@ -2314,7 +2316,7 @@ test("Shep's lease push of one hash to its leased branch asks, whatever the poli
   const reason = `Allow this force-with-lease push to origin: ${head} as refs/heads/feature, replacing ${old}? It fails if refs/heads/feature there is no longer ${old}. No keeps it local for the person.`;
   const main = { "/work": { ...defaultPolicy, push: "main" as const, repo: "/work" } };
   for (const policies of [none, main])
-    assertDeepEqual(decideBash(lease, { ...shep, policies }), { action: "ask", reason });
+    assertDeepEqual(decideBash(lease, { ...shep, policies }), { action: "ask", reason, may: ["publish"] });
   // Background Shep, desks and autopilot keep the block.
   for (const input of [{ ...shep, role: "shep-bg" }, tui, auto]) blocked(lease, input, /Force-push/);
   blocked(lease, { ...shep, hasUI: false }, /Force-push/);
@@ -2374,6 +2376,7 @@ test("Shep's leased delete of landed CI refs asks, whatever the policy; any othe
     assertDeepEqual(decideBash(one, { ...shep, policies }), {
       action: "ask",
       reason: `Allow this delete on origin of ${x} at ${a}? Each fails if its ref there is no longer that commit. No keeps them for the person.`,
+      may: ["publish"],
     });
     assertDeepEqual(decideBash(two, { ...shep, policies }).action, "ask");
   }
@@ -3140,13 +3143,12 @@ for (const command of [
   "entire trail merge --help",
   "entire trail link 32 --help",
   "entire brain remember --help",
-  "entire-brain distill --help",
   // -h is the same flag on every entire command, and 2>&1 only joins the help to its pipe.
   "entire login -h",
   "entire dispatch -h",
   "entire repo protection add -h",
   "entire brain remember -h",
-  "entire-brain distill x -h",
+  "entire brain status -h",
   "entire brain remember --help 2>&1 | head -40",
   // A backslash in another command changes nothing in this one.
   'grep -n "brainSpend\\|brainRemember" guard.ts | head; entire brain remember --help 2>&1 | head -40',
@@ -3820,6 +3822,11 @@ for (const command of [
   "entire brain remember --help >$(entire brain distill)",
   // A redirect to a file is no help: the guard may not know where it writes.
   'entire brain remember --help >"$out"',
+  // bercail-2zui: a spend command's help reads as the command, which may ignore the flag.
+  "entire brain distill --help",
+  "entire-brain distill --help",
+  "entire-brain distill x -h",
+  "entire brain patterns verify --help",
 ]) {
   test(`a Brain call on the person's tokens asks with a UI, and is refused headless: ${command}`, () => {
     for (const role of ["desk", "shep", "judge"] as const) asked(command, at(role, policies.loosest));
@@ -3839,6 +3846,12 @@ for (const [command, reason] of [
   // -h is help only off setup, which an agent never runs anyway.
   ["entire brain init -h", /Suggest it/],
   ["entire brain publish -h", /Suggest it/],
+  // bercail-2zui: --help too, since a setup command that ignores it would run for real.
+  ["entire brain setup --help", /Suggest it/],
+  ["entire brain publish --help", /Suggest it/],
+  ["entire-brain connect --help", /Suggest it/],
+  ["entire brain init --help 2>&1 | head -40", /Suggest it/],
+  ["entire graph setup --help", /Suggest it/],
   ["entire plugin install brain --yes", /Suggest it/],
   ["entire plugin upgrade brain", /Suggest it/],
 ] as const) {

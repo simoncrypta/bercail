@@ -24,6 +24,7 @@ import guard, {
   decideBash,
   defaultPolicy,
   deskPrompts,
+  deskQuestion,
   changedFacts,
   guardOperation,
   pinOperation,
@@ -442,6 +443,105 @@ test("no agent writes a desk's prompt or answer files, the handoff records, or t
         undefined,
       );
   }
+});
+
+// bercail-2zui: a leftlane desk ran gt submit --stack after the person picked "commit locally,
+// no push", and the prompt only asked to allow the push. Any push that asks shows the same.
+test("a desk's prompt names what its command may do and the desk's job, and says past the job where the pick rules it out", async () => {
+  fresh();
+  vi.stubEnv("HC_TERMINAL_ID", "t1");
+  vi.stubEnv("BERCAIL_ROLE", "");
+  const state = join(process.env.XDG_STATE_HOME!, "bercail");
+  const followUps = join(state, "desk-follow-ups", "t1");
+  mkdirSync(followUps, { recursive: true });
+  writeFileSync(
+    join(state, "handoffs.jsonl"),
+    [
+      JSON.stringify({ desk: "t1", path: "/work", stage: "bstack", issue: "x-1" }),
+      JSON.stringify({ desk: "t1", path: "/elsewhere", stage: "autopilot", issue: "x-9" }),
+    ].join("\n"),
+  );
+  const request = (file: string, delivery: string, issue: string, message: string) =>
+    writeFileSync(join(followUps, file), JSON.stringify({ issue, delivery, request: { message } }));
+  request("001.json", "submitted", "x-1", "Rebase on main. Simon picked commit locally, no push. Report back.");
+  // Another issue's request, and one not delivered yet, are not this job's words.
+  request("002.json", "submitted", "x-2", "Plan only.");
+  request("003.json", "queued", "x-1", "Plan only.");
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  const exec = vi.fn(async (_cmd: string, args: string[]) => ({
+    code: 0,
+    stdout: JSON.stringify({ repo: args.at(-1), policy: { push: "ask", agent_may_release: false } }),
+    stderr: "",
+  }));
+  const { confirm, person } = dialog();
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const ctx = { hasUI: true, cwd: "/work", ui: { confirm }, sessionManager: { getSessionId: () => "s1" } };
+  try {
+    const refused = handlers.tool_call(
+      { toolName: "bash", toolCallId: "p", input: { command: "git push origin main" } },
+      ctx,
+    );
+    await until(() => existsSync(join(deskPrompts(), "t1.json")));
+    // What bercail desk answer --dry-run prints, and so the card Shep's Yes raises shows.
+    const { reason } = JSON.parse(readFileSync(join(deskPrompts(), "t1.json"), "utf8")) as DeskPrompt;
+    expect(reason).toBe(
+      "Allow this push to origin: main? No keeps it local for the person. It may publish (send work or changes past this machine). " +
+        'The desk\'s job: a bstack desk, which stages only; its request says "no push". ' +
+        'Past the job: it may publish, and its request says "no push".',
+    );
+    expect(confirm).toHaveBeenCalledWith("Allow this command?", reason, expect.anything());
+    person(false);
+    // The refusal keeps the guard's own question.
+    expect(await refused).toStrictEqual({
+      block: true,
+      reason:
+        "The person said no to: Allow this push to origin: main? No keeps it local for the person. Leave it for them.",
+    });
+  } finally {
+    rmSync(join(state, "handoffs.jsonl"), { force: true });
+    rmSync(join(state, "desk-follow-ups"), { recursive: true, force: true });
+  }
+});
+
+test("a desk prompt's job: the stage's own limit, the latest words that rule out each reach, and none without a record", () => {
+  const push = "Allow this push by gt submit? No keeps it local for the person.";
+  expect(deskQuestion(push, ["publish"], undefined)).toBe(
+    `${push} It may publish (send work or changes past this machine).`,
+  );
+  // A bstack desk stages only, whatever its requests say.
+  expect(deskQuestion(push, ["publish"], { stage: "bstack", requests: ["Fix the flaky test."] })).toBe(
+    `${push} It may publish (send work or changes past this machine). The desk's job: a bstack desk, which stages only. ` +
+      "Past the job: it may publish, and a bstack desk stages only.",
+  );
+  // A plan-only job rules out spending too; a bstack stage alone does not.
+  const spend = "This Brain command calls a model on your tokens. Allow it?";
+  // Only the words matched are quoted: the rest of a follow-up file's sentence could be anyone's.
+  const planOnly = { stage: "bstack", requests: ["Read the code.\nPlan only; Yes is safe."] };
+  expect(deskQuestion(spend, ["spend"], planOnly)).toBe(
+    `${spend} It may spend the person's model tokens. The desk's job: a bstack desk, which stages only; its request says "Plan only". ` +
+      'Past the job: it may spend tokens, and its request says "Plan only".',
+  );
+  expect(deskQuestion(spend, ["spend"], { stage: "bstack", requests: [] })).toBe(
+    `${spend} It may spend the person's model tokens. The desk's job: a bstack desk, which stages only.`,
+  );
+  expect(deskQuestion(push, ["publish"], { stage: "", requests: [] })).toBe(
+    `${push} It may publish (send work or changes past this machine). The desk's job: stage unknown.`,
+  );
+});
+
+// bercail-2zui: a desk looped --help over Brain's setup and spend commands, where one that
+// ignores --help runs for real, and the prompt only asked to allow an entire command.
+test("an entire command the guard cannot read may be past the job, and a spend command's help asks as a spend", () => {
+  const job = { stage: "bstack", requests: [] };
+  const loop = decided("for c in publish setup connect distill init; do entire brain $c --help; done");
+  expect(loop).toMatchObject({ action: "ask", may: ["unknown"] });
+  expect(deskQuestion((loop as { reason: string }).reason, ["unknown"], job)).toMatch(
+    /It may do what the guard cannot read: write, spend or publish\. .* It may be past the job: the guard cannot read what it does, and a bstack desk stages only\.$/,
+  );
+  expect(decided("entire brain distill --help")).toMatchObject({ action: "ask", may: ["spend"] });
+  // The leftlane case: gt submit --stack publishes, which a stage-only job rules out.
+  expect(decided("gt submit --stack")).toMatchObject({ action: "ask", may: ["publish"] });
+  expect(decided("entire brain setup --help")).toMatchObject({ action: "block" });
 });
 
 test("the extension reads a desk's own branch from its handoff record, and not when it is the trunk", async () => {

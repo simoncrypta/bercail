@@ -706,7 +706,8 @@ and `--issue` when there is one, and say so in one line with its link:
   own:
   - No, when the desk goes past what its job, the person's pick or a standing
     rule allows: `bercail desk answer <desk> no --prompt <id> --reason
-    "<why, one line>"`. Say so in your report.
+    "<why, one line>"`. Say so in your report. A question that says `Past
+    the job` gets a No unless the pick or rule names that very step.
   - Yes, when a standing rule or the person's pick already allows it:
     `bercail desk answer <desk> yes --prompt <id>`, with no other words. The
     guard hands it to a card that shows the desk's command; tell the person
