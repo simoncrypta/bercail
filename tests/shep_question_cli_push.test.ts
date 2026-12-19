@@ -695,6 +695,9 @@ test("a land event is Shep's line from its fields alone, never a command for the
   expect(eventLine({ ...ev, trusted: "a".repeat(64) })).toContain(
     "(branch one-pick-landing). It now trusts bercail's new .bercail/policy.toml (sha256 aaaaaaaaaaaa), as the card said. Tell the person",
   );
+  expect(eventLine({ ...ev, tagged: "v1.2.0" })).toContain(
+    "(branch one-pick-landing). It made the annotated tag v1.2.0 of that commit and pushed it to origin. Tell the person",
+  );
   expect(eventLine({ ...ev, warnings: ["the desk and its worktree stay: clean changed"] })).toContain(
     "Not done after it landed: the desk and its worktree stay: clean changed. Handle that yourself or with the desk; never hand the person a command.",
   );
@@ -726,6 +729,8 @@ test("a land event is Shep's line from its fields alone, never a command for the
     { ...ev, schema: "bercail.land/v3" },
     { ...ev, trusted: "nope" },
     { ...ev, outcome: "changed", step: "check", trusted: "a".repeat(64) },
+    { ...ev, tagged: "latest" },
+    { ...ev, outcome: "changed", step: "check", tagged: "v1.2.0" },
   ])
     expect(eventLine(bad), JSON.stringify(bad)).toBeNull();
 });

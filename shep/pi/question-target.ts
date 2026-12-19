@@ -1049,6 +1049,17 @@ function remoteTip(cwd: string, url: string, ref: string): string {
   );
 }
 
+// Why a release tag cannot be made in CWD's repo and pushed to URL, or null: no ref of its
+// name, a symbolic one included, in the repo or on the remote.
+export function tagTaken(cwd: string, url: string, tag: string): string | null {
+  const ref = `refs/tags/${tag}`;
+  // show-ref --exists: 0 when the ref is there, dangling or not; 2 when it is not.
+  const local = spawnSync("git", ["show-ref", "--exists", ref], { cwd, env: targetEnv(), timeout: 5000 });
+  if (local.status !== 2)
+    return local.status === 0 ? `${ref} already exists in ${cwd}'s repo` : `could not read ${ref}`;
+  return remoteTip(cwd, url, ref) ? `${ref} is already on ${url}` : null;
+}
+
 // A history read with no replace refs or grafts, which could give a commit parents it lacks.
 function history(cwd: string, args: string[]) {
   return session(cwd, (run, dir) => run(["--no-replace-objects", ...args], { GIT_GRAFT_FILE: join(dir, "none") }));
@@ -1166,8 +1177,9 @@ export function checkLand(question: Question, commit?: string, landed = false) {
         !(key === "base" && merged)
       )
         reasons.push(`${key} changed`);
-    // ciRef is the card's own name for its CI branch, and policyTrust follows from the
-    // pinned tree: neither is a fact read here.
+    // ciRef is the card's own name for its CI branch, policyTrust follows from the pinned
+    // tree, and tag is what Shep asked: none is a fact read here. The worker reads the tag's
+    // absence itself, right before the trunk push.
     for (const key of Object.keys(question.land!) as (keyof QuestionLand)[])
       if (key === "trail") {
         const [was, is] = [question.land!.trail!, now.land.trail];
@@ -1177,6 +1189,7 @@ export function checkLand(question: Question, commit?: string, landed = false) {
       } else if (
         key !== "ciRef" &&
         key !== "policyTrust" &&
+        key !== "tag" &&
         JSON.stringify(question.land![key]) !== JSON.stringify(now.land[key])
       )
         reasons.push(`${key} changed`);

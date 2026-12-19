@@ -818,9 +818,9 @@ lc_run_words() {
 # land ask's words and refusals, word for word, with their status and no card.
 lc_ask_words() {
   local trunk_wt
-  said 2 "bercail land: usage: bercail land ask <worktree>" "$BERCAIL" land ask
-  said 2 "bercail land: usage: bercail land ask <worktree>" "$BERCAIL" land ask "$WT" "$WT"
-  said 2 "bercail land: usage: bercail land ask <worktree>" "$BERCAIL" land ask -x
+  said 2 "bercail land: usage: bercail land ask <worktree> [--tag v<version>]" "$BERCAIL" land ask
+  said 2 "bercail land: usage: bercail land ask <worktree> [--tag v<version>]" "$BERCAIL" land ask "$WT" "$WT"
+  said 2 "bercail land: usage: bercail land ask <worktree> [--tag v<version>]" "$BERCAIL" land ask -x
   said 1 "bercail land: landing is Shep's (BERCAIL_ROLE=shep): a desk stages its change and finishes with /validate, and Shep lands it" \
     env BERCAIL_ROLE=desk "$BERCAIL" land ask "$WT"
   said 1 "bercail describe: $HOME/nowhere is not a git checkout" "$BERCAIL" land ask "$HOME/nowhere"
@@ -1824,4 +1824,122 @@ lc_trail_moved() {
     esac
   done
   [[ -z "$(entire_calls 'trail link')" ]] || fail "linked: $(entire_calls 'trail link')"
+}
+
+# A release's card: the pick lands the commit, then makes the annotated tag of it and pushes
+# the tag object, and the result and event say so (compiled only).
+lc_release_tag() {
+  local token out sha tag brief
+  echo "7 completed success" >"$STATE/ci"
+  out="$("$BERCAIL" land ask "$WT" --tag v1.2.0)" || fail "ask: $out"
+  token="$(grep -o '^Q[0-9]*@[0-9]*' <<<"$out")"
+  [[ "$out" == "$token is up on the Decisions panel: Ship it or Not yet. Once it lands, it tags that commit v1.2.0 and pushes the tag. No LGTM needed."* ]] \
+    || fail "ask said: $out"
+  card "$token" | jq -e '.prompt == "Land and tag v1.2.0: file: add a line" and .land.tag == "v1.2.0"' >/dev/null \
+    || fail "card: $(card "$token" | jq -c '{prompt, tag: .land.tag}')"
+  brief="$(card "$token" | jq -r .brief)"
+  [[ "$brief" == *"Push the same commit to master there, with no force. Then make the annotated tag v1.2.0 of that commit, its message v1.2.0, and push the tag to git@github.com:o/app.git as refs/tags/v1.2.0, with no force;"* ]] \
+    || fail "brief: $brief"
+  pick "$token" >/dev/null
+  out="$(run_worker 2>&1)" || fail "worker: $out"
+  [[ "$out" == "$token: landed" ]] || fail "worker said: $out"
+  sha="$(trunk)"
+  # Origin holds the annotated tag of the landed commit, the one the main checkout made.
+  tag="$(ref refs/tags/v1.2.0)"
+  [[ -n "$tag" && "$(git --git-dir="$ORIGIN" cat-file -t "$tag")" == tag ]] \
+    || fail "no annotated tag on origin: $tag; result: $(result "$token")"
+  [[ "$(git --git-dir="$ORIGIN" rev-parse "$tag^{commit}")" == "$sha" ]] || fail "the tag is not of $sha"
+  [[ "$(git --git-dir="$ORIGIN" for-each-ref --format='%(contents:subject)' refs/tags/v1.2.0)" == v1.2.0 ]] || fail "message"
+  [[ "$(git -C "$MAIN" rev-parse refs/tags/v1.2.0)" == "$tag" ]] || fail "the main checkout's tag is another"
+  [[ "$(log_steps "$token" | sed -n '6p')" == "T tag v1.2.0 of ${sha:0:12}" ]] || fail "log: $(log_steps "$token")"
+  card "$token" | jq -e '.landing.result | .outcome == "landed" and .tagged == "v1.2.0" and .step == "close" and .warnings == []' \
+    >/dev/null || fail "result: $(card "$token" | jq -c .landing.result)"
+  [[ "$(cat "$STATE/status-app-1")" == closed ]] || fail "the job is open"
+  events | jq -e '.tagged == "v1.2.0"' >/dev/null || fail "event: $(events)"
+  # One card did it: no guard or release card after the pick.
+  [[ "$(question json | jq '.questions | length')" == 1 ]] || fail "another question was asked"
+}
+
+# land ask takes only a release tag no ref holds yet, here or on origin, and asks nothing
+# otherwise (compiled only).
+lc_release_tag_refused() {
+  local base
+  said 2 "bercail land: --tag takes a release tag, v<version> (v1.2.0, or v1.2.0-rc.1)" "$BERCAIL" land ask "$WT" --tag 1.2.0
+  said 2 "bercail land: usage: bercail land ask <worktree> [--tag v<version>]" "$BERCAIL" land ask "$WT" --tags v1.2.0
+  said 2 "bercail land: usage: bercail land ask <worktree> [--tag v<version>]" "$BERCAIL" land ask "$WT" --tag v1.2.0 x
+  base="$(trunk)"
+  git -C "$MAIN" tag v1.2.0 "$base"
+  said 1 "Shep questions: refs/tags/v1.2.0 already exists in $WT's repo: a land card makes its tag
+bercail land: no land card was put up (the ledger's reason is above)" "$BERCAIL" land ask "$WT" --tag v1.2.0
+  git -C "$MAIN" push -q origin v1.2.0
+  git -C "$MAIN" tag -d v1.2.0 >/dev/null
+  said 1 "Shep questions: refs/tags/v1.2.0 is already on git@github.com:o/app.git: a land card makes its tag
+bercail land: no land card was put up (the ledger's reason is above)" "$BERCAIL" land ask "$WT" --tag v1.2.0
+  [[ "$(question json | jq '.questions | length')" == 0 ]] || fail "a refusal put up a card"
+}
+
+# A tag that reaches origin after the pick stops the chain before the trunk push, with
+# nothing on the trunk (compiled only).
+lc_release_tag_taken() {
+  local token out base
+  base="$(trunk)"
+  echo "7 completed success" >"$STATE/ci"
+  out="$("$BERCAIL" land ask "$WT" --tag v1.2.0)" || fail "ask: $out"
+  token="$(grep -o '^Q[0-9]*@[0-9]*' <<<"$out")"
+  pick "$token" >/dev/null
+  git -C "$MAIN" push -q origin "$base:refs/tags/v1.2.0"
+  out="$(run_worker 2>&1)" || fail "worker: $out"
+  [[ "$out" == "$token: changed (refs/tags/v1.2.0 is already on git@github.com:o/app.git)" ]] || fail "worker said: $out"
+  [[ "$(trunk)" == "$base" && "$(ref refs/tags/v1.2.0)" == "$base" ]] || fail "the trunk or the tag moved"
+  result "$token" | jq -e '.step == "trunk" and (has("tagged") | not)' >/dev/null || fail "result: $(result "$token")"
+  [[ "$(cat "$STATE/status-app-1" 2>/dev/null)" != closed ]] || fail "the job was closed"
+}
+
+# A tag push the guard refuses after the commit landed is a warning on landed: the tag stays
+# in the main checkout for a release card, and the job stays open (compiled only).
+lc_release_tag_push_refused() {
+  local token out
+  echo "7 completed success" >"$STATE/ci"
+  cat >"$STATE/guard" <<'SH'
+#!/usr/bin/env bash
+input="$(cat)"
+if [[ "$input" == *"push origin"*"refs/tags/"* ]]; then
+  echo '{"action":"block","reason":"not today"}'
+else
+  printf '%s\n' "$input" | exec "$ROOT/bin/bercail" guard decide
+fi
+SH
+  chmod +x "$STATE/guard"
+  out="$("$BERCAIL" land ask "$WT" --tag v1.2.0)" || fail "ask: $out"
+  token="$(grep -o '^Q[0-9]*@[0-9]*' <<<"$out")"
+  pick "$token" >/dev/null
+  out="$(run_worker 2>&1)" || fail "worker: $out"
+  [[ "$out" == "$token: landed" ]] || fail "worker said: $out"
+  card "$token" | jq -e --arg main "$MAIN" '.landing.result | .outcome == "landed" and (has("tagged") | not) and .warnings == [
+      "its tag v1.2.0 was made in \($main) but not pushed: the push: the guard says block, not ask or allow: not today",
+      "app-1 stays open until that is done"]' >/dev/null || fail "result: $(card "$token" | jq -c .landing.result)"
+  [[ -z "$(ref refs/tags/v1.2.0)" ]] || fail "the tag was pushed"
+  [[ "$(git -C "$MAIN" rev-parse 'refs/tags/v1.2.0^{commit}')" == "$(trunk)" ]] || fail "no tag of the landed commit in main"
+  [[ "$(cat "$STATE/status-app-1" 2>/dev/null)" != closed ]] || fail "the job was closed"
+}
+
+# A git tag that fails after the commit landed is a warning on landed, with no tag anywhere,
+# and the job stays open (compiled only).
+lc_release_tag_fails() {
+  local token out
+  echo "7 completed success" >"$STATE/ci"
+  # Signing with a program that fails makes git tag -a fail.
+  git -C "$MAIN" config tag.gpgSign true
+  git -C "$MAIN" config gpg.program false
+  out="$("$BERCAIL" land ask "$WT" --tag v1.2.0)" || fail "ask: $out"
+  token="$(grep -o '^Q[0-9]*@[0-9]*' <<<"$out")"
+  pick "$token" >/dev/null
+  out="$(run_worker 2>&1)" || fail "worker: $out"
+  [[ "$out" == "$token: landed" ]] || fail "worker said: $out"
+  card "$token" | jq -e '.landing.result | .outcome == "landed" and (has("tagged") | not)
+    and (.warnings | length == 2 and (.[0] | startswith("its tag v1.2.0 was not pushed: git tag exited ")))
+    and .warnings[1] == "app-1 stays open until that is done"' >/dev/null || fail "result: $(card "$token" | jq -c .landing.result)"
+  [[ -z "$(ref refs/tags/v1.2.0)" ]] || fail "a tag was pushed"
+  ! git -C "$MAIN" rev-parse -q --verify refs/tags/v1.2.0 >/dev/null || fail "a tag was made"
+  [[ "$(cat "$STATE/status-app-1" 2>/dev/null)" != closed ]] || fail "the job was closed"
 }

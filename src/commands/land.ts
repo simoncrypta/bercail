@@ -5,14 +5,15 @@
 import { Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 import { branchOk, landRun } from "../land.ts";
-import { landAsk, landChain } from "../landCard.ts";
+import { landAsk, landChain, RELEASE_TAG } from "../landCard.ts";
 import { landWait } from "../landWait.ts";
 import { messageOf } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { Failed, usage } from "./failed.ts";
 
 const LAND_USAGE =
-  "usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME] [--new-branch NAME] | bercail land ask <worktree>";
+  "usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME] [--new-branch NAME] | bercail land ask <worktree> [--tag v<version>]";
+const ASK_USAGE = "bercail land: usage: bercail land ask <worktree> [--tag v<version>]";
 
 const fail = (message: string) =>
   Console.error(`bercail land: ${message}`).pipe(Effect.andThen(Effect.fail(new Failed())));
@@ -27,10 +28,14 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
       );
     }
     if (words[0] === "ask") {
-      if (words.length !== 2 || (words[1] ?? "").startsWith("-")) {
-        return yield* usage("bercail land: usage: bercail land ask <worktree>");
+      const [, dir = "", flag, tag = "", ...more] = words;
+      if (dir === "" || dir.startsWith("-") || (flag !== undefined && flag !== "--tag") || more.length > 0) {
+        return yield* usage(ASK_USAGE);
       }
-      return yield* landAsk(words[1] ?? "");
+      if (flag !== undefined && !RELEASE_TAG.test(tag)) {
+        return yield* usage("bercail land: --tag takes a release tag, v<version> (v1.2.0, or v1.2.0-rc.1)");
+      }
+      return yield* landAsk(dir, flag === undefined ? undefined : tag);
     }
     if (words[0] === "run") {
       if (words.length !== 2) {
@@ -113,6 +118,6 @@ export const landCommand = Command.make("land", { words }, ({ words }) =>
   ),
 ).pipe(
   Command.withDescription(
-    "Commit a desk's described change and wait for its CI: <worktree> [--reviewed-by NAME] [--ci-branch NAME] [--new-branch NAME (Graphite)]; or put up one land card: ask <worktree>",
+    "Commit a desk's described change and wait for its CI: <worktree> [--reviewed-by NAME] [--ci-branch NAME] [--new-branch NAME (Graphite)]; or put up one land card: ask <worktree> [--tag v<version>], whose pick also tags a release",
   ),
 );

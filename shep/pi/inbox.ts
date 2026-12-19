@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { ANSWER_SOURCES, DEFAULT_SOURCE } from "./questions.ts";
+import { ANSWER_SOURCES, DEFAULT_SOURCE, RELEASE_TAG } from "./questions.ts";
 
 export const TYPE = "bercail-desk-event";
 const FILE = /^[A-Za-z0-9._-]+\.json$/;
@@ -271,7 +271,7 @@ function routineAskLine(ev: any): string | null {
 }
 
 const LAND_SCHEMA = "bercail.land/v2";
-const LAND_STEPS = ["check", "commit", "push", "ci", "trunk", "close", "cleanup", "sync"];
+const LAND_STEPS = ["check", "commit", "push", "ci", "trunk", "tag", "close", "cleanup", "sync"];
 // A trail card's (a job trail:<n>): its branch linked, its trail's gates, and job merge.
 const TRAIL_LAND_STEPS = ["check", "commit", "push", "link", "gates", "merge", "cleanup", "sync"];
 // What a stopped chain means, and what Shep does next. The job stays open, and nothing in it
@@ -340,15 +340,17 @@ function landLine(ev: any): string | null {
     return null;
   const log = one(ev.log) ? `; its log is ${one(ev.log)}` : "";
   if (ev.trusted != null && (ev.outcome !== "landed" || !/^[0-9a-f]{64}$/.test(ev.trusted))) return null;
+  if (ev.tagged != null && (ev.outcome !== "landed" || trail || !RELEASE_TAG.test(ev.tagged))) return null;
   if (ev.outcome === "landed") {
     const trusted = ev.trusted
       ? ` It now trusts ${repo}'s new .bercail/policy.toml (sha256 ${ev.trusted.slice(0, 12)}), as the card said.`
       : "";
+    const tagged = ev.tagged ? ` It made the annotated tag ${ev.tagged} of that commit and pushed it to origin.` : "";
     const left = ev.warnings.length
       ? ` Not done after it landed: ${ev.warnings.map(one).join("; ")}. Handle that yourself or with the desk; never hand the person a command.`
       : "";
     const how = trail ? `landed: merged ${change} into ${trunk}, with` : `landed on ${trunk} as`;
-    return `- ${issue} ${how} ${commit!.slice(0, 12)} in ${repo} from the person's pick on ${token} (branch ${branch}).${trusted}${left} Tell the person in one line${log}. [event ${eventId}]`;
+    return `- ${issue} ${how} ${commit!.slice(0, 12)} in ${repo} from the person's pick on ${token} (branch ${branch}).${tagged}${trusted}${left} Tell the person in one line${log}. [event ${eventId}]`;
   }
   const why = one(ev.why) ? ` (${one(ev.why)})` : "";
   const at = ev.step ? ` at its ${ev.step} step` : "";

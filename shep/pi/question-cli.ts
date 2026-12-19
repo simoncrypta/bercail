@@ -13,6 +13,7 @@ import {
   mergesIn,
   QuestionStore,
   projection,
+  RELEASE_TAG,
   reviewOf,
   tokenOf,
   type Question,
@@ -34,6 +35,7 @@ import {
   policyChange,
   policyTouched,
   pushedPolicy,
+  tagTaken,
   repoOf,
   withTarget,
   writePolicyTrust,
@@ -239,8 +241,11 @@ async function main() {
       // A land card, its facts pinned here from the worktree and its job. They are read
       // before the ledger's lock, which a remote read must not hold; a replay of the same
       // request still gets its receipt, and a failed read fails only a new one.
-      if (Object.keys(input).sort().join() !== "issue,origin,prompt,requestId,worktree")
-        throw new Error("land-create fields must be requestId, prompt, origin, worktree and issue");
+      const keys = Object.keys(input).filter((key) => key !== "tag");
+      if (keys.sort().join() !== "issue,origin,prompt,requestId,worktree")
+        throw new Error(
+          "land-create fields must be requestId, prompt, origin, worktree and issue, and tag for a release",
+        );
       let read: QuestionSpec | Error;
       try {
         read = landSpec(input, store.snapshot().questions);
@@ -252,10 +257,10 @@ async function main() {
         return read;
       });
     } else if (op === "land-result") {
-      const keys = Object.keys(input).filter((key) => key !== "why" && key !== "trusted");
+      const keys = Object.keys(input).filter((key) => !["why", "trusted", "tagged"].includes(key));
       if (keys.sort().join() !== "commit,log,outcome,token,warnings")
         throw new Error(
-          "land-result fields must be token, outcome, commit, warnings and log, and why when it stopped or trusted when it trusted the policy",
+          "land-result fields must be token, outcome, commit, warnings and log, and why when it stopped, trusted when it trusted the policy or tagged when it pushed its tag",
         );
       const { token, ...outcome } = input;
       result = store.landResult(token, outcome);
@@ -359,6 +364,13 @@ function landSpec(input: Record<string, any>, questions: Question[]): QuestionSp
   if (warnings.length) throw new Error(`a land card binds to its desk: ${warnings.join("; ")}`);
   // The profile one pick lands, read from the policy this card pins, whose hash its checks compare.
   const p = policy.policy;
+  const tag = input.tag;
+  if (tag !== undefined) {
+    if (typeof tag !== "string" || !RELEASE_TAG.test(tag)) throw new Error("a land card's tag is v<version>");
+    if (trail) throw new Error("a trail card tags nothing: tag the release once its trail merged");
+    const taken = tagTaken(target.worktree!, read.url, tag);
+    if (taken) throw new Error(`${taken}: a land card makes its tag`);
+  }
   if (trail) return trailSpec(input, questions, target, read, policy, trail);
   if (!policy.trusted || p.push !== "main" || p.integrate !== "direct" || !p.required_ci?.length)
     throw new Error(
@@ -367,7 +379,12 @@ function landSpec(input: Record<string, any>, questions: Question[]): QuestionSp
   const branch = (target.branch ?? "").replace(/^refs\/heads\//, "");
   const id = createHash("sha256").update(String(input.requestId)).digest("hex").slice(0, 12);
   const change = policyChange(target.worktree!);
-  const land = { ...read, ciRef: `refs/heads/bercail-land/${branch}/${id}`, policyTrust: change?.sha256 ?? null };
+  const land = {
+    ...read,
+    ciRef: `refs/heads/bercail-land/${branch}/${id}`,
+    policyTrust: change?.sha256 ?? null,
+    ...(tag === undefined ? {} : { tag: tag as string }),
+  };
   return {
     kind: "land",
     prompt: input.prompt,
@@ -515,6 +532,11 @@ function landBrief(t: QuestionSpec["target"], l: QuestionLand, policyDiff: strin
     `Push it to ${l.url} as the new branch ${ci}.`,
     `Wait up to two hours for CI (${l.requiredCi.map((w) => w.path).join(", ")}) to pass on that commit.`,
     `Push the same commit to ${t.baseRef} there, with no force.`,
+    ...(l.tag
+      ? [
+          `Then make the annotated tag ${l.tag} of that commit, its message ${l.tag}, and push the tag to ${l.url} as refs/tags/${l.tag}, with no force; a tag of that name there or in the repo before the ${t.baseRef} push stops it with nothing pushed.`,
+        ]
+      : []),
     `Delete the branch ${ci} there, once a check right before it finds the branch still at that commit and ${t.baseRef} holding it; the lease guards the branch, not ${t.baseRef}.`,
     `Clean up the desk ${t.desk} and its worktree ${t.worktree}.`,
     `Fast-forward the main checkout to it.`,

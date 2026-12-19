@@ -41,8 +41,8 @@ posixOnly(
   () => {
     sh("described");
     const before = head();
-    // The compiled land names --new-branch, which bash's cmd_land never had.
-    const usage = `usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME]${VIA_BASH ? "" : " [--new-branch NAME]"} | bercail land ask <worktree>`;
+    // The compiled land names --new-branch and ask's --tag, which bash's cmd_land never had.
+    const usage = `usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME]${VIA_BASH ? "" : " [--new-branch NAME]"} | bercail land ask <worktree>${VIA_BASH ? "" : " [--tag v<version>]"}`;
     for (const [words, said] of [
       [[repo, "--reviewed-by"], "--reviewed-by takes the reviewer's name"],
       [[repo, "--reviewed-by", "a\nb"], "--reviewed-by takes the reviewer's name"],

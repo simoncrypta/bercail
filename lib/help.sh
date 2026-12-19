@@ -149,7 +149,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 push = "main", integrate = "direct" and names required_ci: the person's pick
                 commits, pushes, waits for CI, lands, cleans up, syncs main and closes the job;
                 or, on git backend entire with integrate = "pr", for a trail:<n> job: commits,
-                pushes the desk's branch, links it, waits for the trail's gates and merges it
+                pushes the desk's branch, links it, waits for the trail's gates and merges it.
+                --tag v<version> (not a trail): once it lands, the same pick makes that
+                annotated tag of the landed commit and pushes it, for a release
   guard         The guard's worker for an ask it handed from Shep's session to a Decisions card:
                 ask ID (only the guard starts it) | check (a guard card's live check, JSON stdin)
                 | decide (its decision on a command as Shep, JSON stdin; the land worker's veto)

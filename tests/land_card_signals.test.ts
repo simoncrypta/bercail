@@ -4,7 +4,8 @@ import { type Case, landCards } from "./land_card_fixture.ts";
 
 const CASES: ReadonlyArray<Case> = [
   ["land run's words and a card it cannot claim, word for word, with no log", "lc_run_words"],
-  ["land ask's words and refusals, word for word, with their status and no card", "lc_ask_words"],
+  // lib/land.sh's land ask has no --tag, so its usage differs.
+  ["land ask's words and refusals, word for word, with their status and no card", "lc_ask_words", "compiled"],
   ["a ledger that refuses the card puts the flattened merge back, word for word", "lc_ask_ledger_refuses_merge"],
   [
     "a worker SIGTERMed during its CI branch's push kills the push's process group, then records unknown once",

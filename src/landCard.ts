@@ -1,7 +1,8 @@
 // lib/land.sh's land_ask and land_chain for the compiled bercail: one land card
 // for a desk's described change, and its worker on the person's Ship it, which
 // commits, pushes a CI branch, waits for CI, pushes the trunk, cleans up the
-// desk, syncs the main checkout and closes the job. In a trail repo it pushes the desk's
+// desk, syncs the main checkout and closes the job; a release's card also tags the landed
+// commit and pushes the tag. In a trail repo it pushes the desk's
 // branch instead, links it to its trail, waits for the trail's gates and merges it with
 // bercail job merge (docs/plans/one-pick-landing.md section 10). The question ledger
 // (shep/pi/question-cli.ts) pins and checks every fact and keeps the one result
@@ -52,6 +53,8 @@ const truthy = (value: Json) => value !== undefined && value !== null && value !
 const unheaded = (ref: string) => (ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref);
 const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const seconds = Effect.map(Clock.currentTimeMillis, (ms) => Math.floor(ms / 1000));
+// A release tag's name, as the guard's release tag card and the ledger take it.
+export const RELEASE_TAG = /^v\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/;
 
 // _land_profile: how ROOT's repo lands from one card, or why it cannot. direct:
 // integration direct with a trusted push = "main", on the gh backend, with a
@@ -110,8 +113,9 @@ const profile = (root: string) =>
 // The checks before the flatten can be interrupted, which leaves the desk as it
 // was. From the flatten on it is one step: an interrupt before land-create puts
 // the merge back; once land-create runs, the step ends as it would have, the
-// card's line said or the merge put back, and land stops with 130 after it.
-export const landAsk = (dir: string) =>
+// card's line said or the merge put back, and land stops with 130 after it. With TAG, the
+// card is a release's: its pick also tags the landed commit and pushes the tag.
+export const landAsk = (dir: string, tag?: string) =>
   Effect.gen(function* () {
     const root = yield* descRoot(dir);
     const gd = yield* must(["-C", root, "rev-parse", "--absolute-git-dir"]);
@@ -227,10 +231,11 @@ export const landAsk = (dir: string) =>
         const ns = yield* Clock.currentTimeNanos;
         const request = compact({
           requestId: `land-ask-${issue}-${ns}-${process.pid}`,
-          prompt: `Land: ${ready.title}`,
+          prompt: tag === undefined ? `Land: ${ready.title}` : `Land and tag ${tag}: ${ready.title}`,
           origin: { event: `land-ask:${issue}`, session: "shep", entry: null },
           worktree: root,
           issue,
+          ...(tag === undefined ? null : { tag }),
         });
         const created = yield* shepQuestion(["land-create"], { stdin: `${request}\n` });
         if (created.code !== 0) {
@@ -245,7 +250,9 @@ export const landAsk = (dir: string) =>
           yield* FileSystem.FileSystem.use((fs) => fs.remove(saved, { recursive: true })).pipe(Effect.ignore);
         }
         const card = yield* jsonOf(captured(created.stdout));
-        const flat = saved === "" ? "" : ` The desk's merge of ${trunk} lands as one commit with its exact tree.`;
+        const flat =
+          (saved === "" ? "" : ` The desk's merge of ${trunk} lands as one commit with its exact tree.`) +
+          (tag === undefined ? "" : ` Once it lands, it tags that commit ${tag} and pushes the tag.`);
         const token = `${interp(field(card, "id"))}@${interp(field(card, "revision"))}`;
         const options = field(card, "options");
         const review = field(field(card, "land"), "review");
@@ -307,6 +314,8 @@ interface Landing {
   // The git backend its profile lands on: gh, or entire for a trail card.
   backend: string;
   trusted: string;
+  // The card's tag, once the chain made it and origin holds it.
+  tagged: string;
   readonly warnings: Array<string>;
   // The process group _land_exec runs, while it runs.
   child: number | undefined;
@@ -398,8 +407,16 @@ const fresh = (chain: Chain, wt: string, ...args: ReadonlyArray<string>) =>
   });
 
 // _land_decide: the guard's own decision on COMMAND as Shep, run as BIN guard decide from
-// CWD, and the facts it pins: it must say EXPECTED and pin exactly WANT. Why not, or "".
-const decide = (chain: Chain, bin: string, command: string, expected: string, want: Schema.Json, cwd: string) =>
+// CWD, and the facts it pins: it must say EXPECTED (or one of them) and pin exactly WANT;
+// with no WANT, its decision alone, for a push the guard pins no facts of. Why not, or "".
+const decide = (
+  chain: Chain,
+  bin: string,
+  command: string,
+  expected: string | ReadonlyArray<string>,
+  want: Schema.Json | undefined,
+  cwd: string,
+) =>
   Effect.gen(function* () {
     const ran = yield* (yield* Proc)
       .run(bin, ["guard", "decide"], {
@@ -417,16 +434,17 @@ const decide = (chain: Chain, bin: string, command: string, expected: string, wa
     if (action === undefined) {
       return "";
     }
-    if (!jqEqual(action, expected)) {
+    const allowed = typeof expected === "string" ? [expected] : expected;
+    if (!allowed.some((one) => jqEqual(action, one))) {
       const reason = field(out, "reason");
       // + on a string and anything else is jq's error, which prints nothing.
       if (truthy(reason) && typeof reason !== "string") {
         return "";
       }
-      return `the guard says ${interp(action)}, not ${expected}${truthy(reason) ? `: ${interp(reason)}` : ""}`;
+      return `the guard says ${interp(action)}, not ${allowed.join(" or ")}${truthy(reason) ? `: ${interp(reason)}` : ""}`;
     }
     const facts = field(out, "facts");
-    if (facts === undefined || !jqEqual(facts, want)) {
+    if (want !== undefined && (facts === undefined || !jqEqual(facts, want))) {
       return `the guard pins it to other facts: ${interp(or(facts, field(out, "why") ?? null))}`;
     }
     return undefined;
@@ -469,6 +487,115 @@ const remoteRef = (dir: string, url: string, ref: string) =>
     ok: ran.exitCode === 0,
     out: awkFirst(ran.stdout, ref),
   }));
+
+// Why a release's TAG cannot be made in MAIN's repo and pushed to URL, or undefined: a ref of
+// its name in the repo (a symbolic one included) or on the remote, or one that cannot be read.
+const tagTaken = (main: string, url: string, tag: string) =>
+  Effect.gen(function* () {
+    const ref = `refs/tags/${tag}`;
+    // show-ref --exists: 0 when the ref is there, dangling or not; 2 when it is not.
+    const local = yield* git(["-C", main, "show-ref", "--exists", ref], { quiet: true });
+    if (local.exitCode !== 2) {
+      return { why: local.exitCode === 0 ? `${ref} is already in ${main}` : `could not read ${ref} in ${main}` };
+    }
+    const remote = yield* remoteRef(main, url, ref);
+    if (!remote.ok) {
+      return { why: `could not read ${url}` };
+    }
+    return remote.out === "" ? undefined : { why: `${ref} is already on ${url}` };
+  });
+
+// The release's annotated TAG of the landed commit SHA, made in MAIN as the guard's release tag
+// card makes it, on the guard's decision and facts; then the tag object pushed to URL with no
+// force, on the guard's decision and the card's facts read again: the guard pins no tag push.
+// The commit has landed: what does not hold is a warning, and the job stays open for Shep,
+// with the release card for a tag made but not pushed.
+const releaseTag = (chain: Chain, wt: string, bin: string, main: string, url: string, sha: string, tag: string) =>
+  Effect.gen(function* () {
+    const ref = `refs/tags/${tag}`;
+    const miss = (why: string) => Effect.sync(() => chain.warnings.push(`its tag ${tag} was not pushed: ${why}`));
+    // Once made, the tag stays in the main checkout, for Shep's release card.
+    const unpushed = (why: string) =>
+      Effect.sync(() => chain.warnings.push(`its tag ${tag} was made in ${main} but not pushed: ${why}`));
+    const gitDir = yield* realGitDir(main);
+    const made = yield* decide(
+      chain,
+      bin,
+      `git -C ${main} tag -a ${tag} -m ${tag} ${sha}`,
+      ["ask", "allow"],
+      {
+        kind: "command",
+        dir: main,
+        argv: ["git", "--no-replace-objects", "tag", "-a", tag, "-m", tag, sha],
+        tag: `It makes the annotated tag ${ref} of commit ${sha} in the repo whose git dir is ${gitDir}, and pushes nothing.`,
+      },
+      main,
+    );
+    if (made !== undefined) {
+      return yield* miss(`the tag: ${made}`);
+    }
+    const tagged = yield* landExec(chain, 60, "git", [
+      "-C",
+      main,
+      "--no-replace-objects",
+      "tag",
+      "-a",
+      tag,
+      "-m",
+      tag,
+      sha,
+    ]);
+    if (tagged !== 0) {
+      return yield* miss(`git tag exited ${tagged}`);
+    }
+    // The tag object, read with no replace refs: annotated, and of the landed commit.
+    const object = (yield* gitOut(["-C", main, "rev-parse", "--verify", "--end-of-options", ref], { quiet: true })).out;
+    const read = (...args: ReadonlyArray<string>) =>
+      Effect.map(gitOut(["-C", main, "--no-replace-objects", ...args], { quiet: true }), (r) => r.out);
+    if (
+      !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(object) ||
+      (yield* read("cat-file", "-t", object)) !== "tag" ||
+      (yield* read("rev-parse", "--verify", `${object}^{commit}`)) !== sha
+    ) {
+      return yield* unpushed(`${ref} is not an annotated tag of ${chars(sha, 12)}`);
+    }
+    const before = yield* remoteRef(main, url, ref);
+    if (!before.ok || before.out !== "") {
+      return yield* unpushed(before.ok ? `${ref} is already on ${url}` : `could not read ${url}`);
+    }
+    const stale = yield* fresh(chain, wt, sha, "--landed");
+    if (stale !== undefined) {
+      return yield* unpushed(stale.why);
+    }
+    const push = yield* decide(
+      chain,
+      bin,
+      `git -C ${main} push origin ${object}^{tag}:${ref}`,
+      ["ask", "allow"],
+      undefined,
+      main,
+    );
+    if (push !== undefined) {
+      return yield* unpushed(`the push: ${push}`);
+    }
+    const pushed = yield* landExec(chain, 300, "git", [
+      "-C",
+      main,
+      "push",
+      "--no-follow-tags",
+      "--recurse-submodules=no",
+      url,
+      `${object}^{tag}:${ref}`,
+    ]);
+    if (pushed !== 0) {
+      return yield* unpushed(`the push exited ${pushed}`);
+    }
+    const after = yield* remoteRef(main, url, ref);
+    if (after.out !== object) {
+      return yield* unpushed(`the push exited 0, but ${ref} reads ${chars(after.out, 12) || "nothing"} on ${url}`);
+    }
+    chain.tagged = tag;
+  });
 
 // policy_trust_hash: MAIN's policy file FILE trusted at HASH, written whole into
 // the trust registry (a temp file beside it, then a rename). Its errors in the log.
@@ -520,6 +647,7 @@ const cardOf = Schema.decodeUnknownOption(
       policyTrust: Schema.NullOr(Schema.String),
       description: Schema.Struct({ message: Schema.NonEmptyString }),
       requiredCi: Schema.NonEmptyArray(Schema.Struct({ path: Schema.NonEmptyString, id: Schema.Int })),
+      tag: Schema.optional(Schema.String.check(Schema.isPattern(RELEASE_TAG))),
     }),
   }),
 );
@@ -1240,6 +1368,9 @@ const runChain = (chain: Chain, dir: string) =>
           return yield* halt("ci-failed", `CI was no longer green on a second read: ${again.why ?? again.state}`);
         }
         yield* changed(yield* fresh(chain, wt, sha));
+        if (land.tag !== undefined) {
+          yield* changed(yield* tagTaken(main, url, land.tag));
+        }
         const trunkPush = yield* decide(
           chain,
           bin,
@@ -1288,6 +1419,11 @@ const runChain = (chain: Chain, dir: string) =>
     );
     // As git push origin would record it, now that the remote said so: cleanup reads it.
     yield* git(["-C", wt, "update-ref", `refs/remotes/origin/${trunk}`, sha], { quiet: true, stderrFd: chain.logFd });
+
+    if (land.tag !== undefined) {
+      yield* landStep(chain, "tag", `${land.tag} of ${chars(sha, 12)}`);
+      yield* releaseTag(chain, wt, bin, main, url, sha, land.tag);
+    }
 
     // The CI branch goes only while it holds the landed commit, which the trunk now has: the
     // guard pins that, and the lease makes the remote refuse it once the branch moved.
@@ -1426,6 +1562,7 @@ const finish = (chain: Landing, end: Stop) =>
       log: chain.log,
       ...(why === "" ? null : { why }),
       ...(chain.trusted === "" ? null : { trusted: chain.trusted }),
+      ...(chain.tagged === "" ? null : { tagged: chain.tagged }),
     });
     yield* logLine(chain, `${yield* isoNow} ${outcome} ${why}\n`);
     if ((yield* shepQuestion(["land-result"], { stdin: `${input}\n` })).code !== 0) {
@@ -1493,6 +1630,7 @@ export const landChain = (token: string) =>
           after: "trunk push",
           backend: "gh",
           trusted: "",
+          tagged: "",
           warnings: [],
           child: undefined,
         };

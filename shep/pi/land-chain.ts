@@ -101,6 +101,7 @@ export function landEvent(q: Question) {
     step: r.step,
     why: r.why ?? null,
     trusted: r.trusted ?? null,
+    tagged: r.tagged ?? null,
     warnings: r.warnings,
     log: r.log,
   };

@@ -101,7 +101,12 @@ export interface QuestionLand {
   /** A trail card's trail: its job, Entire ID and page, and its change of this repo on the
    * desk's branch with that change's blocking gates; both null until the chain links it. */
   trail?: LandTrail;
+  /** A release's annotated tag, v<version>, its message the same: once the commit is on the
+   * trunk, the chain makes the tag of it and pushes the tag to origin. Absent when it tags nothing. */
+  tag?: string;
 }
+/** A release tag's name, as the guard's release tag card takes it. */
+export const RELEASE_TAG = /^v\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/;
 export interface LandTrail {
   id: string;
   trailId: string;
@@ -119,14 +124,15 @@ export interface LandGate {
 export const LAND_CHOICES = ["Ship it", "Not yet"];
 export const LGTM_LAND_CHOICES = ["LGTM, ship it", "Not yet"];
 /** The chain's steps, in order: the facts checked again, then each effect. The job closes
- * last, once its desk is retired and the main checkout synced. */
-export const LAND_STEPS = ["check", "commit", "push", "ci", "trunk", "cleanup", "sync", "close"] as const;
+ * last, once its desk is retired and the main checkout synced. A card with no tag skips tag. */
+export const LAND_STEPS = ["check", "commit", "push", "ci", "trunk", "tag", "cleanup", "sync", "close"] as const;
 /** A trail card's: the branch linked to its trail, the trail's gates, and job merge, which
  * also closes the trail once no change is open, so there is no close step. */
 export const TRAIL_LAND_STEPS = ["check", "commit", "push", "link", "gates", "merge", "cleanup", "sync"] as const;
 export type LandStep = (typeof LAND_STEPS)[number] | (typeof TRAIL_LAND_STEPS)[number];
 const trailCard = (q: Pick<QuestionSpec, "land">) => q.land?.profile === "trail";
-const stepsOf = (q: Pick<QuestionSpec, "land">): readonly LandStep[] => (trailCard(q) ? TRAIL_LAND_STEPS : LAND_STEPS);
+const stepsOf = (q: Pick<QuestionSpec, "land">): readonly LandStep[] =>
+  trailCard(q) ? TRAIL_LAND_STEPS : q.land?.tag ? LAND_STEPS : LAND_STEPS.filter((step) => step !== "tag");
 export const LAND_OUTCOMES = [
   "changed",
   "refused",
@@ -154,6 +160,8 @@ export interface LandResult {
   why?: string;
   /** The policy file's sha256 the chain trusted once its commit was on the trunk. */
   trusted?: string;
+  /** The card's tag, once the chain made it of its commit and origin holds it. */
+  tagged?: string;
   warnings: string[];
   log: string;
   at: string;
@@ -437,7 +445,7 @@ function land(value: QuestionSpec) {
     "bercail",
     "review",
     "reviewer",
-    ...optional(l, ["profile", "trail"]),
+    ...optional(l, ["profile", "trail", "tag"]),
   ]);
   if (l.profile !== undefined && l.profile !== "direct" && l.profile !== "trail")
     fail("a land card's profile is direct or trail");
@@ -455,6 +463,8 @@ function land(value: QuestionSpec) {
     if (l.policyTrust !== null && !/^[0-9a-f]{64}$/.test(l.policyTrust as string))
       fail("a land card trusts a policy file by its sha256, or none");
   }
+  if (l.tag !== undefined && (trail || typeof l.tag !== "string" || !RELEASE_TAG.test(l.tag)))
+    fail("a land card tags its commit only straight on the trunk, as v<version>");
   if (l.registered !== true || l.clean !== true)
     fail("a land card is asked on a linked worktree git lists, with nothing unstaged or untracked");
   shape(l.description, ["tree", "message"], "description");
@@ -871,9 +881,11 @@ function landed(q: Question) {
   if (r === undefined) return;
   shape(
     r,
-    ["outcome", "step", "commit", "warnings", "log", "at", ...optional(r, ["told", "why", "trusted"])],
+    ["outcome", "step", "commit", "warnings", "log", "at", ...optional(r, ["told", "why", "trusted", "tagged"])],
     "result",
   );
+  if (r.tagged !== undefined && (r.outcome !== "landed" || r.tagged !== q.land!.tag))
+    fail("a land result tags only with the card's tag, once it landed");
   text(r.log, "result.log");
   if (r.why !== undefined) text(r.why, "result.why");
   if (r.trusted !== undefined && (r.outcome !== "landed" || r.trusted !== q.land!.policyTrust))
@@ -1574,7 +1586,7 @@ export class QuestionStore {
   // The claimed chain's one result, at the last step the ledger has.
   landResult(
     token: string,
-    result: Pick<LandResult, "outcome" | "commit" | "why" | "trusted" | "warnings" | "log">,
+    result: Pick<LandResult, "outcome" | "commit" | "why" | "trusted" | "tagged" | "warnings" | "log">,
   ): AnswerResult {
     return this.landing(token, (q, l) => {
       if (!l.claim) return "its chain is not claimed";
@@ -1587,6 +1599,7 @@ export class QuestionStore {
         commit: result.commit,
         ...(result.why === undefined ? {} : { why: result.why }),
         ...(result.trusted === undefined ? {} : { trusted: result.trusted }),
+        ...(result.tagged === undefined ? {} : { tagged: result.tagged }),
         warnings: structuredClone(result.warnings),
         log: result.log,
         at: new Date().toISOString(),

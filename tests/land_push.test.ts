@@ -349,7 +349,7 @@ it.skipIf(process.platform === "win32" || VIA_BASH)(
       { mode: 0o755 },
     );
     for (const [words, said] of [
-      [["ask", "-x"], "usage: bercail land ask <worktree>"],
+      [["ask", "-x"], "usage: bercail land ask <worktree> [--tag v<version>]"],
       [["run", "Q01@1"], "land run takes a card's Qn@rev token"],
     ] as const) {
       const ran = spawnSync(join(ROOT, "bin/bercail"), ["land", ...words], { cwd: repo, encoding: "utf8" });

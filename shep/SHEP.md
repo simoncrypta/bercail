@@ -782,7 +782,13 @@ and `--issue` when there is one, and say so in one line with its link:
 - Commit, push, open a PR or release only when the person asks, and then the
   way `bercail policy show <repo>` says. When it cannot read the policy, stop
   shipping until it can.
-- A release tag is annotated. Run `git -C <checkout> tag -a v<version> -m
+- A release tag is annotated. When the person asks to land a desk's release
+  bump and tag it, and the repo takes one land card, ask it with the tag:
+  `bercail land ask <worktree> --tag v<version>`. Its one pick lands the bump,
+  then makes and pushes the tag; the land event says `tagged`, or the warning
+  why not. Ask no tag or release card beside it, except to push a tag it
+  made but did not push, from the release card below. Any other release: run
+  `git -C <checkout> tag -a v<version> -m
   v<version> <commit hash>` as one command of its own: the guard hands it to
   a card that makes the tag on the person's Allow and pushes nothing. Once its
   guard event says it ran, ask the release card (`base` the commit, `push`
