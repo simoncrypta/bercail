@@ -309,6 +309,12 @@ const todoFile =
   "Todo targets and routes change only through bercail todo target and bercail todo route, which read the list before they keep it. Shep runs them.";
 const basecampFlags =
   "Put basecamp's flags after its command and action (basecamp todos list --in 1), so the guard can tell what it runs.";
+const fizzyWrite =
+  'Writing to Fizzy is Shep\'s. When the person has to do something themselves, put it in your report as Todo: "<text>", and Shep adds it. Reads still work: fizzy card list, show, search.';
+const fizzyAuth =
+  "Logging Fizzy in or out (setup, signup, auth login, logout or switch), its tokens, which config folders it trusts, and its MCP server are the person's. They run fizzy setup in their own shell.";
+const fizzyFlags =
+  "Put fizzy's flags after its command and action (fizzy card list --board 1), so the guard can tell what it runs.";
 const unclosedSub =
   "The guard could not read this command to its end: a $( or backtick it could not close, or a case it could not parse. Write the body to a file first, then pass its path.";
 const unclosedWarn =
@@ -2442,16 +2448,35 @@ const basecampResources = new Set(
 const basecampListing = new Set(["todos", "projects", "todolists"]);
 const basecampLogin = new Set(["login", "logout", "setup", "quick-start"]);
 
-// basecamp's command and action, past the known flags before them. Another flag
+// fizzy's flags that may come before its command or action, as basecamp's.
+const fizzyValue = new Set(["--profile", "--token", "--api-url", "--jq", "--limit"]);
+const fizzySwitch = new Set(
+  "--json --quiet --agent --styled --markdown --ids-only --count --verbose --help --version".split(" "),
+);
+// Commands that only read, the actions that read on any resource, and board's other reads.
+const fizzyReads = new Set(["search", "doctor", "version", "commands", "cmds", "help", "completion"]);
+const fizzyReadActions = new Set(["list", "ls", "show", "view", "help"]);
+const fizzyBoardReads = new Set(["closed", "postponed", "stream", "accesses"]);
+// mcp serves writes to an agent when started with --writes.
+const fizzyLogin = new Set(["setup", "signup", "token", "mcp"]);
+
+// The CLIs that write to the person's accounts with their login: the flags each
+// may take before its command, and who may run which call.
+const accountClis = new Map([
+  ["basecamp", { value: basecampValue, switches: basecampSwitch, flags: basecampFlags, decide: decideBasecampCall }],
+  ["fizzy", { value: fizzyValue, switches: fizzySwitch, flags: fizzyFlags, decide: decideFizzyCall }],
+]);
+
+// The command and action, past the CLI's known flags before them. Another flag
 // first: undefined, or with valued set, read as taking the next word or not.
-function basecampCall(words: string[], valued?: boolean): string[] | undefined {
+function cliCall(words: string[], value: Set<string>, switches: Set<string>, valued?: boolean): string[] | undefined {
   const out: string[] = [];
   for (let i = 1; i < words.length && out.length < 2; i++) {
     const word = words[i];
     const flag = word.split("=")[0];
     if (!word.startsWith("-")) out.push(word);
-    else if (basecampValue.has(flag)) i += word.includes("=") ? 0 : 1;
-    else if (basecampSwitch.has(word)) continue;
+    else if (value.has(flag)) i += word.includes("=") ? 0 : 1;
+    else if (switches.has(word)) continue;
     else if (valued === undefined) return undefined;
     else if (valued && !word.includes("=")) i++;
   }
@@ -2461,15 +2486,16 @@ function basecampCall(words: string[], valued?: boolean): string[] | undefined {
 // With a flag it does not know before the command, the guard cannot tell which
 // word is the command, so it decides both readings: it warns when both are
 // allowed, and refuses as the worse one does.
-function decideBasecamp(words: string[], role: string): GuardDecision {
-  if (words[0] !== "basecamp") return allow;
-  const call = basecampCall(words);
-  if (call) return decideBasecampCall(call, role);
+function decideAccountCli(words: string[], role: string): GuardDecision {
+  const cli = accountClis.get(words[0]);
+  if (!cli) return allow;
+  const call = cliCall(words, cli.value, cli.switches);
+  if (call) return cli.decide(call, role);
   for (const valued of [false, true]) {
-    const got = decideBasecampCall(basecampCall(words, valued) ?? [], role);
-    if (got.action === "block") return block(`${got.reason} ${basecampFlags}`);
+    const got = cli.decide(cliCall(words, cli.value, cli.switches, valued) ?? [], role);
+    if (got.action === "block") return block(`${got.reason} ${cli.flags}`);
   }
-  return warn(basecampFlags);
+  return warn(cli.flags);
 }
 
 // Its login and token are the person's in every role. Shep may write; any other
@@ -2491,6 +2517,26 @@ function decideBasecampCall(call: string[], role: string): GuardDecision {
     (command === "auth" && action === "status") ||
     (command === "config" && action === "show");
   return reads ? allow : block(basecampWrite);
+}
+
+// As basecamp's: its login, tokens, trusted config folders and MCP server are
+// the person's; Shep may write; any other role may only read.
+function decideFizzyCall(call: string[], role: string): GuardDecision {
+  const [command, action] = call;
+  const login =
+    fizzyLogin.has(command) ||
+    (command === "auth" && !["status", "list", "ls"].includes(action)) ||
+    (command === "config" && (action === "trust" || action === "untrust"));
+  if (login) return block(fizzyAuth);
+  if (role === "shep") return allow;
+  const reads =
+    command === undefined ||
+    fizzyReads.has(command) ||
+    fizzyReadActions.has(action) ||
+    command === "auth" ||
+    (command === "board" && fizzyBoardReads.has(action)) ||
+    (command === "config" && action === "explain");
+  return reads ? allow : block(fizzyWrite);
 }
 
 // The words after bercail todo, or undefined when the command is not one.
@@ -2864,10 +2910,10 @@ function protectedTarget(
 
 // What could make the unparsed rest of a command one the guard refuses or asks
 // about: git and the forges, entire, a push, the person's commands, op,
-// basecamp, typing for the person, root, production, and the names of the files it protects.
+// basecamp, fizzy, typing for the person, root, production, and the names of the files it protects.
 const refusalTriggers = new RegExp(
   [
-    String.raw`\b(git|gh|gt|origin|entire(-brain|-graph)?|push|op|basecamp|wtype|ydotool|dotoolc?|xdotool|evemu-\w+|hyprctl|uinput|sudo(edit)?|doas|pkexec|run0|wrangler)\b|--remote\b|(?:^|[\s;&|(/])(?:cf|cloudflare)(?:@\S*)?(?=[\s;&|)]|$)`,
+    String.raw`\b(git|gh|gt|origin|entire(-brain|-graph)?|push|op|basecamp|fizzy|wtype|ydotool|dotoolc?|xdotool|evemu-\w+|hyprctl|uinput|sudo(edit)?|doas|pkexec|run0|wrangler)\b|--remote\b|(?:^|[\s;&|(/])(?:cf|cloudflare)(?:@\S*)?(?=[\s;&|)]|$)`,
     String.raw`question\s+(answer|pick)|shep\s+pick|policy\s+trust|bercail\s+(todo|config\s+(set|unset)|routine\s+(enable|disable))`,
     String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|(handoffs|retired)\.jsonl|bercail/shep`,
   ].join("|"),
@@ -4544,7 +4590,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     if (setsTodoTarget(words) && input.role !== "shep") decision = worse(decision, block(todoTargets));
     if (isLand(words) && input.role !== "shep") decision = worse(decision, block(landCommand));
     if (runsLandWorker(words)) decision = worse(decision, block(landWorker));
-    decision = worse(decision, decideBasecamp(words, input.role));
+    decision = worse(decision, decideAccountCli(words, input.role));
     decision = worse(decision, decideWrites(words, raw, redirects, here, subbed));
     const prCheckout = words[0] === "gh" && forgePlain[1] === "pr" && forgePlain[2] === "checkout";
     const checkoutRefused = prCheckout && !help ? noChange(input.role) : undefined;

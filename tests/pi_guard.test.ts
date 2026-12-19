@@ -1335,6 +1335,7 @@ test("a $( or backtick the tokenizer can't close is blocked when it names a refu
     "echo `x; mv /tmp/forged retired.jsonl",
     "echo `x; op read op://v/i/p",
     "echo `x; basecamp todos create x",
+    "echo `x; fizzy card create x",
     "echo `x; sudo true",
     "echo `x; npx wrangler deploy",
     "echo `x; npx cf deploy",
@@ -4254,6 +4255,73 @@ test("only Shep writes to Basecamp or the person's todos; every role reads, and 
   }
   const discuss = { role: "discuss", hasUI: true, cwd: "/work", policies: none };
   assertMatch((decideTool("bash", "basecamp todos create x", discuss) as Decision).reason ?? "", /Discuss branch/);
+});
+
+test("only Shep writes to Fizzy; every role reads, and no role logs in, trusts a config, mints a token or serves MCP", () => {
+  const shep = { role: "shep", hasUI: true, cwd: "/work", policies: none };
+  const builder = { ...tui, role: "builder" };
+  const shepBg = { ...headless, role: "shep-bg" };
+  for (const input of [tui, headless, auto, builder, judge, shepBg]) {
+    for (const command of [
+      'fizzy card create --board 03f --title "Create the tailnet login"',
+      "fizzy card close 42 --profile 6102600 --json",
+      "fizzy --profile 6102600 card close 42",
+      "fizzy --jq .data comment create --card 42 --body=done",
+      "fizzy board delete 03f",
+      "fizzy card attachments download 42 1",
+      "fizzy notification read 7",
+      "fizzy skill install",
+      "/usr/bin/fizzy card update 42 --title x",
+      "sh -c 'fizzy card create --board 03f --title x'",
+    ])
+      blocked(command, input, /Writing to Fizzy is Shep's\. When the person.*Todo:/);
+    for (const command of [
+      "fizzy card list --board 03f --all --profile 6102600 --json",
+      "fizzy --profile 6102600 --json card show 42",
+      "fizzy board ls",
+      "fizzy --limit 5 board stream 03f",
+      "fizzy board closed 03f",
+      "fizzy column view 1",
+      "fizzy search tailnet",
+      "fizzy identity show",
+      "fizzy auth status",
+      "fizzy auth list",
+      "fizzy config show",
+      "fizzy config explain",
+      "fizzy doctor",
+      "fizzy --version",
+      "fizzy help card create",
+      "fizzy --styled=1 card list --board 03f",
+    ])
+      if (command.includes("--styled")) warned(command, input, /fizzy's flags after its command and action/);
+      else allowed(command, input);
+  }
+  for (const command of ["fizzy card create --board 03f --title x", "fizzy card close 42 --profile 6102600 --json"])
+    allowed(command, shep);
+  for (const input of [tui, auto, shep]) {
+    for (const command of [
+      "fizzy setup",
+      "fizzy setup claude",
+      "fizzy signup start",
+      "fizzy auth login",
+      "fizzy --profile 1 auth logout",
+      "fizzy auth switch 2",
+      "fizzy auth",
+      "fizzy token create",
+      "fizzy token list",
+      "fizzy config trust .",
+      "fizzy config untrust .",
+      "fizzy mcp --writes",
+      "fizzy --api-url https://x mcp",
+    ])
+      blocked(command, input, /person's\. They run fizzy setup in their own shell/);
+    // An unknown flag before the command: both readings are decided, and a read warns.
+    if (input.role === "shep") warned("fizzy --board show card create x", input, /fizzy's flags after/);
+    else blocked("fizzy --board show card create x", input, /Writing to Fizzy.*fizzy's flags after/);
+    blocked("fizzy --board auth login", input, /fizzy setup in their own shell.*fizzy's flags after/);
+  }
+  const discuss = { role: "discuss", hasUI: true, cwd: "/work", policies: none };
+  assertMatch((decideTool("bash", "fizzy card create x", discuss) as Decision).reason ?? "", /Discuss branch/);
 });
 
 test("bercail cleanup asks the person in every role that can write, and nowhere runs unasked", () => {
