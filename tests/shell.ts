@@ -101,13 +101,13 @@ export function isolate() {
     if (onPath(name)) stub(name, `printf '${name} %s\\n' "$*" >> "\${0%/*}/../desktop-calls"`);
   }
 
-  function start(argv: string[]) {
-    const child = spawn("bash", ["-c", 'exec "$@" 2>&1', "start", ...argv], {
-      cwd: dir,
-      env,
-      detached: true,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+  function start(argv: string[], stdin: "ignore" | "pipe" = "ignore") {
+    const args = ["-c", 'exec "$@" 2>&1', "start", ...argv];
+    const opts = { cwd: dir, env, detached: true };
+    const child =
+      stdin === "pipe"
+        ? spawn("bash", args, { ...opts, stdio: ["pipe", "pipe", "ignore"] })
+        : spawn("bash", args, { ...opts, stdio: ["ignore", "pipe", "ignore"] });
     // The whole group, even once the command has exited: what it started stays in it.
     onTestFinished(async () => {
       try {

@@ -55,7 +55,7 @@ tests/doctor_entire.test.ts	6.195
 tests/doctor_stale.test.ts	1.959
 tests/fallback.test.ts	1.312
 tests/fcitx5.test.ts	2.350
-tests/git_backend.bats	9.956
+tests/git_backend.test.ts	1.572
 tests/git_backend_review.bats	26.892
 tests/guard_ask.bats	346.860
 tests/handoff_beads.bats	55.508
@@ -142,7 +142,7 @@ tests/run.bats	59.248
 tests/sandbox.test.ts	0.871
 tests/scratch.bats	66.041
 tests/shell.test.ts	0.973
-tests/shell_block.bats	10.771
+tests/shell_block.test.ts	0.571
 tests/shell_rc.test.ts	0.125
 tests/shep.bats	0
 tests/shep_background.test.ts	0.486
