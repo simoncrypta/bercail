@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, it, vi } from "@effect/vitest";
-import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime, Stdio } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
@@ -43,8 +43,9 @@ export const put = (rel: string, text: string) => {
   writeFileSync(join(home.state, rel), text);
 };
 
-// bercail routine VERB with bin/bercail's words after --, compiled; the clock reads NOW.
-export const routine = (now: string, verb: string, ...words: Array<string>) =>
+// bercail routine VERB with bin/bercail's words after --, compiled; the clock
+// reads NOW, and stdin is INPUT.
+export const routineIn = (now: string, input: string, verb: string, ...words: Array<string>) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse(now));
     // This case's earlier commands already wrote to the same TestConsole.
@@ -52,7 +53,10 @@ export const routine = (now: string, verb: string, ...words: Array<string>) =>
     const captured = capturedStdio();
     const exit = yield* Effect.exit(
       Command.runWith(bercail, { version: manifest.version })(["routine", verb, "--", ...words]).pipe(
-        Effect.provideService(Stdio.Stdio, captured.stdio),
+        Effect.provideService(
+          Stdio.Stdio,
+          Stdio.make({ ...captured.stdio, stdin: Stream.make(new TextEncoder().encode(input)) }),
+        ),
       ),
     );
     const error = Exit.isSuccess(exit) ? undefined : Cause.squash(exit.cause);
@@ -83,3 +87,5 @@ export const routine = (now: string, verb: string, ...words: Array<string>) =>
       ),
     ),
   );
+
+export const routine = (now: string, verb: string, ...words: Array<string>) => routineIn(now, "", verb, ...words);

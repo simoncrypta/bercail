@@ -1,18 +1,19 @@
-// bercail routine list, show, enable and disable (lib/routine.sh's, before the
-// port): the routines and their state (src/routineList.ts, src/routineShow.ts), and a routine's entry in
+// bercail routine list, show, pause, resume, ask, enable and disable
+// (lib/routine.sh's, before the port): the routines and their state
+// (src/routineList.ts, src/routineShow.ts, src/routineWrite.ts), and a routine's entry in
 // config.toml, put in or taken out in one edit through config set's
 // (editConfigFile). The Bash runner also sends query output to the internal
 // findings command. Both callers pass arguments after --.
 import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
-import { json } from "../platform/config.ts";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineFindings } from "../routineFindings.ts";
 import { routineList } from "../routineList.ts";
 import { routineShow } from "../routineShow.ts";
-import { ROUTINE_BUILTINS, routineEntries } from "../routines.ts";
+import { routineAsk, routinePause } from "../routineWrite.ts";
+import { ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
 import { die, editConfigFile, flags } from "./config.ts";
 import { Failed, usage as usageError } from "./failed.ts";
 
@@ -32,9 +33,6 @@ const BUILTIN_EVERY = new Map([
   ["issues", "4h"],
   ["night", "1h"],
 ]);
-
-// _routine_label: the name as config.toml writes it.
-const label = (name: string) => (/^[A-Za-z0-9_-]+$/.test(name) ? name : json(name));
 
 // jq's truthiness: a key that is there and not false (routineEntries reads false as null).
 const given = (v: unknown) => v !== null && v !== undefined;
@@ -61,7 +59,7 @@ const enable = Command.make("enable", { words }, ({ words }) =>
     if (!parsed || name === undefined || (parsed.args.length !== 1 && !withAt)) {
       return yield* usage;
     }
-    const section = `routine.${label(name)}`;
+    const section = `routine.${routineLabel(name)}`;
     const set = (key: string, value: string): ConfigChange => ({ op: "set", section, key, value });
     yield* editConfigFile(parsed, `[${section}]`, (text, file) => {
       const entry = entryOf(text, name);
@@ -84,7 +82,7 @@ const enable = Command.make("enable", { words }, ({ words }) =>
       const errors = "text" in edit ? (entryOf(edit.text, name)?.errors ?? []) : [];
       // Without the line breaks that end them, as bash's $( ) read them.
       const said = errors.join("; ").replace(/\n+$/, "");
-      return errors.length > 0 ? { error: `routine ${label(name)}: ${said}` } : edit;
+      return errors.length > 0 ? { error: `routine ${routineLabel(name)}: ${said}` } : edit;
     });
   }),
 ).pipe(Command.withDescription("Declare a built-in routine in config.toml: <name> [--at <when>] [--dry-run]"));
@@ -99,12 +97,12 @@ const disable = Command.make("disable", { words }, ({ words }) =>
     if (!parsed || name === undefined || parsed.args.length !== 1) {
       return yield* usage;
     }
-    const section = `routine.${label(name)}`;
+    const section = `routine.${routineLabel(name)}`;
     yield* editConfigFile(parsed, `[${section}]`, (text, file) => {
       const entry = entryOf(text, name);
       if (given(entry?.command) || given(entry?.source_command)) {
         return {
-          error: `routine ${label(name)} runs your own command, which only its entry holds; bercail routine pause ${name} stops it, or remove [routine.${name}] by hand`,
+          error: `routine ${routineLabel(name)} runs your own command, which only its entry holds; bercail routine pause ${name} stops it, or remove [routine.${name}] by hand`,
         };
       }
       const keys = ["run", "at", "every", "repo", "hours", "review_budget_mode", "label", "source"];
@@ -138,6 +136,35 @@ const show = Command.make("show", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("A routine's last runs, or what one found: <name> [--run <id>]"));
 
+// pause NAME and resume NAME: its paused flag in state.json.
+const pausing = (verb: "pause" | "resume") =>
+  Command.make(verb, { words }, ({ words }) =>
+    Effect.gen(function* () {
+      const [name] = words;
+      if (name === undefined || words.length !== 1) {
+        return yield* usage;
+      }
+      yield* routinePause(name, verb === "pause").pipe(
+        Effect.catchTag("RoutineListError", (error) => die(error.message)),
+      );
+    }),
+  ).pipe(
+    Command.withDescription(
+      verb === "pause" ? "Stop a routine's scheduled runs: <name>" : "Let a paused routine run again: <name>",
+    ),
+  );
+
+// ask NAME [REQUEST]: the person's request about it, else on stdin, to Shep.
+const ask = Command.make("ask", { words }, ({ words }) =>
+  Effect.gen(function* () {
+    const [name, text] = words;
+    if (name === undefined || words.length > 2) {
+      return yield* usage;
+    }
+    yield* routineAsk(name, text).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message)));
+  }),
+).pipe(Command.withDescription("Ask Shep to change a routine: <name> [<request>] (else on stdin)"));
+
 // Only a validation error goes to stderr: the runner records it as bad output.
 const findings = Command.make("findings", { file: Argument.String("file") }, ({ file }) =>
   Effect.gen(function* () {
@@ -151,6 +178,6 @@ const findings = Command.make("findings", { file: Argument.String("file") }, ({ 
 );
 
 export const routineCommand = Command.make("routine", {}, () => usage).pipe(
-  Command.withDescription("bercail's routines: list, show, enable and disable"),
-  Command.withSubcommands([list, show, enable, disable, findings]),
+  Command.withDescription("bercail's routines: list, show, pause, resume, ask, enable and disable"),
+  Command.withSubcommands([list, show, pausing("pause"), pausing("resume"), ask, enable, disable, findings]),
 );

@@ -32,6 +32,9 @@ export interface RoutineEntry {
   readonly source_command?: Field;
 }
 
+// _routine_label: the routine's name as config.toml writes it.
+export const routineLabel = (name: string) => (/^[A-Za-z0-9_-]+$/.test(name) ? name : json(name));
+
 // jq's test(): ^ is the start of the text, and $ its end or the line break
 // that ends it.
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\n?$/;

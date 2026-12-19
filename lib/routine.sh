@@ -273,12 +273,6 @@ _routine_trim_outputs() {
   done
 }
 
-_routine_set_paused() {
-  local state
-  state="$(routine_state "$1")" || return 1
-  _routine_put_state "$1" "$(jq -c --argjson p "$2" '.paused = $p | if $p then . else .failures = 0 end' <<<"$state")"
-}
-
 # A run that went no further than its locks: logged, and the outbox flushed.
 # DUE is the slot it was for, or its start.
 _routine_skip() {
@@ -626,47 +620,12 @@ routine_run() {
   [[ -z "$error" ]]
 }
 
-# bercail routine ask NAME [TEXT]: the person's request about NAME, TEXT or
-# else stdin, as one bercail.routine_ask/v1 event in Shep's inbox. TEXT is for
-# the Routines panel (Herdr's exec has no stdin); the guard keeps agents
-# from it. Their words are data to Shep, and SHEP.md's Routine requests says
-# what it may do with them.
-routine_ask() {
-  local name="$1" text inbox now id tmp file
-  routine_entry "$name" >/dev/null
-  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] \
-    || die "routine $(_routine_label "$name"): a name is letters, digits, - and _, at most 64 of them, so Shep's inbox cannot take it; rename [routine.$name] in $BERCAIL_USER_CONFIG"
-  if [[ $# -eq 2 ]]; then text="$2"; else text="$(cat)"; fi
-  text="${text#"${text%%[![:space:]]*}"}"
-  text="${text%"${text##*[![:space:]]}"}"
-  [[ -n "$text" ]] || die "say what should change on $name: its schedule, what it runs, pause or resume"
-  ((${#text} <= 500)) || die "a request is at most 500 characters; this one has ${#text}"
-  inbox="$(shep_inbox_dir)"
-  [[ -n "$inbox" ]] || die "no Shep inbox in $(shep_state_dir) yet; start Shep once (bercail shep), then ask again"
-  now="$(_routine_now)"
-  id="routine-ask:$name:$(_routine_stamp "$now")-$$"
-  file="$inbox/${id//:/_}.json"
-  tmp="$(umask 077 && mktemp "$inbox/.event.XXXXXX")" || die "cannot write to Shep's inbox $inbox"
-  if ! jq -nc --arg at "$(_routine_iso "$now")" --arg id "$id" --arg n "$name" --arg t "$text" \
-    '{source: "bercail", schema: "bercail.routine_ask/v1", kind: "routine_ask", sink: "shep", at: $at,
-      event_id: $id, routine: $n, text: $t}' >"$tmp" || ! mv -f "$tmp" "$file"; then
-    rm -f "$tmp"
-    die "cannot write to Shep's inbox $inbox"
-  fi
-  log "$name: your request is in Shep's inbox"
-}
-
 # The findings on stdin, one JSON object a line with its status, in words:
 # status, key and title, then its detail, repo and issue.
 _routine_print_findings() {
   jq -r '"  \(.status + "        " | .[:8]) \(.key)  \(.title)",
     ([.detail, ([.repo, .issue] | map(select(. != null)) | if length > 0 then "(\(join(", ")))" else empty end)]
      | map(select(. != null)) | if length > 0 then "           " + join(" ") else empty end)'
-}
-
-routine_pause() {
-  routine_entry "$1" >/dev/null
-  _routine_with_state "$1" _routine_set_paused "$1" "$2"
 }
 
 # --- the scheduler -------------------------------------------------------------
@@ -940,22 +899,21 @@ routine_restart_loop() {
 }
 
 # enable and disable are compiled (src/commands/routine.ts); bin/bercail sends
-# them there, and the usage below still lists them for bercail help. list and
-# show are compiled too (src/routineList.ts, src/routineShow.ts), sent from here.
+# them there, and the usage below still lists them for bercail help. list,
+# show, pause, resume and ask are compiled too, sent from here.
 cmd_routine() {
   local sub="${1:-}" name="${2:-}"
   local usage="usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start"
   case "$sub" in
     list) run_compiled routine list -- "${@:2}" ;;
-    ask) [[ $# -eq 2 || $# -eq 3 ]] || usage "error: $usage"; routine_ask "${@:2}" ;;
+    ask) run_compiled routine ask -- "${@:2}" ;;
     show) run_compiled routine show -- "${@:2}" ;;
     run)
       if [[ $# -eq 2 ]]; then routine_run "$name"
       elif [[ $# -eq 3 && "$3" == --dry-run ]]; then routine_run "$name" 1
       else usage "error: $usage"; fi
       ;;
-    pause) [[ $# -eq 2 ]] || usage "error: $usage"; routine_pause "$name" true; log "$name: paused" ;;
-    resume) [[ $# -eq 2 ]] || usage "error: $usage"; routine_pause "$name" false; log "$name: resumed" ;;
+    pause | resume) run_compiled routine "$sub" -- "${@:2}" ;;
     tick) [[ $# -eq 1 ]] || usage "error: $usage"; routine_tick ;;
     loop) [[ $# -eq 1 ]] || usage "error: $usage"; routine_loop ;;
     start) [[ $# -eq 1 ]] || usage "error: $usage"; routine_start_loop; log "the routine loop runs as hc terminal $ROUTINE_LOOP" ;;
