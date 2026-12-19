@@ -53,7 +53,7 @@ tests/doctor_desk_pi.test.ts	0.185
 tests/doctor_entire.bats	17.378
 tests/doctor_stale.bats	23.491
 tests/fallback.test.ts	1.312
-tests/fcitx5.bats	10.249
+tests/fcitx5.test.ts	2.350
 tests/git_backend.bats	9.956
 tests/git_backend_review.bats	26.892
 tests/guard_ask.bats	346.860
@@ -93,9 +93,9 @@ tests/lint_grep_q.test.ts	0.034
 tests/mise_install.bats	2.599
 tests/node_modules_fresh.test.ts	0.046
 tests/notify.test.ts	8.357
-tests/old_names.bats	3.570
-tests/omarchy.bats	4.077
-tests/omarchy_post_update.bats	7.331
+tests/old_names.test.ts	0.478
+tests/omarchy.test.ts	1.293
+tests/omarchy_post_update.test.ts	2.434
 tests/packaged_install.bats	6.641
 tests/packaging.bats	9.570
 tests/pane_mod.test.ts	0.221
