@@ -275,20 +275,22 @@ bercail doctor                                                             # ok 
 
 ## Todos
 
-`bercail todo` puts what only you can do on a to-do list of yours ([how Shep uses it](shep.md#todos-for-the-person)). You can have several, one per project or repo. Each is a **target**: a name for one list. A **route** sends a repo's todos to a target, and the **default** target takes the rest. Shep sets them from the CLI when you name a list, so you never paste numbers into a file:
+`bercail todo` puts what only you can do on a to-do list of yours ([how Shep uses it](shep.md#todos-for-the-person)): a Basecamp to-do list or a Fizzy board. You can have several, one per project or repo. Each is a **target**: a name for one list. A **route** sends a repo's todos to a target, and the **default** target takes the rest. Shep sets them from the CLI when you name a list, so you never paste numbers into a file:
 
 ```sh
 bercail todo target add lesentiel https://app.basecamp.com/1234567/buckets/7654321/todolists/1111111
 # added lesentiel: basecamp, to-do list "Lesentiel" in Show the vision · https://3.basecamp.com/…
+bercail todo target add bercail https://app.fizzy.do/6102600/boards/03fboard1
+# added bercail: fizzy, board "bercail" · https://app.fizzy.do/6102600/boards/03fboard1
 bercail todo route ~/Work/lesentiel lesentiel   # todos for jobs in that repo go there
 bercail todo route --default home               # and the rest to home
 bercail todo target list                        # every target, the default, and each one's routes
 ```
 
-- **Adding a target** reads the list first, so a typo or a list your login cannot see fails before anything is kept. Paste the list's URL from either Basecamp host (`3.basecamp.com` or `app.basecamp.com`). A project's To-dos URL (`…/buckets/<project>/todosets/<id>`, or `…/projects/<project>`) is not one list: the error lists that project's lists with their URLs, and `--create "<list name>"` makes a new one there instead. Adding a name again points it at the new list and keeps its routes. `target rm` drops its routes, and the default if it was. `route --rm <repo>` sends a repo back to the default.
-- **Which target a todo goes to.** `bercail todo add --target <name>`, else the route of the job's repo (`--repo`, or the checkout of `--issue`), else the default. With none, it fails and says which of those to run. A route names the repo's main checkout, so its worktrees route with it. `show`, `done` and `supersede` find the target bercail added a todo to; `--target` names another.
+- **Adding a target** reads the list first, so a typo or a list your login cannot see fails before anything is kept. For Fizzy, paste the board's URL. For Basecamp, paste the list's URL from either host (`3.basecamp.com` or `app.basecamp.com`). A project's To-dos URL (`…/buckets/<project>/todosets/<id>`, or `…/projects/<project>`) is not one list: the error lists that project's lists with their URLs, and `--create "<list name>"` makes a new one there instead. Adding a name again points it at the new list and keeps its routes; settle its open todos first (`done` or `supersede`). After that, bercail refuses to act on them by id, because the new list may hold another todo with that id, and a todo from the old backend leaves the board. `target rm` drops its routes, and the default if it was. `route --rm <repo>` sends a repo back to the default.
+- **Which target a todo goes to.** `bercail todo add --target <name>`, else the route of the job's repo (`--repo`, or the checkout of `--issue`), else the default. With none, it fails and says which of those to run. A route names the repo's main checkout, so its worktrees route with it. `show`, `done` and `supersede` find the target bercail added a todo to, and ask for `--target` when it added several todos with that id (two Fizzy accounts number their cards alike); `--target` names another. Without `--target`, the todo must still be the one bercail added, by its URL.
 - **Where they live.** `~/.config/bercail/todo.json`, written only by `bercail todo target` and `route`. It is not in `config.toml` because Shep sets targets and the guard keeps Shep out of `config.toml`, rightly: that file decides what the guard lets through. A target does not. It decides which of your lists Shep writes to, with the Basecamp login you gave it, which can already write to every list it sees. So Shep may run `target` and `route`; every other role is blocked from them, Discuss runs no commands, and no role, Shep's included, may write `todo.json` by hand, which would skip the read that checks the list.
-- **Backends.** The backend comes from the URL, or `--backend`. Basecamp is the only one for now. A backend is one file, `lib/todo/<name>.sh`, that defines `todo_<name>_owns` (is this URL mine), `_target` (read the list a URL names, or make one), `_check`, `_add`, `_list`, `_show`, `_complete` and `_supersede` (take a todo off the list with a note, not done), and reads its target's fields from `TODO_TARGET_JSON`. Adding one changes no caller.
+- **Backends.** The backend comes from the URL, or `--backend`: Basecamp or Fizzy. A backend is one file, `lib/todo/<name>.sh`, that defines `todo_<name>_owns` (is this URL mine), `_target` (read the list a URL names, or make one), `_check`, `_add`, `_list`, `_show`, `_complete` and `_supersede` (take a todo off the list with a note, not done), and reads its target's fields from `TODO_TARGET_JSON`. Adding one changes no caller.
 - **Before targets.** A `[todo]` table in `config.toml` still works: it is the target `config`, and the default when `todo.json` names none. `bercail doctor` prints a hint to move it: `target add` its list's URL under a name, `route --default` that name, then delete `[todo]` and `[todo.basecamp]`. Todos bercail added before targets count as `config`'s.
 
   ```toml
@@ -312,6 +314,20 @@ bercail doctor                      # ok  todos lesentiel: basecamp, logged in; 
 - **From your laptop, over a remote Herdr shell.** That works. The shell runs on the machine bercail runs on, so the login is stored there, where Shep and the desks use it. `--device-code` never opens a browser on that machine; open the printed link on your laptop or phone. Without the flag, the CLI may open a browser on the machine's own screen when the shell has a display.
 - **Where the login goes.** The basecamp CLI keeps it in the system keyring when one answers, else in `credentials.json` (mode 0600) in its config folder. bercail never reads, prints or passes it. `bercail doctor` asks `basecamp auth status`, which reads only what is stored, then reads each target's list, and prints `logged in` or `not logged in`, never the token.
 - **Who may use it.** Shep adds and completes todos, and sets targets and routes. Desks, builders, the judge, autopilot and background Sheps may only read; Discuss runs no commands. In every role, Shep's included, the guard blocks basecamp's and fizzy's login, logout and token commands, and `fizzy setup`, `config trust` and `mcp`; it does not stop a command that reads the keyring or `credentials.json`. [What the guard counts as a read](shep.md#todos-for-the-person).
+
+For Fizzy, bercail runs the `fizzy` CLI (4.1; `yay -S fizzy-cli` on Omarchy, else its [install script](https://github.com/basecamp/fizzy-cli#quick-start)). Make the board in Fizzy first, then sign the CLI in once, as yourself, in your own shell:
+
+```sh
+fizzy setup      # paste a Personal Access Token (My Profile → Personal Access Tokens, read and write); pick your account; save Global
+# then give Shep the board's URL (never the token); it runs bercail todo target add, and:
+bercail doctor   # ok  todos bercail: fizzy, logged in; board "bercail"
+```
+
+- **A todo is a card** on the board, in Maybe?. Its id is the card's number, and `show`, `done` and `supersede` take the number or the card's URL. A number names a card anywhere in the account, so one on another board, or a URL from another account, is refused rather than closed.
+- **Done is closed.** A card Fizzy moved to Not Now because nobody touched it is still open: `list` and the board read it. `supersede` comments why on the card, then closes it; Fizzy has no trash to restore from, and the comment says it was not done.
+- **Due dates.** Fizzy cards have none, so a due date is the description's first line, `Due 2026-11-20`, and bercail reads it back from a first line that is exactly that.
+- **Where the login goes.** The fizzy CLI keeps the token, in the system keyring when one answers, else in its config folder; bercail never reads, prints or passes it. `fizzy setup` saved Global names its profile after the account, the number in the board's URL, and bercail passes that number as `--profile` on every call, so a `.fizzy.yaml` in the folder it runs in cannot point it at another account. A profile under another name is not used. `bercail doctor` asks `fizzy auth status`, then reads each target's board.
+- **Who may use it.** As for Basecamp, Shep alone runs `bercail todo add`, `done` and `supersede`, and alone may write with the `fizzy` CLI; every other role may only read. In every role the guard blocks `fizzy setup`, its login, logout and token commands, `config trust` and `mcp`, so signing in stays yours. [What the guard counts as a read](shep.md#todos-for-the-person).
 
 ## Review by stakes and size
 

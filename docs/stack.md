@@ -12,7 +12,7 @@ and what you would replace.
 | [The Herdr app](https://herdr.dev) and herdr-core | the same | Every space, desk and view | Required |
 | A Claude plan | Claude Max | By default Shep, every desk, the builder and autopilot ([setup](bstack/01-setup.md)) | Assumed. Claude Pro signs in the same way. A role can be pinned to another Pi model ([Make it yours](bstack/08-make-it-yours.md)); with no sign-in at all, agents use Pi's default model |
 | A ChatGPT plan | ChatGPT Pro | The judge, and `bercail review-pr`'s reviewer | Optional: the judge runs on Claude instead, Fable first |
-| [Basecamp](https://basecamp.com) | to-do lists per project | Shep's [todos for you](shep.md#todos-for-the-person) | Optional. Basecamp is `bercail todo`'s one backend, so without it Shep has no list to put your todos on |
+| [Basecamp](https://basecamp.com) or [Fizzy](https://fizzy.do) | a to-do list or a board per project | Shep's [todos for you](shep.md#todos-for-the-person) | Optional. They are `bercail todo`'s backends, so without one Shep has no list to put your todos on |
 | [1Password](https://1password.com) | `op` with a service account per repo | [Desk secrets](config.md#a-desk-secret-per-repo) | Optional, set per repo |
 | [Entire](https://entire.com) | on some repos | Session capture, trails, Brain ([Entire](entire.md)) | Optional, turned on per repo |
 | GitHub, through `gh` | the same | PRs, CI runs for the land card, `bercail review-pr` | A repo can use Graphite (`gt`), Origin or Entire instead ([git backend](handoff.md#git-backend)) |

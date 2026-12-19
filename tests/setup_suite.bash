@@ -11,6 +11,8 @@ setup_suite() {
   fi
   PATH="${bins:+$bins:}$(tr : '\n' <<<"$PATH" | grep -Ev '/mise/(shims|command-wrappers/bin)/?$' | paste -sd:)"
   unset BASH_ENV OPENCODE_CONFIG_DIR HYPRLAND_INSTANCE_SIGNATURE
+  # A todo CLI the shell names by path would run in place of the tests' stand-in.
+  unset BASECAMP_BIN FIZZY_BIN
   # The same clock zone and collation on every machine.
   export TZ=UTC LC_ALL=C.UTF-8
   # The desk's variables, and every GIT_* one: a GIT_DIR, GIT_OBJECT_DIRECTORY

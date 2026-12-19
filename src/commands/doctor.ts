@@ -207,7 +207,7 @@ const DESK_HERDR_RESUME_MIN = "0.1.23";
 
 // lib/todo/*.sh, the backends `bercail todo` has, as _todo_backends lists
 // them. tests/doctor_compiled_more.test.ts fails when the two lists differ.
-const TODO_BACKENDS = ["basecamp"];
+const TODO_BACKENDS = ["basecamp", "fizzy"];
 // _todo_state's merge: [todo] in config.toml is the target "config".
 const TODO_STATE = `{default: .default, targets: (.targets // {}), routes: (.routes // {})}
   | if $legacy == "" then . else .targets.config = ($fields + {backend: $legacy, from: "config.toml"}) | .default //= "config" end`;
@@ -215,6 +215,9 @@ const TODO_STATE = `{default: .default, targets: (.targets // {}), routes: (.rou
 const TODO_ENVELOPE = 'type == "object" and .ok != false and has("data")';
 const TODO_ERROR = ".error.message? // .error? // .message? // .summary? // empty | strings";
 const TODO_LIST = String.raw`.data | "ok\tlogged in; to-do list \"\(.title // .name // $l)\" in \(.bucket.name // "its project")"`;
+// _todo_fizzy's error, and todo_fizzy_check's line for a board that answers.
+const TODO_FIZZY_ERROR = '[.error.message? // .error?, .hint?] | map(strings | select(. != "")) | join(". ")';
+const TODO_BOARD = String.raw`.data | "ok\tlogged in; board \"\(.name // $b)\""`;
 // Seconds doctor_todo gives one target's check, all its calls together.
 const TODO_WAIT = 15;
 
@@ -264,6 +267,8 @@ const BYTES = { stdoutEncoding: "latin1", stderrEncoding: "latin1", keepOutputOn
 const utf8 = (bytes: string) => Buffer.from(bytes, "latin1").toString();
 // $(...) on a program's bytes: NULs and the last line breaks dropped.
 const captured = (stdout: string) => stdout.replaceAll("\0", "").replace(/\n+$/, "");
+// A todo CLI's latin1 stdout as $(...) keeps it, a newline after, for jq's stdin.
+const heard = (stdout: string) => Buffer.from(`${captured(stdout)}\n`, "latin1");
 
 // parse_version on the bytes $(... --version) leaves, NULs dropped: words split
 // on IFS's ASCII space, tab, CR and LF alone, where parseVersion's \s splits on more.
@@ -1296,6 +1301,19 @@ const sections = Effect.gen(function* () {
         })),
       );
 
+  // A todo backend's CLI at BIN. Its stdin is empty. One that cannot start
+  // answers nothing, as under Bash.
+  const todoCli = (bin: string) =>
+    Effect.fn(function* (...args: ReadonlyArray<string>) {
+      return yield* proc
+        .run(bin, args, {
+          killGroup: true,
+          stdoutEncoding: "latin1",
+          stderrEncoding: "latin1",
+          keepOutputOnSignal: true,
+        })
+        .pipe(Effect.catchTag("ProcError", () => Effect.succeed({ exitCode: 126, stdout: "", stderr: "" })));
+    });
   // todo_basecamp_check on TARGET's fields, kept in FROM: its "STATUS<TAB>TEXT"
   // line. The CLI there, the three numbers, a login (local), then a read of
   // the list. Each program's group is killed when its run ends; basecamp's
@@ -1311,18 +1329,7 @@ const sections = Effect.gen(function* () {
     if (more.length > 0 || [account, project, list].some((number) => !/^[0-9]+$/.test(number))) {
       return `incomplete\taccount, project and todolist are not all numbers (${from}; docs/config.md#todos)`;
     }
-    // Its stdin is empty. One that cannot start answers nothing, as under Bash.
-    const basecamp = Effect.fn(function* (...args: ReadonlyArray<string>) {
-      return yield* proc
-        .run(bin, args, {
-          killGroup: true,
-          stdoutEncoding: "latin1",
-          stderrEncoding: "latin1",
-          keepOutputOnSignal: true,
-        })
-        .pipe(Effect.catchTag("ProcError", () => Effect.succeed({ exitCode: 126, stdout: "", stderr: "" })));
-    });
-    const heard = (stdout: string) => Buffer.from(`${captured(stdout)}\n`, "latin1");
+    const basecamp = todoCli(bin);
     const auth = yield* basecamp("auth", "status", "--json");
     const login = heard(auth.exitCode === 0 ? auth.stdout : "");
     if (!(yield* jqOn(jq, ["-e", ".data.authenticated == true"], login)).ok) {
@@ -1340,6 +1347,38 @@ const sections = Effect.gen(function* () {
     // head -c 300 | tr '\n' ' ', then the line's last spaces dropped.
     const failed = `basecamp todolists show failed: ${why.slice(0, 300).replaceAll("\n", " ")}`.replace(/ *$/, "");
     return Buffer.from(`unreachable\tlogged in, but to-do list ${list} does not answer: ${failed}`, "latin1");
+  });
+
+  // todo_fizzy_check on TARGET's fields, kept in FROM: the CLI there, the
+  // account and board, a token for the account (local), then a read of the board.
+  const fizzyCheck = Effect.fn(function* (jq: string, target: string, from: string) {
+    const bin = yield* found((yield* variable("FIZZY_BIN")) ?? "fizzy");
+    if (bin === undefined) {
+      return "missing\tthe fizzy CLI is not installed (https://github.com/basecamp/fizzy-cli)";
+    }
+    // _todo_fizzy_conf's two reads.
+    const account = (yield* jqOn(jq, ["-r", '.account // "" | tostring'], target)).out;
+    const board = (yield* jqOn(jq, ["-r", '.board // "" | tostring'], target)).out;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._~-]*$/.test(account) || !/^[A-Za-z0-9]+$/.test(board)) {
+      return `incomplete\taccount and board are not the ids in a board URL (${from}; docs/config.md#todos)`;
+    }
+    const fizzy = todoCli(bin);
+    const auth = yield* fizzy("auth", "status", "--profile", account, "--json");
+    const login = heard(auth.exitCode === 0 ? auth.stdout : "");
+    if (!(yield* jqOn(jq, ["-e", ".data.authenticated == true"], login)).ok) {
+      return `--\tnot logged in to account ${account} (you run: fizzy setup)`;
+    }
+    // _todo_fizzy: the envelope's data, else its error and hint, what stderr said, or its status.
+    const show = yield* fizzy("board", "show", board, "--profile", account, "--json");
+    const answer = heard(show.stdout);
+    if (show.exitCode === 0 && (yield* jqOn(jq, ["-e", TODO_ENVELOPE], answer)).ok) {
+      return (yield* jqOn(jq, ["-r", "--arg", "b", board, TODO_BOARD], answer)).out;
+    }
+    const said = yield* jqOn(jq, ["-r", TODO_FIZZY_ERROR], answer);
+    const why =
+      (said.ok ? Buffer.from(said.out).toString("latin1") : "") || captured(show.stderr) || `exit ${show.exitCode}`;
+    const failed = `fizzy board show failed: ${why.slice(0, 300).replaceAll("\n", " ")}`.replace(/ *$/, "");
+    return Buffer.from(`unreachable\tlogged in, but board ${board} does not answer: ${failed}`, "latin1");
   });
 
   // doctor_todo: one line per target of todo.json, beside config.toml, and of
@@ -1405,7 +1444,8 @@ const sections = Effect.gen(function* () {
       }
       // _todo_call 15 check: the whole check, jq's runs too, gets TODO_WAIT.
       // Past it, or failing, it did not answer.
-      const said = yield* basecampCheck(jq, target.out, old ? `[todo.${backend.out}] in ${user.file}` : file).pipe(
+      const check = backend.out === "fizzy" ? fizzyCheck : basecampCheck;
+      const said = yield* check(jq, target.out, old ? `[todo.${backend.out}] in ${user.file}` : file).pipe(
         Effect.timeoutOrElse({ duration: TODO_WAIT * 1000, orElse: () => Effect.fail("timeout") }),
         Effect.orElseSucceed(() => `--\tdid not answer within ${TODO_WAIT}s`),
       );

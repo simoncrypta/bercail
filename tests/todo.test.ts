@@ -132,7 +132,7 @@ Pass one of those URLs, or --create "<list name>" to make one there`);
     ),
   ).toBe(true);
   expect(reject("home", "https://example.com/lists/1")).toBe(
-    "bercail todo: no backend knows https://example.com/lists/1; name one with --backend (bercail has: basecamp)",
+    "bercail todo: no backend knows https://example.com/lists/1; name one with --backend (bercail has: basecamp fizzy)",
   );
   expect(reject("home", homeList, "--create", "New")).toMatch(
     /^bercail todo: --create makes a list in a project: pass the project's To-dos URL/,
@@ -212,7 +212,7 @@ it("no target, an unknown backend, an incomplete config and a broken todo.json f
   expect(fail("add", "Do it")).toBe(none);
   writeFileSync(config, '[todo]\nbackend = "linear"\n');
   expect(fail("add", "Do it")).toBe(
-    `bercail todo: unknown [todo] backend "linear" in ${config}; bercail has: basecamp`,
+    `bercail todo: unknown [todo] backend "linear" in ${config}; bercail has: basecamp fizzy`,
   );
   writeFileSync(config, '[todo]\nbackend = "../todo"\n');
   expect(fail("list")).toContain('unknown [todo] backend "../todo"');
@@ -293,7 +293,7 @@ it("doctor has a line per target, whether its list answers, and a hint to move c
   writeFileSync(config, '[todo]\nbackend = "linear"\n');
   const unknown = doctor();
   expect(unknown).toContain(
-    `  unknown  todos config: unknown [todo] backend "linear" in ${config}; bercail has: basecamp`,
+    `  unknown  todos config: unknown [todo] backend "linear" in ${config}; bercail has: basecamp fizzy`,
   );
   expect(unknown.join("\n")).not.toContain("unknown  [todo");
   writeFileSync(targets, "not json");

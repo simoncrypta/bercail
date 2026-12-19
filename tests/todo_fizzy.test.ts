@@ -1,0 +1,249 @@
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it } from "vite-plus/test";
+import { fizzyBoard, fizzyCard, homeList, json, todo, url, writeJson } from "./todo.ts";
+
+it("a Fizzy board is a target: add makes a card with the due date on top, list reads open and Not Now cards, done closes it", (ctx) => {
+  const { fizzy, targets, calls, entries, ok } = todo(ctx);
+  const { cards } = fizzy();
+  expect(ok("target", "add", "bercail", `${fizzyBoard}?filter=all`)).toBe(
+    `added bercail: fizzy, board "bercail" · ${fizzyBoard}`,
+  );
+  expect(calls()).toContain("fizzy board show 03fboard1 --profile 6102600 --json");
+  expect(json(targets).targets.bercail).toEqual({
+    backend: "fizzy",
+    account: "6102600",
+    board: "03fboard1",
+    url: fizzyBoard,
+    label: 'board "bercail"',
+  });
+  ok("route", "--default", "bercail");
+
+  const title = "--create the tailnet login";
+  const line = `${title} · due 2026-11-20 · ${fizzyCard}/40`;
+  expect(ok("add", "--notes", "Log in at the admin page", "--due", "2026-11-20", "--", title)).toBe(
+    `added to bercail: ${line}`,
+  );
+  expect(calls()).toContain(`fizzy card create --board 03fboard1 --title=${title} --description=Due 2026-11-20`);
+  expect(json(cards)[0].description).toBe("Due 2026-11-20\n\nLog in at the admin page");
+  ok("add", "Plug in the Zigbee stick");
+  // Fizzy moves a card nobody touched to Not Now; it is still not done.
+  writeJson(
+    cards,
+    json(cards).map((card: { number: number }) => (card.number === 41 ? { ...card, lane: "not_now" } : card)),
+  );
+  expect(ok("list")).toBe(`bercail:
+- 40: ${line}
+- 41: Plug in the Zigbee stick · ${fizzyCard}/41`);
+  expect(calls()).toContain("fizzy card list --board 03fboard1 --indexed-by not_now --all --profile 6102600 --json");
+  expect(ok("show", `${fizzyCard}/40`)).toBe(
+    `${title}\nopen in bercail · due 2026-11-20\n${fizzyCard}/40\n\nLog in at the admin page`,
+  );
+
+  expect(ok("done", "40")).toBe(`done in bercail: ${line}`);
+  expect(calls()).toContain("fizzy card close 40 --profile 6102600 --json");
+  expect(ok("list")).toBe(`bercail:\n- 41: Plug in the Zigbee stick · ${fizzyCard}/41`);
+  expect(ok("done", "41")).toBe(`done in bercail: Plug in the Zigbee stick · ${fizzyCard}/41`);
+  expect(ok("list")).toBe("bercail:\n- no open todos");
+  expect(entries().map(({ target, backend, id, done }) => [target, backend, id, done])).toEqual([
+    ["bercail", "fizzy", "40", undefined],
+    ["bercail", "fizzy", "41", undefined],
+    ["bercail", "fizzy", "40", true],
+    ["bercail", "fizzy", "41", true],
+  ]);
+});
+
+it("a note that only starts with Due and a date keeps its text and sets no due date", (ctx) => {
+  const { fizzy, ok } = todo(ctx);
+  fizzy();
+  ok("target", "add", "bercail", fizzyBoard);
+  const notes = "Due 2026-11-20 is the old date; ignore it.";
+  ok("add", "Unscheduled", "--target", "bercail", "--notes", notes);
+  expect(ok("show", "40")).toBe(`Unscheduled\nopen in bercail\n${fizzyCard}/40\n\n${notes}`);
+});
+
+it("supersede on Fizzy comments why on the card, then closes it, and the ledger says superseded, not done", (ctx) => {
+  const { fizzy, calls, entries, ok, fail } = todo(ctx);
+  const { cards } = fizzy();
+  ok("target", "add", "bercail", fizzyBoard);
+  ok("route", "--default", "bercail");
+  ok("add", "Old step");
+  ok("add", "New step");
+  expect(ok("supersede", "40", "--by", "41", "--reason", "the plan changed")).toBe(
+    `superseded in bercail: Old step · ${fizzyCard}/40`,
+  );
+  const note = `bercail: superseded, not done; replaced by "New step" (${fizzyCard}/41). the plan changed`;
+  const at = calls().indexOf(`fizzy comment create --card 40 --body=${note} --profile 6102600 --json`);
+  expect(at).toBeGreaterThan(-1);
+  expect(calls().indexOf("fizzy card close 40 --profile 6102600 --json")).toBeGreaterThan(at);
+  expect(json(cards)[0]).toMatchObject({ closed: true, comments: [note] });
+  expect(ok("show", "40").split("\n").slice(1, 2)).toEqual(["superseded by 41 in bercail"]);
+  expect(entries().at(-1)).toMatchObject({ id: "40", superseded: true, by: "41", reason: "the plan changed" });
+  // Closed by the supersede, not by the person.
+  expect(fail("supersede", "40", "--reason", "again")).toBe(
+    'bercail todo: "Old step" is already superseded in bercail',
+  );
+});
+
+it("a supersede whose comment Fizzy refuses leaves the card open and the ledger unchanged", (ctx) => {
+  const { fizzy, calls, entries, ok, fail } = todo(ctx);
+  const { cards, dir } = fizzy();
+  ok("target", "add", "bercail", fizzyBoard);
+  ok("add", "Old step", "--target", "bercail");
+  writeFileSync(join(dir, "fail-comment"), "");
+  expect(fail("supersede", "40", "--reason", "the plan changed")).toBe(
+    "bercail todo: fizzy comment create failed: Forbidden",
+  );
+  expect(calls().join("\n")).not.toContain("card close");
+  expect(json(cards)[0].closed).toBe(false);
+  expect(entries()).toHaveLength(1);
+});
+
+it("a Fizzy card on another board of the account is refused, so done never closes it", (ctx) => {
+  const { fizzy, calls, ok, fail } = todo(ctx);
+  const { cards } = fizzy();
+  ok("target", "add", "bercail", fizzyBoard);
+  writeJson(cards, [
+    {
+      id: "c7",
+      number: 7,
+      title: "Ship the product",
+      description: "",
+      closed: false,
+      board: { id: "03fboard2", name: "Product" },
+      url: `${fizzyCard}/7`,
+    },
+  ]);
+  expect(fail("done", "7", "--target", "bercail")).toBe(
+    'bercail todo: card 7 is on board "Product", not bercail\'s; pass --target with the target of its board',
+  );
+  expect(calls().join("\n")).not.toContain("card close");
+  expect(json(cards)[0].closed).toBe(false);
+});
+
+it("a Fizzy card URL from another account is refused, so done never closes this account's card of that number", (ctx) => {
+  const { fizzy, calls, ok, fail } = todo(ctx);
+  const { cards } = fizzy();
+  ok("target", "add", "bercail", fizzyBoard);
+  ok("add", "Plug in the Zigbee stick", "--target", "bercail");
+  const foreign = "https://app.fizzy.do/9999999/cards/40";
+  expect(fail("done", foreign, "--target", "bercail")).toBe(
+    `bercail todo: ${foreign} is a card in account 9999999, not in bercail's (6102600); pass --target with the target of its board`,
+  );
+  expect(fail("supersede", "40", "--by", foreign, "--target", "bercail")).toMatch(/is a card in account 9999999/);
+  expect(calls().join("\n")).not.toMatch(/card close|comment create/);
+  expect(json(cards)[0].closed).toBe(false);
+  // With no default, a card URL as the browser copies it finds the target bercail added it to.
+  expect(ok("show", `${fizzyCard}/40?source=copy#comments`).split("\n")[0]).toBe("Plug in the Zigbee stick");
+});
+
+it("a todo id bercail added more than once needs --target, so the ledger never picks one", (ctx) => {
+  const { fizzy, ledger, calls, ok, fail } = todo(ctx);
+  fizzy();
+  ok("target", "add", "bercail", fizzyBoard);
+  ok("target", "add", "other", "https://app.fizzy.do/6102600/boards/03fboard2");
+  ok("add", "Plug in the Zigbee stick", "--target", "bercail");
+  // Another account's card 40, which bercail added to that account's target.
+  const theirs = "https://app.fizzy.do/7000000/cards/40";
+  appendFileSync(
+    ledger,
+    `{"at":"2026-12-01T00:00:00Z","target":"other","backend":"fizzy","id":"40","url":"${theirs}"}\n`,
+  );
+  expect(fail("done", "40")).toBe(
+    `bercail todo: bercail added several todos with id 40 (bercail: ${fizzyCard}/40, other: ${theirs}): pass --target to act on the one that target holds now`,
+  );
+  expect(calls().join("\n")).not.toContain("card close");
+  expect(ok("done", "40", "--target", "bercail")).toMatch(/^done in bercail: Plug in the Zigbee stick/);
+});
+
+it("a target moved from Basecamp to Fizzy does not close the Fizzy card that has the old todo's id", (ctx) => {
+  const { basecamp, fizzy, ledger, calls, ok, fail } = todo(ctx);
+  basecamp();
+  const { cards } = fizzy();
+  ok("target", "add", "work", homeList);
+  ok("add", "Renew the domain", "--target", "work");
+  ok("target", "add", "work", fizzyBoard);
+  writeJson(cards, [
+    {
+      id: "c900",
+      number: 900,
+      title: "Ship the release",
+      description: "",
+      closed: false,
+      board: { id: "03fboard1", name: "bercail" },
+      url: `${fizzyCard}/900`,
+    },
+  ]);
+  expect(fail("done", "900")).toBe(
+    `bercail todo: 900 in work is not the todo bercail added there (${url}/900): work names another list now; pass --target`,
+  );
+  // bercail added the Fizzy card 900 to work too: two todos, one name.
+  appendFileSync(
+    ledger,
+    `{"at":"2026-12-02T00:00:00Z","target":"work","backend":"fizzy","id":"900","url":"${fizzyCard}/900"}\n`,
+  );
+  expect(fail("supersede", "900", "--reason", "moved")).toMatch(
+    /^bercail todo: bercail added several todos with id 900 \(work: /,
+  );
+  expect(calls().join("\n")).not.toMatch(/card close|comment create/);
+  expect(json(cards)[0].closed).toBe(false);
+});
+
+it("a Fizzy supersede stays a supersede: done on its closed card refuses, and another backend's todo with its id is not superseded", (ctx) => {
+  const { basecamp, fizzy, ledger, calls, entries, ok, fail } = todo(ctx);
+  basecamp();
+  fizzy();
+  ok("target", "add", "work", fizzyBoard);
+  ok("add", "Old step", "--target", "work");
+  ok("supersede", "40", "--reason", "removed from the plan");
+  expect(fail("done", "40")).toBe('bercail todo: "Old step" was superseded in work, not done; nothing to do');
+  expect(ok("show", "40").split("\n")[1]).toBe("superseded in work");
+  expect(entries().filter((entry) => entry.done)).toEqual([]);
+  // work now names a Basecamp list, whose todo 900 has an id the Fizzy history also has.
+  appendFileSync(
+    ledger,
+    '{"at":"2026-12-02T00:00:00Z","target":"work","backend":"fizzy","id":"900","superseded":true}\n',
+  );
+  ok("target", "add", "work", homeList);
+  ok("add", "Renew the domain", "--target", "work");
+  expect(ok("show", "900", "--target", "work").split("\n")[1]).toBe("open in work");
+  expect(calls().join("\n")).not.toContain("todos complete");
+});
+
+it("a ledger bercail cannot read stops show and done before they touch the todo", (ctx) => {
+  const { fizzy, ledger, calls, ok, fail } = todo(ctx);
+  fizzy();
+  ok("target", "add", "work", fizzyBoard);
+  ok("route", "--default", "work");
+  ok("add", "Old step");
+  rmSync(ledger);
+  mkdirSync(ledger);
+  expect(fail("done", "40").split("\n").at(-1)).toBe(`bercail todo: could not read ${ledger}`);
+  expect(calls().join("\n")).not.toContain("card close");
+});
+
+it("todo target add keeps no Fizzy target when the URL names no board, --create is given, or the board does not answer", (ctx) => {
+  const { fizzy, targets, calls, ok, fail } = todo(ctx);
+  const { dir } = fizzy();
+  const account = "https://app.fizzy.do/6102600";
+  expect(fail("target", "add", "bercail", account)).toBe(
+    `bercail todo: ${account} is not a Fizzy board: open the board and copy its URL, https://app.fizzy.do/<account>/boards/<board>`,
+  );
+  expect(fail("target", "add", "bercail", fizzyBoard, "--create", "bercail")).toBe(
+    "bercail todo: --create is Basecamp's: make the board in Fizzy, then pass its URL",
+  );
+  expect(fail("target", "add", "bercail", "https://app.fizzy.do/6102600/boards/03fnone")).toBe(
+    "bercail todo: fizzy board show failed: Board not found",
+  );
+  writeFileSync(join(dir, "fail"), 'profile "6102600" not found');
+  expect(fail("target", "add", "bercail", fizzyBoard)).toBe(
+    'bercail todo: fizzy board show failed: profile "6102600" not found',
+  );
+  expect(
+    calls()
+      .filter((call) => call.startsWith("fizzy"))
+      .every((call) => call.startsWith("fizzy board show")),
+  ).toBe(true);
+  expect(ok("target", "list")).toMatch(/^no todo targets yet/);
+  expect(() => json(targets)).toThrow();
+});

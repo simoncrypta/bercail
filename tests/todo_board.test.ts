@@ -2,7 +2,7 @@ import { appendFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
-import { json, read, todo, url, writeJson } from "./todo.ts";
+import { fizzyBoard, homeList, json, read, todo, url, writeJson } from "./todo.ts";
 
 function shep(ctx: TestContext) {
   const shell = todo(ctx);
@@ -186,6 +186,18 @@ it("shep board still lists the open todos over a ledger of thousands of closed o
   );
   appendFileSync(ledger, `${rows.join("\n")}\n`);
   expect(board().split("\n")).toContain(`- todo: Plug in the Zigbee stick · open in home · ${url}/900`);
+});
+
+it("shep board drops a target's todos from its old backend once the target names a Fizzy board", (ctx) => {
+  const { board, waiting, ok, basecamp, fizzy } = shep(ctx);
+  basecamp();
+  fizzy();
+  ok("target", "add", "home", homeList);
+  ok("add", "Renew the domain", "--target", "home");
+  ok("target", "add", "home", fizzyBoard);
+  // Basecamp's todo 900 cannot be read or closed on the Fizzy board: no done line that cannot succeed.
+  expect(board()).not.toContain("Renew the domain");
+  expect(waiting()).toBe("Waiting on the person:\n- nothing");
 });
 
 it("shep board says nothing of todos without a target", (ctx) => {

@@ -203,7 +203,7 @@ esac`,
   );
   target("trello", "111");
   check(
-    'unknown  todos home: todo target "home" names backend "trello", which bercail does not have (it has: basecamp)',
+    'unknown  todos home: todo target "home" names backend "trello", which bercail does not have (it has: basecamp fizzy)',
     true,
   );
   target("basecamp", "111");
@@ -268,6 +268,60 @@ esac`,
   );
   expect(sameAsBash().output).toContain(
     "\n  unreachable  todos home: basecamp, logged in, but to-do list 333 does not answer: basecamp todolists show failed: exit 143\n",
+  );
+});
+
+it("a Fizzy board target prints as bash prints it, whatever fizzy answers, and never fizzy's token", (ctx) => {
+  const { dir, bin, env, targets, script, setup, sameAsBash } = todoHost(ctx);
+  const token = `fizzy_canary-${setup('echo "$RANDOM$RANDOM"')}`;
+  const fake = join(dir, "fizzy");
+  const argv = join(fake, "argv");
+  env.FAKE_FZ = fake;
+  mkdirSync(fake);
+  writeFileSync(join(fake, "auth"), `{"ok":true,"data":{"authenticated":false,"token":"${token}"}}\n`);
+  writeFileSync(join(fake, "board"), '{"ok":true,"data":{"id":"03fb","name":"bercail"}}\n');
+  const fizzy = join(dir, "fizzy.sh");
+  script(
+    fizzy,
+    `printf '%s\\n' "$*" >>"$FAKE_FZ/argv"
+case "$*" in
+  'auth status --profile 6102600 --json') cat "$FAKE_FZ/auth" ;;
+  'board show 03fb --profile 6102600 --json') cat "$FAKE_FZ/board" && [ ! -e "$FAKE_FZ/err" ] || { cat "$FAKE_FZ/err" >&2; exit 1; } ;;
+  *) exit 9 ;;
+esac`,
+  );
+  const board = (id: string) =>
+    writeFileSync(
+      targets,
+      JSON.stringify({ targets: { bercail: { backend: "fizzy", account: "6102600", board: id } } }),
+    );
+  function check(line: string, beforeLogin = false) {
+    const { output, bashOutput } = sameAsBash();
+    expect(output).toContain(`\n  ${line}\n\nScratch (`);
+    expect(bashOutput + output).not.toContain(token);
+    if (beforeLogin) expect(existsSync(argv)).toBe(false);
+  }
+  board("03fb");
+  check("missing  todos bercail: fizzy, the fizzy CLI is not installed (https://github.com/basecamp/fizzy-cli)", true);
+  board("03f/b");
+  symlinkSync(fizzy, join(bin, "fizzy"));
+  check(
+    `incomplete  todos bercail: fizzy, account and board are not the ids in a board URL (${targets}; docs/config.md#todos)`,
+    true,
+  );
+  board("03fb");
+  check("--  todos bercail: fizzy, not logged in to account 6102600 (you run: fizzy setup)");
+  setup(`sed -i.bak 's/false/true/' "$FAKE_FZ/auth"`);
+  check('ok  todos bercail: fizzy, logged in; board "bercail"');
+  writeFileSync(join(fake, "board"), '{"ok":false,"error":"Board not found","hint":"Check the board ID"}\n');
+  writeFileSync(join(fake, "err"), "");
+  check(
+    "unreachable  todos bercail: fizzy, logged in, but board 03fb does not answer: fizzy board show failed: Board not found. Check the board ID",
+  );
+  writeFileSync(join(fake, "board"), "");
+  writeFileSync(join(fake, "err"), "Error: timeout\n  try again \n\n");
+  check(
+    "unreachable  todos bercail: fizzy, logged in, but board 03fb does not answer: fizzy board show failed: Error: timeout   try again",
   );
 });
 

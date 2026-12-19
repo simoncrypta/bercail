@@ -123,7 +123,7 @@ follow all four without being told.
   more lines wait on you than the repo's `review_budget`
   ([review by stakes](config.md#review-by-stakes-and-size)).
 - **Todos.** What only you can do (create a login, plug in a device) goes on your
-  [to-do lists](shep.md#todos-for-the-person) in Basecamp, not into Shep's chat.
+  [to-do lists](shep.md#todos-for-the-person) in Basecamp or Fizzy, not into Shep's chat.
 - **Standing rules.** Tell Shep a rule once ("merge finished desk work straight to
   master") and it records it with `bercail shep remember`. It is in every session
   after, until you ask Shep to forget it. The rules routine flags rules that may

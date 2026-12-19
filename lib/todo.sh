@@ -171,33 +171,53 @@ _todo_route() {
 }
 
 # The ledger's live entries for the loaded target: each todo bercail added
-# that Shep has not marked done or superseded, as a JSON array.
+# that Shep has not marked done or superseded, as a JSON array. Only its
+# backend's, as _todo_ledger_closed: one added before the target was pointed
+# at another backend cannot be read or closed there.
 _todo_ledger_open() {
   local file
   file="$(todo_ledger_file)"
   [[ -f "$file" ]] || { printf '[]'; return 0; }
-  jq -ncR --arg t "$TODO_TARGET" '[inputs | fromjson? | select(type == "object" and (.target // "config") == $t and (.id | type) == "string")]
+  jq -ncR --arg t "$TODO_TARGET" --arg b "$TODO_BACKEND" '[inputs | fromjson? | select(type == "object" and (.target // "config") == $t
+      and (.backend // $b) == $b and (.id | type) == "string")]
     | (map(select(.done or .superseded)) | map(.id)) as $closed
     | map(select((.done or .superseded | not) and (.id | IN($closed[]) | not))) | unique_by(.id)' "$file"
 }
 
-# The target bercail added todo ID (or its URL) to, from the ledger.
-_todo_ledger_target() {
-  local file id="${1%/}"
+# Sets TODO_LEDGER_TARGET and TODO_LEDGER_URL from the ledger: the target
+# bercail added todo ID (or its URL) to, and the todo's URL then. Fails when it
+# added several todos with that id, in one target or in several: a Fizzy
+# card's number is only unique in its account, and a target can be pointed at
+# another list.
+_todo_ledger_find() {
+  local file id found
+  TODO_LEDGER_TARGET="" TODO_LEDGER_URL=""
+  id="${1%%[?#]*}"
+  id="${id%/}"
   id="${id##*/}"
   file="$(todo_ledger_file)"
-  [[ -f "$file" ]] || return 0
-  jq -nrR --arg id "$id" '[inputs | fromjson? | select(type == "object" and .id == $id and (.done or .superseded | not))] | last | .target // empty' "$file"
+  [[ -e "$file" ]] || return 0
+  found="$(jq -ncR --arg id "$id" '[inputs | fromjson? | select(type == "object" and .id == $id and (.done or .superseded | not))
+    | {target: (.target // ""), url: (.url // "")}] | unique' "$file")" \
+    || { _todo_err "could not read $file"; return 1; }
+  if [[ "$(jq length <<<"$found")" -gt 1 ]]; then
+    _todo_err "bercail added several todos with id $id ($(jq -r 'map("\(.target | if . == "" then "config" else . end): \(.url)") | join(", ")' <<<"$found")): pass --target to act on the one that target holds now"
+    return 1
+  fi
+  TODO_LEDGER_TARGET="$(jq -r '.[0].target // ""' <<<"$found")"
+  TODO_LEDGER_URL="$(jq -r '.[0].url // ""' <<<"$found")"
 }
 
 # The loaded target's closed todos: the last done or superseded line per id,
 # so a later done wins over a supersede, each with the issue bercail linked it
-# to, as a JSON array.
+# to, as a JSON array. Only its backend's: a target pointed at another backend
+# since may reuse an id.
 _todo_ledger_closed() {
   local file
   file="$(todo_ledger_file)"
   [[ -f "$file" ]] || { printf '[]'; return 0; }
-  jq -ncR --arg t "$TODO_TARGET" '[inputs | fromjson? | select(type == "object" and (.target // "config") == $t and (.id | type) == "string")]
+  jq -ncR --arg t "$TODO_TARGET" --arg b "$TODO_BACKEND" '[inputs | fromjson? | select(type == "object" and (.target // "config") == $t
+      and (.backend // $b) == $b and (.id | type) == "string")]
     | (map(select(.done or .superseded | not) | {key: .id, value: .issue}) | from_entries) as $issue
     | map(select(.done or .superseded) | . + {issue: $issue[.id]} | with_entries(select(.value)))
     | reverse | unique_by(.id)' "$file"
@@ -444,10 +464,27 @@ _todo_for_id() {
   done
   [[ -n "$id" ]] || return 2
   state="$(_todo_state)" || return 1
-  [[ -n "$target" ]] || target="$(_todo_ledger_target "$id")"
+  TODO_LEDGER_URL=""
+  if [[ -z "$target" ]]; then
+    _todo_ledger_find "$id" || return 1
+    target="$TODO_LEDGER_TARGET"
+  fi
   target="$(_todo_route "$state" "$target" "")" || return 1
   _todo_use "$state" "$target" || return 1
   TODO_ID="$id"
+}
+
+# The todo TODO_ID names. When the ledger chose its target, it must be the one
+# bercail added there, by its URL: a target pointed at another list since may
+# hold another todo with that id.
+_todo_item() {
+  local item
+  item="$(_todo_call "$TODO_TIMEOUT" show "$TODO_ID")" || return 1
+  if [[ -n "$TODO_LEDGER_URL" && "$(jq -r '.url // ""' <<<"$item")" != "$TODO_LEDGER_URL" ]]; then
+    _todo_err "$TODO_ID in $TODO_TARGET is not the todo bercail added there ($TODO_LEDGER_URL): $TODO_TARGET names another list now; pass --target"
+    return 1
+  fi
+  printf '%s\n' "$item"
 }
 
 todo_show() {
@@ -455,7 +492,7 @@ todo_show() {
   _todo_for_id "$@" || rc=$?
   ((rc != 2)) || usage "bercail todo: usage: bercail todo show ID [--target NAME]"
   ((rc == 0)) || return 1
-  item="$(_todo_call "$TODO_TIMEOUT" show "$TODO_ID")" || return 1
+  item="$(_todo_item)" || return 1
   sup="$(_todo_ledger_closed | jq -c --arg id "$(jq -r .id <<<"$item")" 'map(select(.id == $id and .superseded)) | first // empty')"
   jq -r --arg t "$TODO_TARGET" --argjson ledger "$(_todo_ledger_open)" --argjson s "${sup:-null}" '
     (.id as $id | $ledger | map(select(.id == $id)) | first) as $l
@@ -468,6 +505,12 @@ todo_show() {
       (if (.notes // "") != "" then "", .notes else empty end)' <<<"$item"
 }
 
+# Whether the ledger's last close of todo ID in the loaded target is a
+# supersede. Fizzy closes a superseded card, and that is not the person's done.
+_todo_superseded() {
+  _todo_ledger_closed | jq -e --arg id "$1" 'any(.[]; .id == $id and .superseded)' >/dev/null
+}
+
 # Completes the todo in the backend, and marks it done in the ledger so the
 # board stops asking Shep to pick it up.
 todo_done() {
@@ -475,10 +518,13 @@ todo_done() {
   _todo_for_id "$@" || rc=$?
   ((rc != 2)) || usage "bercail todo: usage: bercail todo done ID [--target NAME]"
   ((rc == 0)) || return 1
-  item="$(_todo_call "$TODO_TIMEOUT" show "$TODO_ID")" || return 1
+  item="$(_todo_item)" || return 1
   id="$(jq -r .id <<<"$item")"
   if ! jq -e .done <<<"$item" >/dev/null; then
     _todo_call "$TODO_TIMEOUT" complete "$id" || return 1
+  elif _todo_superseded "$id"; then
+    _todo_err "\"$(jq -r .title <<<"$item")\" was superseded in $TODO_TARGET, not done; nothing to do"
+    return 1
   fi
   _todo_ledger_add -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg t "$TODO_TARGET" --arg b "$TODO_BACKEND" --arg id "$id" \
     '{at: $at, target: $t, backend: $b, id: $id, done: true}'
@@ -509,9 +555,13 @@ todo_supersede() {
   ((rc == 2)) || _todo_for_id "${rest[@]}" || rc=$?
   ((rc != 2)) || usage "bercail todo: usage: bercail todo supersede ID (--by ID | --reason TEXT | both) [--target NAME]"
   ((rc == 0)) || return 1
-  item="$(_todo_call "$TODO_TIMEOUT" show "$TODO_ID")" || return 1
+  item="$(_todo_item)" || return 1
   id="$(jq -r .id <<<"$item")"
   if jq -e .done <<<"$item" >/dev/null; then
+    if _todo_superseded "$id"; then
+      _todo_err "\"$(jq -r .title <<<"$item")\" is already superseded in $TODO_TARGET"
+      return 1
+    fi
     _todo_err "\"$(jq -r .title <<<"$item")\" is done in $TODO_TARGET: the person did it, so run bercail todo done $id"
     return 1
   fi

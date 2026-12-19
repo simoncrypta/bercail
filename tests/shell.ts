@@ -53,6 +53,9 @@ export function isolate() {
     "ENTIRE_PLUGIN_DIR",
     "OPENCODE_CONFIG_DIR",
     "HYPRLAND_INSTANCE_SIGNATURE",
+    // A todo CLI the shell names by path would run in place of a test's stand-in.
+    "BASECAMP_BIN",
+    "FIZZY_BIN",
   ])
     delete env[key];
   Object.assign(env, {
@@ -167,13 +170,14 @@ export function isolateCli(ctx: TestContext) {
     PATH: `${dir}/bin:/usr/bin:/bin`,
     HERDR_APP_BIN: join(dir, "no-herdr-app"),
     BASECAMP_BIN: "basecamp",
+    FIZZY_BIN: "fizzy",
     ENTIRE_BIN: "entire",
     GH_BIN: "gh",
     GIT_ALLOW_PROTOCOL: "file",
     LOG: log,
   });
   writeFileSync(log, "");
-  for (const name of ["basecamp", "hc", "bd", "gh", "mise", "entire", "pi", "curl", "wget"])
+  for (const name of ["basecamp", "fizzy", "hc", "bd", "gh", "mise", "entire", "pi", "curl", "wget"])
     stub(name, `printf '${name} %s\\n' "$*" >>"$LOG"; exit 1`);
   return { ...shell, log };
 }

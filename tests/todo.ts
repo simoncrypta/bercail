@@ -9,6 +9,8 @@ export const url = "https://3.basecamp.com/1/buckets/2/todos";
 export const homeList = "https://3.basecamp.com/111/buckets/222/todolists/334";
 export const lesentiel = "https://app.basecamp.com/1234567/buckets/7654321/todolists/1111111";
 export const read = (file: string) => readFileSync(file, "utf8");
+export const fizzyBoard = "https://app.fizzy.do/6102600/boards/03fboard1";
+export const fizzyCard = "https://app.fizzy.do/6102600/cards";
 
 export function todo(ctx: TestContext) {
   const shell = isolateCli(ctx);
@@ -62,6 +64,20 @@ export function todo(ctx: TestContext) {
       },
     ]);
     stub("basecamp", 'exec bash "$ROOT/tests/fixtures/basecamp.sh" "$@"');
+  }
+  // fizzy's stand-in, logged in, with the bercail board and another.
+  function fizzy() {
+    const fz = join(dir, "fz");
+    mkdirSync(fz);
+    env.FZ_DATA = fz;
+    writeJson(join(fz, "cards.json"), []);
+    writeJson(join(fz, "auth.json"), { ok: true, data: { authenticated: true, account: "6102600" } });
+    writeJson(join(fz, "boards.json"), [
+      { id: "03fboard1", name: "bercail", url: fizzyBoard },
+      { id: "03fboard2", name: "Product", url: "https://app.fizzy.do/6102600/boards/03fboard2" },
+    ]);
+    stub("fizzy", 'exec bash "$ROOT/tests/fixtures/fizzy.sh" "$@"');
+    return { cards: join(fz, "cards.json"), dir: fz };
   }
   function legacy() {
     writeFileSync(
@@ -128,6 +144,7 @@ todolist = "333"
     entries,
     nothingAdded,
     basecamp,
+    fizzy,
     legacy,
     twoTargets,
     git,
