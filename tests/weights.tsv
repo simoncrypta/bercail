@@ -50,8 +50,8 @@ tests/desk_session_pi.test.ts	0.231
 tests/desk_upgrade.bats	358.213
 tests/doctor_compiled.bats	417.006
 tests/doctor_desk_pi.test.ts	0.185
-tests/doctor_entire.bats	17.378
-tests/doctor_stale.bats	23.491
+tests/doctor_entire.test.ts	6.195
+tests/doctor_stale.test.ts	1.959
 tests/fallback.test.ts	1.312
 tests/fcitx5.test.ts	2.350
 tests/git_backend.bats	9.956
