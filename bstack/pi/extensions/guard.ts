@@ -6120,9 +6120,10 @@ async function pinLease(read: Read, dir: string, url: string, asked: string, pin
 
 // A landed CI ref goes only while nothing is lost with it: on the remote it is still at
 // the commit its lease names, and that commit is on the remote's default branch, read now
-// and found in this checkout. The trunk's commit is not pinned, so the trunk moving on
-// does not stale the card; each pinning, the worker's last one too, reads it again. The
-// history is the commits' own, as it is for a trail merge.
+// and found in this checkout, or the trunk made its change again (replayedOn). The trunk's
+// commit is not pinned, so the trunk moving on does not stale the card; each pinning, the
+// worker's last one too, reads it again. The history is the commits' own, as it is for a
+// trail merge.
 async function pinLandDeletes(read: Read, dir: string, url: string, deletes: { ref: string; old: string }[]) {
   const git = historyGit(read, dir);
   const refs = deletes.map((d) => d.ref);
@@ -6139,13 +6140,58 @@ async function pinLandDeletes(read: Read, dir: string, url: string, deletes: { r
     if (ref === trunk) fail(`${ref} is the default branch of ${urlText(url)}`);
     const now = there.find((line) => line.split("\t")[1] === ref)?.split("\t")[0];
     if (now !== old) fail(`${ref} is at ${now ?? "nothing"} on ${urlText(url)}, not ${old}`);
-    const on = await git("merge-base", "--is-ancestor", "--end-of-options", old, tip).then(
-      () => true,
-      (error) => (error.code === 1 ? false : Promise.reject(error)),
-    );
-    if (!on)
-      fail(`${old}, which ${ref} holds, is not on ${trunk} of ${urlText(url)}, so deleting the ref could lose it`);
+    if (!(await isAncestor(git, old, tip)) && !(await replayedOn(git, old, tip)))
+      fail(
+        `${old}, which ${ref} holds, is not on ${trunk} of ${urlText(url)}, and no commit there makes the same change, so deleting the ref could lose it`,
+      );
   }
+}
+
+const isAncestor = (git: ReturnType<typeof historyGit>, commit: string, of: string) =>
+  git("merge-base", "--is-ancestor", "--end-of-options", commit, of).then(
+    () => true,
+    (error) => (error.code === 1 ? false : Promise.reject(error)),
+  );
+
+// Whether the trunk at tip made old's change again as another commit, as when land replays
+// a change on a newer trunk (bercail-e5ujx): old's one parent is reachable from tip, and a
+// commit since makes the same leaf changes (diff-tree's raw lines: paths, modes, object
+// IDs). A patch-id would match a change that differs in whitespace or in where it applies.
+// Leaves miss an empty tree, so a change that adds or removes one counts as lost; so does
+// a shallow history, which can hide a parent.
+async function replayedOn(git: ReturnType<typeof historyGit>, old: string, tip: string) {
+  if ((await git("rev-parse", "--is-shallow-repository")) !== "false") return false;
+  const [, parent, ...more] = (await git("rev-list", "--parents", "-n1", "--end-of-options", old)).split(" ");
+  if (!parent || more.length || !(await isAncestor(git, parent, tip))) return false;
+  const empty = await git("hash-object", "-t", "tree", "/dev/null");
+  const change = async (commit: string) => {
+    const args = ["-r", "-t", "--no-renames", "--no-abbrev", "--no-commit-id", commit];
+    const lines = (await git("-c", "core.quotePath=true", "diff-tree", ...args)).split("\n").filter(Boolean);
+    const head = (line: string) => line.split("\t")[0].split(" ");
+    if (lines.some((line) => head(line).slice(2, 4).includes(empty))) return "";
+    return lines
+      .filter(
+        (line) =>
+          !head(line)
+            .slice(0, 2)
+            .some((mode) => mode.endsWith("040000")),
+      )
+      .join("\n");
+  };
+  const made = await change(old);
+  if (!made) return false;
+  const paths = await git("diff-tree", "-r", "-z", "--no-renames", "--name-only", "--no-commit-id", old);
+  const since = await git(
+    "--literal-pathspecs",
+    "rev-list",
+    "--no-merges",
+    "--end-of-options",
+    `${parent}..${tip}`,
+    "--",
+    ...paths.split("\0").filter(Boolean),
+  );
+  for (const commit of since.split("\n").filter(Boolean)) if ((await change(commit)) === made) return true;
+  return false;
 }
 
 // A config.toml edit, run by bercail itself, never the program Shep named: the lines
@@ -6728,7 +6774,8 @@ function checkpointsGo(top: string): "nowhere" | "origin" | "elsewhere" {
 // on this machine, read for one here. With Entire on, its pre-push hook pushes checkpoints
 // beside the delete, so only where the trusted policy already lets a push to a branch run
 // unasked. Its pinning, read again at the deadline and right before the run, holds each
-// ref at a commit on the default branch; the lease guards the refs, not that branch.
+// ref at a commit on the default branch, or one whose change it made again; the lease
+// guards the refs, not that branch.
 async function landDeleteDefault(
   facts: { dir: string; url: string; deletes: { ref: string; old: string }[] },
   read: Read,
@@ -6757,7 +6804,7 @@ async function landDeleteDefault(
       );
     return {
       defaults: true,
-      why: `each ref it deletes is land's own, at a commit on the default branch of ${where} at the last check`,
+      why: `each ref it deletes is land's own, at a commit on the default branch of ${where}, or one whose change it made again, at the last check`,
     };
   } catch (error) {
     return waits(`the guard could not read what it acts on (${(error as Error).message})`);

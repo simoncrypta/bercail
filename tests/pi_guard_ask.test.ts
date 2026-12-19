@@ -701,6 +701,62 @@ test.each([
   else await expect(pin(landDelete(was.ref, was.sha))).resolves.toMatchObject({ deletes: [{ old: was.sha }] });
 });
 
+// A superseded land ref (bercail-e5ujx): the trunk moved on, then made a change of its own to
+// the file the ref's commit wrote, as land does when it replays that commit on a newer trunk.
+const superseded = (mine: string, theirs: string, under = false) => {
+  if (under) git("commit", "-q", "--allow-empty", "-m", "under");
+  writeFileSync(join(repo, "a"), mine);
+  git("add", "a");
+  git("commit", "-q", "-m", "landed");
+  const sha = git("rev-parse", "HEAD");
+  const ref = `refs/heads/bercail-land/feature/${sha}`;
+  git("reset", "-q", "--hard", under ? "HEAD~2" : "HEAD~1");
+  git("commit", "-q", "--allow-empty", "-m", "theirs");
+  writeFileSync(join(repo, "a"), theirs);
+  git("add", "a");
+  git("commit", "-q", "-m", "replayed");
+  git("push", "-q", "origin", "main", `${sha}:${ref}`);
+  execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  return { sha, ref };
+};
+
+test.each([
+  ["the same change", "a\n", "a\n", false, null],
+  [
+    "the same line but for its whitespace",
+    "a b\n",
+    "ab\n",
+    false,
+    /, and no commit there makes the same change, so deleting the ref/,
+  ],
+  ["another change to that file", "a\n", "b\n", false, /, and no commit there makes the same change/],
+  ["the same change over a commit the trunk lacks", "a\n", "a\n", true, /, and no commit there makes the same change/],
+])(
+  "a delete of a land ref the trunk replayed with %s pins only where no reason is named",
+  async (_name, mine, theirs, under, why) => {
+    const { sha, ref } = superseded(mine, theirs, under);
+    if (why) await expect(pin(landDelete(ref, sha))).rejects.toThrow(why);
+    else await expect(pin(landDelete(ref, sha))).resolves.toMatchObject({ deletes: [{ ref, old: sha }] });
+  },
+);
+
+test("a delete of a land ref the trunk replayed does not pin when the ref's commit also adds an empty tree", async () => {
+  const { sha } = superseded("a\n", "a\n");
+  const empty = git("hash-object", "-t", "tree", "/dev/null");
+  const input = `${git("ls-tree", sha)}\n040000 tree ${empty}\tempty\n`;
+  const tree = execFileSync("git", ["-C", repo, "mktree"], { input, encoding: "utf8" }).trim();
+  const old = git("commit-tree", tree, "-p", `${sha}~1`, "-m", "landed with an empty tree");
+  const ref = `refs/heads/bercail-land/feature/${old}`;
+  git("push", "-q", "origin", `${old}:${ref}`);
+  await expect(pin(landDelete(ref, old))).rejects.toThrow(/, and no commit there makes the same change/);
+});
+
+test("a delete of a land ref the trunk replayed does not pin in a shallow checkout, which can hide a parent", async () => {
+  const { sha, ref } = superseded("a\n", "a\n");
+  writeFileSync(join(repo, ".git/shallow"), `${git("rev-parse", "main~2")}\n`);
+  await expect(pin(landDelete(ref, sha))).rejects.toThrow(/, and no commit there makes the same change/);
+});
+
 test("a delete of a landed CI ref from a subfolder, a relative -C or after a cd is no operation it pins", async () => {
   const { sha, ref } = landed();
   mkdirSync(join(repo, "sub"));
