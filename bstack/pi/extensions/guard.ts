@@ -6970,6 +6970,34 @@ async function privateTarget(
   return "what" in seen ? { what: `${what} in ${seen.what}` } : seen;
 }
 
+// Why a plain link waits for the person: its trail already has an open change of this
+// repo on another branch. Entire keeps a change on its trail (unlink answers 409), so a
+// second branch for the same job leaves the first open (bercail-m02e). It throws on a
+// read that fails or a trail it cannot read.
+async function secondChange(facts: GuardFacts, read: Read, dir: string): Promise<string | undefined> {
+  const branch = facts.kind === "command" ? linkedBranch(facts.argv, true) : undefined;
+  if (facts.kind !== "command" || branch === undefined) return undefined;
+  const repo = repoOfUrl(await ownOrigin(read, dir))?.join("/");
+  const shown = JSON.parse(
+    await read(process.env.ENTIRE_BIN || "entire", ["trail", "show", facts.argv[3], "--json"], dir),
+  );
+  const ref = shown?.project?.reference;
+  // A trail in planning has no changes field.
+  const changes = shown?.changes ?? [];
+  if (!Array.isArray(changes) || !repoPart.test(ref?.forge ?? "") || !repoPart.test(ref?.project ?? ""))
+    throw new Error(`entire trail show ${facts.argv[3]} printed no project and changes`);
+  const open = changes.filter(
+    (c) =>
+      `${ref.forge}/${ref.project}/${c?.repository}` === repo &&
+      c?.branch !== branch &&
+      c?.status !== "merged" &&
+      c?.status !== "closed",
+  );
+  if (!open.length) return undefined;
+  const names = open.map((c) => `${c.repository}/${c.number} on ${c.branch}`).join(", ");
+  return `trail ${facts.argv[3]} already has ${names} open in this repo: linking ${branch} opens another change, and Entire never unlinks the old one. Push the job's work to that change's branch instead (merge the trunk in, or a restack's lease push)`;
+}
+
 // The folder whose repo's policy speaks for these facts; a gone checkout's, its handoff's repo.
 export const factsDir = (facts: GuardFacts) =>
   facts.kind === "trail merge"
@@ -7010,7 +7038,9 @@ export async function guardDefault(facts: GuardFacts, read: Read = readOut): Pro
     const policy = await policyOf(read, dir);
     if (!policy.mergeReversible) return waits("the repo's trusted policy does not say merge_reversible = true");
     const seen = await privateTarget(facts, read, dir, policy.entire);
-    return "what" in seen ? { defaults: true, why: seen.what } : waits(seen.why);
+    if (!("what" in seen)) return waits(seen.why);
+    const second = await secondChange(facts, read, dir);
+    return second ? waits(second) : { defaults: true, why: seen.what };
   } catch (error) {
     return waits(`the guard could not read what it acts on (${(error as Error).message})`);
   }
@@ -7059,6 +7089,8 @@ export async function withoutCard(facts: GuardFacts, read: Read = readOut): Prom
       return { run: false, why: `the trusted policy that ${dir} reads does not list "${name}" in shep_may_run` };
     const seen = await privateTarget(facts, read, dir, policy.entire);
     if (!("what" in seen)) return { run: false, why: seen.why };
+    const second = await secondChange(facts, read, dir);
+    if (second) return { run: false, why: second };
     return {
       run: true,
       why: `Allowed with no guard card: the repo's trusted policy lists "${name}" in shep_may_run, and ${seen.what}. Say in your report what it did.`,

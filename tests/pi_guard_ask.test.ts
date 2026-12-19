@@ -1996,6 +1996,14 @@ const viewed = (repo: string, isPrivate: unknown): Record<string, string> => ({
 const shown = (forge: string, project: string) => ({
   "entire trail show app/7 --json": JSON.stringify({ id: "01TRAIL", project: { reference: { forge, project } } }),
 });
+// entire trail show 87 --json, for a link: a trail in planning prints no changes.
+const linkedTrail = (changes?: Record<string, unknown>[]) => ({
+  "entire trail show 87 --json": JSON.stringify({
+    id: "01TRAIL",
+    project: { reference: { forge: "et", project: "acme" } },
+    changes,
+  }),
+});
 const github = (visibility: string) => ({
   "gh repo view github.com/acme/app --json visibility,id": JSON.stringify({ visibility, id: "R_1" }),
 });
@@ -2037,7 +2045,7 @@ test.each([
   [
     "a trail link of a named branch in a private Entire repo",
     link("--branch", "b", "--base", "main"),
-    world(entireUrl, viewed("/et/acme/app", true)),
+    world(entireUrl, { ...viewed("/et/acme/app", true), ...linkedTrail() }),
     true,
   ],
   // Waits: public, unknown, unreadable, another repo, or no merge_reversible.
@@ -2775,7 +2783,7 @@ test.each([
 });
 
 test("a trail link defaults only with the entire the guard reads with, and its reading names the repo's ID and URL", async () => {
-  const read = world(entireUrl, viewed("/et/acme/app", true));
+  const read = world(entireUrl, { ...viewed("/et/acme/app", true), ...linkedTrail() });
   vi.stubEnv("ENTIRE_BIN", undefined);
   expect(await guardDefault(link("--branch", "b"), read)).toStrictEqual({
     defaults: true,
@@ -2786,6 +2794,45 @@ test("a trail link defaults only with the entire the guard reads with, and its r
   expect(await guardDefault(retry, read)).toMatchObject({ defaults: false });
   vi.stubEnv("ENTIRE_BIN", "/opt/entire");
   expect(await guardDefault(link("--branch", "b"), read)).toMatchObject({ defaults: false });
+});
+
+// bercail-m02e: lesentiel trail 127 kept changes 106 and 109 open after Shep linked a new branch for
+// each rebase, since Entire never unlinks a change. Such a link goes to a card that never defaults.
+test("a trail link that opens a second change of this repo on its trail waits for the person", async () => {
+  vi.stubEnv("ENTIRE_BIN", undefined);
+  const policy = {
+    "bercail policy show --json /r": JSON.stringify({
+      policy: { merge_reversible: true, shep_may_run: ["trail link"] },
+      entire: false,
+    }),
+  };
+  const read = (changes?: Record<string, unknown>[]) =>
+    world(entireUrl, { ...policy, ...viewed("/et/acme/app", true), ...linkedTrail(changes) });
+  const open = { repository: "app", number: 106, branch: "better-auth", status: "open" };
+  const why =
+    "trail 87 already has app/106 on better-auth open in this repo: linking better-auth-2 opens another change, and Entire never unlinks the old one. Push the job's work to that change's branch instead (merge the trunk in, or a restack's lease push)";
+  const relink = link("--branch", "better-auth-2");
+  expect(await guardDefault(relink, read([open]))).toStrictEqual({ defaults: false, why });
+  expect(await withoutCard(relink, read([open]))).toStrictEqual({ run: false, why });
+  // Its own branch again, a change that merged or closed, or another repo's change: no second change here.
+  for (const changes of [
+    [{ ...open, branch: "better-auth-2" }],
+    [
+      { ...open, status: "merged" },
+      { ...open, status: "closed" },
+    ],
+    [{ ...open, repository: "web" }],
+    undefined,
+  ]) {
+    expect(await guardDefault(relink, read(changes)), JSON.stringify(changes)).toMatchObject({ defaults: true });
+    expect(await withoutCard(relink, read(changes)), JSON.stringify(changes)).toMatchObject({ run: true });
+  }
+  // A trail it cannot read waits.
+  const unread = world(entireUrl, { ...policy, ...viewed("/et/acme/app", true) });
+  expect(await withoutCard(relink, unread)).toMatchObject({
+    run: false,
+    why: expect.stringContaining("could not read"),
+  });
 });
 
 test("where its repo's trusted policy lists it in shep_may_run, Shep's link and merge run with no card while it reads private, and its cleanup always", async () => {
@@ -2974,7 +3021,8 @@ function lesentiel(policyOf: (folder: string) => unknown) {
   };
   writeFileSync(
     join(bin, "entire"),
-    `#!/bin/sh\n[ "$1 $2 $3" = "repo view ${url}" ] && echo '{"repo":"/et/lesentiel/lesentiel","private":true,"repoId":"01M7BX"}'\n`,
+    `#!/bin/sh\n[ "$1 $2 $3" = "repo view ${url}" ] && exec echo '{"repo":"/et/lesentiel/lesentiel","private":true,"repoId":"01M7BX"}'\n` +
+      `[ "$1 $2 $3" = "trail show 109" ] && echo '{"project":{"reference":{"forge":"et","project":"lesentiel"}}}'\n`,
     { mode: 0o755 },
   );
   vi.stubEnv("BERCAIL_BIN", join(bin, "bercail"));

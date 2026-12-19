@@ -198,6 +198,10 @@ main checkout, and pass `--repo <checkout>` to `bercail job`.
   --branch <branch>`. Without `--no-auto-merge`, a repo that switches
   auto-merge on by default would merge the change once its gates pass, with no
   ask; the guard refuses a link without it.
+- A linked branch is its change. When the trunk moves, ask the desk to merge
+  the trunk's tip into that branch, never to rebase it: a new branch opens a
+  second change that Entire never unlinks. A restack made anyway goes out on
+  the same branch (below).
 - Merging finishes it: once `bercail job merge` (below) leaves no change open,
   the trail's phase is `complete`, which is done. Entire opens or closes only
   trails without changes, so never try to close a trail with changes. When its

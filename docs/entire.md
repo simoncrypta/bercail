@@ -98,6 +98,23 @@ Supported so far:
   issue: Shep creates it with `--no-branch`, dispatches it, links the pushed
   branch to it (`entire trail link`, not a second `trail create`), and merging
   completes it. See [trails as jobs](shep.md#trails-as-jobs).
+- **A change after the trunk moves:** a change is its branch, and a trail
+  keeps every change linked to it. Entire 0.14.1 has no command that closes
+  or replaces one: `trail unlink` is refused (409, `Change must belong to a
+  project Trail; reparent it instead`), `trail retarget` moves only the base,
+  and `trail update-branch` merges the base in on the server. The API's
+  `PATCH /repos/{repo_id}/changes/{number}` takes `status: closed` or a new
+  `branch`, but it is an internal endpoint that bercail does not call. So a
+  linked branch is never rebased: the desk merges the trunk's tip into it and
+  pushes, or runs `entire trail update-branch <repo>/<n>`, as a
+  [land card](shep.md#a-trail-repos-land-card) does. A restack made anyway
+  goes out on the same branch, through Shep's [lease push](shep.md#guard-asks)
+  card. Either way the change is expected to follow the branch's new head
+  (not yet seen on entire.com for a lease push). A new branch would open a
+  second change and leave the first open, so Shep's link of one neither runs
+  under [shep_may_run](shep.md#where-the-repo-opts-in) nor defaults on its
+  card. A land card is your pick and only warns that the other change stays
+  open. A stale change already open is yours to close on entire.com.
 
 ## Brain
 
