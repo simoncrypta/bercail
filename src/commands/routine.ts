@@ -1,7 +1,8 @@
-// bercail routine enable and disable (lib/routine.sh's, before the port): a
-// routine's entry in config.toml, put in or taken out in one edit through
-// config set's (editConfigFile). The Bash runner also sends query output to
-// the internal findings command. Both callers pass arguments after --.
+// bercail routine list, enable and disable (lib/routine.sh's, before the port):
+// the routines and their state (src/routineList.ts), and a routine's entry in
+// config.toml, put in or taken out in one edit through config set's
+// (editConfigFile). The Bash runner also sends query output to the internal
+// findings command. Both callers pass arguments after --.
 import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { json } from "../platform/config.ts";
@@ -9,8 +10,9 @@ import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineFindings } from "../routineFindings.ts";
+import { routineList } from "../routineList.ts";
 import { ROUTINE_BUILTINS, routineEntries } from "../routines.ts";
-import { editConfigFile, flags } from "./config.ts";
+import { die, editConfigFile, flags } from "./config.ts";
 import { Failed, usage as usageError } from "./failed.ts";
 
 const usage = usageError(
@@ -114,6 +116,16 @@ const disable = Command.make("disable", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("Take a routine's entry out of config.toml: <name> [--dry-run]"));
 
+// list [--json]: as text, or as data for the Routines panel.
+const list = Command.make("list", { words }, ({ words }) =>
+  Effect.gen(function* () {
+    if (words.length > 1 || (words.length === 1 && words[0] !== "--json")) {
+      return yield* usage;
+    }
+    yield* routineList(words.length === 1).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message)));
+  }),
+).pipe(Command.withDescription("Each routine's schedule, next due, last run and pause: [--json]"));
+
 // Only a validation error goes to stderr: the runner records it as bad output.
 const findings = Command.make("findings", { file: Argument.String("file") }, ({ file }) =>
   Effect.gen(function* () {
@@ -127,6 +139,6 @@ const findings = Command.make("findings", { file: Argument.String("file") }, ({ 
 );
 
 export const routineCommand = Command.make("routine", {}, () => usage).pipe(
-  Command.withDescription("bercail's routines: enable and disable"),
-  Command.withSubcommands([enable, disable, findings]),
+  Command.withDescription("bercail's routines: list, enable and disable"),
+  Command.withSubcommands([list, enable, disable, findings]),
 );

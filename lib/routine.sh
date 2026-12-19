@@ -402,15 +402,15 @@ _routine_flush() {
 # went back strands nothing (RoutineRun.tla's OneRunPerSlot, NextAfterLast).
 _routine_finish() {
   local name="$1" dry="$2" ctx="$3" findings="$4" error="$5" dir state top start next
-  local -a found=(--argjson f '[null]')
-  [[ -z "$findings" ]] || found=(--slurpfile f "$findings")
+  local -a slurp=(--argjson f '[null]')
+  [[ -z "$findings" ]] || slurp=(--slurpfile f "$findings")
   dir="$(routine_dir)/$name"
   state="$(routine_state "$name")" || return 1
   start="$(jq -r .start_s <<<"$ctx")"
   top="$(jq -r --argjson c "$ctx" '[.slot // 0, $c.slot // 0,
     (if .next_due != null and .next_due <= $c.start_s then .next_due else 0 end)] | max' <<<"$state")" || return 1
   next="$(_routine_next_due "$(jq -c .entry <<<"$ctx")" $((top > start ? top : start)))"
-  _routine_result="$(jq -c --argjson c "$ctx" "${found[@]}" --arg err "$error" --argjson top "$top" --argjson next "$next" \
+  _routine_result="$(jq -c --argjson c "$ctx" "${slurp[@]}" --arg err "$error" --argjson top "$top" --argjson next "$next" \
     --argjson keep "$ROUTINE_KEEP_OUTPUTS" '
     . as $s | $f[0] as $f
     | {id: $c.id, due: $c.due, start: $c.start, end: $c.end} as $run
@@ -624,95 +624,6 @@ routine_run() {
     || log "$name: failed 3 times in a row and is paused; bercail routine resume $name"
   _routine_tell_waiting "$name" || return 1
   [[ -z "$error" ]]
-}
-
-# The last run's line, or nothing.
-_routine_last() {
-  local file
-  file="$(routine_dir)/$1/runs.jsonl"
-  [[ -f "$file" ]] && tail -n 1 "$file" || true
-}
-
-# When ENTRY with STATE is next due, as of NOW. One that never ran: an every
-# routine is due now, an at one at its next slot.
-_routine_shown_next() {
-  local next
-  next="$(jq -r '.next_due // empty' <<<"$2")"
-  if [[ -z "$next" ]]; then
-    [[ "$(jq -r .every <<<"$1")" != null ]] && next="$3" || next="$(_routine_next_due "$1" "$3")"
-  fi
-  printf '%s' "$next"
-}
-
-# bercail routine list: each routine's schedule, next due, last outcome, and
-# whether it is paused; a bad entry says what is wrong.
-routine_list() {
-  local entries entry name width now state next last
-  entries="$(routine_entries)"
-  [[ -n "$entries" ]] || { log "No routines. Declare one as [routine.<name>] in $BERCAIL_USER_CONFIG (docs/routines.md)."; return 0; }
-  width="$(jq -s 'map(.name | length) | max' <<<"$entries")"
-  now="$(_routine_now)"
-  while IFS= read -r entry; do
-    name="$(jq -r .name <<<"$entry")"
-    if jq -e '.errors != []' <<<"$entry" >/dev/null; then
-      printf '%-*s  invalid: %s\n' "$width" "$name" "$(jq -r '.errors | join("; ")' <<<"$entry")"
-      continue
-    fi
-    state="$(routine_state "$name")"
-    next="$(_routine_shown_next "$entry" "$state" "$now")"
-    last="$(_routine_last "$name")"
-    [[ -z "$last" ]] && last="never run" || last="$(jq -r 'if .outcome == "skipped" then "skipped (\(.reason))" else .outcome end' <<<"$last")"
-    printf '%-*s  %-12s  next %s  %-17s  %s\n' "$width" "$name" "$(_routine_schedule "$entry")" \
-      "$(_routine_local "$next")" "$last" "$(jq -r 'if .paused then "paused" else "active" end' <<<"$state")"
-  done <<<"$entries"
-}
-
-# bercail routine list --json: the same as data, for the Routines panel
-# (bercail-shep): each routine's entry and state, its last run, whether a run
-# holds its lock, and what its last emitted run found; and the loop. A bad
-# entry has its errors and no state; a state.json it cannot read, state_error.
-# The last 10 emitted runs' findings outlive their lines in runs.jsonl: one
-# whose line is gone has no end, and its counts come from its findings.
-routine_list_json() {
-  local dir now entry name state next last emitted found run running tick
-  dir="$(routine_dir)"
-  now="$(_routine_now)"
-  running=false
-  command -v flock >/dev/null 2>&1 && ! _routine_unheld "$dir/.loop.lock" && running=true
-  tick="$(jq -r '.at // empty' "$dir/tick.json" 2>/dev/null || true)"
-  [[ -z "$tick" ]] || tick="$(_routine_iso "$tick")"
-  while IFS= read -r entry; do
-    name="$(jq -r .name <<<"$entry")"
-    entry="$(jq -c '. + {schedule: null, state_error: null, paused: null, failures: null, running: null,
-      next_due: null, last: null, found: null}' <<<"$entry")"
-    if jq -e '.errors != []' <<<"$entry" >/dev/null; then
-      printf '%s\n' "$entry"
-      continue
-    fi
-    entry="$(jq -c --arg s "$(_routine_schedule "$entry")" '.schedule = $s' <<<"$entry")"
-    if ! state="$(routine_state "$name" 2>/dev/null)"; then
-      jq -c --arg e "cannot read $dir/$name/state.json; fix it, or move it aside to start the routine over" \
-        '.state_error = $e' <<<"$entry"
-      continue
-    fi
-    next="$(_routine_shown_next "$entry" "$state" "$now")"
-    last="$(_routine_last "$name")"
-    found="" emitted=""
-    run="$(jq -r '.outputs[-1] // ""' <<<"$state")"
-    [[ ! -f "$dir/$name/outputs/$run.jsonl" ]] || found="$dir/$name/outputs/$run.jsonl"
-    if [[ -n "$found" && -f "$dir/$name/runs.jsonl" ]]; then
-      emitted="$(jq -c --arg id "$run" 'select(.id == $id)' "$dir/$name/runs.jsonl" | tail -n 1)"
-    fi
-    jq -c --argjson s "$state" --arg next "$(_routine_iso "$next")" --argjson last "${last:-null}" \
-      --arg run "$run" --argjson e "${emitted:-null}" --slurpfile f "${found:-/dev/null}" \
-      --argjson running "$(command -v flock >/dev/null 2>&1 && ! _routine_unheld "$dir/$name/lock" && echo true || echo false)" '
-      def count($s): [$f[] | select(.status == $s)] | length;
-      . + {paused: $s.paused, failures: $s.failures, running: $running, next_due: $next, last: $last,
-           found: (if ($f | length) == 0 then null
-                   else {run: $run, end: $e.end, findings: $f,
-                         counts: ($e.counts // {found: ($f | length), new: count("new"), changed: count("changed")})} end)}' <<<"$entry"
-  done < <(routine_entries) | jq -s --arg at "$(_routine_iso "$now")" --argjson running "$running" --arg tick "$tick" \
-    '{at: $at, loop: {running: $running, last_tick: (if $tick == "" then null else $tick end)}, routines: .}'
 }
 
 # bercail routine ask NAME [TEXT]: the person's request about NAME, TEXT or
@@ -1061,16 +972,13 @@ routine_restart_loop() {
 }
 
 # enable and disable are compiled (src/commands/routine.ts); bin/bercail sends
-# them there, and the usage below still lists them for bercail help.
+# them there, and the usage below still lists them for bercail help. list is
+# compiled too (src/routineList.ts), sent from here.
 cmd_routine() {
   local sub="${1:-}" name="${2:-}"
   local usage="usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start"
   case "$sub" in
-    list)
-      if [[ $# -eq 1 ]]; then routine_list
-      elif [[ $# -eq 2 && "$2" == --json ]]; then routine_list_json
-      else usage "error: $usage"; fi
-      ;;
+    list) run_compiled routine list -- "${@:2}" ;;
     ask) [[ $# -eq 2 || $# -eq 3 ]] || usage "error: $usage"; routine_ask "${@:2}" ;;
     show)
       if [[ $# -eq 2 ]]; then routine_show "$name"

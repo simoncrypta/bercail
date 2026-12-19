@@ -89,12 +89,14 @@ const numbers = Symbol("saved numbers");
 type WithNumbers = { [numbers]?: Map<string, string> };
 export const literalAt = (obj: object, key: string) => (obj as WithNumbers)[numbers]?.get(key);
 
-// jq -c's text of VALUE. One loop over a stack of what is left to write, so a
-// value nested deeper than the call stack holds is written whole, as jq writes it.
-export const compact = (value: unknown, sortKeys = false): string => {
+// jq's text of VALUE: -c's with no indent, else its default of two spaces a
+// level. One loop over a stack of what is left to write, so a value nested
+// deeper than the call stack holds is written whole, as jq writes it.
+const write = (value: unknown, sortKeys: boolean, indent: number): string => {
   const out: Array<string> = [];
-  // Last first: text to write as it is, or a value in a box.
-  const todo: Array<string | { readonly value: unknown }> = [{ value }];
+  // Last first: text to write as it is, or a value in a box at its depth.
+  const todo: Array<string | { readonly value: unknown; readonly depth: number }> = [{ value, depth: 0 }];
+  const line = (depth: number) => (indent ? `\n${" ".repeat(indent * depth)}` : "");
   while (todo.length > 0) {
     const next = todo.pop() ?? "";
     if (typeof next === "string") {
@@ -107,11 +109,15 @@ export const compact = (value: unknown, sortKeys = false): string => {
           ? Object.entries(next.value).sort(([a], [b]) => byBytes(a, b))
           : Object.entries(next.value);
       out.push(array ? "[" : "{");
-      todo.push(array ? "]" : "}");
+      todo.push(`${entries.length > 0 ? line(next.depth) : ""}${array ? "]" : "}"}`);
       for (let i = entries.length - 1; i >= 0; i--) {
         const [key, item] = entries[i] ?? [];
         const literal = typeof item === "number" ? literalAt(next.value, key ?? String(i)) : undefined;
-        todo.push(literal ?? { value: item }, `${i > 0 ? "," : ""}${key === undefined ? "" : `${scalar(key)}:`}`);
+        const name = key === undefined ? "" : `${scalar(key)}:${indent ? " " : ""}`;
+        todo.push(
+          literal ?? { value: item, depth: next.depth + 1 },
+          `${i > 0 ? "," : ""}${line(next.depth + 1)}${name}`,
+        );
       }
     } else {
       out.push(scalar(next.value));
@@ -119,6 +125,11 @@ export const compact = (value: unknown, sortKeys = false): string => {
   }
   return out.join("");
 };
+
+export const compact = (value: unknown, sortKeys = false): string => write(value, sortKeys, 0);
+
+// jq's own output, as with no -c: what a person reads.
+export const pretty = (value: unknown): string => write(value, false, 2);
 
 // A JSON object as jq takes one: neither an array nor null.
 export const isJsonObject = (value: unknown): value is Schema.JsonObject =>
