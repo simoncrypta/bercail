@@ -111,7 +111,7 @@ tests/pi_guard_ask.test.ts	33.102
 tests/pi_guard_desk.test.ts	1.488
 tests/plan.bats	10.807
 tests/policy.test.ts	8.793
-tests/policy_init.bats	82.981
+tests/policy_init.test.ts	8.972
 tests/policy_init_skill.test.ts	0.850
 tests/policy_native.test.ts	10.655
 tests/provider_errors.test.ts	0.096

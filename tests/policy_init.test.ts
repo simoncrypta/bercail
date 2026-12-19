@@ -1,0 +1,846 @@
+// Policy init prepares files in an explicitly named checkout, never trust.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, vi } from "vite-plus/test";
+import { shellChild } from "./shell_child.ts";
+
+vi.setConfig({ testTimeout: 300_000 });
+
+async function fixture() {
+  const { dir, bin, env, source } = shellChild();
+  env.BATS_TEST_TMPDIR = dir;
+  env.GIT_ALLOW_PROTOCOL = "file";
+  for (const tool of ["mise", "wget"]) {
+    writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >>"$BATS_TEST_TMPDIR/blocked"\nexit 127\n`, {
+      mode: 0o777,
+    });
+  }
+  const { direct, predicate, localOut, stdout } = await source(String.raw`{
+    setup() {
+      set -o pipefail
+      export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+      export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/gitconfig" GIT_CONFIG_NOSYSTEM=1
+      local variable
+      for variable in $(compgen -v | grep -E '^(HC|HERDR|BERCAIL|BEADS|BD|HANDOFF)_|^BASH_ENV$'); do unset "$variable"; done
+      git config --global user.name test
+      git config --global user.email test@example.com
+      git config --global init.defaultBranch main
+      CONFIG="$XDG_CONFIG_HOME/bercail/config.toml"
+      TRUST="$XDG_STATE_HOME/bercail/policy-trust.json"
+      mkdir -p "$(dirname "$CONFIG")" "$(dirname "$TRUST")"
+      printf '# owner config\n' >"$CONFIG"
+      printf '{}\n' >"$TRUST"
+      export TOOL_CALLS="$BATS_TEST_TMPDIR/tool-calls"
+      local tool
+      for tool in hc gh gt origin entire pi bd curl op; do
+        printf '#!/bin/sh\nprintf "%%s %%s\\n" "%s" "$*" >>"$TOOL_CALLS"\nexit 91\n' "$tool" >"$BATS_TEST_TMPDIR/bin/$tool"
+        chmod +x "$BATS_TEST_TMPDIR/bin/$tool"
+      done
+      REPO="$BATS_TEST_TMPDIR/repo with spaces"
+      git init -q "$REPO"
+      git -C "$REPO" remote add origin https://example.com/repo.git
+      printf 'baseline\n' >"$REPO/file.txt"
+      git -C "$REPO" add file.txt
+      git -C "$REPO" commit -q -m init
+    }
+    setup
+
+    policy() { "$ROOT/bin/bercail" policy "$@"; }
+    init_guarded() { policy init --repo "$REPO" --profile guarded --backend gh "$@"; }
+    init_entire() { policy init --repo "$REPO" --profile branch-trail --backend entire "$@"; }
+    entire_remote() {
+      git -C "$REPO" remote set-url origin entire://example.com/et/sample-project/sample-repo
+      mkdir -p "$REPO/.entire"
+      printf '{"enabled":true}\n' >"$REPO/.entire/settings.json"
+    }
+
+    # Like Bats run, leave the merged output and status in the case shell,
+    # with errexit and the ERR and DEBUG traps off in the substitution.
+    capture() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
+  }`);
+  async function check(body: string, detail?: string) {
+    const passed = await predicate(body);
+    const message = !passed && detail ? await direct(`printf -v _sc_out %s "${detail}"`) : body;
+    expect(passed, message).toBe(true);
+  }
+  return { direct, check, predicate, localOut, stdout };
+}
+
+it("init previews explicit guarded policy without writing any destination or owner state", async () => {
+  const { direct, check } = await fixture();
+  await direct(`declare before
+    before="$(sha256sum "$CONFIG" "$TRUST" "$REPO/.git/index")"
+    capture policy init --repo "$REPO" --profile guarded --backend gh --verify sample`);
+  await check('[[ "$status" -eq 0 ]]', "explicit preview failed: $output");
+  await check(
+    '[[ "$output" == *"$REPO/.bercail/policy.toml"* && "$output" == *"$REPO/.agents/skills/verify-sample/SKILL.md"* ]]',
+    "preview omits destinations: $output",
+  );
+  await check(
+    `[[ "$output" == *'push = "ask"'* && "$output" != *'commit ='* && "$output" == *'review = "always"'* && "$output" == *'INCOMPLETE'* ]]`,
+    "preview omits safe contents: $output",
+  );
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+  await check('[[ "$(sha256sum "$CONFIG" "$TRUST" "$REPO/.git/index")" == "$before" && ! -e "$TOOL_CALLS" ]]');
+});
+
+it("init refuses bootstrap without explicit repo profile and backend", async () => {
+  const { direct, check } = await fixture();
+  await direct("declare args");
+  for (const args of ["repo", "profile", "backend"]) {
+    await direct(
+      `args=$1
+      case "$args" in
+        repo) capture policy init --profile guarded --backend gh ;;
+        profile) capture policy init --repo "$REPO" --backend gh ;;
+        backend) capture policy init --repo "$REPO" --profile guarded ;;
+      esac`,
+      args,
+    );
+    await check(`[[ "$status" -eq 2 && "$output" == *'requires explicit'* ]]`, "missing $args accepted: $output");
+  }
+  await direct("capture policy init");
+  await check(`[[ "$status" -eq 2 && "$output" == *'requires explicit'* ]]`, "empty init accepted: $output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init refuses unknown options profiles backends and duplicate values", async () => {
+  const { direct, check } = await fixture();
+  await direct("declare option");
+  for (const option of ["--trusted", "--yes", "--verified", "--apply", "--force", "--output"]) {
+    await direct(
+      `option=$1
+      capture init_guarded "$option"`,
+      option,
+    );
+    await check(
+      '[[ "$status" -eq 2 && "$output" == *"unknown option: $option"* ]]',
+      "unsupported shortcut accepted: $output",
+    );
+  }
+  await direct("capture init_guarded --profile branch-pr");
+  await check(`[[ "$status" -eq 2 && "$output" == *'duplicate option: --profile'* ]]`, "duplicate accepted: $output");
+  await direct('capture policy init --repo "$REPO" --profile permissive --backend gh --write');
+  await check(`[[ "$status" -eq 2 && "$output" == *'unknown profile: permissive'* ]]`, "profile accepted: $output");
+  await direct('capture policy init --repo "$REPO" --profile guarded --backend unknown --write');
+  await check(`[[ "$status" -eq 2 && "$output" == *'unsupported backend: unknown'* ]]`, "backend accepted: $output");
+  await direct("capture init_guarded --verify");
+  await check(`[[ "$status" -eq 2 && "$output" == *'requires a value'* ]]`, "missing value accepted: $output");
+  await check('[[ ! -e "$REPO/.bercail" ]]');
+});
+
+it("init write prepares guarded policy but no evidence trust or executable starter", async () => {
+  const { direct, check, localOut } = await fixture();
+  await localOut("child");
+  await direct(`declare before file
+    before="$(sha256sum "$CONFIG" "$TRUST")"
+    capture init_guarded --verify sample --write`);
+  await check('[[ "$status" -eq 0 ]]', "write failed: $output");
+  await direct('file="$REPO/.bercail/policy.toml"');
+  await check(`[[ "$output" == *"sha256: $(sha256sum "$file" | cut -d' ' -f1)"* ]]`, "hash differs: $output");
+  await check(
+    `[[ "$output" == *'Init never creates or changes trust'* && "$output" == *'Existing matching trust and local overrides may already apply'* ]]`,
+    "trust caveat missing: $output",
+  );
+  await check(
+    `[[ "$output" == *'bercail policy trust '* && "$output" == *'other branches/desks are unchanged'* ]]`,
+    "separate adoption/trust missing: $output",
+  );
+  await direct('out="$(policy show --json "$REPO")"');
+  await check(
+    `jq -e '.trusted == false and .policy.push == "ask" and .policy.review == "always" and .policy.agent_may_release == false and .policy.integrate == ""' <<<"$out" >/dev/null`,
+    "unsafe policy: $out",
+  );
+  await check(
+    '[[ "$(find "$REPO/.agents" -type f | wc -l)" -eq 1 && -f "$REPO/.agents/skills/verify-sample/SKILL.md" ]]',
+  );
+  await check('[[ ! -e "$REPO/.bercail/description.md" && ! -e "$REPO/.bercail/verify" ]]');
+  await check('[[ "$(sha256sum "$CONFIG" "$TRUST")" == "$before" && ! -e "$TOOL_CALLS" ]]');
+});
+
+it("branch-pr requires explicit choice and does not activate its looser values without trust", async () => {
+  const { direct, check, localOut, predicate } = await fixture();
+  await localOut("child");
+  await direct('capture policy init --repo "$REPO" --profile branch-pr --backend gh --write');
+  await check('[[ "$status" -eq 0 ]]', "branch-pr failed: $output");
+  expect(await predicate(`grep -q '^commit' "$REPO/.bercail/policy.toml"`)).toBe(false);
+  await check(`grep -qx 'push = "branch"' "$REPO/.bercail/policy.toml"`);
+  await direct('out="$(policy show --json "$REPO")"');
+  await check(
+    `jq -e '.trusted == false and .policy.push == "ask" and .policy.review == "always" and .policy.agent_may_release == false and .policy.integrate == "pr" and .policy.pr_draft == true' <<<"$out" >/dev/null`,
+    "branch-pr self-trusted: $out",
+  );
+  await check('[[ ! -e "$TOOL_CALLS" ]]');
+});
+
+it("existing owner trust permits branch publication but creates no validation or human approval", async () => {
+  const { direct, check, localOut } = await fixture();
+  await localOut("child");
+  await direct(`declare hash before
+    policy init --repo "$REPO" --profile branch-pr --backend gh --verify sample --write >/dev/null
+    hash="$(sha256sum "$REPO/.bercail/policy.toml" | cut -d' ' -f1)"
+    jq -n --arg repo "$REPO" --arg hash "$hash" '{($repo): {sha256: $hash}}' >"$TRUST"
+    before="$(sha256sum "$TRUST" "$CONFIG")"
+    capture policy init --repo "$REPO" --profile branch-pr --backend gh --verify sample --write`);
+  await check(
+    `[[ "$status" -eq 0 && "$output" == *'Existing matching trust and local overrides may already apply'* ]]`,
+    "matching trust caveat missing: $output",
+  );
+  await direct('out="$(policy show --json "$REPO")"');
+  await check(
+    `jq -e '.trusted == true and .policy.push == "branch" and .policy.review == "always" and .policy.agent_may_release == false' <<<"$out" >/dev/null`,
+    "independent gates collapsed: $out",
+  );
+  await check('[[ "$(sha256sum "$TRUST" "$CONFIG")" == "$before" && ! -e "$TOOL_CALLS" ]]');
+  await check('[[ "$(find "$REPO/.bercail" -type f | wc -l)" -eq 1 ]]');
+  await check(`grep -q 'INCOMPLETE' "$REPO/.agents/skills/verify-sample/SKILL.md"`);
+});
+
+it("existing local owner overrides remain effective and unchanged", async () => {
+  const { direct, check, localOut } = await fixture();
+  await localOut("child");
+  await direct(String.raw`declare before
+    printf '[policy."%s"]\npush = "branch"\n' "$REPO" >"$CONFIG"
+    before="$(sha256sum "$TRUST" "$CONFIG")"
+    capture init_guarded --write`);
+  await check(
+    `[[ "$status" -eq 0 && "$output" == *'Existing matching trust and local overrides may already apply'* ]]`,
+    "local override caveat missing: $output",
+  );
+  await direct('out="$(policy show --json "$REPO")"');
+  await check(
+    `jq -e '.trusted == false and .policy.push == "branch" and .sources.push == "local" and .policy.review == "always"' <<<"$out" >/dev/null`,
+    "local override lost: $out",
+  );
+  await check('[[ "$(sha256sum "$TRUST" "$CONFIG")" == "$before" ]]');
+});
+
+it("identical repeated writes preserve inode mtime bytes and matching trust", async () => {
+  const { direct, check, localOut } = await fixture();
+  await localOut("child");
+  await direct(`declare file stamp before hash
+    init_guarded --verify sample --write >/dev/null
+    file="$REPO/.bercail/policy.toml"
+    touch -t 200001010000 "$file" "$REPO/.agents/skills/verify-sample/SKILL.md"
+    stamp="$(stat -c '%i %Y' "$file" "$REPO/.agents/skills/verify-sample/SKILL.md")"
+    hash="$(sha256sum "$file" | cut -d' ' -f1)"
+    jq -n --arg repo "$REPO" --arg hash "$hash" '{($repo): {sha256: $hash}}' >"$TRUST"
+    before="$(sha256sum "$CONFIG" "$TRUST" "$file" "$REPO/.agents/skills/verify-sample/SKILL.md")"
+    capture init_guarded --verify sample --write`);
+  await check(
+    `[[ "$status" -eq 0 && "$output" == *'Identical: no change.'* && "$output" == *'push = "ask"'* && "$output" == *'INCOMPLETE'* ]]`,
+    "repeat omits contents or failed: $output",
+  );
+  await check(`[[ "$(stat -c '%i %Y' "$file" "$REPO/.agents/skills/verify-sample/SKILL.md")" == "$stamp" ]]`);
+  await check(
+    '[[ "$(sha256sum "$CONFIG" "$TRUST" "$file" "$REPO/.agents/skills/verify-sample/SKILL.md")" == "$before" ]]',
+  );
+  await direct('out="$(policy show --json "$REPO")"');
+  await check(`jq -e '.trusted == true' <<<"$out" >/dev/null`, "identical hash lost trust: $out");
+});
+
+it("existing different policy including unknown schema is preserved without merging", async () => {
+  const { direct, check } = await fixture();
+  await direct(`declare text before
+    mkdir -p "$REPO/.bercail"`);
+  for (const text of ['commit = "allow"', "schema = 99", "[future.policy]"]) {
+    await direct(
+      String.raw`text=$1
+      printf '%s\n' "$text" >"$REPO/.bercail/policy.toml"
+      before="$(sha256sum "$REPO/.bercail/policy.toml")"
+      capture init_guarded --verify sample --write`,
+      text,
+    );
+    await check(`[[ "$status" -ne 0 && "$output" == *'conflict:'* ]]`, "conflicting file accepted: $output");
+    await check('[[ "$(sha256sum "$REPO/.bercail/policy.toml")" == "$before" && ! -e "$REPO/.agents" ]]');
+  }
+});
+
+it("all destinations preflight before any directory or policy write", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`mkdir -p "$REPO/.agents/skills/verify-sample"
+    printf 'existing skill\n' >"$REPO/.agents/skills/verify-sample/SKILL.md"
+    capture init_guarded --verify sample --write`);
+  await check(`[[ "$status" -ne 0 && "$output" == *'conflict:'* ]]`, "skill conflict accepted: $output");
+  await check('[[ ! -e "$REPO/.bercail" ]]');
+  await check(`[[ "$(<"$REPO/.agents/skills/verify-sample/SKILL.md")" == 'existing skill' ]]`);
+});
+
+it("init refuses symlink components and dangling target without changing outside files", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`declare outside before
+    outside="$BATS_TEST_TMPDIR/outside"
+    mkdir -p "$outside"
+    printf 'outside\n' >"$outside/policy.toml"
+    before="$(sha256sum "$outside/policy.toml")"
+    ln -s "$outside" "$REPO/.bercail"
+    capture init_guarded --write`);
+  await check(`[[ "$status" -ne 0 && "$output" == *'symlink component'* ]]`, "symlink directory accepted: $output");
+  await check('[[ "$(sha256sum "$outside/policy.toml")" == "$before" ]]');
+  await direct(`rm "$REPO/.bercail"
+    mkdir -p "$REPO/.bercail"
+    ln -s "$outside/missing" "$REPO/.bercail/policy.toml"
+    capture init_guarded --write`);
+  await check(
+    `[[ "$status" -ne 0 && "$output" == *'symlink component'* && ! -e "$outside/missing" ]]`,
+    "dangling symlink accepted: $output",
+  );
+});
+
+it("init refuses symlinked skill ancestors before creating policy", async () => {
+  const { direct, check } = await fixture();
+  await direct(`declare component
+    mkdir -p "$BATS_TEST_TMPDIR/outside"`);
+  for (const component of [".agents", ".agents/skills", ".agents/skills/verify-sample"]) {
+    await direct(
+      `component=$1
+      mkdir -p "$(dirname "$REPO/$component")"
+      ln -s "$BATS_TEST_TMPDIR/outside" "$REPO/$component"
+      capture init_guarded --verify sample --write`,
+      component,
+    );
+    await check(`[[ "$status" -ne 0 && "$output" == *'symlink component'* ]]`, "symlink $component accepted: $output");
+    await check('[[ ! -e "$REPO/.bercail" && ! -e "$BATS_TEST_TMPDIR/outside/SKILL.md" ]]');
+    await direct('rm "$REPO/$component"');
+  }
+});
+
+it("init refuses symlink repo inputs and non-checkouts", async () => {
+  const { direct, check } = await fixture();
+  await direct(`ln -s "$REPO" "$BATS_TEST_TMPDIR/repo-link"
+    capture policy init --repo "$BATS_TEST_TMPDIR/repo-link" --profile guarded --backend gh --write`);
+  await check(`[[ "$status" -ne 0 && "$output" == *'symlink component'* ]]`, "symlink repo accepted: $output");
+  await direct('capture policy init --repo "$BATS_TEST_TMPDIR" --profile guarded --backend gh --write');
+  await check(`[[ "$status" -ne 0 && "$output" == *'not a git checkout'* ]]`, "non-checkout accepted: $output");
+});
+
+it("init refuses hardlinked targets even if identical", async () => {
+  const { direct, check } = await fixture();
+  await direct(`init_guarded --write >/dev/null
+    ln "$REPO/.bercail/policy.toml" "$BATS_TEST_TMPDIR/hardlink"
+    capture init_guarded --write`);
+  await check(`[[ "$status" -ne 0 && "$output" == *'hardlinked target'* ]]`, "hardlink accepted: $output");
+  await check('[[ -f "$BATS_TEST_TMPDIR/hardlink" ]]');
+});
+
+it("init refuses non-regular targets and non-directory components", async () => {
+  const { direct, check } = await fixture();
+  await direct(`mkdir -p "$REPO/.bercail/policy.toml"
+    capture init_guarded --write`);
+  await check(`[[ "$status" -ne 0 && "$output" == *'not a regular file'* ]]`, "directory target accepted: $output");
+  await direct(String.raw`rmdir "$REPO/.bercail/policy.toml" "$REPO/.bercail"
+    printf 'not a directory\n' >"$REPO/.bercail"
+    capture init_guarded --write`);
+  await check(`[[ "$status" -ne 0 && "$output" == *'not a directory'* ]]`, "file component accepted: $output");
+});
+
+it("verification names cannot escape fixed destination or violate portable skill names", async () => {
+  const { direct, check, stdout } = await fixture();
+  await direct("declare name");
+  for (const name of [
+    "../outside",
+    "/outside",
+    "a/b",
+    "Upper",
+    "-x",
+    "x-",
+    "x--y",
+    (await stdout(`printf '%058d' 0`)).output,
+  ]) {
+    await direct(
+      `name=$1
+      capture init_guarded --verify "$name" --write`,
+      name,
+    );
+    await check(
+      `[[ "$status" -eq 2 && "$output" == *'invalid verification name'* ]]`,
+      "name accepted ($name): $output",
+    );
+    await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+  }
+});
+
+it("canonical subdirectory and relative inputs target only the current worktree with main trust identity", async () => {
+  const { direct, check, localOut } = await fixture();
+  await localOut("child");
+  await direct(`declare wt hash before
+    init_guarded --write >/dev/null
+    hash="$(sha256sum "$REPO/.bercail/policy.toml" | cut -d' ' -f1)"
+    jq -n --arg repo "$REPO" --arg hash "$hash" '{($repo): {sha256: $hash}}' >"$TRUST"
+    before="$(sha256sum "$REPO/.bercail/policy.toml" "$TRUST" "$CONFIG")"
+    wt="$BATS_TEST_TMPDIR/worktree - feature"
+    git -C "$REPO" worktree add -q -b feature "$wt"
+    mkdir -p "$wt/subdir"
+    cd "$wt/subdir"
+    capture policy init --repo . --profile branch-pr --backend gh --verify sample --write`);
+  await check(
+    '[[ "$status" -eq 0 && "$output" == *"Target: $wt/.bercail/policy.toml"* && "$output" == *"Main identity (not a write target): $REPO"* ]]',
+    "worktree resolution failed: $output",
+  );
+  await check(
+    '[[ ! -e "$wt/subdir/.bercail" && "$(sha256sum "$REPO/.bercail/policy.toml" "$TRUST" "$CONFIG")" == "$before" ]]',
+  );
+  await direct('out="$(policy show --json "$wt")"');
+  await check(
+    `jq -e --arg repo "$REPO" '.repo == $repo and .trusted == false and .policy.push == "ask"' <<<"$out" >/dev/null`,
+    "changed worktree hash trusted: $out",
+  );
+});
+
+it("init rejects an explicit non-gh override without changing owner configuration", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`declare before
+    printf '[git]\n"%s" = "origin"\n' "$REPO" >"$CONFIG"
+    before="$(sha256sum "$CONFIG" "$TRUST")"
+    capture init_guarded --write`);
+  await check(
+    `[[ "$status" -ne 0 && "$output" == *'configured backend is origin'* ]]`,
+    "override conflict accepted: $output",
+  );
+  await check('[[ ! -e "$REPO/.bercail" && "$(sha256sum "$CONFIG" "$TRUST")" == "$before" && ! -e "$TOOL_CALLS" ]]');
+});
+
+it("offline conflicting backend evidence refuses unless the owner already selected gh", async () => {
+  const { direct, check } = await fixture();
+  await direct("declare url");
+  for (const url of ["https://origin.cursor.com/org/repo", "entire://example.com/et/project/repo"]) {
+    await direct(
+      `url=$1
+      git -C "$REPO" remote set-url origin "$url"
+      capture init_guarded --write`,
+      url,
+    );
+    await check(
+      `[[ "$status" -ne 0 && "$output" == *'offline backend evidence outside gh-only scaffold support'* ]]`,
+      "offline conflict accepted: $output",
+    );
+  }
+  await direct(String.raw`git -C "$REPO" remote set-url origin https://example.com/repo.git
+    printf '{}\n' >"$REPO/.git/.graphite_repo_config"
+    capture init_guarded --write`);
+  await check(
+    `[[ "$status" -ne 0 && "$output" == *'offline backend evidence outside gh-only scaffold support'* ]]`,
+    "Graphite config accepted: $output",
+  );
+  await direct(String.raw`printf '[git]\n"%s" = "gh"\n' "$REPO" >"$CONFIG"
+    capture init_guarded --write`);
+  await check(
+    '[[ "$status" -eq 0 && -f "$REPO/.bercail/policy.toml" && ! -e "$TOOL_CALLS" ]]',
+    "explicit gh override did not win offline: $output",
+  );
+});
+
+it("Entire GitHub mirror preserves the exact gh scaffold bytes without backend probes", async () => {
+  const { direct, check } = await fixture();
+  await direct(`declare profile push expected
+    git -C "$REPO" remote set-url origin entire://example.com/gh/owner/repo`);
+  for (const profile of ["guarded", "branch-pr"]) {
+    await direct(
+      String.raw`profile=$1
+      if [[ "$profile" == guarded ]]; then push=ask; else push=branch; fi
+      expected="$(printf '%s\n' '# Prepared by bercail policy init; review before adopting.' "push = \"$push\""
+        if [[ "$profile" == branch-pr ]]; then printf '%s\n' 'integrate = "pr"' 'pr_draft = true'; fi
+        printf '%s\n' 'agent_may_release = false' 'review = "always"' 'rules = "Use gh. Permission to publish is not validation evidence or human review."')"
+      capture policy init --repo "$REPO" --profile "$profile" --backend gh`,
+      profile,
+    );
+    await check('[[ "$status" -eq 0 && ! -e "$TOOL_CALLS" ]]', "GitHub mirror rejected or probed: $output");
+    // Diff lines preserve the full original gh candidate, not just its parsed values.
+    await check(
+      String.raw`[[ "$output" == *"$(printf '%s\n' "$expected" | awk '{print "+" $0}')"* ]]`,
+      "gh scaffold bytes changed: $output",
+    );
+  }
+});
+
+it("Entire preview is offline immutable and prescribes project Trail rules without a schema expansion", async () => {
+  const { direct, check } = await fixture();
+  await direct(`entire_remote
+    declare before
+    before="$(sha256sum "$CONFIG" "$TRUST" "$REPO/.git/index")"
+    capture init_entire --verify sample`);
+  await check('[[ "$status" -eq 0 ]]', "Entire preview failed: $output");
+  await check(
+    `[[ "$output" == *'backend: entire'* && "$output" == *"$REPO/.bercail/policy.toml"* && "$output" == *"$REPO/.agents/skills/verify-sample/SKILL.md"* ]]`,
+    "Entire targets missing: $output",
+  );
+  await check(
+    `[[ "$output" == *'project-level Trail'* && "$output" == *'multiple branches and repositories'* && "$output" == *'true parent/base'* ]]`,
+    "Trail scope/base missing: $output",
+  );
+  await check(
+    `[[ "$output" == *'only when asked'* && "$output" == *'entire trail update'* && "$output" == *'Stage changes and leave them uncommitted'* ]]`,
+    "deliberate workflow missing: $output",
+  );
+  await check(
+    `[[ "$output" == *'Only the human or Shep explicitly asked to merge'* && "$output" == *'independent gates'* ]]`,
+    "merge gates missing: $output",
+  );
+  await check(
+    `[[ "$output" == *'Trail workflow is rules text'* && "$output" != *'integrate ='* && "$output" != *'pr_draft ='* && "$output" != *'Use gh.'* && "$output" != *'gh stack'* ]]`,
+    "Entire expanded schema or emitted GitHub workflow: $output",
+  );
+  await check(`[[ "$output" == *'INCOMPLETE'* && ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]`);
+  await check('[[ "$(sha256sum "$CONFIG" "$TRUST" "$REPO/.git/index")" == "$before" && ! -e "$TOOL_CALLS" ]]');
+});
+
+it("Entire writes idempotently and leaves trust evidence and human review independent", async () => {
+  const { direct, check, localOut } = await fixture();
+  await direct("entire_remote");
+  await localOut("child");
+  await direct(`declare file skill hash stamp before
+    capture init_entire --verify sample --write`);
+  await check('[[ "$status" -eq 0 ]]', "Entire write failed: $output");
+  await direct(`file="$REPO/.bercail/policy.toml" skill="$REPO/.agents/skills/verify-sample/SKILL.md"
+    hash="$(sha256sum "$file" | cut -d' ' -f1)"`);
+  await check('[[ "$output" == *"sha256: $hash"* ]]', "Entire hash missing: $output");
+  await direct('out="$(policy show --json "$REPO")"');
+  await check(
+    `jq -e '.trusted == false and .policy.push == "ask" and .policy.integrate == "" and .policy.review == "always" and .policy.agent_may_release == false' <<<"$out" >/dev/null`,
+    "Entire self-trusted: $out",
+  );
+  await direct(`jq -n --arg repo "$REPO" --arg hash "$hash" '{($repo): {sha256: $hash}}' >"$TRUST"
+    touch -t 200001010000 "$file" "$skill"
+    stamp="$(stat -c '%i %Y' "$file" "$skill")"
+    before="$(sha256sum "$CONFIG" "$TRUST" "$file" "$skill")"
+    capture init_entire --verify sample --write`);
+  await check(`[[ "$status" -eq 0 && "$output" == *'Identical: no change.'* ]]`, "Entire repeat failed: $output");
+  await check(
+    `[[ "$(stat -c '%i %Y' "$file" "$skill")" == "$stamp" && "$(sha256sum "$CONFIG" "$TRUST" "$file" "$skill")" == "$before" ]]`,
+  );
+  await direct('out="$(policy show --json "$REPO")"');
+  await check(
+    `jq -e '.trusted == true and .policy.push == "branch" and .policy.integrate == "" and .policy.review == "always" and .policy.agent_may_release == false' <<<"$out" >/dev/null`,
+    "Entire gates collapsed: $out",
+  );
+  await direct(String.raw`printf '\n# reviewed change\n' >>"$file"
+    out="$(policy show --json "$REPO")"`);
+  await check(
+    `jq -e '.trusted == false and .policy.push == "ask"' <<<"$out" >/dev/null`,
+    "changed Entire hash trusted: $out",
+  );
+  await check('[[ "$(find "$REPO/.bercail" -type f | wc -l)" -eq 1 && ! -e "$TOOL_CALLS" ]]');
+  await check(`grep -q 'STOP: this starter is not verification evidence' "$skill"`);
+});
+
+it("Entire guarded is supported and backend-specific publishing profiles cannot cross", async () => {
+  const { direct, check } = await fixture();
+  await direct(`entire_remote
+    capture policy init --repo "$REPO" --profile guarded --backend entire`);
+  await check(
+    `[[ "$status" -eq 0 && "$output" == *'push = "ask"'* && "$output" == *'project-level Trail'* ]]`,
+    "Entire guarded failed: $output",
+  );
+  await direct('capture policy init --repo "$REPO" --profile branch-pr --backend entire --write');
+  await check(
+    `[[ "$status" -eq 2 && "$output" == *'branch-pr requires --backend gh'* ]]`,
+    "Entire PR profile accepted: $output",
+  );
+  await direct('capture policy init --repo "$REPO" --profile branch-trail --backend gh --write');
+  await check(
+    `[[ "$status" -eq 2 && "$output" == *'branch-trail requires --backend entire'* ]]`,
+    "gh Trail profile accepted: $output",
+  );
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$TOOL_CALLS" ]]');
+});
+
+it("Entire requires et hosting evidence absent an explicit matching owner override", async () => {
+  const { direct, check } = await fixture();
+  await direct("declare url");
+  for (const url of [
+    "https://github.com/owner/repo.git",
+    "entire://example.com/gh/owner/repo",
+    "https://example.com/repo.git",
+  ]) {
+    await direct(
+      `url=$1
+      git -C "$REPO" remote set-url origin "$url"
+      capture init_entire --write`,
+      url,
+    );
+    await check(
+      `[[ "$status" -ne 0 && "$output" == *'entire scaffold requires'* ]]`,
+      "Entire without et evidence accepted: $output",
+    );
+    await check('[[ ! -e "$REPO/.bercail" ]]');
+  }
+  await direct(`git -C "$REPO" remote remove origin
+    capture init_entire --write`);
+  await check(`[[ "$status" -ne 0 && "$output" == *'entire scaffold requires'* ]]`, "no remote accepted: $output");
+  await direct(String.raw`printf '[git]\n"%s" = "entire"\n' "$REPO" >"$CONFIG"
+    declare before
+    before="$(sha256sum "$CONFIG" "$TRUST")"
+    capture init_entire --write`);
+  await check('[[ "$status" -eq 0 ]]', "explicit Entire override did not win: $output");
+  await check('[[ "$(sha256sum "$CONFIG" "$TRUST")" == "$before" && ! -e "$TOOL_CALLS" ]]');
+});
+
+it("supported backend overrides reject mismatches for both scaffolds", async () => {
+  const { direct, check, predicate } = await fixture();
+  await direct(`declare configured requested before
+    entire_remote`);
+  for (const configured of ["gh", "gt", "origin", "entire"]) {
+    await direct(
+      String.raw`configured=$1
+      printf '[git]\n"%s" = "%s"\n' "$REPO" "$configured" >"$CONFIG"
+      before="$(sha256sum "$CONFIG" "$TRUST")"`,
+      configured,
+    );
+    for (const requested of ["gh", "entire"]) {
+      await direct("requested=$1", requested);
+      if (!(await predicate('[[ "$configured" != "$requested" ]]'))) continue;
+      await direct('capture policy init --repo "$REPO" --profile guarded --backend "$requested" --write');
+      await check(
+        '[[ "$status" -ne 0 && "$output" == *"configured backend is $configured"* ]]',
+        "backend mismatch accepted: $output",
+      );
+      await check('[[ ! -e "$REPO/.bercail" && "$(sha256sum "$CONFIG" "$TRUST")" == "$before" ]]');
+    }
+  }
+  await check('[[ ! -e "$TOOL_CALLS" ]]');
+});
+
+it("unknown malformed or ambiguous git overrides cannot silently fall back for either backend", async () => {
+  const { direct, check } = await fixture();
+  await direct("declare backend value before");
+  for (const backend of ["gh", "entire"]) {
+    await direct(
+      `backend=$1
+      if [[ "$backend" == entire ]]; then entire_remote; fi`,
+      backend,
+    );
+    for (const value of ['"unknown"', "true", '["gh"]', "gh", '"gh', '"entire" trailing', '""', '"""unterminated']) {
+      await direct(
+        String.raw`value=$1
+        printf '[git]\n"%s" = %s\n' "$REPO" "$value" >"$CONFIG"
+        before="$(sha256sum "$CONFIG" "$TRUST")"
+        capture policy init --repo "$REPO" --profile guarded --backend "$backend" --write`,
+        value,
+      );
+      await check(
+        `[[ "$status" -ne 0 && "$output" == *'invalid git backend configuration'* ]]`,
+        "invalid override ($value) silently accepted: $output",
+      );
+      await check('[[ ! -e "$REPO/.bercail" && "$(sha256sum "$CONFIG" "$TRUST")" == "$before" ]]');
+    }
+    await direct(String.raw`printf '[git]\n"%s" "gh"\n' "$REPO" >"$CONFIG"
+      capture policy init --repo "$REPO" --profile guarded --backend "$backend" --write`);
+    await check(
+      `[[ "$status" -ne 0 && "$output" == *'invalid git backend configuration'* ]]`,
+      "malformed git line accepted: $output",
+    );
+    await direct(String.raw`printf '[git\n"%s" = "gh"\n' "$REPO" >"$CONFIG"
+      capture policy init --repo "$REPO" --profile guarded --backend "$backend" --write`);
+    await check(
+      `[[ "$status" -ne 0 && "$output" == *'invalid git backend configuration'* ]]`,
+      "malformed git table accepted: $output",
+    );
+  }
+  await check('[[ ! -e "$TOOL_CALLS" ]]');
+});
+
+it("duplicate matching git overrides refuse even when canonical aliases or equal values are used", async () => {
+  const { direct, check } = await fixture();
+  await direct(`declare backend alias second before
+    entire_remote`);
+  for (const backend of ["gh", "entire"]) {
+    await direct("backend=$1", backend);
+    for (const suffix of ["", "/./"]) {
+      await direct('alias="$REPO$1"', suffix);
+      for (const second of ["gh", "entire"]) {
+        await direct(
+          String.raw`second=$1
+          printf '[git]\n"%s" = "gh"\n"%s" = "%s"\n' "$REPO" "$alias" "$second" >"$CONFIG"
+          before="$(sha256sum "$CONFIG" "$TRUST")"
+          capture policy init --repo "$REPO" --profile guarded --backend "$backend" --write`,
+          second,
+        );
+        await check(
+          `[[ "$status" -ne 0 && "$output" == *'multiple git backend entries match'* ]]`,
+          "ambiguous override silently selected: $output",
+        );
+        await check(
+          '[[ ! -e "$REPO/.bercail" && "$(sha256sum "$CONFIG" "$TRUST")" == "$before" && ! -e "$TOOL_CALLS" ]]',
+        );
+      }
+    }
+  }
+});
+
+it("Entire rendered prompt routes through Trail parent rules and forbids direct-main and desk approvals", async () => {
+  const { direct, check, localOut } = await fixture();
+  await direct("entire_remote");
+  await localOut("child");
+  await direct(`init_entire --write >/dev/null
+    out="$(policy show --json "$REPO")"`);
+  await check(
+    `jq -e '.entire == true and .policy.integrate == "" and .policy.pr_draft == false and
+    (.prompt | contains("project-level Trail") and contains("true parent/base") and
+      contains("Do not publish directly to main or master") and contains("Desks must not approve or merge Trails") and
+      (contains("- Integrate: through a pull request") | not) and (contains("changes go straight to the main branch") | not))' <<<"$out" >/dev/null`,
+    "Entire prompt lost its Trail-only rules: $out",
+  );
+});
+
+it("unrelated unknown overrides do not prevent Entire setup", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`entire_remote
+    printf '[git]\n"%s/other" = "unknown"\n' "$BATS_TEST_TMPDIR" >"$CONFIG"
+    capture init_entire --write`);
+  await check('[[ "$status" -eq 0 && ! -e "$TOOL_CALLS" ]]', "unrelated override blocked Entire: $output");
+});
+
+it("Entire refuses Origin and Graphite evidence but matching override wins", async () => {
+  const { direct, check } = await fixture();
+  await direct(`git -C "$REPO" remote set-url origin https://origin.cursor.com/org/repo
+    capture init_entire --write`);
+  await check(
+    `[[ "$status" -ne 0 && "$output" == *'offline backend evidence'* ]]`,
+    "Entire on Origin accepted: $output",
+  );
+  await direct(String.raw`entire_remote
+    printf '{}\n' >"$REPO/.git/.graphite_repo_config"
+    capture init_entire --write`);
+  await check(
+    `[[ "$status" -ne 0 && "$output" == *'offline backend evidence'* ]]`,
+    "Entire with Graphite accepted: $output",
+  );
+  await direct(String.raw`printf '[git]\n"%s" = "entire"\n' "$REPO" >"$CONFIG"
+    capture init_entire --write`);
+  await check('[[ "$status" -eq 0 && ! -e "$TOOL_CALLS" ]]', "matching Entire override lost precedence: $output");
+});
+
+it("Entire worktree uses canonical main override and main trust hash without writing main", async () => {
+  const { direct, check, localOut } = await fixture();
+  await localOut("child");
+  await direct(String.raw`declare wt before hash
+    printf '[git]\n"%s/./" = "entire"\n' "$REPO" >"$CONFIG"
+    init_entire --write >/dev/null
+    hash="$(sha256sum "$REPO/.bercail/policy.toml" | cut -d' ' -f1)"
+    jq -n --arg repo "$REPO" --arg hash "$hash" '{($repo): {sha256: $hash}}' >"$TRUST"
+    wt="$BATS_TEST_TMPDIR/entire feature"
+    git -C "$REPO" worktree add -q -b entire-feature "$wt"
+    printf '[git]\n"%s/./" = "entire"\n"%s" = "gh"\n' "$REPO" "$wt" >"$CONFIG"
+    before="$(sha256sum "$REPO/.bercail/policy.toml" "$CONFIG" "$TRUST")"
+    mkdir -p "$wt/subdir"
+    cd "$wt/subdir"
+    capture policy init --repo . --profile branch-trail --backend entire --verify sample --write`);
+  await check(
+    '[[ "$status" -eq 0 && "$output" == *"Target: $wt/.bercail/policy.toml"* && "$output" == *"Main identity (not a write target): $REPO"* ]]',
+    "Entire worktree override failed: $output",
+  );
+  await check(
+    '[[ "$(sha256sum "$REPO/.bercail/policy.toml" "$CONFIG" "$TRUST")" == "$before" && ! -e "$wt/subdir/.bercail" && ! -e "$TOOL_CALLS" ]]',
+  );
+  await direct('out="$(policy show --json "$wt")"');
+  await check(
+    `jq -e --arg repo "$REPO" '.repo == $repo and .trusted == true and .policy.push == "branch" and .policy.review == "always"' <<<"$out" >/dev/null`,
+    "main hash not used: $out",
+  );
+  await direct(String.raw`printf '\n# changed candidate\n' >>"$wt/.bercail/policy.toml"
+    out="$(policy show --json "$wt")"`);
+  await check(
+    `jq -e '.trusted == false and .policy.push == "ask"' <<<"$out" >/dev/null`,
+    "changed worktree hash trusted: $out",
+  );
+});
+
+it("Entire policy and skill conflicts preflight without overwriting or partial preparation", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`entire_remote
+    declare before
+    mkdir -p "$REPO/.agents/skills/verify-sample"
+    printf 'reviewed existing skill\n' >"$REPO/.agents/skills/verify-sample/SKILL.md"
+    before="$(sha256sum "$REPO/.agents/skills/verify-sample/SKILL.md")"
+    capture init_entire --verify sample --write`);
+  await check(
+    `[[ "$status" -ne 0 && "$output" == *'conflict:'* && ! -e "$REPO/.bercail" ]]`,
+    "Entire skill conflict wrote policy: $output",
+  );
+  await check('[[ "$(sha256sum "$REPO/.agents/skills/verify-sample/SKILL.md")" == "$before" ]]');
+  await direct(String.raw`mkdir -p "$REPO/.bercail"
+    printf 'future_schema = 99\n' >"$REPO/.bercail/policy.toml"
+    before="$(sha256sum "$REPO/.bercail/policy.toml" "$REPO/.agents/skills/verify-sample/SKILL.md")"
+    capture init_entire --verify sample --write`);
+  await check(
+    `[[ "$status" -ne 0 && "$output" == *'conflict:'* && "$(sha256sum "$REPO/.bercail/policy.toml" "$REPO/.agents/skills/verify-sample/SKILL.md")" == "$before" ]]`,
+    "Entire policy conflict changed files: $output",
+  );
+  await check('[[ ! -e "$TOOL_CALLS" ]]');
+});
+
+it("Entire unsafe paths refuse before any write outside or inside checkout", async () => {
+  const { direct, check } = await fixture();
+  await direct(`entire_remote
+    declare outside="$BATS_TEST_TMPDIR/outside"
+    mkdir -p "$outside"
+    ln -s "$outside" "$REPO/.agents"
+    capture init_entire --verify sample --write`);
+  await check(
+    `[[ "$status" -ne 0 && "$output" == *'symlink component'* && ! -e "$REPO/.bercail" && -z "$(find "$outside" -type f)" ]]`,
+    "Entire unsafe skill path accepted: $output",
+  );
+  await direct(String.raw`rm "$REPO/.agents"
+    printf 'not a directory\n' >"$REPO/.bercail"
+    capture init_entire --write`);
+  await check(
+    `[[ "$status" -ne 0 && "$output" == *'not a directory'* ]]`,
+    "Entire unsafe policy parent accepted: $output",
+  );
+  await direct("capture init_entire --verify ../outside --write");
+  await check(
+    `[[ "$status" -eq 2 && "$output" == *'invalid verification name'* && ! -e "$TOOL_CALLS" ]]`,
+    "Entire traversal accepted or probed: $output",
+  );
+});
+
+it("concurrent static file creation is never overwritten", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`declare real_mkdir
+    real_mkdir="$(command -v mkdir)"
+    export RACE_TARGET="$REPO/.bercail/policy.toml"
+    printf '#!/bin/bash\n%q "$@" || exit\nif [[ "$*" == *"/.bercail" ]]; then printf "concurrent writer\\n" >"$RACE_TARGET"; fi\n' "$real_mkdir" >"$BATS_TEST_TMPDIR/bin/mkdir"
+    chmod +x "$BATS_TEST_TMPDIR/bin/mkdir"
+    capture init_guarded --write`);
+  await check(`[[ "$status" -ne 0 && "$output" == *'conflict:'* ]]`, "concurrent creation accepted: $output");
+  await check(`[[ "$(<"$RACE_TARGET")" == 'concurrent writer' ]]`);
+});
+
+it("ambient git directory selectors cannot redirect explicit repo writes", async () => {
+  const { direct, check } = await fixture();
+  await direct("declare var");
+  for (const variable of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) {
+    await direct(
+      `var=$1
+      capture env "$var=" "$ROOT/bin/bercail" policy init --repo "$REPO" --profile guarded --backend gh --write`,
+      variable,
+    );
+    await check(
+      `[[ "$status" -ne 0 && "$output" == *'--repo must select the checkout'* ]]`,
+      "ambient $var accepted: $output",
+    );
+    await check('[[ ! -e "$REPO/.bercail" ]]');
+  }
+});
+
+it("control characters in a resolved repo path are refused even with dot input", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`declare odd="$BATS_TEST_TMPDIR/repo"$'\n'"hidden"
+    git -C "$REPO" worktree add -q -b odd "$odd"
+    cd "$odd"
+    capture policy init --repo . --profile guarded --backend gh --write`);
+  await check(`[[ "$status" -ne 0 && "$output" == *'control characters'* ]]`, "newline cwd accepted: $output");
+  await check('[[ ! -e "$odd/.bercail" ]]');
+});
+
+it("directory write errors return failure without claiming completion", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`printf '#!/bin/sh\nexit 73\n' >"$BATS_TEST_TMPDIR/bin/mkdir"
+    chmod +x "$BATS_TEST_TMPDIR/bin/mkdir"
+    capture init_guarded --write`);
+  await check(
+    `[[ "$status" -ne 0 && "$output" == *'cannot create parent directory'* ]]`,
+    "mkdir error ignored: $output",
+  );
+  await check('[[ ! -e "$REPO/.bercail" ]]');
+});
