@@ -48,7 +48,8 @@ tests/desk_secret.bats	11.216
 tests/desk_session_pi.bats	0
 tests/desk_session_pi.test.ts	0.231
 tests/desk_upgrade.bats	358.213
-tests/doctor_compiled.bats	417.006
+tests/doctor_compiled.bats	330.066
+tests/doctor_compiled.test.ts	26.544
 tests/doctor_desk_pi.test.ts	0.185
 tests/doctor_entire.test.ts	6.195
 tests/doctor_stale.test.ts	1.959

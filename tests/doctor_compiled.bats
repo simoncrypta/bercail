@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # The compiled doctor (src/commands/doctor.ts) against bash's on the same host:
-# it prints what bash prints, line for line, with bash's exit status, a
-# client's doctor too. Each case is its own HOME, and PATH holds
+# it prints what bash prints, line for line, with bash's exit status.
+# Each case is its own HOME, and PATH holds
 # only the stand-ins and the shell utilities bash needs, never the host's tools.
 
 setup() {
@@ -24,9 +24,6 @@ setup() {
 teardown() {
   [[ -z "$HOLDER" ]] || kill "$HOLDER" 2>/dev/null || true
 }
-
-# The first desk check's line where this PATH has no setsid or timeout.
-NO_SETSID=$'\n  unchecked  an interactive bash\'s pi: starting one off the terminal needs setsid and timeout'
 
 assert_eq() { [[ "$1" == "$2" ]] || fail "$3: expected '$1' got '$2'"; }
 assert_contains() { [[ "$1" == *"$2"* ]] || fail "$3: '$2' not in: $1"; }
@@ -51,11 +48,6 @@ same_as_bash() {
   out="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>&1)" && rc=0 || rc=$?
   assert_eq "$bash_full" "$out" "the compiled doctor prints what bash prints" || return
   assert_eq "$bash_rc" "$rc" "the compiled doctor exits as bash does"
-}
-
-# The Hyprland line $1 on Linux; no other system checks the binding.
-on_linux() {
-  if [[ "$(uname)" == Linux ]]; then printf '%s' "$1"; fi
 }
 
 # A tree install.sh records as the source (install.sh and config/), at $1,
@@ -148,18 +140,6 @@ deployed_profile() (
   printf 'claude=\nfable=\ngpt=\n' >"$BSTACK_PI_DIR/models"
 )
 
-# The pi-emphasis line, its revision from lib/deps.json.
-emphasis_ok() {
-  printf '  ok  pi-emphasis %s (reply pills and icons)' \
-    "$(jq -r '.[] | select(.name == "pi-emphasis") | .known[0:12]' "$ROOT/lib/deps.json")"
-}
-
-# Pi's default app.* keys, as lib/doctor.sh lists them.
-pi_defaults() (
-  source "$ROOT/lib/doctor.sh"
-  printf '%s\n' "$PI_APP_KEYS"
-)
-
 # A host where nothing is missing, its config.toml one with problems. It sets
 # dead and guard, the fallback's and the guard's records, and early and late,
 # the times in them.
@@ -238,391 +218,15 @@ merge_style = "squash"
 EOF
 }
 
-@test "GPT-only doctor needs both models and the matching profile, not the Claude bridge" {
-  local dead guard early late
-  healthy_host
-  printf '[bstack]\ngpt_only = true\n' >>"$HOME/.config/bercail/config.toml"
-  printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"$HOME/.local/share/bercail/pi/models"
-  export FAKE_OPENAI_STATUS='{"status":"ready"}'
-  same_as_bash
-  assert_eq 0 "$rc" "$out"
-  assert_contains "$out" 'ok  bstack (lead=openai/gpt-6.3-astra:high)' "Astra is the lead"
-  export FAKE_OPENAI_STATUS=null
-  same_as_bash
-  assert_eq 1 "$rc" "a Claude login cannot replace the GPT pair"
-}
-
-@test "a healthy host and a config.toml with problems print as bash prints them" {
-  local dead guard early late
-  healthy_host
-  same_as_bash
-  assert_eq 0 "$rc" "nothing missing passes"
-  assert_contains "$out" "unknown  [git] \"~/Work/b\" = svn" "a [git] value that is no backend is named"
-  assert_contains "$out" $'\n  ok  herdr-layout.sh\n' "the helper matches the release"
-  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/why]" "a relative link is ours through realpath"
-  assert_contains "$out" $'\n  warning  skill path exists but is not our symlink ['"$HOME/.pi/agent/skills/how]" \
-    "a folder of Pi's own only warns"
-  assert_contains "$out" $'\n  ok  skill link for pi ['"$HOME/.pi/agent/skills/describe]$(on_linux $'\n  ok  hypr SUPER+ALT+RETURN launches the Herdr app')"$'\n  ok  pi '"$(pi_min)"$'\n  ok  bridge '"$(bridge_pin)"$'\n  ok  Claude auth (claude auth status --json)\n'"$(emphasis_ok)"$'\n  dead  bstack anthropic (anthropic/c) at '"$late"$': no credits (add credits or a subscription)\n  dead  bstack openai (openai/b) at '"$early"$': 402 out of credits (add credits or a subscription)\n  guard  2 warning(s) and 1 refusal(s) in the last 7 days; most often (2): ran\n        (jq . '"$guard"$')\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  ok  bstack (lead=)'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
-    "Pi's links follow every canonical skill, then the Hyprland binding, Pi at bstack's minimum, its bridge, a Claude login, the deployed profile, the dead providers, the guard's week and Claude's empty pick as the lead"
-  [[ "$out" != *synthetic* ]] || fail "nothing claude prints or its environment holds is shown"
-  rm "$dead"
-  # A record jq cannot filter: no counts, so the guard line is ok.
-  printf '{"at":5,"kind":"warning"}\n' >"$guard"
-  assert_contains "$out" 'Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})' \
-    "a conflict with the saved keys prints in jq's rendering"
-  assert_contains "$out" $'Herdr key new-key: not in layout:bercail (bercail: a\n  conflict  Herdr b\r)\n  shadowed  ' \
-    "a line break in a value starts a conflict line; a carriage return stays"
-  assert_contains "$out" "  shadowed  Pi app.models.reorderUp (alt+up): the bercail layout takes alt-up for bercail-desk.space-prev; bind it to another key in $HOME/.pi/agent/keybindings.json" \
-    "a Pi key the shipped layout takes is named after the conflicts"
-  assert_contains "$out" $'\n  hint  Herdr 9007199254740993.1 is downloaded (running 9007199254740992.9); restart' \
-    "a newer download is hinted, by sort -V past a Number's digits"
-  assert_contains "$out" $'restart the Herdr window to apply it\n  hint  Herdr\'s spaces mod changed after 0.1.18; bercail-spaces' \
-    "a copy whose Herdr mod moved on follows the update hint, and the others are silent"
-
-  # All three families pinned: the models file, through a link, as $(...) reads both sides.
-  local config="$HOME/.config/bercail/config.toml" models_file="$BATS_TEST_TMPDIR/models"
-  cp "$config" "$BATS_TEST_TMPDIR/config.toml"
-  { printf '[bstack]\nclaude = "claude-bridge/sample\\n"\nfable = "synthetic/f:high"\ngpt = " synthetic/g"\n'
-    cat "$BATS_TEST_TMPDIR/config.toml"; } >"$config"
-  printf 'claude=claude-bridge/sample\nfable=synthetic/f:high\0\ngpt= synthetic/g\n\n' >"$models_file"
-  ln -sf "$models_file" "$HOME/.local/share/bercail/pi/models"
-  same_as_bash
-  assert_eq 0 "$rc" "models that match the pins pass"
-  assert_contains "$out" $'\n  ok  bstack (lead=claude-bridge/sample)\n' "the lead is Claude's listed pin"
-  printf 'claude=claude-bridge/sample\nfable=synthetic/f:high\ngpt= synthetic/g\r\n' >"$models_file"
-  same_as_bash
-  assert_eq 1 "$rc" "models that differ from the pins fail"
-  assert_contains "$out" $'the last 7 days\n  stale  bstack models (a login or model changed since the last deploy; bercail update)\n  --  bstack gpt: not logged in (/login openai (inside pi))'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
-    "a CR is no line break to drop, the stale line follows the guard's week, and no lead follows a failure"
-  [[ "$out" != *synthetic* ]] || fail "no unlisted pin or models text is shown"
-  cp "$BATS_TEST_TMPDIR/config.toml" "$config"
-
-  # With no pins, the exact same deployed file goes stale when a login disappears.
-  printf 'claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\n' >"$models_file"
-  export FAKE_OPENAI_STATUS='{"status":"ready","token":"synthetic"}'
-  same_as_bash
-  assert_eq 0 "$rc" "the ready provider's automatic pick matches deploy"
-  unset FAKE_OPENAI_STATUS
-  same_as_bash
-  assert_eq 1 "$rc" "losing the only GPT login makes the same file stale"
-  assert_contains "$out" '  stale  bstack models (' "the models report explains the failure"
-
-  # Each ready family's model must be in Pi's catalog, Claude's first; the lead resolves as Bash's.
-  export FAKE_OPENAI_STATUS='{"status":"ready"}'
-  local lead
-  for lead in gpt grok 'custom/model#a#b'; do
-    { printf '[bstack]\nlead = "%s"\n' "$lead"; cat "$BATS_TEST_TMPDIR/config.toml"; } >"$config"
-    same_as_bash
-    assert_eq 0 "$rc" "the lead $lead passes"
-  done
-  assert_contains "$out" '  ok  bstack (lead=custom/model:a#b)' "a Pi model id as the lead changes its first # only"
-  { printf '[bstack]\nclaude = "claude-bridge/gone#high"\ngpt = "openai/gone:max"\nlead = "gpt"\n'
-    cat "$BATS_TEST_TMPDIR/config.toml"; } >"$config"
-  printf 'claude=claude-bridge/gone#high\nfable=\ngpt=openai/gone:max\n' >"$models_file"
-  same_as_bash
-  assert_eq 1 "$rc" "unlisted models fail even when the deployment is current"
-  assert_contains "$out" $'\n  unknown  bstack claude model claude-bridge/gone#high is not in pi --list-models\n  unknown  bstack gpt model openai/gone:max is not in pi --list-models'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
-    "each unknown model is named in family order, and no lead follows"
-  unset FAKE_OPENAI_STATUS
-  cp "$BATS_TEST_TMPDIR/config.toml" "$config"
-  printf 'claude=\nfable=\ngpt=\n' >"$models_file"
-  FAKE_STATUS_METHOD=api_key same_as_bash
-  assert_eq 1 "$rc" "no ready login fails even with a current deployment"
-
-  # A folder, a dangling link and a gone file are not deployed; a link to a file is.
-  local share="$HOME/.local/share/bercail/pi"
-  rm "$share/models" "$share/extensions/guard.ts" "$share/agents/bstack-headless.md" "$share/instructions.md"
-  mkdir "$share/models"
-  ln -s "$BATS_TEST_TMPDIR/gone" "$share/extensions/guard.ts"
-  ln -s "$BATS_TEST_TMPDIR/layout.json" "$share/instructions.md"
-  same_as_bash
-  assert_eq 1 "$rc" "a profile file that is not deployed fails"
-  assert_contains "$out" $'claude auth status --json)\n  missing  bstack '"$share/agents/bstack-headless.md (bercail update)"$'\n  missing  bstack '"$share/extensions/guard.ts (bercail update)"$'\n  missing  bstack '"$share/models (bercail update)"$'\n'"$(emphasis_ok)"$'\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack gpt: not logged in (/login openai (inside pi))'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
-    "each file that is not deployed is named in order, and pi-emphasis still reported"
-  rm -r "$share"
-  deployed_profile
-
-  # A working bridge and an API-key login are not a Claude subscription.
-  export FAKE_STATUS_METHOD=api_key
-  # A byte pathname and its UTF-8 replacement-character alias name different trees.
-  export LC_ALL=C
-  local src="$BATS_TEST_TMPDIR/src"$'\377'
-  source_tree "$BATS_TEST_TMPDIR/src"$'\357\277\275' 'helper\n'
-  printf '%s\n' "$src" >"$HOME/.local/share/bercail/source-path"
-  if mkdir "$src" 2>/dev/null; then
-    source_tree "$src" 'stale\n'
-    mkdir -p "$src/bercail/mods/bercail-desk"
-    printf 'stale\n' >"$src/bercail/mods/bercail-desk/mod.json"
-    shipped_keys "$src/bercail/keys.json" '{"from-src":1}'
-    mkdir -p "$src/skills/why"
-    printf 'stale\n' >"$src/skills/why/SKILL.md"
-    # A byte name and its U+FFFD alias are different targets; a dangling link fails.
-    mkdir "$BATS_TEST_TMPDIR/u"$'\377' "$BATS_TEST_TMPDIR/u"$'\357\277\275'
-    mv "$HOME/.agents/skills/unslop" "$BATS_TEST_TMPDIR/u"$'\377/unslop'
-    ln -s "$BATS_TEST_TMPDIR/u"$'\377/unslop' "$HOME/.agents/skills/unslop"
-    mkdir "$BATS_TEST_TMPDIR/u"$'\357\277\275/unslop'
-    ln -sfn "$BATS_TEST_TMPDIR/u"$'\357\277\275/unslop' "$HOME/.pi/agent/skills/unslop"
-    ln -sfn "$BATS_TEST_TMPDIR/gone" "$HOME/.pi/agent/skills/bstack"
-    same_as_bash
-    assert_eq 1 "$rc" "stale helper fails"
-    assert_contains "$out" "  hint  Herdr 9007199254740993.1" "the update hint stays beside a failure"
-    assert_contains "$out" "  hint  Herdr's spaces mod changed" "the mod copy hint stays beside a failure"
-    assert_contains "$out" "  stale  herdr-layout.sh (run ./install.sh from $src)" "the name's bytes are printed unchanged"
-    assert_contains "$out" $'\n  stale  skill why (run ./install.sh from '"$src)"$'\n  ok  skill unslop' \
-      "a stale skill names the source's bytes, in order"
-    assert_contains "$out" "  warning  skill path exists but is not our symlink [$HOME/.pi/agent/skills/unslop]" \
-      "realpath's bytes are compared, not their text"
-    assert_contains "$out" "  missing  skill link for pi [$HOME/.pi/agent/skills/bstack]" "a dangling link fails"
-    assert_contains "$out" "conflict  Herdr key from-src: not in layout:bercail (bercail: 1)" "the source's keys.json comes first"
-    [[ "$out" != *"new-key"* ]] || fail "the saved keys.json is not read when the source has one"
-  else
-    [[ "$(uname)" != Linux ]] || fail "Linux refused a directory named in bytes" || return
-    same_as_bash
-    assert_eq 1 "$rc" "with neither login ready, bstack fails"
-  fi
-  assert_contains "$out" $'  ok  bridge '"$(bridge_pin)"$'\n  --  Claude auth: no subscription login' \
-    "a listed bridge does not certify a plan login"
-}
-
-@test "on Linux, bin/bercail doctor is the compiled doctor, in bin/bercail's own process, with its whole output and status" {
-  [[ "$(uname)" == Linux ]] || skip "bin/bercail runs Bash's doctor off Linux"
-  local cmd pid rc out want want_rc
-  for cmd in herdr-app hc git bd fzf; do tool "$cmd"; done
-  # pi names the process that asks its version: the doctor's.
-  printf '#!/bin/sh\necho "$PPID $(basename "$(readlink /proc/$PPID/exe)")" >>"$HOME/asked"\n' >"$BIN/pi"
-  chmod +x "$BIN/pi"
-  PATH="$BIN:$UTIL" SHELL=/bin/bash "$ROOT/bin/bercail" doctor >"$BATS_TEST_TMPDIR/out" 2>/dev/null &
-  pid=$!
-  wait "$pid" && rc=0 || rc=$?
-  out="$(<"$BATS_TEST_TMPDIR/out")"
-  mv "$HOME/asked" "$BATS_TEST_TMPDIR/asked"
-  want="$(BERCAIL_ROOT="$ROOT" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>/dev/null)" && want_rc=0 || want_rc=$?
-  assert_eq "$want" "$out" "bin/bercail doctor prints what the compiled doctor prints"
-  assert_eq "$want_rc" "$rc" "bin/bercail doctor exits as the compiled doctor does"
-  assert_eq "$pid node" "$(sort -u "$BATS_TEST_TMPDIR/asked")" "node asked, as bin/bercail's own process: no bash waits behind it"
-}
-
-@test "missing and old tools, no shell block, and a statechart with no tla-ts print as bash prints them" {
-  local cmd
-  for cmd in herdr git bd fzf; do tool "$cmd"; done
-  tool wt "wt 0.79.9"
-  tool tuicr "tuicr 0.28.0"
-  printf '[bstack]\nstatechart = "true\\n"\n[layout]\nreview = "hunk"\nreview = "tuicr\\n"\n' >"$HOME/.config/bercail/config.toml"
-  export HERDR_APP_CONFIG_DIR=
-  update_notes "$HOME/.config/herdr-app" '\0357\0273\0277## [9]\n## [0.3]\n## [0.2]\r\n' \
-    '{"last_run":"\n0.1.1\u00000\n\n0.1.9\n"} {"last_run":null} {"last_run":"0.0.1x"} {'
-  local mods="$HOME/.config/herdr-app/mods"
-  mkdir -p "$mods/bercail-spaces" "$mods/bercail-agents" "$mods/bercail-pane"
-  printf '%s\n' '{"cloned_from":"x"}' '{"cloned_from":{"name":"\ufeffup\tx\\","version":"0.1.18","main_js":"a"}}' '{' \
-    >"$mods/bercail-spaces/mod.json"
-  printf '%s' '{"cloned_from":{"name":"agents","version":"","main_js":"a"}}' >"$mods/bercail-agents/mod.json"
-  printf '%s' '{"cloned_from":{"name":"pane","version":"1","main_js":"a"}}' >"$mods/bercail-pane/mod.json"
-  installed_mods "$HOME/.config/herdr-app" \
-    '{"\ufeffup\\tx\\\\":{"main.js":"b"},"agents":{"main.js":"b"},"pane":{"main.js":"a\u0000\n"}} {"pane":1} {'
-  # bindings.lua, unreadable, is the bindings file all the same.
-  mkdir -p "$HOME/.config/hypr"
-  : >"$HOME/.config/hypr/bindings.lua"
-  chmod 0 "$HOME/.config/hypr/bindings.lua"
-  printf 'herdr-app\n' >"$HOME/.config/hypr/bindings.conf"
-  same_as_bash
-  assert_eq 1 "$rc" "missing tools fail"
-  assert_contains "$out" "$(on_linux $'\n  optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)')"$'\n  missing  pi (bercail bstack setup)'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
-    "an unreadable bindings.lua hides bindings.conf, the suggestion keeps the failure, and no pi is missing for bstack too"
-  assert_eq 1 "$(grep -c "  hint  Herdr's" <<<"$out")" \
-    "agents has an empty field; pane's fingerprint matches once NULs and line breaks go"
-  assert_contains "$out" $'  hint  Herdr\'s \357\273\277up\\tx\\\\ mod changed after 0.1.18; bercail-spaces' \
-    "the first line jq completes names the mod as @tsv escapes it, its BOM kept"
-  assert_contains "$out" "  hint  Herdr 0.3 is downloaded (running 0.0.1x)" \
-    "with no herdr-app, the oldest line of each last_run before bad JSON, NULs dropped, is running"
-  assert_contains "$out" "wrong  herdr is the Herdr terminal" "the herdr terminal is named"
-  assert_contains "$out" "outdated  tuicr" "the last [layout] review wins, and an old tuicr is named"
-  assert_contains "$out" "missing  statechart's tla-ts" "the statechart's tla-ts is named"
-  assert_contains "$out" "missing  herdr-layout.sh" "no helper is named"
-  assert_contains "$out" "missing  Herdr keys layout:bercail in $HOME/.config/herdr-app/keys.json" "no keys.json is named"
-}
-
-@test "a client install prints its header and dependencies as bash prints them" {
-  tool herdr-app
-  tool pi
-  printf 'client\n' >"$HOME/.local/share/bercail/install-mode"
-  mkdir -p "$BATS_TEST_TMPDIR/x"
-  export HERDR_APP_CONFIG_DIR="$BATS_TEST_TMPDIR//x/../herdr/"
-  mkdir -p "$BATS_TEST_TMPDIR/herdr"
-  printf '%s [] %s { not json' '{"layout:bercail":{"ctrl-p":"act\nion","ctrl-x":"x","alt-enter":"y"},"terminal":{"ctrl-x":"terminal"}}' \
-    '{"layout:bercail":{"ctrl-s":"z"}}' >"$BATS_TEST_TMPDIR/herdr/keys.json"
-  export PI_CODING_AGENT_DIR="$BATS_TEST_TMPDIR/pi"
-  mkdir -p "$PI_CODING_AGENT_DIR"
-  printf '%s\n' '{"app.custom":["alt+return",1],"app.model.select":"ctrl+p","tui.select":"ctrl+p"}' \
-    >"$PI_CODING_AGENT_DIR/keybindings.json"
-  update_notes "$BATS_TEST_TMPDIR/herdr" '## [9.9]\n' '{"last_run":"0.1"}'
-  cp -R "$ROOT/bercail/mods" "$BATS_TEST_TMPDIR/herdr/"
-  installed_mods "$BATS_TEST_TMPDIR/herdr" '{"spaces":{"main.js":"new"}}'
-  same_client_as_bash
-  assert_eq 1 "$rc" "a client with no hc fails"
-  [[ "$out" != *"  hint  "* ]] || fail "a client has no update or mod copy hint"
-  assert_contains "$out" "missing  Herdr keys layout:bercail in $HERDR_APP_CONFIG_DIR/keys.json" "keys.json that is no JSON is named"
-  assert_contains "$out" "shadowed  Pi app.custom (alt+enter): the bercail layout takes alt-enter for y; bind it to another key in $PI_CODING_AGENT_DIR/keybindings.json" \
-    "a custom key in Pi's keybindings.json is named, from the JSON before the bad one"
-  assert_contains "$out" "(ctrl+s): the bercail layout takes ctrl-s for z" "a JSON value jq cannot index ends only its own lines"
-  assert_contains "$out" $'Pi app.model.select (ctrl+p): the bercail layout takes ctrl-p for act\n  shadowed  ion; bind' \
-    "a line break in an action starts a shadowed line"
-  [[ "$out" != *"(ctrl+x)"* ]] || fail "a key the terminal hands to the program reaches Pi"
-  assert_contains "$out" "client install" "the client header"
-  assert_contains "$out" "missing  hc" "hc is named"
-
-  # Once the app and backend are healthy, changing only the remote version must fail.
-  local version
-  version="$(jq -r .version "$ROOT/manifest.json")"
-  mkdir -p "$HERDR_APP_CONFIG_DIR/layouts"
-  : >"$HERDR_APP_CONFIG_DIR/layouts/bercail.json"
-  cp "$ROOT/bercail/keys.json" "$HERDR_APP_CONFIG_DIR/keys.json"
-  printf '[herdr]\nbackend = "box"\n' >"$HOME/.config/bercail/config.toml"
-  printf '%040d\n' 1 >"$HOME/.local/share/bercail/build-id"
-  tool hc $'Welcome to box\nbercail v9 is not a version line\n'"bercail v$version"
-  same_client_as_bash
-  assert_eq 0 "$rc" "the configured backend matches"
-  tool hc "$(printf 'bercail v0.1.0\nBuild: %040d' 2)"
-  same_client_as_bash
-  assert_eq 1 "$rc" "a different backend version alone fails"
-  assert_contains "$out" '(run bercail update on box)' "the older side is named"
-}
-
-# A client's whole doctor, Bash's and the compiled one's: stdout and status.
-same_client_as_bash() {
-  local bash_out bash_rc
-  bash_out="$(PATH="$BIN:$UTIL" bash_doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
-  out="$(PATH="$BIN:$UTIL" node "$ROOT/src/main.ts" doctor 2>/dev/null)" && rc=0 || rc=$?
-  assert_eq "$bash_out" "$out" "the compiled doctor prints what bash prints" || return
-  assert_eq "$bash_rc" "$rc" "the compiled doctor exits as bash does"
-}
-
-# [bstack] statechart on, with tla-ts installed and Lean's sysroot at $1.
-statechart_with_lean() {
-  local share="$HOME/.local/share/bercail"
-  for cmd in herdr-app hc git bd fzf pi tuicr; do tool "$cmd"; done
-  tool wt "wt v0.83.0"
-  printf '[bstack]\nstatechart = true\n' >"$HOME/.config/bercail/config.toml"
-  : >"$BATS_TEST_TMPDIR/cli.js"
-  printf 'TLA_TS=%s\nLEAN_SYSROOT=%s\n' "$BATS_TEST_TMPDIR/cli.js" "$1" >"$share/statechart.env"
-}
-
-@test "a statechart with tla-ts but no Lean, and a stale helper, print as bash prints them" {
-  statechart_with_lean "$BATS_TEST_TMPDIR/no-lean"
-  local min old
-  min="$(pi_min)" old="pi 0$min (beta)"
-  tool pi "$old"
-  claude_login 1
-  export LC_ALL=C
-  cd "$BATS_TEST_TMPDIR"
-  local src=$'\357\273\277clone'
-  source_tree clone '\0376\n'
-  source_tree "$src" '\0377\n'
-  printf '%s\n\n' "$src" >"$HOME/.local/share/bercail/source-path"
-  installed_helper '\0376\n'
-  # .. after a link is the link target's parent, as the kernel takes it.
-  mkdir -p real/inner real/herdr/layouts
-  : >real/herdr/layouts/bercail.json
-  cp "$ROOT/bercail/keys.json" real/herdr/
-  ln -s real/inner link
-  export HERDR_APP_CONFIG_DIR=link/../herdr
-  tool herdr-app "herdr-app 0.1.2"
-  cp -R "$ROOT/bercail/mods" real/herdr/
-  installed_mods real/herdr '{"pane":{"main.js":"new"}}'
-  update_notes real/herdr '\0357\0273\0277## [99]\nx\0342\0200\0250## [98]\r## [97]\n ## [96]\n## [v95]\n## [0.2]\n' '{"last_run":"0.1"}'
-  same_as_bash
-  assert_contains "$out" "  hint  Herdr 0.2 is downloaded (running 0.1)" \
-    "a heading starts a line a LF begins, not a BOM, CR or U+2028, read where the kernel resolves .."
-  assert_contains "$out" "  hint  bercail-pane is bercail's copy of Herdr 0.1.18's pane mod and this Herdr is 0.1.2; update Herdr" \
-    "an older Herdr is the one to update, its mods read where the kernel resolves .."
-  assert_contains "$out" $'\n  old  pi '"$old (bstack needs >=$min)"$'\n  missing  bridge '"$(bridge_pin)"$' (bercail bstack setup)\n  --  Claude auth: no subscription login (claude auth login)\n  missing  bstack '"$HOME/.local/share/bercail/pi/instructions.md" \
-    "the minimum with a leading zero is older, as sort -V orders the two, its undeclared bridge, Claude, whose status fails, and the profile still checked"
-  assert_eq 27 "$(grep -Fc "  missing  bstack $HOME/.local/share/bercail/pi/" <<<"$out")" "every profile file is named with none deployed"
-  assert_contains "$out" $'/pi/roles.json (bercail update)\n  ok  guard: no warnings or refusals in the last 7 days\n  --  bstack claude: not logged in (claude auth login)\n  --  bstack gpt: not logged in (/login openai (inside pi))\n  missing  bstack login: none of Claude Code, openai is ready in Pi'"$NO_SETSID"$'\n\nRuntime identity (read-only):\n' \
-    "roles.json is the last profile file, with no pi-emphasis, and no login is ready"
-  assert_contains "$out" "missing  statechart's Lean 4" "the missing Lean is named"
-  assert_contains "$out" "stale  herdr-layout.sh (run ./install.sh from $src)" "the BOM belongs to the path; the helper bytes differ"
-  assert_contains "$out" "ok  Herdr keys layout:bercail" "jq reads keys.json where the kernel resolves .. after a link"
-}
-
-@test "a statechart with tla-ts and Lean prints as bash prints it" {
-  local lean="$BATS_TEST_TMPDIR/lean"
-  mkdir -p "$lean/bin"
-  printf '#!/bin/sh\n' >"$lean/bin/lean"
-  printf '#!/bin/sh\n' >"$lean/bin/lake"
-  chmod +x "$lean/bin/lean" "$lean/bin/lake"
-  statechart_with_lean "$lean"
-  mkdir -p "$HOME/.config/herdr-app"
-  # The layout takes each of Pi's default keys, written Herdr's way.
-  pi_defaults | jq '{"layout:bercail": ([.[] | strings, arrays[] | gsub("\\+"; "-") | {(.): "pi"}] | add
-    + {"ctrl-shift-a": "other"}), "layout:other": {"ctrl-shift-a": "bercail-desk.agent"}}' \
-    >"$HOME/.config/herdr-app/keys.json"
-  update_notes "$HOME/.config/herdr-app" '## [0.1.11]\n' '{"last_run":"\ufeff0.1.9"}'
-  bridge_settings
-  same_as_bash
-  assert_contains "$out" "  missing  bridge $(bridge_pin) (bercail bstack setup)" "a declared bridge pi does not list is missing"
-  [[ "$out" != *"hint  Herdr"* ]] || fail "a last_run with a BOM sorts after the download"
-  assert_contains "$out" "missing  Herdr keys layout:bercail" "the agent action in a different layout does not satisfy the binding"
-  assert_eq "$(pi_defaults | jq '[.[] | strings, arrays[]] | length')" "$(grep -c '^  shadowed  Pi app\.' <<<"$out")" \
-    "each of Pi's default keys is named, after a failed agent binding"
-  assert_contains "$out" "ok  statechart (tla-ts $BATS_TEST_TMPDIR/cli.js; Lean $lean)" "tla-ts and Lean are named"
-}
-
-@test "a statechart.env whose last LEAN_SYSROOT is empty prints as bash prints it" {
-  local lean="$BATS_TEST_TMPDIR/lean"
-  mkdir -p "$lean/bin"
-  printf '#!/bin/sh\n' >"$lean/bin/lean"
-  printf '#!/bin/sh\n' >"$lean/bin/lake"
-  chmod +x "$lean/bin/lean" "$lean/bin/lake"
-  statechart_with_lean "$lean"
-  printf 'LEAN_SYSROOT=\n' >>"$HOME/.local/share/bercail/statechart.env"
-  mkdir -p "$HOME/.config/herdr-app"
-  printf '{}\n{"layout:bercail":{"ctrl-shift-a":"bercail-desk.agent"},"terminal":{"alt-up":1}}' \
-    >"$HOME/.config/herdr-app/keys.json"
-  mkdir -p "$HOME/.local/share/bercail/herdr-app"
-  printf '{"layout:bercail":{"ctrl-shift-a":"bercail-desk.agent","alt-up":"up"}} []' \
-    >"$HOME/.local/share/bercail/herdr-app/keys.json"
-  update_notes "$HOME/.config/herdr-app" '## [2.1]\n## [2.01]\n' '{"last_run":"2.001"}'
-  same_as_bash
-  assert_contains "$out" "  hint  Herdr 2.1 is downloaded (running 2.001)" "equal numbers order by their spelling, as sort -V does"
-  assert_contains "$out" "ok  Herdr keys layout:bercail" "jq -e takes the last JSON value"
-  assert_contains "$out" $'Herdr key alt-up: not in layout:bercail (bercail: up)\n  conflict  Herdr key alt-up: the terminal' \
-    "each JSON value in keys.json has its conflicts, against the first in bercail's"
-  assert_contains "$out" "ok  statechart" "bash's \$(...) drops the empty line's break, so Lean is found"
-}
-
-# Both whole doctors with HC_BIN=$1 (set, even empty), for the tree Bash runs
-# for: their output, their lines about hc's resume, and their statuses.
+# Both whole doctors with HC_BIN=$1 (set, even empty): their output and statuses.
 both_doctors() {
   bash_out="$(HC_BIN="$1" PATH="$BIN:$UTIL" SHELL=/bin/bash bash_doctor 2>/dev/null)" && bash_rc=0 || bash_rc=$?
   out="$(BERCAIL_ROOT="$ROOT" HC_BIN="$1" PATH="$BIN:$UTIL" SHELL=/bin/bash node "$ROOT/src/main.ts" doctor 2>/dev/null)" && rc=0 || rc=$?
-  bash_warn="$(grep -e predates <<<"$bash_out" || :)" warn="$(grep -e predates <<<"$out" || :)"
-}
-
-@test "an installed hc older than Herdr's own resume warns as bash warns, and changes neither doctor's status" {
-  local cmd bash_out out bash_rc rc bash_warn warn old_bash_rc old_rc spaced="$BATS_TEST_TMPDIR/my hc/hc tool"
-  for cmd in herdr-app git bd fzf pi; do tool "$cmd"; done
-  tool hc "hc 0.1.22"
-  mkdir -p "${spaced%/*}"
-  printf '#!/bin/sh\necho "hc v0.1.21"\nexit 3\n' >"$spaced"
-  chmod +x "$spaced"
-  both_doctors ""
-  assert_eq "  warning  installed hc 0.1.22 predates Herdr's own resume: desks come back after a reboot by themselves only on herdr-core 0.1.23 or newer (else bercail desk restore)" \
-    "$warn" "an empty HC_BIN is unset: PATH's hc"
-  assert_eq "$bash_warn" "$warn" "the compiled doctor warns as bash does"
-  old_bash_rc="$bash_rc" old_rc="$rc"
-  both_doctors "$spaced"
-  assert_contains "$warn" "installed hc 0.1.21 predates" "HC_BIN is one path, spaces and all, read on a non-zero exit"
-  assert_eq "$bash_warn" "$warn" "the compiled doctor reads HC_BIN as bash does"
-  tool hc "hc 0.1.23"
-  both_doctors ""
-  assert_eq "" "$bash_warn$warn" "neither warns at 0.1.23"
-  assert_eq "$old_bash_rc" "$bash_rc" "the warning leaves bash's status alone"
-  assert_eq "$old_rc" "$rc" "the warning leaves the compiled doctor's status alone"
 }
 
 @test "the runtime identity prints as bash prints it, before hc's warning, and changes neither doctor's status" {
   [[ "$(uname)" == Linux ]] || skip "a live startup record needs /proc"
-  local cmd stat runtime bash_out out bash_rc rc bash_warn warn rcs rev=0123456789abcdef0123456789abcdef01234567
+  local cmd stat runtime bash_out out bash_rc rc rcs rev=0123456789abcdef0123456789abcdef01234567
   local state="$XDG_STATE_HOME/bercail"
   for cmd in herdr-app bd fzf pi; do tool "$cmd"; done
   tool hc "hc 0.1.23"

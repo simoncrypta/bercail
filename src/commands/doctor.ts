@@ -35,7 +35,7 @@ class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}
 
 const MARKER = "# >>> bercail";
 
-// lib/common.sh's BERCAIL_SKILL_IDS, in its order. tests/doctor_compiled.bats
+// lib/common.sh's BERCAIL_SKILL_IDS, in its order. tests/doctor_compiled.test.ts
 // fails when the two lists differ.
 const SKILL_IDS = [
   "handoff",
@@ -50,7 +50,7 @@ const SKILL_IDS = [
 ];
 
 // lib/config.sh's HERDR_APP_MOD_FILES, in its order, under the Herdr app's
-// home. tests/doctor_compiled.bats fails when the two lists differ.
+// home. tests/doctor_compiled.test.ts fails when the two lists differ.
 const HERDR_APP_MOD_FILES = [
   "mods/bercail-desk/main.js",
   "mods/bercail-desk/mod.json",
@@ -82,7 +82,7 @@ const KEY_CONFLICTS = `.[0] as $ours | $live[] | try (
     elif $mine[$k] != $v then "key \\($k): yours is \\($mine[$k]) (bercail: \\($v))"
     else empty end) catch empty`;
 
-// lib/doctor.sh's PI_APP_KEYS, in its order. tests/doctor_compiled.bats binds
+// lib/doctor.sh's PI_APP_KEYS, in its order. tests/doctor_compiled.test.ts binds
 // each of its keys in the layout and fails when the two doctors differ.
 const PI_APP_KEYS = `{"app.interrupt":"escape","app.clear":"ctrl+c","app.exit":"ctrl+d","app.suspend":"ctrl+z",
 "app.editor.external":"ctrl+g","app.clipboard.pasteImage":"ctrl+v","app.session.togglePath":"ctrl+p",
