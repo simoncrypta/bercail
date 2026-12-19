@@ -664,38 +664,6 @@ _routine_print_findings() {
      | map(select(. != null)) | if length > 0 then "           " + join(" ") else empty end)'
 }
 
-# bercail routine show NAME [--run ID]: its last runs, or what one run found.
-routine_show() {
-  local name="$1" run="${2:-}" entry state file line output
-  entry="$(routine_entry "$name")"
-  file="$(routine_dir)/$name/runs.jsonl"
-  if [[ -z "$run" ]]; then
-    state="$(routine_state "$name")"
-    log "$name: $(_routine_schedule "$entry"), $(jq -r '(if .paused then "paused" else "active" end)
-      + ", \(.failures) failures in a row" + (if .next_due then "" else ", never run" end)' <<<"$state")"
-    [[ -f "$file" ]] || return 0
-    while IFS= read -r line; do
-      log "  $(jq -r .id <<<"$line")  $(_routine_said "$line")"
-    done < <(tail -n 10 "$file" | jq -c -s 'reverse[]')
-    return 0
-  fi
-  [[ "$run" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]] || die "no run $run; bercail routine show $name lists the last runs"
-  output="$(routine_dir)/$name/outputs/$run.jsonl"
-  line=""
-  [[ ! -f "$file" ]] || line="$(jq -c --arg id "$run" 'select(.id == $id)' "$file" | tail -n 1)"
-  [[ -n "$line" || -f "$output" ]] || die "no run $run in $name's last runs; bercail routine show $name lists them"
-  if [[ -n "$line" ]]; then
-    log "run $run: $(_routine_said "$line")"
-  else
-    log "run $run: emitted (its line is no longer kept)"
-  fi
-  if [[ -f "$output" ]]; then
-    _routine_print_findings <"$output"
-  elif jq -e '.outcome == "emitted"' <<<"${line:-null}" >/dev/null; then
-    log "  (what it found is no longer kept: only the last $ROUTINE_KEEP_OUTPUTS emitted runs' findings are)"
-  fi
-}
-
 routine_pause() {
   routine_entry "$1" >/dev/null
   _routine_with_state "$1" _routine_set_paused "$1" "$2"
@@ -972,19 +940,15 @@ routine_restart_loop() {
 }
 
 # enable and disable are compiled (src/commands/routine.ts); bin/bercail sends
-# them there, and the usage below still lists them for bercail help. list is
-# compiled too (src/routineList.ts), sent from here.
+# them there, and the usage below still lists them for bercail help. list and
+# show are compiled too (src/routineList.ts, src/routineShow.ts), sent from here.
 cmd_routine() {
   local sub="${1:-}" name="${2:-}"
   local usage="usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start"
   case "$sub" in
     list) run_compiled routine list -- "${@:2}" ;;
     ask) [[ $# -eq 2 || $# -eq 3 ]] || usage "error: $usage"; routine_ask "${@:2}" ;;
-    show)
-      if [[ $# -eq 2 ]]; then routine_show "$name"
-      elif [[ $# -eq 4 && "$3" == --run ]]; then routine_show "$name" "$4"
-      else usage "error: $usage"; fi
-      ;;
+    show) run_compiled routine show -- "${@:2}" ;;
     run)
       if [[ $# -eq 2 ]]; then routine_run "$name"
       elif [[ $# -eq 3 && "$3" == --dry-run ]]; then routine_run "$name" 1

@@ -16,7 +16,7 @@ export class RoutineListError extends Schema.TaggedError<RoutineListError>()("Ro
   message: Schema.String,
 }) {}
 
-const failed = (message: string) => new RoutineListError({ message });
+export const failed = (message: string) => new RoutineListError({ message });
 
 const UNIT: Readonly<Record<string, number>> = { m: 60, h: 3600, d: 86_400 };
 // %u, not %a: Monday is 1 and Sunday 7, whatever the locale.
@@ -28,7 +28,7 @@ const hhmm = (s: number) => {
   return `${two(t.getHours())}:${two(t.getMinutes())}`;
 };
 // $( ... ) drops the line breaks that end a value bash read through jq -r.
-const bare = (text: string) => text.replace(/\n+$/, "");
+export const bare = (text: string) => text.replace(/\n+$/, "");
 
 // _routine_next_at: the epoch second after FROM that next reads HH:MM, local time.
 const nextAt = (at: string, from: number) => {
@@ -76,16 +76,16 @@ const localStamp = (s: number) => {
 const iso = (s: number) => new Date(s * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 // jq's "\(v)" and -r: a string as it is, anything else as JSON.
-const shown = (value: unknown) => (typeof value === "string" ? value : compact(value ?? null));
+export const shown = (value: unknown) => (typeof value === "string" ? value : compact(value ?? null));
 
 // printf's %-*s: bash pads to that many bytes.
 const pad = (text: string, width: number) => text + " ".repeat(Math.max(0, width - Buffer.byteLength(text)));
 
-const schedule = (entry: RoutineEntry) =>
+export const schedule = (entry: RoutineEntry) =>
   bare(entry.at !== null && entry.at !== false ? `at ${shown(entry.at)}` : `every ${shown(entry.every)}`);
 
 // The lines of FILE that hold a JSON value each, or an error naming it.
-const values = (file: string, text: string) =>
+export const values = (file: string, text: string) =>
   Effect.forEach(
     text.split("\n").filter((line) => line.trim() !== ""),
     (line) =>
@@ -94,14 +94,16 @@ const values = (file: string, text: string) =>
       ),
   );
 
-export const routineList = (json: boolean) =>
+// TEXT on stdout as it is: a short write must not leave a reader a partial list.
+export const out = (text: string) =>
+  Stdio.Stdio.use((stdio) => Stream.make(text).pipe(Stream.run(stdio.stdout({ endOnDone: false }))));
+
+// The routines folder and what list and show read of it.
+export const routineFiles = () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const paths = yield* Paths;
-    const user = yield* UserConfig;
     const proc = yield* Proc;
-    const stdio = yield* Stdio.Stdio;
-    const out = (text: string) => Stream.make(text).pipe(Stream.run(stdio.stdout({ endOnDone: false })));
     const dir = `${paths.bstackState ?? paths.state}/routines`;
     const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
     const flock = Option.getOrUndefined(yield* (yield* Which).find("flock"));
@@ -191,9 +193,16 @@ export const routineList = (json: boolean) =>
         return value === undefined ? yield* failed(`cannot read the last line of ${file}`) : { file, value };
       });
 
-    const entries = routineEntries(Option.getOrElse(user.records, () => []));
     const unreadable = (name: string) =>
       `cannot read ${dir}/${name}/state.json; fix it, or move it aside to start the routine over`;
+    return { dir, now, text, held, state, shownNext, lastRun, unreadable };
+  });
+
+export const routineList = (json: boolean) =>
+  Effect.gen(function* () {
+    const user = yield* UserConfig;
+    const { dir, now, text, held, state, shownNext, lastRun, unreadable } = yield* routineFiles();
+    const entries = routineEntries(Option.getOrElse(user.records, () => []));
 
     if (!json) {
       if (entries.length === 0) {

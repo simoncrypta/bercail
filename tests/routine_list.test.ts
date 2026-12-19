@@ -2,89 +2,14 @@
 // with a fixed clock and a private state dir; and its next-due time held to the
 // scheduler's own in lib/routine.sh, which still runs in Bash.
 // tests/routine.bats drives the same command through bin/bercail.
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { NodeServices } from "@effect/platform-node";
-import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
-import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime, Stdio } from "effect";
-import { Command } from "effect/cli";
-import { TestClock, TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
+import { spawnSync } from "node:child_process";
+import { expect, vi } from "@effect/vitest";
+import { Effect } from "effect";
 import { pretty, savedJson } from "../src/json.ts";
-import { platformLayer } from "../src/platform/layer.ts";
 import { nextDue } from "../src/routineList.ts";
-import { capturedStdio } from "./parity_harness.ts";
+import { ROOT, USAGE, config, home, posixEffect, posixOnly, put, routine, tools } from "./routine_fixture.ts";
 
-const ROOT = join(import.meta.dirname, "..");
-const posixOnly = it.skipIf(process.platform === "win32");
-const posixEffect = it.effect.skipIf(process.platform === "win32");
-const tools = join(process.env.HOME!, "tools");
-const USAGE =
-  "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start\n";
-
-let dir: string;
-let state: string;
-beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(process.env.HOME!, "routine-list-")));
-  state = join(dir, "state/bercail/routines");
-  mkdirSync(join(dir, ".config/bercail"), { recursive: true });
-  execFileSync("bash", ["-c", 'source tests/tool_path.sh; tool_path "$1" bash jq flock dirname', "bash", tools], {
-    cwd: ROOT,
-  });
-});
-afterEach(() => {
-  rmSync(dir, { recursive: true, force: true });
-  vi.unstubAllEnvs();
-});
-
-const config = (text: string) => writeFileSync(join(dir, ".config/bercail/config.toml"), text);
-const put = (rel: string, text: string) => {
-  mkdirSync(join(state, rel, ".."), { recursive: true });
-  writeFileSync(join(state, rel), text);
-};
-
-// bin/bercail's words after --, compiled; the clock reads NOW.
-const list = (now: string, ...words: Array<string>) =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(Date.parse(now));
-    // This test's earlier lists already wrote to the same TestConsole.
-    const before = (yield* TestConsole.errorLines).length;
-    const captured = capturedStdio();
-    const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["routine", "list", "--", ...words]).pipe(
-        Effect.provideService(Stdio.Stdio, captured.stdio),
-      ),
-    );
-    const error = Exit.isSuccess(exit) ? undefined : Cause.squash(exit.cause);
-    return {
-      stdout: captured.text(),
-      stderr: (yield* TestConsole.errorLines)
-        .slice(before)
-        .map((line) => `${String(line)}\n`)
-        .join(""),
-      status:
-        error === undefined
-          ? 0
-          : typeof error === "object" && error !== null && Runtime.errorExitCode in error
-            ? Number((error as Record<string, unknown>)[Runtime.errorExitCode])
-            : 1,
-    };
-  }).pipe(
-    Effect.provide(
-      platformLayer({ os: "linux", target: "linux-x64" }).pipe(
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, TestConsole.layer)),
-        Layer.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromEnv({
-              env: { PATH: tools, HOME: dir, XDG_STATE_HOME: join(dir, "state"), TMPDIR: dir },
-            }),
-          ),
-        ),
-      ),
-    ),
-  );
+const list = (now: string, ...words: Array<string>) => routine(now, "list", ...words);
 
 // lib/routine.sh's _routine_next_due for each ENTRY FROM line, in zone TZ.
 const bashNextDue = (tz: string, rows: ReadonlyArray<readonly [object, number]>) =>
@@ -97,7 +22,7 @@ const bashNextDue = (tz: string, rows: ReadonlyArray<readonly [object, number]>)
     ],
     {
       input: rows.map(([entry, from]) => `${JSON.stringify(entry)}\t${from}\n`).join(""),
-      env: { PATH: tools, HOME: dir, TZ: tz },
+      env: { PATH: tools, HOME: home.dir, TZ: tz },
       encoding: "utf8",
     },
   );
@@ -176,7 +101,7 @@ posixEffect("text: each routine's schedule, next due, last outcome and pause in 
 posixEffect("text: no routines says where to declare one; a state it cannot read stops it, naming the file", () =>
   Effect.gen(function* () {
     expect((yield* list("2026-12-19T12:00:00Z")).stdout).toBe(
-      `No routines. Declare one as [routine.<name>] in ${dir}/.config/bercail/config.toml (docs/routines.md).\n`,
+      `No routines. Declare one as [routine.<name>] in ${home.dir}/.config/bercail/config.toml (docs/routines.md).\n`,
     );
     config('[routine.a]\ncommand = ["q"]\nevery = "1h"\n\n[routine.b]\ncommand = ["q"]\nevery = "1h"\n');
     put("b/state.json", "[]\n");
@@ -184,7 +109,7 @@ posixEffect("text: no routines says where to declare one; a state it cannot read
     expect(ran.status).toBe(1);
     expect(ran.stdout).toMatch(/^a +every 1h +next 2026-12-19 12:00 +never run +active\n$/);
     expect(ran.stderr).toBe(
-      `error: routine b: cannot read ${state}/b/state.json; fix it, or move it aside to start the routine over\n`,
+      `error: routine b: cannot read ${home.state}/b/state.json; fix it, or move it aside to start the routine over\n`,
     );
   }),
 );
@@ -234,7 +159,7 @@ posixEffect("json: a state.json it cannot read, or a next_due that is no time, i
     const errors = (JSON.parse(ran.stdout) as { routines: Array<{ state_error: string; next_due: null }> }).routines;
     expect(errors.map((r) => [r.state_error, r.next_due])).toEqual(
       ["a", "b"].map((name) => [
-        `cannot read ${state}/${name}/state.json; fix it, or move it aside to start the routine over`,
+        `cannot read ${home.state}/${name}/state.json; fix it, or move it aside to start the routine over`,
         null,
       ]),
     );
@@ -268,7 +193,7 @@ posixEffect(
       expect(yield* list("2026-12-19T12:00:00Z", "--json")).toEqual({
         status: 1,
         stdout: "",
-        stderr: `error: cannot read ${state}/a/state.json: outputs is no list\n`,
+        stderr: `error: cannot read ${home.state}/a/state.json: outputs is no list\n`,
       });
     }),
 );
@@ -280,7 +205,7 @@ posixEffect("json: a last run line or a findings file it cannot read fails the l
     expect(yield* list("2026-12-19T12:00:00Z", "--json")).toEqual({
       status: 1,
       stdout: "",
-      stderr: `error: cannot read the last line of ${state}/a/runs.jsonl\n`,
+      stderr: `error: cannot read the last line of ${home.state}/a/runs.jsonl\n`,
     });
     put("a/runs.jsonl", '{"id":"1"}\n');
     put("a/state.json", '{"outputs":["1"]}\n');
@@ -288,7 +213,7 @@ posixEffect("json: a last run line or a findings file it cannot read fails the l
     expect(yield* list("2026-12-19T12:00:00Z", "--json")).toEqual({
       status: 1,
       stdout: "",
-      stderr: `error: cannot read ${state}/a/outputs/1.jsonl\n`,
+      stderr: `error: cannot read ${home.state}/a/outputs/1.jsonl\n`,
     });
   }),
 );

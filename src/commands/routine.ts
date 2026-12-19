@@ -1,5 +1,5 @@
-// bercail routine list, enable and disable (lib/routine.sh's, before the port):
-// the routines and their state (src/routineList.ts), and a routine's entry in
+// bercail routine list, show, enable and disable (lib/routine.sh's, before the
+// port): the routines and their state (src/routineList.ts, src/routineShow.ts), and a routine's entry in
 // config.toml, put in or taken out in one edit through config set's
 // (editConfigFile). The Bash runner also sends query output to the internal
 // findings command. Both callers pass arguments after --.
@@ -11,6 +11,7 @@ import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineFindings } from "../routineFindings.ts";
 import { routineList } from "../routineList.ts";
+import { routineShow } from "../routineShow.ts";
 import { ROUTINE_BUILTINS, routineEntries } from "../routines.ts";
 import { die, editConfigFile, flags } from "./config.ts";
 import { Failed, usage as usageError } from "./failed.ts";
@@ -126,6 +127,17 @@ const list = Command.make("list", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("Each routine's schedule, next due, last run and pause: [--json]"));
 
+// show NAME [--run ID]: its last runs, or what one run found.
+const show = Command.make("show", { words }, ({ words }) =>
+  Effect.gen(function* () {
+    const [name, flag, run] = words;
+    if (name === undefined || !(words.length === 1 || (words.length === 3 && flag === "--run"))) {
+      return yield* usage;
+    }
+    yield* routineShow(name, run ?? "").pipe(Effect.catchTag("RoutineListError", (error) => die(error.message)));
+  }),
+).pipe(Command.withDescription("A routine's last runs, or what one found: <name> [--run <id>]"));
+
 // Only a validation error goes to stderr: the runner records it as bad output.
 const findings = Command.make("findings", { file: Argument.String("file") }, ({ file }) =>
   Effect.gen(function* () {
@@ -139,6 +151,6 @@ const findings = Command.make("findings", { file: Argument.String("file") }, ({ 
 );
 
 export const routineCommand = Command.make("routine", {}, () => usage).pipe(
-  Command.withDescription("bercail's routines: list, enable and disable"),
-  Command.withSubcommands([list, enable, disable, findings]),
+  Command.withDescription("bercail's routines: list, show, enable and disable"),
+  Command.withSubcommands([list, show, enable, disable, findings]),
 );
