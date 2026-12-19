@@ -3,12 +3,12 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { expect, type TestContext } from "vite-plus/test";
 import { isolate, ROOT } from "./shell.ts";
 
 export function doctorHost(ctx: TestContext) {
-  const { dir, home, env, need, needNode, run } = isolate();
+  const { dir, home, env, need, needNode, run, start } = isolate();
   need(ctx, "jq");
   needNode();
   // Bats made the case's folders with mkdir and its node and systemd-run with a
@@ -45,25 +45,31 @@ export function doctorHost(ctx: TestContext) {
   // bytes before decoding: src<ff> and src<U+FFFD> are different directories.
   function doctor(
     which: "bash" | "node" | "bin",
-    options: { client?: boolean; hc?: string; cwd?: string; merge?: boolean } = {},
+    options: { client?: boolean; hc?: string; cwd?: string; merge?: boolean; shell?: string; tty?: string } = {},
   ) {
     const child: NodeJS.ProcessEnv = { ...env, PATH: `${bin}:${util}` };
     if (!options.client) {
-      child.SHELL = "/bin/bash";
+      child.SHELL = options.shell ?? "/bin/bash";
       if (which === "node") child.BERCAIL_ROOT = ROOT;
     }
     if (options.hc !== undefined) child.HC_BIN = options.hc;
     const command = {
       bash: `set -euo pipefail; source "$ROOT/lib/common.sh"; for n in "\${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done; cmd_doctor`,
-      node: `exec node "$ROOT/src/main.ts" doctor${options.merge ? " 2>&1" : ""}`,
+      node: options.tty
+        ? `exec "$1" -qec '[ -t 0 ] && [ -t 1 ] && echo doctor-on-a-tty; SHELL="$DESK_SHELL" exec node "$BERCAIL_ROOT/src/main.ts" doctor' /dev/null 2>&1`
+        : `exec node "$ROOT/src/main.ts" doctor${options.merge ? " 2>&1" : ""}`,
       bin: `exec "$ROOT/bin/bercail" doctor >"$HOME/../out"`,
     };
-    const result = spawnSync("bash", ["-c", command[which]], {
+    const args = ["-c", command[which]];
+    if (options.tty) args.push("doctor", options.tty);
+    const result = spawnSync("bash", args, {
       cwd: options.cwd ?? ROOT,
       env: child,
       stdio: ["ignore", "pipe", "ignore"],
       encoding: "latin1",
       timeout: 120_000,
+      // Unbounded, as a shell's $(...) is: a long report must reach the comparison.
+      maxBuffer: Infinity,
     });
     if (result.error) throw result.error;
     const stdout = which === "bin" ? readFileSync(join(dir, "out"), "latin1") : result.stdout;
@@ -78,12 +84,12 @@ export function doctorHost(ctx: TestContext) {
     const compiled = doctor("node", { ...options, merge: !options.client });
     expect(compiled.bytes).toBe(bash.bytes);
     expect(compiled.status).toBe(bash.status);
-    return compiled;
+    return { ...compiled, bashOutput: bash.output };
   }
 
   // 0777 under the umask: the mode a shell write and chmod +x give, as in Bats.
   function script(name: string, body: string) {
-    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o777 });
+    writeFileSync(resolve(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o777 });
   }
   function tool(name: string, version = "") {
     script(name, `echo "${version}"`);
@@ -237,6 +243,9 @@ merge_style = "squash"
     dir,
     home,
     env,
+    need,
+    start,
+    state,
     bin,
     util,
     share,

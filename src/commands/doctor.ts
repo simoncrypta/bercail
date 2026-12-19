@@ -206,7 +206,7 @@ const XYZ = /^(\d+)\.(\d+)\.(\d+)$/;
 const DESK_HERDR_RESUME_MIN = "0.1.23";
 
 // lib/todo/*.sh, the backends `bercail todo` has, as _todo_backends lists
-// them. tests/doctor_compiled.bats fails when the two lists differ.
+// them. tests/doctor_compiled_more.test.ts fails when the two lists differ.
 const TODO_BACKENDS = ["basecamp"];
 // _todo_state's merge: [todo] in config.toml is the target "config".
 const TODO_STATE = `{default: .default, targets: (.targets // {}), routes: (.routes // {})}

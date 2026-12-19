@@ -949,7 +949,7 @@ gpt_only = true'
   out="$(FAKE_PI_READY="claude-bridge openai" bstack_status)"
   grep -q 'judge = openai/gpt-6.3-astra:high' <<<"$out" || fail "judge on GPT: $out"
   grep -q 'on a limit: a role on Opus moves to Fable while only Opus is limited' <<<"$out" || fail "status says what a limit does: $out"
-  # A dead provider and the guard's week are reports, not failures; tests/doctor_compiled.bats covers which ones.
+  # A dead provider and the guard's week are reports, not failures; tests/doctor_compiled.test.ts covers which ones.
   local log="$XDG_STATE_HOME/bercail/guard-warnings.jsonl" now
   now="$(date -u +%FT%T.000Z)"
   mkdir -p "$XDG_STATE_HOME/bercail"
