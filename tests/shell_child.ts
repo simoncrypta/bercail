@@ -1,6 +1,7 @@
 import { once } from "node:events";
-import { chmodSync, mkdirSync, readdirSync, renameSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { onTestFinished } from "vite-plus/test";
 import { isolate } from "./shell.ts";
 
 // Like Bats, keep a private parent, a case under the umask, and the desktop
@@ -9,6 +10,15 @@ export function shellChild() {
   const { dir: parent, env, need, start } = isolate();
   const dir = join(parent, "case");
   const bin = join(dir, "bin");
+  // Where Bats left a stream on the test's own output: a regular file, never
+  // /dev/null, and never the marker's stdout.
+  const diagnostics = join(dir, "diagnostics");
+  // Bats prints a failed test's output. Vitest runs onTestFinished last first,
+  // so this reads the file before isolate() removes the folder.
+  onTestFinished(({ task }) => {
+    if (task.result?.state === "fail" && existsSync(diagnostics))
+      console.error(`${diagnostics}:\n${readFileSync(diagnostics, "utf8")}`);
+  });
   for (const name of ["", "home", "tmp", "system-tmp", "bin"]) mkdirSync(join(dir, name));
   renameSync(join(parent, "run"), join(dir, "run"));
   const guards = join(parent, "bin");
@@ -26,9 +36,7 @@ export function shellChild() {
     const exited = once(child, "exit").then(() => ({ value: "", done: true }) as const);
     const overrides: NodeJS.ProcessEnv = {};
     const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
-    // Where Bats left a stream on the test's own output: a regular file, never
-    // /dev/null, and never the marker's stdout.
-    const ambient = quote(join(dir, "diagnostics"));
+    const ambient = quote(diagnostics);
 
     // Keep stderr apart from stdout unless the case redirects it, as in Bats.
     // Reserve _sc_rc and _sc_out for replies. The case owns rc and out.
@@ -48,7 +56,12 @@ export function shellChild() {
       let reply = "";
       while (!reply.endsWith("\0")) {
         const { value, done } = await Promise.race([replies.next(), exited]);
-        if (done) throw new Error(`Bash exited before returning from ${command} ${args.join(" ")}`);
+        // Its last 4 KiB: what killed it is at the end, and the failure prints the whole file.
+        if (done)
+          throw new Error(
+            `Bash exited before returning from ${command} ${args.join(" ")}\n${diagnostics} ends:\n` +
+              (existsSync(diagnostics) ? readFileSync(diagnostics, "utf8").slice(-4096) : ""),
+          );
         reply += value;
       }
       const match = /^after rc=(\d+)\n(.*)\0$/s.exec(reply);
@@ -65,8 +78,11 @@ export function shellChild() {
       (await action(`if "$@" >>${ambient}; then _sc_rc=0; else _sc_rc=$?; fi`, ...args)).status === 0;
     const stdout = (body: string, ...args: string[]) =>
       action(`if _sc_out="$(\n${body}\n)"; then _sc_rc=0; else _sc_rc=$?; fi`, ...args);
-    // Bats run merges both streams inside the substitution.
+    // A plain $(… 2>&1), as in a Bats test: the case's options carry in.
     const bash = (body: string, ...args: string[]) => stdout(`exec 2>&1\n${body}`, ...args);
+    // Bats run: both streams merged, and e, E and T cleared, so a child bash
+    // under exported SHELLOPTS and inherit_errexit starts without errexit.
+    const run = (body: string, ...args: string[]) => bash(`set +eET\n${body}`, ...args);
     // Bats' if out="$(…)": the case's out is set, as the next call will see it.
     const assignOut = (body: string, ...args: string[]) =>
       action(`if out="$(\n${body}\n)"; then _sc_rc=0; else _sc_rc=$?; fi\n_sc_out=$out`, ...args);
@@ -85,7 +101,7 @@ export function shellChild() {
       );
     const predicate = async (body: string, ...args: string[]) =>
       (await action(`if {\n${body}\n} >>${ambient}; then _sc_rc=0; else _sc_rc=$?; fi`, ...args)).status === 0;
-    return { env: overrides, ok, bash, stdout, localOut, assignOut, direct, predicate };
+    return { env: overrides, ok, bash, run, stdout, localOut, assignOut, direct, predicate };
   }
   return { dir, bin, env, need, source };
 }

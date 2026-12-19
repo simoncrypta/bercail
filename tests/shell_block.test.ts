@@ -80,12 +80,12 @@ grep -Fxq "$FZF_SELECT" "$FZF_INPUT" || exit 1
 printf '%s\\n' "$FZF_SELECT"
 exit "$FZF_STATUS"`,
   );
-  const { bash, ok, env, localOut } = await source('source "$ROOT/config/shell/bercail.inc.sh"');
+  const { run: capture, ok, env, localOut } = await source('source "$ROOT/config/shell/bercail.inc.sh"');
   function setList(json: string, status = 0) {
     writeFileSync(list, `${json}\n`);
     env.WT_LIST_STATUS = String(status);
   }
-  const run = (...args: string[]) => bash('"$@"', ...args);
+  const run = (...args: string[]) => capture('"$@"', ...args);
   return { run, ok, env, localOut, root: setup.ROOT, setList, list, wt, git, herdr, input };
 }
 

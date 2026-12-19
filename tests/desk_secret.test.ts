@@ -72,7 +72,7 @@ EOF
     secret_json() { "$ROOT/bin/bercail" policy show --json "$1" | jq -c .desk_secret; }
     problem() { "$ROOT/bin/bercail" policy show --json "$REPO" | jq -r .desk_secret.problem; }
     shim() { BERCAIL_OP_SERVICE_ACCOUNT="$SECRET" "$SHIM" "$@"; }
-    capture() { output="$("$@" 2>&1)" && status=0 || status=$?; }
+    capture() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
   }`);
   return { direct, predicate, localOut };
 }

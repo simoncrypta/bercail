@@ -144,6 +144,7 @@ tests/sandbox.test.ts	0.871
 tests/scratch.bats	66.041
 tests/shell.test.ts	0.973
 tests/shell_block.test.ts	0.571
+tests/shell_child.test.ts	0.599
 tests/shell_rc.test.ts	0.125
 tests/shep.bats	0
 tests/shep_background.test.ts	0.486
