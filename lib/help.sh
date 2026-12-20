@@ -89,7 +89,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 id trail:N [--repo DIR] (its Entire id and URL, project-wide: what a question binds to) |
                 merge trail:N [--change REPO/N] [--repo DIR] (Shep: merge its open change; once no change
                 is open the trail is complete, and its desk is cleaned up where shep_may_run lists cleanup) |
-                supersede trail:N --with trail:M|COMMIT [--repo DIR] (close it, with a Superseded by: line)
+                supersede trail:N --with trail:M|COMMIT [--repo DIR] (add a Superseded by: line and
+                close the trail only if it has no changes)
   todo          What only you can do, on one of your todo lists (targets; Basecamp or Fizzy):
                 add "TITLE" [--notes TEXT] [--from-doc FILE#STEP] [--due YYYY-MM-DD] [--issue ID|trail:N] [--repo DIR] [--target NAME] |
                 step FILE#STEP [--repo DIR] (prints what --from-doc carries) |

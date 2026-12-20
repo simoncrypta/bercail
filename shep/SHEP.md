@@ -216,10 +216,11 @@ main checkout, and pass `--repo <checkout>` to `bercail job`.
 - Merging finishes it: once `bercail job merge` (below) leaves no change open,
   the trail's phase is `complete`, which is done. Entire opens or closes only
   trails without changes, so never try to close a trail with changes. When its
-  work landed under another trail or commit, close it with `bercail job
-  supersede trail:<n> --with trail:<m>|<commit> --repo <checkout>`, which adds
-  a `Superseded by:` line to its body. A job done and reported with nothing to
-  publish or link: `entire trail update <n> --status closed`.
+  work landed under another trail or commit, run `bercail job supersede
+  trail:<n> --with trail:<m>|<commit> --repo <checkout>`. It adds a
+  `Superseded by:` line to the body and closes the trail only if it has no
+  changes. It never closes individual changes. A job done and reported with
+  nothing to publish or link: `entire trail update <n> --status closed`.
 
 Every coding job and follow-up has a visible desk, never a headless fallback. A
 backend limit goes in the desk's report, not an append-only or raw Git

@@ -1535,7 +1535,23 @@ describe("bercail job merge and supersede", () => {
       }),
   );
 
-  live("job supersede closes a trail with a line pointing at the trail or commit that holds its work", () =>
+  live("job supersede updates only the body when the trail's only change is closed", () =>
+    Effect.gen(function* () {
+      trail(41, "Crop", "open", "complete", "Crop run_check.");
+      trails().get(41)!.changes = [{ repository: "app", number: 9, status: "closed" }];
+      const sha = git(w.repo, "rev-parse", "HEAD");
+      const pointer = `Superseded by: commit ${sha}`;
+      const out = yield* cli(["job", "supersede", "trail:41", "--with", sha, "--repo", w.repo]);
+      expect(out).toBe(`updated trail:41 (status unchanged): ${pointer}`);
+      expect(trails().get(41)).toMatchObject({
+        status: "open",
+        body: `Crop run_check.\n\n${pointer}`,
+        changes: [{ status: "closed" }],
+      });
+    }),
+  );
+
+  live("job supersede closes a trail without changes and points to the trail or commit that holds its work", () =>
     Effect.gen(function* () {
       trail(41, "run_check crop", "open", "planning", "Crop run_check.");
       trail(25, "Wave 2 checks", "closed", "closed");

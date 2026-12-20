@@ -1,4 +1,4 @@
-// Closing a trail job: merge its change, or supersede it with where its work landed.
+// Merge a trail's change or record where its work landed instead.
 import { Effect } from "effect";
 import { quoted } from "../desk/resume.ts";
 import { errorText } from "../exec.ts";
@@ -249,7 +249,7 @@ const onBase = (repo: string, repoId: unknown, c: Partial<Change>, target: strin
 
 const gitIn = (repo: string, args: ReadonlyArray<string>, timeout?: number) => run("git", args, repo, timeout);
 
-// Close a trail whose work landed elsewhere, with a line in its body that says where.
+// Point to where the work landed. Entire only allows closing trails without changes.
 export const supersedeJob = (repo: string, id: string, by: string) =>
   Effect.gen(function* () {
     const trail = yield* ownTrail(repo, id);
@@ -270,6 +270,8 @@ export const supersedeJob = (repo: string, id: string, by: string) =>
     }
     const body = (trail.body || "").replace(/\s+$/, "");
     const next = body.split("\n").includes(pointer) ? body : body ? `${body}\n\n${pointer}` : pointer;
-    yield* entire(repo, ["trail", "update", yield* trailNumber(id), "--body", next, "--status", "closed", "--json"]);
-    return `closed ${id}: ${pointer}`;
+    const close = (yield* changesOf(trail, id)).length === 0;
+    const status = close ? ["--status", "closed"] : [];
+    yield* entire(repo, ["trail", "update", yield* trailNumber(id), "--body", next, ...status, "--json"]);
+    return close ? `closed ${id}: ${pointer}` : `updated ${id} (status unchanged): ${pointer}`;
   });

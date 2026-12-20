@@ -5,7 +5,7 @@
 //   bercail job list [--repo DIR] [--json]             the repo's open trails, with their records
 //   bercail job id trail:<n> [--repo DIR]              the trail's Entire id and URL, for a question
 //   bercail job merge trail:<n> [--change R/N] [--repo DIR]   merge its change; complete once none is open
-//   bercail job supersede trail:<n> --with trail:<m>|<commit> [--repo DIR]   close it with a pointer
+//   bercail job supersede trail:<n> --with trail:<m>|<commit> [--repo DIR]   record where the work landed
 import { resolve } from "node:path";
 import { Console, Effect, Option, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
