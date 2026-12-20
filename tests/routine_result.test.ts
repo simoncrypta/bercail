@@ -1,16 +1,15 @@
 // A routine run's result (src/routineResult.ts): the outcome, the state to
 // write, the run's line, the findings' statuses and the event, which
-// lib/routine.sh's routine_run then writes under its locks. The expected texts
-// are what _routine_finish's jq program printed before the port.
-// tests/routine.bats runs whole runs through bin/bercail.
-import { writeFileSync } from "node:fs";
+// routineFinish.ts writes under state.lock. The expected texts are what
+// _routine_finish's jq program printed before the port.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "@effect/vitest";
 import { Effect } from "effect";
 import type { Schema } from "effect";
 import { compact, savedJson } from "../src/json.ts";
 import { routineResult } from "../src/routineResult.ts";
-import { USAGE, config, home, posixEffect, put, routine } from "./routine_fixture.ts";
+import { USAGE, home, posixEffect, put, routine } from "./routine_fixture.ts";
 
 const every = { name: "check", run: null, command: ["q"], at: null, every: "4h", errors: [] };
 const ctx = (over: Record<string, Schema.Json> = {}) => ({
@@ -145,28 +144,76 @@ it("a scheduled run names its event by its slot and records the highest slot met
   vi.unstubAllEnvs();
 });
 
-posixEffect("routine result reads state.json under the caller's lock and refuses what routine_run did not write", () =>
+const now = "2026-12-19T12:00:00Z";
+const finish = (file: string, dry = "0") => routine(now, "finish", JSON.stringify(ctx()), file, "", dry);
+
+posixEffect("finish reads the saved hashes and refuses bad inputs without writing a run", () =>
   Effect.gen(function* () {
-    config('[routine.check]\ncommand = ["q"]\nevery = "4h"\n');
     const findings = join(home.dir, "findings.json");
-    writeFileSync(findings, `${JSON.stringify([finding("a", "h1")])}\n`);
+    writeFileSync(findings, JSON.stringify([finding("a", "h1")]));
     put("check/state.json", '{"next_due":1797670000,"sent":{"a":"h1"}}\n');
-    const ran = yield* routine("2026-12-19T12:00:00Z", "result", JSON.stringify(ctx()), findings, "");
+    const ran = yield* finish(findings, "1");
     expect(ran.status).toBe(0);
-    expect(JSON.parse(ran.stdout).run.reason).toBe("quiet");
-    expect(yield* routine("2026-12-19T12:00:00Z", "result", "{}", "", "")).toEqual({
-      status: 1,
-      stdout: "",
-      stderr: "error: routine result: the run's context is not what routine_run writes\n",
-    });
+    expect(ran.stdout).toContain("skipped (quiet)");
+    expect(existsSync(join(home.state, "check/state.lock"))).toBe(false);
+    for (const input of [{}, ctx({ name: ".." }), ctx({ id: "../other" })]) {
+      expect(yield* routine(now, "finish", JSON.stringify(input), findings, "", "0")).toEqual({
+        status: 1,
+        stdout: "",
+        stderr: "error: routine finish: the run's context is not what routine_run writes\n",
+      });
+    }
     writeFileSync(findings, "[{");
-    expect((yield* routine("2026-12-19T12:00:00Z", "result", JSON.stringify(ctx()), findings, "")).stderr).toBe(
-      `error: cannot read ${findings}\n`,
-    );
+    expect((yield* finish(findings)).stderr).toContain(`error: cannot read ${findings}\n`);
     put("check/state.json", "[]\n");
-    expect((yield* routine("2026-12-19T12:00:00Z", "result", JSON.stringify(ctx()), "", "x")).stderr).toBe(
+    expect((yield* finish(findings)).stderr).toContain(
       `error: routine check: cannot read ${home.state}/check/state.json; fix it, or move it aside to start the routine over\n`,
     );
-    expect((yield* routine("2026-12-19T12:00:00Z", "result", "{}", "")).stderr).toBe(USAGE);
+    expect((yield* routine(now, "finish", "{}", "")).stderr).toBe(USAGE);
+    expect(existsSync(join(home.state, "check/runs.jsonl"))).toBe(false);
+  }),
+);
+
+posixEffect("flush and finish report a malformed outbox without replacing it", () =>
+  Effect.gen(function* () {
+    const saved = '{"paused":true,"outbox":true}\n';
+    put("check/state.json", saved);
+    const findings = join(home.dir, "findings.json");
+    writeFileSync(findings, JSON.stringify([finding("a", "h1")]));
+    for (const command of [routine(now, "flush", "check"), finish(findings)]) {
+      const result = yield* command;
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("outbox");
+      expect(readFileSync(join(home.state, "check/state.json"), "utf8")).toBe(saved);
+    }
+  }),
+);
+
+posixEffect("a skip flushes only the published prefix; a flush delivers the repaired tail", () =>
+  Effect.gen(function* () {
+    const state = join(home.state, "check/state.json");
+    const inbox = join(home.state, "../shep/inbox");
+    put("../shep/inbox/routine_check_1.json", "queued");
+    put("../shep/delivered/routine_check_2.json", "delivered");
+    put(
+      "check/state.json",
+      JSON.stringify({
+        paused: true,
+        outbox: ["routine:check:1", "routine:check:2", "routine:check:3", "bad"].map((event_id) => ({ event_id })),
+      }),
+    );
+    const skipped = yield* routine(now, "skip", "check", "0", ctx().id, "1797671500", "paused", "1797671500", "paused");
+    expect(skipped.status).toBe(1);
+    expect(skipped.stdout).toBe("paused\n");
+    expect(skipped.stderr).toContain("it waits in state.json");
+    expect(readFileSync(join(inbox, "routine_check_1.json"), "utf8")).toBe("queued");
+    expect(existsSync(join(inbox, "routine_check_2.json"))).toBe(false);
+    expect(readFileSync(join(inbox, "routine_check_3.json"), "utf8")).toBe('{"event_id":"routine:check:3"}\n');
+    const saved = JSON.parse(readFileSync(state, "utf8"));
+    expect(saved).toMatchObject({ paused: true, outbox: [{ event_id: "bad" }] });
+    put("check/state.json", JSON.stringify({ ...saved, outbox: [{ event_id: "routine:check:4" }] }));
+    expect(yield* routine(now, "flush", "check")).toEqual({ status: 0, stdout: "", stderr: "" });
+    expect(existsSync(join(inbox, "routine_check_4.json"))).toBe(true);
+    expect(JSON.parse(readFileSync(state, "utf8")).outbox).toEqual([]);
   }),
 );

@@ -1,23 +1,15 @@
 // bercail routine show NAME [--run ID] (src/routineShow.ts), compiled, in this
-// process; and what it says of a run and prints of a finding held to routine
-// run's own _routine_said and _routine_print_findings in lib/routine.sh.
+// process; and what it says of a run and prints of a finding, which routine
+// run prints too, as lib/routine.sh's _routine_said and _routine_print_findings
+// printed them before the port.
 // tests/routine.bats drives the same command through bin/bercail.
-import { spawnSync } from "node:child_process";
 import { expect } from "@effect/vitest";
 import { Effect } from "effect";
 import { savedJson } from "../src/json.ts";
 import { findingLines, said } from "../src/routineShow.ts";
-import { ROOT, USAGE, config, home, posixEffect, put, routine, tools } from "./routine_fixture.ts";
+import { USAGE, config, home, posixEffect, put, routine } from "./routine_fixture.ts";
 
 const show = (...words: Array<string>) => routine("2026-12-19T12:00:00Z", "show", ...words);
-
-// FUNCTION from lib/routine.sh on each line of INPUT, its output as $( ) takes it, one a line.
-const bash = (script: string, input: string) =>
-  spawnSync("bash", ["-c", `source "$0/lib/routine.sh"; ${script}`, ROOT], {
-    input,
-    env: { PATH: tools, HOME: home.dir },
-    encoding: "utf8",
-  });
 
 const runs = [
   '{"id":"1","outcome":"emitted","counts":{"found":3,"new":2,"changed":1}}',
@@ -38,24 +30,41 @@ const findings = [
   '{"key":"e","title":"E","repo":"~/e","status":"same"}',
 ];
 
-posixEffect("a run's line and a finding read as routine run says and prints them", () =>
-  Effect.gen(function* () {
-    const ranSaid = bash(
-      'while IFS= read -r l; do printf "%s\\n" "$(_routine_said "$l")"; done',
-      `${runs.join("\n")}\n`,
-    );
-    expect(ranSaid.stderr).toBe("");
-    const ours = yield* Effect.forEach(runs, (line) =>
-      Effect.flatMap(savedJson(line), (value) => said("runs.jsonl", value ?? null)),
-    );
-    expect(ours.map((text) => `${text}\n`).join("")).toBe(ranSaid.stdout);
-    const ranFindings = bash("_routine_print_findings", `${findings.join("\n")}\n`);
-    expect(ranFindings.stderr).toBe("");
-    const lines = yield* Effect.forEach(findings, (line) =>
-      Effect.flatMap(savedJson(line), (value) => findingLines("f.jsonl", value ?? null)),
-    );
-    expect(lines.join("")).toBe(ranFindings.stdout);
-  }),
+posixEffect(
+  "a run's line and a finding read as lib/routine.sh's _routine_said and _routine_print_findings had them",
+  () =>
+    Effect.gen(function* () {
+      const ours = yield* Effect.forEach(runs, (line) =>
+        Effect.flatMap(savedJson(line), (value) => said("runs.jsonl", value ?? null)),
+      );
+      expect(ours).toEqual([
+        "emitted, 3 found (2 new, 1 changed)",
+        "emitted, null found (null new, null changed)",
+        "failed: exit 3: no such file",
+        "failed: null",
+        "skipped (quiet), 4 found, nothing new or changed",
+        "skipped (done): its run is done",
+        "skipped (early)",
+        "skipped (null)",
+        "skipped (tried\n\n)",
+      ]);
+      const lines = yield* Effect.forEach(findings, (line) =>
+        Effect.flatMap(savedJson(line), (value) => findingLines("f.jsonl", value ?? null)),
+      );
+      expect(lines.join("")).toBe(
+        [
+          "  new      a  A",
+          "  changed  b  B é",
+          "           why (~/r, 7)",
+          "  élongate c  C",
+          "           only detail (x-1)",
+          "           d  D",
+          "  same     e  E",
+          "           (~/e)",
+          "",
+        ].join("\n"),
+      );
+    }),
 );
 
 posixEffect("show: the routine's state, then its last ten runs newest first; a routine that never ran has none", () =>

@@ -220,12 +220,7 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
   declare_routine a
   at 1800000000
   due a 1799999000
-  # mktemp fails for state.json, so its write does, and nothing else.
-  printf '#!/bin/sh\ncase "$*" in *state.json.*) [ -e "$Q/nostate" ] && exit 1 ;; esac\nexec %s "$@"\n' \
-    "$(command -v mktemp)" >"$BATS_TEST_TMPDIR/bin/mktemp"
-  chmod +x "$BATS_TEST_TMPDIR/bin/mktemp"
-  touch "$Q/nostate"
-  tick >/dev/null
+  NODE_OPTIONS="--import=\"$ROOT/tests/routine_no_state.mjs\"" tick >/dev/null
   await "[[ \$(ran a) -ge 1 ]]"
   await "flock -n '$STATE/a/lock' true"
   at $((1800000000 + 60))
@@ -235,7 +230,6 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
   tick >/dev/null
   [[ "$(ran a)" == 1 ]] || fail "retried before 15 minutes"
   [[ "$(runs a)" == 1 && "$(state a .next_due)" == 1799999000 ]] || fail "its run line, and its state as it was"
-  rm "$Q/nostate"
   at $((1800000000 + 900))
   out="$(tick)"
   [[ "$out" == *"a: started"* ]] || fail "not retried after 15 minutes: $out"
@@ -249,19 +243,14 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
   declare_routine a
   at 1800000001
   due a 1800000000
-  printf '#!/bin/sh\ncase "$*" in *state.json.*) [ -e "$Q/nostate" ] && exit 1 ;; esac\nexec %s "$@"\n' \
-    "$(command -v mktemp)" >"$BATS_TEST_TMPDIR/bin/mktemp"
-  chmod +x "$BATS_TEST_TMPDIR/bin/mktemp"
-  touch "$Q/nostate"
   # Both were started before either took the lock, so the tick saw no try.
-  slot_run a 1800000000 >/dev/null 2>&1 && fail "its state was written"
+  NODE_OPTIONS="--import=\"$ROOT/tests/routine_no_state.mjs\"" slot_run a 1800000000 >/dev/null 2>&1 && fail "its state was written"
   [[ "$(jq -c . "$STATE/a/tried.json")" == '{"due":1800000000,"at":1800000001}' ]] || fail "$(cat "$STATE/a/tried.json")"
   # The second started a second earlier; under the lock, the clock says 08:00:01.
   at_then 1800000000 1800000001
   out="$(slot_run a 1800000000)" || fail "$out"
   [[ "$out" == "a: skipped (tried): "* ]] || fail "$out"
   [[ "$(ran a)" == 1 && "$(jq -c . "$STATE/a/tried.json")" == '{"due":1800000000,"at":1800000001}' ]] || fail "ran $(ran a): $(cat "$STATE/a/tried.json")"
-  rm "$Q/nostate"
   at $((1800000001 + 900))
   out="$(tick)"
   [[ "$out" == *"a: started"* ]] || fail "$out"

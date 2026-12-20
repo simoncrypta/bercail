@@ -11,10 +11,10 @@ import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineFindings } from "../routineFindings.ts";
 import { routineList } from "../routineList.ts";
-import { routineResultCommand } from "../routineResult.ts";
+import { routineFinish, routineFlush, routineSkip } from "../routineFinish.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
-import { ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
+import { NAME, ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
 import { die, editConfigFile, flags } from "./config.ts";
 import { Failed, usage as usageError } from "./failed.ts";
 
@@ -166,16 +166,62 @@ const ask = Command.make("ask", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("Ask Shep to change a routine: <name> [<request>] (else on stdin)"));
 
-// result CTX FINDINGS ERROR: routine_run's _routine_result, under its state lock.
-const result = Command.make("result", { words }, ({ words }) =>
+// finish CTX FINDINGS ERROR DRY, skip NAME DRY ID START REASON DUE MESSAGE and
+// flush NAME: routine_run's end and skips, and the tick's flush, each under
+// the routine's state.lock (src/routineFinish.ts). Status 1 as Bash's was.
+const finish = Command.make("finish", { words }, ({ words }) =>
   Effect.gen(function* () {
-    const [ctx, findingsFile, error] = words;
-    if (ctx === undefined || findingsFile === undefined || error === undefined || words.length !== 3) {
+    const [ctx, findingsFile, error, dry] = words;
+    if (
+      ctx === undefined ||
+      findingsFile === undefined ||
+      error === undefined ||
+      (dry !== "0" && dry !== "1") ||
+      words.length !== 4
+    ) {
       return yield* usage;
     }
-    yield* routineResultCommand(ctx, findingsFile, error).pipe(
+    const ok = yield* routineFinish(ctx, findingsFile, error, dry === "1").pipe(
       Effect.catchTag("RoutineListError", (failure) => die(failure.message)),
     );
+    if (!ok) {
+      return yield* new Failed();
+    }
+  }),
+);
+
+const skip = Command.make("skip", { words }, ({ words }) =>
+  Effect.gen(function* () {
+    const [name, dry, id, start, reason, due, message] = words;
+    if (
+      name === undefined ||
+      !NAME.test(name) ||
+      (dry !== "0" && dry !== "1") ||
+      id === undefined ||
+      reason === undefined ||
+      message === undefined ||
+      !/^[0-9]{1,12}$/.test(start ?? "") ||
+      !/^[0-9]{1,12}$/.test(due ?? "") ||
+      words.length !== 7
+    ) {
+      return yield* usage;
+    }
+    if (!(yield* routineSkip(name, dry === "1", id, Number(start), reason, Number(due), message))) {
+      return yield* new Failed();
+    }
+  }),
+);
+
+const flush = Command.make("flush", { words }, ({ words }) =>
+  Effect.gen(function* () {
+    const [name] = words;
+    if (name === undefined || !NAME.test(name) || words.length !== 1) {
+      return yield* usage;
+    }
+    const ok = yield* routineFlush(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message)));
+    if (!ok) {
+      return yield* new Failed();
+    }
   }),
 );
 
@@ -193,5 +239,17 @@ const findings = Command.make("findings", { file: Argument.String("file") }, ({ 
 
 export const routineCommand = Command.make("routine", {}, () => usage).pipe(
   Command.withDescription("bercail's routines: list, show, pause, resume, ask, enable and disable"),
-  Command.withSubcommands([list, show, pausing("pause"), pausing("resume"), ask, enable, disable, findings, result]),
+  Command.withSubcommands([
+    list,
+    show,
+    pausing("pause"),
+    pausing("resume"),
+    ask,
+    enable,
+    disable,
+    findings,
+    finish,
+    skip,
+    flush,
+  ]),
 );

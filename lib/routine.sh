@@ -22,7 +22,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
 
 ROUTINE_SLOTS=2
 ROUTINE_OUTPUT_MAX=65536
-ROUTINE_KEEP_RUNS=100
 # A tick a minute. A slot whose run could not write its state is tried again
 # after 15 minutes, not every tick.
 ROUTINE_TICK=60
@@ -244,48 +243,11 @@ _routine_put_state() {
   _routine_write "$(routine_dir)/$1/state.json" "$2"
 }
 
-# Under the state lock: add a run's line, and keep the last 100 runs. The trim
-# is best effort: one that fails leaves more, and the next run trims them.
-_routine_put_run() {
-  local dir tmp
-  dir="$(routine_dir)/$1"
-  printf '%s\n' "$2" >>"$dir/runs.jsonl" || return 1
-  if (($(wc -l <"$dir/runs.jsonl") > ROUTINE_KEEP_RUNS)); then
-    tmp="$(mktemp "$dir/runs.jsonl.XXXXXX")"
-    tail -n "$ROUTINE_KEEP_RUNS" "$dir/runs.jsonl" >"$tmp" && mv -f "$tmp" "$dir/runs.jsonl"
-  fi
-  return 0
-}
-
-# Under the state lock, once state.json is written: the outputs that RESULT's
-# state no longer lists, gone. Best effort, as above, and only from a list it
-# could read, or it would delete them all.
-_routine_trim_outputs() {
-  local f id ids
-  local -A keep=()
-  ids="$(jq -r '.state.outputs | if type == "array" then .[] else error("no outputs") end' <<<"$2")" || return 0
-  while IFS= read -r id; do [[ -z "$id" ]] || keep[$id]=1; done <<<"$ids"
-  for f in "$(routine_dir)/$1"/outputs/*.jsonl; do
-    [[ -f "$f" ]] || continue
-    id="${f##*/}"
-    [[ -n "${keep[${id%.jsonl}]:-}" ]] || rm -f -- "$f"
-  done
-}
-
-# A run that went no further than its locks: logged, and the outbox flushed.
-# DUE is the slot it was for, or its start.
+# A run that went no further than its locks: its line, unless dry, and the
+# outbox flushed, under state.lock, then MESSAGE (src/routineFinish.ts).
+# Args: NAME DRY ID START REASON DUE MESSAGE; DUE is the slot it was for, or its start.
 _routine_skip() {
-  local name="$1" dry="$2" id="$3" start="$4" reason="$5" due="$6" line
-  [[ "$dry" == 1 ]] && return 0
-  line="$(jq -nc --arg id "$id" --arg t "$(_routine_iso "$start")" --arg d "$(_routine_iso "$due")" --arg r "$reason" \
-    '{id: $id, due: $d, start: $t, end: $t, outcome: "skipped", reason: $r, counts: null, event: null, error: null}')"
-  _routine_with_state "$name" _routine_skipped "$name" "$line" \
-    || { printf 'error: routine %s: could not write its run in %s\n' "$name" "$(routine_dir)/$name" >&2; return 1; }
-}
-
-_routine_skipped() {
-  _routine_put_run "$1" "$2" || return 1
-  _routine_flush "$1" || _routine_flush_failed=1
+  run_compiled routine skip -- "$@"
 }
 
 # Waits up to 2 seconds for process group PID to be gone.
@@ -347,88 +309,6 @@ _routine_exec() {
   return "$rc"
 }
 
-# Under the state lock: write the events in state.json's outbox into Shep's
-# inbox, each whole (tmp, then mv) as <event id>.json, then take them out. An
-# id already queued or delivered was written by a flush that stopped before
-# taking it out, so it is not written twice. Before Shep's first start there is
-# no inbox, and they wait. Why they wait goes in $_routine_waiting; status 1
-# when a write failed.
-_routine_flush() {
-  local name="$1" inbox state event id file tmp n=0 total
-  state="$(routine_state "$name")" || { _routine_waiting="was not sent: its state.json cannot be read"; return 1; }
-  total="$(jq '.outbox | length' <<<"$state")" || return 1
-  ((total > 0)) || return 0
-  inbox="$(shep_inbox_dir)"
-  if [[ -z "$inbox" ]]; then
-    _routine_waiting="no Shep inbox in $(shep_state_dir) yet; start Shep once (bercail shep) and the next run sends it"
-    return 0
-  fi
-  while IFS= read -r event; do
-    id="$(jq -r .event_id <<<"$event")" && [[ "$id" =~ ^routine:[A-Za-z0-9_-]+:[0-9TZ-]+$ ]] || break
-    file="$inbox/${id//:/_}.json"
-    if [[ ! -e "$file" && ! -e "$inbox/../delivered/${file##*/}" ]]; then
-      tmp="$(umask 077 && mktemp "$inbox/.event.XXXXXX" 2>/dev/null)" || break
-      printf '%s\n' "$event" >"$tmp" && mv -f "$tmp" "$file" || { rm -f "$tmp"; break; }
-    fi
-    n=$((n + 1))
-  done < <(jq -c '.outbox[]' <<<"$state")
-  if ((n > 0)) && ! _routine_put_state "$name" "$(jq -c --argjson n "$n" '.outbox |= .[$n:]' <<<"$state")"; then
-    _routine_waiting="is in Shep's inbox, but could not be taken out of state.json; the next run finds it there and does not send it again"
-    return 1
-  fi
-  ((n < total)) || return 0
-  _routine_waiting="could not be written to Shep's inbox $inbox; it waits in state.json, and the next run sends it"
-  return 1
-}
-
-# The state lock's half of a run's end: from state.json as it is now, the
-# compiled routine result (src/routineResult.ts) gives the outcome, the state
-# to write, the run's line, what it found and the event, as one JSON object in
-# $_routine_result. FINDINGS is their file, or empty for a
-# failed run. Unless DRY is 1 it writes what an emitted run found, the run's
-# line, then state.json with the event in its outbox: that one rename counts
-# the findings sent and keeps their event, so a failed write or a crash loses
-# neither. Then it flushes the outbox. Status 1 when the state was not
-# written; a flush that failed sets $_routine_flush_failed.
-# The same rename writes the highest slot met, as slot: a scheduled run's, or
-# the next_due a run by hand found due when it started. next_due comes after
-# both that slot and the run's start, so no slot runs twice and a clock that
-# went back strands nothing (RoutineRun.tla's OneRunPerSlot, NextAfterLast).
-_routine_finish() {
-  local name="$1" dry="$2" ctx="$3" findings="$4" error="$5" dir
-  dir="$(routine_dir)/$name"
-  _routine_result="$(run_compiled routine result -- "$ctx" "$findings" "$error")" || return 1
-  [[ -n "$_routine_result" ]] || return 1
-  [[ "$dry" == 1 ]] && return 0
-  if jq -e '.run.outcome == "emitted"' <<<"$_routine_result" >/dev/null; then
-    mkdir -p "$dir/outputs" && jq -c '.findings[]' <<<"$_routine_result" >"$dir/outputs/$(jq -r .run.id <<<"$_routine_result").jsonl" \
-      || return 1
-  fi
-  _routine_put_run "$name" "$(jq -c .run <<<"$_routine_result")" || return 1
-  _routine_put_state "$name" "$(jq -c .state <<<"$_routine_result")" || return 1
-  _routine_trim_outputs "$name" "$_routine_result"
-  _routine_flush "$name" || _routine_flush_failed=1
-}
-
-# After a run: why an event waits for Shep's inbox, if one does. Status 1 when
-# writing it failed.
-_routine_tell_waiting() {
-  [[ -n "$_routine_waiting" ]] || return 0
-  if [[ -n "$_routine_flush_failed" ]]; then
-    printf 'error: routine %s: its event %s\n' "$1" "$_routine_waiting" >&2
-    return 1
-  fi
-  log "$1: its event waits: $_routine_waiting"
-}
-
-# A run's line in words: "emitted, 2 found (1 new, 0 changed)".
-_routine_said() {
-  jq -r 'if .outcome == "emitted" then "emitted, \(.counts.found) found (\(.counts.new) new, \(.counts.changed) changed)"
-    elif .outcome == "failed" then "failed: \(.error)"
-    elif .reason == "quiet" then "skipped (quiet), \(.counts.found) found, nothing new or changed"
-    else "skipped (\(.reason))" + (if .detail then ": " + .detail else "" end) end' <<<"$1"
-}
-
 # bercail routine run NAME [--dry-run]: run it now, under the same locks and
 # limits as a scheduled run. SLOT is the due time (epoch seconds) a scheduled
 # run is for: it names the event, and it runs only while it is still
@@ -440,8 +320,7 @@ _routine_said() {
 routine_run() {
   local name="$1" dry="${2:-0}" slot="${3:-}" entry dir start id micro="${EPOCHREALTIME:-}" state
   local lfd="" sfd="" n slots out err rc=0 error="" findings load=""
-  local limit="${BERCAIL_ROUTINE_TIMEOUT:-600}" end ctx tail result line wrote=1 _routine_result
-  local _routine_waiting="" _routine_flush_failed=""
+  local limit="${BERCAIL_ROUTINE_TIMEOUT:-600}" end ctx tail finished=0
   local -a argv
   entry="$(routine_entry "$name" --valid)"
   command -v flock >/dev/null 2>&1 \
@@ -456,10 +335,8 @@ routine_run() {
   exec {lfd}>"$dir/lock"
   if ! flock -n "$lfd"; then
     exec {lfd}>&-
-    _routine_skip "$name" "$dry" "$id" "$start" overlap "${slot:-$start}" || return 1
-    log "$name: skipped (overlap): a run of it is still going"
-    _routine_tell_waiting "$name" || return 1
-    return 0
+    _routine_skip "$name" "$dry" "$id" "$start" overlap "${slot:-$start}" "$name: skipped (overlap): a run of it is still going"
+    return
   fi
   slots="$(routine_dir)/.slots"
   mkdir -p "$slots"
@@ -471,10 +348,8 @@ routine_run() {
   done
   if [[ -z "$sfd" ]]; then
     exec {lfd}>&-
-    _routine_skip "$name" "$dry" "$id" "$start" load "${slot:-$start}" || return 1
-    log "$name: skipped (load): $ROUTINE_SLOTS routines are running"
-    _routine_tell_waiting "$name" || return 1
-    return 0
+    _routine_skip "$name" "$dry" "$id" "$start" load "${slot:-$start}" "$name: skipped (load): $ROUTINE_SLOTS routines are running"
+    return
   fi
   # Let in only now, holding both locks: a pause that returned before this
   # stops the run. Its start is the clock now: the checks below, its try and
@@ -483,28 +358,22 @@ routine_run() {
   state="$(routine_state "$name")" || { exec {sfd}>&- {lfd}>&-; return 1; }
   if [[ "$(jq -r .paused <<<"$state")" == true ]]; then
     exec {sfd}>&- {lfd}>&-
-    _routine_skip "$name" "$dry" "$id" "$start" paused "${slot:-$start}" || return 1
-    log "$name: skipped (paused); bercail routine resume $name"
-    _routine_tell_waiting "$name" || return 1
-    return 0
+    _routine_skip "$name" "$dry" "$id" "$start" paused "${slot:-$start}" "$name: skipped (paused); bercail routine resume $name"
+    return
   fi
   # A scheduled run is for next_due as it is now: a run that met that slot
   # meanwhile, by hand too, moved it on.
   if [[ -n "$slot" ]] && ! jq -e --argjson s "$slot" '.next_due == null or .next_due == $s' <<<"$state" >/dev/null; then
     exec {sfd}>&- {lfd}>&-
-    _routine_skip "$name" "$dry" "$id" "$start" "done" "${slot:-$start}" || return 1
-    log "$name: skipped (done): its $(_routine_local "$slot") run is done"
-    _routine_tell_waiting "$name" || return 1
-    return 0
+    _routine_skip "$name" "$dry" "$id" "$start" "done" "${slot:-$start}" "$name: skipped (done): its $(_routine_local "$slot") run is done"
+    return
   fi
   # The clock went back since the tick chose it: the slot stays due, for a
   # query that runs in its window.
   if [[ -n "$slot" ]] && ((slot > start)); then
     exec {sfd}>&- {lfd}>&-
-    _routine_skip "$name" "$dry" "$id" "$start" early "$slot" || return 1
-    log "$name: skipped (early): its $(_routine_local "$slot") run is not due by this clock, $(_routine_local "$start")"
-    _routine_tell_waiting "$name" || return 1
-    return 0
+    _routine_skip "$name" "$dry" "$id" "$start" early "$slot" "$name: skipped (early): its $(_routine_local "$slot") run is not due by this clock, $(_routine_local "$start")"
+    return
   fi
   # A run of this slot whose query ran under 15 minutes ago could not write
   # its state: wait, without moving its stamp. Else stamp it: unless that is
@@ -512,10 +381,8 @@ routine_run() {
   if [[ -n "$slot" && "$dry" != 1 ]]; then
     if _routine_tried "$dir/tried.json" "$slot" "$start"; then
       exec {sfd}>&- {lfd}>&-
-      _routine_skip "$name" "$dry" "$id" "$start" tried "$slot" || return 1
-      log "$name: skipped (tried): its $(_routine_local "$slot") run ran its query under 15 minutes ago"
-      _routine_tell_waiting "$name" || return 1
-      return 0
+      _routine_skip "$name" "$dry" "$id" "$start" tried "$slot" "$name: skipped (tried): its $(_routine_local "$slot") run ran its query under 15 minutes ago"
+      return
     fi
     if ! _routine_write "$dir/tried.json" "$(jq -nc --argjson s "$slot" --argjson t "$start" '{due: $s, at: $t}')"; then
       exec {sfd}>&- {lfd}>&-
@@ -559,34 +426,16 @@ routine_run() {
     --argjson start_s "$start" --argjson entry "$entry" --arg load "$load" \
     '{name: $name, id: $id, due: $due, start: $start, end: $end, start_s: $start_s, entry: $entry, load: $load,
       slot: (if $slot == "" then null else ($slot | tonumber) end), slot_stamp: (if $ss == "" then null else $ss end)}')"
-  if [[ "$dry" == 1 ]]; then
-    _routine_finish "$name" 1 "$ctx" "$findings" "$error" || wrote=0
-  else
-    _routine_with_state "$name" _routine_finish "$name" 0 "$ctx" "$findings" "$error" || wrote=0
-  fi
-  rm -f "$out" "$err" "$dir/.findings.$$"
-  exec {sfd}>&- {lfd}>&-
-  if ((!wrote)) || [[ -z "${_routine_result:-}" ]]; then
-    printf 'error: routine %s: could not write its run in %s, so it may count the same findings again\n' "$name" "$dir" >&2
-    return 1
-  fi
-  result="$_routine_result"
-  line="$(_routine_said "$(jq -c .run <<<"$result")")"
-  log "$name: $line; $([[ "$dry" == 1 ]] && printf 'dry run, nothing written' || printf 'run %s' "$id")"
-  # A dry run keeps no findings for show --run, so it prints them.
-  [[ "$dry" != 1 ]] || jq -c '.findings[]?' <<<"$result" | _routine_print_findings
-  [[ "$(jq -r .paused_now <<<"$result")" != true || "$dry" == 1 ]] \
-    || log "$name: failed 3 times in a row and is paused; bercail routine resume $name"
-  _routine_tell_waiting "$name" || return 1
-  [[ -z "$error" ]]
-}
-
-# The findings on stdin, one JSON object a line with its status, in words:
-# status, key and title, then its detail, repo and issue.
-_routine_print_findings() {
-  jq -r '"  \(.status + "        " | .[:8]) \(.key)  \(.title)",
-    ([.detail, ([.repo, .issue] | map(select(. != null)) | if length > 0 then "(\(join(", ")))" else empty end)]
-     | map(select(. != null)) | if length > 0 then "           " + join(" ") else empty end)'
+  # Reuse the query files for the closing lines. A slow reader of dry-run
+  # findings must not keep the routine or a slot locked.
+  run_compiled routine finish -- "$ctx" "$findings" "$error" "$dry" >"$out" 2>"$err" || finished=$?
+  {
+    rm -f "$out" "$err" "$dir/.findings.$$"
+    exec {sfd}>&- {lfd}>&-
+    cat
+    cat <&4 >&2
+  } <"$out" 4<"$err"
+  return "$finished"
 }
 
 # --- the scheduler -------------------------------------------------------------
@@ -670,7 +519,7 @@ routine_tick() {
 }
 
 _routine_tick_locked() {
-  local dir="$1" wait="$2" now up entry name state due free _routine_waiting
+  local dir="$1" wait="$2" now up entry name state due free
   now="$(_routine_now)"
   if ! _routine_write "$dir/tick.json" "{\"at\":$now}"; then
     printf 'error: cannot write %s, so no routine starts; check that folder\n' "$dir/tick.json" >&2
@@ -689,9 +538,7 @@ _routine_tick_locked() {
     name="$(jq -r .name <<<"$entry")"
     state="$(routine_state "$name")" || continue
     if jq -e '.outbox != []' <<<"$state" >/dev/null; then
-      _routine_waiting=""
-      _routine_with_state "$name" _routine_flush "$name" \
-        || printf 'error: routine %s: its event %s\n' "$name" "${_routine_waiting:-could not be sent}" >&2
+      run_compiled routine flush -- "$name" || true
     fi
     ! jq -e .paused <<<"$state" >/dev/null || continue
     due="$(jq -r '.next_due // empty' <<<"$state")"

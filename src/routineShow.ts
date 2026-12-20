@@ -1,8 +1,6 @@
 // bercail routine show NAME [--run ID] (lib/routine.sh's routine_show, before
 // the port): a routine's state and its last ten runs, or one run and what it
-// found. It reads what src/routineList.ts reads. routine run in Bash still
-// says a run and prints findings with its own _routine_said and
-// _routine_print_findings: tests/routine_show.test.ts holds them together.
+// found. routineFinish.ts uses the same wording for a run and its findings.
 import { Effect, Option } from "effect";
 import type { Schema } from "effect";
 import { isJsonObject } from "./json.ts";

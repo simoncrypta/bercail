@@ -357,10 +357,7 @@ EOF
   declare_routine check
   clock 1795000000
   findings check '{"key":"a","title":"A"}'
-  printf '#!/bin/sh\ncase "$*" in *state.json) exit 1 ;; esac\nexec /usr/bin/mv "$@"\n' >"$BATS_TEST_TMPDIR/bin/mv"
-  chmod +x "$BATS_TEST_TMPDIR/bin/mv"
-  run in_one_shell 'routine_run check 0 1795000000'
-  rm "$BATS_TEST_TMPDIR/bin/mv"
+  NODE_OPTIONS="--import=\"$ROOT/tests/routine_no_state.mjs\"" run in_one_shell 'routine_run check 0 1795000000'
   [[ "$status" -eq 1 && -z "$(inbox_files)" ]] || fail "$output $(inbox_files)"
   findings check '{"key":"b","title":"B"}'
   # The slot is tried again once 15 minutes have gone by.
@@ -373,11 +370,8 @@ EOF
 @test "a run whose state cannot be written sends nothing, and the next run sends what it finds then" {
   declare_routine check
   findings check '{"key":"a","title":"A"}'
-  printf '#!/bin/sh\ncase "$*" in *state.json) exit 1 ;; esac\nexec /usr/bin/mv "$@"\n' >"$BATS_TEST_TMPDIR/bin/mv"
-  chmod +x "$BATS_TEST_TMPDIR/bin/mv"
-  run routine run check
+  NODE_OPTIONS="--import=\"$ROOT/tests/routine_no_state.mjs\"" run routine run check
   [[ "$status" -eq 1 && "$output" == *"could not write its run"* && -z "$(inbox_files)" ]] || fail "$output $(inbox_files)"
-  rm "$BATS_TEST_TMPDIR/bin/mv"
   findings check '{"key":"b","title":"B"}'
   routine run check >/dev/null
   [[ "$(inbox_files | wc -l)" == 1 ]] || fail "$(inbox_files)"
@@ -428,12 +422,14 @@ EOF
   findings check '{"key":"b","title":"B"}'
   routine run check >/dev/null
   shep_inbox
-  printf '#!/bin/sh\n[ "$*" = "-r .event_id" ] && exit 1\nexec /usr/bin/jq "$@"\n' >"$BATS_TEST_TMPDIR/bin/jq"
-  chmod +x "$BATS_TEST_TMPDIR/bin/jq"
+  id="$(jq -r '.outbox[0].event_id' "$STATE/check/state.json")"
+  state check '.outbox[0].event_id = "invalid"' >"$Q/invalid"
+  mv "$Q/invalid" "$STATE/check/state.json"
   run routine run check
-  rm "$BATS_TEST_TMPDIR/bin/jq"
   [[ "$status" -eq 1 && "$(state check '.outbox | length')" == 2 && -z "$(find "$INBOX" -type f)" ]] \
     || fail "$output; outbox $(state check '.outbox | length'); $(find "$INBOX" -type f)"
+  jq --arg id "$id" '.outbox[0].event_id = $id' "$STATE/check/state.json" >"$Q/repaired"
+  mv "$Q/repaired" "$STATE/check/state.json"
   routine run check >/dev/null
   [[ "$(inbox_files | wc -l)" == 2 && "$(state check .outbox)" == "[]" ]] || fail "$(inbox_files)"
   [[ "$(inbox_files | grep -c '/routine_check_[0-9T]*Z-[0-9]*\.json$')" == 2 ]] || fail "$(inbox_files)"
@@ -638,6 +634,23 @@ EOF
   rm "$Q/check.exit"
   routine run check >/dev/null
   [[ "$(ran check)" == 2 ]]
+}
+
+@test "a slow reader of dry-run findings holds neither the routine nor a slot" {
+  declare_routine check
+  # The closing line plus the finding exceeds a 64 KiB Linux pipe. Read one
+  # byte to meet the writer, then leave the rest pending until both probes.
+  jq -nc '{key:"a", title:("x" * 65505)}' >"$Q/check.out"
+  routine run check --dry-run | {
+    IFS= read -r -N 1 first
+    held=""
+    for lock in "$STATE/check/lock" "$STATE/.slots/slot.1"; do
+      flock -n "$lock" true || held="$held $lock"
+    done
+    rest="$(wc -c)"
+    [[ -z "$held" ]] || fail "still locked after output began:$held"
+    [[ "$first" == c && "$rest" -gt 65536 ]] || fail "expected the full dry-run output, got $first and $rest bytes"
+  }
 }
 
 @test "a run while one of the same routine holds its lock is skipped as overlap, by hand too" {

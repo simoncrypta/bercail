@@ -1,13 +1,13 @@
 // A routine run's result (lib/routine.sh's _routine_finish decision, before
 // the port): from state.json as it is under the state lock, the run's
 // context, what it found and its error, the outcome, the state to write, the
-// run's line, what it found with each status, and the event. lib/routine.sh
-// still holds every lock, runs the query, and writes these in its order.
+// run's line, what it found with each status, and the event. routineFinish.ts
+// writes these under state.lock.
 // The highest slot met and next_due keep tests/statechart/routine-run's
 // OneRunPerSlot and NextAfterLast.
-import { Effect, FileSystem, Schema } from "effect";
-import { compact, isJsonObject, savedJson } from "./json.ts";
-import { KEEP_OUTPUTS, failed, nextDue, out, routineFiles } from "./routineList.ts";
+import { Schema } from "effect";
+import { compact, isJsonObject } from "./json.ts";
+import { KEEP_OUTPUTS, nextDue } from "./routineList.ts";
 
 type Json = Schema.Json;
 type Row = { [key: string]: Json };
@@ -43,7 +43,7 @@ export interface RoutineResult {
   state: Row;
   run: Row;
   paused_now?: boolean;
-  findings?: Json;
+  findings?: Array<Schema.JsonObject> | null;
   event?: Json;
 }
 
@@ -143,31 +143,3 @@ export const routineResult = (
   }
   return result;
 };
-
-// routine result CTX FINDINGS ERROR: _routine_result for routine_run, read
-// under its state lock. FINDINGS is the file the findings command wrote, or
-// empty for a run with none.
-export const routineResultCommand = (ctxText: string, findingsFile: string, error: string) =>
-  Effect.gen(function* () {
-    const ctx = yield* savedJson(ctxText);
-    if (!Schema.is(RunContext)(ctx)) {
-      return yield* failed("routine result: the run's context is not what routine_run writes");
-    }
-    const files = yield* routineFiles();
-    const read = yield* files.state(ctx.name);
-    if (read === undefined) {
-      return yield* failed(`routine ${ctx.name}: ${files.unreadable(ctx.name)}`);
-    }
-    let findings: ReadonlyArray<Schema.JsonObject> | null = null;
-    if (findingsFile !== "") {
-      const rows = yield* FileSystem.FileSystem.use((fs) => fs.readFileString(findingsFile)).pipe(
-        Effect.flatMap(savedJson),
-        Effect.mapError(() => failed(`cannot read ${findingsFile}`)),
-      );
-      if (!Schema.is(Schema.Array(Schema.Record(Schema.String, Schema.Json)))(rows)) {
-        return yield* failed(`cannot read ${findingsFile}`);
-      }
-      findings = rows;
-    }
-    yield* out(`${compact(routineResult(read.merged, ctx, findings, error))}\n`);
-  });

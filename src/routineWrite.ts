@@ -1,6 +1,6 @@
 // bercail routine pause, resume and ask (lib/routine.sh's routine_pause and
 // routine_ask, before the port): a routine's paused flag in its state.json,
-// under the state.lock the Bash runner takes for every write of it; and the
+// under the state.lock shared with the runner and scheduler; and the
 // person's request about a routine, as one event in Shep's inbox.
 import { Clock, Effect, FileSystem, Option, Stdio, Stream } from "effect";
 import { compact } from "./json.ts";
@@ -23,14 +23,10 @@ const entryOf = (name: string) =>
       : { entry, file: user.file };
   });
 
-// _routine_with_state and _routine_set_paused: PAUSED in state.json, written
-// whole under state.lock. A resume clears the failures in a row.
-export const routinePause = (name: string, paused: boolean) =>
+// A pause and the end of a run must both read the latest state under this lock.
+export const withStateLock = <A, E, R>(dir: string, name: string, effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
-    yield* entryOf(name);
     const fs = yield* FileSystem.FileSystem;
-    const files = yield* routineFiles();
-    const dir = `${files.dir}/${name}`;
     const lock = `${dir}/state.lock`;
     const flock = Option.getOrUndefined(yield* (yield* Which).find("flock"));
     if (flock === undefined) {
@@ -39,14 +35,25 @@ export const routinePause = (name: string, paused: boolean) =>
       );
     }
     yield* fs.makeDirectory(dir, { recursive: true }).pipe(Effect.mapError(() => failed(`cannot write to ${dir}`)));
-    yield* Effect.scoped(
+    yield* holdFlock(flock, lock, "-x", 10).pipe(
+      Effect.catchTags({
+        FlockOpen: () => failed(`cannot write to ${lock}`),
+        FlockFailed: () => failed(`routine ${name}: its state stayed locked for 10s; see who holds ${lock}`),
+      }),
+    );
+    return yield* effect;
+  }).pipe(Effect.scoped);
+
+// A resume clears the failures in a row.
+export const routinePause = (name: string, paused: boolean) =>
+  Effect.gen(function* () {
+    yield* entryOf(name);
+    const files = yield* routineFiles();
+    const dir = `${files.dir}/${name}`;
+    yield* withStateLock(
+      dir,
+      name,
       Effect.gen(function* () {
-        yield* holdFlock(flock, lock, "-x", 10).pipe(
-          Effect.catchTags({
-            FlockOpen: () => failed(`cannot write to ${lock}`),
-            FlockFailed: () => failed(`routine ${name}: its state stayed locked for 10s; see who holds ${lock}`),
-          }),
-        );
         const read = yield* files.state(name);
         if (read === undefined) {
           return yield* failed(`routine ${name}: ${files.unreadable(name)}`);
