@@ -356,6 +356,36 @@ it("a review desk retains its dispatch identity without locking the session", as
   expect(Reflect.get(globalThis, Symbol.for("bercail.fallback.pin"))).toBe("openai/gpt-6.2-sol");
 });
 
+it("a GPT lead's Sol judge refuses the brief if Pi selected a different model", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  vi.stubEnv("BERCAIL_SOL_JUDGE", "openai/gpt-6.2-sol");
+  const judge = host(opus, ["pi-claude-cli"]);
+  expect(await judge.emit("input")).toEqual({ action: "handled" });
+  expect(judge.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("openai/gpt-6.2-sol"), "error");
+});
+
+it.each(["429 rate_limit_error", "402 out of credits"])(
+  "a GPT lead's Sol judge stops without Fable on %s",
+  async (errorMessage) => {
+    vi.stubEnv("BERCAIL_ROLE", "judge");
+    vi.stubEnv("BERCAIL_SOL_JUDGE", "openai/gpt-6.2-sol");
+    writeFileSync(join(dir, "profile/models"), bridgeLines);
+    const sol = { provider: "openai", id: "gpt-6.2-sol" };
+    const judge = host(sol, ["openai", "claude-bridge"]);
+    expect(await judge.emit("input")).toBeUndefined();
+    const result = await judge.turn({
+      role: "assistant",
+      stopReason: "error",
+      provider: sol.provider,
+      model: sol.id,
+      errorMessage,
+    });
+    expect(judge.setModel).not.toHaveBeenCalled();
+    expect(result.continue).toBe(false);
+    expect(judge.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("usage_limit"), "error");
+  },
+);
+
 it("turning GPT-only off restores mixed fallback after reload", async () => {
   vi.stubEnv("BERCAIL_ROLE", "judge");
   const sol = { provider: "openai", id: "gpt-6.2-sol" };

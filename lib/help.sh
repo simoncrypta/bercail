@@ -285,7 +285,8 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   (bstack-judge) and review-pr's reviewer on GPT Astra, which review while the
   lead decides; background Shep on GPT. Through 2027-01-08 the lead trial runs
   some low-stakes desks' leads on GPT, and low-stakes jobs build on GPT
-  (bstack-builder-gpt), judged on Fable (bstack-judge-fable). In Pi: /validate,
+  (bstack-builder-gpt). GPT leads require an independent OpenAI Sol judge at
+  all stakes. If Sol cannot run, review stops without a stand-in. In Pi: /validate,
   /handoff, /bstack-setup, /how, /why, /unslop, /autopilot (a PR to green;
   pushes, never merges), /pr-review (manual prompt on the current model in
   mixed mode), /statechart. For a Sol pass in GPT-only mode, use review-pr <url>.

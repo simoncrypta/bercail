@@ -88,14 +88,17 @@ and `bstack-judge`. On a job whose planned change touches no `high_stakes` path
 (`bercail policy show`), start the builder from `bstack-builder-gpt`, the same
 builder on GPT-6.3 Astra, and every judge from `bstack-judge-fable`, the same
 judge on Claude Fable. One rule wins over both: no model judges its own work.
-When your model (`$PI_MODEL`) starts with `gpt-`, every judge on any job is
-`bstack-judge-fable`. When it starts with `claude-fable-`, every judge is
+When your model (`$PI_MODEL`) starts with `claude-fable-`, every judge is
 `bstack-judge`. If that role is missing, use the other only if its model did
 not work on the change, and say so on the `Trial:` line. Otherwise report review
 blocked. Your final report on the issue then gets one line, `Trial: lead
 <$PI_PROVIDER/$PI_MODEL>, builder <model(s) or none>, stakes <low|high, from
 /validate>, judge rounds <n>, mistakes <n or none>`. After that date, ignore this
 paragraph.
+
+For GPT leads at all stakes, this overrides the trial: use `bstack-judge-sol` (or
+`bstack-judge` pinned to OpenAI Sol). If Sol cannot run, worked on the change
+or did not complete the review, report review blocked. Never substitute Claude.
 @end@
 
 Start one from your own terminal:
@@ -108,8 +111,8 @@ bercail sibling bstack-builder --name <issue>-build --cwd <worktree> "<brief>"
   `bercail.role`, your desk's space, issue and title as its labels, and your
   brief as its first message, with a last line telling it to report to you with
   `hc send`. A role this machine does not have fails and names the ones it has.
-- A judge on your own model starts on another model instead, and says which;
-  with none set up, it starts nothing: report review blocked.
+- A GPT lead can only use an independent Sol judge. Other leads get a stand-in
+  for a judge on their own model. With no eligible judge, report review blocked.
 - Names are unique among live terminals, 1-32 of `a-z 0-9 - _`. For another round
   use a new name (`<issue>-build-2`), or `hc rm` the old terminal first.
 - Each sibling holds 250 MB or more. Once you have read its final result, end

@@ -25,13 +25,13 @@ const Argv = Schema.NonEmptyArray(Schema.String);
 // the order one is taken: Sol, then Claude where Claude is allowed.
 const STAND_INS = ["bstack-judge-sol", "bstack-judge-claude"];
 
-// The model an argv runs, without its provider or effort: Astra on openai and
-// on openai-codex, at any effort, is one model. Empty: Pi's default model.
-const modelOf = (argv: ReadonlyArray<string>) => {
+const pinOf = (argv: ReadonlyArray<string>) => {
   const index = argv.indexOf("--model");
-  const model = index >= 0 ? (argv[index + 1] ?? "") : "";
-  return model.slice(model.lastIndexOf("/") + 1).split(":", 1)[0] ?? "";
+  return index < 0 ? "" : (argv[index + 1]?.split(":", 1)[0] ?? "");
 };
+
+// Astra on openai and on openai-codex, at any effort, is one model.
+const modelOf = (pin: string) => pin.slice(pin.lastIndexOf("/") + 1).split(":", 1)[0] ?? "";
 
 // hc's own words when it said any, on one line.
 const hcError = (error: { readonly message: string; readonly stderr?: string | undefined }) =>
@@ -47,7 +47,7 @@ export const siblingCommand = Command.make(
     cwd: Flag.String("cwd").pipe(Flag.optional, Flag.withDescription("its folder (default: here)")),
     brief: Argument.String("brief").pipe(Argument.withDescription("its task")),
   },
-  ({ role, name, cwd, brief }) =>
+  ({ role: requested, name, cwd, brief }) =>
     Effect.gen(function* () {
       const caller = yield* variable("HC_TERMINAL_ID");
       if (!caller) {
@@ -61,6 +61,11 @@ export const siblingCommand = Command.make(
         Effect.mapError(() => new SiblingError({ message: `cannot read ${file}; run bercail update` })),
       );
       const known = isJsonObject(roles) ? Object.keys(roles).join(", ") : "";
+      // Older leads still ask for the trial's Fable judge. GPT-only publishes Sol as bstack-judge.
+      const lead = modelOf((yield* variable("PI_MODEL")) ?? "");
+      const solOnly = lead.startsWith("gpt-") && /^bstack-judge(?:-(sol|fable|claude))?$/.test(requested);
+      const solRole = at(roles, "bstack-judge-sol") ? "bstack-judge-sol" : "bstack-judge";
+      const role = solOnly ? solRole : requested;
       let argv: ReadonlyArray<string> = yield* Schema.decodeUnknownEffect(Argv)(at(roles, role)).pipe(
         Effect.mapError(() => new SiblingError({ message: `no bstack role ${role} in ${file} (it has: ${known})` })),
       );
@@ -70,12 +75,10 @@ export const siblingCommand = Command.make(
         const models = yield* readText(`${profile}/models`).pipe(Effect.orElseSucceed(() => ""));
         const pins = models.replaceAll(/#\w+$/gm, "").trimEnd();
         const model = role === "bstack-judge" ? "gpt-6.2-sol" : "gpt-6.3-astra";
-        const index = argv.indexOf("--model");
         const ready = ["openai", "openai-codex"].some(
           (provider) =>
             pins === `gpt_only=true\ngpt=${provider}/gpt-6.3-astra\njudge=${provider}/gpt-6.2-sol` &&
-            index >= 0 &&
-            argv[index + 1]?.split(":", 1)[0] === `${provider}/${model}`,
+            pinOf(argv) === `${provider}/${model}`,
         );
         if (!ready) {
           return yield* new SiblingError({ message: "GPT-only profile is not ready; run bercail reconfigure" });
@@ -83,16 +86,27 @@ export const siblingCommand = Command.make(
       }
       // No model judges its own work. The lead's model is not always the profile's:
       // a desk started before gpt_only changed keeps its own.
-      const lead = yield* variable("PI_MODEL");
-      const own = modelOf(argv);
-      if (lead && argv.includes("BERCAIL_ROLE=judge") && own === modelOf(["--model", lead])) {
+      const pin = pinOf(argv);
+      const own = modelOf(pin);
+      if (solOnly) {
+        const seat = argv.indexOf("BERCAIL_ROLE=judge");
+        if (seat < 0 || !/^openai(?:-codex)?\/gpt-\d+(?:\.\d+)*-sol$/.test(pin)) {
+          return yield* new SiblingError({
+            message: "GPT leads require an OpenAI Sol judge; check /login and run bercail reconfigure; review blocked",
+          });
+        }
+        if (own === lead) {
+          return yield* new SiblingError({ message: `${role} runs on ${own}, your own model; review blocked` });
+        }
+        argv = [...argv.slice(0, seat + 1), `BERCAIL_SOL_JUDGE=${pin}`, ...argv.slice(seat + 1)];
+      } else if (lead && argv.includes("BERCAIL_ROLE=judge") && own === lead) {
         const standIn = STAND_INS.flatMap((name) => {
           const other = Schema.decodeUnknownOption(Argv)(at(roles, name));
           if (Option.isNone(other)) {
             return [];
           }
           // One with no --model would run Pi's default model, which can be the lead's.
-          const model = modelOf(other.value);
+          const model = modelOf(pinOf(other.value));
           return model && model !== own ? [other.value] : [];
         })[0];
         if (standIn === undefined) {

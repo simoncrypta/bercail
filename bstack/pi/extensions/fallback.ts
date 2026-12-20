@@ -369,6 +369,18 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
+  // Check the running Pi, not just --model: a missing pin can leave Pi on its default.
+  const solJudge = process.env.BERCAIL_ROLE === "judge" && process.env.BERCAIL_SOL_JUDGE;
+  if (solJudge) {
+    pi.on("input", async (_event, ctx) => {
+      if (`${ctx.model?.provider}/${ctx.model?.id}` === solJudge && find(ctx, solJudge)) return;
+      const text = `Review blocked: Pi did not load ${solJudge}; check /login and the active model.`;
+      ctx.ui.notify(text, "error");
+      await tellParent(text, ctx);
+      return { action: "handled" };
+    });
+  }
+
   pi.on("session_start", async (_event, ctx) => {
     if (process.env.HC_TERMINAL_ID) {
       try {
@@ -494,6 +506,11 @@ export default function (pi: ExtensionAPI) {
       const scope = claim && !planWindows.has(claim) ? current : assistant.provider;
       const lifts = rejection?.reset ? Math.max(rejection.reset, Date.now() + passedReset) : Date.now() + unknownReset;
       for (const name of claudeProviders.has(scope) ? claudeProviders : [scope]) limited.set(name, lifts);
+    }
+
+    if (solJudge) {
+      await stopFailure(failure, ctx);
+      return { continue: false };
     }
 
     // Fable, the Claude plan's model with a limit of its own, stands in for two: the judge, while

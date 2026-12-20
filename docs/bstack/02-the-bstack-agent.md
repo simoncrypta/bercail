@@ -48,7 +48,8 @@ Every role but the lead is an `hc` sibling agent the lead starts with
 | build, on GPT | `bstack-builder-gpt` | the same, on low-stakes jobs in the lead trial through 2027-01-08 |
 | build, on Fable | `bstack-builder-fable` | the same, from the Fable builder trial that ended on 2026-11-30 |
 | judge | `bstack-judge` | a second opinion on hard design calls, prose, and the intent and description check at `/validate`; the lead decides |
-| judge, on Fable | `bstack-judge-fable` | the same, for a low-stakes job in the lead trial, and every job a lead on GPT runs |
+| judge, on Fable | `bstack-judge-fable` | the same, for low-stakes jobs with an Opus lead in the lead trial |
+| judge, on Sol | `bstack-judge-sol` | the independent judge for GPT leads |
 | autopilot | `bstack-autopilot` | an open PR to get green |
 
 By default the lead, the builder and autopilot run on Claude Opus, and the judge
@@ -65,10 +66,9 @@ limit holds Opus alone ([how it runs](../bstack.md#how-it-runs)).
 Through 2027-01-08 the lead trial runs some desks' leads on GPT-6.3 Astra,
 started by Shep with `--model` on low-stakes jobs, to compare them with Opus
 leads. On a job whose planned change touches no `high_stakes` path, every lead
-starts `bstack-builder-gpt` and that job's judge from `bstack-judge-fable`, so
-both kinds of lead are judged alike. A lead on GPT takes `bstack-judge-fable`
-on every job, and a lead on Fable `bstack-judge`, so no model judges its own
-work while both roles are there. Every lead's report gets a `Trial:` line
+starts `bstack-builder-gpt`. Opus leads use `bstack-judge-fable` for those jobs
+and Fable leads use `bstack-judge`. GPT leads always need an independent
+OpenAI Sol judge. If Sol cannot run, review stops without a Claude fallback. Every lead's report gets a `Trial:` line
 (lead model, builder model, stakes, judge rounds, mistakes). Shep adds the
 review outcome after you review it.
 
