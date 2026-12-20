@@ -90,7 +90,7 @@ export const checked = (json: unknown) =>
       successor !== undefined &&
       (!isTrail(issue) || typeof successor !== "string" || !isTrail(successor) || successor === issue)
     ) {
-      return yield* fail("successor must be another trail:N, for a follow-up to a closed trail's live desk");
+      return yield* fail("successor must be another trail:N, for a complete or closed trail's live desk");
     }
     // The issue as given, and its task: a job never stacks on itself.
     const itself = new Set<unknown>([raw.issue, `task:${issue}`]);

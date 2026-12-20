@@ -23,22 +23,26 @@ export interface Job {
 
 const Issue = Schema.Struct({ id: text, title: text, metadata: loose(Schema.Struct({ bercail_task: field })) });
 
-// A closed trail takes only a follow-up naming its open successor, never a new desk.
+// Entire keeps a merged trail open with phase complete.
 export const issue = (repo: string, id: string, successor?: string) =>
   Effect.gen(function* () {
     if (isTrail(id)) {
       const trail = yield* ownTrail(repo, id);
       if (successor) {
-        if (trail.status !== "closed") {
-          return yield* fail("successor is only for a closed trail's live desk");
+        if (trail.status !== "closed" && trail.phase !== "complete") {
+          return yield* fail("successor is only for the live desk of a complete or closed trail");
         }
-        if ((yield* ownTrail(repo, successor)).status !== "open") {
-          return yield* fail(`successor ${successor} is not open; name an open trail of this repo`);
+        const next = yield* ownTrail(repo, successor);
+        if (next.status !== "open" || next.phase === "complete") {
+          const why = next.status !== "open" ? "not open" : "complete";
+          return yield* fail(`successor ${successor} is ${why}; name an open trail of this repo that is not complete`);
         }
       } else if (trail.status === "closed") {
         return yield* fail(
           `${id} is closed; reopen it with entire trail update ${yield* trailNumber(id)} --status open, or name an open successor for a follow-up to its live desk`,
         );
+      } else if (trail.phase === "complete") {
+        return yield* fail(`${id} is complete; name an open successor for a follow-up to its live desk`);
       }
       const job: Job = {
         id,

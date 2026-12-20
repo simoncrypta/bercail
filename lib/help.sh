@@ -49,7 +49,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 task dispatch [--wait-ready] [--dry-run] (JSON stdin; a first visible desk, or a follow-up into the original desk's session,
                   shown at its next turn even while it works, including on another branch of its checkout;
                   a gone owner's checkout gets a new desk, unasked;
-                  a closed trail takes only a follow-up to its live desk with "successor":"trail:N" (open in this repo);
+                  a closed or complete trail takes only a follow-up to its live desk with "successor":"trail:N" (open in this repo and not complete);
                   stackedOn plus stackReason: start a blocked trail on its open parents' work (cut from a committed parent's head) without changing merge order,
                   or cut a beads job's new branch from one task's committed branch (task:ID);
                   --wait-ready: return once a new desk's Pi is up, with the message queued;

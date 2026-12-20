@@ -580,7 +580,27 @@ describe("dispatch of a trail", () => {
     }),
   );
 
+  live("dispatch refuses a new desk on a complete trail even when its status is open", () =>
+    Effect.gen(function* () {
+      trail(1, "Research", "open", "complete");
+      expect(yield* refusal()).toContain("trail:1 is complete");
+      expect(calls(/^spawn /)).toEqual([]);
+      expect(existsSync(jobFile("1.json"))).toBe(false);
+    }),
+  );
+
   const follow = (r: Json) => ({ ...r, requestId: "r2", kind: "scope", successor: "trail:2", branch: undefined });
+
+  live("a complete trail's live desk gets a follow-up for an open successor", () =>
+    Effect.gen(function* () {
+      trail(1, "Research", "open", "review");
+      trail(2, "Results", "open", "planning");
+      yield* dispatch();
+      livePi("t21", wt("login"), "trail:1");
+      trails().get(1)!.phase = "complete";
+      expect(yield* dispatch(follow)).toMatchObject({ status: "queued", owner: { desk: "t21" } });
+    }),
+  );
 
   live("a closed trail's live desk gets the successor once, without moving either job", () =>
     Effect.gen(function* () {
@@ -635,7 +655,7 @@ describe("dispatch of a trail", () => {
     }),
   );
 
-  live("only a closed trail takes a distinct open successor in its own repo", () =>
+  live("only a closed or complete trail takes a distinct open successor in its own repo", () =>
     Effect.gen(function* () {
       trail(1, "Research", "open", "planning");
       trail(2, "Results", "open", "planning");
@@ -649,6 +669,8 @@ describe("dispatch of a trail", () => {
         trails().get(2)!.status = status;
         expect(yield* refusal(follow)).toContain("successor trail:2 is not open");
       }
+      trail(2, "Results", "open", "complete");
+      expect(yield* refusal(follow)).toContain("successor trail:2 is complete");
       trail(2, "Web only", "open", "planning", "", "web");
       expect(yield* refusal(follow)).toContain(`trail:2 is not a trail of ${w.repo}`);
       expect(calls(/^spawn /)).toEqual([]);
