@@ -13,6 +13,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { QuestionStore, projection } from "./questions.ts";
 
 export const DECISIONS = "## Decisions and open questions";
@@ -269,6 +270,11 @@ export default function (pi: ExtensionAPI) {
       `${event.reason} compaction: ${event.fromExtension ? "Shep's summary (board, rules, decisions)" : "Pi's default summary"}` +
         `, ${summary.length} characters, tokens ${tokensBefore} before, ${await tokensAfter(ctx)} after`,
     );
+  });
+  // Pi 1.8–1.10 flushes TUI input without awaiting its input hooks. Let those
+  // microtasks finish before Pi checks the steering queue one last time.
+  pi.on("agent_before_settle", async (_event, ctx) => {
+    if (ctx.sessionManager.getLeafEntry()?.type === "compaction") await setImmediate();
   });
   pi.on("session_compact_failed", (event) => {
     if (skipped && event.aborted) return void (skipped = false);

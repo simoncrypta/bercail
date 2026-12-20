@@ -5,6 +5,10 @@
 // fixed decisions; anything else is echoed.
 import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 
 function textOf(message: any): string {
   const c = message?.content;
@@ -17,6 +21,12 @@ function textOf(message: any): string {
 }
 
 export default function (pi: ExtensionAPI) {
+  pi.on("session_before_compact", async ({ reason, signal }) => {
+    if (reason !== "threshold") return;
+    const hold = join(homedir(), "hold-compaction");
+    while (existsSync(hold)) await setTimeout(50, undefined, { signal });
+  });
+
   pi.registerProvider("fake", {
     api: "shep-context",
     baseUrl: "http://invalid.invalid",

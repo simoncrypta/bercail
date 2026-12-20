@@ -10,6 +10,7 @@ import {
   appendFileSync,
   copyFileSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -17,6 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Term, fail, fails, killAll, pass, sleep, waitFor } from "./live_term.ts";
@@ -214,9 +216,20 @@ async function body(dir: string): Promise<void> {
   const log = readFileSync(join(shepDir, "compaction.log"), "utf8");
   if (!log.includes("manual compaction: Shep's summary")) fail(`compaction.log: ${log}`);
 
-  // Past compact_at, Pi compacts on its own, with Shep's summary.
-  await shep.type("big");
-  await waitFor("the big reply", () => replies(session).some((r) => r.startsWith("Shep big:")), { timeout: 60 });
+  // Keep the threshold compaction open until Pi confirms it queued "next".
+  const hold = join(home, "hold-compaction");
+  const mark = shep.size();
+  const shown = (text: string) => waitFor(text, () => shep.screenSince(mark).includes(text), { term: shep });
+  writeFileSync(hold, "");
+  try {
+    await shep.type("big");
+    await waitFor("the big reply", () => replies(session).some((r) => r.startsWith("Shep big:")), { timeout: 60 });
+    if (!(await shown("Auto-compacting"))) return;
+    await shep.type("next");
+    if (!(await shown("Queued message for after compaction"))) return;
+  } finally {
+    rmSync(hold);
+  }
   if (await waitFor("a threshold compaction", () => compactions(session).length === 2, { timeout: 90 })) {
     c = compactions(session)[1]!;
     if (c.details?.reason !== "threshold" || !(c.summary ?? "").includes("- live-1: Live job"))
@@ -224,10 +237,14 @@ async function body(dir: string): Promise<void> {
     else if ((c.tokensBefore ?? 0) <= COMPACT_AT) fail(`compacted under compact_at: tokensBefore ${c.tokensBefore}`);
     else pass(`past compact_at (${c.tokensBefore} > ${COMPACT_AT} tokens) Pi compacts with Shep's summary`);
   }
-  // Pi can discard input while automatic compaction is still running.
-  await shep.type("next");
   await answered("next", 90);
   await shep.stop(10);
+  const prompts = entries(session).filter(
+    (e) => e.type === "message" && e.message?.role === "user" && textOf(e.message) === "next",
+  ).length;
+  const echoes = replies(session).filter((r) => r === "Shep ok: next").length;
+  if (prompts !== 1 || echoes !== 1) fail(`'next': ${prompts} user entries and ${echoes} replies`);
+  else pass("Pi delivers the message queued during automatic compaction exactly once");
 
   // Rollover on: the next threshold starts a fresh session seeded with the
   // board and the rules; the old one stays on disk.
@@ -255,8 +272,7 @@ async function body(dir: string): Promise<void> {
   await shep.stop(10);
 }
 
-const dir = `/tmp/shep-context-live.${process.pid}`;
-mkdirSync(dir);
+const dir = mkdtempSync(join(tmpdir(), "shep-context-live."));
 try {
   await body(dir);
 } finally {
