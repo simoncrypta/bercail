@@ -34,6 +34,35 @@ when you go against it.
 None fits: write a five-step playbook for this task in your todo list first,
 each step ending in something you can check.
 
+## Device sessions
+
+Drive the harness from one list, one entry per attempt. Count setup and
+cleanup, including a helper's own login for a read. Name each write by what
+it changes. Use public labels, never secrets or commands. Disable automatic
+retries. If you cannot account for a helper's effects, stop.
+
+Use this skill's `scripts/device-scope` in the harness before first contact.
+For example, from the job's checkout, with `run_step` doing one action:
+
+```bash
+scope=~/.agents/skills/bstack/scripts/device-scope
+actions=(login read logout login read logout)
+if [[ -z ${revision:-} ]]; then
+  exec "$scope" plan dev-box "${actions[@]}"
+fi
+"$scope" check "$revision" "$job" dev-box "${actions[@]}" || exit 1
+for action in "${actions[@]}"; do run_step "$action" || exit 1; done
+```
+
+1. Plan offline. End the turn with the printed line, what will happen, when
+   and why. Ask Shep for a scope card.
+2. Only after the person picks **Run once**, use the revision Shep sends
+   (`Qn@rev`) and the job id (beads id or `trail:<n>`). Keep the job's other
+   limits, including the time window. A **Stop** pick ends the run.
+3. If the check fails or another action is needed, stop. Report what already
+   ran and the new plan to Shep for a fresh card. Never reuse a pick, even
+   for a retry. The check compares counts, not past runs.
+
 ## investigation
 
 1. Restate the question in one sentence.

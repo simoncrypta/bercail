@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Check the harness's whole action list before it touches the device.
+set -euo pipefail
+export LC_ALL=C
+
+usage() {
+  printf '%s\n' 'usage: device-scope plan DEVICE ACTION...' \
+    '       device-scope check Qn@rev JOB DEVICE ACTION...' \
+    'Use public device and action labels only: alphanumeric first, then alphanumeric, dot, underscore or dash.' >&2
+  exit 2
+}
+
+stop() {
+  printf 'device-scope: stop: %s; ask Shep for a new scope card with this first line:\n%s\n' "$1" "$line" >&2
+  exit 1
+}
+
+mode="${1:-}"
+case "$mode" in
+  plan) shift ;;
+  check)
+    [[ $# -ge 5 ]] || usage
+    token="$2" job="$3"
+    shift 3 ;;
+  *) usage ;;
+esac
+[[ $# -ge 2 ]] || usage
+for label in "$@"; do
+  [[ "$label" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || usage
+done
+device="$1"
+shift
+counts="$(jq -nr --args '$ARGS.positional | group_by(.) | map("\(.[0])=\(length)") | join(" ")' "$@")"
+line="Device scope: $device $counts"
+# briefShown in the Decisions panel clips planning cards at 240 characters.
+if ((${#line} > 240)); then
+  printf 'device-scope: counts exceed the card preview; split the run and ask Shep for separate cards\n' >&2
+  exit 1
+fi
+if [[ "$mode" == plan ]]; then
+  printf '%s\n' "$line"
+  exit 0
+fi
+
+[[ "$token" =~ ^Q[1-9][0-9]*@[1-9][0-9]*$ && "$job" =~ ^([a-zA-Z0-9][a-zA-Z0-9._-]*|trail:[1-9][0-9]*)$ ]] \
+  || stop 'expected a question revision and job id'
+root="$(git rev-parse --show-toplevel)" || stop 'not in the job worktree'
+bercail shep question get "$token" | jq -se --arg job "$job" --arg root "$root" --arg line "$line" '
+  length == 1 and (.[0] |
+    .kind == "planning" and (.reversible | not) and .status == "answered" and
+    .answer.choice == "Run once" and (.answer.source | IN("panel picker", "discuss picker", "terminal picker")) and
+    .target.issue == $job and .target.worktree == $root and
+    (.brief // "" | split("\n")[0]) == $line)' >/dev/null \
+  || stop 'no matching Run once pick for this plan, job and worktree'
+bercail shep question check "$token" | jq -se 'length == 1 and .[0].status == "fresh"' >/dev/null \
+  || stop 'could not confirm the pick is fresh'

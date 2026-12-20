@@ -27,6 +27,18 @@ The lead is the Pi on the desk. It reads the job, picks a [playbook](bstack/02-t
 
 Discuss, a card's side conversation, runs on Claude Opus, and `bercail review-pr`'s reviewer on GPT. GPT-6.3 Astra takes the GPT seats because it is a second opinion from another provider, costs no more than 6.2 on the API, and gets three times 6.2's usage on a ChatGPT plan. Background Shep moved to it from Fable, so its waits leave the Claude plan to the desks ([the plan](plans/gpt63-routing.md)). Through 2027-01-08 the lead trial compares GPT-6.3 Astra leads with Opus leads on low-stakes jobs, which build on GPT-6.3 Astra and are judged on Claude Fable ([the roles](bstack/02-the-bstack-agent.md#the-roles), [the plan](plans/gpt63-routing.md#the-lead-trial)). A high-stakes build stays on Opus. The models are picked at setup and on each update: the newest of each plan, unless you pin one ([Make it yours](bstack/08-make-it-yours.md)). Without a ChatGPT login the judge runs on Claude. A rate limit pauses a role until it resets, or moves it to Claude Fable ([below](#how-it-runs)).
 
+## Device sessions
+
+Before a desk touches a live device, its harness lists the actions it will run. A read that opens a second session counts as another login, even if a helper does it. The [bstack skill](../skills/bstack/SKILL.md#device-sessions) counts the list for Shep's [Decisions card](shep.md#the-decisions-panel). For example:
+
+```text
+Device scope: dev-box login=2 logout=2 read=2
+```
+
+The counts must fit in the card's 240-character preview. For a longer plan, the desk splits the run and asks for separate cards.
+
+Choose **Run once** or **Stop**. There is no timeout default. The harness checks the same list against your fresh pick for this job and checkout before it starts. Even one extra login stops the whole run for a new card. This checks the plan, not the traffic: it cannot see unlisted calls inside a helper or detect a reused pick. The desk must ask again for a retry.
+
 ## How a desk finishes: `/validate`
 
 A desk ends every build with `/validate` ([Review it](bstack/05-review.md#validate)). It re-reads the job, runs the tests that cover the diff and the repo's `verify-<repo>` skill, runs `unslop` on the diff, and stages everything with `git add`. It writes what it ran, with exit codes and evidence, to `.bercail/validate.json`, and the change's description to `.bercail/description.md`, which `bercail describe check` holds against the staged tree. Then the judge reads the diff, the description and the issue: does the diff do what the issue asks, is every claim backed, and what could be removed. The lead fixes what holds up and reports.

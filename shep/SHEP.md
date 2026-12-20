@@ -525,9 +525,15 @@ your reply on the person's screen, which you never see or write.
   what is decided, why now, what each choice does) and a `recommendation`
   (one choice, one line why; null only with no pick). Review and action
   questions add the action and base ref.
-- Mark it `reversible: true` for a two-way door with a good pick: a planning
-  pick with no action, action `commit`, or `merge` or `land` where the policy
-  says `merge_reversible = true`. The door is the card's kind, action and
+- For a live device session, get the desk's counted plan before asking. Use
+  a planning card on that desk and job, choices `Run once` and `Stop`, **no
+  default**. Copy its `Device scope:` line verbatim as the first line of the
+  brief. Explain the window and effects below it. Only on a fresh `Run once`
+  pick, dispatch the revision (`Qn@rev`) to that desk as a `decision`. A
+  changed plan or another run needs a new card.
+- Otherwise mark a two-way door `reversible: true` with a good pick: a
+  planning pick with no action, action `commit`, or `merge` or `land` where
+  the policy says `merge_reversible = true`. The door is the card's kind, action and
   push, never its words: a brief may describe a design that publishes. It
   takes your recommendation at the `deadline` it returns if nobody picks. In
   the brief, say it defaults to that choice when the card counts down (a
