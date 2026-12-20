@@ -51,6 +51,7 @@ interface World {
   ls: Array<Json>;
   pis: Map<number, { ticks: string; cwd: string }>;
   log: Array<string>;
+  repoView?: Json;
   entireDown: boolean;
   downAfterMerge: boolean;
   mergeHeld: boolean;
@@ -178,7 +179,7 @@ const entire = (args: ReadonlyArray<string>, cwd: string): ProcResult => {
       return ok(`Merged ${args[2]}`);
     }
     case "repo view":
-      return ok({ id: `R-${origin.split("/").at(-1)}` });
+      return ok(w.repoView ?? { id: `R-${origin.split("/").at(-1)}` });
     case "trail comment":
       return failed("refusing `entire trail comment add` from a Pi session: trail comments are for people");
     default:
@@ -782,6 +783,22 @@ describe("dispatch of a trail", () => {
       expect(retry.status).toBe("unknown");
       expect(retry.next).toMatch(/^Not finished: trail:1 is blocked by #2/);
       expect(calls(/^spawn /)).toHaveLength(1);
+    }),
+  );
+
+  live("job show accepts a GitHub mirror only when its repoId is on the trail", () =>
+    Effect.gen(function* () {
+      git(w.repo, "remote", "set-url", "origin", "git@github.com:proj/app.git");
+      trail(1, "Shared work", "open", "review");
+      trails().get(1)!.repoIds = ["R-web", "R-app"];
+      const show: JobArgs = ["job", "show", "trail:1", "--repo", w.repo, "--json"];
+      w.repoView = { repoId: "R-app" };
+      expect(JSON.parse(yield* cli(show)).title).toBe("Shared work");
+
+      for (const view of [{ repoId: "R-other" }, {}]) {
+        w.repoView = view;
+        expect(yield* cliError(show)).toContain(`trail:1 is not a trail of ${w.repo}`);
+      }
     }),
   );
 

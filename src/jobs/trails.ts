@@ -50,7 +50,7 @@ export const Change = Schema.Struct({
 export type Change = typeof Change.Type;
 
 const TrailPage = Schema.Struct({ items: field, nextPageToken: field });
-const RepoView = Schema.Struct({ id: field });
+const RepoView = Schema.Struct({ repoId: field, id: field });
 
 export const TRAIL = /^trail:([1-9][0-9]{0,8})$/;
 export const isTrail = (id: string): boolean => TRAIL.test(id);
@@ -244,15 +244,16 @@ export function waitingOn(trail: Trail, known: ReadonlyMap<string, Trail>): Arra
 export const ownTrail = (repo: string, id: string) =>
   Effect.gen(function* () {
     const trail = yield* trailShow(repo, id);
-    const mine = (yield* entire(repo, ["repo", "view", "--json"]).pipe(
+    const view = yield* entire(repo, ["repo", "view", "--json"]).pipe(
       Effect.flatMap(decodeFields(RepoView, `entire repo view for ${repo} returned no repo`)),
-    )).id;
-    if (!mine || !Array.isArray(trail.repoIds) || !trail.repoIds.includes(mine)) {
+    );
+    const repoId = view.repoId ?? view.id;
+    if (typeof repoId !== "string" || !repoId || !Array.isArray(trail.repoIds) || !trail.repoIds.includes(repoId)) {
       return yield* new JobError({
         message: `${id} is not a trail of ${repo}; use the checkout of the repo it belongs to`,
       });
     }
-    return { ...trail, repoId: mine };
+    return { ...trail, repoId };
   });
 
 // What one trail waits on, read only when its body names blockers: the repo's
