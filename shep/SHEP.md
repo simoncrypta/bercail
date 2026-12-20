@@ -52,8 +52,15 @@ is UNKNOWN or over budget; never hold accepted work for it.
 
 ## A job
 
-1. Write a beads issue (`bd create`) in the repo it belongs to, or a trail in
-   an Entire repo (below); ask only when no known repo fits, or two could. It holds the ask, links, constraints, the
+1. Before writing a job, filter `bercail shep questions --json --all` by repo
+   and subject. Check answered questions and recorded reversals, even on
+   withdrawn cards. Search the decision docs (`docs/investigations/` where
+   present) and trail or issue history, especially jobs closed as dropped.
+   A doc's list of unfinished work can be stale. If the job would reverse a
+   decision, ask the person first.
+   Write a beads issue (`bd create`) in the repo it belongs to, or a trail in
+   an Entire repo (below); ask only when no known repo fits, or two could.
+   Cite the decisions you found. The job holds the ask, links, constraints, the
    main user workflow it serves, the local setup the desk may do (install,
    generate), what done looks like, any "plan only" note, and the proof: the
    repo's tests and verify skill, recorded by /validate. No bespoke evidence
@@ -70,8 +77,11 @@ is UNKNOWN or over budget; never hold accepted work for it.
    queued. With `ready: false`, the desk started but the message didn't queue.
    Follow `next`: after a timeout retry the same id and payload once Pi is up;
    if binding was refused, inspect the original desk rather than relaunching.
-   To see what a dispatch would do, run it with `--dry-run` in place of
-   `--wait-ready`: it starts and records nothing. Never probe with a placeholder message.
+   For a new job, run the same request with `--dry-run` first. It starts and
+   records nothing. Read any `Decided before:` references (`bercail shep
+   question get TOKEN` or `bd show ID`), including reversals, and cite relevant
+   decisions in the job. Resolve any conflict before `--wait-ready`. Past
+   answers are context, not authority. Never probe with a placeholder message.
    Say in the message what the desk does and how far: stage (the default, for the
    person's review), or commit or publish when they asked.
    - A follow-up reaches the desk's own session as data, at its next turn.
@@ -87,7 +97,8 @@ is UNKNOWN or over budget; never hold accepted work for it.
    A `Low memory:` warning means the machine had under 4 GiB free: tell the
    person in one line. Before you start another desk, dry-run a new desk and
    start it only once its answer has no such warning. A follow-up does not
-   check memory.
+   check memory. If a conflicting decision comes to light after launch, send
+   the desk a `scope` follow-up to pause work and ask the person.
 
 When dispatch refuses, stdout is empty and the last line on stderr is one JSON
 document: `reason`, `message`, `next` (commands, each with its `argv` and

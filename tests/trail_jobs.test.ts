@@ -484,6 +484,26 @@ afterEach(() => {
 });
 
 describe("dispatch of a trail", () => {
+  live("a trail title can match a past decision by its prompt alone before a desk starts", () =>
+    Effect.gen(function* () {
+      trail(1, "Production web app signs in through the gateway's token (POST /auth/api-token)", "open", "planning");
+      const card = {
+        id: "Q1172",
+        revision: 2,
+        kind: "review",
+        status: "answered",
+        prompt: "The production app can sign in through the gateway's token endpoint. Land it or drop it?",
+        target: { repo: join(w.repo, ".git"), issue: "trail:2", topic: "trail-2-review" },
+        answer: { choice: "Drop it, close the trail", at: "2026-12-03T16:15:01Z" },
+      };
+      mkdirSync(join(w.state, "shep"));
+      writeFileSync(join(w.state, "shep/questions.json"), JSON.stringify({ questions: [card] }));
+      const dry = yield* dispatch(undefined, true);
+      expect(dry.warning).toContain("Decided before: Q1172@2");
+      expect(calls(/^spawn |^entire trail list/)).toHaveLength(0);
+    }),
+  );
+
   live("a trail goes from dispatch to its desk's report and close, and its job record stays on this machine", () =>
     Effect.gen(function* () {
       trail(1, "Research the login flow", "open", "planning", "Find where the session expires.");

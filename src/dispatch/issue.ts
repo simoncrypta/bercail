@@ -12,15 +12,16 @@ import type { Task } from "./model.ts";
 const text = loose(Schema.String);
 const field = Schema.optional(Schema.Unknown);
 
-// What dispatch reads of its job: the id, what a trail still waits on, and the
-// task its metadata (or a trail's job record) holds.
+// What dispatch reads of its job: the id, its title, what a trail still waits
+// on, and the task its metadata (or a trail's job record) holds.
 export interface Job {
   readonly id: string;
+  readonly title: string;
   readonly waiting?: ReadonlyArray<string>;
   readonly task: unknown;
 }
 
-const Issue = Schema.Struct({ id: text, metadata: loose(Schema.Struct({ bercail_task: field })) });
+const Issue = Schema.Struct({ id: text, title: text, metadata: loose(Schema.Struct({ bercail_task: field })) });
 
 // A closed trail takes only a follow-up naming its open successor, never a new desk.
 export const issue = (repo: string, id: string, successor?: string) =>
@@ -41,6 +42,7 @@ export const issue = (repo: string, id: string, successor?: string) =>
       }
       const job: Job = {
         id,
+        title: typeof trail.title === "string" ? trail.title : "",
         waiting: successor ? undefined : yield* trailWaits(repo, trail),
         task: yield* readRecord(repo, id),
       };
@@ -51,7 +53,7 @@ export const issue = (repo: string, id: string, successor?: string) =>
     if (value.id !== id) {
       return yield* fail(`bd does not know ${id} in ${repo}`);
     }
-    const job: Job = { id, task: value.metadata?.bercail_task };
+    const job: Job = { id, title: value.title ?? "", task: value.metadata?.bercail_task };
     return job;
   });
 
@@ -123,12 +125,16 @@ export const logicalTarget = (value: unknown) => {
   return fail("target must be pr:N, a GitHub PR URL, task:ID, or trail:N (never a branch name)");
 };
 
-// An issue of bd list, as dispatch reads it for ownership. Its dependencies and
-// metadata stay as bd gave them: each is read where and as the old code read
-// it (at, includesIn), so a part it cannot read never hides the rest.
+// An issue of bd list, as dispatch reads it for ownership and for the jobs
+// dropped before (decisions.ts). Its dependencies and metadata stay as bd gave
+// them: each is read where and as the old code read it (at, includesIn), so a
+// part it cannot read never hides the rest.
 const Listed = Schema.Struct({
   id: text,
   status: field,
+  title: text,
+  close_reason: text,
+  closed_at: text,
   dependencies: field,
   metadata: field,
 });

@@ -53,6 +53,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                   or cut a beads job's new branch from one task's committed branch (task:ID);
                   --wait-ready: return once a new desk's Pi is up, with the message queued;
                   --dry-run: dispatch's checks, then would-start or would-queue, and nothing created or recorded;
+                  a first dispatch (including --dry-run) warns of related answered questions and dropped beads jobs;
                   "model":"PROVIDER/MODEL[:thinking]" starts a new desk on it; a live desk takes bercail desk model;
                   a follow-up needs "kind": rebase, ci, review, decision or scope, why it is sent) |
                 runtime (source/installed fingerprints and actual startup evidence; read-only) |
