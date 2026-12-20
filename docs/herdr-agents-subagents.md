@@ -1,11 +1,13 @@
-# Proposal for Herdr: list sub-agents whose parent isn't an agent
+# Proposals for Herdr
+
+## List sub-agents whose parent isn't an agent
 
 For the Herdr app's shipped `agents` mod (`mods/agents/main.js`). Written
 against 0.1.11; 0.1.15 still draws its rows only from `agents()`. This is a
 written proposal, not filed upstream yet: `herdr-app feedback` drafts it for a
 person to send.
 
-## Problem
+### Problem
 
 The agents list draws rows only from `agents()`: terminals with a pane that
 report a status. A sub-agent (`hc run --parent <t>`) has no pane, so it shows
@@ -22,7 +24,7 @@ this with its own clone of the mod (`bercail/mods/bercail-agents`), which
 lists terminals labelled `bercail.role=agent`. The general fix belongs
 upstream.
 
-## Change
+### Change
 
 A live terminal that reports a status and has a parent, where no ancestor up
 its parent chain is in `agents()`, gets a top-level row:
@@ -37,7 +39,7 @@ its parent chain is in `agents()`, gets a top-level row:
 Sub-agents of listed agents are unchanged: the existing tree draws them, and
 the ancestor check keeps them from getting a second row.
 
-## Patch
+### Patch
 
 Checked with `herdr-app check`, and rendered against live `hc get` and
 `herdr-app ls` data: t72, t2x and t46 (sub-agents of bash Shells t71, t13
@@ -115,7 +117,7 @@ and t15) each got a row, and the pane agents kept theirs.
              cx.stop_propagation();
 ```
 
-## Open questions for Herdr
+### Open questions for Herdr
 
 - Should these rows count toward `setAgentOrder` and `agent.next`/`agent.prev`?
   Today `setAgentOrder` ignores addresses missing from the model, so they are
@@ -125,3 +127,54 @@ and t15) each got a row, and the pane agents kept theirs.
   keyboard on its parent's pane (the Shell), so its clone asks its own desk mod
   to show the desk. A layout that shows sub-agents in a block of its own may
   want a way to take over the click.
+
+## Resume hc events after a sequence number
+
+For Herdr core. Checked against `hc 0.1.23`: `hc events --help` has no
+resume option. Not filed upstream.
+
+### Problem
+
+bercail follows desks with `hc events --json --label bercail.role=agent`.
+If a desk finishes twice while the follower is down, the next snapshot
+shows only the last finish. After a restart on 2026-12-09, Shep received a
+batch of [possibly stale notices](shep.md#reconciliation-after-follower-gaps)
+marked `Reconstructed notice: history gap`. A turn count can tell us that
+we missed work, but not which changes we missed.
+
+### Change
+
+Keep the last N events in memory in the core. Let a subscriber reconnect
+with `hc events --after <seq>` using the exact decimal `seq` from a snapshot
+or `params.seq` from an event. Without `--after`, keep today's snapshot
+followed by live events.
+
+- If the window covers everything after the cursor, skip the initial snapshot.
+  Send each matching event strictly after the cursor once, in sequence order,
+  with its original sequence number. Apply the same filters as live delivery,
+  as they matched at the time of the event.
+- Continue live on the same stream. A change that arrives during replay must
+  appear once, even at the boundary between replay and live events.
+- If history is incomplete, send the existing `missed` notification with a
+  fresh snapshot and its `seq`, then follow live from there. Never send a
+  partial replay as if it were complete. Treat a cursor ahead of the stream
+  or from a previous core run as a gap too.
+
+bercail would use the flag only when supported, saving the cursor with the
+corresponding desk state after queuing notices. It would keep snapshot
+reconciliation and [inbox receipts](shep.md#claims-and-persistence): a
+persisted message does not mean Shep handled it.
+
+### Example
+
+A desk is working at sequence 40. While disconnected, it finishes at 41,
+advances a turn at 42, starts again at 43, finishes at 44 and advances a
+turn at 45. With all five events retained, `--after 40` returns 41 through
+45, then follows live. If the window starts at 42, the follower gets
+`missed` and a snapshot instead. It can recover only the latest finish.
+
+### Open questions for Herdr
+
+- How many events should the core keep, and should it also cap their total size?
+- Can `seq` stay unique across core restarts, or should the cursor include a
+  core generation so an old sequence number cannot match a new run?
