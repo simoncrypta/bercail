@@ -5,27 +5,24 @@
 // end writes what an emitted run found, its line, then state.json with its
 // event in the outbox, in that one rename; then every run that ended, a
 // skipped one too, flushes the outbox into Shep's inbox and only then takes
-// the events out. lib/routine.sh still holds the run and slot locks and runs
-// the query.
-import { Console, Effect, FileSystem, Schema } from "effect";
-import { compact, isJsonObject, savedJson } from "./json.ts";
+// the events out.
+import { Console, Effect, FileSystem } from "effect";
+import type { Schema } from "effect";
+import { compact, isJsonObject } from "./json.ts";
 import { writeWhole } from "./notify/inbox.ts";
 import { Paths } from "./platform/capabilities.ts";
 import { withStateLock } from "./routineWrite.ts";
-import { NAME } from "./routines.ts";
-import { failed, out, routineFiles } from "./routineList.ts";
-import { RunContext, routineResult } from "./routineResult.ts";
+import { failed, iso, out, routineFiles } from "./routineList.ts";
+import { routineResult } from "./routineResult.ts";
+import type { RunContext } from "./routineResult.ts";
 import { findingLines, said } from "./routineShow.ts";
 
 // lib/routine.sh's ROUTINE_KEEP_RUNS: the lines runs.jsonl keeps.
 const KEEP_RUNS = 100;
 
-const iso = (s: number) => new Date(s * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 const errorLine = (message: string) => Console.error(`error: ${message}`);
 // A failure that says nothing itself: the run's last line says it.
 const quiet = () => failed("");
-
-const isRows = Schema.is(Schema.Array(Schema.JsonObject));
 
 // Why an event waits after a flush, and whether that is a failure.
 interface Waiting {
@@ -156,15 +153,15 @@ const tell = (name: string, waiting: Waiting | undefined) =>
       ? Effect.as(errorLine(`routine ${name}: its event ${waiting.why}`), false)
       : Effect.as(out(`${name}: its event waits: ${waiting.why}\n`), true);
 
-// A run's end (routine finish CTX FINDINGS ERROR DRY): its result decided and,
-// unless dry, written under state.lock, its outbox flushed, then what it did,
-// in words. False when the run failed, or its run or event was not written.
-export const routineFinish = (ctxText: string, findingsFile: string, error: string, dry: boolean) =>
+// Write under state.lock, then return the closing output to run only after
+// the routine and slot locks have closed. A slow reader must not hold either.
+export const routineFinish = (
+  ctx: RunContext,
+  found: ReadonlyArray<Schema.JsonObject> | null,
+  error: string,
+  dry: boolean,
+) =>
   Effect.gen(function* () {
-    const ctx = yield* savedJson(ctxText);
-    if (!Schema.is(RunContext)(ctx) || !NAME.test(ctx.name) || !/^[0-9]{8}T[0-9]{6}Z-[0-9]+$/.test(ctx.id)) {
-      return yield* failed("routine finish: the run's context is not what routine_run writes");
-    }
     const name = ctx.name;
     const fs = yield* FileSystem.FileSystem;
     const st = yield* routineState;
@@ -175,17 +172,6 @@ export const routineFinish = (ctxText: string, findingsFile: string, error: stri
       }
       if (!Array.isArray(read.merged.outbox)) {
         return yield* failed(`routine ${name}: outbox in state.json is not an array`);
-      }
-      let found: ReadonlyArray<Schema.JsonObject> | null = null;
-      if (findingsFile !== "") {
-        const rows = yield* fs.readFileString(findingsFile).pipe(
-          Effect.flatMap(savedJson),
-          Effect.mapError(() => failed(`cannot read ${findingsFile}`)),
-        );
-        if (!isRows(rows)) {
-          return yield* failed(`cannot read ${findingsFile}`);
-        }
-        found = rows;
       }
       return routineResult(read.merged, ctx, found, error);
     });
@@ -211,32 +197,34 @@ export const routineFinish = (ctxText: string, findingsFile: string, error: stri
             return result;
           }),
         );
-    const result = yield* written.pipe(
-      Effect.catchTag("RoutineListError", (e) => (e.message === "" ? Effect.void : errorLine(e.message))),
-    );
-    if (result === undefined) {
-      yield* errorLine(
-        `routine ${name}: could not write its run in ${st.dirOf(name)}, so it may count the same findings again`,
-      );
-      return false;
-    }
-    const runs = `${st.dirOf(name)}/runs.jsonl`;
-    yield* out(`${name}: ${yield* said(runs, result.run)}; ${dry ? "dry run, nothing written" : `run ${ctx.id}`}\n`);
-    // A dry run keeps no findings for show --run, so it prints them.
-    if (dry) {
-      for (const finding of result.findings ?? []) {
-        yield* out(yield* findingLines(runs, finding));
+    const completed = yield* Effect.result(written);
+    return Effect.gen(function* () {
+      if (completed._tag === "Failure") {
+        if (completed.failure.message !== "") {
+          yield* errorLine(completed.failure.message);
+        }
+        yield* errorLine(
+          `routine ${name}: could not write its run in ${st.dirOf(name)}, so it may count the same findings again`,
+        );
+        return false;
       }
-    }
-    if (result.paused_now === true && !dry) {
-      yield* out(`${name}: failed 3 times in a row and is paused; bercail routine resume ${name}\n`);
-    }
-    return (yield* tell(name, waiting)) && error === "";
+      const result = completed.success;
+      const runs = `${st.dirOf(name)}/runs.jsonl`;
+      yield* out(`${name}: ${yield* said(runs, result.run)}; ${dry ? "dry run, nothing written" : `run ${ctx.id}`}\n`);
+      // A dry run keeps no findings for show --run, so it prints them.
+      if (dry) {
+        for (const finding of result.findings ?? []) {
+          yield* out(yield* findingLines(runs, finding));
+        }
+      }
+      if (result.paused_now === true && !dry) {
+        yield* out(`${name}: failed 3 times in a row and is paused; bercail routine resume ${name}\n`);
+      }
+      return (yield* tell(name, waiting)) && error === "";
+    });
   });
 
-// A run that went no further than its locks (routine skip NAME DRY ID START
-// REASON DUE MESSAGE): its line, unless dry, and the outbox flushed, then
-// MESSAGE. DUE is the slot it was for, or its start.
+// A run stopped at admission logs and flushes after releasing any locks it took.
 export const routineSkip = (
   name: string,
   dry: boolean,
@@ -265,7 +253,7 @@ export const routineSkip = (
         .locked(
           name,
           Effect.gen(function* () {
-            yield* st.putRun(name, line).pipe(Effect.mapError(() => failed("")));
+            yield* st.putRun(name, line).pipe(Effect.mapError(quiet));
             waiting = yield* st.flush(name);
           }),
         )

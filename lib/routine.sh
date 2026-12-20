@@ -2,8 +2,8 @@
 # shellcheck shell=bash
 # Routines: a model-free query you declare as [routine.<name>] in config.toml,
 # run outside Shep's session. It prints findings, one JSON object a line, and
-# only new or changed ones count (docs/routines.md). This is the runner, its
-# state and its locks; tests/statechart/routine-run/RoutineRun.tla models them.
+# only new or changed ones count (docs/routines.md). This schedules the runner
+# in src/routineRun.ts; tests/statechart/routine-run/RoutineRun.tla models it.
 #
 # routines/<name>/ in the state dir holds state.json (next due, failures in a
 # row, paused, the hash sent per key, the emitted runs whose outputs are kept,
@@ -21,7 +21,6 @@
 source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
 
 ROUTINE_SLOTS=2
-ROUTINE_OUTPUT_MAX=65536
 # A tick a minute. A slot whose run could not write its state is tried again
 # after 15 minutes, not every tick.
 ROUTINE_TICK=60
@@ -186,8 +185,6 @@ _routine_next_at() {
   printf '%s' "$n"
 }
 
-_routine_stamp() { TZ=UTC printf '%(%Y%m%dT%H%M%SZ)T' "$1"; }
-_routine_iso() { TZ=UTC printf '%(%Y-%m-%dT%H:%M:%SZ)T' "$1"; }
 _routine_local() { printf '%(%Y-%m-%d %H:%M)T' "$1"; }
 
 # state.json, with what a routine that never ran has. One that cannot be read
@@ -243,199 +240,12 @@ _routine_put_state() {
   _routine_write "$(routine_dir)/$1/state.json" "$2"
 }
 
-# A run that went no further than its locks: its line, unless dry, and the
-# outbox flushed, under state.lock, then MESSAGE (src/routineFinish.ts).
-# Args: NAME DRY ID START REASON DUE MESSAGE; DUE is the slot it was for, or its start.
-_routine_skip() {
-  run_compiled routine skip -- "$@"
-}
-
-# Waits up to 2 seconds for process group PID to be gone.
-_routine_gone() {
-  local _
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 -- "-$1" 2>/dev/null || return 0
-    sleep 0.2
-  done
-  return 1
-}
-
-# Stop process group PID: TERM, then KILL what is left after 2 seconds, and
-# wait for that to go too: a KILL takes a moment, and a runner that returned
-# before it would leave its query running behind it.
-_routine_stop() {
-  kill -TERM -- "-$1" 2>/dev/null || return 0
-  _routine_gone "$1" && return 0
-  kill -KILL -- "-$1" 2>/dev/null || return 0
-  _routine_gone "$1" || true
-}
-
-# Run CMD... in HOME, as its own process group with nothing on stdin, stdout capped to
-# OUT and stderr to ERR, killing the group after LIMIT seconds. The caller's
-# lock fds (lfd, sfd) are closed for it, so nothing it leaves behind holds
-# them. Status: CMD's, or 124 once it timed out. A signal that stops the
-# runner stops CMD's group too.
-_routine_exec() {
-  local limit="$1" out="$2" err="$3" pid ticks=0 rc=0 signalled=0
-  shift 3
-  # A signal before the stop trap is set is held for it, not left to kill the
-  # runner with the query still running.
-  trap 'signalled=1' INT TERM HUP
-  set -m
-  { cd "$HOME" || exit 1
-    (
-      "$@" 2>&1 >&3 3>&- | head -c 4096 >"$err"
-      exit "${PIPESTATUS[0]}"
-    ) 3>&1 | head -c $((ROUTINE_OUTPUT_MAX + 1)) >"$out"
-    exit "${PIPESTATUS[0]}"; } {lfd}>&- {sfd}>&- </dev/null &
-  pid=$!
-  set +m
-  # A runner stopped by a signal takes its query with it.
-  # shellcheck disable=SC2064 # pid is fixed now
-  trap "_routine_stop $pid; exit 143" INT TERM HUP
-  ((signalled == 0)) || { _routine_stop "$pid"; exit 143; }
-  while kill -0 "$pid" 2>/dev/null; do
-    if ((ticks >= limit * 5)); then
-      _routine_stop "$pid"
-      wait "$pid" 2>/dev/null || true
-      trap - INT TERM HUP
-      return 124
-    fi
-    sleep 0.2
-    ticks=$((ticks + 1))
-  done
-  wait "$pid" || rc=$?
-  trap - INT TERM HUP
-  return "$rc"
-}
-
-# bercail routine run NAME [--dry-run]: run it now, under the same locks and
-# limits as a scheduled run. SLOT is the due time (epoch seconds) a scheduled
-# run is for: it names the event, and it runs only while it is still
-# next_due; otherwise it is skipped (done), so a retried or stale tick sends
-# nothing twice. It is skipped (early) when its slot is after its start, and
-# (tried) when a run of that slot ran its query under 15 minutes ago and
-# could not write its state. Status 1 when it failed, or when it could not
-# read or write its state or its event.
+# The scheduler passes the slot it chose. The public command execs the runner
+# so a signal to bercail reaches the owner of the query's process group.
 routine_run() {
-  local name="$1" dry="${2:-0}" slot="${3:-}" entry dir start id micro="${EPOCHREALTIME:-}" state
-  local lfd="" sfd="" n slots out err rc=0 error="" findings load=""
-  local limit="${BERCAIL_ROUTINE_TIMEOUT:-600}" end ctx tail finished=0
-  local -a argv
-  entry="$(routine_entry "$name" --valid)"
-  command -v flock >/dev/null 2>&1 \
-    || die "no flock here, and a routine never runs unlocked; install it (util-linux on Linux, brew install flock on macOS)"
-  [[ "$limit" =~ ^[1-9][0-9]*$ ]] || die "BERCAIL_ROUTINE_TIMEOUT must be whole seconds above 0, not $limit"
-  dir="$(routine_dir)/$name"
-  mkdir -p "$dir"
-  start="$(_routine_now)"
-  # The pid, and with bash 5 the microseconds: two runs from one shell differ.
-  id="$(_routine_stamp "$start")-$$${micro: -6}"
-
-  exec {lfd}>"$dir/lock"
-  if ! flock -n "$lfd"; then
-    exec {lfd}>&-
-    _routine_skip "$name" "$dry" "$id" "$start" overlap "${slot:-$start}" "$name: skipped (overlap): a run of it is still going"
-    return
-  fi
-  slots="$(routine_dir)/.slots"
-  mkdir -p "$slots"
-  for ((n = 1; n <= ROUTINE_SLOTS; n++)); do
-    exec {sfd}>"$slots/slot.$n"
-    flock -n "$sfd" && break
-    exec {sfd}>&-
-    sfd=""
-  done
-  if [[ -z "$sfd" ]]; then
-    exec {lfd}>&-
-    _routine_skip "$name" "$dry" "$id" "$start" load "${slot:-$start}" "$name: skipped (load): $ROUTINE_SLOTS routines are running"
-    return
-  fi
-  # Let in only now, holding both locks: a pause that returned before this
-  # stops the run. Its start is the clock now: the checks below, its try and
-  # its next due time all go by it.
-  start="$(_routine_now)"
-  state="$(routine_state "$name")" || { exec {sfd}>&- {lfd}>&-; return 1; }
-  if [[ "$(jq -r .paused <<<"$state")" == true ]]; then
-    exec {sfd}>&- {lfd}>&-
-    _routine_skip "$name" "$dry" "$id" "$start" paused "${slot:-$start}" "$name: skipped (paused); bercail routine resume $name"
-    return
-  fi
-  # A scheduled run is for next_due as it is now: a run that met that slot
-  # meanwhile, by hand too, moved it on.
-  if [[ -n "$slot" ]] && ! jq -e --argjson s "$slot" '.next_due == null or .next_due == $s' <<<"$state" >/dev/null; then
-    exec {sfd}>&- {lfd}>&-
-    _routine_skip "$name" "$dry" "$id" "$start" "done" "${slot:-$start}" "$name: skipped (done): its $(_routine_local "$slot") run is done"
-    return
-  fi
-  # The clock went back since the tick chose it: the slot stays due, for a
-  # query that runs in its window.
-  if [[ -n "$slot" ]] && ((slot > start)); then
-    exec {sfd}>&- {lfd}>&-
-    _routine_skip "$name" "$dry" "$id" "$start" early "$slot" "$name: skipped (early): its $(_routine_local "$slot") run is not due by this clock, $(_routine_local "$start")"
-    return
-  fi
-  # A run of this slot whose query ran under 15 minutes ago could not write
-  # its state: wait, without moving its stamp. Else stamp it: unless that is
-  # written, the query does not run.
-  if [[ -n "$slot" && "$dry" != 1 ]]; then
-    if _routine_tried "$dir/tried.json" "$slot" "$start"; then
-      exec {sfd}>&- {lfd}>&-
-      _routine_skip "$name" "$dry" "$id" "$start" tried "$slot" "$name: skipped (tried): its $(_routine_local "$slot") run ran its query under 15 minutes ago"
-      return
-    fi
-    if ! _routine_write "$dir/tried.json" "$(jq -nc --argjson s "$slot" --argjson t "$start" '{due: $s, at: $t}')"; then
-      exec {sfd}>&- {lfd}>&-
-      printf 'error: routine %s: cannot write %s, so its query does not run\n' "$name" "$dir/tried.json" >&2
-      return 1
-    fi
-  fi
-
-  if jq -e '.run' <<<"$entry" >/dev/null; then
-    argv=(bash "$(dirname "${BASH_SOURCE[0]}")/routine/$(jq -r .run <<<"$entry").sh" "$name")
-  else
-    mapfile -d '' -t argv < <(jq -j '.command[] | . + "\u0000"' <<<"$entry")
-    [[ "${argv[0]}" != \~/* ]] || argv[0]="$HOME/${argv[0]#\~/}"
-  fi
-  out="$dir/.out.$$" err="$dir/.err.$$" findings="$dir/.findings.$$"
-  # A dry run tells its query, so a built-in that keeps state of its own writes none.
-  # The run's id lets a built-in tell, from kept in state.json, that its last run was kept.
-  BERCAIL_ROUTINE_DRY_RUN="$dry" BERCAIL_ROUTINE_RUN="$id" _routine_exec "$limit" "$out" "$err" "${argv[@]}" || rc=$?
-  if ((rc == 124)); then
-    error="timed out after ${limit}s"
-  elif (($(wc -c <"$out") > ROUTINE_OUTPUT_MAX)); then
-    error="output over 64 KB"
-  elif ((rc == 75)) && [[ ! -s "$out" && -s "$err" && $(jq -r .run <<<"$entry") =~ ^(issues|night)$ ]]; then
-    # No selection was made: keep the previous offer's hash, but meet this slot.
-    load="$(tail -n 1 "$err" | cut -c1-300)" findings=""
-  elif ((rc != 0)); then
-    tail="$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | cut -c1-300 || true)"
-    error="exit $rc${tail:+: $tail}"
-  # With hashes, 64 KB of findings can exceed the limit for one argument.
-  elif ! run_compiled routine findings -- "$out" 2>"$err" >"$findings"; then
-    if [[ -s "$err" ]]; then
-      error="bad output: $(<"$err")"
-    else
-      error="could not hash what it found"
-    fi
-  fi
-  [[ -z "$error" ]] || findings=""
-  end="$(_routine_now)"
-  ctx="$(jq -nc --arg name "$name" --arg id "$id" --arg start "$(_routine_iso "$start")" --arg end "$(_routine_iso "$end")" \
-    --arg due "$(_routine_iso "${slot:-$start}")" --arg slot "$slot" --arg ss "${slot:+$(_routine_stamp "$slot")}" \
-    --argjson start_s "$start" --argjson entry "$entry" --arg load "$load" \
-    '{name: $name, id: $id, due: $due, start: $start, end: $end, start_s: $start_s, entry: $entry, load: $load,
-      slot: (if $slot == "" then null else ($slot | tonumber) end), slot_stamp: (if $ss == "" then null else $ss end)}')"
-  # Reuse the query files for the closing lines. A slow reader of dry-run
-  # findings must not keep the routine or a slot locked.
-  run_compiled routine finish -- "$ctx" "$findings" "$error" "$dry" >"$out" 2>"$err" || finished=$?
-  {
-    rm -f "$out" "$err" "$dir/.findings.$$"
-    exec {sfd}>&- {lfd}>&-
-    cat
-    cat <&4 >&2
-  } <"$out" 4<"$err"
-  return "$finished"
+  local arg="${3:-}"
+  [[ "${2:-0}" != 1 ]] || arg=--dry-run
+  _compiled "${4:-}" routine run -- "${BASH_SOURCE[0]%/*}/routine" "$1" ${arg:+"$arg"}
 }
 
 # --- the scheduler -------------------------------------------------------------
@@ -487,7 +297,7 @@ _routine_launch() {
   (
     [[ -z "${_routine_tick_fd:-}" ]] || exec {_routine_tick_fd}>&-
     printf '%s %s: its %s run\n' "$(_routine_local "$(_routine_now)")" "$name" "$(_routine_local "$slot")"
-    routine_run "$name" 0 "$slot"
+    routine_run "$name" 0 "$slot" exec
   ) </dev/null >>"$log" 2>&1 &
   set +m
 }
@@ -717,8 +527,8 @@ cmd_routine() {
     ask) run_compiled routine ask -- "${@:2}" ;;
     show) run_compiled routine show -- "${@:2}" ;;
     run)
-      if [[ $# -eq 2 ]]; then routine_run "$name"
-      elif [[ $# -eq 3 && "$3" == --dry-run ]]; then routine_run "$name" 1
+      if [[ $# -eq 2 ]]; then routine_run "$name" 0 '' exec
+      elif [[ $# -eq 3 && "$3" == --dry-run ]]; then routine_run "$name" 1 '' exec
       else usage "error: $usage"; fi
       ;;
     pause | resume) run_compiled routine "$sub" -- "${@:2}" ;;

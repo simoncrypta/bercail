@@ -1,17 +1,16 @@
-// bercail routine list, show, pause, resume, ask, enable and disable
+// bercail routine run, list, show, pause, resume, ask, enable and disable
 // (lib/routine.sh's, before the port): the routines and their state
 // (src/routineList.ts, src/routineShow.ts, src/routineWrite.ts), and a routine's entry in
 // config.toml, put in or taken out in one edit through config set's
-// (editConfigFile). The Bash runner also sends query output to the internal
-// findings command. Both callers pass arguments after --.
-import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
+// (editConfigFile). The Bash scheduler passes the slot after --.
+import { Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
-import { routineFindings } from "../routineFindings.ts";
+import { routineRun } from "../routineRun.ts";
 import { routineList } from "../routineList.ts";
-import { routineFinish, routineFlush, routineSkip } from "../routineFinish.ts";
+import { routineFlush } from "../routineFinish.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
 import { NAME, ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
@@ -166,47 +165,23 @@ const ask = Command.make("ask", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("Ask Shep to change a routine: <name> [<request>] (else on stdin)"));
 
-// finish CTX FINDINGS ERROR DRY, skip NAME DRY ID START REASON DUE MESSAGE and
-// flush NAME: routine_run's end and skips, and the tick's flush, each under
-// the routine's state.lock (src/routineFinish.ts). Status 1 as Bash's was.
-const finish = Command.make("finish", { words }, ({ words }) =>
+// Use the same lib/routine folder the caller loaded, even across a deploy.
+const run = Command.make("run", { words }, ({ words }) =>
   Effect.gen(function* () {
-    const [ctx, findingsFile, error, dry] = words;
+    const [lib, name, arg] = words;
     if (
-      ctx === undefined ||
-      findingsFile === undefined ||
-      error === undefined ||
-      (dry !== "0" && dry !== "1") ||
-      words.length !== 4
+      lib === undefined ||
+      name === undefined ||
+      words.length > 3 ||
+      (arg !== undefined && arg !== "--dry-run" && !/^[0-9]{1,12}$/.test(arg))
     ) {
       return yield* usage;
     }
-    const ok = yield* routineFinish(ctx, findingsFile, error, dry === "1").pipe(
-      Effect.catchTag("RoutineListError", (failure) => die(failure.message)),
+    const when = arg === undefined || arg === "--dry-run" ? arg : Number(arg);
+    const ok = yield* routineRun(lib, name, when).pipe(
+      Effect.catchTag("RoutineListError", (error) => die(error.message)),
     );
     if (!ok) {
-      return yield* new Failed();
-    }
-  }),
-);
-
-const skip = Command.make("skip", { words }, ({ words }) =>
-  Effect.gen(function* () {
-    const [name, dry, id, start, reason, due, message] = words;
-    if (
-      name === undefined ||
-      !NAME.test(name) ||
-      (dry !== "0" && dry !== "1") ||
-      id === undefined ||
-      reason === undefined ||
-      message === undefined ||
-      !/^[0-9]{1,12}$/.test(start ?? "") ||
-      !/^[0-9]{1,12}$/.test(due ?? "") ||
-      words.length !== 7
-    ) {
-      return yield* usage;
-    }
-    if (!(yield* routineSkip(name, dry === "1", id, Number(start), reason, Number(due), message))) {
       return yield* new Failed();
     }
   }),
@@ -225,31 +200,7 @@ const flush = Command.make("flush", { words }, ({ words }) =>
   }),
 );
 
-// Only a validation error goes to stderr: the runner records it as bad output.
-const findings = Command.make("findings", { file: Argument.String("file") }, ({ file }) =>
-  Effect.gen(function* () {
-    // jsonOf handles a BOM per line, after the check for a blank line.
-    const bytes = yield* FileSystem.FileSystem.use((fs) => fs.readFile(file));
-    const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
-    const rows = yield* routineFindings(text).pipe(Effect.tapError((message) => Console.error(message)));
-    const stdio = yield* Stdio.Stdio;
-    yield* Stream.make(`${JSON.stringify(rows)}\n`).pipe(Stream.run(stdio.stdout({ endOnDone: false })));
-  }).pipe(Effect.mapError(() => new Failed())),
-);
-
 export const routineCommand = Command.make("routine", {}, () => usage).pipe(
-  Command.withDescription("bercail's routines: list, show, pause, resume, ask, enable and disable"),
-  Command.withSubcommands([
-    list,
-    show,
-    pausing("pause"),
-    pausing("resume"),
-    ask,
-    enable,
-    disable,
-    findings,
-    finish,
-    skip,
-    flush,
-  ]),
+  Command.withDescription("bercail's routines: run, list, show, pause, resume, ask, enable and disable"),
+  Command.withSubcommands([list, show, pausing("pause"), pausing("resume"), ask, enable, disable, run, flush]),
 );

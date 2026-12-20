@@ -12,7 +12,7 @@ import { failed, out, routineFiles } from "./routineList.ts";
 import { routineEntries, routineLabel } from "./routines.ts";
 
 // routine_entry NAME: its entry, valid or not, or the error that says how to declare it.
-const entryOf = (name: string) =>
+export const entryOf = (name: string) =>
   Effect.gen(function* () {
     const user = yield* UserConfig;
     const entry = routineEntries(Option.getOrElse(user.records, () => [])).find((e) => e.name === name);

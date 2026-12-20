@@ -45,7 +45,8 @@ const HOURS = /^([01][0-9]|2[0-3])-([01][0-9]|2[0-3])\n?$/;
 // jq's "\(v)": a string as it is, anything else as JSON.
 const shown = (v: Field) => (v === null ? "null" : typeof v === "string" ? v : json(v));
 
-const isArgv = (v: Field) => Array.isArray(v) && v.length > 0 && v.every((item) => typeof item === "string");
+export const isArgv = (v: Field): v is ReadonlyArray<string> =>
+  Array.isArray(v) && v.length > 0 && v.every((item) => typeof item === "string");
 const isText = (v: Field) => typeof v === "string" && v !== "";
 
 const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => {

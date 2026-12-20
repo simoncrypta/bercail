@@ -208,6 +208,43 @@ EOF
   [[ "$status" -eq 1 && "$output" == *"routine github: source must be beads or command, not github"* ]] || fail "$output"
 }
 
+@test "a command can name a Bash builtin with literal arguments relative to HOME" {
+  cat >"$CONFIG" <<'EOF'
+[routine.check]
+command = ["source", "./my query.bash", "two words", "*", "$(echo expanded)"]
+every = "1h"
+EOF
+  cat >"$HOME/my query.bash" <<'EOF'
+[[ $# == 3 && $1 == 'two words' && $2 == '*' && $3 == '$(echo expanded)' ]] || exit 9
+if read -r line; then exit 10; fi
+[[ $BASH_ENV == "$HOME/startup" ]] || exit 11
+echo diagnostic >/dev/stderr
+echo '{"key":"a","title":"A"}' >/dev/stdout
+EOF
+  # The wrapper is not another query. Only a Bash command should run its startup file.
+  echo 'if [[ -n ${BERCAIL_ROUTINE_RUN:-} ]]; then echo unexpected; fi' >"$HOME/startup"
+  export BASH_ENV="$HOME/startup"
+  run routine run check --dry-run <<<"not for the query"
+  [[ "$status" == 0 && "$output" == *"new      a  A" ]] || fail "$output"
+}
+
+@test "a sourced query keeps pipefail, nounset and errexit rather than publishing partial findings" {
+  printf '%s\n' '[routine.check]' 'command = ["source", "./query"]' 'every = "1h"' >"$CONFIG"
+  echo 'set +euo pipefail' >"$HOME/startup"
+  export BASH_ENV="$HOME/startup"
+  for last in 'false | true' 'unset missing; : "$missing"' 'false; true'; do
+    printf '%s\n' "echo '{\"key\":\"a\",\"title\":\"partial\"}'" "$last" >"$HOME/query"
+    run routine run check
+    [[ "$status" == 1 && "$output" == *'failed: exit '* ]] || fail "$last: $output"
+    jq -e '.sent == {}' "$STATE/check/state.json" >/dev/null || fail "saved partial findings"
+    if [[ "$last" == 'false; true' ]]; then
+      jq -e '.outcome == "paused"' "$INBOX"/*.json >/dev/null || fail "expected auto-pause"
+    else
+      [[ -z "$(inbox_files)" ]] || fail "sent partial findings"
+    fi
+  done
+}
+
 @test "a command routine's new findings are emitted: the run is logged with its counts, and the hashes kept" {
   declare_routine check
   findings check '{"key":"a","title":"A is stale"}' '{"key":"b","title":"B","detail":"why","repo":"~/Work/x","issue":"x-1"}'
@@ -730,24 +767,21 @@ GATE
   [[ "$out" == "check: skipped (quiet), "* ]] || fail "$out"
 }
 
-@test "a TERM just after the runner forks its query, before its trap, still stops the query" {
+@test "TERM as soon as the query starts stops it before the runner exits" {
   declare_routine check
-  touch "$Q/check.hold"
-  # The runner's set +m comes between the fork and its trap: there, once the
-  # query has started, the runner gets its TERM.
+  # Signal only the runner this test started, before it has read any output.
+  cat >"$Q/query" <<'QUERY'
+#!/usr/bin/env bash
+echo "$$" >"$MEET/child"
+[[ $PPID == "$RUNNER" ]] || exit 9
+kill -TERM "$RUNNER"
+exec sleep 30
+QUERY
   local rc=0
-  in_one_shell 'set() {
-      if [[ "$1" == +m ]]; then
-        for _ in $(seq 100); do [[ -e "$MEET/started.check" ]] && break; sleep 0.1; done
-        cat "$MEET/pid.check" >>"$MEET/child"
-        kill -TERM "$BASHPID"
-      fi
-      builtin set "$@"
-    }
-    routine_run check' >/dev/null 2>&1 3>&- || rc=$?
-  [[ -e "$MEET/started.check" ]] || fail "the query never started"
+  bash -c 'export RUNNER=$$; exec "$ROOT/bin/bercail" routine run check' >/dev/null 2>&1 3>&- || rc=$?
+  [[ -s "$MEET/child" ]] || fail "the query never started"
   ((rc == 143)) || fail "the runner exited $rc, not 143"
-  kill -0 "$(cat "$MEET/pid.check")" 2>/dev/null && fail "the query outlived its runner"
+  kill -0 "$(cat "$MEET/child")" 2>/dev/null && fail "the query outlived its runner"
   true
 }
 
@@ -773,6 +807,7 @@ GATE
   routine run leaves >/dev/null
   read -r child <"$MEET/child"
   kill -0 "$child" || fail "the query left no child"
+  flock -n "$STATE/.slots/slot.1" true || fail "the child kept the slot"
   out="$(routine run leaves)"
   [[ "$out" == "leaves: skipped (quiet), "* ]] || fail "second run: $out"
 }

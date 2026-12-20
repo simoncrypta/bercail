@@ -8,24 +8,23 @@
 import { Schema } from "effect";
 import { compact, isJsonObject } from "./json.ts";
 import { KEEP_OUTPUTS, nextDue } from "./routineList.ts";
+import type { RoutineEntry } from "./routines.ts";
 
 type Json = Schema.Json;
 type Row = { [key: string]: Json };
 
-// What routine_run hands over for the run, as its ctx JSON spells it.
-export const RunContext = Schema.Struct({
-  name: Schema.String,
-  id: Schema.String,
-  due: Schema.String,
-  start: Schema.String,
-  end: Schema.String,
-  start_s: Schema.Number,
-  entry: Schema.Json,
-  load: Schema.String,
-  slot: Schema.NullOr(Schema.Number),
-  slot_stamp: Schema.NullOr(Schema.String),
-});
-type RunContext = typeof RunContext.Type;
+export interface RunContext {
+  name: string;
+  id: string;
+  due: string;
+  start: string;
+  end: string;
+  start_s: number;
+  entry: Pick<RoutineEntry, "at" | "every">;
+  load: string;
+  slot: number | null;
+  slot_stamp: string | null;
+}
 
 const isList = Schema.is(Schema.Array(Schema.Json));
 const list = (value: Json | undefined) => (isList(value) ? value : []);
@@ -34,10 +33,6 @@ const truthy = (value: Json | undefined) => value !== null && value !== undefine
 const orZero = (value: Json | undefined) => (typeof value === "number" ? value : 0);
 // The findings command gives each finding a string key.
 const keyOf = (finding: Schema.JsonObject) => (typeof finding.key === "string" ? finding.key : compact(finding.key));
-const text = (entry: Json, key: string) => {
-  const value = isJsonObject(entry) ? entry[key] : undefined;
-  return typeof value === "string" ? value : null;
-};
 
 export interface RoutineResult {
   state: Row;
@@ -57,7 +52,7 @@ export const routineResult = (
 ): RoutineResult => {
   const due = state.next_due;
   const top = Math.max(orZero(state.slot), c.slot ?? 0, typeof due === "number" && due <= c.start_s ? due : 0);
-  const next = nextDue({ at: text(c.entry, "at"), every: text(c.entry, "every") }, Math.max(top, c.start_s));
+  const next = nextDue(c.entry, Math.max(top, c.start_s));
   const run: Row = { id: c.id, due: c.due, start: c.start, end: c.end };
   const eid = `routine:${c.name}:${c.slot_stamp ?? c.id}`;
   // Its fields only: no finding text or error, which the query wrote.

@@ -9,7 +9,7 @@ import { Effect } from "effect";
 import type { Schema } from "effect";
 import { compact, savedJson } from "../src/json.ts";
 import { routineResult } from "../src/routineResult.ts";
-import { USAGE, home, posixEffect, put, routine } from "./routine_fixture.ts";
+import { USAGE, config, home, posixEffect, put, routine, tools } from "./routine_fixture.ts";
 
 const every = { name: "check", run: null, command: ["q"], at: null, every: "4h", errors: [] };
 const ctx = (over: Record<string, Schema.Json> = {}) => ({
@@ -145,42 +145,48 @@ it("a scheduled run names its event by its slot and records the highest slot met
 });
 
 const now = "2026-12-19T12:00:00Z";
-const finish = (file: string, dry = "0") => routine(now, "finish", JSON.stringify(ctx()), file, "", dry);
+const run = (...args: string[]) => routine(now, "run", home.dir, "check", ...args);
+const query = (script: string) => {
+  writeFileSync(join(home.dir, "query"), script);
+  config(`[routine.check]\ncommand = ["${tools}/bash", "query"]\nevery = "4h"\n`);
+};
 
-posixEffect("finish reads the saved hashes and refuses bad inputs without writing a run", () =>
+posixEffect("run starts in HOME with stdin closed, reads saved hashes and never saves a dry run", () =>
   Effect.gen(function* () {
-    const findings = join(home.dir, "findings.json");
-    writeFileSync(findings, JSON.stringify([finding("a", "h1")]));
-    put("check/state.json", '{"next_due":1797670000,"sent":{"a":"h1"}}\n');
-    const ran = yield* finish(findings, "1");
+    query(`read -r line && exit 4
+[[ $BERCAIL_ROUTINE_DRY_RUN == 1 && $BERCAIL_ROUTINE_RUN == *Z-* ]] || exit 5
+echo '{"key":"a","title":"A"}'`);
+    put("check/state.json", '{"sent":{"a":"old"}}\n');
+    const ran = yield* run("--dry-run");
     expect(ran.status).toBe(0);
-    expect(ran.stdout).toContain("skipped (quiet)");
+    expect(ran.stdout).toContain("1 changed");
     expect(existsSync(join(home.state, "check/state.lock"))).toBe(false);
-    for (const input of [{}, ctx({ name: ".." }), ctx({ id: "../other" })]) {
-      expect(yield* routine(now, "finish", JSON.stringify(input), findings, "", "0")).toEqual({
-        status: 1,
-        stdout: "",
-        stderr: "error: routine finish: the run's context is not what routine_run writes\n",
-      });
-    }
-    writeFileSync(findings, "[{");
-    expect((yield* finish(findings)).stderr).toContain(`error: cannot read ${findings}\n`);
+    expect((yield* run("--bad")).stderr).toBe(USAGE);
     put("check/state.json", "[]\n");
-    expect((yield* finish(findings)).stderr).toContain(
+    expect((yield* run()).stderr).toContain(
       `error: routine check: cannot read ${home.state}/check/state.json; fix it, or move it aside to start the routine over\n`,
     );
-    expect((yield* routine(now, "finish", "{}", "")).stderr).toBe(USAGE);
     expect(existsSync(join(home.state, "check/runs.jsonl"))).toBe(false);
+  }),
+);
+
+posixEffect("run caps stderr independently and keeps 300 whole characters of its last nonblank line", () =>
+  Effect.gen(function* () {
+    query(`printf '%65536s' ''
+printf '%04090d\\nlast!\\nnot collected' 1 >&2
+exit 7`);
+    expect((yield* run("--dry-run")).stdout).toContain("failed: exit 7: last!;");
+    query(`echo '${"🌙".repeat(301)}' >&2\nexit 8`);
+    expect((yield* run("--dry-run")).stdout).toContain(`failed: exit 8: ${"🌙".repeat(300)};`);
   }),
 );
 
 posixEffect("flush and finish report a malformed outbox without replacing it", () =>
   Effect.gen(function* () {
-    const saved = '{"paused":true,"outbox":true}\n';
+    const saved = '{"outbox":true}\n';
     put("check/state.json", saved);
-    const findings = join(home.dir, "findings.json");
-    writeFileSync(findings, JSON.stringify([finding("a", "h1")]));
-    for (const command of [routine(now, "flush", "check"), finish(findings)]) {
+    query(`echo '{"key":"a","title":"A"}'`);
+    for (const command of [routine(now, "flush", "check"), run()]) {
       const result = yield* command;
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("outbox");
@@ -202,9 +208,10 @@ posixEffect("a skip flushes only the published prefix; a flush delivers the repa
         outbox: ["routine:check:1", "routine:check:2", "routine:check:3", "bad"].map((event_id) => ({ event_id })),
       }),
     );
-    const skipped = yield* routine(now, "skip", "check", "0", ctx().id, "1797671500", "paused", "1797671500", "paused");
+    query("exit 1");
+    const skipped = yield* run();
     expect(skipped.status).toBe(1);
-    expect(skipped.stdout).toBe("paused\n");
+    expect(skipped.stdout).toContain("skipped (paused)");
     expect(skipped.stderr).toContain("it waits in state.json");
     expect(readFileSync(join(inbox, "routine_check_1.json"), "utf8")).toBe("queued");
     expect(existsSync(join(inbox, "routine_check_2.json"))).toBe(false);

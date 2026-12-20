@@ -72,11 +72,11 @@ export const nextDue = (entry: Pick<RoutineEntry, "at" | "every">, from: number)
   return n;
 };
 
-const localStamp = (s: number) => {
+export const localStamp = (s: number) => {
   const t = new Date(s * 1000);
   return `${t.getFullYear()}-${two(t.getMonth() + 1)}-${two(t.getDate())} ${hhmm(s)}`;
 };
-const iso = (s: number) => new Date(s * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+export const iso = (s: number) => new Date(s * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 // jq's "\(v)" and -r: a string as it is, anything else as JSON.
 export const shown = (value: unknown) => (typeof value === "string" ? value : compact(value ?? null));
@@ -198,7 +198,7 @@ export const routineFiles = () =>
 
     const unreadable = (name: string) =>
       `cannot read ${dir}/${name}/state.json; fix it, or move it aside to start the routine over`;
-    return { dir, now, text, held, state, shownNext, lastRun, unreadable };
+    return { dir, now, flock, text, held, state, shownNext, lastRun, unreadable };
   });
 
 export const routineList = (json: boolean) =>
