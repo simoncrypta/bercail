@@ -1,0 +1,1 @@
+lib/common.sh lib/config.sh lib/slots.sh skills/handoff/scripts/toml.sh tests/deploy_compiled.bats tests/run.sh tests/setup_suite.bash tests/test_helper.bash tests/tool_path.sh

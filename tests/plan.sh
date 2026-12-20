@@ -23,6 +23,30 @@ all_items() {
   printf '%s\n' tests/*.bats vitest
 }
 
+# Hash and publish the same snapshot of the recordings on disk. A retrace
+# between those steps must not put new rows under the old key. Keep the
+# chosen table open on fd 3: another planner can replace it before traced.
+readers() {
+  local file row rows=() snapshot key cached tmp LC_ALL=C
+  for file in tests/*.bats tests/*.test.ts; do
+    row="tests/readers/${file##*/}.reads"
+    [[ ! -f "$row" ]] || rows+=("$row")
+  done
+  ((${#rows[@]})) || return 1
+  snapshot="$(awk '{ file = FILENAME; sub(/readers\//, "", file); sub(/\.reads$/, "", file); print file "\t" $0 }' "${rows[@]}")" || return 1
+  key="$(git hash-object --stdin <<<"$snapshot")" || return 1
+  if [[ -f tests/readers.tsv ]] && exec 3<tests/readers.tsv && read -r cached <&3 && [[ "$cached" == "# $key" ]]; then
+    return
+  fi
+  tmp="$(mktemp tests/readers.tsv.XXXXXX)" || return 1
+  if printf '# %s\n' "$key" >"$tmp" && LC_ALL=C sort <<<"$snapshot" >>"$tmp" &&
+    exec 3<"$tmp" && mv -f "$tmp" tests/readers.tsv; then
+    return
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 # What the change since BASE (committed, staged, unstaged or new; both sides
 # of a rename) needs, by tests/readers.tsv: the test files that opened each
 # changed path when tests/trace.sh recorded them (traced, below), and
@@ -41,26 +65,18 @@ affected() {
     all_items
     return
   fi
-  [[ -f tests/readers.tsv && -f tests/weights.tsv ]] ||
-    { printf 'tests/plan.sh: no tests/readers.tsv (bash tests/trace.sh) or tests/weights.tsv; running everything\n' >&2; all_items; return; }
-  picked="$(printf '%s\n%s\n' "$diff" "$new" | { grep . || true; } | sort -u |
-    traced "$(retraced "$since")")"
+  [[ -f tests/weights.tsv ]] && readers ||
+    { printf 'tests/plan.sh: no tests/readers table (bash tests/trace.sh) or tests/weights.tsv; running everything\n' >&2; all_items; return; }
+  picked="$(printf '%s\n%s\n' "$diff" "$new" | { grep . || true; } | sort -u | traced)"
   if [[ "$picked" == "*" ]]; then all_items; else printf '%s\n' "$picked"; fi
 }
 
-# The test files whose row in tests/readers.tsv is new or changed since
-# commit $1, space-separated: a retrace moves only their own selection.
-retraced() {
-  LC_ALL=C comm -13 <(git show "$1:tests/readers.tsv" 2>/dev/null | LC_ALL=C sort) <(LC_ALL=C sort tests/readers.tsv) |
-    cut -f1 | paste -sd' ' || true
-}
-
 # The test files the changed paths on stdin need, sorted, or `*` for
-# everything, with why on stderr. A change to tests/readers.tsv runs
-# tests/plan.bats and the test files whose rows changed ($1, from retraced):
-# no test reads the real table. A path's readers are the rows that list it,
-# and the rows marked `*`, which copy the whole tree and read the copy. Everything for a path no
-# row lists, a removed test file, and what a trace cannot follow: the npm
+# everything, with why on stderr. A retrace runs tests/plan.bats and the
+# test whose recording changed. A path's readers are the rows that list it,
+# and the rows marked `*`, which copy the whole tree and read the copy.
+# Everything for a path no row lists, a removed test file, and what a
+# trace cannot follow: the npm
 # packages (node_modules is not watched) and CI's own files. A doc, AGENTS.md
 # and LICENSE count only their listed readers: the copiers' use of them is
 # not a test of them. A test file runs itself, and one with no row (added
@@ -69,9 +85,10 @@ retraced() {
 # check job runs a selection alone, and a quarter is what each of its four
 # shards takes.
 traced() {
-  awk -F'\t' -v retraced="$1" -v tests="$(compgen -G 'tests/*.bats' | paste -sd' ' || true) $(compgen -G 'tests/*.test.ts' | paste -sd' ' || true)" '
+  awk -F'\t' -v tests="$(compgen -G 'tests/*.bats' | paste -sd' ' || true) $(compgen -G 'tests/*.test.ts' | paste -sd' ' || true)" '
     FILENAME == "tests/weights.tsv" { if ($0 !~ /^#/ && NF == 2) { weight[$1] = $2; total += $2; weighed++ } next }
-    FILENAME == "tests/readers.tsv" {
+    FILENAME == "/dev/fd/3" {
+      if ($0 ~ /^# /) next
       row[$1] = 1
       if ($2 == "*") copier[$1] = 1
       else { n = split($2, p, " "); for (i = 1; i <= n; i++) readers[p[i]] = readers[p[i]] " " $1 }
@@ -90,9 +107,10 @@ traced() {
           pick[path] = 1
           continue
         }
-        if (path == "tests/readers.tsv") {
+        if (path ~ /^tests\/readers\/[^\/]+\.(bats|test\.ts)\.reads$/) {
           pick["tests/plan.bats"] = 1
-          k = split(retraced, r, " "); for (i = 1; i <= k; i++) pick[r[i]] = 1
+          file = path; sub(/readers\//, "", file); sub(/\.reads$/, "", file)
+          pick[file] = 1
           continue
         }
         doc = path ~ /^docs\/.*\.md$/ || path == "AGENTS.md" || path == "LICENSE"
@@ -105,7 +123,7 @@ traced() {
       if (sum * 4 > total)
         everything(sprintf("the selection weighs %.0f%% of tests/weights.tsv, over a quarter", 100 * sum / total))
       for (f in pick) print f | "LC_ALL=C sort"
-    }' tests/weights.tsv tests/readers.tsv -
+    }' tests/weights.tsv /dev/fd/3 -
 }
 
 # The items on stdin, with vitest as the files vp test runs (vite.config.ts's

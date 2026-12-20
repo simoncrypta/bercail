@@ -1,0 +1,1 @@
+lib/common.sh lib/config.sh package.json skills/handoff/scripts/toml.sh src/platform/capabilities.ts src/platform/config.ts src/platform/toml.ts src/tsconfig.json tests/config.test.ts tests/setup.ts tsconfig.json vite.config.ts

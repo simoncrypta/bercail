@@ -1,0 +1,1 @@
+config/worktrunk/herdr-layout.sh package.json tests/fixtures/hc-core tests/herdr_layout_worktree.test.ts tests/setup.ts tests/shell.ts tsconfig.json vite.config.ts

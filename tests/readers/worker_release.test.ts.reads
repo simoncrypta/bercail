@@ -1,0 +1,1 @@
+install.sh package.json site/github.ts site/package.json tests/setup.ts tests/worker_release.test.ts tsconfig.json vite.config.ts

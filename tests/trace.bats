@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# tests/trace.sh: the table of what each test file opened. An inotifywait
+# tests/trace.sh: the sidecars of what each test file opened. An inotifywait
 # stand-in names its output file, and the tree's tests/run.sh stand-in "opens"
 # what tests/<name>.reads lists by writing those paths there.
 
@@ -9,6 +9,7 @@ setup() {
   isolate
   need git
   tree="$BATS_TEST_TMPDIR/tree"
+  readers="$tree/tests/readers"
   git_init "$tree"
   mkdir -p "$tree/tests" "$tree/lib" "$tree/docs"
   cp "$ROOT/tests/trace.sh" "$tree/tests/"
@@ -41,40 +42,67 @@ trace() {
   run --separate-stderr bash "$tree/tests/trace.sh" "$@"
 }
 
+# Compare every sidecar, including any that should have been dropped.
+assert_readers() {
+  local sidecar name actual
+  actual="$(for sidecar in "$readers"/*.reads; do
+    [[ -f "$sidecar" ]] || continue
+    name="${sidecar##*/}"
+    printf 'tests/%s\t' "${name%.reads}"
+    cat "$sidecar"
+  done)"
+  [[ "$actual" == "$1" ]] || fail "sidecars: $actual"
+}
+
 @test "trace.sh writes the tracked paths each test file opened, and * for one that opened most of the tree" {
-  printf '%s\n' lib/a.sh untracked.txt lib/a.sh >>"$tree/tests/a.reads"
+  mkdir -p "$tree/node_modules/.bin"
+  # shellcheck disable=SC2016 # expands in the stand-in
+  printf '%s\n' '#!/usr/bin/env bash' 'exec bash tests/run.sh "$3"' >"$tree/node_modules/.bin/vp"
+  chmod +x "$tree/node_modules/.bin/vp"
+  : >"$tree/tests/a.test.ts"
+  printf '%s\n' tests/a.test.ts lib/b.sh >"$tree/tests/a.test.ts.reads"
+  git -C "$tree" add tests/a.test.ts tests/a.test.ts.reads
+  mkdir "$readers"
+  printf 'old\n' >"$readers/b.bats.reads"
+  git -C "$tree" add tests/readers
+  printf '%s\n' lib/a.sh untracked.txt tests/readers/b.bats.reads lib/a.sh >>"$tree/tests/a.reads"
   git -C "$tree" ls-files >"$tree/tests/b.reads"
   git -C "$tree" commit -qam reads
   trace
   [[ "$status" -eq 0 ]] || fail "status $status: $output $stderr"
-  [[ "$(cat "$tree/tests/readers.tsv")" == $'tests/a.bats\tlib/a.sh tests/a.bats\ntests/b.bats\t*' ]] \
-    || fail "$(cat "$tree/tests/readers.tsv")"
+  assert_readers $'tests/a.bats\tlib/a.sh tests/a.bats\ntests/a.test.ts\tlib/b.sh tests/a.test.ts\ntests/b.bats\t*'
+  [[ ! -e "$tree/tests/readers.tsv" ]] || fail "wrote the planner cache"
 }
 
-@test "trace.sh replaces the rows it traced, once each, keeps the others, and drops those of test files that are gone" {
-  printf '%s\n' $'tests/a.bats\told' $'tests/b.bats\tlib/b.sh' $'tests/gone.bats\tlib/a.sh' >"$tree/tests/readers.tsv"
+@test "trace.sh replaces the sidecars it traced, once each, keeps the others, and drops those of test files that are gone" {
+  mkdir "$readers"
+  printf 'old\n' >"$readers/a.bats.reads"
+  printf 'lib/b.sh\n' >"$readers/b.bats.reads"
+  printf 'lib/a.sh\n' >"$readers/gone.bats.reads"
   git -C "$tree" add -A
   git -C "$tree" commit -qm table
   trace tests/a.bats tests/a.bats
   [[ "$status" -eq 0 ]] || fail "status $status: $output $stderr"
-  [[ "$(cat "$tree/tests/readers.tsv")" == $'tests/a.bats\ttests/a.bats\ntests/b.bats\tlib/b.sh' ]] \
-    || fail "$(cat "$tree/tests/readers.tsv")"
+  [[ "$(grep -c '^tests/a\.bats' <<<"$output")" -eq 1 ]] || fail "traced more than once: $output"
+  assert_readers $'tests/a.bats\ttests/a.bats\ntests/b.bats\tlib/b.sh'
 }
 
-@test "a test file that fails keeps its old row, and trace.sh names it and fails" {
-  printf '%s\n' $'tests/a.bats\told' $'tests/b.bats\told' >"$tree/tests/readers.tsv"
+@test "a test file that fails keeps its old sidecar, and trace.sh names it and fails" {
+  mkdir "$readers"
+  printf 'old\n' >"$readers/a.bats.reads"
+  printf 'old\n' >"$readers/b.bats.reads"
   git -C "$tree" add -A
   git -C "$tree" commit -qm table
   touch "$MEET/fail.a"
   trace tests/a.bats tests/b.bats
   [[ "$status" -eq 1 ]] || fail "status $status: $output $stderr"
   [[ "$stderr" == *"bash tests/trace.sh tests/a.bats"* ]] || fail "not named: $stderr"
-  [[ "$(cat "$tree/tests/readers.tsv")" == $'tests/a.bats\told\ntests/b.bats\ttests/b.bats' ]] \
-    || fail "$(cat "$tree/tests/readers.tsv")"
+  assert_readers $'tests/a.bats\told\ntests/b.bats\ttests/b.bats'
 }
 
-@test "a trace whose watcher died before or during the test, or that lacks the test file itself, fails and keeps the old row" {
-  printf '%s\n' $'tests/a.bats\told' >"$tree/tests/readers.tsv"
+@test "a trace whose watcher died before or during the test, or that lacks the test file itself, fails and keeps the old sidecar" {
+  mkdir "$readers"
+  printf 'old\n' >"$readers/a.bats.reads"
   git -C "$tree" add -A
   git -C "$tree" commit -qm table
   touch "$MEET/dead"
@@ -89,30 +117,34 @@ trace() {
   git -C "$tree" commit -qam empty
   trace tests/a.bats
   [[ "$status" -eq 1 ]] || fail "no self: status $status: $stderr"
-  [[ "$(cat "$tree/tests/readers.tsv")" == $'tests/a.bats\told' ]] || fail "$(cat "$tree/tests/readers.tsv")"
+  assert_readers $'tests/a.bats\told'
 }
 
-@test "trace.sh takes only test files in tests/, and some of them only once there is a table" {
+@test "trace.sh accepts only test files in tests/ and requires sidecars for a partial trace, even with a planner cache" {
+  mkdir "$readers"
+  printf 'tests/a.bats\tlib/b.sh\n' >"$tree/tests/readers.tsv"
   trace ./tests/a.bats
   [[ "$status" -eq 2 && "$stderr" == *"not a test file"* ]] || fail "status $status: $stderr"
   trace tests/a.bats
-  [[ "$status" -eq 2 && "$stderr" == *"record every file first"* ]] || fail "no table: status $status: $stderr"
+  [[ "$status" -eq 2 && "$stderr" == *"record every file first"* ]] || fail "no sidecars: status $status: $stderr"
 }
 
-@test "a retrace lists only the paths the table has, so a new one stays in no row" {
-  printf '%s\n' $'tests/a.bats\tlib/a.sh tests/a.bats' $'tests/b.bats\ttests/b.bats' >"$tree/tests/readers.tsv"
+@test "a retrace lists paths known from other sidecars but leaves new paths out" {
+  mkdir "$readers"
+  printf 'lib/a.sh tests/a.bats\n' >"$readers/a.bats.reads"
+  printf 'tests/b.bats\n' >"$readers/b.bats.reads"
   printf '%s\n' lib/a.sh lib/b.sh >>"$tree/tests/b.reads"
   git -C "$tree" add -A
   git -C "$tree" commit -qm table
   trace tests/b.bats
   [[ "$status" -eq 0 ]] || fail "status $status: $output $stderr"
-  [[ "$(cat "$tree/tests/readers.tsv")" == $'tests/a.bats\tlib/a.sh tests/a.bats\ntests/b.bats\tlib/a.sh tests/b.bats' ]] \
-    || fail "$(cat "$tree/tests/readers.tsv")"
+  assert_readers $'tests/a.bats\tlib/a.sh tests/a.bats\ntests/b.bats\tlib/a.sh tests/b.bats'
 }
 
 @test "trace.sh writes nothing when the checkout changed during the recording" {
   touch "$MEET/touch.a"
   trace
   [[ "$status" -eq 1 && "$stderr" == *"checkout changed"* ]] || fail "status $status: $output $stderr"
-  [[ ! -e "$tree/tests/readers.tsv" ]] || fail "written: $(cat "$tree/tests/readers.tsv")"
+  [[ ! -e "$readers" ]] || fail "wrote sidecars"
+  [[ ! -e "$tree/tests/readers.tsv" ]] || fail "wrote the planner cache"
 }

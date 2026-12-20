@@ -1,0 +1,1 @@
+config/bercail/config.toml.example lib/common.sh lib/config.sh package.json skills/handoff/scripts/git-backend.sh skills/handoff/scripts/toml.sh tests/old_names.test.ts tests/setup.ts tests/shell.ts tsconfig.json vite.config.ts

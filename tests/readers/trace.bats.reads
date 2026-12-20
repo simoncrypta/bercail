@@ -1,0 +1,1 @@
+lib/slots.sh skills/handoff/scripts/toml.sh tests/run.sh tests/setup_suite.bash tests/test_helper.bash tests/tool_path.sh tests/trace.bats tests/trace.sh

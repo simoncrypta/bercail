@@ -1,0 +1,1 @@
+lib/slots.sh skills/autopilot/scripts/pr-state.sh skills/handoff/scripts/toml.sh tests/autopilot_state.bats tests/run.sh tests/setup_suite.bash tests/test_helper.bash tests/tool_path.sh

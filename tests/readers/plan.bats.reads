@@ -1,0 +1,1 @@
+lib/slots.sh package.json skills/handoff/scripts/toml.sh tests/plan.bats tests/plan.sh tests/run.sh tests/setup_suite.bash tests/test_helper.bash tests/tool_path.sh tests/weights.tsv vite.config.ts

@@ -2,6 +2,9 @@
 *.swp
 *~
 node_modules/
+# tests/plan.sh combines the per-test recordings here.
+/tests/readers.tsv
+/tests/readers.tsv.*
 .wrangler/
 .cloudflare/
 

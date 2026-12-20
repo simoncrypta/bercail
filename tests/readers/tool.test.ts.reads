@@ -1,0 +1,1 @@
+lib/deps.json manifest.json package.json src/commands/failed.ts src/commands/tool.ts src/platform/Platform.ts src/platform/capabilities.ts src/tsconfig.json tests/setup.ts tests/tool.test.ts tsconfig.json vite.config.ts

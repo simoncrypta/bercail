@@ -1,0 +1,1 @@
+bin/bercail-desk-agent bstack/pi/extensions/guard.ts config/pi/extensions/bercail-desk.ts lib/omarchy.sh package.json tests/desk_session_pi.test.ts tests/desk_session_pi_provider.ts tests/setup.ts tests/shell.ts tsconfig.json vite.config.ts

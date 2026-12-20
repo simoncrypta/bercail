@@ -1,0 +1,1 @@
+lib/common.sh lib/deps.sh lib/detect.sh lib/shell-rc.sh lib/slots.sh skills/handoff/scripts/toml.sh tests/mise_install.bats tests/run.sh tests/setup_suite.bash tests/test_helper.bash tests/tool_path.sh

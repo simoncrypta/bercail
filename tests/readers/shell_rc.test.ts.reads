@@ -1,0 +1,1 @@
+lib/common.sh lib/detect.sh lib/shell-rc.sh package.json tests/setup.ts tests/shell.ts tests/shell_rc.test.ts tsconfig.json vite.config.ts

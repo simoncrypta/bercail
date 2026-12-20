@@ -1,0 +1,1 @@
+config/omarchy/bercail.hook lib/common.sh lib/config.sh lib/detect.sh lib/omarchy.sh package.json tests/omarchy_post_update.test.ts tests/setup.ts tests/shell.ts tests/tool_path.sh tsconfig.json vite.config.ts

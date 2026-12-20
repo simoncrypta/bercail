@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# Records which tracked files each unit test file opens, into tests/readers.tsv,
-# the table tests/plan.sh --affected selects by. inotifywait watches the
+# Records the tracked paths each unit test file opens in tests/readers/<name>.reads,
+# for tests/plan.sh --affected. inotifywait watches the
 # checkout while one test file runs at a time, so every open is that file's:
 # what it sources, runs, imports and reads, through any child process. Needs
 # inotify-tools (Linux).
 #   bash tests/trace.sh            every tests/*.bats and tests/*.test.ts file
-#   bash tests/trace.sh FILE...    only those; their rows are replaced, and
-#                                  list only paths the table has and the test
-#                                  file itself: a source file new since the
-#                                  last full recording stays in no row, so a
-#                                  change to it runs everything
-# A row is the test file, a tab, then the paths it opened, space-separated, or
-# `*` when it opened most of the tree (it copies it, then reads the copy). A
-# file that fails keeps its old row; rows of test files that are gone are
-# dropped. Nothing is written when the checkout changed during the recording.
+#   bash tests/trace.sh FILE...    only those; list just previously recorded
+#                                  paths and the test file itself, so a change
+#                                  to a new source file still runs everything
+# Each sidecar (e.g. a.bats.reads) lists the paths on one line, space-separated,
+# or `*` when the test opened most of the tree (it copies it, then reads the
+# copy). A failing test keeps its sidecar; a deleted test loses it. Nothing
+# is written when the checkout changed during the recording.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -26,8 +24,10 @@ for file; do
   [[ "$file" =~ ^tests/[^/]+\.(bats|test\.ts)$ && -f "$file" ]] ||
     { printf 'tests/trace.sh: %s is not a test file in tests/\n' "$file" >&2; exit 2; }
 done
-(($# == 0)) || [[ -f tests/readers.tsv ]] ||
-  { printf 'tests/trace.sh: no tests/readers.tsv yet; record every file first: bash tests/trace.sh\n' >&2; exit 2; }
+shopt -s nullglob
+readers=(tests/readers/*.bats.reads tests/readers/*.test.ts.reads)
+(($# == 0 || ${#readers[@]})) ||
+  { printf 'tests/trace.sh: no sidecars in tests/readers/ yet; record every file first: bash tests/trace.sh\n' >&2; exit 2; }
 # shellcheck source=lib/slots.sh
 source lib/slots.sh
 if ! slot_held; then
@@ -44,15 +44,16 @@ state() {
   } | sha256sum
 }
 
-shopt -s nullglob
 if (($#)); then files=("$@"); else files=(tests/*.bats tests/*.test.ts); fi
 mapfile -t files < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort -u)
 tmp="$(mktemp -d)" watcher=""
 trap '[[ -z "$watcher" ]] || kill "$watcher" 2>/dev/null; rm -rf "$tmp"' EXIT
-git ls-files | LC_ALL=C sort >"$tmp/tracked"
+# The recordings themselves are neither dependencies nor part of the tree
+# size used to recognize tests that copy most of the checkout.
+git ls-files -- ':(exclude)tests/readers/*.reads' | LC_ALL=C sort >"$tmp/tracked"
 # The paths a retrace may list: those of the last full recording.
 if (($#)); then
-  cut -f2 tests/readers.tsv | tr ' ' '\n' | { grep -vx '\*' || true; } | LC_ALL=C sort -u >"$tmp/known"
+  awk '$0 != "*"' "${readers[@]}" | tr ' ' '\n' | LC_ALL=C sort -u >"$tmp/known"
 else
   cp "$tmp/tracked" "$tmp/known"
 fi
@@ -103,7 +104,6 @@ trace_one() {
 }
 
 failed=()
-: >"$tmp/rows"
 for file in "${files[@]}"; do
   if ! trace_one "$file"; then
     printf 'tests/trace.sh: %s failed, or its trace did:\n' "$file" >&2
@@ -115,23 +115,23 @@ for file in "${files[@]}"; do
   ! grep -qE '# skip|↓|[1-9][0-9]* skipped' "$tmp/out" || printf 'tests/trace.sh: %s skipped cases\n' "$file" >&2
   n="$(wc -l <"$tmp/paths")"
   if ((n * 2 > total)); then
-    printf '%s\t*\n' "$file"
+    printf '*\n'
   else
-    printf '%s\t%s\n' "$file" "$({ LC_ALL=C comm -12 "$tmp/paths" "$tmp/known"; printf '%s\n' "$file"; } | LC_ALL=C sort -u | paste -sd' ')"
-  fi >>"$tmp/rows"
+    { LC_ALL=C comm -12 "$tmp/paths" "$tmp/known"; printf '%s\n' "$file"; } | LC_ALL=C sort -u | paste -sd' '
+  fi >"$tmp/${file##*/}.reads"
   printf '%s\t%s paths\n' "$file" "$n"
 done
 [[ "$(state)" == "$before" ]] ||
   { printf 'tests/trace.sh: the checkout changed during the recording; not written\n' >&2; exit 1; }
-# The new rows, then the old ones for test files still here and not traced now.
-touch tests/readers.tsv
-{
-  cat "$tmp/rows"
-  awk -F'\t' 'FILENAME == ARGV[1] { new[$1] = 1; next } !($1 in new)' "$tmp/rows" tests/readers.tsv |
-    while IFS=$'\t' read -r file paths; do
-      [[ ! -f "$file" ]] || printf '%s\t%s\n' "$file" "$paths"
-    done
-} | LC_ALL=C sort >"$tmp/table"
-mv -f "$tmp/table" tests/readers.tsv
-printf 'tests/trace.sh: wrote %s rows to tests/readers.tsv in %s s\n' "$(wc -l <tests/readers.tsv)" "$SECONDS"
+# Only successful traces replace a sidecar. Drop those whose test is gone.
+rows=("$tmp"/*.reads)
+if ((${#rows[@]})); then
+  mkdir -p tests/readers
+  mv -f "${rows[@]}" tests/readers/
+fi
+for sidecar in "${readers[@]}"; do
+  name="${sidecar##*/}"
+  [[ -f "tests/${name%.reads}" ]] || rm -f "$sidecar"
+done
+printf 'tests/trace.sh: wrote %s sidecars to tests/readers/ in %s s\n' "${#rows[@]}" "$SECONDS"
 ((!${#failed[@]})) || { printf 'tests/trace.sh: trace again once they pass: bash tests/trace.sh %s\n' "${failed[*]}" >&2; exit 1; }

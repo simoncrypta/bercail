@@ -10,6 +10,7 @@ setup() {
   tree="$BATS_TEST_TMPDIR/tree"
   mkdir -p "$tree/tests" "$tree/docs" "$tree/lib"
   cp "$ROOT/tests/plan.sh" "$tree/tests/"
+  cp "$ROOT/.gitignore" "$tree/"
   local f
   for f in a b c d desk e layout_config review_pr spaces suite; do
     : >"$tree/tests/$f.bats"
@@ -82,18 +83,23 @@ plan() {
   [[ "$status" -eq 2 ]] || fail "--shard with --vitest: $status $output"
 }
 
-# A recorded table for the tree, committed into base: a and b opened
+# Recordings for the tree, committed into base: a and b opened
 # lib/land.sh, b also the npm and CI files, b and d the docs, c copied the
 # whole tree, e is heavy, plan the weights, gone is a test file since removed,
 # and the others opened only their own files.
 traced() {
-  printf '%s\n' $'tests/a.bats\tlib/land.sh tests/a.bats' $'tests/b.bats\t.github/ci.yml docs/config.md lib/land.sh package-lock.json package.json' \
-    $'tests/c.bats\t*' $'tests/d.bats\tdocs/config.md' $'tests/desk.bats\ttests/desk.bats' \
-    $'tests/e.bats\tlib/heavy.sh' $'tests/layout_config.bats\ttests/layout_config.bats' \
-    $'tests/plan.bats\ttests/plan.sh tests/weights.tsv' $'tests/review_pr.bats\ttests/review_pr.bats' \
-    $'tests/gone.bats\tlib/land.sh' \
-    $'tests/spaces.bats\ttests/spaces.bats' $'tests/suite.bats\ttests/suite.bats' >"$tree/tests/readers.tsv"
   local f
+  mkdir "$tree/tests/readers"
+  for f in desk layout_config review_pr spaces suite; do
+    printf 'tests/%s.bats\n' "$f" >"$tree/tests/readers/$f.bats.reads"
+  done
+  printf 'lib/land.sh tests/a.bats\n' >"$tree/tests/readers/a.bats.reads"
+  printf '.github/ci.yml docs/config.md lib/land.sh package-lock.json package.json\n' >"$tree/tests/readers/b.bats.reads"
+  printf '*\n' >"$tree/tests/readers/c.bats.reads"
+  printf 'docs/config.md\n' >"$tree/tests/readers/d.bats.reads"
+  printf 'lib/heavy.sh\n' >"$tree/tests/readers/e.bats.reads"
+  printf 'tests/plan.sh tests/weights.tsv\n' >"$tree/tests/readers/plan.bats.reads"
+  printf 'lib/land.sh\n' >"$tree/tests/readers/gone.bats.reads"
   for f in a b c d desk layout_config plan review_pr spaces suite; do printf 'tests/%s.bats\t10\n' "$f"; done \
     >"$tree/tests/weights.tsv"
   printf 'tests/e.bats\t2000\n' >>"$tree/tests/weights.tsv"
@@ -141,7 +147,93 @@ traced() {
   [[ "$(plan --affected base)" == $'tests/c.bats\ntests/plan.bats\ntests/suite.bats' ]] || fail "$(plan --affected base)"
 }
 
-# A desk that adds or moves a test file retraces it, as docs/development.md asks.
+@test "branches adding tests merge without a shared map and the merged plan picks both readers" {
+  local file
+  traced
+  for file in left.bats right.test.ts; do
+    git -C "$tree" checkout -qb "$file" base
+    touch "$tree/tests/$file"
+    printf 'docs/config.md tests/%s\n' "$file" >"$tree/tests/readers/$file.reads"
+    plan --affected base >/dev/null
+    git -C "$tree" add -A
+    git -C "$tree" commit -qm "$file"
+  done
+  git -C "$tree" merge -q --no-edit left.bats
+  run plan --affected base
+  [[ "$status" == 0 && "$output" == $'tests/left.bats\ntests/plan.bats\ntests/right.test.ts\ntests/suite.bats' ]] || fail "$output"
+  printf 'changed\n' >>"$tree/docs/config.md"
+  run plan --affected HEAD
+  [[ "$status" == 0 && "$output" == $'tests/b.bats\ntests/d.bats\ntests/left.bats\ntests/right.test.ts\ntests/suite.bats' ]] || fail "$output"
+  [[ -f "$tree/tests/readers.tsv" && -z "$(git -C "$tree" ls-files tests/readers.tsv)" ]] || fail "expected an untracked cache"
+}
+
+@test "the cache survives a second plan but not an unstaged change to a recording" {
+  traced
+  plan --affected base >/dev/null
+  ln "$tree/tests/readers.tsv" "$BATS_TEST_TMPDIR/first"
+  plan --affected base >/dev/null
+  [[ "$tree/tests/readers.tsv" -ef "$BATS_TEST_TMPDIR/first" ]] || fail "rebuilt the same table"
+  printf 'tests/desk.bats docs/guide.md\n' >"$tree/tests/readers/desk.bats.reads"
+  plan --affected base >/dev/null
+  grep -Fxq $'tests/desk.bats\ttests/desk.bats docs/guide.md' "$tree/tests/readers.tsv" || fail "cached the old recording"
+  git -C "$tree" commit -qam retrace
+  printf 'more\n' >>"$tree/docs/guide.md"
+  run plan --affected HEAD
+  [[ "$status" == 0 && "$output" == $'tests/desk.bats\ntests/suite.bats' ]] || fail "$output"
+}
+
+@test "a retrace during planning cannot cache another recording under the original key" {
+  traced
+  local row="$tree/tests/readers/desk.bats.reads"
+  printf 'tests/desk.bats docs/guide.md\n' >"$row"
+  git -C "$tree" commit -qam reader
+  # Replace the recording just after Git hashes the planner's input.
+  REAL_GIT="$(command -v git)"
+  export REAL_GIT RECORDING="$row"
+  cat >"$BATS_TEST_TMPDIR/bin/git" <<'EOF'
+#!/usr/bin/env bash
+"$REAL_GIT" "$@" || exit $?
+if [[ "$1" == hash-object ]]; then printf 'tests/desk.bats\n' >"$RECORDING"; fi
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/git"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" plan --affected HEAD >/dev/null
+  [[ "$(<"$row")" == tests/desk.bats ]] || fail "the recording did not change"
+  git -C "$tree" restore tests/readers/desk.bats.reads
+  printf 'more\n' >>"$tree/docs/guide.md"
+  run plan --affected HEAD
+  [[ "$status" == 0 && "$output" == $'tests/desk.bats\ntests/suite.bats' ]] || fail "$output"
+}
+
+@test "a second planner cannot replace the first planner's readers before selection" {
+  traced
+  printf 'more\n' >>"$tree/docs/config.md"
+  export ORIGINAL_PATH="$PATH"
+  # A second plan publishes different readers just before the first selects.
+  cat >"$BATS_TEST_TMPDIR/bin/awk" <<'EOF'
+#!/usr/bin/env bash
+set -e
+export PATH="$ORIGINAL_PATH"
+if [[ " $* " == *' tests/weights.tsv '* ]]; then
+  printf 'tests/d.bats\n' >tests/readers/d.bats.reads
+  bash tests/plan.sh --affected base >"$TMPDIR/second"
+  git restore tests/readers/d.bats.reads
+fi
+exec awk "$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/awk"
+  local expected=$'tests/b.bats\ntests/d.bats\ntests/suite.bats'
+  run plan --affected base
+  [[ "$status" == 0 && "$output" == "$expected" ]] || fail "control: $output"
+  # The interloper leaves its table in place, so the next run misses.
+  local cache
+  for cache in hit miss; do
+    : >"$TMPDIR/second"
+    PATH="$BATS_TEST_TMPDIR/bin:$PATH" run plan --affected base
+    [[ "$(<"$TMPDIR/second")" == $'tests/b.bats\ntests/d.bats\ntests/plan.bats\ntests/suite.bats' ]] || fail "second plan did not run"
+    [[ "$status" == 0 && "$output" == "$expected" ]] || fail "cache $cache: $output"
+  done
+}
+
 @test "a retrace runs the planner's tests and the test files whose rows it added or changed, not the copiers" {
   traced
   # new.bats is in the base with no row yet; the retrace gives it one, and a
@@ -150,9 +242,10 @@ traced() {
   git -C "$tree" add -A
   git -C "$tree" commit -qm new
   git -C "$tree" branch -qf base
-  sed -i 's|^tests/desk.bats\t.*|tests/desk.bats\ttests/desk.bats lib/land.sh|' "$tree/tests/readers.tsv"
-  printf 'tests/new.bats\ttests/new.bats\n' >>"$tree/tests/readers.tsv"
-  git -C "$tree" commit -qam retrace
+  printf 'tests/desk.bats lib/land.sh\n' >"$tree/tests/readers/desk.bats.reads"
+  printf 'tests/new.bats\n' >"$tree/tests/readers/new.bats.reads"
+  git -C "$tree" add tests/readers
+  git -C "$tree" commit -qm retrace
   [[ "$(plan --affected base)" == $'tests/desk.bats\ntests/new.bats\ntests/plan.bats\ntests/suite.bats' ]] \
     || fail "$(plan --affected base)"
 }
@@ -202,9 +295,9 @@ traced() {
   run --separate-stderr plan --affected base
   [[ "$output" == "$(plan)" && "$stderr" == *"tests/a.bats is gone"* ]] || fail "a removed test: $stderr"
   git -C "$tree" restore .
-  rm "$tree/tests/readers.tsv"
+  rm "$tree"/tests/readers/*.reads
   run --separate-stderr plan --affected base
-  [[ "$status" -eq 0 && "$output" == "$(plan)" && "$stderr" == *"no tests/readers.tsv"* ]] || fail "no table: $output $stderr"
+  [[ "$status" -eq 0 && "$output" == "$(plan)" && "$stderr" == *"no tests/readers"* ]] || fail "no table: $output $stderr"
   git -C "$tree" restore .
   rm "$tree/tests/weights.tsv"
   run --separate-stderr plan --affected base

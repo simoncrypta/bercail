@@ -1,0 +1,1 @@
+.agents/behaviors/act-on-current-state/BEHAVIOR.md .agents/behaviors/ask-before-outward-actions/BEHAVIOR.md .agents/behaviors/cost-sensitive-work/BEHAVIOR.md .agents/behaviors/decisions-on-cards/BEHAVIOR.md .agents/behaviors/verify-before-claiming/BEHAVIOR.md package.json tests/behaviors.test.ts tests/setup.ts tsconfig.json vite.config.ts
