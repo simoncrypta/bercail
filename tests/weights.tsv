@@ -67,7 +67,7 @@ tests/herdr_layout_worktree.test.ts	3.000
 tests/install.test.ts	3.938
 tests/install_compiled.bats	36.400
 tests/install_ref.bats	43.949
-tests/job_merge.bats	17.881
+tests/job_merge.test.ts	10.301
 tests/jobs.test.ts	0.603
 tests/land.bats	3.323
 tests/land.test.ts	11.502
