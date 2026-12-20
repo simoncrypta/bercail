@@ -490,8 +490,8 @@ async function hold(host: Host, path: string) {
 it("scratch and the temp dir print as bash prints them: an odd root, leases live, gone, held and odd, df's use and the last sweep, with bash's status", async (ctx) => {
   if (!existsSync("/proc/self")) ctx.skip("a folder's holder is read from /proc");
   const { env, util, state, need, setup, start, script, sameAsBash } = doctorHost(ctx);
-  need(ctx, "ps", "du", "numfmt");
-  setup(`for cmd in ps du numfmt; do ln -s "$(command -v "$cmd")" "$1/$cmd"; done`, util);
+  need(ctx, "ps", "du", "numfmt", "flock");
+  setup(`for cmd in ps du numfmt flock; do ln -s "$(command -v "$cmd")" "$1/$cmd"; done`, util);
   const gone = setup('true & gone=$!; wait "$gone"; echo "$gone"');
   const root = env.BERCAIL_SCRATCH_ROOT!;
   const leftover = join(root, gone);

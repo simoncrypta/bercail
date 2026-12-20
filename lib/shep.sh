@@ -308,19 +308,24 @@ shep_run() {
   # Its own TMPDIR, removed when Shep exits, as a desk's is: bercail scratch
   # run's steps, here, so that Pi stays the job a stop signals.
   if dir="$(scratch_dir "$$")"; then
-    export TMPDIR="$dir"
+    if _scratch_share "$dir"; then
+      export TMPDIR="$dir"
+    else
+      dir=""
+      _shep_err "no safely locked scratch folder under $(scratch_root); Pi runs on TMPDIR=${TMPDIR:-/tmp}"
+    fi
   else
     _shep_err "no scratch folder under $(scratch_root); Pi runs on TMPDIR=${TMPDIR:-/tmp}"
   fi
   _shep_pi_job "$state/workspace" "${SHEP_PI_ARGV[@]}" || code=$?
-  # After the stop. A child Pi started as it was killed may hold the folder an
-  # instant; one that holds it longer leaves it to bercail scratch sweep.
+  # A child Pi started as Shep was killed may hold the folder briefly; one
+  # that holds it longer leaves it to bercail scratch sweep.
   if [[ -n "$dir" ]]; then
     for ((i = 0; i < 10; i++)); do
-      _scratch_held "$dir" || break
+      _scratch_release "$dir"
+      [[ -e "$dir" ]] || break
       sleep 0.1
     done
-    _scratch_release "$dir"
   fi
   # A stop closes the terminal; nobody is there to press Enter.
   [[ -n "$SHEP_PI_STOPPED" ]] && return "$code"

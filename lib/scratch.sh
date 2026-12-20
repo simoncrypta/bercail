@@ -3,9 +3,10 @@
 # bercail scratch: each agent run's own TMPDIR, so the copies a judge or builder
 # makes go where bercail can remove them. A run's folder is <root>/<pid>, with
 # a lease <root>/.<pid> beside it, outside the agent's reach in its TMPDIR: a
-# folder without one is not bercail's and stays. A folder is removed once its
-# pid is gone and no process still has it as TMPDIR. Nothing outside the
-# private root is ever removed.
+# folder without one is not bercail's and stays. A managed run passes a shared
+# lease lock to its descendants; a folder is removed once its pid is gone and no
+# process holds that lock or has it as TMPDIR. For a legacy or non-cooperating
+# holder the environment check is best effort. Nothing outside the root is removed.
 # A sweep also clears what agents and their tools still leave in /tmp: this
 # user's own entries there, once nothing in them changed or was read for a few
 # days and no live process holds them (see the temp dir, below).
@@ -59,25 +60,98 @@ _scratch_rm() {
   rm -rf --one-file-system "$1"
 }
 
-# 0 when a process of this user, other than this one, has DIR as TMPDIR: the
-# agent of a wrapper killed alone, or a server an agent left running. This one
-# is skipped: a desk's watcher sweeps with the desk's TMPDIR. Without /proc,
-# never.
-# One grep finds the environments that name the folder's pid, then each entry
-# is compared whole: grep would split a path with a newline into two patterns.
-# grep reads its own environ too, and is still alive after its output ends: run
-# on DIR, it would be the holder.
+# Take a shared lock on DIR's lease, inherited by the command and its children.
+# An exec keeps the descriptor, even when /proc hides that process's environment.
+_scratch_share() {
+  local lease="${1%/*}/.${1##*/}"
+  command -v flock >/dev/null 2>&1 || return 1
+  exec {SCRATCH_LOCK_FD}<"$lease" || return 1
+  if ! flock -s "$SCRATCH_LOCK_FD" \
+    || [[ ! "$lease" -ef "/dev/fd/$SCRATCH_LOCK_FD" || ! -d "$1" ]]; then
+    exec {SCRATCH_LOCK_FD}<&- || true
+    unset SCRATCH_LOCK_FD
+    return 1
+  fi
+}
+
+# Release this wrapper's share. Its children keep theirs.
+_scratch_unshare() {
+  [[ "${SCRATCH_LOCK_FD:-}" =~ ^[0-9]+$ ]] || return 0
+  exec {SCRATCH_LOCK_FD}<&- || true
+  unset SCRATCH_LOCK_FD
+}
+
+# Take an exclusive lock for a final holder check and possible removal. Keep
+# its descriptor open in SCRATCH_DROP_FD until _scratch_untake, so no new run
+# can share the lease in between. Without flock, no leased folder is removed.
+_scratch_take() {
+  local lease="${1%/*}/.${1##*/}"
+  unset SCRATCH_DROP_FD
+  command -v flock >/dev/null 2>&1 || return 1
+  [[ -f "$lease" ]] || return 1
+  exec {SCRATCH_DROP_FD}<"$lease" || return 1
+  if ! flock -n -x "$SCRATCH_DROP_FD" 2>/dev/null \
+    || [[ ! "$lease" -ef "/dev/fd/$SCRATCH_DROP_FD" ]]; then
+    _scratch_untake
+    return 1
+  fi
+}
+
+_scratch_untake() {
+  [[ "${SCRATCH_DROP_FD:-}" =~ ^[0-9]+$ ]] || { unset SCRATCH_DROP_FD; return 0; }
+  exec {SCRATCH_DROP_FD}<&- || true
+  unset SCRATCH_DROP_FD
+}
+
+# 0 if another process has DIR as TMPDIR, or a readable environment remains
+# uncertain. Linux-hidden processes are skipped: the lease lock covers managed
+# holders. Check ownership on the pid directory because environ's owner can
+# change during exec. Skip this process, whose TMPDIR is the desk being watched.
 _scratch_held() {
-  local dir="$1" env var
-  local -a envs=()
-  mapfile -d '' envs < <(TMPDIR='' grep -lZzF -e "${dir##*/}" /proc/[0-9]*/environ 2>/dev/null)
-  for env in "${envs[@]}"; do
-    [[ -O "$env" && "$env" != "/proc/$$/environ" ]] || continue
-    while IFS= read -r -d '' var; do
-      [[ "$var" != "TMPDIR=$dir" ]] || return 0
-    done 2>/dev/null <"$env"
+  local proc pending attempt
+  local -a procs=()
+  [[ -d /proc/self ]] || return 1
+  for proc in /proc/[0-9]*; do
+    [[ -O "$proc" && "$proc" != "/proc/$$" ]] && procs+=("$proc")
   done
-  return 1
+  # An exec can deny the read or cut it short. Retry only those pids, so an
+  # unrelated exec can finish. A still uncertain live pid keeps the folder.
+  for ((attempt = 0; attempt < 3; attempt++)); do
+    ((${#procs[@]})) || return 1
+    pending="$(LC_ALL=C wanted="TMPDIR=$1" awk '
+      BEGIN {
+        RS = "\0"
+        for (i = 1; i < ARGC; i++) {
+          proc = ARGV[i]
+          file = proc "/stat"
+          rc = (getline < file)
+          close(file)
+          # Keep stat field numbers even with spaces, newlines or ) in comm.
+          if (rc != 1 || !sub(/^.*\) /, "pid comm ") || NF < 51) {
+            print proc
+            continue
+          }
+          # No address space (vsize), or a process Linux hides from us
+          # (startcode reads as 1, even outside exec).
+          if ($23 == 0 || $26 == 1) continue
+          # Linux sets startstack (28) after building the environment. Until
+          # then even env_start == env_end (50, 51) need not mean empty.
+          file = proc "/environ"
+          bytes = 0
+          while ((rc = (getline entry < file)) > 0) {
+            if (entry == ENVIRON["wanted"]) exit 1
+            bytes += length(entry) + 1
+          }
+          close(file)
+          if (rc < 0 || !$28 || bytes != $51 - $50) print proc
+        }
+      }' "${procs[@]}")" || return 0
+    procs=()
+    while IFS= read -r proc; do
+      [[ -d "$proc" ]] && procs+=("$proc")
+    done <<<"$pending"
+  done
+  ((${#procs[@]}))
 }
 
 # 0 when DIR's run has ended: its pid is gone (ps sees a process kill -0 may
@@ -89,20 +163,29 @@ _scratch_ended() {
 # Removes DIR and its lease, once the root is checked again: the run could have
 # swapped it for a link. A lease whose folder is gone goes too.
 _scratch_drop() {
-  local dir="$1" root="${1%/*}"
-  _scratch_root_ok "$root" && [[ -f "$root/.${dir##*/}" ]] || return 1
+  local dir="$1" root="${1%/*}" lease="${1%/*}/.${1##*/}"
+  _scratch_root_ok "$root" && [[ -f "$lease" ]] || return 1
+  if [[ "${SCRATCH_DROP_FD:-}" =~ ^[0-9]+$ ]] && [[ ! "$lease" -ef "/dev/fd/$SCRATCH_DROP_FD" ]]; then
+    return 1
+  fi
   if [[ -d "$dir" && ! -L "$dir" ]]; then
     _scratch_rm "$dir"
   elif [[ -e "$dir" || -L "$dir" ]]; then
     return 1
   fi
-  rm -f "$root/.${dir##*/}"
+  if [[ "${SCRATCH_DROP_FD:-}" =~ ^[0-9]+$ ]] && [[ ! "$lease" -ef "/dev/fd/$SCRATCH_DROP_FD" ]]; then
+    return 1
+  fi
+  rm -f "$lease"
 }
 
 # A run's own end: its folder goes unless something still holds it, which the
 # next sweep then removes once it has ended.
 _scratch_release() {
+  _scratch_unshare
+  _scratch_take "$1" || return 0
   _scratch_held "$1" || _scratch_drop "$1" || true
+  _scratch_untake
 }
 
 # Calls FN with each leased folder whose run has ended.
@@ -113,7 +196,10 @@ _scratch_each_ended() {
   for lease in "$root"/.[0-9]*; do
     pid="${lease##*/.}"
     [[ -f "$lease" && ! -L "$lease" && "$pid" =~ ^[0-9]+$ ]] || continue
-    _scratch_ended "$root/$pid" && "$fn" "$root/$pid"
+    if _scratch_take "$root/$pid" && _scratch_ended "$root/$pid"; then
+      "$fn" "$root/$pid"
+    fi
+    _scratch_untake
   done
   return 0
 }
@@ -478,12 +564,16 @@ scratch_run() {
   [[ "${1:-}" != -- ]] || shift
   [[ $# -gt 0 ]] || usage "error: $SCRATCH_USAGE"
   if dir="$(scratch_dir "$$")"; then
-    export TMPDIR="$dir"
-    # shellcheck disable=SC2064 # dir is fixed now
-    trap "_scratch_release $(printf '%q' "$dir")" EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    if _scratch_share "$dir"; then
+      export TMPDIR="$dir"
+      # shellcheck disable=SC2064 # dir is fixed now
+      trap "_scratch_release $(printf '%q' "$dir")" EXIT
+      trap 'exit 129' HUP
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+    else
+      warn "no safely locked scratch folder under $(scratch_root); $1 runs on TMPDIR=${TMPDIR:-/tmp}"
+    fi
   else
     warn "no scratch folder under $(scratch_root); $1 runs on TMPDIR=${TMPDIR:-/tmp}"
   fi

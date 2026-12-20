@@ -211,6 +211,40 @@ it("a copy made in scratch run goes under the scratch root, not the temp dir, an
   await check('[[ ! -e "${seen%/*}/.${seen##*/}" ]] || fail "its lease outlived the run"');
 });
 
+it("scratch run keeps the incoming TMPDIR and warns when its lease cannot be locked", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/flock"
+    chmod +x "$BATS_TEST_TMPDIR/bin/flock"
+    PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch run -- bash -c 'printf "%s" "$TMPDIR" >"$0/seen"' "$BATS_TEST_TMPDIR" 2>"$BATS_TEST_TMPDIR/err"`);
+  await check('[[ "$(cat "$BATS_TEST_TMPDIR/seen")" == "$TMPDIR" ]] || fail "it published an unlocked scratch TMPDIR"');
+  await check(
+    String.raw`grep -qF "no safely locked scratch folder" "$BATS_TEST_TMPDIR/err" || fail "no warning: $(cat "$BATS_TEST_TMPDIR/err")"`,
+  );
+});
+
+it("a sweep without flock keeps a child that still holds the lease", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`scratch run -- bash -c '
+      printf "%s" "$TMPDIR" >"$0/seen"
+      : >"$TMPDIR/payload"
+      env -u TMPDIR sleep 300 >/dev/null 2>&1 &
+      printf "%s" "$!" >"$0/holders"' "$BATS_TEST_TMPDIR"
+    seen="$(cat "$BATS_TEST_TMPDIR/seen")"
+    source "$ROOT/lib/scratch.sh"
+    source "$ROOT/tests/tool_path.sh"
+    tool_path "$BATS_TEST_TMPDIR/no-flock" awk find ps rm
+    if flock -n -x "$ROOT_DIR/.$(basename "$seen")" -c :; then fail "the child does not hold its lease"; fi
+    [[ -f "$seen/payload" ]] || fail "the child has no payload to protect"
+    PATH="$BATS_TEST_TMPDIR/no-flock" _scratch_each_ended _scratch_drop`);
+  await check(String.raw`kill -0 "$(cat "$BATS_TEST_TMPDIR/holders")" \
+    && [[ -f "$seen/payload" && -f "$ROOT_DIR/.$(basename "$seen")" ]] \
+    || fail "the unlocked sweep took the locked child's folder or lease, or the child ended"`);
+  await direct(String.raw`kill "$(cat "$BATS_TEST_TMPDIR/holders")"
+    until_gone "$(cat "$BATS_TEST_TMPDIR/holders")"
+    scratch sweep >/dev/null`);
+  await check('[[ ! -e "$seen" ]] || fail "the folder stayed after the child ended"');
+});
+
 it("a signal ends scratch run only after the command, then removes the folder", async (ctx) => {
   const { check, direct } = await fixture(ctx);
   await direct(String.raw`declare rc=0 seen
@@ -283,6 +317,66 @@ it("a folder a detached command still holds outlives its run, and a sweep takes 
     scratch sweep >/dev/null`);
   await check('[[ ! -e "$seen" ]] || fail "the folder stayed once nothing held it"');
 });
+
+for (const [kind, bytes] of Object.entries({ empty: 0, short: 5, hidden: 0 })) {
+  it(`run exit and sweep keep a detached holder's folder on a persistent ${kind} proc read`, async (ctx) => {
+    const { check, direct } = await fixture(ctx);
+    await direct(String.raw`need_userns
+      cd "$BATS_TEST_TMPDIR"
+      hold() {
+        local path fd
+        echo "$TMPDIR" >seen
+        echo work >"$TMPDIR/payload"
+        if [[ "$2" == hidden ]]; then
+          sleep 300 >/dev/null 2>&1 &
+        else
+          # Exercise the environment fallback: this child closes its inherited
+          # lease descriptor before exec, as a non-cooperating holder can.
+          bash -c '
+            for path in /proc/$$/fd/*; do
+              fd="$(basename "$path")"
+              [[ "$(readlink "$path")" != "$1" ]] || exec {fd}<&-
+            done
+            exec sleep 300
+          ' _ "$BERCAIL_SCRATCH_ROOT/.$(basename "$TMPDIR")" >/dev/null 2>&1 &
+        fi
+        pid=$!
+        echo "$pid" >holders
+        for _ in $(seq 1 100); do [[ "$(cat /proc/$pid/comm)" != sleep ]] || break; sleep 0.05; done
+        envfile="/proc/$pid/environ"
+        grep -zFxq "TMPDIR=$TMPDIR" "$envfile"
+        # All reads, even retries, end before the holder's TMPDIR can be seen.
+        head -c "$1" "$envfile" >prefix
+        mount --bind prefix "$envfile"
+        if [[ "$2" == hidden ]]; then
+          # The same exec can also hide stat's environment bounds and stack.
+          awk '{$26 = 1; $28 = 0; $50 = 0; $51 = 0; print}' "/proc/$pid/stat" >stat
+          mount --bind stat "/proc/$pid/stat"
+        fi
+      }
+      export -f hold scratch fail`);
+    await check(String.raw`in_userns bash -ec '
+      scratch run -- bash -ec "hold $1 $2"
+      seen=$(cat seen)
+      lease="$BERCAIL_SCRATCH_ROOT/.$(basename "$seen")"
+      if [[ "$2" == hidden ]]; then
+        if flock -n -x "$lease" -c :; then fail "the hidden-proc holder has no lease lock"; fi
+      else
+        flock -n -x "$lease" -c : || fail "the fallback holder still has its lease lock"
+      fi
+      for step in release sweep; do
+        [[ "$step" != sweep ]] || scratch sweep
+        kill -0 "$(cat holders)"
+        [[ -f "$lease" && "$(cat "$seen/payload")" == work ]] || fail "$step took the live folder or its lease"
+      done' _ ${bytes} ${kind}`);
+    await direct(String.raw`pid=$(cat holders)
+      seen=$(cat seen)
+      kill "$pid"
+      until_gone "$pid"
+      scratch sweep >/dev/null`);
+    await check('[[ ! -e "$seen" && ! -e "$ROOT_DIR/.$(basename "$seen")" ]] || fail "the folder or lease stayed"');
+  });
+}
 
 it("a run that swaps the root for a link does not make its end remove what the link points at", async (ctx) => {
   const { check, direct } = await fixture(ctx);

@@ -518,6 +518,39 @@ AGENT
   wait_for '[[ ! -e "$seen" && ! -e "$root/$dead" ]]'
 }
 
+@test "a desk's detached command keeps its scratch folder when proc hides it, until that command exits" {
+  unshare --user --map-root-user --mount true 2>/dev/null || skip "no user namespace here"
+  local root="$BERCAIL_SCRATCH_ROOT" seen child
+  arrange_record
+  cat >"$BATS_TEST_TMPDIR/bin/pi" <<'AGENT'
+#!/usr/bin/env bash
+sleep 300 >/dev/null 2>&1 &
+child=$!
+printf '%s' "$child" >"$BATS_TEST_TMPDIR/child"
+printf '%s' "$TMPDIR" >"$BATS_TEST_TMPDIR/seen"
+: >"$TMPDIR/payload"
+mount --bind /dev/null "/proc/$child/environ"
+awk '{$26 = 1; $28 = 0; $50 = 0; $51 = 0; print}' "/proc/$child/stat" >"$BATS_TEST_TMPDIR/stat"
+mount --bind "$BATS_TEST_TMPDIR/stat" "/proc/$child/stat"
+AGENT
+  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
+  hash -r
+  unshare --user --map-root-user --mount "$ROOT/bin/bercail-desk-agent" pi >/dev/null
+  seen="$(cat "$BATS_TEST_TMPDIR/seen")" child="$(cat "$BATS_TEST_TMPDIR/child")"
+  if ! wait_for '[[ -s "$BATS_TEST_TMPDIR/events.pid" ]] && ! kill -0 "$(cat "$BATS_TEST_TMPDIR/events.pid")" 2>/dev/null'; then
+    kill "$child" 2>/dev/null || true
+    fail "the desk's watcher did not finish its sweep"
+  fi
+  if [[ ! -f "$seen/payload" || ! -f "$root/.${seen##*/}" ]]; then
+    kill "$child" 2>/dev/null || true
+    fail "the watcher removed a live holder's folder or lease"
+  fi
+  kill "$child"
+  wait_for '[[ "$(ps -o stat= -p "$child" 2>/dev/null)" == Z* ]] || ! kill -0 "$child" 2>/dev/null'
+  "$ROOT/bin/bercail" scratch sweep >/dev/null
+  [[ ! -e "$seen" && ! -e "$root/.${seen##*/}" ]] || fail "the ended holder's folder or lease stayed"
+}
+
 @test "a recorded desk's start sweeps your old temp dir entries by itself, while the agent runs" {
   local pid
   arrange_record

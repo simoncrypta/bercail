@@ -438,7 +438,14 @@ remember_desk || true
 # TMPDIR it would hold it, and the watcher could not remove it after a short run.
 if [[ -n "$WATCHED" ]] && scratch="$("$BERCAIL" scratch dir "$$" 2>/dev/null)"; then
   ("$BERCAIL" scratch sweep >/dev/null 2>&1 &)
-  export TMPDIR="$scratch"
+  # The exec below passes this shared lease lock to the harness and its children.
+  # shellcheck source=lib/scratch.sh
+  source "$lib/scratch.sh"
+  if _scratch_share "$scratch"; then
+    export TMPDIR="$scratch"
+  else
+    printf 'bercail-desk-agent: no safely locked scratch folder; using TMPDIR=%s\n' "${TMPDIR:-/tmp}" >&2
+  fi
 fi
 
 # An autopilot desk: the guard lets it commit and push its PR branch, and its
