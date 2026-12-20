@@ -26,7 +26,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 agent (a desk's program, for the desk mod: bercail-desk-agent, else plain Pi) |
                 restart DESK (an idle desk's Pi again on its session, to load updated code) |
                 model DESK PROVIDER/MODEL[:thinking] (switch at idle or resume a quota pause, including in GPT-only mode.
-                  Builders and judges require native Pi on Linux. No reply means unconfirmed) |
+                  Builders and judges require native Pi on Linux. No matching reply: exit 1, unknown_outcome.
+                  The switch can still happen. Check the bercail.model label with hc get DESK --json) |
                 prompt DESK (the guard prompt it waits on, as JSON) |
                 answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run] (answer that prompt; no needs a reason)
   sibling       A bstack lead's helper: sibling ROLE --name NAME [--cwd DIR] BRIEF starts the bstack role

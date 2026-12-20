@@ -38,20 +38,22 @@ export const step = (argv: ReadonlyArray<string>, when: string): typeof Step.Typ
 export class CommandError extends Schema.TaggedError<CommandError>()("CommandError", {
   reason: Reason,
   message: Schema.String,
+  retryable: Schema.optional(Schema.Boolean),
   next: Schema.optional(Schema.Array(Step)),
   data: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 }) {}
 
 // A command's failure as its error document: one JSON line, the last on
-// stderr, stdout left empty, and the exit code of its reason's class. An
-// error without a reason gets `fallback`.
+// stderr, stdout left empty, and the exit code of its reason's class.
+export const report = ({ reason, message, retryable, next = [], data = {} }: CommandError) =>
+  Console.error(JSON.stringify({ reason, message, retryable, next, data })).pipe(
+    Effect.andThen(Effect.fail(new ExitWith({ code: EXIT[CLASS[reason]] }))),
+  );
+
+// An error without a reason gets `fallback`.
 export const reported =
   (fallback: Reason) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, ExitWith, R> =>
-    Effect.catch(effect, (error) => {
-      const { reason, message, next, data } =
-        error instanceof CommandError ? error : new CommandError({ reason: fallback, message: messageOf(error) });
-      return Console.error(JSON.stringify({ reason, message, next: next ?? [], data: data ?? {} })).pipe(
-        Effect.andThen(Effect.fail(new ExitWith({ code: EXIT[CLASS[reason]] }))),
-      );
-    });
+    Effect.catch(effect, (error) =>
+      report(error instanceof CommandError ? error : new CommandError({ reason: fallback, message: messageOf(error) })),
+    );

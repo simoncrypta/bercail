@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
-import { ConfigProvider, Effect, Exit, Fiber, Layer } from "effect";
+import { ConfigProvider, Effect, Fiber, Layer, Runtime } from "effect";
 import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
@@ -96,11 +96,11 @@ const model = (...words: Array<string>) =>
   Effect.gen(function* () {
     const out = (yield* TestConsole.logLines).length;
     const err = (yield* TestConsole.errorLines).length;
-    const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["desk", "model", "--", ...words]),
+    const exit = yield* Command.runWith(bercail, { version: manifest.version })(["desk", "model", "--", ...words]).pipe(
+      Effect.match({ onSuccess: () => 0, onFailure: Runtime.getErrorExitCode }),
     );
     return {
-      ok: Exit.isSuccess(exit),
+      exit,
       stdout: (yield* TestConsole.logLines).slice(out),
       stderr: (yield* TestConsole.errorLines).slice(err),
     };
@@ -114,6 +114,27 @@ const model = (...words: Array<string>) =>
       ),
     ),
   );
+
+const expectUnconfirmed = (
+  result: Effect.Success<ReturnType<typeof model>>,
+  desk: string,
+  requestId = expect.any(String),
+) => {
+  expect(result).toEqual({ exit: 1, stdout: [], stderr: [expect.any(String)] });
+  expect(JSON.parse(String(result.stderr[0]))).toEqual({
+    reason: "unknown_outcome",
+    message: expect.stringContaining("switch unconfirmed"),
+    retryable: false,
+    next: [
+      {
+        command: `hc get ${desk} --json`,
+        argv: ["hc", "get", desk, "--json"],
+        when: expect.stringContaining('labels["bercail.model"]'),
+      },
+    ],
+    data: { desk, model: "fake/fable", requestId },
+  });
+};
 
 // The desk extension's part: it takes the request, answers it with ANSWER's
 // fields, and the clock moves past one poll at a time while the command waits.
@@ -147,7 +168,7 @@ posixOnly("a desk by name gets a request for its own Pi, and says what it switch
       "my-desk",
       "fake/fable:medium",
     );
-    expect(result).toEqual({ ok: true, stdout: ["t9 switched to fake/fable:medium (was fake/opus:high)"], stderr: [] });
+    expect(result).toEqual({ exit: 0, stdout: ["t9 switched to fake/fable:medium (was fake/opus:high)"], stderr: [] });
     expect(log("pi.log"), "listed with the lead's extensions").toBe(
       "--offline --list-models -e npm:bridge -e /x/guard.ts\n",
     );
@@ -167,23 +188,20 @@ posixOnly("a switch that raced Esc reports the model change and the stopped run"
 
 posixOnly("a busy desk keeps the request for its next idle moment, and nothing is typed into it", () =>
   Effect.gen(function* () {
-    const result = yield* model("t9", "fake/fable");
-    expect(result).toEqual({
-      ok: true,
-      stdout: ["t9: requested fake/fable; switch unconfirmed"],
-      stderr: [],
-    });
+    terminal("my-desk", "t9", "agent");
+    const result = yield* model("my-desk", "fake/fable");
     const body = readFileSync(request(), "utf8");
     const { id } = JSON.parse(body);
+    expectUnconfirmed(result, "t9", id);
     expect(id).toMatch(new RegExp(`^\\d+-${process.pid}-\\d+$`));
     expect(body, "jq's layout").toBe(`${JSON.stringify({ id, pid: process.pid, model: "fake/fable" }, null, 2)}\n`);
-    expect(log("hc.log")).toBe("get t9 --json\n");
+    expect(log("hc.log")).toBe("get my-desk --json\n");
   }),
 );
 
 posixOnly("the request is private: its file 600 in a folder only its owner opens", () =>
   Effect.gen(function* () {
-    expect((yield* model("t9", "fake/fable")).ok).toBe(true);
+    expectUnconfirmed(yield* model("t9", "fake/fable"), "t9");
     expect(statSync(request()).mode & 0o777).toBe(0o600);
     expect(statSync(commands()).mode & 0o777).toBe(0o700);
   }),
@@ -195,7 +213,7 @@ posixOnly("pi lists models without the Anthropic key, URL or token", () =>
     vi.stubEnv("ANTHROPIC_BASE_URL", "https://proxy.invalid");
     vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "tok-secret");
     vi.stubEnv("ANTHROPIC_MODEL", "kept");
-    expect((yield* model("t9", "fake/fable")).ok).toBe(true);
+    expectUnconfirmed(yield* model("t9", "fake/fable"), "t9");
     expect(log("pi.env")).toBe("ANTHROPIC_MODEL\n");
   }),
 );
@@ -203,21 +221,20 @@ posixOnly("pi lists models without the Anthropic key, URL or token", () =>
 posixOnly("a model Pi does not list, a bare id, or other words are refused before any request", () =>
   Effect.gen(function* () {
     expect(yield* model("t9", "fake/nope:high")).toEqual({
-      ok: false,
+      exit: 1,
       stdout: [],
       stderr: ["error: Pi has no model fake/nope. pi --list-models lists the ones you can use."],
     });
     expect(yield* model("t9", "fable")).toEqual({
-      ok: false,
+      exit: 1,
       stdout: [],
       stderr: [
         "error: bercail desk model takes PROVIDER/MODEL[:thinking], as pi --list-models names it (claude-bridge/claude-opus-5-5:high), not fable",
       ],
     });
-    expect((yield* model("t9")).stderr).toEqual(["error: usage: bercail desk model DESK PROVIDER/MODEL[:thinking]"]);
-    expect((yield* model("t9", "fake/fable", "x")).stderr).toEqual([
-      "error: usage: bercail desk model DESK PROVIDER/MODEL[:thinking]",
-    ]);
+    const usage = { exit: 2, stdout: [], stderr: ["error: usage: bercail desk model DESK PROVIDER/MODEL[:thinking]"] };
+    expect(yield* model("t9")).toEqual(usage);
+    expect(yield* model("t9", "fake/fable", "x")).toEqual(usage);
     expect(existsSync(request()), "no request").toBe(false);
   }),
 );
@@ -246,7 +263,7 @@ posixOnly("a pi that cannot list models fails the command and names the listing 
   Effect.gen(function* () {
     writeFileSync(join(dir, "bin/pi"), "#!/bin/sh\necho 'no such provider' >&2\nexit 1\n");
     expect(yield* model("t9", "fake/fable")).toEqual({
-      ok: false,
+      exit: 1,
       stdout: [],
       stderr: [
         "error: pi --list-models failed, so fake/fable cannot be checked. Run pi --offline --list-models -e npm:bridge -e /x/guard.ts to see why.",
@@ -263,7 +280,7 @@ posixOnly("the desk's own refusal fails the command with its reason", () =>
       "fake/fable",
     );
     expect(result).toEqual({
-      ok: false,
+      exit: 1,
       stdout: [],
       stderr: ["error: t9 refused fake/fable: no login for fake/fable"],
     });
@@ -273,11 +290,7 @@ posixOnly("the desk's own refusal fails the command with its reason", () =>
 posixOnly("an answer to another request leaves this switch unconfirmed", () =>
   Effect.gen(function* () {
     const result = yield* withAnswer(() => ({ id: "1-2-3", status: "refused", reason: "old" }), "t9", "fake/fable");
-    expect(result).toEqual({
-      ok: true,
-      stdout: ["t9: requested fake/fable; switch unconfirmed"],
-      stderr: [],
-    });
+    expectUnconfirmed(result, "t9");
   }),
 );
 
@@ -302,15 +315,15 @@ it.effect.skipIf(process.platform !== "linux")(
         const ask = () => model("t8", "fake/fable");
         publish(owner);
         child("bstack-builder", { parent: "other" });
-        expect((yield* ask()).ok).toBe(false);
+        expect((yield* ask()).exit).toBe(1);
         child("bstack-builder", { pid: process.pid + 10000 });
-        expect((yield* ask()).ok).toBe(false);
+        expect((yield* ask()).exit).toBe(1);
         child("bstack-builder", { labels: { "bercail.role": "bstack-builder", "bercail.space": "other" } });
-        expect((yield* ask()).ok).toBe(false);
+        expect((yield* ask()).exit).toBe(1);
         child("bstack-autopilot");
-        expect((yield* ask()).ok).toBe(false);
+        expect((yield* ask()).exit).toBe(1);
         child("bstack-judge");
-        expect((yield* ask()).ok).toBe(false);
+        expect((yield* ask()).exit).toBe(1);
         child("bstack-builder");
         const node = spawn(process.execPath, ["-e", "process.title='pi';setTimeout(()=>{},60000)"]);
         try {
@@ -324,7 +337,7 @@ it.effect.skipIf(process.platform !== "linux")(
           node.kill();
         }
         publish({ ...owner, start_ticks: "0" });
-        expect((yield* ask()).ok).toBe(false);
+        expect((yield* ask()).exit).toBe(1);
         const path = join(commands(), "t8.json");
         expect(existsSync(path)).toBe(false);
         for (const [role, name] of [
@@ -335,7 +348,7 @@ it.effect.skipIf(process.platform !== "linux")(
         ] as const) {
           child(name);
           publish({ ...owner, role });
-          expect((yield* ask()).ok, name).toBe(true);
+          expectUnconfirmed(yield* ask(), "t8");
           expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ ...owner, role, model: "fake/fable" });
         }
         expect(log("hc.log")).not.toMatch(/send|interrupt|keys/);

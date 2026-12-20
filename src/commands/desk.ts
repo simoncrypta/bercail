@@ -23,6 +23,7 @@ import { Env, Paths, Proc, Processes, Which } from "../platform/capabilities.ts"
 import { variable } from "../platform/env.ts";
 import { holdFlock } from "../platform/flock.ts";
 import { whichFrom } from "../platform/which.ts";
+import { CommandError, report, step } from "../reasons.ts";
 import {
   alt,
   apiKey,
@@ -260,7 +261,15 @@ const model = Command.make("model", { words: Argument.String("word").pipe(Argume
       }
     }
     if (answer === undefined) {
-      yield* Console.log(`${address}: requested ${model}; switch unconfirmed`);
+      return yield* report(
+        new CommandError({
+          reason: "unknown_outcome",
+          message: `${address}: requested ${model}; switch unconfirmed`,
+          retryable: false,
+          next: [step(["hc", "get", address, "--json"], 'to check the current model in labels["bercail.model"]')],
+          data: { desk: address, model, requestId: id },
+        }),
+      );
     } else if (at(answer, "status") === "switched") {
       const stopped = at(answer, "stopped");
       const suffix = stopped ? `; run stopped ${shown(raw(stopped))}` : "";
