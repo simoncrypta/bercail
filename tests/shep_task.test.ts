@@ -52,6 +52,20 @@ it.effect("follow-ups reuse the original visible owner and reopen a closed task 
   }),
 );
 
+it.effect("dispatch distinguishes a missing requestId from a malformed one and accepts a bare card token", () =>
+  Effect.gen(function* () {
+    expect(yield* w.refused(without(w.request(), "requestId"))).toBe(
+      "requestId is required; reuse it after an uncertain response, never mint a retry",
+    );
+    for (const id of ["Q1167@1-trail-254", "Q1108@1:bercail-rzex", "q1108@1-x", "", "a".repeat(101)]) {
+      expect(yield* w.refused(w.request(id))).toBe(
+        "malformed requestId (max 100 characters): use a bare card token like Q1167@1 or an ID like Q1167-1-trail-254 (ASCII letters and digits, plus ._- after the first character)",
+      );
+    }
+    expect(yield* w.dispatch(w.request("Q1167@1"))).toMatchObject({ status: "queued" });
+  }),
+);
+
 it.effect("a follow-up says why it is sent, and its queue file keeps that kind", () =>
   Effect.gen(function* () {
     expect(yield* w.refused(without(w.request(), "kind"))).toBe(

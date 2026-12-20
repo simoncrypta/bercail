@@ -97,12 +97,17 @@ const locked = (
         return yield* fail("PR URL belongs to another repository; ownership cannot be inferred from its number");
       }
     }
+    if (raw.requestId === undefined) {
+      return yield* fail("requestId is required; reuse it after an uncertain response, never mint a retry");
+    }
     if (
       typeof raw.requestId !== "string" ||
       raw.requestId.length > 100 ||
       !/^([A-Za-z0-9][A-Za-z0-9._-]*|Q[1-9]\d*@[1-9]\d*)$/.test(raw.requestId)
     ) {
-      return yield* fail("requestId is required; reuse it after an uncertain response, never mint a retry");
+      return yield* fail(
+        "malformed requestId (max 100 characters): use a bare card token like Q1167@1 or an ID like Q1167-1-trail-254 (ASCII letters and digits, plus ._- after the first character)",
+      );
     }
     if (!STAGES.has(raw.stage || "bstack") || typeof raw.message !== "string" || !raw.message.trim()) {
       return yield* fail("dispatch needs a work message, and stage bstack or autopilot");
