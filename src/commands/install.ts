@@ -13,6 +13,7 @@ import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
 import { skillCopy } from "../skillCopy.ts";
+import { skillRetire } from "../skillRetire.ts";
 import { skillIds, skillLink } from "../skills.ts";
 import { Failed, failAs } from "./failed.ts";
 
@@ -73,12 +74,17 @@ const copy = Command.make(
   ({ source, dir, ids, dryRun }) => skillCopy(source, dir, ids, dryRun).pipe(failAs("error: copying skills")),
 ).pipe(Command.withDescription("Copy the selected skill trees into the canonical skills directory"));
 
+const piRoot = Argument.String("pi").pipe(Argument.withSchema(Schema.NonEmptyString));
+const retire = Command.make("skill-retire", { dryRun: preview, dir: canonical, pi: piRoot }, ({ dryRun, dir, pi }) =>
+  skillRetire(dir, pi, dryRun).pipe(failAs("error: retiring skills")),
+).pipe(Command.withDescription("Remove only shipped copies of retired skills and their Pi links"));
+
 const links = Command.make(
   "skill-links",
   {
     dryRun: preview,
     dir: canonical,
-    pi: Argument.String("pi").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    pi: piRoot,
     ids: names,
   },
   ({ dryRun, dir, pi, ids }) =>
@@ -196,5 +202,5 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([selected, copy, links]),
+  Command.withSubcommands([selected, copy, links, retire]),
 );

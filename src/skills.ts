@@ -24,11 +24,11 @@ export const skillLink = Effect.gen(function* () {
   const which = yield* Which;
   const realpath = yield* which.find("realpath");
 
-  // $(realpath PATH 2>/dev/null || true), as bytes: a name that is not UTF-8
-  // must not equal its U+FFFD alias. $(...) drops NULs and the last line breaks.
+  // Compare all the bytes, including trailing newlines. A lossy or trimmed
+  // name could make a foreign Pi link look like ours to remove.
   const resolvedPath = (bin: string, path: string) =>
-    proc.run(bin, [path], { stdoutEncoding: "latin1" }).pipe(
-      Effect.map(({ stdout }) => stdout.replaceAll("\0", "").replace(/\n+$/, "")),
+    proc.run(bin, ["--", path], { stdoutEncoding: "latin1" }).pipe(
+      Effect.map(({ stdout, exitCode }) => (exitCode === 0 ? stdout : "")),
       Effect.orElseSucceed(() => ""),
     );
 
