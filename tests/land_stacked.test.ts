@@ -4,6 +4,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@effect/vitest";
+import { busyOnce } from "./bd_busy.ts";
 import {
   posixOnly,
   SLOW,
@@ -36,6 +37,16 @@ posixOnly(
     sh(`stacked
 { printf '5\\n["a"]\\n"text"\\nnull\\n'; cat "$XDG_STATE_HOME/bercail/handoffs.jsonl"; } >"$TMPDIR/h"
 mv "$TMPDIR/h" "$XDG_STATE_HOME/bercail/handoffs.jsonl"`);
+    refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a stack check still identifies the parent when bd's workspace gate is busy once",
+  () => {
+    sh("stacked");
+    busyOnce(join(dir, "bin/bd"), "show");
     refusedStacked("is stacked on bercail-p1, which cannot be shown landed");
   },
   SLOW,

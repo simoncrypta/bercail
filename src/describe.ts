@@ -11,6 +11,7 @@ import { Buffer } from "node:buffer";
 import { statSync } from "node:fs";
 import type { Schema } from "effect";
 import { Effect, FileSystem, Option } from "effect";
+import { bdProblem, readEnv, repeatBdRead } from "./bd.ts";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
 import { Host, Paths, Proc, Which } from "./platform/capabilities.ts";
@@ -526,25 +527,23 @@ const beadsIds = (root: string) =>
     if (!beads || bd === undefined) {
       return [];
     }
-    const ran = yield* (
-      (yield* Proc)
-        // As bash's pipe into jq: what bd printed counts, however bd ended (a signal, its time limit).
-        .run(bd, ["list", "--all", "--json", "--limit", "0"], {
-          cwd: root,
-          timeout: yield* boundMs,
-          env: yield* childEnv,
-          keepOutputOnSignal: true,
-          keepOutputOnTimeout: true,
-        })
-        .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })))
-    );
-    // jq's [.[]?.id | strings]: an element with no fields is an error, and no ids.
+    const ran = yield* (yield* Proc)
+      .run(bd, ["list", "--all", "--json", "--limit", "0"], {
+        cwd: root,
+        timeout: yield* boundMs,
+        env: { ...(yield* childEnv), ...readEnv },
+        keepOutputOnSignal: true,
+        keepOutputOnTimeout: true,
+      })
+      .pipe(
+        repeatBdRead,
+        Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })),
+      );
     const all = yield* jsonOf(ran.stdout);
-    const each = Array.isArray(all) ? all : isJsonObject(all) ? Object.values(all) : [];
-    if (!each.every((item) => item === null || isJsonObject(item))) {
-      return [];
+    if (ran.exitCode !== 0 || !Array.isArray(all) || !all.every(isJsonObject)) {
+      return yield* Effect.fail(`bd list: ${bdProblem(all, ran.stderr, ran.exitCode)}; retry the description check`);
     }
-    return each.flatMap((item) => (isJsonObject(item) && typeof item.id === "string" ? [item.id] : []));
+    return all.flatMap((item) => (typeof item.id === "string" ? [item.id] : []));
   });
 
 // _desc_conventional: commitlint is set up at ROOT.
@@ -833,7 +832,15 @@ export const descState = (root: string, skipIds = false) =>
     if ((yield* conventional(root)) && titleText !== "" && !/^[a-z]+(\([^)]+\))?!?: [\s\S]+/.test(titleText)) {
       fails.push("this repo uses Conventional Commits (commitlint): the title must read type(scope): subject");
     }
-    const problems = bodyProblems(body, titleText, tplText, skipIds ? [] : yield* beadsIds(root));
+    const ids = skipIds
+      ? []
+      : yield* beadsIds(root).pipe(
+          Effect.catch((error) => {
+            fails.push(error);
+            return Effect.succeed([]);
+          }),
+        );
+    const problems = bodyProblems(body, titleText, tplText, ids);
     const state: State = {
       file,
       title: titleText,

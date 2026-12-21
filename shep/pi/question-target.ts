@@ -51,12 +51,40 @@ const targetEnv = () =>
 function run(command: string, args: string[], cwd: string, timeout = 5000): string {
   return execFileSync(command, args, {
     cwd,
-    env: targetEnv(),
+    env: command === "bd" ? { ...targetEnv(), BEADS_GATE_WAIT_TIMEOUT: "500ms" } : targetEnv(),
     encoding: "utf8",
     timeout,
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
+}
+// The brief's ten seconds, with a short gate wait so bd reports contention
+// before the deadline. Never retry a timeout or a missing job.
+function beadsJob(worktree: string, issue: string) {
+  for (let attempt = 1; ; attempt++) {
+    let out: string;
+    try {
+      out = run("bd", ["show", issue, "--json"], worktree, 10_000);
+    } catch (error) {
+      const { status, stdout, stderr, message } = error as Error & {
+        status?: number;
+        stdout?: string;
+        stderr?: string;
+      };
+      let why = stderr?.trim() || message;
+      try {
+        const detail = JSON.parse(stdout || "").error;
+        if (typeof detail === "string" && detail) why = detail;
+      } catch {}
+      if (status !== 1 || !why.includes("workspace gate busy") || attempt >= 10) fail(`bd show ${issue}: ${why}`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+      continue;
+    }
+    const jobs = JSON.parse(out);
+    if (!Array.isArray(jobs) || jobs.length !== 1 || jobs[0]?.id !== issue)
+      fail("issue does not match the repo's beads job");
+    return jobs[0];
+  }
 }
 const git = (cwd: string, ...args: string[]) => run("git", args, cwd);
 const gitPath = (cwd: string, name: string) => git(cwd, "rev-parse", "--path-format=absolute", "--git-path", name);
@@ -257,11 +285,7 @@ function inspectTarget(input: TargetInput, beads = true, index = true): { target
   if (input.issue !== null) {
     if (input.issue.startsWith("-")) fail("invalid issue id");
     if (input.issue.startsWith("trail:")) trail = trailFacts(input.issue, worktree);
-    else if (beads) {
-      const jobs = JSON.parse(run("bd", ["show", input.issue, "--json"], worktree));
-      if (!Array.isArray(jobs) || jobs.length !== 1 || jobs[0]?.id !== input.issue)
-        fail("issue does not match the repo's beads job");
-    }
+    else if (beads) beadsJob(worktree, input.issue);
   }
   const warnings: string[] = [];
   if (typeof found === "string") warnings.push(found);
@@ -853,13 +877,7 @@ export function landFacts(dir: string, issue: string) {
   const worktree = realpathSync(git(realpathSync(dir), "rev-parse", "--show-toplevel"));
   const repo = identity(worktree);
   const job = onTrail ? trailJob(issue, worktree, repo) : null;
-  let task = job?.shown.record;
-  if (!job) {
-    const jobs = JSON.parse(run("bd", ["show", issue, "--json"], worktree));
-    if (!Array.isArray(jobs) || jobs.length !== 1 || jobs[0]?.id !== issue)
-      fail("issue does not match the repo's beads job");
-    task = jobs[0].metadata?.bercail_task;
-  }
+  const task = job ? job.shown.record : beadsJob(worktree, issue).metadata?.bercail_task;
   const warnings: string[] = [];
   const recorded = task?.owner?.desk;
   const desk = typeof recorded === "string" && /^[a-zA-Z0-9_-]+$/.test(recorded) ? recorded : null;

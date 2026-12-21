@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { captureTarget } from "../shep/pi/question-target.ts";
+import { busyOnce } from "./bd_busy.ts";
 import {
   dir,
   repo,
@@ -59,6 +60,30 @@ test("captures actual candidate and desk facts instead of accepting caller targe
   });
   expect(readFileSync(join(dir, "argv"), "utf8")).toContain("hc get t9 --json");
   expect(ok("check", undefined, [`${q.id}@${q.revision}`])).toMatchObject({ fresh: true, authority: false });
+});
+
+test("a question stays fresh when bd's workspace gate is busy once", () => {
+  ok("create", spec());
+  busyOnce(join(dir, "bin/bd"), "show");
+  expect(ok("check", undefined, ["Q1@1"])).toMatchObject({ status: "fresh", fresh: true, authority: false });
+});
+
+test("a question check reports bd's own error and does not retry a broken store", () => {
+  ok("create", spec());
+  writeFileSync(
+    join(dir, "bin/bd"),
+    `#!/bin/sh
+[ ! -e "$0.tried" ] || exit 2
+: >"$0.tried"
+echo '{"error":"cannot open database: disk I/O error"}'
+exit 1
+`,
+  );
+  expect(ok("check", undefined, ["Q1@1"])).toMatchObject({
+    status: "unavailable",
+    fresh: false,
+    reasons: [expect.stringContaining("cannot open database: disk I/O error")],
+  });
 });
 
 test("all worktrees share local repository identity but retain exact checkout identity", () => {

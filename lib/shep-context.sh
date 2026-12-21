@@ -15,8 +15,8 @@ shep_mistake() { _shep_context mistake "$@"; }
 shep_queue() { _shep_context routine-queue "$SHEP_QUEUE_WAIT" "$@"; }
 _shep_desks_json() { _shep_context desks; }
 _shep_repo_list() { _shep_context repo-list; }
-_shep_bd() { _shep_context bd "$PWD" "${SHEP_BD_WAIT:-2}" "$@"; }
-_shep_bd_issue() { _shep_context bd-issue "$1" "$2" "${SHEP_BD_WAIT:-2}" "${SHEP_BD_TRIES:-1}"; }
+_shep_bd() { _shep_context bd "$PWD" "${SHEP_BD_WAIT:-10}" "$@"; }
+_shep_bd_issue() { _shep_context bd-issue "$1" "$2" "${SHEP_BD_WAIT:-10}" "${SHEP_BD_TRIES:-10}"; }
 
 _shep_hc() { _git_backend_bounded 2 "${HC_BIN:-hc}" "$@" 2>/dev/null </dev/null; }
 _shep_job() { _shep_need_policy; _git_backend_bounded 20 run_compiled job "$@"; }

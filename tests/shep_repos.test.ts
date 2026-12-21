@@ -78,6 +78,21 @@ it("shep repos counts a list larger than one argument and never counts a failed 
   expect(JSON.parse(ok("repos", "--json"))).toMatchObject([{ open: null }]);
 });
 
+it("shep repos counts open issues when bd reports a busy gate once on stderr", (ctx) => {
+  const { repo, repos, stub, ok } = shepContext(ctx);
+  writeFileSync(repos, `${repo("a")}\n`);
+  stub(
+    "bd",
+    `if [ ! -e "$0.busy" ]; then
+    : >"$0.busy"
+    echo 'workspace gate busy' >&2
+    exit 1
+  fi
+  echo '[{"id":"a-1","status":"open"}]'`,
+  );
+  expect(JSON.parse(ok("repos", "--json"))).toMatchObject([{ open: 1 }]);
+});
+
 it("shep repos counts the open issues of a bd that takes 3 seconds, as one under load does", (ctx) => {
   const { dir, repo, issues, repos, stub, ok } = shepContext(ctx);
   const a = repo("a");

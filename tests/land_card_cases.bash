@@ -235,6 +235,27 @@ lc_two_workers() {
     || fail "the declined change was pushed"
 }
 
+lc_unreadable_job() {
+  local token out
+  echo "7 completed success" >"$STATE/ci"
+  token="$(ask)"
+  pick "$token" >/dev/null
+  mv "$FAKE/bd" "$FAKE/bd-ok"
+  cat >"$FAKE/bd" <<'SH'
+#!/bin/sh
+if [ "$1" = show ] && [ ! -d "$HOME/Work/app.login" ]; then
+  echo '{"error":"store offline"}'
+  exit 1
+fi
+exec "$0-ok" "$@"
+SH
+  chmod +x "$FAKE/bd"
+  out="$(run_worker 2>&1)" || fail "worker: $out"
+  [[ "$out" == "$token: landed" ]] || fail "worker said: $out"
+  ! grep -q '^bd close' "$LOG" || fail "closed an unreadable job"
+  card "$token" | jq -e '.landing.result.warnings | any(contains("store offline"))' >/dev/null || fail "missing bd error"
+}
+
 # a cleanup that does not hold lands with a warning, and the worktree and the job stay
 lc_cleanup_fails() {
   local token out

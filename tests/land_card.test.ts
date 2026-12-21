@@ -16,6 +16,7 @@ const CASES: ReadonlyArray<Case> = [
   ["two chains on one trunk commit: one lands and the other stops at behind", "lc_two_chains"],
   ["two workers on one pick run the chain once, and a declined card's worker runs nothing", "lc_two_workers"],
   ["a cleanup that does not hold lands with a warning, and the worktree and the job stay", "lc_cleanup_fails"],
+  ["an unreadable job after cleanup lands with a warning and no close", "lc_unreadable_job", "compiled"],
   [
     "a CI branch that moved before its delete stays where it is, with a warning, and the job stays open",
     "lc_ci_branch_moved",

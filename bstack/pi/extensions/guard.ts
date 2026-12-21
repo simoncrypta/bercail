@@ -5398,6 +5398,8 @@ export const readOut: Read = (command, args, cwd, env) =>
           Object.assign(new Error(`${command} ${args.slice(0, 3).join(" ")}: ${why}`), {
             code: error.code,
             program: basename(command),
+            gateBusy:
+              error.code === 1 && (stdout.includes("workspace gate busy") || stderr.includes("workspace gate busy")),
           }),
         );
       },
@@ -5866,6 +5868,20 @@ function isEmptyFolder(path: string): boolean {
   return lstatSync(path).isDirectory() && realpathSync(path) === path && readdirSync(path).length === 0;
 }
 
+// A maintenance gate is a temporary refusal, not evidence about the job.
+async function readBd(read: Read, repo: string, ...args: string[]) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await read(process.env.HANDOFF_BD_BIN || "bd", [...args, "--json", "--readonly"], repo, {
+        BEADS_GATE_WAIT_TIMEOUT: "500ms",
+      });
+    } catch (error) {
+      if (!(error as { gateBusy?: boolean }).gateBusy || attempt >= 10) throw error;
+      await new Promise((done) => setTimeout(done, 500));
+    }
+  }
+}
+
 // A cleanup --gone's checkout, as bercail cleanup --gone checks it, and stricter: nothing
 // at its path but an empty folder, and handoffs that name it, all of one repo whose top
 // folder git no longer lists it in. Dispatch retires every handoff at the path, so the
@@ -5903,9 +5919,12 @@ async function pinGone(read: Read, path: string) {
   const unrecorded = named.filter((handoff) => handoff.repo === undefined || handoff.repo === null);
   if (unrecorded.length && realpathSync(worktrees.split("\n")[0].slice("worktree ".length)) !== repo)
     fail(`the handoffs of ${path} name ${recorded}, which is not a repo's main checkout`);
-  const bd = (...args: string[]) => read(process.env.HANDOFF_BD_BIN || "bd", [...args, "--json", "--readonly"], repo);
   // bd may read another store than the folder's own (BEADS_DIR, a redirect): only its own vouches.
-  if (unrecorded.length && JSON.parse(await bd("context"))?.beads_dir !== join(repo, ".beads"))
+  if (
+    unrecorded.length &&
+    JSON.parse(await read(process.env.HANDOFF_BD_BIN || "bd", ["context", "--json", "--readonly"], repo))?.beads_dir !==
+      join(repo, ".beads")
+  )
     fail(
       `bd in ${recorded} reads another store than ${join(repo, ".beads")}, so its issues cannot say it owns ${path}`,
     );
@@ -5913,7 +5932,7 @@ async function pinGone(read: Read, path: string) {
     if (typeof issue !== "string" || !/^[a-z0-9][\w.-]*$/i.test(issue))
       fail(`a handoff of ${path} names no repo and no issue whose beads could say which repo owns it`);
     const said = `linked worktree ${path} (branch ${branch})`;
-    const comments = JSON.parse(await bd("comments", issue));
+    const comments = JSON.parse(await readBd(read, repo, "comments", issue));
     const intro = (c: { text?: unknown }) =>
       typeof c?.text === "string" && c.text.startsWith("bercail handoff: ") && c.text.includes(said);
     if (!Array.isArray(comments) || !comments.some(intro))
@@ -5947,7 +5966,7 @@ async function pinJob(read: Read, worktree: string): Promise<{ job?: string; clo
   const out = await (
     trail
       ? read(process.env.BERCAIL_BIN || "bercail", ["job", "show", issue, "--repo", main, "--json"], main)
-      : read(process.env.HANDOFF_BD_BIN || "bd", ["show", issue, "--json", "--readonly"], main)
+      : readBd(read, main, "show", issue)
   ).catch(unchecked(`the job ${issue}`));
   const shown = JSON.parse(out);
   const job = Array.isArray(shown) ? shown[0] : shown;
