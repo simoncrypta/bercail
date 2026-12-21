@@ -57,8 +57,22 @@ savedStack(() => {
     expect(run(["dir"], sub)).toEqual(ok(dir));
   });
 
-  it("refuses an unknown argument, absent stack, absent PR or missing run", () => {
-    expect(run(["card", "--wrong"]), "a usage error").toEqual({ ...failed("unknown argument: --wrong"), status: 2 });
+  it.each([
+    ["dir", ["8", "7"], 'unexpected argument "7"'],
+    ["state", ["7.0"], 'Invalid value for argument <pr>: "7.0". Expected: a PR number'],
+    ["card", ["--wrong"], "unknown option --wrong"],
+    ["dir", ["--stack"], "Missing value for flag --stack. Expected: string"],
+    ["card", ["--head", ""], "Missing value for flag --head. Expected: a saved run"],
+    ["dir", ["--stack", ""], "Missing value for flag --stack. Expected: a review stack directory"],
+  ] as const)("%s rejects invalid arguments %j before reading the stack", (sub, args, error) => {
+    expect(run([sub, ...args])).toEqual({
+      status: 2,
+      stdout: "",
+      stderr: `bercail review-pr ${sub}: ${error}; run bercail review-pr ${sub} --help\n`,
+    });
+  });
+
+  it("refuses an absent stack, absent PR or missing run", () => {
     expect(run(["dir"], home)).toEqual(
       failed("no review stack here; pass --stack DIR (bercail review-pr <url> prints it)"),
     );
@@ -73,8 +87,7 @@ savedStack(() => {
     expect(run(["dir", "--head", `${sha}/`])).toEqual(ok(`${dir}/`));
   });
 
-  it("reports a missing stack argument or broken stack", () => {
-    expect(run(["dir", "--stack"]), "a usage error").toEqual({ ...failed("--stack needs a value"), status: 2 });
+  it("reports a broken stack", () => {
     writeFileSync(join(stack, "stack.json"), "{");
     expect(run(["card"])).toEqual(failed(`cannot read review stack at ${stack}/stack.json`));
   });

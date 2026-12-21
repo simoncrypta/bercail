@@ -1,14 +1,14 @@
 // bercail describe (lib/describe.sh's cmd_describe): a change's description in
 // .bercail/description.md, checked against the staged tree it was stamped for,
-// and printed for git and the forges. bin/bercail passes the words after --.
+// and printed for git and the forges.
 import { Buffer } from "node:buffer";
 import { unlink } from "node:fs/promises";
 import { Console, Effect, Exit, FileSystem, Predicate, Stdio, Stream } from "effect";
-import { Argument, Command } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { changeLine, DESC_FILE, descState, descTemplate, policyAt, printed, stamp } from "../describe.ts";
 import { gitOut, OptionalLocks } from "../git.ts";
 import { compact, messageOf } from "../json.ts";
-import { ExitWith, Failed, usage } from "./failed.ts";
+import { ExitWith, Failed } from "./failed.ts";
 
 const fail = (message: string) =>
   (message === "" ? Effect.void : Console.error(`bercail describe: ${message}`)).pipe(
@@ -16,59 +16,44 @@ const fail = (message: string) =>
   );
 
 type Sub = "check" | "stamp" | "template" | "title" | "body" | "commit";
-type Parsed =
-  | { readonly error: string }
-  | {
-      readonly json: boolean;
-      readonly dir: string;
-      readonly reviewer: string;
-      readonly since: string;
-      readonly out: string;
-    };
+interface Options {
+  readonly dir: string;
+  readonly json?: boolean;
+  readonly reviewer?: string;
+  readonly since?: string;
+  readonly out?: string;
+}
 
-// cmd_describe's options, read in its order: the first bad one is the error.
-const parse = (sub: Sub, words: ReadonlyArray<string>): Parsed => {
-  let json = false;
-  let dir = ".";
-  let out = "";
-  let reviewer = "";
-  let since = "";
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i] ?? "";
-    const value = words[i + 1] ?? "";
-    if (word === "--json") {
-      json = true;
-    } else if (word === "--reviewed-by") {
-      if (value === "" || value.includes("\n")) {
-        return { error: "--reviewed-by takes the reviewer's name" };
-      }
-      reviewer = value;
-      i++;
-    } else if (word === "--checkpoints") {
-      if (value === "") {
-        return { error: "--checkpoints takes the base ref, as in --checkpoints origin/main" };
-      }
-      since = value;
-      i++;
-    } else if (word === "--out") {
-      if (value === "") {
-        return { error: "--out takes the file to write the text to" };
-      }
-      out = value;
-      i++;
-    } else if (word.startsWith("-")) {
-      return { error: `unknown option: ${word}` };
-    } else {
-      dir = word;
-    }
-  }
-  if (out !== "" && (sub === "check" || sub === "stamp" || sub === "template")) {
-    return { error: "--out goes with title, body or commit" };
-  }
-  return { json, dir: dir === "" ? "." : dir, reviewer, since, out };
+const dir = Argument.String("dir").pipe(Argument.withDefault("."));
+const json = Flag.Boolean("json").pipe(Flag.withDefault(false), Flag.withDescription("Print JSON"));
+const out = Flag.String("out").pipe(
+  Flag.filter(
+    (file) => file !== "",
+    () => "a file to write the text to",
+  ),
+  Flag.withDefault(""),
+  Flag.withDescription("Write the text to this file instead of stdout"),
+);
+const message = {
+  dir,
+  out,
+  reviewer: Flag.String("reviewed-by").pipe(
+    Flag.filter(
+      (name) => name !== "" && !name.includes("\n"),
+      () => "the reviewer's name",
+    ),
+    Flag.withDefault(""),
+    Flag.withDescription("Name the reviewer in the provenance line"),
+  ),
+  since: Flag.String("checkpoints").pipe(
+    Flag.filter(
+      (base) => base !== "",
+      () => "a base ref, as in --checkpoints origin/main",
+    ),
+    Flag.withDefault(""),
+    Flag.withDescription("Include Entire-Checkpoint trailers since this base ref"),
+  ),
 };
-
-const words = Argument.String("word").pipe(Argument.variadic());
 
 // rm -f PATH: a file or a link goes, nothing there is fine, and a folder stays,
 // with why it could not go.
@@ -87,30 +72,27 @@ const unlinkIfThere = (path: string) =>
 
 // The checkout's top, then SUB's run with no optional git locks: no index refresh,
 // so describe commit | git commit -F - finds the index free.
-const run = (sub: Sub) =>
-  Command.make(sub, { words }, ({ words }) =>
+const run =
+  (sub: Sub) =>
+  ({ dir, json, out = "", reviewer = "", since = "" }: Options) =>
     Effect.gen(function* () {
-      const parsed = parse(sub, words);
-      if ("error" in parsed) {
-        return yield* usage(`bercail describe: ${parsed.error}`);
-      }
       // Once the options read well, a refusal leaves no file, so no older text ships.
       const fs = yield* FileSystem.FileSystem;
-      if (parsed.out !== "") {
-        const kept = yield* unlinkIfThere(parsed.out);
+      if (out !== "") {
+        const kept = yield* unlinkIfThere(out);
         if (kept !== undefined) {
           return yield* fail(kept);
         }
       }
-      const top = yield* gitOut(["-C", parsed.dir, "rev-parse", "--show-toplevel"], { quiet: true });
+      const top = yield* gitOut(["-C", dir, "rev-parse", "--show-toplevel"], { quiet: true });
       if (!top.ok) {
-        return yield* fail(`${parsed.dir} is not a git checkout`);
+        return yield* fail(`${dir} is not a git checkout`);
       }
       const root = top.out;
       if (sub === "title" || sub === "body" || sub === "commit") {
         const print = (write: (text: string) => Effect.Effect<void, Failed>) =>
           Effect.gen(function* () {
-            const result = yield* printed(sub, root, parsed.reviewer, parsed.since);
+            const result = yield* printed(sub, root, reviewer, since);
             if (!("report" in result)) {
               return yield* fail(result.error);
             }
@@ -122,7 +104,7 @@ const run = (sub: Sub) =>
             }
             yield* write(result.text);
           });
-        if (parsed.out === "") {
+        if (out === "") {
           // Through stdout's own stream, so a write that fails (a full disk, a
           // closed pipe) fails the command, as bash's printf did.
           const stdio = yield* Stdio.Stdio;
@@ -138,7 +120,6 @@ const run = (sub: Sub) =>
         // redirection was (a file inside it counts as a change, or as a
         // template), and written through that same handle. Whatever stops the
         // print after that, a refusal or a fault, removes it.
-        const out = parsed.out;
         return yield* Effect.scoped(
           Effect.gen(function* () {
             const file = yield* fs
@@ -170,7 +151,7 @@ const run = (sub: Sub) =>
         }
         const { template, choices } = picked.pick;
         yield* Console.log(
-          parsed.json
+          json
             ? compact(picked.pick)
             : template !== null
               ? template
@@ -198,7 +179,7 @@ const run = (sub: Sub) =>
         return yield* fail(read.error);
       }
       const { state } = read;
-      if (parsed.json) {
+      if (json) {
         yield* Console.log(compact(state));
       } else {
         for (const line of [...state.fails.map((f) => `fail: ${f}`), ...state.warns.map((w) => `warn: ${w}`)]) {
@@ -219,23 +200,18 @@ const run = (sub: Sub) =>
       // A fault says so on stderr: stdout is the text, which a caller may pipe
       // to git commit -F -, and the runtime would print its trace there.
       Effect.catchDefect((defect) => fail(`internal error: ${messageOf(defect)}`)),
-    ),
-  );
+    );
 
 export const describeCommand = Command.make("describe").pipe(
   Command.withDescription("A change's description: check, stamp, template, title, body and commit"),
   Command.withSubcommands([
-    run("check").pipe(Command.withDescription("Check .bercail/description.md: [--json] [dir]")),
-    run("stamp").pipe(Command.withDescription("Stamp the staged tree into the description: [dir]")),
-    run("template").pipe(Command.withDescription("The repo's PR template: [--json] [dir]")),
-    run("title").pipe(Command.withDescription("The commit subject: [--out FILE] [dir]")),
-    run("body").pipe(
-      Command.withDescription(
-        "The body with its provenance: [--reviewed-by NAME] [--checkpoints BASE] [--out FILE] [dir]",
-      ),
+    Command.make("check", { dir, json }, run("check")).pipe(Command.withDescription("Check .bercail/description.md")),
+    Command.make("stamp", { dir }, run("stamp")).pipe(
+      Command.withDescription("Stamp the staged tree into the description"),
     ),
-    run("commit").pipe(
-      Command.withDescription("The commit message: [--reviewed-by NAME] [--checkpoints BASE] [--out FILE] [dir]"),
-    ),
+    Command.make("template", { dir, json }, run("template")).pipe(Command.withDescription("The repo's PR template")),
+    Command.make("title", { dir, out }, run("title")).pipe(Command.withDescription("The commit subject")),
+    Command.make("body", message, run("body")).pipe(Command.withDescription("The body with its provenance")),
+    Command.make("commit", message, run("commit")).pipe(Command.withDescription("The commit message")),
   ]),
 );

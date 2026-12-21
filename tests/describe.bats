@@ -79,7 +79,16 @@ described() {
 @test "template runs through bin/bercail, and a refusal names the option" {
   [[ "$(describe template)" == none ]] || fail "template: $(describe template)"
   run describe check --bogus
-  [[ "$status" == 2 && "$output" == "bercail describe: unknown option: --bogus" ]] || fail "$status: $output"
+  [[ "$status" == 2 && "$output" == "bercail describe check: unknown option --bogus; run bercail describe check --help" ]] || fail "$status: $output"
+}
+
+@test "describe title accepts --out=FILE after the checkout and rejects a second checkout before touching FILE" {
+  described
+  local file="$BATS_TEST_TMPDIR/title text"
+  run describe title "$REPO" --out="$file"
+  [[ "$status" == 0 && -z "$output" && "$(<"$file")" == 'file: add a line' ]] || fail "$status: $output"
+  run describe title "$REPO" --out "$file" nowhere
+  [[ "$status" == 2 && "$output" == *'unexpected argument "nowhere"'* && "$(<"$file")" == 'file: add a line' ]] || fail "$status: $output"
 }
 
 # The documented forge commands, which take the title and body from files

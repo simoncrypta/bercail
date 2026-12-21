@@ -4,12 +4,9 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime } from "effect";
-import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
 import { platformLayer } from "../src/platform/layer.ts";
-import { usageContract } from "../src/usage.ts";
+import { runCli } from "../src/usage.ts";
 
 // The status the compiled bercail exits with for ERROR.
 const exitCode = (error: unknown) =>
@@ -20,7 +17,7 @@ const exitCode = (error: unknown) =>
 // bercail ARGS in this process, as src/main.ts runs the tree.
 const run = (...args: Array<string>) =>
   Effect.gen(function* () {
-    const exit = yield* Effect.exit(Command.runWith(bercail, { version: manifest.version })(args).pipe(usageContract));
+    const exit = yield* Effect.exit(runCli(args));
     const text = (lines: ReadonlyArray<unknown>) => lines.map((line) => `${String(line)}\n`).join("");
     return {
       stdout: text(yield* TestConsole.logLines),
@@ -77,11 +74,16 @@ it("--help prints help on stdout and succeeds", async () => {
 });
 
 it("an option missing its value, or given with words it does not go with, exits 2", async () => {
-  expect(await run("describe", "check", "--", "--out", "x.md")).toEqual(
-    usage("bercail describe: --out goes with title, body or commit"),
+  expect(await run("describe", "check", "--out", "x.md")).toEqual(
+    usage("bercail describe check: unknown option --out; run bercail describe check --help"),
   );
-  expect(await run("describe", "title", "--", "--checkpoints")).toEqual(
-    usage("bercail describe: --checkpoints takes the base ref, as in --checkpoints origin/main"),
+  expect(await run("describe", "title", "--checkpoints", "HEAD")).toEqual(
+    usage("bercail describe title: unknown option --checkpoints; run bercail describe title --help"),
+  );
+  expect(await run("describe", "body", "--checkpoints")).toEqual(
+    usage(
+      "bercail describe body: Missing value for flag --checkpoints. Expected: string; run bercail describe body --help",
+    ),
   );
   expect(await run("desk", "answer", "--", "t9", "no", "--prompt", "p-1")).toEqual(
     usage("error: a no needs --reason: the desk shows it to its agent"),

@@ -276,7 +276,7 @@ _review_read_marker() {
 # Use one snapshot for the command. Workers still recheck the head after locking.
 _review_load() {
   local -a fields
-  mapfile -d '' -t fields < <(run_compiled review-pr load -- "$@")
+  mapfile -d '' -t fields < <(run_compiled review-pr load "$@")
   wait "$!" || exit $?
   [[ ${#fields[@]} -eq 10 ]] || die "incomplete review context; run review-pr <url> again"
   R_STACK="${fields[0]}" R_N="${fields[1]}" R_SHA="${fields[2]}"

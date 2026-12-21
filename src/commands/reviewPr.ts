@@ -1,7 +1,7 @@
 // lib/review.sh still runs the desk. Both sides use the same card checks.
 import { Buffer } from "node:buffer";
-import { Console, Effect, FileSystem, Predicate, Schema, Stdio, Stream } from "effect";
-import { Argument, Command } from "effect/cli";
+import { Console, Effect, FileSystem, Option, Predicate, Schema, Stdio, Stream } from "effect";
+import { Argument, Command, Flag } from "effect/cli";
 import { entryAt, readText, realPath, writeText } from "../files.ts";
 import { gitOut } from "../git.ts";
 import { compact, isJsonObject, jsonOf, literalAt, nullable, savedJson } from "../json.ts";
@@ -16,7 +16,7 @@ import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
-import { Failed, usage } from "./failed.ts";
+import { Failed } from "./failed.ts";
 import { reviewForge } from "./reviewForge.ts";
 import { reviewGit } from "./reviewGit.ts";
 
@@ -322,31 +322,33 @@ const read = (sub: "dir" | "card" | "state" | "load") =>
   Command.make(
     sub,
     {
-      words: Argument.String("word").pipe(Argument.variadic()),
+      number: Argument.String("pr").pipe(
+        Argument.filter(
+          (n) => /^[0-9]+$/.test(n),
+          () => "a PR number",
+        ),
+        Argument.optional,
+      ),
+      stack: Flag.String("stack").pipe(
+        Flag.filter(
+          (dir) => dir !== "",
+          () => "a review stack directory",
+        ),
+        Flag.optional,
+        Flag.withDescription("Review stack directory"),
+      ),
+      head: Flag.String("head").pipe(
+        Flag.filter(
+          (sha) => sha !== "",
+          () => "a saved run",
+        ),
+        Flag.optional,
+        Flag.withDescription("Saved run to read for this PR"),
+      ),
     },
-    ({ words }) =>
+    ({ number, stack: directory, head }) =>
       Effect.gen(function* () {
-        let stack = yield* variable("BERCAIL_REVIEW_STACK");
-        let head = "";
-        let number: string | undefined;
-        for (let i = 0; i < words.length; i++) {
-          const word = words[i] ?? "";
-          if (word === "--stack" || word === "--head") {
-            const value = words[++i];
-            if (value === undefined) {
-              return yield* usage(`error: ${word} needs a value`);
-            }
-            if (word === "--stack") {
-              stack = value;
-            } else {
-              head = value;
-            }
-          } else if (/^[0-9]+$/.test(word)) {
-            number = word;
-          } else {
-            return yield* usage(`error: unknown argument: ${word}`);
-          }
-        }
+        let stack = Option.getOrUndefined(directory) ?? (yield* variable("BERCAIL_REVIEW_STACK"));
         if (!stack) {
           stack = yield* localStack;
         }
@@ -358,12 +360,12 @@ const read = (sub: "dir" | "card" | "state" | "load") =>
         if (!data) {
           return yield* die(`cannot read review stack at ${file}`);
         }
-        const n = number ?? String(data.current);
+        const n = Option.getOrElse(number, () => String(data.current));
         const pr = data.prs.find((row) => String(row.number) === n);
         if (!pr?.head_sha) {
           return yield* die(`PR #${n} is not in the stack at ${stack}`);
         }
-        const sha = head || pr.head_sha;
+        const sha = Option.getOrElse(head, () => pr.head_sha);
         const dir = `${stack}/pr-${n}/${sha}`;
         const fs = yield* FileSystem.FileSystem;
         if (

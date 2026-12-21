@@ -118,13 +118,12 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 backend configuration is changed. verify-NAME is an INCOMPLETE /validate starter.
   describe      A change's description (.bercail/description.md, written by /validate):
                 check [--json] (also its size and stakes, and a moved base) | stamp (record
-                the staged tree) | template | title | body | commit [--reviewed-by NAME]
-                (the text for git and the forge, with its provenance line; refuses a stale
-                one, and a change that waits for your review where the repo commits
-                straight to main)
-                [--checkpoints BASE] (keep the Entire-Checkpoint trailers of BASE..HEAD
-                through a squash or a reworded amend) [--out FILE] (write it to FILE;
-                a refusal removes FILE)
+                the staged tree) | template [--json] | title | body | commit. All take [dir].
+                title, body and commit take --out FILE (a refusal removes FILE).
+                body and commit take --reviewed-by NAME for the provenance line and
+                --checkpoints BASE to keep the Entire-Checkpoint trailers of BASE..HEAD.
+                commit refuses a change that waits for your review where the repo commits
+                straight to main.
   catch-up      catch-up <worktree> fast-forwards a desk to the last fetched trunk
                 (local if not fetched), keeping its change staged. A conflict leaves
                 the desk as it was. Reports whether the added and removed lines changed.
@@ -168,8 +167,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 gathers every PR, with one detached sibling worktree and a Stack tab.
                 Cards run in parallel; thin PRs wait. enter: select PR, d: parent diff,
                 t: tuicr with [AI Agent] drafts. Then: run | card | ui | select | checkout |
-                rereview | open | dir. card [N] and dir [N] read the saved stack without
-                starting a pass. state prints the Stack tab's JSON. When done,
+                rereview | open | dir | state. card, dir and state take [N] [--stack DIR]
+                [--head SHA] to read a saved run. state prints the Stack tab's JSON. When done,
                 review-pr close <PR url> removes the worktree, the run dir, and the space.
   routine       Your [routine.<name>] queries (docs/routines.md): list [--json] | show <name> [--run <id>] |
                 run <name> [--dry-run] (now, under its locks; new findings or a pause send Shep one event;

@@ -2,7 +2,9 @@
 // error is one line on stderr, nothing on stdout and no help dump, and exits 2.
 // Help asked for and the version print as effect/cli prints them.
 import { Console, Effect } from "effect";
-import { CliConfig, CliError, CliOutput, GlobalFlag } from "effect/cli";
+import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli";
+import manifest from "../manifest.json" with { type: "json" };
+import { bercail } from "./cli.ts";
 import { ExitWith } from "./commands/failed.ts";
 
 // What went wrong, from the first error only, with at most one suggestion.
@@ -28,7 +30,9 @@ const what = (error: CliError.NonShowHelpErrors) => {
 };
 
 const line = (commandPath: ReadonlyArray<string>, said: string) => {
-  const path = commandPath.join(" ");
+  // Several bash verbs read the stack through load. Only the public group has help.
+  const command = commandPath.join(" ");
+  const path = command === "bercail review-pr load" ? "bercail review-pr" : command;
   return Console.error(`${path}: ${said}; run ${path} --help`);
 };
 
@@ -46,14 +50,18 @@ const presenter: CliOutput.Presenter = {
 
 // The run of the tree with the presenter, no --wizard or --log-level, and a
 // usage error's exit status 2 in place of effect/cli's 1 (0 for implicit help).
-export const usageContract = <A, E, R>(run: Effect.Effect<A, E, R>) =>
-  run.pipe(
+export const runCli = (args: ReadonlyArray<string>) =>
+  Command.runWith(bercail, { version: manifest.version })(args).pipe(
     Effect.catchIf(
       (error) => CliError.isCliError(error) && error._tag === "ShowHelp",
       () => Effect.fail(new ExitWith({ code: 2 })),
     ),
     Effect.provideService(CliOutput.Presenter, presenter),
     Effect.provideService(CliConfig.CliConfig, {
-      builtIns: [GlobalFlag.Help, GlobalFlag.Version, GlobalFlag.Completions],
+      // Bash expects a NUL record from load, never a successful text reply.
+      builtIns:
+        args[0] === "review-pr" && args[1] === "load"
+          ? []
+          : [GlobalFlag.Help, GlobalFlag.Version, GlobalFlag.Completions],
     }),
   );

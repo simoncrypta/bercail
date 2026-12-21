@@ -1105,6 +1105,12 @@ publish_sol() {
   [[ ! -e "$REVIEWS/stack-8/pr-8/$sha/run.json" ]] || fail "the new head gets no run.json from it"
 }
 
+@test "review-pr ui rejects --version instead of treating the version as a saved stack" {
+  bats_require_minimum_version 1.5.0
+  run --separate-stderr "$BERCAIL" review-pr ui --version
+  [[ "$status" == 2 && -z "$output" && "$stderr" == 'bercail review-pr: unknown option --version; run bercail review-pr --help' ]] || fail "$status: $output $stderr"
+}
+
 @test "help lists review-pr, an unknown command is one line that points at it, and bad URLs are refused" {
   assert_has "$("$BERCAIL" help)" "review-pr" "bercail help lists review-pr"
   run "$BERCAIL" nope
@@ -1113,10 +1119,10 @@ publish_sol() {
   assert_has "$("$BERCAIL" review-pr)" "close [<PR url> | N] [--force]" "review-pr usage lists close"
   assert_has "$("$BERCAIL" help)" "review-pr close" "bercail help lists close"
   assert_has "$("$BERCAIL" review-pr https://github.com/acme/widgets/issues/1 2>&1 || true)" "not a pull request URL" "bad URL"
-  for sub in run ui; do
-    run "$BERCAIL" review-pr "$sub" --bogus
-    [[ "$status" -eq 2 && "$output" == "error: unknown argument: --bogus" ]] || fail "$sub --bogus: $status $output"
-  done
+  run "$BERCAIL" review-pr run --bogus
+  [[ "$status" -eq 2 && "$output" == "error: unknown argument: --bogus" ]] || fail "run --bogus: $status $output"
+  run "$BERCAIL" review-pr ui --bogus
+  [[ "$status" -eq 2 && "$output" == "bercail review-pr: unknown option --bogus; run bercail review-pr --help" ]] || fail "ui --bogus: $status $output"
 }
 
 # The reviewer is read-only by its argv; review.ts keeps reads in the stack dir

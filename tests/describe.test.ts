@@ -26,11 +26,9 @@ import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
 import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime, Sink, Stdio } from "effect";
-import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { runCli } from "../src/usage.ts";
 import { busyOnce } from "./bd_busy.ts";
 import { capturedStdio } from "./parity_harness.ts";
 
@@ -130,9 +128,7 @@ interface Ran {
   readonly status: number;
 }
 
-// bercail describe SUB WORDS..., the compiled command in this process, its
-// words after -- as bin/bercail passes them. The repo is the last word: the
-// folder describe reads when no other is given.
+// Pass the checkout explicitly: the in-process command shares the runner's cwd.
 const describe = (sub: string, ...words: Array<string>): Promise<Ran> => describeIn(repo, sub, ...words, repo);
 
 // A stdout that faults on its first write, as a broken runtime would.
@@ -156,7 +152,7 @@ const describeIn = (cwd: string, sub: string, ...words: Array<string>): Promise<
   const captured = capturedStdio();
   return Effect.gen(function* () {
     const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["describe", sub, "--", ...words]).pipe(
+      runCli(["describe", sub, ...words]).pipe(
         Effect.provideService(
           Stdio.Stdio,
           faultyStdout
@@ -775,20 +771,23 @@ posixOnly(
 
 posixOnly("options: describe's errors for check, stamp and template, before it reads the checkout", async () => {
   const err = (message: string, status = 1) => ({ stdout: "", stderr: `bercail describe: ${message}\n`, status });
-  // An option error is a usage error, exit 2 (docs/cli.md#exit-codes).
-  expect(await describeIn(repo, "check", "--bogus"), "unknown option").toEqual(err("unknown option: --bogus", 2));
-  expect(await describeIn(repo, "stamp", "--out", "x.md"), "--out").toEqual(
-    err("--out goes with title, body or commit", 2),
-  );
-  expect(await describeIn(repo, "template", "--out"), "--out alone").toEqual(
-    err("--out takes the file to write the text to", 2),
-  );
-  expect(await describeIn(repo, "check", "--reviewed-by", ""), "an empty reviewer").toEqual(
-    err("--reviewed-by takes the reviewer's name", 2),
-  );
-  expect(await describeIn(repo, "check", "--checkpoints"), "no base").toEqual(
-    err("--checkpoints takes the base ref, as in --checkpoints origin/main", 2),
-  );
+  for (const [sub, flag, args, bashError] of [
+    ["check", "--bogus", [], "unknown option: --bogus"],
+    ["stamp", "--out", ["x.md"], "--out goes with title, body or commit"],
+    ["template", "--out", [], "--out takes the file to write the text to"],
+    ["check", "--reviewed-by", [""], "--reviewed-by takes the reviewer's name"],
+    ["check", "--checkpoints", [], "--checkpoints takes the base ref, as in --checkpoints origin/main"],
+  ] as const) {
+    expect(await describeIn(repo, sub, flag, ...args)).toEqual(
+      VIA_BASH
+        ? err(bashError, 2)
+        : {
+            stdout: "",
+            stderr: `bercail describe ${sub}: unknown option ${flag}; run bercail describe ${sub} --help\n`,
+            status: 2,
+          },
+    );
+  }
   expect(await describeIn(repo, "check", join(dir, "nowhere")), "not a checkout").toEqual(
     err(`${join(dir, "nowhere")} is not a git checkout`),
   );
@@ -945,7 +944,9 @@ posixOnly(
     expect((await describe("body")).stdout, "none").toBe(`${BODY}\n`);
     expect(await describe("body", "--reviewed-by", ""), "an empty reviewer").toEqual({
       stdout: "",
-      stderr: "bercail describe: --reviewed-by takes the reviewer's name\n",
+      stderr: VIA_BASH
+        ? "bercail describe: --reviewed-by takes the reviewer's name\n"
+        : "bercail describe body: Missing value for flag --reviewed-by. Expected: the reviewer's name; run bercail describe body --help\n",
       status: 2,
     });
     writeFileSync(join(repo, ".bercail/policy.toml"), 'provenance = "always"\n');

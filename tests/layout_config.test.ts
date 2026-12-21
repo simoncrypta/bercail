@@ -274,7 +274,10 @@ it("a bash usage error is its one line on stderr, with its command's prefix, and
     ["shep queue --json x", "bercail shep: usage: bercail shep queue [--repo DIR] [--json]"],
     ["shep board-snapshot x", "bercail shep: usage: bercail shep board"],
     ["review-pr run --stack", "error: --stack needs a value"],
-    ["review-pr ui --head", "error: --head needs a value"],
+    [
+      "review-pr ui --head",
+      "bercail review-pr: Missing value for flag --head. Expected: string; run bercail review-pr --help",
+    ],
   ] as const)
     await usage(args, error, true);
 });

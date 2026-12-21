@@ -364,10 +364,9 @@ main() {
       cmd_sandbox "$@"
       ;;
     describe)
-      # Every subcommand is compiled (src/commands/describe.ts), check the default,
-      # its words after --; bash's cmd_describe says the usage for any other word.
+      # Check is the default. Bash's cmd_describe says the usage for any other word.
       case "${1:-check}" in
-        check | stamp | template | title | body | commit) compiled describe "${1:-check}" -- "${@:2}" ;;
+        check | stamp | template | title | body | commit) compiled describe "${1:-check}" "${@:2}" ;;
         *)
           load_libs
           # shellcheck source=/dev/null
@@ -399,7 +398,7 @@ main() {
       ;;
     review-pr)
       case "${1:-}" in
-        dir | card | state) compiled review-pr "$1" -- "${@:2}" ;;
+        dir | card | state) compiled review-pr "$@" ;;
         *)
           load_libs
           # shellcheck source=/dev/null

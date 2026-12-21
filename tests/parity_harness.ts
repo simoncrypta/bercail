@@ -209,12 +209,12 @@ export const bashDescribeEach = (dir: string, commands: ReadonlyArray<ReadonlyAr
   }
 };
 
-// bercail describe SUB WORDS..., compiled, in this process, its words after -- as bin/bercail passes them.
+// bercail describe SUB WORDS..., compiled, in this process.
 export const compiledDescribe = (sub: string, ...words: Array<string>): Promise<Ran> => {
   const captured = capturedStdio();
   return Effect.gen(function* () {
     const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["describe", sub, "--", ...words]).pipe(
+      Command.runWith(bercail, { version: manifest.version })(["describe", sub, ...words]).pipe(
         Effect.provideService(Stdio.Stdio, captured.stdio),
       ),
     );
