@@ -3,7 +3,7 @@
 # bin/bercail and the libs hand the commands ported to TypeScript (src/main.ts)
 # to the compiled bercail (run_compiled in lib/common.sh): a host-specific
 # release's binary in libexec/, else a deploy's bundle there, else a clone's
-# source. The tests use a stand-in for the compiled program.
+# source. Forwarding tests use a stand-in for the compiled program.
 
 setup() {
   load test_helper
@@ -63,18 +63,18 @@ script_at() {
   [[ "$status" -eq 2 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"
 }
 
-@test "desk restart, model, prompt and answer reach the compiled bercail with their words after --; desk agent and the rest stay in bash" {
+@test "only desk answer keeps its guard arguments behind --; other compiled desk verbs get their arguments directly" {
   compiled_at "$TREE/libexec/bercail"
   run bercail desk restart t9
-  [[ "$status" -eq 0 && "$output" == "compiled desk restart -- t9" ]] || fail "$output"
+  [[ "$status" -eq 0 && "$output" == "compiled desk restart t9" ]] || fail "$output"
   run bercail desk restart
-  [[ "$output" == "compiled desk restart --" ]] || fail "$output"
+  [[ "$output" == "compiled desk restart" ]] || fail "$output"
   run bercail desk model --json claude-bridge/x:high
-  [[ "$status" -eq 0 && "$output" == "compiled desk model -- --json claude-bridge/x:high" ]] || fail "$output"
+  [[ "$status" -eq 0 && "$output" == "compiled desk model --json claude-bridge/x:high" ]] || fail "$output"
   run bercail desk model
-  [[ "$output" == "compiled desk model --" ]] || fail "$output"
+  [[ "$output" == "compiled desk model" ]] || fail "$output"
   run bercail desk prompt t9
-  [[ "$status" -eq 0 && "$output" == "compiled desk prompt -- t9" ]] || fail "$output"
+  [[ "$status" -eq 0 && "$output" == "compiled desk prompt t9" ]] || fail "$output"
   printf '#!/bin/sh\nprintf "[%%s]" "$@"\n' >"$TREE/libexec/bercail"
   run bercail desk answer t9 no --prompt p-1 --reason "two words" --dry-run
   [[ "$status" -eq 0 && "$output" == "[desk][answer][--][t9][no][--prompt][p-1][--reason][two words][--dry-run]" ]] || fail "$output"
@@ -83,14 +83,30 @@ script_at() {
   [[ "$status" -eq 2 && "$output" == "error: usage: bercail desk restore "* ]] || fail "bash's usage: $output"
 }
 
-@test "desk restore, live or --dry-run, reaches the compiled bercail with its words after --" {
+@test "desk restore forwards --dry-run and unknown flags to the compiled parser" {
   compiled_at "$TREE/libexec/bercail"
   run bercail desk restore
-  [[ "$status" -eq 0 && "$output" == "compiled desk restore --" ]] || fail "$output"
+  [[ "$status" -eq 0 && "$output" == "compiled desk restore" ]] || fail "$output"
   run bercail desk restore --dry-run
-  [[ "$status" -eq 0 && "$output" == "compiled desk restore -- --dry-run" ]] || fail "$output"
+  [[ "$status" -eq 0 && "$output" == "compiled desk restore --dry-run" ]] || fail "$output"
   run bercail desk restore --dry-run --yes
-  [[ "$status" -eq 0 && "$output" == "compiled desk restore -- --dry-run --yes" ]] || fail "$output"
+  [[ "$status" -eq 0 && "$output" == "compiled desk restore --dry-run --yes" ]] || fail "$output"
+}
+
+@test "malformed desk commands exit 2 before asking hc, even for --dry-run=false" {
+  need_compiled
+  local args
+  local -a words
+  bats_require_minimum_version 1.5.0
+  export HC_BIN="$BATS_TEST_TMPDIR/bin/hc" HC_LOG="$BATS_TEST_TMPDIR/hc.log"
+  printf '#!/bin/sh\necho called >>"$HC_LOG"\nexit 1\n' >"$HC_BIN"
+  chmod +x "$HC_BIN"
+  for args in 'model t9 bare' 'prompt --bogus' 'restart --bogus' 'restore --dry-run=false'; do
+    read -ra words <<<"$args"
+    run --separate-stderr "$ROOT/bin/bercail" desk "${words[@]}"
+    [[ "$status" == 2 && -z "$output" && "$stderr" == "bercail desk ${words[0]}: "* && "$stderr" != *$'\n'* ]] || fail "$args: $status $output $stderr"
+    [[ ! -e "$HC_LOG" ]] || fail "asked hc for $args"
+  done
 }
 
 @test "version without a compiled bercail names the releases that have one" {

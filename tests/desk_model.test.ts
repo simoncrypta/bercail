@@ -19,11 +19,9 @@ import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Fiber, Layer, Runtime } from "effect";
-import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { runCli } from "../src/usage.ts";
 
 // The stand-ins are sh scripts.
 const posixOnly = it.effect.skipIf(process.platform === "win32");
@@ -90,13 +88,12 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// The command in this process, its words after -- as bin/bercail passes them,
-// and the lines this run printed.
+// The command in this process and the lines this run printed.
 const model = (...words: Array<string>) =>
   Effect.gen(function* () {
     const out = (yield* TestConsole.logLines).length;
     const err = (yield* TestConsole.errorLines).length;
-    const exit = yield* Command.runWith(bercail, { version: manifest.version })(["desk", "model", "--", ...words]).pipe(
+    const exit = yield* runCli(["desk", "model", ...words]).pipe(
       Effect.match({ onSuccess: () => 0, onFailure: Runtime.getErrorExitCode }),
     );
     return {
@@ -218,6 +215,21 @@ posixOnly("pi lists models without the Anthropic key, URL or token", () =>
   }),
 );
 
+const usage = (why: string) => ({
+  exit: 2,
+  stdout: [],
+  stderr: [`bercail desk model: ${why}; run bercail desk model --help`],
+});
+
+posixOnly("desk model rejects an unknown option before looking up a desk", () =>
+  Effect.gen(function* () {
+    expect(yield* model("--bogus", "fake/fable")).toEqual(usage("unknown option --bogus"));
+    expect(log("hc.log")).toBe("");
+    expect(log("pi.log")).toBe("");
+    expect(existsSync(request())).toBe(false);
+  }),
+);
+
 posixOnly("a model Pi does not list, a bare id, or other words are refused before any request", () =>
   Effect.gen(function* () {
     expect(yield* model("t9", "fake/nope:high")).toEqual({
@@ -225,16 +237,11 @@ posixOnly("a model Pi does not list, a bare id, or other words are refused befor
       stdout: [],
       stderr: ["error: Pi has no model fake/nope. pi --list-models lists the ones you can use."],
     });
-    expect(yield* model("t9", "fable")).toEqual({
-      exit: 1,
-      stdout: [],
-      stderr: [
-        "error: bercail desk model takes PROVIDER/MODEL[:thinking], as pi --list-models names it (claude-bridge/claude-opus-5-5:high), not fable",
-      ],
-    });
-    const usage = { exit: 2, stdout: [], stderr: ["error: usage: bercail desk model DESK PROVIDER/MODEL[:thinking]"] };
-    expect(yield* model("t9")).toEqual(usage);
-    expect(yield* model("t9", "fake/fable", "x")).toEqual(usage);
+    expect(yield* model("t9", "fable")).toEqual(
+      usage('Invalid value for argument <model>: "fable". Expected: PROVIDER/MODEL[:thinking]'),
+    );
+    expect(yield* model("t9")).toEqual(usage("missing <model>"));
+    expect(yield* model("t9", "fake/fable", "x")).toEqual(usage('unexpected argument "x"'));
     expect(existsSync(request()), "no request").toBe(false);
   }),
 );
@@ -243,7 +250,9 @@ posixOnly(
   "a model with a Unicode space, an answer path that is a folder, or a wait that is no whole number asks nothing",
   () =>
     Effect.gen(function* () {
-      expect((yield* model("t9", "fake/fa\u2003ble")).stderr[0]).toMatch(/^error: bercail desk model takes /);
+      expect(yield* model("t9", "fake/fa\u2003ble")).toEqual(
+        usage('Invalid value for argument <model>: "fake/fa\u2003ble". Expected: PROVIDER/MODEL[:thinking]'),
+      );
       expect(log("hc.log"), "no desk looked up").toBe("");
       mkdirSync(join(commands(), "t9.done.json"), { recursive: true });
       expect((yield* model("t9", "fake/fable")).stderr).toEqual([

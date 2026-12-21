@@ -24,16 +24,14 @@ import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import * as PlatformError from "effect/PlatformError";
-import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { applyClaim, applyDesk, sessionIDs } from "../config/pi/extensions/bercail-desk.ts";
 import deps from "../lib/deps.json" with { type: "json" };
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
 import { jqRead, restorePlan } from "../src/desk/resume.ts";
 import { Proc } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { runCli } from "../src/usage.ts";
 
 // The stand-ins are bash scripts, and a claim names a process by its /proc start time.
 const linuxOnly = it.effect.skipIf(process.platform !== "linux");
@@ -188,15 +186,12 @@ const layers = (stat: boolean) =>
     ),
   );
 
-// The command in this process, its words after -- as bin/bercail passes them,
-// and the lines this run printed.
+// The command in this process and the lines this run printed.
 const run = (words: Array<string>, stat = true) =>
   Effect.gen(function* () {
     const out = (yield* TestConsole.logLines).length;
     const err = (yield* TestConsole.errorLines).length;
-    const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["desk", "restore", "--", ...words]),
-    );
+    const exit = yield* Effect.exit(runCli(["desk", "restore", ...words]));
     return {
       ok: Exit.isSuccess(exit),
       stdout: (yield* TestConsole.logLines).slice(out),
@@ -228,7 +223,7 @@ const live = () =>
     const out = (yield* TestConsole.logLines).length;
     const err = (yield* TestConsole.errorLines).length;
     const clock = yield* ticking;
-    const exit = yield* Effect.exit(Command.runWith(bercail, { version: manifest.version })(["desk", "restore", "--"]));
+    const exit = yield* Effect.exit(runCli(["desk", "restore"]));
     yield* Fiber.interrupt(clock);
     return {
       ok: Exit.isSuccess(exit),
@@ -1328,9 +1323,20 @@ linuxOnly("the restore takes nothing or --dry-run, and a poll of whole seconds, 
   Effect.gen(function* () {
     terminal("t1", bare);
     putRecord("t1", "ses_a", 60);
-    const usage = { ok: false, stdout: [], stderr: ["error: usage: bercail desk restore [--dry-run]"] };
-    for (const words of [["--dry-run", "--dry-run"], ["--yes"], ["t1"], ["--dry-run", "t1"]]) {
-      expect(yield* restore(...words), JSON.stringify(words)).toEqual(usage);
+    for (const words of [
+      ["--dry-run", "--dry-run"],
+      ["--no-dry-run"],
+      ["--dry-run=false"],
+      ["--dry-run", "false"],
+      ["--yes"],
+      ["t1"],
+      ["--dry-run", "t1"],
+    ]) {
+      expect(yield* restore(...words), JSON.stringify(words)).toEqual({
+        ok: false,
+        stdout: [],
+        stderr: [expect.stringMatching(/^bercail desk restore: .+; run bercail desk restore --help$/)],
+      });
     }
     for (const poll of ["1.5", "08", "-1", "1000000", "9".repeat(310)]) {
       vi.stubEnv("DESK_RESTORE_POLL", poll);
