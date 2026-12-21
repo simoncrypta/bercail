@@ -620,6 +620,8 @@ it("a sweep keeps a held folder with many files, and a program mapped through a 
   await check('[[ -d "$tmp/many" ]] || fail "a held folder with many files went"');
   await check('[[ -f "$tmp/mapped/prog" ]] || fail "a program mapped through a hard link went"');
   await check('[[ ! -e "$tmp/loose" ]] || fail "the sweep did not run: an old file nothing holds stayed"');
+  // Unlink the 20,000 files here. On a busy disk that alone can exhaust the finish hook's 10 s.
+  await direct('rm -rf "$tmp/many"');
 });
 
 it("a sweep keeps an entry with a newline in its name, open or not, and one with a file read within the cut-off", async (ctx) => {

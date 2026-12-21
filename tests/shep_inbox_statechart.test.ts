@@ -44,6 +44,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import register, { TYPE } from "../shep/pi/inbox.ts";
 
+// The model crashes Shep, not the machine. Keep real writes and renames, but
+// don't wait for thousands of disk flushes the replay can't observe.
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs")>()),
+  fsyncSync: () => {},
+}));
+
 const SPEC = join(import.meta.dirname, "statechart", "shep-inbox");
 type Vars = Record<string, any>;
 type Graph = { states: { start: boolean; vars: Vars }[]; steps: [number, string, number][] };
