@@ -77,7 +77,7 @@ export const routineIn = (now: string, input: string, verb: string, ...words: Ar
     Effect.provide(
       platformLayer({ os: "linux", target: "linux-x64" }).pipe(
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, TestConsole.layer)),
-        Layer.provide(
+        Layer.provideMerge(
           ConfigProvider.layer(
             ConfigProvider.fromEnv({
               env: {

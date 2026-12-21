@@ -4,7 +4,8 @@
 // _routine_finish's jq program printed before the port.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import type { Schema } from "effect";
@@ -182,7 +183,21 @@ exit 7`);
   }),
 );
 
+// Exercise every tick inside the five-minute boot window, as on a fresh CI runner.
+vi.mock("node:os", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:os")>()),
+  uptime: () => 240,
+}));
+
 const tick = () => routine(now, "tick", home.dir);
+
+posixEffect("a zero boot wait lets a tick schedule a routine four minutes after boot", () =>
+  Effect.gen(function* () {
+    config('[routine.daily]\ncommand = ["true"]\nat = "12:00"\n');
+    expect(yield* tick()).toEqual({ status: 0, stdout: "", stderr: "" });
+    expect(existsSync(join(home.state, "daily/state.json"))).toBe(true);
+  }),
+);
 
 posixEffect("the next minute's tick sees routines declared after the loop started", () =>
   Effect.gen(function* () {
