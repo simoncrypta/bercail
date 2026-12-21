@@ -157,3 +157,138 @@ it("result JSON is emitted when agent start is unconfirmed", async () => {
   printf '%s' "$got" | jq -e '.space == "sp9" and .desk == "t28" and .ok and .stage == "bstack" and .harness == "pi"' >/dev/null \
     || fail "spawn JSON names the space and desk: $got"`);
 });
+
+it("the space kept shown comes from --space or the shown space", async () => {
+  await handoff(String.raw`
+  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/no-herdr"
+  chmod +x "$BATS_TEST_TMPDIR/no-herdr"
+  cat >"$BATS_TEST_TMPDIR/fake-herdr-app" <<'EOF'
+#!/bin/sh
+echo '{"space":"sp26"}'
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/fake-herdr-app"
+  unset HANDOFF_SPACE
+  HERDR_APP_BIN="$BATS_TEST_TMPDIR/no-herdr" handoff_shown_space && fail "parent workspace must be empty"
+  HANDOFF_SPACE=sp26
+  [[ "$(HERDR_APP_BIN="$BATS_TEST_TMPDIR/no-herdr" handoff_shown_space)" == sp26 ]] || fail "--space should win"
+  unset HANDOFF_SPACE
+  [[ "$(HERDR_APP_BIN="$BATS_TEST_TMPDIR/fake-herdr-app" handoff_shown_space)" == sp26 ]] || fail "shown space fallback"`);
+});
+
+it("--issue is required and validated; --info reports missing beads", async () => {
+  await handoff(String.raw`
+  local rc=0 err out
+  err="$("$ROOT/skills/handoff/scripts/handoff-spawn" --branch foo --stage bstack 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 ]] || fail "missing --issue should exit 1, got $rc ($err)"
+  grep -q -- '--issue' <<<"$err" || fail "missing --issue message: $err"
+  rc=0
+  err="$("$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue '../etc' --dry-run 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 ]] || fail "bad issue id should exit 1, got $rc ($err)"
+  grep -q 'not a beads issue id' <<<"$err" || fail "bad id message: $err"
+  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/no-herdr"
+  chmod +x "$BATS_TEST_TMPDIR/no-herdr"
+  # --info inspects the current checkout, including its remote and dirty files.
+  if command -v git >/dev/null 2>&1; then git_init "$BATS_TEST_TMPDIR/repo"; else mkdir "$BATS_TEST_TMPDIR/repo"; fi
+  out="$(cd "$BATS_TEST_TMPDIR/repo" && HERDR_APP_BIN="$BATS_TEST_TMPDIR/no-herdr" HANDOFF_BD_BIN="$BATS_TEST_TMPDIR/no-bd" \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --info)"
+  printf '%s' "$out" | jq -e '.beads == false' >/dev/null \
+    || fail "--info should report missing beads: $out"`);
+});
+
+it("argv after -- is rejected so Auto-review does not bind a payload", async () => {
+  await handoff(String.raw`
+  local rc=0 err
+  err="$("$ROOT/skills/handoff/scripts/handoff-spawn" --branch foo --stage bstack --issue bercail-0s1 --clean -- 'QA cedar-pg' 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 ]] || fail "-- prompt should exit 1, got $rc ($err)"
+  grep -q 'there is no prompt argument' <<<"$err" \
+    || fail "double-dash message: $err"`);
+});
+
+it("with --base, gt tracks the new branch on that base", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/gt-base" sibling="$BATS_TEST_TMPDIR/gt-base.feat" bin="$BATS_TEST_TMPDIR/gt-base-bin"
+  git_init "$repo"
+  git -C "$repo" branch parent-branch
+  git -C "$repo" worktree add -q -b feat "$sibling" parent-branch
+  printf '{"trunk":"master"}\n' >"$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/.graphite_repo_config"
+  mkdir -p "$bin"
+  cat >"$bin/gt" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$BATS_TEST_TMPDIR/gt-base.log"
+case "\$*" in *" parent "*) exit 1 ;; esac
+EOF
+  chmod +x "$bin/gt"
+  : >"$BATS_TEST_TMPDIR/gt-base.log"
+  PATH="$bin:$PATH" handoff_track_graphite "$sibling" parent-branch
+  grep -qxF -- "--cwd $sibling track --parent parent-branch --no-interactive" "$BATS_TEST_TMPDIR/gt-base.log" \
+    || fail "--base branch should be the gt parent; log=$(cat "$BATS_TEST_TMPDIR/gt-base.log")"`);
+});
+
+it("--base needs --branch and is in --help", async () => {
+  await handoff(String.raw`
+  local rc=0 err
+  err="$("$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue bercail-0s1 --base foo --dry-run 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 ]] || fail "--base without --branch should exit 1, got $rc ($err)"
+  grep -q -- '--base needs --branch' <<<"$err" || fail "--base message: $err"
+  output="$(set +eET; "$ROOT/skills/handoff/scripts/handoff-spawn" --help 2>&1)" && status=0 || status=$?
+  [[ "$status" -eq 2 ]] || fail "usage should exit 2, got $status"
+  grep -q -- '--base BRANCH' <<<"$output" || fail "--help should document --base"`);
+});
+
+it("the handoff text follows the repo git policy", async () => {
+  await handoff(String.raw`
+  local bin="$BATS_TEST_TMPDIR/policy-bin" line
+  mkdir -p "$bin"
+  cat >"$bin/bercail" <<'EOF'
+#!/bin/sh
+[ "$1 $2 $3 $4" = "policy show --json /repo" ] && printf '{"brief":"commit allow, push main"}\n'
+EOF
+  chmod +x "$bin/bercail"
+  line="$(BERCAIL_BIN="$bin/bercail" handoff_policy_line /repo)"
+  [[ "$line" == "Commit, push, or release only when asked, and then the way this repo's git policy says (bercail policy show: commit allow, push main)." ]] \
+    || fail "policy line: $line"
+  line="$(BERCAIL_BIN="$BATS_TEST_TMPDIR/no-bercail" handoff_policy_line /repo)"
+  [[ "$line" == *"(bercail policy show)." ]] || fail "policy line without bercail: $line"
+  [[ "$(BERCAIL_BIN="$BATS_TEST_TMPDIR/no-bercail" handoff_headless_comment_text bstack pi /w /w/r.json s1 0)" == *"git policy says"* ]] \
+    || fail "the headless comment does not name the policy"`);
+});
+
+it("--info reports bstack and autopilot stages", async () => {
+  await handoff(String.raw`
+  local out
+  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/no-herdr"
+  chmod +x "$BATS_TEST_TMPDIR/no-herdr"
+  out="$(cd "$BATS_TEST_TMPDIR" && HERDR_APP_BIN="$BATS_TEST_TMPDIR/no-herdr" \
+    HANDOFF_BD_BIN="$BATS_TEST_TMPDIR/no-bd" "$ROOT/skills/handoff/scripts/handoff-spawn" --info)"
+  jq -e '.stages == ["bstack","autopilot"]' <<<"$out" >/dev/null || fail "stages: $out"`);
+});
+
+it("an unknown stage fails before starting a handoff", async () => {
+  await handoff(String.raw`
+  local rc=0 err
+  err="$("$ROOT/skills/handoff/scripts/handoff-spawn" --stage unknown --issue "$ISSUE" --dry-run 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 && "$err" == *'unknown stage: unknown'* ]] || fail "invalid stage: $rc $err"`);
+});
+
+it("handoff_result_ok takes an optional, well-formed verification array", async () => {
+  await handoff(String.raw`
+  local f="$BATS_TEST_TMPDIR/verification.json"
+  local base='{"status":"ready","summary":"done","session_id":"s1"}' good bad
+  ok_with() { jq -c --argjson v "$1" '. + {verification: $v}' <<<"$base" >"$f"; handoff_result_ok "$f"; }
+  printf '%s\n' "$base" >"$f"
+  handoff_result_ok "$f" || fail "a result without verification still passes"
+  for good in '[]' \
+    '[{"kind":"test","command":"bash t.sh","exit_code":0,"evidence":"t.log"}]' \
+    '[{"kind":"verify-skill","command":"run.sh","exit_code":1,"evidence":".bercail/verify/x"}]'; do
+    ok_with "$good" || fail "should pass: $good"
+  done
+  for bad in '"passed"' 'false' '[1]' \
+    '[{"kind":"vibes","command":"x","exit_code":0,"evidence":"e"}]' \
+    '[{"kind":"test","command":"x","exit_code":"0","evidence":"e"}]' \
+    '[{"kind":"test","exit_code":0,"evidence":"e"}]' \
+    '[{"kind":"test","command":"x","exit_code":0}]'; do
+    if ok_with "$bad"; then fail "should fail: $bad"; fi
+  done
+  jq -nc '{status:"ready", summary:"done"}' >"$f"
+  if handoff_result_ok "$f"; then fail "session_id stays required"; fi`);
+});
