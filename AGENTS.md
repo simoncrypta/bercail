@@ -49,7 +49,7 @@ changed tests here, and uses the skill's `github.sh` for the staged tree. A pure
 replay of a verified patch needs only affected tests. Land gates the exact commit.
 
 A desk may see `waiting for a test slot`: the machine runs at most `[tests] slots`
-suites at once (`tests/run.sh` and the verify run), and yours starts when one frees.
+suites at once. `verify-bercail` releases its slot before the CLI drive.
 Let it wait; another HOME or state dir to skip the line only brings back the load
 that fails timing tests (`docs/development.md#test-slots`).
 

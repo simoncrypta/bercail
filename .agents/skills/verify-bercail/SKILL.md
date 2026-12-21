@@ -18,10 +18,9 @@ At `/validate`, run the local checks once:
 ```
 
 It exits 0 when every step and check passed, and prints the evidence folder.
-It holds one of the machine's test slots for the whole drive, the same ones
-`tests/run.sh` takes (`[tests] slots`, [development](../../../docs/development.md#test-slots)),
-so with every slot taken it says `waiting for a test slot` and who holds them,
-then starts when one frees.
+`tests/run.sh` releases its [test slot](../../../docs/development.md#test-slots)
+before the CLI drive starts. If all slots are busy, `tests.out` shows who
+holds them. The script prints that file's path before it runs the tests.
 
 ## Tests
 

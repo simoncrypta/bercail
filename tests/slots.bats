@@ -100,6 +100,29 @@ await_free() {
   [[ "$(cat "$MEET/locked.nested")" == 75 ]] || fail "the outer run did not hold the slot"
 }
 
+@test "verify-bercail holds a slot during tests and releases it before the CLI drive" {
+  local skill="$tree/.agents/skills/verify-bercail" evidence="$BATS_TEST_TMPDIR/evidence"
+  touch "$MEET/release"
+  mkdir -p "$skill" "$tree/bin"
+  cp "$ROOT/.agents/skills/verify-bercail/run.sh" "$skill/"
+  printf 'echo tests/one.bats\n' >"$tree/tests/plan.sh"
+  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/mise"
+  # The drive changes XDG_STATE_HOME. Probe the suite's original slot and
+  # leave the routine record the drive would otherwise wait ten seconds for.
+  cat >"$tree/bin/bercail" <<'EOF'
+#!/bin/sh
+flock -n -E 75 "$SLOT" true; echo $? >>"$MEET/drive-locked"
+d="$XDG_STATE_HOME/bercail/routines/verify-tick"
+mkdir -p "$d" && echo '{}' >"$d/runs.jsonl"
+EOF
+  chmod +x "$tree/bin/bercail" "$BATS_TEST_TMPDIR/bin/mise"
+  SLOT="$XDG_STATE_HOME/bercail/test-slots/slot.1" RUN=verify run bash "$skill/run.sh" "$evidence"
+  grep -q $'^tests\t0\t' "$evidence/summary.tsv" || fail "suite failed: $(cat "$evidence/tests.out")"
+  [[ "$(cat "$MEET/locked.verify")" == 75 ]] || fail "the suite ran without a slot"
+  [[ -s "$MEET/drive-locked" ]] || fail "the drive never called bercail: $output"
+  [[ "$(sort -u "$MEET/drive-locked")" == 0 ]] || fail "the drive held the slot: $(sort "$MEET/drive-locked" | uniq -c)"
+}
+
 # A systemd-run that logs its words and runs what follows --, or fails as one
 # with no user manager when NO_MANAGER is set.
 systemd_run() {

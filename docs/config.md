@@ -40,7 +40,7 @@ spawn_timeout = 600                  # seconds task dispatch gives handoff-spawn
 decision_timeout = 30                # minutes a two-way door waits for you, then takes Shep's pick; 0: never
 
 [tests]                              # optional: bercail's own test runs, in a checkout of it
-slots = 2                            # tests/run.sh and verify-bercail runs at once; more wait for a slot
+slots = 2                            # concurrent tests/run.sh and tests/trace.sh runs
 
 [routine.my-check]                   # optional: a routine, one table each
 command = ["~/bin/my-check", "--json"]   # or run = "<built-in>"

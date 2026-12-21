@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# Machine-wide slots for heavy local checks: tests/run.sh and the verify-bercail
-# run. At most [tests] slots of them (2) run at once, so desks running suites
-# side by side do not starve each other into failing timing tests. Desks, reads
-# and model calls are never limited; only these runs wait.
+# Machine-wide slots for tests/run.sh and tests/trace.sh. At most [tests]
+# slots of them (2) run at once, so desks running suites side by side do not
+# starve each other into failing timing tests. Desks, reads and model calls
+# are never limited; only these runs wait.
 #
 # A slot is a file in the state dir that flock(1) holds while its run lasts,
 # with a line naming the run. flock -o keeps the lock in its own process and
@@ -30,8 +30,7 @@ slot_count() {
 # flock's status when someone else holds the file.
 SLOT_BUSY=75
 
-# True inside a slot: this run's own, or an outer run's (verify-bercail runs
-# the suite inside its slot), or none to take, without flock.
+# True inside this run's slot or an outer run's, or when there is no flock.
 slot_held() {
   local rc=0
   [[ -n "${BERCAIL_TEST_SLOT:-}" ]] || return 1

@@ -4,14 +4,6 @@
 set -uo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-# The whole drive holds one machine-wide test slot (lib/slots.sh); the suite
-# it runs is inside it and takes no other.
-# shellcheck source=lib/slots.sh
-source "$repo/lib/slots.sh"
-if ! slot_held; then
-  slot_run verify-bercail bash "$repo/.agents/skills/verify-bercail/run.sh" "$@"
-  exit
-fi
 evidence="${1:-$repo/.bercail/verify/$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$evidence"
 evidence="$(cd "$evidence" && pwd)"
@@ -23,6 +15,7 @@ real_node="$(node -p process.execPath 2>/dev/null || true)"
 box=""
 trap 'rm -rf ${box:+"$box"}' EXIT
 tests_rc=0
+printf 'verify-bercail: see %s/tests.out for test output and any wait for a slot\n' "$evidence" >&2
 bash "$repo/tests/run.sh" --affected origin/master >"$evidence/tests.out" 2>&1 </dev/null || tests_rc=$?
 grep -F 'run the full suite on GitHub' "$evidence/tests.out" || true
 
