@@ -43,6 +43,9 @@ isolate() {
   # puts its own stand-in here.
   printf '#!/bin/sh\necho "systemd-run: no user manager in tests" >&2\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/systemd-run"
   chmod +x "$BATS_TEST_TMPDIR/bin/systemd-run"
+  # Nor the real 1Password: doctor's op read of the Exa key gets this one.
+  printf '#!/bin/sh\necho "op: no 1Password in tests" >&2\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/op"
+  chmod +x "$BATS_TEST_TMPDIR/bin/op"
   # Last, once the watchdog's pid is kept: a failure here must not wait it out.
   escaped_to_mise && escaped_to_git || return
   # Nor may git look above the run for a repo (tests/setup_suite.bash).

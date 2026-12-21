@@ -353,7 +353,8 @@ _bstack_pi_model_argv() {
 _bstack_pi_argv() {
   local brief="${2:-}" id
   _bstack_pi_model_argv "$1"
-  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/guard.ts"
+  # Register web_search before the guard checks the active tools for the Exa key.
+  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/web-search.ts" -e "$BSTACK_PI_DIR/extensions/guard.ts"
     -e "$BSTACK_PI_DIR/extensions/siblings.ts" -e "$BSTACK_PI_DIR/$BSTACK_PI_EMPHASIS" -e "$BSTACK_PI_DIR/extensions/actor.ts")
   BSTACK_PI_ARGV+=(--prompt-template "$BSTACK_PI_DIR/prompts"
     --append-system-prompt "$BSTACK_PI_DIR/instructions.md")
@@ -419,7 +420,7 @@ bstack_guard_worker() {
 _bstack_deploy_pi() {
   local work="$1" rel name fable gpt model
   # The guard puts op-shim/op first on PATH in a repo with a desk secret (lib/desk-secret.sh).
-  local -a copied=(extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts guard-ask.ts
+  local -a copied=(extensions/fallback.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts
     extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op)
   # The profile holds only what this installs, so a file a release dropped goes with it.
   prune_for_deploy "$BSTACK_PI_DIR" "${BSTACK_PI_RENDERED[@]}" "${copied[@]}" lead.json review.json roles.json models || return 1
@@ -779,7 +780,7 @@ doctor_bstack() {
       log "  --  Claude auth: no subscription login (claude auth login)"
     fi
   fi
-  for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts guard-ask.ts extensions/siblings.ts \
+  for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts extensions/siblings.ts \
     extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json roles.json; do
     if [[ ! -f "$BSTACK_PI_DIR/$rel" ]]; then
       log "  missing  bstack $BSTACK_PI_DIR/$rel (bercail update)"

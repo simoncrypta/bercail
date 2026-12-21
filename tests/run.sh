@@ -30,6 +30,8 @@ unset "${!GIT_@}"
 # A BASH_ENV (mise activate) runs in bats and every bash child, and can put the
 # real mise shims back on PATH ahead of a test's stand-ins (bercail-fss).
 unset BASH_ENV
+# The person's Exa key: no test carries or prints it.
+unset EXA_API_KEY
 export GIT_CEILING_DIRECTORIES="${TMPDIR:-/tmp}"
 bats=node_modules/.bin/bats vp=node_modules/.bin/vp
 for tool in "$bats" "$vp"; do

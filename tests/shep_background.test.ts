@@ -130,10 +130,11 @@ test("session_start without BERCAIL_BG_BRIEF names the variable and how to start
   expect(entries).toEqual([]);
 });
 
-test("the worker gets bash and shep_wait, and no edit, write or agent tool", () => {
+test("the worker allows web_search, bash and shep_wait, and no edit, write or agent tool", () => {
   const { handlers, tools } = start();
   expect(Object.keys(tools)).toEqual(["shep_wait"]);
-  for (const toolName of ["bash", "read", "shep_wait"]) expect(handlers.tool_call({ toolName })).toBeUndefined();
+  for (const toolName of ["bash", "read", "shep_wait", "web_search"])
+    expect(handlers.tool_call({ toolName })).toBeUndefined();
   for (const toolName of ["write", "edit", "spawn_agent"]) expect(handlers.tool_call({ toolName }).block).toBe(true);
 });
 

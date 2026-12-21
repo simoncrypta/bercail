@@ -28,7 +28,7 @@ bash "$repo/tests/run.sh" --once >"$evidence/tests.out" 2>&1 </dev/null || tests
 
 # --- launch: nothing below can reach the real HOME or a real Herdr core ---
 box="$(mktemp -d)"
-unset BASH_ENV HC_TERMINAL_ID HC_SESSION HC_SCOPE HC_TERMINAL_SOCKET
+unset BASH_ENV HC_TERMINAL_ID HC_SESSION HC_SCOPE HC_TERMINAL_SOCKET EXA_API_KEY
 export __MISE_BASH_ENV_LOADED=1
 export HOME="$box/home" XDG_CONFIG_HOME="$box/home/.config" XDG_DATA_HOME="$box/home/.local/share" XDG_CACHE_HOME="$box/home/.cache"
 export XDG_STATE_HOME="$box/state" XDG_RUNTIME_DIR="$box/run" INSTALL_SRC="$repo"
@@ -55,6 +55,9 @@ case "$1" in
 esac
 PI
 chmod +x "$box/bin/pi"
+# op: never the real 1Password, which doctor would ask for the Exa key.
+printf '#!/bin/sh\necho "op: no 1Password in verify-bercail" >&2\nexit 1\n' >"$box/bin/op"
+chmod +x "$box/bin/op"
 
 # hc: one live desk at a bare shell. Every call is logged.
 cat >"$box/bin/hc" <<'HC'

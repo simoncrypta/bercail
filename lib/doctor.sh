@@ -154,6 +154,27 @@ doctor_runtime() {
      else .loaded[] | "  loaded  " + (.desk // "Shep") + " generation=" + .generation + " guard=" + .guard_generation end)' <<<"$snapshot"
 }
 
+# Pass the key straight to grep: even xtrace sees only the reference.
+doctor_exa_key() {
+  local ref
+  ref="$(toml_value "$BERCAIL_USER_CONFIG" bstack exa_key_ref)"
+  [[ -n "$ref" ]] || return 0
+  if [[ "$ref" != op://* ]]; then
+    log "  warning  [bstack] exa_key_ref must be an op:// reference, not an API key"
+  elif ! command -v op >/dev/null 2>&1; then
+    log "  warning  no op for the Exa key (install the 1Password CLI)"
+  elif (
+    # Without the desk account the shim delegates to the person's op.
+    unset BERCAIL_OP_SERVICE_ACCOUNT
+    set -o pipefail
+    _git_backend_bounded 10 op read "$ref" </dev/null 2>/dev/null | grep '[^[:space:]]' >/dev/null
+  ); then
+    log "  ok  Exa key in 1Password"
+  else
+    log "  warning  no Exa key (unlock 1Password or check [bstack] exa_key_ref)"
+  fi
+}
+
 doctor_helper() {
   local src
   if [[ ! -f "$WORKTRUNK_CONFIG_DIR/herdr-layout.sh" ]]; then
@@ -496,6 +517,7 @@ cmd_doctor() {
   doctor_bstack || failures=1
   doctor_desk_pi
   doctor_runtime
+  doctor_exa_key
   doctor_desk_secrets || failures=1
   doctor_desk_restore || failures=1
   # shellcheck source=/dev/null

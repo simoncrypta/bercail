@@ -473,7 +473,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   [[ -f "$p/agents/bstack-headless.md" ]] || fail "headless lead brief"
   jq -e --arg p "$p" '.[0:3] == ["pi", "--model", "claude-bridge/claude-opus-5-5:high"]
     and (index(["-e", "npm:pi-claude-bridge@0.13.3"]) != null)
-    and (index(["-e", "\($p)/extensions/fallback.ts", "-e", "\($p)/extensions/guard.ts"]) != null)
+    and (index(["-e", "\($p)/extensions/fallback.ts", "-e", "\($p)/extensions/web-search.ts", "-e", "\($p)/extensions/guard.ts"]) != null)
     and (index(["-e", "\($p)/extensions/pi-emphasis/index.ts"]) != null)
     and (index(["--prompt-template", "\($p)/prompts"]) != null)
     and (index(["--append-system-prompt", "\($p)/instructions.md"]) != null)
@@ -1009,7 +1009,7 @@ gpt_only = true'
   [[ -f "$(PI_DIR)/lead.json" ]] || fail "off removed nothing"
 }
 
-@test "every bstack role and the empty-role lead runs on a scratch TMPDIR, loads bridge, fallback then guard, pi-emphasis, the beads actor, the prompts, instructions and skill, and unsets Anthropic env" {
+@test "every bstack role and the empty-role lead runs on a scratch TMPDIR, loads bridge, fallback, search then guard, pi-emphasis, the beads actor, the prompts, instructions and skill, and unsets Anthropic env" {
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
@@ -1036,7 +1036,7 @@ gpt_only = true'
       || fail "$1 runs Pi on a scratch TMPDIR it removes after: $scratch"
     args=$'\n'"$(<"$FAKE_PI_LAUNCH_LOG")"$'\n'
     has_run "$1" -e npm:pi-claude-bridge@0.13.3
-    has_run "$1" -e "$p/extensions/fallback.ts" -e "$p/extensions/guard.ts"
+    has_run "$1" -e "$p/extensions/fallback.ts" -e "$p/extensions/web-search.ts" -e "$p/extensions/guard.ts"
     has_run "$1" -e "$p/extensions/pi-emphasis/index.ts"
     has_run "$1" -e "$p/extensions/actor.ts"
     has_run "$1" --prompt-template "$p/prompts"

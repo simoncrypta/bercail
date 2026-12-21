@@ -145,6 +145,7 @@ export const bstackProfileFiles = [
   "prompts/statechart.md",
   "extensions/fallback.ts",
   "extensions/provider-error.ts",
+  "extensions/web-search.ts",
   "extensions/guard.ts",
   "guard-ask.ts",
   "extensions/siblings.ts",
@@ -1475,6 +1476,27 @@ const sections = Effect.gen(function* () {
       Effect.map((ran) => ({ ok: ran.exitCode === 0, out: captured(utf8(ran.stdout)), stdout: utf8(ran.stdout) })),
       Effect.orElseSucceed(() => ({ ok: false, out: "", stdout: "" })),
     );
+  const exaKey = Effect.gen(function* () {
+    const ref = setting("bstack", "exa_key_ref");
+    if (!ref) {
+      return;
+    }
+    if (!ref.startsWith("op://")) {
+      return yield* log("  warning  [bstack] exa_key_ref must be an op:// reference, not an API key");
+    }
+    const op = yield* found("op");
+    if (op === undefined) {
+      return yield* log("  warning  no op for the Exa key (install the 1Password CLI)");
+    }
+    const env = { ...(yield* (yield* Env).vars) };
+    delete env.BERCAIL_OP_SERVICE_ACCOUNT;
+    const read = yield* said(op, ["read", ref], { ...BOUNDED, env });
+    yield* log(
+      read.ok && read.stdout.trim()
+        ? "  ok  Exa key in 1Password"
+        : "  warning  no Exa key (unlock 1Password or check [bstack] exa_key_ref)",
+    );
+  });
   // A tool's first x.y.z no older than MIN, and how its line names it.
   const versionOf = Effect.fn(function* (cmd: string, min: string) {
     const version = firstVersion((yield* said(cmd, ["version"])).out);
@@ -2170,6 +2192,7 @@ const sections = Effect.gen(function* () {
   if (paths.herdrTemplates !== undefined) {
     yield* deskPi;
     yield* runtime;
+    yield* exaKey;
     yield* deskSecrets;
     yield* deskRestore;
     yield* todos;

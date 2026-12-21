@@ -1551,6 +1551,76 @@ test("a tool the guard cannot read asks on a desk and is refused where no one ca
       assertEqual(decideTool(tool, undefined, input).action, "allow", `${tool} as ${input.role || "desk"}`);
 });
 
+test.each([
+  ["", "ok"],
+  ["lead", "ok"],
+  ["builder", "ok"],
+  ["shep", "ok"],
+  ["shep-bg", "ok"],
+  ["judge", "denied"],
+  ["discuss", "denied"],
+  ["autopilot", "denied"],
+  ["unknown", "denied"],
+  ["lead", "no tool"],
+  ["lead", "unset"],
+  ["shep", "invalid"],
+  ["builder", "empty"],
+  ["shep", "failed"],
+] as const)(
+  "Pi role '%s' reads the Exa key only for search and never exports it to shell tools (%s)",
+  async (role, outcome) => {
+    const saved = process.env;
+    const dir = mkdtempSync(join(tmpdir(), "guard-exa-"));
+    try {
+      process.env = { HOME: dir, PATH: dir, BERCAIL_ROLE: role, EXA_API_KEY: "inherited" };
+      const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<void>> = {};
+      const ref = "op://Research Team/Search service/token";
+      const calls = join(dir, "op.calls");
+      writeFileSync(
+        join(dir, "op"),
+        `#!/bin/sh
+printf '%s\\n' "$@" >>"$HOME/op.calls"
+[ -z "$BERCAIL_OP_SERVICE_ACCOUNT" ] || exit 2
+echo private-error >&2
+echo '${outcome === "empty" ? " " : "private-key"}'
+exit ${outcome === "failed" ? 1 : 0}`,
+        { mode: 0o700 },
+      );
+      guard({
+        on: (name: string, handler: never) => (handlers[name] = handler),
+        registerCommand() {},
+        getActiveTools: () => (outcome === "no tool" ? [] : ["web_search"]),
+        exec: (_cmd: string, args: string[]) => {
+          if (args[0] !== "config") return { code: 0, stdout: "{}" };
+          expect(args).toEqual(["config", "get", "bstack", "exa_key_ref"]);
+          if (outcome === "unset") return { code: 1, stdout: "" };
+          return { code: 0, stdout: outcome === "invalid" ? "not-a-reference" : `${ref}\n` };
+        },
+      } as never);
+      const start = async (reason: string) => {
+        const ctx = { hasUI: false, cwd: dir };
+        await handlers.session_start({ reason }, ctx);
+        await handlers.resources_discover({ reason }, ctx);
+      };
+      await start("startup");
+      await start("reload");
+      if (outcome === "unset" || outcome === "invalid") {
+        expect(existsSync(calls)).toBe(false);
+        expect(process.env.EXA_API_KEY).toBe("inherited");
+        return;
+      }
+      if (outcome === "denied" || outcome === "no tool") expect(existsSync(calls)).toBe(false);
+      else expect(readFileSync(calls, "utf8")).toBe(`read\n${ref}\n`);
+      expect(process.env.EXA_API_KEY).toBe(outcome === "ok" ? "private-key" : undefined);
+      expect({ ...process.env }).not.toHaveProperty("EXA_API_KEY");
+      expect(spawnSync("/bin/sh", ["-c", 'test -z "${EXA_API_KEY+x}"']).status).toBe(0);
+    } finally {
+      process.env = saved;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("web_fetch and web_search run for a desk's lead, a builder and Shep, and are refused to autopilot, the judge and Discuss", () => {
   const fetch = { url: "https://docs.example.com/api?q=x" };
   const search = { query: "pi extension tool_call" };

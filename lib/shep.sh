@@ -479,7 +479,7 @@ shep_bg() {
   done < <(jq -r '. as $a | range(0; length) | select($a[.] == "-e") | $a[. + 1]
     | select(test("review\\.ts$") | not)' "$lead")
   cmd+=(-e "$(shep_share_dir)/pi/background.ts" --no-extensions --no-mcp --no-skills
-    --no-prompt-templates --no-context-files --no-approve --tools "read,grep,find,ls,bash,shep_wait"
+    --no-prompt-templates --no-context-files --no-approve --tools "read,grep,find,ls,bash,shep_wait,web_search"
     --system-prompt "$brief")
   out="$("$hc" run --bg --json --name "$name" --cwd "$cwd" --outlive-parent --no-notify --rm \
     --label bercail.role=agent --label bercail.shep=bg --label "bercail.issue=$issue" \

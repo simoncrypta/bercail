@@ -24,6 +24,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** The part of a repo's effective policy (lib/policy.sh) the guard enforces. */
@@ -363,11 +364,11 @@ const knownTools = new Set([
   "shep_question_withdraw",
 ]);
 const knowsTool = (tool: string) => tool === "bash" || tool === "edit" || tool === "write" || knownTools.has(tool);
-// Omarchy's web tools: a fetch no more than the curl bash already runs, but a page is
+// A web fetch does no more than the curl bash already runs, but a page is
 // untrusted text. The lead, the builder and Shep, foreground or background, read it;
 // Discuss, the judge, and autopilot, which pushes unattended, do not.
 const webTools = new Set(["web_fetch", "web_search"]);
-const webRoles = new Set(["", "lead", "builder", "shep", "shep-bg"]);
+export const webRoles: ReadonlySet<string> = new Set(["", "lead", "builder", "shep", "shep-bg"]);
 const webRefused = (tool: string) =>
   `The ${tool} tool is for a desk's lead, a builder and Shep: a fetched page is untrusted text, and this role's word carries weight. Work from the repo, or leave the page for a desk to read.`;
 // A 1Password service-account token, a desk secret's kind: ops_ and a Base64 JSON object
@@ -7413,6 +7414,30 @@ async function whyNotLoads(file: string): Promise<string | undefined> {
   }
 }
 
+// Search providers read process.env.EXA_API_KEY directly. Keep the key out of the OS
+// environment and enumeration: neither shell tools nor environment dumps get it.
+async function searchKey(pi: ExtensionAPI, shim: string) {
+  const setting = await pi.exec(process.env.BERCAIL_BIN || "bercail", ["config", "get", "bstack", "exa_key_ref"], {
+    timeout: 10000,
+  });
+  const ref = setting.stdout.trimEnd();
+  if (setting.code !== 0 || !ref.startsWith("op://")) return;
+  delete process.env.EXA_API_KEY;
+  const role = process.env.BERCAIL_ROLE ?? "";
+  if (!webRoles.has(role) || !pi.getActiveTools().includes("web_search")) return;
+  // Read the user's vault, not the repo's. Leave the desk's own shim in place.
+  const env = { ...process.env };
+  useDeskSecret(undefined, role, env, shim);
+  const read = await promisify(execFile)("op", ["read", ref], { env, timeout: 10000 }).catch(() => undefined);
+  const key = read?.stdout.trim();
+  if (!key) return; // doctor reports an unavailable key; Exa still has free search.
+  process.env = new Proxy(process.env, {
+    get: (target, name) => (name === "EXA_API_KEY" ? key : Reflect.get(target, name)),
+    // Node rejects the partial property descriptor a proxy would otherwise pass on assignment.
+    set: (target, name, value) => Reflect.set(target, name, value),
+  });
+}
+
 export default function (pi: ExtensionAPI) {
   // Pi holds the guard it loaded at start; bercail update replaces the file, not that
   // code. A guard whose file changed refuses every call and reloads Pi once it is idle.
@@ -7490,8 +7515,15 @@ export default function (pi: ExtensionAPI) {
   // A PR head's .pi/ extensions never load, whatever trust.json says of the parent.
   pi.on("project_trust", async (event) => ({ trusted: isReviewWorktree(event.cwd) ? "no" : "undecided" }));
 
+  // Discovery follows all providers' session_start handlers, even on a session switch.
+  let startup = false;
+  pi.on("resources_discover", async () => {
+    if (startup) await searchKey(pi, shim);
+  });
+
   // Before the first command: Pi's bash tool runs with this process's environment.
   pi.on("session_start", async (event, ctx) => {
+    startup = event.reason === "startup";
     const globals = globalThis as Record<symbol, unknown>;
     if (event.reason === "reload" && reloadedKey in globals) {
       const triggerTurn = globals[reloadedKey] === true;

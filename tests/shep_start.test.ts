@@ -45,6 +45,7 @@ it("Shep defaults to Opus in its own folder and sessions, with Shep rules and in
     "--model claude-bridge/claude-opus-5-5:high",
     "-e npm:pi-claude-bridge@0.12.0",
     "-e /x/fallback.ts",
+    "-e /x/web-search.ts",
     `-e ${share}/pi/inbox.ts`,
     `-e ${share}/pi/follower.ts`,
     `-e ${share}/pi/compaction.ts`,

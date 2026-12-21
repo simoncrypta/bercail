@@ -94,6 +94,8 @@ it("shep bg runs bash and shep_wait on the lead's guard as shep-bg, with no lead
     "-e",
     "/x/fallback.ts",
     "-e",
+    "/x/web-search.ts",
+    "-e",
     guard,
     "-e",
     `${share}/pi/background.ts`,
@@ -104,7 +106,7 @@ it("shep bg runs bash and shep_wait on the lead's guard as shep-bg, with no lead
     "--no-context-files",
     "--no-approve",
     "--tools",
-    "read,grep,find,ls,bash,shep_wait",
+    "read,grep,find,ls,bash,shep_wait,web_search",
     "--system-prompt",
     `${share}/BACKGROUND.md`,
   ]);

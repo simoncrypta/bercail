@@ -140,7 +140,7 @@ exit "$FAKE_STATUS_EXIT"`,
   function deployedProfile() {
     setup(`source "$ROOT/lib/common.sh"
       source "$ROOT/lib/bstack.sh"
-      for rel in "\${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/provider-error.ts extensions/guard.ts \
+      for rel in "\${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts \
         guard-ask.ts extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json roles.json; do
         mkdir -p "$(dirname "$BSTACK_PI_DIR/$rel")"
         : >"$BSTACK_PI_DIR/$rel"

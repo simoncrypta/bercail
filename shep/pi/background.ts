@@ -160,7 +160,7 @@ export default function (pi: ExtensionAPI) {
   });
   // Defensive admission: a wrapper/config mistake cannot add edit or agent tools.
   pi.on("tool_call", (event) => {
-    if (!["read", "grep", "find", "ls", "bash", "shep_wait"].includes(event.toolName))
+    if (!["read", "grep", "find", "ls", "bash", "shep_wait", "web_search"].includes(event.toolName))
       return {
         block: true,
         reason:

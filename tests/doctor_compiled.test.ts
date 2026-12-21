@@ -409,7 +409,7 @@ it("a statechart with tla-ts but no Lean, and a stale helper, print as bash prin
   missing  bridge ${bridgePin()} (bercail bstack setup)
   --  Claude auth: no subscription login (claude auth login)
   missing  bstack ${profile}/instructions.md`);
-  expect(output.split("\n").filter((line) => line.includes(`  missing  bstack ${profile}/`))).toHaveLength(27);
+  expect(output.split("\n").filter((line) => line.includes(`  missing  bstack ${profile}/`))).toHaveLength(28);
   expect(output).toContain(`/pi/roles.json (bercail update)
   ok  guard: no warnings or refusals in the last 7 days
   --  bstack claude: not logged in (claude auth login)

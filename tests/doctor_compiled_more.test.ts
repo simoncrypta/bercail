@@ -152,6 +152,76 @@ exit "$FAKE_OP_EXIT"`,
   check(missing);
 });
 
+it("both doctors check a configured Exa key without Omarchy and warn without printing the key", (ctx) => {
+  const { config, env, bin, tool, script, setup, sameAsBash } = doctorHost(ctx);
+  const key = `exa-canary-${setup('echo "$RANDOM$RANDOM"')}`;
+  for (const name of ["herdr-app", "hc", "git", "bd", "fzf", "pi"]) tool(name);
+  const ref = "op://Research Team/Search service/token";
+  const argv = join(bin, "op.argv");
+  // A desk's op shim denies access to the personal field if the account is still set.
+  Object.assign(env, {
+    BERCAIL_OP_SERVICE_ACCOUNT: "/desk.cred",
+    FAKE_OP_KEY: key,
+    FAKE_OP_OUT: key,
+    FAKE_OP_EXIT: "0",
+  });
+  script(
+    "op",
+    `[ -z "$BERCAIL_OP_SERVICE_ACCOUNT" ] || exit 9
+printf '%s\\n' "$@" >>"$0.argv"
+printf '%s\\n' "$FAKE_OP_OUT"
+echo "[ERROR] could not read $FAKE_OP_KEY" >&2
+exit "$FAKE_OP_EXIT"`,
+  );
+  const unreadable = "warning  no Exa key (unlock 1Password or check [bstack] exa_key_ref)";
+  const statuses: Array<number> = [];
+  function check(line: string | undefined) {
+    rmSync(argv, { force: true });
+    const { output, bashOutput, status } = sameAsBash();
+    statuses.push(status);
+    if (line === undefined) expect(output).not.toContain("Exa key");
+    else expect(output.split("\n")).toContain(`  ${line}`);
+    expect(bashOutput + output).not.toContain(key);
+  }
+  const configure = (value: string) => writeFileSync(config, `[bstack]\nexa_key_ref = "${value}"\n`);
+  writeFileSync(config, "[bstack]\n");
+  check(undefined);
+  expect(existsSync(argv)).toBe(false);
+  configure(key);
+  check("warning  [bstack] exa_key_ref must be an op:// reference, not an API key");
+  expect(existsSync(argv)).toBe(false);
+  configure(ref);
+  check("ok  Exa key in 1Password");
+  // Bash's doctor and the compiled one each ask op once, with no key in argv.
+  expect(read(argv)).toBe(`read\n${ref}\n`.repeat(2));
+  env.FAKE_OP_EXIT = "1";
+  check(unreadable);
+  env.FAKE_OP_EXIT = "0";
+  env.FAKE_OP_OUT = " \t ";
+  check(unreadable);
+  rmSync(join(bin, "op"));
+  check("warning  no op for the Exa key (install the 1Password CLI)");
+  expect(new Set(statuses).size).toBe(1);
+});
+
+it("bash's Exa key check under xtrace traces neither the key op prints nor op's noisy stderr", (ctx) => {
+  const { config, env, bin, script, setup } = doctorHost(ctx);
+  writeFileSync(config, '[bstack]\nexa_key_ref = "op://Work/Search/token"\n');
+  const key = `exa-canary-${setup('echo "$RANDOM$RANDOM"')}`;
+  env.FAKE_OP_KEY = key;
+  script("op", 'printf "%s\\n" "$FAKE_OP_KEY"\necho "[ERROR] $FAKE_OP_KEY" >&2\nexit "${FAKE_OP_EXIT:-0}"');
+  for (const exit of ["0", "1"]) {
+    env.FAKE_OP_EXIT = exit;
+    const traced = setup(
+      `PATH="$1:$PATH"; source "$ROOT/lib/common.sh"; for n in "\${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done
+      { set -x; doctor_exa_key; set +x; } 2>&1`,
+      bin,
+    );
+    expect(traced).toContain(exit === "0" ? "  ok  Exa key in 1Password" : "  warning  no Exa key");
+    expect(traced).not.toContain(key);
+  }
+});
+
 function todoHost(ctx: TestContext) {
   const host = doctorHost(ctx);
   const { config, tool, setup } = host;

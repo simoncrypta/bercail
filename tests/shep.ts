@@ -41,6 +41,8 @@ export function shep(ctx: TestContext) {
       "-e",
       "/x/fallback.ts",
       "-e",
+      "/x/web-search.ts",
+      "-e",
       guard,
       "--append-system-prompt",
       "/x/instructions.md",

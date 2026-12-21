@@ -13,7 +13,8 @@ import { join } from "node:path";
 import { afterAll, afterEach } from "vite-plus/test";
 
 for (const key of Object.keys(process.env)) {
-  if (/^(HC|HERDR|BERCAIL|BEADS|BD|HANDOFF|GIT)_/.test(key) || key === "BASH_ENV") delete process.env[key];
+  if (/^(HC|HERDR|BERCAIL|BEADS|BD|HANDOFF|GIT)_/.test(key) || key === "BASH_ENV" || key === "EXA_API_KEY")
+    delete process.env[key];
 }
 const home = mkdtempSync(join(tmpdir(), "bercail-vitest-"));
 mkdirSync(join(home, "run"), { mode: 0o700 });
@@ -29,6 +30,8 @@ for (const [tool, env] of [
       `echo "tests/setup.ts: ${tool} $*: a test must not reach the real ${tool}; set ${env} to a stand-in" >&2\nexit 127\n`,
     { mode: 0o755 },
   );
+// Nor the real 1Password: doctor's op read of the Exa key gets this one.
+writeFileSync(join(home, "bin", "op"), '#!/bin/sh\necho "op: no 1Password in tests" >&2\nexit 1\n', { mode: 0o755 });
 Object.assign(process.env, {
   TZ: "UTC",
   GIT_CEILING_DIRECTORIES: tmpdir(),
