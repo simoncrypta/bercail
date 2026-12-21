@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it, vi } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
@@ -5,14 +6,17 @@ import { shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
-async function handoff(body: string) {
-  const { dir, env, source } = shellChild();
+async function handoff(body: string, { node = false } = {}) {
+  const { dir, bin, env, source } = shellChild();
+  // The Pi profile runs provider-error.ts with the runner's Node, not a mise shim.
+  if (node) writeFileSync(join(bin, "node"), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`);
   env.BATS_TEST_TMPDIR = dir;
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   const { direct } = await source(String.raw`{
     set -ET -o pipefail
     status=0
     source "$BATS_TEST_DIRNAME/test_helper.bash"
+    source "$BATS_TEST_DIRNAME/handoff_spawn.bash"
     # --info detects bd on PATH. Shadow installed tools without making absent ones appear.
     (
       for tool in gt gh origin entire sqlite3 bd pi mise curl; do
@@ -291,4 +295,122 @@ it("handoff_result_ok takes an optional, well-formed verification array", async 
   done
   jq -nc '{status:"ready", summary:"done"}' >"$f"
   if handoff_result_ok "$f"; then fail "session_id stays required"; fi`);
+});
+
+it("the runner keeps a good verification list and drops only a malformed one", async () => {
+  await handoff(
+    String.raw`
+  local wt="$BATS_TEST_TMPDIR/verify-keep" got
+  _run_with_agent_result "$wt" '{"status":"ready","summary":"proved","verification":[{"kind":"test","command":"bash t.sh","exit_code":0,"evidence":"t.log"}]}' \
+    || fail "run with verification"
+  got="$wt/.bercail/handoff-result.json"
+  jq -e '.status == "ready" and .summary == "proved" and (.session_id | length > 0)
+    and .verification == [{kind:"test",command:"bash t.sh",exit_code:0,evidence:"t.log"}]' "$got" >/dev/null \
+    || fail "verification must survive the run: $(cat "$got")"
+
+  wt="$BATS_TEST_TMPDIR/verify-drop"
+  _run_with_agent_result "$wt" '{"status":"ready","summary":"proved","verification":"all good"}' \
+    || fail "a malformed verification list must not fail the run"
+  got="$wt/.bercail/handoff-result.json"
+  jq -e '.status == "ready" and (.summary | startswith("proved")) and (.summary | contains("malformed verification"))
+    and (has("verification") | not)' "$got" >/dev/null \
+    || fail "a malformed list is dropped and the result stands: $(cat "$got")"`,
+    { node: true },
+  );
+});
+
+it("each headless prompt points at the issue; Pi has no --add-dir", async () => {
+  await handoff(
+    String.raw`
+  local wt="$BATS_TEST_TMPDIR/prompt-id" stage out
+  _start_fixture "$wt"
+  for stage in bstack autopilot; do
+    out="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage "$stage" --issue "$ISSUE" --worktree "$wt" --dry-run)"
+    printf '%s' "$out" | jq -e --arg id "$ISSUE" '(.command[-1] | startswith("Your job is beads issue \($id).")) and .command[-2] == "--" and .bd_present == true' >/dev/null \
+      || fail "$stage prompt must point at the issue: $out"
+    printf '%s' "$out" | jq -e 'any(.command[]; . == "--add-dir")|not' >/dev/null \
+      || fail "$stage argv must not pass --add-dir: $out"
+  done
+  export BD_BEADS_DIR="$BATS_TEST_TMPDIR/main-checkout/.beads"
+  out="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" --dry-run)"
+  printf '%s' "$out" | jq -e 'any(.command[]; . == "--add-dir")|not' >/dev/null \
+    || fail "an outside .beads still gets no --add-dir: $out"
+  unset BD_BEADS_DIR`,
+    { node: true },
+  );
+});
+
+it("missing pi writes a blocked result and does not fall through", async () => {
+  await handoff(
+    String.raw`
+  local wt="$BATS_TEST_TMPDIR/missing-pi" rc=0 err
+  _start_fixture "$wt"
+  export HANDOFF_PI_BIN="$BATS_TEST_TMPDIR/no-such-pi"
+  err="$(cd "$wt" && \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" 2>"$BATS_TEST_TMPDIR/missing.err")" || rc=$?
+  [[ "$rc" -ne 0 ]] || fail "missing pi should exit nonzero, got 0 ($err)"
+  grep -q 'not on PATH' "$BATS_TEST_TMPDIR/missing.err" || fail "stderr should say not on PATH: $(cat "$BATS_TEST_TMPDIR/missing.err")"
+  jq -e '.status=="blocked" and (.summary|test("pi")) and (.session_id | test("^[0-9a-fA-F-]{36}$"))' \
+    "$wt/.bercail/handoff-result.json" >/dev/null \
+    || fail "blocked result: $(cat "$wt/.bercail/handoff-result.json")"
+  printf '%s' "$err" | jq -e '.status=="blocked" and (has("command")|not)' >/dev/null \
+    || fail "stdout should be the blocked result, not a start command: $err"`,
+    { node: true },
+  );
+});
+
+it("dry-run prints argv for bstack and autopilot; missing pi blocks", async () => {
+  await handoff(
+    String.raw`
+  local wt="$BATS_TEST_TMPDIR/all-dry" out stage rc=0 err
+  _start_fixture "$wt"
+  export HANDOFF_PI_BIN="$BATS_TEST_TMPDIR/gone-pi"
+  export HANDOFF_BD_BIN="$BATS_TEST_TMPDIR/gone-bd"
+  for stage in bstack autopilot; do
+    out="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" \
+      --stage "$stage" --issue "$ISSUE" --worktree "$wt" --dry-run)"
+    printf '%s' "$out" | jq -e --arg want "$HANDOFF_PI_BIN" --arg stage "$stage" \
+      '.dry_run == true and .present == false and .bd_present == false
+       and .stage == $stage and .mode == "headless" and .binary == "pi"
+       and .model == "claude-bridge/lead-model:high"
+       and any(.command[]; . == $want) and (.command | length) > 2' >/dev/null \
+      || fail "$stage dry-run should print its argv even when pi is missing: $out"
+  done
+  [[ ! -f "$wt/.bercail/handoff-result.json" ]] || fail "dry-run must not write a result"
+  _bd_stub
+  _pi_ready
+  export HANDOFF_PI_BIN="$BATS_TEST_TMPDIR/gone-pi"
+  err="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" \
+    --stage bstack --issue "$ISSUE" --worktree "$wt" 2>/dev/null)" || rc=$?
+  [[ "$rc" -ne 0 ]] || fail "missing pi should exit nonzero"
+  jq -e '.status=="blocked" and (.summary|test("pi is not on PATH"))' "$wt/.bercail/handoff-result.json" >/dev/null \
+    || fail "missing pi should block: $(cat "$wt/.bercail/handoff-result.json")"`,
+    { node: true },
+  );
+});
+
+it("missing bd or an unknown issue writes a blocked result and starts nothing", async () => {
+  await handoff(
+    String.raw`
+  local wt="$BATS_TEST_TMPDIR/bd-block" rc=0 out stub="$BATS_TEST_TMPDIR/bin/pi-ran"
+  _start_fixture "$wt"
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/sh\necho ran >"%s/pi-ran"\n' "$BATS_TEST_TMPDIR" >"$stub"
+  chmod +x "$stub"
+  export HANDOFF_PI_BIN="$stub"
+  export HANDOFF_BD_BIN="$BATS_TEST_TMPDIR/no-such-bd"
+  out="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" 2>/dev/null)" || rc=$?
+  [[ "$rc" -ne 0 ]] || fail "missing bd should exit nonzero"
+  jq -e '.status=="blocked" and (.summary|test("bd \\(beads\\) is not on PATH"))' "$wt/.bercail/handoff-result.json" >/dev/null \
+    || fail "missing bd should block: $(cat "$wt/.bercail/handoff-result.json")"
+  _bd_stub
+  rc=0
+  out="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue bercail-nope --worktree "$wt" 2>/dev/null)" || rc=$?
+  [[ "$rc" -ne 0 ]] || fail "unknown issue should exit nonzero"
+  jq -e '.status=="blocked" and (.summary|test("bercail-nope not found"))' "$wt/.bercail/handoff-result.json" >/dev/null \
+    || fail "unknown issue should block: $(cat "$wt/.bercail/handoff-result.json")"
+  [[ ! -f "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "pi must not start without a real issue"
+  [[ ! -s "$BD_COMMENTS" ]] || fail "blocked handoff must not comment: $(cat "$BD_COMMENTS")"`,
+    { node: true },
+  );
 });
