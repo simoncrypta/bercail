@@ -80,13 +80,14 @@ async function fixture(ctx: TestContext) {
     }
 
     # Folders as bercail makes them: each with its lease beside it.
-    made() {
+    made() (
       local dir
+      umask 0077
       for dir in "$@"; do
         mkdir -p "$dir"
         : >"\${dir%/*}/.\${dir##*/}"
       done
-    }
+    )
 
     # Waits until PID has ended, a zombie included; fails after 10s.
     until_gone() {
@@ -394,9 +395,18 @@ it("a run that swaps the root for a link does not make its end remove what the l
   );
 });
 
+it("scratch dir can add a run to a private root under umask 0002", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`umask 0002
+    made "$ROOT_DIR/$$"`);
+  await check('[[ "$(umask)" == 0002 ]] || fail "the fixture changed the test shell umask"');
+  await check('scratch dir "$PPID" >/dev/null && [[ -d "$ROOT_DIR/$PPID" ]] || fail "it refused the private root"');
+  await check('[[ "$(stat -c %a "$ROOT_DIR")" == 700 ]] || fail "the scratch root is not private"');
+});
+
 it("scratch dir reuses a folder already there, and keeps what is in it", async (ctx) => {
   const { check, direct } = await fixture(ctx);
-  await direct(String.raw`mkdir -p "$ROOT_DIR/$$"
+  await direct(String.raw`mkdir -m 0700 "$ROOT_DIR" "$ROOT_DIR/$$"
     : >"$ROOT_DIR/$$/work"`);
   await check('[[ "$(scratch dir "$$")" == "$ROOT_DIR/$$" ]] || fail "it prints the folder"');
   await check('[[ -e "$ROOT_DIR/$$/work" ]] || fail "it emptied a folder that may be in use"');
