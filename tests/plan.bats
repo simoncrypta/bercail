@@ -316,6 +316,13 @@ EOF
   [[ "$(plan --affected base)" == tests/suite.bats ]] || fail "a committed doc: $(plan --affected base)"
 }
 
+@test "with no merge base, the local plan names the missing base and runs only suite checks" {
+  run --separate-stderr plan --affected origin/master --local
+  [[ "$status" == 0 && "$output" == tests/suite.bats ]] || fail "status $status: $output"
+  [[ "$stderr" == *'no merge base with origin/master'*'only tests/suite.bats'* ]] || fail "$stderr"
+  [[ "$stderr" != *'running everything'* && "$stderr" == *'full suite on GitHub'* ]] || fail "$stderr"
+}
+
 @test "with no merge base, the plan is everything and says why" {
   run --separate-stderr plan --affected no-such-ref
   [[ "$status" -eq 0 && "$output" == "$(plan)" ]] || fail "status $status: $output"

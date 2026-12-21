@@ -184,7 +184,26 @@ git_tree() {
   printf '.bercail/\nnode_modules/\n' >"$tree/.gitignore"
 }
 
-# verify-bercail runs --once, so a desk's full run is not repeated on the same tree.
+@test "a desk's affected run keeps changed tests local when CI needs the full suite" {
+  ran_file suite
+  ran_file other
+  git_tree
+  git -C "$tree" add -A
+  git -C "$tree" -c user.name=test -c user.email=test@example.org commit -qm base
+  git -C "$tree" update-ref refs/remotes/origin/master HEAD
+  ran_file changed
+  touch "$tree/tests/new.test.ts" "$tree/package.json"
+  printf '#!/bin/sh\necho vp "$@" >>"$MEET/ran"\n' >"$tree/node_modules/.bin/vp"
+  local args
+  for args in '--affected origin/master' '--once' ''; do
+    : >"$MEET/ran"
+    # shellcheck disable=SC2086 # the runner's separate arguments
+    run env HC_TERMINAL_ID=t1 PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" $args
+    [[ "$status" -eq 0 && "$output" == *'full suite on GitHub'* ]] || fail "status $status: $output"
+    [[ "$(sort "$MEET/ran")" == $'changed\nsuite\nvp test '*" tests/new.test.ts "* ]] || fail "ran: $(cat "$MEET/ran")"
+  done
+}
+
 @test "run.sh --once skips a tree whose full run passed, and runs once a file changes" {
   ran_file a
   git_tree

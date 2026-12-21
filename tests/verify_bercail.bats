@@ -1,0 +1,107 @@
+#!/usr/bin/env bats
+# verify-bercail's run.sh and github.sh: a desk runs only what its change needs
+# here, and gets the whole suite from GitHub for its staged tree.
+
+load test_helper
+
+setup() {
+  isolate
+  need git jq
+  tree="$BATS_TEST_TMPDIR/tree"
+  skill="$tree/.agents/skills/verify-bercail"
+  mkdir -p "$skill" "$tree/lib" "$tree/tests"
+  cp "$ROOT/.agents/skills/verify-bercail/run.sh" "$ROOT/.agents/skills/verify-bercail/github.sh" "$skill/"
+  cp "$ROOT/lib/slots.sh" "$ROOT/lib/toml.sh" "$tree/lib/"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+}
+
+@test "/validate's verify drive runs only affected tests locally and reports their failure" {
+  # shellcheck disable=SC2016 # expands in the stand-in
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$LOG"' 'exit 1' >"$tree/tests/run.sh"
+  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/mise"
+  # A bercail whose every command fails at once, but leaves the routine run
+  # the drive waits ten seconds for.
+  mkdir -p "$tree/bin"
+  # shellcheck disable=SC2016 # expands in the stand-in
+  printf '%s\n' '#!/bin/sh' 'd="$XDG_STATE_HOME/bercail/routines/verify-tick"' 'mkdir -p "$d" && echo "{}" >"$d/runs.jsonl"' 'exit 1' \
+    >"$tree/bin/bercail"
+  chmod +x "$BATS_TEST_TMPDIR/bin/mise" "$tree/bin/bercail"
+  run env LOG="$BATS_TEST_TMPDIR/suite.log" bash "$skill/run.sh" "$BATS_TEST_TMPDIR/evidence"
+  [[ "$(cat "$BATS_TEST_TMPDIR/suite.log")" == "--affected origin/master" ]] || fail "the suite ran as: $(cat "$BATS_TEST_TMPDIR/suite.log")"
+  [[ "$status" == 1 ]] || fail "$output"
+  grep -qx $'tests\t1\tbash tests/run.sh --affected origin/master' "$BATS_TEST_TMPDIR/evidence/summary.tsv" ||
+    fail "summary: $(cat "$BATS_TEST_TMPDIR/evidence/summary.tsv")"
+  grep -qx $'FAIL\ttests pass' "$BATS_TEST_TMPDIR/evidence/checks.tsv" || fail "$output"
+}
+
+# A repo on a branch with one commit.
+repo_on_branch() {
+  git init -q -b feature "$tree"
+  git -C "$tree" config user.name t
+  git -C "$tree" config user.email t@example.com
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm base
+}
+
+@test "github.sh makes a commit of the staged tree on HEAD and prints the push to a verify ref" {
+  repo_on_branch
+  printf 'new\n' >"$tree/staged"
+  git -C "$tree" add staged
+  local push sha head
+  head="$(git -C "$tree" rev-parse HEAD)"
+  run bash "$skill/github.sh"
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  push="$(sed -n 's/^next: //p' <<<"$output")"
+  [[ "$push" =~ origin\ ([0-9a-f]{40}):refs/heads/bercail-verify/feature/([0-9a-f]{40})$ && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]] ||
+    fail "push: $output"
+  sha="${BASH_REMATCH[1]}"
+  [[ "$(git -C "$tree" rev-parse "$sha^{tree}")" == "$(git -C "$tree" write-tree)" ]] || fail "not the staged tree"
+  [[ "$(git -C "$tree" rev-parse "$sha^")" == "$head" ]] || fail "not on HEAD"
+  [[ "$(git -C "$tree" rev-parse HEAD)" == "$head" ]] || fail "it moved the branch"
+  [[ "$output" == *"wait bercail-verify/feature/$sha"* ]] || fail "no wait line: $output"
+}
+
+@test "github.sh refuses a tree with unstaged or untracked changes, which the run would not test" {
+  repo_on_branch
+  printf 'loose\n' >"$tree/loose"
+  run bash "$skill/github.sh"
+  [[ "$status" -eq 2 && "$output" == *"stage these first"*loose* ]] || fail "status $status: $output"
+  [[ "$output" != *next:* ]] || fail "it printed a push: $output"
+}
+
+# A gh that answers the run list from $RUNS and run N from $RUNS's run N.
+gh_runs() {
+  # shellcheck disable=SC2016 # expands in the stand-in
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$BATS_TEST_TMPDIR/gh.log"' \
+    'case "$2" in' \
+    '  *"/runs?"*) jq "{workflow_runs: .}" "$RUNS" | jq -r "$4" ;;' \
+    '  */runs/*) jq --argjson id "${2##*/}" ".[] | select(.id == \$id)" "$RUNS" | jq -r "$4" ;;' \
+    'esac' >"$BATS_TEST_TMPDIR/bin/gh"
+  chmod +x "$BATS_TEST_TMPDIR/bin/gh"
+}
+
+@test "github.sh wait reports ci.yml's run of the verify ref and prints its delete" {
+  repo_on_branch
+  gh_runs
+  local sha other=89abcdef0123456789abcdef0123456789abcdef
+  sha="$(git -C "$tree" rev-parse HEAD)"
+  local ref="bercail-verify/feature/$sha"
+  # Decoys: another workflow, another commit, a land ref; then the run, failed.
+  jq -n --arg ref "$ref" --arg sha "$sha" --arg other "$other" '[
+      {id: 11, head_branch: $ref, head_sha: $sha, event: "push", path: ".github/workflows/deps.yml", status: "completed", conclusion: "success", html_url: "u1"},
+      {id: 12, head_branch: $ref, head_sha: $other, event: "push", path: ".github/workflows/ci.yml", status: "completed", conclusion: "success", html_url: "u2"},
+      {id: 13, head_branch: "bercail-land/feature/\($sha)", head_sha: $sha, event: "push", path: ".github/workflows/ci.yml", status: "completed", conclusion: "success", html_url: "u3"},
+      {id: 4, head_branch: $ref, head_sha: $sha, event: "push", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", html_url: "u4"}
+    ]' >"$BATS_TEST_TMPDIR/runs.json"
+  run env RUNS="$BATS_TEST_TMPDIR/runs.json" bash "$skill/github.sh" wait "$ref"
+  [[ "$status" -eq 1 ]] || fail "a failed run passed: $status: $output"
+  [[ "$output" == *"ci.yml on $ref: failure, u4"* ]] || fail "$output"
+  [[ "$output" == *"push origin --delete refs/heads/$ref"* ]] || fail "no delete: $output"
+  jq '(.[] | select(.id == 4) | .conclusion) = "success"' "$BATS_TEST_TMPDIR/runs.json" >"$BATS_TEST_TMPDIR/green.json"
+  run env RUNS="$BATS_TEST_TMPDIR/green.json" bash "$skill/github.sh" wait "$ref"
+  [[ "$status" -eq 0 && "$output" == *"ci.yml on $ref: success, u4"* ]] || fail "status $status: $output"
+  touch "$tree/later"
+  git -C "$tree" add later
+  run env RUNS="$BATS_TEST_TMPDIR/green.json" bash "$skill/github.sh" wait "$ref"
+  [[ "$status" -ne 0 && "$output" == *"staged tree changed"* ]] || fail "stale result: $output"
+}

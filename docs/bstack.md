@@ -43,7 +43,7 @@ Choose **Run once** or **Stop**. There is no timeout default. The harness checks
 
 A desk ends every build with `/validate` ([Review it](bstack/05-review.md#validate)). It re-reads the job, runs the tests that cover the diff and the repo's `verify-<repo>` skill, runs `unslop` on the diff, and stages everything with `git add`. It writes what it ran, with exit codes and evidence, to `.bercail/validate.json`, and the change's description to `.bercail/description.md`, which `bercail describe check` holds against the staged tree. Then the judge reads the diff, the description and the issue: does the diff do what the issue asks, is every claim backed, and what could be removed. The lead fixes what holds up and reports.
 
-`/validate` never commits, pushes or opens a PR. Shep reads the result in the issue's brief (the staged change's size, its [stakes](config.md#review-by-stakes-and-size), and whether its description checks out), and lands the change only with a description that does.
+`/validate` never commits to or publishes the work branch or opens a PR. An authorized [verify ref](development.md#ci) lets a bercail desk run the full suite on GitHub. Shep reads the result in the issue's brief (the staged change's size, its [stakes](config.md#review-by-stakes-and-size), and whether its description checks out), and lands the change only with a description that does.
 
 ## Where rework comes from: `bercail shep outcomes`
 

@@ -75,6 +75,13 @@ adapt() {
   [[ "$(cat "$GITHUB_OUTPUT")" == $'args=--affected origin/master --smoke\nrun=1\nbats=1' ]] || fail "$(cat "$GITHUB_OUTPUT")"
 }
 
+@test "a desk's verify ref runs the whole suite in the shards, whatever its change" {
+  adapt push refs/heads/bercail-verify/login/0123456789ab --check
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ "$(cat "$GITHUB_OUTPUT")" == $'full=1\n'"$windows" ]] || fail "$(cat "$GITHUB_OUTPUT")"
+  [[ "$(cat "$BATS_TEST_TMPDIR/plan.log")" == "" ]] || fail "planned with: $(cat "$BATS_TEST_TMPDIR/plan.log")"
+}
+
 # GitHub's recent runs, as actions/runs lists them: decoys that must not count
 # (a red land run, another commit's, a manual one, another workflow's, a work
 # branch's, one with no branch), then, for BRANCH, this commit's green ci.yml

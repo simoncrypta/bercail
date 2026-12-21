@@ -12,14 +12,14 @@ verify skill, writes the change's description, and has the judge check both.
 The finish line for any build playbook:
 
 1. Re-read the job and check each part is done.
-2. Run the tests that cover the diff.
+2. Run the tests that cover the diff, without repeating the verify skill's tests.
 3. Follow the repo's `.agents/skills/verify-<repo>` skill, when it has one.
 4. Run `/unslop` on the diff.
 5. Stage everything. Desks stage for your review; you or Shep commit it the way
    the repo's [git policy](../config.md#git-policy-per-repo) says, so it does
    not commit even when the policy would let it.
-6. Write the change's description with the `describe` skill and check it (see
-   below).
+6. Finish checks that need the staged tree. Write the change's description
+   with the `describe` skill and check it (see below).
 7. In an interactive desk, the lead starts a fresh [judge](02-the-bstack-agent.md#the-roles)
    in its own space for each revision. Does the diff do what the issue asks (or,
    with no issue, what the description says it is for), is every claim in the
@@ -36,7 +36,10 @@ once and asks the same desk to resume only after verifying the judge and the
 live owner. There is no separate review desk or decision per retry. A judge's
 verdict never replaces your LGTM.
 
-`/validate` never commits, pushes, or opens a PR. A headless run also records the checks
+`/validate` never commits to or publishes the work branch or opens a PR.
+For bercail itself, desks run [affected tests locally](../development.md#ci).
+When authorized, they push and delete a temporary verify ref for a full run
+and record the GitHub URL. A headless run also records the checks
 in the result file's `verification` array ([handoff](../handoff.md)).
 
 ### The change description

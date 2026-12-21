@@ -1,16 +1,17 @@
 ---
 name: verify-bercail
 description: >-
-  Runs the unit test suite, then drives this checkout's bercail CLI the way a
-  user does, in a throwaway HOME: deploy, doctor, desk restore --dry-run,
+  Runs the tests the change needs, then drives this checkout's bercail CLI the
+  way a user does, in a throwaway HOME: deploy, doctor, desk restore --dry-run,
   handoff-spawn --info, bstack status, a routine run, and Shep's repos, rules and start.
-  Leaves evidence under .bercail/verify/. Use at /validate, or to prove a change to
-  the CLI, the deploy, handoff, desk restore, or bstack.
+  Leaves evidence under .bercail/verify/. When the change needs the whole suite,
+  github.sh runs it on GitHub. Use at /validate, or to prove a change to the CLI,
+  the deploy, handoff, desk restore, or bstack.
 ---
 
 # verify-bercail
 
-One command runs the whole proof, in about three minutes:
+At `/validate`, run the local checks once:
 
 ```bash
 .agents/skills/verify-bercail/run.sh
@@ -24,16 +25,40 @@ then starts when one frees.
 
 ## Tests
 
-First, `tests/run.sh --once` (the unit suite, every test in its own throwaway HOME),
-which fails when a test wrote the real bercail or Herdr state or left a process
-running (`docs/development.md`). When a full `tests/run.sh` already passed on
-this exact tree, untracked files included, it says so and runs nothing. The
-live proofs (`tests/run.sh --live`) are not part of it.
+`run.sh` starts with `bash tests/run.sh --affected origin/master`. Don't run
+it twice. When CI needs the full suite, the local run keeps `tests/suite.bats`
+and changed test files, and points to [GitHub](#the-whole-suite-on-github).
+If Git can't list the changes, only `tests/suite.bats` runs. Fetch a missing
+`origin/master` and run again. A test that writes real state or leaves a process running fails the run.
+The live proofs (`tests/run.sh --live`) are separate.
 
 Run it from the checkout you are proving, or a `git clone --no-local` of it
 with the diff applied. Not a `cp -a`: a worktree's `.git` is a pointer to the
 real repo. Not with `GIT_DIR` pointed at another checkout: the suite drops
 every `GIT_*` variable it inherits, but what you run beside it does not.
+
+## The whole suite on GitHub
+
+Use this when the job requires a full result or `tests.out` calls for one.
+A rebase or catch-up that only replays an already verified patch needs just
+`--affected` locally. Land CI still gates the exact commit.
+
+After staging, check the diff and confirm the job authorizes a temporary
+push and cleanup. If not, ask first. `github.sh` snapshots the index without
+moving the branch. It refuses unstaged or untracked files.
+
+```bash
+.agents/skills/verify-bercail/github.sh          # prints the push, then the wait
+git -C <checkout> push origin <sha>:refs/heads/bercail-verify/<branch>/<sha>
+.agents/skills/verify-bercail/github.sh wait bercail-verify/<branch>/<sha>
+git -C <checkout> push origin --delete refs/heads/bercail-verify/<branch>/<sha>
+```
+
+Run each command as it prints it, each as a tool call of its own, so the guard
+sees the push and the delete. `wait` exits 0 only when `ci.yml`'s run on that
+ref succeeded, and prints the run's URL. Delete the ref whatever the result;
+the run stays on GitHub. Record it in `.bercail/validate.json` as a test check:
+the `wait` command, its exit code, and the run's URL as its evidence.
 
 ## Launch
 
@@ -76,13 +101,14 @@ higher is a crash.
 `.bercail/verify/<timestamp>/` (gitignored):
 
 - `summary.tsv`: step, exit code, command.
-- `tests.out`: the suite's output, or the one line saying it already passed on this tree.
+- `tests.out`: the affected tests' output and why CI needs the full suite, if it does.
 - `checks.tsv`: `ok` or `FAIL` for each claim about the state the run left.
 - `<step>.out`: each step's output.
 - `hc-calls.log`: every call to the stand-in.
 - `config.toml`: the config the run ended with.
 
-Quote `summary.tsv`'s exit codes and the folder path in the `/validate` report.
+Quote `summary.tsv`'s exit codes and the folder path in the `/validate` report,
+and the GitHub run's URL when there was one.
 
 ## Cleanup
 

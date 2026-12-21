@@ -52,6 +52,10 @@ tree_id() {
   rm -rf "$dir"
   return "$rc"
 }
+# A desk following an older full-run recipe still runs only affected tests.
+if [[ -n "${HC_TERMINAL_ID:-}" && ( $# == 0 || ( $# == 1 && $1 == --once ) ) ]]; then
+  set -- --affected origin/master
+fi
 if [[ "${1:-}" == --once ]]; then
   (($# == 1)) || { printf 'tests/run.sh: --once runs the full suite and takes no other argument\n' >&2; exit 2; }
   shift
@@ -70,7 +74,9 @@ full=$(($# == 0)) tree=""
 ((!full)) || tree="$(tree_id)" || tree=""
 vitest=$full bats_run=1 weights=0 specs=()
 if [[ "${1:-}" =~ ^--(shard|affected|vitest)$ ]]; then
-  items="$(bash tests/plan.sh "$@")"
+  plan=("$@")
+  [[ "$1" != --affected ]] || plan+=(--local)
+  items="$(bash tests/plan.sh "${plan[@]}")"
   mapfile -t files < <(grep '\.bats$' <<<"$items" || true)
   mapfile -t specs < <(grep '\.test\.ts$' <<<"$items" || true)
   vitest=0 also=""

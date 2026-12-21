@@ -4,7 +4,8 @@
 # PR and a land candidate (bercail-land/**) select what their change needs,
 # a land candidate with the smoke files too. A master push whose commit
 # already passed ci.yml on a land candidate runs no tests. Master's other
-# pushes, tags, the nightly and manual runs run everything.
+# pushes, tags, the nightly and manual runs run everything, and so does a
+# desk's verify ref (bercail-verify/**, verify-bercail's github.sh).
 # --shard I/N always plans the whole suite, never against a moving branch ref.
 # The job installs the tools its tests need before running tests/run.sh.
 set -euo pipefail
@@ -35,6 +36,8 @@ if [[ "${1:-}" == --check ]]; then
     # The land worker waits on this exact candidate before updating master.
     push:refs/heads/bercail-land/*) args=(--affected origin/master --smoke) ;;
     push:refs/heads/master) run_url="$(landed_run)" ;;
+    # A desk's staged tree, whose change needs the whole suite.
+    push:refs/heads/bercail-verify/*) ;;
     push:refs/heads/*) args=(--affected origin/master) ;;
   esac
   if [[ -z "$run_url" ]]; then
