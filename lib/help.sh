@@ -190,6 +190,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 branch, submodules, a terminal at work, and a question Shep asked you
                 about it that still waits; stops, with every reason, when a terminal
                 starts working, is replaced or joins the space meanwhile.
+                Desk scratch sweeps normally run outside the worktree, except when
+                they depend on relative paths such as TMPDIR or a PATH entry.
                 --check <worktree> makes the same refusals and changes nothing.
                 --gone <path>: a checkout removed some other way; records it retired, as
                 cleanup does, so dispatch starts its job a new desk. An empty folder

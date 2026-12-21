@@ -537,8 +537,28 @@ _scratch_tmp_sweep() {
     && mv "$tmp" "$record" || rm -f "$tmp"
 }
 
+# Leave the worktree before find and rm can race cleanup, but only after
+# Bash startup and library lookup have run in the desk's folder. Keep that
+# directory open so the temp sweep still spares a desk under /tmp by inode.
+_scratch_leave_desk() {
+  local desk_fd dir rc=0
+  [[ ":$PATH:" != *:[!/]* ]] || return 0
+  for dir in "${BERCAIL_TMP_ROOT:-}" "${BERCAIL_SCRATCH_ROOT:-}" "${TMPDIR:-}" \
+    "$HOME" "${XDG_STATE_HOME:-}" "${XDG_RUNTIME_DIR:-}" "${BASH_ENV:-}"; do
+    [[ -z "$dir" || "$dir" == /* ]] || return 0
+  done
+  # The holder scan resolves the initial TMPDIR against our cwd, even if a
+  # startup hook replaced it. Move only on a definite non-match.
+  LC_ALL=C grep -zq '^TMPDIR=[^/]' "/proc/$BASHPID/environ" 2>/dev/null || rc=$?
+  [[ "$rc" == 1 ]] || return 0
+  # shellcheck disable=SC2034 # Held until the sweep exits.
+  exec {desk_fd}<. || return 0
+  cd /
+}
+
 scratch_sweep() {
   local dry=0 days="$SCRATCH_TMP_DAYS"
+  [[ "${BERCAIL_DESK_SWEEP:-}" != 1 ]] || _scratch_leave_desk
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --dry-run) dry=1; shift ;;

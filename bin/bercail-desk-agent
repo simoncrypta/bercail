@@ -184,7 +184,8 @@ watch_desk() {
     exec 3<&-
     kill -0 "$pid" && sleep 5
   done
-  "$BERCAIL" scratch sweep
+  # Don't leave a watcher waiting in the worktree while the sweep runs.
+  BERCAIL_DESK_SWEEP=1 exec "$BERCAIL" scratch sweep
 }
 
 # 0 when FLAG takes the next argv word. An equals form already holds its value.
@@ -437,7 +438,7 @@ remember_desk || true
 # entries, does not hold up the start. It starts first: with the folder as its
 # TMPDIR it would hold it, and the watcher could not remove it after a short run.
 if [[ -n "$WATCHED" ]] && scratch="$("$BERCAIL" scratch dir "$$" 2>/dev/null)"; then
-  ("$BERCAIL" scratch sweep >/dev/null 2>&1 &)
+  (BERCAIL_DESK_SWEEP=1 "$BERCAIL" scratch sweep >/dev/null 2>&1 &)
   # The exec below passes this shared lease lock to the harness and its children.
   # shellcheck source=lib/scratch.sh
   source "$lib/scratch.sh"
