@@ -1,6 +1,7 @@
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
+import { busyOnce } from "./bd_busy.ts";
 import { briefFixture, json, shepContext, writeJson } from "./shep_context.ts";
 
 const deskLine = "desk t9 blocked · space Login_App (sp1) · branch login · worktree ~/Work/app.login";
@@ -125,6 +126,19 @@ function delayedShow(ctx: TestContext, delay: string) {
   stub("bd", `if [ "$1" = show ]; then\n${delay}\nfi\nexec bd-now "$@"`);
   return ok("brief", "app-2", "--repo", app).split("\n")[0];
 }
+
+it("shep brief reports unreadable comments instead of an absent report", (ctx) => {
+  const { dir, stub, fail, app } = briefFixture(ctx);
+  renameSync(join(dir, "bin/bd"), join(dir, "bin/bd-now"));
+  stub("bd", `if [ "$1" = comments ]; then echo '{"error":"store offline"}'; exit 1; fi\nexec bd-now "$@"`);
+  expect(fail("brief", "app-1", "--repo", app)).toContain("bd comments app-1: store offline");
+});
+
+it("shep brief keeps the report when bd's workspace gate is busy once on comments", (ctx) => {
+  const { dir, brief } = briefFixture(ctx);
+  busyOnce(join(dir, "bin/bd"), "comments");
+  expect(brief()).toContain("latest report: comment 3 of 3");
+});
 
 it("shep brief waits out a bd whose workspace gate is busy for a moment", (ctx) => {
   const first = delayedShow(

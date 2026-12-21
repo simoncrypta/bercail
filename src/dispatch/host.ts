@@ -2,9 +2,10 @@
 // folder, and the git, bd, hc and gh it calls.
 import { availableParallelism, loadavg } from "node:os";
 import { Context, Effect, Schema } from "effect";
+import { bdProblem, isBdRead, readEnv, retryBdRead } from "../bd.ts";
 import { runner } from "../exec.ts";
 import { realPath } from "../files.ts";
-import { parseJson } from "../json.ts";
+import { jsonOf, parseJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { CommandError, step } from "../reasons.ts";
@@ -55,13 +56,16 @@ export function patience(load: number, cores = availableParallelism()): number {
 
 // execFileSync gave dispatch 4 MiB of output. Inherited store and git
 // addressing goes; BEADS_ACTOR, who writes the handoff note, stays.
-const exec = runner(
-  /^(BD_|BEADS_(?!ACTOR$)|GIT_)/,
-  { GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" },
-  4 * 1024 * 1024,
-);
+const exec = (extra = {}) =>
+  runner(
+    /^(BD_|BEADS_(?!ACTOR$)|GIT_)/,
+    { GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", ...extra },
+    4 * 1024 * 1024,
+  );
+const normal = exec();
+const read = exec(readEnv);
 export const run = (command: string, args: ReadonlyArray<string>, cwd: string | undefined, timeout = 3000) =>
-  exec(command, args, cwd, timeout);
+  normal(command, args, cwd, timeout);
 
 export const git = (repo: string, ...args: ReadonlyArray<string>) => run("git", args, repo);
 
@@ -78,9 +82,17 @@ export const bd = (repo: string, ...args: ReadonlyArray<string>) =>
     const load = yield* Effect.sync(() => loadavg()[0]);
     const limit = patience(load, yield* Effect.sync(availableParallelism));
     const command = (yield* variable("HANDOFF_BD_BIN")) || (yield* bin("bd"));
-    const out = yield* run(command, args, repo, limit).pipe(
+    const out = yield* (isBdRead(args) ? read : normal)(command, args, repo, limit).pipe(
+      retryBdRead(args),
       Effect.catchIf(
-        (error) => error.code === "ETIMEDOUT",
+        (error) => isBdRead(args) && error.status === 1 && !!error.stdout,
+        (e) =>
+          jsonOf(e.stdout ?? "").pipe(
+            Effect.flatMap((raw) => fail(`bd ${args[0]}: ${bdProblem(raw, e.stderr ?? "", 1)}`)),
+          ),
+      ),
+      Effect.catchIf(
+        (error) => error._tag === "RunError" && error.code === "ETIMEDOUT",
         () =>
           Effect.fail(
             new DispatchError({

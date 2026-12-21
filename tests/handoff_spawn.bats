@@ -305,15 +305,25 @@ EOF
 }
 
 # Stub bd: knows $BD_KNOWN ids, logs comments, reports $BD_BEADS_DIR.
+# $BD_BUSY counts down the reads refused by the maintenance gate.
 
 _bd_stub() {
   mkdir -p "$BATS_TEST_TMPDIR/bdbin"
   cat >"$BATS_TEST_TMPDIR/bdbin/bd" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s\n' "$*" >>"${BD_CALLS:-/dev/null}"
+if [[ -s "${BD_BUSY:-}" ]] && (( $(cat "$BD_BUSY") > 0 )); then
+  [[ "$1" == comment || "${BEADS_GATE_WAIT_TIMEOUT:-}" == 500ms ]] || exit 124
+  echo $(( $(cat "$BD_BUSY") - 1 )) >"$BD_BUSY"
+  busy='a maintenance operation is running on this workspace; retry when it completes: workspacegate: held by another bd process: workspace gate busy'
+  if [[ -n "${BD_BUSY_STDERR:-}" ]]; then echo "Error: $busy" >&2; else jq -nc --arg e "$busy" '{error:$e}'; fi
+  exit 1
+fi
+[[ -z "${BD_FAIL:-}" ]] || { echo "$BD_FAIL" >&2; exit 1; }
 case "$1" in
   show)
-    [[ " ${BD_KNOWN:-} " == *" $2 "* ]] || { echo "no issue $2" >&2; exit 1; }
+    [[ " ${BD_KNOWN:-} " == *" $2 "* ]] || { echo '{"error":"no issues found matching the provided IDs"}'; echo "Issue $2 not found" >&2; exit 1; }
     if [[ -n "${BD_TITLE:-}" ]]; then
       jq -nc --arg id "$2" --arg title "$BD_TITLE" '[{id:$id, title:$title}]'
     else
@@ -490,6 +500,65 @@ STUB
     || fail "unknown issue should block: $(cat "$wt/.bercail/handoff-result.json")"
   [[ ! -f "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "pi must not start without a real issue"
   [[ ! -s "$BD_COMMENTS" ]] || fail "blocked handoff must not comment: $(cat "$BD_COMMENTS")"
+}
+
+# A sleep that returns at once and logs its argument, so ten busy tries take no time.
+_fast_sleep() {
+  mkdir -p "$BATS_TEST_TMPDIR/fast-sleep"
+  printf '#!/bin/sh\necho "$1" >>"%s/sleeps"\n' "$BATS_TEST_TMPDIR" >"$BATS_TEST_TMPDIR/fast-sleep/sleep"
+  chmod +x "$BATS_TEST_TMPDIR/fast-sleep/sleep"
+  export PATH="$BATS_TEST_TMPDIR/fast-sleep:$PATH"
+}
+
+@test "bd reads wait out a busy workspace gate, ten tries half a second apart; a comment is not retried" {
+  local wt="$BATS_TEST_TMPDIR/busy-wt" rc=0 err
+  mkdir -p "$wt"
+  _bd_stub
+  _fast_sleep
+  export BD_CALLS="$BATS_TEST_TMPDIR/bd-calls" BD_BUSY="$BATS_TEST_TMPDIR/bd-busy" BD_TITLE="Busy job"
+
+  echo 3 >"$BD_BUSY"
+  handoff_issue_exists "$wt" "$ISSUE" || fail "an issue behind a busy gate read as missing"
+  [[ "$(grep -c '^show ' "$BD_CALLS")" -eq 4 ]] || fail "three busy shows, then one that answers: $(cat "$BD_CALLS")"
+  [[ "$(cat "$BATS_TEST_TMPDIR/sleeps")" == $'0.5\n0.5\n0.5' ]] || fail "sleeps: $(cat "$BATS_TEST_TMPDIR/sleeps")"
+
+  echo 1 >"$BD_BUSY"
+  [[ "$(BD_BUSY_STDERR=1 handoff_issue_title "$wt" "$ISSUE")" == "Busy job" ]] || fail "busy on stderr should be retried for the title"
+
+  : >"$BD_CALLS"
+  echo 99 >"$BD_BUSY"
+  err="$(handoff_issue_exists "$wt" "$ISSUE" 2>&1)" || rc=$?
+  [[ "$rc" -eq 2 && "$err" == *"workspace gate busy"* ]] || fail "busy gate read as missing: $rc [$err]"
+  [[ "$(grep -c '' "$BD_CALLS")" -eq 10 ]] || fail "ten tries at most: $(grep -c '' "$BD_CALLS")"
+
+  : >"$BD_CALLS"
+  err="$(handoff_issue_comment "$wt" "$ISSUE" "hello" 2>&1)"
+  [[ "$(grep -c '' "$BD_CALLS")" -eq 1 && "$err" == *"could not add the handoff comment"* ]] \
+    || fail "a write is tried once: $(cat "$BD_CALLS") [$err]"
+}
+
+@test "a bd that fails for another reason is reported with its error, once, not as an unknown issue" {
+  local wt="$BATS_TEST_TMPDIR/bd-broken" rc=0 out stub="$BATS_TEST_TMPDIR/bin/pi-ran"
+  _start_fixture "$wt"
+  _bd_stub
+  _pi_ready
+  export BD_CALLS="$BATS_TEST_TMPDIR/bd-calls" BD_FAIL="Error: database disk image is malformed"
+
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/sh\necho ran >"%s/pi-ran"\n' "$BATS_TEST_TMPDIR" >"$stub"
+  chmod +x "$stub"
+  rc=0
+  out="$(cd "$wt" && HANDOFF_PI_BIN="$stub" "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" 2>/dev/null)" || rc=$?
+  [[ "$rc" -ne 0 ]] || fail "an unreadable issue should exit nonzero"
+  jq -e --arg e "$BD_FAIL" '.status=="blocked" and (.summary | contains($e)) and (.summary | contains("not found") | not)' \
+    "$wt/.bercail/handoff-result.json" >/dev/null || fail "headless block: $(cat "$wt/.bercail/handoff-result.json")"
+  [[ ! -f "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "pi must not start on an unreadable issue"
+
+  _desk_fixture bd-broken-desk
+  : >"$BD_CALLS"
+  out="$(_desk_spawn 2>&1)" && fail "a desk started on an unreadable issue: $out"
+  [[ "$out" == *"$BD_FAIL"* && "$out" != *"not found"* ]] || fail "--branch: $out"
+  [[ "$(grep -c '^show ' "$BD_CALLS")" -eq 1 ]] || fail "only a busy gate is retried: $(cat "$BD_CALLS")"
 }
 
 @test "--stage is required; a Pi desk needs a lead profile, not [bstack] enabled" {

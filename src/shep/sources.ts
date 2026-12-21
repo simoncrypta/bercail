@@ -205,7 +205,7 @@ export const repoList = (live?: ReadonlyArray<Desk>, history?: ReadonlyArray<Han
 
 const openIssues = (path: string) =>
   Effect.gen(function* () {
-    const raw = yield* parseJson(yield* bd(["list", "--all", "--json", "--limit", "0"], path, 4));
+    const raw = yield* parseJson(yield* bd(["list", "--all", "--json", "--limit", "0"], path));
     if (!Array.isArray(raw)) {
       return null;
     }

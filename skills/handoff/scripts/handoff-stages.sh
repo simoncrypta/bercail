@@ -53,13 +53,41 @@ handoff_report_cmd() {
   else printf 'this issue with bd comment %s' "$1"; fi
 }
 
+# Bound bd's own 30s gate wait on each read. Never replay a write.
+handoff_bd_read() {
+  local dir="$1" out err why errf rc try
+  shift
+  errf="$(mktemp)" || return 2
+  for ((try = 1; ; try++)); do
+    rc=0
+    out="$(cd "$dir" && BEADS_GATE_WAIT_TIMEOUT=500ms "$(handoff_bd_bin)" "$@" 2>"$errf")" || rc=$?
+    ((rc)) || break
+    err="$(<"$errf")"
+    why="$(jq -r '.error? // empty' <<<"$out" 2>/dev/null || true)"
+    [[ "$rc" -eq 1 && "$why $err" == *"workspace gate busy"* && "$try" -lt 10 ]] || break
+    sleep 0.5
+  done
+  rm -f -- "$errf"
+  if [[ "$rc" -eq 0 ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  printf '%s\n' "${why:-${err:-bd $1 exited $rc}}" >&2
+  return "$rc"
+}
+
+# A missing issue or closed trail fails quietly. A failed read says why.
 handoff_issue_exists() {
-  local dir="$1" id="$2"
+  local dir="$1" id="$2" why rc=0
   if handoff_is_trail "$id"; then
     handoff_job show "$id" --repo "$dir" --json 2>/dev/null </dev/null | jq -e '.status == "open"' >/dev/null
     return
   fi
-  (cd "$dir" && "$(handoff_bd_bin)" show "$id" --json >/dev/null 2>&1)
+  why="$(handoff_bd_read "$dir" show "$id" --json 2>&1 >/dev/null)" || rc=$?
+  ((rc)) || return 0
+  [[ "$rc" -ne 1 || "$why" != "no issues found"* ]] || return 1
+  printf 'bd show %s failed from %s: %s\n' "$id" "$dir" "$why" >&2
+  return 2
 }
 
 # The .beads dir bd resolves from DIR. A linked worktree with no local database
@@ -117,7 +145,7 @@ handoff_issue_title() {
   if handoff_is_trail "$id"; then
     raw="$(handoff_job show "$id" --repo "$dir" --json 2>/dev/null </dev/null)" || return 0
   else
-    raw="$(cd "$dir" && "$(handoff_bd_bin)" show "$id" --json 2>/dev/null)" || return 0
+    raw="$(handoff_bd_read "$dir" show "$id" --json 2>/dev/null)" || return 0
   fi
   title="$(jq -r --argjson max "$HANDOFF_TITLE_MAX" '
     (if type == "array" then .[0] else . end).title // ""
@@ -443,7 +471,7 @@ handoff_headless_comment_text() {
 # want: --model, or empty for the lead's.
 handoff_run_headless() {
   local stage="$1" worktree="$2" issue="$3" resume="$4" dry="$5" want="${6:-}"
-  local model session="" resumed=0 prompt bd
+  local model session="" resumed=0 prompt bd why
   local result log bin="${HANDOFF_PI_BIN:-pi}" cmd_json out rc=0 tid present=false bd_present=false reason="" issue_title="" turn_failed=false
   local provider_error='null' incomplete=false prior_result='' role="${BERCAIL_ROLE:-lead}" phase="${BERCAIL_PHASE:-$stage}" candidate="${BERCAIL_CANDIDATE:-unknown}"
 
@@ -493,8 +521,8 @@ handoff_run_headless() {
       cat -- "$result"; printf '\n'
       return 1
     fi
-    if ! handoff_issue_exists "$worktree" "$issue"; then
-      handoff_block "$result" "beads issue ${issue} not found from ${worktree} (bd show ${issue})." "$session" || true
+    if ! why="$(handoff_issue_exists "$worktree" "$issue" 2>&1)"; then
+      handoff_block "$result" "${why:-beads issue $issue not found from $worktree (bd show $issue).}" "$session" || true
       handoff_stamp_issue "$result" "$issue" "$issue_title"
       cat -- "$result"; printf '\n'
       return 1

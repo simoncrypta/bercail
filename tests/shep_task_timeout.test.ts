@@ -11,6 +11,7 @@ import { patience } from "../src/dispatch/host.ts";
 import { taskCommand } from "../src/dispatch/ready.ts";
 import { Proc, ProcTimeout } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { busyOnce } from "./bd_busy.ts";
 
 let dir = "";
 let repo = "";
@@ -106,6 +107,30 @@ it("bd's time limit grows with the load per core, from 10 seconds to a minute", 
   expect(patience(32, 16)).toBe(20_000);
   expect(patience(300, 16)).toBe(60_000);
 });
+
+it.live("dispatch reports bd's JSON failure on a read", () =>
+  Effect.gen(function* () {
+    script("bd", `echo '{"error":"store offline"}'; exit 1`);
+    expect((yield* dispatch(() => null)).message).toContain("bd show: store offline");
+  }),
+);
+
+it.live("dispatch reaches the reservation when bd's workspace gate is busy once on show", () =>
+  Effect.gen(function* () {
+    busyOnce(join(dir, "bd"), "show");
+    const error = yield* dispatch((args) => (args[0] === "update" ? "before" : null));
+    expect(error.message).toMatch(/^bd update did not answer/);
+  }),
+);
+
+it.live("dispatch does not replay a reservation on a busy gate", () =>
+  Effect.gen(function* () {
+    busyOnce(join(dir, "bd"), "update");
+    yield* dispatch(() => null);
+    expect(issue().metadata).toBeUndefined();
+    expect(existsSync(join(dir, "spawned"))).toBe(false);
+  }),
+);
 
 it.live("a bd call that runs out of time is an unknown_outcome, and frees the dispatch lock", () =>
   Effect.gen(function* () {

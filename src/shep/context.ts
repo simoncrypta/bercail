@@ -1,5 +1,6 @@
 import { dirname } from "node:path";
 import { Console, Effect, FileSystem } from "effect";
+import { isBdRead, readEnv, retryBdRead } from "../bd.ts";
 import { ExitWith, usage } from "../commands/failed.ts";
 import { descState } from "../describe.ts";
 import { RunError } from "../exec.ts";
@@ -146,7 +147,12 @@ export const run = (
     // A named checkout wins over inherited addressing. Keep who writes.
     const env =
       command === "bd"
-        ? Object.fromEntries(Object.entries(vars).filter(([k]) => k === "BEADS_ACTOR" || !/^(BD_|BEADS_|GIT_)/.test(k)))
+        ? {
+            ...Object.fromEntries(
+              Object.entries(vars).filter(([k]) => k === "BEADS_ACTOR" || !/^(BD_|BEADS_|GIT_)/.test(k)),
+            ),
+            ...(isBdRead(args) ? readEnv : null),
+          }
         : vars;
     const result = yield* (yield* Proc)
       .run(command, args, {
@@ -170,43 +176,37 @@ export const run = (
     }
     return result.stdout.replace(/\n+$/, "");
   });
-export const bd = (args: ReadonlyArray<string>, cwd: string, seconds = 2, stdin?: string) =>
-  run("bd", args, cwd, seconds * 1000, stdin);
+export const bd = (args: ReadonlyArray<string>, cwd: string, seconds = 10, stdin?: string, tries = 10) =>
+  run("bd", args, cwd, seconds * 1000, stdin).pipe(retryBdRead(args, tries));
 
 // Missing is distinct from unreadable: cleanup must never confuse the two.
-export const bdIssue = (cwd: string, id: string, seconds = 2, tries = 1) =>
+export const bdIssue = (cwd: string, id: string, seconds = 10, tries = 10) =>
   Effect.gen(function* () {
-    for (let attempt = 1; ; attempt++) {
-      const result = yield* bd(["show", id, "--json"], cwd, seconds).pipe(Effect.result);
-      let rc = 2;
-      let why = "bd answered with no JSON";
-      if (result._tag === "Success") {
-        const raw = yield* jsonOf(result.success);
-        if (raw !== undefined) {
-          const one: unknown = Array.isArray(raw) ? raw[0] : raw;
-          return isJsonObject(one) && one.id ? one : undefined;
-        }
-      } else {
-        const e = result.failure;
-        rc = e.status ?? 2;
-        const raw = yield* jsonOf(e.stdout ?? "");
-        const error = isJsonObject(raw) && typeof raw.error === "string" ? raw.error : "";
-        if (rc === 1 && error.startsWith("no issues found")) {
-          return undefined;
-        }
-        if (rc === 1 && error.includes("workspace gate busy") && attempt < tries) {
-          yield* Effect.sleep(500);
-          continue;
-        }
-        const detail = e.stderr?.replace(/\n+$/, "");
-        why =
-          rc === 124
-            ? `no answer within ${seconds} seconds${detail ? `: ${detail}` : ""}`
-            : error || detail || `status ${rc}`;
+    const result = yield* bd(["show", id, "--json"], cwd, seconds, undefined, tries).pipe(Effect.result);
+    let rc = 2;
+    let why = "bd answered with no JSON";
+    if (result._tag === "Success") {
+      const raw = yield* jsonOf(result.success);
+      if (raw !== undefined) {
+        const one: unknown = Array.isArray(raw) ? raw[0] : raw;
+        return isJsonObject(one) && one.id ? one : undefined;
       }
-      yield* Console.error(`bd show ${id} in ${cwd} failed: ${why}`);
-      return yield* new ExitWith({ code: rc === 1 ? 2 : rc });
+    } else {
+      const e = result.failure;
+      rc = e.status ?? 2;
+      const raw = yield* jsonOf(e.stdout ?? "");
+      const error = isJsonObject(raw) && typeof raw.error === "string" ? raw.error : "";
+      if (rc === 1 && error.startsWith("no issues found")) {
+        return undefined;
+      }
+      const detail = e.stderr?.replace(/\n+$/, "");
+      why =
+        rc === 124
+          ? `no answer within ${seconds} seconds${detail ? `: ${detail}` : ""}`
+          : error || detail || `status ${rc}`;
     }
+    yield* Console.error(`bd show ${id} in ${cwd} failed: ${why}`);
+    return yield* new ExitWith({ code: rc === 1 ? 2 : rc });
   });
 
 // The board and brief report probe results, not their tools' diagnostics.

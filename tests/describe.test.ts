@@ -31,6 +31,7 @@ import { TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { busyOnce } from "./bd_busy.ts";
 import { capturedStdio } from "./parity_harness.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -364,6 +365,27 @@ posixOnly(
     expect(complete.stderr, "a dropped label warns").toBe('warn: the template line "Loom:" was dropped\n');
   },
 );
+
+posixOnly("check: an unreadable beads list cannot clear the description", async () => {
+  mkdirSync(join(repo, ".beads"));
+  writeFileSync(join(dir, "bin/bd"), `#!/bin/sh\necho '{"error":"store offline"}'\nexit 1\n`, { mode: 0o755 });
+  sh("change; evidence; plain_body | description 'repo-abc: add a line'");
+  await describe("stamp");
+  expect(await describe("check")).toMatchObject({
+    status: 1,
+    stderr: expect.stringContaining("bd list: store offline"),
+  });
+});
+
+posixOnly("check: a beads id still fails when bd's workspace gate is busy once", async () => {
+  mkdirSync(join(repo, ".beads"));
+  const bd = join(dir, "bin/bd");
+  writeFileSync(bd, `#!/bin/sh\necho '[{"id":"repo-abc"}]'\n`, { mode: 0o755 });
+  sh("change; evidence; plain_body | description 'repo-abc: add a line'");
+  await describe("stamp");
+  busyOnce(bd, "list");
+  expect((await describe("check")).stderr).toContain("fail: repo-abc is a beads id");
+});
 
 posixOnly("check: a beads id in the title or body fails; a hyphenated word that is not one passes", async () => {
   mkdirSync(join(repo, ".beads"));

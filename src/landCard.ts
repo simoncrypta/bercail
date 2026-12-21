@@ -11,6 +11,7 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { Clock, Console, Effect, Exit, FileSystem, Fiber, Option, Schema } from "effect";
+import { bdProblem, readEnv, repeatBdRead } from "./bd.ts";
 import { Failed } from "./commands/failed.ts";
 import { descState, stamp, title as titleOf } from "./describe.ts";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
@@ -1510,33 +1511,35 @@ const runChain = (chain: Chain, dir: string) =>
     return new Stop("landed");
   });
 
-// $(cd MAIN && timeout 60 bd show ISSUE --json | jq -r '.[] | select(.id == $id) | .status'):
-// what bd printed, however it ended, read as jq reads it up to its first error.
+// The push already landed. Never infer from a failed lookup that the job needs closing.
 const jobStatus = (chain: Chain, main: string, issue: string) =>
   Effect.gen(function* () {
     const ran = yield* (yield* Proc)
       .run("bd", ["show", issue, "--json"], {
         cwd: main,
-        env: yield* childEnv,
+        env: { ...(yield* childEnv), ...readEnv },
         timeout: 60_000,
         killGroup: true,
         keepOutputOnSignal: true,
         keepOutputOnTimeout: true,
-        stderrFd: chain.logFd,
       })
-      .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })));
-    const read = yield* jsonOf(ran.stdout);
-    const all: ReadonlyArray<Schema.Json> = Array.isArray(read) ? read : isJsonObject(read) ? Object.values(read) : [];
-    const out: Array<string> = [];
-    for (const job of all) {
-      if (job !== null && !isJsonObject(job)) {
-        break;
-      }
-      if (job !== null && job.id === issue) {
-        out.push(`${jqRaw(job.status ?? null)}\n`);
-      }
+      .pipe(
+        repeatBdRead,
+        Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })),
+      );
+    if (ran.stderr) {
+      yield* logLine(chain, ran.stderr);
     }
-    return captured(out.join(""));
+    const read = yield* jsonOf(ran.stdout);
+    const job: unknown = Array.isArray(read) && read.length === 1 ? read[0] : undefined;
+    const status = at(job, "status");
+    if (ran.exitCode !== 0 || at(job, "id") !== issue || typeof status !== "string" || !status) {
+      chain.warnings.push(
+        `bd show ${issue}: ${bdProblem(read, ran.stderr, ran.exitCode)}; check its status before closing it`,
+      );
+      return yield* halt("landed");
+    }
+    return status;
   });
 
 // _land_stop: the chain's one result, then its one land event; the worker ends.

@@ -6,6 +6,7 @@
 import { Buffer } from "node:buffer";
 import type { Schema } from "effect";
 import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
+import { readEnv, repeatBdRead } from "./bd.ts";
 import { Failed, ExitWith } from "./commands/failed.ts";
 import { quoted } from "./desk/resume.ts";
 import { baseMoved, DESC_FILE, meta, mergeHeads, policyAt, printed, styleOf, trunkRefs } from "./describe.ts";
@@ -427,7 +428,7 @@ const jsonLines = (text: string) =>
     return values;
   });
 
-// _shep_bd_issue with SHEP_BD_WAIT=10 and one try: the issue as bd prints it
+// _shep_bd_issue with SHEP_BD_WAIT=10: the issue as bd prints it
 // from DIR, one JSON object, 1 when bd answers that it has no such issue, or
 // bd's own error on stderr and 2 (124 when it ran out of time). _shep_bd's
 // env: no inherited store or git addressing; BEADS_ACTOR stays.
@@ -440,7 +441,7 @@ const bdIssue = (dir: string, id: string) =>
     const ran = yield* (yield* Proc)
       .run("bd", ["show", id, "--json"], {
         cwd: dir === "" ? undefined : dir,
-        env,
+        env: { ...env, ...readEnv },
         timeout: 10_000,
         killGroup: true,
         boundChild: true,
@@ -448,6 +449,7 @@ const bdIssue = (dir: string, id: string) =>
         keepOutputOnSignal: true,
       })
       .pipe(
+        repeatBdRead,
         Effect.catchTag("ProcTimeout", () => Effect.succeed({ exitCode: 124, stdout: "", stderr: "" })),
         Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "bd: command not found\n" })),
       );

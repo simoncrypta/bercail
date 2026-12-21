@@ -5,6 +5,7 @@
 import { loadavg } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
+import { readEnv, retryBdRead } from "./bd.ts";
 import { bin, git, mainOf, patience, state } from "./dispatch/host.ts";
 import { records } from "./dispatch/history.ts";
 import { KINDS } from "./dispatch/input.ts";
@@ -83,10 +84,12 @@ const jsonLines = (path: string) =>
 
 // bd export holds every issue with its comments in one call; bd show
 // --include-comments takes seconds per issue. Its output outgrows dispatch's 4 MiB.
-const exportRun = runner(/^(BD_|BEADS_(?!ACTOR$)|GIT_)/, {}, 256 * 1024 * 1024);
+const exportRun = runner(/^(BD_|BEADS_(?!ACTOR$)|GIT_)/, readEnv, 256 * 1024 * 1024);
 const issues = (repo: string) =>
   Effect.gen(function* () {
-    const out = yield* exportRun(yield* bin("bd"), ["export", "--readonly"], repo, patience(loadavg()[0])).pipe(
+    const args = ["export", "--readonly"];
+    const out = yield* exportRun(yield* bin("bd"), args, repo, patience(loadavg()[0])).pipe(
+      retryBdRead(args),
       Effect.mapError((error) => new OutcomesError({ message: `bd export in ${repo}: ${error.message}` })),
     );
     return yield* Effect.forEach(out.split("\n").filter(Boolean), (line) =>

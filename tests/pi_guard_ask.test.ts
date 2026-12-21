@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
+import { busyOnce } from "./bd_busy.ts";
 import guard, {
   argvText,
   changedFacts,
@@ -808,6 +809,15 @@ const handoffs = (...lines: (Record<string, unknown> | string)[]) => {
     lines.map((line) => (typeof line === "string" ? line : JSON.stringify(line))).join("\n") + "\n",
   );
 };
+
+test("a cleanup pins the closed job when bd's workspace gate is busy once", async () => {
+  vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
+  handoffs({ path: repo, issue: "bc-1" });
+  const bd = join(dir, "bin/bd");
+  writeFileSync(bd, `#!/bin/sh\necho '[{"id":"bc-1","status":"closed"}]'\n`);
+  busyOnce(bd, "show");
+  expect(await pin(`bercail cleanup ${repo}`)).toMatchObject({ job: "bc-1", closedJob: "bc-1" });
+});
 
 test("a cleanup pins the job its worktree's latest handoff names and whether it reads closed, stales on a reopen or another job but not on a close, and pins nothing while it cannot read it", async () => {
   vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));

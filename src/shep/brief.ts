@@ -1,6 +1,7 @@
 // `shep brief`: one job, its current desk and the desk's latest report.
 import { Buffer } from "node:buffer";
 import { Console, Effect, Predicate, Schema } from "effect";
+import { bdProblem } from "../bd.ts";
 import { ExitWith, failAs } from "../commands/failed.ts";
 import { changeLine, descChange, policyAt } from "../describe.ts";
 import { gitOk, gitOut } from "../git.ts";
@@ -65,9 +66,6 @@ const options = (args: ReadonlyArray<string>) =>
 const checkout = (path: string) =>
   Effect.flatMap(mainOf(path), (main) => (main ? Effect.succeed(main) : problem(`${path} is not a git checkout`)));
 
-// Shep waits for this answer: allow 10 s per call, and 10 tries for a busy workspace gate.
-const show = (repo: string, id: string) => bdIssue(repo, id, 10, 10);
-
 const locate = (id: string, requested: string) =>
   Effect.gen(function* () {
     const rows = yield* records;
@@ -101,7 +99,7 @@ const locate = (id: string, requested: string) =>
         if (!(yield* directory(`${path}/.beads`))) {
           continue;
         }
-        const answer = yield* Effect.result(show(path, id));
+        const answer = yield* Effect.result(bdIssue(path, id));
         if (answer._tag === "Failure") {
           unread = true;
         } else if (answer.success) {
@@ -159,13 +157,19 @@ const readJob = ({ id, main, found, desk }: Located) =>
         blocked: "",
       };
     }
-    const issue = found ?? (yield* show(main, id).pipe(Effect.mapError(() => new ExitWith({ code: 1 }))));
+    const issue = found ?? (yield* bdIssue(main, id).pipe(Effect.mapError(() => new ExitWith({ code: 1 }))));
     if (!issue) {
       return yield* problem(`bd does not know ${id} in ${main}; pass its checkout with --repo`);
     }
-    const comments = yield* bd(["comments", id, "--json"], main, 10).pipe(
+    const comments = yield* bd(["comments", id, "--json"], main).pipe(
       Effect.flatMap(jsonOf),
-      Effect.orElseSucceed(() => undefined),
+      Effect.catch((error) =>
+        jsonOf(error.stdout ?? "").pipe(
+          Effect.flatMap((raw) =>
+            problem(`bd comments ${id}: ${bdProblem(raw, error.stderr ?? "", error.status ?? 1)}`),
+          ),
+        ),
+      ),
     );
     const dependencies = isJsonObject(issue.dependencies)
       ? Object.values(issue.dependencies)

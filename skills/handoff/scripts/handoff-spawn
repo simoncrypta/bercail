@@ -558,7 +558,7 @@ handoff_spawn_main() {
   local json keep_space info=0 started=0 space="" desk=""
   local stage="" worktree="" resume="" dry=0
   local base="" fresh="" model="" target="" fork_reason="" adopt_reason="" adopt_session="" staged="" last="" session="" lock="" prior path prior_main own retired created="" owned=0 reuse_space="" vacant
-  local existing=0 reuse=0 released="" role="" check_model="" parent="" cut=""
+  local existing=0 reuse=0 released="" role="" check_model="" parent="" cut="" issue_error
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -697,7 +697,7 @@ handoff_spawn_main() {
   [[ -f "$helper" ]] || handoff_die "missing $helper"
 
   main="$(_git_backend_realpath "$PWD")"
-  handoff_issue_exists "$main" "$issue" || handoff_die "job $issue not found or closed ($(handoff_show_cmd "$issue"))"
+  issue_error="$(handoff_issue_exists "$main" "$issue" 2>&1)" || handoff_die "${issue_error:-job $issue not found or closed ($(handoff_show_cmd "$issue"))}"
   issue_title="$(handoff_issue_title "$main" "$issue")"
 
   handoff_herdr_ok \
