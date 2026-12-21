@@ -3,8 +3,8 @@
 // `mise use -g <spec>`, or the argv of the tool's own installer when mise has
 // none (Herdr), or a spec per CPU for a download pinned by its checksum
 // (bgrep); a tool missing on an OS or CPU it leaves out is reported. Each
-// missing tool is asked about first. Bash copies the trees install skill-ids
-// selects, then passes the ones it deployed to install skill-links.
+// missing tool is asked about first. Bash passes the selected skills to
+// skill-copy, then to skill-links only after all the copies succeed.
 import { Console, Effect, FileSystem, Option, Schema, Terminal } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
@@ -12,6 +12,7 @@ import { Env, Host, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
+import { skillCopy } from "../skillCopy.ts";
 import { skillIds, skillLink } from "../skills.ts";
 import { Failed, failAs } from "./failed.ts";
 
@@ -51,19 +52,34 @@ const selected = Command.make("skill-ids", {}, () =>
   }),
 ).pipe(Command.withDescription("List the skills selected for deployment, in install order"));
 
+const preview = Flag.Boolean("dry-run").pipe(Flag.withDefault(false));
+const canonical = Argument.String("canonical").pipe(Argument.withSchema(Schema.NonEmptyString));
+const names = Argument.String("skill").pipe(
+  Argument.filter(
+    (id) => /^[a-z][a-z0-9-]*$/.test(id),
+    () => "a skill id",
+  ),
+  Argument.atLeast(1),
+);
+
+const copy = Command.make(
+  "skill-copy",
+  {
+    dryRun: preview,
+    source: Argument.String("source").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    dir: canonical,
+    ids: names,
+  },
+  ({ source, dir, ids, dryRun }) => skillCopy(source, dir, ids, dryRun).pipe(failAs("error: copying skills")),
+).pipe(Command.withDescription("Copy the selected skill trees into the canonical skills directory"));
+
 const links = Command.make(
   "skill-links",
   {
-    dryRun: Flag.Boolean("dry-run").pipe(Flag.withDefault(false)),
-    dir: Argument.String("canonical").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    dryRun: preview,
+    dir: canonical,
     pi: Argument.String("pi").pipe(Argument.withSchema(Schema.NonEmptyString)),
-    ids: Argument.String("skill").pipe(
-      Argument.filter(
-        (id) => /^[a-z][a-z0-9-]*$/.test(id),
-        () => "a skill id",
-      ),
-      Argument.atLeast(1),
-    ),
+    ids: names,
   },
   ({ dryRun, dir, pi, ids }) =>
     Effect.gen(function* () {
@@ -180,5 +196,5 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([selected, links]),
+  Command.withSubcommands([selected, copy, links]),
 );

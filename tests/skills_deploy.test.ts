@@ -153,6 +153,98 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
+it.skipIf(process.platform !== "linux")("a failed compiled copy stops before links without a Bash retry", async () => {
+  const { direct, predicate } = await fixture();
+  await direct(probeCli('cat "$HOME/base"'));
+  await direct(`rc=0
+    deploy_skills >/dev/null || rc=$?`);
+  expect(await direct(`_sc_out="$(cut -d' ' -f2 "$HOME/calls")"`)).toBe("skill-ids\nskill-copy");
+  expect(await predicate('[[ $rc == 1 && ! -e "$AGENTS_SKILLS_DIR/handoff" && ! -e "$PI_SKILLS_DIR" ]]')).toBe(true);
+});
+
+it.skipIf(process.platform !== "linux")("a folder blocking a skill file stops deployment before Pi links", async () => {
+  const { direct, predicate } = await fixture();
+  await direct(`mkdir -p "$AGENTS_SKILLS_DIR/handoff/SKILL.md"
+    rc=0
+    out="$(deploy_skills 2>&1)" || rc=$?`);
+  expect(await predicate('[[ $rc == 1 && "$out" == *"is a folder where a file goes"* ]]')).toBe(true);
+  expect(await predicate('[[ -d "$AGENTS_SKILLS_DIR/handoff/SKILL.md" && ! -e "$PI_SKILLS_DIR" ]]')).toBe(true);
+});
+
+it.skipIf(process.platform !== "linux")(
+  "skill-copy replaces changed files whole and writes through dotfile links",
+  async () => {
+    const { direct, predicate } = await fixture();
+    await direct(String.raw`src="$HOME/Québec skills/handoff" dest="$AGENTS_SKILLS_DIR/handoff"
+    mkdir -p "$src/scripts" "$dest"
+    printf new >"$src/SKILL.md"
+    printf old >"$dest/SKILL.md"
+    chmod 600 "$dest/SKILL.md"
+    ln "$dest/SKILL.md" "$HOME/old"
+    printf same >"$src/unchanged"
+    cp "$src/unchanged" "$dest/unchanged"
+    ln "$dest/unchanged" "$HOME/same"
+    printf script >"$src/scripts/a script"
+    printf updated >"$src/dotfile"
+    printf old >"$HOME/target"
+    ln -s "$HOME/target" "$dest/dotfile"
+    ln -s SKILL.md "$src/ignored"
+    touch "$dest/MANIFEST"
+    rc=0
+    run_compiled install skill-copy -- "$HOME/Québec skills" "$AGENTS_SKILLS_DIR" handoff >/dev/null || rc=$?`);
+    expect(await predicate('[[ $rc == 0 && "$(cat "$dest/SKILL.md")" == new && "$(cat "$HOME/old")" == old ]]')).toBe(
+      true,
+    );
+    expect(await predicate('[[ "$(stat -c %a "$dest/SKILL.md")" == 600 && "$dest/unchanged" -ef "$HOME/same" ]]')).toBe(
+      true,
+    );
+    expect(await predicate('[[ -L "$dest/dotfile" && "$(cat "$HOME/target")" == updated ]]')).toBe(true);
+    expect(
+      await predicate(
+        '[[ -x "$dest/scripts/a script" && ! -e "$dest/MANIFEST" && ! -L "$dest/ignored" && ! -e "$dest/ignored" ]]',
+      ),
+    ).toBe(true);
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "skill-copy refuses an undecodable file name rather than overwriting its UTF-8 alias",
+  async () => {
+    const { direct, predicate } = await fixture();
+    await direct(String.raw`mkdir -p "$HOME/src/how" "$AGENTS_SKILLS_DIR/how"
+    printf new >"$HOME/src/how/"$'\xff'
+    printf keep >"$AGENTS_SKILLS_DIR/how/�"
+    rc=0
+    run_compiled install skill-copy -- "$HOME/src" "$AGENTS_SKILLS_DIR" how >/dev/null 2>&1 || rc=$?`);
+    expect(await predicate('[[ $rc == 1 && "$(cat "$AGENTS_SKILLS_DIR/how/�")" == keep ]]')).toBe(true);
+  },
+);
+
+for (const root of ["source", "destination"]) {
+  it.skipIf(process.platform !== "linux")(`skill-copy rejects a lossy ${root} argument before writing`, async () => {
+    const { direct } = await fixture();
+    await direct(String.raw`source="$HOME/source" destination="$HOME/destination"
+      ${root}="$HOME/${root}-�"
+      mkdir -p "$source/how" "$destination/how"
+      printf new >"$source/how/SKILL.md"
+      file="$destination/how/SKILL.md"
+      printf keep >"$file"
+      ${root}="$HOME/${root}-"$'\xff'
+      rc=0
+      run_compiled install skill-copy -- "$source" "$destination" how >/dev/null 2>&1 || rc=$?`);
+    expect(await direct('_sc_out="$rc:$(cat "$file")"')).toBe("1:keep");
+  });
+}
+
+it.skipIf(process.platform !== "linux")("a literal replacement character in a skill root uses Bash", async () => {
+  const { direct, predicate } = await fixture();
+  await direct(probeCli('cat "$HOME/base"'));
+  await direct('AGENTS_SKILLS_DIR="$HOME/skills-�"; rc=0; deploy_skills >/dev/null || rc=$?');
+  expect(await predicate('[[ $rc == 0 && ! -e "$HOME/calls" && "$PI_SKILLS_DIR/how" -ef "$HOME/skills-�/how" ]]')).toBe(
+    true,
+  );
+});
+
 it.skipIf(process.platform !== "linux")(
   "deploy links skills in one compiled pass and preserves other Pi entries",
   async () => {

@@ -94,12 +94,9 @@ scrub_managed_skill_extra_links() {
 }
 
 deploy_skill_tree() {
-  local skill_id="$1"
-  local dest_root src_root
+  local skill_id="$1" src_root="$2/$1" dest_root
   dest_root="$(skill_canonical_dir "$skill_id")"
   ensure_dir "$dest_root"
-
-  src_root="$(install_src_dir)/skills/${skill_id}"
   [[ -d "$src_root" ]] || {
     warn "skill source missing: $src_root"
     return 1
@@ -115,12 +112,13 @@ deploy_skill_tree() {
 # Selection doubles as the Linux CLI probe. Only the two complete lists this
 # release can deploy may supply path names. A source install may have no CLI.
 _compiled_skill_ids() {
-  local ids base paths="$AGENTS_SKILLS_DIR/$PI_SKILLS_DIR/$BERCAIL_USER_CONFIG/"
+  local ids base paths="$1/$AGENTS_SKILLS_DIR/$PI_SKILLS_DIR/$BERCAIL_USER_CONFIG/"
   # Both the config path and the returned skill names must match case exactly.
   shopt -q nocasematch && return 1
   [[ "$OSTYPE" == linux* && "$BERCAIL_USER_CONFIG" == "$HOME/.config/bercail/config.toml" ]] || return 1
-  # Like Node, jq replaces invalid UTF-8. The final / keeps trailing newlines.
-  [[ "$(jq -Rrs . <<<"$paths" 2>/dev/null)" == "$paths" ]] || return 1
+  # Node can't distinguish a literal U+FFFD from a lossy argument. The final
+  # / keeps trailing newlines when checking the UTF-8 round trip through jq.
+  [[ "$paths" != *$'\xef\xbf\xbd'* && "$(jq -Rrs . <<<"$paths" 2>/dev/null)" == "$paths" ]] || return 1
   ids="$(run_compiled install skill-ids </dev/null 2>/dev/null)" || return 1
   printf -v base '%s\n' "${BERCAIL_SKILL_IDS[@]}"
   [[ "$ids" == "${base%$'\n'}" || "$ids" == "${base}statechart" ]] || return 1
@@ -128,25 +126,29 @@ _compiled_skill_ids() {
 }
 
 deploy_skills() {
-  local skill_id ids compiled=0
-  local -a skills=() args=(install skill-links)
+  local skill_id ids src compiled=0
+  local -a skills=() args=()
+  src="$(install_src_dir)/skills"
   ensure_dir "$AGENTS_SKILLS_DIR"
   # Folded into the handoff skill; a copy left behind would be read as current.
   run rm -f "$(skill_canonical_dir handoff)/resources/handoff.md" "$(skill_canonical_dir handoff)/resources/keys.md"
-  if ids="$(_compiled_skill_ids)"; then compiled=1; else ids="$(_skill_ids)"; fi
+  if ids="$(_compiled_skill_ids "$src")"; then compiled=1; else ids="$(_skill_ids)"; fi
   while IFS= read -r skill_id; do
     [[ -n "$skill_id" ]] || continue
     if [[ "$skill_id" == statechart ]] && ! _statechart_skill_ours; then
       warn "keeping $(skill_canonical_dir statechart): another statechart skill is there; move it to use bercail's"
       continue
     fi
-    deploy_skill_tree "$skill_id"
     skills+=("$skill_id")
   done <<<"$ids"
   if ((compiled)); then
     [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
-    run_compiled "${args[@]}" -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" "${skills[@]}" || return
+    run_compiled install skill-copy "${args[@]}" -- "$src" "$AGENTS_SKILLS_DIR" "${skills[@]}" || return
+    run_compiled install skill-links "${args[@]}" -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" "${skills[@]}" || return
   else
+    for skill_id in "${skills[@]}"; do
+      deploy_skill_tree "$skill_id" "$src"
+    done
     for skill_id in "${skills[@]}"; do
       ensure_skill_symlink "$PI_SKILLS_DIR" "$skill_id" || return
     done
