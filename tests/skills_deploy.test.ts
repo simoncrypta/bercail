@@ -84,6 +84,77 @@ it("deploy_skills installs canonical skills and links them for pi", async () => 
   expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/handoff/MANIFEST" ]]')).toBe(true);
 });
 
+it.skipIf(process.platform !== "linux")(
+  "deploy links skills in one compiled pass and preserves other Pi entries",
+  async () => {
+    const { direct, predicate } = await fixture();
+    await direct(String.raw`pi="$HOME/.pi/agent/Québec skills"
+    PI_SKILLS_DIR="$pi"
+    mkdir -p "$pi" "$AGENTS_SKILLS_DIR/bstack"
+    ln -s "../../../.agents/skills/bstack" "$pi/bstack"
+    ln -s 'my absent skill' "$pi/how"
+    printf 'mine\n' >"$pi/why"
+    run_compiled() {
+      if [[ "$1" == install && "$2" == skill-links ]]; then echo links >>"$HOME/passes"; fi
+      _compiled "" "$@"
+    }
+    output="$(deploy_skills 2>&1)" || { echo "$output" >&2; exit 1; }`);
+    expect(await predicate('[[ -f "$HOME/passes" && "$(cat "$HOME/passes")" == links ]]')).toBe(true);
+    expect(await predicate('[[ "$(readlink "$pi/handoff")" == "$AGENTS_SKILLS_DIR/handoff" ]]')).toBe(true);
+    expect(await predicate('[[ "$(readlink "$pi/bstack")" == ../../../.agents/skills/bstack ]]')).toBe(true);
+    expect(await predicate('[[ "$output" == *"unchanged: skill link $pi/bstack"* ]]')).toBe(true);
+    expect(await predicate('[[ "$(readlink "$pi/how")" == "my absent skill" ]]')).toBe(true);
+    expect(
+      await predicate('[[ "$output" == *"preserving pre-existing skill link $pi/how -> my absent skill"* ]]'),
+    ).toBe(true);
+    expect(
+      await predicate(
+        '[[ "$(cat "$pi/why")" == mine && "$output" == *"preserving pre-existing skill path $pi/why "* ]]',
+      ),
+    ).toBe(true);
+  },
+);
+
+it.skipIf(process.platform !== "linux")("a compiled link failure stops deploy without retrying in Bash", async () => {
+  const { direct, predicate } = await fixture();
+  await direct(String.raw`run_compiled() {
+      if [[ "$1" == install && "$2" == skill-links ]]; then return 23; fi
+      _compiled "" "$@"
+    }
+    rc=0
+    deploy_skills >/dev/null || rc=$?`);
+  expect(await predicate('[[ "$rc" == 23 && ! -L "$HOME/.pi/agent/skills/handoff" ]]')).toBe(true);
+});
+
+it.skipIf(process.platform !== "linux")(
+  "a file blocking the Pi skills directory fails the compiled deploy",
+  async () => {
+    const { direct, predicate } = await fixture();
+    await direct(String.raw`mkdir -p "$HOME/.pi/agent"
+    printf 'keep\n' >"$PI_SKILLS_DIR"
+    rc=0
+    out="$(deploy_skills 2>&1)" || rc=$?`);
+    expect(await predicate('[[ "$rc" == 1 && "$out" == *"error: installing skill links"* ]]')).toBe(true);
+    expect(await predicate('[[ "$(cat "$PI_SKILLS_DIR")" == keep ]]')).toBe(true);
+  },
+);
+
+it("a source install without the compiled CLI still links the canonical skills", async () => {
+  const { direct, deploy, predicate } = await fixture();
+  await direct("run_compiled() { return 1; }");
+  await deploy();
+  expect(await predicate('[[ "$HOME/.pi/agent/skills/handoff" -ef "$AGENTS_SKILLS_DIR/handoff" ]]')).toBe(true);
+});
+
+it("a dry run reports the Pi links without creating the skills directories", async () => {
+  const { direct, predicate } = await fixture();
+  await direct('out="$(DRY_RUN=1 deploy_skills 2>&1)"');
+  expect(
+    await predicate('[[ "$out" == *"[dry-run] ln -s $AGENTS_SKILLS_DIR/handoff $HOME/.pi/agent/skills/handoff"* ]]'),
+  ).toBe(true);
+  expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR" && ! -e "$HOME/.pi" ]]')).toBe(true);
+});
+
 it("deploy_skills removes the handoff resources an older release installed", async () => {
   const { direct, deploy, predicate } = await fixture();
   await direct(String.raw`mkdir -p "$AGENTS_SKILLS_DIR/handoff/resources"

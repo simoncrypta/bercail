@@ -112,8 +112,25 @@ deploy_skill_tree() {
   fi
 }
 
+# A source install may have no compiled CLI. Like Node, jq replaces invalid
+# UTF-8; check the round trip before writing. The final / keeps trailing newlines.
+_deploy_skill_links() {
+  local skill_id version dirs="$AGENTS_SKILLS_DIR/$PI_SKILLS_DIR/"
+  local -a args=(install skill-links)
+  if [[ "$OSTYPE" == linux* && "$(jq -Rrs . <<<"$dirs" 2>/dev/null)" == "$dirs" ]] &&
+    version="$(run_compiled version </dev/null 2>/dev/null)" && [[ "$version" == 'bercail '*' linux-'* ]]; then
+    [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+    run_compiled "${args[@]}" -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" "$@"
+    return
+  fi
+  for skill_id in "$@"; do
+    ensure_skill_symlink "$PI_SKILLS_DIR" "$skill_id" || return
+  done
+}
+
 deploy_skills() {
   local skill_id
+  local -a skills=()
   ensure_dir "$AGENTS_SKILLS_DIR"
   # Folded into the handoff skill; a copy left behind would be read as current.
   run rm -f "$(skill_canonical_dir handoff)/resources/handoff.md" "$(skill_canonical_dir handoff)/resources/keys.md"
@@ -124,8 +141,9 @@ deploy_skills() {
       continue
     fi
     deploy_skill_tree "$skill_id"
-    ensure_skill_symlink "$PI_SKILLS_DIR" "$skill_id"
+    skills+=("$skill_id")
   done < <(_skill_ids)
+  _deploy_skill_links "${skills[@]}" || return
   statechart_enabled || remove_statechart_skill
   remove_retired_skills
 }

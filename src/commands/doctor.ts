@@ -27,6 +27,7 @@ import { at } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
 import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
+import { skillLink } from "../skillLink.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -528,14 +529,6 @@ const sections = Effect.gen(function* () {
     yield* stale("herdr-layout.sh", src);
   });
 
-  // $(realpath PATH 2>/dev/null || true), as bytes: a name that is not UTF-8
-  // must not equal its U+FFFD alias. $(...) drops NULs and the last line breaks.
-  const resolvedPath = (realpath: string, path: string) =>
-    proc.run(realpath, [path], { stdoutEncoding: "latin1" }).pipe(
-      Effect.map(({ stdout }) => stdout.replaceAll("\0", "").replace(/\n+$/, "")),
-      Effect.orElseSucceed(() => ""),
-    );
-
   // doctor_skill: _doctor_one_skill for each of _skill_ids, the canonical
   // SKILL.md under DIR, then Pi's link to each under PI. A link is ours when
   // realpath gives it and the canonical folder the same nonempty answer;
@@ -556,19 +549,12 @@ const sections = Effect.gen(function* () {
         yield* log(`  ok  skill ${id} [${dest}]`);
       }
     }
-    const realpath = yield* found("realpath");
+    const checkLink = yield* skillLink;
     for (const id of ids) {
       const link = `${pi}/${id}`;
-      const symlink = yield* fs.lstat(link).pipe(
-        Effect.map((info) => info.type === "SymbolicLink"),
-        Effect.orElseSucceed(() => false),
-      );
-      if (symlink && realpath !== undefined) {
-        const resolved = yield* resolvedPath(realpath, link);
-        if (resolved !== "" && resolved === (yield* resolvedPath(realpath, `${dir}/${id}`))) {
-          yield* log(`  ok  skill link for pi [${link}]`);
-          continue;
-        }
+      if ((yield* checkLink(link, `${dir}/${id}`)) === "ours") {
+        yield* log(`  ok  skill link for pi [${link}]`);
+        continue;
       }
       const exists = yield* fs.stat(link).pipe(
         Effect.as(true),

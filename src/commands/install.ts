@@ -3,14 +3,16 @@
 // `mise use -g <spec>`, or the argv of the tool's own installer when mise has
 // none (Herdr), or a spec per CPU for a download pinned by its checksum
 // (bgrep); a tool missing on an OS or CPU it leaves out is reported. Each
-// missing tool is asked about first. Deploying bercail's files is still bash's.
-import { Console, Effect, Option, Schema, Terminal } from "effect";
-import { Command, Flag } from "effect/cli";
+// missing tool is asked about first. Bash deploys the skill trees and passes
+// install skill-links the ones it deployed for Pi to discover.
+import { Console, Effect, FileSystem, Option, Schema, Terminal } from "effect";
+import { Argument, Command, Flag } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import { Env, Host, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
-import { Failed } from "./failed.ts";
+import { skillLink } from "../skillLink.ts";
+import { Failed, failAs } from "./failed.ts";
 
 const Run = Schema.Union([Schema.String, Schema.NonEmptyArray(Schema.String)]);
 const PerCpu = Schema.Struct({ x64: Schema.optional(Schema.String), arm64: Schema.optional(Schema.String) });
@@ -39,6 +41,55 @@ const installs = (os: Os, cpu: "x64" | "arm64") =>
       ? []
       : [{ name, bin: install.bin ?? name, way: way === undefined || isRun(way) ? way : way[cpu] }];
   });
+
+const links = Command.make(
+  "skill-links",
+  {
+    dryRun: Flag.Boolean("dry-run").pipe(Flag.withDefault(false)),
+    dir: Argument.String("canonical").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    pi: Argument.String("pi").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    ids: Argument.String("skill").pipe(
+      Argument.filter(
+        (id) => /^[a-z][a-z0-9-]*$/.test(id),
+        () => "a skill id",
+      ),
+      Argument.atLeast(1),
+    ),
+  },
+  ({ dryRun, dir, pi, ids }) =>
+    Effect.gen(function* () {
+      if (pi === dir) {
+        return;
+      }
+      const fs = yield* FileSystem.FileSystem;
+      const checkLink = yield* skillLink;
+      if (dryRun) {
+        yield* Console.log(`→ [dry-run] mkdir -p ${pi}`);
+      } else {
+        yield* fs.makeDirectory(pi, { recursive: true });
+      }
+      for (const id of ids) {
+        const link = `${pi}/${id}`;
+        const dest = `${dir}/${id}`;
+        const state = yield* checkLink(link, dest);
+        if (state === "ours") {
+          yield* Console.log(`→ unchanged: skill link ${link}`);
+        } else if (state === "foreign") {
+          const target = yield* fs.readLink(link);
+          yield* Console.error(`warning: preserving pre-existing skill link ${link} -> ${target.replace(/\n+$/, "")}`);
+        } else if (yield* fs.exists(link)) {
+          yield* Console.error(`warning: preserving pre-existing skill path ${link} (not a symlink to ${dest})`);
+        } else {
+          yield* Console.log(`→ link skill: ${link} -> ${dest}`);
+          if (dryRun) {
+            yield* Console.log(`→ [dry-run] ln -s ${dest} ${link}`);
+          } else {
+            yield* fs.symlink(dest, link);
+          }
+        }
+      }
+    }).pipe(failAs("error: installing skill links")),
+).pipe(Command.withDescription("Link deployed skills for Pi without replacing existing entries"));
 
 export const install = Command.make(
   "install",
@@ -118,4 +169,7 @@ export const install = Command.make(
         return yield* new Failed();
       }
     }),
-).pipe(Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"));
+).pipe(
+  Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
+  Command.withSubcommands([links]),
+);

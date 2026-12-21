@@ -379,7 +379,8 @@ Config:
 
 Agent skills (\`handoff\`, \`bstack\`, \`how\`, \`why\`, \`unslop\`, \`autopilot\`, \`desk-restore\`, \`unit-testing\`, \`describe\`):
   Installed to ~/.agents/skills/<id> (https://agentskills.io), with a link in
-  ~/.pi/agent/skills for each. Source: skills/<id>/.
+  ~/.pi/agent/skills for each. A different link or file there gets a warning
+  instead of being replaced. Source: skills/<id>/.
   Manual: npx skills add simoncrypta/bercail -s handoff -g
   Handoff stages: bstack and autopilot, both Pi. Each works a beads issue; the
   prompt is one line pointing at it. Headless runs (\`pi -p\`) write
