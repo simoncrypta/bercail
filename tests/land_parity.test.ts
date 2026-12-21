@@ -4,9 +4,11 @@
 // push-CI refusal, the git backend with its warnings and status, the wait's
 // latest runs, CI verdict and land event, on fixture repos built with real git.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, expect, it, vi } from "@effect/vitest";
 import { compact } from "../src/json.ts";
 import { branchOk, ciBad, fromIso, landFull, noPushCi, pushFilter } from "../src/land.ts";
@@ -17,7 +19,7 @@ import { cleanup, fixture, nativeRan, ROOT, sh } from "./parity_harness.ts";
 
 const posixOnly = it.skipIf(process.platform === "win32");
 
-let f: Fixture | undefined;
+let f: (Fixture & { backend?: ReturnType<typeof startBackend> }) | undefined;
 // Work a test started that can outlive it: a timeout ends the test, not its bash or its port
 // call. Teardown stops bash at its next case and waits for all of it before the fixture, with
 // its stand-ins, goes; a gh still running would otherwise find the next one on PATH.
@@ -36,6 +38,7 @@ afterEach(async () => {
   // still runs, and must never reach the next test's. A fixture whose work never ends stays.
   const [current, work] = [f, [...running]];
   f = undefined;
+  current?.backend?.stdin.end();
   running.clear();
   if (current === undefined || !existsSync(current.dir)) {
     return;
@@ -45,18 +48,15 @@ afterEach(async () => {
   cleanup(current);
 });
 
+const LAND_LIBS =
+  'set -o pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"';
+
 // FN ARGS... from lib/land.sh, with the libs bin/bercail loads first, in CWD:
 // its stdout, stderr and status. STDIN is its input, as bytes.
 const bash = (cwd: string, stdin: Buffer | string, fn: string, ...args: Array<string>) => {
   const ran = spawnSync(
     "bash",
-    [
-      "-c",
-      'set -o pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; "$@"',
-      ROOT,
-      fn,
-      ...args,
-    ],
+    ["-c", `${LAND_LIBS}; "$@"`, ROOT, fn, ...args],
     // In the UTF-8 locale the port models: in a C locale bash compared the push
     // filters' patterns as bytes, where the port takes characters.
     { cwd, env: { ...process.env, LC_ALL: "C.UTF-8" }, input: stdin },
@@ -340,14 +340,52 @@ posixOnly("the push-CI refusal names the same workflows and filters as bash's _l
   }
 });
 
+// The fixture changes between cases. One bash waits for each case's PATH and sqlite3.
+// Check the status inside and outside the subshell: SIGINT also looks like 130 outside.
+const startBackend = ({ dir, repo }: Fixture) => {
+  const script = String.raw`exec 3>&1 >&2
+    ${LAND_LIBS}
+    set +e
+    while IFS= read -r -d '' PATH && IFS= read -r -d '' HANDOFF_SQLITE3_BIN; do
+      (set -e; trap 'printf "%s " "$?" >&3' EXIT; git_backend "$1") </dev/null >"$2/out" 2>"$2/err"
+      printf '%s\n' "$?" >&3
+    done`;
+  // Bash can warn before it runs the first line of the script.
+  const startup = openSync(join(dir, "startup"), "w");
+  try {
+    const child = spawn("bash", ["-c", script, ROOT, repo, dir], {
+      cwd: repo,
+      env: { ...process.env, LC_ALL: "C.UTF-8" },
+      stdio: ["pipe", "pipe", startup],
+    });
+    void track(once(child, "close"));
+    const stdin = child.stdin!;
+    const lines = createInterface({ input: child.stdout! });
+    stdin.on("error", () => lines.close());
+    return { stdin, statuses: lines[Symbol.asyncIterator]() };
+  } finally {
+    closeSync(startup);
+  }
+};
+
 // git_backend ROOT in bash, against the port: its answer, its warnings, its status.
 const sameBackend = async (root: string, label: string) => {
-  const ran = bash(root, "", "git_backend", root);
-  const ts = await nativeRan(gitBackend(root));
-  expect(
-    { stdout: ts.value === 130 ? "" : ts.value, stderr: ts.stderr, status: ts.value === 130 ? 130 : 0 },
-    label,
-  ).toEqual({ stdout: ran.stdout, stderr: ran.stderr, status: ran.status });
+  if (f?.repo !== root) throw new Error(`no fixture for ${root}`);
+  f.backend ??= startBackend(f);
+  const { dir, backend } = f;
+  const { stdin, statuses } = backend;
+  stdin.write(`${process.env.PATH}\0${process.env.HANDOFF_SQLITE3_BIN ?? ""}\0`);
+  const [ran, ts] = await Promise.all([statuses.next(), track(nativeRan(gitBackend(root)))]);
+  if (ran.done || stdin.writableEnded) {
+    throw new Error(`bash stopped during ${label}`, { cause: stdin.errored });
+  }
+  expect(readFileSync(join(dir, "startup"), "utf8"), label).toBe("");
+  const status = ts.value === 130 ? 130 : 0;
+  expect(ran.value, label).toBe(`${status} ${status}`);
+  expect({ stdout: ts.value === 130 ? "" : ts.value, stderr: ts.stderr }, label).toEqual({
+    stdout: readFileSync(join(dir, "out"), "latin1"),
+    stderr: readFileSync(join(dir, "err"), "utf8"),
+  });
 };
 
 // One test a backend, and one an Origin URL: on a busy CI runner all of them in one test
@@ -587,7 +625,7 @@ const bashEach = (
         "bash",
         [
           "-c",
-          String.raw`set -o pipefail; source "$0/lib/common.sh"; for n in "${"$"}{BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"
+          String.raw`${LAND_LIBS}
           script="$1" from="$2" to="$3" stop="$4"; shift 4
           for ((i = from; i < to; i++)); do [[ ! -e "$stop" ]] || break; export CASE=$i; eval "$script" || printf 'status %s\n' "$?"; printf '\x1e\n'; done`,
           ROOT,
