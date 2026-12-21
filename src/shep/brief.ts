@@ -15,12 +15,14 @@ import {
   bd,
   bdIssue,
   described,
+  deskNotice,
+  deskRepo,
+  deskStatus,
   directory,
   flat,
   mainOf,
   problem,
   quiet,
-  restart,
   self,
   short,
   validId,
@@ -86,7 +88,7 @@ const locate = (id: string, requested: string) =>
       repo = [...hints][0] ?? "";
     }
     const rec = rows.get(`${repo}\u001f${id}`);
-    const local = all.filter((d) => d.repo === repo);
+    const local = all.filter((d) => deskRepo(d, rows) === repo);
     const desk = local.find((d) => d.issue === id) ?? local.find((d) => d.address === rec?.desk && d.issue === null);
     let main = repo
       ? yield* checkout(repo)
@@ -250,13 +252,7 @@ const screenTail = (desk: Desk) =>
   });
 
 const deskLine = (home: string, desk?: Desk, rec?: Handoff) => {
-  const parts = [
-    desk
-      ? `${who(desk)} ${desk.state}${desk.stale_code ? ", may run stale code" : ""}`
-      : rec?.desk
-        ? `desk ${rec.desk} gone`
-        : "no desk",
-  ];
+  const parts = [desk ? deskStatus(desk) : rec?.desk ? `desk ${rec.desk} gone` : "no desk"];
   if (desk && desk.turn !== null) {
     parts.push(`turn ${desk.turn}`);
   }
@@ -379,8 +375,9 @@ export const brief = (args: ReadonlyArray<string>) =>
         }
       }
     }
-    if (desk?.stale_code) {
-      lines.push(`${who(desk)} may run bercail code older than what is installed; restart it: ${restart(desk)}`);
+    const notice = desk && deskNotice(desk, home);
+    if (notice) {
+      lines.push(notice);
     }
     for (const note of notes) {
       if (note.text.startsWith("bercail todo:")) {

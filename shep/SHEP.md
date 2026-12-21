@@ -745,6 +745,8 @@ and `--issue` when there is one, and say so in one line with its link:
   `run stopped`, report the stop too.
   Never interrupt, resend the job, answer a guard prompt or switch past a
   safety stop to get it moving.
+- Report orphaned sessions separately in a model migration. Their folders
+  are missing. Don't restart them, recreate their folders or close their terminals.
 - A desk that may run stale code (the board, the brief, `bercail update`'s
   list; update restarts none): once it is idle, run `bercail desk restart
   <desk>` yourself, one desk at a time. It ends the desk's

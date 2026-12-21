@@ -271,8 +271,72 @@ it("shep brief and board show a desk's --model from its label, or its handoff wh
   expect(lines).toContain("- app-3: Plain [in_progress] · desk t4 working · plain");
 });
 
-it("shep brief and board mark a desk whose own Pi runs bercail code older than what is installed, with the restart Shep runs", (ctx) => {
-  const { repo, repos, issues, desk, hc, home, env, checked, ok } = shepContext(ctx);
+for (const source of ["terminal", "session"]) {
+  it(`shep board and brief match the orphan's ${source} folder to its handoff and show the live model`, (ctx) => {
+    const { repo, issues, record, desk, home, hc, state, ok } = shepContext(ctx);
+    const app = repo("app");
+    const path = `${app}.gone`;
+    issues(app, ["app-1", "Fix the login", "in_progress"]);
+    writeJson(join(app, ".beads/fake/app-1.json"), json(join(app, ".beads/fake/list.json"))[0]);
+    record({ repo: app, path, issue: "app-1", desk: "t6", space: "s1", model: "old" });
+    desk("t6", source === "terminal" ? path : home, "idle", {
+      "bercail.issue": "app-1",
+      "bercail.space": "s1",
+      "bercail.model": "live",
+    });
+    if (source === "session") {
+      const file = join(hc, "t6.json");
+      writeJson(file, { ...json(file), pid: process.pid });
+      mkdirSync(join(state, "../desk-sessions"));
+      const stat = process.platform === "linux" ? read("/proc/self/stat") : undefined;
+      writeJson(join(state, "../desk-sessions/t6.json"), {
+        address: "t6",
+        pid: process.pid,
+        start_ticks: stat?.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[19],
+        cwd: path,
+      });
+    }
+    for (const view of [ok("board"), ok("brief", "app-1")]) {
+      expect(view).toContain("desk t6 idle, orphaned session");
+      expect(view).toContain("folder ~/Work/app.gone is missing");
+      expect(view).toContain("model live");
+      expect(view).not.toMatch(
+        /desk t6 gone|closed or unknown issues|model old|desk restart t6|review its staged changes/,
+      );
+    }
+  });
+}
+
+it("shep board shows an unassigned orphan, not a previous process's folder or a bare shell", (ctx) => {
+  const { home, state, hc, desk, ok } = shepContext(ctx);
+  const gone = join(home, "Work/gone");
+  desk("t6", home, "idle");
+  const pi = join(hc, "t6.json");
+  writeJson(pi, { ...json(pi), pid: process.pid });
+  mkdirSync(join(state, "../desk-sessions"));
+  writeJson(join(state, "../desk-sessions/t6.json"), {
+    address: "t6",
+    pid: process.pid,
+    start_ticks: "-1",
+    cwd: gone,
+  });
+  desk("t7", gone, "idle");
+  const shell = join(hc, "t7.json");
+  writeJson(shell, {
+    ...json(shell),
+    pid: 7,
+    status: null,
+    reported: false,
+    foreground: { name: "bash", pid: 7, argv: ["bash"] },
+  });
+  desk("t8", gone, "idle");
+  const board = ok("board");
+  expect(board).toContain("desk t8 has an orphaned session: folder ~/Work/gone is missing");
+  expect(board).not.toMatch(/desk t[67]/);
+});
+
+it("shep brief and board distinguish orphaned sessions from desks whose own Pi needs a restart", (ctx) => {
+  const { repo, repos, issues, desk, hc, home, state, env, checked, ok } = shepContext(ctx);
   const app = repo("app");
   writeFileSync(repos, `${app}\n`);
   issues(app, ["app-1", "Fix the login", "in_progress"], ["app-3", "Plain", "in_progress"]);
@@ -284,9 +348,11 @@ it("shep brief and board mark a desk whose own Pi runs bercail code older than w
   });
   desk("t9", app, "working", { "bercail.issue": "app-1" });
   desk("t4", app, "working", { "bercail.issue": "app-3" });
+  desk("t6", `${app}.gone`, "idle");
   for (const [name, pid] of [
     ["t9", 4242],
     ["t4", 4343],
+    ["t6", 4646],
   ] as const) {
     const file = join(hc, `${name}.json`);
     writeJson(file, { ...json(file), pid });
@@ -307,9 +373,15 @@ it("shep brief and board mark a desk whose own Pi runs bercail code older than w
     writeFileSync(join(dir, "environ"), `HOME=${home}\0HC_TERMINAL_ID=${terminal}\0`);
     writeFileSync(join(dir, "stat"), `${pid} (pi) S ${ppid} ${"0 ".repeat(17)}${(started - 1000) * ticks}\n`);
   }
+  pi(4646, 1, 2000, "t6");
   pi(4242, 1, 2000, "t9");
   pi(4343, 1, 4000, "t4");
   pi(4444, 77, 2000, "t4"); // An old Pi in t4's shell, not the desk's own.
+  const sessions = join(state, "../desk-sessions");
+  mkdirSync(sessions);
+  const record = join(sessions, "t9.json");
+  // An earlier Pi's record must not make the live desk look orphaned.
+  writeJson(record, { address: "t9", pid: 1234, cwd: `${app}.old` });
   const restart =
     "desk t9 may run bercail code older than what is installed; restart it: bercail desk restart t9 once it is idle";
   const brief = ok("brief", "app-1").split("\n");
@@ -321,6 +393,17 @@ it("shep brief and board mark a desk whose own Pi runs bercail code older than w
   expect(lines).toContain("- app-3: Plain [in_progress] · desk t4 working · -");
   expect(lines).toContain(restart);
   expect(board).not.toMatch(/^Waiting on the person:.*older than what is installed/ms);
+  expect(board).not.toContain("bercail desk restart t6");
+  expect(lines).toContain("desk t6 has an orphaned session: folder ~/Work/app.gone is missing");
+
+  // Restart uses the session's folder even when hc still reports a live checkout.
+  writeJson(record, { address: "t9", pid: 4242, cwd: `${app}.login` });
+  for (const view of [ok("board"), ok("brief", "app-1")]) {
+    expect(view).toContain("desk t9 working, orphaned session");
+    expect(view).toContain("desk t9 has an orphaned session: folder ~/Work/app.login is missing");
+    expect(view).not.toContain("bercail desk restart t9");
+  }
+  expect(existsSync(`${app}.login`)).toBe(false);
 });
 
 it("the job board is already readable while a slow review queue is still running", (ctx) => {

@@ -1,8 +1,9 @@
 import { Effect } from "effect";
+import { atShell, samePid } from "../desk/resume.ts";
 import { readText } from "../files.ts";
 import { list } from "../jobs/show.ts";
 import { at, byBytes, isJsonObject, jsonOf, parseJson } from "../json.ts";
-import { Paths } from "../platform/capabilities.ts";
+import { Paths, Processes } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { records as toml } from "../platform/toml.ts";
 import { policyJson } from "../policy.ts";
@@ -104,19 +105,19 @@ export const desks = (seconds = 2) =>
           if (!isJsonObject(data) || data.address !== address) {
             return yield* Effect.fail("missing desk detail");
           }
-          return data;
+          return { address, data };
         }),
       { concurrency: "unbounded" },
     );
     const changed = details.length ? yield* stale : [];
     return yield* Effect.forEach(
       details,
-      (d) =>
+      ({ address, data: d }) =>
         Effect.gen(function* () {
           const label = (key: string) => string(at(d.labels, `bercail.${key}`));
           const cwd = string(d.cwd);
-          return {
-            address: String(d.address),
+          const desk: Desk = {
+            address,
             name: string(d.name),
             cwd,
             turn: typeof d.turn === "number" ? d.turn : null,
@@ -128,9 +129,28 @@ export const desks = (seconds = 2) =>
             model: label("model"),
             bg: label("shep") === "bg",
             stale_code: changed.some(
-              (p) => p.terminal === d.address && typeof d.pid === "number" && (p.pid === d.pid || p.ppid === d.pid),
+              (p) => p.terminal === address && typeof d.pid === "number" && (p.pid === d.pid || p.ppid === d.pid),
             ),
-          } satisfies Desk;
+          };
+          if (desk.bg || (!d.reported && atShell(d))) {
+            return desk;
+          }
+          // Restart uses this Pi's session folder. Keep hc's cwd for repo and issue matching.
+          let folder = cwd;
+          if (typeof d.pid === "number" && /^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/.test(address)) {
+            const session = yield* jsonOf(yield* optional(`${yield* state}/desk-sessions/${address}.json`));
+            if (isJsonObject(session) && session.address === address && samePid(session, d)) {
+              const processes = yield* Processes;
+              const ticks = processes.startTicks(d.pid).pipe(Effect.orElseSucceed(() => undefined));
+              if (!session.start_ticks || session.start_ticks === (yield* ticks)) {
+                folder = string(session.cwd) || cwd;
+              }
+            }
+          }
+          if (folder && !(yield* directory(folder))) {
+            desk.missing_folder = folder;
+          }
+          return desk;
         }),
       { concurrency: 8 },
     );

@@ -3,7 +3,7 @@ import type { Schema } from "effect";
 import { jqText } from "../desk/resume.ts";
 import { isJsonObject } from "../json.ts";
 import type { Desk, Issue, Records, Repo } from "./context.ts";
-import { cut, flat, restart, short, who } from "./context.ts";
+import { cut, deskNotice, deskRepo, deskStatus, flat, short, who } from "./context.ts";
 
 const openText = (repo: Repo) => {
   if (typeof repo.open === "number") {
@@ -51,7 +51,7 @@ const deskAction = (repo: string, issue: Issue, desk: Desk) => {
   if (desk.state === "blocked") {
     return `${line} is blocked; ${brief} shows what it asks`;
   }
-  if (desk.state === "idle" || desk.state === "done") {
+  if (!desk.missing_folder && (desk.state === "idle" || desk.state === "done")) {
     return desk.bg
       ? `${line} finished; report it from ${brief}, then hc kill ${desk.name ?? desk.address}`
       : `${line} finished; read its report in ${brief}, then review its staged changes in its space`;
@@ -100,7 +100,7 @@ export const boardText = (
   const open = new Set<string>();
   for (const desk of desks) {
     if (desk.issue !== null) {
-      live.set(`${desk.repo}\u001f${desk.issue}`, desk);
+      live.set(`${deskRepo(desk, records)}\u001f${desk.issue}`, desk);
     }
   }
   const lines: Array<string> = [];
@@ -133,11 +133,7 @@ export const boardText = (
       }
       const phase = issue.phase ?? (issue.status === "open" ? null : issue.status);
       const model = desk ? desk.model : record?.model;
-      const state = desk
-        ? `${who(desk)} ${desk.state}${desk.stale_code ? ", may run stale code" : ""}`
-        : typeof record?.desk === "string"
-          ? `desk ${record.desk} gone`
-          : "no desk";
+      const state = desk ? deskStatus(desk) : typeof record?.desk === "string" ? `desk ${record.desk} gone` : "no desk";
       const title = `- ${head(issue)}${phase === null ? "" : ` [${phase}]`}`;
       const waits = blockers ? ` · blocked by ${blockers}` : "";
       const using = typeof model === "string" ? ` · model ${model}` : "";
@@ -167,14 +163,17 @@ export const boardText = (
   }
   lines.push(...blocked, ...ready);
   const stray = desks.flatMap((d) =>
-    d.issue !== null && !open.has(`${d.repo}\u001f${d.issue}`) ? [`${who(d)} ${d.state} (${d.issue})`] : [],
+    d.issue !== null && !open.has(`${deskRepo(d, records)}\u001f${d.issue}`)
+      ? [`${who(d)} ${d.state} (${d.issue})`]
+      : [],
   );
   if (stray.length) {
     lines.push(`Desks on closed or unknown issues: ${stray.join(", ")}`);
   }
   for (const desk of desks) {
-    if (desk.stale_code) {
-      lines.push(`${who(desk)} may run bercail code older than what is installed; restart it: ${restart(desk)}`);
+    const notice = deskNotice(desk, home);
+    if (notice) {
+      lines.push(notice);
     }
     if (desk.issue === null && desk.state === "blocked") {
       actions.push(`- ${who(desk)} (${short(desk.cwd ?? "?", home)}) is blocked`);

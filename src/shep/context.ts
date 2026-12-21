@@ -23,6 +23,7 @@ export interface Desk {
   model: string | null;
   bg: boolean;
   stale_code: boolean;
+  missing_folder?: string;
 }
 
 export interface Handoff {
@@ -70,10 +71,33 @@ export const cut = (text: string, n: number) => {
     : text;
 };
 export const who = (d: Desk) => (d.bg ? `background Shep ${d.name ?? d.address}` : `desk ${d.address}`);
-export const restart = (d: Desk) =>
-  d.bg
+// A missing checkout can't identify its repo. Only use a matching handoff for display.
+export const deskRepo = (d: Desk, records: Records) => {
+  if (!d.repo && d.missing_folder && d.issue && d.space) {
+    for (const row of records.values()) {
+      if (row.issue === d.issue && row.desk === d.address && row.space === d.space && row.path === d.missing_folder) {
+        return row.repo;
+      }
+    }
+  }
+  return d.repo;
+};
+export const deskStatus = (d: Desk) => {
+  const note = d.missing_folder ? ", orphaned session" : d.stale_code ? ", may run stale code" : "";
+  return `${who(d)} ${d.state}${note}`;
+};
+export const deskNotice = (d: Desk, home: string) => {
+  if (d.missing_folder) {
+    return `${who(d)} has an orphaned session: folder ${short(d.missing_folder, home)} is missing`;
+  }
+  if (!d.stale_code) {
+    return undefined;
+  }
+  const restart = d.bg
     ? "let it report, then start a new one with bercail shep bg"
     : `bercail desk restart ${d.address} once it is idle`;
+  return `${who(d)} may run bercail code older than what is installed; restart it: ${restart}`;
+};
 export const state = Effect.map(Paths, (p) => p.bstackState ?? p.state);
 export const stateDir = Effect.map(state, (dir) => `${dir}/shep`);
 export const self = Effect.gen(function* () {
