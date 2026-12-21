@@ -4,7 +4,7 @@
 // config.toml, put in or taken out in one edit through config set's
 // (editConfigFile). The scheduler passes the slot after --.
 import { Effect } from "effect";
-import { Argument, Command } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
@@ -13,8 +13,8 @@ import { routineList } from "../routineList.ts";
 import { routineSchedule } from "../routineSchedule.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
-import { ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
-import { die, editConfigFile, flags } from "./config.ts";
+import { AT, ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
+import { die, editArg, editConfigFile, editFlags } from "./config.ts";
 import { Failed, usage as usageError } from "./failed.ts";
 
 const usage = usageError(
@@ -48,20 +48,26 @@ const apply = (text: string, file: string, changes: ReadonlyArray<ConfigChange>)
 
 const words = Argument.String("word").pipe(Argument.variadic());
 
-// enable NAME [--at WHEN]: a built-in runs itself unless it runs something
-// already. --at replaces its schedule, every too; with none, it keeps its own or
-// takes the built-in's.
-const enable = Command.make("enable", { words }, ({ words }) =>
+const editArgs = {
+  name: editArg("name").pipe(Argument.filter<string>(Boolean, () => "a routine name")),
+  flags: editFlags,
+};
+
+const at = Flag.String("at").pipe(
+  Flag.filter(
+    (when) => AT.test(when),
+    () => "HH:MM or a day and HH:MM, e.g. Mon 08:00",
+  ),
+  Flag.withDefault(undefined),
+  Flag.withDescription("Replace the schedule with a time such as 09:00 or 'Mon 08:00'"),
+);
+
+// Keep an existing schedule unless --at replaces it, even an interval.
+const enable = Command.make("enable", { ...editArgs, at }, ({ name, at: when, flags }) =>
   Effect.gen(function* () {
-    const parsed = flags(words);
-    const [name, at, when] = parsed?.args ?? [];
-    const withAt = parsed?.args.length === 3 && at === "--at" && when !== "";
-    if (!parsed || name === undefined || (parsed.args.length !== 1 && !withAt)) {
-      return yield* usage;
-    }
     const section = `routine.${routineLabel(name)}`;
     const set = (key: string, value: string): ConfigChange => ({ op: "set", section, key, value });
-    yield* editConfigFile(parsed, `[${section}]`, (text, file) => {
+    yield* editConfigFile(flags, `[${section}]`, (text, file) => {
       const entry = entryOf(text, name);
       const changes: Array<ConfigChange> = [];
       if (!given(entry?.run) && !given(entry?.command)) {
@@ -72,7 +78,7 @@ const enable = Command.make("enable", { words }, ({ words }) =>
         }
         changes.push(set("run", name));
       }
-      if (withAt && when !== undefined) {
+      if (when !== undefined) {
         changes.push({ op: "unset", section, key: "every" }, set("at", when));
       } else if (!given(entry?.at) && !given(entry?.every)) {
         const every = BUILTIN_EVERY.get(name);
@@ -85,20 +91,15 @@ const enable = Command.make("enable", { words }, ({ words }) =>
       return errors.length > 0 ? { error: `routine ${routineLabel(name)}: ${said}` } : edit;
     });
   }),
-).pipe(Command.withDescription("Declare a built-in routine in config.toml: <name> [--at <when>] [--dry-run]"));
+).pipe(Command.withDescription("Declare a built-in routine in config.toml"));
 
 // disable NAME: take its entry out; its state stays, so enable brings it back
 // where it was. Your own command lives only in the entry, so that one stays, as
 // does an issues routine's own source command.
-const disable = Command.make("disable", { words }, ({ words }) =>
+const disable = Command.make("disable", editArgs, ({ name, flags }) =>
   Effect.gen(function* () {
-    const parsed = flags(words);
-    const [name] = parsed?.args ?? [];
-    if (!parsed || name === undefined || parsed.args.length !== 1) {
-      return yield* usage;
-    }
     const section = `routine.${routineLabel(name)}`;
-    yield* editConfigFile(parsed, `[${section}]`, (text, file) => {
+    yield* editConfigFile(flags, `[${section}]`, (text, file) => {
       const entry = entryOf(text, name);
       if (given(entry?.command) || given(entry?.source_command)) {
         return {
@@ -113,7 +114,7 @@ const disable = Command.make("disable", { words }, ({ words }) =>
       );
     });
   }),
-).pipe(Command.withDescription("Take a routine's entry out of config.toml: <name> [--dry-run]"));
+).pipe(Command.withDescription("Take a routine's entry out of config.toml"));
 
 // list [--json]: as text, or as data for the Routines panel.
 const list = Command.make("list", { words }, ({ words }) =>

@@ -6337,10 +6337,15 @@ async function pinConfigEdit(read: Read, dir: string, words: string[]) {
   )
     fail("a config change is handed off only as bercail config set|unset … or bercail routine enable|disable …");
   const bin = process.env.BERCAIL_BIN || "bercail";
-  const shown = await read(bin, [...words.slice(1), "--dry-run"], dir);
+  // The caller's -- ends the options, including the card's.
+  const end = words.includes("--") ? words.indexOf("--") : words.length;
+  const withFlags = (...flags: string[]) => [...words.slice(1, end), ...flags, ...words.slice(end)];
+  const shown = await read(bin, withFlags("--dry-run"), dir);
+  if (!shown.startsWith("unchanged: ") && !/^--- .+\n\+\+\+ .+\n@@ /.test(shown))
+    fail("no config diff to approve; check the arguments or put -- before a literal flag");
   const lines = shown.split("\n").filter((line) => /^[-+]/.test(line));
   const diff = lines.length ? lines.join("\n") : shown;
-  const argv = ["bercail", ...words.slice(1), "--expect", createHash("sha256").update(diff).digest("hex")];
+  const argv = ["bercail", ...withFlags("--expect", createHash("sha256").update(diff).digest("hex"))];
   return { kind: "command" as const, dir, argv, diff };
 }
 

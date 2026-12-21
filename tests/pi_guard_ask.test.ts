@@ -1603,6 +1603,17 @@ test("a config change pins bercail itself, the lines its --dry-run changes and t
   ];
   expect(facts).toStrictEqual({ kind: "command", dir: repo, argv, diff });
   expect(runOf(facts)).toStrictEqual({ argv: [cli, ...argv.slice(1)], cwd: repo });
+  for (const flag of ["--version", "--help", "--completions bash"]) {
+    await expect(pin(`bercail config set bstack claude ${flag}`, repo)).rejects.toThrow(/no config diff/);
+  }
+  const literal = await pin("bercail config set bstack claude -- --version", repo);
+  expect(literal).toMatchObject({ diff: expect.stringContaining('+claude = "--version"') });
+  expect(runOf(literal).argv.slice(-4)).toEqual([
+    "--expect",
+    expect.stringMatching(/^[a-f0-9]{64}$/),
+    "--",
+    "--version",
+  ]);
   expect(readFileSync(config, "utf8")).toBe("[shep]\nrollover = false # mine\n");
   expect(await pin(`cd ${repo} && bercail routine enable deps`)).toMatchObject({
     diff: `--- ${config}\n+++ ${config}\n+\n+[routine.deps]\n+run = "deps"\n+at = "08:00"`,

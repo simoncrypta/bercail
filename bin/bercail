@@ -234,13 +234,11 @@ lib_as_folder() {
 }
 
 # CMD [WORDS...]: whether a --help or -h among the words asks about CMD. Words
-# after -- are another command's (sandbox, scratch run), and config's words past
-# its verb are TOML names, which may look like flags.
+# after -- are literal arguments or another command's (sandbox, scratch run).
 asks_help() {
   local cmd="$1" word
   shift
   [[ "$cmd" != help && "$cmd" != -h && "$cmd" != --help ]] || return 1
-  [[ "$cmd" != config || $# -le 2 ]] || return 1
   for word in "$@"; do
     [[ "$word" != -- ]] || return 1
     [[ "$word" != --help && "$word" != -h ]] || return 0
@@ -328,10 +326,8 @@ main() {
       cmd_shep "$@"
       ;;
     config)
-      # Compiled (src/commands/config.ts): its words after --, so a key like
-      # --help is a key, and config reads --dry-run and --expect itself.
       if [[ "${1:-}" == get || "${1:-}" == set || "${1:-}" == unset ]]; then
-        compiled config "$1" -- "${@:2}"
+        compiled config "$@"
       else
         compiled config
       fi
@@ -411,9 +407,8 @@ main() {
       esac
       ;;
     routine)
-      # enable and disable are compiled (src/commands/routine.ts), their words after --.
       if [[ "${1:-}" == enable || "${1:-}" == disable ]]; then
-        compiled routine "$1" -- "${@:2}"
+        compiled routine "$@"
       else
         load_libs
         # shellcheck source=/dev/null
