@@ -91,6 +91,8 @@ it("reads each key's last line when it fits the key's type, and leaves out what 
         "colour = 42",
         "[bstack]",
         "statechart = true",
+        "[beads]",
+        "dolt = true",
         "[shep]",
         "compact_at = 250000",
         "[git]",
@@ -108,6 +110,7 @@ it("reads each key's last line when it fits the key's type, and leaves out what 
   expect(config).toEqual({
     layout: { review: "hunk" },
     bstack: { statechart: true },
+    beads: { dolt: true },
     shep: { compact_at: 250000 },
     git: { "~/a": "gh" },
     policy: { "~/r": { pr_draft: true } },

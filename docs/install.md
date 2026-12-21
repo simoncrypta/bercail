@@ -64,6 +64,37 @@ What this does not cover:
 - `bercail update` to a release from before this layout first makes `lib` a folder again, a copy, since that release deploys through it; that release's piped `install.sh` writes into the folder `lib` names.
 - The source is not locked: two updates or installs at once, or a clone edited while it deploys, can still give a folder two releases' files when the build-id does not tell them apart (it reads `dirty` or `unknown`, or the release changes and changes back).
 
+## Local Dolt for Beads
+
+With many desks, even `bd show` can time out waiting for the embedded database. On a copy of a 1,249-issue store, ten concurrent readers hit a two-second limit on all 90 `show`, `list` and `comments` calls. With one warm server per repo, none timed out (p95 by command: 325, 860 and 524 ms). Ten full `list --all --limit 0` calls at once still took 2.19 s at p95. Full GC halved the embedded store but left the queue. Don't compact as part of the switch: it rewrites history, and the default replay failed on an older schema change in this store.
+
+**Install the tool first.** For bd 1.4, use Dolt ≥ 2.6.0 (tested with 2.8.6). With mise, set `dolt = true` under `[beads]` in [config.toml](config.md) and run `bercail reconfigure`. Install and update use the same tested version for a missing binary: `mise use -g github:dolthub/dolt@2.8.6`. Without mise, install [Dolt](https://github.com/dolthub/dolt/releases) yourself. Check `bd --version` and `dolt version` on the machine running the desks. This setting never changes a database, starts a server or upgrades an existing binary.
+
+**Switch one main checkout at a time.** These steps are for bd 1.4's default local `embeddeddolt` layout only. The mode in `.beads/metadata.json` wins over `config.local.yaml`. If tracked, coordinate the edit with every clone: checking out the new mode without moving that clone's data can open an empty store. Don't switch modes by changing branches.
+
+1. Pause Shep, routines, desks and other bd clients in every worktree. Confirm `bd dolt status --json` names this checkout's `.beads/embeddeddolt`, with no server, shared store or overrides. Save `bd list --all --limit 0 --json`, `bd dolt remote list` and a full private copy of `.beads` outside the repo. Verify the backup before proceeding.
+2. From the main checkout, move the existing data, including its history and remotes. Don't run `bd init`, import JSONL or start over an empty directory. Stop on any error; if interrupted between renames, restore the matching directory name and mode before any bd call.
+
+   ```sh
+   (
+     set -eu
+     cd .beads
+     test ! -e dolt && test ! -L dolt || exit 1
+     db=$(jq -er 'select(.dolt_mode == "embedded") | .dolt_database' metadata.json)
+     test -d "embeddeddolt/$db/.dolt"
+     next=$(mktemp metadata.XXXXXX)
+     jq '.dolt_mode = "server"' metadata.json > "$next"
+     mv embeddeddolt dolt
+     mv "$next" metadata.json
+   )
+   ```
+
+3. Run `bd dolt start`, then `bercail doctor`. Compare the issues and remotes with the saved results. In a linked worktree check `bd dolt status --json` for the **same data directory, PID and port**, and read a known issue. Only then resume clients. `bd dolt push` and `bd dolt pull` still use the existing remote; no sync is part of the switch.
+
+bd binds `dolt sql-server` to `127.0.0.1` on a free port recorded in `.beads/dolt-server.port`. Use this only on a trusted machine: other local users can reach that listener. No fixed port, shared server or systemd unit is needed. For explicit server mode, `bercail doctor` runs `BEADS_DOLT_AUTO_START=false bd dolt status --json` in the main checkout. With auto-start off, bd 1.4 pings SQL without waking the server. `bd dolt test` alone can pass on an unrelated open port. A normal bd read can auto-start the server. Once you've checked the data is in place, you can warm it with `bd dolt start`. If that fails, inspect `.beads/dolt-server.log` before retrying.
+
+**Roll back:** pause clients again. Run `bd dolt stop` and verify `bd dolt status --json` reports it stopped. With no `embeddeddolt` already there, move `.beads/dolt` back to `.beads/embeddeddolt` and restore `"dolt_mode": "embedded"` before using bd. Recheck issues and remotes. Keep the current data, not a pre-switch backup missing newer writes.
+
 ## From herdr.dev
 
 The layout is also shared on its own at [herdr.dev/layouts](https://herdr.dev/layouts/): [`bercail/`](../bercail) holds the layout, its mods, its keys, and a [RECIPE.md](../bercail/RECIPE.md). When you ask your agent to add it, the recipe tells it to ask you, install bercail with the commands above, switch to the layout, and then tell you the keys and commands to start with.

@@ -167,6 +167,29 @@ EOF
     "ensure_pi calls mise use -g pi"
 }
 
+@test "only [beads] dolt = true installs Dolt, once, without opening a store" {
+  local dir="$BATS_TEST_TMPDIR/dolt"
+  mkdir -p "$dir/bin" "$dir/home/.local/bin"
+  isolated_sys "$dir/sys"
+  ln -s "$(command -v awk)" "$dir/sys/awk"
+  ln -s "$(command -v dirname)" "$dir/sys/dirname"
+  export BERCAIL_USER_CONFIG="$dir/config.toml"
+  cat >"$dir/bin/mise" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$MISE_CALL_LOG"
+ln -s /bin/true "$HOME/.local/bin/dolt"
+EOF
+  printf '#!/bin/sh\necho bd >>"$MISE_CALL_LOG"\n' >"$dir/bin/bd"
+  chmod +x "$dir/bin/"*
+  printf '[beads]\ndolt = false\n' >"$BERCAIL_USER_CONFIG"
+  with_isolated_path "$dir" ensure_dolt
+  [[ ! -e "$dir/mise.log" ]]
+  printf '[beads]\ndolt = true\n' >"$BERCAIL_USER_CONFIG"
+  with_isolated_path "$dir" ensure_dolt
+  with_isolated_path "$dir" ensure_dolt
+  assert_eq 'use -g github:dolthub/dolt@2.8.6' "$(<"$dir/mise.log")" 'only install the missing binary'
+}
+
 @test "ensure_mise_shims puts mise shims ahead of brew" {
   local case_dir="$BATS_TEST_TMPDIR/shim-order" got
   mkdir -p "$case_dir/home/.local/share/mise/shims" \

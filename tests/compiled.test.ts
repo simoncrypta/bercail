@@ -4373,7 +4373,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         const ran = yield* resumeRun(home, { BERCAIL_ROOT: root }, linux, raw);
         expect([ran.lines.slice(ran.lines.indexOf(LEAD_OK)), ran.passed]).toEqual([report, true]);
         expect(readFileSync(join(home.bin, "git.argv"), "utf8")).toBe(
-          `-C\n${root}\nrev-parse\n--is-inside-work-tree\n--show-prefix\nHEAD\nrev-parse\n--show-toplevel\n`,
+          `-C\n${root}\nrev-parse\n--is-inside-work-tree\n--show-prefix\nHEAD\nrev-parse\n--show-toplevel\nworktree\nlist\n--porcelain\n`,
         );
         // An earlier failure still fails doctor, the block the same.
         writeFileSync(join(home.home, ".zshrc"), "");

@@ -430,6 +430,15 @@ ensure_pi() {
   dep_present pi || { ! deps_asked && maybe_mise_install pi pi; } || warn "missing pi (install with: mise use -g pi)"
 }
 
+# Only the executable. Switching a repo needs a backup and all its writers stopped.
+ensure_dolt() {
+  [[ -r "$BERCAIL_USER_CONFIG" ]] || return 0
+  # shellcheck source=lib/toml.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
+  [[ "$(toml_get "$BERCAIL_USER_CONFIG" beads dolt)" == true ]] || return 0
+  maybe_mise_install dolt github:dolthub/dolt@2.8.6 || warn "missing dolt (install Dolt 2.6.0 or newer for bd server mode)"
+}
+
 # bgrep for desks' search, on update as on install: the build lib/deps.json pins
 # for this OS and CPU, through mise. Without it, desks search with rg.
 ensure_bgrep() {

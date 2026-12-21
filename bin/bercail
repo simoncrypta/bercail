@@ -181,6 +181,7 @@ cmd_reconfigure() {
   deploy_skills
   ensure_pi
   ensure_tuicr
+  ensure_dolt
   ensure_statechart_tools || true
   deploy_bstack
   sync_omarchy_default_agent

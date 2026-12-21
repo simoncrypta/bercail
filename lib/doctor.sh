@@ -397,6 +397,44 @@ doctor_entire() {
   esac
 }
 
+# Probe the main checkout as Shep sees it. An ordinary bd read would start a stopped server.
+doctor_beads() (
+  local var main mode out
+  for var in "${!BD_@}" "${!BEADS_@}" "${!GIT_@}"; do
+    [[ "$var" == BEADS_ACTOR ]] || unset "$var"
+  done
+  main="$(git_backend_main "$PWD")" || exit 0
+  [[ -f "$main/.beads/metadata.json" ]] || exit 0
+  log ""
+  log "Beads ($main):"
+  if ! mode="$(jq -er -s 'select(length == 1) | .[0] | objects | .dolt_mode | if . == null then "" else ascii_downcase end' \
+    "$main/.beads/metadata.json" 2>/dev/null)"; then
+    log "  unknown  Beads' mode: .beads/metadata.json is not a JSON object with a text dolt_mode"
+    exit 0
+  fi
+  if [[ "$mode" != server ]]; then
+    log "  ok  dolt_mode ${mode:-embedded}; doctor checks a Dolt server only in server mode"
+    exit 0
+  fi
+  if ! command -v bd >/dev/null 2>&1; then
+    log "  missing  bd, so the Dolt server is not checked"
+    exit 1
+  fi
+  cd "$main" || exit 1
+  # With auto-start off, bd 1.4 status pings SQL. bd dolt test only checks the port.
+  export BEADS_DOLT_AUTO_START=false
+  if out="$(_git_backend_bounded 10 bd dolt status --json </dev/null 2>/dev/null)" \
+    && jq -e '.running == true' <<<"$out" >/dev/null 2>&1; then
+    log "  ok  the Dolt server answers SQL (bd dolt status)"
+  elif ! command -v dolt >/dev/null 2>&1; then
+    log "  missing  dolt, and the Dolt server is not answering (for local data, install Dolt 2.6.0 or newer)"
+    exit 1
+  else
+    log "  unreachable  the Dolt server is not answering (check the endpoint and existing data before bd dolt start)"
+    exit 1
+  fi
+)
+
 # A client's backend: hc reaches it, and the bercail there is this one's version,
 # since the mods here speak to it. `bercail help` prints the version on its first
 # line in every release, so an older backend answers too. A newer one prints its
@@ -524,6 +562,7 @@ cmd_doctor() {
   source "$(dirname "${BASH_SOURCE[0]}")/todo.sh"
   doctor_todo
   doctor_entire
+  doctor_beads || failures=1
   # shellcheck source=/dev/null
   source "$(dirname "${BASH_SOURCE[0]}")/scratch.sh"
   doctor_scratch
