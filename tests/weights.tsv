@@ -49,6 +49,7 @@ tests/desk_secret.test.ts	2.242
 tests/desk_session_pi.bats	0
 tests/desk_session_pi.test.ts	0.231
 tests/desk_upgrade.bats	358.213
+tests/device_scope.test.ts	4.660
 tests/doctor_compiled.test.ts	26.721
 tests/doctor_compiled_more.test.ts	111.871
 tests/doctor_desk_pi.test.ts	0.185
