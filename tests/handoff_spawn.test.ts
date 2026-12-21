@@ -414,3 +414,59 @@ it("missing bd or an unknown issue writes a blocked result and starts nothing", 
     { node: true },
   );
 });
+
+it("bd reads wait out a busy workspace gate, ten tries half a second apart; a comment is not retried", async () => {
+  await handoff(String.raw`
+  local wt="$BATS_TEST_TMPDIR/busy-wt" rc=0 err
+  mkdir -p "$wt"
+  _bd_stub
+  _fast_sleep
+  export BD_CALLS="$BATS_TEST_TMPDIR/bd-calls" BD_BUSY="$BATS_TEST_TMPDIR/bd-busy" BD_TITLE="Busy job"
+
+  echo 3 >"$BD_BUSY"
+  handoff_issue_exists "$wt" "$ISSUE" || fail "an issue behind a busy gate read as missing"
+  [[ "$(grep -c '^show ' "$BD_CALLS")" -eq 4 ]] || fail "three busy shows, then one that answers: $(cat "$BD_CALLS")"
+  [[ "$(cat "$BATS_TEST_TMPDIR/sleeps")" == $'0.5\n0.5\n0.5' ]] || fail "sleeps: $(cat "$BATS_TEST_TMPDIR/sleeps")"
+
+  echo 1 >"$BD_BUSY"
+  [[ "$(BD_BUSY_STDERR=1 handoff_issue_title "$wt" "$ISSUE")" == "Busy job" ]] || fail "busy on stderr should be retried for the title"
+
+  : >"$BD_CALLS"
+  echo 99 >"$BD_BUSY"
+  err="$(handoff_issue_exists "$wt" "$ISSUE" 2>&1)" || rc=$?
+  [[ "$rc" -eq 2 && "$err" == *"workspace gate busy"* ]] || fail "busy gate read as missing: $rc [$err]"
+  [[ "$(grep -c '' "$BD_CALLS")" -eq 10 ]] || fail "ten tries at most: $(grep -c '' "$BD_CALLS")"
+
+  : >"$BD_CALLS"
+  err="$(handoff_issue_comment "$wt" "$ISSUE" "hello" 2>&1)"
+  [[ "$(grep -c '' "$BD_CALLS")" -eq 1 && "$err" == *"could not add the handoff comment"* ]] \
+    || fail "a write is tried once: $(cat "$BD_CALLS") [$err]"`);
+});
+
+it("a bd that fails for another reason is reported with its error, once, not as an unknown issue", async () => {
+  await handoff(
+    String.raw`
+  local wt="$BATS_TEST_TMPDIR/bd-broken" rc=0 out stub="$BATS_TEST_TMPDIR/bin/pi-ran"
+  _start_fixture "$wt"
+  _bd_stub
+  _pi_ready
+  export BD_CALLS="$BATS_TEST_TMPDIR/bd-calls" BD_FAIL="Error: database disk image is malformed"
+
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/sh\necho ran >"%s/pi-ran"\n' "$BATS_TEST_TMPDIR" >"$stub"
+  chmod +x "$stub"
+  rc=0
+  out="$(cd "$wt" && HANDOFF_PI_BIN="$stub" "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" 2>/dev/null)" || rc=$?
+  [[ "$rc" -ne 0 ]] || fail "an unreadable issue should exit nonzero"
+  jq -e --arg e "$BD_FAIL" '.status=="blocked" and (.summary | contains($e)) and (.summary | contains("not found") | not)' \
+    "$wt/.bercail/handoff-result.json" >/dev/null || fail "headless block: $(cat "$wt/.bercail/handoff-result.json")"
+  [[ ! -f "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "pi must not start on an unreadable issue"
+
+  _desk_fixture bd-broken-desk
+  : >"$BD_CALLS"
+  out="$(_desk_spawn 2>&1)" && fail "a desk started on an unreadable issue: $out"
+  [[ "$out" == *"$BD_FAIL"* && "$out" != *"not found"* ]] || fail "--branch: $out"
+  [[ "$(grep -c '^show ' "$BD_CALLS")" -eq 1 ]] || fail "only a busy gate is retried: $(cat "$BD_CALLS")"`,
+    { node: true },
+  );
+});

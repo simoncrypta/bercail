@@ -79,3 +79,136 @@ STUB
   chmod +x "$stub"
   HANDOFF_PI_BIN="$stub" "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" >/dev/null
 }
+
+# shellcheck disable=SC2016 # $1 expands when the fake sleep runs.
+# A sleep that returns at once and logs its argument, so ten busy tries take no time.
+_fast_sleep() {
+  mkdir -p "$BATS_TEST_TMPDIR/fast-sleep"
+  printf '#!/bin/sh\necho "$1" >>"%s/sleeps"\n' "$BATS_TEST_TMPDIR" >"$BATS_TEST_TMPDIR/fast-sleep/sleep"
+  chmod +x "$BATS_TEST_TMPDIR/fast-sleep/sleep"
+  export PATH="$BATS_TEST_TMPDIR/fast-sleep:$PATH"
+}
+
+# A --branch spawn through the real herdr-layout.sh, with fake wt, Herdr app and
+# hc. hc run's argv lands in $DESK_ARGV, its calls in $DESK_HC_LOG. wt and the
+# app log to $DESK_HERDR_LOG; the shown space is in $DESK_SHOWN (sp-keep first),
+# and space.new shows the new space, as the app does.
+_desk_fixture() {
+  local name="$1"
+  DESK_REPO="$BATS_TEST_TMPDIR/$name"
+  DESK_BIN="$BATS_TEST_TMPDIR/$name-bin"
+  DESK_HOME="$BATS_TEST_TMPDIR/$name-home"
+  DESK_STATE="$BATS_TEST_TMPDIR/$name-state"
+  git_init "$DESK_REPO"
+  mkdir -p "$DESK_BIN" "$DESK_HOME/.config/worktrunk"
+  cp "$ROOT/config/worktrunk/herdr-layout.sh" "$DESK_HOME/.config/worktrunk/herdr-layout.sh"
+  cat >"$DESK_BIN/wt" <<'WT'
+#!/usr/bin/env bash
+printf 'wt %s\n' "$*" >>"$DESK_HERDR_LOG"
+# The spawn's setup calls, in a checkout: the approvals list ($DESK_APPROVALS,
+# else none), the copy (main's ignored folders, as a config without excludes
+# copies them), the default branch and the project's hooks, which fail, as wt
+# 0.82's do, when the approvals list no project pre-start hook.
+# $DESK_WT_FAIL=copy|hook fails one.
+if [[ "$1" == -C ]]; then
+  dir="$2"
+  shift 2
+  case "$*" in
+    "config approvals list --format=json")
+      if [[ -n ${DESK_APPROVALS:-} ]]; then cat "$DESK_APPROVALS"; else printf '{"state":"no_commands","commands":[]}\n'; fi ;;
+    "step copy-ignored")
+      [[ ${DESK_WT_FAIL:-} != copy ]] || exit 1
+      main="$(git -C "$dir" worktree list --porcelain | awk '/^worktree / { print substr($0, 10); exit }')"
+      (cd "$main" && git ls-files -z --others --ignored --exclude-standard | xargs -0 -r cp --parents -t "$dir") ;;
+    "step eval {{ default_branch }}") git -C "$dir" symbolic-ref --short HEAD ;;
+    "hook pre-start --foreground project:" | "hook pre-start --foreground project: --var base="*)
+      [[ -n ${DESK_APPROVALS:-} ]] && jq -e 'any(.commands[]; .phase == "pre-start")' "$DESK_APPROVALS" >/dev/null \
+        || { echo "✗ No project pre-start hooks configured" >&2; exit 1; }
+      [[ ${DESK_WT_FAIL:-} != hook ]] || { echo "deps: npm ci exited 1" >&2; exit 1; } ;;
+    *) echo "fake wt: unexpected wt -C $dir $*" >&2; exit 99 ;;
+  esac
+  exit 0
+fi
+branch="" create=0 base=HEAD hooks=1
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --create) branch="$2" create=1; shift 2 ;;
+    --no-hooks) hooks=0; shift ;;
+    --base) base="$2"; shift 2 ;;
+    switch | --*) shift ;;
+    *) branch="$1"; shift ;;
+  esac
+done
+main="$(git worktree list --porcelain | awk '/^worktree / { print substr($0, 10); exit }')"
+# Without --create, as wt does: the local branch, else a tracking branch from origin's.
+if [[ "$create" -eq 1 ]]; then
+  git -C "$main" worktree add -q -b "$branch" "$main.$branch" "$base"
+else
+  git -C "$main" worktree add -q "$main.$branch" "$branch"
+fi
+# Its post-start hook's space, as the app lists it; --no-hooks makes none.
+[[ "$hooks" -eq 0 ]] || printf '%s' "$(cd "$main.$branch" && pwd -P)" >"$DESK_FOLDER"
+WT
+  cat >"$DESK_BIN/herdr-app" <<'HERDR'
+#!/usr/bin/env bash
+printf 'herdr-app %s\n' "$*" >>"$DESK_HERDR_LOG"
+[[ -f "$DESK_SHOWN" ]] || printf 'sp-keep' >"$DESK_SHOWN"
+case "$1 ${2:-}" in
+  "status ") printf '{"space":"%s"}\n' "$(cat "$DESK_SHOWN")" ;;
+  "ls ")
+    f=""
+    [[ -f "$DESK_FOLDER" ]] && f="$(cat "$DESK_FOLDER")"
+    # $DESK_APP_SPACES: more open spaces, a JSON array.
+    jq -nc --arg f "$f" --argjson more "${DESK_APP_SPACES:-[]}" \
+      '{spaces: ((if $f == "" then [] else [{id:"sp1",name:"Lbl",folder:$f,tabs:[{terminals:[{terminal:"t9"}]}]}] end) + $more)}'
+    ;;
+  "do space.new")
+    printf '%s' "$6" >"$DESK_FOLDER"
+    printf 'sp1' >"$DESK_SHOWN"
+    printf '{"space":"sp1"}\n'
+    ;;
+  "do space.select") printf '%s' "$4" >"$DESK_SHOWN"; printf '{"ok":true}\n' ;;
+  *) printf '{"ok":true}\n' ;;
+esac
+HERDR
+  cat >"$DESK_BIN/hc" <<'HC'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$DESK_HC_LOG"
+if [[ "$1" == run ]]; then
+  printf '%s\0' "$@" | jq -Rs 'split("\u0000") | .[:-1]' >"$DESK_ARGV"
+fi
+case "$1" in
+  # $DESK_HC_LS: the terminals, labels and foreground included; ls takes
+  # --label K=V filters, as hc's does, and get prints one.
+  ls)
+    want='[]'
+    while [[ $# -gt 0 ]]; do
+      [[ "$1" != --label ]] || want="$(jq -c --arg kv "$2" '. + [$kv]' <<<"$want")"
+      shift
+    done
+    jq -c --argjson w "$want" '{terminals: [.terminals[] | select(. as $t | all($w[]; ($t.labels // {})[split("=")[0]] == (split("=")[1:] | join("="))))]}' \
+      "${DESK_HC_LS:-$DESK_HC_NONE}" ;;
+  get) jq -ce --arg a "$2" '.terminals[] | select(.address == $a)' "${DESK_HC_LS:-$DESK_HC_NONE}" || printf '{}\n' ;;
+  run) [[ -z ${DESK_HC_RUN_FAIL:-} ]] || exit 1; printf '{"address":"t9"}\n' ;;
+  *) printf '{}\n' ;;
+esac
+HC
+  chmod +x "$DESK_BIN/wt" "$DESK_BIN/herdr-app" "$DESK_BIN/hc"
+  _bd_stub
+  _pi_ready
+  export DESK_FOLDER="$BATS_TEST_TMPDIR/$name-folder" DESK_HC_LOG="$BATS_TEST_TMPDIR/$name-hc.log"
+  export DESK_ARGV="$BATS_TEST_TMPDIR/$name-hc.argv"
+  export DESK_HERDR_LOG="$BATS_TEST_TMPDIR/$name-herdr.log" DESK_SHOWN="$BATS_TEST_TMPDIR/$name-shown"
+  : >"$DESK_HC_LOG"
+  export DESK_HC_NONE="$BATS_TEST_TMPDIR/$name-hc-none.json"
+  printf '{"terminals":[]}\n' >"$DESK_HC_NONE"
+}
+
+# handoff-spawn --branch feat --stage bstack --issue $ISSUE --clean, plus $@.
+_desk_spawn() {
+  (cd "$DESK_REPO" && HOME="$DESK_HOME" PATH="$DESK_BIN:$PATH" \
+    HERDR_APP_BIN="$DESK_BIN/herdr-app" HC_BIN="$DESK_BIN/hc" \
+    XDG_STATE_HOME="$DESK_STATE" BERCAIL_BIN="$BATS_TEST_TMPDIR/no-bercail" \
+    HANDOFF_PI_PROFILE="$HANDOFF_PI_PROFILE" \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --branch feat --stage bstack --issue "$ISSUE" --clean "$@")
+}
