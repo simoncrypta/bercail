@@ -212,3 +212,31 @@ _desk_spawn() {
     HANDOFF_PI_PROFILE="$HANDOFF_PI_PROFILE" \
     "$ROOT/skills/handoff/scripts/handoff-spawn" --branch feat --stage bstack --issue "$ISSUE" --clean "$@")
 }
+
+git_dir() { git -C "$1" rev-parse --path-format=absolute --git-common-dir; }
+
+# What any gt command leaves behind in a repo: the config, nothing tracked.
+graphite_auto_init() {
+  printf '{"trunk":"master","trunks":[{"name":"master"}]}\n' >"$(git_dir "$1")/.graphite_repo_config"
+}
+
+_fake_gt() {
+  local bin="$1" log="$2" body="$3"
+  mkdir -p "$bin"
+  : >"$log"
+  cat >"$bin/gt" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$log"
+args=" \$* "
+$body
+EOF
+  chmod +x "$bin/gt"
+}
+
+_track_fixture() {
+  local repo="$1" sibling="$1.feat"
+  git_init "$repo"
+  git -C "$repo" branch parent-branch
+  git -C "$repo" worktree add -q -b feat "$sibling" parent-branch
+  graphite_auto_init "$repo"
+}
