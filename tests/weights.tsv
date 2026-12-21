@@ -8,7 +8,7 @@
 tests/actor_pi.bats	0
 tests/actor_pi.test.ts	0.018
 tests/agents_mod.test.ts	0.053
-tests/autopilot_state.bats	12.686
+tests/autopilot_state.test.ts	6.573
 tests/bash_runtime.test.ts	0.420
 tests/behaviors.test.ts	0.039
 tests/benchmarks_replay.test.ts	1.800

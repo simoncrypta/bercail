@@ -1,0 +1,1 @@
+package.json skills/autopilot/scripts/pr-state.sh tests/autopilot_state.test.ts tests/setup.ts tests/shell.ts tests/test_helper.bash tests/tool_path.sh tsconfig.json vite.config.ts
