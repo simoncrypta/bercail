@@ -1692,6 +1692,55 @@ const sections = Effect.gen(function* () {
     );
   });
 
+  // doctor_beads: probe the main checkout as Shep sees it. An ordinary bd read would start a stopped server.
+  const beads = Effect.gen(function* () {
+    const env = Object.fromEntries(
+      Object.entries(yield* (yield* Env).vars).filter(([key]) => !/^(BD_|BEADS_(?!ACTOR$)|GIT_)/.test(key)),
+    );
+    const git = yield* found("git");
+    // git_backend_main: the first worktree git lists, as pwd -P names it.
+    const list = git === undefined ? undefined : yield* said(git, ["worktree", "list", "--porcelain"], { env });
+    const first = /^worktree (.*)$/m.exec(list?.out ?? "")?.[1] ?? "";
+    if (!first) {
+      return;
+    }
+    const main = yield* fs.realPath(first).pipe(Effect.orElseSucceed(() => ""));
+    const metadata = `${main}/.beads/metadata.json`;
+    if (main === "" || !(yield* regular(metadata))) {
+      return;
+    }
+    yield* log("");
+    yield* log(`Beads (${main}):`);
+    const jq = yield* found("jq");
+    const filter = 'select(length == 1) | .[0] | objects | .dolt_mode | if . == null then "" else ascii_downcase end';
+    const read = jq === undefined ? undefined : yield* jqOn(jq, ["-er", "-s", filter, metadata]);
+    if (!read?.ok) {
+      return yield* log("  unknown  Beads' mode: .beads/metadata.json is not a JSON object with a text dolt_mode");
+    }
+    const mode = read.out;
+    if (mode !== "server") {
+      return yield* log(`  ok  dolt_mode ${mode || "embedded"}; doctor checks a Dolt server only in server mode`);
+    }
+    const bd = yield* found("bd");
+    if (bd === undefined) {
+      return yield* fail("  missing  bd, so the Dolt server is not checked");
+    }
+    // With auto-start off, bd 1.4 status pings SQL. bd dolt test only checks the port.
+    const status = yield* said(bd, ["dolt", "status", "--json"], {
+      ...BOUNDED,
+      cwd: main,
+      env: { ...env, BEADS_DOLT_AUTO_START: "false" },
+    });
+    const up = status.ok && jq !== undefined && (yield* jqOn(jq, ["-e", ".running == true"], status.out)).ok;
+    yield* up
+      ? log("  ok  the Dolt server answers SQL (bd dolt status)")
+      : (yield* found("dolt")) === undefined
+        ? fail("  missing  dolt, and the Dolt server is not answering (for local data, install Dolt 2.6.0 or newer)")
+        : fail(
+            "  unreachable  the Dolt server is not answering (check the endpoint and existing data before bd dolt start)",
+          );
+  });
+
   // doctor_scratch: each folder a run left behind, with its size. A lease
   // .<pid> in the root, a folder of yours alone, is a leftover's once ps finds
   // no such process and no other process of yours has the folder as TMPDIR.
@@ -2199,6 +2248,7 @@ const sections = Effect.gen(function* () {
     if (paths.piAgent !== undefined) {
       yield* entire(paths.piAgent);
     }
+    yield* beads;
     yield* scratch;
     yield* scratchTmp;
     yield* testSlots;

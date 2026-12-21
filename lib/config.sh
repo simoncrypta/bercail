@@ -106,6 +106,7 @@ bstack judge
 bstack gpt_only
 bstack statechart
 bstack exa_key_ref
+beads dolt
 shep model
 shep compact_at
 shep keep_recent
@@ -1121,6 +1122,7 @@ deploy_configs() {
   ensure_pi
   ensure_tuicr
   ensure_bgrep
+  ensure_dolt
   ensure_statechart_tools || true
   sync_omarchy_default_agent
 }

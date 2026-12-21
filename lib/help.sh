@@ -12,7 +12,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
   install       Full install from the release mise or packslip unpacked;
                 --client MACHINE installs only the Herdr app half, for bercail on MACHINE
   doctor        Check dependencies, integration, the shell's first pi, the optional [bstack] exa_key_ref, leftover scratch,
-                /tmp use, test slots and routines (and Entire, in a repo that uses it);
+                /tmp use, test slots and routines; in a repo, also check Entire and the Beads Dolt server when configured;
                 on a client, the Herdr app half and that the backend runs this version
   bstack        bercail's Pi setup: status | setup
   scratch       Each agent's TMPDIR (/var/tmp/bercail-<uid>/<pid>, leased by .<pid>): sweep [--dry-run] [--days N]
@@ -275,6 +275,9 @@ Install order:
   mise first (install and upgrade worktrunk, beads (bd), fzf, jq, tuicr)
   PATH: mise shims, then ~/.local/bin, then brew (macOS Homebrew stays reachable)
   then omarchy pkg add on Omarchy, then brew / apt / pacman / upstream
+
+  [beads] dolt = true: install a missing dolt via mise on install, update or
+  reconfigure. This never switches a repo. See docs/install.md for the move.
 
 Ubuntu / Debian:
   Uses apt for git, fzf, jq, curl when mise is unavailable

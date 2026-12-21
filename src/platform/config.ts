@@ -35,6 +35,7 @@ export const ConfigFile = Schema.Struct({
       exa_key_ref: key(Schema.String),
     }),
   ),
+  beads: key(Schema.Struct({ dolt: key(Schema.Boolean) })),
   shep: key(
     Schema.Struct({
       model: key(Schema.String),
