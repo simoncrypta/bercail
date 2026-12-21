@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The routines' scheduler (lib/routine.sh): bercail routine tick and loop, the
+# The routines' scheduler (src/routineSchedule.ts): bercail routine tick and loop, the
 # bercail-routines terminal that runs the loop, and what says whether it is
 # alive. Each @test is its own HOME; the clock is a stand-in date that reads
 # $CLOCK, and hc is a stand-in that logs what it was asked.
@@ -101,6 +101,20 @@ await_run() {
 
 # A Monday at 07:30 local time, in epoch seconds.
 monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
+
+@test "a busy tick or a failed heartbeat starts nothing and leaves the first due unwritten" {
+  declare_routine a
+  at 1800000000
+  mkdir -p "$STATE/tick.json"
+  exec {held}>>"$STATE/.tick.lock"
+  flock -n "$held"
+  run tick
+  [[ $status == 0 && $output == 'a tick is running already' ]] || fail "$output"
+  exec {held}>&-
+  run tick
+  [[ $status == 1 && $output == *'cannot write '*'tick.json, so no routine starts'* ]] || fail "$output"
+  [[ ! -e "$STATE/a" && "$(ran a)" == 0 ]] || fail 'scheduled without a heartbeat'
+}
 
 @test "a due routine runs once: a second tick at the same time starts nothing" {
   declare_routine a
@@ -403,20 +417,26 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
   at 1800000000
   loop_line() { bercail shep status | grep '^routine loop: '; }
   [[ "$(loop_line)" == "routine loop: not running (never ticked); "* ]] || fail "$(loop_line)"
-  # Its own process group, for teardown to stop its sleep too (bercail-oniw).
+  touch "$Q/a.hold"
+  # Its own process group, as in the terminal.
   set -m
   "$ROOT/bin/bercail" routine loop >"$MEET/loop.out" 2>&1 3>&- &
   LOOP=$!
   set +m
-  await "[[ -f '$STATE/tick.json' ]]"
-  await_run a 1
+  await "[[ -f '$STATE/tick.json' && -f '$MEET/started.a' ]]"
+  await "flock -n '$STATE/.tick.lock' true"
   out="$(bercail routine loop 2>&1)" && fail "a second loop ran: $out"
   [[ "$out" == *"already running"* ]] || fail "$out"
   [[ "$(loop_line)" == "routine loop: running, last tick $("$REAL_DATE" -d @1800000000 '+%Y-%m-%d %H:%M')" ]] || fail "$(loop_line)"
-  # The loop alone: its sleep lives on, and must not hold the lock.
-  kill "$LOOP"
+  # A terminal restart stops the loop's group, not a run it started.
+  kill -- -"$LOOP"
   wait "$LOOP" 2>/dev/null || true
+  unset LOOP
   await "flock -n '$STATE/.loop.lock' true"
+  flock -n "$STATE/a/lock" true && fail 'the run stopped with the loop'
+  touch "$MEET/release.a"
+  await_run a 1
+  await "grep -q '^a: skipped (quiet)' '$STATE/loop.log'"
   [[ "$(loop_line)" == "routine loop: not running (last tick "*"); "* ]] || fail "$(loop_line)"
 }
 

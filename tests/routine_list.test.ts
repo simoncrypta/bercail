@@ -1,70 +1,88 @@
 // bercail routine list [--json] (src/routineList.ts), compiled, in this process
-// with a fixed clock and a private state dir; and its next-due time held to the
-// scheduler's own in lib/routine.sh, which still runs in Bash.
+// with a fixed clock and a private state dir. Tick and list share nextDue.
 // tests/routine.bats drives the same command through bin/bercail.
 import { spawnSync } from "node:child_process";
 import { expect, vi } from "@effect/vitest";
 import { Effect } from "effect";
 import { pretty, savedJson } from "../src/json.ts";
 import { nextDue } from "../src/routineList.ts";
-import { ROOT, USAGE, config, home, posixEffect, posixOnly, put, routine, tools } from "./routine_fixture.ts";
+import { USAGE, config, home, posixEffect, posixOnly, put, routine, tools } from "./routine_fixture.ts";
 
 const list = (now: string, ...words: Array<string>) => routine(now, "list", ...words);
 
-// lib/routine.sh's _routine_next_due for each ENTRY FROM line, in zone TZ.
-const bashNextDue = (tz: string, rows: ReadonlyArray<readonly [object, number]>) =>
-  spawnSync(
-    "bash",
-    [
-      "-c",
-      'source "$0/lib/routine.sh"; while IFS=$\'\\t\' read -r e f; do _routine_next_due "$e" "$f"; echo; done',
-      ROOT,
-    ],
-    {
-      input: rows.map(([entry, from]) => `${JSON.stringify(entry)}\t${from}\n`).join(""),
-      env: { PATH: tools, HOME: home.dir, TZ: tz },
-      encoding: "utf8",
-    },
-  );
-
-posixOnly(
-  "next due is the scheduler's: every, at and a weekday, across clock changes and Lord Howe's half hour",
-  () => {
-    const entries = [
-      { at: null, every: "30m" },
-      { at: null, every: "2h" },
-      { at: null, every: "1d" },
-      { at: "07:30", every: null },
-      { at: "02:30", every: null },
-      { at: "01:30", every: null },
-      { at: "00:00", every: null },
-      { at: "23:59", every: null },
-      { at: "Mon 08:00", every: null },
-      { at: "Sun 02:15", every: null },
-    ];
-    // Around the 2026 clock changes in each zone, and an ordinary day.
-    const froms = [
-      "2026-03-08T06:00:00Z",
-      "2026-03-08T07:30:00Z",
-      "2026-11-01T05:00:00Z",
-      "2026-11-01T06:30:00Z",
-      "2026-10-03T14:00:00Z",
-      "2026-10-03T15:45:00Z",
-      "2026-04-04T14:00:00Z",
-      "2026-12-19T12:00:00Z",
-    ].map((at) => Date.parse(at) / 1000);
-    const rows = entries.flatMap((entry) => froms.map((from) => [entry, from] as const));
-    for (const tz of ["America/Toronto", "Australia/Lord_Howe", "UTC"]) {
-      const ran = bashNextDue(tz, rows);
-      expect(ran.stderr, tz).toBe("");
-      vi.stubEnv("TZ", tz);
-      expect(
-        rows.map(([entry, from]) => String(nextDue(entry, from))),
-        tz,
-      ).toEqual(ran.stdout.trimEnd().split("\n"));
-    }
+// Minutes to the next local slot from each instant below, recorded from
+// _routine_next_due before its removal. Includes missing and repeated times.
+const minutes = {
+  "America/Toronto": {
+    "07:30": [330, 240, 450, 360, 1290, 1185, 1290, 30],
+    "02:30": [90, 1380, 150, 60, 990, 885, 990, 1170],
+    "01:30": [30, 1320, 30, 1440, 930, 825, 930, 1110],
+    "00:00": [1320, 1230, 1440, 1350, 840, 735, 840, 1020],
+    "23:59": [1319, 1229, 1439, 1349, 839, 734, 839, 1019],
+    "Mon 08:00": [1800, 1710, 1920, 1830, 2760, 2655, 2760, 2940],
+    "Sun 02:15": [75, 10005, 135, 45, 975, 870, 975, 1155],
   },
-);
+  "Australia/Lord_Howe": {
+    "07:30": [870, 780, 930, 840, 390, 285, 420, 510],
+    "02:30": [570, 480, 630, 540, 90, 1425, 120, 210],
+    "01:30": [510, 420, 570, 480, 60, 1365, 30, 150],
+    "00:00": [420, 330, 480, 390, 1380, 1275, 1410, 60],
+    "23:59": [419, 329, 479, 389, 1379, 1274, 1409, 59],
+    "Mon 08:00": [900, 810, 960, 870, 1860, 1755, 1890, 1980],
+    "Sun 02:15": [9195, 9105, 9255, 9165, 105, 10050, 105, 195],
+  },
+  UTC: {
+    "07:30": [90, 1440, 150, 60, 1050, 945, 1050, 1170],
+    "02:30": [1230, 1140, 1290, 1200, 750, 645, 750, 870],
+    "01:30": [1170, 1080, 1230, 1140, 690, 585, 690, 810],
+    "00:00": [1080, 990, 1140, 1050, 600, 495, 600, 720],
+    "23:59": [1079, 989, 1139, 1049, 599, 494, 599, 719],
+    "Mon 08:00": [1560, 1470, 1620, 1530, 2520, 2415, 2520, 2640],
+    "Sun 02:15": [9855, 9765, 9915, 9825, 735, 630, 735, 855],
+  },
+};
+
+posixOnly("next due: every, at and a weekday, across clock changes and Lord Howe's half hour", () => {
+  // Around the 2026 clock changes in each zone, and an ordinary day.
+  const froms = [
+    "2026-03-08T06:00:00Z",
+    "2026-03-08T07:30:00Z",
+    "2026-11-01T05:00:00Z",
+    "2026-11-01T06:30:00Z",
+    "2026-10-03T14:00:00Z",
+    "2026-10-03T15:45:00Z",
+    "2026-04-04T14:00:00Z",
+    "2026-12-19T12:00:00Z",
+  ].map((at) => Date.parse(at) / 1000);
+  for (const [tz, slots] of Object.entries(minutes)) {
+    vi.stubEnv("TZ", tz);
+    for (const [at, expected] of Object.entries(slots)) {
+      expect(
+        froms.map((from) => (nextDue({ at, every: null }, from) - from) / 60),
+        `${tz} ${at}`,
+      ).toEqual(expected);
+    }
+    for (const from of [1000, ...froms]) {
+      for (const [every, seconds] of Object.entries({ "30m": 1800, "2h": 7200, "1d": 86400 })) {
+        expect(nextDue({ at: null, every }, from)).toBe(from + seconds);
+      }
+    }
+  }
+});
+
+posixOnly("at chooses the next local slot strictly after the start, including the named weekday", () => {
+  const due = (at: string, from: string) => new Date(nextDue({ at, every: null }, Date.parse(from) / 1000) * 1000);
+  vi.stubEnv("TZ", "America/Toronto");
+  expect(due("07:30", "2026-10-31T12:00")).toEqual(new Date("2026-11-01T07:30"));
+  expect(due("07:30", "2026-10-31T03:00")).toEqual(new Date("2026-10-31T07:30"));
+  for (const from of ["2026-11-24T12:00", "2026-11-30T07:59"]) {
+    expect(due("Mon 08:00", from)).toEqual(new Date("2026-11-30T08:00"));
+  }
+  expect(due("Mon 08:00", "2026-11-30T08:00")).toEqual(new Date("2026-12-07T08:00"));
+  expect(due("Mon 08:00", "2026-10-27T12:00")).toEqual(new Date("2026-11-02T08:00"));
+  vi.stubEnv("TZ", "Australia/Lord_Howe");
+  expect(due("07:30", "2026-10-03T12:00")).toEqual(new Date("2026-10-04T07:30"));
+});
 
 posixOnly("pretty writes what jq writes: two spaces a level, empty lists and objects, DEL and 1.0 as written", () =>
   Effect.gen(function* () {

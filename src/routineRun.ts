@@ -14,22 +14,22 @@ import { failed, iso, localStamp, routineFiles } from "./routineList.ts";
 import { entryOf } from "./routineWrite.ts";
 import { isArgv, routineLabel } from "./routines.ts";
 
-// Same wall clock, capacity and retry window as the Bash scheduler.
-const SLOTS = 2;
+// Tick checks capacity and retries first; a run checks again under its locks.
+export const SLOTS = 2;
 const RETRY = 900;
 const stamp = (s: number) => iso(s).replaceAll(/[-:]/g, "");
 const excerpt = (line: string | undefined) =>
   Array.from(line ?? "")
     .slice(0, 300)
     .join("");
-const now = Effect.flatMap(Proc, (proc) => proc.run("date", ["+%s"])).pipe(
+export const now = Effect.flatMap(Proc, (proc) => proc.run("date", ["+%s"])).pipe(
   Effect.mapError(() => failed("cannot read the clock")),
   Effect.flatMap(({ exitCode, stdout }) =>
     exitCode === 0 && /^\d+\n?$/.test(stdout) ? Effect.succeed(Number(stdout)) : failed("cannot read the clock"),
   ),
 );
 
-const tried = (file: string, slot: number, start: number) =>
+export const tried = (file: string, slot: number, start: number) =>
   FileSystem.FileSystem.use((fs) => fs.readFileString(file)).pipe(
     Effect.flatMap(savedJson),
     Effect.map(
@@ -37,6 +37,20 @@ const tried = (file: string, slot: number, start: number) =>
     ),
     Effect.orElseSucceed(() => false),
   );
+
+export const routineLock = (flock: string | undefined) =>
+  flock === undefined
+    ? Effect.fail(
+        failed(
+          "no flock here, and a routine never runs unlocked; install it (util-linux on Linux, brew install flock on macOS)",
+        ),
+      )
+    : Effect.succeed((path: string) =>
+        holdFlock(flock, path, "-n").pipe(
+          Effect.as(true),
+          Effect.catchTags({ FlockFailed: () => Effect.succeed(false), FlockOpen: (e) => failed(e.message) }),
+        ),
+      );
 
 export const routineRun = (lib: string, name: string, when: number | "--dry-run" | undefined) =>
   Effect.gen(function* () {
@@ -49,12 +63,7 @@ export const routineRun = (lib: string, name: string, when: number | "--dry-run"
       );
     }
     const files = yield* routineFiles();
-    const { flock } = files;
-    if (!flock) {
-      return yield* failed(
-        "no flock here, and a routine never runs unlocked; install it (util-linux on Linux, brew install flock on macOS)",
-      );
-    }
+    const lock = yield* routineLock(files.flock);
     const limit = (yield* variable("BERCAIL_ROUTINE_TIMEOUT")) || "600";
     if (!/^[1-9][0-9]*$/.test(limit)) {
       return yield* failed(`BERCAIL_ROUTINE_TIMEOUT must be whole seconds above 0, not ${limit}`);
@@ -70,11 +79,6 @@ export const routineRun = (lib: string, name: string, when: number | "--dry-run"
     const id = `${stamp(before)}-${process.pid}${String(micros).padStart(6, "0")}`;
     const skip = (start: number, reason: string, detail: string) =>
       routineSkip(name, dry, id, start, reason, slot ?? start, `${name}: skipped (${reason})${detail}`);
-    const lock = (path: string) =>
-      holdFlock(flock, path, "-n").pipe(
-        Effect.as(true),
-        Effect.catchTags({ FlockFailed: () => Effect.succeed(false), FlockOpen: (e) => failed(e.message) }),
-      );
     if (!(yield* lock(`${dir}/lock`))) {
       return skip(before, "overlap", ": a run of it is still going");
     }

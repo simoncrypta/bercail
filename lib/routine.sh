@@ -2,8 +2,8 @@
 # shellcheck shell=bash
 # Routines: a model-free query you declare as [routine.<name>] in config.toml,
 # run outside Shep's session. It prints findings, one JSON object a line, and
-# only new or changed ones count (docs/routines.md). This schedules the runner
-# in src/routineRun.ts; tests/statechart/routine-run/RoutineRun.tla models it.
+# only new or changed ones count (docs/routines.md). src/routineSchedule.ts
+# schedules src/routineRun.ts; tests/statechart/routine-run/RoutineRun.tla models it.
 #
 # routines/<name>/ in the state dir holds state.json (next due, failures in a
 # row, paused, the hash sent per key, the emitted runs whose outputs are kept,
@@ -20,11 +20,6 @@
 # shellcheck source=lib/toml.sh
 source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
 
-ROUTINE_SLOTS=2
-# A tick a minute. A slot whose run could not write its state is tried again
-# after 15 minutes, not every tick.
-ROUTINE_TICK=60
-ROUTINE_RETRY=900
 ROUTINE_LOOP=bercail-routines
 # As the desk mod starts it: hc's login shell may not have bercail on PATH.
 # shellcheck disable=SC2016 # expanded by that shell
@@ -143,48 +138,6 @@ _routine_schedule() {
   jq -r 'if .at then "at \(.at)" else "every \(.every)" end' <<<"$1"
 }
 
-# The epoch second it is next due after FROM: an every routine that long after
-# it, an at routine at its next local HH:MM, on its day of the week when it
-# names one.
-_routine_next_due() {
-  local entry="$1" from="$2" at every n day=0 got
-  # %u, not %a: a day's name depends on the locale, its number does not.
-  local -A days=([Mon]=1 [Tue]=2 [Wed]=3 [Thu]=4 [Fri]=5 [Sat]=6 [Sun]=7)
-  at="$(jq -r '.at // ""' <<<"$entry")" every="$(jq -r '.every // ""' <<<"$entry")"
-  if [[ -n "$every" ]]; then
-    n="${every%?}"
-    local -A unit=([m]=60 [h]=3600 [d]=86400)
-    printf '%s' $((from + n * ${unit[${every: -1}]}))
-    return 0
-  fi
-  [[ "$at" != *" "* ]] || day="${days[${at%% *}]}" at="${at#* }"
-  n="$(_routine_next_at "$at" "$from")"
-  while ((day)) && printf -v got '%(%u)T' "$n" && ((got != day)); do
-    n="$(_routine_next_at "$at" "$n")"
-  done
-  printf '%s' "$n"
-}
-
-# The epoch second after FROM that next reads HH:MM AT, local time.
-_routine_next_at() {
-  local at="$1" from="$2" n hms h m s mid d got
-  printf -v hms '%(%H %M %S)T' "$from"
-  read -r h m s <<<"$hms"
-  mid=$((from - 10#$h * 3600 - 10#$m * 60 - 10#$s))
-  n=$((mid + 10#${at%:*} * 3600 + 10#${at#*:} * 60))
-  ((n > from)) || n=$((n + 86400))
-  # A day with a clock change is shorter or longer (by an hour, or by half an
-  # hour on Lord Howe Island): take the moment that reads HH:MM.
-  for d in 0 -3600 3600 -1800 1800; do
-    printf -v got '%(%H:%M)T' $((n + d))
-    if [[ "$got" == "$at" ]] && ((n + d > from)); then
-      n=$((n + d))
-      break
-    fi
-  done
-  printf '%s' "$n"
-}
-
 _routine_local() { printf '%(%Y-%m-%d %H:%M)T' "$1"; }
 
 # state.json, with what a routine that never ran has. One that cannot be read
@@ -209,24 +162,6 @@ routine_state() {
   fi
 }
 
-# Run CMD... holding NAME's state.lock, the only way to write its state.json
-# and runs.jsonl. A short lock: only reads and writes of those happen under it.
-_routine_with_state() {
-  local name="$1" dir fd rc=0
-  shift
-  dir="$(routine_dir)/$name"
-  mkdir -p "$dir"
-  exec {fd}>>"$dir/state.lock"
-  if ! flock -w 10 "$fd"; then
-    exec {fd}>&-
-    printf 'error: routine %s: its state stayed locked for 10s; see who holds %s\n' "$name" "$dir/state.lock" >&2
-    return 1
-  fi
-  "$@" || rc=$?
-  exec {fd}>&-
-  return "$rc"
-}
-
 # Write FILE whole (tmp, then mv) with JSON, an object.
 _routine_write() {
   local tmp
@@ -235,12 +170,7 @@ _routine_write() {
   printf '%s\n' "$2" >"$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; return 1; }
 }
 
-# Under the state lock: write state.json.
-_routine_put_state() {
-  _routine_write "$(routine_dir)/$1/state.json" "$2"
-}
-
-# The scheduler passes the slot it chose. The public command execs the runner
+# The public command execs the runner
 # so a signal to bercail reaches the owner of the query's process group.
 routine_run() {
   local arg="${3:-}"
@@ -248,181 +178,7 @@ routine_run() {
   _compiled "${4:-}" routine run -- "${BASH_SOURCE[0]%/*}/routine" "$1" ${arg:+"$arg"}
 }
 
-# --- the scheduler -------------------------------------------------------------
-
-# Seconds since this machine booted, or nothing when it cannot tell.
-_routine_uptime() {
-  local up rest boot
-  if [[ -r /proc/uptime ]]; then
-    read -r up rest </proc/uptime && printf '%s' "${up%.*}"
-  elif boot="$(sysctl -n kern.boottime 2>/dev/null)" && [[ "$boot" =~ sec\ =\ ([0-9]+) ]]; then
-    printf '%s' $(($(_routine_now) - BASH_REMATCH[1]))
-  fi
-  return 0
-}
-
-# Whether tried.json FILE says SLOT's query ran under 15 minutes before NOW.
-# One stamped after NOW is from before the clock went back: it is over.
-_routine_tried() {
-  jq -e --argjson due "$2" --argjson now "$3" --argjson retry "$ROUTINE_RETRY" \
-    '.due == $due and .at <= $now and $now - .at < $retry' "$1" >/dev/null 2>&1
-}
-
-# Whether nothing holds lock FILE: a routine's run, a slot, or the loop.
 _routine_unheld() { [[ ! -e "$1" ]] || flock -n "$1" true; }
-
-_routine_free_slots() {
-  local n free=0
-  for ((n = 1; n <= ROUTINE_SLOTS; n++)); do
-    ! _routine_unheld "$(routine_dir)/.slots/slot.$n" || free=$((free + 1))
-  done
-  printf '%s' "$free"
-}
-
-# Under the state lock: a routine that never ran is first due at DUE.
-_routine_first_due() {
-  local state
-  state="$(routine_state "$1")" || return 1
-  jq -e '.next_due == null' <<<"$state" >/dev/null || return 0
-  _routine_put_state "$1" "$(jq -c --argjson d "$2" '.next_due = $d' <<<"$state")"
-}
-
-# Run NAME for SLOT in the background, in a process group of its own: a loop
-# stopped or restarted (bercail update) leaves it to finish. It holds none of
-# the scheduler's locks. What it prints goes to loop.log; its line to runs.jsonl.
-_routine_launch() {
-  local name="$1" slot="$2" log
-  log="$(routine_dir)/loop.log"
-  set -m
-  (
-    [[ -z "${_routine_tick_fd:-}" ]] || exec {_routine_tick_fd}>&-
-    printf '%s %s: its %s run\n' "$(_routine_local "$(_routine_now)")" "$name" "$(_routine_local "$slot")"
-    routine_run "$name" 0 "$slot" exec
-  ) </dev/null >>"$log" 2>&1 &
-  set +m
-}
-
-# bercail routine tick: start each routine that is due. It reads the wall
-# clock against next_due, never a sleep's length, which stops counting while
-# the machine sleeps. An overdue routine runs once, for its first missed slot.
-# One paused, still running, or tried for the same slot under 15 minutes ago
-# waits, and so does one with no free slot, with no run line. Within 5
-# minutes of a boot it starts nothing. A paused routine's waiting event goes
-# to Shep here too: no run of it comes to send it. The tick decides outside
-# the routine's locks; the run it starts checks again under them.
-routine_tick() {
-  local dir _routine_tick_fd wait="${BERCAIL_ROUTINE_BOOT_WAIT:-300}" rc=0
-  command -v flock >/dev/null 2>&1 \
-    || die "no flock here, and a routine never runs unlocked; install it (util-linux on Linux, brew install flock on macOS)"
-  [[ "$wait" =~ ^[0-9]+$ ]] || die "BERCAIL_ROUTINE_BOOT_WAIT must be whole seconds, not $wait"
-  dir="$(routine_dir)"
-  mkdir -p "$dir"
-  exec {_routine_tick_fd}>>"$dir/.tick.lock"
-  if ! flock -n "$_routine_tick_fd"; then
-    exec {_routine_tick_fd}>&-
-    log "a tick is running already"
-    return 0
-  fi
-  _routine_tick_locked "$dir" "$wait" || rc=$?
-  exec {_routine_tick_fd}>&-
-  return "$rc"
-}
-
-_routine_tick_locked() {
-  local dir="$1" wait="$2" now up entry name state due free
-  now="$(_routine_now)"
-  if ! _routine_write "$dir/tick.json" "{\"at\":$now}"; then
-    printf 'error: cannot write %s, so no routine starts; check that folder\n' "$dir/tick.json" >&2
-    return 1
-  fi
-  if [[ -f "$dir/loop.log" ]] && (($(wc -l <"$dir/loop.log") > 2000)); then
-    tail -n 1000 "$dir/loop.log" >"$dir/loop.log.tmp" && mv -f "$dir/loop.log.tmp" "$dir/loop.log"
-  fi
-  up="$(_routine_uptime)"
-  if [[ -n "$up" ]] && ((up < wait)); then
-    log "booted $((up / 60)) min ago: no routine starts until $((wait / 60)) min after a boot"
-    return 0
-  fi
-  free="$(_routine_free_slots)"
-  while IFS= read -r entry; do
-    name="$(jq -r .name <<<"$entry")"
-    state="$(routine_state "$name")" || continue
-    if jq -e '.outbox != []' <<<"$state" >/dev/null; then
-      run_compiled routine flush -- "$name" || true
-    fi
-    ! jq -e .paused <<<"$state" >/dev/null || continue
-    due="$(jq -r '.next_due // empty' <<<"$state")"
-    # One that never ran: an every routine is due now, an at one at its next
-    # slot. Written first, so a retry or a second tick is for the same slot.
-    if [[ -z "$due" ]]; then
-      jq -e .at <<<"$entry" >/dev/null && due="$(_routine_next_due "$entry" "$now")" || due="$now"
-      if ! _routine_with_state "$name" _routine_first_due "$name" "$due"; then
-        printf 'error: routine %s: cannot write when it is first due in %s\n' "$name" "$dir/$name" >&2
-        continue
-      fi
-      state="$(routine_state "$name")" || continue
-      due="$(jq -r .next_due <<<"$state")"
-    fi
-    ((due <= now)) || continue
-    _routine_unheld "$dir/$name/lock" || continue
-    # A run whose query ran for this slot, but that could not write its state,
-    # left next_due as it was. The run checks again under its lock; this keeps
-    # a tick quiet meanwhile.
-    ! _routine_tried "$dir/$name/tried.json" "$due" "$now" || continue
-    ((free > 0)) || continue
-    _routine_launch "$name" "$due"
-    free=$((free - 1))
-    log "$name: started its $(_routine_local "$due") run"
-  done < <(routine_entries | jq -c 'select(.errors == [])')
-}
-
-# Herdr (herdr-core 0.1.23 and later) runs a kept terminal's program again
-# after a reboot or a core loss with the command it last reported (OSC 7577),
-# signed with the terminal's token. The loop reports the line it was started
-# with, for this pid, so the terminal brings it back with no window open. From
-# HOME, where its runs go: the folder it started in may be a worktree since removed.
-_routine_report_resume() {
-  local token="$1" body mac word
-  local -a sum=(sha256sum)
-  [[ -n "$token" && -t 1 ]] || return 0
-  command -v sha256sum >/dev/null || sum=(shasum -a 256)
-  body="pid=$$:time=$(_routine_now):argv="
-  for word in bash -lc "$ROUTINE_LOOP_RUN"; do
-    body+="$(printf '%s' "$word" | base64 | tr -d '\n'),"
-  done
-  body="${body%,}:cwd=$(printf '%s' "$HOME" | base64 | tr -d '\n')"
-  mac="$(printf '%s:%s' "$body" "$token" | "${sum[@]}")" || return 0
-  mac="${mac%% *}"
-  [[ "$mac" =~ ^[0-9a-f]{64}$ ]] || return 0
-  printf '\e]7577;%s:mac=%s\a' "$body" "$mac"
-}
-
-# bercail routine loop: a tick a minute, for as long as it runs. One per
-# machine: a second one refuses while the first holds .loop.lock. Only the
-# loop that holds it reports its resume; the runs it starts never get the token.
-routine_loop() {
-  local dir _routine_loop_fd
-  # Not exported, even when the caller exports a token of its own.
-  local +x token="${OSC7577_TOKEN:-}"
-  unset OSC7577_TOKEN
-  command -v flock >/dev/null 2>&1 \
-    || die "no flock here, and a routine never runs unlocked; install it (util-linux on Linux, brew install flock on macOS)"
-  dir="$(routine_dir)"
-  mkdir -p "$dir"
-  exec {_routine_loop_fd}>>"$dir/.loop.lock"
-  flock -n "$_routine_loop_fd" \
-    || die "a routine loop is already running on this machine; bercail shep status says when it last ticked"
-  _routine_report_resume "$token" || true
-  log "routine loop: a tick every ${ROUTINE_TICK}s; what the runs print goes to $dir/loop.log"
-  # Only the loop holds its lock: not a tick, a run or a sleep left behind.
-  # The tick is a job of its own: a subshell in a || list would run it, and
-  # the runs it starts, with set -e off.
-  while :; do
-    (routine_tick) {_routine_loop_fd}>&- &
-    wait "$!" || true
-    sleep "$ROUTINE_TICK" {_routine_loop_fd}>&-
-  done
-}
 
 # The loop in one line: running or not, and when it last ticked. Status 1
 # when it is not running.
@@ -532,8 +288,16 @@ cmd_routine() {
       else usage "error: $usage"; fi
       ;;
     pause | resume) run_compiled routine "$sub" -- "${@:2}" ;;
-    tick) [[ $# -eq 1 ]] || usage "error: $usage"; routine_tick ;;
-    loop) [[ $# -eq 1 ]] || usage "error: $usage"; routine_loop ;;
+    tick | loop)
+      [[ $# -eq 1 ]] || usage "error: $usage"
+      local +x token="${OSC7577_TOKEN:-}"
+      unset OSC7577_TOKEN
+      if [[ "$sub" == loop ]]; then
+        exec_compiled routine loop -- "${BASH_SOURCE[0]%/*}/routine" "$ROUTINE_LOOP_RUN" <<<"$token"
+      else
+        exec_compiled routine tick -- "${BASH_SOURCE[0]%/*}/routine"
+      fi
+      ;;
     start) [[ $# -eq 1 ]] || usage "error: $usage"; routine_start_loop; log "the routine loop runs as hc terminal $ROUTINE_LOOP" ;;
     *) usage "error: $usage" ;;
   esac

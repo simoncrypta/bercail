@@ -30,7 +30,7 @@ interface Waiting {
   readonly failed: boolean;
 }
 
-const routineState = Effect.gen(function* () {
+export const routineState = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const paths = yield* Paths;
   const files = yield* routineFiles();
@@ -270,16 +270,4 @@ export const routineSkip = (
     }
     yield* out(`${message}\n`);
     return yield* tell(name, waiting);
-  });
-
-// The scheduler's flush (routine flush NAME): an outbox a run left, sent.
-export const routineFlush = (name: string) =>
-  Effect.gen(function* () {
-    const st = yield* routineState;
-    const waiting = yield* st.locked(name, st.flush(name));
-    if (waiting?.failed === true) {
-      yield* errorLine(`routine ${name}: its event ${waiting.why}`);
-      return false;
-    }
-    return true;
   });

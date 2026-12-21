@@ -5,7 +5,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import type { Schema } from "effect";
 import { compact, savedJson } from "../src/json.ts";
 import { routineResult } from "../src/routineResult.ts";
@@ -181,21 +182,60 @@ exit 7`);
   }),
 );
 
-posixEffect("flush and finish report a malformed outbox without replacing it", () =>
+const tick = () => routine(now, "tick", home.dir);
+
+posixEffect("the next minute's tick sees routines declared after the loop started", () =>
   Effect.gen(function* () {
-    const saved = '{"outbox":true}\n';
+    const loop = yield* routine(now, "loop", home.dir, "resume").pipe(Effect.forkChild);
+    const sleeping = Effect.gen(function* () {
+      for (let i = 0; i < 500; i++) {
+        const { timestamp, sleeps } = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe()));
+        if (sleeps[0]?.[0] === timestamp + 60_000) return true;
+        yield* TestClock.withLive(Effect.sleep("10 millis"));
+      }
+      return false;
+    });
+    expect(yield* sleeping).toBe(true);
+    config('[routine.daily]\ncommand = ["true"]\nat = "12:00"\n');
+    yield* TestClock.adjust("60 seconds");
+    expect(yield* sleeping).toBe(true);
+    yield* Fiber.interrupt(loop);
+    expect(existsSync(join(home.state, "daily/state.json"))).toBe(true);
+  }),
+);
+
+posixEffect("tick writes its heartbeat and trims a long log even with no routines", () =>
+  Effect.gen(function* () {
+    const log = join(home.state, "loop.log");
+    const lines = Array.from({ length: 2001 }, (_, i) => `${i}\n`);
+    put("loop.log", lines.slice(1).join(""));
+    expect((yield* tick()).status).toBe(0);
+    expect(readFileSync(log, "utf8")).toBe(lines.slice(1).join(""));
+    put("loop.log", lines.join(""));
+    expect((yield* tick()).status).toBe(0);
+    expect(readFileSync(log, "utf8")).toBe(lines.slice(-1000).join(""));
+    expect(JSON.parse(readFileSync(join(home.state, "tick.json"), "utf8")).at).toBeGreaterThan(0);
+  }),
+);
+
+posixEffect("tick and finish report a malformed outbox without replacing it", () =>
+  Effect.gen(function* () {
+    const saved = '{"next_due":4102444800,"outbox":true}\n';
     put("check/state.json", saved);
     query(`echo '{"key":"a","title":"A"}'`);
-    for (const command of [routine(now, "flush", "check"), run()]) {
+    for (const [command, status] of [
+      [tick(), 0],
+      [run(), 1],
+    ] as const) {
       const result = yield* command;
-      expect(result.status).toBe(1);
+      expect(result.status).toBe(status);
       expect(result.stderr).toContain("outbox");
       expect(readFileSync(join(home.state, "check/state.json"), "utf8")).toBe(saved);
     }
   }),
 );
 
-posixEffect("a skip flushes only the published prefix; a flush delivers the repaired tail", () =>
+posixEffect("a skip flushes only the published prefix; a tick delivers the repaired tail", () =>
   Effect.gen(function* () {
     const state = join(home.state, "check/state.json");
     const inbox = join(home.state, "../shep/inbox");
@@ -219,7 +259,7 @@ posixEffect("a skip flushes only the published prefix; a flush delivers the repa
     const saved = JSON.parse(readFileSync(state, "utf8"));
     expect(saved).toMatchObject({ paused: true, outbox: [{ event_id: "bad" }] });
     put("check/state.json", JSON.stringify({ ...saved, outbox: [{ event_id: "routine:check:4" }] }));
-    expect(yield* routine(now, "flush", "check")).toEqual({ status: 0, stdout: "", stderr: "" });
+    expect(yield* tick()).toEqual({ status: 0, stdout: "", stderr: "" });
     expect(existsSync(join(inbox, "routine_check_4.json"))).toBe(true);
     expect(JSON.parse(readFileSync(state, "utf8")).outbox).toEqual([]);
   }),

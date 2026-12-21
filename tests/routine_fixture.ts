@@ -80,7 +80,13 @@ export const routineIn = (now: string, input: string, verb: string, ...words: Ar
         Layer.provide(
           ConfigProvider.layer(
             ConfigProvider.fromEnv({
-              env: { PATH: tools, HOME: home.dir, XDG_STATE_HOME: join(home.dir, "state"), TMPDIR: home.dir },
+              env: {
+                PATH: tools,
+                HOME: home.dir,
+                XDG_STATE_HOME: join(home.dir, "state"),
+                TMPDIR: home.dir,
+                BERCAIL_ROUTINE_BOOT_WAIT: "0",
+              },
             }),
           ),
         ),

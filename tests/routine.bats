@@ -575,53 +575,6 @@ EOF
   [[ "$out" == "check: emitted, 1 found (1 new, 0 changed); run "* ]] || fail "$out"
 }
 
-@test "an every routine is next due that many minutes, hours or days after its start" {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/routine.sh"
-  [[ "$(_routine_next_due '{"at":null,"every":"30m"}' 1000)" == 2800 ]] || fail "30m"
-  [[ "$(_routine_next_due '{"at":null,"every":"2h"}' 1000)" == 8200 ]] || fail "2h"
-  [[ "$(_routine_next_due '{"at":null,"every":"1d"}' 1000)" == 87400 ]] || fail "1d"
-}
-
-@test "an at routine is next due at its local time, also across a clock change" {
-  [[ -e /usr/share/zoneinfo/America/Toronto && -e /usr/share/zoneinfo/Australia/Lord_Howe ]] || unavailable "no tz database"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/routine.sh"
-  export TZ=America/Toronto
-  # Saturday 2026-10-31 12:00 EDT; the clocks go back that night.
-  next="$(_routine_next_due '{"at":"07:30","every":null}' 1793462400)"
-  [[ "$(printf '%(%F %H:%M)T' "$next")" == "2026-11-01 07:30" ]] || fail "$(printf '%(%F %H:%M %Z)T' "$next")"
-  next="$(_routine_next_due '{"at":"07:30","every":null}' 1793430000)"
-  [[ "$(printf '%(%F %H:%M)T' "$next")" == "2026-10-31 07:30" ]] || fail "before the slot: $(printf '%(%F %H:%M)T' "$next")"
-  # Lord Howe Island moves its clocks by half an hour, on 2026-10-04.
-  export TZ=Australia/Lord_Howe
-  next="$(_routine_next_due '{"at":"07:30","every":null}' "$(TZ=Australia/Lord_Howe date -d '2026-10-03 12:00' +%s)")"
-  [[ "$(printf '%(%F %H:%M)T' "$next")" == "2026-10-04 07:30" ]] || fail "Lord Howe: $(printf '%(%F %H:%M %Z)T' "$next")"
-  [[ "$(_routine_next_due '{"at":null,"every":"2h"}' 1000)" == 8200 ]]
-}
-
-@test "an at routine with a day is next due on that day at its local time, also across a clock change" {
-  [[ -e /usr/share/zoneinfo/America/Toronto ]] || unavailable "no tz database"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/routine.sh"
-  export TZ=America/Toronto
-  local from want
-  # From a Tuesday, the slot itself, and a minute before it; and from a
-  # Tuesday in EDT to the Monday after the clocks went back (2026-11-01).
-  for from in "2026-11-24 12:00 2026-11-30 08:00" "2026-11-30 08:00 2026-12-07 08:00" \
-    "2026-11-30 07:59 2026-11-30 08:00" "2026-10-27 12:00 2026-11-02 08:00"; do
-    want="${from#* * }"
-    next="$(_routine_next_due '{"at":"Mon 08:00","every":null}' "$(date -d "${from% * *}" +%s)")"
-    [[ "$(printf '%(%F %H:%M)T' "$next")" == "$want" ]] || fail "from ${from% * *}: $(printf '%(%F %H:%M %Z)T' "$next")"
-  done
-}
-
 @test "output over 64 KB fails the run" {
   declare_routine check
   jq -nc '[range(700) | {key: "k\(.)", title: ("x" * 100)}] | .[]' >"$Q/check.out"

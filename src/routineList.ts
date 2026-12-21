@@ -2,8 +2,7 @@
 // routine_list_json, before the port): each routine's schedule, when it is next
 // due, its last run and whether it is paused; and, for the Routines panel, the
 // same as data with what its last emitted run found and whether the loop runs.
-// It only reads. The scheduler in lib/routine.sh keeps its own _routine_next_due:
-// tests/routine_list.test.ts holds the two together.
+// List, the scheduler and the runner all use nextDue.
 import { Buffer } from "node:buffer";
 import { Clock, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import { compact, isJsonObject, pretty, savedJson } from "./json.ts";

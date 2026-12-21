@@ -2,7 +2,7 @@
 // (lib/routine.sh's, before the port): the routines and their state
 // (src/routineList.ts, src/routineShow.ts, src/routineWrite.ts), and a routine's entry in
 // config.toml, put in or taken out in one edit through config set's
-// (editConfigFile). The Bash scheduler passes the slot after --.
+// (editConfigFile). The scheduler passes the slot after --.
 import { Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 import type { ConfigChange } from "../platform/configEdit.ts";
@@ -10,10 +10,10 @@ import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineRun } from "../routineRun.ts";
 import { routineList } from "../routineList.ts";
-import { routineFlush } from "../routineFinish.ts";
+import { routineSchedule } from "../routineSchedule.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
-import { NAME, ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
+import { ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
 import { die, editConfigFile, flags } from "./config.ts";
 import { Failed, usage as usageError } from "./failed.ts";
 
@@ -187,20 +187,29 @@ const run = Command.make("run", { words }, ({ words }) =>
   }),
 );
 
-const flush = Command.make("flush", { words }, ({ words }) =>
-  Effect.gen(function* () {
-    const [name] = words;
-    if (name === undefined || !NAME.test(name) || words.length !== 1) {
-      return yield* usage;
-    }
-    const ok = yield* routineFlush(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message)));
-    if (!ok) {
-      return yield* new Failed();
-    }
-  }),
-);
+const scheduler = (verb: "tick" | "loop") =>
+  Command.make(verb, { words }, ({ words }) =>
+    Effect.gen(function* () {
+      const [lib, resume] = words;
+      if (lib === undefined || words.length !== (verb === "loop" ? 2 : 1)) {
+        return yield* usage;
+      }
+      yield* routineSchedule(lib, resume).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message)));
+    }),
+  );
 
 export const routineCommand = Command.make("routine", {}, () => usage).pipe(
-  Command.withDescription("bercail's routines: run, list, show, pause, resume, ask, enable and disable"),
-  Command.withSubcommands([list, show, pausing("pause"), pausing("resume"), ask, enable, disable, run, flush]),
+  Command.withDescription("bercail's routines: run, tick, loop, list, show, pause, resume, ask, enable and disable"),
+  Command.withSubcommands([
+    list,
+    show,
+    pausing("pause"),
+    pausing("resume"),
+    ask,
+    enable,
+    disable,
+    run,
+    scheduler("tick"),
+    scheduler("loop"),
+  ]),
 );
