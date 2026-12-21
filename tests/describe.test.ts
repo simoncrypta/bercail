@@ -543,7 +543,7 @@ posixOnly("check: a trunk with commits the branch is not on warns that the base 
   const moved = await describe("check");
   expect(moved.status, "a moved base warns, it does not fail").toBe(0);
   expect(moved.stderr, "origin moved").toBe(
-    "warn: the base moved: origin/main has 1 commit(s) this change is not on; bring the branch onto it (rebase, restack or merge), then rerun /validate\n",
+    "warn: the base moved: origin/main has 1 commit(s) this change is not on; run bercail catch-up <worktree> for a staged patch (otherwise rebase, restack or merge), then rerun /validate\n",
   );
   sh('git update-ref refs/heads/main "$(git rev-parse origin/main)" && git remote remove origin');
   expect((await describe("check")).stderr, "local trunk moved").toContain("warn: the base moved: main has 1 commit(s)");

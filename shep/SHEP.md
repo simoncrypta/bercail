@@ -88,6 +88,12 @@ is UNKNOWN or over budget; never hold accepted work for it.
      It needs `kind`, why you send it: `rebase` (the trunk moved), `ci` (a
      check failed), `review` (the person asked for changes), `decision` (an
      answer to the desk's question) or `scope` (the ask changed or grew).
+     For `rebase` on a staged change, ask the desk to fetch the trunk, run
+     `bercail catch-up <worktree>`, report whether the added and removed
+     lines changed and rerun `/validate`. Never prescribe a soft reset onto
+     the new tip: that stages a revert. Don't request another judge round
+     for an unchanged, already reviewed patch. Check the pick separately
+     with `bercail shep question check`.
      Put a change of spec in the issue too. A desk that opened a new session,
      or moved to another branch of its checkout, still takes it: repeat the
      answer's `warning` to the person in one line, without asking.
@@ -573,8 +579,9 @@ its desk warnings. Act once, only while fresh and under every other rule.
 
 - On a reask event, **Ask again** is a refresh request, not a pick. Read that
   revision and check its stale reasons again. Stop if it is no longer pending
-  or stale. If the base moved, ask the job's verified desk to rebase onto the
-  current base. Before you send that, run `git -C <worktree> write-tree`:
+  or stale. If the base moved, ask the job's verified desk to bring the change
+  onto it (`bercail catch-up <worktree>` for a staged patch). Before you send
+  that, run `git -C <worktree> write-tree`:
   when it prints the revision's `stagedTree` (`bercail shep question get`),
   the asked tree is kept. For a code candidate, wait for the desk's report.
   If you kept the asked tree, HEAD is the new base, and the first line of

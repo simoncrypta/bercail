@@ -131,6 +131,8 @@ test("blocked: force-push, mirror, deleting main, --no-verify, PR merges, headle
   blocked("git reset --hard", judge, /read-only/);
   blocked("git checkout -- .", judge, /read-only/);
   blocked("git restore --staged .", judge, /read-only/);
+  blocked("bin/bercail catch-up .", judge, /read-only/);
+  allowed("bercail catch-up --help", judge);
 });
 
 // Its bash waits and reports. Even where the policy lets everything through, it

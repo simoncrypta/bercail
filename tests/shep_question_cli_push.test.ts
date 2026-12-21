@@ -704,6 +704,7 @@ test("a land event is Shep's line from its fields alone, never a command for the
   expect(eventLine({ ...ev, outcome: "ci-failed", step: "ci", why: ".github/workflows/ci.yml failure" })).toBe(
     "- bercail-fq7y's land card Q12@1 (branch one-pick-landing in bercail) stopped before landing: a required CI workflow did not pass at its ci step, after it made 76d6a4f91b2f (.github/workflows/ci.yml failure). The job stays open. Send the desk the failed run to fix, then ask a new land card; never hand the person a command. Tell the person in one line; its log is /state/bercail/land/Q12-1.log. [event land:Q12@1]",
   );
+  expect(eventLine({ ...ev, outcome: "behind", step: "trunk" })).toContain("bercail catch-up <worktree>");
   expect(eventLine({ ...ev, outcome: "changed", step: "check", commit: null, why: "stagedTree changed" })).toMatch(
     /stopped before landing: something it was pinned to changed since the pick at its check step \(stagedTree changed\)\. The job stays open\./,
   );

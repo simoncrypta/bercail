@@ -1489,6 +1489,7 @@ function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly str
   if (!strict || words.length !== 3) return false;
   // A git builtin prints its usage for a sole -h too (gitcli(7)); Graphite documents only --help.
   if (name === "git") return ["--help", "-h"].includes(words[2]) && gitHelpBuiltins.has(words[1]);
+  if (name === "bercail" && words[1] === "catch-up") return ["--help", "-h"].includes(words[2]);
   if (words[2] !== "--help") return false;
   // bercail cleanup --help fails its argument check with the usage line and changes nothing.
   if (name === "bercail") return words[1] === "cleanup";
@@ -4593,6 +4594,11 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     const refused = sync && !help ? noChange(input.role) : undefined;
     if (refused) decision = worse(decision, refused);
     if (isPolicyTrust(words)) decision = worse(decision, input.role === "shep" ? ask(trustAsk) : block(trustCommand));
+    if (!help && words[0] === "bercail" && words[1] === "catch-up") {
+      input.gitSteps?.push("bercail catch-up");
+      decision = worse(decision, noChange(input.role) ?? allow);
+      branchMoved = true;
+    }
     if (!help) decision = worse(decision, decideCleanup(words, here));
     decision = worse(decision, decideSpaceClose(words, here));
     decision = worse(decision, decideToolUpdate(words, here));

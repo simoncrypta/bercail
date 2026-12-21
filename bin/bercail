@@ -376,6 +376,12 @@ main() {
           ;;
       esac
       ;;
+    catch-up)
+      load_libs
+      # shellcheck source=/dev/null
+      source "$(find_lib_dir)/catch-up.sh"
+      cmd_catch_up "$@"
+      ;;
     land)
       # The background CI wait, and a land card's worker, run this bercail.
       BERCAIL_SELF="$(bercail_bin_dir)/bercail"

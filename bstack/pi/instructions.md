@@ -59,6 +59,11 @@ model reviews. These rules apply to every bstack agent.
   `HOME=` alone: the person's Herdr socket is in `XDG_RUNTIME_DIR`, and an `hc`
   call from a scratch HOME that kept it reaches or replaces their core.
   `bercail sandbox "$TMPDIR/<box>" -- hc server stop` ends a core it started.
+- When the trunk moves under a staged patch, fetch the trunk and run
+  `bercail catch-up <worktree>`. Never soft-reset forward: that stages a
+  revert of the new commits. On refusal, inspect the patch and report why.
+  On success, report whether the added and removed lines changed and rerun
+  `/validate` on the new base.
 - Don't block on the human for reversible choices. Pick, say why in one line, go on.
   Ask before anything hard to undo: deletes, publishing, spending money. Never
   force-push or pass `--no-verify`.

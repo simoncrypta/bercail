@@ -383,7 +383,7 @@ _desc_base_moved() {
   while IFS= read -r ref; do
     n="$(git -C "$root" rev-list --count "HEAD..$ref" ${heads[@]+"${heads[@]/#/^}"} 2>/dev/null)" || continue
     [[ "$n" -gt 0 ]] || continue
-    printf 'the base moved: %s has %s commit(s) this change is not on; bring the branch onto it (rebase, restack or merge), then rerun /validate' "${ref#refs/*/}" "$n"
+    printf 'the base moved: %s has %s commit(s) this change is not on; run bercail catch-up <worktree> for a staged patch (otherwise rebase, restack or merge), then rerun /validate' "${ref#refs/*/}" "$n"
     return 0
   done < <(_desc_trunk_refs "$root")
 }

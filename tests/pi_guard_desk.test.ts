@@ -1150,6 +1150,10 @@ test("the extension refuses a git step that changes HEAD, the index or refs whil
       "git apply --index fix.patch",
     ),
   ).toStrictEqual([undefined, refused("git merge", "git reset"), refused("git apply", "git reset")]);
+  expect(await batch("bercail catch-up .", "git add -A")).toStrictEqual([
+    undefined,
+    refused("git add", "bercail catch-up"),
+  ]);
   // Within one call the shell runs them one after another; a later message starts over.
   expect(await batch("git add -A && git commit -qm wip && git rebase origin/master")).toStrictEqual([undefined]);
   expect(await batch("git stash")).toStrictEqual([undefined]);

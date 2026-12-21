@@ -357,7 +357,7 @@ export const green = () => sh("runs CI:completed:success");
 
 // The check's warning, and land's refusal, of a trunk REF one commit past the change.
 export const MOVED = (ref: string) =>
-  `the base moved: ${ref} has 1 commit(s) this change is not on; bring the branch onto it (rebase, restack or merge), then rerun /validate`;
+  `the base moved: ${ref} has 1 commit(s) this change is not on; run bercail catch-up <worktree> for a staged patch (otherwise rebase, restack or merge), then rerun /validate`;
 
 // Land is refused before any commit or wait, with the reason WHY after the issue.
 export const refusedStacked = (why: string) => {

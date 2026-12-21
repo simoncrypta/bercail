@@ -291,7 +291,8 @@ const LAND_NEXT: Record<string, string> = {
   refused: "Find out why from the log, then ask a new land card once it can run",
   "ci-failed": "Send the desk the failed run to fix, then ask a new land card",
   "ci-timeout": "Find out why CI did not finish, then ask a new land card",
-  behind: `Have the desk bring its staged change onto the trunk's new tip and run /validate, then ask a new land card`,
+  behind:
+    "Have the desk bring its change onto the new tip (bercail catch-up <worktree> for a staged patch) and run /validate, then ask a new land card",
   "push-failed": "Find out why from the log, then ask a new land card once the push can work",
   unknown: "Read the log and the ledger's last step to see how far it got before you report",
 };

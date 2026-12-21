@@ -631,7 +631,7 @@ export const baseMoved = (root: string) =>
         quiet: true,
       });
       if (n.ok && Number(n.out) > 0) {
-        return `the base moved: ${short(ref)} has ${n.out} commit(s) this change is not on; bring the branch onto it (rebase, restack or merge), then rerun /validate`;
+        return `the base moved: ${short(ref)} has ${n.out} commit(s) this change is not on; run bercail catch-up <worktree> for a staged patch (otherwise rebase, restack or merge), then rerun /validate`;
       }
     }
     return undefined;
