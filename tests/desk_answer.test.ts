@@ -12,11 +12,9 @@ import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Exit, Fiber, Layer } from "effect";
-import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { runCli } from "../src/usage.ts";
 
 // The stand-ins are sh scripts, and the lock is flock's.
 const posixOnly = it.effect.skipIf(process.platform === "win32");
@@ -126,15 +124,12 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// The command in this process, its words after -- as bin/bercail passes them,
-// and the lines this run printed.
-const desk = (...words: Array<string>) =>
+// Only answer gets its words after -- from bin/bercail.
+const desk = (verb: "prompt" | "answer", ...words: Array<string>) =>
   Effect.gen(function* () {
     const out = (yield* TestConsole.logLines).length;
     const err = (yield* TestConsole.errorLines).length;
-    const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["desk", words[0] ?? "", "--", ...words.slice(1)]),
-    );
+    const exit = yield* Effect.exit(runCli(["desk", verb, ...(verb === "answer" ? ["--"] : []), ...words]));
     return {
       ok: Exit.isSuccess(exit),
       stdout: (yield* TestConsole.logLines).slice(out),
@@ -199,7 +194,11 @@ posixOnly("desk prompt prints the waiting prompt with the desk's issue", () =>
       ],
       stderr: [],
     });
-    expect((yield* desk("prompt", "t9", "x")).stderr).toEqual([USAGE]);
+    expect(yield* desk("prompt", "t9", "x")).toEqual({
+      ok: false,
+      stdout: [],
+      stderr: ['bercail desk prompt: unexpected argument "x"; run bercail desk prompt --help'],
+    });
   }),
 );
 

@@ -27,14 +27,12 @@ import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Exit, Fiber, Layer } from "effect";
-import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
 import deps from "../lib/deps.json" with { type: "json" };
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
 import { die } from "../src/commands/config.ts";
 import { atShell, jqRead, piPick, resumeCommand } from "../src/desk/resume.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { runCli } from "../src/usage.ts";
 import { isolate, ROOT } from "./shell.ts";
 
 // The stand-ins are sh and bash scripts, the desk's Pi is read from /proc, and the lock is flock's.
@@ -287,16 +285,13 @@ const ticking = Effect.gen(function* () {
   }
 }).pipe(Effect.forkChild);
 
-// The command in this process, its words after -- as bin/bercail passes them,
-// and the lines this run printed.
+// The command in this process and the lines this run printed.
 const restart = (...words: Array<string>) =>
   Effect.gen(function* () {
     const out = (yield* TestConsole.logLines).length;
     const err = (yield* TestConsole.errorLines).length;
     const clock = yield* ticking;
-    const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["desk", "restart", "--", ...words]),
-    );
+    const exit = yield* Effect.exit(runCli(["desk", "restart", ...words]));
     yield* Fiber.interrupt(clock);
     return {
       ok: Exit.isSuccess(exit),
@@ -1122,6 +1117,8 @@ linuxOnly("restart names the other desk command even through a runtime directory
     writeFileSync(join(terms(), "locks"), JSON.stringify({ locks: [held] }));
     mkdirSync(join(dir, "proc/42"));
     for (const [argv, command] of [
+      ["restart\0t8", "desk restart t8"],
+      ["restore", "desk restore"],
       ["restart\0--\0t8", "desk restart t8"],
       ["restore\0--", "desk restore"],
     ]) {
@@ -1174,7 +1171,7 @@ const restore = () =>
   Effect.gen(function* () {
     const out = (yield* TestConsole.logLines).length;
     const err = (yield* TestConsole.errorLines).length;
-    const exit = yield* Effect.exit(Command.runWith(bercail, { version: manifest.version })(["desk", "restore", "--"]));
+    const exit = yield* Effect.exit(runCli(["desk", "restore"]));
     return {
       ok: Exit.isSuccess(exit),
       stdout: (yield* TestConsole.logLines).slice(out),
@@ -1249,8 +1246,13 @@ linuxOnly("a wait that is no whole number of seconds, or other words, are refuse
         failed(`${name} is whole seconds from 0 to 999999, not ${given}`),
       );
     }
-    expect(yield* restart()).toEqual(failed("usage: bercail desk restart DESK"));
-    expect(yield* restart("t9", "t8")).toEqual(failed("usage: bercail desk restart DESK"));
+    const usage = (why: string) => ({
+      ok: false,
+      stdout: [],
+      stderr: [`bercail desk restart: ${why}; run bercail desk restart --help`],
+    });
+    expect(yield* restart()).toEqual(usage("missing <desk>"));
+    expect(yield* restart("t9", "t8")).toEqual(usage('unexpected argument "t8"'));
     expect(existsSync(join(dir, "hc.log")), "hc was asked").toBe(false);
     expect(alive()).toBe(true);
   }),

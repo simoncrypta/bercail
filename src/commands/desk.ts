@@ -7,15 +7,15 @@
 // Pi desk to switch model through the bercail-desk extension, a request file it
 // takes when idle or paused on quota, never a chat message. prompt and answer read
 // and answer the confirm a desk's guard waits on, through a file its guard
-// reads, never by typing into the desk. bin/bercail passes the words after --;
-// the other desk verbs are bash's.
+// reads, never by typing into the desk. Only answer takes words after --:
+// it must use the same argument order as the guard.
 import { randomBytes } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import { constants } from "node:fs";
 import { access, readdir } from "node:fs/promises";
 import type { Schema } from "effect";
 import { Clock, Console, Effect, FileSystem, Option, Random } from "effect";
-import { Argument, Command } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { makeDirectory, readText, realPath, remove, rename, writeText } from "../files.ts";
 import { isPi } from "../dispatch/owner.ts";
 import { at } from "../json.ts";
@@ -213,17 +213,17 @@ const check = (model: string) =>
     }
   });
 
-const model = Command.make("model", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+const deskArg = Argument.String("desk");
+const modelArg = Argument.String("model").pipe(
+  Argument.filter(
+    (value) => SHAPE.test(value),
+    () => "PROVIDER/MODEL[:thinking]",
+  ),
+  Argument.withDescription("PROVIDER/MODEL[:thinking] from pi --list-models"),
+);
+
+const model = Command.make("model", { desk: deskArg, model: modelArg }, ({ desk, model }) =>
   Effect.gen(function* () {
-    const [desk, model] = words;
-    if (words.length !== 2 || desk === undefined || model === undefined) {
-      return yield* usage("error: usage: bercail desk model DESK PROVIDER/MODEL[:thinking]");
-    }
-    if (!SHAPE.test(model)) {
-      return yield* die(
-        `bercail desk model takes PROVIDER/MODEL[:thinking], as pi --list-models names it (claude-bridge/claude-opus-5-5:high), not ${model}`,
-      );
-    }
     // Whole seconds; bash's arithmetic took no other number. Before anything is asked.
     const given = (yield* variable("BERCAIL_DESK_MODEL_WAIT")) ?? "5";
     if (!/^[0-9]+$/.test(given)) {
@@ -280,7 +280,7 @@ const model = Command.make("model", { words: Argument.String("word").pipe(Argume
       return yield* die(`${address} refused ${model}: ${raw(at(answer, "reason"))}`);
     }
   }),
-).pipe(Command.withDescription("Switch a Pi desk or native Linux Pi builder or judge: DESK PROVIDER/MODEL[:thinking]"));
+).pipe(Command.withDescription("Switch a Pi desk or native Linux Pi builder or judge to another model"));
 
 const ANSWER_USAGE =
   "usage: bercail desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]";
@@ -337,12 +337,8 @@ const mainCheckout = (dir: string) =>
     return folder ? yield* fs.realPath(first).pipe(Effect.option) : Option.none<string>();
   });
 
-const prompt = Command.make("prompt", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+const prompt = Command.make("prompt", { desk: deskArg }, ({ desk }) =>
   Effect.gen(function* () {
-    const [desk] = words;
-    if (words.length !== 1 || desk === undefined) {
-      return yield* usage(`error: ${ANSWER_USAGE}`);
-    }
     const { address, pid, state, entry } = yield* live(desk, "guard");
     const pending = yield* pendingPrompt(state, address, pid);
     if (pending === undefined) {
@@ -360,7 +356,7 @@ const prompt = Command.make("prompt", { words: Argument.String("word").pipe(Argu
       ),
     );
   }),
-).pipe(Command.withDescription("Print the guard prompt a desk waits on: DESK"));
+).pipe(Command.withDescription("Print the guard prompt a desk waits on"));
 
 // Answers the guard prompt a desk waits on through a file its guard reads, never
 // by typing into it: ID must be the prompt read with desk prompt. One grammar, in
@@ -835,11 +831,15 @@ const lockHolder = (file: string) =>
     // without printing arbitrary process arguments.
     const proc = (yield* variable("BERCAIL_PROC_DIR")) ?? "/proc";
     const line = yield* fileText(`${proc}/${pid}/cmdline`);
-    if (line.endsWith("\0desk\0restore\0--\0")) {
+    if (line.endsWith("\0desk\0restore\0") || line.endsWith("\0desk\0restore\0--\0")) {
       return `desk restore (pid ${pid})`;
     }
     const desk = line.split("\0").at(-2);
-    if (desk && ADDRESS.test(desk) && line.endsWith(`\0desk\0restart\0--\0${desk}\0`)) {
+    if (
+      desk &&
+      ADDRESS.test(desk) &&
+      (line.endsWith(`\0desk\0restart\0${desk}\0`) || line.endsWith(`\0desk\0restart\0--\0${desk}\0`))
+    ) {
       return `desk restart ${desk} (pid ${pid})`;
     }
     return /^[\w.+-]+$/.test(command) ? `${command} (pid ${pid})` : `pid ${pid}`;
@@ -894,12 +894,8 @@ const FLOCK_FIX = "(util-linux on Linux, brew install flock on macOS)";
 // extension wrote the record for that session file; the restore's lock is held
 // till then, so a restore and a restart never both type into a shell.
 
-const restart = Command.make("restart", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+const restart = Command.make("restart", { desk: deskArg }, ({ desk }) =>
   Effect.gen(function* () {
-    const [desk] = words;
-    if (words.length !== 1 || desk === undefined) {
-      return yield* usage("error: usage: bercail desk restart DESK");
-    }
     // How long it waits for hc to give the desk its shell, then for the new Pi;
     // and how long one hc get may take: a core that stops answering must not
     // hold up bercail update. Before anything is asked.
@@ -1095,11 +1091,10 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
     }
     yield* Console.log(`${name} restarted on session ${session}`);
   }).pipe(Effect.scoped),
-).pipe(Command.withDescription("Restart an idle desk's Pi on its session, in its terminal: DESK"));
+).pipe(Command.withDescription("Restart an idle desk's Pi on its session, in its terminal"));
 
 // --- desk restore ---
 
-const RESTORE_USAGE = "usage: bercail desk restore [--dry-run]";
 // How long one hc call of the restore may take: a core that stops answering must not hold it.
 const RESTORE_HC_WAIT = 10;
 // How long a restore waits for hc to finish giving lost terminals their shells.
@@ -1633,17 +1628,21 @@ const restorePass = (live: boolean, typed: Set<string>, sent: Set<string>, deadl
     return { resumed, waiting };
   });
 
+// Only omitting --dry-run should start a live restore, not --dry-run=false.
+const dryRun = Flag.Boolean("dry-run").pipe(
+  Flag.withoutNegation,
+  Flag.filter(Boolean, () => "true (omit --dry-run to restore)"),
+  Flag.withDefault(false),
+  Flag.withDescription("List what would happen without resuming any desks"),
+);
+
 // _desk_restore and cmd_desk: passes until no desk waits for hc, or until hc
 // has had two minutes to recover them, after which nothing is typed. Still
 // waiting then, or a line that did not go, is a failure. One restore or restart
 // types into desk shells at a time, and with no flock to keep the other out,
 // neither does.
-const restore = Command.make("restore", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+const restore = Command.make("restore", { dry: dryRun }, ({ dry }) =>
   Effect.gen(function* () {
-    const dry = words.length === 1 && words[0] === "--dry-run";
-    if (!dry && words.length > 0) {
-      return yield* usage(`error: ${RESTORE_USAGE}`);
-    }
     if (dry) {
       const pass = yield* restorePass(false, new Set(), new Set());
       yield* Console.log(`${pass.resumed} would come back`);
@@ -1672,7 +1671,7 @@ const restore = Command.make("restore", { words: Argument.String("word").pipe(Ar
     }
     yield* Console.log(`${total} came back`);
   }).pipe(Effect.scoped),
-).pipe(Command.withDescription("Bring back the desks a reboot left at a bare shell, or list them: [--dry-run]"));
+).pipe(Command.withDescription("Bring back the desks a reboot left at a bare shell"));
 
 export const deskCommand = Command.make("desk", {}, () =>
   usage(

@@ -28,7 +28,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 restart DESK (an idle desk's Pi again on its session, to load updated code;
                   waits up to 6s for another restart or restore to release the lock) |
                 model DESK PROVIDER/MODEL[:thinking] (switch at idle or resume a quota pause, including in GPT-only mode.
-                  Builders and judges require native Pi on Linux. No matching reply: exit 1, unknown_outcome.
+                  Builders and judges require native Pi on Linux. Bad model format: exit 2.
+                  No matching reply: exit 1, unknown_outcome.
                   The switch can still happen. Check the bercail.model label with hc get DESK --json) |
                 prompt DESK (the guard prompt it waits on, as JSON) |
                 answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run] (answer that prompt; no needs a reason)

@@ -298,9 +298,10 @@ main() {
       cmd_bstack "$@"
       ;;
     desk)
-      # restart, restore, model, prompt and answer are compiled (src/commands/desk.ts), their words after --.
       case "${1:-}" in
-        restart | restore | model | prompt | answer) compiled desk "$1" -- "${@:2}" ;;
+        restart | restore | model | prompt) compiled desk "$@" ;;
+        # The guard and answer read the same strict argument order.
+        answer) compiled desk answer -- "${@:2}" ;;
         *)
           load_libs
           cmd_desk "$@"
