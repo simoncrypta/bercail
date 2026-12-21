@@ -24,7 +24,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 a write needs your terminal or Shep's card)
   desk          Desk agents: restore [--dry-run] (bring back what a reboot took) |
                 agent (a desk's program, for the desk mod: bercail-desk-agent, else plain Pi) |
-                restart DESK (an idle desk's Pi again on its session, to load updated code) |
+                restart DESK (an idle desk's Pi again on its session, to load updated code;
+                  waits up to 6s for another restart or restore to release the lock) |
                 model DESK PROVIDER/MODEL[:thinking] (switch at idle or resume a quota pause, including in GPT-only mode.
                   Builders and judges require native Pi on Linux. No matching reply: exit 1, unknown_outcome.
                   The switch can still happen. Check the bercail.model label with hc get DESK --json) |

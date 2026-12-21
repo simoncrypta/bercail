@@ -16,7 +16,7 @@ import { access, readdir } from "node:fs/promises";
 import type { Schema } from "effect";
 import { Clock, Console, Effect, FileSystem, Option, Random } from "effect";
 import { Argument, Command } from "effect/cli";
-import { makeDirectory, readText, remove, rename, writeText } from "../files.ts";
+import { makeDirectory, readText, realPath, remove, rename, writeText } from "../files.ts";
 import { isPi } from "../dispatch/owner.ts";
 import { at } from "../json.ts";
 import { Env, Paths, Proc, Processes, Which } from "../platform/capabilities.ts";
@@ -810,19 +810,77 @@ const hcSend = (address: string, line: string, wait: number) =>
     return Option.isSome(sent) && sent.value.exitCode === 0;
   });
 
-// The lock a restore and a restart hold, for their scope, while they type into
-// bare desk shells, so two never type into one: flock -n on
-// bercail-desk-restore.lock in the runtime folder, as bash's restore took it.
-// BUSY when another holds it; MISSING when there is no flock to hold it: then
-// nothing keeps another out, so nothing is typed.
-const restoreLock = (busy: Effect.Effect<never, Failed>, missing: Effect.Effect<never, Failed>) =>
+// A process with the file open may just be waiting (MODE ends in *). Ask
+// lslocks for an actual holder, not the pid of the flock child that exited.
+const lockHolder = (file: string) =>
   Effect.gen(function* () {
+    const result = yield* (yield* Proc).run("lslocks", ["-J", "-u", "-o", "PID,COMMAND,PATH,TYPE,MODE"], {
+      timeout: 1000,
+    });
+    const locks = result.exitCode === 0 ? at(yield* parsed(result.stdout), "locks") : undefined;
+    if (!Array.isArray(locks)) {
+      return undefined;
+    }
+    const path = yield* realPath(file);
+    const held: unknown = locks.find(
+      (row) =>
+        at(row, "path") === path && at(row, "type") === "FLOCK" && ["READ", "WRITE"].includes(text(at(row, "mode"))),
+    );
+    const pid = at(held, "pid");
+    const command = text(at(held, "command"));
+    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
+      return undefined;
+    }
+    // Both verbs can show up as node. Recognize bin/bercail's argument tail
+    // without printing arbitrary process arguments.
+    const proc = (yield* variable("BERCAIL_PROC_DIR")) ?? "/proc";
+    const line = yield* fileText(`${proc}/${pid}/cmdline`);
+    if (line.endsWith("\0desk\0restore\0--\0")) {
+      return `desk restore (pid ${pid})`;
+    }
+    const desk = line.split("\0").at(-2);
+    if (desk && ADDRESS.test(desk) && line.endsWith(`\0desk\0restart\0--\0${desk}\0`)) {
+      return `desk restart ${desk} (pid ${pid})`;
+    }
+    return /^[\w.+-]+$/.test(command) ? `${command} (pid ${pid})` : `pid ${pid}`;
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
+// Restarts of different desks can overlap. Give the first one time to finish
+// before the second checks its desk again. A restore still refuses at once.
+const RESTART_LOCK_WAIT = 6;
+const restoreLock = (restartName?: string) =>
+  Effect.gen(function* () {
+    const restoring = restartName === undefined;
+    const prefix = restoring ? "" : `${restartName} is not restarted: `;
     const flock = yield* (yield* Which).find("flock");
     if (Option.isNone(flock)) {
-      return yield* missing;
+      return yield* die(
+        restoring
+          ? `bercail desk restore needs flock, so a restore and a restart never type into one desk at once ${FLOCK_FIX}`
+          : `${prefix}bercail desk restart needs flock, so a restart and a restore never type into one desk at once ${FLOCK_FIX}`,
+      );
     }
     const dir = (yield* variable("XDG_RUNTIME_DIR")) ?? (yield* variable("TMPDIR")) ?? "/tmp";
-    yield* holdFlock(flock.value, `${dir}/bercail-desk-restore.lock`, "-n").pipe(Effect.catch(() => busy));
+    const file = `${dir}/bercail-desk-restore.lock`;
+    const lock = restoring ? holdFlock(flock.value, file, "-n") : holdFlock(flock.value, file, "-x", RESTART_LOCK_WAIT);
+    const result = yield* Effect.result(lock);
+    if (result._tag === "Success") {
+      return;
+    }
+    const error = result.failure;
+    if (error._tag === "FlockOpen" || !error.busy) {
+      return yield* die(`${prefix}${error.message}`);
+    }
+    if (restoring) {
+      yield* Console.error("warning: another desk restore is running");
+      return yield* new Failed();
+    }
+    const holder = yield* lockHolder(file);
+    return yield* die(
+      holder === undefined
+        ? `${prefix}could not take ${file} within ${RESTART_LOCK_WAIT}s; holder unknown; try again`
+        : `${prefix}${holder} holds ${file}; try again when it ends`,
+    );
   });
 
 // Where flock comes from.
@@ -956,12 +1014,7 @@ const restart = Command.make("restart", { words: Argument.String("word").pipe(Ar
       return yield* die(`${name} is not restarted: ${unread(terminal)}`);
     }
     // The restore types into bare desk shells too: one at a time.
-    yield* restoreLock(
-      die(`${name} is not restarted: a desk restore is running; try again when it ends`),
-      die(
-        `${name} is not restarted: bercail desk restart needs flock, so a restart and a restore never type into one desk at once ${FLOCK_FIX}`,
-      ),
-    );
+    yield* restoreLock(name);
     // Again, just before the kill: the same Pi on the same session, still idle.
     const again = yield* get(address);
     if (!again.answered) {
@@ -1598,10 +1651,7 @@ const restore = Command.make("restore", { words: Argument.String("word").pipe(Ar
     }
     // Whole seconds between passes, before anything is asked.
     const poll = yield* seconds("DESK_RESTORE_POLL", "5");
-    yield* restoreLock(
-      Console.error("warning: another desk restore is running").pipe(Effect.andThen(Effect.fail(new Failed()))),
-      die(`bercail desk restore needs flock, so a restore and a restart never type into one desk at once ${FLOCK_FIX}`),
-    );
+    yield* restoreLock();
     const deadline = (yield* Clock.currentTimeMillis) + RECOVERY_WAIT * 1000;
     const typed = new Set<string>();
     const sent = new Set<string>();

@@ -266,21 +266,22 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
-// The clock: a pending 0.2 s poll (or less) wakes at once; a longer sleep, an
-// hc call's time limit, only once it has waited a second for real.
+// Wake a poll of 0.2 s or less at once. Give each longer sleep a second
+// of real time: hc and lslocks can have the same deadline on this clock,
+// even seconds apart.
 const ticking = Effect.gen(function* () {
-  let waiting: { at: number; since: number } | undefined;
+  let waiting: { latch: object; since: number } | undefined;
   for (;;) {
     const { timestamp, sleeps } = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe()));
-    const next = sleeps[0]?.[0];
-    if (
-      next !== undefined &&
-      (next - timestamp <= 200 || (waiting?.at === next && Date.now() - waiting.since > 1000))
-    ) {
-      yield* TestClock.adjust(next - timestamp);
-      waiting = undefined;
-    } else if (next !== undefined && waiting?.at !== next) {
-      waiting = { at: next, since: Date.now() };
+    const next = sleeps[0];
+    if (next !== undefined) {
+      const [at, latch] = next;
+      if (at - timestamp <= 200 || (waiting?.latch === latch && Date.now() - waiting.since > 1000)) {
+        yield* TestClock.adjust(at - timestamp);
+        waiting = undefined;
+      } else if (waiting?.latch !== latch) {
+        waiting = { latch, since: Date.now() };
+      }
     }
     yield* TestClock.withLive(Effect.sleep("5 millis"));
   }
@@ -1057,24 +1058,93 @@ linuxOnly("a pi that answers by folder is asked in the desk's folder", () =>
   }),
 );
 
-linuxOnly("a bash flock on the restore's lock blocks the restart, and nothing is ended or typed", () =>
+linuxOnly("restart waits out a short holder of the restore lock and resumes the desk", () =>
+  Effect.gen(function* () {
+    // Hold the private lock until Linux queues restart's real flock behind us.
+    writeFileSync(
+      join(bin(), "flock"),
+      `#!/bin/bash
+PATH=/usr/bin:/bin
+exec 9>"$XDG_RUNTIME_DIR/bercail-desk-restore.lock"
+flock -n 9 || exit 1
+flock "$@" 9>&- &
+pid=$!
+while (( SECONDS < 5 )) && kill -0 "$pid" 2>/dev/null; do
+  if grep -Eq -- "-> FLOCK +ADVISORY +WRITE +$pid " /proc/locks; then
+    : >"$TERMS/waited"
+    break
+  fi
+done
+exec 9>&-
+wait "$pid"
+`,
+      { mode: 0o755 },
+    );
+    expect(yield* restart("t9")).toEqual({ ok: true, stdout: [`${NAME} restarted on session s1`], stderr: [] });
+    expect(existsSync(join(terms(), "waited")), "restart never waited for the lock").toBe(true);
+    expect(readRecord().pid).toBe(7777);
+  }),
+);
+
+const restoreLock = () => join(dir, "run/bercail-desk-restore.lock");
+
+linuxOnly("restart names the lock holder, not a waiter or a restore, and nothing is ended or typed", () =>
   Effect.gen(function* () {
     // The lock file bash's restore held, held as it held it: flock -n on its own fd.
     const holder = spawn(
       "bash",
-      [
-        "-c",
-        'exec 9>"$1" && flock -n 9 && echo held && exec sleep 30',
-        "_",
-        join(dir, "run/bercail-desk-restore.lock"),
-      ],
+      ["-c", 'exec 9>"$1" && flock -n 9 && echo held && exec sleep 30', "_", restoreLock()],
       { stdio: ["ignore", "pipe", "inherit"] },
     );
     yield* Effect.promise(() => new Promise((resolve) => holder.stdout.once("data", resolve)));
+    const held = { type: "FLOCK", mode: "WRITE", path: restoreLock(), pid: holder.pid, command: "sleep" };
+    const locks = [{ ...held, path: `${restoreLock()}.other`, pid: 12 }, { ...held, mode: "WRITE*", pid: 13 }, held];
+    writeFileSync(join(bin(), "lslocks"), '#!/bin/sh\ncat "$TERMS/locks"\n', { mode: 0o755 });
+    writeFileSync(join(terms(), "locks"), JSON.stringify({ locks }));
     const result = yield* restart("t9");
     holder.kill();
-    expect(result).toEqual(failed(`${NAME} is not restarted: a desk restore is running; try again when it ends`));
+    expect(result).toEqual(
+      failed(`${NAME} is not restarted: sleep (pid ${holder.pid}) holds ${restoreLock()}; try again when it ends`),
+    );
     expect(alive(), "the desk's Pi was ended").toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly("restart names the other desk command even through a runtime directory symlink", () =>
+  Effect.gen(function* () {
+    const runtime = join(dir, "alias");
+    symlinkSync(join(dir, "run"), runtime);
+    vi.stubEnv("XDG_RUNTIME_DIR", runtime);
+    writeFileSync(join(bin(), "flock"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    writeFileSync(join(bin(), "lslocks"), '#!/bin/sh\ncat "$TERMS/locks"\n', { mode: 0o755 });
+    const held = { type: "FLOCK", mode: "WRITE", path: restoreLock(), pid: 42, command: "node" };
+    writeFileSync(join(terms(), "locks"), JSON.stringify({ locks: [held] }));
+    mkdirSync(join(dir, "proc/42"));
+    for (const [argv, command] of [
+      ["restart\0--\0t8", "desk restart t8"],
+      ["restore\0--", "desk restore"],
+    ]) {
+      writeFileSync(join(dir, "proc/42/cmdline"), `node\0/private/bercail.mjs\0desk\0${argv}\0`);
+      expect(yield* restart("t9")).toEqual(
+        failed(
+          `${NAME} is not restarted: ${command} (pid 42) holds ${runtime}/bercail-desk-restore.lock; try again when it ends`,
+        ),
+      );
+    }
+    expect(alive()).toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly("a lock open error or broken flock is not a busy desk", () =>
+  Effect.gen(function* () {
+    mkdirSync(restoreLock());
+    expect((yield* restart("t9")).stderr[0]).toContain(`could not open ${restoreLock()}`);
+    rmSync(restoreLock(), { recursive: true });
+    writeFileSync(join(bin(), "flock"), "#!/bin/sh\nexit 64\n", { mode: 0o755 });
+    expect((yield* restart("t9")).stderr[0]).toContain("exited 64");
+    expect(alive()).toBe(true);
     expect(sent()).toBeUndefined();
   }),
 );
@@ -1144,11 +1214,13 @@ linuxOnly("a restart and a restore never type at once: each refuses while the ot
     const listing = join(dir, "listing");
     writeFileSync(join(dir, "hc-ls-hangs"), `#!/bin/sh\n: >"${listing}"\nexec sleep 30\n`, { mode: 0o755 });
     vi.stubEnv("HC_BIN", join(dir, "hc-ls-hangs"));
-    const restoring = yield* Effect.forkChild(restore());
+    // Restart's test clock would time out the restore's hc before flock's real wait ends.
+    const restoring = yield* Effect.forkChild(TestClock.withLive(restore()));
     yield* until("the restore's hc ls", () => existsSync(listing));
     vi.stubEnv("HC_BIN", join(bin(), "hc"));
+    writeFileSync(join(bin(), "lslocks"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     expect(yield* restart("t9")).toEqual(
-      failed(`${NAME} is not restarted: a desk restore is running; try again when it ends`),
+      failed(`${NAME} is not restarted: could not take ${restoreLock()} within 6s; holder unknown; try again`),
     );
     yield* Fiber.interrupt(restoring);
     expect(alive(), "the desk's Pi was ended").toBe(true);

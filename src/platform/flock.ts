@@ -2,7 +2,10 @@ import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { Effect, Schema } from "effect";
 
-export class FlockFailed extends Schema.TaggedError<FlockFailed>()("FlockFailed", { message: Schema.String }) {}
+export class FlockFailed extends Schema.TaggedError<FlockFailed>()("FlockFailed", {
+  message: Schema.String,
+  busy: Schema.Boolean,
+}) {}
 // FILE could not be opened, so nothing was locked.
 export class FlockOpen extends Schema.TaggedError<FlockOpen>()("FlockOpen", { message: Schema.String }) {}
 
@@ -27,13 +30,15 @@ export const holdFlock = (flock: string, file: string, how: "-x" | "-n" = "-x", 
           stdio: ["ignore", "inherit", "inherit", fd],
         });
         child.once("error", (cause) =>
-          resume(Effect.fail(new FlockFailed({ message: `could not run ${flock}: ${cause.message}` }))),
+          resume(Effect.fail(new FlockFailed({ message: `could not run ${flock}: ${cause.message}`, busy: false }))),
         );
         child.once("exit", (code, signal) =>
           resume(
             code === 0
               ? Effect.void
-              : Effect.fail(new FlockFailed({ message: `flock ${how} ${file} exited ${code ?? signal}` })),
+              : Effect.fail(
+                  new FlockFailed({ message: `flock ${how} ${file} exited ${code ?? signal}`, busy: code === 1 }),
+                ),
           ),
         );
         return Effect.sync(() => child.kill());
