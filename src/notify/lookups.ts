@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { Effect, FileSystem, Schema } from "effect";
 import { bin } from "../dispatch/host.ts";
+import { jsonOf } from "../json.ts";
 import { Paths, Proc } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 
@@ -114,20 +115,24 @@ export const spaceInfo = (id: string, path: string) =>
 
 export type SpaceInfo = Effect.Success<ReturnType<typeof spaceInfo>>;
 
-const handoffsFile = Effect.map(Paths, (paths) => paths.join(paths.state, "handoffs.jsonl"));
+const handoffsFile = Effect.map(Paths, (paths) => paths.join(paths.bstackState ?? paths.state, "handoffs.jsonl"));
 
-// The last handoff record for path. jq read the file as a stream and stopped
-// at the first value it could not parse or index.
+// The last handoff record for path. jq skips values it cannot index and
+// stops at the first parse error.
 const handoffFor = (path: string) =>
   Effect.gen(function* () {
     const records = yield* readFile(yield* handoffsFile);
     let found: JsonObject = {};
     for (const line of (records ?? "").split("\n")) {
-      if (line.trim() === "") {
+      if (/^[ \t\r]*$/.test(line)) {
         continue;
       }
-      const record = parse(line);
-      if (record === undefined || (record !== null && !isObject(record))) {
+      // The file read already stripped the only BOM jq allows.
+      if (line.startsWith("\uFEFF")) {
+        break;
+      }
+      const record = yield* jsonOf(line);
+      if (record === undefined) {
         break;
       }
       if (isObject(record) && record.path === path) {

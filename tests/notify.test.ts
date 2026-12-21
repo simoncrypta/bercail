@@ -9,8 +9,10 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   existsSync,
 } from "node:fs";
@@ -794,6 +796,27 @@ describe("blocks", () => {
 });
 
 describe("the inbox", () => {
+  it.effect.skipIf(process.platform === "win32")(
+    "a link before .. leads to Shep's handoffs, inbox and delivered events",
+    () => {
+      mkdirSync(join(state, "child"));
+      symlinkSync(join(state, "child"), join(dir, "link"));
+      vi.stubEnv("XDG_STATE_HOME", `${dir}/link/..`);
+      return Effect.gen(function* () {
+        const finish = followingAtOnce(event("working"), event("done"));
+        yield* finish;
+        expect(events()).toMatchObject([{ desk: { issue: "myapp-1" } }]);
+        expect(source().desks[0]?.desk.issue).toBe("myapp-1");
+
+        const [name] = readdirSync(inbox());
+        mkdirSync(join(shep(), "delivered"));
+        renameSync(join(inbox(), name), join(shep(), "delivered", name));
+        yield* finish;
+        expect(readdirSync(inbox())).toEqual([]);
+      }).pipe(Effect.provide(host()));
+    },
+  );
+
   test("Shep gets each desk event once, none before it first starts, and none it already has", () =>
     Effect.gen(function* () {
       const change = (prev: string, status: string) =>
@@ -1316,6 +1339,16 @@ describe("the source projection", () => {
 // Inputs off the usual path, where the follower must still answer as the bash
 // one did (or, where noted, better).
 describe("inputs off the usual path", () => {
+  test("the last matching handoff wins past non-objects but not a parse error", () =>
+    Effect.gen(function* () {
+      const record = (issue: string) => JSON.stringify({ path: desk, issue });
+      writeFileSync(
+        join(state, "bercail/handoffs.jsonl"),
+        [record("old"), "5", "1e400", "[]", '"text"', "null", record("current"), "bad", record("late")].join("\n"),
+      );
+      expect((yield* deskInfo(desk, "pi")).issue).toBe("current");
+    }));
+
   test("sequence numbers past 2^53 keep their own digits", () =>
     Effect.gen(function* () {
       // Spliced in as text: a JS number would round them before hc's line exists.

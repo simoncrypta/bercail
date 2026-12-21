@@ -32,7 +32,7 @@ export interface Agent {
 // The inbox, once Shep has made it on its first start; before that, none.
 export const inboxDir = Effect.gen(function* () {
   const paths = yield* Paths;
-  const inbox = paths.join(paths.state, "shep", "inbox");
+  const inbox = paths.join(paths.bstackState ?? paths.state, "shep", "inbox");
   const isDir = yield* FileSystem.FileSystem.use((fs) => fs.stat(inbox)).pipe(
     Effect.map((info) => info.type === "Directory"),
     Effect.orElseSucceed(() => false),
@@ -102,13 +102,14 @@ export const enqueue = (kind: Kind, agent: Agent, space: SpaceInfo, desk: DeskIn
     const fs = yield* FileSystem.FileSystem;
     const cut = eventId.lastIndexOf(":");
     const name = `${fileSafe(cut < 0 ? eventId : eventId.slice(0, cut))}.json`;
+    const target = `${inbox}/${name}`;
     const there = (path: string) => fs.exists(path).pipe(Effect.orElseSucceed(() => false));
-    if ((yield* there(posix.join(inbox, name))) || (yield* there(posix.join(inbox, "../delivered", name)))) {
+    if ((yield* there(target)) || (yield* there(`${posix.dirname(inbox)}/delivered/${name}`))) {
       return;
     }
     const event = yield* payload(kind, agent, space, desk, eventId);
     yield* fs.makeDirectory(inbox, { recursive: true }).pipe(
-      Effect.andThen(writeWhole(inbox, ".event.", posix.join(inbox, name), `${JSON.stringify(event)}\n`)),
+      Effect.andThen(writeWhole(inbox, ".event.", target, `${JSON.stringify(event)}\n`)),
       Effect.catch(() => Console.error(`bercail notify: could not queue the desk event for Shep in ${inbox}`)),
     );
   });
@@ -148,7 +149,7 @@ export const writeSourceState = (rows: Iterable<SourceRow>, observedAt: string) 
       desks,
     };
     const dir = posix.dirname(inbox);
-    yield* writeWhole(dir, ".source-state.", posix.join(dir, "source-state.json"), `${JSON.stringify(state)}\n`).pipe(
+    yield* writeWhole(dir, ".source-state.", `${dir}/source-state.json`, `${JSON.stringify(state)}\n`).pipe(
       Effect.catch(() =>
         Console.error(`bercail notify: could not write the source observation for Shep in ${inbox}/..`),
       ),
