@@ -3,15 +3,16 @@
 // `mise use -g <spec>`, or the argv of the tool's own installer when mise has
 // none (Herdr), or a spec per CPU for a download pinned by its checksum
 // (bgrep); a tool missing on an OS or CPU it leaves out is reported. Each
-// missing tool is asked about first. Bash deploys the skill trees and passes
-// install skill-links the ones it deployed for Pi to discover.
+// missing tool is asked about first. Bash copies the trees install skill-ids
+// selects, then passes the ones it deployed to install skill-links.
 import { Console, Effect, FileSystem, Option, Schema, Terminal } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import { Env, Host, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
-import { skillLink } from "../skillLink.ts";
+import { configValue, UserConfig } from "../platform/config.ts";
+import { skillIds, skillLink } from "../skills.ts";
 import { Failed, failAs } from "./failed.ts";
 
 const Run = Schema.Union([Schema.String, Schema.NonEmptyArray(Schema.String)]);
@@ -41,6 +42,14 @@ const installs = (os: Os, cpu: "x64" | "arm64") =>
       ? []
       : [{ name, bin: install.bin ?? name, way: way === undefined || isRun(way) ? way : way[cpu] }];
   });
+
+const selected = Command.make("skill-ids", {}, () =>
+  Effect.gen(function* () {
+    const { records } = yield* UserConfig;
+    const enabled = Option.exists(records, (all) => configValue(all, ["bstack"], "statechart") === "true");
+    yield* Console.log(skillIds(enabled).join("\n"));
+  }),
+).pipe(Command.withDescription("List the skills selected for deployment, in install order"));
 
 const links = Command.make(
   "skill-links",
@@ -171,5 +180,5 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([links]),
+  Command.withSubcommands([selected, links]),
 );

@@ -27,7 +27,7 @@ import { at } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
 import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
-import { skillLink } from "../skillLink.ts";
+import { skillIds, skillLink } from "../skills.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -35,20 +35,6 @@ class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}
 }
 
 const MARKER = "# >>> bercail";
-
-// lib/common.sh's BERCAIL_SKILL_IDS, in its order. tests/doctor_compiled.test.ts
-// fails when the two lists differ.
-const SKILL_IDS = [
-  "handoff",
-  "bstack",
-  "autopilot",
-  "how",
-  "why",
-  "unslop",
-  "desk-restore",
-  "unit-testing",
-  "describe",
-];
 
 // lib/config.sh's HERDR_APP_MOD_FILES, in its order, under the Herdr app's
 // home. tests/doctor_compiled.test.ts fails when the two lists differ.
@@ -535,7 +521,7 @@ const sections = Effect.gen(function* () {
   // anything else there is a warning, and nothing there a failure.
   const skills = Effect.fn(function* (dir: string, pi: string) {
     const src = yield* installSource(paths.data);
-    const ids = setting("bstack", "statechart") === "true" ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
+    const ids = skillIds(setting("bstack", "statechart") === "true");
     for (const id of ids) {
       const dest = `${dir}/${id}`;
       const state = yield* installedState(`${dest}/SKILL.md`, src, `skills/${id}/SKILL.md`);

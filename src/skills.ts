@@ -1,6 +1,23 @@
 import { Effect, FileSystem, Option } from "effect";
 import { Proc, Which } from "./platform/capabilities.ts";
 
+// lib/common.sh's BERCAIL_SKILL_IDS, in its order. tests/doctor_compiled.test.ts
+// fails when the two lists differ.
+const SKILL_IDS = [
+  "handoff",
+  "bstack",
+  "autopilot",
+  "how",
+  "why",
+  "unslop",
+  "desk-restore",
+  "unit-testing",
+  "describe",
+];
+
+export const skillIds = (statechart: boolean): ReadonlyArray<string> =>
+  statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
+
 export const skillLink = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const proc = yield* Proc;

@@ -85,6 +85,75 @@ it("deploy_skills installs canonical skills and links them for pi", async () => 
 });
 
 it.skipIf(process.platform !== "linux")(
+  "the Linux probe selects skills for deployment, with statechart last",
+  async () => {
+    const { direct, deploy, predicate } = await fixture();
+    await direct(String.raw`mkdir -p "$BERCAIL_CONFIG_DIR"
+    printf '%s\n' '[bstack]' 'statechart = false' 'statechart = "true\n"' >"$BERCAIL_USER_CONFIG"
+    selected="$(run_compiled install skill-ids)" || selected=failed`);
+    expect(await predicate(`[[ "$selected" == "$(printf '%s\\n' "\${BERCAIL_SKILL_IDS[@]}" statechart)" ]]`)).toBe(
+      true,
+    );
+    expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR" && ! -e "$PI_SKILLS_DIR" ]]')).toBe(true);
+    await deploy();
+    expect(await predicate('[[ "$PI_SKILLS_DIR/statechart" -ef "$AGENTS_SKILLS_DIR/statechart" ]]')).toBe(true);
+    expect(await predicate('[[ -x "$AGENTS_SKILLS_DIR/statechart/scripts/statechart-bstack" ]]')).toBe(true);
+  },
+);
+
+// Source common.sh next to a stand-in executable, as in a deployed lib/.
+const probeCli = (script: string) => `mkdir -p "$HOME/lib/libexec"
+  cp "$ROOT/lib/common.sh" "$HOME/lib/"
+  source "$HOME/lib/common.sh"
+  printf '%s\\n' "\${BERCAIL_SKILL_IDS[@]}" >"$HOME/base"
+  cat >"$HOME/lib/libexec/bercail" <<'CLI'
+#!/bin/bash
+echo "$*" >>"$HOME/calls"
+[[ "$*" == 'install skill-ids' ]] || exit 1
+${script}
+CLI
+  chmod +x "$HOME/lib/libexec/bercail"`;
+
+for (const [reason, probe] of [
+  ["incomplete list", "printf 'handoff\\n../foreign\\n'"],
+  ["nonzero exit after a complete list", 'cat "$HOME/base"; exit 23'],
+] as const) {
+  it.skipIf(process.platform !== "linux")(`deploy falls back to Bash: ${reason}`, async () => {
+    const { direct, deploy, predicate } = await fixture();
+    await direct(probeCli(probe));
+    await deploy();
+    expect(await direct('_sc_out="$(cat "$HOME/calls")"')).toBe("install skill-ids");
+    expect(await predicate('[[ "$PI_SKILLS_DIR/describe" -ef "$AGENTS_SKILLS_DIR/describe" ]]')).toBe(true);
+    expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/../foreign" && ! -L "$PI_SKILLS_DIR/../foreign" ]]')).toBe(
+      true,
+    );
+  });
+}
+
+it.skipIf(process.platform !== "linux")("deploy respects a config path outside the compiled default", async () => {
+  const { direct, deploy, predicate } = await fixture();
+  await direct(probeCli('cat "$HOME/base"'));
+  await direct(String.raw`BERCAIL_USER_CONFIG="$HOME/other.toml"
+    printf '[bstack]\nstatechart = true\n' >"$BERCAIL_USER_CONFIG"`);
+  await deploy();
+  expect(await predicate('[[ ! -e "$HOME/calls" ]]')).toBe(true);
+  expect(await predicate('[[ "$PI_SKILLS_DIR/statechart" -ef "$AGENTS_SKILLS_DIR/statechart" ]]')).toBe(true);
+});
+
+it.skipIf(process.platform !== "linux")(
+  "nocasematch cannot redirect selection from Config.toml to config.toml",
+  async () => {
+    const { direct, deploy, predicate } = await fixture();
+    await direct(String.raw`shopt -s nocasematch
+    mkdir -p "$BERCAIL_CONFIG_DIR"
+    BERCAIL_USER_CONFIG="$BERCAIL_CONFIG_DIR/Config.toml"
+    printf '[bstack]\nstatechart = true\n' >"$BERCAIL_USER_CONFIG"`);
+    await deploy();
+    expect(await predicate('[[ "$PI_SKILLS_DIR/statechart" -ef "$AGENTS_SKILLS_DIR/statechart" ]]')).toBe(true);
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
   "deploy links skills in one compiled pass and preserves other Pi entries",
   async () => {
     const { direct, predicate } = await fixture();

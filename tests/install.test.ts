@@ -25,6 +25,7 @@ import { onTestFinished } from "vite-plus/test";
 import manifest from "../manifest.json" with { type: "json" };
 import { install as command } from "../src/commands/install.ts";
 import { Env, Host, Proc, Which } from "../src/platform/capabilities.ts";
+import { UserConfig } from "../src/platform/config.ts";
 import { Platform } from "../src/platform/Platform.ts";
 
 interface Run {
@@ -44,6 +45,7 @@ const host = (
 ) =>
   Layer.mergeAll(
     Layer.succeed(Platform, { os, target }),
+    Layer.succeed(UserConfig, { file: "config.toml", records: Option.none(), config: {}, utf8: true }),
     Layer.succeed(Which, {
       find: (command) => Effect.succeed(present.includes(command) ? Option.some(`/bin/${command}`) : Option.none()),
     }),
