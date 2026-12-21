@@ -8,18 +8,15 @@ import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Exit, Layer } from "effect";
-import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { runCli } from "../src/usage.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 // bash, and bin/bercail with it, is not on the Windows CI job.
 const posixOnly = it.skipIf(process.platform === "win32");
 const HARD = readFileSync(join(ROOT, "tests/fixtures/config-hard.toml"), "utf8");
-const USAGE =
-  "error: usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run]\n";
+const usage = expect.stringMatching(/^bercail config (get|set): [^\n]+\n$/);
 
 let dir: string;
 beforeEach(() => {
@@ -38,12 +35,9 @@ const run = (args: ReadonlyArray<string>) => {
 // As a person runs it: bin/bercail hands get to this clone's src/main.ts.
 const cli = (...words: Array<string>) => run([join(ROOT, "bin/bercail"), "config", ...words]);
 
-// The compiled command in this process, its words after -- as bin/bercail passes them.
 const compiled = (...words: Array<string>) =>
   Effect.gen(function* () {
-    const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["config", "get", "--", ...words]),
-    );
+    const exit = yield* Effect.exit(runCli(["config", "get", ...words]));
     const text = (lines: ReadonlyArray<unknown>) => lines.map((line) => `${String(line)}\n`).join("");
     return {
       stdout: text(yield* TestConsole.logLines),
@@ -63,12 +57,13 @@ const compiled = (...words: Array<string>) =>
 posixOnly("bercail config get prints a value as bercail reads it, and exits 1 for a key that is not set", () => {
   writeFileSync(configFile(), `${HARD}[--help]\n--version = "v"\n`);
   expect(cli("get", 'policy."~/Work/a.b"', "commit")).toEqual({ stdout: "allow\n", stderr: "", status: 0 });
-  expect(cli("get", "--help", "--version"), "words like flags").toEqual({ stdout: "v\n", stderr: "", status: 0 });
+  expect(cli("get", "--", "--help", "--version")).toEqual({ stdout: "v\n", stderr: "", status: 0 });
+  expect(cli("get", "layout", "--bogus")).toEqual({ stdout: "", stderr: usage, status: 2 });
   expect(cli("get", "layout", "no_such")).toEqual({ stdout: "", stderr: "", status: 1 });
   const help = cli("get", "--help");
   expect([help.status, help.stderr], "config get --help: bercail help's config line").toEqual([0, ""]);
   expect(help.stdout).toMatch(/^bercail config {2,}A config\.toml value/);
-  expect(cli("set", "layout", "review"), "set's usage, as get's").toEqual({ stdout: "", stderr: USAGE, status: 2 });
+  expect(cli("set", "layout", "review")).toEqual({ stdout: "", stderr: usage, status: 2 });
 });
 
 it("a whole number prints as written, past 2^53 and -0 too, and DEL is escaped in an array", async () => {
@@ -87,7 +82,7 @@ it("a backslash in a section or key is looked up as written", async () => {
 
 it("any other number of words is usage, and a missing or folder config.toml prints nothing", async () => {
   for (const words of [[], ["layout"], ["layout", "review", "x"]]) {
-    expect(await compiled(...words), words.join(" ")).toEqual({ stdout: "", stderr: USAGE, ok: false });
+    expect(await compiled(...words), words.join(" ")).toEqual({ stdout: "", stderr: usage, ok: false });
   }
   expect(await compiled("layout", "review")).toEqual({ stdout: "", stderr: "", ok: false });
   mkdirSync(configFile());

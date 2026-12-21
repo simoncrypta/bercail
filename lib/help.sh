@@ -21,8 +21,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
   sandbox       sandbox DIR -- CMD: CMD with HOME, the XDG dirs, a 0700 XDG_RUNTIME_DIR and TMPDIR in DIR, so its hc
                 calls reach a core of its own, never yours (bercail refuses a scratch HOME that kept your runtime dir)
   config        A config.toml value as bercail reads it: config get <section> <key> (TOML table name, literal key) |
-                set <section> <key> <value> | unset <section> <key> [--dry-run] (change that key alone, and print the diff;
-                a write needs your terminal or Shep's card)
+                set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run] (print the diff;
+                a write needs your terminal or Shep's card). Put -- before a name or value that looks like a flag;
+                set and unset reserve --dry-run and --expect even after --.
   desk          Desk agents: restore [--dry-run] (bring back what a reboot took) |
                 agent (a desk's program, for the desk mod: bercail-desk-agent, else plain Pi) |
                 restart DESK (an idle desk's Pi again on its session, to load updated code;
@@ -174,8 +175,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
   routine       Your [routine.<name>] queries (docs/routines.md): list [--json] | show <name> [--run <id>] |
                 run <name> [--dry-run] (now, under its locks; new findings or a pause send Shep one event;
                 --dry-run prints what it found and writes nothing) |
-                pause <name> | resume <name> | enable <name> [--at <when>] | disable <name> [--dry-run]
-                (declare a built-in in config.toml, or take it out; prints the diff; a write needs your terminal) |
+                pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run]
+                (declare a built-in in config.toml, or take it out; --dry-run previews the diff;
+                a write needs your terminal or Shep's card) |
                 ask <name> [<request>] (your request, else on stdin, to Shep's inbox;
                 the Routines panel's Ask Shep) | tick (start each one that is due) |
                 loop (a tick a minute; the hidden terminal bercail-routines runs it) | start (that terminal)

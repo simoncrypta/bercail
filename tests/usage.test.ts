@@ -91,7 +91,7 @@ it("an option missing its value, or given with words it does not go with, exits 
 });
 
 it("a command's own usage line exits 2", async () => {
-  expect(await run("config", "get", "--", "layout")).toEqual(
+  expect(await run("config")).toEqual(
     usage(
       "error: usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run]",
     ),

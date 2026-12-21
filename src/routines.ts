@@ -38,7 +38,7 @@ export const routineLabel = (name: string) => (/^[A-Za-z0-9_-]+$/.test(name) ? n
 // jq's test(): ^ is the start of the text, and $ its end or the line break
 // that ends it.
 export const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\n?$/;
-const AT = /^((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?([01][0-9]|2[0-3]):[0-5][0-9]\n?$/;
+export const AT = /^((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?([01][0-9]|2[0-3]):[0-5][0-9]\n?$/;
 const EVERY = /^[1-9][0-9]*[mhd]\n?$/;
 const HOURS = /^([01][0-9]|2[0-3])-([01][0-9]|2[0-3])\n?$/;
 

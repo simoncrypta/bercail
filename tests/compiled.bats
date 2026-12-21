@@ -38,26 +38,25 @@ script_at() {
   [[ "$output" == "compiled version --json x" ]] || fail "$output"
 }
 
-@test "config get, set and unset reach the compiled bercail with their words after --, so a key can look like a flag" {
+@test "config forwards the caller's options and only an explicit -- for a key that looks like a flag" {
   compiled_at "$TREE/libexec/bercail"
-  run bercail config get --help ''
-  [[ "$status" -eq 0 ]] || fail "$output"
-  [[ "$output" == "compiled config get -- --help " ]] || fail "$output"
-  run bercail config set --dry-run --help x --expect y
-  [[ "$output" == "compiled config set -- --dry-run --help x --expect y" ]] || fail "$output"
-  run bercail config unset --version x
-  [[ "$output" == "compiled config unset -- --version x" ]] || fail "$output"
+  run bercail config get -- --help ''
+  [[ "$status" -eq 0 && "$output" == "compiled config get -- --help " ]] || fail "$output"
+  run bercail config set --dry-run shep rollover true
+  [[ "$output" == "compiled config set --dry-run shep rollover true" ]] || fail "$output"
+  run bercail config unset shep rollover --expect x
+  [[ "$output" == "compiled config unset shep rollover --expect x" ]] || fail "$output"
   # Any other word is the compiled config's usage, without the words.
   run bercail config --expect x set a b c
   [[ "$output" == "compiled config" ]] || fail "$output"
 }
 
-@test "routine enable and disable reach the compiled bercail with their words after --; its other verbs stay in bash" {
+@test "routine enable and disable pass their options directly to the compiled bercail; other verbs still enter bash" {
   compiled_at "$TREE/libexec/bercail"
   run bercail routine enable --dry-run deps --at 08:00
-  [[ "$status" -eq 0 && "$output" == "compiled routine enable -- --dry-run deps --at 08:00" ]] || fail "$output"
+  [[ "$status" -eq 0 && "$output" == "compiled routine enable --dry-run deps --at 08:00" ]] || fail "$output"
   run bercail routine disable --json
-  [[ "$output" == "compiled routine disable -- --json" ]] || fail "$output"
+  [[ "$output" == "compiled routine disable --json" ]] || fail "$output"
   cp -RL "$ROOT/lib/." "$TREE/lib/"
   run bercail routine enabled deps
   [[ "$status" -eq 2 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"

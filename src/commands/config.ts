@@ -2,13 +2,12 @@
 // (toml_value), on stdout. Nothing and status 1 when it is not set. set and unset
 // change one key and print the diff (lib/config.sh's cmd_config, before the port),
 // through editConfigFile, which routine enable and disable share.
-// bin/bercail passes the words after --, so a key like --help is a key.
 import { Buffer, isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute } from "node:path";
 import { isatty } from "node:tty";
-import { Console, Context, Effect, FileSystem, Option } from "effect";
-import { Argument, Command } from "effect/cli";
+import { Console, Context, Effect, FileSystem, Option, Stdio } from "effect";
+import { Argument, CliError, Command, Flag } from "effect/cli";
 import { unifiedDiff } from "../diff.ts";
 import { Paths, Which } from "../platform/capabilities.ts";
 import { text, UserConfig } from "../platform/config.ts";
@@ -28,14 +27,8 @@ const usage = usageError(`error: ${USAGE}`);
 // bash's [[ -t 0 ]]: a write needs the person's terminal, or a card's --expect.
 export const Terminal = Context.Reference<boolean>("bercail/config/Terminal", { defaultValue: () => isatty(0) });
 
-const words = Argument.String("word").pipe(Argument.variadic());
-
-const get = Command.make("get", { words }, ({ words }) =>
+const get = Command.make("get", { name: Argument.String("section"), key: Argument.String("key") }, ({ name, key }) =>
   Effect.gen(function* () {
-    const [name, key] = words;
-    if (words.length !== 2 || name === undefined || key === undefined) {
-      return yield* usage;
-    }
     const { records } = yield* UserConfig;
     const path = section(name);
     const value = path && Option.isSome(records) ? text(records.value, path, key) : undefined;
@@ -44,21 +37,51 @@ const get = Command.make("get", { words }, ({ words }) =>
     }
     yield* Console.log(value);
   }),
-).pipe(Command.withDescription("A config.toml value as bercail reads it: <section> <key>"));
+).pipe(Command.withDescription("A config.toml value as bercail reads it"));
 
-// bash's config_flags: --dry-run anywhere, as the guard reads it (never a value), and
-// last, --expect SHA, which a guard card's worker adds. None: usage.
 interface Flags {
   readonly dry: boolean;
   readonly expect: string | undefined;
-  readonly args: ReadonlyArray<string>;
 }
-export const flags = (all: ReadonlyArray<string>): Flags | undefined => {
-  const expect = all.at(-2) === "--expect" ? all.at(-1) : undefined;
-  const rest = expect === undefined ? all : all.slice(0, -2);
-  return (expect !== undefined && !/^[0-9a-f]{64}$/.test(expect)) || rest.includes("--expect")
-    ? undefined
-    : { dry: rest.includes("--dry-run"), expect, args: rest.filter((word) => word !== "--dry-run") };
+
+// The guard reads these as flags anywhere, even after --. Never write them as data.
+export const editArg = (name: string) =>
+  Argument.String(name).pipe(
+    Argument.filter(
+      (word) => word !== "--dry-run" && word !== "--expect",
+      () => `a ${name}, not a guard flag`,
+    ),
+  );
+
+export const editFlags = {
+  // In `set shep rollover --dry-run true`, true is the value to write.
+  dry: Flag.Boolean("dry-run").pipe(
+    Flag.withoutNegation,
+    Flag.withOptionalValue("true"),
+    Flag.filter<boolean>(Boolean, () => "true (omit --dry-run to write)"),
+    Flag.withDefault(false),
+    Flag.withDescription("Print the diff without writing config.toml"),
+  ),
+  // The card worker adds its pair last, just before -- if present.
+  expect: Flag.String("expect").pipe(
+    Flag.mapEffect((value) =>
+      Effect.gen(function* () {
+        const args = yield* (yield* Stdio.Stdio).args;
+        const end = args.includes("--") ? args.indexOf("--") : args.length;
+        if (args[end - 2] !== "--expect" || args[end - 1] !== value || !/^[0-9a-f]{64}$/.test(value)) {
+          return yield* new CliError.InvalidValue({
+            kind: "flag",
+            option: "expect",
+            value,
+            expected: "a final --expect SHA256",
+          });
+        }
+        return value;
+      }),
+    ),
+    Flag.withDefault(undefined),
+    Flag.withHidden,
+  ),
 };
 
 // realpath(1)'s default: every part but the last must exist, so a link to a file
@@ -166,28 +189,19 @@ export const editConfigFile = (parsed: Flags, what: string, edit: Edit) =>
     }),
   );
 
-// set (a VALUE) or unset one key.
-const change = (op: "set" | "unset") =>
-  Command.make(op, { words }, ({ words }) =>
-    Effect.gen(function* () {
-      const parsed = flags(words);
-      const [header, key, value] = parsed?.args ?? [];
-      if (!parsed || parsed.args.length !== (op === "set" ? 3 : 2) || header === undefined || key === undefined) {
-        return yield* usage;
-      }
-      const one: ConfigChange =
-        op === "set" ? { op, section: header, key, value: value ?? "" } : { op, section: header, key };
-      yield* editConfigFile(parsed, `[${header}] ${key}`, (text, file) => editConfig(text, file, one));
-    }),
-  ).pipe(
-    Command.withDescription(
-      op === "set"
-        ? "Change one config.toml key: <section> <key> <value> [--dry-run]"
-        : "Remove one config.toml key: <section> <key> [--dry-run]",
-    ),
-  );
+const target = { section: editArg("section"), key: editArg("key"), flags: editFlags };
+const change = (flags: Flags, one: ConfigChange) =>
+  editConfigFile(flags, `[${one.section}] ${one.key}`, (text, file) => editConfig(text, file, one));
+
+const set = Command.make("set", { ...target, value: editArg("value") }, ({ flags, ...args }) =>
+  change(flags, { op: "set", ...args }),
+).pipe(Command.withDescription("Change one config.toml key"));
+
+const unset = Command.make("unset", target, ({ flags, ...args }) => change(flags, { op: "unset", ...args })).pipe(
+  Command.withDescription("Remove one config.toml key"),
+);
 
 export const configCommand = Command.make("config", {}, () => usage).pipe(
   Command.withDescription("bercail's config.toml"),
-  Command.withSubcommands([get, change("set"), change("unset")]),
+  Command.withSubcommands([get, set, unset]),
 );

@@ -9,17 +9,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
-import { ConfigProvider, Effect, Exit, Layer } from "effect";
-import { Command } from "effect/cli";
+import { ConfigProvider, Effect, Layer, Stdio } from "effect";
 import { TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
 import { Terminal } from "../src/commands/config.ts";
+import { ExitWith } from "../src/commands/failed.ts";
 import { unifiedDiff } from "../src/diff.ts";
 import type { ConfigChange } from "../src/platform/configEdit.ts";
 import { editConfig } from "../src/platform/configEdit.ts";
 import { holdFlock } from "../src/platform/flock.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { runCli } from "../src/usage.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 // bash and diff are not on the Windows CI job; flock is util-linux's, and the
@@ -28,8 +27,7 @@ const posixOnly = it.skipIf(process.platform === "win32");
 const FLOCK = spawnSync("sh", ["-c", "command -v flock"], { encoding: "utf8" }).stdout?.trim() ?? "";
 const withFlock = it.skipIf(process.platform !== "linux" || FLOCK === "");
 const HARD = readFileSync(join(ROOT, "tests/fixtures/config-hard.toml"), "utf8");
-const USAGE =
-  "error: usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run]\n";
+const usage = { stdout: "", stderr: expect.stringMatching(/^[^\n]+\n$/), ok: false, status: 2 };
 
 let dir: string;
 beforeEach(() => {
@@ -49,18 +47,20 @@ const env = (path = `${dirname(process.execPath)}:${process.env.PATH}`) => ({
   LC_ALL: "C.UTF-8",
 });
 
-// The compiled command in this process, its words after -- as bin/bercail passes
-// them (none: bin/bercail's `config` with no verb); TERMINAL stands for stdin being one.
+// The parser and the card's --expect check see the same argv, as in src/main.ts.
 const compiled = (words: ReadonlyArray<string>, options: { terminal?: boolean; path?: string } = {}) =>
   Effect.gen(function* () {
-    const [verb, ...rest] = words;
-    const argv = verb === undefined ? ["config"] : ["config", verb, "--", ...rest];
-    const exit = yield* Effect.exit(Command.runWith(bercail, { version: manifest.version })(argv));
+    const args = ["config", ...words];
+    const status = yield* runCli(args).pipe(
+      Effect.updateService(Stdio.Stdio, (stdio) => ({ ...stdio, args: Effect.succeed(args) })),
+      Effect.match({ onSuccess: () => 0, onFailure: (error) => (error instanceof ExitWith ? error.code : 1) }),
+    );
     const text = (lines: ReadonlyArray<unknown>) => lines.map((line) => `${String(line)}\n`).join("");
     return {
       stdout: text(yield* TestConsole.logLines),
       stderr: text(yield* TestConsole.errorLines),
-      ok: Exit.isSuccess(exit),
+      ok: status === 0,
+      status,
     };
   }).pipe(
     Effect.provideService(Terminal, options.terminal ?? false),
@@ -120,6 +120,7 @@ posixOnly(
       stdout: `unchanged: ${cfg} -> ${real}\n`,
       stderr: "",
       ok: true,
+      status: 0,
     });
   },
 );
@@ -138,6 +139,13 @@ posixOnly("with no terminal and no card, set and unset print the diff and write 
     expect(read(), `${words.join(" ")} wrote`).toBe(text);
     expect((await noTerminal(...words, "--dry-run")).ok, `${words.join(" ")} --dry-run needs no terminal`).toBe(true);
   }
+  const bool = await fromTerminal("set", "shep", "rollover", "--dry-run", "true");
+  expect(bool.ok, bool.stderr).toBe(true);
+  expect(bool.stdout).toContain("\n-rollover = false\n+rollover = true\n");
+  const dash = await fromTerminal("set", "bstack", "claude", "--dry-run", "--", "--model");
+  expect(dash.ok, dash.stderr).toBe(true);
+  expect(dash.stdout).toContain('\n+claude = "--model"\n');
+  expect(read(), "a dry run wrote").toBe(text);
   expect((await fromTerminal("set", "shep", "rollover", "true")).ok).toBe(true);
   expect(read(), "from a terminal it writes").toContain("rollover = true\n");
 });
@@ -174,19 +182,38 @@ withFlock(
     run = await apply(hash);
     expect(run.stderr, "a switched profile").toContain("changed since its card");
     expect(readFileSync(join(links, "b/config.toml"), "utf8"), "a stale card wrote").toBe("[shep]\nrollover = false\n");
-    run = await apply(await card());
+    run = await noTerminal("set", "shep", "rollover", "--expect", await card(), "--", "true");
     expect(run.ok, run.stderr).toBe(true);
     expect(readFileSync(join(links, "b/config.toml"), "utf8")).toBe("[shep]\nrollover = true\n");
     expect(lstatSync(configFile()).isSymbolicLink()).toBe(true);
-    // --expect is the worker's, last; anywhere else it is no flag bercail takes. Before
-    // the verb, bin/bercail calls config with no words (tests/compiled.bats).
+  },
+);
+
+posixOnly(
+  "set and unset reject malformed arguments without writing and take --expect HASH only as the final option",
+  async () => {
+    const text = "[shep]\nrollover = false\n";
+    writeFileSync(configFile(), text);
+    const hash = "0".repeat(64);
     for (const words of [
+      ["set", "shep", "rollover"],
+      ["set", "shep", "rollover", "--bogus"],
+      ["set", "shep", "rollover", "--", "--dry-run"],
+      ["set", "shep", "rollover", "--", "--expect"],
+      ["set", "shep", "rollover", "true", "--dry-run=false"],
+      ["set", "shep", "rollover", "true", "--expect"],
+      ["set", "shep", "rollover", "true", `--expect=${hash}`],
+      ["set", "shep", "rollover", "true", "--expect", hash, "--expect", hash],
+      ["unset", "shep"],
+      ["unset", "shep", "rollover", "true"],
+      ["unset", "shep", "rollover", "--no-dry-run"],
       ["set", "shep", "rollover", "true", "--expect", hash, "--dry-run"],
       ["set", "shep", "rollover", "true", "--expect", "nothex"],
       ["set", "shep", "--expect", hash, "rollover", "true"],
       [],
     ]) {
-      expect(await noTerminal(...words), words.join(" ")).toEqual({ stdout: "", stderr: USAGE, ok: false });
+      expect(await fromTerminal(...words), words.join(" ")).toEqual(usage);
+      expect(read(), `${words.join(" ")} wrote`).toBe(text);
     }
   },
 );
@@ -200,6 +227,7 @@ posixOnly("a card's write needs flock; without it a write from a terminal goes o
     stderr:
       "error: a card's config change needs flock, so no other bercail writes between its check and its write (util-linux on Linux, brew install flock on macOS)\n",
     ok: false,
+    status: 1,
   });
   expect((await compiled(["set", "shep", "rollover", "true"], { path: empty, terminal: true })).ok).toBe(true);
   expect(read()).toBe("[shep]\nrollover = true\n");
@@ -225,12 +253,12 @@ posixOnly(
         `[policy."~/Work/a.b"] rules is a multi-line value in ${cfg}; change it by hand`,
       ],
       [["tests", "slots", "3"], `[tests] or its slots appears twice in ${cfg}; remove one by hand first`],
-      [["shep", "rollover"], USAGE.slice("error: ".length, -1)],
     ] as const) {
       expect(await fromTerminal("set", ...words), words.join(" ")).toEqual({
         stdout: "",
         stderr: `error: ${error}\n`,
         ok: false,
+        status: 1,
       });
     }
     expect(read(), "a refusal changed the file").toBe(text);
