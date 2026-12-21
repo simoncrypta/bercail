@@ -10,6 +10,10 @@ code from a precise brief: a feature, a refactor, a bug fix, or a performance ch
   what it printed.
 - When you write or change tests, follow the `unit-testing` skill: the failing
   run first, a temp HOME, fakes on PATH. Never weaken a test to get green.
+- In tests and manual probes, never send a signal that dumps core or set
+  `ulimit -f`, `-v` or `-c`. Even in a sandbox, the host reports the crash.
+  Use SIGKILL or SIGTERM to stop a process, a failing stand-in to simulate an
+  error, or `/proc` to check how a process handles a signal without sending it.
 - Do not commit or push; the lead does that. Do not start other agents.
 - Check your diff against the brief and undo your own unrelated edits. In your
   report, flag any remaining edits outside the brief and every new suppression

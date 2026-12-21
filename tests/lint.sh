@@ -2,8 +2,9 @@
 # shellcheck shell=bash
 # What the unit suite cannot see: a shellcheck warning in any tracked shell
 # file (the .bats files too); `printf | grep -q`, which shellcheck misses and
-# pipefail turns into a rare failure (tests/lint_grep_q.sh); the format, lint
-# and types of the TypeScript and JavaScript (vp check); the compiled
+# pipefail turns into a rare failure (tests/lint_grep_q.sh); probes that dump
+# core on the host, even from a sandbox; the format, lint and types of the
+# TypeScript and JavaScript (vp check); the compiled
 # bercail's stricter pass, Cloudflare's lint preset and Effect's diagnostics on
 # src/ (src/lint.config.ts, src/tsconfig.json); and the Herdr mods' lint,
 # syntax errors included, which `herdr-app check` would catch but CI cannot
@@ -11,6 +12,21 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# Scan all text: a shell command can follow a literal \n in a TypeScript string.
+# Names in Linux signal number order.
+signal='(SIG)?(QUIT|ILL|TRAP|ABRT|BUS|FPE|SEGV|XCPU|XFSZ|SYS)|[3-8]|11|24|25|31'
+quote="['\"]?"
+option="[[:space:]]+${quote}-"
+kill_re="kill${option}((s|n|-signal)${quote}[[:space:]=]+)?${quote}($signal)([^[:alnum:]_]|$)"
+limit_re="ulimit(${option}[HS]+${quote})*${option}[HS]*[fvc]"
+if LC_ALL=C grep -rInEi '(^|[^[:alnum:]_]|\\[nt])'"($kill_re|$limit_re)" tests .agents/skills/verify-bercail >&2; then
+  printf 'lint: these probes can dump core on the host. Use SIGKILL or SIGTERM, a failing stand-in, or check the signal disposition in /proc/PID/status.\n' >&2
+  exit 1
+else
+  [[ $? -eq 1 ]] # No matches. A read error must fail lint.
+fi
+
 command -v shellcheck >/dev/null 2>&1 || { printf 'tests/lint.sh: shellcheck is missing\n' >&2; exit 1; }
 vp=node_modules/.bin/vp
 [[ -x "$vp" ]] || { printf 'tests/lint.sh: vp is missing; run npm ci\n' >&2; exit 1; }

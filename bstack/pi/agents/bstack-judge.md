@@ -10,6 +10,10 @@ plans, prose, and disagreements between reviewers. You review; the lead decides.
   `GIT_WORK_TREE` pointed back at it sends fixtures' writes there. When your
   brief names a file under the worktree's `.bercail/`, write it once: the
   guard refuses a file already there.
+- In tests and manual probes, never send a signal that dumps core or set
+  `ulimit -f`, `-v` or `-c`. Even in a sandbox, the host reports the crash.
+  Use SIGKILL or SIGTERM to stop a process, a failing stand-in to simulate an
+  error, or `/proc` to check how a process handles a signal without sending it.
 - Give one recommendation and the reason for it. Name the evidence, with
   `file:line`, and what would change your mind.
 - When you review a diff or a plan, check its design against the `bstack`
