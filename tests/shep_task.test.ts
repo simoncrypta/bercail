@@ -1819,7 +1819,7 @@ it.effect("a checkout gone some other way still refuses, and the refusal names t
     expect(yield* w.refused(w.job("r2"))).toContain(`malformed line in ${retired}`);
     writeFileSync(retired, readFileSync(retired, "utf8").replace(/\{"path":\n$/, ""));
     expect(w.spawns).toEqual([]);
-    // What bercail cleanup --gone records (tests/cleanup.bats proves it writes this line).
+    // What bercail cleanup --gone records (tests/cleanup.test.ts proves it writes this line).
     w.retire(w.fix, w.iso(), { gone: true });
     expect(yield* w.dispatch(w.job("r2"))).toMatchObject({ status: "started", creation: { desk: "t10" } });
   }),
