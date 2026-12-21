@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared by cleanup.bats and cleanup.test.ts.
+# Bash fixtures for cleanup.test.ts.
 
 assert_eq() { [[ "$1" == "$2" ]] || fail "$3: expected '$1' got '$2'"; }
 assert_has() { grep -qF -- "$2" <<<"$1" || fail "$3: no '$2' in:"$'\n'"$1"; }
@@ -174,4 +174,82 @@ check_agrees() {
   [[ ! -e "$ARCHIVE" ]] || fail "$why: --check archives nothing"
   if out="$("$BERCAIL" cleanup "$wt" 2>&1)"; then fail "$why: cleanup takes it: $out"; fi
   assert_eq "$(grep '^error:' <<<"$out")" "$(grep '^error:' <<<"$check")" "$why: --check gives cleanup's reason"
+}
+
+# The processes a test starts in a worktree, and those they start (*.pid),
+# stopped after a failure too: each still in this test's folder, so no other
+# process with its pid since.
+teardown() {
+  local root file pid
+  root="$(pwd -P)"
+  for file in "$root/pids" "$root"/*.pid; do
+    [[ -f "$file" ]] || continue
+    while read -r pid; do
+      [[ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" == "$root"/* ]] || continue
+      kill -KILL "$pid" 2>/dev/null || true
+    done <"$file"
+  done
+}
+
+# in_worktree DIR COMMAND...: starts the command in DIR, in the background, and
+# prints its pid. A test that runs one makes cleanup read the real /proc.
+in_worktree() {
+  local dir="$1"
+  shift
+  (cd "$dir" && exec "$@") </dev/null >/dev/null 2>&1 3>&- &
+  echo "$!" >>"$BATS_TEST_TMPDIR/pids"
+  echo "$!"
+}
+
+# pid_of NAME: the pid a process started in the background wrote to
+# NAME.pid, once it has. Each its own file: in pids, its line and its
+# parent's land in either order.
+pid_of() {
+  local file="$BATS_TEST_TMPDIR/$1.pid"
+  for _ in {1..50}; do [[ ! -s "$file" ]] || break; sleep 0.1; done
+  [[ -s "$file" ]] && cat "$file" || fail "nothing wrote its pid to $file"
+}
+
+# True while process $1 runs: neither gone nor a zombie the test has not reaped.
+running() {
+  local stat
+  stat="$(cat "/proc/$1/stat" 2>/dev/null)" && [[ "${stat##*) }" != Z* ]]
+}
+
+# set_term ADDRESS OBJECT: merges the jq object into that terminal in hc.json,
+# or adds it live at the end, with a pid of its own.
+set_term() {
+  jq --arg a "$1" "($2) as \$t | "'if any(.[]; .address == $a) then map(if .address == $a then . * $t else . end)
+      else . + [{address: $a, state: "live", pid: (length + 101), created_ms: (length + 101), labels: {}} + $t] end' \
+    "$STATE/hc.json" >"$STATE/c.tmp" && mv "$STATE/c.tmp" "$STATE/hc.json"
+}
+
+# exiting STEM SECONDS: a script that waits on a child, writes STEM-ready.pid
+# once its trap is set and, on TERM, leaves a sleep of SECONDS in its folder,
+# as a trap's rm does on the way out, writes its pid to STEM.pid, and ends.
+exiting() {
+  cat >"$BATS_TEST_TMPDIR/exiting.sh" <<'EOF'
+trap '(exec sleep "$2") & echo $! >"$1.pid"; exit' TERM
+sleep 30 & echo $! >"$1-ready.pid"
+wait
+EOF
+  printf '%s' "$BATS_TEST_TMPDIR/exiting.sh"
+}
+
+# card REPO TOPIC [DESK]: a planning card Shep asks about REPO; prints its token.
+card() {
+  jq -nc --arg repo "$1" --arg t "$2" --arg d "${3:-}" '{requestId: "r-\($t)", kind: "planning", prompt: "Which first for \($t)?",
+      options: ["auth", "search"], origin: {event: "chat", session: "shep-1", entry: null},
+      repo: $repo, issue: null, topic: $t, desk: (if $d == "" then null else $d end), base: null, action: null}' \
+    | "$BERCAIL" shep question create | jq -r '"\(.id)@\(.revision)"'
+}
+
+# unreached DIR: with DIR unsearchable, cleanup --check on alpha cannot read the ledger and exits 2.
+unreached() {
+  local out rc=0
+  chmod 000 "$1"
+  out="$("$BERCAIL" cleanup --check "$WORK/widgets.alpha" 2>&1)" || rc=$?
+  chmod 700 "$1"
+  assert_eq 2 "$rc" "a ledger it cannot reach under $1 is not a refusal or a pass: $out"
+  assert_has "$out" "could not read Shep's questions" "the error names the ledger"
 }
