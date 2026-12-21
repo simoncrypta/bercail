@@ -10,6 +10,10 @@
 # out of the run's children, so a background process a test leaves cannot keep
 # it, and the kernel drops it once the run ends, killed or not. Holder and
 # waiter lines are for people; they are not part of the lock.
+#
+# Waiters get slots in arrival order: each takes the next ticket and holds a
+# lock on its wait file, wait.TICKET.PID, and only the first in line tries
+# for a slot.
 
 # shellcheck source=lib/toml.sh
 source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
@@ -61,6 +65,61 @@ slot_waiters() {
   done
 }
 
+# Both scans need the same ascending glob, even when a shell startup file
+# disables globbing, reverses it or rejects an empty queue. local - restores
+# set options but not shopt options.
+_slot_tickets() {
+  local -
+  local LC_ALL=C GLOBSORT=name GLOBIGNORE='' failglob=0
+  set +f
+  shopt -q failglob && failglob=1
+  shopt -u failglob
+  tickets=("$1"/wait.*.*)
+  if ((failglob)); then shopt -s failglob; fi
+}
+
+# Hold the directory lock through registration: nobody can take the next
+# number until our file (wait) is locked (line). The queue can restart at 1
+# when empty. Keep the pid last for doctor and the routine scheduler.
+_slot_join() {
+  local dir="$1" limit="$2" who="$3" file ticket=0
+  local -a tickets
+  flock -w "$limit" 9 || return 1
+  _slot_tickets "$dir"
+  for file in "${tickets[@]}"; do
+    [[ "$file" =~ /wait\.([0-9]+)\.[0-9]+$ ]] && ticket=$((10#${BASH_REMATCH[1]}))
+  done
+  printf -v wait '%s/wait.%012d.%s' "$dir" "$((ticket + 1))" "$BASHPID"
+  exec {line}>"$wait" || return 1
+  flock -n "$line" && printf '%s, pid %s, waiting since %(%H:%M:%S)T\n' "$who" "$BASHPID" -1 >&"$line" || {
+    exec {line}>&-
+    rm -f "$wait"
+    return 1
+  }
+}
+
+# A successful probe proves a dead waiter, even if its pid was reused. Open
+# read-only so a probe cannot recreate a file the slot wrapper just removed.
+_slot_first() {
+  local file rc
+  local -a tickets
+  _slot_tickets "${1%/*}"
+  for file in "${tickets[@]}"; do
+    [[ "$file" != "$1" ]] || return 0
+    if flock -n -s -E "$SLOT_BUSY" 9 2>/dev/null 9<"$file"; then
+      rm -f "$file"
+    else
+      rc=$?
+      [[ -f "$file" ]] || continue
+      IFS= read -r ahead 2>/dev/null <"$file" || ahead="$file"
+      ((rc == SLOT_BUSY)) || ahead="could not check $file (flock exit $rc): $ahead"
+      return 1
+    fi
+  done
+  ahead="cannot find our ticket $1"
+  return 1
+}
+
 # The words that start a run in a systemd user scope of its own, bercail-test-PID,
 # into SLOT_SCOPE; status 1 where there is no user manager (CI, macOS). Left in
 # the cgroup that holds every Herdr terminal, a run adds to it, and when
@@ -81,7 +140,7 @@ _slot_scope() {
 # slot_held is true in it, and the slot's line names its pid. Waits up to
 # BERCAIL_TEST_SLOT_WAIT seconds (1800) and says once that it waits, for whom.
 slot_run() {
-  local what="$1" dir count limit deadline said=0 n file who wait rc
+  local what="$1" dir count limit deadline said=0 n file who wait line ahead rc
   local -a SLOT_SCOPE=()
   shift
   if ! command -v flock >/dev/null 2>&1; then
@@ -96,35 +155,50 @@ slot_run() {
   dir="$(slot_dir)"
   who="$what in $PWD${HC_TERMINAL_ID:+, desk $HC_TERMINAL_ID}"
   _slot_scope "$who" || true
-  # The waiter's line, until the slot's wrapper removes it as CMD starts.
-  wait="$dir/wait.$$"
-  mkdir -p "$dir" && printf '%s, pid %s, waiting since %(%H:%M:%S)T\n' "$who" "$$" -1 >"$wait" || return 1
+  mkdir -p "$dir" || return 1
+  _slot_join "$dir" "$limit" "$who" 9<"$dir" || {
+    printf '%s: could not join the test slot queue in %s (wait limit %ss); retry or check that folder\n' "$what" "$dir" "$limit" >&2
+    return 1
+  }
   while :; do
-    for ((n = 1; n <= count; n++)); do
-      file="$dir/slot.$n"
-      rc=0
-      # shellcheck disable=SC2016 # expands in the wrapper
-      BERCAIL_TEST_SLOT="$file" flock -n -E "$SLOT_BUSY" -o "$file" bash -c \
-        'rm "$2" && printf "%s, pid %s, since %(%H:%M:%S)T\n" "$1" "$$" -1 >"$BERCAIL_TEST_SLOT" || exit 70
-        shift 2
-        exec "$@"' slot "$who" "$wait" "${SLOT_SCOPE[@]}" "$@" || rc=$?
-      # Gone, CMD ran and rc is its own. Still there, it never started.
-      [[ -e "$wait" ]] || return "$rc"
-      if ((rc != SLOT_BUSY)); then
-        rm -f "$wait"
-        printf '%s: could not take test slot %s (flock exit %s); check that folder\n' "$what" "$file" "$rc" >&2
-        return 1
-      fi
-    done
+    ahead=
+    if _slot_first "$wait"; then
+      for ((n = 1; n <= count; n++)); do
+        file="$dir/slot.$n"
+        rc=0
+        # shellcheck disable=SC2016 # expands in the wrapper
+        BERCAIL_TEST_SLOT="$file" flock -n -E "$SLOT_BUSY" -o "$file" bash -c \
+          'rm "$2" && printf "%s, pid %s, since %(%H:%M:%S)T\n" "$1" "$$" -1 >"$BERCAIL_TEST_SLOT" || exit 70
+          shift 2
+          exec "$@"' slot "$who" "$wait" "${SLOT_SCOPE[@]}" "$@" {line}>&- || rc=$?
+        # Gone, CMD ran and rc is its own. Still there, it never started.
+        [[ -e "$wait" ]] || { exec {line}>&-; return "$rc"; }
+        if ((rc != SLOT_BUSY)); then
+          rm -f "$wait"
+          exec {line}>&-
+          printf '%s: could not take test slot %s (flock exit %s); check that folder\n' "$what" "$file" "$rc" >&2
+          return 1
+        fi
+      done
+    fi
     if ((!said)); then
       said=1
-      printf '%s: waiting for a test slot; all %s ([tests] slots) are taken by:\n' "$what" "$count" >&2
-      slot_holders | sed 's/^/  /' >&2
+      if [[ -n "$ahead" ]]; then
+        printf '%s: waiting for a test slot; first in line:\n  %s\n' "$what" "$ahead" >&2
+      else
+        printf '%s: waiting for a test slot; all %s ([tests] slots) are taken by:\n' "$what" "$count" >&2
+        slot_holders | sed 's/^/  /' >&2
+      fi
     fi
     if ((SECONDS >= deadline)); then
       rm -f "$wait"
-      printf '%s: gave up after %ss waiting for a test slot. Run it again once one of those ends, or raise [tests] slots in ~/.config/bercail/config.toml\n' \
-        "$what" "$limit" >&2
+      exec {line}>&-
+      if [[ -n "$ahead" ]]; then
+        printf '%s: gave up after %ss waiting for a test slot. Check the first waiter:\n  %s\n' "$what" "$limit" "$ahead" >&2
+      else
+        printf '%s: gave up after %ss waiting for a test slot. Run it again once one of those ends, or raise [tests] slots in ~/.config/bercail/config.toml\n' \
+          "$what" "$limit" >&2
+      fi
       return 1
     fi
     sleep 1

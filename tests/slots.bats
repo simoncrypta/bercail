@@ -20,6 +20,7 @@ setup() {
   cat >"$tree/node_modules/.bin/bats" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$MEET/bats.$RUN"
+echo "$RUN" >>"$MEET/order"
 echo "$PPID" >"$MEET/pid.$RUN"
 flock -n -s -E 75 "$XDG_STATE_HOME/bercail/test-slots/slot.1" true; echo "$?" >"$MEET/locked.$RUN"
 mkdir "$MEET/busy" 2>/dev/null || touch "$MEET/overlap"
@@ -58,6 +59,15 @@ await() {
   fail "no $1"
 }
 
+await_waiter() {
+  local _
+  for _ in $(seq 100); do
+    grep -q 'waiting for a test slot' "$MEET/$1.out" && return 0
+    sleep 0.1
+  done
+  fail "$1 is not waiting: $(cat "$MEET/$1.out")"
+}
+
 # Waits up to 10 s for slot 1 to be free.
 await_free() {
   local _ rc
@@ -76,10 +86,7 @@ await_free() {
   await "$MEET/started.a"
   start b
   pid_b=$!
-  for _ in $(seq 100); do
-    grep -q 'waiting for a test slot' "$MEET/b.out" && break
-    sleep 0.1
-  done
+  await_waiter b
   [[ ! -e "$MEET/started.b" ]] || fail "b started while a held the only slot"
   touch "$MEET/release"
   wait "$pid_a" || fail "a: $(cat "$MEET/a.out")"
@@ -88,6 +95,100 @@ await_free() {
   [[ -e "$MEET/started.b" ]] || fail "b never ran: $(cat "$MEET/b.out")"
   grep -qF "tests/run.sh: waiting for a test slot; all 1 ([tests] slots) are taken by:" "$MEET/b.out" || fail "$(cat "$MEET/b.out")"
   grep -qE "^  tests/run.sh in $tree, pid $(cat "$MEET/pid.a"), since [0-9:]{8}$" "$MEET/b.out" || fail "holder not named: $(cat "$MEET/b.out")"
+}
+
+@test "waiting runs get the slot in arrival order even when the later run polls first" {
+  # Hold b at its first poll until c has either started or reported whom it waits for.
+  export BERCAIL_TEST_SLOT_WAIT=20
+  REAL_SLEEP="$(command -v sleep)"
+  export REAL_SLEEP
+  cat >"$BATS_TEST_TMPDIR/bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == 1 ]]; then
+  touch "$MEET/poll.$RUN"
+  if [[ "$RUN" == b ]]; then
+    for _ in $(seq 150); do
+      [[ -e "$MEET/started.c" || -e "$MEET/poll.c" || -e "$MEET/abort" ]] && exit 0
+      "$REAL_SLEEP" 0.1
+    done
+    echo 'c neither ran nor waited' >&2
+    exit 1
+  fi
+fi
+exec "$REAL_SLEEP" "$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/sleep"
+  teardown() {
+    touch "$MEET/release" "$MEET/abort"
+    wait "${pid_a:-}" "${pid_b:-}" "${pid_c:-}" 2>/dev/null || true
+  }
+  start a
+  pid_a=$!
+  await "$MEET/started.a"
+  start b
+  pid_b=$!
+  await "$MEET/poll.b"
+  touch "$MEET/release"
+  wait "$pid_a" || fail "a: $(cat "$MEET/a.out")"
+  # Bash 5.3 can reverse every glob from a shell startup file.
+  echo 'GLOBSORT=-name' >"$MEET/reverse"
+  BASH_ENV="$MEET/reverse" start c
+  pid_c=$!
+  wait "$pid_b" || fail "b: $(cat "$MEET/b.out")"
+  wait "$pid_c" || fail "c: $(cat "$MEET/c.out")"
+  [[ "$(cat "$MEET/order")" == $'a\nb\nc' ]] || fail "runs in order: $(cat "$MEET/order")"
+  grep -qE "pid $pid_b, waiting since [0-9:]{8}" "$MEET/c.out" || fail "waiter not named: $(cat "$MEET/c.out")"
+  ! grep -qF 'all 1 ([tests] slots) are taken' "$MEET/c.out" || fail "slot was free: $(cat "$MEET/c.out")"
+}
+
+@test "a failed probe neither removes an earlier waiter's file nor lets a later run pass" {
+  touch "$MEET/release"
+  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
+  earlier="$XDG_STATE_HOME/bercail/test-slots/wait.000000000000.$$"
+  echo "tests/run.sh, pid $$, waiting since 01:02:03" >"$earlier"
+  REAL_FLOCK="$(command -v flock)"
+  export REAL_FLOCK
+  cat >"$BATS_TEST_TMPDIR/bin/flock" <<'EOF'
+#!/usr/bin/env bash
+if [[ -z "${BERCAIL_TEST_SLOT:-}" && " $* " == *" -s "* ]]; then
+  exit 71
+fi
+exec "$REAL_FLOCK" "$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/flock"
+  {
+    flock -n 9
+    BERCAIL_TEST_SLOT_WAIT=0 RUN=c run bash "$tree/tests/run.sh"
+  } 9<"$earlier"
+  [[ -e "$earlier" ]] || fail "the failed probe removed the earlier waiter's file"
+  [[ ! -e "$MEET/started.c" ]] || fail "c passed the earlier waiter"
+  [[ "$status" -eq 1 && "$output" == *"gave up after 0s waiting for a test slot"*"flock exit 71"* ]] || fail "status $status: $output"
+}
+
+@test "a shell that rejects unmatched globs can join an empty queue" {
+  run bash -c 'shopt -s failglob; source "$1/lib/slots.sh"; slot_run first echo ran' _ "$tree"
+  [[ "$status" -eq 0 && "$output" == ran ]] || fail "status $status: $output"
+}
+
+@test "disabling shell globbing cannot hide an earlier waiter" {
+  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
+  {
+    echo 'earlier waiter' >&8
+    flock -n 8
+    BERCAIL_TEST_SLOT_WAIT=0 run bash -fc 'source "$1/lib/slots.sh"; slot_run later echo ran' _ "$tree"
+  } 8>"$XDG_STATE_HOME/bercail/test-slots/wait.000000000001.$$"
+  [[ "$status" -eq 1 && "$output" == *"earlier waiter"* ]] || fail "status $status: $output"
+}
+
+@test "an unlocked file left by a killed waiter does not block the queue after pid reuse" {
+  touch "$MEET/release"
+  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
+  left="$XDG_STATE_HOME/bercail/test-slots/wait.000000000000.$$"
+  echo 'tests/run.sh, killed' >"$left"
+  BERCAIL_TEST_SLOT_WAIT=3 RUN=b run bash "$tree/tests/run.sh"
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ -e "$MEET/started.b" ]] || fail "b never ran: $output"
+  [[ ! -e "$left" ]] || fail "the dead waiter's file is still there"
 }
 
 @test "a run inside one that holds the only slot does not wait for it" {
@@ -251,7 +352,7 @@ STANDIN
   await "$MEET/started.a"
   start b
   pid_b=$!
-  await "$XDG_STATE_HOME/bercail/test-slots/wait.$pid_b"
+  await_waiter b
   run doctor
   touch "$MEET/release"
   wait "$pid_a" "$pid_b"
