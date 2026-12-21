@@ -330,6 +330,17 @@ _bstack_pi_model_id() {
   printf '%s' "${1/\#/:}"
 }
 
+# Mixed profiles share extensions, not the desk's choice of model.
+_shep_model() {
+  local pin
+  pin="$(toml_value "$BERCAIL_USER_CONFIG" shep model)"
+  if [[ ${pin,,} =~ -free([:#]|$) ]]; then
+    printf '%s' '[shep] model cannot be a -free model; choose a private model in config.toml'
+    return 1
+  fi
+  _bstack_pi_model_id "${pin:-claude-bridge/claude-opus-5-5:high}"
+}
+
 _bstack_pi_model_argv() {
   BSTACK_PI_ARGV=(pi)
   [[ -z "$1" ]] || BSTACK_PI_ARGV+=(--model "$(_bstack_pi_model_id "$1")")
@@ -799,7 +810,7 @@ doctor_bstack() {
     missing=1
   fi
   if [[ $BSTACK_GPT_ONLY == 1 ]]; then
-    [[ $missing != 0 ]] || log "  ok  bstack (lead=$(_bstack_pi_model_id "$BSTACK_ASTRA"))"
+    [[ $missing != 0 ]] || log "  ok  bstack (lead=$(_bstack_pi_model_id "$BSTACK_ASTRA"), shep=$(_bstack_pi_model_id "$BSTACK_ASTRA"))"
     return "$missing"
   fi
   for family in "${BSTACK_FAMILIES[@]}"; do
@@ -818,8 +829,12 @@ doctor_bstack() {
     log "  missing  bstack login: none of Claude Code, openai is ready in Pi"
     missing=1
   fi
-  if [[ "$missing" -eq 0 ]]; then
-    log "  ok  bstack (lead=$(_bstack_pi_model_id "$(bstack_role_model lead)"))"
+  local shep
+  if ! shep="$(_shep_model)"; then
+    log "  refused  $shep"
+    missing=1
+  elif [[ "$missing" -eq 0 ]]; then
+    log "  ok  bstack (lead=$(_bstack_pi_model_id "$(bstack_role_model lead)"), shep=$shep)"
   fi
   return "$missing"
 }

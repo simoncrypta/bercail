@@ -185,7 +185,7 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
         const prompt = `${args[0]}/context.md`;
         return yield* Effect.all(
           [
-            settings(file, Number(args[1])).pipe(
+            settings(file, Number(args[1]), args[2] ?? "", args.slice(3)).pipe(
               failAs("bercail shep"),
               Effect.catch(warn(file, "Pi's compaction defaults apply")),
             ),

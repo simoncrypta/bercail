@@ -39,12 +39,12 @@ every `GIT_*` variable it inherits, but what you run beside it does not.
 
 `run.sh` makes a temp directory and points `HOME`, the `XDG_*` dirs and
 `INSTALL_SRC` at it, with this checkout as the source. It clears the desk's
-`HC_*` variables, writes a `config.toml` with one pinned model,
+`HC_*` variables, writes a `config.toml` with an Astra lead and an Opus builder,
 and runs `bercail reconfigure` to deploy into that HOME.
 
 Two stand-ins. `hc` answers for one live desk at a bare shell, accepts `run`, and logs every
 call; the real `hc` would start or reach a Herdr core. `pi` reports the real
-Pi's version, a catalog with one Claude model and no login, and installs
+Pi's version, a catalog with Opus and Astra and no login, and installs
 nothing, so the deploy fetches no bridge from npm.
 
 ## Doctor
@@ -69,7 +69,7 @@ higher is a crash.
 | `bercail routine enable deps`, `config get`, `routine disable deps` | enable prints the lines it adds, at the deps built-in's documented `08:00`, bercail reads that back, and disable takes the entry out |
 | `bercail routine run --dry-run` on a `[routine.tidy]` of the cleanup built-in | it runs from this checkout, finds nothing on a fresh HOME, and writes no `seen-done.json` |
 | `bercail routine tick` twice, `shep status`, `routine start` | the tick starts the routine that never ran and not the one that ran today, its run writes its line, a second tick starts nothing, `shep status` says the loop is not running and when it last ticked, and `start` asks the stand-in `hc` for the hidden `bercail-routines` terminal |
-| `bercail shep remember`, `repos --json`, `run` | `repos` finds this checkout's main repo from Shep's extras file; a start writes `.pi/settings.json` with the lead at 250k of its 1M window and a start context with the rule |
+| `bercail shep remember`, `repos --json`, `run` | `repos` finds this checkout's main repo from Shep's extras file; Shep starts on Opus despite the Astra lead and writes `.pi/settings.json` with Opus at 250k of its 1M window and a start context with the rule |
 
 ## Evidence
 

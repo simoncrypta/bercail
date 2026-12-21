@@ -154,7 +154,7 @@ exit "$FAKE_STATUS_EXIT"`,
       "pi",
       `case "$*" in
   --version) echo '${piMin()}';;
-  '--offline -e ${bridgePin()} --list-models') printf 'provider model context max-out thinking\\nclaude-bridge sample 1 1 no\\nopenai gpt-6.10-astra 1 1 yes\\n';;
+  '--offline -e ${bridgePin()} --list-models') printf 'provider model context max-out thinking\\nclaude-bridge sample 1 1 no\\nopenai gpt-6.3-astra 1 1 yes\\nopenai gpt-6.10-astra 1 1 yes\\nopencode-go kimi-k3.1-pro 1 1 yes\\n';;
   '--offline --list-models') printf 'provider model context max-out thinking\\nopenai gpt-6.3-astra 1 1 yes\\nopenai gpt-6.2-sol 1 1 yes\\n';;
   'auth check --provider openai --no-refresh --json') printf '%s\\n' "\${FAKE_OPENAI_STATUS:-null}";;
   *) exit 1;;

@@ -957,7 +957,7 @@ gpt_only = true'
     "$now" >"$XDG_STATE_HOME/bercail/fallback-dead.jsonl"
   printf '{"at":"%s","kind":"refusal","reasons":["test reason"]}\n' "$now" >"$log"
   out="$(doctor_bstack)" || fail "doctor ok: $out"
-  grep -q 'ok  bstack (lead=claude-bridge/claude-opus-5-5:high)' <<<"$out" || fail "doctor: $out"
+  grep -q 'ok  bstack (lead=claude-bridge/claude-opus-5-5:high, shep=claude-bridge/claude-opus-5-5:high)' <<<"$out" || fail "doctor: $out"
   grep -q 'dead  bstack openai (openai/gpt-6.1-sol) at .*: 402 out of credits (add credits or a subscription)' <<<"$out" \
     || fail "doctor names the dead provider: $out"
   grep -qF '  guard  0 warning(s) and 1 refusal(s)' <<<"$out" || fail "doctor names the guard refusal: $out"

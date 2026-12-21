@@ -41,13 +41,14 @@ mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$box/bin" "$BERCAIL_TMP_ROOT" "$XDG_STATE_H
 [[ -z "$real_node" ]] || ln -s "$real_node" "$box/bin/node"
 : >"$HC_CALLS"
 
-# Pi, offline: the real version, a catalog with one Claude model, no login, and
+# Pi, offline: the real version, Opus and Astra, no login, and
 # an install that fetches nothing (the bridge would come from npm).
 cat >"$box/bin/pi" <<'PI'
 #!/usr/bin/env bash
 case "$1" in
   --version) if [[ -n "$REAL_PI" ]]; then "$REAL_PI" --version; else echo 1.5.2; fi ;;
-  --offline) printf 'provider model context max-out thinking images\nclaude-bridge claude-opus-5-5 1M 128K yes yes\n' ;;
+  --offline) printf 'provider model context max-out thinking images\nclaude-bridge claude-opus-5-5 1M 128K yes yes\nopenai gpt-6.3-astra 1M 128K yes yes\n' ;;
+  --model) printf 'model=%s\n' "$2" ;;
   install) exit 0 ;;
   auth) printf '{"status":"not_ready"}\n'; exit 1 ;;
   *) exit 1 ;;
@@ -70,6 +71,7 @@ chmod +x "$box/bin/hc"
 
 cat >"$XDG_CONFIG_HOME/bercail/config.toml" <<'TOML'
 [bstack]
+lead = "openai/gpt-6.3-astra:high"
 claude = "claude-bridge/claude-opus-5-5:high"
 TOML
 
@@ -164,7 +166,7 @@ check "handoff --info is JSON" jq -e 'type == "object"' "$evidence/handoff-info.
 
 step bstack-status 0 "$bercail" bstack status
 check "bstack status reports its profile" out_has bstack-status "bstack:"
-check "the desk's lead is deployed" jq -e '.[0] == "pi"' "$profile/lead.json"
+check "the desk lead runs Astra" jq -e '.[0] == "pi" and index(["--model", "openai/gpt-6.3-astra:high"]) != null' "$profile/lead.json"
 check "review-pr's reviewer is read-only" jq -e 'index(["--tools", "read,grep,find,ls"]) != null' "$profile/review.json"
 check "/validate is deployed, and no /ready" test -f "$profile/prompts/validate.md" -a ! -e "$profile/prompts/ready.md"
 check "the describe skill and its standard are deployed" test -f "$HOME/.agents/skills/describe/standard.md"
@@ -191,7 +193,8 @@ check "shep repos has this checkout's main repo" jq -e --arg m "$(git -C "$repo"
   'map(.path) | index($m) != null' "$evidence/shep-repos.out"
 step shep-run 0 "$bercail" shep run </dev/null
 cp "$shep_state/workspace/.pi/settings.json" "$evidence/shep-settings.json" 2>/dev/null
-check "Shep compacts the lead at 250k of its 1M window" \
+check "Shep runs Opus with an Astra lead" grep -qxF 'model=claude-bridge/claude-opus-5-5:high' "$evidence/shep-run.out"
+check "Shep compacts Opus at 250k of its 1M window" \
   jq -e '.compaction.modelOverrides["claude-bridge/claude-opus-5-5"] == {keepRecentTokens: 50000, reserveTokens: 750000}' "$evidence/shep-settings.json"
 check "Shep's start context has the rule" grep -qF "[verify] verify: a standing rule" "$shep_state/context.md"
 

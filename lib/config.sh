@@ -105,6 +105,7 @@ bstack build
 bstack judge
 bstack gpt_only
 bstack statechart
+shep model
 shep compact_at
 shep keep_recent
 shep rollover

@@ -18,7 +18,7 @@ export default function (pi: ExtensionAPI) {
     apiKey: "offline-test-key",
     models: [
       {
-        id: "model",
+        id: process.env.SHEP_FAKE_FREE ? "model-free" : "model",
         name: "fake",
         reasoning: false,
         input: ["text"],

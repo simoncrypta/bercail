@@ -15,6 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Term, fail, fails, killAll, pass, waitFor } from "./live_term.ts";
@@ -104,13 +105,13 @@ async function body(run: string): Promise<void> {
     "question-cli.ts",
   ])
     copyFileSync(join(ROOT, "shep/pi", file), join(share, "pi", file));
-  // bstack's lead: the fake model, as lead.json names a model and its extensions, the guard among them.
+  writeFileSync(join(home, ".config/bercail/config.toml"), '[shep]\nmodel = "fake/model"\n');
   writeFileSync(
     join(home, ".local/share/bercail/pi/lead.json"),
     JSON.stringify([
       "pi",
       "--model",
-      "fake/model",
+      "fake/desk",
       "-e",
       join(ROOT, "tests/shep_pi_provider.ts"),
       "-e",
@@ -275,7 +276,7 @@ async function body(run: string): Promise<void> {
   await shep.stop(10);
 }
 
-const run = `/tmp/shep-pi-live.${process.pid}`;
+const run = join(tmpdir(), `shep-pi-live.${process.pid}`);
 mkdirSync(run);
 try {
   await body(run);

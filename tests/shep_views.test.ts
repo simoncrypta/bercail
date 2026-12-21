@@ -99,7 +99,7 @@ Where bercail todo add sends a todo: --target, else the route of the job's repo,
 });
 
 it.skipIf(process.platform === "win32")(
-  "looks up the lead offline without Anthropic credentials and keeps the bridge reserve and unrelated settings",
+  "looks up Shep's model offline without Anthropic credentials and keeps the bridge reserve and unrelated settings",
   async () => {
     const home = mkdtempSync(join(process.env.HOME!, "settings-"));
     const state = join(home, "state/bercail/shep");
@@ -110,10 +110,6 @@ it.skipIf(process.platform === "win32")(
     writeFileSync(file, '{"theme":"dark","compaction":{"old":true}}');
     writeFileSync(join(config, "config.toml"), "[shep]\ncompact_at = 190000\nkeep_recent = lots\n");
     writeFileSync(
-      join(home, "lead.json"),
-      JSON.stringify(["pi", "--model", "claude-bridge/lead:max", "-e", "one two", "-e", "three"]),
-    );
-    writeFileSync(
       join(home, "pi"),
       `#!/bin/sh
 printf '%s\\n' "$PWD" "$@" > "$HOME/call"
@@ -122,11 +118,11 @@ printf 'other lead 1M\\nclaude-bridge lead 0.2m\\n'
 `,
       { mode: 0o755 },
     );
-    const { stderr } = await nativeRan(settings(file, 40000), {
+    const writeSettings = settings(file, 40000, "claude-bridge/lead:max", ["-e", "one two", "-e", "three"]);
+    const { stderr } = await nativeRan(writeSettings, {
       HOME: home,
       XDG_STATE_HOME: join(home, "state"),
       PATH: home,
-      BSTACK_PI_DIR: home,
       ANTHROPIC_API_KEY: "fake",
       ANTHROPIC_BASE_URL: "fake",
       ANTHROPIC_AUTH_TOKEN: "fake",

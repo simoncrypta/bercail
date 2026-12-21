@@ -218,6 +218,13 @@ it("shep bg prints bd's error when another bd's maintenance holds the workspace,
   expect(existsSync(calls)).toBe(false);
 });
 
+it("a guarded lead without a model lets Shep use its own pin, but cannot supply a background model", (ctx) => {
+  const { repo, lead, guard, launch, refused } = background(ctx);
+  writeFileSync(lead, JSON.stringify(["pi", "-e", guard]));
+  expect(launch("run").args).toContain(` --model claude-bridge/claude-opus-5-5:high -e ${guard} `);
+  expect(refused("--issue", "bc-1", "--cwd", repo)).toContain("names no model or guard");
+});
+
 it("shep run, discuss and bg start no Pi without the lead's guard, and say to run bercail update", (ctx) => {
   const { repo, lead, guard, log, calls, refused, checked } = background(ctx);
   const missing = `bercail shep: bstack's lead profile ${lead} is missing, or names no model or guard; run bercail update`;
@@ -234,7 +241,6 @@ it("shep run, discuss and bg start no Pi without the lead's guard, and say to ru
   writeFileSync(guard, "");
   for (const profile of [
     ["pi", "--model", "fake/lead:high", "--append-system-prompt", guard],
-    ["pi", "-e", guard],
     ["pi", "--model", "", "-e", guard],
     // Relative to the launcher, not Pi's workspace.
     ["pi", "--model", "fake/lead:high", "-e", "guard.ts"],

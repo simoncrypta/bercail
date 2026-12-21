@@ -381,7 +381,28 @@ export default function (pi: ExtensionAPI) {
     });
   }
 
+  // Pi fuzzy-matches --model: a paid-looking pin can select a -free model.
+  const role = process.env.BERCAIL_ROLE || "lead";
+  const shep = role === "shep" || role === "discuss";
+  const free = (ctx: ExtensionContext) => shep && /-free$/i.test(ctx.model?.id ?? "");
+  if (shep) {
+    // Shutdown is deferred in the TUI and ignored in print mode.
+    pi.on("before_agent_start", (_event, ctx) => {
+      if (free(ctx)) ctx.abort();
+    });
+    pi.on("session_before_compact", (_event, ctx) => (free(ctx) ? { cancel: true } : undefined));
+    pi.on("session_before_tree", ({ preparation }, ctx) => {
+      if (preparation.userWantsSummary && free(ctx)) return { cancel: true };
+    });
+  }
   pi.on("session_start", async (_event, ctx) => {
+    if (free(ctx)) {
+      console.error(
+        `bercail ${role}: refusing ${ctx.model?.provider}/${ctx.model?.id}; check [shep] model in config.toml`,
+      );
+      ctx.shutdown();
+      return;
+    }
     if (process.env.HC_TERMINAL_ID) {
       try {
         const self = await pi.exec("hc", ["get", process.env.HC_TERMINAL_ID, "--json"], { timeout: 5000 });
@@ -395,7 +416,8 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("session_tree", (_event, ctx) => restoreFailures(ctx));
   // A switch the person makes moves the desk; the fallback's own do not.
-  pi.on("model_select", (event) => {
+  pi.on("model_select", (event, ctx) => {
+    if (free(ctx)) ctx.ui.notify("Shep and Discuss refuse -free models. Select a private model with /model.", "error");
     if (!switching && desk) desk.name = `${event.model.provider}/${event.model.id}`;
   });
   pi.on("thinking_level_select", (event) => {
@@ -520,21 +542,20 @@ export default function (pi: ExtensionAPI) {
     // the role stays on its own model. The lines name one Claude provider and desks may run on
     // either: a role on the claude line's model takes Fable on its own provider, and the judge
     // takes Fable on the first Claude provider this Pi loaded, the fable line's first.
-    const judge = process.env.BERCAIL_ROLE === "judge";
     const models = routes();
     const claude = models.get("claude");
-    const fable = gptOnly || models.get("gpt_only") === "true" ? undefined : models.get("fable");
+    const pinned = shep || gptOnly || models.get("gpt_only") === "true";
+    const fable = pinned ? undefined : models.get("fable");
     const provider = (name: string) => name.split("/")[0];
     const id = (name: string) => name.slice(name.indexOf("/") + 1);
     let standIn: string | undefined;
-    if (fable && judge)
+    if (fable && role === "judge")
       standIn =
         [fable, ...[...claudeProviders].map((name) => `${name}/${id(fable)}`)].find((name) => find(ctx, name)) ?? fable;
     else if (fable && desk && claude && claudeProviders.has(provider(desk.name)) && id(desk.name) === id(claude))
       standIn = `${provider(desk.name)}/${id(fable)}`;
     // A claude line pinned to another provider still matches by its whole name.
     else if (fable && desk && desk.name === claude) standIn = fable;
-    const role = process.env.BERCAIL_ROLE || "lead";
     const skipped = [`${current}: ${blocked(current)}`];
     // The models whose only obstacle is a limit; the pause waits for the first to reset.
     const candidates: string[] = [];

@@ -284,6 +284,25 @@ it("a pi-claude-cli Opus-only window moves a desk on Opus to Fable", async () =>
   expect(settled.continue).toBe(true);
 });
 
+it.each(["shep", "discuss"])("%s can navigate but not summarize a branch on a free model", async (role) => {
+  vi.stubEnv("BERCAIL_ROLE", role);
+  const desk = host(opus, ["pi-claude-cli"]);
+  const tree = (userWantsSummary: boolean) => desk.emit("session_before_tree", { preparation: { userWantsSummary } });
+  expect(await tree(true)).toBeUndefined();
+  desk.ctx.model = { provider: "fake", id: "model-free" };
+  expect(await tree(true)).toEqual({ cancel: true });
+  expect(await tree(false)).toBeUndefined();
+});
+
+it.each(["shep", "discuss"])("%s waits on its own Opus pin instead of following desk fallback", async (role) => {
+  vi.stubEnv("BERCAIL_ROLE", role);
+  writeFileSync(join(dir, "profile/models"), cliLines);
+  const desk = host(opus, ["pi-claude-cli"]);
+  await desk.turn(limit(opusLimit));
+  expect(desk.setModel).not.toHaveBeenCalled();
+  expect(desk.entries("bercail-fallback-pause")).toHaveLength(1);
+});
+
 it("a pi-claude-cli desk beside bridge desks takes Fable on its own provider", async () => {
   writeFileSync(join(dir, "profile/models"), bridgeLines);
   const desk = host(opus, ["claude-bridge", "pi-claude-cli"]);

@@ -39,6 +39,8 @@ try {
   // This node for the question helper, and a stand-in hc that leaves a mark if anything runs it.
   symlinkSync(process.execPath, join(bin, "node"));
   writeFileSync(join(bin, "hc"), `#!/bin/sh\necho "$@" >> '${tmp}/hc-ran'\n`, { mode: 0o755 });
+  mkdirSync(join(env.HOME!, ".config/bercail"), { recursive: true });
+  writeFileSync(join(env.HOME!, ".config/bercail/config.toml"), '[shep]\nmodel = "fake-discuss/model"\n');
   // bercail's share, as deploy lays it out: Shep's files and bstack's lead.
   const share = join(env.HOME!, ".local/share/bercail");
   mkdirSync(join(share, "pi"), { recursive: true });
@@ -47,8 +49,6 @@ try {
     join(share, "pi/lead.json"),
     JSON.stringify([
       "pi",
-      "--model",
-      "fake-discuss/model",
       "-e",
       join(ROOT, "tests/shep_discuss_provider.ts"),
       "-e",
@@ -121,6 +121,7 @@ try {
   );
   if (built.status !== 0) fail(`argv: ${built.stderr}`);
   const argv = built.stdout.split("\0").slice(0, -1);
+  eq(argv[argv.indexOf("--model") + 1], "fake-discuss/model", "Discuss model");
   if (argv[argv.indexOf(join(ROOT, "bstack/pi/extensions/guard.ts")) - 1] !== "-e")
     fail(`the argv does not load the guard: ${argv.join(" ")}`);
   if (!PI) {

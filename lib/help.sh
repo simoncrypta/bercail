@@ -293,7 +293,9 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   /handoff, /bstack-setup, /how, /why, /unslop, /autopilot (a PR to green;
   pushes, never merges), /pr-review (manual prompt on the current model in
   mixed mode), /statechart. For a Sol pass in GPT-only mode, use review-pr <url>.
-  Settings: [bstack] in config.toml. gpt_only = true overrides pins and roles:
+  [shep] model sets Shep and Discuss separately (claude-bridge/claude-opus-5-5:high
+  by default). They refuse models ending in -free. doctor shows both the desk
+  lead and Shep. [bstack] gpt_only = true overrides all pins and roles, including Shep:
   GPT-6.3 Astra works, GPT-6.2 Sol reviews. Both required, no Claude fallback.
   This governs new dispatches, not manual switches or saved session models.
   A model switch cannot substitute for an independent Sol review.

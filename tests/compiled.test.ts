@@ -543,9 +543,10 @@ describe("doctor", () => {
   const NO_CLAUDE = "  --  bstack claude: not logged in (claude auth login)";
   const NO_GPT = "  --  bstack gpt: not logged in (/login openai (inside pi))";
   const NO_LOGIN = "  missing  bstack login: none of Claude Code, openai is ready in Pi";
-  const LEAD_OK = "  ok  bstack (lead=synthetic/c)";
+  const routes = (lead: string) => `  ok  bstack (lead=${lead}, shep=claude-bridge/claude-opus-5-5:high)`;
+  const LEAD_OK = routes("synthetic/c");
   const verdicts = (ok = true) => [NO_CLAUDE, ...(ok ? [LEAD_OK] : [])];
-  const led = (model: string) => [NO_CLAUDE, `  ok  bstack (lead=${model})`];
+  const led = (model: string) => [NO_CLAUDE, routes(model)];
   // After NO_CLAUDE when every jq -e fails: no login is ready.
   const NONE_READY = [NO_GPT, NO_LOGIN];
   // Earlier sections keep their own order and exit checks, without re-testing the login summary.
@@ -2228,7 +2229,7 @@ esac
           GUARD_OK,
           ...tail,
         ]);
-        expect(lines.filter((line) => /secret|claude-opus/.test(String(line)))).toEqual([]);
+        expect(lines.filter((line) => line !== LEAD_OK && /secret|claude-opus/.test(String(line)))).toEqual([]);
         expect(exit._tag).toBe(ok && jq ? "Success" : "Failure");
         expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(
           // Unlisted for the bridge, the catalog waits for GPT's verdict.
@@ -3197,7 +3198,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           const all = (yield* TestConsole.logLines).slice(before);
           // The lead's line, even past an earlier failure, unless bstack's own section failed.
           const local = stale || [...lines, ...verdicts].some((line) => /^  (missing|unknown)  /.test(line));
-          const after = [...verdicts, ...(local ? [] : [`  ok  bstack (lead=${lead})`])];
+          const after = [...verdicts, ...(local ? [] : [routes(lead)])];
           const tail = [...lines, EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), ...after];
           expect(all.slice(-tail.length)).toEqual(tail);
           expect(exit._tag).toBe(local || fails ? "Failure" : "Success");

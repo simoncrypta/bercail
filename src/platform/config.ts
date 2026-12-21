@@ -36,6 +36,7 @@ export const ConfigFile = Schema.Struct({
   ),
   shep: key(
     Schema.Struct({
+      model: key(Schema.String),
       compact_at: key(Schema.Int),
       keep_recent: key(Schema.Int),
       rollover: key(Schema.Boolean),

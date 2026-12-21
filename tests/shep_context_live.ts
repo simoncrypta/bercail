@@ -111,7 +111,7 @@ async function body(dir: string): Promise<void> {
     JSON.stringify([
       "pi",
       "--model",
-      "fake/model:high",
+      "fake/desk:high",
       "-e",
       join(ROOT, "tests/shep_context_provider.ts"),
       "-e",
@@ -119,7 +119,12 @@ async function body(dir: string): Promise<void> {
     ]),
   );
   const config = join(home, ".config/bercail/config.toml");
-  writeFileSync(config, `[shep]\ncompact_at = ${COMPACT_AT}\nkeep_recent = 2000\n`);
+  writeFileSync(config, `[shep]\nmodel = "fake/model:high"\ncompact_at = ${COMPACT_AT}\nkeep_recent = 2000\n`);
+  mkdirSync(join(home, ".pi/agent"), { recursive: true });
+  writeFileSync(
+    join(home, ".pi/agent/settings.json"),
+    JSON.stringify({ defaultProvider: "fake", defaultModel: "desk" }),
+  );
   // One known repo, from Shep's extras file, with one job in its beads.
   const repo = join(dir, "app");
   run("git", ["init", "-q", repo], { stdio: "inherit" });

@@ -33,9 +33,28 @@ it("GPT-only doctor needs both models and the matching profile, not the Claude b
   env.FAKE_OPENAI_STATUS = '{"status":"ready"}';
   const ready = sameAsBash();
   expect(ready.status, ready.output).toBe(0);
-  expect(ready.output).toContain("ok  bstack (lead=openai/gpt-6.3-astra:high)");
+  expect(ready.output).toContain("ok  bstack (lead=openai/gpt-6.3-astra:high, shep=openai/gpt-6.3-astra:high)");
   env.FAKE_OPENAI_STATUS = "null";
   expect(sameAsBash().status, "a Claude login cannot replace the GPT pair").toBe(1);
+});
+
+it("doctor shows Shep's default and override separately from an Astra desk lead", (ctx) => {
+  const { healthyHost, config, sameAsBash } = doctorHost(ctx);
+  healthyHost();
+  appendFileSync(config, '[bstack]\nlead = "openai/gpt-6.3-astra:high"\n');
+  const route = "ok  bstack (lead=openai/gpt-6.3-astra:high, shep=";
+  expect(sameAsBash().output).toContain(`${route}claude-bridge/claude-opus-5-5:high)`);
+  appendFileSync(config, '[shep]\nmodel = "opencode-go/kimi-k3.1-pro#medium"\n');
+  expect(sameAsBash().output).toContain(`${route}opencode-go/kimi-k3.1-pro:medium)`);
+});
+
+it("doctor refuses a -free Shep model even with an effort suffix", (ctx) => {
+  const { healthyHost, config, sameAsBash } = doctorHost(ctx);
+  healthyHost();
+  appendFileSync(config, '[shep]\nmodel = "opencode-go/example-free#high"\n');
+  const { status, output } = sameAsBash();
+  expect(status).toBe(1);
+  expect(output).toContain("[shep] model cannot be a -free model");
 });
 
 it("a healthy host and a config.toml with problems print as bash prints them", (ctx) => {
@@ -75,7 +94,7 @@ ${emphasis}
   guard  2 warning(s) and 1 refusal(s) in the last 7 days; most often (2): ran
         (jq . ${guard})
 ${gptOut}
-  ok  bstack (lead=)${noSetsid}`);
+  ok  bstack (lead=, shep=claude-bridge/claude-opus-5-5:high)${noSetsid}`);
   expect(output).not.toContain("synthetic");
   expect(output).toContain('Herdr key ctrl-shift-r: yours is bercail-desk.review (bercail: {"was":[1]})');
   expect(output).toContain(
@@ -102,7 +121,9 @@ ${gptOut}
   symlinkSync(models, join(profile, "models"));
   const pinned = sameAsBash();
   expect(pinned.status).toBe(0);
-  expect(pinned.output).toContain("\n  ok  bstack (lead=claude-bridge/sample)\n");
+  expect(pinned.output).toContain(
+    "\n  ok  bstack (lead=claude-bridge/sample, shep=claude-bridge/claude-opus-5-5:high)\n",
+  );
   writeFileSync(models, "claude=claude-bridge/sample\nfable=synthetic/f:high\ngpt= synthetic/g\r\n");
   const stale = sameAsBash();
   expect(stale.status).toBe(1);
@@ -126,7 +147,8 @@ ${gptOut}${noSetsid}`);
     pins(`lead = "${lead}"`);
     const picked = sameAsBash();
     expect(picked.status, lead).toBe(0);
-    if (lead === "custom/model#a#b") expect(picked.output).toContain("  ok  bstack (lead=custom/model:a#b)");
+    if (lead === "custom/model#a#b")
+      expect(picked.output).toContain("  ok  bstack (lead=custom/model:a#b, shep=claude-bridge/claude-opus-5-5:high)");
   }
   pins('claude = "claude-bridge/gone#high"\ngpt = "openai/gone:max"\nlead = "gpt"');
   writeFileSync(models, "claude=claude-bridge/gone#high\nfable=\ngpt=openai/gone:max\n");

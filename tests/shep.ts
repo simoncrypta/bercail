@@ -61,7 +61,7 @@ export function shep(ctx: TestContext) {
       "pi",
       `case " $* " in *" --list-models "*)
       echo "pi-list $*" >>"$LOG"
-      printf 'provider  model  context\\nfake      lead   1M\\n'
+      printf 'provider  model  context\\nclaude-bridge claude-opus-5-5 1M\\nopenai-codex gpt-6.3-astra 1M\\n'
       exit 0;;
     esac
     ${body}`,

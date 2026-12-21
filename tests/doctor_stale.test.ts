@@ -143,7 +143,9 @@ it("doctor exits zero on a complete deployed install with no recorded source", (
   expect(status, output).toBe(0);
   expect(output).toContain(`no leftover scratch in ${env.BERCAIL_SCRATCH_ROOT}`);
   expect(output).toContain("not compared: installed from a release");
-  expect(output).toContain("ok  bstack (lead=claude-bridge/claude-opus-5-5:high)");
+  expect(output).toContain(
+    "ok  bstack (lead=claude-bridge/claude-opus-5-5:high, shep=claude-bridge/claude-opus-5-5:high)",
+  );
   expect(output).toContain(`\n${deskPi}\n`);
 });
 

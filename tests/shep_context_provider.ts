@@ -31,18 +31,17 @@ export default function (pi: ExtensionAPI) {
     api: "shep-context",
     baseUrl: "http://invalid.invalid",
     apiKey: "offline-test-key",
-    models: [
-      {
-        id: "model",
-        name: "fake",
-        reasoning: false,
-        input: ["text"],
-        contextWindow: 64000,
-        maxTokens: 32000,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      },
-    ],
+    models: ["desk", "model"].map((id) => ({
+      id,
+      name: id,
+      reasoning: false,
+      input: ["text"],
+      contextWindow: 64000,
+      maxTokens: 32000,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    })),
     streamSimple(model, context) {
+      if (model.id !== "model") throw new Error(`Shep used ${model.id} instead of its pin`);
       const stream = createAssistantMessageEventStream();
       const last = textOf(context.messages[context.messages.length - 1]).trim();
       let text: string;

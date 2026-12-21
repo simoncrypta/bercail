@@ -116,7 +116,8 @@ it("[shep] decision_timeout sets a reversible question's deadline, in the helper
 });
 
 it("Discuss runs a read-only Pi on a branch of Shep's session at the question, and reopens on it", (ctx) => {
-  const { state, share, create, launch } = cards(ctx);
+  const { state, share, config, create, launch } = cards(ctx);
+  writeFileSync(config, '[shep]\nmodel = "opencode-go/kimi-k3.1-pro#medium"\n');
   const sessions = join(state, "pi-sessions");
   mkdirSync(sessions, { recursive: true });
   mkdirSync(join(state, "workspace"));
@@ -140,7 +141,7 @@ it("Discuss runs a read-only Pi on a branch of Shep's session at the question, a
   const { lines, argv, args } = launch("discuss", "Q1@1");
   expect(lines).toContain(`pi cwd=${state}/workspace inbox= role=discuss anthropic=unset discuss=Q1@1`);
   for (const want of [
-    "--model fake/lead:high",
+    "--model opencode-go/kimi-k3.1-pro:medium",
     "-e npm:pi-claude-bridge@0.12.0",
     "-e /x/fallback.ts",
     `-e ${share}/pi/discuss.ts`,
@@ -161,4 +162,6 @@ it("Discuss runs a read-only Pi on a branch of Shep's session at the question, a
   expect(JSON.parse(read(branch).trimEnd().split("\n").at(-1)!).id).toBe("a1");
   expect(readdirSync(sessions, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())).toHaveLength(1);
   expect(launch("discuss", "Q1@1").argv).toContain(branch);
+  writeFileSync(config, '[shep]\nmodel = "opencode-go/kimi-free:medium"\n');
+  expect(launch("discuss", "Q1@1").argv).toEqual([]);
 });

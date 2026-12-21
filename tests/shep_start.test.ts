@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { cli, read, shep } from "./shep.ts";
 import { isolate, ROOT } from "./shell.ts";
@@ -11,12 +11,38 @@ it("a start runs Pi with no question and no config", (ctx) => {
   expect(existsSync(config)).toBe(false);
 });
 
-it("Pi runs in its own folder and sessions on the lead model, with Shep rules and inbox only", (ctx) => {
+it("GPT-only keeps Shep on the deployed Astra even with an Opus pin", (ctx) => {
+  const { lead, config, launch } = shep(ctx);
+  writeFileSync(config, '[bstack]\ngpt_only = true\n[shep]\nmodel = "claude-bridge/claude-opus-5-5"\n');
+  writeFileSync(
+    join(dirname(lead), "models"),
+    "gpt_only=true\ngpt=openai-codex/gpt-6.3-astra#high\njudge=openai-codex/gpt-6.2-sol#high\n",
+  );
+  expect(launch("run").args).toContain(" --model openai-codex/gpt-6.3-astra:high ");
+});
+
+it("a disabled GPT-only profile left on disk cannot launch Shep with an empty model", (ctx) => {
+  const { lead, checked, log } = shep(ctx);
+  writeFileSync(join(dirname(lead), "models"), "gpt_only=true\n");
+  expect(checked("run")).toContain("GPT-only profile is not ready");
+  expect(read(log)).toBe("");
+});
+
+for (const pin of ["opencode-go/kimi-free", "other/model-free:high", "host/model-FREE#medium"]) {
+  it(`Shep refuses ${pin} before looking up context or starting Pi`, (ctx) => {
+    const { config, checked, log } = shep(ctx);
+    writeFileSync(config, `[shep]\nmodel = "${pin}"\n`);
+    expect(checked("run")).toContain("[shep] model cannot be a -free model");
+    expect(read(log)).toBe("");
+  });
+}
+
+it("Shep defaults to Opus in its own folder and sessions, with Shep rules and inbox only", (ctx) => {
   const { state, share, home, launch } = shep(ctx);
   const { args, lines } = launch("run");
   expect(lines).toContain(`pi cwd=${state}/workspace inbox=${state}/inbox role=shep anthropic=unset discuss=`);
   for (const want of [
-    "--model fake/lead:high",
+    "--model claude-bridge/claude-opus-5-5:high",
     "-e npm:pi-claude-bridge@0.12.0",
     "-e /x/fallback.ts",
     `-e ${share}/pi/inbox.ts`,

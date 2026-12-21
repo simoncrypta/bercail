@@ -1,12 +1,10 @@
 // Shep's project settings take precedence over Pi's user-wide defaults.
 import type { Schema } from "effect";
 import { Console, Effect, Option } from "effect";
-import { raw } from "../desk/resume.ts";
 import { readText } from "../files.ts";
 import { isJsonObject, jsonOf } from "../json.ts";
-import { Env, Paths, Proc } from "../platform/capabilities.ts";
+import { Env, Proc } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
-import { variable } from "../platform/env.ts";
 import { atomic, directory, stateDir } from "./context.ts";
 
 const read = (path: string) =>
@@ -15,23 +13,6 @@ const read = (path: string) =>
     Effect.orElseSucceed(() => undefined),
   );
 const warn = (text: string) => Console.error(`bercail shep: ${text}`);
-
-const lead = Effect.gen(function* () {
-  const share = (yield* variable("BERCAIL_SHARE_DIR")) ?? (yield* Paths).data;
-  const dir = (yield* variable("BSTACK_PI_DIR")) ?? `${share}/pi`;
-  const profile = yield* read(`${dir}/lead.json`);
-  const argv = Array.isArray(profile) ? profile : [];
-  const index = argv.indexOf("--model");
-  if (index < 0) {
-    return { model: "", extensions: [] };
-  }
-  const model = raw(argv[index + 1]).replace(/:(off|minimal|low|medium|high|xhigh|max)$/, "");
-  const extensions = argv.flatMap((arg, i) => {
-    const ext = arg === "-e" ? raw(argv[i + 1]) : "";
-    return ext ? ["-e", ext] : [];
-  });
-  return { model, extensions };
-});
 
 // The first matching row in Pi's offline catalog, including providers from the lead's extensions.
 const modelWindow = (model: string, extensions: ReadonlyArray<string>) =>
@@ -75,13 +56,13 @@ const tokens = (key: string, value: string | undefined, fallback: number) => {
       );
 };
 
-export const settings = (file: string, bridgeReserve: number) =>
+export const settings = (file: string, bridgeReserve: number, pin: string, extensions: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const config = Option.getOrElse((yield* UserConfig).records, () => []);
     const configured = configValue(config, ["shep"], "compact_at");
     const at = yield* tokens("compact_at", configured, 250_000);
     const keepRecentTokens = yield* tokens("keep_recent", configValue(config, ["shep"], "keep_recent"), 50_000);
-    const { model, extensions } = yield* lead;
+    const model = pin.replace(/:(off|minimal|low|medium|high|xhigh|max)$/, "");
     let reserveTokens: number | undefined;
     if (model && at > 0) {
       const window = yield* modelWindow(model, extensions);

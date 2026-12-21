@@ -5,7 +5,7 @@ import { read } from "./shep.ts";
 import { json, shepContext, writeJson } from "./shep_context.ts";
 import { ROOT } from "./shell.ts";
 
-function settingsPi(ctx: TestContext, provider = "fake") {
+function settingsPi(ctx: TestContext) {
   const shell = shepContext(ctx);
   const { dir, home, state, stub, env, log, ok } = shell;
   const file = join(state, "workspace/.pi/settings.json");
@@ -14,13 +14,13 @@ function settingsPi(ctx: TestContext, provider = "fake") {
   const lead = join(home, ".local/share/bercail/pi/lead.json");
   mkdirSync(dirname(lead), { recursive: true });
   writeFileSync(guard, "");
-  writeJson(lead, ["pi", "--model", `${provider}/lead:high`, "-e", "/x/provider.ts", "-e", guard]);
+  writeJson(lead, ["pi", "--model", "openai/gpt-6.3-astra:high", "-e", "/x/provider.ts", "-e", guard]);
   stub(
     "pi",
     `case " $* " in *" --list-models "*)
       echo "pi-list $*" >>"$LOG"
       echo 'provider  model  context  max-out'
-      [ -z "$FAKE_WINDOW" ] || echo "${provider}      lead   $FAKE_WINDOW       128K"
+      [ -z "$FAKE_WINDOW" ] || printf '%s\\n' "claude-bridge claude-opus-5-5 $FAKE_WINDOW 128K" "opencode-go kimi-k3.1-pro $FAKE_WINDOW 128K"
       exit 0;;
     esac
     {
@@ -33,7 +33,7 @@ function settingsPi(ctx: TestContext, provider = "fake") {
     writeFileSync(log, "");
     return ok("run");
   }
-  const override = () => json(file).compaction.modelOverrides[`${provider}/lead`];
+  const override = () => json(file).compaction.modelOverrides["claude-bridge/claude-opus-5-5"];
   return { ...shell, file, context, guard, launch, override };
 }
 
@@ -49,7 +49,7 @@ it("shep run starts the compiled CLI only once for settings and context before P
 });
 
 it("shep run keeps the Claude bridge's reserve when compact_at is close to the window", (ctx) => {
-  const { config, launch, override } = settingsPi(ctx, "claude-bridge");
+  const { config, launch, override } = settingsPi(ctx);
   writeFileSync(config, "[shep]\ncompact_at = 190000\n");
   launch("200K");
   expect(override().reserveTokens).toBe(40000);
@@ -58,26 +58,30 @@ it("shep run keeps the Claude bridge's reserve when compact_at is close to the w
   expect(override().reserveTokens).toBe(100000);
 });
 
-it("shep run puts Shep's compaction in its workspace settings, for the lead model, and Pi trusts that folder", (ctx) => {
+it("with an Astra desk lead, Shep uses its own model for Pi and compaction, including a rollover launch", (ctx) => {
   const { config, launch, file, log, guard, home, state, context } = settingsPi(ctx);
   expect(launch("1M")).toBe("");
   expect(json(file)).toEqual({
     compaction: {
       enabled: true,
       keepRecentTokens: 50000,
-      modelOverrides: { "fake/lead": { keepRecentTokens: 50000, reserveTokens: 750000 } },
+      modelOverrides: { "claude-bridge/claude-opus-5-5": { keepRecentTokens: 50000, reserveTokens: 750000 } },
     },
   });
   const lines = read(log).split("\n");
-  expect(lines).toContain(`pi-list --offline --list-models lead -e /x/provider.ts -e ${guard}`);
+  expect(lines).toContain(`pi-list --offline --list-models claude-opus-5-5 -e /x/provider.ts -e ${guard}`);
   expect(lines).toContain(`pi cwd=${state}/workspace state=${state} bin=${ROOT}/bin/bercail rollover=0`);
   const argv = lines.filter((line) => line.startsWith("pi-arg ")).map((line) => line.slice(7));
   const args = ` ${argv.join(" ")} `;
+  expect(args).toContain(" --model claude-bridge/claude-opus-5-5:high ");
   expect(args).toContain(" --approve ");
   expect(args).toContain(` -e ${home}/.local/share/bercail/shep/pi/compaction.ts `);
   expect(args).toContain(` --append-system-prompt ${context} `);
 
-  writeFileSync(config, "[shep]\ncompact_at = 100000\nkeep_recent = 30000\nrollover = true\n");
+  writeFileSync(
+    config,
+    '[shep]\nmodel = "opencode-go/kimi-k3.1-pro:medium"\ncompact_at = 100000\nkeep_recent = 30000\nrollover = true\n',
+  );
   writeJson(file, { ...json(file), theme: "dark" });
   launch("200K");
   expect(json(file)).toEqual({
@@ -85,10 +89,11 @@ it("shep run puts Shep's compaction in its workspace settings, for the lead mode
     compaction: {
       enabled: true,
       keepRecentTokens: 30000,
-      modelOverrides: { "fake/lead": { keepRecentTokens: 30000, reserveTokens: 100000 } },
+      modelOverrides: { "opencode-go/kimi-k3.1-pro": { keepRecentTokens: 30000, reserveTokens: 100000 } },
     },
   });
   expect(read(log)).toMatch(/^pi cwd=.* rollover=1$/m);
+  expect(read(log)).toContain("pi-arg --model\npi-arg opencode-go/kimi-k3.1-pro:medium\n");
 });
 
 it("shep run keeps Pi's own threshold, and says why, when it cannot place compact_at or write the settings", (ctx) => {
@@ -100,14 +105,14 @@ it("shep run keeps Pi's own threshold, and says why, when it cannot place compac
   expect(override().reserveTokens).toBe(750000);
   writeFileSync(config, "[shep]\ncompact_at = 300000\n");
   expect(launch("200K")).toBe(
-    "bercail shep: [shep] compact_at = 300000 is not below fake/lead's 200000-token window; Shep compacts when the window is nearly full",
+    "bercail shep: [shep] compact_at = 300000 is not below claude-bridge/claude-opus-5-5's 200000-token window; Shep compacts when the window is nearly full",
   );
   expect(override()).toEqual({ keepRecentTokens: 50000 });
   rmSync(config);
   expect(launch("200K")).toBe("");
   expect(override()).toEqual({ keepRecentTokens: 50000 });
   expect(launch("")).toBe(
-    "bercail shep: pi --list-models does not show fake/lead's context window; Shep compacts when that window is nearly full",
+    "bercail shep: pi --list-models does not show claude-bridge/claude-opus-5-5's context window; Shep compacts when that window is nearly full",
   );
   writeFileSync(config, "[shep]\ncompact_at = 0\n");
   expect(launch("1M")).toBe("");

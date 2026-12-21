@@ -999,7 +999,8 @@ const sections = Effect.gen(function* () {
           return yield* fail("  stale  bstack models (a login or model changed since the last deploy; bercail update)");
         }
         if (before === failures) {
-          yield* log(`  ok  bstack (lead=${pin(lead).replace("#", ":")})`);
+          const astra = pin(lead).replace("#", ":");
+          yield* log(`  ok  bstack (lead=${astra}, shep=${astra})`);
         }
         return;
       }
@@ -1035,6 +1036,10 @@ const sections = Effect.gen(function* () {
     if (!any) {
       yield* fail("  missing  bstack login: none of Claude Code, openai is ready in Pi");
     }
+    const shep = setting("shep", "model") || "claude-bridge/claude-opus-5-5:high";
+    if (/-free([:#]|$)/i.test(shep)) {
+      return yield* fail("  refused  [shep] model cannot be a -free model; choose a private model in config.toml");
+    }
     if (failures > before || unsure) {
       return;
     }
@@ -1043,9 +1048,9 @@ const sections = Effect.gen(function* () {
     const configured = value("lead");
     const spec = !configured || configured === "grok" ? "claude" : configured;
     const lead = isFamily(spec) ? (yield* model(spec)) || (yield* model("claude")) : spec;
-    yield* lossy(lead)
-      ? log("  unchecked  bstack lead model: config.toml's bytes are not UTF-8")
-      : log(`  ok  bstack (lead=${lead.replace("#", ":")})`);
+    yield* lossy(lead) || lossy(shep)
+      ? log(`  unchecked  bstack ${lossy(lead) ? "lead" : "Shep"} model: config.toml's bytes are not UTF-8`)
+      : log(`  ok  bstack (lead=${lead.replace("#", ":")}, shep=${shep.replace("#", ":")})`);
   });
 
   // doctor_runtime: shep runtime's snapshot in Bash's lines, a report that
