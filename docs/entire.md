@@ -280,8 +280,20 @@ On top of the repo's policy, for every role:
     read-only roles.
   - `remember` with `--path` and `memories retract` are Shep's alone.
   - Model calls (`distill`, `recall --expand`, `remember` without `--path`,
-    `refresh … --agent`) are blocked, and so are setup, `connect`, sync, the
-    watcher, `plugin install|upgrade`, and any flag that names a binary to run.
+    `refresh … --agent`) ask where there is a UI, saying they spend your
+    tokens, and are refused headless.
+  - `workspace add`, `workspace remove`, and `setup --uninstall-daemon` with
+    no other flag call no model and upload no Brain data, so they ask you: a
+    desk in its dialog, Shep on a guard card that never defaults. Only in
+    the shape a [command card](shep.md#guard-asks) runs: `entire` or
+    `entire-brain` by name, after at most one `cd <absolute dir> &&`, in
+    words bash passes as written. A variable, substitution, unquoted glob,
+    path, runner such as `npx`, wrapper, or earlier `export` or `PATH=` could
+    change what runs, and an empty repo key deletes the whole workspace, so
+    those stay blocked. Headless runs (autopilot in the background included),
+    the judge and background Shep are refused.
+  - The rest of setup, `connect`, sync, the watcher, `plugin install|upgrade`,
+    and any flag that names a binary to run are blocked.
   - A flag before a subcommand, or a subcommand bercail does not know, asks a
     desk and is blocked elsewhere.
   - `graph verify --test|--setup` commands are checked like `bash -c`, in its

@@ -284,6 +284,17 @@ const brainSetup =
 const brainSpend =
   "This Brain command calls a model on the person's tokens (distill, recall --expand, remember without --path, refresh --agent). Leave it to the person.";
 const brainSpendAsk = "This Brain command calls a model on your tokens. Allow it?";
+// By the command's dotted path; none calls a model or uploads Brain data (bercail-a18pj).
+const brainLocalAsk: Record<string, string> = {
+  "brain.workspace.add":
+    "Add the repository it names to a local Brain workspace? It calls no model and uploads no Brain data.",
+  "brain.workspace.remove":
+    "Remove from a local Brain workspace? With a repo key it takes that repository out; with only a workspace name it deletes the whole workspace. It calls no model and uploads no Brain data.",
+  "brain.setup":
+    "Remove Brain's background watcher? setup --uninstall-daemon stops and removes it, and tries to remove the Brain pre-push hook of the repository it runs in. It calls no model and uploads no Brain data.",
+};
+const brainLocalHeadless =
+  "A headless run does not change Brain's setup. Put the command in your report, and Shep asks the person on a card.";
 const entireListed =
   "bercail does not know this entire command; it ran because entire agent-help lists it as read-only.";
 const brainRemember =
@@ -1473,7 +1484,7 @@ function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly str
   if (/^entire(-brain|-graph)?$/.test(name)) {
     const last = words.at(-1);
     const call = pluginCall([name, ...words.slice(1)]);
-    if (call && ["setup", "spend"].includes(pluginKind.get(call.key) ?? "")) return false;
+    if (call && ["setup", "localSetup", "spend"].includes(pluginKind.get(call.key) ?? "")) return false;
     const shortHelp = call ? pluginKind.has(call.key) && pluginCallKind(call) !== "setup" : words[0] === "entire";
     return (
       words.length > 2 &&
@@ -1883,8 +1894,9 @@ type EntireKind =
   | "autoMergeDefault"
   | BrainKind;
 // Brain and Graph (bercail-shr): a local index rebuild, a repository memory, a
-// model call on the person's tokens, and setup, sync or background work.
-type BrainKind = "refresh" | "remember" | "spend" | "setup";
+// model call on the person's tokens, setup, sync or background work, and a local
+// setup change that spends and uploads nothing, which the person may allow (bercail-a18pj).
+type BrainKind = "refresh" | "remember" | "spend" | "setup" | "localSetup";
 
 // entire's flags that take a value, so the value is not read as a subcommand.
 const entireValueFlags = new Set(
@@ -2030,10 +2042,11 @@ const pluginKinds: [EntireKind, string, string][] = [
     "distill patterns.verify patterns.skills.form memories.outline memory.abstract memory.configure workspace.patterns.verify",
   ],
   ["remember", "brain", "remember memories.retract"],
+  ["localSetup", "brain", "workspace.add workspace.remove"],
   [
     "setup",
     "brain",
-    "setup add connect disconnect memories.sync memories.import memories.gc memories.reclassify memories.storage.migrate memory.push-work memory.notify watch workspace.watch workspace.create workspace.add workspace.remove workspace.refresh stop start reset config.init init daemon-reregister init-agents publish bundle webhook.test viz dash",
+    "setup add connect disconnect memories.sync memories.import memories.gc memories.reclassify memories.storage.migrate memory.push-work memory.notify watch workspace.watch workspace.create workspace.refresh stop start reset config.init init daemon-reregister init-agents publish bundle webhook.test viz dash",
   ],
   [
     "read",
@@ -2092,6 +2105,8 @@ function pluginCallKind({ key, flags }: PluginCall): EntireKind {
   if (key === "brain.recall" && flag("--expand")) return "spend";
   if (key.startsWith("brain.refresh") && flag("--agent") && flags.get("--agent") !== "none") return "spend";
   if (key === "graph.index" && flag("--report")) return "ask";
+  // --uninstall-daemon alone: another flag could take it as its value, and setup would run.
+  if (key === "brain.setup" && flags.size === 1 && flags.get("--uninstall-daemon") === "") return "localSetup";
   return pluginKind.get(key) ?? "ask";
 }
 
@@ -2114,7 +2129,11 @@ function entireKind(
   plain = false,
 ): EntireKind | undefined {
   const plugin = pluginCall(words);
-  if (plugin) return pluginCallKind(plugin);
+  if (plugin) {
+    const kind = pluginCallKind(plugin);
+    // A variable, glob or substitution may expand to more flags, such as --uninstall-daemon=false.
+    return kind === "localSetup" && !(exact && plain) ? "setup" : kind;
+  }
   if (words[0] !== "entire") return undefined;
   const path = entirePath(words);
   const [cmd, sub, third] = [entireAliases[path[0]] ?? path[0], path[1], path[2]];
@@ -2303,6 +2322,10 @@ function decideEntire(
   if (kind === "person") return block(entirePerson);
   if (kind === "destroy") return block(entireDestroy);
   if (kind === "setup") return block(brainSetup);
+  if (kind === "localSetup") {
+    const question = brainLocalAsk[pluginCall(reading)?.key ?? ""];
+    return noChange(input.role) ?? askOr(input, question, brainLocalHeadless, "setup");
+  }
   if (kind === "spend") return askOr(input, brainSpendAsk, brainSpend, "spend");
   // Memories go through Shep.
   if (kind === "remember") return input.role === "shep" ? allow : block(brainRemember);
@@ -4525,9 +4548,18 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     const written = depth === 0 && !segment.subs.length ? raw : undefined;
     const exact = !unread && !raw.includes("");
     // The words bash passes, one for one: no wrapper or runner that may add some, each word
-    // plain, and no process substitution, which passes a word the guard does not read.
+    // plain, and no process substitution, which passes a word the guard does not read. A Brain
+    // or Graph call only as the one command a Shep card would run, by name, with no selector
+    // forgeCall dropped: no runner, path, or earlier export or PATH=… that changes what runs.
+    // Only a local setup change reads it, so only one parses the command again.
+    const call = entire ? undefined : pluginCall(forge.words);
     const plainArgv =
-      kept?.whole === true &&
+      (entire
+        ? kept?.whole === true
+        : depth === 0 &&
+          call !== undefined &&
+          pluginCallKind(call) === "localSetup" &&
+          runsAsTyped(command, input, forge.words)) &&
       !here.hiddenArgs &&
       !here.unreadPush &&
       !segment.unclosed &&
@@ -5247,6 +5279,12 @@ const shellWord = (word: string) =>
         ? `"${word}"`
         : `'${word.replaceAll("'", `'"'"'`)}'`;
 export const argvText = (argv: string[]) => argv.map(shellWord).join(" ");
+
+// The whole command is these words as written, after at most one cd DIR &&.
+function runsAsTyped(command: string, input: GuardInput, words: string[]): boolean {
+  const op = guardOperation(command, input.cwd, input.home);
+  return typeof op !== "string" && op.kind === "command" && JSON.stringify(op.argv) === JSON.stringify(words);
+}
 
 // The one operation a command is, or why it is not one: the whole command is that
 // command, after at most one cd DIR &&, in words the shell passes as written.

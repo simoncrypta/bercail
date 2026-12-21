@@ -3905,7 +3905,52 @@ for (const command of [
     for (const role of ["headless", "autopilot"] as const) blocked(command, at(role, policies.loosest), /tokens/);
   });
 }
+// bercail-a18pj: a Brain change that spends and uploads nothing goes to the person's Allow.
+for (const command of [
+  "entire brain workspace add bercail /work",
+  "entire brain workspace remove bercail gh/simoncrypta/bercail",
+  "entire-brain workspace remove bercail",
+  "entire brain setup --uninstall-daemon",
+  "entire-brain setup /work --uninstall-daemon",
+  "cd /work && entire brain setup --uninstall-daemon",
+  // Quoted, a space or a glob is one literal word.
+  "entire brain workspace add team '/work/space name'",
+  // Its help reads as the command, as setup's does.
+  "entire brain workspace add --help",
+]) {
+  test(`a local Brain setup change asks with a UI, and is refused elsewhere: ${command}`, () => {
+    for (const role of ["desk", "shep"] as const) {
+      asked(command, at(role, policies.loosest));
+      assertMatch(decision(command, at(role, policies.loosest)).reason ?? "", /calls no model/, command);
+    }
+    blocked(command, at("judge", policies.loosest), /read-only/);
+    blocked(command, { ...at("shep", policies.loosest), role: "shep-bg" });
+    for (const role of ["headless", "autopilot"] as const)
+      blocked(command, at(role, policies.loosest), /Shep asks the person on a card/);
+  });
+}
 for (const [command, reason] of [
+  // Another flag beside --uninstall-daemon, or a value on it, could leave setup to run for real.
+  ["entire brain setup --uninstall-daemon --backfill", /Suggest it/],
+  ["entire brain setup --daemon-name --uninstall-daemon", /Suggest it/],
+  ["entire brain setup --uninstall-daemon=false", /Suggest it/],
+  ["entire brain setup --uninstall-daemon --help", /Suggest it/],
+  // A word bash may expand into more flags, or an empty repo key, which deletes the whole workspace.
+  ['entire brain setup --uninstall-daemon "$X"', /Suggest it/],
+  ["entire brain setup --uninstall-daemon $(cat flags)", /Suggest it/],
+  ["entire brain setup --uninstall-daemon *", /Suggest it/],
+  ["entire brain workspace remove bercail ''", /Suggest it/],
+  // Not as typed: through a runner, after an export or assignment, by a path, or with a
+  // selector the guard drops.
+  ["npx entire brain setup --uninstall-daemon", /Suggest it/],
+  ["export A=1; entire brain setup --uninstall-daemon", /Suggest it/],
+  ["PATH=/usr/bin; entire brain setup --uninstall-daemon", /Suggest it/],
+  ["./entire-brain setup --uninstall-daemon", /Suggest it/],
+  ['cd "${ PATH=/x; printf /; }" && entire brain setup --uninstall-daemon', /Suggest it/],
+  ["pushd /work && entire brain setup --uninstall-daemon", /Suggest it/],
+  ["cd work && entire brain setup --uninstall-daemon", /Suggest it/],
+  ["entire brain setup --uninstall-daemon --repo demo", /Suggest it/],
+  ["entire brain workspace create bercail", /Suggest it/],
   ["entire brain setup --no-backfill --no-daemon", /Suggest it/],
   ["entire-brain setup", /Suggest it/],
   ["entire-brain connect", /Suggest it/],

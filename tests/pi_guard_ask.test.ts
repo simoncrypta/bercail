@@ -2417,7 +2417,7 @@ test("Shep's bercail job merge goes to a card as a trail merge; its supersede ru
   expect(shep.confirm).not.toHaveBeenCalled();
 });
 
-test("Shep's quoted Brain memory, its trail link, and an Entire repo create or grant go to cards as the words they run", async () => {
+test("Shep's quoted Brain memory, a local Brain setup change, its trail link, and an Entire repo create or grant go to cards as the words they run", async () => {
   const shep = session("shep", (args) => {
     markStart(args.at(-1)!, "started");
     return { code: 0 };
@@ -2428,6 +2428,12 @@ test("Shep's quoted Brain memory, its trail link, and an Entire repo create or g
       `cd ${repo} && entire brain remember "Run tests; never | pipe them" --json`,
       ["entire", "brain", "remember", "Run tests; never | pipe them", "--json"],
     ],
+    // bercail-a18pj: a Brain change the person picked goes to their Allow, not back to them.
+    [
+      `cd ${repo} && entire brain workspace remove bercail gh/simoncrypta/bercail`,
+      ["entire", "brain", "workspace", "remove", "bercail", "gh/simoncrypta/bercail"],
+    ],
+    [`cd ${repo} && entire brain setup --uninstall-daemon`, ["entire", "brain", "setup", "--uninstall-daemon"]],
     [
       `cd ${repo} && entire trail link 41 --branch feature --base main --no-auto-merge`,
       ["entire", "trail", "link", "41", "--branch", "feature", "--base", "main", "--no-auto-merge"],
