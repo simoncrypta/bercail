@@ -345,36 +345,6 @@ shep_run() {
   _shep_ended "$code"
 }
 
-shep_status() {
-  local state queued=0 pending=0 persisted=0 uncertain=0 quarantined=0 file row last="" background
-  background="$(_shep_context bg-list)" || return
-  state="$(shep_state_dir)"
-  printf 'pi sessions: %s\n' "$state/pi-sessions"
-  [[ -d "$state/inbox" ]] && queued="$(find "$state/inbox" -maxdepth 1 -name '*.json' | wc -l)"
-  if [[ -d "$state/delivered" ]]; then
-    while IFS= read -r -d '' file; do
-      if row="$(jq -er 'select(.persisted_entry_id | type == "string" and length > 0)
-        | [.persisted_at, (.event_id // .notice_id)] | @tsv' "$file" 2>/dev/null)"; then
-        persisted=$((persisted + 1))
-        [[ "$row" > "$last" ]] && last="$row"
-      else
-        pending=$((pending + 1))
-        if jq -e '.delivery_error | type == "string" and length > 0' "$file" >/dev/null 2>&1; then
-          uncertain=$((uncertain + 1))
-        fi
-      fi
-    done < <(find "$state/delivered" -maxdepth 1 -name '*.json' -print0)
-    quarantined="$(find "$state/delivered" -maxdepth 1 -name '*.invalid' | wc -l)"
-  fi
-  printf 'desk notices: %s queued, %s awaiting persistence (%s uncertain), %s persisted to session\n' \
-    "$((queued))" "$pending" "$uncertain" "$persisted"
-  [[ -z "$last" ]] || printf 'last persisted: %s at %s\n' "${last#*$'\t'}" "${last%%$'\t'*}"
-  printf 'quarantined: %s\nPersistence is not handled, action-completed, or read by the person.\n' "$((quarantined))"
-  # A tick may arrive while we count notices. A stopped loop is not a status failure.
-  run_compiled routine loop-status || true
-  printf '%s\n' "$background"
-}
-
 # Past this, a label title is cut and ends in "…", as handoff-spawn's are.
 SHEP_TITLE_MAX=60
 
@@ -530,7 +500,7 @@ shep_diagram() {
 cmd_shep() {
   case "${1:-status}" in
     run) shep_run ;;
-    status) shep_status ;;
+    status) run_compiled shep status ;;
     bg) shift; shep_bg "$@" ;;
     # [shep] spawn_timeout: the seconds dispatch gives handoff-spawn to start a desk.
     task) shift; BERCAIL_SPAWN_TIMEOUT="$(toml_value "$BERCAIL_USER_CONFIG" shep spawn_timeout)" \

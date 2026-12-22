@@ -50,7 +50,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
   uninstall     Remove marker block and managed files
   notify        run: the desk follower that feeds Shep's inbox (Shep and the desk mod start it)
   shep          Shep, the orchestrator on Pi: status (default, needs the compiled bercail) | run |
-                status shows notice counts (queued, awaiting persistence, persisted), the routine loop and live background Sheps.
+                status shows queued, pending (including uncertain), persisted and quarantined notices,
+                the last receipt, the routine loop and live background Sheps.
                 Each ISSUE or ID below is a beads id, or trail:N in an Entire repo (bercail job).
                 bg --issue ID [--cwd DIR] (waits and reports its finish directly to Shep's inbox;
                   bash under the guard, no commit, push or edit) |

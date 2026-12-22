@@ -4,7 +4,6 @@ import { Cause, Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 import { OptionalLocks } from "../git.ts";
 import { compact, parseJson } from "../json.ts";
-import { at, hc, isArray, isObject, or, text } from "../notify/lookups.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { brief } from "../shep/brief.ts";
@@ -161,33 +160,6 @@ const snapshot = (verb: string, args: ReadonlyArray<string>, routineWait?: numbe
     }
   });
 
-const backgroundSheps = Effect.gen(function* () {
-  const terminals = at(yield* hc("ls", "--json", "--label", "bercail.shep=bg"), "terminals");
-  const workers = isArray(terminals) ? terminals : isObject(terminals) ? Object.values(terminals) : [];
-  const none = "background Sheps: none";
-  const rows: Array<string> = [];
-  for (const worker of workers) {
-    // As in jq, a bad field access discards the whole listing, not just one row.
-    if (worker !== null && !isObject(worker)) {
-      return none;
-    }
-    if (worker?.state !== "live") {
-      continue;
-    }
-    const status = worker.status ?? {};
-    const labels = worker.labels ?? {};
-    if (!isObject(status) || !isObject(labels)) {
-      return none;
-    }
-    const address = worker.address ?? null;
-    const name = text(or(worker.name, address));
-    const issue = text(or(labels["bercail.issue"], "?"));
-    const title = text(or(labels["bercail.issue_title"], ""));
-    rows.push(`- ${name} (${text(address)}) ${text(or(status.state, "?"))}: ${issue} ${title}`);
-  }
-  return rows.length ? `background Sheps:\n${rows.join("\n")}` : none;
-});
-
 const context = (verb: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     switch (verb) {
@@ -223,8 +195,6 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
         );
       }
       // Other Bash areas still consume these projections directly.
-      case "bg-list":
-        return yield* Console.log(yield* backgroundSheps);
       case "desks":
         return yield* Console.log(compact(yield* desks().pipe(Effect.mapError(() => new Failed()))));
       case "repo-list": {

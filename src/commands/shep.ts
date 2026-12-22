@@ -7,6 +7,7 @@ import { parseJson } from "../json.ts";
 import { outcomes as outcomesOf, outcomesText } from "../outcomes.ts";
 import { reported } from "../reasons.ts";
 import { runtimeOfInstall } from "../runtime.ts";
+import { shepStatus } from "../shep/status.ts";
 import { failAs, usage } from "./failed.ts";
 import { contextCommand } from "./shepContext.ts";
 
@@ -37,6 +38,10 @@ const task = Command.make("task", {}, () =>
   usage("bercail shep task: usage: bercail shep task dispatch (JSON on stdin)"),
 ).pipe(Command.withDescription("Dispatch to desks"), Command.withSubcommands([dispatch]));
 
+const status = Command.make("status", {}, () => shepStatus).pipe(
+  Command.withDescription("Shep's inbox, delivery receipts, routine loop and background workers"),
+);
+
 const runtime = Command.make("runtime", {}, () =>
   Effect.gen(function* () {
     yield* Console.log(JSON.stringify(yield* runtimeOfInstall));
@@ -61,5 +66,5 @@ const outcomes = Command.make(
 
 export const shepCommand = Command.make("shep").pipe(
   Command.withDescription("Shep's commands in TypeScript"),
-  Command.withSubcommands([task, runtime, outcomes, contextCommand]),
+  Command.withSubcommands([status, task, runtime, outcomes, contextCommand]),
 );

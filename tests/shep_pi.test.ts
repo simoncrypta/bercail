@@ -346,7 +346,7 @@ describe("claims preserve events and prune only old receipts", () => {
 });
 
 function inboxStatus(ctx: TestContext) {
-  const { home, run, stub, needCompiled } = isolateCli(ctx);
+  const { dir, home, run, stub, needCompiled } = isolateCli(ctx);
   needCompiled(ctx);
   const state = join(home, ".local/state/bercail/shep");
   const inbox = join(state, "inbox");
@@ -363,8 +363,139 @@ function inboxStatus(ctx: TestContext) {
     expect(result.status, result.output).toBe(0);
     return result.output;
   }
-  return { inbox, delivered, status };
+  const compiled = (...prefix: string[]) => run([...prefix, "node", join(ROOT, "src/main.ts"), "shep", "status"]);
+  return { dir, state, inbox, delivered, status, compiled, stub, run };
 }
+
+it("compiled shep status counts claims by file and breaks timestamp ties by the escaped event or notice id", (ctx) => {
+  const { state, inbox, delivered, compiled } = inboxStatus(ctx);
+  writeJson(join(inbox, "queued.json"), {});
+  writeJson(join(inbox, ".tmp"), {});
+  writeFileSync(join(delivered, "bad.json"), "{");
+  writeJson(join(delivered, "old.json"), { delivered_at: "yesterday" });
+  writeJson(join(delivered, "empty.json"), { persisted_entry_id: "", delivery_error: "" });
+  writeJson(join(delivered, "wrong.json"), { persisted_entry_id: 1, delivery_error: true });
+  writeJson(join(delivered, "held\nclaim.json"), { delivery_error: "no session" });
+  const receipt = { persisted_at: "2026-11-14T00:00:00Z", persisted_entry_id: "entry", delivery_error: "old" };
+  writeJson(join(delivered, "one.json"), { ...receipt, event_id: "a", notice_id: "z" });
+  writeJson(join(delivered, "two.json"), { ...receipt, event_id: false, notice_id: "b\tc\nd" });
+  writeJson(join(delivered, "three.json"), { ...receipt, event_id: "z", persisted_at: "2026-11-13T00:00:00Z" });
+  writeFileSync(join(delivered, "bad.json.invalid"), "{");
+  expect(compiled()).toEqual({
+    status: 0,
+    output: [
+      `pi sessions: ${state}/pi-sessions`,
+      "desk notices: 1 queued, 5 awaiting persistence (1 uncertain), 3 persisted to session",
+      "last persisted: b\\tc\\nd at 2026-11-14T00:00:00Z",
+      "quarantined: 1",
+      "Persistence is not handled, action-completed, or read by the person.",
+      "routine loop: not running (never ticked); the desk mod starts it while Herdr is open, or run bercail routine start",
+      "background Sheps: none",
+      "",
+    ].join("\n"),
+  });
+});
+
+it("compiled shep status without jq leaves even a stamped claim pending", (ctx) => {
+  const { dir, delivered, compiled, stub } = inboxStatus(ctx);
+  writeJson(join(delivered, "stamp.json"), { persisted_entry_id: "entry", delivery_error: "old" });
+  stub("find", 'PATH=/usr/bin:/bin exec find "$@"');
+  const result = compiled("env", `PATH=${dir}/bin`);
+  expect(result.status, result.output).toBe(0);
+  expect(result.output).toContain(
+    "desk notices: 0 queued, 1 awaiting persistence (0 uncertain), 0 persisted to session",
+  );
+  expect(result.output).not.toContain("last persisted:");
+});
+
+for (const [kind, first, second] of [
+  ["mixed case", "Zed", "second"],
+  ["follower sequence numbers", "t8:finished:1766400000.1:421", "t8:finished:1766400000.10:421"],
+]) {
+  it(`compiled shep status orders tied ${kind} as Bash does without sort`, (ctx) => {
+    const { dir, delivered, compiled, stub, run } = inboxStatus(ctx);
+    const at = "2026-12-22T12:30:00.000Z";
+    for (const id of [first, second]) {
+      writeJson(join(delivered, `${id}.json`), { persisted_entry_id: id, event_id: id, persisted_at: at });
+    }
+    // A host without this locale falls back to C. Compare against its Bash either way.
+    const order = run(["bash", "-p", "-c", "[[ $1 > $2 ]]", "compare", first, second], {
+      env: { LC_ALL: "en_US.utf8" },
+    });
+    stub("find", 'PATH=/usr/bin:/bin exec find "$@"');
+    stub("jq", 'PATH=/usr/bin:/bin exec jq "$@"');
+    const result = compiled("env", `PATH=${dir}/bin`, "LC_ALL=en_US.utf8");
+    expect([0, 1]).toContain(order.status);
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toContain(`last persisted: ${order.status === 0 ? first : second} at ${at}`);
+  });
+}
+
+it("compiled shep status distinguishes a non-executable find from a missing one", (ctx) => {
+  const { dir, compiled } = inboxStatus(ctx);
+  const path = `PATH=${dir}/bin`;
+  const missing = compiled("env", path);
+  writeFileSync(join(dir, "bin/find"), "", { mode: 0o644 });
+  const denied = compiled("env", path);
+  expect(missing.status, missing.output).toBe(127);
+  expect(missing.output).toContain("find");
+  expect(denied.status, denied.output).toBe(126);
+  expect(denied.output).toMatch(/find: Permission denied/);
+});
+
+it("compiled shep status reports a failed inbox count and stops before the loop and background lines", (ctx) => {
+  const { state, compiled, stub } = inboxStatus(ctx);
+  stub("find", 'echo "find: cannot read $1" >&2; exit 17');
+  expect(compiled()).toEqual({
+    status: 17,
+    output: `pi sessions: ${state}/pi-sessions\nfind: cannot read ${state}/inbox\n`,
+  });
+});
+
+it("shep status exits quietly with 141 when the reader closes after the session line", (ctx) => {
+  const { state, stub, run } = inboxStatus(ctx);
+  // Hold the next write until the reader closes, independent of scheduling.
+  stub("find", `case "$1" in */inbox) exec bash -c 'read -r -t 5 <"$HOME/closed"' ;; esac`);
+  const result = run([
+    "bash",
+    "-eo",
+    "pipefail",
+    "-c",
+    `mkfifo "$HOME/closed"
+     exec 3<>"$HOME/closed"
+     "$ROOT/bin/bercail" shep status | {
+       IFS= read -r first
+       exec 0<&-
+       echo closed >&3
+       printf '%s\\n' "$first"
+     }`,
+  ]);
+  expect(result).toEqual({ status: 141, output: `pi sessions: ${state}/pi-sessions\n` });
+});
+
+it.skipIf(process.platform !== "linux")("shep status exits quietly if the reader closes mid-listing", (ctx) => {
+  const { state, stub, run } = inboxStatus(ctx);
+  // The listing exceeds the pipe's capacity but not Node's write buffer.
+  const terminals = Array.from({ length: 34 }, (_, i) => ({
+    address: `t${i}`,
+    state: "live",
+    labels: { "bercail.issue_title": "title ".repeat(40) },
+  }));
+  stub("hc", `echo '${JSON.stringify({ terminals })}'`);
+  const result = run([
+    "bash",
+    "-eo",
+    "pipefail",
+    "-c",
+    `pipesz -c -s 4096 -o -- "$ROOT/bin/bercail" shep status | {
+       IFS= read -r first
+       while IFS= read -r line; do [[ $line == 'background Sheps:' ]] && break; done
+       exec 0<&-
+       printf '%s\\n' "$first"
+     }`,
+  ]);
+  expect(result).toEqual({ status: 141, output: `pi sessions: ${state}/pi-sessions\n` });
+});
 
 it("shep status does not call an interrupted claim or legacy stamp persisted", (ctx) => {
   const { inbox, delivered, status } = inboxStatus(ctx);
