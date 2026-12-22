@@ -1069,3 +1069,126 @@ it("a --branch spawn puts the title in JSON, handoffs.jsonl, and the desk labels
     'index($issue) and index($titled)' "$DESK_ARGV" >/dev/null \
     || fail "hc run labels: $(cat "$DESK_ARGV" 2>/dev/null) log=$(cat "$DESK_HC_LOG")"`);
 });
+
+it("create-only visible dispatch refuses an occupied desk without kill or replacement", async () => {
+  await handoff(String.raw`
+  local out
+  _desk_fixture occupied
+  cat >"$DESK_BIN/hc" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$DESK_HC_LOG"
+case "$1" in
+ls) echo '{"terminals":[{"address":"old","state":"live"}]}' ;;
+get) echo '{"address":"old","state":"live","labels":{"bercail.role":"agent","bercail.space":"sp1"}}' ;;
+*) exit 3 ;;
+esac
+EOF
+  out="$(_desk_spawn 2>&1)" && fail "$out"
+  [[ "$out" == *"already has desk old"* ]]
+  ! grep -Eq '^(run|kill|rm|send|keys) ' "$DESK_HC_LOG"`);
+});
+
+it("create-only visible dispatch fails UNKNOWN when native owner lookup fails", async () => {
+  await handoff(String.raw`
+  local out
+  _desk_fixture unavailable
+  cat >"$DESK_BIN/hc" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$DESK_HC_LOG"
+exit 3
+EOF
+  out="$(_desk_spawn 2>&1)" && fail "$out"
+  [[ "$out" == *"ownership UNKNOWN"* ]]
+  ! grep -Eq '^(run|kill|rm|send|keys) ' "$DESK_HC_LOG"`);
+});
+
+it("a trail spawn reads and comments through bercail job, never bd, and refuses a beads issue on a trail target or a closed trail", async () => {
+  await handoff(String.raw`
+  local out
+  _desk_fixture trail-spawn
+  mkdir -p "$DESK_REPO/.beads"
+  # bercail job knows trail 8 (open) and 9 (closed); comments go to a log.
+  cat >"$BATS_TEST_TMPDIR/no-bercail" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2 $3" in
+  "job show trail:8") echo '{"id":"trail:8","title":"Measure the cold start","status":"open"}' ;;
+  "job show trail:9") echo '{"id":"trail:9","title":"Done","status":"closed"}' ;;
+  "job comment trail:8") printf '%s\t%s\n' "$3" "$(cat)" >>"$JOB_COMMENTS" ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/no-bercail"
+  export JOB_COMMENTS="$BATS_TEST_TMPDIR/job-comments"
+  out="$(ISSUE=trail:8 _desk_spawn 2>"$BATS_TEST_TMPDIR/trail.err")" || fail "trail spawn: $out $(cat "$BATS_TEST_TMPDIR/trail.err")"
+  jq -e '.issue == "trail:8" and .target == "trail:8" and .issue_title == "Measure the cold start"' <<<"$out" >/dev/null || fail "json: $out"
+  jq -e 'index("bercail.issue=trail:8") and any(.[]; startswith("Your job is trail:8: Measure the cold start. Run ${"`bercail job show trail:8`"}"))' \
+    "$DESK_ARGV" >/dev/null || fail "hc run: $(cat "$DESK_ARGV")"
+  grep -q $'^trail:8\tbercail handoff: .*post your final report on this trail with bercail job comment trail:8 (the report on stdin)' "$JOB_COMMENTS" \
+    || fail "handoff comment: $(cat "$JOB_COMMENTS")"
+  [[ ! -s "$BD_COMMENTS" && ! -e "$DESK_REPO.feat/.beads/redirect" ]] || fail "bd was used for a trail"
+  out="$(_desk_spawn --branch other --target trail:8 2>&1)" && fail "a beads issue took a trail target: $out"
+  [[ "$out" == *"--target trail:8 is a trail: pass --issue trail:8"* ]] || fail "mixed: $out"
+  out="$(ISSUE=trail:9 _desk_spawn --branch closed-trail 2>&1)" && fail "a closed trail took a desk: $out"
+  [[ "$out" == *"job trail:9 not found or closed (bercail job show trail:9)"* ]] || fail "closed: $out"
+  out="$(handoff_run_headless bstack "$DESK_REPO" trail:8 "" 1 "" 2>&1)" && fail "headless took a trail: $out"
+  [[ "$out" == *"headless stages take a beads issue; start a desk for trail:8 with --branch"* ]] || fail "headless: $out"`);
+});
+
+it("an adoption starts a fresh desk in the existing worktree and records its reason", async () => {
+  await handoff(String.raw`
+  local out existing session
+  _desk_fixture adopt
+  git -C "$DESK_REPO" worktree add -qb feat "$DESK_REPO.feat"
+  existing="$(cd "$DESK_REPO.feat" && pwd -P)"
+  mkdir -p "$DESK_STATE/bercail"
+  jq -nc --arg p "$existing" --arg i "$ISSUE" '{path:$p,branch:"feat",issue:$i,desk:"t130",space:"sp-old"}' >"$DESK_STATE/bercail/handoffs.jsonl"
+  out="$(_desk_spawn --adopt-reason 'desk t130 exited; Simon asked to update the PR' 2>&1)" && fail "$out"
+  [[ "$out" == *"shep task dispatch"* ]] || fail "raw adoption must go through dispatch: $out"
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn 2>&1)" && fail "$out"
+  [[ "$out" == *"already has a handoff"* ]] || fail "no reason, no adoption: $out"
+  echo draft >"$existing/draft.txt"
+  git -C "$existing" add draft.txt
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --adopt-reason 'desk t130 exited; Simon asked to update the PR' 2>"$BATS_TEST_TMPDIR/adopt.err")" \
+    || fail "adoption failed: $out $(cat "$BATS_TEST_TMPDIR/adopt.err")"
+  ! grep -q '^wt ' "$DESK_HERDR_LOG" || fail "adoption must not create a worktree: $(cat "$DESK_HERDR_LOG")"
+  session="$(jq -r .session <<<"$out")"
+  jq -e --arg p "$existing" '.ok and .path == $p and .branch == "feat" and .desk == "t9" and (.adoptReason | contains("t130 exited"))' <<<"$out" >/dev/null \
+    || fail "adoption json: $out"
+  [[ "$session" =~ ^[0-9a-f-]{36}$ ]] || fail "adoption needs its own new session: $session"
+  tail -1 "$DESK_STATE/bercail/handoffs.jsonl" | jq -e '.adoptReason | contains("t130 exited")' >/dev/null \
+    || fail "handoffs.jsonl: $(cat "$DESK_STATE/bercail/handoffs.jsonl")"
+  grep -q 'Adopted: desk t130 exited; Simon asked to update the PR' "$BD_COMMENTS" \
+    || fail "the reason must be on the issue: $(cat "$BD_COMMENTS")"
+  staged='The checkout holds a staged change the person has not reviewed. Name it in your first report, and leave those files staged as they are unless the person asks.'
+  grep -qF "$staged" "$BD_COMMENTS" || fail "the staged change must be named on the issue: $(cat "$BD_COMMENTS")"
+  # The comment is best effort, so the desk's first prompt says it too.
+  jq -e --arg s "$staged" '.[-1] | startswith("Your job is beads issue") and endswith($s)' "$DESK_ARGV" >/dev/null \
+    || fail "the staged change must be in the desk's prompt: $(cat "$DESK_ARGV")"
+  [[ "$(git -C "$existing" diff --cached --name-only)" == draft.txt ]] || fail "the staged change must stay staged"
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --adopt-reason x --branch nope 2>&1)" && fail "$out"
+  [[ "$out" == *"no existing worktree"* ]] || fail "adoption needs an existing checkout: $out"`);
+});
+
+it("an adoption's first prompt names the gone desk's session file to read, while it is readable", async () => {
+  await handoff(String.raw`
+  local out existing file read
+  _desk_fixture adopt-session
+  git -C "$DESK_REPO" worktree add -qb feat "$DESK_REPO.feat"
+  existing="$(cd "$DESK_REPO.feat" && pwd -P)"
+  mkdir -p "$DESK_STATE/bercail"
+  jq -nc --arg p "$existing" --arg i "$ISSUE" '{path:$p,branch:"feat",issue:$i,desk:"t130",space:"sp-old"}' >"$DESK_STATE/bercail/handoffs.jsonl"
+  file="$BATS_TEST_TMPDIR/t130.jsonl"
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --adopt-session "$file" 2>&1)" && fail "$out"
+  [[ "$out" == *"--adopt-session comes with --adopt-reason"* ]] || fail "no adoption, no gone desk's session: $out"
+  # The recorded file is gone: the prompt names nothing to read.
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --adopt-session "$file" --adopt-reason 'desk t130 is gone' 2>"$BATS_TEST_TMPDIR/adopt.err")" \
+    || fail "adoption failed: $out $(cat "$BATS_TEST_TMPDIR/adopt.err")"
+  jq -e --arg f "$file" '.[-1] | startswith("Your job is beads issue") and (contains($f) | not)' "$DESK_ARGV" >/dev/null \
+    || fail "a gone session file must not be in the prompt: $(cat "$DESK_ARGV")"
+  echo '{"type":"session"}' >"$file"
+  out="$(BERCAIL_TASK_RESERVED=1 _desk_spawn --adopt-session "$file" --adopt-reason 'desk t130 is gone' 2>"$BATS_TEST_TMPDIR/adopt.err")" \
+    || fail "adoption failed: $out $(cat "$BATS_TEST_TMPDIR/adopt.err")"
+  read="The gone desk's Pi session is $file. Read its tail first (its last turns, and any step it said it would take next), and say in your first report what you found there."
+  jq -e --arg r "$read" '.[-1] | startswith("Your job is beads issue") and endswith($r)' "$DESK_ARGV" >/dev/null \
+    || fail "the session file must be in the desk's prompt: $(cat "$DESK_ARGV")"`);
+});
