@@ -1,6 +1,6 @@
 // `shep brief`: one job, its current desk and the desk's latest report.
 import { Buffer } from "node:buffer";
-import { Console, Effect, Predicate, Schema } from "effect";
+import { Clock, Console, Effect, Predicate, Schema } from "effect";
 import { bdProblem } from "../bd.ts";
 import { ExitWith, failAs } from "../commands/failed.ts";
 import { changeLine, descChange, policyAt } from "../describe.ts";
@@ -285,18 +285,23 @@ const CommentView = Schema.Struct({
   created_at: nullable(Schema.String),
 });
 const readComments = Schema.decodeUnknownEffect(Schema.Array(CommentView));
-const comment = (row: typeof CommentView.Type, index: number) => ({
-  index,
-  text: row.text ?? "",
-  author: row.author ?? "?",
-  at: row.created_at ?? "?",
-});
+const comment = (row: typeof CommentView.Type, index: number) => {
+  const at = row.created_at ?? "?";
+  const time = Date.parse(at);
+  return {
+    index,
+    text: row.text ?? "",
+    author: row.author ?? "?",
+    at,
+    time: Number.isNaN(time) ? -Infinity : time,
+  };
+};
 type Comment = ReturnType<typeof comment>;
 
 // Prefer the terminal's own report. A known desk can fall back only to notes
 // predating actors; a headless job to any but Shep's, a builder's or a judge's.
 const latest = (notes: ReadonlyArray<Comment>, address: string) => {
-  const reports = notes.filter((c) => !/^bercail (handoff|todo):/.test(c.text));
+  const reports = notes.filter((c) => !/^bercail (handoff|todo):/.test(c.text)).sort((a, b) => a.time - b.time);
   if (!address) {
     return reports.findLast((c) => c.author !== "shep" && !/^(builder|judge) /.test(c.author));
   }
@@ -309,7 +314,17 @@ const latest = (notes: ReadonlyArray<Comment>, address: string) => {
   );
 };
 
-const reportText = (report: Comment | undefined, count: number, more: string, budget: number) => {
+const withAge = (body: string, report: Comment, now: number) => {
+  if (!/^(desk|autopilot|shep-bg) \S+$/.test(report.author) || !Number.isFinite(report.time) || report.time > now) {
+    return body;
+  }
+  const minutes = Math.floor((now - report.time) / 60_000);
+  return body.replace(/^Progress: ([1-9]\d*)\/([1-9]\d*) — \S.*/, (line, step: string, total: string) =>
+    Number.isSafeInteger(Number(total)) && Number(step) <= Number(total) ? `${line} (${minutes} min ago)` : line,
+  );
+};
+
+const reportText = (report: Comment | undefined, count: number, more: string, budget: number, now: number) => {
   if (!report) {
     return `no report yet (${count} comment${count === 1 ? "" : "s"}; ${more})`;
   }
@@ -321,7 +336,7 @@ const reportText = (report: Comment | undefined, count: number, more: string, bu
     text.length <= budget
       ? text.join("")
       : `${text.slice(0, head).join("")}\n[… ${text.length - budget} characters cut; the whole comment: ${more}]\n${text.slice(head - budget).join("")}`;
-  return `${heading}\n${body}`;
+  return `${heading}\n${withAge(body, report, now)}`;
 };
 
 export const brief = (args: ReadonlyArray<string>) =>
@@ -370,6 +385,7 @@ export const brief = (args: ReadonlyArray<string>) =>
         (issue.status === "open" || issue.status === "in_progress" || issue.status === "closed") &&
         (Predicate.isNullish(issue.changes) || (Array.isArray(issue.changes) && !issue.changes.length)) &&
         report?.index === notes.length - 1 &&
+        notes.every((note) => note.time <= report.time) &&
         report.author === `desk ${desk.address}` &&
         /\S/.test(report.text)
       ) {
@@ -395,6 +411,6 @@ export const brief = (args: ReadonlyArray<string>) =>
         `(the whole screen: hc read ${desk.address} --lines 60)`,
       );
     }
-    lines.push(reportText(report, notes.length, more, budget));
+    lines.push(reportText(report, notes.length, more, budget, yield* Clock.currentTimeMillis));
     yield* Console.log(lines.join("\n"));
   });

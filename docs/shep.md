@@ -189,10 +189,13 @@ desk t9 is blocked; its screen ends with:
   | Allow git push origin login-timeout? (y/n)
 (the whole screen: hc read t9 --lines 60)
 latest report: comment 2 of 3, desk t9 at 2026-11-11 00:43 (812 characters):
+Progress: 2/3 — Waiting for CI (5 min ago)
 Staged, uncommitted. What changed: …
 ```
 
-The desk line shows the live turn, even for staged work. Shep matches it to the finish event and reads the job and follow-ups before acting. The turn alone cannot date a comment. For a report with no staged change, the brief can add `report check: HEAD on main · cleanup --check passed`. It checks the live desk against the handoff, requires its own report to be the last comment and runs the [cleanup preflight](cli.md). A blocker or an unreadable dependency check withholds the line. For Beads, `bd blocked --flags` catches blockers inherited from a parent that `bd show` doesn't list. It also requires HEAD on the local tracking ref for the trunk (local trunk without an origin). A commit on a remote topic branch alone can pass cleanup but still needs to land.
+The desk writes the first line: current step, total steps and a short status. The brief picks the desk's newest report by timestamp, even if comments arrive out of order, and adds its age in minutes. If that report has no progress line, the brief doesn't borrow one from an earlier report or guess from the screen.
+
+The desk line shows the live turn, even for staged work. Shep matches it to the finish event and reads the job and follow-ups before acting. The turn alone cannot date a comment. For a report with no staged change, the brief can add `report check: HEAD on main · cleanup --check passed`. It checks the live desk against the handoff, requires its own report to be last in the list with no newer comment and runs the [cleanup preflight](cli.md). A blocker or an unreadable dependency check withholds the line. For Beads, `bd blocked --flags` catches blockers inherited from a parent that `bd show` doesn't list. It also requires HEAD on the local tracking ref for the trunk (local trunk without an origin). A commit on a remote topic branch alone can pass cleanup but still needs to land.
 
 The brief never closes a job or retires a desk. When the turn and desk still match and the report answers the latest ask in full, Shep closes the job, checks the brief again and sends cleanup through the guard with its report. A hold still applies. An unresolved investigation stays open. The daily routine is a backstop, not a second cleanup request.
 

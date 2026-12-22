@@ -72,7 +72,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                   card picks, defaults and reversals, mistakes recorded after its first request, Trial: lines; read-only) |
                 discuss TOKEN (a read-only Pi on the question's branch: what Discuss runs) |
                 repos [--json] (your known repos) | board (open jobs, orphaned sessions, what waits on you) |
-                brief ISSUE [--repo DIR] [--budget CHARS] (desk state, staged change or report check, latest report) |
+                brief ISSUE [--repo DIR] [--budget CHARS] (desk state, staged change or report check, latest report with progress and age) |
                 queue [--repo DIR] [--json] (bounded status; UNKNOWN is not an empty queue or a dispatch gate) |
                 remember "RULE" [--scope SCOPE] | list | forget N (Shep's standing rules) |
                 mistake KEY "WHAT" [--group ID] [--repo DIR] [--issue ID] | mistake group ID "NAME" --against process|tool|conduct [KEY...] |

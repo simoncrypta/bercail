@@ -168,3 +168,7 @@ wins.
   No inventory of every file. When a beads issue names the job, also post that
   report on it (`bd comment <id>`; for a trail, `bercail job comment trail:<n>`
   with the report on stdin), so it outlives the desk's screen.
+- Start each desk report on the job, including the final one, with a plain line
+  like `Progress: 2/3 — Waiting for CI`. Give the current step (starting at 1),
+  the total steps in your plan and a short status in your own words. Leave the
+  author and time to the comment system. Never infer progress from the terminal.
