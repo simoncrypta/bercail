@@ -17,15 +17,16 @@ refer to the inventory snapshot, Figma version `2435664224574053887`.
 
 **Launch and navigation** (`232:3203`). Today the [layout](../../bercail/layouts/bercail.json)
 opens on a live terminal with panels beside it. Launch on Home instead.
-Keep that session running. Every screen has top-bar menus for Spaces, Agents,
-the review meter and the machine meter, plus Routines and Settings. The bottom
+Keep that session running. Every screen has top-bar menus for Spaces and
+Agents, plus Routines and Settings. No meters (D4). The bottom
 line holds Shep’s status, the composer and key hints (Q2308, Q2312).
 
 **Needs you** comes first. A decision card is a thread. If a job has an open
-decision, show the job once, here, not again below. Sort by soonest default,
+decision, show it here, not again below. For several decisions on one job,
+show one card per decision tagged with the job (D3). Sort by soonest default,
 then oldest first among those without a default. Show time left or Waiting.
 `n` follows the displayed order, including a change of sort (Q2309, Q2313,
-Q2329). D3 covers concurrent decisions on one job.
+Q2329, Q2363).
 
 **Work in progress** groups live desks’ job cards by project. In each report
 the desk supplies a status line and step count. Show the latest with its age,
@@ -36,10 +37,10 @@ not require starting a desk to ask a question.
 
 **Opening a card** by click, Open, Expand or Enter brings up its full view
 with read-only discussion open. The live desk takes an explicit button
-(Q2310). Only Home and card views have `n` next, Enter open, `/` search and
-`c` compose. Esc backs out one level without answering or withdrawing.
-A focused terminal owns every key except Ctrl+Shift+H (Q2322). See D1 for
-the overlap with the desk’s return key.
+(Q2310). Only Home and card views have `n` next, Enter open and `c` compose.
+`/` searches only on Home (D4). Esc backs out one level without answering or
+withdrawing. A focused terminal owns every key except Ctrl+Shift+H (Q2322).
+On the desk screen, Esc always returns to the card, even with focus (D1).
 
 **Look and controls** (`295:2566`). Ship the dark theme with cyan accents and
 amber warnings as bercail’s default. Follow Herdr’s colors, fonts and zoom.
@@ -121,7 +122,8 @@ there is one (Q2313, Q2319).
 worker’s actual eligibility check: a qualifying local or private step shows
 a countdown to Allow after an hour. Other guards wait for Simon, with no
 automatic Allow (Q2317). A policy exemption that needs no card is not a pick.
-D6 covers advice, labels and expiry on protected cards.
+On guard and land cards, “Shep suggests” is advice only. Preselect nothing
+and give Allow and Deny equal weight (D6).
 
 A push beyond the desk’s job goes to a full [desk-prompt guard](../shep.md#a-desks-guard-prompt).
 This guard never defaults, even for a local or private target. Simon’s Allow
@@ -153,7 +155,7 @@ stateDiagram-v2
     NeedsYou --> Shipping: ship accepted
     Shipping --> NeedsYou: new call
     Shipping --> Landed: land recorded
-    Landed --> History: seen on Home (D2)
+    Landed --> History: seen or cleaned up
     Working --> DeskGone: desk lost
     DeskGone --> ShepBoard: explained
 ```
@@ -164,10 +166,10 @@ stateDiagram-v2
 - Shipping → NeedsYou: a new decision needs Simon. A delay alone isn’t a call.
 - Shipping → Landed: the land result supplies the commit. Show **landed** and
   that commit. A failed check or a missing result cannot make this transition.
-- Landed → History: keep the commit until Simon sees it on his next Home open.
-  Animate the exit and reflow when the card leaves. The animation never sets
-  the removal time. Keep the thread history. D2 leaves the trigger open when
-  cleanup comes first or Home is already open.
+- Landed → History: keep the commit until Simon sees it on his next Home open
+  or cleanup removes the desk, whichever comes first. If cleanup wins, only
+  the night summary and job history show the landing (D2). Animate the exit
+  and reflow when the card leaves. The animation never sets the removal time.
 - Working → DeskGone: on unexplained loss, keep the card marked **desk gone**.
 - DeskGone → ShepBoard: once Shep explains the loss, move it to Shep’s board.
   Normal cleanup after landing follows the landing path instead.
@@ -201,6 +203,11 @@ one, otherwise scroll the live session to that event (Q2345, Q2346).
 branch, idle or working, staged lines and Open review. Warn in one line that
 typing here is outside Shep’s record and point to the thread and Ask the desk.
 Esc returns from the desk screen to the originating card (Q2347, Q2348, D1).
+
+**Desk space on current Herdr.** bercail’s layout is a copy of Herdr’s
+`main` at 0.1.6. Herdr’s `main` has since changed to a newer UI. Build the
+desk space view on that upstream layout, sidebar included, not on the old
+copy (Simon, 22 December, [the record](herdr-layout-decisions.md#shep-and-desk-screens)).
 
 ### Shep status mark
 
@@ -264,22 +271,17 @@ missing core guarantee, document the failing case before requesting one.
 | B17 | bercail | Settings data and guarded edits | H1, B10 |
 | H2 | Herdr UI | Reveal a retained event in a live terminal | D11 |
 | B18 | bercail | Shep status, mark and terminal destinations | B6, H2 |
+| B19 | bercail | Desk space on Herdr’s current `main` layout | D16, D17 |
 
 ## Open questions
 
-- **D1**: Q2322 reserves Esc for focused terminals. Q2347 returns to the card.
-  Which gets Esc when the desk input itself has focus?
-- **D2**: Q2326 removes the card on post-land cleanup. Q2350 keeps the commit
-  until seen. What happens if cleanup comes first, or Home is already open?
-- **D3**: How does one job expose several threads? What opens without a thread,
-  and where can Simon reach a decision after losing its desk?
-- **D4**: What do the meters measure, and how do navigation, filters, search
-  and tied deadlines work?
-- **D5**: What fits on narrow windows and phones? What survives across windows,
-  machines, stale reads and reconnects?
-- **D6**: How should worker-created cards present advice when today’s guard and
-  land records forbid a recommendation? How should labels, evidence, expiry
-  and older records read without implying consent?
+Simon [decided D1–D6](herdr-layout-decisions.md#decided-points). His review
+of that record then reopened D1 and D4, added D14 to D17 and changed answers
+this plan still describes: what a card opens, small-card choices, the desk
+sidebar, todos, progress status and the Wireframes page. Read
+[the record](herdr-layout-decisions.md) first where the two differ. Ask
+D7–D13 when their slices start (Q2361).
+
 - **D7**: Which chat controls, references and records survive? How are gaps,
   sensitive details and premise-changing reports identified?
 - **D8**: What triggers the next night’s banner? How do overlapping outcomes,
