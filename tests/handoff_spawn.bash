@@ -240,3 +240,48 @@ _track_fixture() {
   git -C "$repo" worktree add -q -b feat "$sibling" parent-branch
   graphite_auto_init "$repo"
 }
+
+# A whole --branch spawn with stubs for everything but git and the gt under test.
+
+_spawn_branch() {
+  local name="$1" repo="$2" bin="$3" home="$4" base="${5:-}"
+  mkdir -p "$home/.config/worktrunk"
+  cat >"$bin/wt" <<'WT'
+#!/usr/bin/env bash
+[[ " $* " == *" switch "* ]] || { printf '{"commands":[]}\n'; exit 0; }
+branch="" base=HEAD
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --create) branch="$2"; shift 2 ;;
+    --base) base="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+main="$(git worktree list --porcelain | awk '/^worktree / { print substr($0, 10); exit }')"
+git -C "$main" worktree add -q -b "$branch" "$main.$branch" "$base"
+WT
+  cat >"$bin/herdr-app" <<'HERDR'
+#!/bin/sh
+printf '%s\n' '{"space":"sp1"}'
+HERDR
+  chmod +x "$bin/wt" "$bin/herdr-app"
+  _pi_ready
+  cat >"$home/.config/worktrunk/herdr-layout.sh" <<HELPER
+_wt_herdr_keep_user_focus() { :; }
+_wt_generate_session_name() { printf 'Lbl'; }
+wt_herdr_handoff_agent() { : >"$BATS_TEST_TMPDIR/$name-desk-started"; printf '{"space":"sp1","desk":"desk1"}'; }
+_wt_herdr_space_by_folder() { printf 'sp1'; }
+_wt_herdr_space_desk() { printf 'desk1'; }
+wt_herdr_main_space() { :; }
+HELPER
+  _bd_stub
+  : >"$BD_COMMENTS"
+  (
+    cd "$repo"
+    HOME="$home" PATH="$bin:$PATH" HERDR_APP_BIN="$bin/herdr-app" HANDOFF_GT_TIMEOUT=1 \
+      XDG_STATE_HOME="$BATS_TEST_TMPDIR/$name-state" BERCAIL_BIN="$BATS_TEST_TMPDIR/no-bercail" \
+      HANDOFF_PI_PROFILE="$HANDOFF_PI_PROFILE" \
+      "$ROOT/skills/handoff/scripts/handoff-spawn" \
+      --branch feat --stage bstack --issue "$ISSUE" --clean ${base:+--base "$base"}
+  )
+}

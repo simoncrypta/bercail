@@ -711,3 +711,98 @@ it("Graphite forced on with no gt config warns instead of letting gt auto-init",
   [[ ! -s "$log" ]] || fail "gt auto-inits on any command; never run it here: $(cat "$log")"
   grep -q 'gt init' <<<"$err" || fail "should say to run gt init: $err"`);
 });
+
+it("a plain repo with a stray config spawns with no gt and no gt intro", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/sp-stray" bin="$BATS_TEST_TMPDIR/sp-stray-bin" log="$BATS_TEST_TMPDIR/sp-stray.log" out
+  git_init "$repo"
+  graphite_auto_init "$repo"
+  _fake_gt "$bin" "$log" 'exit 1'
+  out="$(_spawn_branch sp-stray "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-stray-home")" || fail "spawn failed: $out"
+  printf '%s' "$out" | jq -e '.git == "gh" and .agent_started == true' >/dev/null || fail "spawn json: $out"
+  [[ ! -s "$log" ]] || fail "gt must not run in a plain repo: $(cat "$log")"
+  grep -q 'Use gt' "$BD_COMMENTS" && fail "no gt intro in a plain repo: $(cat "$BD_COMMENTS")"
+  grep -q 'bercail handoff: stage bstack' "$BD_COMMENTS" || fail "intro missing: $(cat "$BD_COMMENTS")"
+  grep -q "git policy says (bercail policy show)" "$BD_COMMENTS" || fail "intro does not name the policy: $(cat "$BD_COMMENTS")"
+  grep -q 'when the desk agent finishes, Review opens itself in this space' "$BD_COMMENTS" \
+    || fail "handoff intro should say Review opens itself"
+  grep -q 'post your final report on this issue with bd comment' "$BD_COMMENTS" \
+    || fail "a desk reports on the issue, where headless runs and Shep read it"
+  grep -q 'leave them uncommitted for human review' "$BD_COMMENTS" \
+    || fail "handoff intro should tell the child to keep changes staged, not committed"`);
+});
+
+it("a hung gt warns and the desk still starts", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/sp-hang" bin="$BATS_TEST_TMPDIR/sp-hang-bin" log="$BATS_TEST_TMPDIR/sp-hang.log" out
+  git_init "$repo"
+  graphite_auto_init "$repo"
+  git -C "$repo" update-ref refs/branch-metadata/other HEAD
+  _fake_gt "$bin" "$log" 'sleep 300 & wait'
+  out="$(_spawn_branch sp-hang "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-hang-home" 2>"$BATS_TEST_TMPDIR/sp-hang.err")" \
+    || fail "a hung gt must not abort the spawn: $out $(cat "$BATS_TEST_TMPDIR/sp-hang.err")"
+  printf '%s' "$out" | jq -e '.git == "gt" and .agent_started == true' >/dev/null || fail "spawn json: $out"
+  [[ -f "$BATS_TEST_TMPDIR/sp-hang-desk-started" ]] || fail "the desk must still start"
+  grep -q 'did not finish' "$BATS_TEST_TMPDIR/sp-hang.err" || fail "warn: $(cat "$BATS_TEST_TMPDIR/sp-hang.err")"
+  grep -q 'Use gt' "$BD_COMMENTS" || fail "a real Graphite repo keeps the gt intro: $(cat "$BD_COMMENTS")"`);
+});
+
+it("missing sqlite3 cannot turn a plain repo into Graphite or block the desk", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/sp-nosql" bin="$BATS_TEST_TMPDIR/sp-nosql-bin" log="$BATS_TEST_TMPDIR/sp-nosql.log" out
+  git_init "$repo"
+  graphite_auto_init "$repo"
+  : >"$(git_dir "$repo")/.graphite_metadata.db"
+  _fake_gt "$bin" "$log" 'exit 1'
+  out="$(HANDOFF_SQLITE3_BIN="$BATS_TEST_TMPDIR/no-sqlite3" \
+    _spawn_branch sp-nosql "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-nosql-home" 2>"$BATS_TEST_TMPDIR/sp-nosql.err")" \
+    || fail "spawn failed: $out"
+  printf '%s' "$out" | jq -e '.git == "gh" and .agent_started == true' >/dev/null || fail "spawn json: $out"
+  [[ ! -s "$log" ]] || fail "gt must not run when detection is inconclusive: $(cat "$log")"
+  grep -q 'Use gt' "$BD_COMMENTS" && fail "no gt intro without evidence of Graphite"
+  grep -q 'cannot read' "$BATS_TEST_TMPDIR/sp-nosql.err" || fail "warn about sqlite3: $(cat "$BATS_TEST_TMPDIR/sp-nosql.err")"`);
+});
+
+it("a failed gt warns and the desk still starts", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/sp-fail" bin="$BATS_TEST_TMPDIR/sp-fail-bin" log="$BATS_TEST_TMPDIR/sp-fail.log" out
+  git_init "$repo"
+  graphite_auto_init "$repo"
+  git -C "$repo" update-ref refs/branch-metadata/other HEAD
+  _fake_gt "$bin" "$log" 'exit 1'
+  out="$(_spawn_branch sp-fail "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-fail-home" 2>"$BATS_TEST_TMPDIR/sp-fail.err")" \
+    || fail "a failed gt must not abort the spawn: $out"
+  printf '%s' "$out" | jq -e '.git == "gt" and .agent_started == true' >/dev/null || fail "spawn json: $out"
+  [[ -f "$BATS_TEST_TMPDIR/sp-fail-desk-started" ]] || fail "the desk must still start"
+  grep -q 'gt failed' "$BATS_TEST_TMPDIR/sp-fail.err" || fail "warn: $(cat "$BATS_TEST_TMPDIR/sp-fail.err")"`);
+});
+
+it("a real Graphite repo spawns with gt track and the gt intro, as before", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/sp-real" bin="$BATS_TEST_TMPDIR/sp-real-bin" log="$BATS_TEST_TMPDIR/sp-real.log" out
+  git_init "$repo"
+  graphite_auto_init "$repo"
+  git -C "$repo" update-ref refs/branch-metadata/other HEAD
+  _fake_gt "$bin" "$log" "case \"\$args\" in *' parent --no-interactive '*) exit 1 ;; esac"
+  out="$(_spawn_branch sp-real "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-real-home" 2>/dev/null)" || fail "spawn failed: $out"
+  printf '%s' "$out" | jq -e '.git == "gt" and .agent_started == true' >/dev/null || fail "spawn json: $out"
+  grep -qxF -- "--cwd $repo.feat track --parent master --no-interactive" "$log" \
+    || fail "a real stack still gets gt track on trunk; log=$(cat "$log")"
+  grep -c ' track ' "$log" | grep -x 1 >/dev/null || fail "one track call is enough: $(cat "$log")"
+  grep -q 'Use gt' "$BD_COMMENTS" || fail "a real Graphite repo keeps the gt intro: $(cat "$BD_COMMENTS")"`);
+});
+
+it("a real stack spawned with --base is tracked on that base, as before", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/sp-stack" bin="$BATS_TEST_TMPDIR/sp-stack-bin" log="$BATS_TEST_TMPDIR/sp-stack.log" out
+  git_init "$repo"
+  graphite_auto_init "$repo"
+  git -C "$repo" branch stack-one
+  git -C "$repo" update-ref refs/branch-metadata/stack-one HEAD
+  _fake_gt "$bin" "$log" "case \"\$args\" in *' parent --no-interactive '*) exit 1 ;; esac"
+  out="$(_spawn_branch sp-stack "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-stack-home" stack-one 2>/dev/null)" || fail "spawn failed: $out"
+  printf '%s' "$out" | jq -e '.git == "gt" and .agent_started == true and .base == "stack-one"' >/dev/null || fail "spawn json: $out"
+  [[ "$(grep ' track ' "$log")" == "--cwd $repo.feat track --parent stack-one --no-interactive" ]] \
+    || fail "a stack gets exactly one gt track, on its base; log=$(cat "$log")"
+  grep -q 'Use gt' "$BD_COMMENTS" || fail "a real Graphite repo keeps the gt intro: $(cat "$BD_COMMENTS")"`);
+});
