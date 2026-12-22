@@ -103,12 +103,11 @@ notify_restart_follower() {
 }
 
 # The path of bstack's lead.json, which supplies the shared extensions.
-# Only background workers need a desk model. All three require a readable guard.
 _shep_lead() {
   local lead="${BSTACK_PI_DIR:-${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi}/lead.json" guard
   pi_profile_ready "${lead%/*}" || return 1
-  guard="$(jq -er --arg role "${1:-}" 'select(type == "array" and .[0] == "pi" and
-      (index("--model") as $i | if $i == null then $role != "bg" else (.[$i + 1] | type == "string" and . != "") end))
+  guard="$(jq -er 'select(type == "array" and .[0] == "pi" and
+      (index("--model") as $i | $i == null or (.[$i + 1] | type == "string" and . != "")))
     | . as $a | first(range(1; length) | select($a[. - 1] == "-e" and ($a[.] | test("^/(.*/)?guard\\.ts$"))) | $a[.])' "$lead" 2>/dev/null)" \
     || { _shep_err "bstack's lead profile $lead is missing, or names no model or guard; run bercail update"; return 1; }
   [[ -f "$guard" && -r "$guard" ]] || { _shep_err "the guard $guard is missing; run bercail update"; return 1; }
@@ -465,14 +464,14 @@ shep_bg() {
     prompt="Your job is beads issue $issue: $title$stop Run \`bd show $issue\` (read its comments too) and do exactly what it describes, then stop."
   fi
   cmd+=("$agent" --prompt "$prompt")
-  lead="$(_shep_lead bg)" || return 1
+  lead="$(_shep_lead)" || return 1
   [[ -r "$brief" && -r "$(shep_share_dir)/pi/background.ts" ]] || { _shep_err "background profile is missing; run bercail update"; return 1; }
-  # Deploy's gpt line, else its fable line: waits and watches run on the ChatGPT plan,
-  # and leave the Claude plan's limit to the desks.
+  # A desk may leave the model to Pi, but a worker needs a known route.
   model="$(sed -n 's/^gpt=//p' "$(dirname "$lead")/models" 2>/dev/null || true)"
   [[ -n "$model" ]] || model="$(sed -n 's/^fable=//p' "$(dirname "$lead")/models" 2>/dev/null || true)"
   model="${model/\#/:}"
-  [[ -n "$model" ]] || model="$(jq -r 'index("--model") as $i | .[$i + 1]' "$lead")"
+  [[ -n "$model" ]] || model="$(jq -er 'index("--model") as $i | select($i != null) | .[$i + 1]' "$lead")" \
+    || { _shep_err "no GPT, Fable or lead model for background Shep; check bercail bstack status and run bercail reconfigure"; return 1; }
   cmd+=(pi --model "$model")
   while IFS= read -r ext; do
     [[ -n "$ext" ]] && cmd+=(-e "$ext")

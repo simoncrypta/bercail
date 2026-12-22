@@ -60,24 +60,6 @@ _bstack_gpt_pair() {
   done
 }
 
-# The judge is GPT, a second opinion from another provider; every other role is
-# Claude Opus.
-_bstack_role_default() {
-  case "$1" in
-    judge) printf 'gpt' ;;
-    *) printf 'claude' ;;
-  esac
-}
-
-# The families a role is picked from at start, in order: the judge takes Fable,
-# then Opus, when ChatGPT is not connected, and every other role takes only Claude.
-_bstack_role_order() {
-  case "$1" in
-    judge) printf '%s\n' gpt fable claude ;;
-    *) printf '%s\n' claude ;;
-  esac
-}
-
 # Keys and values from before v0.18, when Grok and a fallback list existed:
 # each one is ignored, and said so, rather than refused.
 bstack_warn_old_config() {
@@ -88,7 +70,7 @@ bstack_warn_old_config() {
     || warn '[bstack] fallback is ignored: a limited role now pauses until its limit resets; remove it from config.toml'
   for role in "${BSTACK_ROLES[@]}"; do
     [[ "$(toml_value "$BERCAIL_USER_CONFIG" bstack "$role")" != grok ]] \
-      || warn "[bstack] $role = \"grok\" is ignored: $role uses $(_bstack_role_default "$role"); set it to claude or gpt"
+      || warn "[bstack] $role = \"grok\" is ignored: $role uses gpt; set it to claude or gpt"
   done
 }
 
@@ -123,9 +105,8 @@ bstack_model_source() {
   fi
 }
 
-# A role that names a family whose plan is not connected takes the next family
-# in its order that has a model, so the judge runs on Claude until ChatGPT is
-# connected. A full model id is used as is; grok, from older configs, is not.
+# Only the judge tries other families. A lead or builder without a model
+# leaves the choice to Pi rather than switching to Claude.
 bstack_role_model() {
   local role="$1" spec family model
   if [[ ${BSTACK_GPT_ONLY:-0} == 1 ]]; then
@@ -133,12 +114,12 @@ bstack_role_model() {
     return 0
   fi
   spec="$(toml_value "$BERCAIL_USER_CONFIG" bstack "$role")"
-  [[ -n "$spec" && "$spec" != grok ]] || spec="$(_bstack_role_default "$role")"
-  case "$spec" in
-    claude|fable|gpt) ;;
-    *) printf '%s' "$spec"; return 0 ;;
-  esac
-  for family in "$spec" $(_bstack_role_order "$role"); do
+  [[ -n "$spec" && "$spec" != grok ]] || spec=gpt
+  if [[ "$role" != judge ]]; then
+    bstack_resolve_model "$spec"
+    return
+  fi
+  for family in "$spec" gpt fable claude; do
     model="$(bstack_resolve_model "$family")"
     if [[ -n "$model" ]]; then
       printf '%s' "$model"

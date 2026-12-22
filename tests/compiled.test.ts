@@ -544,7 +544,7 @@ describe("doctor", () => {
   const NO_GPT = "  --  bstack gpt: not logged in (/login openai (inside pi))";
   const NO_LOGIN = "  missing  bstack login: none of Claude Code, openai is ready in Pi";
   const routes = (lead: string) => `  ok  bstack (lead=${lead}, shep=claude-bridge/claude-opus-5-5:high)`;
-  const LEAD_OK = routes("synthetic/c");
+  const LEAD_OK = routes("synthetic/g");
   const verdicts = (ok = true) => [NO_CLAUDE, ...(ok ? [LEAD_OK] : [])];
   const led = (model: string) => [NO_CLAUDE, routes(model)];
   // After NO_CLAUDE when every jq -e fails: no login is ready.
@@ -2854,14 +2854,14 @@ esac
     ],
     [
       "reads a pin as $(...) does: its last line breaks dropped, inner ones and spaces kept, a number as written",
-      '[bstack]\nclaude = "a\\nb\\n\\n"\nfable = 5\ngpt = " synthetic "\n',
+      '[bstack]\nlead = "claude"\nclaude = "a\\nb\\n\\n"\nfable = 5\ngpt = " synthetic "\n',
       "claude=a\nb\nfable=5\ngpt= synthetic ",
       false,
       led("a\nb"),
     ],
     [
       "drops NUL in an array pin before jq would encode its elements, preserving literal escape text",
-      '[bstack]\nclaude = ["x\0y",\'\\u0000\']\nfable = "f"\ngpt = "g"\n',
+      '[bstack]\nlead = "claude"\nclaude = ["x\0y",\'\\u0000\']\nfable = "f"\ngpt = "g"\n',
       'claude=["xy","\\\\u0000"]\nfable=f\ngpt=g',
       false,
       led('["xy","\\\\u0000"]'),
@@ -2884,7 +2884,7 @@ esac
       '[bstack]\nclaude = "c"\nfable = "f"\ngpt = "g\ufffd"\n',
       "claude=c\nfable=f\ngpt=g\ufffd\n",
       false,
-      led("c"),
+      led("g\ufffd"),
     ],
     [
       "compares bytes, not their decoding",
@@ -3172,8 +3172,8 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     ],
   ];
   for (const [name, arrange, models] of autoCases) {
-    // These fixtures leave lead unset: the expected Claude line supplies its model.
-    const lead = models.split("\n", 1)[0]!.slice("claude=".length).replace("#", ":");
+    // These fixtures leave lead unset: the GPT pick supplies its model.
+    const lead = models.split("\ngpt=")[1]!.replace("#", ":");
     posixOnly(`bstack's automatic models ${name}`, () =>
       Effect.gen(function* () {
         const home = healthyHome();

@@ -100,11 +100,11 @@ it("detect_shell_name and shell_rc_for follow the SHELL variable", async () => {
   }
 });
 
-it("a new install writes [bstack] with the claude lead and no switch or agent command", async () => {
+it("a new install writes [bstack] with the gpt lead and no switch or agent command", async () => {
   const { direct, contains } = await fixture();
   async function checkLead(config: string) {
     expect(await contains(config, "[bstack]"), config).toBe(true);
-    expect(await contains(config, 'lead = "claude"'), config).toBe(true);
+    expect(await contains(config, 'lead = "gpt"'), config).toBe(true);
     expect(await contains(config, "enabled"), config).toBe(false);
   }
   const config = await direct('cfg="$(default_user_config)"\n_sc_out=$cfg');
@@ -117,7 +117,7 @@ it("prompt_user_config writes the default review and [bstack] with no switch", a
   const { direct, text, equal, predicate } = await fixture();
   await direct("YES=1\nprompt_user_config");
   await equal(await text("read_layout_review"), "tuicr");
-  expect(await predicate(`grep -q 'lead = "claude"' "$BERCAIL_USER_CONFIG"`)).toBe(true);
+  expect(await predicate(`grep -q 'lead = "gpt"' "$BERCAIL_USER_CONFIG"`)).toBe(true);
   expect(await predicate('grep -q enabled "$BERCAIL_USER_CONFIG"')).toBe(false);
 });
 

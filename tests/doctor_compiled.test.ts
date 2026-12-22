@@ -121,9 +121,7 @@ ${gptOut}
   symlinkSync(models, join(profile, "models"));
   const pinned = sameAsBash();
   expect(pinned.status).toBe(0);
-  expect(pinned.output).toContain(
-    "\n  ok  bstack (lead=claude-bridge/sample, shep=claude-bridge/claude-opus-5-5:high)\n",
-  );
+  expect(pinned.output).toContain("\n  ok  bstack (lead= synthetic/g, shep=claude-bridge/claude-opus-5-5:high)\n");
   writeFileSync(models, "claude=claude-bridge/sample\nfable=synthetic/f:high\ngpt= synthetic/g\r\n");
   const stale = sameAsBash();
   expect(stale.status).toBe(1);
@@ -136,7 +134,11 @@ ${gptOut}${noSetsid}`);
   // With no pins the same deployed pick goes stale when a login disappears.
   writeFileSync(models, "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\n");
   env.FAKE_OPENAI_STATUS = '{"status":"ready","token":"synthetic"}';
-  expect(sameAsBash().status).toBe(0);
+  const automatic = sameAsBash();
+  expect(automatic.status).toBe(0);
+  expect(automatic.output).toContain(
+    "ok  bstack (lead=openai/gpt-6.10-astra:high, shep=claude-bridge/claude-opus-5-5:high)",
+  );
   delete env.FAKE_OPENAI_STATUS;
   const lost = sameAsBash();
   expect(lost.status).toBe(1);

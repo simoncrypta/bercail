@@ -5,7 +5,7 @@
 // same terminal. restore types the resume line into each desk a reboot left
 // at a bare shell, or with --dry-run lists what it would do. model asks a live
 // Pi desk to switch model through the bercail-desk extension, a request file it
-// takes when idle or paused on quota, never a chat message. prompt and answer read
+// takes when idle, after tools or on a quota pause, never from chat. prompt and answer read
 // and answer the confirm a desk's guard waits on, through a file its guard
 // reads, never by typing into the desk.
 import { randomBytes } from "node:crypto";

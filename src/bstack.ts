@@ -2,6 +2,11 @@
 // Pi's offline catalog lists, each family's plain releases, and the variant
 // [bstack] effort asks for. sort -V orders the releases where the caller runs it.
 
+export const DEFAULT_SHEP_MODEL = "claude-bridge/claude-opus-5-5:high";
+
+export const modelId = (model: string) =>
+  model.split("#", 1)[0].replace(/:(?:off|minimal|low|medium|high|xhigh|max)$/, "");
+
 // _bstack_variant's levels, lowest first.
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
@@ -53,7 +58,7 @@ export const known = (rows: Catalog["rows"], model: string, lossy: boolean) => {
   if (rows.length === 0) {
     return true;
   }
-  const id = model.split("#", 1)[0].replace(/:(?:off|minimal|low|medium|high|xhigh|max)$/, "");
+  const id = modelId(model);
   if (lossy || id.startsWith("-")) {
     return undefined;
   }

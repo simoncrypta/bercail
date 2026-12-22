@@ -292,6 +292,10 @@ export async function switchModel(
   if (!want) return { status: "refused", from, reason: `not provider/model[:thinking]: ${String(request.model)}` };
   const model = ctx.modelRegistry.find(want.provider, want.id);
   if (!model) return { status: "refused", from, reason: `Pi has no model ${want.provider}/${want.id}` };
+  // Even an idle switch can finish after the judge has accepted its brief.
+  const pin = process.env.BERCAIL_ROLE === "judge" && process.env.BERCAIL_SOL_JUDGE;
+  if (pin && `${model.provider}/${model.id}` !== pin)
+    return { status: "refused", from, reason: `this review is pinned to ${pin}` };
   if (check) {
     const reason = await check(`${want.provider}/${want.id}`);
     if (reason) return { status: "refused", from, reason };
@@ -352,17 +356,18 @@ async function takeModelRequest(
   return result.status === "switched" ? result.model.replace(/:[^:]+$/, "") : undefined;
 }
 
-// Only between runs: a run in flight finishes on the model it started with.
-export function modelWatch(pi: ExtensionAPI, ctx: ExtensionContext): () => Promise<void> {
-  let busy = false;
-  return async () => {
-    if (busy || !ctx.isIdle()) return;
-    busy = true;
+// Poll only while idle. A tool boundary waits for any switch the poll started.
+export function modelWatch(pi: ExtensionAPI, ctx: ExtensionContext) {
+  let pending: ReturnType<typeof takeModelRequest> | undefined;
+  return async (afterTools = false) => {
+    if (!afterTools && (pending || !ctx.isIdle())) return;
+    if (pending) await pending;
     try {
-      await takeModelRequest(pi, ctx);
+      pending = takeModelRequest(pi, ctx);
+      await pending;
     } catch {
     } finally {
-      busy = false;
+      pending = undefined;
     }
   };
 }
@@ -476,8 +481,7 @@ function publishRuntime(ctx: ExtensionContext): void {
 // /new and /resume replace the runtime and fire session_start again. Shutdown
 // must not clear the session: a reboot still needs it.
 export default function (pi: ExtensionAPI) {
-  // Only fallback's quota wait can take a request inside a run. It awaits
-  // the switch itself, so the reset and a switch cannot both resume it.
+  // During a quota wait, fallback owns the switch so it cannot race the reset.
   let paused = false;
   pi.events.on("bercail:quota-pause", (data) => {
     const pause = data as QuotaPause | null;
@@ -485,6 +489,10 @@ export default function (pi: ExtensionAPI) {
     if (pause) pause.poll = () => takeModelRequest(pi, pause.ctx, pause);
   });
   let timer: ReturnType<typeof setInterval> | undefined;
+  let model: ReturnType<typeof modelWatch> | undefined;
+  pi.on("turn_end", async (event) => {
+    if (!paused && event.outcome === "completed" && event.toolResults.length) await model?.(true);
+  });
   pi.on("session_start", (_event, ctx) => {
     publish(ctx);
     const sibling = siblingRole();
@@ -492,10 +500,10 @@ export default function (pi: ExtensionAPI) {
     if (timer) clearInterval(timer);
     timer = undefined;
     if (!modelRequestPath(process.env)) return;
-    const model = modelWatch(pi, ctx);
+    model = modelWatch(pi, ctx);
     const followUp = sibling ? undefined : followUpWatch(pi, ctx);
     timer = setInterval(() => {
-      void model();
+      void model?.();
       if (!followUp) return;
       // Pi commits a non-triggering message at settlement even on abort.
       // A steer would either restart the run or be cleared by the TUI on Esc.
@@ -519,5 +527,6 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     clearInterval(timer);
     timer = undefined;
+    model = undefined;
   });
 }

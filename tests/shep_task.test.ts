@@ -1961,6 +1961,52 @@ it.effect("--dry-run refuses what a real run refuses, with the same words", () =
 
 const ASTRA = "openai/gpt-6.2-astra";
 
+it.effect("dispatch leaves an unpinned desk on its deployed lead and warns if it matches Shep", () =>
+  Effect.gen(function* () {
+    w.terminals.delete("t9");
+    w.handoffs();
+    w.spawn = w.spawnOk("t21", `${w.repo}.fresh`);
+    const config = join(w.home, ".config/bercail");
+    const profile = join(w.home, ".local/share/bercail/pi");
+    mkdirSync(config, { recursive: true });
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(join(config, "config.toml"), '[shep]\nmodel = "private/shepherd#high"\n');
+    const lead = (...args: string[]) => writeFileSync(join(profile, "lead.json"), JSON.stringify(["pi", ...args]));
+    lead("--model", ASTRA);
+    const dry = (fields: Json = {}) => w.dispatch(w.create("r1", "fresh", fields), { dryRun: true });
+    const normal = yield* dry();
+    expect(normal.spawn).not.toContain("--model");
+    expect(normal.warning).toBeUndefined();
+
+    lead("--model=private/shepherd:low");
+    expect((yield* dry()).warning).toContain("private/shepherd");
+    lead("-e", "guard.ts");
+    expect((yield* dry()).warning).toContain("Pi's default");
+    lead("--model", "private/shepherd:medium");
+    expect((yield* dry({ model: ASTRA })).warning).toBeUndefined();
+    w.memory = { free: 2 * 1024 ** 3, total: 16 * 1024 ** 3 };
+    const preview = yield* dry();
+    expect(preview.warning).toContain("Low memory:");
+    expect(preview.warning).toMatch(/private\/shepherd.*Shep/);
+    expect(yield* w.dispatch(w.create())).toMatchObject({ status: "started", warning: preview.warning });
+    expect(w.spawns[0]).not.toContain("--model");
+  }),
+);
+
+it.effect("an override matching Shep's default warns, but GPT-only shares Astra by design", () =>
+  Effect.gen(function* () {
+    w.terminals.delete("t9");
+    w.handoffs();
+    const dry = (model: string) => w.dispatch(w.create("r1", "fresh", { model }), { dryRun: true });
+    const opus = "claude-bridge/claude-opus-5-5";
+    expect((yield* dry(opus)).warning).toContain(opus);
+    const config = join(w.home, ".config/bercail");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "config.toml"), `[bstack]\ngpt_only = true\n[shep]\nmodel = "${ASTRA}"\n`);
+    expect((yield* dry(ASTRA)).warning).toBeUndefined();
+  }),
+);
+
 it.effect(
   "a first desk starts on the model dispatch names, the issue records it, and a retry of its UNKNOWN creation keeps it",
   () =>

@@ -224,7 +224,15 @@ it("a guarded lead without a model lets Shep use its own pin, but cannot supply 
   const { repo, lead, guard, launch, refused } = background(ctx);
   writeFileSync(lead, JSON.stringify(["pi", "-e", guard]));
   expect(launch("run").args).toContain(` --model claude-bridge/claude-opus-5-5:high -e ${guard} `);
-  expect(refused("--issue", "bc-1", "--cwd", repo)).toContain("names no model or guard");
+  expect(refused("--issue", "bc-1", "--cwd", repo)).toContain("no GPT, Fable or lead model");
+});
+
+it("background Shep can use Fable when the lead leaves its model to Pi", (ctx) => {
+  const { lead, guard, bg, calls } = background(ctx);
+  writeFileSync(lead, JSON.stringify(["pi", "-e", guard]));
+  writeFileSync(join(dirname(lead), "models"), "fable=claude-bridge/claude-fable-5-2#high\ngpt=\n");
+  bg();
+  expect(read(calls)).toContain("\npi\n--model\nclaude-bridge/claude-fable-5-2:high\n-e\n");
 });
 
 it("shep run, discuss and bg start no Pi without the lead's guard, and say to run bercail update", (ctx) => {

@@ -21,7 +21,7 @@ import {
   sourceTree,
 } from "../platform/posix/installSource.ts";
 import type { Catalog } from "../bstack.ts";
-import { catalog, known, releases, variant } from "../bstack.ts";
+import { catalog, DEFAULT_SHEP_MODEL, known, releases, variant } from "../bstack.ts";
 import { octal, secretProblem, secretRows } from "../deskSecret.ts";
 import { at } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
@@ -1009,18 +1009,17 @@ const sections = Effect.gen(function* () {
     if (!any) {
       yield* fail("  missing  bstack login: none of Claude Code, openai is ready in Pi");
     }
-    const shep = setting("shep", "model") || "claude-bridge/claude-opus-5-5:high";
+    const shep = setting("shep", "model") || DEFAULT_SHEP_MODEL;
     if (/-free([:#]|$)/i.test(shep)) {
       return yield* fail("  refused  [shep] model cannot be a -free model; choose a private model in config.toml");
     }
     if (failures > before || unsure) {
       return;
     }
-    // bstack_role_model lead: a family falls back to Claude's model, grok from
-    // older configs means the default, and anything else is a Pi model id.
+    // As in bstack_role_model, an old grok setting means the default.
     const configured = value("lead");
-    const spec = !configured || configured === "grok" ? "claude" : configured;
-    const lead = isFamily(spec) ? (yield* model(spec)) || (yield* model("claude")) : spec;
+    const spec = !configured || configured === "grok" ? "gpt" : configured;
+    const lead = isFamily(spec) ? yield* model(spec) : spec;
     yield* lossy(lead) || lossy(shep)
       ? log(`  unchecked  bstack ${lossy(lead) ? "lead" : "Shep"} model: config.toml's bytes are not UTF-8`)
       : log(`  ok  bstack (lead=${lead.replace("#", ":")}, shep=${shep.replace("#", ":")})`);

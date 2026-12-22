@@ -28,7 +28,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 agent (a desk's program, for the desk mod: bercail-desk-agent, else plain Pi) |
                 restart DESK (an idle desk's Pi again on its session, to load updated code;
                   waits up to 6s for another restart or restore to release the lock) |
-                model DESK PROVIDER/MODEL[:thinking] (switch at idle or resume a quota pause, including in GPT-only mode.
+                model DESK PROVIDER/MODEL[:thinking] (switch at idle, after tool calls or during a quota pause, including in GPT-only mode.
                   Builders and judges require native Pi on Linux. Bad model format: exit 2.
                   No matching reply: exit 1, unknown_outcome.
                   The switch can still happen. Check the bercail.model label with hc get DESK --json) |
@@ -59,7 +59,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                   --wait-ready: return once a new desk's Pi is up, with the message queued;
                   --dry-run: dispatch's checks, then would-start or would-queue, and nothing created or recorded;
                   a first dispatch (including --dry-run) warns of related answered questions and dropped beads jobs;
-                  "model":"PROVIDER/MODEL[:thinking]" starts a new desk on it; a live desk takes bercail desk model;
+                  "model":"PROVIDER/MODEL[:thinking]" overrides the deployed lead for a new desk; a live desk takes bercail desk model;
+                  outside GPT-only mode, dispatch warns if the desk would use Shep's model or leave the choice to Pi;
                   a follow-up needs "kind": rebase, ci, review, decision or scope, why it is sent) |
                 runtime (source/installed fingerprints and actual startup evidence; read-only) |
                 outcomes [--repo DIR] [--limit N] [--json] (per recently closed job: follow-ups by kind, land results,
@@ -297,12 +298,10 @@ macOS:
 bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   bercail bstack setup   install Pi and the Claude bridge (models are picked for you)
   bercail bstack status  what is logged in, each model (auto or pinned), each role
-  Mixed roles: lead (the bstack agent) and build (bstack-builder) on Claude Opus; judge
-  (bstack-judge) and review-pr's reviewer on GPT Astra, which review while the
-  lead decides; background Shep on GPT. Through 2027-01-08 the lead trial runs
-  some low-stakes desks' leads on GPT, and low-stakes jobs build on GPT
-  (bstack-builder-gpt). GPT leads require an independent OpenAI Sol judge at
-  all stakes. If Sol cannot run, review stops without a stand-in. In Pi: /validate,
+  Mixed defaults: lead, build, autopilot, review-pr and background Shep on GPT Astra.
+  Without a GPT pin or login, lead and build use Pi's default model.
+  GPT leads require an independent OpenAI Sol judge at all stakes.
+  If Sol cannot run, review stops without a stand-in. In Pi: /validate,
   /handoff, /bstack-setup, /how, /why, /unslop, /autopilot (a PR to green;
   pushes, never merges), /pr-review (manual prompt on the current model in
   mixed mode), /statechart. For a Sol pass in GPT-only mode, use review-pr <url>.
@@ -311,7 +310,7 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   lead and Shep. [bstack] gpt_only = true overrides all pins and roles, including Shep:
   GPT-6.3 Astra works, GPT-6.2 Sol reviews. Both required, no Claude fallback.
   This governs new dispatches, not manual switches or saved session models.
-  A model switch cannot substitute for an independent Sol review.
+  A pinned Sol judge refuses a different model even when idle.
   Run bercail reconfigure. Set gpt_only = false and reconfigure for mixed defaults.
   After upgrading, quit an idle Shep still reporting 'GPT-only requires' and choose Start Shep.
   In an old review desk, let the turn finish, /quit Pi and reopen the stack.

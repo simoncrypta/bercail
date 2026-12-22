@@ -52,12 +52,10 @@ Every role but the lead is an `hc` sibling agent the lead starts with
 | judge, on Sol | `bstack-judge-sol` | the independent judge for GPT leads |
 | autopilot | `bstack-autopilot` | an open PR to get green |
 
-By default the lead, the builder and autopilot run on Claude Opus, and the judge
-on GPT. The judge reviews from another provider; the lead, on Opus, makes the
-call. A role names a plan (`claude`, `gpt`), `fable`, or a full Pi model id.
-The judge runs on Fable, then Opus, until you sign in to ChatGPT; every other
-role takes only Claude. A pinned model is used whether or not you are signed in to its plan.
-With no sign-in at all, agents use Pi's default model.
+The lead, builder and autopilot default to GPT. A role names a plan (`claude`,
+`gpt`), `fable`, or a full Pi model id. A pin applies even without a sign-in.
+Without a GPT pin or login, the default lead and builder use Pi's default model.
+The ordinary judge tries GPT, then Fable, then Opus. GPT leads require Sol.
 
 A rate limit pauses a role until it resets, then the role goes on. Two move to
 Claude Fable instead: the judge while GPT is limited, and a role on Opus while a

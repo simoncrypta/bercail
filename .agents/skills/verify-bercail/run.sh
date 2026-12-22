@@ -67,7 +67,8 @@ chmod +x "$box/bin/hc"
 
 cat >"$XDG_CONFIG_HOME/bercail/config.toml" <<'TOML'
 [bstack]
-lead = "openai/gpt-6.3-astra:high"
+gpt = "openai/gpt-6.3-astra:high"
+build = "claude"
 claude = "claude-bridge/claude-opus-5-5:high"
 TOML
 

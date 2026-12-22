@@ -56,10 +56,10 @@ gpt = ""
 # Reasoning effort of auto models: low, medium, high, xhigh, max, or none (the
 # provider's default). A model without that level gets the next one down.
 effort = "high"
-# Which provider each role uses: claude, gpt, or a full model id. The judge on
-# gpt takes claude until ChatGPT is connected.
-lead = "claude"
-build = "claude"
+# Which model each role uses: claude, fable, gpt, or a full model id.
+# Without a GPT model, lead and build use Pi's default; judge tries Fable then Opus.
+lead = "gpt"
+build = "gpt"
 judge = "gpt"
 # true: the statechart skill, with the tla-ts (npm) and Lean 4 (mise, about 3 GB) it
 # needs, installed on the next bercail reconfigure or update. It checks TLA+ models

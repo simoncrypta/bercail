@@ -183,7 +183,7 @@ posixOnly("a switch that raced Esc reports the model change and the stopped run"
   }),
 );
 
-posixOnly("a busy desk keeps the request for its next idle moment, and nothing is typed into it", () =>
+posixOnly("a busy desk keeps the unconfirmed request, and nothing is typed into it", () =>
   Effect.gen(function* () {
     terminal("my-desk", "t9", "agent");
     const result = yield* model("my-desk", "fake/fable");

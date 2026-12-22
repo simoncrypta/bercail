@@ -2,10 +2,12 @@
 // ended without one left behind.
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
+import { DEFAULT_SHEP_MODEL, modelId } from "../bstack.ts";
 import { errorText } from "../exec.ts";
-import { exists, realPath } from "../files.ts";
+import { exists, readJson, realPath } from "../files.ts";
 import { decodeFields, loose, parseJson } from "../json.ts";
 import { Host, Paths } from "../platform/capabilities.ts";
+import { UserConfig } from "../platform/config.ts";
 import { variable } from "../platform/env.ts";
 import { closed, idle, partial, terminal } from "./history.ts";
 import type { Handoff } from "./history.ts";
@@ -138,6 +140,42 @@ const lowMemory = (memory: { readonly free: number; readonly total: number }) =>
     ? undefined
     : `Low memory: ${gib(memory.free)} free of ${gib(memory.total)}, under ${gib(LOW_MEMORY)}. Before another desk, dry-run a new desk and look for this warning again, and tell the person.`;
 
+// Without an override the desk runs the deployed argv, not a fresh pick from config.toml.
+const deployedLead = Effect.gen(function* () {
+  const argv = yield* readJson(join((yield* Paths).data, "pi/lead.json")).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.String))),
+    Effect.orElseSucceed(() => undefined),
+  );
+  if (!argv) {
+    return undefined;
+  }
+  for (const [index, arg] of argv.entries()) {
+    if (arg === "--model") {
+      return argv[index + 1];
+    }
+    if (arg.startsWith("--model=")) {
+      return arg.slice("--model=".length);
+    }
+  }
+  return "";
+});
+
+const modelWarning = (override?: string) =>
+  Effect.gen(function* () {
+    const { config } = yield* UserConfig;
+    if (config.bstack?.gpt_only) {
+      return undefined;
+    }
+    const lead = override ?? (yield* deployedLead);
+    if (lead === "") {
+      return "The desk uses Pi's default. Dispatch cannot check it against Shep's model. Check [bstack] lead and your GPT login.";
+    }
+    const shep = modelId(config.shep?.model || DEFAULT_SHEP_MODEL);
+    return lead && modelId(lead) === shep
+      ? `Desk model ${shep} is also Shep's model. Check the dispatch override or [bstack] lead. Run bercail reconfigure after changing the lead.`
+      : undefined;
+  });
+
 export interface Spawn {
   readonly existing: boolean;
   readonly reuse: boolean;
@@ -202,13 +240,14 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
       ...[...opts.released].flatMap((id) => ["--released", id]),
     ];
     const low = lowMemory(yield* (yield* Host).memory);
+    const warnings = [low, yield* modelWarning(creation.model)].filter(Boolean).join(" ");
     if (yield* DryRun) {
       const answer: Answer = {
         status: "would-start",
         branch: task.branch,
         spawn: args,
         authority: false,
-        ...(low ? { warning: low } : undefined),
+        ...(warnings ? { warning: warnings } : undefined),
         ...(task.stack && !opts.adoption ? { stacked: task.stack } : undefined),
       };
       return answer;
@@ -251,7 +290,7 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
       task.branch = result.branch ?? "";
       const lost = !opts.adoption || opts.settles ? yield* unstack(task, path, desk) : undefined;
       yield* save(repo, value, task);
-      const warning = [lost?.warning, low].filter(Boolean).join(" ");
+      const warning = [lost?.warning, warnings].filter(Boolean).join(" ");
       const answer: Answer = {
         status: creation.status,
         creation: raw,

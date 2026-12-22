@@ -31,6 +31,7 @@ import { taskCommand } from "../src/dispatch/ready.ts";
 import { job, list, showText } from "../src/jobs/show.ts";
 import { Env, Host as Machine, Proc, Processes } from "../src/platform/capabilities.ts";
 import type { ProcResult } from "../src/platform/capabilities.ts";
+import { UserConfigLive } from "../src/platform/config.ts";
 import { PathsPosix } from "../src/platform/posix/paths.ts";
 import { ProcLive } from "../src/platform/proc.ts";
 
@@ -336,7 +337,7 @@ const host = () => {
     processes,
     machine,
     Layer.succeed(Env, Env.of({ vars: Effect.sync(env), namesIntact: Effect.succeed(true) })),
-    PathsPosix,
+    UserConfigLive.pipe(Layer.provideMerge(PathsPosix)),
   ).pipe(
     Layer.provideMerge(NodeServices.layer),
     Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnv({ env: env() }))),

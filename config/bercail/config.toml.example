@@ -24,8 +24,8 @@ gpt = ""
 effort = "high"
 # Which provider each role uses: claude, gpt, fable, or a full model id. The
 # judge on gpt takes fable, then claude, until ChatGPT is connected.
-lead = "claude"
-build = "claude"
+# lead = "gpt"
+# build = "gpt"
 judge = "gpt"
 
 # [git]

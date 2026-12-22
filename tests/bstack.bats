@@ -195,18 +195,25 @@ EOF
 [layout]
 review = "my-review"
 
+[shep]
+model = "claude-bridge/claude-opus-5-5:high"
+
 [bstack]
 enabled = false
-lead = "gpt"
 EOF
+  mkdir -p "$(PI_DIR)"
+  printf '%s\n' '["pi","--model","claude-bridge/claude-opus-5-5:high"]' >"$(PI_DIR)/lead.json"
   export FAKE_PI_READY="claude-bridge openai"
   printf '#!/bin/sh\necho 99.0.0\n' >"$FAKE_BIN/tuicr"
   chmod +x "$FAKE_BIN/tuicr"
   local out
   out="$("$ROOT/bin/bercail" reconfigure 2>&1)" || fail "reconfigure: $out"
   [[ "$out" == *"the desk runs bstack's Pi lead  review=my-review"* ]] || fail "reconfigure: $out"
+  export FAKE_PI_LAUNCH_LOG="$HOME/launched"
+  "$ROOT/bin/bercail-desk-agent"
+  assert_eq "openai/gpt-6.3-astra:high" "$(awk '$0 == "--model" { getline; print }' "$FAKE_PI_LAUNCH_LOG")" "desk without --model"
   jq -e 'index(["--model", "openai/gpt-6.3-astra:high"]) != null and any(.[]; contains("extensions/guard.ts"))' \
-    "$(PI_DIR)/lead.json" >/dev/null || fail "the configured lead with the guard was not deployed"
+    "$(PI_DIR)/lead.json" >/dev/null || fail "the default lead with the guard did not replace the old Claude command"
   [[ -f "$HOME/.agents/skills/bstack/SKILL.md" && -L "$HOME/.pi/agent/skills/bstack" ]] || fail "reconfigure did not refresh the skills"
   grep -qx 'diff_watch_interval_ms = 1000' "$XDG_CONFIG_HOME/tuicr/config.toml" || fail "reconfigure did not prepare tuicr"
 }
@@ -249,7 +256,8 @@ EOF
 @test "a new install's config names the roles and has no switch, desk command, or harness" {
   reset_home
   default_user_config >"$BATS_TEST_TMPDIR/new.toml"
-  assert_eq "claude" "$(toml_value "$BATS_TEST_TMPDIR/new.toml" bstack build)" "build role default"
+  assert_eq "gpt" "$(toml_value "$BATS_TEST_TMPDIR/new.toml" bstack lead)" "lead role default"
+  assert_eq "gpt" "$(toml_value "$BATS_TEST_TMPDIR/new.toml" bstack build)" "build role default"
   assert_eq "gpt" "$(toml_value "$BATS_TEST_TMPDIR/new.toml" bstack judge)" "judge role default"
   if grep -q -e '^grok' -e '^fallback' "$BATS_TEST_TMPDIR/new.toml"; then fail "no xAI and no fallback list"; fi
   if grep -q -e '^\[agent\]' -e '^harness' -e '^enabled' "$BATS_TEST_TMPDIR/new.toml"; then
@@ -257,7 +265,7 @@ EOF
   fi
 }
 
-@test "roles resolve through families or full ids: build on Claude, the judge on GPT then Fable then Claude" {
+@test "roles resolve through families or full ids: only the judge falls back from GPT to Fable then Claude" {
   reset_home
   write_config <<'EOF'
 [bstack]
@@ -265,10 +273,13 @@ claude = "claude-bridge/claude-opus-5-5#high"
 gpt = "openai/gpt-6.1-sol"
 lead = "openai/gpt-6.2-astra#fast"
 EOF
-  assert_eq "claude-bridge/claude-opus-5-5#high" "$(bstack_role_model build)" "build defaults to claude"
+  assert_eq "openai/gpt-6.1-sol" "$(bstack_role_model build)" "build takes the gpt pin"
   assert_eq "openai/gpt-6.1-sol" "$(bstack_role_model judge)" "judge defaults to gpt"
   assert_eq "openai/gpt-6.2-astra#fast" "$(bstack_role_model lead)" "a full id is used as is"
   set_bstack gpt '""'
+  set_bstack lead '"gpt"'
+  assert_eq "" "$(bstack_role_model lead)" "lead does not fall back to the Claude pin"
+  assert_eq "" "$(bstack_role_model build)" "build does not fall back to the Claude pin"
   assert_eq "claude-bridge/claude-opus-5-5#high" "$(bstack_role_model judge)" "no gpt or fable model: the judge takes claude"
   set_bstack fable '"claude-bridge/claude-fable-5-2#high"'
   assert_eq "claude-bridge/claude-fable-5-2#high" "$(bstack_role_model judge)" "no gpt model: the judge takes fable before claude"
@@ -291,9 +302,9 @@ EOF
   FAKE_PI_READY="claude-bridge openai xai" deploy_bstack >/dev/null 2>"$err" || fail "deploy refused an old config: $(cat "$err")"
   grep -q 'grok is ignored: bstack no longer uses xAI' "$err" || fail "grok warning: $(cat "$err")"
   grep -q 'fallback is ignored: a limited role now pauses' "$err" || fail "fallback warning: $(cat "$err")"
-  grep -q 'build = "grok" is ignored: build uses claude' "$err" || fail "build warning: $(cat "$err")"
+  grep -q 'build = "grok" is ignored: build uses gpt' "$err" || fail "build warning: $(cat "$err")"
   grep -q 'judge = "grok" is ignored: judge uses gpt' "$err" || fail "judge warning: $(cat "$err")"
-  assert_eq "claude-bridge/claude-opus-5-5#high" "$(FAKE_PI_READY="claude-bridge openai xai" bstack_role_model build)" "build = grok takes build's default"
+  assert_eq "openai/gpt-6.3-astra#high" "$(FAKE_PI_READY="claude-bridge openai xai" bstack_role_model build)" "build = grok takes build's default"
   assert_eq "openai/gpt-6.3-astra#high" "$(FAKE_PI_READY="claude-bridge openai xai" bstack_role_model judge)" "judge = grok takes judge's default"
   [[ ! -e "$(PI_DIR)/fallback" ]] || fail "no fallback list is deployed"
   local out
@@ -372,8 +383,8 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   assert_eq "claude-bridge/claude-opus-5-5#high" "$(bstack_resolve_model claude)" "newest plain opus"
   assert_eq "openai/gpt-6.1-astra#high" "$(bstack_resolve_model gpt)" "newest astra, before sol"
   assert_eq "claude-bridge/claude-fable-5-2#high" "$(bstack_resolve_model fable)" "newest fable"
-  assert_eq "claude-bridge/claude-opus-5-5:high" "$(_bstack_pi_model_id "$(bstack_role_model lead)")" "#high maps to :high"
-  assert_eq "claude-bridge/claude-opus-5-5#high" "$(bstack_role_model build)" "build defaults to claude"
+  assert_eq "openai/gpt-6.1-astra:high" "$(_bstack_pi_model_id "$(bstack_role_model lead)")" "lead defaults to gpt and #high maps to :high"
+  assert_eq "openai/gpt-6.1-astra#high" "$(bstack_role_model build)" "build defaults to gpt"
   assert_eq "openai/gpt-6.1-astra#high" "$(bstack_role_model judge)" "judge defaults to gpt"
 
   FAKE_PI_READY="claude-bridge openai-codex" bstack_load_state reload
@@ -381,7 +392,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   FAKE_PI_READY="claude-bridge" bstack_load_state reload
   assert_eq "claude-bridge/claude-fable-5-2#high" "$(FAKE_PI_READY="claude-bridge" bstack_role_model judge)" "no ChatGPT login: the judge resolves to Fable"
   FAKE_PI_READY="openai" bstack_load_state reload
-  assert_eq "" "$(FAKE_PI_READY="openai" bstack_role_model build)" "no Claude login: build takes no other family"
+  assert_eq "openai/gpt-6.1-astra#high" "$(FAKE_PI_READY="openai" bstack_role_model build)" "build needs no Claude login"
   assert_eq "" "$(FAKE_PI_READY="openai" bstack_resolve_model fable)" "no Claude login: no Fable"
 
   FAKE_PI_READY="" bstack_load_state reload
@@ -471,7 +482,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
     and (index("--no-approve") != null)' "$p/review.json" >/dev/null \
     || fail "review-pr's reviewer: $(cat "$p/review.json")"
   [[ -f "$p/agents/bstack-headless.md" ]] || fail "headless lead brief"
-  jq -e --arg p "$p" '.[0:3] == ["pi", "--model", "claude-bridge/claude-opus-5-5:high"]
+  jq -e --arg p "$p" '.[0:3] == ["pi", "--model", "openai/gpt-6.3-astra:high"]
     and (index(["-e", "npm:pi-claude-bridge@0.13.3"]) != null)
     and (index(["-e", "\($p)/extensions/fallback.ts", "-e", "\($p)/extensions/web-search.ts", "-e", "\($p)/extensions/guard.ts"]) != null)
     and (index(["-e", "\($p)/extensions/pi-emphasis/index.ts"]) != null)
@@ -481,9 +492,9 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
     || fail "the desk's lead: $(cat "$p/lead.json")"
   [[ ! -e "$p/fallback" ]] || fail "no runtime fallback list"
 
-  role_is bstack-builder builder claude-bridge/claude-opus-5-5:high bstack-builder
+  role_is bstack-builder builder openai/gpt-6.3-astra:high bstack-builder
   role_is bstack-judge judge openai/gpt-6.3-astra:high bstack-judge
-  role_is bstack-autopilot autopilot claude-bridge/claude-opus-5-5:high bstack-autopilot
+  role_is bstack-autopilot autopilot openai/gpt-6.3-astra:high bstack-autopilot
   # The trials' builders and judge, on their own models with the role's brief.
   role_is bstack-builder-fable builder claude-bridge/claude-fable-5-2:high bstack-builder
   role_is bstack-builder-gpt builder openai/gpt-6.3-astra:high bstack-builder
@@ -503,6 +514,8 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   printf 'old guard\n' >"$p/extensions/bercail-guard/index.ts"
   FAKE_PI_READY="claude-bridge" deploy_bstack >/dev/null 2>&1
   [[ ! -d "$p/extensions/bercail-guard" ]] || fail "update removes the old managed guard"
+  jq -es '[.[0], .[1]["bstack-builder"]] | all(index("--model") == null)' "$p/lead.json" "$p/roles.json" >/dev/null \
+    || fail "without GPT, lead and build leave the model to Pi"
   role_is bstack-judge judge claude-bridge/claude-fable-5-2:high bstack-judge
   jq -e '.[0:3] == ["pi", "--model", "claude-bridge/claude-fable-5-2:high"]' "$p/review.json" >/dev/null \
     || fail "review-pr's reviewer follows the judge: $(cat "$p/review.json")"
@@ -585,19 +598,20 @@ ASTRA_6_3() { jq -c '.providers.openai.models[] | select(.id == "gpt-6.3-astra")
   role_is bstack-judge judge openai/gpt-6.3-astra:high bstack-judge
   jq -e '.[0:3] == ["pi", "--model", "openai/gpt-6.3-astra:high"]' "$(PI_DIR)/review.json" >/dev/null \
     || fail "review-pr: $(cat "$(PI_DIR)/review.json")"
-  grep -q 'build=claude-bridge/claude-opus-5-5#high' "$BATS_TEST_TMPDIR/pi.log" || fail "build stays on Opus: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  grep -q 'build=openai/gpt-6.3-astra#high' "$BATS_TEST_TMPDIR/pi.log" || fail "build takes Astra: $(cat "$BATS_TEST_TMPDIR/pi.log")"
 }
 
 @test "the lead trial's low-stakes builder runs on gpt-6.3-astra and its judge on Fable; high-stakes roles stay" {
   reset_home
   write_pi_config
+  set_bstack build '"claude"'
   local p
   p="$(PI_DIR)"
   FAKE_PI_READY="claude-bridge openai" deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
   role_is bstack-builder-gpt builder openai/gpt-6.3-astra:high bstack-builder
   # Its judge, another family.
   role_is bstack-judge-fable judge claude-bridge/claude-fable-5-2:high bstack-judge
-  # High-stakes builds stay on Opus, and the judge on GPT.
+  # High-stakes builds keep the explicit Opus choice, and the judge stays on GPT.
   role_is bstack-builder builder claude-bridge/claude-opus-5-5:high bstack-builder
   role_is bstack-judge judge openai/gpt-6.3-astra:high bstack-judge
 
@@ -839,7 +853,7 @@ gpt_only = true'
   write_config <<<'[bstack]
 gpt_only = false'
   deploy_bstack
-  role_is bstack-builder builder claude-bridge/claude-opus-5-5:high bstack-builder
+  role_is bstack-builder builder openai/gpt-6.3-astra:high bstack-builder
   role_is bstack-judge judge openai/gpt-6.3-astra:high bstack-judge
   grep -q '^fable=claude-bridge/' "$(PI_DIR)/models"
 }
@@ -940,8 +954,8 @@ gpt_only = true'
   deploy_bstack >/dev/null 2>&1
   local out
   out="$(bstack_status)"
-  grep -q 'lead = claude-bridge/claude-opus-5-5:high' <<<"$out" || fail "lead: $out"
-  grep -q 'build = claude-bridge/claude-opus-5-5:high' <<<"$out" || fail "build: $out"
+  grep -q 'lead = (the default model in Pi)' <<<"$out" || fail "lead: $out"
+  grep -q 'build = (the default model in Pi)' <<<"$out" || fail "build: $out"
   grep -q 'judge = claude-bridge/claude-fable-5-2:high' <<<"$out" || fail "judge on Fable until ChatGPT is connected: $out"
   grep -q 'fable  claude-bridge/claude-fable-5-2:high (auto)' <<<"$out" || fail "status names the Fable model: $out"
   grep -q 'gpt.*/login openai' <<<"$out" || fail "missing login hint: $out"
@@ -957,7 +971,7 @@ gpt_only = true'
     "$now" >"$XDG_STATE_HOME/bercail/fallback-dead.jsonl"
   printf '{"at":"%s","kind":"refusal","reasons":["test reason"]}\n' "$now" >"$log"
   out="$(doctor_bstack)" || fail "doctor ok: $out"
-  grep -q 'ok  bstack (lead=claude-bridge/claude-opus-5-5:high, shep=claude-bridge/claude-opus-5-5:high)' <<<"$out" || fail "doctor: $out"
+  grep -q 'ok  bstack (lead=, shep=claude-bridge/claude-opus-5-5:high)' <<<"$out" || fail "doctor: $out"
   grep -q 'dead  bstack openai (openai/gpt-6.1-sol) at .*: 402 out of credits (add credits or a subscription)' <<<"$out" \
     || fail "doctor names the dead provider: $out"
   grep -qF '  guard  0 warning(s) and 1 refusal(s)' <<<"$out" || fail "doctor names the guard refusal: $out"
@@ -977,6 +991,7 @@ gpt_only = true'
   if out="$(doctor_bstack)"; then fail "doctor: a missing file"; fi
   grep -q 'missing  bstack .*instructions.md' <<<"$out" || fail "doctor missing: $out"
   deploy_bstack >/dev/null 2>&1
+  set_bstack lead '"claude"'
   set_bstack claude '"anthropic/claude-opus-9#high"'
   if out="$(doctor_bstack)"; then fail "doctor: a pin Pi cannot run"; fi
   grep -q 'anthropic/claude-opus-9#high is not in pi --list-models' <<<"$out" || fail "doctor pin: $out"

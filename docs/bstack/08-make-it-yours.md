@@ -48,8 +48,8 @@ gpt = "openai/gpt-6.3-astra"
 # Reasoning effort of auto models: low, medium, high (default), xhigh, max, none.
 effort = "xhigh"
 # A plan (claude, gpt), fable, or a full model id.
-lead = "claude"
-build = "claude"
+lead = "gpt"
+build = "gpt"
 judge = "gpt"
 ```
 
@@ -58,9 +58,10 @@ each model as `auto` or `pinned`. A pin stays until you clear it, is used even
 when you are not signed in to its plan, and skips every new release;
 auto picks again on every update.
 
-The judge on `gpt` runs on Fable, then Opus, until you sign in to ChatGPT, so you can set
-it once and sign in later ([the roles](./02-the-bstack-agent.md#the-roles)).
-Every other role takes only Claude. Higher
+Older configs may set `lead` or `build` to `claude` explicitly. To use the
+new defaults, remove those lines and run `bercail reconfigure`. Without a GPT
+pin or login, the default lead and builder leave the choice to Pi. A GPT lead
+requires a Sol judge ([the roles](./02-the-bstack-agent.md#the-roles)). Higher
 effort reasons longer and spends more of each plan; a model without the level
 you ask for gets the next one down.
 

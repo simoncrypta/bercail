@@ -223,7 +223,25 @@ describe("a model request file", () => {
     expect(args()[1]).toBe("fake/opus:high");
   });
 
-  test("a run in flight finishes on its model; the switch waits for idle", async () => {
+  test("a busy desk switches after the tool batch, before the next inference", async () => {
+    const s = session({ idle: false });
+    desk(s.pi);
+    await s.handlers.session_start!({}, s.ctx);
+    try {
+      const id = ask("fake/fable:low");
+      await s.handlers.turn_end?.({ outcome: "completed", toolResults: [] }, s.ctx);
+      expect(existsSync(request), "a turn without tools leaves the request alone").toBe(true);
+      const toolResults = [{ toolCallId: "a" }, { toolCallId: "b" }];
+      await s.handlers.turn_end?.({ outcome: "completed", toolResults }, s.ctx);
+      expect(s.model.id).toBe("fable");
+      expect(s.thinking).toBe("low");
+      expect(answer()).toMatchObject({ id, status: "switched", model: "fake/fable:low" });
+    } finally {
+      await s.handlers.session_shutdown!({}, s.ctx);
+    }
+  });
+
+  test("polling alone waits for the desk to become idle", async () => {
     const s = session({ idle: false });
     ask("fake/fable:high");
     const tick = modelWatch(s.pi, s.ctx);
@@ -268,6 +286,37 @@ describe("a model request file", () => {
         await tick();
         expect(answer()).toMatchObject({ id: "right", status: "switched" });
         expect(existsSync(record)).toBe(false);
+      } finally {
+        await s.handlers.session_shutdown!({}, s.ctx);
+      }
+    },
+  );
+
+  test.skipIf(process.platform !== "linux")(
+    "a Sol judge refuses off-pin switches before and during review",
+    async () => {
+      vi.stubEnv("BERCAIL_SIBLING", "1");
+      vi.stubEnv("BERCAIL_ROLE", "judge");
+      vi.stubEnv("BERCAIL_SOL_JUDGE", "openai/gpt-6.2-sol");
+      const s = session();
+      s.model = { provider: "openai", id: "gpt-6.2-sol" };
+      desk(s.pi);
+      await s.handlers.session_start!({}, s.ctx);
+      try {
+        const owner = JSON.parse(readFileSync(join(dir, "state/bercail/desk-siblings/t9.json"), "utf8"));
+        writeFileSync(request, JSON.stringify({ ...owner, id: "idle", model: "fake/fable" }));
+        const poll = modelWatch(s.pi, s.ctx)();
+        s.idle = false; // A brief can arrive while Pi awaits the new model's login.
+        await poll;
+        expect(answer()).toMatchObject({ id: "idle", status: "refused" });
+        writeFileSync(request, JSON.stringify({ ...owner, id: "review", model: "fake/fable:low" }));
+        await s.handlers.turn_end!({ outcome: "completed", toolResults: [{ toolCallId: "a" }] }, s.ctx);
+        expect(answer()).toMatchObject({
+          id: "review",
+          status: "refused",
+          reason: expect.stringContaining("openai/gpt-6.2-sol"),
+        });
+        expect(s.calls).toEqual([]);
       } finally {
         await s.handlers.session_shutdown!({}, s.ctx);
       }

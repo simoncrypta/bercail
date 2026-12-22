@@ -78,7 +78,9 @@ is UNKNOWN or over budget; never hold accepted work for it.
    Follow `next`: after a timeout retry the same id and payload once Pi is up;
    if binding was refused, inspect the original desk rather than relaunching.
    For a new job, run the same request with `--dry-run` first. It starts and
-   records nothing. Read any `Decided before:` references (`bercail shep
+   records nothing. If dispatch warns that the desk would use Shep's model,
+   check the choice against the person's routing rules before starting it.
+   Read any `Decided before:` references (`bercail shep
    question get TOKEN` or `bd show ID`), including reversals, and cite relevant
    decisions in the job. Resolve any conflict before `--wait-ready`. Past
    answers are context, not authority. Never probe with a placeholder message.
@@ -747,8 +749,9 @@ and `--issue` when there is one, and say so in one line with its link:
   <provider/model[:thinking]>`, when the person asks or a rule allows; never
   `hc send` a `/model`. Target each builder or judge by its own terminal
   (native Pi on Linux only). Never use the model that did the work to judge it.
-  A switch during a quota pause continues the same request. Other busy runs
-  wait for idle. Report switched, refused or unconfirmed. If it says
+  A switch during a quota pause continues the same request. Otherwise the desk
+  switches after the current batch of tools or when idle. Report switched,
+  refused or unconfirmed. If it says
   `run stopped`, report the stop too.
   Never interrupt, resend the job, answer a guard prompt or switch past a
   safety stop to get it moving.

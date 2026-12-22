@@ -26,6 +26,7 @@ import { taskCommand } from "../src/dispatch/ready.ts";
 import { Env, Host, Proc, Processes } from "../src/platform/capabilities.ts";
 import type { ProcResult } from "../src/platform/capabilities.ts";
 import { Platform } from "../src/platform/Platform.ts";
+import { UserConfigLive } from "../src/platform/config.ts";
 import { PathsPosix } from "../src/platform/posix/paths.ts";
 import { ProcLive } from "../src/platform/proc.ts";
 
@@ -621,7 +622,7 @@ export class World {
     return Layer.mergeAll(
       this.proc,
       this.kernel,
-      PathsPosix,
+      UserConfigLive.pipe(Layer.provideMerge(PathsPosix)),
       Layer.succeed(
         Host,
         Host.of({
