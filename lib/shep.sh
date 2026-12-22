@@ -465,38 +465,6 @@ shep_question() {
     BERCAIL_SHEP_DECISION_TIMEOUT="$(toml_value "$BERCAIL_USER_CONFIG" shep decision_timeout)" node "$script" "$@"
 }
 
-# Prints Mermaid source (FILE or stdin) without its click and link statements,
-# which Pi turns into live links. It errs toward dropping, because Pi's renderer
-# deletes controls and splits on Unicode spaces first (docs/shep.md#diagrams-in-chat).
-shep_diagram() {
-  local src="${1:--}"
-  [[ $# -le 1 ]] || usage "bercail shep: usage: bercail shep diagram [FILE] (stdin without one)"
-  [[ "$src" == - || -r "$src" ]] || { _shep_err "cannot read $src; pass a Mermaid file, or the diagram on stdin"; return 1; }
-  cat -- "$src" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' | LC_ALL=C awk '
-    function add(st,   w) {
-      w = st; sub(/^([ \t\r\v\f]|[\200-\377])+/, "", w)
-      if (tolower(w) ~ /^(click|link)[^a-z0-9_]/) { n++; cut = 1; return }
-      gsub(/^[ \t]+|[ \t]+$/, "", st)
-      if (st != "") out = out (out == "" ? "" : "; ") st
-    }
-    {
-      gsub(/\302[\200-\237]/, "")
-      match($0, /^[ \t]*/); ind = substr($0, 1, RLENGTH)
-      cur = ""; tail = ""; out = ""; q = 0; cut = 0
-      for (i = 1; i <= length($0); i++) {
-        c = substr($0, i, 1)
-        if (c == "\"") q = !q
-        if (!q && c == "%" && substr($0, i + 1, 1) == "%") { tail = substr($0, i); break }
-        if (!q && c == ";") { add(cur); cur = ""; continue }
-        cur = cur c
-      }
-      add(cur)
-      if (!cut) print
-      else if (out tail != "") print ind out (out != "" && tail != "" ? " " : "") tail
-    }
-    END { if (n) printf "bercail shep: dropped %d click/link statement(s)\n", n > "/dev/stderr" }'
-}
-
 cmd_shep() {
   case "${1:-status}" in
     run) shep_run ;;
@@ -520,7 +488,17 @@ cmd_shep() {
       # shellcheck source=lib/routine.sh
       source "$(dirname "${BASH_SOURCE[0]}")/routine.sh"
       routine_board_line ;;
-    diagram) shift; shep_diagram "$@" ;;
+    diagram)
+      # Open the file here: Node replaces non-UTF-8 bytes in argv and can read a different file.
+      local src="${2:--}"
+      [[ $# -le 2 ]] || usage "bercail shep: usage: bercail shep diagram [FILE] (stdin without one)"
+      [[ "$src" == - || -r "$src" ]] || { _shep_err "cannot read $src; pass a Mermaid file, or the diagram on stdin"; return 1; }
+      cat -- "$src" | (
+        # Node reopens closed descriptors on writable /dev/null. Keep writes failing instead.
+        { : 3>&1; } 2>/dev/null || exec 1</dev/null
+        : 3>&2 || exec 2</dev/null
+        exec_compiled shep diagram
+      ) ;;
     # The person's terminal picker for the Decisions cards; the guard refuses it to agents.
     pick) shift; shep_question pick "$@" ;;
     # --json is what waits on the person; --json --all the whole ledger.

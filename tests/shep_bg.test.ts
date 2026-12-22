@@ -264,12 +264,13 @@ it("shep run, discuss and bg start no Pi without the lead's guard, and say to ru
   denied();
 });
 
-for (const args of [["shep"], ["shep", "status"]]) {
-  it(`${args.join(" ")} in a source-only install gives release instructions instead of a partial report`, (ctx) => {
+for (const args of [["shep"], ["shep", "status"], ["shep", "diagram"]]) {
+  it(`${args.join(" ")} in a source-only install gives release instructions and no stdout`, (ctx) => {
     const { dir, env, log } = isolateCli(ctx);
     env.BERCAIL_LIB = join(dir, "lib");
     cpSync(join(ROOT, "lib"), env.BERCAIL_LIB, { recursive: true, filter: (path) => !path.endsWith("/libexec") });
-    const result = spawnSync(join(ROOT, "bin/bercail"), args, { cwd: dir, env, encoding: "utf8" });
+    const input = args[1] === "diagram" ? 'flowchart TD\nclick A "url"\n' : "";
+    const result = spawnSync(join(ROOT, "bin/bercail"), args, { cwd: dir, env, encoding: "utf8", input });
     expect(result.status, result.stderr).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("bercail shep needs the compiled bercail");

@@ -167,6 +167,8 @@ Pi draws a `mermaid` block as box art (`markdown.mermaid`, on by default). Shep 
 
 Pi turns `click` and `link` targets into live links, `javascript:` included, so a diagram Shep did not write goes through `bercail shep diagram` first. It drops those statements, erring toward dropping, and says on stderr how many. The renderer deletes control characters and splits words on Unicode spaces, so `cl\x01ick` or a no-break space before `click` still links; the helper deletes the same characters, splits statements on `;` outside quotes, and skips leading spaces and non-ASCII bytes, so those are caught. A state named `link` goes too.
 
+Pass a file or pipe the diagram to `bercail shep diagram`. A [source archive](install.md) without the compiled program exits 1 with release instructions and no diagram. If the filter fails, describe the transitions in text instead.
+
 A desk's statechart is the [statechart skill](bstack.md#statecharts)'s `chart.pi.md`, 20 states or fewer with its rule-breaking states in words, since Pi draws no colours. Over 20 states, Shep gives the bug's path from `report.md` as numbered text. The Shep inbox chart is 78 columns wide; in a narrower pane Pi shows its source.
 
 ## What Shep knows
