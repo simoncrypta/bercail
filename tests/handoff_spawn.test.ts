@@ -806,3 +806,139 @@ it("a real stack spawned with --base is tracked on that base, as before", async 
     || fail "a stack gets exactly one gt track, on its base; log=$(cat "$log")"
   grep -q 'Use gt' "$BD_COMMENTS" || fail "a real Graphite repo keeps the gt intro: $(cat "$BD_COMMENTS")"`);
 });
+
+it("gh --base inits a stack, and a middle parent is not attached", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/gh-init" bin="$BATS_TEST_TMPDIR/gh-init-bin" log="$BATS_TEST_TMPDIR/gh-init.log" trunk
+  git_init "$repo"
+  trunk="$(git -C "$repo" branch --show-current)"
+  git -C "$repo" branch parent-branch
+  git -C "$repo" worktree add -q -b feat "$repo.feat" parent-branch
+  _fake_logger "$bin" gh "$log"
+  _fake_logger "$bin" gt "$BATS_TEST_TMPDIR/gh-init-gt.log"
+  PATH="$bin:$PATH" handoff_track_gh "$repo.feat" feat parent-branch
+  grep -q "stack init --base $trunk parent-branch feat" "$log" \
+    || fail "a new dependent is gh stack init; log=$(cat "$log")"
+  cwd="$repo.feat" awk 'NR == 1 { ok = index($0, ENVIRON["cwd"] " ") == 1; next } NF { ok = 0 } END { exit !ok }' "$log" \
+    || fail "init runs in the child worktree: $(cat "$log")"
+  [[ ! -s "$BATS_TEST_TMPDIR/gh-init-gt.log" ]] || fail "gt must not run for gh: $(cat "$BATS_TEST_TMPDIR/gh-init-gt.log")"
+  local catalog
+  catalog="$(git_dir "$repo")/gh-stack"
+  jq -n --arg p parent-branch '{stacks:[{trunk:{branch:"main"},branches:[{branch:"bottom"},{branch:$p},{branch:"tip"}]}]}' >"$catalog"
+  : >"$log"
+  local err
+  err="$(PATH="$bin:$PATH" handoff_track_gh "$repo.feat" feat parent-branch 2>&1)" || fail "a middle parent must not fail the spawn: $err"
+  [[ ! -s "$log" ]] || fail "a middle parent must not call gh stack: $(cat "$log")"
+  grep -q 'not the top' <<<"$err" || fail "say why it was not attached: $err"`);
+});
+
+it("gh stack add uses the parent worktree and does not switch main", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/gh-add" bin="$BATS_TEST_TMPDIR/gh-add-bin" log="$BATS_TEST_TMPDIR/gh-add.log"
+  git_init "$repo"
+  git -C "$repo" branch parent-branch
+  git -C "$repo" worktree add -q "$repo.parent" parent-branch
+  git -C "$repo" worktree add -q -b feat "$repo.feat" parent-branch
+  jq -n '{stacks:[{trunk:{branch:"main"},branches:[{branch:"parent-branch"}]}]}' >"$(git_dir "$repo")/gh-stack"
+  _fake_logger "$bin" gh "$log"
+  PATH="$bin:$PATH" handoff_track_gh "$repo.feat" feat parent-branch
+  [[ "$(cat "$log")" == "$repo.parent stack add feat" ]] \
+    || fail "add runs in the worktree that has the top checked out; log=$(cat "$log")"`);
+});
+
+it("origin --base is origin stack track, local, not gt", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/ori-track" bin="$BATS_TEST_TMPDIR/ori-track-bin" log="$BATS_TEST_TMPDIR/ori-track.log"
+  git_init "$repo"
+  git -C "$repo" branch parent-branch
+  git -C "$repo" worktree add -q -b feat "$repo.feat" parent-branch
+  _fake_logger "$bin" origin "$log"
+  _fake_logger "$bin" gt "$BATS_TEST_TMPDIR/ori-track-gt.log"
+  PATH="$bin:$PATH" handoff_track_origin "$repo.feat" feat parent-branch
+  [[ "$(cat "$log")" == "$repo.feat stack track feat --onto parent-branch --json" ]] \
+    || fail "origin stack track --onto; log=$(cat "$log")"
+  [[ ! -s "$BATS_TEST_TMPDIR/ori-track-gt.log" ]] || fail "gt must not run for origin"`);
+});
+
+it("a gh --base spawn uses gh stack, not gt", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/sp-gh" bin="$BATS_TEST_TMPDIR/sp-gh-bin" log="$BATS_TEST_TMPDIR/sp-gh.log" gtlog="$BATS_TEST_TMPDIR/sp-gh-gt.log" out
+  git_init "$repo"
+  git -C "$repo" branch parent-branch
+  _fake_logger "$bin" gh "$log"
+  _fake_logger "$bin" gt "$gtlog"
+  out="$(_spawn_branch sp-gh "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-gh-home" parent-branch 2>"$BATS_TEST_TMPDIR/sp-gh.err")" \
+    || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/sp-gh.err")"
+  printf '%s' "$out" | jq -e --arg cut "$(git -C "$repo" rev-parse parent-branch)" '.git == "gh" and .agent_started == true
+    and .base == "parent-branch" and .parent == "parent-branch" and .cut == $cut' >/dev/null \
+    || fail "spawn json: $out"
+  grep -q 'stack init' "$log" || fail "spawn --base on gh records a stack; log=$(cat "$log")"
+  [[ ! -s "$gtlog" ]] || fail "gt must not run: $(cat "$gtlog")"
+  grep -q 'Use gt' "$BD_COMMENTS" && fail "no gt intro on gh: $(cat "$BD_COMMENTS")"
+  grep -q 'gh stack' "$BD_COMMENTS" || fail "the desk is told to use gh stack: $(cat "$BD_COMMENTS")"`);
+});
+
+it("a gh --base that is a commit, a remote branch or a tag is a plain base, not a stack parent", async () => {
+  await handoff(String.raw`
+  local bin="$BATS_TEST_TMPDIR/sp-ghsha-bin" log="$BATS_TEST_TMPDIR/sp-ghsha.log" repo base start out i=0
+  _fake_logger "$bin" gh "$log"
+  for base in sha origin/master feat; do
+    i=$((i + 1))
+    repo="$BATS_TEST_TMPDIR/sp-ghsha$i"
+    git_init "$repo"
+    start="$(git -C "$repo" rev-parse HEAD)"
+    git -C "$repo" update-ref refs/remotes/origin/master "$start"
+    git -C "$repo" tag feat "$start"
+    git -C "$repo" commit -q --allow-empty -m later
+    [[ "$base" != sha ]] || base="$start"
+    out="$(_spawn_branch "sp-ghsha$i" "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-ghsha$i-home" "$base" 2>"$BATS_TEST_TMPDIR/sp-ghsha.err")" \
+      || fail "spawn --base $base failed: $out $(cat "$BATS_TEST_TMPDIR/sp-ghsha.err")"
+    printf '%s' "$out" | jq -e --arg b "$base" --arg cut "$start" '.git == "gh" and .agent_started == true and .base == $b
+      and .cut == $cut and (has("parent") | not)' >/dev/null \
+      || fail "spawn json: $out"
+    [[ "$(git -C "$repo.feat" rev-parse HEAD)" == "$start" ]] || fail "--base $base is where feat starts"
+    ! grep -q ' stack ' "$log" || fail "--base $base must not call gh stack: $(cat "$log")"
+    ! grep -q 'gh stack' "$BD_COMMENTS" || fail "--base $base tells the desk to stack: $(cat "$BD_COMMENTS")"
+  done`);
+});
+
+it("a gh --base given as refs/heads/x stacks on x", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/sp-ghref" bin="$BATS_TEST_TMPDIR/sp-ghref-bin" log="$BATS_TEST_TMPDIR/sp-ghref.log" out
+  git_init "$repo"
+  git -C "$repo" branch layer
+  _fake_logger "$bin" gh "$log"
+  out="$(_spawn_branch sp-ghref "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-ghref-home" refs/heads/layer 2>/dev/null)" || fail "spawn failed: $out"
+  grep -q 'stack init --base master layer feat$' "$log" || fail "the parent is the short name; log=$(cat "$log")"
+  grep -q 'Stack feat on layer ' "$BD_COMMENTS" || fail "the desk hears the short name: $(cat "$BD_COMMENTS")"`);
+});
+
+it("a gt --base that is a commit tracks the branch on trunk, as with no --base", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/sp-gtsha" bin="$BATS_TEST_TMPDIR/sp-gtsha-bin" log="$BATS_TEST_TMPDIR/sp-gtsha.log" sha out
+  git_init "$repo"
+  graphite_auto_init "$repo"
+  git -C "$repo" update-ref refs/branch-metadata/other HEAD
+  sha="$(git -C "$repo" rev-parse HEAD)"
+  _fake_gt "$bin" "$log" "case \"\$args\" in *' parent --no-interactive '*) exit 1 ;; esac"
+  out="$(_spawn_branch sp-gtsha "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-gtsha-home" "$sha" 2>/dev/null)" || fail "spawn failed: $out"
+  [[ "$(grep ' track ' "$log")" == "--cwd $repo.feat track --parent master --no-interactive" ]] \
+    || fail "a commit base is tracked on trunk, never as a parent; log=$(cat "$log")"`);
+});
+
+it("an entire --base spawn tracks no stack and tells the desk to name the base on the trail", async () => {
+  await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/sp-et" bin="$BATS_TEST_TMPDIR/sp-et-bin" log="$BATS_TEST_TMPDIR/sp-et.log" out
+  git_init "$repo"
+  git -C "$repo" branch parent-branch
+  git -C "$repo" remote add origin entire://aws-us-east-2.entire.io/et/acme/widgets
+  _fake_logger "$bin" gh "$log"
+  _fake_logger "$bin" gt "$log"
+  _fake_logger "$bin" entire "$log"
+  out="$(_spawn_branch sp-et "$repo" "$bin" "$BATS_TEST_TMPDIR/sp-et-home" parent-branch 2>"$BATS_TEST_TMPDIR/sp-et.err")" \
+    || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/sp-et.err")"
+  printf '%s' "$out" | jq -e '.git == "entire" and .agent_started == true' >/dev/null || fail "spawn json: $out"
+  [[ ! -s "$log" ]] || fail "no gh, gt or entire call at spawn: $(cat "$log")"
+  grep -q 'Git backend is entire' "$BD_COMMENTS" || fail "the desk hears its backend: $(cat "$BD_COMMENTS")"
+  grep -q 'entire trail create --no-auto-merge --base parent-branch' "$BD_COMMENTS" || fail "the desk names the base: $(cat "$BD_COMMENTS")"`);
+});

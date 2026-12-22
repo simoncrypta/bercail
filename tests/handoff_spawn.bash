@@ -220,6 +220,18 @@ graphite_auto_init() {
   printf '{"trunk":"master","trunks":[{"name":"master"}]}\n' >"$(git_dir "$1")/.graphite_repo_config"
 }
 
+_fake_logger() {
+  local bin="$1" name="$2" log="$3"
+  mkdir -p "$bin"
+  : >"$log"
+  cat >"$bin/$name" <<EOF
+#!/bin/sh
+printf '%s\n' "\$(pwd) \$*" >>"$log"
+exit 0
+EOF
+  chmod +x "$bin/$name"
+}
+
 _fake_gt() {
   local bin="$1" log="$2" body="$3"
   mkdir -p "$bin"
