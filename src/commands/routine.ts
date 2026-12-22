@@ -9,7 +9,7 @@ import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineRun } from "../routineRun.ts";
-import { routineBoard, routineList } from "../routineList.ts";
+import { out, routineBoard, routineList, routineLoopStatus } from "../routineList.ts";
 import { routineSchedule } from "../routineSchedule.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
@@ -126,6 +126,17 @@ const list = Command.make("list", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("Each routine's schedule, next due, last run and pause: [--json]"));
 
+// Bash doctor uses the exit status to label the line.
+const loopStatus = Command.make("loop-status", {}, () =>
+  Effect.gen(function* () {
+    const { line, running } = yield* routineLoopStatus("bash");
+    yield* out(`${line}\n`);
+    if (!running) {
+      return yield* new Failed();
+    }
+  }),
+);
+
 // show NAME [--run ID]: its last runs, or what one run found.
 const show = Command.make("show", { words }, ({ words }) =>
   Effect.gen(function* () {
@@ -204,6 +215,7 @@ export const routineCommand = Command.make("routine", {}, () => usage).pipe(
   Command.withSubcommands([
     list,
     Command.make("board", {}, () => routineBoard),
+    loopStatus,
     show,
     pausing("pause"),
     pausing("resume"),

@@ -294,6 +294,64 @@ it("shep status lists live background Sheps", (ctx) => {
   expect(checked("status")).toMatch(/background Sheps:\n- shep-bg-bc-1 \(t20\) working: bc-1 Wait for CI$/);
 });
 
+it("shep status includes a tick that arrived while hc listed the workers", (ctx) => {
+  const { home, stub, checked } = shep(ctx);
+  mkdirSync(join(home, ".local/state/bercail/routines"), { recursive: true });
+  stub(
+    "hc",
+    `echo '{"at":1765000000}' >"$XDG_STATE_HOME/bercail/routines/tick.json"
+     echo '{"terminals":[]}'`,
+  );
+  expect(checked("status")).toMatch(
+    /routine loop: not running \(last tick 2025-12-06 05:46\); .*\nbackground Sheps: none$/,
+  );
+});
+
+it("shep status counts notices after hc and reads the heartbeat after the notice scan", (ctx) => {
+  const { home, stub, checked } = shep(ctx);
+  mkdirSync(join(home, ".local/state/bercail/routines"), { recursive: true });
+  stub("hc", `mkdir -p "$XDG_STATE_HOME/bercail/shep/inbox"; echo '{"terminals":[]}'`);
+  stub(
+    "find",
+    `case "$1" in */shep/inbox)
+       echo '{"at":1765000000}' >"$XDG_STATE_HOME/bercail/routines/tick.json"
+       echo notice.json ;;
+     esac`,
+  );
+  const report = checked("status");
+  expect(report).toContain("desk notices: 1 queued");
+  expect(report).toContain("routine loop: not running (last tick 2025-12-06 05:46)");
+});
+
+it("Shep and Bash doctor report a lock probe that cannot launch on stderr", (ctx) => {
+  const { dir, env, home, config } = shep(ctx);
+  const state = join(home, ".local/state/bercail/routines");
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, ".loop.lock"), "");
+  writeFileSync(config, '[routine.deps]\nrun = "deps"\nevery = "2h"\n');
+  writeFileSync(join(dir, "bin/flock"), `#!${dir}/absent-interpreter\n`, { mode: 0o755 });
+  for (const [cmd, ...args] of [
+    [join(ROOT, "bin/bercail"), "shep", "status"],
+    ["bash", "-c", 'source "$ROOT/lib/common.sh"; source "$ROOT/lib/routine.sh"; doctor_routines'],
+  ]) {
+    const result = spawnSync(cmd, args, { cwd: dir, env, encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("routine loop: running, never ticked");
+    expect(result.stderr).toContain(join(dir, "bin/flock"));
+  }
+});
+
+it("shep status keeps the lock probe's diagnostic when flock cannot open the file", (ctx) => {
+  const { home, stub, command } = shep(ctx);
+  const dir = join(home, ".local/state/bercail/routines");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, ".loop.lock"), "");
+  stub("flock", 'echo "flock: cannot open $2" >&2; exit 66');
+  const result = command("status");
+  expect(result.status, result.output).toBe(0);
+  expect(result.output).toContain(`flock: cannot open ${dir}/.loop.lock\n`);
+});
+
 it("shep status lists only live workers in hc order after the routine loop, without jq", (ctx) => {
   const { dir, env, stub, log, command } = shep(ctx);
   env.HC_BIN = join(dir, "bin/my-hc");

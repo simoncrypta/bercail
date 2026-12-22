@@ -12,7 +12,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
   install       Full install from the release mise or packslip unpacked;
                 --client MACHINE installs only the Herdr app half, for bercail on MACHINE
   doctor        Check dependencies, integration, the shell's first pi, the optional [bstack] exa_key_ref, leftover scratch,
-                /tmp use, test slots and routines; in a repo, also check Entire and the Beads Dolt server when configured;
+                /tmp use, test slots and routines (checking the loop needs the compiled bercail, even on macOS);
+                in a repo, also check Entire and the Beads Dolt server when configured;
                 on a client, the Herdr app half and that the backend runs this version
   bstack        bercail's Pi setup: status | setup
   scratch       Each agent's TMPDIR (/var/tmp/bercail-<uid>/<pid>, leased by .<pid>): sweep [--dry-run] [--days N]

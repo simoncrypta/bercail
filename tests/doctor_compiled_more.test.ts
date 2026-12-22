@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, wr
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi, type TestContext } from "vite-plus/test";
 import { doctorHost } from "./doctor_compiled.ts";
-import { ROOT } from "./shell.ts";
+import { isolateCli, ROOT } from "./shell.ts";
 
 const read = (path: string) => readFileSync(path, "utf8");
 
@@ -738,6 +738,25 @@ it("test slots print as bash prints them: no folder, an invalid count, no flock,
   const { output } = sameAsBash();
   chmodSync(waiter, 0o644);
   expect(output + "\n").toContain("\n  ok  all free\n");
+});
+
+it("Bash doctor without the compiled loop reader gives the release fix and still checks the routines", (ctx) => {
+  const { run } = isolateCli(ctx);
+  const result = run([
+    "bash",
+    "-ec",
+    `mkdir -p lib "$HOME/.config/bercail"
+     cp "$ROOT/lib/common.sh" lib/
+     source lib/common.sh
+     source "$ROOT/lib/routine.sh"
+     printf '%s\\n' '[routine.deps]' 'run = "deps"' 'every = "2h"' >"$BERCAIL_USER_CONFIG"
+     doctor_routines`,
+  ]);
+  expect(result.status).toBe(1);
+  expect(result.output).toContain("needs the compiled bercail");
+  expect(result.output).toContain("mise use -g packslip:github.com/simoncrypta/bercail");
+  expect(result.output).not.toMatch(/^  missing\s*$/m);
+  expect(result.output).toContain("  ok  routine deps: every 2h\n");
 });
 
 it("routines print as bash prints them: none, valid and invalid ones, every built-in, no flock, the loop running or not and its last tick in the local zone, what a dispatch left out, with bash's status", async (ctx) => {

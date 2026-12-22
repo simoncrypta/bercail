@@ -138,8 +138,6 @@ _routine_schedule() {
   jq -r 'if .at then "at \(.at)" else "every \(.every)" end' <<<"$1"
 }
 
-_routine_local() { printf '%(%Y-%m-%d %H:%M)T' "$1"; }
-
 # state.json, with what a routine that never ran has. One that cannot be read
 # is an error: writing over it would lose what was sent and the events waiting.
 # outputs lists the emitted runs whose findings are kept, oldest first. A
@@ -176,23 +174,6 @@ routine_run() {
   local arg="${3:-}"
   [[ "${2:-0}" != 1 ]] || arg=--dry-run
   _compiled "${4:-}" routine run -- "${BASH_SOURCE[0]%/*}/routine" "$1" ${arg:+"$arg"}
-}
-
-_routine_unheld() { [[ ! -e "$1" ]] || flock -n "$1" true; }
-
-# The loop in one line: running or not, and when it last ticked. Status 1
-# when it is not running.
-routine_loop_status() {
-  local dir at last
-  dir="$(routine_dir)"
-  at="$(jq -r '.at // empty' "$dir/tick.json" 2>/dev/null || true)"
-  [[ -n "$at" ]] && last="last tick $(_routine_local "$at")" || last="never ticked"
-  if command -v flock >/dev/null 2>&1 && ! _routine_unheld "$dir/.loop.lock"; then
-    log "routine loop: running, $last"
-    return 0
-  fi
-  log "routine loop: not running ($last); the desk mod starts it while Herdr is open, or run bercail routine start"
-  return 1
 }
 
 # For Shep's board: one line when a routine failed or is paused, else nothing.
@@ -291,10 +272,10 @@ doctor_routines() {
     log "  missing  flock: no routine runs without it; install it (util-linux on Linux, brew install flock on macOS)"
     failures=1
   fi
-  if line="$(routine_loop_status)"; then
+  if line="$(run_compiled routine loop-status)"; then
     log "  ok  $line"
   else
-    log "  missing  $line"
+    [[ -z "$line" ]] || log "  missing  $line"
     failures=1
   fi
   while IFS= read -r entry; do

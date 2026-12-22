@@ -4,7 +4,7 @@
 // same as data with what its last emitted run found and whether the loop runs.
 // List, the scheduler and the runner all use nextDue.
 import { Buffer } from "node:buffer";
-import { Clock, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
+import { Clock, Console, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import { compact, isJsonObject, literalAt, pretty, savedJson } from "./json.ts";
 import { Paths, Proc, Which } from "./platform/capabilities.ts";
 import { UserConfig } from "./platform/config.ts";
@@ -172,14 +172,19 @@ export const routineFiles = () =>
         ),
         Effect.mapError(() => failed(`cannot read ${file}`)),
       );
-    // _routine_unheld's opposite: a run, or the loop, holds LOCK.
-    const held = (lock: string) =>
+    // A failed probe counts as held. Bash's status callers also show flock's diagnostic.
+    const held = (lock: string, reportErrors = false) =>
       Effect.gen(function* () {
         if (flock === undefined || !(yield* fs.exists(lock).pipe(Effect.orElseSucceed(() => false)))) {
           return false;
         }
-        return yield* proc.run(flock, ["-n", lock, "true"]).pipe(
+        return yield* proc.run(flock, ["-n", lock, "true"], { stderrFd: reportErrors ? 2 : undefined }).pipe(
           Effect.map((ran) => ran.exitCode !== 0),
+          Effect.tapError(() =>
+            reportErrors
+              ? Console.error(`cannot run ${flock} to check ${lock}; check the flock installation`)
+              : Effect.void,
+          ),
           Effect.orElseSucceed(() => true),
         );
       });
@@ -245,6 +250,54 @@ export const routineFiles = () =>
       `cannot read ${dir}/${name}/state.json; fix it, or move it aside to start the routine over`;
     return { dir, now, flock, text, held, state, shownNext, lastRun, unreadable };
   });
+
+// Bash printf '%(%Y-%m-%d %H:%M)T' on what jq printed for tick.json's at.
+// A leading quote is the next character's code, else it is strtoimax's number,
+// base 0; -1 and -2 are now. None where printf fails, on no number or one past
+// 64 bits. A time Date cannot hold prints the Unix epoch, as Bash does where
+// localtime fails; Bash goes further, to year 2^31.
+const tickStamp = (at: string, now: number) => {
+  const number = /^[ \t\n\v\f\r]*([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)$/.exec(at);
+  if (number === null && !/^['"]/.test(at)) {
+    return undefined;
+  }
+  const [, sign = "", digits = ""] = number ?? [];
+  const size = number === null ? BigInt(at.codePointAt(1) ?? 0) : BigInt(digits.replace(/^0(?=[0-7])/, "0o"));
+  const secs = sign === "-" ? -size : size;
+  if (BigInt.asIntN(64, secs) !== secs) {
+    return undefined;
+  }
+  const time = secs === -1n || secs === -2n ? now : Number(secs);
+  return localStamp(Number.isNaN(new Date(time * 1000).getTime()) ? 0 : time);
+};
+
+// Doctor and Shep share Bash's loop line. Without jq there is no last tick.
+export const routineLoopStatus = Effect.fn(function* (caller: "bash" | "doctor") {
+  const { dir, flock, held, now } = yield* routineFiles();
+  const jq = yield* (yield* Which).find("jq");
+  let last = "never ticked";
+  if (Option.isSome(jq)) {
+    const at = yield* (yield* Proc)
+      .run(jq.value, ["-r", ".at // empty", `${dir}/tick.json`], {
+        stdoutEncoding: "latin1",
+        keepOutputOnSignal: true,
+        killGroup: true,
+      })
+      .pipe(
+        Effect.map(({ stdout }) => bare(Buffer.from(stdout, "latin1").toString().replaceAll("\0", ""))),
+        Effect.orElseSucceed(() => ""),
+      );
+    const ticked = tickStamp(at, now);
+    if (ticked !== undefined) {
+      last = `last tick ${ticked}`;
+    }
+  }
+  const running = yield* held(`${dir}/.loop.lock`, caller === "bash");
+  const line = running
+    ? `routine loop: running, ${last}`
+    : `routine loop: not running (${last}); the desk mod starts it while Herdr is open, or run bercail routine start`;
+  return { dir, flock, running, line };
+});
 
 export const routineList = (json: boolean) =>
   Effect.gen(function* () {

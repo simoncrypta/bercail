@@ -2,7 +2,7 @@
 // Ported whole on Linux and macOS, a client install too, and through
 // config.toml on Windows. bin/bercail runs it on Linux, and Bash's on macOS.
 import { isUtf8 } from "node:buffer";
-import { Cause, Clock, Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
+import { Cause, Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
@@ -25,6 +25,7 @@ import { catalog, DEFAULT_SHEP_MODEL, known, releases, variant } from "../bstack
 import { octal, secretProblem, secretRows } from "../deskSecret.ts";
 import { at } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
+import { routineLoopStatus } from "../routineList.ts";
 import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
 import { skillIds, skillLink } from "../skills.ts";
@@ -208,28 +209,6 @@ const TODO_FIZZY_ERROR = '[.error.message? // .error?, .hint?] | map(strings | s
 const TODO_BOARD = String.raw`.data | "ok\tlogged in; board \"\(.name // $b)\""`;
 // Seconds doctor_todo gives one target's check, all its calls together.
 const TODO_WAIT = 15;
-
-// _routine_local: printf '%(%Y-%m-%d %H:%M)T' on what jq printed for tick.json's
-// at, in the local zone. A leading quote is the next character's code, else it
-// is strtoimax's number, base 0; -1 and -2 are now. None where printf fails,
-// on no number or one past 64 bits. A time Date cannot hold prints the Unix
-// epoch, as Bash does where localtime fails; Bash goes further, to year 2^31.
-const two = (n: number) => String(n).padStart(2, "0");
-const localTime = (at: string, now: number) => {
-  const number = /^[ \t\n\v\f\r]*([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)$/.exec(at);
-  if (number === null && !/^['"]/.test(at)) {
-    return undefined;
-  }
-  const [, sign = "", digits = ""] = number ?? [];
-  const size = number === null ? BigInt(at.codePointAt(1) ?? 0) : BigInt(digits.replace(/^0(?=[0-7])/, "0o"));
-  const secs = sign === "-" ? -size : size;
-  if (BigInt.asIntN(64, secs) !== secs) {
-    return undefined;
-  }
-  const time = new Date(secs === -1n || secs === -2n ? now : Number(secs) * 1000);
-  const local = Number.isNaN(time.getTime()) ? new Date(0) : time;
-  return `${local.getFullYear()}-${two(local.getMonth() + 1)}-${two(local.getDate())} ${two(local.getHours())}:${two(local.getMinutes())}`;
-};
 
 // The git hooks `entire configure` writes, in doctor_entire's order.
 const ENTIRE_HOOKS = ["prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite", "pre-push"];
@@ -1872,8 +1851,7 @@ const sections = Effect.gen(function* () {
 
   // doctor_routines: each [routine.<name>] of config.toml, and what is wrong
   // with a bad one. No flock, or the loop not running, fails; a bad entry is
-  // named, not a failure. The loop is running when flock -n cannot take its
-  // lock, asked in Bash's own words.
+  // named, not a failure.
   const routines = Effect.gen(function* () {
     const entries = routineEntries(Option.getOrElse(user.records, () => []));
     if (entries.length === 0) {
@@ -1881,31 +1859,13 @@ const sections = Effect.gen(function* () {
     }
     yield* log("");
     yield* log(`Routines ([routine.<name>] in ${user.file}):`);
-    const flock = yield* found("flock");
+    const { dir, flock, running, line } = yield* routineLoopStatus("doctor");
     if (flock === undefined) {
       yield* fail(
         "  missing  flock: no routine runs without it; install it (util-linux on Linux, brew install flock on macOS)",
       );
     }
-    // routine_loop_status: with no jq to read tick.json, no tick, as in Bash.
-    const dir = `${yield* stateHome}/bercail/routines`;
-    const jq = yield* found("jq");
-    const tick = jq === undefined ? "" : (yield* jqOn(jq, ["-r", ".at // empty", `${dir}/tick.json`])).out;
-    const ticked = tick === "" ? undefined : localTime(tick, yield* Clock.currentTimeMillis);
-    const last = ticked === undefined ? "never ticked" : `last tick ${ticked}`;
-    const lock = `${dir}/.loop.lock`;
-    const running =
-      flock !== undefined &&
-      (yield* fs.exists(lock).pipe(Effect.orElseSucceed(() => false))) &&
-      (yield* proc.run(flock, ["-n", lock, "true"]).pipe(
-        Effect.map((ran) => ran.exitCode !== 0),
-        Effect.orElseSucceed(() => true),
-      ));
-    yield* running
-      ? log(`  ok  routine loop: running, ${last}`)
-      : fail(
-          `  missing  routine loop: not running (${last}); the desk mod starts it while Herdr is open, or run bercail routine start`,
-        );
+    yield* running ? log(`  ok  ${line}`) : fail(`  missing  ${line}`);
     for (const entry of entries) {
       // $(jq -r .name) on its entry, and _routine_label: the name as config.toml writes it.
       const bare = captured(entry.name);
