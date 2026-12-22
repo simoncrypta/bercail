@@ -55,6 +55,256 @@ it("fast-forwards to the last fetched trunk, leaving only the desk's patch stage
   expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse origin/main"));
 });
 
+function reusedDesk(ctx: TestContext) {
+  const fixture = desk(ctx, "echo 'weight 1.1' >trunk/value; git -C trunk add value; git -C trunk commit -qm initial");
+  fixture.sh(`echo landed >>desk/mine
+    printf 'first\\nmiddle\\n' >desk/file
+    echo 'weight 2.2' >desk/value
+    git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  return fixture;
+}
+
+it("carries only fresh edits to files the reused desk added, shortened and updated", (ctx) => {
+  const { sh, stage, catchUp } = reusedDesk(ctx);
+  stage("echo fresh >>desk/mine; echo first >desk/file; echo 'weight 3.3' >desk/value");
+  const tip = sh("git -C trunk rev-parse HEAD");
+  const patch = sh("git -C desk diff --cached --binary");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(output).toContain("added and removed lines: unchanged");
+  expect(sh("git -C desk rev-parse HEAD")).toBe(tip);
+  expect(sh("cd desk; git diff --quiet; git diff --cached --binary")).toBe(patch);
+});
+
+it("refuses fresh edits that also remove a line the reused desk landed", (ctx) => {
+  const { stage, refused } = reusedDesk(ctx);
+  stage("printf 'mine\\nfresh\\n' >desk/mine");
+  refused("revert");
+});
+
+it("refuses a value from two slices ago even alongside a fresh addition", (ctx) => {
+  const { sh, stage, refused } = reusedDesk(ctx);
+  sh(`echo more >>desk/mine; echo 'weight 3.3' >desk/value
+    git -C desk commit -qam next; git -C trunk merge -q --ff-only topic`);
+  stage("echo fresh >>desk/mine; echo 'weight 1.1' >desk/value");
+  refused("revert");
+});
+
+it("refuses a value from a trunk commit the desk fast-forwarded past", (ctx) => {
+  const { sh, stage, refused } = desk(ctx);
+  sh(`echo old >trunk/file; git -C trunk commit -qam skipped
+    echo newer >trunk/file; git -C trunk commit -qam newer
+    git -C desk merge -q --ff-only main
+    echo current >desk/file; git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("echo fresh >>desk/mine; echo old >desk/file");
+  sh("git -C desk merge -q --ff-only HEAD");
+  refused("revert");
+});
+
+for (const split of [false, true]) {
+  it(`refuses a skipped value from before a rename${split ? " split across commits" : ""}`, (ctx) => {
+    const { sh, stage, refused } = desk(
+      ctx,
+      "printf 'first\\nmiddle\\nweight 10\\nlast\\n' >trunk/file; git -C trunk commit -qam initial",
+    );
+    sh(`printf 'first\\nmiddle\\nweight 20\\nlast\\n' >trunk/file; git -C trunk commit -qam skipped
+      printf 'first\\nmiddle\\nweight 25\\nlast\\n' >trunk/setting; git -C trunk add setting
+      ${split ? "git -C trunk commit -qm copied" : ""}
+      git -C trunk rm -q file; git -C trunk commit -qm rename
+      git -C desk merge -q --ff-only main
+      printf 'first\\nmiddle\\nweight 30\\nlast\\n' >desk/setting; git -C desk add -A; git -C desk commit -qm slice
+      git -C trunk merge -q --ff-only topic`);
+    stage("printf 'first\\nmiddle\\nweight 20\\nlast\\n' >desk/setting");
+    refused("revert");
+  });
+}
+
+it("refuses an append that restores the file from its old name", (ctx) => {
+  const { sh, stage, refused } = desk(ctx);
+  sh(`echo stale >>trunk/file; git -C trunk commit -qam skipped
+    printf 'first\\nmiddle\\n' >trunk/setting; git -C trunk add setting; git -C trunk commit -qm copied
+    git -C trunk rm -q file; git -C trunk commit -qm removed
+    git -C desk merge -q --ff-only main
+    echo last >>desk/setting; git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("echo stale >>desk/setting");
+  refused("revert");
+});
+
+for (const move of ["rename", "delete then add"]) {
+  it(`refuses to restore a line after a ${move} even when the new file grew`, (ctx) => {
+    const { sh, stage, refused } = desk(ctx);
+    sh(`echo stale >>trunk/file; git -C trunk commit -qam skipped
+      git -C trunk rm -q file
+      ${move === "rename" ? "" : "git -C trunk commit -qm removed"}
+      printf 'first\\nmiddle\\nlast\\n' >trunk/setting; git -C trunk add setting; git -C trunk commit -qm moved
+      printf 'more content %s\\n' {1..10} >>trunk/setting; git -C trunk commit -qam grew
+      git -C desk merge -q --ff-only main
+      echo recent >>desk/setting; git -C desk add -A; git -C desk commit -qm slice
+      git -C trunk merge -q --ff-only topic`);
+    stage("echo stale >>desk/setting");
+    refused("revert");
+  });
+}
+
+it("refuses to recreate a deleted file even if its final line is a duplicate", (ctx) => {
+  const { sh, stage, refused } = desk(ctx);
+  sh(`echo last >>trunk/file; git -C trunk commit -qam skipped
+    git -C trunk rm -q file; git -C trunk commit -qm removed
+    printf 'first\\nmiddle\\n' >trunk/setting; git -C trunk add setting; git -C trunk commit -qm moved
+    git -C desk merge -q --ff-only main
+    echo last >>desk/setting; git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("echo last >>desk/setting");
+  refused("revert");
+});
+
+for (const move of ["recreated", "copied"]) {
+  it(`refuses a line trunk cut while moving a file it ${move}`, (ctx) => {
+    const { sh, stage, refused } = desk(ctx);
+    sh(`echo stale >>trunk/file; git -C trunk commit -qam skipped
+      ${move === "recreated" ? "git -C trunk mv file setting; sed -i '$d' trunk/setting; echo new >trunk/file" : "cp trunk/file trunk/setting; sed -i '$d' trunk/setting trunk/file"}
+      git -C trunk add file setting; git -C trunk commit -qm moved
+      git -C desk merge -q --ff-only main
+      echo recent >>desk/setting; git -C desk add -A; git -C desk commit -qm slice
+      git -C trunk merge -q --ff-only topic`);
+    stage("echo stale >>desk/setting");
+    refused("revert");
+  });
+}
+
+it("refuses a line cut inside a trunk merge", (ctx) => {
+  const { sh, stage, refused } = desk(ctx);
+  sh(`echo stale >>trunk/file; git -C trunk commit -qam skipped
+    git -C trunk switch -qc side
+    printf 'first\\nmiddle\\nlast\\n' >trunk/setting; git -C trunk add setting; git -C trunk commit -qm side
+    git -C trunk switch -q main; git -C trunk merge -q --no-ff --no-commit side
+    sed -i /stale/d trunk/file; git -C trunk add file; git -C trunk commit -qm merged
+    git -C desk merge -q --ff-only main
+    echo recent >>desk/setting; git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("echo stale >>desk/setting");
+  refused("revert");
+});
+
+it("carries a line already in the new file even though trunk cut it elsewhere", (ctx) => {
+  const { sh, stage, catchUp } = desk(ctx);
+  sh(`sed -i /middle/d trunk/file; git -C trunk commit -qam cut
+    git -C desk merge -q --ff-only main
+    echo middle >desk/new; git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("echo middle >>desk/new");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("cd desk; git diff --quiet; git diff --cached --name-only; git show :new")).toBe("new\nmiddle\nmiddle\n");
+});
+
+it("refuses an edit to a path the landed commit did not touch", (ctx) => {
+  const { stage, refused } = reusedDesk(ctx);
+  stage("echo fresh >>desk/mine; echo extra >>desk/.gitignore");
+  refused("revert");
+});
+
+it("carries a line the desk itself moved out of a file it deleted", (ctx) => {
+  const { sh, stage, catchUp } = desk(ctx);
+  sh(`echo first >desk/new; git -C desk rm -q file; git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("echo middle >>desk/new");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("cd desk; git diff --quiet; git diff --cached --name-only; git show :new")).toBe("new\nfirst\nmiddle\n");
+});
+
+it("refuses a mode revert staged beside a fresh append", (ctx) => {
+  const { sh, stage, refused } = desk(ctx);
+  sh(`chmod +x trunk/file; git -C trunk commit -qam exec
+    git -C desk merge -q --ff-only main
+    git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("echo fresh >>desk/mine; chmod -x desk/file");
+  refused("revert");
+});
+
+it("refuses an insertion inside a file without continuous history", (ctx) => {
+  const { stage, refused } = reusedDesk(ctx);
+  stage("printf 'mine\\nfresh\\nlanded\\n' >desk/mine");
+  refused("revert");
+});
+
+function roundTrip(ctx: TestContext) {
+  const fixture = desk(ctx, "echo 'weight 30' >trunk/file; git -C trunk commit -qam initial");
+  fixture.sh(`echo 'weight 20' >trunk/file; git -C trunk commit -qam skipped
+    echo 'weight 25' >trunk/file; git -C trunk commit -qam newer
+    git -C desk merge -q --ff-only main
+    echo 'weight 30' >desk/file; git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  return fixture;
+}
+
+it("refuses a skipped value even when the oldest checkout matches HEAD", (ctx) => {
+  const { stage, refused } = roundTrip(ctx);
+  stage("echo 'weight 20' >desk/file");
+  refused("revert");
+});
+
+it("carries a new value when the oldest checkout matches HEAD", (ctx) => {
+  const { sh, stage, catchUp } = roundTrip(ctx);
+  stage("echo 'weight 40' >desk/file");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+  expect(sh("cd desk; git diff --quiet; git diff --cached --name-only; git show :file")).toBe("file\nweight 40\n");
+});
+
+it("refuses to cut a line trunk restored between desk checkouts", (ctx) => {
+  const { sh, stage, refused } = desk(ctx);
+  sh(`printf 'first\\nlast\\n' >trunk/file; git -C trunk commit -qam skipped
+    git -C trunk restore --source=HEAD^ file; git -C trunk commit -qam restored
+    git -C desk merge -q --ff-only main
+    printf 'first\\nmiddle\\n' >desk/file; git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("echo fresh >>desk/mine; echo first >desk/file");
+  refused("revert");
+});
+
+it("refuses a reversal hidden by a fresh change on the same line", (ctx) => {
+  const { sh, stage, refused } = desk(
+    ctx,
+    "echo 'policy enabled quota 10' >trunk/file; git -C trunk commit -qam rules",
+  );
+  sh(`echo 'policy strict quota 10' >desk/file; git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("echo fresh >>desk/mine; echo 'policy enabled quota 11' >desk/file");
+  refused("revert");
+});
+
+it("refuses to cut a line added before the latest slice shortened the file", (ctx) => {
+  const { sh, stage, refused } = reusedDesk(ctx);
+  sh(`echo mine >desk/mine; echo 'weight 3.3' >desk/value
+    git -C desk commit -qam next; git -C trunk merge -q --ff-only topic`);
+  stage("echo 'weight 4.4' >desk/value; : >desk/mine");
+  refused("revert");
+});
+
+it("does not trust a partial commit that left a stale edit staged across a soft reset", (ctx) => {
+  const { sh, stage, refused } = desk(ctx);
+  stage("echo older >desk/other");
+  sh(`git -C desk reset --soft main
+    echo new >desk/file; git -C desk commit -qm partial --only file
+    git -C trunk merge -q --ff-only topic; git -C trunk commit -qm later --allow-empty`);
+  refused("revert");
+});
+
+it("does not infer a new slice from a return to a landed commit", (ctx) => {
+  const { sh, stage, refused } = reusedDesk(ctx);
+  stage("echo fresh >>desk/mine");
+  sh(`git -C desk switch -qc another
+    git -C desk switch -q topic`);
+  refused("revert");
+});
+
 it("uses the named worktree even when CDPATH finds another desk first", (ctx) => {
   const { sh, stage } = desk(ctx);
   stage(`git -C trunk worktree add -qb nearby ../far/desk

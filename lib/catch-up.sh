@@ -26,6 +26,111 @@ _catch_up_readers() {
     || die 'catch-up: the patch is on the new tip, but retracing failed; check tests/readers/ before /validate'
 }
 
+# A commit can leave other paths staged (--only). Only consider continuations
+# on paths that commit itself changed. Compare everything from HEAD so the
+# line numbers match: first the skipped trees, then parent, base and index.
+_catch_up_continuation() {
+  local head="$1" base="$2" staged="$3" branch="$4" path rev tree
+  local -x LC_ALL=C
+  local -a paths=() options=(--no-color --no-ext-diff --no-textconv --no-renames --no-prefix --full-index
+    --ignore-submodules=none --submodule=short -U0 --inter-hunk-context=0)
+  git diff --no-renames --ignore-submodules=none --name-only -z "$head" "$staged" -- | {
+    while IFS= read -r -d '' path; do paths+=("$path"); done
+    # Trunk can move a line to a new path and cut it from the old one, kept or
+    # not, and no rename score follows that. Collect every line the commits that
+    # came in from trunk cut, in any path. The desk's own commits ("commit:" in
+    # its reflogs) may cut lines it moves into the new path itself.
+    printf 'cuts\n'
+    git rev-list "$base..$head" |
+      awk 'NR == FNR { own[$1]; next } !($1 in own)' <(
+        { git reflog show --format='%H %gs' "$branch" && git reflog show --format='%H %gs' HEAD; } |
+          sed -nE 's/^([0-9a-f]+) commit: .*/\1/p'
+      ) - |
+      git diff-tree --stdin --no-commit-id -m -r -p "${options[@]}" || return 1
+    printf 'snapshots\n'
+    tree="$(git rev-parse "$head^{tree}")" || return 1
+    # Deleted names too, to catch a whole deleted file restored under a new one.
+    git log -m --no-renames --diff-filter=D --name-only -z --format= "$base..$head" | {
+      while IFS= read -r -d '' path; do paths+=("$path"); done
+      git rev-list --boundary --no-commit-header --format="$tree %T" "$base..$head" |
+        git --literal-pathspecs diff-tree --stdin -r -p "${options[@]}" -- "${paths[@]}"
+    } || return 1
+    for rev in "$head^" "$base" "$staged"; do
+      printf 'revision\n'
+      git --literal-pathspecs diff "${options[@]}" "$head" "$rev" -- "${paths[@]}" || return 1
+    done
+  } | awk '
+    # Only the final scalar may change. A second edit on the same line
+    # could hide the restoration of an older value.
+    function key(row) {
+      if (row !~ /(^|[ \t])[[:alnum:]]+([.][0-9]+)?$/) exit 1
+      sub(/[[:alnum:]]+([.][0-9]+)?$/, "", row)
+      return ":" row
+    }
+    /^cuts$/ { cuts = 1; next }
+    /^snapshots$/ { cuts = 0; next }
+    cuts {
+      if (/^diff --git /) hunk = 0
+      else if (/^@@ /) hunk = 1
+      else if (hunk && /^-/) cut[substr($0, 2)] = 1
+      next
+    }
+    /^revision$/ { rev++; next }
+    /^diff --git / {
+      file = $0; hunk = regular = absent = dropped = 0
+      if (rev == 3) pending[file] = 1
+      next
+    }
+    /^Binary files / { binary[file] = 1 }
+    /^deleted file mode / { absent = 1 }
+    /^new file mode / { dropped = 1 }
+    /^index / {
+      regular = $3 ~ /^100(644|755)$/
+      split($2, ids, /\.\./)
+      if (dropped) formerBlob[ids[2]] = 1
+      if (rev == 3 && formerBlob[ids[2]]) exit 1
+    }
+    /^@@ / {
+      hunk = 1
+      del = split($2, a, ",") == 1 ? 1 : a[2]
+      add = split($3, b, ",") == 1 ? 1 : b[2]
+      row = line = -a[1]
+      # A missing path can be a move split across commits. Only an append
+      # preserves the whole HEAD file without relying on its former name.
+      if (absent) appendAt[file] = del
+      rewrite = add && add == del
+      if (rev == 1) {
+        if (!add) grew[file] = 1
+        else if (!del) shrank[file] = 1
+        else if (rewrite) replaced[file,$2] = 1
+      }
+      if (rev == 3) {
+        if (!regular || binary[file]) exit 1
+        if (file in appendAt && (del || line != appendAt[file])) exit 1
+        if (add && del) {
+          if (!rewrite || !replaced[file,$2]) exit 1
+        } else if (add ? !grew[file] : !shrank[file]) exit 1
+        delete pending[file]
+      }
+      next
+    }
+    hunk && /^-/ {
+      if (absent) present[file,substr($0, 2)] = 1
+      if (rev < 3) landed[file,line] = 1
+      if (rev == 1 && rewrite) keys[file,line] = key(substr($0, 2))
+      if (rev == 3 && !rewrite && landed[file,line]) exit 1
+      line++
+    }
+    hunk && /^\+/ {
+      text = substr($0, 2)
+      if (rev < 3) removed[file,text] = 1
+      else if (removed[file,text] || (file in appendAt && cut[text] && !present[file,text])) exit 1
+      if ((rev == 1 || rev == 3) && rewrite && keys[file,row++] != key(substr($0, 2))) exit 1
+    }
+    END { for (f in pending) exit 1 }
+  '
+}
+
 cmd_catch_up() {
   [[ $# == 1 && -n "$1" && "$1" != -* ]] || usage 'usage: bercail catch-up <worktree>'
   local branch trunk ref head tip gd state staged merged before after changed=unchanged path parent rc=0
@@ -61,20 +166,40 @@ cmd_catch_up() {
   # A no-op merge overwrites ORIG_HEAD and a switch can carry the index
   # from any earlier checkout. Replaying from each recorded base must not
   # restore trunk work missing from the index.
-  local history visits old base
+  local history visits old base committed=false conflict=
+  local -a bases=()
   history="$(LC_ALL=C git reflog show --format='%H %gs' "$branch")"
-  visits="$(git reflog show --format=%H HEAD)"
+  visits="$(LC_ALL=C git reflog show --format='%H %gs' HEAD)"
   [[ "${history##*$'\n'}" == *' branch: Created from '* && -n "$visits" ]] \
     || die 'catch-up: cannot verify the desk base; inspect the branch and HEAD reflogs and staged patch'
+  # A return to the same SHA after a switch or reset is not a new slice.
+  parent="$(git show -s --format=%P "$head")"
+  if [[ "$parent" != *' '* && "${history%%$'\n'*}" == "$head commit: "* &&
+        "${history%%$'\n'*}" == "${visits%%$'\n'*}" &&
+        "${history#*$'\n'}" == "$parent "* && "${visits#*$'\n'}" == "$parent "* ]]; then
+    committed=true
+  fi
   visits="$(printf '%s\n' "$history" "$visits" | cut -d ' ' -f1 | sort -u)"
   while read -r old; do
     [[ "$old" != "$head" ]] || continue
     base="$(git merge-base "$old" "$head")" || die 'catch-up: cannot verify an earlier checkout; inspect the HEAD reflog'
     [[ "$base" != "$head" ]] || continue
-    merged="$(git --attr-source="$head" merge-tree --write-tree --merge-base="$base" "$head" "$staged")" \
-      && [[ "${merged%%$'\n'*}" == "$staged" ]] \
-      || die "catch-up: the index may revert trunk work; inspect the patch against ${base:0:12}"
+    bases+=("$base")
+    if merged="$(git --attr-source="$head" merge-tree --write-tree --merge-base="$base" "$head" "$staged")"; then
+      [[ "${merged%%$'\n'*}" == "$staged" ]] && continue
+    elif [[ $? == 1 && "$committed" == true ]]; then
+      conflict="$base"
+      continue
+    fi
+    die "catch-up: the index may revert trunk work; inspect the patch against ${base:0:12}"
   done <<<"$visits"
+  # Even a clean replay can bracket a skipped value if the file returned
+  # to its starting contents. Check the whole range once, across all bases.
+  if [[ -n "$conflict" ]]; then
+    base="$(git merge-base --octopus "$head" "${bases[@]}")" \
+      && _catch_up_continuation "$head" "$base" "$staged" "$branch" \
+      || die "catch-up: the index may revert trunk work; inspect the patch against ${conflict:0:12}"
+  fi
 
   # Replay from the actual desk HEAD, never from the tip the index is missing.
   merged="$(git --attr-source="$tip" merge-tree --write-tree --merge-base="$head" "$tip" "$staged")" \
