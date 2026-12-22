@@ -62,8 +62,8 @@ tests/git_backend_review.bats	26.892
 tests/guard_ask.bats	346.860
 tests/handoff_beads.bats	55.508
 tests/handoff_provider_errors.test.ts	1.709
-tests/handoff_spawn.bats	13.112
-tests/handoff_spawn.test.ts	20.808
+tests/handoff_spawn.bats	11.872
+tests/handoff_spawn.test.ts	19.361
 tests/herdr_app_deploy.test.ts	6.237
 tests/herdr_layout_worktree.test.ts	3.000
 tests/install.test.ts	3.938

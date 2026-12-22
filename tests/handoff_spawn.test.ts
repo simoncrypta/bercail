@@ -942,3 +942,130 @@ it("an entire --base spawn tracks no stack and tells the desk to name the base o
   grep -q 'Git backend is entire' "$BD_COMMENTS" || fail "the desk hears its backend: $(cat "$BD_COMMENTS")"
   grep -q 'entire trail create --no-auto-merge --base parent-branch' "$BD_COMMENTS" || fail "the desk names the base: $(cat "$BD_COMMENTS")"`);
 });
+
+it("a title is truncated, one line, and a missing bd or issue is a bare id", async () => {
+  await handoff(String.raw`
+  local wt="$BATS_TEST_TMPDIR/title-norm" got err long want messy
+  mkdir -p "$wt"
+  _bd_stub
+  long="$(printf '%70s' '' | tr ' ' 'x')"
+  want="${"${long:0:59}"}"$'…'
+  got="$(BD_TITLE="$long" handoff_issue_title "$wt" "$ISSUE")" || fail "title lookup failed"
+  [[ "$got" == "$want" ]] || fail "70-char title should be 60 with an ellipsis: ${"${#got}"} [$got]"
+  [[ "$(handoff_issue_prompt "$ISSUE" "$got")" == "Your job is beads issue $ISSUE: $want Run ${"\\`bd show $ISSUE\\`"} (read its comments too) and do the work it describes." ]] \
+    || fail "truncated title in the prompt: $(handoff_issue_prompt "$ISSUE" "$got")"
+
+  messy="$(printf 'say "hi" \\ path\n\tand')"
+  got="$(BD_TITLE="$messy" handoff_issue_title "$wt" "$ISSUE")" || fail "messy title lookup failed"
+  [[ "$got" == 'say "hi" \ path and' ]] || fail "normalised title: [$got]"
+  if grep -q '[[:cntrl:]]' <<<"$got"; then fail "title must be one line: [$got]"; fi
+
+  err="$(HANDOFF_BD_BIN="$BATS_TEST_TMPDIR/no-such-bd" handoff_issue_title "$wt" "$ISSUE" 2>&1)" || fail "missing bd must not fail the lookup"
+  [[ -z "$err" ]] || fail "missing bd should print nothing: $err"
+  err="$(BD_KNOWN=other handoff_issue_title "$wt" "$ISSUE" 2>&1)" || fail "unknown issue must not fail the lookup"
+  [[ -z "$err" ]] || fail "unknown issue should print nothing: $err"`);
+});
+
+it("headless JSON and the result file carry the title, or the bare id", async () => {
+  await handoff(
+    String.raw`
+  local wt="$BATS_TEST_TMPDIR/title-head" out stub="$BATS_TEST_TMPDIR/bin/title-pi" rc=0
+  local title='Show the title' messy long want
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  _start_fixture "$wt"
+  messy="$(printf 'say "hi" \\ path\n\tand')"
+  out="$(cd "$wt" && BD_TITLE="$messy" \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" --dry-run 2>"$BATS_TEST_TMPDIR/title-dry.err")" \
+    || fail "dry-run with a title failed: $out $(cat "$BATS_TEST_TMPDIR/title-dry.err")"
+  [[ ! -s "$BATS_TEST_TMPDIR/title-dry.err" ]] || fail "title lookup must not write stderr: $(cat "$BATS_TEST_TMPDIR/title-dry.err")"
+  printf '%s' "$out" | jq -e --arg id "$ISSUE" --arg t 'say "hi" \ path and' '
+    .issue_title == $t
+    and (.command[-1] | test("\n|\t") | not)
+    and .command[-1] == ("Your job is beads issue " + $id + ": " + $t + ". Run ${"`"}bd show " + $id + "${"`"} (read its comments too) and do the work it describes.")
+  ' >/dev/null || fail "dry-run prompt/json: $out"
+  [[ ! -f "$wt/.bercail/handoff-result.json" ]] || fail "dry-run must not write a result"
+
+  long="$(printf '%70s' '' | tr ' ' 'x')"
+  want="${"${long:0:59}"}"$'\u2026'
+  out="$(cd "$wt" && BD_TITLE="$long" \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" --dry-run)"
+  printf '%s' "$out" | jq -e --arg t "$want" '.issue_title == $t and (.command[-1] | contains($t))' >/dev/null \
+    || fail "dry-run should carry the truncated title: $out"
+
+  out="$(cd "$wt" && BD_KNOWN=other \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" --dry-run 2>"$BATS_TEST_TMPDIR/title-unk.err")" \
+    || fail "unknown issue dry-run must not fail: $(cat "$BATS_TEST_TMPDIR/title-unk.err")"
+  printf '%s' "$out" | jq -e --arg id "$ISSUE" '(has("issue_title") | not) and (.command[-1] | startswith("Your job is beads issue " + $id + "."))' >/dev/null \
+    || fail "unknown issue stays a bare id: $out"
+  [[ ! -s "$BATS_TEST_TMPDIR/title-unk.err" ]] || fail "unknown issue dry-run stderr: $(cat "$BATS_TEST_TMPDIR/title-unk.err")"
+
+  cat >"$stub" <<'STUB'
+#!/bin/sh
+jq -nc '{status:"ready", summary:"done the work"}' >"$BERCAIL_RESULT_PATH"
+STUB
+  chmod +x "$stub"
+  out="$(cd "$wt" && BD_TITLE="$title" HANDOFF_PI_BIN="$stub" \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt")" \
+    || fail "titled run failed: $out"
+  printf '%s' "$out" | jq -e --arg t "$title" --arg id "$ISSUE" '.issue == $id and .issue_title == $t' >/dev/null \
+    || fail "out json: $out"
+  jq -e --arg t "$title" --arg id "$ISSUE" \
+    '.status == "ready" and .issue == $id and .issue_title == $t' \
+    "$wt/.bercail/handoff-result.json" >/dev/null \
+    || fail "result file: $(cat "$wt/.bercail/handoff-result.json")"
+  handoff_result_ok "$wt/.bercail/handoff-result.json" || fail "stamped result must still pass handoff_result_ok"
+
+  rm -f "$wt/.bercail/handoff-result.json"
+  rc=0
+  out="$(cd "$wt" && BD_TITLE="$title" HANDOFF_PI_BIN="$BATS_TEST_TMPDIR/no-such-pi" \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" 2>/dev/null)" || rc=$?
+  [[ "$rc" -ne 0 ]] || fail "missing harness should still block"
+  jq -e --arg t "$title" --arg id "$ISSUE" \
+    '.status == "blocked" and .issue == $id and .issue_title == $t' \
+    "$wt/.bercail/handoff-result.json" >/dev/null \
+    || fail "blocked result should carry the title: $(cat "$wt/.bercail/handoff-result.json")"
+
+  rc=0
+  out="$(cd "$wt" && HANDOFF_PI_BIN="$stub" \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue bercail-nope --worktree "$wt" 2>/dev/null)" || rc=$?
+  [[ "$rc" -ne 0 ]] || fail "unknown issue should block"
+  jq -e '.status == "blocked" and .issue == "bercail-nope" and (has("issue_title") | not)' \
+    "$wt/.bercail/handoff-result.json" >/dev/null \
+    || fail "unknown issue is a bare id: $(cat "$wt/.bercail/handoff-result.json")"
+
+  rc=0
+  out="$(cd "$wt" && HANDOFF_BD_BIN="$BATS_TEST_TMPDIR/no-such-bd" HANDOFF_PI_BIN="$stub" \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" 2>"$BATS_TEST_TMPDIR/title-bd.err")" || rc=$?
+  [[ "$rc" -ne 0 ]] || fail "missing bd should block"
+  jq -e --arg id "$ISSUE" '.status == "blocked" and .issue == $id and (has("issue_title") | not)' \
+    "$wt/.bercail/handoff-result.json" >/dev/null \
+    || fail "missing bd is a bare id: $(cat "$wt/.bercail/handoff-result.json")"
+  grep -q 'jq:' "$BATS_TEST_TMPDIR/title-bd.err" && fail "missing bd must not surface a title error: $(cat "$BATS_TEST_TMPDIR/title-bd.err")"
+
+  out="$(cd "$wt" && HANDOFF_BD_BIN="$BATS_TEST_TMPDIR/no-such-bd" \
+    "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" --dry-run 2>"$BATS_TEST_TMPDIR/title-bd-dry.err")" \
+    || fail "dry-run with missing bd failed: $(cat "$BATS_TEST_TMPDIR/title-bd-dry.err")"
+  printf '%s' "$out" | jq -e --arg id "$ISSUE" '(has("issue_title") | not) and (.command[-1] | startswith("Your job is beads issue " + $id + "."))' >/dev/null \
+    || fail "missing bd dry-run should keep the bare prompt: $out"
+  [[ ! -s "$BATS_TEST_TMPDIR/title-bd-dry.err" ]] || fail "missing bd dry-run stderr: $(cat "$BATS_TEST_TMPDIR/title-bd-dry.err")"
+  unset HANDOFF_PI_BIN`,
+    { node: true },
+  );
+});
+
+it("a --branch spawn puts the title in JSON, handoffs.jsonl, and the desk labels", async () => {
+  await handoff(String.raw`
+  local out title='Say "hi"'
+  _desk_fixture title-branch
+  out="$(BD_TITLE="$title" _desk_spawn 2>"$BATS_TEST_TMPDIR/title-branch.err")" \
+    || fail "branch spawn failed: $out $(cat "$BATS_TEST_TMPDIR/title-branch.err")"
+  printf '%s' "$out" | jq -e --arg t "$title" --arg id "$ISSUE" \
+    '.issue == $id and .issue_title == $t and .agent_started == true' >/dev/null \
+    || fail "branch json: $out $(cat "$BATS_TEST_TMPDIR/title-branch.err")"
+  jq -e --arg t "$title" --arg id "$ISSUE" '.issue == $id and .issue_title == $t' \
+    "$DESK_STATE/bercail/handoffs.jsonl" >/dev/null \
+    || fail "handoffs.jsonl: $(cat "$DESK_STATE/bercail/handoffs.jsonl")"
+  jq -e --arg issue "bercail.issue=$ISSUE" --arg titled "bercail.issue_title=$title" \
+    'index($issue) and index($titled)' "$DESK_ARGV" >/dev/null \
+    || fail "hc run labels: $(cat "$DESK_ARGV" 2>/dev/null) log=$(cat "$DESK_HC_LOG")"`);
+});
