@@ -24,7 +24,8 @@ export interface Card {
   status: string;
   reasons: string[];
   warnings: string[];
-  change: { lines: number; stakes: string } | null;
+  change: { lines: number; stakes: string; files: number; highStakes: string[] } | null;
+  description: { title: string; summary: string } | null;
   landing: { step: string | null; detail: string | null } | null;
   refreshing: { since: string } | null;
 }
@@ -45,18 +46,31 @@ export interface PickerDeps {
   every: number;
 }
 
-// What the panel offers on a card (bercail-shep's main.js: answerable, confirmable), less
-// what only the panel records: a land card's Ship it.
+// What the panel offers on a card (bercail-shep's main.js: answerable, confirmable).
 const past = (iso: string | null, now: number) => iso !== null && Date.parse(iso) <= now;
-const answerable = (c: Card, now: number) =>
-  c.status === "fresh" && c.options.length > 0 && !past(c.deadline, now) && c.kind !== "land";
+const answerable = (c: Card, now: number) => c.status === "fresh" && c.options.length > 0 && !past(c.deadline, now);
 const confirmable = (c: Card) => Boolean(c.defaulted) && !c.reversed && c.status === "fresh";
 // A pick hard to undo asks once more: a push's approving choice, a review not known to be
 // low stakes.
 const weighty = (c: Card, choice: string) =>
   c.push?.approves === choice || (c.kind === "review" && c.change?.stakes !== "low");
-// A guard card is the panel's only: an Allow from a terminal could be an agent's keys.
-const listed = async (deps: PickerDeps) => (await deps.load()).cards.filter((c) => !c.guard);
+// What the picker lists: the cards it takes keys on, numbered; the guard cards that count as a
+// Deny if nobody answers and the land cards, read-only, since an Allow or a Ship it from a
+// terminal could be an agent's keys; and how many guard cards default to Allow.
+interface Listed {
+  cards: Card[];
+  panel: Card[];
+  defaults: number;
+}
+const onPanel = (c: Card) => Boolean(c.guard) || c.kind === "land";
+async function listed(deps: PickerDeps): Promise<Listed> {
+  const all = (await deps.load()).cards;
+  return {
+    cards: all.filter((c) => !onPanel(c)),
+    panel: all.filter((c) => onPanel(c) && !c.guard?.defaults),
+    defaults: all.filter((c) => c.guard?.defaults).length,
+  };
+}
 
 // Shep's and the desks' words reach the screen as text only: no escape sequence redraws it.
 // eslint-disable-next-line no-control-regex
@@ -120,7 +134,7 @@ function title(c: Card, names: Record<string, string | null>) {
   const where = (c.target.space && names[c.target.space]) || folder || c.target.topic;
   return [
     where,
-    c.kind === "land" ? "land" : null,
+    onPanel(c) ? c.kind : null,
     c.change ? `${c.change.lines} ${c.change.lines === 1 ? "line" : "lines"}` : null,
     c.change?.stakes === "high" ? "high-stakes" : null,
   ]
@@ -149,22 +163,47 @@ function state(c: Card, now: number) {
   return "open";
 }
 
-// One numbered card in the list: its title, its question, its state.
-function row(c: Card, n: number, io: PickerIO, names: Record<string, string | null>, now: number) {
-  const lead = `${n}. `;
+// A panel card's clock: a guard card's deadline, else when it was asked.
+function panelClock(c: Card, now: number) {
+  if (!c.guard) return `${state(c, now)} · asked ${clock(c.createdAt, now)}`;
+  const ms = Date.parse(c.guard.expires) - now;
+  return ms > 0
+    ? `counts as a Deny if nobody answers by ${clock(c.guard.expires, now)}, in ${timeLeft(ms)}`
+    : `past its deadline at ${clock(c.guard.expires, now)}: it counts as a Deny`;
+}
+
+// One card in the list after its lead (its number, or a dash for one the panel answers): its
+// title, its question, its state.
+function row(c: Card, lead: string, said: string, io: PickerIO, names: Record<string, string | null>) {
   const indent = " ".repeat(lead.length);
   const [first, ...rest] = wrap(title(c, names), io.width, indent);
   return [
     lead + first!.slice(indent.length),
     ...rest,
     ...wrap(c.prompt, io.width, indent),
-    ...wrap(state(c, now), io.width, indent),
+    ...wrap(said, io.width, indent),
   ];
 }
 
 // The card in full, and the keys it takes now.
 function detail(c: Card, n: number, io: PickerIO, names: Record<string, string | null>, now: number) {
   const lines = [...wrap(`── ${n}. ${title(c, names)}`, io.width), ...wrap(c.prompt, io.width)];
+  if (c.change)
+    lines.push(
+      ...wrap(
+        `${c.change.files} ${c.change.files === 1 ? "file" : "files"}${c.change.highStakes.length ? `, high-stakes: ${c.change.highStakes.join(", ")}` : ""}`,
+        io.width,
+      ),
+    );
+  // The desk's words, indented under a label and each one paragraph: at the margin, or after a
+  // line break, they could pass for Shep's.
+  if (c.description)
+    lines.push(
+      "",
+      "The desk's description:",
+      ...wrap(c.description.title.replace(/\s+/g, " "), io.width, "  "),
+      ...wrap(c.description.summary.replace(/\s+/g, " "), io.width, "  "),
+    );
   if (c.brief) lines.push("", ...wrap(c.brief, io.width));
   if (c.recommendation)
     lines.push("", ...wrap(`Shep recommends ${c.recommendation.choice}: ${c.recommendation.why}`, io.width));
@@ -175,7 +214,6 @@ function detail(c: Card, n: number, io: PickerIO, names: Record<string, string |
         io.width,
       ),
     );
-  if (c.kind === "land" && !c.landing) lines.push(...wrap("A land card is shipped on the panel card only.", io.width));
   for (const w of c.warnings) lines.push(...wrap(`Warning: ${w}.`, io.width));
   lines.push(...wrap(`${state(c, now)} · asked ${clock(c.createdAt, now)}`, io.width), "");
   if (confirmable(c)) {
@@ -243,8 +281,18 @@ function status(cards: Card[], now: number) {
 export const CLEAR_STATUS = "\x1b]7501;state=clear\x1b\\";
 
 // What a reload would change on the list: a card that came, went, or changed its state.
-const shape = (cards: Card[]) =>
-  JSON.stringify(cards.map((c) => [c.token, c.status, c.reasons, c.defaulted, c.reversed, c.landing, c.refreshing]));
+const shape = (v: Listed) =>
+  JSON.stringify(
+    [...v.cards, ...v.panel].map((c) => [
+      c.token,
+      c.status,
+      c.reasons,
+      c.defaulted,
+      c.reversed,
+      c.landing,
+      c.refreshing,
+    ]),
+  ) + v.defaults;
 
 // The list, then a card, then what the person records on it, until they quit. While it waits
 // for a key it reloads every `every` ms to keep its status true, and on the list shows the
@@ -262,36 +310,54 @@ export async function terminalPicker(deps: PickerDeps, io: PickerIO): Promise<vo
   };
   const tick = () => new Promise<undefined>((done) => setTimeout(() => done(undefined), deps.every).unref());
   // The person's line; each reload meanwhile reports the status and goes to `reloaded`.
-  const wait = async (reloaded: (cards: Card[]) => void = () => {}) => {
+  const wait = async (reloaded: (view: Listed) => void = () => {}) => {
     let line: string | null | undefined;
     while ((line = await Promise.race([next(), tick()])) === undefined) {
       const now = await listed(deps);
-      report(now);
+      report(now.cards);
       reloaded(now);
     }
     return line;
   };
   const ask = (prompt: string) => (say(prompt), wait());
+  const spaces = (v: Listed) =>
+    deps.names([...v.cards, ...v.panel].flatMap((c) => (c.target.space ? [c.target.space] : [])));
   for (;;) {
-    let cards = await listed(deps);
-    let names = deps.names(cards.flatMap((c) => (c.target.space ? [c.target.space] : [])));
+    let view = await listed(deps);
+    let names = spaces(view);
     const list = () => {
-      const lines = cards.length
-        ? [`Decisions: ${cards.length} ${cards.length === 1 ? "card" : "cards"}`, ""]
-        : ["Decisions: nothing waits on you. Watching for cards."];
-      cards.forEach((c, i) => lines.push(...row(c, i + 1, io, names, Date.now())));
+      const { cards, panel, defaults } = view;
+      const now = Date.now();
+      const lines = [
+        cards.length
+          ? `Decisions: ${cards.length} ${cards.length === 1 ? "card" : "cards"}`
+          : `Decisions: ${panel.length || defaults ? "nothing to pick here" : "nothing waits on you"}. Watching for cards.`,
+      ];
+      if (cards.length) lines.push("", ...cards.flatMap((c, i) => row(c, `${i + 1}. `, state(c, now), io, names)));
+      if (panel.length)
+        lines.push(
+          "",
+          "Answered on the panel only:",
+          ...panel.flatMap((c) => row(c, "-  ", panelClock(c, now), io, names)),
+        );
+      if (defaults)
+        lines.push(
+          "",
+          `${defaults} guard ${defaults === 1 ? "card defaults" : "cards default"} to Allow if nobody answers on the panel.`,
+        );
       say(lines.join("\n") + "\n\n");
       report(cards);
       say(cards.length ? `Card 1-${cards.length}, Enter refreshes, q quits: ` : "Enter refreshes, q quits: ");
     };
     list();
     const at = await wait((now) => {
-      if (shape(now) === shape(cards)) return;
-      cards = now;
-      names = deps.names(cards.flatMap((c) => (c.target.space ? [c.target.space] : [])));
+      if (shape(now) === shape(view)) return;
+      view = now;
+      names = spaces(view);
       say("\n");
       list();
     });
+    const { cards } = view;
     if (at === null || at.trim().toLowerCase() === "q") return;
     const card = cards[Number(at.trim()) - 1];
     if (!/^[1-9]\d*$/.test(at.trim()) || !card) continue;

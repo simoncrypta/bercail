@@ -73,7 +73,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 mistake list [--json] (the mistakes ledger, by group) |
                 diagram [FILE] (a Mermaid diagram without its click and link statements) |
                 pick (yours, at a terminal: the Decisions cards by number, to pick, or OK or Reverse a default,
-                  as the terminal picker; guard cards stay on the panel; it stays open and tells the terminal
+                  as the terminal picker; guard and land cards are listed, answered on the panel; it stays open and tells the terminal
                   while cards wait for you; refused to agents) |
                 questions [--json [--all]] (pending targeted questions; replies are unverified;
                   --json: the pending cards and the defaults not yet OK'd, and the land cards

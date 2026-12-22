@@ -392,7 +392,7 @@ A click or key in the panel counts as yours: a record you own, not proof of who 
 
 #### The terminal picker
 
-The Herdr phone app shows a plain terminal but not the Decisions panel. There, `bercail shep pick` lists the cards the panel shows, numbered, each with where it is, Shep's question, and its state and clock, wrapped to the screen. Type a card's number to see its brief, Shep's recommendation and its warnings, and the keys it takes now:
+The Herdr phone app shows a plain terminal but not the Decisions panel. There, `bercail shep pick` lists the cards the panel shows, wrapped to the screen: the ones it takes keys on, numbered, each with where it is, Shep's question, and its state and clock. Type a card's number to see its brief, Shep's recommendation and its warnings, and the keys it takes now:
 
 | Key | Does |
 |-----|------|
@@ -403,7 +403,9 @@ The Herdr phone app shows a plain terminal but not the Decisions panel. There, `
 
 A review not known to be low stakes, a push's approving choice, and every OK or Reverse ask `y` to confirm. The ledger records it as the panel's would, with the same live check, refusals and decision event, as source `terminal picker`: a card that went stale since you opened it says `Not recorded:` and why, and records nothing; a pick the ledger took whose event to Shep could not be written says `Recorded` and that the event failed. It answers review, planning and action cards, and OK or Reverse on defaults. Close, Ask again and a land card's Ship it stay on the panel, and a push question's approving choice answered here does not approve the push, as with Discuss. Card text and your input are printed and read without escape sequences.
 
-Guard cards are not listed, and the ledger refuses a guard card's Allow or Deny from the terminal picker: a guard card runs a command on your Allow, and an agent that types into the picker's terminal with `hc keys` or `hc send` could give it. They stay on the panel until Herdr has an input path only a person can use.
+A review or action card also shows how many files it touches and the high-stakes paths among them. While `bercail describe check` reports its worktree's `.bercail/description.md` not stale, the card shows that description's title and first paragraph too. They are the desk's words, so each is printed as one paragraph, indented under `The desk's description:`.
+
+Land cards and the guard cards that count as a Deny if nobody answers follow, unnumbered, under `Answered on the panel only:`, each with where it is, Shep's question, and its clock: when a land card was asked, and when a guard card counts as a Deny. One line counts the guard cards that default to Allow if nobody answers. The picker takes no key on any of them, and the ledger refuses a guard card's Allow or Deny from the terminal picker: a guard card runs a command on your Allow, and an agent that types into the picker's terminal with `hc keys` or `hc send` could give it. They stay on the panel until Herdr has an input path only a person can use.
 
 It stays open until you type `q`. While the list waits for a key it reloads every 15 seconds and shows it again when a card came, went or changed; Enter reloads it now. It reports its status to the terminal ([OSC 7501](https://control-codes.page/proposals/osc-7501/)): `blocked` on a question while a card takes a key here, with how many (`2 Decisions cards wait for you`, no card text), else `idle`, also while you read a card, and it clears that when you quit, and tries to on Ctrl-C, a closed terminal or a kill. hc shows it as the terminal's status (`hc get`), and the Herdr phone app's Inbox sorts terminals by that status, so it lists this one as needing you while cards wait ([Herdr for phones](https://herdr.dev/mobile/)); the phone shows a banner only while the app is open. Leave one open from your own shell, not from an agent's: hc tells the agent that started a terminal each time it is blocked.
 

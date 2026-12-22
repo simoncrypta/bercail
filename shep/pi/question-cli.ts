@@ -570,6 +570,7 @@ async function panel(store: QuestionStore, state: string) {
       ? { status: "landing", reasons: [] as string[], warnings: [] as string[], policy: undefined, current: null }
       : await checkQuestion(q);
     let change = null;
+    let description = null;
     if (!q.answer && q.kind !== "planning" && q.kind !== "guard" && q.target.worktree) {
       // describe check exits 1 while the change has no description; its JSON still holds the size.
       const r = spawnSync(bin, ["describe", "check", "--json", q.target.worktree], {
@@ -578,8 +579,11 @@ async function panel(store: QuestionStore, state: string) {
         timeout: 10000,
       });
       try {
-        const c = JSON.parse(r.stdout).change;
-        change = { lines: c.lines, stakes: c.stakes };
+        const d = JSON.parse(r.stdout);
+        const c = d.change;
+        change = { lines: c.lines, stakes: c.stakes, files: c.files, highStakes: c.high_stakes };
+        // The desk's own summary, only while it describes the staged tree.
+        if (d.stale === false) description = { title: d.title, summary: firstParagraph(readFileSync(d.file, "utf8")) };
       } catch {}
     }
     const { repo, topic, worktree, space, url, issue } = q.target;
@@ -611,12 +615,22 @@ async function panel(store: QuestionStore, state: string) {
       reasons: check.reasons,
       warnings: check.warnings,
       change,
+      description,
       landing: landing(q) ? landingOf(q) : null,
       refreshing,
     });
   }
   return { state, at: new Date().toISOString(), cards };
 }
+
+// A description's first paragraph: its body past the frontmatter and a template's headings, to
+// the first blank line.
+const firstParagraph = (text: string) =>
+  text
+    .replace(/^---\n[\s\S]*?\n---\n/, "")
+    .replace(/^#{1,6}[ \t].*$/gm, "")
+    .trim()
+    .split(/\n[ \t]*\n/)[0]!;
 
 // The terminal picker, for a person at a terminal only. The guard refuses it to every agent;
 // this refuses what no person's terminal looks like: no terminal on either end (an agent's
