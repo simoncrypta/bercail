@@ -127,6 +127,18 @@ By default, bercail uses Exa's shared free quota (`Backend: exa-free`). To use y
 
 With a reference set, the guard clears any inherited `EXA_API_KEY`. Only a role allowed to search with `web_search` active reads the field. That read bypasses the repo's [desk secret](#a-desk-secret-per-repo). Pi extensions can read the retrieved key directly, but shell tools don't inherit it. An environment key you export yourself remains inheritable without a reference. If the read fails, bercail uses Exa's shared quota.
 
+To skip the 1Password approval prompt at Pi startup, create an **Agents** vault just for agent keys. Put the Exa key in the `credential` field of an item named `Exa`. Give an expiring service account `read_items` on that vault alone. Save its token outside any checkout, following the [desk secret file rules](#a-desk-secret-per-repo): a `0600` file in a `0700` folder, or a systemd-encrypted `.cred` file with the same permissions. Set both lines in your existing `[bstack]` table:
+
+```toml
+[bstack]
+exa_key_ref = "op://Agents/Exa/credential"
+op_service_account = "~/.config/bercail/secrets/agents.op"
+```
+
+Run `bercail doctor` and look for `ok  Exa key in 1Password (service account)`, then restart Pi. `bercail config search` shows the reference, expanded path and any file problem without reading either secret. The guard protects the file even outside a repo. Only the Exa read uses this account through the `op` shim. Your shell and repo keep their usual `op` access. If the file or read fails, Pi uses the shared quota without asking the app. Omit `op_service_account` to use the app for a configured reference as before.
+
+If `bercail config search` itself fails, the guard cannot tell which file to protect. It blocks tool calls until you fix the command in a terminal and run `/reload` in Pi.
+
 Restoring a desk keeps its saved extension list. If the desk predates bercail's search tool, start a new desk or relaunch with the updated lead profile to get it.
 
 ### Warnings and refusals

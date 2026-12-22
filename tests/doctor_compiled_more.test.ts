@@ -204,6 +204,43 @@ exit "$FAKE_OP_EXIT"`,
   expect(new Set(statuses).size).toBe(1);
 });
 
+it("both doctors check Exa through the agents account only, never falling back to the app", (ctx) => {
+  const { home, config, profile, env, tool, script, sameAsBash } = doctorHost(ctx);
+  for (const name of ["herdr-app", "hc", "bd", "fzf", "pi"]) tool(name);
+  script("git", '[ "$3" = rev-parse ] && exit 128\necho "git version 2.47.0"');
+  script("op", 'touch "$HOME/app"');
+  const file = join(home, "secrets/agents.op");
+  const shim = join(profile, "op-shim/op");
+  mkdirSync(dirname(file), { mode: 0o700 });
+  mkdirSync(dirname(shim), { recursive: true });
+  writeFileSync(file, "dummy-token", { mode: 0o600 });
+  writeFileSync(
+    config,
+    '[bstack]\nexa_key_ref = "op://Agents/Exa/credential"\nop_service_account = "~/secrets/agents.op"\n',
+  );
+  env.BERCAIL_OP_SERVICE_ACCOUNT = "/desk.cred";
+  script(
+    shim,
+    `printf '%s\\n' "$@" >>"$HOME/argv"
+[ "$BERCAIL_OP_SERVICE_ACCOUNT" = "$HOME/secrets/agents.op" ] || exit 9
+cat "$BERCAIL_OP_SERVICE_ACCOUNT" >&2
+echo private-key
+exit "\${FAKE_EXIT:-0}"`,
+  );
+  const check = (line: string) => {
+    const { output, bashOutput } = sameAsBash();
+    expect(output).toContain(line);
+    expect(output + bashOutput).not.toMatch(/dummy-token|private-key/);
+    expect(existsSync(join(home, "app"))).toBe(false);
+  };
+  check("ok  Exa key in 1Password (service account)");
+  env.FAKE_EXIT = "1";
+  check("no Exa key (check [bstack] op_service_account and exa_key_ref)");
+  chmodSync(file, 0o644);
+  check("agents.op is readable by others; chmod 600 it");
+  expect(read(join(home, "argv"))).toBe("read\nop://Agents/Exa/credential\n".repeat(4));
+});
+
 it("bash's Exa key check under xtrace traces neither the key op prints nor op's noisy stderr", (ctx) => {
   const { config, env, bin, script, setup } = doctorHost(ctx);
   writeFileSync(config, '[bstack]\nexa_key_ref = "op://Work/Search/token"\n');

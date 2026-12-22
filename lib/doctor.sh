@@ -156,20 +156,40 @@ doctor_runtime() {
 
 # Pass the key straight to grep: even xtrace sees only the reference.
 doctor_exa_key() {
-  local ref
+  local ref file problem op=op account="" status=0
   ref="$(toml_value "$BERCAIL_USER_CONFIG" bstack exa_key_ref)"
-  [[ -n "$ref" ]] || return 0
+  file="$(toml_get "$BERCAIL_USER_CONFIG" bstack op_service_account 2>/dev/null)" || status=$?
+  if ((status != 1)); then
+    if ((status == 0)); then file="$(jq -r . <<<"$file")"; fi
+    [[ "$file" != \~/* ]] || file="$HOME/${file#\~/}"
+    if [[ "$file" != /* ]]; then
+      problem="expected an absolute path or ~/path, not a token"
+    else
+      problem="$(desk_secret_problem "$file")"
+    fi
+    if [[ -n "$problem" ]]; then
+      log "  unusable  [bstack] op_service_account: $problem"
+      return 1
+    fi
+    op="${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi/op-shim/op"
+    account=" (service account)"
+  elif [[ -z "$ref" ]]; then
+    return 0
+  fi
   if [[ "$ref" != op://* ]]; then
     log "  warning  [bstack] exa_key_ref must be an op:// reference, not an API key"
-  elif ! command -v op >/dev/null 2>&1; then
+  elif [[ -z "$account" ]] && ! command -v op >/dev/null 2>&1; then
     log "  warning  no op for the Exa key (install the 1Password CLI)"
   elif (
-    # Without the desk account the shim delegates to the person's op.
     unset BERCAIL_OP_SERVICE_ACCOUNT
+    [[ -z "$account" ]] || export BERCAIL_OP_SERVICE_ACCOUNT="$file"
     set -o pipefail
-    _git_backend_bounded 10 op read "$ref" </dev/null 2>/dev/null | grep '[^[:space:]]' >/dev/null
+    _git_backend_bounded 10 "$op" read "$ref" </dev/null 2>/dev/null | grep '[^[:space:]]' >/dev/null
   ); then
-    log "  ok  Exa key in 1Password"
+    log "  ok  Exa key in 1Password$account"
+  elif [[ -n "$account" ]]; then
+    log "  failing  no Exa key (check [bstack] op_service_account and exa_key_ref)"
+    return 1
   else
     log "  warning  no Exa key (unlock 1Password or check [bstack] exa_key_ref)"
   fi
@@ -555,7 +575,7 @@ cmd_doctor() {
   doctor_bstack || failures=1
   doctor_desk_pi
   doctor_runtime
-  doctor_exa_key
+  doctor_exa_key || failures=1
   doctor_desk_secrets || failures=1
   doctor_desk_restore || failures=1
   # shellcheck source=/dev/null

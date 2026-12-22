@@ -33,6 +33,7 @@ export const ConfigFile = Schema.Struct({
       gpt_only: key(Schema.Boolean),
       statechart: key(Schema.Boolean),
       exa_key_ref: key(Schema.String),
+      op_service_account: key(Schema.String),
     }),
   ),
   beads: key(Schema.Struct({ dolt: key(Schema.Boolean) })),
@@ -245,6 +246,8 @@ export class UserConfig extends Context.Service<
   {
     readonly file: string;
     readonly records: Option.Option<ReadonlyArray<TomlRecord>>;
+    // Missing config means defaults. The guard cannot assume that on a read error.
+    readonly unreadable?: boolean;
     readonly config: ConfigFile;
     // The bytes behind records were UTF-8: a U+FFFD in a value is the file's own.
     readonly utf8: boolean;
@@ -258,15 +261,19 @@ export const UserConfigLive = Layer.effect(
     const fs = yield* FileSystem.FileSystem;
     // Follow dotfile links, but do not open a FIFO: a read would wait for a writer.
     // Decoded as readFileString does, U+FFFD for bytes that are not UTF-8.
-    const bytes = yield* fs.readFile(configFile).pipe(
+    const { bytes, unreadable } = yield* fs.readFile(configFile).pipe(
       Effect.when(fs.stat(configFile).pipe(Effect.map((info) => info.type === "File"))),
-      Effect.orElseSucceed(() => Option.none()),
+      Effect.match({
+        onSuccess: (bytes) => ({ bytes, unreadable: Option.isNone(bytes) }),
+        onFailure: (error) => ({ bytes: Option.none<Uint8Array>(), unreadable: error.reason._tag !== "NotFound" }),
+      }),
     );
     // records strips the first BOM, as Bash does; the decoder must not strip a second.
     const found = Option.map(bytes, (read) => records(new TextDecoder("utf-8", { ignoreBOM: true }).decode(read)));
     return UserConfig.of({
       file: configFile,
       records: found,
+      unreadable,
       config: decode(Option.getOrElse(found, () => [])),
       utf8: Option.exists(bytes, isUtf8),
     });

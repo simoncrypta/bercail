@@ -28,7 +28,7 @@ setup() {
   cat >"$dir/bin/bercail" <<'EOF'
 #!/bin/sh
 case $1 in
-  config) echo 'op://Example/Search/key' ;;
+  config) echo '{"ref":"op://Example/Search/key"}' ;;
   policy) echo '{"repo":"/work","policy":{},"desk_secret":{"file":"/desk"}}' ;;
 esac
 EOF
@@ -54,6 +54,66 @@ EOF
     -e "$dir/extensions/web-search.ts" -e "$dir/extensions/guard.ts" -e "$dir/provider.ts" \
     -e "$ROOT/tests/shep_pi_provider.ts" --model fake/model -p inspect 2>&1)" || fail "$out"
   [[ "$out" == *'probe true true true'* ]] || fail "$out"
+}
+
+# bats test_tags=live
+@test "live: Shep and desks search offline with the agents key and keep their own op" {
+  local pi dir="$BATS_TEST_TMPDIR" role out cwd check calls
+  pi="$(real_pi)"
+  [[ -n "$pi" ]] || skip "Pi not found; search proof not run"
+  unset OP_SERVICE_ACCOUNT_TOKEN BERCAIL_OP_SERVICE_ACCOUNT
+  mkdir -p "$dir/extensions" "$dir/op-shim" "$dir/system" "$HOME/.config/bercail"
+  cp -f "$ROOT"/bstack/pi/extensions/{guard,web-search}.ts "$dir/extensions/"
+  mkdir -m 700 "$HOME/private"
+  (umask 077; printf 'dummy-agents\n' >"$HOME/private/agents.op"; printf 'dummy-desk\n' >"$HOME/private/desk.op")
+  git init -q "$dir/desk"
+  cat >"$HOME/.config/bercail/config.toml" <<EOF
+[bstack]
+exa_key_ref = "op://Agents/Exa/credential"
+op_service_account = "~/private/agents.op"
+[desk_secrets."$dir/desk"]
+op_service_account = "~/private/desk.op"
+EOF
+  printf '#!/bin/sh\necho app >>"$HOME/calls"\nexit 1\n' >"$dir/bin/op"
+  cat >"$dir/system/op" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$HOME/calls"
+case "$OP_SERVICE_ACCOUNT_TOKEN:$1" in
+  dummy-agents:read) echo fake-exa-key ;;
+  dummy-desk:whoami) echo desk-account-ok ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod 555 "$dir/system/op" "$dir/system"
+  teardown() { chmod 755 "$BATS_TEST_TMPDIR/system"; }
+  sed 's|^for candidate in .*; do$|for candidate in "$BATS_TEST_TMPDIR/system/op"; do|' "$ROOT/bstack/pi/op-shim/op" >"$dir/op-shim/op"
+  grep -Fxq 'for candidate in "$BATS_TEST_TMPDIR/system/op"; do' "$dir/op-shim/op"
+  chmod +x "$dir/op-shim/op"
+  cat >"$dir/offline.ts" <<'EOF'
+export default function() {
+  globalThis.fetch = async (_, options) => {
+    const key = new Headers(options.headers).get('x-api-key');
+    const text = key === 'fake-exa-key' ? 'agents-search-ok' : 'wrong key';
+    return Response.json({ id: 1, result: { content: [{ type: 'text', text }] } });
+  };
+}
+EOF
+  for role in shep shep-bg lead builder; do
+    : >"$HOME/calls"
+    cwd="$dir" check="$dir/bin/op" calls='read op://Agents/Exa/credential'
+    export PI_GUARD_COMMANDS='[{"query":"offline"},"command -v op"]'
+    if [[ "$role" == lead || "$role" == builder ]]; then
+      cwd="$dir/desk" check=desk-account-ok calls+=$'\nwhoami'
+      PI_GUARD_COMMANDS='[{"query":"offline"},"op whoami"]'
+    fi
+    out="$(cd "$cwd" && PATH="$dir/bin:/usr/bin:/bin" BERCAIL_ROLE="$role" BERCAIL_BIN="$ROOT/bin/bercail" \
+      "$pi" --offline --no-session --no-extensions --no-mcp --no-skills --no-context-files --no-prompt-templates \
+      -e "$dir/offline.ts" -e "$dir/extensions/web-search.ts" -e "$dir/extensions/guard.ts" \
+      -e "$ROOT/tests/pi_guard_provider.ts" --model fake-guard/model --mode json -p inspect 2>&1)" || fail "$role: Pi failed"
+    [[ "$out" != *dummy-agents* && "$out" != *dummy-desk* && "$out" != *fake-exa-key* ]] || fail "$role: leaked a secret"
+    [[ "$(<"$HOME/calls")" == "$calls" ]] || fail "$role: unexpected op call"
+    [[ "$out" == *agents-search-ok* && "$out" == *"$check"* ]] || fail "$role: search or shell account mismatch"
+  done
 }
 
 # bats test_tags=live

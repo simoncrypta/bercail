@@ -94,19 +94,20 @@ const hostWith = (
   files: Record<string, string>,
   spawned: Array<string> = [],
 ) => {
-  const missing = (path: string) => Effect.fail(new Error(path)) as never;
+  const missing = (method: string) =>
+    Effect.fail(PlatformError.systemError({ _tag: "NotFound", module: "test", method }));
   const disk = FileSystem.layerNoop({
     stat: (path) =>
-      path in files ? Effect.succeed({ type: "File", mode: 0o755 } as FileSystem.File.Info) : missing(path),
-    access: (path) => (path in files ? Effect.void : missing(path)),
-    readFile: (path) => (path in files ? Effect.succeed(Buffer.from(files[path]!)) : missing(path)),
-    readFileString: (path) => (path in files ? Effect.succeed(files[path]!) : missing(path)),
+      path in files ? Effect.succeed({ type: "File", mode: 0o755 } as FileSystem.File.Info) : missing("stat"),
+    access: (path) => (path in files ? Effect.void : missing("access")),
+    readFile: (path) => (path in files ? Effect.succeed(Buffer.from(files[path]!)) : missing("readFile")),
+    readFileString: (path) => (path in files ? Effect.succeed(files[path]!) : missing("readFileString")),
   });
   const noSpawn = Layer.succeed(
     ChildProcessSpawner.ChildProcessSpawner,
     ChildProcessSpawner.make((command) => {
       spawned.push(command._tag === "StandardCommand" ? command.command : command._tag);
-      return Effect.fail(PlatformError.systemError({ _tag: "NotFound", module: "test", method: "spawn" }));
+      return missing("spawn");
     }),
   );
   return platformLayer(platform).pipe(

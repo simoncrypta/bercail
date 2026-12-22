@@ -8,6 +8,7 @@ import { basename, dirname, isAbsolute } from "node:path";
 import { isatty } from "node:tty";
 import { Console, Context, Effect, FileSystem, Option, Stdio } from "effect";
 import { Argument, CliError, Command, Flag } from "effect/cli";
+import { searchAccount } from "../deskSecret.ts";
 import { unifiedDiff } from "../diff.ts";
 import { Paths, Which } from "../platform/capabilities.ts";
 import { text, UserConfig } from "../platform/config.ts";
@@ -18,7 +19,7 @@ import { section } from "../platform/toml.ts";
 import { Failed, usage as usageError } from "./failed.ts";
 
 const USAGE =
-  "usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run]";
+  "usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run] | search";
 
 export const die = (message: string) =>
   Console.error(`error: ${message}`).pipe(Effect.andThen(Effect.fail(new Failed())));
@@ -38,6 +39,20 @@ const get = Command.make("get", { name: Argument.String("section"), key: Argumen
     yield* Console.log(value);
   }),
 ).pipe(Command.withDescription("A config.toml value as bercail reads it"));
+
+// One snapshot for Pi, independent of the repo policy. Neither secret is read here.
+const search = Command.make("search", {}, () =>
+  Effect.gen(function* () {
+    const user = yield* UserConfig;
+    if (user.unreadable) {
+      return yield* die(`cannot read ${user.file} to check the agents token path`);
+    }
+    const rows = Option.getOrElse(user.records, () => []);
+    const ref = text(rows, ["bstack"], "exa_key_ref")?.trimEnd();
+    const account = yield* searchAccount((yield* Paths).home, text(rows, ["bstack"], "op_service_account"));
+    yield* Console.log(JSON.stringify({ ref: ref?.startsWith("op://") ? ref : undefined, ...account }));
+  }),
+).pipe(Command.withDescription("The Exa reference and checked service-account path for Pi, as JSON"));
 
 interface Flags {
   readonly dry: boolean;
@@ -203,5 +218,5 @@ const unset = Command.make("unset", target, ({ flags, ...args }) => change(flags
 
 export const configCommand = Command.make("config", {}, () => usage).pipe(
   Command.withDescription("bercail's config.toml"),
-  Command.withSubcommands([get, set, unset]),
+  Command.withSubcommands([get, set, unset, search]),
 );
