@@ -84,11 +84,12 @@ desk as usual. Do not resend the issue prompt: the session has it.
 
 ```bash
 AGENT="$HOME/.local/bin/bercail-desk-agent"
-# Use the verified session, address and folder.
+# Use the verified session and folder. Write the address itself (t7 here), not
+# a variable: the guard refuses an hc send whose terminal it cannot read.
 argv=(pi --session-id "$SESSION")
 printf -v command 'cd %q && exec %q' "$FOLDER" "$AGENT"
 printf -v args ' %q' "${argv[@]}"
-hc send "$ADDRESS" "$command$args"
+hc send t7 "$command$args"
 ```
 
 Say which desks you put back and on what evidence, and which you left alone.

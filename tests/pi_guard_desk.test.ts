@@ -947,7 +947,7 @@ test("the extension reads a push's URLs with git and lets only a scratch repo th
 });
 
 test("an agent but Shep types with hc send, keys or interrupt only into its own terminals", () => {
-  const terminals = { t2: true, "rzr6-build": true, t51n: false };
+  const terminals = { t2: "own", "rzr6-build": "own", t51n: "other" } as const;
   for (const role of ["", "builder", "judge", "autopilot", "shep-bg"]) {
     const at = { ...desk, role, terminals };
     for (const command of [
@@ -991,12 +991,12 @@ test("an agent but Shep types with hc send, keys or interrupt only into its own 
   });
   for (const command of ["hc read t51n", "hc get t51n", "hc ls", "hc send --help", "hc wait t51n"])
     expect(decided(command), command).toStrictEqual({ action: "allow" });
-  // Shep dispatches and answers desks: it types into any terminal.
-  expect(decided("hc send t51n hi", { ...desk, role: "shep" })).toStrictEqual({ action: "allow" });
+  // Shep dispatches and answers desks: it types into any terminal but a picker.
+  expect(decided("hc send t51n hi", { ...desk, role: "shep", terminals })).toStrictEqual({ action: "allow" });
 });
 
 test("a command handed to hc run or hc exec gets the answer it gets bare, for every role", () => {
-  const terminals = { t2: true, t51n: false };
+  const terminals = { t2: "own", t51n: "other" } as const;
   const commands = [
     "git push --force origin master",
     "git push origin main",
@@ -1074,7 +1074,7 @@ test("the extension asks hc whose terminal it is: its own, a child it started, o
     if (cmd !== "hc") return { code: 0, stdout: "{}", stderr: "" };
     const found = args[0] === "get" ? terminals[args[1]] : undefined;
     return found
-      ? { code: 0, stdout: JSON.stringify(found), stderr: "" }
+      ? { code: 0, stdout: JSON.stringify({ argv: ["pi"], foreground: null, ...found }), stderr: "" }
       : { code: 3, stdout: "", stderr: "not_found" };
   });
   const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
@@ -1084,13 +1084,16 @@ test("the extension asks hc whose terminal it is: its own, a child it started, o
   const refused = { block: true, reason: expect.stringMatching(/Shep's dispatch/) };
   for (const command of ["hc send t1 hi", "hc send t2 hi", "hc keys build enter"])
     expect(await call(command), command).toBeUndefined();
-  // Not its space shell, another desk, a name hc does not know, or another machine's t2.
-  for (const command of ["hc send t0 hi", "hc send t9 hi", "hc send t8 hi", "hc send gone hi", "hc send vps/t2 hi"])
+  // Not its space shell or another desk. A name hc does not know, or another machine's t2,
+  // may be the person's picker.
+  for (const command of ["hc send t0 hi", "hc send t9 hi", "hc send t8 hi"])
     expect(await call(command), command).toMatchObject(refused);
+  for (const command of ["hc send gone hi", "hc send vps/t2 hi"])
+    expect(await call(command), command).toMatchObject({ block: true, reason: expect.stringMatching(/picker/) });
   // Handed to hc exec, it is looked up the same.
   expect(await call("hc exec bash -c 'hc send t9 hi'")).toMatchObject(refused);
   expect(await call("hc exec bash -c 'hc send t2 hi'")).toBeUndefined();
-  expect(await call("hc exec --on vps hc send t2 hi")).toMatchObject(refused);
+  expect(await call("hc exec --on vps hc send t2 hi")).toMatchObject({ block: true });
   expect(exec).toHaveBeenCalledWith("hc", ["get", "t9", "--json"], expect.anything());
   // An autopilot desk is a desk: its space shell is not its lead.
   vi.stubEnv("BERCAIL_ROLE", "autopilot");
@@ -1110,6 +1113,90 @@ test("the extension asks hc whose terminal it is: its own, a child it started, o
   // With no terminal of its own (a headless run), every terminal is another's.
   vi.stubEnv("HC_TERMINAL_ID", "");
   expect(await call("hc send t1 hi")).toMatchObject(refused);
+});
+
+test("no agent, Shep included, types into the person's terminal picker or through an hc path the guard cannot read", () => {
+  const terminals = { t7: "picker", t51n: "other", t2: "own" } as const;
+  const picker = { action: "block", reason: expect.stringMatching(/^t7 runs the person's terminal picker/) };
+  const attach = { action: "block", reason: expect.stringMatching(/^hc attach without --observe/) };
+  for (const role of ["shep", "shep-bg", "", "builder", "judge", "autopilot"]) {
+    const at = { ...desk, role, terminals };
+    for (const command of ["hc send t7 'y'", "hc keys t7 1 enter", "hc interrupt t7", "hc exec bash -c 'hc keys t7 y'"])
+      expect(decided(command, at), `${role}: ${command}`).toStrictEqual(picker);
+    // A target it cannot read may be the picker.
+    for (const command of ['hc send "$(cat picker)" y', "hc keys `cat picker` y", "hc send $T y"])
+      expect(decided(command, at), `${role}: ${command}`).toMatchObject({
+        action: "block",
+        reason: expect.stringMatching(/cannot read which terminal/),
+      });
+    // Another machine's terminal is looked up, which refuses it (the extension's test).
+    expect(decided("hc keys machine/t7 y", at), role).toStrictEqual({ action: "need-terminal", target: "machine/t7" });
+    for (const command of ["hc attach t7", "hc attach", "hc --json attach t51n", "hc", "hc --json", "hc connect"])
+      expect(decided(command, at), `${role}: ${command}`).toStrictEqual(attach);
+    for (const command of [
+      "hc attach --observe t7",
+      "hc attach --help",
+      "hc --version",
+      "hc --skill",
+      "hc connect -h",
+      "hc read t7",
+    ])
+      expect(decided(command, at), `${role}: ${command}`).toStrictEqual({ action: "allow" });
+    expect(decided("hc send t2 hi", at), role).toStrictEqual({ action: "allow" });
+  }
+  // Shep still types into another terminal.
+  expect(decided("hc send t51n hi", { ...desk, role: "shep", terminals })).toStrictEqual({ action: "allow" });
+});
+
+test("the extension knows the picker by what runs in a terminal, and counts one hc cannot describe as the picker", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "shep");
+  vi.stubEnv("HC_TERMINAL_ID", "t1");
+  const node = ["node", "/home/me/.local/share/bercail/shep/pi/question-cli.ts", "pick"];
+  const terminals: Record<string, object> = {
+    t1: { address: "t1", parent: null, argv: ["pi"] },
+    // The picker hc started, as a shell line, and one the person started in their own shell.
+    t3: { address: "t3", parent: null, argv: ["sh", "-c", "bercail shep pick"], foreground: null },
+    t4: { address: "t4", parent: null, argv: ["bash"], foreground: { argv: ["bash", "/bin/bercail", "shep", "pick"] } },
+    t5: { address: "t5", parent: null, argv: ["bash"], foreground: { argv: node } },
+    // A label says nothing: an agent can set one.
+    t6: { address: "t6", parent: null, argv: ["bash"], foreground: null, labels: { "bercail.role": "picker" } },
+    t8: { address: "t8", parent: null, argv: ["bash"], foreground: { argv: ["vim", "notes.md"] } },
+    // A reply that does not say what runs.
+    t9: { address: "t9", parent: null },
+    t10: { address: "t10", parent: null, argv: ["bash"], foreground: { argv: "bash" } },
+  };
+  const exec = vi.fn(async (cmd: string, args: string[]) => {
+    if (cmd !== "hc") return { code: 0, stdout: "{}", stderr: "" };
+    if (args[1] === "garbled") return { code: 0, stdout: "not json", stderr: "" };
+    const found = args[0] === "get" ? terminals[args[1]] : undefined;
+    return found
+      ? { code: 0, stdout: JSON.stringify(found), stderr: "" }
+      : { code: 3, stdout: "", stderr: "not_found" };
+  });
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const ctx = { hasUI: true, cwd: "/work", ui: {} };
+  const call = (command: string) => handlers.tool_call({ toolName: "bash", toolCallId: "p", input: { command } }, ctx);
+  const picker = { block: true, reason: expect.stringMatching(/runs the person's terminal picker/) };
+  // Shep: by argv, by foreground, when hc get fails or says nothing it reads, and on another machine.
+  for (const target of ["t3", "t4", "t5", "t9", "t10", "gone", "garbled", "machine/t7"])
+    for (const verb of ["send", "keys", "interrupt"])
+      expect(await call(`hc ${verb} ${target}${verb === "interrupt" ? "" : " y"}`), `${verb} ${target}`).toMatchObject(
+        picker,
+      );
+  for (const command of ["hc send t6 hi", "hc send t8 hi", "hc keys t1 enter"])
+    expect(await call(command), command).toBeUndefined();
+  // A desk is refused the picker for the same reason, before it is refused another's terminal.
+  vi.stubEnv("BERCAIL_ROLE", "");
+  for (const command of ["hc send t3 y", "hc keys t5 y", "hc interrupt t4"])
+    expect(await call(command), command).toMatchObject(picker);
+  // Shep with no terminal of its own, or one hc cannot read, still finds the picker.
+  vi.stubEnv("BERCAIL_ROLE", "shep");
+  for (const self of ["", "garbled"]) {
+    vi.stubEnv("HC_TERMINAL_ID", self);
+    expect(await call("hc send t5 y"), self).toMatchObject(picker);
+    expect(await call("hc send t8 hi"), self).toBeUndefined();
+  }
 });
 
 test("the extension refuses a git step that changes HEAD, the index or refs while an earlier call of its message does too", async () => {

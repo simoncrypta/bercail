@@ -212,8 +212,8 @@ async function decideNow(ticket: Pick<GuardTicket, "command" | "cwd">) {
         .filter((sub) => sub.audience === "read-only" && typeof sub.name === "string")
         .map((s) => s.name as string);
     },
-    // Shep types into any terminal: the guard never looks one up for it.
-    terminal: async () => false,
+    // The worker does not read hc: a terminal the command types into counts as the picker's.
+    terminal: async () => "picker" as const,
   });
 }
 

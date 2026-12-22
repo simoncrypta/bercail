@@ -221,7 +221,7 @@ test("blocked: a substitution that prints nothing or a space", () => {
   blocked("op $(true) read foo | cat", tui, /empty/);
   blocked("bash -c 'op $(true) read foo' | cat", tui, /empty/);
   blocked("bash -c 'op --account $(echo test) read foo' | cat", tui, /empty/);
-  blocked("hc $(true) send t1 hi", { ...tui, terminals: { t1: false } }, /which terminal/);
+  blocked("hc $(true) send t1 hi", { ...tui, terminals: { t1: "other" } }, /which terminal/);
   // The substitution's text is no check of the parent's: ${pw:?} there exits only its subshell.
   blocked('pw=$(op read foo); x=$(echo "${pw:?}"); send "$pw"', tui, /empty/);
 });

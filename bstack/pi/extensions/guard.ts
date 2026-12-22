@@ -99,9 +99,10 @@ export type GuardInput = {
   captured?: boolean;
   /** Where a read-only role's write tool may write: the temp dirs, and new files under ROOT/.bercail/. */
   readOnlyWrites?: { tmp: string[]; root: string; exists: (path: string) => boolean };
-  /** Per hc terminal a command types into: whether it is this agent's own (itself, a
-   *  child it started, or, for a bstack sibling, its lead). Missing: not looked up. */
-  terminals?: Record<string, boolean>;
+  /** Per hc terminal a command types into: "own" for this agent's own (itself, a child it
+   *  started, or, for a bstack sibling, its lead), "picker" for one that runs the person's
+   *  terminal picker or whose program hc could not say, else "other". Missing: not looked up. */
+  terminals?: Record<string, TerminalKind>;
   /** The machine hc run or exec --on starts this command on: a terminal it names is that machine's. */
   machine?: string;
   /** This command came through a runner from words with a substitution, whose output may
@@ -157,6 +158,8 @@ export type GuardDecision =
   | { action: "need-policy"; dir: string }
   | { action: "need-entire-help"; command: string }
   | { action: "need-terminal"; target: string };
+
+export type TerminalKind = "own" | "other" | "picker";
 
 const force = "Force-push is blocked. Push without --force, or ask the person.";
 const autopilotForce =
@@ -220,6 +223,10 @@ const hcInputUnread =
   "The guard cannot read which terminal this hc command types into. Name it as a plain address or name, with no $( ) or backtick in the command: hc send <terminal> <text>.";
 const hcInputRefused = (target: string) =>
   `hc send, keys and interrupt type only into your own terminals: those you started, and, for a bstack sibling, its lead. ${target} is not one of them, or hc does not know it. Work reaches another desk only through Shep's dispatch: put what it needs in your report.`;
+const hcInputPicker = (target: string) =>
+  `${target} runs the person's terminal picker (bercail shep pick), or hc could not say what runs there. Keys typed into it would answer Shep's Decisions cards as the person, so no agent types there, Shep included. Leave the card to the person.`;
+const hcAttach =
+  "hc attach without --observe, a bare hc, and hc connect can type into any terminal, the person's picker included, and the guard cannot read which. Read a terminal with hc read or hc attach --observe, and type with hc send, keys or interrupt.";
 const pickCommand =
   "The terminal picker (bercail shep pick) is the person's, at their own terminal: it answers Shep's Decisions cards as them. Leave it to them.";
 const routineAsk = "A request about a routine is the person's, sent from the Routines panel. Leave it to them.";
@@ -2756,16 +2763,31 @@ function hcInputTarget(words: string[]): string | undefined {
   return "";
 }
 
-// An agent other than Shep types only into its own terminals, as hc names them plainly.
-// Work reaches another desk through Shep's dispatch, as data, never typed in. One named
-// on another machine is that machine's, which hc addresses as machine/t7 from here.
+// hc attach that may type (no --observe), a bare hc, which picks a terminal and attaches,
+// and hc connect, hc's whole API: each can type into a terminal the guard cannot read.
+function hcTypesUnread(words: string[]): boolean {
+  if (basename(words[0] ?? "") !== "hc") return false;
+  const options = words.includes("--") ? words.slice(0, words.indexOf("--")) : words;
+  if (["--help", "-h", "--version", "-V", "--licenses", "--skill"].some((flag) => options.includes(flag))) return false;
+  const verb = words.slice(1).find((word) => !word.startsWith("-"));
+  return verb === undefined || verb === "connect" || (verb === "attach" && !options.includes("--observe"));
+}
+
+// Every agent types only into a terminal hc names plainly and that runs no picker: keys
+// there answer Decisions cards as the person (docs/shep.md#the-terminal-picker). Past that,
+// Shep types into any terminal; another agent only into its own. Work reaches another desk
+// through Shep's dispatch, as data, never typed in. One named on another machine is that
+// machine's, which hc addresses as machine/t7 from here.
 function decideHcInput(words: string[], input: GuardInput, subs: boolean): GuardDecision {
+  if (hcTypesUnread(words)) return block(hcAttach);
   const named = hcInputTarget(words);
-  if (named === undefined || input.role === "shep") return allow;
+  if (named === undefined) return allow;
   const target = named && input.machine ? `${input.machine}/${named}` : named;
   if (subs || !/^\w[\w./-]*$/.test(target)) return block(hcInputUnread);
   if (!input.terminals || !Object.hasOwn(input.terminals, target)) return { action: "need-terminal", target };
-  return input.terminals[target] === true ? allow : block(hcInputRefused(target));
+  const kind = input.terminals[target];
+  if (kind === "picker") return block(hcInputPicker(target));
+  return kind === "own" || input.role === "shep" ? allow : block(hcInputRefused(target));
 }
 
 // Only the guard launches the worker. Runners and hc check their entry script as its own command.
@@ -2781,6 +2803,16 @@ function runsPicker(words: string[]): boolean {
   return (
     questionOp(words, "pick") ||
     plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "shep" && plain[i + 2] === "pick")
+  );
+}
+
+// Whether an hc terminal's argv runs the picker: as its own words, or in a shell line it
+// runs (hc run takes one word as one). An argv that is not a list of words may be one.
+function argvRunsPicker(argv: unknown): boolean {
+  if (!Array.isArray(argv) || !argv.every((word) => typeof word === "string")) return true;
+  if (runsPicker(argv)) return true;
+  return shellScripts(commandWords(argv)).some((script) =>
+    segmentsOf(script).some((segment) => argvRunsPicker(segment.words)),
   );
 }
 
@@ -4795,26 +4827,31 @@ async function scratchPushAt(
   }
 }
 
-// Whether hc's terminal TARGET is this agent's own: its terminal, a child it started, or,
-// when it is a bstack builder, judge or autopilot sibling (started with BERCAIL_SIBLING=1,
-// fixed in its environment where a label could be changed), the lead that started it. A
-// desk, an autopilot desk too, has its space's shell as parent and never types there. Not
-// when it has no terminal, TARGET is on another machine (machine/t7: a parent there is
-// that machine's address), or hc cannot say.
-async function ownTerminal(pi: ExtensionAPI, target: string, signal: AbortSignal | undefined): Promise<boolean> {
-  const self = process.env.HC_TERMINAL_ID;
-  if (!self || target.includes("/")) return false;
+// What hc's terminal TARGET is to this agent. "picker" when its argv or its foreground's
+// runs the person's picker, by what runs and not by a label an agent can change, or when
+// hc cannot say: a failed hc get, or TARGET on another machine (machine/t7), whose
+// program the guard does not read. "own" for its terminal, a child it started, or, when it
+// is a bstack builder, judge or autopilot sibling (started with BERCAIL_SIBLING=1, fixed in
+// its environment where a label could be changed), the lead that started it. A desk, an
+// autopilot desk too, has its space's shell as parent and never types there.
+async function terminalKind(pi: ExtensionAPI, target: string, signal: AbortSignal | undefined): Promise<TerminalKind> {
+  if (target.includes("/")) return "picker";
+  type Got = { address?: unknown; parent?: unknown; argv?: unknown; foreground?: { argv?: unknown } | null };
   const get = async (terminal: string) => {
     const out = await pi.exec("hc", ["get", terminal, "--json"], { timeout: 5000, signal });
-    return out.code === 0 ? (JSON.parse(out.stdout) as { address?: unknown; parent?: unknown }) : undefined;
+    return out.code === 0 ? (JSON.parse(out.stdout) as Got) : undefined;
   };
+  const self = process.env.HC_TERMINAL_ID;
   try {
-    const [it, me] = await Promise.all([get(target), get(self)]);
-    if (typeof it?.address !== "string" || typeof me?.address !== "string") return false;
+    // A self hc cannot read makes the target another's, never a picker.
+    const [it, me] = await Promise.all([get(target), self ? get(self).catch(() => undefined) : undefined]);
+    if (typeof it?.address !== "string" || argvRunsPicker(it.argv)) return "picker";
+    if (it.foreground != null && argvRunsPicker(it.foreground.argv)) return "picker";
+    if (typeof me?.address !== "string") return "other";
     const lead = process.env.BERCAIL_SIBLING === "1" && it.address === me.parent;
-    return it.address === me.address || it.parent === me.address || lead;
+    return it.address === me.address || it.parent === me.address || lead ? "own" : "other";
   } catch {
-    return false;
+    return "picker";
   }
 }
 
@@ -5104,7 +5141,7 @@ export type Lookups = {
   branch: (dir: string) => Promise<string>;
   policy: (dir: string) => Promise<Policy>;
   entireHelp: (command: string) => Promise<readonly string[]>;
-  terminal: (target: string) => Promise<boolean>;
+  terminal: (target: string) => Promise<TerminalKind>;
 };
 
 // The decision on a tool call with every lookup it needs made, and the input it was
@@ -5145,7 +5182,7 @@ export async function decideLive(
       else if (decision.action === "need-entire-help")
         worst = { ...worst, entireHelp: { ...worst.entireHelp, [decision.command]: [] } };
       else if (decision.action === "need-terminal")
-        worst = { ...worst, terminals: { ...worst.terminals, [decision.target]: false } };
+        worst = { ...worst, terminals: { ...worst.terminals, [decision.target]: "picker" } };
       decision = decideTool(tool, command, worst, path);
     }
     if (decision.action !== "block") decision = ask(tooManyReposAsk, "unknown");
@@ -7696,7 +7733,7 @@ export default function (pi: ExtensionAPI) {
       branch: (dir) => branchAt(pi, dir, ctx.signal),
       policy: async (dir) => policyFromJson(await policyJson(pi, dir, ctx.signal)),
       entireHelp: async (key) => (entireHelp[key] ??= await entireReadOnly(pi, key, ctx.cwd, ctx.signal)),
-      terminal: (target) => ownTerminal(pi, target, ctx.signal),
+      terminal: (target) => terminalKind(pi, target, ctx.signal),
     };
     // Why a call beside this one keeps it from shep_may_run: one the guard would not let
     // run as it is, decided as the guard decides that call's own check, from the same
