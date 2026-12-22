@@ -34,6 +34,8 @@ const chains: Record<string, string[]> = {
 };
 const provider = (name: string) => name.split("/")[0];
 const id = (name: string) => name.slice(name.indexOf("/") + 1);
+// An id without its version: a judge on a newer Sonnet is no second opinion on an older one's work.
+const line = (name: string) => id(name).replace(/-?\d+(?:\.\d+)*/g, "");
 // A limit that names no reset: try again after this long. One whose reset has passed: after a second.
 const unknownReset = 5 * 60_000;
 const passedReset = 1_000;
@@ -443,8 +445,41 @@ export default function (pi: ExtensionAPI) {
     });
   }
 
-  // Pi fuzzy-matches --model: a paid-looking pin can select a -free model.
   const role = process.env.BERCAIL_ROLE || "lead";
+  // The models that did this Pi's work, for `bercail sibling` to pick a judge by: a label on the
+  // lead's terminal, one key a writer, which outlasts the builder's own terminal.
+  const recorded = new Set<string>();
+  const record = async (models: string[], ctx: ExtensionContext) => {
+    const me = process.env.HC_TERMINAL_ID;
+    const fresh = models.filter((model) => !recorded.has(model));
+    if (!me || !fresh.length || chains[role] !== work) return;
+    const hc = async (...args: string[]) => {
+      const out = await pi.exec("hc", args, { timeout: 5000 });
+      if (out.code !== 0) throw new Error(out.stderr);
+      return out.stdout;
+    };
+    try {
+      const get = async (address: string) => JSON.parse(await hc("get", address, "--json"));
+      const lead = process.env.BERCAIL_SIBLING === "1" ? (await get(me)).parent : me;
+      const key = `bercail.worked.${me}`;
+      // An earlier session in this terminal (/new) recorded its own.
+      const before = (await get(lead)).labels?.[key]?.split(",") ?? [];
+      await hc("label", lead, `${key}=${[...new Set([...before, ...fresh])].join(",")}`);
+      for (const model of fresh) recorded.add(model);
+    } catch {
+      // The next answer tries again.
+      ctx.ui.notify(`hc did not record ${fresh.join(", ")} on the lead: a judge could run on it`, "warning");
+    }
+  };
+  // A failed answer ran no tools, so its model wrote nothing.
+  const worked = (message: { role: string }) => {
+    const { role: from, stopReason, model } = message as AssistantMessage;
+    return from === "assistant" && stopReason !== "error" ? [model] : [];
+  };
+  // Before the answer's tools run, one of which can start the judge.
+  pi.on("message_end", (event, ctx) => record(worked(event.message), ctx));
+
+  // Pi fuzzy-matches --model: a paid-looking pin can select a -free model.
   const shep = role === "shep" || role === "discuss";
   const free = (ctx: ExtensionContext) => shep && /-free$/i.test(ctx.model?.id ?? "");
   if (shep) {
@@ -476,6 +511,12 @@ export default function (pi: ExtensionAPI) {
     delete process.env.BERCAIL_GPT_AUTHOR;
     if (ctx.model) desk = { name: `${ctx.model.provider}/${ctx.model.id}`, level: pi.getThinkingLevel() };
     restoreFailures(ctx);
+    // A resumed session can hold work this terminal's label lacks: another terminal's, or from before labels.
+    const entries = ctx.sessionManager.getEntries();
+    await record(
+      [...new Set(entries.flatMap((entry) => (entry.type === "message" ? worked(entry.message) : [])))],
+      ctx,
+    );
   });
   pi.on("session_tree", (_event, ctx) => restoreFailures(ctx));
   // A switch the person makes moves the desk; the fallback's own do not.
@@ -501,13 +542,13 @@ export default function (pi: ExtensionAPI) {
       (name): name is string => !!name && !seen.has(id(name)) && !!seen.add(id(name)),
     );
   };
-  // What a judge must not take: the lead's model and the work chain's models.
+  // What a judge must not take: the models that did the work, and the work chain's.
   const workers = () => {
     const models = routes();
-    const names = [process.env.BERCAIL_LEAD_MODEL, ...work.map((w) => models.get(w))];
-    return new Set(names.filter((name): name is string => !!name).map(id));
+    const names = [...(process.env.BERCAIL_AUTHOR_MODELS ?? "").split(","), ...work.map((w) => models.get(w))];
+    return new Set(names.filter((name): name is string => !!name).map(line));
   };
-  const independent = (name: string) => role !== "judge" || name === desk?.name || !workers().has(id(name));
+  const independent = (name: string) => role !== "judge" || name === desk?.name || !workers().has(line(name));
   // At a user message, back up the chain to the highest model whose limit has lifted.
   const restore = async (ctx: any) => {
     if (safety || !desk || !ctx.model) return;

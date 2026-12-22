@@ -106,6 +106,7 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
     ui: { notify: vi.fn(), setStatus: vi.fn() },
     sessionManager: {
       getBranch: () => branch,
+      getEntries: () => branch,
       getSessionId: () => "session-1b44",
       getSessionFile: () => join(dir, "session.jsonl"),
     },
@@ -509,7 +510,7 @@ it("review-pr's reviewer waits on its own model in mixed mode", async () => {
 
 it("a judge does not climb back to a step that did the work", async () => {
   vi.stubEnv("BERCAIL_ROLE", "judge");
-  vi.stubEnv("BERCAIL_LEAD_MODEL", "claude-sonnet-5-5");
+  vi.stubEnv("BERCAIL_AUTHOR_MODELS", "claude-sonnet-5-5");
   chainProfile();
   const sol = as("openai/gpt-6.2-sol");
   const judge = host(sol, ["openai", "claude-bridge", "opencode-go"]);
@@ -599,7 +600,7 @@ it.each([
   ["claude-sonnet-5-5", glm, "nothing"],
 ])("a judge for a %s lead, with %s doing the work, takes %s", async (lead, opencode, to) => {
   vi.stubEnv("BERCAIL_ROLE", "judge");
-  vi.stubEnv("BERCAIL_LEAD_MODEL", lead);
+  vi.stubEnv("BERCAIL_AUTHOR_MODELS", lead);
   chainProfile(opencode);
   const judge = host(as(astra), ["openai", "opencode-go", "claude-bridge"]);
   await judge.turn(gptLimit(as(astra)));
@@ -610,6 +611,109 @@ it.each([
       expect.arrayContaining([`${sonnet}: not independent of the work`, `${glm}: not independent of the work`]),
     );
   }
+});
+
+it("a limited Sol judge skips the Sonnet a builder fell back to, and takes GLM", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  vi.stubEnv("BERCAIL_AUTHOR_MODELS", "claude-opus-5-5,gpt-6.3-astra,claude-sonnet-5-5");
+  chainProfile();
+  const sol = as("openai/gpt-6.2-sol");
+  const judge = host(sol, ["openai", "claude-bridge", "opencode-go"]);
+  const result = await judge.turn(gptLimit(sol));
+  expect(judge.setModel.mock.calls).toEqual([[as(glm)]]);
+  expect(result.entries.at(-1).details.skipped).toContain(`${sonnet}: not independent of the work`);
+});
+
+it("a judge skips the newest Sonnet when a builder worked on an older one", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  vi.stubEnv("BERCAIL_AUTHOR_MODELS", "claude-sonnet-4-6");
+  chainProfile();
+  const sol = as("openai/gpt-6.2-sol");
+  const judge = host(sol, ["openai", "claude-bridge", "opencode-go"]);
+  await judge.turn(gptLimit(sol));
+  expect(judge.setModel.mock.calls).toEqual([[as(glm)]]);
+});
+
+// An hc whose terminals are JSON files: get prints one, label sets one key.
+const hcTerminals = (terminals: Record<string, object>) => {
+  for (const [address, terminal] of Object.entries(terminals))
+    writeFileSync(join(dir, `${address}.json`), JSON.stringify(terminal));
+  writeFileSync(
+    join(dir, "bin/hc"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+const [verb, address, pair] = process.argv.slice(2);
+const file = ${JSON.stringify(dir)} + "/" + address + ".json";
+const terminal = JSON.parse(fs.readFileSync(file, "utf8"));
+if (verb === "label") {
+  const [key, value] = pair.split("=");
+  terminal.labels = { ...terminal.labels, [key]: value };
+  fs.writeFileSync(file, JSON.stringify(terminal));
+} else console.log(JSON.stringify(terminal));
+`,
+    { mode: 0o755 },
+  );
+  return (address: string) => JSON.parse(readFileSync(join(dir, `${address}.json`), "utf8")).labels;
+};
+const answer = (name: string, stopReason = "toolUse") => ({
+  message: { role: "assistant", stopReason, provider: as(name).provider, model: as(name).id },
+});
+
+// The stand-in hc is a script with a shebang, which Windows does not run.
+it.skipIf(process.platform === "win32")(
+  "a builder records on its lead each model that answered, not one that only failed",
+  async () => {
+    vi.stubEnv("BERCAIL_ROLE", "builder");
+    vi.stubEnv("BERCAIL_SIBLING", "1");
+    vi.stubEnv("HC_TERMINAL_ID", "t9");
+    const labels = hcTerminals({ t1: { labels: { "bercail.space": "s1" } }, t9: { parent: "t1", labels: {} } });
+    const builder = host(as(astra), ["openai", "claude-bridge"]);
+    await builder.emit("session_start");
+    await builder.emit("message_end", answer(astra, "error"));
+    await builder.emit("message_end", answer(sonnet));
+    await builder.emit("message_end", answer(kimi));
+    expect(labels("t1")).toEqual({ "bercail.space": "s1", "bercail.worked.t9": "claude-sonnet-5-5,kimi-k3.1-pro" });
+    expect(labels("t9")).toEqual({});
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "a lead that switched keeps its earlier models on record, across /new and a resumed session",
+  async () => {
+    vi.stubEnv("HC_TERMINAL_ID", "t1");
+    const labels = hcTerminals({ t1: { labels: { "bercail.worked.t1": "gpt-6.3-astra" } } });
+    const lead = host(as(bridgeOpus), ["claude-bridge"]);
+    lead.ctx.sessionManager.getEntries().push({ type: "message", id: "a1", ...answer(kimi) });
+    await lead.emit("session_start");
+    expect(labels("t1")).toEqual({ "bercail.worked.t1": "gpt-6.3-astra,kimi-k3.1-pro" });
+    await lead.emit("message_end", answer(bridgeOpus));
+    expect(labels("t1")).toEqual({ "bercail.worked.t1": "gpt-6.3-astra,kimi-k3.1-pro,claude-opus-5-5" });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "a model hc could not record is warned about, and recorded at the next answer",
+  async () => {
+    vi.stubEnv("HC_TERMINAL_ID", "t1");
+    const lead = host(as(bridgeOpus), ["claude-bridge"]);
+    writeFileSync(join(dir, "bin/hc"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await lead.emit("message_end", answer(bridgeOpus));
+    expect(lead.ctx.ui.notify.mock.calls.at(-1)).toEqual([expect.stringContaining("claude-opus-5-5"), "warning"]);
+    const labels = hcTerminals({ t1: { labels: {} } });
+    await lead.emit("message_end", answer(bridgeOpus));
+    expect(labels("t1")).toEqual({ "bercail.worked.t1": "claude-opus-5-5" });
+  },
+);
+
+it.skipIf(process.platform === "win32")("a judge records nothing: it wrote none of the change", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  vi.stubEnv("BERCAIL_SIBLING", "1");
+  vi.stubEnv("HC_TERMINAL_ID", "t9");
+  const labels = hcTerminals({ t1: { labels: {} }, t9: { parent: "t1", labels: {} } });
+  const judge = host(as(astra), ["openai"]);
+  await judge.emit("session_start");
+  await judge.emit("message_end", answer(astra));
+  expect([labels("t1"), labels("t9")]).toEqual([{}, {}]);
 });
 
 it("a judge without a Claude login skips Sonnet for GLM", async () => {

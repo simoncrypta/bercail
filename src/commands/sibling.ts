@@ -21,7 +21,7 @@ const COPIED = ["bercail.space", "bercail.issue", "bercail.issue_title"];
 // A role's argv in roles.json: its program, then its words.
 const Argv = Schema.NonEmptyArray(Schema.String);
 
-// The judges bercail update writes for a judge on the desk lead's own model, in
+// The judges bercail update writes for a judge on a model that did the work, in
 // the order one is taken: Sol, then Claude where Claude is allowed.
 const STAND_INS = ["bstack-judge-sol", "bstack-judge-claude"];
 
@@ -32,6 +32,14 @@ const pinOf = (argv: ReadonlyArray<string>) => {
 
 // Astra on openai and on openai-codex, at any effort, is one model.
 const modelOf = (pin: string) => pin.slice(pin.lastIndexOf("/") + 1).split(":", 1)[0] ?? "";
+
+// A model without its version: a judge on a newer Sonnet is no second opinion on
+// an older one's work (line in bstack's fallback.ts).
+const lineOf = (model: string) => model.replaceAll(/-?\d+(?:\.\d+)*/g, "");
+
+// The label a lead, builder or autopilot sets on the lead's terminal, its own
+// address after it: the models it ran on (record in bstack's fallback.ts).
+const WORKED = "bercail.worked.";
 
 // hc's own words when it said any, on one line.
 const hcError = (error: { readonly message: string; readonly stderr?: string | undefined }) =>
@@ -87,52 +95,66 @@ export const siblingCommand = Command.make(
           return yield* new SiblingError({ message: "GPT-only profile is not ready; run bercail reconfigure" });
         }
       }
-      // No model judges its own work. The lead's model is not always the profile's:
-      // a desk started before gpt_only changed keeps its own.
+      const hc = yield* bin("hc");
+      const self = yield* parseJson(yield* run(hc, ["get", caller, "--json"], undefined, 30_000));
+      const labels = at(self, "labels");
+      // No model judges its own work. The models that did it are not always the
+      // profile's: a lead can switch, and a limit moves a builder down its chain.
+      const isJudge = argv.includes("BERCAIL_ROLE=judge");
+      if (isJudge && !lead && !at(labels, `${WORKED}${caller}`)) {
+        return yield* new SiblingError({
+          message: `PI_MODEL is empty and ${caller} has no ${WORKED}${caller} label, so your own model is unknown; report review blocked`,
+        });
+      }
+      const worked = Object.entries(isJsonObject(labels) ? labels : {}).flatMap(([key, value]) =>
+        key.startsWith(WORKED) && typeof value === "string" ? value.split(",") : [],
+      );
+      const authors = new Set([lead, author, ...worked].flatMap((model) => modelOf(model) || []));
+      const lines = new Set([...authors].map(lineOf));
       const pin = pinOf(argv);
       const own = modelOf(pin);
       if (solOnly) {
-        if (!argv.includes("BERCAIL_ROLE=judge") || !/^openai(?:-codex)?\/gpt-\d+(?:\.\d+)*-sol$/.test(pin)) {
+        if (!isJudge || !/^openai(?:-codex)?\/gpt-\d+(?:\.\d+)*-sol$/.test(pin)) {
           return yield* new SiblingError({
             message: "GPT leads require an OpenAI Sol judge; check /login and run bercail reconfigure; review blocked",
           });
         }
-        if (own === author || own === lead) {
-          return yield* new SiblingError({ message: `${role} runs on ${own}, your own model; review blocked` });
+        if (lines.has(lineOf(own))) {
+          return yield* new SiblingError({
+            message: `${role} runs on ${own}, which worked on this change in this or another version; review blocked`,
+          });
         }
-      } else if (lead && argv.includes("BERCAIL_ROLE=judge") && own === lead) {
+      } else if (isJudge && lines.has(lineOf(own))) {
         const standIn = STAND_INS.flatMap((name) => {
           const other = Schema.decodeUnknownOption(Argv)(at(roles, name));
           if (Option.isNone(other)) {
             return [];
           }
-          // One with no --model would run Pi's default model, which can be the lead's.
+          // One with no --model would run Pi's default model, which can be one of them.
           const model = modelOf(pinOf(other.value));
-          return model && model !== own ? [other.value] : [];
+          return model && !lines.has(lineOf(model)) ? [other.value] : [];
         })[0];
         if (standIn === undefined) {
           return yield* new SiblingError({
-            message: `${role} runs on ${own}, your own model, and no judge on another model is set up; report review blocked`,
+            message: `${role} runs on ${own}, which worked on this change in this or another version, and no judge on another model is set up; report review blocked`,
           });
         }
         argv = standIn;
         yield* Console.error(
-          `bercail sibling: ${role} runs on ${own}, your own model; starting it on ${standIn[standIn.indexOf("--model") + 1]}`,
+          `bercail sibling: ${role} runs on ${own}, which worked on this change in this or another version; starting it on ${standIn[standIn.indexOf("--model") + 1]}`,
         );
       }
-      // The judge must exclude the author's model even on a later quota switch.
-      const judge = argv.indexOf("BERCAIL_ROLE=judge");
-      if (lead && judge >= 0) {
-        const pins = [`BERCAIL_LEAD_MODEL=${lead}`];
+      // The judge must exclude the authors' models even on a later quota switch.
+      const after = argv.indexOf("BERCAIL_ROLE=judge") + 1;
+      if (after > 0) {
+        const pins = [`BERCAIL_AUTHOR_MODELS=${[...authors].join(",")}`];
         if (solOnly) {
           pins.push(`BERCAIL_SOL_JUDGE=${pin}`);
         }
-        argv = [...argv.slice(0, judge + 1), ...pins, ...argv.slice(judge + 1)];
+        argv = [...argv.slice(0, after), ...pins, ...argv.slice(after)];
       }
-      const hc = yield* bin("hc");
-      const self = yield* parseJson(yield* run(hc, ["get", caller, "--json"], undefined, 30_000));
       const copied = COPIED.flatMap((key) => {
-        const value = at(at(self, "labels"), key);
+        const value = at(labels, key);
         return typeof value === "string" && value ? ["--label", `${key}=${value}`] : [];
       });
       const dir = resolve(Option.getOrElse(cwd, () => process.cwd()));

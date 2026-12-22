@@ -93,7 +93,7 @@ profile data and lists the providers found dead in the last day. See
   bercail's skills.
 - **The roles** in `pi/roles.json`: the argv `hc` runs for each, with no shell,
   each with its own model and brief. `bstack-judge-sol` and `bstack-judge-claude`
-  stand in for a judge on the lead's own model
+  stand in for a judge on a model that worked on the change
   ([how](../bstack.md#roles-and-models)).
 - **A guard** that blocks force-push, `--no-verify`, and `gh pr merge` for every
   role, and autopilot's push to `main` or `master`. Other commits, pushes, and

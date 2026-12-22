@@ -25,6 +25,7 @@ let states: Array<object | string> = [];
 const working = { state: "live", turn: 0, status: { app: "pi", state: "working" } };
 beforeEach(() => {
   calls = [];
+  self = "{}";
   states = [working];
   vi.stubEnv("HC_BIN", "hc-stand-in");
   vi.stubEnv("HC_TERMINAL_ID", "t657");
@@ -163,7 +164,7 @@ it.effect("a GPT lead gets only the Sol judge even when the trial asks for Fable
       expect(ran()).toEqual([
         "env",
         "BERCAIL_ROLE=judge",
-        "BERCAIL_LEAD_MODEL=gpt-6.3-astra",
+        "BERCAIL_AUTHOR_MODELS=gpt-6.3-astra",
         "BERCAIL_SOL_JUDGE=openai/gpt-6.2-sol",
         ...SOL.slice(2),
       ]);
@@ -181,7 +182,7 @@ it.effect("a GPT lead on Kimi still requires a verified Sol judge, even through 
       calls = [];
       expect((yield* sibling(role, "--name", "j", "Review it.")).ok).toBe(true);
       expect(ran()).toContain("BERCAIL_SOL_JUDGE=openai/gpt-6.2-sol");
-      expect(ran()).toContain("BERCAIL_LEAD_MODEL=kimi-k3.1-pro");
+      expect(ran()).toContain("BERCAIL_AUTHOR_MODELS=kimi-k3.1-pro,gpt-6.3-astra");
     }
     vi.stubEnv("BERCAIL_GPT_AUTHOR", "gpt-6.2-sol");
     expect((yield* sibling("bstack-judge-sol", "--name", "j", "Review it.")).ok).toBe(false);
@@ -211,8 +212,9 @@ it.effect("a GPT lead refuses missing, misrouted and self-reviewing Sol instead 
       ["gpt-6.3-astra", undefined, "OpenAI Sol"],
       ["gpt-6.3-astra", OPUS, "OpenAI Sol"],
       ["gpt-6.3-astra", on("judge", "other/gpt-6.2-sol"), "OpenAI Sol"],
-      ["openai-codex/gpt-6.2-sol:low", SOL, "your own model"],
+      ["openai-codex/gpt-6.2-sol:low", SOL, "worked on this change"],
     ] as const) {
+      calls = [];
       vi.stubEnv("PI_MODEL", lead);
       writeFileSync(
         ROLES,
@@ -221,7 +223,7 @@ it.effect("a GPT lead refuses missing, misrouted and self-reviewing Sol instead 
       const result = yield* sibling("bstack-judge", "--name", "j", "Review it.");
       expect(result.ok).toBe(false);
       expect(result.stderr.at(-1)).toContain(reason);
-      expect(calls).toEqual([]);
+      expect(ran()).toBeUndefined();
     }
   }),
 );
@@ -231,7 +233,7 @@ it.effect("a judge knows which lead model must not stand in for it on a limit", 
     vi.stubEnv("PI_MODEL", "opencode-go/kimi-k3.1-pro:high");
     writeFileSync(ROLES, JSON.stringify({ "bstack-judge": ASTRA }));
     expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).ok).toBe(true);
-    expect(ran()).toContain("BERCAIL_LEAD_MODEL=kimi-k3.1-pro");
+    expect(ran()).toContain("BERCAIL_AUTHOR_MODELS=kimi-k3.1-pro");
   }),
 );
 
@@ -240,10 +242,71 @@ it.effect("a non-GPT lead still needs an independent stand-in for its own model"
     vi.stubEnv("PI_MODEL", "claude-opus-5-5");
     writeFileSync(ROLES, JSON.stringify({ "bstack-judge": OPUS, "bstack-judge-claude": OPUS }));
     expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).ok).toBe(false);
-    expect(calls).toEqual([]);
+    expect(ran()).toBeUndefined();
+    calls = [];
     writeFileSync(ROLES, JSON.stringify({ "bstack-judge": OPUS, "bstack-judge-sol": SOL }));
     expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).ok).toBe(true);
-    expect(ran()).toEqual([...SOL.slice(0, 2), "BERCAIL_LEAD_MODEL=claude-opus-5-5", ...SOL.slice(2)]);
+    expect(ran()).toEqual([...SOL.slice(0, 2), "BERCAIL_AUTHOR_MODELS=claude-opus-5-5", ...SOL.slice(2)]);
+  }),
+);
+
+const SONNET = on("judge", "claude-bridge/claude-sonnet-5-5:high");
+
+it.effect("a judge on the model a builder fell back to is swapped, and told every model that did the work", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.worked.t657": "claude-opus-5-5", "bercail.worked.t700": "gpt-6.3-astra,claude-sonnet-5-5" });
+    vi.stubEnv("PI_MODEL", "claude-opus-5-5");
+    writeFileSync(ROLES, JSON.stringify({ "bstack-judge": SONNET, "bstack-judge-sol": SOL }));
+    const result = yield* sibling("bstack-judge", "--name", "j", "Review it.");
+    expect(result.stderr).toEqual([
+      "bercail sibling: bstack-judge runs on claude-sonnet-5-5, which worked on this change in this or another version; starting it on openai/gpt-6.2-sol:high",
+    ]);
+    expect(ran()).toEqual([
+      ...SOL.slice(0, 2),
+      "BERCAIL_AUTHOR_MODELS=claude-opus-5-5,gpt-6.3-astra,claude-sonnet-5-5",
+      ...SOL.slice(2),
+    ]);
+  }),
+);
+
+it.effect("a judge on a newer version of a builder's model is swapped, and Sol is not taken for Astra", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.worked.t700": "claude-sonnet-4-6,gpt-6.3-astra" });
+    vi.stubEnv("PI_MODEL", "claude-opus-5-5");
+    writeFileSync(ROLES, JSON.stringify({ "bstack-judge": SONNET, "bstack-judge-sol": SOL }));
+    expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).ok).toBe(true);
+    expect(ran()).toContain("openai/gpt-6.2-sol:high");
+  }),
+);
+
+it.effect("a judge on a model the lead switched away from is refused when every stand-in worked too", () =>
+  Effect.gen(function* () {
+    caller({ "bercail.worked.t657": "gpt-6.3-astra,gpt-6.2-sol,claude-opus-5-5" });
+    vi.stubEnv("PI_MODEL", "claude-opus-5-5");
+    writeFileSync(
+      ROLES,
+      JSON.stringify({ "bstack-judge": ASTRA, "bstack-judge-sol": SOL, "bstack-judge-claude": OPUS }),
+    );
+    const result = yield* sibling("bstack-judge", "--name", "j", "Review it.");
+    expect(result.ok).toBe(false);
+    expect(result.stderr.at(-1)).toContain("report review blocked");
+    expect(ran()).toBeUndefined();
+  }),
+);
+
+it.effect("with an empty PI_MODEL a judge goes by the lead's record, and without one is refused", () =>
+  Effect.gen(function* () {
+    writeFileSync(ROLES, JSON.stringify({ "bstack-judge": OPUS, "bstack-judge-sol": SOL }));
+    caller({ "bercail.worked.t657": "claude-opus-5-5" });
+    expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).ok).toBe(true);
+    expect(ran()).toEqual([...SOL.slice(0, 2), "BERCAIL_AUTHOR_MODELS=claude-opus-5-5", ...SOL.slice(2)]);
+    calls = [];
+    // A builder's record says nothing of the lead's own model.
+    caller({ "bercail.worked.t700": "gpt-6.3-astra" });
+    const result = yield* sibling("bstack-judge", "--name", "j", "Review it.");
+    expect(result.ok).toBe(false);
+    expect(result.stderr.at(-1)).toContain("PI_MODEL is empty");
+    expect(ran()).toBeUndefined();
   }),
 );
 
@@ -254,7 +317,7 @@ it.effect("a judge on another model than the lead's, and a builder on the lead's
     const builder = on("builder", "claude-bridge/claude-opus-5-5:high");
     writeFileSync(ROLES, JSON.stringify({ "bstack-judge": ASTRA, "bstack-judge-sol": SOL, "bstack-builder": builder }));
     expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).stderr).toEqual([]);
-    expect(ran()).toEqual([...ASTRA.slice(0, 2), "BERCAIL_LEAD_MODEL=claude-opus-5-5", ...ASTRA.slice(2)]);
+    expect(ran()).toEqual([...ASTRA.slice(0, 2), "BERCAIL_AUTHOR_MODELS=claude-opus-5-5", ...ASTRA.slice(2)]);
     calls = [];
     expect((yield* sibling("bstack-builder", "--name", "b", "Build it.")).stderr).toEqual([]);
     expect(ran()).toEqual(builder);
