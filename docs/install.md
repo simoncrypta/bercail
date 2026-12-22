@@ -91,6 +91,10 @@ With many desks, even `bd show` can time out waiting for the embedded database. 
 
 3. Run `bd dolt start`, then `bercail doctor`. Compare the issues and remotes with the saved results. In a linked worktree check `bd dolt status --json` for the **same data directory, PID and port**, and read a known issue. Only then resume clients. `bd dolt push` and `bd dolt pull` still use the existing remote; no sync is part of the switch.
 
+**Backups and sync are separate.** In server mode bd 1.4 defaults to no automatic backups. This repo sets `backup.enabled: true`, `backup.git-push: false` and `backup.git-repo: ""` to keep backups in `.beads/backup/`.
+
+For private issues, use a private Git repo for Dolt, separate from the public code repo. Dolt 2.8.6 needs an existing branch there, even if the first commit contains no files. Before pushing, verify the repo is private and that `bd dolt remote list` and `bd config get sync.remote` both point to it. `bd dolt push --no-adopt origin` uses the configured Dolt `origin` without adopting the code repo.
+
 bd binds `dolt sql-server` to `127.0.0.1` on a free port recorded in `.beads/dolt-server.port`. Use this only on a trusted machine: other local users can reach that listener. No fixed port, shared server or systemd unit is needed. For explicit server mode, `bercail doctor` runs `BEADS_DOLT_AUTO_START=false bd dolt status --json` in the main checkout. With auto-start off, bd 1.4 pings SQL without waking the server. `bd dolt test` alone can pass on an unrelated open port. A normal bd read can auto-start the server. Once you've checked the data is in place, you can warm it with `bd dolt start`. If that fails, inspect `.beads/dolt-server.log` before retrying.
 
 **Roll back:** pause clients again. Run `bd dolt stop` and verify `bd dolt status --json` reports it stopped. With no `embeddeddolt` already there, move `.beads/dolt` back to `.beads/embeddeddolt` and restore `"dolt_mode": "embedded"` before using bd. Recheck issues and remotes. Keep the current data, not a pre-switch backup missing newer writes.

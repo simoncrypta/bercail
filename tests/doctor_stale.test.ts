@@ -112,6 +112,8 @@ it("doctor exits zero on a complete deployed install with no recorded source", (
     if command -v setsid >/dev/null && command -v timeout >/dev/null; then
       tool_path "$PWD/bin" setsid timeout
     fi
+    # Keep doctor from finding a parent repo's Beads config when TMPDIR is inside a checkout.
+    git init -q
     mkdir -p "$HOME/.config/hypr"
     : >"$HOME/.config/hypr/bindings.conf"`,
   ]);
@@ -139,7 +141,7 @@ it("doctor exits zero on a complete deployed install with no recorded source", (
   expect(readFileSync(join(home, "mise.argv"), "utf8")).toMatch(
     /^use -g http:bgrep\[.*,checksum=sha256:.*\]@0\.1\.7\n*$/s,
   );
-  const { status, output } = run([...isolated, join(home, ".local/bin/bercail"), "doctor"], { cwd: ROOT });
+  const { status, output } = run([...isolated, join(home, ".local/bin/bercail"), "doctor"]);
   expect(status, output).toBe(0);
   expect(output).toContain(`no leftover scratch in ${env.BERCAIL_SCRATCH_ROOT}`);
   expect(output).toContain("not compared: installed from a release");
