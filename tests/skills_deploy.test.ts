@@ -37,11 +37,11 @@ async function fixture() {
         return 1
       }
     }
-    old_review_skill() {
+    old_skill() {
       need_tag "$1"
-      mkdir -p "$AGENTS_SKILLS_DIR/review" "$HOME/.pi/agent/skills"
-      git -C "$ROOT" archive "$1" skills/review | tar -x --strip-components=2 -C "$AGENTS_SKILLS_DIR/review"
-      ln -s "$AGENTS_SKILLS_DIR/review" "$HOME/.pi/agent/skills/review"
+      mkdir -p "$AGENTS_SKILLS_DIR/$2" "$PI_SKILLS_DIR"
+      git -C "$ROOT" archive "$1" "skills/$2" | tar -x --strip-components=2 -C "$AGENTS_SKILLS_DIR/$2"
+      ln -s "$AGENTS_SKILLS_DIR/$2" "$PI_SKILLS_DIR/$2"
     }
     review_releases() {
       local tag
@@ -53,17 +53,8 @@ async function fixture() {
   const deploy = () => direct("deploy_skills >/dev/null");
   const quietDeploy = () => direct("deploy_skills >/dev/null 2>&1");
   const uninstall = () => direct("remove_managed_skills >/dev/null");
-  // The digest is of this older release's text, not the person's edits.
-  const council = () =>
-    direct(`mkdir -p "$AGENTS_SKILLS_DIR/council" "$HOME/.pi/agent/skills"
-    printf -- '---\\nname: council\\n---\\n\\nLaunch every \`bstack-council-*\` subagent.\\n' >"$AGENTS_SKILLS_DIR/council/SKILL.md"
-    printf 'SKILL.md\\nMANIFEST\\n' >"$AGENTS_SKILLS_DIR/council/MANIFEST"
-    ln -s "$AGENTS_SKILLS_DIR/council" "$HOME/.pi/agent/skills/council"
-    BERCAIL_RETIRED_SKILL_FILES=(
-      "council/SKILL.md e96b7755055330174617ea71f5b56f9410f0ad3c4abd73de8ed18e86704c1ba3"
-      "council/MANIFEST acdcb3c48ccf4ce67b0a88f86261ab8a4f28ca34ab7d342f272391975ca8fb7f"
-    )`);
-  const review = () => direct("old_review_skill v0.17.4");
+  const council = () => direct("old_skill v0.14.0 council");
+  const review = () => direct("old_skill v0.17.4 review");
   return { dir, direct, predicate, deploy, quietDeploy, uninstall, council, review };
 }
 
@@ -102,17 +93,18 @@ it.skipIf(process.platform !== "linux")(
 );
 
 // Source common.sh next to a stand-in executable, as in a deployed lib/.
-const probeCli = (script: string) => `mkdir -p "$HOME/lib/libexec"
+const fakeCli = (script: string) => `mkdir -p "$HOME/lib/libexec"
   cp "$ROOT/lib/common.sh" "$HOME/lib/"
   source "$HOME/lib/common.sh"
   printf '%s\\n' "\${BERCAIL_SKILL_IDS[@]}" >"$HOME/base"
   cat >"$HOME/lib/libexec/bercail" <<'CLI'
 #!/bin/bash
 echo "$*" >>"$HOME/calls"
-[[ "$*" == 'install skill-ids' ]] || exit 1
 ${script}
 CLI
   chmod +x "$HOME/lib/libexec/bercail"`;
+
+const probeCli = (script: string) => fakeCli(`[[ "$*" == 'install skill-ids' ]] || exit 1\n${script}`);
 
 for (const [reason, probe] of [
   ["incomplete list", "printf 'handoff\\n../foreign\\n'"],
@@ -335,6 +327,70 @@ it("deploy_skills removes the handoff resources an older release installed", asy
   expect(missing).toBe("");
 });
 
+it.skipIf(process.platform !== "linux")("Linux retirement checks shipped bytes without a shell hash tool", async () => {
+  const { direct, review, deploy, predicate } = await fixture();
+  await review();
+  await direct(`printf '#!/bin/sh\\nexit 1\\n' >"\${PATH%%:*}/sha256sum"
+    chmod +x "\${PATH%%:*}/sha256sum"`);
+  await deploy();
+  expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/review" && ! -L "$PI_SKILLS_DIR/review" ]]')).toBe(true);
+});
+
+it.skipIf(process.platform !== "linux")("a retirement error stops deploy without a Bash retry", async () => {
+  const { direct, review, predicate } = await fixture();
+  await review();
+  await direct(
+    fakeCli(`case "$2" in
+    skill-ids) cat "$HOME/base" ;;
+    skill-retire) exit 23 ;;
+  esac`),
+  );
+  await direct("rc=0; deploy_skills >/dev/null || rc=$?");
+  expect(await direct('_sc_out="$rc"')).toBe("23");
+  expect(await predicate('[[ -f "$AGENTS_SKILLS_DIR/review/SKILL.md" && -L "$PI_SKILLS_DIR/review" ]]')).toBe(true);
+});
+
+for (const action of ["deploy", "uninstall"] as const) {
+  it(`retirement during ${action} preserves a Pi link to a name ending in a newline`, async () => {
+    const { direct, review, predicate, [action]: run } = await fixture();
+    await review();
+    await direct(String.raw`other="$AGENTS_SKILLS_DIR/review"$'\n'
+      mkdir "$other"
+      ln -sfn "$other" "$PI_SKILLS_DIR/review"`);
+    await run();
+    expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/review" && "$PI_SKILLS_DIR/review" -ef "$other" ]]')).toBe(
+      true,
+    );
+  });
+}
+
+it.skipIf(process.platform !== "linux")(
+  "skill-retire warns and keeps a skill whose marker it cannot read",
+  async (ctx) => {
+    const { direct, review, predicate } = await fixture();
+    if (await predicate("(( EUID == 0 ))")) ctx.skip("root can read mode 000 files");
+    await review();
+    const marker = await direct(`marker="$AGENTS_SKILLS_DIR/review/SKILL.md"
+    chmod 000 "$marker"
+    _sc_out="$marker"`);
+    const output = await direct(
+      `rc=0; _sc_out="$(run_compiled install skill-retire -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" 2>&1)" || rc=$?`,
+    );
+    expect(output).toContain(`warning: cannot read ${marker}`);
+    expect(await predicate('[[ $rc == 0 && -f "$marker" && -L "$PI_SKILLS_DIR/review" ]]')).toBe(true);
+  },
+);
+
+it.skipIf(process.platform !== "linux")("skill-retire rejects a lossy Pi root before any removal", async () => {
+  const { direct, review, predicate } = await fixture();
+  await direct('PI_SKILLS_DIR="$HOME/pi-�"');
+  await review();
+  await direct(String.raw`rc=0
+    out="$(run_compiled install skill-retire -- "$AGENTS_SKILLS_DIR" "$HOME/pi-"$'\xff' 2>&1)" || rc=$?`);
+  expect(await predicate('[[ $rc == 1 && "$out" == *"ambiguous skill directory"* ]]')).toBe(true);
+  expect(await predicate('[[ -f "$AGENTS_SKILLS_DIR/review/SKILL.md" && -L "$PI_SKILLS_DIR/review" ]]')).toBe(true);
+});
+
 it("deploy_skills removes the council skill an older release installed, and its pi link", async () => {
   const { council, deploy, predicate } = await fixture();
   await council();
@@ -399,7 +455,7 @@ async function removesReviewSkills(fourth: number) {
     `n=0
     need_tag v0.17.4
     while IFS= read -r tag; do
-      old_review_skill "$tag"
+      old_skill "$tag" review
       deploy_skills >/dev/null
       # A failed check writes its message to a file, as Bats' fail printed one: no shell variable the code could see.
       [[ ! -e "$AGENTS_SKILLS_DIR/review" ]] || { echo "an update keeps $tag's review skill: $(find "$AGENTS_SKILLS_DIR/review")" >"$BATS_TEST_TMPDIR/failure"; break; }

@@ -118,7 +118,7 @@ script_at() {
 # bercail doctor in TREE, with every lib, from a folder outside any repo, with
 # only the system's tools on PATH. Sets status and output.
 tree_doctor() {
-  cp "$ROOT/lib/"*.sh "$TREE/lib/"
+  cp -RL "$ROOT/lib/." "$TREE/lib/"
   cd "$BATS_TEST_TMPDIR" || return
   run env PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" SHELL=/bin/sh bercail doctor
 }
@@ -145,7 +145,7 @@ exec /usr/bin/uname "$@"
 
 @test "job and shep task reach the compiled bercail with their arguments and stdin" {
   need node
-  cp "$ROOT/lib/"*.sh "$TREE/lib/"
+  cp -RL "$ROOT/lib/." "$TREE/lib/"
   mkdir -p "$TREE/libexec" "$XDG_CONFIG_HOME/bercail"
   printf '[shep]\nspawn_timeout = 42\n' >"$XDG_CONFIG_HOME/bercail/config.toml"
   cat >"$TREE/libexec/bercail.mjs" <<'EOF'
@@ -165,7 +165,7 @@ EOF
 
 @test "shep outcomes reaches the compiled bercail with its arguments" {
   need node
-  cp "$ROOT/lib/"*.sh "$TREE/lib/"
+  cp -RL "$ROOT/lib/." "$TREE/lib/"
   mkdir -p "$TREE/libexec"
   printf 'console.log(`bundle ${process.argv.slice(2).join(" ")}`);\n' >"$TREE/libexec/bercail.mjs"
   run bercail shep outcomes --repo /r --limit 5 --json

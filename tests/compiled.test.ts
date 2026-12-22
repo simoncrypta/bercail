@@ -1682,6 +1682,15 @@ esac
         },
       ],
       [
+        "work with a configured realpath that accepts one path and no flags",
+        true,
+        (home) => {
+          hostRealpath(home, '[ "$#" = 1 ] || exit 2\ncommand -p realpath "$1"');
+          relink(home, "why", `${home.skills}/why`);
+          return { why: ours(home.pi, "why") };
+        },
+      ],
+      [
         "take realpath's output as $(...) does, NULs and last line breaks dropped, whatever its status, and empty as no answer",
         false,
         (home) => {

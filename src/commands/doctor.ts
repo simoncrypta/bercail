@@ -535,7 +535,7 @@ const sections = Effect.gen(function* () {
         yield* log(`  ok  skill ${id} [${dest}]`);
       }
     }
-    const checkLink = yield* skillLink;
+    const checkLink = yield* skillLink("doctor");
     for (const id of ids) {
       const link = `${pi}/${id}`;
       if ((yield* checkLink(link, `${dir}/${id}`)) === "ours") {

@@ -18,17 +18,22 @@ const SKILL_IDS = [
 export const skillIds = (statechart: boolean): ReadonlyArray<string> =>
   statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
 
-export const skillLink = Effect.gen(function* () {
+export const skillLink = Effect.fn(function* (caller: "doctor" | "install") {
   const fs = yield* FileSystem.FileSystem;
   const proc = yield* Proc;
   const which = yield* Which;
   const realpath = yield* which.find("realpath");
 
-  // $(realpath PATH 2>/dev/null || true), as bytes: a name that is not UTF-8
-  // must not equal its U+FFFD alias. $(...) drops NULs and the last line breaks.
+  // Doctor mirrors Bash's $(realpath PATH || true). Install can remove a
+  // link, so only a successful, byte-exact answer proves ownership there.
   const resolvedPath = (bin: string, path: string) =>
-    proc.run(bin, [path], { stdoutEncoding: "latin1" }).pipe(
-      Effect.map(({ stdout }) => stdout.replaceAll("\0", "").replace(/\n+$/, "")),
+    proc.run(bin, caller === "doctor" ? [path] : ["--", path], { stdoutEncoding: "latin1" }).pipe(
+      Effect.map(({ stdout, exitCode }) => {
+        if (caller === "doctor") {
+          return stdout.replaceAll("\0", "").replace(/\n+$/, "");
+        }
+        return exitCode === 0 ? stdout : "";
+      }),
       Effect.orElseSucceed(() => ""),
     );
 
