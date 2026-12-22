@@ -42,6 +42,19 @@ export const deskSecretFile = (records: ReadonlyArray<TomlRecord>, home: string,
     return undefined;
   });
 
+// The guard needs this path even outside a checkout and even when unusable.
+// Never echo a token pasted in place of a path.
+export const searchAccount = Effect.fn(function* (home: string, path: string | undefined) {
+  if (path === undefined) {
+    return undefined;
+  }
+  const file = tilde(home, path);
+  if (!file.startsWith("/")) {
+    return { problem: "expected an absolute path or ~/path, not a token" };
+  }
+  return { file, problem: yield* secretProblem(file) };
+});
+
 // desk_secret_problem: why FILE cannot be a desk secret, the first reason
 // that holds, or none. test -O is the effective user's, and a folder's mode
 // its own, not the mode of what a link there names.

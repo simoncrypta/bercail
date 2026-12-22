@@ -2,7 +2,7 @@
 // reads it. The wrapper's own cases through bin/bercail; the rest in process,
 // against what bash's get printed (lib/toml.sh's toml_get and toml_value).
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
@@ -66,6 +66,21 @@ posixOnly("bercail config get prints a value as bercail reads it, and exits 1 fo
   expect(cli("set", "layout", "review")).toEqual({ stdout: "", stderr: usage, status: 2 });
 });
 
+posixOnly("config search keeps an unsafe path protected but never prints a pasted key or token", () => {
+  const file = join(dir, "agents.op");
+  writeFileSync(file, "dummy-token");
+  chmodSync(file, 0o644);
+  const search = (path: string) => {
+    writeFileSync(configFile(), `[bstack]\nexa_key_ref = "dummy-key"\nop_service_account = "${path}"\n`);
+    const result = cli("search");
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(result.stdout).not.toMatch(/dummy-key|dummy-token/);
+    return JSON.parse(result.stdout);
+  };
+  expect(search("~/agents.op")).toEqual({ file, problem: `${file} is readable by others; chmod 600 it` });
+  for (const bad of ["dummy-token", ""]) expect(search(bad)).toEqual({ problem: expect.stringContaining("path") });
+});
+
 it("a whole number prints as written, past 2^53 and -0 too, and DEL is escaped in an array", async () => {
   writeFileSync(configFile(), '[n]\nbig = -12345678901234567890\nzero = -0\nlist = [-0, 9007199254740993, "\u007f"]\n');
   expect((await compiled("n", "big")).stdout).toBe("-12345678901234567890\n");
@@ -90,10 +105,12 @@ it("any other number of words is usage, and a missing or folder config.toml prin
 });
 
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "an unreadable file is not a successful empty value",
+  "a missing config needs no search account, but an unreadable one cannot rule it out",
   () => {
+    expect(cli("search")).toEqual({ status: 0, stdout: "{}\n", stderr: "" });
     writeFileSync(configFile(), HARD, { mode: 0 });
     expect(cli("get", "layout", "review")).toEqual({ stdout: "", stderr: "", status: 1 });
+    expect(cli("search")).toEqual({ status: 1, stdout: "", stderr: expect.stringContaining("config.toml") });
   },
 );
 

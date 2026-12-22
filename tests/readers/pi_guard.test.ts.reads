@@ -1,1 +1,1 @@
-.entire/.gitignore .gitattributes .gitignore bstack/pi/extensions/guard.ts package.json tests/pi_guard.test.ts tests/setup.ts tsconfig.json vite.config.ts
+bstack/pi/extensions/guard.ts package.json tests/pi_guard.test.ts tests/setup.ts tsconfig.json vite.config.ts

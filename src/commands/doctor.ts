@@ -22,7 +22,7 @@ import {
 } from "../platform/posix/installSource.ts";
 import type { Catalog } from "../bstack.ts";
 import { catalog, known, releases, variant } from "../bstack.ts";
-import { octal, secretProblem, secretRows } from "../deskSecret.ts";
+import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
 import { at } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
 import { routineEntries } from "../routines.ts";
@@ -1450,24 +1450,32 @@ const sections = Effect.gen(function* () {
     );
   const exaKey = Effect.gen(function* () {
     const ref = setting("bstack", "exa_key_ref");
-    if (!ref) {
+    const account = yield* searchAccount(paths.home, setting("bstack", "op_service_account"));
+    if (account?.problem) {
+      return yield* fail(`  unusable  [bstack] op_service_account: ${account.problem}`);
+    }
+    if (!ref && !account) {
       return;
     }
-    if (!ref.startsWith("op://")) {
+    if (!ref?.startsWith("op://")) {
       return yield* log("  warning  [bstack] exa_key_ref must be an op:// reference, not an API key");
     }
-    const op = yield* found("op");
+    const op = account ? `${paths.data}/pi/op-shim/op` : yield* found("op");
     if (op === undefined) {
       return yield* log("  warning  no op for the Exa key (install the 1Password CLI)");
     }
     const env = { ...(yield* (yield* Env).vars) };
     delete env.BERCAIL_OP_SERVICE_ACCOUNT;
+    if (account?.file) {
+      env.BERCAIL_OP_SERVICE_ACCOUNT = account.file;
+    }
     const read = yield* said(op, ["read", ref], { ...BOUNDED, env });
-    yield* log(
-      read.ok && read.stdout.trim()
-        ? "  ok  Exa key in 1Password"
-        : "  warning  no Exa key (unlock 1Password or check [bstack] exa_key_ref)",
-    );
+    if (read.ok && read.stdout.trim()) {
+      return yield* log(`  ok  Exa key in 1Password${account ? " (service account)" : ""}`);
+    }
+    yield* account
+      ? fail("  failing  no Exa key (check [bstack] op_service_account and exa_key_ref)")
+      : log("  warning  no Exa key (unlock 1Password or check [bstack] exa_key_ref)");
   });
   // A tool's first x.y.z no older than MIN, and how its line names it.
   const versionOf = Effect.fn(function* (cmd: string, min: string) {

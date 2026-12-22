@@ -1594,9 +1594,8 @@ exit ${outcome === "failed" ? 1 : 0}`,
         getActiveTools: () => (outcome === "no tool" ? [] : ["web_search"]),
         exec: (_cmd: string, args: string[]) => {
           if (args[0] !== "config") return { code: 0, stdout: "{}" };
-          expect(args).toEqual(["config", "get", "bstack", "exa_key_ref"]);
-          if (outcome === "unset") return { code: 1, stdout: "" };
-          return { code: 0, stdout: outcome === "invalid" ? "not-a-reference" : `${ref}\n` };
+          if (outcome === "unset") return { code: 0, stdout: "{}" };
+          return { code: 0, stdout: JSON.stringify({ ref: outcome === "invalid" ? "not-a-reference" : ref }) };
         },
       } as never);
       const start = async (reason: string) => {
@@ -1619,6 +1618,69 @@ exit ${outcome === "failed" ? 1 : 0}`,
     } finally {
       process.env = saved;
       rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["shep", "shep-bg", "lead", "builder", "judge"])(
+  "%s protects even an unusable agents file alongside any desk secret and never tries the app",
+  async (role) => {
+    const saved = process.env;
+    const home = mkdtempSync(join(tmpdir(), "guard-agents-"));
+    try {
+      process.env = { HOME: home, PATH: home, BERCAIL_ROLE: role, EXA_API_KEY: "inherited" };
+      writeFileSync(join(home, "op"), '#!/bin/sh\n: >"$HOME/prompt"\n', { mode: 0o700 });
+      const file = `${home}/alias/./private/agents.cred`;
+      mkdirSync(join(home, "real/private"), { recursive: true });
+      symlinkSync(join(home, "real"), join(home, "alias"));
+      symlinkSync(join(home, "real/private/agents.cred"), join(home, "link"));
+      let unavailable = false;
+      const ref = "op://Agents/Exa/credential";
+      const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+      const ctx = { hasUI: false, cwd: home };
+      const desk = role === "lead";
+      guard({
+        on: (name: string, handler: never) => (handlers[name] = handler),
+        registerCommand() {},
+        getActiveTools: () => ["web_search"],
+        exec: (_cmd: string, args: string[]) => {
+          if (args[0] === "config") {
+            if (unavailable) return { code: 1, stdout: "" };
+            return { code: 0, stdout: JSON.stringify({ ref, file, problem: "missing" }) };
+          }
+          return desk ? { code: 0, stdout: JSON.stringify(secretPolicy()) } : { code: 1, stdout: "" };
+        },
+      } as never);
+      for (const reason of ["startup", "reload"]) {
+        await handlers.session_start({ reason }, ctx);
+        unavailable = true;
+        await handlers.resources_discover({ reason }, ctx);
+        expect(await handlers.tool_call({ toolName: "read", input: { path: resolve(file) } }, ctx)).toMatchObject({
+          block: true,
+          reason: expect.stringMatching(/config search/),
+        });
+        unavailable = false;
+        await handlers.resources_discover({ reason }, ctx);
+        expect(process.env.EXA_API_KEY).toBeUndefined();
+        expect(process.env.BERCAIL_OP_SERVICE_ACCOUNT).toBe(desk ? secret.file : undefined);
+        expect(existsSync(join(home, "prompt"))).toBe(false);
+        for (const [toolName, input] of [
+          ["read", { path: resolve(file) }],
+          ["read", { path: "~/link" }],
+          ["write", { path: "~/real/private/agents.cred" }],
+          ["bash", { command: "cp $HOME/real/private/agents.cred elsewhere" }],
+          ["bash", { command: "systemd-creds decrypt other.cred -" }],
+          ...(desk ? [["read", { path: secret.file }]] : []),
+        ]) {
+          expect(await handlers.tool_call({ toolName, input }, ctx)).toMatchObject({
+            block: true,
+            reason: expect.stringMatching(/op shim/),
+          });
+        }
+      }
+    } finally {
+      process.env = saved;
+      rmSync(home, { recursive: true, force: true });
     }
   },
 );

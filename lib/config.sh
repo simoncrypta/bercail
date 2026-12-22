@@ -106,6 +106,7 @@ bstack judge
 bstack gpt_only
 bstack statechart
 bstack exa_key_ref
+bstack op_service_account
 beads dolt
 shep model
 shep compact_at

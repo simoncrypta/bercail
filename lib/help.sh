@@ -11,8 +11,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 darwin-arm64 and windows-x64 releases)
   install       Full install from the release mise or packslip unpacked;
                 --client MACHINE installs only the Herdr app half, for bercail on MACHINE
-  doctor        Check dependencies, integration, the shell's first pi, the optional [bstack] exa_key_ref, leftover scratch,
-                /tmp use, test slots and routines; in a repo, also check Entire and the Beads Dolt server when configured;
+  doctor        Check dependencies, integration, the shell's first pi, the optional [bstack] exa_key_ref and
+                op_service_account, leftover scratch, /tmp use, test slots and routines;
+                in a repo, also check Entire and the Beads Dolt server when configured;
                 on a client, the Herdr app half and that the backend runs this version
   bstack        bercail's Pi setup: status | setup
   scratch       Each agent's TMPDIR (/var/tmp/bercail-<uid>/<pid>, leased by .<pid>): sweep [--dry-run] [--days N]
@@ -24,6 +25,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run] (print the diff;
                 a write needs your terminal or Shep's card). Put -- before a name or value that looks like a flag;
                 set and unset reserve --dry-run and --expect even after --.
+                config search prints Pi's Exa reference and checked service-account path as JSON, not their secrets.
   desk          Desk agents: restore [--dry-run] (bring back what a reboot took) |
                 agent (a desk's program, for the desk mod: bercail-desk-agent, else plain Pi) |
                 restart DESK (an idle desk's Pi again on its session, to load updated code;

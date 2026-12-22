@@ -93,6 +93,8 @@ export type GuardInput = {
   branchMoved?: boolean;
   /** The repo has a desk secret: the guard keeps its file, the token and the vault out of sight. */
   deskSecret?: DeskSecret;
+  /** User-level token: file protections only. A shell never gets this account. */
+  searchFiles?: string[];
   /** The call's own input, for a tool other than bash: a web or MCP call's URL, query and payload. */
   toolArgs?: unknown;
   /** Within one command: this text runs in a $( ), so what it prints is captured, not shown. */
@@ -308,8 +310,7 @@ const brainRemember =
   'A memory reaches every branch and desk at once. Propose it in your report as Memory: "<text>" --path <p>, and Shep records it.';
 const emptySecret =
   'A command fed by op read, op inject or op item get --fields still runs on an empty value when 1Password fails or its prompt is dismissed. Read the secret into a variable, check it is not empty, then use it: set -o pipefail; pw="$(op read \'op://…\')"; : "${pw:?op read failed}"; then pass "$pw". Or write a small script that starts with set -euo pipefail and does the same.';
-const secretFile =
-  "This repo's desk secret is for bercail's op shim alone. Run op, which reads it for you; do not read, copy or decrypt the file.";
+const secretFile = "An agent or desk secret is for bercail's op shim alone. Do not read, copy or decrypt the file.";
 const printsToken =
   "In a repo with a desk secret, printing the environment or OP_SERVICE_ACCOUNT_TOKEN is blocked. Name the variable you need (printenv HOME), or run op.";
 const vaultShown =
@@ -3777,26 +3778,26 @@ function spellings(path: string, home: string | undefined): string[] {
 }
 
 // The secret's folder, when it is one of its own: not HOME, not above it.
-function secretDir(secret: DeskSecret, home: string | undefined): string | undefined {
-  const dir = dirname(secret.file);
+function secretDir(file: string, home: string | undefined): string | undefined {
+  const dir = dirname(file);
   return dir === "/" || (home && (home === dir || home.startsWith(`${dir}/`))) ? undefined : dir;
 }
 
 // The command names the secret file, its folder, or the shim's variable, or decrypts
 // a systemd credential.
-function namesSecret(command: string, secret: DeskSecret, home: string | undefined): boolean {
-  const dir = secretDir(secret, home);
-  const names = [...spellings(secret.file, home), `/${basename(secret.file)}`, "BERCAIL_OP_SERVICE_ACCOUNT"];
+function namesSecret(command: string, file: string, home: string | undefined): boolean {
+  const dir = secretDir(file, home);
+  const names = [...spellings(file, home), `/${basename(file)}`, "BERCAIL_OP_SERVICE_ACCOUNT"];
   if (dir) names.push(...spellings(dir, home));
   return names.some((name) => command.includes(name)) || /systemd-creds\b[^\n;|&]*\bdecrypt\b/.test(command);
 }
 
 // A tool's PATH is the secret file or in its folder. For grep, which reads what is
 // under PATH, so is a folder above it below HOME (~/.config, ~/.config/bercail).
-function inSecret(tool: string, path: string, secret: DeskSecret, home: string | undefined): boolean {
-  const dir = secretDir(secret, home);
-  if (path === secret.file || (dir !== undefined && (path === dir || path.startsWith(`${dir}/`)))) return true;
-  return tool === "grep" && !!home && path.startsWith(`${home}/`) && secret.file.startsWith(`${path}/`);
+function inSecret(tool: string, path: string, file: string, home: string | undefined): boolean {
+  const dir = secretDir(file, home);
+  if (path === file || (dir !== undefined && (path === dir || path.startsWith(`${dir}/`)))) return true;
+  return tool === "grep" && !!home && path.startsWith(`${home}/`) && file.startsWith(`${path}/`);
 }
 
 // The words without a ( subshell's parens, which tokenize makes words of their own:
@@ -4296,7 +4297,9 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
   if ((split === undefined ? [false, true] : [split]).some((way) => feedsEmptySecret(command, way)))
     return block(emptySecret);
   const secret = input.deskSecret;
-  if (secret && namesSecret(command, secret, input.home)) return block(secretFile);
+  for (const file of [secret?.file, ...(input.searchFiles ?? [])]) {
+    if (file && namesSecret(command, file, input.home)) return block(secretFile);
+  }
   if (secret && (/\$\{?OP_SERVICE_ACCOUNT_TOKEN/.test(command) || /\/proc\/\S*environ/.test(command)))
     return block(printsToken);
   let decision: GuardDecision = mktempInTmp(command, input.tmpdir) ? warn(tmpWrite(input.tmpdir!)) : allow;
@@ -4437,10 +4440,15 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     if (!help && !bareRead && !bareCd) graphiteAliases = undefined;
     const dropped: Dropped = { names: [] };
     const words = commandWords(raw, dropped);
+    // The text check above stops at the & of 2>&1; the words have no redirect.
+    if (
+      (secret || input.searchFiles?.length) &&
+      basename(words[0] ?? "") === "systemd-creds" &&
+      words.includes("decrypt")
+    )
+      return block(secretFile);
     if (secret) {
       if (printsEnv(words, raw)) return block(printsToken);
-      // The text check above stops at the & of 2>&1; the words have no redirect.
-      if (basename(words[0] ?? "") === "systemd-creds" && words.includes("decrypt")) return block(secretFile);
       if (revealsVault(words, raw) || showsSecret(words, redirects, here)) return block(vaultShown);
     }
     if (runsAsRoot(words, dropped))
@@ -4720,8 +4728,16 @@ export function decideTool(
   // read, edit, write, grep, find and ls all take a path; another tool's may not be a string.
   const path = typeof given === "string" ? toolPath(given, input.home) : undefined;
   // Before the write rules: a warning there would let a write to the secret through.
-  if (input.deskSecret && path) {
-    if (inSecret(tool, resolve(input.cwd ?? "/", path), input.deskSecret, input.home)) return block(secretFile);
+  if (path && (input.deskSecret || input.searchFiles?.length)) {
+    const target = resolve(input.cwd ?? "/", path);
+    if (input.deskSecret && inSecret(tool, target, input.deskSecret.file, input.home)) return block(secretFile);
+    const protectedPath = (p: string) => input.searchFiles?.some((file) => inSecret(tool, p, file, input.home));
+    try {
+      if (input.searchFiles?.length && (protectedPath(target) || protectedPath(canonical(target))))
+        return block(secretFile);
+    } catch {
+      return block(secretFile); // A link loop leaves the target unknown.
+    }
   }
   if (tool === "edit" || tool === "write") {
     if (noChange(input.role) && !(tool === "write" && path && readOnlyWrite(path, input))) return block(readOnlyTool);
@@ -7519,21 +7535,21 @@ async function whyNotLoads(file: string): Promise<string | undefined> {
   }
 }
 
+type SearchConfig = { ref?: string; file?: string; problem?: string };
+
 // Search providers read process.env.EXA_API_KEY directly. Keep the key out of the OS
 // environment and enumeration: neither shell tools nor environment dumps get it.
-async function searchKey(pi: ExtensionAPI, shim: string) {
-  const setting = await pi.exec(process.env.BERCAIL_BIN || "bercail", ["config", "get", "bstack", "exa_key_ref"], {
-    timeout: 10000,
-  });
-  const ref = setting.stdout.trimEnd();
-  if (setting.code !== 0 || !ref.startsWith("op://")) return;
+async function searchKey(pi: ExtensionAPI, shim: string, { ref, file, problem }: SearchConfig) {
+  if (!ref?.startsWith("op://")) return;
   delete process.env.EXA_API_KEY;
   const role = process.env.BERCAIL_ROLE ?? "";
-  if (!webRoles.has(role) || !pi.getActiveTools().includes("web_search")) return;
-  // Read the user's vault, not the repo's. Leave the desk's own shim in place.
+  if (problem || !webRoles.has(role) || !pi.getActiveTools().includes("web_search")) return;
+  // Only this read gets the agents account. Never retry it against the app.
   const env = { ...process.env };
   useDeskSecret(undefined, role, env, shim);
-  const read = await promisify(execFile)("op", ["read", ref], { env, timeout: 10000 }).catch(() => undefined);
+  if (file) env.BERCAIL_OP_SERVICE_ACCOUNT = file;
+  const op = file ? join(shim, "op") : "op";
+  const read = await promisify(execFile)(op, ["read", ref], { env, timeout: 10000 }).catch(() => undefined);
   const key = read?.stdout.trim();
   if (!key) return; // doctor reports an unavailable key; Exa still has free search.
   process.env = new Proxy(process.env, {
@@ -7622,8 +7638,17 @@ export default function (pi: ExtensionAPI) {
 
   // Discovery follows all providers' session_start handlers, even on a session switch.
   let startup = false;
+  let searchFiles: string[] | undefined = [];
   pi.on("resources_discover", async () => {
-    if (startup) await searchKey(pi, shim);
+    // A failed lookup must not look like a successful lookup with no account.
+    searchFiles = undefined;
+    const setting = await pi.exec(process.env.BERCAIL_BIN || "bercail", ["config", "search"], { timeout: 10000 });
+    if (setting.code !== 0) return;
+    const search = JSON.parse(setting.stdout) as SearchConfig;
+    const file = search.file;
+    searchFiles = file ? [...new Set([resolve(file), canonical(file)])] : [];
+    // A reload needs the file rules too, but must not ask for the key again.
+    if (startup) await searchKey(pi, shim, search);
   });
 
   // Before the first command: Pi's bash tool runs with this process's environment.
@@ -7691,6 +7716,13 @@ export default function (pi: ExtensionAPI) {
       });
       return { block: true, reason };
     }
+    if (!searchFiles) {
+      return {
+        block: true,
+        reason:
+          "Cannot check the agents token path. Run bercail config search in a terminal, fix the error and /reload.",
+      };
+    }
     const command = event.toolName === "bash" ? String(input.command ?? "") : undefined;
     // Read before whyNotAlone drops the message, whatever reason it gives.
     const message = messages.get(event.toolCallId);
@@ -7718,6 +7750,7 @@ export default function (pi: ExtensionAPI) {
       todoFiles,
       ...(event.toolName === "bash" ? graphiteInput() : { toolArgs: event.input }),
       deskSecret: deskSecretOf(json),
+      searchFiles,
       readOnlyWrites: {
         tmp: ["/tmp", process.env.TMPDIR ?? ""].filter((dir) => dir && resolve(dir) !== "/"),
         root: json?.root ?? ctx.cwd,
