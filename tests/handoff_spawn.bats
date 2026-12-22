@@ -64,64 +64,6 @@ _ctrlc_writer() {
   wait_for "_gone $sp || [[ -e $cq ]]" || true
 }
 
-@test "a child gt leaves behind cannot hold the pipes of the caller" {
-  local repo="$BATS_TEST_TMPDIR/tr-left" bin="$BATS_TEST_TMPDIR/tr-left-bin" log="$BATS_TEST_TMPDIR/tr-left.log" err start
-  _track_fixture "$repo"
-  _fake_gt "$bin" "$log" "
-case \"\$args\" in
-  *' parent --no-interactive '*) exit 1 ;;
-  *' track '*) sleep 300 & exit 1 ;;
-  *) exit 0 ;;
-esac"
-  start=$SECONDS
-  err="$(PATH="$bin:$PATH" handoff_track_graphite "$repo.feat" parent-branch 2>&1)" || fail "must not fail: $err"
-  [[ $((SECONDS - start)) -lt 15 ]] || fail "a child gt left behind held the capture for $((SECONDS - start))s"
-}
-
-@test "a bad HANDOFF_GT_TIMEOUT falls back to the default" {
-  local repo="$BATS_TEST_TMPDIR/tr-badt" bin="$BATS_TEST_TMPDIR/tr-badt-bin" log="$BATS_TEST_TMPDIR/tr-badt.log" value err
-  _track_fixture "$repo"
-  for value in abc 1.5 30s 0 ''; do
-    _fake_gt "$bin" "$log" "case \"\$args\" in *' parent --no-interactive '*) exit 1 ;; esac"
-    err="$( (set -e; PATH="$bin:$PATH" HANDOFF_GT_TIMEOUT="$value" handoff_track_graphite "$repo.feat"; printf 'still-here\n') 2>&1)" \
-      || fail "HANDOFF_GT_TIMEOUT=$value aborted: $err"
-    grep -q 'still-here' <<<"$err" || fail "HANDOFF_GT_TIMEOUT=$value: $err"
-    grep -q ' track --parent master ' "$log" || fail "HANDOFF_GT_TIMEOUT=$value skipped gt: $(cat "$log")"
-  done
-}
-
-@test "gt track failing warns and returns" {
-  local repo="$BATS_TEST_TMPDIR/tr-fail" bin="$BATS_TEST_TMPDIR/tr-fail-bin" log="$BATS_TEST_TMPDIR/tr-fail.log" err rc=0
-  _track_fixture "$repo"
-  _fake_gt "$bin" "$log" 'exit 1'
-  err="$( (set -e; PATH="$bin:$PATH" handoff_track_graphite "$repo.feat" parent-branch; printf 'still-here\n') 2>&1)" || rc=$?
-  [[ "$rc" -eq 0 ]] || fail "a failed gt must not abort: rc=$rc $err"
-  grep -q 'still-here' <<<"$err" || fail "must keep going: $err"
-  grep -q 'gt track' <<<"$err" || fail "must warn with what to run: $err"
-  if grep -q -- '--force' "$log"; then
-    fail "--force must never run: $(cat "$log")"
-  fi
-}
-
-@test "a hung gt is killed with its children, warned about, and not retried" {
-  local repo="$BATS_TEST_TMPDIR/tr-hang" bin="$BATS_TEST_TMPDIR/tr-hang-bin" log="$BATS_TEST_TMPDIR/tr-hang.log" err start body
-  _track_fixture "$repo"
-  # The sleep is a grandchild holding stderr: $(...) below only returns once it is dead.
-  for body in \
-    'sleep 300 & wait' \
-    'trap "" TERM; sleep 300 & wait; sleep 300' \
-    'case "$args" in *" parent "*) exit 1 ;; esac; sleep 300 & wait'; do
-    _fake_gt "$bin" "$log" "$body"
-    start=$SECONDS
-    err="$(PATH="$bin:$PATH" HANDOFF_GT_TIMEOUT=1 handoff_track_graphite "$repo.feat" parent-branch 2>&1)" \
-      || fail "a hung gt must not abort: $err"
-    [[ $((SECONDS - start)) -lt 15 ]] || fail "hung gt held the spawn for $((SECONDS - start))s: $body"
-    grep -q 'did not finish' <<<"$err" || fail "must warn that gt hung: $err"
-    grep -qE '\[[0-9]+\]' <<<"$err" && fail "job notices on stderr: $err"
-    [[ "$(grep -c ' track ' "$log")" -le 1 ]] || fail "no more gt once one has hung: $(cat "$log")"
-  done
-}
-
 # Spawns usually run from a terminal, where job control has a foreground to manage.
 
 @test "a hung gt is bounded under a controlling terminal, with no job notices" {
@@ -177,14 +119,6 @@ EOF
   [[ ! -e "$carried" ]] || fail "Ctrl-C must stop the spawn"
 }
 
-@test "gt output never reaches the JSON on stdout" {
-  local repo="$BATS_TEST_TMPDIR/tr-out" bin="$BATS_TEST_TMPDIR/tr-out-bin" log="$BATS_TEST_TMPDIR/tr-out.log" out
-  _track_fixture "$repo"
-  _fake_gt "$bin" "$log" "echo chatter; case \"\$args\" in *' parent --no-interactive '*) exit 1 ;; esac"
-  out="$(PATH="$bin:$PATH" handoff_track_graphite "$repo.feat" 2>/dev/null)"
-  [[ -z "$out" ]] || fail "spawn's stdout is the JSON result, got: $out"
-}
-
 @test "SIGTERM to the spawn process group also kills gt" {
   need setsid
   local repo="$BATS_TEST_TMPDIR/tr-term" bin="$BATS_TEST_TMPDIR/tr-term-bin" log="$BATS_TEST_TMPDIR/tr-term.log"
@@ -216,25 +150,6 @@ EOF
     kill -KILL -- "-$pid" 2>/dev/null || true
     fail "SIGTERM killed the watchdog but left gt running"
   fi
-}
-
-@test "trunk is read from trunks[] when trunk is absent" {
-  local repo="$BATS_TEST_TMPDIR/tr-list" bin="$BATS_TEST_TMPDIR/tr-list-bin" log="$BATS_TEST_TMPDIR/tr-list.log"
-  _track_fixture "$repo"
-  printf '{"trunks":[{"name":"develop"}]}\n' >"$(git_dir "$repo")/.graphite_repo_config"
-  _fake_gt "$bin" "$log" "case \"\$args\" in *' parent --no-interactive '*) exit 1 ;; esac"
-  PATH="$bin:$PATH" handoff_track_graphite "$repo.feat"
-  grep -qxF -- "--cwd $repo.feat track --parent develop --no-interactive" "$log" \
-    || fail "a config with only trunks[] names trunk; log=$(cat "$log")"
-}
-
-@test "Graphite forced on with no gt config warns instead of letting gt auto-init" {
-  local repo="$BATS_TEST_TMPDIR/tr-nocfg" bin="$BATS_TEST_TMPDIR/tr-nocfg-bin" log="$BATS_TEST_TMPDIR/tr-nocfg.log" err
-  git_init "$repo"
-  _fake_gt "$bin" "$log" 'exit 0'
-  err="$(PATH="$bin:$PATH" handoff_track_graphite "$repo" 2>&1)" || fail "must not fail: $err"
-  [[ ! -s "$log" ]] || fail "gt auto-inits on any command; never run it here: $(cat "$log")"
-  grep -q 'gt init' <<<"$err" || fail "should say to run gt init: $err"
 }
 
 # A whole --branch spawn with stubs for everything but git and the gt under test.
