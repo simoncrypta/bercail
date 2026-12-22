@@ -346,7 +346,8 @@ shep_run() {
 }
 
 shep_status() {
-  local state queued=0 pending=0 persisted=0 uncertain=0 quarantined=0 file row last=""
+  local state queued=0 pending=0 persisted=0 uncertain=0 quarantined=0 file row last="" background
+  background="$(_shep_context bg-list)" || return
   state="$(shep_state_dir)"
   printf 'pi sessions: %s\n' "$state/pi-sessions"
   [[ -d "$state/inbox" ]] && queued="$(find "$state/inbox" -maxdepth 1 -name '*.json' | wc -l)"
@@ -372,21 +373,7 @@ shep_status() {
   # shellcheck source=lib/routine.sh
   declare -F routine_loop_status >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/routine.sh"
   routine_loop_status || true
-  shep_bg_list
-  return 0
-}
-
-# Live background Sheps, one line each; none when hc does not answer.
-shep_bg_list() {
-  local rows
-  rows="$("${HC_BIN:-hc}" ls --json --label bercail.shep=bg 2>/dev/null </dev/null | jq -r '
-    .terminals[]? | select(.state == "live")
-    | "- \(.name // .address) (\(.address)) \(.status.state // "?"): \(.labels["bercail.issue"] // "?") \(.labels["bercail.issue_title"] // "")"' 2>/dev/null)" || rows=""
-  if [[ -n "$rows" ]]; then
-    printf 'background Sheps:\n%s\n' "$rows"
-  else
-    printf 'background Sheps: none\n'
-  fi
+  printf '%s\n' "$background"
 }
 
 # Past this, a label title is cut and ends in "…", as handoff-spawn's are.

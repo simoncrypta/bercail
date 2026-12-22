@@ -346,7 +346,8 @@ describe("claims preserve events and prune only old receipts", () => {
 });
 
 function inboxStatus(ctx: TestContext) {
-  const { home, run, stub } = isolateCli(ctx);
+  const { home, run, stub, needCompiled } = isolateCli(ctx);
+  needCompiled(ctx);
   const state = join(home, ".local/state/bercail/shep");
   const inbox = join(state, "inbox");
   const delivered = join(state, "delivered");

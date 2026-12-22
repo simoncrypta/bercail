@@ -1,7 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
+import { isolateCli, ROOT } from "./shell.ts";
 import { read, shep } from "./shep.ts";
 
 // bd knows bc-1 only in repo. hc logs run's argv and answers get/ls from the env.
@@ -262,6 +264,20 @@ it("shep run, discuss and bg start no Pi without the lead's guard, and say to ru
   denied();
 });
 
+for (const args of [["shep"], ["shep", "status"]]) {
+  it(`${args.join(" ")} in a source-only install gives release instructions instead of a partial report`, (ctx) => {
+    const { dir, env, log } = isolateCli(ctx);
+    env.BERCAIL_LIB = join(dir, "lib");
+    cpSync(join(ROOT, "lib"), env.BERCAIL_LIB, { recursive: true, filter: (path) => !path.endsWith("/libexec") });
+    const result = spawnSync(join(ROOT, "bin/bercail"), args, { cwd: dir, env, encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("bercail shep needs the compiled bercail");
+    expect(result.stderr).toContain("mise use -g packslip:github.com/simoncrypta/bercail");
+    expect(read(log)).toBe("");
+  });
+}
+
 it("shep status lists live background Sheps", (ctx) => {
   const { env, checked } = background(ctx);
   env.HC_LS = JSON.stringify({
@@ -277,3 +293,52 @@ it("shep status lists live background Sheps", (ctx) => {
   });
   expect(checked("status")).toMatch(/background Sheps:\n- shep-bg-bc-1 \(t20\) working: bc-1 Wait for CI$/);
 });
+
+it("shep status lists only live workers in hc order after the routine loop, without jq", (ctx) => {
+  const { dir, env, stub, log, command } = shep(ctx);
+  env.HC_BIN = join(dir, "bin/my-hc");
+  env.HC_LS = JSON.stringify({
+    terminals: [
+      { state: "live", address: "t9", name: false, status: { state: false } },
+      { state: "dead", address: "t5" },
+      {
+        state: "live",
+        address: "t2",
+        name: "",
+        status: { state: "blocked" },
+        labels: { "bercail.issue": "bc-2", "bercail.issue_title": "  Keep spaces  " },
+      },
+      { state: "live", address: "t1" },
+    ],
+  });
+  stub("my-hc", `printf '%s\\n' "$@" >>"$LOG"; printf '%s\\n' "$HC_LS"`);
+  stub("jq", "exit 1");
+  const result = command("status");
+  expect(result.status, result.output).toBe(0);
+  expect(read(log)).toBe("ls\n--json\n--label\nbercail.shep=bg\n");
+  expect(result.output.split("\n").slice(-6)).toEqual([
+    expect.stringMatching(/^routine loop:/),
+    "background Sheps:",
+    "- t9 (t9) ?: ? ",
+    "-  (t2) blocked: bc-2   Keep spaces  ",
+    "- t1 (t1) ?: ? ",
+    "",
+  ]);
+});
+
+for (const [reason, script] of [
+  ["is unavailable", ""],
+  ["returns invalid JSON", "echo '{'"],
+  ["fails after returning a worker", `echo '{"terminals":[{"state":"live"}]}'; echo failed >&2; exit 1`],
+  ["returns a malformed worker", `echo '{"terminals":[{"state":"live"},{"state":"live","status":"bad"}]}'`],
+  ["has no live workers", `echo '{"terminals":[{"state":"dead"}]}'`],
+]) {
+  it(`shep status reports no background Sheps when hc ${reason}`, (ctx) => {
+    const { dir, env, stub, command } = shep(ctx);
+    if (script) stub("hc", script);
+    else env.HC_BIN = join(dir, "missing-hc");
+    const result = command("status");
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toMatch(/routine loop: .*\nbackground Sheps: none\n$/);
+  });
+}
