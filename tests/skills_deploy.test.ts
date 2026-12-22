@@ -145,6 +145,85 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
+const ownedStatechart = `dest="$AGENTS_SKILLS_DIR/statechart" link="$PI_SKILLS_DIR/statechart"
+  mkdir -p "$dest/scripts" "$PI_SKILLS_DIR"
+  : >"$dest/scripts/statechart-bstack"
+  ln -s "$dest" "$link"`;
+
+for (const action of ["deploy", "uninstall"] as const) {
+  it(`disabled statechart during ${action} leaves a Pi link to a different name ending in a newline`, async () => {
+    const { direct, predicate, [action]: run } = await fixture();
+    await direct(ownedStatechart);
+    await direct(String.raw`other="$dest"$'\n'
+      mkdir "$other"
+      ln -sfn "$other" "$link"`);
+    await run();
+    expect(await predicate('[[ ! -e "$dest" && "$link" -ef "$other" ]]')).toBe(true);
+  });
+
+  for (const path of ["statechart", "statechart/scripts", "statechart/scripts/statechart-bstack"]) {
+    it(`${action} keeps a disabled foreign statechart with a link at ${path}`, async () => {
+      const { direct, predicate, [action]: run } = await fixture();
+      await direct(ownedStatechart);
+      await direct(`linked="$AGENTS_SKILLS_DIR/${path}"
+        echo mine >"$dest/notes.md"
+        mv "$linked" "$HOME/foreign"
+        ln -s "$HOME/foreign" "$linked"`);
+      await run();
+      expect(await predicate('[[ -L "$linked" && "$linked" -ef "$HOME/foreign" ]]')).toBe(true);
+      expect(await predicate('[[ -L "$link" && "$link" -ef "$dest" ]]')).toBe(true);
+      expect(await predicate('[[ -f "$dest/scripts/statechart-bstack" ]]')).toBe(true);
+      expect(await predicate('grep -qx mine "$dest/notes.md"')).toBe(true);
+    });
+  }
+}
+
+it("enabling statechart never writes through a linked wrapper", async () => {
+  const { direct, quietDeploy, predicate } = await fixture();
+  await direct(String.raw`mkdir -p "$BERCAIL_CONFIG_DIR" "$AGENTS_SKILLS_DIR/statechart/scripts"
+    printf '[bstack]\nstatechart = true\n' >"$BERCAIL_USER_CONFIG"
+    printf 'other\n' >"$HOME/wrapper"
+    ln -s "$HOME/wrapper" "$AGENTS_SKILLS_DIR/statechart/scripts/statechart-bstack"`);
+  await quietDeploy();
+  expect(await predicate('grep -qx other "$HOME/wrapper" && [[ ! -L "$PI_SKILLS_DIR/statechart" ]]')).toBe(true);
+});
+
+it.skipIf(process.platform !== "linux")("statechart cleanup failure stops deploy without a Bash retry", async () => {
+  const { direct, predicate } = await fixture();
+  await direct(ownedStatechart);
+  await direct(
+    fakeCli(`case "$2" in
+    skill-ids) cat "$HOME/base" ;;
+    skill-retire) exit 23 ;;
+  esac`),
+  );
+  await direct("rc=0; deploy_skills >/dev/null || rc=$?");
+  expect(await predicate('[[ $rc == 23 && -f "$dest/scripts/statechart-bstack" && "$link" -ef "$dest" ]]')).toBe(true);
+});
+
+it.skipIf(process.platform !== "linux")(
+  "retirement checks disabled statechart only on request, link first",
+  async () => {
+    const { direct, predicate } = await fixture();
+    await direct(ownedStatechart);
+    await direct('run_compiled install skill-retire -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR"');
+    expect(await predicate('[[ -d "$dest" && "$link" -ef "$dest" ]]')).toBe(true);
+    const preview = await direct(`args=(--check-statechart -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR")
+    _sc_out="$(run_compiled install skill-retire --dry-run "\${args[@]}")" || _sc_out=failed`);
+    expect(await predicate('[[ -d "$dest" && "$link" -ef "$dest" ]]')).toBe(true);
+    const link = await direct('_sc_out="$link"');
+    const dest = await direct('_sc_out="$dest"');
+    expect(preview.split("\n")).toEqual([
+      `→ remove: ${link}`,
+      `→ [dry-run] rm -f ${link}`,
+      `→ remove: ${dest}`,
+      `→ [dry-run] rm -rf ${dest}`,
+    ]);
+    await direct('run_compiled install skill-retire "${args[@]}" >/dev/null');
+    expect(await predicate('[[ ! -e "$dest" && ! -L "$link" ]]')).toBe(true);
+  },
+);
+
 it.skipIf(process.platform !== "linux")("a failed compiled copy stops before links without a Bash retry", async () => {
   const { direct, predicate } = await fixture();
   await direct(probeCli('cat "$HOME/base"'));

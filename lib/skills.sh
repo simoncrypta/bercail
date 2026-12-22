@@ -128,11 +128,15 @@ deploy_skills() {
       ensure_skill_symlink "$PI_SKILLS_DIR" "$skill_id" || return
     done
   fi
-  statechart_enabled || remove_statechart_skill
   if ((compiled)); then
-    [[ -d "$AGENTS_SKILLS_DIR/council" || -d "$AGENTS_SKILLS_DIR/review" ]] || return 0
+    if [[ -e "$AGENTS_SKILLS_DIR/statechart" ]]; then
+      args+=(--check-statechart)
+    elif [[ ! -d "$AGENTS_SKILLS_DIR/council" && ! -d "$AGENTS_SKILLS_DIR/review" ]]; then
+      return 0
+    fi
     run_compiled install skill-retire "${args[@]}" -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR"
   else
+    statechart_enabled || remove_statechart_skill
     remove_retired_skills
   fi
 }
@@ -190,9 +194,11 @@ remove_retired_skills() {
 # No statechart skill yet, or bercail's, found by bstack's wrapper in it.
 # Another one in the same place (pstack's own) is never written over or removed.
 _statechart_skill_ours() {
-  local dest
+  local dest wrapper
   dest="$(skill_canonical_dir statechart)"
-  [[ ! -e "$dest" || -f "$dest/scripts/statechart-bstack" ]]
+  wrapper="$dest/scripts/statechart-bstack"
+  [[ ! -L "$dest" && ! -L "$dest/scripts" && ! -L "$wrapper" ]] || return 1
+  [[ ! -e "$dest" || -f "$wrapper" ]]
 }
 
 # bercail's statechart skill and its link.
@@ -200,7 +206,9 @@ remove_statechart_skill() {
   local dest
   dest="$(skill_canonical_dir statechart)"
   [[ -e "$dest" ]] && _statechart_skill_ours || return 0
-  remove_managed_skill_symlink "$PI_SKILLS_DIR" statechart
+  if [[ "$PI_SKILLS_DIR/statechart" -ef "$dest" ]]; then
+    remove_managed_skill_symlink "$PI_SKILLS_DIR" statechart
+  fi
   info "remove: $dest"
   run rm -rf "$dest"
 }

@@ -45,12 +45,12 @@ const installs = (os: Os, cpu: "x64" | "arm64") =>
       : [{ name, bin: install.bin ?? name, way: way === undefined || isRun(way) ? way : way[cpu] }];
   });
 
+const statechartEnabled = Effect.map(UserConfig, ({ records }) =>
+  Option.exists(records, (all) => configValue(all, ["bstack"], "statechart") === "true"),
+);
+
 const selected = Command.make("skill-ids", {}, () =>
-  Effect.gen(function* () {
-    const { records } = yield* UserConfig;
-    const enabled = Option.exists(records, (all) => configValue(all, ["bstack"], "statechart") === "true");
-    yield* Console.log(skillIds(enabled).join("\n"));
-  }),
+  Effect.flatMap(statechartEnabled, (enabled) => Console.log(skillIds(enabled).join("\n"))),
 ).pipe(Command.withDescription("List the skills selected for deployment, in install order"));
 
 const preview = Flag.Boolean("dry-run").pipe(Flag.withDefault(false));
@@ -75,9 +75,20 @@ const copy = Command.make(
 ).pipe(Command.withDescription("Copy the selected skill trees into the canonical skills directory"));
 
 const piRoot = Argument.String("pi").pipe(Argument.withSchema(Schema.NonEmptyString));
-const retire = Command.make("skill-retire", { dryRun: preview, dir: canonical, pi: piRoot }, ({ dryRun, dir, pi }) =>
-  skillRetire(dir, pi, dryRun).pipe(failAs("error: retiring skills")),
-).pipe(Command.withDescription("Remove only shipped copies of retired skills and their Pi links"));
+const retire = Command.make(
+  "skill-retire",
+  {
+    dryRun: preview,
+    dir: canonical,
+    pi: piRoot,
+    checkStatechart: Flag.Boolean("check-statechart").pipe(Flag.withDefault(false)),
+  },
+  ({ dryRun, dir, pi, checkStatechart }) =>
+    Effect.gen(function* () {
+      // A fresh invocation after linking sees any change since skill-ids.
+      yield* skillRetire(dir, pi, dryRun, checkStatechart && !(yield* statechartEnabled));
+    }).pipe(failAs("error: retiring skills")),
+).pipe(Command.withDescription("Remove retired skills and optionally check for a disabled statechart skill"));
 
 const links = Command.make(
   "skill-links",

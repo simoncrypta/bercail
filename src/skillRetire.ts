@@ -5,7 +5,7 @@ import { FileError } from "./files.ts";
 import { Proc } from "./platform/capabilities.ts";
 import { skillLink } from "./skills.ts";
 
-export const skillRetire = (dir: string, pi: string, dryRun: boolean) =>
+export const skillRetire = (dir: string, pi: string, dryRun: boolean, removeStatechart: boolean) =>
   Effect.gen(function* () {
     if (dir.includes("\uFFFD") || pi.includes("\uFFFD")) {
       return yield* new FileError({ message: "ambiguous skill directory name; use the Bash installer" });
@@ -46,15 +46,34 @@ export const skillRetire = (dir: string, pi: string, dryRun: boolean) =>
       }
       return (yield* proc.run("rmdir", ["--", path])).exitCode === 0;
     });
+    const removeLink = Effect.fn(function* (id: string) {
+      const link = `${pi}/${id}`;
+      if ((yield* checkLink(link, `${dir}/${id}`)) === "ours") {
+        yield* unlink(link);
+      }
+    });
+    if (removeStatechart) {
+      const dest = `${dir}/statechart`;
+      if (
+        (yield* kind(dest)) === "Directory" &&
+        (yield* kind(`${dest}/scripts`)) === "Directory" &&
+        (yield* kind(`${dest}/scripts/statechart-bstack`)) === "File"
+      ) {
+        yield* removeLink("statechart");
+        yield* Console.log(`→ remove: ${dest}`);
+        if (dryRun) {
+          yield* Console.log(`→ [dry-run] rm -rf ${dest}`);
+        } else {
+          yield* fs.remove(dest, { recursive: true, force: true });
+        }
+      }
+    }
     for (const [id, files] of Object.entries(retired)) {
       const dest = `${dir}/${id}`;
       if ((yield* kind(dest)) !== "Directory" || !(yield* shipped(`${dest}/SKILL.md`, files["SKILL.md"]))) {
         continue;
       }
-      const link = `${pi}/${id}`;
-      if ((yield* checkLink(link, dest)) === "ours") {
-        yield* unlink(link);
-      }
+      yield* removeLink(id);
       const folders = new Set<string>();
       for (const [path, hashes] of Object.entries(files)) {
         const file = `${dest}/${path}`;
