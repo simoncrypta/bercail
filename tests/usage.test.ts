@@ -85,7 +85,7 @@ it("an option missing its value, or given with words it does not go with, exits 
       "bercail describe body: Missing value for flag --checkpoints. Expected: string; run bercail describe body --help",
     ),
   );
-  expect(await run("desk", "answer", "--", "t9", "no", "--prompt", "p-1")).toEqual(
+  expect(await run("desk", "answer", "t9", "no", "--prompt", "p-1")).toEqual(
     usage("error: a no needs --reason: the desk shows it to its agent"),
   );
 });

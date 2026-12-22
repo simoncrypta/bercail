@@ -1598,9 +1598,6 @@ const GIT_ADDRESSING = new Set([
 // recorded a result"). Its status is then 0, as bash's exit 0 in its EXIT trap.
 export const landChain = (token: string) =>
   Effect.gen(function* () {
-    if (!/^Q[1-9][0-9]*@[1-9][0-9]*$/.test(token)) {
-      return yield* stop("land run takes a card's Qn@rev token");
-    }
     // No inherited git addressing or config, and no prompt: for every child from here on.
     yield* Effect.sync(() => {
       for (const name of Object.keys(process.env)) {

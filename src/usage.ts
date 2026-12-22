@@ -48,10 +48,17 @@ const presenter: CliOutput.Presenter = {
   },
 };
 
+// The guard takes one literal word after --reason, even "--version". Join
+// it only for Effect; desk answer checks the original argv from Stdio.
+const parserArgs = (args: ReadonlyArray<string>) =>
+  args[0] === "desk" && args[1] === "answer" && args[6] === "--reason" && args[7]?.startsWith("-")
+    ? [...args.slice(0, 6), `--reason=${args[7]}`, ...args.slice(8)]
+    : args;
+
 // The run of the tree with the presenter, no --wizard or --log-level, and a
 // usage error's exit status 2 in place of effect/cli's 1 (0 for implicit help).
 export const runCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(bercail, { version: manifest.version })(args).pipe(
+  Command.runWith(bercail, { version: manifest.version })(parserArgs(args)).pipe(
     Effect.catchIf(
       (error) => CliError.isCliError(error) && error._tag === "ShowHelp",
       () => Effect.fail(new ExitWith({ code: 2 })),

@@ -671,7 +671,7 @@ const waitInGroup = (sha: string): Ran => {
   const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: self() };
   const words = VIA_BASH
     ? [join(dir, "bercail-bash"), "land", "--wait", sha, repo]
-    : [process.execPath, join(ROOT, "src/main.ts"), "land", "--", "--wait", sha, repo];
+    : [process.execPath, join(ROOT, "src/main.ts"), "land", "--wait", sha, repo];
   const ran = spawnSync("env", ["--default-signal=INT", setsid ?? "setsid", "--wait", ...words], {
     cwd: repo,
     env,

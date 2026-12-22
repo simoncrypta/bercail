@@ -5,7 +5,7 @@
 // the wait polls the commit's CI and writes one land event into Shep's inbox. Each case builds its own repo
 // with real git in a temp HOME, with stand-ins for hc (runs the wait in the foreground),
 // gh (answers from $RUNS), bd and entire first on PATH. The compiled command runs as
-// bin/bercail runs it, a child with its words after --; LAND_VIA_BASH=1 runs the same
+// bin/bercail runs it, in a child; LAND_VIA_BASH=1 runs the same
 // cases against lib/land.sh's cmd_land instead, as the port was checked, and the wait
 // land starts through hc is bash's too. tests/land.bats keeps one chain through
 // bin/bercail. Importing this file registers the beforeEach that builds a case's repo
@@ -288,8 +288,8 @@ export interface Ran {
   readonly status: number;
 }
 
-// bercail land WORDS..., from the repo, as bin/bercail runs it: compiled, its
-// words after --; or, with LAND_VIA_BASH=1, bash's cmd_land under bin/bercail's
+// bercail land WORDS..., from the repo, as bin/bercail runs it: compiled,
+// or with LAND_VIA_BASH=1, bash's cmd_land under bin/bercail's
 // set -euo pipefail with its libs. The wait it starts runs this checkout's bin/bercail.
 export const land = (...words: Array<string>): Ran => {
   const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: self() };
@@ -304,7 +304,7 @@ export const land = (...words: Array<string>): Ran => {
         ],
         { cwd: repo, env, encoding: "utf8" },
       )
-    : spawnSync(process.execPath, [MAIN, "land", "--", ...words], {
+    : spawnSync(process.execPath, [MAIN, "land", ...words], {
         cwd: repo,
         env,
         encoding: "utf8",

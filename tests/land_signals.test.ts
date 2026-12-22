@@ -400,7 +400,7 @@ posixOnly(
     const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: self() };
     const script = VIA_BASH
       ? 'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1" >/dev/full'
-      : `${JSON.stringify(process.execPath)} "$0/src/main.ts" land -- "$1" >/dev/full`;
+      : `${JSON.stringify(process.execPath)} "$0/src/main.ts" land "$1" >/dev/full`;
     const ran = spawnSync("bash", ["-c", script, ROOT, repo], { cwd: repo, env, encoding: "utf8" });
     expect(ran.status, ran.stderr).toBe(1);
     expect(ran.stderr).toContain(
@@ -494,7 +494,7 @@ it.skipIf(process.platform === "win32" || script === undefined)(
       REPO: repo,
       LAND: VIA_BASH
         ? 'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1"'
-        : `exec ${JSON.stringify(process.execPath)} "$0/src/main.ts" land -- "$1"`,
+        : `exec ${JSON.stringify(process.execPath)} "$0/src/main.ts" land "$1"`,
     };
     const ran = spawnSync(script ?? "script", ["-qec", 'bash -c "$LAND" "$ROOT" "$REPO"', "/dev/null"], {
       cwd: repo,
@@ -651,7 +651,7 @@ const landInSession = (): Ran => {
         ROOT,
         repo,
       ]
-    : [process.execPath, join(ROOT, "src/main.ts"), "land", "--", repo];
+    : [process.execPath, join(ROOT, "src/main.ts"), "land", repo];
   const ran = spawnSync(setsid ?? "setsid", ["--wait", ...words], { cwd: repo, env, encoding: "utf8" });
   return { stdout: ran.stdout, stderr: ran.stderr, status: ran.status ?? -1 };
 };
@@ -668,7 +668,7 @@ const landInGroup = (): Ran => {
         ROOT,
         repo,
       ]
-    : [process.execPath, join(ROOT, "src/main.ts"), "land", "--", repo];
+    : [process.execPath, join(ROOT, "src/main.ts"), "land", repo];
   const ran = spawnSync("env", ["--default-signal=INT", setsid ?? "setsid", "--wait", ...words], {
     cwd: repo,
     env,

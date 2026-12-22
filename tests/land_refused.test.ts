@@ -37,16 +37,16 @@ posixOnly(
 );
 
 posixOnly(
-  "each option error, in cmd_land's order, refuses before anything is read or committed",
+  "bad or repeated options refuse before a commit, wait or event",
   () => {
     sh("described");
     const before = head();
-    // The compiled land names --new-branch and ask's --tag, which bash's cmd_land never had.
-    const usage = `usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME]${VIA_BASH ? "" : " [--new-branch NAME]"} | bercail land ask <worktree>${VIA_BASH ? "" : " [--tag v<version>]"}`;
+    const usage =
+      "usage: bercail land <worktree> [--reviewed-by NAME] [--ci-branch NAME] | bercail land ask <worktree>";
     for (const [words, said] of [
       [[repo, "--reviewed-by"], "--reviewed-by takes the reviewer's name"],
       [[repo, "--reviewed-by", "a\nb"], "--reviewed-by takes the reviewer's name"],
-      [[repo, "--full", "-x"], "--full takes the branch land committed on"],
+      [[repo, "--full", "../x"], "--full takes the branch land committed on"],
       [[repo, "--branch", "../x"], "--branch takes the branch land committed on"],
       [[repo, "--wait", "abc"], "--wait takes the full commit id"],
       [[repo, "--frob"], `unknown option: --frob; ${usage}`],
@@ -62,10 +62,12 @@ posixOnly(
       ],
       // The first bad option is the one named, whatever follows.
       [[repo, "--frob", "--reviewed-by"], `unknown option: --frob; ${usage}`],
-      // --new-branch is the compiled land's alone: bash's cmd_land has no such option.
       ...(VIA_BASH
         ? []
         : ([
+            [[repo, "--reviewed-by", "Ada", "--reviewed-by", "Ben"], usage],
+            [[repo, "--wait", before, "--wait", before], usage],
+            [[repo, "--ci-branch", "-x"], usage],
             [[repo, "--new-branch", "../x"], "--new-branch takes a valid branch name; nothing was committed"],
             [[repo, "--wait", before, "--new-branch", "feat"], "--new-branch goes with land <worktree>, not --wait"],
           ] as const)),
@@ -74,7 +76,8 @@ posixOnly(
       // refuses: that check runs git, which can fail for its own reasons.
       const git =
         said.startsWith("--full takes") || said.startsWith("--branch takes") || said.startsWith("--new-branch takes");
-      refusedWith(land(...words), before, `bercail land: ${said}\n`, git ? 1 : 2);
+      const expected = VIA_BASH || git ? `bercail land: ${said}\n` : expect.stringMatching(/^bercail land: [^\n]+\n$/);
+      refusedWith(land(...words), before, expected, git ? 1 : 2);
     }
   },
   SLOW,

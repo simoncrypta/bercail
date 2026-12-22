@@ -33,7 +33,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                   No matching reply: exit 1, unknown_outcome.
                   The switch can still happen. Check the bercail.model label with hc get DESK --json) |
                 prompt DESK (the guard prompt it waits on, as JSON) |
-                answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run] (answer that prompt; no needs a reason)
+                answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run] (in this order; no needs a reason)
   sibling       A bstack lead's helper: sibling ROLE --name NAME [--cwd DIR] BRIEF starts the bstack role
                 with this desk's space and issue labels and a line asking it to report back here
   update        Re-sync configs, Herdr layout and mod, helper, and skills (a client: the
@@ -155,7 +155,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 policy says integrate = "direct", is a trunk that moved past HEAD, before
                 any commit (the desk reruns /validate); a PR branch gets a warning. Where
                 direct, a desk's merge of the trunk's tip lands as one commit on that tip.
-                land ask WORKTREE puts up one land card where the repo's trusted policy says
+                land ask WORKTREE [--tag v<version>] puts up one land card where the repo's trusted policy says
                 push = "main", integrate = "direct" and names required_ci: the person's pick
                 commits, pushes, waits for CI, lands, cleans up, syncs main and closes the job;
                 or, on git backend entire with integrate = "pr", for a trail:<n> job: commits,

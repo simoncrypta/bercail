@@ -7,14 +7,13 @@
 // Pi desk to switch model through the bercail-desk extension, a request file it
 // takes when idle or paused on quota, never a chat message. prompt and answer read
 // and answer the confirm a desk's guard waits on, through a file its guard
-// reads, never by typing into the desk. Only answer takes words after --:
-// it must use the same argument order as the guard.
+// reads, never by typing into the desk.
 import { randomBytes } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import { constants } from "node:fs";
 import { access, readdir } from "node:fs/promises";
 import type { Schema } from "effect";
-import { Clock, Console, Effect, FileSystem, Option, Random } from "effect";
+import { Clock, Console, Effect, FileSystem, Option, Random, Stdio } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { makeDirectory, readText, realPath, remove, rename, writeText } from "../files.ts";
 import { isPi } from "../dispatch/owner.ts";
@@ -363,26 +362,31 @@ const prompt = Command.make("prompt", { desk: deskArg }, ({ desk }) =>
 // this order, the one the guard reads too. One writer per desk at a time, under
 // flock; the answer carries a nonce and the guard's receipt names it, so only the
 // answer the guard took is logged on the desk's issue.
-const answer = Command.make("answer", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+const answerArgs = {
+  desk: deskArg,
+  answer: Argument.Literals("answer", ["yes", "no"]),
+  id: Flag.String("prompt").pipe(Flag.filter<string>(Boolean, () => "the prompt id")),
+  why: Flag.String("reason").pipe(Flag.withDefault(undefined)),
+  dry: Flag.Boolean("dry-run").pipe(Flag.withoutNegation, Flag.withDefault(false)),
+};
+const answer = Command.make("answer", answerArgs, ({ desk, answer, id, why, dry }) =>
   Effect.gen(function* () {
-    const [desk = "", answer = "", flag, id = ""] = words;
-    if (flag !== "--prompt" || id === "") {
-      return yield* usage(`error: ${ANSWER_USAGE}`);
-    }
-    let rest = words.slice(4);
-    let reason = "";
-    if (rest[0] === "--reason" && rest.length >= 2) {
-      reason = rest[1] ?? "";
-      rest = rest.slice(2);
-    }
-    const dry = rest[0] === "--dry-run";
-    if (!/^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/.test(desk) || !/^(yes|no)$/.test(answer) || rest.length !== (dry ? 1 : 0)) {
-      return yield* usage(`error: ${ANSWER_USAGE}`);
-    }
-    if (answer !== "yes" && reason.replaceAll(SPACE, "") === "") {
+    if (answer === "no" && (why ?? "").replaceAll(SPACE, "") === "") {
       return yield* usage("error: a no needs --reason: the desk shows it to its agent");
     }
-    reason = shown(reason);
+    // Effect allows options in any order. The guard's decision is for exactly this argv.
+    const args = yield* (yield* Stdio.Stdio).args;
+    const expected = ["desk", "answer", desk, answer, "--prompt", id];
+    if (why !== undefined) {
+      expected.push("--reason", why);
+    }
+    if (dry) {
+      expected.push("--dry-run");
+    }
+    if (!ADDRESS.test(desk) || args.length !== expected.length || expected.some((word, i) => args[i] !== word)) {
+      return yield* usage(`bercail desk answer: ${ANSWER_USAGE}`);
+    }
+    const reason = shown(why ?? "");
     const { address, pid, state, entry } = yield* live(desk, "guard");
     const pending = yield* pendingPrompt(state, address, pid);
     if (pending === undefined || raw(at(pending, "id")) !== id) {

@@ -11,8 +11,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
-import { ConfigProvider, Effect, Exit, Fiber, Layer } from "effect";
+import { ConfigProvider, Effect, Fiber, Layer, Stdio } from "effect";
 import { TestClock, TestConsole } from "effect/testing";
+import { ExitWith } from "../src/commands/failed.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 import { runCli } from "../src/usage.ts";
 
@@ -28,8 +29,6 @@ const log = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(d
 // What is left in the prompts folder besides the prompt and the lock.
 const left = () => readdirSync(prompts()).filter((name) => name !== "t9.json" && name !== "t9.answer.lock");
 const QUESTION = "Allow this push to origin: main? No keeps it local for the person.";
-const USAGE =
-  "error: usage: bercail desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]";
 
 const terminal = (name: string, role: string) =>
   writeFileSync(
@@ -124,14 +123,17 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// Only answer gets its words after -- from bin/bercail.
-const desk = (verb: "prompt" | "answer", ...words: Array<string>) =>
+const runDesk = (verb: "prompt" | "answer", ...words: Array<string>) =>
   Effect.gen(function* () {
     const out = (yield* TestConsole.logLines).length;
     const err = (yield* TestConsole.errorLines).length;
-    const exit = yield* Effect.exit(runCli(["desk", verb, ...(verb === "answer" ? ["--"] : []), ...words]));
+    const args = ["desk", verb, ...words];
+    const status = yield* runCli(args).pipe(
+      Effect.updateService(Stdio.Stdio, (stdio) => ({ ...stdio, args: Effect.succeed(args) })),
+      Effect.match({ onSuccess: () => 0, onFailure: (error) => (error instanceof ExitWith ? error.code : 1) }),
+    );
     return {
-      ok: Exit.isSuccess(exit),
+      status,
       stdout: (yield* TestConsole.logLines).slice(out),
       stderr: (yield* TestConsole.errorLines).slice(err),
     };
@@ -145,6 +147,9 @@ const desk = (verb: "prompt" | "answer", ...words: Array<string>) =>
       ),
     ),
   );
+
+const desk = (verb: "prompt" | "answer", ...words: Array<string>) =>
+  runDesk(verb, ...words).pipe(Effect.map(({ status, ...lines }) => ({ ok: status === 0, ...lines })));
 
 // The guard's part: it takes the answer file, keeps a copy and its mode, and
 // writes its receipt with STATUS (none for "swallow"; "away" takes nothing;
@@ -285,6 +290,11 @@ posixOnly("desk answer --dry-run prints the card text and writes nothing", () =>
       stdout: [card, "Its bash: git push origin main", "Why: the person pushes it"],
       stderr: [],
     });
+    for (const reason of ["--version", "- waiting on deploy"]) {
+      const preview = yield* desk("answer", "t9", "no", "--prompt", "p-1", "--reason", reason, "--dry-run");
+      const stdout = [card, "Its bash: git push origin main", `Why: ${reason}`];
+      expect(preview).toEqual({ ok: true, stdout, stderr: [] });
+    }
     expect((yield* desk("answer", "t9", "yes", "--prompt", "p-1", "--dry-run")).stdout).toEqual([
       card.replace("No", "Yes"),
       "Its bash: git push origin main",
@@ -439,7 +449,21 @@ posixOnly("a URL's credential is the text up to @ with no Unicode space in it, a
 posixOnly("desk answer takes its words only in the one order the guard reads", () =>
   Effect.gen(function* () {
     pending();
+    writeFileSync(join(dir, "bin/hc"), `#!/bin/sh\necho "$@" >>"${dir}/hc.log"\nexit 1\n`);
+    const usage = { status: 2, stdout: [], stderr: [expect.stringMatching(/^[^\n]+$/)] };
     for (const args of [
+      "-- t9 yes --prompt p-1",
+      "--prompt p-1 t9 yes",
+      "t9 --dry-run yes --prompt p-1",
+      "t9 yes --prompt p-1 --prompt p-1",
+      "t9 yes --prompt p-1 --dry-run --dry-run",
+      "t9 no --prompt p-1 --reason x --reason y",
+      "t9 yes --prompt=p-1",
+      "t9 yes --prompt=",
+      "t9 yes --prompt p-1 --reason=",
+      "t9 yes --prompt p-1 --dry-run=false",
+      "t9 yes --prompt p-1 --no-dry-run",
+      "t9 no --prompt p-1 --reason=x",
       "--reason no t9 yes --prompt p-1",
       "t9 yes --reason x --prompt p-1",
       "t9 no --prompt p-1 --dry-run --reason x",
@@ -449,9 +473,10 @@ posixOnly("desk answer takes its words only in the one order the guard reads", (
       "-t9 yes --prompt p-1",
       "t9 Yes --prompt p-1",
     ]) {
-      expect(yield* desk("answer", ...args.split(" ")), args).toEqual({ ok: false, stdout: [], stderr: [USAGE] });
+      expect(yield* runDesk("answer", ...args.split(" ")), args).toEqual(usage);
     }
-    expect(left()).toEqual([]);
+    expect(log("hc.log")).toBe("");
+    expect(readdirSync(prompts())).toEqual(["t9.json"]);
     expect(log("bd.log")).toBe("");
   }),
 );

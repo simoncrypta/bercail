@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, vi } from "@effect/vitest";
 import {
   posixOnly,
+  VIA_BASH,
   SLOW,
   dir,
   repo,
@@ -151,7 +152,7 @@ posixOnly(
     sh("git checkout -q main && git checkout -q feature");
     for (const name of ["-x", "@{-1}", ""]) {
       refusedWith(
-        land(repo, "--ci-branch", name),
+        VIA_BASH ? land(repo, "--ci-branch", name) : land(repo, `--ci-branch=${name}`),
         before,
         "bercail land: --ci-branch takes the name of the branch of origin the commit is pushed to for CI\n",
       );

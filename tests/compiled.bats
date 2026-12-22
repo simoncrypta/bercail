@@ -62,7 +62,7 @@ script_at() {
   [[ "$status" -eq 2 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"
 }
 
-@test "only desk answer keeps its guard arguments behind --; other compiled desk verbs get their arguments directly" {
+@test "compiled desk verbs get their arguments directly, including the guard's exact answer order" {
   compiled_at "$TREE/libexec/bercail"
   run bercail desk restart t9
   [[ "$status" -eq 0 && "$output" == "compiled desk restart t9" ]] || fail "$output"
@@ -76,7 +76,7 @@ script_at() {
   [[ "$status" -eq 0 && "$output" == "compiled desk prompt t9" ]] || fail "$output"
   printf '#!/bin/sh\nprintf "[%%s]" "$@"\n' >"$TREE/libexec/bercail"
   run bercail desk answer t9 no --prompt p-1 --reason "two words" --dry-run
-  [[ "$status" -eq 0 && "$output" == "[desk][answer][--][t9][no][--prompt][p-1][--reason][two words][--dry-run]" ]] || fail "$output"
+  [[ "$status" -eq 0 && "$output" == "[desk][answer][t9][no][--prompt][p-1][--reason][two words][--dry-run]" ]] || fail "$output"
   cp -RL "$ROOT/lib/." "$TREE/lib/"
   run bercail desk models t9
   [[ "$status" -eq 2 && "$output" == "error: usage: bercail desk restore "* ]] || fail "bash's usage: $output"
@@ -100,7 +100,7 @@ script_at() {
   export HC_BIN="$BATS_TEST_TMPDIR/bin/hc" HC_LOG="$BATS_TEST_TMPDIR/hc.log"
   printf '#!/bin/sh\necho called >>"$HC_LOG"\nexit 1\n' >"$HC_BIN"
   chmod +x "$HC_BIN"
-  for args in 'model t9 bare' 'prompt --bogus' 'restart --bogus' 'restore --dry-run=false'; do
+  for args in 'model t9 bare' 'prompt --bogus' 'restart --bogus' 'restore --dry-run=false' 'answer t9 yes --prompt p-1 --dry-run=false'; do
     read -ra words <<<"$args"
     run --separate-stderr "$ROOT/bin/bercail" desk "${words[@]}"
     [[ "$status" == 2 && -z "$output" && "$stderr" == "bercail desk ${words[0]}: "* && "$stderr" != *$'\n'* ]] || fail "$args: $status $output $stderr"

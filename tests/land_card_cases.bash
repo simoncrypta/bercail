@@ -40,7 +40,7 @@ case "${1:-}" in
       # tests/run.sh's bundle of this checkout, as bin/bercail runs it (lib/common.sh), else src.
       main="$ROOT/src/main.ts"
       [[ -z "${TESTS_BUNDLE:-}" || "${TESTS_BUNDLE_OF:-}" != "$ROOT" ]] || main="$TESTS_BUNDLE"
-      BERCAIL_ROOT="$ROOT" exec node "$main" land -- "$@"
+      BERCAIL_ROOT="$ROOT" exec node "$main" land "$@"
     fi
     libs
     # shellcheck source=/dev/null
@@ -821,13 +821,27 @@ merge_as_it_was() {
   [[ "$(cat "$WT/.bercail/description.md")" == "$desc" ]] || fail "the description changed"
 }
 
-# land run's words, word for word: no token, two, a malformed one, a desk's role, a
+# Usage is one diagnostic, no card output.
+land_usage() {
+  local rc=0
+  "$BERCAIL" land "$@" >"$STATE/out" 2>"$STATE/err" || rc=$?
+  [[ $rc == 2 && ! -s "$STATE/out" && $(wc -l <"$STATE/err") -eq 1 ]] && grep -q "^bercail land $1: " "$STATE/err" ||
+    fail "land $*: exited $rc; stdout: $(cat "$STATE/out"); stderr: $(cat "$STATE/err")"
+}
+
+# land run's words: no token, two, a malformed one, a desk's role, a
 # card no one picked, and one the ledger does not know.
 lc_run_words() {
   local token
-  said 2 "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)" "$BERCAIL" land run
-  said 2 "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)" "$BERCAIL" land run Q1@1 Q1@1
-  said 1 "bercail land: land run takes a card's Qn@rev token" "$BERCAIL" land run Q01@1
+  if [[ "${LAND_VIA_BASH:-}" == 1 ]]; then
+    said 2 "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)" "$BERCAIL" land run
+    said 2 "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)" "$BERCAIL" land run Q1@1 Q1@1
+    said 1 "bercail land: land run takes a card's Qn@rev token" "$BERCAIL" land run Q01@1
+  else
+    land_usage run
+    land_usage run Q1@1 Q1@1
+    land_usage run Q01@1
+  fi
   said 1 "bercail land: landing is Shep's (BERCAIL_ROLE=shep): a desk stages its change and finishes with /validate, and Shep lands it" \
     env BERCAIL_ROLE=desk "$BERCAIL" land run Q1@1
   token="$(ask)"
@@ -839,9 +853,9 @@ lc_run_words() {
 # land ask's words and refusals, word for word, with their status and no card.
 lc_ask_words() {
   local trunk_wt
-  said 2 "bercail land: usage: bercail land ask <worktree> [--tag v<version>]" "$BERCAIL" land ask
-  said 2 "bercail land: usage: bercail land ask <worktree> [--tag v<version>]" "$BERCAIL" land ask "$WT" "$WT"
-  said 2 "bercail land: usage: bercail land ask <worktree> [--tag v<version>]" "$BERCAIL" land ask -x
+  land_usage ask
+  land_usage ask "$WT" "$WT"
+  land_usage ask -x
   said 1 "bercail land: landing is Shep's (BERCAIL_ROLE=shep): a desk stages its change and finishes with /validate, and Shep lands it" \
     env BERCAIL_ROLE=desk "$BERCAIL" land ask "$WT"
   said 1 "bercail describe: $HOME/nowhere is not a git checkout" "$BERCAIL" land ask "$HOME/nowhere"
@@ -1885,9 +1899,10 @@ lc_release_tag() {
 # otherwise (compiled only).
 lc_release_tag_refused() {
   local base
-  said 2 "bercail land: --tag takes a release tag, v<version> (v1.2.0, or v1.2.0-rc.1)" "$BERCAIL" land ask "$WT" --tag 1.2.0
-  said 2 "bercail land: usage: bercail land ask <worktree> [--tag v<version>]" "$BERCAIL" land ask "$WT" --tags v1.2.0
-  said 2 "bercail land: usage: bercail land ask <worktree> [--tag v<version>]" "$BERCAIL" land ask "$WT" --tag v1.2.0 x
+  land_usage ask "$WT" --tag 1.2.0
+  land_usage ask "$WT" --tags v1.2.0
+  land_usage ask "$WT" --tag v1.2.0 x
+  land_usage ask "$WT" --tag v1.2.0 --tag v1.2.1
   base="$(trunk)"
   git -C "$MAIN" tag v1.2.0 "$base"
   said 1 "Shep questions: refs/tags/v1.2.0 already exists in $WT's repo: a land card makes its tag
