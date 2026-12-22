@@ -508,7 +508,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   jq -e '.packages == ["npm:pi-claude-bridge@0.13.3"]' "$HOME/.pi/agent/settings.json" >/dev/null || fail "bridge installed"
   assert_eq '{"token":"secret"}' "$(cat "$HOME/.pi/agent/auth.json")" "auth.json untouched"
 
-  assert_eq "$(printf 'claude=claude-bridge/claude-opus-5-5#high\nfable=claude-bridge/claude-fable-5-2#high\ngpt=openai/gpt-6.3-astra#high')" "$(<"$p/models")" "resolved models, no xAI"
+  assert_eq "$(printf 'claude=claude-bridge/claude-opus-5-5#high\nfable=claude-bridge/claude-fable-5-2#high\ngpt=openai/gpt-6.3-astra#high\nopencode=opencode-go/kimi-k3.1-pro')" "$(<"$p/models")" "resolved models, no xAI"
   # A family that lost its login: the judge moves to Fable.
   mkdir -p "$p/extensions/bercail-guard"
   printf 'old guard\n' >"$p/extensions/bercail-guard/index.ts"
@@ -826,6 +826,7 @@ build = "fable"
 judge = "openai/gpt-6.3-astra#low"
 gpt = "claude-bridge/claude-opus-5"
 fable = "claude-bridge/claude-fable-5-2"
+opencode = "opencode-go/glm-5.4"
 EOF
   deploy_bstack
   local p lead=openai/gpt-6.3-astra:high judge=openai/gpt-6.2-sol:high
@@ -851,11 +852,13 @@ gpt_only = true'
   deploy_bstack
   role_is bstack-judge judge openai/gpt-6.2-sol:high bstack-judge
   write_config <<<'[bstack]
-gpt_only = false'
+gpt_only = false
+opencode = "opencode-go/glm-5.4"'
   deploy_bstack
   role_is bstack-builder builder openai/gpt-6.3-astra:high bstack-builder
   role_is bstack-judge judge openai/gpt-6.3-astra:high bstack-judge
   grep -q '^fable=claude-bridge/' "$(PI_DIR)/models"
+  grep -qxF 'opencode=opencode-go/glm-5.4' "$(PI_DIR)/models"
 }
 
 @test "GPT-only refuses the old mixed desk even when the first invalidation write fails" {
@@ -962,7 +965,7 @@ gpt_only = true'
   if names_xai <<<"$out"; then fail "status lists no xAI, even with an xai login: $out"; fi
   out="$(FAKE_PI_READY="claude-bridge openai" bstack_status)"
   grep -q 'judge = openai/gpt-6.3-astra:high' <<<"$out" || fail "judge on GPT: $out"
-  grep -q 'on a limit: a role on Opus moves to Fable while only Opus is limited' <<<"$out" || fail "status says what a limit does: $out"
+  grep -q 'on a plan limit: desks Astra > Opus > ' <<<"$out" || fail "status says what a limit does: $out"
   # A dead provider and the guard's week are reports, not failures; tests/doctor_compiled.test.ts covers which ones.
   local log="$XDG_STATE_HOME/bercail/guard-warnings.jsonl" now
   now="$(date -u +%FT%T.000Z)"

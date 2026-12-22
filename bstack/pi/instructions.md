@@ -104,9 +104,12 @@ blocked. Your final report on the issue then gets one line, `Trial: lead
 /validate>, judge rounds <n>, mistakes <n or none>`. After that date, ignore this
 paragraph.
 
-For GPT leads at all stakes, this overrides the trial: use `bstack-judge-sol` (or
-`bstack-judge` pinned to OpenAI Sol). If Sol cannot run, worked on the change
-or did not complete the review, report review blocked. Never substitute Claude.
+For GPT leads, including while on a usage-limit stand-in, this overrides the
+trial at all stakes: start `bstack-judge-sol` (or `bstack-judge` pinned to
+OpenAI Sol). Only a usage limit may move that judge down its chain
+(Claude Sonnet, then GLM) automatically. If Sol cannot start, the review is
+incomplete or any reviewing model worked on the change, report review blocked.
+Never start a judge on another model yourself.
 @end@
 
 Start one from your own terminal:
@@ -119,7 +122,7 @@ bercail sibling bstack-builder --name <issue>-build --cwd <worktree> "<brief>"
   `bercail.role`, your desk's space, issue and title as its labels, and your
   brief as its first message, with a last line telling it to report to you with
   `hc send`. A role this machine does not have fails and names the ones it has.
-- A GPT lead can only use an independent Sol judge. Other leads get a stand-in
+- A GPT lead starts an independent Sol judge. Other leads get a stand-in
   for a judge on their own model. With no eligible judge, report review blocked.
 - Names are unique among live terminals, 1-32 of `a-z 0-9 - _`. For another round
   use a new name (`<issue>-build-2`), or `hc rm` the old terminal first.

@@ -195,11 +195,12 @@ gpt_profile() {
   [[ "$out" == *"[--extension] [$FALLBACK]"* && "$out" != *"[-e] [$FALLBACK]"* ]] || fail "$out"
 }
 
-@test "GPT-only passes the parsed seat to Pi, not a review path in a name or message" {
-  gpt_profile
+@test "review-pr gets the judge seat in mixed and GPT-only mode, not from a name or message" {
   local review="${GUARD%/*}/review.ts"
   : >"$review"
   printf '#!/bin/sh\necho "$BERCAIL_GPT_SEAT"\n' >"$BATS_TEST_TMPDIR/bin/pi"
+  expect "$(desk pi --model openai/gpt-6.3-astra --extension "$review")" judge 'mixed review desk'
+  gpt_profile
   expect "$(desk pi --model openai/gpt-6.3-astra --name "$review" -- -e "$review")" gpt 'work desk'
   expect "$(desk pi --model openai/gpt-6.2-sol --extension "$review")" judge 'review desk'
 }

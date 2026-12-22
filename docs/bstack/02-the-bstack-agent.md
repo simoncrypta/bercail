@@ -57,16 +57,16 @@ The lead, builder and autopilot default to GPT. A role names a plan (`claude`,
 Without a GPT pin or login, the default lead and builder use Pi's default model.
 The ordinary judge tries GPT, then Fable, then Opus. GPT leads require Sol.
 
-A rate limit pauses a role until it resets, then the role goes on. Two move to
-Claude Fable instead: the judge while GPT is limited, and a role on Opus while a
-limit holds Opus alone ([how it runs](../bstack.md#how-it-runs)).
+In mixed mode a plan usage limit moves a role down its chain: desks Astra >
+Opus > Kimi, Shep Opus > Kimi, the judge Sol > Sonnet > GLM. When every
+step is limited the role [waits for the first reset](../bstack.md#how-it-runs).
 
 Through 2027-01-08 the lead trial runs some desks' leads on GPT-6.3 Astra,
 started by Shep with `--model` on low-stakes jobs, to compare them with Opus
 leads. On a job whose planned change touches no `high_stakes` path, every lead
 starts `bstack-builder-gpt`. Opus leads use `bstack-judge-fable` for those jobs
 and Fable leads use `bstack-judge`. GPT leads always need an independent
-OpenAI Sol judge. If Sol cannot run, review stops without a Claude fallback. Every lead's report gets a `Trial:` line
+OpenAI Sol judge. If Sol cannot start, review stops; only a usage limit during review moves it down its chain. Every lead's report gets a `Trial:` line
 (lead model, builder model, stakes, judge rounds, mistakes). Shep adds the
 review outcome after you review it.
 

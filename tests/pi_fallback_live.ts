@@ -1,6 +1,6 @@
 // Real Pi with offline providers, no subscriptions or API requests: for each
-// scenario, bstack's fallback extension pauses a limited role on its own model,
-// or moves the judge, or a role on Opus, to its Fable stand-in, after Pi's own retries, keeps the
+// scenario, bstack's fallback extension pauses a limited role on its own model, or
+// moves it down its chain on a plan limit, after Pi's own retries, keeps the
 // desk's thinking level, and logs what it did.
 // Usage: PI_FALLBACK_BIN=PI node tests/pi_fallback_live.ts
 import assert from "node:assert/strict";
@@ -31,6 +31,7 @@ type SessionEntry = {
   content?: unknown;
   data?: {
     text?: string;
+    dead?: Record<string, unknown>;
     until?: number;
     skipped?: string[];
     reason?: string;
@@ -158,7 +159,7 @@ try {
     copyFileSync(join(root, "bstack/pi/extensions/fallback.ts"), join(dir, "profile/extensions/fallback.ts"));
     const helper = join(root, "bstack/pi/extensions/provider-error.ts");
     if (existsSync(helper)) copyFileSync(helper, join(dir, "profile/extensions/provider-error.ts"));
-    // The judge runs fake-a (its GPT) at high, with fake-b as its Fable stand-in; the stand-in's #low must not win.
+    // The judge runs fake-a (its GPT) at high; its chain is the bridge's Sonnet, then OpenCode Go's GLM.
     const judge = [
       "429",
       "usage",
@@ -180,21 +181,16 @@ try {
       "judge-stop",
       "judge-no-fable",
     ].includes(scenario);
-    const twoTurns = ["new-user-reset", "restore", "no-restore", "dead-402", "dead-credits"].includes(scenario);
-    const standIn = ["missing-auth", "judge-stop"].includes(scenario)
-      ? "fake-unlogged"
-      : ["bridge-missing-auth", "bridge-metered", "bridge-subscription", "bridge-oauth-token"].includes(scenario)
-        ? "claude-bridge"
-        : "fake-b";
-    // The opus-* lead runs fake-a/model as its Opus, with fake-a/other as Fable on the same plan.
-    // Elsewhere the claude line is fake-c, no desk's model, so only the judge has a stand-in.
+    const twoTurns = ["new-user-reset", "restore", "no-restore"].includes(scenario);
+    // Where OpenCode Go has no login, the judge's GLM step is skipped too.
+    const goLoggedOut = ["missing-auth", "bridge-missing-auth", "bridge-metered", "judge-no-fable", "judge-stop"];
+    // The opus-* lead runs fake-a/model as its Opus, with fake-c as the GPT step of its chain.
+    // Elsewhere the lead's chain is its own model alone, so only the judge moves.
     writeFileSync(
       join(dir, "profile/models"),
       scenario.startsWith("opus-")
-        ? "claude=fake-a/model#high\nfable=fake-a/other\ngpt=fake-c/model\n"
-        : scenario === "judge-no-fable"
-          ? "claude=fake-b/model#low\ngpt=fake-a/model\n"
-          : `claude=fake-c/model\nfable=${standIn}/model#low\ngpt=fake-a/model\n`,
+        ? "claude=fake-a/model#high\nfable=fake-a/other\ngpt=fake-c/astra\n"
+        : "claude=\nfable=\ngpt=fake-a/model\n",
     );
     writeFileSync(
       join(dir, "agent/settings.json"),
@@ -232,7 +228,8 @@ try {
     };
     for (const key of Object.keys(env))
       if (/^(HC_|HERDR_|BERCAIL_|BEADS_|BD_)/.test(key) || key === "BASH_ENV") delete env[key];
-    delete env.PI_FALLBACK_MISSING_KEY;
+    if (goLoggedOut.includes(scenario)) delete env.PI_FALLBACK_GO_KEY;
+    else env.PI_FALLBACK_GO_KEY = "offline-test-key";
     if (scenario === "role-paused") Object.assign(env, { BERCAIL_ROLE: "builder", HC_TERMINAL_ID: "t-child" });
     if (judge) env.BERCAIL_ROLE = "judge";
     if (scenario === "judge-stop") env.HC_TERMINAL_ID = "t-child";
@@ -325,13 +322,14 @@ try {
       "missing-auth",
       "bridge-missing-auth",
       "bridge-metered",
-      "opus-plan-window",
       "judge-no-fable",
       "cli-diagnostic",
     ].includes(scenario);
     const noSwitch =
       paused ||
-      ["judge-stop", "lead-dead", "lead-no-login", "tui-esc", "sigterm-pause"].includes(scenario) ||
+      ["judge-stop", "dead-402", "dead-credits", "lead-dead", "lead-no-login", "tui-esc", "sigterm-pause"].includes(
+        scenario,
+      ) ||
       [
         "401",
         "403",
@@ -355,11 +353,13 @@ try {
       assert.ok(switches.length > 0, `${scenario}: must switch; ${result.stderr}`);
       const target = ["bridge-subscription", "bridge-oauth-token"].includes(scenario)
         ? "claude-bridge"
-        : scenario === "opus-window"
-          ? "fake-a"
-          : "fake-b";
+        : scenario.startsWith("opus-")
+          ? "fake-c"
+          : "opencode-go";
       assert.equal(switches[0].model, target, scenario);
-      if (scenario === "opus-window") assert.equal(switches[0].id, "other", "an Opus-only limit moves Opus to Fable");
+      if (target === "claude-bridge") assert.equal(switches[0].id, "claude-sonnet-5-5", "the judge's Sonnet step");
+      if (scenario.startsWith("opus-"))
+        assert.equal(switches[0].id, "astra", "Opus moves down its chain, not to Fable");
       // Pi's setModel resets thinking to its default (medium); the desk's :high must stay, over the models file's #low and :medium.
       assert.deepEqual(
         [...new Set(requests.map((e) => e.reasoning))],
@@ -428,8 +428,8 @@ try {
       assert.ok(
         pauses[0].data!.skipped!.some((s) =>
           scenario === "missing-auth"
-            ? s === "fake-unlogged/model: no login"
-            : s.startsWith("claude-bridge/model: no Claude subscription login"),
+            ? s === "opencode-go/glm-5.4: no login"
+            : s.startsWith("claude-bridge/claude-sonnet-5-5: no Claude subscription login"),
         ),
         `${scenario}: the stand-in could not run, so the judge waits for GPT: ${JSON.stringify(pauses[0].data!.skipped)}`,
       );
@@ -521,10 +521,10 @@ try {
       assert.ok(done, `Pi done status missing: ${records.join(" | ")}`);
       assert.match(
         Buffer.from(done.split("msg=")[1], "base64").toString(),
-        /stand-in fake-b\/model/,
+        /stand-in opencode-go\/glm-5\.4/,
         "session name carries the switch",
       );
-      assert.match(result.stdout, /stand-in: fake-b\/model/, "real Pi footer status");
+      assert.match(result.stdout, /stand-in: opencode-go\/glm-5\.4/, "real Pi footer status");
     }
     if (scenario === "tui-pause") {
       // oxlint-disable-next-line no-control-regex -- an OSC 7501 record is ESC ] ... BEL or ST.
@@ -551,7 +551,7 @@ try {
         "switch only after retry exhaustion",
       );
       assert.ok(requests[2].at - requests[0].at >= 10, "Pi retry backoff precedes fallback");
-      const next = requests.find((e) => e.provider === "fake-b");
+      const next = requests.find((e) => e.provider === "opencode-go");
       assert.ok(
         next!.messages.some(
           (m) => m.role === "user" && JSON.stringify(m.content).includes("Finish the original request"),
@@ -569,7 +569,7 @@ try {
     if (["user-reset", "followup-reset", "new-user-reset"].includes(scenario)) {
       assert.deepEqual(
         switches.map((e) => e.model),
-        ["fake-b", "fake-a"],
+        ["opencode-go", "fake-a"],
         "a user message after the reset goes back to the desk's model",
       );
       assert.equal(
@@ -588,7 +588,7 @@ try {
     if (scenario === "restore") {
       assert.deepEqual(
         switches.map((e) => `${e.model}/${e.id}`),
-        ["fake-b/model", "fake-a/model"],
+        ["opencode-go/glm-5.4", "fake-a/model"],
         "falls back, then back to the desk's model",
       );
       assert.deepEqual(
@@ -599,7 +599,7 @@ try {
       assert.equal(restores.length, 1, "the switch back is logged");
       assert.match(
         restores[0]!.data!.text!,
-        /back to fake-a\/model \(thinking high\) from fake-b\/model/,
+        /back to fake-a\/model \(thinking high\) from opencode-go\/glm-5\.4/,
         "restore note",
       );
       assert.equal(
@@ -611,7 +611,7 @@ try {
     if (scenario === "no-restore") {
       assert.deepEqual(
         switches.map((e) => e.model),
-        ["fake-b"],
+        ["opencode-go"],
         "the stand-in stays: GPT is still limited",
       );
       assert.equal(
@@ -621,20 +621,10 @@ try {
       );
       assert.equal(restores.length, 0, "no restore while limited");
       assert.equal(pauses.length, 1, "a limited stand-in pauses the judge");
-      assert.match(String(notes.at(-1)?.content), /continuing the same request on fake-b\/model/);
+      assert.match(String(notes.at(-1)?.content), /continuing the same request on opencode-go\/glm-5\.4/);
     }
     if (["dead-402", "dead-credits"].includes(scenario)) {
-      assert.deepEqual(
-        switches.map((e) => e.model),
-        ["fake-b"],
-        "the judge's Fable stand-in takes over",
-      );
-      assert.equal(
-        turn2.some((e) => e.provider === "fake-a"),
-        false,
-        "a dead desk model is not restored or retried",
-      );
-      assert.equal(requests.filter((e) => e.provider === "fake-a").length, 1, "dead is not a limit: no native retries");
+      assert.equal(requests.length, 1, "dead is not a limit: no native retries and no step down the chain");
       const dead: Dead[] = readFileSync(join(dir, "state/bercail/fallback-dead.jsonl"), "utf8")
         .trim()
         .split("\n")
@@ -644,19 +634,13 @@ try {
         [["fake-a", "fake-a/model"]],
         "one dead record for doctor",
       );
-      assert.ok(
-        session.some(
-          (e) =>
-            e.type === "custom_message" &&
-            e.customType === "bercail-fallback" &&
-            String(e.content).startsWith("Dead model: fake-a/model is dead"),
-        ),
-        "the note says dead",
+      const stop = session.find((e) => e.type === "custom" && e.customType === "bercail-fallback-error");
+      assert.match(
+        stop?.data?.text ?? "",
+        /^Dead model: fake-a\/model cannot go on: .*Add credits/,
+        "the stop says dead",
       );
-      assert.ok(
-        session.some((e) => e.type === "custom_message" && e.details?.dead?.["fake-a"]),
-        "dead providers in the note's details",
-      );
+      assert.ok(stop?.data?.dead?.["fake-a"], "dead providers in the stop's data");
     }
     if (scenario === "model-window")
       assert.equal(
@@ -676,20 +660,20 @@ try {
       );
     if (scenario === "opus-window")
       assert.ok(
-        notes.some((e) => /the lead switched fake-a\/model → fake-a\/other/.test(String(e.content))),
-        "the note names the lead's move to Fable",
+        notes.some((e) => /the lead switched fake-a\/model → fake-c\/astra/.test(String(e.content))),
+        "the note names the lead's move down its chain",
       );
     if (scenario === "judge-no-fable")
       assert.equal(
-        requests.some((e) => e.provider === "fake-b"),
+        requests.some((e) => ["claude-bridge", "opencode-go"].includes(e.provider!)),
         false,
-        "no Fable: the judge waits for GPT rather than spend Opus",
+        "no usable step: the judge waits for GPT",
       );
     if (scenario === "opus-plan-window")
       assert.equal(
         requests.some((e) => e.id === "other"),
         false,
-        "a plan window limits Fable too: the lead on Opus pauses",
+        "a plan window moves the lead on Opus down its chain, never to Fable",
       );
     if (scenario === "role-paused")
       assert.equal(
@@ -700,20 +684,23 @@ try {
     if (scenario === "judge-paused") {
       assert.deepEqual(
         switches.map((e) => e.model),
-        ["fake-b"],
-        "a GPT limit moves the judge to its Fable stand-in",
+        ["opencode-go"],
+        "a GPT limit moves the judge down its chain to GLM",
       );
-      assert.equal(pauses.length, 1, "an Opus limit after that pauses the judge");
-      assert.match(pauses[0].data!.text!, /^Rate limit: fake-b\/model is limited until/);
+      assert.equal(pauses.length, 1, "a GLM limit after that pauses the judge");
+      assert.match(pauses[0].data!.text!, /^Rate limit: opencode-go\/glm-5\.4 is limited until/);
       const after = requests.filter((e) => e.at >= pauses[0].data!.until!);
-      assert.ok(after.length > 0 && after.every((e) => e.provider === "fake-b"), "resumes on Fable, which reset first");
       assert.ok(
-        session.some((e) => e.type === "model_change" && e.provider === "fake-b"),
+        after.length > 0 && after.every((e) => e.provider === "opencode-go"),
+        "resumes on GLM, which reset first",
+      );
+      assert.ok(
+        session.some((e) => e.type === "model_change" && e.provider === "opencode-go"),
         "the switch to the stand-in is persisted",
       );
     }
     const stops = session.filter((e) => e.type === "custom" && e.customType === "bercail-fallback-error");
-    if (["judge-stop", "lead-dead", "lead-no-login"].includes(scenario)) {
+    if (["judge-stop", "dead-402", "dead-credits", "lead-dead", "lead-no-login"].includes(scenario)) {
       assert.equal(stops.length, 1, `${scenario}: one stop`);
       assert.equal(pauses.length, 0, `${scenario}: a limit that never resets does not pause`);
       assert.match(

@@ -67,7 +67,7 @@ bstack_warn_old_config() {
   [[ -z "$(toml_value "$BERCAIL_USER_CONFIG" bstack grok)" ]] \
     || warn '[bstack] grok is ignored: bstack no longer uses xAI; remove it from config.toml'
   [[ -z "$(toml_value "$BERCAIL_USER_CONFIG" bstack fallback)" ]] \
-    || warn '[bstack] fallback is ignored: a limited role now pauses until its limit resets; remove it from config.toml'
+    || warn '[bstack] fallback is ignored: a limited role now pauses without a stand-in; remove it from config.toml'
   for role in "${BSTACK_ROLES[@]}"; do
     [[ "$(toml_value "$BERCAIL_USER_CONFIG" bstack "$role")" != grok ]] \
       || warn "[bstack] $role = \"grok\" is ignored: $role uses gpt; set it to claude or gpt"
@@ -700,7 +700,7 @@ bstack_status() {
   else
     log "  Claude auth: no subscription login (claude auth login)"
   fi
-  log "  on a limit: a role on Opus moves to Fable while only Opus is limited; otherwise a role pauses until it resets, then goes on with the same model; the judge has Fable stand in while GPT is limited"
+  log "  on a plan limit: desks Astra > Opus > [bstack] opencode, Shep Opus > opencode, background Shep Astra > opencode, the judge Sol > Sonnet 5.5 > GLM 5.4; all limited: wait for the first reset"
   log "  logins:"
   for family in "${BSTACK_FAMILIES[@]}"; do
     model="$(bstack_resolve_model "$family")"
@@ -713,7 +713,7 @@ bstack_status() {
     fi
   done
   model="$(bstack_resolve_model fable)"
-  [[ -z "$model" ]] || log "    ok  fable  $(_bstack_pi_model_id "$model") ($(bstack_model_source fable)): the lead trial's judge, the stand-in for Opus and the judge, and background Shep without a GPT model"
+  [[ -z "$model" ]] || log "    ok  fable  $(_bstack_pi_model_id "$model") ($(bstack_model_source fable)): the lead trial's judge, and background Shep without a GPT model"
   log "  roles:"
   for role in "${BSTACK_ROLES[@]}"; do
     model="$(bstack_role_model "$role")"
@@ -843,10 +843,9 @@ _bstack_remove_ours() {
   run rm -f "$dest"
 }
 
-# spec=model for each family and Fable, the Claude plan's second model with a
-# limit of its own, as deploy would render it now.
+# The role models and their fallback pins, as deploy would render them now.
 _bstack_resolved_text() {
-  local spec
+  local spec opencode
   if [[ $BSTACK_GPT_ONLY == 1 ]]; then
     printf 'gpt_only=true\ngpt=%s\njudge=%s\n' "$BSTACK_ASTRA" "$BSTACK_SOL"
     return
@@ -854,6 +853,8 @@ _bstack_resolved_text() {
   for spec in claude fable gpt; do
     printf '%s=%s\n' "$spec" "$(bstack_resolve_model "$spec")"
   done
+  opencode="$(toml_value "$BERCAIL_USER_CONFIG" bstack opencode)"
+  printf 'opencode=%s\n' "${opencode:-opencode-go/kimi-k3.1-pro}"
 }
 
 BSTACK_PAIR_MISSING='GPT-only needs gpt-6.3-astra and gpt-6.2-sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure'

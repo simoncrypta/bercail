@@ -145,7 +145,7 @@ exit "$FAKE_STATUS_EXIT"`,
         mkdir -p "$(dirname "$BSTACK_PI_DIR/$rel")"
         : >"$BSTACK_PI_DIR/$rel"
       done`);
-    writeFileSync(join(profile, "models"), "claude=\nfable=\ngpt=\n");
+    writeFileSync(join(profile, "models"), "claude=\nfable=\ngpt=\nopencode=opencode-go/kimi-k3.1-pro\n");
   }
 
   function healthyHost() {

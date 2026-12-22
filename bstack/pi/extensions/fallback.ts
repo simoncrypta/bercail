@@ -3,7 +3,8 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync } fr
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isContextOverflow, type AssistantMessage } from "@earendil-works/pi-ai";
+import { isContextOverflow, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
+import { openAICodexResponsesApi } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { classifyProviderError, providerEventReason, type ProviderErrorReason } from "./provider-error.ts";
@@ -17,6 +18,22 @@ const efforts = /[#:](?:off|minimal|low|medium|high|xhigh|max)$/;
 const planWindows = new Set(["five_hour", "seven_day", "seven_day_overage_included", "overage"]);
 // The providers that run Claude on the plan's login: the bridge and pi-claude-cli.
 const claudeProviders = new Set(["claude-bridge", "pi-claude-cli"]);
+const gpt = /^openai(?:-codex)?\/gpt-/;
+// Each role's fallback on a plan usage limit, in order, after its own model (Sol, for a GPT lead's
+// judge). A word names a line of pi/models, the profile's resolved pick; anything else is a Pi
+// model id. review-pr's reviewer, GPT-only mode and roles not listed wait for the reset.
+const work = ["gpt", "claude", "opencode"];
+const chains: Record<string, string[]> = {
+  lead: work,
+  builder: work,
+  autopilot: work,
+  shep: ["claude", "opencode"],
+  discuss: ["claude", "opencode"],
+  "shep-bg": ["gpt", "opencode"],
+  judge: ["claude-bridge/claude-sonnet-5-5", "opencode-go/glm-5.4"],
+};
+const provider = (name: string) => name.split("/")[0];
+const id = (name: string) => name.slice(name.indexOf("/") + 1);
 // A limit that names no reset: try again after this long. One whose reset has passed: after a second.
 const unknownReset = 5 * 60_000;
 const passedReset = 1_000;
@@ -72,7 +89,7 @@ export default function (pi: ExtensionAPI) {
   // The desk's own model and thinking level: what it started with, or what the person picked since.
   let desk: { name: string; level: Level } | undefined;
   let switching = false;
-  // Models tried since the last user message, so one request never loops.
+  // Models that failed since the last user message, for the stop's record.
   const attempted = new Set<string>();
   // provider, or provider/model for a one-model window → when it lifts.
   const limited = new Map<string, number>();
@@ -80,6 +97,47 @@ export default function (pi: ExtensionAPI) {
   const dead = new Map<string, string>();
   let response: { status?: number; rejected: boolean } | undefined;
   let rejection: { claim?: string; reset?: number } | undefined;
+  let codex: { planLimit: boolean; dead: boolean; reset?: number } | undefined;
+  const codexError = (body: unknown) => {
+    const event = body as {
+      code?: string;
+      resets_at?: number;
+      error?: { code?: string; type?: string; resets_at?: number };
+      response?: { error?: { code?: string; type?: string; resets_at?: number } };
+    } | null;
+    const error = event?.response?.error ?? event?.error;
+    const code = event?.code ?? error?.code ?? error?.type;
+    const reset = Number(error?.resets_at ?? event?.resets_at) * 1000;
+    codex = {
+      // Codex rewrites every 429 to the same usage-limit text. Keep the raw reason.
+      planLimit: [
+        "usage_limit_reached",
+        "subscription_sharing_usage_limit_exceeded",
+        "subscription_sharing_workplace_individual_usage_limit_exceeded",
+      ].includes(code ?? ""),
+      dead: code === "insufficient_quota" || code === "usage_not_included",
+      reset: Number.isFinite(reset) && reset > 0 ? reset : undefined,
+    };
+  };
+  // Only this API is wrapped; the provider keeps its catalog, login, headers and compatibility.
+  pi.registerProvider("openai-codex", {
+    api: "openai-codex-responses",
+    streamSimple: (model, context, options) =>
+      openAICodexResponsesApi().streamSimple(model as Model<"openai-codex-responses">, context, {
+        ...options,
+        fetch: async (input, init) => {
+          const result = await (options?.fetch ?? globalThis.fetch)(input, init);
+          if (result.status === 429) {
+            try {
+              codexError(JSON.parse(await result.clone().text()));
+            } catch {
+              codex = { planLimit: false, dead: false };
+            }
+          }
+          return result;
+        },
+      }),
+  });
   let assistant: AssistantMessage | undefined;
   let structuredReason: ProviderErrorReason | undefined;
   type Failure = {
@@ -224,7 +282,9 @@ export default function (pi: ExtensionAPI) {
 
   const find = (ctx: { modelRegistry: { find(provider: string, id: string): any } }, name: string) => {
     const slash = name.indexOf("/");
-    return slash > 0 ? ctx.modelRegistry.find(name.slice(0, slash), name.slice(slash + 1)) : undefined;
+    const model = slash > 0 ? ctx.modelRegistry.find(name.slice(0, slash), name.slice(slash + 1)) : undefined;
+    if (!model || `${model.provider}/${model.id}` !== name || /free/i.test(`${name} ${model.name}`)) return undefined;
+    return model;
   };
 
   // Pi's setModel resets thinking to its default level; put the desk's back.
@@ -373,7 +433,9 @@ export default function (pi: ExtensionAPI) {
   const solJudge = process.env.BERCAIL_ROLE === "judge" && process.env.BERCAIL_SOL_JUDGE;
   if (solJudge) {
     pi.on("input", async (_event, ctx) => {
-      if (`${ctx.model?.provider}/${ctx.model?.id}` === solJudge && find(ctx, solJudge)) return;
+      const active = `${ctx.model?.provider}/${ctx.model?.id}`;
+      // Only an automatic switch down the chain leaves the original Sol pin as the desk's model.
+      if ((active === solJudge || (desk?.name === solJudge && chain().includes(active))) && find(ctx, active)) return;
       const text = `Review blocked: Pi did not load ${solJudge}; check /login and the active model.`;
       ctx.ui.notify(text, "error");
       await tellParent(text, ctx);
@@ -411,6 +473,7 @@ export default function (pi: ExtensionAPI) {
         // Unknown ownership stays explicit rather than inferred from provider text.
       }
     }
+    delete process.env.BERCAIL_GPT_AUTHOR;
     if (ctx.model) desk = { name: `${ctx.model.provider}/${ctx.model.id}`, level: pi.getThinkingLevel() };
     restoreFailures(ctx);
   });
@@ -419,24 +482,51 @@ export default function (pi: ExtensionAPI) {
   pi.on("model_select", (event, ctx) => {
     if (free(ctx)) ctx.ui.notify("Shep and Discuss refuse -free models. Select a private model with /model.", "error");
     if (!switching && desk) desk.name = `${event.model.provider}/${event.model.id}`;
+    // Pi gives bash only the active PI_MODEL. A GPT lead on a stand-in still needs its GPT judge policy.
+    if (role === "lead" && desk && gpt.test(desk.name) && !gpt.test(`${event.model.provider}/${event.model.id}`))
+      process.env.BERCAIL_GPT_AUTHOR = id(desk.name);
+    else delete process.env.BERCAIL_GPT_AUTHOR;
   });
   pi.on("thinking_level_select", (event) => {
     if (!switching && desk) desk.level = event.level;
   });
-  // Back to the desk's model once its limit has lifted, before the next request.
-  const restore = async (ctx: any) => {
-    if (gptOnly || safety || !desk || !ctx.model) return;
-    const from = `${ctx.model.provider}/${ctx.model.id}`;
-    if (from === desk.name || attempted.has(desk.name) || blocked(desk.name)) return;
-    const model = find(ctx, desk.name);
-    if (!model || !(await switchTo(model))) return;
-    const text = `Limit lifted: back to ${desk.name} (thinking ${desk.level}) from ${from}.`;
-    ctx.ui.setStatus("bercail-fallback", undefined);
-    ctx.ui.notify(text, "info");
-    noteSession(desk.name);
-    pi.appendEntry("bercail-fallback-restore", { from, to: desk.name, thinking: desk.level, text });
+  // The role's chain now: its own model, then the table's steps, one per model id.
+  const chain = () => {
+    const models = routes();
+    const steps = chains[role];
+    if (!desk || !steps || gptOnly || models.get("gpt_only") === "true" || process.env.BERCAIL_GPT_SEAT === "judge")
+      return [];
+    const seen = new Set<string>();
+    return [desk.name, ...steps.map((step) => (step.includes("/") ? step : models.get(step)))].filter(
+      (name): name is string => !!name && !seen.has(id(name)) && !!seen.add(id(name)),
+    );
   };
-  // A user message starts after its turn_start, so it restores too.
+  // What a judge must not take: the lead's model and the work chain's models.
+  const workers = () => {
+    const models = routes();
+    const names = [process.env.BERCAIL_LEAD_MODEL, ...work.map((w) => models.get(w))];
+    return new Set(names.filter((name): name is string => !!name).map(id));
+  };
+  const independent = (name: string) => role !== "judge" || name === desk?.name || !workers().has(id(name));
+  // At a user message, back up the chain to the highest model whose limit has lifted.
+  const restore = async (ctx: any) => {
+    if (safety || !desk || !ctx.model) return;
+    const from = `${ctx.model.provider}/${ctx.model.id}`;
+    const steps = chain();
+    for (const to of steps.slice(0, Math.max(steps.indexOf(from), 0))) {
+      if (blocked(to) || !independent(to)) continue;
+      if (claudeProviders.has(provider(to)) && (await claudeLogin(ctx))) continue;
+      const model = find(ctx, to);
+      if (!model || !(await switchTo(model))) continue;
+      const text = `Limit lifted: back to ${to} (thinking ${desk.level}) from ${from}.`;
+      ctx.ui.setStatus("bercail-fallback", to === desk.name ? undefined : `stand-in: ${to}`);
+      ctx.ui.notify(text, "info");
+      noteSession(to);
+      pi.appendEntry("bercail-fallback-restore", { from, to, thinking: desk.level, text });
+      return;
+    }
+  };
+  // Only a user message restores: a request stays on one model across its tool turns.
   pi.on("message_start", async (event, ctx) => {
     if (event.message.role !== "user") return;
     attempted.clear();
@@ -444,12 +534,12 @@ export default function (pi: ExtensionAPI) {
     latestFailure = undefined;
     await restore(ctx);
   });
-  pi.on("turn_start", async (_event, ctx) => {
+  pi.on("turn_start", () => {
     response = undefined;
     rejection = undefined;
+    codex = undefined;
     assistant = undefined;
     structuredReason = undefined;
-    await restore(ctx);
   });
   pi.on("after_provider_response", (event) => {
     const rejected = event.headers["anthropic-ratelimit-unified-status"] === "rejected";
@@ -467,6 +557,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("provider_stream_event", (event) => {
     const reason = providerEventReason(event.data);
     if (reason && structuredReason !== "provider_safety_block") structuredReason = reason;
+    if (event.api === "openai-codex-responses") codexError(event.data);
   });
   pi.on("turn_end", (event, ctx) => {
     assistant = event.message.role === "assistant" ? event.message : undefined;
@@ -497,12 +588,14 @@ export default function (pi: ExtensionAPI) {
     const error = assistant.errorMessage ?? "";
     if (isContextOverflow(assistant, ctx.model?.contextWindow)) return;
     // No credits or no subscription does not reset on its own: skip it for the session.
+    const current = `${assistant.provider}/${assistant.model}`;
     const isDead =
       response?.status === 402 ||
+      (gpt.test(current) &&
+        (codex?.dead || /insufficient[_ -]quota|check your plan and billing details/i.test(error))) ||
       /\b402\b|payment.required|out of credits|insufficient.(?:credits|balance|funds)|need an? [\w-]+(?: [\w-]+)? subscription|no active subscription/i.test(
         error,
       );
-    const current = `${assistant.provider}/${assistant.model}`;
     attempted.add(current);
     if (isDead) {
       const reason = "usage_limit: credits or subscription unavailable";
@@ -526,46 +619,41 @@ export default function (pi: ExtensionAPI) {
       // Claude providers draw on the one Claude plan, so a plan window on one limits the other.
       const claim = rejection?.claim ?? error.match(/rate limit \((\w+)\)/)?.[1];
       const scope = claim && !planWindows.has(claim) ? current : assistant.provider;
-      const lifts = rejection?.reset ? Math.max(rejection.reset, Date.now() + passedReset) : Date.now() + unknownReset;
+      // Pi's Codex transport can give us only the rounded ChatGPT reset in the error.
+      const minutes = gpt.test(current) && error.match(/Try again in ~(\d+) min\./i)?.[1];
+      const reset = codex?.reset ?? rejection?.reset ?? (minutes ? Date.now() + Number(minutes) * 60_000 : undefined);
+      const lifts = reset ? Math.max(reset, Date.now() + passedReset) : Date.now() + unknownReset;
       for (const name of claudeProviders.has(scope) ? claudeProviders : [scope]) limited.set(name, lifts);
     }
 
-    if (solJudge) {
+    // Only a plan limit moves down the chain: a bare 429 may only throttle requests per minute, and
+    // Codex rewrites every 429 to the same text, so its raw code decides.
+    const planLimit =
+      assistant.api === "openai-codex-responses"
+        ? codex?.planLimit === true
+        : response?.rejected === true ||
+          /\busage[_ -]limit(?:[_ -](?:reached|exceeded))?\b|subscription_sharing_usage_limit_exceeded|hit your (?:[\w-]+ )?limit|reached your [\w' -]*limit/i.test(
+            error,
+          );
+    const steps = isDead || !planLimit ? [] : chain();
+    if (solJudge && !steps.length) {
       await stopFailure(failure, ctx);
       return { continue: false };
     }
-
-    // Fable, the Claude plan's model with a limit of its own, stands in for two: the judge, while
-    // its own model (GPT) is limited or dead, so the review still finishes without Opus; and a role
-    // on Opus (the claude line deploy resolved), so a limit on Opus alone does not stop it. A plan
-    // window limits Fable too, so that role pauses. Without a fable line, and for every other role,
-    // the role stays on its own model. The lines name one Claude provider and desks may run on
-    // either: a role on the claude line's model takes Fable on its own provider, and the judge
-    // takes Fable on the first Claude provider this Pi loaded, the fable line's first.
-    const models = routes();
-    const claude = models.get("claude");
-    const pinned = shep || gptOnly || models.get("gpt_only") === "true";
-    const fable = pinned ? undefined : models.get("fable");
-    const provider = (name: string) => name.split("/")[0];
-    const id = (name: string) => name.slice(name.indexOf("/") + 1);
-    let standIn: string | undefined;
-    if (fable && role === "judge")
-      standIn =
-        [fable, ...[...claudeProviders].map((name) => `${name}/${id(fable)}`)].find((name) => find(ctx, name)) ?? fable;
-    else if (fable && desk && claude && claudeProviders.has(provider(desk.name)) && id(desk.name) === id(claude))
-      standIn = `${provider(desk.name)}/${id(fable)}`;
-    // A claude line pinned to another provider still matches by its whole name.
-    else if (fable && desk && desk.name === claude) standIn = fable;
     const skipped = [`${current}: ${blocked(current)}`];
     // The models whose only obstacle is a limit; the pause waits for the first to reset.
     const candidates: string[] = [];
-    for (const name of standIn ? new Set([desk?.name, standIn]) : []) {
-      if (!name || name === current) continue;
+    for (const name of steps) {
+      if (name === current) continue;
+      if (!independent(name)) {
+        skipped.push(`${name}: not independent of the work`);
+        continue;
+      }
       const why = await unusable(name, ctx);
       if (ctx.signal?.aborted) return;
       const model = why ? undefined : find(ctx, name);
       if (model && (await switchTo(model))) {
-        const text = `${isDead ? "Dead model" : "Rate limit"}: ${current} is ${blocked(current)}; the ${role} switched ${current} → ${name}. Continuing the same request.`;
+        const text = `Rate limit: ${current} is ${blocked(current)}; the ${role} switched ${current} → ${name}. Continuing the same request.`;
         ctx.ui.setStatus("bercail-fallback", name === desk?.name ? undefined : `stand-in: ${name}`);
         ctx.ui.notify(text, "warning");
         noteSession(name);
@@ -610,9 +698,8 @@ export default function (pi: ExtensionAPI) {
         const note = `Model switched: continuing the same request on ${switched}.`;
         return proceed(event, current, switched, note, skipped);
       }
-      // Whichever reset first; the role's own model when both have.
-      let to =
-        [desk?.name, ...candidates].find((name) => name && candidates.includes(name) && !blocked(name)) ?? current;
+      // Whichever reset first; the highest step when several have.
+      let to = [...steps, current].find((name) => candidates.includes(name) && !blocked(name)) ?? current;
       const model = to === current ? undefined : find(ctx, to);
       if (to !== current && !(model && (await switchTo(model)))) to = current;
       noteSession(to);

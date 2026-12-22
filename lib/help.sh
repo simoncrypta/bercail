@@ -305,10 +305,9 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   bercail bstack status  what is logged in, each model (auto or pinned), each role
   Mixed defaults: lead, build, autopilot, review-pr and background Shep on GPT Astra.
   Without a GPT pin or login, lead and build use Pi's default model.
-  GPT leads require an independent OpenAI Sol judge at all stakes.
-  If Sol cannot run, review stops without a stand-in. In Pi: /validate,
-  /handoff, /bstack-setup, /how, /why, /unslop, /autopilot (a PR to green;
-  pushes, never merges), /pr-review (manual prompt on the current model in
+  GPT leads start an independent OpenAI Sol judge at all stakes.
+  In Pi: /validate, /handoff, /bstack-setup, /how, /why, /unslop,
+  /autopilot (a PR to green; pushes, never merges), /pr-review (on the current model in
   mixed mode), /statechart. For a Sol pass in GPT-only mode, use review-pr <url>.
   [shep] model sets Shep and Discuss separately (claude-bridge/claude-opus-5-5:high
   by default). They refuse models ending in -free. doctor shows both the desk
@@ -344,10 +343,11 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   Only Shep writes to your todo lists (bercail todo add|done|supersede, basecamp writes) and
   sets where they go (bercail todo target add|rm, route); other roles may read them.
   No role writes todo.json by hand, or runs basecamp's login, logout or token commands.
-  On a rate limit a role pauses until the limit resets, shown as blocked, then
-  goes on with the same request on the same model; Esc stops waiting. Two
-  switch to Claude Fable instead and go back once their model resets: the judge
-  while GPT is limited, and a role on Opus while a limit holds Opus alone. A dead provider (402, no credits) or a missing Claude login stops
+  On a plan usage limit in mixed mode a role moves down its chain: desks Astra >
+  Opus > [bstack] opencode (Kimi), Shep Opus > Kimi, background Shep Astra > Kimi,
+  the judge Sol > Sonnet 5.5 > GLM 5.4, skipping a model it lacks or that did the
+  work. All limited: wait for the first reset, shown as blocked; Esc stops waiting.
+  The first user message after a reset goes back up. A 402 or a missing Claude login stops
   the role with the fix. Safety blocks take precedence over quota hints: the
   unfinished role stays incomplete, with sanitized reason data and no switch or
   self-approval.

@@ -10,15 +10,17 @@ focus_follows_mouse = false
 
 [bstack]
 # Pi with your own Claude and ChatGPT subscriptions. Setup installs the Claude
-# bridge. Sign in with `claude auth login` and /login openai. On a rate limit a
-# role pauses until it resets; Claude Fable stands in for the judge while GPT is
-# limited, and for a role on Opus while a limit holds Opus alone.
+# bridge. Sign in with `claude auth login` and /login openai. On a plan usage
+# limit a role moves down its chain (desks Astra > Opus > opencode, Shep Opus >
+# opencode, the judge Sol > Sonnet > GLM); all limited, it waits for the first reset.
 # A model per provider. Empty: auto, the newest model of each connected plan
 # (re-picked on bercail update). Set a provider/model id to pin one; :high sets its level.
 # Claude on Pi: claude-bridge/claude-opus-5-5, not anthropic/claude-opus-5-5.
 claude = ""
 fable = ""
 gpt = ""
+# The OpenCode Go step of the work and Shep chains. Empty: opencode-go/kimi-k3.1-pro.
+opencode = ""
 # Reasoning effort of auto models: low, medium, high, xhigh, max, or none (the
 # provider's default). A model without that level gets the next one down.
 effort = "high"

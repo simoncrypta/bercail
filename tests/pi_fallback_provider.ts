@@ -22,8 +22,8 @@ const pausing: Record<string, string> = {
   "missing-auth": "fake-a",
   "bridge-missing-auth": "fake-a",
   "bridge-metered": "fake-a",
-  "judge-paused": "fake-b",
-  "no-restore": "fake-b",
+  "judge-paused": "opencode-go",
+  "no-restore": "opencode-go",
   "opus-window": "fake-a",
   "opus-plan-window": "fake-a",
   "judge-no-fable": "fake-a",
@@ -60,12 +60,20 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: "offline tool result" }], details: {} };
     },
   });
-  for (const provider of ["fake-a", "fake-b", "fake-c", "fake-unlogged", "claude-bridge", "pi-claude-cli"]) {
+  // The judge's chain names real ids: Sonnet on the bridge, then GLM on OpenCode Go.
+  const catalog: Record<string, string[]> = {
+    "fake-a": ["model", "other"],
+    "fake-c": ["astra"],
+    "claude-bridge": ["model", "claude-sonnet-5-5"],
+    "pi-claude-cli": ["model"],
+    "opencode-go": ["glm-5.4"],
+  };
+  for (const [provider, ids] of Object.entries(catalog)) {
     pi.registerProvider(provider, {
       api: "pi-fallback-test",
       baseUrl: "http://invalid.invalid",
-      apiKey: provider === "fake-unlogged" ? "$PI_FALLBACK_MISSING_KEY" : "offline-test-key",
-      models: ["model", ...(provider === "fake-a" ? ["other"] : [])].map((id) => ({
+      apiKey: provider === "opencode-go" ? "$PI_FALLBACK_GO_KEY" : "offline-test-key",
+      models: ids.map((id) => ({
         id,
         name: `${provider} ${id}`,
         reasoning: true,
@@ -79,7 +87,8 @@ export default function (pi: ExtensionAPI) {
         queueMicrotask(async () => {
           calls++;
           const first = model.provider === "fake-a" && model.id === "model";
-          let error = first ? "429 rate_limit_error" : undefined;
+          // A plan limit, which Pi still retries natively for its 429.
+          let error = first ? "429 usage_limit_reached" : undefined;
           let status = first ? 429 : 200;
           let headers: Record<string, string> = {};
           if (scenario === "exhaustion") error = "429 rate_limit_error";
@@ -117,7 +126,7 @@ export default function (pi: ExtensionAPI) {
             error = undefined;
             status = 200;
           }
-          if (scenario === "restore" && model.provider === "fake-b") await sleep(1100);
+          if (scenario === "restore" && model.provider === "opencode-go") await sleep(1100);
           if (first && (scenario === "dead-402" || scenario === "lead-dead")) {
             error = 'fake-a API error (402): 402 "You have run out of credits or need a Grok subscription."';
             status = 402;
@@ -134,7 +143,7 @@ export default function (pi: ExtensionAPI) {
             error = "429 rate_limit_error";
             status = 429;
           }
-          // judge-paused: GPT (fake-a) stays limited for ten more seconds; its Fable stand-in resets sooner.
+          // judge-paused: GPT (fake-a) stays limited for ten more seconds; its GLM stand-in resets sooner.
           if (first && scenario === "judge-paused") headers = { "retry-after": "10" };
           // passed-reset: Pi's three attempts are limited with a reset that has already passed.
           if (first && scenario === "passed-reset") {
@@ -148,7 +157,11 @@ export default function (pi: ExtensionAPI) {
           }
           const pauser = pausing[scenario];
           // no-restore limits the stand-in only on the second user turn.
-          if (model.provider === pauser && model.id === "model" && (scenario !== "no-restore" || userTurns > 1)) {
+          if (
+            model.provider === pauser &&
+            (pauser === "opencode-go" || model.id === "model") &&
+            (scenario !== "no-restore" || userTurns > 1)
+          ) {
             // Two whole seconds ahead, so the reset is still ahead after Pi's own retries. tui-esc and
             // sigterm-pause wait ten minutes, unless the run is stopped.
             if (!pausedUntil)
@@ -228,13 +241,13 @@ export default function (pi: ExtensionAPI) {
             status = 200;
           }
           const toolScenario = ["tool-no-loop", "user-reset", "followup-reset"].includes(scenario);
-          const emitTool = toolScenario && model.provider === "fake-b" && !toolSent;
-          if (toolScenario && model.provider === "fake-b") {
+          const emitTool = toolScenario && model.provider === "opencode-go" && !toolSent;
+          if (toolScenario && model.provider === "opencode-go") {
             error = emitTool ? undefined : "429 rate_limit_error";
           }
           if (["user-reset", "followup-reset"].includes(scenario) && first && toolSent) error = undefined;
           if (scenario === "new-user-reset") {
-            if (userTurns === 1 && model.provider === "fake-b") await sleep(1100);
+            if (userTurns === 1 && model.provider === "opencode-go") await sleep(1100);
             if (userTurns === 1 && !first) error = undefined;
             if (userTurns === 2) error = first ? undefined : "429 rate_limit_error";
           }

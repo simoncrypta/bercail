@@ -844,7 +844,8 @@ const sections = Effect.gen(function* () {
     if (!(yield* regular(file)) || (pins.includes("") && ambiguous)) {
       return true;
     }
-    if (pins.some(lossy)) {
+    const opencode = value("opencode") || "opencode-go/kimi-k3.1-pro";
+    if (pins.some(lossy) || lossy(opencode)) {
       yield* log("  unchecked  bstack models: config.toml's bytes are not UTF-8");
       return false;
     }
@@ -852,6 +853,7 @@ const sections = Effect.gen(function* () {
     for (const family of FAMILIES) {
       expected.push(`${family}=${yield* model(family)}`);
     }
+    expected.push(`opencode=${opencode}`);
     if (!(yield* readsAs(file, Buffer.from(expected.join("\n"))))) {
       yield* fail("  stale  bstack models (a login or model changed since the last deploy; bercail update)");
     }

@@ -99,6 +99,7 @@ layout focus_follows_mouse
 bstack claude
 bstack fable
 bstack gpt
+bstack opencode
 bstack effort
 bstack lead
 bstack build

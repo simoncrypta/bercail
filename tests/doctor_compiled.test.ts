@@ -110,19 +110,28 @@ ${gptOut}
 
   rmSync(dead);
   writeFileSync(guard, '{"at":5,"kind":"warning"}\n');
-  // The linked models file matches all three pins after command substitution, but not with a CR.
+  // The linked models file matches all four pins after command substitution, but not with a CR.
   const saved = join(dir, "config.toml");
   const models = join(dir, "models");
   copyFileSync(config, saved);
   const pins = (lines: string) => writeFileSync(config, `[bstack]\n${lines}\n${readFileSync(saved, "utf8")}`);
-  pins('claude = "claude-bridge/sample\\n"\nfable = "synthetic/f:high"\ngpt = " synthetic/g"');
-  writeFileSync(models, "claude=claude-bridge/sample\nfable=synthetic/f:high\0\ngpt= synthetic/g\n\n");
+  pins(
+    'claude = "claude-bridge/sample\\n"\nfable = "synthetic/f:high"\ngpt = " synthetic/g"\nopencode = "opencode-go/glm-5.4"',
+  );
+  writeFileSync(
+    models,
+    "claude=claude-bridge/sample\nfable=synthetic/f:high\0\ngpt= synthetic/g\nopencode=opencode-go/glm-5.4\n\n",
+  );
   rmSync(join(profile, "models"));
   symlinkSync(models, join(profile, "models"));
   const pinned = sameAsBash();
   expect(pinned.status).toBe(0);
   expect(pinned.output).toContain("\n  ok  bstack (lead= synthetic/g, shep=claude-bridge/claude-opus-5-5:high)\n");
-  writeFileSync(models, "claude=claude-bridge/sample\nfable=synthetic/f:high\ngpt= synthetic/g\r\n");
+  expect(pinned.output).not.toContain("unknown  [bstack] opencode");
+  writeFileSync(
+    models,
+    "claude=claude-bridge/sample\nfable=synthetic/f:high\ngpt= synthetic/g\nopencode=opencode-go/glm-5.4\r\n",
+  );
   const stale = sameAsBash();
   expect(stale.status).toBe(1);
   expect(stale.output).toContain(`the last 7 days
@@ -132,7 +141,7 @@ ${gptOut}${noSetsid}`);
   copyFileSync(saved, config);
 
   // With no pins the same deployed pick goes stale when a login disappears.
-  writeFileSync(models, "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\n");
+  writeFileSync(models, "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/kimi-k3.1-pro\n");
   env.FAKE_OPENAI_STATUS = '{"status":"ready","token":"synthetic"}';
   const automatic = sameAsBash();
   expect(automatic.status).toBe(0);
@@ -153,7 +162,10 @@ ${gptOut}${noSetsid}`);
       expect(picked.output).toContain("  ok  bstack (lead=custom/model:a#b, shep=claude-bridge/claude-opus-5-5:high)");
   }
   pins('claude = "claude-bridge/gone#high"\ngpt = "openai/gone:max"\nlead = "gpt"');
-  writeFileSync(models, "claude=claude-bridge/gone#high\nfable=\ngpt=openai/gone:max\n");
+  writeFileSync(
+    models,
+    "claude=claude-bridge/gone#high\nfable=\ngpt=openai/gone:max\nopencode=opencode-go/kimi-k3.1-pro\n",
+  );
   const gone = sameAsBash();
   expect(gone.status).toBe(1);
   expect(gone.output).toContain(`
@@ -161,7 +173,7 @@ ${gptOut}${noSetsid}`);
   unknown  bstack gpt model openai/gone:max is not in pi --list-models${noSetsid}`);
   delete env.FAKE_OPENAI_STATUS;
   copyFileSync(saved, config);
-  writeFileSync(models, "claude=\nfable=\ngpt=\n");
+  writeFileSync(models, "claude=\nfable=\ngpt=\nopencode=opencode-go/kimi-k3.1-pro\n");
   env.FAKE_STATUS_METHOD = "api_key";
   expect(sameAsBash().status).toBe(1);
   env.FAKE_STATUS_METHOD = "claude.ai";

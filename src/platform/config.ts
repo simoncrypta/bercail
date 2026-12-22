@@ -26,6 +26,7 @@ export const ConfigFile = Schema.Struct({
       claude: key(Schema.String),
       fable: key(Schema.String),
       gpt: key(Schema.String),
+      opencode: key(Schema.String),
       effort: key(Schema.String),
       lead: key(Schema.String),
       build: key(Schema.String),

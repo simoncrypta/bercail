@@ -42,6 +42,7 @@ beforeEach(async () => {
   claudeAuth({ loggedIn: true, authMethod: "claude.ai" });
   vi.stubEnv("PATH", `${dir}/bin:${process.env.PATH}`);
   fallback = (await import(join(dir, "profile/extensions/fallback.ts"))).default;
+  vi.stubEnv("BERCAIL_GPT_AUTHOR", undefined);
   vi.useFakeTimers({ now });
 });
 afterEach(() => {
@@ -90,6 +91,7 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
     getThinkingLevel: () => "high",
     setThinkingLevel: () => {},
     setModel,
+    registerProvider: vi.fn(),
     appendEntry: (customType: string, data: unknown) =>
       branch.push({ type: "custom", customType, data, id: `entry-${branch.length}` }),
     exec: async (name: string, args: string[]) => {
@@ -120,11 +122,26 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
     idle: modelWatch(api, { ...ctx, isIdle: () => true }),
     setSessionName: api.setSessionName,
     setModel,
+    codexStream: () => {
+      const provider = api.registerProvider.mock.calls.find(([name]: [string]) => name === "openai-codex")?.[1];
+      return provider?.streamSimple as (model: any, context: any, options: any) => { result(): Promise<any> };
+    },
     entries: (customType: string) => branch.filter((entry) => entry.customType === customType),
     // One turn that ends with MESSAGE, through to the settle hook, with the clock run past any pause.
-    async turn(message: any, headers?: Record<string, string>) {
+    async turn(message: any, headers?: Record<string, string>, providerEvent?: { api: string; data: unknown }) {
       await emit("session_start");
+      return this.settle(message, headers, providerEvent);
+    },
+    // The same turn in the running session; RUN is how far the clock may go to finish a pause.
+    async settle(
+      message: any,
+      headers?: Record<string, string>,
+      providerEvent?: { api: string; data: unknown },
+      run = 24 * hour * 1000,
+    ) {
       await emit("turn_start");
+      if (typeof message === "function") message = await message();
+      if (providerEvent) await emit("provider_stream_event", providerEvent);
       if (headers) await emit("after_provider_response", { status: 429, headers });
       await emit("turn_end", { message, messageEntryId: "attempt-1" });
       const settled = emit("agent_before_settle", {
@@ -132,7 +149,7 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
         entries: [],
         context: { contextEntries: [] },
       });
-      await vi.advanceTimersByTimeAsync(24 * hour * 1000);
+      await vi.advanceTimersByTimeAsync(run);
       return settled;
     },
   };
@@ -273,13 +290,13 @@ it("a pi-claude-cli limit pauses until the reset its diagnostic names", async ()
   expect(settled.continue).toBe(true);
 });
 
-it("a pi-claude-cli Opus-only window moves a desk on Opus to Fable", async () => {
-  writeFileSync(join(dir, "profile/models"), cliLines);
-  const desk = host(opus, ["pi-claude-cli"]);
+it("a desk on Opus moves down its chain on an Opus limit, never to Fable", async () => {
+  chainProfile(kimi, cliLines);
+  const desk = host(opus, ["pi-claude-cli", "openai", "opencode-go"]);
 
   const settled = await desk.turn(limit(opusLimit));
 
-  expect(desk.setModel.mock.calls).toEqual([[cliFable]]);
+  expect(desk.setModel.mock.calls).toEqual([[as("openai/gpt-6.3-astra")]]);
   expect(desk.entries("bercail-fallback-pause")).toEqual([]);
   expect(settled.continue).toBe(true);
 });
@@ -294,25 +311,16 @@ it.each(["shep", "discuss"])("%s can navigate but not summarize a branch on a fr
   expect(await tree(false)).toBeUndefined();
 });
 
-it.each(["shep", "discuss"])("%s waits on its own Opus pin instead of following desk fallback", async (role) => {
-  vi.stubEnv("BERCAIL_ROLE", role);
-  writeFileSync(join(dir, "profile/models"), cliLines);
-  const desk = host(opus, ["pi-claude-cli"]);
-  await desk.turn(limit(opusLimit));
-  expect(desk.setModel).not.toHaveBeenCalled();
-  expect(desk.entries("bercail-fallback-pause")).toHaveLength(1);
-});
-
-it("a pi-claude-cli desk beside bridge desks takes Fable on its own provider", async () => {
-  writeFileSync(join(dir, "profile/models"), bridgeLines);
-  const desk = host(opus, ["claude-bridge", "pi-claude-cli"]);
+it("a desk on pi-claude-cli's Opus does not take the bridge's Opus as a step", async () => {
+  writeFileSync(join(dir, "profile/models"), `${bridgeLines}opencode=${kimi}\n`);
+  const desk = host(opus, ["claude-bridge", "pi-claude-cli", "opencode-go"]);
 
   await desk.turn(limit(opusLimit));
 
-  expect(desk.setModel.mock.calls).toEqual([[cliFable]]);
+  expect(desk.setModel.mock.calls).toEqual([[as(kimi)]]);
 });
 
-it("a role with no model of its own takes no Fable when the models file has no claude line", async () => {
+it("a role with no model of its own takes no stand-in when the models file has no claude line", async () => {
   writeFileSync(join(dir, "profile/models"), "fable=pi-claude-cli/claude-fable-5-2\n");
   const desk = host(undefined as any, ["pi-claude-cli"]);
 
@@ -375,6 +383,370 @@ it("a review desk retains its dispatch identity without locking the session", as
   expect(Reflect.get(globalThis, Symbol.for("bercail.fallback.pin"))).toBe("openai/gpt-6.2-sol");
 });
 
+const astra = "openai/gpt-6.3-astra";
+const bridgeOpus = "claude-bridge/claude-opus-5-5";
+const kimi = "opencode-go/kimi-k3.1-pro";
+const sonnet = "claude-bridge/claude-sonnet-5-5";
+const glm = "opencode-go/glm-5.4";
+const as = (name: string) => ({ provider: name.split("/")[0], id: name.slice(name.indexOf("/") + 1) });
+// A mixed profile as deploy writes it: the Claude lines, then the GPT and OpenCode Go picks.
+const chainProfile = (opencode = kimi, lines = bridgeLines) =>
+  writeFileSync(join(dir, "profile/models"), `${lines}gpt=${astra}#high\nopencode=${opencode}\n`);
+const failed = (name: string, errorMessage = "429 rate_limit_error") => ({
+  role: "assistant",
+  stopReason: "error",
+  provider: as(name).provider,
+  model: as(name).id,
+  errorMessage,
+});
+const gptLimit = (
+  model: { provider: string; id: string },
+  errorMessage = "You have hit your ChatGPT usage limit. Try again in ~60 min.",
+) => failed(`${model.provider}/${model.id}`, errorMessage);
+// The bridge's headers for a Claude plan window that lifts at RESET.
+const claudeWindow = (reset: number) => ({
+  "anthropic-ratelimit-unified-status": "rejected",
+  "anthropic-ratelimit-unified-representative-claim": "five_hour",
+  "anthropic-ratelimit-unified-reset": String(reset / 1000),
+});
+
+it.each([
+  ["lead", astra, bridgeOpus],
+  ["builder", astra, bridgeOpus],
+  ["autopilot", astra, bridgeOpus],
+  ["shep-bg", astra, kimi],
+  ["judge", "openai/gpt-6.2-sol", sonnet],
+  ["shep", bridgeOpus, kimi],
+  ["discuss", bridgeOpus, kimi],
+])(
+  "a %s on %s takes %s on a plan limit, and goes back at the first user message after reset",
+  async (role, own, to) => {
+    if (role !== "lead") vi.stubEnv("BERCAIL_ROLE", role);
+    if (role === "judge") vi.stubEnv("BERCAIL_SOL_JUDGE", own);
+    chainProfile();
+    const desk = host(as(own), ["openai", "claude-bridge", "opencode-go"]);
+    desk.setModel.mockImplementation(async (next) => {
+      desk.ctx.model = next;
+      await desk.emit("model_select", { model: next });
+      return true;
+    });
+    const claude = own === bridgeOpus;
+    const result = await desk.turn(
+      claude ? failed(own) : gptLimit(as(own)),
+      claude ? claudeWindow(now + hour * 1000) : undefined,
+    );
+    expect(result).toMatchObject({
+      continue: true,
+      entries: [{ customType: "bercail-fallback", details: { from: own, to } }],
+    });
+    expect(desk.entries("bercail-fallback-pause")).toEqual([]);
+    expect(desk.ctx.model).toEqual(as(to));
+    expect(process.env.BERCAIL_GPT_AUTHOR).toBe(role === "lead" ? "gpt-6.3-astra" : undefined);
+    expect(await desk.emit("input")).toBeUndefined();
+    const user = () => desk.emit("message_start", { message: { role: "user" } });
+    vi.setSystemTime(now + 59 * 60_000);
+    await user();
+    expect(desk.setModel).toHaveBeenCalledOnce();
+    vi.setSystemTime(now + hour * 1000);
+    await user();
+    expect(desk.ctx.model).toEqual(as(own));
+    expect(desk.entries("bercail-fallback-restore")).toMatchObject([{ data: { from: to, to: own, thinking: "high" } }]);
+  },
+);
+
+it("a lead moves past each limited step, and with all limited waits for whichever resets first", async () => {
+  chainProfile();
+  const desk = host(as(astra), ["openai", "claude-bridge", "opencode-go"]);
+  desk.setModel.mockImplementation(async (next) => {
+    desk.ctx.model = next;
+    return true;
+  });
+  await desk.emit("session_start");
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  await desk.settle(failed(bridgeOpus), claudeWindow(now + 600_000), undefined, 0);
+  const result = await desk.settle(failed(kimi, "429 OpenCode Go usage limit reached (5-hour, resets in 3h 32m)."), {
+    "retry-after": "7200",
+  });
+
+  expect(desk.setModel.mock.calls).toEqual([[as(bridgeOpus)], [as(kimi)], [as(bridgeOpus)]]);
+  expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { model: kimi, until: now + 600_000 } }]);
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { from: kimi, to: bridgeOpus } }] });
+});
+
+// What the openai provider sends for the ChatGPT plan limit: a stream error with HTTP 200 and no reset.
+const sharing =
+  "The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.";
+
+it("the ChatGPT plan limit as Pi reports it, with no reset, moves the lead down for a 5-minute guess", async () => {
+  chainProfile();
+  const desk = host(as(astra), ["openai", "claude-bridge", "opencode-go"]);
+  const result = await desk.turn(gptLimit(as(astra), sharing));
+  expect(desk.setModel.mock.calls).toEqual([[as(bridgeOpus)]]);
+  expect(result.entries.at(-1).content).toBe(
+    `Rate limit: ${astra} is limited until 12:05; the lead switched ${astra} → ${bridgeOpus}. Continuing the same request.`,
+  );
+});
+
+it.each([
+  ["a bare 429", "429 Too Many Requests"],
+  ["an RPM limit", "429 Rate limit reached on requests per min (RPM)"],
+])("%s on OpenCode Go waits on Kimi", async (_what, error) => {
+  chainProfile();
+  const desk = host(as(kimi), ["openai", "claude-bridge", "opencode-go"]);
+  await desk.turn(failed(kimi, error), { "retry-after": "9" });
+  expect(desk.setModel).not.toHaveBeenCalled();
+  expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { model: kimi, until: now + 9_000 } }]);
+});
+
+it("review-pr's reviewer waits on its own model in mixed mode", async () => {
+  vi.stubEnv("BERCAIL_GPT_SEAT", "judge");
+  chainProfile();
+  const reviewer = host(as(astra), ["openai", "claude-bridge", "opencode-go"]);
+  await reviewer.turn(gptLimit(as(astra), sharing), { "retry-after": "9" });
+  expect(reviewer.setModel).not.toHaveBeenCalled();
+  expect(reviewer.entries("bercail-fallback-pause")).toMatchObject([{ data: { model: astra, until: now + 9_000 } }]);
+});
+
+it("a judge does not climb back to a step that did the work", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  vi.stubEnv("BERCAIL_LEAD_MODEL", "claude-sonnet-5-5");
+  chainProfile();
+  const sol = as("openai/gpt-6.2-sol");
+  const judge = host(sol, ["openai", "claude-bridge", "opencode-go"]);
+  judge.setModel.mockImplementation(async (next) => {
+    judge.ctx.model = next;
+    return true;
+  });
+  await judge.turn(gptLimit(sol));
+  expect(judge.ctx.model).toEqual(as(glm));
+  vi.setSystemTime(now + 30 * 60_000);
+  await judge.emit("message_start", { message: { role: "user" } });
+  expect(judge.setModel.mock.calls).toEqual([[as(glm)]]);
+  expect(judge.entries("bercail-fallback-restore")).toEqual([]);
+});
+
+it("when two limited steps lift together, the lead resumes on the higher", async () => {
+  chainProfile();
+  const desk = host(as(astra), ["openai", "claude-bridge", "opencode-go"]);
+  desk.setModel.mockImplementation(async (next) => {
+    desk.ctx.model = next;
+    return true;
+  });
+  await desk.emit("session_start");
+  await desk.settle(
+    gptLimit(as(astra), "You have hit your ChatGPT usage limit. Try again in ~10 min."),
+    undefined,
+    undefined,
+    0,
+  );
+  await desk.settle(failed(bridgeOpus), claudeWindow(now + 600_000), undefined, 0);
+  const result = await desk.settle(failed(kimi, "429 OpenCode Go usage limit reached"), { "retry-after": "7200" });
+  expect(desk.setModel.mock.calls.at(-1)).toEqual([as(astra)]);
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { from: kimi, to: astra } }] });
+});
+
+it("Shep does not climb back to Opus without a Claude login", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "shep");
+  chainProfile();
+  const shep = host(as(bridgeOpus), ["claude-bridge", "opencode-go"]);
+  shep.setModel.mockImplementation(async (next) => {
+    shep.ctx.model = next;
+    return true;
+  });
+  await shep.turn(failed(bridgeOpus), claudeWindow(now + 600_000));
+  expect(shep.ctx.model).toEqual(as(kimi));
+  claudeAuth({ loggedIn: false });
+  vi.setSystemTime(now + hour * 1000);
+  await shep.emit("message_start", { message: { role: "user" } });
+  expect(shep.setModel.mock.calls).toEqual([[as(kimi)]]);
+  expect(shep.entries("bercail-fallback-restore")).toEqual([]);
+});
+
+it("the lead's work stand-in is the profile's opencode pin", async () => {
+  writeFileSync(join(dir, "profile/models"), `gpt=${astra}\nopencode=${glm}\n`);
+  const desk = host(as(astra), ["openai", "opencode-go"]);
+  await desk.turn(gptLimit(as(astra)));
+  expect(desk.setModel.mock.calls).toEqual([[as(glm)]]);
+});
+
+it.each(["missing model", "no login", "free pin", "free alias", "free name"])(
+  "the end of a chain waits for the reset, never Pi's default: %s",
+  async (why) => {
+    writeFileSync(
+      join(dir, "profile/models"),
+      `gpt=${astra}\nopencode=${why === "free pin" ? "opencode-go/a-Free-tier" : kimi}\n`,
+    );
+    const desk = host(as(astra), why === "missing model" ? ["openai"] : ["openai", "opencode-go"]);
+    if (why === "no login") desk.setModel.mockResolvedValue(false);
+    if (why === "free alias" || why === "free name")
+      desk.ctx.modelRegistry.find = () => ({
+        provider: "opencode-go",
+        id: why === "free alias" ? "something-free" : "kimi-k3.1-pro",
+        name: why === "free name" ? "Free Kimi" : "Kimi",
+      });
+    const result = await desk.turn(gptLimit(as(astra)), { "retry-after": "42" });
+    expect(desk.setModel).toHaveBeenCalledTimes(why === "no login" ? 1 : 0);
+    expect(desk.entries("bercail-fallback-pause")).toMatchObject([
+      { data: { until: now + 42_000, skipped: [expect.any(String), expect.any(String)] } },
+    ]);
+    expect(result).toMatchObject({ continue: true, entries: [{ details: { to: astra } }] });
+  },
+);
+
+it.each([
+  ["kimi-k3.1-pro", kimi, sonnet],
+  ["claude-sonnet-5-5", kimi, glm],
+  ["claude-sonnet-5-5", glm, "nothing"],
+])("a judge for a %s lead, with %s doing the work, takes %s", async (lead, opencode, to) => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  vi.stubEnv("BERCAIL_LEAD_MODEL", lead);
+  chainProfile(opencode);
+  const judge = host(as(astra), ["openai", "opencode-go", "claude-bridge"]);
+  await judge.turn(gptLimit(as(astra)));
+  if (to !== "nothing") expect(judge.setModel.mock.calls).toEqual([[as(to)]]);
+  else {
+    expect(judge.setModel).not.toHaveBeenCalled();
+    expect(judge.entries("bercail-fallback-pause")[0].data.skipped).toEqual(
+      expect.arrayContaining([`${sonnet}: not independent of the work`, `${glm}: not independent of the work`]),
+    );
+  }
+});
+
+it("a judge without a Claude login skips Sonnet for GLM", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  claudeAuth({ loggedIn: false });
+  chainProfile();
+  const sol = as("openai/gpt-6.2-sol");
+  const judge = host(sol, ["openai", "claude-bridge", "opencode-go"]);
+  const result = await judge.turn(gptLimit(sol));
+  expect(judge.setModel.mock.calls).toEqual([[as(glm)]]);
+  expect(result.entries.at(-1).details.skipped).toContain(
+    `${sonnet}: no Claude subscription login (claude auth login)`,
+  );
+});
+
+it("a Sol judge with neither Sonnet nor GLM in Pi waits for Sol", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  vi.stubEnv("BERCAIL_SOL_JUDGE", "openai/gpt-6.2-sol");
+  chainProfile();
+  const sol = as("openai/gpt-6.2-sol");
+  const judge = host(sol, ["openai"]);
+  const result = await judge.turn(gptLimit(sol), { "retry-after": "7" });
+  expect(judge.setModel).not.toHaveBeenCalled();
+  expect(judge.entries("bercail-fallback-pause")[0].data.skipped).toEqual(
+    expect.arrayContaining([`${sonnet}: unavailable`, `${glm}: unavailable`]),
+  );
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { to: "openai/gpt-6.2-sol" } }] });
+});
+
+it.each([
+  ["rate_limit_exceeded", "RPM", false],
+  ["insufficient_quota", "billing", false],
+  ["usage_not_included", "no subscription", false],
+  ["usage_limit_reached", "plan limit", true],
+])("the real Codex SSE adapter admits only a positive %s plan limit", async (code, message, admitted) => {
+  chainProfile();
+  const model = {
+    provider: "openai-codex",
+    id: "gpt-6.3-astra",
+    api: "openai-codex-responses",
+    name: "offline Codex",
+    baseUrl: "http://offline.test",
+    reasoning: true,
+    input: ["text"],
+    contextWindow: 200000,
+    maxTokens: 1000,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  const desk = host(model, ["openai-codex", "opencode-go"]);
+  desk.setModel.mockImplementation(async (next) => {
+    desk.ctx.model = next;
+    return true;
+  });
+  const stream = desk.codexStream()(
+    model,
+    { messages: [] },
+    {
+      apiKey:
+        "e30." +
+        Buffer.from('{"https://api.openai.com/auth":{"chatgpt_account_id":"offline-test"}}').toString("base64url") +
+        ".",
+      transport: "sse",
+      maxRetries: 0,
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ error: { code, message, ...(admitted ? { resets_at: now / 1000 + 123 } : {}) } }),
+          {
+            status: 429,
+          },
+        ),
+    },
+  );
+  const result = await desk.turn(
+    async () => {
+      const failure = await stream.result();
+      expect(failure.stopReason).toBe("error");
+      expect(failure.errorMessage).toContain("ChatGPT usage limit");
+      return failure;
+    },
+    { "retry-after": "8" },
+  );
+  expect(desk.setModel).toHaveBeenCalledTimes(admitted ? 1 : 0);
+  if (admitted) {
+    expect(result).toMatchObject({ continue: true, entries: [{ details: { to: kimi } }] });
+    vi.setSystemTime(now + 123_000);
+    await desk.emit("message_start", { message: { role: "user" } });
+    expect(desk.entries("bercail-fallback-restore")).toMatchObject([
+      { data: { from: kimi, to: "openai-codex/gpt-6.3-astra" } },
+    ]);
+  } else if (code !== "rate_limit_exceeded") {
+    expect(result.continue).toBe(false);
+    expect(desk.entries("bercail-fallback-pause")).toEqual([]);
+  } else {
+    expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { until: now + 8_000 } }]);
+  }
+});
+
+it.each([
+  ["response.failed", { response: { error: { code: "subscription_sharing_usage_limit_exceeded" } } }],
+  ["error", { code: "usage_limit_reached", message: "plan limit" }],
+])("a raw Codex %s stream event keeps its plan-limit code", async (type, data) => {
+  chainProfile();
+  const model = { provider: "openai-codex", id: "gpt-6.3-astra", api: "openai-codex-responses" };
+  const desk = host(model, ["openai-codex", "opencode-go"]);
+  const result = await desk.turn({ ...gptLimit(model), api: model.api }, undefined, {
+    api: model.api,
+    data: { type, ...data },
+  });
+  expect(desk.setModel).toHaveBeenCalledWith({ provider: "opencode-go", id: "kimi-k3.1-pro" });
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { to: kimi } }] });
+});
+
+it("a GPT RPM throttle waits rather than sharing the request with Go", async () => {
+  chainProfile();
+  const model = { provider: "openai", id: "gpt-6.3-astra" };
+  const desk = host(model, ["openai", "opencode-go"]);
+  await desk.turn(gptLimit(model, "429 Rate limit reached on requests per min (RPM)"), { "retry-after": "10" });
+  expect(desk.setModel).not.toHaveBeenCalled();
+  expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { until: now + 10_000 } }]);
+});
+
+it.each([
+  "402 out of credits",
+  "429 insufficient_quota: check your plan and billing details",
+  "401 unauthorized",
+  "safety_block 429",
+])("a GPT judge stops without a stand-in on %s", async (error) => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  chainProfile();
+  const model = { provider: "openai", id: "gpt-6.3-astra" };
+  const judge = host(model, ["openai", "opencode-go", "claude-bridge"]);
+  const result = await judge.turn(gptLimit(model, error));
+  expect(result.continue).toBe(false);
+  expect(judge.setModel).not.toHaveBeenCalled();
+  expect(judge.entries("bercail-fallback-pause")).toEqual([]);
+});
+
 it("a GPT lead's Sol judge refuses the brief if Pi selected a different model", async () => {
   vi.stubEnv("BERCAIL_ROLE", "judge");
   vi.stubEnv("BERCAIL_SOL_JUDGE", "openai/gpt-6.2-sol");
@@ -384,7 +756,7 @@ it("a GPT lead's Sol judge refuses the brief if Pi selected a different model", 
 });
 
 it.each(["429 rate_limit_error", "402 out of credits"])(
-  "a GPT lead's Sol judge stops without Fable on %s",
+  "a GPT lead's Sol judge stops on %s rather than leave Sol without a plan limit",
   async (errorMessage) => {
     vi.stubEnv("BERCAIL_ROLE", "judge");
     vi.stubEnv("BERCAIL_SOL_JUDGE", "openai/gpt-6.2-sol");
@@ -410,21 +782,15 @@ it("turning GPT-only off restores mixed fallback after reload", async () => {
   const sol = { provider: "openai", id: "gpt-6.2-sol" };
   writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
   await host(sol, ["openai"]).emit("session_start");
-  writeFileSync(join(dir, "profile/models"), cliLines);
-  const reloaded = host(sol, ["openai", "pi-claude-cli"]);
+  chainProfile();
+  const reloaded = host(sol, ["openai", "claude-bridge"]);
   await reloaded.emit("session_start", { reason: "reload" });
-  await reloaded.turn({
-    role: "assistant",
-    stopReason: "error",
-    provider: sol.provider,
-    model: sol.id,
-    errorMessage: "429 rate_limit_error",
-  });
-  expect(reloaded.setModel).toHaveBeenCalledWith(cliFable);
+  await reloaded.turn(gptLimit(sol));
+  expect(reloaded.setModel).toHaveBeenCalledWith(as(sonnet));
 });
 
 it.each(["429 rate_limit_error", "402 out of credits"])(
-  "GPT-only judge never borrows Fable on %s",
+  "GPT-only judge never moves down a chain on %s",
   async (errorMessage) => {
     vi.stubEnv("BERCAIL_ROLE", "judge");
     const sol = { provider: "openai", id: "gpt-6.2-sol" };
@@ -450,49 +816,12 @@ it.each(["429 rate_limit_error", "402 out of credits"])(
   },
 );
 
-it("a judge whose Pi loaded only pi-claude-cli takes its Fable, not the bridge's", async () => {
-  vi.stubEnv("BERCAIL_ROLE", "judge");
-  writeFileSync(join(dir, "profile/models"), bridgeLines);
-  const judge = host({ provider: "openai", id: "gpt-5.5" }, ["openai", "pi-claude-cli"]);
-
-  await judge.turn({
-    role: "assistant",
-    stopReason: "error",
-    provider: "openai",
-    model: "gpt-5.5",
-    errorMessage: "429 rate_limit_error",
-  });
-
-  expect(judge.setModel.mock.calls).toEqual([[cliFable]]);
-});
-
-it("a judge does not move to pi-claude-cli's Fable without a Claude login", async () => {
-  vi.stubEnv("BERCAIL_ROLE", "judge");
-  claudeAuth({ loggedIn: false });
-  writeFileSync(join(dir, "profile/models"), cliLines);
-  const judge = host({ provider: "openai", id: "gpt-5.5" }, ["openai", "pi-claude-cli"]);
-
-  await judge.turn({
-    role: "assistant",
-    stopReason: "error",
-    provider: "openai",
-    model: "gpt-5.5",
-    errorMessage: "429 rate_limit_error",
-  });
-
-  expect(judge.setModel).not.toHaveBeenCalled();
-  expect(judge.entries("bercail-fallback-pause")[0].data.skipped).toContain(
-    "pi-claude-cli/claude-fable-5-2: no Claude subscription login (claude auth login)",
-  );
-  expect(readFileSync(join(dir, "claude.log"), "utf8")).toBe("auth status --json\n");
-});
-
 it("a pi-claude-cli limit without a Claude login stops with the fix instead of pausing", async () => {
   claudeAuth({ loggedIn: true, authMethod: "api_key_helper" });
   writeFileSync(join(dir, "profile/models"), bridgeLines);
   const desk = host(opus, ["claude-bridge", "pi-claude-cli"]);
 
-  // A plan window limits Fable too, but the missing login stops it, not the wait.
+  // A plan window limits every Claude model, but the missing login stops it, not the wait.
   const settled = await desk.turn(limit({ ...opusLimit, rateLimitType: "five_hour" }));
 
   expect(settled.continue).toBe(false);
@@ -511,7 +840,7 @@ it("response headers win over the diagnostic", async () => {
     "anthropic-ratelimit-unified-reset": String(now / 1000 + 600),
   });
 
-  // The headers' plan window limits Fable too; the diagnostic's Opus-only window would have moved the desk.
+  // The headers' plan window and reset end the pause, not the diagnostic's Opus-only window.
   expect(desk.setModel).not.toHaveBeenCalled();
   expect(desk.entries("bercail-fallback-pause").map((entry) => entry.data.until)).toEqual([now + 600_000]);
 });
