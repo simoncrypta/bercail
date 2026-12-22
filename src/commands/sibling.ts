@@ -63,7 +63,10 @@ export const siblingCommand = Command.make(
       const known = isJsonObject(roles) ? Object.keys(roles).join(", ") : "";
       // Older leads still ask for the trial's Fable judge. GPT-only publishes Sol as bstack-judge.
       const lead = modelOf((yield* variable("PI_MODEL")) ?? "");
-      const solOnly = lead.startsWith("gpt-") && /^bstack-judge(?:-(sol|fable|claude))?$/.test(requested);
+      const author = (yield* variable("BERCAIL_GPT_AUTHOR")) ?? "";
+      const solOnly =
+        (lead.startsWith("gpt-") || author.startsWith("gpt-")) &&
+        /^bstack-judge(?:-(sol|fable|claude))?$/.test(requested);
       const solRole = at(roles, "bstack-judge-sol") ? "bstack-judge-sol" : "bstack-judge";
       const role = solOnly ? solRole : requested;
       let argv: ReadonlyArray<string> = yield* Schema.decodeUnknownEffect(Argv)(at(roles, role)).pipe(
@@ -89,16 +92,14 @@ export const siblingCommand = Command.make(
       const pin = pinOf(argv);
       const own = modelOf(pin);
       if (solOnly) {
-        const seat = argv.indexOf("BERCAIL_ROLE=judge");
-        if (seat < 0 || !/^openai(?:-codex)?\/gpt-\d+(?:\.\d+)*-sol$/.test(pin)) {
+        if (!argv.includes("BERCAIL_ROLE=judge") || !/^openai(?:-codex)?\/gpt-\d+(?:\.\d+)*-sol$/.test(pin)) {
           return yield* new SiblingError({
             message: "GPT leads require an OpenAI Sol judge; check /login and run bercail reconfigure; review blocked",
           });
         }
-        if (own === lead) {
+        if (own === author || own === lead) {
           return yield* new SiblingError({ message: `${role} runs on ${own}, your own model; review blocked` });
         }
-        argv = [...argv.slice(0, seat + 1), `BERCAIL_SOL_JUDGE=${pin}`, ...argv.slice(seat + 1)];
       } else if (lead && argv.includes("BERCAIL_ROLE=judge") && own === lead) {
         const standIn = STAND_INS.flatMap((name) => {
           const other = Schema.decodeUnknownOption(Argv)(at(roles, name));
@@ -118,6 +119,15 @@ export const siblingCommand = Command.make(
         yield* Console.error(
           `bercail sibling: ${role} runs on ${own}, your own model; starting it on ${standIn[standIn.indexOf("--model") + 1]}`,
         );
+      }
+      // The judge must exclude the author's model even on a later quota switch.
+      const judge = argv.indexOf("BERCAIL_ROLE=judge");
+      if (lead && judge >= 0) {
+        const pins = [`BERCAIL_LEAD_MODEL=${lead}`];
+        if (solOnly) {
+          pins.push(`BERCAIL_SOL_JUDGE=${pin}`);
+        }
+        argv = [...argv.slice(0, judge + 1), ...pins, ...argv.slice(judge + 1)];
       }
       const hc = yield* bin("hc");
       const self = yield* parseJson(yield* run(hc, ["get", caller, "--json"], undefined, 30_000));

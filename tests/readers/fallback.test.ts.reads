@@ -1,1 +1,1 @@
-.entire/.gitignore .gitattributes .gitignore bstack/pi/extensions/fallback.ts bstack/pi/extensions/provider-error.ts config/pi/extensions/bercail-desk.ts package.json tests/fallback.test.ts tests/setup.ts tsconfig.json vite.config.ts
+bstack/pi/extensions/fallback.ts bstack/pi/extensions/provider-error.ts config/pi/extensions/bercail-desk.ts package.json tests/fallback.test.ts tests/setup.ts tsconfig.json vite.config.ts

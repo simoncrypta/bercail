@@ -41,6 +41,8 @@ function host(branch: any[]) {
   const handlers = new Map<string, Function>();
   const api: any = {
     on: (name: string, handler: Function) => handlers.set(name, handler),
+    // fallback.ts wraps the Codex API at load, as real Pi lets every extension.
+    registerProvider: () => {},
     getThinkingLevel: () => "high",
     appendEntry: (customType: string, data: unknown) =>
       branch.push({ type: "custom", customType, data, id: `entry-${branch.length}` }),

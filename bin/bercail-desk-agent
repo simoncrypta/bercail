@@ -400,9 +400,7 @@ if [[ "$(basename "${argv[0]}")" == pi ]]; then
   fi
   models="${PI_LEAD%/*}/models"
   if [[ -f "$models" ]] && grep -qxF gpt_only=true "$models"; then
-    seat=gpt
-    [[ "$GATE" != "$PI_REVIEW_GATE" ]] || seat=judge
-    export BERCAIL_GPT_SEAT="$seat"
+    export BERCAIL_GPT_SEAT=gpt
     if [[ $dispatch == 1 ]]; then
       pin="$(awk -F '[=#]' '$1 == "gpt" { print $2 }' "$models")"
       if [[ -z "$pin" || "${PI_MODEL_ARG%%:*}" != "$pin" ]]; then
@@ -419,6 +417,7 @@ if [[ "$(basename "${argv[0]}")" == pi ]]; then
     done
     [[ -n "$HAS_FALLBACK" ]] || argv=("${argv[0]}" -e "$PI_FALLBACK" "${argv[@]:1}")
   fi
+  [[ "$GATE" != "$PI_REVIEW_GATE" ]] || export BERCAIL_GPT_SEAT=judge
   if [[ ! -f "$GATE" || ! -r "$GATE" ]]; then
     [[ "${1:-}" != --resume ]] || resume_fail "$GATE is missing; run bercail update"
     printf 'bercail-desk-agent: %s is missing, and no Pi starts without it; run bercail update\n' "$GATE" >&2

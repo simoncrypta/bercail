@@ -45,6 +45,8 @@ Everything lives under `[bstack]` in `~/.config/bercail/config.toml`:
 claude = ""
 fable = ""
 gpt = "openai/gpt-6.3-astra"
+# The OpenCode Go step of the work chains (mixed mode only).
+opencode = "opencode-go/kimi-k3.1-pro"
 # Reasoning effort of auto models: low, medium, high (default), xhigh, max, none.
 effort = "xhigh"
 # A plan (claude, gpt), fable, or a full model id.
@@ -67,16 +69,13 @@ you ask for gets the next one down.
 
 ### Rate limits
 
-When a role hits a limit after Pi's own retries, it pauses until the limit
-resets and then goes on with the same request, on the same model. The desk
-shows the reset time and reports itself blocked; Esc stops waiting. Claude
-Fable (the `fable` model) is the one stand-in: while GPT is limited, it judges,
-so `/validate` still finishes without spending Opus; and while a limit holds
-Opus alone, a role on Opus goes on with Fable. Each goes back to its own model
-once that limit lifts. A Claude plan window limits Fable too, so then the role
-pauses. [How it runs](../bstack.md#how-it-runs)
-has the details. A `fallback` key from an older release is ignored with a
-warning.
+After Pi's retries, a plan usage limit in mixed mode moves a role down its
+chain: desks Astra > Opus > the `opencode` model, Shep Opus > `opencode`,
+background Shep Astra > `opencode`, the judge Sol > Sonnet 5.5 > GLM 5.4.
+A step with no model, no login or `free` in its name is skipped. When every
+step is limited the desk waits for the first reset and reports itself
+blocked. Esc stops waiting. See [How it runs](../bstack.md#how-it-runs).
+A `fallback` key from an older release is ignored with a warning.
 
 Claude IDs use `claude-bridge/`, for example
 `claude-bridge/claude-opus-5-5:high`, as `pi --list-models` and
@@ -101,7 +100,7 @@ profile data and lists the providers found dead in the last day. See
   tags follow the repo's trusted [git policy](../config.md#git-policy-per-repo):
   what it allows goes through and is logged; the rest asks on a desk and is
   blocked in a headless run. Each agent gets that policy in its prompt.
-- **The rate-limit pause** above, and the Fable stand-in.
+- **The rate-limit pause** above, and the chains.
 - **review-pr's reviewer** (`pi/review.json`): the judge's model with only Pi's
   read tools, kept inside the review's stack dir.
 

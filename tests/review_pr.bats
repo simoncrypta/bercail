@@ -286,7 +286,10 @@ fi
 printf '%s\n' "$PWD" >"$LOG/desk.pwd"
 printf '%s\n' "$@" >"$LOG/desk.argv"
 mkdir -p desk/inbox
-jq -n --argjson pid "$$" --arg s "$sid" --arg model "$model" --arg seat "${BERCAIL_GPT_SEAT:-}" \
+# As fallback.ts: only a GPT-only judge seat pins the reviewer.
+seat="${BERCAIL_GPT_SEAT:-}"
+grep -qx gpt_only=true "$HOME/.local/share/bercail/pi/models" 2>/dev/null || seat=""
+jq -n --argjson pid "$$" --arg s "$sid" --arg model "$model" --arg seat "$seat" \
   '{pid: $pid, session: $s, model: $model, pin: (if $seat == "judge" then $model else null end)}' >desk/pi.json
 # Until the test's temp dir goes, so a desk the test missed still ends.
 while [[ -d "$LOG" ]]; do

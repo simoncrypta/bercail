@@ -695,7 +695,8 @@ describe("doctor", () => {
   // All three families pinned, and the models file deploy writes for them: a
   // healthy home asks Pi for no login beyond the bridge's catalog.
   const PINS = '[bstack]\nclaude = "synthetic/c"\nfable = "synthetic/f:high"\ngpt = "synthetic/g"\n';
-  const MODELS = "claude=synthetic/c\nfable=synthetic/f:high\ngpt=synthetic/g";
+  const OPENCODE = "\nopencode=opencode-go/kimi-k3.1-pro";
+  const MODELS = `claude=synthetic/c\nfable=synthetic/f:high\ngpt=synthetic/g${OPENCODE}`;
   // Configure each reply independently: version, model listing and each
   // provider's pi auth check share the Pi stand-in.
   const piSays = (bin: string, to: string, out: string | Uint8Array, err = "", status = 0) => {
@@ -2847,6 +2848,7 @@ esac
   // stale, and the verdicts unless the healthy home's.
   const modelCases: ReadonlyArray<[string, string | Buffer, string | Buffer, boolean, ReadonlyArray<string>?]> = [
     ["passes the three pins in order, its line breaks at the end dropped", PINS, `${MODELS}\n`, false],
+    ["requires the OpenCode fallback line", PINS, MODELS.replace(OPENCODE, ""), true],
     [
       "drops NULs anywhere, then every line break at the end",
       PINS,
@@ -2856,21 +2858,21 @@ esac
     [
       "reads a pin as $(...) does: its last line breaks dropped, inner ones and spaces kept, a number as written",
       '[bstack]\nlead = "claude"\nclaude = "a\\nb\\n\\n"\nfable = 5\ngpt = " synthetic "\n',
-      "claude=a\nb\nfable=5\ngpt= synthetic ",
+      `claude=a\nb\nfable=5\ngpt= synthetic ${OPENCODE}`,
       false,
       led("a\nb"),
     ],
     [
       "drops NUL in an array pin before jq would encode its elements, preserving literal escape text",
       '[bstack]\nlead = "claude"\nclaude = ["x\0y",\'\\u0000\']\nfable = "f"\ngpt = "g"\n',
-      'claude=["xy","\\\\u0000"]\nfable=f\ngpt=g',
+      `claude=["xy","\\\\u0000"]\nfable=f\ngpt=g${OPENCODE}`,
       false,
       led('["xy","\\\\u0000"]'),
     ],
     [
       "rejects the JSON escape spelling of a physical NUL in an array pin",
       '[bstack]\nclaude = ["x\0y"]\nfable = "f"\ngpt = "g"\n',
-      'claude=["x\\u0000y"]\nfable=f\ngpt=g',
+      `claude=["x\\u0000y"]\nfable=f\ngpt=g${OPENCODE}`,
       true,
     ],
     ["keeps a CR", PINS, `${MODELS}\r\n`, true],
@@ -2883,14 +2885,14 @@ esac
     [
       "passes a pin's own U+FFFD",
       '[bstack]\nclaude = "c"\nfable = "f"\ngpt = "g\ufffd"\n',
-      "claude=c\nfable=f\ngpt=g\ufffd\n",
+      `claude=c\nfable=f\ngpt=g\ufffd${OPENCODE}\n`,
       false,
       led("g\ufffd"),
     ],
     [
       "compares bytes, not their decoding",
       '[bstack]\nclaude = "c"\nfable = "f"\ngpt = "g�"\n',
-      Buffer.concat([Buffer.from("claude=c\nfable=f\ngpt=g"), Buffer.from([0xff])]),
+      Buffer.concat([Buffer.from("claude=c\nfable=f\ngpt=g"), Buffer.from([0xff]), Buffer.from(OPENCODE)]),
       true,
     ],
     ["accepts trailing line breaks across multiple blocks", PINS, `${MODELS}${"\n".repeat(128 * 1024)}`, false],
@@ -3040,7 +3042,8 @@ openai-codex gpt-6.11-astra 1 1 yes`;
   const CODEX = "openai-codex/gpt-6.11-astra";
   const READY = '{"status":"ready","token":"synthetic-secret"}\n';
   const NOT_READY = '{"status":"missing","token":"synthetic-secret"}\n';
-  const resolved = (claude: string, fable: string, gpt: string) => `claude=${claude}\nfable=${fable}\ngpt=${gpt}`;
+  const resolved = (claude: string, fable: string, gpt: string) =>
+    `claude=${claude}\nfable=${fable}\ngpt=${gpt}${OPENCODE}`;
   const NONE = resolved("", "", "");
   const BEST = resolved(`${OPUS}#high`, FABLE, `${ASTRA}#high`);
   // Pi's argv after --version, the lines from the Claude login's to pi-emphasis's,
@@ -3174,7 +3177,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
   ];
   for (const [name, arrange, models] of autoCases) {
     // These fixtures leave lead unset: the GPT pick supplies its model.
-    const lead = models.split("\ngpt=")[1]!.replace("#", ":");
+    const lead = models.split("\ngpt=")[1]!.replace(OPENCODE, "").replace("#", ":");
     posixOnly(`bstack's automatic models ${name}`, () =>
       Effect.gen(function* () {
         const home = healthyHome();
