@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { expect, it } from "vite-plus/test";
+import { expect, it, type TestContext } from "vite-plus/test";
 import { cli, read, shep } from "./shep.ts";
 import { isolate, ROOT } from "./shell.ts";
 
@@ -170,8 +170,14 @@ it("no key on any command line", (ctx) => {
   expect(read(log)).not.toContain("sk-ant-test");
 });
 
-function diagram(source: string, file?: string) {
-  const { run, dir } = isolate();
+function diagramShell(ctx: TestContext) {
+  const shell = isolate();
+  shell.needCompiled(ctx);
+  return shell;
+}
+
+function diagram(ctx: TestContext, source: string, file?: string) {
+  const { run, dir } = diagramShell(ctx);
   if (file) writeFileSync(join(dir, file), source);
   const args = file ? [file] : [];
   const result = run(["bash", "-c", 'exec "$@" 2>err', "diagram", ...cli, "diagram", ...args], {
@@ -180,8 +186,10 @@ function diagram(source: string, file?: string) {
   return { ...result, error: read(join(dir, "err")) };
 }
 
-it("shep diagram drops click and link statements, after a ; and in any case too", () => {
-  const result = diagram(`flowchart TD
+it("shep diagram drops click and link statements, after a ; and in any case too", (ctx) => {
+  const result = diagram(
+    ctx,
+    `flowchart TD
   A["go; click A"] --> B; click A "https://evil.example/a"
   CLICK B href "https://evil.example/b" %% why
   click C call cb()
@@ -189,7 +197,8 @@ it("shep diagram drops click and link statements, after a ; and in any case too"
   linkStyle 0 stroke:red
 classDiagram
   link K "https://evil.example/k"
-`);
+`,
+  );
   expect(result).toEqual({
     status: 0,
     output: `flowchart TD
@@ -203,7 +212,7 @@ classDiagram
   });
 });
 
-it("shep diagram drops a click behind a control character or a Unicode space, which Pi's renderer still reads", () => {
+it("shep diagram drops a click behind a control character or a Unicode space, which Pi's renderer still reads", (ctx) => {
   // The renderer deletes controls and splits words on Unicode spaces.
   const clicks = [
     "  \u00a0click A",
@@ -215,14 +224,14 @@ it("shep diagram drops a click behind a control character or a Unicode space, wh
     "  cl\0ick A",
   ];
   const chart = "flowchart TD\n  A --> B\n";
-  expect(diagram(chart + clicks.map((c) => `${c} "u"\n`).join(""))).toEqual({
+  expect(diagram(ctx, chart + clicks.map((c) => `${c} "u"\n`).join(""))).toEqual({
     status: 0,
     output: chart,
     error: "bercail shep: dropped 7 click/link statement(s)\n",
   });
 });
 
-it("shep diagram prints a file with no links as it is, and says how to pass one it cannot read", () => {
+it("shep diagram prints a file with no links as it is, and says how to pass one it cannot read", (ctx) => {
   const chart = `stateDiagram-v2
   [*] --> Idle
   Idle --> Run : start; Run --> [*]
@@ -230,13 +239,179 @@ it("shep diagram prints a file with no links as it is, and says how to pass one 
   %%{init: {"theme": "dark"}}%%
 `;
   // Relative, so awk could mistake the name for a variable assignment.
-  expect(diagram(chart, "a=chart.mmd")).toEqual({ status: 0, output: chart, error: "" });
-  const { run, dir } = isolate();
+  expect(diagram(ctx, chart, "a=chart.mmd")).toEqual({ status: 0, output: chart, error: "" });
+  const { run, dir } = diagramShell(ctx);
   const missing = join(dir, "none.mmd");
   expect(run([...cli, "diagram", missing])).toEqual({
     status: 1,
     output: `bercail shep: cannot read ${missing}; pass a Mermaid file, or the diagram on stdin\n`,
   });
+});
+
+const onLinux = it.skipIf(process.platform !== "linux");
+
+onLinux("shep diagram reads the exact filename bytes, not a replacement name", (ctx) => {
+  const { run, dir } = diagramShell(ctx);
+  writeFileSync(join(dir, "chart-\ufffd"), "different file");
+  const result = run([
+    "bash",
+    "-ec",
+    `file=$'chart-\\xff'
+     printf 'A --> B; click A "u"\\n' >"$file"
+     exec "$@" "$file" 2>err`,
+    "diagram",
+    ...cli,
+    "diagram",
+  ]);
+  expect(result).toEqual({ status: 0, output: "A --> B\n" });
+  expect(read(join(dir, "err"))).toBe("bercail shep: dropped 1 click/link statement(s)\n");
+});
+
+it("shep diagram reads stdin for an empty argument and treats option-like names as files", (ctx) => {
+  const { run, dir } = diagramShell(ctx);
+  expect(run([...cli, "diagram", ""], { input: "stdin" })).toEqual({ status: 0, output: "stdin\n" });
+  for (const file of ["--", "--version"]) {
+    writeFileSync(join(dir, file), "file");
+    expect(run([...cli, "diagram", file], { input: "stdin" })).toEqual({ status: 0, output: "file\n" });
+  }
+});
+
+it("shep diagram rejects extra arguments before checking the file", (ctx) => {
+  const { run, dir } = diagramShell(ctx);
+  const result = run(["bash", "-c", 'exec "$@" 2>err', "diagram", ...cli, "diagram", "missing", ""]);
+  expect(result).toEqual({ status: 2, output: "" });
+  expect(read(join(dir, "err"))).toBe("bercail shep: usage: bercail shep diagram [FILE] (stdin without one)\n");
+});
+
+for (const [name, argv] of Object.entries({
+  "shep diagram": [...cli, "diagram", "-"],
+  "compiled shep diagram": ["node", join(ROOT, "src/main.ts"), "shep", "diagram"],
+})) {
+  it(`${name} filters bytes across reads without decoding invalid UTF-8 or losing CR`, (ctx) => {
+    const { run, dir } = diagramShell(ctx);
+    // The C1 pair straddles 64 KiB. A lone high byte isn't a control.
+    const prefix = "A".repeat(65532);
+    const source = `${prefix}\ncl\xc2\x85ick A\r\n\xffB\x80\0\x0b\x0c\x1f\x7f\r\n\xfflink!; C\r\n\xc2\x9f\nZ\xff`;
+    writeFileSync(join(dir, "in"), source, "latin1");
+    const result = run(["bash", "-c", 'exec "$@" <in >out', "diagram", ...argv]);
+    expect(result).toEqual({ status: 0, output: "bercail shep: dropped 2 click/link statement(s)\n" });
+    expect(readFileSync(join(dir, "out")).toString("latin1")).toBe(`${prefix}\n\xffB\x80\r\nC\r\n\nZ\xff\n`);
+  });
+
+  it(`${name} preserves quotes and comments, rebuilding only lines with a non-word byte after click or link`, (ctx) => {
+    const { run, dir } = diagramShell(ctx);
+    const intact = '  click;link;link_1;CLICK2;clickable; "%%; link!" ;;  %% ; click A  \n';
+    const input = `${intact}\t ; link ; A["; %% click A"]  ;\tB ;ClIcK! %%  ;link A  \n  click A %%tail\nclick%%why\nLINK\r`;
+    const result = run(["bash", "-c", 'exec "$@" 2>err', "diagram", ...argv], { input });
+    expect(result).toEqual({
+      status: 0,
+      output: `${intact}\t A["; %% click A"]; B %%  ;link A  \n  %%tail\nclick%%why\n`,
+    });
+    expect(read(join(dir, "err"))).toBe("bercail shep: dropped 4 click/link statement(s)\n");
+  });
+
+  it(`${name} exits quietly with 141 when the reader has closed`, (ctx) => {
+    const { run } = diagramShell(ctx);
+    const pipe = `mkfifo closed
+      exec 3<>closed
+      { read -r -t 5 <&3; "$@"; } | { exec 0<&-; echo closed >&3; }`;
+    const result = run(["bash", "-eo", "pipefail", "-c", pipe, "diagram", ...argv], { input: "hello\n" });
+    expect(result).toEqual({ status: 141, output: "" });
+  });
+}
+
+onLinux("shep diagram reports a failed drop count without losing kept lines", (ctx) => {
+  const { run } = diagramShell(ctx);
+  expect(
+    run(["bash", "-c", 'exec "$@" 2>/dev/full', "diagram", ...cli, "diagram"], {
+      input: 'A --> B; click A "u"\n',
+    }),
+  ).toEqual({ status: 2, output: "A --> B\n" });
+});
+
+onLinux("shep diagram distinguishes a full device mid-stream from a failed final flush", (ctx) => {
+  const { run } = diagramShell(ctx);
+  const full = (lines: number) =>
+    run(["bash", "-c", 'exec "$@" >/dev/full', "diagram", ...cli, "diagram"], {
+      input: "A --> B\n".repeat(lines),
+    });
+  expect(full(512).status).toBe(1);
+  expect(full(513).status).toBe(2);
+});
+
+onLinux("shep diagram keeps a failed count's exit if the final flush also fails", (ctx) => {
+  const { run } = diagramShell(ctx);
+  const result = run(["bash", "-c", 'exec "$@" >/dev/full 2>&1', "diagram", ...cli, "diagram"], {
+    input: "A; click A\n",
+  });
+  expect(result.status).toBe(2);
+});
+
+onLinux("shep diagram prints the drop count before flushing the buffered tail", (ctx) => {
+  const { run } = diagramShell(ctx);
+  const block = "A --> B\n".repeat(512);
+  expect(run([...cli, "diagram"], { input: block + "A --> B; click A\n" })).toEqual({
+    status: 0,
+    output: `${block}bercail shep: dropped 1 click/link statement(s)\nA --> B\n`,
+  });
+});
+
+onLinux("shep diagram fails only when it writes to a closed descriptor", (ctx) => {
+  const { run } = diagramShell(ctx);
+  const closed = (input: string, redirect = "1>&-") =>
+    run(["bash", "-c", `exec "$@" ${redirect}`, "diagram", ...cli, "diagram"], { input }).status;
+  expect(closed("click A\n")).toBe(0);
+  expect(closed("A\n")).toBe(1);
+  expect(closed("A --> B\n".repeat(513))).toBe(2);
+  expect(closed("A; click A\n", "1>&- 2>&-")).toBe(2);
+});
+
+onLinux("shep diagram fails a full nonblocking pipe without waiting for its reader", (ctx) => {
+  const { run, need } = diagramShell(ctx);
+  need(ctx, "python3");
+  const result = run([
+    "python3",
+    "-I",
+    "-c",
+    `import fcntl, os, subprocess, sys
+for fd, data in [(1, b'A\\n'), (1, b'A --> B\\n' * 513), (2, b'A; click A\\n')]:
+    r, w = os.pipe2(os.O_NONBLOCK)
+    try:
+        capacity = fcntl.fcntl(w, fcntl.F_SETPIPE_SZ, 4096)
+        os.write(w, b'x' * capacity)
+        p = subprocess.run(sys.argv[1:], input=data, timeout=5,
+                           stdout=w if fd == 1 else subprocess.PIPE,
+                           stderr=w if fd == 2 else subprocess.PIPE)
+        print(p.returncode, len(p.stdout or b''))
+    finally:
+        os.close(w)
+        os.close(r)`,
+    ...cli,
+    "diagram",
+  ]);
+  expect(result).toEqual({ status: 0, output: "1 0\n2 0\n2 2\n" });
+});
+
+onLinux("shep diagram shows a kept line on a terminal before stdin closes", (ctx) => {
+  const { run, need } = diagramShell(ctx);
+  need(ctx, "script");
+  const result = run([
+    "bash",
+    "-eo",
+    "pipefail",
+    "-c",
+    `mkfifo input
+     SHELL=/bin/bash script -qec 'exec "$ROOT/bin/bercail" shep diagram <input 2>err' /dev/null </dev/null | {
+       exec 3>input
+       printf 'A --> B\\n' >&3
+       printf 'click A\\n%.0s' {1..4096} >&3
+       IFS= read -rt 4 line || line=timeout
+       exec 3>&-
+       printf '%s\\n' "$line"
+       cat
+     }`,
+  ]);
+  expect(result).toEqual({ status: 0, output: "A --> B\r\n" });
 });
 
 function deploy(stale = false) {
