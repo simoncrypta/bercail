@@ -196,31 +196,7 @@ routine_loop_status() {
 }
 
 # For Shep's board: one line when a routine failed or is paused, else nothing.
-routine_board_line() {
-  local entry name state n
-  local -a parts=()
-  while IFS= read -r entry; do
-    name="$(jq -r .name <<<"$entry")"
-    if ! state="$(routine_state "$name" 2>/dev/null)"; then
-      parts+=("$name's state cannot be read (bercail routine show $name)")
-      continue
-    fi
-    n="$(jq -r .failures <<<"$state")"
-    if jq -e .paused <<<"$state" >/dev/null; then
-      if ((n > 0)); then
-        parts+=("$name is paused after $n failures in a row (bercail routine resume $name once it is fixed)")
-      else
-        parts+=("$name is paused (bercail routine resume $name)")
-      fi
-    elif ((n > 0)); then
-      parts+=("$name failed $n time$( ((n == 1)) || printf s) in a row (bercail routine show $name)")
-    fi
-  done < <(routine_entries | jq -c 'select(.errors == [])')
-  ((${#parts[@]})) || return 0
-  printf 'Routines: %s' "${parts[0]}"
-  for ((n = 1; n < ${#parts[@]}; n++)); do printf '; %s' "${parts[n]}"; done
-  printf '\n'
-}
+routine_board_line() { run_compiled routine board; }
 
 _routine_backend() { toml_value "$BERCAIL_USER_CONFIG" herdr backend "" 2>/dev/null || true; }
 

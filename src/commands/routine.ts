@@ -9,7 +9,7 @@ import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineRun } from "../routineRun.ts";
-import { routineList } from "../routineList.ts";
+import { routineBoard, routineList } from "../routineList.ts";
 import { routineSchedule } from "../routineSchedule.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
@@ -203,6 +203,7 @@ export const routineCommand = Command.make("routine", {}, () => usage).pipe(
   Command.withDescription("bercail's routines: run, tick, loop, list, show, pause, resume, ask, enable and disable"),
   Command.withSubcommands([
     list,
+    Command.make("board", {}, () => routineBoard),
     show,
     pausing("pause"),
     pausing("resume"),

@@ -5,7 +5,7 @@
 // List, the scheduler and the runner all use nextDue.
 import { Buffer } from "node:buffer";
 import { Clock, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
-import { compact, isJsonObject, pretty, savedJson } from "./json.ts";
+import { compact, isJsonObject, literalAt, pretty, savedJson } from "./json.ts";
 import { Paths, Proc, Which } from "./platform/capabilities.ts";
 import { UserConfig } from "./platform/config.ts";
 import type { RoutineEntry } from "./routines.ts";
@@ -100,13 +100,65 @@ export const values = (file: string, text: string) =>
 export const out = (text: string) =>
   Stdio.Stdio.use((stdio) => Stream.make(text).pipe(Stream.run(stdio.stdout({ endOnDone: false }))));
 
+// A missing or null state has the defaults. An unreadable state has none.
+const routineStates = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const paths = yield* Paths;
+  const dir = `${paths.bstackState ?? paths.state}/routines`;
+  const rawState = (name: string): Effect.Effect<Schema.JsonObject | undefined> =>
+    Effect.gen(function* () {
+      const file = `${dir}/${name}/state.json`;
+      const read = (yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false)))
+        ? yield* fs.readFileString(file).pipe(
+            Effect.flatMap(savedJson),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : null;
+      return read === null ? {} : isJsonObject(read) ? read : undefined;
+    });
+  return { fs, dir, rawState };
+});
+
+const isPaused = (value: unknown) => value !== undefined && value !== null && value !== false;
+
+// Shep's board only needs state.json, not the schedule, runs or kept findings.
+export const routineBoard = Effect.gen(function* () {
+  const user = yield* UserConfig;
+  const { rawState } = yield* routineStates;
+  const parts: Array<string> = [];
+  for (const entry of routineEntries(Option.getOrElse(user.records, () => []))) {
+    if (entry.errors.length > 0) {
+      continue;
+    }
+    const name = bare(entry.name);
+    const read = yield* rawState(name);
+    // Keep the count as written for display, but never evaluate shell arithmetic.
+    const n = read === undefined ? "" : (literalAt(read, "failures") ?? bare(shown(read.failures ?? 0)));
+    if (!/^[ \t]*[+-]?[0-9]+[ \t]*$/.test(n)) {
+      parts.push(`${name}'s state cannot be read (bercail routine show ${name})`);
+      continue;
+    }
+    const count = Number(n);
+    if (isPaused(read?.paused)) {
+      parts.push(
+        count > 0
+          ? `${name} is paused after ${n} failures in a row (bercail routine resume ${name} once it is fixed)`
+          : `${name} is paused (bercail routine resume ${name})`,
+      );
+    } else if (count > 0) {
+      parts.push(`${name} failed ${n} time${count === 1 ? "" : "s"} in a row (bercail routine show ${name})`);
+    }
+  }
+  if (parts.length > 0) {
+    yield* out(`Routines: ${parts.join("; ")}\n`);
+  }
+});
+
 // The routines folder and what list and show read of it.
 export const routineFiles = () =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const paths = yield* Paths;
+    const { fs, dir, rawState } = yield* routineStates;
     const proc = yield* Proc;
-    const dir = `${paths.bstackState ?? paths.state}/routines`;
     const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
     const flock = Option.getOrUndefined(yield* (yield* Which).find("flock"));
 
@@ -136,18 +188,12 @@ export const routineFiles = () =>
     // when it cannot be read. One from before outputs gets the files there, by id.
     const state = (name: string) =>
       Effect.gen(function* () {
-        const file = `${dir}/${name}/state.json`;
-        const read = (yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false)))
-          ? yield* fs.readFileString(file).pipe(
-              Effect.flatMap(savedJson),
-              Effect.orElseSucceed(() => undefined),
-            )
-          : null;
-        if (read !== null && !isJsonObject(read)) {
+        const read = yield* rawState(name);
+        if (read === undefined) {
           return undefined;
         }
         const ids =
-          read !== null && "outputs" in read
+          "outputs" in read
             ? []
             : yield* fs.readDirectory(`${dir}/${name}/outputs`).pipe(
                 Effect.flatMap((names) =>
@@ -230,7 +276,7 @@ export const routineList = (json: boolean) =>
           value === undefined
             ? "never run"
             : bare(value.outcome === "skipped" ? `skipped (${shown(value.reason)})` : shown(value.outcome));
-        const paused = read.merged.paused !== null && read.merged.paused !== false ? "paused" : "active";
+        const paused = isPaused(read.merged.paused) ? "paused" : "active";
         yield* out(
           `${pad(name, width)}  ${pad(schedule(entry), 12)}  next ${localStamp(shownNext(entry, read.due))}  ${pad(last, 17)}  ${paused}\n`,
         );

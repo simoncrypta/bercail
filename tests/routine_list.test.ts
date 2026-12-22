@@ -9,6 +9,64 @@ import { nextDue } from "../src/routineList.ts";
 import { USAGE, config, home, posixEffect, posixOnly, put, routine, tools } from "./routine_fixture.ts";
 
 const list = (now: string, ...words: Array<string>) => routine(now, "list", ...words);
+const board = () => routine("2026-12-19T12:00:00Z", "board");
+
+posixEffect("board: no warnings for an empty config, invalid entries or healthy routines", () =>
+  Effect.gen(function* () {
+    const quiet = { status: 0, stderr: "", stdout: "" };
+    expect(yield* board()).toEqual(quiet);
+    config(
+      '[routine.bad]\nevery = "1h"\n[routine.new]\nrun = "deps"\nevery = "1h"\n[routine.ok]\nrun = "rules"\nat = "12:30"\n',
+    );
+    put("bad/state.json", '{"paused":true}\n');
+    put("ok/state.json", '{"paused":false,"failures":0}\n');
+    expect(yield* board()).toEqual(quiet);
+  }),
+);
+
+posixEffect("board: one line in config order, with the right remedy for each pause, failure or unreadable state", () =>
+  Effect.gen(function* () {
+    config(
+      ["z", "bad", "a", "manual", "two"].map((name) => `[routine.${name}]\ncommand = ["q"]\nevery = "1h"\n`).join(""),
+    );
+    put("z/state.json", '{"paused":true,"failures":3}\n');
+    put("bad/state.json", "not json\n");
+    put("a/state.json", '{"paused":null,"failures":1,"next_due":"soon"}\n');
+    put("a/runs.jsonl", "not json\n");
+    put("a/outputs/1.jsonl", "not json\n");
+    put("manual/state.json", '{"paused":0}\n');
+    put("two/state.json", '{"failures":"2"}\n');
+    expect(yield* board()).toEqual({
+      status: 0,
+      stderr: "",
+      stdout:
+        "Routines: z is paused after 3 failures in a row (bercail routine resume z once it is fixed); " +
+        "bad's state cannot be read (bercail routine show bad); " +
+        "a failed 1 time in a row (bercail routine show a); " +
+        "manual is paused (bercail routine resume manual); " +
+        "two failed 2 times in a row (bercail routine show two)\n",
+    });
+  }),
+);
+
+posixEffect("board: keep the spelling of integer counts without treating expressions as counts", () =>
+  Effect.gen(function* () {
+    config(["one", "two", "paused", "bad"].map((name) => `[routine.${name}]\nrun = "rules"\nevery = "1h"\n`).join(""));
+    put("one/state.json", '{"failures":"001"}\n');
+    put("two/state.json", '{"failures":"02"}\n');
+    put("paused/state.json", '{"paused":true,"failures":"+2"}\n');
+    put("bad/state.json", '{"failures":"1+2"}\n');
+    expect(yield* board()).toEqual({
+      status: 0,
+      stderr: "",
+      stdout:
+        "Routines: one failed 001 time in a row (bercail routine show one); " +
+        "two failed 02 times in a row (bercail routine show two); " +
+        "paused is paused after +2 failures in a row (bercail routine resume paused once it is fixed); " +
+        "bad's state cannot be read (bercail routine show bad)\n",
+    });
+  }),
+);
 
 // Minutes to the next local slot from each instant below, recorded from
 // _routine_next_due before its removal. Includes missing and repeated times.
