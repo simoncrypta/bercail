@@ -357,30 +357,8 @@ _stack_alone() {
     '{via: $via, trunk: $trunk, numbers: [$n]}'
 }
 
-# Validate a native backend's parent graph before emitting a linear PR order.
-_stack_native_order() {
-  local payload="$1" parent count row branch n total used=0
-  # shellcheck disable=SC2034 # nameref targets of _stack_seen_add
-  local -A seen=() pr_seen=()
-  parent="$(jq -r '.trunk | sub("^refs/heads/"; "")' <<<"$payload")"
-  total="$(jq '.members | length' <<<"$payload")"
-  [[ "$total" -gt 0 && -n "$parent" && "$parent" != null ]] || return 1
-  _stack_seen_add seen "$parent" || return 1
-  while [[ "$used" -lt "$total" ]]; do
-    row="$(jq -c --arg parent "$parent" '[.members[] | select((.parent | sub("^refs/heads/"; "")) == $parent)]' <<<"$payload")" || return 1
-    count="$(jq length <<<"$row")"
-    [[ "$count" -le 1 ]] || return 2
-    [[ "$count" -eq 1 ]] || { printf 'disconnected or cyclic native stack\n' >&2; return 1; }
-    branch="$(jq -r '.[0].branch | sub("^refs/heads/"; "")' <<<"$row")"
-    n="$(jq -r '.[0].number // empty' <<<"$row")"
-    [[ "$n" =~ ^[1-9][0-9]*$ ]] || { printf 'stack branch %s has no PR\n' "$branch" >&2; return 1; }
-    _stack_seen_add seen "$branch" || return 1
-    _stack_seen_add pr_seen "$n" || return 1
-    printf '%s\n' "$n"
-    parent="$branch"
-    used=$((used + 1))
-  done
-}
+# A native backend's parent graph as one linear PR order (src/reviewStack.ts).
+_stack_native_order() { run_compiled review-pr native-order <<<"$1"; }
 
 # Select by requested PR/head, not whichever stack happens to be checked out.
 _stack_gh_stack() {

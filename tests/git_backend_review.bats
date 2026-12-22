@@ -10,6 +10,8 @@ setup() {
   export FIX="$BATS_TEST_TMPDIR/fixtures" LOG="$BATS_TEST_TMPDIR/log"
   mkdir -p "$FIX" "$LOG" "$BATS_TEST_TMPDIR/bin"
   # shellcheck source=/dev/null
+  source "$ROOT/lib/common.sh"
+  # shellcheck source=/dev/null
   source "$ROOT/lib/review.sh"
 
   # Two truly dependent branches, published only as heads (not GitHub pull refs).
@@ -102,6 +104,7 @@ origin_config() {
 }
 
 @test "gh stack selects requested PR and refreshes only a private clone" {
+  need_compiled
   local before order
   gh_stack_catalog
   before="$(git -C "$WORK" status --porcelain);$(git -C "$WORK" rev-parse HEAD);$(cksum "$WORK/.git/gh-stack")"
@@ -111,6 +114,7 @@ origin_config() {
 }
 
 @test "repeat gh gather fetches missing heads and keeps its private index clean" {
+  need_compiled
   local seed="$BATS_TEST_TMPDIR/seed" advanced
   gh_stack_catalog
   stack_discover github.com/acme/widgets "$FIX/gh-entry.json" "$WORK" "$BATS_TEST_TMPDIR/gh-sync" gh >/dev/null
@@ -126,6 +130,7 @@ origin_config() {
 }
 
 @test "remote-only gh stacks use native checkout and leave the source catalog alone" {
+  need_compiled
   local order
   gh_stack_catalog
   mv "$WORK/.git/gh-stack" "$BATS_TEST_TMPDIR/saved-catalog"
@@ -182,6 +187,7 @@ origin_config() {
 }
 
 @test "native stack forks, cycles, and duplicate PRs are refused" {
+  need_compiled
   # Refuse graph ambiguity rather than choosing a partial path.
   local linear cycle trunk_cycle duplicate rc=0
   linear='{"trunk":"main","members":[{"branch":"a","parent":"main","number":1},{"branch":"b","parent":"main","number":2}]}'

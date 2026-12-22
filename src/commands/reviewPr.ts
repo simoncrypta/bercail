@@ -14,9 +14,10 @@ import { reviewChecks } from "../reviewChecks.ts";
 import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
+import { nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
-import { Failed } from "./failed.ts";
+import { ExitWith, Failed } from "./failed.ts";
 import { reviewForge } from "./reviewForge.ts";
 import { reviewGit } from "./reviewGit.ts";
 
@@ -399,6 +400,22 @@ const read = (sub: "dir" | "card" | "state" | "load") =>
       }),
   );
 
+// lib/stack.sh hands the gh or Origin stack view here (JSON on stdin) and
+// reads back root-first PR numbers, or 2 for a fork.
+const order = Command.make("native-order", {}, () =>
+  Effect.gen(function* () {
+    const payload = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
+    const result = nativeOrder(payload);
+    if (result.code === 0) {
+      return yield* Console.log(result.numbers.join("\n"));
+    }
+    if (result.error) {
+      yield* Console.error(result.error);
+    }
+    return yield* new ExitWith({ code: result.code });
+  }),
+);
+
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
   Command.withSubcommands([
@@ -415,5 +432,6 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     summaryInput,
     result,
     summary,
+    order,
   ]),
 );
