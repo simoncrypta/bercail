@@ -3,6 +3,7 @@ import { Console, Effect, Schema } from "effect";
 import { Argument, Command } from "effect/cli";
 import { writeText } from "../files.ts";
 import { at, compact, isJsonObject, savedJson } from "../json.ts";
+import type { ProcOptions } from "../platform/capabilities.ts";
 import { Env, Proc } from "../platform/capabilities.ts";
 import { saved } from "../reviewCard.ts";
 import { GatheredPr, reviewOid } from "../reviewFlags.ts";
@@ -32,7 +33,12 @@ const originView = (pr: Schema.JsonObject) => {
 };
 
 // gh (bounded, as bash's _git_backend_bounded: 124 on its deadline) or origin.
-export const forgeRunner = (origin: boolean, seconds: number) =>
+// EXTRA: a folder to run in, or where its output goes.
+export const forgeRunner = (
+  origin: boolean,
+  seconds: number,
+  extra?: Pick<ProcOptions, "cwd" | "stdoutFd" | "stderrFd">,
+) =>
   Effect.gen(function* () {
     const proc = yield* Proc;
     const env = yield* (yield* Env).vars;
@@ -42,6 +48,7 @@ export const forgeRunner = (origin: boolean, seconds: number) =>
           env,
           stdoutEncoding: "latin1",
           keepOutputOnSignal: true,
+          ...extra,
           ...(origin
             ? null
             : { timeout: seconds * 1000, killGroup: true, boundChild: true, keepOutputOnTimeout: true }),

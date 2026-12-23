@@ -184,3 +184,159 @@ it("the GitHub walk refuses 50 children, a cycle, and gh output it cannot read",
     error: "gh pr list printed no JSON list; refusing to guess\n",
   });
 });
+
+// gh stack discovery in a private clone, against a fake gh: a remote with
+// branches one and two, and a source clone of it.
+const ghStackRun = (ctx: TestContext, gh: string, catalog?: string, sync = "sync", before = "") => {
+  const { run, dir, stub, need, needCompiled } = isolate();
+  need(ctx, "git");
+  needCompiled(ctx);
+  stub("gh", `printf '%s %s\\n' "$PWD" "$*" >>"$GH_DIR/calls"\n${gh}`);
+  const setup = run([
+    "bash",
+    "-ec",
+    `git init -q --bare -b main remote.git; git init -q -b main seed; cd seed
+    git config user.email t@e; git config user.name t
+    echo base >f; git add f; git commit -qm base
+    git switch -qc one; echo one >>f; git commit -qam one
+    git switch -qc two; echo two >>f; git commit -qam two
+    git push -q ../remote.git main one two; cd ..; git clone -q remote.git src
+    printf '{"number":2,"headRefName":"two","headRefOid":"%s","url":"https://github.com/acme/w/pull/2"}' \\
+      "$(git -C seed rev-parse two)" >entry.json`,
+  ]);
+  expect(setup.status, setup.output).toBe(0);
+  if (catalog) writeFileSync(join(dir, "src/.git/gh-stack"), catalog);
+  if (before) expect(run(["bash", "-ec", before]).status).toBe(0);
+  const script = `source "$ROOT/lib/common.sh"
+    rc=0; out="$(run_compiled review-pr gh-stack -- src entry.json "$1" github.com/acme/w 30 30 2>err)" || rc=$?
+    printf '%s' "$out"; exit "$rc"`;
+  const { status, output } = run(["bash", "-c", script, "gh-stack", sync], { env: { GH_DIR: dir } });
+  const git = (repo: string, ...args: Array<string>) => run(["git", "-C", join(dir, repo), ...args]).output.trim();
+  return {
+    status,
+    output,
+    error: readFileSync(join(dir, "err"), "utf8"),
+    git,
+    calls: existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "",
+  };
+};
+const catalog = JSON.stringify({
+  stacks: [
+    {
+      branches: [
+        { branch: "one", pullRequest: { number: 1 } },
+        { branch: "two", pullRequest: { number: 2 } },
+      ],
+    },
+  ],
+});
+
+it("gh stack: the source catalog's stack is synced only in the private clone", (ctx) => {
+  const view = `'{"trunk":"main","branches":[{"name":"one","pr":{"number":1.0}},{"name":"two","pr":{"number":2}}]}'`;
+  const { status, output, error, git, calls } = ghStackRun(
+    ctx,
+    `case "$1 $2" in "api --hostname") echo '[]' ;; "stack view") echo ${view} ;; *) exit 9 ;; esac`,
+    catalog,
+  );
+  // The number keeps its text, as jq passed it on, so the native order still refuses 1.0.
+  expect({ status, output, error }).toEqual({
+    status: 0,
+    output:
+      '{"trunk":"main","members":[{"branch":"one","parent":"main","number":1.0},{"branch":"two","parent":"one","number":2}]}',
+    error: "",
+  });
+  expect(git("sync", "symbolic-ref", "HEAD")).toBe("refs/heads/two");
+  expect(git("sync", "rev-parse", "HEAD")).toBe(git("seed", "rev-parse", "two"));
+  // The catalog's other branch moves to origin's tip there too.
+  expect(git("sync", "rev-parse", "refs/heads/one")).toBe(git("seed", "rev-parse", "one"));
+  expect(git("src", "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+  expect(calls).toMatch(/\/sync stack view --json\n$/);
+});
+
+it("gh stack: no stack for the PR is 3, a 404 included; another gh error is 1 and says so", (ctx) => {
+  expect(ghStackRun(ctx, `echo '[]'`)).toMatchObject({ status: 3, output: "", error: "" });
+  expect(ghStackRun(ctx, `echo 'gh: Not Found (HTTP 404)' >&2; exit 1`)).toMatchObject({ status: 3, error: "" });
+  expect(ghStackRun(ctx, `echo 'gh: Unauthorized (HTTP 401)' >&2; exit 1`, catalog)).toMatchObject({
+    status: 1,
+    output: "",
+    error: "GitHub stack discovery failed: gh: Unauthorized (HTTP 401)\n",
+  });
+});
+
+it("gh stack: a remote stack is checked out by gh in the private clone, without its old catalog", (ctx) => {
+  const { status, error, calls } = ghStackRun(
+    ctx,
+    `case "$1 $2" in
+      "api --hostname") echo '[{}]' ;;
+      "stack checkout") [ ! -e .git/gh-stack ] || exit 7; echo moved; echo note >&2 ;;
+      "stack view") echo '{"trunk":"main","branches":[{"name":"two","pr":{"number":2}}]}' ;;
+      *) exit 9 ;;
+    esac`,
+    catalog,
+    "sync",
+    `git clone -q src sync; echo '{"stacks":[]}' >sync/.git/gh-stack`,
+  );
+  expect({ status, error }).toEqual({ status: 0, error: "moved\nnote\n" });
+  expect(calls).toMatch(/\/sync stack checkout https:\/\/github.com\/acme\/w\/pull\/2\n/);
+});
+
+it("gh stack: a private clone that is the source itself is refused", (ctx) => {
+  const { status, output, git } = ghStackRun(ctx, `echo '[]'`, catalog, "src");
+  expect({ status, output }).toEqual({ status: 1, output: "" });
+  expect(git("src", "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+});
+
+// Each step that fails stops discovery: 1 with its reason, or jq's 5 for a view
+// that is not a stack.
+const okGh = (view = `echo '{"trunk":"main","branches":[]}'`, checkout = "exit 0") =>
+  `case "$1 $2" in "api --hostname") echo "$GH_API" ;; "stack checkout") ${checkout} ;; "stack view") ${view} ;; *) exit 9 ;; esac`;
+for (const [name, gh, cat, want, before] of [
+  [
+    "two catalog stacks",
+    okGh(),
+    JSON.stringify({
+      stacks: [{ branches: [{ branch: "two" }] }, { branches: [{ branch: "x", pullRequest: { number: 2 } }] }],
+    }),
+    { status: 1, error: "jq: error: ambiguous stack membership\n" },
+  ],
+  [
+    "a catalog it cannot read",
+    okGh(),
+    catalog,
+    { status: 1, error: expect.stringContaining("jq: error: Could not open") },
+    "chmod 000 src/.git/gh-stack",
+  ],
+  [
+    "a head it cannot check out",
+    okGh(),
+    catalog,
+    { status: 1, error: "fatal: unable to read tree (0000000000000000000000000000000000000000)\n" },
+    'printf \'{"number":2,"headRefName":"two","headRefOid":"%040d"}\' 0 >entry.json',
+  ],
+  [
+    "a failed stack checkout",
+    `GH_API='[{}]'; ${okGh(undefined, "echo nope >&2; exit 4")}`,
+    catalog,
+    { status: 1, error: "nope\n" },
+  ],
+  ["a failed stack view", okGh("echo gone >&2; exit 1"), catalog, { status: 1, error: "gone\n" }],
+  [
+    "a view that is not a stack",
+    okGh("echo '[1]'"),
+    catalog,
+    { status: 5, error: "jq: error: gh stack view is not a stack\n" },
+  ],
+] as const) {
+  it(`gh stack: ${name} stops discovery`, (ctx) => {
+    const got = ghStackRun(ctx, `GH_API='[]'\n${gh}`, cat, "sync", before ?? "");
+    expect({ status: got.status, error: got.error }).toEqual(want);
+    expect(got.output).toBe("");
+  });
+}
+
+it("gh stack: a blank catalog is a stack with no branches, as jq read it", (ctx) => {
+  const gh = `case "$1 $2" in "api --hostname") echo '[]' ;; "stack view") echo '{"trunk":"main","branches":[]}' ;; esac`;
+  const { status, output, error, git } = ghStackRun(ctx, gh, "\n");
+  expect({ status, output, error }).toEqual({ status: 0, output: '{"trunk":"main","members":[]}', error: "" });
+  expect(git("sync", "symbolic-ref", "HEAD")).toBe("refs/heads/two");
+});

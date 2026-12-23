@@ -41,12 +41,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
 STACK_GH_TIMEOUT=60
 STACK_GH_TRANSFER_TIMEOUT=300
 
-# Catalog reads should be quick; cloning and checking out a remote stack can
-# transfer a whole repo. Neither may hold a review open forever.
+# Catalog reads should be quick; a clone can transfer a whole repo. Neither may
+# hold a review open forever.
 _stack_gh() {
   local seconds="$STACK_GH_TIMEOUT"
   case "$1 ${2:-}" in
-    "repo clone"|"stack checkout") seconds="$STACK_GH_TRANSFER_TIMEOUT" ;;
+    "repo clone") seconds="$STACK_GH_TRANSFER_TIMEOUT" ;;
   esac
   _git_backend_bounded "$seconds" gh "$@"
 }
@@ -296,62 +296,10 @@ _stack_alone() {
 # A native backend's parent graph as one linear PR order (src/reviewStack.ts).
 _stack_native_order() { run_compiled review-pr native-order <<<"$1"; }
 
-# Select by requested PR/head, not whichever stack happens to be checked out.
+# The requested PR's gh stack, synced only in the private clone SYNC
+# (src/reviewStack.ts): {trunk, members}, or 3 when gh has none for it.
 _stack_gh_stack() {
-  local source="$1" entry="$2" sync="$3" slug="$4" catalog selected=null branch remote payload common name err rc=0 remote_stack=0
-  common="$(git -C "$source" rev-parse --path-format=absolute --git-common-dir)" || return 1
-  catalog="$common/gh-stack"
-  if [[ -f "$catalog" ]]; then
-    selected="$(jq -c --argjson n "$(jq '.number' "$entry")" --arg head "$(jq -r .headRefName "$entry")" \
-      '[.stacks[] | select(any(.branches[]; .pullRequest.number == $n or .branch == $head))] |
-       if length == 0 then null elif length == 1 then .[0] else error("ambiguous stack membership") end' "$catalog")" || return 1
-  fi
-  err="$(mktemp)"
-  payload="$(_stack_gh api --hostname "${slug%%/*}" "repos/${slug#*/}/stacks?pull_request=$(jq '.number' "$entry")" 2>"$err")" || rc=$?
-  if [[ "$rc" -ne 0 ]]; then
-    if grep -q 'HTTP 404' "$err"; then
-      payload='[]'
-    else
-      printf 'GitHub stack discovery failed: %s\n' "$(<"$err")" >&2
-      rm -f "$err"
-      return 1
-    fi
-  fi
-  rm -f "$err"
-  jq -e 'type == "array"' <<<"$payload" >/dev/null || return 1
-  case "$(jq length <<<"$payload")" in
-    0) [[ "$selected" != null ]] || return 3 ;;
-    1) remote_stack=1 ;;
-    *) return 1 ;;
-  esac
-  remote="$(git -C "$source" remote get-url origin)" || return 1
-  if [[ ! -d "$sync/.git" ]]; then
-    git clone --quiet "$source" "$sync" >&2 || return 1
-  fi
-  [[ "$(git -C "$sync" rev-parse --path-format=absolute --git-common-dir)" != "$common" ]] || return 1
-  git -C "$sync" remote set-url origin "$remote" || return 1
-  # This clone is disposable. Detach before moving its branch refs so a repeat
-  # gather cannot leave its index/worktree at an older branch tip.
-  git -C "$sync" checkout --quiet --detach --force >&2 || return 1
-  if [[ "$remote_stack" -eq 1 ]]; then
-    # checkout prefers local membership. Discard only this private catalog so
-    # a previous review cannot hide newly added remote stack members.
-    rm -f "$sync/.git/gh-stack"
-    (cd "$sync" && _stack_gh stack checkout "$(jq -r '.url' "$entry")" </dev/null >&2) || return 1
-  else
-    cp "$catalog" "$sync/.git/gh-stack" || return 1
-    git -C "$sync" fetch --quiet origin >&2 || return 1
-    while IFS= read -r name; do
-      if git -C "$sync" rev-parse --verify "refs/remotes/origin/$name" >/dev/null 2>&1; then
-        git -C "$sync" update-ref "refs/heads/$name" "refs/remotes/origin/$name" || return 1
-      fi
-    done < <(jq -r '.branches[].branch' <<<"$selected")
-    branch="$(jq -r '.headRefName' "$entry")"
-    git -C "$sync" checkout --quiet -B "$branch" "$(jq -r '.headRefOid' "$entry")" >&2 || return 1
-  fi
-  payload="$(cd "$sync" && _stack_gh stack view --json </dev/null)" || return 1
-  jq -c '. as $s | {trunk, members: [.branches | to_entries[] |
-    {branch: .value.name, parent: (if .key == 0 then $s.trunk else $s.branches[.key - 1].name end), number: .value.pr.number}]}' <<<"$payload"
+  run_compiled review-pr gh-stack -- "$1" "$2" "$3" "$4" "$STACK_GH_TIMEOUT" "$STACK_GH_TRANSFER_TIMEOUT"
 }
 
 _stack_origin_stack() {

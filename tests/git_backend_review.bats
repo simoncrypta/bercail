@@ -142,6 +142,7 @@ origin_config() {
 }
 
 @test "remote-only gh stacks: only empty/404 falls back to the GitHub walk" {
+  need_compiled
   local rc
   gh_stack_catalog
   mv "$WORK/.git/gh-stack" "$BATS_TEST_TMPDIR/saved-catalog"
