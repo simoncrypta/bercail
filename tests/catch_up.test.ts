@@ -35,7 +35,11 @@ function desk(ctx: TestContext, beforeCut = "") {
     expect(output).toContain(reason);
     expect(state()).toBe(before);
   }
-  return { sh, stage, catchUp, refused };
+  // What `bercail describe stamp` records at /validate: the diff someone reviewed.
+  const describe = () =>
+    sh(`cd desk; mkdir -p .bercail
+      printf '%s\\n' --- "base: $(git rev-parse HEAD)" "tree: $(git write-tree)" --- >.bercail/description.md`);
+  return { sh, stage, catchUp, refused, describe };
 }
 
 it("fast-forwards to the last fetched trunk, leaving only the desk's patch staged", (ctx) => {
@@ -304,6 +308,100 @@ it("does not infer a new slice from a return to a landed commit", (ctx) => {
     git -C desk switch -q topic`);
   refused("revert");
 });
+
+// A desk that took trunk's work, then landed a slice of its own.
+function describedDesk(ctx: TestContext, trunk = "") {
+  const fixture = desk(ctx);
+  fixture.sh(`printf '%s\\n' one two three four >trunk/shared; echo old >>trunk/file
+    git -C trunk add shared; git -C trunk commit -qam skipped
+    printf '%s\\n' one two three four five >trunk/shared; sed -i /old/d trunk/file
+    ${trunk}
+    git -C trunk add -A -- ':!other'; git -C trunk commit -qm newer
+    git -C desk merge -q --ff-only main
+    printf '%s\\n' import type 'walk one' 'walk two' end >desk/mine
+    git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  return fixture;
+}
+const rewrite = "printf '%s\\n' import 'import more' 'export type' 'walk one' end >desk/mine";
+
+it("carries a described slice that rewrites inner lines the desk just landed", (ctx) => {
+  const { sh, stage, catchUp, describe } = describedDesk(ctx);
+  stage(`${rewrite}; echo extra >>desk/.gitignore; sed -i 's/last/final/' desk/file`);
+  describe();
+  const patch = sh("git -C desk diff --cached --binary");
+  const replay = sh('cd desk; git merge-tree --write-tree --merge-base=HEAD main "$(git write-tree)"');
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(output).toContain("added and removed lines: unchanged");
+  expect(sh("git -C desk write-tree")).toBe(replay);
+  expect(sh("cd desk; git diff --quiet; git diff --cached --binary")).toBe(patch);
+  expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+});
+
+// Trunk added five and six; the desk then committed the file without six.
+function sharedDesk(ctx: TestContext, more: string) {
+  const fixture = describedDesk(ctx, `echo six >>trunk/shared; ${more}`);
+  fixture.sh(`sed -i 's/six/seven/' desk/shared; git -C desk commit -qam next
+    git -C trunk merge -q --ff-only topic`);
+  return fixture;
+}
+
+it("carries a described cut of part of a trunk change in a file the desk has since committed", (ctx) => {
+  const { sh, stage, catchUp, describe } = sharedDesk(ctx, "sed -i '1i zero\\nhalf' trunk/shared");
+  stage(`${rewrite}; sed -i /five/d desk/shared`);
+  describe();
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("git -C desk show :shared")).toBe("zero\nhalf\none\ntwo\nthree\nfour\nseven\n");
+});
+
+it("refuses a described edit of an old version of a file the desk has since committed", (ctx) => {
+  const { stage, refused, describe } = sharedDesk(ctx, "printf '%s\\n' 日本語 both also } >>trunk/shared");
+  stage(`${rewrite}; printf '%s\\n' one 2 three four seven both also } >desk/shared`);
+  describe();
+  refused("shared: drops a line trunk added: 日本語");
+});
+
+it("carries a described slice that deletes a file the desk just landed", (ctx) => {
+  const { sh, stage, catchUp, describe } = describedDesk(ctx);
+  sh(`echo new >desk/scaffold; sed -i 's/walk one/walk zero/' desk/mine; git -C desk add -A; git -C desk commit -qm next
+    git -C trunk merge -q --ff-only topic`);
+  stage(`${rewrite}; rm desk/scaffold`);
+  describe();
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("git -C desk ls-files scaffold")).toBe("");
+});
+
+for (const [what, trunk, edit, reason] of [
+  ["restores a line trunk cut", "", "sed -i 's/middle/old/' desk/file", "file: brings back a line trunk cut: old"],
+  ["drops a line trunk added", "", "sed -i '/five/d; 1i zero' desk/shared", "shared: drops a line trunk added: five"],
+  [
+    "restores a line trunk cut while renaming the file",
+    "git -C trunk mv file setting",
+    "echo old >>desk/setting",
+    "setting: brings back a line trunk cut: old",
+  ],
+  ["undoes a mode change", "chmod +x trunk/file", "chmod -x desk/file; echo new >>desk/file", "file: changes a mode"],
+  ["deletes a file trunk added", ": >trunk/empty", "rm desk/empty", "empty: goes back to an earlier version"],
+  [
+    "restores the desk's own earlier version",
+    "",
+    "git -C desk show HEAD^:mine2 >desk/mine2",
+    "mine2: goes back to an earlier version",
+  ],
+] as const) {
+  it(`refuses a described slice that ${what}`, (ctx) => {
+    const { sh, stage, refused, describe } = describedDesk(ctx, trunk);
+    sh(`echo first >desk/mine2; git -C desk add -A; git -C desk commit -qm second
+      echo second >desk/mine2; sed -i 's/walk one/walk zero/' desk/mine; git -C desk commit -qam third
+      git -C trunk merge -q --ff-only topic`);
+    stage(`${rewrite}; ${edit}`);
+    describe();
+    refused(reason);
+  });
+}
 
 it("uses the named worktree even when CDPATH finds another desk first", (ctx) => {
   const { sh, stage } = desk(ctx);
