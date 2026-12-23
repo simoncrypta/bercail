@@ -70,7 +70,7 @@ case "$1" in
       jq -r '.openai.models[] | "openai \(.id) 272K 128K yes yes"' "$PI_CODING_AGENT_DIR/models-store.json" 2>/dev/null
       exit 0
     fi
-    if [[ "$*" == '--offline --list-models' ]]; then
+    if [[ "$*" == '--offline -ne --list-models' ]]; then
       printf 'provider model context max-out thinking images\n'
       for id in ${FAKE_GPT_MODELS-gpt-6.3-astra gpt-6.2-sol}; do
         printf 'openai %s 272K 128K yes yes\n' "$id"
@@ -78,7 +78,7 @@ case "$1" in
       exit 0
     fi
     # Like real Pi, it lists the bridge's models from any installed version.
-    [[ "$*" == '--offline -e npm:pi-claude-bridge@0.13.4 --list-models' ]] || exit 2
+    [[ "$*" == '--offline -ne -e npm:pi-claude-bridge@0.13.4 --list-models' ]] || exit 2
     [[ -f "$HOME/.pi/bridge-installed" && -z "${FAKE_PI_BRIDGE_MISSING:-}" ]] || exit 3
     cat <<'EOF'
 provider   model                       context  max-out  thinking  images
@@ -161,7 +161,7 @@ role_is() { # name role model brief
     | $a[0:12] == ["env", "-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_BASE_URL", "-u", "ANTHROPIC_AUTH_TOKEN",
         "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_MERGE_AUTOEDIT=no", $r, "BERCAIL_SIBLING=1"]
     and ($a[12] | endswith("bercail")) and $a[13:19] == ["scratch", "run", "--", "pi", "--model", $m]
-    and ($a | index(["--append-system-prompt", $b]) != null)' "$p/roles.json" >/dev/null \
+    and ($a | index(["--append-system-prompt", $b]) != null and index("--no-extensions") != null)' "$p/roles.json" >/dev/null \
     || fail "$1 is not $2 on $3: $(jq -c --arg n "$1" '.[$n]' "$p/roles.json")"
   if [[ "$2" == builder || "$2" == judge ]]; then
     local ext="$HOME/.local/share/bercail/pi-extensions/bercail-desk.ts"
@@ -539,7 +539,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
     and (index(["--append-system-prompt", "\($p)/agents/bstack-pr-review.md"]) != null)
     and (index("--skill") == null) and (index("\($p)/extensions/guard.ts") == null)
     and (index("\($p)/extensions/pi-emphasis/index.ts") == null)
-    and (index("--no-approve") != null)' "$p/review.json" >/dev/null \
+    and (index("--no-approve") != null) and (index("--no-extensions") != null)' "$p/review.json" >/dev/null \
     || fail "review-pr's reviewer: $(cat "$p/review.json")"
   [[ -f "$p/agents/bstack-headless.md" ]] || fail "headless lead brief"
   jq -e --arg p "$p" '.[0:3] == ["pi", "--model", "openai/gpt-6.3-astra:high"]
@@ -548,6 +548,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
     and (index(["-e", "\($p)/extensions/pi-emphasis/index.ts"]) != null)
     and (index(["--prompt-template", "\($p)/prompts"]) != null)
     and (index(["--append-system-prompt", "\($p)/instructions.md"]) != null)
+    and (index("--no-extensions") != null)
     and (index("--skill") != null) and (index("env") == null)' "$p/lead.json" >/dev/null \
     || fail "the desk's lead: $(cat "$p/lead.json")"
   [[ ! -e "$p/fallback" ]] || fail "no runtime fallback list"
@@ -1135,6 +1136,83 @@ gpt_only = true'
   unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN FAKE_PI_LAUNCH_LOG FAKE_PI_READY
 }
 
+# On PATH, the real Pi at $1 on a role's argv with the flags after it, one prompt
+# long, its bridge and model swapped for a fake provider. Roles discover no
+# extension, so the provider comes with -e.
+offline_role_pi() {
+  local real="$1"
+  shift
+  cat >"$FAKE_BIN/pi" <<PI
+#!/usr/bin/env bash
+args=()
+while ((\$#)); do
+  case "\$1" in
+    -e) [[ "\$2" == npm:* ]] || args+=("\$1" "\$2"); shift 2 ;;
+    --model) shift 2 ;;
+    *) args+=("\$1"); shift ;;
+  esac
+done
+exec $(printf %q "$real") --offline --no-mcp -e $(printf %q "$ROOT/tests/desk_session_pi_provider.ts") --session-dir "\$SESSIONS" "\${args[@]}" $* -p ping
+PI
+  chmod +x "$FAKE_BIN/pi"
+}
+
+# bats test_tags=live
+@test "live: a deployed role loads bercail's extensions and a trusted repo's Entire one, never the person's" {
+  local pi out name agent="$HOME/.pi/agent" project="$BATS_TEST_TMPDIR/project" probe="$BATS_TEST_TMPDIR/probe.ts" review want web
+  local -a argv
+  pi="$(HOME="$TEST_REAL_HOME" PATH="$TEST_REAL_PATH" real_pi)"
+  [[ -n "$pi" ]] || skip "Pi not found; live proof not run"
+  reset_home
+  write_pi_config
+  export FAKE_PI_READY="claude-bridge openai" SESSIONS="$BATS_TEST_TMPDIR/sessions" LOADED="$BATS_TEST_TMPDIR/loaded"
+  deploy_bstack >/dev/null 2>&1 || fail "deploy"
+  ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
+  # Each extension says it loaded; the probe names the file behind each web tool.
+  printf '%s\n' 'import { appendFileSync } from "node:fs";' \
+    'export default (pi) => pi.on("resources_discover", () => {' \
+    '  for (const tool of pi.getAllTools().filter((t) => t.name.startsWith("web_")))' \
+    '    appendFileSync(process.env.LOADED, `${tool.name}=${tool.sourceInfo.path}\n`);' \
+    '});' >"$probe"
+  says_loaded() { printf 'import { appendFileSync } from "node:fs";\nexport default () => appendFileSync(process.env.LOADED, "%s\\n");\n' "$1"; }
+  mkdir -p "$agent/extensions" "$project/.entire" "$project/.pi/extensions/entire"
+  says_loaded settings >"$BATS_TEST_TMPDIR/third.ts"
+  says_loaded global >"$agent/extensions/third.ts"
+  says_loaded project >"$project/.pi/extensions/other.ts"
+  says_loaded entire >"$project/.pi/extensions/entire/index.ts"
+  jq -n --arg third "$BATS_TEST_TMPDIR/third.ts" '{defaultProvider: "fake", defaultModel: "model", extensions: [$third]}' >"$agent/settings.json"
+  jq -n --arg dir "$BATS_TEST_TMPDIR" '{($dir): true}' >"$agent/trust.json"
+  printf '{"enabled":true}\n' >"$project/.entire/settings.json"
+  git -C "$project" init -q
+  git -C "$project" add .
+  git -C "$project" -c user.name=t -c user.email=t@example.com commit -qm entire
+  offline_role_pi "$pi" -e "$probe"
+  loads() { # folder argv...: what the run loaded, sorted, on one line
+    : >"$LOADED"
+    out="$(cd "$1" && env -u HC_TERMINAL_ID "${@:2}" </dev/null 2>&1)" || fail "${*:2}: $out"
+    [[ "$out" == *OK* ]] || fail "${*:2} on the fake model: $out"
+    LC_ALL=C sort "$LOADED" | paste -sd ' '
+  }
+  assert_eq "entire global project settings" "$(loads "$project" pi)" "a plain pi loads them all"
+  # The web tools are for the lead and the builder (webRoles in guard.ts).
+  web="web_fetch=$(PI_DIR)/extensions/web-fetch.ts web_search=$(PI_DIR)/extensions/web-search.ts"
+  assert_eq "entire $web" \
+    "$(loads "$project" "$ROOT/bin/bercail-desk-agent")" "the desk's lead"
+  assert_eq "entire" "$(loads "$project" "$ROOT/bin/bercail-desk-agent" pi)" "a desk's own Pi command"
+  for name in bstack-builder bstack-judge bstack-autopilot; do
+    mapfile -t argv < <(jq -r --arg n "$name" '.[$n][]' "$(PI_DIR)/roles.json")
+    want=""
+    [[ "$name" != bstack-builder ]] || want="$web"
+    assert_eq "$want" "$(loads "$project" "${argv[@]}")" "$name as deployed"
+  done
+  mapfile -t argv < <(jq -r '.[]' "$(PI_DIR)/review.json")
+  assert_eq "" "$(loads "$project" "${argv[@]}")" "review-pr's reviewer"
+  review="$BATS_TEST_TMPDIR/project.review-3"
+  mv "$project" "$review"
+  assert_eq "$web" \
+    "$(loads "$review" "$ROOT/bin/bercail-desk-agent")" "a desk in a review worktree"
+}
+
 # bats test_tags=live
 @test "live: a deployed builder's and judge's first Pi prompt keep the project's AGENTS.md but not the person's own Pi" {
   local pi name out prompt profile="$BATS_TEST_TMPDIR/personal pi" project="$BATS_TEST_TMPDIR/project" sessions="$BATS_TEST_TMPDIR/sessions"
@@ -1148,20 +1226,8 @@ gpt_only = true'
   ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
   # The installed Pi on the role's argv, offline on a fake provider: no bridge to
   # install and no model to reach.
-  cat >"$FAKE_BIN/pi" <<PI
-#!/usr/bin/env bash
-args=()
-while ((\$#)); do
-  case "\$1" in
-    -e) [[ "\$2" == npm:* ]] || args+=("\$1" "\$2"); shift 2 ;;
-    --model) shift 2 ;;
-    *) args+=("\$1"); shift ;;
-  esac
-done
-exec $(printf %q "$pi") --offline --no-tools --no-mcp --session-dir "\$SESSIONS" "\${args[@]}" -p ping
-PI
-  mkdir -p "$profile/extensions" "$project"
-  cp "$ROOT/tests/desk_session_pi_provider.ts" "$profile/extensions/"
+  offline_role_pi "$pi" --no-tools
+  mkdir -p "$profile" "$project"
   printf '%s\n' '{"defaultProvider":"fake","defaultModel":"model"}' >"$profile/settings.json"
   printf '%s\n' 'PERSONAL_AGENTS_SENTINEL' >"$profile/AGENTS.md"
   printf '%s\n' 'PERSONAL_APPEND_SENTINEL' >"$profile/APPEND_SYSTEM.md"
@@ -1238,6 +1304,8 @@ PI
   assert_eq 1 "$(wc -l <"$HOME/.pi/install-log")" "bridge installed once"
   deploy_bstack >/dev/null 2>&1
   assert_eq 1 "$(wc -l <"$HOME/.pi/install-log")" "bridge install idempotent"
+  FAKE_PI_BRIDGE_MISSING=1 FAKE_PI_INSTALL_FAIL=1 deploy_bstack >/dev/null 2>&1 \
+    || fail "a pinned bridge the -e cache lacks needs no second pi install"
   out="$(bstack_status)"
   grep -q 'bridge: present' <<<"$out" || fail "status bridge: $out"
   grep -q 'Claude auth: ready' <<<"$out" || fail "status Claude auth: $out"

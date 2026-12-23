@@ -358,7 +358,7 @@ handoff_pi_with_thinking() {
 # a provider can come from one (claude-bridge).
 handoff_pi_model_check() {
   local bin="$1" lead="$2" model="$3" id ext list
-  local -a argv=("$bin" --offline --list-models)
+  local -a argv=("$bin" --offline --list-models --no-extensions)
   id="$model"
   if handoff_pi_has_thinking "$id"; then
     id="${id%:*}"
@@ -412,12 +412,13 @@ handoff_pi_prepare() {
   HANDOFF_PI_MODEL="$(handoff_pi_lead_model "$lead")"
 }
 
-# env prefix, then pi -p --mode json --session-id, then lead.json[1:], then the headless brief.
+# env prefix, then pi -p --mode json --session-id, then lead.json[1:], then
+# Entire's extension where WORKTREE has it on, then the headless brief.
 # No --add-dir: Pi has no sandbox flag for a beads dir outside the worktree.
 handoff_build_pi_argv() {
-  local bin="$1" session="$2" prompt="$3" stage="$4" lead="$5" model="$6"
+  local bin="$1" session="$2" prompt="$3" stage="$4" lead="$5" model="$6" worktree="$7"
   local -a args=() replaced=()
-  local arg i=0 saw=0
+  local arg i=0 saw=0 entire
   while IFS= read -r -d '' arg; do
     args+=("$arg")
   done < <(jq -j '.[1:][] | ., "\u0000"' "$lead")
@@ -446,6 +447,8 @@ handoff_build_pi_argv() {
   if [[ ${#replaced[@]} -gt 0 ]]; then
     HANDOFF_START_ARGV+=("${replaced[@]}")
   fi
+  entire="$(pi_entire_extension "$worktree")"
+  [[ -z "$entire" ]] || HANDOFF_START_ARGV+=(-e "$entire")
   HANDOFF_START_ARGV+=(--append-system-prompt "$(handoff_pi_profile)/agents/bstack-headless.md")
   [[ "$stage" == autopilot ]] && HANDOFF_START_ARGV+=(--append-system-prompt "$(handoff_pi_profile)/agents/bstack-autopilot.md")
   HANDOFF_START_ARGV+=(-- "$prompt")
@@ -537,7 +540,7 @@ handoff_run_headless() {
   fi
 
   prompt="$(handoff_issue_prompt "$issue" "$issue_title")"
-  handoff_build_pi_argv "$bin" "$session" "$prompt" "$stage" "$HANDOFF_PI_LEAD" "$model"
+  handoff_build_pi_argv "$bin" "$session" "$prompt" "$stage" "$HANDOFF_PI_LEAD" "$model" "$worktree"
 
   cmd_json="$(printf '%s\0' "${HANDOFF_START_ARGV[@]}" | jq -Rs 'split("\u0000") | .[:-1]')"
   if handoff_bin_present "$bin"; then

@@ -26,7 +26,11 @@ const modelWindow = (model: string, extensions: ReadonlyArray<string>) =>
     delete env.ANTHROPIC_BASE_URL;
     delete env.ANTHROPIC_AUTH_TOKEN;
     const stdout = yield* (yield* Proc)
-      .run("pi", ["--offline", "--list-models", id, ...extensions], { env, cwd, keepOutputOnSignal: true })
+      .run("pi", ["--offline", "--list-models", id, "--no-extensions", ...extensions], {
+        env,
+        cwd,
+        keepOutputOnSignal: true,
+      })
       .pipe(
         Effect.map((result) => result.stdout),
         Effect.orElseSucceed(() => ""),

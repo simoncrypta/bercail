@@ -1,0 +1,1 @@
+bin/bercail-desk-agent lib/omarchy.sh package.json skills/handoff/scripts/git-backend.sh skills/handoff/scripts/handoff-stages.sh skills/handoff/scripts/pi-log.sh skills/handoff/scripts/toml.sh tests/pi_entire.test.ts tests/setup.ts tests/shell.ts tsconfig.json vite.config.ts

@@ -69,7 +69,9 @@ it("with an Astra desk lead, Shep uses its own model for Pi and compaction, incl
     },
   });
   const lines = read(log).split("\n");
-  expect(lines).toContain(`pi-list --offline --list-models claude-opus-5-5 -e /x/provider.ts -e ${guard}`);
+  expect(lines).toContain(
+    `pi-list --offline --list-models claude-opus-5-5 --no-extensions -e /x/provider.ts -e ${guard}`,
+  );
   expect(lines).toContain(`pi cwd=${state}/workspace state=${state} bin=${ROOT}/bin/bercail rollover=0`);
   const argv = lines.filter((line) => line.startsWith("pi-arg ")).map((line) => line.slice(7));
   const args = ` ${argv.join(" ")} `;

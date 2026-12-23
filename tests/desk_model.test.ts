@@ -167,7 +167,7 @@ posixOnly("a desk by name gets a request for its own Pi, and says what it switch
     );
     expect(result).toEqual({ exit: 0, stdout: ["t9 switched to fake/fable:medium (was fake/opus:high)"], stderr: [] });
     expect(log("pi.log"), "listed with the lead's extensions").toBe(
-      "--offline --list-models -e npm:bridge -e /x/guard.ts\n",
+      "--offline --list-models --no-extensions -e npm:bridge -e /x/guard.ts\n",
     );
   }),
 );
@@ -275,7 +275,7 @@ posixOnly("a pi that cannot list models fails the command and names the listing 
       exit: 1,
       stdout: [],
       stderr: [
-        "error: pi --list-models failed, so fake/fable cannot be checked. Run pi --offline --list-models -e npm:bridge -e /x/guard.ts to see why.",
+        "error: pi --list-models failed, so fake/fable cannot be checked. Run pi --offline --list-models --no-extensions -e npm:bridge -e /x/guard.ts to see why.",
       ],
     });
   }),

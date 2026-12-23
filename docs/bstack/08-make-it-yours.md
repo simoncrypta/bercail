@@ -76,16 +76,16 @@ you ask for gets the next one down.
 
 ### Launch pins
 
-Every role checks the exact `--model` it was given once Pi and the other
+Every role checks the exact `--model` it was given once Pi and bercail's
 extensions have started. The launch ends with an error, before the prompt
 reaches a provider, when Pi does not have that model, matches the name to
 another one, or an extension selects its own. A model with `free` in its name
 is refused at launch and at any later prompt. You can still switch to any other
 model with `/model`.
 
-`bercail doctor` names each global Pi extension whose source can replace
-providers, select a model, or intercept `tool_call`. It reads the source, so a
-warning does not mean a call was denied.
+No role loads your own Pi extensions, so they cannot swap its model or block its
+tools. `bercail doctor` still names each global one whose source can replace
+providers, select a model, or intercept `tool_call`: a `pi` you start loads it.
 
 ### Rate limits
 

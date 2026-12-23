@@ -1991,7 +1991,7 @@ esac
     piSays(bin, "version", out, err, status);
   // pi's argv when it lists the bridge's models after --version, then when
   // the healthy home's verdicts also ask for the OpenAI login.
-  const LIST = `--offline\n-e\n${PIN}\n--list-models\n`;
+  const LIST = `--offline\n-ne\n-e\n${PIN}\n--list-models\n`;
   const LISTED = `--version\n${LIST}`;
   const auth = (provider: string) => `auth\ncheck\n--provider\n${provider}\n--no-refresh\n--json\n`;
   const ASKED = LISTED + auth("openai");

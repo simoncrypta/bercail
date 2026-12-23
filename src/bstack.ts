@@ -16,7 +16,7 @@ export const modelId = (model: string) =>
 // _bstack_variant's levels, lowest first.
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
-// pi --offline -e BRIDGE --list-models, from its status and its stdout less
+// pi --offline -ne -e BRIDGE --list-models, from its status and its stdout less
 // NULs, as $(...) reads it, kept as the doctor asks of it. The bridge is
 // there when the run succeeded and _bstack_pi_bridge_present's awk finds a
 // row whose first field, after spaces and tabs only, is claude-bridge. The

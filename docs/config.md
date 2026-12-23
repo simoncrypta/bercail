@@ -122,7 +122,7 @@ With no file, the guard asks before a push and no agent releases, as before poli
 
 ### Web search
 
-bercail provides `web_search` for leads, builders, Shep and background Shep. It sends the query to Exa. You need neither Omarchy nor a 1Password account. If Pi already has a `web_search` tool, Pi keeps that tool and its choice of provider. Background Shep runs without extension discovery, so it uses bercail's tool.
+bercail provides `web_search` for leads, builders, Shep and background Shep. It sends the query to Exa. You need neither Omarchy nor a 1Password account. Roles load no extension of yours or Omarchy's: a `web_search` or `web_fetch` tool from one of those is only in a plain `pi`, and roles use bercail's.
 
 By default, bercail uses Exa's shared free quota (`Backend: exa-free`). To use your own quota (`Backend: exa`), start Pi with `EXA_API_KEY` set or put your 1Password field's `op://` reference in `[bstack] exa_key_ref` and restart Pi. **Never put the key itself in config.toml.** On Linux and macOS, `bercail doctor` checks the field only when configured.
 
@@ -140,7 +140,7 @@ Run `bercail doctor` and look for `ok  Exa key in 1Password (service account)`, 
 
 If `bercail config search` itself fails, the guard cannot tell which file to protect. It blocks tool calls until you fix the command in a terminal and run `/reload` in Pi.
 
-Restoring a desk keeps its saved extension list. If the desk predates bercail's search or [fetch](#web-fetch) tool, start a new desk or relaunch with the updated lead profile to get it.
+Restoring a desk keeps its saved extension list, without the extensions Pi would discover. If the desk predates bercail's search or [fetch](#web-fetch) tool, start a new desk or relaunch with the updated lead profile to get it.
 
 ### Web fetch
 

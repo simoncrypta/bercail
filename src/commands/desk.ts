@@ -182,7 +182,7 @@ const check = (model: string) =>
   Effect.gen(function* () {
     const id = model.replace(THINKING, "");
     const lead = yield* parsed(yield* fileText(`${(yield* Paths).data}/pi/lead.json`));
-    const argv = ["pi", "--offline", "--list-models"];
+    const argv = ["pi", "--offline", "--list-models", "--no-extensions"];
     if (Array.isArray(lead)) {
       lead.forEach((word, i) => {
         const ext = word === "-e" ? raw(lead[i + 1]) : "";

@@ -151,7 +151,7 @@ shep_pi_argv() {
     BERCAIL_ROLE=shep PI_CLIPBOARD_OSC52=1 "BERCAIL_SHEP_INBOX=$state/inbox" "BERCAIL_SHEP_STATE=$state"
     "BERCAIL_SHEP_BIN=${BERCAIL_SELF:-bercail}" "BERCAIL_SHEP_ROLLOVER=$rollover"
     "BERCAIL_SHEP_DECISION_TIMEOUT=$(toml_value "$BERCAIL_USER_CONFIG" shep decision_timeout)" pi
-    --model "$SHEP_MODEL" "${SHEP_EXTENSIONS[@]}")
+    --model "$SHEP_MODEL" --no-extensions "${SHEP_EXTENSIONS[@]}")
   SHEP_PI_ARGV+=(-e "${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi-extensions/bercail-desk.ts" -e "$share/pi/inbox.ts" -e "$share/pi/follower.ts" -e "$share/pi/compaction.ts" -e "$share/pi/question-commands.ts" --append-system-prompt "$share/SHEP.md"
     --append-system-prompt "$state/context.md" --no-context-files --no-skills --approve
     --session-dir "$state/pi-sessions" --continue --name Shep)

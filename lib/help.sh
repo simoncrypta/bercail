@@ -334,6 +334,7 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   bridge, the rate-limit extension, pi-emphasis (status pills and icons in
   replies; PI_EMPHASIS_GUIDANCE=0 drops its prompt rules), and bercail's
   guard, which follows each repo's trusted git policy (bercail policy show).
+  No role loads your own Pi extensions, only bercail's and a repo's Entire one.
   A commit runs in every repo with a "bercail guard warning:" line in its result
   (the judge, Discuss and background Shep are refused); a push follows the policy.
   Direct, unquoted sole --help on recognized

@@ -3,9 +3,12 @@
 // role. A Proc stand-in records each hc call's argv as the array a child would
 // get, answers `get` with the caller's labels or the sibling's next state, and
 // `run` with what hc prints. No shell, so it runs on Windows too.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
-import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
@@ -22,11 +25,16 @@ let calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
 let self = "{}";
 // What hc get says of the sibling, one state a call, text as it is; the last one stays.
 let states: Array<object | string> = [];
+// The check for Entire's extension runs in bash. This checkout has one, so it is
+// asked here too: no extension, unless a test runs the real one.
+const noEntire = () => ({ exitCode: 0, stdout: "", stderr: "" });
+let shell: (args: ReadonlyArray<string>) => ReturnType<typeof noEntire> = noEntire;
 const working = { state: "live", turn: 0, status: { app: "pi", state: "working" } };
 beforeEach(() => {
   calls = [];
   self = "{}";
   states = [working];
+  shell = noEntire;
   vi.stubEnv("HC_BIN", "hc-stand-in");
   vi.stubEnv("HC_TERMINAL_ID", "t657");
   // The Pi running these tests sets its own model in its shell.
@@ -51,6 +59,9 @@ const hc = Layer.succeed(
     lines: () => Stream.empty,
     run: (command, args) =>
       Effect.sync(() => {
+        if (command === "bash") {
+          return shell(args);
+        }
         calls.push({ command, args });
         const sibling = () => {
           const next = states.length > 1 ? states.shift() : states[0];
@@ -119,6 +130,53 @@ it.effect("runs the role's argv with the caller's space and issue labels, and th
       { command: "hc-stand-in", args: ["get", "t658", "--json"] },
     ]);
   }),
+);
+
+// The real shell check, in a repo Pi trusts and then does not.
+it.effect.skipIf(process.platform === "win32")(
+  "in a repo with Entire on, the role loads its extension after bercail's, only while Pi trusts the folder",
+  () =>
+    Effect.gen(function* () {
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "sibling-entire-")));
+      onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+      const repo = join(home, "repo");
+      const file = join(repo, ".pi/extensions/entire/index.ts");
+      for (const dir of [
+        dirname(file),
+        join(repo, ".entire"),
+        join(home, "agent"),
+        join(home, ".local/share/bercail/pi"),
+      ])
+        mkdirSync(dir, { recursive: true });
+      symlinkSync(join(import.meta.dirname, "../lib"), join(home, ".local/share/bercail/lib"));
+      writeFileSync(join(home, ".local/share/bercail/pi/roles.json"), JSON.stringify({ "bstack-builder": BUILDER }));
+      writeFileSync(file, "");
+      writeFileSync(join(repo, ".entire/settings.json"), "{}");
+      const author = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+      for (const args of [
+        ["init", "-q"],
+        ["add", "."],
+        [...author, "commit", "-qm", "entire"],
+      ])
+        expect(spawnSync("git", args, { cwd: repo }).status).toBe(0);
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("XDG_DATA_HOME", join(home, ".local/share"));
+      vi.stubEnv("PI_CODING_AGENT_DIR", join(home, "agent"));
+      shell = (args) => {
+        const ran = spawnSync("bash", args, { encoding: "utf8" });
+        return { exitCode: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
+      };
+      const launched = (trusted: boolean) =>
+        Effect.gen(function* () {
+          calls = [];
+          writeFileSync(join(home, "agent/trust.json"), JSON.stringify({ [repo]: trusted }));
+          expect((yield* sibling("bstack-builder", "--name", "b", "--cwd", repo, "Build it.")).stderr).toEqual([]);
+          const args = calls.find((call) => call.args[0] === "run")?.args ?? [];
+          return args.slice(args.indexOf("--") + 1, -1);
+        });
+      expect(yield* launched(true)).toEqual([...BUILDER, "-e", file]);
+      expect(yield* launched(false)).toEqual(BUILDER);
+    }),
 );
 
 it.effect("GPT-only blocks mixed and incomplete roles before hc, then accepts a published Astra builder", () =>

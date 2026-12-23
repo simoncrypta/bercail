@@ -102,7 +102,7 @@ it("doctor refuses a -free Shep model even with an effort suffix", (ctx) => {
   expect(output).toContain("[shep] model cannot be a -free model");
 });
 
-it("doctor names loaded Pi extensions that can replace providers or block tool calls", (ctx) => {
+it("doctor names the person's Pi extensions that can replace providers or block tools, and says no role loads them", (ctx) => {
   const { healthyHost, home, sameAsBash } = doctorHost(ctx);
   healthyHost();
   const agent = join(home, ".pi/agent");
@@ -119,10 +119,10 @@ it("doctor names loaded Pi extensions that can replace providers or block tool c
   const { status, output } = sameAsBash();
   expect(status).toBe(0);
   expect(output).toContain(
-    `warning  Pi extension ${consoleExtension} can replace providers or select another model; a bercail --model pin may be redirected`,
+    `hint  Pi extension ${consoleExtension} can replace providers or select another model in a pi you start; bercail's roles do not load it`,
   );
   expect(output).toContain(
-    `warning  Pi extension ${join(agent, "extensions/console/index.js")} intercepts tool_call; its policy can block bercail's tools`,
+    `hint  Pi extension ${join(agent, "extensions/console/index.js")} intercepts tool_call and can block tools in a pi you start; bercail's roles do not load it`,
   );
 });
 

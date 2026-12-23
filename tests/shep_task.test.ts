@@ -2004,6 +2004,10 @@ it.effect("an override matching Shep's default warns, but GPT-only shares Astra 
     w.listing = `provider model context max-out thinking\n${[opus, newest].map((id) => `${id.replace("/", " ")} 1M 128K yes\n`).join("")}`;
     expect((yield* dry(newest)).warning).toContain(newest);
     expect((yield* dry(opus)).warning).toBeUndefined();
+    // The catalog a role sees: no extension of the person's adds or hides a model.
+    expect(w.calls.filter((c) => c.startsWith("pi ")).every((c) => c.startsWith("pi --offline -ne -e npm:"))).toBe(
+      true,
+    );
     // An unrelated lead (a different provider) needs no Pi catalog read.
     const piCalls = () => w.calls.filter((c) => c.startsWith("pi ")).length;
     const before = piCalls();

@@ -40,7 +40,7 @@ STUB
   out="$(_desk_spawn --model claude-bridge/fable 2>"$BATS_TEST_TMPDIR/model-branch.err")" \
     || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/model-branch.err")"
   lead="$HANDOFF_PI_PROFILE/lead.json"
-  jq -e --arg e "$(jq -r '.[6]' "$lead")" '.[0:2] == ["--offline", "--list-models"]
+  jq -e --arg e "$(jq -r '.[6]' "$lead")" '.[0:3] == ["--offline", "--list-models", "--no-extensions"]
     and index(["-e", "npm:pi-claude-bridge@0.12.0"]) and index(["-e", $e]) and (index("--model") | not)' \
     "$PI_LIST_LOG" >/dev/null || fail "Pi lists models with the lead's extensions: $(cat "$PI_LIST_LOG")"
   printf '%s' "$out" | jq -e '.model == "claude-bridge/fable:high" and .agent_started == true' >/dev/null \
@@ -110,7 +110,7 @@ STUB
   _pi_ready
   _pi_lists_models
   BERCAIL_ROLE=shep "$spawn" --check-model claude-bridge/fable:low || fail "a listed model passes"
-  jq -e --arg e "$(jq -r '.[6]' "$HANDOFF_PI_PROFILE/lead.json")" '.[0:2] == ["--offline", "--list-models"] and index(["-e", $e])' \
+  jq -e --arg e "$(jq -r '.[6]' "$HANDOFF_PI_PROFILE/lead.json")" '.[0:3] == ["--offline", "--list-models", "--no-extensions"] and index(["-e", $e])' \
     "$PI_LIST_LOG" >/dev/null || fail "Pi lists models with the lead's extensions: $(cat "$PI_LIST_LOG")"
   out="$(BERCAIL_ROLE=shep "$spawn" --check-model claude-bridge/nope 2>&1)" || rc=$?
   [[ "$rc" -eq 1 && "$out" == *"Pi has no model claude-bridge/nope."* ]] || fail "$rc $out"
@@ -161,7 +161,7 @@ _pi_profile() {
   for stage in bstack autopilot; do
     rm -rf "$BATS_TEST_TMPDIR/editors" "$BATS_TEST_TMPDIR/editor-opened"
     pi_runs_git_editors
-    handoff_build_pi_argv "$BATS_TEST_TMPDIR/bin/pi" aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee "Your job" "$stage" "$lead" ""
+    handoff_build_pi_argv "$BATS_TEST_TMPDIR/bin/pi" aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee "Your job" "$stage" "$lead" "" "$BATS_TEST_TMPDIR"
     no_git_editor_opened "$(export GIT_MERGE_AUTOEDIT=yes; "${HANDOFF_START_ARGV[@]}")" || return
   done
 }

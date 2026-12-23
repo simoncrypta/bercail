@@ -31,8 +31,10 @@ and `.pi/extensions/entire/index.ts`, so every worktree has them:
 `.entire/settings.local.json` is per worktree: a new desk worktree never sees
 it, so anything desks need goes in `settings.json`.
 
-Pi loads the extension only in a folder it trusts (`/trust`, or
-`~/.pi/agent/trust.json`). Then run `bercail doctor` from the checkout. Its
+bercail's roles start Pi with `--no-extensions`, and Entire's is the one project
+extension their launchers add back (`-e`). They add it only when Entire is on,
+the file is committed, Pi trusts the folder (`/trust`, or
+`~/.pi/agent/trust.json`) and it is not a review worktree. Then run `bercail doctor` from the checkout. Its
 Entire section checks:
 
 - the CLI, the hooks, and that the extension is committed,
@@ -52,10 +54,10 @@ unknown.
 | A desk's lead | yes |
 | Builder and judge siblings | each as its own session. Pi has no subagent tree in Entire. A read-only session changes no tracked files, so it never lands in a checkpoint. |
 | Headless stages and autopilot | yes, even when a desk starts them: `handoff-spawn` drops the desk's `ENTIRE_PI_NESTED`, which would make Entire record nothing |
-| Background Shep | yes, in a checkout where Entire is on |
+| Background Shep | no: it loads nothing from a project (`--no-approve`) |
 | Shep | no: its workspace is not a repo |
-| review-pr's reviewer | never loads a project's `.pi/` (`--no-approve`) |
-| A desk, sibling or Shep in a review worktree (`<repo>.review-<n>`) | bercail's guard answers Pi's trust question no, so a PR head's extensions never load. A plain `pi` you start there follows your own trust settings. |
+| review-pr's reviewer | no: it never loads a project's `.pi/` (`--no-approve`) |
+| A desk, sibling or Shep in a review worktree (`<repo>.review-<n>`) | no: the launchers skip Entire's extension there, and bercail's guard answers Pi's trust question no, so a PR head's extensions never load. A plain `pi` you start there follows your own trust settings. |
 
 A commit links the sessions that changed files in its worktree. Shep's commits
 link without a prompt, because Pi marks its commands as an agent's. A person's

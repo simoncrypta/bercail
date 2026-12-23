@@ -43,6 +43,7 @@ it("Shep defaults to Opus in its own folder and sessions, with Shep rules and in
   expect(lines).toContain(`pi cwd=${state}/workspace inbox=${state}/inbox role=shep anthropic=unset discuss=`);
   for (const want of [
     "--model claude-bridge/claude-opus-5-5:high",
+    "--no-extensions",
     "-e npm:pi-claude-bridge@0.12.0",
     "-e /x/fallback.ts",
     "-e /x/web-search.ts",

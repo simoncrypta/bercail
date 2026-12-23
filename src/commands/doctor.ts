@@ -216,9 +216,10 @@ const TODO_WAIT = 15;
 
 // The git hooks `entire configure` writes, in doctor_entire's order.
 const ENTIRE_HOOKS = ["prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite", "pre-push"];
-// _doctor_pi_trust's closest saved decision for the folder $d.
-const PI_TRUST = `[to_entries[] | select(.key as $k | $k == $d or ($d | startswith($k + "/")))]
-  | max_by(.key | length) // empty | .value | tostring`;
+// pi_project_trust's closest saved decision for the folder $d.
+const PI_TRUST = `[to_entries[] | select(.value | type == "boolean")
+  | .key |= sub("/+$"; "") | select(.key as $k | ($d + "/") | startswith($k + "/"))]
+  | max_by(.key | length) // empty | .value`;
 // _git_backend_bounded 10: past it the program's group is killed, and it failed.
 const BOUNDED = { timeout: 10_000, killGroup: true };
 // grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 on a version banner.
@@ -347,15 +348,18 @@ const versionAtLeast = (found: string, min: string) => {
 const log = (line: string) => Console.log(line);
 
 // The two OpenCode Console capabilities that broke bercail's launch pins. This
-// is a source-pattern warning, not a claim that the extension denied a call.
+// is a source-pattern hint: roles run with --no-extensions, so only a Pi the
+// person starts loads the extension.
 export const piExtensionWarnings = (file: string, source: string): Array<string> => [
   ...(/\.(?:registerProvider|unregisterProvider|setModel)\s*\(/.test(source)
     ? [
-        `  warning  Pi extension ${file} can replace providers or select another model; a bercail --model pin may be redirected`,
+        `  hint  Pi extension ${file} can replace providers or select another model in a pi you start; bercail's roles do not load it`,
       ]
     : []),
   ...(/\.on\s*\(\s*["'`]tool_call["'`]/.test(source)
-    ? [`  warning  Pi extension ${file} intercepts tool_call; its policy can block bercail's tools`]
+    ? [
+        `  hint  Pi extension ${file} intercepts tool_call and can block tools in a pi you start; bercail's roles do not load it`,
+      ]
     : []),
 ];
 
@@ -883,7 +887,7 @@ const sections = Effect.gen(function* () {
     return true;
   });
 
-  // The global extensions Pi will load alongside bercail's explicit ones.
+  // The global extensions a Pi the person starts loads.
   // Packages are not scanned here: doctor already checks bercail's own bridge,
   // and a settings extension is the OpenCode Console installation pattern.
   const piExtensions = Effect.fn(function* (dir: string) {
@@ -956,7 +960,7 @@ const sections = Effect.gen(function* () {
     // Pi's offline catalog, listed once at most, for the bridge and the
     // automatic picks; a signal keeps its rows, as $(...) does.
     const gptOnly = setting("bstack", "gpt_only") === "true";
-    const args = gptOnly ? ["--offline", "--list-models"] : ["--offline", "-e", BRIDGE, "--list-models"];
+    const args = gptOnly ? ["--offline", "-ne", "--list-models"] : ["--offline", "-ne", "-e", BRIDGE, "--list-models"];
     const listing = yield* proc.run(pi, args, { stdoutEncoding: "latin1", keepOutputOnSignal: true }).pipe(
       Effect.map(({ exitCode, stdout }) =>
         catalog(exitCode, gptOnly && exitCode !== 0 ? "" : stdout.replaceAll("\0", "")),
@@ -1669,10 +1673,11 @@ const sections = Effect.gen(function* () {
           ? `  warning  ${extension} is not committed: desks in new worktrees go uncaptured`
           : "  missing  Entire's Pi extension: desks go uncaptured (you run: entire agent add pi, then commit it)",
     );
-    // _doctor_pi_trust: the closest saved decision, else Pi's default, then
-    // Bash's "ask" after whatever a failing jq printed.
+    // pi_project_trust: the closest saved decision, unknown when trust.json
+    // cannot be read, else Pi's default, then Bash's "ask" after whatever a
+    // failing jq printed.
     const saved = yield* read("-r", "--arg", "d", top, PI_TRUST, `${agent}/trust.json`);
-    let trust = saved.ok ? saved.out : "";
+    let trust = saved.ok ? saved.out : (yield* fs.exists(`${agent}/trust.json`)) ? "unknown" : "";
     if (trust === "") {
       const fallback = yield* read("-r", '.defaultProjectTrust // "ask"', `${agent}/settings.json`);
       trust = captured(`${fallback.stdout}${fallback.ok ? "" : "ask"}`);

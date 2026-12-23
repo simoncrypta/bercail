@@ -234,15 +234,18 @@ _bstack_pi_version_ok() {
   [[ -n "$v" && -n "$min" && "$(printf '%s\n' "$min" "$v" | sort -V | head -1)" == "$min" ]]
 }
 
-# An older installed bridge still lists its models under --offline -e with the
-# new pin, so Pi's user settings, where pi install writes, must hold the exact
-# pin. Settings that are not an object are left to Pi.
-_bstack_pi_bridge_present() {
-  dep_present pi || return 1
+# Do Pi's user settings, where pi install writes, hold the exact pin? Settings
+# that are not an object are left to Pi.
+_bstack_pi_bridge_pinned() {
   jq -e --arg pin "$BSTACK_PI_BRIDGE" 'type != "object" or any(.packages[]?; (.source? // .) == $pin)' \
-    "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json" >/dev/null 2>&1 || return 1
+    "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json" >/dev/null 2>&1
+}
+
+# Pinned, and listing its models as the roles load it: from Pi's -e cache.
+_bstack_pi_bridge_present() {
+  dep_present pi && _bstack_pi_bridge_pinned || return 1
   local table
-  table="$(pi --offline -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null)" || return 1
+  table="$(pi --offline -ne -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null)" || return 1
   awk '$1 == "claude-bridge" { found = 1 } END { exit !found }' <<<"$table"
 }
 
@@ -277,13 +280,14 @@ _bstack_pi_connected_ids() {
 }
 
 # From Pi's offline catalog: provider model context max-out thinking images.
+# With -ne, as the roles run: no other extension adds or hides a model.
 # Pi clamps a thinking level the model lacks, so a model that thinks offers them all.
 _bstack_pi_load_models() {
   local table
   if [[ ${BSTACK_GPT_ONLY:-0} == 1 ]]; then
-    table="$(pi --offline --list-models 2>/dev/null)" || return 0
+    table="$(pi --offline -ne --list-models 2>/dev/null)" || return 0
   else
-    table="$(pi --offline -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null || true)"
+    table="$(pi --offline -ne -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null || true)"
   fi
   BSTACK_MODELS="$(awk 'NR > 1 && NF >= 5 { print $1 "/" $2 }' <<<"$table")"
   BSTACK_VARIANTS="$(awk 'NR > 1 && NF >= 5 { print $1 "/" $2, ($5 == "yes" ? "low,medium,high,xhigh,max" : "") }' <<<"$table")"
@@ -364,11 +368,13 @@ _shep_model() {
   printf '%s' "$pin"
 }
 
+# --no-extensions: only the -e files here load, none of the person's or a repo's.
+# The launchers add Entire's where a repo has it on (pi_entire_extension).
 _bstack_pi_model_argv() {
   BSTACK_PI_ARGV=(pi)
   [[ -z "$1" ]] || BSTACK_PI_ARGV+=(--model "$(_bstack_pi_model_id "$1")")
   [[ ${BSTACK_GPT_ONLY:-0} == 1 ]] || BSTACK_PI_ARGV+=(-e "$BSTACK_PI_BRIDGE")
-  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/fallback.ts")
+  BSTACK_PI_ARGV+=(--no-extensions -e "$BSTACK_PI_DIR/extensions/fallback.ts")
 }
 
 # The pi argv a bstack agent runs, into BSTACK_PI_ARGV. Skills are named because
@@ -539,7 +545,7 @@ _bstack_remove_pi() {
 _bstack_pi_bridge_compaction() {
   local work="$1" file="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json" current='{}'
   local -a models
-  read -ra models <<<"$(pi --offline -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null \
+  read -ra models <<<"$(pi --offline -ne -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null \
     | awk '$1 == "claude-bridge" { printf "%s/%s ", $1, $2 }')"
   ((${#models[@]})) || return 0
   if [[ -s "$file" ]] && ! current="$(jq -e -c 'objects' "$file" 2>/dev/null)"; then
@@ -686,7 +692,8 @@ _bstack_remove_pi_keys() {
 _bstack_install_pi() {
   dep_present pi || { ! deps_asked && maybe_mise_install pi pi; } || return 1
   _bstack_pi_version_ok || { warn "bstack needs Pi >=$(dep_min pi)"; return 1; }
-  _bstack_gpt_only || _bstack_pi_bridge_present || run pi install "$BSTACK_PI_BRIDGE"
+  # Not _bstack_pi_bridge_present: the -e cache it reads is filled after this.
+  _bstack_gpt_only || _bstack_pi_bridge_pinned || run pi install "$BSTACK_PI_BRIDGE"
 }
 
 # Roles load the bridge with -e, from the one npm folder Pi shares between all
@@ -739,7 +746,7 @@ bstack_status() {
   if _bstack_pi_bridge_present; then
     log "  bridge: present ($BSTACK_PI_BRIDGE)"
   else
-    log "  bridge: missing (pi install $BSTACK_PI_BRIDGE)"
+    log "  bridge: missing $BSTACK_PI_BRIDGE (bercail bstack setup)"
   fi
   if _bstack_pi_claude_ready; then
     log "  Claude auth: ready (claude auth status --json)"
@@ -782,14 +789,14 @@ bstack_setup() {
 }
 
 # Source patterns behind OpenCode Console's hidden providers and blocked tools.
-# A warning names the loaded file; it does not claim a call was denied.
+# A hint: roles run with --no-extensions, so only a Pi the person starts loads it.
 doctor_pi_extension() {
   local path="$1"
   if grep -Eq '[.](registerProvider|unregisterProvider|setModel)[[:space:]]*[(]' "$path"; then
-    log "  warning  Pi extension $path can replace providers or select another model; a bercail --model pin may be redirected"
+    log "  hint  Pi extension $path can replace providers or select another model in a pi you start; bercail's roles do not load it"
   fi
   if grep -Eq '[.]on[[:space:]]*[(][[:space:]]*["'\''`]tool_call["'\''`]' "$path"; then
-    log "  warning  Pi extension $path intercepts tool_call; its policy can block bercail's tools"
+    log "  hint  Pi extension $path intercepts tool_call and can block tools in a pi you start; bercail's roles do not load it"
   fi
 }
 

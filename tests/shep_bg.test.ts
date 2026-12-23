@@ -225,7 +225,7 @@ it("shep bg prints bd's error when another bd's maintenance holds the workspace,
 it("a guarded lead without a model lets Shep use its own pin, but cannot supply a background model", (ctx) => {
   const { repo, lead, guard, launch, refused } = background(ctx);
   writeFileSync(lead, JSON.stringify(["pi", "-e", guard]));
-  expect(launch("run").args).toContain(` --model claude-bridge/claude-opus-5-5:high -e ${guard} `);
+  expect(launch("run").args).toContain(` --model claude-bridge/claude-opus-5-5:high --no-extensions -e ${guard} `);
   expect(refused("--issue", "bc-1", "--cwd", repo)).toContain("no GPT, Fable or lead model");
 });
 

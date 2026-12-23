@@ -518,6 +518,14 @@ it("an Entire repo prints as bash prints it, whatever entire, Brain, Pi, the set
   check("ok ok missing warning ok ok");
   rmSync(local);
   inRepo("git checkout -q HEAD -- .entire .pi");
+  // Pi's own default would trust it: a closer no, and a file it cannot read, do not.
+  const always = join(dirname(trust), "settings.json");
+  writeFileSync(always, '{"defaultProjectTrust": "always"}\n');
+  for (const saved of [`{"${dirname(repo)}${"/".repeat(20)}": true, "${repo}/": false}\n`, "{ broken"]) {
+    writeFileSync(trust, saved);
+    check("ok ok ok warning ok warning");
+  }
+  rmSync(always);
   parentTrusted();
   check("ok ok ok ok ok warning");
   env.GH_SAYS = "PRIVATE";

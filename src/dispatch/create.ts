@@ -180,7 +180,7 @@ const modelWarning = (override?: string) =>
       family !== undefined &&
       providers(family).some((provider) => releases(family, provider).some((re) => re.test(modelId(lead))));
     const { rows } = related
-      ? yield* run("pi", ["--offline", "-e", BRIDGE, "--list-models"], undefined, 30_000).pipe(
+      ? yield* run("pi", ["--offline", "-ne", "-e", BRIDGE, "--list-models"], undefined, 30_000).pipe(
           Effect.map((stdout) => catalog(0, stdout)),
           Effect.orElseSucceed(() => catalog(1, "")),
         )

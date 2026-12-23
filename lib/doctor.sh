@@ -4,6 +4,8 @@
 
 # shellcheck source=lib/git-backend.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
+# shellcheck source=lib/pi-log.sh
+source "$(dirname "${BASH_SOURCE[0]}")/pi-log.sh"
 # shellcheck source=lib/desk-secret.sh
 source "$(dirname "${BASH_SOURCE[0]}")/desk-secret.sh"
 
@@ -256,20 +258,6 @@ doctor_skill() {
   [[ "$missing" -eq 0 ]]
 }
 
-# Pi's trust decision for DIR: the closest saved one in trust.json (true or
-# false), else defaultProjectTrust (always, ask, never). Desks skip a project's
-# .pi/extensions when it is not trusted.
-_doctor_pi_trust() {
-  local dir="$1" agent="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" saved
-  saved="$(jq -r --arg d "$dir" '[to_entries[] | select(.key as $k | $k == $d or ($d | startswith($k + "/")))]
-    | max_by(.key | length) // empty | .value | tostring' "$agent/trust.json" 2>/dev/null)" || saved=""
-  if [[ -n "$saved" ]]; then
-    printf '%s' "$saved"
-  else
-    jq -r '.defaultProjectTrust // "ask"' "$agent/settings.json" 2>/dev/null || printf 'ask'
-  fi
-}
-
 # A remote URL whose host is github.com, its owner/repo in BASH_REMATCH[3]:
 # scheme://[user@]github.com/, user@github.com: or github.com:, never a path
 # with github.com in it, like file:///srv/github.com/a/b.
@@ -372,7 +360,7 @@ doctor_entire() {
   else
     log "  missing  Entire's Pi extension: desks go uncaptured (you run: entire agent add pi, then commit it)"
   fi
-  trust="$(_doctor_pi_trust "$top")"
+  trust="$(pi_project_trust "$top")"
   case "$trust" in
     true | always) log "  ok  Pi trusts $top, so desks load the extension" ;;
     *) log "  warning  Pi does not trust $top ($trust): desks skip Entire's extension. Trust it with /trust in a Pi there" ;;
