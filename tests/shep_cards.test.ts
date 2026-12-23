@@ -66,27 +66,17 @@ it("questions --json lists what waits on the person, and --all the whole ledger"
     });
 });
 
-it("shep pick answers a card from a person's terminal, and refuses a pipe or an agent's shell", (ctx) => {
-  const { create, run, env, list, unavailable } = cards(ctx);
-  env.SHELL = "/bin/bash";
-  if (run(["script", "-qec", "true", "/dev/null"]).status !== 0) unavailable(ctx, "no util-linux script for a pty");
+it("shep pick is an unknown command, and answers no card", (ctx) => {
+  const { create, command, list } = cards(ctx);
   expect(create("plan").status).toBe(0);
-  delete env.PI_CODING_AGENT;
-  const terminal = ["script", "-qec", '"$ROOT/bin/bercail" shep pick', "/dev/null"];
-  expect(run([...cli, "pick"], { input: "1\n1\n" })).toEqual({
+  const refused = command("pick");
+  expect(refused).toEqual({ status: 2, output: expect.stringContaining("usage: bercail shep run |") });
+  expect(refused.output).not.toContain("| pick |");
+  expect(command("question", "pick")).toEqual({
     status: 1,
-    output: expect.stringContaining("bercail shep pick is the person's, at a terminal; run it in a terminal"),
+    output: expect.stringContaining("usage: question-cli.ts list |"),
   });
-  expect(run(terminal, { env: { PI_CODING_AGENT: "true" }, input: "1\n1\n" })).toEqual({
-    status: 1,
-    output: expect.stringContaining("this shell has PI_CODING_AGENT set, so it is an agent's"),
-  });
-  expect(list("--json").pending).toMatchObject([{ status: "pending" }]);
-  const pick = run(terminal, { input: "1\n2\n" });
-  expect(pick.status, pick.output).toBe(0);
-  expect(pick.output).toContain('Recorded "search" as the terminal picker.');
-  expect(pick.output).toContain("nothing waits on you");
-  expect(list("--json", "--all").questions[0].answer).toMatchObject({ choice: "search", source: "terminal picker" });
+  expect(list("--json").pending).toMatchObject([{ id: "Q1", status: "pending" }]);
 });
 
 it("[shep] decision_timeout sets a reversible question's deadline, in the helper and in Shep's Pi", (ctx) => {

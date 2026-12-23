@@ -1,8 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import {
@@ -42,7 +40,6 @@ import {
 } from "./question-target.ts";
 import { sweepGuard } from "./guard-sweep.ts";
 import { sweepLand, tellLand } from "./land-chain.ts";
-import { CLEAR_STATUS, terminalPicker } from "./picker.ts";
 import {
   approvePush,
   close,
@@ -92,10 +89,6 @@ async function main() {
     result = store.snapshot().questions.find((q) => tokenOf(q) === args[0]);
     if (!result) throw new Error("unknown question revision");
   } else if (op === "panel") result = await panel(store, state);
-  else if (op === "pick") {
-    if (args.length) throw new Error("pick takes no arguments: it lists the cards and asks");
-    return await pickOnTerminal(store, state);
-  }
   // What Shep's runtime runs on its timer: records the defaults that are due, then sweeps
   // the land chains (a pick with no worker, a worker gone, a result not told) and the guard
   // cards still waiting whose worker is gone.
@@ -317,7 +310,7 @@ async function main() {
     }
   } else
     throw new Error(
-      "usage: question-cli.ts list | json | pending | get Qn@revision | waiting | panel | pick | expire | create | revise | reply | answer | withdraw | guard-create | land-create | land-result | thread TOPIC | check Qn@revision | discuss Qn@revision | closed Qn@revision OPENING | push-approval DIR REMOTE REFSPEC... | policy-trust Qn@revision | guard-default Qn@revision TICKET | guard-claim Qn@revision TICKET | land-claim Qn@revision | land-step Qn@revision STEP [DETAIL] | land-check Qn@revision [COMMIT [--landed]] | land-tell Qn@revision",
+      "usage: question-cli.ts list | json | pending | get Qn@revision | waiting | panel | expire | create | revise | reply | answer | withdraw | guard-create | land-create | land-result | thread TOPIC | check Qn@revision | discuss Qn@revision | closed Qn@revision OPENING | push-approval DIR REMOTE REFSPEC... | policy-trust Qn@revision | guard-default Qn@revision TICKET | guard-claim Qn@revision TICKET | land-claim Qn@revision | land-step Qn@revision STEP [DETAIL] | land-check Qn@revision [COMMIT [--landed]] | land-tell Qn@revision",
     );
   console.log(JSON.stringify(result));
 }
@@ -570,7 +563,6 @@ async function panel(store: QuestionStore, state: string) {
       ? { status: "landing", reasons: [] as string[], warnings: [] as string[], policy: undefined, current: null }
       : await checkQuestion(q);
     let change = null;
-    let description = null;
     if (!q.answer && q.kind !== "planning" && q.kind !== "guard" && q.target.worktree) {
       // describe check exits 1 while the change has no description; its JSON still holds the size.
       const r = spawnSync(bin, ["describe", "check", "--json", q.target.worktree], {
@@ -579,11 +571,8 @@ async function panel(store: QuestionStore, state: string) {
         timeout: 10000,
       });
       try {
-        const d = JSON.parse(r.stdout);
-        const c = d.change;
-        change = { lines: c.lines, stakes: c.stakes, files: c.files, highStakes: c.high_stakes };
-        // The desk's own summary, only while it describes the staged tree.
-        if (d.stale === false) description = { title: d.title, summary: firstParagraph(readFileSync(d.file, "utf8")) };
+        const c = JSON.parse(r.stdout).change;
+        change = { lines: c.lines, stakes: c.stakes };
       } catch {}
     }
     const { repo, topic, worktree, space, url, issue } = q.target;
@@ -615,67 +604,11 @@ async function panel(store: QuestionStore, state: string) {
       reasons: check.reasons,
       warnings: check.warnings,
       change,
-      description,
       landing: landing(q) ? landingOf(q) : null,
       refreshing,
     });
   }
   return { state, at: new Date().toISOString(), cards };
-}
-
-// A description's first paragraph: its body past the frontmatter and a template's headings, to
-// the first blank line.
-const firstParagraph = (text: string) =>
-  text
-    .replace(/^---\n[\s\S]*?\n---\n/, "")
-    .replace(/^#{1,6}[ \t].*$/gm, "")
-    .trim()
-    .split(/\n[ \t]*\n/)[0]!;
-
-// The terminal picker, for a person at a terminal only. The guard refuses it to every agent;
-// this refuses what no person's terminal looks like: no terminal on either end (an agent's
-// shell tool), or an agent's environment.
-async function pickOnTerminal(store: QuestionStore, state: string) {
-  const agent = ["PI_CODING_AGENT", "BERCAIL_ROLE"].find((key) => process.env[key]);
-  if (agent || !process.stdin.isTTY || !process.stdout.isTTY)
-    throw new Error(
-      `bercail shep pick is the person's, at a terminal${agent ? `; this shell has ${agent} set, so it is an agent's` : "; run it in a terminal, not a pipe"}`,
-    );
-  // Ctrl-C, a closed terminal or a kill: the status goes with the picker.
-  for (const signal of ["SIGINT", "SIGHUP", "SIGTERM"] as const)
-    process.once(signal, () => {
-      try {
-        process.stdout.write(CLEAR_STATUS);
-      } finally {
-        process.exit(128 + os.constants.signals[signal]);
-      }
-    });
-  const rl = createInterface({ input: process.stdin, terminal: false });
-  const lines = rl[Symbol.asyncIterator]();
-  try {
-    await terminalPicker(
-      {
-        state,
-        load: () => panel(store, state),
-        names: (ids) => spaceNames(state, ids, Date.now()),
-        // The panel's 30 s, halved: a card's countdown is in minutes.
-        every: Number(process.env.BERCAIL_SHEP_PICK_POLL_MS) || 15000,
-      },
-      {
-        width: Math.min(process.stdout.columns || 80, 100),
-        write: (text) => process.stdout.write(text),
-        read: async () => {
-          const next = await lines.next();
-          // An arrow or the phone's Esc reaches a line as an escape sequence: it is no key here.
-          // eslint-disable-next-line no-control-regex
-          return next.done ? null : next.value.replace(/\x1b(\[[0-9;?]*[ -/]*[@-~]|O.|.)?/g, "");
-        },
-      },
-    );
-  } finally {
-    rl.close();
-    process.stdout.write(CLEAR_STATUS);
-  }
 }
 
 // How far a shipped land card's chain got: picked and waiting for its worker, or its

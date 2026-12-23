@@ -134,8 +134,7 @@ bercail share serve                        # the server, in a terminal of Simon'
 ```
 
 `share job` needs a terminal on both ends and refuses with `PI_CODING_AGENT`
-or `BERCAIL_ROLE` set, as `bercail shep pick` does
-(`shep/pi/question-cli.ts:625-626`). A faked terminal (`script -qec`) gets past
+or `BERCAIL_ROLE` set, as the removed `bercail shep pick` did. A faked terminal (`script -qec`) gets past
 that, so the guard also refuses agents `share job` and `share serve`, writes
 under `~/.local/state/bercail/share/` (added to its protected folders, beside
 `shep/`), and `tailscale serve` and `tailscale funnel`, which publish a port.
@@ -277,7 +276,7 @@ refuses an agent `share comments`.
 1. **Slices 1a to 1c once bercail-vpo1 is done?** Recommended: yes. Slice 2
    comes after a job or two has been shared.
 2. **Your own phone.** The desk read your doubt about Roam on a phone as
-   "stay on Herdr" (its Inbox and `bercail shep pick`). Keep that
+   "stay on Herdr" (its Inbox; `bercail shep pick` has since been removed). Keep that
    (recommended), or add your own login to `share` later. You'd see only
    snapshots you made.
 3. **Reach:** collaborators on your tailnet through node sharing only
