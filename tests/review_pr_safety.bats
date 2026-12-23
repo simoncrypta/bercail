@@ -26,14 +26,15 @@ setup() {
   head="$(git -C "$main" rev-parse HEAD)"
 }
 
+place() { run_compiled review-pr place-worktree -- "$R_STACK" "$main" "$1" "$2"; }
+
 # A marked review worktree at the head, with a user edit in it.
 dirty_review_worktree() {
   R_STACK="$BATS_TEST_TMPDIR/stack-5"
   mkdir -p "$R_STACK"
   owned="$main.review-6"
-  _review_ensure_worktree "$main" "$owned" "$base"
-  _review_write_marker "$owned" "$R_STACK"
-  _review_ensure_worktree "$main" "$owned" "$head"
+  place "$owned" "$base"
+  place "$owned" "$head"
   printf 'user edit\n' >>"$owned/renamed.txt"
 }
 
@@ -77,7 +78,7 @@ gather_git() {
   printf 'user edit\n' >>"$sibling/old.txt"
   git -C "$sibling" add .
   before="$(git -C "$sibling" status --porcelain)"
-  if (_review_ensure_worktree "$main" "$sibling" "$head") >"$BATS_TEST_TMPDIR/refused" 2>&1; then
+  if place "$sibling" "$head" >"$BATS_TEST_TMPDIR/refused" 2>&1; then
     fail 'reused an unmarked user worktree'
   fi
   grep -qF "not this stack's review worktree" "$BATS_TEST_TMPDIR/refused" || fail "another refusal: $(<"$BATS_TEST_TMPDIR/refused")"
@@ -89,7 +90,7 @@ gather_git() {
 @test "a dirty review worktree stays untouched" {
   need_compiled
   dirty_review_worktree
-  if (_review_ensure_worktree "$main" "$owned" "$base") >"$BATS_TEST_TMPDIR/refused-dirty" 2>&1; then
+  if place "$owned" "$base" >"$BATS_TEST_TMPDIR/refused-dirty" 2>&1; then
     fail 'moved a dirty review worktree'
   fi
   grep -qF 'it has local changes' "$BATS_TEST_TMPDIR/refused-dirty" || fail "another refusal: $(<"$BATS_TEST_TMPDIR/refused-dirty")"
@@ -100,7 +101,7 @@ gather_git() {
   need_compiled
   dirty_review_worktree
   git -C "$owned" switch -qc user-review
-  if (_review_ensure_worktree "$main" "$owned" "$base") >"$BATS_TEST_TMPDIR/refused-attached" 2>&1; then
+  if place "$owned" "$base" >"$BATS_TEST_TMPDIR/refused-attached" 2>&1; then
     fail 'detached a user branch in the review worktree'
   fi
   grep -qF 'it is on user-review' "$BATS_TEST_TMPDIR/refused-attached" || fail "another refusal: $(<"$BATS_TEST_TMPDIR/refused-attached")"

@@ -1,12 +1,14 @@
-// review-pr select and checkout: move a stack's review worktree to one of its
-// PRs. The source checkout is not switched, and no branch of the person's moves.
+// review-pr's gather, select and checkout: make a stack's review worktree, or move
+// it to one of its PRs. The source checkout is not switched, and no branch of the
+// person's moves.
 import { Console, Effect } from "effect";
 import { die } from "./commands/config.ts";
-import { readText, realPath } from "./files.ts";
+import { exists, readText, realPath, writeText } from "./files.ts";
 import { gitOk, gitOut } from "./git.ts";
 import { at, isJsonObject, pretty, savedJson } from "./json.ts";
 import { writeWhole } from "./notify/inbox.ts";
 import { withReviewLock } from "./reviewLock.ts";
+import { commonDir } from "./reviewSource.ts";
 import { checkWorktree } from "./reviewWorktree.ts";
 
 const physical = (path: string) => realPath(path).pipe(Effect.orElseSucceed(() => ""));
@@ -19,8 +21,43 @@ const json = (path: string) =>
 // A git told to stop halfway leaves the worktree between two PRs, and the next
 // move would refuse that as local changes. A stop of bercail waits for it, but
 // not for what a hook leaves running: that would hold a pipe open, not a file.
+const toStderr = { stdoutFd: 2, stderrFd: 2 };
 const move = (wt: string, ...args: ReadonlyArray<string>) =>
-  Effect.uninterruptible(gitOk(["-C", wt, "switch", "--quiet", ...args], { stdoutFd: 2, stderrFd: 2 }));
+  Effect.uninterruptible(gitOk(["-C", wt, "switch", "--quiet", ...args], toStderr));
+
+// A new worktree WT of MAIN at SHA, then its marker, in the per-worktree git dir:
+// not git config, and not a file in the worktree. Both or neither when bercail is
+// stopped. One that git left without its marker is refused from then on.
+const make = (stack: string, main: string, wt: string, sha: string) =>
+  Effect.gen(function* () {
+    if (!(yield* gitOk(["-C", main, "worktree", "add", "--quiet", "--detach", wt, sha], toStderr))) {
+      return false;
+    }
+    const gitDir = yield* gitOut(["-C", wt, "rev-parse", "--absolute-git-dir"]);
+    const marked =
+      gitDir.ok && (yield* writeText(`${gitDir.out}/bercail-review-stack`, `${stack}\n`).pipe(Effect.isSuccess));
+    return marked || (yield* die(`could not mark ${wt} as this stack's; git worktree remove it, then try again`));
+  }).pipe(Effect.uninterruptible);
+
+// The gather's worktree WT, beside MAIN, at SHA: made, or moved when it is this
+// stack's and has nothing to lose. Bash holds the stack's lock.
+export const placeWorktree = (stack: string, main: string, wt: string, sha: string) =>
+  Effect.gen(function* () {
+    const there = yield* exists(wt);
+    if (there) {
+      const theirs = yield* commonDir(wt, true);
+      if (!(yield* exists(`${wt}/.git`)) || !theirs.ok) {
+        return yield* die(`refusing to overwrite ${wt}`);
+      }
+      if ((yield* commonDir(main, false)).out !== theirs.out) {
+        return yield* die(`refusing to overwrite ${wt}: not a worktree of ${main}`);
+      }
+      yield* checkWorktree(stack, wt);
+    }
+    if (!(yield* there ? move(wt, "--detach", sha) : make(stack, main, wt, sha))) {
+      return yield* die(`could not put the review worktree ${wt} at ${sha}`);
+    }
+  });
 
 // The worktree git lists BRANCH checked out in.
 const holder = (wt: string, branch: string) =>

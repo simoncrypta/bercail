@@ -1,8 +1,17 @@
-// The read-only checks before bercail review-pr switches or removes a stack's
-// worktree (src/reviewWorktree.ts), the stack close finds with none given, and
-// select and checkout, which move the worktree (src/reviewMove.ts).
+// The checks before bercail review-pr switches or removes a stack's worktree
+// (src/reviewWorktree.ts), the stack close finds with none given, and what makes
+// and moves the worktree: the gather, select and checkout (src/reviewMove.ts).
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import { failed, home, ok, pr, run, savedStack, saveStack, silent, stack, tools } from "./review_pr_fixture.ts";
@@ -22,6 +31,7 @@ savedStack(() => {
 
   // A marked review worktree, detached at #7's head.
   beforeEach(() => {
+    for (const cli of ["gh", "origin", "gt"]) writeFileSync(join(tools, cli), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
     main = join(home, "main");
     wt = join(home, "main.review-7");
     git(home, "init", "-qb", "main", main);
@@ -32,8 +42,8 @@ savedStack(() => {
     saveStack(7, [{ ...pr, head_sha: head }]);
   });
 
-  describe("check-worktree", () => {
-    const check = (path = wt) => run(["check-worktree", stack, path], home);
+  describe("place-worktree on a worktree that is there", () => {
+    const check = (path = wt) => run(["place-worktree", stack, main, path, head], home);
     const refused = (why: string, path = wt) => failed(`refusing to switch ${path}: ${why}`);
 
     it("passes this stack's clean worktree, detached or on a PR's branch", () => {
@@ -42,7 +52,7 @@ savedStack(() => {
       expect(check()).toEqual(silent(0));
     });
 
-    it("refuses a worktree marked for another stack or none, a link to this one, and a path that is no checkout", () => {
+    it("refuses a worktree marked for another stack or none, a link to this one, and a folder that is no checkout", () => {
       const link = join(home, "link");
       symlinkSync(wt, link);
       expect(check(link)).toEqual(refused("not this stack's review worktree", link));
@@ -52,8 +62,7 @@ savedStack(() => {
       mark(join(home, "linked"));
       expect(check()).toEqual(refused("not this stack's review worktree"));
       expect(check(main)).toEqual(refused("not this stack's review worktree", main));
-      const stderr = expect.stringMatching(/^fatal: not a git repository[^\n]*\n$/);
-      expect(check(home)).toEqual({ status: 1, stdout: "", stderr });
+      expect(check(home)).toEqual(failed(`refusing to overwrite ${home}`));
     });
 
     it("refuses a branch that is no PR's, and any branch when stack.json cannot be read", () => {
@@ -70,7 +79,7 @@ savedStack(() => {
     });
   });
 
-  describe("select and checkout", () => {
+  describe("moves", () => {
     let next: string;
     const row = (number: number, branch: string, sha: string) => ({ ...pr, number, head: branch, head_sha: sha });
     // As jq wrote it: 5.0 keeps its zero.
@@ -81,6 +90,7 @@ savedStack(() => {
     const save = (saved: string) => writeFileSync(join(stack, "stack.json"), saved);
     const put = (name: string, content: string) => writeFileSync(join(wt, name), content);
     const move = (sub: string, n = "8") => run([sub, n, "--stack", stack], home);
+    const place = (path: string, sha = next) => run(["place-worktree", stack, main, path, sha], home);
     const say = (dir: string, ...commands: Array<string>) => commands.map((args) => git(dir, ...args.split(" ")));
     const now = () => say(wt, "rev-parse HEAD", "branch --show-current", "status --porcelain");
     // The person's checkout, edit and branches; the worktree and its files; the stack.
@@ -89,6 +99,7 @@ savedStack(() => {
       wt: [...now(), ...readdirSync(wt).map((name) => name === ".git" || readFileSync(join(wt, name), "utf8"))],
       stack: [readFileSync(join(stack, "stack.json"), "utf8"), readdirSync(stack).sort()],
     });
+    const ends = (why: string) => expect.stringMatching(new RegExp(`${why}[^\\n]*\\n$`));
     const hook = (body: string) => {
       mkdirSync(join(main, ".git/hooks"), { recursive: true });
       const start = `#!/bin/sh\nPATH=/usr/bin:/bin; lock="${stack}/context.lock"; said="${home}/hook"\n`;
@@ -97,7 +108,6 @@ savedStack(() => {
 
     // #8 one commit on, and an edit of the person's in the main checkout.
     beforeEach(() => {
-      for (const cli of ["gh", "origin", "gt"]) writeFileSync(join(tools, cli), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
       writeFileSync(join(main, "file"), "base");
       say(main, "add .", "commit -qm seven");
       head = git(main, "rev-parse", "HEAD");
@@ -163,6 +173,7 @@ savedStack(() => {
         "could not detach",
         () => writeFileSync(join(main, ".git/worktrees/main.review-7/index.lock"), ""),
       ],
+      ["a worktree that is gone", "cannot change to", () => save(text(7).replace(wt, `${wt}-gone`))],
       ["no worktree in the stack", "no review worktree in", () => save(text(7).replace(wt, ""))],
       [
         "two rows for the PR",
@@ -177,8 +188,122 @@ savedStack(() => {
     )("%s refuses %s, and leaves the worktree, the branches and the stack as they were", (sub, _, why, arrange) => {
       arrange();
       const before = all();
-      expect(move(sub)).toEqual({ status: 1, stdout: "", stderr: expect.stringContaining(why) });
+      expect(move(sub)).toEqual({ status: 1, stdout: "", stderr: ends(why) });
       expect(all()).toEqual(before);
+    });
+
+    // The gather reads no stack.json, so the last three do not concern it.
+    it.each(refusals.slice(0, -3))("place-worktree refuses %s, and leaves everything as it was", (_, why, arrange) => {
+      arrange();
+      const before = all();
+      const stderr = ends(why.replace("detach", "put the review worktree"));
+      expect(place(wt)).toEqual({ status: 1, stdout: "", stderr });
+      expect(all()).toEqual(before);
+    });
+
+    describe("place-worktree on a free path", () => {
+      let path: string;
+      const marker = () => join(main, ".git/worktrees/main.review-8/bercail-review-stack");
+      beforeEach(() => {
+        path = join(home, "main.review-8");
+      });
+
+      it("makes it detached at the head and marks it, moves it the next time, and touches nothing else", () => {
+        const before = all();
+        for (const sha of [head, next]) {
+          expect(place(path, sha)).toEqual(silent(0));
+          expect(say(path, "rev-parse HEAD", "branch --show-current", "status --porcelain")).toEqual([sha, "", ""]);
+        }
+        expect(readFileSync(marker(), "utf8")).toBe(`${stack}\n`);
+        expect(all()).toEqual(before);
+      });
+
+      // Git writes FILE through a filter that fails, so it stops halfway.
+      const unwritable = (file: string) => {
+        mkdirSync(join(main, ".git/info"), { recursive: true });
+        writeFileSync(join(main, ".git/info/attributes"), `${file} filter=bad\n`);
+        say(main, "config filter.bad.clean /bin/cat", "config filter.bad.required true");
+        git(main, "config", "filter.bad.smudge", "exit 1");
+      };
+
+      it.each([
+        ["has no such commit", "1".repeat(40), () => undefined],
+        ["cannot write a file", "", () => unwritable("file")],
+      ])("leaves no folder, registration or ref when git %s", (_, bad, arrange) => {
+        arrange();
+        const list = () => [say(main, "worktree list --porcelain"), readdirSync(home), all()];
+        const [before, sha] = [list(), bad || next];
+        const stderr = ends(`could not put the review worktree ${path} at ${sha}`);
+        expect(place(path, sha)).toEqual({ status: 1, stdout: "", stderr });
+        expect(list()).toEqual(before);
+      });
+
+      it("a move git cannot finish touches nothing of the person's or the stack, and is refused the next time", () => {
+        const { person, stack: saved } = all();
+        unwritable("file");
+        expect(place(wt)).toMatchObject({ status: 1, stderr: ends("could not put the review worktree") });
+        expect(place(wt)).toEqual(failed(`refusing to switch ${wt}: it has local changes`));
+        expect(all()).toMatchObject({ person, stack: saved });
+      });
+
+      it("does not make one again that was deleted by hand while git still lists it", () => {
+        expect(place(path)).toEqual(silent(0));
+        rmSync(path, { recursive: true });
+        const before = all();
+        const stderr = expect.stringContaining(`could not put the review worktree ${path} at ${next}`);
+        expect([place(path), existsSync(path), all()]).toEqual([{ status: 1, stdout: "", stderr }, false, before]);
+      });
+
+      it("does not wait for a job a hook leaves running", () => {
+        // It gives bercail, the parent of the hook's git, ten seconds to end.
+        hook(`p=$(ps -o ppid= -p $PPID) && [ -n "$p" ] || exit 1
+(i=0; while kill -0 $p && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done 2>/dev/null; [ $i = 200 ] || echo free >"$said") &`);
+        expect(place(path)).toEqual(silent(0));
+        expect(readFileSync(join(home, "hook"), "utf8")).toBe("free\n");
+      });
+
+      it.each([
+        ["a file", () => writeFileSync(path, "mine"), ""],
+        ["an empty folder", () => mkdirSync(path), ""],
+        ["another repo's checkout", () => git(home, "init", "-q", path), ": not a worktree of "],
+        ["a folder in another repo", () => [git(home, "init", "-q"), mkdirSync(path)], ""],
+        ["a broken checkout", () => [mkdirSync(path), writeFileSync(join(path, ".git"), "junk")], ""],
+      ])("refuses %s of the person's there, and leaves it", (_, arrange, why) => {
+        arrange();
+        const seen = () => [
+          all(),
+          new Set(readdirSync(home, { recursive: true, encoding: "utf8" })),
+          statSync(path).mtimeMs,
+        ];
+        const before = seen();
+        expect(place(path)).toEqual(failed(`refusing to overwrite ${path}${why}${why && main}`));
+        expect(seen()).toEqual(before);
+      });
+
+      it.each([
+        [
+          "git was stopped before its files",
+          () => git(main, "worktree", "add", "-q", "--no-checkout", "--detach", path, next),
+          "",
+        ],
+        ["a hook failed", () => (hook("exit 3"), place(path)), `could not put the review worktree`],
+        ["the marker could not be written", () => (hook(`mkdir "${marker()}"`), place(path)), "could not mark"],
+      ])("a half-made worktree is never taken for a good one: %s", (_, arrange, why) => {
+        const first = arrange();
+        if (why) expect(first).toMatchObject({ status: 1, stderr: expect.stringContaining(why) });
+        rmSync(join(main, ".git/hooks"), { recursive: true, force: true });
+        const before = all();
+        expect(place(path)).toEqual(failed(`refusing to switch ${path}: not this stack's review worktree`));
+        expect(all()).toEqual(before);
+      });
+
+      it("a TERM while git makes it still marks it, so the next gather can use it", () => {
+        // The hook's parent is git, and git's is bercail.
+        hook('[ -e "$said" ] || { echo >"$said"; kill -TERM $(ps -o ppid= -p $PPID); sleep 0.5; }');
+        expect(place(path).status).toBe(130);
+        expect(readFileSync(marker(), "utf8")).toBe(`${stack}\n`);
+        expect(place(path)).toEqual(silent(0));
+      });
     });
 
     it("a TERM during the switch lets git finish and keeps the lock until it has", () => {

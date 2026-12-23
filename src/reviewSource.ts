@@ -11,7 +11,7 @@ import { Env, Paths, Proc } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
 import { isFile, originRemote, originUrl } from "./repo.ts";
 
-const commonDir = (dir: string, quiet: boolean) =>
+export const commonDir = (dir: string, quiet: boolean) =>
   gitOut(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], { quiet });
 
 // DIR's origin names the repo on that forge, or DIR is of a clone made here,

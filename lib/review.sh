@@ -141,49 +141,9 @@ _review_herdr() {
   _wt_herdr_app_running
 }
 
-# --- source checkout ----------------------------------------------------------
-
-# Sibling of the source main checkout. Herdr's layout helper names the space
-# Review-<root>_<Repo> from this basename.
-_review_sibling_path() {
-  local main="$1" root="$2"
-  main="$(cd "$main" && pwd -P)"
-  printf '%s.review-%s' "$main" "$root"
-}
-
-_review_ensure_worktree() {
-  local main="$1" sibling="$2" sha="$3" a b
-  if [[ -e "$sibling" ]]; then
-    [[ -e "$sibling/.git" ]] || die "refusing to overwrite $sibling"
-    a="$(git -C "$main" rev-parse --path-format=absolute --git-common-dir)"
-    b="$(git -C "$sibling" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
-      || die "refusing to overwrite $sibling"
-    [[ "$a" == "$b" ]] || die "refusing to overwrite $sibling: not a worktree of $main"
-    _review_check_worktree "$sibling"
-    git -C "$sibling" switch --quiet --detach "$sha"
-  else
-    git -C "$main" worktree add --quiet --detach "$sibling" "$sha"
-  fi
-}
-
 # An empty path must not resolve to the caller's checkout or Herdr space.
 _review_need_worktree() {
   [[ -n "$1" ]] || die "no review worktree in $R_STACK/stack.json; run review-pr <url> again"
-}
-
-# Dies unless it is this stack's review worktree with nothing to lose in a switch
-# (src/reviewWorktree.ts).
-_review_check_worktree() {
-  _review_need_worktree "$1"
-  run_compiled review-pr check-worktree -- "$R_STACK" "$1" || exit 1
-}
-
-# Outside the checkout, in the per-worktree git dir, so card/dir find the stack
-# from the sibling cwd. Not git config, and not a file in the worktree.
-_review_write_marker() {
-  local gd
-  gd="$(git -C "$1" rev-parse --absolute-git-dir)"
-  printf '%s\n' "$2" >"$gd/bercail-review-stack"
 }
 
 # --- the stack ----------------------------------------------------------------
@@ -354,7 +314,8 @@ review_start() {
   printf 'bercail review-pr: the stack is %s\n' "$R_STACK" >&2
 
   main="$(cd "$source" && pwd -P)"
-  sibling="$(_review_sibling_path "$main" "$root")"
+  # Herdr's layout helper names the space Review-<root>_<Repo> from this basename.
+  sibling="$main.review-$root"
 
   mkdir -p "$R_STACK"
   _review_lock "$R_STACK/context" || _review_busy "$url" gathering
@@ -389,9 +350,7 @@ review_start() {
 
   # A refused switch must leave the previous stack and its per-head notes together.
   sha="${heads[0]}"
-  _review_ensure_worktree "$main" "$sibling" "$sha" >&2 \
-    || die "could not put the review worktree $sibling at $sha"
-  _review_write_marker "$sibling" "$R_STACK"
+  run_compiled review-pr place-worktree -- "$R_STACK" "$main" "$sibling" "$sha"
 
   for i in "${!numbers[@]}"; do
     num="${numbers[$i]}"

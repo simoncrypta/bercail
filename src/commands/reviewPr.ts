@@ -13,14 +13,14 @@ import { reviewCard, reviewLock, saved, tuicrDrafts } from "../reviewCard.ts";
 import { reviewChecks } from "../reviewChecks.ts";
 import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
-import { moveWorktree } from "../reviewMove.ts";
+import { moveWorktree, placeWorktree } from "../reviewMove.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { closeLocks, closeTarget, logicalCwd } from "../reviewClose.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
-import { checkWorktree, closeCheck, markedStack } from "../reviewWorktree.ts";
+import { closeCheck, markedStack } from "../reviewWorktree.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
 import { reviewForge } from "./reviewForge.ts";
@@ -317,10 +317,15 @@ const local = Command.make("local-stack", {}, () =>
   }),
 );
 
-const switchCheck = Command.make(
-  "check-worktree",
-  { stack: Argument.String("stack"), worktree: Argument.String("worktree") },
-  ({ stack, worktree }) => checkWorktree(stack, worktree),
+const place = Command.make(
+  "place-worktree",
+  {
+    stack: Argument.String("stack"),
+    main: Argument.String("main"),
+    worktree: Argument.String("worktree"),
+    sha: Argument.String("sha"),
+  },
+  ({ stack, main, worktree, sha }) => placeWorktree(stack, main, worktree, sha),
 );
 
 const removeCheck = Command.make(
@@ -538,7 +543,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     graphite,
     discover,
     local,
-    switchCheck,
+    place,
     removeCheck,
     find,
     clone,
