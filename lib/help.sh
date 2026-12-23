@@ -78,9 +78,6 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 mistake KEY "WHAT" [--group ID] [--repo DIR] [--issue ID] | mistake group ID "NAME" --against process|tool|conduct [KEY...] |
                 mistake list [--json] (the mistakes ledger, by group) |
                 diagram [FILE] (filter click and link statements from a Mermaid file or stdin; needs the compiled bercail) |
-                pick (yours, at a terminal: the Decisions cards by number, to pick, or OK or Reverse a default,
-                  as the terminal picker; guard and land cards are listed, answered on the panel; it stays open and tells the terminal
-                  while cards wait for you; refused to agents) |
                 questions [--json [--all]] (pending targeted questions; replies are unverified;
                   --json: the pending cards and the defaults not yet OK'd, and the land cards
                   still landing; --all: the whole ledger) |

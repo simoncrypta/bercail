@@ -500,11 +500,14 @@ describe("a guard card", () => {
 
   test("takes a panel pick once, refuses Discuss and a stale or expired card, and tells Shep its worker acts", () => {
     card();
-    // Discuss can talk it over, not pick: an agent can type into that terminal.
-    expect(pick("d1", "Allow", "Q1@1", "discuss picker")).toMatchObject({
-      accepted: false,
-      reason: "a guard card is answered on the panel card only",
-    });
+    // Discuss can talk it over, not pick: an agent can type into that terminal, as into the
+    // terminal picker's, whose source the ledger still knows.
+    for (const source of ["discuss picker", "terminal picker"])
+      for (const choice of ["Allow", "Deny"])
+        expect(pick(`${source}-${choice}`, choice, "Q1@1", source)).toMatchObject({
+          accepted: false,
+          reason: "a guard card is answered on the panel card only",
+        });
     reasons(["url changed"]);
     expect(pick("p0", "Allow")).toMatchObject({ accepted: false, reason: "changed since Shep asked: url changed" });
     reasons([]);

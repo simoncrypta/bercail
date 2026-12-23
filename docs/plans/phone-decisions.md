@@ -1,5 +1,13 @@
 # Taking bercail decisions from a phone
 
+> **Paused, 22 December 2026.** Phone work waits until the new
+> [desktop layout](herdr-layout.md) is done. Simon tried the terminal picker
+> from his phone and it did not work (`Q2389@1`), so `bercail shep pick`, and
+> shape A below with it, is removed. His three reasons: the Herdr phone app
+> has no notifications, the picker didn't work properly for the Inbox, and
+> its UI is awkward, with information that is hard to parse. What follows is
+> the plan as it stood on 21 December.
+
 Plan only, 21 Dec 2026, for bercail-xq3o4, against bercail `61d25566`.
 Nothing here installs, enables or sends anything.
 

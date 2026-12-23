@@ -154,7 +154,7 @@ it("the shep usage names every subcommand", () => {
   expect(result.status).toBe(2);
   expect(result.output).toContain("usage: bercail shep");
   const commands =
-    "run status runtime outcomes bg discuss repos brief board queue remember forget list diagram pick questions";
+    "run status runtime outcomes bg discuss repos brief board queue remember forget list diagram questions";
   for (const name of [...commands.split(" "), "task dispatch", "mistake KEY", "mistake group", "mistake list"]) {
     expect(result.output).toMatch(new RegExp(`(?:bercail shep |\\| )${name}\\b`));
   }
@@ -450,7 +450,6 @@ it("deploy installs Shep rules, the background brief and Pi extensions", () => {
     "pi/discuss.ts",
     "pi/land-chain.ts",
     "pi/guard-sweep.ts",
-    "pi/picker.ts",
   ]) {
     expect(readFileSync(join(share, rel)).equals(readFileSync(join(ROOT, "shep", rel))), rel).toBe(true);
   }

@@ -366,6 +366,45 @@ test("the person's pick records the choice once against the checked candidate, a
   expect(call("list").stdout).toMatch(/Q1@1 Review this candidate\? -> yes \(panel picker, /);
 });
 
+// The terminal picker (bercail shep pick) is gone; ledgers keep the answers it recorded.
+test("a past terminal picker answer still loads, checks, and counts as the person's LGTM", () => {
+  ok("create", spec({ action: "commit", options: ["LGTM, commit it", "Not yet"] }));
+  pick("t1", "LGTM, commit it", "Q1@1", "terminal picker");
+  expect(ok("get", undefined, ["Q1@1"])).toMatchObject({
+    status: "answered",
+    answer: { choice: "LGTM, commit it", source: "terminal picker", stagedTree: git("write-tree") },
+  });
+  expect(ok("check", undefined, ["Q1@1"])).toMatchObject({ status: "fresh", reasons: [] });
+  expect(call("list").stdout).toMatch(/Q1@1 Review this candidate\? -> LGTM, commit it \(terminal picker, /);
+  expect(ok("review-approval", undefined, [repo, git("write-tree")])).toEqual({ approved: "Q1@1" });
+});
+
+test("a past terminal picker OK on a default still loads as the person's confirmed default", () => {
+  ok(
+    "create",
+    spec({
+      kind: "planning",
+      options: ["auth", "search"],
+      recommendation: { choice: "auth", why: "it unblocks search" },
+      reversible: true,
+      issue: null,
+      desk: null,
+      base: null,
+      action: null,
+    }),
+  );
+  const file = join(env.BERCAIL_SHEP_STATE!, "questions.json");
+  const ledger = JSON.parse(readFileSync(file, "utf8"));
+  ledger.questions[0].createdAt = new Date(Date.now() - 3600000).toISOString();
+  ledger.questions[0].deadline = new Date(Date.now() - 1800000).toISOString();
+  writeFileSync(file, JSON.stringify(ledger));
+  expect(ok("expire")).toEqual(["Q1@1"]);
+  ok("answer", { requestId: "ok", token: "Q1@1", source: "terminal picker", outcome: "ok" });
+  expect(ok("get", undefined, ["Q1@1"]).settled).toMatchObject({ outcome: "ok", source: "terminal picker" });
+  expect(ok("panel").cards).toEqual([]);
+  expect(call("list").stdout).toMatch(/-> auth \(confirmed default, terminal picker, /);
+});
+
 test("a two-way door counts down on the panel, defaults by expire past its deadline, and stays until the person says OK", () => {
   const plan = (extra: Record<string, unknown> = {}) =>
     spec({

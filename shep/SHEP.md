@@ -571,10 +571,10 @@ another terminal. When the helper refuses:
 - A revise or withdraw on a closed question: reload. Ask a new question only
   if the decision is still needed.
 
-The person answers with the panel's picker, `/pick` in Discuss, or
-`bercail shep pick` on a terminal (their phone). An answer from `panel picker`,
-`discuss picker` or `terminal picker` is their decision, an LGTM included:
-a local record they accepted as theirs, not proof of identity.
+The person answers with the panel's picker or `/pick` in Discuss. An answer
+from `panel picker`, `discuss picker` or `terminal picker` (past answers only:
+that picker is gone) is their decision, an LGTM included: a local record they
+accepted as theirs, not proof of identity.
 For either a picker event or a timeout default, check the event against your
 question state and run `bercail shep question check Qn@rev` again. Report
 its desk warnings. Act once, only while fresh and under every other rule.

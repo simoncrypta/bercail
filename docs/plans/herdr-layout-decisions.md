@@ -271,9 +271,11 @@ Home folds to one column in a narrow window. Each machine tracks drafts and
 what Simon has seen separately. Push, guard and land answers still require
 the panel. **Review:** “I don't even think that herdr mobile app can have custom
 layout”. Today the phone app shows a plain terminal, not the
-[Decisions panel](../shep.md#the-decisions-panel), and takes picks through
-`bercail shep pick`. The original answer kept that picker “until the mobile
-roadmap item”. Simon’s note is a doubt, not a new answer.
+[Decisions panel](../shep.md#the-decisions-panel). The original answer kept
+the terminal picker, `bercail shep pick`, “until the mobile roadmap item”.
+Simon had it removed early, on 22 December, after trying it from his phone
+(`Q2389@1`). [Phone work is paused](phone-decisions.md) until the new desktop
+layout is done. Simon’s note is a doubt, not a new answer.
 
 **D6. How do guard and land cards give advice?** `Q2366@1` Show “Shep
 suggests”. Give Allow and Deny equal weight and preselect nothing. B2 must

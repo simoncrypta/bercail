@@ -166,7 +166,6 @@ tests/shep_mod.test.ts	0.994
 tests/shep_outcomes.test.ts	11.217
 tests/shep_pi.bats	0
 tests/shep_pi.test.ts	2.990
-tests/shep_picker.test.ts	5.021
 tests/shep_question_cli.test.ts	18.135
 tests/shep_question_cli_land.test.ts	20.078
 tests/shep_question_cli_panel.test.ts	24.211

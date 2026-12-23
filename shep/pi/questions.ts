@@ -212,8 +212,8 @@ export interface PushClaim {
   /** <commit hash>:<full ref>, as the push sent them. */
   refspecs: string[];
 }
-/** Who recorded an answer: the person's pick on a card, in a Discuss branch, or in
- * `bercail shep pick` on a terminal. */
+/** Who recorded an answer: the person's pick on a card, in a Discuss branch, or in the
+ * terminal picker, which is gone: past answers in the ledger carry it. */
 export const ANSWER_SOURCES = ["panel picker", "discuss picker", "terminal picker"] as const;
 /** The only answers that approve a push, or answer a guard or land card: an agent can type into
  * a terminal (hc send, hc keys), the Discuss branch's or the terminal picker's, not click the panel. */
