@@ -6,7 +6,7 @@ import type { Schema } from "effect";
 import { Clock, Effect, FileSystem } from "effect";
 import { ExitWith } from "./commands/failed.ts";
 import { policyAt, styleOf } from "./describe.ts";
-import { childEnv, gitOut } from "./git.ts";
+import { childEnv, git, gitOut } from "./git.ts";
 import { byBytes, compact, isJsonObject, jqCompare, jqEqual, jsonOf, jsonRead, messageOf } from "./json.ts";
 import type { Json } from "./land.ts";
 import {
@@ -26,6 +26,7 @@ import {
 import { fileSafe, isoNow, writeWhole } from "./notify/inbox.ts";
 import { Paths, Proc } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
+import { policyJson } from "./policy.ts";
 import { gitBackend, mainCheckout, trunk as trunkOf } from "./repo.ts";
 
 type JsonObject = Schema.JsonObject;
@@ -588,11 +589,13 @@ const eventOf = (f: EventFacts): JsonObject => {
     .join(", ");
   const status = f.ci.status === "ready" && f.moved !== f.sha ? "moved" : f.ci.status;
   const landRef = f.ref === `bercail-land/${f.branch}/${f.sha}`;
+  // A ready CI has a note only where there was none to wait for.
+  const verdict = f.ci.note ?? "CI passed";
   const text =
     status === "ready"
-      ? `${f.branch} at ${short} in ${repo} is ready to land: CI passed. Land that commit the way the repo policy says (straight to main: git push origin ${f.sha}:${f.trunk})${landRef ? ", then delete its CI ref." : "."}`
+      ? `${f.branch} at ${short} in ${repo} is ready to land: ${verdict}. Land that commit the way the repo policy says (straight to main: git push origin ${f.sha}:${f.trunk})${landRef ? ", then delete its CI ref." : "."}`
       : status === "moved"
-        ? `CI passed on ${f.branch} at ${short} in ${repo}, but the branch has moved on to ${chars(f.moved, 12)}. Do not land it: the new commits need review and their own bercail land.`
+        ? `${verdict} on ${f.branch} at ${short} in ${repo}, but the branch has moved on to ${chars(f.moved, 12)}. Do not land it: the new commits need review and their own bercail land.`
         : status === "failed"
           ? `CI did not pass on ${f.branch} at ${short} in ${repo} (${bad}). Do not land it: the desk fixes it.`
           : `No CI result for ${f.branch} at ${short} in ${repo} after ${f.minutes} minutes (${tostring(or(f.ci.note, "CI still running") ?? null)}). Do not land it yet.`;
@@ -657,6 +660,105 @@ const enqueue = (line: string, id: Schema.Json) =>
         ),
       ),
     );
+  });
+
+// The owner and name in a github.com remote URL.
+const GITHUB =
+  /^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https:\/\/github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/;
+// The trunk's latest commits, each with the checks and statuses of any app: CI outside GitHub Actions shows here.
+const CHECKS =
+  "query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{... on Commit{history(first:20){nodes{statusCheckRollup{state}}}}}}}}";
+
+const wait = (why?: string) => ({ none: false, why }) as const;
+
+// Whether the repo of the landed commit SHA has no CI at all, so land has no result to wait for.
+// none: every place CI could show was read, and none has any. Otherwise land
+// waits, with why where the commit SHA has no workflow but CI could not be ruled out:
+// what cannot be read is never a no.
+export const noCi = (root: string, sha: string, trunk: string) =>
+  Effect.gen(function* () {
+    const listed = yield* git(["-C", root, "ls-tree", "-z", "--name-only", sha, ".github/workflows/"], { quiet: true });
+    if (listed.exitCode !== 0) {
+      return wait("git could not list the commit's workflows");
+    }
+    if (listed.stdout.split("\0").some((path) => /\.ya?ml$/.test(path))) {
+      return wait();
+    }
+    const remote = yield* git(["-C", root, "remote", "get-url", "--push", "--all", "origin"], { quiet: true });
+    // Exit 2 is no origin at all, so nowhere to ask.
+    if (remote.exitCode === 2) {
+      return wait();
+    }
+    const [, owner, name] = GITHUB.exec(captured(remote.stdout)) ?? [];
+    if (remote.exitCode !== 0 || owner === undefined || name === undefined) {
+      return wait("origin does not push to one github.com repo");
+    }
+    // The main checkout's policy, never the desk's. A warning may be of a required_ci it could not take.
+    const policy = yield* policyJson((yield* mainCheckout(root)) ?? root);
+    if ("error" in policy || policy.warnings.length > 0) {
+      return wait("the repo's policy could not be read whole: see bercail policy show");
+    }
+    const required = policy.json.policy.required_ci;
+    if (!Array.isArray(required) || required.length > 0 || policy.json.untrusted.includes("required_ci")) {
+      return wait("the repo's policy names required_ci");
+    }
+    const ask = (...args: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        const ran = yield* gh(root, ["api", "--hostname", "github.com", ...args]);
+        return ran.code === 0
+          ? { value: (yield* readOf(ran))?.value }
+          : { failed: `gh api exited ${ran.code}: ${said(ran)}` };
+      });
+    const workflows = yield* ask(`repos/${owner}/${name}/actions/workflows`);
+    if ("failed" in workflows) {
+      return wait(workflows.failed);
+    }
+    const total = field(workflows.value, "total_count");
+    if (total !== 0) {
+      return wait(
+        typeof total === "number"
+          ? `GitHub lists ${total} workflow(s) for ${owner}/${name}`
+          : "gh api's list of workflows could not be read",
+      );
+    }
+    const history = yield* ask(
+      "graphql",
+      "-f",
+      `query=${CHECKS}`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+      "-f",
+      `ref=refs/heads/${trunk}`,
+    );
+    if ("failed" in history) {
+      return wait(history.failed);
+    }
+    const nodes = ["data", "repository", "ref", "target", "history", "nodes"].reduce<Json>(
+      (value, key) => field(value, key),
+      history.value,
+    );
+    // GraphQL can answer in part, its errors beside the data.
+    if (
+      field(history.value, "errors") !== null ||
+      !Array.isArray(nodes) ||
+      nodes.length === 0 ||
+      !nodes.every((n) => isJsonObject(n) && "statusCheckRollup" in n)
+    ) {
+      return wait(`the checks on ${trunk} could not be read from GitHub`);
+    }
+    return nodes.every((n: Schema.JsonObject) => n.statusCheckRollup === null)
+      ? ({ none: true } as const)
+      : wait(`commits on ${trunk} have checks or statuses on GitHub`);
+  });
+
+// The land event of SHA on BRANCH in a repo with no CI (noCi): ready, with no wait and no CI ref.
+export const landUnchecked = (root: string, sha: string, branch: string) =>
+  Effect.gen(function* () {
+    const ci: Ci = { status: "ready", runs: [], note: "no CI to wait for" };
+    const event = yield* landEvent(root, sha, branch, ci, "0", branch);
+    yield* enqueue(compact(event), event.event_id ?? null);
   });
 
 // GNU sleep's one operand, in milliseconds: strtod's decimal number (leading

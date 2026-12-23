@@ -227,7 +227,9 @@ posixOnly(
       sh(`git reset -q --hard "$(git rev-list --max-parents=0 HEAD)"`);
       clearInbox();
       clearLog();
-      sh(`mkdir -p .bercail; printf '%s\\n' '${policy}' >.bercail/policy.toml; described`);
+      sh(
+        `mkdir -p .bercail .github/workflows; printf 'on: push\\n' >.github/workflows/ci.yml; git add .github; printf '%s\\n' '${policy}' >.bercail/policy.toml; described`,
+      );
       green();
       const ran = land(repo);
       const sha = head();

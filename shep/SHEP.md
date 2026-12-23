@@ -833,7 +833,8 @@ and `--issue` when there is one, and say so in one line with its link:
   trunk's tip, as one commit on that tip) and starts a CI waiter
   (none with git backend `entire`: the trail's gates decide, below). On trunk or detached HEAD,
   stop and identify the desk branch. If the waiter could not start after
-  the commit, rerun the same `bercail land` command.
+  the commit, rerun the same `bercail land` command. In a repo with no CI, land
+  says `no CI to wait for`, starts no waiter and sends its `ready` event at once.
   For a new PR branch in a `gt` repo, run `bercail land <worktree> --new-branch NAME`,
   never `gt create` or `git commit-tree`. If a hook changed the tree, send the
   staged result back to the desk for /validate and ask for review again.
@@ -860,7 +861,7 @@ and `--issue` when there is one, and say so in one line with its link:
   CI. If land says the local trunk is behind, fast-forward it first with
   `git merge --ff-only` where it is checked out, never `gt sync` or
   `gt restack`, which can rebase the approved branch.
-  Otherwise, where land started a waiter, only its `land` event with `ready`
+  Otherwise, except with git backend `entire`, only land's `land` event with `ready`
   lets you push to trunk, or open the PR or trail the policy names, and only
   for its exact commit. With git backend `entire` no
   event comes: link that commit's branch to its trail and let its gates

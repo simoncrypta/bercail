@@ -10,6 +10,7 @@ import { quoted } from "./desk/resume.ts";
 import { baseMoved, DESC_FILE, meta, mergeHeads, policyAt, printed, styleOf, trunkRefs } from "./describe.ts";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
 import { isJsonObject, jsonOf, messageOf } from "./json.ts";
+import { landUnchecked, noCi } from "./landWait.ts";
 import type { Env } from "./platform/capabilities.ts";
 import { Paths, Proc } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
@@ -1195,62 +1196,78 @@ export const landRun = (dir: string, reviewer: string, given: string, newBranch:
       yield* say(`next: git -C ${quoted(root)} push origin ${quoted(branch.out)}, then link it to its trail\n`);
       return;
     }
-    // Straight to the trunk: CI on a land ref of this commit, so the desk's branch stays off origin.
-    if (style === "commit" && ci === "" && full.rc !== 0) {
-      ci = `bercail-land/${branch.out}/${sha}`;
-      wait.push("--ci-branch", ci);
-    }
-    const name = `land-${short}`;
-    const hc = (yield* variable("HC_BIN")) ?? "hc";
-    const paths = yield* Paths;
-    const state = (yield* variable("XDG_STATE_HOME")) ?? `${paths.home}/.local/state`;
-    const self = (yield* variable("BERCAIL_SELF")) ?? "bercail";
-    // hc run starts the wait from the Herdr server, so only this env prefix reaches it.
-    const started = yield* (yield* Proc)
-      .run(
-        hc,
-        [
-          "run",
-          "--bg",
-          "--name",
-          name,
-          "--cwd",
-          root,
-          "--outlive-parent",
-          "--no-notify",
-          "--rm",
-          "--label",
-          "bercail.land=wait",
-          "--label",
-          `bercail.land_head=${sha}`,
-          "--",
-          "env",
-          "BERCAIL_ROLE=shep",
-          `XDG_STATE_HOME=${state}`,
-          self,
-          "land",
-          "--wait",
-          sha,
-          ...wait,
-          root,
-        ],
-        { env: yield* childEnv },
-      )
-      .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: `${hc}: command not found\n` })));
-    if (started.stderr !== "") {
-      yield* Console.error(started.stderr.replace(/\n$/, ""));
-    }
-    if (started.exitCode !== 0) {
-      return yield* stop(
-        `committed ${short} on ${target}, but hc could not start the CI wait (its error is above); rerun the same bercail land command`,
-      );
-    }
     const where = graphite === undefined ? target : `new branch ${target}, tracked in Graphite on ${graphite.parent}`;
-    yield* say(`committed ${short} on ${where}: ${subject}\n`);
-    yield* say(`waiting for CI on it in hc terminal ${name}; the result comes to Shep as a land event\n`);
+    // bercail's own land always waits for its ci.yml.
+    const checked = full.rc === 0 ? ({ none: false, why: undefined } as const) : yield* noCi(root, sha, trunk);
+    if (checked.none) {
+      // Before the event, which can fail: the commit stands.
+      yield* say(`committed ${short} on ${where}: ${subject}\n`);
+      yield* landUnchecked(root, sha, target);
+      yield* say("no CI to wait for: the repo has none; the land event is in Shep's inbox\n");
+      // The event says the push to the trunk, and no CI needs one to another branch.
+      if (style === "commit") {
+        return;
+      }
+    } else {
+      // Straight to the trunk: CI on a land ref of this commit, so the desk's branch stays off origin.
+      if (style === "commit" && ci === "" && full.rc !== 0) {
+        ci = `bercail-land/${branch.out}/${sha}`;
+        wait.push("--ci-branch", ci);
+      }
+      const name = `land-${short}`;
+      const hc = (yield* variable("HC_BIN")) ?? "hc";
+      const paths = yield* Paths;
+      const state = (yield* variable("XDG_STATE_HOME")) ?? `${paths.home}/.local/state`;
+      const self = (yield* variable("BERCAIL_SELF")) ?? "bercail";
+      // hc run starts the wait from the Herdr server, so only this env prefix reaches it.
+      const started = yield* (yield* Proc)
+        .run(
+          hc,
+          [
+            "run",
+            "--bg",
+            "--name",
+            name,
+            "--cwd",
+            root,
+            "--outlive-parent",
+            "--no-notify",
+            "--rm",
+            "--label",
+            "bercail.land=wait",
+            "--label",
+            `bercail.land_head=${sha}`,
+            "--",
+            "env",
+            "BERCAIL_ROLE=shep",
+            `XDG_STATE_HOME=${state}`,
+            self,
+            "land",
+            "--wait",
+            sha,
+            ...wait,
+            root,
+          ],
+          { env: yield* childEnv },
+        )
+        .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: `${hc}: command not found\n` })));
+      if (started.stderr !== "") {
+        yield* Console.error(started.stderr.replace(/\n$/, ""));
+      }
+      if (started.exitCode !== 0) {
+        return yield* stop(
+          `committed ${short} on ${target}, but hc could not start the CI wait (its error is above); rerun the same bercail land command`,
+        );
+      }
+      yield* say(`committed ${short} on ${where}: ${subject}\n`);
+      yield* say(`waiting for CI on it in hc terminal ${name}; the result comes to Shep as a land event\n`);
+      if (checked.why !== undefined) {
+        yield* say(`note: this commit has no workflow, but land cannot rule CI out, so it waits: ${checked.why}\n`);
+      }
+    }
     if (newBranch !== "") {
       yield* say(
-        `next: gt submit --no-stack --no-interactive --cwd ${quoted(root)}, so its PR opens and its CI runs\n`,
+        `next: gt submit --no-stack --no-interactive --cwd ${quoted(root)}, so its PR opens${checked.none ? "" : " and its CI runs"}\n`,
       );
       if (stack?.behind) {
         yield* say(
@@ -1261,17 +1278,18 @@ export const landRun = (dir: string, reviewer: string, given: string, newBranch:
     }
     const ref = full.rc === 0 ? ci || `bercail-land/${branch.out}/${sha}` : ci;
     const what = full.rc === 0 ? "land's" : "its";
+    const why = checked.none ? "" : `, so ${what} CI runs on that exact commit`;
     if (ref !== "" && PLAIN.test(ref)) {
       // In single quotes: PowerShell reads {commit} as a script block, bash and the guard read the same word.
-      yield* say(
-        `next: git -C ${quoted(root)} push origin '${sha}^{commit}:refs/heads/${ref}', so ${what} CI runs on that exact commit\n`,
-      );
+      yield* say(`next: git -C ${quoted(root)} push origin '${sha}^{commit}:refs/heads/${ref}'${why}\n`);
     } else if (ref !== "") {
       // PowerShell takes a curly quote as a quote too: past that alphabet, only bash's quoting holds.
       yield* say(
-        `next: git -C ${quoted(root)} push origin ${sha}^{commit}:refs/heads/${quoted(ref)}, so ${what} CI runs on that exact commit (quoted for bash)\n`,
+        `next: git -C ${quoted(root)} push origin ${sha}^{commit}:refs/heads/${quoted(ref)}${why} (quoted for bash)\n`,
       );
     } else {
-      yield* say(`next: git -C ${quoted(root)} push origin ${quoted(branch.out)}, so its CI runs\n`);
+      yield* say(
+        `next: git -C ${quoted(root)} push origin ${quoted(branch.out)}${checked.none ? ", if it lands by PR" : ", so its CI runs"}\n`,
+      );
     }
   });
