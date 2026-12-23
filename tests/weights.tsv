@@ -14,7 +14,7 @@ tests/behaviors.test.ts	0.039
 tests/benchmarks_replay.test.ts	1.800
 tests/benchmarks_replay_agent.test.ts	2.033
 tests/bstack.bats	633.597
-tests/ci_plan.bats	2.416
+tests/ci_plan.test.ts	0.179
 tests/cleanup.test.ts	165.414
 tests/client_install.bats	194.553
 tests/compiled.bats	9.357

@@ -1,1 +1,0 @@
-.github/actions/setup/action.yml .github/scripts/test-plan.sh lib/slots.sh skills/handoff/scripts/toml.sh tests/ci_plan.bats tests/run.sh tests/setup_suite.bash tests/test_helper.bash tests/tool_path.sh

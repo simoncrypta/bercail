@@ -48,7 +48,7 @@ Outside the smoke and live sets, Bats tests are moving to Vitest, a few files at
 |---|---|
 | `lint.bats` → `lint_grep_q.test.ts` | Vitest feeds the grep lint known-bad pipelines. The lint runs on the real tree for false positives. No separate good fixture, missing-file diagnostic or prescribed fix wording. |
 | `old_names.test.ts` | Keep migrations that can overwrite config, replace a symlink or remove a person's files. An old install with no bstack section is checked byte for byte, not by its wording. |
-| `plan.bats`, `ci_plan.bats` | The planner checks readers, disjoint shards and fallback to the full suite. The CI adapter checks event and job selection, including branches that need both Bats and Vitest. Don't repeat the Bats-only branch or test combined switches CI never passes. |
+| `plan.bats`, `ci_plan.test.ts` | The planner checks readers, disjoint shards and fallback to the full suite. The CI adapter checks event and job selection, including branches that need both Bats and Vitest. Don't repeat the Bats-only branch or test combined switches CI never passes. |
 | `deps.bats`, `omarchy.test.ts` | `deps.bats` checks what doctor reports and which executable installs; `omarchy.test.ts` checks what binding a second patch leaves on disk. Neither repeats the same run for each assertion. |
 | `bstack.bats`, `handoff_spawn.bats` | Drop the install summary's wording and the prompt helper's punctuation. The handoff still checks the issue id and the prompt sent to Pi. |
 
