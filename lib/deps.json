@@ -3,7 +3,7 @@
     "name": "pi",
     "source": "npm:@earendil-works/pi-coding-agent",
     "min": "1.5.1",
-    "why": "pi-claude-bridge 0.13.3 declares it in its peerDependencies.",
+    "why": "pi-claude-bridge 0.13.4 declares it in its peerDependencies.",
     "known": "1.10.0",
     "pinned_in": ["package.json"],
     "notes": "mise installs it as pi. @earendil-works/pi-ai, also a devDependency for the extensions' types, moves with it. docs/bstack.md, docs/bstack/01-setup.md, docs/development.md and lib/help.sh name the minimum. 1.9.1 alone plays a Radius intro on a profile's first fullscreen start, which takes a desk's first typed message; 1.10.0 turned it off. 1.10.0 lists gpt-6.3-astra with bstack/pi-models.json's limits, so an update takes that entry out of Pi's models.json; keep the entry, which is how an update recognises the one it wrote.",
@@ -14,7 +14,7 @@
     "source": "npm:pi-claude-bridge",
     "min": null,
     "why": null,
-    "known": "0.13.3",
+    "known": "0.13.4",
     "pinned_in": ["lib/bstack.sh:BSTACK_PI_BRIDGE"],
     "notes": "An exact pin. Its peerDependencies set pi's minimum. docs/bstack.md, docs/development.md and lib/help.sh name the version."
   },

@@ -2000,6 +2000,15 @@ it.effect("an override matching Shep's default warns, but GPT-only shares Astra 
     const dry = (model: string) => w.dispatch(w.create("r1", "fresh", { model }), { dryRun: true });
     const opus = "claude-bridge/claude-opus-5-5";
     expect((yield* dry(opus)).warning).toContain(opus);
+    const newest = "claude-bridge/claude-opus-5-6";
+    w.listing = `provider model context max-out thinking\n${[opus, newest].map((id) => `${id.replace("/", " ")} 1M 128K yes\n`).join("")}`;
+    expect((yield* dry(newest)).warning).toContain(newest);
+    expect((yield* dry(opus)).warning).toBeUndefined();
+    // An unrelated lead (a different provider) needs no Pi catalog read.
+    const piCalls = () => w.calls.filter((c) => c.startsWith("pi ")).length;
+    const before = piCalls();
+    expect((yield* dry("openai/gpt-6.3-astra")).warning).toBeUndefined();
+    expect(piCalls(), "dispatch must not read Pi's catalog for an unrelated lead").toBe(before);
     const config = join(w.home, ".config/bercail");
     mkdirSync(config, { recursive: true });
     writeFileSync(join(config, "config.toml"), `[bstack]\ngpt_only = true\n[shep]\nmodel = "${ASTRA}"\n`);

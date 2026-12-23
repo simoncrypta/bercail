@@ -309,9 +309,10 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   In Pi: /validate, /handoff, /bstack-setup, /how, /why, /unslop,
   /autopilot (a PR to green; pushes, never merges), /pr-review (on the current model in
   mixed mode), /statechart. For a Sol pass in GPT-only mode, use review-pr <url>.
-  [shep] model sets Shep and Discuss separately (claude-bridge/claude-opus-5-5:high
-  by default). They refuse models ending in -free. doctor shows both the desk
-  lead and Shep. [bstack] gpt_only = true overrides all pins and roles, including Shep:
+  [shep] model sets Shep and Discuss separately: opus, the newest Opus at each launch,
+  by default; sonnet:medium or a full model id also works. They refuse models ending in
+  -free. doctor shows both the desk lead and Shep.
+  [bstack] gpt_only = true overrides all pins and roles, including Shep:
   GPT-6.3 Astra works, GPT-6.2 Sol reviews. Both required, no Claude fallback.
   This governs new dispatches, not manual switches or saved session models.
   A pinned Sol judge refuses a different model even when idle.
@@ -321,7 +322,7 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   statechart = true installs tla-ts (npm),
   Lean 4 (mise) and the statechart skill: TLA+ models of stateful changes,
   checked with tla-ts, proved in Lean, and replayed on the real code.
-  Pi >=1.5.1 with pi-claude-bridge@0.13.3. Claude uses claude auth login; GPT
+  Pi >=1.5.1 with pi-claude-bridge@0.13.4. Claude uses claude auth login; GPT
   uses /login openai in pi. bercail update renders
   ~/.local/share/bercail/pi/, roles.json included, and sets a 40k compaction
   reserve per claude-bridge model in Pi's settings.json, so Pi compacts before

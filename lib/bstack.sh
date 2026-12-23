@@ -15,7 +15,7 @@ BSTACK_ROLES=(lead build judge)
 BSTACK_PI_DIR="${BERCAIL_SHARE_DIR}/pi"
 BSTACK_PI_TEMPLATES="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
 # The bridge declares the Pi it needs (peerDependencies); pi's min in lib/deps.json follows it.
-BSTACK_PI_BRIDGE="npm:pi-claude-bridge@0.13.3"
+BSTACK_PI_BRIDGE="npm:pi-claude-bridge@0.13.4"
 # Claude Code refuses a prompt within min(max output, 20k) + 3k tokens of the
 # window, so Pi's default 16384 reserve compacts too late on the bridge. 40k
 # compacts first, with room for the tool results Pi only estimates.
@@ -147,7 +147,8 @@ bstack_load_state() {
   BSTACK_CONNECTED="$(_bstack_pi_connected_ids)"
   BSTACK_MODELS=""
   BSTACK_VARIANTS=""
-  [[ -z "$BSTACK_CONNECTED" ]] || _bstack_pi_load_models
+  # Even with neither login: Shep's model is read from it.
+  _bstack_pi_load_models
   if [[ $BSTACK_GPT_ONLY == 1 ]]; then _bstack_gpt_pair; fi
   BSTACK_STATE_LOADED=1
 }
@@ -279,13 +280,14 @@ _bstack_pi_load_models() {
 }
 
 # The newest plain release of a spec in the catalog on stdin, or nothing. GPT
-# takes astra, then sol, then a plain release; sol takes only sol.
+# takes astra, then sol, then a plain release. The patterns are anchored: never a
+# -free, -fast, -flash or -healthcare variant.
 _bstack_pi_pick_model() {
   local list provider model=""
   list="$(cat)"
   case "$1" in
-    claude) model="$(grep -E '^claude-bridge/claude-opus-[0-9]+(-[0-9]{1,2})?$' <<<"$list" | sort -V | tail -1)" ;;
-    fable) model="$(grep -E '^claude-bridge/claude-fable-[0-9]+(-[0-9]{1,2})?$' <<<"$list" | sort -V | tail -1)" ;;
+    claude|opus) model="$(grep -E '^claude-bridge/claude-opus-[0-9]+(-[0-9]{1,2})?$' <<<"$list" | sort -V | tail -1)" ;;
+    fable|sonnet) model="$(grep -E "^claude-bridge/claude-$1-[0-9]+(-[0-9]{1,2})?\$" <<<"$list" | sort -V | tail -1)" ;;
     gpt)
       for provider in openai openai-codex; do
         grep -qxF "$provider" <<<"$BSTACK_CONNECTED" || continue
@@ -295,14 +297,30 @@ _bstack_pi_pick_model() {
         [[ -z "$model" ]] || break
       done
       ;;
-    sol)
+    astra|sol)
       for provider in openai openai-codex; do
         grep -qxF "$provider" <<<"$BSTACK_CONNECTED" || continue
-        model="$(grep -E "^$provider/gpt-[0-9][0-9.]*-sol\$" <<<"$list" | sort -V | tail -1)"
+        model="$(grep -E "^$provider/gpt-[0-9][0-9.]*-$1\$" <<<"$list" | sort -V | tail -1)"
         [[ -z "$model" ]] || break
       done
       ;;
   esac
+  printf '%s' "$model"
+}
+
+# A family's newest release, or the one named here when the loaded catalog has none.
+_bstack_newest() {
+  local model
+  model="$(_bstack_pi_pick_model "$1" <<<"$BSTACK_MODELS")"
+  if [[ -z "$model" ]]; then
+    case "$1" in
+      claude|opus) model="claude-bridge/claude-opus-5-5" ;;
+      sonnet) model="claude-bridge/claude-sonnet-5-5" ;;
+      fable) model="claude-bridge/claude-fable-5-2" ;;
+      gpt|astra) model="openai/gpt-6.3-astra" ;;
+      sol) model="openai/gpt-6.2-sol" ;;
+    esac
+  fi
   printf '%s' "$model"
 }
 
@@ -311,15 +329,25 @@ _bstack_pi_model_id() {
   printf '%s' "${1/\#/:}"
 }
 
-# Mixed profiles share extensions, not the desk's choice of model.
+# Mixed profiles share extensions, not the desk's choice of model. A family name
+# (opus, the default, sonnet:medium) is read from Pi's catalog at each launch, which
+# lists a provider only when Pi has a login for it.
 _shep_model() {
-  local pin
+  local pin level BSTACK_MODELS="${BSTACK_MODELS:-}" BSTACK_VARIANTS BSTACK_CONNECTED=$'openai\nopenai-codex'
   pin="$(toml_value "$BERCAIL_USER_CONFIG" shep model)"
   if [[ ${pin,,} =~ -free([:#]|$) ]]; then
     printf '%s' '[shep] model cannot be a -free model; choose a private model in config.toml'
     return 1
   fi
-  _bstack_pi_model_id "${pin:-claude-bridge/claude-opus-5-5:high}"
+  pin="$(_bstack_pi_model_id "${pin:-opus}")"
+  case "${pin%%:*}" in
+    claude|opus|sonnet|fable|gpt|astra|sol)
+      level="${pin#"${pin%%:*}"}"
+      [[ "${BSTACK_STATE_LOADED:-0}" -eq 1 ]] || _bstack_pi_load_models
+      pin="$(_bstack_newest "${pin%%:*}")${level:-:high}"
+      ;;
+  esac
+  printf '%s' "$pin"
 }
 
 _bstack_pi_model_argv() {

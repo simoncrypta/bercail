@@ -2,7 +2,7 @@
 // ended without one left behind.
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
-import { DEFAULT_SHEP_MODEL, modelId } from "../bstack.ts";
+import { BRIDGE, catalog, modelId, providers, releases, shepFamily, shepModel } from "../bstack.ts";
 import { errorText } from "../exec.ts";
 import { exists, readJson, realPath } from "../files.ts";
 import { decodeFields, loose, parseJson } from "../json.ts";
@@ -170,8 +170,23 @@ const modelWarning = (override?: string) =>
     if (lead === "") {
       return "The desk uses Pi's default. Dispatch cannot check it against Shep's model. Check [bstack] lead and your GPT login.";
     }
-    const shep = modelId(config.shep?.model || DEFAULT_SHEP_MODEL);
-    return lead && modelId(lead) === shep
+    if (lead === undefined) {
+      return undefined;
+    }
+    // Only a lead of Shep's own family needs Pi's catalog, for the release Shep takes.
+    const setting = config.shep?.model ?? "";
+    const family = shepFamily(setting);
+    const related =
+      family !== undefined &&
+      providers(family).some((provider) => releases(family, provider).some((re) => re.test(modelId(lead))));
+    const { rows } = related
+      ? yield* run("pi", ["--offline", "-e", BRIDGE, "--list-models"], undefined, 30_000).pipe(
+          Effect.map((stdout) => catalog(0, stdout)),
+          Effect.orElseSucceed(() => catalog(1, "")),
+        )
+      : catalog(1, "");
+    const shep = modelId(shepModel(setting, rows));
+    return modelId(lead) === shep
       ? `Desk model ${shep} is also Shep's model. Check the dispatch override or [bstack] lead. Run bercail reconfigure after changing the lead.`
       : undefined;
   });

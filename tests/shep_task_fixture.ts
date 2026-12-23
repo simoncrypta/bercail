@@ -102,6 +102,8 @@ export class World {
   };
   // handoff-spawn --check-model: every model, unless a test lists some.
   models: ReadonlyArray<string> | null = null;
+  // pi --list-models, as dispatch reads it for Shep's model.
+  listing = "";
   pr: Json = { headRefName: "fix", headRefOid: "", isCrossRepository: false };
   // bd update runs this before it writes, with the issue as it is then.
   beforeUpdate: (issue: Json) => void = () => {};
@@ -528,6 +530,9 @@ export class World {
                 return Effect.sync(() => ok(JSON.stringify(this.pr)));
               case SPAWN:
                 return Effect.sync(() => this.checkModel(args));
+              case "pi":
+                this.calls.push(`pi ${args.join(" ")}`);
+                return Effect.sync(() => ok(this.listing));
               case "timeout":
                 return Effect.sync(() => this.spawnUnderTimeout(args));
               default:

@@ -64,6 +64,27 @@ it("Shep defaults to Opus in its own folder and sessions, with Shep rules and in
   for (const name of ["inbox", "delivered"]) expect(statSync(join(state, name)).isDirectory()).toBe(true);
 });
 
+it("Shep takes the newest Opus Pi lists at each launch, unless [shep] model names another", (ctx) => {
+  const { stub, config, log, launch } = shep(ctx);
+  stub(
+    "pi",
+    `case " $* " in *" --list-models "*)
+      printf 'provider model context max-out thinking images\\n'
+      printf 'claude-bridge %s 1M 128K yes yes\\n' claude-opus-5-6 claude-opus-5-5 claude-opus-6-fast claude-sonnet-5-6
+      exit 0;;
+    esac
+    printf 'pi-arg %s\\n' "$@" >>"${log}"`,
+  );
+  expect(launch("run").args).toContain(" --model claude-bridge/claude-opus-5-6:high ");
+  for (const [setting, model] of [
+    ["sonnet:medium", "claude-sonnet-5-6:medium"],
+    ["claude-bridge/claude-opus-5-5:high", "claude-opus-5-5:high"],
+  ]) {
+    writeFileSync(config, `[shep]\nmodel = "${setting}"\n`);
+    expect(launch("run").args).toContain(` --model claude-bridge/${model} `);
+  }
+});
+
 it("Shep starts Pi with PI_CLIPBOARD_OSC52=1", (ctx) => {
   const { env, launch } = shep(ctx);
   env.PI_CLIPBOARD_OSC52 = "";

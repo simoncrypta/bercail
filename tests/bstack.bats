@@ -31,7 +31,7 @@ if [[ "$*" == *--credentials* ]]; then echo "credentials must never be requested
 case "$1" in
   --version) echo "${FAKE_PI_VERSION:-1.5.2}" ;;
   install)
-    [[ "$2" == npm:pi-claude-bridge@0.13.3 ]] || exit 2
+    [[ "$2" == npm:pi-claude-bridge@0.13.4 ]] || exit 2
     [[ -z "${FAKE_PI_INSTALL_FAIL:-}" ]] || exit 1
     mkdir -p "$HOME/.pi"
     touch "$HOME/.pi/bridge-installed"
@@ -44,7 +44,7 @@ case "$1" in
     ;;
   list)
     [[ -f "$HOME/.pi/bridge-installed" && -z "${FAKE_PI_BRIDGE_MISSING:-}" ]] || exit 0
-    printf 'User packages:\n  npm:pi-claude-bridge@0.13.3\n    /fake/bridge\n'
+    printf 'User packages:\n  npm:pi-claude-bridge@0.13.4\n    /fake/bridge\n'
     ;;
   auth)
     for id in ${FAKE_PI_READY:-}; do
@@ -53,14 +53,14 @@ case "$1" in
     printf '{"status":"not_ready"}\n'; exit 1 ;;
   -ne)
     # Fills the -e cache, and lists the models even when that install fails, exiting 0.
-    [[ "$*" == '-ne -e npm:pi-claude-bridge@0.13.3 --list-models' ]] || exit 2
+    [[ "$*" == '-ne -e npm:pi-claude-bridge@0.13.4 --list-models' ]] || exit 2
     mkdir -p "$HOME/.pi"
     printf '%s\n' "$*" >>"$HOME/.pi/cache-log"
     printf 'claude-bridge claude-opus-5-5 1M 128K yes yes\n'
     [[ -z "${FAKE_PI_CACHE_FAIL:-}" ]] || exit 0
     cache="$HOME/.pi/agent/tmp/extensions/npm/f35b2129/node_modules/pi-claude-bridge"
     mkdir -p "$cache"
-    printf '{"version":"0.13.3"}\n' >"$cache/package.json"
+    printf '{"version":"0.13.4"}\n' >"$cache/package.json"
     ;;
   --offline)
     # Pi's own catalog, as the cache in a scratch agent dir has it, with a dummy key.
@@ -78,7 +78,7 @@ case "$1" in
       exit 0
     fi
     # Like real Pi, it lists the bridge's models from any installed version.
-    [[ "$*" == '--offline -e npm:pi-claude-bridge@0.13.3 --list-models' ]] || exit 2
+    [[ "$*" == '--offline -e npm:pi-claude-bridge@0.13.4 --list-models' ]] || exit 2
     [[ -f "$HOME/.pi/bridge-installed" && -z "${FAKE_PI_BRIDGE_MISSING:-}" ]] || exit 3
     cat <<'EOF'
 provider   model                       context  max-out  thinking  images
@@ -103,6 +103,7 @@ EOF
     # Like real Pi, it adds the models in its models.json.
     jq -r '.providers | to_entries[] | .key as $p | .value.models[]? | "\($p) \(.id) 272K 128K yes yes"' \
       "$HOME/.pi/agent/models.json" 2>/dev/null || true
+    for id in ${FAKE_NEW_MODELS:-}; do printf '%s 1M 128K yes yes\n' "${id/\// }"; done
     ;;
   *)
     [[ -n "${FAKE_PI_LAUNCH_LOG:-}" ]] || exit 2
@@ -360,6 +361,19 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   assert_eq "openai/gpt-6.1-sol" "$(_bstack_pick_model gpt <<<"$m")" "none: the provider default"
 }
 
+@test "Shep takes the newest release of its family without a bercail change; an exact pin stays" {
+  reset_home
+  write_pi_config
+  export FAKE_PI_READY="claude-bridge openai"
+  export FAKE_NEW_MODELS="claude-bridge/claude-opus-5-6 claude-bridge/claude-opus-5-7-fast"
+  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  assert_eq claude-bridge/claude-opus-5-6:high "$(_shep_model)" "the default"
+  printf '[shep]\nmodel = "sol:low"\n' >>"$BERCAIL_USER_CONFIG"
+  assert_eq openai/gpt-6.1-sol:low "$(_shep_model)" "a family and a level"
+  sed -i 's|sol:low|claude-bridge/claude-opus-5-5|' "$BERCAIL_USER_CONFIG"
+  assert_eq claude-bridge/claude-opus-5-5 "$(_shep_model)" "an exact pin"
+}
+
 @test "the installed CLI reads files from the tree it was installed from" {
   reset_home
   local clone="$BATS_TEST_TMPDIR/clone"
@@ -483,7 +497,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
     || fail "review-pr's reviewer: $(cat "$p/review.json")"
   [[ -f "$p/agents/bstack-headless.md" ]] || fail "headless lead brief"
   jq -e --arg p "$p" '.[0:3] == ["pi", "--model", "openai/gpt-6.3-astra:high"]
-    and (index(["-e", "npm:pi-claude-bridge@0.13.3"]) != null)
+    and (index(["-e", "npm:pi-claude-bridge@0.13.4"]) != null)
     and (index(["-e", "\($p)/extensions/fallback.ts", "-e", "\($p)/extensions/web-search.ts", "-e", "\($p)/extensions/guard.ts"]) != null)
     and (index(["-e", "\($p)/extensions/pi-emphasis/index.ts"]) != null)
     and (index(["--prompt-template", "\($p)/prompts"]) != null)
@@ -505,7 +519,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   [[ ! -e "$(PI_TEMPLATES)" ]] || fail "deploy writes no herdr-core template: $(ls "$(PI_TEMPLATES)")"
 
   assert_eq 'mine' "$(jq -r .defaultModel "$HOME/.pi/agent/settings.json")" "unrelated settings preserved"
-  jq -e '.packages == ["npm:pi-claude-bridge@0.13.3"]' "$HOME/.pi/agent/settings.json" >/dev/null || fail "bridge installed"
+  jq -e '.packages == ["npm:pi-claude-bridge@0.13.4"]' "$HOME/.pi/agent/settings.json" >/dev/null || fail "bridge installed"
   assert_eq '{"token":"secret"}' "$(cat "$HOME/.pi/agent/auth.json")" "auth.json untouched"
 
   assert_eq "$(printf 'claude=claude-bridge/claude-opus-5-5#high\nfable=claude-bridge/claude-fable-5-2#high\ngpt=openai/gpt-6.3-astra#high\nopencode=opencode-go/kimi-k3.1-pro')" "$(<"$p/models")" "resolved models, no xAI"
@@ -1053,7 +1067,7 @@ gpt_only = true'
     [[ "$scratch" == "$BERCAIL_SCRATCH_ROOT/"* && ! -e "$scratch" ]] \
       || fail "$1 runs Pi on a scratch TMPDIR it removes after: $scratch"
     args=$'\n'"$(<"$FAKE_PI_LAUNCH_LOG")"$'\n'
-    has_run "$1" -e npm:pi-claude-bridge@0.13.3
+    has_run "$1" -e npm:pi-claude-bridge@0.13.4
     has_run "$1" -e "$p/extensions/fallback.ts" -e "$p/extensions/web-search.ts" -e "$p/extensions/guard.ts"
     has_run "$1" -e "$p/extensions/pi-emphasis/index.ts"
     has_run "$1" -e "$p/extensions/actor.ts"
@@ -1132,14 +1146,14 @@ PI
   local cache="$HOME/.pi/agent/tmp/extensions/npm/f35b2129/node_modules/pi-claude-bridge"
   mkdir -p "$cache" "$HOME/.pi/agent/tmp/extensions/npm/0ld0ld00/node_modules/pi-claude-bridge"
   printf '{"version":"0.12.0"}\n' >"$cache/package.json"
-  printf '{"version":"0.13.3"}\n' >"$HOME/.pi/agent/tmp/extensions/npm/0ld0ld00/node_modules/pi-claude-bridge/package.json"
+  printf '{"version":"0.13.4"}\n' >"$HOME/.pi/agent/tmp/extensions/npm/0ld0ld00/node_modules/pi-claude-bridge/package.json"
   deploy_bstack >/dev/null 2>"$err" || fail "deploy: $(cat "$err")"
   ! grep -q 'could not install' "$err" || fail "warned after a good install: $(cat "$err")"
   deploy_bstack >/dev/null 2>"$err" || fail "second deploy: $(cat "$err")"
-  assert_eq '-ne -e npm:pi-claude-bridge@0.13.3 --list-models' "$(cat "$HOME/.pi/cache-log")" "the old version in Pi's folder is replaced, once; another folder's pin does not count"
+  assert_eq '-ne -e npm:pi-claude-bridge@0.13.4 --list-models' "$(cat "$HOME/.pi/cache-log")" "the old version in Pi's folder is replaced, once; another folder's pin does not count"
   rm -rf "$HOME/.pi/agent/tmp"
   FAKE_PI_CACHE_FAIL=1 deploy_bstack >/dev/null 2>"$err" || fail "a failed cache install stops deploy: $(cat "$err")"
-  grep -qF 'could not install npm:pi-claude-bridge@0.13.3 for -e' "$err" || fail "no warning: $(cat "$err")"
+  grep -qF 'could not install npm:pi-claude-bridge@0.13.4 for -e' "$err" || fail "no warning: $(cat "$err")"
 }
 
 @test "deploy upgrades an older installed bridge to the pin, once, keeping other settings" {
@@ -1153,11 +1167,11 @@ PI
   out="$(bstack_status)"
   grep -q 'bridge: missing' <<<"$out" || fail "status counts an older bridge as the pin: $out"
   out="$(doctor_bstack)" && fail "doctor passes an older bridge: $out"
-  grep -q 'missing  bridge npm:pi-claude-bridge@0.13.3' <<<"$out" || fail "doctor bridge: $out"
+  grep -q 'missing  bridge npm:pi-claude-bridge@0.13.4' <<<"$out" || fail "doctor bridge: $out"
   deploy_bstack >/dev/null 2>&1 || fail "deploy"
   deploy_bstack >/dev/null 2>&1 || fail "second deploy"
-  assert_eq 'install npm:pi-claude-bridge@0.13.3' "$(cat "$HOME/.pi/install-log" 2>/dev/null)" "the pin installed once"
-  jq -e '.defaultModel == "mine" and (.packages | sort) == ["npm:pi-claude-bridge@0.13.3", {source:"npm:other@1.0.0", skills:[]}]' \
+  assert_eq 'install npm:pi-claude-bridge@0.13.4' "$(cat "$HOME/.pi/install-log" 2>/dev/null)" "the pin installed once"
+  jq -e '.defaultModel == "mine" and (.packages | sort) == ["npm:pi-claude-bridge@0.13.4", {source:"npm:other@1.0.0", skills:[]}]' \
     "$HOME/.pi/agent/settings.json" >/dev/null || fail "settings: $(cat "$HOME/.pi/agent/settings.json")"
   grep -q 'bridge: present' <<<"$(bstack_status)" || fail "status after the upgrade"
 }

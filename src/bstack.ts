@@ -2,7 +2,13 @@
 // Pi's offline catalog lists, each family's plain releases, and the variant
 // [bstack] effort asks for. sort -V orders the releases where the caller runs it.
 
-export const DEFAULT_SHEP_MODEL = "claude-bridge/claude-opus-5-5:high";
+import deps from "../lib/deps.json" with { type: "json" };
+
+// lib/bstack.sh's BSTACK_PI_BRIDGE: the version lib/deps.json knows, exactly.
+export const BRIDGE = deps
+  .filter((dep) => dep.name === "pi-claude-bridge")
+  .map((dep) => `${dep.source}@${dep.known}`)
+  .join("");
 
 export const modelId = (model: string) =>
   model.split("#", 1)[0].replace(/:(?:off|minimal|low|medium|high|xhigh|max)$/, "");
@@ -29,12 +35,62 @@ export const catalog = (exitCode: number, stdout: string) => ({
 });
 export type Catalog = ReturnType<typeof catalog>;
 
+// _bstack_pi_providers: the Pi providers behind a family, in login order.
+export type Provider = "claude-bridge" | "openai" | "openai-codex";
+export const providers = (family: string): ReadonlyArray<Provider> =>
+  ["gpt", "astra", "sol"].includes(family) ? ["openai", "openai-codex"] : ["claude-bridge"];
+
 // _bstack_pi_pick_model's plain releases from one provider, in the order it
 // tries them: GPT's astra, then sol, then a plain release.
-export const releases = (family: string, provider: string) =>
-  family === "gpt"
-    ? ["-astra", "-sol", ""].map((tail) => new RegExp(`^${provider}/gpt-[0-9][0-9.]*${tail}$`))
-    : [new RegExp(`^claude-bridge/claude-${family === "claude" ? "opus" : "fable"}-[0-9]+(-[0-9]{1,2})?$`)];
+export const releases = (family: string, provider: string) => {
+  switch (family) {
+    case "gpt":
+      return ["-astra", "-sol", ""].map((tail) => new RegExp(`^${provider}/gpt-[0-9][0-9.]*${tail}$`));
+    case "astra":
+    case "sol":
+      return [new RegExp(`^${provider}/gpt-[0-9][0-9.]*-${family}$`)];
+    default:
+      return [new RegExp(`^claude-bridge/claude-${family === "claude" ? "opus" : family}-[0-9]+(-[0-9]{1,2})?$`)];
+  }
+};
+
+// _bstack_newest's models for a catalog that lists no release of a family.
+const NAMED: Readonly<Record<string, string>> = {
+  claude: "claude-bridge/claude-opus-5-5",
+  opus: "claude-bridge/claude-opus-5-5",
+  sonnet: "claude-bridge/claude-sonnet-5-5",
+  fable: "claude-bridge/claude-fable-5-2",
+  gpt: "openai/gpt-6.3-astra",
+  astra: "openai/gpt-6.3-astra",
+  sol: "openai/gpt-6.2-sol",
+};
+
+// _bstack_newest. Per provider, the first pattern in releases() that matches
+// anything wins (GPT's astra, else sol, else plain), then its numerically
+// highest id, as sort -V does. Never a higher-numbered release of a later pattern.
+export const newest = (rows: Catalog["rows"], family: string) => {
+  const collator = new Intl.Collator("en", { numeric: true });
+  for (const provider of providers(family)) {
+    for (const re of releases(family, provider)) {
+      const ids = rows.map((row) => row.id).filter((id) => re.test(id));
+      const last = ids.toSorted(collator.compare).at(-1);
+      if (last !== undefined) {
+        return last;
+      }
+    }
+  }
+  return NAMED[family] ?? "";
+};
+
+// _shep_model: the family [shep] model names, Opus by default, or undefined for an exact pin.
+export const shepFamily = (setting: string) =>
+  /^(claude|opus|sonnet|fable|gpt|astra|sol)(?:[:#]|$)/.exec(setting || "opus")?.[1];
+export const shepModel = (setting: string, rows: Catalog["rows"]) => {
+  const family = shepFamily(setting);
+  return family === undefined
+    ? setting
+    : `${newest(rows, family)}${setting.slice(family.length).replace("#", ":") || ":high"}`;
+};
 
 // _bstack_variant: the highest level up to EFFORT that MODEL offers. $(...)
 // joins awk's line for each of its rows, so a row that does not think, before

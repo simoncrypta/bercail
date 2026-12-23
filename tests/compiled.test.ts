@@ -544,7 +544,8 @@ describe("doctor", () => {
   const NO_CLAUDE = "  --  bstack claude: not logged in (claude auth login)";
   const NO_GPT = "  --  bstack gpt: not logged in (/login openai (inside pi))";
   const NO_LOGIN = "  missing  bstack login: none of Claude Code, openai is ready in Pi";
-  const routes = (lead: string) => `  ok  bstack (lead=${lead}, shep=claude-bridge/claude-opus-5-5:high)`;
+  const routes = (lead: string, shep = "claude-bridge/claude-opus-5-5") =>
+    `  ok  bstack (lead=${lead}, shep=${shep}:high)`;
   const LEAD_OK = routes("synthetic/g");
   const verdicts = (ok = true) => [NO_CLAUDE, ...(ok ? [LEAD_OK] : [])];
   const led = (model: string) => [NO_CLAUDE, routes(model)];
@@ -2243,8 +2244,8 @@ esac
         expect(lines.filter((line) => line !== LEAD_OK && /secret|claude-opus/.test(String(line)))).toEqual([]);
         expect(exit._tag).toBe(ok && jq ? "Success" : "Failure");
         expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(
-          // Unlisted for the bridge, the catalog waits for GPT's verdict.
-          listed ? ASKED : `--version\n${jq ? auth("openai") + LIST : ""}`,
+          // Unlisted for the bridge, the catalog waits for GPT's verdict, or for Shep's model.
+          listed ? ASKED : `--version\n${jq ? auth("openai") : ""}${LIST}`,
         );
         const dir = env.PI_CODING_AGENT_DIR ?? `${home.home}/.pi/agent`;
         if (existsSync(join(home.bin, "jq"))) {
@@ -3096,14 +3097,14 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       resolved(`${OPUS}#high`, FABLE, "pinned/g#low"),
     ],
     [
-      "asks for no catalog with no login ready and the bridge undeclared",
+      "reads the catalog last, for Shep's model, with no login ready and the bridge undeclared",
       ({ bin, home }) => {
         loggedOut(bin);
         piSays(bin, "auth-openai", NOT_READY);
         piSays(bin, "auth-openai-codex", READY, "", 1);
         piSettings(join(home, ".pi/agent"), "{}");
         return {
-          argv: auth("openai") + auth("openai-codex"),
+          argv: auth("openai") + auth("openai-codex") + LIST,
           lines: [BRIDGE_MISSING, CLAUDE_NONE],
           verdicts: [NO_CLAUDE, ...NONE_READY],
         };
@@ -3211,7 +3212,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           const all = (yield* TestConsole.logLines).slice(before);
           // The lead's line, even past an earlier failure, unless bstack's own section failed.
           const local = stale || [...lines, ...verdicts].some((line) => /^  (missing|unknown)  /.test(line));
-          const after = [...verdicts, ...(local ? [] : [routes(lead)])];
+          const after = [...verdicts, ...(local ? [] : [routes(lead, OPUS)])];
           const tail = [...lines, EMPHASIS_OK, GUARD_OK, ...(stale ? [STALE_MODELS] : []), ...after];
           expect(all.slice(-tail.length)).toEqual(tail);
           expect(exit._tag).toBe(local || fails ? "Failure" : "Success");

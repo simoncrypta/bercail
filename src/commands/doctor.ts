@@ -20,8 +20,8 @@ import {
   shippedBytes,
   sourceTree,
 } from "../platform/posix/installSource.ts";
-import type { Catalog } from "../bstack.ts";
-import { catalog, DEFAULT_SHEP_MODEL, known, releases, variant } from "../bstack.ts";
+import type { Catalog, Provider } from "../bstack.ts";
+import { BRIDGE, catalog, known, providers, releases, shepModel, variant } from "../bstack.ts";
 import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
 import { at } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
@@ -108,10 +108,6 @@ const PI_KEYS_SHADOWED = String.raw`
 // dep_min: the minimum lib/deps.json sets for a tool.
 export const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? "";
 
-// lib/bstack.sh's BSTACK_PI_BRIDGE: the version lib/deps.json knows, exactly.
-const bridge = Option.getOrThrow(Option.fromUndefinedOr(deps.find((dep) => dep.name === "pi-claude-bridge")));
-const BRIDGE = `${bridge.source}@${bridge.known}`;
-
 const EMPHASIS = "extensions/pi-emphasis/index.ts";
 // doctor_bstack's rendered and generated files in report order. The paired CLI
 // smoke compares the entire list to Bash when no profile has been deployed.
@@ -160,10 +156,6 @@ const GUARD_ZERO = "0\t0\t0\t\n";
 const FAMILIES = ["claude", "fable", "gpt"] as const;
 type Family = (typeof FAMILIES)[number];
 const isFamily = (spec: string): spec is Family => FAMILIES.some((family) => family === spec);
-// _bstack_pi_providers: the Pi providers behind a family, in login order.
-type Provider = "claude-bridge" | "openai" | "openai-codex";
-const providers = (family: Family): ReadonlyArray<Provider> =>
-  family === "gpt" ? ["openai", "openai-codex"] : ["claude-bridge"];
 const LOGIN = { claude: "claude auth login", gpt: "/login openai (inside pi)" };
 // _bstack_pi_connected_ids's verdict on pi auth check --json.
 const PI_READY = '.status == "ready"';
@@ -990,7 +982,7 @@ const sections = Effect.gen(function* () {
     if (!any) {
       yield* fail("  missing  bstack login: none of Claude Code, openai is ready in Pi");
     }
-    const shep = setting("shep", "model") || DEFAULT_SHEP_MODEL;
+    const shep = shepModel(setting("shep", "model") ?? "", (yield* listing).rows);
     if (/-free([:#]|$)/i.test(shep)) {
       return yield* fail("  refused  [shep] model cannot be a -free model; choose a private model in config.toml");
     }

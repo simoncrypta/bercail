@@ -39,13 +39,41 @@ it("GPT-only doctor needs both models and the matching profile, not the Claude b
 });
 
 it("doctor shows Shep's default and override separately from an Astra desk lead", (ctx) => {
-  const { healthyHost, config, sameAsBash } = doctorHost(ctx);
+  const { healthyHost, config, profile, env, sameAsBash } = doctorHost(ctx);
   healthyHost();
   appendFileSync(config, '[bstack]\nlead = "openai/gpt-6.3-astra:high"\n');
   const route = "ok  bstack (lead=openai/gpt-6.3-astra:high, shep=";
   expect(sameAsBash().output).toContain(`${route}claude-bridge/claude-opus-5-5:high)`);
+  env.FAKE_NEW_MODELS =
+    "claude-bridge claude-opus-5-5 1 1 yes\\nclaude-bridge claude-opus-5-6 1 1 yes\\nclaude-bridge claude-opus-6-fast 1 1 yes\\n";
+  const models = join(profile, "models");
+  writeFileSync(models, readFileSync(models, "utf8").replace("claude=", "claude=claude-bridge/claude-opus-5-6#high"));
+  expect(sameAsBash().output).toContain(`${route}claude-bridge/claude-opus-5-6:high)`);
   appendFileSync(config, '[shep]\nmodel = "opencode-go/kimi-k3.1-pro#medium"\n');
   expect(sameAsBash().output).toContain(`${route}opencode-go/kimi-k3.1-pro:medium)`);
+});
+
+// F1: gpt takes Astra, then Sol, then a plain release. A Sol numbered above the
+// newest Astra must not win in TS while bash picks Astra.
+it("Shep's gpt family takes Astra before a newer Sol, and bash agrees", (ctx) => {
+  const { healthyHost, config, env, profile, sameAsBash } = doctorHost(ctx);
+  healthyHost();
+  env.FAKE_OPENAI_STATUS = '{"status":"ready"}';
+  appendFileSync(config, '[shep]\nmodel = "gpt"\n');
+  const models = join(profile, "models");
+  writeFileSync(models, "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/kimi-k3.1-pro\n");
+  // A Sol and a plain GPT numbered above the newest Astra: Astra still wins.
+  env.FAKE_NEW_MODELS = "openai gpt-6.2-sol 1 1 yes\\nopenai gpt-6.15-sol 1 1 yes\\nopenai gpt-6.20 1 1 yes\\n";
+  expect(sameAsBash().output).toContain("shep=openai/gpt-6.10-astra:high)");
+  // With no Astra listed, the highest Sol is the pick; the models file is deployed to match.
+  delete env.FAKE_NEW_MODELS;
+  env.FAKE_PI_MODELS =
+    "claude-bridge claude-opus-5-5 1 1 yes\\nopenai gpt-6.2-sol 1 1 yes\\nopenai gpt-6.5-sol 1 1 yes\\nopenai gpt-6.4 1 1 yes\\n";
+  writeFileSync(
+    models,
+    "claude=claude-bridge/claude-opus-5-5#high\nfable=\ngpt=openai/gpt-6.5-sol#high\nopencode=opencode-go/kimi-k3.1-pro\n",
+  );
+  expect(sameAsBash().output).toContain("shep=openai/gpt-6.5-sol:high)");
 });
 
 it("doctor refuses a -free Shep model even with an effort suffix", (ctx) => {
