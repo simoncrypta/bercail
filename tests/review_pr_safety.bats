@@ -65,6 +65,7 @@ gather_git() {
 }
 
 @test "an existing unmarked user sibling stays untouched" {
+  need_compiled
   local sibling before
   R_STACK="$BATS_TEST_TMPDIR/stack-5"
   mkdir -p "$R_STACK"
@@ -76,25 +77,30 @@ gather_git() {
   if (_review_ensure_worktree "$main" "$sibling" "$head") >"$BATS_TEST_TMPDIR/refused" 2>&1; then
     fail 'reused an unmarked user worktree'
   fi
+  grep -qF "not this stack's review worktree" "$BATS_TEST_TMPDIR/refused" || fail "another refusal: $(<"$BATS_TEST_TMPDIR/refused")"
   [[ "$(git -C "$sibling" branch --show-current)" == user-work ]] || fail 'detached the user branch'
   [[ "$(git -C "$sibling" rev-parse HEAD)" == "$base" ]] || fail 'moved the user head'
   [[ "$(git -C "$sibling" status --porcelain)" == "$before" ]] || fail 'changed staged user edits'
 }
 
 @test "a dirty review worktree stays untouched" {
+  need_compiled
   dirty_review_worktree
   if (_review_ensure_worktree "$main" "$owned" "$base") >"$BATS_TEST_TMPDIR/refused-dirty" 2>&1; then
     fail 'moved a dirty review worktree'
   fi
+  grep -qF 'it has local changes' "$BATS_TEST_TMPDIR/refused-dirty" || fail "another refusal: $(<"$BATS_TEST_TMPDIR/refused-dirty")"
   [[ "$(git -C "$owned" rev-parse HEAD)" == "$head" ]] || fail 'moved the dirty review head'
 }
 
 @test "a user branch attached in the review worktree stays untouched" {
+  need_compiled
   dirty_review_worktree
   git -C "$owned" switch -qc user-review
   if (_review_ensure_worktree "$main" "$owned" "$base") >"$BATS_TEST_TMPDIR/refused-attached" 2>&1; then
     fail 'detached a user branch in the review worktree'
   fi
+  grep -qF 'it is on user-review' "$BATS_TEST_TMPDIR/refused-attached" || fail "another refusal: $(<"$BATS_TEST_TMPDIR/refused-attached")"
   [[ "$(git -C "$owned" branch --show-current)" == user-review ]] || fail 'detached the review user branch'
 }
 

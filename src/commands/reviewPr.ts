@@ -17,6 +17,7 @@ import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
+import { checkWorktree, closeCheck, markedStack } from "../reviewWorktree.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
 import { reviewForge } from "./reviewForge.ts";
@@ -307,12 +308,28 @@ const localStack = Effect.gen(function* () {
       : process.cwd();
   }
   const gitDir = yield* gitOut(["rev-parse", "--absolute-git-dir"], { quiet: true });
-  const marker = `${gitDir.out}/bercail-review-stack`;
-  if (!gitDir.ok || !(yield* isFile(marker))) {
-    return "";
-  }
-  return (yield* readText(marker).pipe(Effect.orElseSucceed(() => ""))).replace(/\n+$/, "");
+  return gitDir.ok ? ((yield* markedStack(gitDir.out)) ?? "") : "";
 });
+
+// close's stack when it is given none, or an empty line: a closed one is gone.
+const local = Command.make("local-stack", {}, () =>
+  Effect.gen(function* () {
+    const stack = yield* localStack;
+    yield* Console.log((yield* isFile(`${stack}/stack.json`)) ? stack : "");
+  }),
+);
+
+const switchCheck = Command.make(
+  "check-worktree",
+  { stack: Argument.String("stack"), worktree: Argument.String("worktree") },
+  ({ stack, worktree }) => checkWorktree(stack, worktree),
+);
+
+const removeCheck = Command.make(
+  "close-check",
+  { stack: Argument.String("stack"), worktree: Argument.String("worktree"), force: Argument.Int("force") },
+  ({ stack, worktree, force }) => closeCheck(stack, worktree, force !== 0),
+);
 
 const LoadStack = Schema.Struct({
   ...StateStack.fields,
@@ -491,5 +508,8 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     ghStackView,
     graphite,
     discover,
+    local,
+    switchCheck,
+    removeCheck,
   ]),
 );

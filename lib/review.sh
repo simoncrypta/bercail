@@ -256,20 +256,11 @@ _review_need_worktree() {
   [[ -n "$1" ]] || die "no review worktree in $R_STACK/stack.json; run review-pr <url> again"
 }
 
+# Dies unless it is this stack's review worktree with nothing to lose in a switch
+# (src/reviewWorktree.ts).
 _review_check_worktree() {
-  local wt="$1" gd
-  _review_need_worktree "$wt"
-  gd="$(git -C "$wt" rev-parse --absolute-git-dir)" || return 1
-  [[ ! -L "$wt" && -f "$gd/bercail-review-stack" && "$(<"$gd/bercail-review-stack")" == "$R_STACK" ]] \
-    || die "refusing to switch $wt: not this stack's review worktree"
-  # Detached, or on a PR's branch that review-pr checkout put it on.
-  local branch
-  if branch="$(git -C "$wt" symbolic-ref -q HEAD)" && branch="${branch#refs/heads/}" \
-    && ! jq -e --arg b "$branch" 'any(.prs[]; .head == $b)' "$R_STACK/stack.json" >/dev/null 2>&1; then
-    die "refusing to switch $wt: it is on $branch, not detached or on a PR's branch"
-  fi
-  [[ -z "$(git -C "$wt" status --porcelain)" ]] \
-    || die "refusing to switch $wt: it has local changes"
+  _review_need_worktree "$1"
+  run_compiled review-pr check-worktree -- "$R_STACK" "$1" || exit 1
 }
 
 # Outside the checkout, in the per-worktree git dir, so card/dir find the stack
@@ -278,15 +269,6 @@ _review_write_marker() {
   local gd
   gd="$(git -C "$1" rev-parse --absolute-git-dir)"
   printf '%s\n' "$2" >"$gd/bercail-review-stack"
-}
-
-_review_read_marker() {
-  local gd stack
-  gd="$(git rev-parse --absolute-git-dir 2>/dev/null)" || return 1
-  [[ -f "$gd/bercail-review-stack" ]] || return 1
-  stack="$(<"$gd/bercail-review-stack")"
-  [[ -f "$stack/stack.json" ]] || return 1
-  printf '%s' "$stack"
 }
 
 # --- the stack ----------------------------------------------------------------
@@ -860,28 +842,6 @@ _review_stack_of() {
   printf '%s' "${hits[0]:-}"
 }
 
-# Only a worktree review-pr made for this stack is removed, and never one with
-# work in it unless --force.
-_review_close_check() {
-  local wt="$1" force="$2" gd marked="" head
-  gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" \
-    || die "refusing to remove $wt: not a git worktree; move it away, then close again"
-  [[ "$gd" != "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" ]] \
-    || die "refusing to remove $wt: it is a main checkout"
-  [[ ! -f "$gd/bercail-review-stack" ]] || marked="$(cd "$(<"$gd/bercail-review-stack")" 2>/dev/null && pwd -P || true)"
-  [[ ! -L "$wt" && "$marked" == "$R_STACK" ]] \
-    || die "refusing to remove $wt: not this stack's review worktree"
-  [[ "$force" -eq 0 ]] || return 0
-  [[ -z "$(git -C "$wt" status --porcelain)" ]] \
-    || die "refusing to remove $wt: it has local changes; commit or move them, or pass --force to drop them"
-  # A commit made on the detached worktree is on no branch and would go with it.
-  head="$(git -C "$wt" rev-parse HEAD)"
-  if ! git -C "$wt" symbolic-ref -q HEAD >/dev/null \
-    && ! jq -e --arg sha "$head" 'any(.prs[]; .head_sha == $sha)' "$R_STACK/stack.json" >/dev/null; then
-    die "refusing to remove $wt: its HEAD $head is on no branch and is no PR's head; put a branch on it (git -C $wt switch -c NAME), or pass --force to drop it"
-  fi
-}
-
 # Remove what review-pr <url> made for one stack: its worktree, its desk, its
 # run dir, then its Herdr space. The space goes last, since close may run from a
 # terminal in it. Nothing left to remove is not an error.
@@ -903,9 +863,7 @@ review_close() {
     n="$R_WANT"
     repos=("$root/$R_HOST/$R_OWNER/$R_REPO")
   else
-    if [[ -z "$stack" ]]; then
-      if [[ -f "$PWD/stack.json" ]]; then stack="$PWD"; else stack="$(_review_read_marker || true)"; fi
-    fi
+    [[ -n "$stack" ]] || stack="$(run_compiled review-pr local-stack)"
     if [[ -n "$n" && -n "$stack" ]]; then
       repos=("$(dirname "$stack")")
     elif [[ -n "$n" ]]; then
@@ -953,7 +911,8 @@ review_close() {
     space="$(jq -r '.space // empty' "$R_STACK/stack.json")"
   fi
   if [[ -n "$wt" && -e "$wt" ]]; then
-    _review_close_check "$wt" "$force"
+    # Only a worktree review-pr made for this stack, never one with work in it unless --force.
+    run_compiled review-pr close-check -- "$R_STACK" "$wt" "$force"
     wt="$(cd "$wt" && pwd -P)"
     common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
     branch="$(git -C "$wt" symbolic-ref -q --short HEAD || true)"
