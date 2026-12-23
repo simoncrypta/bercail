@@ -89,6 +89,19 @@ _fast_sleep() {
   export PATH="$BATS_TEST_TMPDIR/fast-sleep:$PATH"
 }
 
+# Poll until $1 is true, or $2 seconds pass. The sleep is the poll, not a guess.
+wait_for() {
+  local cond="$1" secs="${2:-30}" i
+  for ((i = 0; i < secs * 10; i++)); do
+    # shellcheck disable=SC2294 # the condition is the signal the caller names
+    if eval "$cond"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
 # A --branch spawn through the real herdr-layout.sh, with fake wt, Herdr app and
 # hc. hc run's argv lands in $DESK_ARGV, its calls in $DESK_HC_LOG. wt and the
 # app log to $DESK_HERDR_LOG; the shown space is in $DESK_SHOWN (sp-keep first),
@@ -202,6 +215,15 @@ HC
   : >"$DESK_HC_LOG"
   export DESK_HC_NONE="$BATS_TEST_TMPDIR/$name-hc-none.json"
   printf '{"terminals":[]}\n' >"$DESK_HC_NONE"
+}
+
+# _desk_fixture with no window on this machine: the app answers nothing (each
+# call still logged), and hc is a stand-in core (tests/fixtures/hc-core).
+_desk_headless() {
+  _desk_fixture "$1"
+  printf '#!/bin/sh\nprintf "herdr-app %%s\\n" "$*" >>"$DESK_HERDR_LOG"\nexit 1\n' >"$DESK_BIN/herdr-app"
+  cp "$ROOT/tests/fixtures/hc-core" "$DESK_BIN/hc"
+  export HC_STATE="$BATS_TEST_TMPDIR/$1-hc.json" HC_LOG="$DESK_HC_LOG"
 }
 
 # The repo has one approved project pre-start hook, as wt's approvals list it.

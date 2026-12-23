@@ -27,19 +27,6 @@ teardown() {
   done <"$reap"
 }
 
-# Poll until $1 is true, or $2 seconds pass. The sleep is the poll, not a guess.
-wait_for() {
-  local cond="$1" secs="${2:-30}" i
-  for ((i = 0; i < secs * 10; i++)); do
-    # shellcheck disable=SC2294 # the condition is the signal the caller names
-    if eval "$cond"; then
-      return 0
-    fi
-    sleep 0.1
-  done
-  return 1
-}
-
 # A zombie still answers kill -0. Gone means exited, reaped or not.
 _gone() {
   local stat
@@ -150,107 +137,6 @@ EOF
     kill -KILL -- "-$pid" 2>/dev/null || true
     fail "SIGTERM killed the watchdog but left gt running"
   fi
-}
-
-@test "a --branch spawn first opens a plain space on a main checkout with none, and keeps the shown space" {
-  local out main first
-  _desk_fixture mainspace
-  git -C "$DESK_REPO" branch -M trunk
-  main="$(cd "$DESK_REPO" && pwd -P)"
-  out="$(_desk_spawn 2>"$BATS_TEST_TMPDIR/mainspace.err")" \
-    || fail "branch spawn failed: $out $(cat "$BATS_TEST_TMPDIR/mainspace.err")"
-  first="$(grep -m1 '^herdr-app do space.new' "$DESK_HERDR_LOG")"
-  [[ "$first" == "herdr-app do space.new --name Trunk_Mainspace --folder $main --tab Shell" ]] \
-    || fail "the main checkout's space comes before the desk's: $(cat "$DESK_HERDR_LOG")"
-  [[ "$(grep -c '^run ' "$DESK_HC_LOG")" -eq 1 ]] && grep -q "^run .*--cwd $main.feat " "$DESK_HC_LOG" \
-    || fail "one desk, in the worktree, none on main: $(cat "$DESK_HC_LOG")"
-  [[ "$(cat "$DESK_SHOWN")" == sp-keep ]] || fail "the shown space changed to $(cat "$DESK_SHOWN")"
-}
-
-# _desk_fixture with no window on this machine: the app answers nothing (each
-# call still logged), and hc is a stand-in core (tests/fixtures/hc-core).
-_desk_headless() {
-  _desk_fixture "$1"
-  printf '#!/bin/sh\nprintf "herdr-app %%s\\n" "$*" >>"$DESK_HERDR_LOG"\nexit 1\n' >"$DESK_BIN/herdr-app"
-  cp "$ROOT/tests/fixtures/hc-core" "$DESK_BIN/hc"
-  export HC_STATE="$BATS_TEST_TMPDIR/$1-hc.json" HC_LOG="$DESK_HC_LOG"
-}
-
-@test "with no window, a --branch spawn makes the main checkout's space, then the desk's, through hc" {
-  local out main shells desk
-  _desk_headless headless
-  git -C "$DESK_REPO" branch -M trunk
-  main="$(cd "$DESK_REPO" && pwd -P)"
-  out="$(_desk_spawn 2>"$BATS_TEST_TMPDIR/headless.err")" \
-    || fail "headless spawn failed: $out $(cat "$BATS_TEST_TMPDIR/headless.err")"
-  shells="$(jq -c '[.[] | select(.labels["herdr.space"] != null)]' "$HC_STATE")"
-  jq -e --arg m "$main" 'length == 2
-    and .[0].cwd == $m and .[0].labels["bercail.space_name"] == "Trunk_Headless"
-    and .[1].cwd == ($m + ".feat") and .[1].labels["bercail.space_name"] == "Feat_Headless"' <<<"$shells" >/dev/null \
-    || fail "the main checkout's Shell first, then the desk's, each named: $shells"
-  desk="$(jq -c '[.[] | select(.labels["bercail.role"] == "agent")]' "$HC_STATE")"
-  jq -e --argjson sh "$shells" --arg id "$ISSUE" 'length == 1 and .[0].parent == $sh[1].address
-    and .[0].labels["bercail.space"] == $sh[1].labels["herdr.space"] and .[0].labels["bercail.issue"] == $id' <<<"$desk" >/dev/null \
-    || fail "one desk, under the worktree's Shell, labelled with its space and issue: $desk"
-  jq -e --argjson sh "$shells" --argjson d "$desk" \
-    '.agent_started and .space == $sh[1].labels["herdr.space"] and .desk == $d[0].address' <<<"$out" >/dev/null \
-    || fail "the spawn JSON names the space and desk: $out"
-  if grep -q '^herdr-app do' "$DESK_HERDR_LOG"; then
-    fail "no window: no app commands, so no focus change; log=$(cat "$DESK_HERDR_LOG")"
-  fi
-}
-
-@test "with no window, a duplicate branch request during a spawn is refused by the lock, whatever mkdir returns" {
-  need flock
-  _desk_headless twice
-  local a out rc=0 gate="$BATS_TEST_TMPDIR/gate"
-  # uutils' mkdir (Ubuntu 26.04's) returns 0 when the folder appears during its
-  # call. This one always does, so the race CI lost once is every run here.
-  printf '#!/usr/bin/env bash\ncommand -p mkdir "$@" 2>/dev/null || [[ -d "${!#}" ]]\n' >"$DESK_BIN/mkdir"
-  # The first spawn's desk waits for $gate (30s at most), lock held; any later desk goes on.
-  mv "$DESK_BIN/hc" "$DESK_BIN/hc-core"
-  cat >"$DESK_BIN/hc" <<'HC'
-#!/usr/bin/env bash
-if [[ "$1" == run && " $* " == *" bercail.role=agent "* ]] && (set -C && : >"$GATE.in") 2>/dev/null; then
-  for ((i = 0; i < 600; i++)); do [[ ! -e "$GATE" ]] || break; sleep 0.05; done
-fi
-exec "${0%/*}/hc-core" "$@"
-HC
-  chmod +x "$DESK_BIN/mkdir" "$DESK_BIN/hc"
-  export GATE="$gate"
-  _desk_spawn >"$BATS_TEST_TMPDIR/twice-1.out" 2>&1 &
-  a=$!
-  wait_for "[[ -e $gate.in ]]" || fail "the first spawn never reached its desk: $(cat "$BATS_TEST_TMPDIR/twice-1.out")"
-  out="$(_desk_spawn --branch other 2>&1)" || rc=$?
-  : >"$gate"
-  # Not a bare wait: with BATS_TEST_TIMEOUT set, bats's watchdog is a child too.
-  wait "$a" || fail "the first spawn failed: $(cat "$BATS_TEST_TMPDIR/twice-1.out")"
-  [[ "$rc" -ne 0 && "$out" == *"visible dispatch lock held"* ]] || fail "the lock did not stop the duplicate: $out"
-  jq -e --arg m "$(cd "$DESK_REPO" && pwd -P)" '[.[] | select(.labels["herdr.space"] != null and .cwd == $m)] | length == 1' \
-    "$HC_STATE" >/dev/null || fail "one Shell space on the main checkout: $(cat "$HC_STATE")"
-  [[ "$(jq '[.[] | select(.labels["bercail.role"] == "agent")] | length' "$HC_STATE")" -eq 1 ]] \
-    || fail "one task, one owner: $(cat "$HC_STATE")"
-  [[ "$(wc -l <"$DESK_STATE/bercail/handoffs.jsonl")" -eq 1 ]] || fail "one handoff line: $(cat "$DESK_STATE/bercail/handoffs.jsonl")"
-  [[ ! -e "$DESK_REPO/.git/bercail-task.lock" ]] || fail "the first spawn kept its lock"
-}
-
-@test "a spawn that set -e stops after it took the lock still releases it" {
-  local out
-  _desk_fixture stale
-  # A helper that fails as it is sourced: an exit by set -e, not handoff_die.
-  echo false >>"$DESK_HOME/.config/worktrunk/herdr-layout.sh"
-  out="$(_desk_spawn 2>&1)" && fail "the spawn went on: $out"
-  [[ ! -e "$DESK_REPO/.git/bercail-task.lock" ]] || fail "the lock stayed, so every later spawn is refused: $out"
-  [[ "$out" != *"unbound variable"* ]] || fail "$out"
-}
-
-@test "a raw spawn is refused while dispatch holds the repo's lock folder, and leaves it" {
-  local out
-  _desk_fixture dispatching
-  mkdir "$DESK_REPO/.git/bercail-task.lock"
-  out="$(_desk_spawn 2>&1)" && fail "the spawn went on: $out"
-  [[ "$out" == *"visible dispatch lock held"* ]] || fail "$out"
-  [[ -d "$DESK_REPO/.git/bercail-task.lock" ]] || fail "the spawn removed dispatch's lock"
 }
 
 # A Pi whose --list-models knows claude-bridge/fable and logs its argv.
