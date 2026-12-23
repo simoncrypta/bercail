@@ -284,6 +284,16 @@ it("refuses a reversal hidden by a fresh change on the same line", (ctx) => {
   refused("revert");
 });
 
+it("refuses to cut one of two equal lines, the second from trunk, beside another cut", (ctx) => {
+  const { sh, stage, refused } = desk(ctx);
+  sh(`printf 'first\\nmiddle\\nmiddle\\nlast\\nend\\n' >trunk/file; git -C trunk commit -qam doubled
+    git -C desk merge -q --ff-only main
+    printf 'first\\nmiddle\\nmiddle\\nlast\\n' >desk/file; git -C desk add -A; git -C desk commit -qm slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("printf 'middle\\nlast\\n' >desk/file");
+  refused("revert");
+});
+
 it("refuses to cut a line added before the latest slice shortened the file", (ctx) => {
   const { sh, stage, refused } = reusedDesk(ctx);
   sh(`echo mine >desk/mine; echo 'weight 3.3' >desk/value
@@ -339,28 +349,13 @@ it("carries a described slice that rewrites inner lines the desk just landed", (
   expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
 });
 
-// Trunk added five and six; the desk then committed the file without six.
-function sharedDesk(ctx: TestContext, more: string) {
-  const fixture = describedDesk(ctx, `echo six >>trunk/shared; ${more}`);
-  fixture.sh(`sed -i 's/six/seven/' desk/shared; git -C desk commit -qam next
+it("refuses a described old version of a file the desk has since committed", (ctx) => {
+  const { sh, stage, refused, describe } = describedDesk(ctx);
+  sh(`sed -i 's/five/seven/' desk/shared; git -C desk commit -qam next
     git -C trunk merge -q --ff-only topic`);
-  return fixture;
-}
-
-it("carries a described cut of part of a trunk change in a file the desk has since committed", (ctx) => {
-  const { sh, stage, catchUp, describe } = sharedDesk(ctx, "sed -i '1i zero\\nhalf' trunk/shared");
-  stage(`${rewrite}; sed -i /five/d desk/shared`);
+  stage(`${rewrite}; git -C desk show HEAD~2:shared >desk/shared`);
   describe();
-  const { status, output } = catchUp();
-  expect(status, output).toBe(0);
-  expect(sh("git -C desk show :shared")).toBe("zero\nhalf\none\ntwo\nthree\nfour\nseven\n");
-});
-
-it("refuses a described edit of an old version of a file the desk has since committed", (ctx) => {
-  const { stage, refused, describe } = sharedDesk(ctx, "printf '%s\\n' 日本語 both also } >>trunk/shared");
-  stage(`${rewrite}; printf '%s\\n' one 2 three four seven both also } >desk/shared`);
-  describe();
-  refused("shared: drops a line trunk added: 日本語");
+  refused("shared: goes back to an earlier version");
 });
 
 it("carries a described slice that deletes a file the desk just landed", (ctx) => {
@@ -376,7 +371,6 @@ it("carries a described slice that deletes a file the desk just landed", (ctx) =
 
 for (const [what, trunk, edit, reason] of [
   ["restores a line trunk cut", "", "sed -i 's/middle/old/' desk/file", "file: brings back a line trunk cut: old"],
-  ["drops a line trunk added", "", "sed -i '/five/d; 1i zero' desk/shared", "shared: drops a line trunk added: five"],
   [
     "restores a line trunk cut while renaming the file",
     "git -C trunk mv file setting",
@@ -445,12 +439,119 @@ for (const [when, setup] of [
   });
 }
 
-it("refuses a described slice that drops what the last catch-up brought in", (ctx) => {
-  const { sh, refused, describe } = caughtUpDesk(ctx);
-  sh("sed -i 's/six/seven/' desk/shared; git -C desk add shared; git -C trunk commit -qm later --allow-empty");
+// A line trunk added is the desk's to edit once the desk's index has held it.
+function carriesDescribed({ sh, catchUp, describe }: ReturnType<typeof desk>) {
   describe();
-  refused("shared: drops a line trunk added: six");
+  const patch = sh("git -C desk diff --cached --binary");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("cd desk; git diff --quiet; git diff --cached --binary")).toBe(patch);
+  expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+}
+
+const later = "git -C trunk commit -qm later --allow-empty";
+// Trunk moves, and the desk brings its patch over by hand.
+const handReplay = `echo eight >>trunk/other; git -C trunk add other; git -C trunk commit -qm moved
+  git -C desk diff --cached --binary >patch; git -C desk apply -R --index ../patch
+  git -C desk merge -q --ff-only main; git -C desk apply --index ../patch`;
+
+for (const [what, edit] of [
+  ["changes", "s/six/seven/"],
+  ["cuts", "/six/d; 1i zero"],
+] as const) {
+  it(`carries a described slice that ${what} a line the last catch-up brought in`, (ctx) => {
+    const fixture = caughtUpDesk(ctx);
+    fixture.sh(`sed -i '${edit}' desk/shared; git -C desk add shared; ${later}`);
+    carriesDescribed(fixture);
+  });
+}
+
+it("carries a described slice that changes a trunk line from before the desk's last commit", (ctx) => {
+  const fixture = caughtUpDesk(ctx);
+  fixture.sh("git -C desk commit -qm next; git -C trunk merge -q --ff-only topic; echo eight >trunk/later");
+  fixture.stage("echo fresh >>desk/mine; sed -i 's/six/seven/' desk/shared");
+  carriesDescribed(fixture);
 });
+
+it("carries a described edit of a line from before a switch that a catch-up followed", (ctx) => {
+  const fixture = describedDesk(ctx);
+  fixture.sh("git -C desk switch -qc aside; git -C desk switch -q topic");
+  fixture.stage("echo new >desk/new");
+  carriesDescribed(fixture);
+  fixture.sh(`sed -i 's/five/seven/' desk/shared; git -C desk add shared; ${later}`);
+  carriesDescribed(fixture);
+});
+
+for (const [when, setup] of [
+  ["", ""],
+  [" once its land commit missed the trunk", `${missedLand}; `],
+] as const) {
+  it(`carries a described slice after a replay by hand${when}`, (ctx) => {
+    const fixture = describedDesk(ctx);
+    fixture.stage(rewrite);
+    fixture.sh(`${setup}${handReplay}; ${later}`);
+    carriesDescribed(fixture);
+  });
+}
+
+it("carries a described first slice that changes a line from a fast-forward", (ctx) => {
+  const fixture = desk(ctx);
+  fixture.stage();
+  fixture.sh(`${handReplay}; echo nine >desk/other; git -C desk add other; ${later}`);
+  carriesDescribed(fixture);
+});
+
+// The soft reset leaves shared stale, and a commit of another path keeps it so.
+function partlyStaleDesk(ctx: TestContext) {
+  const fixture = desk(ctx);
+  fixture.sh(`printf '%s\\n' one two >trunk/shared; git -C trunk add shared; git -C trunk commit -qm shared
+    git -C desk merge -q --ff-only main
+    printf '%s\\n' one two five >trunk/shared; git -C trunk commit -qam newer
+    git -C desk reset -q --soft main
+    echo new >desk/file; git -C desk commit -qm partial --only file; git -C trunk merge -q --ff-only topic`);
+  return fixture;
+}
+
+it("refuses a described edit of a file a partial commit left stale", (ctx) => {
+  const { stage, refused, describe } = partlyStaleDesk(ctx);
+  stage("printf 'one\\ntwo\\nseven\\n' >desk/shared");
+  describe();
+  refused("shared: drops a line trunk added: five");
+});
+
+for (const [what, setup, line] of [
+  [
+    "from before a soft reset in a file the desk committed since",
+    "echo end >>desk/shared; git -C desk commit -qam whole",
+    "five",
+  ],
+  ["that a fast-forward brought in after a soft reset", "", "six"],
+] as const) {
+  it(`carries a described edit of a trunk line ${what}`, (ctx) => {
+    const fixture = partlyStaleDesk(ctx);
+    fixture.sh(`git -C desk restore --staged --worktree shared
+      ${setup || ":"}; git -C trunk merge -q --ff-only topic
+      sed -i '1i six' trunk/shared; git -C trunk commit -qam six; git -C desk merge -q --ff-only main`);
+    fixture.stage(`echo more >trunk/later; sed -i 's/${line}/seven/' desk/shared`);
+    carriesDescribed(fixture);
+  });
+}
+
+const softForward = "git -C desk reset -q --soft main; git -C desk restore --staged --worktree other";
+for (const [what, setup] of [
+  ["a soft reset forward and a new branch", `${softForward}; git -C desk switch -qc renewed`],
+  ["a soft reset from its land commit to a newer trunk", `git -C desk commit -qm land; ${softForward}`],
+] as const) {
+  it(`refuses a described slice when a fast-forward follows ${what}`, (ctx) => {
+    const { sh, stage, refused, describe } = describedDesk(ctx);
+    stage(`${rewrite}; echo six >>trunk/shared; echo seven >>desk/shared`);
+    sh(`${setup}
+      echo new >trunk/later; git -C trunk add later; git -C trunk commit -qm later
+      git -C desk merge -q --ff-only main; ${later}`);
+    describe();
+    refused("the index may revert trunk work");
+  });
+}
 
 it("refuses a described slice after a switch away from a caught-up desk", (ctx) => {
   const { sh, refused, describe } = caughtUpDesk(ctx);

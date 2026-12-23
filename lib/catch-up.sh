@@ -39,15 +39,14 @@ _catch_up_own() {
 # A description stamped on this HEAD and index means /validate described the
 # whole patch, so the desk may rework its own landed lines. A stale index can be
 # stamped too: refuse a patch that undoes a trunk commit, and name the line.
-# An ordinary commit leaves the index as committed at each path it changed.
-# After that only a checkout of an old version can make the path stale. An old
-# version lacks all a trunk commit added, but an edit on top can share a line or
-# two with it, so there refuse a slice that drops half or more.
+# A line trunk added is the desk's to drop once the index has held it: any but
+# those up to $missed, unless the desk has committed the file since.
 _catch_up_described() {
-  local head="$1" base="$2" staged="$3" branch="$4"
+  local head="$1" base="$2" staged="$3" branch="$4" missed="$5"
   local -x LC_ALL=C
   {
     _catch_up_own "$branch" | sed 's/^/own /' || return 1
+    [[ -z "$missed" ]] || git rev-list "$base..$missed" | sed 's/^/missed /' || return 1
     # Newest first; each commit starts with its id.
     git rev-list --topo-order "$base..$head" | git diff-tree --stdin -m -r -p "${CATCH_UP_DIFF[@]}" || return 1
     printf 'staged\n'
@@ -61,8 +60,9 @@ _catch_up_described() {
       bad = 1
     }
     /^own / { own[$2] = 1; next }
+    /^missed / { missed[$2] = 1; next }
     /^staged$/ { staged = 1; next }
-    /^[0-9a-f]+( \(from |$)/ { trunk = !($1 in own); commit++; next }
+    /^[0-9a-f]+( \(from |$)/ { trunk = !($1 in own); held = !($1 in missed); next }
     /^diff --git / {
       file = $0; hunk = 0
       if (!staged && !trunk) written[file] = 1
@@ -76,35 +76,18 @@ _catch_up_described() {
       if (!staged && (trunk || ids[1] !~ /^0+$/)) former[file,ids[1]] = 1
       else if (staged && (file,ids[2]) in former) refuse("goes back to an earlier version")
     }
-    /^new file mode / && !staged && trunk { added[file] = 1 }
+    /^new file mode / && !staged && trunk { created[file] = 1 }
     /^old mode / {
       if (!staged) mode[file] = 1
       else if (file in mode) refuse("changes a mode that changed since an earlier checkout")
     }
     !hunk || !/^[-+]/ { next }
     { text = substr($0, 2) }
-    !staged && /^-/ {
-      gone[file,text] = commit
-      if (trunk) cut[file,text] = cutAnywhere[text] = 1
-    }
-    !staged && trunk && /^\+/ {
-      if (!(file in written)) fresh[file,text] = 1
-      # Count what is left of the commit: a newer one may have cut the line, and
-      # a lone bracket may be there for another reason.
-      else if (/[^[:space:][:punct:]]/ && !((file,text) in gone && gone[file,text] < commit)) {
-        from[file,text] = from[file,text] " " commit
-        total[file,commit]++
-      }
-    }
-    staged && /^-/ {
-      lost = (file,text) in fresh
-      n = split(from[file,text], ids, " ")
-      delete from[file,text]
-      for (i = 1; i <= n; i++) if (++dropped[file,ids[i]] * 2 >= total[file,ids[i]]) lost = 1
-      if (lost) refuse("drops a line trunk added: " text)
-    }
+    !staged && trunk && /^-/ { cut[file,text] = cutAnywhere[text] = 1 }
+    !staged && trunk && !held && /^\+/ && !(file in written) { added[file,text] = 1 }
+    staged && /^-/ && (file,text) in added { refuse("drops a line trunk added: " text) }
     # Trunk may have moved the line here from another path.
-    staged && /^\+/ && ((file,text) in cut || (file in added && text in cutAnywhere)) {
+    staged && /^\+/ && ((file,text) in cut || (file in created && text in cutAnywhere)) {
       refuse("brings back a line trunk cut: " text)
     }
     END { exit bad }
@@ -212,14 +195,16 @@ _catch_up_continuation() {
   '
 }
 
-# Both reflogs show how the index came to sit on HEAD. It holds a new slice right
-# after an ordinary commit, or after catch-up's own fast-forward, which checked
-# it against every older checkout. A return to the same SHA after a switch or
-# reset does not count, except off the slice's own land commit when trunk moved
-# first: that puts the index back as it was, so look past the pair. Only the
-# last such commit must match the index; the desk may have fixed earlier ones.
+# Both reflogs show how the index came to sit on HEAD. A commit, a fast-forward
+# merge and catch-up's own fast-forward each leave it holding the new HEAD's
+# work. Any other move may not, so print where the last one ended: the index can
+# lack trunk work up to there, unless a later catch-up checked it against every
+# older checkout. A desk that moved in another way since its last commit or
+# catch-up fails, except off the slice's own land commit when trunk moved first:
+# that puts the index back as it was, so look past the pair. Only the last such
+# commit must match the index; the desk may have fixed earlier ones.
 _catch_up_fresh() {
-  local head="$1" staged="$2" parent at=0
+  local head="$1" staged="$2" sha parent at=0 committed=false
   local -a log visits
   mapfile -t log <<<"$3"
   mapfile -t visits <<<"$4"
@@ -227,11 +212,29 @@ _catch_up_fresh() {
     ((at)) || [[ "$(git rev-parse "${log[1]%% *}^{tree}")" == "$staged" ]] || return 1
     at=$((at + 2))
   done
-  [[ "${log[*]:0:at+1}" == "${visits[*]:0:at+1}" ]] || return 1
-  [[ "${log[at]-}" != "$head catch-up: fast-forward to "* ]] || return 0
-  parent="$(git show -s --format=%P "$head")"
-  [[ "$parent" != *' '* && "${log[at]-}" == "$head commit: "* &&
-     "${log[at+1]-}" == "$parent "* && "${visits[at+1]-}" == "$parent "* ]]
+  [[ "${log[*]:0:at}" == "${visits[*]:0:at}" && "${log[at]-}" == "$head "* ]] || return 1
+  while [[ "${log[at]}" == "${visits[at]-}" ]]; do
+    sha="${log[at]%% *}"
+    case "${log[at]#* }" in
+      'catch-up: fast-forward to '*) return 0 ;;
+      'merge '*': Fast-forward') ;;
+      # Off the desk's own commit, to its parent: no trunk work leaves the index.
+      'reset: moving to '*)
+        [[ "${log[at+1]#* }" == 'commit: '* && "$(git rev-parse "${log[at+1]%% *}^")" == "$sha" ]] || break
+        ;;
+      'commit: '*)
+        parent="$(git show -s --format=%P "$sha")"
+        [[ "$parent" != *' '* && "${log[at+1]-}" == "$parent "* && "${visits[at+1]-}" == "$parent "* ]] || break
+        committed=true
+        ;;
+      *) break ;;
+    esac
+    at=$((at + 1))
+  done
+  sha="${log[at]%% *}"
+  # A worktree starts out holding the commit it was created on.
+  if ((at == ${#log[@]} - 1)) && ! printf '%s\n' "${visits[@]:at}" | grep -v "^$sha " >/dev/null; then return 0; fi
+  [[ "$committed" == true ]] && printf '%s\n' "$sha"
 }
 
 cmd_catch_up() {
@@ -269,23 +272,26 @@ cmd_catch_up() {
   # A no-op merge overwrites ORIG_HEAD and a switch can carry the index
   # from any earlier checkout. Replaying from each recorded base must not
   # restore trunk work missing from the index.
-  local history visits old base fresh=false conflict=
+  local history visits old base missed fresh=false undone=false conflict=
   local -a bases=()
   history="$(LC_ALL=C git reflog show --format='%H %gs' "$branch")"
   visits="$(LC_ALL=C git reflog show --format='%H %gs' HEAD)"
   [[ "${history##*$'\n'}" == *' branch: Created from '* && -n "$visits" ]] \
     || die 'catch-up: cannot verify the desk base; inspect the branch and HEAD reflogs and staged patch'
-  if _catch_up_fresh "$head" "$staged" "$history" "$visits"; then fresh=true; fi
+  if missed="$(_catch_up_fresh "$head" "$staged" "$history" "$visits")"; then fresh=true; fi
   visits="$(printf '%s\n' "$history" "$visits" | cut -d ' ' -f1 | sort -u)"
   while read -r old; do
     [[ "$old" != "$head" ]] || continue
     base="$(git merge-base "$old" "$head")" || die 'catch-up: cannot verify an earlier checkout; inspect the HEAD reflog'
     [[ "$base" != "$head" ]] || continue
     bases+=("$base")
-    if merged="$(git --attr-source="$head" merge-tree --write-tree --merge-base="$base" "$head" "$staged")"; then
-      [[ "${merged%%$'\n'*}" == "$staged" ]] && continue
-    elif [[ $? == 1 && "$fresh" == true ]]; then
+    rc=0
+    merged="$(git --attr-source="$head" merge-tree --write-tree --merge-base="$base" "$head" "$staged")" || rc=$?
+    ((rc == 0)) && [[ "${merged%%$'\n'*}" == "$staged" ]] && continue
+    if ((rc <= 1)) && [[ "$fresh" == true ]]; then
       conflict="$base"
+      # A clean replay that differs puts back trunk work the slice drops.
+      ((rc)) || undone=true
       continue
     fi
     die "catch-up: the index may revert trunk work; inspect the patch against ${base:0:12}"
@@ -294,8 +300,8 @@ cmd_catch_up() {
   # to its starting contents. Check the whole range once, across all bases.
   if [[ -n "$conflict" ]]; then
     base="$(git merge-base --octopus "$head" "${bases[@]}")" \
-      && { _catch_up_continuation "$head" "$base" "$staged" "$branch" \
-        || { [[ -f "$DESC_FILE" ]] && _catch_up_described "$head" "$base" "$staged" "$branch"; }; } \
+      && { { [[ "$undone" == false ]] && _catch_up_continuation "$head" "$base" "$staged" "$branch"; } \
+        || { [[ -f "$DESC_FILE" ]] && _catch_up_described "$head" "$base" "$staged" "$branch" "$missed"; }; } \
       || die "catch-up: the index may revert trunk work; inspect the patch against ${conflict:0:12}"
   fi
 
