@@ -30,10 +30,7 @@ readers=(tests/readers/*.bats.reads tests/readers/*.test.ts.reads)
   { printf 'tests/trace.sh: no sidecars in tests/readers/ yet; record every file first: bash tests/trace.sh\n' >&2; exit 2; }
 # shellcheck source=lib/slots.sh
 source lib/slots.sh
-if ! slot_held; then
-  slot_run tests/trace.sh bash "$PWD/tests/trace.sh" "$@"
-  exit
-fi
+slot_enter tests/trace.sh "$@"
 
 # The checkout as it is: HEAD, every tracked change and every untracked file.
 state() {

@@ -110,6 +110,7 @@ export default defineConfig({
   test: {
     // Flat: tests/plan.sh deals these files to CI's shards by the same glob.
     include: ["tests/*.test.ts"],
+    globalSetup: ["tests/queue.ts"],
     setupFiles: ["tests/setup.ts"],
     // A guard against a hung test, not a speed check: a test that took 5 s on
     // one CI run took 30 s on another, on a shard crowded by the land card files.

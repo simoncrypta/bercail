@@ -76,12 +76,12 @@ ready_desks() {
     || _load "$working desks are working ($(jq -r 'map(.address) | join(", ")' <<<"$busy"))"
 }
 
-# Load while a test run waits for a slot (lib/slots.sh): its file, while its pid lives.
+# Load while a heavy job waits for a slot (lib/slots.sh): its file, while its pid lives.
 ready_slots() {
   local file
   for file in "$(slot_dir)"/wait.*; do
     [[ -f "$file" ]] && kill -0 "${file##*.}" 2>/dev/null || continue
-    _load "a test run waits for a slot"
+    _load "a heavy job waits for a slot"
   done
 }
 

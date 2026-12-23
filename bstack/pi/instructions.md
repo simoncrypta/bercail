@@ -54,6 +54,10 @@ model reviews. These rules apply to every bstack agent.
   A push to a repo you made there runs without asking only as a tool call of its
   own, once the repos exist: `git -C <repo> push <remote> <ref>`. Inside a longer
   command it asks.
+- Heavy local work (a test suite, a build, a mutation run, in any repo) runs as
+  `bercail heavy -- <command>`, which waits for its turn on this machine. bercail's
+  own test scripts and statechart checks queue by themselves. Let it wait: another
+  state folder or more `[tests] slots` only brings the load back.
 - A proof run in a scratch HOME (an install, a deploy, anything that may call
   `hc`) runs under `bercail sandbox "$TMPDIR/<box>" -- <command>`, never with
   `HOME=` alone: the person's Herdr socket is in `XDG_RUNTIME_DIR`, and an `hc`

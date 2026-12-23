@@ -1,6 +1,6 @@
 import { machine } from "node:os";
 import { Effect, Layer } from "effect";
-import { Host, Processes } from "../capabilities.ts";
+import { Host, Proc, Processes } from "../capabilities.ts";
 import { nodeMemory } from "../memory.ts";
 import { Unsupported } from "../Platform.ts";
 import { AgentShellPosix } from "../posix/agent-shell.ts";
@@ -14,18 +14,25 @@ import { WhichPosix } from "../posix/which.ts";
 const SCRIPT = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
 const NotifyMacos = notifyWith("osascript", (title, body) => [...SCRIPT.flatMap((line) => ["-e", line]), title, body]);
 
-// macOS has no /proc: libproc or ps come with native macOS desks.
+// macOS has no /proc: libproc or ps come with native macOS desks. parent asks
+// ps already, for a job inside another in the queue for heavy work.
 const unsupported = () => Effect.fail(new Unsupported({ capability: "Processes", os: "macos" }));
-const ProcessesMacos = Layer.succeed(
+const ProcessesMacos = Layer.effect(
   Processes,
-  Processes.of({
-    startTicks: unsupported,
-    parent: unsupported,
-    exe: unsupported,
-    cwd: unsupported,
-    inEnvironment: unsupported,
-    alive,
-  }),
+  Effect.map(Proc, (proc) =>
+    Processes.of({
+      startTicks: unsupported,
+      parent: (pid) =>
+        proc.run("ps", ["-o", "ppid=", "-p", String(pid)]).pipe(
+          Effect.map(({ stdout }) => Number(stdout)),
+          Effect.catch(unsupported),
+        ),
+      exe: unsupported,
+      cwd: unsupported,
+      inEnvironment: unsupported,
+      alive,
+    }),
+  ),
 );
 
 export const layer = Layer.mergeAll(

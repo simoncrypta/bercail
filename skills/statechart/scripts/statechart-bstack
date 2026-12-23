@@ -13,6 +13,18 @@ hint="Make the constants smaller or add a CONSTRAINT."
 here=$(dirname "$(readlink -f "$0")")
 env_file="$HOME/.local/share/bercail/statechart.env"
 
+# A check is a job in the queue for heavy work (bercail heavy), which gives its
+# status, or 75 when it got no slot and ran nothing. heavy takes this process's
+# place and runs this script again as its child: STATECHART_QUEUED names that
+# parent. With no bercail, or one without heavy or its compiled program (which
+# version needs too), the check runs outside the queue.
+bercail="$here/../../../bin/bercail"
+[ -x "$bercail" ] || bercail=$(command -v bercail || true)
+if [ "${STATECHART_QUEUED:-}" != "$PPID" ] && [ -n "$bercail" ] &&
+  "$bercail" heavy --help >/dev/null 2>&1 && "$bercail" version >/dev/null 2>&1; then
+  STATECHART_QUEUED=$$ exec "$bercail" heavy --name "statechart ${1:-}" -- sh "$0" "$@"
+fi
+
 # KEY from statechart.env, read as data: the file is never sourced.
 from_env_file() {
   [ -r "$env_file" ] || return 0

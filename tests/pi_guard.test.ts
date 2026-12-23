@@ -3125,8 +3125,39 @@ for (const command of [
   "/usr/bin/timeout 5 git push --force",
   "/usr/bin/nice -n 5 git push --force",
   "/usr/bin/xargs -n 1 git push --force",
+  "bercail heavy -- git push --force",
+  "bercail heavy git push --force",
+  "bin/bercail heavy --name x -- timeout 5 git push --force",
+  "bercail heavy git --name x push -- --force",
+  "bash bin/bercail heavy --name=x -- git push --force",
+  'bash "$PWD/bin/bercail" heavy -- git push --force',
+  "bash -o errexit -x bin/bercail heavy -- git push --force",
+  "bash -xo errexit bin/bercail heavy -- git push --force",
+  "bash --rcfile x bin/bercail heavy -- git push --force",
+  "FOO=1 nice bercail heavy -- bercail heavy -- git push --force",
+  "bercail heavy -- bash -c 'git push --force'",
 ]) {
   test(`shell prefix checks ${command}`, () => blocked(command, auto, /Force-push/));
+}
+test("a command behind bercail heavy is judged as itself, for every role", () => {
+  for (const heavy of ["bercail heavy -- ", "~/.local/bin/bercail heavy --name x -- "]) {
+    blocked(`${heavy}gh pr merge 5`, at("desk", policies.loosest), /gh pr merge/);
+    blocked(`${heavy}git commit --no-verify -m x`, at("desk", policies.loosest), /no-verify/);
+    asked(`${heavy}git push origin feature`, at("desk", policies.default));
+    blocked(`${heavy}rm -rf /work/x`, judge);
+    allowed(`${heavy}npm test`, judge);
+  }
+  blocked('bercail heavy --name "" gh pr merge 5', at("desk", policies.loosest), /gh pr merge/);
+});
+// bash runs the script, and heavy is only its $0.
+for (const command of [
+  "bash -c 'git push --force; : /bercail' heavy",
+  "sh -ec 'git push --force #/bercail' heavy",
+  "bash -Cc 'git push --force; : /bercail' heavy",
+  "bash +c 'git push --force; : /bercail' heavy",
+  "bash -c 'git push --force origin HEAD:refs/heads/bercail' heavy -- git status",
+]) {
+  test(`a script beside the word heavy is read: ${command}`, () => blocked(command, auto, /Force-push/));
 }
 for (const command of [
   'echo "time git push --force"',
@@ -3134,6 +3165,7 @@ for (const command of [
   "xargs echo git push --force",
   "timeout 5 git status",
   "nice -n 5 git diff",
+  "bercail heavy --name push -- git diff",
 ]) {
   test(`shell prefix allows reading: ${command}`, () => allowed(command, judge));
 }

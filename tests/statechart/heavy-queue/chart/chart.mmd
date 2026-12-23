@@ -1,0 +1,44 @@
+---
+title: "A heavy job"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: rest
+    lg1: queue
+    lg2: run
+  }
+  class lg0 blue
+  class lg1 orange
+  class lg2 teal
+  s0: Not started
+  s1: Asking
+  s2: Joining
+  s3: Killed
+  s4: Waiting
+  s5: Gave up
+  s6: Running
+  s7: Ended
+  s8: Running inside another job
+  [*] --> s0
+  s0 --> s1: bercail heavy or asked inside a job or asked by a stray
+  s1 --> s2: locks the folder
+  s1 --> s3: kill -9
+  s2 --> s3: kill -9
+  s2 --> s4: gets a ticket
+  s4 --> s5: waited too long
+  s4 --> s3: kill -9
+  s4 --> s6: first, slot free
+  s6 --> s7: command ends
+  s6 --> s3: kill -9
+  s1 --> s8: shares its slot
+  s8 --> s7: command ends
+  s8 --> s3: kill -9
+  class s0 blue
+  class s1 blue
+  class s2 orange
+  class s3 blue
+  class s4 orange
+  class s5 blue
+  class s6 teal
+  class s7 blue
+  class s8 teal

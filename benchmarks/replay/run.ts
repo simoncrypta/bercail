@@ -44,8 +44,8 @@ export interface Options {
   setup: ReadonlyArray<string>;
   timeout: number;
   keep: boolean;
-  // Words the check's lines run behind, outside their timeout: agent.ts takes a
-  // test slot for each (lib/slots.sh), as run.sh does for its whole run.
+  // Words the check's lines run behind, outside their timeout: agent.ts puts
+  // each in the queue for heavy work, as run.sh does its whole run.
   wrap?: ReadonlyArray<string>;
 }
 

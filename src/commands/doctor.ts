@@ -1878,8 +1878,8 @@ const sections = Effect.gen(function* () {
     );
   });
 
-  // doctor_test_slots: who holds a test slot and who waits for one, once a
-  // test run here made the folder. A waiter is one whose pid kill -0 finds,
+  // doctor_test_slots: who holds a slot for heavy work and who waits for one,
+  // once a job here made the folder. A waiter is one whose pid kill -0 finds,
   // as Bash's builtin finds it. Bash's slot_waiters removes a dead waiter's
   // file; this doctor removes nothing.
   const testSlots = Effect.gen(function* () {
@@ -1894,14 +1894,16 @@ const sections = Effect.gen(function* () {
     yield* log("");
     const count = Option.isSome(user.records) ? (configValue(user.records.value, ["tests"], "slots") ?? "2") : "2";
     if (!/^[1-9][0-9]*$/.test(count)) {
-      yield* log("Test slots:");
+      yield* log("Heavy work:");
       return yield* log(`  invalid  [tests] slots = ${count} (a whole number above 0)`);
     }
-    yield* log(`Test slots (tests/run.sh and the verify-bercail run each take one; [tests] slots = ${count}):`);
+    yield* log(
+      `Heavy work (each bercail heavy job, test runs and lint included, takes a slot; [tests] slots = ${count}):`,
+    );
     const flock = yield* found("flock");
     const processes = yield* Processes;
     if (flock === undefined) {
-      return yield* log("  off  no flock here, so test runs do not wait for one another");
+      return yield* log("  off  no flock here, so heavy jobs do not wait for one another");
     }
     // flock -n -s -E 75 FILE true: 75 when another holds it.
     const held = (file: string) =>

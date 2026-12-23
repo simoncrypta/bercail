@@ -229,7 +229,7 @@ Whoever adds or reviews a task, or a benchmark claim, checks it against the sour
 - A number in a claim comes with the command that reproduces it. A follow-up that waits on another issue ("once X lands") is read against what that issue leaves when it is done (`bd show`).
 - A result counts only on the pinned dependencies: `npm ls effect` exits 0, or run `npm ci` first. The replay's trees run `npm ci` themselves.
 
-`bash benchmarks/replay/run.sh` checks each task's start and reference in one test slot, and for a regression the commit before it too. Each tree gets the commit's files and the reference's check files, as the only commit of a new repo, so it reaches neither later history nor this clone. Then it runs `npm ci` and the check, with the environment `tests/run.sh` gives the suite. A trial passes when no test in its JUnit results failed and the check exited 0, and fails when a test failed, including a test file that could not load. It is infra when the tree could not be judged: a missing commit, an install that failed or timed out, or a check that timed out, wrote no results, or exited non-zero with no failed test. An infra at the check step that comes back on a rerun is most likely the tree's. The run prints a table and keeps `results.jsonl` and each trial's logs in `--out` (a temp folder by default). `--task SLUG` picks tasks, and `--keep` keeps the trees (about 1 GB each).
+`bash benchmarks/replay/run.sh` checks each task's start and reference as one [heavy job](development.md#heavy-work), and for a regression the commit before it too. Each tree gets the commit's files and the reference's check files, as the only commit of a new repo, so it reaches neither later history nor this clone. Then it runs `npm ci` and the check, with the environment `tests/run.sh` gives the suite. A trial passes when no test in its JUnit results failed and the check exited 0, and fails when a test failed, including a test file that could not load. It is infra when the tree could not be judged: a missing commit, an install that failed or timed out, or a check that timed out, wrote no results, or exited non-zero with no failed test. An infra at the check step that comes back on a rerun is most likely the tree's. The run prints a table and keeps `results.jsonl` and each trial's logs in `--out` (a temp folder by default). `--task SLUG` picks tasks, and `--keep` keeps the trees (about 1 GB each).
 
 The pilot, on 2026-12-13, ran its 9 trials in about 3 minutes, and gave the same results in six runs:
 
@@ -264,7 +264,7 @@ What it does not show:
 - The tree is the start alone, without the check files, as the only commit of a new repo under `--out`. `npm ci` runs before the agent's clock starts.
 - The lead is the deployed `lead.json`, started as a desk starts it: the guard, the fallback, `bercail-desk.ts`, Anthropic's env unset, a scratch TMPDIR, and `--no-approve`. It runs in an hc terminal of its own at the tree. Its first message is the brief, a note that no one will answer a question, and the file to write its final report to. `--model` swaps only the lead's model.
 - The run ends when the report is there and the lead is not at work, when Pi exits, after 10 minutes with neither the lead nor a child at work, or after `--budget` minutes (90). The harness saves the lead's screen and its siblings', then kills them all.
-- The hand-in is the index, not the working tree. It is checked with the reference's check files, in a test slot, and scored per test: target tests that now pass, and tests that passed on the start and now fail. Anything left unstaged gets a second grade, for a fix that `/validate` had not staged yet when the run was cut off.
+- The hand-in is the index, not the working tree. It is checked with the reference's check files, as a heavy job, and scored per test: target tests that now pass, and tests that passed on the start and now fail. Anything left unstaged gets a second grade, for a fix that `/validate` had not staged yet when the run was cut off.
 - `scorers/job-outcome` scores the hand-in on Fable. A note tells it that the brief is the whole job and that it should not weigh whether a judge or `/validate` ran. The report's pills are removed first.
 - Every Pi session whose folder is the tree, the lead's and its siblings', is moved into the trial's folder and counted. The harness records tokens by role and model, the builders and judges started, and the skills and prompt templates the lead read. It also flags each tool call that could reach the fix, for a person to read: the person's other checkouts, bercail as installed, `gh`, GitHub, a web tool, the reference's SHA.
 
@@ -285,7 +285,7 @@ What the agent run does not show:
 
 - One trial per task and arm: a difference within one pair can be noise.
 - Siblings get bstack's full role prompts in both arms, so a minimal lead that hands work to a builder borrows the full instructions.
-- Wall time includes waits for a test slot, held by other desks' suites.
+- Wall time includes waits in the queue for heavy work, behind other desks' suites.
 - A flagged tool call is not proof of a leak: read it. Every flag in the pilots was a look at pi-claude-cli, not at bercail's fix.
 - Every lead, builder, judge and score spends plan quota.
 

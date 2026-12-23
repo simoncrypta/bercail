@@ -12,8 +12,8 @@
 # --once runs the full suite unless that record names the tree as it is now.
 # Either run fails when a test wrote the person's bercail or Herdr state or
 # left a process running (canary, below).
-# Each run first takes one of the machine's test slots (lib/slots.sh), and
-# waits for one while [tests] slots others run. It gets its share of the cores:
+# Each run is a job in the machine's queue for heavy work (bercail heavy), and
+# waits while [tests] slots others run. It gets its share of the cores:
 # two bats jobs per core, since most tests spend their time waiting on a child
 # (BATS_JOBS overrides the count), and one Vitest worker per core. With GNU
 # parallel, bats spreads files and tests over them. Without it, a quarter that
@@ -66,10 +66,7 @@ if [[ "${1:-}" == --once ]]; then
 fi
 # shellcheck source=lib/slots.sh
 source lib/slots.sh
-if ! slot_held; then
-  slot_run tests/run.sh bash "$PWD/tests/run.sh" "$@"
-  exit
-fi
+slot_enter tests/run.sh "$@"
 full=$(($# == 0)) tree=""
 ((!full)) || tree="$(tree_id)" || tree=""
 vitest=$full bats_run=1 weights=0 specs=()
@@ -90,7 +87,8 @@ if [[ "${1:-}" =~ ^--(shard|affected|vitest)$ ]]; then
 fi
 tags='!live'
 jobs=() per_file=0
-cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+# The machine's: in a job, nproc without --all is the share already.
+cores="$(nproc --all 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
 slots="$(slot_count)"
 share=$((cores / slots))
 ((share >= 1)) || share=1

@@ -3,6 +3,7 @@ import { configCommand } from "./commands/config.ts";
 import { deskCommand } from "./commands/desk.ts";
 import { describeCommand } from "./commands/describe.ts";
 import { doctor } from "./commands/doctor.ts";
+import { heavyCommand } from "./commands/heavy.ts";
 import { install } from "./commands/install.ts";
 import { jobCommand } from "./commands/job.ts";
 import { landCommand } from "./commands/land.ts";
@@ -24,6 +25,7 @@ export const bercail = Command.make("bercail").pipe(
     configCommand,
     deskCommand,
     describeCommand,
+    heavyCommand,
     jobCommand,
     landCommand,
     notifyCommand,

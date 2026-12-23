@@ -12,7 +12,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
   install       Full install from the release mise or packslip unpacked;
                 --client MACHINE installs only the Herdr app half, for bercail on MACHINE
   doctor        Check dependencies, integration, the shell's first pi, the optional [bstack] exa_key_ref and
-                op_service_account, leftover scratch, /tmp use, test slots and routines
+                op_service_account, leftover scratch, /tmp use, heavy work and routines
                 (checking the loop needs the compiled bercail, even on macOS);
                 in a repo, also check Entire and the Beads Dolt server when configured;
                 on a client, the Herdr app half and that the backend runs this version
@@ -22,6 +22,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 days, 2 by default, that nothing holds; each recorded desk's start and end runs it) | run -- CMD | dir PID
   sandbox       sandbox DIR -- CMD: CMD with HOME, the XDG dirs, a 0700 XDG_RUNTIME_DIR and TMPDIR in DIR, so its hc
                 calls reach a core of its own, never yours (bercail refuses a scratch HOME that kept your runtime dir)
+  heavy         [--name WHAT] -- CMD: run CMD (a test suite, a build) when its turn comes in this machine's queue for
+                heavy work: [tests] slots jobs at once, 2 by default, each limited to its share of the cores.
+                Exits with CMD's status, or 75 when it got no slot in time and ran nothing
   config        A config.toml value as bercail reads it: config get <section> <key> (TOML table name, literal key) |
                 set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run] (print the diff;
                 a write needs your terminal or Shep's card). Put -- before a name or value that looks like a flag;

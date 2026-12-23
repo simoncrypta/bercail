@@ -235,7 +235,7 @@ loaded() {
   memory 8388608
   mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
   touch "$XDG_STATE_HOME/bercail/test-slots/wait.$$"
-  loaded "a test run waits for a slot"
+  loaded "a heavy job waits for a slot"
   rm "$XDG_STATE_HOME/bercail/test-slots/wait.$$"
 
   out="$(routine run night --dry-run)"

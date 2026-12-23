@@ -11,6 +11,8 @@ setup() {
   mkdir -p "$tree/tests" "$tree/lib" "$tree/node_modules/.bin"
   cp "$ROOT/tests/run.sh" "$ROOT/tests/plan.sh" "$ROOT/tests/test_helper.bash" "$ROOT/tests/tool_path.sh" "$tree/tests/"
   cp "$ROOT/lib/slots.sh" "$ROOT/lib/toml.sh" "$tree/lib/"
+  # The queue has its own tests (slots.test.ts): here every run is in it.
+  export BERCAIL_TEST_SLOT=none
   ln -s "$ROOT/node_modules/bats/bin/bats" "$tree/node_modules/.bin/bats"
   printf '#!/bin/sh\nexit 0\n' >"$tree/node_modules/.bin/vp"
   chmod +x "$tree/node_modules/.bin/vp"

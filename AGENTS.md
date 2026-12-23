@@ -33,7 +33,7 @@ npm ci                                    # once: bats-core and vite-plus are pi
 bash tests/run.sh tests/land.bats         # one area
 bash tests/run.sh --affected origin/master   # the desk's local selection (tests/plan.sh)
 bash tests/trace.sh tests/x.bats          # after adding or moving a test, record its reads in tests/readers/x.bats.reads
-node_modules/.bin/bats -f 'regex' tests/land.bats     # the tests whose names match
+bash tests/run.sh -f 'regex' tests/land.bats          # the tests whose names match
 bash tests/run.sh --live                  # the real-Pi live proofs, tagged live
 npm exec -- vp test -t 'regex'            # the TypeScript tests whose names match
 bash tests/lint.sh                        # shellcheck -S warning and the printf | grep -q check on every shell file, vp check, src/'s stricter lint and Effect diagnostics, the mods' lint (CI runs this)
@@ -48,10 +48,12 @@ the full suite locally. When CI needs it, the desk runs the suite checks and
 changed tests here, and uses the skill's `github.sh` for the staged tree. A pure
 replay of a verified patch needs only affected tests. Land gates the exact commit.
 
-A desk may see `waiting for a test slot`: the machine runs at most `[tests] slots`
-suites at once. `verify-bercail` releases its slot before the CLI drive.
+A desk may see `waiting for a heavy-work slot`: the machine runs at most `[tests]
+slots` heavy jobs at once. The test scripts, `vp test`, lint and statechart checks
+queue by themselves; put `bin/bercail heavy --` before any other heavy command, a
+mutation run or a build. `verify-bercail` releases its slot before the CLI drive.
 Let it wait; another HOME or state dir to skip the line only brings back the load
-that fails timing tests (`docs/development.md#test-slots`).
+that fails timing tests (`docs/development.md#heavy-work`).
 
 There is no build step for the CLI. The site build needs `npm ci` first (see
 `docs/development.md`).
