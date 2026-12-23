@@ -278,73 +278,9 @@ _stack_graphite() {
   done
 }
 
-_stack_gh_list() {
-  local slug="$1" flag="$2" value="$3"
-  _stack_gh pr list --"$flag" "$value" --state open --limit 50 -R "$slug" \
-    --json number,baseRefName,headRefName,isCrossRepository,url
-}
-
-# Drop fork PRs whose head is only a same-named branch in another repo.
-_stack_same_repo() {
-  jq -c '[.[] | select(.isCrossRepository != true)]'
-}
-
-# Root-first PR numbers. ENTRY is the requested PR's view JSON. TRUNK is not a PR head.
-_stack_github() {
-  local slug="$1" entry="$2" trunk="$3"
-  local n base head count kid listed cur cross
-  # shellcheck disable=SC2034 # nameref target of _stack_seen_add
-  local -A down_seen=()
-  # The PR being walked, as view JSON text: no temp file to leak on an early return.
-  cur="$(<"$entry")"
-  n="$(jq -r '.number' <<<"$cur")"
-  while true; do
-    _stack_seen_add down_seen "$n" || return 1
-    base="$(jq -r '.baseRefName' <<<"$cur")"
-    # Trunk is this repo's default branch, not a parent PR. Do not --head it.
-    [[ "$base" == "$trunk" ]] && break
-    listed="$(_stack_gh_list "$slug" head "$base")" || return 1
-    listed="$(_stack_same_repo <<<"$listed")"
-    count="$(jq 'length' <<<"$listed")"
-    if [[ "$count" -gt 1 ]]; then
-      return 2
-    fi
-    [[ "$count" -eq 1 ]] || break
-    n="$(jq -r '.[0].number' <<<"$listed")"
-    cur="$(_stack_gh pr view "$n" -R "$slug" --json number,baseRefName,headRefName,isCrossRepository)" || return 1
-  done
-  # cur is the root. Walk up from here with a fresh seen set so the entry is not a false cycle.
-  n="$(jq -r '.number' <<<"$cur")"
-  head="$(jq -r '.headRefName' <<<"$cur")"
-  cross="$(jq -r '.isCrossRepository // false' <<<"$cur")"
-  # shellcheck disable=SC2034
-  local -A up_seen=()
-  local -a stack=()
-  _stack_seen_add up_seen "$n" || return 1
-  stack+=("$n")
-  # A cross-repo head is not a branch in this repo. Do not list PRs based on it.
-  if [[ "$cross" != true ]]; then
-    while true; do
-      listed="$(_stack_gh_list "$slug" base "$head")" || return 1
-      count="$(jq 'length' <<<"$listed")"
-      if [[ "$count" -ge 50 ]]; then
-        printf 'branched or truncated stack: 50 open PRs are based on %s; refusing to guess\n' "$head" >&2
-        return 1
-      fi
-      if [[ "$count" -gt 1 ]]; then
-        return 2
-      fi
-      [[ "$count" -eq 1 ]] || break
-      kid="$(jq -r '.[0].number' <<<"$listed")"
-      _stack_seen_add up_seen "$kid" || return 1
-      stack+=("$kid")
-      cross="$(jq -r '.[0].isCrossRepository // false' <<<"$listed")"
-      [[ "$cross" == true ]] && break
-      head="$(jq -r '.[0].headRefName' <<<"$listed")"
-    done
-  fi
-  printf '%s\n' "${stack[@]}"
-}
+# Root-first PR numbers from the PR in ENTRY (view JSON) down to TRUNK and back
+# up (src/reviewStack.ts). 2 is a fork.
+_stack_github() { run_compiled review-pr github-stack -- "$1" "$2" "$3" "$STACK_GH_TIMEOUT"; }
 
 # Prints one JSON object: {via, trunk, numbers:[root..tip]}.
 # source may be empty (GitHub walk only). sync is the private clone path.

@@ -14,7 +14,8 @@ import { reviewChecks } from "../reviewChecks.ts";
 import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
-import { nativeOrder } from "../reviewStack.ts";
+import type { StackOrder } from "../reviewStack.ts";
+import { githubStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
@@ -400,12 +401,9 @@ const read = (sub: "dir" | "card" | "state" | "load") =>
       }),
   );
 
-// lib/stack.sh hands the gh or Origin stack view here (JSON on stdin) and
-// reads back root-first PR numbers, or 2 for a fork.
-const order = Command.make("native-order", {}, () =>
+// Root-first PR numbers on stdout, or a fork (2) or failure (1) for lib/stack.sh.
+const printOrder = (result: StackOrder) =>
   Effect.gen(function* () {
-    const payload = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
-    const result = nativeOrder(payload);
     if (result.code === 0) {
       return yield* Console.log(result.numbers.join("\n"));
     }
@@ -413,7 +411,25 @@ const order = Command.make("native-order", {}, () =>
       yield* Console.error(result.error);
     }
     return yield* new ExitWith({ code: result.code });
-  }),
+  });
+
+// The gh or Origin stack view on stdin.
+const order = Command.make("native-order", {}, () =>
+  Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin))).pipe(
+    Effect.map(nativeOrder),
+    Effect.flatMap(printOrder),
+  ),
+);
+
+const walk = Command.make(
+  "github-stack",
+  {
+    slug: Argument.String("slug"),
+    entry: Argument.String("entry"),
+    trunk: Argument.String("trunk"),
+    seconds: Argument.Int("seconds"),
+  },
+  ({ slug, entry, trunk, seconds }) => Effect.flatMap(githubStack(slug, entry, trunk, seconds), printOrder),
 );
 
 export const reviewPrCommand = Command.make("review-pr").pipe(
@@ -433,5 +449,6 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     result,
     summary,
     order,
+    walk,
   ]),
 );

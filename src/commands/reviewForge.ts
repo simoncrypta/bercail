@@ -31,6 +31,32 @@ const originView = (pr: Schema.JsonObject) => {
   });
 };
 
+// gh (bounded, as bash's _git_backend_bounded: 124 on its deadline) or origin.
+export const forgeRunner = (origin: boolean, seconds: number) =>
+  Effect.gen(function* () {
+    const proc = yield* Proc;
+    const env = yield* (yield* Env).vars;
+    return (...args: Array<string>) =>
+      proc
+        .run(origin ? "origin" : "gh", args, {
+          env,
+          stdoutEncoding: "latin1",
+          keepOutputOnSignal: true,
+          ...(origin
+            ? null
+            : { timeout: seconds * 1000, killGroup: true, boundChild: true, keepOutputOnTimeout: true }),
+        })
+        .pipe(
+          // Keep the BOM and all original formatting of GitHub JSON.
+          Effect.map(({ stdout, stderr, exitCode }) => ({
+            stdout: Buffer.from(stdout, "latin1").toString(),
+            stderr,
+            exitCode,
+          })),
+          Effect.orElseSucceed(() => ({ stdout: "", stderr: "", exitCode: 1 })),
+        );
+  });
+
 export const reviewForge = Command.make(
   "forge",
   {
@@ -45,27 +71,7 @@ export const reviewForge = Command.make(
     Effect.gen(function* () {
       const origin = backend === "origin";
       const repo = origin ? slug.slice(slug.indexOf("/") + 1) : slug;
-      const proc = yield* Proc;
-      const env = yield* (yield* Env).vars;
-      const run = (...args: Array<string>) =>
-        proc
-          .run(origin ? "origin" : "gh", args, {
-            env,
-            stdoutEncoding: "latin1",
-            keepOutputOnSignal: true,
-            ...(origin
-              ? null
-              : { timeout: seconds * 1000, killGroup: true, boundChild: true, keepOutputOnTimeout: true }),
-          })
-          .pipe(
-            // Keep the BOM and all original formatting of GitHub JSON.
-            Effect.map(({ stdout, stderr, exitCode }) => ({
-              stdout: Buffer.from(stdout, "latin1").toString(),
-              stderr,
-              exitCode,
-            })),
-            Effect.orElseSucceed(() => ({ stdout: "", stderr: "", exitCode: 1 })),
-          );
+      const run = yield* forgeRunner(origin, seconds);
       const view = (n: number) =>
         Effect.gen(function* () {
           const extra = origin ? "files" : "isCrossRepository,closingIssuesReferences,files,statusCheckRollup";

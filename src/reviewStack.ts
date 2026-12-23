@@ -1,8 +1,11 @@
 // Stack discovery for review-pr, moving here from lib/stack.sh one part at a time.
 import type { Schema } from "effect";
-import { isJsonObject } from "./json.ts";
+import { Console, Effect } from "effect";
+import { forgeRunner } from "./commands/reviewForge.ts";
+import { readText } from "./files.ts";
+import { isJsonObject, jsonOf } from "./json.ts";
 
-type NativeOrder =
+export type StackOrder =
   | { readonly code: 0; readonly numbers: ReadonlyArray<string> }
   | { readonly code: 1 | 2; readonly error?: string };
 
@@ -39,7 +42,7 @@ const prText = (value: Schema.Json | undefined) => {
 
 // A native backend's members, linked from trunk: root-first PR numbers. 2 is
 // a fork (review the PR alone); 1 is any other shape that is not one path.
-export const nativeOrder = (payload: string): NativeOrder => {
+export const nativeOrder = (payload: string): StackOrder => {
   const value = parse(payload);
   if (!value) {
     return { code: 1 };
@@ -97,3 +100,123 @@ export const nativeOrder = (payload: string): NativeOrder => {
   }
   return { code: 0, numbers };
 };
+
+// A value as Bash kept `jq -r` of it: a string as is, anything else as JSON.
+const text = (value: Schema.Json | undefined) =>
+  typeof value === "string" ? shell(value) : value === undefined ? "null" : JSON.stringify(value);
+const prNumber = (value: Schema.Json | undefined) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : undefined;
+
+const failed = (error?: string): StackOrder => ({ code: 1, ...(error ? { error } : null) });
+const unread: StackOrder = { code: 1, error: "gh pr list printed no JSON list; refusing to guess" };
+
+// The GitHub walk when no native stack answers: down baseRefName to TRUNK from
+// the PR in ENTRY (its view JSON), then up from that root with gh pr list
+// --base. A fork either way is 2; a cross-repo head ends the walk up.
+export const githubStack = (slug: string, entry: string, trunk: string, seconds: number) =>
+  Effect.gen(function* () {
+    const run = yield* forgeRunner(false, seconds);
+    const gh = Effect.fn(function* (...args: Array<string>) {
+      const { stdout, stderr, exitCode } = yield* run(...args);
+      if (stderr) {
+        yield* Console.error(stderr.replace(/\n$/, ""));
+      }
+      return exitCode === 0 ? { json: yield* jsonOf(stdout) } : undefined;
+    });
+    const list = (flag: string, value: string) =>
+      gh(
+        "pr",
+        "list",
+        `--${flag}`,
+        value,
+        "--state",
+        "open",
+        "--limit",
+        "50",
+        "-R",
+        slug,
+        "--json",
+        "number,baseRefName,headRefName,isCrossRepository,url",
+      );
+    let cur = yield* jsonOf(yield* readText(entry).pipe(Effect.orElseSucceed(() => "")));
+    const down = new Set<string>();
+    for (;;) {
+      if (!isJsonObject(cur)) {
+        return failed();
+      }
+      const n = text(cur.number);
+      if (down.has(n)) {
+        return failed(`cycle in stack at ${n}`);
+      }
+      down.add(n);
+      const base = text(cur.baseRefName);
+      // Trunk is this repo's default branch, not a parent PR. Do not --head it.
+      if (base === trunk) {
+        break;
+      }
+      const read = yield* list("head", base);
+      if (!read) {
+        return failed();
+      }
+      const listed = read.json;
+      // Bash read output it could not parse as no PRs: a partial stack.
+      if (!Array.isArray(listed) || !listed.every(isJsonObject)) {
+        return unread;
+      }
+      // Drop fork PRs whose head is only a same-named branch in another repo.
+      const same = listed.filter((pr) => pr.isCrossRepository !== true);
+      if (same.length > 1) {
+        return { code: 2 } satisfies StackOrder;
+      }
+      if (!same[0]) {
+        break;
+      }
+      const parent = prNumber(same[0].number);
+      if (!parent) {
+        return failed();
+      }
+      cur = (yield* gh("pr", "view", parent, "-R", slug, "--json", "number,baseRefName,headRefName,isCrossRepository"))
+        ?.json;
+    }
+    // The root. Walk up with a fresh seen set so the entry is not a false cycle.
+    const root = prNumber(cur.number);
+    if (!root) {
+      return failed();
+    }
+    const stack = [root];
+    let head = text(cur.headRefName);
+    let cross = text(cur.isCrossRepository ?? false) === "true";
+    // A cross-repo head is not a branch in this repo. Do not list PRs based on it.
+    while (!cross) {
+      const read = yield* list("base", head);
+      if (!read) {
+        return failed();
+      }
+      const listed = read.json;
+      // Bash read output it could not parse as no PRs: a partial stack.
+      if (!Array.isArray(listed) || !listed.every(isJsonObject)) {
+        return unread;
+      }
+      if (listed.length >= 50) {
+        return failed(`branched or truncated stack: 50 open PRs are based on ${head}; refusing to guess`);
+      }
+      if (listed.length > 1) {
+        return { code: 2 } satisfies StackOrder;
+      }
+      const [kid] = listed;
+      if (!kid) {
+        break;
+      }
+      const n = prNumber(kid.number);
+      if (!n) {
+        return failed();
+      }
+      if (stack.includes(n)) {
+        return failed(`cycle in stack at ${n}`);
+      }
+      stack.push(n);
+      cross = text(kid.isCrossRepository ?? false) === "true";
+      head = text(kid.headRefName);
+    }
+    return { code: 0, numbers: stack } satisfies StackOrder;
+  });
