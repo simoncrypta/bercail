@@ -21,7 +21,18 @@ async function fixture(ctx: TestContext, { node = false } = {}) {
 source "$BATS_TEST_DIRNAME/test_helper.bash" # git_init and fail
 
 # Bats run merges streams and clears e, E and T in the substitution.
-run() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
+run() {
+  # --separate-stderr: a fresh file for each read, as in trace.test.ts.
+  if [[ "$1" == --separate-stderr ]]; then
+    shift
+    local bats_run_separate_stderr_file
+    bats_run_separate_stderr_file="$(mktemp "$BATS_TEST_TMPDIR/separate-stderr-XXXXXX")"
+    output="$(set +eET; "$@" 2>>"$bats_run_separate_stderr_file")" && status=0 || status=$?
+    read -d '' -r stderr <"$bats_run_separate_stderr_file" || true
+    return
+  fi
+  output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?
+}
 
 setup() {
   # A tree of its own: the planner, a weights table, and .bats files to deal.
@@ -184,4 +195,130 @@ it("a change to the shard weights runs the tests that read them", async (ctx) =>
   traced
   printf 'tests/desk.bats\t5\n' >>"$tree/tests/weights.tsv"
   [[ "$(plan --affected base)" == $'tests/c.bats\ntests/plan.bats\ntests/suite.bats' ]] || fail "$(plan --affected base)"`);
+});
+
+it("branches adding tests merge without a shared map and the merged plan picks both readers", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  local file
+  traced
+  for file in left.bats right.test.ts; do
+    git -C "$tree" checkout -qb "$file" base
+    touch "$tree/tests/$file"
+    printf 'docs/config.md tests/%s\n' "$file" >"$tree/tests/readers/$file.reads"
+    plan --affected base >/dev/null
+    git -C "$tree" add -A
+    git -C "$tree" commit -qm "$file"
+  done
+  git -C "$tree" merge -q --no-edit left.bats
+  run plan --affected base
+  [[ "$status" == 0 && "$output" == $'tests/left.bats\ntests/plan.bats\ntests/right.test.ts\ntests/suite.bats' ]] || fail "$output"
+  printf 'changed\n' >>"$tree/docs/config.md"
+  run plan --affected HEAD
+  [[ "$status" == 0 && "$output" == $'tests/b.bats\ntests/d.bats\ntests/left.bats\ntests/right.test.ts\ntests/suite.bats' ]] || fail "$output"
+  [[ -f "$tree/tests/readers.tsv" && -z "$(git -C "$tree" ls-files tests/readers.tsv)" ]] || fail "expected an untracked cache"`);
+});
+
+it("the cache survives a second plan but not an unstaged change to a recording", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  plan --affected base >/dev/null
+  ln "$tree/tests/readers.tsv" "$BATS_TEST_TMPDIR/first"
+  plan --affected base >/dev/null
+  [[ "$tree/tests/readers.tsv" -ef "$BATS_TEST_TMPDIR/first" ]] || fail "rebuilt the same table"
+  printf 'tests/desk.bats docs/guide.md\n' >"$tree/tests/readers/desk.bats.reads"
+  plan --affected base >/dev/null
+  grep -Fxq $'tests/desk.bats\ttests/desk.bats docs/guide.md' "$tree/tests/readers.tsv" || fail "cached the old recording"
+  git -C "$tree" commit -qam retrace
+  printf 'more\n' >>"$tree/docs/guide.md"
+  run plan --affected HEAD
+  [[ "$status" == 0 && "$output" == $'tests/desk.bats\ntests/suite.bats' ]] || fail "$output"`);
+});
+
+it("a retrace during planning cannot cache another recording under the original key", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  local row="$tree/tests/readers/desk.bats.reads"
+  printf 'tests/desk.bats docs/guide.md\n' >"$row"
+  git -C "$tree" commit -qam reader
+  # Replace the recording just after Git hashes the planner's input.
+  REAL_GIT="$(command -v git)"
+  export REAL_GIT RECORDING="$row"
+  cat >"$BATS_TEST_TMPDIR/bin/git" <<'EOF'
+#!/usr/bin/env bash
+"$REAL_GIT" "$@" || exit $?
+if [[ "$1" == hash-object ]]; then printf 'tests/desk.bats\n' >"$RECORDING"; fi
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/git"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" plan --affected HEAD >/dev/null
+  [[ "$(<"$row")" == tests/desk.bats ]] || fail "the recording did not change"
+  git -C "$tree" restore tests/readers/desk.bats.reads
+  printf 'more\n' >>"$tree/docs/guide.md"
+  run plan --affected HEAD
+  [[ "$status" == 0 && "$output" == $'tests/desk.bats\ntests/suite.bats' ]] || fail "$output"`);
+});
+
+it("a second planner cannot replace the first planner's readers before selection", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  printf 'more\n' >>"$tree/docs/config.md"
+  export ORIGINAL_PATH="$PATH"
+  # A second plan publishes different readers just before the first selects.
+  cat >"$BATS_TEST_TMPDIR/bin/awk" <<'EOF'
+#!/usr/bin/env bash
+set -e
+export PATH="$ORIGINAL_PATH"
+if [[ " $* " == *' tests/weights.tsv '* ]]; then
+  printf 'tests/d.bats\n' >tests/readers/d.bats.reads
+  bash tests/plan.sh --affected base >"$TMPDIR/second"
+  git restore tests/readers/d.bats.reads
+fi
+exec awk "$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/awk"
+  local expected=$'tests/b.bats\ntests/d.bats\ntests/suite.bats'
+  run plan --affected base
+  [[ "$status" == 0 && "$output" == "$expected" ]] || fail "control: $output"
+  # The interloper leaves its table in place, so the next run misses.
+  local cache
+  for cache in hit miss; do
+    : >"$TMPDIR/second"
+    PATH="$BATS_TEST_TMPDIR/bin:$PATH" run plan --affected base
+    [[ "$(<"$TMPDIR/second")" == $'tests/b.bats\ntests/d.bats\ntests/plan.bats\ntests/suite.bats' ]] || fail "second plan did not run"
+    [[ "$status" == 0 && "$output" == "$expected" ]] || fail "cache $cache: $output"
+  done`);
+});
+
+it("--smoke adds the smoke files to a selection, and is only for --affected", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  printf '# bats file_tags=smoke\n' >"$tree/tests/spaces.bats"
+  git -C "$tree" commit -qam smoke
+  git -C "$tree" branch -qf base
+  printf 'more\n' >>"$tree/docs/guide.md"
+  [[ "$(plan --affected base --smoke)" == $'tests/spaces.bats\ntests/suite.bats' ]] || fail "$(plan --affected base --smoke)"
+  printf 'more\n' >>"$tree/lib/help.sh"
+  [[ "$(plan --affected base --smoke)" == "$(plan)" ]] || fail "everything: $(plan --affected base --smoke)"
+  run plan --smoke
+  [[ "$status" -eq 2 ]] || fail "--smoke alone: status $status: $output"`);
+});
+
+it("a selection heavier than a quarter of the weights runs everything, a file they lack weighing their mean", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  printf 'more\n' >>"$tree/lib/heavy.sh"
+  run --separate-stderr plan --affected base
+  [[ "$output" == "$(plan)" && "$stderr" == *"over a quarter"* ]] || fail "$output $stderr"
+  git -C "$tree" checkout -q -- lib/heavy.sh
+  # a, b and c weigh the mean of suite's 10 and e's 30: 70 of 40.
+  printf '%s\n' $'tests/suite.bats\t10' $'tests/e.bats\t30' >"$tree/tests/weights.tsv"
+  git -C "$tree" commit -qam weights
+  git -C "$tree" branch -qf base
+  printf 'more\n' >>"$tree/lib/land.sh"
+  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "unweighed: $(plan --affected base)"`);
 });
