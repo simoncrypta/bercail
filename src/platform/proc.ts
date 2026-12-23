@@ -63,7 +63,7 @@ export const ProcLive = Layer.effect(
                 cwd: options?.cwd,
                 env: options?.env,
                 detached: options?.killGroup ?? false,
-                forceKillAfter: options?.killGroup ? 100 : undefined,
+                forceKillAfter: options?.killGroup ? (options.killAfter ?? 100) : undefined,
                 additionalFds: options?.inheritFd === undefined ? undefined : { fd3: options.inheritFd },
                 stdin: options?.silent
                   ? "ignore"

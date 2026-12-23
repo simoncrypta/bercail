@@ -1768,16 +1768,13 @@ EOF
 @test "no-source fallback is ~/Work/<repo>, or ~/Work/<owner>-<repo> if that path is taken" {
   # shellcheck source=/dev/null
   source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/git-backend.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/review.sh"
-  assert_eq "$HOME/Work/fresh" "$(_review_fallback_checkout github.com acme fresh)" "Work/<repo> when it is free"
+  clone_source() { run_compiled review-pr clone-source -- github.com acme "$1" gh 60; }
+  assert_eq "$HOME/Work/fresh" "$(clone_source fresh)" "Work/<repo> when it is free"
   mkdir -p "$HOME/Work"
   printf 'occupied\n' >"$HOME/Work/occupied"
-  assert_eq "$HOME/Work/acme-occupied" "$(_review_fallback_checkout github.com acme occupied)" "Work/<owner>-<repo> when Work/<repo> is taken"
+  assert_eq "$HOME/Work/acme-occupied" "$(clone_source occupied)" "Work/<owner>-<repo> when Work/<repo> is taken"
   assert_eq occupied "$(cat "$HOME/Work/occupied")" "fallback must not overwrite"
-  assert_eq "$HOME/Work/acme-occupied" "$(_review_fallback_checkout github.com acme occupied)" "the alternate checkout is reused"
+  assert_eq "$HOME/Work/acme-occupied" "$(clone_source occupied)" "the alternate checkout is reused"
 }
 
 # --- close: the worktree, the run dir, and the space ---------------------------------

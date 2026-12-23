@@ -35,9 +35,7 @@ REVIEW_GH_TRANSFER_TIMEOUT=300
 # Catalog reads should be quick; a clone can transfer a whole repo. Neither may
 # hold a review open forever.
 _review_gh() {
-  local seconds="$REVIEW_GH_TIMEOUT"
-  [[ "$1 ${2:-}" != "repo clone" ]] || seconds="$REVIEW_GH_TRANSFER_TIMEOUT"
-  _git_backend_bounded "$seconds" gh "$@"
+  _git_backend_bounded "$REVIEW_GH_TIMEOUT" gh "$@"
 }
 
 # SLUG ENTRY SOURCE SYNC BACKEND: the PR's stack, root first, as {via, trunk,
@@ -167,65 +165,6 @@ _review_marker_matches() {
 
 _review_is_repo() {
   _review_origin_matches "$1" "$3" "$4" "$2" || _review_marker_matches "$1" "$2" "$3" "$4"
-}
-
-_review_main_of() {
-  local main
-  main="$(git -C "$1" worktree list --porcelain | awk '/^worktree / { print substr($0, 10); exit }')"
-  [[ -n "$main" && "$(git -C "$main" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || return 1
-  printf '%s\n' "$main"
-}
-
-# The source repo's main worktree, if one is already on disk. Empty otherwise.
-_review_find_source() {
-  local host="$1" owner="$2" repo="$3" dir
-  if git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-    && _review_is_repo "$PWD" "$host" "$owner" "$repo"; then
-    _review_main_of "$PWD" && return 0
-  fi
-  if _review_herdr; then
-    while IFS= read -r dir; do
-      [[ -d "$dir" ]] || continue
-      if _review_is_repo "$dir" "$host" "$owner" "$repo"; then
-        _review_main_of "$dir" && return 0
-      fi
-    done < <("$HERDR_APP" ls 2>/dev/null | jq -r '.spaces[]?.folder // empty' | sort -u)
-  fi
-  for dir in "$HOME/Work/$repo" "$HOME/Work/$owner-$repo"; do
-    if [[ -e "$dir" ]] && _review_is_repo "$dir" "$host" "$owner" "$repo"; then
-      _review_main_of "$dir" && return 0
-    fi
-  done
-  return 1
-}
-
-# No local checkout: clone a normal repo outside the state dir. Do not overwrite
-# an existing path that is not this repo.
-_review_fallback_checkout() {
-  local host="$1" owner="$2" repo="$3" slug
-  slug="$host/$owner/$repo"
-  local primary="$HOME/Work/$repo" alt="$HOME/Work/$owner-$repo" dest=""
-  if _review_is_repo "$primary" "$host" "$owner" "$repo" 2>/dev/null; then
-    dest="$primary"
-  elif [[ ! -e "$primary" ]]; then
-    dest="$primary"
-  elif _review_is_repo "$alt" "$host" "$owner" "$repo" 2>/dev/null; then
-    dest="$alt"
-  elif [[ ! -e "$alt" ]]; then
-    dest="$alt"
-  else
-    die "refusing to overwrite $primary or $alt; neither is a checkout of $slug"
-  fi
-  if [[ ! -e "$dest/.git" ]]; then
-    mkdir -p "$(dirname "$dest")"
-    if [[ "${R_BACKEND:-gh}" == origin ]]; then
-      origin repo clone "$owner/$repo" "$dest" >&2 || die "could not clone $slug to $dest"
-    else
-      _review_gh repo clone "$slug" "$dest" -- --quiet >&2 || die "could not clone $slug to $dest"
-    fi
-    printf '%s\n' "$slug" > "$(git -C "$dest" rev-parse --path-format=absolute --git-common-dir)/bercail-review-repo"
-  fi
-  _review_main_of "$dest"
 }
 
 # Sibling of the source main checkout. Herdr's layout helper names the space
@@ -399,7 +338,7 @@ review_start() {
   if [[ "$n" =~ ^0+([0-9]+)$ ]]; then n="${BASH_REMATCH[1]}"; fi
   slug="$host/$owner/$repo"
 
-  source="$(_review_find_source "$host" "$owner" "$repo" || true)"
+  source="$(run_compiled review-pr find-source -- "$host" "$owner" "$repo")"
   if [[ "$R_BACKEND" != origin && -n "$source" ]]; then
     R_BACKEND="$(git_backend "$source")"
   fi
@@ -408,7 +347,8 @@ review_start() {
   run_compiled review-pr forge -- views "${forge[@]}" "$n" 2>"$tmp/view.err" \
     || die "PR view $n -R $slug: $(<"$tmp/view.err")"
   if [[ -z "$source" ]]; then
-    source="$(_review_fallback_checkout "$host" "$owner" "$repo")" || die "no checkout for $slug"
+    source="$(run_compiled review-pr clone-source -- "$host" "$owner" "$repo" "$R_BACKEND" "$REVIEW_GH_TRANSFER_TIMEOUT")" \
+      || die "no checkout for $slug"
   fi
   local sync
   sync="$(_review_root)/$host/$owner/$repo/gt-sync"

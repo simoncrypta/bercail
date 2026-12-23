@@ -222,7 +222,7 @@ const graphiteTracks = (root: string) =>
   });
 
 // $(git remote get-url origin), or none.
-const originUrl = (root: string) =>
+export const originUrl = (root: string) =>
   gitOut(["-C", root, "remote", "get-url", "origin"], { quiet: true }).pipe(
     Effect.map((read) => (read.ok ? read.out : undefined)),
   );

@@ -17,6 +17,7 @@ import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
+import { cloneSource, findSource } from "../reviewSource.ts";
 import { checkWorktree, closeCheck, markedStack } from "../reviewWorktree.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
@@ -487,6 +488,19 @@ const discover = Command.make(
     ),
 );
 
+// The source checkout's path (lib/review.sh), or an empty line.
+const named = { host: Argument.String("host"), owner: Argument.String("owner"), repo: Argument.String("repo") };
+const find = Command.make("find-source", named, ({ host, owner, repo }) =>
+  Effect.flatMap(findSource(host, owner, repo), (main) => Console.log(main)),
+);
+
+const clone = Command.make(
+  "clone-source",
+  { ...named, backend: Argument.String("backend"), seconds: Argument.Int("seconds") },
+  ({ host, owner, repo, backend, seconds }) =>
+    Effect.flatMap(cloneSource(host, owner, repo, backend, seconds), (main) => Console.log(main)),
+);
+
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
   Command.withSubcommands([
@@ -511,5 +525,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     local,
     switchCheck,
     removeCheck,
+    find,
+    clone,
   ]),
 );

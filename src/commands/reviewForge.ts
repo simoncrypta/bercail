@@ -37,7 +37,7 @@ const originView = (pr: Schema.JsonObject) => {
 export const forgeRunner = (
   origin: boolean,
   seconds: number,
-  extra?: Pick<ProcOptions, "cwd" | "stdoutFd" | "stderrFd">,
+  extra?: Pick<ProcOptions, "cwd" | "stdoutFd" | "stderrFd" | "killAfter">,
 ) =>
   Effect.gen(function* () {
     const proc = yield* Proc;

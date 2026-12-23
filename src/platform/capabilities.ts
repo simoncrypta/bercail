@@ -90,6 +90,8 @@ export interface ProcOptions {
   // the whole group, KILL 100ms after TERM: a probe leaves no helper behind,
   // and one that ignores TERM cannot outlast its timeout.
   readonly killGroup?: boolean;
+  // Milliseconds from killGroup's TERM to its KILL, for a child with work to undo. Default 100.
+  readonly killAfter?: number;
   // As bash's _git_backend_bounded: the time limit bounds the child, not its
   // pipes. Once it has ended, what it left in its group (with killGroup) is
   // killed at once, and its status stands even if its pipes outlast the limit,

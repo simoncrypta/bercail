@@ -56,12 +56,15 @@ gather_git() {
 }
 
 @test "a legacy private bare review clone is not taken for the main checkout" {
+  need_compiled
+  find_source() { (cd "$1" && run_compiled review-pr find-source -- github.com acme repo); }
+  git -C "$main" remote add origin https://github.com/acme/repo
   git clone -q --bare "$main" "$BATS_TEST_TMPDIR/legacy.git"
   git --git-dir="$BATS_TEST_TMPDIR/legacy.git" worktree add -q --detach "$BATS_TEST_TMPDIR/legacy-review" "$base"
-  if _review_main_of "$BATS_TEST_TMPDIR/legacy-review"; then
-    fail 'treated a legacy private bare review clone as the main checkout'
-  fi
-  [[ "$(_review_main_of "$main")" == "$main" ]] || fail 'did not resolve the normal main checkout'
+  git --git-dir="$BATS_TEST_TMPDIR/legacy.git" remote set-url origin https://github.com/acme/repo
+  [[ -z "$(find_source "$BATS_TEST_TMPDIR/legacy-review")" ]] \
+    || fail 'treated a legacy private bare review clone as the main checkout'
+  [[ "$(find_source "$main")" == "$main" ]] || fail 'did not resolve the normal main checkout'
 }
 
 @test "an existing unmarked user sibling stays untouched" {

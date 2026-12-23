@@ -59,14 +59,14 @@ review_call() {
   printf '{"number":7,"baseRefName":"feature","headRefName":"next"}\n' >"$entry"
   for call in discover clone; do
     rm -f "$REVIEW_RESULT"
+    want=1
     if [[ "$call" == discover ]]; then
       # The walk gives up on the stack (1) when its pr list times out.
-      want=1
       run review_call _review_discover github.com/acme/repo "$entry" "" "" gh
       grep -q '^pr list --head feature ' "$GH_LOG" || fail "the walk's pr list was not the hung read"
     else
-      want=124
-      run review_call _review_gh repo clone github.com/acme/repo "$BATS_TEST_TMPDIR/clone" -- --quiet
+      run review_call run_compiled review-pr clone-source -- github.com acme repo gh 1
+      grep -qF "repo clone github.com/acme/repo $HOME/Work/repo -- --quiet" "$GH_LOG" || fail "the clone was not the hung call"
     fi
     [[ "$status" == "$want" ]] || fail "$call: $status $output"
     [[ "$(cat "$REVIEW_RESULT")" == "$want" ]] || fail "only the emergency timeout ended $call"
