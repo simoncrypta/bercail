@@ -107,9 +107,11 @@ origin_config() {
   need_compiled
   local before order
   gh_stack_catalog
+  # The stack's own trunk wins over the source's origin/HEAD.
+  git -C "$WORK" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/one
   before="$(git -C "$WORK" status --porcelain);$(git -C "$WORK" rev-parse HEAD);$(cksum "$WORK/.git/gh-stack")"
-  order="$(stack_discover github.com/acme/widgets "$FIX/gh-entry.json" "$WORK" "$BATS_TEST_TMPDIR/gh-sync" gh)"
-  [[ "$(jq -r '.via' <<<"$order")" == gh-stack && "$(jq -c .numbers <<<"$order")" == '[1,2]' ]] || fail "gh stack order: $order"
+  order="$(_review_discover github.com/acme/widgets "$FIX/gh-entry.json" "$WORK" "$BATS_TEST_TMPDIR/gh-sync" gh)"
+  [[ "$(jq -c '[.via, .trunk, .numbers]' <<<"$order")" == '["gh-stack","main",[1,2]]' ]] || fail "gh stack order: $order"
   [[ "$before" == "$(git -C "$WORK" status --porcelain);$(git -C "$WORK" rev-parse HEAD);$(cksum "$WORK/.git/gh-stack")" ]] || fail 'gh stack modified source'
 }
 
@@ -117,13 +119,13 @@ origin_config() {
   need_compiled
   local seed="$BATS_TEST_TMPDIR/seed" advanced
   gh_stack_catalog
-  stack_discover github.com/acme/widgets "$FIX/gh-entry.json" "$WORK" "$BATS_TEST_TMPDIR/gh-sync" gh >/dev/null
+  _review_discover github.com/acme/widgets "$FIX/gh-entry.json" "$WORK" "$BATS_TEST_TMPDIR/gh-sync" gh >/dev/null
   printf 'advance\n' >>"$seed/file"
   git -C "$seed" commit -qam advance
   git -C "$seed" push -q "$REMOTE" two
   advanced="$(git -C "$seed" rev-parse HEAD)"
   jq --arg sha "$advanced" '.headRefOid = $sha' "$FIX/gh-entry.json" >"$FIX/gh-advanced.json"
-  stack_discover github.com/acme/widgets "$FIX/gh-advanced.json" "$WORK" "$BATS_TEST_TMPDIR/gh-sync" gh >/dev/null
+  _review_discover github.com/acme/widgets "$FIX/gh-advanced.json" "$WORK" "$BATS_TEST_TMPDIR/gh-sync" gh >/dev/null
   [[ -z "$(git -C "$BATS_TEST_TMPDIR/gh-sync" status --porcelain)" ]] || fail 'repeat gather left private index dirty'
   [[ "$(git -C "$BATS_TEST_TMPDIR/gh-sync" rev-parse HEAD)" == "$advanced" ]] || fail 'stale source hid latest remote head'
   [[ "$(git -C "$WORK" rev-parse HEAD)" == "$BASE" ]] || fail 'repeat gather changed source'
@@ -134,11 +136,11 @@ origin_config() {
   local order
   gh_stack_catalog
   mv "$WORK/.git/gh-stack" "$BATS_TEST_TMPDIR/saved-catalog"
-  order="$(FAKE_STACK_API=found stack_discover github.com/acme/widgets "$FIX/gh-entry.json" "$WORK" "$BATS_TEST_TMPDIR/remote-sync" gh)"
+  order="$(FAKE_STACK_API=found _review_discover github.com/acme/widgets "$FIX/gh-entry.json" "$WORK" "$BATS_TEST_TMPDIR/remote-sync" gh)"
   [[ "$(jq -r .via <<<"$order")" == gh-stack ]] || fail 'remote-only native stack missed'
   [[ ! -e "$WORK/.git/gh-stack" ]] || fail 'remote discovery wrote source catalog'
   cp "$BATS_TEST_TMPDIR/saved-catalog" "$BATS_TEST_TMPDIR/remote-sync/.git/gh-stack"
-  FAKE_STACK_API=found stack_discover github.com/acme/widgets "$FIX/gh-entry.json" "$WORK" "$BATS_TEST_TMPDIR/remote-sync" gh >/dev/null
+  FAKE_STACK_API=found _review_discover github.com/acme/widgets "$FIX/gh-entry.json" "$WORK" "$BATS_TEST_TMPDIR/remote-sync" gh >/dev/null
 }
 
 @test "remote-only gh stacks: only empty/404 falls back to the GitHub walk" {
@@ -147,10 +149,10 @@ origin_config() {
   gh_stack_catalog
   mv "$WORK/.git/gh-stack" "$BATS_TEST_TMPDIR/saved-catalog"
   rc=0
-  FAKE_STACK_API=missing _stack_gh_stack "$WORK" "$FIX/pr-2.json" "$BATS_TEST_TMPDIR/missing-sync" github.com/acme/widgets >/dev/null || rc=$?
+  FAKE_STACK_API=missing run_compiled review-pr gh-stack -- "$WORK" "$FIX/pr-2.json" "$BATS_TEST_TMPDIR/missing-sync" github.com/acme/widgets 60 300 >/dev/null || rc=$?
   [[ "$rc" == 3 ]] || fail '404 should fall back to GitHub walk'
   rc=0
-  FAKE_STACK_API=broken _stack_gh_stack "$WORK" "$FIX/pr-2.json" "$BATS_TEST_TMPDIR/broken-sync" github.com/acme/widgets >/dev/null 2>&1 || rc=$?
+  FAKE_STACK_API=broken run_compiled review-pr gh-stack -- "$WORK" "$FIX/pr-2.json" "$BATS_TEST_TMPDIR/broken-sync" github.com/acme/widgets 60 300 >/dev/null 2>&1 || rc=$?
   [[ "$rc" == 1 ]] || fail 'auth failure should not masquerade as no native stack'
 }
 
@@ -192,12 +194,12 @@ origin_config() {
   # Refuse graph ambiguity rather than choosing a partial path.
   local linear cycle trunk_cycle duplicate rc=0
   linear='{"trunk":"main","members":[{"branch":"a","parent":"main","number":1},{"branch":"b","parent":"main","number":2}]}'
-  _stack_native_order "$linear" >/dev/null || rc=$?
+  run_compiled review-pr native-order <<<"$linear" >/dev/null || rc=$?
   [[ "$rc" == 2 ]] || fail 'native fork must signal ambiguity'
   cycle='{"trunk":"main","members":[{"branch":"a","parent":"b","number":1},{"branch":"b","parent":"a","number":2}]}'
-  _stack_native_order "$cycle" >/dev/null 2>&1 && fail 'native cycle accepted'
+  run_compiled review-pr native-order <<<"$cycle" >/dev/null 2>&1 && fail 'native cycle accepted'
   trunk_cycle='{"trunk":"main","members":[{"branch":"a","parent":"main","number":1},{"branch":"main","parent":"a","number":2}]}'
-  _stack_native_order "$trunk_cycle" >/dev/null 2>&1 && fail 'cycle through trunk accepted'
+  run_compiled review-pr native-order <<<"$trunk_cycle" >/dev/null 2>&1 && fail 'cycle through trunk accepted'
   duplicate='{"trunk":"main","members":[{"branch":"a","parent":"main","number":1},{"branch":"b","parent":"a","number":1}]}'
-  if _stack_native_order "$duplicate" >/dev/null 2>&1; then fail 'duplicate PR accepted'; fi
+  if run_compiled review-pr native-order <<<"$duplicate" >/dev/null 2>&1; then fail 'duplicate PR accepted'; fi
 }

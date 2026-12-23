@@ -23,10 +23,28 @@
 # a snapshot of the changed text files at that sha, and cannot see the worktree.
 # Agents never post to GitHub.
 
-# shellcheck source=lib/stack.sh
-source "$(dirname "${BASH_SOURCE[0]}")/stack.sh"
+# Source tree: symlink to the skill script. Installed CLI: a standalone copy.
+# shellcheck source=lib/git-backend.sh
+source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
 # shellcheck source=lib/review-desk.sh
 source "$(dirname "${BASH_SOURCE[0]}")/review-desk.sh"
+
+REVIEW_GH_TIMEOUT=60
+REVIEW_GH_TRANSFER_TIMEOUT=300
+
+# Catalog reads should be quick; a clone can transfer a whole repo. Neither may
+# hold a review open forever.
+_review_gh() {
+  local seconds="$REVIEW_GH_TIMEOUT"
+  [[ "$1 ${2:-}" != "repo clone" ]] || seconds="$REVIEW_GH_TRANSFER_TIMEOUT"
+  _git_backend_bounded "$seconds" gh "$@"
+}
+
+# SLUG ENTRY SOURCE SYNC BACKEND: the PR's stack, root first, as {via, trunk,
+# numbers} (src/reviewStack.ts). SOURCE may be empty: the GitHub walk only.
+_review_discover() {
+  run_compiled review-pr discover -- "$@" "$REVIEW_GH_TIMEOUT" "$REVIEW_GH_TRANSFER_TIMEOUT"
+}
 
 _review_root() {
   printf '%s/bercail/reviews' "${XDG_STATE_HOME:-$HOME/.local/state}"
@@ -203,7 +221,7 @@ _review_fallback_checkout() {
     if [[ "${R_BACKEND:-gh}" == origin ]]; then
       origin repo clone "$owner/$repo" "$dest" >&2 || die "could not clone $slug to $dest"
     else
-      _stack_gh repo clone "$slug" "$dest" -- --quiet >&2 || die "could not clone $slug to $dest"
+      _review_gh repo clone "$slug" "$dest" -- --quiet >&2 || die "could not clone $slug to $dest"
     fi
     printf '%s\n' "$slug" > "$(git -C "$dest" rev-parse --path-format=absolute --git-common-dir)/bercail-review-repo"
   fi
@@ -382,7 +400,7 @@ review_start() {
     local listed count
     R_BACKEND="$(git_backend "$PWD")"
     [[ "$R_BACKEND" != entire ]] || die "review-pr reviews GitHub and Origin PRs; a repo hosted on Entire has trails (entire trail show)"
-    local pr_cli=_stack_gh
+    local pr_cli=_review_gh
     [[ "$R_BACKEND" != origin ]] || pr_cli=origin
     listed="$("$pr_cli" pr list --head "$branch" --state open --limit 20 --json number,url)" \
       || die "gh pr list --head $branch failed"
@@ -404,7 +422,7 @@ review_start() {
     R_BACKEND="$(git_backend "$source")"
   fi
   if [[ "$R_BACKEND" == origin ]]; then _review_need origin; else _review_need gh; fi
-  local -a forge=("$R_BACKEND" "$slug" "$tmp" "$STACK_GH_TIMEOUT")
+  local -a forge=("$R_BACKEND" "$slug" "$tmp" "$REVIEW_GH_TIMEOUT")
   run_compiled review-pr forge -- views "${forge[@]}" "$n" 2>"$tmp/view.err" \
     || die "PR view $n -R $slug: $(<"$tmp/view.err")"
   if [[ -z "$source" ]]; then
@@ -417,13 +435,13 @@ review_start() {
     repo_dir="$(_review_root)/$host/$owner/$repo"
     mkdir -p "$repo_dir"
     _review_lock "$repo_dir/$R_BACKEND" || die "$R_BACKEND stack discovery is busy; try again when it ends"
-    if ! stack_discover "$slug" "$tmp/pr-$n.json" "$source" "$sync" "$R_BACKEND" >"$tmp/order.json"; then
+    if ! _review_discover "$slug" "$tmp/pr-$n.json" "$source" "$sync" "$R_BACKEND" >"$tmp/order.json"; then
       _review_unlock "$repo_dir/$R_BACKEND"
       die "could not discover the $R_BACKEND stack for PR #$n"
     fi
     _review_unlock "$repo_dir/$R_BACKEND"
   else
-    stack_discover "$slug" "$tmp/pr-$n.json" "$source" "$sync" "$R_BACKEND" >"$tmp/order.json" \
+    _review_discover "$slug" "$tmp/pr-$n.json" "$source" "$sync" "$R_BACKEND" >"$tmp/order.json" \
       || die "could not discover the stack for PR #$n"
   fi
   order="$(<"$tmp/order.json")"

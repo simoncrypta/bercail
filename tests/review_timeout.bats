@@ -12,6 +12,8 @@ setup() {
   cat >"$BATS_TEST_TMPDIR/bin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
+# Discovery's trunk lookup answers, so its walk reaches pr list.
+[[ "$1 ${2:-}" != "repo view" ]] || { printf '{"defaultBranchRef":{"name":"main"}}\n'; exit 0; }
 if [[ "${GH_HANG:-}" == 1 ]]; then
   printf '%s\n' "$$" >"$GH_PID"
   sleep 60 &
@@ -31,7 +33,7 @@ review_call() {
   timeout 8 bash -c '
     source "$1/lib/common.sh"
     source "$1/lib/review.sh"
-    STACK_GH_TIMEOUT=1 STACK_GH_TRANSFER_TIMEOUT=1
+    REVIEW_GH_TIMEOUT=1 REVIEW_GH_TRANSFER_TIMEOUT=1
     shift
     rc=0
     "$@" || rc=$?
@@ -50,20 +52,21 @@ review_call() {
   if kill -0 "$(cat "$GH_PID")" 2>/dev/null; then fail "gh survived its deadline"; fi
 }
 
-@test "a hung stack list or clone ends at its own deadline, before the emergency timeout" {
+@test "a hung stack discovery read or clone ends at its own deadline, before the emergency timeout" {
   need_compiled
   export GH_HANG=1
   local call want entry="$BATS_TEST_TMPDIR/pr.json"
   printf '{"number":7,"baseRefName":"feature","headRefName":"next"}\n' >"$entry"
-  for call in list clone; do
+  for call in discover clone; do
     rm -f "$REVIEW_RESULT"
-    if [[ "$call" == list ]]; then
-      # The GitHub walk gives up on the stack (1) when its list times out.
+    if [[ "$call" == discover ]]; then
+      # The walk gives up on the stack (1) when its pr list times out.
       want=1
-      run review_call _stack_github github.com/acme/repo "$entry" main
+      run review_call _review_discover github.com/acme/repo "$entry" "" "" gh
+      grep -q '^pr list --head feature ' "$GH_LOG" || fail "the walk's pr list was not the hung read"
     else
       want=124
-      run review_call _stack_gh repo clone github.com/acme/repo "$BATS_TEST_TMPDIR/clone" -- --quiet
+      run review_call _review_gh repo clone github.com/acme/repo "$BATS_TEST_TMPDIR/clone" -- --quiet
     fi
     [[ "$status" == "$want" ]] || fail "$call: $status $output"
     [[ "$(cat "$REVIEW_RESULT")" == "$want" ]] || fail "only the emergency timeout ended $call"
@@ -73,7 +76,7 @@ review_call() {
 
 @test "bounded review gh keeps stdout, stderr, and a nonzero command status" {
   export GH_EXIT=17
-  run --separate-stderr review_call _stack_gh pr view 7
+  run --separate-stderr review_call _review_gh pr view 7
   [[ "$status" == 17 && "$output" == stdout && "$stderr" == stderr ]] \
     || fail "bounded gh changed its result: $status / $output / $stderr"
   [[ "$(cat "$REVIEW_RESULT")" == 17 ]] || fail "the command did not finish normally"

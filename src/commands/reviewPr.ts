@@ -15,7 +15,7 @@ import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
-import { ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
+import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
@@ -401,7 +401,7 @@ const read = (sub: "dir" | "card" | "state" | "load") =>
       }),
   );
 
-// Root-first PR numbers on stdout, or a fork (2) or failure (1) for lib/stack.sh.
+// Root-first PR numbers on stdout, or a fork (2) or failure (1).
 const printOrder = (result: StackOrder) =>
   Effect.gen(function* () {
     if (result.code === 0) {
@@ -452,6 +452,24 @@ const graphite = Command.make(
   ({ source, branch, sync }) => Effect.flatMap(graphiteStack(source, branch, sync), printOrder),
 );
 
+// The gather's stack discovery (lib/review.sh): {via, trunk, numbers} on stdout.
+const discover = Command.make(
+  "discover",
+  {
+    slug: Argument.String("slug"),
+    entry: Argument.String("entry"),
+    source: Argument.String("source"),
+    sync: Argument.String("sync"),
+    backend: Argument.String("backend"),
+    seconds: Argument.Int("seconds"),
+    transfer: Argument.Int("transfer-seconds"),
+  },
+  (a) =>
+    Effect.flatMap(discoverStack(a.slug, a.entry, a.source, a.sync, a.backend, a.seconds, a.transfer), (order) =>
+      Console.log(order),
+    ),
+);
+
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
   Command.withSubcommands([
@@ -472,5 +490,6 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     walk,
     ghStackView,
     graphite,
+    discover,
   ]),
 );

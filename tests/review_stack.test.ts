@@ -8,7 +8,7 @@ import { isolate } from "./shell.ts";
 
 const member = (branch: unknown, parent: unknown, number: unknown) => ({ branch, parent, number });
 
-// As lib/stack.sh calls it, and as stack_discover reads it: stdout only on success.
+// As discovery reads it: stdout only on success.
 const order = (ctx: TestContext, payload: string) => {
   const { run, dir, needCompiled } = isolate();
   needCompiled(ctx);
@@ -523,4 +523,143 @@ it("graphite: no gt on PATH is 1 and says so", (ctx) => {
     PATH="$PWD/bin:$PWD/tools" exec bash -c 'source "$ROOT/lib/common.sh"; run_compiled review-pr graphite-stack -- src g2 sync'`,
   ]);
   expect(result).toEqual({ status: 1, output: "review-pr needs gt on PATH (this repo is Graphite-initialized)\n" });
+});
+
+// The gather's discovery, as lib/review.sh calls it, against fake gh and origin
+// that answer from PRS (gh pr list and view, repo view) or ORIGIN (stack view).
+type Discover = {
+  prs: Array<Pr>;
+  entry?: Pr;
+  backend?: string;
+  origin?: string;
+  gh?: string;
+  source?: string;
+  head?: string;
+};
+const discover = (
+  ctx: TestContext,
+  { prs, entry = prs[0], backend = "gh", origin = "", gh = "", source = "", head = "" }: Discover,
+) => {
+  const { run, dir, stub, need, needCompiled } = isolate();
+  need(ctx, "jq", "git");
+  needCompiled(ctx);
+  writeFileSync(join(dir, "prs.json"), JSON.stringify(prs));
+  writeFileSync(join(dir, "entry.json"), JSON.stringify(entry));
+  stub(
+    "gh",
+    `printf 'gh %s\\n' "$*" >>"$GH_DIR/calls"
+    ${gh}
+    case "$1 $2" in
+      "repo view") echo '{"defaultBranchRef":{"name":"main"}}' ;;
+      "pr list") field=headRefName; [ "$3" = --base ] && field=baseRefName
+        jq -c --arg f "$field" --arg v "$4" '[.[] | select(.[$f] == $v)]' "$GH_DIR/prs.json" ;;
+      "pr view") jq -c --argjson n "$3" '.[] | select(.number == $n)' "$GH_DIR/prs.json" ;;
+      *) exit 9 ;;
+    esac`,
+  );
+  stub("origin", `printf 'origin %s in %s\\n' "$*" "$(ls -A | wc -l)" >>"$GH_DIR/calls"\n${origin}`);
+  if (source) expect(run(["git", "init", "-q", source]).status).toBe(0);
+  if (head) expect(run(["git", "-C", source, "symbolic-ref", "refs/remotes/origin/HEAD", head]).status).toBe(0);
+  const script = `source "$ROOT/lib/common.sh"; source "$ROOT/lib/review.sh"
+    rc=0; out="$(_review_discover github.com/acme/w "$1" "$2" sync "$3" 2>err)" || rc=$?
+    printf '%s' "$out"; exit "$rc"`;
+  const args = ["bash", "-c", script, "discover", join(dir, "entry.json"), source, backend];
+  const { status, output } = run(args, { env: { GH_DIR: dir } });
+  const calls = existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "";
+  return { status, output, error: readFileSync(join(dir, "err"), "utf8"), calls, dir };
+};
+
+it("discover: the GitHub walk's stack carries its root PR's base as trunk", (ctx) => {
+  const prs = [pr(1, "develop", "a"), pr(2, "a", "b"), pr(3, "b", "c")];
+  const got = discover(ctx, { prs, entry: prs[1] });
+  expect({ status: got.status, output: got.output, error: got.error }).toEqual({
+    status: 0,
+    output: '{"via":"github","trunk":"develop","numbers":[1,2,3]}',
+    error: "",
+  });
+  expect(got.calls).toContain("gh repo view github.com/acme/w --json defaultBranchRef\n");
+  expect(got.calls).toContain("gh pr view 1 -R github.com/acme/w --json baseRefName\n");
+  // Entered at its root, the walk takes the entry's own base.
+  const root = discover(ctx, { prs });
+  expect(root).toMatchObject({ status: 0, output: '{"via":"github","trunk":"develop","numbers":[1,2,3]}' });
+  expect(root.calls).not.toContain("gh pr view");
+});
+
+it("discover: a source's origin/HEAD is the trunk, without asking GitHub", (ctx) => {
+  const prs = [pr(1, "release", "a"), pr(2, "a", "b")];
+  const gh = '[ "$1" = api ] && { echo "[]"; exit 0; }';
+  const got = discover(ctx, { prs, source: "src", head: "refs/remotes/origin/release", gh });
+  expect({ status: got.status, output: got.output, error: got.error }).toEqual({
+    status: 0,
+    output: '{"via":"github","trunk":"release","numbers":[1,2]}',
+    error: "",
+  });
+  expect(got.calls).not.toContain("repo view");
+});
+
+it("discover: a fork reviews the PR alone, and no default branch stops it", (ctx) => {
+  const fork = [pr(1, "main", "a"), pr(2, "a", "b"), pr(3, "a", "c")];
+  expect(discover(ctx, { prs: fork })).toMatchObject({
+    status: 0,
+    output: '{"via":"github","trunk":"main","numbers":[1]}',
+    error: "branched stack; reviewing PR #1 alone\n",
+  });
+  const noTrunk = discover(ctx, { prs: fork, gh: '[ "$1" = repo ] && { echo "gh: down" >&2; exit 1; }' });
+  expect(noTrunk).toMatchObject({
+    status: 1,
+    output: "",
+    error: "gh: down\ncould not tell the trunk branch for github.com/acme/w\n",
+  });
+  expect(noTrunk.calls).not.toContain("pr list");
+});
+
+it("discover: Origin's stack is asked from an empty folder and keeps its trunk without refs/heads/", (ctx) => {
+  const view = (members: string) => `echo '{"source":"origin","trunk":"refs/heads/main","members":[${members}]}'`;
+  const member = (n: number, parent: string) => `{"branch":"b${n}","parent":"${parent}","number":${n}}`;
+  const got = discover(ctx, {
+    prs: [pr(2, "b1", "b2")],
+    backend: "origin",
+    origin: view([member(1, "main"), member(2, "b1")].join(",")),
+  });
+  expect({ status: got.status, output: got.output, error: got.error }).toEqual({
+    status: 0,
+    output: '{"via":"origin","trunk":"main","numbers":[1,2]}',
+    error: "",
+  });
+  expect(got.calls).toBe("origin stack view 2 -R acme/w --json source,trunk,members in 0\n");
+  expect(discover(ctx, { prs: [pr(5, "b1", "b5")], backend: "origin", origin: view(member(1, "main")) })).toMatchObject(
+    {
+      status: 1,
+      output: "",
+      error: "native stack omitted requested PR #5\n",
+    },
+  );
+  // A failed view counts as failed even when it printed a stack.
+  const good = view([member(1, "main"), member(2, "b1")].join(","));
+  const fork = view([member(1, "main"), member(2, "main")].join(","));
+  expect(discover(ctx, { prs: [pr(2, "main", "b2")], backend: "origin", origin: fork })).toMatchObject({
+    status: 0,
+    output: '{"via":"origin","trunk":"main","numbers":[2]}',
+  });
+  expect(
+    discover(ctx, { prs: [pr(2, "b1", "b2")], backend: "origin", origin: `${good}; echo nope >&2; exit 3` }),
+  ).toMatchObject({
+    status: 1,
+    output: "",
+    error: "nope\n",
+  });
+});
+
+it("discover: a gh stack error other than none stops discovery before the walk", (ctx) => {
+  const got = discover(ctx, {
+    prs: [pr(1, "main", "a")],
+    source: "src",
+    gh: '[ "$1" = api ] && { echo "gh: Unauthorized (HTTP 401)" >&2; exit 1; }',
+  });
+  expect({ status: got.status, output: got.output, error: got.error }).toMatchObject({
+    status: 1,
+    output: "",
+    error: expect.stringContaining("GitHub stack discovery failed: gh: Unauthorized (HTTP 401)\n"),
+  });
+  expect(got.calls).not.toContain("pr list");
 });

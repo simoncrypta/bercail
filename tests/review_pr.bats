@@ -1561,15 +1561,13 @@ sparse_stack() {
   assert_source_untouched
 }
 
-# stack_discover as the gather calls it: the source checkout, gh, a private clone path.
+# Stack discovery as the gather calls it: the source checkout, gh, a private clone path.
 discover() { # n
   # shellcheck source=/dev/null
   source "$ROOT/lib/common.sh"
   # shellcheck source=/dev/null
-  source "$ROOT/lib/git-backend.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/stack.sh"
-  stack_discover github.com/acme/widgets "$FIX/pr-$1.json" "$WORK" "$BATS_TEST_TMPDIR/sync" gh 2>"$LOG/discover.err"
+  source "$ROOT/lib/review.sh"
+  _review_discover github.com/acme/widgets "$FIX/pr-$1.json" "$WORK" "$BATS_TEST_TMPDIR/sync" gh 2>"$LOG/discover.err"
 }
 stack_numbers() { discover "$1" | jq -r '.numbers | join(" ")'; }
 
@@ -1727,6 +1725,7 @@ EOF
   rm -f "$gcfg"
   assert_eq "$wreviews/stack-31" "$(jq -r .stack <<<"$out")" "graphite middle PR uses the root"
   assert_eq '31 32 33 34 35' "$(jq -r '[.prs[].number] | join(" ")' "$wreviews/stack-31/stack.json")" "five-PR graphite stack"
+  assert_eq 'graphite main' "$(jq -r '"\(.via) \(.trunk)"' "$wreviews/stack-31/stack.json")" "via and trunk"
   assert_eq '["empty_body","no_linked_issue"]' "$(jq -c '.prs[1].thin' <<<"$out")" "one thin PR in the stack"
   grep -q -- '--no-checkout' "$LOG/gt" || fail "gt get --no-checkout"
   grep -q -- '--remote-upstack' "$LOG/gt" || fail "gt get --remote-upstack"
@@ -1756,6 +1755,7 @@ EOF
   assert_has "$(<"$LOG/gtfork.err")" "branched stack; reviewing PR #61 alone" "graphite fork entered from a leaf"
   assert_eq '61' "$(jq -r '[.prs[].number] | join(" ")' <<<"$fork_out")" "graphite fork is only the entry"
   assert_eq "$wreviews/stack-61" "$(jq -r .stack <<<"$fork_out")" "graphite fork run dir is the entry"
+  assert_eq 'github' "$(jq -r .via "$wreviews/stack-61/stack.json")" "a fork alone is github"
   grep -q 'get groot ' "$LOG/gt" || fail "gt get of the graphite root after a leaf entry"
   rm -f "$gcfg"
   git -C "$WORK" update-ref -d refs/branch-metadata/g1
@@ -1778,31 +1778,6 @@ EOF
   assert_eq "$HOME/Work/acme-occupied" "$(_review_fallback_checkout github.com acme occupied)" "Work/<owner>-<repo> when Work/<repo> is taken"
   assert_eq occupied "$(cat "$HOME/Work/occupied")" "fallback must not overwrite"
   assert_eq "$HOME/Work/acme-occupied" "$(_review_fallback_checkout github.com acme occupied)" "the alternate checkout is reused"
-}
-
-# The requested PR first in a stack longer than a pipe buffer: a reader that
-# stops at the first match would leave the rest unwritten, a SIGPIPE under pipefail.
-@test "stack membership holds for the first PR of a long stack, and a missing PR is refused" {
-  local out entry="$LOG/pr-1.json"
-  # A child bash under bin/bercail's options: bats traces each command it runs
-  # itself, which turns the 50000-PR walk into a minute.
-  discover() {
-    STACK_FIRST="$1" bash -c 'set -euo pipefail
-      source "$ROOT/lib/common.sh"
-      source "$ROOT/lib/stack.sh"
-      _stack_github() { seq "$STACK_FIRST" 50000; }
-      stack_discover github.com/acme/widgets "$1" "" "" gh' _ "$entry"
-  }
-  jq '.number = 1' "$FIX/pr-8.json" >"$entry"
-  out="$(discover 1 2>"$LOG/membership.err")" \
-    || fail "PR first in a long stack: $(<"$LOG/membership.err")"
-  assert_eq '1 50000' "$(jq -r '"\(.numbers[0]) \(.numbers | length)"' <<<"$out")" "the whole stack, root first"
-  # Rooted at #2, which the trunk lookup views.
-  jq '.number = 2' "$FIX/pr-8.json" >"$FIX/pr-2.json"
-  if discover 2 >/dev/null 2>"$LOG/membership.err"; then
-    fail "a stack without the requested PR"
-  fi
-  assert_has "$(<"$LOG/membership.err")" "native stack omitted requested PR #1" "the missing PR is named"
 }
 
 # --- close: the worktree, the run dir, and the space ---------------------------------

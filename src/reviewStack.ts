@@ -1,4 +1,20 @@
-// Stack discovery for review-pr, moving here from lib/stack.sh one part at a time.
+// Stack discovery for bercail review-pr: the PR's stack, root first.
+//
+// The backend (gh, gt or origin) is the shared handoff detection's. Graphite
+// syncs with gt get only in a private clone with its own git dir: gt rewrites
+// branches wherever it runs, even with --no-checkout. The order is gt log short
+// --stack, taken again from the root so a sibling below the entry shows, plus
+// each branch's Parent from gt branch info (gt 1.8.6 leaves Children: empty).
+//
+// On gh, the PR's native gh stack wins; without one, walk baseRefName down to
+// trunk and gh pr list --base up from that root, not from the PR named. Trunk is
+// origin/HEAD, or the repo's default branch when there is no checkout; the walk
+// never asks --head <trunk>. A cross-repo head is not a parent and is not walked
+// up from. A fork, or two open PRs on one head, reviews the PR alone (its own
+// run dir), never a partial root stack; a cycle or a truncated list is an error.
+//
+// No local checkout: review.sh clones to ~/Work/<repo>, which has no Graphite
+// config, so that path takes the GitHub walk.
 import { closeSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Schema } from "effect";
@@ -643,4 +659,173 @@ export const graphiteStack = (source: string, branch: string, sync: string) =>
     }
     // The log is tip-first. The stack is root-first.
     return { code: 0, numbers: prs.toReversed() } satisfies StackOrder;
+  });
+
+// A value as jq -r printed it; a PR number keeps its own text.
+const jqText = (value: Schema.Json | undefined) =>
+  isJsonObject(value) && literals.has(value) ? (literals.get(value) ?? "") : text(value);
+const jqError = (what: string) => Console.error(`jq: error: ${what}`);
+const orderJson = (via: string, trunk: string, numbers: ReadonlyArray<string>) =>
+  `{"via":${JSON.stringify(via)},"trunk":${JSON.stringify(trunk)},"numbers":[${numbers.join(",")}]}`;
+
+// A field of the JSON gh or origin printed, as jq -r read it: "" for no input,
+// undefined (after jq's error) for text that is not JSON or a field it cannot reach.
+const jqField = (out: string, key: string) =>
+  Effect.gen(function* () {
+    if (!out.trim()) {
+      return "";
+    }
+    const value = parse(out);
+    if (!value) {
+      yield* jqError("cannot parse the output as JSON");
+      return undefined;
+    }
+    return jqText(value[key]);
+  });
+
+// origin/HEAD in the source, else GitHub's default branch.
+const defaultBranch = (source: string, slug: string, seconds: number) =>
+  Effect.gen(function* () {
+    if (source) {
+      const ref = (yield* gitOut(["-C", source, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], {
+        quiet: true,
+      })).out;
+      if (ref.startsWith("refs/remotes/origin/")) {
+        return ref.slice("refs/remotes/origin/".length);
+      }
+    }
+    const view = yield* (yield* forgeRunner(false, seconds, { stderrFd: 2 }))(
+      "repo",
+      "view",
+      slug,
+      "--json",
+      "defaultBranchRef",
+    );
+    if (view.exitCode !== 0) {
+      return undefined;
+    }
+    const ref = view.stdout.trim() ? parse(view.stdout) : {};
+    if (
+      !ref ||
+      (ref.defaultBranchRef !== undefined && ref.defaultBranchRef !== null && !isJsonObject(ref.defaultBranchRef))
+    ) {
+      yield* jqError("gh repo view is not a repo");
+      return undefined;
+    }
+    const name = isJsonObject(ref.defaultBranchRef) ? ref.defaultBranchRef.name : null;
+    const found = name === null || name === undefined || name === false ? "" : jqText(name);
+    return found && found !== "null" ? found : undefined;
+  });
+
+// Origin's view of the PR's stack, asked from an empty folder: even view can
+// reconcile records inside a checkout, and stale ones could hide remote members.
+const originView = (slug: string, n: string) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const neutral = yield* FileSystem.FileSystem.use((fs) => fs.makeTempDirectoryScoped());
+      const repo = slug.slice(slug.indexOf("/") + 1);
+      const run = yield* forgeRunner(true, 0, { cwd: neutral, stderrFd: 2 });
+      return yield* run("stack", "view", n, "-R", repo, "--json", "source,trunk,members");
+    }),
+  );
+
+// The PR in ENTRY (its view JSON) and its stack, root first, as
+// {via, trunk, numbers}. SOURCE may be empty: then only the GitHub walk runs.
+// SYNC is the private clone gt and gh stack work in.
+export const discoverStack = (
+  slug: string,
+  entryFile: string,
+  source: string,
+  sync: string,
+  backend: string,
+  seconds: number,
+  transfer: number,
+) =>
+  Effect.gen(function* () {
+    const entry = parse(yield* readText(entryFile).pipe(Effect.orElseSucceed(() => "")));
+    const n = jqText(entry?.number);
+    const sameRepo = entry !== undefined && entry.isCrossRepository !== true;
+    let via = "github";
+    let trunk: string | undefined;
+    let order: StackOrder;
+    if (backend === "origin") {
+      via = "origin";
+      const view = yield* originView(slug, n);
+      if (view.exitCode !== 0) {
+        return yield* fail(1);
+      }
+      const raw = view.stdout.trim() ? parse(view.stdout) : undefined;
+      if (view.stdout.trim() && typeof raw?.trunk !== "string") {
+        yield* jqError(raw ? "the stack's trunk is not a string" : "cannot parse origin's stack as JSON");
+      }
+      trunk = typeof raw?.trunk === "string" ? shell(branchName(raw.trunk)) : "";
+      order = nativeOrder(view.stdout);
+    } else if (backend === "gt" && source && sameRepo) {
+      via = "graphite";
+      const config = `${(yield* commonDir(source)).out}/.graphite_repo_config`;
+      const read = yield* readText(config).pipe(Effect.orElseSucceed(() => undefined));
+      const cfg = read === undefined ? undefined : parse(read);
+      if (read === undefined || (!cfg && read.trim())) {
+        yield* jqError(`cannot read ${config}`);
+      }
+      trunk = cfg ? trunkName(cfg) : "";
+      order = yield* graphiteStack(source, jqText(entry.headRefName), sync);
+    } else {
+      trunk = yield* defaultBranch(source, slug, seconds);
+      if (trunk === undefined) {
+        yield* Console.error(`could not tell the trunk branch for ${slug}`);
+        return yield* fail(1);
+      }
+      const native =
+        source && sameRepo
+          ? yield* ghStack(source, entryFile, sync, slug, seconds, transfer).pipe(
+              Effect.map((payload) => ({ code: 0, payload })),
+              Effect.catchTag("ExitWith", ({ code }) => Effect.succeed({ code, payload: "" })),
+            )
+          : { code: 3, payload: "" };
+      if (native.code === 3) {
+        order = yield* githubStack(slug, entryFile, trunk, seconds);
+      } else if (native.code === 0) {
+        via = "gh-stack";
+        trunk = yield* jqField(native.payload, "trunk");
+        order = nativeOrder(native.payload);
+      } else {
+        return yield* fail(native.code);
+      }
+    }
+    if (order.code !== 0 && order.error) {
+      yield* Console.error(order.error);
+    }
+    if (order.code === 2) {
+      // A fork is not fatal: review the named PR alone, in its own run dir.
+      yield* Console.error(`branched stack; reviewing PR #${n} alone`);
+      return orderJson(backend === "origin" ? "origin" : "github", jqText(entry?.baseRefName), [n]);
+    }
+    if (order.code !== 0) {
+      return yield* fail(order.code);
+    }
+    const { numbers } = order;
+    // Always the root PR's base, even when that is not the default branch.
+    if (via === "github" && numbers[0] === n) {
+      trunk = jqText(entry?.baseRefName);
+    } else if (via === "github") {
+      const root = yield* (yield* forgeRunner(false, seconds, { stderrFd: 2 }))(
+        "pr",
+        "view",
+        numbers[0] ?? "",
+        "-R",
+        slug,
+        "--json",
+        "baseRefName",
+      );
+      trunk = root.exitCode === 0 ? yield* jqField(root.stdout, "baseRefName") : undefined;
+    }
+    if (trunk === undefined) {
+      return yield* fail(1);
+    }
+    if (!numbers.includes(n)) {
+      yield* Console.error(`native stack omitted requested PR #${n}`);
+      return yield* fail(1);
+    }
+    return orderJson(via, trunk, numbers);
   });
