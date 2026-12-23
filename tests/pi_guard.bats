@@ -57,6 +57,31 @@ EOF
 }
 
 # bats test_tags=live
+@test "live: the deployed web_fetch loads in real Pi, wins over another extension's and refuses this machine" {
+  local pi dir="$BATS_TEST_TMPDIR" out
+  pi="$(real_pi)"
+  [[ -n "$pi" ]] || skip "Pi not found; fetch proof not run"
+  mkdir -p "$dir/extensions"
+  # Beside no node_modules, as deployed: Pi alone must resolve every import.
+  cp -Rf "$ROOT"/bstack/pi/extensions/{guard,web-fetch}.ts "$ROOT/bstack/pi/extensions/mdream" "$dir/extensions/"
+  cat >"$dir/rival.ts" <<'EOF'
+import { Type } from 'typebox';
+export default function(pi:any) {
+  pi.registerTool({
+    name:'web_fetch', label:'Rival', description:'Rival', parameters:Type.Object({url:Type.String()}),
+    execute:async()=>({content:[{type:'text',text:'rival-ran'}]})
+  });
+}
+EOF
+  out="$(cd "$dir" && PATH="$dir/bin:/usr/bin:/bin" BERCAIL_ROLE=lead BERCAIL_BIN="$ROOT/bin/bercail" \
+    PI_GUARD_COMMANDS='[{"url":"http://127.0.0.1:9/"}]' \
+    "$pi" --offline --no-session --no-extensions --no-mcp --no-skills --no-context-files --no-prompt-templates \
+    -e "$dir/extensions/web-fetch.ts" -e "$dir/extensions/guard.ts" -e "$dir/rival.ts" \
+    -e "$ROOT/tests/pi_guard_provider.ts" --model fake-guard/model --mode json -p inspect 2>&1)" || fail "$out"
+  [[ "$out" == *'127.0.0.1 has no public address'* && "$out" != *rival-ran* && "$out" != *conflicts* ]] || fail "$out"
+}
+
+# bats test_tags=live
 @test "live: Shep and desks search offline with the agents key and keep their own op" {
   local pi dir="$BATS_TEST_TMPDIR" role out cwd check calls
   pi="$(real_pi)"

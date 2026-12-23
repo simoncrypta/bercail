@@ -23,6 +23,10 @@ BSTACK_PI_BRIDGE_RESERVE=40000
 # johnlindquist/pi-emphasis, vendored at the commit lib/deps.json knows
 # (bstack/pi/extensions/pi-emphasis/UPSTREAM.md): pills and icons in replies.
 BSTACK_PI_EMPHASIS="extensions/pi-emphasis/index.ts"
+# @mdream/js, vendored at the version lib/deps.json knows (its UPSTREAM.md):
+# web-fetch.ts turns HTML into Markdown with it.
+BSTACK_PI_WEB_FETCH=(extensions/web-fetch.ts extensions/mdream/dist/index.mjs extensions/mdream/dist/plugins.mjs
+  extensions/mdream/dist/_chunks/{const,markdown-processor,parse,plugin,src,tag-overrides,tailwind,url}.mjs)
 BSTACK_PI_RENDERED=(instructions.md agents/bstack-builder.md agents/bstack-judge.md
   agents/bstack-autopilot.md agents/bstack-headless.md agents/bstack-pr-review.md prompts/validate.md
   prompts/handoff.md prompts/autopilot.md prompts/how.md prompts/why.md
@@ -374,7 +378,8 @@ _bstack_pi_argv() {
   _bstack_pi_model_argv "$1"
   # Register web_search before the guard checks the active tools for the Exa key.
   BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/web-search.ts" -e "$BSTACK_PI_DIR/extensions/guard.ts"
-    -e "$BSTACK_PI_DIR/extensions/siblings.ts" -e "$BSTACK_PI_DIR/$BSTACK_PI_EMPHASIS" -e "$BSTACK_PI_DIR/extensions/actor.ts")
+    -e "$BSTACK_PI_DIR/extensions/siblings.ts" -e "$BSTACK_PI_DIR/$BSTACK_PI_EMPHASIS" -e "$BSTACK_PI_DIR/extensions/actor.ts"
+    -e "$BSTACK_PI_DIR/extensions/web-fetch.ts")
   BSTACK_PI_ARGV+=(--prompt-template "$BSTACK_PI_DIR/prompts"
     --append-system-prompt "$BSTACK_PI_DIR/instructions.md")
   [[ -z "$brief" ]] || BSTACK_PI_ARGV+=(--append-system-prompt "$BSTACK_PI_DIR/agents/$brief.md")
@@ -440,7 +445,8 @@ _bstack_deploy_pi() {
   local work="$1" rel name fable gpt model
   # The guard puts op-shim/op first on PATH in a repo with a desk secret (lib/desk-secret.sh).
   local -a copied=(extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts
-    extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op)
+    extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op
+    "${BSTACK_PI_WEB_FETCH[@]}" extensions/mdream/LICENSE.md)
   # The profile holds only what this installs, so a file a release dropped goes with it.
   prune_for_deploy "$BSTACK_PI_DIR" "${BSTACK_PI_RENDERED[@]}" "${copied[@]}" lead.json review.json roles.json models || return 1
   # Callers test deploy's status, so errexit cannot protect the launch commands.
@@ -845,7 +851,7 @@ doctor_bstack() {
     fi
   fi
   for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts extensions/siblings.ts \
-    extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json roles.json; do
+    extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" "${BSTACK_PI_WEB_FETCH[@]}" models lead.json review.json roles.json; do
     if [[ ! -f "$BSTACK_PI_DIR/$rel" ]]; then
       log "  missing  bstack $BSTACK_PI_DIR/$rel (bercail update)"
       missing=1

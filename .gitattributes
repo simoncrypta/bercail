@@ -6,3 +6,5 @@ tests/statechart/shep-inbox/chart/** linguist-generated=true
 build-id export-subst
 # Written by tests/trace.sh: which files each test file read.
 tests/readers/*.reads linguist-generated=true
+# @mdream/js's build output, as npm has it (bstack/pi/extensions/mdream/UPSTREAM.md).
+bstack/pi/extensions/mdream/dist/** linguist-generated=true
