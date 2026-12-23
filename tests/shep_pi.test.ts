@@ -96,7 +96,7 @@ describe("only the text, the event id and ids reach the model", () => {
     });
     const line = eventLine(ready({}))!;
     expect(line).toContain(
-      ` Once the trunk push has returned, delete it as written, alone in its message, which goes to a guard card: git -C ${dir} push --force-with-lease=${ref}:${sha} origin :${ref} [event `,
+      ` Once the trunk push has returned, delete it as written, alone in its message, which the guard runs or puts on a guard card: git -C ${dir} push --force-with-lease=${ref}:${sha} origin :${ref} [event `,
     );
     // The text keeps its cap.
     expect(line.indexOf(" Once the trunk push has returned")).toBeLessThanOrEqual(2 + 300);

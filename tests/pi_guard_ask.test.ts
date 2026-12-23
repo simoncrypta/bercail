@@ -3109,6 +3109,128 @@ test("a lone shep_may_run link skips the card; a link beside a call the guard as
   );
 });
 
+// bercail-0zm3p: 164 cards in a week, each to delete a CI ref whose commit the trunk held.
+// The issue's repo: Entire on, push = main, an origin on this machine in place of GitHub.
+function landRepo(mayRun = ["land ref delete"], push = "main") {
+  const { shep, world } = lesentiel(() => ({ policy: { push, shep_may_run: mayRun }, entire: true }));
+  world(repo);
+  git("remote", "set-url", "origin", origin);
+  return { shep, ...landed() };
+}
+const cards = (shep: ReturnType<typeof session>) => shep.exec.mock.calls.filter(([cmd]) => cmd === "hc").length;
+
+test("where the trusted policy lists land ref delete, Shep's delete of a landed CI ref runs leased with no card and a warning", async () => {
+  const { shep, sha, ref } = landRepo();
+  expect(await shep.bash(landDelete(ref, sha))).toBeUndefined();
+  expect(shep.ran.command).toMatch(
+    new RegExp(
+      `^cd ${repo} && GIT_TERMINAL_PROMPT=0 /\\S+ -C ${repo} push --no-follow-tags --recurse-submodules=no --force-with-lease=${ref}:${sha} ${origin} :${ref}$`,
+    ),
+  );
+  expect(cards(shep)).toBe(0);
+  expect(readFileSync(join(dir, "state/bercail/guard-warnings.jsonl"), "utf8")).toContain(
+    'lists \\"land ref delete\\" in shep_may_run, and each ref it deletes is land\'s own, at a commit on the default branch of',
+  );
+  execFileSync("bash", ["-c", shep.ran.command], { stdio: "pipe" });
+  expect(onOrigin(ref)).toBe("");
+  expect(onOrigin("refs/heads/main")).toBe(sha);
+});
+
+test("a listed land ref delete runs with no card for a commit whose change the trunk made again", async () => {
+  const { shep } = landRepo();
+  const { sha, ref } = superseded("a\n", "a\n");
+  expect(await shep.bash(landDelete(ref, sha))).toBeUndefined();
+  expect(cards(shep)).toBe(0);
+});
+
+// Each delete is one change away from the one that runs with no card.
+test.each([
+  ["a repo that does not list it", ["cleanup"], "main", () => {}, /does not list "land ref delete" in shep_may_run/],
+  ["Entire on where pushes ask", undefined, "ask", () => {}, /the repo's trusted policy asks before a push/],
+  [
+    "a ref not named for its commit",
+    undefined,
+    "main",
+    ({ sha }: { sha: string }) => {
+      const other = "refs/heads/bercail-land/feature/kept";
+      git("push", "-q", "origin", `${sha}:${other}`);
+      return landDelete(other, sha);
+    },
+    /not land's own bercail-land\/<branch>\/<its commit>/,
+  ],
+  [
+    "another remote",
+    undefined,
+    "main",
+    ({ sha, ref }: { sha: string; ref: string }) => {
+      const fork = join(dir, "fork.git");
+      execFileSync("git", ["clone", "-q", "--mirror", origin, fork]);
+      git("remote", "add", "fork", fork);
+      return landDelete(ref, sha).replace(" origin ", " fork ");
+    },
+    /it deletes on \S+fork\.git, not this repo's origin/,
+  ],
+] as const)("a landed CI ref delete with %s goes to a card that says why", async (_name, list, push, change, why) => {
+  const { shep, sha, ref } = landRepo(list && [...list], push);
+  const command = change({ sha, ref }) || landDelete(ref, sha);
+  const got = await shep.bash(command);
+  expect(got?.reason).toMatch(/^Handed off, not run: .* shep_may_run did not apply: /);
+  expect(got?.reason).toMatch(why);
+  expect(shep.ran.command).toBe(command);
+  expect(cards(shep)).toBe(1);
+});
+
+test("a delete of two landed CI refs goes to a card: the opt-in names the one ref a ready land event prints", async () => {
+  const { shep, sha, ref } = landRepo();
+  const other = `refs/heads/bercail-land/other/${sha}`;
+  git("push", "-q", "origin", `${sha}:${other}`);
+  const both = `git -C ${repo} push --force-with-lease=${ref}:${sha} --force-with-lease=${other}:${sha} origin :${ref} :${other}`;
+  expect((await shep.bash(both))?.reason).toMatch(
+    /^Handed off, not run: .* shep_may_run did not apply: shep_may_run names no such operation\.$/,
+  );
+  expect(shep.ran.command).toBe(both);
+  expect(cards(shep)).toBe(1);
+});
+
+test.each([
+  [
+    "a commit the trunk does not have",
+    ({ sha, ref }: { sha: string; ref: string }) => {
+      git("push", "-q", "--force", "origin", `${sha}~1:refs/heads/main`);
+      return landDelete(ref, sha);
+    },
+    /is not on refs\/heads\/main of .*, so deleting the ref could lose it/,
+  ],
+  [
+    "another commit than the ref holds",
+    ({ sha, ref }: { sha: string; ref: string }) => landDelete(ref, git("rev-parse", `${sha}~1`)),
+    /is at [0-9a-f]{40} on .*, not [0-9a-f]{40}/,
+  ],
+  [
+    "a symbolic ref",
+    ({ sha, ref }: { sha: string; ref: string }) => {
+      execFileSync("git", ["-C", origin, "branch", "kept", sha]);
+      execFileSync("git", ["-C", origin, "symbolic-ref", ref, "refs/heads/kept"]);
+      return landDelete(ref, sha);
+    },
+    /is at ref: refs\/heads\/kept on/,
+  ],
+  [
+    "a ref that is not land's",
+    ({ sha }: { sha: string }) => {
+      git("push", "-q", "origin", `${sha}:refs/heads/feature`);
+      return landDelete("refs/heads/feature", sha);
+    },
+    /^Force-push is blocked\./,
+  ],
+])("a listed land ref delete of %s is refused, with no card", async (_name, change, why) => {
+  const { shep, sha, ref } = landRepo();
+  const command = change({ sha, ref });
+  expect(await shep.bash(command)).toMatchObject({ block: true, reason: expect.stringMatching(why) });
+  expect(shep.ran.command).toBe(command);
+  expect(cards(shep)).toBe(0);
+});
+
 // bercail-dt2d, trail:166: Shep sent a listed cleanup beside entire trail update, and it
 // went to a card. Beside calls the guard lets run, it runs; beside one it asks about, not.
 test("Shep's listed cleanup runs with no card beside calls the guard lets run, and goes to a card beside one it asks about", async () => {

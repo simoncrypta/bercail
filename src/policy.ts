@@ -98,7 +98,7 @@ const allowed = (k: string, v: PolicyValue): boolean | undefined => {
       return (
         typeof v === "object" &&
         unique(v) &&
-        v.every((w) => w === "cleanup" || w === "trail link" || w === "trail merge")
+        v.every((w) => w === "cleanup" || w === "land ref delete" || w === "trail link" || w === "trail merge")
       );
     case "production_scripts":
       return typeof v === "object" && v.every((s) => isString(s) && s.length > 0 && !OUTSIDE.test(s));

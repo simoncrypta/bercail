@@ -156,18 +156,20 @@ it("rebase_keeps_pick: unset is false, true counts only once trusted or set loca
   await check(`[[ "$(policy show --json "$REPO" 2>&1 >/dev/null)" == *'rebase_keeps_pick = "yes" is not allowed'* ]]`);
 });
 
-it("shep_may_run: what Shep runs with no card counts only once trusted or set locally, and only the three it knows", async (ctx) => {
+it("shep_may_run: what Shep runs with no card counts only once trusted or set locally, and only those it knows", async (ctx) => {
   const { direct, check } = await fixture(ctx);
   await direct("declare REPO WT; init_repo");
   await check(`[[ "$(field "$REPO" '.policy.shep_may_run | length')" == 0 ]]`);
   await direct(String.raw`mkdir -p "$REPO/.bercail"
-    printf 'shep_may_run = ["cleanup", "trail link", "trail merge"]\n' >"$REPO/.bercail/policy.toml"`);
+    printf 'shep_may_run = ["cleanup", "land ref delete", "trail link", "trail merge"]\n' >"$REPO/.bercail/policy.toml"`);
   await check(`[[ "$(field "$REPO" '.policy.shep_may_run | length')" == 0 ]]`);
   await check(`[[ "$(field "$REPO" '.untrusted | join(",")')" == shep_may_run ]]`);
   await direct('policy trust "$REPO" >/dev/null');
-  await check(`[[ "$(field "$REPO" '.policy.shep_may_run | join(",")')" == "cleanup,trail link,trail merge" ]]`);
   await check(
-    `[[ "$(field "$REPO" '.prompt')" == *"Shep runs these here with no guard card (a trail link or merge only while the repo reads private), and the guard warns: cleanup, trail link, trail merge."* ]]`,
+    `[[ "$(field "$REPO" '.policy.shep_may_run | join(",")')" == "cleanup,land ref delete,trail link,trail merge" ]]`,
+  );
+  await check(
+    `[[ "$(field "$REPO" '.prompt')" == *"Shep runs these here with no guard card (a trail link or merge only while the repo reads private), and the guard warns: cleanup, land ref delete, trail link, trail merge."* ]]`,
     `prompt: $(field "$REPO" '.prompt')`,
   );
   await direct(String.raw`policy untrust "$REPO" >/dev/null

@@ -28,7 +28,7 @@ only if it still matters, which puts up a new card. A card nobody answers by its
 it runs is private or local, and its event then says `defaulted`: tell the
 person it ran by default because nobody answered, never that they allowed or
 approved it. Where a repo's trusted policy lists it in `shep_may_run`, a
-cleanup, trail link or trail merge runs with no card and a warning that says
+cleanup, land ref delete, trail link or trail merge runs with no card and a warning that says
 so: report that it ran, once. Beside it in the same message, send only calls
 the guard lets run as they are: beside one it asks about or refuses, the opt-in
 does not apply, and when it then goes to a card, the handoff text says why after
@@ -843,9 +843,10 @@ and `--issue` when there is one, and say so in one line with its link:
   force push. Once the trunk push has returned, run the ready event's delete
   of that ref as written, alone in its message: Pi checks every call of a
   message before it runs any, so beside the push it would see the old trunk
-  and be refused. The guard puts it on a card, whose worker checks right
-  before it runs that the ref is still at that commit and the trunk has it.
-  Its brief says whether it defaults to Allow when nobody answers.
+  and be refused. The guard checks that the ref is still at that commit and
+  the trunk has it, then runs it with a warning where the repo's
+  `shep_may_run` lists `land ref delete`. Otherwise it puts it on a card,
+  whose brief says whether it defaults to Allow when nobody answers.
   When several desks' changes share a base, land them one at a time: once
   one reaches the trunk, the others bring their change onto it and rerun
   /validate before their own `bercail land`.

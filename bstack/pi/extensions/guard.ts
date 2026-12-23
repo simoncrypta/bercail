@@ -6818,10 +6818,12 @@ const pinnedCommand = (program: string, args: string[], cwd: string, env: string
   return `cd ${shellWord(cwd)} && ${set.join(" ")} ${argvText([program, ...args])}`;
 };
 
-// An operation shep_may_run could name, read from Shep's words: a cleanup, a trail job's
-// merge, or an entire trail link of any shape (withoutCard says which shape it takes).
+// An operation shep_may_run could name, read from Shep's words: a cleanup, a delete of
+// landed CI refs, a trail job's merge, or an entire trail link of any shape (withoutCard says
+// which shape it takes).
 const mayRunOp = (op: GuardOp) =>
   op.kind === "cleanup" ||
+  (op.kind === "push" && op.deletes !== undefined) ||
   (op.kind === "trail merge" && op.job !== undefined) ||
   (op.kind === "command" && op.argv[1] === "trail" && op.argv[2] === "link" && basename(op.argv[0]) === "entire");
 
@@ -7191,17 +7193,21 @@ function cardWhy(facts: GuardFacts): string | undefined {
   return undefined;
 }
 
-// The operation's name in shep_may_run: a cleanup, a trail job's merge, or a trail link.
+// The operation's name in shep_may_run: a cleanup, a delete of one landed CI ref, a trail
+// job's merge, or a trail link.
 function mayRunName(facts: GuardFacts): string | undefined {
   if (facts.kind === "cleanup") return facts.kind;
+  // The one ref a ready land event prints: a delete of several is not atomic, and goes to a card.
+  if (facts.kind === "push" && facts.deletes?.length === 1) return "land ref delete";
   // A trail job's merge (bercail job merge), which checks the job and closes it: not a bare entire trail merge.
   if (facts.kind === "trail merge" && facts.job) return facts.kind;
   if (facts.kind === "command" && plainLink(facts.argv, true)) return "trail link";
 }
 
 // Whether Shep runs these pinned facts with no card: the repo's trusted policy lists the
-// operation in shep_may_run (Simon's opt-in, bercail-mdfb), and its target reads private
-// or, for a cleanup, is local.
+// operation in shep_may_run (Simon's opt-in, bercail-mdfb), and its target reads private;
+// or, for a cleanup, is local; or, for a landed CI ref, is one whose card would default
+// (landDeleteDefault), in a public repo too: the trunk there holds its commit (bercail-0zm3p).
 // The warning it runs with, or why it goes to a card. It never throws.
 export async function withoutCard(facts: GuardFacts, read: Read = readOut): Promise<{ run: boolean; why: string }> {
   const name = mayRunName(facts);
@@ -7218,14 +7224,19 @@ export async function withoutCard(facts: GuardFacts, read: Read = readOut): Prom
     const policy = await policyOf(read, dir);
     if (!policy.shepMayRun.includes(name))
       return { run: false, why: `the trusted policy that ${dir} reads does not list "${name}" in shep_may_run` };
+    const allowed = (what: string) => ({
+      run: true,
+      why: `Allowed with no guard card: the repo's trusted policy lists "${name}" in shep_may_run, and ${what}. Say in your report what it did.`,
+    });
+    if (facts.kind === "push" && facts.deletes) {
+      const land = await landDeleteDefault({ ...facts, deletes: facts.deletes }, read);
+      return land.defaults ? allowed(land.why) : { run: false, why: land.why };
+    }
     const seen = await privateTarget(facts, read, dir, policy.entire);
     if (!("what" in seen)) return { run: false, why: seen.why };
     const second = await secondChange(facts, read, dir);
     if (second) return { run: false, why: second };
-    return {
-      run: true,
-      why: `Allowed with no guard card: the repo's trusted policy lists "${name}" in shep_may_run, and ${seen.what}. Say in your report what it did.`,
-    };
+    return allowed(seen.what);
   } catch (error) {
     return { run: false, why: `the guard could not read what it acts on (${readFailure(error)})` };
   }

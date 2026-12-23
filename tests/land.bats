@@ -152,7 +152,7 @@ event() {
   line="$(node --input-type=module -e '
     const { eventLine } = await import(process.argv[1]);
     console.log(eventLine(JSON.parse(process.argv[2])));' "$ROOT/shep/pi/inbox.ts" "$ev")"
-  cmd="${line#*alone in its message, which goes to a guard card: }"
+  cmd="${line#*alone in its message, which the guard runs or puts on a guard card: }"
   cmd="${cmd%% \[event *}"
   [[ "$cmd" == "git -C $REPO push --force-with-lease=refs/heads/$ref:$sha origin :refs/heads/$ref" ]] || fail "line: $line"
   node --input-type=module -e '

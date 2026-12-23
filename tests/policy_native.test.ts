@@ -78,7 +78,7 @@ posixOnly("parity: a trusted file applies whole; untrusted, its looser values fa
       "diff_budget = 900",
       "review_budget = 2000",
       'required_ci = [".github/workflows/ci.yml"]',
-      'shep_may_run = ["cleanup", "trail link"]',
+      'shep_may_run = ["cleanup", "land ref delete", "trail link"]',
       'production_scripts = ["bin/deploy"]',
       "",
     ].join("\n"),

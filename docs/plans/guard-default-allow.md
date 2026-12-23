@@ -43,6 +43,8 @@ card) and bercail-23ek (a link asks where the policy says `push = branch`).
   visibility: it is local and publishes nothing, and cleanup's own refusals
   guard the work. Simon dropped the private check for it on bercail-n664q
   (2026-12-18), since bercail itself is public.
+- `"land ref delete"` came later (bercail-0zm3p): a delete of one landed CI ref,
+  where its card would default to Allow. It needs no private repo either.
 - Anything else asks as before, and the timeout-Allow rule below stays for
   repos without the opt-in: a public remote, an unreadable one, a deploy, a
   release, a tag, a force push, a delete, a spend.

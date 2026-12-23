@@ -176,7 +176,9 @@ posixOnly(
       ],
       { encoding: "utf8" },
     ).stdout;
-    const cmd = line.replace(/^.*alone in its message, which goes to a guard card: /s, "").replace(/ \[event .*$/s, "");
+    const cmd = line
+      .replace(/^.*alone in its message, which the guard runs or puts on a guard card: /s, "")
+      .replace(/ \[event .*$/s, "");
     expect(cmd).toBe(`git -C ${main} push --force-with-lease=refs/heads/${ref}:${sha} origin :refs/heads/${ref}`);
     const op = spawnSync(
       process.execPath,
