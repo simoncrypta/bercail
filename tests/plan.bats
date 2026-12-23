@@ -29,60 +29,6 @@ plan() {
   bash "$tree/tests/plan.sh" "$@"
 }
 
-@test "the shards of the real suite are disjoint, and together are every .bats file and every file vp test runs" {
-  local n i specs
-  (cd "$ROOT" && { printf '%s\n' tests/*.bats; node_modules/.bin/vp test list --filesOnly; } | sort) >"$BATS_TEST_TMPDIR/suite"
-  grep -q '\.test\.ts$' "$BATS_TEST_TMPDIR/suite" || fail "vp test listed no files"
-  for n in 1 4 8; do
-    for ((i = 1; i <= n; i++)); do
-      bash "$ROOT/tests/plan.sh" --shard "$i/$n"
-    done | sort >"$BATS_TEST_TMPDIR/dealt"
-    diff "$BATS_TEST_TMPDIR/suite" "$BATS_TEST_TMPDIR/dealt" || fail "$n shards do not deal each file once"
-  done
-  # vp test takes a file as a substring filter: what it runs for each of CI's
-  # four shards, together, is still each file once.
-  for ((i = 1; i <= 4; i++)); do
-    mapfile -t specs < <(bash "$ROOT/tests/plan.sh" --shard "$i/4" | grep '\.test\.ts$')
-    ((${#specs[@]} == 0)) || (cd "$ROOT" && node_modules/.bin/vp test list --filesOnly "${specs[@]}")
-  done | sort >"$BATS_TEST_TMPDIR/ran"
-  grep '\.test\.ts$' "$BATS_TEST_TMPDIR/suite" | diff - "$BATS_TEST_TMPDIR/ran" || fail "the shards' vp test runs do not run each file once"
-}
-
-@test "a shard takes the longest file left while it has the least, and a file the table lacks counts as its mean" {
-  # Longest first: a 100, b 60, the six the table lacks at their mean 55 each
-  # by name, c 50, d 10. Each shard lists its files in the order it took them.
-  [[ "$(plan --shard 1/2 | paste -sd ' ')" == "tests/a.bats tests/e.bats tests/review_pr.bats tests/suite.bats tests/d.bats" ]] \
-    || fail "shard 1: $(plan --shard 1/2 | paste -sd ' ')"
-  [[ "$(plan --shard 2/2 | paste -sd ' ')" == "tests/b.bats tests/desk.bats tests/layout_config.bats tests/spaces.bats tests/c.bats" ]] \
-    || fail "shard 2: $(plan --shard 2/2 | paste -sd ' ')"
-  rm "$tree/tests/weights.tsv"
-  [[ "$( (plan --shard 1/2; plan --shard 2/2) | wc -l)" == 10 ]] || fail "without a table the files were not all dealt"
-}
-
-@test "a shard deals the .test.ts files in place of vitest, apart from the .bats files, so each shard gets its share of both" {
-  rm "$tree"/tests/*.bats
-  touch "$tree"/tests/{a,b}.bats "$tree"/tests/{x,y,z}.test.ts
-  printf 'tests/a.bats\t120\ntests/b.bats\t100\ntests/x.test.ts\t40\ntests/y.test.ts\t40\ntests/z.test.ts\t20\n' >"$tree/tests/weights.tsv"
-  # Each kind goes longest first to the shard with the least of it so far:
-  # a to 1, b to 2; x to 1, y to 2, z to 1.
-  [[ "$(plan --shard 1/2 | paste -sd ' ')" == "tests/a.bats tests/x.test.ts tests/z.test.ts" ]] \
-    || fail "shard 1: $(plan --shard 1/2 | paste -sd ' ')"
-  [[ "$(plan --shard 2/2 | paste -sd ' ')" == "tests/b.bats tests/y.test.ts" ]] \
-    || fail "shard 2: $(plan --shard 2/2 | paste -sd ' ')"
-  [[ "$(plan --vitest)" == vitest ]] || fail "--vitest: $(plan --vitest)"
-  plan | grep -qx vitest || fail "the whole suite has no vitest"
-}
-
-@test "a shard out of range, or a shard with --vitest, is refused" {
-  local bad
-  for bad in 0/8 9/8 1 a/b; do
-    run plan --shard "$bad"
-    [[ "$status" -eq 2 && "$output" == *"--shard takes I/N"* ]] || fail "$bad: $status $output"
-  done
-  run plan --shard 1/2 --vitest
-  [[ "$status" -eq 2 ]] || fail "--shard with --vitest: $status $output"
-}
-
 # Recordings for the tree, committed into base: a and b opened
 # lib/land.sh, b also the npm and CI files, b and d the docs, c copied the
 # whole tree, e is heavy, plan the weights, gone is a test file since removed,
@@ -108,43 +54,6 @@ traced() {
   git -C "$tree" add -A
   git -C "$tree" commit -qm traced
   git -C "$tree" branch -qf base
-}
-
-@test "a changed path runs the test files that opened it, the whole-tree copiers and the smoke file" {
-  traced
-  printf 'more\n' >>"$tree/lib/land.sh"
-  [[ "$(plan --affected base)" == $'tests/a.bats\ntests/b.bats\ntests/c.bats\ntests/suite.bats' ]] \
-    || fail "$(plan --affected base)"
-}
-
-@test "a doc runs only the test files that opened it, not the copiers, and one no test opened only the smoke file" {
-  traced
-  printf 'more\n' >>"$tree/docs/config.md"
-  printf 'more\n' >>"$tree/docs/guide.md"
-  [[ "$(plan --affected base)" == $'tests/b.bats\ntests/d.bats\ntests/suite.bats' ]] || fail "docs: $(plan --affected base)"
-  git -C "$tree" checkout -q -- docs/config.md
-  [[ "$(plan --affected base)" == tests/suite.bats ]] || fail "guide only: $(plan --affected base)"
-}
-
-@test "changed test files run themselves, and one the table has no row for runs on every change" {
-  traced
-  printf 'more\n' >>"$tree/tests/a.bats"
-  touch "$tree/tests/new.bats" "$tree/tests/foo.test.ts"
-  [[ "$(plan --affected base)" == $'tests/a.bats\ntests/foo.test.ts\ntests/new.bats\ntests/suite.bats' ]] \
-    || fail "$(plan --affected base)"
-  [[ "$(plan --affected base --vitest)" == tests/foo.test.ts ]] || fail "--vitest: $(plan --affected base --vitest)"
-  git -C "$tree" add -A
-  git -C "$tree" commit -qm new
-  git -C "$tree" branch -qf base
-  printf 'more\n' >>"$tree/docs/guide.md"
-  [[ "$(plan --affected base)" == $'tests/foo.test.ts\ntests/new.bats\ntests/suite.bats' ]] \
-    || fail "untraced: $(plan --affected base)"
-}
-
-@test "a change to the shard weights runs the tests that read them" {
-  traced
-  printf 'tests/desk.bats\t5\n' >>"$tree/tests/weights.tsv"
-  [[ "$(plan --affected base)" == $'tests/c.bats\ntests/plan.bats\ntests/suite.bats' ]] || fail "$(plan --affected base)"
 }
 
 @test "branches adding tests merge without a shared map and the merged plan picks both readers" {
