@@ -35,7 +35,7 @@ beforeEach(async () => {
     vi.stubEnv(key, dir);
   mkdirSync(join(dir, "bin"));
   mkdirSync(join(dir, "profile/extensions"), { recursive: true });
-  for (const name of ["fallback.ts", "provider-error.ts"])
+  for (const name of ["fallback.ts", "model-pin.ts", "provider-error.ts"])
     copyFileSync(join(root, "bstack/pi/extensions", name), join(dir, "profile/extensions", name));
   symlinkSync(join(root, "node_modules"), join(dir, "node_modules"));
   writeFileSync(join(dir, "bin/hc"), `#!/bin/sh\nprintf '%s\\n' "$*" >>'${dir}/hc.log'\n`, { mode: 0o755 });

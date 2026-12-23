@@ -409,7 +409,7 @@ if [[ "$(basename "${argv[0]}")" == pi ]]; then
       fi
     fi
     # Saved and custom commands may not load the quota handler.
-    for file in "$PI_FALLBACK" "${PI_FALLBACK%/*}/provider-error.ts"; do
+    for file in "$PI_FALLBACK" "${PI_FALLBACK%/*}/model-pin.ts" "${PI_FALLBACK%/*}/provider-error.ts"; do
       if [[ ! -f "$file" || ! -r "$file" ]]; then
         printf 'bercail-desk-agent: GPT-only needs %s; run bercail reconfigure\n' "$file" >&2
         exit 1

@@ -101,6 +101,30 @@ it("doctor refuses a -free Shep model even with an effort suffix", (ctx) => {
   expect(output).toContain("[shep] model cannot be a -free model");
 });
 
+it("doctor names loaded Pi extensions that can replace providers or block tool calls", (ctx) => {
+  const { healthyHost, home, sameAsBash } = doctorHost(ctx);
+  healthyHost();
+  const agent = join(home, ".pi/agent");
+  const consoleExtension = join(agent, "console.js");
+  const settings = join(agent, "settings.json");
+  writeFileSync(consoleExtension, 'pi.registerProvider("other", { models: [] });\n');
+  writeFileSync(
+    settings,
+    JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")), extensions: ["~/.pi/agent/console.js"] }),
+  );
+  mkdirSync(join(agent, "extensions/console"), { recursive: true });
+  writeFileSync(join(agent, "extensions/console/index.js"), "pi.on(`tool_call`, () => ({ block: true }));\n");
+
+  const { status, output } = sameAsBash();
+  expect(status).toBe(0);
+  expect(output).toContain(
+    `warning  Pi extension ${consoleExtension} can replace providers or select another model; a bercail --model pin may be redirected`,
+  );
+  expect(output).toContain(
+    `warning  Pi extension ${join(agent, "extensions/console/index.js")} intercepts tool_call; its policy can block bercail's tools`,
+  );
+});
+
 it("a healthy host and a config.toml with problems print as bash prints them", (ctx) => {
   const {
     dir,
@@ -473,7 +497,7 @@ it("a statechart with tla-ts but no Lean, and a stale helper, print as bash prin
   missing  bridge ${bridgePin()} (bercail bstack setup)
   --  Claude auth: no subscription login (claude auth login)
   missing  bstack ${profile}/instructions.md`);
-  expect(output.split("\n").filter((line) => line.includes(`  missing  bstack ${profile}/`))).toHaveLength(28);
+  expect(output.split("\n").filter((line) => line.includes(`  missing  bstack ${profile}/`))).toHaveLength(29);
   expect(output).toContain(`/pi/roles.json (bercail update)
   ok  guard: no warnings or refusals in the last 7 days
   --  bstack claude: not logged in (claude auth login)

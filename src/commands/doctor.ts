@@ -128,6 +128,7 @@ export const bstackProfileFiles = [
   "prompts/bstack-setup.md",
   "prompts/statechart.md",
   "extensions/fallback.ts",
+  "extensions/model-pin.ts",
   "extensions/provider-error.ts",
   "extensions/web-search.ts",
   "extensions/guard.ts",
@@ -333,6 +334,19 @@ const versionAtLeast = (found: string, min: string) => {
 };
 
 const log = (line: string) => Console.log(line);
+
+// The two OpenCode Console capabilities that broke bercail's launch pins. This
+// is a source-pattern warning, not a claim that the extension denied a call.
+export const piExtensionWarnings = (file: string, source: string): Array<string> => [
+  ...(/\.(?:registerProvider|unregisterProvider|setModel)\s*\(/.test(source)
+    ? [
+        `  warning  Pi extension ${file} can replace providers or select another model; a bercail --model pin may be redirected`,
+      ]
+    : []),
+  ...(/\.on\s*\(\s*["'`]tool_call["'`]/.test(source)
+    ? [`  warning  Pi extension ${file} intercepts tool_call; its policy can block bercail's tools`]
+    : []),
+];
 
 // A loaded record's field as doctor_runtime prints it: UNKNOWN unless it is
 // text with no control, format or line-breaking character.
@@ -858,6 +872,47 @@ const sections = Effect.gen(function* () {
     return true;
   });
 
+  // The global extensions Pi will load alongside bercail's explicit ones.
+  // Packages are not scanned here: doctor already checks bercail's own bridge,
+  // and a settings extension is the OpenCode Console installation pattern.
+  const piExtensions = Effect.fn(function* (dir: string) {
+    const settings = yield* fs.readFileString(`${dir}/settings.json`).pipe(Effect.orElseSucceed(() => ""));
+    let configured: unknown = [];
+    try {
+      configured = at(JSON.parse(settings), "extensions");
+    } catch {
+      // Missing or malformed settings leave Pi's automatic extensions to check.
+    }
+    const entries = Array.isArray(configured)
+      ? configured.filter((entry): entry is string => typeof entry === "string" && !entry.startsWith("builtin:"))
+      : [];
+    const automatic = yield* fs.readDirectory(`${dir}/extensions`).pipe(Effect.orElseSucceed((): Array<string> => []));
+    const candidates = [
+      ...entries
+        .map((entry) => entry.replace(/^~\//, `${paths.home}/`))
+        .map((entry) => (entry.startsWith("/") ? entry : `${dir}/${entry}`)),
+      ...automatic.map((entry) => `${dir}/extensions/${entry}`),
+    ];
+    const files = new Set<string>();
+    for (const candidate of candidates) {
+      if (yield* regular(candidate)) {
+        files.add(candidate);
+      }
+      for (const name of ["index.ts", "index.js"]) {
+        const file = `${candidate}/${name}`;
+        if (yield* regular(file)) {
+          files.add(file);
+        }
+      }
+    }
+    for (const file of [...files].sort()) {
+      const source = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+      for (const warning of piExtensionWarnings(file, source)) {
+        yield* log(warning);
+      }
+    }
+  });
+
   // One banner for both the verdict and the report. Preserve its BOM when
   // decoding; only take a version from UTF-8 text without a NUL. Then the
   // bridge, the Claude login and bstack's deployed profile, old Pi or not,
@@ -886,6 +941,7 @@ const sections = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           );
     yield* first === min ? log(`  ok  pi ${banner}`) : fail(`  old  pi ${banner} (bstack needs >=${min})`);
+    yield* piExtensions(dir);
     // Pi's offline catalog, listed once at most, for the bridge and the
     // automatic picks; a signal keeps its rows, as $(...) does.
     const gptOnly = setting("bstack", "gpt_only") === "true";

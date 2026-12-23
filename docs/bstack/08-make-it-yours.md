@@ -74,6 +74,19 @@ requires a Sol judge ([the roles](./02-the-bstack-agent.md#the-roles)). Higher
 effort reasons longer and spends more of each plan; a model without the level
 you ask for gets the next one down.
 
+### Launch pins
+
+Every role checks the exact `--model` it was given once Pi and the other
+extensions have started. The launch ends with an error, before the prompt
+reaches a provider, when Pi does not have that model, matches the name to
+another one, or an extension selects its own. A model with `free` in its name
+is refused at launch and at any later prompt. You can still switch to any other
+model with `/model`.
+
+`bercail doctor` names each global Pi extension whose source can replace
+providers, select a model, or intercept `tool_call`. It reads the source, so a
+warning does not mean a call was denied.
+
 ### Rate limits
 
 After Pi's retries, a plan usage limit in mixed mode moves a role down its

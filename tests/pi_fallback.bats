@@ -16,3 +16,7 @@ setup() {
 @test "live: Pi fallback runs offline against real Pi >= 1.5" {
   PI_FALLBACK_BIN="$pi" node "$ROOT/tests/pi_fallback_live.ts"
 }
+
+@test "live: every role refuses a substituted or free launch model" {
+  PI_FALLBACK_BIN="$pi" node "$ROOT/tests/pi_pin_live.ts"
+}

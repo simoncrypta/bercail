@@ -823,6 +823,7 @@ publish_sol() {
   printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"$PI_PROFILE/models"
   : >"$PI_PROFILE/extensions/fallback.ts"
   : >"$PI_PROFILE/extensions/provider-error.ts"
+  : >"$PI_PROFILE/extensions/model-pin.ts"
   jq --arg d "$PI_PROFILE" '.[2] = "openai/gpt-6.2-sol:high" | . + ["-e", "\($d)/extensions/fallback.ts"]' \
     "$PI_PROFILE/review.json" >"$LOG/sol.json"
   cp -f "$LOG/sol.json" "$PI_PROFILE/review.json"

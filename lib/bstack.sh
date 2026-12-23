@@ -439,7 +439,7 @@ bstack_guard_worker() {
 _bstack_deploy_pi() {
   local work="$1" rel name fable gpt model
   # The guard puts op-shim/op first on PATH in a repo with a desk secret (lib/desk-secret.sh).
-  local -a copied=(extensions/fallback.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts
+  local -a copied=(extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts
     extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op)
   # The profile holds only what this installs, so a file a release dropped goes with it.
   prune_for_deploy "$BSTACK_PI_DIR" "${BSTACK_PI_RENDERED[@]}" "${copied[@]}" lead.json review.json roles.json models || return 1
@@ -775,6 +775,48 @@ bstack_setup() {
   log "next: run claude auth login for Claude; type the /login lines above in pi for other missing logins, then run: bercail update"
 }
 
+# Source patterns behind OpenCode Console's hidden providers and blocked tools.
+# A warning names the loaded file; it does not claim a call was denied.
+doctor_pi_extension() {
+  local path="$1"
+  if grep -Eq '[.](registerProvider|unregisterProvider|setModel)[[:space:]]*[(]' "$path"; then
+    log "  warning  Pi extension $path can replace providers or select another model; a bercail --model pin may be redirected"
+  fi
+  if grep -Eq '[.]on[[:space:]]*[(][[:space:]]*["'\''`]tool_call["'\''`]' "$path"; then
+    log "  warning  Pi extension $path intercepts tool_call; its policy can block bercail's tools"
+  fi
+}
+
+doctor_pi_extensions() {
+  local agent="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" path index seen='|'
+  {
+    while IFS= read -r path; do
+      [[ "$path" != \~/* ]] || path="$HOME/${path:2}"
+      [[ "$path" == /* ]] || path="$agent/$path"
+      if [[ -f "$path" ]]; then
+        printf '%s\n' "$path"
+      else
+        for index in "$path/index.ts" "$path/index.js"; do
+          [[ ! -f "$index" ]] || printf '%s\n' "$index"
+        done
+      fi
+    done < <(jq -r '.extensions[]? | strings | select(startswith("builtin:") | not)' "$agent/settings.json" 2>/dev/null)
+    for path in "$agent"/extensions/*; do
+      if [[ -f "$path" ]]; then
+        printf '%s\n' "$path"
+      else
+        for index in "$path/index.ts" "$path/index.js"; do
+          [[ ! -f "$index" ]] || printf '%s\n' "$index"
+        done
+      fi
+    done
+  } | sort | while IFS= read -r path; do
+    [[ "$seen" != *"|$path|"* ]] || continue
+    seen+="$path|"
+    doctor_pi_extension "$path"
+  done
+}
+
 doctor_bstack() {
   local rel missing=0 path family any_login=0 model
   bstack_load_state reload
@@ -788,6 +830,7 @@ doctor_bstack() {
     log "  old  pi $(pi --version 2>/dev/null) (bstack needs >=$(dep_min pi))"
     missing=1
   fi
+  doctor_pi_extensions
   if [[ $BSTACK_GPT_ONLY == 0 ]]; then
     if _bstack_pi_bridge_present; then
       log "  ok  bridge $BSTACK_PI_BRIDGE"
@@ -801,7 +844,7 @@ doctor_bstack() {
       log "  --  Claude auth: no subscription login (claude auth login)"
     fi
   fi
-  for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts extensions/siblings.ts \
+  for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts extensions/siblings.ts \
     extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" models lead.json review.json roles.json; do
     if [[ ! -f "$BSTACK_PI_DIR/$rel" ]]; then
       log "  missing  bstack $BSTACK_PI_DIR/$rel (bercail update)"

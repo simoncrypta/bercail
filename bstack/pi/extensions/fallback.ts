@@ -8,6 +8,7 @@ import { openAICodexResponsesApi } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { classifyProviderError, providerEventReason, type ProviderErrorReason } from "./provider-error.ts";
+import modelPin from "./model-pin.ts";
 
 type Level = ReturnType<ExtensionAPI["getThinkingLevel"]>;
 
@@ -80,6 +81,7 @@ function routes() {
 }
 
 export default function (pi: ExtensionAPI) {
+  modelPin(pi);
   const start = routes();
   const gptOnly = start.get("gpt_only") === "true";
   // review.ts needs the original reviewer identity across /reload to verify

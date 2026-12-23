@@ -183,6 +183,7 @@ gpt_profile() {
   FALLBACK="${GUARD%/*}/fallback.ts"
   : >"$FALLBACK"
   : >"${GUARD%/*}/provider-error.ts"
+  : >"${GUARD%/*}/model-pin.ts"
   printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"${GUARD%/*}/../models"
 }
 
@@ -217,9 +218,9 @@ gpt_profile() {
   [[ "$out" == *"[-e] [$GUARD]"*"[--session] [saved.jsonl]"* && "$out" != *'[--model]'* ]] || fail "$out"
 }
 
-@test "GPT-only refuses to start without the quota handler or its provider helper" {
+@test "GPT-only refuses to start without the quota handler or a file it imports" {
   local rel out
-  for rel in fallback.ts provider-error.ts; do
+  for rel in fallback.ts model-pin.ts provider-error.ts; do
     gpt_profile
     rm -f "${GUARD%/*}/$rel"
     if out="$(desk pi --model openai/gpt-6.3-astra -e "$FALLBACK" 2>&1)"; then fail "started: $out"; fi

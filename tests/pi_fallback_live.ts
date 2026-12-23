@@ -156,7 +156,8 @@ try {
     mkdirSync(join(dir, "profile/extensions"), { recursive: true });
     mkdirSync(join(dir, "agent"), { recursive: true });
     mkdirSync(join(dir, "bin"));
-    copyFileSync(join(root, "bstack/pi/extensions/fallback.ts"), join(dir, "profile/extensions/fallback.ts"));
+    for (const name of ["fallback.ts", "model-pin.ts"])
+      copyFileSync(join(root, "bstack/pi/extensions", name), join(dir, "profile/extensions", name));
     const helper = join(root, "bstack/pi/extensions/provider-error.ts");
     if (existsSync(helper)) copyFileSync(helper, join(dir, "profile/extensions/provider-error.ts"));
     // The judge runs fake-a (its GPT) at high; its chain is the bridge's Sonnet, then OpenCode Go's GLM.

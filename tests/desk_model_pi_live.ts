@@ -71,7 +71,7 @@ async function main(run: string): Promise<void> {
   // A manual session on a model outside the GPT-only dispatch pair.
   const profile = join(home, ".local/share/bercail/pi");
   mkdirSync(join(profile, "extensions"));
-  for (const file of ["fallback.ts", "provider-error.ts"])
+  for (const file of ["fallback.ts", "model-pin.ts", "provider-error.ts"])
     copyFileSync(join(ROOT, "bstack/pi/extensions", file), join(profile, "extensions", file));
   writeFileSync(
     join(profile, "models"),
