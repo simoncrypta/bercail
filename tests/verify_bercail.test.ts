@@ -1,12 +1,20 @@
-#!/usr/bin/env bats
-# verify-bercail's run.sh and github.sh: a desk runs only what its change needs
-# here, and gets the whole suite from GitHub for its staged tree.
+// verify-bercail's run.sh and github.sh: a desk runs only what its change needs
+// here, and gets the whole suite from GitHub for its staged tree.
+import { it, type TestContext, vi } from "vite-plus/test";
+import { shellChild } from "./shell_child.ts";
 
-load test_helper
+vi.setConfig({ testTimeout: 300_000 });
+
+async function fixture(ctx: TestContext) {
+  const { dir, env, need, source } = shellChild();
+  need(ctx, "git", "jq");
+  env.BATS_TEST_TMPDIR = dir;
+  const { direct } = await source(String.raw`{
+fail() { printf 'FAIL: %s\n' "$*" >&2; return 1; }
+# Bats run merges streams and clears e, E and T in the substitution.
+run() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
 
 setup() {
-  isolate
-  need git jq
   tree="$BATS_TEST_TMPDIR/tree"
   skill="$tree/.agents/skills/verify-bercail"
   mkdir -p "$skill" "$tree/lib" "$tree/tests"
@@ -15,7 +23,34 @@ setup() {
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
 }
 
-@test "/validate's verify drive runs only affected tests locally and reports their failure" {
+# A repo on a branch with one commit.
+repo_on_branch() {
+  git init -q -b feature "$tree"
+  git -C "$tree" config user.name t
+  git -C "$tree" config user.email t@example.com
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm base
+}
+
+# A gh that answers the run list from $RUNS and run N from $RUNS's run N.
+gh_runs() {
+  # shellcheck disable=SC2016 # expands in the stand-in
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$BATS_TEST_TMPDIR/gh.log"' \
+    'case "$2" in' \
+    '  *"/runs?"*) jq "{workflow_runs: .}" "$RUNS" | jq -r "$4" ;;' \
+    '  */runs/*) jq --argjson id "${"${2##*/}"}" ".[] | select(.id == \$id)" "$RUNS" | jq -r "$4" ;;' \
+    'esac' >"$BATS_TEST_TMPDIR/bin/gh"
+  chmod +x "$BATS_TEST_TMPDIR/bin/gh"
+}
+setup
+}`);
+  // A bare call, so errexit judges each line of the body as in Bats.
+  return (body: string) => direct(`verify_case() {${body}\n}\nverify_case`);
+}
+
+it("/validate's verify drive runs only affected tests locally and reports their failure", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
   # shellcheck disable=SC2016 # expands in the stand-in
   printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$LOG"' 'exit 1' >"$tree/tests/run.sh"
   printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/mise"
@@ -31,19 +66,12 @@ setup() {
   [[ "$status" == 1 ]] || fail "$output"
   grep -qx $'tests\t1\tbash tests/run.sh --affected origin/master' "$BATS_TEST_TMPDIR/evidence/summary.tsv" ||
     fail "summary: $(cat "$BATS_TEST_TMPDIR/evidence/summary.tsv")"
-  grep -qx $'FAIL\ttests pass' "$BATS_TEST_TMPDIR/evidence/checks.tsv" || fail "$output"
-}
+  grep -qx $'FAIL\ttests pass' "$BATS_TEST_TMPDIR/evidence/checks.tsv" || fail "$output"`);
+});
 
-# A repo on a branch with one commit.
-repo_on_branch() {
-  git init -q -b feature "$tree"
-  git -C "$tree" config user.name t
-  git -C "$tree" config user.email t@example.com
-  git -C "$tree" add -A
-  git -C "$tree" commit -qm base
-}
-
-@test "github.sh makes a commit of the staged tree on HEAD and prints the push to a verify ref" {
+it("github.sh makes a commit of the staged tree on HEAD and prints the push to a verify ref", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
   repo_on_branch
   printf 'new\n' >"$tree/staged"
   git -C "$tree" add staged
@@ -52,35 +80,28 @@ repo_on_branch() {
   run bash "$skill/github.sh"
   [[ "$status" -eq 0 ]] || fail "status $status: $output"
   push="$(sed -n 's/^next: //p' <<<"$output")"
-  [[ "$push" =~ origin\ ([0-9a-f]{40}):refs/heads/bercail-verify/feature/([0-9a-f]{40})$ && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]] ||
+  [[ "$push" =~ origin\ ([0-9a-f]{40}):refs/heads/bercail-verify/feature/([0-9a-f]{40})$ && "${"${BASH_REMATCH[1]}"}" == "${"${BASH_REMATCH[2]}"}" ]] ||
     fail "push: $output"
-  sha="${BASH_REMATCH[1]}"
+  sha="${"${BASH_REMATCH[1]}"}"
   [[ "$(git -C "$tree" rev-parse "$sha^{tree}")" == "$(git -C "$tree" write-tree)" ]] || fail "not the staged tree"
   [[ "$(git -C "$tree" rev-parse "$sha^")" == "$head" ]] || fail "not on HEAD"
   [[ "$(git -C "$tree" rev-parse HEAD)" == "$head" ]] || fail "it moved the branch"
-  [[ "$output" == *"wait bercail-verify/feature/$sha"* ]] || fail "no wait line: $output"
-}
+  [[ "$output" == *"wait bercail-verify/feature/$sha"* ]] || fail "no wait line: $output"`);
+});
 
-@test "github.sh refuses a tree with unstaged or untracked changes, which the run would not test" {
+it("github.sh refuses a tree with unstaged or untracked changes, which the run would not test", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
   repo_on_branch
   printf 'loose\n' >"$tree/loose"
   run bash "$skill/github.sh"
   [[ "$status" -eq 2 && "$output" == *"stage these first"*loose* ]] || fail "status $status: $output"
-  [[ "$output" != *next:* ]] || fail "it printed a push: $output"
-}
+  [[ "$output" != *next:* ]] || fail "it printed a push: $output"`);
+});
 
-# A gh that answers the run list from $RUNS and run N from $RUNS's run N.
-gh_runs() {
-  # shellcheck disable=SC2016 # expands in the stand-in
-  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$BATS_TEST_TMPDIR/gh.log"' \
-    'case "$2" in' \
-    '  *"/runs?"*) jq "{workflow_runs: .}" "$RUNS" | jq -r "$4" ;;' \
-    '  */runs/*) jq --argjson id "${2##*/}" ".[] | select(.id == \$id)" "$RUNS" | jq -r "$4" ;;' \
-    'esac' >"$BATS_TEST_TMPDIR/bin/gh"
-  chmod +x "$BATS_TEST_TMPDIR/bin/gh"
-}
-
-@test "github.sh wait reports ci.yml's run of the verify ref and prints its delete" {
+it("github.sh wait reports ci.yml's run of the verify ref and prints its delete", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
   repo_on_branch
   gh_runs
   local sha other=89abcdef0123456789abcdef0123456789abcdef
@@ -103,5 +124,5 @@ gh_runs() {
   touch "$tree/later"
   git -C "$tree" add later
   run env RUNS="$BATS_TEST_TMPDIR/green.json" bash "$skill/github.sh" wait "$ref"
-  [[ "$status" -ne 0 && "$output" == *"staged tree changed"* ]] || fail "stale result: $output"
-}
+  [[ "$status" -ne 0 && "$output" == *"staged tree changed"* ]] || fail "stale result: $output"`);
+});
