@@ -1192,3 +1192,126 @@ it("an adoption's first prompt names the gone desk's session file to read, while
   jq -e --arg r "$read" '.[-1] | startswith("Your job is beads issue") and endswith($r)' "$DESK_ARGV" >/dev/null \
     || fail "the session file must be in the desk's prompt: $(cat "$DESK_ARGV")"`);
 });
+
+it("a new desk branch starts on origin's trunk when the base moved, with no upstream", async () => {
+  await handoff(String.raw`
+  local out
+  _desk_fixture moved
+  _desk_moved_origin moved
+  out="$(_desk_spawn 2>"$BATS_TEST_TMPDIR/moved.err")" || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/moved.err")"
+  [[ "$(git -C "$DESK_REPO.feat" rev-parse HEAD)" == "$MOVED" ]] \
+    || fail "the desk must start on the fetched base $MOVED: $(cat "$DESK_HERDR_LOG")"
+  [[ -z "$(git -C "$DESK_REPO" config --get branch.feat.merge)" ]] || fail "the desk branch must not track the trunk"`);
+});
+
+it("a new desk branch stays on a local trunk that has commits origin lacks", async () => {
+  await handoff(String.raw`
+  local out mine trunk
+  _desk_fixture moved-local
+  _desk_moved_origin moved-local
+  trunk="$(git -C "$DESK_REPO" symbolic-ref --short HEAD)"
+  git -C "$DESK_REPO" commit -q --allow-empty -m 'merged here, not pushed'
+  mine="$(git -C "$DESK_REPO" rev-parse "$trunk")"
+  out="$(_desk_spawn 2>"$BATS_TEST_TMPDIR/moved-local.err")" || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/moved-local.err")"
+  [[ "$(git -C "$DESK_REPO.feat" rev-parse HEAD)" == "$mine" ]] || fail "the desk must keep the local trunk's unpushed work"`);
+});
+
+it("--existing-branch checks out a PR branch at origin's head and fast-forwards a stale local branch", async () => {
+  await handoff(String.raw`
+  local out
+  _desk_fixture existing
+  _desk_origin existing
+  _desk_project_hook
+  out="$(_desk_spawn --existing-branch 2>"$BATS_TEST_TMPDIR/existing.err")" \
+    || fail "existing-branch spawn failed: $out $(cat "$BATS_TEST_TMPDIR/existing.err")"
+  grep -q '^wt switch feat --no-cd --no-hooks$' "$DESK_HERDR_LOG" || fail "wt switch, never --create: $(cat "$DESK_HERDR_LOG")"
+  grep -qxF "wt -C $(cd "$DESK_REPO.feat" && pwd -P) step copy-ignored" "$DESK_HERDR_LOG" \
+    || fail "a PR's new checkout gets the copy too: $(cat "$DESK_HERDR_LOG")"
+  grep -qxF "wt -C $(cd "$DESK_REPO.feat" && pwd -P) hook pre-start --foreground project:" "$DESK_HERDR_LOG" \
+    || fail "and the project's hooks, with no base, as wt switch gives none: $(cat "$DESK_HERDR_LOG")"
+  [[ "$(git -C "$DESK_REPO.feat" rev-parse HEAD)" == "$PR_HEAD" ]] || fail "the desk starts at origin's head $PR_HEAD"
+  jq -e '.ok and .branch == "feat" and .desk == "t9"' <<<"$out" >/dev/null || fail "$out"`);
+});
+
+it("a --branch spawn skips wt's hooks, then copies, runs the project's pre-start and opens the space, in order", async () => {
+  await handoff(String.raw`
+  local out sib copy hook space trunk
+  _desk_fixture setup-order
+  _desk_project_hook
+  trunk="$(git -C "$DESK_REPO" symbolic-ref --short HEAD)"
+  printf 'node_modules/\n.bercail/\n.beads/store/\n' >"$DESK_REPO/.gitignore"
+  git -C "$DESK_REPO" add .gitignore
+  git -C "$DESK_REPO" commit -qm ignores
+  mkdir -p "$DESK_REPO/node_modules" "$DESK_REPO/.bercail" "$DESK_REPO/.beads/store"
+  echo dep >"$DESK_REPO/node_modules/dep"
+  echo report >"$DESK_REPO/.bercail/report.md"
+  echo db >"$DESK_REPO/.beads/store/db"
+  out="$(_desk_spawn 2>"$BATS_TEST_TMPDIR/setup-order.err")" || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/setup-order.err")"
+  sib="$(cd "$DESK_REPO.feat" && pwd -P)"
+  grep -qx 'wt switch --create feat --no-cd --no-hooks' "$DESK_HERDR_LOG" \
+    || fail "the switch runs no hook, so no background space: $(cat "$DESK_HERDR_LOG")"
+  copy="$(grep -nxF "wt -C $sib step copy-ignored" "$DESK_HERDR_LOG" | cut -d: -f1 || true)"
+  hook="$(grep -nxF "wt -C $sib hook pre-start --foreground project: --var base=$trunk --var base_worktree_path=$DESK_REPO" "$DESK_HERDR_LOG" | cut -d: -f1 || true)"
+  space="$(grep -nF -- "herdr-app do space.new --name Feat_Setup-order --folder $sib" "$DESK_HERDR_LOG" | cut -d: -f1 || true)"
+  [[ -n "$copy" && -n "$hook" && -n "$space" && "$copy" -lt "$hook" && "$hook" -lt "$space" ]] \
+    || fail "copy, then the project's hooks with wt switch's base, then the space: $(cat "$DESK_HERDR_LOG")"
+  [[ -f "$sib/node_modules/dep" ]] || fail "the copy brings node_modules"
+  [[ ! -e "$sib/.bercail/report.md" && ! -e "$sib/.beads/store" ]] || fail "the main checkout's state stays out of the desk's checkout"
+  jq -e '.ok and .desk == "t9"' <<<"$out" >/dev/null || fail "$out"`);
+});
+
+it("a --branch spawn in a repo with no project pre-start hooks starts the desk and runs none", async () => {
+  await handoff(String.raw`
+  local out
+  _desk_fixture no-project-hooks
+  out="$(_desk_spawn 2>"$BATS_TEST_TMPDIR/no-project-hooks.err")" \
+    || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/no-project-hooks.err")"
+  ! grep -q 'hook pre-start' "$DESK_HERDR_LOG" || fail "no project hook to run: $(cat "$DESK_HERDR_LOG")"
+  jq -e '.ok and .agent_started and .desk == "t9"' <<<"$out" >/dev/null || fail "$out"`);
+});
+
+it("a --branch spawn refuses unapproved project pre-start hooks and keeps no worktree, branch or space", async () => {
+  await handoff(String.raw`
+  local out
+  _desk_fixture unapproved
+  export DESK_APPROVALS="$BATS_TEST_TMPDIR/unapproved.json"
+  printf '%s\n' '{"state":"approval_required","commands":[{"phase":"pre-start","name":"deps","template":"npm ci","approved":false}]}' >"$DESK_APPROVALS"
+  out="$(_desk_spawn 2>&1)" && fail "an unapproved hook must stop the spawn: $out"
+  [[ "$out" == *"wt config approvals add"* ]] || fail "name the fix: $out"
+  [[ ! -d "$DESK_REPO.feat" ]] || fail "no worktree"
+  ! git -C "$DESK_REPO" show-ref --verify --quiet refs/heads/feat || fail "no branch"
+  ! grep -q 'space.new' "$DESK_HERDR_LOG" || fail "no space: $(cat "$DESK_HERDR_LOG")"
+  ! grep -q '^run ' "$DESK_HC_LOG" || fail "no desk: $(cat "$DESK_HC_LOG")"`);
+});
+
+it("a failed copy or project hook stops a --branch spawn before any space or desk", async () => {
+  await handoff(String.raw`
+  local out how
+  for how in copy hook; do
+    _desk_fixture "setup-fails-$how"
+    _desk_project_hook
+    out="$(DESK_WT_FAIL="$how" _desk_spawn 2>&1)" && fail "a failed $how must stop the spawn: $out"
+    ! grep -q 'space.new' "$DESK_HERDR_LOG" || fail "$how: no space: $(cat "$DESK_HERDR_LOG")"
+    ! grep -q '^run ' "$DESK_HC_LOG" || fail "$how: no desk: $(cat "$DESK_HC_LOG")"
+  done`);
+});
+
+it("a failed copy or project hook shows its error and the exact command that reruns it", async () => {
+  await handoff(String.raw`
+  local out sib trunk
+  _desk_fixture rerun-copy
+  out="$(DESK_WT_FAIL=copy _desk_spawn 2>&1)" && fail "a failed copy must stop the spawn: $out"
+  sib="$(cd "$DESK_REPO.feat" && pwd -P)"
+  local want
+  printf -v want '%q ' wt -C "$sib" step copy-ignored
+  [[ "$out" == *"Rerun it: ${"${want% }"}"* ]] || fail "name the copy's rerun: $out"
+  _desk_fixture rerun-hook
+  _desk_project_hook
+  trunk="$(git -C "$DESK_REPO" symbolic-ref --short HEAD)"
+  out="$(DESK_WT_FAIL=hook _desk_spawn 2>&1)" && fail "a failed hook must stop the spawn: $out"
+  sib="$(cd "$DESK_REPO.feat" && pwd -P)"
+  [[ "$out" == *"deps: npm ci exited 1"* ]] || fail "the hook's own error shows: $out"
+  printf -v want '%q ' wt -C "$sib" hook pre-start --foreground project: --var "base=$trunk" --var "base_worktree_path=$DESK_REPO"
+  [[ "$out" == *"Rerun them: ${"${want% }"}"* ]] \
+    || fail "name the project hooks' rerun, with wt switch's vars: $out"`);
+});
