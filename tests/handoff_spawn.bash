@@ -102,6 +102,42 @@ wait_for() {
   return 1
 }
 
+# A failed test must not leave the hung gt this file backgrounds.
+teardown() {
+  local reap="$BATS_TEST_TMPDIR/reap" pid
+  [[ -f "$reap" ]] || return 0
+  while IFS= read -r pid; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done <"$reap"
+}
+
+# A zombie still answers kill -0. Gone means exited, reaped or not.
+_gone() {
+  local stat
+  stat="$(ps -p "$1" -o stat= 2>/dev/null || true)"
+  stat="${stat// /}"
+  [[ -z "$stat" || "$stat" == Z* ]]
+}
+
+# Left side of a foreground `writer | script` pipe. A background script does not
+# turn this byte into SIGINT. Send it only after gt's pid file exists (the INT
+# trap is installed by then), and hold the pipe until the spawn shell is gone
+# or it carried on, so EOF is not what stops the session.
+_ctrlc_writer() {
+  # shellcheck disable=SC2034 # wait_for evals $pids
+  local pids="$1" sent="$2" shellpid="$3" carried="$4" sp cq
+  if ! wait_for '[[ -s "$pids" ]]'; then
+    return 0
+  fi
+  sp="$(<"$shellpid")"
+  printf '\003'
+  : >"$sent"
+  printf -v cq '%q' "$carried"
+  wait_for "_gone $sp || [[ -e $cq ]]" || true
+}
+
 # A --branch spawn through the real herdr-layout.sh, with fake wt, Herdr app and
 # hc. hc run's argv lands in $DESK_ARGV, its calls in $DESK_HC_LOG. wt and the
 # app log to $DESK_HERDR_LOG; the shown space is in $DESK_SHOWN (sp-keep first),

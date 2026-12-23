@@ -1,11 +1,13 @@
-import { writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { it, type TestContext, vi } from "vite-plus/test";
+import { it, onTestFinished, type TestContext, vi } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
+// A body that may skip itself, through test_helper's need or unavailable, needs [ctx].
 type Options = { node?: boolean; needs?: [ctx: TestContext, ...tools: string[]] };
 
 async function handoff(body: string, { node = false, needs }: Options = {}) {
@@ -20,6 +22,11 @@ async function handoff(body: string, { node = false, needs }: Options = {}) {
     status=0
     source "$BATS_TEST_DIRNAME/test_helper.bash"
     source "$BATS_TEST_DIRNAME/handoff_spawn.bash"
+    # Bats' skip: the case ends, and reports skipped with this reason.
+    skip() {
+      printf '%s' "$1" >"$BATS_TEST_TMPDIR/skipped"
+      exit 0
+    }
     # --info detects bd on PATH. Shadow installed tools without making absent ones appear.
     (
       for tool in gt gh origin entire sqlite3 bd pi mise curl; do
@@ -33,8 +40,23 @@ async function handoff(body: string, { node = false, needs }: Options = {}) {
     export BD_COMMENTS="$BATS_TEST_TMPDIR/bd-comments"
     ISSUE="bercail-0s1"
   }`);
+  // setsid children escape the case's process group. Read the pid file even if
+  // the case shell died, before shellChild removes the folder.
+  onTestFinished(() => {
+    execFileSync("bash", ["-ec", 'source "$BATS_TEST_DIRNAME/handoff_spawn.bash"; teardown'], {
+      cwd: dir,
+      env,
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+  });
   // A bare function call keeps errexit and Bash's local variables, including inherited export flags.
-  await direct(`handoff_case() {${body}\n}\nhandoff_case`);
+  try {
+    await direct(`handoff_case() {${body}\n}\nhandoff_case`);
+  } catch (error) {
+    const skipped = join(dir, "skipped");
+    if (needs && existsSync(skipped)) needs[0].skip(readFileSync(skipped, "utf8"));
+    throw error;
+  }
 }
 
 it("dirty copy is working tree only (no git add)", async () => {
@@ -1587,4 +1609,108 @@ it("a raw spawn is refused while dispatch holds the repo's lock folder, and leav
   out="$(_desk_spawn 2>&1)" && fail "the spawn went on: $out"
   [[ "$out" == *"visible dispatch lock held"* ]] || fail "$out"
   [[ -d "$DESK_REPO/.git/bercail-task.lock" ]] || fail "the spawn removed dispatch's lock"`);
+});
+
+// Spawns usually run from a terminal, where job control has a foreground to manage.
+
+it("a hung gt is bounded under a controlling terminal, with no job notices", async (ctx) => {
+  await handoff(
+    String.raw`
+  script -qec true /dev/null >/dev/null 2>&1 || unavailable "no util-linux script for a pty"
+  local repo="$BATS_TEST_TMPDIR/tr-pty" bin="$BATS_TEST_TMPDIR/tr-pty-bin" log="$BATS_TEST_TMPDIR/tr-pty.log" run="$BATS_TEST_TMPDIR/tr-pty.sh" out rc=0 q
+  _track_fixture "$repo"
+  _fake_gt "$bin" "$log" 'sleep 300 & wait'
+  cat >"$run" <<EOF
+source "$ROOT/skills/handoff/scripts/handoff-spawn"
+PATH="$bin:\$PATH" HANDOFF_GT_TIMEOUT=1 handoff_track_graphite "$repo.feat" parent-branch
+echo "returned rc=\$?"
+EOF
+  printf -v q '%q' "$run"
+  # A regression here is a hang, so the suite must not wait on it.
+  out="$(_git_backend_bounded 20 script -qec "bash $q" /dev/null </dev/null)" || rc=$?
+  [[ "$rc" -eq 0 ]] || fail "a hung gt under a terminal held the spawn: rc=$rc $out"
+  grep -q 'returned rc=0' <<<"$out" || fail "should return 0: $out"
+  grep -q 'did not finish' <<<"$out" || fail "should warn: $out"
+  if grep -qE '\[[0-9]+\]\+?[[:space:]]+(Done|Exit|Terminated|Killed)' <<<"$out"; then
+    fail "job notices on stderr: $out"
+  fi`,
+    { needs: [ctx] },
+  );
+});
+
+it("Ctrl-C during a hung gt kills it and stops the spawn", async (ctx) => {
+  await handoff(
+    String.raw`
+  script -qec true /dev/null >/dev/null 2>&1 || unavailable "no util-linux script for a pty"
+  env --default-signal=INT true 2>/dev/null || unavailable "env has no --default-signal (coreutils 8.31+)"
+  local repo="$BATS_TEST_TMPDIR/tr-int" bin="$BATS_TEST_TMPDIR/tr-int-bin"
+  local log="$BATS_TEST_TMPDIR/tr-int.log" run="$BATS_TEST_TMPDIR/tr-int.sh"
+  local pids="$BATS_TEST_TMPDIR/tr-int.pid" carried="$BATS_TEST_TMPDIR/tr-int-carried-on"
+  local shellpid="$BATS_TEST_TMPDIR/tr-int.shell" out="$BATS_TEST_TMPDIR/tr-int.out"
+  local sent="$BATS_TEST_TMPDIR/tr-int.sent" pid q pq
+  _track_fixture "$repo"
+  printf -v pq '%q' "$pids"
+  _fake_gt "$bin" "$log" "sleep 300 & echo \$! >$pq; wait"
+  cat >"$run" <<EOF
+echo \$\$ >"$shellpid"
+source "$ROOT/skills/handoff/scripts/handoff-spawn"
+PATH="$bin:\$PATH" handoff_track_graphite "$repo.feat"
+: >"$carried"
+EOF
+  printf -v q '%q' "$run"
+  # Foreground pipe: script only delivers Ctrl-C from a foreground pty.
+  # timeout is the hang bound, not the signal. The writer waits on gt's pid.
+  # A run started in the background inherits SIGINT ignored, and bash cannot
+  # trap a signal ignored on entry: give the spawn SIGINT back.
+  _ctrlc_writer "$pids" "$sent" "$shellpid" "$carried" \
+    | timeout 90 env --default-signal=INT script -qec "bash $q" /dev/null >"$out" 2>&1 || true
+  [[ -s "$pids" ]] || fail "the fake gt never ran: $(cat "$log" 2>/dev/null)"
+  pid="$(<"$pids")"
+  printf '%s\n' "$pid" >>"$BATS_TEST_TMPDIR/reap"
+  if ! _gone "$pid"; then
+    kill -KILL "$pid" 2>/dev/null || true
+    fail "Ctrl-C left gt running with nothing to bound it"
+  fi
+  [[ "$(grep -c . "$log")" -eq 1 ]] || fail "Ctrl-C must stop the gt calls: $(cat "$log")"
+  [[ ! -e "$carried" ]] || fail "Ctrl-C must stop the spawn"`,
+    { needs: [ctx] },
+  );
+});
+
+it("SIGTERM to the spawn process group also kills gt", async (ctx) => {
+  await handoff(
+    String.raw`
+  need setsid
+  local repo="$BATS_TEST_TMPDIR/tr-term" bin="$BATS_TEST_TMPDIR/tr-term-bin" log="$BATS_TEST_TMPDIR/tr-term.log"
+  local run="$BATS_TEST_TMPDIR/tr-term.sh" ready="$BATS_TEST_TMPDIR/tr-term.ready" pidfile="$BATS_TEST_TMPDIR/tr-term.pid"
+  local runner group pid pq
+  _track_fixture "$repo"
+  printf -v pq '%q' "$pidfile"
+  _fake_gt "$bin" "$log" "echo \$\$ >$pq; exec sleep 300"
+  cat >"$run" <<EOF
+source "$ROOT/skills/handoff/scripts/handoff-spawn"
+echo \$\$ >"$ready"
+PATH="$bin:\$PATH" HANDOFF_GT_TIMEOUT=1 handoff_track_graphite "$repo.feat"
+EOF
+  # The caller and watchdog share this new group; gt has its own.
+  setsid bash "$run" >"$BATS_TEST_TMPDIR/tr-term.out" 2>&1 &
+  runner=$!
+  printf '%s\n' "$runner" >>"$BATS_TEST_TMPDIR/reap"
+  # The ready file and gt's pid are the signal. A short poll flakes when the machine is busy.
+  if ! wait_for '[[ -s "$ready" && -s "$pidfile" ]]'; then
+    kill -TERM "$runner" 2>/dev/null || true
+    wait "$runner" 2>/dev/null || true
+    fail "the SIGTERM fixture did not start: $(cat "$BATS_TEST_TMPDIR/tr-term.out")"
+  fi
+  group="$(<"$ready")"
+  pid="$(<"$pidfile")"
+  printf '%s\n' "$pid" >>"$BATS_TEST_TMPDIR/reap"
+  kill -TERM -- "-$group"
+  wait "$runner" 2>/dev/null || true
+  if ! wait_for '_gone "$pid"'; then
+    kill -KILL -- "-$pid" 2>/dev/null || true
+    fail "SIGTERM killed the watchdog but left gt running"
+  fi`,
+    { needs: [ctx] },
+  );
 });
