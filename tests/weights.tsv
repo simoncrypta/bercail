@@ -192,8 +192,8 @@ tests/shep_views.test.ts	0.067
 tests/sibling.test.ts	0.278
 tests/siblings_pi.test.ts	0.122
 tests/skills_deploy.test.ts	10.245
-tests/slots.bats	3.207
-tests/slots.test.ts	2.644
+tests/slots.bats	2.600
+tests/slots.test.ts	3.171
 tests/spaces_mod.test.ts	0.102
 tests/stack_membership.test.ts	0.062
 tests/statechart.bats	102.614

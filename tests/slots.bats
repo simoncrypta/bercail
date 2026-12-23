@@ -80,29 +80,6 @@ await_free() {
   fail "slot 1 is still held"
 }
 
-@test "verify-bercail holds a slot during tests and releases it before the CLI drive" {
-  local skill="$tree/.agents/skills/verify-bercail" evidence="$BATS_TEST_TMPDIR/evidence"
-  touch "$MEET/release"
-  mkdir -p "$skill" "$tree/bin"
-  cp "$ROOT/.agents/skills/verify-bercail/run.sh" "$skill/"
-  printf 'echo tests/one.bats\n' >"$tree/tests/plan.sh"
-  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/mise"
-  # The drive changes XDG_STATE_HOME. Probe the suite's original slot and
-  # leave the routine record the drive would otherwise wait ten seconds for.
-  cat >"$tree/bin/bercail" <<'EOF'
-#!/bin/sh
-flock -n -E 75 "$SLOT" true; echo $? >>"$MEET/drive-locked"
-d="$XDG_STATE_HOME/bercail/routines/verify-tick"
-mkdir -p "$d" && echo '{}' >"$d/runs.jsonl"
-EOF
-  chmod +x "$tree/bin/bercail" "$BATS_TEST_TMPDIR/bin/mise"
-  SLOT="$XDG_STATE_HOME/bercail/test-slots/slot.1" RUN=verify run bash "$skill/run.sh" "$evidence"
-  grep -q $'^tests\t0\t' "$evidence/summary.tsv" || fail "suite failed: $(cat "$evidence/tests.out")"
-  [[ "$(cat "$MEET/locked.verify")" == 75 ]] || fail "the suite ran without a slot"
-  [[ -s "$MEET/drive-locked" ]] || fail "the drive never called bercail: $output"
-  [[ "$(sort -u "$MEET/drive-locked")" == 0 ]] || fail "the drive held the slot: $(sort "$MEET/drive-locked" | uniq -c)"
-}
-
 # A systemd-run that logs its words and runs what follows --, or fails as one
 # with no user manager when NO_MANAGER is set.
 systemd_run() {
@@ -115,64 +92,6 @@ shift
 exec "$@"
 STANDIN
   chmod +x "$BATS_TEST_TMPDIR/bin/systemd-run"
-}
-
-@test "a run goes in a systemd user scope of its own, out of the Herdr holder's cgroup" {
-  touch "$MEET/release"
-  systemd_run
-  RUN=scoped run bash "$tree/tests/run.sh"
-  [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ -e "$MEET/started.scoped" ]] || fail "the run did not run: $output"
-  grep -qx -- "--user --scope --quiet --collect --expand-environment=no -- true" "$MEET/systemd-run" || fail "no probe: $(cat "$MEET/systemd-run")"
-  grep -qE -- "^--user --scope --quiet --collect --expand-environment=no --unit bercail-test-[0-9]+ --description tests/run.sh in $tree -- bash $tree/tests/run.sh\$" \
-    "$MEET/systemd-run" || fail "not scoped: $(cat "$MEET/systemd-run")"
-}
-
-@test "with no user manager, a run goes on in its slot without a scope, and keeps its status" {
-  touch "$MEET/release"
-  systemd_run
-  printf '#!/bin/sh\nexit 3\n' >"$tree/node_modules/.bin/vp"
-  NO_MANAGER=1 RUN=plain run bash "$tree/tests/run.sh"
-  [[ "$status" -eq 3 ]] || fail "status $status: $output"
-  [[ -e "$MEET/started.plain" ]] || fail "the run did not run: $output"
-  [[ "$(cat "$MEET/systemd-run")" == "--user --scope --quiet --collect --expand-environment=no -- true" ]] || fail "$(cat "$MEET/systemd-run")"
-}
-
-@test "a run sizes bats and Vitest to its share of the cores, and BATS_JOBS still wins" {
-  touch "$MEET/release"
-  slots 2
-  RUN=two bash "$tree/tests/run.sh"
-  grep -qx -- "--jobs 16 --filter-tags !live tests" "$MEET/bats.two" || fail "$(cat "$MEET/bats.two")"
-  grep -qx -- "test --maxWorkers 8" "$MEET/vp.two" || fail "$(cat "$MEET/vp.two")"
-  slots 4
-  RUN=four bash "$tree/tests/run.sh"
-  grep -qx -- "--jobs 8 --filter-tags !live tests" "$MEET/bats.four" || fail "$(cat "$MEET/bats.four")"
-  grep -qx -- "test --maxWorkers 4" "$MEET/vp.four" || fail "$(cat "$MEET/vp.four")"
-  CORES=1 RUN=one bash "$tree/tests/run.sh"
-  grep -qx -- "--jobs 2 --filter-tags !live tests" "$MEET/bats.one" || fail "$(cat "$MEET/bats.one")"
-  BATS_JOBS=3 RUN=set bash "$tree/tests/run.sh"
-  grep -qx -- "--jobs 3 --filter-tags !live tests" "$MEET/bats.set" || fail "$(cat "$MEET/bats.set")"
-}
-
-@test "without GNU parallel, the files at once times their 4 jobs each is the run's count" {
-  touch "$MEET/release"
-  slots 2
-  touch "$tree/tests/one.bats" "$tree/tests/two.bats"
-  # Every command on PATH but GNU parallel, and an xargs that logs its arguments.
-  local dir path="$BATS_TEST_TMPDIR/path"
-  mkdir -p "$path"
-  while IFS= read -r -d: dir; do
-    [[ -d "$dir" ]] && ln -s "$dir"/* "$path/" 2>/dev/null || true
-  done <<<"$PATH:"
-  rm -f "$path/parallel" "$path/xargs"
-  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$MEET/xargs.$RUN"\nexec %s "$@"\n' "$(command -v xargs)" >"$path/xargs"
-  chmod +x "$path/xargs"
-  RUN=files PATH="$path" bash "$tree/tests/run.sh"
-  grep -q -- "^-0 -n 1 -P 4 bash" "$MEET/xargs.files" || fail "$(cat "$MEET/xargs.files")"
-  grep -q -- "^--jobs 4 --no-parallelize-across-files" "$MEET/bats.files" || fail "$(cat "$MEET/bats.files")"
-  BATS_JOBS=2 RUN=small PATH="$path" bash "$tree/tests/run.sh"
-  grep -q -- "^-0 -n 1 -P 1 bash" "$MEET/xargs.small" || fail "$(cat "$MEET/xargs.small")"
-  grep -q -- "^--jobs 2 --no-parallelize-across-files" "$MEET/bats.small" || fail "$(cat "$MEET/bats.small")"
 }
 
 @test "killing the pid a slot's line names frees the slot, whatever its file still says" {
