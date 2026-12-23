@@ -204,6 +204,34 @@ HC
   printf '{"terminals":[]}\n' >"$DESK_HC_NONE"
 }
 
+# The repo has one approved project pre-start hook, as wt's approvals list it.
+_desk_project_hook() {
+  export DESK_APPROVALS="$BATS_TEST_TMPDIR/approved.json"
+  printf '%s\n' '{"state":"approved","commands":[{"phase":"pre-start","name":"deps","template":"npm ci","approved":true}]}' >"$DESK_APPROVALS"
+}
+
+# origin has feat at $PR_HEAD, one commit past the local feat: a stale local branch.
+_desk_origin() {
+  local origin="$BATS_TEST_TMPDIR/$1-origin.git"
+  git init -q --bare "$origin"
+  git -C "$DESK_REPO" remote add origin "$origin"
+  git -C "$DESK_REPO" branch feat
+  PR_HEAD="$(git -C "$DESK_REPO" commit-tree 'HEAD^{tree}' -p feat -m 'pushed by the PR author')"
+  git -C "$DESK_REPO" push -q origin "$PR_HEAD:refs/heads/feat"
+}
+
+# origin has the trunk one commit past the local trunk, at $MOVED: the base moved
+# after the main checkout last pulled.
+_desk_moved_origin() {
+  local origin="$BATS_TEST_TMPDIR/$1-origin.git" trunk
+  trunk="$(git -C "$DESK_REPO" symbolic-ref --short HEAD)"
+  git init -q --bare "$origin"
+  git -C "$DESK_REPO" remote add origin "$origin"
+  git -C "$DESK_REPO" push -q origin "$trunk"
+  MOVED="$(git -C "$DESK_REPO" commit-tree 'HEAD^{tree}' -p "$trunk" -m 'landed after the last pull')"
+  git -C "$DESK_REPO" push -q origin "$MOVED:refs/heads/$trunk"
+}
+
 # handoff-spawn --branch feat --stage bstack --issue $ISSUE --clean, plus $@.
 _desk_spawn() {
   (cd "$DESK_REPO" && HOME="$DESK_HOME" PATH="$DESK_BIN:$PATH" \
