@@ -84,7 +84,7 @@ affected() {
 }
 
 # The test files the changed paths on stdin need, sorted, or `*` for
-# everything, with why on stderr. A retrace runs tests/plan.bats and the
+# everything, with why on stderr. A retrace runs tests/plan.test.ts and the
 # test whose recording changed. A path's readers are the rows that list it,
 # and the rows marked `*`, which copy the whole tree and read the copy.
 # Everything for a path no row lists, a removed test file, and what a
@@ -123,7 +123,7 @@ traced() {
           continue
         }
         if (path ~ /^tests\/readers\/[^\/]+\.(bats|test\.ts)\.reads$/) {
-          pick["tests/plan.bats"] = 1
+          pick["tests/plan.test.ts"] = 1
           file = path; sub(/readers\//, "", file); sub(/\.reads$/, "", file)
           pick[file] = 1
           continue

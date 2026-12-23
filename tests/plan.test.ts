@@ -73,13 +73,13 @@ traced() {
   printf '*\n' >"$tree/tests/readers/c.bats.reads"
   printf 'docs/config.md\n' >"$tree/tests/readers/d.bats.reads"
   printf 'lib/heavy.sh\n' >"$tree/tests/readers/e.bats.reads"
-  printf 'tests/plan.sh tests/weights.tsv\n' >"$tree/tests/readers/plan.bats.reads"
+  printf 'tests/plan.sh tests/weights.tsv\n' >"$tree/tests/readers/plan.test.ts.reads"
   printf 'lib/land.sh\n' >"$tree/tests/readers/gone.bats.reads"
-  for f in a b c d desk layout_config plan review_pr spaces suite; do printf 'tests/%s.bats\t10\n' "$f"; done \
+  for f in {a,b,c,d,desk,layout_config}.bats plan.test.ts {review_pr,spaces,suite}.bats; do printf 'tests/%s\t10\n' "$f"; done \
     >"$tree/tests/weights.tsv"
   printf 'tests/e.bats\t2000\n' >>"$tree/tests/weights.tsv"
   printf 'x\n' >"$tree/lib/heavy.sh"
-  : >"$tree/tests/plan.bats"
+  : >"$tree/tests/plan.test.ts"
   git -C "$tree" add -A
   git -C "$tree" commit -qm traced
   git -C "$tree" branch -qf base
@@ -194,7 +194,7 @@ it("a change to the shard weights runs the tests that read them", async (ctx) =>
   await bash(String.raw`
   traced
   printf 'tests/desk.bats\t5\n' >>"$tree/tests/weights.tsv"
-  [[ "$(plan --affected base)" == $'tests/c.bats\ntests/plan.bats\ntests/suite.bats' ]] || fail "$(plan --affected base)"`);
+  [[ "$(plan --affected base)" == $'tests/c.bats\ntests/plan.test.ts\ntests/suite.bats' ]] || fail "$(plan --affected base)"`);
 });
 
 it("branches adding tests merge without a shared map and the merged plan picks both readers", async (ctx) => {
@@ -212,7 +212,7 @@ it("branches adding tests merge without a shared map and the merged plan picks b
   done
   git -C "$tree" merge -q --no-edit left.bats
   run plan --affected base
-  [[ "$status" == 0 && "$output" == $'tests/left.bats\ntests/plan.bats\ntests/right.test.ts\ntests/suite.bats' ]] || fail "$output"
+  [[ "$status" == 0 && "$output" == $'tests/left.bats\ntests/plan.test.ts\ntests/right.test.ts\ntests/suite.bats' ]] || fail "$output"
   printf 'changed\n' >>"$tree/docs/config.md"
   run plan --affected HEAD
   [[ "$status" == 0 && "$output" == $'tests/b.bats\ntests/d.bats\ntests/left.bats\ntests/right.test.ts\ntests/suite.bats' ]] || fail "$output"
@@ -287,7 +287,7 @@ EOF
   for cache in hit miss; do
     : >"$TMPDIR/second"
     PATH="$BATS_TEST_TMPDIR/bin:$PATH" run plan --affected base
-    [[ "$(<"$TMPDIR/second")" == $'tests/b.bats\ntests/d.bats\ntests/plan.bats\ntests/suite.bats' ]] || fail "second plan did not run"
+    [[ "$(<"$TMPDIR/second")" == $'tests/b.bats\ntests/d.bats\ntests/plan.test.ts\ntests/suite.bats' ]] || fail "second plan did not run"
     [[ "$status" == 0 && "$output" == "$expected" ]] || fail "cache $cache: $output"
   done`);
 });
@@ -321,4 +321,92 @@ it("a selection heavier than a quarter of the weights runs everything, a file th
   git -C "$tree" branch -qf base
   printf 'more\n' >>"$tree/lib/land.sh"
   [[ "$(plan --affected base)" == "$(plan)" ]] || fail "unweighed: $(plan --affected base)"`);
+});
+
+it("a retrace runs the planner's tests and the test files whose rows it added or changed, not the copiers", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  # new.bats is in the base with no row yet; the retrace gives it one, and a
+  # new row for desk.bats, in a commit of their own, as CI plans them.
+  : >"$tree/tests/new.bats"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm new
+  git -C "$tree" branch -qf base
+  printf 'tests/desk.bats lib/land.sh\n' >"$tree/tests/readers/desk.bats.reads"
+  printf 'tests/new.bats\n' >"$tree/tests/readers/new.bats.reads"
+  git -C "$tree" add tests/readers
+  git -C "$tree" commit -qm retrace
+  [[ "$(plan --affected base)" == $'tests/desk.bats\ntests/new.bats\ntests/plan.test.ts\ntests/suite.bats' ]] \
+    || fail "$(plan --affected base)"`);
+});
+
+it("a path no row lists, a removed test, the npm packages, CI's files or no table runs everything", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  local path
+  traced
+  # vp test runs no .test.ts file below tests/.
+  mkdir -p "$tree/tests/sub" "$tree/.github"
+  for path in lib/help.sh tests/test_helper.bash tests/sub/x.test.ts package.json package-lock.json .github/ci.yml; do
+    printf 'more\n' >>"$tree/$path"
+    run --separate-stderr plan --affected base
+    [[ "$output" == "$(plan)" ]] || fail "$path did not run everything"
+    # The CI log says why.
+    [[ "$stderr" == "tests/plan.sh: running everything: $path "* ]] || fail "$path: no reason: $stderr"
+    rm "$tree/$path"
+    git -C "$tree" restore .
+  done
+  rm "$tree/tests/a.bats"
+  run --separate-stderr plan --affected base
+  [[ "$output" == "$(plan)" && "$stderr" == *"tests/a.bats is gone"* ]] || fail "a removed test: $stderr"
+  git -C "$tree" restore .
+  rm "$tree"/tests/readers/*.reads
+  run --separate-stderr plan --affected base
+  [[ "$status" -eq 0 && "$output" == "$(plan)" && "$stderr" == *"no tests/readers"* ]] || fail "no table: $output $stderr"
+  git -C "$tree" restore .
+  rm "$tree/tests/weights.tsv"
+  run --separate-stderr plan --affected base
+  [[ "$status" -eq 0 && "$output" == "$(plan)" && "$stderr" == *"tests/weights.tsv"* ]] || fail "no weights: $output $stderr"`);
+});
+
+it("a committed change counts, and so do both sides of a rename", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  git -C "$tree" mv lib/land.sh docs/land.md
+  git -C "$tree" commit -qm moved
+  [[ "$(plan --affected base)" == $'tests/a.bats\ntests/b.bats\ntests/c.bats\ntests/suite.bats' ]] \
+    || fail "a rename out of lib: $(plan --affected base | paste -sd ' ')"
+  git -C "$tree" reset -q --hard base
+  printf 'more\n' >>"$tree/docs/guide.md"
+  git -C "$tree" commit -qam guide
+  [[ "$(plan --affected base)" == tests/suite.bats ]] || fail "a committed doc: $(plan --affected base)"`);
+});
+
+it("with no merge base, the local plan names the missing base and runs only suite checks", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  run --separate-stderr plan --affected origin/master --local
+  [[ "$status" == 0 && "$output" == tests/suite.bats ]] || fail "status $status: $output"
+  [[ "$stderr" == *'no merge base with origin/master'*'only tests/suite.bats'* ]] || fail "$stderr"
+  [[ "$stderr" != *'running everything'* && "$stderr" == *'full suite on GitHub'* ]] || fail "$stderr"`);
+});
+
+it("with no merge base, the plan is everything and says why", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  run --separate-stderr plan --affected no-such-ref
+  [[ "$status" -eq 0 && "$output" == "$(plan)" ]] || fail "status $status: $output"
+  [[ -n "$stderr" ]] || fail "the fallback said nothing"`);
+});
+
+it("a git that cannot list the change runs everything and says why", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  printf 'more\n' >>"$tree/docs/guide.md"
+  printf 'broken\n' >"$BATS_TEST_TMPDIR/index"
+  GIT_INDEX_FILE="$BATS_TEST_TMPDIR/index" run --separate-stderr plan --affected base
+  [[ "$status" -eq 0 && "$output" == "$(plan)" ]] || fail "status $status: $output"
+  [[ -n "$stderr" ]] || fail "the fallback said nothing"`);
 });
