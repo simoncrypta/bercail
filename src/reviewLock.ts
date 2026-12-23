@@ -1,0 +1,49 @@
+// review-pr's lock, shared with lib/review.sh's _review_lock: PATH.lock, a
+// symlink to its owner's pid. One whose owner is gone is taken over.
+import { Effect, FileSystem, Option } from "effect";
+import { die } from "./commands/config.ts";
+import { reviewLock } from "./reviewCard.ts";
+
+const drop = (path: string) => FileSystem.FileSystem.use((fs) => fs.remove(path)).pipe(Effect.ignore);
+const worked = Effect.match({ onFailure: () => false, onSuccess: () => true });
+
+const take = (lock: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    // Every taker holds the reap first. Otherwise one that found a dead owner
+    // could remove the lock of another that took it since.
+    if (!(yield* fs.writeFileString(`${lock}.reap`, "", { flag: "wx" }).pipe(worked))) {
+      return false;
+    }
+    return yield* Effect.gen(function* () {
+      if ((yield* reviewLock(lock)) === "live") {
+        return false;
+      }
+      yield* drop(lock);
+      return yield* fs.symlink(String(process.pid), lock).pipe(worked);
+    }).pipe(Effect.ensuring(drop(`${lock}.reap`)));
+  });
+
+const release = (lock: string) =>
+  FileSystem.FileSystem.use((fs) => fs.readLink(lock)).pipe(
+    Effect.flatMap((pid) => (pid === String(process.pid) ? drop(lock) : Effect.void)),
+    Effect.ignore,
+  );
+
+// USE while holding PATH.lock, tried ten times a second for SECONDS, then BUSY.
+export const withReviewLock = <A, E, R>(path: string, seconds: number, busy: string, use: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const lock = `${path}.lock`;
+    for (let i = 0; i < seconds * 10; i++) {
+      const done = yield* Effect.acquireUseRelease(
+        take(lock),
+        (got) => (got ? Effect.asSome(use) : Effect.succeedNone),
+        (got) => (got ? release(lock) : Effect.void),
+      );
+      if (Option.isSome(done)) {
+        return done.value;
+      }
+      yield* Effect.sleep("100 millis");
+    }
+    return yield* die(busy);
+  });

@@ -13,6 +13,7 @@ import { reviewCard, reviewLock, saved, tuicrDrafts } from "../reviewCard.ts";
 import { reviewChecks } from "../reviewChecks.ts";
 import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
+import { moveWorktree } from "../reviewMove.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
@@ -334,7 +335,7 @@ const LoadStack = Schema.Struct({
   git: nullable(Schema.String),
 });
 
-const read = (sub: "dir" | "card" | "state" | "load") =>
+const read = (sub: "dir" | "card" | "state" | "load" | "select" | "checkout") =>
   Command.make(
     sub,
     {
@@ -393,7 +394,7 @@ const read = (sub: "dir" | "card" | "state" | "load") =>
         ) {
           return yield* die(`no run dir for PR #${n} at ${sha}`);
         }
-        if (sub === "load") {
+        if (sub === "load" || sub === "select" || sub === "checkout") {
           if (!Schema.is(LoadStack)(data)) {
             return yield* die(`cannot read review stack at ${file}`);
           }
@@ -404,6 +405,9 @@ const read = (sub: "dir" | "card" | "state" | "load") =>
           const fields = [stack, n, sha, worktree, backend, String(prs.length), owner, repo, source, url];
           if (fields.some((field) => field?.includes("\0"))) {
             return yield* die(`cannot read review stack at ${file}`);
+          }
+          if (sub !== "load") {
+            return yield* moveWorktree(stack, pr.number, worktree ?? "", sub === "checkout" ? dir : undefined);
           }
           return yield* write(Buffer.from(`${fields.join("\0")}\0`)).pipe(Effect.mapError(() => new Failed()));
         }
@@ -517,6 +521,8 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("card"),
     read("state"),
     read("load"),
+    read("select"),
+    read("checkout"),
     reviewForge,
     reviewGit,
     prepare,

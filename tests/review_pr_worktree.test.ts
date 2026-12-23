@@ -1,7 +1,8 @@
 // The read-only checks before bercail review-pr switches or removes a stack's
-// worktree (src/reviewWorktree.ts), and the stack close finds with none given.
+// worktree (src/reviewWorktree.ts), the stack close finds with none given, and
+// select and checkout, which move the worktree (src/reviewMove.ts).
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import { failed, home, ok, pr, run, savedStack, saveStack, silent, stack, tools } from "./review_pr_fixture.ts";
@@ -66,6 +67,136 @@ savedStack(() => {
     it("refuses local changes, an untracked file included", () => {
       writeFileSync(join(wt, "note"), "mine");
       expect(check()).toEqual(refused("it has local changes"));
+    });
+  });
+
+  describe("select and checkout", () => {
+    let next: string;
+    const row = (number: number, branch: string, sha: string) => ({ ...pr, number, head: branch, head_sha: sha });
+    // As jq wrote it: 5.0 keeps its zero.
+    const text = (current: number, branch = "docs") => {
+      const prs = [row(7, "retry", head), row(8, branch, next)];
+      return `${JSON.stringify({ worktree: wt, current, prs, gather_s: 5.5 }, null, 2)}\n`.replace("5.5", "5.0");
+    };
+    const save = (saved: string) => writeFileSync(join(stack, "stack.json"), saved);
+    const put = (name: string, content: string) => writeFileSync(join(wt, name), content);
+    const move = (sub: string, n = "8") => run([sub, n, "--stack", stack], home);
+    const say = (dir: string, ...commands: Array<string>) => commands.map((args) => git(dir, ...args.split(" ")));
+    const now = () => say(wt, "rev-parse HEAD", "branch --show-current", "status --porcelain");
+    // The person's checkout, edit and branches; the worktree and its files; the stack.
+    const all = () => ({
+      person: say(main, "status -b --porcelain", "diff", "for-each-ref"),
+      wt: [...now(), ...readdirSync(wt).map((name) => name === ".git" || readFileSync(join(wt, name), "utf8"))],
+      stack: [readFileSync(join(stack, "stack.json"), "utf8"), readdirSync(stack).sort()],
+    });
+    const hook = (body: string) => {
+      mkdirSync(join(main, ".git/hooks"), { recursive: true });
+      const start = `#!/bin/sh\nPATH=/usr/bin:/bin; lock="${stack}/context.lock"; said="${home}/hook"\n`;
+      writeFileSync(join(main, ".git/hooks/post-checkout"), start + body, { mode: 0o755 });
+    };
+
+    // #8 one commit on, and an edit of the person's in the main checkout.
+    beforeEach(() => {
+      for (const cli of ["gh", "origin", "gt"]) writeFileSync(join(tools, cli), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
+      writeFileSync(join(main, "file"), "base");
+      say(main, "add .", "commit -qm seven");
+      head = git(main, "rev-parse", "HEAD");
+      git(wt, "checkout", "-q", head);
+      for (const name of ["file", "added"]) writeFileSync(join(main, name), "eight");
+      say(main, "add .", "commit -qm eight");
+      next = git(main, "rev-parse", "HEAD");
+      writeFileSync(join(main, "file"), "mine");
+      for (const dir of [`pr-7/${head}`, `pr-8/${next}`]) mkdirSync(join(stack, dir), { recursive: true });
+      save(text(7));
+    });
+
+    it("select detaches the worktree at the PR's head and records it, and touches nothing of the person's", () => {
+      const before = all();
+      save(text(7).replace('"current": 7', '"current": 7.0'));
+      expect(move("select")).toEqual(silent(0));
+      expect(now()).toEqual([next, "", ""]);
+      expect(all()).toMatchObject({ person: before.person, stack: [text(8), before.stack[1]] });
+      const usage = "bercail review-pr: unknown option --version; run bercail review-pr --help\n";
+      expect(run(["select", "--version"])).toEqual({ status: 2, stdout: "", stderr: usage });
+    });
+
+    it("checkout makes a missing branch at the head, then uses it, and prints where it is", () => {
+      const out = `${JSON.stringify({ worktree: wt, branch: "docs", note: null }, null, 2)}\n`;
+      for (const again of ["made", "used", "there already"]) {
+        if (again === "used") expect(move("select", "7")).toEqual(silent(0));
+        expect(move("checkout"), again).toEqual({ status: 0, stdout: out, stderr: "" });
+        expect(now()).toEqual([next, "docs", ""]);
+      }
+      expect(git(main, "rev-parse", "docs")).toBe(next);
+    });
+
+    const fork = (flag: unknown) =>
+      writeFileSync(join(stack, "pr-8", next, "pr.json"), JSON.stringify({ isCrossRepository: flag }));
+    it.each([
+      ["at another commit", "your docs is at", () => say(main, `branch docs ${head}`)],
+      ["checked out elsewhere", "docs is checked out in", () => say(main, "switch -qc docs")],
+      ["git would not take", "a..b is not a branch name git takes", () => save(text(7, "a..b"))],
+      ["of a fork", "docs is a fork's branch", () => fork(true)],
+      ["of a fork, as text", "docs is a fork's branch", () => fork("true")],
+    ])("checkout of a branch %s detaches at the head, says why, and moves no branch", (_, why, arrange) => {
+      arrange();
+      const { person } = all();
+      const { status, stdout } = move("checkout");
+      const note = expect.stringContaining(why);
+      expect({ status, ...JSON.parse(stdout) }).toEqual({ status: 0, worktree: wt, branch: null, note });
+      expect([now(), all().person]).toEqual([[next, "", ""], person]);
+    });
+
+    const refusals: ReadonlyArray<[string, string, () => unknown]> = [
+      ["an edited file", "it has local changes", () => put("file", "my edit")],
+      ["a new file", "it has local changes", () => put("note", "my note")],
+      // Its own check does not see this one: git will not write over it.
+      [
+        "a new file git status hides",
+        "could not detach",
+        () => [say(main, "config status.showUntrackedFiles no"), put("added", "mine")],
+      ],
+      ["another stack's marker", "not this stack's review worktree", () => mark(`${stack}0`)],
+      ["a branch of the person's", "it is on mine", () => say(wt, "switch -qc mine")],
+      [
+        "an index git holds",
+        "could not detach",
+        () => writeFileSync(join(main, ".git/worktrees/main.review-7/index.lock"), ""),
+      ],
+      ["no worktree in the stack", "no review worktree in", () => save(text(7).replace(wt, ""))],
+      [
+        "two rows for the PR",
+        "could not detach",
+        () => save(text(7).replace("[", `[${JSON.stringify(row(8, "docs", next))},`)),
+      ],
+    ];
+    it.each(
+      refusals.flatMap(([name, why, arrange]) =>
+        ["select", "checkout"].map((sub) => [sub, name, why, arrange] as const),
+      ),
+    )("%s refuses %s, and leaves the worktree, the branches and the stack as they were", (sub, _, why, arrange) => {
+      arrange();
+      const before = all();
+      expect(move(sub)).toEqual({ status: 1, stdout: "", stderr: expect.stringContaining(why) });
+      expect(all()).toEqual(before);
+    });
+
+    it("a TERM during the switch lets git finish and keeps the lock until it has", () => {
+      hook(
+        'owner=$(readlink "$lock"); kill -TERM "$owner"; sleep 0.5; [ "$(readlink "$lock")" = "$owner" ] && echo held >"$said"',
+      );
+      expect(move("select").status).toBe(130);
+      expect(readFileSync(join(home, "hook"), "utf8")).toBe("held\n");
+      expect([now(), readdirSync(stack).filter((name) => name.includes("lock"))]).toEqual([[next, "", ""], []]);
+    });
+
+    it("a job a hook leaves running does not keep the lock", () => {
+      // It gives the lock ten seconds to go, and bercail must not wait for it.
+      hook(
+        '(i=0; while [ -L "$lock" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ -L "$lock" ] || echo free >"$said") &',
+      );
+      expect(move("select")).toEqual(silent(0));
+      expect(readFileSync(join(home, "hook"), "utf8")).toBe("free\n");
     });
   });
 

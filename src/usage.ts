@@ -29,10 +29,11 @@ const what = (error: CliError.NonShowHelpErrors) => {
   }
 };
 
+const helpless = (args: ReadonlyArray<string>) => /^review-pr (load|select|checkout)( |$)/.test(args.join(" "));
+
 const line = (commandPath: ReadonlyArray<string>, said: string) => {
   // Several bash verbs read the stack through load. Only the public group has help.
-  const command = commandPath.join(" ");
-  const path = command === "bercail review-pr load" ? "bercail review-pr" : command;
+  const path = helpless(commandPath.slice(1)) ? "bercail review-pr" : commandPath.join(" ");
   return Console.error(`${path}: ${said}; run ${path} --help`);
 };
 
@@ -66,9 +67,6 @@ export const runCli = (args: ReadonlyArray<string>) =>
     Effect.provideService(CliOutput.Presenter, presenter),
     Effect.provideService(CliConfig.CliConfig, {
       // Bash expects a NUL record from load, never a successful text reply.
-      builtIns:
-        args[0] === "review-pr" && args[1] === "load"
-          ? []
-          : [GlobalFlag.Help, GlobalFlag.Version, GlobalFlag.Completions],
+      builtIns: helpless(args) ? [] : [GlobalFlag.Help, GlobalFlag.Version, GlobalFlag.Completions],
     }),
   );

@@ -633,57 +633,6 @@ review_ui() {
   fi
 }
 
-# Move the review worktree only. The source checkout is not switched.
-review_select() {
-  _review_load "$@"
-  _review_lock_wait "$R_STACK/context" 30 || die "the review stack is busy gathering; try again"
-  trap '_review_unlock "$R_STACK/context"' EXIT
-  local sha
-  sha="$(jq -r --argjson n "$R_N" '.prs[] | select(.number == $n) | .head_sha' "$R_STACK/stack.json")"
-  _review_check_worktree "$R_WT"
-  git -C "$R_WT" switch --quiet --detach "$sha" || die "could not detach $R_WT at $sha"
-  jq --argjson n "$R_N" '.current = $n' "$R_STACK/stack.json" | _review_write "$R_STACK/stack.json"
-}
-
-# The review worktree on PR N's branch, for a shell in it. A missing local branch
-# is made at the PR head (not for a fork's PR). One that exists is used only when it is at the head:
-# bercail never moves a branch of yours, and a branch checked out in another
-# worktree can't be checked out here. Then the worktree is at the head, detached,
-# and the note says why. Prints {worktree, branch, note}.
-review_checkout() {
-  _review_load "$@"
-  # Under the Stack tab's 30 s exec, so a busy stack says so.
-  _review_lock_wait "$R_STACK/context" 10 || die "the review stack is busy gathering; try again"
-  trap '_review_unlock "$R_STACK/context"' EXIT
-  local sha branch tip where on="" note=""
-  sha="$(jq -r --argjson n "$R_N" '.prs[] | select(.number == $n) | .head_sha' "$R_STACK/stack.json")"
-  branch="$(jq -r --argjson n "$R_N" '.prs[] | select(.number == $n) | .head' "$R_STACK/stack.json")"
-  _review_check_worktree "$R_WT"
-  where="$(git -C "$R_WT" worktree list --porcelain | awk -v want="branch refs/heads/$branch" '
-    /^worktree / { w = substr($0, 10) } $0 == want { print w; exit }')"
-  if [[ "$(jq -r '.isCrossRepository // false' "$R_DIR/pr.json" 2>/dev/null)" == true ]]; then
-    note="$branch is a fork's branch; no local branch is made for it"
-  elif ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
-    note="$branch is not a branch name git takes"
-  elif [[ -n "$where" && "$(cd "$where" && pwd -P)" != "$(cd "$R_WT" && pwd -P)" ]]; then
-    note="$branch is checked out in $where"
-  elif tip="$(git -C "$R_WT" rev-parse -q --verify "refs/heads/$branch^{commit}")"; then
-    if [[ "$tip" == "$sha" ]]; then
-      git -C "$R_WT" switch --quiet "$branch" && on="$branch"
-    else
-      note="your $branch is at ${tip:0:7}, not the PR head ${sha:0:7}; it is left alone"
-    fi
-  else
-    git -C "$R_WT" switch --quiet --create "$branch" "$sha" && on="$branch"
-  fi
-  if [[ -z "$on" ]]; then
-    git -C "$R_WT" switch --quiet --detach "$sha" || die "could not detach $R_WT at $sha"
-  fi
-  jq --argjson n "$R_N" '.current = $n' "$R_STACK/stack.json" | _review_write "$R_STACK/stack.json"
-  jq -n --arg wt "$R_WT" --arg branch "$on" --arg note "$note" \
-    '{worktree: $wt, branch: (if $branch == "" then null else $branch end), note: (if $note == "" then null else $note end)}'
-}
-
 # Re-review: gather the stack again (heads, CI, bodies), then run PR N's pass
 # again, even if it was ready.
 review_rereview() {
@@ -865,8 +814,7 @@ cmd_review_pr() {
     run) shift; review_run "$@" ;;
     ui) shift; review_ui "$@" ;;
     summarize) shift; review_summarize "$@" ;;
-    select) shift; review_select "$@" ;;
-    checkout) shift; review_checkout "$@" ;;
+    select | checkout) exec_compiled review-pr "$@" ;;
     rereview) shift; review_rereview "$@" ;;
     open) shift; review_open "$@" ;;
     close) shift; review_close "$@" ;;

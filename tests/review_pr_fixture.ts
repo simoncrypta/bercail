@@ -29,7 +29,7 @@ export let dir: string;
 
 export const save = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value));
 export const run = (args: string[], cwd = stack, fromEnv = "", pwd?: string) => {
-  const separator = ["dir", "card", "state", "load"].includes(args[0]!) ? [] : ["--"];
+  const separator = ["dir", "card", "state", "load", "select", "checkout"].includes(args[0]!) ? [] : ["--"];
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
     [join(root, "src/main.ts"), "review-pr", args[0]!, ...separator, ...args.slice(1)],
