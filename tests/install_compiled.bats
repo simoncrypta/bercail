@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# bats file_tags=smoke
 # install.sh hands the tools to the compiled install (src/commands/install.ts),
 # and what the person declined there stays declined through the deploy after.
 

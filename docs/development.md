@@ -41,6 +41,8 @@ Keep Bats smoke tests where a TypeScript unit test would miss the shell entry po
 | `compiled.bats` | The shell launcher finds the binary, bundle or clone source and forwards arguments, stdin and exit status. |
 | `deploy_compiled.bats` | Deploy replaces stale binaries with the current bundle and handles an absent, unreadable or broken build. |
 | `mise_install.bats` | With a stand-in mise, installation prefers mise, falls back where needed and puts the shims ahead of Homebrew. |
+| `desk_upgrade.bats` | A v0.15.0 install, from a clone or curl, and a clone install of the latest release update to this tree with its libs, binary and skill links. A v0.14.0 install reinstalls, a curl install of this tree runs `job list` and `shep task dispatch` on the compiled bercail it brought, and a bad or failed archive leaves the release it had. |
+| `install_compiled.bats` | `install.sh` hands the tools to the compiled install, and a tool the person declined there stays uninstalled through the deploy after. |
 
 Outside the smoke and live sets, Bats tests are moving to Vitest, a few files at a time. A Vitest test that drives Bash uses `tests/shell.ts`. `suite.bats` and `run.bats` check the runner's isolation, and `live` still selects the real-tool proofs separately.
 

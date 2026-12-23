@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# bats file_tags=smoke
 # An update from v0.15.0 or later runs the source tree's own bercail: a clone's,
 # or the release archive's for a curl install. An install at v0.14.0 or older
 # cannot update in place and reinstalls. Install a real old release, then update
