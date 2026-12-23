@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
+import { bstackProfileFiles } from "../src/commands/doctor.ts";
 import { doctorHost } from "./doctor_compiled.ts";
 import { ROOT } from "./shell.ts";
 
@@ -497,7 +498,9 @@ it("a statechart with tla-ts but no Lean, and a stale helper, print as bash prin
   missing  bridge ${bridgePin()} (bercail bstack setup)
   --  Claude auth: no subscription login (claude auth login)
   missing  bstack ${profile}/instructions.md`);
-  expect(output.split("\n").filter((line) => line.includes(`  missing  bstack ${profile}/`))).toHaveLength(29);
+  expect(output.split("\n").filter((line) => line.includes(`  missing  bstack ${profile}/`))).toHaveLength(
+    bstackProfileFiles.length,
+  );
   expect(output).toContain(`/pi/roles.json (bercail update)
   ok  guard: no warnings or refusals in the last 7 days
   --  bstack claude: not logged in (claude auth login)

@@ -2,11 +2,11 @@
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-// PI_GUARD_COMMANDS: bash strings or web_search arguments, one call each. null ends the
+// PI_GUARD_COMMANDS: bash strings, or web_fetch or web_search arguments, one call each. null ends the
 // turn there. The last message says whether the repo's git policy reached the system
 // prompt. Counted by the replies in the session, so a reload, which loads this again,
 // goes on where it was.
-const commands: (string | { query: string } | null)[] = JSON.parse(
+const commands: (string | { query: string } | { url: string } | null)[] = JSON.parse(
   process.env.PI_GUARD_COMMANDS || '["git push --force"]',
 );
 
@@ -58,7 +58,7 @@ export default function (pi: ExtensionAPI) {
                 {
                   type: "toolCall",
                   id: `guard-call-${calls}`,
-                  name: typeof call === "string" ? "bash" : "web_search",
+                  name: typeof call === "string" ? "bash" : "url" in call ? "web_fetch" : "web_search",
                   arguments: typeof call === "string" ? { command: call } : call,
                 },
               ],

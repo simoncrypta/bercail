@@ -2,7 +2,8 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, normalizePath } from "vite-plus";
 
 // Vendored byte for byte, kept diffable against upstream: pstack's statechart skill
-// (skills/statechart/UPSTREAM.md) and pi-emphasis (bstack/pi/extensions/pi-emphasis/UPSTREAM.md).
+// (skills/statechart/UPSTREAM.md), pi-emphasis (bstack/pi/extensions/pi-emphasis/UPSTREAM.md)
+// and mdream (bstack/pi/extensions/mdream/UPSTREAM.md).
 // bercail's own scripts beside them are checked.
 const UPSTREAM_COPIES = [
   "skills/statechart/scripts/backends/**",
@@ -11,6 +12,7 @@ const UPSTREAM_COPIES = [
   "skills/statechart/scripts/lean/**",
   "skills/statechart/scripts/{ir,janitor,kill,pipeline,run,statechart,worker}.ts",
   "bstack/pi/extensions/pi-emphasis/**",
+  "bstack/pi/extensions/mdream/dist/**",
 ];
 
 const PLATFORM_ONLY =

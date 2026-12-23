@@ -149,6 +149,15 @@
     "notes": "Pills and icons in Pi replies, vendored from johnlindquist/pi-emphasis (MIT) byte for byte; every bstack role loads it (lib/bstack.sh:BSTACK_PI_EMPHASIS). Upstream has no releases or tags: a newer commit is copied in whole, after reading its diff (bstack/pi/extensions/pi-emphasis/UPSTREAM.md)."
   },
   {
+    "name": "@mdream/js",
+    "source": "npm:@mdream/js",
+    "min": null,
+    "why": null,
+    "known": "2.3.0",
+    "pinned_in": ["bstack/pi/extensions/mdream/UPSTREAM.md:- Version"],
+    "notes": "HTML to Markdown for web_fetch (bstack/pi/extensions/web-fetch.ts), vendored from npm (MIT) byte for byte: the files its index and plugins import. UPSTREAM.md says how to move it."
+  },
+  {
     "name": "herdr-focus-to-hover",
     "source": "git:jankeesvw/herdr-focus-to-hover",
     "paths": ["mods/focus-to-hover/follow.js", "LICENSE"],

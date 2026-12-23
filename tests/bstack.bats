@@ -516,7 +516,8 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   # Markdown gets the profile directory and the mixed-plan instructions.
   while IFS= read -r rel; do
     case "$rel" in
-      */UPSTREAM.md) continue ;;
+      # Kept for the repo only: the record of a vendored copy, and its types.
+      */UPSTREAM.md | *.d.mts) continue ;;
       *.md) diff <(sed -E -e "s|@pi_dir@|$p|g" -e '/^@gpt_only@$/,/^@(mixed|end)@$/d; /^@end@$/d' "$ROOT/bstack/pi/$rel") "$p/$rel" || fail "$rel is not its source, rendered" ;;
       *) cmp "$ROOT/bstack/pi/$rel" "$p/$rel" || fail "$rel is not its source" ;;
     esac
@@ -1116,6 +1117,7 @@ gpt_only = true'
     has_run "$1" -e "$p/extensions/fallback.ts" -e "$p/extensions/web-search.ts" -e "$p/extensions/guard.ts"
     has_run "$1" -e "$p/extensions/pi-emphasis/index.ts"
     has_run "$1" -e "$p/extensions/actor.ts"
+    has_run "$1" -e "$p/extensions/web-fetch.ts"
     has_run "$1" --prompt-template "$p/prompts"
     has_run "$1" --append-system-prompt "$p/instructions.md"
     has_run "$1" --skill "$(skill_canonical_dir bstack)"

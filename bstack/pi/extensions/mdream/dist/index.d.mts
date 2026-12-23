@@ -1,0 +1,5 @@
+import { CleanOptions, Cleaner, ELEMENT_NODE, ElementNode, EngineOptions, MarkdownChunk, MdreamOptions, Node, NodeEvent, NodeEventEnter, NodeEventExit, OutputFormat, Plugin, PluginContext, PluginSetup, PluginState, SplitterOptions, TEXT_NODE, TagOverride, TextNode, TransformPlugin } from "./_chunks/types.mjs";
+import { ExtractedElement, createPlugin } from "./_chunks/extraction.mjs";
+export declare function htmlToMarkdown(html: string, options?: Partial<MdreamOptions>): string;
+export declare function streamHtmlToMarkdown(htmlStream: ReadableStream<Uint8Array | string> | null, options?: Partial<MdreamOptions>): AsyncIterable<string>;
+export { type CleanOptions, type Cleaner, ELEMENT_NODE, type ElementNode, type EngineOptions, type ExtractedElement, type MarkdownChunk, type MdreamOptions, type Node, type NodeEvent, NodeEventEnter, NodeEventExit, type OutputFormat, type Plugin, type PluginContext, type PluginSetup, type PluginState, type SplitterOptions, TEXT_NODE, type TagOverride, type TextNode, type TransformPlugin, createPlugin };
