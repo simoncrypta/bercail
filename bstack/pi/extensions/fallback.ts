@@ -20,8 +20,8 @@ const planWindows = new Set(["five_hour", "seven_day", "seven_day_overage_includ
 const claudeProviders = new Set(["claude-bridge", "pi-claude-cli"]);
 const gpt = /^openai(?:-codex)?\/gpt-/;
 // Each role's fallback on a plan usage limit, in order, after its own model (Sol, for a GPT lead's
-// judge). A word names a line of pi/models, the profile's resolved pick; anything else is a Pi
-// model id. review-pr's reviewer, GPT-only mode and roles not listed wait for the reset.
+// judge). Each names a line of pi/models, the profile's resolved pick. review-pr's reviewer,
+// GPT-only mode and roles not listed wait for the reset.
 const work = ["gpt", "claude", "opencode"];
 const chains: Record<string, string[]> = {
   lead: work,
@@ -30,7 +30,7 @@ const chains: Record<string, string[]> = {
   shep: ["claude", "opencode"],
   discuss: ["claude", "opencode"],
   "shep-bg": ["gpt", "opencode"],
-  judge: ["claude-bridge/claude-sonnet-5-5", "opencode-go/glm-5.4"],
+  judge: ["sonnet", "glm"],
 };
 const provider = (name: string) => name.split("/")[0];
 const id = (name: string) => name.slice(name.indexOf("/") + 1);
@@ -538,7 +538,7 @@ export default function (pi: ExtensionAPI) {
     if (!desk || !steps || gptOnly || models.get("gpt_only") === "true" || process.env.BERCAIL_GPT_SEAT === "judge")
       return [];
     const seen = new Set<string>();
-    return [desk.name, ...steps.map((step) => (step.includes("/") ? step : models.get(step)))].filter(
+    return [desk.name, ...steps.map((step) => models.get(step))].filter(
       (name): name is string => !!name && !seen.has(id(name)) && !!seen.add(id(name)),
     );
   };

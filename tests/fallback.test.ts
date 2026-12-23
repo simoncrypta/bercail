@@ -387,12 +387,15 @@ it("a review desk retains its dispatch identity without locking the session", as
 const astra = "openai/gpt-6.3-astra";
 const bridgeOpus = "claude-bridge/claude-opus-5-5";
 const kimi = "opencode-go/kimi-k3.1-pro";
-const sonnet = "claude-bridge/claude-sonnet-5-5";
+const sonnet = "claude-bridge/claude-sonnet-5-6";
 const glm = "opencode-go/glm-5.4";
 const as = (name: string) => ({ provider: name.split("/")[0], id: name.slice(name.indexOf("/") + 1) });
-// A mixed profile as deploy writes it: the Claude lines, then the GPT and OpenCode Go picks.
+// A mixed profile as deploy writes it: the Claude lines, the GPT and OpenCode Go picks, then the judge's steps.
 const chainProfile = (opencode = kimi, lines = bridgeLines) =>
-  writeFileSync(join(dir, "profile/models"), `${lines}gpt=${astra}#high\nopencode=${opencode}\n`);
+  writeFileSync(
+    join(dir, "profile/models"),
+    `${lines}gpt=${astra}#high\nopencode=${opencode}\nsonnet=${sonnet}\nglm=${glm}\n`,
+  );
 const failed = (name: string, errorMessage = "429 rate_limit_error") => ({
   role: "assistant",
   stopReason: "error",
@@ -596,8 +599,8 @@ it.each(["missing model", "no login", "free pin", "free alias", "free name"])(
 
 it.each([
   ["kimi-k3.1-pro", kimi, sonnet],
-  ["claude-sonnet-5-5", kimi, glm],
-  ["claude-sonnet-5-5", glm, "nothing"],
+  ["claude-sonnet-5-6", kimi, glm],
+  ["claude-sonnet-5-6", glm, "nothing"],
 ])("a judge for a %s lead, with %s doing the work, takes %s", async (lead, opencode, to) => {
   vi.stubEnv("BERCAIL_ROLE", "judge");
   vi.stubEnv("BERCAIL_AUTHOR_MODELS", lead);
@@ -672,7 +675,7 @@ it.skipIf(process.platform === "win32")(
     await builder.emit("message_end", answer(astra, "error"));
     await builder.emit("message_end", answer(sonnet));
     await builder.emit("message_end", answer(kimi));
-    expect(labels("t1")).toEqual({ "bercail.space": "s1", "bercail.worked.t9": "claude-sonnet-5-5,kimi-k3.1-pro" });
+    expect(labels("t1")).toEqual({ "bercail.space": "s1", "bercail.worked.t9": "claude-sonnet-5-6,kimi-k3.1-pro" });
     expect(labels("t9")).toEqual({});
   },
 );

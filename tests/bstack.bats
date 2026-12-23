@@ -361,17 +361,62 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   assert_eq "openai/gpt-6.1-sol" "$(_bstack_pick_model gpt <<<"$m")" "none: the provider default"
 }
 
-@test "Shep takes the newest release of its family without a bercail change; an exact pin stays" {
+@test "a new release reaches Shep without a bercail change; a pin stays" {
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
   export FAKE_NEW_MODELS="claude-bridge/claude-opus-5-6 claude-bridge/claude-opus-5-7-fast"
   deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
-  assert_eq claude-bridge/claude-opus-5-6:high "$(_shep_model)" "the default"
+  assert_eq claude-bridge/claude-opus-5-6:high "$(_shep_model)" "Shep's default"
   printf '[shep]\nmodel = "sol:low"\n' >>"$BERCAIL_USER_CONFIG"
-  assert_eq openai/gpt-6.1-sol:low "$(_shep_model)" "a family and a level"
+  assert_eq openai/gpt-6.1-sol:low "$(_shep_model)" "[shep] model takes a family too"
   sed -i 's|sol:low|claude-bridge/claude-opus-5-5|' "$BERCAIL_USER_CONFIG"
   assert_eq claude-bridge/claude-opus-5-5 "$(_shep_model)" "an exact pin"
+}
+
+@test "a new release reaches the judge's chain and the Kimi step at a deploy, never a variant" {
+  reset_home
+  write_pi_config
+  export FAKE_PI_READY="claude-bridge openai"
+  export FAKE_NEW_MODELS="claude-bridge/claude-sonnet-5-6 claude-bridge/claude-sonnet-5-7-fast
+    opencode-go/kimi-k3.1-pro opencode-go/kimi-k3.10-pro opencode-go/kimi-k4-free opencode-go/kimi-k4-pro-free
+    opencode-go/glm-5.4 opencode-go/glm-5.10 opencode-go/glm-6-flash"
+  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  assert_eq $'opencode=opencode-go/kimi-k3.10-pro\nsonnet=claude-bridge/claude-sonnet-5-6\nglm=opencode-go/glm-5.10' \
+    "$(grep -E '^(opencode|sonnet|glm)=' "$(PI_DIR)/models")" "the chain steps"
+}
+
+@test "[bstack] judge takes a family and a level" {
+  reset_home
+  write_pi_config
+  export FAKE_PI_READY="claude-bridge openai" FAKE_NEW_MODELS="claude-bridge/claude-sonnet-5-6"
+  set_bstack judge '"sonnet:medium"'
+  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  assert_eq 'claude-bridge/claude-sonnet-5-6#medium' "$(bstack_role_model judge)"
+}
+
+@test "a deploy that stops after the extensions leaves the judge its fallback steps" {
+  reset_home
+  write_pi_config
+  export FAKE_PI_READY="claude-bridge openai"
+  deploy_install_file() { return 1; }
+  if deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1; then fail "the deploy went through"; fi
+  [[ -f "$(PI_DIR)/extensions/fallback.ts" ]] || fail "it stopped before the extensions"
+  assert_eq $'sonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4' \
+    "$(grep -E '^(sonnet|glm)=' "$(PI_DIR)/models")"
+}
+
+@test "GPT-only takes the newest Astra and Sol of one login, and needs both" {
+  reset_home
+  export FAKE_PI_READY=openai FAKE_GPT_MODELS="gpt-6.3-astra gpt-6.10-astra gpt-7-astra-fast gpt-6.2-sol gpt-6.4-sol"
+  write_config <<<$'[bstack]\ngpt_only = true'
+  deploy_bstack
+  assert_eq $'gpt_only=true\ngpt=openai/gpt-6.10-astra#high\njudge=openai/gpt-6.4-sol#high' "$(<"$(PI_DIR)/models")"
+  source "$ROOT/lib/pi-log.sh"
+  pi_profile_ready "$(PI_DIR)" || fail "launchers take the pair"
+  printf 'gpt_only=true\ngpt=openai/gpt-6.10-astra\njudge=openai-codex/gpt-6.4-sol\n' >"$(PI_DIR)/models"
+  if pi_profile_ready "$(PI_DIR)" 2>/dev/null; then fail "a pair across two logins"; fi
+  if FAKE_GPT_MODELS=gpt-6.10-astra deploy_bstack >/dev/null 2>&1; then fail "Astra alone"; fi
 }
 
 @test "the installed CLI reads files from the tree it was installed from" {
@@ -522,7 +567,7 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   jq -e '.packages == ["npm:pi-claude-bridge@0.13.4"]' "$HOME/.pi/agent/settings.json" >/dev/null || fail "bridge installed"
   assert_eq '{"token":"secret"}' "$(cat "$HOME/.pi/agent/auth.json")" "auth.json untouched"
 
-  assert_eq "$(printf 'claude=claude-bridge/claude-opus-5-5#high\nfable=claude-bridge/claude-fable-5-2#high\ngpt=openai/gpt-6.3-astra#high\nopencode=opencode-go/kimi-k3.1-pro')" "$(<"$p/models")" "resolved models, no xAI"
+  assert_eq "$(printf 'claude=claude-bridge/claude-opus-5-5#high\nfable=claude-bridge/claude-fable-5-2#high\ngpt=openai/gpt-6.3-astra#high\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4')" "$(<"$p/models")" "resolved models, no xAI"
   # A family that lost its login: the judge moves to Fable.
   mkdir -p "$p/extensions/bercail-guard"
   printf 'old guard\n' >"$p/extensions/bercail-guard/index.ts"

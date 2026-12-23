@@ -313,7 +313,7 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   by default; sonnet:medium or a full model id also works. They refuse models ending in
   -free. doctor shows both the desk lead and Shep.
   [bstack] gpt_only = true overrides all pins and roles, including Shep:
-  GPT-6.3 Astra works, GPT-6.2 Sol reviews. Both required, no Claude fallback.
+  the newest GPT Astra works, the newest Sol reviews. Both required, no Claude fallback.
   This governs new dispatches, not manual switches or saved session models.
   A pinned Sol judge refuses a different model even when idle.
   Run bercail reconfigure. Set gpt_only = false and reconfigure for mixed defaults.
@@ -346,7 +346,7 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   No role writes todo.json by hand, or runs basecamp's login, logout or token commands.
   On a plan usage limit in mixed mode a role moves down its chain: desks Astra >
   Opus > [bstack] opencode (Kimi), Shep Opus > Kimi, background Shep Astra > Kimi,
-  the judge Sol > Sonnet 5.5 > GLM 5.4, skipping a model it lacks or that did the
+  the judge Sol > Sonnet > GLM, skipping a model it lacks or that did the
   work. All limited: wait for the first reset, shown as blocked; Esc stops waiting.
   The first user message after a reset goes back up. A 402 or a missing Claude login stops
   the role with the fix. Safety blocks take precedence over quota hints: the

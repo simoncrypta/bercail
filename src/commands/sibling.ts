@@ -85,13 +85,9 @@ export const siblingCommand = Command.make(
       if (Option.isSome(records) && configValue(records.value, ["bstack"], "gpt_only") === "true") {
         const models = yield* readText(`${profile}/models`).pipe(Effect.orElseSucceed(() => ""));
         const pins = models.replaceAll(/#\w+$/gm, "").trimEnd();
-        const model = role === "bstack-judge" ? "gpt-6.2-sol" : "gpt-6.3-astra";
-        const ready = ["openai", "openai-codex"].some(
-          (provider) =>
-            pins === `gpt_only=true\ngpt=${provider}/gpt-6.3-astra\njudge=${provider}/gpt-6.2-sol` &&
-            pinOf(argv) === `${provider}/${model}`,
-        );
-        if (!ready) {
+        const [, astra, , sol] =
+          /^gpt_only=true\ngpt=((openai|openai-codex)\/gpt-[\d.]+-astra)\njudge=(\2\/gpt-[\d.]+-sol)$/.exec(pins) ?? [];
+        if (!astra || pinOf(argv) !== (role === "bstack-judge" ? sol : astra)) {
           return yield* new SiblingError({ message: "GPT-only profile is not ready; run bercail reconfigure" });
         }
       }

@@ -135,7 +135,9 @@ it.effect("GPT-only blocks mixed and incomplete roles before hc, then accepts a 
     writeFileSync(models, "gpt_only=true\n");
     expect((yield* launch()).ok).toBe(false);
     expect(calls).toEqual([]);
-    writeFileSync(models, "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n");
+    writeFileSync(models, "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai-codex/gpt-6.4-sol#high\n");
+    expect((yield* launch()).ok).toBe(false);
+    writeFileSync(models, "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.4-sol#high\n");
     expect((yield* launch()).ok).toBe(true);
     expect(calls[1]?.args).toContain(astra);
   }),

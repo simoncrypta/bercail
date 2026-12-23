@@ -49,6 +49,10 @@ export const releases = (family: string, provider: string) => {
     case "astra":
     case "sol":
       return [new RegExp(`^${provider}/gpt-[0-9][0-9.]*-${family}$`)];
+    case "kimi":
+      return [/^opencode-go\/kimi-k[0-9][0-9.]*-pro$/];
+    case "glm":
+      return [/^opencode-go\/glm-[0-9][0-9.]*$/];
     default:
       return [new RegExp(`^claude-bridge/claude-${family === "claude" ? "opus" : family}-[0-9]+(-[0-9]{1,2})?$`)];
   }
@@ -63,6 +67,8 @@ const NAMED: Readonly<Record<string, string>> = {
   gpt: "openai/gpt-6.3-astra",
   astra: "openai/gpt-6.3-astra",
   sol: "openai/gpt-6.2-sol",
+  kimi: "opencode-go/kimi-k3.1-pro",
+  glm: "opencode-go/glm-5.4",
 };
 
 // _bstack_newest. Per provider, the first pattern in releases() that matches

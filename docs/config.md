@@ -12,11 +12,11 @@ focus_follows_mouse = false        # true: the terminal under the pointer gets t
 gpt_only = false                     # true: bercail routes work to Astra, review to Sol. No Pi session lock.
 claude = ""
 gpt = ""
-opencode = "opencode-go/kimi-k3.1-pro"  # mixed mode: the last step of the work and Shep chains
+opencode = ""                        # mixed mode: the last step of the work and Shep chains; empty: the newest Kimi Pro
 effort = "high"
 lead = "gpt"
 build = "gpt"
-judge = "gpt"                        # on a usage limit: Sonnet 5.5, then GLM 5.4, in mixed mode
+judge = "gpt"                        # on a usage limit: Sonnet, then GLM, in mixed mode
 statechart = false                   # true: the statechart skill, with tla-ts and Lean 4
 # exa_key_ref = "op://Vault/Item/field"  # optional: a 1Password reference, never the key
 

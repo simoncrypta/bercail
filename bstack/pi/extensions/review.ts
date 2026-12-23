@@ -84,16 +84,13 @@ function matchesProfile({ model, pin }: ReturnType<typeof identity>): boolean {
   const explicit = argv[1] === "--model" && argv[2]?.split(":")[0] === model;
   const models = readFileSync(join(profile, "models"), "utf8").replaceAll(/#\w+$/gm, "").trimEnd();
   if (pin !== null) {
-    const provider = model.split("/")[0];
-    return (
-      explicit &&
-      pin === model &&
-      model === `${provider}/gpt-6.2-sol` &&
-      models === `gpt_only=true\ngpt=${provider}/gpt-6.3-astra\njudge=${model}`
-    );
+    // An Astra and a Sol on one provider, and this reviewer is that Sol.
+    const [, , sol] =
+      /^gpt_only=true\ngpt=(openai|openai-codex)\/gpt-[\d.]+-astra\njudge=(\1\/gpt-[\d.]+-sol)$/.exec(models) ?? [];
+    return explicit && pin === model && sol === model;
   }
   // The mixed profile omits --model when Pi should choose its default.
-  return /^claude=.*\nfable=.*\ngpt=.*$/.test(models) && (explicit || argv[1] === "-e");
+  return /^claude=.*\nfable=.*\ngpt=/.test(models) && (explicit || argv[1] === "-e");
 }
 
 export type Request = {

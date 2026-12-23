@@ -19,12 +19,13 @@ focus_follows_mouse = false
 claude = ""
 fable = ""
 gpt = ""
-# The OpenCode Go step of the work and Shep chains. Empty: opencode-go/kimi-k3.1-pro.
+# The OpenCode Go step of the work and Shep chains. Empty: the newest Kimi Pro.
 opencode = ""
 # Reasoning effort of auto models: low, medium, high, xhigh, max, or none (the
 # provider's default). A model without that level gets the next one down.
 effort = "high"
-# Which provider each role uses: claude, gpt, fable, or a full model id. The
+# What each role runs: a plan (claude, gpt), a family (opus, sonnet, fable, astra,
+# sol), either with a level (sonnet:medium), or a full model id. The
 # judge on gpt takes fable, then claude, until ChatGPT is connected.
 # lead = "gpt"
 # build = "gpt"

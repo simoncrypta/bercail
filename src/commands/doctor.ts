@@ -21,7 +21,7 @@ import {
   sourceTree,
 } from "../platform/posix/installSource.ts";
 import type { Catalog, Provider } from "../bstack.ts";
-import { BRIDGE, catalog, known, providers, releases, shepModel, variant } from "../bstack.ts";
+import { BRIDGE, catalog, known, newest as newestOf, providers, releases, shepModel, variant } from "../bstack.ts";
 import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
 import { at } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
@@ -622,7 +622,7 @@ const sections = Effect.gen(function* () {
   // family whose login is ready, GPT's from each ready provider in turn, with
   // its variant. Only verdicts and the catalog's rows are kept.
   const automatic = Effect.fn(function* (
-    family: Family,
+    family: string,
     ready: (provider: Provider) => Effect.Effect<boolean, never, Env>,
     listing: Effect.Effect<Catalog>,
     effort: string,
@@ -830,13 +830,14 @@ const sections = Effect.gen(function* () {
   const staleModels = Effect.fn(function* (
     file: string,
     model: (family: Family) => Effect.Effect<string, never, Env>,
+    listing: Effect.Effect<Catalog>,
     ambiguous: boolean,
   ) {
     const pins = FAMILIES.map(value);
     if (!(yield* regular(file)) || (pins.includes("") && ambiguous)) {
       return true;
     }
-    const opencode = value("opencode") || "opencode-go/kimi-k3.1-pro";
+    const opencode = value("opencode");
     if (pins.some(lossy) || lossy(opencode)) {
       yield* log("  unchecked  bstack models: config.toml's bytes are not UTF-8");
       return false;
@@ -845,7 +846,12 @@ const sections = Effect.gen(function* () {
     for (const family of FAMILIES) {
       expected.push(`${family}=${yield* model(family)}`);
     }
-    expected.push(`opencode=${opencode}`);
+    const { rows } = yield* listing;
+    expected.push(
+      `opencode=${opencode || newestOf(rows, "kimi")}`,
+      `sonnet=${newestOf(rows, "sonnet")}`,
+      `glm=${newestOf(rows, "glm")}`,
+    );
     if (!(yield* readsAs(file, Buffer.from(expected.join("\n"))))) {
       yield* fail("  stale  bstack models (a login or model changed since the last deploy; bercail update)");
     }
@@ -934,9 +940,12 @@ const sections = Effect.gen(function* () {
         return level ? `${id}#${level}` : id;
       };
       for (const provider of providers("gpt")) {
-        const lead = `${provider}/gpt-6.3-astra`;
-        const judge = `${provider}/gpt-6.2-sol`;
-        if (!(yield* ready(provider)) || ![lead, judge].every((id) => rows.some((row) => row.id === id))) {
+        // One provider's rows, so newestOf cannot take the other login's release.
+        const [lead, judge] = ["astra", "sol"].map((family) => {
+          const plain = rows.filter((row) => releases(family, provider).some((re) => re.test(row.id)));
+          return plain.length > 0 ? newestOf(plain, family) : undefined;
+        });
+        if (lead === undefined || judge === undefined || !(yield* ready(provider))) {
           continue;
         }
         const expected = `gpt_only=true\ngpt=${pin(lead)}\njudge=${pin(judge)}`;
@@ -951,7 +960,7 @@ const sections = Effect.gen(function* () {
         return;
       }
       return yield* fail(
-        "  missing  GPT-only needs gpt-6.3-astra and gpt-6.2-sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure",
+        "  missing  GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure",
       );
     }
     const pick = (family: Family) =>
@@ -959,7 +968,7 @@ const sections = Effect.gen(function* () {
     const picks = { claude: yield* pick("claude"), fable: yield* pick("fable"), gpt: yield* pick("gpt") };
     const model = (family: Family) => picks[family];
     const ambiguous = ambiguousEnv(yield* (yield* Env).vars);
-    let unsure = !(yield* staleModels(paths.join(profile, "models"), model, ambiguous));
+    let unsure = !(yield* staleModels(paths.join(profile, "models"), model, listing, ambiguous));
     if (ambiguous) {
       return yield* log("  unchecked  bstack logins and models: this environment cannot reach Pi unchanged");
     }
@@ -992,7 +1001,15 @@ const sections = Effect.gen(function* () {
     // As in bstack_role_model, an old grok setting means the default.
     const configured = value("lead");
     const spec = !configured || configured === "grok" ? "gpt" : configured;
-    const lead = isFamily(spec) ? yield* model(spec) : spec;
+    const [, name = "", level] =
+      /^(claude|fable|gpt|opus|sonnet|astra|sol)(?:[:#](off|minimal|low|medium|high|xhigh|max))?$/.exec(spec) ?? [];
+    let lead = spec;
+    if (name !== "") {
+      lead = isFamily(name) ? yield* model(name) : yield* automatic(name, ready, listing, effort);
+      if (level !== undefined && lead !== "" && !(isFamily(name) && value(name) !== "")) {
+        lead = `${lead.replace(/#.*$/, "")}#${level}`;
+      }
+    }
     yield* lossy(lead) || lossy(shep)
       ? log(`  unchecked  bstack ${lossy(lead) ? "lead" : "Shep"} model: config.toml's bytes are not UTF-8`)
       : log(`  ok  bstack (lead=${lead.replace("#", ":")}, shep=${shep.replace("#", ":")})`);

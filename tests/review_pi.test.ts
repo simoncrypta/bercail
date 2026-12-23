@@ -88,7 +88,9 @@ describe("review desk dispatch", () => {
     writeFileSync(join(profile(), "review.json"), JSON.stringify(argv));
     writeFileSync(
       join(profile(), "models"),
-      pin ? `gpt_only=true\ngpt=${astra}#high\njudge=${pin}#high\n` : `claude=\nfable=\ngpt=${astra}\n`,
+      pin
+        ? `gpt_only=true\ngpt=${astra}#high\njudge=${pin}#high\n`
+        : `claude=\nfable=\ngpt=${astra}\nopencode=o/kimi\nsonnet=c/sonnet\nglm=o/glm\n`,
     );
   }
   afterEach(() => {
@@ -165,6 +167,20 @@ describe("review desk dispatch", () => {
     host.queue("retry");
     host.finish();
     expect(host.sendUserMessage).toHaveBeenCalledWith("retry");
+  });
+
+  test("the review desk takes a newer Sol, but no pair across two logins", async () => {
+    const newer = "openai/gpt-6.4-sol";
+    const host = await desk(newer, newer);
+    host.queue("pass");
+    host.finish();
+    expect(host.sendUserMessage).toHaveBeenCalledExactlyOnceWith("pass");
+    host.answer("gpt-6.4-sol");
+    host.sendUserMessage.mockClear();
+    host.queue("retry");
+    writeFileSync(join(profile(), "models"), `gpt_only=true\ngpt=openai-codex/gpt-6.3-astra\njudge=${newer}\n`);
+    host.finish();
+    expect(host.sendUserMessage).not.toHaveBeenCalled();
   });
 
   test.each(["pass", "summary"])("a manual switch cannot count another model's %s as Sol's review", async (prompt) => {

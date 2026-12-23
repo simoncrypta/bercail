@@ -145,7 +145,10 @@ exit "$FAKE_STATUS_EXIT"`,
         mkdir -p "$(dirname "$BSTACK_PI_DIR/$rel")"
         : >"$BSTACK_PI_DIR/$rel"
       done`);
-    writeFileSync(join(profile, "models"), "claude=\nfable=\ngpt=\nopencode=opencode-go/kimi-k3.1-pro\n");
+    writeFileSync(
+      join(profile, "models"),
+      "claude=\nfable=\ngpt=\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
+    );
   }
 
   function healthyHost() {
@@ -155,7 +158,7 @@ exit "$FAKE_STATUS_EXIT"`,
       `case "$*" in
   --version) echo '${piMin()}';;
   '--offline -e ${bridgePin()} --list-models') if [ -n "\${FAKE_PI_MODELS:-}" ]; then printf 'provider model context max-out thinking\\n'; printf '%b' "\$FAKE_PI_MODELS"; else printf 'provider model context max-out thinking\\nclaude-bridge sample 1 1 no\\nopenai gpt-6.3-astra 1 1 yes\\nopenai gpt-6.10-astra 1 1 yes\\nopencode-go kimi-k3.1-pro 1 1 yes\\n'; fi; printf '%b' "\${FAKE_NEW_MODELS:-}";;
-  '--offline --list-models') printf 'provider model context max-out thinking\\nopenai gpt-6.3-astra 1 1 yes\\nopenai gpt-6.2-sol 1 1 yes\\n';;
+  '--offline --list-models') printf 'provider model context max-out thinking\\nopenai gpt-6.3-astra 1 1 yes\\nopenai gpt-6.2-sol 1 1 yes\\n'; printf '%b' "\${FAKE_NEW_MODELS:-}";;
   'auth check --provider openai --no-refresh --json') printf '%s\\n' "\${FAKE_OPENAI_STATUS:-null}";;
   *) exit 1;;
 esac`,

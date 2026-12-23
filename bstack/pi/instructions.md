@@ -80,8 +80,8 @@ means one of these roles, started as a sibling terminal with `hc`:
 | autopilot | `bstack-autopilot` | Drives an open PR to green. Pushes the PR branch, never merges. |
 
 @gpt_only@
-GPT-only, at all stakes: dispatch work to GPT-6.3 Astra (`bstack-builder`
-or `bstack-autopilot`) and independent review to GPT-6.2 Sol (`bstack-judge`).
+GPT-only, at all stakes: dispatch work to GPT Astra (`bstack-builder`
+or `bstack-autopilot`) and independent review to GPT Sol (`bstack-judge`).
 If Sol cannot run, worked on the change or did not perform the whole review,
 report review blocked. Never substitute another session or your own approval.
 

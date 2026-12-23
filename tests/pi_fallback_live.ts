@@ -190,7 +190,7 @@ try {
       join(dir, "profile/models"),
       scenario.startsWith("opus-")
         ? "claude=fake-a/model#high\nfable=fake-a/other\ngpt=fake-c/astra\n"
-        : "claude=\nfable=\ngpt=fake-a/model\n",
+        : "claude=\nfable=\ngpt=fake-a/model\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
     );
     writeFileSync(
       join(dir, "agent/settings.json"),

@@ -49,9 +49,9 @@ _bstack_gpt_pair() {
   local provider lead judge effort
   for provider in openai openai-codex; do
     grep -qxF "$provider" <<<"$BSTACK_CONNECTED" || continue
-    lead="$provider/gpt-6.3-astra"
-    judge="$provider/gpt-6.2-sol"
-    grep -qxF "$lead" <<<"$BSTACK_MODELS" && grep -qxF "$judge" <<<"$BSTACK_MODELS" || continue
+    lead="$(BSTACK_CONNECTED="$provider"; _bstack_pi_pick_model astra <<<"$BSTACK_MODELS")"
+    judge="$(BSTACK_CONNECTED="$provider"; _bstack_pi_pick_model sol <<<"$BSTACK_MODELS")"
+    [[ -n "$lead" && -n "$judge" ]] || continue
     effort="$(_bstack_variant "$lead")"
     BSTACK_ASTRA="$lead${effort:+#$effort}"
     effort="$(_bstack_variant "$judge")"
@@ -76,25 +76,31 @@ bstack_warn_old_config() {
 
 # A spec (claude, fable, gpt) resolves to its model: the one set in config.toml
 # (pinned), else bercail's pick from Pi's catalog when the login is ready
-# (auto). Anything else is a full Pi model id. Empty: the agent uses Pi's
-# default model.
+# (auto). opus, sonnet, astra and sol are always bercail's pick. A name takes a
+# thinking level (sonnet:medium), which a pinned model ignores. Anything else is a
+# full Pi model id. Empty: the agent uses Pi's default model.
 bstack_resolve_model() {
-  local spec="$1" model
+  local spec="$1" level="" model
   if [[ ${BSTACK_GPT_ONLY:-0} == 1 ]]; then
     [[ "$spec" != gpt ]] || printf '%s' "$BSTACK_ASTRA"
     return 0
   fi
+  if [[ "$spec" =~ ^([a-z]+)[:#](off|minimal|low|medium|high|xhigh|max)$ ]]; then
+    spec="${BASH_REMATCH[1]}" level="${BASH_REMATCH[2]}"
+  fi
   case "$spec" in
-    claude|fable|gpt) ;;
-    *) printf '%s' "$spec"; return 0 ;;
+    claude|fable|gpt) model="$(toml_value "$BERCAIL_USER_CONFIG" bstack "$spec")" ;;
+    opus|sonnet|astra|sol) model="" ;;
+    *) printf '%s' "$1"; return 0 ;;
   esac
-  model="$(toml_value "$BERCAIL_USER_CONFIG" bstack "$spec")"
   if [[ -n "$model" ]]; then
     printf '%s' "$model"
     return 0
   fi
   bstack_family_connected "$spec" || return 0
-  _bstack_pick_model "$spec" <<<"$BSTACK_MODELS" || true
+  model="$(_bstack_pick_model "$spec" <<<"$BSTACK_MODELS" || true)"
+  [[ -z "$model" || -z "$level" ]] || model="${model%%#*}#$level"
+  printf '%s' "$model"
 }
 
 bstack_model_source() {
@@ -147,7 +153,7 @@ bstack_load_state() {
   BSTACK_CONNECTED="$(_bstack_pi_connected_ids)"
   BSTACK_MODELS=""
   BSTACK_VARIANTS=""
-  # Even with neither login: Shep's model is read from it.
+  # Even with neither login: Shep's model and the OpenCode Go steps are read from it.
   _bstack_pi_load_models
   if [[ $BSTACK_GPT_ONLY == 1 ]]; then _bstack_gpt_pair; fi
   BSTACK_STATE_LOADED=1
@@ -247,8 +253,8 @@ _bstack_pi_claude_ready() {
 # The Pi providers behind a family, the one to log in to first.
 _bstack_pi_providers() {
   case "$1" in
-    claude|fable) printf '%s\n' claude-bridge ;;
-    gpt) printf '%s\n' openai openai-codex ;;
+    claude|opus|fable|sonnet) printf '%s\n' claude-bridge ;;
+    gpt|astra|sol) printf '%s\n' openai openai-codex ;;
   esac
 }
 
@@ -288,6 +294,8 @@ _bstack_pi_pick_model() {
   case "$1" in
     claude|opus) model="$(grep -E '^claude-bridge/claude-opus-[0-9]+(-[0-9]{1,2})?$' <<<"$list" | sort -V | tail -1)" ;;
     fable|sonnet) model="$(grep -E "^claude-bridge/claude-$1-[0-9]+(-[0-9]{1,2})?\$" <<<"$list" | sort -V | tail -1)" ;;
+    kimi) model="$(grep -E '^opencode-go/kimi-k[0-9][0-9.]*-pro$' <<<"$list" | sort -V | tail -1)" ;;
+    glm) model="$(grep -E '^opencode-go/glm-[0-9][0-9.]*$' <<<"$list" | sort -V | tail -1)" ;;
     gpt)
       for provider in openai openai-codex; do
         grep -qxF "$provider" <<<"$BSTACK_CONNECTED" || continue
@@ -319,6 +327,8 @@ _bstack_newest() {
       fable) model="claude-bridge/claude-fable-5-2" ;;
       gpt|astra) model="openai/gpt-6.3-astra" ;;
       sol) model="openai/gpt-6.2-sol" ;;
+      kimi) model="opencode-go/kimi-k3.1-pro" ;;
+      glm) model="opencode-go/glm-5.4" ;;
     esac
   fi
   printf '%s' "$model"
@@ -438,6 +448,10 @@ _bstack_deploy_pi() {
     _bstack_render "$work/src/pi/$rel" "$work/pi-rendered" || return 1
     copy_file "$work/pi-rendered" "$BSTACK_PI_DIR/$rel" || return 1
   done
+  # Before the extensions: fallback.ts reads the judge's steps from it, so a deploy
+  # that stops halfway still leaves the judge its stand-ins.
+  _bstack_resolved_text >"$work/models" || return 1
+  [[ $BSTACK_GPT_ONLY == 1 ]] || copy_file "$work/models" "$BSTACK_PI_DIR/models" || return 1
   for rel in "${copied[@]}"; do
     copy_file "$work/src/pi/$rel" "$BSTACK_PI_DIR/$rel" || return 1
   done
@@ -480,13 +494,11 @@ _bstack_deploy_pi() {
   for name in "${BSTACK_PI_RETIRED[@]}"; do
     _bstack_remove_ours "$BSTACK_PI_TEMPLATES/$name.md" || return 1
   done
-  _bstack_resolved_text >"$work/models" || return 1
-  # Publish the GPT-only pair last. A failed rollback can leave argv behind,
-  # but launchers cannot use it without this marker.
-  [[ $BSTACK_GPT_ONLY == 1 ]] || copy_file "$work/models" "$BSTACK_PI_DIR/models" || return 1
   for rel in lead.json review.json roles.json; do
     copy_file "$work/$rel" "$BSTACK_PI_DIR/$rel" || return 1
   done
+  # Publish the GPT-only pair last. A failed rollback can leave argv behind,
+  # but launchers cannot use it without this marker.
   [[ $BSTACK_GPT_ONLY != 1 ]] || copy_file "$work/models" "$BSTACK_PI_DIR/models" || return 1
   info "bstack (pi): lead=$(bstack_role_model lead || true) build=$(bstack_role_model build || true) judge=$(bstack_role_model judge || true) (empty: Pi's default model)"
 }
@@ -728,7 +740,7 @@ bstack_status() {
   else
     log "  Claude auth: no subscription login (claude auth login)"
   fi
-  log "  on a plan limit: desks Astra > Opus > [bstack] opencode, Shep Opus > opencode, background Shep Astra > opencode, the judge Sol > Sonnet 5.5 > GLM 5.4; all limited: wait for the first reset"
+  log "  on a plan limit: desks Astra > Opus > [bstack] opencode, Shep Opus > opencode, background Shep Astra > opencode, the judge Sol > Sonnet > GLM; all limited: wait for the first reset"
   log "  logins:"
   for family in "${BSTACK_FAMILIES[@]}"; do
     model="$(bstack_resolve_model "$family")"
@@ -882,10 +894,12 @@ _bstack_resolved_text() {
     printf '%s=%s\n' "$spec" "$(bstack_resolve_model "$spec")"
   done
   opencode="$(toml_value "$BERCAIL_USER_CONFIG" bstack opencode)"
-  printf 'opencode=%s\n' "${opencode:-opencode-go/kimi-k3.1-pro}"
+  printf 'opencode=%s\n' "${opencode:-$(_bstack_newest kimi)}"
+  # The judge's fallback steps.
+  printf 'sonnet=%s\nglm=%s\n' "$(_bstack_newest sonnet)" "$(_bstack_newest glm)"
 }
 
-BSTACK_PAIR_MISSING='GPT-only needs gpt-6.3-astra and gpt-6.2-sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure'
+BSTACK_PAIR_MISSING='GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure'
 
 # Neither yesterday's Claude roles nor a partially published profile may run.
 _bstack_disable_pi() {

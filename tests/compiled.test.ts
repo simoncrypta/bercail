@@ -696,7 +696,8 @@ describe("doctor", () => {
   // All three families pinned, and the models file deploy writes for them: a
   // healthy home asks Pi for no login beyond the bridge's catalog.
   const PINS = '[bstack]\nclaude = "synthetic/c"\nfable = "synthetic/f:high"\ngpt = "synthetic/g"\n';
-  const OPENCODE = "\nopencode=opencode-go/kimi-k3.1-pro";
+  const OPENCODE =
+    "\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4";
   const MODELS = `claude=synthetic/c\nfable=synthetic/f:high\ngpt=synthetic/g${OPENCODE}`;
   // Configure each reply independently: version, model listing and each
   // provider's pi auth check share the Pi stand-in.
@@ -2123,14 +2124,13 @@ esac
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "settings.json"), text);
   };
-  // Fixture, expected bridge result, and whether the declaration permits a model probe.
+  // Fixture, and the expected bridge result.
   const bridgeCases: ReadonlyArray<
-    [string, (home: ReturnType<typeof healthyHome>) => Record<string, string> | void, boolean, boolean]
+    [string, (home: ReturnType<typeof healthyHome>) => Record<string, string> | void, boolean]
   > = [
     [
       "is ok on a later row whose first field follows blanks, with no line break at the end",
       ({ bin }) => piSays(bin, "models", "provider model\n \t claude-bridge\tclaude-opus"),
-      true,
       true,
     ],
     [
@@ -2138,41 +2138,31 @@ esac
       ({ home }) =>
         piSettings(join(home, ".pi/agent"), JSON.stringify({ packages: [{ source: PIN, extensions: [] }] })),
       true,
-      true,
     ],
-    [
-      "leaves settings that are not an object to Pi",
-      ({ home }) => piSettings(join(home, ".pi/agent"), "[1]"),
-      true,
-      true,
-    ],
+    ["leaves settings that are not an object to Pi", ({ home }) => piSettings(join(home, ".pi/agent"), "[1]"), true],
     [
       "takes jq -e's verdict on the last of several JSON values, failing",
       ({ home }) => piSettings(join(home, ".pi/agent"), `{"packages":["${PIN}"]}\n{}`),
-      false,
       false,
     ],
     [
       "takes jq -e's verdict on the last of several JSON values, passing",
       ({ home }) => piSettings(join(home, ".pi/agent"), '{}\n"x"'),
       true,
-      true,
     ],
     [
       "is missing when jq cannot read the settings to the end",
       ({ home }) => piSettings(join(home, ".pi/agent"), `{"packages":["${PIN}"]} {`),
       false,
-      false,
     ],
-    ["is missing with no settings file", ({ home }) => rmSync(join(home, ".pi/agent/settings.json")), false, false],
+    ["is missing with no settings file", ({ home }) => rmSync(join(home, ".pi/agent/settings.json")), false],
     [
       "is missing when the settings hold another version",
       ({ home }) =>
         piSettings(join(home, ".pi/agent"), JSON.stringify({ packages: [PIN.replace(/@[^@]*$/, "@0.0.1")] })),
       false,
-      false,
     ],
-    ["is missing with no jq", ({ bin }) => rmSync(join(bin, "jq")), false, false],
+    ["is missing with no jq", ({ bin }) => rmSync(join(bin, "jq")), false],
     [
       "reads PI_CODING_AGENT_DIR where the kernel resolves .. after a link",
       ({ home }) => {
@@ -2183,18 +2173,15 @@ esac
         return { PI_CODING_AGENT_DIR: `${home}/link/../agent` };
       },
       true,
-      true,
     ],
     [
       "is missing when pi --list-models fails, whatever it lists",
       ({ bin }) => piSays(bin, "models", "claude-bridge secret\n", "", 1),
       false,
-      true,
     ],
     [
       "drops NULs from the table, as $(...) does",
       ({ bin }) => piSays(bin, "models", Buffer.from("claude-\0bridge secret\n")),
-      true,
       true,
     ],
     [
@@ -2211,10 +2198,9 @@ esac
           "claude-bridge\n",
         ),
       false,
-      true,
     ],
   ];
-  for (const [name, arrange, ok, listed] of bridgeCases) {
+  for (const [name, arrange, ok] of bridgeCases) {
     posixOnly(`bstack's Pi bridge ${name}`, () =>
       Effect.gen(function* () {
         const home = healthyHome();
@@ -2244,8 +2230,8 @@ esac
         expect(lines.filter((line) => line !== LEAD_OK && /secret|claude-opus/.test(String(line)))).toEqual([]);
         expect(exit._tag).toBe(ok && jq ? "Success" : "Failure");
         expect(readFileSync(join(home.bin, "pi.argv"), "utf8")).toBe(
-          // Unlisted for the bridge, the catalog waits for GPT's verdict, or for Shep's model.
-          listed ? ASKED : `--version\n${jq ? auth("openai") : ""}${LIST}`,
+          // The chain steps need the catalog, whatever the bridge's verdict.
+          `--version\n${LIST}${jq ? auth("openai") : ""}`,
         );
         const dir = env.PI_CODING_AGENT_DIR ?? `${home.home}/.pi/agent`;
         if (existsSync(join(home.bin, "jq"))) {
@@ -3097,7 +3083,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       resolved(`${OPUS}#high`, FABLE, "pinned/g#low"),
     ],
     [
-      "reads the catalog last, for Shep's model, with no login ready and the bridge undeclared",
+      "reads the catalog last, for the chain steps, with no login ready and the bridge undeclared",
       ({ bin, home }) => {
         loggedOut(bin);
         piSays(bin, "auth-openai", NOT_READY);

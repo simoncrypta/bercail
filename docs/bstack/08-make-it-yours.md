@@ -13,8 +13,9 @@ Shep** after deploying the fix. See [stale code](../shep.md#stale-code)
 for restarting desks on the same session.
 
 This overrides the pins, role choices and lead trial below. One signed-in
-provider (`openai`, then `openai-codex`) must list both `gpt-6.3-astra` for
-work and `gpt-6.2-sol` for `bstack-judge` and `review-pr`. Launchers refuse
+provider (`openai`, then `openai-codex`) must list a GPT Astra for
+work and a GPT Sol for `bstack-judge` and `review-pr`; an update takes the
+newest of each. Launchers refuse
 an old mixed profile or an incomplete GPT-only install, even if reconfigure
 could not replace the old files. Check `/login` in Pi, `pi --offline --list-models`
 and the reported install error, then reconfigure again.
@@ -45,11 +46,11 @@ Everything lives under `[bstack]` in `~/.config/bercail/config.toml`:
 claude = ""
 fable = ""
 gpt = "openai/gpt-6.3-astra"
-# The OpenCode Go step of the work chains (mixed mode only).
-opencode = "opencode-go/kimi-k3.1-pro"
+# The OpenCode Go step of the work chains (mixed mode only). Empty: the newest Kimi Pro.
+opencode = ""
 # Reasoning effort of auto models: low, medium, high (default), xhigh, max, none.
 effort = "xhigh"
-# A plan (claude, gpt), fable, or a full model id.
+# A plan (claude, gpt), a family (opus, sonnet, fable, astra, sol), or a full model id.
 lead = "gpt"
 build = "gpt"
 judge = "gpt"
@@ -59,6 +60,12 @@ Then `bercail bstack setup` or `bercail update`. `bercail bstack status` shows
 each model as `auto` or `pinned`. A pin stays until you clear it, is used even
 when you are not signed in to its plan, and skips every new release;
 auto picks again on every update.
+
+A plan or family name takes a level, as in `judge = "sonnet:medium"`. `claude`,
+`fable` and `gpt` use their pin above when it is set, with the pin's own level.
+The other names always take the newest release.
+[Shep's model](../shep.md#sheps-model) takes the same names, ignores those
+pins, and is picked again at each launch.
 
 Older configs may set `lead` or `build` to `claude` explicitly. To use the
 new defaults, remove those lines and run `bercail reconfigure`. Without a GPT
@@ -71,7 +78,8 @@ you ask for gets the next one down.
 
 After Pi's retries, a plan usage limit in mixed mode moves a role down its
 chain: desks Astra > Opus > the `opencode` model, Shep Opus > `opencode`,
-background Shep Astra > `opencode`, the judge Sol > Sonnet 5.5 > GLM 5.4.
+background Shep Astra > `opencode`, the judge Sol > Sonnet > GLM,
+each the newest release at the last update.
 A step with no model, no login or `free` in its name is skipped. When every
 step is limited the desk waits for the first reset and reports itself
 blocked. Esc stops waiting. See [How it runs](../bstack.md#how-it-runs).

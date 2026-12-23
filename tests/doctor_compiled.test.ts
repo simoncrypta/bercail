@@ -34,6 +34,8 @@ it("GPT-only doctor needs both models and the matching profile, not the Claude b
   const ready = sameAsBash();
   expect(ready.status, ready.output).toBe(0);
   expect(ready.output).toContain("ok  bstack (lead=openai/gpt-6.3-astra:high, shep=openai/gpt-6.3-astra:high)");
+  env.FAKE_NEW_MODELS = "openai gpt-6.10-astra 1 1 yes\\nopenai gpt-7-sol-fast 1 1 yes\\n";
+  expect(sameAsBash().output, "a new Astra is a due update").toContain("  stale  bstack models (");
   env.FAKE_OPENAI_STATUS = "null";
   expect(sameAsBash().status, "a Claude login cannot replace the GPT pair").toBe(1);
 });
@@ -61,7 +63,10 @@ it("Shep's gpt family takes Astra before a newer Sol, and bash agrees", (ctx) =>
   env.FAKE_OPENAI_STATUS = '{"status":"ready"}';
   appendFileSync(config, '[shep]\nmodel = "gpt"\n');
   const models = join(profile, "models");
-  writeFileSync(models, "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/kimi-k3.1-pro\n");
+  writeFileSync(
+    models,
+    "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
+  );
   // A Sol and a plain GPT numbered above the newest Astra: Astra still wins.
   env.FAKE_NEW_MODELS = "openai gpt-6.2-sol 1 1 yes\\nopenai gpt-6.15-sol 1 1 yes\\nopenai gpt-6.20 1 1 yes\\n";
   expect(sameAsBash().output).toContain("shep=openai/gpt-6.10-astra:high)");
@@ -71,9 +76,20 @@ it("Shep's gpt family takes Astra before a newer Sol, and bash agrees", (ctx) =>
     "claude-bridge claude-opus-5-5 1 1 yes\\nopenai gpt-6.2-sol 1 1 yes\\nopenai gpt-6.5-sol 1 1 yes\\nopenai gpt-6.4 1 1 yes\\n";
   writeFileSync(
     models,
-    "claude=claude-bridge/claude-opus-5-5#high\nfable=\ngpt=openai/gpt-6.5-sol#high\nopencode=opencode-go/kimi-k3.1-pro\n",
+    "claude=claude-bridge/claude-opus-5-5#high\nfable=\ngpt=openai/gpt-6.5-sol#high\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
   expect(sameAsBash().output).toContain("shep=openai/gpt-6.5-sol:high)");
+});
+
+it("doctor shows the desk lead a family and level name, and bash agrees", (ctx) => {
+  const { healthyHost, config, env, profile, sameAsBash } = doctorHost(ctx);
+  healthyHost();
+  env.FAKE_NEW_MODELS =
+    "claude-bridge claude-sonnet-5-5 1 1 yes\\nclaude-bridge claude-sonnet-5-6 1 1 yes\\nclaude-bridge claude-sonnet-6-fast 1 1 yes\\n";
+  const models = join(profile, "models");
+  writeFileSync(models, readFileSync(models, "utf8").replace("claude-sonnet-5-5", "claude-sonnet-5-6"));
+  appendFileSync(config, '[bstack]\nlead = "sonnet:medium"\n');
+  expect(sameAsBash().output).toContain("ok  bstack (lead=claude-bridge/claude-sonnet-5-6:medium,");
 });
 
 it("doctor refuses a -free Shep model even with an effort suffix", (ctx) => {
@@ -148,7 +164,7 @@ ${gptOut}
   );
   writeFileSync(
     models,
-    "claude=claude-bridge/sample\nfable=synthetic/f:high\0\ngpt= synthetic/g\nopencode=opencode-go/glm-5.4\n\n",
+    "claude=claude-bridge/sample\nfable=synthetic/f:high\0\ngpt= synthetic/g\nopencode=opencode-go/glm-5.4\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n\n",
   );
   rmSync(join(profile, "models"));
   symlinkSync(models, join(profile, "models"));
@@ -158,7 +174,7 @@ ${gptOut}
   expect(pinned.output).not.toContain("unknown  [bstack] opencode");
   writeFileSync(
     models,
-    "claude=claude-bridge/sample\nfable=synthetic/f:high\ngpt= synthetic/g\nopencode=opencode-go/glm-5.4\r\n",
+    "claude=claude-bridge/sample\nfable=synthetic/f:high\ngpt= synthetic/g\nopencode=opencode-go/glm-5.4\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\r\n",
   );
   const stale = sameAsBash();
   expect(stale.status).toBe(1);
@@ -169,7 +185,10 @@ ${gptOut}${noSetsid}`);
   copyFileSync(saved, config);
 
   // With no pins the same deployed pick goes stale when a login disappears.
-  writeFileSync(models, "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/kimi-k3.1-pro\n");
+  writeFileSync(
+    models,
+    "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
+  );
   env.FAKE_OPENAI_STATUS = '{"status":"ready","token":"synthetic"}';
   const automatic = sameAsBash();
   expect(automatic.status).toBe(0);
@@ -192,7 +211,7 @@ ${gptOut}${noSetsid}`);
   pins('claude = "claude-bridge/gone#high"\ngpt = "openai/gone:max"\nlead = "gpt"');
   writeFileSync(
     models,
-    "claude=claude-bridge/gone#high\nfable=\ngpt=openai/gone:max\nopencode=opencode-go/kimi-k3.1-pro\n",
+    "claude=claude-bridge/gone#high\nfable=\ngpt=openai/gone:max\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
   const gone = sameAsBash();
   expect(gone.status).toBe(1);
@@ -201,7 +220,10 @@ ${gptOut}${noSetsid}`);
   unknown  bstack gpt model openai/gone:max is not in pi --list-models${noSetsid}`);
   delete env.FAKE_OPENAI_STATUS;
   copyFileSync(saved, config);
-  writeFileSync(models, "claude=\nfable=\ngpt=\nopencode=opencode-go/kimi-k3.1-pro\n");
+  writeFileSync(
+    models,
+    "claude=\nfable=\ngpt=\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
+  );
   env.FAKE_STATUS_METHOD = "api_key";
   expect(sameAsBash().status).toBe(1);
   env.FAKE_STATUS_METHOD = "claude.ai";
