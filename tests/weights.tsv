@@ -61,7 +61,8 @@ tests/git_backend.test.ts	1.572
 tests/git_backend_parity.test.ts	12.223
 tests/git_backend_review.bats	26.892
 tests/guard_ask.bats	346.860
-tests/handoff_beads.bats	55.508
+tests/handoff_beads.bats	0.619
+tests/handoff_beads.test.ts	8.233
 tests/handoff_provider_errors.test.ts	1.709
 tests/handoff_spawn.bats	1.935
 tests/handoff_spawn.test.ts	28.509
@@ -145,6 +146,7 @@ tests/routines.test.ts	0.482
 tests/run.bats	59.248
 tests/sandbox.test.ts	0.871
 tests/scratch.test.ts	35.328
+tests/setup_mise.test.ts	0.857
 tests/shell.test.ts	0.973
 tests/shell_block.test.ts	0.571
 tests/shell_child.test.ts	0.599

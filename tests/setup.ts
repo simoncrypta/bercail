@@ -7,6 +7,7 @@
 // hc and herdr-app on PATH are stand-ins that fail, and so does the test that ran
 // one: a real hc in this HOME starts a herdr-core that outlives the run
 // (bercail-r1uj). A test that needs one sets HC_BIN or HERDR_APP_BIN to its own.
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,16 @@ for (const key of Object.keys(process.env)) {
   if (/^(HC|HERDR|BERCAIL|BEADS|BD|HANDOFF|GIT)_/.test(key) || key === "BASH_ENV" || key === "EXA_API_KEY")
     delete process.env[key];
 }
+// mise shims run mise, which reads HOME once it moves below, and a test's shell
+// drops them (tests/shell.ts): put the tools' own bin dirs on PATH first, as
+// setup_suite.bash does, so a tool CI installs with mise (bd) is still found.
+let bins = "";
+try {
+  bins = execFileSync("mise", ["bin-paths"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+    .split("\n")
+    .filter(Boolean)
+    .join(":");
+} catch {}
 const home = mkdtempSync(join(tmpdir(), "bercail-vitest-"));
 mkdirSync(join(home, "run"), { mode: 0o700 });
 const escaped = join(home, "escaped");
@@ -43,7 +54,7 @@ Object.assign(process.env, {
   XDG_RUNTIME_DIR: join(home, "run"),
   BERCAIL_SCRATCH_ROOT: join(home, "scratch"),
   BERCAIL_TMP_ROOT: join(home, "system-tmp"),
-  PATH: `${join(home, "bin")}:${process.env.PATH}`,
+  PATH: `${join(home, "bin")}:${bins ? `${bins}:` : ""}${process.env.PATH}`,
 });
 
 // After each test, and once more for the file's own afterAll hooks.

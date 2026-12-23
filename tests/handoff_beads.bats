@@ -170,20 +170,6 @@ HELPER
   [[ -d "$wt" ]] || fail "spawn did not create $wt"
 }
 
-@test "headless spawn: the worktree writes to the main checkout's beads store" {
-  real_bd
-  spawn_headless
-  assert_shared "$id" headless-marker
-  comment_has "$main" "$id" "headless pi"
-}
-
-@test "--branch spawn: the worktree writes to the main checkout's beads store" {
-  real_bd
-  spawn_branch
-  assert_shared "$id" desk-marker branch
-  comment_has "$main" "$id" "desk agent pi"
-}
-
 # A headless run's worktree keeps its copied store; a --branch spawn's has none.
 _assert_copy() {
   if [[ "$1" == branch ]]; then
