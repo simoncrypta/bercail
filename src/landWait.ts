@@ -1,7 +1,5 @@
-// lib/land.sh's land_wait for the compiled bercail: poll a landed commit's CI
-// until it is ready or failed, or the time is up, then write one land event
-// into Shep's inbox. tests/land_parity.test.ts holds _land_latest, _land_ci and
-// _land_event's twins here to bash's while bash still has them.
+// bercail land --wait: poll a landed commit's CI until it is ready or failed, or
+// the time is up, then write one land event into Shep's inbox.
 import { Buffer } from "node:buffer";
 import { posix } from "node:path";
 import type { Schema } from "effect";
@@ -32,7 +30,7 @@ import { gitBackend, mainCheckout, trunk as trunkOf } from "./repo.ts";
 
 type JsonObject = Schema.JsonObject;
 
-// What the wait knows of CI, as _land_ci's {status, runs, note}.
+// What the wait knows of CI.
 interface Ci {
   readonly status: string;
   readonly runs: ReadonlyArray<Schema.Json>;
@@ -69,7 +67,7 @@ const sortBy = <A>(list: ReadonlyArray<A>, key: (item: A) => Schema.Json) =>
 // A field of a run the wait read, null when it has none.
 const of = (run: JsonObject, name: string): Schema.Json => run[name] ?? null;
 
-// _land_latest's jq on gh api's two answers: the runs of SHA on BRANCH among the
+// From gh api's two answers, the runs of SHA on BRANCH among the
 // latest RUNS, all of them, or none (undefined) when they may not be all: the
 // list must hold exactly the commit's GitHub Actions suites on BRANCH (all
 // SUITES listed), each run's status and conclusion its suite's.
@@ -138,7 +136,7 @@ const latestOf = (runs: Json, suites: Json, sha: string, branch: string) => {
 const passed = (conclusion: Schema.Json) =>
   conclusion === "success" || conclusion === "skipped" || conclusion === "neutral";
 
-// _land_ci's verdict on ALL, the runs as {databaseId, attempt, workflowDatabaseId,
+// The verdict on ALL, the runs as {databaseId, attempt, workflowDatabaseId,
 // event, status, conclusion, …}: the latest run of each workflow and event decides.
 const verdictOf = (all: ReadonlyArray<JsonObject>, pr: boolean): Ci => {
   // group_by([.workflowDatabaseId, .event]) | map(max_by([.databaseId, .attempt])): of equals, the last.
@@ -179,7 +177,7 @@ const verdictOf = (all: ReadonlyArray<JsonObject>, pr: boolean): Ci => {
 };
 
 // The ci.yml runs among the latest RUNS, by its workflow id in gh workflow list's answer WORKFLOWS:
-// none unless it is a list, as the port reads no list given as an object.
+// none unless it is a list, as a list given as an object is not read.
 const ciYmlOf = (workflows: Json, runs: ReadonlyArray<JsonObject>) => {
   if (!Array.isArray(workflows)) {
     return undefined;
@@ -294,10 +292,10 @@ const exact = (read: Read, list: Json, keys: ReadonlyArray<string>) =>
       return !read.inexact(item, key) && !Array.isArray(value) && !isJsonObject(value);
     }),
   );
-// A poll with no verdict: gh's answer has an id the port cannot compare as jq does.
+// A poll with no verdict: gh's answer has an id that cannot be compared exactly.
 const inexact = (what: string) => `gh ${what} gave an id that is a list, an object or an inexact number`;
 
-// _land_latest: the runs of SHA on BRANCH among the latest 100 of the GitHub
+// The runs of SHA on BRANCH among the latest 100 of the GitHub
 // repo REPO ([host/]owner/name, or ROOT's), all of them, or none: see latestOf.
 // A note instead where an answer gh gave cannot be read whole (gh past its
 // minute, or anything but one JSON document), read in jq's order (its runs or
@@ -343,7 +341,7 @@ export const landLatest = (root: string, sha: string, branch: string, repo: stri
 
 const NO_LIST: Ci = { status: "pending", runs: [], note: "gh run list printed no list of runs" };
 
-// _land_ci: the push runs of BRANCH at SHA, and with PR its pull_request runs
+// The push runs of BRANCH at SHA, and with PR its pull_request runs
 // too, read from REPO (host/owner/name) or ROOT's: ready, failed or pending. With
 // REPO, ready only once ci.yml passed on exactly SHA and BRANCH too. The runs are
 // latest's when it has them all, else GitHub's filtered run search's, one list
@@ -439,7 +437,7 @@ export const landCi = (root: string, sha: string, branch: string, repo: string, 
     return withCiYml(ci, runs?.value, sha, branch);
   });
 
-// What the card's worker knows of CI: _land_gate's {passed, total, state, why}.
+// What the card's worker knows of CI.
 export interface Gate {
   readonly passed: number;
   readonly total: number;
@@ -449,7 +447,7 @@ export interface Gate {
 const pendingGate = (why: string): Gate => ({ passed: 0, total: 0, state: "pending", why });
 const NO_GATE = pendingGate("gh run list printed no list of runs");
 
-// _land_gate: the required workflows IDS ({path, id} each) and their push runs
+// The required workflows IDS ({path, id} each) and their push runs
 // of SHA on BRANCH in the GitHub repo GITHUB: green when each one's latest run
 // passed; failed once any is completed otherwise; else pending. A list as long
 // as its limit (BERCAIL_LAND_RUN_LIMIT, 100) may be cut short, so it is never
@@ -557,7 +555,7 @@ export const landGate = (
     return { passed, total, state: "pending", why } satisfies Gate;
   });
 
-// The facts _land_event writes an event from: no desk-authored text but the
+// The facts an event is written from: no desk-authored text but the
 // handoff's issue and title.
 interface EventFacts {
   readonly at: string;
@@ -573,7 +571,7 @@ interface EventFacts {
   readonly desk: { readonly issue: Schema.Json; readonly issue_title: Schema.Json };
 }
 
-// _land_event's jq: what Shep reads. CI read on land's own ref
+// The event: what Shep reads. CI read on land's own ref
 // bercail-land/BRANCH/SHA makes a ready event say to delete that ref too, and
 // carry it as land.delete, from which Shep's inbox writes the guard's delete
 // command whole.
@@ -618,11 +616,11 @@ const eventOf = (f: EventFacts): JsonObject => {
   };
 };
 
-// _land_event: the facts read from ROOT, then the event.
+// The facts read from ROOT, then the event.
 export const landEvent = (root: string, sha: string, branch: string, ci: Ci, minutes: string, ref: string) =>
   Effect.gen(function* () {
     const main = (yield* mainCheckout(root)) ?? root;
-    // notify_desk_info's issue and title: the desk's last handoff record's.
+    // The desk's last handoff record's issue and title.
     const handoff = yield* handoffFor(root);
     const desk = {
       issue: or(field(handoff, "issue"), null) ?? null,
@@ -634,12 +632,12 @@ export const landEvent = (root: string, sha: string, branch: string, ci: Ci, min
     return eventOf({ at, sha, branch, ci, minutes, ref, root, main, trunk, moved, desk });
   });
 
-// _land_enqueue: the event's LINE whole into Shep's inbox (a private temp file,
+// The event's LINE whole into Shep's inbox (a private temp file,
 // then a rename), named after its ID as tr -c 'A-Za-z0-9._-' '_' named it, jq -r's line break included.
 const enqueue = (line: string, id: Schema.Json) =>
   Effect.gen(function* () {
     const paths = yield* Paths;
-    // shep_state_dir and shep_inbox_dir, as written.
+    // Shep's state folder and its inbox, as written.
     const state = paths.join(paths.bstackState ?? paths.state, "shep");
     const inbox = paths.join(state, "inbox");
     const fs = yield* FileSystem.FileSystem;
@@ -671,7 +669,7 @@ export const interval = (text: string) => {
   return ms >= 0 && Number.isFinite(ms) ? ms : undefined;
 };
 
-// land_wait: poll SHA's CI until it is ready or failed, or the time is up
+// Poll SHA's CI until it is ready or failed, or the time is up
 // (timeout); then one event. A ready commit the branch has moved past is
 // moved, never ready. With FULL, where landFull says so and only there:
 // ci.yml's run on SHA's land ref, bercail-land/FULL/SHA, read from bercail's

@@ -422,7 +422,7 @@ async function handle(ticket: GuardTicket) {
 
 // After a trail merge the person allowed that changes the policy file, and that exited 0:
 // once the trunk on origin holds exactly the file its card showed, fast-forward the main
-// checkout to it and trust that file, as a land card's pick does (lib/land.sh). The worker
+// checkout to it and trust that file, as a land card's pick does (src/landCard.ts). The worker
 // does not know the landed commit, so bercail policy trust-pinned trusts the file only
 // while the checkout's copy is that sha256. What it did, for the event.
 async function trustMerged(f: Extract<GuardFacts, { kind: "trail merge" }>, want: string, log: string) {
@@ -483,7 +483,7 @@ async function check() {
 
 // What the guard decides on a command Shep would run, the operation and facts it pins to,
 // and whether the repo's shep_may_run lets it run with no card: the land worker's veto
-// before each effect (lib/land.sh), and job merge's on its cleanup. It reads; it runs nothing.
+// before each effect (src/landCard.ts), and job merge's on its cleanup. It reads; it runs nothing.
 async function decide() {
   const { command, cwd } = JSON.parse(readFileSync(0, "utf8"));
   if (typeof command !== "string" || typeof cwd !== "string" || !command || !cwd)

@@ -605,7 +605,7 @@ _desc_print() {
 
 # bin/bercail runs every subcommand compiled (src/commands/describe.ts); it
 # comes here only to say the usage for another word. The parity tests run this
-# against the port while land and shep-context still use the functions above.
+# against the port while shep-context still uses the functions above.
 cmd_describe() {
   local sub="${1:-check}" json=0 dir="." root reviewer="" since="" out=""
   shift || true

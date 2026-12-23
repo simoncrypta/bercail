@@ -1,4 +1,4 @@
-// bercail land read as bash read it: probes, git and bd ended by a signal or a time
+// bercail land when interrupted or misread: probes, git and bd ended by a signal or a time
 // limit, a hook's terminal, Unicode in names and lines, and a Ctrl-C at each step of a
 // direct land's commit.
 import { spawnSync } from "node:child_process";
@@ -9,9 +9,8 @@ import { expect, it, vi } from "@effect/vitest";
 import {
   ROOT,
   posixOnly,
-  VIA_BASH,
   SLOW,
-  self,
+  SELF,
   dir,
   repo,
   sh,
@@ -48,7 +47,7 @@ posixOnly(
 );
 
 // A helper the probe leaves running with land's stdout pipe still open: the probe's own
-// end is its answer, and the helper is ended with it, as bash's bounded runs did.
+// end is its answer, and the helper is ended with it.
 const HELPER = "sleep 15 2>/dev/null &\n";
 
 posixOnly(
@@ -118,7 +117,7 @@ for (const [what, setup, pattern] of [
   ["the staged sizes", HIGH, "*'diff --cached --numstat -z'*"],
 ] as const) {
   posixOnly(
-    `a git that prints ${what} and then dies of SIGTERM is read as bash read it: high stakes still want --reviewed-by`,
+    `a git that prints ${what} and then dies of SIGTERM is read as written: high stakes still want --reviewed-by`,
     () => {
       sh(setup);
       gitDies(pattern, "TERM");
@@ -134,7 +133,7 @@ for (const [what, setup, pattern] of [
 }
 
 posixOnly(
-  "a git that SIGINT kills stops land with 130, as it stopped bash, before any commit",
+  "a git that SIGINT kills stops land with 130, before any commit",
   () => {
     sh(HIGH);
     gitDies("*'diff --cached --no-renames --name-only '*", "INT");
@@ -237,7 +236,6 @@ posixOnly(
     green();
     const before = head();
     const ran = land(repo);
-    // (bash's shell also reports the signal that ended bd, on stderr.)
     expect(ran.status).toBe(0);
     expect(ran.stderr).not.toContain("beads id");
     expect(sh("git rev-parse HEAD^")).toBe(before);
@@ -257,7 +255,7 @@ posixOnly(
     const t0 = Date.now();
     const ran = land(repo);
     // land asks once, and the wait it starts once more: its limit each, never the probe's thirty.
-    expect(Date.now() - t0, "stopped at its time limit").toBeLessThan(VIA_BASH ? 45_000 : 15_000);
+    expect(Date.now() - t0, "stopped at its time limit").toBeLessThan(15_000);
     expect(ran.stderr).toContain("origin repo view timed out");
     expect(ran.status).toBe(0);
   },
@@ -397,10 +395,8 @@ posixOnly(
       '#!/usr/bin/env bash\n[[ "$*" != *"commit -q -F -"* ]] || echo "said on stdout" || echo "commit stdout: refused" >>"$LOG"\nexec /usr/bin/git "$@"\n',
       { mode: 0o755 },
     );
-    const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: self() };
-    const script = VIA_BASH
-      ? 'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1" >/dev/full'
-      : `${JSON.stringify(process.execPath)} "$0/src/main.ts" land "$1" >/dev/full`;
+    const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: SELF };
+    const script = `${JSON.stringify(process.execPath)} "$0/src/main.ts" land "$1" >/dev/full`;
     const ran = spawnSync("bash", ["-c", script, ROOT, repo], { cwd: repo, env, encoding: "utf8" });
     expect(ran.status, ran.stderr).toBe(1);
     expect(ran.stderr).toContain(
@@ -417,7 +413,7 @@ posixOnly(
 );
 
 posixOnly(
-  "under LC_ALL=C, a push filter's pattern is still read as UTF-8 characters: the compiled land commits and waits where bash refused",
+  "under LC_ALL=C, a push filter's pattern is still read as UTF-8 characters: land commits and waits",
   () => {
     vi.stubEnv("LC_ALL", "C");
     sh(String.raw`gated https://github.com/acme/widgets.git
@@ -427,13 +423,6 @@ described`);
     sh("runs CI:completed:success::xyz");
     const before = head();
     const ran = land(repo, "--ci-branch", "xyz");
-    if (VIA_BASH) {
-      // The stated difference: bash's pattern follows the locale, where é is two characters.
-      expect(ran.status).toBe(1);
-      expect(head()).toBe(before);
-      expect(started()).toEqual([]);
-      return;
-    }
     const sha = head();
     expect(ran).toEqual({
       stdout: startedText(
@@ -488,13 +477,11 @@ it.skipIf(process.platform === "win32" || script === undefined)(
     const env = {
       ...process.env,
       BERCAIL_ROOT: ROOT,
-      BERCAIL_SELF: self(),
+      BERCAIL_SELF: SELF,
       SHELL: "/bin/bash",
       ROOT,
       REPO: repo,
-      LAND: VIA_BASH
-        ? 'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1"'
-        : `exec ${JSON.stringify(process.execPath)} "$0/src/main.ts" land "$1"`,
+      LAND: `exec ${JSON.stringify(process.execPath)} "$0/src/main.ts" land "$1"`,
     };
     const ran = spawnSync(script ?? "script", ["-qec", 'bash -c "$LAND" "$ROOT" "$REPO"', "/dev/null"], {
       cwd: repo,
@@ -642,16 +629,8 @@ described; runs CI:completed:success:ci.yml`);
 
 // land REPO as land() runs it, but as the leader of its own session, so a signal to it reaches no other process.
 const landInSession = (): Ran => {
-  const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: self() };
-  const words = VIA_BASH
-    ? [
-        "bash",
-        "-c",
-        'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1"',
-        ROOT,
-        repo,
-      ]
-    : [process.execPath, join(ROOT, "src/main.ts"), "land", repo];
+  const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: SELF };
+  const words = [process.execPath, join(ROOT, "src/main.ts"), "land", repo];
   const ran = spawnSync(setsid ?? "setsid", ["--wait", ...words], { cwd: repo, env, encoding: "utf8" });
   return { stdout: ran.stdout, stderr: ran.stderr, status: ran.status ?? -1 };
 };
@@ -659,16 +638,8 @@ const landInSession = (): Ran => {
 // land REPO as landInSession runs it, with SIGINT at its default, as a Ctrl-C finds it, and the
 // status a shell would give: 128 + the signal when land itself died of one.
 const landInGroup = (): Ran => {
-  const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: self() };
-  const words = VIA_BASH
-    ? [
-        "bash",
-        "-c",
-        'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1"',
-        ROOT,
-        repo,
-      ]
-    : [process.execPath, join(ROOT, "src/main.ts"), "land", repo];
+  const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: SELF };
+  const words = [process.execPath, join(ROOT, "src/main.ts"), "land", repo];
   const ran = spawnSync("env", ["--default-signal=INT", setsid ?? "setsid", "--wait", ...words], {
     cwd: repo,
     env,
@@ -680,7 +651,7 @@ const landInGroup = (): Ran => {
 
 for (const style of ["direct", "pr"] as const) {
   inSession(
-    `a Ctrl-C while land asks git whether anything is staged commits nothing (${style}), as bash`,
+    `a Ctrl-C while land asks git whether anything is staged commits nothing (${style})`,
     () => {
       sh(style === "direct" ? "direct; described" : "described");
       const before = head();
@@ -720,16 +691,7 @@ inSession(
       { mode: 0o755 },
     );
     const ran = landInSession();
-    // bash saw the commit fail and stopped with 1; the compiled land stops for the interrupt, with 130.
-    expect(ran).toEqual(
-      VIA_BASH
-        ? {
-            stdout: "",
-            stderr: `bercail land: git commit failed in ${repo}; its error is above, and nothing was committed\n`,
-            status: 1,
-          }
-        : { stdout: "", stderr: "", status: 130 },
-    );
+    expect(ran).toEqual({ stdout: "", stderr: "", status: 130 });
     expect(head()).toBe(before);
     expect(names.map((name) => readFileSync(join(gd, name), "utf8"))).toEqual(files);
     expect(started()).toEqual([]);
@@ -753,15 +715,7 @@ inSession(
     expect(sh("git rev-parse HEAD^@"), "the commit was undone").toBe(tip);
     expect(sh("git log -1 --format=%s")).toBe("file: add a line");
     expect(existsSync(join(repo, ".git/MERGE_HEAD"))).toBe(false);
-    if (VIA_BASH) {
-      // bash saw the commit go through and went on to the wait.
-      expect({ stderr: ran.stderr, status: ran.status }).toEqual({ stderr: "", status: 0 });
-      expect(logText().split("\n")[0]).toBe(
-        hcLine(head(), "--branch", "feature", "--ci-branch", `bercail-land/feature/${head()}`),
-      );
-      return;
-    }
-    // The compiled land stops for the interrupt once the commit is made, with 130 and no wait.
+    // Land stops for the interrupt once the commit is made, with 130 and no wait.
     expect(ran).toEqual({
       stdout: "",
       stderr: "",
@@ -791,13 +745,7 @@ chmod +x .git/hooks/pre-commit`);
       { mode: 0o755 },
     );
     const ran = landInSession();
-    if (VIA_BASH) {
-      // bash went on to read the commit back, and stopped on the hook's change.
-      expect({ stdout: ran.stdout, status: ran.status }, ran.stderr).toEqual({ stdout: "", status: 1 });
-      expect(ran.stderr).toContain("(a hook changed it), so land undid it");
-    } else {
-      expect(ran).toEqual({ stdout: "", stderr: "", status: 130 });
-    }
+    expect(ran).toEqual({ stdout: "", stderr: "", status: 130 });
     expect(head(), "the hook's commit was kept").toBe(before);
     expect(names.map((name) => readFileSync(join(gd, name), "utf8"))).toEqual(files);
     expect(sh("git show :file.txt"), "the hook's edit is not staged").toBe("base\nnew\nhook");
@@ -826,8 +774,7 @@ inSession(
     expect(ran).toEqual({
       stdout: "",
       stderr: `bercail land: could not put HEAD on ${short(sh("git rev-parse main"))} with the merged tree staged in ${repo}; its merge is as it was\n`,
-      // bash saw the reset fail and stopped with 1; the compiled land stops for the interrupt, with 130.
-      status: VIA_BASH ? 1 : 130,
+      status: 130,
     });
     expect(head()).toBe(before);
     expect(names.map((name) => readFileSync(join(gd, name), "utf8"))).toEqual(files);
@@ -845,7 +792,7 @@ for (const step of ["merge --quit", "reset -q --soft "]) {
       green();
       const tip = sh("git rev-parse main");
       vi.stubEnv("STEP", step);
-      // The step is made, then signals land itself, its parent (under bash, the $(...) it runs in).
+      // The step is made, then signals land itself, its parent.
       writeFileSync(
         join(dir, "bin/git"),
         '#!/usr/bin/env bash\n[[ "$*" != *"$STEP"* ]] || { /usr/bin/git "$@"; rc=$?; kill -INT "$PPID"; exit "$rc"; }\nexec /usr/bin/git "$@"\n',
@@ -858,15 +805,7 @@ for (const step of ["merge --quit", "reset -q --soft "]) {
       expect(sh("git log -1 --format=%s")).toBe("file: add a line");
       expect(existsSync(join(repo, ".git/MERGE_HEAD"))).toBe(false);
       expect(readdirSync(join(dir, "tmp")), "the saved merge was left behind").toEqual([]);
-      if (VIA_BASH) {
-        // bash's $(...) took the signal for its child's and went on to the wait.
-        expect({ stderr: ran.stderr, status: ran.status }).toEqual({ stderr: "", status: 0 });
-        expect(logText().split("\n")[0]).toBe(
-          hcLine(head(), "--branch", "feature", "--ci-branch", `bercail-land/feature/${head()}`),
-        );
-        return;
-      }
-      // The compiled land carries the step through to the commit's readback, then stops with 130 and no wait.
+      // Land carries the step through to the commit's readback, then stops with 130 and no wait.
       expect(ran).toEqual({ stdout: "", stderr: "", status: 130 });
       expect(started()).toEqual([]);
     },

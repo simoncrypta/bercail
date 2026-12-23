@@ -1,5 +1,5 @@
 // The land card's trunk lock and push helpers, a git commit that fails, a ledger
-// or guard that refuses, the log, and a Ctrl-C to land ask (new with the port).
+// or guard that refuses, the log, and a Ctrl-C to land ask.
 import { type Case, landCards } from "./land_card_fixture.ts";
 
 const CASES: ReadonlyArray<Case> = [
@@ -16,7 +16,7 @@ const CASES: ReadonlyArray<Case> = [
     "lc_trunk_lock_held",
   ],
   ["a ledger that refuses a step stops the chain at unknown before that step's effect", "lc_ledger_refuses_step"],
-  ["a card read with no required workflows stops at unknown before commit or push", "lc_damaged_card", "compiled"],
+  ["a card read with no required workflows stops at unknown before commit or push", "lc_damaged_card"],
   [
     "a guard that cannot decide, asks, or pins other facts refuses the push before anything is pushed",
     "lc_guard_refuses",
@@ -25,12 +25,10 @@ const CASES: ReadonlyArray<Case> = [
   [
     "a Ctrl-C while land ask stamps a flattened merge puts the merge back, asks nothing, and exits 130",
     "lc_ask_interrupted_stamp",
-    "compiled",
   ],
   [
     "a Ctrl-C to land alone while the ledger puts the card up leaves the card up, says it, and exits 130",
     "lc_ask_interrupted_create",
-    "compiled",
   ],
 ];
 

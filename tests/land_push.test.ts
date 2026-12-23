@@ -4,14 +4,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "@effect/vitest";
+import { expect, vi } from "@effect/vitest";
 import {
   ROOT,
   MAIN,
   posixOnly,
-  VIA_BASH,
   SLOW,
-  self,
+  SELF,
   dir,
   repo,
   log,
@@ -282,7 +281,7 @@ posixOnly(
 );
 
 posixOnly(
-  "a desk branch with no commit yet stops where bash's set -e stopped it, with git's error and status, before any commit",
+  "a desk branch with no commit yet stops with git's error and status, before any commit",
   () => {
     sh("git checkout -q --orphan fresh; described");
     expect(land(repo)).toEqual({
@@ -318,28 +317,22 @@ posixOnly(
 );
 
 posixOnly(
-  "a stdout that cannot be written fails land after the commit and the wait's start, as bash's printf did",
+  "a stdout that cannot be written fails land after the commit and the wait's start",
   () => {
     sh("described");
     green();
-    const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: self() };
-    const script = VIA_BASH
-      ? 'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$1" >/dev/full'
-      : `${JSON.stringify(process.execPath)} "$0/src/main.ts" land "$1" >/dev/full`;
+    const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: SELF };
+    const script = `${JSON.stringify(process.execPath)} "$0/src/main.ts" land "$1" >/dev/full`;
     const ran = spawnSync("bash", ["-c", script, ROOT, repo], { cwd: repo, env, encoding: "utf8" });
     expect(ran.status).toBe(1);
-    expect(ran.stderr).toMatch(
-      VIA_BASH
-        ? /printf: write error: No space left on device\n$/
-        : /^bercail land: cannot write to stdout: .*no space left on device.*\n$/i,
-    );
+    expect(ran.stderr).toMatch(/^bercail land: cannot write to stdout: .*no space left on device.*\n$/i);
     expect(sh("git log -1 --format=%s")).toBe("file: add a line");
     expect(started()[0]).toBe(hcLine(head(), "--branch", "feature"));
   },
   SLOW,
 );
 
-it.skipIf(process.platform === "win32" || VIA_BASH)(
+posixOnly(
   "bin/bercail sends land ask and land run to the compiled bercail, as every land",
   () => {
     // hc must be able to signal the worker by the pid it started, not a shell waiting for it.
@@ -371,13 +364,11 @@ it.skipIf(process.platform === "win32" || VIA_BASH)(
   SLOW,
 );
 
-it.skipIf(process.platform === "win32" || VIA_BASH)(
-  "a worker that claimed its card but cannot open its log records unknown once and tells Shep",
-  () => {
-    mkdirSync(join(inbox, "../../land/Q1-1.log"), { recursive: true });
-    writeFileSync(
-      join(dir, "bin/node"),
-      `#!/bin/sh
+posixOnly("a worker that claimed its card but cannot open its log records unknown once and tells Shep", () => {
+  mkdirSync(join(inbox, "../../land/Q1-1.log"), { recursive: true });
+  writeFileSync(
+    join(dir, "bin/node"),
+    `#!/bin/sh
 echo "$2" >>"$LOG"
 case "$2" in
   land-claim) echo '{"accepted":true}' ;;
@@ -385,18 +376,17 @@ case "$2" in
   land-tell) exit 0 ;;
   *) exit 1 ;;
 esac\n`,
-      { mode: 0o755 },
-    );
-    const ran = land("run", "Q1@1");
-    expect(logText()).toBe("land-claim\nland-result\nland-tell\n");
-    expect(ran.status).toBe(0);
-    expect(JSON.parse(readFileSync(`${log}.result`, "utf8"))).toMatchObject({
-      token: "Q1@1",
-      outcome: "unknown",
-      commit: null,
-    });
-  },
-);
+    { mode: 0o755 },
+  );
+  const ran = land("run", "Q1@1");
+  expect(logText()).toBe("land-claim\nland-result\nland-tell\n");
+  expect(ran.status).toBe(0);
+  expect(JSON.parse(readFileSync(`${log}.result`, "utf8"))).toMatchObject({
+    token: "Q1@1",
+    outcome: "unknown",
+    commit: null,
+  });
+});
 
 posixOnly(
   "the handoff line and Shep's state are read under XDG_STATE_HOME as written: a .. after a link is the kernel's to resolve",

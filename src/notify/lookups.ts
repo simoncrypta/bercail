@@ -1,8 +1,7 @@
 // What the follower reads about a desk: its space, its checkout's branch and
 // handoff, and the prompt it is blocked on. Every lookup gives nothing when a
 // program or file is missing or unreadable, never an error: one desk must not
-// stop the follower. notify_desk_info in lib/shep.sh reads the same fields for bash's
-// callers (land) until they are ported.
+// stop the follower.
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { Effect, FileSystem, Schema } from "effect";

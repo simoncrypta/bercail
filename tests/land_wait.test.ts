@@ -8,7 +8,6 @@ import { expect, vi } from "@effect/vitest";
 import {
   ROOT,
   posixOnly,
-  VIA_BASH,
   SLOW,
   dir,
   repo,
@@ -347,7 +346,7 @@ posixOnly(
       `bercail land: ${repo} lands on its CI run on a land ref: wait with --full <branch>, as bercail land ${repo} starts it\n`,
     );
     for (const words of [["--full", "../x"], ["--full", "-x"], ["--full"]]) {
-      if (!VIA_BASH && words[1] !== "../x") {
+      if (words[1] !== "../x") {
         waitRefused(waitOn(sha, ...words), expect.stringMatching(/^bercail land: [^\n]+\n$/), 2);
       } else {
         waitRefused(waitOn(sha, ...words), "bercail land: --full takes the branch land committed on\n");

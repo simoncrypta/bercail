@@ -1,4 +1,4 @@
-// bercail land (lib/land.sh's cmd_land): Shep commits a desk's described
+// bercail land: Shep commits a desk's described
 // change and starts the background wait for its CI, which runs land --wait; or
 // puts up one land card (land ask), whose pick starts its worker (land run).
 import { Console, Effect } from "effect";

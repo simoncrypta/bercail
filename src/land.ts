@@ -1,8 +1,6 @@
-// lib/land.sh's land_run for the compiled bercail: check the description,
-// commit the staged tree with its text, and start the background wait for its
-// CI in an hc terminal (land --wait, src/landWait.ts). The land card's ask and
-// worker are src/landCard.ts. tests/land_parity.test.ts holds the helpers both
-// have to lib/land.sh's, which stays as the reference LAND_VIA_BASH=1 runs.
+// bercail land WORKTREE: check the description, commit the staged tree with its
+// text, and start the background wait for its CI in an hc terminal (land --wait,
+// src/landWait.ts). The land card's ask and worker are src/landCard.ts.
 import { Buffer } from "node:buffer";
 import type { Schema } from "effect";
 import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
@@ -22,9 +20,9 @@ import { shepQuestion } from "./shepQuestion.ts";
 // lib/common.sh's BERCAIL_UPSTREAM.
 export const UPSTREAM = "https://github.com/simoncrypta/bercail";
 
-// _land_err: one line on stderr.
+// One line on stderr.
 export const err = (text: string) => Console.error(`bercail land: ${text}`);
-// _land_err, then land_run's return 1.
+// err, then exit 1.
 export const stop = (text: string) => err(text).pipe(Effect.andThen(Effect.fail(new Failed())));
 
 // TEXT on stdout, through its own stream.
@@ -75,7 +73,7 @@ export const descRoot = (dir: string) =>
     return top.out;
   });
 
-// _land_branch_ok: NAME is a branch name as written. check-ref-format --branch
+// NAME is a branch name as written. check-ref-format --branch
 // also expands @{-1}, which a push destination cannot.
 export const branchOk = (name: string) =>
   Effect.gen(function* () {
@@ -83,7 +81,7 @@ export const branchOk = (name: string) =>
     return read.ok && !name.startsWith("-") && read.out === name;
   });
 
-// _land_ci_bad: why the wait cannot read CI on branch CI, or nothing.
+// Why the wait cannot read CI on branch CI, or nothing.
 export const ciBad = (ci: string, full: boolean, trunk: string, backend: string) => {
   if (backend === "entire") {
     return "--ci-branch is for a CI wait, and an Entire repo's trail gates decide";
@@ -97,7 +95,7 @@ export const ciBad = (ci: string, full: boolean, trunk: string, backend: string)
   return "";
 };
 
-// _land_full: 0 when ROOT is bercail's own repo landing straight to its trunk
+// 0 when ROOT is bercail's own repo landing straight to its trunk
 // on gh, 1 when not, 2 with why when it cannot tell, which is never a no. Read
 // from the main checkout's policy and origin's push URL, never the desk's files.
 export const landFull = (root: string, backend: string) =>
@@ -138,12 +136,12 @@ export const landFull = (root: string, backend: string) =>
     return { rc: backend === "gh" && policy.json.policy.integrate === "direct" ? 0 : 1 } as const;
   });
 
-// _land_push_filter: how the workflow file BYTES (latin1) filters the branches
+// How the workflow file BYTES (latin1) filters the branches
 // its push trigger runs on: any, none, or branches then one pattern a line.
 // Anything else, or a shape of on: not read here (multi-line, anchored,
 // escaped, block-scalar YAML), is maybe, which land takes as a run. Paths
 // filters are not read: they can only stop a run the branches let through.
-// The awk program's own logic, rule for rule, on bytes as LC_ALL=C read them.
+// It reads bytes, not characters.
 export const pushFilter = (bytes: string) => {
   let odd = false;
   let on = false;
@@ -344,7 +342,7 @@ export const pushFilter = (bytes: string) => {
 // UTF-8 text from latin1 bytes, as a UTF-8 locale's bash reads them.
 const utf8 = (bytes: string) => Buffer.from(bytes, "latin1").toString("utf8");
 
-// _land_no_push_ci: why no workflow in TREE runs on a push to REF, where
+// Why no workflow in TREE runs on a push to REF, where
 // land's wait reads push runs, with the filter to widen, or nothing. It refuses
 // only what it can prove: each workflow has no push trigger for branches, or
 // each pattern of its push branches that is not a ! exclusion starts, before
@@ -527,7 +525,7 @@ export const handoffFor = (root: string) =>
     return line;
   });
 
-// _land_stacked: why a stacked desk cannot land yet, or nothing. A desk cut
+// Why a stacked desk cannot land yet, or nothing. A desk cut
 // from another desk's branch holds that parent's commit until the parent
 // lands. Dispatch's stackedOn pins the parent task and its head in the job's
 // task record; a handoff-spawn --base cut with no such record has its handoff
@@ -664,10 +662,10 @@ const stacked = (root: string, trunk: string, branch: string) =>
     return `${issue} is stacked on ${parent}, which cannot be shown landed: its head as cut, ${cut}, does not merge into ${trunk} without changing it${task === "" ? "" : `, and ${task} is not closed as landed there`}. Land ${parent} first; then the desk moves HEAD to ${trunk}'s tip with only its own change staged, and runs /validate again`;
   });
 
-// The merge files _land_keep keeps and _land_unflatten puts back.
+// The merge files that keep saves and unflatten puts back.
 const MERGE_FILES = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "AUTO_MERGE", "ORIG_HEAD"];
 
-// _land_keep: ROOT's HEAD, merge and rerere files and description, in a new
+// ROOT's HEAD, merge and rerere files and description, in a new
 // folder for unflatten to put back. The folder, or none once it said why.
 const keep = (root: string, gd: string) =>
   Effect.gen(function* () {
@@ -707,7 +705,7 @@ const keep = (root: string, gd: string) =>
     return saved;
   });
 
-// _land_unflatten: put back a desk's merge as keep found it: HEAD, the merge's
+// Put back a desk's merge as keep found it: HEAD, the merge's
 // own files, ORIG_HEAD (which the reset rewrites) and the description.
 export const unflatten = (root: string, gd: string, saved: string) =>
   Effect.gen(function* () {
@@ -747,7 +745,7 @@ export const unflatten = (root: string, gd: string, saved: string) =>
     return true;
   });
 
-// _land_flatten: keep ROOT's merge, end it, and put HEAD on TIP with the tree
+// Keep ROOT's merge, end it, and put HEAD on TIP with the tree
 // staged as it was. The folder for unflatten, or none once it said why.
 export const flatten = (root: string, gd: string, tip: string) =>
   Effect.gen(function* () {
@@ -768,7 +766,7 @@ export const flatten = (root: string, gd: string, tip: string) =>
     return saved;
   });
 
-// _land_linear: where the trunk takes no merge commit, a merge of the trunk's
+// Where the trunk takes no merge commit, a merge of the trunk's
 // tip, under way or committed as HEAD, is flattened onto the tip, so land
 // commits its exact tree as one commit whose only parent is the tip. Any other
 // merge is refused, as is a description not measured from the tip. The tip
@@ -922,7 +920,7 @@ type LandStep =
   | { readonly failed: string }
   | { readonly flat: boolean; readonly same: boolean };
 
-// land_run: commit the described tree, unless HEAD already is it (a land rerun
+// Commit the described tree, unless HEAD already is it (a land rerun
 // after its commit), then start the wait on that commit. Where the policy
 // integrates straight to the trunk, not once it moved past HEAD: the trunk
 // takes no merge, so that commit could not land as it is. A PR's merge is the

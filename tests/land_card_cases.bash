@@ -1,14 +1,10 @@
 # shellcheck shell=bash
 # The land card's cases (bercail land ask and land run), one function each, run
 # by the tests/land_card*.test.ts files (tests/land_card_fixture.ts) after
-# tests/land_card.bash's land_setup, in the compiled bercail or, with
-# LAND_VIA_BASH=1, in lib/land.sh's cmd_land (land_mode). They moved from
-# tests/land_card.bats and tests/land_card_stops.bats, whose names they keep;
-# the cases after lc_guard_cannot_pin are new with the port.
+# tests/land_card.bash's land_setup, in the compiled bercail (land_mode).
 
 # This run's bercail, $SELF, which the card pins and its worker runs: land in the
-# compiled bercail, or with LAND_VIA_BASH=1 in lib/land.sh's cmd_land, as bin/bercail
-# runs each; shep as bin/bercail runs it, naming $SELF; anything else through
+# compiled bercail, as bin/bercail runs it; shep as bin/bercail runs it, naming $SELF; anything else through
 # bin/bercail. With $STATE/guard (a script), guard decide runs that instead.
 land_mode() {
   mkdir -p "$BATS_TEST_TMPDIR/self"
@@ -36,17 +32,10 @@ case "${1:-}" in
   land)
     export BERCAIL_SELF
     shift
-    if [[ "${LAND_VIA_BASH:-}" != 1 ]]; then
-      # tests/run.sh's bundle of this checkout, as bin/bercail runs it (lib/common.sh), else src.
-      main="$ROOT/src/main.ts"
-      [[ -z "${TESTS_BUNDLE:-}" || "${TESTS_BUNDLE_OF:-}" != "$ROOT" ]] || main="$TESTS_BUNDLE"
-      BERCAIL_ROOT="$ROOT" exec node "$main" land "$@"
-    fi
-    libs
-    # shellcheck source=/dev/null
-    source "$ROOT/lib/land.sh"
-    cmd_land "$@"
-    exit ;;
+    # tests/run.sh's bundle of this checkout, as bin/bercail runs it (lib/common.sh), else src.
+    main="$ROOT/src/main.ts"
+    [[ -z "${TESTS_BUNDLE:-}" || "${TESTS_BUNDLE_OF:-}" != "$ROOT" ]] || main="$TESTS_BUNDLE"
+    BERCAIL_ROOT="$ROOT" exec node "$main" land "$@" ;;
 esac
 exec "$ROOT/bin/bercail" "$@"
 SH
@@ -783,8 +772,6 @@ lc_guard_cannot_pin() {
   [[ "$(trunk)" == "$base" ]] || fail "the trunk moved"
 }
 
-# --- New with the port: where the compiled worker and ask could differ from bash's ---
-
 # Exact status and line(s), only on stdout for a success and stderr for a refusal.
 said() {
   local status="$1" want="$2" rc=0 stdout="" stderr=""
@@ -833,15 +820,9 @@ land_usage() {
 # card no one picked, and one the ledger does not know.
 lc_run_words() {
   local token
-  if [[ "${LAND_VIA_BASH:-}" == 1 ]]; then
-    said 2 "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)" "$BERCAIL" land run
-    said 2 "bercail land: usage: bercail land run Qn@rev (only the person's pick starts it)" "$BERCAIL" land run Q1@1 Q1@1
-    said 1 "bercail land: land run takes a card's Qn@rev token" "$BERCAIL" land run Q01@1
-  else
-    land_usage run
-    land_usage run Q1@1 Q1@1
-    land_usage run Q01@1
-  fi
+  land_usage run
+  land_usage run Q1@1 Q1@1
+  land_usage run Q01@1
   said 1 "bercail land: landing is Shep's (BERCAIL_ROLE=shep): a desk stages its change and finishes with /validate, and Shep lands it" \
     env BERCAIL_ROLE=desk "$BERCAIL" land run Q1@1
   token="$(ask)"
@@ -945,8 +926,7 @@ SH
   wait "$worker" || fail "worker exited $?: $(cat "$STATE/worker.out")"
   out="$(cat "$STATE/worker.out")"
   [[ "$out" == "$token: unknown (its worker stopped before it recorded a result)" ]] || fail "worker said: $out"
-  # bash's own notice of the job it killed is the shell's, not land's.
-  [[ "${LAND_VIA_BASH:-}" == 1 || ! -s "$STATE/worker.err" ]] || fail "on stderr: $(cat "$STATE/worker.err")"
+  [[ ! -s "$STATE/worker.err" ]] || fail "on stderr: $(cat "$STATE/worker.err")"
   gone "$(cat "$STATE/ssh.pid")" && gone "$(cat "$STATE/helper.pid")" || fail "the push's process group lives on"
   result "$token" | jq -e --arg h "$(git -C "$WT" rev-parse HEAD)" '.outcome == "unknown" and .step == "push" and .commit == $h' >/dev/null \
     || fail "result: $(result "$token")"
@@ -1013,8 +993,8 @@ gone() {
   return 1
 }
 
-# A worker SIGTERMed mid-CI-wait: one result, unknown, no trunk push. The compiled
-# worker kills gh's process group too; bash waited for gh and left its helper.
+# A worker SIGTERMed mid-CI-wait: one result, unknown, no trunk push, and gh's
+# process group killed too.
 lc_term_during_ci() {
   local token base out worker helper
   base="$(trunk)"
@@ -1028,8 +1008,6 @@ lc_term_during_ci() {
   wait_for "$STATE/helper.pid"
   helper="$(cat "$STATE/helper.pid")"
   kill -TERM "$worker"
-  # Bash waits for gh to return before it runs its trap. Only bash needs our help.
-  [[ "${LAND_VIA_BASH:-}" != 1 ]] || kill "$helper"
   wait "$worker" || fail "worker exited $?: $(cat "$STATE/worker.out")"
   out="$(cat "$STATE/worker.out")"
   [[ "$out" == "$token: unknown (its worker stopped before it recorded a result)" && ! -s "$STATE/worker.err" ]] \
@@ -1207,8 +1185,8 @@ lc_commit_fails() {
   [[ "$(trunk)" == "$base" && "$(git --git-dir="$ORIGIN" for-each-ref | wc -l)" == 1 ]] || fail "something was pushed"
 }
 
-# The trunk step waits for the repo's lock, as flock(1) holds it for another landing,
-# bash's or the compiled one's: the trunk that moved meanwhile stops it at behind.
+# The trunk step waits for the repo's lock, as flock(1) holds it for another landing:
+# the trunk that moved meanwhile stops it at behind.
 lc_trunk_lock_held() {
   local token base out worker lock moved
   base="$(trunk)"
@@ -1375,7 +1353,7 @@ bd close app-1 --reason Landed on master as $sha from land card $token" ]] || fa
 }
 
 # A Ctrl-C while land ask stamps a flattened merge puts the merge back, asks nothing, and
-# exits 130. Bash exited 130 there with the desk flattened (compiled only).
+# exits 130.
 lc_ask_interrupted_stamp() {
   local c1 moved tree gd desc real rc out
   merging_desk
@@ -1399,8 +1377,7 @@ SH
 }
 
 # A Ctrl-C to land alone while the ledger puts the card up: the card stands, land says so,
-# then exits 130. Bash, whose child the Ctrl-C did not end, said it too but exited 0
-# (compiled only: the status differs).
+# then exits 130.
 lc_ask_interrupted_create() {
   local rc out token
   ledger_node <<'SH'
@@ -1414,7 +1391,7 @@ SH
   [[ "$(card "$token" | jq -r .status)" == pending ]] || fail "card: $(card "$token")"
 }
 
-# The trail cases (step 8, compiled only): tests/land_card.bash's trail_setup, a
+# The trail cases (step 8): tests/land_card.bash's trail_setup, a
 # desk on pay for trail:7 in a repo whose backend is entire.
 
 # The trail as the stand-in entire keeps it.
@@ -1862,7 +1839,7 @@ lc_trail_moved() {
 }
 
 # A release's card: the pick lands the commit, then makes the annotated tag of it and pushes
-# the tag object, and the result and event say so (compiled only).
+# the tag object, and the result and event say so.
 lc_release_tag() {
   local token out sha tag brief
   echo "7 completed success" >"$STATE/ci"
@@ -1896,7 +1873,7 @@ lc_release_tag() {
 }
 
 # land ask takes only a release tag no ref holds yet, here or on origin, and asks nothing
-# otherwise (compiled only).
+# otherwise.
 lc_release_tag_refused() {
   local base
   land_usage ask "$WT" --tag 1.2.0
@@ -1915,7 +1892,7 @@ bercail land: no land card was put up (the ledger's reason is above)" "$BERCAIL"
 }
 
 # A tag that reaches origin after the pick stops the chain before the trunk push, with
-# nothing on the trunk (compiled only).
+# nothing on the trunk.
 lc_release_tag_taken() {
   local token out base
   base="$(trunk)"
@@ -1932,7 +1909,7 @@ lc_release_tag_taken() {
 }
 
 # A tag push the guard refuses after the commit landed is a warning on landed: the tag stays
-# in the main checkout for a release card, and the job stays open (compiled only).
+# in the main checkout for a release card, and the job stays open.
 lc_release_tag_push_refused() {
   local token out
   echo "7 completed success" >"$STATE/ci"
@@ -1960,7 +1937,7 @@ SH
 }
 
 # A git tag that fails after the commit landed is a warning on landed, with no tag anywhere,
-# and the job stays open (compiled only).
+# and the job stays open.
 lc_release_tag_fails() {
   local token out
   echo "7 completed success" >"$STATE/ci"

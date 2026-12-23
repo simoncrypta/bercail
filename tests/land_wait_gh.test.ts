@@ -5,13 +5,12 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "@effect/vitest";
+import { expect, vi } from "@effect/vitest";
 import {
   ROOT,
   posixOnly,
-  VIA_BASH,
   SLOW,
-  self,
+  SELF,
   dir,
   repo,
   inbox,
@@ -144,23 +143,20 @@ posixOnly(
 );
 
 posixOnly(
-  "a gh run list that writes to stderr in the middle of its list on success is not ready: bash's 2>&1 read it mixed, the port reads no list",
+  "a gh run list that writes to stderr in the middle of its list on success is no list: never ready",
   () => {
     sh("direct");
     const sha = head();
     ghFrom(`  api*) exit 1 ;;
   "run list"*) printf '[{"name":"CI","status":"completed","conclusion":"'; printf ' ' >&2; printf 'success"}]\\n'; exit 0 ;;`);
-    // bash read the conclusion " success", which is no pass.
-    expect(waitOn(sha)).toEqual(said(sha, VIA_BASH ? "failed" : "timeout"));
-    if (!VIA_BASH) {
-      expect(event().text).toContain("(gh run list printed no list of runs)");
-    }
+    expect(waitOn(sha)).toEqual(said(sha, "timeout"));
+    expect(event().text).toContain("(gh run list printed no list of runs)");
   },
   SLOW,
 );
 
 posixOnly(
-  "a run id that a double cannot hold, or a whole number written 1.0, is never ready: jq tells them apart, the port reads no verdict",
+  "a run id that a double cannot hold, or a whole number written 1.0, is never ready: it cannot be compared exactly",
   () => {
     sh("direct");
     const sha = head();
@@ -175,17 +171,14 @@ posixOnly(
     listed(
       `[{"databaseId":9007199254740993,"attempt":1,"workflowDatabaseId":5,${red}},{"databaseId":9007199254740992,"attempt":1,"workflowDatabaseId":5,${green}}]\n`,
     );
-    expect(waitOn(sha), "run ids").toEqual(said(sha, VIA_BASH ? "failed" : "timeout"));
-    if (!VIA_BASH) {
-      expect(event().text).toContain("(gh run list gave an id that is a list, an object or an inexact number)");
-    }
+    expect(waitOn(sha), "run ids").toEqual(said(sha, "timeout"));
+    expect(event().text).toContain("(gh run list gave an id that is a list, an object or an inexact number)");
     // Two workflows a double reads as one.
     listed(
       `[{"databaseId":1,"attempt":1,"workflowDatabaseId":9007199254740993,${red}},{"databaseId":2,"attempt":1,"workflowDatabaseId":9007199254740992,${green}}]\n`,
     );
-    expect(waitOn(sha), "workflow ids").toEqual(said(sha, VIA_BASH ? "failed" : "timeout"));
-    // The latest runs' green run 7 in suite 1, the suite listed as 1.0: jq's tostring keeps "1.0", so bash read
-    // the filtered search's red run instead.
+    expect(waitOn(sha), "workflow ids").toEqual(said(sha, "timeout"));
+    // The latest runs' green run 7 in suite 1, the suite listed as 1.0.
     clearInbox();
     staleGreen(sha);
     sh(
@@ -195,10 +188,8 @@ posixOnly(
     ghFrom(`  *actions/runs*) exec cat api ;;
   *check-suites*) exec cat suites ;;
   "run list"*) exec cat list ;;`);
-    expect(waitOn(sha), "suite id").toEqual(said(sha, VIA_BASH ? "failed" : "timeout"));
-    if (!VIA_BASH) {
-      expect(event().text).toContain("(gh api gave an id that is a list, an object or an inexact number)");
-    }
+    expect(waitOn(sha), "suite id").toEqual(said(sha, "timeout"));
+    expect(event().text).toContain("(gh api gave an id that is a list, an object or an inexact number)");
   },
   SLOW,
 );
@@ -248,7 +239,7 @@ posixOnly(
 );
 
 posixOnly(
-  "a gh api answer nested deeper than the port reads gives no verdict there, never the filtered search's green: bash reads its red run",
+  "a gh api answer nested too deep to read gives no verdict, never the filtered search's green",
   () => {
     sh("direct");
     const sha = head();
@@ -263,7 +254,7 @@ posixOnly(
       clearLog();
       staleGreen(sha);
       edit(file, (text) => text.replace(at, `${at}${deep}`));
-      expect(waitOn(sha), label).toEqual(said(sha, VIA_BASH ? "failed" : "timeout"));
+      expect(waitOn(sha), label).toEqual(said(sha, "timeout"));
       expect(
         asked().filter((line) => !line.startsWith("gh api ")),
         `${label}: the filtered search was asked`,
@@ -296,7 +287,7 @@ posixOnly(
 );
 
 posixOnly(
-  "an id that is a list or an object is never ready: jq compares its text, the port reads no verdict",
+  "an id that is a list or an object is never ready: it gives no verdict",
   () => {
     sh("direct");
     const sha = head();
@@ -309,12 +300,9 @@ posixOnly(
       `[{"databaseId":[9007199254740993],"attempt":1,"workflowDatabaseId":5,${red}},{"databaseId":[9007199254740992],"attempt":1,"workflowDatabaseId":5,${green}}]\n`,
     );
     ghFrom(`  api*) exit 1 ;;\n  "run list"*) exec cat list ;;`);
-    expect(waitOn(sha), "run ids").toEqual(said(sha, VIA_BASH ? "failed" : "timeout"));
-    if (!VIA_BASH) {
-      expect(event().text).toContain("(gh run list gave an id that is a list, an object or an inexact number)");
-    }
-    // The latest runs' green run 7, its suite id and the suite's own the same list or object to the port only:
-    // jq's tostring tells them apart, so bash read the filtered search's red run.
+    expect(waitOn(sha), "run ids").toEqual(said(sha, "timeout"));
+    expect(event().text).toContain("(gh run list gave an id that is a list, an object or an inexact number)");
+    // The latest runs' green run 7, its suite id and the suite's own the same list or object once parsed.
     fromFiles();
     for (const [label, run, suite] of [
       ["lists", "[1]", "[1.0]"],
@@ -327,17 +315,15 @@ posixOnly(
       );
       edit("suites", (text) => text.replace('"failure"', '"success"').replace('"id":1,', `"id":${suite},`));
       edit("list", (text) => text.replace('"success"', '"failure"'));
-      expect(waitOn(sha), label).toEqual(said(sha, VIA_BASH ? "failed" : "timeout"));
-      if (!VIA_BASH) {
-        expect(event().text, label).toContain("(gh api gave an id that is a list, an object or an inexact number)");
-      }
+      expect(waitOn(sha), label).toEqual(said(sha, "timeout"));
+      expect(event().text, label).toContain("(gh api gave an id that is a list, an object or an inexact number)");
     }
   },
   SLOW,
 );
 
 posixOnly(
-  "gh output that is not UTF-8 is never ready: jq and a decoder replace bad bytes differently, so the port reads no answer",
+  "gh output that is not UTF-8 is never ready: it is read as no answer",
   () => {
     sh("direct");
     const sha = head();
@@ -354,11 +340,9 @@ posixOnly(
       ]),
     );
     ghFrom(`  api*) exit 1 ;;\n  "run list"*) exec cat list ;;`);
-    expect(waitOn(sha), "run list").toEqual(said(sha, VIA_BASH ? "failed" : "timeout"));
-    if (!VIA_BASH) {
-      expect(event().text).toContain("(gh run list printed no list of runs)");
-    }
-    // The latest runs' red run named with those bytes: bash reads it, the port reads no answer, never the green list.
+    expect(waitOn(sha), "run list").toEqual(said(sha, "timeout"));
+    expect(event().text).toContain("(gh run list printed no list of runs)");
+    // The latest runs' red run named with those bytes: no answer is read, never the green list.
     clearInbox();
     staleGreen(sha);
     const api = readFileSync(join(dir, "api"), "utf8").split('"CI"');
@@ -367,16 +351,14 @@ posixOnly(
       Buffer.concat([Buffer.from(`${api[0]}"C`), Buffer.from([0xed, 0xa0, 0x80]), Buffer.from(`"${api[1]}`)]),
     );
     fromFiles();
-    expect(waitOn(sha), "api").toEqual(said(sha, VIA_BASH ? "failed" : "timeout"));
-    if (!VIA_BASH) {
-      expect(event().text).toContain("(gh api's answer could not be read whole)");
-    }
+    expect(waitOn(sha), "api").toEqual(said(sha, "timeout"));
+    expect(event().text).toContain("(gh api's answer could not be read whole)");
   },
   SLOW,
 );
 
 posixOnly(
-  "runs or suites that gh api gives as an object, not a list, give the port no verdict: jq takes their input order, a JS object its own",
+  "runs or suites that gh api gives as an object, not a list, give no verdict: a JS object loses their input order",
   () => {
     sh("direct");
     const sha = head();
@@ -407,21 +389,19 @@ posixOnly(
       clearLog();
       writeFileSync(join(dir, "api"), api);
       writeFileSync(join(dir, "suites"), suites);
-      expect(waitOn(sha), label).toEqual(said(sha, VIA_BASH ? "failed" : "timeout"));
-      if (!VIA_BASH) {
-        expect(event().text, label).toContain(`(gh api gave ${what} as an object, not a list)`);
-        expect(
-          asked().filter((line) => !line.startsWith("gh api ")),
-          `${label}: the filtered search was asked`,
-        ).toEqual([]);
-      }
+      expect(waitOn(sha), label).toEqual(said(sha, "timeout"));
+      expect(event().text, label).toContain(`(gh api gave ${what} as an object, not a list)`);
+      expect(
+        asked().filter((line) => !line.startsWith("gh api ")),
+        `${label}: the filtered search was asked`,
+      ).toEqual([]);
     }
   },
   SLOW,
 );
 
 posixOnly(
-  "a run's name or the handoff's title nested 2,300 deep reaches Shep's event as bash writes it, and the verdict is said with it",
+  "a run's name or the handoff's title nested 2,300 deep reaches Shep's event whole, and the verdict is said with it",
   () => {
     sh("direct");
     const sha = head();
@@ -574,7 +554,7 @@ exec "$REAL" "$@"
 );
 
 posixOnly(
-  "in bercail's own direct repo, green CI whose ci.yml check then fails with gh times out with gh's words",
+  "in bercail's own direct repo, green CI whose ci.yml check then fails, finds no push run or shows one running or red is never ready",
   () => {
     sh("gated; git commit -q --allow-empty -m change");
     const sha = head();
@@ -592,6 +572,25 @@ posixOnly(
     failing('"run list --repo github.com/simoncrypta/bercail --workflow"');
     expect(waitOn(sha, "--full", "feature")).toEqual(said(sha, "timeout"));
     expect(event().text).toContain("(gh run list --workflow ci.yml failed: HTTP 502 retry later)");
+    // ci.yml's own run, read after the green list, is absent, running again or red.
+    for (const [filter, want, why] of [
+      ["[]", "timeout", "(no ci.yml run for it yet: is it pushed to origin?)"],
+      ['.[0].status = "in_progress"', "timeout", "(ci.yml still running)"],
+      ['.[0].conclusion = "failure"', "failed", "CI did not pass on feature"],
+    ] as const) {
+      clearInbox();
+      wrapGh(`[[ "$*" != *"--workflow ci.yml"* ]] || { "$REAL" "$@" | jq '${filter}'; exit; }\nexec "$REAL" "$@"\n`);
+      expect(waitOn(sha, "--full", "feature"), filter).toEqual(said(sha, want));
+      expect(event().text, filter).toContain(why);
+    }
+    // Among the latest runs, a green ci.yml run started by hand is no push run.
+    clearInbox();
+    wrapGh('exec "$REAL" "$@"\n');
+    sh(
+      `runs Lint:completed:success::${ref}:${ref}:${sha} CI:completed:success:ci.yml:${ref}:${ref}:${sha}:workflow_dispatch`,
+    );
+    expect(waitOn(sha, "--full", "feature"), "dispatched").toEqual(said(sha, "timeout"));
+    expect(event().text, "dispatched").toContain("(no ci.yml run for it yet: is it pushed to origin?)");
   },
   SLOW,
 );
@@ -647,7 +646,7 @@ mkdir -p .bercail; printf '{"status":"done"} {"status":"again"}\\n' >.bercail/ha
   SLOW,
 );
 
-it.skipIf(process.platform === "win32" || VIA_BASH)(
+posixOnly(
   "bin/bercail runs land --wait compiled, which takes BERCAIL_LAND_TIMEOUT as whole seconds only",
   () => {
     sh("runs CI:completed:success");
@@ -668,10 +667,8 @@ it.skipIf(process.platform === "win32" || VIA_BASH)(
 
 // land --wait SHA REPO as landInGroup runs land: its own session's leader, SIGINT at its default.
 const waitInGroup = (sha: string): Ran => {
-  const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: self() };
-  const words = VIA_BASH
-    ? [join(dir, "bercail-bash"), "land", "--wait", sha, repo]
-    : [process.execPath, join(ROOT, "src/main.ts"), "land", "--wait", sha, repo];
+  const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: SELF };
+  const words = [process.execPath, join(ROOT, "src/main.ts"), "land", "--wait", sha, repo];
   const ran = spawnSync("env", ["--default-signal=INT", setsid ?? "setsid", "--wait", ...words], {
     cwd: repo,
     env,

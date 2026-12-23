@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { expect, vi } from "@effect/vitest";
 import {
   posixOnly,
-  VIA_BASH,
   SLOW,
   dir,
   repo,
@@ -62,21 +61,17 @@ posixOnly(
       ],
       // The first bad option is the one named, whatever follows.
       [[repo, "--frob", "--reviewed-by"], `unknown option: --frob; ${usage}`],
-      ...(VIA_BASH
-        ? []
-        : ([
-            [[repo, "--reviewed-by", "Ada", "--reviewed-by", "Ben"], usage],
-            [[repo, "--wait", before, "--wait", before], usage],
-            [[repo, "--ci-branch", "-x"], usage],
-            [[repo, "--new-branch", "../x"], "--new-branch takes a valid branch name; nothing was committed"],
-            [[repo, "--wait", before, "--new-branch", "feat"], "--new-branch goes with land <worktree>, not --wait"],
-          ] as const)),
+      [[repo, "--reviewed-by", "Ada", "--reviewed-by", "Ben"], usage],
+      [[repo, "--wait", before, "--wait", before], usage],
+      [[repo, "--ci-branch", "-x"], usage],
+      [[repo, "--new-branch", "../x"], "--new-branch takes a valid branch name; nothing was committed"],
+      [[repo, "--wait", before, "--new-branch", "feat"], "--new-branch goes with land <worktree>, not --wait"],
     ] as const) {
       // Each is a usage error, exit 2 (docs/cli.md#exit-codes), but a branch name git
       // refuses: that check runs git, which can fail for its own reasons.
       const git =
         said.startsWith("--full takes") || said.startsWith("--branch takes") || said.startsWith("--new-branch takes");
-      const expected = VIA_BASH || git ? `bercail land: ${said}\n` : expect.stringMatching(/^bercail land: [^\n]+\n$/);
+      const expected = git ? `bercail land: ${said}\n` : expect.stringMatching(/^bercail land: [^\n]+\n$/);
       refusedWith(land(...words), before, expected, git ? 1 : 2);
     }
   },

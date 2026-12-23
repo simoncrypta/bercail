@@ -105,7 +105,7 @@ export const entireCapture = (root: string) =>
   });
 
 // lib/git-backend.sh's git_backend, for the compiled bercail: gh, gt, origin or
-// entire, and its warnings on stderr. tests/land_parity.test.ts holds it
+// entire, and its warnings on stderr. tests/git_backend_parity.test.ts holds it
 // to bash's while bash still has it.
 const BACKENDS = ["gh", "gt", "origin", "entire"] as const;
 export type Backend = (typeof BACKENDS)[number];

@@ -1,4 +1,4 @@
-// lib/land.sh's land_ask and land_chain for the compiled bercail: one land card
+// bercail land ask and land run: one land card
 // for a desk's described change, and its worker on the person's Ship it, which
 // commits, pushes a CI branch, waits for CI, pushes the trunk, cleans up the
 // desk, syncs the main checkout and closes the job; a release's card also tags the landed
@@ -57,7 +57,7 @@ const seconds = Effect.map(Clock.currentTimeMillis, (ms) => Math.floor(ms / 1000
 // A release tag's name, as the guard's release tag card and the ledger take it.
 export const RELEASE_TAG = /^v\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/;
 
-// _land_profile: how ROOT's repo lands from one card, or why it cannot. direct:
+// How ROOT's repo lands from one card, or why it cannot. direct:
 // integration direct with a trusted push = "main", on the gh backend, with a
 // required_ci gate. trail: integration by pr with a trusted push = "branch" or "main",
 // on the entire backend, where the trail is the pull request. policy_json's warnings
@@ -107,7 +107,7 @@ const profile = (root: string) =>
     return { profile: "direct" } as const;
   });
 
-// land_ask: one land card for a desk's described change, through the ledger's
+// One land card for a desk's described change, through the ledger's
 // land-create, which pins every fact. It refuses, with the fix, what one pick
 // cannot land. A desk's merge of the trunk's tip is flattened onto that tip and
 // the description stamped there; a card the ledger refuses puts the merge back.
@@ -141,7 +141,7 @@ export const landAsk = (dir: string, tag?: string) =>
       );
     }
     const trail = read.profile === "trail";
-    // notify_desk_info's .issue // empty: the desk's last handoff record's.
+    // The desk's last handoff record's issue.
     const named = or(field(yield* handoffFor(root), "issue"), false);
     const issue = named === false || named === undefined ? "" : captured(jqRaw(named));
     if (trail && !/^trail:[1-9][0-9]{0,8}$/.test(issue)) {
@@ -318,7 +318,7 @@ interface Landing {
   // The card's tag, once the chain made it and origin holds it.
   tagged: string;
   readonly warnings: Array<string>;
-  // The process group _land_exec runs, while it runs.
+  // The process group landExec runs, while it runs.
   child: number | undefined;
 }
 
@@ -330,7 +330,7 @@ const logLine = (chain: Landing, text: string) =>
     Effect.ignore,
   );
 
-// _land_step: the ledger's step the chain starts now, and what it says.
+// The ledger's step the chain starts now, and what it says.
 const landStep = (chain: Chain, name: string, detail?: string) =>
   Effect.gen(function* () {
     yield* logLine(chain, `${yield* isoNow} ${name} ${detail ?? ""}\n`);
@@ -341,7 +341,7 @@ const landStep = (chain: Chain, name: string, detail?: string) =>
     }
   });
 
-// _land_exec: timeout(1) owns the deadline. As in bash, the push group
+// timeout(1) owns the deadline. As in bash, the push group
 // inherits the trunk lock in case only the worker gets SIGKILL.
 const landExec = (
   chain: Chain,
@@ -376,7 +376,7 @@ const landExec = (
       );
   });
 
-// _land_fresh: every pinned fact read again (land-check), and the git backend still the
+// Every pinned fact read again (land-check), and the git backend still the
 // one land ask required. ARGS: the chain's commit, then --landed. Why not, or "" when fresh.
 const fresh = (chain: Chain, wt: string, ...args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -407,7 +407,7 @@ const fresh = (chain: Chain, wt: string, ...args: ReadonlyArray<string>) =>
     };
   });
 
-// _land_decide: the guard's own decision on COMMAND as Shep, run as BIN guard decide from
+// The guard's own decision on COMMAND as Shep, run as BIN guard decide from
 // CWD, and the facts it pins: it must say EXPECTED (or one of them) and pin exactly WANT;
 // with no WANT, its decision alone, for a push the guard pins no facts of. Why not, or "".
 const decide = (
@@ -460,7 +460,7 @@ const realGitDir = (dir: string) =>
       : yield* FileSystem.FileSystem.use((fs) => fs.realPath(gd.out)).pipe(Effect.orElseSucceed(() => ""));
   });
 
-// _land_push_facts: the facts the guard pins a push of SHA to REF from DIR to.
+// The facts the guard pins a push of SHA to REF from DIR to.
 const pushFacts = (dir: string, url: string, sha: string, ref: string) =>
   Effect.map(realGitDir(dir), (gitDir): Schema.Json => ({
     kind: "push",
@@ -470,7 +470,7 @@ const pushFacts = (dir: string, url: string, sha: string, ref: string) =>
     refspecs: [`${sha}:${ref}`],
   }));
 
-// _land_delete_facts: the facts the guard pins a delete of REF at SHA from DIR to.
+// The facts the guard pins a delete of REF at SHA from DIR to.
 const deleteFacts = (dir: string, url: string, ref: string, old: string) =>
   Effect.map(realGitDir(dir), (gitDir): Schema.Json => ({
     kind: "push",
@@ -481,7 +481,7 @@ const deleteFacts = (dir: string, url: string, ref: string, old: string) =>
     deletes: [{ ref, old }],
   }));
 
-// _land_remote: REF's commit on the remote at URL, or nothing; ok when git read it,
+// REF's commit on the remote at URL, or nothing; ok when git read it,
 // within its minute. git's errors on stderr.
 const remoteRef = (dir: string, url: string, ref: string) =>
   Effect.map(git(["-C", dir, "ls-remote", "--end-of-options", url, ref], { timeout: 60_000 }), (ran) => ({
@@ -1542,7 +1542,7 @@ const jobStatus = (chain: Chain, main: string, issue: string) =>
     return status;
   });
 
-// _land_stop: the chain's one result, then its one land event; the worker ends.
+// The chain's one result, then its one land event; the worker ends.
 // Past the trunk push the change landed: a later stop is a warning on landed,
 // and the job stays open. Run once, uninterruptibly.
 const finish = (chain: Landing, end: Stop) =>
@@ -1590,11 +1590,11 @@ const GIT_ADDRESSING = new Set([
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ]);
 
-// land_chain: the worker on the person's Ship it. It claims the card, then runs the chain;
+// The worker on the person's Ship it. It claims the card, then runs the chain;
 // a stop is final: nothing is retried or replayed, and the result comes to Shep as one land
 // event. Once claimed, every end records exactly one result: a stop, a failure or defect
 // of its own, and SIGTERM, SIGINT or SIGHUP, which first SIGKILL the process group of the
-// command _land_exec runs, then end the chain as unknown ("its worker stopped before it
+// command landExec runs, then end the chain as unknown ("its worker stopped before it
 // recorded a result"). Its status is then 0, as bash's exit 0 in its EXIT trap.
 export const landChain = (token: string) =>
   Effect.gen(function* () {

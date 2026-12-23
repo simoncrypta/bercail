@@ -5,9 +5,7 @@
 // the wait polls the commit's CI and writes one land event into Shep's inbox. Each case builds its own repo
 // with real git in a temp HOME, with stand-ins for hc (runs the wait in the foreground),
 // gh (answers from $RUNS), bd and entire first on PATH. The compiled command runs as
-// bin/bercail runs it, in a child; LAND_VIA_BASH=1 runs the same
-// cases against lib/land.sh's cmd_land instead, as the port was checked, and the wait
-// land starts through hc is bash's too. tests/land.bats keeps one chain through
+// bin/bercail runs it, in a child. tests/land.bats keeps one chain through
 // bin/bercail. Importing this file registers the beforeEach that builds a case's repo
 // and the afterEach that removes it, for the importing file's tests. The cases are split
 // over files so that tests/plan.sh can deal them to different CI shards: together they
@@ -21,7 +19,6 @@ import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
 export const ROOT = join(import.meta.dirname, "..");
 // bash, git and jq build the fixtures; none is on the Windows CI job.
 export const posixOnly = it.skipIf(process.platform === "win32");
-export const VIA_BASH = process.env.LAND_VIA_BASH === "1";
 // The compiled bercail as bin/bercail runs it: tests/run.sh's bundle of this checkout, else src.
 export const MAIN =
   process.env.TESTS_BUNDLE && process.env.TESTS_BUNDLE_OF === ROOT
@@ -204,14 +201,8 @@ cat "$BD/$2.json"
   node: `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`,
 };
 
-// The bercail the wait land starts runs: this checkout's bin/bercail, or with
-// LAND_VIA_BASH=1, bash's cmd_land as bin/bercail ran it before the port.
-const BASH_SELF = String.raw`#!/usr/bin/env bash
-[[ "$1" != land ]] || shift
-set -euo pipefail; source "$BERCAIL_ROOT/lib/common.sh"; for n in "${D}{BERCAIL_LIBS[@]}"; do source "$BERCAIL_ROOT/lib/$n.sh"; done
-source "$BERCAIL_ROOT/lib/land.sh"; cmd_land "$@"
-`;
-export const self = () => (VIA_BASH ? join(dir, "bercail-bash") : join(ROOT, "bin/bercail"));
+// The bercail the wait land starts runs.
+export const SELF = join(ROOT, "bin/bercail");
 
 export let dir: string;
 export let repo: string;
@@ -240,7 +231,6 @@ beforeEach(() => {
   for (const [name, text] of Object.entries(STAND_INS)) {
     writeFileSync(join(dir, "bin", name), text, { mode: 0o755 });
   }
-  writeFileSync(join(dir, "bercail-bash"), BASH_SELF, { mode: 0o755 });
   for (const [name, value] of Object.entries(process.env)) {
     if (/^(GIT_|BERCAIL_|HC_|XDG_)/.test(name) && value !== undefined) {
       vi.stubEnv(name, undefined);
@@ -288,28 +278,15 @@ export interface Ran {
   readonly status: number;
 }
 
-// bercail land WORDS..., from the repo, as bin/bercail runs it: compiled,
-// or with LAND_VIA_BASH=1, bash's cmd_land under bin/bercail's
-// set -euo pipefail with its libs. The wait it starts runs this checkout's bin/bercail.
+// bercail land WORDS..., from the repo, as bin/bercail runs it. The wait it starts runs
+// this checkout's bin/bercail.
 export const land = (...words: Array<string>): Ran => {
-  const env = { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: self() };
-  const ran = VIA_BASH
-    ? spawnSync(
-        "bash",
-        [
-          "-c",
-          'set -euo pipefail; source "$0/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$0/lib/$n.sh"; done; source "$0/lib/land.sh"; cmd_land "$@"',
-          ROOT,
-          ...words,
-        ],
-        { cwd: repo, env, encoding: "utf8" },
-      )
-    : spawnSync(process.execPath, [MAIN, "land", ...words], {
-        cwd: repo,
-        env,
-        encoding: "utf8",
-      });
-  // A shell's $?: a land killed by a signal is 128 and its number, as bash's own SIGINT ends it.
+  const ran = spawnSync(process.execPath, [MAIN, "land", ...words], {
+    cwd: repo,
+    env: { ...process.env, BERCAIL_ROOT: ROOT, BERCAIL_SELF: SELF },
+    encoding: "utf8",
+  });
+  // A shell's $?: a land killed by a signal is 128 and its number.
   return {
     stdout: ran.stdout,
     stderr: ran.stderr,
@@ -337,7 +314,7 @@ export const event = () => {
 export const state = () => process.env.XDG_STATE_HOME ?? "";
 // The hc line land logs for SHA and the wait's words after the sha.
 export const hcLine = (sha: string, ...wait: Array<string>) =>
-  `hc run --bg --name land-${short(sha)} --cwd ${repo} --outlive-parent --no-notify --rm --label bercail.land=wait --label bercail.land_head=${sha} -- env BERCAIL_ROLE=shep XDG_STATE_HOME=${state()} ${self()} land --wait ${sha} ${wait.join(" ")} ${repo}`;
+  `hc run --bg --name land-${short(sha)} --cwd ${repo} --outlive-parent --no-notify --rm --label bercail.land=wait --label bercail.land_head=${sha} -- env BERCAIL_ROLE=shep XDG_STATE_HOME=${state()} ${SELF} land --wait ${sha} ${wait.join(" ")} ${repo}`;
 // What land prints once it started the wait, by the push line for Shep.
 export const startedText = (sha: string, subject: string, next: string) =>
   `committed ${short(sha)} on feature: ${subject}\nwaiting for CI on it in hc terminal land-${short(sha)}; the result comes to Shep as a land event\nnext: ${next}\n`;

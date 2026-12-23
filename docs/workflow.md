@@ -58,9 +58,9 @@ Drawn by hand, not model-checked. Each arrow:
 - `Working -> Staged: /validate`: its step 5 stages everything and commits nothing (`bstack/pi/prompts/validate.md:14`).
 - `Staged -> Review: desk done`: the desk mod opens Review when a desk finishes with uncommitted changes (`bercail/mods/bercail-desk/main.js:744`).
 - `Review -> Working`: you send comments back; dispatch queues them into the same desk's session (`src/dispatch/queue.ts:52`).
-- `Review -> Landing: you ship it`: your pick on the land card starts its chain (`lib/land.sh:858`).
-- `Landing -> Stopped`: CI fails, or the trunk moved, and the chain stops at `ci-failed` or `behind` (`lib/land.sh:934`, `lib/land.sh:951`). Nothing is retried. The job stays open, and Shep asks a new card once the desk has fixed it or caught up.
-- `Landing -> Landed: trunk updated`: once CI passed, the commit goes to the trunk with no force push, and the chain reads it back there (`lib/land.sh:959-967`). The cleanup, sync and close that follow can each fail with a warning, which leaves that part, and the job, open.
+- `Review -> Landing: you ship it`: your pick on the land card starts its chain (`src/landCard.ts:1599`).
+- `Landing -> Stopped`: CI fails, or the trunk moved, and the chain stops at `ci-failed` or `behind` (`src/landCard.ts:1314`, `src/landCard.ts:1363`). Nothing is retried. The job stays open, and Shep asks a new card once the desk has fixed it or caught up.
+- `Landing -> Landed: trunk updated`: once CI passed, the commit goes to the trunk with no force push, and the chain reads it back there (`src/landCard.ts:1387-1413`). The cleanup, sync and close that follow can each fail with a warning, which leaves that part, and the job, open.
 
 ## While it runs
 

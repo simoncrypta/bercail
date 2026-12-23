@@ -6,7 +6,7 @@ desk agent per space, review in tuicr. Bash CLI plus Herdr mods, skills, and doc
 ## Layout
 
 - `bin/bercail`: the CLI entry point. It sources `lib/*.sh`, one file per area
-  (`doctor.sh`, `desk.sh`, `bstack.sh`, `land.sh`, …).
+  (`doctor.sh`, `desk.sh`, `bstack.sh`, …).
 - `install.sh`: installer and deploy; `manifest.json` holds the version.
 - `src/`: the compiled bercail (TypeScript on Effect, a Node single executable per OS); `bin/bercail`
   forwards the commands ported to it (`docs/development.md#the-compiled-bercail`).
