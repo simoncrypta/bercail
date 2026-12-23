@@ -61,7 +61,7 @@ runs:
       shell: bash
       run: command -v parallel
     # tla-ts, from bercail's lockfile as lib/deps.sh installs it, for the test
-    # that runs the Shep inbox's check.sh (tests/statechart.bats). No Java.
+    # that runs the Shep inbox's check.sh (tests/statechart.bats or .test.ts). No Java.
     - if: inputs.statechart == 'true'
       shell: bash
       run: |

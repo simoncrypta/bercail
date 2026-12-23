@@ -60,8 +60,8 @@ fi
   [[ -n "$full" ]] || printf 'args=%s\n' "${args[*]}"
   [[ -z "$items" ]] || printf 'run=1\n'
   ! grep -q '\.bats$' <<<"$items" || printf 'bats=1\n'
-  ! grep -Fxq tests/handoff_beads.bats <<<"$items" || printf 'tools=github:gastownhall/beads@%s\n' "${BD_VERSION:?}"
-  ! grep -Fxq tests/statechart.bats <<<"$items" || printf 'statechart=1\n'
+  ! grep -Eqx 'tests/handoff_beads\.(bats|test\.ts)' <<<"$items" || printf 'tools=github:gastownhall/beads@%s\n' "${BD_VERSION:?}"
+  ! grep -Eqx 'tests/statechart\.(bats|test\.ts)' <<<"$items" || printf 'statechart=1\n'
   [[ -z "$full" ]] || printf 'full=1\n'
   [[ -z "$full" ]] && ! grep -Fxqf <(printf '%s\n' "${windows[@]}") <<<"$items" || printf 'windows=%s\n' "${windows[*]}"
 } >>"$GITHUB_OUTPUT"

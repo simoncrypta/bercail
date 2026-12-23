@@ -86,6 +86,21 @@ it("only suites using real beads or tla-ts request their setup", async (ctx) => 
   grep -Fxq 'statechart=1' "$GITHUB_OUTPUT"`);
 });
 
+it("the beads and tla-ts suites request their setup under their Vitest names too, and the Shep inbox's statechart test does not", async (ctx) => {
+  const plan = await fixture(ctx);
+  await plan(String.raw`
+  printf '%s\n' tests/handoff_beads.test.ts tests/statechart.test.ts >"$BATS_TEST_TMPDIR/affected"
+  adapt push refs/heads/feature --check
+  [[ "$status" == 0 ]] || fail "status $status: $output"
+  grep -Fxq 'tools=github:gastownhall/beads@1.2.3' "$GITHUB_OUTPUT" || fail "no beads: $(cat "$GITHUB_OUTPUT")"
+  grep -Fxq 'statechart=1' "$GITHUB_OUTPUT" || fail "no tla-ts: $(cat "$GITHUB_OUTPUT")"
+  printf '%s\n' tests/shep_inbox_statechart.test.ts >"$BATS_TEST_TMPDIR/affected"
+  : >"$GITHUB_OUTPUT"
+  adapt push refs/heads/feature --check
+  [[ "$status" == 0 ]] || fail "status $status: $output"
+  ! grep -Eq '^(tools|statechart)=' "$GITHUB_OUTPUT" || fail "setup for a lookalike: $(cat "$GITHUB_OUTPUT")"`);
+});
+
 it("a branch whose change needs part of the suite and vitest runs nothing in check, and the whole suite in the shards", async (ctx) => {
   const plan = await fixture(ctx);
   await plan(String.raw`
