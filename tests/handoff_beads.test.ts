@@ -3,8 +3,9 @@
 // into the new worktree; bd then uses that copy. Both spawn paths have to
 // point the worktree back at the main store without deleting the copy.
 //
-// On the real bd: bd follows the redirect bercail writes, which a fake can't
-// prove. What bercail hands a fake bd is in handoff_beads.bats.
+// Two kinds of test. On the real bd: bd follows the redirect bercail writes,
+// which a fake can't prove. On a fake bd: what bercail hands bd from the
+// worktree (the redirect, cwd, argv, env) and the handoff log, everywhere.
 import { join } from "node:path";
 import { it, type TestContext, vi } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
@@ -12,9 +13,9 @@ import { shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
-async function fixture(ctx: TestContext) {
+async function fixture(ctx: TestContext, ...tools: string[]) {
   const { dir, env, need, source } = shellChild();
-  need(ctx, "bd");
+  need(ctx, ...tools);
   env.BATS_TEST_TMPDIR = dir;
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   // The headless comment asks bercail for the repo's policy. Never run the installed one.
@@ -36,6 +37,41 @@ real_bd() {
   (cd "$main" && bd init --non-interactive --quiet --prefix beadwt >/dev/null 2>&1)
   git -C "$main" add -A
   git -C "$main" diff --cached --quiet || git -C "$main" commit -qm 'beads'
+}
+
+# A bd that resolves its store as bd does for these cases: .beads/redirect,
+# else a copied store in this checkout, else the main checkout's. Issue ids
+# live in <store>/issues, comments in <store>/comments. Each call logs
+# cwd, argv and BEADS_DIR to $BD_CALLS.
+fake_bd() {
+  local bin="$BATS_TEST_TMPDIR/fake-bd"
+  mkdir -p "$bin"
+  cat >"$bin/bd" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+jq -nc --arg cwd "$PWD" --arg beads_dir "${"${BEADS_DIR:-}"}" '{cwd:$cwd, beads_dir:$beads_dir, argv:$ARGS.positional}' \
+  --args -- "$@" >>"$BD_CALLS"
+if [[ -f .beads/redirect ]]; then
+  store="$(cat .beads/redirect)"
+elif [[ -d .beads/embeddeddolt ]]; then
+  store="$PWD/.beads"
+else
+  store="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.beads"
+fi
+case "$1" in
+  context) jq -nc --arg d "$store" '{beads_dir:$d}' ;;
+  show) grep -qxF "$2" "$store/issues" 2>/dev/null && jq -nc --arg id "$2" '[{id:$id, title:"a job"}]' ;;
+  comment) [[ "${"${3:-}"}" == --stdin ]] && printf '%s\t%s\n' "$2" "$(cat)" >>"$store/comments" ;;
+  *) exit 2 ;;
+esac
+STUB
+  chmod +x "$bin/bd"
+  export PATH="$bin:$PATH" BD_CALLS="$BATS_TEST_TMPDIR/bd-calls"
+  git_init "$main"
+  mkdir -p "$main/.beads/embeddeddolt"
+  printf '*\n!.gitignore\n' >"$main/.beads/.gitignore"
+  git -C "$main" add -A
+  git -C "$main" commit -qm 'beads'
 }
 
 beads_dir_of() {
@@ -156,6 +192,24 @@ _assert_copy() {
     [[ -d "$wt/.beads/embeddeddolt" ]] || fail "copied database should be left in place: $wt"
   fi
 }
+
+# What bercail hands bd from the worktree, on the fake: the store it resolves
+# there is the main one (through a redirect beside a copied store), and it
+# calls bd in the worktree with no BEADS_DIR override. $1 as for assert_shared.
+assert_handed_main_store() {
+  local store calls
+  store="$(cd "$main" && pwd -P)/.beads"
+  [[ "$1" == branch ]] || [[ "$(cat "$wt/.beads/redirect" 2>/dev/null)" == "$store" ]] \
+    || fail "redirect in $wt/.beads should hold $store: $(cat "$wt/.beads/redirect" 2>&1)"
+  [[ "$(beads_dir_of "$wt")" == "$store" ]] || fail "bd in $wt resolves $(beads_dir_of "$wt"), want $store"
+  _assert_copy "${"${1:-}"}"
+  calls="$(jq -c --arg wt "$(cd "$wt" && pwd -P)" 'select(.cwd == $wt)' "$BD_CALLS")"
+  [[ -n "$calls" ]] || fail "no bd call ran in $wt: $(cat "$BD_CALLS")"
+  jq -se 'all(.beads_dir == "")' <<<"$calls" >/dev/null || fail "BEADS_DIR passed to bd: $calls"
+  jq -se --arg id "$id" 'any(.argv == ["comment", $id, "--stdin"])' <<<"$calls" >/dev/null \
+    || fail "the handoff comment was not bd comment $id --stdin in $wt: $calls"
+  [[ ! -e "$wt/.beads/comments" ]] || fail "a comment went to the copied store: $(cat "$wt/.beads/comments")"
+}
 setup
 }`);
   // A bare call, so errexit judges each line of the body as in Bats.
@@ -163,7 +217,7 @@ setup
 }
 
 it("headless spawn: the worktree writes to the main checkout's beads store", async (ctx) => {
-  const bash = await fixture(ctx);
+  const bash = await fixture(ctx, "bd");
   await bash(String.raw`
   real_bd
   spawn_headless
@@ -172,10 +226,44 @@ it("headless spawn: the worktree writes to the main checkout's beads store", asy
 });
 
 it("--branch spawn: the worktree writes to the main checkout's beads store", async (ctx) => {
-  const bash = await fixture(ctx);
+  const bash = await fixture(ctx, "bd");
   await bash(String.raw`
   real_bd
   spawn_branch
   assert_shared "$id" desk-marker branch
   comment_has "$main" "$id" "desk agent pi"`);
+});
+
+it("headless spawn: bd in the worktree gets the main store, the issue, and the comment", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  fake_bd
+  spawn_headless
+  assert_handed_main_store headless
+  jq -e '.status == "ready"' "$wt/.bercail/handoff-result.json" >/dev/null \
+    || fail "the issue should be found through the main store: $(cat "$wt/.bercail/handoff-result.json")"
+  jq -se --arg id "$id" --arg wt "$(cd "$wt" && pwd -P)" 'any(.cwd == $wt and .argv == ["show", $id, "--json"])' "$BD_CALLS" >/dev/null \
+    || fail "no bd show $id --json in $wt: $(cat "$BD_CALLS")"
+  grep -F "$id" "$main/.beads/comments" | grep -q 'headless pi' \
+    || fail "the headless comment should land in the main store: $(cat "$main/.beads/comments" 2>&1)"`);
+});
+
+it("--branch spawn: the handoff comment goes from the worktree to the main store", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  fake_bd
+  spawn_branch
+  assert_handed_main_store branch
+  grep -F "$id" "$main/.beads/comments" | grep -q 'desk agent pi' \
+    || fail "the handoff comment should land in the main store: $(cat "$main/.beads/comments" 2>&1)"`);
+});
+
+it("--branch spawn: logs a v1 record with the issue and the time in bercail's state dir", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  fake_bd
+  spawn_branch
+  jq -e --arg id "$id" '.issue == $id and .v == 1 and (.at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))' \
+    "$XDG_STATE_HOME/bercail/handoffs.jsonl" >/dev/null \
+    || fail "record: $(cat "$XDG_STATE_HOME/bercail/handoffs.jsonl" 2>&1)"`);
 });
