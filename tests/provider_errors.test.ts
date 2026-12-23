@@ -54,7 +54,7 @@ function host(branch: any[]) {
   const ctx: any = {
     model: { provider: "offline", id: "model" },
     ui: { notify: vi.fn(), setStatus: vi.fn() },
-    sessionManager: { getBranch: () => branch, getSessionId: () => "session-237" },
+    sessionManager: { getBranch: () => branch, getEntries: () => branch, getSessionId: () => "session-237" },
   };
   fallback(api);
   return { emit: (name: string, event: unknown = {}) => handlers.get(name)?.(event, ctx), ctx };
