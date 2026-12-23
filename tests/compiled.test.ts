@@ -4010,7 +4010,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
   );
 
   posixOnly(
-    "says todos are broken with no jq to read them, todo.json's words when there is one, and never asks basecamp",
+    "says todos are broken with no jq to read them, todo.json's words when there is one, or one that fails, and never asks basecamp",
     () =>
       Effect.gen(function* () {
         const home = todoHome();
@@ -4023,6 +4023,9 @@ openai-codex gpt-6.11-astra 1 1 yes`;
         expect(yield* TestConsole.logLines).toContain(
           `  broken  todos: ${file} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`,
         );
+        writeFileSync(join(home.bin, "jq"), "#!/bin/sh\necho 'jq: boom' >&2\nexit 127\n", { mode: 0o755 });
+        yield* Effect.exit(raw.pipe(Effect.provide(host(linux, home.env))));
+        expect(yield* TestConsole.logLines).toContain("  broken  todos: jq: boom");
         expect(existsSync(`${home.basecamp}.argv`)).toBe(false);
       }),
   );

@@ -13,6 +13,7 @@ import { settings } from "../shep/settings.ts";
 import { backendOf, desks, handoffs, recordsOf, repoList, repos } from "../shep/sources.ts";
 import { rules, store } from "../shep/store.ts";
 import { boardText, reposText, startText } from "../shep/views.ts";
+import { targetList, todoTargets } from "../todo.ts";
 import { ExitWith, Failed, failAs } from "./failed.ts";
 
 const showRepos = (arg: string) =>
@@ -35,10 +36,12 @@ const warn = (path: string, fallback: string) => () =>
 const writeContext = (file: string) =>
   Effect.gen(function* () {
     const all = yield* repos();
-    const targets = yield* run(yield* self, ["todo", "target", "list"], undefined, 10_000).pipe(
+    const { home } = yield* Paths;
+    const targets = yield* todoTargets.pipe(
+      Effect.map((found) => targetList(found, home)),
       Effect.orElseSucceed(() => undefined),
     );
-    yield* atomic(file, startText(all, targets, yield* rules, (yield* Paths).home));
+    yield* atomic(file, startText(all, targets, yield* rules, home));
   });
 
 const queueSnapshot = (repo: string, json: boolean, seconds: number) =>

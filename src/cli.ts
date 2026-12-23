@@ -11,6 +11,7 @@ import { reviewPrCommand } from "./commands/reviewPr.ts";
 import { routineCommand } from "./commands/routine.ts";
 import { shepCommand } from "./commands/shep.ts";
 import { siblingCommand } from "./commands/sibling.ts";
+import { todoCommand } from "./commands/todo.ts";
 import { toolCommand } from "./commands/tool.ts";
 import { version } from "./commands/version.ts";
 
@@ -31,6 +32,7 @@ export const bercail = Command.make("bercail").pipe(
     routineCommand,
     shepCommand,
     siblingCommand,
+    todoCommand,
     toolCommand,
   ]),
 );

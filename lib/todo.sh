@@ -82,19 +82,24 @@ _todo_file_json() {
     || { _todo_err "$file is not the JSON bercail todo writes; fix it, or move it away and add the targets again"; return 1; }
 }
 
-# Every target, route and the default, with [todo] in config.toml as the
-# target "config" and the default when todo.json names none.
+# What the compiled todo reads (src/commands/todo.ts), for callers that go on
+# with jq: without one that runs, they would find no target in it.
+_todo_read() {
+  command -v jq >/dev/null || { _todo_err 'jq: command not found'; return 1; }
+  jq -n empty || return 1
+  run_compiled todo "$@"
+}
+
+# Every target, route and the default, as JSON, with [todo] in config.toml as
+# the target "config".
 _todo_state() {
-  local raw legacy fields='{}'
-  raw="$(_todo_file_json)" || return 1
-  legacy="$(toml_value "$BERCAIL_USER_CONFIG" todo backend)"
-  if [[ -n "$legacy" ]]; then
-    fields="$(toml_records "$BERCAIL_USER_CONFIG" | jq -sc --arg b "$legacy" '
-      [.[] | select(.section == ["todo", $b] and has("value")) | {key, value: (.value | tostring)}] | from_entries')"
-  fi
-  jq -c --arg legacy "$legacy" --argjson fields "$fields" '
-    {default: .default, targets: (.targets // {}), routes: (.routes // {})}
-    | if $legacy == "" then . else .targets.config = ($fields + {backend: $legacy, from: "config.toml"}) | .default //= "config" end' <<<"$raw"
+  _todo_read state
+}
+
+# Why _todo_state fails. Its callers read stderr only then: Node can warn there
+# and still print the state. FORCE_COLOR beside NO_COLOR is one such warning.
+_todo_state_error() {
+  (unset FORCE_COLOR; _todo_state 2>&1 >/dev/null) | sed 's/^bercail todo: //'
 }
 
 # Writes todo.json through jq FILTER [ARGS...], whole or not at all.
@@ -152,22 +157,16 @@ _todo_repo_key() {
   git_backend_main "$1" 2>/dev/null || (cd "$1" 2>/dev/null && pwd -P)
 }
 
-# The target a todo goes to: EXPLICIT, else the route of REPO (a key from
-# _todo_repo_key, or empty), else the default. With none, says what to run.
-_todo_route() {
-  local state="$1" explicit="$2" repo="$3" name
-  if [[ -n "$explicit" ]]; then
-    printf '%s' "$explicit"
-    return 0
-  fi
-  name="$(jq -r --arg r "$repo" '(.routes[$r] // .default) // empty' <<<"$state")"
-  [[ -z "$name" ]] || { printf '%s' "$name"; return 0; }
-  if [[ "$(jq '.targets | length' <<<"$state")" -eq 0 ]]; then
-    _todo_err "no todo target yet: bercail todo target add <name> <to-do list URL> (docs/config.md#todos)"
-  else
-    _todo_err "no todo target for ${repo:-a todo with no repo}: pass --target (the targets: $(_todo_names "$state")), route the repo (bercail todo route <repo> <target>), or set a default (bercail todo route --default <target>)"
-  fi
-  return 1
+# Loads the target of todo ID (or its URL), as _todo_use does: TARGET when it is
+# named, else the one bercail added ID to, with the URL it had there in
+# TODO_LEDGER_URL, else the route of REPO (a key from _todo_repo_key, or empty)
+# or the default. ID is empty for a todo to add.
+_todo_resolve() {
+  local -a found
+  mapfile -d '' -t found < <(_todo_read resolve -- "$@")
+  wait "$!" || return 1
+  TODO_LEDGER_URL="${found[1]}"
+  _todo_use "${found[2]}" "${found[0]}"
 }
 
 # The ledger's live entries for the loaded target: each todo bercail added
@@ -182,30 +181,6 @@ _todo_ledger_open() {
       and (.backend // $b) == $b and (.id | type) == "string")]
     | (map(select(.done or .superseded)) | map(.id)) as $closed
     | map(select((.done or .superseded | not) and (.id | IN($closed[]) | not))) | unique_by(.id)' "$file"
-}
-
-# Sets TODO_LEDGER_TARGET and TODO_LEDGER_URL from the ledger: the target
-# bercail added todo ID (or its URL) to, and the todo's URL then. Fails when it
-# added several todos with that id, in one target or in several: a Fizzy
-# card's number is only unique in its account, and a target can be pointed at
-# another list.
-_todo_ledger_find() {
-  local file id found
-  TODO_LEDGER_TARGET="" TODO_LEDGER_URL=""
-  id="${1%%[?#]*}"
-  id="${id%/}"
-  id="${id##*/}"
-  file="$(todo_ledger_file)"
-  [[ -e "$file" ]] || return 0
-  found="$(jq -ncR --arg id "$id" '[inputs | fromjson? | select(type == "object" and .id == $id and (.done or .superseded | not))
-    | {target: (.target // ""), url: (.url // "")}] | unique' "$file")" \
-    || { _todo_err "could not read $file"; return 1; }
-  if [[ "$(jq length <<<"$found")" -gt 1 ]]; then
-    _todo_err "bercail added several todos with id $id ($(jq -r 'map("\(.target | if . == "" then "config" else . end): \(.url)") | join(", ")' <<<"$found")): pass --target to act on the one that target holds now"
-    return 1
-  fi
-  TODO_LEDGER_TARGET="$(jq -r '.[0].target // ""' <<<"$found")"
-  TODO_LEDGER_URL="$(jq -r '.[0].url // ""' <<<"$found")"
 }
 
 # The loaded target's closed todos: the last done or superseded line per id,
@@ -319,7 +294,7 @@ _todo_job() {
 }
 
 todo_add() {
-  local title="" notes="" doc="" from_doc=0 due="" issue="" repo="" target="" main="" state item line rc
+  local title="" notes="" doc="" from_doc=0 due="" issue="" repo="" target="" main="" item line rc
   # bd as Shep runs it, with the brief's time and retries (lib/shep-context.sh).
   # shellcheck disable=SC2034 # read by _shep_bd and _shep_bd_issue
   local SHEP_BD_WAIT=10 SHEP_BD_TRIES=10
@@ -369,9 +344,7 @@ todo_add() {
   fi
   # The job is local to the person's machine: the backend's reader gets the id only as a last line.
   [[ -z "$issue" ]] || notes="${notes:+$notes$'\n\n'}bercail: $issue in $(basename "$main")"
-  state="$(_todo_state)" || return 1
-  target="$(_todo_route "$state" "$target" "$main")" || return 1
-  _todo_use "$state" "$target" || return 1
+  _todo_resolve "" "$target" "$main" || return 1
   item="$(_todo_call "$TODO_TIMEOUT" add "$title" "$notes" "$due")" || return 1
   jq -e '(.id | type) == "string" and .id != ""' <<<"$item" >/dev/null 2>&1 \
     || { _todo_err "$TODO_BACKEND did not return the todo it made: $item"; return 1; }
@@ -450,7 +423,7 @@ todo_list() {
 # ID [--target NAME]: the todo's target is NAME, else the one bercail added it
 # to, else the default.
 _todo_for_id() {
-  local id="" target="" opt state
+  local id="" target="" opt
   while [[ $# -gt 0 ]]; do
     if opt="$(_todo_target_opt "$@")"; then
       target="$opt"
@@ -463,14 +436,7 @@ _todo_for_id() {
     fi
   done
   [[ -n "$id" ]] || return 2
-  state="$(_todo_state)" || return 1
-  TODO_LEDGER_URL=""
-  if [[ -z "$target" ]]; then
-    _todo_ledger_find "$id" || return 1
-    target="$TODO_LEDGER_TARGET"
-  fi
-  target="$(_todo_route "$state" "$target" "")" || return 1
-  _todo_use "$state" "$target" || return 1
+  _todo_resolve "$id" "$target" "" || return 1
   TODO_ID="$id"
 }
 
@@ -583,54 +549,21 @@ todo_supersede() {
 
 # --- targets and routes -----------------------------------------------------------
 
-# Each target as {name, backend, label, url, default, routes, from, ...its
-# fields}, sorted by name.
-_todo_targets_view() {
-  jq -c '. as $s | [.targets | to_entries[] | .key as $n
-    | {name: $n} + .value + {default: ($s.default == $n),
-        routes: [$s.routes | to_entries[] | select(.value == $n) | .key] | sort}]' <<<"$1"
-}
-
-# One target as text: name, backend and list, its link, and its routes.
-TODO_TARGET_TEXT='def tilde: if startswith($home + "/") then "~" + .[($home | length):] else . end;
-  def text: "- \(.name)\(if .default then " (default)" else "" end): \(.backend), "
-    + (.label // (if .from == "config.toml" then "[todo.\(.backend)] in config.toml" else "?" end))
-    + (if .url then " · \(.url)" else "" end)
-    + (if (.routes | length) > 0 then " · routes \(.routes | map(tilde) | join(", "))" else "" end);'
-
 todo_target_list() {
-  local json=0 view
   case "${1:-}" in
-    --json) json=1 ;;
-    "") ;;
+    --json | "") run_compiled todo target -- "" "${1:-}" ;;
     *) usage "bercail todo: usage: bercail todo target list [--json]" ;;
   esac
-  view="$(_todo_targets_view "$(_todo_state)")" || return 1
-  if ((json)); then
-    jq . <<<"$view"
-    return 0
-  fi
-  jq -r --arg home "$HOME" "$TODO_TARGET_TEXT"'if length == 0
-    then "no todo targets yet: bercail todo target add <name> <to-do list URL>"
-    else (.[] | text), (if any(.default) then empty else "no default: a todo with no route needs --target (bercail todo route --default <target>)" end) end' <<<"$view"
 }
 
 todo_target_show() {
-  local name="${1:-}" json=0 view
+  local name="${1:-}"
   case "$#:${2:-}" in
-    1:) ;;
-    2:--json) json=1 ;;
+    1: | 2:--json) ;;
     *) name="" ;;
   esac
   [[ -n "$name" && "$name" != -* ]] || usage "bercail todo: usage: bercail todo target show NAME [--json]"
-  view="$(_todo_targets_view "$(_todo_state)")" || return 1
-  view="$(jq -c --arg n "$name" '.[] | select(.name == $n)' <<<"$view")"
-  [[ -n "$view" ]] || { _todo_err "no todo target \"$name\" (bercail todo target list)"; return 1; }
-  if ((json)); then
-    jq . <<<"$view"
-  else
-    jq -r --arg home "$HOME" "$TODO_TARGET_TEXT"'text' <<<"$view"
-  fi
+  run_compiled todo target -- "$name" "${2:-}"
 }
 
 # NAME URL: reads the list the URL names (or makes it, with --create) before
@@ -745,8 +678,8 @@ cmd_todo_target() {
 # are not open again. Read when the board is, so nothing polls.
 todo_board_json() {
   local state names name dir i=0 n err
-  state="$(_todo_state 2>&1)" || {
-    jq -nc --arg e "$(sed 's/^bercail todo: //' <<<"$state" | head -c 300)" '[{error: $e}]'
+  state="$(_todo_state 2>/dev/null)" || {
+    jq -nc --arg e "$(_todo_state_error | head -c 300)" '[{error: $e}]'
     return 0
   }
   names="$(jq -r '.targets | keys[]' <<<"$state")"
@@ -779,8 +712,8 @@ todo_board_json() {
 # optional.
 doctor_todo() {
   local state name line errs legacy
-  if ! state="$(_todo_state 2>&1)"; then
-    log "  broken  todos: ${state#bercail todo: }"
+  if ! state="$(_todo_state 2>/dev/null)"; then
+    log "  broken  todos: $(_todo_state_error)"
     return 0
   fi
   if [[ "$(jq '.targets | length' <<<"$state")" -eq 0 ]]; then
@@ -797,8 +730,7 @@ doctor_todo() {
     log "  ${line%%$'\t'*}  todos $name: $TODO_BACKEND, ${line#*$'\t'}"
   done < <(jq -r '.targets | keys[]' <<<"$state")
   rm -f "$errs"
-  # Targets that are no object fail jq here; doctor goes on without the hint.
-  legacy="$(jq -r '.targets.config | select(.from == "config.toml") | .backend' <<<"$state" 2>/dev/null)" || legacy=""
+  legacy="$(jq -r '.targets.config | select(.from == "config.toml") | .backend' <<<"$state")"
   [[ -z "$legacy" ]] \
     || log "  hint  todos: \"config\" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.$legacy] from config.toml"
 }

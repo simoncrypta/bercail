@@ -348,18 +348,15 @@ esac`,
   ).toBe("8 6 14");
 
   writeFileSync(config, "");
-  writeFileSync(targets, '{"targets":"abc"}\n');
-  expect(sameAsBash().output).not.toContain("todos");
   writeFileSync(
     targets,
     '{"targets":{"home":{"backend":"basecamp","account":"\\ufeff111","project":"222","todolist":"333"}}}\n',
   );
   expect(sameAsBash().output).toContain("  incomplete  todos home: basecamp, account");
-  writeFileSync(targets, '{"targets":[{"backend":"basecamp"}]}\n');
-  expect(sameAsBash().output).toContain("  unknown  todos 0: jq: error");
-  // The hint's jq fails on a second value: what it printed before is no hint.
-  writeFileSync(targets, '{"targets":{"config":{"backend":"basecamp","from":"config.toml"}}}\n{"targets":"abc"}\n');
-  sameAsBash();
+  for (const text of ['{"targets":"abc"}', '{"targets":[{"backend":"basecamp"}]}', '{"targets":{}}\n{"targets":{}}']) {
+    writeFileSync(targets, text);
+    expect(sameAsBash().output).toContain(`  broken  todos: ${targets} is not the JSON bercail todo writes`);
+  }
 });
 
 it("a todo list whose basecamp is killed by a signal is unreachable with 128 and the signal, as bash's $? reads it", (ctx) => {

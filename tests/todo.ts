@@ -14,6 +14,7 @@ export const fizzyCard = "https://app.fizzy.do/6102600/cards";
 
 export function todo(ctx: TestContext) {
   const shell = isolateCli(ctx);
+  shell.needCompiled(ctx);
   const { dir, home, env, run, stub, log } = shell;
   const bc = join(dir, "bc");
   const todos = join(bc, "todos.json");
@@ -106,7 +107,6 @@ todolist = "333"
     return repo;
   }
   function repoWithIssue(name = "app", id = "app-7", title = "Put the HA box on the tailnet") {
-    shell.needCompiled(ctx);
     const repo = init(name);
     git(repo, "commit", "-q", "--allow-empty", "-m", "init");
     const fake = join(repo, ".beads/fake");

@@ -23,12 +23,13 @@ import {
 import type { Catalog, Provider } from "../bstack.ts";
 import { BRIDGE, catalog, known, newest as newestOf, providers, releases, shepModel, variant } from "../bstack.ts";
 import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
-import { at } from "../json.ts";
+import { at, compact } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
 import { routineLoopStatus } from "../routineList.ts";
 import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
 import { skillIds, skillLink } from "../skills.ts";
+import { todoState } from "../todo.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -201,9 +202,6 @@ const DESK_HERDR_RESUME_MIN = "0.1.23";
 // lib/todo/*.sh, the backends `bercail todo` has, as _todo_backends lists
 // them. tests/doctor_compiled_more.test.ts fails when the two lists differ.
 const TODO_BACKENDS = ["basecamp", "fizzy"];
-// _todo_state's merge: [todo] in config.toml is the target "config".
-const TODO_STATE = `{default: .default, targets: (.targets // {}), routes: (.routes // {})}
-  | if $legacy == "" then . else .targets.config = ($fields + {backend: $legacy, from: "config.toml"}) | .default //= "config" end`;
 // _todo_basecamp's envelope, its error, and todo_basecamp_check's line for a list that answers.
 const TODO_ENVELOPE = 'type == "object" and .ok != false and has("data")';
 const TODO_ERROR = ".error.message? // .error? // .message? // .summary? // empty | strings";
@@ -1423,13 +1421,11 @@ const sections = Effect.gen(function* () {
   // an old [todo] in config.toml, the target "config": whether its list
   // answers. Then a hint to move the old one. Never a failure: todos are optional.
   const todos = Effect.gen(function* () {
-    // Bash reads all of it through jq. Without one, a todo.json is unreadable,
-    // and with none Bash prints the shell's own words for the merge.
+    // Only the checks need jq. Without one there is nothing to say of a target.
     const jq = yield* found("jq");
     const file = `${parent(user.file)}/todo.json`;
-    const exists = yield* regular(file);
-    const written = exists && jq !== undefined ? yield* jqOn(jq, ["-ce", 'select(type == "object")', file]) : undefined;
-    if (written?.ok === false || (exists && jq === undefined)) {
+    const state = yield* Effect.option(todoState);
+    if (Option.isNone(state) || (jq === undefined && (yield* regular(file)))) {
       return yield* log(
         `  broken  todos: ${file} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`,
       );
@@ -1437,24 +1433,12 @@ const sections = Effect.gen(function* () {
     if (jq === undefined) {
       return yield* log("  broken  todos: jq: command not found");
     }
-    const records = Option.getOrElse(user.records, () => []);
-    const legacy = configValue(records, ["todo"], "backend") ?? "";
-    // [todo.<backend>]'s values as jq's tostring gives them, a key's last one.
-    const fields = Object.fromEntries(
-      records.flatMap((record) =>
-        "value" in record && record.section.length === 2 && record.section[0] === "todo" && record.section[1] === legacy
-          ? [[record.key, text([record], record.section, record.key)]]
-          : [],
-      ),
-    );
-    const merge = ["-c", "--arg", "legacy", legacy, "--argjson", "fields", JSON.stringify(fields), TODO_STATE];
-    const state = yield* jqOn(jq, merge, written?.out ?? "{}");
-    if (!state.ok) {
-      return yield* log(`  broken  todos: ${captured(state.stderr) || `${jq}: cannot execute`}`);
+    const ask = (...args: ReadonlyArray<string>) => jqOn(jq, args, compact(state.value));
+    const count = yield* ask(".targets | length");
+    if (!count.ok) {
+      return yield* log(`  broken  todos: ${captured(count.stderr) || `${jq}: cannot execute`}`);
     }
-    const ask = (...args: ReadonlyArray<string>) => jqOn(jq, args, state.out);
-    // [[ "$count" -eq 0 ]]: no count is 0 too.
-    if (["", "0"].includes((yield* ask(".targets | length")).out)) {
+    if (count.out === "0") {
       return yield* log(
         "  --  todos: no target (bercail todo target add <name> <to-do list URL>; docs/config.md#todos)",
       );
