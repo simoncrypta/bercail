@@ -847,6 +847,9 @@ and `--issue` when there is one, and say so in one line with its link:
   the trunk has it, then runs it with a warning where the repo's
   `shep_may_run` lists `land ref delete`. Otherwise it puts it on a card,
   whose brief says whether it defaults to Allow when nobody answers.
+  For refs left by failed or replaced lands, run `bercail land sweep --dry-run
+  <checkout>`, then `bercail land sweep <checkout>`, under the same entry. It
+  names each ref it keeps: never delete one of those another way.
   When several desks' changes share a base, land them one at a time: once
   one reaches the trunk, the others bring their change onto it and rerun
   /validate before their own `bercail land`.

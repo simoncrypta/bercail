@@ -3,7 +3,8 @@
 //   bercail guard ask <ticket>   put the card up, wait for the person, run it once on Allow
 //   bercail guard check          a guard card's live check: {op, facts} on stdin, {reasons} out
 //   bercail guard decide         the guard's decision on a command as Shep: {command, cwd} on stdin
-import { execFileSync, spawn } from "node:child_process";
+//   bercail guard land-sweep     what bercail land sweep runs
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +18,7 @@ import {
   guardAsks,
   guardDefault,
   guardOperation,
+  landSweep,
   markStart,
   onDisk,
   opTarget,
@@ -139,11 +141,13 @@ export function brief(ticket: GuardTicket, cls: GuardDefault): string {
         ? `It trusts this policy file:\n${f.trust}\n`
         : f.kind === "command" && "tag" in f
           ? `${f.tag}\n`
-          : f.kind === "command" && "space" in f
-            ? `It closes ${f.space}, where no terminal is working or blocked.\n`
-            : f.kind === "trail merge" && f.policyTrust
-              ? `It changes the repo's .bercail/policy.toml: once the merge ran and ${f.base} on origin holds it, your Allow fast-forwards ${f.checkout} there and trusts that file, sha256 ${f.policyTrust.sha256}, as bercail policy trust would. Its diff against ${f.base} on origin:\n${f.policyTrust.diff}\n`
-              : "";
+          : f.kind === "command" && "sweep" in f
+            ? `It deletes the land CI refs on ${f.sweep} whose commit, or the same change, the default branch there has, each leased at that commit, as it finds them when it runs. bercail land sweep --dry-run ${f.dir} lists them.\n`
+            : f.kind === "command" && "space" in f
+              ? `It closes ${f.space}, where no terminal is working or blocked.\n`
+              : f.kind === "trail merge" && f.policyTrust
+                ? `It changes the repo's .bercail/policy.toml: once the merge ran and ${f.base} on origin holds it, your Allow fast-forwards ${f.checkout} there and trusts that file, sha256 ${f.policyTrust.sha256}, as bercail policy trust would. Its diff against ${f.base} on origin:\n${f.policyTrust.diff}\n`
+                : "";
   const desk = f.kind === "command" && "answer" in f ? `${f.answer}\n` : "";
   return `${desk}Shep ran: ${ticket.command}. On Allow, its worker guard-ask-${ticket.id} runs ${facts}, once, and only if none of that has changed. ${diff}${atDeadline(ticket, cls)}`;
 }
@@ -506,11 +510,33 @@ async function decide() {
   );
 }
 
+// bercail land sweep [--dry-run] <checkout>: what it deletes, or would, and why each other land ref stays.
+async function sweep(args: string[]) {
+  const [checkout = "", ...more] = args.filter((arg) => arg !== "--dry-run");
+  if (!checkout || checkout.startsWith("-") || more.length || args.length > 2) {
+    console.error("bercail land: usage: bercail land sweep [--dry-run] <checkout>");
+    process.exitCode = 2;
+    return;
+  }
+  if (process.env.BERCAIL_ROLE !== "shep") throw new Error("a land ref sweep is Shep's (BERCAIL_ROLE=shep)");
+  const { deletes, kept, argv, cwd } = await landSweep(resolve(checkout));
+  for (const { ref, why } of kept) console.log(`kept ${ref}: ${why}`);
+  if (args.length === 2) {
+    for (const { ref } of deletes) console.log(`would delete ${ref}`);
+    return console.log(`would delete ${deletes.length}, keep ${kept.length}`);
+  }
+  // git names each ref it deletes, and one its lease refuses; the rest still go.
+  if (deletes.length && spawnSync(argv[0], argv.slice(1), { cwd, env: cleanEnv(), stdio: "inherit" }).status !== 0)
+    throw new Error("git push did not delete every ref it was given (see above); run the sweep again");
+  console.log(`deleted ${deletes.length}, kept ${kept.length}`);
+}
+
 async function main() {
   const [cmd, ...args] = process.argv.slice(2);
   if (cmd === "ask" && args.length === 1) return ask(args[0]);
   if (cmd === "check" && !args.length) return check();
   if (cmd === "decide" && !args.length) return decide();
+  if (cmd === "land-sweep") return sweep(args);
   throw new Error("usage: bercail guard ask <ticket> | bercail guard check | bercail guard decide");
 }
 

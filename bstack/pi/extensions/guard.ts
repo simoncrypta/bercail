@@ -178,6 +178,9 @@ const leaseAsk = ({ remote, spec, lease }: Restack) =>
   `Allow this force-with-lease push to ${remote}: ${spec.split(":")[0]} as ${lease.ref}, replacing ${lease.old}? It fails if ${lease.ref} there is no longer ${lease.old}. No keeps it local for the person.`;
 const landDeleteAsk = ({ remote, deletes }: LandDeletes) =>
   `Allow this delete on ${remote} of ${deletes.map((d) => `${d.ref} at ${d.old}`).join(", ")}? Each fails if its ref there is no longer that commit. No keeps them for the person.`;
+const landSweepAsk =
+  "Sweep the land CI refs of this checkout's origin? It deletes each one whose commit, or the same change, the trunk there has, and leaves the rest.";
+const landSweepShape = "a land ref sweep is handed off only as bercail land sweep <checkout>";
 const landDeleteBeside =
   "A delete of landed CI refs goes alone in its message: Pi checks every call of a message before it runs any, so the guard would read the trunk before a push beside it lands. Send it again, alone, once the trunk push has returned.";
 const mirror = "git push --mirror is blocked.";
@@ -2701,6 +2704,12 @@ function isLand(words: string[]): boolean {
   return plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "land");
 }
 
+// bercail land sweep: a delete of every landed CI ref on origin, but for its --dry-run, which only reads.
+function sweepsLand(words: string[]): boolean {
+  const plain = plainWords(words);
+  return plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "land" && plain[i + 2] === "sweep");
+}
+
 // bercail land run, or the ledger's land steps: only the person's pick starts them.
 function runsLandWorker(words: string[]): boolean {
   const plain = plainWords(words);
@@ -2791,11 +2800,15 @@ function decideHcInput(words: string[], input: GuardInput, subs: boolean): Guard
   return kind === "own" || input.role === "shep" ? allow : block(hcInputRefused(target));
 }
 
-// Only the guard launches the worker. Runners and hc check their entry script as its own command.
+// Only the guard launches the worker, and only bercail land sweep runs its land-sweep.
+// Runners and hc check their entry script as its own command.
 function runsGuardAsk(words: string[]): boolean {
   if (basename(words[0] ?? "") === "guard-ask.ts") return true;
   const plain = plainWords(words);
-  return plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "guard" && plain[i + 2] === "ask");
+  return plain.some(
+    (word, i) =>
+      basename(word) === "bercail" && plain[i + 1] === "guard" && ["ask", "land-sweep"].includes(plain[i + 2]),
+  );
 }
 
 // bercail shep pick, or the question helper's pick: the person's picker on a terminal.
@@ -4685,6 +4698,8 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     if (writesTodo(words) && input.role !== "shep") decision = worse(decision, block(basecampWrite));
     if (setsTodoTarget(words) && input.role !== "shep") decision = worse(decision, block(todoTargets));
     if (isLand(words) && input.role !== "shep") decision = worse(decision, block(landCommand));
+    if (sweepsLand(words) && !words.includes("--dry-run"))
+      decision = worse(decision, askOr(here, landSweepAsk, headless, "publish"));
     if (runsLandWorker(words)) decision = worse(decision, block(landWorker));
     decision = worse(decision, decideAccountCli(words, input.role));
     decision = worse(decision, decideWrites(words, raw, redirects, here, subbed));
@@ -5239,6 +5254,8 @@ export type GuardFacts =
   | { kind: "command"; dir: string; argv: string[]; trust: string }
   // An annotated release tag, in the repo's real path: the commit's hash, which the card shows.
   | { kind: "command"; dir: string; argv: string[]; tag: string }
+  // A sweep of landed CI refs, in the checkout it names: the remote it sweeps, which the card shows.
+  | { kind: "command"; dir: string; argv: string[]; sweep: string }
   // A Herdr space's close: the space, its folder and whether that is there, which the card shows.
   | { kind: "command"; dir: string; argv: string[]; space: string }
   // job: the job the worktree's latest handoff names; closedJob: that job, while it reads closed.
@@ -5430,6 +5447,7 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
     if (dir === undefined) return "its --repo names no one folder";
     return { kind: "trail merge", dir, trail: change ?? job[1], job: words[3] };
   }
+  if (sweepsLand(words) && (words.length !== 4 || words[1] !== "land" || words[2] !== "sweep")) return landSweepShape;
   // A desk answer's Yes goes to a card only in its one shape; a No or a --dry-run runs unasked.
   if (answersDesk(words) && !deskYes(words) && !deskAnswerArgs(words)?.dry && deskAnswerArgs(words)?.answer !== "no")
     return "a desk answer's Yes is handed off only as bercail desk answer DESK yes --prompt ID";
@@ -6082,6 +6100,7 @@ export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<G
   if (op.kind === "command" && isPolicyTrust(op.argv)) return pinPolicyTrust(read, realpathSync(op.dir), op.argv);
   if (op.kind === "command" && editsConfig(op.argv)) return pinConfigEdit(read, realpathSync(op.dir), op.argv);
   if (op.kind === "command" && answersDesk(op.argv)) return pinDeskAnswer(read, op.dir, op.argv);
+  if (op.kind === "command" && sweepsLand(op.argv)) return pinLandSweep(read, op.dir, op.argv[3]);
   if (op.kind === "command" && op.argv[0] === "git") return pinTag(read, op.dir, op.argv);
   if (op.kind === "command" && closesSpace(op.argv)) return pinSpaceClose(read, realpathSync(op.dir), op.argv);
   if (op.kind === "command") return { kind: "command", dir: realpathSync(op.dir), argv: op.argv };
@@ -6308,8 +6327,19 @@ async function pinLease(read: Read, dir: string, url: string, asked: string, pin
 // worker's last one too, reads it again. The history is the commits' own, as it is for a
 // trail merge.
 async function pinLandDeletes(read: Read, dir: string, url: string, deletes: { ref: string; old: string }[]) {
+  const { there, loss } = await landTrunk(read, dir, url, ...deletes.map((d) => d.ref));
+  for (const { ref, old } of deletes) {
+    const now = there.find((line) => line.split("\t")[1] === ref)?.split("\t")[0];
+    if (now !== old) fail(`${ref} is at ${now ?? "nothing"} on ${urlText(url)}, not ${old}`);
+    const why = await loss({ ref, old });
+    if (why) fail(`${ref} at ${old}: ${why}`);
+  }
+}
+
+// What the remote lists now for these ref patterns, and why deleting one of those refs could
+// lose something: undefined when its default branch holds the commit or made its change again.
+async function landTrunk(read: Read, dir: string, url: string, ...refs: string[]) {
   const git = historyGit(read, dir);
-  const refs = deletes.map((d) => d.ref);
   const listed = await git("ls-remote", "--symref", "--end-of-options", url, "HEAD", ...refs).catch(
     unchecked("the remote"),
   );
@@ -6319,15 +6349,74 @@ async function pinLandDeletes(read: Read, dir: string, url: string, deletes: { r
   if (!trunk || !tip) fail(`the guard cannot read the default branch of ${urlText(url)}`);
   if (!(await git("cat-file", "-t", tip).catch(() => "")).startsWith("commit"))
     fail(`${trunk} is at ${tip} on ${urlText(url)}, which ${dir} does not have; fetch it first`);
-  for (const { ref, old } of deletes) {
-    if (ref === trunk) fail(`${ref} is the default branch of ${urlText(url)}`);
-    const now = there.find((line) => line.split("\t")[1] === ref)?.split("\t")[0];
-    if (now !== old) fail(`${ref} is at ${now ?? "nothing"} on ${urlText(url)}, not ${old}`);
-    if (!(await isAncestor(git, old, tip)) && !(await replayedOn(git, old, tip)))
-      fail(
-        `${old}, which ${ref} holds, is not on ${trunk} of ${urlText(url)}, and no commit there makes the same change, so deleting the ref could lose it`,
-      );
+  const loss = async ({ ref, old }: { ref: string; old: string }) => {
+    if (ref === trunk) return `it is the default branch of ${urlText(url)}`;
+    if ((await isAncestor(git, old, tip)) || (await replayedOn(git, old, tip))) return undefined;
+    return `its commit is not on ${trunk} of ${urlText(url)}, and no commit there makes the same change, so deleting the ref could lose it`;
+  };
+  return { there, loss };
+}
+
+// A sweep names its checkout's top folder, whose policy speaks for it and whose origin it sweeps.
+async function pinLandSweep(read: Read, at: string, checkout: string) {
+  const named = realpathSync(placeIn(at, checkout) ?? fail(landSweepShape));
+  const dir = realpathSync(await read("git", ["-C", named, "rev-parse", "--show-toplevel"], named));
+  if (dir !== named) fail(`${checkout} is not the checkout's top folder`);
+  const url = await pinUrl(read, dir, "origin");
+  return { kind: "command" as const, dir, argv: ["bercail", "land", "sweep", dir], sweep: urlText(url) };
+}
+
+// Why a landed CI ref's land is not over: the wait bercail land started for its commit still
+// runs, or a GitHub Actions run on the ref does. Other apps' check suites can stay queued for good.
+async function landLive(read: Read, dir: string, url: string, { ref, old }: { ref: string; old: string }) {
+  const labels = ["--label", "bercail.land=wait", "--label", `bercail.land_head=${old}`];
+  const { terminals } = JSON.parse(await read("hc", ["ls", "--json", ...labels], dir));
+  if (!Array.isArray(terminals)) fail("hc ls listed no terminals, so its land may still wait on CI");
+  if (terminals.length) return `its land still waits on CI in hc terminal ${terminals[0].address}`;
+  const [forge, owner, name] = repoOfUrl(url) ?? [];
+  if (forge !== "gh") return undefined;
+  const path = `repos/${owner}/${name}/commits/${old}/check-suites?per_page=100`;
+  const shown = JSON.parse(await read("gh", ["api", "--hostname", "github.com", path], dir));
+  const suites = shown?.check_suites;
+  if (!Array.isArray(suites) || suites.length !== shown.total_count)
+    fail("GitHub did not list all its check suites, so its CI may still run");
+  const branch = ref.slice("refs/heads/".length);
+  const runs = suites.some(
+    (s) => s.app?.slug === "github-actions" && s.head_branch === branch && s.status !== "completed",
+  );
+  return runs ? "its CI still runs on GitHub" : undefined;
+}
+
+/** A sweep of origin's land CI refs (bercail-1vsg9): the push that deletes each one a delete
+ *  of it alone would run for with no card, leased, and why each other one stays. */
+export async function landSweep(checkout: string, read: Read = readOut) {
+  const { dir } = await pinLandSweep(read, "/", checkout);
+  const gitDir = await read("git", ["-C", dir, "rev-parse", "--absolute-git-dir"], dir);
+  const url = await pinUrl(read, dir, "origin");
+  const { there, loss } = await landTrunk(read, dir, url, "refs/heads/bercail-land/*");
+  // Every ref asks the same of the policy and origin: read once.
+  const answers = new Map<string, Promise<string>>();
+  const once: Read = (command, args, cwd, env) => {
+    const key = JSON.stringify([command, args, cwd, env]);
+    if (!answers.has(key)) answers.set(key, read(command, args, cwd, env));
+    return answers.get(key)!;
+  };
+  const deletes: { ref: string; old: string }[] = [];
+  const kept: { ref: string; why: string }[] = [];
+  for (const line of there) {
+    const [old, ref = ""] = line.split("\t");
+    if (!objectId.test(old) || !ref.startsWith("refs/heads/bercail-land/")) continue;
+    const one = { ref, old };
+    const check = async () => {
+      if (!landRef.test(ref)) return "its name is not one the guard's delete can name";
+      const own = await landDeleteDefault({ dir, url, deletes: [one] }, once);
+      return own.defaults ? ((await loss(one)) ?? (await landLive(read, dir, url, one))) : own.why;
+    };
+    const why = await check().catch((error: Error) => `it could not be checked (${error.message})`);
+    if (why) kept.push({ ref, why });
+    else deletes.push(one);
   }
+  return { deletes, kept, ...runOf({ kind: "push", dir, gitDir, url, refspecs: [], deletes }) };
 }
 
 const isAncestor = (git: ReturnType<typeof historyGit>, commit: string, of: string) =>
@@ -6562,11 +6651,11 @@ async function pinSpaceClose(read: Read, dir: string, words: string[]) {
 // The fixed argv the worker runs, and where: never the text Shep wrote. A push goes
 // to the pinned URL with no tags or submodules a config could add, each commit as
 // <hash>^{commit}, which no ref named like the hash can shadow.
-// A config edit, a policy trust or a desk answer pins the word bercail and runs this process's bercail:
+// A config edit, a policy trust, a land ref sweep or a desk answer pins the word bercail and runs this process's bercail:
 // Shep's session finds it on PATH and the worker by its path, so a pinned path would
 // read as changed in the worker and never run.
 export function runOf(facts: GuardFacts): { argv: string[]; cwd: string } {
-  if (facts.kind === "command" && ("diff" in facts || "trust" in facts || "answer" in facts))
+  if (facts.kind === "command" && ("diff" in facts || "trust" in facts || "sweep" in facts || "answer" in facts))
     return { argv: [process.env.BERCAIL_BIN || "bercail", ...facts.argv.slice(1)], cwd: facts.dir };
   if (facts.kind === "command") return { argv: facts.argv, cwd: facts.dir };
   if (facts.kind === "cleanup" && "gone" in facts)
@@ -6818,13 +6907,14 @@ const pinnedCommand = (program: string, args: string[], cwd: string, env: string
   return `cd ${shellWord(cwd)} && ${set.join(" ")} ${argvText([program, ...args])}`;
 };
 
-// An operation shep_may_run could name, read from Shep's words: a cleanup, a delete of
-// landed CI refs, a trail job's merge, or an entire trail link of any shape (withoutCard says
+// An operation shep_may_run could name, read from Shep's words: a cleanup, a delete or a
+// sweep of landed CI refs, a trail job's merge, or an entire trail link of any shape (withoutCard says
 // which shape it takes).
 const mayRunOp = (op: GuardOp) =>
   op.kind === "cleanup" ||
   (op.kind === "push" && op.deletes !== undefined) ||
   (op.kind === "trail merge" && op.job !== undefined) ||
+  (op.kind === "command" && sweepsLand(op.argv)) ||
   (op.kind === "command" && op.argv[1] === "trail" && op.argv[2] === "link" && basename(op.argv[0]) === "entire");
 
 // Every PATH folder absolute: an empty or relative one is the current folder, which
@@ -7193,12 +7283,13 @@ function cardWhy(facts: GuardFacts): string | undefined {
   return undefined;
 }
 
-// The operation's name in shep_may_run: a cleanup, a delete of one landed CI ref, a trail
-// job's merge, or a trail link.
+// The operation's name in shep_may_run: a cleanup, a delete of one landed CI ref or a sweep
+// of them, a trail job's merge, or a trail link.
 function mayRunName(facts: GuardFacts): string | undefined {
   if (facts.kind === "cleanup") return facts.kind;
   // The one ref a ready land event prints: a delete of several is not atomic, and goes to a card.
   if (facts.kind === "push" && facts.deletes?.length === 1) return "land ref delete";
+  if (facts.kind === "command" && "sweep" in facts) return "land ref delete";
   // A trail job's merge (bercail job merge), which checks the job and closes it: not a bare entire trail merge.
   if (facts.kind === "trail merge" && facts.job) return facts.kind;
   if (facts.kind === "command" && plainLink(facts.argv, true)) return "trail link";
@@ -7232,6 +7323,8 @@ export async function withoutCard(facts: GuardFacts, read: Read = readOut): Prom
       const land = await landDeleteDefault({ ...facts, deletes: facts.deletes }, read);
       return land.defaults ? allowed(land.why) : { run: false, why: land.why };
     }
+    if (facts.kind === "command" && "sweep" in facts)
+      return allowed(`the sweep deletes on ${facts.sweep} only refs whose own delete that entry covers`);
     const seen = await privateTarget(facts, read, dir, policy.entire);
     if (!("what" in seen)) return { run: false, why: seen.why };
     const second = await secondChange(facts, read, dir);

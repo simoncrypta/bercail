@@ -380,6 +380,8 @@ main() {
       # The background CI wait, and a land card's worker, run this bercail.
       BERCAIL_SELF="$(bercail_bin_dir)/bercail"
       export BERCAIL_SELF
+      # A sweep makes the guard's own checks of each ref, so the guard's worker runs it.
+      [[ "${1:-}" != sweep ]] || exec "$BERCAIL_SELF" guard land-sweep "${@:2}"
       compiled land "$@"
       ;;
     guard)

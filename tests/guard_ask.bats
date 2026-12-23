@@ -224,6 +224,43 @@ pushes() { git -C "$ORIGIN" reflog show --format=%H refs/heads/feature 2>/dev/nu
   [[ "$(git -C "$ORIGIN" rev-parse "$ref")" == "$sha" ]] || fail "the ref went"
 }
 
+@test "bercail land sweep deletes the landed CI refs of a local origin and names what it keeps; --dry-run deletes none" {
+  printf '#!/bin/sh\necho "{\\"terminals\\":[]}"\n' >"$BATS_TEST_TMPDIR/bin/hc"
+  chmod +x "$BATS_TEST_TMPDIR/bin/hc"
+  git -C "$REPO" push -q origin main
+  git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
+  sha="$(git -C "$REPO" rev-parse main)"
+  lost="$(git -C "$REPO" commit-tree -p main -m lost "main^{tree}")"
+  git -C "$REPO" push -q origin "$sha:refs/heads/bercail-land/a/$sha" "$sha:refs/heads/bercail-land/b/$sha" \
+    "$lost:refs/heads/bercail-land/c/$lost"
+  land_refs() { git -C "$ORIGIN" for-each-ref --format='%(refname:lstrip=3)' refs/heads/bercail-land; }
+
+  run bercail land sweep --dry-run "$REPO"
+  [[ $status -eq 0 && "$output" == *"kept refs/heads/bercail-land/c/$lost: its commit is not on refs/heads/main"*"would delete 2, keep 1" ]] \
+    || fail "dry run: $output"
+  [[ "$(land_refs | wc -l)" -eq 3 ]] || fail "the dry run deleted: $(land_refs)"
+  BERCAIL_ROLE='' run bercail land sweep "$REPO"
+  [[ $status -eq 1 && "$(land_refs | wc -l)" -eq 3 ]] || fail "a desk swept: $output"
+  run bercail land sweep "$REPO" --dry-runs
+  [[ $status -eq 2 && "$output" == *"usage: bercail land sweep"* ]] || fail "usage: $output"
+
+  run bercail land sweep "$REPO"
+  [[ $status -eq 0 && "$output" == *"deleted 2, kept 1" ]] || fail "sweep: $output"
+  [[ "$(land_refs)" == "c/$lost" ]] || fail "left: $(land_refs)"
+  [[ "$(git -C "$ORIGIN" rev-parse main)" == "$sha" ]] || fail "the trunk moved"
+
+  # From a card, on the person's Allow.
+  git -C "$REPO" push -q origin "$sha:refs/heads/bercail-land/a/$sha"
+  id="$(ticket "bercail land sweep $REPO")"
+  worker "$id"
+  token="$(card "$id")"
+  ledger "$id" | jq -e --arg o "$ORIGIN" '.brief | contains("deletes the land CI refs on \($o) whose commit") and contains("It waits for you")' \
+    >/dev/null || fail "card: $(ledger "$id")"
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(land_refs)" == "c/$lost" ]] || fail "the card's sweep left: $(land_refs)"
+}
+
 @test "a CI-ref delete whose ls-remote fails is tried again, and still failing is reported as could not check, never as changed" {
   git -C "$REPO" push -q origin main
   git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main

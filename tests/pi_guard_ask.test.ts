@@ -26,6 +26,7 @@ import guard, {
   changedFacts,
   guardDefault,
   guardOperation,
+  landSweep,
   markStart,
   opTarget,
   opWhat,
@@ -3178,6 +3179,136 @@ test.each([
   expect(got?.reason).toMatch(why);
   expect(shep.ran.command).toBe(command);
   expect(cards(shep)).toBe(1);
+});
+
+// bercail-1vsg9: the backlog of land refs, in one command. hc answers with the waits `waiting`
+// names by their commit; bercail policy show, with the policy of landRepo.
+const waiting = (...shas: string[]) =>
+  writeFileSync(
+    join(dir, "bin/hc"),
+    `#!/bin/sh\ncase "$*" in\n${shas.map((sha) => `*bercail.land=wait*bercail.land_head=${sha}*) echo '{"terminals":[{"address":"t7"}]}' ;;\n`).join("")}*) echo '{"terminals":[]}' ;;\nesac\n`,
+    { mode: 0o755 },
+  );
+const short = (ref: string) => ref.slice("refs/heads/bercail-land/".length);
+
+test("a sweep deletes the land refs whose commit or change the trunk has, and keeps and names each other one", async () => {
+  const { sha, ref } = landRepo();
+  const again = superseded("a\n", "a\n");
+  const push = (name: string, commit: string) => {
+    git("push", "-q", "origin", `${commit}:refs/heads/bercail-land/${name}`);
+    return name;
+  };
+  const lost = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "never landed");
+  const live = git("rev-parse", "HEAD");
+  push(`lost/${lost}`, lost);
+  push("feature/kept", sha);
+  push(`a+b/${sha}`, sha);
+  push(`live/${live}`, live);
+  git("push", "-q", "origin", `${sha}:refs/heads/feature`);
+  waiting(live);
+  const { deletes, kept, argv, cwd } = await landSweep(repo);
+  expect(deletes.map((d) => d.ref).toSorted()).toStrictEqual([ref, again.ref].toSorted());
+  expect(Object.fromEntries(kept.map((k) => [short(k.ref), k.why]))).toStrictEqual({
+    [`lost/${lost}`]: expect.stringMatching(/^its commit is not on refs\/heads\/main of .*, and no commit there makes/),
+    "feature/kept": expect.stringMatching(/not land's own/),
+    [`a+b/${sha}`]: "its name is not one the guard's delete can name",
+    [`live/${live}`]: "its land still waits on CI in hc terminal t7",
+  });
+  // One moved after the check keeps its new commit; the other still goes, and nothing else does.
+  git("push", "-q", "--force", "origin", `${lost}:${ref}`);
+  expect(() => execFileSync(argv[0], argv.slice(1), { cwd, stdio: "pipe" })).toThrow(/stale info/);
+  expect(onOrigin(ref)).toBe(lost);
+  expect(onOrigin(again.ref)).toBe("");
+  for (const name of [`bercail-land/lost/${lost}`, "bercail-land/feature/kept", `bercail-land/live/${live}`, "feature"])
+    expect(onOrigin(`refs/heads/${name}`), name).not.toBe("");
+});
+
+test("a sweep keeps every ref where origin pushes to another remote than it fetches from", async () => {
+  const { ref } = landRepo();
+  waiting();
+  const fork = join(dir, "fork.git");
+  execFileSync("git", ["clone", "-q", "--mirror", origin, fork]);
+  git("remote", "set-url", "--push", "origin", fork);
+  expect(await landSweep(repo)).toMatchObject({
+    deletes: [],
+    kept: [{ ref, why: expect.stringMatching(/origin is not one URL/) }],
+  });
+});
+
+const suite = (over: Record<string, unknown>) => ({ app: { slug: "github-actions" }, status: "completed", ...over });
+test.each([
+  ["whose CI passed", (branch: string) => [suite({ head_branch: branch })], null],
+  [
+    "whose commit's CI runs on the trunk only",
+    (branch: string) => [suite({ head_branch: branch }), suite({ head_branch: "main", status: "in_progress" })],
+    null,
+  ],
+  [
+    "another app's check suite never starts on",
+    (branch: string) => [suite({ head_branch: branch, app: { slug: "render" }, status: "queued" })],
+    null,
+  ],
+  [
+    "whose CI is queued",
+    (branch: string) => [suite({ head_branch: branch, status: "queued" })],
+    /^its CI still runs on GitHub$/,
+  ],
+  ["whose check suites GitHub cuts short", () => ({ total_count: 101, check_suites: [] }), /did not list all/],
+  ["whose CI gh cannot read", () => undefined, /could not be checked \(gh down\)/],
+] as const)("a sweep of a GitHub origin: a landed ref %s", async (_name, answer, why) => {
+  const { sha, ref } = landRepo();
+  waiting();
+  const url = "https://github.com/acme/app.git";
+  git("remote", "set-url", "origin", url);
+  const read: Read = (command, args, cwd, env) => {
+    if (command !== "gh")
+      return readOut(
+        command,
+        args.map((arg) => (arg === url ? origin : arg)),
+        cwd,
+        env,
+      );
+    expect(args.join(" ")).toBe(`api --hostname github.com repos/acme/app/commits/${sha}/check-suites?per_page=100`);
+    const got = answer(ref.slice("refs/heads/".length));
+    if (!got) return Promise.reject(new Error("gh down"));
+    return Promise.resolve(JSON.stringify("length" in got ? { total_count: got.length, check_suites: got } : got));
+  };
+  const { deletes, kept } = await landSweep(repo, read);
+  if (why) expect([deletes, kept]).toStrictEqual([[], [{ ref, why: expect.stringMatching(why) }]]);
+  else expect([deletes, kept]).toStrictEqual([[{ ref, old: sha }], []]);
+});
+
+test("a sweep keeps a landed ref when hc cannot say whether its land still waits", async () => {
+  const { ref } = landRepo();
+  writeFileSync(join(dir, "bin/hc"), "#!/bin/sh\necho 'no core' >&2\nexit 1\n", { mode: 0o755 });
+  expect(await landSweep(repo)).toMatchObject({
+    deletes: [],
+    kept: [{ ref, why: expect.stringMatching(/could not be checked .*no core/) }],
+  });
+});
+
+test("where the trusted policy lists land ref delete, Shep's sweep runs with no card on the checkout it names; elsewhere it goes to one", async () => {
+  const { shep } = landRepo();
+  expect(await shep.bash(`bercail land sweep ${repo}`)).toBeUndefined();
+  expect(shep.ran.command).toBe(`cd ${repo} && GIT_TERMINAL_PROMPT=0 ${join(dir, "bin/bercail")} land sweep ${repo}`);
+  expect(readFileSync(join(dir, "state/bercail/guard-warnings.jsonl"), "utf8")).toContain(
+    'lists \\"land ref delete\\" in shep_may_run, and the sweep deletes on',
+  );
+  expect(await shep.bash(`bercail land sweep --dry-run ${repo}`)).toBeUndefined();
+  expect(cards(shep)).toBe(0);
+  mkdirSync(join(repo, "sub"));
+  expect((await shep.bash(`bercail land sweep ${repo}/sub`))?.reason).toMatch(/sub is not the checkout's top folder/);
+  expect((await shep.bash(`bercail land sweep ${repo} ${repo}`))?.reason).toMatch(
+    /handed off only as bercail land sweep/,
+  );
+  expect((await shep.bash(`bercail guard land-sweep ${repo}`))?.reason).toMatch(/are the guard's/);
+  expect(cards(shep)).toBe(0);
+  writeFileSync(join(dir, "policies", repo.replaceAll("/", "_")), JSON.stringify({ policy: { shep_may_run: [] } }));
+  expect((await shep.bash(`bercail land sweep ${repo}`))?.reason).toMatch(
+    /^Handed off, not run: .*command bercail land sweep .* does not list "land ref delete" in shep_may_run\.$/,
+  );
+  expect(cards(shep)).toBe(1);
+  expect((await session("").bash(`bercail land sweep ${repo}`))?.reason).toMatch(/is Shep's/);
 });
 
 test("a delete of two landed CI refs goes to a card: the opt-in names the one ref a ready land event prints", async () => {
