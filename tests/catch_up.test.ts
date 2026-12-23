@@ -403,6 +403,94 @@ for (const [what, trunk, edit, reason] of [
   });
 }
 
+// Landing commits the slice; when trunk moves first, the desk takes the commit back.
+const missedLand = `git -C desk commit -qm land; git -C desk reset -q --soft HEAD^
+  git -C trunk commit -qm later --allow-empty`;
+
+it("carries a slice put back after its land commit missed the trunk, even twice", (ctx) => {
+  const { sh, stage, catchUp, describe } = describedDesk(ctx);
+  stage(rewrite);
+  sh(`${missedLand}; echo fixed >>desk/mine; git -C desk add mine; ${missedLand}`);
+  describe();
+  const patch = sh("git -C desk diff --cached --binary");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("cd desk; git diff --quiet; git diff --cached --binary")).toBe(patch);
+  expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+});
+
+// The desk's rewrite, carried to trunk once already.
+function caughtUpDesk(ctx: TestContext) {
+  const fixture = describedDesk(ctx);
+  fixture.stage(`echo six >>trunk/shared; ${rewrite}`);
+  fixture.describe();
+  const { status, output } = fixture.catchUp();
+  expect(status, output).toBe(0);
+  return fixture;
+}
+
+for (const [when, setup] of [
+  ["again when trunk moves after a catch-up", "git -C trunk commit -qm later --allow-empty"],
+  ["when its land commit on top of a catch-up missed the trunk", missedLand],
+] as const) {
+  it(`carries a described slice ${when}`, (ctx) => {
+    const { sh, catchUp, describe } = caughtUpDesk(ctx);
+    sh(setup);
+    describe();
+    const patch = sh("git -C desk diff --cached --binary");
+    const { status, output } = catchUp();
+    expect(status, output).toBe(0);
+    expect(sh("cd desk; git diff --quiet; git diff --cached --binary")).toBe(patch);
+    expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+  });
+}
+
+it("refuses a described slice that drops what the last catch-up brought in", (ctx) => {
+  const { sh, refused, describe } = caughtUpDesk(ctx);
+  sh("sed -i 's/six/seven/' desk/shared; git -C desk add shared; git -C trunk commit -qm later --allow-empty");
+  describe();
+  refused("shared: drops a line trunk added: six");
+});
+
+it("refuses a described slice after a switch away from a caught-up desk", (ctx) => {
+  const { sh, refused, describe } = caughtUpDesk(ctx);
+  sh("git -C desk switch -qc aside; git -C desk switch -q topic; git -C trunk commit -qm later --allow-empty");
+  describe();
+  refused("the index may revert trunk work");
+});
+
+for (const [what, setup] of [
+  [
+    "resets to its land commit and off it again",
+    `${missedLand}; git -C desk reset -q --hard HEAD@{1}; git -C desk reset -q --soft HEAD^`,
+  ],
+  [
+    "taking back a cherry-pick, even one titled like a commit",
+    `git -C desk commit -qm 'redo commit: land'; git -C desk reset -q --hard HEAD^
+      git -C desk cherry-pick HEAD@{1}; git -C desk reset -q --soft HEAD^
+      git -C trunk commit -qm later --allow-empty`,
+  ],
+  ["a soft reset forward, committed and taken back", `git -C desk reset -q --soft main; ${missedLand}`],
+  [
+    "a soft reset past two commits",
+    `git -C desk commit -qm one; echo more >>desk/mine; git -C desk commit -qam two
+      git -C desk reset -q --soft HEAD~2; git -C trunk commit -qm later --allow-empty`,
+  ],
+  ["edits staged since the land commit was taken back", `${missedLand}; echo more >>desk/mine; git -C desk add mine`],
+  [
+    "a switch since the land commit was taken back",
+    `${missedLand}; git -C desk switch -qc aside; git -C desk switch -q topic`,
+  ],
+] as const) {
+  it(`refuses a described slice after ${what}`, (ctx) => {
+    const { sh, stage, refused, describe } = describedDesk(ctx);
+    stage(rewrite);
+    sh(setup);
+    describe();
+    refused("the index may revert trunk work");
+  });
+}
+
 it("uses the named worktree even when CDPATH finds another desk first", (ctx) => {
   const { sh, stage } = desk(ctx);
   stage(`git -C trunk worktree add -qb nearby ../far/desk

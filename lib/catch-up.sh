@@ -212,6 +212,28 @@ _catch_up_continuation() {
   '
 }
 
+# Both reflogs show how the index came to sit on HEAD. It holds a new slice right
+# after an ordinary commit, or after catch-up's own fast-forward, which checked
+# it against every older checkout. A return to the same SHA after a switch or
+# reset does not count, except off the slice's own land commit when trunk moved
+# first: that puts the index back as it was, so look past the pair. Only the
+# last such commit must match the index; the desk may have fixed earlier ones.
+_catch_up_fresh() {
+  local head="$1" staged="$2" parent at=0
+  local -a log visits
+  mapfile -t log <<<"$3"
+  mapfile -t visits <<<"$4"
+  while [[ "${log[at]-}" == "$head reset: moving to "* && "${log[at+1]#* }" == 'commit: '* ]]; do
+    ((at)) || [[ "$(git rev-parse "${log[1]%% *}^{tree}")" == "$staged" ]] || return 1
+    at=$((at + 2))
+  done
+  [[ "${log[*]:0:at+1}" == "${visits[*]:0:at+1}" ]] || return 1
+  [[ "${log[at]-}" != "$head catch-up: fast-forward to "* ]] || return 0
+  parent="$(git show -s --format=%P "$head")"
+  [[ "$parent" != *' '* && "${log[at]-}" == "$head commit: "* &&
+     "${log[at+1]-}" == "$parent "* && "${visits[at+1]-}" == "$parent "* ]]
+}
+
 cmd_catch_up() {
   [[ $# == 1 && -n "$1" && "$1" != -* ]] || usage 'usage: bercail catch-up <worktree>'
   local branch trunk ref head tip gd state staged merged before after changed=unchanged path parent rc=0
@@ -247,19 +269,13 @@ cmd_catch_up() {
   # A no-op merge overwrites ORIG_HEAD and a switch can carry the index
   # from any earlier checkout. Replaying from each recorded base must not
   # restore trunk work missing from the index.
-  local history visits old base committed=false conflict=
+  local history visits old base fresh=false conflict=
   local -a bases=()
   history="$(LC_ALL=C git reflog show --format='%H %gs' "$branch")"
   visits="$(LC_ALL=C git reflog show --format='%H %gs' HEAD)"
   [[ "${history##*$'\n'}" == *' branch: Created from '* && -n "$visits" ]] \
     || die 'catch-up: cannot verify the desk base; inspect the branch and HEAD reflogs and staged patch'
-  # A return to the same SHA after a switch or reset is not a new slice.
-  parent="$(git show -s --format=%P "$head")"
-  if [[ "$parent" != *' '* && "${history%%$'\n'*}" == "$head commit: "* &&
-        "${history%%$'\n'*}" == "${visits%%$'\n'*}" &&
-        "${history#*$'\n'}" == "$parent "* && "${visits#*$'\n'}" == "$parent "* ]]; then
-    committed=true
-  fi
+  if _catch_up_fresh "$head" "$staged" "$history" "$visits"; then fresh=true; fi
   visits="$(printf '%s\n' "$history" "$visits" | cut -d ' ' -f1 | sort -u)"
   while read -r old; do
     [[ "$old" != "$head" ]] || continue
@@ -268,7 +284,7 @@ cmd_catch_up() {
     bases+=("$base")
     if merged="$(git --attr-source="$head" merge-tree --write-tree --merge-base="$base" "$head" "$staged")"; then
       [[ "${merged%%$'\n'*}" == "$staged" ]] && continue
-    elif [[ $? == 1 && "$committed" == true ]]; then
+    elif [[ $? == 1 && "$fresh" == true ]]; then
       conflict="$base"
       continue
     fi
