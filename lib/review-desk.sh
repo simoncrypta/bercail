@@ -5,18 +5,18 @@
 # tools, the pr-review rules, and review.ts, which keeps reads in the stack dir
 # and, in the desk, takes the CLI's turns from desk/inbox/.
 
-# shellcheck source=lib/pi-log.sh
-source "$(dirname "${BASH_SOURCE[0]}")/pi-log.sh"
+# CMD ARGS...: a compiled command on the deployed reviewer, with the profile check
+# of this lib/, so an update that swaps lib/ meanwhile mixes no releases.
+_review_deployed() {
+  local cmd="$1"
+  shift
+  run_compiled review-pr "$cmd" -- "${BASH_SOURCE[0]%/*}/pi-log.sh" "${BSTACK_PI_DIR:-$BERCAIL_SHARE_DIR/pi}" "$@"
+}
 
-# The reviewer's argv, into R_PI.
+# The reviewer's argv, as bercail update deploys it, into R_PI.
 _review_pi_argv() {
-  local file="${BSTACK_PI_DIR:-$BERCAIL_SHARE_DIR/pi}/review.json" arg
-  pi_profile_ready "${file%/*}" || exit 1
-  [[ -r "$file" ]] || die "review-pr needs bstack's Pi profile ($file); run bercail update"
-  R_PI=()
-  while IFS= read -r -d '' arg; do
-    R_PI+=("$arg")
-  done < <(jq -j '.[] | ., "\u0000"' "$file")
+  mapfile -d '' -t R_PI < <(_review_deployed reviewer-argv)
+  wait "$!" || exit 1
 }
 
 # A missing or unreadable record is not evidence that Pi quit.
@@ -25,31 +25,9 @@ _review_desk_pid() {
     "$R_STACK/desk/pi.json" 2>/dev/null
 }
 
-# A running desk keeps its original pin across reconfigure. Check both that
-# pin (null in mixed mode) and the actual selection, not just the launch argv.
+# The desk's record of its Pi, once that runs SESSION on the reviewer's model and pin.
 _review_desk_identity() {
-  local session="$1" models="${BSTACK_PI_DIR:-$BERCAIL_SHARE_DIR/pi}/models" model pin='' pid
-  _review_pi_argv
-  case "${R_PI[1]:-}" in
-    --model)
-      model="${R_PI[2]:-}"
-      model="${model%%:*}"
-      [[ -n "$model" ]] || die 'empty reviewer model; run bercail reconfigure' ;;
-    -e) model='' ;; # No resolved mixed judge: Pi chooses the model.
-    *) die 'invalid reviewer profile; run bercail reconfigure' ;;
-  esac
-  if [[ -f "$models" ]] && grep -qxF gpt_only=true "$models"; then
-    pin="$(awk -F '[=#]' '$1 == "judge" {print $2}' "$models")"
-    [[ -n "$pin" && "$pin" == "$model" ]] || die 'reviewer profile is incomplete; run bercail reconfigure'
-  fi
-  if pid="$(_review_desk_pid)" && kill -0 "$pid" 2>/dev/null &&
-    jq -ce --argjson pid "$pid" --arg session "$session" --arg model "$model" --arg pin "$pin" '
-      select(.pid == $pid and .session == $session and has("pin")
-        and (.model | type == "string" and test("^[^/ ]+/.+$")) and ($model == "" or .model == $model)
-        and .pin == (if $pin == "" then null else $pin end))' "$R_STACK/desk/pi.json"; then
-    return 0
-  fi
-  die 'cannot verify the review desk model and pin; let it finish, /quit Pi there and reopen the stack'
+  _review_deployed desk-reviewer "$R_STACK" "$1"
 }
 
 _review_desk_session() (

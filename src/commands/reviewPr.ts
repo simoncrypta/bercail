@@ -18,6 +18,7 @@ import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
+import { deskReviewer, reviewerArgv } from "../reviewDesk.ts";
 import { closeLocks, closeTarget, logicalCwd } from "../reviewClose.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
 import { closeCheck, markedStack } from "../reviewWorktree.ts";
@@ -519,6 +520,26 @@ const target = Command.make(
 
 const locks = Command.make("close-locks", { stack: Argument.String("stack") }, ({ stack }) => closeLocks(stack));
 
+const orSay = <A, R>(effect: Effect.Effect<A, { readonly line: string }, R>) =>
+  Effect.catch(effect, ({ line }) => Console.error(line).pipe(Effect.andThen(new Failed())));
+
+// The reviewer's deployed argv, NUL-terminated: an argument can hold a newline.
+const deployed = { helper: Argument.String("helper"), profile: Argument.String("profile") };
+const argv = Command.make("reviewer-argv", deployed, ({ helper, profile }) =>
+  orSay(reviewerArgv(helper, profile)).pipe(
+    Effect.flatMap((words) => write(Buffer.from(words.map((word) => `${word}\0`).join("")))),
+    Effect.mapError(() => new Failed()),
+  ),
+);
+
+// The desk's record of itself, once it is this session on the deployed model and pin.
+const reviewer = Command.make(
+  "desk-reviewer",
+  { ...deployed, stack: Argument.String("stack"), session: Argument.String("session") },
+  ({ helper, profile, stack, session }) =>
+    Effect.flatMap(orSay(deskReviewer(helper, profile, stack, session)), (live) => Console.log(compact(live))),
+);
+
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
   Command.withSubcommands([
@@ -549,5 +570,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     clone,
     target,
     locks,
+    argv,
+    reviewer,
   ]),
 );
