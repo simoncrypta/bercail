@@ -1,6 +1,5 @@
 // Machine-wide test slots (lib/slots.sh): tests/run.sh waits for one, sizes
-// itself to its share, and doctor lists who holds and who waits. The rest of
-// these cases are in slots.bats.
+// itself to its share, and doctor lists who holds and who waits.
 import { join } from "node:path";
 import { it, type TestContext, vi } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
@@ -339,4 +338,79 @@ it("without GNU parallel, the files at once times their 4 jobs each is the run's
   BATS_JOBS=2 RUN=small PATH="$path" bash "$tree/tests/run.sh"
   grep -q -- "^-0 -n 1 -P 1 bash" "$MEET/xargs.small" || fail "$(cat "$MEET/xargs.small")"
   grep -q -- "^--jobs 2 --no-parallelize-across-files" "$MEET/bats.small" || fail "$(cat "$MEET/bats.small")"`);
+});
+
+it("killing the pid a slot's line names frees the slot, whatever its file still says", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  start a
+  pid_a=$!
+  await "$MEET/started.a"
+  grep -q "tests/run.sh in $tree, pid $(cat "$MEET/pid.a")," "$XDG_STATE_HOME/bercail/test-slots/slot.1" || fail "no line for run a"
+  kill -9 "$(cat "$MEET/pid.a")"
+  await_free
+  grep -q "pid $(cat "$MEET/pid.a")," "$XDG_STATE_HOME/bercail/test-slots/slot.1" || fail "the killed run's line is gone"
+  touch "$MEET/release"
+  wait "$pid_a" || true
+  rmdir "$MEET/busy" 2>/dev/null || true
+  BERCAIL_TEST_SLOT_WAIT=1 RUN=b run bash "$tree/tests/run.sh"
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ "$output" != *"waiting for a test slot"* ]] || fail "b waited for a dead run: $output"`);
+});
+
+it("a run gives up after its bounded wait and says so", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  start a
+  pid_a=$!
+  await "$MEET/started.a"
+  BERCAIL_TEST_SLOT_WAIT=1 RUN=b run bash "$tree/tests/run.sh"
+  touch "$MEET/release"
+  wait "$pid_a"
+  [[ "$status" -eq 1 ]] || fail "status $status: $output"
+  [[ ! -e "$MEET/started.b" ]] || fail "b ran without a slot"
+  [[ "$output" == *"tests/run.sh: gave up after 1s waiting for a test slot"*"raise [tests] slots"* ]] || fail "$output"
+  ! compgen -G "$XDG_STATE_HOME/bercail/test-slots/wait.*" >/dev/null || fail "b left its wait file"
+  BERCAIL_TEST_SLOT_WAIT=08 RUN=c run bash "$tree/tests/run.sh"
+  [[ "$status" -eq 0 ]] || fail "a wait of 08 seconds: $output"
+  BERCAIL_TEST_SLOT_WAIT=0.5 run bash "$tree/tests/run.sh"
+  [[ "$status" -eq 1 && "$output" == *"BERCAIL_TEST_SLOT_WAIT must be whole seconds, not 0.5"* ]] || fail "$output"`);
+});
+
+it("a slot file flock cannot open fails the run at once, not as a wait", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
+  ln -s "$BATS_TEST_TMPDIR/nowhere/slot" "$XDG_STATE_HOME/bercail/test-slots/slot.1"
+  BERCAIL_TEST_SLOT_WAIT=30 run bash "$tree/tests/run.sh"
+  [[ "$status" -eq 1 ]] || fail "status $status: $output"
+  [[ "$output" == *"tests/run.sh: could not take test slot $XDG_STATE_HOME/bercail/test-slots/slot.1"* ]] || fail "$output"
+  [[ "$output" != *"waiting for a test slot"* && ! -e "$MEET/started." ]] || fail "$output"`);
+});
+
+it("doctor lists who holds a slot and who waits for one", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  doctor() {
+    bash -c 'source "$1/lib/common.sh"; source "$1/lib/slots.sh"; doctor_test_slots' _ "$ROOT"
+  }
+  run doctor
+  [[ -z "$output" ]] || fail "slots shown before any test run here: $output"
+  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
+  run doctor
+  [[ "$output" == *"[tests] slots = 1):"*"  ok  all free"* ]] || fail "$output"
+  start a
+  pid_a=$!
+  await "$MEET/started.a"
+  start b
+  pid_b=$!
+  await_waiter b
+  run doctor
+  touch "$MEET/release"
+  wait "$pid_a" "$pid_b"
+  grep -qE "^  held  tests/run.sh in $tree, pid $(cat "$MEET/pid.a"), since [0-9:]{8}$" <<<"$output" || fail "$output"
+  grep -qE "^  waiting  tests/run.sh in $tree, pid $pid_b, waiting since [0-9:]{8}$" <<<"$output" || fail "$output"
+  printf '[tests]\nslots = none\n' >"$HOME/.config/bercail/config.toml"
+  run doctor
+  [[ "$output" == *"invalid  [tests] slots = none (a whole number above 0)"* ]] || fail "$output"`);
 });
