@@ -203,6 +203,7 @@ tests/todo_board.test.ts	43.136
 tests/toml.test.ts	0.404
 tests/tool.test.ts	0.185
 tests/tool_path.test.ts	0.310
+tests/trace.test.ts	20.631
 tests/trail_jobs.test.ts	12.729
 tests/usage.test.ts	0.088
 tests/usage_limit_reason.test.ts	2.829
