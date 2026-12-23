@@ -1,10 +1,13 @@
 // Stack discovery for review-pr, moving here from lib/stack.sh one part at a time.
+import { closeSync, openSync } from "node:fs";
+import { dirname } from "node:path";
 import type { Schema } from "effect";
-import { Console, Effect, FileSystem } from "effect";
+import { Console, Effect, FileSystem, Option } from "effect";
 import { ExitWith } from "./commands/failed.ts";
 import { forgeRunner } from "./commands/reviewForge.ts";
-import { readText } from "./files.ts";
+import { exists, readText } from "./files.ts";
 import { git, gitOk, gitOut } from "./git.ts";
+import { Env, Proc, Which } from "./platform/capabilities.ts";
 import { isFile } from "./repo.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
 
@@ -450,4 +453,194 @@ export const ghStack = (
       yield* Console.error("jq: error: gh stack view is not a stack");
       return yield* fail(5);
     }
+  });
+
+// Graphite. gt's text as bash read it: escape sequences stripped per line, the
+// command's trailing line breaks dropped.
+const space = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g;
+const escapes = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, "g");
+const gtLines = (out: string) =>
+  out
+    .replaceAll("\0", "")
+    .replace(/\n+$/, "")
+    .split("\n")
+    .map((line) => line.replaceAll(escapes, ""));
+
+// Tip-first branch names from `gt log short --stack`; 2 for a drawing that forks.
+const logBranches = (log: string): StackOrder | Array<string> => {
+  const names: Array<string> = [];
+  for (const line of gtLines(log)) {
+    if (!/[◯◉]/.test(line)) {
+      continue;
+    }
+    if (/[┴┬┘┐┌└]/.test(line)) {
+      return { code: 2, error: "branched stack in gt log short; refusing to pick a side" };
+    }
+    const name = /^[ \t]*([^ \t]*)/.exec(line.replace(/.*[◯◉][ \t\n\v\f\r]*/, ""))?.[1];
+    if (name) {
+      names.push(name);
+    }
+  }
+  return names.length ? names : failed("gt log short --stack listed no branches");
+};
+
+// Parent and PR from `gt branch info` text (no JSON flag on gt 1.8.6; its
+// Children: is empty even for a parent, so it is not read).
+const branchInfo = (out: string) => {
+  let parent = "";
+  let pr = "";
+  for (const line of gtLines(out)) {
+    if (line.startsWith("Parent:")) {
+      parent = line.slice(7).replaceAll(space, "");
+      continue;
+    }
+    pr = /^PR #([0-9]+)/.exec(line)?.[1]?.replace(/^0+(?=\d)/, "") ?? pr;
+  }
+  return { parent, pr };
+};
+
+// The trunk names the Graphite config holds, as jq -r printed them.
+const trunkNames = (config: Schema.JsonObject | undefined) => {
+  const trunks = config?.trunks;
+  const listed = Array.isArray(trunks) ? trunks : isJsonObject(trunks) ? Object.values(trunks) : [];
+  if (listed.some((t) => t !== null && !isJsonObject(t))) {
+    return undefined;
+  }
+  return [config?.trunk, ...listed.map((t) => (isJsonObject(t) ? t.name : null))].flatMap((name) =>
+    name === null || name === undefined || name === "" ? [] : [text(name)],
+  );
+};
+const trunkName = (config: Schema.JsonObject | undefined) => {
+  const { trunk, trunks } = config ?? {};
+  if (trunk !== null && trunk !== undefined && trunk !== false) {
+    return text(trunk);
+  }
+  const first = Array.isArray(trunks) ? (trunks as ReadonlyArray<Schema.Json>)[0] : trunks;
+  const name = isJsonObject(first) ? first.name : null;
+  return name === null || name === undefined || name === false ? "main" : text(name);
+};
+
+const commonDir = (repo: string) => gitOut(["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+
+// The PR's Graphite stack, synced with gt only in the private clone SYNC: gt
+// rewrites branches wherever it runs. Root-first PR numbers; 2 for a fork.
+export const graphiteStack = (source: string, branch: string, sync: string) =>
+  Effect.gen(function* () {
+    const gtBin = yield* (yield* Which).find("gt");
+    if (Option.isNone(gtBin)) {
+      return failed("review-pr needs gt on PATH (this repo is Graphite-initialized)");
+    }
+    const proc = yield* Proc;
+    const env = yield* (yield* Env).vars;
+    const gt = (args: ReadonlyArray<string>, fds?: { stdoutFd: number; stderrFd: number }) =>
+      proc
+        .run(gtBin.value, [...args, "--no-interactive", "--cwd", sync], { env, keepOutputOnSignal: true, ...fds })
+        .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })));
+    const quiet = { stdoutFd: 2 };
+    // Own git dir, origin and Graphite config copied from the source.
+    const origin = yield* gitOut(["-C", source, "remote", "get-url", "origin"]);
+    if (!origin.ok) {
+      return failed();
+    }
+    if (!(yield* exists(`${sync}/.git`))) {
+      yield* FileSystem.FileSystem.use((fs) => fs.makeDirectory(dirname(sync), { recursive: true })).pipe(
+        Effect.ignore,
+      );
+      if (!(yield* gitOk(["clone", "--quiet", source, sync], quiet))) {
+        return failed();
+      }
+    }
+    const mine = (yield* commonDir(source)).out;
+    const theirs = (yield* commonDir(sync)).out;
+    if (mine === theirs) {
+      return failed("private Graphite clone shares a git dir with the source; refusing to sync");
+    }
+    const config = `${theirs}/.graphite_repo_config`;
+    if (
+      !(yield* gitOk(["-C", sync, "remote", "set-url", "origin", origin.out])) ||
+      !(yield* copied(`${mine}/.graphite_repo_config`, config))
+    ) {
+      return failed();
+    }
+    const cfgText = yield* readText(config).pipe(Effect.orElseSucceed(() => ""));
+    const cfg = parse(cfgText);
+    // jq says nothing about an empty file.
+    if (!cfg && cfgText.trim()) {
+      yield* Console.error(`jq: error: cannot read ${config}`);
+    }
+    const trunk = cfg ? trunkName(cfg) : "";
+    const trunks = trunkNames(cfg);
+    if (cfg && !trunks) {
+      yield* Console.error(`jq: error: ${config} lists a trunk that is not an object`);
+    }
+    const stack = Effect.fn(function* (from: string) {
+      // --no-checkout: get must not switch. The checkout below is only in this clone.
+      // Its output in one file, in the order gt wrote it, shown only on failure.
+      const { got, output } = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const said = yield* FileSystem.FileSystem.use((fs) => fs.makeTempFileScoped());
+          const fd = openSync(said, "w");
+          const ran = yield* gt(["get", from, "--remote-upstack", "--no-checkout", "--no-restack"], {
+            stdoutFd: fd,
+            stderrFd: fd,
+          });
+          closeSync(fd);
+          return { got: ran, output: yield* readText(said).pipe(Effect.orElseSucceed(() => "")) };
+        }),
+      );
+      if (got.exitCode !== 0) {
+        return failed(`gt get ${from} failed in the private clone: ${output.replace(/\n+$/, "")}`);
+      }
+      if (!(yield* gitOk(["-C", sync, "checkout", "--quiet", "--force", from], quiet))) {
+        return failed(`private clone has no branch ${from} after gt get`);
+      }
+      const log = yield* gt(["log", "short", "--stack"]);
+      if (log.exitCode !== 0) {
+        return failed(`gt log short --stack failed: ${log.stderr.replace(/\n+$/, "")}`);
+      }
+      const names = logBranches(log.stdout);
+      const last = Array.isArray(names) ? (names.at(-1) ?? "") : "";
+      if (Array.isArray(names) && !trunks?.includes(last)) {
+        return failed(`gt log short --stack did not reach trunk ${trunk} (ended at ${last})`);
+      }
+      return names;
+    });
+    let branches = yield* stack(branch);
+    // A log from a non-root branch omits siblings below it. Re-log from the root.
+    const root = Array.isArray(branches) ? branches.at(-2) : undefined;
+    if (root !== undefined && root !== branch) {
+      branches = yield* stack(root);
+    }
+    if (!Array.isArray(branches)) {
+      return branches;
+    }
+    const repeated = branches.find((name, i) => branches.indexOf(name) !== i);
+    if (repeated !== undefined) {
+      return failed(`cycle in stack at ${repeated}`);
+    }
+    if (!branches.includes(branch)) {
+      return failed(`branch ${branch} is not in the root stack; refusing to guess`);
+    }
+    const prs: Array<string> = [];
+    for (const [i, name] of branches.slice(0, -1).entries()) {
+      const info = yield* gt(["branch", "info", "--branch", name]);
+      if (info.exitCode !== 0) {
+        return failed(`gt branch info ${name} failed: ${info.stderr.replace(/\n+$/, "")}`);
+      }
+      const { parent, pr } = branchInfo(info.stdout);
+      // Linearity is the log drawing (a fork fails the parse) plus this parent.
+      if (parent !== branches[i + 1]) {
+        const said = `gt branch info parent of ${name} is ${parent || "(none)"}, but gt log short --stack says ${branches[i + 1]}`;
+        return failed(`${said}; refusing to guess`);
+      }
+      if (!pr) {
+        return failed(`branch ${name} has no PR in gt branch info`);
+      }
+      prs.push(pr);
+    }
+    if (!prs.length) {
+      return failed(`gt log short --stack of ${branch} has no PRs above trunk`);
+    }
+    // The log is tip-first. The stack is root-first.
+    return { code: 0, numbers: prs.toReversed() } satisfies StackOrder;
   });

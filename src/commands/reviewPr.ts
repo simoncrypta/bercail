@@ -15,7 +15,7 @@ import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
-import { ghStack, githubStack, nativeOrder } from "../reviewStack.ts";
+import { ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
@@ -446,6 +446,12 @@ const ghStackView = Command.make(
     Effect.flatMap(ghStack(source, entry, sync, slug, seconds, transfer), (view) => Console.log(view)),
 );
 
+const graphite = Command.make(
+  "graphite-stack",
+  { source: Argument.String("source"), branch: Argument.String("branch"), sync: Argument.String("sync") },
+  ({ source, branch, sync }) => Effect.flatMap(graphiteStack(source, branch, sync), printOrder),
+);
+
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
   Command.withSubcommands([
@@ -465,5 +471,6 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     order,
     walk,
     ghStackView,
+    graphite,
   ]),
 );

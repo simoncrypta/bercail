@@ -29,11 +29,6 @@
 # repo; never overwrite) and adds the review worktree beside it. A fresh clone
 # has no .graphite_repo_config, so that path uses the GitHub walk.
 
-_stack_strip_ansi() {
-  local s="$1"
-  printf '%s' "$s" | sed $'s/\x1b\\[[0-9;]*[A-Za-z]//g'
-}
-
 # Source tree: symlink to the skill script. Installed CLI: a standalone copy.
 # shellcheck source=lib/git-backend.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
@@ -55,126 +50,6 @@ _stack_trunk_name() {
   jq -r '.trunk // .trunks[0].name // "main"' "$1"
 }
 
-_stack_trunk_names() {
-  jq -r '[.trunk, (.trunks[]?.name)] | map(select(. != null and . != "")) | unique[]' "$1"
-}
-
-# Tip-first branch names from `gt log short --stack`, one per line.
-# Exit 2 when the drawing is a fork (┴ ┬ ┘ ┐): do not pick a side.
-_stack_parse_log() {
-  local line rest name
-  local -a names=()
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="$(_stack_strip_ansi "$line")"
-    [[ "$line" == *◯* || "$line" == *◉* ]] || continue
-    if [[ "$line" == *┴* || "$line" == *┬* || "$line" == *┘* || "$line" == *┐* || "$line" == *┌* || "$line" == *└* ]]; then
-      printf 'branched stack in gt log short; refusing to pick a side\n' >&2
-      return 2
-    fi
-    rest="$(printf '%s' "$line" | sed -E 's/.*[◯◉][[:space:]]*//')"
-    name="$(printf '%s' "$rest" | awk '{ print $1 }')"
-    [[ -n "$name" ]] || continue
-    names+=("$name")
-  done
-  [[ ${#names[@]} -gt 0 ]] || {
-    printf 'gt log short --stack listed no branches\n' >&2
-    return 1
-  }
-  printf '%s\n' "${names[@]}"
-}
-
-# JSON: {parent, pr} from `gt branch info` text. No JSON flag on gt 1.8.6.
-# Children: is empty even when the branch has a child (gt 1.8.6), so it is not read.
-_stack_parse_info() {
-  local line parent="" pr=""
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="$(_stack_strip_ansi "$line")"
-    if [[ "$line" == Parent:* ]]; then
-      parent="${line#Parent:}"
-      parent="${parent#"${parent%%[![:space:]]*}"}"
-      parent="${parent%"${parent##*[![:space:]]}"}"
-      continue
-    fi
-    if [[ "$line" =~ ^PR\ \#([0-9]+) ]]; then
-      pr="${BASH_REMATCH[1]}"
-    fi
-  done
-  jq -nc --arg parent "$parent" --arg pr "$pr" \
-    '{parent: $parent, pr: (if $pr == "" then null else ($pr | tonumber) end)}'
-}
-
-_stack_gt_info() {
-  local cwd="$1" branch="$2" out err
-  err="$(mktemp)"
-  out="$(gt branch info --branch "$branch" --no-interactive --cwd "$cwd" 2>"$err")" || {
-    printf 'gt branch info %s failed: %s\n' "$branch" "$(<"$err")" >&2
-    rm -f "$err"
-    return 1
-  }
-  rm -f "$err"
-  _stack_parse_info <<<"$out"
-}
-
-_stack_seen_add() {
-  local -n _seen="$1"
-  local key="$2"
-  [[ -z "${_seen[$key]:-}" ]] || {
-    printf 'cycle in stack at %s\n' "$key" >&2
-    return 1
-  }
-  _seen["$key"]=1
-}
-
-# Private clone: own git dir, origin copied from source, graphite config copied in.
-# gt get rewrites branches here and nowhere else.
-_stack_private_clone() {
-  local source="$1" dest="$2" origin a b cfg destcfg
-  origin="$(git -C "$source" remote get-url origin)" || return 1
-  if [[ ! -d "$dest/.git" && ! -f "$dest/.git" ]]; then
-    mkdir -p "$(dirname "$dest")"
-    git clone --quiet "$source" "$dest" >&2 || return 1
-  fi
-  a="$(git -C "$source" rev-parse --path-format=absolute --git-common-dir)"
-  b="$(git -C "$dest" rev-parse --path-format=absolute --git-common-dir)"
-  [[ "$a" != "$b" ]] || {
-    printf 'private Graphite clone shares a git dir with the source; refusing to sync\n' >&2
-    return 1
-  }
-  git -C "$dest" remote set-url origin "$origin" || return 1
-  cfg="$a/.graphite_repo_config"
-  destcfg="$b/.graphite_repo_config"
-  cp "$cfg" "$destcfg"
-}
-
-_stack_gt_get() {
-  local sync="$1" branch="$2" err
-  err="$(mktemp)"
-  gt get "$branch" --remote-upstack --no-checkout --no-restack --no-interactive --cwd "$sync" >"$err" 2>&1 || {
-    printf 'gt get %s failed in the private clone: %s\n' "$branch" "$(<"$err")" >&2
-    rm -f "$err"
-    return 1
-  }
-  rm -f "$err"
-}
-
-# Checkout only in the private clone, then `gt log short --stack` (current branch).
-_stack_gt_log() {
-  local sync="$1" branch="$2" err log
-  err="$(mktemp)"
-  git -C "$sync" checkout --quiet --force "$branch" >&2 || {
-    printf 'private clone has no branch %s after gt get\n' "$branch" >&2
-    rm -f "$err"
-    return 1
-  }
-  log="$(gt log short --stack --no-interactive --cwd "$sync" 2>"$err")" || {
-    printf 'gt log short --stack failed: %s\n' "$(<"$err")" >&2
-    rm -f "$err"
-    return 1
-  }
-  rm -f "$err"
-  printf '%s\n' "$log"
-}
-
 # origin/HEAD when a checkout exists, else the repo's default branch.
 # Never `gh pr list --head <trunk>`: that lists fork PRs whose head is named trunk.
 _stack_trunk() {
@@ -191,92 +66,9 @@ _stack_trunk() {
   printf '%s' "$name"
 }
 
-_stack_log_reaches_trunk() {
-  local cfg="$1" trunk="$2" last="$3" line hit=0
-  while IFS= read -r line; do
-    [[ "$last" == "$line" ]] && hit=1
-  done < <(_stack_trunk_names "$cfg")
-  [[ "$hit" -eq 1 ]] || {
-    printf 'gt log short --stack did not reach trunk %s (ended at %s)\n' "$trunk" "$last" >&2
-    return 1
-  }
-}
-
-# Prints root-first PR numbers, one per line. Trunk is not a PR.
-_stack_graphite() {
-  local source="$1" branch="$2" sync="$3" cfg trunk
-  local -a branches=()
-  local line parent pr log info
-  command -v gt >/dev/null 2>&1 || {
-    printf 'review-pr needs gt on PATH (this repo is Graphite-initialized)\n' >&2
-    return 1
-  }
-  _stack_private_clone "$source" "$sync" || return 1
-  cfg="$(git -C "$sync" rev-parse --path-format=absolute --git-common-dir)/.graphite_repo_config"
-  trunk="$(_stack_trunk_name "$cfg")"
-  # --no-checkout: get must not switch. The checkout below is only in this clone.
-  _stack_gt_get "$sync" "$branch" || return 1
-  log="$(_stack_gt_log "$sync" "$branch")" || return 1
-  local parsed root_branch found=0
-  parsed="$(_stack_parse_log <<<"$log")" || return $?
-  while IFS= read -r line; do
-    [[ -n "$line" ]] && branches+=("$line")
-  done <<<"$parsed"
-  _stack_log_reaches_trunk "$cfg" "$trunk" "${branches[${#branches[@]} - 1]}" || return 1
-  # A log from a non-root branch omits siblings below it. Re-log from the root.
-  if [[ ${#branches[@]} -ge 2 ]]; then
-    root_branch="${branches[${#branches[@]} - 2]}"
-    if [[ "$branch" != "$root_branch" ]]; then
-      _stack_gt_get "$sync" "$root_branch" || return 1
-      log="$(_stack_gt_log "$sync" "$root_branch")" || return 1
-      parsed="$(_stack_parse_log <<<"$log")" || return $?
-      branches=()
-      while IFS= read -r line; do
-        [[ -n "$line" ]] && branches+=("$line")
-      done <<<"$parsed"
-      _stack_log_reaches_trunk "$cfg" "$trunk" "${branches[${#branches[@]} - 1]}" || return 1
-    fi
-  fi
-  # shellcheck disable=SC2034 # nameref target of _stack_seen_add
-  local -A seen=()
-  local i name next
-  for name in "${branches[@]}"; do
-    _stack_seen_add seen "$name" || return 1
-    [[ "$name" == "$branch" ]] && found=1
-  done
-  [[ "$found" -eq 1 ]] || {
-    printf 'branch %s is not in the root stack; refusing to guess\n' "$branch" >&2
-    return 1
-  }
-  local -a prs=()
-  for ((i = 0; i < ${#branches[@]} - 1; i++)); do
-    name="${branches[$i]}"
-    info="$(_stack_gt_info "$sync" "$name")" || return 1
-    parent="$(jq -r '.parent' <<<"$info")"
-    pr="$(jq -r '.pr // empty' <<<"$info")"
-    next="${branches[$((i + 1))]}"
-    # Linearity is the log drawing (a fork character fails the parse) plus this
-    # parent. gt 1.8.6 prints Children: with no names, so that list is not used.
-    [[ "$parent" == "$next" ]] || {
-      printf 'gt branch info parent of %s is %s, but gt log short --stack says %s; refusing to guess\n' \
-        "$name" "${parent:-"(none)"}" "$next" >&2
-      return 1
-    }
-    [[ -n "$pr" ]] || {
-      printf 'branch %s has no PR in gt branch info\n' "$name" >&2
-      return 1
-    }
-    prs+=("$pr")
-  done
-  [[ ${#prs[@]} -gt 0 ]] || {
-    printf 'gt log short --stack of %s has no PRs above trunk\n' "$branch" >&2
-    return 1
-  }
-  # Log is tip-first. The stack is root-first.
-  for ((i = ${#prs[@]} - 1; i >= 0; i--)); do
-    printf '%s\n' "${prs[$i]}"
-  done
-}
+# Root-first PR numbers of the Graphite stack holding BRANCH, synced with gt
+# only in the private clone SYNC (src/reviewStack.ts). 2 is a fork.
+_stack_graphite() { run_compiled review-pr graphite-stack -- "$1" "$2" "$3"; }
 
 # Root-first PR numbers from the PR in ENTRY (view JSON) down to TRUNK and back
 # up (src/reviewStack.ts). 2 is a fork.

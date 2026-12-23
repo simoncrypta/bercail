@@ -340,3 +340,187 @@ it("gh stack: a blank catalog is a stack with no branches, as jq read it", (ctx)
   expect({ status, output, error }).toEqual({ status: 0, output: '{"trunk":"main","members":[]}', error: "" });
   expect(git("sync", "symbolic-ref", "HEAD")).toBe("refs/heads/two");
 });
+
+// Graphite discovery against a fake gt: a remote with g1, g2 and g3 on main,
+// gt's log read from log-<checked-out branch> and its branch info from info-<branch>.
+const chain = "◯ g3\n◉ g2\n◯ g1\n◯ main\n";
+const infoOf = (name: string, pr: number, parent: string) => `${name}\n\nPR #${pr} x\n\nParent: ${parent}\nChildren:\n`;
+const graphiteRun = (ctx: TestContext, files: Record<string, string>, entry = "g2", sync = "sync") => {
+  const { run, dir, stub, need, needCompiled } = isolate();
+  need(ctx, "git");
+  needCompiled(ctx);
+  stub(
+    "gt",
+    `printf '%s\\n' "$*" >>"$GT_DIR/calls"
+    while [ "$1" != --cwd ]; do set -- "$@" "$1"; shift; done; cwd=$2
+    case "$3 $4" in
+      "get "*) [ -f "$GT_DIR/get-fail" ] && { echo out; echo err >&2; echo more; exit 1; }
+        git -C "$cwd" fetch -q origin && for b in g1 g2 g3; do git -C "$cwd" update-ref refs/heads/$b origin/$b; done ;;
+      "log short") [ -f "$GT_DIR/log-fail" ] && { echo "log broke" >&2; exit 3; }
+        cat "$GT_DIR/log-$(git -C "$cwd" symbolic-ref --short HEAD)" ;;
+      "branch info") [ -f "$GT_DIR/info-fail-$6" ] && { echo "no info for $6" >&2; exit 2; }
+        cat "$GT_DIR/info-$6" ;;
+    esac`,
+  );
+  const setup = run([
+    "bash",
+    "-ec",
+    `git init -q --bare -b main remote.git; git init -q -b main seed; cd seed
+    git config user.email t@e; git config user.name t; echo 0 >f; git add f; git commit -qm 0
+    for b in g1 g2 g3; do git switch -qc $b; echo $b >>f; git commit -qam $b; done
+    git push -q ../remote.git main g1 g2 g3; cd ..; git clone -q remote.git src`,
+  ]);
+  expect(setup.status, setup.output).toBe(0);
+  const all = {
+    "src/.git/.graphite_repo_config": '{"trunk":"main"}',
+    "log-g1": chain,
+    "log-g2": chain,
+    "info-g1": infoOf("g1", 1, "main"),
+    "info-g2": infoOf("g2", 2, "g1"),
+    "info-g3": infoOf("g3", 3, "g2"),
+    ...files,
+  };
+  for (const [name, body] of Object.entries(all)) writeFileSync(join(dir, name), body);
+  const script = `source "$ROOT/lib/common.sh"
+    rc=0; out="$(run_compiled review-pr graphite-stack -- src "$1" "$2" 2>err)" || rc=$?
+    printf '%s' "$out"; exit "$rc"`;
+  const { status, output } = run(["bash", "-c", script, "graphite", entry, sync], { env: { GT_DIR: dir } });
+  const calls = existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "";
+  return { status, output, error: readFileSync(join(dir, "err"), "utf8"), calls };
+};
+
+it("graphite: a middle entry re-logs from the root, with gt only in the private clone", (ctx) => {
+  const { status, output, error, calls } = graphiteRun(ctx, {});
+  expect({ status, output, error }).toEqual({ status: 0, output: "1\n2\n3", error: "" });
+  expect(calls).toContain("get g1 --remote-upstack --no-checkout --no-restack --no-interactive --cwd sync\n");
+  expect(
+    calls
+      .trimEnd()
+      .split("\n")
+      .every((call) => call.endsWith(" --no-interactive --cwd sync")),
+  ).toBe(true);
+});
+
+for (const [name, files, entry, sync, want] of [
+  [
+    "a fork in the root log is 2",
+    { "log-g1": "◯ g3\n│ ◯ gx\n◯─┘ g1\n◯ main\n" },
+    "g2",
+    "sync",
+    { status: 2, error: "branched stack in gt log short; refusing to pick a side\n" },
+  ],
+  [
+    "a parent that disagrees with the log is 1",
+    { "info-g3": infoOf("g3", 3, "g1") },
+    "g2",
+    "sync",
+    { status: 1, error: "gt branch info parent of g3 is g1, but gt log short --stack says g2; refusing to guess\n" },
+  ],
+  [
+    "a branch with no PR is 1",
+    { "info-g2": "g2\n\nParent: g1\n" },
+    "g2",
+    "sync",
+    { status: 1, error: "branch g2 has no PR in gt branch info\n" },
+  ],
+  [
+    "a log that misses trunk is 1",
+    { "log-g1": "◯ g2\n◯ g1\n◯ develop\n" },
+    "g1",
+    "sync",
+    { status: 1, error: "gt log short --stack did not reach trunk main (ended at develop)\n" },
+  ],
+  [
+    "a failed gt get shows its output in order",
+    { "get-fail": "" },
+    "g2",
+    "sync",
+    { status: 1, error: "gt get g2 failed in the private clone: out\nerr\nmore\n" },
+  ],
+  [
+    "a repeated branch is 1",
+    { "log-g1": "◯ g2\n◯ g1\n◯ g2\n◯ g1\n◯ main\n" },
+    "g1",
+    "sync",
+    { status: 1, error: "cycle in stack at g2\n" },
+  ],
+  [
+    "a branch outside the root stack is 1",
+    { "log-g1": "◯ g3\n◯ g1\n◯ main\n" },
+    "g2",
+    "sync",
+    { status: 1, error: "branch g2 is not in the root stack; refusing to guess\n" },
+  ],
+  [
+    "a failed gt log is 1",
+    { "log-fail": "" },
+    "g2",
+    "sync",
+    { status: 1, error: "gt log short --stack failed: log broke\n" },
+  ],
+  [
+    "a branch gt get did not bring is 1",
+    {},
+    "gz",
+    "sync",
+    {
+      status: 1,
+      error:
+        "error: pathspec 'gz' did not match any file(s) known to git\nprivate clone has no branch gz after gt get\n",
+    },
+  ],
+  [
+    "a failed branch info is 1",
+    { "info-fail-g3": "" },
+    "g2",
+    "sync",
+    { status: 1, error: "gt branch info g3 failed: no info for g3\n" },
+  ],
+  [
+    "trunk alone has no PRs",
+    { "log-main": "◯ main\n" },
+    "main",
+    "sync",
+    { status: 1, error: "gt log short --stack of main has no PRs above trunk\n" },
+  ],
+  [
+    "a clone that is the source is refused",
+    {},
+    "g2",
+    "src",
+    { status: 1, error: "private Graphite clone shares a git dir with the source; refusing to sync\n" },
+  ],
+] as const) {
+  it(`graphite: ${name}`, (ctx) => {
+    const got = graphiteRun(ctx, files, entry, sync);
+    expect({ status: got.status, output: got.output, error: got.error }).toEqual({ output: "", ...want });
+  });
+}
+
+it("graphite: gt's colours and a zero-padded PR number read as bash read them", (ctx) => {
+  const colour = "\u001b[36m◯\u001b[0m g3\n◉ g2\u001b[0m\n◯ g1\n◯ main\n";
+  const files = { "log-g1": colour, "log-g2": colour, "info-g1": infoOf("g1", 1, "main").replace("PR #1", "PR #001") };
+  expect(graphiteRun(ctx, files)).toMatchObject({ status: 0, output: "1\n2\n3", error: "" });
+});
+
+it("graphite: a trunk from the config's trunks list, and an annotated branch", (ctx) => {
+  const trunks = { "src/.git/.graphite_repo_config": '{"trunks":[{"name":"develop"},{"name":"main"}]}' };
+  const noted = "◯ g3\n◉ g2 (needs restack)\n◯ g1\n◯ main\n";
+  expect(graphiteRun(ctx, { ...trunks, "log-g1": noted, "log-g2": noted })).toMatchObject({
+    status: 0,
+    output: "1\n2\n3",
+  });
+});
+
+it("graphite: no gt on PATH is 1 and says so", (ctx) => {
+  const { run, needCompiled } = isolate();
+  needCompiled(ctx);
+  // Only the tools run_compiled needs, and the test's own node: no gt can be there.
+  const result = run([
+    "bash",
+    "-c",
+    `. "$ROOT/tests/tool_path.sh" && tool_path "$PWD/tools" bash dirname
+    PATH="$PWD/bin:$PWD/tools" exec bash -c 'source "$ROOT/lib/common.sh"; run_compiled review-pr graphite-stack -- src g2 sync'`,
+  ]);
+  expect(result).toEqual({ status: 1, output: "review-pr needs gt on PATH (this repo is Graphite-initialized)\n" });
+});
