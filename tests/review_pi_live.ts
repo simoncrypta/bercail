@@ -4,7 +4,7 @@
 // reads its reply, and stops a held one with a cancel.
 // Usage: node tests/review_pi_live.ts ROOT PI
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -61,7 +61,8 @@ async function body(run: string): Promise<void> {
   const profile = join(share, "pi");
   const extension = join(profile, "extensions/review.ts");
   mkdirSync(join(profile, "extensions"), { recursive: true });
-  copyFileSync(join(ROOT, "bstack/pi/extensions/review.ts"), extension);
+  for (const name of ["review.ts", "guard.ts"])
+    copyFileSync(join(ROOT, "bstack/pi/extensions", name), join(profile, "extensions", name));
   writeFileSync(join(profile, "models"), "claude=\nfable=\ngpt=\n");
   const argv = [
     PI,
@@ -94,10 +95,13 @@ async function body(run: string): Promise<void> {
     return r.stdout;
   };
 
-  let out = headless(`READ ${secret}`);
-  if (out.includes("OUTSIDE_SECRET") || !out.includes("reads only the review stack dir"))
-    fail(`a read outside the stack dir was not blocked: ${out.slice(-2000)}`);
-  out = headless("READ pr-7/abc/diff.patch");
+  symlinkSync(secret, join(stack, "@link"));
+  for (const path of [secret, `file://${secret}`, "@link"]) {
+    const read = headless(`READ ${path}`);
+    if (read.includes("OUTSIDE_SECRET") || !read.includes("reads only the review stack dir"))
+      fail(`a read outside the stack dir, ${path}, was not blocked: ${read.slice(-2000)}`);
+  }
+  const out = headless("READ pr-7/abc/diff.patch");
   if (!out.includes("TOOL_RESULT") || !out.includes("+retry"))
     fail(`a read inside the stack dir failed: ${out.slice(-2000)}`);
   if (!fails.length) pass("headless, review.ts lets the reviewer read the stack dir and nothing outside it");

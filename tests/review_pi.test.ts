@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
-import { decide, inside as isInside, take, toolPath } from "../bstack/pi/extensions/review.ts";
+import { decide, inside as isInside, take } from "../bstack/pi/extensions/review.ts";
 
 let dir: string;
 let stack: string;
@@ -25,6 +25,8 @@ beforeEach(() => {
   mkdirSync(join(stack, "pr-7/abc/source"), { recursive: true });
   writeFileSync(join(stack, "pr-7/abc/diff.patch"), "+x\n");
   symlinkSync("/etc", join(stack, "escape"));
+  symlinkSync("/etc", join(stack, "@only"));
+  symlinkSync("/etc", join(stack, "my escape"));
 });
 
 afterEach(() => {
@@ -37,7 +39,7 @@ const inside: [string, string, Record<string, string>][] = [
   ["grep with no path searches the stack dir", "grep", { pattern: "x" }],
   ["ls with no path lists the stack dir", "ls", {}],
   ["find under the stack dir", "find", { pattern: "*.patch", path: "pr-7" }],
-  ["a leading @ is Pi's file mention", "read", { path: "@pr-7/abc/diff.patch" }],
+  ["a leading @, which Pi before 1.11 drops", "read", { path: "@pr-7/abc/diff.patch" }],
   ["a missing file inside is still inside", "read", { path: "pr-7/abc/missing.txt" }],
 ];
 const outside: [string, string, Record<string, string>][] = [
@@ -46,6 +48,9 @@ const outside: [string, string, Record<string, string>][] = [
   ["~ is home, outside the stack dir", "read", { path: "~/.ssh/id_ed25519" }],
   ["a symlink out of the stack dir", "read", { path: "escape/hostname" }],
   ["grep over /", "grep", { pattern: "x", path: "/" }],
+  ["a file:// URL outside", "read", { path: "file:///etc/hostname" }],
+  ["a name with a leading @, which Pi 1.11 keeps", "read", { path: "@only/hostname" }],
+  ["a Unicode space, which Pi may read as a space", "read", { path: "my\u00a0escape/hostname" }],
 ];
 
 describe("the reviewer reads only the stack dir", () => {
@@ -55,6 +60,14 @@ describe("the reviewer reads only the stack dir", () => {
 
   test("one that leaves the stack dir, by path, ~, or symlink, is blocked", () => {
     for (const [why, tool, input] of outside) expect(decide(stack, tool, input), why).not.toBeNull();
+  });
+
+  test("an absolute path in a stack dir whose folder holds an accent, an apostrophe or AM. is allowed", () => {
+    for (const name of ["Jos\u00e9", "Simon's", "9 AM.d"]) {
+      const root = join(dir, name);
+      mkdirSync(root);
+      expect(decide(root, "read", { path: join(root, "diff.patch") }), name).toBeNull();
+    }
   });
 
   test("bash, write and edit are not reviewer tools", () => {
@@ -67,7 +80,7 @@ describe("the reviewer reads only the stack dir", () => {
   });
 
   test("an empty path is the stack dir; a sibling with the same prefix is outside", () => {
-    expect(toolPath(stack, { path: "" })).toBe(stack);
+    expect(decide(stack, "ls", { path: "" })).toBeNull();
     expect(isInside(stack, stack)).toBe(true);
     expect(isInside(stack, `${stack}-other`)).toBe(false);
   });
@@ -106,7 +119,8 @@ describe("review desk dispatch", () => {
     }
     mkdirSync(join(profile(), "extensions"), { recursive: true });
     const file = join(profile(), "extensions/review.ts");
-    copyFileSync(new URL("../bstack/pi/extensions/review.ts", import.meta.url), file);
+    for (const name of ["review.ts", "guard.ts"])
+      copyFileSync(new URL(`../bstack/pi/extensions/${name}`, import.meta.url), join(profile(), "extensions", name));
     const review = (await import(file)).default;
     publish(pin, model);
     vi.useFakeTimers();

@@ -456,7 +456,7 @@ For a job, give its issue and its desk address when it has one (`null` otherwise
 
 Pi compacts when the context passes `window - reserveTokens`, keeping the last `keepRecentTokens` as they were. Shep has its own threshold and summary.
 
-You can write to Shep during automatic compaction. On Pi 1.8.0 through 1.10.0, Shep waits for Pi to queue your message before going idle. Otherwise the message can stay under `Steering` without a reply.
+You can write to Shep during automatic compaction. On Pi 1.8.0 through 1.11.0, Shep waits for Pi to queue your message before going idle. Otherwise the message can stay under `Steering` without a reply.
 
 ### Settings
 

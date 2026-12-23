@@ -21,6 +21,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { onDisk, toolPaths } from "./guard.ts";
 
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE = /^[A-Za-z0-9._-]+\.json$/;
@@ -43,18 +44,14 @@ export function inside(root: string, path: string): boolean {
   return p === base || p.startsWith(base.endsWith(sep) ? base : base + sep);
 }
 
-// Where a tool call would read, resolved against the stack dir. Pi strips a
-// leading @ and expands ~.
-export function toolPath(cwd: string, input: unknown): string {
-  let p = typeof (input as { path?: unknown })?.path === "string" ? (input as { path: string }).path : ".";
-  if (p.startsWith("@")) p = p.slice(1);
-  if (p === "~" || p.startsWith("~/")) p = join(homedir(), p.slice(1));
-  return isAbsolute(p) ? p : resolve(cwd, p || ".");
-}
-
 export function decide(cwd: string, toolName: string, input: unknown): string | null {
   if (!READ_TOOLS.has(toolName)) return `The reviewer is read-only: ${toolName} is not allowed.`;
-  if (!inside(cwd, toolPath(cwd, input))) return "The reviewer reads only the review stack dir it runs in.";
+  const given = (input as { path?: unknown })?.path;
+  const [written = ".", ...others] = toolPaths(toolName, typeof given === "string" ? given : ".", homedir());
+  // Pi opens another spelling only when it names an entry.
+  const paths = [written, ...others.filter((path) => onDisk(resolve(cwd, path)))];
+  if (!paths.every((path) => inside(cwd, resolve(cwd, path))))
+    return "The reviewer reads only the review stack dir it runs in.";
   return null;
 }
 

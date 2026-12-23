@@ -271,7 +271,7 @@ export default function (pi: ExtensionAPI) {
         `, ${summary.length} characters, tokens ${tokensBefore} before, ${await tokensAfter(ctx)} after`,
     );
   });
-  // Pi 1.8–1.10 flushes TUI input without awaiting its input hooks. Let those
+  // Pi 1.8–1.11 flushes TUI input without awaiting its input hooks. Let those
   // microtasks finish before Pi checks the steering queue one last time.
   pi.on("agent_before_settle", async (_event, ctx) => {
     if (ctx.sessionManager.getLeafEntry()?.type === "compaction") await setImmediate();

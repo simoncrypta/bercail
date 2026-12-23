@@ -3010,7 +3010,7 @@ function relativeTarget(target: string): boolean {
 }
 
 // The guard's own files and Shep's state. A literal path is a file tool's: Pi
-// expands no $VAR in it, and toolPath has already expanded its ~.
+// expands no $VAR in it, and toolPaths has already expanded its ~.
 function writesGuardFiles(targets: string[], input: GuardInput, literal = false): boolean {
   const files = input.protectedFiles ?? [];
   const dirs = input.protectedDirs ?? [];
@@ -4722,16 +4722,27 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
   return decision;
 }
 
-// The path a Pi file tool acts on, as its resolveToCwd reads one: Unicode spaces
-// as spaces, a leading @ dropped, ~ and file:// URLs expanded.
-function toolPath(path: string, home: string | undefined): string {
-  const named = path.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ").replace(/^@/, "");
-  if (home && (named === "~" || named.startsWith("~/"))) return join(home, named.slice(2));
-  try {
-    return named.startsWith("file://") ? fileURLToPath(named) : named;
-  } catch {
-    return named; // Pi's tool throws on it too, and writes nothing.
-  }
+// Every path a Pi file tool may open for the one it was given, that one first. Pi 1.11 takes
+// it as written; all but write then try the spellings macOS gives a name (a narrow space
+// before AM/PM, NFD accents, a curly apostrophe), and all of those with Unicode spaces as
+// plain ones. Older Pis make the spaces plain and drop a leading @ before they read the rest.
+export function toolPaths(tool: string, given: string, home: string | undefined): string[] {
+  const plain = (path: string) => path.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ");
+  const spelled = [given, plain(given).replace(/^@/, "")].flatMap((named) => {
+    let path = named;
+    try {
+      if (named.startsWith("file://")) path = fileURLToPath(named);
+    } catch {
+      /* Pi's tool throws on it too, and opens nothing. */
+    }
+    if (tool === "write") return [path];
+    return [path, plain(path)].flatMap((p) => {
+      const nfd = p.normalize("NFD");
+      return [p, p.replace(/ (AM|PM)\./gi, "\u202f$1."), nfd, p.replace(/'/g, "\u2019"), nfd.replace(/'/g, "\u2019")];
+    });
+  });
+  const expand = (p: string) => (home && (p === "~" || p.startsWith("~/")) ? join(home, p.slice(2)) : p);
+  return [...new Set(spelled.map(expand))];
 }
 
 export function decideTool(
@@ -4741,9 +4752,9 @@ export function decideTool(
   given?: string,
 ): GuardDecision {
   // read, edit, write, grep, find and ls all take a path; another tool's may not be a string.
-  const path = typeof given === "string" ? toolPath(given, input.home) : undefined;
+  const paths = typeof given === "string" && given ? toolPaths(tool, given, input.home) : [];
   // Before the write rules: a warning there would let a write to the secret through.
-  if (path && (input.deskSecret || input.searchFiles?.length)) {
+  for (const path of input.deskSecret || input.searchFiles?.length ? paths : []) {
     const target = resolve(input.cwd ?? "/", path);
     if (input.deskSecret && inSecret(tool, target, input.deskSecret.file, input.home)) return block(secretFile);
     const protectedPath = (p: string) => input.searchFiles?.some((file) => inSecret(tool, p, file, input.home));
@@ -4755,11 +4766,12 @@ export function decideTool(
     }
   }
   if (tool === "edit" || tool === "write") {
-    if (noChange(input.role) && !(tool === "write" && path && readOnlyWrite(path, input))) return block(readOnlyTool);
-    const targets = path ? [path] : [];
-    if (writesGuardFiles(targets, input, true)) return block(protectedFile);
-    if (writesTodoFiles(targets, input, true)) return block(todoFile);
-    if (path && input.tmpdir && inTmp(path, input.tmpdir)) return warn(tmpWrite(input.tmpdir));
+    const scratch = tool === "write" && paths.length > 0 && paths.every((path) => readOnlyWrite(path, input));
+    if (noChange(input.role) && !scratch) return block(readOnlyTool);
+    if (writesGuardFiles(paths, input, true)) return block(protectedFile);
+    if (writesTodoFiles(paths, input, true)) return block(todoFile);
+    const { tmpdir } = input;
+    if (tmpdir && paths.some((path) => inTmp(path, tmpdir))) return warn(tmpWrite(tmpdir));
   }
   if (tool === "bash") return input.role === "discuss" ? block(discussOnly) : decideBash(command ?? "", input);
   if (tool === "codemode") return block(codemodeOff);

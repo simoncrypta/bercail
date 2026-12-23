@@ -10,7 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
 import guard, {
@@ -24,6 +24,7 @@ import guard, {
   onDisk,
   policyFromJson,
   redact,
+  toolPaths,
   useDeskSecret,
 } from "../bstack/pi/extensions/guard.ts";
 
@@ -1938,8 +1939,11 @@ test("a read-only role writes under the temp dirs and new files under .bercail/,
     protectedFiles: ["/tmp/s/policy-trust.json"],
     protectedDirs: ["/tmp/s/shep"],
   };
-  for (const path of ["/tmp/s/policy-trust.json", "/tmp/s/shep/questions.json", "@/tmp/s/policy-trust.json"])
+  for (const path of ["/tmp/s/policy-trust.json", "/tmp/s/shep/questions.json"])
     assertMatch((decideTool("write", undefined, guarded, path) as Decision).reason ?? "", /decides what/, path);
+  // /tmp to a Pi before 1.11, a folder named @ in the worktree since: refused, protected or not.
+  for (const path of ["@/tmp/s/policy-trust.json", "@/tmp/s/notes.md"])
+    assertEqual(decideTool("write", undefined, guarded, path).action, "block", path);
   assertEqual(decideTool("write", undefined, guarded, "/tmp/s/notes.md").action, "allow");
   // A worktree with no policy file: a reviewer still may not add one.
   const bare = { ...judge, readOnlyWrites: { ...readOnlyWrites, root: "/other" } };
@@ -1962,7 +1966,7 @@ test("a read-only role in a worktree under a temp dir still may not write the de
       `${root}/.bercail/judge.md`,
       // Another worktree's desk files under /tmp are its evidence too.
       "/tmp/other/.bercail/description.md",
-      // Pi drops a leading @ and decodes a file:// URL before it writes.
+      // Pi before 1.11 drops a leading @; every Pi decodes a file:// URL before it writes.
       `file://${root}/.bercail/%64escription.md`,
       `@${root}/.bercail/judge.md`,
       "@/home/me/.bashrc",
@@ -2783,7 +2787,7 @@ test("the files that decide the guard's answers are the person's to edit; secret
   };
   assertEqual(decideTool("write", undefined, guarded, "~/.local/state/bercail/policy-trust.json").action, "block");
   assertEqual(decideTool("edit", undefined, guarded, "/h/.config/bercail/config.toml").action, "block");
-  // Pi's file tools drop a leading @ and decode a file:// URL.
+  // Pi before 1.11 drops a leading @; every Pi decodes a file:// URL.
   for (const path of ["@~/.local/state/bercail/policy-trust.json", "file:///h/.config/bercail/config%2Etoml"])
     assertEqual(decideTool("write", undefined, guarded, path).action, "block", path);
   assertEqual(decideTool("edit", undefined, guarded, "/work/.bercail/policy.toml").action, "allow");
@@ -2792,6 +2796,56 @@ test("the files that decide the guard's answers are the person's to edit; secret
     redact("git push https://bot:ghp_secret@github.com/o/r.git main"),
     "git push https://***@github.com/o/r.git main",
   );
+});
+
+test("the guard judges every path Pi's file tools may open for the one given", async () => {
+  // Pi's own list, from the pinned devDependency: a change to how it spells these fails here.
+  const pi = new URL("../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js", import.meta.url);
+  const { readCandidates } = (await import(pi.href)) as {
+    readCandidates: (path: string, cwd: string) => { absolutePath: string }[];
+  };
+  const home = homedir();
+  for (const path of [
+    "notes.md",
+    "@types/global.d.ts",
+    "@~/x",
+    "~/it's caf\u00e9.md",
+    "/a/my\u3000notes.md",
+    "/a/Shot 9.41 AM.png",
+    "/a/Shot\u00a09.41\u00a0PM.png",
+    "file:///a/it's%20caf%C3%A9%C2%A0AM.md",
+  ]) {
+    const [written, ...others] = readCandidates(path, "/work").map((candidate) => candidate.absolutePath);
+    const judged = (tool: string) => toolPaths(tool, path, home).map((p) => resolve("/work", p));
+    expect(judged("write"), path).toContain(written);
+    for (const candidate of [written, ...others]) expect(judged("read"), path).toContain(candidate);
+  }
+  // Pi before 1.11 makes the spaces plain before it decodes a file:// URL, so an encoded one stays.
+  const mixed = { ...tui, protectedFiles: ["/a/my\u00a0own notes.md"] };
+  assertEqual(decideTool("write", undefined, mixed, "file:///a/my%C2%A0own\u00a0notes.md").action, "block");
+});
+
+test("a read-only role writes its answer in a worktree whose folder holds an accent, an apostrophe or AM.", () => {
+  for (const name of ["Jos\u00e9", "Simon's", "9 AM.d"]) {
+    const root = `/home/me/${name}`;
+    const input = { ...judge, cwd: root, readOnlyWrites: { tmp: ["/tmp"], root, exists: () => false } };
+    assertEqual(decideTool("write", undefined, input, `${root}/.bercail/answer.md`).action, "allow", name);
+  }
+});
+
+test("a protected file whose name holds a leading @ or a Unicode space is still protected", () => {
+  for (const name of ["@cfg", "my\u3000cfg", "my cfg"]) {
+    const file = `/h/${name}/policy-trust.json`;
+    const input = { ...tui, cwd: "/h", home: "/h" };
+    for (const tool of ["write", "edit"])
+      assertEqual(
+        decideTool(tool, undefined, { ...input, protectedFiles: [file] }, `${name}/policy-trust.json`).action,
+        "block",
+        `${tool} ${name}`,
+      );
+    const secret = { ...input, deskSecret: { file, root: "/work" } };
+    assertEqual(decideTool("read", undefined, secret, `${name}/policy-trust.json`).action, "block", `read ${name}`);
+  }
 });
 
 test("a file tool's path is taken as written: Pi expands no $VAR in it", () => {
@@ -4849,7 +4903,7 @@ test("in a repo with a desk secret, no role reads, copies or decrypts its file",
   // A file right in HOME: its folder is everyone's, so only the file counts.
   const inHome = { ...deskLead, deskSecret: { file: "/home/me/agents.op", root: "/work" } };
   blocked("cat ~/agents.op", inHome, named);
-  // Pi's file tools read a Unicode space as a space.
+  // Pi's file tools may read a Unicode space as a space.
   const spaced = { ...deskLead, deskSecret: { file: "/home/me/my agents.op", root: "/work" } };
   assertMatch((decideTool("read", undefined, spaced, "/home/me/my\u00A0agents.op") as Decision).reason ?? "", named);
   allowed("ls ~", inHome);
