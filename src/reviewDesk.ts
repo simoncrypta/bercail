@@ -7,8 +7,8 @@ import { Proc, Processes } from "./platform/capabilities.ts";
 import { saved } from "./reviewCard.ts";
 
 // LINE is what the person reads, whole.
-class ReviewerError extends Schema.TaggedError<ReviewerError>()("ReviewerError", { line: Schema.String }) {}
-const refuse = (why: string) => Effect.fail(new ReviewerError({ line: `error: ${why}` }));
+export class ReviewerError extends Schema.TaggedError<ReviewerError>()("ReviewerError", { line: Schema.String }) {}
+export const refuse = (why: string) => Effect.fail(new ReviewerError({ line: `error: ${why}` }));
 
 const Argv = Schema.NonEmptyArray(Schema.String);
 
@@ -31,7 +31,7 @@ export const reviewerArgv = (helper: string, profile: string) =>
   });
 
 // The Pi review.ts says runs in the desk, while it does. An unreadable record is none.
-const deskPi = (stack: string) =>
+export const deskPi = (stack: string) =>
   Effect.gen(function* () {
     const record = yield* saved(`${stack}/desk/pi.json`, Schema.Struct({ pid: Schema.Int }));
     // Signal 0: it asks, and reaches no one. 0 and below would name a group, and

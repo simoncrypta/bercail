@@ -420,7 +420,6 @@ _review_run_died() {
 
 _review_run_finish() {
   if [[ -n "${R_CHILD:-}" ]]; then
-    _review_turn_cancel "$R_DIR/pass.jsonl"
     kill "$R_CHILD" 2>/dev/null || true
     wait "$R_CHILD" 2>/dev/null || true
   fi

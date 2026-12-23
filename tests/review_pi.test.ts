@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -128,7 +129,9 @@ describe("review desk dispatch", () => {
     let idle = false;
     const handlers = new Map<string, (...args: any[]) => void>();
     const sendUserMessage = vi.fn();
+    const abort = vi.fn();
     const ctx = {
+      abort,
       cwd: stack,
       hasUI: true,
       model: { provider: "openai", id: (model ?? sol).split("/")[1]! },
@@ -142,6 +145,7 @@ describe("review desk dispatch", () => {
     const reviewer = identity();
     expect(reviewer).toEqual({ pid: process.pid, session: "session", model: model ?? sol, pin });
     return {
+      abort,
       sendUserMessage,
       queue(prompt: string) {
         const out = join(stack, prompt === "summary" ? "summary.jsonl" : "pr-7/abc/pass.jsonl");
@@ -211,6 +215,18 @@ describe("review desk dispatch", () => {
       .map((line) => JSON.parse(line));
     expect(events.at(-2)).toMatchObject({ type: "message_end", message: { stopReason: "error" } });
     expect(events.at(-1)).toMatchObject({ type: "agent_settled" });
+  });
+
+  test("a cancel file ends the turn the desk took for a caller that stopped, and goes with it", async () => {
+    const host = await desk(sol, sol);
+    const cancel = `${host.queue("pass")}.cancel`;
+    host.finish();
+    expect(host.abort).not.toHaveBeenCalled();
+    writeFileSync(cancel, "");
+    vi.advanceTimersByTime(500);
+    expect(host.abort).toHaveBeenCalledOnce();
+    host.answer("gpt-6.2-sol");
+    expect(existsSync(cancel)).toBe(false);
   });
 
   test.each([null, sol])("a disabled profile stops a queued request (pin: %s)", async (pin) => {

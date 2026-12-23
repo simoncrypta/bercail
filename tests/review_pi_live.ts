@@ -139,17 +139,14 @@ async function body(run: string): Promise<void> {
   const proc = spawn("bash", turnArgs(held, "HOLD"), { env, stdio: "inherit" });
   const done = () => proc.exitCode !== null || proc.signalCode !== null;
   if (await waitFor("the held turn starts", () => events(held).some((e) => e.type === "session"))) {
-    const cancel = spawnSync(
-      "bash",
-      ["-c", `source "${ROOT}/lib/review.sh"; _review_turn_cancel "$1"`, "cancel", held],
-      { env, stdio: "inherit" },
-    );
-    if (cancel.status !== 0) throw new Error(`_review_turn_cancel exited ${cancel.status}`);
-    if (await waitFor("the cancel stops the turn", done, { timeout: 20 })) {
+    proc.kill("SIGTERM");
+    const settled = () => done() && events(held).some((e) => e.type === "agent_settled");
+    if (await waitFor("stopping the caller ends the desk's turn", settled, { timeout: 20 })) {
       evs = events(held);
       if (!isDeepStrictEqual(evs.at(-1), { type: "agent_settled", aborted: true }))
         fail(`a cancelled turn: ${JSON.stringify(evs)}`);
-      else pass("a cancel aborts the desk's turn");
+      else if (existsSync(`${held}.cancel`)) fail("a cancelled turn left its cancel file");
+      else pass("stopping the caller aborts the desk's turn and leaves no cancel file");
     }
   }
 

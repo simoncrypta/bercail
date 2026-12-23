@@ -892,7 +892,8 @@ publish_sol() {
     # shellcheck source=/dev/null
     source "$ROOT/lib/review.sh"
     _review_load --stack "$stack"
-    _review_turn "$stack/probe.jsonl" "$stack/probe.err" 'probe' "$session" && fail 'queued after a change'
+    # A turn takes its shell's place, so it runs in one of its own.
+    (_review_turn "$stack/probe.jsonl" "$stack/probe.err" 'probe' "$session") && fail 'queued after a change'
     assert_has "$(<"$stack/probe.err")" '/quit' 'queue refusal'
   )
   [[ ! -s "$LOG/pi.runs" ]] || fail 'sent to an unverified reviewer'

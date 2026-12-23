@@ -5,17 +5,18 @@
 # tools, the pr-review rules, and review.ts, which keeps reads in the stack dir
 # and, in the desk, takes the CLI's turns from desk/inbox/.
 
-# CMD ARGS...: a compiled command on the deployed reviewer, with the profile check
-# of this lib/, so an update that swaps lib/ meanwhile mixes no releases.
+# RUN CMD ARGS...: a compiled command on the deployed reviewer, through run_compiled or
+# exec_compiled, with the profile check of this lib/, so an update that swaps lib/
+# meanwhile mixes no releases.
 _review_deployed() {
-  local cmd="$1"
-  shift
-  run_compiled review-pr "$cmd" -- "${BASH_SOURCE[0]%/*}/pi-log.sh" "${BSTACK_PI_DIR:-$BERCAIL_SHARE_DIR/pi}" "$@"
+  local run="$1" cmd="$2"
+  shift 2
+  "$run" review-pr "$cmd" -- "${BASH_SOURCE[0]%/*}/pi-log.sh" "${BSTACK_PI_DIR:-$BERCAIL_SHARE_DIR/pi}" "$@"
 }
 
 # The reviewer's argv, as bercail update deploys it, into R_PI.
 _review_pi_argv() {
-  mapfile -d '' -t R_PI < <(_review_deployed reviewer-argv)
+  mapfile -d '' -t R_PI < <(_review_deployed run_compiled reviewer-argv)
   wait "$!" || exit 1
 }
 
@@ -27,7 +28,7 @@ _review_desk_pid() {
 
 # The desk's record of its Pi, once that runs SESSION on the reviewer's model and pin.
 _review_desk_identity() {
-  _review_deployed desk-reviewer "$R_STACK" "$1"
+  _review_deployed run_compiled desk-reviewer "$R_STACK" "$1"
 }
 
 _review_desk_session() (
@@ -87,12 +88,11 @@ _review_desk_session() (
 )
 
 # One reviewer turn: Pi's json events into OUT. With DESK, the turn runs in the
-# review desk's session: review.ts takes the request when Pi is idle and writes
-# the turn to OUT, and this waits for agent_settled. Without, headless in the
-# stack dir, in a new session. Run it in the background (&): headless, it execs
-# Pi in place, so killing the job kills Pi.
+# review desk's session (src/reviewTurn.ts). Without, headless in the stack dir, in
+# a new session. Run it in the background (&): either way it takes the job's place,
+# so killing the job ends the turn.
 _review_turn() {
-  local out="$1" err="$2" prompt="$3" desk="${4:-}" req pid reviewer
+  local out="$1" err="$2" prompt="$3" desk="${4:-}"
   : >"$out"
   : >"$err"
   if [[ -z "$desk" ]]; then
@@ -101,30 +101,7 @@ _review_turn() {
     exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN \
       BERCAIL_GPT_SEAT=judge "${R_PI[@]}" -p --mode json --session-dir "$R_STACK/sessions" -- "$prompt" >"$out" 2>"$err"
   fi
-  rm -f "$out.cancel"
-  # Another pass may have held desk-pass since preflight.
-  reviewer="$(_review_desk_identity "$desk" 2>>"$err")" || return 1
-  pid="$(jq -r .pid <<<"$reviewer")"
-  mkdir -p "$R_STACK/desk/inbox"
-  req="$R_STACK/desk/inbox/$(date +%s%N)-$BASHPID.json"
-  jq -n --arg prompt "$prompt" --arg out "$out" --argjson pid "$BASHPID" --argjson reviewer "$reviewer" \
-    '{prompt: $prompt, out: $out, pid: $pid, reviewer: $reviewer}' >"$req.tmp" && mv "$req.tmp" "$req" || return 1
-  until grep -q '"type":"agent_settled"' "$out"; do
-    # Only this desk can finish the turn: a desk started in its place never
-    # saw the request, and waiting on it would never end.
-    if [[ "$(_review_desk_pid)" != "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
-      rm -f "$req"
-      printf 'the review desk exited before the turn finished\n' >>"$err"
-      return 1
-    fi
-    sleep 0.5
-  done
-}
-
-# Stop a desk turn: review.ts aborts the run when it sees OUT.cancel. A request
-# it has not taken yet is dropped, since its caller is gone.
-_review_turn_cancel() {
-  : >"$1.cancel"
+  _review_deployed exec_compiled desk-turn "$R_STACK" "$desk" "$out" "$prompt" 2>"$err"
 }
 
 # The turn's session id, from its session line.
@@ -151,7 +128,6 @@ review_summarize() (
   local tmp fingerprint session rc=0 child=""
   tmp="$(mktemp -d)"
   trap 'if [[ -n "$child" ]]; then
-    _review_turn_cancel "$R_STACK/summary.jsonl"
     kill "$child" 2>/dev/null || true
     wait "$child" 2>/dev/null || true
   fi

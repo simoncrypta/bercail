@@ -19,6 +19,7 @@ import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { deskReviewer, reviewerArgv } from "../reviewDesk.ts";
+import { deskTurn } from "../reviewTurn.ts";
 import { closeLocks, closeTarget, logicalCwd } from "../reviewClose.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
 import { closeCheck, markedStack } from "../reviewWorktree.ts";
@@ -540,6 +541,18 @@ const reviewer = Command.make(
     Effect.flatMap(orSay(deskReviewer(helper, profile, stack, session)), (live) => Console.log(compact(live))),
 );
 
+const inDesk = Command.make(
+  "desk-turn",
+  {
+    ...deployed,
+    stack: Argument.String("stack"),
+    session: Argument.String("session"),
+    out: Argument.String("out"),
+    prompt: Argument.String("prompt"),
+  },
+  (a) => orSay(deskTurn(a.helper, a.profile, a.stack, a.session, a.out, a.prompt)),
+);
+
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
   Command.withSubcommands([
@@ -572,5 +585,6 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     locks,
     argv,
     reviewer,
+    inDesk,
   ]),
 );
