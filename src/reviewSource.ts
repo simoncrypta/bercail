@@ -16,7 +16,7 @@ const commonDir = (dir: string, quiet: boolean) =>
 
 // DIR's origin names the repo on that forge, or DIR is of a clone made here,
 // whose marker does: its origin may be an ssh alias or a path.
-const isRepo = (dir: string, host: string, owner: string, repo: string) =>
+export const isRepo = (dir: string, host: string, owner: string, repo: string) =>
   Effect.gen(function* () {
     const url = (yield* originUrl(dir)) ?? "";
     const path = url

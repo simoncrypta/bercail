@@ -24,7 +24,7 @@ import { forgeRunner } from "./commands/reviewForge.ts";
 import { exists, readText } from "./files.ts";
 import { git, gitOk, gitOut } from "./git.ts";
 import { Env, Proc, Which } from "./platform/capabilities.ts";
-import { isFile } from "./repo.ts";
+import { isDirectory, isFile } from "./repo.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
 
 export type StackOrder =
@@ -321,11 +321,6 @@ const members = (view: Schema.Json | undefined) => {
   };
 };
 
-const isDirectory = (path: string) =>
-  FileSystem.FileSystem.use((fs) => fs.stat(path)).pipe(
-    Effect.map((info) => info.type === "Directory"),
-    Effect.orElseSucceed(() => false),
-  );
 const copied = (from: string, to: string) =>
   FileSystem.FileSystem.use((fs) => fs.copyFile(from, to)).pipe(
     Effect.as(true),

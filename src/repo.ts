@@ -129,6 +129,12 @@ export const isFile = (path: string) =>
     Effect.orElseSucceed(() => false),
   );
 
+export const isDirectory = (path: string) =>
+  FileSystem.FileSystem.use((fs) => fs.stat(path)).pipe(
+    Effect.map((info) => info.type === "Directory"),
+    Effect.orElseSucceed(() => false),
+  );
+
 // git_backend_override: this repo's [git] entry, keyed by its main checkout. A
 // value other than the four is ignored.
 const backendOverride = (root: string) =>

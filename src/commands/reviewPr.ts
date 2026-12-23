@@ -2,7 +2,7 @@
 import { Buffer } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Predicate, Schema, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { entryAt, readText, realPath, writeText } from "../files.ts";
+import { entryAt, readText, writeText } from "../files.ts";
 import { gitOut } from "../git.ts";
 import { compact, isJsonObject, jsonOf, literalAt, nullable, savedJson } from "../json.ts";
 import { isoNow, writeWhole } from "../notify/inbox.ts";
@@ -17,6 +17,7 @@ import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
+import { closeLocks, closeTarget, logicalCwd } from "../reviewClose.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
 import { checkWorktree, closeCheck, markedStack } from "../reviewWorktree.ts";
 import { die } from "./config.ts";
@@ -299,14 +300,9 @@ const summaryInput = Command.make("summary-input", { stack: Argument.String("sta
   }).pipe(Effect.mapError(() => new Failed())),
 );
 
-// Bash prints the logical working directory, including a symlink the caller
-// came through. PWD inherited from a caller that changed cwd can be stale.
 const localStack = Effect.gen(function* () {
   if (yield* isFile("stack.json")) {
-    const pwd = yield* variable("PWD");
-    return pwd?.startsWith("/") && (yield* realPath(pwd).pipe(Effect.orElseSucceed(() => ""))) === process.cwd()
-      ? pwd
-      : process.cwd();
+    return yield* logicalCwd;
   }
   const gitDir = yield* gitOut(["rev-parse", "--absolute-git-dir"], { quiet: true });
   return gitDir.ok ? ((yield* markedStack(gitDir.out)) ?? "") : "";
@@ -501,6 +497,19 @@ const clone = Command.make(
     Effect.flatMap(cloneSource(host, owner, repo, backend, seconds), (main) => Console.log(main)),
 );
 
+const target = Command.make(
+  "close-target",
+  {
+    root: Argument.String("root"),
+    slug: Argument.String("slug"),
+    number: Argument.String("pr"),
+    stack: Argument.String("stack"),
+  },
+  ({ root, slug, number, stack }) => Effect.flatMap(closeTarget(root, slug, number, stack), (dir) => Console.log(dir)),
+);
+
+const locks = Command.make("close-locks", { stack: Argument.String("stack") }, ({ stack }) => closeLocks(stack));
+
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
   Command.withSubcommands([
@@ -527,5 +536,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     removeCheck,
     find,
     clone,
+    target,
+    locks,
   ]),
 );

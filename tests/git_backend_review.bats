@@ -183,10 +183,12 @@ origin_config() {
 }
 
 @test "Origin remotes match environment hosts exactly, not lookalikes" {
+  need_compiled
+  find_source() { (cd "$WORK" && run_compiled review-pr find-source -- origin.cursor.com acme widgets); }
   git -C "$WORK" remote set-url origin https://origin-staging.cursor.com/git/acme/widgets.git
-  _review_origin_matches "$WORK" acme widgets origin.cursor.com || fail 'Origin environment remote rejected'
+  [[ "$(find_source)" == "$WORK" ]] || fail 'Origin environment remote rejected'
   git -C "$WORK" remote set-url origin https://origin.cursor.com.evil/acme/widgets.git
-  if _review_origin_matches "$WORK" acme widgets origin.cursor.com; then fail 'lookalike Origin host accepted'; fi
+  [[ -z "$(find_source)" ]] || fail 'lookalike Origin host accepted'
 }
 
 @test "native stack forks, cycles, and duplicate PRs are refused" {
