@@ -113,6 +113,7 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
     modelRegistry: {
       find: (provider: string, id: string) => (loaded.includes(provider) ? { provider, id } : undefined),
     },
+    getContextUsage: () => undefined,
   };
   deskExtension(api);
   fallback(api);
@@ -457,6 +458,117 @@ it.each([
     expect(desk.entries("bercail-fallback-restore")).toMatchObject([{ data: { from: to, to: own, thinking: "high" } }]);
   },
 );
+
+// A lead on OWN with Pi's real windows. ANSWERED adds an answer that counted TOKENS in context.
+async function sizedDesk(own = astra) {
+  chainProfile();
+  const desk = host(as(own), ["openai", "claude-bridge", "opencode-go"]);
+  const sized = (name: string) => ({ ...as(name), contextWindow: name === astra ? 272_000 : 1_000_000 });
+  desk.ctx.modelRegistry.find = (provider: string, id: string) => sized(`${provider}/${id}`);
+  desk.setModel.mockImplementation(async (next) => {
+    desk.ctx.model = next;
+    return true;
+  });
+  await desk.emit("session_start");
+  const branch = desk.ctx.sessionManager.getBranch();
+  return {
+    desk,
+    branch,
+    on: () => `${desk.ctx.model.provider}/${desk.ctx.model.id}`,
+    user: () => desk.emit("message_start", { message: { role: "user" } }),
+    answered: (tokens: number) =>
+      branch.push({
+        type: "message",
+        id: `answer-${branch.length}`,
+        message: { role: "assistant", stopReason: "stop", usage: { totalTokens: tokens } },
+      }),
+  };
+}
+
+it("a session too large for its own model stays on the stand-in, says so once, and goes home after a compaction", async () => {
+  const { desk, branch, on, user, answered } = await sizedDesk();
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  answered(430_000);
+  // Pi's rough count, once the fallback's context edit made it drop the answer's own.
+  desk.ctx.getContextUsage = () => ({ tokens: 150_000 });
+  vi.setSystemTime(now + hour * 1000);
+  desk.ctx.ui.notify.mockClear();
+  await user();
+  desk.ctx.ui.setStatus.mockClear();
+  await user();
+  expect(on()).toBe(bridgeOpus);
+  expect(desk.ctx.ui.notify.mock.calls).toEqual([
+    [
+      `Limit lifted, but this session holds about 430K tokens and ${astra} has room for 232K: staying on ${bridgeOpus}. It goes back at the first message after a compaction (/compact) makes it fit.`,
+      "info",
+    ],
+  ]);
+  expect(desk.ctx.ui.setStatus).toHaveBeenLastCalledWith(
+    "bercail-fallback",
+    `stand-in: ${bridgeOpus}, session too large for ${astra}`,
+  );
+  branch.push({ type: "compaction", id: "compaction-1" });
+  desk.ctx.getContextUsage = () => ({ tokens: null });
+  await user();
+  expect(on()).toBe(astra);
+});
+
+it.each([
+  [232_000, astra],
+  [232_001, bridgeOpus],
+])("a session of %i tokens after the reset runs on %s", async (tokens, to) => {
+  const { desk, on, user } = await sizedDesk();
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  desk.ctx.getContextUsage = () => ({ tokens });
+  vi.setSystemTime(now + hour * 1000);
+  await user();
+  expect(on()).toBe(to);
+});
+
+it("a limited stand-in skips a step too small for the session, down the chain and back up", async () => {
+  const { desk, on, user, answered } = await sizedDesk();
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  answered(430_000);
+  vi.setSystemTime(now + hour * 1000);
+  const result = await desk.settle(failed(bridgeOpus), claudeWindow(now + 2 * hour * 1000), undefined, 0);
+  expect(on()).toBe(kimi);
+  expect(result.entries.at(-1).details.skipped).toContain(
+    `${astra}: this session holds about 430K tokens and ${astra} has room for 232K`,
+  );
+  vi.setSystemTime(now + 2 * hour * 1000);
+  await user();
+  expect(on()).toBe(bridgeOpus);
+});
+
+it("a hand switch to a model too small for the session is refused, idle or paused, but not a new thinking level", async () => {
+  vi.stubEnv("HC_TERMINAL_ID", "t9");
+  const { desk, answered } = await sizedDesk(bridgeOpus);
+  answered(430_000);
+  const commands = join(dir, "bercail/desk-commands");
+  mkdirSync(commands, { recursive: true });
+  const ask = () =>
+    writeFileSync(join(commands, "t9.json"), JSON.stringify({ id: "r", pid: process.pid, model: astra }));
+  const reply = () => {
+    const file = join(commands, "t9.done.json");
+    const said = JSON.parse(readFileSync(file, "utf8"));
+    rmSync(file);
+    return said;
+  };
+  const reason = `this session holds about 430K tokens and ${astra} has room for 232K`;
+  ask();
+  await desk.idle();
+  expect(reply()).toMatchObject({ status: "refused", reason: `${reason}; run /compact there first` });
+  ask();
+  // A bare 429 pauses on the same model.
+  await desk.settle(failed(bridgeOpus, "429 Too Many Requests"), { "retry-after": "9" });
+  expect(reply()).toMatchObject({ status: "refused", reason });
+  expect(desk.setModel).not.toHaveBeenCalled();
+  const full = await sizedDesk(astra);
+  full.answered(240_000);
+  ask();
+  await full.desk.idle();
+  expect(reply()).toMatchObject({ status: "switched" });
+});
 
 it("a lead moves past each limited step, and with all limited waits for whichever resets first", async () => {
   chainProfile();

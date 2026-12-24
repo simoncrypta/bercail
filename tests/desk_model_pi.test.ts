@@ -48,7 +48,7 @@ function session({ idle = true, login = true } = {}) {
     ctx: {} as any,
   };
   s.pi = {
-    events: { on: vi.fn() },
+    events: { on: vi.fn(), emit: vi.fn() },
     on(name: string, fn: (event: unknown, ctx: unknown) => unknown) {
       s.handlers[name] = fn;
     },

@@ -1,11 +1,16 @@
-import type { QuotaPause } from "../../../config/pi/extensions/bercail-desk.ts";
+import type { ModelSize, QuotaPause } from "../../../config/pi/extensions/bercail-desk.ts";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isContextOverflow, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { openAICodexResponsesApi } from "@earendil-works/pi-ai/compat";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  calculateContextTokens,
+  getLastAssistantUsage,
+  type ExtensionAPI,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { classifyProviderError, providerEventReason, type ProviderErrorReason } from "./provider-error.ts";
 import modelPin from "./model-pin.ts";
@@ -56,6 +61,26 @@ function read(name: string): string | undefined {
   }
 }
 
+// Tokens kept free on a model a session moves to: the compaction reserve bercail sets for the Claude
+// bridge (docs/bstack.md), or a fifth of a small window. With less, Pi could have to compact at once,
+// on a model that may refuse the prompt.
+const reserve = 40_000;
+const count = (tokens: number) => `${Math.round(tokens / 1000)}K`;
+
+// Why the session has no room on MODEL, or nothing. Right after a compaction, Pi has no count and the
+// session is small. The fallback's own context_edit makes Pi drop the last answer's count for a rough,
+// lower one, so that answer's counts too. The model it is on now is no move, only a thinking level.
+function tooLarge(ctx: ExtensionContext, model: Model<any>) {
+  if (model.provider === ctx.model?.provider && model.id === ctx.model.id) return undefined;
+  const branch = ctx.sessionManager.getBranch();
+  const usage = getLastAssistantUsage(branch.slice(branch.findLastIndex((entry) => entry.type === "compaction") + 1));
+  const held = Math.max(usage ? calculateContextTokens(usage) : 0, ctx.getContextUsage()?.tokens ?? 0);
+  const room = model.contextWindow - Math.min(reserve, model.contextWindow / 5);
+  if (held > room)
+    return `this session holds about ${count(held)} tokens and ${model.provider}/${model.id} has room for ${count(room)}`;
+  return undefined;
+}
+
 const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
 
 const sleep = (ms: number, signal: AbortSignal) =>
@@ -95,6 +120,13 @@ export default function (pi: ExtensionAPI) {
   // The desk's own model and thinking level: what it started with, or what the person picked since.
   let desk: { name: string; level: Level } | undefined;
   let switching = false;
+  // The notice that a session too large for its way back stays put, shown once a stay.
+  let stayed: string | undefined;
+  // The desk extension takes the hand switch; the rule is here.
+  pi.events.on("bercail:model-size", (data) => {
+    const size = data as ModelSize;
+    size.reason = tooLarge(size.ctx, size.model);
+  });
   // Models that failed since the last user message, for the stop's record.
   const attempted = new Set<string>();
   // provider, or provider/model for a one-model window → when it lifts.
@@ -309,6 +341,7 @@ export default function (pi: ExtensionAPI) {
     try {
       if (!(await pi.setModel(model))) return false;
       if (desk) pi.setThinkingLevel(desk.level);
+      stayed = undefined;
       return true;
     } finally {
       switching = false;
@@ -365,7 +398,11 @@ export default function (pi: ExtensionAPI) {
     if (dead.has(provider)) return blocked(name);
     const model = find(ctx, name);
     if (!model) return "unavailable";
-    return (claudeProviders.has(model.provider) ? await claudeLogin(ctx) : undefined) ?? blocked(name);
+    return (
+      tooLarge(ctx, model) ??
+      (claudeProviders.has(model.provider) ? await claudeLogin(ctx) : undefined) ??
+      blocked(name)
+    );
   };
 
   // Wait until UNTIL, or until the person presses Esc or Pi is told to stop. Pi gives this hook no
@@ -564,16 +601,20 @@ export default function (pi: ExtensionAPI) {
     return new Set(names.filter((name): name is string => !!name).map(line));
   };
   const independent = (name: string) => role !== "judge" || name === desk?.name || !workers().has(line(name));
-  // At a user message, back up the chain to the highest model whose limit has lifted.
+  // At a user message, back up the chain to the highest model whose limit has lifted and that has room
+  // for the session. A session too large stays, and goes back at the first message after a compaction.
   const restore = async (ctx: any) => {
     if (safety || !desk || !ctx.model) return;
     const from = `${ctx.model.provider}/${ctx.model.id}`;
     const steps = chain();
+    let large: { to: string; why: string } | undefined;
     for (const to of steps.slice(0, Math.max(steps.indexOf(from), 0))) {
       if (blocked(to) || !independent(to)) continue;
       if (claudeProviders.has(provider(to)) && (await claudeLogin(ctx))) continue;
       const model = find(ctx, to);
-      if (!model || !(await switchTo(model))) continue;
+      const why = model && tooLarge(ctx, model);
+      if (why) large ??= { to, why };
+      if (!model || why || !(await switchTo(model))) continue;
       const text = `Limit lifted: back to ${to} (thinking ${desk.level}) from ${from}.`;
       ctx.ui.setStatus("bercail-fallback", to === desk.name ? undefined : `stand-in: ${to}`);
       ctx.ui.notify(text, "info");
@@ -581,6 +622,15 @@ export default function (pi: ExtensionAPI) {
       pi.appendEntry("bercail-fallback-restore", { from, to, thinking: desk.level, text });
       return;
     }
+    if (!large) return;
+    // A pause clears the footer, so each message sets it again.
+    ctx.ui.setStatus("bercail-fallback", `stand-in: ${from}, session too large for ${large.to}`);
+    if (stayed === large.to) return;
+    stayed = large.to;
+    ctx.ui.notify(
+      `Limit lifted, but ${large.why}: staying on ${from}. It goes back at the first message after a compaction (/compact) makes it fit.`,
+      "info",
+    );
   };
   // Only a user message restores: a request stays on one model across its tool turns.
   pi.on("message_start", async (event, ctx) => {

@@ -42,6 +42,12 @@ export type QuotaPause = {
   check: (name: string) => Promise<string | undefined>;
   poll?: () => Promise<string | undefined>;
 };
+// A question to the fallback, which holds the rule: why the session has no room on MODEL.
+export type ModelSize = {
+  ctx: ExtensionContext;
+  model: NonNullable<ExtensionContext["model"]>;
+  reason?: string;
+};
 type ModelResult =
   | { status: "switched"; from: string; model: string }
   | { status: "refused"; from: string; reason: string };
@@ -299,6 +305,10 @@ export async function switchModel(
   if (check) {
     const reason = await check(`${want.provider}/${want.id}`);
     if (reason) return { status: "refused", from, reason };
+  } else {
+    const size: ModelSize = { ctx, model };
+    pi.events.emit("bercail:model-size", size);
+    if (size.reason) return { status: "refused", from, reason: `${size.reason}; run /compact there first` };
   }
   try {
     if (!(await pi.setModel(model)))
