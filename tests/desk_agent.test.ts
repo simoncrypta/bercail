@@ -1,14 +1,18 @@
 // bin/bercail-desk-agent: what the desk runs, from config.toml and its arguments.
-import { writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { it, vi } from "vite-plus/test";
+import { it, onTestFinished, type TestContext, vi } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
-async function deskCase(body: string) {
+// A body that may call skip needs ctx.
+async function deskCase(body: string, ctx?: TestContext) {
   const { dir, bin, env, source } = shellChild();
+  // A failed case can leave a read-only folder that rmSync cannot empty. Runs after its processes are killed.
+  onTestFinished(() => void spawnSync("chmod", ["-R", "u+w", dir], { stdio: "inherit" }));
   env.BATS_TEST_TMPDIR = dir;
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   // Where need node finds the real one, as test_helper's isolate notes it in Bats.
@@ -17,6 +21,12 @@ async function deskCase(body: string) {
   writeFileSync(join(bin, "bercail"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const { direct } = await source(String.raw`{
 source "$BATS_TEST_DIRNAME/test_helper.bash"
+
+# Bats' skip: the case ends, teardown runs, and it reports skipped with this reason.
+skip() {
+  printf '%s' "$1" >"$BATS_TEST_TMPDIR/skipped"
+  exit 0
+}
 
 setup() {
   # A flag value can contain a newline; pipelines that check it must still fail the test.
@@ -244,6 +254,11 @@ arrange_resume() { # role args
   // sourced this must not hold the FIFO teardown waits on. A teardown that fails
   // fails the case.
   await direct(`desk_case() {${body}\n}\n(trap teardown EXIT; setup; desk_case)`);
+  const skipped = join(dir, "skipped");
+  if (!existsSync(skipped)) return;
+  const reason = readFileSync(skipped, "utf8");
+  if (!ctx) throw new Error(`a case with no ctx skipped: ${reason}`);
+  ctx.skip(reason);
 }
 
 it("the desk runs the Pi lead from lead.json, with the desk extension and no Anthropic env", async () => {
@@ -741,4 +756,134 @@ it("the watcher uses the desk's hc on a relative PATH", async () => {
   chmod +x "$tools/hc"
   PATH="$tools:$PATH" watch_events
   grep -qx events local-hc || fail "the watcher used the fallback hc"`);
+});
+
+it("the desk runs on its own scratch TMPDIR, and its watcher sweeps it and a killed sibling's when the agent exits", async () => {
+  await deskCase(String.raw`
+  local root="$BERCAIL_SCRATCH_ROOT" seen
+  arrange_record
+  sleep 0 &
+  local dead=$!
+  wait "$dead"
+  # The agent leaves its TMPDIR and a sibling's left by a kill, then exits.
+  cat >"$BATS_TEST_TMPDIR/bin/pi" <<AGENT
+#!/usr/bin/env bash
+printf '%s' "\$TMPDIR" >"$BATS_TEST_TMPDIR/seen"
+touch "\$TMPDIR/copy"
+mkdir -p "$root/$dead" && : >"$root/.$dead"
+AGENT
+  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
+  hash -r
+  desk pi >/dev/null
+  seen="$(cat "$BATS_TEST_TMPDIR/seen")"
+  [[ "$seen" =~ ^"$root"/[0-9]+$ ]] || fail "the desk's TMPDIR is <root>/<pid>: $seen"
+  wait_for '[[ ! -e "$seen" && ! -e "$root/$dead" ]]'`);
+});
+
+it("a desk's detached command keeps its scratch folder when proc hides it, until that command exits", async (ctx) => {
+  await deskCase(
+    String.raw`
+  unshare --user --map-root-user --mount true 2>/dev/null || skip "no user namespace here"
+  local root="$BERCAIL_SCRATCH_ROOT" seen child
+  arrange_record
+  cat >"$BATS_TEST_TMPDIR/bin/pi" <<'AGENT'
+#!/usr/bin/env bash
+sleep 300 >/dev/null 2>&1 &
+child=$!
+printf '%s' "$child" >"$BATS_TEST_TMPDIR/child"
+printf '%s' "$TMPDIR" >"$BATS_TEST_TMPDIR/seen"
+: >"$TMPDIR/payload"
+mount --bind /dev/null "/proc/$child/environ"
+awk '{$26 = 1; $28 = 0; $50 = 0; $51 = 0; print}' "/proc/$child/stat" >"$BATS_TEST_TMPDIR/stat"
+mount --bind "$BATS_TEST_TMPDIR/stat" "/proc/$child/stat"
+AGENT
+  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
+  hash -r
+  unshare --user --map-root-user --mount "$ROOT/bin/bercail-desk-agent" pi >/dev/null
+  seen="$(cat "$BATS_TEST_TMPDIR/seen")" child="$(cat "$BATS_TEST_TMPDIR/child")"
+  if ! wait_for '[[ -s "$BATS_TEST_TMPDIR/events.pid" ]] && ! kill -0 "$(cat "$BATS_TEST_TMPDIR/events.pid")" 2>/dev/null'; then
+    kill "$child" 2>/dev/null || true
+    fail "the desk's watcher did not finish its sweep"
+  fi
+  if [[ ! -f "$seen/payload" || ! -f "$root/.${"${seen##*/}"}" ]]; then
+    kill "$child" 2>/dev/null || true
+    fail "the watcher removed a live holder's folder or lease"
+  fi
+  kill "$child"
+  wait_for '[[ "$(ps -o stat= -p "$child" 2>/dev/null)" == Z* ]] || ! kill -0 "$child" 2>/dev/null'
+  "$ROOT/bin/bercail" scratch sweep >/dev/null
+  [[ ! -e "$seen" && ! -e "$root/.${"${seen##*/}"}" ]] || fail "the ended holder's folder or lease stayed"`,
+    ctx,
+  );
+});
+
+it("a recorded desk's start sweeps your old temp dir entries by itself, while the agent runs", async () => {
+  await deskCase(String.raw`
+  local pid
+  arrange_record
+  mkdir -p "$BERCAIL_TMP_ROOT/old-copy/bin"
+  : >"$BERCAIL_TMP_ROOT/old-copy/bin/op"
+  chmod a-w "$BERCAIL_TMP_ROOT/old-copy/bin"
+  find "$BERCAIL_TMP_ROOT/old-copy" -exec touch -d '3 days ago' {} +
+  pi_sleeps
+  # Not desk: a kill of the function's subshell would leave the agent.
+  AGENT_LIFE=30 "$ROOT/bin/bercail-desk-agent" pi >/dev/null &
+  pid=$!
+  wait_for '[[ ! -e "$BERCAIL_TMP_ROOT/old-copy" ]]'
+  kill -0 "$pid" || fail "the sweep came only after the agent exited"
+  kill "$pid"
+  wait "$pid" 2>/dev/null || true`);
+});
+
+it("a desk that exits while its start sweep still runs leaves no scratch: that sweep does not hold the folder", async () => {
+  await deskCase(String.raw`
+  local root="$BERCAIL_SCRATCH_ROOT" seen
+  arrange_record
+  # The start sweep passes the live agent's folder by, then looks at the temp
+  # dir, which asks id for the uid. This id says it is there and waits to be
+  # let go (15s at most); the agent ends once the sweep is in it.
+  cat >"$BATS_TEST_TMPDIR/bin/id" <<ID
+#!/bin/sh
+: >"$BATS_TEST_TMPDIR/in-id"
+for _ in \$(seq 1 150); do [ -e "$BATS_TEST_TMPDIR/let-go" ] && break; sleep 0.1; done
+exec /usr/bin/id "\$@"
+ID
+  cat >"$BATS_TEST_TMPDIR/bin/pi" <<PI
+#!/usr/bin/env bash
+printf '%s' "\$TMPDIR" >"$BATS_TEST_TMPDIR/seen"
+for _ in \$(seq 1 100); do [[ -e "$BATS_TEST_TMPDIR/in-id" ]] && break; sleep 0.1; done
+PI
+  chmod +x "$BATS_TEST_TMPDIR/bin/id" "$BATS_TEST_TMPDIR/bin/pi"
+  hash -r
+  desk pi >/dev/null
+  seen="$(cat "$BATS_TEST_TMPDIR/seen")"
+  [[ "$seen" == "$root"/* ]] || fail "no scratch TMPDIR: $seen"
+  [[ -e "$BATS_TEST_TMPDIR/in-id" ]] || fail "the agent ended before the start sweep reached the temp dir"
+  wait_for '[[ ! -e "$seen" ]]' || { : >"$BATS_TEST_TMPDIR/let-go"; return 1; }
+  : >"$BATS_TEST_TMPDIR/let-go"`);
+});
+
+it("a desk with no watcher keeps the TMPDIR it was given, so it leaves no scratch", async () => {
+  await deskCase(String.raw`
+  local root="$BERCAIL_SCRATCH_ROOT"
+  printf '#!/usr/bin/env bash\nprintf "%%s" "$TMPDIR" >"%s/seen"\n' "$BATS_TEST_TMPDIR" >"$BATS_TEST_TMPDIR/bin/pi"
+  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
+  hash -r
+  desk pi >/dev/null
+  [[ "$(cat "$BATS_TEST_TMPDIR/seen")" == "$TMPDIR" ]] || fail "an unrecorded desk got a scratch TMPDIR: $(cat "$BATS_TEST_TMPDIR/seen")"
+  [[ -z "$(ls -A "$root" 2>/dev/null)" ]] || fail "it left scratch: $(ls -A "$root")"`);
+});
+
+it("the watcher keeps the record fresh while the agent runs", async () => {
+  await deskCase(String.raw`
+  local pid
+  arrange_record
+  pi_sleeps
+  AGENT_LIFE=30 "$ROOT/bin/bercail-desk-agent" pi >/dev/null &
+  pid=$!
+  wait_for '[[ "$(record .pid 2>/dev/null)" == "$pid" ]]'
+  touch -d '2020-01-01' "$RECORDS/t9.json"
+  wait_for '[[ "$(stat -c %Y "$RECORDS/t9.json")" -gt 1600000000 ]]'
+  kill "$pid"
+  wait "$pid" 2>/dev/null || true`);
 });
