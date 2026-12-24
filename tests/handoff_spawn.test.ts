@@ -39,6 +39,23 @@ async function handoff(body: string, { node = false, needs }: Options = {}) {
     source "$ROOT/skills/handoff/scripts/handoff-spawn"
     export BD_COMMENTS="$BATS_TEST_TMPDIR/bd-comments"
     ISSUE="bercail-0s1"
+
+# A Pi whose --list-models knows claude-bridge/fable and logs its argv.
+_pi_lists_models() {
+  local stub="$BATS_TEST_TMPDIR/bin/pi-lists"
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\0' "$@" | jq -Rsc 'split("\u0000") | .[:-1]' >>"$PI_LIST_LOG"
+[[ " $* " == *" --list-models "* ]] || exit 3
+printf 'provider       model         context  max-out  thinking  images\n'
+printf 'claude-bridge  fable         1M       128K     yes       yes\n'
+printf 'claude-bridge  lead-model    1M       128K     yes       yes\n'
+STUB
+  chmod +x "$stub"
+  export HANDOFF_PI_BIN="$stub" PI_LIST_LOG="$BATS_TEST_TMPDIR/pi-list.log"
+  : >"$PI_LIST_LOG"
+}
   }`);
   // setsid children escape the case's process group. Read the pid file even if
   // the case shell died, before shellChild removes the folder.
@@ -1712,5 +1729,128 @@ EOF
     fail "SIGTERM killed the watchdog but left gt running"
   fi`,
     { needs: [ctx] },
+  );
+});
+
+it("a --branch --model desk runs the lead on that model, labelled and logged", async () => {
+  await handoff(String.raw`
+  local out lead
+  _desk_fixture model-branch
+  _pi_lists_models
+  out="$(_desk_spawn --model claude-bridge/fable 2>"$BATS_TEST_TMPDIR/model-branch.err")" \
+    || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/model-branch.err")"
+  lead="$HANDOFF_PI_PROFILE/lead.json"
+  jq -e --arg e "$(jq -r '.[6]' "$lead")" '.[0:3] == ["--offline", "--list-models", "--no-extensions"]
+    and index(["-e", "npm:pi-claude-bridge@0.12.0"]) and index(["-e", $e]) and (index("--model") | not)' \
+    "$PI_LIST_LOG" >/dev/null || fail "Pi lists models with the lead's extensions: $(cat "$PI_LIST_LOG")"
+  printf '%s' "$out" | jq -e '.model == "claude-bridge/fable:high" and .agent_started == true' >/dev/null \
+    || fail "no thinking level takes the lead's: $out"
+  jq -e '.model == "claude-bridge/fable:high"' "$DESK_STATE/bercail/handoffs.jsonl" >/dev/null \
+    || fail "handoffs.jsonl: $(cat "$DESK_STATE/bercail/handoffs.jsonl")"
+  jq -e --arg desk "$DESK_HOME/.local/bin/bercail-desk-agent" '
+    index("bercail.model=claude-bridge/fable:high")
+    and .[index($desk) + 1:] == ["--prompt", .[index($desk) + 2], "--model", "claude-bridge/fable:high"]' \
+    "$DESK_ARGV" >/dev/null || fail "the desk gets --model and its label: $(cat "$DESK_ARGV")"
+  rm -rf "$DESK_REPO.feat"
+  git -C "$DESK_REPO" worktree prune
+  git -C "$DESK_REPO" branch -qD feat
+  local rc=0
+  out="$(_desk_spawn --model claude-bridge/fable:low 2>&1)" || rc=$?
+  [[ "$rc" != 0 && "$out" == *"original task already has a handoff"* ]] \
+    || fail "deleting a checkout must not authorize replacement of its owner: $out"`);
+});
+
+it("a --branch spawn without --model runs the lead's and checks nothing", async () => {
+  await handoff(String.raw`
+  local out
+  _desk_fixture lead-branch
+  _pi_lists_models
+  out="$(_desk_spawn 2>&1)" || fail "spawn failed: $out"
+  printf '%s' "$out" | jq -e 'has("model") | not' >/dev/null || fail "no model in the JSON: $out"
+  [[ ! -s "$PI_LIST_LOG" ]] || fail "no model, no list: $(cat "$PI_LIST_LOG")"
+  jq -e 'any(.[]; test("model")) | not' "$DESK_ARGV" >/dev/null || fail "no --model or label: $(cat "$DESK_ARGV")"`);
+});
+
+it("an unknown or malformed --model is refused before a worktree", async () => {
+  await handoff(String.raw`
+  local out rc=0
+  _desk_fixture bad-model
+  _pi_lists_models
+  out="$(_desk_spawn --model claude-bridge/nope:high 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 ]] || fail "an unknown model should exit 1, got $rc ($out)"
+  [[ "$out" == *"Pi has no model claude-bridge/nope."* ]] || fail "unknown model message: $out"
+  [[ ! -e "$DESK_REPO.feat" && ! -s "$DESK_HC_LOG" ]] || fail "nothing starts on an unknown model"
+  rc=0
+  out="$(_desk_spawn --model fable 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"--model takes PROVIDER/MODEL[:thinking]"* ]] || fail "a bare id is refused: $rc $out"
+  printf '#!/bin/sh\nexit 1\n' >"$HANDOFF_PI_BIN"
+  rc=0
+  out="$(_desk_spawn --model claude-bridge/fable 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"pi --list-models failed"* ]] || fail "a failing Pi is refused: $rc $out"
+  [[ ! -e "$DESK_REPO.feat" ]] || fail "no worktree when the model cannot be checked"`);
+});
+
+it("GPT-only headless handoff blocks a stale mixed lead without a model override", async () => {
+  await handoff(
+    String.raw`
+  _pi_ready
+  mkdir -p "$HOME/.config/bercail"
+  printf '[bstack]\ngpt_only = true\n' >"$HOME/.config/bercail/config.toml"
+  if handoff_pi_prepare; then fail 'headless handoff accepted the old profile'; fi
+  [[ "$HANDOFF_PI_BLOCK" == *GPT-only* ]]`,
+    { node: true },
+  );
+});
+
+it("GPT-only handoff rejects even a listed Claude override before dispatch", async () => {
+  await handoff(String.raw`
+  local out
+  _pi_ready
+  _pi_lists_models
+  printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"$HANDOFF_PI_PROFILE/models"
+  out="$("$ROOT/skills/handoff/scripts/handoff-spawn" --check-model claude-bridge/fable:low 2>&1)" && fail "accepted Fable"
+  [[ "$out" == *GPT-only* ]] || fail "$out"`);
+});
+
+it("--check-model says whether Pi lists a model, for Shep too, and starts nothing", async () => {
+  await handoff(String.raw`
+  local out rc=0 spawn="$ROOT/skills/handoff/scripts/handoff-spawn"
+  _pi_ready
+  _pi_lists_models
+  BERCAIL_ROLE=shep "$spawn" --check-model claude-bridge/fable:low || fail "a listed model passes"
+  jq -e --arg e "$(jq -r '.[6]' "$HANDOFF_PI_PROFILE/lead.json")" '.[0:3] == ["--offline", "--list-models", "--no-extensions"] and index(["-e", $e])' \
+    "$PI_LIST_LOG" >/dev/null || fail "Pi lists models with the lead's extensions: $(cat "$PI_LIST_LOG")"
+  out="$(BERCAIL_ROLE=shep "$spawn" --check-model claude-bridge/nope 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"Pi has no model claude-bridge/nope."* ]] || fail "$rc $out"
+  [[ "$(wc -l <"$PI_LIST_LOG")" -eq 2 ]] || fail "one list per check: $(cat "$PI_LIST_LOG")"
+  _desk_fixture check-empty
+  rc=0
+  out="$(_desk_spawn --check-model '' 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"--check-model takes PROVIDER/MODEL"* ]] || fail "an empty model is refused: $rc $out"
+  [[ ! -e "$DESK_REPO.feat" && ! -s "$DESK_HC_LOG" && ! -e "$DESK_STATE/bercail/handoffs.jsonl" ]] || fail "an empty check started a desk"`);
+});
+
+it("headless --model swaps only the model; an unknown one starts nothing", async () => {
+  await handoff(
+    String.raw`
+  local wt="$BATS_TEST_TMPDIR/model-headless" out base rc=0
+  _start_fixture "$wt"
+  base="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage autopilot --issue "$ISSUE" --worktree "$wt" --dry-run)"
+  out="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage autopilot --issue "$ISSUE" --worktree "$wt" \
+    --dry-run --model claude-bridge/fable)"
+  jq -en --argjson a "$base" --argjson b "$out" '
+    $b.model == "claude-bridge/fable:high"
+    and ($b.command | index("--model")) == ($a.command | index("--model"))
+    and $b.command[($b.command | index("--model")) + 1] == "claude-bridge/fable:high"
+    and ($a.command | map(select(. != $a.session_id and . != $a.model)))
+      == ($b.command | map(select(. != $b.session_id and . != $b.model)))' >/dev/null \
+    || fail "only the model changes: $base vs $out"
+  _pi_lists_models
+  out="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" \
+    --model claude-bridge/nope 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"Pi has no model claude-bridge/nope."* ]] || fail "unknown model: $rc $out"
+  jq -e 'all(.[]; index("--list-models"))' -s "$PI_LIST_LOG" >/dev/null || fail "Pi only listed models: $(cat "$PI_LIST_LOG")"
+  [[ ! -s "$BD_COMMENTS" && ! -e "$wt/.bercail/handoff-result.json" ]] || fail "an unknown model comments and writes nothing"`,
+    { node: true },
   );
 });
