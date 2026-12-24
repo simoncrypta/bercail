@@ -37,8 +37,10 @@ const provider = (name: string) => name.split("/")[0];
 const id = (name: string) => name.slice(name.indexOf("/") + 1);
 // An id without its version: a judge on a newer Sonnet is no second opinion on an older one's work.
 const line = (name: string) => id(name).replace(/-?\d+(?:\.\d+)*/g, "");
-// A limit that names no reset: try again after this long. One whose reset has passed: after a second.
+// A limit that names no reset: try again after this long, then twice as long after each refusal in
+// one pause, up to the longest. One whose reset has passed: after a second.
 const unknownReset = 5 * 60_000;
+const longestGuess = 30 * 60_000;
 const passedReset = 1_000;
 // A pause wakes at least this often, so a machine that slept resumes on time.
 const pauseTick = 30_000;
@@ -99,6 +101,16 @@ export default function (pi: ExtensionAPI) {
   const limited = new Map<string, number>();
   // provider → why, for the rest of the session: no credits or no subscription.
   const dead = new Map<string, string>();
+  // The pause this session is in, across its retries: since when, and the limits it waits on. An
+  // answer, or the run's end, ends it. Its start names it for Shep, who gets one blocked event for each.
+  let paused: { since: string; on: string } | undefined;
+  // model → the window its last limit named, and, in that pause, limit → its refusals with no reset.
+  const windows = new Map<string, string>();
+  const refusals = new Map<string, number>();
+  const endPause = () => {
+    paused = undefined;
+    refusals.clear();
+  };
   let response: { status?: number; rejected: boolean } | undefined;
   let rejection: { claim?: string; reset?: number } | undefined;
   let codex: { planLimit: boolean; dead: boolean; reset?: number } | undefined;
@@ -385,7 +397,8 @@ export default function (pi: ExtensionAPI) {
         {
           overlay: true,
           overlayOptions: { anchor: "top-center", width: "90%" },
-          blocked: { kind: "question", message: `limit: paused until ${clock(pausedUntil)}` },
+          // src/notify/lookups.ts reads the pause's start from this.
+          blocked: { kind: "question", message: `limit: paused until ${clock(pausedUntil)}, since ${paused?.since}` },
         },
       );
     const wait: QuotaPause = {
@@ -605,6 +618,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("turn_end", (event, ctx) => {
     assistant = event.message.role === "assistant" ? event.message : undefined;
     if (!assistant) return;
+    if (assistant.stopReason !== "error" && assistant.stopReason !== "aborted") endPause();
     // pi-claude-cli runs the claude CLI, so Pi sees no response headers: its limit rides on the
     // message, with the window and a reset in Unix seconds.
     const limit = assistant.diagnostics?.find((entry) => entry.type === "pi-claude-cli.rate-limit")?.details;
@@ -618,6 +632,8 @@ export default function (pi: ExtensionAPI) {
     }
     recordFailure(assistant, event.messageEntryId, ctx);
   });
+  // Esc, or an error no model can take over: the next pause is news, even on the same limits.
+  pi.on("agent_settled", endPause);
 
   pi.on("agent_before_settle", async (event, ctx) => {
     if (ctx.signal?.aborted) return;
@@ -665,7 +681,12 @@ export default function (pi: ExtensionAPI) {
       // Pi's Codex transport can give us only the rounded ChatGPT reset in the error.
       const minutes = gpt.test(current) && error.match(/Try again in ~(\d+) min\./i)?.[1];
       const reset = codex?.reset ?? rejection?.reset ?? (minutes ? Date.now() + Number(minutes) * 60_000 : undefined);
-      const lifts = reset ? Math.max(reset, Date.now() + passedReset) : Date.now() + unknownReset;
+      const refused = refusals.get(scope) ?? 0;
+      if (!reset) refusals.set(scope, refused + 1);
+      const lifts = reset
+        ? Math.max(reset, Date.now() + passedReset)
+        : Date.now() + Math.min(unknownReset * 2 ** refused, longestGuess);
+      windows.set(current, claim ?? "");
       for (const name of claudeProviders.has(scope) ? claudeProviders : [scope]) limited.set(name, lifts);
     }
 
@@ -717,6 +738,11 @@ export default function (pi: ExtensionAPI) {
       const resume = Math.min(...candidates.map(until));
       const text = `Rate limit: ${current} is ${blocked(current)}. Paused until ${clock(resume)}; then the same request goes on.${ctx.mode === "tui" ? " Esc stops waiting." : ""}`;
       noteSession(current, resume);
+      const on = candidates
+        .map((name) => `${name} ${windows.get(name) ?? ""}`)
+        .sort()
+        .join();
+      if (paused?.on !== on) paused = { since: new Date().toISOString(), on };
       pi.appendEntry("bercail-fallback-pause", { model: current, until: resume, text, skipped });
       const { stopped, switched } = await pause(resume, text, ctx);
       ctx.ui.setStatus("bercail-fallback", undefined);

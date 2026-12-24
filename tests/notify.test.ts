@@ -194,7 +194,7 @@ const withLabels = (labels: object) => (t: Record<string, unknown>) => ({
 });
 
 // What hc sends after its snapshot: an `event` per changed fact.
-const statusEvent = (status: string, terminal = "t9", seq: number | null = null) =>
+const statusEvent = (status: string, terminal = "t9", seq: number | null = null, msg = "Reading") =>
   JSON.stringify({
     jsonrpc: "2.0",
     method: "event",
@@ -205,7 +205,7 @@ const statusEvent = (status: string, terminal = "t9", seq: number | null = null)
       data: {
         records: {},
         reported: true,
-        status: status === "" ? null : { app: "pi", state: status, msg: "Reading" },
+        status: status === "" ? null : { app: "pi", state: status, msg },
       },
     },
   });
@@ -221,7 +221,7 @@ const empty = JSON.stringify({ terminals: [] });
 // they run out) after `turn` turns for Pi `pid`, and `read` shows the next of
 // SCREENS the same way.
 const hcDesk = (statuses: ReadonlyArray<string>, screens: ReadonlyArray<string> = [""]) => {
-  const t9 = { statuses, screens, pid: 4242, turn: 1, gets: 0, reads: 0, shep: "" };
+  const t9 = { statuses, screens, pid: 4242, turn: 1, gets: 0, reads: 0, shep: "", msg: "" };
   hcAnswer = (args) => {
     if (args[0] === "get" && args[1] === "t9") {
       const status = t9.statuses[Math.min(t9.gets++, t9.statuses.length - 1)];
@@ -233,7 +233,7 @@ const hcDesk = (statuses: ReadonlyArray<string>, screens: ReadonlyArray<string> 
           foreground: { name: "pi", pid: t9.pid },
           cwd: desk,
           turn: t9.turn,
-          status: { state: status, app: "pi" },
+          status: { state: status, app: "pi", msg: t9.msg },
           labels: { "bercail.role": "agent", "bercail.space": "sp1", "bercail.shep": t9.shep },
         }),
       };
@@ -692,6 +692,39 @@ describe("blocks", () => {
       expect(source().desks[0]?.agent.block).toBe(feat);
     }));
 
+  // 2026-12-23, desk t103r: 43 blocked events from one pause, as each retry's
+  // dialog showed a new time.
+  test("a limit pause's retries are one block; a new pause, or a guard prompt after it, is another", () =>
+    Effect.gen(function* () {
+      deskRecord("s1");
+      const pause = (since: string, until: string, screen = `Paused until ${until}`) => {
+        hcDesk(["blocked"], [screen]).msg = `limit: paused until ${until}, since ${since}`;
+        return following(event("working"), statusEvent("blocked"), statusEvent("working"));
+      };
+      const first = "2026-12-23T18:18:05.120Z";
+      yield* pause(first, "13:23");
+      yield* pause(first, "13:33");
+      yield* pause(first, "13:53", "");
+      expect(events().map((e) => [e.kind, e.agent.block])).toEqual([["blocked", "s1.limit-20261223181805120"]]);
+      yield* pause("2026-12-23T21:41:00.000Z", "19:00");
+      expect(kinds()).toHaveLength(2);
+      hcDesk(["blocked"], ["Allow this command?"]).msg = "Allow this command?";
+      yield* following(event("working"), statusEvent("blocked"));
+      expect(kinds()).toHaveLength(3);
+      // Shep reconstructs no second notice from the row: it has the event's name.
+      expect(source().desks[0]?.agent.block).toBe(events().at(-1)?.agent.block);
+    }));
+
+  test("a run that ends in an error reaches Shep as one block; a background Shep queues its own", () =>
+    Effect.gen(function* () {
+      yield* following(event("working"), statusEvent("error"), event("error"), missed(event("error")));
+      expect(kinds()).toEqual(["blocked"]);
+      clearInbox();
+      const bg = withLabels({ "bercail.shep": "bg" });
+      yield* following(event("working", 0, bg), statusEvent("error"));
+      expect(kinds()).toEqual([]);
+    }));
+
   test("a block whose screen hc cannot read keeps the time-based name, never a shared prompt key", () =>
     Effect.gen(function* () {
       hcDesk(["blocked"], [""]);
@@ -792,6 +825,50 @@ describe("blocks", () => {
       hcDesk(["working"], ["Reading src/notify/follow.ts"]);
       yield* following(event("working"), statusEvent("blocked"));
       expect(events().map((e) => e.event_id)).toEqual(["provider-error:session-237:user-1:blocked"]);
+    }));
+});
+
+// What real Pi 1.11 reports when a desk back from a restart gets a follow-up
+// past its compaction threshold: it compacts before the run, not in it.
+describe("compaction", () => {
+  const said = (status: string, turn: number, msg: string) => [
+    statusEvent(status, "t9", null, msg),
+    ...(status === "working" ? [] : [turnEvent(turn, status)]),
+  ];
+  const COMPACTING = "Compacting context";
+
+  test("a compaction before a run is no finish; the run's end, right after another, is", () =>
+    Effect.gen(function* () {
+      const before = [
+        event("idle", 46),
+        ...said("working", 46, COMPACTING),
+        ...said("idle", 47, ""),
+        ...said("working", 47, "stand-in claude-bridge/claude-opus-5-6"),
+      ];
+      yield* following(...before);
+      expect(kinds()).toEqual([]);
+      yield* following(
+        ...before,
+        ...said("working", 47, COMPACTING),
+        ...said("working", 47, "desk"),
+        ...said("done", 48, "desk"),
+      );
+      expect(events().map((e) => [e.kind, e.agent.turn])).toEqual([["finished", 48]]);
+    }));
+
+  test("a compaction by hand on a resting desk is no event, even when it fails, and leaves its row as it was", () =>
+    Effect.gen(function* () {
+      const end = [event("working", 3), ...said("done", 4, "desk")];
+      yield* following(...end, ...said("working", 4, COMPACTING), ...said("error", 5, "Compaction failed"));
+      expect(kinds()).toEqual(["finished"]);
+      expect(source().desks[0]?.agent).toMatchObject({ status: "done", turn: 4 });
+    }));
+
+  test("a desk blocked during a compaction before a run is reported", () =>
+    Effect.gen(function* () {
+      hcDesk(["blocked"], ["Log in to openai"]);
+      yield* following(event("done"), ...said("working", 1, COMPACTING), ...said("blocked", 2, "Log in"));
+      expect(kinds()).toEqual(["blocked"]);
     }));
 });
 

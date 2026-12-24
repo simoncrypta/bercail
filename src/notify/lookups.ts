@@ -244,8 +244,13 @@ export const cutToolCall = (address: string, cwd: string) =>
     return undefined;
   });
 
+// The start of a limit pause, in the message Pi reports for it
+// (bstack/pi/extensions/fallback.ts): one pause keeps it across its retries.
+const LIMIT_PAUSE = /^limit: paused until .*, since (\S+)$/;
+
 // The prompt a blocked desk shows now, as <session>.<screen hash>: the Pi
-// session its desk record names for this pid, else the pid. "" when hc gives no
+// session its desk record names for this pid, else the pid. A limit pause is
+// named by its start instead: each retry shows a new time. "" when hc gives no
 // screen or pid to tell prompts apart; undefined when hc no longer says blocked.
 // The prompt names the event, so a prompt that comes back is one file. TERMINAL
 // is the desk as an hc get the caller just ran gave it; else hc is asked after
@@ -263,11 +268,16 @@ export const blockedPrompt = (address: string, terminal?: Json) =>
     if (pid === "") {
       return undefined;
     }
-    if (screen === "" || !/^[0-9]+$/.test(pid)) {
+    const pause = LIMIT_PAUSE.exec(text(or(at(at(desk, "status"), "msg"), "")))?.[1];
+    if ((screen === "" && pause === undefined) || !/^[0-9]+$/.test(pid)) {
       return "";
     }
     const paths = yield* Paths;
     const record = parse((yield* readFile(paths.join(paths.state, "desk-sessions", `${address}.json`))) ?? "");
     const session = isObject(record) && record.pid === Number(pid) ? text(or(record.session, "")) : "";
-    return `${session || pid}.${createHash("sha256").update(screen).digest("hex").slice(0, 16)}`;
+    const shown =
+      pause === undefined
+        ? createHash("sha256").update(screen).digest("hex").slice(0, 16)
+        : `limit-${pause.replaceAll(/\D/g, "")}`;
+    return `${session || pid}.${shown}`;
   });

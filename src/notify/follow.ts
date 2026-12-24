@@ -30,12 +30,13 @@ import {
 
 // previous status -> current status => finished | blocked | none.
 // hc reports `done` for an agent that finished unseen and `idle` once seen, so
-// done -> idle (Simon looked at it) is not a second finish.
+// done -> idle (Simon looked at it) is not a second finish. `error` is a run
+// that stopped on an error Pi does not retry: the desk waits on someone.
 const classify = (prev: string, cur: string): Kind | "none" => {
   if (prev === cur) {
     return "none";
   }
-  if (cur === "blocked") {
+  if (cur === "blocked" || cur === "error") {
     return "blocked";
   }
   return (cur === "done" || cur === "idle") && (prev === "working" || prev === "blocked") ? "finished" : "none";
@@ -57,6 +58,7 @@ type Row =
       readonly address: string;
       readonly status: string;
       readonly app: string;
+      readonly msg: string;
       readonly title: string;
       readonly seq: string;
       readonly turn: string;
@@ -189,6 +191,7 @@ const rows = (line: string, roots: ReadonlyArray<string>): ReadonlyArray<Row> =>
       address: field(params.terminal),
       status: field(or(status.state, "")),
       app: field(or(status.app, "")),
+      msg: field(or(status.msg, "")),
       title: field(or(data.title, params.type === "title" && typeof params.data === "string" ? params.data : "")),
       seq: typeof params.seq === "number" ? (seqText.get(params) ?? field(params.seq)) : "",
       turn: params.type === "turn" && typeof data.turn === "number" ? field(data.turn) : "",
@@ -199,9 +202,16 @@ const rows = (line: string, roots: ReadonlyArray<string>): ReadonlyArray<Row> =>
 const role = (shep: string): Agent["role"] => (shep === "bg" ? "shep-bg" : "desk");
 const orNull = (value: string) => (value === "" ? null : value);
 
-// Background Shep queues its own finish. A done or idle source row would let
+// How a run ends, or a desk rests: any other status is work or a prompt.
+const RESTS = new Set(["done", "idle", "error"]);
+
+// What Pi says while it compacts. In a run, it says it works again before the
+// run ends; a desk that rests right after this had no run, so nothing finished.
+const COMPACTING = "Compacting context";
+
+// Background Shep queues its own finish. A resting source row would let
 // Shep reconstruct a second one even without a follower event.
-const bgFinish = (desk: Labels, status: string) => desk.shep === "bg" && (status === "done" || status === "idle");
+const bgFinish = (desk: Labels, status: string) => desk.shep === "bg" && RESTS.has(status);
 
 // The agent an event names.
 const agentOf = (
@@ -305,7 +315,8 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
     const turns = new Map<string, number>();
     const confirmed = new Set<string>();
     // hc's own last status for each desk, taken or not: hc sends a turn event
-    // right after a status that left working, and only then.
+    // right after a status that left working, and only then. `compacting` is a
+    // desk at rest that compacts, most often right before its next run.
     const said = new Map<string, string>();
     // A status that left working with no turn from the stream, held until its
     // turn event. One whose turn event does not come is dropped, and
@@ -539,9 +550,15 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
           };
           met.set(address, desk);
           if (type === "status") {
-            const left = said.get(address) === "working" && row.status !== "working";
-            said.set(address, row.status);
+            const last = said.get(address);
+            const left = last === "working" && row.status !== "working";
+            const compacting = row.status === "working" && row.msg === COMPACTING && prev.get(address) !== "working";
+            said.set(address, compacting ? "compacting" : row.status);
             held.delete(address);
+            // The desk keeps its status, turn and source row from before.
+            if (compacting || (last === "compacting" && RESTS.has(row.status))) {
+              continue;
+            }
             if (left && !confirmed.has(address)) {
               held.set(address, { desk, now: row.status, seq });
             } else {

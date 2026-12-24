@@ -491,6 +491,92 @@ it("the ChatGPT plan limit as Pi reports it, with no reset, moves the lead down 
   );
 });
 
+// The desk of 2026-12-23: Astra's limit names no reset, Opus's and Kimi's do.
+// SAID keeps the blocked message Pi reports for each pause.
+async function pausedDesk() {
+  chainProfile();
+  const desk = host(as(astra), ["openai", "claude-bridge", "opencode-go"]);
+  desk.setModel.mockImplementation(async (next) => {
+    desk.ctx.model = next;
+    return true;
+  });
+  const said: string[] = [];
+  desk.ctx.mode = "tui";
+  desk.ctx.ui.custom = (build: Function, options: any) => {
+    said.push(options.blocked.message);
+    dialog = build(null, null, { matches: () => true }, () => {});
+  };
+  let dialog: { handleInput(key: string): void } | undefined;
+  await desk.emit("session_start");
+  // Astra refuses, and the desk waits it out for MINUTES.
+  const refuse = (minutes: number) => desk.settle(gptLimit(as(astra), sharing), undefined, undefined, minutes * 60_000);
+  // Opus does, for 280 minutes.
+  const refuseOpus = (minutes: number, claim = "five_hour") =>
+    desk.settle(
+      failed(bridgeOpus),
+      { ...claudeWindow(Date.now() + 280 * 60_000), "anthropic-ratelimit-unified-representative-claim": claim },
+      undefined,
+      minutes * 60_000,
+    );
+  // Both do, then Kimi until 19:00: nothing is left, so the desk pauses.
+  const allLimited = async (minutes: number, claim?: string) => {
+    await refuse(0);
+    await refuseOpus(0, claim);
+    const kimiLimit = failed(kimi, "429 OpenCode Go usage limit reached");
+    return desk.settle(kimiLimit, { "retry-after": "25200" }, undefined, minutes * 60_000);
+  };
+  const waits = () =>
+    desk.entries("bercail-fallback-pause").map((entry) => new Date(entry.data.until).toISOString().slice(11, 16));
+  return { desk, said, refuse, refuseOpus, allLimited, waits, esc: () => dialog?.handleInput("Esc") };
+}
+const since = (message: string) => message.match(/^limit: paused until \d\d:\d\d, since (\S+)$/)?.[1];
+
+it("a limit with no reset backs off to half an hour, but never past a known reset, and names one pause", async () => {
+  const { desk, said, refuse, allLimited, waits } = await pausedDesk();
+  await allLimited(5);
+  for (const minutes of [10, 20, 30, 30]) await refuse(minutes);
+  // 12:00 + 5, 10, 20, 30, 30 minutes, where it was every 5.
+  expect(waits()).toEqual(["12:05", "12:15", "12:35", "13:05", "13:35"]);
+  for (let i = 0; i < 6; i++) await refuse(30);
+  expect(waits().at(-1)).toBe("16:35");
+  await refuse(5);
+  // Opus's window lifts at 16:40, before the next guess.
+  expect(waits().at(-1)).toBe("16:40");
+  expect(desk.ctx.model).toEqual(as(bridgeOpus));
+  expect(new Set(said.map(since))).toEqual(new Set([new Date(now).toISOString()]));
+});
+
+it("an answer, the run's end or another limit starts a new pause; an answer starts the guess over too", async () => {
+  const { desk, said, refuse, refuseOpus, allLimited, waits, esc } = await pausedDesk();
+  await allLimited(5);
+  await refuse(10);
+  await desk.settle(
+    { role: "assistant", stopReason: "stop", ...as(astra), model: as(astra).id },
+    undefined,
+    undefined,
+    0,
+  );
+  await refuse(5);
+  expect(waits()).toEqual(["12:05", "12:15", "12:20"]);
+  const answered = said.map(since);
+  expect(answered[1]).toBe(answered[0]);
+  expect(answered[2]).toBe("2026-11-28T12:15:00.000Z");
+  setTimeout(esc, 60_000);
+  await refuse(2);
+  await desk.emit("agent_settled");
+  await refuse(5);
+  expect(new Set(said.map(since)).size).toBe(3);
+  // Opus's five-hour limit, from before the answer, once more: the same reason.
+  vi.setSystemTime(now + 281 * 60_000);
+  await refuse(0);
+  await refuseOpus(10);
+  expect(new Set(said.map(since)).size).toBe(3);
+  // Its weekly limit is another.
+  vi.setSystemTime(now + 562 * 60_000);
+  await allLimited(20, "seven_day");
+  expect(new Set(said.map(since)).size).toBe(4);
+});
+
 it.each([
   ["a bare 429", "429 Too Many Requests"],
   ["an RPM limit", "429 Rate limit reached on requests per min (RPM)"],
