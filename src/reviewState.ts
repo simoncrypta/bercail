@@ -23,6 +23,14 @@ export const StateStack = Schema.Struct({
   source: text,
 });
 
+export const runName = (sha: string) => {
+  const name = sha.replace(/\/+$/, "");
+  return !!name && name !== "." && name !== ".." && !name.includes("/");
+};
+
+export const savedStack = (file: string) =>
+  saved(file, StateStack).pipe(Effect.map((s) => (s?.prs.every((row) => runName(row.head_sha)) ? s : undefined)));
+
 export const stackMarkdown = (s: {
   root: number;
   owner: string;
@@ -166,8 +174,7 @@ const summary = (stack: string, input: unknown) =>
     }
     const result = yield* saved(`${stack}/stack-summary.json`, Schema.Struct({ fingerprint: Schema.String }));
     if (result) {
-      const hash = yield* gitOut(["hash-object", "--no-filters", "--stdin"], { stdin: summaryBytes(input) });
-      if (hash.ok && hash.out && hash.out === result.fingerprint) {
+      if ((yield* hashOf(summaryBytes(input))) === result.fingerprint) {
         return result;
       }
     }
@@ -176,6 +183,12 @@ const summary = (stack: string, input: unknown) =>
 
 // Older summary fingerprints hash jq -cnS output, including its final LF.
 export const summaryBytes = (input: unknown) => Buffer.from(`${compact(input, true)}\n`);
+
+// git's blob id of BYTES, or nothing when git fails.
+export const hashOf = (bytes: Buffer) =>
+  Effect.map(gitOut(["hash-object", "--no-filters", "--stdin"], { stdin: bytes }), (hash) =>
+    hash.ok && hash.out ? hash.out : undefined,
+  );
 
 // Each card is read once: hash exactly what the desk or Stack tab sees.
 export const snapshot = (stack: string, s: typeof StateStack.Type) =>

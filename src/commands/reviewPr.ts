@@ -17,10 +17,11 @@ import { openReview } from "../reviewOpen.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
-import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
+import { reviewReport, reviewState, runName, savedStack, Stack, stackMarkdown, StateStack } from "../reviewState.ts";
 import { reviewerArgv, ReviewerError } from "../reviewDesk.ts";
 import { deskSession } from "../reviewSession.ts";
 import { openSpace, showStack } from "../reviewSpace.ts";
+import { spawnSummary, summaryInput } from "../reviewSummary.ts";
 import { deskTurn } from "../reviewTurn.ts";
 import { closeLocks, closeTarget, logicalCwd } from "../reviewClose.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
@@ -29,14 +30,6 @@ import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
 import { reviewForge } from "./reviewForge.ts";
 import { reviewGit } from "./reviewGit.ts";
-
-const runName = (sha: string) => {
-  const name = sha.replace(/\/+$/, "");
-  return !!name && name !== "." && name !== ".." && !name.includes("/");
-};
-
-const savedStack = (file: string) =>
-  saved(file, StateStack).pipe(Effect.map((s) => (s?.prs.every((row) => runName(row.head_sha)) ? s : undefined)));
 
 // A short write must not leave the desk using a partial result or snapshot.
 const write = (bytes: Buffer) =>
@@ -175,17 +168,9 @@ const report = Command.make(
     }).pipe(Effect.mapError(() => new Failed())),
 );
 
-const summaryInput = Command.make("summary-input", { stack: Argument.String("stack") }, ({ stack }) =>
+const input = Command.make("summary-input", { stack: Argument.String("stack") }, ({ stack }) =>
   Effect.gen(function* () {
-    const data = yield* savedStack(`${stack}/stack.json`);
-    if (!data?.prs.some((pr) => pr.number === data.current)) {
-      return yield* new Failed();
-    }
-    const { input } = yield* snapshot(stack, data);
-    if (!input) {
-      return yield* new Failed();
-    }
-    yield* write(summaryBytes(input));
+    yield* write((yield* summaryInput(stack)) ?? (yield* new Failed()));
   }).pipe(Effect.mapError(() => new Failed())),
 );
 
@@ -465,6 +450,11 @@ const inDesk = Command.make(
   (a) => orSay(deskTurn(a.helper, a.profile, a.stack, a.session, a.out, a.prompt)),
 );
 
+// The start of a summary the stack needs (lib/review-desk.sh).
+const spawn = Command.make("spawn-summary", { stack: tabbed.stack, self: tabbed.self }, (a) =>
+  spawnSummary(a.stack, a.self),
+);
+
 export const reviewPrCommand = Command.make("review-pr").pipe(
   Command.withDescription("Read a saved PR review"),
   Command.withSubcommands([
@@ -480,7 +470,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     prepare,
     eligible,
     report,
-    summaryInput,
+    input,
     result,
     summary,
     order,
@@ -500,5 +490,6 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     open,
     show,
     inDesk,
+    spawn,
   ]),
 );

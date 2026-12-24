@@ -121,13 +121,7 @@ review_summarize() (
   jq -e '.status == "ready"' "$tmp/result.json" >/dev/null
 )
 
-# Only a stack that needs its summary starts one: a summarizer with nothing to
-# do still holds summary.lock for a moment, and close refuses while it does.
+# Starts a summary when the stack needs one (src/reviewSummary.ts).
 _review_spawn_summary() {
-  local tmp
-  tmp="$(mktemp -d)"
-  if _review_summary_due "$tmp/input.json"; then
-    _review_spawn "$R_STACK/summary.log" "$(_review_self)" review-pr summarize --stack "$R_STACK"
-  fi
-  rm -rf "$tmp"
+  _review_stoppable run_compiled review-pr spawn-summary -- "$R_STACK" "$(_review_self)"
 }

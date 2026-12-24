@@ -2,6 +2,8 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
+import { summaryInput } from "../src/reviewSummary.ts";
+import { native } from "./parity_harness.ts";
 import {
   blob,
   decision,
@@ -19,7 +21,6 @@ import {
   saveStack,
   session,
   sha,
-  silent,
   sorted,
   stack,
   state,
@@ -125,7 +126,7 @@ savedStack(() => {
     });
   });
 
-  it("summary-input writes sorted JSON plus LF in stack order, preserving saved numbers and extra fields", () => {
+  it("a summary reads sorted JSON plus LF in stack order, preserving saved numbers and extra fields", async () => {
     const other = { ...pr, number: 8, labels: ["résumé"] };
     saveStack(7, [other, pr]);
     const first = join(stack, "pr-8", sha);
@@ -141,35 +142,35 @@ savedStack(() => {
       { ...pr, review: reply },
     ];
     const expected = sorted({ repo: "acme/widgets", root: 7, via: "github", trunk: "main", prs });
-    expect(run(["summary-input", stack], home)).toEqual(ok(decimal(expected)));
+    expect(String(await native(summaryInput(stack)))).toBe(`${decimal(expected)}\n`);
   });
 
-  it("summary-input refuses unreadable stacks, a missing current PR and paths in place of heads", () => {
-    const input = () => run(["summary-input", stack], home);
+  it("a summary has no input from unreadable stacks, a missing current PR or paths in place of heads", async () => {
+    const input = () => native(summaryInput(stack));
     writeFileSync(join(stack, "stack.json"), "{");
-    expect(input()).toEqual(silent(1));
+    expect(await input()).toBeUndefined();
     save("run.json", { status: "ready" });
     save("review.json", reply);
     saveStack(9, [pr]);
-    expect(input()).toEqual(silent(1));
+    expect(await input()).toBeUndefined();
     saveStack(7, [{ ...pr, head_sha: `../pr-7/${sha}` }]);
-    expect(input()).toEqual(silent(1));
+    expect(await input()).toBeUndefined();
   });
 
-  it("summary-input writes nothing if a later card is missing, blocked or invalid", () => {
+  it("a summary has no input if a later card is missing, blocked or invalid", async () => {
     saveStack(7, [pr, { ...pr, number: 8 }]);
     save("run.json", { status: "ready" });
     save("review.json", reply);
-    const input = () => run(["summary-input", stack], home);
-    expect(input()).toEqual(silent(1));
+    const input = () => native(summaryInput(stack));
+    expect(await input()).toBeUndefined();
     const last = join(stack, "pr-8", sha);
     mkdirSync(last, { recursive: true });
     writeFileSync(join(last, "review.json"), JSON.stringify(legacy));
     writeFileSync(join(last, "run.json"), JSON.stringify({ status: "blocked" }));
-    expect(input()).toEqual(silent(1));
+    expect(await input()).toBeUndefined();
     writeFileSync(join(last, "run.json"), JSON.stringify({ status: "ready" }));
     writeFileSync(join(last, "review.json"), JSON.stringify({ ...reply, why: "" }));
-    expect(input()).toEqual(silent(1));
+    expect(await input()).toBeUndefined();
   });
 
   it("state shows a summary only for the exact ready cards it was made from", () => {
