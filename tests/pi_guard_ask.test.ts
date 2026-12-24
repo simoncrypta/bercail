@@ -2548,7 +2548,7 @@ test("an ask handed off writes its ticket and starts its worker, which Shep is t
   const id = name.slice(0, -5);
   expect(got).toStrictEqual({
     block: true,
-    reason: `Handed off, not run: the person answers this push of ${origin} refs/heads/feature on a Decisions card, and the worker guard-ask-${id} runs it only on their Allow within the hour, or, if nobody answers and the card says it defaults to Allow, at its deadline. Tell the person in one line that the card is up. Do not retry it, wait for it or run it another way; your turn goes on. Its outcome comes back as a guard event; report it then.`,
+    reason: `Handed off, not run: the person answers this push of ${origin} refs/heads/feature on a Decisions card, and the worker guard-ask-${id} runs it only on their Allow within the hour, or, if nobody answers and the card says it defaults to Allow, at its deadline. Tell the person in one line that the card is up. Do not retry it, wait for it or run it another way; your turn goes on. Its outcome comes back as a guard event; report it then. No answer approved this push: it is not written the one way an answer can approve, git -C <absolute folder> push <remote> '<full hash>^{commit}:<full ref>' (a tag object: ^{tag}), with no flags and no special characters in the folder or ref.`,
   });
   expect(argv).toStrictEqual([
     "run",
@@ -2808,6 +2808,66 @@ test.each([
   } finally {
     approve = null;
   }
+});
+
+// bercail-p6g3a: the guard dropped why no answer approved a push, so its second card had no reason.
+test("a push no answer approves goes to a card, and the handoff and the log say why", async () => {
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", undefined);
+  const shep = session("shep", (args) => {
+    markStart(args.at(-1)!, "started");
+    return { code: 0 };
+  });
+  const push = `git -C ${repo} push origin '${git("rev-parse", "HEAD")}^{commit}:refs/heads/main'`;
+  const world = shep.exec.getMockImplementation()!;
+  const lookups = () => shep.exec.mock.calls.filter(([, args]) => args[1] === "question").length;
+  const approved = JSON.stringify({ approved: "Q7@1", url: "/srv/app.git" });
+  const says = (result: object) =>
+    shep.exec.mockImplementation(async (cmd, args) =>
+      args[1] === "question" ? { code: 0, stdout: "", stderr: "", ...result } : world(cmd, args),
+    );
+  const expectWhy = async (why: string, options = {}) => {
+    expect((await shep.bash(push, options))?.reason).toMatch(/^Handed off, not run: /);
+    expect(handoffLog().at(-1)?.split("report it then.")[1]).toBe(` No answer approved this push: ${why}.`);
+  };
+  for (const [result, why] of [
+    [
+      { stdout: JSON.stringify({ approved: null, reason: "Q7@1 changed since it was answered: HEAD changed" }) },
+      "Q7@1 changed since it was answered: HEAD changed",
+    ],
+    [
+      { stdout: JSON.stringify({ approved: null, reason: "Q7@1 approves a push to https://me:pw@host/x" }) },
+      "Q7@1 approves a push to https://***@host/x",
+    ],
+    [
+      { code: 1, stderr: "questions.json is locked\n    at main" },
+      "bercail shep question push-approval failed: questions.json is locked",
+    ],
+    [{ code: 1, stdout: approved }, "bercail shep question push-approval failed: exit 1"],
+    [{ killed: true }, "bercail shep question push-approval was stopped, or gave no answer in 30 s"],
+    [{ stdout: "not json" }, "bercail shep question push-approval gave no answer the guard can read"],
+    [{ stdout: "null" }, "bercail shep question push-approval gave no answer the guard can read"],
+  ] as const) {
+    says(result);
+    await expectWhy(why);
+  }
+  // Each of these is found before the lookup, which would spend the answer.
+  const before = lookups();
+  says({ stdout: approved });
+  await expectWhy(
+    "it was one of 2 tool calls in its message, and the guard asks about a bash call beside it; send it alone",
+    { siblings: [`git -C ${repo} push origin feature`] },
+  );
+  await expectWhy(
+    "it was one of 2 tool calls in its message, and the guard refuses a bash call beside it; send it alone",
+    { siblings: [`git -C ${repo} push --force origin feature`] },
+  );
+  await expectWhy("the guard saw no end of the message that holds this tool call", { ended: false });
+  vi.stubEnv("GIT_CONFIG_COUNT", "0");
+  await expectWhy("Shep's environment sets GIT_CONFIG_COUNT, which bash would read and the guard's reads drop");
+  vi.stubEnv("GIT_CONFIG_COUNT", undefined);
+  expect(lookups()).toBe(before);
+  // Alone, that answer runs it.
+  expect(await shep.bash(push)).toBeUndefined();
 });
 
 test("a trail link defaults only with the entire the guard reads with, and its reading names the repo's ID and URL", async () => {

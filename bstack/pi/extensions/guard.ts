@@ -3418,16 +3418,17 @@ function decideRelease(dir: string | undefined, input: GuardInput): GuardDecisio
 
 // Shep's push that a Decisions answer may approve (bercail-gmd4): the whole command is
 // one plain git push of objects named by hash, which no ref can shadow (^{commit}), to
-// full refs, so what the guard checks is what git sends. It is the only tool call of its
-// message, so nothing else Shep runs can move a ref or the remote's URL beside it.
+// full refs, so what the guard checks is what git sends, and it runs to the card's URL, so
+// no call beside it can move either (the handler checks those calls, notBeside).
 // Anything else, or a push today's rules do not ask about, is decided as before.
 const hashRefspec = /^([0-9a-f]{40}|[0-9a-f]{64})\^\{(commit|tag)\}:refs\/(heads|tags)\/[\w./-]+$/;
 const plainWord = /^[\w./:@=-]+$/;
 const remoteName = /^[A-Za-z0-9][\w.-]*$/;
+const answerablePush =
+  "it is not written the one way an answer can approve, git -C <absolute folder> push <remote> '<full hash>^{commit}:<full ref>' (a tag object: ^{tag}), with no flags and no special characters in the folder or ref";
 
 function approvable(git: GitCall, input: GuardInput): PushRequest | undefined {
-  if (input.role !== "shep" || !input.sole || !input.alone || git.dir === undefined || git.config.length)
-    return undefined;
+  if (input.role !== "shep" || !input.sole || git.dir === undefined || git.config.length) return undefined;
   // At most one -C, to an absolute path without .., so the folder the helper checks is the one git uses.
   const [flag, folder = "", ...more] = git.global;
   if (
@@ -5228,27 +5229,32 @@ async function entireReadOnly(
 
 // The person's Decisions answer that approves this push, spent on it (bercail shep
 // question push-approval claims it under the ledger's lock), and the push URL its card
-// showed; or undefined: then it asks.
+// showed; or why none does: then it asks, and says so.
 async function pushApproval(
   pi: ExtensionAPI,
   push: PushRequest,
   signal: AbortSignal | undefined,
-): Promise<{ token: string; url: string } | undefined> {
+): Promise<{ token: string; url: string } | { missed: string }> {
   const args = ["shep", "question", "push-approval", push.dir, push.remote, ...push.refspecs];
+  const missed = (why: string) => ({ missed: `bercail shep question push-approval ${why}` });
+  const result = await pi.exec(process.env.BERCAIL_BIN || "bercail", args, { timeout: 30000, signal });
+  let out: { approved?: unknown; url?: unknown; reason?: unknown } | null = null;
   try {
-    const result = await pi.exec(process.env.BERCAIL_BIN || "bercail", args, { timeout: 30000, signal });
-    const { approved, url } = JSON.parse(result.stdout) as { approved?: unknown; url?: unknown };
-    // A URL with a space or a newline is none: it goes in a config key.
-    return result.code === 0 &&
-      typeof approved === "string" &&
-      /^Q[1-9]\d*@[1-9]\d*$/.test(approved) &&
-      typeof url === "string" &&
-      /^\S+$/.test(url)
-      ? { token: approved, url }
-      : undefined;
-  } catch {
-    return undefined;
-  }
+    out = JSON.parse(result.stdout);
+  } catch {}
+  // A URL with a space or a newline is none: it goes in a config key.
+  if (
+    result.code === 0 &&
+    typeof out?.approved === "string" &&
+    /^Q[1-9]\d*@[1-9]\d*$/.test(out.approved) &&
+    typeof out.url === "string" &&
+    /^\S+$/.test(out.url)
+  )
+    return { token: out.approved, url: out.url };
+  // Before the exit code, which Pi reads as 0 for a program it stopped.
+  if (result.killed) return missed("was stopped, or gave no answer in 30 s");
+  if (result.code !== 0) return missed(`failed: ${result.stderr.trim().split("\n")[0] || `exit ${result.code}`}`);
+  return typeof out?.reason === "string" ? { missed: out.reason } : missed("gave no answer the guard can read");
 }
 
 // After a push an answer approved: the policy file its card pinned, trusted once it is on
@@ -6877,20 +6883,29 @@ async function handOff(
   session: string,
   signal: AbortSignal | undefined,
   missed?: string,
+  unanswered?: string,
 ): Promise<{ handed: boolean; reason: string }> {
-  // Why its repo's shep_may_run did not let it run with no card, so the next miss shows.
-  const note = missed ? ` shep_may_run did not apply: ${missed.replace(/\.$/, "")}.` : "";
+  const op = guardOperation(command, input.cwd, input.home);
+  // Why its repo's shep_may_run did not let it run with no card, or no Decisions answer
+  // approved a push that could take one, so the next miss shows.
+  const noAnswer =
+    unanswered ??
+    (typeof op !== "string" && op.kind === "push" && !op.lease && !op.deletes ? answerablePush : undefined);
+  const note = missed
+    ? ` shep_may_run did not apply: ${missed.replace(/\.$/, "")}.`
+    : noAnswer
+      ? ` No answer approved this push: ${redact(noAnswer).replace(/\.$/, "")}.`
+      : "";
   const refused = (why: string) => ({
     handed: false,
     reason: `${asked} Shep's session never waits on a confirm, and this could not go to a Decisions card: ${why}. Run it as one command of its own, as written, after at most one cd DIR && (a push as git -C DIR push REMOTE BRANCH, a trail merge as bercail job merge trail:<n> [--change <repo>/<n>] --repo DIR), or leave it to the person.${note}`,
   });
-  const op = guardOperation(command, input.cwd, input.home);
   if (typeof op === "string") return refused(op);
   let facts: GuardFacts;
   try {
     facts = await pinOperation(op);
   } catch (error) {
-    if (error instanceof Refused) return { handed: false, reason: error.message };
+    if (error instanceof Refused) return { handed: false, reason: `${error.message}${note}` };
     return refused((error as Error).message);
   }
   // Its card binds to the repo of the folder it acts in, read as the ledger reads it (repoOf
@@ -8023,12 +8038,21 @@ export default function (pi: ExtensionAPI) {
     // the command's own turns into that URL. git rewrites a URL once, so an edit to the
     // remote, a url.* rule or a remote named as the URL cannot move it; only config that
     // knows the name could, and the guard neither logs nor warns with it. It runs with a
-    // warning naming the answer. None, or bash would not run it as pinned: it asks.
+    // warning naming the answer. None, a call beside it the guard would not let run
+    // (notBeside), or bash would not run it as pinned: it asks, and says why.
+    let unanswered: string | undefined;
     if (decision.action === "ask" && decision.push) {
       const push = decision.push;
-      const git = bashDiffers() ? undefined : executable("git");
-      const approved = git && (await pushApproval(pi, push, ctx.signal));
-      if (git && approved) {
+      const git = executable("git");
+      // Before the lookup, which spends the answer.
+      const differs = (await notBeside()) ?? bashDiffers();
+      const approved = differs
+        ? { missed: differs }
+        : git
+          ? await pushApproval(pi, push, ctx.signal)
+          : { missed: "the guard found no git to run on Shep's PATH" };
+      if ("missed" in approved) unanswered = approved.missed;
+      else if (git) {
         const name = `bercail-push-${randomBytes(8).toString("hex")}`;
         const config = [
           [`remote.${name}.url`, name],
@@ -8075,7 +8099,16 @@ export default function (pi: ExtensionAPI) {
       } else {
         const session = (ctx as { sessionManager?: { getSessionId?: () => string } }).sessionManager?.getSessionId?.();
         const missed = opted && "missed" in opted ? opted.missed : undefined;
-        const handed = await handOff(pi, logged, guardInput, decision.reason, session || "unknown", ctx.signal, missed);
+        const handed = await handOff(
+          pi,
+          logged,
+          guardInput,
+          decision.reason,
+          session || "unknown",
+          ctx.signal,
+          missed,
+          unanswered,
+        );
         logWarning(event.toolName, logged, handed.handed ? "handoff" : "refusal", [handed.reason], guardInput);
         return { block: true, reason: handed.reason };
       }

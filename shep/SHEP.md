@@ -889,7 +889,9 @@ and `--issue` when there is one, and say so in one line with its link:
   `git -C <worktree> push <remote> '<full sha>^{commit}:refs/heads/<trunk>'`
   (in single quotes, which PowerShell needs around the braces): the guard
   runs it without asking, once, and says which answer approved it; say so in
-  your report. A change to `.bercail/policy.toml` pushed to origin's
+  your report. Beside it in the same message, send only calls the guard lets
+  run as they are. When it goes to a card anyway, the handoff text says why
+  after `No answer approved this push:`; pass that on. A change to `.bercail/policy.toml` pushed to origin's
   trunk this way carries its trust, as on a land card: the card shows the new
   file's hash, and after the push the guard trusts it once it is on the
   trunk. Never ask the person to run `bercail policy trust` for it; when the

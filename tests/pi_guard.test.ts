@@ -1035,7 +1035,6 @@ test("Shep's plain push of a hash to a full ref asks with the push an answer may
 
 test.each([
   ["a desk's push", approvedPush, tui],
-  ["a push beside another tool call of its message", approvedPush, { ...shep, alone: false }],
   ["a program named git that is not git", `./git -C /work push origin ${approvedSpec}`, shep],
   ["a branch name, which can move before git runs", "git -C /work push origin master", shep],
   ["a bare hash, which a ref of that name shadows", `git -C /work push origin ${oid}:refs/heads/master`, shep],
@@ -1120,7 +1119,12 @@ test("the extension spends the person's answer on the push it would ask about, t
   // Pi ends the assistant message, then checks each of its tool calls; it runs each input as the guard left it.
   const inputs: Record<string, { command: string }> = {};
   const bash = async (toolCallId: string, command: string, siblings: string[] = []) => {
-    const calls = [toolCallId, ...siblings].map((id) => ({ type: "toolCall", id }));
+    const calls = [command, ...siblings].map((text, i) => ({
+      type: "toolCall",
+      id: i ? `${toolCallId}-${i}` : toolCallId,
+      name: "bash",
+      arguments: { command: text },
+    }));
     await handlers.message_end({ message: { role: "assistant", content: [{ type: "text" }, ...calls] } }, ctx);
     inputs[toolCallId] = { command };
     return handlers.tool_call({ toolName: "bash", toolCallId, input: inputs[toolCallId] }, ctx);
@@ -1186,11 +1190,11 @@ test("the extension spends the person's answer on the push it would ask about, t
       ((await bash("p2", approvedPush)) as Decision).reason ?? "",
       new RegExp(`^${plainAsk.replace(/[?^{}]/g, "\\$&")} Shep's session never waits on a confirm`),
     );
-    // Beside another call of its message, or with a GIT_DIR or GIT_CONFIG_* bash would
+    // Beside a call of its message the guard asks about, or with a GIT_DIR or GIT_CONFIG_* bash would
     // inherit or a GIT_CONFIG only git config reads, it looks for no answer.
     exec.mockClear();
     answers = 1;
-    await bash("p3", approvedPush, ["p4"]);
+    await bash("p3", approvedPush, ["git -C /work push origin feature"]);
     for (const [key, value] of [
       ["GIT_DIR", "/elsewhere/.git"],
       ["GIT_CONFIG", "/dev/null"],

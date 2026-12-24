@@ -40,8 +40,9 @@ describe("an answer that approves a push", () => {
     );
   // The real guard in Shep's session lets COMMAND run on the answer, with no confirm and no
   // guard card, and returns what Pi then runs. bercail's policy asks about every push and
-  // release; its shep question is question-cli.ts, with this ledger; the rest runs.
-  async function expectGuardRuns(command: string): Promise<string> {
+  // release; its shep question is question-cli.ts, with this ledger; the rest runs. beside:
+  // the other bash calls of its message.
+  async function expectGuardRuns(command: string, beside: string[] = []): Promise<string> {
     const state = join(dir, "guard-state");
     for (const [key, value] of Object.entries({ HOME: dir, XDG_STATE_HOME: state, BERCAIL_ROLE: "shep" }))
       vi.stubEnv(key, value);
@@ -60,7 +61,13 @@ describe("an answer that approves a push", () => {
     const ctx = { hasUI: true, cwd: dir, ui: { confirm }, sessionManager: { getSessionId: () => "shep-session" } };
     const input = { command };
     try {
-      await handlers.message_end({ message: { role: "assistant", content: [{ type: "toolCall", id: "c1" }] } }, ctx);
+      const content = [command, ...beside].map((text, i) => ({
+        type: "toolCall",
+        id: `c${i + 1}`,
+        name: "bash",
+        arguments: { command: text },
+      }));
+      await handlers.message_end({ message: { role: "assistant", content } }, ctx);
       expect(await handlers.tool_call({ toolName: "bash", toolCallId: "c1", input }, ctx)).toBeUndefined();
       expect(confirm).not.toHaveBeenCalled();
       expect(existsSync(join(state, "bercail/guard-asks"))).toBe(false);
@@ -403,6 +410,20 @@ describe("an answer that approves a push", () => {
     // Pi runs what the guard let through: the commit reaches origin from the desk's worktree.
     execFileSync("bash", ["-c", run], { env, stdio: "ignore" });
     expect(tip(origin)).toBe(sha);
+  });
+
+  // bercail-p6g3a: Shep sent the push with three reads in one message, and it went to a second card.
+  test("one panel pick lets the guard run its push beside reads in the same message, with no card", async () => {
+    ask();
+    pick("p1", "Push it");
+    const run = await expectGuardRuns(`git -C ${repo} push origin '${head()}'`, [
+      `cd ${repo} && bd comments app-1 | tail -n 45`,
+      `cd ${repo} && bd comments app-2 | tail -n 25; echo ------; bd comments app-3 | tail -n 30`,
+      `bercail shep brief app-4 --repo ${repo}; cd ${repo} && bd comments app-4 | tail -n 60`,
+    ]);
+    expect(ok("json").questions[0].pushed).toMatchObject({ remote: "origin", refspecs: [head()] });
+    execFileSync("bash", ["-c", run], { env, stdio: "ignore" });
+    expect(tip(origin)).toBe(git("rev-parse", "HEAD"));
   });
 });
 
