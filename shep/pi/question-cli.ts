@@ -54,15 +54,15 @@ import {
   unsettled,
 } from "./discuss.ts";
 
-// A fresh card's word on the trunk it follows: carried onto it, or behind it.
-const rebaseNote = (check: { status: string; rebased?: unknown; behind?: { commits: number } }) =>
-  check.status !== "fresh"
-    ? null
-    : check.rebased
-      ? "fresh (rebased: patch unchanged)"
-      : check.behind
-        ? `fresh (behind ${check.behind.commits} ${check.behind.commits === 1 ? "commit" : "commits"}, no overlap)`
-        : null;
+// A fresh card's word on the trunk it follows: carried onto it, behind it, or both.
+const rebaseNote = (check: { status: string; rebased?: unknown; behind?: { commits: number } }) => {
+  const n = check.behind?.commits;
+  const notes = [
+    ...(check.rebased ? ["rebased: patch unchanged"] : []),
+    ...(n ? [`behind ${n} ${n === 1 ? "commit" : "commits"}, no overlap`] : []),
+  ];
+  return check.status === "fresh" && notes.length ? `fresh (${notes.join("; ")})` : null;
+};
 
 async function main() {
   const state = process.env.BERCAIL_SHEP_STATE;

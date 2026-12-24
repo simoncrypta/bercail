@@ -423,53 +423,75 @@ function followsTrunk(question: Question, now: QuestionTarget, keepsPick: boolea
   return { action, cwd, b0, h0, t0, b1, h1 };
 }
 
-// A pinned card that only fell behind the trunk: the trunk moved ahead from the asked
-// base, the desk has not caught up, and git's own merge replays the asked patch (one and
-// not empty, staged on the asked base or one commit on it) onto the trunk unchanged, so
-// its pick follows the desk's rebase as rebasedClean reads it. How many commits behind,
-// or null when anything fails or cannot be read.
-function behindClean(question: Question, now: QuestionTarget, keepsPick: boolean): number | null {
+// The trunk commit a clean rebase put the asked patch on, and the live tree it makes there.
+type Rebased = { onto: string; tree: string };
+// The trunk commit the desk's patch is on, the trunk's tip, and how many commits lie between.
+type Behind = { base: string; onto: string; commits: number };
+
+// Where the asked patch starts: the asked base, or, when the change was only staged on a HEAD
+// already a trunk commit behind that base, that HEAD.
+const patchStart = (git: (args: string[]) => string | null, base: string, head: string) =>
+  head !== base && git(["merge-base", "--is-ancestor", head, base]) !== null ? head : base;
+
+// A pinned card the trunk moved ahead of: git's own merge replays its patch, where the desk
+// has it, onto the trunk's tip unchanged, so the pick follows the desk's next rebase as
+// rebasedClean reads it. The patch is the asked one where it was asked (staged, or one commit
+// there), or, given `rebased`, the one the desk carried onto an earlier trunk commit. Null when
+// anything fails or cannot be read.
+function behindClean(question: Question, now: QuestionTarget, keepsPick: boolean, rebased?: Rebased): Behind | null {
   const facts = followsTrunk(question, now, keepsPick);
   if (!facts || facts.b0 === facts.b1) return null;
   const { cwd, b0, h0, t0, b1, h1 } = facts;
-  const onePatch = (head: string) => {
-    if (head === b0) return true;
-    const commit = headers(cwd, head);
-    return commit?.tree === t0 && JSON.stringify(commit.parents) === JSON.stringify([b0]);
-  };
-  if (!onePatch(h0) || !onePatch(h1)) return null;
   return session(cwd, (run, dir) => {
     const env = { GIT_GRAFT_FILE: join(dir, "none"), GIT_INDEX_FILE: join(dir, "index") };
-    const git = (args: string[]) => {
-      const r = run(["--no-replace-objects", `--attr-source=${b1}`, ...args], env);
+    const git = (args: string[], input?: string) => {
+      const r = run(["--no-replace-objects", `--attr-source=${b1}`, ...args], env, input);
       return r.error || r.status !== 0 ? null : r.stdout;
     };
-    // The asked tree, written again from the live index when it is only staged.
+    const from = rebased?.onto ?? patchStart(git, b0, h0);
+    const patched = rebased?.tree ?? t0;
+    const onePatch = (head: string) => {
+      if (head === from) return true;
+      const commit = headers(cwd, head);
+      return commit?.tree === t0 && JSON.stringify(commit.parents) === JSON.stringify([from]);
+    };
+    if (!rebased && (!onePatch(h0) || !onePatch(h1))) return null;
+    // The patched tree, written again from the live index when it is only staged.
     copyFileSync(gitPath(cwd, "index"), env.GIT_INDEX_FILE);
     git(["write-tree"]);
-    if (git(["cat-file", "-e", `${t0}^{tree}`]) === null) return null;
+    if (git(["cat-file", "-e", `${patched}^{tree}`]) === null) return null;
     if (git(["merge-base", "--is-ancestor", b0, b1]) === null) return null;
     // Git's replay onto the trunk makes the same changes, path, mode and blobs before and
     // after, byte for byte: so the trunk changed none of those paths, and no rename of a
     // folder the patch adds to moved it.
-    const merged = git(["merge-tree", "--write-tree", `--merge-base=${b0}`, b1, t0])?.split("\n")[0];
-    const changes = (from: string, to: string) => git(["diff-tree", "-r", "-z", "--no-renames", "--raw", from, to]);
-    const asked = changes(b0, t0);
-    if (!merged || !asked || asked !== changes(b1, merged)) return null;
-    const count = Number(git(["rev-list", "--count", `${b0}..${b1}`]));
-    return count > 0 ? count : null;
+    const merged = git(["merge-tree", "--write-tree", `--merge-base=${from}`, b1, patched])?.split("\n")[0];
+    const changes = (base: string, top: string) => git(["diff-tree", "-r", "-z", "--no-renames", "--raw", base, top]);
+    const patch = changes(from, patched);
+    if (!merged || !patch || patch !== changes(b1, merged)) return null;
+    // Nor did any one of those commits touch them, even to put them back: the patch itself may
+    // have landed and been reverted, which its pick did not foresee.
+    const commits = git(["rev-list", `${from}..${b1}`]);
+    const names = (args: string[], input?: string) =>
+      git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", ...args], input)?.split("\0");
+    const paths = names([from, patched]);
+    const touched = commits && names(["--stdin", "--no-commit-id", "-c"], commits);
+    if (!paths || !touched) return null;
+    const own = new Set(paths.filter(Boolean));
+    if (touched.some((path) => own.has(path))) return null;
+    return { base: from, onto: b1, commits: commits.trimEnd().split("\n").length };
   });
 }
 
-// A pinned commit, merge or land card's proof of a clean rebase onto the moved trunk
+// A pinned commit, merge or land card's proof of a clean rebase along the trunk
 // (docs/config.md): one patch, staged or one commit, before and after (staged may become
 // committed, never back; a commit keeps its message), with the same patch-id, and git's
-// merge of the asked tree onto the new trunk is exactly the live tree. A desk asked while
-// its HEAD was behind the asked base, its change only staged, replays from that HEAD instead,
-// onto the asked base or the trunk's newer tip. An asked tree gone from the objects is
-// rebuilt by that merge run back, to its exact hash. The live tree, or null when anything
-// fails or cannot be read.
-function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolean): string | null {
+// merge of the asked tree onto the trunk commit the desk is on now is exactly the live tree.
+// That commit is the asked base or a later one, up to the trunk's tip: short of the tip, the
+// caller asks behindClean about the rest. A desk asked while its HEAD was behind the asked
+// base, its change only staged, replays from that HEAD instead. An asked tree gone from the
+// objects is rebuilt by that merge run back, to its exact hash. Null when anything fails or
+// cannot be read.
+function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolean): Rebased | null {
   const facts = followsTrunk(question, now, keepsPick);
   if (!facts) return null;
   const { action, cwd, b0, h0, t0, b1, h1 } = facts;
@@ -480,17 +502,17 @@ function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolea
       return r.error || r.status !== 0 ? null : r.stdout;
     };
     const tree = (out: string | null) => out?.split("\n")[0] || null;
-    if (git(["merge-base", "--is-ancestor", b0, b1]) === null) return null;
-    // Where the patch starts: the asked base, or the asked HEAD, a trunk commit behind it,
-    // when the change was only staged there. Else, on an unmoved base, nothing was rebased.
-    const from = h0 !== b0 && git(["merge-base", "--is-ancestor", h0, b0]) !== null ? h0 : b0;
-    if (b0 === b1 && from === b0) return null;
+    const reaches = (older: string, newer: string) => git(["merge-base", "--is-ancestor", older, newer]) !== null;
     // The live tree: the index while the change is still staged on the trunk; once it is
     // one commit on it, that commit's tree, and for a commit or land card the index must still
     // be it (a merge card merges HEAD: what is staged next is its next job). A change asked
     // as a commit never counts again as staged.
-    const commit = h1 === b1 ? null : headers(cwd, h1);
-    if (h1 === b1 ? h0 !== from : JSON.stringify(commit?.parents) !== JSON.stringify([b1])) return null;
+    const commit = reaches(h1, b1) ? null : headers(cwd, h1);
+    const [onto, ...others] = commit ? commit.parents : [h1];
+    if (!onto || others.length || !reaches(b0, onto) || !reaches(onto, b1)) return null;
+    // Still where it was asked, nothing was rebased.
+    const from = patchStart(git, b0, h0);
+    if (onto === from || (!commit && h0 !== from)) return null;
     // The live index, written again here: the check's own write of it is gone.
     copyFileSync(gitPath(cwd, "index"), env.GIT_INDEX_FILE);
     const index = tree(git(["write-tree"]));
@@ -498,7 +520,7 @@ function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolea
     if (!t1 || index !== now.stagedTree || (action !== "merge" && index !== t1)) return null;
     if (
       git(["cat-file", "-e", `${t0}^{tree}`]) === null &&
-      tree(git(["merge-tree", "--write-tree", `--merge-base=${b1}`, from, t1])) !== t0
+      tree(git(["merge-tree", "--write-tree", `--merge-base=${onto}`, from, t1])) !== t0
     )
       return null;
     // The one patch, from the base to its tree: staged on the asked base itself, or one
@@ -525,15 +547,17 @@ function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolea
       return (diff && git(["patch-id", "--stable"], diff)?.split(" ")[0]) || null;
     };
     const before = patch(from, t0);
-    if (!before || before !== patch(b1, t1)) return null;
+    if (!before || before !== patch(onto, t1)) return null;
     // The same paths, byte for byte, quoted so no name is lost to UTF-8: a stable patch-id
     // strips the spaces in them too, so a trunk's folder rename the replay followed could
     // pass for the same patch.
     const paths = (base: string, top: string) =>
       git(["-c", "core.quotePath=true", "diff-tree", "-r", "--no-renames", "--name-only", base, top]);
     const names = paths(from, t0);
-    if (names === null || names !== paths(b1, t1)) return null;
-    return tree(git(["merge-tree", "--write-tree", `--merge-base=${from}`, b1, t0])) === t1 ? t1 : null;
+    if (names === null || names !== paths(onto, t1)) return null;
+    return tree(git(["merge-tree", "--write-tree", `--merge-base=${from}`, onto, t0])) === t1
+      ? { onto, tree: t1 }
+      : null;
   });
 }
 
@@ -1249,10 +1273,11 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
   } catch (error) {
     policy = { status: "unavailable", reason: (error as Error).message };
   }
-  // The live tree a clean rebase carried the pick to, when that is what keeps it fresh.
-  let rebased: string | null = null;
+  // Where a clean rebase carried the pick, when that is what keeps it fresh.
+  let rebased: Rebased | null = null;
   // The trunk's commits the desk has yet to rebase onto, when that is what keeps it fresh.
-  let behind: { base: string; onto: string; commits: number } | null = null;
+  let behind: Behind | null = null;
+  const follows = policy.status === "checked" && keepsPick(policy.current as Parameters<typeof keepsPick>[0]);
   // A release card's push holds to its base alone: the checkout is not what it sends.
   const pinned = !!question.push?.commit;
   try {
@@ -1304,12 +1329,14 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
       !ahead &&
       !(committed && followsHead) &&
       !pinned
-    )
-      rebased = rebasedClean(
-        question,
-        current,
-        policy.status === "checked" && keepsPick(policy.current as Parameters<typeof keepsPick>[0]),
-      );
+    ) {
+      rebased = rebasedClean(question, current, follows);
+      // Onto an earlier trunk commit counts only while the trunk's moves since leave the patch alone.
+      if (rebased && rebased.onto !== current.base) {
+        behind = behindClean(question, current, follows, rebased);
+        if (!behind) rebased = null;
+      }
+    }
     for (const key of Object.keys(target) as (keyof QuestionTarget)[]) {
       if (UNBOUND.has(key) || key === "mergeHead" || target[key] === current[key]) continue;
       if (pinned) {
@@ -1327,15 +1354,8 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
       reasons.push("mergeHead changed");
     // The base alone moved, ahead, with nothing the asked patch touches: the pick follows.
     if (reasons.length === 1 && reasons[0] === "base changed" && !pinned) {
-      const commits = behindClean(
-        question,
-        current,
-        policy.status === "checked" && keepsPick(policy.current as Parameters<typeof keepsPick>[0]),
-      );
-      if (commits) {
-        behind = { base: target.base!, onto: current.base!, commits };
-        reasons.length = 0;
-      }
+      behind = behindClean(question, current, follows);
+      if (behind) reasons.length = 0;
     }
     // Never rebound: a desk now on another session is said, and Discuss keeps the asked one.
     if (target.session && current.session && current.session !== target.session)
@@ -1357,7 +1377,7 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
     warnings,
     current,
     policy,
-    ...(rebased && current ? { rebased: { base: target.base!, onto: current.base!, tree: rebased } } : {}),
+    ...(rebased ? { rebased: { base: target.base!, ...rebased } } : {}),
     ...(behind ? { behind } : {}),
   };
 }

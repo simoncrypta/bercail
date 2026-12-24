@@ -657,13 +657,18 @@ its desk warnings. Act once, only while fresh and under every other rule.
   This includes a desk already behind the trunk when asked, catching up
   with the same staged patch even if the base ref has not moved. A change
   committed when asked keeps its message. The check says `rebased` and
-  names the live base and tree. A changed hunk, message or commit count
-  makes it stale. A card from `bercail land ask` never gets this pass.
-  Under the same pin, a card whose base alone moved ahead stays fresh before
-  the desk catches up, when the trunk's change since touches none of its
-  patch's paths and git replays that patch onto it unchanged: the check says
-  `behind` with the commit count.
-  A pick on it follows the desk's rebase as above. It never defaults while
+  names the trunk commit it is on and its tree. A changed hunk, message or
+  commit count makes it stale. A card from `bercail land ask` never gets
+  this pass.
+  Under the same pin, a card stays fresh while the trunk is ahead of its
+  desk, when none of the commits the desk lacks touches one of its patch's
+  paths, even to put it back, and git replays that patch onto them
+  unchanged: the check says `behind` with the commit count. That holds
+  before the desk's first rebase, for a staged patch asked on a HEAD already
+  behind the trunk, and after a rebase onto an earlier trunk commit, when
+  the check says `rebased` and `behind` both.
+  A pick on it follows the desk's rebase as above; a land straight to the
+  trunk still waits for the desk to catch up. It never defaults while
   behind or rebased.
   A release card with `push` approves the one commit its `base` names
   (`push.commit`), whatever its checkout's HEAD or index: ask it with the

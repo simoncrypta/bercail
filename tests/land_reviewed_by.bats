@@ -111,6 +111,40 @@ picked() {
   git -C "$WT" log -1 --format=%B | grep -q '; reviewed by Simon$' || fail "no reviewer: $(git -C "$WT" log -1 --format=%B)"
 }
 
+@test "land --reviewed-by agrees with a check that reads rebased and behind: the LGTM stands, and only the moved trunk stops it" {
+  local token tree out
+  keeps_pick
+  token="$(picked review "LGTM, merge to master")"
+  replayed
+  tree="$(git -C "$WT" write-tree)"
+  # The trunk moves again, on another path, before the desk lands.
+  printf 'trunk\n' >"$MAIN/more.txt"
+  git -C "$MAIN" add more.txt
+  git -C "$MAIN" commit -qm "more.txt: add"
+  git -C "$MAIN" push -q origin master
+  question check "$token" | jq -e --arg t "$tree" '.status == "fresh" and .rebased.tree == $t and .behind.commits == 1' >/dev/null \
+    || fail "check: $(question check "$token")"
+  out="$("$BERCAIL" land "$WT" --reviewed-by Simon 2>&1)" && fail "landed behind the trunk: $out"
+  [[ "$out" == *"refusing to commit: "*"no commit was made"* && "$out" != *"refusing --reviewed-by"* ]] || fail "behind: $out"
+  replayed again.txt
+  "$BERCAIL" land "$WT" --reviewed-by Simon >/dev/null || fail "refused the second replay"
+  git -C "$WT" log -1 --format=%B | grep -q '; reviewed by Simon$' || fail "no reviewer: $(git -C "$WT" log -1 --format=%B)"
+}
+
+@test "land --reviewed-by agrees with a check that reads stale: a trunk that then touched the patch's path drops the LGTM" {
+  local token out
+  keeps_pick
+  token="$(picked review "LGTM, merge to master")"
+  replayed
+  printf 'the trunk has it too\n' >"$MAIN/file.txt"
+  git -C "$MAIN" commit -qam "file.txt: another change"
+  git -C "$MAIN" push -q origin master
+  question check "$token" | jq -e '.status == "stale" and (has("rebased") or has("behind") | not)' >/dev/null \
+    || fail "check: $(question check "$token")"
+  out="$("$BERCAIL" land "$WT" --reviewed-by Simon 2>&1)" && fail "landed on a stale card: $out"
+  [[ "$out" == *"refusing --reviewed-by Simon: "*"$token was answered on the staged tree"*"nothing was committed" ]] || fail "stale: $out"
+}
+
 @test "land --reviewed-by takes no LGTM from a land card through a replay: land ask's pick never follows a rebase" {
   local token out
   keeps_pick $'high_stakes = ["file.txt"]\n'

@@ -383,6 +383,16 @@ describe("a deadline on a rebased card", () => {
     expect(pick("p1", "no")).toMatchObject({ accepted: true, question: { answer: { choice: "no" } } });
   });
 
+  test("never defaults it rebased onto an earlier tip, while the trunk is ahead of it", () => {
+    const trunk = asked();
+    land("other", "another desk's work\n");
+    git("merge", "-q", "--ff-only", trunk);
+    land("more", "and more\n");
+    expect(check()).toMatchObject({ status: "fresh", rebased: {}, behind: { commits: 1 } });
+    expect(ok("expire")).toEqual([]);
+    expect(pick("p1", "no")).toMatchObject({ accepted: true, question: { answer: { choice: "no" } } });
+  });
+
   test("a default the person has not said OK to is stale after a rebase", () => {
     const trunk = asked();
     expect(ok("expire")).toEqual(["Q1@1"]);
@@ -448,6 +458,65 @@ describe("a staged change asked on a HEAD the trunk was already ahead of", () =>
     git("merge", "-q", "--ff-only", "origin/master");
     git("commit", "-qm", "the candidate");
     expect(check()).toMatchObject({ status: "fresh", rebased: { tree: git("rev-parse", "HEAD^{tree}") } });
+  });
+
+  // bercail-snxv2: the trunk moves on before the desk catches up at all.
+  test.each(["commit", "merge", "land"])("a %s card stays fresh, behind, when the trunk moves again", (action) => {
+    const { target } = asked(action);
+    pick("p1", "yes");
+    move(true);
+    const fresh = check();
+    expect(fresh).toMatchObject({
+      status: "fresh",
+      reasons: [],
+      behind: { base: target.head, onto: trunkTip(), commits: 2 },
+      note: "fresh (behind 2 commits, no overlap)",
+    });
+    expect(fresh).not.toHaveProperty("rebased");
+    git("merge", "-q", "--ff-only", "origin/master");
+    expect(check()).toMatchObject({ status: "fresh", rebased: { onto: trunkTip() } });
+  });
+
+  test("is stale, not behind, when the trunk moves again and any move since that HEAD touched its path", () => {
+    policy(true);
+    desk();
+    land("file", "one\ntwo\n");
+    fetch();
+    writeFileSync(join(repo, "file"), "the change\n");
+    git("add", "file");
+    ok("create", spec({ base: "origin/master", action: "land" }));
+    pick("p1", "yes");
+    move(true);
+    expect(check()).toMatchObject({ status: "stale", reasons: ["base changed"] });
+  });
+
+  test("is stale moved onto a trunk commit older than the asked base", () => {
+    policy(true);
+    desk();
+    const older = land("other", "another desk's work\n");
+    land("more", "and more\n");
+    fetch();
+    writeFileSync(join(repo, "file"), "the change\n");
+    git("add", "file");
+    ok("create", spec({ base: "origin/master", action: "land" }));
+    pick("p1", "yes");
+    git("merge", "-q", "--ff-only", older);
+    land("still", "and still more\n");
+    fetch();
+    expect(check()).toMatchObject({ status: "stale", reasons: ["head changed", "stagedTree changed", "base changed"] });
+  });
+
+  test("a commit on a HEAD behind the trunk is stale when the trunk moves again", () => {
+    policy(true);
+    desk();
+    writeFileSync(join(repo, "file"), "the change\n");
+    git("commit", "-qam", "the candidate");
+    land("other", "another desk's work\n");
+    fetch();
+    ok("create", spec({ base: "origin/master", action: "land" }));
+    pick("p1", "yes");
+    move(true);
+    expect(check()).toMatchObject({ status: "stale", reasons: ["base changed"] });
   });
 
   test("reapplied by hand over the trunk's change to another hunk of its file keeps its pick", () => {
@@ -536,5 +605,226 @@ describe("a staged change asked on a HEAD the trunk was already ahead of", () =>
     const fresh = check();
     expect(fresh).toMatchObject({ status: "fresh", reasons: [] });
     expect(fresh).not.toHaveProperty("rebased");
+  });
+});
+
+// bercail-aqe9, bercail-96qt: the desk carried its patch onto an earlier trunk tip, and the
+// trunk then moved again before anyone acted on the pick.
+describe("a change rebased onto the trunk, which then moved again", () => {
+  const stale = { status: "stale", reasons: ["head changed", "stagedTree changed", "base changed"] };
+  // Asked, and picked, on the first tip: `lines` changed, staged, on a trunk that has it too.
+  function asked(action: string) {
+    policy(true);
+    writeFileSync(join(repo, "lines"), ten());
+    git("add", "lines");
+    git("commit", "-qm", "ten lines");
+    const trunk = desk();
+    writeFileSync(join(repo, "lines"), ten("one"));
+    git("add", "lines");
+    const question = ok("create", spec({ base: trunk, action }));
+    pick("p1", "yes");
+    return { trunk, question };
+  }
+  // The trunk moves once, and the desk carries its staged patch onto that tip.
+  function rebased(action: string) {
+    const { trunk, question } = asked(action);
+    const onto = land("other", "another desk's work\n");
+    git("merge", "-q", "--ff-only", trunk);
+    expect(check()).toMatchObject({ status: "fresh", rebased: { onto } });
+    return { trunk, question, onto };
+  }
+
+  test.each(["commit", "merge", "land"])("a %s card stays fresh, behind, and rebases again", (action) => {
+    const { trunk, question, onto } = rebased(action);
+    const { answer } = ok("get", undefined, ["Q1@1"]);
+    land("more", "and more\n");
+    const tip = land("still", "and still more\n");
+    const fresh = check();
+    expect(fresh).toMatchObject({
+      status: "fresh",
+      authority: false,
+      reasons: [],
+      rebased: { base: question.target.base, onto, tree: git("write-tree") },
+      behind: { base: onto, onto: tip, commits: 2 },
+      note: "fresh (rebased: patch unchanged; behind 2 commits, no overlap)",
+    });
+    expect(ok("get", undefined, ["Q1@1"])).toMatchObject({ status: "answered", answer });
+    // The desk catches up again: the pick follows, no longer behind.
+    git("merge", "-q", "--ff-only", trunk);
+    const again = check();
+    expect(again).toMatchObject({ status: "fresh", rebased: { onto: tip, tree: git("write-tree") } });
+    expect(again).not.toHaveProperty("behind");
+  });
+
+  test("a land card's one commit, rebased, stays fresh behind, until more is staged", () => {
+    const { trunk } = asked("land");
+    git("commit", "-qm", "the candidate");
+    const onto = land("other", "another desk's work\n");
+    git("rebase", "-q", trunk);
+    land("more", "and more\n");
+    expect(check()).toMatchObject({
+      status: "fresh",
+      rebased: { onto, tree: git("rev-parse", "HEAD^{tree}") },
+      behind: { base: onto, commits: 1 },
+    });
+    writeFileSync(join(repo, "next"), "the next job\n");
+    git("add", "next");
+    expect(check()).toMatchObject(stale);
+  });
+
+  test("a pick made there records the tree the desk has", () => {
+    policy(true);
+    const trunk = desk();
+    writeFileSync(join(repo, "file"), "the change\n");
+    git("add", "file");
+    ok("create", spec({ base: trunk, action: "land" }));
+    const onto = land("other", "another desk's work\n");
+    git("merge", "-q", "--ff-only", trunk);
+    land("more", "and more\n");
+    expect(ok("panel").cards).toMatchObject([
+      { status: "fresh", brief: "fresh (rebased: patch unchanged; behind 1 commit, no overlap)", refreshing: null },
+    ]);
+    expect(pick("p1", "yes")).toMatchObject({
+      accepted: true,
+      question: { answer: { head: onto, stagedTree: git("write-tree") } },
+    });
+  });
+
+  test("is stale when the trunk's last move touches its path, though the patch still merges clean", () => {
+    rebased("land");
+    land("lines", ten("1", "ten"));
+    const read = check();
+    expect(read).toMatchObject(stale);
+    expect(read).not.toHaveProperty("rebased");
+    expect(read).not.toHaveProperty("behind");
+  });
+
+  test.each([
+    ["changed", "uno"],
+    ["changed in whitespace alone, which patch-id ignores", "o ne"],
+  ])("is stale with a hunk %s", (_, first) => {
+    rebased("land");
+    land("more", "and more\n");
+    writeFileSync(join(repo, "lines"), ten(first));
+    git("add", "lines");
+    expect(check()).toMatchObject(stale);
+  });
+
+  test("is stale with a file staged beside the patch", () => {
+    rebased("land");
+    land("more", "and more\n");
+    writeFileSync(join(repo, "extra"), "never reviewed\n");
+    git("add", "extra");
+    expect(check()).toMatchObject(stale);
+  });
+
+  test("a commit reworded in the rebase, or grown to two, is stale", () => {
+    policy(true);
+    const trunk = desk();
+    writeFileSync(join(repo, "file"), "the change\n");
+    git("commit", "-qam", "the candidate");
+    ok("create", spec({ base: trunk, action: "land" }));
+    pick("p1", "yes");
+    land("other", "another desk's work\n");
+    git("rebase", "-q", trunk);
+    land("more", "and more\n");
+    expect(check()).toMatchObject({ status: "fresh", rebased: {}, behind: { commits: 1 } });
+    git("commit", "-q", "--allow-empty", "-m", "and one more");
+    expect(check()).toMatchObject(stale);
+    git("reset", "-q", "--soft", "HEAD~");
+    git("commit", "-q", "--amend", "-m", "the candidate, reworded");
+    expect(check()).toMatchObject(stale);
+  });
+
+  test("is stale on top of a commit of the desk's own, the reviewed patch intact", () => {
+    asked("land");
+    const patch = git("diff", "--cached", "--binary") + "\n";
+    git("reset", "-q", "--hard");
+    writeFileSync(join(repo, "extra"), "never reviewed\n");
+    git("add", "extra");
+    git("commit", "-qm", "looks like the trunk's");
+    execFileSync("git", ["-C", repo, "apply", "--index"], { env, input: patch });
+    land("other", "another desk's work\n");
+    expect(check()).toMatchObject(stale);
+    git("commit", "-qm", "the candidate");
+    expect(check()).toMatchObject(stale);
+  });
+
+  test("is stale as a merge commit, which is no longer the one commit", () => {
+    const { trunk } = asked("land");
+    git("commit", "-qm", "the candidate");
+    const candidate = git("rev-parse", "HEAD");
+    land("other", "another desk's work\n");
+    git("reset", "-q", "--hard", trunk);
+    git("merge", "-q", "--no-ff", "-m", "the candidate", candidate);
+    land("more", "and more\n");
+    expect(check()).toMatchObject(stale);
+  });
+
+  test("is stale once the trunk was rewound past the tip the desk is on", () => {
+    const { onto } = rebased("land");
+    execFileSync("git", ["-C", trunkDir(), "reset", "-q", "--hard", "HEAD~"], { env });
+    land("more", "and more\n");
+    expect(git("rev-parse", "HEAD")).toBe(onto);
+    expect(check()).toMatchObject(stale);
+  });
+
+  // The candidate lands from the desk's branch, and is reverted: the trunk's files are as before it.
+  function landedThenReverted(...how: string[]) {
+    execFileSync("git", ["-C", trunkDir(), "merge", "-q", ...how, "topic"], { env });
+    if (how.includes("--squash")) execFileSync("git", ["-C", trunkDir(), "commit", "-qm", "land it"], { env });
+    const mainline = how.includes("--no-ff") ? ["-m", "1"] : [];
+    execFileSync("git", ["-C", trunkDir(), "revert", "--no-edit", ...mainline, "HEAD"], { env });
+  }
+  test.each([
+    ["as itself", ["--ff-only"]],
+    ["by a merge", ["--no-ff", "-m", "land it"]],
+    ["squashed", ["--squash"]],
+  ])("is stale once it landed %s and was reverted, rebased first or not", (_, how) => {
+    const { trunk } = asked("land");
+    git("commit", "-qm", "the candidate");
+    landedThenReverted(...how);
+    expect(check()).toMatchObject({ status: "stale", reasons: ["base changed"] });
+    // Another card, whose desk rebased before its change landed.
+    git("reset", "-q", "--hard", trunk);
+    writeFileSync(join(repo, "lines"), ten("uno"));
+    git("add", "lines");
+    ok("create", spec({ requestId: "second", topic: "second", base: trunk, action: "land" }));
+    pick("p2", "yes", "Q2@1");
+    land("other", "another desk's work\n");
+    git("merge", "-q", "--ff-only", trunk);
+    git("commit", "-qm", "the second candidate");
+    expect(check("Q2@1")).toMatchObject({ status: "fresh", rebased: {} });
+    landedThenReverted(...how);
+    expect(check("Q2@1")).toMatchObject(stale);
+  });
+
+  test("is stale when a trunk commit touched its path and the next put it back", () => {
+    rebased("land");
+    land("lines", ten("1", "ten"));
+    land("lines", ten());
+    expect(check()).toMatchObject(stale);
+  });
+
+  test("stays fresh past a trunk merge of a branch cut before the desk's trunk commit", () => {
+    const { trunk } = asked("land");
+    execFileSync("git", ["-C", trunkDir(), "branch", "side"], { env });
+    land("lines", ten("1", "ten"));
+    const patch = git("diff", "--cached", "--binary") + "\n";
+    git("reset", "-q", "--hard");
+    git("merge", "-q", "--ff-only", trunk);
+    execFileSync("git", ["-C", repo, "apply", "--index"], { env, input: patch });
+    execFileSync("git", ["-C", trunkDir(), "switch", "-q", "side"], { env });
+    land("other", "a side branch's work\n");
+    execFileSync("git", ["-C", trunkDir(), "switch", "-q", trunk], { env });
+    execFileSync("git", ["-C", trunkDir(), "merge", "-q", "--no-ff", "-m", "merge side", "side"], { env });
+    expect(check()).toMatchObject({ status: "fresh", rebased: {}, behind: { commits: 2 } });
+  });
+
+  test("is stale with the policy off", () => {
+    rebased("land");
+    land("more", "and more\n");
+    policy(false);
+    expect(check()).toMatchObject(stale);
   });
 });
