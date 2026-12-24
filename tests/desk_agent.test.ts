@@ -1024,3 +1024,155 @@ it("a desk follows Omarchy only if its Pi profile uses Omarchy's published theme
   expect "$(PI_CODING_AGENT_DIR=\~/.pi/agent desk pi)" \
     "pi [--no-extensions] [--use-theme] [omarchy-system] [--append-system-prompt] [] [-e] [$GUARD] key=none" "Pi expands a leading tilde"`);
 });
+
+it("--resume starts the desk again from its record: its folder, session, flags, role and today's bridge, no stale session", async () => {
+  await deskCase(String.raw`
+  local out want pid args
+  args="$(jq -cn --arg guard "$GUARD" '["--model","saved/m:low","-e","npm:pi-claude-bridge@0.13.0","-e",$guard,"--agent-dir","/a dir"]')"
+  arrange_resume autopilot "$(jq -cn --arg guard "$GUARD" '["--model", "saved/m:low", "-e", "npm:pi-claude-bridge@0.12.0", "-e", $guard, "--agent-dir", "/a dir"]')"
+  out="$(cd "$BATS_TEST_TMPDIR" && WT_HERDR_SESSION_ID=0199-stale BERCAIL_TASK_RESERVED=1 "$ROOT/bin/bercail-desk-agent" --resume)" \
+    || fail "resume: $out"
+  [[ "$out" =~ pid=([0-9]+) ]] || fail "pi did not run: $out"
+  pid="${"${BASH_REMATCH[1]}"}"
+  want="pi [--no-extensions] [--append-system-prompt] [] [--append-system-prompt] [$HOME/.local/share/bercail/pi/agents/bstack-autopilot.md] [--session-id] [0199-s]"
+  want+="$(jq -r 'map(" [\(.)]") | join("")' <<<"$args") pid=$pid cwd=$WORK role=autopilot token=unset term=xterm-256color truecolor"
+  expect "$out" "$want" "the desk comes back as it was, in its folder, on its session and role"
+  expect "$(record '[.pid, .session, .issue, .issue_title, .role, .cwd, .args]')" \
+    "$(jq -cn --argjson pid "$pid" --arg cwd "$WORK" --argjson args "$args" '[$pid, "0199-s", "bercail-r1", "Resume it", "autopilot", $cwd, $args]')" \
+    "a fresh record, for the new pid"`);
+});
+
+it("--resume of a plain record runs what bercail desk restore would type, as a lead", async () => {
+  await deskCase(String.raw`
+  local native typed
+  arrange_resume "" '[]'
+  ln -s "$ROOT/bin/bercail-desk-agent" "$BATS_TEST_TMPDIR/bin/bercail-desk-agent"
+  native="$(BERCAIL_ROLE=autopilot TERM=dumb "$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $native"
+  typed="$(restore_types "$(jq -c . "$RECORDS/t9.json")")"
+  expect "${"${native% pid=*}"}" "$(bash -c "$typed" | sed 's/ pid=.*//')" "the same Pi argv either way"
+  [[ "$native" == "pi [--no-extensions] [--append-system-prompt] [] [--session-id] [0199-s] [--model] [lead/m:high] [-e] [npm:pi-claude-bridge@0.13.0] [-e] [$GUARD] pid="*" role=none "*" term=xterm-256color truecolor" ]] \
+    || fail "an old plain record comes back on today's lead, as a lead: $native"`);
+});
+
+it("--resume uses Omarchy's theme again, and its fresh record does not keep it", async () => {
+  await deskCase(String.raw`
+  local out
+  arrange_resume "" '["--verbose"]'
+  omarchy_pi_theme "$HOME/.pi/agent"
+  out="$("$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $out"
+  [[ "$out" == "pi [--no-extensions] [--use-theme] [omarchy-system] [--append-system-prompt] [] [--session-id] [0199-s] "* ]] \
+    || fail "the resumed desk did not get Omarchy's theme: $out"
+  record '.args | index("--use-theme") == null' | grep -x true >/dev/null || fail "the record kept the theme: $(record .args)"`);
+});
+
+it("--resume takes no other argument, and starts no Pi for a terminal or record that is not this desk's", async () => {
+  await deskCase(String.raw`
+  local out bad
+  refused() { # want-in-message, then the command
+    local want="$1"
+    shift
+    rm -f "$BATS_TEST_TMPDIR/pi-ran"
+    if out="$("$@" 2>&1 </dev/null)"; then fail "resumed ($want): $out"; fi
+    [[ "$out" == *"$want"* && ! -e "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "want '$want' and no Pi: $out"
+  }
+  arrange_resume "" '[]'
+  refused "--resume takes no other argument" desk --resume --verbose
+  refused "--resume takes no other argument" desk --prompt hi --resume
+  (unset HC_TERMINAL_ID; refused "not in an hc terminal" desk --resume)
+  cp "$RECORDS/t9.json" "$BATS_TEST_TMPDIR/good.json"
+  keep_desk false
+  refused "t9 is not a kept desk" desk --resume
+  keep_desk true '{"bercail.role":"bstack-builder","bercail.space":"sp1"}'
+  refused "t9 is not a kept desk" desk --resume
+  keep_desk
+  for bad in '.address = "t8"' '.space = "sp2"' '.harness = "other"' '.session = ""' '.role = "lead"' 'del(.cwd)' \
+    '.args = "--verbose"' '.args = [1]'; do
+    jq "$bad" "$BATS_TEST_TMPDIR/good.json" >"$RECORDS/t9.json"
+    refused "does not name this desk's Pi session" desk --resume
+  done
+  rm "$RECORDS/t9.json"
+  refused "does not name this desk's Pi session" desk --resume
+  cp "$BATS_TEST_TMPDIR/good.json" "$RECORDS/t9.json"
+  rm "$GUARD"
+  refused "cannot resume: $GUARD is missing; run bercail update" desk --resume
+  : >"$GUARD"
+  jq --arg cwd "$BATS_TEST_TMPDIR/gone" '.cwd = $cwd' "$BATS_TEST_TMPDIR/good.json" >"$RECORDS/t9.json"
+  refused "its folder is gone: $BATS_TEST_TMPDIR/gone" desk --resume
+  local real_jq
+  real_jq="$(type -P jq)"
+  cat >"$BATS_TEST_TMPDIR/bin/jq" <<JQ
+#!/usr/bin/env bash
+[[ "\$*" != *sk-canary* ]] || touch "$BATS_TEST_TMPDIR/key-in-argv"
+exec "$real_jq" "\$@"
+JQ
+  chmod +x "$BATS_TEST_TMPDIR/bin/jq"
+  for bad in '.args = ["--api-key", "sk-canary"]' '.args = ["--api-key=sk-canary"]'; do
+    "$real_jq" "$bad" "$BATS_TEST_TMPDIR/good.json" >"$RECORDS/t9.json"
+    refused "its flags hold an API key" desk --resume
+    [[ "$out" != *sk-canary* ]] || fail "the key was shown: $out"
+    [[ ! -e "$BATS_TEST_TMPDIR/key-in-argv" ]] || fail "the key was passed on jq's argv"
+  done`);
+});
+
+// Pi's --session-id opens a fresh transcript for a file Pi wrote outside the
+// folder's sessions (pi --session /elsewhere/file.jsonl); only its path reopens it.
+it("--resume reopens the transcript file its record names, and its session id once that file is gone", async () => {
+  await deskCase(String.raw`
+  local out file
+  arrange_resume "" '[]'
+  file="$BATS_TEST_TMPDIR/outside dir/a session.jsonl"
+  mkdir -p "${"${file%/*}"}"
+  printf '{"type":"session","id":"0199-s","cwd":"/elsewhere"}\n' >"$file"
+  jq --arg f "$file" '.session_file = $f' "$RECORDS/t9.json" >"$RECORDS/x" && mv "$RECORDS/x" "$RECORDS/t9.json"
+  out="$("$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $out"
+  [[ "$out" == "pi [--no-extensions] [--append-system-prompt] [] [--session] [$file] [--model] "* ]] || fail "not the recorded file: $out"
+  expect "$(record '[.session, .session_file]')" "$(jq -cn --arg f "$file" '["0199-s", $f]')" \
+    "the new record keeps the transcript before Pi's extension writes it"
+  printf '%s\n' '{"type":"session","id":"another-session"}' >"$file"
+  rm "$BATS_TEST_TMPDIR/pi-ran"
+  if out="$(desk --resume 2>&1)"; then fail "reopened a different session: $out"; fi
+  [[ "$out" == *"recorded transcript is not session 0199-s"* ]] || fail "$out"
+  [[ ! -e "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "Pi ran on the replacement transcript"
+  rm "$file"
+  out="$("$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $out"
+  [[ "$out" == "pi [--no-extensions] [--append-system-prompt] [] [--session-id] [0199-s] [--model] "* ]] || fail "a session never written: $out"`);
+});
+
+it("a desk started on a --session file records that transcript, by its absolute path", async () => {
+  await deskCase(String.raw`
+  local dir="$BATS_TEST_TMPDIR/w"
+  arrange_record
+  mkdir -p "$dir/rel dir"
+  printf '{"type":"session","id":"0199-f"}\n{"type":"message"}\n' >"$dir/rel dir/s.jsonl"
+  (cd "$dir" && desk pi --session "rel dir/s.jsonl" --verbose >/dev/null)
+  expect "$(record '[.session, .session_file, .args]')" "$(jq -cn --arg f "$dir/rel dir/s.jsonl" '["0199-f", $f, ["--verbose"]]')" \
+    "the record names the file and the session in it"
+  desk pi --session 0199-d --verbose >/dev/null
+  expect "$(record '[.session, .session_file]')" '["",null]' "a session id is not a file"
+  (cd "$dir" && desk pi --session nope.jsonl >/dev/null)
+  expect "$(record '[.session, .session_file]')" '["",null]' "a path that is no file names no session"
+  printf '{"type":"message"}\n' >"$dir/nohdr.jsonl"
+  (cd "$dir" && desk pi --session nohdr.jsonl >/dev/null)
+  expect "$(record '[.session, .session_file]')" '["",null]' "a file with no session header names no session"`);
+});
+
+// Pi's --session takes a full or partial id and opens the session it matches;
+// --session-id takes the text as the exact id, and opens a new, empty session
+// for a prefix. Only the desk extension knows which session Pi opened.
+it("a desk started on a --session id prefix is not resumed until Pi names the session it opened", async () => {
+  await deskCase(String.raw`
+  local id=0199a7c4-5e2f-7b31-9d40-6a1e2f3b4c5d file out
+  arrange_resume "" '[]'
+  file="$BATS_TEST_TMPDIR/sessions/2026-12-13T00-00-00-000Z_$id.jsonl"
+  mkdir -p "${"${file%/*}"}"
+  printf '{"type":"session","id":"%s","cwd":"%s"}\n' "$id" "$WORK" >"$file"
+  (cd "$WORK" && desk pi --session "${"${id:0:8}"}" --verbose >/dev/null)
+  rm -f "$BATS_TEST_TMPDIR/pi-ran"
+  if out="$(desk --resume 2>&1)"; then fail "Herdr's resume replayed the prefix: $out"; fi
+  [[ "$out" == *"does not name this desk's Pi session"* && ! -e "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "$out"
+  # What the desk extension writes once Pi has opened the session.
+  jq --arg id "$id" --arg f "$file" '.session = $id | .session_file = $f' "$RECORDS/t9.json" >"$RECORDS/x" \
+    && mv "$RECORDS/x" "$RECORDS/t9.json"
+  out="$(desk --resume)" || fail "resume: $out"
+  [[ "$out" == "pi [--no-extensions] [--append-system-prompt] [] [--session] [$file] [--model] [lead/m:high] "* ]] || fail "not the opened transcript: $out"`);
+});
