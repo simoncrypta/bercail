@@ -566,6 +566,27 @@ Private means an exact `PRIVATE` from `gh repo view github.com/<owner>/<repo> --
 
 A card that said it waits for you never defaults, nor does one that went up with less than 50 minutes left (it says it waits), or that its worker did not see pending in the 5 minutes before its deadline, or reach within 5 minutes after it (the machine slept): you had no hour to answer, or its reading is stale. The ledger holds the same bounds, 50 minutes before and 10 after. One that said it defaults reads it all again at the deadline: unless it reads the same, with nothing it acts on changed, the card is withdrawn as `expired`, a Deny. Otherwise the ledger records the default, `guard default at expiry`, on a card still pending only, so your pick, made first, stands. The worker reads it once more right before the run, and runs nothing (`expired`) if it changed. A default takes no OK or Reverse, as the [two-way doors'](#reversible-questions) do: it leaves the panel, and its guard event is the record. It covers the operation and the checkpoints Entire pushes beside it, not what a hook or the remote's own automation does next, as with an Allow; and it is once per card, so two asks for the same thing are two cards.
 
+## A command as root
+
+On Omarchy, Shep and desks ask you for root in the polkit dialog, where you give your password or key:
+
+```bash
+bercail root --issue <id> --why '<what it is for>' -- <program> <arg>...
+```
+
+The dialog says who asks, for which job and why (`Shep, for app-12: restart Bluetooth after the update`), and the command under it. bercail writes the first part, and gives the reason and `pkexec` the same words. The why is the agent's own claim: judge by the command.
+
+A desk waits for the command and gets its output and exit status. Shep's returns at once: an hc worker, `root-ask-<id>`, puts up the dialog, and one `bercail.root/v1` event brings back the outcome. `ran` has the `exit` status and the `log`. `refused`, `unanswered` and `failed` mean nothing ran. `unknown` means bercail cannot tell. The logs are in `~/.local/state/bercail/root-asks`. If a Herdr restart ends the worker, no event comes.
+
+- **No answer.** The dialog goes away after five minutes. That never cuts a command you approved: from then on it runs as root, and your user cannot signal it.
+- **No nagging.** One dialog at a time. After you refuse one or leave it, or the agent's wait is cut off, no agent can put up another for ten minutes, and nothing asks again by itself.
+- **What it refuses.** A shell, an interpreter, or a program that starts another or opens an editor (`bash`, `python`, `env`, `systemd-run`, `vim`). The list goes by name and cannot be complete. Also a program that you, not only root, could change, such as a script of yours: it could change between the dialog and the run. Also a command over 80 characters, which `pkexec` would cut in the middle, and a word with a space or a character outside ASCII.
+- **What it does not check.** The arguments. Some make a system program run a file of yours (`pacman -U ./x.pkg.tar.zst`, `systemctl link`, `tar --to-command`), and a file the command reads can still change while the dialog waits: `install /home/me/x.conf /etc/x.conf` installs what is there when you approve.
+- **Where it runs.** `pkexec` starts the command in `/root`, so give absolute paths. Its stdin is empty: `echo x | bercail root ... tee /etc/x` would empty the file.
+- **No dialog, no run.** It refuses where no Omarchy polkit agent answers (SSH, macOS), where a polkit rule lets your user run any command unasked (a rule for one program only is not seen), and for a program with a polkit action of its own. The guard refuses it in a headless run. There, a root command stays a todo for you.
+
+bercail adds no `sudo` or polkit rule.
+
 ## A desk's guard prompt
 
 A desk's guard asks you before some commands (`Allow this push to origin: main?`). While it asks, Shep can read the prompt with `bercail desk prompt <desk>` and answer it from outside the desk with `bercail desk answer <desk> yes|no --prompt <id>`, never by typing into it ([the files and checks](config.md#a-desks-guard-prompt)):

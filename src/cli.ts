@@ -9,6 +9,7 @@ import { jobCommand } from "./commands/job.ts";
 import { landCommand } from "./commands/land.ts";
 import { notifyCommand } from "./commands/notify.ts";
 import { reviewPrCommand } from "./commands/reviewPr.ts";
+import { rootCommand } from "./commands/root.ts";
 import { routineCommand } from "./commands/routine.ts";
 import { shepCommand } from "./commands/shep.ts";
 import { siblingCommand } from "./commands/sibling.ts";
@@ -31,6 +32,7 @@ export const bercail = Command.make("bercail").pipe(
     landCommand,
     notifyCommand,
     reviewPrCommand,
+    rootCommand,
     routineCommand,
     shepCommand,
     siblingCommand,

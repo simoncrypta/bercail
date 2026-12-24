@@ -5544,4 +5544,39 @@ test("a command run as root asks on a desk; Shep, headless and read-only roles a
     "env -u sudo true",
   ])
     allowed(command, tui);
+  // Only --version or --help runs nothing as root.
+  for (const program of ["sudo", "doas", "/usr/bin/pkexec", "run0"])
+    for (const input of [tui, roles.shep, headless]) {
+      allowed(`${program} --version`, input);
+      allowed(`${program} --help 2>&1 | head`, input);
+    }
+  for (const command of ["sudo --help true", "sudo -u root --version", "pkexec --version $(true)", "xargs sudo --help"])
+    assertMatch(decision(command, tui).reason ?? "", /runs as root/, command);
+});
+
+test("bercail root goes to the polkit dialog for a desk and Shep, in one shape the guard can read", () => {
+  const root = (command: string) => `bercail root --issue bc-1 --why 'restart it, as asked' -- ${command}`;
+  for (const input of [tui, roles.shep]) {
+    assertEqual(decision(root("systemctl restart bluetooth"), input).action, "allow");
+    // The command it wraps is judged as its own.
+    blocked(root("git push --force"), input, /Force-push/);
+    for (const command of [
+      root('systemctl restart "$X"'),
+      root("rm /etc/x*"),
+      "bercail root --issue bc-1 --why * -- true",
+      root("systemctl restart $(cat unit)"),
+      `X=1 ${root("true")}`,
+      `timeout 9 ${root("true")}`,
+      `hc run --bg -- ${root("true")}`,
+      `bash -c "${root("true")}"`,
+      "bercail root --why x --issue bc-1 -- true",
+      "bercail root --worker 0123456789ab --issue bc-1 --why x -- true",
+      "bercail root --issue bc-1 --why x --",
+    ])
+      blocked(command, input, /bercail root runs only as/);
+  }
+  blocked(root("true"), headless, /headless run does not run commands as root/);
+  blocked(root("true"), judge, /read-only/);
+  blocked(root("true"), { ...tui, role: "shep-bg" }, /background Shep/i);
+  blocked("pkexec true", roles.shep, /bercail root --issue/);
 });

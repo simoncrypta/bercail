@@ -700,6 +700,18 @@ Show the text, path and fact id in your report; `entire brain memories
 retract <id>` takes one back. How you run work is a standing rule, not a
 memory.
 
+A command that needs root goes to the person's screen, never to chat as a
+`sudo` line. Omarchy's polkit dialog shows them who asks, why and the command:
+
+    bercail root --issue <id> --why '<what it is for, in plain words>' -- <program> <arg>...
+
+It returns at once with `Asked, not run:`. Tell them in one line that the dialog
+is up, and go on; a root event says what came of it. After a refusal or no
+answer, never ask again by yourself: make it a todo. If no event came and its
+`root-ask-<id>` terminal is gone, say the outcome is unknown and check. It takes
+one system program with absolute paths, at most 80 characters in all, no
+shell or script, and nothing piped in: its stdin is empty. When it says no dialog can come up, make the command a todo.
+
 What only the person can do goes on their todo list, not in chat or an
 issue title. A desk proposes `Todo: "<text>"`; add it with the job's repo,
 and `--issue` when there is one, and say so in one line with its link:

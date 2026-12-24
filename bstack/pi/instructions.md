@@ -17,6 +17,12 @@ model reviews. These rules apply to every bstack agent.
 - Before any live device session, follow **Device sessions** in the `bstack`
   skill. Have the harness check its whole plan against the person's scope card
   before first contact. On a mismatch, stop and ask Shep for a new card.
+- When the job needs one command as root on this machine, run
+  `bercail root --issue <id> --why '<what it is for>' -- <program> <arg>...`,
+  not `sudo`: the person approves it in Omarchy's polkit dialog, and your call
+  waits up to five minutes for them, so give the call no shorter timeout. Use
+  absolute paths, and pipe nothing in: its stdin is empty. After a refusal or
+  no answer, do not ask again: report it as a `Todo:`.
 - When the job needs something only the person can do (a login, a vault, a
   device in their hands), put it in your report as `Todo: "<text>"`, in plain
   words for someone who was not there and with no secret in it. Shep adds it to

@@ -48,6 +48,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 live Pi still running older bercail code, and how to restart it
   tool          update NAME --path FILE [--version X.Y.Z]: install a tool's release (entire) over FILE,
                 the copy PATH finds, once its archive matches the release's checksums.txt; the guard asks first
+  root          --issue ID --why TEXT -- PROGRAM ARG...: one command as root, once you approve it in
+                Omarchy's polkit dialog (5 minutes to answer; no shell, no script)
   reconfigure   Refresh skills from config.toml (not a full redeploy)
   dry-run       Show planned actions without changes
   uninstall     Remove marker block and managed files

@@ -36,7 +36,7 @@ function id(ev: any): string {
 }
 function mapping(ev: any): string {
   if (ev.kind === "decision") return JSON.stringify(["decision", ev.question?.token]);
-  if (ev.kind === "guard") return JSON.stringify(["guard", ev.event_id]);
+  if (ev.kind === "guard" || ev.kind === "root") return JSON.stringify([ev.kind, ev.event_id]);
   if (ev.kind === "routine" || ev.kind === "routine_ask") return JSON.stringify([ev.kind, ev.event_id]);
   if (ev.kind === "land" && ev.schema === LAND_SCHEMA) return JSON.stringify(["land", ev.event_id]);
   const blocked = ev.kind === "blocked" || ev.agent?.status === "blocked";
@@ -194,6 +194,35 @@ function guardLine(ev: any): string | null {
       ? "Tell the person in one line that it was defaulted, not picked"
       : "Tell the person in one line";
   return `- The ${what} you handed off ${how}${exit}${why}${log}. ${tell}. [event ${eventId}] (worker ${worker})`;
+}
+
+// What came of a command Shep asked for with bercail root (src/commands/root.ts).
+const ROOT_OUTCOMES: Record<string, string> = {
+  ran: "ran as root once the person approved it",
+  refused: "was refused by the person in the dialog; nothing ran. Do not ask again: make it a todo for them",
+  unanswered:
+    "got no answer, so its dialog is gone; nothing ran. Do not ask again by yourself: tell the person, or make it a todo for them",
+  failed: "stopped before it ran anything",
+  unknown: "ended in a way that does not say whether it ran: check what it acts on before you report",
+};
+
+function rootLine(ev: any): string | null {
+  const [eventId, issue, command] = [ev.event_id, ev.issue, ev.command].map(one);
+  const said = Object.hasOwn(ROOT_OUTCOMES, ev.outcome) ? ROOT_OUTCOMES[ev.outcome] : undefined;
+  if (
+    ev.schema !== "bercail.root/v1" ||
+    !eventId ||
+    !/^root:[0-9a-f]{12}$/.test(eventId) ||
+    !issue ||
+    !command ||
+    !said ||
+    (ev.outcome === "ran") !== Number.isInteger(ev.exit)
+  )
+    return null;
+  const exit = ev.outcome === "ran" ? `, exit ${ev.exit}` : "";
+  const why = one(ev.why) ? ` (${one(ev.why)})` : "";
+  const log = one(ev.log) ? `; its output is in ${one(ev.log)}` : "";
+  return `- The root command ${command}, for ${issue}, ${said}${exit}${why}${log}. Tell the person in one line. [event ${eventId}]`;
 }
 
 const ROUTINE_SCHEMA = "bercail.routine/v1";
@@ -397,6 +426,7 @@ export function eventLine(ev: any): string | null {
   if (ev.kind === "routine_ask" || ev.schema === ROUTINE_ASK_SCHEMA) return routineAskLine(ev);
   if (ev.kind === "decision") return decisionLine(ev);
   if (ev.kind === "guard") return guardLine(ev);
+  if (ev.kind === "root") return rootLine(ev);
   if (ev.kind === "land" && ev.schema === LAND_SCHEMA) return landLine(ev);
   const reconstructed =
     ev.kind === "reconciliation" && typeof ev.notice_id === "string" && ev.notice_id.startsWith("notice:");

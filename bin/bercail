@@ -297,6 +297,10 @@ main() {
       load_libs
       cmd_bstack "$@"
       ;;
+    root)
+      # One command as root, approved in Omarchy's polkit dialog.
+      compiled root "$@"
+      ;;
     desk)
       case "${1:-}" in
         restart | restore | model | prompt | answer) compiled desk "$@" ;;

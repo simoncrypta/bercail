@@ -365,11 +365,13 @@ const productionAsk = (what: string) =>
 const productionHeadless =
   "A headless run does not change production or read its secrets (a wrangler deploy, delete, secret or --remote command, a cf command that acts on Cloudflare, a script run with --remote, or one the repo's production_scripts lists). Put the command in your report, and Shep or the person runs it.";
 const rootAsk =
-  "This runs as root (sudo, sudoedit, doas, pkexec or run0). Allow it? No leaves it for the person to run in their own terminal.";
+  "This runs as root (sudo, sudoedit, doas, pkexec or run0). Allow it? No leaves it for the person. (bercail root asks in the polkit dialog instead, with a reason.)";
 const rootHeadless =
   'A headless run does not run commands as root (sudo, sudoedit, doas, pkexec, run0). Put the command in your report as Todo: "<command>", and the person runs it.';
 const rootShep =
-  "Shep does not run commands as root (sudo, sudoedit, doas, pkexec, run0): only the person can give the password or key, in their own terminal, and a guard card's worker has none. Tell the person the command to run, or make it a todo for them.";
+  "Shep does not run commands as root with sudo, sudoedit, doas, run0 or a bare pkexec, which would show the person no reason. Ask with bercail root --issue <id> --why '<what it is for>' -- <program> <arg>...: they approve it in the polkit dialog. Where it says no dialog can come up, make the command a todo for them.";
+const rootShape =
+  "bercail root runs only as bercail root --issue <id> --why '<what it is for>' -- <program> <arg>..., with every word written out: no variable, substitution, glob, assignment or wrapper, so the guard reads the command the dialog shows.";
 const tmpWrite = (tmpdir: string) =>
   `This writes under /tmp, which holds RAM and keeps a file for days. Put scratch in $TMPDIR (${tmpdir}) or a mktemp -d folder instead: bercail removes it when you exit.`;
 
@@ -4006,6 +4008,26 @@ const asRoot = new Set(["sudo", "sudoedit", "doas", "pkexec", "run0"]);
 const runsAsRoot = (words: string[], dropped: Dropped) =>
   [...dropped.names, basename(words[0] ?? "")].some((name) => asRoot.has(name));
 
+// sudo --version, env A=1 pkexec --help: they print and run nothing as root.
+function rootHelp(raw: string[]): boolean {
+  const [program, flag, ...rest] = raw.slice(raw.findIndex((word) => word !== "env" && !assign.test(word)));
+  return asRoot.has(basename(program ?? "")) && ["--version", "--help"].includes(flag) && rest.length === 0;
+}
+
+// bercail root: the person answers it in the polkit dialog, so a desk is not asked twice
+// and Shep may run it. Its command is judged as its own (runWords). HIDDEN: bash may pass
+// other words than these.
+function decideRoot(words: string[], input: GuardInput, hidden: boolean): GuardDecision {
+  if (basename(words[0]) !== "bercail" || words[1] !== "root" || words.slice(2).join() === "--help") return allow;
+  const refused = noChange(input.role) ?? (input.hasUI ? undefined : block(rootHeadless));
+  if (refused) return refused;
+  const [issue, id, why, text, end, ...command] = words.slice(2);
+  const shaped = issue === "--issue" && why === "--why" && end === "--" && command.length > 0;
+  // A word with a space came quoted, so bash expands no glob in it.
+  const expands = (word: string) => /[$`]/.test(word) || (!/\s/.test(word) && /[*?[\]{}~]/.test(word));
+  return !shaped || hidden || [id, text, ...command].some(expands) ? block(rootShape) : allow;
+}
+
 // Runners that start the program or script named after their own flags, and the flags
 // that take a value. npm, pnpm and bun start it from a subcommand (bun runs a file
 // with run or without), and op run after its --.
@@ -4052,6 +4074,8 @@ type Started = { words: string[]; dir?: string | null; file?: true; on?: string 
 function runWords(words: string[]): Started | undefined {
   const name = basename(words[0] ?? "");
   if (name === "hc") return hcChild(words);
+  if (name === "bercail" && words[1] === "root" && words.includes("--"))
+    return { words: words.slice(words.indexOf("--") + 1) };
   if (name === "op") {
     const args = opArgs(words);
     return args?.[0] === "run" && args.includes("--") ? { words: args.slice(args.indexOf("--") + 1) } : undefined;
@@ -4494,7 +4518,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
       if (printsEnv(words, raw)) return block(printsToken);
       if (revealsVault(words, raw) || showsSecret(words, redirects, here)) return block(vaultShown);
     }
-    if (runsAsRoot(words, dropped))
+    if (runsAsRoot(words, dropped) && !(rootHelp(raw) && !segment.subs.length))
       decision = worse(
         decision,
         input.role === "shep" ? block(rootShep) : (noChange(input.role) ?? askOr(here, rootAsk, rootHeadless, "setup")),
@@ -4530,6 +4554,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
           hiddenArgs,
         }),
       );
+    if (words.length) decision = worse(decision, decideRoot(words, here, hiddenArgs === true));
     // op run, npx, node and the like run the command after their flags: it is checked as its own.
     const inner = runWords(words);
     if (inner?.words.length) {
