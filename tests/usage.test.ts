@@ -53,6 +53,15 @@ it("an unknown option is one line with one suggestion, exit 2; --log-level and -
   expect(await run("--wizard")).toEqual(usage("bercail: unknown option --wizard; run bercail --help"));
 });
 
+it("a word that starts with a dash is not read as -v or -h: exit 2, not the version or help", async () => {
+  expect(await run("job", "show", "-verbose")).toEqual(
+    usage("bercail job show: unknown option -verbose; run bercail job show --help"),
+  );
+  expect(await run("job", "show", "trail:1", "- check")).toEqual(
+    usage('bercail job show: unexpected argument "- check"; run bercail job show --help'),
+  );
+});
+
 it("a missing or extra argument is one line, exit 2", async () => {
   expect(await run("job", "show")).toEqual(usage("bercail job show: missing <trail>; run bercail job show --help"));
   expect(await run("job", "show", "trail:1", "trail:2")).toEqual(
