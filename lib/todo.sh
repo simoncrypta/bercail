@@ -152,8 +152,8 @@ _todo_call() {
   return "$rc"
 }
 
-# Reads the loaded target's list, in SECONDS at most: list SECONDS, its open
-# todos, or show SECONDS ID.
+# Reads the loaded target's list, in SECONDS at most: open SECONDS, its open
+# todos and its lines of the ledger, or show SECONDS ID.
 _todo_ask() {
   local op="$1" seconds="$2"
   shift 2
@@ -384,49 +384,13 @@ _todo_line() {
   jq -r '[.title, (if .due then "due \(.due)" else empty end), (.url // empty)] | join(" · ")' <<<"$1"
 }
 
-# The loaded target's open todos, each with the issue bercail linked it to, if any.
-_todo_open_json() {
-  local seconds="$1" items
-  items="$(_todo_ask list "$seconds")" || return 1
-  jq -c --argjson ledger "$(_todo_ledger_open)" '
-    ($ledger | map({key: .id, value: .}) | from_entries) as $l
-    | [.[] | . + ($l[.id] | if . then {issue, repo} else {} end | with_entries(select(.value)))]' <<<"$items"
-}
-
-# --target NAME, the one option list, show and done take besides theirs.
+# --target NAME, the one option show and done take besides theirs.
 _todo_target_opt() {
   case "$1" in
     --target) [[ -n "${2:-}" ]] && printf '%s' "$2" ;;
     --target=?*) printf '%s' "${1#*=}" ;;
     *) return 1 ;;
   esac
-}
-
-# Every target's open todos, grouped by target. One that does not answer is
-# named on stderr, the others still listed, and the status is 1.
-todo_list() {
-  local json=0 only="" state name items rc=0 all='[]'
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --json) json=1; shift ;;
-      --target) only="${2:-}"; shift 2 || shift $# ;;
-      --target=*) only="${1#*=}"; shift ;;
-      *) usage "bercail todo: usage: bercail todo list [--target NAME] [--json]" ;;
-    esac
-  done
-  state="$(_todo_state)" || return 1
-  if [[ -z "$only" && "$(jq '.targets | length' <<<"$state")" -eq 0 ]]; then
-    _todo_err "no todo target yet: bercail todo target add <name> <to-do list URL> (docs/config.md#todos)"
-    return 1
-  fi
-  while IFS= read -r name; do
-    _todo_use "$state" "$name" && items="$(_todo_open_json "$TODO_TIMEOUT")" || { rc=1; continue; }
-    all="$(jq -c --arg t "$name" --argjson items "$items" '. + [$items[] | {target: $t} + .]' <<<"$all")"
-    ((json)) || jq -r --arg t "$name" '"\($t):", if length == 0 then "- no open todos"
-      else .[] | "- \(.id): " + ([.title, (if .due then "due \(.due)" else empty end), (.issue // empty), (.url // empty)] | join(" · ")) end' <<<"$items"
-  done < <(if [[ -n "$only" ]]; then printf '%s\n' "$only"; else jq -r '.targets | keys[]' <<<"$state"; fi)
-  ((json == 0)) || jq . <<<"$all"
-  return "$rc"
 }
 
 # ID [--target NAME]: the todo's target is NAME, else the one bercail added it
@@ -686,7 +650,7 @@ cmd_todo_target() {
 # there but Shep has not marked done, and the ones superseded this week that
 # are not open again. Read when the board is, so nothing polls.
 todo_board_json() {
-  local state names name dir i=0 n err
+  local state names name dir i=0 n err list
   state="$(_todo_state 2>/dev/null)" || {
     jq -nc --arg e "$(_todo_state_error | head -c 300)" '[{error: $e}]'
     return 0
@@ -697,18 +661,19 @@ todo_board_json() {
   while IFS= read -r name; do
     i=$((i + 1))
     (
-      open=""
-      _todo_use "$state" "$name" 2>"$dir/$i.err" && open="$(_todo_open_json "$TODO_BOARD_TIMEOUT" 2>"$dir/$i.err")" || true
-      if [[ -z "$open" ]]; then
+      list=""
+      _todo_use "$state" "$name" 2>"$dir/$i.err" && list="$(_todo_ask open "$TODO_BOARD_TIMEOUT" 2>"$dir/$i.err")" || true
+      if [[ -z "$list" ]]; then
         # Node can warn on stderr too: bercail's own lines, or all of it when there are none.
         err="$({ grep -a '^bercail todo: ' "$dir/$i.err" || cat "$dir/$i.err"; } | sed 's/^bercail todo: //' | head -c 300 | tr '\n' ' ' | sed 's/ *$//')"
         jq -nc --arg t "$name" --arg e "${err:-the todo backend did not answer}" '{target: $t, error: $e}'
       else
-        jq -nc --arg t "$name" --arg b "$TODO_BACKEND" --argjson open "$open" --argjson ledger "$(_todo_ledger_open)" \
-          --argjson sup "$(_todo_ledger_closed | jq -c '(now - 7 * 86400 | todate) as $week | map(select(.superseded and (.at // "") >= $week))')" '
-          ([$open[].id]) as $ids
-          | {target: $t, backend: $b, open: $open, finished: [$ledger[] | select(.id | IN($ids[]) | not)],
-             superseded: [$sup[] | select(.id | IN($ids[]) | not)]}'
+        jq -c --arg t "$name" --arg b "$TODO_BACKEND" '
+          ([.open[].id]) as $ids | (now - 7 * 86400 | todate) as $week
+          | {target: $t, backend: $b, open, finished: [.ledger[] | select(.id | IN($ids[]) | not)],
+             superseded: [.closed[] | select(.superseded and (.at // "") >= $week and (.id | IN($ids[]) | not))]}' <<<"$list"
+        # A ledger it could not read, say.
+        grep -a '^bercail todo: ' "$dir/$i.err" >&2 || :
       fi
     ) >"$dir/$i.json" &
   done <<<"$names"
@@ -751,7 +716,7 @@ cmd_todo() {
   case "$op" in
     add) todo_add "$@" ;;
     step) todo_step "$@" ;;
-    list) todo_list "$@" ;;
+    list) run_compiled todo list -- "$TODO_TIMEOUT" "$@" ;;
     show) todo_show "$@" ;;
     done) todo_done "$@" ;;
     supersede) todo_supersede "$@" ;;

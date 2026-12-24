@@ -220,6 +220,8 @@ const BACKENDS = new Map([
   ["fizzy", fizzy],
 ]);
 
+export const backendOf = (fields: Schema.JsonObject) => jqText(given(fields.backend) ?? "");
+
 // What READ takes from the list of target NAME, all its calls together given at
 // most SECONDS.
 const within = <A, R>(
@@ -230,12 +232,18 @@ const within = <A, R>(
 ) =>
   Effect.gen(function* () {
     const { file } = yield* UserConfig;
-    const backend = jqText(given(fields.backend) ?? "");
+    const backend = backendOf(fields);
+    const old = fields.from === "config.toml";
     const list = BACKENDS.get(backend);
     if (list === undefined) {
-      return yield* fail(`todo target "${name}" names backend "${backend}", which bercail does not have`);
+      const has = Array.from(BACKENDS.keys()).join(" ");
+      return yield* fail(
+        old
+          ? `unknown [todo] backend "${backend}" in ${file}; bercail has: ${has}`
+          : `todo target "${name}" names backend "${backend}", which bercail does not have (it has: ${has})`,
+      );
     }
-    const from = fields.from === "config.toml" ? `[todo.${backend}] in ${file}` : `${dirname(file)}/todo.json`;
+    const from = old ? `[todo.${backend}] in ${file}` : `${dirname(file)}/todo.json`;
     return yield* list({ name, fields, from }).pipe(
       Effect.flatMap(read),
       Effect.timeoutOrElse({

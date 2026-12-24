@@ -99,7 +99,7 @@ it("a todo.json bercail did not write stops every reader with one line, and reac
 
 it("without a jq that runs, Bash's doctor and commands say so, not that there is no target", (ctx) => {
   const { dir, targets, checked } = setup(ctx);
-  writeJson(targets, { targets: { home: basecamp("1") } });
+  writeJson(targets, { default: "home", targets: { home: basecamp("1") } });
   const tools = join(dir, "tools");
   mkdirSync(tools);
   for (const tool of ["/bin/sh", "/usr/bin/dirname", "/usr/bin/sed", join(dir, "bin/node")])
@@ -107,11 +107,12 @@ it("without a jq that runs, Bash's doctor and commands say so, not that there is
   const said = (call: string, status: number) =>
     checked(["bash", "-c", `${LIBS}; PATH="$1"; ${call}`, "no-jq", tools], status);
   expect(said("doctor_todo", 0)).toBe("  broken  todos: jq: command not found");
-  for (const call of ["todo_list", "todo_show 41 --target home"])
-    expect(said(call, 1)).toBe("bercail todo: jq: command not found");
+  expect(said("todo_done 41 --target home", 1)).toBe("bercail todo: jq: command not found");
+  // list needs none, only the CLI.
+  expect(said("cmd_todo list", 1)).toBe("bercail todo: basecamp todos list failed: cannot run basecamp");
   writeFileSync(join(tools, "jq"), "#!/bin/sh\necho 'jq: boom' >&2\nexit 127\n", { mode: 0o755 });
   expect(said("doctor_todo", 0)).toBe("  broken  todos: jq: boom");
-  for (const call of ["todo_list", "todo_show 41 --target home"]) expect(said(call, 1)).toBe("jq: boom");
+  expect(said("todo_done 41 --target home", 1)).toBe("jq: boom");
 });
 
 it("the board and Bash's doctor read the targets, or say why they cannot, when Node warns on stderr", (ctx) => {

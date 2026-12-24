@@ -1,6 +1,6 @@
 // What bercail todo reads from a list (src/todoBackends.ts), from scripted answers
 // of a stand-in basecamp or fizzy, which is all either name runs here.
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, type TestContext } from "vite-plus/test";
@@ -141,7 +141,7 @@ it("a Fizzy read that fails says why with the answer's hint, and what is no card
   // The two reads of a board share its time.
   onBoard("b1");
   stub("fizzy", `sleep 0.7; echo '{"data":[]}'`);
-  expect(checked(["bash", "-c", `${LIBS}; TODO_TIMEOUT=1; todo_list`], 1)).toBe(
+  expect(checked(["bash", "-c", `${LIBS}; TODO_TIMEOUT=1; cmd_todo list`], 1)).toBe(
     "bercail todo: fizzy did not answer within 1s",
   );
 });
@@ -192,9 +192,9 @@ trap '' TERM; sleep 60 & echo "$! $$" >"${dir}/pids"; sleep 60`,
   const late = "basecamp did not answer within 1s";
   const within = (call: string, status = 0) =>
     checked(["bash", "-c", `${LIBS}; TODO_TIMEOUT=1 TODO_BOARD_TIMEOUT=1; ${call}`], status);
-  expect(within("todo_list", 1)).toBe(`home:\n- no open todos\nbercail todo: ${late}`);
+  expect(within("cmd_todo list", 1)).toBe(`home:\n- no open todos\nbercail todo: ${late}`);
   await expect.poll(() => running(join(dir, "pids"))).toEqual([]);
-  expect(within("todo_show 900 --target lesentiel", 1)).toBe(`bercail todo: ${late}`);
+  expect(within("cmd_todo show 900 --target lesentiel", 1)).toBe(`bercail todo: ${late}`);
   await expect.poll(() => running(join(dir, "pids"))).toEqual([]);
   expect(JSON.parse(within("todo_board_json"))).toEqual([
     { target: "home", backend: "basecamp", open: [], finished: [], superseded: [] },
@@ -206,7 +206,7 @@ trap '' TERM; sleep 60 & echo "$! $$" >"${dir}/pids"; sleep 60`,
 it("an answer counts once the CLI exits, whatever helper it leaves behind, and a helper in its group is stopped", async (ctx) => {
   const { dir, stub, checked } = setup(ctx);
   const listed = () =>
-    expect(checked(["bash", "-c", `${LIBS}; TODO_TIMEOUT=5; todo_list`])).toBe("config:\n- no open todos");
+    expect(checked(["bash", "-c", `${LIBS}; TODO_TIMEOUT=5; cmd_todo list`])).toBe("config:\n- no open todos");
   for (const holds of [">/dev/null", "2>/dev/null"]) {
     stub("basecamp", `sleep 60 ${holds} & echo $! >"${dir}/pids"; echo '{"data":[]}'`);
     listed();
@@ -228,7 +228,7 @@ it("a read told to stop kills a CLI that ignores TERM at once, before whoever st
   const { dir, stub, start } = setup(ctx);
   stub("basecamp", `trap '' TERM; sleep 60 & echo "$! $$" >"${dir}/pids"; sleep 60`);
   const pids = join(dir, "pids");
-  const { pid } = start(["bash", "-c", `${LIBS}; todo_show 5`]);
+  const { pid } = start(["bash", "-c", `${LIBS}; cmd_todo show 5`]);
   await expect.poll(() => existsSync(pids) && running(pids).length, { timeout: 20_000 }).toBe(2);
   // As the board stops a read, with less time to spare than the CLI gets at the deadline.
   signalGroup(pid!, "SIGTERM");
@@ -241,7 +241,7 @@ it("a read told to stop kills a CLI that ignores TERM at once, before whoever st
 });
 
 it("the board gives a list's own error when Node warns on stderr, and any other as it is", (ctx) => {
-  const { answers, stub, checked } = setup(ctx);
+  const { answers, stub, checked, dir } = setup(ctx);
   answers({ error: "Access denied" }, { status: 1 });
   const warned = ["env", "NO_COLOR=1", "FORCE_COLOR=1", "bash", "-c", `${LIBS}; todo_board_json`];
   expect(JSON.parse(checked(warned))).toEqual([
@@ -252,10 +252,10 @@ it("the board gives a list's own error when Node warns on stderr, and any other 
   expect(JSON.parse(checked(["bash", "-c", `${LIBS}; todo_board_json 2>/dev/null`]))).toEqual([
     { target: "config", error: "basecamp todos list failed: xy" },
   ]);
-  // jq's own words, where Bash goes on with the todos it read.
-  answers({ data: [] });
-  stub("jq", `case "$*" in *"--argjson ledger"*) echo "jq: boom" >&2; exit 5 ;; esac; PATH=/usr/bin:/bin exec jq "$@"`);
+  // Another program's words, when bercail's own never ran.
+  renameSync(join(dir, "bin/node"), join(dir, "bin/real-node"));
+  stub("node", `case "$*" in *"todo open"*) echo "node: boom" >&2; exit 1 ;; esac; exec "\${0%/*}/real-node" "$@"`);
   expect(JSON.parse(checked(["bash", "-c", `${LIBS}; todo_board_json`]))).toEqual([
-    { target: "config", error: "jq: boom" },
+    { target: "config", error: "node: boom" },
   ]);
 });

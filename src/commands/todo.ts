@@ -1,12 +1,13 @@
-// What lib/todo.sh asks of src/todo.ts. bin/bercail todo stays Bash's, so
-// these are private to it.
+// What lib/todo.sh hands to the program: list with its words, and what its other
+// commands read of the targets and their lists.
 import { Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 import { compact, isJsonObject, pretty, savedJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { resolveTodo, targetLine, targetList, TodoError, todoState, todoTargets } from "../todo.ts";
-import { openTodos, todoItem } from "../todoBackends.ts";
-import { failAs } from "./failed.ts";
+import { todoItem } from "../todoBackends.ts";
+import { openList, todoList } from "../todoList.ts";
+import { Failed, failAs, usage } from "./failed.ts";
 
 const say = failAs("bercail todo");
 
@@ -55,13 +56,40 @@ const loaded = {
 };
 const fieldsOf = (text: string) => Effect.map(savedJson(text), (fields) => (isJsonObject(fields) ? fields : {}));
 
-const list = Command.make("list", loaded, ({ seconds, name, fields }) =>
+// {open, ledger, closed}: the list's open todos and the target's own lines of the
+// ledger, for the board.
+const open = Command.make("open", loaded, ({ seconds, name, fields }) =>
   say(
-    Effect.flatMap(fieldsOf(fields), (target) => openTodos(name, target, seconds)).pipe(
-      Effect.flatMap((todos) => Console.log(compact(todos))),
+    Effect.flatMap(fieldsOf(fields), (target) => openList(name, target, seconds)).pipe(
+      Effect.flatMap(({ open, ledger }) => Console.log(compact({ open, ledger: ledger.open, closed: ledger.closed }))),
     ),
   ),
-).pipe(Command.withDescription("A target's open todos, as JSON"));
+).pipe(Command.withDescription("A target's open todos and its lines of the ledger, as JSON"));
+
+// bercail todo's own words, after SECONDS, the time one list gets.
+const words = { seconds: Argument.Int("seconds"), words: Argument.String("word").pipe(Argument.variadic()) };
+
+const list = Command.make("list", words, ({ seconds, words }) =>
+  Effect.gen(function* () {
+    let json = false;
+    let only = "";
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i] ?? "";
+      if (word === "--json") {
+        json = true;
+      } else if (word === "--target") {
+        only = words[++i] ?? "";
+      } else if (word.startsWith("--target=")) {
+        only = word.slice("--target=".length);
+      } else {
+        return yield* usage("bercail todo: usage: bercail todo list [--target NAME] [--json]");
+      }
+    }
+    if (!(yield* say(todoList(only, json, seconds)))) {
+      return yield* new Failed();
+    }
+  }),
+).pipe(Command.withDescription("The open todos of every target, or of one"));
 
 const show = Command.make("show", { ...loaded, id: Argument.String("id") }, ({ seconds, name, fields, id }) =>
   say(
@@ -73,5 +101,5 @@ const show = Command.make("show", { ...loaded, id: Argument.String("id") }, ({ s
 
 export const todoCommand = Command.make("todo").pipe(
   Command.withDescription("What lib/todo.sh reads of the todo targets and their lists"),
-  Command.withSubcommands([state, resolve, target, list, show]),
+  Command.withSubcommands([state, resolve, target, open, show, list]),
 );

@@ -2,7 +2,7 @@
 // config.toml, an old [todo] in config.toml, and the ledger of what bercail
 // added. lib/todo.sh loads the target's backend and talks to it.
 import { dirname } from "node:path";
-import { Effect, Option, Schema } from "effect";
+import { Console, Effect, Option, Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
 import { exists, readText } from "./files.ts";
 import { byBytes, isJsonObject, jqCompare, jqEqual, jsonOf, savedJson } from "./json.ts";
@@ -60,7 +60,9 @@ export const todoState = Effect.gen(function* () {
     routes,
   };
 });
-type State = Effect.Success<typeof todoState>;
+export type State = Effect.Success<typeof todoState>;
+export const targetNames = (state: State) => Object.keys(state.targets).sort(byBytes);
+export const NO_TARGET = "no todo target yet: bercail todo target add <name> <to-do list URL> (docs/config.md#todos)";
 
 // Each target as {name, backend, label, url, default, routes, from, ...its fields}.
 export const todoTargets = Effect.map(todoState, (state) =>
@@ -96,13 +98,58 @@ export const targetList = (targets: ReadonlyArray<Schema.JsonObject>, home: stri
           : ["no default: a todo with no route needs --target (bercail todo route --default <target>)"]),
       ].join("\n");
 
+// What bercail did with todos, a JSON line each (todo_ledger_file in
+// lib/todo.sh): one it added, or one Shep marked done or superseded.
+const ledgerFile = Effect.map(Paths, ({ bstackState }) => `${bstackState}/todos.jsonl`);
+const ledgerLines = (file: string) =>
+  readText(file).pipe(
+    Effect.flatMap((text) => Effect.forEach(text.split("\n"), jsonOf)),
+    Effect.map((lines) => lines.filter(isJsonObject)),
+    Effect.mapError(() => new TodoError({ message: `could not read ${file}` })),
+  );
+// One line an id, the first, by id: jq's unique_by(.id).
+const perId = (lines: ReadonlyArray<Schema.JsonObject>) =>
+  Array.from(new Map(lines.toReversed().map((line) => [line.id, line])).values()).sort((a, b) =>
+    jqCompare(a.id ?? null, b.id ?? null),
+  );
+const closes = (line: Schema.JsonObject) => given(line.done) !== undefined || given(line.superseded) !== undefined;
+
+// Target NAME's lines in the ledger, only those of its BACKEND: a todo added
+// before the target was pointed at another one cannot be read or closed there,
+// and its id may be another todo's now. open: each todo bercail added that Shep
+// has not marked done or superseded. closed: the last line that closed each id,
+// so a later done wins over a supersede, with the issue bercail linked it to.
+export const ledgerOf = (name: string, backend: string) =>
+  Effect.gen(function* () {
+    const file = yield* ledgerFile;
+    const lines = (yield* isFile(file))
+      ? yield* ledgerLines(file).pipe(
+          Effect.catch(({ message }) => Effect.as(Console.error(`bercail todo: ${message}`), [])),
+        )
+      : [];
+    const ours = lines.filter(
+      ({ id, target, backend: on }) =>
+        typeof id === "string" && (given(target) ?? "config") === name && (given(on) ?? backend) === backend,
+    );
+    const closing = ours.filter(closes);
+    const gone = new Set(closing.map((line) => line.id));
+    const issues = new Map(ours.filter((line) => !closes(line)).map((line) => [line.id, line.issue ?? null]));
+    return {
+      open: perId(ours.filter((line) => !gone.has(line.id))),
+      closed: perId(closing.toReversed()).map((line): Schema.JsonObject => {
+        const all = Object.assign({}, line, { issue: issues.get(line.id) ?? null });
+        return Object.fromEntries(Object.entries(all).filter(([, value]) => given(value) !== undefined));
+      }),
+    };
+  });
+
 // The target bercail added todo ID (or its URL) to, and the todo's URL then.
 // Fails when it added several todos with that id, in one target or in several:
 // a Fizzy card's number is only unique in its account, and a target can be
 // pointed at another list.
 const ledgerFind = (todo: string) =>
   Effect.gen(function* () {
-    const file = `${(yield* Paths).bstackState}/todos.jsonl`;
+    const file = yield* ledgerFile;
     if (!(yield* exists(file))) {
       return { target: "", url: "" };
     }
@@ -110,11 +157,8 @@ const ledgerFind = (todo: string) =>
       .replace(/[?#].*$/s, "")
       .replace(/\/$/, "")
       .replace(/^.*\//s, "");
-    const lines = yield* Effect.mapError(readText(file), () => new TodoError({ message: `could not read ${file}` }));
-    const entries = yield* Effect.forEach(lines.split("\n"), jsonOf);
-    const found = entries
-      .filter(isJsonObject)
-      .filter((entry) => entry.id === id && given(entry.done) === undefined && given(entry.superseded) === undefined)
+    const found = (yield* ledgerLines(file))
+      .filter((entry) => entry.id === id && !closes(entry))
       .map((entry) => ({ target: given(entry.target) ?? "", url: given(entry.url) ?? "" }))
       .sort(jqCompare)
       .filter((entry, i, all) => i === 0 || !jqEqual(entry, all[i - 1] ?? null));
@@ -134,11 +178,11 @@ const routed = (state: State, repo: string) => {
   if (name !== "") {
     return Effect.succeed(jqText(name));
   }
-  const names = Object.keys(state.targets).sort(byBytes);
+  const names = targetNames(state);
   return new TodoError({
     message:
       names.length === 0
-        ? "no todo target yet: bercail todo target add <name> <to-do list URL> (docs/config.md#todos)"
+        ? NO_TARGET
         : `no todo target for ${repo || "a todo with no repo"}: pass --target (the targets: ${names.join(", ")}), route the repo (bercail todo route <repo> <target>), or set a default (bercail todo route --default <target>)`,
   });
 };
