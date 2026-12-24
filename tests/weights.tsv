@@ -34,8 +34,8 @@ tests/describe_parity_json.test.ts	70.878
 tests/describe_parity_merge.test.ts	29.168
 tests/describe_parity_reads.test.ts	34.792
 tests/describe_parity_styles.test.ts	135.241
-tests/desk_agent.bats	15.580
-tests/desk_agent.test.ts	11.007
+tests/desk_agent.bats	10.704
+tests/desk_agent.test.ts	16.092
 tests/desk_answer.bats	0
 tests/desk_answer.test.ts	2.336
 tests/desk_install.test.ts	0.546

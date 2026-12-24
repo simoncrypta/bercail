@@ -165,6 +165,51 @@ gpt_profile() {
   printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"${"${GUARD%/*}"}/../models"
 }
 
+# Run both sweeps with a desk at $1 and an old temp entry containing $2.
+# Leave the exit sweep its own report and a free lock, even on a short run.
+sweep_aged() {
+  arrange_record
+  mkdir -p "$1" "$2"
+  touch "$2/uncommitted"
+  find "$BERCAIL_TMP_ROOT/project" -exec touch -d '3 days ago' {} +
+  cat >>"$BATS_TEST_TMPDIR/bin/pi" <<'PI'
+report="$XDG_STATE_HOME/bercail/tmp-sweep.json"
+for _ in {1..100}; do
+  if [[ -s "$report" ]]; then
+    flock -w 10 "$XDG_RUNTIME_DIR/bercail-tmp-sweep.lock" mv "$report" "$report.start" && exit 0
+    exit 1
+  fi
+  sleep 0.1
+done
+exit 1
+PI
+  (cd "$1" && TMPDIR="${"${3:-$TMPDIR}"}" desk pi) >/dev/null
+  wait_for '[[ -s "$XDG_STATE_HOME/bercail/tmp-sweep.json" ]]'
+  [[ -f "$2/uncommitted" ]] || fail "the sweep removed $2"
+}
+
+# Keep Pi running until the watcher has started its event stream.
+watch_events() {
+  printf 'for _ in {1..100}; do [[ -s "$BATS_TEST_TMPDIR/events.pid" ]] && exit 0; sleep 0.1; done; exit 1\n' >>bin/pi
+  desk pi >/dev/null
+}
+
+# A hook may choose the sweep root by cwd even when its own path is absolute.
+check_sweep_hook() {
+  local report="$XDG_STATE_HOME/bercail/tmp-sweep.json"
+  arrange_record
+  cd "$BATS_TEST_TMPDIR" || return 1
+  mkdir configured-tmp
+  cat >startup <<'HOOK'
+if [[ ${"${0##*/}"} == bercail && $PWD == "$BATS_TEST_TMPDIR" ]]; then
+  export BERCAIL_TMP_ROOT="$PWD/configured-tmp"
+fi
+HOOK
+  BASH_ENV="$1" desk pi >/dev/null
+  wait_for '[[ -s "$report" ]]'
+  expect "$(jq -r .root "$report")" "$BATS_TEST_TMPDIR/configured-tmp" "the sweep's temp root"
+}
+
 # A kept desk, and a Pi new enough for the lead that prints its argv, pid,
 # folder, role and resume token, and leaves a mark that it ran.
 keep_desk() { # [keep] [labels]
@@ -573,4 +618,127 @@ it("the watcher goes when the agent does", async () => {
   pi_sleeps
   AGENT_LIFE=1 desk pi >/dev/null
   wait_for '[[ -s "$BATS_TEST_TMPDIR/events.pid" ]] && ! kill -0 "$(cat "$BATS_TEST_TMPDIR/events.pid")" 2>/dev/null'`);
+});
+
+it("Pi runs in the desk folder but neither scratch sweep runs there", async () => {
+  await deskCase(String.raw`
+  local work="$BATS_TEST_TMPDIR/work" dead out
+  arrange_record
+  keep_desk
+  mkdir "$work"
+  # Leave one folder for the start sweep, and keep Pi alive until that sweep finishes.
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  "$ROOT/bin/bercail" scratch dir "$dead" >/dev/null
+  cat >>"$BATS_TEST_TMPDIR/bin/pi" <<'PI'
+for _ in $(seq 1 100); do [[ -s "$XDG_STATE_HOME/bercail/tmp-sweep.json" ]] && exit 0; sleep 0.1; done
+exit 1
+PI
+  cat >"$BATS_TEST_TMPDIR/bin/rm" <<RM
+#!/usr/bin/env bash
+[[ "\${!#}" != "\$BERCAIL_SCRATCH_ROOT"/[0-9]* ]] || pwd >>"$BATS_TEST_TMPDIR/sweeps"
+exec "$(type -P rm)" "\$@"
+RM
+  chmod +x "$BATS_TEST_TMPDIR/bin/rm"
+  # Even an absolute startup hook must run before the sweeps leave the desk.
+  printf 'if [[ ${"${0##*/}"} == bercail ]]; then echo "$PWD" >>"$BATS_TEST_TMPDIR/hooks"; fi\n' >"$work/startup"
+  out="$(cd "$work" && BASH_ENV="$work/startup" desk pi)"
+  [[ "$out" == *" cwd=$work "* ]] || fail "Pi ran elsewhere: $out"
+  wait_for '[[ ! -d "$BERCAIL_SCRATCH_ROOT/$(record .pid)" ]]'
+  expect "$(cat "$BATS_TEST_TMPDIR/sweeps")" $'/\n/' "start and exit scratch removals"
+  expect "$(cat "$BATS_TEST_TMPDIR/hooks")" "$work"$'\n'"$work"$'\n'"$work" "scratch dir and sweep startup folders"`);
+});
+
+it("the exit sweep spares the desk inside an old temp folder", async () => {
+  await deskCase(String.raw`
+  local work="$BERCAIL_TMP_ROOT/project/checkout"
+  sweep_aged "$work" "$work"`);
+});
+
+it("both sweeps spare the desk's inherited relative TMPDIR", async () => {
+  await deskCase(String.raw`
+  sweep_aged "$BATS_TEST_TMPDIR/work" "$BERCAIL_TMP_ROOT/project" ../system-tmp/project`);
+});
+
+it("a desk sweep protects the initial relative TMPDIR even if a startup hook replaces it", async () => {
+  await deskCase(String.raw`
+  local held="$BERCAIL_TMP_ROOT/project" work="$BATS_TEST_TMPDIR/work"
+  mkdir "$held" "$work"
+  touch -d '3 days ago' "$held/marker" "$held" "$BERCAIL_TMP_ROOT/old"
+  printf 'export TMPDIR="$BATS_TEST_TMPDIR"\n' >"$work/startup"
+  cd "$work"
+  TMPDIR=../system-tmp/project BASH_ENV="$work/startup" BERCAIL_DESK_SWEEP=1 "$ROOT/bin/bercail" scratch sweep
+  [[ ! -e "$BERCAIL_TMP_ROOT/old" ]] || fail "the sweep skipped an unheld file"
+  [[ -f "$held/marker" ]] || fail "the sweep removed its inherited TMPDIR"`);
+});
+
+it("relative roots keep their spelling for scratch holders and resolve from the desk folder", async () => {
+  await deskCase(String.raw`
+  local box report="$XDG_STATE_HOME/bercail/tmp-sweep.json"
+  arrange_record
+  cd "$BATS_TEST_TMPDIR"
+  box="$(mktemp -d desk.XXXXXXXX)"
+  [[ ! -e "/$box" ]] || fail "fixture name already in use under /"
+  export BERCAIL_SCRATCH_ROOT="$box/scratch" BERCAIL_TMP_ROOT="$box/temp"
+  mkdir "$BERCAIL_TMP_ROOT"
+  touch -d '3 days ago' "$BERCAIL_TMP_ROOT/old"
+  printf 'printf "%%s" "$TMPDIR" >"$BATS_TEST_TMPDIR/seen"\n' >>bin/pi
+  desk pi >/dev/null
+  wait_for '[[ -s "$report" ]]'
+  expect "$(jq -r .root "$report")" "$BERCAIL_TMP_ROOT" "the sweep's temp root"
+  expect "$(cat seen)" "$BERCAIL_SCRATCH_ROOT/$(record .pid)" "Pi's scratch folder"
+  [[ ! -e "$BERCAIL_TMP_ROOT/old" ]] || fail "the sweep missed the relative temp root"
+  wait_for '[[ ! -d "$(cat seen)" ]]'`);
+});
+
+it("the watcher resolves a relative HC_SOCKET from the desk folder", async () => {
+  await deskCase(String.raw`
+  arrange_record
+  cd "$BATS_TEST_TMPDIR"
+  touch desk.sock
+  mv -f bin/hc bin/fake-hc
+  cat >bin/hc <<'HC'
+#!/usr/bin/env bash
+[[ ! -f "$HC_SOCKET" ]] || echo "$1" >>"$BATS_TEST_TMPDIR/socket-calls"
+exec "$BATS_TEST_TMPDIR/bin/fake-hc" "$@"
+HC
+  chmod +x bin/hc
+  HC_SOCKET=desk.sock watch_events
+  expect "$(cat socket-calls)" $'get\nevents' "hc calls using the desk socket"`);
+});
+
+it("a relative BASH_ENV still selects the desk's temp sweep root", async () => {
+  await deskCase(String.raw`
+  check_sweep_hook ./startup`);
+});
+
+it("an absolute BASH_ENV can choose the sweep root by desk folder", async () => {
+  await deskCase(String.raw`
+  check_sweep_hook "$BATS_TEST_TMPDIR/startup"`);
+});
+
+it("both sweeps use the relative BERCAIL_LIB that allocated scratch", async () => {
+  await deskCase(String.raw`
+  local lib
+  arrange_record
+  cd "$BATS_TEST_TMPDIR"
+  lib="$(mktemp -d lib.XXXXXXXX)"
+  ln -s "$ROOT/lib/common.sh" "$lib/common.sh"
+  printf 'echo "$1" >>"$BATS_TEST_TMPDIR/calls"\nsource "%s/lib/scratch.sh"\n' "$ROOT" >"$lib/scratch.sh"
+  BERCAIL_LIB="$lib" desk pi >/dev/null
+  wait_for '[[ $(wc -l <calls) -eq 3 ]]'
+  expect "$(cat calls)" $'dir\nsweep\nsweep' "scratch calls using the desk library"`);
+});
+
+it("the watcher uses the desk's hc on a relative PATH", async () => {
+  await deskCase(String.raw`
+  local tools
+  arrange_record
+  cd "$BATS_TEST_TMPDIR"
+  tools="$(mktemp -d tools.XXXXXXXX)"
+  printf '#!/bin/bash\necho "$1" >>"$BATS_TEST_TMPDIR/local-hc"\nexec "$BATS_TEST_TMPDIR/bin/hc" "$@"\n' >"$tools/hc"
+  chmod +x "$tools/hc"
+  PATH="$tools:$PATH" watch_events
+  grep -qx events local-hc || fail "the watcher used the fallback hc"`);
 });
