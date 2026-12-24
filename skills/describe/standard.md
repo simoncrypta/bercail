@@ -36,8 +36,8 @@ change without asking.
 The text ends with one line that says an agent wrote it and whether a person
 reviewed it: `Written with bercail (Pi, claude-opus-5-5); reviewed by Simon`,
 or `...; not yet reviewed`. bercail adds it when it prints the description,
-from facts only: the model the desk's record names, and a reviewer only when
-one is given. Never write it by hand. The repo's policy picks the form:
+from facts only: the models that answered the desk's lead, or the one it
+started on when no record says, and a reviewer only when one is given. Never write it by hand. The repo's policy picks the form:
 `provenance = "line"` (the default), `"trailer"` (`Assisted-by:` and
 `Reviewed-by:` git trailers), or `"none"`.
 

@@ -40,7 +40,7 @@ committed.
 
   `stamp` adds `tree` (the staged tree it describes), `base` (the commit it
   sits on, so the change keeps its size and stakes once committed),
-  `template`, `agent` (the harness and model from this desk's record),
+  `template`, `agent` (this desk's harness and the models that answered its lead),
   `stakes` (`high` when a staged path matches the policy's `high_stakes`, else
   `low`) and `review` (`required` when the person reviews it before it lands).
   The style is `commit` when the policy integrates straight to main, else `pr`. When the repo has several

@@ -72,7 +72,10 @@ Shep commit or open the PR, `bercail describe commit`, `body` and `title` print
 the text as written and refuse a stale one.
 `body` and `commit` end with a provenance line: `Written with bercail (Pi,
 claude-opus-5-5); reviewed by Simon`, or `not yet reviewed` without
-`--reviewed-by`. The model comes from the desk's record; the policy's
+`--reviewed-by`. It names each model that answered the desk's lead, stand-ins
+included, from the lead's own `bercail.worked` label on its terminal. That label
+covers the desk's whole life, not one change, and a builder's model is left out.
+Without the label, the line names the model the desk started on. The policy's
 `provenance` key picks `line`, `trailer` (`Assisted-by:` and `Reviewed-by:`),
 or `none`.
 

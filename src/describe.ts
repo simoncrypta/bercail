@@ -12,8 +12,9 @@ import { statSync } from "node:fs";
 import type { Schema } from "effect";
 import { Effect, FileSystem, Option } from "effect";
 import { bdProblem, readEnv, repeatBdRead } from "./bd.ts";
+import { bin, run } from "./dispatch/host.ts";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
-import { isJsonObject, jsonOf } from "./json.ts";
+import { at, isJsonObject, jsonOf, parseJson } from "./json.ts";
 import { Host, Paths, Proc, Which } from "./platform/capabilities.ts";
 import { boundMs, variable } from "./platform/env.ts";
 import type { PolicyValue } from "./policy.ts";
@@ -857,9 +858,20 @@ export const descState = (root: string, skipIds = false) =>
     return { state };
   });
 
-// _desc_agent: who wrote it, from the newest desk record for ROOT:
-// "Pi, claude-opus-5-5", empty when no desk recorded this folder, or none
-// when that record is one bash's jq failed on.
+// The models that answered the lead on the terminal at ADDRESS, "a, b", from the
+// label it sets there itself (record in bstack's fallback.ts), or empty when hc
+// has none. A builder's model has a key of its own, which this leaves out.
+const answeredAt = (address: string) =>
+  Effect.gen(function* () {
+    const terminal = yield* parseJson(yield* run(yield* bin("hc"), ["get", address, "--json"], undefined));
+    const models = at(at(terminal, "labels"), `bercail.worked.${address}`);
+    return typeof models === "string" ? models.split(",").join(", ") : "";
+  }).pipe(Effect.orElseSucceed(() => ""));
+
+// Who wrote it, from the newest desk record for ROOT: "Pi, claude-opus-5-5",
+// empty when no desk recorded this folder, or none when that record is one
+// bash's jq failed on. Bash's _desc_agent, which only tests run, knows just the
+// model the desk started on.
 const agentOf = (root: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -889,7 +901,7 @@ const agentOf = (root: string) =>
       if (!isJsonObject(record) || record.cwd !== root) {
         continue;
       }
-      return agentLine(record);
+      return agentLine(record, typeof record.address === "string" ? yield* answeredAt(record.address) : "");
     }
     return "";
   });
@@ -900,12 +912,13 @@ const isJsonArray = (v: Schema.Json): v is Schema.JsonArray => Array.isArray(v);
 const orElse = (v: Schema.Json | undefined, fallback: Schema.Json) =>
   v === undefined || v === null || v === false ? fallback : v;
 
-// The agent's line from a desk record: its harness and the model it started
-// on, joined; none where bash's jq failed, which stopped its stamp.
-const agentLine = (record: Schema.JsonObject): string | undefined => {
+// The agent's line from a desk record: its harness and the models that ANSWERED,
+// or with none known the one it started on, joined; none where bash's jq
+// failed, which stopped its stamp.
+const agentLine = (record: Schema.JsonObject, answered: string): string | undefined => {
   const harness = orElse(record.harness, "");
-  const args = orElse(record.args, []);
-  let model = "";
+  const args = answered === "" ? orElse(record.args, []) : [];
+  let model = answered;
   if (isJsonArray(args)) {
     const i = args.indexOf("--model");
     if (i >= 0) {

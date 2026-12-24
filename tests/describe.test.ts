@@ -191,6 +191,24 @@ const described = async () => {
   expect(stamped.status, stamped.stderr).toBe(0);
 };
 
+// The repo's desk, t2, started on MODEL.
+const deskRecord = (model: string) => {
+  const sessions = join(dir, "home/.local/state/bercail/desk-sessions");
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(
+    join(sessions, "t2.json"),
+    JSON.stringify({ address: "t2", cwd: sh("pwd -P").trim(), harness: "pi", args: ["--model", model] }),
+  );
+};
+
+// An hc that knows one terminal, t2, with LABELS.
+const terminal = (labels: Record<string, string>) =>
+  writeFileSync(
+    join(dir, "bin/hc"),
+    `#!/bin/sh\n[ "$*" = "get t2 --json" ] || exit 1\necho '${JSON.stringify({ address: "t2", labels })}'\n`,
+    { mode: 0o755 },
+  );
+
 const descriptionText = () => readFileSync(join(repo, ".bercail/description.md"), "utf8");
 
 posixOnly(
@@ -915,18 +933,8 @@ posixOnly("--out writes the text describe prints, and a refusal removes the file
 posixOnly(
   "provenance: the desk's recorded model, the reviewer only when given, the policy's form, never by hand",
   async () => {
-    const sessions = join(dir, "home/.local/state/bercail/desk-sessions");
-    mkdirSync(sessions, { recursive: true });
-    const real = sh("pwd -P").trim();
-    writeFileSync(
-      join(sessions, "t2.json"),
-      JSON.stringify({
-        address: "t2",
-        cwd: real,
-        harness: "pi",
-        args: ["--model", "claude-bridge/claude-opus-5-5:high"],
-      }),
-    );
+    deskRecord("claude-bridge/claude-opus-5-5:high");
+    terminal({});
     await described();
     const line = "Written with bercail (Pi, claude-opus-5-5)";
     expect((await describe("body")).stdout.split("\n").at(-2)).toBe(`${line}; not yet reviewed`);
@@ -956,6 +964,33 @@ posixOnly(
     );
     expect((await describe("stamp")).status).toBe(0);
     expect((await describe("check")).stderr, "never by hand").toContain("fail: a provenance line is written by hand");
+  },
+);
+
+// Only the compiled stamp asks hc: bash's twin is left for these tests alone.
+it.skipIf(process.platform === "win32" || VIA_BASH)(
+  "provenance: the models that answered the lead, not the one its desk started on",
+  async () => {
+    const line = async () => (await describe("body")).stdout.split("\n").at(-2);
+    deskRecord("openai/gpt-6.3-astra:high");
+    terminal({ "bercail.worked.t2": "claude-opus-5-6", "bercail.worked.t9": "claude-sonnet-5-6" });
+    await described();
+    expect(descriptionText(), "the frontmatter's agent").toContain("\nagent: Pi, claude-opus-5-6\n");
+    expect(await line(), "a stand-in did it all; a builder is not the lead").toBe(
+      "Written with bercail (Pi, claude-opus-5-6); not yet reviewed",
+    );
+    terminal({ "bercail.worked.t2": "gpt-6.3-astra,claude-opus-5-6" });
+    await described();
+    expect(await line(), "both answered").toBe(
+      "Written with bercail (Pi, gpt-6.3-astra, claude-opus-5-6); not yet reviewed",
+    );
+    const started = "Written with bercail (Pi, gpt-6.3-astra); not yet reviewed";
+    terminal({ "bercail.worked.t9": "claude-sonnet-5-6" });
+    await described();
+    expect(await line(), "a lead with no label").toBe(started);
+    writeFileSync(join(dir, "bin/hc"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await described();
+    expect(await line(), "a terminal hc does not know").toBe(started);
   },
 );
 
