@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import { BRIDGE, catalog, modelId, providers, releases, shepFamily, shepModel } from "../bstack.ts";
+import { lowMemory } from "../deskRoom.ts";
 import { errorText } from "../exec.ts";
 import { exists, readJson, realPath } from "../files.ts";
 import { decodeFields, loose, parseJson } from "../json.ts";
@@ -127,19 +128,6 @@ export const unstack = (task: Task, path: string, desk: string) =>
     };
   });
 
-// A starting point, not a measured line: with less free, a new desk, its
-// builder and judge and its test runs can push the machine into swap, where
-// systemd-oomd ends the one cgroup that holds every Herdr terminal, Shep and
-// every desk with it (bercail-fcaz).
-const LOW_MEMORY = 4 * 1024 ** 3;
-const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
-
-// The warning a new desk gets when memory is low, else undefined.
-const lowMemory = (memory: { readonly free: number; readonly total: number }) =>
-  memory.free >= LOW_MEMORY
-    ? undefined
-    : `Low memory: ${gib(memory.free)} free of ${gib(memory.total)}, under ${gib(LOW_MEMORY)}. Before another desk, dry-run a new desk and look for this warning again, and tell the person.`;
-
 // Without an override the desk runs the deployed argv, not a fresh pick from config.toml.
 const deployedLead = Effect.gen(function* () {
   const argv = yield* readJson(join((yield* Paths).data, "pi/lead.json")).pipe(
@@ -255,7 +243,10 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
       ...[...opts.released].flatMap((id) => ["--released", id]),
     ];
     const low = lowMemory(yield* (yield* Host).memory);
-    const warnings = [low, yield* modelWarning(creation.model)].filter(Boolean).join(" ");
+    const memory =
+      low &&
+      `Low memory: ${low}. Before another desk, dry-run a new desk and look for this warning again, and tell the person.`;
+    const warnings = [memory, yield* modelWarning(creation.model)].filter(Boolean).join(" ");
     if (yield* DryRun) {
       const answer: Answer = {
         status: "would-start",

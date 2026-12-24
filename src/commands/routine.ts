@@ -3,8 +3,10 @@
 // (src/routineList.ts, src/routineShow.ts, src/routineWrite.ts), and a routine's entry in
 // config.toml, put in or taken out in one edit through config set's
 // (editConfigFile). The scheduler passes the slot after --.
-import { Effect } from "effect";
+import { Console, Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { deskRoom, lowMemory } from "../deskRoom.ts";
+import { Host } from "../platform/capabilities.ts";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
@@ -15,7 +17,7 @@ import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
 import { AT, ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
 import { die, editArg, editConfigFile, editFlags } from "./config.ts";
-import { Failed, usage as usageError } from "./failed.ts";
+import { ExitWith, Failed, usage as usageError } from "./failed.ts";
 
 const usage = usageError(
   "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start",
@@ -137,6 +139,20 @@ const loopStatus = Command.make("loop-status", {}, () =>
   }),
 );
 
+// What the night and issues routines ask before they offer work: the desks there
+// is room for, or 75, their status for load, with the figures on stderr.
+const room = Command.make("room", {}, () =>
+  Effect.gen(function* () {
+    const memory = yield* (yield* Host).memory;
+    const desks = deskRoom(memory);
+    if (desks === 0) {
+      yield* Console.error(`low memory: ${lowMemory(memory)}`);
+      return yield* new ExitWith({ code: 75 });
+    }
+    yield* out(`${desks}\n`);
+  }),
+);
+
 // show NAME [--run ID]: its last runs, or what one run found.
 const show = Command.make("show", { words }, ({ words }) =>
   Effect.gen(function* () {
@@ -216,6 +232,7 @@ export const routineCommand = Command.make("routine", {}, () => usage).pipe(
     list,
     Command.make("board", {}, () => routineBoard),
     loopStatus,
+    room,
     show,
     pausing("pause"),
     pausing("resume"),

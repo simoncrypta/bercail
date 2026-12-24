@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # The night routine (lib/routine/night.sh): when it wakes Shep and with which
 # ready issues, from a stand-in bd, run as bercail routine run runs it.
-# Stand-ins for hc, bd, the clock and /proc/meminfo; real git, the real
+# Stand-ins for hc, bd, the clock and the memory free; real git, the real
 # runner, the real review queue and the real question ledger. Each @test is
 # its own HOME.
 
@@ -19,13 +19,13 @@ setup() {
   export HERDR_APP_BIN="$BATS_TEST_TMPDIR/no-herdr-app"
   # The queue's wait is for a person; a loaded test machine must not make it UNKNOWN.
   export BERCAIL_SHEP_QUEUE_WAIT=120
-  export BERCAIL_MEMINFO="$BATS_TEST_TMPDIR/meminfo"
+  export FREE_KIB="$BATS_TEST_TMPDIR/free-kib" NODE_OPTIONS="--import=\"$ROOT/tests/free_memory.mjs\""
   STATE="$XDG_STATE_HOME/bercail/shep" RECORDS="$XDG_STATE_HOME/bercail/handoffs.jsonl"
   CONFIG="$XDG_CONFIG_HOME/bercail/config.toml" ERR="$BATS_TEST_TMPDIR/err"
   mkdir -p "$HC_DATA" "$STATE/inbox" "$XDG_CONFIG_HOME/bercail"
   echo '[]' >"$HC_DATA/terminals.json"
   printf '[routine.night]\nrun = "night"\nevery = "1h"\nrepo = "~/Work/app"\n' >"$CONFIG"
-  memory 8388608
+  memory 6291456
 
   # hc: terminals in $HC_DATA/terminals.json, each {address, state, cwd, status,
   # labels}. ls, like the real one, prints no labels and filters by them; get
@@ -74,10 +74,8 @@ clock() {
   chmod +x "$BATS_TEST_TMPDIR/bin/date"
 }
 
-# memory KIB: MemAvailable in the stand-in /proc/meminfo.
-memory() {
-  printf 'MemTotal:       33554432 kB\nMemFree:          524288 kB\nMemAvailable:   %s kB\n' "$1" >"$BERCAIL_MEMINFO"
-}
+# memory KIB: the memory free, of 32 GiB. 6 GiB, setup's, is room for 2 desks.
+memory() { printf '%s\n' "$1" >"$FREE_KIB"; }
 
 # issue ID PRIORITY CREATED [FIELDS-JSON]: a ready issue of app, as bd ready
 # --json --brief prints one. FIELDS replaces or adds fields.
@@ -200,20 +198,30 @@ loaded() {
   quiet
 }
 
-@test "the night routine counts the room a working desk leaves, and offers nothing at 2 working or under 4 GiB free" {
+@test "the night routine offers work however many desks work and heavy jobs wait, with the room the free memory leaves, and none under 4 GiB" {
   issue app-1 2 2026-11-01T08:00:00Z
-  desk t1 "$APP" working
-  desk t2 "$APP" "done"
-  finds 2026-11-24 "1 ready issue at 23:00, room for 1 desk" "app-1 (P2): Issue app-1"
-  desk t3 "$HOME" working
-  loaded "2 desks are working (t1, t3)"
-  echo '[]' >"$HC_DATA/terminals.json"
-  memory 3145728
-  rm "$APP/.beads/fake/argv"
-  loaded "3.0 GiB of memory free, under 4 GiB"
-  [[ ! -e "$APP/.beads/fake/argv" ]] || fail "it read bd under load: $(cat "$APP/.beads/fake/argv")"
-  memory 4194304
+  local i
+  for i in 1 2 3 4 5 6; do desk "t$i" "$APP" working; done
+  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
+  echo 'tests/run.sh, waiting' >"$XDG_STATE_HOME/bercail/test-slots/wait.000000000001.$$"
   finds 2026-11-24 "1 ready issue at 23:00, room for 2 desks" "app-1 (P2): Issue app-1"
+  memory 4194304
+  finds 2026-11-24 "1 ready issue at 23:00, room for 1 desk" "app-1 (P2): Issue app-1"
+  memory 19922944
+  finds 2026-11-24 "1 ready issue at 23:00, room for 11 desks" "app-1 (P2): Issue app-1"
+  rm "$APP/.beads/fake/argv"
+  memory 3145728
+  loaded "low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB"
+  [[ ! -e "$APP/.beads/fake/argv" ]] || fail "it read bd under load: $(cat "$APP/.beads/fake/argv")"
+}
+
+@test "the night routine fails, and is never under load, when the memory free cannot be read" {
+  issue app-1 2 2026-11-01T08:00:00Z
+  local out rc=0
+  rm "$FREE_KIB"
+  out="$(query 2>&1)" || rc=$?
+  assert_eq 1 "$rc" "the status ($out)"
+  [[ "$out" == *"error: could not read the memory free" ]] || fail "why: $out"
 }
 
 @test "an advisory review budget lets night send ready work to Shep while the queue still reports the overage" {
@@ -231,12 +239,8 @@ loaded() {
 
   printf 'review_budget_mode = "advisory"\n' >>"$CONFIG"
   memory 3145728
-  loaded "3.0 GiB of memory free, under 4 GiB"
-  memory 8388608
-  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
-  touch "$XDG_STATE_HOME/bercail/test-slots/wait.$$"
-  loaded "a heavy job waits for a slot"
-  rm "$XDG_STATE_HOME/bercail/test-slots/wait.$$"
+  loaded "low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB"
+  memory 6291456
 
   out="$(routine run night --dry-run)"
   [[ "$out" == *"1 ready issue at 23:00, room for 2 desks"*"app-1 (P2): Issue app-1"* ]] || fail "dry run: $out"
@@ -277,11 +281,10 @@ loaded() {
   out="$(routine run night)" || fail "the 23:30 run: $out"
   [[ "$out" == "night: skipped (quiet)"* ]] || fail "the 23:30 run: $out"
   clock $((DAY + 86400 + 1800))
-  desk t1 "$APP" working
-  desk t2 "$APP" working
+  memory 3145728
   out="$(routine run night)" || fail "the 00:30 run: $out"
-  [[ "$out" == "night: skipped (load): 2 desks are working (t1, t2); run "* ]] || fail "the 00:30 run: $out"
-  echo '[]' >"$HC_DATA/terminals.json"
+  [[ "$out" == "night: skipped (load): low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB; run "* ]] || fail "the 00:30 run: $out"
+  memory 6291456
   clock $((DAY + 86400 + 3600))
   out="$(routine run night)" || fail "the 01:00 run: $out"
   [[ "$out" == "night: emitted, 1 found (0 new, 1 changed)"* ]] || fail "the 01:00 run: $out"
@@ -314,21 +317,7 @@ loaded() {
   clock $((DAY + 14 * 3600 + 1800))
   out="$(routine run night --dry-run)" || fail "the 14:30 dry run: $out"
   [[ "$out" == *"1 ready issue at 14:00, room for 2 desks"* ]] || fail "the 14:30 dry run: $out"
-  desk t1 "$APP" working
-  desk t2 "$APP" working
-  out="$(routine run night --dry-run)" || fail "the dry run under load: $out"
-  [[ "$out" == *"skipped (load): 2 desks are working (t1, t2)"* && "$out" != *"ready issue"* ]] || fail "under load: $out"
-}
-
-@test "with two desks working elsewhere and none in its repo, the night routine still offers room for one, under the other load checks" {
-  issue app-1 2 2026-11-01T08:00:00Z
-  git_init "$HOME/Work/other"
-  desk t1 "$HOME/Work/other" working
-  desk t2 "$HOME/Work/other" working
-  finds 2026-11-24 "1 ready issue at 23:00, room for 1 desk" "app-1 (P2): Issue app-1"
   memory 3145728
-  loaded "3.0 GiB of memory free, under 4 GiB"
-  memory 8388608
-  desk t3 "$APP" working
-  loaded "3 desks are working (t1, t2, t3)"
+  out="$(routine run night --dry-run)" || fail "the dry run under load: $out"
+  [[ "$out" == *"skipped (load): low memory: 3.0 GiB free"* && "$out" != *"ready issue"* ]] || fail "under load: $out"
 }

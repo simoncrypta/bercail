@@ -19,6 +19,8 @@ setup() {
   export HERDR_APP_BIN="$BATS_TEST_TMPDIR/no-herdr-app"
   # The queue's wait is for a person; a loaded test machine must not make it UNKNOWN.
   export BERCAIL_SHEP_QUEUE_WAIT=120
+  export FREE_KIB="$BATS_TEST_TMPDIR/free-kib" NODE_OPTIONS="--import=\"$ROOT/tests/free_memory.mjs\""
+  memory 4194304
   STATE="$XDG_STATE_HOME/bercail/shep" ROUTINE="$XDG_STATE_HOME/bercail/routines/issues"
   RECORDS="$XDG_STATE_HOME/bercail/handoffs.jsonl" CONFIG="$XDG_CONFIG_HOME/bercail/config.toml"
   ERR="$BATS_TEST_TMPDIR/err"
@@ -72,6 +74,9 @@ SH
   APP="$(cd "$HOME/Work/app" && pwd -P)" OTHER="$(cd "$HOME/Work/other" && pwd -P)"
   clock $((DAY + 36000))
 }
+
+# memory KIB: the memory free, of 32 GiB. 4 GiB, setup's, is the least a desk may start with.
+memory() { printf '%s\n' "$1" >"$FREE_KIB"; }
 
 # clock EPOCH: date +%s says EPOCH from now on.
 clock() {
@@ -271,15 +276,17 @@ source_command() {
   offers app-1 "P1, created 2026-11-01; asked before as $gone: withdrawn on 2026-11-24"
 }
 
-@test "the issues routine offers nothing while 2 desks are working, wherever they are; one working, a background Shep and a done desk are no load" {
+@test "the issues routine offers its issue however many desks work and heavy jobs wait, and nothing under 4 GiB of free memory" {
   issue app-1 2 2026-11-01T08:00:00Z
   desk t1 "$OTHER" working
-  desk t2 "$APP" "done"
-  desk t3 "$HOME" working "" '{"bercail.shep": "bg"}'
+  desk t2 "$APP" working
+  desk t3 "$HOME" working
+  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
+  echo 'tests/run.sh, waiting' >"$XDG_STATE_HOME/bercail/test-slots/wait.000000000001.$$"
   offers app-1
-  desk t4 "$HOME" working
   rm "$APP/.beads/fake/argv"
-  loaded "2 desks are working (t1, t4)"
+  memory 3145728
+  loaded "low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB"
   [[ ! -e "$APP/.beads/fake/argv" ]] || fail "it read the source under load: $(cat "$APP/.beads/fake/argv")"
 }
 
@@ -299,17 +306,6 @@ source_command() {
     {id: $token, result: {desk: "t2"}}' "$file" >"$file.tmp"
   mv "$file.tmp" "$file"
   loaded "desk t2 on app-2, which it offered, is still open"
-}
-
-@test "the issues routine offers nothing while a heavy job waits for a slot, and a dead waiter's file is no load" {
-  issue app-1 2 2026-11-01T08:00:00Z
-  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
-  # No pid is above the kernel's highest, 2^22.
-  echo 'tests/run.sh, gone' >"$XDG_STATE_HOME/bercail/test-slots/wait.4194305"
-  offers app-1
-  echo 'tests/run.sh, waiting' >"$XDG_STATE_HOME/bercail/test-slots/wait.$$"
-  loaded "a heavy job waits for a slot"
-  [[ -e "$XDG_STATE_HOME/bercail/test-slots/wait.4194305" ]] || fail "the routine removed a waiter's file: it only reads"
 }
 
 @test "the issues routine offers nothing while the repo's review queue is over its review budget" {
@@ -413,12 +409,11 @@ events() { find "$STATE/inbox" -name 'routine_issues_*.json' | wc -l; }
   sent="$(jq -c .sent "$ROUTINE/state.json")"
   jq -e 'has("issue:app-1")' <<<"$sent" >/dev/null || fail "the offer's hash is not kept: $sent"
   assert_eq "$((start + 4 * 3600))" "$(jq .next_due "$ROUTINE/state.json")" "next due after the first run"
-  desk t1 "$HOME" working
-  desk t2 "$HOME" working
+  memory 3145728
   clock $((start + 4 * 3600))
   out="$(routine run issues)" || fail "the run under load: $out"
-  [[ "$out" == "issues: skipped (load): 2 desks are working (t1, t2); run "* ]] || fail "the run under load: $out"
-  assert_eq '{"outcome":"skipped","reason":"load","detail":"2 desks are working (t1, t2)","counts":null,"event":null,"error":null}' \
+  [[ "$out" == "issues: skipped (load): low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB; run "* ]] || fail "the run under load: $out"
+  assert_eq '{"outcome":"skipped","reason":"load","detail":"low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB","counts":null,"event":null,"error":null}' \
     "$(last_run)" "the run's line"
   assert_eq "$sent" "$(jq -c .sent "$ROUTINE/state.json")" "the hashes sent"
   assert_eq "$((start + 8 * 3600)) 0 false" "$(jq -r '"\(.next_due) \(.failures) \(.paused)"' "$ROUTINE/state.json")" \
@@ -430,11 +425,10 @@ events() { find "$STATE/inbox" -name 'routine_issues_*.json' | wc -l; }
   local out
   issue app-1 2 2026-11-01T08:00:00Z
   routine run issues >/dev/null
-  desk t1 "$HOME" working
-  desk t2 "$HOME" working
+  memory 3145728
   sha256sum "$ROUTINE/state.json" "$ROUTINE/runs.jsonl" >"$BATS_TEST_TMPDIR/sums"
   out="$(routine run issues --dry-run)" || fail "the dry run: $out"
-  assert_eq "issues: skipped (load): 2 desks are working (t1, t2); dry run, nothing written" "$out" "the dry run"
+  assert_eq "issues: skipped (load): low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB; dry run, nothing written" "$out" "the dry run"
   sha256sum -c --quiet "$BATS_TEST_TMPDIR/sums" || fail "the dry run wrote the routine's state"
   assert_eq 1 "$(events)" "the events in Shep's inbox"
 }

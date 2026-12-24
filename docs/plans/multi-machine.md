@@ -228,7 +228,7 @@ records read as they do now. The fact goes into:
   here, and dispatch and the ready routine drop a line without one
   (`src/land.ts:515`, `src/shep/sources.ts:177`, `lib/cleanup.sh:504`,
   `src/notify/lookups.ts:118`, `src/dispatch/history.ts:104`,
-  `lib/routine/ready/common.sh:103`), and the guard and dispatch match its
+  `lib/routine/ready/common.sh:93`), and the guard and dispatch match its
   `desk` against home's own terminals (`guard.ts:4843`,
   `src/dispatch/owner.ts:339`). So its `path` is the home worktree, the
   satellite's worktree goes under `satellite_path`, and it has no `desk`. The

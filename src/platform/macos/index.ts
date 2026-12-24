@@ -49,7 +49,7 @@ export const layer = Layer.mergeAll(
       worktrunk: "wt",
       program: (name) => name,
       uid: process.geteuid?.(),
-      memory: nodeMemory,
+      memory: Effect.map(nodeMemory, (memory) => ({ ...memory, freePagesOnly: true })),
     }),
   ),
 );

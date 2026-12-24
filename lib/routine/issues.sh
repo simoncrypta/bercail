@@ -2,11 +2,11 @@
 # shellcheck shell=bash
 # The issues routine, run = "issues" (docs/routines.md#the-issues-routine). It
 # only reads: its repo's ready issues with its label, from its source; hc's
-# desks; the handoff records; the queue for heavy work; the review queue; and the
-# question ledger. It prints at most one finding, the issue to offer next;
-# Shep asks the person before a desk starts on it (shep/SHEP.md). It keeps no
-# state: what the person answered is in the ledger, on the cards Shep asks
-# with the topic routine:<name>, that issue and that repo.
+# desks; the memory free; the handoff records; the review queue; and the
+# question ledger. It prints at most one finding, the issue to offer next; Shep
+# asks the person before a desk starts on it (shep/SHEP.md). It keeps no state:
+# what the person answered is in the ledger, on the cards Shep asks with the
+# topic routine:<name>, that issue and that repo.
 #
 # Under load it offers nothing, with status 75, and a source that fails fails
 # the run: lib/routine/ready/common.sh says how.
@@ -63,7 +63,6 @@ while IFS=$'\t' read -r desk issue token; do
   fi
 done <<<"$started"
 
-ready_slots
 ready_queue
 
 found="$("issues_source_$source" "$main" "$label" "${argv[@]}")" || exit 1

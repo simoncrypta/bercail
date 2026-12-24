@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # What the issues and night routines both read before they pick ready work:
-# their repo, the desks working, a test run waiting for a slot, the repo's
-# review queue, and the issues a handoff record holds. Sourced by
+# their repo, the desks, the room the free memory leaves for another, the
+# repo's review queue, and the issues a handoff record holds. Sourced by
 # lib/routine/issues.sh and lib/routine/night.sh, after set -euo pipefail.
 #
 # Under load a routine offers nothing: one line on stderr, nothing on stdout,
@@ -19,14 +19,10 @@ for n in "${BERCAIL_LIBS[@]}"; do
 done
 # shellcheck source=lib/routine.sh
 source "$lib/routine.sh"
-# shellcheck source=lib/slots.sh
-source "$lib/slots.sh"
 # The ledger and the queue run this checkout's bercail, not another on PATH.
 [[ ! -x "$lib/../bin/bercail" ]] || export BERCAIL_SELF="$lib/../bin/bercail"
 
 LOAD=75
-# With this many desks working, the person has enough to review.
-WORKING=2
 # shellcheck disable=SC2034 # read by the routines that source this
 NOT_NOW=$((7 * 86400))
 # Nobody waits on a routine: bd and the queue get well past what a call takes
@@ -64,25 +60,16 @@ ready_repo() {
     || _source_failed "git could not name the git dir of $main"
 }
 
-# The live desks, as _shep_desks_json gives them, and how many are working;
-# load once WORKING of them work. FLOOR, a repo's main checkout: no load
-# while none of them works there, so one desk of that repo always can.
+# The live desks, as _shep_desks_json gives them, and room, how many more the
+# free memory leaves room for (src/deskRoom.ts, dispatch's own check); load, with
+# its figures on stderr, once that is none.
 ready_desks() {
-  local floor="${1-}" busy
+  local rc=0
+  # shellcheck disable=SC2034 # read by the routines that source this
   desks="$(_shep_desks_json)" || _source_failed "hc did not list the desks"
-  busy="$(jq -c '[.[] | select(.state == "working" and (.bg | not))]' <<<"$desks")"
-  working="$(jq length <<<"$busy")"
-  ((working < WORKING)) || { [[ -n "$floor" ]] && jq -e --arg r "$floor" 'all(.repo != $r)' <<<"$busy" >/dev/null; } \
-    || _load "$working desks are working ($(jq -r 'map(.address) | join(", ")' <<<"$busy"))"
-}
-
-# Load while a heavy job waits for a slot (lib/slots.sh): its file, while its pid lives.
-ready_slots() {
-  local file
-  for file in "$(slot_dir)"/wait.*; do
-    [[ -f "$file" ]] && kill -0 "${file##*.}" 2>/dev/null || continue
-    _load "a heavy job waits for a slot"
-  done
+  room="$(run_compiled routine room)" || rc=$?
+  ((rc != LOAD)) || exit "$LOAD"
+  ((rc == 0)) && [[ "$room" =~ ^[1-9][0-9]*$ ]] || _source_failed "could not read the memory free"
 }
 
 # Night can treat an overage as advisory. An unreadable queue still fails the run.

@@ -4,9 +4,9 @@
 # its hours, 22:00 to 08:00 local time unless hours says otherwise, it wakes
 # Shep when its repo has ready work and room for a desk, so Shep starts desks
 # under the person's standing rule (shep/SHEP.md). Outside them it reads
-# nothing and prints nothing. It only reads: hc's desks, the heavy-work queue, the
-# memory free, the review queue, bd ready, the handoff records and the
-# question ledger. It starts no desk and keeps no state.
+# nothing and prints nothing. It only reads: hc's desks, the memory free, the
+# review queue, bd ready, the handoff records and the question ledger. It
+# starts no desk and keeps no state.
 #
 # It prints at most one finding, keyed by the day its hours began, titled
 # with the hour, so each hour with work and room sends Shep one event, and a
@@ -18,8 +18,6 @@ set -euo pipefail
 # shellcheck source=lib/routine/ready/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ready/common.sh"
 
-# Under this much memory free, as dispatch's Low memory warning reads it.
-LOW_MEMORY=$((4 * 1024 * 1024)) # KiB
 # The candidates the detail names; the title counts them all.
 SHOWN=10
 
@@ -39,19 +37,7 @@ day=$now
 printf -v night '%(%Y-%m-%d)T' "$day"
 ready_repo "$name" "$(jq -r .repo <<<"$entry")"
 
-# The floor: with none of the repo's own desks working, room for one.
-ready_desks "$main"
-room=$((working < WORKING ? WORKING - working : 1))
-ready_slots
-# Linux's MemAvailable; with no /proc/meminfo (macOS), no memory check.
-# BERCAIL_MEMINFO stands in for it in tests.
-meminfo="${BERCAIL_MEMINFO:-/proc/meminfo}"
-if [[ -r "$meminfo" ]]; then
-  free="$(awk '$1 == "MemAvailable:" { print $2 }' "$meminfo")"
-  [[ "$free" =~ ^[0-9]+$ ]] || _source_failed "no MemAvailable in $meminfo"
-  ((free >= LOW_MEMORY)) \
-    || _load "$(awk -v f="$free" 'BEGIN { printf "%.1f GiB of memory free, under 4 GiB", f / 1048576 }')"
-fi
+ready_desks
 ready_queue "$(jq -r .review_budget_mode <<<"$entry")"
 
 # The person's word on each issue of this repo, as {issue, held}: a card

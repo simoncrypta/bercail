@@ -442,7 +442,8 @@ is not permission by itself.
 
 A `night:<date>` finding wakes you in the routine's hours (22:00 to 08:00
 unless its `hours` says otherwise) to keep work going: its
-title counts the ready issues and the room for desks, its detail names them.
+title counts the ready issues and the desks the free memory has room for,
+however many work already; its detail names the issues.
 It is a signal, not a permission. Verify that the named routine still has
 `run = "night"` before anything else: a command routine's dry run runs it.
 Then go on only while a standing rule asks you to keep work going now (through
@@ -450,7 +451,10 @@ tonight, or all day) in the finding's repo, and the finding's repo is the one
 the rule names; with none, tell the person in one line and stop. Before each
 dispatch, run `bercail routine run <name> --dry-run`, which finds nothing
 outside the routine's hours: start only an issue it still names
-in that same repo, and no more desks than the room its title gives then. Read each with `bd show`.
+in that same repo. Start no more desks on one event than its title has room
+for, or than the first dry run's title has when that is fewer. Later dry runs
+may still show room, since a new desk takes its memory only as it works. Read
+each with `bd show`.
 One that needs the person (an approval, money, an outside account, a device
 or Windows machine they hold, a decision only they make) gets one card with
 no default and no desk; a pending card keeps it out of the routine's list.

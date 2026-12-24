@@ -142,6 +142,14 @@ export class Which extends Context.Service<
   }
 >()("bercail/Which") {}
 
+// Bytes free for a new program, and in all.
+export interface Memory {
+  readonly free: number;
+  readonly total: number;
+  // macOS: free leaves out what the kernel can reclaim, so a low one says nothing.
+  readonly freePagesOnly?: boolean;
+}
+
 // The host as doctor names it, like detect_platform (lib/detect.sh):
 // linux/<distro>/<machine>, macos/<machine>, windows/<machine>. The
 // command worktrunk goes by: wt, or git-wt on Windows, where wt is Windows
@@ -154,8 +162,7 @@ export class Host extends Context.Service<
     readonly worktrunk: string;
     readonly program: (name: string) => string;
     readonly uid: number | undefined;
-    // Bytes free for a new program, and in all.
-    readonly memory: Effect.Effect<{ readonly free: number; readonly total: number }>;
+    readonly memory: Effect.Effect<Memory>;
   }
 >()("bercail/Host") {}
 // bercail's own environment, whole, for a child given a filtered copy of it.
