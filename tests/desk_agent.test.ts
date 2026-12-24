@@ -8,11 +8,26 @@ import { shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
+// Kills every process that has $1 open, until none has.
+const END_HOLDERS = String.raw`
+while
+  pids=()
+  for fd in /proc/[0-9]*/fd/*; do
+    [[ $fd -ef $1 ]] && fd="${"${fd#/proc/}"}" && pids+=("${"${fd%%/*}"}")
+  done
+  ((${"${#pids[@]}"}))
+do kill -KILL "${"${pids[@]}"}"; done`;
+
 // A body that may call skip needs ctx.
 async function deskCase(body: string, ctx?: TestContext) {
   const { dir, bin, env, source } = shellChild();
-  // A failed case can leave a read-only folder that rmSync cannot empty. Runs after its processes are killed.
-  onTestFinished(() => void spawnSync("chmod", ["-R", "u+w", dir], { stdio: "inherit" }));
+  // Runs after the case's process group is killed. script(1) starts a session of its own, so a failed case can leave a
+  // process outside that group, still holding the FIFO. It can also leave a read-only folder that rmSync cannot empty.
+  onTestFinished(({ task }) => {
+    if (task.result?.state === "fail")
+      spawnSync("bash", ["-c", END_HOLDERS, "bash", join(dir, "hold")], { stdio: "inherit" });
+    spawnSync("chmod", ["-R", "u+w", dir], { stdio: "inherit" });
+  });
   env.BATS_TEST_TMPDIR = dir;
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   // Where need node finds the real one, as test_helper's isolate notes it in Bats.
@@ -235,6 +250,14 @@ printf ' pid=%s cwd=%s role=%s token=%s term=%s\n' "\$\$" "\$PWD" "\${BERCAIL_RO
 AGENT
   chmod +x "$BATS_TEST_TMPDIR/bin/pi"
   hash -r
+}
+
+# Omarchy generates its current Pi theme and copies it into AGENT_DIR, as each
+# theme switch does. Pi watches the copy, so a desk on it follows the next switch.
+omarchy_pi_theme() { # agent_dir
+  mkdir -p "$HOME/.local/state/omarchy/current/theme" "$1/themes"
+  : >"$HOME/.local/state/omarchy/current/theme/pi.json"
+  : >"$1/themes/omarchy-system.json"
 }
 
 # A desk as Herdr resumes it: a kept terminal, its record from the last run, and
@@ -886,4 +909,118 @@ it("the watcher keeps the record fresh while the agent runs", async () => {
   wait_for '[[ "$(stat -c %Y "$RECORDS/t9.json")" -gt 1600000000 ]]'
   kill "$pid"
   wait "$pid" 2>/dev/null || true`);
+});
+
+it("a kept desk asks Herdr to resume it through the wrapper, signed with the terminal's token, which Pi never gets", async () => {
+  await deskCase(String.raw`
+  local out body re now real
+  arrange_record
+  keep_desk
+  # A sha256sum that logs its argv: the token goes on its stdin.
+  real="$(type -P sha256sum)"
+  printf '#!/bin/sh\necho "$*" >>"%s/sha-argv"\nexec %s "$@"\n' "$BATS_TEST_TMPDIR" "$real" >"$BATS_TEST_TMPDIR/bin/sha256sum"
+  chmod +x "$BATS_TEST_TMPDIR/bin/sha256sum"
+  # The wrapper keeps the token in RESUME_TOKEN, which may come exported from outside.
+  out="$(RESUME_TOKEN=planted OSC7577_TOKEN=tok-7577 on_tty "$ROOT/bin/bercail-desk-agent" pi --verbose)"
+  body="$(osc_reports "$out")"
+  expect "$(grep -c . <<<"$body")" 1 "one report: $(printf %q "$out")"
+  # As herdr-core 0.1.23 checks it (resume/protocol.rs): SHA-256 of body:token,
+  # the pid Pi keeps, the time now, each argv word base64.
+  expect "${"${body##*:mac=}"}" "$(printf '%s:%s' "${"${body%:mac=*}"}" tok-7577 | "$real" | cut -d' ' -f1)" "the MAC is the token's"
+  re='^pid=([0-9]+):time=([0-9]+):argv=([A-Za-z0-9+/=]+),([A-Za-z0-9+/=]+):mac='
+  [[ "$body" =~ $re ]] || fail "body: $body"
+  [[ "$out" == *" pid=${"${BASH_REMATCH[1]}"} "* ]] || fail "the report names another pid than Pi's: $out"
+  expect "$(record .pid)" "${"${BASH_REMATCH[1]}"}" "the record names the same pid"
+  now="$(date +%s)"
+  ((BASH_REMATCH[2] >= now - 60 && BASH_REMATCH[2] <= now)) || fail "time ${"${BASH_REMATCH[2]}"} is not now"
+  expect "${"${BASH_REMATCH[3]}"}|${"${BASH_REMATCH[4]}"}" "$(printf %s "$ROOT/bin/bercail-desk-agent" | base64 -w0)|$(printf %s --resume | base64 -w0)" \
+    "it resumes the absolute wrapper with --resume alone"
+  [[ "$out" == *"token=unset term="* ]] || fail "Pi got the token, so it could report itself: $out"
+  ! grep -qv 'token=unset' "$BATS_TEST_TMPDIR/hc-env" || fail "a child got the token: $(cat "$BATS_TEST_TMPDIR/hc-env")"
+  [[ -s "$BATS_TEST_TMPDIR/sha-argv" ]] && ! grep -q tok-7577 "$BATS_TEST_TMPDIR/sha-argv" || fail "argv: $(cat "$BATS_TEST_TMPDIR/sha-argv")"`);
+});
+
+it("no resume report for a terminal hc does not keep, a shell that is not a desk, a record not written, or an ephemeral or headless Pi", async () => {
+  await deskCase(String.raw`
+  local out
+  arrange_record
+  no_report() { # what, then the desk's argv
+    local what="$1"
+    shift
+    out="$(OSC7577_TOKEN=tok on_tty "$ROOT/bin/bercail-desk-agent" "$@")"
+    [[ "$out" != *']7577;'* && "$out" == *"token=unset"* ]] || fail "$what: $(printf %q "$out")"
+  }
+  keep_desk false
+  no_report "not kept" pi
+  keep_desk true '{}'
+  no_report "not a desk" pi
+  keep_desk
+  : >"$BATS_TEST_TMPDIR/state-file"
+  XDG_STATE_HOME="$BATS_TEST_TMPDIR/state-file" no_report "no record written" pi
+  no_report "ephemeral" pi --no-session
+  no_report "headless" pi -p hi
+  no_report "API key" pi --api-key sk-canary
+  no_report "API key" pi --api-key=sk-canary
+  expect "$(record .args)" '["--api-key=sk-canary"]' "the record is still written, as before"
+  # A command that is not Pi keeps the token for itself.
+  printf '#!/bin/sh\necho "token=${"${OSC7577_TOKEN-unset}"}"\n' >"$BATS_TEST_TMPDIR/bin/other"
+  out="$(OSC7577_TOKEN=tok on_tty "$ROOT/bin/bercail-desk-agent" other)"
+  [[ "$out" != *']7577;'* && "$out" == *"token=tok"* ]] || fail "other: $(printf %q "$out")"`);
+});
+
+it("a desk records its role, and --agent-dir with its value", async () => {
+  await deskCase(String.raw`
+  arrange_lead
+  arrange_record
+  desk --role autopilot >/dev/null
+  expect "$(record .role)" '"autopilot"' "an autopilot desk's record says so"
+  desk pi --agent-dir /agent --verbose >/dev/null
+  expect "$(record '[.role, .args]')" '["",["--agent-dir","/agent","--verbose"]]' "a lead has no role; --agent-dir keeps its folder"`);
+});
+
+it("a Pi desk on Omarchy runs on Omarchy's theme for that run only, not in its record or Pi's settings", async () => {
+  await deskCase(String.raw`
+  arrange_record
+  omarchy_pi_theme "$HOME/.pi/agent"
+  expect "$(desk --prompt 'Do it' pi --verbose)" \
+    "pi [--no-extensions] [--use-theme] [omarchy-system] [--append-system-prompt] [] [-e] [$GUARD] [--verbose] [Do it] key=none" "Omarchy's theme, for this run"
+  expect "$(record .args)" '["--verbose"]' "the record does not keep the added theme"
+  [[ ! -e "$HOME/.pi/agent/settings.json" ]] || fail "the desk wrote Pi's settings"
+  expect "$(desk other --verbose)" "other [--verbose]" "a command that is not Pi gets no theme"`);
+});
+
+it("a desk off Omarchy keeps Pi's own theme, even beside a theme file named like Omarchy's", async () => {
+  await deskCase(String.raw`
+  expect "$(desk pi)" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] key=none" "no theme at all"
+  mkdir -p "$HOME/.pi/agent/themes"
+  : >"$HOME/.pi/agent/themes/omarchy-system.json"
+  expect "$(desk pi)" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] key=none" "a copied theme Omarchy does not generate"`);
+});
+
+it("a desk's own theme flags win over Omarchy's, but a flag's value that looks like one does not", async () => {
+  await deskCase(String.raw`
+  omarchy_pi_theme "$HOME/.pi/agent"
+  expect "$(desk pi --use-theme light)" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] [--use-theme] [light] key=none" "a chosen theme stays"
+  expect "$(desk pi --no-themes)" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] [--no-themes] key=none" "no themes stays no themes"
+  expect "$(desk pi --append-system-prompt --no-themes)" \
+    "pi [--no-extensions] [--use-theme] [omarchy-system] [--append-system-prompt] [] [-e] [$GUARD] [--append-system-prompt] [--no-themes] key=none" \
+    "an append that reads --no-themes chooses no theme"`);
+});
+
+it("a desk follows Omarchy only if its Pi profile uses Omarchy's published themes directory", async () => {
+  await deskCase(String.raw`
+  local profile="$BATS_TEST_TMPDIR/profile" alias="$BATS_TEST_TMPDIR/alias"
+  omarchy_pi_theme "$HOME/.pi/agent"
+  omarchy_pi_theme "$profile"
+  mkdir -p "$alias"
+  ln -s "$HOME/.pi/agent/themes" "$alias/themes"
+  expect "$(desk pi --agent-dir "$profile")" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] [--agent-dir] [$profile] key=none" \
+    "an independent copy is not updated by Omarchy"
+  expect "$(PI_CODING_AGENT_DIR="$profile" desk pi)" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] key=none" \
+    "an independent profile from the env keeps its own theme"
+  expect "$(PI_CODING_AGENT_DIR="$profile" desk pi --agent-dir "$alias")" \
+    "pi [--no-extensions] [--use-theme] [omarchy-system] [--append-system-prompt] [] [-e] [$GUARD] [--agent-dir] [$alias] key=none" \
+    "the explicit profile's themes directory points at the published one"
+  expect "$(PI_CODING_AGENT_DIR=\~/.pi/agent desk pi)" \
+    "pi [--no-extensions] [--use-theme] [omarchy-system] [--append-system-prompt] [] [-e] [$GUARD] key=none" "Pi expands a leading tilde"`);
 });
