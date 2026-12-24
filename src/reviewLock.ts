@@ -30,11 +30,12 @@ const release = (lock: string) =>
     Effect.ignore,
   );
 
-// USE while holding PATH.lock, tried ten times a second for SECONDS, then BUSY.
+// USE while holding PATH.lock, tried ten times a second for SECONDS, or once for 0,
+// then BUSY.
 export const withReviewLock = <A, E, R>(path: string, seconds: number, busy: string, use: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const lock = `${path}.lock`;
-    for (let i = 0; i < seconds * 10; i++) {
+    for (let tries = 1; ; tries++) {
       const done = yield* Effect.acquireUseRelease(
         take(lock),
         (got) => (got ? Effect.asSome(use) : Effect.succeedNone),
@@ -43,7 +44,9 @@ export const withReviewLock = <A, E, R>(path: string, seconds: number, busy: str
       if (Option.isSome(done)) {
         return done.value;
       }
+      if (tries >= seconds * 10) {
+        return yield* die(busy);
+      }
       yield* Effect.sleep("100 millis");
     }
-    return yield* die(busy);
   });

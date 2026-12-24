@@ -79,7 +79,7 @@ _review_write() {
   cat >"$tmp" && mv "$tmp" "$1"
 }
 
-# One process at a time per PR head and job (pass, open): a symlink to the
+# One process at a time per PR head and job (pass): a symlink to the
 # owner's pid, made in one step. A lock whose owner is gone is taken over.
 _review_lock() {
   local lock="$1.lock"
@@ -139,11 +139,6 @@ _review_herdr() {
     source "$helper"
   fi
   _wt_herdr_app_running
-}
-
-# An empty path must not resolve to the caller's checkout or Herdr space.
-_review_need_worktree() {
-  [[ -n "$1" ]] || die "no review worktree in $R_STACK/stack.json; run review-pr <url> again"
 }
 
 # --- the stack ----------------------------------------------------------------
@@ -531,14 +526,6 @@ review_run() {
 
 # --- ui -------------------------------------------------------------------------
 
-# Sets R_SPACE, the review space in the Herdr app, or dies saying what to do.
-_review_space_id() {
-  _review_herdr || die "the Herdr app is not running; review-pr shows its stack there. Open it, then: bercail review-pr $1"
-  _review_need_worktree "$R_WT"
-  R_SPACE="$(_wt_herdr_space_by_folder "$R_WT")"
-  [[ -n "$R_SPACE" ]] || die "no Herdr space on $R_WT; run bercail review-pr <url> again"
-}
-
 # Show the review space's Stack tab (the bercail-review mod), or make it.
 review_ui() {
   _review_load "$@"
@@ -563,42 +550,6 @@ review_rereview() {
   # A gather puts the worktree and current back on the root: this PR again.
   "$self" review-pr select "$R_N" --stack "$R_STACK" >&2 || die "could not move the review worktree back to #$R_N"
   exec "$self" review-pr run "$R_N" --stack "$R_STACK"
-}
-
-# --- open: tuicr, seeded with the questions --------------------------------------
-
-# The space's "Review #N" tab on `tuicr pr N`, made fresh: one tuicr per review
-# space, so any Review tab goes first. A tab can't tell whether its tuicr still
-# runs, and tuicr keeps the drafts in its session, not in the tab.
-_review_review_tab() {
-  local space="$1" id
-  while IFS= read -r id; do
-    [[ -z "$id" ]] || "$HERDR_APP" "do" tab.close --id "$id" --confirmed true >/dev/null 2>&1 || true
-  done < <("$HERDR_APP" ls 2>/dev/null | jq -r --arg id "$space" '.spaces[] | select(.id == $id) | .tabs[]?
-    | select(.name == "Review" or (.name | startswith("Review #"))) | .id')
-  "$HERDR_APP" "do" tab.new "$(jq -cn --arg space "$space" --arg n "$R_N" --arg wt "$R_WT" \
-    '{space: $space, name: "Review #\($n)", folder: $wt, argv: ["tuicr", "pr", $n, "--no-update-check"]}')" >/dev/null \
-    || die "herdr-app did not open the Review #$R_N tab"
-}
-
-review_open() {
-  _review_load "$@"
-  [[ -n "$R_OWNER" && -n "$R_REPO" ]] || die "missing owner or repo in $R_STACK/stack.json; run review-pr <url> again"
-  if [[ "$R_BACKEND" == origin ]]; then
-    # tuicr pr supports GitHub/GitLab, not Origin. Keep this forge-native.
-    _review_need origin jq
-    origin pr view "$R_N" -R "$R_OWNER/$R_REPO" --web >/dev/null \
-      || die "could not open Origin PR #$R_N"
-    jq -n --argjson number "$R_N" --arg url "$(jq -r .url "$R_DIR/pr.json")" --arg context "$R_DIR" \
-      '{number:$number, url:$url, context:$context, note:"Origin opened in the browser; review cards remain in the local context, not seeded into tuicr."}'
-    return
-  fi
-  _review_need tuicr jq
-  _review_lock "$R_DIR/open" || die "PR #$R_N is already being opened in tuicr"
-  trap 'rm -f "$R_DIR/open.lock"' EXIT
-  _review_space_id "open $R_N"
-  _review_review_tab "$R_SPACE"
-  run_compiled review-pr seed -- "$R_DIR" "$R_OWNER/$R_REPO" "$R_N" "${BERCAIL_REVIEW_OPEN_WAIT:-60}"
 }
 
 # --- close: the worktree, the run dir, and the space -------------------------
@@ -732,9 +683,8 @@ cmd_review_pr() {
     run) shift; review_run "$@" ;;
     ui) shift; review_ui "$@" ;;
     summarize) shift; review_summarize "$@" ;;
-    select | checkout) exec_compiled review-pr "$@" ;;
+    select | checkout | open) exec_compiled review-pr "$@" ;;
     rereview) shift; review_rereview "$@" ;;
-    open) shift; review_open "$@" ;;
     close) shift; review_close "$@" ;;
     *) review_start "$@" ;;
   esac

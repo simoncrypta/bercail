@@ -13,7 +13,7 @@ import { reviewChecks } from "../reviewChecks.ts";
 import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { moveWorktree, placeWorktree } from "../reviewMove.ts";
-import { seedTuicr } from "../reviewOpen.ts";
+import { openReview } from "../reviewOpen.ts";
 import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
@@ -67,17 +67,6 @@ const summary = Command.make(
       Effect.flatMap(writeResult),
       Effect.mapError(() => new Failed()),
     ),
-);
-
-const seed = Command.make(
-  "seed",
-  {
-    dir: Argument.String("dir"),
-    repo: Argument.String("repo"),
-    pr: Argument.Int("pr"),
-    seconds: Argument.Int("seconds"),
-  },
-  ({ dir, repo, pr, seconds }) => seedTuicr(dir, repo, pr, seconds),
 );
 
 // Only write in gather scratch. Bash publishes after the entire stack succeeds.
@@ -239,7 +228,7 @@ const LoadStack = Schema.Struct({
   git: nullable(Schema.String),
 });
 
-const read = (sub: "dir" | "card" | "state" | "load" | "select" | "checkout") =>
+const read = (sub: "dir" | "card" | "state" | "load" | "select" | "checkout" | "open") =>
   Command.make(
     sub,
     {
@@ -298,7 +287,7 @@ const read = (sub: "dir" | "card" | "state" | "load" | "select" | "checkout") =>
         ) {
           return yield* die(`no run dir for PR #${n} at ${sha}`);
         }
-        if (sub === "load" || sub === "select" || sub === "checkout") {
+        if (sub === "load" || sub === "select" || sub === "checkout" || sub === "open") {
           if (!Schema.is(LoadStack)(data)) {
             return yield* die(`cannot read review stack at ${file}`);
           }
@@ -309,6 +298,10 @@ const read = (sub: "dir" | "card" | "state" | "load" | "select" | "checkout") =>
           const fields = [stack, n, sha, worktree, backend, String(prs.length), owner, repo, source, url];
           if (fields.some((field) => field?.includes("\0"))) {
             return yield* die(`cannot read review stack at ${file}`);
+          }
+          if (sub === "open") {
+            const where = { stack, dir, number: pr.number, worktree: worktree ?? "", origin: backend === "origin" };
+            return yield* openReview({ ...where, owner, repo });
           }
           if (sub !== "load") {
             return yield* moveWorktree(stack, pr.number, worktree ?? "", sub === "checkout" ? dir : undefined);
@@ -481,12 +474,12 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("load"),
     read("select"),
     read("checkout"),
+    read("open"),
     reviewForge,
     reviewGit,
     prepare,
     eligible,
     report,
-    seed,
     summaryInput,
     result,
     summary,

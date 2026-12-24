@@ -1,4 +1,4 @@
-// bercail review-pr's saved stack (tests/review_pr_fixture.ts): prepare, seed and
+// bercail review-pr's saved stack (tests/review_pr_fixture.ts): prepare, open's seeding and
 // summary-result.
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
   evidence,
   failed,
   home,
+  meta,
   ok,
   pr,
   save,
@@ -432,7 +433,7 @@ via graphite, trunk release/v2
     });
   });
 
-  describe("seed", () => {
+  describe("open's seeding of tuicr", () => {
     const slug = "gh:Acme/Widgets/pr/7";
     const active = { kind: "pr", active: true, slug };
     const others = [
@@ -446,7 +447,7 @@ via graphite, trunk release/v2
       { ...active, slug: `bad\0${slug}` },
     ];
     const list = (sessions: object[]) => writeFileSync(join(home, "sessions"), `${JSON.stringify(sessions)}\n`);
-    const tuicr = join(tools, "tuicr");
+    const [tuicr, herdr] = [join(tools, "tuicr"), join(tools, "herdr-app")];
     const note = (content: string, anchor = {}) =>
       JSON.stringify({ content: `[AI Agent] ${content}`, type: "note", username: "bstack", ...anchor });
     const comment = (content: string, id = "draft", file: string | null = null, line: number | null = null) => ({
@@ -457,6 +458,11 @@ via graphite, trunk release/v2
     });
 
     beforeEach(() => {
+      const data = { ...meta, worktree: home, current: 7, prs: [pr] };
+      writeFileSync(join(stack, "stack.json"), JSON.stringify(data));
+      // The review space, which takes a new tab: tests/review_open.test.ts is about that.
+      const spaces = JSON.stringify({ spaces: [{ id: "s1", folder: home, tabs: [] }] });
+      writeFileSync(herdr, `#!/bin/sh\n[ "$1" != ls ] || echo '${spaces}'\n`, { mode: 0o700 });
       list([active]);
       writeFileSync(join(home, "calls"), "");
       writeFileSync(join(home, "count"), "0\n");
@@ -488,12 +494,12 @@ printf '%s\\n' "$reply"
         { mode: 0o700 },
       );
     });
-    afterEach(() => rmSync(tuicr, { force: true }));
+    afterEach(() => [tuicr, herdr].forEach((tool) => rmSync(tool, { force: true })));
 
     const seed = (lines: string[], replies: (string | null)[] = [], polls = 1) => {
       // A null reply rejects this add. Unspecified calls return the default draft ID.
       replies.forEach((reply, i) => writeFileSync(join(home, `reply-${i}`), `${reply ?? ""}\n`));
-      const out = run(["seed", dir, "acme/widgets", "7", "1"], home);
+      const out = run(["open", "7", "--stack", stack], home);
       const calls = "list\n".repeat(polls) + lines.map((line) => `${line}\n`).join("");
       expect(readFileSync(join(home, "calls"), "utf8")).toBe(calls);
       return out;

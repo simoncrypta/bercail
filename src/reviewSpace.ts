@@ -16,6 +16,17 @@ export const reviewSpace = (stack: string, wt: string) =>
     return (yield* spaceOn(wt)) || (yield* die(`no Herdr space on ${wt}; run bercail review-pr <url> again`));
   });
 
+// The same, for a COMMAND that shows the person something there.
+export const runningSpace = (stack: string, wt: string, command: string) =>
+  Effect.gen(function* () {
+    if ((yield* herdrQuiet(["status"])).exitCode !== 0) {
+      return yield* die(
+        `the Herdr app is not running; review-pr shows its stack there. Open it, then: bercail review-pr ${command}`,
+      );
+    }
+    return yield* reviewSpace(stack, wt);
+  });
+
 const hasMod = Effect.flatMap(Paths, ({ herdrApp }) => isFile(`${herdrApp}/mods/bercail-review/main.js`));
 
 // The space's Stack tab, made unless it is there, or "". A tab of the person's that has
@@ -63,12 +74,7 @@ export const openSpace = (stack: string, wt: string, self: string) =>
 // ui's: the same tab, shown.
 export const showStack = (stack: string, wt: string, self: string) =>
   Effect.gen(function* () {
-    if ((yield* herdrQuiet(["status"])).exitCode !== 0) {
-      return yield* die(
-        "the Herdr app is not running; review-pr shows its stack there. Open it, then: bercail review-pr ui",
-      );
-    }
-    const space = yield* reviewSpace(stack, wt);
+    const space = yield* runningSpace(stack, wt, "ui");
     if (!(yield* hasMod)) {
       return yield* die("the Herdr app has no bercail-review mod; run: bercail update");
     }

@@ -1523,8 +1523,7 @@ sparse_stack() {
   cmp -s "$LOG/sibling-before-rereview.json" "$stack/pr-21/$sha21/run.json" || fail "re-review reran another PR's pass"
   assert_eq "22 $sha22" "$(jq -r .current "$stack/stack.json") $(git -C "$sib" rev-parse HEAD)" "re-review restores the middle PR"
 
-  # Legacy desk dispatch times out; a direct tuicr launch opens the middle PR
-  # without a desk callback or a checkout.
+  # A direct tuicr launch opens the middle PR without a desk callback or a checkout.
   settle
   wt="$sib"
   current="$(jq -r .current "$stack/stack.json")"
@@ -1536,18 +1535,13 @@ sparse_stack() {
     {id:"old-review",name:"Review #7",terminals:[{terminal:"t-old-review"}]}]}]}' >"$HERDR_STATE"
   echo 7 >"$LOG/tuicr.active"
 
-  # The old launcher succeeds as an RPC but an older desk ignores the command.
-  # Another active PR must not make the requested middle PR look ready.
-  (
-    # shellcheck source=/dev/null
-    source "$ROOT/lib/common.sh"
-    # shellcheck source=/dev/null
-    source "$ROOT/lib/review.sh"
-    # shellcheck disable=SC2329
-    _review_review_tab() { "$HERDR_APP" "do" "bercail-desk.review-pr-22:t-middle" >/dev/null; }
-    BERCAIL_REVIEW_OPEN_WAIT=1 review_open 22 --stack "$stack"
-  ) >"$LOG/legacy-middle-open" 2>&1 && fail "legacy desk dispatch unexpectedly opened tuicr"
-  assert_has "$(<"$LOG/legacy-middle-open")" "did not open PR #22 within 1s" "legacy dispatch reproduces the timeout"
+  # An app that takes the new tab but starts no tuicr in it. Another active PR must
+  # not make the requested middle PR look ready.
+  printf '#!/bin/sh\n[ "$1" = "do" ] || exec "%s" "$@"\n' "$HERDR_APP_BIN" >"$FAKE_BIN/idle-app"
+  chmod +x "$FAKE_BIN/idle-app"
+  HERDR_APP_BIN="$FAKE_BIN/idle-app" BERCAIL_REVIEW_OPEN_WAIT=1 "$BERCAIL" review-pr open 22 --stack "$stack" \
+    >"$LOG/idle-open" 2>&1 && fail "opened PR #22 with no tuicr on it"
+  assert_has "$(<"$LOG/idle-open")" "did not open PR #22 within 1s" "says tuicr did not come up"
   assert_eq 7 "$(cat "$LOG/tuicr.active")" "the unrelated active PR was not accepted"
 
   : >"$LOG/herdr"

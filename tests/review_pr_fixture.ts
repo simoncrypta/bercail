@@ -29,7 +29,7 @@ export let dir: string;
 
 export const save = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value));
 export const run = (args: string[], cwd = stack, fromEnv = "", pwd?: string) => {
-  const separator = ["dir", "card", "state", "load", "select", "checkout"].includes(args[0]!) ? [] : ["--"];
+  const separator = ["dir", "card", "state", "load", "select", "checkout", "open"].includes(args[0]!) ? [] : ["--"];
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
     [join(root, "src/main.ts"), "review-pr", args[0]!, ...separator, ...args.slice(1)],
@@ -50,6 +50,7 @@ export const run = (args: string[], cwd = stack, fromEnv = "", pwd?: string) => 
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_CEILING_DIRECTORIES: process.env.HOME,
         BERCAIL_REVIEW_STACK: fromEnv,
+        BERCAIL_REVIEW_OPEN_WAIT: "1",
         NODE_COMPILE_CACHE: join(process.env.HOME!, "cache"),
       },
     },
