@@ -132,6 +132,7 @@ export const bstackProfileFiles = [
   "extensions/fallback.ts",
   "extensions/model-pin.ts",
   "extensions/provider-error.ts",
+  "extensions/exa.ts",
   "extensions/web-search.ts",
   "extensions/guard.ts",
   "guard-ask.ts",

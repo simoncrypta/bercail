@@ -24,7 +24,7 @@ setup() {
   pi="$(real_pi)"
   [[ -n "$pi" ]] || skip "Pi not found; search proof not run"
   mkdir -p "$dir/extensions" "$dir/op-shim"
-  cp -f "$ROOT"/bstack/pi/extensions/{guard,web-search}.ts "$dir/extensions/"
+  cp -f "$ROOT"/bstack/pi/extensions/{exa,guard,web-search}.ts "$dir/extensions/"
   cat >"$dir/bin/bercail" <<'EOF'
 #!/bin/sh
 case $1 in
@@ -88,7 +88,7 @@ EOF
   [[ -n "$pi" ]] || skip "Pi not found; search proof not run"
   unset OP_SERVICE_ACCOUNT_TOKEN BERCAIL_OP_SERVICE_ACCOUNT
   mkdir -p "$dir/extensions" "$dir/op-shim" "$dir/system" "$HOME/.config/bercail"
-  cp -f "$ROOT"/bstack/pi/extensions/{guard,web-search}.ts "$dir/extensions/"
+  cp -f "$ROOT"/bstack/pi/extensions/{exa,guard,web-search}.ts "$dir/extensions/"
   mkdir -m 700 "$HOME/private"
   (umask 077; printf 'dummy-agents\n' >"$HOME/private/agents.op"; printf 'dummy-desk\n' >"$HOME/private/desk.op")
   git init -q "$dir/desk"

@@ -465,7 +465,7 @@ bstack_guard_worker() {
 _bstack_deploy_pi() {
   local work="$1" rel name fable gpt model
   # The guard puts op-shim/op first on PATH in a repo with a desk secret (lib/desk-secret.sh).
-  local -a copied=(extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts
+  local -a copied=(extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/exa.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts
     extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op
     "${BSTACK_PI_WEB_FETCH[@]}" extensions/mdream/LICENSE.md)
   # The profile holds only what this installs, so a file a release dropped goes with it.
@@ -874,7 +874,7 @@ doctor_bstack() {
       log "  --  Claude auth: no subscription login (claude auth login)"
     fi
   fi
-  for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts extensions/siblings.ts \
+  for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/exa.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts extensions/siblings.ts \
     extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" "${BSTACK_PI_WEB_FETCH[@]}" models lead.json review.json web-reader.json roles.json; do
     if [[ ! -f "$BSTACK_PI_DIR/$rel" ]]; then
       log "  missing  bstack $BSTACK_PI_DIR/$rel (bercail update)"

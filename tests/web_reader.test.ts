@@ -80,11 +80,22 @@ it.each([
   ["# RootLogin no", "Set it: # RootLogin no", "# RootLogin no"],
   ["Node > 18", "Needs Node > 18 now", "Node > 18"],
   ["> 18", "Needs Node > 18 now", "> 18"],
+  ["# RootLogin no", "Set it: # RootLogin  no", "# RootLogin  no"],
   ['"v":"1.2', `${"a".repeat(50)}"v":"1.2"${"b".repeat(50)}`, `${"a".repeat(40)}"v":"1.2"${"b".repeat(39)}`],
 ])("gives back %s with the rest of its first and last words", async (quote, body, whole) => {
   fetched(body);
   await answer([{ text: quote, url: DOCS }]);
   expect((sent[0] as { text: string }).text.split("\n")[3]).toBe(`> ${whole}`);
+});
+
+it("takes a long quote, and a page built to slow the search, in its stride", async () => {
+  const words = "a ".repeat(40_000);
+  fetched(`${"a ".repeat(2_000_000)}b`);
+  const began = performance.now();
+  await answer([{ text: `${words}c`, url: DOCS }]);
+  expect((sent[0] as { text: string }).text).toContain("Dropped, not on the page they name: 1.");
+  // A regular expression of that quote throws, and one of 2,000 words takes over 30 s.
+  expect(performance.now() - began).toBeLessThan(10_000);
 });
 
 it.each([
@@ -145,8 +156,13 @@ it("sends each search to its parent and hands the model that search's own reply"
   expect(await second).toMatchObject({ content: [{ text: "Error: busy" }], isError: true });
 });
 
-it("ends when its parent is gone", () => {
+it("ends when its parent is gone, before it loads too", () => {
+  expect(process.exit).not.toHaveBeenCalled();
   channel.disconnect!();
+  expect(process.exit).toHaveBeenCalledWith(1);
+  vi.mocked(process.exit).mockClear();
+  Object.assign(process, { connected: false });
+  webReader({ on() {}, registerTool() {} } as never);
   expect(process.exit).toHaveBeenCalledWith(1);
 });
 

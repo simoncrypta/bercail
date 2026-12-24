@@ -17,19 +17,19 @@ export type ToReader = { id: number; text: string; isError?: boolean };
 
 // What a copied quote may lack or add beside its page: spacing, Markdown's marks and a link's URL.
 const mark = /\]\([^()\s]*\)|[\s*_`#>|\\~[\]]/y;
+const space = /\s+/y;
 const straight: Record<string, string> = { "‘": "'", "’": "'", "“": '"', "”": '"' };
 
-// TEXT without its marks, and where in TEXT each character left stands.
-function fold(text: string) {
+// TEXT with AS in place of each SKIPPED, and where in TEXT each character left stands.
+function fold(text: string, skipped: RegExp, as: string) {
   let folded = "";
   const at: number[] = [];
   for (let i = 0; i < text.length;) {
-    mark.lastIndex = i;
-    const skip = mark.exec(text)?.[0].length;
-    if (!skip) {
-      folded += straight[text[i]!] ?? text[i];
-      at.push(i);
-    }
+    skipped.lastIndex = i;
+    const skip = skipped.exec(text)?.[0].length;
+    const left = skip ? as : (straight[text[i]!] ?? text[i]!);
+    folded += left;
+    if (left) at.push(i);
     i += skip ?? 1;
   }
   return { folded, at };
@@ -41,18 +41,17 @@ const REACH = 40;
 // QUOTE in BODY's own characters, or nothing when BODY does not hold it. It takes in whole words:
 // "You can" out of "You can't", or "is 1" out of "is 1,000", would say what the page does not.
 function onPage(quote: string, body: string): string | undefined {
-  const wanted = fold(quote).folded;
-  if (!wanted) return undefined;
-  // As copied first: it keeps the marks a quote opens or ends with, "# off" or "> 18".
-  let from = body.indexOf(quote.trim());
-  let to = from + quote.trim().length;
-  if (from < 0) {
-    const { folded, at } = fold(body);
+  const find = (skipped: RegExp, as: string) => {
+    const wanted = fold(quote.trim(), skipped, as).folded;
+    const { folded, at } = fold(body, skipped, as);
     const start = folded.indexOf(wanted);
-    if (start < 0) return undefined;
-    from = at[start]!;
-    to = at[start + wanted.length - 1]! + 1;
-  }
+    return start < 0 ? undefined : { from: at[start]!, to: at[start + wanted.length - 1]! + 1 };
+  };
+  if (!fold(quote, mark, "").folded) return undefined;
+  // As copied but for spacing first: it keeps the marks a quote opens or ends with, "# off" or "> 18".
+  const found = find(space, " ") ?? find(mark, "");
+  if (!found) return undefined;
+  const { from, to } = found;
   // Not \S: "1 000" can hold a narrow no-break space.
   const before = /[^ \t\n]*$/.exec(body.slice(Math.max(from - REACH, 0), from))![0];
   const after = /^[^ \t\n]*/.exec(body.slice(to, to + REACH))![0];
@@ -74,8 +73,9 @@ export default function (pi: ExtensionAPI) {
   let answered = false;
 
   process.on("message", (reply: ToReader) => searches.get(reply.id)?.(reply));
-  // Nobody is left to answer.
+  // Nobody is left to answer, or was gone before this loaded.
   process.on("disconnect", () => process.exit(1));
+  if (!process.connected) process.exit(1);
   // Only a search in flight keeps Pi alive for the channel: a finished one ends.
   process.channel?.unref();
 
@@ -95,7 +95,6 @@ export default function (pi: ExtensionAPI) {
       num_results: Type.Optional(Type.Number({ description: "Number of results to return (default 8, max 20)" })),
     }),
     async execute(_id, params) {
-      if (!process.connected) return text("Error: nothing answers this reader's searches.", true);
       const id = asked++;
       process.channel?.ref();
       const reply = await new Promise<ToReader>((done) => {
