@@ -110,39 +110,6 @@ todo_fizzy_add() {
   jq -c "$TODO_FIZZY_ITEM"'item' <<<"$data"
 }
 
-# The board's cards that are not closed: the open ones, and the ones Fizzy put
-# in Not Now when nobody touched them for a while. Those are not done.
-todo_fizzy_list() {
-  local open later
-  _todo_fizzy_conf || return 1
-  open="$(_todo_fizzy card list --board "$TODO_FIZZY_BOARD" --all </dev/null)" || return 1
-  later="$(_todo_fizzy card list --board "$TODO_FIZZY_BOARD" --indexed-by not_now --all </dev/null)" || return 1
-  # Not a list: an empty one would make the board call every todo done.
-  jq -se 'all(type == "array")' <<<"$open$later" >/dev/null 2>&1 \
-    || { _todo_err "fizzy card list did not return a list"; return 1; }
-  jq -sc "$TODO_FIZZY_ITEM"'add | unique_by(.number) | [.[] | select(.closed != true) | item]' <<<"$open$later"
-}
-
-# ID: a card number, or its Fizzy URL in the target's account. A number names
-# a card in the whole account, so one on another board is refused: done there
-# would close it.
-todo_fizzy_show() {
-  local id="${1%/}" data
-  _todo_fizzy_conf || return 1
-  if [[ "$id" =~ ^https?://app\.fizzy\.do/([^/]+)/cards/([0-9]+)([?#].*)?$ ]]; then
-    [[ "${BASH_REMATCH[1]}" == "$TODO_FIZZY_ACCOUNT" ]] \
-      || { _todo_err "$1 is a card in account ${BASH_REMATCH[1]}, not in $TODO_TARGET's ($TODO_FIZZY_ACCOUNT); pass --target with the target of its board"; return 1; }
-    id="${BASH_REMATCH[2]}"
-  fi
-  [[ "$id" =~ ^[0-9]+$ ]] || { _todo_err "$1 is not a Fizzy card: pass its number or its URL"; return 1; }
-  data="$(_todo_fizzy card show "$id" </dev/null)" || return 1
-  if ! jq -e --arg b "$TODO_FIZZY_BOARD" '.board.id == $b' <<<"$data" >/dev/null; then
-    _todo_err "card $id is on board \"$(jq -r '.board.name // "?"' <<<"$data")\", not $TODO_TARGET's; pass --target with the target of its board"
-    return 1
-  fi
-  jq -c "$TODO_FIZZY_ITEM"'item' <<<"$data"
-}
-
 todo_fizzy_complete() {
   _todo_fizzy_conf || return 1
   _todo_fizzy card close "$1" </dev/null >/dev/null

@@ -1,11 +1,11 @@
 // What bercail todo reads from a list (src/todoBackends.ts), from scripted answers
-// of a stand-in basecamp, which is all that name runs here.
+// of a stand-in basecamp or fizzy, which is all either name runs here.
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, type TestContext } from "vite-plus/test";
 import { signalGroup } from "../src/platform/signals.ts";
-import { cli, LIBS, read, todo, url } from "./todo.ts";
+import { cli, fizzyCard, LIBS, read, todo, url } from "./todo.ts";
 
 // The pids in FILE that are still there.
 const running = (file: string) =>
@@ -35,9 +35,18 @@ function setup(ctx: TestContext) {
       `[todo]\nbackend = "basecamp"\n[todo.basecamp]\naccount = "1"\nproject = "2"\ntodolist = "${todolist}"\n`,
     );
   onList("3");
+  const onBoard = (board: string) =>
+    writeFileSync(config, `[todo]\nbackend = "fizzy"\n[todo.fizzy]\naccount = "6102600"\nboard = "${board}"\n`);
+  // What fizzy prints: OUT, but LATER for the cards in Not Now.
+  function cards(out: unknown, later: unknown = { data: [] }, status = 0) {
+    writeFileSync(join(dir, "cards"), JSON.stringify(out));
+    writeFileSync(join(dir, "later"), JSON.stringify(later));
+    stub("fizzy", `case "$*" in *not_now*) cat "${dir}/later" ;; *) cat "${dir}/cards" ;; esac; exit ${status}`);
+    onBoard("b1");
+  }
   const list = () => JSON.parse(ok("list", "--json"));
   const said = (...args: string[]) => run([...cli, ...args]).output;
-  return { ...fixture, answers, onList, list, said };
+  return { ...fixture, answers, onList, onBoard, cards, list, said };
 }
 
 it("a Basecamp todo keeps its id as written and its title or content, its HTML notes become text, and a completed one is not listed", (ctx) => {
@@ -65,6 +74,76 @@ it("a Basecamp todo keeps its id as written and its title or content, its HTML n
   ]);
   answers({ data: todos[0] });
   expect(ok("show", "1").split("\n").slice(0, 3)).toEqual(["Log in", "open in config · due 2026-11-20", `${url}/1`]);
+});
+
+it("a Fizzy board lists its open and Not Now cards once each by number, a first line that is only Due and a date as the due date", (ctx) => {
+  const { cards, list, ok } = setup(ctx);
+  const card = (number: number, description: string | null = null, more = {}) => ({
+    number,
+    title: `c${number}`,
+    description,
+    url: `${fizzyCard}/${number}`,
+    ...more,
+  });
+  // U+0085 is a space to jq, and U+FEFF is not.
+  const first = [card(10, "Due 2026-11-20\n\n \u0085Log in\ufeff \u0085\n"), card(9, "Due 2026-11-20 or so"), card(40)];
+  cards(
+    { data: first },
+    { data: [card(9, "again"), card(100, "Due 2026-11-21"), card(8, null, { closed: true, description: 5 })] },
+  );
+  const row = (number: number, notes: string, due: string | null) => ({
+    target: "config",
+    id: String(number),
+    title: `c${number}`,
+    notes,
+    due,
+    done: false,
+    url: `${fizzyCard}/${number}`,
+  });
+  expect(list()).toEqual([
+    row(9, "Due 2026-11-20 or so", null),
+    row(10, "Log in\ufeff", "2026-11-20"),
+    row(40, "", null),
+    row(100, "", "2026-11-21"),
+  ]);
+  cards({ data: card(40, null, { board: { id: "b1" } }) });
+  for (const id of ["40/", `${fizzyCard}/40/`, `${fizzyCard}/40?from=copy#c`])
+    expect(ok("show", id), id).toBe(`c40\nopen in config\n${fizzyCard}/40`);
+});
+
+it("a Fizzy read that fails says why with the answer's hint, and what is no card is no empty board", (ctx) => {
+  const { cards, onBoard, said, stub, checked } = setup(ctx);
+  const failures: [unknown, string][] = [
+    [{ ok: false, error: { message: "Not found" }, hint: "Run setup" }, "Not found. Run setup"],
+    [{ error: "No board", hint: "" }, "No board"],
+    [{ error: { code: 1 }, hint: "Only a hint" }, "Only a hint"],
+    [{ message: "Fizzy has none" }, "exit 1"],
+  ];
+  for (const [out, why] of failures) {
+    cards(out, {}, 1);
+    expect(said("list")).toBe(`bercail todo: fizzy card list failed: ${why}\n`);
+  }
+  for (const [open, later] of [
+    [[1], []],
+    [[], {}],
+    [[null], []],
+  ]) {
+    cards({ data: open }, { data: later });
+    expect(said("list")).toBe("bercail todo: fizzy card list did not return a list\n");
+  }
+  cards({ data: { number: 40, description: 5, board: { id: "b1" } } });
+  expect(said("show", "40")).toMatch(/^bercail todo: fizzy card show did not return a card: \{"number":40,/);
+  expect(said("show", "forty")).toBe("bercail todo: forty is not a Fizzy card: pass its number or its URL\n");
+  onBoard("b/1");
+  expect(said("list")).toMatch(
+    /^bercail todo: set account and board for todo target config \(\[todo\.fizzy\] in .*config\.toml\): the two ids in/,
+  );
+  // The two reads of a board share its time.
+  onBoard("b1");
+  stub("fizzy", `sleep 0.7; echo '{"data":[]}'`);
+  expect(checked(["bash", "-c", `${LIBS}; TODO_TIMEOUT=1; todo_list`], 1)).toBe(
+    "bercail todo: fizzy did not answer within 1s",
+  );
 });
 
 it("a read that fails says why in one line: the answer's error, else the CLI's stderr, else its status", (ctx) => {
@@ -162,18 +241,21 @@ it("a read told to stop kills a CLI that ignores TERM at once, before whoever st
 });
 
 it("the board gives a list's own error when Node warns on stderr, and any other as it is", (ctx) => {
-  const { answers, stub, checked, config } = setup(ctx);
+  const { answers, stub, checked } = setup(ctx);
   answers({ error: "Access denied" }, { status: 1 });
   const warned = ["env", "NO_COLOR=1", "FORCE_COLOR=1", "bash", "-c", `${LIBS}; todo_board_json`];
   expect(JSON.parse(checked(warned))).toEqual([
     { target: "config", error: "basecamp todos list failed: Access denied" },
   ]);
-  // jq's own words, for an answer Fizzy's reads in Bash cannot take.
-  stub("fizzy", `echo '{"data":[1]}'`);
-  writeFileSync(config, '[todo]\nbackend = "fizzy"\n[todo.fizzy]\naccount = "a"\nboard = "b"\n');
-  const board = () => JSON.parse(checked(["bash", "-c", `${LIBS}; todo_board_json`]));
-  expect(board()).toEqual([{ target: "config", error: expect.stringMatching(/^jq: error .*Cannot index number/) }]);
-  // An error its cut at 300 bytes leaves with half a character.
-  stub("fizzy", `echo '{"error":"x${"é".repeat(200)}"}'; exit 1`);
-  expect(board()).toEqual([{ target: "config", error: expect.stringMatching(/^fizzy card list failed: xé{100}/) }]);
+  // Stderr that grep takes for a binary file.
+  stub("basecamp", `printf 'x\\0y\\n' >&2; exit 1`);
+  expect(JSON.parse(checked(["bash", "-c", `${LIBS}; todo_board_json 2>/dev/null`]))).toEqual([
+    { target: "config", error: "basecamp todos list failed: xy" },
+  ]);
+  // jq's own words, where Bash goes on with the todos it read.
+  answers({ data: [] });
+  stub("jq", `case "$*" in *"--argjson ledger"*) echo "jq: boom" >&2; exit 5 ;; esac; PATH=/usr/bin:/bin exec jq "$@"`);
+  expect(JSON.parse(checked(["bash", "-c", `${LIBS}; todo_board_json`]))).toEqual([
+    { target: "config", error: "jq: boom" },
+  ]);
 });

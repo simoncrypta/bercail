@@ -1,14 +1,13 @@
-// The todos in a target's list, read through its CLI (basecamp 0.30.0) and that
-// CLI's --json envelope ({ok, data}, or ok false and an error). Bash still writes
-// there, and makes the same of a todo it adds; Fizzy's reads are still
-// lib/todo/fizzy.sh's.
+// The todos in a target's list, read through its CLI (basecamp 0.30.0, fizzy 4.1)
+// and that CLI's --json envelope ({ok, data}, or ok false and an error). Bash still
+// writes there, and makes the same of a todo it adds.
 import { closeSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
 import { nodeMessage, readText } from "./files.ts";
-import { at, compact, isJsonObject, literalAt, savedJson } from "./json.ts";
+import { at, compact, isJsonObject, jqCompare, jqEqual, literalAt, savedJson } from "./json.ts";
 import { Proc } from "./platform/capabilities.ts";
 import { UserConfig } from "./platform/config.ts";
 import { variable } from "./platform/env.ts";
@@ -97,6 +96,7 @@ const basecampTodo = (data: Schema.Json) => {
     url: data.app_url ?? null,
   };
 };
+type Todo = NonNullable<ReturnType<typeof basecampTodo>>;
 
 const basecamp = (target: Target) =>
   Effect.gen(function* () {
@@ -138,7 +138,87 @@ const basecamp = (target: Target) =>
     return { open, item };
   });
 
-const BACKENDS = new Map([["basecamp", basecamp]]);
+// A Fizzy card as a todo, the due date taken off the description's first line
+// when that line is the date alone.
+const fizzyTodo = (card: Schema.Json): Todo | undefined => {
+  const text = isJsonObject(card) ? (given(card.description) ?? "") : undefined;
+  if (!isJsonObject(card) || typeof text !== "string") {
+    return undefined;
+  }
+  const [, due = null, rest = text] = /^Due (\d{4}-\d{2}-\d{2})(?:\n\p{White_Space}*|$)([\s\S]*)$/u.exec(text) ?? [];
+  return {
+    id: asText(card, "number"),
+    title: given(card.title) ?? "",
+    notes: rest.replace(/\p{White_Space}+$/u, ""),
+    due,
+    done: card.closed === true,
+    url: card.url ?? null,
+  };
+};
+
+const numberOf = (card: Schema.Json) => at(card, "number") ?? null;
+
+const fizzy = (target: Target) =>
+  Effect.gen(function* () {
+    const [account, board] = [fieldOf(target, "account"), fieldOf(target, "board")];
+    if (!/^[A-Za-z0-9][A-Za-z0-9._~-]*$/.test(account) || !/^[A-Za-z0-9]+$/.test(board)) {
+      return yield* fail(
+        `set account and board for todo target ${target.name} (${target.from}): the two ids in its board's URL, https://app.fizzy.do/<account>/boards/<board>`,
+      );
+    }
+    const read = (...args: ReadonlyArray<string>) =>
+      ask("fizzy", args, ["--profile", account], (answer) =>
+        [given(at(at(answer, "error"), "message")) ?? at(answer, "error"), at(answer, "hint")]
+          .flatMap((text) => (typeof text === "string" && text !== "" ? [text] : []))
+          .join(". "),
+      );
+    // The board's cards that are not closed: the open ones, and the ones Fizzy put
+    // in Not Now when nobody touched them for a while. Those are not done.
+    const open = Effect.gen(function* () {
+      const cards = yield* read("card", "list", "--board", board, "--all");
+      const later = yield* read("card", "list", "--board", board, "--indexed-by", "not_now", "--all");
+      const all = [cards, later].every((data) => Array.isArray(data))
+        ? [cards, later]
+            .flat()
+            .toSorted((a, b) => jqCompare(numberOf(a), numberOf(b)))
+            .filter((card, i, sorted) => i === 0 || !jqEqual(numberOf(card), numberOf(sorted[i - 1] ?? null)))
+            .filter((card) => at(card, "closed") !== true)
+            .map(fizzyTodo)
+        : [undefined];
+      // Not a list: an empty one would make the board call every todo done.
+      return all.every((todo) => todo !== undefined) ? all : yield* fail("fizzy card list did not return a list");
+    });
+    // ID: a card number, or its Fizzy URL in the target's account. A number names
+    // a card in the whole account, so one on another board is refused: done there
+    // would close it.
+    const item = (id: string) =>
+      Effect.gen(function* () {
+        const word = id.replace(/\/$/, "");
+        const [, theirs = account, number = word] =
+          /^https?:\/\/app\.fizzy\.do\/([^/]+)\/cards\/([0-9]+)(?:[?#][\s\S]*)?$/.exec(word) ?? [];
+        if (theirs !== account) {
+          return yield* fail(
+            `${id} is a card in account ${theirs}, not in ${target.name}'s (${account}); pass --target with the target of its board`,
+          );
+        }
+        if (!/^[0-9]+$/.test(number)) {
+          return yield* fail(`${id} is not a Fizzy card: pass its number or its URL`);
+        }
+        const card = yield* read("card", "show", number);
+        if (at(at(card, "board"), "id") !== board) {
+          return yield* fail(
+            `card ${number} is on board "${jqText(given(at(at(card, "board"), "name")) ?? "?")}", not ${target.name}'s; pass --target with the target of its board`,
+          );
+        }
+        return fizzyTodo(card) ?? (yield* fail(`fizzy card show did not return a card: ${head(compact(card), 200)}`));
+      });
+    return { open, item };
+  });
+
+const BACKENDS = new Map([
+  ["basecamp", basecamp],
+  ["fizzy", fizzy],
+]);
 
 // What READ takes from the list of target NAME, all its calls together given at
 // most SECONDS.

@@ -7,10 +7,10 @@
 # target` and `route`; an old [todo] backend in config.toml is the target
 # "config". lib/todo/<backend>.sh defines todo_<backend>_owns, _target, _check,
 # _add, _complete and _supersede, and reads its target's fields from
-# TODO_TARGET_JSON. Callers go through _todo_call, so a new backend touches no
-# caller. _supersede ID NOTE takes a todo off the list with NOTE on it,
-# without marking it done. src/todoBackends.ts reads the
-# lists, but for Fizzy's: its _list and _show do (_todo_ask).
+# TODO_TARGET_JSON. src/todoBackends.ts reads the lists. Callers go through
+# _todo_call, or _todo_ask for a read, so a new backend touches no caller.
+# _supersede ID NOTE takes a todo off the list with NOTE on it, without marking
+# it done.
 #
 #   bercail todo add "TITLE" [--notes TEXT] [--from-doc FILE#STEP] [--due YYYY-MM-DD] [--issue ID] [--repo DIR] [--target NAME]
 #   bercail todo step FILE#STEP [--repo DIR]
@@ -21,7 +21,7 @@
 #   bercail todo target add NAME URL [--backend NAME] [--create "LIST"] [--json] | list [--json] | show NAME [--json] | rm NAME
 #   bercail todo route REPO TARGET | --default TARGET | --rm REPO | --rm --default
 #
-# A backend prints a todo, or an array of them, as JSON, and so does src/todoBackends.ts:
+# A backend prints the todo it adds as JSON, as src/todoBackends.ts does those it reads:
 #   {id, title, notes, due, done, url}   (id a string, due YYYY-MM-DD or null)
 # its target op prints the target's fields ({label, url, ...its own}), and its
 # check prints one "STATUS<TAB>TEXT" line for doctor (STATUS: ok, missing,
@@ -153,14 +153,10 @@ _todo_call() {
 }
 
 # Reads the loaded target's list, in SECONDS at most: list SECONDS, its open
-# todos, or show SECONDS ID. Fizzy's reads are still its own.
+# todos, or show SECONDS ID.
 _todo_ask() {
   local op="$1" seconds="$2"
   shift 2
-  if [[ "$TODO_BACKEND" == fizzy ]]; then
-    _todo_call "$seconds" "$op" "$@"
-    return
-  fi
   _todo_read "$op" -- "$seconds" "$TODO_TARGET" "$TODO_TARGET_JSON" "$@"
 }
 
