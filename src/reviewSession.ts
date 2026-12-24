@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { Failed } from "./commands/failed.ts";
 import { makeDirectory, remove } from "./files.ts";
-import { hc, spaceDesk, spaceOn, spaceShell } from "./herdr.ts";
+import { hc, spaceDesk, spaceShell } from "./herdr.ts";
 import { at, jsonOf, pretty } from "./json.ts";
 import { writeWhole } from "./notify/inbox.ts";
 import { Paths } from "./platform/capabilities.ts";
@@ -12,6 +12,7 @@ import { variable } from "./platform/env.ts";
 import { saved } from "./reviewCard.ts";
 import { deskRecord, deskReviewer, isLive, refuse, reviewerArgv } from "./reviewDesk.ts";
 import { withReviewLock } from "./reviewLock.ts";
+import { reviewSpace } from "./reviewSpace.ts";
 
 // The stack's session id, minted on first use: a desk started again resumes it.
 const sessionOf = (stack: string) =>
@@ -79,13 +80,7 @@ export const deskSession = (helper: string, profile: string, stack: string, wt: 
   Effect.gen(function* () {
     const argv: ReadonlyArray<string> = yield* reviewerArgv(helper, profile);
     const open = Effect.gen(function* () {
-      if (!given && !wt) {
-        return yield* refuse(`no review worktree in ${stack}/stack.json; run review-pr <url> again`);
-      }
-      const space = given || (yield* spaceOn(wt));
-      if (!space) {
-        return yield* refuse(`no Herdr space on ${wt}; run bercail review-pr <url> again`);
-      }
+      const space = given || (yield* reviewSpace(stack, wt));
       const session = yield* sessionOf(stack);
       const old = yield* spaceDesk(space);
       const facts = old ? yield* hc(["get", old, "--json"]) : undefined;

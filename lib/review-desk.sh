@@ -20,28 +20,32 @@ _review_pi_argv() {
   wait "$!" || exit 1
 }
 
-# [SPACE]: the review desk's session, in a desk that runs it, started when there is
-# none (src/reviewSession.ts). SPACE defaults to the one on the review worktree.
-_review_desk_session() {
+# CMD ARGS...: a compiled command that a caller may ask in an if, where an exit 130
+# alone would let the caller carry on after a Ctrl-C.
+_review_stoppable() {
   local rc=0
-  local -a cmd=(_review_deployed run_compiled desk-session "$R_STACK" "$R_WT" "${1:-}")
   # A pass in the background ignores Ctrl-C. Node would not, nor would the hc it runs,
   # so there they get a process group of their own, which a Ctrl-C does not reach.
   # A TERM or HUP to the pass is passed on, and Bash's notice of the job goes nowhere.
   if (kill -INT "$BASHPID"); then
     (
       set -m
-      "${cmd[@]}" &
+      "$@" &
       trap 'kill -TERM -- "-$!"; wait "$!"; exit 143' TERM HUP
       exec 2>/dev/null
       wait "$!"
     ) || rc=$?
   else
-    "${cmd[@]}" || rc=$?
-    # An exit 130 alone would let the caller carry on after a Ctrl-C.
+    "$@" || rc=$?
     ((rc != 130)) || kill -INT "$BASHPID"
   fi
   return "$rc"
+}
+
+# [SPACE]: the review desk's session, in a desk that runs it, started when there is
+# none (src/reviewSession.ts). SPACE defaults to the one on the review worktree.
+_review_desk_session() {
+  _review_stoppable _review_deployed run_compiled desk-session "$R_STACK" "$R_WT" "${1:-}"
 }
 
 # One reviewer turn: Pi's json events into OUT. With DESK, the turn runs in the

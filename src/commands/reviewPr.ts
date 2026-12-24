@@ -20,6 +20,7 @@ import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from 
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
 import { reviewerArgv, ReviewerError } from "../reviewDesk.ts";
 import { deskSession } from "../reviewSession.ts";
+import { openSpace, showStack } from "../reviewSpace.ts";
 import { deskTurn } from "../reviewTurn.ts";
 import { closeLocks, closeTarget, logicalCwd } from "../reviewClose.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
@@ -550,6 +551,20 @@ const session = Command.make(
   (a) => orSay(Effect.flatMap(deskSession(a.helper, a.profile, a.stack, a.worktree, a.space), (id) => Console.log(id))),
 );
 
+// The review space's id, with its Stack tab there: for the gather, and for ui, which
+// shows it. SELF is the bercail the tab runs.
+const tabbed = {
+  stack: Argument.String("stack"),
+  worktree: Argument.String("worktree"),
+  self: Argument.String("self"),
+};
+const open = Command.make("open-space", tabbed, ({ stack, worktree, self }) =>
+  Effect.flatMap(openSpace(stack, worktree, self), (space) => Console.log(space)),
+);
+const show = Command.make("show-stack", tabbed, ({ stack, worktree, self }) =>
+  Effect.flatMap(showStack(stack, worktree, self), (space) => Console.log(space)),
+);
+
 const inDesk = Command.make(
   "desk-turn",
   {
@@ -594,6 +609,8 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     locks,
     argv,
     session,
+    open,
+    show,
     inDesk,
   ]),
 );

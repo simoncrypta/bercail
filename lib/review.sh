@@ -179,22 +179,11 @@ _review_wait_all() {
   return "$rc"
 }
 
-# The space and its Stack tab. Prints the space id.
+# The space and its Stack tab (src/reviewSpace.ts). Prints the space id.
 # The name comes from the sibling path (Review-<root>_<Repo>), not a hand-built label.
 _review_space() {
-  local label space keep
-  label="$(_wt_generate_session_name "$R_WT")"
-  WT_HERDR_NO_DESK=1 wt_herdr_layout_create "$label" "$R_WT" >&2 || return 1
-  space="$(_wt_herdr_space_by_folder "$R_WT")"
-  [[ -n "$space" ]] || return 1
-  if ! _review_has_mod; then
-    warn "the Herdr app has no bercail-review mod, so the space has no Stack tab; run: bercail update"
-  else
-    keep="$(_wt_herdr_focused_space)"
-    _review_mod_tab "$space" >/dev/null || return 1
-    _wt_herdr_keep_user_focus "$keep"
-  fi
-  printf '%s' "$space"
+  WT_HERDR_NO_DESK=1 wt_herdr_layout_create "$(_wt_generate_session_name "$R_WT")" "$R_WT" >&2 || return 1
+  _review_stoppable run_compiled review-pr open-space -- "$R_STACK" "$R_WT" "$(_review_self)"
 }
 
 # --- bercail review-pr <url-or-branch> ------------------------------------------
@@ -542,30 +531,6 @@ review_run() {
 
 # --- ui -------------------------------------------------------------------------
 
-# The Stack tab mod, when Herdr has it.
-_review_has_mod() {
-  [[ -f "$HERDR_APP_CONFIG_DIR/mods/bercail-review/main.js" ]]
-}
-
-# The space's native Stack tab.
-_review_stack_tab() {
-  "$HERDR_APP" ls 2>/dev/null | jq -r --arg id "$1" '
-    first(.spaces[] | select(.id == $id) | .tabs[]?
-      | select(.name == "Stack" and ((.terminals // []) | length == 0)) | .id) // empty'
-}
-
-# Open the mod in this space, unless its tab is already there.
-_review_mod_tab() {
-  local space="$1" tab out
-  tab="$(_review_stack_tab "$space")"
-  if [[ -z "$tab" ]]; then
-    out="$("$HERDR_APP" "do" tab.new "$(jq -cn --arg space "$space" --arg stack "$R_STACK" --arg self "$(_review_self)" \
-      '{space: $space, name: "Stack", mod: "bercail-review", props: {stack: $stack, bercail: $self}}')")" || return 1
-    tab="$(jq -er '.tab' <<<"$out")" || return 1
-  fi
-  printf '%s\n' "$tab"
-}
-
 # Sets R_SPACE, the review space in the Herdr app, or dies saying what to do.
 _review_space_id() {
   _review_herdr || die "the Herdr app is not running; review-pr shows its stack there. Open it, then: bercail review-pr $1"
@@ -577,13 +542,8 @@ _review_space_id() {
 # Show the review space's Stack tab (the bercail-review mod), or make it.
 review_ui() {
   _review_load "$@"
-  local space tab
-  _review_space_id ui
-  space="$R_SPACE"
-  _review_has_mod || die "the Herdr app has no bercail-review mod; run: bercail update"
-  tab="$(_review_mod_tab "$space")" || die "herdr-app did not open the Stack tab in $space: $tab"
-  "$HERDR_APP" "do" space.select --id "$space" >/dev/null 2>&1 || true
-  "$HERDR_APP" "do" tab.select --id "$tab" >/dev/null 2>&1 || true
+  local space
+  space="$(_review_stoppable run_compiled review-pr show-stack -- "$R_STACK" "$R_WT" "$(_review_self)")"
   if _review_desk_session "$space" >/dev/null; then
     _review_spawn_summary
   else

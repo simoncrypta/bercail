@@ -24,13 +24,18 @@ const ask =
     });
 export const hc = ask("HC_BIN", "hc", false);
 
-const spaces = ask(
-  "HERDR_APP_BIN",
-  "herdr-app",
-  true,
-)(["ls"]).pipe(
+export const herdr = ask("HERDR_APP_BIN", "herdr-app", false);
+export const herdrQuiet = ask("HERDR_APP_BIN", "herdr-app", true);
+
+const spaces = herdrQuiet(["ls"]).pipe(
   Effect.flatMap(({ stdout }) => jsonOf(stdout)),
   Effect.map((said) => list(at(said, "spaces"))),
+);
+
+// The space the person is looking at, or "".
+export const focusedSpace = herdrQuiet(["status"]).pipe(
+  Effect.flatMap(({ stdout }) => jsonOf(stdout)),
+  Effect.map((said) => text(at(said, "space"))),
 );
 
 // The first space on FOLDER, or "". A removed checkout resolves through its parent.
@@ -49,17 +54,15 @@ export const spaceOn = (folder: string) =>
     );
   });
 
+export const spaceTabs = (id: string) =>
+  Effect.map(spaces, (all) => {
+    const space = all.find((one) => at(one, "id") === id);
+    return list(at(space, "tabs"));
+  });
+
 // The space's first terminal, its desk's parent, or "".
 export const spaceShell = (id: string) =>
-  Effect.map(spaces, (all) => {
-    const [tab] = list(
-      at(
-        all.find((space) => at(space, "id") === id),
-        "tabs",
-      ),
-    );
-    return text(at(list(at(tab, "terminals"))[0], "terminal"));
-  });
+  Effect.map(spaceTabs(id), ([tab]) => text(at(list(at(tab, "terminals"))[0], "terminal")));
 
 // The space's live desk, or "" for none, and also when hc cannot say which: a failed
 // lookup, a desk with no address, or two.
