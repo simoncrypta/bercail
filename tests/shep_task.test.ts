@@ -1411,6 +1411,109 @@ it.effect("--wait-ready returns once the new desk's Pi claims its session, with 
   }),
 );
 
+// Desk t9 is gone, and a spawn starts t10, whose Pi has a record and a claim but
+// no session file yet: Pi creates it once it takes the first prompt. Gives that
+// file's path and text.
+const startsSlowly = () => {
+  w.orphan();
+  const file = join(w.sessions, "s2.jsonl");
+  const text = readFileSync(file, "utf8");
+  rmSync(file);
+  return { file, text };
+};
+
+it.effect("--wait-ready waits for the session file Pi writes after its claim, then queues the message once", () =>
+  Effect.gen(function* () {
+    const { file, text } = startsSlowly();
+    // Pi opens the file, then writes its header: an empty one is not ready either.
+    w.onSleep = () => {
+      if (w.sleeps === 2) {
+        writeFileSync(file, "");
+      } else if (w.sleeps === 4) {
+        writeFileSync(file, text);
+      }
+    };
+    const out = yield* w.dispatch(w.request(), { waitReady: true });
+    expect(out).toMatchObject({ status: "queued", ready: true, owner: { desk: "t10", session_file: file } });
+    expect(w.sleeps).toBe(4);
+    expect(w.queuedIds("t10")).toEqual(["r1"]);
+    expect(w.spawns).toHaveLength(1);
+  }),
+);
+
+it.effect("a retry while the new desk's Pi has no session file yet says it is starting, and queues once it has", () =>
+  Effect.gen(function* () {
+    const { file, text } = startsSlowly();
+    yield* w.dispatch(w.request());
+    const early = yield* w.dispatch(w.request());
+    expect(early).toMatchObject({ status: "started", ready: false, retry: true, creation: { desk: "t10" } });
+    expect(early.next).toBe(
+      "desk t10's Pi is still starting, and nothing was queued; retry this requestId once it is up (--wait-ready waits for it)",
+    );
+    expect(w.followUps("t10")).toEqual([]);
+    // That retry, with --wait-ready, waits as the first dispatch does.
+    w.onSleep = () => writeFileSync(file, text);
+    const out = yield* w.dispatch(w.request(), { waitReady: true });
+    expect(out).toMatchObject({ status: "queued", ready: true, owner: { desk: "t10" } });
+    expect(out).not.toHaveProperty("next");
+    expect(w.queuedIds("t10")).toEqual(["r1"]);
+    expect(w.spawns).toHaveLength(1);
+  }),
+);
+
+it.effect("a retry before the new desk's Pi filled in its record says it is starting", () =>
+  Effect.gen(function* () {
+    startsSlowly();
+    // The desk wrapper's record, before Pi runs: no start time, follow-up mark or session file.
+    w.edit(w.deskRecord("t10"), (r) => ["start_ticks", "follow_up", "session_file"].reduce(without, r));
+    yield* w.dispatch(w.request());
+    expect(yield* w.dispatch(w.request())).toMatchObject({ status: "started", ready: false });
+    rmSync(w.deskRecord("t10"));
+    expect(yield* w.dispatch(w.request())).toMatchObject({ status: "started", ready: false });
+    expect(w.spawns).toHaveLength(1);
+  }),
+);
+
+it.effect("a starting desk whose Pi died, or that a second desk doubles, is refused by name", () =>
+  Effect.gen(function* () {
+    startsSlowly();
+    const pid = w.read(w.deskRecord("t10")).pid;
+    w.processes.get(pid)!.ticks = "reused";
+    const out = yield* w.dispatch(w.request(), { waitReady: true });
+    expect(out).toMatchObject({ status: "started", ready: false });
+    expect(out.next).toBe("the message was not queued: stale process for t10");
+    expect(yield* w.refused(w.request())).toBe("stale process for t10");
+    w.owner("t11", "s3");
+    expect(yield* w.refused(w.request())).toContain("ambiguous owners t10, t11");
+    expect(w.followUps()).toEqual([]);
+    expect(w.spawns).toHaveLength(1);
+  }),
+);
+
+it.effect("a new desk's session file still missing after five minutes is refused", () =>
+  Effect.gen(function* () {
+    const { file } = startsSlowly();
+    yield* w.dispatch(w.request());
+    w.now += 5 * 60_000;
+    expect(yield* w.refused(w.request())).toBe(`ENOENT: no such file or directory, open '${file}'`);
+    expect(w.followUps("t10")).toEqual([]);
+    expect(w.spawns).toHaveLength(1);
+  }),
+);
+
+it.effect("a new desk that took a message ran: its missing session file is refused at once", () =>
+  Effect.gen(function* () {
+    const { file, text } = startsSlowly();
+    yield* w.dispatch(w.request());
+    writeFileSync(file, text);
+    yield* w.dispatch(w.request("r2"));
+    rmSync(file);
+    expect(yield* w.refused(w.request())).toBe(`ENOENT: no such file or directory, open '${file}'`);
+    expect(w.queuedIds("t10")).toEqual(["r2"]);
+    expect(w.spawns).toHaveLength(1);
+  }),
+);
+
 it.effect("--wait-ready keeps the adoption's answer when the new desk cannot take the message", () =>
   Effect.gen(function* () {
     w.orphan();

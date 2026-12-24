@@ -823,6 +823,7 @@ export class World {
     this.spawn = (args) => {
       this.term(t10);
       const line = {
+        at: this.iso(),
         ok: true,
         agent_started: true,
         path: this.fix,

@@ -13,14 +13,14 @@ import {
   rename,
   writeText,
 } from "../files.ts";
-import { decodeFields, decodeRecord, loose, nullable, parseJson } from "../json.ts";
+import { decodeFields, decodeRecord, loose, messageOf, nullable, parseJson } from "../json.ts";
 import type { PlatformError } from "effect/PlatformError";
 import { Processes } from "../platform/capabilities.ts";
 import type { Unsupported } from "../platform/Platform.ts";
 import { variable } from "../platform/env.ts";
 import { closed, failed, owned, terminal, terminals } from "./history.ts";
 import type { Handoff, Terminal } from "./history.ts";
-import { bin, DryRun, fail, git, mainOf, run, state } from "./host.ts";
+import { bin, DispatchError, DryRun, fail, git, mainOf, run, state } from "./host.ts";
 import type { Creation, Owner } from "./model.ts";
 
 const text = loose(Schema.String);
@@ -118,12 +118,14 @@ const fronts = (t: Terminal, pid: number) =>
     return foreground === pid;
   });
 
+const notYet = (message: string) => new DispatchError({ message, starting: true });
+
 const verify = (repo: string, candidate: Terminal, id: string) =>
   Effect.gen(function* () {
     const address = String(candidate.address);
     const path = yield* recordPath(address);
     if (!(yield* exists(path))) {
-      return yield* fail(`missing desk record for ${address}; no replacement was started`);
+      return yield* notYet(`missing desk record for ${address}; no replacement was started`);
     }
     const r = yield* Effect.flatMap(
       readJson(path),
@@ -148,11 +150,13 @@ const verify = (repo: string, candidate: Terminal, id: string) =>
       !Number.isSafeInteger(pid) ||
       pid <= 0 ||
       !session ||
-      r.follow_up !== 1 ||
-      !ticks ||
       cwd === undefined
     ) {
       return yield* fail(stale);
+    }
+    // The desk wrapper writes the record before Pi runs; Pi adds these.
+    if (r.follow_up !== 1 || !ticks) {
+      return yield* notYet(stale);
     }
     if ((yield* realOr(t.cwd)) !== (yield* realPath(cwd)) || (yield* mainOf(cwd)) !== repo) {
       return yield* fail(stale);
@@ -205,8 +209,10 @@ const verify = (repo: string, candidate: Terminal, id: string) =>
         );
       }
     }
+    // Pi creates the file at its first prompt, seconds after its claim, then writes it line by line.
     const header = yield* readText(r.session_file).pipe(
       Effect.flatMap((content) => parseJson(content.split("\n")[0])),
+      Effect.mapError((error) => notYet(messageOf(error))),
       Effect.flatMap(decodeRecord(Header, "original persisted session header mismatch")),
     );
     if (header.type !== "session" || header.id !== session || (yield* realOr(header.cwd)) !== (yield* realPath(cwd))) {

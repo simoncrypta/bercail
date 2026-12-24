@@ -1,6 +1,6 @@
 // A retry of the request that made the task's latest creation: it finishes an
 // UNKNOWN creation, binds the desk it started, and queues its message there.
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import type { Env, Proc } from "../platform/capabilities.ts";
 import { messageOf } from "../json.ts";
 import { isTrail } from "../jobs/trails.ts";
@@ -8,7 +8,7 @@ import { create, leftover, unstack } from "./create.ts";
 import type { Answer } from "./create.ts";
 import { partial } from "./history.ts";
 import type { Handoff } from "./history.ts";
-import { fail } from "./host.ts";
+import { DispatchError, fail } from "./host.ts";
 import { prFacts, reserve, save } from "./issue.ts";
 import type { Job } from "./issue.ts";
 import { same } from "./model.ts";
@@ -31,6 +31,10 @@ export interface Retry {
   readonly released: ReadonlySet<string>;
   readonly kept: (branch: string) => Effect.Effect<boolean, never, Proc | Env>;
 }
+
+// How long after its handoff a desk may still be starting. Pi takes seconds; a
+// session file missing for longer is lost, and dispatch refuses it.
+const STARTING_MS = 5 * 60_000;
 
 export const retryCreation = ({ repo, value, task, prior, target, history, input, request, released, kept }: Retry) =>
   Effect.gen(function* () {
@@ -126,7 +130,28 @@ export const retryCreation = ({ repo, value, task, prior, target, history, input
     if (prior.status === "started") {
       const binding = !task.owner;
       const bound = task.owner ?? (yield* startedOwner(prior, task.branch));
-      const verified = bound ? yield* findOwner(repo, value.id, target, bound, !!task.forkReason, history) : null;
+      const at = history.findLast((r) => r.desk === bound?.desk && r.session === bound?.session)?.at ?? "";
+      const recent = (yield* Clock.currentTimeMillis) - Date.parse(at) < STARTING_MS;
+      const verified = bound
+        ? yield* findOwner(repo, value.id, target, bound, !!task.forkReason, history).pipe(
+            // A desk a follow-up bound had written all of it.
+            Effect.catchIf(
+              (error) => binding && recent && error instanceof DispatchError && !!error.starting,
+              () => Effect.succeed("starting" as const),
+            ),
+          )
+        : null;
+      if (verified === "starting") {
+        const answer: Answer = {
+          status: prior.status,
+          creation: prior.result,
+          authority: false,
+          retry: true,
+          ready: false,
+          next: `desk ${String(bound?.desk)}'s Pi is still starting, and nothing was queued; retry this requestId once it is up (--wait-ready waits for it)`,
+        };
+        return answer;
+      }
       if (!verified) {
         return yield* fail(
           task.owner

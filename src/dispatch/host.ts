@@ -10,10 +10,12 @@ import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { CommandError, step } from "../reasons.ts";
 
-// timedOut: a bd call ran out of time and may still have written.
+// timedOut: a bd call ran out of time and may still have written. starting:
+// what is missing is what a new desk's Pi writes as it starts.
 export class DispatchError extends Schema.TaggedError<DispatchError>()("DispatchError", {
   message: Schema.String,
   timedOut: Schema.optional(Schema.Boolean),
+  starting: Schema.optional(Schema.Boolean),
 }) {}
 
 export const fail = (message: string) => Effect.fail(new DispatchError({ message }));
