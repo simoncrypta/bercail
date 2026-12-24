@@ -1,5 +1,9 @@
-// Machine-wide test slots (lib/slots.sh): tests/run.sh waits for one, sizes
-// itself to its share, and doctor lists who holds and who waits.
+// The queue for heavy work (src/heavy.ts, bercail heavy) with real processes:
+// tests/run.sh waits its turn and sizes itself to its share, everything heavy
+// here enters it, and doctor lists who holds a slot and who waits.
+// tests/heavy_statechart.test.ts has the order of every step.
+import { writeFileSync } from "node:fs";
+import { cpus } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext, vi } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
@@ -8,8 +12,9 @@ import { shellChild } from "./shell_child.ts";
 vi.setConfig({ testTimeout: 300_000 });
 
 async function fixture(ctx: TestContext) {
-  const { dir, env, need, source } = shellChild();
-  need(ctx, "flock", "jq");
+  const { dir, bin, env, need, source } = shellChild();
+  need(ctx, "flock", "setpriv", "jq");
+  writeFileSync(join(bin, "node"), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
   env.BATS_TEST_TMPDIR = dir;
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   const { direct } = await source(String.raw`{
@@ -27,6 +32,9 @@ setup() {
   mkdir -p "$tree/tests" "$tree/lib" "$tree/node_modules/.bin"
   cp "$ROOT/tests/run.sh" "$tree/tests/"
   cp "$ROOT/lib/slots.sh" "$ROOT/lib/toml.sh" "$tree/lib/"
+  mkdir "$tree/bin"
+  printf '#!/bin/sh\nexec "$ROOT/bin/bercail" "$@"\n' >"$tree/bin/bercail"
+  chmod +x "$tree/bin/bercail"
   export MEET="$BATS_TEST_TMPDIR/meet"
   mkdir -p "$MEET"
   cat >"$tree/node_modules/.bin/bats" <<'EOF'
@@ -43,7 +51,8 @@ EOF
   printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$MEET/vp.$RUN"\n' >"$tree/node_modules/.bin/vp"
   # GNU parallel present, so the count goes to bats as --jobs, and CORES cores.
   printf '#!/bin/sh\nexit 0\n' >"$BATS_TEST_TMPDIR/bin/parallel"
-  printf '#!/bin/sh\necho "${"${CORES:-16}"}"\n' >"$BATS_TEST_TMPDIR/bin/nproc"
+  # Without --all, nproc in a job says the job's share.
+  printf '#!/bin/sh\n[ "$1" = --all ] && echo "${"${CORES:-16}"}" || echo 1\n' >"$BATS_TEST_TMPDIR/bin/nproc"
   chmod +x "$tree/node_modules/.bin/"{bats,vp} "$BATS_TEST_TMPDIR/bin/"{parallel,nproc}
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
   unset BATS_JOBS BERCAIL_TEST_SLOT BERCAIL_TEST_SLOT_WAIT
@@ -74,7 +83,7 @@ await() {
 await_waiter() {
   local _
   for _ in $(seq 100); do
-    grep -q 'waiting for a test slot' "$MEET/$1.out" && return 0
+    grep -q 'waiting for a heavy-work slot' "$MEET/$1.out" && return 0
     sleep 0.1
   done
   fail "$1 is not waiting: $(cat "$MEET/$1.out")"
@@ -129,54 +138,28 @@ it("with one slot, a second run waits for the first, then runs, and says for who
   wait "$pid_b" || fail "b: $(cat "$MEET/b.out")"
   [[ ! -e "$MEET/overlap" ]] || fail "the two runs overlapped"
   [[ -e "$MEET/started.b" ]] || fail "b never ran: $(cat "$MEET/b.out")"
-  grep -qF "tests/run.sh: waiting for a test slot; all 1 ([tests] slots) are taken by:" "$MEET/b.out" || fail "$(cat "$MEET/b.out")"
-  grep -qE "^  tests/run.sh in $tree, pid $(cat "$MEET/pid.a"), since [0-9:]{8}$" "$MEET/b.out" || fail "holder not named: $(cat "$MEET/b.out")"`);
+  grep -qF "tests/run.sh: waiting for a heavy-work slot; all 1 ([tests] slots) are taken by:" "$MEET/b.out" || fail "$(cat "$MEET/b.out")"
+  grep -qE "^  tests/run.sh in $tree, pid $pid_a, since [0-9:]{8}$" "$MEET/b.out" || fail "holder not named: $(cat "$MEET/b.out")"`);
 });
 
-it("waiting runs get the slot in arrival order even when the later run polls first", async (ctx) => {
+it("waiting runs get the slot in the order they came, and one behind another names it", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
-  # Hold b at its first poll until c has either started or reported whom it waits for.
-  export BERCAIL_TEST_SLOT_WAIT=20
-  REAL_SLEEP="$(command -v sleep)"
-  export REAL_SLEEP
-  cat >"$BATS_TEST_TMPDIR/bin/sleep" <<'EOF'
-#!/usr/bin/env bash
-if [[ "$1" == 1 ]]; then
-  touch "$MEET/poll.$RUN"
-  if [[ "$RUN" == b ]]; then
-    for _ in $(seq 150); do
-      [[ -e "$MEET/started.c" || -e "$MEET/poll.c" || -e "$MEET/abort" ]] && exit 0
-      "$REAL_SLEEP" 0.1
-    done
-    echo 'c neither ran nor waited' >&2
-    exit 1
-  fi
-fi
-exec "$REAL_SLEEP" "$@"
-EOF
-  chmod +x "$BATS_TEST_TMPDIR/bin/sleep"
-  teardown() {
-    touch "$MEET/release" "$MEET/abort"
-    wait "${"${pid_a:-}"}" "${"${pid_b:-}"}" "${"${pid_c:-}"}" 2>/dev/null || true
-  }
   start a
   pid_a=$!
   await "$MEET/started.a"
   start b
   pid_b=$!
-  await "$MEET/poll.b"
+  await_waiter b
+  start c
+  pid_c=$!
+  await_waiter c
   touch "$MEET/release"
   wait "$pid_a" || fail "a: $(cat "$MEET/a.out")"
-  # Bash 5.3 can reverse every glob from a shell startup file.
-  echo 'GLOBSORT=-name' >"$MEET/reverse"
-  BASH_ENV="$MEET/reverse" start c
-  pid_c=$!
   wait "$pid_b" || fail "b: $(cat "$MEET/b.out")"
   wait "$pid_c" || fail "c: $(cat "$MEET/c.out")"
   [[ "$(cat "$MEET/order")" == $'a\nb\nc' ]] || fail "runs in order: $(cat "$MEET/order")"
-  grep -qE "pid $pid_b, waiting since [0-9:]{8}" "$MEET/c.out" || fail "waiter not named: $(cat "$MEET/c.out")"
-  ! grep -qF 'all 1 ([tests] slots) are taken' "$MEET/c.out" || fail "slot was free: $(cat "$MEET/c.out")"`);
+  grep -qE "pid $pid_b, waiting since [0-9:]{8}" "$MEET/c.out" || fail "waiter not named: $(cat "$MEET/c.out")"`);
 });
 
 it("a failed probe neither removes an earlier waiter's file nor lets a later run pass", async (ctx) => {
@@ -190,7 +173,7 @@ it("a failed probe neither removes an earlier waiter's file nor lets a later run
   export REAL_FLOCK
   cat >"$BATS_TEST_TMPDIR/bin/flock" <<'EOF'
 #!/usr/bin/env bash
-if [[ -z "${"${BERCAIL_TEST_SLOT:-}"}" && " $* " == *" -s "* ]]; then
+if [[ " $* " == *" -s "* ]]; then
   exit 71
 fi
 exec "$REAL_FLOCK" "$@"
@@ -202,26 +185,7 @@ EOF
   } 9<"$earlier"
   [[ -e "$earlier" ]] || fail "the failed probe removed the earlier waiter's file"
   [[ ! -e "$MEET/started.c" ]] || fail "c passed the earlier waiter"
-  [[ "$status" -eq 1 && "$output" == *"gave up after 0s waiting for a test slot"*"flock exit 71"* ]] || fail "status $status: $output"`);
-});
-
-it("a shell that rejects unmatched globs can join an empty queue", async (ctx) => {
-  const bash = await fixture(ctx);
-  await bash(String.raw`
-  run bash -c 'shopt -s failglob; source "$1/lib/slots.sh"; slot_run first echo ran' _ "$tree"
-  [[ "$status" -eq 0 && "$output" == ran ]] || fail "status $status: $output"`);
-});
-
-it("disabling shell globbing cannot hide an earlier waiter", async (ctx) => {
-  const bash = await fixture(ctx);
-  await bash(String.raw`
-  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
-  {
-    echo 'earlier waiter' >&8
-    flock -n 8
-    BERCAIL_TEST_SLOT_WAIT=0 run bash -fc 'source "$1/lib/slots.sh"; slot_run later echo ran' _ "$tree"
-  } 8>"$XDG_STATE_HOME/bercail/test-slots/wait.000000000001.$$"
-  [[ "$status" -eq 1 && "$output" == *"earlier waiter"* ]] || fail "status $status: $output"`);
+  [[ "$status" -eq 75 && "$output" == *"gave up after 0s waiting for a heavy-work slot"*"could not check $earlier"*"exited 71"* ]] || fail "status $status: $output"`);
 });
 
 it("an unlocked file left by a killed waiter does not block the queue after pid reuse", async (ctx) => {
@@ -242,9 +206,9 @@ it("a run inside one that holds the only slot does not wait for it", async (ctx)
   await bash(String.raw`
   touch "$MEET/release"
   export BERCAIL_TEST_SLOT_WAIT=2
-  RUN=nested run bash -c 'source "$1/lib/slots.sh"; slot_run outer bash "$1/tests/run.sh"' _ "$tree"
+  RUN=nested run "$tree/bin/bercail" heavy --name outer -- bash "$tree/tests/run.sh"
   [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$output" != *"waiting for a test slot"* ]] || fail "the nested run waited: $output"
+  [[ "$output" != *"waiting for a heavy-work slot"* ]] || fail "the nested run waited: $output"
   [[ -e "$MEET/started.nested" ]] || fail "the nested run did not run: $output"
   [[ "$(cat "$MEET/locked.nested")" == 75 ]] || fail "the outer run did not hold the slot"`);
 });
@@ -262,6 +226,7 @@ it("verify-bercail holds a slot during tests and releases it before the CLI driv
   # leave the routine record the drive would otherwise wait ten seconds for.
   cat >"$tree/bin/bercail" <<'EOF'
 #!/bin/sh
+[ "$1" != heavy ] || exec "$ROOT/bin/bercail" "$@"
 flock -n -E 75 "$SLOT" true; echo $? >>"$MEET/drive-locked"
 d="$XDG_STATE_HOME/bercail/routines/verify-tick"
 mkdir -p "$d" && echo '{}' >"$d/runs.jsonl"
@@ -274,16 +239,18 @@ EOF
   [[ "$(sort -u "$MEET/drive-locked")" == 0 ]] || fail "the drive held the slot: $(sort "$MEET/drive-locked" | uniq -c)"`);
 });
 
-it("a run goes in a systemd user scope of its own, out of the Herdr holder's cgroup", async (ctx) => {
+it("a run goes in a systemd user scope of its own, out of the Herdr holder's cgroup, with its share of the cores", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   touch "$MEET/release"
+  slots 2
   systemd_run
   RUN=scoped run bash "$tree/tests/run.sh"
   [[ "$status" -eq 0 ]] || fail "status $status: $output"
   [[ -e "$MEET/started.scoped" ]] || fail "the run did not run: $output"
-  grep -qx -- "--user --scope --quiet --collect --expand-environment=no -- true" "$MEET/systemd-run" || fail "no probe: $(cat "$MEET/systemd-run")"
-  grep -qE -- "^--user --scope --quiet --collect --expand-environment=no --unit bercail-test-[0-9]+ --description tests/run.sh in $tree -- bash $tree/tests/run.sh\$" \
+  words="--user --scope --quiet --collect --expand-environment=no --property CPUQuota=${cpus().length * 50}%"
+  grep -qx -- "$words -- true" "$MEET/systemd-run" || fail "no probe: $(cat "$MEET/systemd-run")"
+  grep -qE -- "^$words --unit bercail-heavy-[0-9]+ --description tests/run.sh in $tree -- bash $tree/tests/run.sh\$" \
     "$MEET/systemd-run" || fail "not scoped: $(cat "$MEET/systemd-run")"`);
 });
 
@@ -296,7 +263,7 @@ it("with no user manager, a run goes on in its slot without a scope, and keeps i
   NO_MANAGER=1 RUN=plain run bash "$tree/tests/run.sh"
   [[ "$status" -eq 3 ]] || fail "status $status: $output"
   [[ -e "$MEET/started.plain" ]] || fail "the run did not run: $output"
-  [[ "$(cat "$MEET/systemd-run")" == "--user --scope --quiet --collect --expand-environment=no -- true" ]] || fail "$(cat "$MEET/systemd-run")"`);
+  [[ "$(cat "$MEET/systemd-run")" == "--user --scope "*" -- true" && "$(wc -l <"$MEET/systemd-run")" == 1 ]] || fail "$(cat "$MEET/systemd-run")"`);
 });
 
 it("a run sizes bats and Vitest to its share of the cores, and BATS_JOBS still wins", async (ctx) => {
@@ -340,22 +307,107 @@ it("without GNU parallel, the files at once times their 4 jobs each is the run's
   grep -q -- "^--jobs 2 --no-parallelize-across-files" "$MEET/bats.small" || fail "$(cat "$MEET/bats.small")"`);
 });
 
-it("killing the pid a slot's line names frees the slot, whatever its file still says", async (ctx) => {
+it("a kill -9 of the pid a slot's line names frees the slot and ends its command, whatever its file still says", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   start a
   pid_a=$!
   await "$MEET/started.a"
-  grep -q "tests/run.sh in $tree, pid $(cat "$MEET/pid.a")," "$XDG_STATE_HOME/bercail/test-slots/slot.1" || fail "no line for run a"
-  kill -9 "$(cat "$MEET/pid.a")"
+  grep -q "tests/run.sh in $tree, pid $pid_a," "$XDG_STATE_HOME/bercail/test-slots/slot.1" || fail "no line for run a"
+  kill -9 "$pid_a"
   await_free
-  grep -q "pid $(cat "$MEET/pid.a")," "$XDG_STATE_HOME/bercail/test-slots/slot.1" || fail "the killed run's line is gone"
+  grep -q "pid $pid_a," "$XDG_STATE_HOME/bercail/test-slots/slot.1" || fail "the killed run's line is gone"
+  # The run itself, bats's parent.
+  for _ in $(seq 100); do kill -0 "$(cat "$MEET/pid.a")" 2>/dev/null || break; sleep 0.1; done
+  ! kill -0 "$(cat "$MEET/pid.a")" 2>/dev/null || fail "the run went on without its slot"
   touch "$MEET/release"
   wait "$pid_a" || true
   rmdir "$MEET/busy" 2>/dev/null || true
   BERCAIL_TEST_SLOT_WAIT=1 RUN=b run bash "$tree/tests/run.sh"
   [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$output" != *"waiting for a test slot"* ]] || fail "b waited for a dead run: $output"`);
+  [[ "$output" != *"waiting for a heavy-work slot"* ]] || fail "b waited for a dead run: $output"`);
+});
+
+it("a process that only carries a job's environment waits for a slot of its own", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  start a
+  pid_a=$!
+  await "$MEET/started.a"
+  export BERCAIL_TEST_SLOT="$XDG_STATE_HOME/bercail/test-slots/slot.1"
+  BERCAIL_TEST_SLOT_WAIT=0 RUN=b run bash "$tree/tests/run.sh"
+  [[ "$status" -eq 75 && "$output" == *"taken by:"*"pid $pid_a,"* ]] || fail "status $status: $output"
+  BERCAIL_TEST_SLOT_WAIT=0 run "$tree/bin/bercail" heavy -- touch "$MEET/ran"
+  touch "$MEET/release"
+  wait "$pid_a"
+  [[ "$status" -eq 75 && ! -e "$MEET/ran" && ! -e "$MEET/started.b" ]] || fail "status $status: $output"`);
+});
+
+it("a job keeps its input, words and status, gets a TERM sent to its runner, and a missing program never waits", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  heavy() { "$tree/bin/bercail" heavy "$@"; }
+  output="$(heavy -- bash -c 'cat; printf "%s|" "$@"; exit 7' _ 'a  b' '$HOME' --help <<<in)" && status=0 || status=$?
+  [[ "$status" -eq 7 && "$output" == $'in\na  b|$HOME|--help|' ]] || fail "status $status: $output"
+  run heavy -- bash -c 'env | grep -E "^BERCAIL_(ROOT|PACKAGED)="'
+  [[ "$status" -eq 1 && -z "$output" ]] || fail "bercail's own variables reached the job: $output"
+  "$tree/bin/bercail" heavy -- bash -c 'trap "exit 9" TERM; touch "$MEET/up"; while :; do sleep 0.1; done' &
+  pid=$!
+  await "$MEET/up"
+  kill "$pid"
+  wait "$pid" && status=0 || status=$?
+  [[ "$status" -eq 9 ]] || fail "TERM: $status"
+  start a
+  pid_a=$!
+  await "$MEET/started.a"
+  # Its name in the queue leaves out the words that may hold a token.
+  BERCAIL_TEST_SLOT_WAIT=0 run heavy -- echo first s3cret
+  [[ "$status" -eq 75 && "$output" == "echo first: waiting for"* && "$output" != *s3cret* ]] || fail "status $status: $output"
+  run heavy -- no-such-program
+  touch "$MEET/release"
+  wait "$pid_a"
+  [[ "$status" -eq 127 && "$output" == "bercail heavy: no-such-program: command not found" ]] || fail "status $status: $output"`);
+});
+
+it("lint, trace and the replay benchmark run again as a job", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  printf '#!/bin/sh\nprintf "%%s\n" "$*" >>"$MEET/bercail"\n' >"$tree/bin/bercail"
+  mkdir -p "$tree/benchmarks/replay" "$tree/.agents/skills/verify-bercail"
+  cp "$ROOT/tests/"{lint,trace}.sh "$tree/tests/"
+  cp "$ROOT/benchmarks/replay/run.sh" "$tree/benchmarks/replay/"
+  for tool in shellcheck inotifywait; do ln -s "$(type -P true)" "$BATS_TEST_TMPDIR/bin/$tool"; done
+  local script
+  for script in tests/lint.sh tests/trace.sh benchmarks/replay/run.sh; do
+    : >"$MEET/bercail"
+    run bash "$tree/$script"
+    [[ "$status" -eq 0 && "$(cat "$MEET/bercail")" == "heavy --name $script -- bash $tree/$script" ]] ||
+      fail "$script: status $status: $output $(cat "$MEET/bercail")"
+  done`);
+});
+
+it("a vp test run by hand becomes a job, and a bats one says how to be one", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  unset TESTS_QUEUED
+  mkdir "$MEET/hand"
+  printf 'export default { test: { include: ["*.test.ts"], globals: true, globalSetup: ["%s/tests/queue.ts"] } };\n' \
+    "$ROOT" >"$MEET/hand/vitest.config.mjs"
+  echo 'test("slot", () => { require("node:fs").writeFileSync(process.env.MEET + "/slot", process.env.BERCAIL_TEST_SLOT); });' \
+    >"$MEET/hand/slot.test.ts"
+  hand() { (cd "$ROOT" && node_modules/.bin/vp test --root "$MEET/hand" --config "$MEET/hand/vitest.config.mjs"); }
+  run hand
+  [[ "$status" -eq 0 && "$(cat "$MEET/slot")" == "$XDG_STATE_HOME/bercail/test-slots/slot.1" ]] || fail "status $status: $output"
+  echo 'test("fails", () => { throw new Error("no"); });' >"$MEET/hand/slot.test.ts"
+  run hand
+  [[ "$status" -eq 1 ]] || fail "a failed run passed: $output"
+
+  printf '@%s "one" { :; }\n' test >"$MEET/hand/one.bats"
+  local bats=("$ROOT/node_modules/.bin/bats" --setup-suite-file "$ROOT/tests/setup_suite.bash" "$MEET/hand/one.bats")
+  run "${"${bats[@]}"}"
+  [[ "$status" -eq 1 && "$output" == *"not in the queue for heavy work; run bash tests/run.sh"* ]] || fail "status $status: $output"
+  run "$tree/bin/bercail" heavy -- "${"${bats[@]}"}"
+  [[ "$status" -eq 0 && "$output" == *"ok 1 one"* ]] || fail "status $status: $output"`);
 });
 
 it("a run gives up after its bounded wait and says so", async (ctx) => {
@@ -367,14 +419,14 @@ it("a run gives up after its bounded wait and says so", async (ctx) => {
   BERCAIL_TEST_SLOT_WAIT=1 RUN=b run bash "$tree/tests/run.sh"
   touch "$MEET/release"
   wait "$pid_a"
-  [[ "$status" -eq 1 ]] || fail "status $status: $output"
+  [[ "$status" -eq 75 ]] || fail "status $status: $output"
   [[ ! -e "$MEET/started.b" ]] || fail "b ran without a slot"
-  [[ "$output" == *"tests/run.sh: gave up after 1s waiting for a test slot"*"raise [tests] slots"* ]] || fail "$output"
+  [[ "$output" == *"bercail heavy: gave up after 1s waiting for a heavy-work slot"*"raise [tests] slots"* ]] || fail "$output"
   ! compgen -G "$XDG_STATE_HOME/bercail/test-slots/wait.*" >/dev/null || fail "b left its wait file"
   BERCAIL_TEST_SLOT_WAIT=08 RUN=c run bash "$tree/tests/run.sh"
   [[ "$status" -eq 0 ]] || fail "a wait of 08 seconds: $output"
   BERCAIL_TEST_SLOT_WAIT=0.5 run bash "$tree/tests/run.sh"
-  [[ "$status" -eq 1 && "$output" == *"BERCAIL_TEST_SLOT_WAIT must be whole seconds, not 0.5"* ]] || fail "$output"`);
+  [[ "$status" -eq 75 && "$output" == *"BERCAIL_TEST_SLOT_WAIT must be whole seconds, not 0.5"* ]] || fail "$output"`);
 });
 
 it("a slot file flock cannot open fails the run at once, not as a wait", async (ctx) => {
@@ -383,9 +435,9 @@ it("a slot file flock cannot open fails the run at once, not as a wait", async (
   mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
   ln -s "$BATS_TEST_TMPDIR/nowhere/slot" "$XDG_STATE_HOME/bercail/test-slots/slot.1"
   BERCAIL_TEST_SLOT_WAIT=30 run bash "$tree/tests/run.sh"
-  [[ "$status" -eq 1 ]] || fail "status $status: $output"
-  [[ "$output" == *"tests/run.sh: could not take test slot $XDG_STATE_HOME/bercail/test-slots/slot.1"* ]] || fail "$output"
-  [[ "$output" != *"waiting for a test slot"* && ! -e "$MEET/started." ]] || fail "$output"`);
+  [[ "$status" -eq 75 ]] || fail "status $status: $output"
+  [[ "$output" == *"could not take a slot (could not open $XDG_STATE_HOME/bercail/test-slots/slot.1"* ]] || fail "$output"
+  [[ "$output" != *"waiting for a heavy-work slot"* && ! -e "$MEET/started." ]] || fail "$output"`);
 });
 
 it("doctor lists who holds a slot and who waits for one", async (ctx) => {
@@ -408,7 +460,7 @@ it("doctor lists who holds a slot and who waits for one", async (ctx) => {
   run doctor
   touch "$MEET/release"
   wait "$pid_a" "$pid_b"
-  grep -qE "^  held  tests/run.sh in $tree, pid $(cat "$MEET/pid.a"), since [0-9:]{8}$" <<<"$output" || fail "$output"
+  grep -qE "^  held  tests/run.sh in $tree, pid $pid_a, since [0-9:]{8}$" <<<"$output" || fail "$output"
   grep -qE "^  waiting  tests/run.sh in $tree, pid $pid_b, waiting since [0-9:]{8}$" <<<"$output" || fail "$output"
   printf '[tests]\nslots = none\n' >"$HOME/.config/bercail/config.toml"
   run doctor

@@ -526,7 +526,7 @@ const main = async () => {
     setup: SETUP,
     timeout: 900,
     keep: false,
-    wrap: ["bash", "-c", 'source "$1" && slot_run "replay check" "${@:2}"', "slot", join(repo, "lib/slots.sh")],
+    wrap: [join(repo, "bin/bercail"), "heavy", "--name", "replay check", "--"],
     sessions: join(homedir(), ".pi/agent/sessions"),
     scorer,
     leaks: [

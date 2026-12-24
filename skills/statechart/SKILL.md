@@ -42,7 +42,8 @@ whichever engine ran). bercail installs it when `[bstack] statechart = true`, an
 the command never installs it. When it is missing it exits 2 with the fix; tell
 the person and stop. When tla-ts cannot run a spec (TlaUnsupportedError: reals,
 `\AA`, a Java override), say the check is blocked; do not drop the rule.
-Each run stops after `STATECHART_TIMEOUT` seconds (600) and exits 2: make the
+Each run waits for its turn in the machine's queue for heavy work and exits 75 when
+it got none, having checked nothing. Each run stops after `STATECHART_TIMEOUT` seconds (600) and exits 2: make the
 constants smaller or add a CONSTRAINT rather than raise it. It needs `timeout`
 from GNU coreutils for that bound, and exits 2 without it.
 

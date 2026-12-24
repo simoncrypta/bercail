@@ -1390,10 +1390,25 @@ const wrappers: Record<string, string[]> = {
   ],
 };
 
+// The command bercail heavy runs, from the words after heavy: its --name may stand anywhere
+// before the --.
+function heavyWords(args: string[]): string[] {
+  const end = args.includes("--") ? args.indexOf("--") : args.length;
+  const words: string[] = [];
+  for (let i = 0; i < end; i++)
+    if (args[i] === "--name") i++;
+    else if (!args[i].startsWith("--name=")) words.push(args[i]);
+  return [...words, ...args.slice(end + 1)];
+}
+
+// heavy's --name may be empty, and must not take the program for its value.
+const withoutEmpties = (words: string[]) =>
+  words.filter((word, i) => word !== "" || (words[i - 1] === "--name" && words.includes("heavy")));
+
 // DROPPED, when given, gets what it read past.
 function commandWords(words: string[], dropped?: Dropped): string[] {
   // Keep legacy conservative classification; help recognition uses the full raw argv.
-  words = words.filter((word) => word !== "");
+  words = withoutEmpties(words);
   let i = 0;
   while (i < words.length) {
     const word = words[i];
@@ -1433,6 +1448,21 @@ function commandWords(words: string[], dropped?: Dropped): string[] {
     if (name === "sudo") {
       dropped?.names.push(name);
       i = skipSudo(words, i, dropped);
+      continue;
+    }
+    // bercail heavy, or bash bin/bercail heavy: it runs the command as it is.
+    // Only as a shell's file, a path: never a -c script that ends in /bercail.
+    let at = i;
+    if (["bash", "sh"].includes(name)) {
+      at++;
+      while (/^[-+]/.test(words[at] ?? "") && !/^[-+][^-]*c/.test(words[at]))
+        at += /^([-+][^-]*[oO]|--rcfile|--init-file)$/.test(words[at]) ? 2 : 1;
+      if (!/^[\w./~${}-]+$/.test(words[at] ?? "")) break;
+    }
+    if (basename(words[at] ?? "") === "bercail" && words[at + 1] === "heavy") {
+      dropped?.names.push("bercail");
+      words = withoutEmpties(heavyWords(words.slice(at + 2)));
+      i = 0;
       continue;
     }
     break;

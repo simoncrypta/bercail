@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 # The issues routine, run = "issues" (docs/routines.md#the-issues-routine). It
 # only reads: its repo's ready issues with its label, from its source; hc's
-# desks; the handoff records; the test slots; the review queue; and the
+# desks; the handoff records; the queue for heavy work; the review queue; and the
 # question ledger. It prints at most one finding, the issue to offer next;
 # Shep asks the person before a desk starts on it (shep/SHEP.md). It keeps no
 # state: what the person answered is in the ledger, on the cards Shep asks

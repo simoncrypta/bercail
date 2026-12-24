@@ -4174,9 +4174,9 @@ openai-codex gpt-6.11-astra 1 1 yes`;
           writeFileSync(join(dir, name), `${name}'s line\n`);
         }
         const section = (env: Record<string, string> = {}) =>
-          resumeRun(home, env, linux, raw).pipe(Effect.map(({ lines }) => from(lines, "Test slots")));
+          resumeRun(home, env, linux, raw).pipe(Effect.map(({ lines }) => from(lines, "Heavy work")));
         const held = [
-          "Test slots (tests/run.sh and the verify-bercail run each take one; [tests] slots = 2):",
+          "Heavy work (each bercail heavy job, test runs and lint included, takes a slot; [tests] slots = 2):",
           "  held  slot.1's line",
         ];
         expect(yield* section()).toEqual([...held, `  waiting  ${live}'s line`]);

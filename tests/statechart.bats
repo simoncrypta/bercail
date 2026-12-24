@@ -324,8 +324,19 @@ SH
 # This checkout's wrapper, java shim and pi-chart beside a stand-in for upstream's
 # command, which records its environment and, given --out, writes CHART there as chart.mmd.
 wrapper() {
-  W="$BATS_TEST_TMPDIR/skill"
+  # As in a checkout, so $BIN is the bin/ it looks in for bercail.
+  W="$BATS_TEST_TMPDIR/skills/statechart/scripts"
   mkdir -p "$W"
+  cat >"$BIN/bercail" <<'SH'
+#!/bin/sh
+[ "$2" != --help ] || exit "${NO_HEAVY:-0}"
+[ "$1" != version ] || exit "${NO_COMPILED:-0}"
+printf '%s\n' "$*" >>"$BATS_TEST_TMPDIR/bercail.log"
+while [ "$1" != -- ]; do shift; done
+shift
+"$@"
+SH
+  chmod +x "$BIN/bercail"
   cp "$ROOT/skills/statechart/scripts/statechart-bstack" "$ROOT/skills/statechart/scripts/tla-ts-java" \
     "$ROOT/skills/statechart/scripts/pi-chart.mjs" "$W/"
   cat >"$W/statechart" <<'SH'
@@ -370,6 +381,22 @@ tools() {
   [[ "$(cat "$BATS_TEST_TMPDIR/upstream.env")" == "TLA2TOOLS=$TLA_TS JAVA=$W/tla-ts-java TLA_TS=$TLA_TS" ]] \
     || fail "upstream saw $(cat "$BATS_TEST_TMPDIR/upstream.env")"
   [[ ! -e "$BATS_TEST_TMPDIR/ran" ]] || fail "a line of statechart.env ran"
+}
+
+@test "statechart-bstack runs once, as a job in the queue for heavy work, and keeps its status" {
+  wrapper
+  tools
+  run env -u TLA2TOOLS -u JAVA TLA_TS="$TLA_TS" UPSTREAM_EXIT=1 "$W/statechart-bstack" "My Spec.tla" --config a.cfg
+  [[ "$status" -eq 1 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/bercail.log")" == "heavy --name statechart My Spec.tla -- sh $W/statechart-bstack My Spec.tla --config a.cfg" ]] \
+    || fail "$(cat "$BATS_TEST_TMPDIR/bercail.log")"
+  # A bercail from before the queue, and one with no compiled program.
+  local old
+  for old in NO_HEAVY NO_COMPILED; do
+    rm -f "$BATS_TEST_TMPDIR/bercail.log" "$BATS_TEST_TMPDIR/upstream.env"
+    run env -u TLA2TOOLS -u JAVA TLA_TS="$TLA_TS" "$old=1" "$W/statechart-bstack" Spec.tla
+    [[ "$status" -eq 0 && -e "$BATS_TEST_TMPDIR/upstream.env" && ! -e "$BATS_TEST_TMPDIR/bercail.log" ]] || fail "$old: exit $status: $output"
+  done
 }
 
 @test "an old statechart.env with only TLC and java exits 2 and says to reconfigure" {

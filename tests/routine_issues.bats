@@ -301,14 +301,14 @@ source_command() {
   loaded "desk t2 on app-2, which it offered, is still open"
 }
 
-@test "the issues routine offers nothing while a test run waits for a slot, and a dead waiter's file is no load" {
+@test "the issues routine offers nothing while a heavy job waits for a slot, and a dead waiter's file is no load" {
   issue app-1 2 2026-11-01T08:00:00Z
   mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
   # No pid is above the kernel's highest, 2^22.
   echo 'tests/run.sh, gone' >"$XDG_STATE_HOME/bercail/test-slots/wait.4194305"
   offers app-1
   echo 'tests/run.sh, waiting' >"$XDG_STATE_HOME/bercail/test-slots/wait.$$"
-  loaded "a test run waits for a slot"
+  loaded "a heavy job waits for a slot"
   [[ -e "$XDG_STATE_HOME/bercail/test-slots/wait.4194305" ]] || fail "the routine removed a waiter's file: it only reads"
 }
 

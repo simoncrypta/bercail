@@ -2,6 +2,17 @@
 # Once per bats run: drop what ties the process to the desk it started from.
 # Each @test then gets its own HOME (test_helper.bash).
 setup_suite() {
+  # A run started by hand holds no slot of the queue for heavy work, and bats
+  # has no way back into it from here. TESTS_QUEUED: a suite a test starts,
+  # whose BERCAIL_TEST_SLOT is dropped below.
+  if [[ -z "${TESTS_QUEUED:-}" ]]; then
+    # shellcheck source=lib/slots.sh
+    (source "${BASH_SOURCE[0]%/*}/../lib/slots.sh" && slot_held) || {
+      printf 'FAIL: this bats run is not in the queue for heavy work; run bash tests/run.sh, which passes options on (-f REGEX tests/land.bats)\n' >&2
+      return 1
+    }
+    export TESTS_QUEUED=1
+  fi
   # mise shims and command wrappers run mise, which reads HOME once it moves:
   # use the tools' own bin dirs, and drop both so a tool mise does not manage
   # here falls through to the system. isolate fails a test that has them back.

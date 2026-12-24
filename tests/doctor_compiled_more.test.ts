@@ -751,30 +751,30 @@ it("test slots print as bash prints them: no folder, an invalid count, no flock,
   const dir = join(state, "test-slots");
   function check(expected: string) {
     const { output } = sameAsBash();
-    expect(words(output, "Test slots")).toBe(expected);
+    expect(words(output, "Heavy work")).toBe(expected);
     return output + "\n";
   }
   check("");
   mkdirSync(dir, { recursive: true });
   writeFileSync(config, "[tests]\nslots = 0\n");
-  expect(check("Test invalid")).toContain("\nTest slots:\n  invalid  [tests] slots = 0 (a whole number above 0)\n");
+  expect(check("Heavy invalid")).toContain("\nHeavy work:\n  invalid  [tests] slots = 0 (a whole number above 0)\n");
   writeFileSync(config, "[tests]\nslots = 3\n");
-  expect(check("Test off")).toContain("; [tests] slots = 3):\n  off  no flock here");
+  expect(check("Heavy off")).toContain("; [tests] slots = 3):\n  off  no flock here");
   symlinkSync(setup("command -v flock"), join(bin, "flock"));
   writeFileSync(join(dir, "slot.1"), "an ended run in /old, pid 1, since 09:00:00\n");
-  check("Test ok");
+  check("Heavy ok");
   const slot = join(dir, "slot.2");
   writeFileSync(slot, "tests/run.sh in /w, pid 4242, since 10:00:00\n");
   const holder = await hold(host, slot);
-  check("Test held");
+  check("Heavy held");
   const waiter = join(dir, `wait.${process.pid}`);
   writeFileSync(waiter, `tests/run.sh in /v, pid ${process.pid}, waiting since 10:00:01\n`);
-  expect(check("Test held waiting")).toContain(`
+  expect(check("Heavy held waiting")).toContain(`
   held  tests/run.sh in /w, pid 4242, since 10:00:00
   waiting  tests/run.sh in /v, pid ${process.pid}, waiting since 10:00:01
 `);
   await stop(holder);
-  check("Test waiting");
+  check("Heavy waiting");
   if (process.geteuid!() === 0) return;
   chmodSync(waiter, 0);
   const { output } = sameAsBash();

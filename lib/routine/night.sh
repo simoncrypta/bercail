@@ -4,7 +4,7 @@
 # its hours, 22:00 to 08:00 local time unless hours says otherwise, it wakes
 # Shep when its repo has ready work and room for a desk, so Shep starts desks
 # under the person's standing rule (shep/SHEP.md). Outside them it reads
-# nothing and prints nothing. It only reads: hc's desks, the test slots, the
+# nothing and prints nothing. It only reads: hc's desks, the heavy-work queue, the
 # memory free, the review queue, bd ready, the handoff records and the
 # question ledger. It starts no desk and keeps no state.
 #
