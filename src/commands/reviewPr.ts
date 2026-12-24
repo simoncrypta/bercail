@@ -18,7 +18,8 @@ import { passResult, summaryResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, snapshot, Stack, stackMarkdown, StateStack, summaryBytes } from "../reviewState.ts";
-import { deskReviewer, reviewerArgv } from "../reviewDesk.ts";
+import { reviewerArgv, ReviewerError } from "../reviewDesk.ts";
+import { deskSession } from "../reviewSession.ts";
 import { deskTurn } from "../reviewTurn.ts";
 import { closeLocks, closeTarget, logicalCwd } from "../reviewClose.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
@@ -521,8 +522,12 @@ const target = Command.make(
 
 const locks = Command.make("close-locks", { stack: Argument.String("stack") }, ({ stack }) => closeLocks(stack));
 
-const orSay = <A, R>(effect: Effect.Effect<A, { readonly line: string }, R>) =>
-  Effect.catch(effect, ({ line }) => Console.error(line).pipe(Effect.andThen(new Failed())));
+const orSay = <A, E, R>(effect: Effect.Effect<A, E | ReviewerError, R>) =>
+  Effect.catchIf(
+    effect,
+    (error): error is ReviewerError => error instanceof ReviewerError,
+    ({ line }) => Console.error(line).pipe(Effect.andThen(new Failed())),
+  );
 
 // The reviewer's deployed argv, NUL-terminated: an argument can hold a newline.
 const deployed = { helper: Argument.String("helper"), profile: Argument.String("profile") };
@@ -533,12 +538,16 @@ const argv = Command.make("reviewer-argv", deployed, ({ helper, profile }) =>
   ),
 );
 
-// The desk's record of itself, once it is this session on the deployed model and pin.
-const reviewer = Command.make(
-  "desk-reviewer",
-  { ...deployed, stack: Argument.String("stack"), session: Argument.String("session") },
-  ({ helper, profile, stack, session }) =>
-    Effect.flatMap(orSay(deskReviewer(helper, profile, stack, session)), (live) => Console.log(compact(live))),
+// The review desk's session, in a desk that runs it (lib/review-desk.sh).
+const session = Command.make(
+  "desk-session",
+  {
+    ...deployed,
+    stack: Argument.String("stack"),
+    worktree: Argument.String("worktree"),
+    space: Argument.String("space"),
+  },
+  (a) => orSay(Effect.flatMap(deskSession(a.helper, a.profile, a.stack, a.worktree, a.space), (id) => Console.log(id))),
 );
 
 const inDesk = Command.make(
@@ -584,7 +593,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     target,
     locks,
     argv,
-    reviewer,
+    session,
     inDesk,
   ]),
 );

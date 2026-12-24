@@ -20,72 +20,29 @@ _review_pi_argv() {
   wait "$!" || exit 1
 }
 
-# A missing or unreadable record is not evidence that Pi quit.
-_review_desk_pid() {
-  jq -ser 'select(length == 1) | .[0].pid | select(type == "number" and . > 0 and floor == .)' \
-    "$R_STACK/desk/pi.json" 2>/dev/null
+# [SPACE]: the review desk's session, in a desk that runs it, started when there is
+# none (src/reviewSession.ts). SPACE defaults to the one on the review worktree.
+_review_desk_session() {
+  local rc=0
+  local -a cmd=(_review_deployed run_compiled desk-session "$R_STACK" "$R_WT" "${1:-}")
+  # A pass in the background ignores Ctrl-C. Node would not, nor would the hc it runs,
+  # so there they get a process group of their own, which a Ctrl-C does not reach.
+  # A TERM or HUP to the pass is passed on, and Bash's notice of the job goes nowhere.
+  if (kill -INT "$BASHPID"); then
+    (
+      set -m
+      "${cmd[@]}" &
+      trap 'kill -TERM -- "-$!"; wait "$!"; exit 143' TERM HUP
+      exec 2>/dev/null
+      wait "$!"
+    ) || rc=$?
+  else
+    "${cmd[@]}" || rc=$?
+    # An exit 130 alone would let the caller carry on after a Ctrl-C.
+    ((rc != 130)) || kill -INT "$BASHPID"
+  fi
+  return "$rc"
 }
-
-# The desk's record of its Pi, once that runs SESSION on the reviewer's model and pin.
-_review_desk_identity() {
-  _review_deployed run_compiled desk-reviewer "$R_STACK" "$1"
-}
-
-_review_desk_session() (
-  local space="${1:-}" session old facts shell i pid
-  _review_pi_argv
-  _review_lock_wait "$R_STACK/desk-init" 30 || die "the review desk is busy starting"
-  trap '_review_unlock "$R_STACK/desk-init"' EXIT
-  if [[ -z "$space" ]]; then
-    _review_need_worktree "$R_WT"
-    space="$(_wt_herdr_space_by_folder "$R_WT")"
-  fi
-  [[ -n "$space" ]] || die "no Herdr space on $R_WT; run bercail review-pr <url> again"
-  session="$(jq -r '.session_id // empty' "$R_STACK/desk.json" 2>/dev/null || true)"
-  if [[ -z "$session" ]]; then
-    session="$(</proc/sys/kernel/random/uuid)"
-    jq -n --arg id "$session" '{session_id: $id}' | _review_write "$R_STACK/desk.json"
-  fi
-  old="$(_wt_herdr_space_desk "$space")"
-  if [[ -n "$old" ]]; then
-    facts="$("$HC" get "$old" --json)" || die "could not inspect the review desk $old"
-    pid="$(_review_desk_pid)" || pid=''
-    if [[ "$(jq -r '.labels["bercail.review.session"] // empty' <<<"$facts")" == "$session" ]] \
-      && [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      _review_desk_identity "$session" >/dev/null || exit 1
-      printf '%s\n' "$session"
-      exit 0
-    fi
-    # Never replace a desk that may be doing the person's work.
-    jq -e '.status.state | IN("idle", "done")' <<<"$facts" >/dev/null \
-      || die "review desk $old is working; let it finish before opening the review session"
-    if [[ -z "$pid" ]] || kill -0 "$pid" 2>/dev/null; then
-      die "cannot verify review desk $old; /quit Pi when idle and close that terminal before reopening the stack"
-    fi
-    "$HC" kill "$old" >/dev/null || exit 1
-    "$HC" rm "$old" >/dev/null || exit 1
-  fi
-  shell="$(_wt_herdr_space_shell "$space")"
-  [[ -n "$shell" ]] || die "the review space has no shell to parent its desk"
-  mkdir -p "$R_STACK/desk/inbox"
-  rm -f "$R_STACK/desk/pi.json"
-  # The desk runs in the stack dir, so Pi reads no project config from the
-  # reviewed repo and its session lives with the stack.
-  TERM=xterm-256color COLORTERM=truecolor "$HC" run --bg --keep --outlive-parent --no-notify \
-    --parent "$shell" --cwd "$R_STACK" --label bercail.role=agent --label "bercail.space=$space" \
-    --label "bercail.review.session=$session" \
-    "$DESK_AGENT" "${R_PI[@]}" --session-dir "$R_STACK/sessions" --session-id "$session" >/dev/null \
-    || die "could not attach the review desk to $session"
-  for ((i = 0; i < 120; i++)); do
-    if _review_desk_pid >/dev/null; then
-      _review_desk_identity "$session" >/dev/null || exit 1
-      printf '%s\n' "$session"
-      exit 0
-    fi
-    sleep 0.5
-  done
-  die "the review desk did not start Pi; see its terminal in the review space"
-)
 
 # One reviewer turn: Pi's json events into OUT. With DESK, the turn runs in the
 # review desk's session (src/reviewTurn.ts). Without, headless in the stack dir, in

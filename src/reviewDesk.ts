@@ -30,18 +30,25 @@ export const reviewerArgv = (helper: string, profile: string) =>
     return Schema.is(Argv)(argv) ? argv : yield* refuse("invalid reviewer profile; run bercail reconfigure");
   });
 
-// The Pi review.ts says runs in the desk, while it does. An unreadable record is none.
+// What review.ts wrote of the Pi it runs in, or nothing when that cannot be read.
+export const deskRecord = (stack: string) =>
+  Effect.map(saved(`${stack}/desk/pi.json`, Schema.Struct({ pid: Schema.Int })), (record) =>
+    record !== undefined && record.pid > 0 ? record : undefined,
+  );
+
+// Signal 0: it asks, and reaches no one. A pid of 0 and below, which deskRecord drops,
+// would name a group, and 7.0 is not how Pi writes its pid.
+export const isLive = (record: { readonly pid: number }) =>
+  Effect.gen(function* () {
+    const alive = (yield* Processes).alive(record.pid).pipe(Effect.orElseSucceed(() => false));
+    return literalAt(record, "pid") === undefined && (yield* alive);
+  });
+
+// The Pi that runs in the desk, while it does.
 export const deskPi = (stack: string) =>
   Effect.gen(function* () {
-    const record = yield* saved(`${stack}/desk/pi.json`, Schema.Struct({ pid: Schema.Int }));
-    // Signal 0: it asks, and reaches no one. 0 and below would name a group, and
-    // 7.0 is not how Pi writes its pid.
-    const alive =
-      record !== undefined &&
-      record.pid > 0 &&
-      literalAt(record, "pid") === undefined &&
-      (yield* (yield* Processes).alive(record.pid).pipe(Effect.orElseSucceed(() => false)));
-    return alive ? record : undefined;
+    const record = yield* deskRecord(stack);
+    return record !== undefined && (yield* isLive(record)) ? record : undefined;
   });
 
 // A running desk keeps its original pin across reconfigure. Check both that pin

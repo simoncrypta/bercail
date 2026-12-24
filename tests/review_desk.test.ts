@@ -1,7 +1,8 @@
-// What review-pr's reviewer runs as (src/reviewDesk.ts) and its turns
-// (src/reviewTurn.ts, and headless in Bash), through lib/review-desk.sh as the passes, the summary and the
-// desk's start ask. The desk's Pi is a stand-in that logs each signal, and so are hc,
-// Pi, gh, origin and gt: no case may call one it does not replace.
+// What review-pr's reviewer runs as (src/reviewDesk.ts), the desk that has its session
+// (src/reviewSession.ts) and its turns (src/reviewTurn.ts, and headless in Bash),
+// through lib/review-desk.sh as the passes and the summary ask. The desk's Pi is a
+// stand-in that logs each signal, and so are hc, the Herdr app, Pi, gh, origin and gt:
+// no case may call one it does not replace.
 import { once } from "node:events";
 import {
   copyFileSync,
@@ -11,6 +12,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -24,11 +26,19 @@ const gptOnly = `gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=${sol}#high
 const refusal =
   "error: cannot verify the review desk model and pin; let it finish, /quit Pi there and reopen the stack\n";
 
+const unverified =
+  "error: cannot verify review desk t9; /quit Pi when idle and close that terminal before reopening the stack\n";
+
+// The last pid is no one's.
+const gone = 2 ** 22 + 1;
+const locks = (stack: string) => readdirSync(stack).filter((name) => name.includes("lock"));
+
 const setup = (ctx: TestContext) => {
   const shell = isolate();
   const { dir, home, stub, run, start, needCompiled } = shell;
   needCompiled(ctx);
-  for (const cli of ["hc", "gh", "origin", "gt", "pi"]) stub(cli, `echo "${cli} $*" >>"${dir}/calls"; exit 1`);
+  for (const cli of ["hc", "herdr-app", "gh", "origin", "gt", "pi"])
+    stub(cli, `echo "${cli} $*" >>"${dir}/calls"; exit 1`);
   const profile = join(home, ".local/share/bercail/pi");
   const stack = join(dir, "stack 7");
   const [inbox, out, err] = [join(stack, "desk/inbox"), join(stack, "pass.jsonl"), join(stack, "pass.err")];
@@ -70,6 +80,32 @@ const setup = (ctx: TestContext) => {
   return { ...shell, stack, inbox, out, err, read, turn, asked, profile, run, bash, deploy, publish, desk, signals };
 };
 
+// The review space s1 on WT. hc says DESK of its one desk t9, or has none, and gives
+// one it starts a Pi that publishes PI for its session.
+const inSpace = ({ dir, stub, read, stack, bash }: ReturnType<typeof setup>) => {
+  const wt = join(dir, "widgets.review-7");
+  mkdirSync(wt);
+  const say = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value));
+  const space = (desk?: object, pi?: object, tabs: object[] = [{ terminals: [{ terminal: "t-sh" }] }]) => {
+    const spaces = [{ id: "s0", folder: dir }];
+    say("spaces.json", { spaces: [...spaces, { id: "s1", folder: wt, tabs }] });
+    say("desks.json", { terminals: [{ address: "t9", state: desk ? "live" : "exited" }] });
+    say("facts.json", desk ?? {});
+    say("pi.json", { ...pi, session: "SESSION" });
+  };
+  stub("herdr-app", `[ "$1" = ls ] && cat "${dir}/spaces.json"`);
+  const guarded = `[ -L "${stack}/desk-init.lock" ] && [ ! -e "${stack}/desk/pi.json" ] || echo unguarded >>"${dir}/calls"`;
+  const starts = `${guarded}; env | grep -E '^(TERM|COLORTERM|BERCAIL_ROOT)=' | sort >"${dir}/env"; for id; do :; done
+    ! grep -q pid "${dir}/pi.json" || sed "s/SESSION/$id/" "${dir}/pi.json" >"${stack}/desk/pi.json"`;
+  const answers = `ls) cat "${dir}/desks.json" ;; get) cat "${dir}/facts.json" ;; run) ${starts} ;;`;
+  stub("hc", `{ printf '%s|' "$@"; echo; } >>"${dir}/hc-calls"; case "$1" in ${answers} esac`);
+  // What hc was asked to do, but for the lookups.
+  const did = () => read(join(dir, "hc-calls")).match(/^(kill|rm|run)\|[^]*?\|$/gm) ?? [];
+  const resumes = () => writeFileSync(join(stack, "desk.json"), JSON.stringify({ session_id: session }));
+  const ask = (tree = wt) => bash(`R_WT="${tree}"; _review_desk_session`);
+  return { wt, space, did, ask, resumes };
+};
+
 const until = async (what: () => unknown) => {
   for (let i = 0; i < 400 && !what(); i++) await sleep(25);
   expect(what()).toBeTruthy();
@@ -108,14 +144,18 @@ it("checks the profile with the pi-log.sh of its own lib, not of the one an upda
 });
 
 it("trusts a desk only while its Pi runs this session on the deployed model and pin", async (ctx) => {
-  const { run, bash, deploy, publish, desk, signals } = setup(ctx);
+  const shell = setup(ctx);
+  const { run, deploy, publish, desk, signals } = shell;
+  const { space, ask, did, resumes } = inSpace(shell);
   const live = { pid: await desk(), session, model: sol, pin: null as string | null };
-  const verdict = (record: object, written = JSON.stringify(record)) => {
-    publish(written);
-    return run(bash('_review_desk_identity "$2"')).output;
+  resumes();
+  space({ status: { state: "idle" }, labels: { "bercail.review.session": session } });
+  const verdict = (record: object) => {
+    publish(JSON.stringify(record));
+    return run(ask()).output;
   };
-  // As it wrote it, for review.ts to compare with itself.
-  expect(verdict(live)).toBe(`${JSON.stringify(live)}\n`);
+  const trusted = `${session}\n`;
+  expect(verdict(live)).toBe(trusted);
   const { pin: _, ...unpinned } = live;
   const wrong = [
     unpinned,
@@ -123,15 +163,11 @@ it("trusts a desk only while its Pi runs this session on the deployed model and 
     { ...live, model: "openai/gpt-6.3-astra" },
     { ...live, session: "other" },
   ];
-  // 0 and below would name a process group; the last pid is no one's.
-  const pids = [0, -live.pid, 1.5, `${live.pid}`, 2 ** 22 + 1].map((pid) => ({ ...live, pid }));
-  for (const record of [...wrong, ...pids]) expect(verdict(record), JSON.stringify(record)).toBe(refusal);
-  expect(verdict(live, JSON.stringify(live).replace(`${live.pid}`, `${live.pid}.0`))).toBe(refusal);
+  for (const record of wrong) expect(verdict(record), JSON.stringify(record)).toBe(refusal);
+  // A pid that names no process, or a group, does not say that the desk's Pi quit.
+  for (const pid of [0, -live.pid, 1.5, `${live.pid}`]) expect(verdict({ ...live, pid }), `${pid}`).toBe(unverified);
   deploy(["pi", "--model", `${sol}:high`], gptOnly);
-  expect([verdict(live), verdict({ ...live, pin: sol })]).toEqual([
-    refusal,
-    `${JSON.stringify({ ...live, pin: sol })}\n`,
-  ]);
+  expect([verdict(live), verdict({ ...live, pin: sol })]).toEqual([refusal, trusted]);
   const incomplete = "error: reviewer profile is incomplete; run bercail reconfigure\n";
   for (const [model, models] of [
     ["openai/gpt-6.3-astra", gptOnly],
@@ -143,17 +179,131 @@ it("trusts a desk only while its Pi runs this session on the deployed model and 
   }
   // Not the line it looks for, as grep -x read it: a mixed profile.
   deploy(["pi", "--model", sol], gptOnly.replaceAll("\n", "\r\n"));
-  expect(verdict(live)).toContain(sol);
+  expect(verdict(live)).toBe(trusted);
   deploy(["pi", "--model", ":high"]);
   expect(verdict(live)).toBe("error: empty reviewer model; run bercail reconfigure\n");
   deploy(["pi", "--no-extensions", "-e", "x"]);
   expect(verdict(live)).toBe("error: invalid reviewer profile; run bercail reconfigure\n");
   // A mixed profile with no judge lets Pi choose.
   deploy(["pi", "-e", "x"]);
-  expect(verdict({ ...live, model: "local/any" })).toContain("local/any");
+  expect(verdict({ ...live, model: "local/any" })).toBe(trusted);
   for (const model of ["", "local", "local/a\nb"]) expect(verdict({ ...live, model }), model).toBe(refusal);
-  expect(signals()).toBe("");
+  expect([did(), signals()]).toEqual([[], ""]);
 });
+
+it("starts a desk on the deployed reviewer, and again on the same session when its Pi has quit", async (ctx) => {
+  const shell = setup(ctx);
+  const { dir, env, run, stack, desk, read, publish } = shell;
+  const { space, ask, did } = inSpace(shell);
+  Object.assign(env, { BERCAIL_DESK_AGENT: "/x/agent", TERM: "dumb", COLORTERM: "" });
+  const pi = { pid: await desk(), model: sol, pin: null };
+  space(undefined, pi);
+  const first = run(ask());
+  expect(first).toEqual({ status: 0, output: expect.stringMatching(/^[0-9a-f-]{36}\n$/) });
+  const id = first.output.trim();
+  // In the stack dir, so Pi reads no project config from the reviewed repo.
+  const started =
+    `run|--bg|--keep|--outlive-parent|--no-notify|--parent|t-sh|--cwd|${stack}|--label|bercail.role=agent|` +
+    `--label|bercail.space=s1|--label|bercail.review.session=${id}|/x/agent|pi|--model|${sol}:high|` +
+    `--no-extensions|-e|a file\n.ts|--session-dir|${stack}/sessions|--session-id|${id}|`;
+  expect(did()).toEqual([started]);
+  expect(read(join(dir, "env"))).toBe("COLORTERM=truecolor\nTERM=xterm-256color\n");
+  publish(JSON.stringify({ ...pi, pid: gone }));
+  space({ status: { state: "done" } }, pi);
+  expect(run(ask())).toEqual(first);
+  expect(did()).toEqual([started, "kill|t9|", "rm|t9|", started]);
+  expect(locks(stack)).toEqual([]);
+});
+
+it("leaves a desk alone that is at work or that it cannot tell from the person's", async (ctx) => {
+  const shell = setup(ctx);
+  const { run, desk, publish, signals } = shell;
+  const { space, ask, did, resumes } = inSpace(shell);
+  resumes();
+  const mine = await desk();
+  const working = "error: review desk t9 is working; let it finish before opening the review session\n";
+  for (const [state, label, pid, said] of [
+    ["working", session, gone, working],
+    ["blocked", "other", mine, working],
+    [undefined, session, gone, working],
+    ["idle", "other", mine, unverified],
+    ["done", undefined, mine, unverified],
+  ] as const) {
+    space({ status: { state }, labels: { "bercail.review.session": label } });
+    publish(JSON.stringify({ pid, session, model: sol, pin: null }));
+    expect(run(ask()), `${state} ${label}`).toEqual({ status: 1, output: said });
+  }
+  // Not how Pi writes its pid, so not a live record of this session.
+  space({ status: { state: "working" }, labels: { "bercail.review.session": session } });
+  publish(`{"pid":${mine}.0,"session":"${session}","model":"${sol}","pin":null}`);
+  expect(run(ask())).toEqual({ status: 1, output: working });
+  expect([did(), signals()]).toEqual([[], ""]);
+});
+
+it("says why it has no desk", (ctx) => {
+  const shell = setup(ctx);
+  const { dir, stub, run, stack } = shell;
+  const { wt, space, ask, resumes } = inSpace(shell);
+  const why = (tree?: string) => run(ask(tree)).output;
+  resumes();
+  space(undefined, undefined, []);
+  expect(why("")).toBe(`error: no review worktree in ${stack}/stack.json; run review-pr <url> again\n`);
+  expect(why(`${dir}/x`)).toBe(`error: no Herdr space on ${dir}/x; run bercail review-pr <url> again\n`);
+  expect(why()).toBe("error: the review space has no shell to parent its desk\n");
+  space();
+  // A checkout that is gone still names its space. With two desks there, it takes neither.
+  rmSync(wt, { recursive: true });
+  symlinkSync(dir, join(dir, "link"));
+  const two = JSON.stringify({ terminals: ["t8", "t9"].map((address) => ({ address, state: "live" })) });
+  stub("hc", `[ "$1" = ls ] && echo '${two}' && exit; echo "no core for $1" >&2; exit 1`);
+  const said = "Space s1 has ambiguous desks\nno core for run\n";
+  expect(why(join(dir, "link/widgets.review-7"))).toBe(
+    `${said}error: could not attach the review desk to ${session}\n`,
+  );
+});
+
+// The gather and ui ask in an if, where an exit status alone would let them carry on.
+for (const background of [false, true]) {
+  it(`a Ctrl-C while the desk starts ${background ? "does not reach a background pass" : "ends its caller"}`, async (ctx) => {
+    const shell = setup(ctx);
+    const { dir, bash, start, stack, desk, publish, read } = shell;
+    const { wt, space, did, resumes } = inSpace(shell);
+    resumes();
+    space();
+    const pid = await desk();
+    const asks = `if _review_desk_session; then echo ready; else echo went on; fi >"${dir}/after" 2>&1`;
+    const caller = start(bash(`R_WT="${wt}"; ${background ? `{ ${asks}; } & trap : INT; wait || wait` : asks}`));
+    await until(() => did().length);
+    const ended = once(caller, "exit");
+    process.kill(-caller.pid!, "SIGINT");
+    if (background) {
+      await sleep(300);
+      publish(JSON.stringify({ pid, session, model: sol, pin: null }));
+    }
+    expect(await ended).toEqual(background ? [0, null] : [null, "SIGINT"]);
+    expect([read(join(dir, "after")), did().length, locks(stack)]).toEqual([
+      background ? `${session}\nready\n` : "",
+      1,
+      [],
+    ]);
+  });
+}
+
+for (const signal of ["SIGTERM", "SIGHUP"] as const) {
+  it(`a ${signal} to a background pass ends the start of the desk and frees its lock`, async (ctx) => {
+    const shell = setup(ctx);
+    const { bash, start, stack } = shell;
+    const { wt, space, did, resumes } = inSpace(shell);
+    resumes();
+    space();
+    const caller = start(bash(`R_WT="${wt}"; { _review_desk_session; } & wait`));
+    await until(() => did().length);
+    expect(locks(stack)).toEqual(["desk-init.lock"]);
+    process.kill(-caller.pid!, signal);
+    // Left alone, it would wait a minute for the desk's Pi.
+    await until(() => !locks(stack).length);
+  });
+}
 
 it("a desk turn sends one request and ends with the desk's answer", async (ctx) => {
   const { inbox, out, err, stack, publish, desk, turn, asked, signals, read } = setup(ctx);

@@ -1,0 +1,80 @@
+// The Herdr app's spaces and the desk hc runs in one, asked for as Herdr's layout
+// helper does (config/worktrunk/herdr-layout.sh), with its programs.
+import { basename, dirname } from "node:path";
+import { Console, Effect } from "effect";
+import { realPath } from "./files.ts";
+import { at, jsonOf } from "./json.ts";
+import { Env, Proc } from "./platform/capabilities.ts";
+
+const list = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+
+// A program's exit status, 127 when it cannot start, and its stdout. Its stderr goes
+// to bercail's, but for a lookup's.
+const ask =
+  (name: string, fallback: string, lookup: boolean) =>
+  (args: ReadonlyArray<string>, extra = {}) =>
+    Effect.gen(function* () {
+      // BERCAIL_ROOT is this program's own: a desk hc starts from here must not get it.
+      const { BERCAIL_ROOT: _, ...env } = yield* (yield* Env).vars;
+      const options = { env: { ...env, ...extra }, keepOutputOnSignal: true, stderrFd: lookup ? undefined : 2 };
+      return yield* (yield* Proc)
+        .run(env[name] || fallback, args, options)
+        .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "" })));
+    });
+export const hc = ask("HC_BIN", "hc", false);
+
+const spaces = ask(
+  "HERDR_APP_BIN",
+  "herdr-app",
+  true,
+)(["ls"]).pipe(
+  Effect.flatMap(({ stdout }) => jsonOf(stdout)),
+  Effect.map((said) => list(at(said, "spaces"))),
+);
+
+// The first space on FOLDER, or "". A removed checkout resolves through its parent.
+export const spaceOn = (folder: string) =>
+  Effect.gen(function* () {
+    const parent = Effect.map(realPath(dirname(folder)), (dir) => `${dir}/${basename(folder)}`);
+    const want = yield* realPath(folder).pipe(
+      Effect.catch(() => parent),
+      Effect.orElseSucceed(() => folder),
+    );
+    return text(
+      at(
+        (yield* spaces).find((space) => at(space, "folder") === want),
+        "id",
+      ),
+    );
+  });
+
+// The space's first terminal, its desk's parent, or "".
+export const spaceShell = (id: string) =>
+  Effect.map(spaces, (all) => {
+    const [tab] = list(
+      at(
+        all.find((space) => at(space, "id") === id),
+        "tabs",
+      ),
+    );
+    return text(at(list(at(tab, "terminals"))[0], "terminal"));
+  });
+
+// The space's live desk, or "" for none, and also when hc cannot say which: a failed
+// lookup, a desk with no address, or two.
+export const spaceDesk = (id: string) =>
+  Effect.gen(function* () {
+    const args = ["ls", "--json", "--label", "bercail.role=agent", "--label", `bercail.space=${id}`];
+    const said = yield* ask("HC_BIN", "hc", true)(args);
+    const terminals = said.exitCode === 0 ? at(yield* jsonOf(said.stdout), "terminals") : undefined;
+    const desks = list(terminals).flatMap((t) => (at(t, "state") === "live" ? [text(at(t, "address"))] : []));
+    if (!Array.isArray(terminals) || !desks.every((desk) => /^[A-Za-z0-9_-]+$/.test(desk))) {
+      return "";
+    }
+    if (desks.length > 1) {
+      yield* Console.error(`Space ${id} has ambiguous desks`);
+      return "";
+    }
+    return desks[0] ?? "";
+  });
