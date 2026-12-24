@@ -41,6 +41,7 @@ setup() {
   # shellcheck disable=SC2016 # expands in the stand-in
   printf '%s\n' '#!/usr/bin/env bash' 'name="${"${1#tests/}"}"' 'name="${"${name%.bats}"}"' \
     'while IFS= read -r p; do printf "%s/%s\n" "$PWD" "$p"; done <"tests/$name.reads" >>"$(cat "$MEET/opens")"' \
+    '[[ ! -e "$MEET/other" ]] || grep -F "$(cat "$MEET/watched")/" "$MEET/other" >>"$(cat "$MEET/opens")" || true' \
     '[[ ! -e "$MEET/fail.$name" ]] || exit 1' '[[ ! -e "$MEET/touch.$name" ]] || touch new-file' >"$tree/tests/run.sh"
   printf 'tests/a.bats\n' >"$tree/tests/a.reads"
   printf 'tests/b.bats\n' >"$tree/tests/b.reads"
@@ -50,6 +51,7 @@ setup() {
   mkdir -p "$MEET"
   # shellcheck disable=SC2016 # expands in the stand-in
   printf '%s\n' '#!/usr/bin/env bash' '[[ ! -e "$MEET/dead" ]] || exit 1' \
+    'printf "%s\n" "${"${!#}"}" >"$MEET/watched"' \
     'while (($#)); do [[ "$1" != -o ]] || printf "%s\n" "$2" >"$MEET/opens"; shift; done' \
     'echo "Watches established." >&2' '[[ ! -e "$MEET/short" ]] || exit 0' 'exec sleep 300' \
     >"$BATS_TEST_TMPDIR/bin/inotifywait"
@@ -185,4 +187,53 @@ it("trace.sh writes nothing when the checkout changed during the recording", asy
   [[ "$status" -eq 1 && "$stderr" == *"checkout changed"* ]] || fail "status $status: $output $stderr"
   [[ ! -e "$readers" ]] || fail "wrote sidecars"
   [[ ! -e "$tree/tests/readers.tsv" ]] || fail "wrote the planner cache"`);
+});
+
+it("trace.sh leaves out what another process opens in the checkout during the recording", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  printf '%s\n' lib/a.sh >>"$tree/tests/a.reads"
+  git -C "$tree" commit -qam reads
+  # The stand-in reports these opens only when it watches the folder they are in.
+  printf '%s\n' "$tree/lib/b.sh" "$tree/docs/x.md" >"$MEET/other"
+  trace
+  [[ "$status" -eq 0 ]] || fail "status $status: $output $stderr"
+  assert_readers $'tests/a.bats\tlib/a.sh tests/a.bats\ntests/b.bats\ttests/b.bats'`);
+});
+
+it("trace.sh gives the test the checkout as it is: its branch, tags, and staged, unstaged, new and ignored files", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  git -C "$tree" tag v1
+  git -C "$tree" worktree add -q -b desk "$BATS_TEST_TMPDIR/desk"
+  tree="$BATS_TEST_TMPDIR/desk" readers="$BATS_TEST_TMPDIR/desk/tests/readers"
+  printf 'ignored\n' >"$tree/.gitignore"
+  printf 'staged\n' >"$tree/lib/a.sh"
+  git -C "$tree" add .gitignore lib/a.sh
+  printf 'unstaged\n' >"$tree/lib/b.sh"
+  printf 'new\n' >"$tree/new"
+  printf 'kept\n' >"$tree/ignored"
+  mkdir -p "$tree/read-only/folder" "$BATS_TEST_TMPDIR/copies"
+  chmod a-w "$tree/read-only"
+  export TMPDIR="$BATS_TEST_TMPDIR/copies"
+  seen='git symbolic-ref HEAD; git tag; git status --porcelain; cat lib/a.sh lib/b.sh new ignored'
+  printf '%s\n' "{ $seen; } >\"\$MEET/seen\"" >>"$tree/tests/run.sh"
+  want="$(cd "$tree" && eval "$seen")"
+  trace
+  chmod u+w "$tree/read-only"
+  [[ "$status" -eq 0 ]] || fail "status $status: $output $stderr"
+  [[ "$(cat "$MEET/seen")" == "$want" ]] || fail "saw: $(cat "$MEET/seen")"
+  [[ "$(git -C "$tree" worktree list | wc -l)" -eq 2 ]] || fail "registered the copy"
+  [[ -z "$(ls -A "$TMPDIR")" ]] || fail "left the copy"
+  assert_readers $'tests/a.bats\ttests/a.bats\ntests/b.bats\ttests/b.bats'`);
+});
+
+it("trace.sh writes nothing when the person's checkout changed during the recording", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  printf '%s\n' "touch '$tree/new-file'" >>"$tree/tests/run.sh"
+  git -C "$tree" commit -qam touch
+  trace
+  [[ "$status" -eq 1 && "$stderr" == *"checkout changed"* ]] || fail "status $status: $output $stderr"
+  [[ ! -e "$readers" ]] || fail "wrote sidecars"`);
 });

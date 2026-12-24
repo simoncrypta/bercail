@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # Records the tracked paths each unit test file opens in tests/readers/<name>.reads,
-# for tests/plan.sh --affected. inotifywait watches the
-# checkout while one test file runs at a time, so every open is that file's:
-# what it sources, runs, imports and reads, through any child process. Needs
+# for tests/plan.sh --affected. inotify does not say who opened a file, and
+# other processes read the checkout, so inotifywait watches a private copy while
+# one test file at a time runs in it. Every open is then that file's: what it
+# sources, runs, imports and reads, through any child process. Needs
 # inotify-tools (Linux).
 #   bash tests/trace.sh            every tests/*.bats and tests/*.test.ts file
 #   bash tests/trace.sh FILE...    only those; list just previously recorded
@@ -43,8 +44,9 @@ state() {
 
 if (($#)); then files=("$@"); else files=(tests/*.bats tests/*.test.ts); fi
 mapfile -t files < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort -u)
-tmp="$(mktemp -d)" watcher=""
-trap '[[ -z "$watcher" ]] || kill "$watcher" 2>/dev/null; rm -rf "$tmp"' EXIT
+# The copy holds node_modules, so not in /tmp, which may be memory.
+tmp="$(mktemp -d -p "${TMPDIR:-/var/tmp}")" watcher=""
+trap '[[ -z "$watcher" ]] || kill "$watcher" 2>/dev/null; chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 # The recordings themselves are neither dependencies nor part of the tree
 # size used to recognize tests that copy most of the checkout.
 git ls-files -- ':(exclude)tests/readers/*.reads' | LC_ALL=C sort >"$tmp/tracked"
@@ -55,12 +57,24 @@ else
   cp "$tmp/tracked" "$tmp/known"
 fi
 total="$(wc -l <"$tmp/tracked")"
+before="$(state)"
+# The copy: every file, ignored ones too, with an index and HEAD of its own on
+# the checkout's refs and objects. A linked worktree's .git file, copied, would
+# share its index; git worktree add would list the copy where others look.
+checkout="$PWD" copy="$tmp/checkout" git_dir="$(git rev-parse --absolute-git-dir)"
+mkdir "$copy" "$tmp/git"
+find . -mindepth 1 -maxdepth 1 ! -name .git -exec cp -a -t "$copy" {} +
+for name in HEAD index config.worktree; do
+  [[ ! -f "$git_dir/$name" ]] || cp -p "$git_dir/$name" "$tmp/git/"
+done
+git rev-parse --path-format=absolute --git-common-dir >"$tmp/git/commondir"
+printf 'gitdir: %s\n' "$tmp/git" >"$copy/.git"
+cd "$copy"
 # git status rereads a file whose index entry is as new as the index ("racily
 # clean"): settle the index first, or the first test that runs git status in
 # the checkout reads the whole tree.
 sleep 1
 git status >/dev/null
-before="$(state)"
 
 # Runs test file $1 under inotifywait, the tracked paths it opened in
 # $tmp/paths. Fails when the test failed, or the trace did: a test file always
@@ -118,7 +132,8 @@ for file in "${files[@]}"; do
   fi >"$tmp/${file##*/}.reads"
   printf '%s\t%s paths\n' "$file" "$n"
 done
-[[ "$(state)" == "$before" ]] ||
+# Neither by a test, in the copy, nor by anyone in the checkout.
+[[ "$(state)" == "$before" ]] && cd "$checkout" && [[ "$(state)" == "$before" ]] ||
   { printf 'tests/trace.sh: the checkout changed during the recording; not written\n' >&2; exit 1; }
 # Only successful traces replace a sidecar. Drop those whose test is gone.
 rows=("$tmp"/*.reads)
