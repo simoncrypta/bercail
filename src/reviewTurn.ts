@@ -1,7 +1,9 @@
 // One turn of the reviewer in the review desk's Pi (src/reviewDesk.ts says who that is).
 // Its review.ts takes a request from desk/inbox/ when Pi is idle and writes the turn
 // to OUT. Why a turn fails goes to stderr.
-import { Clock, Effect, Exit } from "effect";
+import { constants } from "node:os";
+import { Clock, Deferred, Effect, Exit } from "effect";
+import { ExitWith } from "./commands/failed.ts";
 import { makeDirectory, readText, remove, writeText } from "./files.ts";
 import { compact } from "./json.ts";
 import { writeWhole } from "./notify/inbox.ts";
@@ -18,15 +20,6 @@ export const deskTurn = (
   prompt: string,
 ) =>
   Effect.gen(function* () {
-    // The caller ends a turn with TERM. A Ctrl-C or a closed terminal reaches this too,
-    // but what they mean is the caller's to say: its exit trap sends the TERM, and a
-    // pass in the background, which ignores Ctrl-C, goes on.
-    const self = yield* Effect.fiber;
-    yield* trapSignals((signal) => {
-      if (signal === "SIGTERM") {
-        self.interruptUnsafe();
-      }
-    });
     const cancel = `${out}.cancel`;
     yield* remove(cancel).pipe(Effect.ignore);
     // Another pass may have held the desk since the caller looked.
@@ -64,4 +57,28 @@ export const deskTurn = (
             )
           : Effect.void,
     );
+  });
+
+// TURN as a caller's job. The caller ends it with TERM. A Ctrl-C or a closed terminal
+// reaches this too, but what they mean is the caller's to say: its exit trap sends the
+// TERM, and a pass in the background, which ignores Ctrl-C, goes on.
+export const turnJob = <A, E, R>(turn: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const self = yield* Effect.fiber;
+    yield* trapSignals((signal) => {
+      if (signal === "SIGTERM") {
+        self.interruptUnsafe();
+      }
+    });
+    return yield* turn;
+  }).pipe(Effect.scoped);
+
+// WORK, ended by any of the three: what it holds is let go, and the status is bash's.
+export const stoppable = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const stop = yield* Deferred.make<never, ExitWith>();
+    yield* trapSignals((signal) => {
+      Deferred.doneUnsafe(stop, new ExitWith({ code: 128 + constants.signals[signal] }));
+    });
+    return yield* Effect.raceFirst(work, Deferred.await(stop));
   }).pipe(Effect.scoped);

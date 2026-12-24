@@ -152,6 +152,24 @@ it("an Origin open does not wait for a browser that keeps origin's output open",
   expect([open().status, existsSync(join(dir, "closed"))]).toEqual([0, false]);
 });
 
+it("a program that a Ctrl-C ended before bercail saw its own is no error, and no draft is tried again", (ctx) => {
+  const ended = "kill -INT $$; sleep 1";
+  const stopped = { status: 130, output: "" };
+  const { open, tool, dir, did, left } = setup(ctx);
+  tool("tuicr", `[ "$2" = list ] || { ${ended}; }; cat "${dir}/sessions.json"`);
+  tool("herdr-app", `[ "$1" != ls ] || cat "${dir}/spaces.json"`);
+  expect([open(), did().filter((line) => line.startsWith("tuicr review add")).length, left()]).toEqual([
+    stopped,
+    1,
+    [],
+  ]);
+  tool("herdr-app", `[ "$1" != ls ] || cat "${dir}/spaces.json"; [ "$1" != do ] || { ${ended}; }`);
+  expect([open(), left()]).toEqual([stopped, []]);
+  const origin = setup(ctx, { git: "origin" });
+  origin.tool("origin", ended);
+  expect(origin.open()).toEqual(stopped);
+});
+
 it("a stop of the open alone also stops its seeding, and frees the lock", async (ctx) => {
   const { start, argv, dir, active, did, left } = setup(ctx);
   writeJson(join(dir, "sessions.json"), []);

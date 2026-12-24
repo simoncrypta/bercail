@@ -143,6 +143,17 @@ it("checks the profile with the pi-log.sh of its own lib, not of the one an upda
   expect(run(argv)).toEqual({ status: 1, output: "mine\n" });
 });
 
+it("says nothing of a profile check that a Ctrl-C ended before bercail saw its own", (ctx) => {
+  const { dir, run, bash } = setup(ctx);
+  mkdirSync(join(dir, "lib"));
+  copyFileSync(join(ROOT, "lib/review-desk.sh"), join(dir, "lib/review-desk.sh"));
+  writeFileSync(join(dir, "lib/pi-log.sh"), "pi_profile_ready() { kill -INT $$; sleep 1; }\n");
+  const argv = bash("_review_pi_argv").map((word) =>
+    word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib/review-desk.sh`),
+  );
+  expect(run(argv)).toEqual({ status: 1, output: "" });
+});
+
 it("trusts a desk only while its Pi runs this session on the deployed model and pin", async (ctx) => {
   const shell = setup(ctx);
   const { run, deploy, publish, desk, signals } = shell;

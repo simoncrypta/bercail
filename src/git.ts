@@ -11,7 +11,7 @@ import { Env, Proc } from "./platform/capabilities.ts";
 
 export const OptionalLocks = Context.Reference<boolean>("bercail/git/OptionalLocks", { defaultValue: () => true });
 
-// Whether a git that SIGINT killed interrupts bercail itself, as a shell does when
+// Whether a child that SIGINT killed interrupts bercail itself, as a shell does when
 // its foreground child dies of SIGINT (bash: 130 for the whole script). The
 // compiled bercail's main sets it; an in-process test leaves it off.
 export const InterruptOnChildSigint = Context.Reference<boolean>("bercail/git/InterruptOnChildSigint", {
@@ -54,6 +54,17 @@ export const childEnv = Effect.gen(function* () {
 // git's UTF-8 text, a leading BOM included.
 const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
 
+// RAN, a child of the person's Ctrl-C too. The signal reaches the whole group, and a
+// child can die of it before bercail sees its own: its failure is no error to report.
+// RAN comes from a run with keepOutputOnSignal.
+export const heedSigint = <A extends object>(ran: A) =>
+  Effect.gen(function* () {
+    if ("signal" in ran && ran.signal === "SIGINT" && (yield* InterruptOnChildSigint)) {
+      yield* interruptSelf;
+    }
+    return ran;
+  });
+
 // A git that cannot start exits 127, as a shell's would.
 export const git = (args: ReadonlyArray<string>, options: GitOptions = {}) =>
   Effect.gen(function* () {
@@ -85,10 +96,7 @@ export const git = (args: ReadonlyArray<string>, options: GitOptions = {}) =>
     if (!options.quiet && ran.stderr !== "") {
       yield* Console.error(ran.stderr.replace(/\n$/, ""));
     }
-    if ("signal" in ran && ran.signal === "SIGINT" && (yield* InterruptOnChildSigint)) {
-      yield* interruptSelf;
-    }
-    return ran;
+    return yield* heedSigint(ran);
   });
 
 // $(git ...): its stdout less the NULs and last line breaks, and whether it exited 0.

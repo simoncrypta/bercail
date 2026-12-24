@@ -1,8 +1,11 @@
 // bercail review-pr's saved stack (tests/review_pr_fixture.ts): prepare, open's seeding and
-// summary-result.
+// the summary's result.
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { compact } from "../src/json.ts";
+import { summaryResult } from "../src/reviewPass.ts";
+import { native } from "./parity_harness.ts";
 import {
   blob,
   dir,
@@ -11,7 +14,6 @@ import {
   failed,
   home,
   meta,
-  ok,
   pr,
   save,
   savedStack,
@@ -671,31 +673,26 @@ printf '%s\\n' "$reply"
     );
   });
 
-  describe("summary-result", () => {
+  describe("the summary's result", () => {
     const fingerprint = blob("input");
     const desk = { fingerprint, session_id: "desk" };
-    const result = (events?: string[], rc = 0) => {
+    const result = async (events?: string[], rc = 0) => {
       if (events) writeFileSync(join(stack, "summary.jsonl"), events.join("\n") + "\n");
-      return run(["summary-result", stack, fingerprint, desk.session_id, String(rc)], home);
+      return compact(await native(summaryResult(stack, fingerprint, desk.session_id, rc)));
     };
     const json = JSON.stringify(summary);
-    const ready = ok(JSON.stringify({ ...summary, status: "ready", ...desk }));
-    const failure = ok(
-      JSON.stringify({
-        status: "failed",
-        ...desk,
-        reason: "the desk did not return a valid stack summary; see summary.err and summary.log",
-      }),
-    );
+    const ready = JSON.stringify({ ...summary, status: "ready", ...desk });
+    const reason = "the desk did not return a valid stack summary; see summary.err and summary.log";
+    const failure = JSON.stringify({ status: "failed", ...desk, reason });
 
-    it("accepts exactly one raw summary, without echoing malformed or invalid replies", () => {
-      expect(result([end(`${json}\n`)])).toEqual(ready);
+    it("accepts exactly one raw summary, without echoing malformed or invalid replies", async () => {
+      expect(await result([end(`${json}\n`)])).toEqual(ready);
       for (const bad of ["", "{}", "{private model text", `${json}\n${json}`]) {
-        expect(result([end(bad)]), bad).toEqual(failure);
+        expect(await result([end(bad)]), bad).toEqual(failure);
       }
     });
 
-    it("keeps extra fields and number spellings from the last complete fence but uses the desk identity", () => {
+    it("keeps extra fields and number spellings from the last complete fence but uses the desk identity", async () => {
       const model = { ...summary, extra: 1, status: "failed", fingerprint: "old", session_id: "model" };
       const decimal = (value: object) => JSON.stringify(value).replace('"extra":1', '"extra":1.0');
       const events = [
@@ -705,20 +702,20 @@ printf '%s\\n' "$reply"
         end(decimal(model)),
         end("```\nAfterword\n```\n{}"),
       ];
-      expect(result(events)).toEqual(ok(decimal({ ...model, status: "ready", ...desk })));
+      expect(await result(events)).toBe(decimal({ ...model, status: "ready", ...desk }));
     });
 
-    it("accepts a retry but fails on a nonzero exit or a final assistant error or abort", () => {
+    it("accepts a retry but fails on a nonzero exit or a final assistant error or abort", async () => {
       const error = end("", "error", "private provider error");
       const tool = JSON.stringify({ type: "message_end", message: { role: "toolResult", stopReason: "stop" } });
-      expect(result([error, end(json)])).toEqual(ready);
-      expect(result([end(json)], 3)).toEqual(failure);
-      expect(result([end(json), error, tool])).toEqual(failure);
-      expect(result([end(json, "aborted")])).toEqual(failure);
+      expect(await result([error, end(json)])).toEqual(ready);
+      expect(await result([end(json)], 3)).toEqual(failure);
+      expect(await result([end(json), error, tool])).toEqual(failure);
+      expect(await result([end(json, "aborted")])).toEqual(failure);
     });
 
-    it("fails silently when summary.jsonl is missing", () => {
-      expect(result()).toEqual(silent(1));
+    it("fails when summary.jsonl is missing", async () => {
+      await expect(result()).rejects.toThrow();
     });
   });
 });

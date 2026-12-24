@@ -30,17 +30,20 @@ const release = (lock: string) =>
     Effect.ignore,
   );
 
+// USE while holding PATH.lock, or nothing when another has it.
+export const ifUnlocked = <A, E, R>(path: string, use: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    take(`${path}.lock`),
+    (got) => (got ? Effect.asSome(use) : Effect.succeedNone),
+    (got) => (got ? release(`${path}.lock`) : Effect.void),
+  );
+
 // USE while holding PATH.lock, tried ten times a second for SECONDS, or once for 0,
 // then BUSY.
 export const withReviewLock = <A, E, R>(path: string, seconds: number, busy: string, use: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
-    const lock = `${path}.lock`;
     for (let tries = 1; ; tries++) {
-      const done = yield* Effect.acquireUseRelease(
-        take(lock),
-        (got) => (got ? Effect.asSome(use) : Effect.succeedNone),
-        (got) => (got ? release(lock) : Effect.void),
-      );
+      const done = yield* ifUnlocked(path, use);
       if (Option.isSome(done)) {
         return done.value;
       }

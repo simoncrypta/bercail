@@ -142,6 +142,17 @@ it("ui says why it has no review space to show, and touches none", (ctx) => {
   expect(did()).toEqual([]);
 });
 
+// A Ctrl-C reaches the app too, which can die of it before bercail sees its own.
+it("an app that a Ctrl-C ended first is no error, for the gather and ui", async (ctx) => {
+  const { start, bash, asks, answer, did, dir, read } = setup(ctx);
+  answer("kill -INT $$; sleep 1");
+  for (const line of [asks, "review_ui"]) {
+    const [status, signal] = await once(start(bash(`{ ${line}; } >"${dir}/said" 2>&1`)), "exit");
+    expect([status, signal, read("said")]).toEqual([null, "SIGINT", ""]);
+  }
+  expect(did()).toHaveLength(2);
+});
+
 // One in the background ignores Ctrl-C, and so must what it asks.
 for (const [who, background] of [
   ["gather", false],

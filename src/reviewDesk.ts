@@ -2,6 +2,7 @@
 // the review desk, the Pi that review.ts says is there.
 import { Effect, Schema } from "effect";
 import { readText } from "./files.ts";
+import { heedSigint } from "./git.ts";
 import { isJsonObject, jsonOf, literalAt } from "./json.ts";
 import { Proc, Processes } from "./platform/capabilities.ts";
 import { saved } from "./reviewCard.ts";
@@ -18,7 +19,10 @@ const Argv = Schema.NonEmptyArray(Schema.String);
 export const reviewerArgv = (helper: string, profile: string) =>
   Effect.gen(function* () {
     const check = ["-c", 'source "$1" && pi_profile_ready "$2"', "review", helper, profile];
-    const ready = yield* (yield* Proc).run("bash", check).pipe(Effect.catch((error) => refuse(error.message)));
+    const ready = yield* (yield* Proc).run("bash", check, { keepOutputOnSignal: true }).pipe(
+      Effect.flatMap(heedSigint),
+      Effect.catch((error) => refuse(error.message)),
+    );
     if (ready.exitCode !== 0) {
       return yield* new ReviewerError({ line: ready.stderr.replace(/\n+$/, "") });
     }

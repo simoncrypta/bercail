@@ -6,6 +6,7 @@ import { Config, Console, Effect, FileSystem, Option, Predicate, Schema, Stdio, 
 import { die } from "./commands/config.ts";
 import { Failed } from "./commands/failed.ts";
 import { entryAt, readText } from "./files.ts";
+import { heedSigint } from "./git.ts";
 import { herdr, herdrQuiet, spaceTabs } from "./herdr.ts";
 import { at, compact, isJsonObject, jsonOf, literalAt, pretty, savedJson } from "./json.ts";
 import { isoNow, writeWhole } from "./notify/inbox.ts";
@@ -58,7 +59,8 @@ const seed = (dir: string, repo: string, pr: number, seconds: number) =>
     const proc = yield* Proc;
     const env = yield* (yield* Env).vars;
     const tuicr = (args: Array<string>, stdin?: Buffer) =>
-      proc.run("tuicr", ["review", ...args], { env, stdin }).pipe(
+      proc.run("tuicr", ["review", ...args], { env, stdin, keepOutputOnSignal: true }).pipe(
+        Effect.flatMap(heedSigint),
         Effect.map(({ exitCode, stdout }) => (exitCode === 0 ? stdout : undefined)),
         Effect.orElseSucceed(() => undefined),
       );
@@ -162,9 +164,14 @@ const openOrigin = (dir: string, repo: string, pr: number) =>
     const opened = yield* Effect.acquireUseRelease(
       Effect.tryPromise(() => openFile("/dev/null", "w")),
       ({ fd }) =>
-        proc.run("origin", ["pr", "view", String(pr), "-R", repo, "--web"], { env, stdoutFd: fd, stderrFd: 2 }),
+        proc.run("origin", ["pr", "view", String(pr), "-R", repo, "--web"], {
+          env,
+          stdoutFd: fd,
+          stderrFd: 2,
+          keepOutputOnSignal: true,
+        }),
       (file) => Effect.promise(() => file.close()),
-    ).pipe(Effect.option);
+    ).pipe(Effect.flatMap(heedSigint), Effect.option);
     if (Option.isNone(opened) || opened.value.exitCode !== 0) {
       return yield* die(`could not open Origin PR #${pr}`);
     }

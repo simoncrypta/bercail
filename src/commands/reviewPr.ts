@@ -14,15 +14,15 @@ import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { moveWorktree, placeWorktree } from "../reviewMove.ts";
 import { openReview } from "../reviewOpen.ts";
-import { passResult, summaryResult } from "../reviewPass.ts";
+import { passResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, runName, savedStack, Stack, stackMarkdown, StateStack } from "../reviewState.ts";
 import { reviewerArgv, ReviewerError } from "../reviewDesk.ts";
 import { deskSession } from "../reviewSession.ts";
 import { openSpace, showStack } from "../reviewSpace.ts";
-import { spawnSummary, summaryInput } from "../reviewSummary.ts";
-import { deskTurn } from "../reviewTurn.ts";
+import { spawnSummary, summarize } from "../reviewSummary.ts";
+import { deskTurn, stoppable, turnJob } from "../reviewTurn.ts";
 import { closeLocks, closeTarget, logicalCwd } from "../reviewClose.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
 import { closeCheck, markedStack } from "../reviewWorktree.ts";
@@ -42,21 +42,6 @@ const result = Command.make(
   { dir: Argument.String("dir"), pr: Argument.Int("pr"), sha: Argument.String("sha"), rc: Argument.Int("rc") },
   ({ dir, pr, sha, rc }) =>
     passResult(dir, pr, sha, rc).pipe(
-      Effect.flatMap(writeResult),
-      Effect.mapError(() => new Failed()),
-    ),
-);
-
-const summary = Command.make(
-  "summary-result",
-  {
-    stack: Argument.String("stack"),
-    fingerprint: Argument.String("fingerprint"),
-    session: Argument.String("session"),
-    rc: Argument.Int("rc"),
-  },
-  ({ stack, fingerprint, session, rc }) =>
-    summaryResult(stack, fingerprint, session, rc).pipe(
       Effect.flatMap(writeResult),
       Effect.mapError(() => new Failed()),
     ),
@@ -166,12 +151,6 @@ const report = Command.make(
       }
       yield* writeResult(yield* reviewReport(stack, data, url, new Set(startedDirs)));
     }).pipe(Effect.mapError(() => new Failed())),
-);
-
-const input = Command.make("summary-input", { stack: Argument.String("stack") }, ({ stack }) =>
-  Effect.gen(function* () {
-    yield* write((yield* summaryInput(stack)) ?? (yield* new Failed()));
-  }).pipe(Effect.mapError(() => new Failed())),
 );
 
 const localStack = Effect.gen(function* () {
@@ -447,10 +426,13 @@ const inDesk = Command.make(
     out: Argument.String("out"),
     prompt: Argument.String("prompt"),
   },
-  (a) => orSay(deskTurn(a.helper, a.profile, a.stack, a.session, a.out, a.prompt)),
+  (a) => orSay(turnJob(deskTurn(a.helper, a.profile, a.stack, a.session, a.out, a.prompt))),
 );
 
-// The start of a summary the stack needs (lib/review-desk.sh).
+// The stack's summary (lib/review-desk.sh), and the start of one that is needed.
+const summary = Command.make("summary", { ...deployed, ...tabbed }, (a) =>
+  orSay(stoppable(summarize(a.helper, a.profile, a.stack, a.worktree, a.self))),
+);
 const spawn = Command.make("spawn-summary", { stack: tabbed.stack, self: tabbed.self }, (a) =>
   spawnSummary(a.stack, a.self),
 );
@@ -470,9 +452,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     prepare,
     eligible,
     report,
-    input,
     result,
-    summary,
     order,
     walk,
     ghStackView,
@@ -490,6 +470,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     open,
     show,
     inDesk,
+    summary,
     spawn,
   ]),
 );

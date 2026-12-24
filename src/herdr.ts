@@ -3,6 +3,7 @@
 import { basename, dirname } from "node:path";
 import { Console, Effect } from "effect";
 import { realPath } from "./files.ts";
+import { heedSigint } from "./git.ts";
 import { at, jsonOf } from "./json.ts";
 import { Env, Proc } from "./platform/capabilities.ts";
 
@@ -18,9 +19,10 @@ const ask =
       // BERCAIL_ROOT is this program's own: a desk hc starts from here must not get it.
       const { BERCAIL_ROOT: _, ...env } = yield* (yield* Env).vars;
       const options = { env: { ...env, ...extra }, keepOutputOnSignal: true, stderrFd: lookup ? undefined : 2 };
-      return yield* (yield* Proc)
-        .run(env[name] || fallback, args, options)
-        .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "" })));
+      return yield* (yield* Proc).run(env[name] || fallback, args, options).pipe(
+        Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "" })),
+        Effect.flatMap(heedSigint),
+      );
     });
 export const hc = ask("HC_BIN", "hc", false);
 

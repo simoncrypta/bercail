@@ -928,19 +928,11 @@ publish_sol() {
   # Viewing a legacy card must not implicitly rerun it or discard a valid result.
   jq '.session_id = "ses_old_headless" | del(.intent_analysis)' "$dir/review.json" >"$LOG/foreign-card.json"
   cp "$LOG/foreign-card.json" "$dir/review.json"
-  (
-    # shellcheck source=/dev/null
-    source "$ROOT/lib/common.sh"
-    # shellcheck source=/dev/null
-    source "$ROOT/lib/review.sh"
-    export BERCAIL_SELF="$BERCAIL"
-    _review_load --stack "$stack"
-    _review_summary_input "$LOG/legacy-summary-input.json" || fail "saved cards without intent_analysis must remain valid summary inputs"
-    # shellcheck disable=SC2329
-    _review_spawn() { printf '%s\n' "$*" >>"$LOG/ui-spawns"; }
-    review_ui --stack "$stack"
-  )
-  grep -q ' review-pr run ' "$LOG/ui-spawns" && fail "ui implicitly reran a ready card"
+  : >"$LOG/pi.runs"
+  "$BERCAIL" review-pr ui --stack "$stack"
+  settle
+  assert_eq 1 "$(grep -c 'Stack summary mode' "$LOG/pi.runs")" "a saved card without intent_analysis is still summarized"
+  grep -q '^Review the PR' "$LOG/pi.runs" && fail "ui implicitly reran a ready card"
   cmp -s "$LOG/foreign-card.json" "$dir/review.json" || fail "ui changed a ready card"
 
   cp "$LOG/desk.json" "$LOG/desk.saved.json"
