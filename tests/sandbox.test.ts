@@ -69,6 +69,18 @@ it("bercail sandbox gives a command its own HOME and 0700 runtime dir, so its hc
   expect(statSync(join(box, "run")).mode & 0o7777).toBe(0o700);
 });
 
+// The guard judges the first word after -- as the program, so an option of exec there must not
+// run a later word.
+it("bercail sandbox runs only the first word after --, never one behind an option of exec", (ctx) => {
+  const { box, run } = sandbox(ctx);
+  expect(run([cli, "sandbox", box, "--", "echo", "ran"]).output).toBe("ran\n");
+  for (const words of [["--"], ["-c"], ["-a", "x"]]) {
+    const result = run([cli, "sandbox", box, "--", ...words, "echo", "ran"]);
+    expect(result.status, result.output).toBe(127);
+    expect(result.output).not.toMatch(/^ran$/m);
+  }
+});
+
 it("bercail sandbox refuses a box that is a link, and makes nothing where it points", (ctx) => {
   const { dir, box, run } = sandbox(ctx);
   const elsewhere = join(dir, "elsewhere");

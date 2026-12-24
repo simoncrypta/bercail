@@ -3136,6 +3136,12 @@ for (const command of [
   "bash --rcfile x bin/bercail heavy -- git push --force",
   "FOO=1 nice bercail heavy -- bercail heavy -- git push --force",
   "bercail heavy -- bash -c 'git push --force'",
+  "bercail sandbox /b -- git push --force",
+  'bash "$PWD/bin/bercail" sandbox "$TMPDIR/b" -- env -i HOME=/b timeout 5 git push --force',
+  "bercail sandbox /b -- bash -c 'cd /b/repo && git push --force'",
+  "bercail scratch run -- git push --force",
+  "bin/bercail scratch run git push --force",
+  "bercail heavy -- bercail sandbox /b -- bercail scratch run -- git push --force",
 ]) {
   test(`shell prefix checks ${command}`, () => blocked(command, auto, /Force-push/));
 }
@@ -3149,6 +3155,57 @@ test("a command behind bercail heavy is judged as itself, for every role", () =>
   }
   blocked('bercail heavy --name "" gh pr merge 5', at("desk", policies.loosest), /gh pr merge/);
 });
+test("a command behind bercail scratch run is judged as itself", () => {
+  const scratch = "~/.local/bin/bercail scratch run -- ";
+  blocked(`${scratch}gh pr merge 5`, at("desk", policies.loosest), /gh pr merge/);
+  asked(`${scratch}git push origin feature`, at("desk", policies.default));
+  blocked(`${scratch}git commit -m x`, judge, /read-only/);
+  blocked(`${scratch}rm -rf /work/x`, judge, /read-only/);
+  allowed(`${scratch}pi --model x`, judge);
+  allowed("bercail scratch sweep --dry-run", judge);
+});
+test("a command in bercail sandbox is judged as itself", () => {
+  const box = 'bercail sandbox "$TMPDIR/b" -- ';
+  for (const input of [at("desk", policies.loosest), at("judge", policies.loosest)]) {
+    blocked(`${box}gh pr merge 5`, input, /gh pr merge/);
+    blocked(`${box}git push origin +main`, input, /starting with \+/);
+    blocked(`${box}bercail land`, input, /is Shep's/);
+    allowed(`${box}npm test`, input);
+  }
+  asked(`${box}git push origin feature`, at("desk", policies.default));
+  asked(`${box}sudo ls`, at("desk", policies.default));
+});
+test("a judge may change a throwaway repo in bercail sandbox, and nothing more", () => {
+  const loosest = at("judge", policies.loosest);
+  const box = 'bercail sandbox "$TMPDIR/b" -- ';
+  const fixture = `${box}bash -c 'cd "$HOME"; git init -q r; echo x > r/f; git -C r add f; git -C r commit -qm x'`;
+  allowed(fixture, loosest);
+  allowed(`${box}bin/bercail catch-up "$TMPDIR/b/r"`, loosest);
+  for (const command of [
+    `${box}git push origin main`,
+    `${box}bash -c 'cd r && git push origin main'`,
+    `${box}gh pr create --fill`,
+    `${box}gh release create v1`,
+    `${box}entire trail --project "" update --title x`,
+    `${box}sudo ls`,
+    `${box}git status > /work/x`,
+    `${fixture}; git commit -m x`,
+    `${box}true $(git commit -m x)`,
+  ])
+    blocked(command, loosest, /read-only/);
+});
+test("a cd in bercail sandbox or scratch run does not move the shell", () => {
+  const input = { ...roles.desk, policies: { "/work": defaultPolicy, "/other": policy({ push: "main" }) } };
+  allowed("cd /other; git push origin main", input);
+  for (const wrapper of ["bercail sandbox /b --", "bercail scratch run --"])
+    asked(`${wrapper} cd /other; git push origin main`, input);
+
+  const top = realpathSync(mkdtempSync(join(tmpdir(), "guard-cd-")));
+  mkdirSync(join(top, ".git"));
+  const listed = { ...defaultPolicy, repo: top, production: [join(top, "deploy.sh")] };
+  asked("bercail sandbox /b -- cd /other; ./deploy.sh", { ...tui, cwd: top, policies: { ...none, [top]: listed } });
+  rmSync(top, { recursive: true, force: true });
+});
 // bash runs the script, and heavy is only its $0.
 for (const command of [
   "bash -c 'git push --force; : /bercail' heavy",
@@ -3156,6 +3213,7 @@ for (const command of [
   "bash -Cc 'git push --force; : /bercail' heavy",
   "bash +c 'git push --force; : /bercail' heavy",
   "bash -c 'git push --force origin HEAD:refs/heads/bercail' heavy -- git status",
+  "bash -c 'git push --force; : /bercail' sandbox /b -- git status",
 ]) {
   test(`a script beside the word heavy is read: ${command}`, () => blocked(command, auto, /Force-push/));
 }
@@ -3166,6 +3224,7 @@ for (const command of [
   "timeout 5 git status",
   "nice -n 5 git diff",
   "bercail heavy --name push -- git diff",
+  "bercail sandbox push -- git diff",
 ]) {
   test(`shell prefix allows reading: ${command}`, () => allowed(command, judge));
 }
@@ -5579,4 +5638,31 @@ test("bercail root goes to the polkit dialog for a desk and Shep, in one shape t
   blocked(root("true"), judge, /read-only/);
   blocked(root("true"), { ...tui, role: "shep-bg" }, /background Shep/i);
   blocked("pkexec true", roles.shep, /bercail root --issue/);
+});
+
+test("a root command behind bercail sandbox or scratch run gets the answer it gets alone", () => {
+  const root = "bercail root --issue bc-1 --why 'restart it, as asked' --";
+  const answers: [string, string[]][] = [
+    // desk, Shep, judge
+    [`${root} systemctl restart bluetooth`, ["allow", "allow", "block"]],
+    [`${root} git push --force`, ["block", "block", "block"]],
+    // An env before it could give it another state folder, with no memory of the person's last no.
+    [`env XDG_STATE_HOME=/x ${root} true`, ["block", "block", "block"]],
+    [`X=1 ${root} true`, ["block", "block", "block"]],
+    [`timeout 9 ${root} true`, ["block", "block", "block"]],
+    ["sudo true", ["ask", "block", "block"]],
+    ["sudo git push --force", ["block", "block", "block"]],
+    ["pkexec true", ["ask", "block", "block"]],
+    ["sudo --version", ["allow", "allow", "allow"]],
+    ["pkexec --help", ["allow", "allow", "allow"]],
+    ["sudo --help true", ["ask", "block", "block"]],
+  ];
+  const nested = "bercail sandbox /b -- bercail scratch run -- ";
+  for (const wrapper of ["", "bercail sandbox /b -- ", "bercail scratch run -- ", "bercail heavy -- ", nested])
+    for (const [command, want] of answers)
+      assertDeepEqual(
+        [tui, roles.shep, judge].map((input) => decision(wrapper + command, input).action),
+        want,
+        wrapper + command,
+      );
 });

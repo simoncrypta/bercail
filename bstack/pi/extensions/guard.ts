@@ -87,6 +87,9 @@ export type GuardInput = {
   gitEnv?: boolean;
   /** Within one command: a GIT_CONFIG* variable now points git at other config. */
   gitConfigEnv?: boolean;
+  /** Within one command: it runs in bercail sandbox, where a read-only role proves things on
+   *  throwaway repos, so it may commit, change the tree and write files there. */
+  boxed?: true;
   /** What entire agent-help lists as read-only: top-level names under "", subcommands under their command. */
   entireHelp?: Record<string, readonly string[]>;
   /** Within one command: an earlier part may have switched the branch. */
@@ -1403,6 +1406,21 @@ function heavyWords(args: string[]): string[] {
   return [...words, ...args.slice(end + 1)];
 }
 
+// The command that bercail heavy, sandbox DIR -- or scratch run runs, from the words after
+// bercail; undefined for its other commands. sandbox's scratch HOME stops no push or merge.
+function bercailRuns(args: string[]): string[] | undefined {
+  if (args[0] === "heavy") return heavyWords(args.slice(1));
+  if (args[0] !== "sandbox" && !(args[0] === "scratch" && args[1] === "run")) return undefined;
+  return args.slice(args[2] === "--" ? 3 : 2);
+}
+
+// The words that bercail heavy, sandbox and scratch run start, one inside another too; WORDS
+// for any other command.
+function unwrapped(words: string[]): string[] {
+  const run = basename(words[0] ?? "") === "bercail" ? bercailRuns(words.slice(1)) : undefined;
+  return run ? unwrapped(run) : words;
+}
+
 // heavy's --name may be empty, and must not take the program for its value.
 const withoutEmpties = (words: string[]) =>
   words.filter((word, i) => word !== "" || (words[i - 1] === "--name" && words.includes("heavy")));
@@ -1452,7 +1470,7 @@ function commandWords(words: string[], dropped?: Dropped): string[] {
       i = skipSudo(words, i, dropped);
       continue;
     }
-    // bercail heavy, or bash bin/bercail heavy: it runs the command as it is.
+    // bercail heavy, sandbox or scratch run, or bash bin/bercail heavy: it runs the command as it is.
     // Only as a shell's file, a path: never a -c script that ends in /bercail.
     let at = i;
     if (["bash", "sh"].includes(name)) {
@@ -1461,9 +1479,10 @@ function commandWords(words: string[], dropped?: Dropped): string[] {
         at += /^([-+][^-]*[oO]|--rcfile|--init-file)$/.test(words[at]) ? 2 : 1;
       if (!/^[\w./~${}-]+$/.test(words[at] ?? "")) break;
     }
-    if (basename(words[at] ?? "") === "bercail" && words[at + 1] === "heavy") {
-      dropped?.names.push("bercail");
-      words = withoutEmpties(heavyWords(words.slice(at + 2)));
+    const run = basename(words[at] ?? "") === "bercail" ? bercailRuns(words.slice(at + 1)) : undefined;
+    if (run) {
+      dropped?.names.push(words[at + 1]);
+      words = withoutEmpties(run);
       i = 0;
       continue;
     }
@@ -3582,7 +3601,7 @@ function ownDeskPush(
 // A commit is local and reversible, so it runs in every repo with a warning; only
 // a push publishes. Read-only roles and background Shep never commit.
 function decideCommit(input: GuardInput): GuardDecision {
-  if (readOnlyRole(input.role)) return block(readOnly);
+  if (readOnlyRole(input.role)) return input.boxed ? allow : block(readOnly);
   if (input.role === "shep-bg") return block(shepBgCommit);
   if (input.role === "autopilot") return approve("autopilot commits to its pull request branch");
   return warn(input.role === "shep" ? shepCommit : deskCommit);
@@ -3614,7 +3633,7 @@ function decideGit(git: GitCall, input: GuardInput, unread: boolean): GuardDecis
   }
   if (sub === "tag" && tagWrites(args)) return decideRelease(git.dir, input);
   if (sub === "commit") return decideCommit(input);
-  if (gitWrite(sub, args)) {
+  if (gitWrite(sub, args) && !input.boxed) {
     const refused = noChange(input.role);
     if (refused) return refused;
   }
@@ -4344,7 +4363,7 @@ function decideWrites(
   if (here.role === "shep-bg" && targets.some((target) => !stream.test(target) && !readOnlyWrite(target, here)))
     decision = worse(decision, block(backgroundOnly));
   // A protected file's reason, below, wins over this one.
-  if (readOnlyRole(here.role) && !targets.every((target) => readOnlyTarget(target, here)))
+  if (readOnlyRole(here.role) && !here.boxed && !targets.every((target) => readOnlyTarget(target, here)))
     decision = worse(decision, block(readOnlyTool));
   if (writesGuardFiles(targets, here)) decision = worse(decision, block(protectedFile));
   if (writesTodoFiles(targets, here)) decision = worse(decision, block(todoFile));
@@ -4507,6 +4526,11 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     if (!help && !bareRead && !bareCd) graphiteAliases = undefined;
     const dropped: Dropped = { names: [] };
     const words = commandWords(raw, dropped);
+    // A redirect on the sandbox's own line is outside the box.
+    if (dropped.names.includes("sandbox") && readOnlyRole(input.role) && !input.boxed) {
+      decision = worse(decision, decideWrites([], [], redirects, here));
+      here.boxed = true;
+    }
     // The text check above stops at the & of 2>&1; the words have no redirect.
     if (
       (secret || input.searchFiles?.length) &&
@@ -4518,7 +4542,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
       if (printsEnv(words, raw)) return block(printsToken);
       if (revealsVault(words, raw) || showsSecret(words, redirects, here)) return block(vaultShown);
     }
-    if (runsAsRoot(words, dropped) && !(rootHelp(raw) && !segment.subs.length))
+    if (runsAsRoot(words, dropped) && !(rootHelp(unwrapped(raw)) && !segment.subs.length))
       decision = worse(
         decision,
         input.role === "shep" ? block(rootShep) : (noChange(input.role) ?? askOr(here, rootAsk, rootHeadless, "setup")),
@@ -4554,7 +4578,9 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
           hiddenArgs,
         }),
       );
-    if (words.length) decision = worse(decision, decideRoot(words, here, hiddenArgs === true));
+    // Behind bercail sandbox, raw starts with bercail whatever stands before bercail root.
+    const prefixed = hiddenArgs === true || unwrapped(raw)[0] !== words[0];
+    if (words.length) decision = worse(decision, decideRoot(words, here, prefixed));
     // op run, npx, node and the like run the command after their flags: it is checked as its own.
     const inner = runWords(words);
     if (inner?.words.length) {
@@ -4608,14 +4634,16 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     // redirect can fail before cd runs, and past a definition a call may undo it, so the
     // shell is in either dir.
     const unseen = piped || subbed;
-    if (words[0] === "cd" || words[0] === "pushd")
+    // bercail sandbox and scratch run start a child, whose cd does not move this shell.
+    const moves = dropped.names.some((name) => name === "sandbox" || name === "scratch") ? undefined : words[0];
+    if (moves === "cd" || moves === "pushd")
       place(
         cwds.flatMap((cwd) => {
           const to = unseen ? undefined : cdTarget(words, cwd, input.home);
           return redirects.length || defined ? [cwd, to] : [to];
         }),
       );
-    else if (words[0] === "popd") place(defined ? [...cwds, undefined] : [undefined]);
+    else if (moves === "popd") place(defined ? [...cwds, undefined] : [undefined]);
     for (const script of shellScripts(words))
       decision = worse(
         decision,
@@ -4736,7 +4764,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     if (isPolicyTrust(words)) decision = worse(decision, input.role === "shep" ? ask(trustAsk) : block(trustCommand));
     if (!help && words[0] === "bercail" && words[1] === "catch-up") {
       input.gitSteps?.push("bercail catch-up");
-      decision = worse(decision, noChange(input.role) ?? allow);
+      if (!here.boxed) decision = worse(decision, noChange(input.role) ?? allow);
       branchMoved = true;
     }
     if (!help) decision = worse(decision, decideCleanup(words, here));

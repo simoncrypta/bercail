@@ -147,7 +147,8 @@ cmd_sandbox() {
   export HOME="$dir/home" XDG_RUNTIME_DIR="$dir/run" TMPDIR="$dir/tmp"
   export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
   export XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
-  exec "$@"
+  # Never an option of exec: the guard reads the first word as the program.
+  exec -- "$@"
 }
 
 cmd_update() {
