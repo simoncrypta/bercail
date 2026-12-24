@@ -101,8 +101,8 @@ function start() {
 const run = (url: string, more: object = {}, signal?: AbortSignal) => start()!.execute("1", { url, ...more }, signal);
 const text = (result: any) => result.content[0].text as string;
 
-it("registers for the lead, a builder and Shep, and not for a role refused the web", () => {
-  for (const role of ["", "lead", "builder", "shep"]) {
+it("registers for the lead, a builder, Shep and the web reader, and not for a role refused the web", () => {
+  for (const role of ["", "lead", "builder", "shep", "web-reader"]) {
     vi.stubEnv("BERCAIL_ROLE", role);
     expect(start(), role).toBeDefined();
   }
@@ -287,6 +287,28 @@ it("caps a long page and saves the full text, marked too, for this user only", a
   const saved = readFileSync(file, "utf8");
   expect(saved).toMatch(/^Untrusted text from the web/);
   expect(saved).toMatch(/line 4999\nend web-[0-9a-f]{12}$/);
+});
+
+it("lets only the web reader find a phrase in a long page, and writes it no file", async () => {
+  const lines = Array.from({ length: 20_000 }, (_, i) => `line ${i}`);
+  lines[15_000] = "The --core.limit\n  flag (new) sets it.";
+  await serve(page(lines.join("\n"), "text/plain"));
+  vi.stubEnv("BERCAIL_ROLE", "web-reader");
+  const whole = await run("http://docs.example/");
+  expect(text(whole)).toMatch(/\[Output truncated\. Use find with a phrase/);
+  expect(whole.details).toMatchObject({ urls: ["http://docs.example/", "http://docs.example/"] });
+  expect(whole.details.body).toContain("line 19999");
+  const found = text(await run("http://docs.example/", { find: "--CORE.limit flag (new)" }));
+  expect(found).toContain("line 14999\nThe --core.limit\n  flag (new) sets it.\nline 15001");
+  expect(found).toMatch(/^Untrusted text from the web/);
+  expect(found.length).toBeLessThan(4000);
+  expect(text(await run("http://docs.example/", { find: "no such words" }))).toContain("(find is not on this page)");
+  expect(text(await run("http://docs.example/", { find: " " }))).toContain("line 0\n");
+  expect(readdirSync(dir)).toEqual([]);
+  vi.stubEnv("BERCAIL_ROLE", "lead");
+  const desk = await run("http://docs.example/", { find: "--core.limit" });
+  expect(text(desk)).toContain("line 0\n");
+  expect(desk.details).toEqual({ status: 200, truncated: true });
 });
 
 it("stops reading a response at 5 MB", async () => {

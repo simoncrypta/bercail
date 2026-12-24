@@ -541,6 +541,13 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
     and (index("\($p)/extensions/pi-emphasis/index.ts") == null)
     and (index("--no-approve") != null) and (index("--no-extensions") != null)' "$p/review.json" >/dev/null \
     || fail "review-pr's reviewer: $(cat "$p/review.json")"
+  jq -e --arg p "$p" '.[0:3] == ["pi", "--model", "openai/gpt-6.3-astra:low"]
+    and (index(["-e", "\($p)/extensions/fallback.ts", "-e", "\($p)/extensions/guard.ts",
+      "-e", "\($p)/extensions/web-fetch.ts", "-e", "\($p)/extensions/web-reader.ts",
+      "--tools", "web_search,web_fetch,answer"]) != null)
+    and (index(["--system-prompt", "\($p)/agents/bstack-web-reader.md", "--append-system-prompt", ""]) != null)
+    and (["--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-context-files",
+      "--no-approve", "--no-session"] - . == [])' "$p/web-reader.json" >/dev/null || fail "the web reader: $(cat "$p/web-reader.json")"
   [[ -f "$p/agents/bstack-headless.md" ]] || fail "headless lead brief"
   jq -e --arg p "$p" '.[0:3] == ["pi", "--model", "openai/gpt-6.3-astra:high"]
     and (index(["-e", "npm:pi-claude-bridge@0.13.4"]) != null)
@@ -577,6 +584,8 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   [[ ! -d "$p/extensions/bercail-guard" ]] || fail "update removes the old managed guard"
   jq -es '[.[0], .[1]["bstack-builder"]] | all(index("--model") == null)' "$p/lead.json" "$p/roles.json" >/dev/null \
     || fail "without GPT, lead and build leave the model to Pi"
+  jq -e '.[0:3] == ["pi", "--model", "opencode-go/kimi-k3.1-pro:low"]' "$p/web-reader.json" >/dev/null \
+    || fail "without GPT, the web reader takes the opencode line: $(cat "$p/web-reader.json")"
   role_is bstack-judge judge claude-bridge/claude-fable-5-2:high bstack-judge
   jq -e '.[0:3] == ["pi", "--model", "claude-bridge/claude-fable-5-2:high"]' "$p/review.json" >/dev/null \
     || fail "review-pr's reviewer follows the judge: $(cat "$p/review.json")"
@@ -973,7 +982,7 @@ SH
   if out="$("$ROOT/bin/bercail" reconfigure 2>&1)"; then fail "reported success with stale fallback.ts"; fi
   [[ "$out" == *'cannot copy fallback.ts'* ]] || fail "$out"
   jq -e '. == {}' "$p/roles.json" >/dev/null
-  jq -es 'all(. == [])' "$p/lead.json" "$p/review.json" >/dev/null
+  jq -es 'all(. == [])' "$p/lead.json" "$p/review.json" "$p/web-reader.json" >/dev/null
   assert_eq 'gpt_only=true' "$(<"$p/models")"
 }
 
@@ -1006,7 +1015,7 @@ gpt_only = true'
     if out="$(deploy_bstack 2>&1)"; then fail "accepted $models: $out"; fi
     [[ "$out" == *GPT-only* ]] || fail "$models: $out"
     jq -e '. == {}' "$p/roles.json" >/dev/null
-    jq -es 'all(. == [])' "$p/lead.json" "$p/review.json" >/dev/null
+    jq -es 'all(. == [])' "$p/lead.json" "$p/review.json" "$p/web-reader.json" >/dev/null
     [[ "$(<"$p/models")" == 'gpt_only=true' ]]
   done
 }
@@ -1211,6 +1220,55 @@ PI
   mv "$project" "$review"
   assert_eq "$web" \
     "$(loads "$review" "$ROOT/bin/bercail-desk-agent")" "a desk in a review worktree"
+}
+
+# bats test_tags=live
+@test "live: the deployed web reader searches through its parent, under the guard, and sends one answer" {
+  local pi out empty="$BATS_TEST_TMPDIR/empty"
+  local -a argv
+  pi="$(HOME="$TEST_REAL_HOME" PATH="$TEST_REAL_PATH" real_pi)"
+  [[ -n "$pi" ]] || skip "Pi not found; live proof not run"
+  need node
+  reset_home
+  write_pi_config
+  export FAKE_PI_READY="claude-bridge openai"
+  deploy_bstack >/dev/null 2>&1 || fail "deploy"
+  ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
+  # Pi adds these to the prompt of a run that names none of its own.
+  mkdir -p "$HOME/.pi/agent"
+  printf 'person-only words\n' | tee "$HOME/.pi/agent/APPEND_SYSTEM.md" "$HOME/.pi/agent/SYSTEM.md" "$HOME/.pi/agent/AGENTS.md" >/dev/null
+  mapfile -t argv < <(jq -r '.[]' "$(PI_DIR)/web-reader.json")
+  # The deployed argv, its bridge and model swapped for the fake provider.
+  cat >"$FAKE_BIN/pi" <<PI
+#!/usr/bin/env bash
+args=()
+while ((\$#)); do
+  case "\$1" in
+    -e) [[ "\$2" == npm:* ]] || args+=("\$1" "\$2"); shift 2 ;;
+    --model) args+=(--model fake-guard/model); shift 2 ;;
+    *) args+=("\$1"); shift ;;
+  esac
+done
+exec $(printf %q "$pi") --offline --mode json -e $(printf %q "$ROOT/tests/pi_guard_provider.ts") "\${args[@]}"
+PI
+  mkdir "$empty"
+  reads() { # calls argv...
+    out="$(node "$ROOT/tests/web_reader_live.ts" "$empty" "$@")" || fail "$out"
+  }
+  reads '[{"query":"limits"},{"url":"http://127.0.0.1:9/private"},{"tool":"answer","input":{"answer":"Zero.","quotes":[{"text":"made up","url":"https://docs.example/"}],"unsure":"nothing"}},{"query":"never"}]' "${argv[@]}"
+  jq -e '.code == 0 and (.sent | map(.type)) == ["search", "answer"] and .sent[0].query == "limits"
+    and (.sent[1].text | startswith("Quotes, each checked against its page: 0. Dropped, not on the page they name: 1."))
+    and (.output | contains("found for limits") and contains("127.0.0.1 has no public address")
+      and contains("You read the public web") and (contains("person-only words") | not))' <<<"$out" >/dev/null || fail "$out"
+  # Roles start with --no-extensions, so its own log shows the guard was there.
+  assert_eq $'web-reader web_search \nweb-reader web_fetch 127.0.0.1:9' \
+    "$(jq -r '"\(.role) \(.tool) \(.command)"' "$HOME/.local/state/bercail/guard-web.jsonl")" "the guard's log"
+  reads '[{"tool":"read","input":{"path":"/etc/hosts"}},null]' "${argv[@]}"
+  jq -e '(.output | contains("Tool read not found")) and .sent == [{type: "failed", why: "the reader ended without an answer"}]' \
+    <<<"$out" >/dev/null || fail "$out"
+  # The second layer: the guard refuses the tool that a wider --tools would give it.
+  reads '[{"tool":"read","input":{"path":"/etc/hosts"}},"true",null]' "${argv[@]/#web_search,web_fetch,answer/read,bash}"
+  jq -e '[.output | scan("The web reader has only web_search, web_fetch and answer")] | length >= 2' <<<"$out" >/dev/null || fail "$out"
 }
 
 # bats test_tags=live

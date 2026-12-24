@@ -37,6 +37,7 @@ const chains: Record<string, string[]> = {
   discuss: ["claude", "opencode"],
   "shep-bg": ["gpt", "opencode"],
   judge: ["sonnet", "glm"],
+  "web-reader": ["gpt", "opencode"],
 };
 const provider = (name: string) => name.split("/")[0];
 const id = (name: string) => name.slice(name.indexOf("/") + 1);
@@ -867,7 +868,8 @@ export default function (pi: ExtensionAPI) {
       else candidates.push(current);
     }
 
-    if (candidates.length) {
+    // A desk waits on the web reader's answer: it fails now, not after a reset.
+    if (candidates.length && role !== "web-reader") {
       const resume = Math.min(...candidates.map(until));
       const text = `Rate limit: ${current} is ${blocked(current)}. Paused until ${clock(resume)}; then the same request goes on.${ctx.mode === "tui" ? " Esc stops waiting." : ""}`;
       noteSession(current, resume);
@@ -914,9 +916,11 @@ export default function (pi: ExtensionAPI) {
       );
     }
 
-    const fix = skipped.some((line) => /claude auth login/.test(line))
-      ? "Run claude auth login, then send the request again."
-      : "Add credits or a subscription, then send the request again.";
+    const fix = candidates.length
+      ? "Ask again after a reset."
+      : skipped.some((line) => /claude auth login/.test(line))
+        ? "Run claude auth login, then send the request again."
+        : "Add credits or a subscription, then send the request again.";
     const text = `${isDead ? "Dead model" : "Rate limit"}: ${current} cannot go on: ${skipped.join("; ")}. ${fix}`;
     ctx.ui.setStatus("bercail-fallback", "stopped");
     ctx.ui.notify(text, "error");

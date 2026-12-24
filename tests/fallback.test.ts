@@ -421,6 +421,7 @@ it.each([
   ["builder", astra, bridgeOpus],
   ["autopilot", astra, bridgeOpus],
   ["shep-bg", astra, kimi],
+  ["web-reader", astra, kimi],
   ["judge", "openai/gpt-6.2-sol", sonnet],
   ["shep", bridgeOpus, kimi],
   ["discuss", bridgeOpus, kimi],
@@ -849,6 +850,22 @@ it.each([
   await desk.turn(failed(kimi, error), { "retry-after": "9" });
   expect(desk.setModel).not.toHaveBeenCalled();
   expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { model: kimi, until: now + 9_000 } }]);
+});
+
+it("the web reader fails at once, naming each reset, when both its models are limited", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "web-reader");
+  chainProfile();
+  const reader = host(as(astra), ["openai", "opencode-go"]);
+  await reader.emit("session_start");
+  await reader.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  reader.ctx.model = as(kimi);
+  const limited = failed(kimi, "429 OpenCode Go usage limit reached");
+  const result = await reader.settle(limited, { "retry-after": "7200" }, undefined, 0);
+  expect(result).toMatchObject({ continue: false, entries: [{ customType: "bercail-fallback-error" }] });
+  expect(result.entries[0].data.text).toBe(
+    `Rate limit: ${kimi} cannot go on: ${kimi}: limited until 14:00; ${astra}: limited until 13:00. Ask again after a reset.`,
+  );
+  expect(reader.entries("bercail-fallback-pause")).toEqual([]);
 });
 
 it("review-pr's reviewer waits on its own model in mixed mode", async () => {

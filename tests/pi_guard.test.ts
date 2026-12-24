@@ -1563,6 +1563,7 @@ test.each([
   ["judge", "denied"],
   ["discuss", "denied"],
   ["autopilot", "denied"],
+  ["web-reader", "denied"],
   ["unknown", "denied"],
   ["lead", "no tool"],
   ["lead", "unset"],
@@ -1703,6 +1704,36 @@ test("web_fetch and web_search run for a desk's lead, a builder and Shep, and ar
       assertEqual(got.action, "block", `${tool} as ${role}`);
       assertMatch(got.reason ?? "", new RegExp(`The ${tool} tool is for a desk's lead`), `${tool} as ${role}`);
     }
+});
+
+test("the web reader may search, fetch and answer, and is refused every other tool", () => {
+  const input = { ...headless, role: "web-reader" };
+  for (const tool of ["web_search", "web_fetch", "answer"]) {
+    assertEqual(decideTool(tool, undefined, { ...input, toolArgs: { q: "x" } }).action, "allow", tool);
+    const token = { q: `ops_eyJ${"x".repeat(250)}` };
+    assertEqual(decideTool(tool, undefined, { ...input, toolArgs: token }).action, "block", tool);
+  }
+  const others = [
+    "read",
+    "ls",
+    "grep",
+    "find",
+    "write",
+    "edit",
+    "tool_search",
+    "codemode",
+    "powershell",
+    "mcp__x__run",
+  ];
+  for (const got of [
+    decideTool("bash", "true", input),
+    ...others.map((tool) => decideTool(tool, undefined, { ...input, toolArgs: {} }, "/tmp/x")),
+  ] as Decision[]) {
+    assertEqual(got.action, "block");
+    assertMatch(got.reason ?? "", /^The web reader has only web_search, web_fetch and answer/);
+  }
+  // No other role gets its answer tool.
+  assertEqual(decideTool("answer", undefined, { ...headless, toolArgs: {} }).action, "block");
 });
 
 test("a web or MCP call that would send a 1Password service-account token is refused, for every role", () => {

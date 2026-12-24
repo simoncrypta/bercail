@@ -396,6 +396,11 @@ const knowsTool = (tool: string) => tool === "bash" || tool === "edit" || tool =
 // Discuss, the judge, and autopilot, which pushes unattended, do not.
 const webTools = new Set(["web_fetch", "web_search"]);
 export const webRoles: ReadonlySet<string> = new Set(["", "lead", "builder", "shep", "shep-bg"]);
+// All the web reader may call: pages in, one answer out (docs/plans/web-reader.md). It is no
+// webRole, so searchKey never reads the Exa key for it.
+const readerTools = new Set([...webTools, "answer"]);
+const readerOnly =
+  "The web reader has only web_search, web_fetch and answer: it reads strangers' pages, so it runs and changes nothing.";
 const webRefused = (tool: string) =>
   `The ${tool} tool is for a desk's lead, a builder and Shep: a fetched page is untrusted text, and this role's word carries weight. Work from the repo, or leave the page for a desk to read.`;
 // A 1Password service-account token, a desk secret's kind: ops_ and a Base64 JSON object
@@ -4834,6 +4839,10 @@ export function decideTool(
   input: GuardInput,
   given?: string,
 ): GuardDecision {
+  if (input.role === "web-reader") {
+    if (!readerTools.has(tool)) return block(readerOnly);
+    return sendsToken(input.toolArgs) ? block(tokenOut) : allow;
+  }
   // read, edit, write, grep, find and ls all take a path; another tool's may not be a string.
   const paths = typeof given === "string" && given ? toolPaths(tool, given, input.home) : [];
   // Before the write rules: a warning there would let a write to the secret through.

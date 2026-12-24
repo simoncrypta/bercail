@@ -119,6 +119,7 @@ export const bstackProfileFiles = [
   "agents/bstack-autopilot.md",
   "agents/bstack-headless.md",
   "agents/bstack-pr-review.md",
+  "agents/bstack-web-reader.md",
   "prompts/validate.md",
   "prompts/handoff.md",
   "prompts/autopilot.md",
@@ -139,6 +140,7 @@ export const bstackProfileFiles = [
   "extensions/review.ts",
   EMPHASIS,
   "extensions/web-fetch.ts",
+  "extensions/web-reader.ts",
   "extensions/mdream/dist/index.mjs",
   "extensions/mdream/dist/plugins.mjs",
   "extensions/mdream/dist/_chunks/const.mjs",
@@ -152,6 +154,7 @@ export const bstackProfileFiles = [
   "models",
   "lead.json",
   "review.json",
+  "web-reader.json",
   "roles.json",
 ] as const;
 

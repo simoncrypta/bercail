@@ -124,6 +124,10 @@ profile data and lists the providers found dead in the last day. See
 - **The rate-limit pause** above, and the chains.
 - **review-pr's reviewer** (`pi/review.json`): the judge's model with only Pi's
   read tools, kept inside the review's stack dir.
+- **The web reader** (`pi/web-reader.json`): the GPT model at low effort, else
+  the `opencode` line's, for one question, with only `web_search`, `web_fetch`
+  and `answer`. Nothing starts it yet
+  ([the plan](../plans/web-reader.md)).
 
 Pi's own settings and logins stay yours: bstack passes everything with flags
 and adds only the bridge package to Pi's settings, plus a 40k compaction

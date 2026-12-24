@@ -1,7 +1,7 @@
 # One confined web reader for every desk
 
-Written 2026-12-23 against `2a799e0b` for bercail-6wm5o. Plan only: nothing here
-is built. Simon picked a fresh reader per question (Q2416) and does not want
+Written 2026-12-23 against `2a799e0b` for bercail-6wm5o. Built so far: the reader
+of slice 1, which nothing starts yet. Simon picked a fresh reader per question (Q2416) and does not want
 setup to need a 1Password service account.
 
 **Decided.** Simon approved this plan (Q2418) and Claude Haiku as the reader's last
@@ -366,7 +366,8 @@ app closes after 60 seconds, and how a Mac behaves.
 Each lands alone. Slices 1, 2 and 4 change `guard.ts`, so they need Simon's LGTM.
 
 0. **The 1Password test** above. Done.
-1. **Holder and reader.** `web-holder.ts`, the reader's prompt, the `answer` tool, the
+1. **Holder and reader.** In three parts that each land alone: the reader, the holder's
+   questions, then the key with `bercail web`. `web-holder.ts`, the reader's prompt, the `answer` tool, the
    guard's `web-reader` role, its row in `fallback.ts` (`gpt`, then `opencode`),
    `find` in `web_fetch` for that role only, and `bercail web status` and `restart`.
    No desk uses it yet, and desks' own tools do not change. Tests use a fake `op`, Exa

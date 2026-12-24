@@ -1,4 +1,4 @@
-// Give the lead, the builder and Shep web_fetch: one web page as Markdown. A page
+// Give the lead, the builder, Shep and the web reader web_fetch: one web page as Markdown. A page
 // can choose where the next fetch goes, by a link, a redirect or its DNS, so each hop
 // is looked up once, refused unless the address is public, and connected to by that
 // address: a second lookup could answer differently (DNS rebinding).
@@ -24,6 +24,8 @@ const MAX_SIZE = 5 * 1024 * 1024;
 const MAX_CONVERT_MS = 3000;
 // What nested lists and quotes put before a line: 25 levels or more.
 const MAX_PREFIX = 100;
+// Characters of the page find shows on each side of a match.
+const FIND_AROUND = 1500;
 const TEXT_TYPE = /^$|^text\/|[/+](x-)?(json|ndjson|xml|yaml|toml|javascript|sh)$/;
 
 // An error whose message is ours alone: what a server wrote, a redirect's host included,
@@ -208,6 +210,26 @@ function toMarkdown(html: string, url: URL): string {
     : text;
 }
 
+// Control characters could drive the terminal that shows the text.
+// eslint-disable-next-line no-control-regex
+export const printable = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+
+// The parts of BODY around each place PHRASE stands, whatever its case and spacing. An empty one,
+// which some models send, stands everywhere: that is all of BODY.
+function around(body: string, phrase: string): string {
+  const words = phrase.trim().split(/\s+/);
+  const wanted = words.map((word) => word.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("\\s+");
+  const parts: { from: number; to: number }[] = [];
+  for (const { index, 0: found } of body.matchAll(new RegExp(wanted, "gi"))) {
+    const from = Math.max(index - FIND_AROUND, 0);
+    const to = index + found.length + FIND_AROUND;
+    const last = parts.at(-1);
+    if (last && from <= last.to) last.to = to;
+    else parts.push({ from, to });
+  }
+  return parts.map(({ from, to }) => body.slice(from, to)).join("\n\n[...]\n\n") || "(find is not on this page)";
+}
+
 async function fetchPage(start: URL, signal: AbortSignal) {
   const { url, response } = await follow(start, signal);
   const contentType = (response.headers["content-type"] ?? "").toLowerCase();
@@ -224,27 +246,24 @@ async function fetchPage(start: URL, signal: AbortSignal) {
   const text = /html/.test(type) ? toMarkdown(body, url) : body;
   const status = response.statusCode ?? 0;
   const cut = whole ? "" : `\n\n[Response cut off at 5 MB]`;
-  // Control characters could drive the terminal that shows the page.
-  const page = `URL: ${url.href}\nStatus: ${status}\n\n${text || "(empty)"}${cut}`.replace(
-    // eslint-disable-next-line no-control-regex
-    /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,
-    "",
-  );
-  return { page, status };
+  return { url: url.href, body: printable(`${text || "(empty)"}${cut}`), status };
 }
 
 export default function (pi: ExtensionAPI) {
   // At session_start, not load: Pi reports two extensions that load one tool name as an
   // error. This one comes first on the command line, so its web_fetch is the one Pi runs.
   pi.on("session_start", () => {
-    if (!webRoles.has(process.env.BERCAIL_ROLE ?? "")) return;
+    const role = process.env.BERCAIL_ROLE ?? "";
+    // It has no tool that opens a file, so it finds its place in a long page instead.
+    const reader = role === "web-reader";
+    if (!webRoles.has(role) && !reader) return;
     pi.registerTool({
       name: "web_fetch",
       label: "Web Fetch",
       description: [
         "Fetch a public http(s) URL and return its text, HTML as Markdown.",
         "It fetches a URL you already have; use web_search to search the web.",
-        `Output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB; the full text is then saved to a temp file whose path is given.`,
+        `Output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB; ${reader ? "use find to see the rest of a long page" : "the full text is then saved to a temp file whose path is given"}.`,
       ].join(" "),
       promptSnippet: "Fetch a web page over http(s) and read it as Markdown",
       promptGuidelines: [
@@ -256,6 +275,11 @@ export default function (pi: ExtensionAPI) {
         timeout: Type.Optional(
           Type.Number({ description: `Seconds to wait (default ${DEFAULT_SECONDS}, max ${MAX_SECONDS})` }),
         ),
+        ...(reader
+          ? {
+              find: Type.Optional(Type.String({ description: "Return only the parts of the page around this phrase" })),
+            }
+          : {}),
       }),
       async execute(_id, params, signal) {
         const fail = (error: string) => ({
@@ -279,7 +303,9 @@ export default function (pi: ExtensionAPI) {
           if (timeout.aborted) return fail(`timed out after ${seconds}s`);
           return fail(error instanceof FetchError ? error.message : `the fetch failed (${codeOf(error)}).`);
         }
-        const { page, status } = fetched;
+        const { url, body, status } = fetched;
+        const part = reader && typeof params.find === "string" ? around(body, params.find) : body;
+        const page = `URL: ${url}\nStatus: ${status}\n\n${part}`;
         // A random mark, so the page cannot write the line that ends it.
         const mark = `web-${randomBytes(6).toString("hex")}`;
         const wrap = (text: string) =>
@@ -289,14 +315,16 @@ export default function (pi: ExtensionAPI) {
         const shown =
           cut.truncatedBy === "bytes" ? Buffer.from(page).subarray(0, DEFAULT_MAX_BYTES).toString() : cut.content;
         let note = "";
-        if (cut.truncated) {
+        if (cut.truncated && reader) note = "\n\n[Output truncated. Use find with a phrase near the part you need.]";
+        else if (cut.truncated) {
           const file = join(mkdtempSync(join(tmpdir(), "web-fetch-")), "page.md");
           writeFileSync(file, wrap(page), { mode: 0o600 });
           note = `\n\n[Output truncated. Full text, ${cut.totalLines} lines, as untrusted: ${file}]`;
         }
         return {
           content: [{ type: "text" as const, text: wrap(shown) + note }],
-          details: { status, truncated: cut.truncated },
+          // The whole page, for the answer tool to check quotes against (web-reader.ts).
+          details: { status, truncated: cut.truncated, ...(reader && { urls: [params.url, url], body }) },
           isError: status >= 400,
         };
       },

@@ -24,11 +24,11 @@ BSTACK_PI_BRIDGE_RESERVE=40000
 # (bstack/pi/extensions/pi-emphasis/UPSTREAM.md): pills and icons in replies.
 BSTACK_PI_EMPHASIS="extensions/pi-emphasis/index.ts"
 # @mdream/js, vendored at the version lib/deps.json knows (its UPSTREAM.md):
-# web-fetch.ts turns HTML into Markdown with it.
-BSTACK_PI_WEB_FETCH=(extensions/web-fetch.ts extensions/mdream/dist/index.mjs extensions/mdream/dist/plugins.mjs
+# web-fetch.ts turns HTML into Markdown with it. web-reader.ts is the web reader's half.
+BSTACK_PI_WEB_FETCH=(extensions/web-fetch.ts extensions/web-reader.ts extensions/mdream/dist/index.mjs extensions/mdream/dist/plugins.mjs
   extensions/mdream/dist/_chunks/{const,markdown-processor,parse,plugin,src,tag-overrides,tailwind,url}.mjs)
 BSTACK_PI_RENDERED=(instructions.md agents/bstack-builder.md agents/bstack-judge.md
-  agents/bstack-autopilot.md agents/bstack-headless.md agents/bstack-pr-review.md prompts/validate.md
+  agents/bstack-autopilot.md agents/bstack-headless.md agents/bstack-pr-review.md agents/bstack-web-reader.md prompts/validate.md
   prompts/handoff.md prompts/autopilot.md prompts/how.md prompts/why.md
   prompts/unslop.md prompts/pr-review.md prompts/bstack-setup.md prompts/statechart.md)
 # herdr-core templates older releases rendered, which herdr-core ran through sh:
@@ -410,6 +410,21 @@ _bstack_pi_review_argv() {
     --append-system-prompt "$(skill_canonical_dir describe)/standard.md")
 }
 
+# The web reader, into BSTACK_PI_ARGV: a fresh Pi for one question, with the three tools the
+# guard lets it use and nothing of the person's or a repo's. MODELS is the rendered models
+# file: its gpt line, else opencode's, as in fallback.ts's chain for it, at low effort. The
+# empty append keeps the person's APPEND_SYSTEM.md out: a page could have it sent out in a URL.
+_bstack_pi_reader_argv() {
+  local model
+  model="$(_bstack_pi_model_id "$(awk '/^(gpt|opencode)=./ { sub(/^[^=]*=/, ""); print; exit }' "$1")")"
+  [[ ! "$model" =~ ^(.*):(off|minimal|low|medium|high|xhigh|max)$ ]] || model="${BASH_REMATCH[1]}"
+  _bstack_pi_model_argv "$model:low"
+  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/guard.ts" -e "$BSTACK_PI_DIR/extensions/web-fetch.ts"
+    -e "$BSTACK_PI_DIR/extensions/web-reader.ts" --tools "web_search,web_fetch,answer"
+    --no-mcp --no-skills --no-prompt-templates --no-context-files --no-approve --no-session -p
+    --system-prompt "$BSTACK_PI_DIR/agents/bstack-web-reader.md" --append-system-prompt "")
+}
+
 # The argv a bstack agent starts with, into BSTACK_PI_COMMAND. BERCAIL_ROLE
 # identifies its role; empty is the lead. A role is a lead's sibling, which the
 # guard lets type into that lead (BERCAIL_SIBLING). Its git opens no editor: no
@@ -454,7 +469,7 @@ _bstack_deploy_pi() {
     extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op
     "${BSTACK_PI_WEB_FETCH[@]}" extensions/mdream/LICENSE.md)
   # The profile holds only what this installs, so a file a release dropped goes with it.
-  prune_for_deploy "$BSTACK_PI_DIR" "${BSTACK_PI_RENDERED[@]}" "${copied[@]}" lead.json review.json roles.json models || return 1
+  prune_for_deploy "$BSTACK_PI_DIR" "${BSTACK_PI_RENDERED[@]}" "${copied[@]}" lead.json review.json web-reader.json roles.json models || return 1
   # Callers test deploy's status, so errexit cannot protect the launch commands.
   for rel in "${BSTACK_PI_RENDERED[@]}"; do
     _bstack_render "$work/src/pi/$rel" "$work/pi-rendered" || return 1
@@ -474,6 +489,8 @@ _bstack_deploy_pi() {
   jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/lead.json" || return 1
   _bstack_pi_review_argv "$(bstack_role_model judge)"
   jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/review.json" || return 1
+  _bstack_pi_reader_argv "$work/models"
+  jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/web-reader.json" || return 1
 
   # Reconfigure and bstack setup render roles without the full install's finalizer.
   deploy_install_file config/pi/extensions/bercail-desk.ts "$BERCAIL_SHARE_DIR/pi-extensions/bercail-desk.ts" || return 1
@@ -506,7 +523,7 @@ _bstack_deploy_pi() {
   for name in "${BSTACK_PI_RETIRED[@]}"; do
     _bstack_remove_ours "$BSTACK_PI_TEMPLATES/$name.md" || return 1
   done
-  for rel in lead.json review.json roles.json; do
+  for rel in lead.json review.json web-reader.json roles.json; do
     copy_file "$work/$rel" "$BSTACK_PI_DIR/$rel" || return 1
   done
   # Publish the GPT-only pair last. A failed rollback can leave argv behind,
@@ -858,7 +875,7 @@ doctor_bstack() {
     fi
   fi
   for rel in "${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts extensions/siblings.ts \
-    extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" "${BSTACK_PI_WEB_FETCH[@]}" models lead.json review.json roles.json; do
+    extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" "${BSTACK_PI_WEB_FETCH[@]}" models lead.json review.json web-reader.json roles.json; do
     if [[ ! -f "$BSTACK_PI_DIR/$rel" ]]; then
       log "  missing  bstack $BSTACK_PI_DIR/$rel (bercail update)"
       missing=1
@@ -966,7 +983,8 @@ _bstack_disable_pi() {
   copy_file "$work/disabled" "$BSTACK_PI_DIR/models" || return 1
   copy_file "$work/empty-roles" "$BSTACK_PI_DIR/roles.json" || return 1
   copy_file "$work/empty-command" "$BSTACK_PI_DIR/lead.json" || return 1
-  copy_file "$work/empty-command" "$BSTACK_PI_DIR/review.json"
+  copy_file "$work/empty-command" "$BSTACK_PI_DIR/review.json" || return 1
+  copy_file "$work/empty-command" "$BSTACK_PI_DIR/web-reader.json"
 }
 
 deploy_bstack() {
