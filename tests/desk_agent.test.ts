@@ -124,6 +124,24 @@ HC
   rm -f "$RECORDS/t8.json" "$box/sent"
 }
 
+# Polls a signal (a file, a pid, an mtime). The deadline is long so a loaded machine
+# still fails loudly instead of racing a fixed sleep.
+wait_for() {
+  local _
+  for _ in $(seq 1 100); do
+    if eval "$1"; then return 0; fi
+    sleep 0.1
+  done
+  fail "timed out: $1"
+}
+
+# A hung agent: the sleep is the process, not a wait for something else to be ready.
+pi_sleeps() {
+  printf '#!/usr/bin/env bash\nexec sleep "${"${AGENT_LIFE:-2}"}"\n' >"$BATS_TEST_TMPDIR/bin/pi"
+  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
+  hash -r
+}
+
 # The prompt run that writes issue bercail-0uo. The resume case keeps that issue;
 # the shell script did this in the previous case, so each @test rebuilds it.
 seed_issue() {
@@ -442,4 +460,117 @@ it("the desk record takes issue_title from the label, and a resume keeps it", as
   desk pi --session-id 0199-kept --verbose >/dev/null
   expect "$(record '[.issue, .issue_title, .session]')" '["bercail-0uo","Short title","0199-kept"]' \
     "resume keeps the title when the label names a different issue"`);
+});
+
+it("Pi records its session and resume-safe flags", async () => {
+  await deskCase(String.raw`
+  local got
+  arrange_record
+  got="$(desk --prompt 'Your job is beads issue bercail-yql. Run it.' pi --model m:high -e /x.ts --skill /s 'native')"
+  expect "$got" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] [--model] [m:high] [-e] [/x.ts] [--skill] [/s] [native] [Your job is beads issue bercail-yql. Run it.] key=none" \
+    "a Pi desk runs its argv, with an empty append"
+  expect "$(record '[.session, .harness, .issue, .args]')" '["","pi","bercail-yql",["--model","m:high","-e","/x.ts","--skill","/s"]]' \
+    "Pi keeps flag values, not its first messages"
+  desk pi --session-id 0199-a --thinking high -- 'a message' >/dev/null
+  expect "$(record '[.session, .issue, .args]')" '["0199-a","bercail-yql",["--thinking","high"]]' \
+    "Pi's resume names its session and keeps the terminal's issue"
+  desk pi --session=0199-b -c --resume --fork 0199-c --name desk >/dev/null
+  expect "$(record '[.session, .args]')" '["",["--name","desk"]]' \
+    "Pi does not replay continue, resume or fork beside its session"
+  desk pi --session 0199-d --continue --verbose >/dev/null
+  expect "$(record '[.session, .args]')" '["",["--verbose"]]' \
+    "--continue is dropped and the session flag is not recorded twice"
+  desk pi --session-id=0199-e --verbose >/dev/null
+  expect "$(record '[.session, .args]')" '["0199-e",["--verbose"]]' "an equals session flag is recorded once"`);
+});
+
+it("a multiline flag value is one argument", async () => {
+  await deskCase(String.raw`
+  local prompt
+  arrange_record
+  prompt=$'You review.\nRead only the stack.'
+  desk pi --append-system-prompt "$prompt" >/dev/null
+  expect "$(record .args)" "$(jq -cn --arg p "$prompt" '["--append-system-prompt", $p]')" \
+    "multiline flag values remain one argument"`);
+});
+
+it("records are private, and an existing dir is left as it was", async () => {
+  await deskCase(String.raw`
+  arrange_record
+  rm -rf "$RECORDS"
+  (umask 022; desk pi --verbose >/dev/null)
+  expect "$(stat -c %a "$RECORDS")" 700 "a new desk-sessions dir is private"
+  expect "$(stat -c %a "$RECORDS/t9.json")" 600 "the record is private"
+  chmod 755 "$RECORDS"
+  (umask 022; desk pi --verbose >/dev/null)
+  expect "$(stat -c %a "$RECORDS")" 755 "an existing desk-sessions dir keeps its mode"
+  expect "$(stat -c %a "$RECORDS/t9.json")" 600 "rewriting the record stays private"
+  printf '#!/usr/bin/env bash\numask\n' >"$BATS_TEST_TMPDIR/bin/pi"
+  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
+  hash -r
+  expect "$(umask 022; desk pi)" 0022 "the agent keeps the umask it was started with"`);
+});
+
+it("headless runs and other commands get no record", async () => {
+  await deskCase(String.raw`
+  local headless
+  arrange_record
+  rm -f "$RECORDS/t9.json"
+  for headless in "pi -p hi" "pi --model m --print hi" "pi --print=hi" "pi --verbose -p hi"; do
+    # shellcheck disable=SC2086
+    desk $headless >/dev/null
+    [[ ! -e "$RECORDS/t9.json" ]] || fail "headless run got a record: $headless"
+  done
+  desk other --verbose >/dev/null
+  [[ ! -e "$RECORDS/t9.json" ]] || fail "a command that is not Pi got a record"`);
+});
+
+it("no record outside a desk, and a failure never stops the desk", async () => {
+  await deskCase(String.raw`
+  arrange_record
+  rm -f "$RECORDS/t9.json"
+  printf '{"labels":{}}\n' >"$BATS_TEST_TMPDIR/terminal.json"
+  desk pi >/dev/null
+  [[ ! -e "$RECORDS/t9.json" ]] || fail "a terminal that is not a desk got a record"
+  printf '{"labels":{"bercail.role":"agent","bercail.space":"sp1"}}\n' >"$BATS_TEST_TMPDIR/terminal.json"
+  (unset HC_TERMINAL_ID; desk pi >/dev/null)
+  [[ ! -e "$RECORDS/t9.json" ]] || fail "outside hc there is no address to key on"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/hc.down"
+  mv "$BATS_TEST_TMPDIR/bin/hc" "$BATS_TEST_TMPDIR/hc.up"
+  mv "$BATS_TEST_TMPDIR/bin/hc.down" "$BATS_TEST_TMPDIR/bin/hc"
+  chmod +x "$BATS_TEST_TMPDIR/bin/hc"
+  hash -r
+  [[ "$(desk pi)" == "pi "* ]] || fail "hc down must not stop the desk"
+  [[ ! -e "$RECORDS/t9.json" ]] || fail "hc down: no record"`);
+});
+
+it("hc status cannot overwrite the selected session", async () => {
+  await deskCase(String.raw`
+  arrange_record
+  pi_sleeps
+  status() { jq -cn --argjson r "$1" '{jsonrpc: "2.0", method: "event", params: {type: "status", terminal: "t9", data: {records: $r}}}'; }
+  { status '{"0199-second":{"app":"pi"}}'; } >"$EVENTS"
+  AGENT_LIFE=1 desk pi --session-id 0199-given >/dev/null
+  expect "$(record .session)" '"0199-given"' "hc reports do not replace the selected session"`);
+});
+
+it("the record names the running agent", async () => {
+  await deskCase(String.raw`
+  local pid
+  arrange_record
+  pi_sleeps
+  : >"$EVENTS"
+  AGENT_LIFE=30 "$ROOT/bin/bercail-desk-agent" pi >/dev/null &
+  pid=$!
+  wait_for '[[ -f "$RECORDS/t9.json" && "$(record .pid 2>/dev/null)" == "$pid" ]]'
+  kill "$pid"
+  wait "$pid" 2>/dev/null || true`);
+});
+
+it("the watcher goes when the agent does", async () => {
+  await deskCase(String.raw`
+  arrange_record
+  pi_sleeps
+  AGENT_LIFE=1 desk pi >/dev/null
+  wait_for '[[ -s "$BATS_TEST_TMPDIR/events.pid" ]] && ! kill -0 "$(cat "$BATS_TEST_TMPDIR/events.pid")" 2>/dev/null'`);
 });
