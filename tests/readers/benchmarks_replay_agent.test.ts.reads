@@ -1,1 +1,1 @@
-benchmarks/replay/agent.ts benchmarks/replay/run.ts benchmarks/replay/tasks.ts package.json tests/benchmarks_replay_agent.test.ts tests/setup.ts tsconfig.json vite.config.ts
+benchmarks/replay/agent.ts benchmarks/replay/run.ts benchmarks/replay/tasks.ts lib/slots.sh package.json skills/handoff/scripts/toml.sh tests/benchmarks_replay_agent.test.ts tests/setup.ts tsconfig.json vite.config.ts

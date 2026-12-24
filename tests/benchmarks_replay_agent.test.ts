@@ -4,10 +4,10 @@
 // would, and writes the Pi sessions a lead and its siblings would.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vite-plus/test";
-import { armArgv, runAgentTrial, type Agent, type AgentOptions, type Run } from "../benchmarks/replay/agent.ts";
+import { expect, it, vi } from "vite-plus/test";
+import { armArgv, runAgentTrial, score, type Agent, type AgentOptions, type Run } from "../benchmarks/replay/agent.ts";
 import { runTrial } from "../benchmarks/replay/run.ts";
 import type { Task } from "../benchmarks/replay/tasks.ts";
 
@@ -223,6 +223,32 @@ it("the agent starts from the start alone, without the reference's check files, 
   expect(paths.filter((path) => /full|minimal/.test(path))).toEqual([]);
   expect(new Set(paths.slice(0, 3)).size).toBe(3);
   expect(paths[0]).not.toBe(paths[4]);
+});
+
+it("the scorer leaves no Claude Code transcript in the home folder", () => {
+  const { options } = fixture();
+  const trial = mkdtempSync(join(tmpdir(), "replay-agent-trial-"));
+  const bin = mkdtempSync(join(tmpdir(), "replay-agent-bin-"));
+  // Pi on a Claude model: --no-session or not, Claude Code writes its own
+  // transcript unless this variable is 1.
+  const pi = `#!/bin/sh
+if [ "$CLAUDE_CODE_SKIP_PROMPT_HISTORY" != 1 ]; then
+  mkdir -p "$HOME/.claude/projects/trial"
+  printf '%s\\n' "$*" >"$HOME/.claude/projects/trial/run.jsonl"
+fi
+echo approve
+`;
+  writeFileSync(join(bin, "pi"), pi, { mode: 0o755 });
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  vi.stubEnv("CLAUDE_CODE_SKIP_PROMPT_HISTORY", undefined);
+  try {
+    const run: Run = { tree: trial, trial, arm: "full", name: "t", report: join(trial, "report.md"), message: "job" };
+    const opts = options(async () => ({ end: "infra", reason: "" }));
+    expect(score(run, "diff", ["--model", "claude-bridge/fable"], opts).label).toBe("approve");
+    expect(existsSync(join(homedir(), ".claude/projects"))).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("the minimal arm swaps bstack's instructions for its own and drops the skills, prompt templates and reply style", () => {

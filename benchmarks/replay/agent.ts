@@ -267,7 +267,12 @@ export const score = (run: Run, diff: string, scorer: ReadonlyArray<string>, opt
   );
   const flags = ["--no-session", "--no-tools", "--no-skills", "--no-prompt-templates", "--no-context-files"];
   const rubric = join(options.repo, "scorers/job-outcome/scorer.md");
-  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: join(run.trial, "tmp") };
+  // --no-session covers Pi's transcript only: Claude Code keeps one of its own.
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    TMPDIR: join(run.trial, "tmp"),
+    CLAUDE_CODE_SKIP_PROMPT_HISTORY: "1",
+  };
   for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]) delete env[key];
   const result = spawnSync(
     "pi",

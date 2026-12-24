@@ -58,6 +58,11 @@ model reviews. These rules apply to every bstack agent.
   `bercail heavy -- <command>`, which waits for its turn on this machine. bercail's
   own test scripts and statechart checks queue by themselves. Let it wait: another
   state folder or more `[tests] slots` only brings the load back.
+- Start a throwaway `pi -p --no-session` with `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`
+  before it: on a Claude model, Claude Code otherwise keeps the prompt and all
+  tool text under `~/.claude/projects`. A second prompt, or a compaction or retry
+  in a run with tools, can still leave one there. Never export it: a run that
+  keeps its session needs that transcript.
 - A proof run in a scratch HOME (an install, a deploy, anything that may call
   `hc`) runs under `bercail sandbox "$TMPDIR/<box>" -- <command>`, never with
   `HOME=` alone: the person's Herdr socket is in `XDG_RUNTIME_DIR`, and an `hc`

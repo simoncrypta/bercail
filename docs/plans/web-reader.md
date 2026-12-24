@@ -149,9 +149,9 @@ again in Stopped, not with a second prompt.
   Pi saves no transcript. On a Claude model that is not enough: Claude Code keeps
   its own under `~/.claude/projects`, and my 26 test runs left their questions and
   page text there.
-- **Environment.** A short allow-list (`HOME`, `PATH`, `LANG`, a scratch `TMPDIR`
-  and its role). Pi needs `HOME` for its model login. The model has no tool that
-  reads a file there.
+- **Environment.** A short allow-list (`HOME`, `PATH`, `LANG`, a scratch `TMPDIR`,
+  its role and `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`). Pi needs `HOME` for its model
+  login. The model has no tool that reads a file there.
 - **Fetch.** `web_fetch` runs in the reader with today's address checks. It now
   writes a long page to a file the reader cannot open, and five of the twenty
   test answers said they hit that. The reader gets a `find` argument instead,
@@ -161,10 +161,13 @@ again in Stopped, not with a second prompt.
   their limits. This is one more row in the chains of `fallback.ts`, and a `haiku`
   line in `pi/models`. A reader with no model left fails at once instead of waiting
   for the reset. `model-pin.ts` already refuses a free model.
-- **After a Haiku run**, nothing may stay under `~/.claude/projects`. bercail-t5t96 is
-  the same problem for bercail's other throwaway runs, so build one fix there and let
-  the reader use it. The chain stops at `opencode` until that works and Haiku has
-  passed its test in slice 3.
+- **After a Haiku run**, nothing may stay under `~/.claude/projects`. Two steps: the
+  holder starts the reader with `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`, the fix from
+  bercail-t5t96 ([throwaway runs](../bstack.md#throwaway-runs-on-claude)). The bridge
+  still writes a transcript when it rebuilds history, which a reader's retry or
+  compaction can cause, so the holder also removes the one `~/.claude/projects` folder
+  named after the reader's own new folder, which no other run used. The chain stops at
+  `opencode` until that works and Haiku has passed its test in slice 3.
 - **The key.** The reader never gets it. `searchKey` must skip the `web-reader`
   role for as long as `searchKey` exists.
 
