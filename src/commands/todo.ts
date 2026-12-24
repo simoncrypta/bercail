@@ -1,12 +1,11 @@
-// What lib/todo.sh hands to the program: list with its words, and what its other
-// commands read of the targets and their lists.
+// What lib/todo.sh hands to the program: list and show with their words, and what
+// its own commands read of the targets and their lists.
 import { Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 import { compact, isJsonObject, pretty, savedJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { resolveTodo, targetLine, targetList, TodoError, todoState, todoTargets } from "../todo.ts";
-import { todoItem } from "../todoBackends.ts";
-import { openList, todoList } from "../todoList.ts";
+import { listedTodo, openList, todoList, todoShow } from "../todoList.ts";
 import { Failed, failAs, usage } from "./failed.ts";
 
 const say = failAs("bercail todo");
@@ -66,6 +65,21 @@ const open = Command.make("open", loaded, ({ seconds, name, fields }) =>
   ),
 ).pipe(Command.withDescription("A target's open todos and its lines of the ledger, as JSON"));
 
+// The todo ID, which must be the one URL names when the ledger has one, and
+// whether bercail superseded it, for done and supersede.
+const item = Command.make(
+  "item",
+  { ...loaded, id: Argument.String("id"), url: Argument.String("url") },
+  ({ seconds, name, fields, id, url }) =>
+    say(
+      Effect.flatMap(fieldsOf(fields), (target) => listedTodo(name, target, seconds, id, url)).pipe(
+        Effect.flatMap(({ todo, superseded }) =>
+          Console.log(compact({ ...todo, superseded: superseded !== undefined })),
+        ),
+      ),
+    ),
+).pipe(Command.withDescription("One todo of a target, as JSON"));
+
 // bercail todo's own words, after SECONDS, the time one list gets.
 const words = { seconds: Argument.Int("seconds"), words: Argument.String("word").pipe(Argument.variadic()) };
 
@@ -91,15 +105,27 @@ const list = Command.make("list", words, ({ seconds, words }) =>
   }),
 ).pipe(Command.withDescription("The open todos of every target, or of one"));
 
-const show = Command.make("show", { ...loaded, id: Argument.String("id") }, ({ seconds, name, fields, id }) =>
-  say(
-    Effect.flatMap(fieldsOf(fields), (target) => todoItem(name, target, seconds, id)).pipe(
-      Effect.flatMap((todo) => Console.log(compact(todo))),
-    ),
-  ),
-).pipe(Command.withDescription("One todo of a target, as JSON"));
+const show = Command.make("show", words, ({ seconds, words }) =>
+  Effect.gen(function* () {
+    const wrong = usage("bercail todo: usage: bercail todo show ID [--target NAME]");
+    let id = "";
+    let target = "";
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i] ?? "";
+      const named = word === "--target" ? words[++i] : /^--target=(.+)$/s.exec(word)?.[1];
+      if (named) {
+        target = named;
+      } else if (id === "" && !word.startsWith("-")) {
+        id = word;
+      } else {
+        return yield* wrong;
+      }
+    }
+    return yield* id === "" ? wrong : say(todoShow(id, target, seconds));
+  }),
+).pipe(Command.withDescription("One todo, and what the ledger says of it"));
 
 export const todoCommand = Command.make("todo").pipe(
   Command.withDescription("What lib/todo.sh reads of the todo targets and their lists"),
-  Command.withSubcommands([state, resolve, target, open, show, list]),
+  Command.withSubcommands([state, resolve, target, open, item, list, show]),
 );

@@ -108,8 +108,11 @@ it("without a jq that runs, Bash's doctor and commands say so, not that there is
     checked(["bash", "-c", `${LIBS}; PATH="$1"; ${call}`, "no-jq", tools], status);
   expect(said("doctor_todo", 0)).toBe("  broken  todos: jq: command not found");
   expect(said("todo_done 41 --target home", 1)).toBe("bercail todo: jq: command not found");
-  // list needs none, only the CLI.
-  expect(said("cmd_todo list", 1)).toBe("bercail todo: basecamp todos list failed: cannot run basecamp");
+  // list and show need none, only the CLI.
+  for (const call of ["list", "show 41"])
+    expect(said(`cmd_todo ${call}`, 1)).toMatch(
+      /^bercail todo: basecamp todos (list|show) failed: cannot run basecamp$/,
+    );
   writeFileSync(join(tools, "jq"), "#!/bin/sh\necho 'jq: boom' >&2\nexit 127\n", { mode: 0o755 });
   expect(said("doctor_todo", 0)).toBe("  broken  todos: jq: boom");
   expect(said("todo_done 41 --target home", 1)).toBe("jq: boom");

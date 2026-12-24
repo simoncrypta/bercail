@@ -1,9 +1,9 @@
-// What todo list says of a list and the ledger (src/todoList.ts), from a stand-in
-// basecamp that has the same three todos whatever it is asked.
+// What todo list and show say of a list and the ledger (src/todoList.ts), from a
+// stand-in basecamp that has the same three todos whatever it is asked.
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { LIBS, todo, url, writeJson } from "./todo.ts";
+import { cli, LIBS, todo, url, writeJson } from "./todo.ts";
 
 type Line = Record<string, unknown>;
 
@@ -12,7 +12,10 @@ function setup(ctx: TestContext) {
   const { dir, targets, ledger, stub } = fixture;
   const at = (id: number, more = {}) => ({ id, title: `t${id}`, app_url: `${url}/${id}`, ...more });
   writeJson(join(dir, "list"), { data: [at(1, { due_on: "2026-11-20" }), at(2), at(3, { app_url: null })] });
-  stub("basecamp", `cat "${dir}/list"`);
+  const first = at(1, { due_on: "2026-11-20", description: "<p>first</p><p>last</p>" });
+  const shows = (more: object) => writeJson(join(dir, "todo"), { data: { ...first, ...more } });
+  shows({});
+  stub("basecamp", `echo "basecamp $*" >>"$LOG"; case "$2" in list) cat "${dir}/list" ;; *) cat "${dir}/todo" ;; esac`);
   const basecamp = { backend: "basecamp", account: "1", project: "2", todolist: "3" };
   writeJson(targets, { default: "work", targets: { work: basecamp } });
   // A line of the ledger for each, of the target work unless it says otherwise.
@@ -21,7 +24,7 @@ function setup(ctx: TestContext) {
       ledger,
       lines.map((line) => `${JSON.stringify({ target: "work", backend: "basecamp", ...line })}\n`).join(""),
     );
-  return { ...fixture, wrote, basecamp };
+  return { ...fixture, wrote, shows, basecamp };
 }
 
 it("list links a todo to the issue and repo of its first open line in the ledger, of its own target and backend, and not once closed", (ctx) => {
@@ -48,6 +51,29 @@ it("list links a todo to the issue and repo of its first open line in the ledger
   expect(rows[1]).toMatchObject({ target: "work", id: "2", issue: "app-2", repo: "/x" });
 });
 
+it("show says open, done or superseded: the ledger's last close of the todo tells a supersede from the person's done", (ctx) => {
+  const { wrote, shows, ok, run } = setup(ctx);
+  const added = { id: "1", url: `${url}/1`, issue: "app-1" };
+  const status = () => ok("show", "1", "--target", "work").split("\n")[1];
+  wrote({ id: "0", issue: "app-0" }, added);
+  expect(ok("show", "1")).toBe(`t1\nopen in work · due 2026-11-20 · for app-1\n${url}/1\n\nfirst\nlast`);
+  shows({ completed: true });
+  expect(status()).toBe("done in work · due 2026-11-20 · for app-1");
+  wrote(added, { id: "1", superseded: true, by: "2", reason: "the plan changed" });
+  expect(ok("show", "1").split("\n").slice(1, 4)).toEqual([
+    "superseded by 2 in work · due 2026-11-20",
+    `${url}/1`,
+    "why: the plan changed",
+  ]);
+  wrote(added, { id: "1", superseded: true }, { id: "1", done: true });
+  expect(status()).toBe("done in work · due 2026-11-20");
+  wrote(added, { id: "1", superseded: true, target: "home" }, { id: "1", superseded: true, backend: "fizzy" });
+  expect(status()).toBe("done in work · due 2026-11-20 · for app-1");
+  shows({ due_on: null, app_url: null, description: "" });
+  wrote({ id: "1", done: true }, { id: "1", superseded: true, by: null });
+  expect(run([...cli, "show", "1"]).output).toBe("t1\nsuperseded in work\n");
+});
+
 it("the board calls finished what bercail added and no longer finds, by id, and superseded only what it superseded", (ctx) => {
   const { wrote, checked } = setup(ctx);
   const at = new Date().toISOString();
@@ -71,7 +97,7 @@ it("the board calls finished what bercail added and no longer finds, by id, and 
   ]);
 });
 
-it("list takes the words it always took, the last target named, and any other is a usage error that reads nothing", (ctx) => {
+it("list and show take the words they always took, the last target named, and any other is a usage error that reads nothing", (ctx) => {
   const { ok, usage, calls, log } = setup(ctx);
   const last = [
     ["--target=nope", "--target", "work"],
@@ -79,9 +105,21 @@ it("list takes the words it always took, the last target named, and any other is
   ];
   for (const words of [["--target"], ["--target="], ["--target", ""], ...last])
     expect(ok("list", ...words)).toMatch(/^work:\n/);
+  for (const words of [["1", "--target", "work"], ["", "1"], ...last.map((each) => [...each, "1"])])
+    expect(ok("show", ...words)).toMatch(/^t1\n/);
   writeFileSync(log, "");
   for (const words of [["work"], ["--jso"], [""], ["--json", "-x"]])
     expect(usage("list", ...words)).toBe("bercail todo: usage: bercail todo list [--target NAME] [--json]");
+  for (const words of [
+    [],
+    ["1", "2"],
+    ["1", "--target"],
+    ["1", "--target="],
+    ["1", "--target", ""],
+    ["1", "--json"],
+    ["-1"],
+  ])
+    expect(usage("show", ...words)).toBe("bercail todo: usage: bercail todo show ID [--target NAME]");
   expect(calls()).toEqual([""]);
 });
 
@@ -95,6 +133,7 @@ it("a target that cannot be read is named and the rest still listed, in name ord
     `bercail todo: todo target "b" names backend "trello", which bercail does not have (it has: ${has})`,
   ];
   expect(fail("list").split("\n")).toEqual(["10:", ...listed, ...errors, "work:", ...listed]);
+  expect(fail("show", "1", "--target", "b")).toBe(errors[1]);
   expect(fail("list", "--json", "--target", "a")).toBe(`${errors[0]}\n[]`);
   expect(fail("list", "--target", "__proto__")).toMatch(/^bercail todo: no todo target "__proto__"; /);
   rmSync(targets);
@@ -103,9 +142,9 @@ it("a target that cannot be read is named and the rest still listed, in name ord
 });
 
 it.skipIf(process.getuid?.() === 0)(
-  "a ledger that cannot be read is named and costs the links, not the todos, in list and on the board",
+  "a ledger that cannot be read is named: list and the board lose the links, and show, done and supersede stop before they write",
   (ctx) => {
-    const { checked, ledger, wrote } = setup(ctx);
+    const { checked, ledger, wrote, fail, calls } = setup(ctx);
     wrote({ id: "2", issue: "app-2" }, { id: "9", issue: "app-9" });
     chmodSync(ledger, 0);
     const why = `bercail todo: could not read ${ledger}`;
@@ -124,5 +163,8 @@ it.skipIf(process.getuid?.() === 0)(
       finished: [],
       superseded: [],
     });
+    for (const words of [["show"], ["done"], ["supersede", "--reason", "r"]])
+      expect(fail(...words, "1", "--target", "work")).toBe(why);
+    expect(calls().filter((call) => / (complete|trash|create) /.test(call))).toEqual([]);
   },
 );

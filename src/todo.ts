@@ -2,7 +2,7 @@
 // config.toml, an old [todo] in config.toml, and the ledger of what bercail
 // added. lib/todo.sh loads the target's backend and talks to it.
 import { dirname } from "node:path";
-import { Console, Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
 import { exists, readText } from "./files.ts";
 import { byBytes, isJsonObject, jqCompare, jqEqual, jsonOf, savedJson } from "./json.ts";
@@ -122,11 +122,7 @@ const closes = (line: Schema.JsonObject) => given(line.done) !== undefined || gi
 export const ledgerOf = (name: string, backend: string) =>
   Effect.gen(function* () {
     const file = yield* ledgerFile;
-    const lines = (yield* isFile(file))
-      ? yield* ledgerLines(file).pipe(
-          Effect.catch(({ message }) => Effect.as(Console.error(`bercail todo: ${message}`), [])),
-        )
-      : [];
+    const lines = (yield* isFile(file)) ? yield* ledgerLines(file) : [];
     const ours = lines.filter(
       ({ id, target, backend: on }) =>
         typeof id === "string" && (given(target) ?? "config") === name && (given(on) ?? backend) === backend,

@@ -1,12 +1,12 @@
-// bercail todo list, and what lib/todo.sh reads of a list for the board: the open
-// todos there, with what the ledger knows of them.
+// bercail todo list and show, and what lib/todo.sh reads of a list for the board,
+// done and supersede: the todos there, with what the ledger knows of them.
 import { Console, Effect } from "effect";
 import type { Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
 import { isJsonObject, pretty } from "./json.ts";
 import type { State } from "./todo.ts";
-import { given, ledgerOf, NO_TARGET, targetNames, TodoError, todoState } from "./todo.ts";
-import { backendOf, openTodos } from "./todoBackends.ts";
+import { given, ledgerOf, NO_TARGET, resolveTodo, targetNames, TodoError, todoState } from "./todo.ts";
+import { backendOf, openTodos, todoItem } from "./todoBackends.ts";
 
 const fieldsOf = (state: State, name: string) =>
   Effect.gen(function* () {
@@ -20,11 +20,14 @@ const fieldsOf = (state: State, name: string) =>
   });
 
 // The open todos of a target, each with the issue and repo bercail linked it to,
-// if any, and the target's own lines of the ledger.
+// if any, and the target's own lines of the ledger. A ledger that cannot be read
+// is named on stderr: it costs the links, not the todos.
 export const openList = (name: string, fields: Schema.JsonObject, seconds: number) =>
   Effect.gen(function* () {
     const todos = yield* openTodos(name, fields, seconds);
-    const ledger = yield* ledgerOf(name, backendOf(fields));
+    const ledger = yield* ledgerOf(name, backendOf(fields)).pipe(
+      Effect.catch(({ message }) => Effect.as(Console.error(`bercail todo: ${message}`), { open: [], closed: [] })),
+    );
     const added = new Map(ledger.open.map((line) => [line.id, line]));
     const open = todos.map((todo) => {
       const line = added.get(todo.id);
@@ -67,4 +70,47 @@ export const todoList = (only: string, json: boolean, seconds: number) =>
       yield* Console.log(pretty(all));
     }
     return whole;
+  });
+
+// Todo ID of a target, and the ledger's open and last closing line for it. With
+// URL, what the ledger has for it, it must be that todo: a target pointed at
+// another list since may hold another one with that id. A ledger that cannot be
+// read fails it: done may not be the person's, and nothing could be recorded.
+export const listedTodo = (name: string, fields: Schema.JsonObject, seconds: number, id: string, url: string) =>
+  Effect.gen(function* () {
+    const todo = yield* todoItem(name, fields, seconds, id);
+    if (url !== "" && jqText(given(todo.url) ?? "") !== url) {
+      return yield* new TodoError({
+        message: `${id} in ${name} is not the todo bercail added there (${url}): ${name} names another list now; pass --target`,
+      });
+    }
+    const { open, closed } = yield* ledgerOf(name, backendOf(fields));
+    const added = open.find((line) => line.id === todo.id);
+    const superseded = closed.find((line) => line.id === todo.id && line.superseded !== undefined);
+    return { todo, added, superseded };
+  });
+
+// jq -r's text of a value: anything but text as JSON, over lines.
+const said = (value: Schema.Json) => (typeof value === "string" ? value : pretty(value));
+
+// One todo as text: TARGET when it is named, else the target bercail added it
+// to, else the default.
+export const todoShow = (id: string, target: string, seconds: number) =>
+  Effect.gen(function* () {
+    const { name, url, state } = yield* resolveTodo(id, target, "");
+    const fields = yield* fieldsOf(state, name);
+    const { todo, added, superseded } = yield* listedTodo(name, fields, seconds, id, url);
+    const by = superseded?.by === undefined ? "" : ` by ${jqText(superseded.by)}`;
+    const status = superseded ? `superseded${by}` : todo.done ? "done" : "open";
+    const due = given(todo.due) === undefined ? "" : ` · due ${jqText(todo.due)}`;
+    const issue = given(added?.issue) === undefined ? "" : ` · for ${jqText(added?.issue)}`;
+    yield* Console.log(
+      [
+        said(todo.title),
+        `${status} in ${name}${due}${issue}`,
+        ...(given(todo.url) === undefined ? [] : [said(todo.url)]),
+        ...(superseded?.reason === undefined ? [] : [`why: ${jqText(superseded.reason)}`]),
+        ...(todo.notes === "" ? [] : ["", todo.notes]),
+      ].join("\n"),
+    );
   });
