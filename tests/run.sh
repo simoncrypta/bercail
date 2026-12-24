@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# Runs the unit suite, or the .bats files named. Each @test gets its own HOME
-# (test_helper.bash); setup_suite.bash cuts the run off from the desk it ran in.
+# Runs the unit suite, or the .bats and .test.ts files named (Bats gets the
+# first, Vitest the second), and refuses any other file. Each @test gets its own
+# HOME (test_helper.bash); setup_suite.bash cuts the run off from the desk it
+# ran in.
 # With no arguments, the TypeScript unit tests (tests/*.test.ts) run after them
 # with vp test. The live proofs (real Pi, tagged `live`) run only with --live.
 # --shard I/N, --affected BASE and --vitest run what tests/plan.sh lists for
 # them instead: CI's shards, and the tests a branch's change needs. A shard
-# runs its .test.ts files with vp test after its .bats files. Each of the three
-# prints each file's time as a `weight` line, the line tests/weights.tsv takes.
+# runs its .test.ts files with vp test after its .bats files. Each of the three,
+# and a run that names a .test.ts, prints each file's time as a `weight` line,
+# the line tests/weights.tsv takes.
 # A full run that passes records the checkout's tree in .bercail/tests-passed;
 # --once runs the full suite unless that record names the tree as it is now.
 # Either run fails when a test wrote the person's bercail or Herdr state or
@@ -64,12 +67,36 @@ if [[ "${1:-}" == --once ]]; then
     exit 0
   fi
 fi
+# Bats sources a file it is named as bash, whatever it is: a .test.ts file's
+# `import` then starts ImageMagick's on the desktop (bercail-qf0r8).
+specs=() rest=() option=""
+for arg in "$@"; do
+  if [[ ! -e "$arg" ]]; then
+    option="${option:-$arg}" rest+=("$arg")
+  elif [[ -d "$arg" || "$arg" == *.bats ]]; then
+    rest+=("$arg")
+  elif [[ "$arg" == *.test.ts ]]; then
+    specs+=("$arg")
+  else
+    printf 'tests/run.sh: %s is neither a .bats nor a .test.ts file; name only those\n' "$arg" >&2
+    exit 2
+  fi
+done
+if [[ -n "$option" ]] && ((${#specs[@]})); then
+  printf "tests/run.sh: %s is not a file; beside %s name only files (to filter: npm exec -- vp test -t 'regex' FILE)\n" \
+    "$option" "${specs[0]}" >&2
+  exit 2
+fi
 # shellcheck source=lib/slots.sh
 source lib/slots.sh
 slot_enter tests/run.sh "$@"
 full=$(($# == 0)) tree=""
 ((!full)) || tree="$(tree_id)" || tree=""
-vitest=$full bats_run=1 weights=0 specs=()
+vitest=$full bats_run=1 weights=0
+if ((${#specs[@]})); then
+  set -- ${rest[@]+"${rest[@]}"}
+  vitest=1 weights=1 bats_run=$(($# > 0))
+fi
 if [[ "${1:-}" =~ ^--(shard|affected|vitest)$ ]]; then
   plan=("$@")
   [[ "$1" != --affected ]] || plan+=(--local)

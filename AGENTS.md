@@ -30,7 +30,7 @@ desk agent per space, review in tuicr. Bash CLI plus Herdr mods, skills, and doc
 ```bash
 bin/bercail <cmd>                         # this checkout's CLI; a bare `bercail` runs the installed copy
 npm ci                                    # once: bats-core and vite-plus are pinned devDependencies
-bash tests/run.sh tests/land.bats         # one area
+bash tests/run.sh tests/land.bats tests/land.test.ts   # one area, Bats and Vitest files alike
 bash tests/run.sh --affected origin/master   # the desk's local selection (tests/plan.sh)
 bash tests/trace.sh tests/x.bats          # after adding or moving a test, record its reads in tests/readers/x.bats.reads
 bash tests/run.sh -f 'regex' tests/land.bats          # the tests whose names match

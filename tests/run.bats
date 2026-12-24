@@ -359,6 +359,66 @@ EOF
     fail "weight lines: $(grep '^weight ' <<<"$output")"
 }
 
+# Bats sources a file it is named as bash, so a .test.ts file's first import
+# ran ImageMagick's on the person's desktop (bercail-qf0r8). Here one logs the call.
+import_stand_in() {
+  rm -f "$BATS_TEST_TMPDIR/path/import"
+  printf '#!/bin/sh\necho import "$@" >>"$MEET/ran"\n' >"$BATS_TEST_TMPDIR/path/import"
+  chmod +x "$BATS_TEST_TMPDIR/path/import"
+  printf 'import { it } from "vite-plus/test";\n' >"$tree/tests/x.test.ts"
+}
+
+@test "run.sh gives a named .test.ts file to vp test and never to bats" {
+  import_stand_in
+  ran_file a
+  printf '#!/bin/sh\necho vp "$@" >>"$MEET/ran"\n' >"$tree/node_modules/.bin/vp"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" tests/x.test.ts
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ "$(cat "$MEET/ran")" =~ ^vp\ test\ --maxWorkers\ [0-9]+\ tests/x\.test\.ts\ --reporter[^$'\n']*$ ]] ||
+    fail "it ran: $(cat "$MEET/ran")"
+}
+
+@test "run.sh runs a .bats and a .test.ts file named together, and weighs both" {
+  import_stand_in
+  ran_file a
+  ran_file b
+  cat >"$tree/node_modules/.bin/vp" <<'EOF'
+#!/bin/sh
+echo vp >>"$MEET/ran"
+for a; do
+  case "$a" in
+    --outputFile.junit=*) printf '%s\n' '<testsuite name="tests/x.test.ts" tests="1" time="1">' \
+      '<testcase classname="tests/x.test.ts" name="one" time="0.5">' >"${a#*=}" ;;
+  esac
+done
+EOF
+  # Only the run with GNU parallel weighs .bats files; one job never calls it.
+  ln -s /bin/false "$BATS_TEST_TMPDIR/path/parallel"
+  run env BATS_JOBS=1 PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" tests/x.test.ts tests/a.bats
+  [[ "$status" -eq 0 ]] || fail "status $status: $output"
+  [[ "$(cat "$MEET/ran")" == $'a\nvp' ]] || fail "it ran: $(cat "$MEET/ran")"
+  grep -qE $'^weight tests/a.bats\t[0-9.]+$' <<<"$output" || fail "no weight for a.bats: $output"
+  grep -qx $'weight tests/x.test.ts\t0.500' <<<"$output" || fail "no weight for x.test.ts: $output"
+}
+
+# Both run outside a job, with no bin/bercail in the tree: one that enters the
+# queue exits 127.
+@test "run.sh refuses a file that is neither .bats nor .test.ts before it queues" {
+  import_stand_in
+  ran_file a
+  cp "$tree/tests/x.test.ts" "$tree/tests/x_live.ts"
+  run env -u BERCAIL_TEST_SLOT PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" tests/a.bats tests/x_live.ts
+  [[ "$status" -eq 2 && "$output" == *"tests/x_live.ts is neither"* ]] || fail "status $status: $output"
+  [[ ! -e "$MEET/ran" ]] || fail "it ran: $(cat "$MEET/ran")"
+}
+
+@test "run.sh refuses a bats option beside a .test.ts file before it queues" {
+  import_stand_in
+  run env -u BERCAIL_TEST_SLOT PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" -f runs tests/x.test.ts
+  [[ "$status" -eq 2 && "$output" == *"-f is not a file"*"vp test -t"* ]] || fail "status $status: $output"
+  [[ ! -e "$MEET/ran" ]] || fail "it ran: $(cat "$MEET/ran")"
+}
+
 # A vp whose pack writes a bundle where -d says, or fails with VP_PACK_FAILS set.
 packing_vp() {
   mkdir -p "$tree/src"
