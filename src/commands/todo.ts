@@ -2,9 +2,10 @@
 // these are private to it.
 import { Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
-import { compact, pretty } from "../json.ts";
+import { compact, isJsonObject, pretty, savedJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { resolveTodo, targetLine, targetList, TodoError, todoState, todoTargets } from "../todo.ts";
+import { openTodos, todoItem } from "../todoBackends.ts";
 import { failAs } from "./failed.ts";
 
 const say = failAs("bercail todo");
@@ -46,7 +47,31 @@ const target = Command.make(
     ),
 ).pipe(Command.withDescription("One todo target, or all of them, as text or JSON"));
 
+// A target lib/todo.sh has loaded: its name and its fields as JSON, read in SECONDS at most.
+const loaded = {
+  seconds: Argument.Int("seconds"),
+  name: Argument.String("name"),
+  fields: Argument.String("fields"),
+};
+const fieldsOf = (text: string) => Effect.map(savedJson(text), (fields) => (isJsonObject(fields) ? fields : {}));
+
+const list = Command.make("list", loaded, ({ seconds, name, fields }) =>
+  say(
+    Effect.flatMap(fieldsOf(fields), (target) => openTodos(name, target, seconds)).pipe(
+      Effect.flatMap((todos) => Console.log(compact(todos))),
+    ),
+  ),
+).pipe(Command.withDescription("A target's open todos, as JSON"));
+
+const show = Command.make("show", { ...loaded, id: Argument.String("id") }, ({ seconds, name, fields, id }) =>
+  say(
+    Effect.flatMap(fieldsOf(fields), (target) => todoItem(name, target, seconds, id)).pipe(
+      Effect.flatMap((todo) => Console.log(compact(todo))),
+    ),
+  ),
+).pipe(Command.withDescription("One todo of a target, as JSON"));
+
 export const todoCommand = Command.make("todo").pipe(
-  Command.withDescription("What lib/todo.sh reads of the todo targets"),
-  Command.withSubcommands([state, resolve, target]),
+  Command.withDescription("What lib/todo.sh reads of the todo targets and their lists"),
+  Command.withSubcommands([state, resolve, target, list, show]),
 );

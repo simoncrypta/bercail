@@ -14,7 +14,7 @@ import { short } from "./shep/context.ts";
 export class TodoError extends Schema.TaggedError<TodoError>()("TodoError", { message: Schema.String }) {}
 
 // jq's //: null and false are no value.
-const given = (value: Schema.Json | undefined) => (value === null || value === false ? undefined : value);
+export const given = (value: Schema.Json | undefined) => (value === null || value === false ? undefined : value);
 
 // Every target, route and the default, with [todo] in config.toml as the
 // target "config" and the default when todo.json names none.

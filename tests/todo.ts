@@ -5,6 +5,7 @@ import { isolateCli, ROOT, writeJson } from "./shell.ts";
 export { json, writeJson } from "./shell.ts";
 
 export const cli = [join(ROOT, "bin/bercail"), "todo"];
+export const LIBS = ["common", "config", "todo"].map((lib) => `source "$ROOT/lib/${lib}.sh"`).join("; ");
 export const url = "https://3.basecamp.com/1/buckets/2/todos";
 export const homeList = "https://3.basecamp.com/111/buckets/222/todolists/334";
 export const lesentiel = "https://app.basecamp.com/1234567/buckets/7654321/todolists/1111111";

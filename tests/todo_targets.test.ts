@@ -3,9 +3,8 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { cli, read, todo, url, writeJson } from "./todo.ts";
+import { cli, LIBS, read, todo, url, writeJson } from "./todo.ts";
 
-const LIBS = ["common", "config", "todo"].map((lib) => `source "$ROOT/lib/${lib}.sh"`).join("; ");
 const basecamp = (account: unknown) => ({ backend: "basecamp", account, project: "2", todolist: "3" });
 
 function setup(ctx: TestContext) {

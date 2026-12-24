@@ -144,24 +144,6 @@ todo_basecamp_add() {
   jq -c "$TODO_BASECAMP_ITEM"'item' <<<"$data"
 }
 
-todo_basecamp_list() {
-  local data
-  _todo_basecamp_conf || return 1
-  data="$(_todo_basecamp todos list --in "$TODO_BASECAMP_PROJECT" --list "$TODO_BASECAMP_TODOLIST" --all </dev/null)" || return 1
-  # Not a list: an empty one would make the board call every todo done.
-  jq -e 'type == "array"' <<<"$data" >/dev/null 2>&1 \
-    || { _todo_err "basecamp todos list did not return a list: $(head -c 200 <<<"$data")"; return 1; }
-  jq -c "$TODO_BASECAMP_ITEM"'[.[] | item | select(.done | not)]' <<<"$data"
-}
-
-# ID: a todo id, or its Basecamp URL.
-todo_basecamp_show() {
-  local data
-  _todo_basecamp_conf || return 1
-  data="$(_todo_basecamp todos show "$1" --no-comments </dev/null)" || return 1
-  jq -c "$TODO_BASECAMP_ITEM"'item' <<<"$data"
-}
-
 todo_basecamp_complete() {
   _todo_basecamp_conf || return 1
   _todo_basecamp todos complete "$1" </dev/null >/dev/null

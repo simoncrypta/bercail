@@ -6,10 +6,11 @@
 # routes live in todo.json beside config.toml, written only by `bercail todo
 # target` and `route`; an old [todo] backend in config.toml is the target
 # "config". lib/todo/<backend>.sh defines todo_<backend>_owns, _target, _check,
-# _add, _list, _show, _complete and _supersede, and reads its target's fields from
+# _add, _complete and _supersede, and reads its target's fields from
 # TODO_TARGET_JSON. Callers go through _todo_call, so a new backend touches no
 # caller. _supersede ID NOTE takes a todo off the list with NOTE on it,
-# without marking it done.
+# without marking it done. src/todoBackends.ts reads the
+# lists, but for Fizzy's: its _list and _show do (_todo_ask).
 #
 #   bercail todo add "TITLE" [--notes TEXT] [--from-doc FILE#STEP] [--due YYYY-MM-DD] [--issue ID] [--repo DIR] [--target NAME]
 #   bercail todo step FILE#STEP [--repo DIR]
@@ -20,7 +21,7 @@
 #   bercail todo target add NAME URL [--backend NAME] [--create "LIST"] [--json] | list [--json] | show NAME [--json] | rm NAME
 #   bercail todo route REPO TARGET | --default TARGET | --rm REPO | --rm --default
 #
-# A backend prints a todo, or an array of them, as JSON:
+# A backend prints a todo, or an array of them, as JSON, and so does src/todoBackends.ts:
 #   {id, title, notes, due, done, url}   (id a string, due YYYY-MM-DD or null)
 # its target op prints the target's fields ({label, url, ...its own}), and its
 # check prints one "STATUS<TAB>TEXT" line for doctor (STATUS: ok, missing,
@@ -149,6 +150,18 @@ _todo_call() {
   _git_backend_bounded "$seconds" "todo_${TODO_BACKEND}_$op" "$@" || rc=$?
   [[ "$rc" -ne 124 ]] || _todo_err "$TODO_BACKEND did not answer within ${seconds}s"
   return "$rc"
+}
+
+# Reads the loaded target's list, in SECONDS at most: list SECONDS, its open
+# todos, or show SECONDS ID. Fizzy's reads are still its own.
+_todo_ask() {
+  local op="$1" seconds="$2"
+  shift 2
+  if [[ "$TODO_BACKEND" == fizzy ]]; then
+    _todo_call "$seconds" "$op" "$@"
+    return
+  fi
+  _todo_read "$op" -- "$seconds" "$TODO_TARGET" "$TODO_TARGET_JSON" "$@"
 }
 
 # The folder a route names: the main checkout of DIR, so a repo's worktrees
@@ -378,7 +391,7 @@ _todo_line() {
 # The loaded target's open todos, each with the issue bercail linked it to, if any.
 _todo_open_json() {
   local seconds="$1" items
-  items="$(_todo_call "$seconds" list)" || return 1
+  items="$(_todo_ask list "$seconds")" || return 1
   jq -c --argjson ledger "$(_todo_ledger_open)" '
     ($ledger | map({key: .id, value: .}) | from_entries) as $l
     | [.[] | . + ($l[.id] | if . then {issue, repo} else {} end | with_entries(select(.value)))]' <<<"$items"
@@ -445,7 +458,7 @@ _todo_for_id() {
 # hold another todo with that id.
 _todo_item() {
   local item
-  item="$(_todo_call "$TODO_TIMEOUT" show "$TODO_ID")" || return 1
+  item="$(_todo_ask show "$TODO_TIMEOUT" "$TODO_ID")" || return 1
   if [[ -n "$TODO_LEDGER_URL" && "$(jq -r '.url // ""' <<<"$item")" != "$TODO_LEDGER_URL" ]]; then
     _todo_err "$TODO_ID in $TODO_TARGET is not the todo bercail added there ($TODO_LEDGER_URL): $TODO_TARGET names another list now; pass --target"
     return 1
@@ -533,7 +546,7 @@ todo_supersede() {
   fi
   note="bercail: superseded, not done"
   if [[ -n "$by" ]]; then
-    byitem="$(_todo_call "$TODO_TIMEOUT" show "$by")" || return 1
+    byitem="$(_todo_ask show "$TODO_TIMEOUT" "$by")" || return 1
     by="$(jq -r .id <<<"$byitem")"
     [[ "$by" != "$id" ]] || { _todo_err "--by names the todo itself ($id): name the one that replaces it, or give --reason alone"; return 1; }
     note+="; replaced by $(jq -r '"\"\(.title)\"" + (if .url then " (\(.url))" else "" end)' <<<"$byitem")"
@@ -691,7 +704,8 @@ todo_board_json() {
       open=""
       _todo_use "$state" "$name" 2>"$dir/$i.err" && open="$(_todo_open_json "$TODO_BOARD_TIMEOUT" 2>"$dir/$i.err")" || true
       if [[ -z "$open" ]]; then
-        err="$(sed 's/^bercail todo: //' "$dir/$i.err" | head -c 300 | tr '\n' ' ' | sed 's/ *$//')"
+        # Node can warn on stderr too: bercail's own lines, or all of it when there are none.
+        err="$({ grep -a '^bercail todo: ' "$dir/$i.err" || cat "$dir/$i.err"; } | sed 's/^bercail todo: //' | head -c 300 | tr '\n' ' ' | sed 's/ *$//')"
         jq -nc --arg t "$name" --arg e "${err:-the todo backend did not answer}" '{target: $t, error: $e}'
       else
         jq -nc --arg t "$name" --arg b "$TODO_BACKEND" --argjson open "$open" --argjson ledger "$(_todo_ledger_open)" \
