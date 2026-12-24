@@ -39,8 +39,10 @@ _catch_up_own() {
 # A description stamped on this HEAD and index means /validate described the
 # whole patch, so the desk may rework its own landed lines. A stale index can be
 # stamped too: refuse a patch that undoes a trunk commit, and name the line.
-# A line trunk added is the desk's to drop once the index has held it: any but
-# those up to $missed, unless the desk has committed the file since.
+# A line or file trunk added is the desk's to drop once the index has held it:
+# any but those up to $missed, unless the desk has committed the file since. A
+# line of only punctuation, cut by a commit the index has held, proves no revert
+# unless its hunk also drops a line trunk added.
 _catch_up_described() {
   local head="$1" base="$2" staged="$3" branch="$4" missed="$5"
   local -x LC_ALL=C
@@ -68,12 +70,12 @@ _catch_up_described() {
       if (!staged && !trunk) written[file] = 1
       next
     }
-    /^@@ / { hunk = 1; next }
+    /^@@ / { hunk = 1; dropsTrunk = 0; next }
+    { unseen = trunk && !held && !(file in written) }
     # A stale path holds one of its earlier blobs, or none.
     /^index / {
       split($2, ids, /\.\./)
-      # The desk may delete a file it added.
-      if (!staged && (trunk || ids[1] !~ /^0+$/)) former[file,ids[1]] = 1
+      if (!staged && (unseen || ids[1] !~ /^0+$/)) former[file,ids[1]] = 1
       else if (staged && (file,ids[2]) in former) refuse("goes back to an earlier version")
     }
     /^new file mode / && !staged && trunk { created[file] = 1 }
@@ -82,12 +84,18 @@ _catch_up_described() {
       else if (file in mode) refuse("changes a mode that changed since an earlier checkout")
     }
     !hunk || !/^[-+]/ { next }
-    { text = substr($0, 2) }
-    !staged && trunk && /^-/ { cut[file,text] = cutAnywhere[text] = 1 }
-    !staged && trunk && !held && /^\+/ && !(file in written) { added[file,text] = 1 }
+    { text = substr($0, 2); bare = text !~ /[^[:punct:][:space:]]/ }
+    !staged && trunk && /^-/ {
+      if (bare && !unseen) bareCut[file,text] = 1
+      else cut[file,text] = cutAnywhere[text] = 1
+    }
+    !staged && trunk && /^\+/ { landed[file,text] = 1 }
+    !staged && unseen && /^\+/ { added[file,text] = 1 }
     staged && /^-/ && (file,text) in added { refuse("drops a line trunk added: " text) }
+    staged && /^-/ && (file,text) in landed { dropsTrunk = 1 }
     # Trunk may have moved the line here from another path.
-    staged && /^\+/ && ((file,text) in cut || (file in created && text in cutAnywhere)) {
+    staged && /^\+/ && ((file,text) in cut || (file in created && text in cutAnywhere) ||
+      (dropsTrunk && (file,text) in bareCut)) {
       refuse("brings back a line trunk cut: " text)
     }
     END { exit bad }

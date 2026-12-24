@@ -334,6 +334,12 @@ function describedDesk(ctx: TestContext, trunk = "") {
   return fixture;
 }
 const rewrite = "printf '%s\\n' import 'import more' 'export type' 'walk one' end >desk/mine";
+// Trunk adds text at the end of file in one commit and cuts it in the next.
+const cutLater = (text: string) =>
+  `cp trunk/file kept; printf '${text}\\n' >>trunk/file; git -C trunk commit -qam longer; mv kept trunk/file`;
+const replaceTwice = `printf 'call(\\n  );\\n' >>trunk/file; git -C trunk commit -qam call
+  sed -i 's/^  );/  ).catch(log);/' trunk/file; git -C trunk commit -qam caught
+  sed -i 's/catch(log)/catch(report)/' trunk/file`;
 
 it("carries a described slice that rewrites inner lines the desk just landed", (ctx) => {
   const { sh, stage, catchUp, describe } = describedDesk(ctx);
@@ -378,7 +384,18 @@ for (const [what, trunk, edit, reason] of [
     "setting: brings back a line trunk cut: old",
   ],
   ["undoes a mode change", "chmod +x trunk/file", "chmod -x desk/file; echo new >>desk/file", "file: changes a mode"],
-  ["deletes a file trunk added", ": >trunk/empty", "rm desk/empty", "empty: goes back to an earlier version"],
+  [
+    "puts back the punctuation trunk replaced, even twice",
+    replaceTwice,
+    "sed -i 's/^  ).catch(report);/  );/; s/call(/call(more,/' desk/file",
+    "file: brings back a line trunk cut:   );",
+  ],
+  [
+    "restores a line trunk cut with no ASCII letter",
+    cutLater("これ"),
+    "echo これ >>desk/file; echo new >>desk/file",
+    "file: brings back a line trunk cut: これ",
+  ],
   [
     "restores the desk's own earlier version",
     "",
@@ -501,12 +518,29 @@ it("carries a described first slice that changes a line from a fast-forward", (c
   carriesDescribed(fixture);
 });
 
+for (const [what, trunk, edit] of [
+  ["deletes a file trunk added", "echo row >trunk/sidecar; : >trunk/empty", "rm desk/sidecar desk/empty"],
+  [
+    "closes a call with punctuation trunk replaced in another hunk",
+    replaceTwice,
+    "sed -i 's/call(/call(more,/' desk/file; printf 'new(\\n  );\\n' >>desk/file",
+  ],
+  ["closes a call with the same punctuation trunk cut", cutLater("old(\\n  );"), "printf 'new(\\n  );\\n' >>desk/file"],
+] as const) {
+  it(`carries a described slice that ${what}`, (ctx) => {
+    const fixture = describedDesk(ctx, trunk);
+    fixture.stage(`${rewrite}; ${edit}`);
+    carriesDescribed(fixture);
+  });
+}
+
 // The soft reset leaves shared stale, and a commit of another path keeps it so.
-function partlyStaleDesk(ctx: TestContext) {
+function partlyStaleDesk(ctx: TestContext, trunk = "") {
   const fixture = desk(ctx);
-  fixture.sh(`printf '%s\\n' one two >trunk/shared; git -C trunk add shared; git -C trunk commit -qm shared
+  fixture.sh(`printf '%s\\n' one two '  );' >trunk/shared; git -C trunk add shared; git -C trunk commit -qm shared
     git -C desk merge -q --ff-only main
-    printf '%s\\n' one two five >trunk/shared; git -C trunk commit -qam newer
+    printf '%s\\n' one two five >trunk/shared; ${trunk}
+    git -C trunk add -A -- ':!other'; git -C trunk commit -qm newer
     git -C desk reset -q --soft main
     echo new >desk/file; git -C desk commit -qm partial --only file; git -C trunk merge -q --ff-only topic`);
   return fixture;
@@ -517,6 +551,22 @@ it("refuses a described edit of a file a partial commit left stale", (ctx) => {
   stage("printf 'one\\ntwo\\nseven\\n' >desk/shared");
   describe();
   refused("shared: drops a line trunk added: five");
+});
+
+it("refuses a described punctuation line trunk cut in a commit the index missed", (ctx) => {
+  const { stage, refused, describe } = partlyStaleDesk(ctx);
+  stage("printf 'one\\ntwo\\nfive\\n  );\\n' >desk/shared");
+  describe();
+  refused("shared: brings back a line trunk cut:   );");
+});
+
+it("refuses a described slice that deletes a file trunk added, when its index never held it", (ctx) => {
+  const { sh, stage, refused, describe } = partlyStaleDesk(ctx, ": >trunk/empty");
+  sh("git -C desk restore --staged --worktree shared");
+  stage();
+  describe();
+  expect(sh("git -C desk diff --cached --name-status")).toBe("D\tempty\nA\tmine\n");
+  refused("empty: goes back to an earlier version");
 });
 
 for (const [what, setup, line] of [
