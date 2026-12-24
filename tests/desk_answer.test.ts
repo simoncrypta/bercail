@@ -411,12 +411,13 @@ posixOnly("a NUL in the prompt's text is dropped before the credential is masked
 
 posixOnly("bd's comment does not wait on what bd leaves running", () =>
   Effect.gen(function* () {
-    writeFileSync(join(dir, "bin/bd"), "#!/bin/sh\n(sleep 5; echo late) &\n", { mode: 0o755 });
+    // One process, not a subshell and its sleep, so the one kill below ends all of it.
+    writeFileSync(join(dir, "bin/bd"), `#!/bin/sh\nsleep 5 &\necho $! >"${dir}/late.pid"\n`, { mode: 0o755 });
     pending();
     const started = Date.now();
     expect((yield* answered("taken", "t9", "yes", "--prompt", "p-1")).ok).toBe(true);
     expect(Date.now() - started, "back before bd's child ends").toBeLessThan(4000);
-  }),
+  }).pipe(Effect.ensuring(Effect.sync(() => spawnSync("kill", [log("late.pid").trim()])))),
 );
 
 posixOnly("a card shows the whole command, and the issue gets it cut to 500 characters", () =>
