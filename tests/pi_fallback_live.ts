@@ -584,6 +584,23 @@ try {
         "queued messages reset without before_agent_start",
       );
     }
+    if (scenario === "429") {
+      // The same session in a new Pi on the desk's own model, as desk restart and restore start it.
+      const again = spawnSync(command, args, {
+        env,
+        cwd: dir,
+        encoding: "utf8",
+        timeout: 30000,
+        killSignal: "SIGKILL",
+      });
+      assert.equal(again.status, 0, `restart: the launch-model check passes before the stand-in: ${again.stderr}`);
+      const later = readFileSync(join(dir, "events.jsonl"), "utf8").trim().split("\n").slice(events.length);
+      assert.deepEqual(
+        later.map((line) => JSON.parse(line) as Event).flatMap((e) => (e.type === "request" ? [e.provider] : [])),
+        ["opencode-go"],
+        "restart: no request to the desk's own model while its limit holds",
+      );
+    }
     const turn2 = requests.filter((e) => e.userTurns === 2);
     const restores = session.filter((e) => e.type === "custom" && e.customType === "bercail-fallback-restore");
     if (scenario === "restore") {

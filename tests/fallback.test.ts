@@ -79,7 +79,7 @@ const opusLimit = { status: "rejected", rateLimitType: "seven_day_opus", resetsA
 
 // A host event fixture, not a model or provider: a desk on MODEL in a Pi that loaded the LOADED
 // providers. `claude` and `hc` still run as the PATH stand-ins.
-function host(model: { provider: string; id: string }, loaded: string[]) {
+function host(model: { provider: string; id: string }, loaded: string[], level = "high") {
   const branch: any[] = [{ type: "message", id: "user-1", message: { role: "user" } }];
   const handlers = new Map<string, Function>();
   const setModel = vi.fn(async (_model: unknown) => true);
@@ -88,12 +88,12 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
     getSessionName: () => "desk",
     setSessionName: vi.fn(),
     on: (name: string, handler: Function) => handlers.set(name, handler),
-    getThinkingLevel: () => "high",
+    getThinkingLevel: () => level,
     setThinkingLevel: () => {},
     setModel,
     registerProvider: vi.fn(),
     appendEntry: (customType: string, data: unknown) =>
-      branch.push({ type: "custom", customType, data, id: `entry-${branch.length}` }),
+      ctx.sessionManager.getBranch().push({ type: "custom", customType, data, id: `entry-${branch.length}` }),
     exec: async (name: string, args: string[]) => {
       const out = spawnSync(name, args, { encoding: "utf8" });
       return { code: out.status, stdout: out.stdout, stderr: out.stderr };
@@ -128,7 +128,8 @@ function host(model: { provider: string; id: string }, loaded: string[]) {
       const provider = api.registerProvider.mock.calls.find(([name]: [string]) => name === "openai-codex")?.[1];
       return provider?.streamSimple as (model: any, context: any, options: any) => { result(): Promise<any> };
     },
-    entries: (customType: string) => branch.filter((entry) => entry.customType === customType),
+    entries: (customType: string): any[] =>
+      ctx.sessionManager.getBranch().filter((entry: any) => entry.customType === customType),
     // One turn that ends with MESSAGE, through to the settle hook, with the clock run past any pause.
     async turn(message: any, headers?: Record<string, string>, providerEvent?: { api: string; data: unknown }) {
       await emit("session_start");
@@ -536,6 +537,156 @@ it("a limited stand-in skips a step too small for the session, down the chain an
     `${astra}: this session holds about 430K tokens and ${astra} has room for 232K`,
   );
   vi.setSystemTime(now + 2 * hour * 1000);
+  await user();
+  expect(on()).toBe(bridgeOpus);
+});
+
+// Pi on DESK's session again, on model ON: a restart or restore starts the desk's own, /reload keeps the active one.
+async function comeBack(desk: ReturnType<typeof host>, on: string, reason: "startup" | "reload" = "startup") {
+  // A reload finds the level the stand-in clamped the desk's to.
+  const back = host(as(on), ["openai", "claude-bridge", "opencode-go"], reason === "reload" ? "low" : "high");
+  back.ctx.sessionManager = desk.ctx.sessionManager;
+  back.ctx.modelRegistry = desk.ctx.modelRegistry;
+  back.setModel.mockImplementation(async (next: any) => {
+    back.ctx.model = next;
+    await back.emit("model_select", { model: next });
+    return true;
+  });
+  vi.stubEnv("BERCAIL_GPT_AUTHOR", undefined);
+  await back.emit("session_start", { reason });
+  await back.emit("resources_discover", { reason });
+  return {
+    back,
+    on: () => `${back.ctx.model.provider}/${back.ctx.model.id}`,
+    user: () => back.emit("message_start", { message: { role: "user" } }),
+  };
+}
+const said = (name: string, tokens: number) => ({
+  type: "message",
+  id: `said-${tokens}`,
+  message: { ...as(name), model: as(name).id, role: "assistant", stopReason: "stop", usage: { totalTokens: tokens } },
+});
+
+it("a restarted desk too large for its own model goes on a stand-in with room, and home after a compaction", async () => {
+  // As an extension from before the saved entry leaves a session: only the answers say where it ran.
+  const { desk, branch } = await sizedDesk();
+  branch.push(said(bridgeOpus, 571_000));
+  const { back, on, user } = await comeBack(desk, astra);
+  expect(on()).toBe(bridgeOpus);
+  expect(process.env.BERCAIL_GPT_AUTHOR).toBe("gpt-6.3-astra");
+  expect(back.ctx.ui.notify.mock.calls).toEqual([
+    [
+      `This session holds about 571K tokens and ${astra} has room for 232K: going on with ${bridgeOpus}. It goes back at the first message after a compaction (/compact) makes it fit.`,
+      "info",
+    ],
+  ]);
+  await user();
+  expect(on()).toBe(bridgeOpus);
+  expect(back.ctx.ui.notify).toHaveBeenCalledOnce();
+  const reloaded = await comeBack(back, bridgeOpus, "reload");
+  await reloaded.user();
+  expect(reloaded.on()).toBe(bridgeOpus);
+  branch.push({ type: "compaction", id: "compaction-1" });
+  await reloaded.user();
+  expect(reloaded.on()).toBe(astra);
+});
+
+it("a restarted desk stays on its stand-in while its own model's limit holds, then goes home", async () => {
+  const { desk, branch } = await sizedDesk();
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  branch.push(said(bridgeOpus, 100_000));
+  const { on, user } = await comeBack(desk, astra);
+  await user();
+  expect(on()).toBe(bridgeOpus);
+  vi.setSystemTime(now + hour * 1000);
+  await user();
+  expect(on()).toBe(astra);
+  expect(await comeBack(desk, astra).then((again) => again.on())).toBe(astra);
+});
+
+it("a restarted desk whose own model gave the last answer is not moved for its size", async () => {
+  const { desk, branch } = await sizedDesk();
+  branch.push(said(astra, 240_000));
+  const { back, on } = await comeBack(desk, astra);
+  expect(on()).toBe(astra);
+  expect(back.ctx.ui.notify).not.toHaveBeenCalled();
+});
+
+it("a restarted desk too large for its own model waits on a limited step with room", async () => {
+  const { desk, branch, on: was } = await sizedDesk();
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  await desk.settle(failed(bridgeOpus), claudeWindow(now + 2 * hour * 1000), undefined, 0);
+  expect(was()).toBe(kimi);
+  branch.push(said(kimi, 430_000));
+  const { find } = desk.ctx.modelRegistry;
+  desk.ctx.modelRegistry.find = (provider: string, id: string) =>
+    provider === "opencode-go" ? undefined : find(provider, id);
+  const { back, on } = await comeBack(desk, astra);
+  expect(on()).toBe(bridgeOpus);
+  expect(back.setModel).toHaveBeenCalledOnce();
+});
+
+it("a restarted desk with no model that has room says so", async () => {
+  const { desk, branch } = await sizedDesk();
+  claudeAuth({ loggedIn: false });
+  desk.ctx.modelRegistry.find = (provider: string, id: string) => ({ provider, id, contextWindow: 272_000 });
+  branch.push(said(bridgeOpus, 430_000));
+  const { back, on } = await comeBack(desk, astra);
+  expect(on()).toBe(astra);
+  expect(back.ctx.ui.notify.mock.calls).toEqual([[expect.stringContaining("no model of its chain"), "error"]]);
+  expect(back.ctx.ui.setStatus).toHaveBeenLastCalledWith(
+    "bercail-fallback",
+    `session too large for ${astra}, no stand-in`,
+  );
+  await back.emit("model_select", { model: as(kimi) });
+  expect(back.ctx.ui.setStatus).toHaveBeenLastCalledWith("bercail-fallback", undefined);
+});
+
+it("a reload on a stand-in keeps the desk's own model, its limit, its thinking level and the GPT author", async () => {
+  const { desk } = await sizedDesk();
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  const { back, on, user } = await comeBack(desk, bridgeOpus, "reload");
+  expect(process.env.BERCAIL_GPT_AUTHOR).toBe("gpt-6.3-astra");
+  expect(back.ctx.ui.setStatus).toHaveBeenLastCalledWith("bercail-fallback", `stand-in: ${bridgeOpus}`);
+  await user();
+  expect(on()).toBe(bridgeOpus);
+  vi.setSystemTime(now + hour * 1000);
+  await user();
+  expect(on()).toBe(astra);
+  expect(back.entries("bercail-fallback-restore")).toMatchObject([{ data: { to: astra, thinking: "high" } }]);
+});
+
+it.each([
+  ["another model", [kimi]],
+  ["another model, then the stand-in again", [kimi, bridgeOpus]],
+])("on a stand-in, picking %s makes it the desk's own after a reload", async (_what, picks) => {
+  const { desk } = await sizedDesk();
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  for (const pick of picks) await desk.emit("model_select", { model: as(pick) });
+  const { on, user } = await comeBack(desk, picks.at(-1)!, "reload");
+  expect(process.env.BERCAIL_GPT_AUTHOR).toBeUndefined();
+  vi.setSystemTime(now + hour * 1000);
+  await user();
+  expect(on()).toBe(picks.at(-1));
+});
+
+it("a thinking level the person picked on a stand-in goes home with the desk after a reload", async () => {
+  const { desk } = await sizedDesk();
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  await desk.emit("thinking_level_select", { level: "xhigh" });
+  const { back, user } = await comeBack(desk, bridgeOpus, "reload");
+  vi.setSystemTime(now + hour * 1000);
+  await user();
+  expect(back.entries("bercail-fallback-restore")).toMatchObject([{ data: { to: astra, thinking: "xhigh" } }]);
+});
+
+it("a desk restarted on its old stand-in as its own model keeps it across a reload", async () => {
+  // bercail desk model named the stand-in, so the record starts Pi on it now.
+  const { desk } = await sizedDesk();
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  vi.setSystemTime(now + hour * 1000);
+  const { back } = await comeBack(desk, bridgeOpus);
+  const { on, user } = await comeBack(back, bridgeOpus, "reload");
   await user();
   expect(on()).toBe(bridgeOpus);
 });

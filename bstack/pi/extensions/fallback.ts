@@ -69,9 +69,9 @@ const count = (tokens: number) => `${Math.round(tokens / 1000)}K`;
 
 // Why the session has no room on MODEL, or nothing. Right after a compaction, Pi has no count and the
 // session is small. The fallback's own context_edit makes Pi drop the last answer's count for a rough,
-// lower one, so that answer's counts too. The model it is on now is no move, only a thinking level.
-function tooLarge(ctx: ExtensionContext, model: Model<any>) {
-  if (model.provider === ctx.model?.provider && model.id === ctx.model.id) return undefined;
+// lower one, so that answer's counts too. The model it is ON now is no move, only a thinking level.
+function tooLarge(ctx: ExtensionContext, model: Model<any>, on = active(ctx)) {
+  if (`${model.provider}/${model.id}` === on) return undefined;
   const branch = ctx.sessionManager.getBranch();
   const usage = getLastAssistantUsage(branch.slice(branch.findLastIndex((entry) => entry.type === "compaction") + 1));
   const held = Math.max(usage ? calculateContextTokens(usage) : 0, ctx.getContextUsage()?.tokens ?? 0);
@@ -80,6 +80,13 @@ function tooLarge(ctx: ExtensionContext, model: Model<any>) {
     return `this session holds about ${count(held)} tokens and ${model.provider}/${model.id} has room for ${count(room)}`;
   return undefined;
 }
+
+const active = (ctx: ExtensionContext) => `${ctx.model?.provider}/${ctx.model?.id}`;
+
+// What a restart or /reload would lose, saved in the session at each switch: the desk's own model and
+// thinking level, the model it is ON, and when each known limit lifts.
+const savedEntry = "bercail-fallback-desk";
+type Saved = { home: string; level: Level; on: string; limited: Record<string, number> };
 
 const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
 
@@ -328,6 +335,12 @@ export default function (pi: ExtensionAPI) {
     return until(name) > Date.now() ? `limited until ${clock(until(name))}` : undefined;
   };
 
+  const save = (on: string) => {
+    if (!desk) return;
+    const saved: Saved = { home: desk.name, level: desk.level, on, limited: Object.fromEntries(limited) };
+    pi.appendEntry(savedEntry, saved);
+  };
+
   const find = (ctx: { modelRegistry: { find(provider: string, id: string): any } }, name: string) => {
     const slash = name.indexOf("/");
     const model = slash > 0 ? ctx.modelRegistry.find(name.slice(0, slash), name.slice(slash + 1)) : undefined;
@@ -341,6 +354,7 @@ export default function (pi: ExtensionAPI) {
     try {
       if (!(await pi.setModel(model))) return false;
       if (desk) pi.setThinkingLevel(desk.level);
+      save(`${model.provider}/${model.id}`);
       stayed = undefined;
       return true;
     } finally {
@@ -348,11 +362,12 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
+  const noted = /(?:^| · )(?:stand-in|paused until|dead) .*$/;
   // The desk's status line is its session name: say when a stand-in runs, until when
   // the role is paused, and what is dead.
   const noteSession = (model: string, pausedUntil?: number) => {
     if (!process.env.HC_TERMINAL_ID) return;
-    const base = (pi.getSessionName() ?? "").replace(/(?:^| · )(?:stand-in|paused until|dead) .*$/, "");
+    const base = (pi.getSessionName() ?? "").replace(noted, "");
     const parts = [
       model !== desk?.name ? `stand-in ${model}` : "",
       pausedUntil ? `paused until ${clock(pausedUntil)}` : "",
@@ -393,13 +408,13 @@ export default function (pi: ExtensionAPI) {
 
   // Why NAME cannot run now, or nothing.
   // A limit comes last: a model the pause waits for must have nothing else in its way.
-  const unusable = async (name: string, ctx: ExtensionContext) => {
+  const unusable = async (name: string, ctx: ExtensionContext, on?: string) => {
     const provider = name.split("/")[0];
     if (dead.has(provider)) return blocked(name);
     const model = find(ctx, name);
     if (!model) return "unavailable";
     return (
-      tooLarge(ctx, model) ??
+      tooLarge(ctx, model, on) ??
       (claudeProviders.has(model.provider) ? await claudeLogin(ctx) : undefined) ??
       blocked(name)
     );
@@ -487,9 +502,9 @@ export default function (pi: ExtensionAPI) {
   const solJudge = process.env.BERCAIL_ROLE === "judge" && process.env.BERCAIL_SOL_JUDGE;
   if (solJudge) {
     pi.on("input", async (_event, ctx) => {
-      const active = `${ctx.model?.provider}/${ctx.model?.id}`;
+      const on = active(ctx);
       // Only an automatic switch down the chain leaves the original Sol pin as the desk's model.
-      if ((active === solJudge || (desk?.name === solJudge && chain().includes(active))) && find(ctx, active)) return;
+      if ((on === solJudge || (desk?.name === solJudge && chain().includes(on))) && find(ctx, on)) return;
       const text = `Review blocked: Pi did not load ${solJudge}; check /login and the active model.`;
       ctx.ui.notify(text, "error");
       await tellParent(text, ctx);
@@ -544,7 +559,12 @@ export default function (pi: ExtensionAPI) {
       if (preparation.userWantsSummary && free(ctx)) return { cancel: true };
     });
   }
-  pi.on("session_start", async (_event, ctx) => {
+  // Pi gives bash only the active PI_MODEL. A GPT lead on a stand-in still needs its GPT judge policy.
+  const markAuthor = (on: string) => {
+    if (role === "lead" && desk && gpt.test(desk.name) && !gpt.test(on)) process.env.BERCAIL_GPT_AUTHOR = id(desk.name);
+    else delete process.env.BERCAIL_GPT_AUTHOR;
+  };
+  pi.on("session_start", async (event, ctx) => {
     if (free(ctx)) {
       console.error(
         `bercail ${role}: refusing ${ctx.model?.provider}/${ctx.model?.id}; check [shep] model in config.toml`,
@@ -560,8 +580,19 @@ export default function (pi: ExtensionAPI) {
         // Unknown ownership stays explicit rather than inferred from provider text.
       }
     }
-    delete process.env.BERCAIL_GPT_AUTHOR;
-    if (ctx.model) desk = { name: `${ctx.model.provider}/${ctx.model.id}`, level: pi.getThinkingLevel() };
+    const on = active(ctx);
+    if (ctx.model) desk = { name: on, level: pi.getThinkingLevel() };
+    const saved = ctx.sessionManager
+      .getEntries()
+      .findLast((entry) => entry.type === "custom" && entry.customType === savedEntry);
+    const { home, level, on: was, limited: limits } = ((saved as { data?: Saved })?.data ?? {}) as Partial<Saved>;
+    for (const [name, lifts] of Object.entries(limits ?? {})) limited.set(name, lifts);
+    // /reload keeps the active model, a stand-in included; any other start is on the desk's own.
+    if (event.reason === "reload" && home && level && was === on) {
+      desk = { name: home, level };
+      if (home !== on) ctx.ui.setStatus("bercail-fallback", `stand-in: ${on}`);
+    } else if (saved) save(on);
+    markAuthor(on);
     restoreFailures(ctx);
     // A resumed session can hold work this terminal's label lacks: another terminal's, or from before labels.
     const entries = ctx.sessionManager.getEntries();
@@ -574,14 +605,19 @@ export default function (pi: ExtensionAPI) {
   // A switch the person makes moves the desk; the fallback's own do not.
   pi.on("model_select", (event, ctx) => {
     if (free(ctx)) ctx.ui.notify("Shep and Discuss refuse -free models. Select a private model with /model.", "error");
-    if (!switching && desk) desk.name = `${event.model.provider}/${event.model.id}`;
-    // Pi gives bash only the active PI_MODEL. A GPT lead on a stand-in still needs its GPT judge policy.
-    if (role === "lead" && desk && gpt.test(desk.name) && !gpt.test(`${event.model.provider}/${event.model.id}`))
-      process.env.BERCAIL_GPT_AUTHOR = id(desk.name);
-    else delete process.env.BERCAIL_GPT_AUTHOR;
+    const on = `${event.model.provider}/${event.model.id}`;
+    if (!switching && desk) {
+      desk.name = on;
+      save(on);
+      // It told of the model the desk was on.
+      ctx.ui.setStatus("bercail-fallback", undefined);
+    }
+    markAuthor(on);
   });
-  pi.on("thinking_level_select", (event) => {
-    if (!switching && desk) desk.level = event.level;
+  pi.on("thinking_level_select", (event, ctx) => {
+    if (switching || !desk) return;
+    desk.level = event.level;
+    save(active(ctx));
   });
   // The role's chain now: its own model, then the table's steps, one per model id.
   const chain = () => {
@@ -632,6 +668,53 @@ export default function (pi: ExtensionAPI) {
       "info",
     );
   };
+  // A restart, a restore and Herdr's resume start Pi on the desk's own model. When its limit still holds,
+  // or the session has no room there, go on down the chain before any request. On this event, after the
+  // check of the launch model that model-pin.ts makes on it: that check refuses a stand-in.
+  pi.on("resources_discover", async (event, ctx) => {
+    if (event.reason !== "startup" || !desk) return;
+    const home = desk.name;
+    const model = find(ctx, home);
+    // Pi is on the desk's own model whatever the session ran on: the last answer says that.
+    const last = ctx.sessionManager
+      .getBranch()
+      .flatMap((entry) => (entry.type === "message" ? [entry.message as AssistantMessage] : []))
+      .findLast((message) => worked(message).length);
+    const ran = last && `${last.provider}/${last.model}`;
+    const large = model && tooLarge(ctx, model, ran ?? home);
+    // The name may still say what the last Pi ran on.
+    if (noted.test(pi.getSessionName() ?? "")) noteSession(home);
+    if (!large && !blocked(home)) return;
+    const skipped: string[] = [];
+    let waiting: string | undefined;
+    const goOn = async (to: string) => {
+      if (!(await switchTo(find(ctx, to)))) return false;
+      if (large) stayed = home;
+      ctx.ui.setStatus("bercail-fallback", `stand-in: ${to}${large ? `, session too large for ${home}` : ""}`);
+      ctx.ui.notify(
+        large
+          ? `T${large.slice(1)}: going on with ${to}. It goes back at the first message after a compaction (/compact) makes it fit.`
+          : `Rate limit: ${home} is ${blocked(home)}: going on with ${to}.`,
+        "info",
+      );
+      noteSession(to);
+      return true;
+    };
+    for (const to of chain().slice(1)) {
+      const why = independent(to) ? await unusable(to, ctx, ran) : "not independent of the work";
+      if (!why && (await goOn(to))) return;
+      if (why?.startsWith("limited until")) waiting ??= to;
+      skipped.push(`${to}: ${why ?? "no login"}`);
+    }
+    // With room at home, a request there waits for the first reset. Without, only a limited step can.
+    if (!large || (waiting && (await goOn(waiting)))) return;
+    // Pi prints a start's notices above the transcript; the footer stays in view.
+    ctx.ui.setStatus("bercail-fallback", `session too large for ${home}, no stand-in`);
+    ctx.ui.notify(
+      `T${large.slice(1)}, and no model of its chain can go on: ${skipped.join("; ") || "it has none"}. A request here can fail. Fix one and restart the desk, or pick a model with room (/model).`,
+      "error",
+    );
+  });
   // Only a user message restores: a request stays on one model across its tool turns.
   pi.on("message_start", async (event, ctx) => {
     if (event.message.role !== "user") return;
