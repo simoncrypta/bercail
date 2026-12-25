@@ -1,7 +1,8 @@
 // review-pr's gather, select and checkout: make a stack's review worktree, or move
 // it to one of its PRs. The source checkout is not switched, and no branch of the
 // person's moves.
-import { Console, Effect } from "effect";
+import { closeSync, openSync } from "node:fs";
+import { Console, Effect, FileSystem } from "effect";
 import { die } from "./commands/config.ts";
 import { exists, readText, realPath, writeText } from "./files.ts";
 import { gitOk, gitOut } from "./git.ts";
@@ -22,8 +23,33 @@ const json = (path: string) =>
 // move would refuse that as local changes. A stop of bercail waits for it, but
 // not for what a hook leaves running: that would hold a pipe open, not a file.
 const toStderr = { stdoutFd: 2, stderrFd: 2 };
-const move = (wt: string, ...args: ReadonlyArray<string>) =>
-  Effect.uninterruptible(gitOk(["-C", wt, "switch", "--quiet", ...args], toStderr));
+
+// Moves WT to SHA, by the switch arguments TO. Git replaces a file it ignores
+// without a word unless told not to; then it lists each one in the way after a
+// tab, in any language. The Stack tab shows only the last line, so that names one.
+// In a sparse checkout git replaces them even so, hence the switch is not sparse:
+// it also writes the files outside the sparse set that differ between the two.
+const move = (wt: string, sha: string, ...to: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const file = yield* FileSystem.FileSystem.use((fs) => fs.makeTempFileScoped());
+    const stderrFd = openSync(file, "w");
+    const safe = ["-c", "core.sparseCheckout=false", "switch", "--quiet", "--no-overwrite-ignore"];
+    const moved = yield* gitOk(["-C", wt, ...safe, ...to], { stdoutFd: 2, stderrFd }).pipe(
+      Effect.ensuring(Effect.sync(() => closeSync(stderrFd))),
+    );
+    const said = (yield* readText(file)).replace(/\n$/, "");
+    if (said) {
+      yield* Console.error(said);
+    }
+    const [first, ...more] = said.split("\n").filter((line) => line.startsWith("\t"));
+    // At SHA, git did move it and a hook failed: the list is the hook's.
+    if (moved || first === undefined || (yield* gitOut(["-C", wt, "rev-parse", "HEAD"])).out === sha) {
+      return moved;
+    }
+    const [names, them] = more.length ? [`${first.slice(1)} and ${more.length} more`, "them"] : [first.slice(1), "it"];
+    const way = `move ${them} out of the worktree, then try again`;
+    return yield* die(`refusing to switch ${wt}: it would replace your ${names}; ${way}`);
+  }).pipe(Effect.scoped, Effect.uninterruptible);
 
 // A new worktree WT of MAIN at SHA, then its marker, in the per-worktree git dir:
 // not git config, and not a file in the worktree. Both or neither when bercail is
@@ -54,7 +80,7 @@ export const placeWorktree = (stack: string, main: string, wt: string, sha: stri
       }
       yield* checkWorktree(stack, wt);
     }
-    if (!(yield* there ? move(wt, "--detach", sha) : make(stack, main, wt, sha))) {
+    if (!(yield* there ? move(wt, sha, "--detach", sha) : make(stack, main, wt, sha))) {
       return yield* die(`could not put the review worktree ${wt} at ${sha}`);
     }
   });
@@ -88,7 +114,7 @@ const toBranch = (wt: string, branch: string, sha: string, dir: string) =>
     if (tip.ok && tip.out !== sha) {
       return off(`your ${branch} is at ${tip.out.slice(0, 7)}, not the PR head ${sha.slice(0, 7)}; it is left alone`);
     }
-    return { on: yield* tip.ok ? move(wt, branch) : move(wt, "--create", branch, sha), note: "" };
+    return { on: yield* tip.ok ? move(wt, sha, branch) : move(wt, sha, "--create", branch, sha), note: "" };
   });
 
 // Moves WT to PR N at its head: detached, or with a run dir DIR on the PR's
@@ -114,7 +140,7 @@ export const moveWorktree = (stack: string, n: number, wt: string, dir?: string)
       }
       yield* checkWorktree(stack, wt);
       const { on, note } = dir === undefined ? { on: false, note: "" } : yield* toBranch(wt, branch, sha, dir);
-      if (!on && !(yield* move(wt, "--detach", sha))) {
+      if (!on && !(yield* move(wt, sha, "--detach", sha))) {
         return yield* die(`could not detach ${wt} at ${sha}`);
       }
       // A bigint: a number would keep the text the old one was saved with.

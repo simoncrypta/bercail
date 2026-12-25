@@ -157,14 +157,29 @@ savedStack(() => {
       expect([now(), all().person]).toEqual([[next, "", ""], person]);
     });
 
+    const inTheWay = "refusing to switch .*: it would replace your added; move it out of the worktree, then try again";
     const refusals: ReadonlyArray<[string, string, () => unknown]> = [
       ["an edited file", "it has local changes", () => put("file", "my edit")],
       ["a new file", "it has local changes", () => put("note", "my note")],
       // Its own check does not see this one: git will not write over it.
       [
         "a new file git status hides",
-        "could not detach",
+        inTheWay,
         () => [say(main, "config status.showUntrackedFiles no"), put("added", "mine")],
+      ],
+      [
+        "a file git ignores where the PR has its own",
+        inTheWay,
+        () => [writeFileSync(join(main, ".git/info/exclude"), "added\n"), put("added", "mine")],
+      ],
+      [
+        "an ignored file in a sparse checkout",
+        inTheWay,
+        () => [
+          say(wt, "sparse-checkout set --no-cone /file /added"),
+          writeFileSync(join(main, ".git/info/exclude"), "added\n"),
+          put("added", "mine"),
+        ],
       ],
       ["another stack's marker", "not this stack's review worktree", () => mark(`${stack}0`)],
       ["a branch of the person's", "it is on mine", () => say(wt, "switch -qc mine")],
@@ -199,6 +214,28 @@ savedStack(() => {
       const stderr = ends(why.replace("detach", "put the review worktree"));
       expect(place(wt)).toEqual({ status: 1, stdout: "", stderr });
       expect(all()).toEqual(before);
+    });
+
+    it("names one of several files in the way, and git's words above name them all", () => {
+      writeFileSync(join(main, ".git/info/exclude"), "*.log\n");
+      for (const name of ["a.log", "b.log", "c d.log"]) writeFileSync(join(main, name), "eight");
+      say(main, "add -f .", "commit -qm logs");
+      next = git(main, "rev-parse", "HEAD");
+      for (const name of ["a.log", "b.log", "c d.log"]) put(name, "mine");
+      const { stderr } = place(wt);
+      expect(stderr).toContain("\ta.log\n\tb.log\n\tc d.log\n");
+      expect(stderr).toEqual(
+        ends("it would replace your a.log and 2 more; move them out of the worktree, then try again"),
+      );
+    });
+
+    it("does not take what a failed hook lists for files in the way", () => {
+      hook("printf 'ran:\\n\\tlint\\n' >&2; exit 1");
+      expect(move("select")).toEqual({
+        status: 1,
+        stdout: "",
+        stderr: `ran:\n\tlint\nerror: could not detach ${wt} at ${next}\n`,
+      });
     });
 
     describe("place-worktree on a free path", () => {
@@ -315,13 +352,14 @@ savedStack(() => {
       expect([now(), readdirSync(stack).filter((name) => name.includes("lock"))]).toEqual([[next, "", ""], []]);
     });
 
-    it("a job a hook leaves running does not keep the lock", () => {
+    it("a job a hook leaves running does not keep the lock", async () => {
       // It gives the lock ten seconds to go, and bercail must not wait for it.
       hook(
         '(i=0; while [ -L "$lock" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ -L "$lock" ] || echo free >"$said") &',
       );
       expect(move("select")).toEqual(silent(0));
-      expect(readFileSync(join(home, "hook"), "utf8")).toBe("free\n");
+      const said = () => existsSync(join(home, "hook")) && readFileSync(join(home, "hook"), "utf8");
+      await expect.poll(said, { timeout: 10_000 }).toBe("free\n");
     });
   });
 

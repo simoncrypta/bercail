@@ -561,12 +561,13 @@ it("a re-review that cannot gather, select or reach its desk runs no pass, and s
     `error: could not gather the stack again: no folder ${source}`,
   ]);
   renameSync(`${source}.old`, source);
+  // Their own last line stays last: the Stack tab shows no other.
   env.NO_GATHER = "1";
-  expect([run(bash(line())).status, steps(), why()]).toEqual([1, [gathers], "error: could not gather the stack again"]);
+  expect([run(bash(line())).status, steps(), why()]).toEqual([1, [gathers], "said by a url"]);
   env.NO_GATHER = "";
   env.NO_SELECT = "1";
   expect([run(bash(line())).status, steps()]).toEqual([1, [gathers, gathers, selects]]);
-  expect(why()).toBe("error: could not move the review worktree back to #7");
+  expect(why()).toBe("said by select");
   // The desk comes first: a gather takes a while.
   const { reviewer, line: placed } = atDesk(shell, await desk());
   publish(JSON.stringify({ ...reviewer, session: "other" }));

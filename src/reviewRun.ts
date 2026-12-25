@@ -216,7 +216,8 @@ export const rereview = (
     // BERCAIL_ROOT is this program's own.
     const { BERCAIL_ROOT: _, ...env } = yield* (yield* Env).vars;
     const proc = yield* Proc;
-    // What they print is for the person: stdout is the pass's.
+    // What they print is for the person: stdout is the pass's. One that fails has said
+    // why, and nothing goes after it: the Stack tab shows only the last line.
     const ok = (cwd: string | undefined, ...args: ReadonlyArray<string>) =>
       proc.run(self, ["review-pr", ...args], { cwd, env, stdoutFd: 2, stderrFd: 2 }).pipe(
         Effect.match({ onFailure: () => false, onSuccess: ({ exitCode }) => exitCode === 0 }),
@@ -224,11 +225,11 @@ export const rereview = (
         Effect.tap((done) => (done ? Effect.void : Effect.sleep("100 millis"))),
       );
     if (!(yield* ok(source, url, "--no-run"))) {
-      return yield* die("could not gather the stack again");
+      return yield* new Failed();
     }
     // A gather puts the worktree and current back on the root: this PR again.
     if (!(yield* ok(undefined, "select", String(number), "--stack", stack))) {
-      return yield* die(`could not move the review worktree back to #${number}`);
+      return yield* new Failed();
     }
     const now = yield* saved(file, Placed);
     if (!now) {
