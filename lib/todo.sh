@@ -7,8 +7,9 @@
 # target` and `route`; an old [todo] backend in config.toml is the target
 # "config". lib/todo/<backend>.sh defines todo_<backend>_owns, _target, _add,
 # _complete and _supersede, and reads its target's fields from
-# TODO_TARGET_JSON. src/todoBackends.ts reads the lists. Callers go through
-# _todo_call, or _todo_item for a read, so a new backend touches no caller.
+# TODO_TARGET_JSON. src/todoBackends.ts reads the lists, and src/todoStep.ts a
+# runbook's step. Callers go through _todo_call, or _todo_item for a read, so a
+# new backend touches no caller.
 # _supersede ID NOTE takes a todo off the list with NOTE on it, without marking
 # it done.
 #
@@ -173,89 +174,6 @@ _todo_ledger_add() {
   jq -c "$@" >>"$file"
 }
 
-# Step KEY of a markdown runbook on stdin, as the person runs it: the lead of
-# its section verbatim (who, where, what comes first), the earlier steps of
-# that section by their first paragraph, then the step whole. A step is a
-# heading, or a paragraph that opens with a bold label (**4.2 …); a bold step
-# runs to the next one or the next heading. KEY is a heading's anchor or a
-# step's whole label (4 is not 4.1 or 4a). Exits 3 when no step matches, and
-# 4 with a "LINE: TEXT" line per step when several do.
-TODO_STEP_AWK='
-function label(t) {
-  return match(t, /^[0-9]+[a-z]?(\.[0-9]+[a-z]?)*([.,*]| |$)/) ? substr(t, 1, RLENGTH) : ""
-}
-function step(r, t,   l) {
-  n++; at[n] = NR; rank[n] = r; l = label(t); sub(/[.,* ]$/, "", l); name[n] = l
-  t = tolower(t); gsub(/[^[:alnum:] _-]/, "", t); gsub(/ /, "-", t); anchor[n] = t
-}
-# Lines FROM to TO-1, less the blank lines at the end.
-function out(from, to) {
-  while (to > from && line[to - 1] ~ /^[ \t]*$/) to--
-  for (; from < to; from++) print line[from]
-}
-{ line[NR] = $0 }
-/^[ \t]*(```|~~~)/ { fence = !fence; next }
-fence { next }
-/^#+ / { t = $0; sub(/^#+ +/, "", t); match($0, /^#+/); step(RLENGTH, t); next }
-/^\*\*[0-9]/ && line[NR - 1] ~ /^[ \t]*$/ { t = substr($0, 3); if (label(t) != "") step(7, t) }
-END {
-  for (i = 1; i <= n; i++) if (anchor[i] == key || name[i] == key) hits[++found] = i
-  if (found == 0) exit 3
-  if (found > 1) { for (i = 1; i <= found; i++) print at[hits[i]] ": " line[at[hits[i]]]; exit 4 }
-  s = hits[1]; at[n + 1] = NR + 1; end = n + 1
-  for (i = s + 1; i <= n; i++) if (rank[i] <= rank[s]) { end = i; break }
-  for (i = s - 1; i >= 1; i--) if (rank[i] < rank[s]) { p = i; break }
-  if (p) { print "Its section:\n"; out(at[p], at[p + 1]); print "" }
-  for (i = p + 1; i < s; i++) if (rank[i] == rank[s]) {
-    if (!named++) print "The steps before it, named here, not quoted (each is its own todo):"
-    for (l = at[i]; l < at[i + 1] && line[l] !~ /^[ \t]*$/; l++) last = l
-    print ""; out(at[i], last + 1)
-  }
-  if (named) print ""
-  print "The step:\n"; out(at[s], at[end])
-}'
-
-# FILE#STEP from the main checkout MAIN at HEAD, the commit the person's
-# checkout holds, with where it came from on the first line.
-_todo_doc_step() {
-  local main="$1" ref="$2" path step doc at text rc=0
-  path="${ref%#*}" step="${ref##*#}"
-  if [[ "$ref" != *#* || -z "$path" || -z "$step" || "$path" == /* || "/$path/" == */../* ]]; then
-    usage "bercail todo: --from-doc takes FILE#STEP: the doc's path from the repo's root, then a heading's anchor or a step's label (docs/runbook.md#4.2)"
-  fi
-  at="$(git -C "$main" rev-parse --short HEAD 2>/dev/null)" \
-    || { _todo_err "$main has no commit to read $path from; pass the repo's checkout with --repo"; return 1; }
-  at+=" ($(git -C "$main" branch --show-current 2>/dev/null || true))"
-  at="${at% ()}"
-  doc="$(git -C "$main" show "HEAD:$path" 2>/dev/null)" \
-    || { _todo_err "no $path at $at in $main: name it from the repo's root, and land a desk's branch before handing out its doc"; return 1; }
-  git -C "$main" diff --quiet HEAD -- "$path" 2>/dev/null \
-    || _todo_err "warning: $path in $main differs from its commit; the todo quotes $at"
-  text="$(awk -v key="$step" "$TODO_STEP_AWK" <<<"$doc")" || rc=$?
-  case "$rc" in
-    0) printf 'From %s#%s at %s:\n\n%s\n' "$path" "$step" "$at" "$text" ;;
-    3) _todo_err "no step $step in $path at $at in $main: name a heading's anchor or a step's label as the doc has it, and land a desk's branch before handing out its step"; return 1 ;;
-    4) _todo_err "$step names several steps in $path at $at, so none is quoted:"$'\n'"$text"; return 1 ;;
-    *) _todo_err "could not read $path as markdown"; return 1 ;;
-  esac
-}
-
-# Prints what todo add --from-doc carries, for an ask in chat or a desk's Todo:.
-todo_step() {
-  local ref="" repo="$PWD" main usage="usage: bercail todo step FILE#STEP [--repo DIR]"
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --repo) repo="${2:-}"; shift 2 || shift $# ;;
-      --repo=*) repo="${1#*=}"; shift ;;
-      -*) usage "bercail todo: $usage" ;;
-      *) [[ -z "$ref" ]] || usage "bercail todo: $usage"; ref="$1"; shift ;;
-    esac
-  done
-  [[ -n "$ref" ]] || usage "bercail todo: $usage"
-  main="$(_todo_repo_key "$repo")" || { _todo_err "no folder $repo; pass the repo's checkout with --repo"; return 1; }
-  _todo_doc_step "$main" "$ref"
-}
-
 # bercail job (src/jobs/), for a todo linked to a trail, trail:N.
 _todo_job() {
   run_compiled job "$@"
@@ -307,7 +225,7 @@ todo_add() {
     ((rc == 0)) || return 1
   fi
   if ((from_doc)); then
-    doc="$(_todo_doc_step "$main" "$doc")" || return
+    doc="$(run_compiled todo quote -- "$main" "$doc")" || return
     notes="${notes:+$notes$'\n\n'}$doc"
   fi
   # The job is local to the person's machine: the backend's reader gets the id only as a last line.
@@ -569,7 +487,7 @@ cmd_todo() {
   shift || true
   case "$op" in
     add) todo_add "$@" ;;
-    step) todo_step "$@" ;;
+    step) run_compiled todo step -- "$@" ;;
     list | show) run_compiled todo "$op" -- "$TODO_TIMEOUT" "$@" ;;
     done) todo_done "$@" ;;
     supersede) todo_supersede "$@" ;;

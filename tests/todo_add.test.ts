@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
 import { cli, json, read, todo } from "./todo.ts";
@@ -152,6 +152,42 @@ it("todo add --from-doc refuses a step it cannot name exactly, or that only a br
     );
   expect(usage("add", "Probe", "--repo", desk, "--from-doc")).toMatch(/^bercail todo: --from-doc takes FILE#STEP/);
   nothingAdded();
+});
+
+it("todo step reads a heading's accents in a C locale, from the commit of a checkout on no branch", (ctx) => {
+  const { repo, env, git, ok } = runbook(ctx);
+  writeFileSync(join(repo, "docs/a#b.md"), "# Vérifier l'accès\n");
+  git(repo, "add", "docs");
+  git(repo, "commit", "-qm", "accents");
+  git(repo, "checkout", "-q", "--detach");
+  env.LC_ALL = "C";
+  expect(ok("step", "docs/a#b.md#vérifier-laccès", `--repo=${repo}`)).toBe(
+    `From docs/a#b.md#vérifier-laccès at ${git(repo, "rev-parse", "--short", "HEAD")}:\n\nThe step:\n\n# Vérifier l'accès`,
+  );
+});
+
+it("todo step says which of its words, folder, commit or doc is wrong", (ctx) => {
+  const { repo, desk, at, dir, init, fail, usage } = runbook(ctx);
+  for (const words of [
+    [],
+    ["--json"],
+    ["--repo", repo],
+    ["docs/run.md#1.1", "docs/run.md#1.2"],
+    ["docs/run.md#1.1", "--json"],
+  ])
+    expect(usage("step", ...words)).toBe("bercail todo: usage: bercail todo step FILE#STEP [--repo DIR]");
+  expect(usage("step", "docs/../run.md#1", "--repo", repo)).toMatch(/^bercail todo: --from-doc takes FILE#STEP/);
+  expect(fail("step", "docs/run.md#1.1", "--repo", join(dir, "none"))).toBe(
+    `bercail todo: no folder ${join(dir, "none")}; pass the repo's checkout with --repo`,
+  );
+  const empty = init("empty");
+  for (const folder of [empty, realpathSync(dir)])
+    expect(fail("step", "docs/run.md#1.1", "--repo", folder)).toBe(
+      `bercail todo: ${folder} has no commit to read docs/run.md from; pass the repo's checkout with --repo`,
+    );
+  expect(fail("step", "run.md#1.1", "--repo", desk)).toBe(
+    `bercail todo: no run.md at ${at} in ${repo}: name it from the repo's root, and land a desk's branch before handing out its doc`,
+  );
 });
 
 it("todo add --issue comments the issue in the repo's own beads, not a store bercail inherited, under the caller's actor", (ctx) => {

@@ -1,11 +1,12 @@
-// What lib/todo.sh hands to the program: list and show with their words, and what
-// its own commands read of the targets and their lists.
+// What lib/todo.sh hands to the program: list, show and step with their words, and
+// what its own commands read of the targets, their lists and a runbook.
 import { Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 import { compact, isJsonObject, pretty, savedJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { resolveTodo, targetLine, targetList, TodoError, todoState, todoTargets } from "../todo.ts";
 import { listedTodo, todoList, todoShow } from "../todoList.ts";
+import { docStep, stepRef, stepRepo } from "../todoStep.ts";
 import { Failed, failAs, usage } from "./failed.ts";
 
 const say = failAs("bercail todo");
@@ -115,7 +116,48 @@ const show = Command.make("show", words, ({ seconds, words }) =>
   }),
 ).pipe(Command.withDescription("One todo, and what the ledger says of it"));
 
+const quoteFrom = (main: string, ref: string) =>
+  Effect.gen(function* () {
+    const found = stepRef(ref);
+    if (found === undefined) {
+      return yield* usage(
+        "bercail todo: --from-doc takes FILE#STEP: the doc's path from the repo's root, then a heading's anchor or a step's label (docs/runbook.md#4.2)",
+      );
+    }
+    yield* say(Effect.flatMap(docStep(main, found), Console.log));
+  });
+
+// What todo add --from-doc puts in the notes: lib/todo.sh has the main checkout.
+const quote = Command.make("quote", { main: Argument.String("main"), ref: Argument.String("ref") }, ({ main, ref }) =>
+  quoteFrom(main, ref),
+).pipe(Command.withDescription("A runbook's step, from a repo's main checkout"));
+
+// The same text, for an ask in chat or a desk's Todo:.
+const step = Command.make("step", { words: words.words }, ({ words }) =>
+  Effect.gen(function* () {
+    const wrong = usage("bercail todo: usage: bercail todo step FILE#STEP [--repo DIR]");
+    let ref = "";
+    let repo = ".";
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i] ?? "";
+      if (word === "--repo") {
+        repo = words[++i] ?? "";
+      } else if (word.startsWith("--repo=")) {
+        repo = word.slice("--repo=".length);
+      } else if (ref === "" && !word.startsWith("-")) {
+        ref = word;
+      } else {
+        return yield* wrong;
+      }
+    }
+    if (ref === "") {
+      return yield* wrong;
+    }
+    yield* quoteFrom(yield* say(stepRepo(repo)), ref);
+  }),
+).pipe(Command.withDescription("A runbook's step, as todo add --from-doc carries it"));
+
 export const todoCommand = Command.make("todo").pipe(
-  Command.withDescription("What lib/todo.sh reads of the todo targets and their lists"),
-  Command.withSubcommands([state, resolve, target, item, list, show]),
+  Command.withDescription("What lib/todo.sh reads of the todo targets, their lists and a runbook"),
+  Command.withSubcommands([state, resolve, target, item, list, show, quote, step]),
 );
