@@ -32,11 +32,11 @@ routine_dir() {
   printf '%s/bercail/routines' "${XDG_STATE_HOME:-$HOME/.local/state}"
 }
 
-# The built-ins, one name a line: lib/routine/<name>.sh, and rules, whose
-# query is compiled (src/routineRules.ts).
+# The built-ins, one name a line: lib/routine/<name>.sh, and those whose
+# query is compiled (COMPILED_QUERIES in src/routines.ts).
 routine_builtins() {
   local f
-  printf 'rules\n'
+  printf 'mistakes\nrules\n'
   for f in "$(dirname "${BASH_SOURCE[0]}")"/routine/*.sh; do
     [[ -f "$f" ]] || continue
     f="${f##*/}"
@@ -134,28 +134,6 @@ routine_entry() {
     die "routine $(_routine_label "$name"): $(jq -r '.errors | join("; ")' <<<"$entry"); fix [routine.$name] in $BERCAIL_USER_CONFIG"
   fi
   printf '%s' "$entry"
-}
-
-# state.json, with what a routine that never ran has. One that cannot be read
-# is an error: writing over it would lose what was sent and the events waiting.
-# outputs lists the emitted runs whose findings are kept, oldest first. A
-# state.json from before it has none: it gets the files in outputs/, by id.
-routine_state() {
-  local file f
-  local -a ids=()
-  file="$(routine_dir)/$1/state.json"
-  for f in "$(routine_dir)/$1"/outputs/*.jsonl; do
-    [[ -f "$f" ]] || continue
-    f="${f##*/}"
-    ids+=("${f%.jsonl}")
-  done
-  if [[ -e "$file" ]]; then
-    jq -ce '{next_due: null, failures: 0, paused: false, sent: {}, outbox: [], outputs: $ARGS.positional} + .' "$file" \
-      --args "${ids[@]}" 2>/dev/null \
-      || { printf 'error: routine %s: cannot read %s; fix it, or move it aside to start the routine over\n' "$1" "$file" >&2; return 1; }
-  else
-    jq -nc '{next_due: null, failures: 0, paused: false, sent: {}, outbox: [], outputs: $ARGS.positional}' --args "${ids[@]}"
-  fi
 }
 
 # Write FILE whole (tmp, then mv) with JSON, an object.

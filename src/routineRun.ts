@@ -122,7 +122,7 @@ export const routineRun = (lib: string, name: string, when: number | "--dry-run"
     const args = isArgv(entry.command)
       ? entry.command.map((arg, i) => (i === 0 && arg.startsWith("~/") ? home + arg.slice(1) : arg))
       : COMPILED_QUERIES.includes(run)
-        ? [...ownArgv(), "routine", "query", run]
+        ? [...ownArgv(), "routine", "query", run, name]
         : ["bash", `${lib}/${run}.sh`, name];
     const query = yield* routineQuery(
       args,

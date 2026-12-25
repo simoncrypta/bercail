@@ -241,7 +241,7 @@ A run with any left prints one finding, keyed `night:<date>` by the day its hour
 
 ## The mistakes routine
 
-`run = "mistakes"` finds the groups of [Shep's mistakes ledger](shep.md#mistakes) that need a fix in the system, on the schedule you give it, such as `at = "Mon 08:00"`. It only reads: `bercail shep mistake list --json`, every issue of each known repo with beads (one `bd list` a repo), and the trails the entries name. A group is found, with the key `mistake:<group>`, when its count grew since the last run, none of its entries names an open issue or trail, and either:
+`run = "mistakes"` finds the groups of [Shep's mistakes ledger](shep.md#mistakes) that need a fix in the system, on the schedule you give it, such as `at = "Mon 08:00"`. It only reads: the ledger, every issue of each known repo with beads (one `bd list` a repo), and the trails the entries name. A group is found, with the key `mistake:<group>`, when its count grew since the last run, none of its entries names an open issue or trail, and either:
 
 | Title | Found when |
 |-------|------------|

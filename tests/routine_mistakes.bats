@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The mistakes routine (lib/routine/mistakes.sh): which groups it finds from a
+# The mistakes routine (src/routineMistakes.ts): which groups it finds from a
 # stand-in mistakes ledger, run as bercail routine run runs it. Stand-ins for
 # hc, bd and entire; real git and the real runner. Each @test is its own HOME.
 
@@ -79,7 +79,7 @@ trail() {
 
 routine() { "$ROOT/bin/bercail" routine "$@"; }
 # What the query prints, run as the runner runs it: from HOME, nothing on stdin.
-query() { (cd "$HOME" && bash "$ROOT/lib/routine/mistakes.sh" mistakes </dev/null); }
+query() { (cd "$HOME" && BERCAIL_ROOT="$ROOT" node "$ROOT/src/main.ts" routine query mistakes mistakes </dev/null); }
 
 @test "the mistakes routine finds a group grown with no issue and one whose fix closed, not one unchanged or with an open issue" {
   local out id
@@ -163,6 +163,11 @@ query() { (cd "$HOME" && bash "$ROOT/lib/routine/mistakes.sh" mistakes </dev/nul
   if out="$(routine run mistakes)"; then fail "a run whose bd failed is quiet: $out"; fi
   [[ "$out" == *"failed: exit 1: error: bd could not list the issues of $APP (status 1)"* ]] || fail "the run names bd: $out"
   rm "$APP/.beads/fake/list.hook"
+  # An issue with no id is no answer: its label could not hold G1 back.
+  echo '[{}]' >"$APP/.beads/fake/list.json"
+  if out="$(query 2>&1)"; then fail "the query took an issue with no id: $out"; fi
+  [[ "$out" == *"error: bd listed the issues of $APP as something other than JSON"* ]] || fail "the query names the answer: $out"
+  echo '[]' >"$APP/.beads/fake/list.json"
   # Entire could not show the trail, here for want of a login: it may be open.
   trail 7 open building
   printf '#!/bin/sh\necho "not logged in" >&2\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/entire"
@@ -178,4 +183,28 @@ query() { (cd "$HOME" && bash "$ROOT/lib/routine/mistakes.sh" mistakes </dev/nul
   [[ "$out" == *"emitted, 1 found (0 new, 1 changed)"* ]] || fail "the growth the failed runs saw is sent once: $out"
   out="$(routine run mistakes)" || fail "run: $out"
   [[ "$out" == *"skipped (quiet), 0 found, nothing new or changed"* ]] || fail "and not again: $out"
+}
+
+@test "the mistakes routine under another name keeps its counts there" {
+  local out
+  printf '[routine.weekly]\nrun = "mistakes"\nat = "Mon 08:00"\n' >"$XDG_CONFIG_HOME/bercail/config.toml"
+  group G1
+  seen G1 2026-11-01T00:00:00Z
+  seen G1 2026-11-02T00:00:00Z
+  out="$(routine run weekly)" || fail "run: $out"
+  assert_eq 2 "$(jq -c .counts.G1 "$XDG_STATE_HOME/bercail/routines/weekly/counts.json")" "weekly's counts"
+  [[ ! -e "$COUNTS" ]] || fail "it wrote another routine's counts.json: $(cat "$COUNTS")"
+  out="$(routine run weekly)" || fail "run: $out"
+  [[ "$out" == "weekly: skipped (quiet), 0 found, nothing new or changed; run "* ]] || fail "unchanged, so quiet: $out"
+}
+
+@test "the mistakes routine does not count a mistake seen in the second its fix closed" {
+  group G1
+  seen G1 2026-11-01T00:00:00Z
+  seen G1 2026-11-10T12:00:00Z
+  issue a-1 closed mistake:G1 2026-11-10T12:00:00.9Z
+  assert_eq "" "$(query)" "the same second"
+  issue a-1 closed mistake:G1 2026-11-10T11:59:59.9Z
+  # The first query kept its count, and the runner never kept that run.
+  assert_eq "mistake:G1 a-1" "$(query | jq -r '"\(.key) \(.issue)"')" "the second after"
 }

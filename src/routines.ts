@@ -5,8 +5,8 @@
 import { json } from "./platform/config.ts";
 import type { TomlRecord, TomlValue } from "./platform/toml.ts";
 
-// The built-ins whose query is bercail routine query <name>. The others are lib/routine/<name>.sh.
-export const COMPILED_QUERIES = ["rules"];
+// The built-ins whose query is bercail routine query <built-in> <name>. The others are lib/routine/<name>.sh.
+export const COMPILED_QUERIES = ["mistakes", "rules"];
 
 // The built-ins a routine's run may name, as routine_builtins lists them.
 // tests/routines.test.ts fails when the two lists differ.

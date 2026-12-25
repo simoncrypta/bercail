@@ -9,7 +9,6 @@ _shep_need_policy() {
 }
 
 _shep_context() { run_compiled shep context -- "$@"; }
-shep_mistake() { _shep_context mistake "$@"; }
 # Issues and night extend the whole scan, not the trail list's deadline.
 shep_queue() { _shep_context routine-queue "$SHEP_QUEUE_WAIT" "$@"; }
 _shep_desks_json() { _shep_context desks; }

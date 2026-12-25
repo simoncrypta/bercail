@@ -48,7 +48,7 @@ function rules(ctx: TestContext) {
   // What the query finds in LIST at NOW, as [rule, why].
   const finds = (now: string, list: string[]) => {
     at(now, list);
-    return checked(["node", join(ROOT, "src/main.ts"), "routine", "query", "rules"])
+    return checked(["node", join(ROOT, "src/main.ts"), "routine", "query", "rules", "rules"])
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as { title: string; detail: string })

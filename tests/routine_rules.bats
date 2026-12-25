@@ -63,7 +63,7 @@ finds_them() {
   [[ "$(shown)" == "${WANT%$'\n'}" ]] || fail "expected:"$'\n'"$WANT"$'\n'"got:"$'\n'"$(shown)"
 }
 # What the query prints, run as the runner runs it: from HOME, nothing on stdin.
-query() { (cd "$HOME" && BERCAIL_ROOT="$ROOT" node "$ROOT/src/main.ts" routine query rules </dev/null); }
+query() { (cd "$HOME" && BERCAIL_ROOT="$ROOT" node "$ROOT/src/main.ts" routine query rules rules </dev/null); }
 
 # A scratch ledger, as the question store keeps it, of four cards on one repo:
 # Q1@1, a push the guard claimed on 2026-11-16; Q2@1, the same push, which

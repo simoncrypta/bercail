@@ -29,7 +29,7 @@ const repoOf = (repo: Option.Option<string>) => {
 };
 
 // The checks every op on one trail runs first: the repo, then the id.
-const forTrail = (repo: Option.Option<string>, id: string) =>
+export const forTrail = (repo: Option.Option<string>, id: string) =>
   Effect.gen(function* () {
     const main = yield* repoOf(repo);
     yield* trailNumber(id);

@@ -189,7 +189,7 @@ export const routineFiles = () =>
         );
       });
 
-    // routine_state: state.json with what a routine that never ran has, or none
+    // state.json with what a routine that never ran has, or none
     // when it cannot be read. One from before outputs gets the files there, by id.
     const state = (name: string) =>
       Effect.gen(function* () {

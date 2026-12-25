@@ -136,8 +136,8 @@ const saveGroups = (dir: string, { groups, keys }: Groups) =>
     `${compact({ groups: Object.fromEntries(groups), keys: Object.fromEntries(keys) })}\n`,
   );
 
-const againstText = (kind: string) => (kind === "process" ? "the process" : kind === "tool" ? "a tool" : kind);
-const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+export const againstText = (kind: string) => (kind === "process" ? "the process" : kind === "tool" ? "a tool" : kind);
+export const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const group = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const { words, options } = yield* parse(args, ["--against"], GROUP);
@@ -308,24 +308,32 @@ const summarize = (all: Array<Entry>, map: Groups) => {
     });
 };
 
+// The ledger by group, [] with no ledger yet.
+export const mistakeGroups = Effect.gen(function* () {
+  const dir = yield* stateDir;
+  const path = `${dir}/mistakes.jsonl`;
+  const text = yield* contents(path);
+  if (!text) {
+    return [];
+  }
+  const map = yield* readGroups(dir);
+  return summarize(yield* ledger(path, text), map);
+});
+
 const listMistakes = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const flag = args.join(" ");
     if (flag && flag !== "--json") {
       return yield* badUsage(MISTAKE);
     }
-    const dir = yield* stateDir;
-    const path = `${dir}/mistakes.jsonl`;
-    const text = yield* contents(path);
-    if (!text) {
+    const groups = yield* mistakeGroups;
+    if (groups.length === 0) {
       return yield* Console.log(
         flag
           ? "[]"
           : 'no mistakes recorded yet; record one with: bercail shep mistake KEY "WHAT" --group ID [--repo DIR] [--issue ID]',
       );
     }
-    const map = yield* readGroups(dir);
-    const groups = summarize(yield* ledger(path, text), map);
     if (flag) {
       return yield* Console.log(compact(groups));
     }

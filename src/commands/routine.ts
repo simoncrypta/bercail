@@ -10,6 +10,7 @@ import { compact } from "../json.ts";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
+import { routineMistakes } from "../routineMistakes.ts";
 import { routineRules } from "../routineRules.ts";
 import { routineRun } from "../routineRun.ts";
 import { out, routineBoard, routineList } from "../routineList.ts";
@@ -144,9 +145,13 @@ const room = Command.make("room", { jobs: Argument.Int("jobs") }, ({ jobs }) =>
 );
 
 // What the runner runs for a built-in in COMPILED_QUERIES: its findings, a JSON line each.
+// NAME is the routine's, which may not be the built-in's: mistakes keeps its counts under it.
 const query = Command.make("query").pipe(
   Command.withSubcommands([
-    Command.make("rules", {}, () =>
+    Command.make("mistakes", { name: Argument.String("name") }, ({ name }) =>
+      routineMistakes(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
+    ),
+    Command.make("rules", { name: Argument.String("name") }, () =>
       routineRules.pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
     ),
   ]),
