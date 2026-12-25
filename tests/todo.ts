@@ -11,6 +11,7 @@ export const homeList = "https://3.basecamp.com/111/buckets/222/todolists/334";
 export const lesentiel = "https://app.basecamp.com/1234567/buckets/7654321/todolists/1111111";
 export const read = (file: string) => readFileSync(file, "utf8");
 export const fizzyBoard = "https://app.fizzy.do/6102600/boards/03fboard1";
+export const productBoard = "https://app.fizzy.do/6102600/boards/03fboard2";
 export const fizzyCard = "https://app.fizzy.do/6102600/cards";
 
 export function todo(ctx: TestContext) {
@@ -76,7 +77,7 @@ export function todo(ctx: TestContext) {
     writeJson(join(fz, "auth.json"), { ok: true, data: { authenticated: true, account: "6102600" } });
     writeJson(join(fz, "boards.json"), [
       { id: "03fboard1", name: "bercail", url: fizzyBoard },
-      { id: "03fboard2", name: "Product", url: "https://app.fizzy.do/6102600/boards/03fboard2" },
+      { id: "03fboard2", name: "Product", url: productBoard },
     ]);
     stub("fizzy", 'exec bash "$ROOT/tests/fixtures/fizzy.sh" "$@"');
     return { cards: join(fz, "cards.json"), dir: fz };
@@ -90,19 +91,19 @@ export function todo(ctx: TestContext) {
     writeFileSync(
       config,
       `[todo]
-backend = "basecamp"
+backend = "fizzy"
 
-[todo.basecamp]
-account = "111"
-project = "222"
-todolist = "333"
+[todo.fizzy]
+account = "6102600"
+board = "03fboard1"
 `,
     );
   }
   function twoTargets() {
-    basecamp();
-    ok("target", "add", "home", homeList);
-    ok("target", "add", "lesentiel", lesentiel);
+    const stand = fizzy();
+    ok("target", "add", "home", fizzyBoard);
+    ok("target", "add", "lesentiel", productBoard);
+    return stand;
   }
 
   const git = (repo: string, ...args: string[]) =>
@@ -147,7 +148,6 @@ todolist = "333"
     ...shell,
     board,
     bc,
-    todos,
     config,
     targets,
     state,

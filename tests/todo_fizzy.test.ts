@@ -222,13 +222,20 @@ it("a ledger bercail cannot read stops show and done before they touch the todo"
   expect(calls().join("\n")).not.toContain("card close");
 });
 
-it("todo target add keeps no Fizzy target when the URL names no board, --create is given, or the board does not answer", (ctx) => {
+it("todo target add keeps no Fizzy target when the name or URL is not one it takes, --create is given, or the board does not answer", (ctx) => {
   const { fizzy, targets, calls, ok, fail } = todo(ctx);
   const { dir } = fizzy();
   const account = "https://app.fizzy.do/6102600";
   expect(fail("target", "add", "bercail", account)).toBe(
     `bercail todo: ${account} is not a Fizzy board: open the board and copy its URL, https://app.fizzy.do/<account>/boards/<board>`,
   );
+  expect(fail("target", "add", "bercail", "https://example.com/lists/1")).toBe(
+    "bercail todo: no backend knows https://example.com/lists/1; name one with --backend (bercail has: basecamp fizzy)",
+  );
+  expect(fail("target", "add", "config", fizzyBoard)).toBe(
+    'bercail todo: "config" is the list [todo] in config.toml names; pick another name',
+  );
+  expect(fail("target", "add", "Home List", fizzyBoard)).toMatch(/^bercail todo: a target name is 1-32 of a-z 0-9 - _/);
   expect(fail("target", "add", "bercail", fizzyBoard, "--create", "bercail")).toBe(
     "bercail todo: --create is Basecamp's: make the board in Fizzy, then pass its URL",
   );

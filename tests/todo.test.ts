@@ -1,87 +1,64 @@
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
-import { cli, homeList, json, lesentiel, read, todo, url, writeJson } from "./todo.ts";
+import { cli, fizzyBoard, fizzyCard, homeList, json, lesentiel, productBoard, read, todo, writeJson } from "./todo.ts";
 
-it('an old [todo.basecamp] in config.toml is the default target "config": add, list, show and done reach its list', (ctx) => {
-  const { basecamp, legacy, config, calls, todos, ledger, entries, ok, fail } = todo(ctx);
-  basecamp();
+it('an old [todo.fizzy] in config.toml is the default target "config": add, list, show and done reach its list', (ctx) => {
+  const { fizzy, legacy, config, calls, ledger, entries, ok, fail } = todo(ctx);
+  const { cards } = fizzy();
   legacy();
   const title = "--create the tailnet login";
   const notes = "Log in at the admin page";
   const due = "2026-11-20";
-  const line = `${title} · due ${due} · ${url}/900`;
+  const line = `${title} · due ${due} · ${fizzyCard}/40`;
   expect(ok("add", "--notes", notes, "--due", due, "--", title)).toBe(`added to config: ${line}`);
-  expect(calls()).toContain(
-    `basecamp todos create - --in 222 --list 333 --description=${notes} --due=${due} --account 111 --json`,
-  );
-  expect(calls()).toContain(`stdin ${title}`);
+  expect(calls()).toContain(`fizzy card create --board 03fboard1 --title=${title} --description=Due ${due}`);
 
   // Old ledger rows without a target belong to config.
-  writeJson(todos, [
-    ...json(todos),
-    {
-      id: 901,
-      title: "Plug in the Zigbee stick",
-      description: "",
-      due_on: null,
-      completed: false,
-      list: "333",
-      app_url: `${url}/901`,
-    },
-  ]);
+  const stick = { ...json(cards)[0], number: 41, title: "Plug in the Zigbee stick", description: "" };
+  writeJson(cards, [...json(cards), { ...stick, url: `${fizzyCard}/41` }]);
   appendFileSync(
     ledger,
-    '{"at":"2026-11-15T00:00:00Z","backend":"basecamp","id":"901","url":"u","title":"t","issue":"old-1","repo":"/x"}\n',
+    '{"at":"2026-11-15T00:00:00Z","backend":"fizzy","id":"41","url":"u","title":"t","issue":"old-1","repo":"/x"}\n',
   );
   expect(ok("list")).toBe(`config:
-- 900: ${line}
-- 901: Plug in the Zigbee stick · old-1 · ${url}/901`);
-  expect(calls()).toContain("basecamp todos list --in 222 --list 333 --all --account 111 --json");
+- 40: ${line}
+- 41: Plug in the Zigbee stick · old-1 · ${fizzyCard}/41`);
+  expect(calls()).toContain("fizzy card list --board 03fboard1 --all --profile 6102600 --json");
   expect(JSON.parse(ok("list", "--json"))[0]).toEqual({
     target: "config",
-    id: "900",
+    id: "40",
     title,
     notes,
     due,
     done: false,
-    url: `${url}/900`,
+    url: `${fizzyCard}/40`,
   });
-  expect(ok("show", `${url}/900`)).toBe(`${title}\nopen in config · due ${due}\n${url}/900\n\n${notes}`);
-  expect(ok("done", "900")).toBe(`done in config: ${line}`);
-  expect(calls()).toContain("basecamp todos complete 900 --account 111 --json");
+  expect(ok("show", `${fizzyCard}/40`)).toBe(`${title}\nopen in config · due ${due}\n${fizzyCard}/40\n\n${notes}`);
+  expect(ok("done", "40")).toBe(`done in config: ${line}`);
+  expect(calls()).toContain("fizzy card close 40 --profile 6102600 --json");
   expect(entries().map(({ target, id, done }) => [target, id, done])).toEqual([
-    ["config", "900", undefined],
-    [undefined, "901", undefined],
-    ["config", "900", true],
+    ["config", "40", undefined],
+    [undefined, "41", undefined],
+    ["config", "40", true],
   ]);
 
   expect(fail("target", "rm", "config")).toBe(
     `bercail todo: "config" is [todo] in ${config}; delete [todo] and its table there to remove it`,
   );
-  ok("target", "add", "home", homeList);
+  ok("target", "add", "home", productBoard);
   expect(ok("route", "--default", "home")).toBe("default: home");
-  expect(ok("add", "Renew the domain")).toBe(`added to home: Renew the domain · ${url}/902`);
-  expect(calls()).toContain("basecamp todos create - --in 222 --list 334 --account 111 --json");
+  expect(ok("add", "Renew the domain")).toBe(`added to home: Renew the domain · ${fizzyCard}/42`);
+  expect(calls()).toContain("fizzy card create --board 03fboard2 --title=Renew the domain --profile 6102600 --json");
   expect(ok("add", "Old list", "--target", "config")).toMatch(/^added to config: Old list/);
 });
 
-it("todo target add reads the list a to-do list URL names, on both Basecamp hosts, and keeps it in todo.json", (ctx) => {
-  const { basecamp, targets, init, git, calls, ok, fail } = todo(ctx);
-  basecamp();
-  const home = `home: basecamp, to-do list "Errands" in Home · ${homeList}`;
-  const vision =
-    'lesentiel: basecamp, to-do list "Lesentiel" in Show the vision · https://3.basecamp.com/1234567/buckets/7654321/todolists/1111111';
-  expect(ok("target", "add", "home", homeList)).toBe(`added ${home}`);
-  expect(calls()).toContain("basecamp todolists show 334 --in 222 --account 111 --json");
-  expect(ok("target", "add", "lesentiel", `${lesentiel}?tab=open#top`)).toBe(`added ${vision}`);
-  expect(json(targets).targets.lesentiel).toMatchObject({
-    backend: "basecamp",
-    account: "1234567",
-    project: "7654321",
-    todolist: "1111111",
-  });
+it("todo.json keeps the targets, their routes and the default: target list and show say them, a second add updates, rm drops the routes too", (ctx) => {
+  const { twoTargets, targets, init, git, ok, fail } = todo(ctx);
+  twoTargets();
+  const home = `home: fizzy, board "bercail" · ${fizzyBoard}`;
+  const vision = `lesentiel: fizzy, board "Product" · ${productBoard}`;
   expect(ok("target", "list")).toBe(`- ${home}
 - ${vision}
 no default: a todo with no route needs --target (bercail todo route --default <target>)`);
@@ -98,11 +75,11 @@ no default: a todo with no route needs --target (bercail todo route --default <t
   expect(JSON.parse(ok("target", "show", "home", "--json"))).toMatchObject({
     name: "home",
     default: true,
-    todolist: "334",
+    board: "03fboard1",
   });
 
-  const updated = ok("target", "add", "lesentiel", "https://3.basecamp.com/111/buckets/222/todolists/333", "--json");
-  expect(JSON.parse(updated)).toMatchObject({ name: "lesentiel", todolist: "333", routes: [repo] });
+  const updated = ok("target", "add", "lesentiel", fizzyBoard, "--json");
+  expect(JSON.parse(updated)).toMatchObject({ name: "lesentiel", board: "03fboard1", routes: [repo] });
   expect(ok("target", "rm", "lesentiel")).toBe("removed lesentiel, and its routes");
   expect(json(targets)).toMatchObject({ default: "home" });
   expect(json(targets).routes).toEqual({});
@@ -132,16 +109,9 @@ Pass one of those URLs, or --create "<list name>" to make one there`);
       "bercail todo: https://3.basecamp.com/111/buckets/222/todos/5 is not a Basecamp to-do list: open the list and copy its URL",
     ),
   ).toBe(true);
-  expect(reject("home", "https://example.com/lists/1")).toBe(
-    "bercail todo: no backend knows https://example.com/lists/1; name one with --backend (bercail has: basecamp fizzy)",
-  );
   expect(reject("home", homeList, "--create", "New")).toMatch(
     /^bercail todo: --create makes a list in a project: pass the project's To-dos URL/,
   );
-  expect(reject("config", homeList)).toBe(
-    'bercail todo: "config" is the list [todo] in config.toml names; pick another name',
-  );
-  expect(reject("Home List", homeList)).toMatch(/^bercail todo: a target name is 1-32 of a-z 0-9 - _/);
   expect(existsSync(targets)).toBe(false);
   expect(read(log)).not.toContain("todolists create");
 
@@ -152,6 +122,44 @@ Pass one of those URLs, or --create "<list name>" to make one there`);
     "basecamp todolists create Simon's todos --in 7654321 --todoset 77 --account 1234567 --json",
   );
   expect(json(targets).targets.lesentiel.todolist).toBe("703");
+});
+
+it("a Basecamp target is a list on either host; add gives the title on stdin, supersede comments why, then trashes the todo, list asks for all, and done completes one", (ctx) => {
+  const { basecamp, targets, bc, calls, log, entries, ok, fail } = todo(ctx);
+  basecamp();
+  expect(ok("target", "add", "home", homeList)).toBe(
+    `added home: basecamp, to-do list "Errands" in Home · ${homeList}`,
+  );
+  expect(calls()).toContain("basecamp todolists show 334 --in 222 --account 111 --json");
+  expect(ok("target", "add", "lesentiel", `${lesentiel}?tab=open#top`)).toMatch(/^added lesentiel: basecamp, /);
+  expect(json(targets).targets.lesentiel).toMatchObject({
+    backend: "basecamp",
+    account: "1234567",
+    project: "7654321",
+    todolist: "1111111",
+  });
+  ok("route", "--default", "home");
+  expect(fail("add", "Do it", "--notes", "-")).toBe("bercail todo: --notes cannot be just -");
+  ok("add", "--notes", "why", "--due", "2026-11-20", "--", "--create it");
+  const added = "basecamp todos create - --in 222 --list 334 --description=why --due=2026-11-20 --account 111 --json";
+  expect(calls()).toContain(added);
+  expect(calls()).toContain("stdin --create it");
+
+  writeFileSync(join(bc, "fail-trash"), "");
+  expect(fail("supersede", "900", "--reason", "Not needed")).toBe(
+    "bercail todo: basecamp todos trash failed: Forbidden",
+  );
+  expect(entries()).toHaveLength(1);
+  rmSync(join(bc, "fail-trash"));
+  ok("supersede", "900", "--reason", "Not needed");
+  const comment = "basecamp comments create 900 bercail: superseded, not done. Not needed --account 111 --json";
+  expect(calls().slice(-3)).toEqual([comment, "basecamp todos trash 900 --account 111 --json", ""]);
+  expect(read(log)).not.toContain("todos complete");
+  ok("add", "Finish it");
+  ok("list", "--target", "home");
+  expect(calls()).toContain("basecamp todos list --in 222 --list 334 --all --account 111 --json");
+  ok("done", "901");
+  expect(calls()).toContain("basecamp todos complete 901 --account 111 --json");
 });
 
 it("todo add goes to --target, else the route of the job's repo or the issue's, else the default; with none it says what to run", (ctx) => {
@@ -169,19 +177,21 @@ it("todo add goes to --target, else the route of the job's repo or the issue's, 
       `bercail todo: no todo target for ${app}: pass --target`,
     ),
   ).toBe(true);
-  expect(read(log)).not.toMatch(/^basecamp/m);
+  expect(read(log)).not.toMatch(/^fizzy/m);
 
   ok("route", repo, "lesentiel");
   expect(ok("add", "Approve the vision deck", "--repo", `${repo}.deck`)).toBe(
-    `added to lesentiel: Approve the vision deck · ${url}/900`,
+    `added to lesentiel: Approve the vision deck · ${fizzyCard}/40`,
   );
-  expect(calls()).toContain("basecamp todos create - --in 7654321 --list 1111111 --account 1234567 --json");
+  expect(calls()).toContain(
+    "fizzy card create --board 03fboard2 --title=Approve the vision deck --profile 6102600 --json",
+  );
   ok("route", app, "home");
   expect(checked([...cli, "add", "Create the tailnet login", "--issue", "app-7"], 0, app)).toBe(
-    `added to home: Create the tailnet login · ${url}/901\nlinked on app-7`,
+    `added to home: Create the tailnet login · ${fizzyCard}/41\nlinked on app-7`,
   );
   expect(json(join(app, ".beads/fake/app-7.added")).text).toBe(
-    `bercail todo: "Create the tailnet login" waits on the person in basecamp (home): ${url}/901`,
+    `bercail todo: "Create the tailnet login" waits on the person in fizzy (home): ${fizzyCard}/41`,
   );
   expect(ok("add", "Sign the form", "--repo", repo, "--target", "home")).toMatch(/^added to home: Sign the form/);
   ok("route", "--default", "lesentiel");
@@ -195,14 +205,14 @@ it("todo add goes to --target, else the route of the job's repo or the issue's, 
   fail("route", app, "nope");
 
   expect(ok("list")).toBe(`home:
-- 901: Create the tailnet login · app-7 · ${url}/901
-- 902: Sign the form · ${url}/902
+- 41: Create the tailnet login · app-7 · ${fizzyCard}/41
+- 42: Sign the form · ${fizzyCard}/42
 lesentiel:
-- 900: Approve the vision deck · ${url}/900
-- 903: Renew the domain · ${url}/903
-- 904: Print the badge · ${url}/904`);
-  expect(ok("done", "902")).toBe(`done in home: Sign the form · ${url}/902`);
-  expect(calls()).toContain("basecamp todos complete 902 --account 111 --json");
+- 40: Approve the vision deck · ${fizzyCard}/40
+- 43: Renew the domain · ${fizzyCard}/43
+- 44: Print the badge · ${fizzyCard}/44`);
+  expect(ok("done", "42")).toBe(`done in home: Sign the form · ${fizzyCard}/42`);
+  expect(calls()).toContain("fizzy card close 42 --profile 6102600 --json");
 });
 
 it("no target, an unknown backend, an incomplete config and a broken todo.json fail clearly and run nothing", (ctx) => {
@@ -217,14 +227,13 @@ it("no target, an unknown backend, an incomplete config and a broken todo.json f
   );
   writeFileSync(config, '[todo]\nbackend = "../todo"\n');
   expect(fail("list")).toContain('unknown [todo] backend "../todo"');
-  writeFileSync(config, '[todo]\nbackend = "basecamp"\n[todo.basecamp]\naccount = "111"\n');
+  writeFileSync(config, '[todo]\nbackend = "fizzy"\n[todo.fizzy]\naccount = "111"\n');
   expect(
     fail("add", "Do it").startsWith(
-      `bercail todo: set account, project and todolist for todo target config ([todo.basecamp] in ${config})`,
+      `bercail todo: set account and board for todo target config ([todo.fizzy] in ${config})`,
     ),
   ).toBe(true);
   legacy();
-  expect(fail("add", "Do it", "--notes", "-")).toBe("bercail todo: --notes cannot be just -");
   writeFileSync(targets, "not json");
   expect(fail("add", "Do it")).toBe(
     `bercail todo: ${targets} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`,
@@ -233,29 +242,24 @@ it("no target, an unknown backend, an incomplete config and a broken todo.json f
   expect(read(targets)).toBe("not json");
   expect(usage("frobnicate")).toMatch(/^bercail todo: usage: bercail todo add/);
   expect(usage("target", "frobnicate")).toMatch(/^bercail todo: usage: bercail todo target add/);
-  expect(read(log)).not.toMatch(/^basecamp/m);
+  expect(read(log)).not.toMatch(/^fizzy/m);
 });
 
-it("a Basecamp error reaches the person in one line, and nothing is recorded", (ctx) => {
-  const { basecamp, legacy, bc, fail, ledger } = todo(ctx);
-  basecamp();
+it("a Fizzy error reaches the person in one line, and nothing is recorded", (ctx) => {
+  const { fizzy, legacy, fail, ledger } = todo(ctx);
+  const { dir } = fizzy();
   legacy();
-  writeFileSync(join(bc, "fail"), "Not logged in to https://3.basecampapi.com");
-  expect(fail("add", "Do it")).toBe(
-    "bercail todo: basecamp todos create failed: Not logged in to https://3.basecampapi.com",
-  );
+  writeFileSync(join(dir, "fail"), "Not logged in");
+  expect(fail("add", "Do it")).toBe("bercail todo: fizzy card create failed: Not logged in");
   expect(existsSync(ledger)).toBe(false);
 });
 
 it("doctor has a line per target, whether its list answers, and a hint to move config.toml's list; never the token", (ctx) => {
-  const { basecamp, legacy, config, bc, log, targets, stub, checked, ok, needNode } = todo(ctx);
+  const { fizzy, legacy, config, log, targets, stub, checked, ok, needNode } = todo(ctx);
   needNode();
-  basecamp();
-  const auth = join(bc, "auth.json");
-  writeJson(auth, {
-    ok: true,
-    data: { authenticated: true, base_url: "https://3.basecampapi.com", token: "SECRET-TOKEN-123" },
-  });
+  const { dir } = fizzy();
+  const auth = join(dir, "auth.json");
+  writeJson(auth, { ok: true, data: { authenticated: true, token: "SECRET-TOKEN-123" } });
   // The auth response belongs on jq's stdin, not its command line.
   stub("jq", 'printf "jq %s\\n" "$*" >>"$LOG"; PATH=/usr/bin:/bin exec jq "$@"');
   function doctor() {
@@ -268,20 +272,18 @@ it("doctor has a line per target, whether its list answers, and a hint to move c
     "  --  todos: no target (bercail todo target add <name> <to-do list URL>; docs/config.md#todos)",
   );
   legacy();
-  ok("target", "add", "lesentiel", lesentiel);
+  ok("target", "add", "lesentiel", productBoard);
   expect(doctor().filter((line) => line.includes("todos"))).toEqual([
-    '  ok  todos config: basecamp, logged in; to-do list "bercail" in Home',
-    '  ok  todos lesentiel: basecamp, logged in; to-do list "Lesentiel" in Show the vision',
-    '  hint  todos: "config" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.basecamp] from config.toml',
+    '  ok  todos config: fizzy, logged in; board "bercail"',
+    '  ok  todos lesentiel: fizzy, logged in; board "Product"',
+    '  hint  todos: "config" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.fizzy] from config.toml',
   ]);
-  writeFileSync(join(bc, "fail-1111111"), "Access denied");
+  writeFileSync(join(dir, "fail-03fboard2"), "Access denied");
   expect(doctor()).toContain(
-    "  unreachable  todos lesentiel: basecamp, logged in, but to-do list 1111111 does not answer: basecamp todolists show failed: Access denied",
+    "  unreachable  todos lesentiel: fizzy, logged in, but board 03fboard2 does not answer: fizzy board show failed: Access denied",
   );
-  writeJson(auth, { ok: true, data: { authenticated: false }, notice: "Run: basecamp auth login" });
-  expect(doctor()).toContain(
-    "  --  todos lesentiel: basecamp, not logged in (you run: basecamp auth login --device-code)",
-  );
+  writeJson(auth, { ok: true, data: { authenticated: false } });
+  expect(doctor()).toContain("  --  todos lesentiel: fizzy, not logged in to account 6102600 (you run: fizzy setup)");
   writeFileSync(config, '[todo]\nbackend = "linear"\n');
   const unknown = doctor();
   expect(unknown).toContain(

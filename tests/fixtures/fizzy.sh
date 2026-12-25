@@ -23,6 +23,8 @@ for arg; do
   esac
   prev="$arg"
 done
+[[ "$1 $2" != "board show" ]] || board="$3"
+[[ -z "$board" || ! -f "$FZ_DATA/fail-$board" ]] || fail "$(<"$FZ_DATA/fail-$board")"
 [[ "$profile" == 6102600 || "$1 $2" == "auth status" ]] || fail "profile \"$profile\" not found"
 case "$1 $2" in
   "auth status") cat "$FZ_DATA/auth.json" ;;
@@ -42,6 +44,7 @@ case "$1 $2" in
   "card show")
     jq -ce --argjson n "$3" '{ok: true, data: (.[] | select(.number == $n))}' "$cards" || fail 'Card not found' ;;
   "card close")
+    [[ ! -f "$FZ_DATA/fail-close" ]] || fail Forbidden
     # Closing takes a card out of Not Now.
     jq --argjson n "$3" 'map(if .number == $n then .closed = true | .lane = "closed" else . end)' "$cards" >"$cards.tmp"
     mv "$cards.tmp" "$cards"
