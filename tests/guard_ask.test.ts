@@ -238,6 +238,27 @@ before() {
     process.stdout.write(String(Date.parse(t.expires) - Date.now() - Number(process.argv[2]) * 1000))' "$ASKS/$1.json" "$2" >"$CLOCK.tmp"
   mv "$CLOCK.tmp" "$CLOCK"
 }
+
+# hc as Shep's sweep reads it, about this test's workers only: live while the worker under
+# that name runs, else not found, on stderr with exit 3 as hc writes it; no answer at all while
+# $HCDIR/down exists.
+fake_hc() {
+  export HCDIR="$BATS_TEST_TMPDIR/hc"
+  mkdir -p "$HCDIR"
+  printf '%s\n' '#!/bin/bash' 'printf "hc %s\n" "$*" >>"$LOG"' \
+    '[[ -e "$HCDIR/down" ]] && { echo "hc: cannot reach the server" >&2; exit 1; }' \
+    '[[ "$1" == get ]] || exit 2' \
+    '[[ -s "$HCDIR/$2" ]] && kill -0 "$(cat "$HCDIR/$2")" 2>/dev/null && { echo "{\"state\":\"live\"}"; exit 0; }' \
+    'echo "{\"error\":{\"kind\":\"not_found\"}}" >&2; exit 3' >"$BATS_TEST_TMPDIR/bin/hc"
+  chmod +x "$BATS_TEST_TMPDIR/bin/hc"
+}
+# Ticket $1's worker, started as the guard starts it: hc knows it by its name.
+hc_worker() {
+  worker "$1"
+  printf '%s' "${"${WORKERS[-1]}"}" >"$HCDIR/guard-ask-$1"
+}
+# Shep's timer, once: what it acted on.
+sweep() { bercail shep question expire | jq -r '.[]'; }
 }`);
   // setup, the case and teardown share one subshell, as in Bats: teardown sees the workers the case started.
   await direct(`ask_case() {${body}\n}\n(trap teardown EXIT; setup; ask_case)`);
@@ -1471,5 +1492,184 @@ it("an origin whose visibility cannot be read waits, and the person's Deny on a 
     || fail "card: $(ledger "$id")"
   pick "$token" Deny >/dev/null
   jq -e '.outcome == "denied"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"`,
+  );
+});
+
+// bercail-wwgh: a Herdr core restart ended every worker, and their cards stayed up past
+// their deadline with no event.
+it("a worker killed while its card waits leaves nothing to default, and Shep's sweep withdraws the card and tells Shep once", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  reversible
+  fake_clock
+  fake_hc
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  [[ -z "$(sweep)" ]] || fail "the sweep took a card from a live worker"
+  kill -9 "${"${WORKERS[-1]}"}"
+  wait "${"${WORKERS[-1]}"}" || true
+  # Nine hours on, as on 2026-12-04: nothing defaulted, and the card still waits.
+  before "$id" -32400
+  ledger "$id" | jq -e '.status == "pending"' >/dev/null || fail "ledger: $(ledger "$id")"
+  [[ "$(pushes)" -eq 0 && ! -e "$INBOX/guard-$id.json" ]] || fail "ran"
+  # hc does not answer: gone is not known, so the card stays.
+  touch "$HCDIR/down"
+  [[ -z "$(sweep)" ]] || fail "swept with no answer from hc"
+  rm "$HCDIR/down"
+  [[ "$(sweep)" == "$token orphaned"$'\n'"$token told" ]] || fail "not swept: $(cat "$LOG")"
+  jq -e --arg id "$id" --arg t "$token" --arg o "$ORIGIN" '.kind == "guard" and .schema == "bercail.guard_ask/v1"
+    and .event_id == "guard:\($id)" and .terminal == "guard-ask-\($id)" and .operation == "push"
+    and .target == "\($o) refs/heads/feature" and .outcome == "failed"
+    and (.why | startswith("its worker guard-ask-\($id) ended while card \($t) waited"))' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  ledger "$id" | jq -e --arg id "$id" '.status == "withdrawn" and .withdrawal.requestId == "guard-\($id)-orphan"
+    and .withdrawal.told' >/dev/null \
+    || fail "ledger: $(ledger "$id")"
+  # Once: Shep read it, and the next sweep finds nothing to tell.
+  mkdir -p "$INBOX/../delivered"
+  mv "$INBOX/guard-$id.json" "$INBOX/../delivered/"
+  [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "told twice"
+  [[ "$(pushes)" -eq 0 ]] || fail "pushed"`,
+  );
+});
+
+it("a sweep tells Shep only of a withdrawal the ledger holds, and one whose event it could not write on the next sweep", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  fake_hc
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  kill -9 "${"${WORKERS[-1]}"}"
+  # The ledger cannot be written, though the inbox can: nothing is withdrawn, so nothing is told.
+  mkdir -p "$INBOX"
+  chmod 500 "$XDG_STATE_HOME/bercail/shep"
+  run bercail shep question expire
+  chmod 700 "$XDG_STATE_HOME/bercail/shep"
+  [[ "$status" -ne 0 ]] || fail "the sweep said it worked: $output"
+  [[ ! -e "$INBOX/guard-$id.json" ]] || fail "told of a withdrawal that never happened: $(cat "$INBOX/guard-$id.json")"
+  ledger "$id" | jq -e '.status == "pending"' >/dev/null || fail "ledger: $(ledger "$id")"
+  # The inbox cannot be written: the card is withdrawn, and its event waits for the next sweep.
+  chmod 500 "$INBOX"
+  run bercail shep question expire
+  chmod 700 "$INBOX"
+  [[ "$status" -ne 0 ]] || fail "the sweep said it worked: $output"
+  ledger "$id" | jq -e '.status == "withdrawn" and (.withdrawal | has("told") | not)' >/dev/null \
+    || fail "ledger: $(ledger "$id")"
+  [[ "$(sweep)" == "$token told" ]] || fail "not told on the next sweep"
+  jq -e '.outcome == "failed"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  ledger "$id" | jq -e '.withdrawal.told' >/dev/null || fail "ledger: $(ledger "$id")"
+
+  # A sweep that died after its write, before it recorded told: the event is there already.
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  kill -9 "${"${WORKERS[-1]}"}"
+  printf '{"written":"before"}\n' >"$INBOX/guard-$id.json"
+  [[ "$(sweep)" == "$token orphaned"$'\n'"$token told" ]] || fail "not swept"
+  [[ "$(cat "$INBOX/guard-$id.json")" == '{"written":"before"}' ]] || fail "a second event: $(cat "$INBOX/guard-$id.json")"`,
+  );
+});
+
+it("a worker hc lost track of leaves the telling to the sweep that withdrew its card", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  fake_hc
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  pid="${"${WORKERS[-1]}"}"
+  kill -STOP "$pid"
+  rm "$HCDIR/guard-ask-$id"
+  [[ "$(sweep)" == "$token orphaned"$'\n'"$token told" ]] || fail "not swept"
+  jq -e '.outcome == "failed"' <<<"$(event "$id")" >/dev/null || fail "event"
+  mkdir -p "$INBOX/../delivered"
+  mv "$INBOX/guard-$id.json" "$INBOX/../delivered/"
+  kill -CONT "$pid"
+  wait "$pid"
+  grep -qF "not run: Shep's sweep withdrew its card" "$BATS_TEST_TMPDIR/worker-$id.1" \
+    || fail "worker: $(cat "$BATS_TEST_TMPDIR/worker-$id.1")"
+  [[ ! -e "$INBOX/guard-$id.json" && "$(pushes)" -eq 0 ]] || fail "a second event: $(cat "$INBOX/guard-$id.json")"`,
+  );
+});
+
+// bercail-wkya: the person's Allow came around a restart that ended the worker before it
+// claimed it; the command never ran, and Shep heard nothing.
+it("a worker killed after the person's Allow leaves it unrun, and Shep's sweep marks the card lost and tells Shep once that nothing ran", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  fake_hc
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  kill -STOP "${"${WORKERS[-1]}"}"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  [[ -z "$(sweep)" ]] || fail "the sweep took a card from a live worker"
+  kill -9 "${"${WORKERS[-1]}"}"
+  wait "${"${WORKERS[-1]}"}" || true
+  touch "$HCDIR/down"
+  [[ -z "$(sweep)" ]] || fail "swept with no answer from hc"
+  rm "$HCDIR/down"
+  [[ "$(sweep)" == "$token lost"$'\n'"$token told" ]] || fail "not swept: $(cat "$LOG")"
+  jq -e --arg id "$id" --arg t "$token" --arg o "$ORIGIN" '.kind == "guard" and .event_id == "guard:\($id)"
+    and .terminal == "guard-ask-\($id)" and .operation == "push" and .target == "\($o) refs/heads/feature"
+    and .outcome == "lost" and (has("defaulted") | not)
+    and (.why | startswith("hc no longer knew its worker guard-ask-\($id), which had not claimed the Allow on card \($t)"))' \
+    <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  ledger "$id" | jq -e '.status == "answered" and .guardLost.told and (has("guardClaim") | not)' >/dev/null \
+    || fail "ledger: $(ledger "$id")"
+  # Once: Shep read it, and the next sweep finds nothing to tell.
+  mkdir -p "$INBOX/../delivered"
+  mv "$INBOX/guard-$id.json" "$INBOX/../delivered/"
+  [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "told twice"
+  # A worker started again on the ticket finds the Allow spent, and runs nothing.
+  out="$(bercail guard ask "$id")" && grep -qF "not run: Shep's sweep found its worker gone" <<<"$out" \
+    || fail "a new worker claimed it"
+  [[ "$(pushes)" -eq 0 && ! -e "$INBOX/guard-$id.json" ]] || fail "ran"`,
+  );
+});
+
+it("a worker hc lost track of after the Allow cannot claim it once the sweep told Shep nothing ran", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  fake_hc
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  pid="${"${WORKERS[-1]}"}"
+  kill -STOP "$pid"
+  pick "$token" Allow >/dev/null
+  rm "$HCDIR/guard-ask-$id"
+  [[ "$(sweep)" == "$token lost"$'\n'"$token told" ]] || fail "not swept"
+  jq -e '.outcome == "lost"' <<<"$(event "$id")" >/dev/null || fail "event"
+  mkdir -p "$INBOX/../delivered"
+  mv "$INBOX/guard-$id.json" "$INBOX/../delivered/"
+  kill -CONT "$pid"
+  wait "$pid"
+  grep -qF "not run: Shep's sweep found its worker gone" "$BATS_TEST_TMPDIR/worker-$id.1" \
+    || fail "worker: $(cat "$BATS_TEST_TMPDIR/worker-$id.1")"
+  [[ ! -e "$INBOX/guard-$id.json" && "$(pushes)" -eq 0 ]] || fail "ran after the sweep said it would not"`,
+  );
+});
+
+it("the sweep leaves a Deny whose worker is gone: it ran nothing, and Shep had the pick's own event", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  fake_hc
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  kill -STOP "${"${WORKERS[-1]}"}"
+  pick "$token" Deny >/dev/null
+  kill -9 "${"${WORKERS[-1]}"}"
+  [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "swept a Deny"
+  ledger "$id" | jq -e 'has("guardLost") | not' >/dev/null || fail "ledger: $(ledger "$id")"`,
   );
 });
