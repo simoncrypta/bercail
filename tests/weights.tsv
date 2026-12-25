@@ -60,8 +60,8 @@ tests/fcitx5.test.ts	2.350
 tests/git_backend.test.ts	1.572
 tests/git_backend_parity.test.ts	12.223
 tests/git_backend_review.bats	26.892
-tests/guard_ask.bats	274.870
-tests/guard_ask.test.ts	39.579
+tests/guard_ask.bats	235.603
+tests/guard_ask.test.ts	59.294
 tests/handoff_beads.test.ts	9.660
 tests/handoff_provider_errors.test.ts	1.709
 tests/handoff_spawn.test.ts	32.423
