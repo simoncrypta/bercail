@@ -136,6 +136,7 @@ export const bstackProfileFiles = [
   "extensions/web-search.ts",
   "extensions/guard.ts",
   "guard-ask.ts",
+  "web-holder.ts",
   "extensions/siblings.ts",
   "extensions/actor.ts",
   "extensions/review.ts",

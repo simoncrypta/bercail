@@ -1,7 +1,7 @@
 # One confined web reader for every desk
 
 Written 2026-12-23 against `2a799e0b` for bercail-6wm5o. Built so far: the reader
-of slice 1, which nothing starts yet. Simon picked a fresh reader per question (Q2416) and does not want
+and the holder's questions of slice 1, which nothing starts yet. Simon picked a fresh reader per question (Q2416) and does not want
 setup to need a 1Password service account.
 
 **Decided.** Simon approved this plan (Q2418) and Claude Haiku as the reader's last
@@ -96,8 +96,8 @@ stateDiagram-v2
   Asked --> Refused: too long or token
   Asked --> Queued: accepted
   Queued --> Reading: slot free
-  Queued --> Failed: 120 s
-  Reading --> Answered: answer
+  Queued --> Failed: 120 s, asker gone
+  Reading --> Answered: first answer
   Reading --> Failed: limit or crash
   Answered --> [*]
   Refused --> [*]
@@ -106,8 +106,9 @@ stateDiagram-v2
 
 - Asked -> Refused: over 1,000 characters, or it holds a service-account token.
 - Asked -> Queued -> Reading: four readers run at once, and the rest wait.
-- Reading -> Answered: the reader calls its `answer` tool and exits.
-- Queued or Reading -> Failed: 120 seconds passed since it was asked.
+- Reading -> Answered: the reader calls its `answer` tool, and the holder ends it.
+- Queued or Reading -> Failed: 120 seconds passed since it was asked, or the asker closed
+  the connection.
 - Reading -> Failed: also when the reader died, or every model is at its limit.
 
 The key has its own states:

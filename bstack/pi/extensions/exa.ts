@@ -1,6 +1,5 @@
 // One search on Exa's hosted endpoint, with a personal key or without one on the shared
-// quota. It imports nothing of Pi's, so that the web holder (docs/plans/web-reader.md), which is
-// plain Node, can search with it too.
+// quota. No import: Pi loads it for web-search.ts, and plain Node for web-holder.ts.
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 export const DEFAULT_RESULTS = 8;
 export const MAX_RESULTS = 20;

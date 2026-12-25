@@ -1222,10 +1222,10 @@ PI
     "$(loads "$review" "$ROOT/bin/bercail-desk-agent")" "a desk in a review worktree"
 }
 
-# bats test_tags=live
-@test "live: the deployed web reader searches through its parent, under the guard, and sends one answer" {
-  local pi out empty="$BATS_TEST_TMPDIR/empty"
-  local -a argv
+# The deployed profile, and a pi on PATH that runs the web reader's argv on real Pi. Its calls are
+# PI_GUARD_COMMANDS or, behind the holder's short environment, the file $HOME/calls.
+reader_pi() {
+  local pi
   pi="$(HOME="$TEST_REAL_HOME" PATH="$TEST_REAL_PATH" real_pi)"
   [[ -n "$pi" ]] || skip "Pi not found; live proof not run"
   need node
@@ -1234,10 +1234,6 @@ PI
   export FAKE_PI_READY="claude-bridge openai"
   deploy_bstack >/dev/null 2>&1 || fail "deploy"
   ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
-  # Pi adds these to the prompt of a run that names none of its own.
-  mkdir -p "$HOME/.pi/agent"
-  printf 'person-only words\n' | tee "$HOME/.pi/agent/APPEND_SYSTEM.md" "$HOME/.pi/agent/SYSTEM.md" "$HOME/.pi/agent/AGENTS.md" >/dev/null
-  mapfile -t argv < <(jq -r '.[]' "$(PI_DIR)/web-reader.json")
   # The deployed argv, its bridge and model swapped for the fake provider.
   cat >"$FAKE_BIN/pi" <<PI
 #!/usr/bin/env bash
@@ -1249,8 +1245,21 @@ while ((\$#)); do
     *) args+=("\$1"); shift ;;
   esac
 done
+echo "\$\$" >>"\$HOME/pids"
+export PI_GUARD_COMMANDS="\${PI_GUARD_COMMANDS:-\$(<"\$HOME/calls")}"
 exec $(printf %q "$pi") --offline --mode json -e $(printf %q "$ROOT/tests/pi_guard_provider.ts") "\${args[@]}"
 PI
+}
+
+# bats test_tags=live
+@test "live: the deployed web reader searches through its parent, under the guard, and sends one answer" {
+  local out empty="$BATS_TEST_TMPDIR/empty"
+  local -a argv
+  reader_pi
+  # Pi adds these to the prompt of a run that names none of its own.
+  mkdir -p "$HOME/.pi/agent"
+  printf 'person-only words\n' | tee "$HOME/.pi/agent/APPEND_SYSTEM.md" "$HOME/.pi/agent/SYSTEM.md" "$HOME/.pi/agent/AGENTS.md" >/dev/null
+  mapfile -t argv < <(jq -r '.[]' "$(PI_DIR)/web-reader.json")
   mkdir "$empty"
   reads() { # calls argv...
     out="$(node "$ROOT/tests/web_reader_live.ts" "$empty" "$@")" || fail "$out"
@@ -1269,6 +1278,14 @@ PI
   # The second layer: the guard refuses the tool that a wider --tools would give it.
   reads '[{"tool":"read","input":{"path":"/etc/hosts"}},"true",null]' "${argv[@]/#web_search,web_fetch,answer/read,bash}"
   jq -e '[.output | scan("The web reader has only web_search, web_fetch and answer")] | length >= 2' <<<"$out" >/dev/null || fail "$out"
+}
+
+# bats test_tags=live
+@test "live: the deployed web holder answers with real Pi as its reader, which ends when the holder is killed" {
+  reader_pi
+  # As deployed, beside no node_modules: plain Node must resolve every import.
+  # A socket's path is at most 107 bytes, and HOME here takes most of them.
+  XDG_STATE_HOME="$BATS_TEST_TMPDIR/s" node "$ROOT/tests/web_holder_live.ts" "$(PI_DIR)/web-holder.ts"
 }
 
 # bats test_tags=live

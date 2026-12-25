@@ -10,7 +10,7 @@ const MAX_ANSWER = 6000;
 /** What the reader sends its parent. */
 export type FromReader =
   | { type: "search"; id: number; query: string; numResults?: number }
-  | { type: "answer"; text: string; hosts: string[] }
+  | { type: "answer"; text: string; model: string; pages: number; hosts: string[] }
   | { type: "failed"; why: string };
 /** The parent's answer to a search. */
 export type ToReader = { id: number; text: string; isError?: boolean };
@@ -121,7 +121,7 @@ export default function (pi: ExtensionAPI) {
       ),
       unsure: Type.String({ description: 'What you could not confirm, or "nothing"' }),
     }),
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _update, ctx) {
       const quotes = params.quotes.flatMap(({ text: quote, url }) => {
         for (const page of pages) {
           const found = page.urls.includes(address(url)) ? onPage(quote, page.body) : undefined;
@@ -143,7 +143,9 @@ export default function (pi: ExtensionAPI) {
       if (whole.length > MAX_ANSWER)
         return text(`Error: ${whole.length} characters, over ${MAX_ANSWER}. Answer again, shorter.`, true);
       answered = true;
-      send({ type: "answer", text: whole, hosts: [...new Set(pages.map(({ urls }) => new URL(urls.at(-1)!).host))] });
+      const model = `${ctx.model?.provider}/${ctx.model?.id}`;
+      const hosts = [...new Set(pages.map(({ urls }) => new URL(urls.at(-1)!).host))];
+      send({ type: "answer", text: whole, model, pages: pages.length, hosts });
       return { ...text("Sent."), terminate: true };
     },
   });

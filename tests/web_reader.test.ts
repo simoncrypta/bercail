@@ -17,7 +17,7 @@ const BODY = [
 let sent: FromReader[];
 let handlers: Record<string, (event: any, ctx?: any) => void>;
 let channel: Record<string, (message?: any) => void>;
-let tools: Record<string, { execute: (id: string, params: object) => Promise<any> }>;
+let tools: Record<string, { execute: (id: string, params: object, ...rest: unknown[]) => Promise<any> }>;
 
 beforeEach(() => {
   [sent, handlers, channel, tools] = [[], {}, {}, {}];
@@ -42,7 +42,9 @@ afterEach(() => void vi.unstubAllGlobals());
 const fetched = (body = BODY, urls = [DOCS, DOCS], isError = false) =>
   handlers.tool_result!({ toolName: "web_fetch", isError, details: { status: 200, urls, body } });
 const answer = (quotes: object[], more: object = {}) =>
-  tools.answer!.execute("1", { answer: "Zero.", quotes, unsure: "nothing", ...more });
+  tools.answer!.execute("1", { answer: "Zero.", quotes, unsure: "nothing", ...more }, undefined, undefined, {
+    model: { provider: "fake", id: "model" },
+  });
 
 it("gives back each quote in the page's own characters, whatever marks, spacing or curly quotes the copy lost", async () => {
   fetched();
@@ -54,6 +56,8 @@ it("gives back each quote in the page's own characters, whatever marks, spacing 
   expect(sent).toEqual([
     {
       type: "answer",
+      model: "fake/model",
+      pages: 1,
       hosts: ["docs.example"],
       text: [
         "Quotes, each checked against its page: 2. Dropped, not on the page they name: 0.",
