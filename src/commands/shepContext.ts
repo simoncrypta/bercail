@@ -216,12 +216,6 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
       // Other Bash areas still consume these projections directly.
       case "desks":
         return yield* Console.log(compact(yield* desks().pipe(Effect.mapError(() => new Failed()))));
-      case "repo-list": {
-        for (const row of yield* repoList()) {
-          yield* Console.log(`${row.path}\t${row.from.join(",")}`);
-        }
-        return;
-      }
       case "bd-issue": {
         const one = yield* bdIssue(args[0], args[1], Number(args[2]), Number(args[3]));
         if (!one) {

@@ -12,7 +12,6 @@ _shep_context() { run_compiled shep context -- "$@"; }
 # Issues and night extend the whole scan, not the trail list's deadline.
 shep_queue() { _shep_context routine-queue "$SHEP_QUEUE_WAIT" "$@"; }
 _shep_desks_json() { _shep_context desks; }
-_shep_repo_list() { _shep_context repo-list; }
 _shep_bd() { _shep_context bd "$PWD" "${SHEP_BD_WAIT:-10}" "$@"; }
 _shep_bd_issue() { _shep_context bd-issue "$1" "$2" "${SHEP_BD_WAIT:-10}" "${SHEP_BD_TRIES:-10}"; }
 

@@ -36,7 +36,7 @@ routine_dir() {
 # query is compiled (COMPILED_QUERIES in src/routines.ts).
 routine_builtins() {
   local f
-  printf 'entire-dispatch\nmistakes\nrules\n'
+  printf 'deps\nentire-dispatch\nmistakes\nrules\n'
   for f in "$(dirname "${BASH_SOURCE[0]}")"/routine/*.sh; do
     [[ -f "$f" ]] || continue
     f="${f##*/}"

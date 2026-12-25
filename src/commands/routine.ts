@@ -10,6 +10,7 @@ import { compact } from "../json.ts";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
+import { routineDeps } from "../routineDeps.ts";
 import { routineEntireDispatch } from "../routineEntireDispatch.ts";
 import { routineMistakes } from "../routineMistakes.ts";
 import { routineRules } from "../routineRules.ts";
@@ -149,6 +150,9 @@ const room = Command.make("room", { jobs: Argument.Int("jobs") }, ({ jobs }) =>
 // NAME is the routine's, which may not be the built-in's: entire-dispatch and mistakes keep files under it.
 const query = Command.make("query").pipe(
   Command.withSubcommands([
+    Command.make("deps", { name: Argument.String("name") }, () =>
+      routineDeps.pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
+    ),
     Command.make("entire-dispatch", { name: Argument.String("name") }, ({ name }) =>
       routineEntireDispatch(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
     ),

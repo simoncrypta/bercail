@@ -79,7 +79,7 @@ this list.
 | Whether a repo is private, for an unanswered card's default | `repoOfUrl` and `privateRepo` (`guard.ts:6827`, `6843`), `landDeleteDefault` (`guard.ts:6920`) | `gh repo view --json visibility` |
 | Releases and the install path | `release.yml`; `install.sh:20`; `lib/common.sh:259`; `site/github.ts:18` (bercail.dev); mise's `packslip:github.com/...` | GitHub Releases, `/releases/latest` |
 | A full suite from a desk, outside land | `.agents/skills/verify-bercail/github.sh` (`bercail-verify/<branch>/<sha>`) | `ci.yml` on that ref |
-| The dependency tracker's issues | `lib/routine/deps.sh:48`, `deps.yml` | `gh issue list` |
+| The dependency tracker's issues | `src/routineDeps.ts`, `deps.yml` | `gh issue list` |
 | PRs, for repos whose policy says so (not bercail's own) | `lib/describe.sh`, `lib/review.sh` (review-pr), `src/reviewStack.ts`, autopilot | `gh pr`, `gh stack` |
 | Public read: anyone clones and browses bercail | the README, the curl install | a public repo |
 

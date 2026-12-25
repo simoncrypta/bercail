@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The deps routine (lib/routine/deps.sh): the deps tracker's open GitHub issues
+# The deps routine (src/routineDeps.ts): the deps tracker's open GitHub issues
 # as findings, from stand-ins for gh, bd and hc, and a bercail checkout Shep
 # knows. Each @test is its own HOME.
 
@@ -55,7 +55,7 @@ issues() {
 }
 
 # What the query prints, run as the runner runs it: from HOME, nothing on stdin.
-query() { (cd "$HOME" && bash "$ROOT/lib/routine/deps.sh" deps </dev/null); }
+query() { (cd "$HOME" && BERCAIL_ROOT="$ROOT" node "$ROOT/src/main.ts" routine query deps deps </dev/null); }
 
 @test "the deps routine finds each open deps issue, with its URL, version and bercail checkout" {
   issues "71|deps:tuicr|deps: tuicr 0.30.0" "73|deps:tracker|deps: tracker failing" \
@@ -96,8 +96,8 @@ query() { (cd "$HOME" && bash "$ROOT/lib/routine/deps.sh" deps </dev/null); }
     "an external ref of gh-<number> or the URL links it"
 }
 
-@test "the deps routine keeps the newest issue of a label that two issues have" {
-  issues "60|deps:tuicr|deps: tuicr 0.29.0" "71|deps:tuicr|deps: tuicr 0.30.0"
+@test "the deps routine keeps the newest issue of a label that several issues have" {
+  issues "60|deps:tuicr|deps: tuicr 0.29.0" "71|deps:tuicr|deps: tuicr 0.30.0" "65|deps:tuicr|deps: tuicr 0.29.1"
   local out
   out="$(query)" || fail "query: $out"
   assert_eq "deps: tuicr 0.30.0" "$(jq -r .title <<<"$out")" "one finding, the newest issue's"
@@ -123,6 +123,20 @@ query() { (cd "$HOME" && bash "$ROOT/lib/routine/deps.sh" deps </dev/null); }
   run query
   [[ "$status" == 1 && "$output" == "error: Shep knows 2 bercail checkouts ($CHECKOUT $(cd "$HOME/Work/bercail-2" && pwd -P));"* ]] \
     || fail "two checkouts are one too many: $output"
+}
+
+@test "the deps routine fails when gh or bd lists a row in a shape it does not know" {
+  local row
+  echo '[{"number": 71, "title": "deps: tuicr 0.30.0", "url": "https://github.com/simoncrypta/bercail/issues/71"}]' >"$GH_ISSUES"
+  run query
+  [[ "$status" == 1 && "$output" == "error: gh did not list the open deps issues of simoncrypta/bercail"* ]] \
+    || fail "an issue with no labels: $output"
+  issues "71|deps:tuicr|deps: tuicr 0.30.0"
+  for row in '{"title": "https://github.com/simoncrypta/bercail/issues/71", "status": "open"}' null; do
+    echo "[$row]" >"$BEADS"
+    run query
+    [[ "$status" == 1 && "$output" == "error: bd did not list the issues in $CHECKOUT" ]] || fail "$row: $output"
+  done
 }
 
 @test "a deps run sends a deps issue once, again when its version moves on, and nothing after a failed run" {
