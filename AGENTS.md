@@ -44,8 +44,8 @@ herdr-app check bercail/mods/bercail-desk # each mod you touch
 ```
 
 At `/validate`, verify-bercail runs `--affected origin/master` for you. Never run
-the full suite locally. When CI needs it, the desk runs the suite checks and
-changed tests here, and uses the skill's `github.sh` for the staged tree. A pure
+the full suite locally. When CI needs it, the desk runs the lightest affected
+tests here, and uses the skill's `github.sh` for the staged tree. A pure
 replay of a verified patch needs only affected tests. Land gates the exact commit.
 
 A desk may see `waiting for a heavy-work slot`: the machine runs at most `[tests]

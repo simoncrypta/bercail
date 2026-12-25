@@ -52,7 +52,8 @@ it("/validate's verify drive runs only affected tests locally and reports their 
   const bash = await fixture(ctx);
   await bash(String.raw`
   # shellcheck disable=SC2016 # expands in the stand-in
-  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$LOG"' 'exit 1' >"$tree/tests/run.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$LOG"' \
+    'echo "tests/plan.sh: affected, but too heavy to run here: tests/big.bats"' 'exit 1' >"$tree/tests/run.sh"
   printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/mise"
   # A bercail whose every command fails at once, but leaves the routine run
   # the drive waits ten seconds for.
@@ -63,7 +64,7 @@ it("/validate's verify drive runs only affected tests locally and reports their 
   chmod +x "$BATS_TEST_TMPDIR/bin/mise" "$tree/bin/bercail"
   run env LOG="$BATS_TEST_TMPDIR/suite.log" bash "$skill/run.sh" "$BATS_TEST_TMPDIR/evidence"
   [[ "$(cat "$BATS_TEST_TMPDIR/suite.log")" == "--affected origin/master" ]] || fail "the suite ran as: $(cat "$BATS_TEST_TMPDIR/suite.log")"
-  [[ "$status" == 1 ]] || fail "$output"
+  [[ "$status" == 1 && "$output" == *'too heavy to run here: tests/big.bats'* ]] || fail "$output"
   grep -qx $'tests\t1\tbash tests/run.sh --affected origin/master' "$BATS_TEST_TMPDIR/evidence/summary.tsv" ||
     fail "summary: $(cat "$BATS_TEST_TMPDIR/evidence/summary.tsv")"
   grep -qx $'FAIL\ttests pass' "$BATS_TEST_TMPDIR/evidence/checks.tsv" || fail "$output"`);

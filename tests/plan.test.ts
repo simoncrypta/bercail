@@ -370,6 +370,112 @@ it("a path no row lists, a removed test, the npm packages, CI's files or no tabl
   [[ "$status" -eq 0 && "$output" == "$(plan)" && "$stderr" == *"tests/weights.tsv"* ]] || fail "no weights: $output $stderr"`);
 });
 
+it("locally, a new file runs the readers of the files that name it, though CI runs everything", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  # Both name lib/new.json before it exists; compiled.bats copies lib, and
+  # compiled.test.ts imports src.
+  mkdir "$tree/src"
+  printf '. lib/new.json\n' >"$tree/lib/skills.sh"
+  printf 'import x from "../lib/new.json";\n' >"$tree/src/skills.ts"
+  touch "$tree/tests/compiled.bats" "$tree/tests/compiled.test.ts"
+  printf 'lib/skills.sh tests/compiled.bats\n' >"$tree/tests/readers/compiled.bats.reads"
+  printf 'src/skills.ts tests/compiled.test.ts\n' >"$tree/tests/readers/compiled.test.ts.reads"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm compiled
+  git -C "$tree" branch -qf base
+  printf '{}\n' >"$tree/lib/new.json"
+  # Git would color the names it finds.
+  git -C "$tree" config color.ui always
+  run --separate-stderr plan --affected base --local
+  [[ "$output" == $'tests/c.bats\ntests/compiled.bats\ntests/compiled.test.ts\ntests/suite.bats' ]] || fail "$output"
+  [[ "$stderr" == *'full CI plan: lib/new.json'*'full suite on GitHub'* && "$stderr" != *'too heavy'* ]] || fail "$stderr"
+  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "CI: $(plan --affected base)"`);
+});
+
+it("locally, a changed file that shares its name with another still runs the readers of its relative imports", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  # list.ts imports src/todo.ts, not its namesake; one test gives its full path.
+  mkdir -p "$tree/src/commands"
+  touch "$tree/src/todo.ts" "$tree/src/commands/todo.ts"
+  printf 'import "./todo.ts";\n' >"$tree/src/list.ts"
+  printf '// src/todo.ts\n' >"$tree/tests/a.bats"
+  printf 'src/list.ts\n' >"$tree/tests/readers/b.bats.reads"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm todo
+  git -C "$tree" branch -qf base
+  printf 'more\n' >>"$tree/src/todo.ts"
+  run --separate-stderr plan --affected base --local
+  [[ "$output" == $'tests/a.bats\ntests/b.bats\ntests/c.bats\ntests/suite.bats' ]] || fail "$output"`);
+});
+
+it("locally, a new file that nothing but a doc names runs the readers of its folder", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  printf 'See new.sh.\n' >"$tree/docs/config.md"
+  git -C "$tree" commit -qam docs
+  git -C "$tree" branch -qf base
+  printf 'x\n' >"$tree/lib/new.sh"
+  run --separate-stderr plan --affected base --local
+  [[ "$output" == $'tests/a.bats\ntests/b.bats\ntests/c.bats\ntests/suite.bats' ]] || fail "$output"`);
+});
+
+it("locally, a changed test helper no row lists runs the tests that import it, through another helper too", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  # The two helpers name each other, as a comment may.
+  printf '// for outer.ts\n' >"$tree/tests/inner.ts"
+  printf 'import "./inner.ts";\n' >"$tree/tests/outer.ts"
+  printf 'import "./outer.ts";\n' >"$tree/tests/helped.test.ts"
+  printf 'tests/helped.test.ts\n' >"$tree/tests/readers/helped.test.ts.reads"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm helpers
+  git -C "$tree" branch -qf base
+  printf 'more\n' >>"$tree/tests/inner.ts"
+  run --separate-stderr plan --affected base --local
+  [[ "$output" == $'tests/c.bats\ntests/helped.test.ts\ntests/suite.bats' ]] || fail "$output"`);
+});
+
+it("locally, a selection over a quarter of the weights runs its lightest files and names the others", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  # Of 400, the quarter holds suite, c and b; a would pass it.
+  printf 'tests/%s.bats\t%s\n' suite 10 c 20 b 30 a 100 e 240 >"$tree/tests/weights.tsv"
+  git -C "$tree" commit -qam weights
+  git -C "$tree" branch -qf base
+  printf 'more\n' >>"$tree/lib/land.sh"
+  printf 'more\n' >>"$tree/lib/heavy.sh"
+  run --separate-stderr plan --affected base --local
+  [[ "$output" == $'tests/b.bats\ntests/c.bats\ntests/suite.bats' ]] || fail "$output"
+  [[ "$stderr" == *'Locally: 3 of the 5 affected test files.'* ]] || fail "$stderr"
+  [[ "$stderr" == *'too heavy to run here: tests/a.bats tests/e.bats' ]] || fail "$stderr"
+  # A changed test runs whatever it weighs.
+  printf 'more\n' >>"$tree/tests/e.bats"
+  run --separate-stderr plan --affected base --local
+  [[ "$output" == $'tests/e.bats\ntests/suite.bats' ]] || fail "changed: $output"
+  [[ "$stderr" == *'too heavy to run here: tests/c.bats tests/b.bats tests/a.bats' ]] || fail "changed: $stderr"`);
+});
+
+it("locally, a removed test or a package.json change does not drop the other files' readers", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  printf 'more\n' >>"$tree/docs/config.md"
+  rm "$tree/tests/desk.bats"
+  run --separate-stderr plan --affected base --local
+  [[ "$output" == $'tests/b.bats\ntests/d.bats\ntests/suite.bats' && "$stderr" == *'full suite on GitHub'* ]] || fail "removed: $output $stderr"
+  git -C "$tree" restore tests/desk.bats
+  printf 'more\n' >>"$tree/package.json"
+  run --separate-stderr plan --affected base --local
+  [[ "$output" == $'tests/b.bats\ntests/c.bats\ntests/d.bats\ntests/suite.bats' && "$stderr" == *'full suite on GitHub'* ]] || fail "package.json: $output $stderr"`);
+});
+
 it("a committed change counts, and so do both sides of a rename", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`

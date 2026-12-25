@@ -17,7 +17,7 @@ trap 'rm -rf ${box:+"$box"}' EXIT
 tests_rc=0
 printf 'verify-bercail: see %s/tests.out for test output and any wait for a slot\n' "$evidence" >&2
 bash "$repo/tests/run.sh" --affected origin/master >"$evidence/tests.out" 2>&1 </dev/null || tests_rc=$?
-grep -F 'run the full suite on GitHub' "$evidence/tests.out" || true
+grep '^tests/plan\.sh: ' "$evidence/tests.out" || true
 
 # --- launch: nothing below can reach the real HOME or a real Herdr core ---
 box="$(mktemp -d)"

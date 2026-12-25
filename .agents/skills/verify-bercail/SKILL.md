@@ -25,8 +25,9 @@ holds them. The script prints that file's path before it runs the tests.
 ## Tests
 
 `run.sh` starts with `bash tests/run.sh --affected origin/master`. Don't run
-it twice. When CI needs the full suite, the local run keeps `tests/suite.bats`
-and changed test files, and points to [GitHub](#the-whole-suite-on-github).
+it twice. When CI needs the full suite, the local run keeps `tests/suite.bats`,
+changed test files and the lightest affected ones, names the affected files it
+leaves out, and points to [GitHub](#the-whole-suite-on-github).
 If Git can't list the changes, only `tests/suite.bats` runs. Fetch a missing
 `origin/master` and run again. A test that writes real state or leaves a process running fails the run.
 The live proofs (`tests/run.sh --live`) are separate.

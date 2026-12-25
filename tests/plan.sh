@@ -5,7 +5,8 @@
 # first, to skip the setup of a shard with nothing to run.
 #   --affected BASE  only what the change since BASE needs (affected, below):
 #                    .bats and .test.ts files, or everything
-#   --local          with --affected, leave a full plan to GitHub
+#   --local          with --affected, leave a full plan to GitHub: run the
+#                    lightest affected files here, and name the rest
 #   --shard I/N      only the files of shard I of N, the .bats files and, in
 #                    place of vitest, the tests/*.test.ts files: longest first
 #                    by tests/weights.tsv, each to the shard with the least of
@@ -19,8 +20,8 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# CI deals a full plan to its shards. Keep only the suite checks and changed
-# tests here, including new files that have not been recorded yet.
+# CI deals a full plan to its shards. Here, with no way to tell what the change
+# affects, keep only the suite checks and changed tests.
 all_items() {
   if ((!local_only)); then
     printf '%s\n' tests/*.bats vitest
@@ -96,6 +97,10 @@ affected() {
 # tests/weights.tsv (a file it lacks weighs the mean) is everything too: CI's
 # check job runs a selection alone, and a quarter is what each of its four
 # shards takes.
+# With --local, a full plan is GitHub's, and the same quarter is what runs
+# here: the tests every plan runs, then the change's other readers, lightest
+# first, and stderr names those left out. A path no row lists has the readers
+# of the files that name it, or, when none does, of the files in its folder.
 traced() {
   awk -F'\t' -v local_only="$local_only" -v tests="$(compgen -G 'tests/*.bats' | paste -sd' ' || true) $(compgen -G 'tests/*.test.ts' | paste -sd' ' || true)" '
     FILENAME == "tests/weights.tsv" { if ($0 !~ /^#/ && NF == 2) { weight[$1] = $2; total += $2; weighed++ } next }
@@ -108,8 +113,29 @@ traced() {
     }
     { changed[$0] = 1 }
     function everything(why) {
-      print "tests/plan.sh: " (local_only ? "full CI plan: " : "running everything: ") why >"/dev/stderr"
-      print "*"; exit
+      if (!full) print "tests/plan.sh: " (local_only ? "full CI plan: " : "running everything: ") why >"/dev/stderr"
+      full = 1
+      if (!local_only) { print "*"; exit }
+    }
+    function is_doc(path) { return path ~ /^docs\/.*\.md$/ || path == "AGENTS.md" || path == "LICENSE" }
+    function cost(file) { return (file in weight) ? weight[file] : weighed ? total / weighed : 0 }
+    # Adds the test files that read path to reads.
+    function find_readers(path,   name, dir, cmd, line, named, n, i, r) {
+      if (path in seen) return
+      seen[path] = 1
+      if (path in exists) { reads[path] = 1; return }
+      if (path in readers || is_doc(path)) {
+        n = split(readers[path], r, " "); for (i = 1; i <= n; i++) reads[r[i]] = 1
+        return
+      }
+      dir = name = path; sub(/[^\/]*$/, "", dir); sub(/.*\//, "", name)
+      gsub(/\047/, "\047\\\047\047", name)
+      cmd = "git grep --no-color --untracked -lwF -e \047" name "\047 -- . \047:!tests/readers\047"
+      while ((cmd | getline line) > 0) if (line != path && !is_doc(line)) named[++n] = line
+      close(cmd)
+      for (i = 1; i <= n; i++) find_readers(named[i])
+      if (n || dir == "") return
+      for (line in readers) if (index(line, dir) == 1) find_readers(line)
     }
     END {
       n = split(tests, t, " ")
@@ -118,8 +144,7 @@ traced() {
       for (path in changed) {
         if (path ~ /^(package(-lock)?\.json$|\.github\/)/) everything(path " changed, which a trace cannot follow")
         if (path ~ /^tests\/[^\/]+\.(bats|test\.ts)$/) {
-          if (!(path in exists)) everything(path " is gone")
-          pick[path] = 1
+          if (path in exists) pick[path] = 1; else everything(path " is gone")
           continue
         }
         if (path ~ /^tests\/readers\/[^\/]+\.(bats|test\.ts)\.reads$/) {
@@ -128,15 +153,23 @@ traced() {
           pick[file] = 1
           continue
         }
-        doc = path ~ /^docs\/.*\.md$/ || path == "AGENTS.md" || path == "LICENSE"
-        if (!(path in readers) && !doc) everything(path " is in no row of tests/readers.tsv")
-        k = split(readers[path], r, " "); for (i = 1; i <= k; i++) pick[r[i]] = 1
-        if (!doc) for (c in copier) pick[c] = 1
+        if (!(path in readers) && !is_doc(path)) everything(path " is in no row of tests/readers.tsv")
+        find_readers(path)
+        if (!is_doc(path)) for (c in copier) reads[c] = 1
       }
-      for (f in pick) if (!(f in exists)) delete pick[f]
-      for (f in pick) sum += (f in weight) ? weight[f] : weighed ? total / weighed : 0
-      if (sum * 4 > total)
-        everything(sprintf("the selection weighs %.0f%% of tests/weights.tsv, over a quarter", 100 * sum / total))
+      for (f in pick) if (f in exists) { picked++; sum += cost(f) } else delete pick[f]
+      for (f in reads) if (f in pick || !(f in exists)) delete reads[f]; else { rest++; left += cost(f) }
+      if ((sum + left) * 4 > total)
+        everything(sprintf("the selection weighs %.0f%% of tests/weights.tsv, over a quarter", 100 * (sum + left) / total))
+      for (affected = picked + rest; rest; rest--) {
+        next_file = ""
+        for (f in reads) if (next_file == "" || cost(f) < cost(next_file) || (cost(f) == cost(next_file) && f < next_file)) next_file = f
+        delete reads[next_file]
+        if (full && (left_out != "" || (sum += cost(next_file)) * 4 > total)) left_out = left_out " " next_file
+        else { pick[next_file] = 1; picked++ }
+      }
+      if (full) print "tests/plan.sh: run the full suite on GitHub (verify-bercail/github.sh). Locally: " picked " of the " affected " affected test files." >"/dev/stderr"
+      if (left_out != "") print "tests/plan.sh: affected, but too heavy to run here:" left_out >"/dev/stderr"
       for (f in pick) print f | "LC_ALL=C sort"
     }' tests/weights.tsv /dev/fd/3 -
 }
