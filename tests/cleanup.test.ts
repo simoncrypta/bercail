@@ -380,7 +380,24 @@ it("cleanup removes nothing and exits 2, not a refusal's 1, when one of its chec
       assert_eq 2 "$rc" "cleanup whose $name exits $status: $out"
       assert_has "$out" "cleanup's $name did not finish; nothing was removed" "the error"
       assert_kept alpha "no $name"
-    done <<<$'check-worktree 1\ncheck-worktree 137\ncheck-archive 1'`);
+    done <<<$'check-worktree 1\ncheck-worktree 137\nlook 1\nlook 137\ncheck-archive 1'`);
+});
+
+it("cleanup ends nothing and exits 2 when its look before the first kill does not run or is killed", async (ctx) => {
+  const { direct, localOut } = await fixture(ctx);
+  await localOut("child");
+  await direct(String.raw`declare rc status
+    desk_space alpha
+    sed -i '2i case "$*" in *"cleanup look-again "*) exit "$STATUS" ;; esac' "$FAKE_BIN/node"
+    for status in 1 137; do
+      rc=0
+      out="$(STATUS="$status" "$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
+      assert_eq 2 "$rc" "cleanup whose look exits $status: $out"
+      assert_has "$out" "cleanup stopped: its look at what Herdr shows did not finish" "the error"
+      # It had archived .bercail/ before it looked again.
+      rm -rf "$ARCHIVE"
+      assert_kept alpha "no look"
+    done`);
 });
 
 it("cleanup refuses a path that is not UTF-8, and does not check the folder it would be read as", async (ctx) => {
@@ -430,15 +447,30 @@ it("cleanup refuses initialized submodules, which git worktree remove would refu
   await direct('assert_kept alpha "submodule"');
 });
 
-it("cleanup closes this machine's space, not another machine's on the same path", async (ctx) => {
+it("cleanup closes this machine's space and ends its terminals, not another machine's on the same path", async (ctx) => {
   const { check, direct, localOut } = await fixture(ctx);
   await localOut("child");
   await direct(String.raw`desk_space alpha
     jq --arg f "$WORK/widgets.alpha" '.spaces = [{id: "laptop/sp-9", name: "Alpha_Widgets", folder: $f, machine: "laptop", tabs: []}] + .spaces' \
-      "$STATE/herdr.json" >"$STATE/h.tmp" && mv "$STATE/h.tmp" "$STATE/herdr.json"`);
+      "$STATE/herdr.json" >"$STATE/h.tmp" && mv "$STATE/h.tmp" "$STATE/herdr.json"
+    set_term laptop/d9 '{labels: {"bercail.space": "sp-alpha"}}'`);
   await check('out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || fail "cleanup: $out"');
   await direct(
     String.raw`assert_eq "laptop/sp-9" "$(jq -r '[.spaces[].id] | join(" ")' "$STATE/herdr.json")" "only the local space closes"`,
+  );
+  await check('if grep -q "^hc kill laptop/" "$CALLS"; then fail "it ends a terminal on another machine"; fi');
+});
+
+it("cleanup takes a pane with no terminal, a mod's, in the worktree's space or another", async (ctx) => {
+  const { check, direct, localOut } = await fixture(ctx);
+  await localOut("child");
+  await direct(String.raw`desk_space alpha
+    desk_space bravo
+    jq '.spaces |= map(.tabs[0].terminals += [{pane: "p9", terminal: null, mod: "files"}])' "$STATE/herdr.json" \
+      >"$STATE/h.tmp" && mv "$STATE/h.tmp" "$STATE/herdr.json"`);
+  await check('out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || fail "cleanup: $out"');
+  await direct(
+    String.raw`assert_eq "sp-bravo" "$(jq -r '[.spaces[].id] | join(" ")' "$STATE/herdr.json")" "only alpha's space closes"`,
   );
 });
 
@@ -1106,6 +1138,11 @@ it("cleanup refuses to end a terminal that is working or blocked, and --check sa
   await direct('assert_kept alpha "a builder at work"');
   await direct(String.raw`jq 'map(if .address == "s-sp-alpha" then .status = null else . end)' "$STATE/hc.json" >"$STATE/c.tmp" \
       && mv "$STATE/c.tmp" "$STATE/hc.json"`);
+  await direct(String.raw`# So does what dies with it.
+    set_term w-alpha '{parent: "s-sp-alpha", die_with_parent: true, status: {app: "pi", state: "working"}}'
+    check_agrees "$WORK/widgets.alpha" "a working terminal the window's own started"
+    assert_kept alpha "a terminal at work under the window's own"
+    set_term w-alpha '{status: {state: "idle"}}'`);
   await check('out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || fail "an idle builder holds it back: $out"');
 });
 

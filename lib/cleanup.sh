@@ -24,8 +24,8 @@ _cleanup_herdr_helpers() {
   source "$helper"
 }
 
-# Runs check $1 of src/cleanup.ts on the arguments after it, and exits when it
-# refuses, having said why. One that did not run, crashed or was killed is no
+# Runs check $1 of src/commands/cleanup.ts on the arguments after it, and exits
+# when it refuses, having said why. One that did not run, crashed or was killed is no
 # refusal.
 _cleanup_ask() {
   local rc=0
@@ -86,113 +86,17 @@ _cleanup_archive() {
   printf '%s' "$dest"
 }
 
-# hc ls --json, only when it answers with a list: a failed or blank answer is
-# not an empty one. Nothing in these helpers runs under set -e (their callers
-# test them), so each step says when it fails.
-_cleanup_hc_ls() {
+# Looks again at what Herdr shows of worktree $1, whose first look answered $2,
+# as src/cleanupLook.ts reads it. Prints the answer, or what it could not read,
+# with status 1.
+_cleanup_look_again() {
   local out
-  out="$("$HC" ls --json)" || return 1
-  jq -e '.terminals | type == "array"' <<<"$out" >/dev/null || return 1
-  printf '%s' "$out"
+  out="$(run_compiled cleanup look-again -- "$1" <<<"$2")" && printf '%s' "$out" && return
+  printf '%s' "${out:-its look at what Herdr shows did not finish}"
+  return 1
 }
 
-# The checkout's space on this machine, from the window's list $2 (a space
-# another machine shows may sit on the same path), else from hc: the space of a
-# kept Shell or a desk there. Status 5 (jq's error) when two match; 1, with
-# the read that failed, when hc did not answer.
-_cleanup_space() {
-  local wt="$1" ls="$2" list rows address cwd detail on=""
-  if [[ -n "$ls" ]]; then
-    jq -er --arg want "$wt" '[.spaces[] | select(.folder == $want and .machine == null) | .id]
-      | if length > 1 then error("two spaces") else .[0] // "" end' <<<"$ls"
-    return
-  fi
-  list="$(_cleanup_hc_ls)" || return 1
-  rows="$(jq -r '.terminals[] | if (.address | type) == "string" and (.state | type) == "string" then . else error("row") end
-    | select(.state == "live" and (.cwd // "") != "") | [.address, .cwd] | @tsv' <<<"$list" 2>/dev/null)" || return 1
-  while IFS=$'\t' read -r address cwd; do
-    [[ -n "$address" && "$(_wt_realpath "$cwd")" == "$wt" ]] || continue
-    detail="$("$HC" get "$address" --json 2>/dev/null)" || { (($? == 3)) && continue; printf 'hc could not read terminal %s' "$address"; return 1; }
-    jq -e '.labels | type == "object"' <<<"$detail" >/dev/null || { printf 'hc could not read terminal %s' "$address"; return 1; }
-    on+="$detail"$'\n'
-  done <<<"$rows"
-  jq -ers '[.[] | if .labels["bercail.space_name"] != null then .labels["herdr.space"]
-      elif .labels["bercail.role"] == "agent" then .labels["bercail.space"] else empty end | values]
-    | unique | if length > 1 then error("two spaces") else .[0] // "" end' <<<"$on"
-}
-
-# Every live terminal on this machine, those named in $@, and the finished
-# ancestors of both, as hc get prints them, cut to what cleanup checks. A
-# terminal hc no longer knows (exit 3) has ended. When hc did not answer, or
-# answered without an address or a state, or a live terminal without a whole
-# pid, it prints what failed, and status 1.
-_cleanup_snapshot() {
-  local list address detail rc out="" more
-  list="$(_cleanup_hc_ls)" || { printf 'hc did not list its terminals'; return 1; }
-  list="$(jq -r '.terminals[] | if (.address | type) == "string" and (.state | type) == "string" then . else error("row") end
-    | select(.state == "live" and (.address | contains("/") | not)) | .address' <<<"$list" 2>/dev/null)" \
-    || { printf 'hc listed a terminal without its address or state'; return 1; }
-  more="$(printf '%s\n' "$list" "$@" | awk 'NF && !seen[$0]++')"
-  while [[ -n "$more" ]]; do
-    while IFS= read -r address; do
-      rc=0
-      detail="$("$HC" get "$address" --json 2>/dev/null)" || rc=$?
-      if ((rc == 3)); then
-        detail="$(jq -nc --arg a "$address" '{address: $a, state: "gone", labels: {}}')"
-      elif ((rc != 0)) || ! jq -e --arg a "$address" '.address == $a and (.labels | type == "object")
-          and (.state | IN("live", "finished"))
-          and (.state == "finished" or (.pid | type == "number" and . >= 1 and . == floor))' <<<"$detail" >/dev/null 2>&1; then
-        printf 'hc could not read terminal %s' "$address"
-        return 1
-      fi
-      out+="$detail"$'\n'
-    done <<<"$more"
-    # A finished parent still links what it started to the tree.
-    more="$(jq -rs 'map(.address) as $have | [.[].parent | strings | select((IN($have[]) | not) and (contains("/") | not))]
-      | unique | .[]' <<<"$out")"
-  done
-  jq -sc 'map({address, parent, live: (.state == "live"), dies: (.die_with_parent == true), pid: (.pid | if type == "number" then floor else . end), start: .created_ms,
-    status: (if .status == null then "none" elif (.status.state | type) == "string" then .status.state else "unknown" end),
-    role: .labels["bercail.role"], bs: .labels["bercail.space"], hs: .labels["herdr.space"]})' <<<"$out"
-}
-
-# The owner tree of space $2 in snapshot $1, as {end, close, problems}. end is
-# what cleanup ends: the space's desk, its siblings, with no window ($3 true)
-# its kept Shell, and every terminal they started, each parent before what it
-# started, so no child's end wakes a terminal still to end. Ended members of
-# the earlier tree $5, and ended terminals the space labels, still link what
-# they started. close is what closing
-# the space ends: the window's terminals $4 and what dies with them. A
-# terminal labelled for another space is never taken: problems names one it
-# would end, a member with another space's label, and two desks.
-_cleanup_tree() {
-  jq -c --arg space "$2" --argjson nowin "$3" --argjson w "$4" --argjson was "$5" '
-    . as $all | (map({(.address): .}) | add // {}) as $by
-    | def keep: reduce .[] as $a ([]; if IN(.[]; $a) then . else . + [$a] end);
-      def mine: [.bs, .hs] | map(select(. != null)) | all(. == $space);
-      def grow($any): . as $s | [$all[] | select((.parent | IN($s[])) and (.address | IN($s[]) | not)
-          and mine and ($any or .dies or (.live | not))) | .address] as $n
-        | if $n == [] then $s else $s + $n | grow($any) end;
-      def live: map(select($by[.].live));
-      def depth($set): ($by[.].parent // null) as $p | if $p != null and ($p | IN($set[])) then ($p | depth($set)) + 1 else 0 end;
-    [$all[] | select(.live and .role == "agent" and .bs == $space) | .address] as $desk
-    | ($desk + [$all[] | select(.live and .bs == $space) | .address] + [$all[] | select(.live and $nowin and .hs == $space) | .address]
-      | keep) as $roots
-    | ($roots + [$all[] | select((.live | not) and (.bs == $space or ($nowin and .hs == $space))) | .address]
-      + ($was.end | map(select($by[.].live | not))) | keep | grow(true)) as $e
-    | ($w | keep | grow(false)) as $c
-    | ($e | live) as $end
-    | {end: ($end | to_entries | sort_by((.value | depth($end)), .key) | map(.value)),
-      close: ($c | live | map(select(IN($end[]) | not))),
-      problems: ((if ($desk | length) > 1 then ["two desks claim space \($space): \($desk | join(", "))"] else [] end)
-        + [($roots + ($w | live))[] | $by[.] | select(mine | not)
-          | "terminal \(.address) is labelled for another space (bercail.space \(.bs // "none"), herdr.space \(.hs // "none"))"]
-        + [$all[] | select(.live and .dies and (mine | not) and (.parent | IN($e[], $c[])))
-          | "terminal \(.address) of space \(.bs // .hs) would end with \(.parent)"])}' <<<"$1"
-}
-
-# What changed for worktree $1 and its space $2 (the window's list $3, empty
-# with none) since snapshot $4 of owner tree $5. Prints {ended, spared,
+# What changed for worktree $1 since its first look $2. Prints {ended, spared,
 # problems}, spared the pids of every terminal live now, which cleanup leaves
 # to hc (those it ended are not live, the window's end with the space,
 # another space's are not its). In problems: the
@@ -203,36 +107,15 @@ _cleanup_tree() {
 # and neither working nor blocked; and the tree, read again, holds nothing new. When hc or the
 # window did not answer, it prints what failed, and status 1.
 _cleanup_recheck() {
-  local wt="$1" space="$2" window="$3" snap="$4" tree="$5" shells='[]' now next nowin=true on rc=0
-  local -a named=()
-  # The terminals are read before the space on the worktree, so a claim that
-  # read shows, the look at the space shows too.
-  if [[ -n "$window" ]]; then
-    nowin=false
-    window="$("$HERDR_APP" ls)" && jq -e '.spaces | type == "array"' <<<"$window" >/dev/null 2>&1 \
-      || { printf 'herdr-app could not list its spaces'; return 1; }
-    shells="$(jq -c --arg id "$space" '[.spaces[] | select(.id == $id) | .tabs[]?.terminals[]?.terminal]' <<<"$window")"
-  fi
-  [[ -z "$space" ]] || mapfile -t named < <(jq -r '.[]' <<<"$shells"; jq -r '.end[], .close[]' <<<"$tree")
-  now="$(_cleanup_snapshot "${named[@]}")" || { printf '%s' "$now"; return 1; }
-  if [[ -n "$window" ]]; then
-    window="$("$HERDR_APP" ls)" && jq -e '.spaces | type == "array"' <<<"$window" >/dev/null 2>&1 \
-      || { printf 'herdr-app could not list its spaces'; return 1; }
-  fi
-  on="$(_cleanup_space "$wt" "$window")" || rc=$?
-  ((rc == 0 || rc == 5)) || { printf 'could not tell which Herdr space is on %s: %s' "$wt" "${on:-hc did not answer}"; return 1; }
-  ((rc == 0)) || on="two spaces"
-  if [[ -z "$space" ]]; then
-    jq -nc --arg on "$on" --argjson now "$now" '{ended: [], spared: [$now[] | select(.live) | .pid],
-      problems: (if $on == "" then [] else ["Herdr space \($on) is on the worktree now"] end)}'
-    return
-  fi
-  next="$(_cleanup_tree "$now" "$space" "$nowin" "$shells" "$tree")"
-  jq -nc --arg space "$space" --arg on "$on" --argjson nowin "$nowin" --argjson was "$snap" --argjson now "$now" --argjson tree "$tree" --argjson next "$next" '
-    ($was | map({(.address): .}) | add // {}) as $w | ($now | map({(.address): .}) | add // {}) as $n
+  local now
+  now="$(_cleanup_look_again "$1" "$2")" || { printf '%s' "$now"; return 1; }
+  jq -sc '. as [$first, $look] | $first.space as $space | $look.on as $on | $look.terminals as $now
+    | $first.tree as $tree | $look.tree as $next
+    | ($first.terminals | map({(.address): .}) | add // {}) as $w | ($now | map({(.address): .}) | add // {}) as $n
     | ($tree.end + $tree.close) as $m
     | {ended: [$m[] | select($n[.].live | not)], spared: [$now[] | select(.live) | .pid],
-      problems: ((if $on == $space or ($nowin and $on == "") then [] else ["the Herdr space on the worktree is \(if $on == "" then "none" else $on end) now, not \($space)"] end)
+      problems: (if $space == "" then (if $on == "" then [] else ["Herdr space \($on) is on the worktree now"] end) else
+        (if $on == $space or (($first.window | not) and $on == "") then [] else ["the Herdr space on the worktree is \(if $on == "" then "none" else $on end) now, not \($space)"] end)
         + [$m[] | . as $a | $n[$a] | select(.live) | $w[$a] as $o
           | (if [.pid, .start] != [$o.pid, $o.start]
               then "terminal \($a) is not the process cleanup checked (pid \($o.pid) from \($o.start), now pid \(.pid) from \(.start))" else empty end),
@@ -244,7 +127,7 @@ _cleanup_recheck() {
             elif .status == "none" and $o.status != "none" then "terminal \($a) no longer reports its status" else empty end)]
         + [($next.end + $next.close)[] | select(IN($m[]) | not)
           | "terminal \(.) joined the space after cleanup checked it\(if $n[.].status | IN("working", "blocked", "unknown") then ", and is \($n[.].status)" else "" end)"]
-        + $next.problems)}'
+        + $next.problems end)}' <<<"$2$now"
 }
 
 # Those that die with terminal $1 (from snapshot $2) end a moment after its
@@ -444,9 +327,9 @@ _cleanup_gone() {
 }
 
 cmd_cleanup() {
-  local usage="usage: bercail cleanup [--check] <worktree> | bercail cleanup --gone <path>" wt main common repo branch dest="" ls="" space t out keep check=0
-  local snap="" tree='{"end": [], "close": []}' shells='[]' got procs wpids='[]'
-  local -a ends=() named=() ended=() killed=() owners=()
+  local usage="usage: bercail cleanup [--check] <worktree> | bercail cleanup --gone <path>" wt main common repo branch dest="" space t out keep check=0
+  local look snap tree window got procs wpids='[]'
+  local -a ends=() ended=() killed=() owners=()
   [[ "${1:-}" != --check ]] || { check=1; shift; }
   if [[ "${1:-}" == --gone && "$check" -eq 0 ]]; then
     [[ $# -eq 2 && "$2" == /* ]] || die "--gone takes the checkout's absolute path, as its handoff names it; $usage"
@@ -468,20 +351,12 @@ cmd_cleanup() {
   # Every terminal it will end or close is known, and none is this one, before
   # anything changes. What it cannot see, it does not guess at.
   _cleanup_herdr_helpers || _cleanup_unread "no Herdr helpers (herdr-layout.sh); run bercail update; nothing was removed"
-  if _wt_herdr_app_running; then
-    ls="$("$HERDR_APP" ls)" && jq -e '.spaces | type == "array"' <<<"$ls" >/dev/null 2>&1 \
-      || _cleanup_unread "herdr-app could not list its spaces; nothing was removed"
-  fi
-  space="$(_cleanup_space "$wt" "$ls")" || {
-    (($? == 5)) && die "refusing to clean up $wt: two Herdr spaces sit on it; close one, then clean up again"
-    _cleanup_unread "could not tell which Herdr space is on $wt: ${space:-neither the Herdr app nor hc answered in full}; nothing was removed"
-  }
+  look="$(_cleanup_ask look "$wt")" || exit
+  space="$(jq -r .space <<<"$look")"
+  window="$(jq -r 'select(.window) | "open"' <<<"$look")"
+  snap="$(jq -c .terminals <<<"$look")"
+  tree="$(jq -c .tree <<<"$look")"
   if [[ -n "$space" ]]; then
-    # Closing the space ends the window's own terminals in it.
-    [[ -z "$ls" ]] || shells="$(jq -c --arg id "$space" '[.spaces[] | select(.id == $id) | .tabs[]?.terminals[]?.terminal]' <<<"$ls")"
-    mapfile -t named < <(jq -r '.[]' <<<"$shells")
-    snap="$(_cleanup_snapshot "${named[@]}")" || _cleanup_unread "$snap; nothing was removed"
-    tree="$(_cleanup_tree "$snap" "$space" "$([[ -n "$ls" ]] && echo false || echo true)" "$shells" "$tree")"
     mapfile -t ends < <(jq -r '.end[]' <<<"$tree")
     while IFS= read -r t; do
       [[ "$t" != "${HC_TERMINAL_ID:-}" ]] \
@@ -498,7 +373,9 @@ cmd_cleanup() {
 
   [[ ! -d "$wt/.bercail" ]] || _cleanup_ask check-archive "$wt" "$(_cleanup_archive_root "$repo")"
   if ((check)); then
-    [[ -n "$snap" ]] || snap="$(_cleanup_snapshot)" || _cleanup_unread "$snap; nothing was removed"
+    # The first look reads no terminals when no space is on the worktree.
+    [[ -n "$space" ]] || look="$(_cleanup_look_again "$wt" "$look")" || _cleanup_unread "$look; nothing was removed"
+    snap="$(jq -c .terminals <<<"$look")"
     # The terminals it ends are spared alone too: what they run is the sweep's
     # once they have ended.
     owners=()
@@ -521,7 +398,7 @@ cmd_cleanup() {
   # starts another. A member that ended with its parent is not ended again.
   for t in "${ends[@]}" ""; do
     [[ -z "$t" || " ${ended[*]} " != *" $t "* ]] || continue
-    got="$(_cleanup_recheck "$wt" "$space" "$ls" "$snap" "$tree")" \
+    got="$(_cleanup_recheck "$wt" "$look")" \
       || _cleanup_unread "cleanup stopped: $got; $(_cleanup_left "$dest" "${killed[@]}")"
     out="$(jq -r '.problems | join("; ")' <<<"$got")"
     [[ -z "$out" ]] || die "cleanup stopped: $out; $(_cleanup_left "$dest" "${killed[@]}")"
@@ -553,7 +430,7 @@ cmd_cleanup() {
   procs="$(_cleanup_named "$out" stopped)"
   [[ -z "$procs" ]] || info "stopped $procs, which ran in $wt"
   # A terminal that came since the last look, spared or not, keeps the worktree.
-  got="$(_cleanup_recheck "$wt" "$space" "$ls" "$snap" "$tree")" \
+  got="$(_cleanup_recheck "$wt" "$look")" \
     || _cleanup_unread "cleanup stopped: $got; $(_cleanup_left "$dest" "${killed[@]}")"
   out="$(jq -r '.problems | join("; ")' <<<"$got")"
   [[ -z "$out" ]] || die "cleanup stopped: $out; $(_cleanup_left "$dest" "${killed[@]}")"
@@ -570,9 +447,9 @@ cmd_cleanup() {
   if [[ -z "$space" ]]; then
     info "no Herdr space was open on $wt"
   else
-    if [[ -n "$ls" ]]; then
+    if [[ -n "$window" ]]; then
       keep="$(_wt_herdr_focused_space || true)"
-      got="$(_cleanup_recheck "$wt" "$space" "$ls" "$snap" "$tree")" \
+      got="$(_cleanup_recheck "$wt" "$look")" \
         || _cleanup_unread "removed worktree $wt, but did not close Herdr space $space: $got; close it by hand"
       out="$(jq -r '.problems | join("; ")' <<<"$got")"
       [[ -z "$out" ]] || die "removed worktree $wt, but left Herdr space $space open: $out; close it by hand once that is done"
@@ -587,6 +464,6 @@ cmd_cleanup() {
     [[ " ${killed[*]} " == *" $t "* ]] || "$HC" rm "$t" >/dev/null 2>&1 || true
   done
   # What the person sees, not only the space it closed.
-  [[ -z "$ls" ]] || "$HERDR_APP" ls 2>/dev/null \
+  [[ -z "$window" ]] || "$HERDR_APP" ls 2>/dev/null \
     | jq -r '"Herdr sidebar: \(.spaces | length) open, \(.recent // [] | length) recent"' || true
 }

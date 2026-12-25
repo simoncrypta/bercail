@@ -22,8 +22,9 @@ const answered = (args: ReadonlyArray<string>, env = {}) =>
   });
 
 // Node reads each byte of a path that is not UTF-8 as U+FFFD, and that names another folder.
-const isMisread = (path: string) => path.includes("\ufffd");
-const MISREAD = "its path or its repo's is not UTF-8, so its checks could read another folder; remove it by hand";
+export const isMisread = (path: string) => path.includes("\ufffd");
+export const MISREAD =
+  "its path or its repo's is not UTF-8, so its checks could read another folder; remove it by hand";
 
 const lines = (text: string) => (text === "" ? [] : text.split("\n"));
 

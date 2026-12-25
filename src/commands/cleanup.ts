@@ -1,14 +1,17 @@
 // lib/cleanup.sh still runs cleanup; these are the checks it asks for.
-import { Console, Effect } from "effect";
+import { Console, Effect, Schema, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
-import { archiveRefusal, worktreeRefusal } from "../cleanup.ts";
+import { archiveRefusal, isMisread, MISREAD, worktreeRefusal } from "../cleanup.ts";
+import type { TwoSpaces, Unread } from "../cleanupLook.ts";
+import { firstLook, laterLook, Look, worktreeSpace } from "../cleanupLook.ts";
+import { compact } from "../json.ts";
 import { ExitWith } from "./failed.ts";
 
+const stop = (code: number, why: string) =>
+  Console.error(`error: ${why}`).pipe(Effect.andThen(Effect.fail(new ExitWith({ code }))));
+
 // A refusal exits 3: 1 is also what a program that never ran its check gives.
-const refuse = (why: string | undefined) =>
-  why === undefined
-    ? Effect.void
-    : Console.error(`error: ${why}`).pipe(Effect.andThen(Effect.fail(new ExitWith({ code: 3 }))));
+const refuse = (why: string | undefined) => (why === undefined ? Effect.void : stop(3, why));
 
 const worktree = Command.make(
   "check-worktree",
@@ -26,7 +29,42 @@ const archive = Command.make(
   (a) => Effect.flatMap(archiveRefusal(a.worktree, a.dir), refuse),
 );
 
+const onWorktree = { worktree: Argument.String("worktree") };
+
+// LOOK's answer. What it could not read exits 2; two spaces on WT is a refusal.
+const looked = <A, R>(wt: string, look: Effect.Effect<A, Unread | TwoSpaces, R>) =>
+  Effect.catchTags(look, {
+    Unread: ({ message }) => stop(2, `${message}; nothing was removed`),
+    TwoSpaces: () => stop(3, `refusing to clean up ${wt}: two Herdr spaces sit on it; close one, then clean up again`),
+  });
+
+// For lib/routine/cleanup.sh, which asks before any other check has seen the worktree.
+const space = Command.make("space", onWorktree, ({ worktree: wt }) =>
+  Effect.gen(function* () {
+    yield* refuse(isMisread(wt) ? `refusing to clean up ${wt}: ${MISREAD}` : undefined);
+    yield* Console.log(yield* looked(wt, worktreeSpace(wt)));
+  }),
+);
+
+const first = Command.make("look", onWorktree, ({ worktree: wt }) =>
+  Effect.flatMap(looked(wt, firstLook(wt)), (look) => Console.log(compact(look))),
+);
+
+// The first look's answer on stdin. What it could not read is its answer, with exit 2:
+// cleanup says what it had ended by then.
+const later = Command.make("look-again", onWorktree, ({ worktree: wt }) =>
+  Effect.gen(function* () {
+    const stdin = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
+    const was = yield* Schema.decodeEffect(Schema.fromJsonString(Look))(stdin);
+    yield* Console.log(compact(yield* laterLook(wt, was)));
+  }).pipe(
+    Effect.catchTag("Unread", ({ message }) =>
+      Console.log(message).pipe(Effect.andThen(Effect.fail(new ExitWith({ code: 2 })))),
+    ),
+  ),
+);
+
 export const cleanupCommand = Command.make("cleanup").pipe(
-  Command.withDescription("The checks cleanup makes before it changes anything"),
-  Command.withSubcommands([worktree, archive]),
+  Command.withDescription("What cleanup checks and reads before each change it makes"),
+  Command.withSubcommands([worktree, archive, space, first, later]),
 );

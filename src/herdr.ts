@@ -27,6 +27,7 @@ const ask =
       );
     });
 export const hc = ask("HC_BIN", "hc", false);
+export const hcQuiet = ask("HC_BIN", "hc", true);
 
 // Whether bercail's Herdr helper is installed. Bash asks the app nothing without it.
 export const hasHelper = Effect.gen(function* () {
@@ -48,14 +49,17 @@ export const focusedSpace = herdrQuiet(["status"]).pipe(
   Effect.map((said) => text(at(said, "space"))),
 );
 
-// The first space on FOLDER, or "". A removed checkout resolves through its parent.
+// FOLDER's real path. A removed checkout resolves through its parent.
+export const resolved = (folder: string) =>
+  realPath(folder).pipe(
+    Effect.catch(() => Effect.map(realPath(dirname(folder)), (dir) => `${dir}/${basename(folder)}`)),
+    Effect.orElseSucceed(() => folder),
+  );
+
+// The first space on FOLDER, or "".
 export const spaceOn = (folder: string) =>
   Effect.gen(function* () {
-    const parent = Effect.map(realPath(dirname(folder)), (dir) => `${dir}/${basename(folder)}`);
-    const want = yield* realPath(folder).pipe(
-      Effect.catch(() => parent),
-      Effect.orElseSucceed(() => folder),
-    );
+    const want = yield* resolved(folder);
     return text(
       at(
         (yield* spaces).find((space) => at(space, "folder") === want),
@@ -79,7 +83,7 @@ export const spaceShell = (id: string) =>
 export const spaceDesk = (id: string) =>
   Effect.gen(function* () {
     const args = ["ls", "--json", "--label", "bercail.role=agent", "--label", `bercail.space=${id}`];
-    const said = yield* ask("HC_BIN", "hc", true)(args);
+    const said = yield* hcQuiet(args);
     const terminals = said.exitCode === 0 ? at(yield* jsonOf(said.stdout), "terminals") : undefined;
     const desks = list(terminals).flatMap((t) => (at(t, "state") === "live" ? [text(at(t, "address"))] : []));
     if (!Array.isArray(terminals) || !desks.every((desk) => /^[A-Za-z0-9_-]+$/.test(desk))) {

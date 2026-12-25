@@ -131,8 +131,8 @@ while IFS= read -r rec; do
   main="$(_shep_main_of "$top")" || continue
   _job "$main" "$issue" && [[ "$job" == closed$'\t'* ]] || continue
   rc=0
-  space="$(_cleanup_space "$top" "$window")" || rc=$?
-  ((rc != 5)) || continue
+  space="$(run_compiled cleanup space -- "$top")" || rc=$?
+  ((rc != 3)) || continue
   ((rc == 0)) || _source_failed "could not tell which Herdr space is on $top: hc did not answer in full"
   there="$(jq -c --arg top "$top" --arg space "$space" '[.[] | select(.top == $top or ($space != "" and .space == $space))]' <<<"$desks")"
   jq -e --arg issue "$issue" 'all(.[]; .issue == $issue and .state != "working")' <<<"$there" >/dev/null || continue

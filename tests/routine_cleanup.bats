@@ -165,7 +165,7 @@ ledger() {
 
 @test "the cleanup routine finds a worktree on a closed job that cleanup --check passes, and leaves the rest" {
   local name
-  for name in alpha bravo charlie delta echo foxtrot golf hotel india; do worktree "$name" "w-$name"; job "w-$name" closed; done
+  for name in alpha bravo charlie delta echo foxtrot golf hotel india juliett; do worktree "$name" "w-$name"; job "w-$name" closed; done
   job w-charlie open
   rm "$MAIN/.beads/fake/w-golf.json"
   # bravo has a commit on neither trunk nor the remote: cleanup refuses it.
@@ -176,10 +176,12 @@ ledger() {
   desk d-foxtrot "$WORK/widgets.foxtrot" w-foxtrot working
   # hotel's space holds a working desk that sits in the main checkout: cleanup would end it.
   # india's folder has a space its handoff did not open, with an idle desk on another job.
+  # Two spaces sit on juliett: cleanup refuses it.
   desk d-hotel "$MAIN" w-hotel working "" sp-hotel
   desk d-india "$MAIN" w-other idle "" sp-india-2
   jq -n --arg w "$WORK" '{spaces: [{id: "sp-hotel", name: "Hotel", folder: "\($w)/widgets.hotel", machine: null},
-      {id: "sp-india-2", name: "India", folder: "\($w)/widgets.india", machine: null}]}' >"$HERDR"
+      {id: "sp-india-2", name: "India", folder: "\($w)/widgets.india", machine: null},
+      {id: "sp-j1", folder: "\($w)/widgets.juliett", machine: null}, {id: "sp-j2", folder: "\($w)/widgets.juliett", machine: null}]}' >"$HERDR"
   # alpha's own desk is done on its job, which does not hold it back.
   desk d-alpha "$WORK/widgets.alpha" w-alpha "done"
   local out
