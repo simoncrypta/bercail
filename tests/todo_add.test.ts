@@ -1,15 +1,15 @@
 import { appendFileSync, mkdirSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { cli, json, read, todo } from "./todo.ts";
+import { cli, fizzyCard, json, read, todo } from "./todo.ts";
 
 it("todo add --issue puts the id only in the notes' last line, and an issue bd does not know writes nothing", (ctx) => {
-  const { basecamp, legacy, repoWithIssue, todos, ledger, log, ok, checked, nothingAdded } = todo(ctx);
-  basecamp();
-  legacy();
+  const { fizzy, bercailBoard, repoWithIssue, ledger, log, ok, checked, nothingAdded } = todo(ctx);
+  const { cards } = fizzy();
+  bercailBoard();
   const repo = repoWithIssue();
   ok("add", "Create the tailnet login", "--issue", "app-7", "--repo", repo);
-  expect(json(todos)[0].title).toBe("Create the tailnet login");
+  expect(json(cards)[0].title).toBe("Create the tailnet login");
   expect(JSON.parse(ok("list", "--json"))[0].notes).toBe("bercail: app-7 in app");
   unlinkSync(ledger);
   writeFileSync(log, "");
@@ -21,8 +21,8 @@ it("todo add --issue puts the id only in the notes' last line, and an issue bd d
 
 function runbook(ctx: TestContext) {
   const shell = todo(ctx);
-  const { init, git, legacy } = shell;
-  legacy();
+  const { init, git, bercailBoard } = shell;
+  bercailBoard();
   const repo = init("ops");
   const desk = `${repo}.desk`;
   const file = join(repo, "docs/run.md");
@@ -71,8 +71,8 @@ sudo systemctl start app
 }
 
 it("todo add --from-doc carries the step whole, its section's lead and the steps before it by name, as the main checkout's commit has them", (ctx) => {
-  const { basecamp, repo, desk, file, at, git, checked, ok, dir } = runbook(ctx);
-  basecamp();
+  const { fizzy, repo, desk, file, at, git, checked, ok, dir } = runbook(ctx);
+  fizzy();
   writeFileSync(file, read(file).replace("probe.sh", "edited.sh"));
   const expected = `From docs/run.md#1.2 at ${at}:
 
@@ -108,7 +108,7 @@ Pass: it prints pass.`;
       desk,
     ),
   ).toBe(`bercail todo: warning: docs/run.md in ${repo} differs from its commit; the todo quotes ${at}
-added to config: Run the probe on the box · https://3.basecamp.com/1/buckets/2/todos/900`);
+added to bercail: Run the probe on the box · ${fizzyCard}/40`);
   expect(JSON.parse(ok("list", "--json"))[0].notes).toBe(`After the deploy.\n\n${expected}`);
   // Only stdout is for quoting in chat, not the warning about the dirty file.
   const step = (cwd: string, ...args: string[]) =>
@@ -191,9 +191,9 @@ it("todo step says which of its words, folder, commit or doc is wrong", (ctx) =>
 });
 
 it("todo add --issue comments the issue in the repo's own beads, not a store bercail inherited, under the caller's actor", (ctx) => {
-  const { basecamp, legacy, repoWithIssue, home, dir, env, ok } = todo(ctx);
-  basecamp();
-  legacy();
+  const { fizzy, bercailBoard, repoWithIssue, home, dir, env, ok } = todo(ctx);
+  fizzy();
+  bercailBoard();
   const repo = repoWithIssue();
   env.BEADS_DIR = join(dir, "other/.beads");
   env.BEADS_ACTOR = "shep";
@@ -202,8 +202,8 @@ it("todo add --issue comments the issue in the repo's own beads, not a store ber
 });
 
 it("todo add --issue prints bd's error when bd gives no answer in time, and writes nothing", (ctx) => {
-  const { legacy, repoWithIssue, stub, fail, nothingAdded } = todo(ctx);
-  legacy();
+  const { bercailBoard, repoWithIssue, stub, fail, nothingAdded } = todo(ctx);
+  bercailBoard();
   const repo = repoWithIssue();
   // Stay silent past the real 10-second bd deadline.
   stub("bd", "exec sleep 30");
@@ -214,8 +214,8 @@ it("todo add --issue prints bd's error when bd gives no answer in time, and writ
 });
 
 it("todo add --issue prints bd's error when another bd's maintenance holds the workspace, and writes nothing", (ctx) => {
-  const { legacy, repoWithIssue, stub, fail, nothingAdded } = todo(ctx);
-  legacy();
+  const { bercailBoard, repoWithIssue, stub, fail, nothingAdded } = todo(ctx);
+  bercailBoard();
   const repo = repoWithIssue();
   const busy =
     "a maintenance operation is running on this workspace; retry when it completes: workspacegate: held by another bd process: workspace gate busy";
@@ -227,10 +227,10 @@ it("todo add --issue prints bd's error when another bd's maintenance holds the w
 });
 
 it("todo add --issue trail:N links the todo in the trail's comments on this machine, and a trail Entire does not have writes nothing", (ctx) => {
-  const { basecamp, legacy, needCompiled, init, git, stub, state, ledger, log, ok, fail, nothingAdded } = todo(ctx);
+  const { fizzy, bercailBoard, needCompiled, init, git, stub, state, ledger, log, ok, fail, nothingAdded } = todo(ctx);
   needCompiled(ctx);
-  basecamp();
-  legacy();
+  fizzy();
+  bercailBoard();
   const repo = init("app");
   git(repo, "remote", "add", "origin", "entire://entire.example/et/proj/app");
   stub(
@@ -252,7 +252,7 @@ it("todo add --issue trail:N links the todo in the trail's comments on this mach
   );
   expect(comments).toHaveLength(1);
   expect(json(join(jobs, comments[0]!)).text).toMatch(
-    /^bercail todo: "Create the tailnet login" waits on the person in basecamp/,
+    /^bercail todo: "Create the tailnet login" waits on the person in fizzy/,
   );
   expect(read(log)).not.toMatch(/^bd /m);
   unlinkSync(ledger);

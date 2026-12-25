@@ -43,7 +43,7 @@ export function todo(ctx: TestContext) {
       .split("\n")
       .map((line) => JSON.parse(line));
   function nothingAdded() {
-    expect(read(log)).not.toMatch(/^basecamp/m);
+    expect(read(log)).not.toMatch(/^fizzy/m);
     expect(existsSync(ledger)).toBe(false);
   }
 
@@ -80,6 +80,11 @@ export function todo(ctx: TestContext) {
     ]);
     stub("fizzy", 'exec bash "$ROOT/tests/fixtures/fizzy.sh" "$@"');
     return { cards: join(fz, "cards.json"), dir: fz };
+  }
+  // The bercail board as the default target, kept in todo.json with no read of it.
+  function bercailBoard() {
+    const bercail = { backend: "fizzy", account: "6102600", board: "03fboard1" };
+    writeJson(targets, { default: "bercail", targets: { bercail } });
   }
   function legacy() {
     writeFileSync(
@@ -156,6 +161,7 @@ todolist = "333"
     nothingAdded,
     basecamp,
     fizzy,
+    bercailBoard,
     legacy,
     twoTargets,
     git,

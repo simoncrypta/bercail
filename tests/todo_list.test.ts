@@ -1,35 +1,35 @@
 // What todo list and show say of a list and the ledger (src/todoList.ts), from a
-// stand-in basecamp that has the same three todos whatever it is asked.
+// stand-in fizzy that has the same three cards whatever it is asked.
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { cli, LIBS, todo, url, writeJson } from "./todo.ts";
+import { cli, fizzyCard, LIBS, todo, writeJson } from "./todo.ts";
 
 type Line = Record<string, unknown>;
 
 function setup(ctx: TestContext) {
   const fixture = todo(ctx);
   const { dir, targets, ledger, stub } = fixture;
-  const at = (id: number, more = {}) => ({ id, title: `t${id}`, app_url: `${url}/${id}`, ...more });
-  writeJson(join(dir, "list"), { data: [at(1, { due_on: "2026-11-20" }), at(2), at(3, { app_url: null })] });
-  const first = at(1, { due_on: "2026-11-20", description: "<p>first</p><p>last</p>" });
+  const at = (id: number, more = {}) => ({ number: id, title: `t${id}`, url: `${fizzyCard}/${id}`, ...more });
+  writeJson(join(dir, "list"), { data: [at(1, { description: "Due 2026-11-20" }), at(2), at(3, { url: null })] });
+  const first = at(1, { description: "Due 2026-11-20\n\nfirst\nlast", board: { id: "b1" } });
   const shows = (more: object) => writeJson(join(dir, "todo"), { data: { ...first, ...more } });
   shows({});
-  stub("basecamp", `echo "basecamp $*" >>"$LOG"; case "$2" in list) cat "${dir}/list" ;; *) cat "${dir}/todo" ;; esac`);
-  const basecamp = { backend: "basecamp", account: "1", project: "2", todolist: "3" };
-  writeJson(targets, { default: "work", targets: { work: basecamp } });
+  stub("fizzy", `echo "fizzy $*" >>"$LOG"; case "$2" in list) cat "${dir}/list" ;; *) cat "${dir}/todo" ;; esac`);
+  const board1 = { backend: "fizzy", account: "1", board: "b1" };
+  writeJson(targets, { default: "work", targets: { work: board1 } });
   // A line of the ledger for each, of the target work unless it says otherwise.
   const wrote = (...lines: Line[]) =>
     writeFileSync(
       ledger,
-      lines.map((line) => `${JSON.stringify({ target: "work", backend: "basecamp", ...line })}\n`).join(""),
+      lines.map((line) => `${JSON.stringify({ target: "work", backend: "fizzy", ...line })}\n`).join(""),
     );
-  return { ...fixture, wrote, shows, basecamp };
+  return { ...fixture, wrote, shows, board1 };
 }
 
 it("list links a todo to the issue and repo of its first open line in the ledger, of its own target and backend, and not once closed", (ctx) => {
   const { wrote, ok, ledger } = setup(ctx);
-  const bare = [`work:`, `- 1: t1 · due 2026-11-20 · ${url}/1`, `- 2: t2 · ${url}/2`, `- 3: t3`].join("\n");
+  const bare = [`work:`, `- 1: t1 · due 2026-11-20 · ${fizzyCard}/1`, `- 2: t2 · ${fizzyCard}/2`, `- 3: t3`].join("\n");
   expect(ok("list")).toBe(bare);
   wrote(
     { id: "2", issue: "app-2", repo: "/x" },
@@ -37,7 +37,7 @@ it("list links a todo to the issue and repo of its first open line in the ledger
     { id: "3", issue: "app-3" },
     { id: "3", done: true },
     { id: "1", issue: "app-1", target: "home" },
-    { id: "1", issue: "app-1", backend: "fizzy" },
+    { id: "1", issue: "app-1", backend: "basecamp" },
     { id: 1, issue: "app-1" },
   );
   writeFileSync(ledger, "not json\n[]\n", { flag: "a" });
@@ -53,23 +53,23 @@ it("list links a todo to the issue and repo of its first open line in the ledger
 
 it("show says open, done or superseded: the ledger's last close of the todo tells a supersede from the person's done", (ctx) => {
   const { wrote, shows, ok, run } = setup(ctx);
-  const added = { id: "1", url: `${url}/1`, issue: "app-1" };
+  const added = { id: "1", url: `${fizzyCard}/1`, issue: "app-1" };
   const status = () => ok("show", "1", "--target", "work").split("\n")[1];
   wrote({ id: "0", issue: "app-0" }, added);
-  expect(ok("show", "1")).toBe(`t1\nopen in work · due 2026-11-20 · for app-1\n${url}/1\n\nfirst\nlast`);
-  shows({ completed: true });
+  expect(ok("show", "1")).toBe(`t1\nopen in work · due 2026-11-20 · for app-1\n${fizzyCard}/1\n\nfirst\nlast`);
+  shows({ closed: true });
   expect(status()).toBe("done in work · due 2026-11-20 · for app-1");
   wrote(added, { id: "1", superseded: true, by: "2", reason: "the plan changed" });
   expect(ok("show", "1").split("\n").slice(1, 4)).toEqual([
     "superseded by 2 in work · due 2026-11-20",
-    `${url}/1`,
+    `${fizzyCard}/1`,
     "why: the plan changed",
   ]);
   wrote(added, { id: "1", superseded: true }, { id: "1", done: true });
   expect(status()).toBe("done in work · due 2026-11-20");
-  wrote(added, { id: "1", superseded: true, target: "home" }, { id: "1", superseded: true, backend: "fizzy" });
+  wrote(added, { id: "1", superseded: true, target: "home" }, { id: "1", superseded: true, backend: "basecamp" });
   expect(status()).toBe("done in work · due 2026-11-20 · for app-1");
-  shows({ due_on: null, app_url: null, description: "" });
+  shows({ url: null, description: "" });
   wrote({ id: "1", done: true }, { id: "1", superseded: true, by: null });
   expect(run([...cli, "show", "1"]).output).toBe("t1\nsuperseded in work\n");
 });
@@ -87,8 +87,8 @@ it("the board calls done what bercail added and no longer finds, by id, and supe
     { id: "2", at: at(1), title: "l2", superseded: true },
   );
   expect(board().todos).toEqual([
-    `- todo for app-1: t1 · due 2026-11-20 · open in work · ${url}/1`,
-    `- todo: t2 · open in work · ${url}/2`,
+    `- todo for app-1: t1 · due 2026-11-20 · open in work · ${fizzyCard}/1`,
+    `- todo: t2 · open in work · ${fizzyCard}/2`,
     "- todo: t3 · open in work",
     "- todo for app-40: l40 · done in work; continue app-40, then bercail todo done 40",
     "- todo for app-5: l5 · done in work; continue app-5, then bercail todo done 5",
@@ -123,9 +123,9 @@ it("list and show take the words they always took, the last target named, and an
 });
 
 it("a target that cannot be read is named and the rest still listed, in name order, with status 1", (ctx) => {
-  const { targets, basecamp, fail, checked } = setup(ctx);
-  writeJson(targets, { targets: { work: basecamp, b: { backend: "trello" }, a: null, "10": basecamp } });
-  const listed = [`- 1: t1 · due 2026-11-20 · ${url}/1`, `- 2: t2 · ${url}/2`, `- 3: t3`];
+  const { targets, board1, fail, checked } = setup(ctx);
+  writeJson(targets, { targets: { work: board1, b: { backend: "trello" }, a: null, "10": board1 } });
+  const listed = [`- 1: t1 · due 2026-11-20 · ${fizzyCard}/1`, `- 2: t2 · ${fizzyCard}/2`, `- 3: t3`];
   const has = checked(["bash", "-c", `${LIBS}; _todo_backends`]);
   const errors = [
     'bercail todo: no todo target "a"; the targets are: 10, a, b, work (bercail todo target list)',
@@ -151,20 +151,20 @@ it.skipIf(process.getuid?.() === 0)(
     expect(said("cmd_todo list")).toEqual([
       why,
       "work:",
-      `- 1: t1 · due 2026-11-20 · ${url}/1`,
-      `- 2: t2 · ${url}/2`,
+      `- 1: t1 · due 2026-11-20 · ${fizzyCard}/1`,
+      `- 2: t2 · ${fizzyCard}/2`,
       "- 3: t3",
     ]);
     expect(board()).toEqual({
       first: `${why}\n`,
       todos: [
-        `- todo: t1 · due 2026-11-20 · open in work · ${url}/1`,
-        `- todo: t2 · open in work · ${url}/2`,
+        `- todo: t1 · due 2026-11-20 · open in work · ${fizzyCard}/1`,
+        `- todo: t2 · open in work · ${fizzyCard}/2`,
         "- todo: t3 · open in work",
       ],
     });
     for (const words of [["show"], ["done"], ["supersede", "--reason", "r"]])
       expect(fail(...words, "1", "--target", "work")).toBe(why);
-    expect(calls().filter((call) => / (complete|trash|create) /.test(call))).toEqual([]);
+    expect(calls().filter((call) => / (close|create) /.test(call))).toEqual([]);
   },
 );

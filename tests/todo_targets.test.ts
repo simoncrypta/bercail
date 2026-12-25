@@ -1,33 +1,34 @@
 // Which target a todo is in or goes to (src/todo.ts), as bercail todo asks it.
-// basecamp is a stand-in that knows no todo: its account says which target was asked.
+// fizzy is a stand-in that knows no card: its account says which target was asked.
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { cli, LIBS, read, todo, url, writeJson } from "./todo.ts";
+import { cli, LIBS, read, todo, writeJson } from "./todo.ts";
 
-const basecamp = (account: unknown) => ({ backend: "basecamp", account, project: "2", todolist: "3" });
+const fizzy = (account: unknown) => ({ backend: "fizzy", account, board: "3" });
 
 function setup(ctx: TestContext) {
   const fixture = todo(ctx);
   const { log, run } = fixture;
-  // The account of each basecamp call ARGS makes, and what bercail printed.
+  // The account of each fizzy call ARGS makes, and what bercail printed.
   function asked(...args: string[]) {
     writeFileSync(log, "");
     const { output } = run([...cli, ...args]);
-    return { accounts: Array.from(read(log).matchAll(/^basecamp .*--account (\S+)/gm), ([, a]) => a), output };
+    return { accounts: Array.from(read(log).matchAll(/^fizzy .*--profile (\S+)/gm), ([, a]) => a), output };
   }
   return { ...fixture, asked };
 }
 
 it("show asks the target bercail added the todo to, by its id or URL, else the default, and --target over both", (ctx) => {
   const { targets, ledger, asked } = setup(ctx);
-  writeJson(targets, { default: "home", targets: { home: basecamp("1"), work: basecamp("9") } });
+  writeJson(targets, { default: "home", targets: { home: fizzy("1"), work: fizzy("9") } });
+  const url = "https://app.fizzy.do/9/cards";
   const added = (id: string | number, more: object) =>
-    JSON.stringify({ backend: "basecamp", id, url: `${url}/${id}`, ...more });
+    JSON.stringify({ backend: "fizzy", id, url: `${url}/${id}`, ...more });
   const lines = [
     added("41", { target: "work" }),
     added("41", { target: "work" }),
-    JSON.stringify({ target: "work", backend: "basecamp", id: "41", done: true }),
+    JSON.stringify({ target: "work", backend: "fizzy", id: "41", done: true }),
     "not json",
     '["41"]',
     added("42", {}),
@@ -38,40 +39,38 @@ it("show asks the target bercail added the todo to, by its id or URL, else the d
     added("47", { target: "work", superseded: "" }),
   ];
   writeFileSync(ledger, `${lines.join("\n")}\n`);
-  for (const id of ["41", `${url}/41`, `${url}/41/?tab=open#top`]) expect(asked("show", id).accounts).toEqual(["9"]);
+  for (const id of ["41", `${url}/41`, `${url}/41/`, `${url}/41?tab=open#top`])
+    expect(asked("show", id).accounts).toEqual(["9"]);
   for (const id of ["42", "43", "44", "45", "46", "47"]) expect(asked("show", id).accounts).toEqual(["1"]);
   expect(asked("show", "41", "--target", "home").accounts).toEqual(["1"]);
 
   // The same id in two targets: neither is picked.
   writeFileSync(ledger, `${added("41", { target: "work" })}\n${added("41", { url: "u" })}\n`);
-  expect(asked("show", "41")).toEqual({
-    accounts: [],
-    output: `bercail todo: bercail added several todos with id 41 (config: u, work: ${url}/41): pass --target to act on the one that target holds now\n`,
-  });
+  for (const id of ["41", `${url}/41/?tab=open#top`])
+    expect(asked("show", id)).toEqual({
+      accounts: [],
+      output: `bercail todo: bercail added several todos with id 41 (config: u, work: ${url}/41): pass --target to act on the one that target holds now\n`,
+    });
 });
 
 it("config.toml's [todo] is the target \"config\", its numbers as text and a key's last line, and todo.json's default stays", (ctx) => {
   const { config, targets, ok, asked } = setup(ctx);
-  writeFileSync(
-    config,
-    '[todo]\nbackend = "basecamp"\n[todo.basecamp]\naccount = "7"\naccount = 5\nproject = 2\ntodolist = 3\n',
-  );
+  writeFileSync(config, '[todo]\nbackend = "fizzy"\n[todo.fizzy]\naccount = "7"\naccount = 5\nboard = 3\n');
   expect(JSON.parse(ok("target", "show", "config", "--json"))).toEqual({
     name: "config",
     account: "5",
-    project: "2",
-    todolist: "3",
-    backend: "basecamp",
+    board: "3",
+    backend: "fizzy",
     from: "config.toml",
     default: true,
     routes: [],
   });
-  expect(ok("target", "list")).toBe("- config (default): basecamp, [todo.basecamp] in config.toml");
+  expect(ok("target", "list")).toBe("- config (default): fizzy, [todo.fizzy] in config.toml");
   expect(asked("add", "x").accounts).toEqual(["5"]);
   // A number past 2^53, as written.
   writeFileSync(
     targets,
-    `{"default":"home","targets":{"home":${JSON.stringify(basecamp(0)).replace(":0", ":12345678901234567891")}}}`,
+    `{"default":"home","targets":{"home":${JSON.stringify(fizzy(0)).replace(":0", ":12345678901234567891")}}}`,
   );
   expect(asked("add", "x").accounts).toEqual(["12345678901234567891"]);
   expect(asked("add", "x", "--target", "config").accounts).toEqual(["5"]);
@@ -99,7 +98,7 @@ it("a todo.json bercail did not write stops every reader with one line, and reac
 
 it("without a jq that runs, the commands say so, not that there is no target", (ctx) => {
   const { dir, targets, checked } = setup(ctx);
-  writeJson(targets, { default: "home", targets: { home: basecamp("1") } });
+  writeJson(targets, { default: "home", targets: { home: fizzy("1") } });
   const tools = join(dir, "tools");
   mkdirSync(tools);
   for (const tool of ["/bin/sh", "/usr/bin/dirname", "/usr/bin/sed", join(dir, "bin/node")])
@@ -109,9 +108,7 @@ it("without a jq that runs, the commands say so, not that there is no target", (
   expect(said("todo_done 41 --target home", 1)).toBe("bercail todo: jq: command not found");
   // list and show need none, only the CLI.
   for (const call of ["list", "show 41"])
-    expect(said(`cmd_todo ${call}`, 1)).toMatch(
-      /^bercail todo: basecamp todos (list|show) failed: cannot run basecamp$/,
-    );
+    expect(said(`cmd_todo ${call}`, 1)).toMatch(/^bercail todo: fizzy card (list|show) failed: cannot run fizzy$/);
   writeFileSync(join(tools, "jq"), "#!/bin/sh\necho 'jq: boom' >&2\nexit 127\n", { mode: 0o755 });
   expect(said("todo_done 41 --target home", 1)).toBe("jq: boom");
 });
