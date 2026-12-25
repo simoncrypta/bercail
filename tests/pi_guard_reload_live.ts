@@ -1,7 +1,7 @@
 // Real Pi in a terminal, offline provider: once its guard file changes on disk, as
 // bercail update changes it under a running desk or Shep, the guard refuses the next
 // call, Pi reloads it when the turn ends, keeps the session, and the agent goes on
-// under the new guard without anyone typing. A replacement that does not load leaves
+// under the new guard without anyone typing, on the system prompt it had. A replacement that does not load leaves
 // the old guard refusing. Headless, the call is refused for good.
 // Usage: node tests/pi_guard_reload_live.ts ROOT PI
 import { spawnSync } from "node:child_process";
@@ -45,10 +45,15 @@ const args = [
   "--no-context-files",
   "--no-mcp",
   "--no-approve",
-  "-e",
-  guard,
-  "-e",
-  join(ROOT, "tests/pi_guard_provider.ts"),
+  // As the lead loads them (_bstack_pi_argv): some write the system prompt, after the guard.
+  ...[
+    join(ROOT, "bstack/pi/extensions/web-search.ts"),
+    guard,
+    ...["siblings.ts", "pi-emphasis/index.ts", "actor.ts", "web-fetch.ts"].map((name) =>
+      join(ROOT, "bstack/pi/extensions", name),
+    ),
+    join(ROOT, "tests/pi_guard_provider.ts"),
+  ].flatMap((file) => ["-e", file]),
   "--model",
   "fake-guard/model",
 ];
@@ -57,19 +62,24 @@ const session = () =>
   readdirSync(join(dir, "agent/sessions"), { recursive: true, encoding: "utf8" })
     .filter((name) => name.endsWith(".jsonl"))
     .map((name) => readFileSync(join(dir, "agent/sessions", name), "utf8"));
-// The bash results in the sessions, in order.
-const results = () =>
+const entries = () =>
   session()
     .flatMap((text) => text.trim().split("\n"))
-    .map((line) => JSON.parse(line))
+    .map((line) => JSON.parse(line));
+// The system prompt's sections, then each change to them, as sent to the model.
+const prompts = () =>
+  entries()
+    .filter((entry) => entry.message?.role === "system")
+    .map((entry) => entry.message.sections);
+// The bash results in the sessions, in order.
+const results = () =>
+  entries()
     .filter((entry) => entry.message?.role === "toolResult")
     .map((entry) => String(entry.message.content?.[0]?.text ?? ""));
 
 // What the guard told the agent, in its own messages.
 const told = () =>
-  session()
-    .flatMap((text) => text.trim().split("\n"))
-    .map((line) => JSON.parse(line))
+  entries()
     .filter((entry) => entry.customType === "bercail-guard")
     .map((entry) => JSON.stringify(entry.content));
 
@@ -108,8 +118,15 @@ async function main() {
     else if (session().length !== 1) fail(`the reload left ${session().length} sessions, not one`);
     else if (!told().some((text) => text.includes(marker)))
       fail("the replacement guard did not load and tell the agent");
+    else if (!["reply_style", "tools", "rules"].every((name) => prompts()[0]?.[name]))
+      fail(`the first prompt lacks a section this proof is about: ${Object.keys(prompts()[0] ?? {})}`);
+    // Each change makes the provider cache the whole conversation again.
+    else if (prompts().length !== 1)
+      fail(`the reload changed the system prompt: ${JSON.stringify(prompts().slice(1))}`);
     else
-      pass("a changed guard refused the next call, Pi loaded the new one in the same session, and the agent went on");
+      pass(
+        "a changed guard refused the next call, Pi loaded the new one in the same session, and the agent went on with the same system prompt",
+      );
   }
   await term.stop();
 

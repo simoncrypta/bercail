@@ -730,7 +730,9 @@ test("a guard whose file changed on disk refuses every call and reloads Pi once 
     const call = { toolName: "bash", toolCallId: "c", input: { command: "ls" } };
     const old = await load(1);
     const settled = (aborted) => old.handlers.agent_settled?.({ aborted });
-    // Pi's reload, as the asked command runs it: the guard it loads, then session_start.
+    // Pi's reload, as the asked command runs it: the guard it loads, every extension's
+    // session_start, then resources_discover, by when the others' tools and prompt are in.
+    let early = 0;
     // N 0: the new guard does not load.
     const reload = async (n) => {
       let sent = [];
@@ -739,7 +741,9 @@ test("a guard whose file changed on disk refuses every call and reloads Pi once 
           if (!n) return;
           const fresh = await load(n);
           await fresh.handlers.session_start({ reason: "reload" }, ctx);
-          await fresh.handlers.session_start({ reason: "reload" }, ctx);
+          early += fresh.sent.length;
+          await fresh.handlers.resources_discover({ reason: "reload" }, ctx);
+          await fresh.handlers.resources_discover({ reason: "reload" }, ctx);
           sent = fresh.sent;
         },
       });
@@ -784,7 +788,7 @@ test("a guard whose file changed on disk refuses every call and reloads Pi once 
     const asked = old.sent.length;
     const gone = await old.handlers.tool_call(call, ctx);
     settled(false);
-    console.log(JSON.stringify({ before: before ?? null, idle, stale, headless, afterHeadless, sent: old.sent, ended, stopped,
+    console.log(JSON.stringify({ before: before ?? null, idle, stale, headless, afterHeadless, sent: old.sent, early, ended, stopped,
       killed, kills, reloads, notes, refused, probes, gone, later: old.sent.length - asked }));`;
   try {
     const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
@@ -804,6 +808,7 @@ test("a guard whose file changed on disk refuses every call and reloads Pi once 
     assertEqual(got.afterHeadless, 0, "a headless refusal leaves the reload off");
     const command = ["/bercail-guard-reload", { expandPromptTemplates: true }];
     assertDeepEqual(got.sent, [command, command, command, command]);
+    assertEqual(got.early, 0, "no turn starts before every extension's session_start has run");
     assertEqual(got.ended.length, 1, "the reloaded guard speaks once, for its own reload");
     assertMatch(got.ended[0][0], /reloaded from disk with the installed rules/);
     assertDeepEqual(got.ended[0][1], { triggerTurn: true }, "a turn that ended on its own goes on");

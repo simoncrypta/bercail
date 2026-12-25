@@ -7862,27 +7862,32 @@ export default function (pi: ExtensionAPI) {
   // Discovery follows all providers' session_start handlers, even on a session switch.
   let startup = false;
   let searchFiles: string[] | undefined = [];
-  pi.on("resources_discover", async () => {
+  pi.on("resources_discover", async (event) => {
     // A failed lookup must not look like a successful lookup with no account.
     searchFiles = undefined;
-    const setting = await pi.exec(process.env.BERCAIL_BIN || "bercail", ["config", "search"], { timeout: 10000 });
-    if (setting.code !== 0) return;
-    const search = JSON.parse(setting.stdout) as SearchConfig;
-    const file = search.file;
-    searchFiles = file ? [...new Set([resolve(file), canonical(file)])] : [];
-    // A reload needs the file rules too, but must not ask for the key again.
-    if (startup) await searchKey(pi, shim, search);
+    try {
+      const setting = await pi.exec(process.env.BERCAIL_BIN || "bercail", ["config", "search"], { timeout: 10000 });
+      if (setting.code !== 0) return;
+      const search = JSON.parse(setting.stdout) as SearchConfig;
+      const file = search.file;
+      searchFiles = file ? [...new Set([resolve(file), canonical(file)])] : [];
+      // A reload needs the file rules too, but must not ask for the key again.
+      if (startup) await searchKey(pi, shim, search);
+    } finally {
+      // Last, whatever the lookup did: the turn this starts takes the tools and prompt sections
+      // registered by now, and a prompt that differs makes the provider cache the session again.
+      const globals = globalThis as Record<symbol, unknown>;
+      if (event.reason === "reload" && reloadedKey in globals) {
+        const triggerTurn = globals[reloadedKey] === true;
+        delete globals[reloadedKey];
+        pi.sendMessage({ customType: "bercail-guard", display: true, content: guardReloaded }, { triggerTurn });
+      }
+    }
   });
 
   // Before the first command: Pi's bash tool runs with this process's environment.
   pi.on("session_start", async (event, ctx) => {
     startup = event.reason === "startup";
-    const globals = globalThis as Record<symbol, unknown>;
-    if (event.reason === "reload" && reloadedKey in globals) {
-      const triggerTurn = globals[reloadedKey] === true;
-      delete globals[reloadedKey];
-      pi.sendMessage({ customType: "bercail-guard", display: true, content: guardReloaded }, { triggerTurn });
-    }
     const note = useDeskSecret(await startJson(ctx.cwd), process.env.BERCAIL_ROLE ?? "", process.env, shim);
     if (!note) return;
     if (ctx.hasUI) ctx.ui.notify(note, "warning");
