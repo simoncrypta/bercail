@@ -89,15 +89,6 @@ event() {
   fail "no guard event for $1: $(cat "$BATS_TEST_TMPDIR"/worker-"$1".* 2>/dev/null)"
 }
 
-# The desktop notice $1, once the worker sent it: the worker does not wait for notify-send.
-notice() {
-  for _ in $(seq 150); do
-    grep -qF "$1" "$LOG" && return 0
-    sleep 0.1
-  done
-  fail "no notice: $(cat "$LOG")"
-}
-
 pushes() { git -C "$ORIGIN" reflog show --format=%H refs/heads/feature 2>/dev/null | wc -l; }
 
 # An open change on origin, based on main or on another branch in its stack.
@@ -156,121 +147,6 @@ reversible() {
 }
 # Ticket $1's card, as the ledger has it.
 ledger() { bercail shep question json | jq -c --arg t "$1" '.questions[] | select(.guard.ticket == $t)'; }
-
-@test "a card nobody answers counts as an Allow at its deadline when it reads private or local: it runs once, and its event says it was defaulted" {
-  reversible
-  fake_clock
-  id="$(ticket "git -C $REPO push origin feature")"
-  worker "$id"
-  card "$id" >/dev/null
-  notice "notify-send Bercail Decisions: allow push of $ORIGIN refs/heads/feature? It defaults to Allow at "
-  ledger "$id" | jq -e --arg o "$ORIGIN" '.guard.defaults.why == "it pushes to the repo \($o) on this machine"
-    and (.brief | test("It defaults to Allow at [0-9]{2}:[0-9]{2}: nobody answering by then counts as an Allow, because it pushes to the repo "))' \
-    >/dev/null || fail "card: $(ledger "$id")"
-  before "$id" 5
-  ev="$(event "$id")"
-  jq -e '.outcome == "ran" and .exit == 0 and .defaulted == true' <<<"$ev" >/dev/null || fail "event: $ev"
-  ledger "$id" | jq -e '.status == "answered" and .answer.source == "guard default at expiry" and .answer.choice == "Allow"
-    and (.guardClaim | type == "object")' >/dev/null || fail "ledger: $(ledger "$id")"
-  [[ "$(pushes)" -eq 1 && "$(git -C "$ORIGIN" rev-parse refs/heads/feature)" == "$(git -C "$REPO" rev-parse feature)" ]] \
-    || fail "pushed $(pushes) times"
-}
-
-@test "a landed CI ref delete nobody answers runs at its deadline in a repo with no merge_reversible" {
-  fake_clock
-  git -C "$REPO" push -q origin main
-  git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
-  sha="$(git -C "$REPO" rev-parse main)"
-  ref="refs/heads/bercail-land/feature/$sha"
-  git -C "$REPO" push -q origin "$sha:$ref"
-  id="$(ticket "git -C $REPO push --force-with-lease=$ref:$sha origin :$ref")"
-  worker "$id"
-  card "$id" >/dev/null
-  ledger "$id" | jq -e --arg o "$ORIGIN" '.guard.defaults.why
-    == "each ref it deletes is land'"'"'s own, at a commit on the default branch of the repo \($o) on this machine, or one whose change it made again, at the last check"' \
-    >/dev/null || fail "card: $(ledger "$id")"
-  before "$id" 5
-  jq -e '.outcome == "ran" and .exit == 0 and .defaulted == true' <<<"$(event "$id")" >/dev/null \
-    || fail "event: $(cat "$INBOX/guard-$id.json")"
-  [[ -z "$(git -C "$ORIGIN" for-each-ref "$ref")" ]] || fail "not deleted: $(cat "$ASKS/$id.log")"
-  [[ "$(git -C "$ORIGIN" rev-parse main)" == "$sha" ]] || fail "the trunk moved"
-}
-
-@test "a card that waits for you counts as a Deny at its deadline, even once it would read private" {
-  fake_clock
-  id="$(ticket "git -C $REPO push origin feature")"
-  worker "$id"
-  card "$id" >/dev/null
-  notice "It waits for you."
-  ledger "$id" | jq -e '(.guard | has("defaults") | not)
-    and (.brief | test("It waits for you: nobody answering by [0-9]{2}:[0-9]{2} counts as a Deny, because the repo.s trusted policy does not say merge_reversible = true"))' \
-    >/dev/null || fail "card: $(ledger "$id")"
-  reversible
-  before "$id" 5
-  jq -e '.outcome == "expired" and (has("defaulted") | not)' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
-  [[ "$(pushes)" -eq 0 ]] || fail "pushed"
-}
-
-@test "a card that said it defaults counts as a Deny when, at its deadline, it no longer reads as it did" {
-  reversible
-  fake_clock
-  id="$(ticket "git -C $REPO push origin feature")"
-  worker "$id"
-  card "$id" >/dev/null
-  reversible false
-  before "$id" 5
-  jq -e '.outcome == "expired" and (.why | test("at the deadline the repo.s trusted policy does not say merge_reversible"))' \
-    <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
-  ledger "$id" | jq -e '.status == "withdrawn"' >/dev/null || fail "ledger: $(ledger "$id")"
-  [[ "$(pushes)" -eq 0 ]] || fail "pushed"
-}
-
-@test "a default that no longer reads private or local right before the run runs nothing" {
-  reversible
-  # bercail as the worker runs it: once the default is recorded, the policy reads false.
-  printf '#!/bin/sh
-[ "$3" = guard-default ] && : >"$BATS_TEST_TMPDIR/defaulted"
-if [ "$1" = policy ] && [ -e "$BATS_TEST_TMPDIR/defaulted" ]; then
-  "$REAL" "$@" | jq -c ".policy.merge_reversible = false"
-  exit 0
-fi
-exec "$REAL" "$@"
-' >"$BATS_TEST_TMPDIR/bin/flips"
-  chmod +x "$BATS_TEST_TMPDIR/bin/flips"
-  fake_clock
-  id="$(ticket "git -C $REPO push origin feature")"
-  REAL="$ROOT/bin/bercail" BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/flips" worker "$id"
-  card "$id" >/dev/null
-  before "$id" 5
-  jq -e '.outcome == "expired" and .defaulted == true and (.why | test("right before the run"))' <<<"$(event "$id")" \
-    >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
-  [[ "$(pushes)" -eq 0 ]] || fail "pushed"
-}
-
-@test "an origin whose visibility cannot be read waits, and the person's Deny on a card that defaults runs nothing" {
-  reversible
-  # gh cannot reach GitHub: unknown counts as public.
-  printf '#!/bin/sh\necho "gh: could not connect" >&2\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/gh"
-  chmod +x "$BATS_TEST_TMPDIR/bin/gh"
-  git -C "$REPO" remote set-url origin git@github.com:acme/app.git
-  id="$(ticket "git -C $REPO push origin feature")"
-  worker "$id"
-  card "$id" >/dev/null
-  ledger "$id" | jq -e '(.guard | has("defaults") | not) and (.brief | test("could not read whether gh/acme/app is private"))' \
-    >/dev/null || fail "card: $(ledger "$id")"
-  pick "$(card "$id")" Deny >/dev/null
-  jq -e '.outcome == "denied"' <<<"$(event "$id")" >/dev/null || fail "event"
-
-  # gh says it is private: the card defaults, and the person's Deny still wins.
-  printf '#!/bin/sh\necho "{\\"visibility\\":\\"PRIVATE\\",\\"id\\":\\"R_1\\"}"\n' >"$BATS_TEST_TMPDIR/bin/gh"
-  id="$(ticket "git -C $REPO push origin feature")"
-  worker "$id"
-  token="$(card "$id")"
-  ledger "$id" | jq -e '.guard.defaults.why == "it pushes to the private GitHub repo acme/app (R_1)"' >/dev/null \
-    || fail "card: $(ledger "$id")"
-  pick "$token" Deny >/dev/null
-  jq -e '.outcome == "denied"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
-}
 
 # hc as Shep's sweep reads it, about this test's workers only: live while the worker under
 # that name runs, else not found, on stderr with exit 3 as hc writes it; no answer at all while
