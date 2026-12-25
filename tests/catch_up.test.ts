@@ -3,7 +3,8 @@ import { expect, it, type TestContext } from "vite-plus/test";
 import { isolateCli, ROOT } from "./shell.ts";
 
 function desk(ctx: TestContext, beforeCut = "") {
-  const { run } = isolateCli(ctx);
+  const { run, stub, needCompiled } = isolateCli(ctx);
+  needCompiled(ctx);
   function sh(script: string) {
     const { status, output } = run(["bash", "-euc", script]);
     expect(status, output).toBe(0);
@@ -39,7 +40,7 @@ function desk(ctx: TestContext, beforeCut = "") {
   const describe = () =>
     sh(`cd desk; mkdir -p .bercail
       printf '%s\\n' --- "base: $(git rev-parse HEAD)" "tree: $(git write-tree)" --- >.bercail/description.md`);
-  return { sh, stage, catchUp, refused, describe };
+  return { sh, stub, stage, catchUp, refused, describe };
 }
 
 it("fast-forwards to the last fetched trunk, leaving only the desk's patch staged", (ctx) => {
@@ -383,6 +384,12 @@ for (const [what, trunk, edit, reason] of [
     "echo old >>desk/setting",
     "setting: brings back a line trunk cut: old",
   ],
+  [
+    "undoes trunk's rename",
+    "git -C trunk mv file setting",
+    "git -C desk mv setting file",
+    "file: goes back to an earlier version",
+  ],
   ["undoes a mode change", "chmod +x trunk/file", "chmod -x desk/file; echo new >>desk/file", "file: changes a mode"],
   [
     "puts back the punctuation trunk replaced, even twice",
@@ -413,6 +420,66 @@ for (const [what, trunk, edit, reason] of [
     refused(reason);
   });
 }
+
+it("names the file as Git quotes it, and 120 bytes of the reason", (ctx) => {
+  const line = `${"x".repeat(89)}é tail`;
+  const { stage, refused, describe } = describedDesk(ctx, `${cutLater(line)}; echo kept >'trunk/a é'`);
+  stage(`${rewrite}; echo '${line}' >>'desk/a é'`);
+  describe();
+  // The last byte is the first of é's two.
+  refused(`catch-up: "a \\303\\251": brings back a line trunk cut: ${"x".repeat(89)}\ufffd\n`);
+});
+
+for (const [when, setup] of [
+  [
+    "Git cannot read trunk's history",
+    "rm -f trunk/.git/objects/$(git -C trunk rev-parse HEAD~3:shared | sed 's,..,&/,')",
+  ],
+  ["the compiled bercail cannot run", ""],
+] as const) {
+  it(`refuses a described slice when ${when}`, (ctx) => {
+    const { sh, stub, stage, refused, describe } = describedDesk(ctx);
+    stage(rewrite);
+    describe();
+    if (setup) sh(setup);
+    else stub("node", "exit 127");
+    refused("the index may revert trunk work");
+  });
+}
+
+it("refuses a described slice that restores a line cut inside a trunk merge", (ctx) => {
+  const { sh, stage, refused, describe } = describedDesk(ctx);
+  sh(`git -C trunk switch -qc side; echo side >trunk/side; git -C trunk add side; git -C trunk commit -qm side
+    git -C trunk switch -q main; git -C trunk merge -q --no-ff --no-commit side
+    sed -i /middle/d trunk/file; git -C trunk add file; git -C trunk commit -qm merged
+    git -C desk merge -q --ff-only main
+    echo more >>desk/mine; git -C desk commit -qam next; git -C trunk merge -q --ff-only topic`);
+  stage(`${rewrite}; printf 'first\\nmiddle\\nlast\\nnew\\n' >desk/file`);
+  describe();
+  refused("file: brings back a line trunk cut: middle");
+});
+
+for (const [what, commit] of [
+  ["without a message", "git -C desk commit -qa --allow-empty-message -m ''"],
+  ["it amended", "git -C desk commit -qam cut; git -C desk commit -q --amend -m again"],
+] as const) {
+  it(`does not take a commit ${what} for the desk's own`, (ctx) => {
+    const { sh, stage, refused, describe } = describedDesk(ctx);
+    sh(`sed -i /two/d desk/shared; ${commit}
+      sed -i 's/walk one/walk zero/' desk/mine; git -C desk commit -qam next; git -C trunk merge -q --ff-only topic`);
+    stage(`${rewrite}; printf 'two\\nsix\\n' >>desk/shared`);
+    describe();
+    refused("shared: brings back a line trunk cut: two");
+  });
+}
+
+it("carries a described slice that restores a line the desk cut in a commit of several files", (ctx) => {
+  const fixture = describedDesk(ctx);
+  fixture.sh(`sed -i 's/walk one/walk zero/' desk/mine; sed -i /two/d desk/shared; git -C desk commit -qam next
+    git -C trunk merge -q --ff-only topic`);
+  fixture.stage(`${rewrite}; printf 'two\\nsix\\n' >>desk/shared`);
+  carriesDescribed(fixture);
+});
 
 // Landing commits the slice; when trunk moves first, the desk takes the commit back.
 const missedLand = `git -C desk commit -qm land; git -C desk reset -q --soft HEAD^
@@ -519,6 +586,8 @@ it("carries a described first slice that changes a line from a fast-forward", (c
 });
 
 for (const [what, trunk, edit] of [
+  ["edits a file whose mode trunk changed", "chmod +x trunk/file", "echo new >>desk/file"],
+  ["adds a line trunk cut from another file", cutLater("shared line"), "echo 'shared line' >>desk/.gitignore"],
   ["deletes a file trunk added", "echo row >trunk/sidecar; : >trunk/empty", "rm desk/sidecar desk/empty"],
   [
     "closes a call with punctuation trunk replaced in another hunk",
@@ -551,6 +620,15 @@ it("refuses a described edit of a file a partial commit left stale", (ctx) => {
   stage("printf 'one\\ntwo\\nseven\\n' >desk/shared");
   describe();
   refused("shared: drops a line trunk added: five");
+});
+
+it("gives one reason for a described file that became a link", (ctx) => {
+  const { stage, catchUp, describe } = partlyStaleDesk(ctx);
+  stage("ln -sfn '  );' desk/shared");
+  describe();
+  const { status, output } = catchUp();
+  expect(status, output).toBe(1);
+  expect(output.match(/^catch-up: .*/gm)).toEqual(["catch-up: shared: goes back to an earlier version"]);
 });
 
 it("refuses a described punctuation line trunk cut in a commit the index missed", (ctx) => {

@@ -36,72 +36,6 @@ _catch_up_own() {
     sed -nE 's/^([0-9a-f]+) commit: .*/\1/p'
 }
 
-# A description stamped on this HEAD and index means /validate described the
-# whole patch, so the desk may rework its own landed lines. A stale index can be
-# stamped too: refuse a patch that undoes a trunk commit, and name the line.
-# A line or file trunk added is the desk's to drop once the index has held it:
-# any but those up to $missed, unless the desk has committed the file since. A
-# line of only punctuation, cut by a commit the index has held, proves no revert
-# unless its hunk also drops a line trunk added.
-_catch_up_described() {
-  local head="$1" base="$2" staged="$3" branch="$4" missed="$5"
-  local -x LC_ALL=C
-  {
-    _catch_up_own "$branch" | sed 's/^/own /' || return 1
-    [[ -z "$missed" ]] || git rev-list "$base..$missed" | sed 's/^/missed /' || return 1
-    # Newest first; each commit starts with its id.
-    git rev-list --topo-order "$base..$head" | git diff-tree --stdin -m -r -p "${CATCH_UP_DIFF[@]}" || return 1
-    printf 'staged\n'
-    git diff "${CATCH_UP_DIFF[@]}" "$head" "$staged" -- || return 1
-  } | awk '
-    # Name the first reason in each file.
-    function refuse(why) {
-      if (refused[file]++) return
-      name = substr(file, 12, (length(file) - 12) / 2)
-      printf "catch-up: %s: %s\n", name, substr(why, 1, 120) | "cat >&2"
-      bad = 1
-    }
-    /^own / { own[$2] = 1; next }
-    /^missed / { missed[$2] = 1; next }
-    /^staged$/ { staged = 1; next }
-    /^[0-9a-f]+( \(from |$)/ { trunk = !($1 in own); held = !($1 in missed); next }
-    /^diff --git / {
-      file = $0; hunk = 0
-      if (!staged && !trunk) written[file] = 1
-      next
-    }
-    /^@@ / { hunk = 1; dropsTrunk = 0; next }
-    { unseen = trunk && !held && !(file in written) }
-    # A stale path holds one of its earlier blobs, or none.
-    /^index / {
-      split($2, ids, /\.\./)
-      if (!staged && (unseen || ids[1] !~ /^0+$/)) former[file,ids[1]] = 1
-      else if (staged && (file,ids[2]) in former) refuse("goes back to an earlier version")
-    }
-    /^new file mode / && !staged && trunk { created[file] = 1 }
-    /^old mode / {
-      if (!staged) mode[file] = 1
-      else if (file in mode) refuse("changes a mode that changed since an earlier checkout")
-    }
-    !hunk || !/^[-+]/ { next }
-    { text = substr($0, 2); bare = text !~ /[^[:punct:][:space:]]/ }
-    !staged && trunk && /^-/ {
-      if (bare && !unseen) bareCut[file,text] = 1
-      else cut[file,text] = cutAnywhere[text] = 1
-    }
-    !staged && trunk && /^\+/ { landed[file,text] = 1 }
-    !staged && unseen && /^\+/ { added[file,text] = 1 }
-    staged && /^-/ && (file,text) in added { refuse("drops a line trunk added: " text) }
-    staged && /^-/ && (file,text) in landed { dropsTrunk = 1 }
-    # Trunk may have moved the line here from another path.
-    staged && /^\+/ && ((file,text) in cut || (file in created && text in cutAnywhere) ||
-      (dropsTrunk && (file,text) in bareCut)) {
-      refuse("brings back a line trunk cut: " text)
-    }
-    END { exit bad }
-  '
-}
-
 # A commit can leave other paths staged (--only). Only consider continuations
 # on paths that commit itself changed. Compare everything from HEAD so the
 # line numbers match: first the skipped trees, then parent, base and index.
@@ -309,7 +243,7 @@ cmd_catch_up() {
   if [[ -n "$conflict" ]]; then
     base="$(git merge-base --octopus "$head" "${bases[@]}")" \
       && { { [[ "$undone" == false ]] && _catch_up_continuation "$head" "$base" "$staged" "$branch"; } \
-        || { [[ -f "$DESC_FILE" ]] && _catch_up_described "$head" "$base" "$staged" "$branch" "$missed"; }; } \
+        || { [[ -f "$DESC_FILE" ]] && run_compiled catch-up described -- "$head" "$base" "$staged" "$branch" "$missed"; }; } \
       || die "catch-up: the index may revert trunk work; inspect the patch against ${conflict:0:12}"
   fi
 

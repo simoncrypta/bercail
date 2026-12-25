@@ -1,4 +1,5 @@
 import { Command } from "effect/cli";
+import { catchUpCommand } from "./commands/catchUp.ts";
 import { configCommand } from "./commands/config.ts";
 import { deskCommand } from "./commands/desk.ts";
 import { describeCommand } from "./commands/describe.ts";
@@ -24,6 +25,7 @@ export const bercail = Command.make("bercail").pipe(
     version,
     doctor,
     install,
+    catchUpCommand,
     configCommand,
     deskCommand,
     describeCommand,

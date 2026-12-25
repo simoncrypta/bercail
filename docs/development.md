@@ -105,6 +105,8 @@ bercail is moving from bash to one TypeScript program on [Effect](https://effect
 
 The compiled Shep board calls back into Bash for two inputs. `board-todos` reads the todo backends there. `board-routines` runs the compiled routine reader in a separate process so the board can time it out.
 
+`bercail catch-up` is still Bash. When it needs the rule for a described patch (which trunk line, file, version or mode it undoes), it asks the compiled `catch-up described`, which only reads. Without the compiled program catch-up refuses that patch.
+
 ```bash
 node src/main.ts version           # the source, after npm ci
 bash packaging/build.sh BASH_DIR   # every release archive into dist/, from HEAD's tree
