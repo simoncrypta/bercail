@@ -1,7 +1,8 @@
 # One confined web reader for every desk
 
-Written 2026-12-23 against `2a799e0b` for bercail-6wm5o. Built so far: the reader
-and the holder's questions of slice 1, which nothing starts yet. Simon picked a fresh reader per question (Q2416) and does not want
+Written 2026-12-23 against `2a799e0b` for bercail-6wm5o. Built so far: the reader,
+the holder's questions and its key, all of slice 1 but `bercail web`. Nothing starts the
+holder yet. Simon picked a fresh reader per question (Q2416) and does not want
 setup to need a 1Password service account.
 
 **Decided.** Simon approved this plan (Q2418) and Claude Haiku as the reader's last
@@ -121,9 +122,16 @@ stateDiagram-v2
   [*] --> Stopped: marker on disk
   Asking --> Own: approved
   Asking --> Stopped: any failure
-  Own --> Stopped: Exa rejects key
-  Stopped --> Asking: web restart
+  Asking --> Ended: holder ends
+  Own --> Stopped: Exa refuses key
+  Own --> Ended: holder ends
+  NoKey --> Ended: holder ends
+  Stopped --> Ended: holder ends
+  Ended --> [*]
 ```
+
+Each holder starts at the top. The marker file, `key-stopped`, is all that one holder
+leaves for the next.
 
 - NoKey: `exa_key_ref` is not set. Searches use Exa's shared quota, and nothing
   asks.
@@ -132,11 +140,37 @@ stateDiagram-v2
 - Own: approval removed the marker. The key is in memory, and searches use it.
 - Stopped: searches use the shared quota, and nothing asks again, across restarts
   too. The marker says why: not approved, a wrong reference, 1Password not running,
-  or a key Exa rejects. Only `bercail web restart` removes it, and the guard's list
+  or a key Exa refuses. Only `bercail web restart` removes it, and the guard's list
   of protected files gains it.
+- Asking -> Ended: the marker stays, so the next holder starts in Stopped, not with a
+  second prompt. `op` ends too, unless the holder was killed outright: its prompt then
+  stays up until 1Password closes it, and approving it gives the key to nobody.
+- Own -> Ended: there is no marker, so the next holder asks once.
+- Own -> Stopped: Exa answered 401, or 402 when the key has no credits left, as an HTTP
+  status or inside its reply. The search that found out runs again on the shared
+  quota. A 403 does not count, since one query that Exa's content policy blocks gets
+  it too, nor does a 429.
 
-The marker comes before the prompt, so a holder that dies while asking starts
-again in Stopped, not with a second prompt.
+If the marker cannot be written, the holder does not ask.
+
+What the key's part must hold, and against whom:
+
+- **The secret** is the Exa key. It may be in `op`'s pipe, the holder's memory and Exa's
+  `x-api-key` header, and nowhere else.
+- **Attackers:** page text that a reader's model obeys, a desk tricked by such text, and
+  another program that reads a file, an environment, a process list, a log or a screen.
+- **Must not happen:** the key in any of those, or a prompt nobody asked for, since a
+  prompt can be approved by habit.
+- **What holds it:** a reader gets a fixed environment, and search results with the key
+  cut out. The holder says why it stopped in its own words, never `op`'s. The marker
+  comes before the prompt. `op` gets no service-account token, so it cannot answer
+  as a desk's account.
+- **Not held:** a program running as Simon can attach to the holder, change its file,
+  remove the marker or run `op read` itself. The debugger port and the core dump
+  ([Its memory](#the-holder)) stay open until `bercail web restart` closes them.
+- **Not known:** whether Exa's hosted server refuses every wrong key. One report says it
+  ignores a wrong `x-api-key` and answers anyway. The holder would then say it uses
+  your quota when it does not.
 
 ## The reader
 
@@ -218,9 +252,12 @@ One file, `bstack/pi/web-holder.ts`, run by Node in the hidden hc terminal
   picks a version by folder. Nothing starts it at login, so the approval prompt
   always follows a question or that command.
 - **Restart.** It runs until the machine or the Herdr core stops. `bercail update`
-  ends it only when `web-holder.ts` itself changed, and the next question starts
-  the new one. The reader's prompt and tools are separate files, read at each
-  question, so most updates cost no approval.
+  ends it only when `web-holder.ts` or `extensions/exa.ts` changed, the code that holds
+  and sends the key, and the next question starts the new one. The holder's status says
+  so (`stale`). A new `guard.ts` does not end it: that file changes often, and the holder
+  uses only its token check, which the asking desk's own guard makes too. The reader's
+  prompt and tools are separate files, read at each question, so most updates cost no
+  approval.
 - **A crash.** Open questions fail, and the next one starts a new holder, which
   asks for approval once, unless the marker is there.
 - **Reading the key.** It runs `op` from `PATH`, once, as the guard does today for a
@@ -367,9 +404,9 @@ app closes after 60 seconds, and how a Mac behaves.
 Each lands alone. Slices 1, 2 and 4 change `guard.ts`, so they need Simon's LGTM.
 
 0. **The 1Password test** above. Done.
-1. **Holder and reader.** In three parts that each land alone: the reader, the holder's
-   questions, then the key with `bercail web`. `web-holder.ts`, the reader's prompt, the `answer` tool, the
-   guard's `web-reader` role, its row in `fallback.ts` (`gpt`, then `opencode`),
+1. **Holder and reader.** In four parts that each land alone: the reader, the holder's
+   questions, its key, then `bercail web`. `web-holder.ts`, the reader's prompt, the
+   `answer` tool, the guard's `web-reader` role, its row in `fallback.ts` (`gpt`, then `opencode`),
    `find` in `web_fetch` for that role only, and `bercail web status` and `restart`.
    No desk uses it yet, and desks' own tools do not change. Tests use a fake `op`, Exa
    and Pi: one `op` call per start, a holder killed while asking does not ask again,

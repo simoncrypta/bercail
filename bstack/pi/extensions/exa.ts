@@ -8,7 +8,17 @@ export const MAX_SECONDS = 60;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 // An error whose message is ours alone, safe to hand the model.
-class SearchError extends Error {}
+class SearchError extends Error {
+  // Exa's status when it refused the key itself.
+  refused?: number;
+}
+
+function failure(message: string, key: string, status: number) {
+  const error = new SearchError(message);
+  // No such key, or one with no credits left. Not 403, which one blocked query can get too.
+  if (key && (status === 401 || status === 402)) error.refused = status;
+  return error;
+}
 
 // Bound the response before parsing it, even without a Content-Length.
 async function readCapped(response: Response): Promise<string> {
@@ -76,7 +86,7 @@ async function searchExa(query: string, numResults: number, key: string, signal:
   });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    if (response.status !== 429) throw new SearchError(`Exa search failed (HTTP ${response.status}).`);
+    if (response.status !== 429) throw failure(`Exa search failed (HTTP ${response.status}).`, key, response.status);
     throw new SearchError(
       key
         ? "Exa rate-limited this key (HTTP 429): wait a minute and search again."
@@ -84,8 +94,11 @@ async function searchExa(query: string, numResults: number, key: string, signal:
     );
   }
   const reply = parseReply(await readCapped(response));
-  if (reply.error || reply.result?.isError || !Array.isArray(reply.result?.content))
-    throw new SearchError("Exa search returned an error.");
+  if (reply.error || reply.result?.isError || !Array.isArray(reply.result?.content)) {
+    // Exa's MCP server also puts its API's status in the text of a reply that is itself a 200.
+    const [, status] = /^web_search_exa error \((\d+)\)/.exec(String(reply.result?.content?.[0]?.text)) ?? [];
+    throw failure("Exa search returned an error.", key, Number(status));
+  }
   const text = reply.result.content
     .flatMap((part) =>
       part.type === "text" && typeof part.text === "string" && part.text.trim() ? [part.text.trim()] : [],
@@ -95,12 +108,12 @@ async function searchExa(query: string, numResults: number, key: string, signal:
   return key ? text.replaceAll(key, "[REDACTED]").replaceAll(encodeURIComponent(key), "[REDACTED]") : text;
 }
 
-/** The results' text, or an error that names neither the key nor the query. */
+/** The results' text, or an error that names neither the key nor the query, with Exa's status when it refused the key. */
 export async function search(
   params: { query: string; num_results?: number; timeout?: number },
   key: string,
   signal: AbortSignal | undefined,
-): Promise<{ text: string } | { error: string }> {
+): Promise<{ text: string } | { error: string; refused?: number }> {
   const query = params.query.trim();
   if (!query) return { error: "query must not be empty" };
   const numResults = Math.min(Math.max(Math.round(params.num_results ?? DEFAULT_RESULTS), 1), MAX_RESULTS);
@@ -113,6 +126,7 @@ export async function search(
     if (signal?.aborted) return { error: "search cancelled" };
     if (timeout.aborted) return { error: `timed out after ${seconds}s` };
     // A network error's text may carry the key or the query.
-    return { error: error instanceof SearchError ? error.message : "Exa search failed: could not reach mcp.exa.ai." };
+    if (!(error instanceof SearchError)) return { error: "Exa search failed: could not reach mcp.exa.ai." };
+    return { error: error.message, ...(error.refused && { refused: error.refused }) };
   }
 }

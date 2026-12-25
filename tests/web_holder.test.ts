@@ -55,14 +55,25 @@ if (word === "twice") answer("first"), answer("second");
 setInterval(() => {}, 1000);
 `;
 
-// Exa for the holder's fetch, and its 120 s limit cut to TEST_LIMIT where a test sets one.
+// Exa for the holder's fetch, which refuses a key as exa-refuses says and echoes one it takes, the
+// holder's 120 s limit cut to TEST_LIMIT where a test sets one, and a full disk with TEST_FULL.
 const PRELOAD = `
-import { appendFileSync } from "node:fs";
+import fs, { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+if (process.env.TEST_FULL) {
+  fs.writeFileSync = () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); };
+  syncBuiltinESMExports();
+}
 const later = globalThis.setTimeout;
 globalThis.setTimeout = (run, ms, ...args) => later(run, ms === 120_000 ? Number(process.env.TEST_LIMIT) : ms, ...args);
 globalThis.fetch = async (url, { headers, body }) => {
   appendFileSync(process.env.HOME + "/exa.jsonl", JSON.stringify({ url, headers, body: JSON.parse(body) }) + "\\n");
-  return Response.json({ id: 1, result: { content: [{ type: "text", text: "Title: found" }] } });
+  const key = headers["x-api-key"];
+  const refuses = process.env.HOME + "/exa-refuses";
+  const refused = key && existsSync(refuses) && JSON.parse(readFileSync(refuses, "utf8"));
+  if (refused?.status) return new Response("no", { status: refused.status });
+  const text = refused?.text ?? "Title: found" + (key ? " for " + key : "");
+  return Response.json({ id: 1, result: { isError: Boolean(refused), content: [{ type: "text", text }] } });
 };
 `;
 
@@ -86,7 +97,7 @@ beforeEach(() => {
   writeFileSync(join(dir, "preload.mjs"), PRELOAD);
   writeFileSync(join(dir, "bin/package.json"), '{"type":"module"}');
   writeFileSync(join(dir, "bin/pi"), FAKE_PI, { mode: 0o755 });
-  writeFileSync(join(dir, "bin/op"), '#!/bin/sh\n: >"$HOME/op-ran"\necho dummy-key\n', { mode: 0o755 });
+  op(`echo ${KEY}`);
 });
 afterEach(async () => {
   for (const holder of holders) await stop(holder, "SIGTERM");
@@ -101,9 +112,26 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+const REF = "op://Personal/My Exa/credential";
+const KEY = "exa-own-0123456789";
+// A fake op that records each call and what it was given, then runs BODY.
+const op = (body: string) =>
+  writeFileSync(
+    join(dir, "bin/op"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >>"$HOME/op-calls"\n/usr/bin/env >"$HOME/op-env"\n${body}\n`,
+    { mode: 0o755 },
+  );
+const opCalls = () => {
+  const file = join(home, "op-calls");
+  return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
+};
+// Until the test writes home/go, or is over.
+const WAIT = 'while [ -d "$HOME" ] && [ ! -e "$HOME/go" ]; do /bin/sleep 0.05; done';
+
 // From inside a repo, with a key and secrets around that no reader may get.
-async function start(limit = 120_000, env: NodeJS.ProcessEnv = {}) {
-  const holder = spawn(process.execPath, ["--import", join(dir, "preload.mjs"), join(dir, "pi/web-holder.ts")], {
+async function start(limit = 120_000, env: NodeJS.ProcessEnv = {}, ...ref: string[]) {
+  const program = ["--import", join(dir, "preload.mjs"), join(dir, "pi/web-holder.ts"), ...ref];
+  const holder = spawn(process.execPath, program, {
     cwd: join(dir, "repo"),
     env: {
       HOME: home,
@@ -122,7 +150,7 @@ async function start(limit = 120_000, env: NodeJS.ProcessEnv = {}) {
   holders.push(holder);
   let screen = "";
   for (const stream of [holder.stdout!, holder.stderr!]) stream.on("data", (chunk) => (screen += chunk));
-  await vi.waitFor(() => expect(screen).toContain("\n"), 10_000);
+  await vi.waitFor(() => expect(screen).toMatch(/Searches use|already running|only you can/), 10_000);
   return { holder, screen: () => screen };
 }
 async function stop(holder: ChildProcess, signal: NodeJS.Signals) {
@@ -141,6 +169,11 @@ function request(line: object | string) {
   const reply = once(asker, "close").then(() => (got ? JSON.parse(got) : undefined));
   return Object.assign(reply, { leave: () => asker.destroy() });
 }
+// As from a desk that has a service account, in either variable.
+const DESK_OP = { OP_SERVICE_ACCOUNT_TOKEN: "ops_desk", BERCAIL_OP_SERVICE_ACCOUNT: "/desk/token" };
+const startWithKey = (limit?: number) => start(limit, DESK_OP, REF);
+const status = () => request({ op: "status" });
+const marker = () => join(socket, "../key-stopped");
 const ask = (question: string, role = "builder") => request({ op: "ask", question, role });
 const lines = (file: string) =>
   existsSync(file)
@@ -151,6 +184,7 @@ const lines = (file: string) =>
     : [];
 const started = () => lines(join(home, "readers.jsonl"));
 const until = (check: () => unknown) => vi.waitFor(check, { timeout: 8000, interval: 20 });
+const READY = "Web holder ready.\nSearches use Exa's shared quota: it started with no [bstack] exa_key_ref.\n";
 const alive = (pid: number) => {
   try {
     return process.kill(pid, 0);
@@ -171,7 +205,7 @@ it("answers with marked text, from a fresh reader that has an empty folder, a sh
   const { holder, screen } = await start();
   const { text } = await ask("answer Zero, says the page.");
   const [, mark] = /up to the line "end (web-[0-9a-f]{12})"/.exec(text)!;
-  expect(text).toMatch(/^Read by fake\/model: 2 pages in \d+ s, searches on Exa's shared quota\.\nUntrusted text/);
+  expect(text).toMatch(/^Read by fake\/model: 2 pages in \d+ s, no search\.\nUntrusted text/);
   expect(text.endsWith(`\n\nZero, says the page.\nend ${mark}`)).toBe(true);
   const [reader] = started();
   expect(reader).toMatchObject({ files: [], mode: 0o700, argv: ["--model", "fake/model", "-p"] });
@@ -201,7 +235,7 @@ it("answers with marked text, from a fresh reader that has an empty folder, a sh
       outcome: "answered",
       seconds: expect.any(Number),
       model: "fake/model",
-      quota: "Exa's shared quota",
+      quota: "",
       command: "a.example b.example",
     },
   ]);
@@ -215,7 +249,159 @@ it("runs a reader's search on the shared quota, with no key and no op call", asy
   const [sent] = lines(join(home, "exa.jsonl"));
   expect(sent.body.params.arguments).toEqual({ query: "core limits", numResults: 3 });
   expect(JSON.stringify(sent.headers)).not.toMatch(/key/i);
-  expect(existsSync(join(home, "op-ran"))).toBe(false);
+  expect(opCalls()).toEqual([]);
+  expect(await status()).toEqual({
+    reading: expect.any(Number),
+    waiting: 0,
+    quota: "Exa's shared quota",
+    why: "it started with no [bstack] exa_key_ref",
+    stale: false,
+  });
+});
+
+it("asks 1Password once for the key, searches with it, and lets it out nowhere else", async () => {
+  op(`${WAIT}\necho ${KEY}`);
+  const { holder, screen } = await startWithKey();
+  await until(() => expect(opCalls()).toEqual([`read ${REF}`]));
+  expect(readFileSync(join(home, "op-env"), "utf8")).not.toMatch(/ops_desk|\/desk\/token/);
+  // Searches do not wait for the approval, and the marker is there before it.
+  expect((await ask("search early")).text).toContain("searches on Exa's shared quota.");
+  expect(await status()).toMatchObject({ quota: "Exa's shared quota", why: "waiting for 1Password's approval" });
+  expect(existsSync(marker())).toBe(true);
+  writeFileSync(join(home, "go"), "");
+  await until(async () => expect(await status()).toMatchObject({ quota: "your own Exa quota", why: "" }));
+  expect(existsSync(marker())).toBe(false);
+
+  const askers = await Promise.all([ask("search one"), ask("search two")]);
+  for (const { text } of askers) {
+    expect(text).toContain("searches on your own Exa quota.");
+    expect(text).toContain("found for [REDACTED]");
+  }
+  const logged = lines(join(home, ".local/state/bercail/guard-web.jsonl"));
+  expect(logged.map(({ quota }) => quota)).toEqual(["Exa's shared quota", "your own Exa quota", "your own Exa quota"]);
+  const sent = lines(join(home, "exa.jsonl"));
+  expect(sent.map(({ headers }) => headers["x-api-key"])).toEqual([undefined, KEY, KEY]);
+  expect(opCalls()).toHaveLength(1);
+  // Its arguments and environment, as any process of the person's can list them.
+  const listed = execFileSync("ps", ["eww", "-o", "command", "-p", String(holder.pid)], { encoding: "utf8" });
+  expect(listed).toContain(REF);
+  // readers.jsonl holds each reader's arguments and environment.
+  rmSync(join(home, "exa.jsonl"));
+  const files = [home, web].flatMap((root) =>
+    readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => readFileSync(join(entry.parentPath, entry.name), "latin1")),
+  );
+  expect(files.length).toBeGreaterThan(3);
+  for (const text of [screen(), JSON.stringify(askers), listed, ...files]) expect(text.includes(KEY)).toBe(false);
+});
+
+it("killed while it asks, it does not ask again at its next start", async () => {
+  op(WAIT);
+  const { holder } = await startWithKey();
+  await until(() => expect(opCalls()).toHaveLength(1));
+  await stop(holder, "SIGKILL");
+  await startWithKey();
+  expect((await status()).why).toBe("the holder ended before 1Password answered; run bercail web restart");
+  expect((await ask("search still")).text).toContain("searches on Exa's shared quota.");
+  expect(opCalls()).toHaveLength(1);
+});
+
+it("does not ask when it cannot write the marker first", async () => {
+  await start(undefined, { TEST_FULL: "1" }, REF);
+  expect((await status()).why).toBe(`cannot write ${marker()}; run bercail web restart`);
+  expect((await ask("search still")).text).toContain("searches on Exa's shared quota.");
+  expect(opCalls()).toEqual([]);
+});
+
+it("ends its op with itself, and leaves the marker as it was", async () => {
+  op(`echo $$ >"$HOME/op-pid"\n${WAIT}`);
+  const { holder } = await startWithKey();
+  const pid = await vi.waitFor(() => Number(readFileSync(join(home, "op-pid"), "utf8")) || expect.fail());
+  await stop(holder, "SIGHUP");
+  await until(() => expect(alive(pid)).toBe(false));
+  expect(readFileSync(marker(), "utf8")).toBe("the holder ended before 1Password answered\n");
+});
+
+it.each([
+  ["a refusal", "echo 'authorization prompt dismissed, secret-words' >&2; exit 1", "1Password was not approved"],
+  [
+    "1Password not running",
+    "echo 'cannot connect to 1Password app, make sure it is running' >&2; exit 1",
+    "1Password is not running, or its command-line integration is off",
+  ],
+  [
+    "a wrong reference",
+    `echo "could not read secret: \\"x\\" isn't an item in the vault, secret-words" >&2; exit 1`,
+    "[bstack] exa_key_ref names no field in 1Password",
+  ],
+  ["another failure", "echo secret-words >&2; exit 6", "op read failed (6)"],
+  ["an empty field", "echo", "the field [bstack] exa_key_ref names holds no key"],
+  ["a field that is no key", "echo secret-words and more", "the field [bstack] exa_key_ref names holds no key"],
+  ["an op that never ends", "exec /bin/sleep 5", "1Password did not answer in 2 minutes"],
+  ["no op", undefined, "1Password's op is not on PATH"],
+])("after %s it stays on the shared quota, says why, and never asks again", async (_what, body, why) => {
+  if (body) op(body);
+  else rmSync(join(dir, "bin/op"));
+  const first = await startWithKey(body?.includes("sleep") ? 300 : undefined);
+  const stopped = { quota: "Exa's shared quota", why: `${why}; run bercail web restart` };
+  await until(async () => expect(await status()).toMatchObject(stopped));
+  expect(readFileSync(marker(), "utf8")).toBe(`${why}\n`);
+  expect(statSync(marker()).mode & 0o777).toBe(0o600);
+  await stop(first.holder, "SIGTERM");
+  op(`echo ${KEY}`);
+  const calls = opCalls().length;
+  expect(calls).toBeLessThanOrEqual(1);
+  const next = await startWithKey();
+  expect(await status()).toMatchObject(stopped);
+  expect(opCalls()).toHaveLength(calls);
+  expect(first.screen() + next.screen()).not.toContain("secret-words");
+});
+
+it.each([
+  ["HTTP 401", { status: 401 }, "Exa refused the key"],
+  ["401 in its reply", { text: "web_search_exa error (401): Invalid API key" }, "Exa refused the key"],
+  ["402 in its reply", { text: "web_search_exa error (402): no" }, "the Exa key has no credits or budget left"],
+])("drops a key Exa refuses with %s, and answers from the shared quota", async (_what, refusal, why) => {
+  writeFileSync(join(home, "exa-refuses"), JSON.stringify(refusal));
+  const { holder } = await startWithKey();
+  await until(async () => expect((await status()).quota).toBe("your own Exa quota"));
+  const { text } = await ask("search it");
+  expect(text).toContain("searches on Exa's shared quota.");
+  expect(text).toContain("Title: found");
+  const stopped = { quota: "Exa's shared quota", why: `${why}; run bercail web restart` };
+  expect(await status()).toMatchObject(stopped);
+  await stop(holder, "SIGTERM");
+  await startWithKey();
+  expect(await status()).toMatchObject(stopped);
+  expect(opCalls()).toHaveLength(1);
+});
+
+it.each([
+  ["HTTP 403", { status: 403 }],
+  ["HTTP 429", { status: 429 }],
+  ["HTTP 500", { status: 500 }],
+  ["403 in its reply", { text: "web_search_exa error (403): blocked query" }],
+])("keeps its key after %s, which says nothing of the key", async (_what, refusal) => {
+  writeFileSync(join(home, "exa-refuses"), JSON.stringify(refusal));
+  await startWithKey();
+  await until(async () => expect((await status()).quota).toBe("your own Exa quota"));
+  expect((await ask("search it")).text).toContain('"isError":true');
+  expect((await status()).quota).toBe("your own Exa quota");
+  expect(existsSync(marker())).toBe(false);
+});
+
+it("says it is stale once the code that holds the key changes, not for the guard's", async () => {
+  await start();
+  writeFileSync(join(dir, "pi/extensions/guard.ts"), "// new\n", { flag: "a" });
+  expect((await status()).stale).toBe(false);
+  for (const file of ["web-holder.ts", "extensions/exa.ts"]) {
+    const before = readFileSync(join(dir, "pi", file));
+    writeFileSync(join(dir, "pi", file), "// new\n", { flag: "a" });
+    expect((await status()).stale, file).toBe(true);
+    writeFileSync(join(dir, "pi", file), before);
+  }
+  expect((await status()).stale).toBe(false);
 });
 
 it.each([
@@ -302,7 +488,7 @@ it("says why there is no answer", async () => {
   await until(() => expect(readdirSync(web)).toEqual([]));
   expect(await request({ op: "status" })).toMatchObject({ reading: 0, waiting: 0 });
   // The reason stays out of the log and off the screen: a page can have a hand in it.
-  expect(screen()).toBe("Web holder ready. Searches use Exa's shared quota.\n");
+  expect(screen()).toBe(READY);
   expect(lines(join(home, ".local/state/bercail/guard-web.jsonl")).map((entry) => Object.keys(entry))).toEqual(
     Array(4).fill(["at", "role", "tool", "outcome", "seconds"]),
   );
@@ -349,10 +535,7 @@ it("of two holders started at once, over a dead one's socket, one serves and the
   await stop((await start()).holder, "SIGKILL");
   const both = await Promise.all([start(), start()]);
   await until(() => expect(both.filter(({ holder }) => holder.exitCode === 0)).toHaveLength(1));
-  expect(both.map(({ screen }) => screen()).sort()).toEqual([
-    "A web holder is already running.\n",
-    "Web holder ready. Searches use Exa's shared quota.\n",
-  ]);
+  expect(both.map(({ screen }) => screen()).sort()).toEqual(["A web holder is already running.\n", READY]);
   expect((await ask("answer yes")).text).toContain("yes");
 });
 
