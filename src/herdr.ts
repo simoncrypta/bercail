@@ -5,7 +5,9 @@ import { Console, Effect } from "effect";
 import { realPath } from "./files.ts";
 import { heedSigint } from "./git.ts";
 import { at, jsonOf } from "./json.ts";
-import { Env, Proc } from "./platform/capabilities.ts";
+import { Env, Paths, Proc } from "./platform/capabilities.ts";
+import { variable } from "./platform/env.ts";
+import { isFile } from "./repo.ts";
 
 const list = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -25,6 +27,12 @@ const ask =
       );
     });
 export const hc = ask("HC_BIN", "hc", false);
+
+// Whether bercail's Herdr helper is installed. Bash asks the app nothing without it.
+export const hasHelper = Effect.gen(function* () {
+  const helper = (yield* variable("BERCAIL_HERDR_LAYOUT")) ?? (yield* Paths).worktrunkHelper;
+  return helper !== undefined && (yield* isFile(helper));
+});
 
 export const herdr = ask("HERDR_APP_BIN", "herdr-app", false);
 export const herdrQuiet = ask("HERDR_APP_BIN", "herdr-app", true);

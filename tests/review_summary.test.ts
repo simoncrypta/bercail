@@ -156,7 +156,8 @@ it("asks the desk once for a summary of these exact cards, and keeps it until on
   // A pass has the desk, and lets go a while after summarize looked it up, just before it waits.
   symlinkSync(String(process.pid), join(stack, "desk-pass.lock"));
   const gets = `cat "${dir}/facts.json"; (sleep 1.5; rm -f "${stack}/desk-pass.lock") >/dev/null 2>&1 &`;
-  stub("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t9","state":"live"}]}' ;; get) ${gets} ;; esac`);
+  const looks = `ls) echo '{"terminals":[{"address":"t9","state":"live"}]}' ;; get) ${gets} ;;`;
+  stub("hc", `case "$1" in ${looks} *) echo "hc $*" >>"${dir}/calls" ;; esac`);
   const { status, output, request, held } = await answered(good);
   expect([status, output, held]).toEqual([0, "", ["desk-pass.lock", "summary.lock"]]);
   expect(request.prompt).toMatch(/^Stack summary mode\. Read summary-input\.json\./);
@@ -255,6 +256,36 @@ for (const [signal, status] of [
       // review.ts ends the turn it took when it sees the cancel file.
       expect([readdirSync(inbox), locks(), existsSync(join(stack, "summary.jsonl.cancel"))]).toEqual([[], [], taken]);
     }
+  });
+}
+
+it("ui shows the stack, then has the desk ready and starts the summary it needs", (ctx) => {
+  const shell = setup(ctx);
+  const { dir, home, run, stack, spawned } = shell;
+  const { argv } = atDesk(shell);
+  mkdirSync(join(home, ".config/herdr-app/mods/bercail-review"), { recursive: true });
+  writeFileSync(join(home, ".config/herdr-app/mods/bercail-review/main.js"), "");
+  writeJson(join(dir, "spaces.json"), {
+    spaces: [{ id: "s1", folder: join(dir, "wt"), tabs: [{ id: "tb1", name: "Stack" }] }],
+  });
+  const ui = argv.map((word) => (word === "summarize" ? "ui" : word));
+  expect([run(ui), spawned()]).toEqual([{ status: 0, output: "" }, again(stack)]);
+});
+
+for (const [signal, status] of [
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+] as const) {
+  it(`a ${signal} to a summarize in the background of a script ends its turn too`, async (ctx) => {
+    const shell = setup(ctx);
+    const { dir, read } = shell;
+    const { argv, asked, inbox, locks } = atDesk(shell);
+    const script = `"$@" & echo $! >"${dir}/job"; wait $!; echo $? >"${dir}/status"`;
+    const caller = shell.start(["bash", "-c", script, "caller", ...argv]);
+    await asked();
+    process.kill(Number(read(join(dir, "job"))), signal);
+    await once(caller, "exit");
+    expect([read(join(dir, "status")), readdirSync(inbox), locks()]).toEqual([`${status}\n`, [], []]);
   });
 }
 

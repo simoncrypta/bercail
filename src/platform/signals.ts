@@ -27,6 +27,13 @@ export const trapSignals = (handler: (signal: NodeJS.Signals) => void) =>
       }),
   );
 
+// Back to what a signal does to a program that never asked: it ends at once.
+export const untrapSignals = Effect.sync(() => {
+  for (const name of TRAPPED) {
+    process.removeAllListeners(name);
+  }
+});
+
 // kill -SIGNAL -- -PID: the process group PID leads, gone or not.
 export const signalGroup = (pid: number, signal: NodeJS.Signals) => {
   try {

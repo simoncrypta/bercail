@@ -49,7 +49,6 @@ const setup = (ctx: TestContext) => {
     "-c",
     `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review.sh"
     R_STACK="$1" R_WT="$2"; _review_load() { :; }
-    _review_desk_session() { echo "desk in $1"; echo "asked for the desk in $1" >&2; }; _review_spawn_summary() { echo summary; }
     ${line}`,
     "review",
     stack,
@@ -74,10 +73,16 @@ const setup = (ctx: TestContext) => {
     gather: () => run(bash(gather)),
     asks: gather,
     ui: (tree?: string) => run(bash("review_ui", tree)),
+    // With no reviewer deployed here, ui stops at the desk (tests/review_summary.test.ts has one).
+    shown: {
+      status: 0,
+      output:
+        `error: review-pr needs bstack's Pi profile (${home}/.local/share/bercail/pi/review.json); run bercail update\n` +
+        "warning: the review desk is unavailable; showing saved cards without starting desk work\n",
+    },
   };
 };
 
-const shown = { status: 0, output: "asked for the desk in s1\nsummary\n" };
 const stackTab = { id: "tb3", name: "Stack", terminals: [] };
 const otherMod = { id: "tb5", name: "Notes", terminals: [] };
 // One of the person's that has the name runs something.
@@ -92,7 +97,7 @@ it("a gather puts one Stack tab in the review space, and the person keeps lookin
 });
 
 it("ui shows the Stack tab, made when it is not there, then asks for the desk", (ctx) => {
-  const { ui, space, did, made } = setup(ctx);
+  const { ui, space, did, made, shown } = setup(ctx);
   space(theirTab, stackTab);
   expect([ui(), did()]).toEqual([shown, ["do space.select --id s1", "do tab.select --id tb3"]]);
   space(theirTab);
@@ -146,9 +151,12 @@ it("ui says why it has no review space to show, and touches none", (ctx) => {
 it("an app that a Ctrl-C ended first is no error, for the gather and ui", async (ctx) => {
   const { start, bash, asks, answer, did, dir, read } = setup(ctx);
   answer("kill -INT $$; sleep 1");
-  for (const line of [asks, "review_ui"]) {
+  for (const [line, ended] of [
+    [asks, [null, "SIGINT"]],
+    ["review_ui", [130, null]],
+  ] as const) {
     const [status, signal] = await once(start(bash(`{ ${line}; } >"${dir}/said" 2>&1`)), "exit");
-    expect([status, signal, read("said")]).toEqual([null, "SIGINT", ""]);
+    expect([status, signal, read("said")]).toEqual([...ended, ""]);
   }
   expect(did()).toHaveLength(2);
 });
@@ -161,7 +169,7 @@ for (const [who, background] of [
   ["ui", true],
 ] as const) {
   it(`a Ctrl-C while the app makes the Stack tab ${background ? `does not reach a background ${who}` : `ends ${who}`}`, async (ctx) => {
-    const { start, bash, asks, answer, did, read, dir } = setup(ctx);
+    const { start, bash, asks, answer, did, read, dir, shown } = setup(ctx);
     answer(`sleep 1; echo '{"tab":"tb9"}'`);
     const job = `{ ${who === "ui" ? "review_ui" : asks}; } >"${dir}/said" 2>&1`;
     const caller = start(bash(background ? `${job} & trap : INT; wait || wait` : job));
@@ -169,6 +177,8 @@ for (const [who, background] of [
     const ended = once(caller, "exit");
     process.kill(-caller.pid!, "SIGINT");
     const whole = who === "ui" ? shown.output : "in s1\n";
-    expect([await ended, read("said")]).toEqual(background ? [[0, null], whole] : [[null, "SIGINT"], ""]);
+    expect([await ended, read("said")]).toEqual(
+      background ? [[0, null], whole] : [who === "ui" ? [130, null] : [null, "SIGINT"], ""],
+    );
   });
 }

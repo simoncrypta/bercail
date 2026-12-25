@@ -475,30 +475,6 @@ review_run_one() {
   [[ "$status" != failed ]]
 }
 
-# No N: one PR runs even if thin. A longer stack starts every non-thin
-# PR that is not already ready or running.
-review_run_waiting() {
-  local n sha tmp i=0 rc=0
-  local -a pids=()
-  if _review_herdr; then _review_desk_session >/dev/null || return 1; fi
-  tmp="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf $(printf '%q' "$tmp")" EXIT
-  _review_eligible "$tmp/eligible"
-  while IFS= read -r -d '' n && IFS= read -r -d '' sha; do
-    "$(_review_self)" review-pr run "$n" --head "$sha" --stack "$R_STACK" >"$tmp/$i.json" 2>"$tmp/$i.err" &
-    pids+=("$!")
-    i=$((i + 1))
-  done <"$tmp/eligible"
-  if [[ "$i" -eq 0 ]]; then
-    printf '%s\n' '{"prs":[]}'
-  else
-    _review_wait_all "${pids[@]}" || rc=1
-    jq -s '.' "$tmp"/*.json
-  fi
-  return "$rc"
-}
-
 review_run() {
   local stack="" head="" n=""
   while [[ $# -gt 0 ]]; do
@@ -520,7 +496,8 @@ review_run() {
   if [[ -n "$n" || "$R_COUNT" -eq 1 ]]; then
     review_run_one
   else
-    review_run_waiting
+    # Every PR that is not thin, ready or running (src/reviewRun.ts).
+    _review_take_over run-waiting "$R_STACK" "$R_WT" "$(_review_self)"
   fi
 }
 
@@ -529,13 +506,7 @@ review_run() {
 # Show the review space's Stack tab (the bercail-review mod), or make it.
 review_ui() {
   _review_load "$@"
-  local space
-  space="$(_review_stoppable run_compiled review-pr show-stack -- "$R_STACK" "$R_WT" "$(_review_self)")"
-  if _review_desk_session "$space" >/dev/null; then
-    _review_spawn_summary
-  else
-    warn "the review desk is unavailable; showing saved cards without starting desk work"
-  fi
+  _review_take_over ui "$R_STACK" "$R_WT" "$(_review_self)"
 }
 
 # Re-review: gather the stack again (heads, CI, bodies), then run PR N's pass

@@ -6,10 +6,11 @@ import { Failed } from "./commands/failed.ts";
 import { forgeRunner } from "./commands/reviewForge.ts";
 import { exists, makeDirectory, readText, writeText } from "./files.ts";
 import { gitOut } from "./git.ts";
+import { hasHelper } from "./herdr.ts";
 import { at, jsonOf } from "./json.ts";
 import { Env, Paths, Proc } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
-import { isFile, originRemote, originUrl } from "./repo.ts";
+import { originRemote, originUrl } from "./repo.ts";
 
 export const commonDir = (dir: string, quiet: boolean) =>
   gitOut(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], { quiet });
@@ -52,8 +53,7 @@ const mainOf = (dir: string) =>
 // The folders of the Herdr app's spaces, while bercail's Herdr helper is
 // installed and the app runs.
 const herdrFolders = Effect.gen(function* () {
-  const helper = (yield* variable("BERCAIL_HERDR_LAYOUT")) ?? (yield* Paths).worktrunkHelper;
-  if (helper === undefined || !(yield* isFile(helper))) {
+  if (!(yield* hasHelper)) {
     return [];
   }
   const proc = yield* Proc;

@@ -8,7 +8,7 @@ import { compact, nullable } from "../json.ts";
 import { isoNow } from "../notify/inbox.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
-import { reviewCard, reviewLock, saved } from "../reviewCard.ts";
+import { reviewCard, saved } from "../reviewCard.ts";
 import { reviewChecks } from "../reviewChecks.ts";
 import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
@@ -19,6 +19,7 @@ import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, runName, savedStack, Stack, stackMarkdown, StateStack } from "../reviewState.ts";
 import { reviewerArgv, ReviewerError } from "../reviewDesk.ts";
+import { eligiblePasses, runWaiting } from "../reviewRun.ts";
 import { deskSession } from "../reviewSession.ts";
 import { openSpace, showStack } from "../reviewSpace.ts";
 import { spawnSummary, summarize } from "../reviewSummary.ts";
@@ -109,31 +110,11 @@ const prepare = Command.make(
     }).pipe(Effect.mapError(() => new Failed())),
 );
 
-// An unreadable display field must not cause a ready pass to run again.
-const Ready = Schema.Struct({ status: Schema.Literal("ready") });
 const eligible = Command.make("eligible", { stack: Argument.String("stack") }, ({ stack }) =>
-  Effect.gen(function* () {
-    const data = yield* savedStack(`${stack}/stack.json`);
-    if (!data?.prs.length) {
-      return yield* new Failed();
-    }
-    const seen = new Set<number>();
-    const pairs = [];
-    for (const { number, head_sha, thin } of data.prs) {
-      if (!thin || number <= 0 || seen.has(number) || head_sha.includes("\0")) {
-        return yield* new Failed();
-      }
-      seen.add(number);
-      const dir = `${stack}/pr-${number}/${head_sha}`;
-      if (thin.length || (yield* reviewLock(`${dir}/pass.lock`)) === "live") {
-        continue;
-      }
-      if (!(yield* saved(`${dir}/run.json`, Ready))) {
-        pairs.push(`${number}\0${head_sha}\0`);
-      }
-    }
-    yield* write(Buffer.from(pairs.join("")));
-  }).pipe(Effect.mapError(() => new Failed())),
+  eligiblePasses(stack).pipe(
+    Effect.flatMap((passes) => write(Buffer.from(passes.map(({ number, sha }) => `${number}\0${sha}\0`).join("")))),
+    Effect.mapError(() => new Failed()),
+  ),
 );
 
 const report = Command.make(
@@ -403,18 +384,34 @@ const session = Command.make(
   (a) => orSay(Effect.flatMap(deskSession(a.helper, a.profile, a.stack, a.worktree, a.space), (id) => Console.log(id))),
 );
 
-// The review space's id, with its Stack tab there: for the gather, and for ui, which
-// shows it. SELF is the bercail the tab runs.
 const tabbed = {
   stack: Argument.String("stack"),
   worktree: Argument.String("worktree"),
   self: Argument.String("self"),
 };
+// The review space's id, with its Stack tab there, for the gather. SELF is the bercail
+// the tab runs.
 const open = Command.make("open-space", tabbed, ({ stack, worktree, self }) =>
   Effect.flatMap(openSpace(stack, worktree, self), (space) => Console.log(space)),
 );
-const show = Command.make("show-stack", tabbed, ({ stack, worktree, self }) =>
-  Effect.flatMap(showStack(stack, worktree, self), (space) => Console.log(space)),
+
+// ui: the Stack tab, then the desk and a summary the stack needs. A desk that is busy or
+// cannot start does not keep the saved cards from showing.
+const ui = Command.make("ui", { ...deployed, ...tabbed }, ({ helper, profile, stack, worktree, self }) =>
+  stoppable(
+    Effect.gen(function* () {
+      const space = yield* showStack(stack, worktree, self);
+      const ready = yield* orSay(deskSession(helper, profile, stack, worktree, space)).pipe(Effect.isSuccess);
+      yield* ready
+        ? spawnSummary(stack, self)
+        : Console.error("warning: the review desk is unavailable; showing saved cards without starting desk work");
+    }),
+  ),
+);
+
+// run with no PR named, for a stack of several (lib/review.sh).
+const waiting = Command.make("run-waiting", { ...deployed, ...tabbed }, (a) =>
+  orSay(runWaiting(a.helper, a.profile, a.stack, a.worktree, a.self)),
 );
 
 const inDesk = Command.make(
@@ -468,7 +465,8 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     argv,
     session,
     open,
-    show,
+    ui,
+    waiting,
     inDesk,
     summary,
     spawn,

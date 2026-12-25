@@ -70,16 +70,26 @@ _review_turn_session() {
   jq -rRn 'first(inputs | fromjson? | select(.type? == "session") | .id // empty | select(. != "")) // ""' "$1" 2>/dev/null
 }
 
+# CMD ARGS...: a compiled command on the deployed reviewer, as the last thing this shell
+# does. In the background of a script it ignores Ctrl-C, which Node in the shell's place
+# would not. There it is a job, in a group of its own as in _review_stoppable.
+_review_take_over() {
+  if ! (kill -INT "$BASHPID"); then
+    _review_deployed exec_compiled "$@"
+    return
+  fi
+  set -m
+  _review_deployed exec_compiled "$@" &
+  trap 'kill -TERM -- "-$!"; wait "$!" || exit 143' TERM
+  trap 'kill -TERM -- "-$!"; wait "$!" || exit 129' HUP
+  exec 2>/dev/null
+  wait "$!"
+}
+
 # The stack's summary, from the review desk (src/reviewSummary.ts).
 review_summarize() {
   _review_load "$@"
-  local -a cmd=(summary "$R_STACK" "$R_WT" "$(_review_self)")
-  # In the background of a script this ignores Ctrl-C, which Node in its place would not.
-  if (kill -INT "$BASHPID"); then
-    _review_stoppable _review_deployed run_compiled "${cmd[@]}"
-  else
-    _review_deployed exec_compiled "${cmd[@]}"
-  fi
+  _review_take_over summary "$R_STACK" "$R_WT" "$(_review_self)"
 }
 
 # Starts a summary when the stack needs one (src/reviewSummary.ts).
