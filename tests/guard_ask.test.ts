@@ -174,6 +174,34 @@ echo $! > "$BATS_TEST_TMPDIR/child.pid"
 wait
 SH
 }
+
+# A trail change on branch topic whose head writes $1 to the policy file, over main on origin.
+# The stand-in's merge pushes ${"${2:-topic}"} to origin's main, as Entire's lands the change. Prints
+# the sha256 of $1.
+policy_trail() {
+  trail_change
+  git -C "$REPO" checkout -q -b topic
+  mkdir -p "$REPO/.bercail"
+  printf '%s' "$1" >"$REPO/.bercail/policy.toml"
+  git -C "$REPO" add -f .bercail/policy.toml
+  git -C "$REPO" commit -q -m policy
+  git -C "$REPO" checkout -q main
+  git -C "$REPO" push -qf origin topic
+  jq --arg head "$(git -C "$REPO" rev-parse topic)" '.changes[0].mergeability.head_sha = $head' \
+    "$BATS_TEST_TMPDIR/trail.json" >"$BATS_TEST_TMPDIR/trail.tmp"
+  mv -f "$BATS_TEST_TMPDIR/trail.tmp" "$BATS_TEST_TMPDIR/trail.json"
+  sed -i "s|  'trail merge') ;;|  'trail merge') git push -q origin ${"${2:-topic}"}:refs/heads/main ;;|" "$BATS_TEST_TMPDIR/bin/entire"
+  printf '%s' "$1" | sha256sum | cut -d' ' -f1
+}
+
+# The sha256 the person's trust records for the repo, or none.
+trusted() { jq -r --arg m "$(realpath "$REPO")" '.[$m].sha256 // "none"' "$XDG_STATE_HOME/bercail/policy-trust.json" 2>/dev/null || echo none; }
+
+# The repo's trusted policy says merge_reversible = true (as the person's local config sets it).
+reversible() {
+  mkdir -p "$XDG_CONFIG_HOME/bercail"
+  printf '[policy."%s"]\nmerge_reversible = %s\n' "$REPO" "${"${1:-true}"}" >"$XDG_CONFIG_HOME/bercail/config.toml"
+}
 }`);
   // setup, the case and teardown share one subshell, as in Bats: teardown sees the workers the case started.
   await direct(`ask_case() {${body}\n}\n(trap teardown EXIT; setup; ask_case)`);
@@ -672,5 +700,191 @@ it("a cleanup, a trail merge and a trail job merge run their pinned argv on an A
   jq -e '.operation == "cleanup" and .target == $wt and .outcome == "ran"' --arg wt "$WT" <<<"$(event "$id")" >/dev/null \
     || fail "cleanup: $(cat "$INBOX/guard-$id.json")"
   grep -qx "bercail cleanup $WT" "$LOG" || fail "argv: $(cat "$LOG")"`,
+  );
+});
+
+// bercail-6kii: trail 108's card was withdrawn as moved, its worker's log empty, while entire
+// still showed its one open change at the pinned head.
+it("a trail job merge card stays up while entire shows its change with no merge state, runs nothing while it has none at the run, and logs what entire showed", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  trail_change
+  printf '#!/bin/sh\n[ "$1 $2" = "job merge" ] || exec "%s" "$@"\nprintf "job %%s|%%s\\n" "$PWD" "$*" >>"$LOG"\n' "$ROOT/bin/bercail" \
+    >"$BATS_TEST_TMPDIR/bin/bercail-job"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-job"
+  export BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-job"
+  shown="$BATS_TEST_TMPDIR/trail.json"
+  pinned="$(cat "$shown")"
+  shows() { grep -c '|trail show' "$LOG"; }
+  # What entire shows next, swapped in whole: the worker polls it.
+  show() { jq "$1" <<<"$pinned" >"$shown.tmp" && mv -f "$shown.tmp" "$shown"; }
+
+  id="$(ticket "bercail job merge trail:41 --repo $REPO")"
+  worker "$id"
+  token="$(card "$id")"
+  # Entire has no merge state for the change for a few polls: the card stays up.
+  show '.changes[0].mergeability = null'
+  from="$(shows)"
+  for _ in $(seq 100); do [[ "$(shows)" -ge $((from + 3)) ]] && break; sleep 0.1; done
+  [[ "$(shows)" -ge $((from + 3)) && ! -e "$INBOX/guard-$id.json" ]] \
+    || fail "dropped while entire had no merge state: $(cat "$INBOX/guard-$id.json" 2>/dev/null)"
+  show .
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .target == "repo/7"' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  grep -qx "job $REPO|job merge trail:41 --change repo/7 --repo $REPO" "$LOG" || fail "argv: $(cat "$LOG")"
+
+  # None from the Allow on: its run could not check, runs nothing, and logs what entire showed.
+  : >"$LOG"
+  id="$(ticket "bercail job merge trail:41 --repo $REPO")"
+  worker "$id"
+  token="$(card "$id")"
+  kill -STOP "${"${WORKERS[-1]}"}"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  show '.changes[0].mergeability = null'
+  kill -CONT "${"${WORKERS[-1]}"}"
+  ev="$(event "$id")"
+  jq -e --arg log "$ASKS/$id.log" '.outcome == "failed" and .log == $log
+    and (.why | test("could not check the change.s head: .*so it ran nothing"))' <<<"$ev" >/dev/null || fail "event: $ev"
+  grep -qF '"mergeability": null' "$ASKS/$id.log" || fail "log: $(cat "$ASKS/$id.log")"
+  ! grep -q '^job ' "$LOG" || fail "ran: $(cat "$LOG")"
+
+  # Merged since: the card is withdrawn, and its log holds what entire showed.
+  show .
+  id="$(ticket "bercail job merge trail:41 --repo $REPO")"
+  worker "$id"
+  card "$id" >/dev/null
+  show '.changes[0].status = "merged" | .changes[0].mergeability = null'
+  ev="$(event "$id")"
+  jq -e --arg log "$ASKS/$id.log" '.outcome == "changed" and .log == $log
+    and (.why | test("no longer pins: the trail has 0 open changes"))' <<<"$ev" >/dev/null || fail "event: $ev"
+  grep -qF '"status": "merged"' "$ASKS/$id.log" || fail "log: $(cat "$ASKS/$id.log")"`,
+  );
+});
+
+// bercail-vjph: Lesentiel's trail 108 merged a new policy file that nothing then trusted.
+it("on the person's Allow a trail merge that edits the policy file fast-forwards the main checkout and trusts exactly the file its card showed", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  hash="$(policy_trail $'push = "main"\n')"
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+  token="$(card "$id")"
+  ledger "$id" | jq -e --arg h "$hash" '(.brief | contains("trusts that file, sha256 \($h)") and contains("+push = \"main\""))
+    and (.guard | has("defaults") | not)' >/dev/null || fail "card: $(ledger "$id")"
+
+  pick "$token" Allow >/dev/null
+  ev="$(event "$id")"
+
+  jq -e --arg why "trusted $(realpath "$REPO")/.bercail/policy.toml, sha256 ${"${hash:0:12}"}, as its card said" \
+    '.outcome == "ran" and .exit == 0 and .why == $why' <<<"$ev" >/dev/null || fail "event: $ev"
+  [[ "$(git -C "$REPO" rev-parse HEAD)" == "$(git -C "$REPO" rev-parse topic)" ]] || fail "not fast-forwarded"
+  [[ "$(trusted)" == "$hash" ]] || fail "trusted $(trusted)"`,
+  );
+});
+
+it("a trail merge whose trunk on origin then holds another policy file than its card showed trusts nothing and says so", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  hash="$(policy_trail $'push = "main"\n' other)"
+  git -C "$REPO" checkout -q -b other topic
+  printf 'push = "branch"\n' >"$REPO/.bercail/policy.toml"
+  git -C "$REPO" commit -q -am other
+  git -C "$REPO" checkout -q main
+  head="$(git -C "$REPO" rev-parse HEAD)"
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+
+  pick "$(card "$id")" Allow >/dev/null
+  ev="$(event "$id")"
+
+  jq -e --arg h "${"${hash:0:12}"}" '.outcome == "ran" and .exit == 0
+    and (.why | test("^did not trust .bercail/policy.toml sha256 \($h): main on origin at [0-9a-f]{12} has sha256 [0-9a-f]{12}; "))' \
+    <<<"$ev" >/dev/null || fail "event: $ev"
+  [[ "$(git -C "$REPO" rev-parse HEAD)" == "$head" ]] || fail "fast-forwarded"
+  [[ "$(trusted)" == none ]] || fail "trusted $(trusted)"`,
+  );
+});
+
+it("a trail merge that edits the policy file and exits with an error trusts nothing, even with that file on the trunk", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  hash="$(policy_trail $'push = "main"\n')"
+  sed -i 's|git push -q origin topic:refs/heads/main ;;|git push -q origin topic:refs/heads/main; exit 7 ;;|' "$BATS_TEST_TMPDIR/bin/entire"
+  head="$(git -C "$REPO" rev-parse HEAD)"
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+  token="$(card "$id")"
+  ledger "$id" | jq -e --arg h "$hash" '.guard.facts.policyTrust.sha256 == $h' >/dev/null || fail "card: $(ledger "$id")"
+
+  pick "$token" Allow >/dev/null
+  ev="$(event "$id")"
+
+  jq -e '.outcome == "ran" and .exit == 7 and (has("why") | not)' <<<"$ev" >/dev/null || fail "event: $ev"
+  [[ "$(git -C "$ORIGIN" rev-parse refs/heads/main)" == "$(git -C "$REPO" rev-parse topic)" ]] || fail "trunk did not move"
+  [[ "$(git -C "$REPO" rev-parse HEAD)" == "$head" ]] || fail "fast-forwarded"
+  [[ "$(trusted)" == none ]] || fail "trusted $(trusted)"`,
+  );
+});
+
+it("a trail merge's trust never overwrites an ignored policy file in the main checkout", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  hash="$(policy_trail $'push = "main"\n')"
+  printf '.bercail/policy.toml\n' >>"$REPO/.git/info/exclude"
+  mkdir -p "$REPO/.bercail"
+  printf 'local\n' >"$REPO/.bercail/policy.toml"
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+
+  pick "$(card "$id")" Allow >/dev/null
+  ev="$(event "$id")"
+
+  jq -e --arg h "${"${hash:0:12}"}" '.outcome == "ran" and .exit == 0
+    and (.why | startswith("did not trust .bercail/policy.toml sha256 \($h): git failed"))' <<<"$ev" >/dev/null || fail "event: $ev"
+  [[ "$(cat "$REPO/.bercail/policy.toml")" == local ]] || fail "overwrote: $(cat "$REPO/.bercail/policy.toml")"
+  [[ "$(trusted)" == none ]] || fail "trusted $(trusted)"`,
+  );
+});
+
+// bercail-5gli: Entire merges a trail with every trail beneath it in its stack.
+it("a trail merge's card names each trail beneath it in its stack and waits for you, and one that came beneath since runs nothing", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  reversible
+  trail_change feature
+  # The stack entire trail stack --json shows: the trails $1 beneath repo/7, onto main.
+  stack() {
+    jq -n --argjson n "$1" '{stack: {base: "main", position: ($n | length + 1),
+      pull_requests: ([$n[] | {trail_number: .}] + [{trail_number: 7, current: true}])}}' \
+      >"$BATS_TEST_TMPDIR/stack.json"
+  }
+  stack '[5, 6]'
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  BERCAIL_GUARD_ASK_POLL_MS=2000 worker "$id"
+  token="$(card "$id")"
+  ledger "$id" | jq -e '(.guard | has("defaults") | not) and (.brief
+    | contains("entire trail merge repo/7 in ") and contains(", with the trails beneath it in its stack, bottom first repo/5, repo/6, all into main,")
+      and contains("It waits for you") and contains("because Entire merges repo/7 with the trails beneath it in its stack (repo/5, repo/6)."))' \
+    >/dev/null || fail "card: $(ledger "$id")"
+  pick "$token" Allow >/dev/null
+  stack '[4, 5, 6]'
+  jq -e '.outcome == "changed" and (.why | test("stack changed"))' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  if grep -qF "|trail merge" "$LOG"; then fail "merged: $(cat "$LOG")"; fi
+
+  # A stack entire cannot read: the card says there may be trails it cannot name.
+  printf '{"stack": null, "unavailable": true}\n' >"$BATS_TEST_TMPDIR/stack.json"
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  worker "$id"
+  card "$id" >/dev/null
+  ledger "$id" | jq -e '.brief | contains(", with any trails beneath it in its stack, into feature or the stack'"'"'s base (entire trail stack could not read it, so this card cannot name them or where they land), once")
+    and contains("It waits for you")' >/dev/null || fail "card: $(ledger "$id")"`,
   );
 });
