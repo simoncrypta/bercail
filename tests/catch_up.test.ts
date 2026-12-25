@@ -499,22 +499,20 @@ it("names the file as Git quotes it, and 120 bytes of the reason", (ctx) => {
   refused(`catch-up: "a \\303\\251": brings back a line trunk cut: ${"x".repeat(89)}\ufffd\n`);
 });
 
-for (const [when, setup] of [
-  [
-    "Git cannot read trunk's history",
-    "rm -f trunk/.git/objects/$(git -C trunk rev-parse HEAD~3:shared | sed 's,..,&/,')",
-  ],
-  ["the compiled bercail cannot run", ""],
-] as const) {
-  it(`refuses a described slice when ${when}`, (ctx) => {
-    const { sh, stub, stage, refused, describe } = describedDesk(ctx);
-    stage(rewrite);
-    describe();
-    if (setup) sh(setup);
-    else stub("node", "exit 127");
-    refused("the index may revert trunk work");
-  });
-}
+it("refuses a described slice when Git cannot read trunk's history", (ctx) => {
+  const { sh, stage, refused, describe } = describedDesk(ctx);
+  stage(rewrite);
+  describe();
+  sh("rm -f trunk/.git/objects/$(git -C trunk rev-parse HEAD~3:shared | sed 's,..,&/,')");
+  refused("the index may revert trunk work");
+});
+
+it("refuses any patch when the compiled bercail cannot run", (ctx) => {
+  const { stub, stage, refused } = desk(ctx);
+  stage();
+  stub("node", "exit 127");
+  refused("cannot check the older checkouts");
+});
 
 it("refuses a fresh slice that cuts a landed line when GIT_DIFF_OPTS adds context", (ctx) => {
   const { sh, stage, refused } = desk(ctx, "seq 40 >trunk/rows; git -C trunk add rows; git -C trunk commit -qm rows");
@@ -800,6 +798,17 @@ for (const [what, setup] of [
     `git -C desk commit -qm one; echo more >>desk/mine; git -C desk commit -qam two
       git -C desk reset -q --soft HEAD~2; git -C trunk commit -qm later --allow-empty`,
   ],
+  [
+    "a merge commit of its own",
+    `git -C desk commit -qm land; git -C desk merge -q --no-edit main; git -C trunk merge -q --ff-only topic
+      sed -i 's/walk one/walk zero/' desk/mine; git -C desk add mine; ${later}`,
+  ],
+  [
+    "taking back a fast-forward",
+    `git -C desk merge -q --ff-only main~1; git -C desk merge -q --ff-only main
+      git -C desk reset -q --keep HEAD^; git -C desk add -A; ${later}`,
+  ],
+  ["a fast-forward that is not its own merge", `git -C desk pull -q --ff-only ../trunk main; ${later}`],
   ["edits staged since the land commit was taken back", `${missedLand}; echo more >>desk/mine; git -C desk add mine`],
   [
     "a switch since the land commit was taken back",
@@ -949,6 +958,47 @@ it("stops when the desk branch's starting point has expired", (ctx) => {
   stage();
   sh("git -C desk reflog expire --expire=all refs/heads/topic");
   refused("reflog");
+});
+
+for (const [whose, reflog, reason] of [
+  ["HEAD's", "$(git -C desk rev-parse --absolute-git-dir)/logs/HEAD", "the index may revert trunk work"],
+  ["the branch's", "trunk/.git/logs/refs/heads/topic", "cannot verify the desk base"],
+] as const) {
+  it(`refuses a described slice when the start of ${whose} reflog has expired`, (ctx) => {
+    const { sh, stage, refused, describe } = desk(ctx);
+    stage();
+    sh(`${handReplay}; echo nine >desk/other; git -C desk add other; ${later}
+      log="${reflog}"; tail -n1 "$log" >kept; mv kept "$log"`);
+    describe();
+    refused(reason);
+  });
+}
+
+it("refuses a described slice when the reflogs lost a reset the desk committed over", (ctx) => {
+  const { sh, refused, describe } = desk(ctx);
+  sh(`git -C desk add -A; git -C desk commit -qm one
+    echo new >trunk/n; git -C trunk add n; git -C trunk commit -qm newer
+    git -C desk reset -q --soft main; echo x >>desk/mine; git -C desk commit -qm two --only mine
+    git -C desk reflog delete 'topic@{1}'; git -C desk reflog delete 'HEAD@{1}'
+    git -C trunk merge -q --ff-only topic; git -C trunk commit -qm later --allow-empty`);
+  describe();
+  refused("the index may revert trunk work");
+});
+
+it("does not take merge attributes from the staged patch when it replays older checkouts", (ctx) => {
+  const { sh, refused } = desk(ctx);
+  sh(`sed -i /middle/d trunk/file; git -C trunk commit -qam cut; git -C desk merge -q --ff-only main; ${later}
+    printf 'first\\nmiddle two\\nlast\\n' >desk/file; echo 'file merge=union' >desk/.gitattributes
+    git -C desk add -A`);
+  refused("the index may revert trunk work");
+});
+
+it("stops at an earlier checkout that shares no history with HEAD", (ctx) => {
+  const { sh, stage, refused } = desk(ctx);
+  sh(`git -C desk switch -q --detach "$(git -C desk commit-tree -m alone 'HEAD^{tree}')"
+    git -C desk switch -q topic`);
+  stage();
+  refused("cannot verify an earlier checkout");
 });
 
 it("refuses an old tree staged over a fast-forward, even without a reset in the reflog", (ctx) => {

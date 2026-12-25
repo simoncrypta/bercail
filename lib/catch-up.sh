@@ -26,57 +26,6 @@ _catch_up_readers() {
     || die 'catch-up: the patch is on the new tip, but retracing failed; check tests/readers/ before /validate'
 }
 
-# RULE ARGS...: ask the compiled bercail. A Ctrl-C ends catch-up here: exit 130 alone
-# would let it go on to the next rule, and then to the checkout.
-_catch_up_rule() {
-  local rc=0
-  run_compiled catch-up "$1" -- "${@:2}" || rc=$?
-  ((rc != 130)) || { kill -INT "$BASHPID"; exit 130; }
-  return "$rc"
-}
-
-# Both reflogs show how the index came to sit on HEAD. A commit, a fast-forward
-# merge and catch-up's own fast-forward each leave it holding the new HEAD's
-# work. Any other move may not, so print where the last one ended: the index can
-# lack trunk work up to there, unless a later catch-up checked it against every
-# older checkout. A desk that moved in another way since its last commit or
-# catch-up fails, except off the slice's own land commit when trunk moved first:
-# that puts the index back as it was, so look past the pair. Only the last such
-# commit must match the index; the desk may have fixed earlier ones.
-_catch_up_fresh() {
-  local head="$1" staged="$2" sha parent at=0 committed=false
-  local -a log visits
-  mapfile -t log <<<"$3"
-  mapfile -t visits <<<"$4"
-  while [[ "${log[at]-}" == "$head reset: moving to "* && "${log[at+1]#* }" == 'commit: '* ]]; do
-    ((at)) || [[ "$(git rev-parse "${log[1]%% *}^{tree}")" == "$staged" ]] || return 1
-    at=$((at + 2))
-  done
-  [[ "${log[*]:0:at}" == "${visits[*]:0:at}" && "${log[at]-}" == "$head "* ]] || return 1
-  while [[ "${log[at]}" == "${visits[at]-}" ]]; do
-    sha="${log[at]%% *}"
-    case "${log[at]#* }" in
-      'catch-up: fast-forward to '*) return 0 ;;
-      'merge '*': Fast-forward') ;;
-      # Off the desk's own commit, to its parent: no trunk work leaves the index.
-      'reset: moving to '*)
-        [[ "${log[at+1]#* }" == 'commit: '* && "$(git rev-parse "${log[at+1]%% *}^")" == "$sha" ]] || break
-        ;;
-      'commit: '*)
-        parent="$(git show -s --format=%P "$sha")"
-        [[ "$parent" != *' '* && "${log[at+1]-}" == "$parent "* && "${visits[at+1]-}" == "$parent "* ]] || break
-        committed=true
-        ;;
-      *) break ;;
-    esac
-    at=$((at + 1))
-  done
-  sha="${log[at]%% *}"
-  # A worktree starts out holding the commit it was created on.
-  if ((at == ${#log[@]} - 1)) && ! printf '%s\n' "${visits[@]:at}" | grep -v "^$sha " >/dev/null; then return 0; fi
-  [[ "$committed" == true ]] && printf '%s\n' "$sha"
-}
-
 cmd_catch_up() {
   [[ $# == 1 && -n "$1" && "$1" != -* ]] || usage 'usage: bercail catch-up <worktree>'
   local branch trunk ref head tip gd state staged merged before after changed=unchanged path parent rc=0
@@ -109,41 +58,17 @@ cmd_catch_up() {
   fi
   git config --get-regexp '^merge\.(default|renormalize|.*\.driver)$' >/dev/null || rc=$?
   ((rc == 1)) || die 'catch-up: cannot verify a plain Git merge; check merge drivers and renormalization'
-  # A no-op merge overwrites ORIG_HEAD and a switch can carry the index
-  # from any earlier checkout. Replaying from each recorded base must not
-  # restore trunk work missing from the index.
-  local history visits old base missed fresh=false undone=false conflict=
-  local -a bases=()
-  history="$(LC_ALL=C git reflog show --format='%H %gs' "$branch")"
-  visits="$(LC_ALL=C git reflog show --format='%H %gs' HEAD)"
-  [[ "${history##*$'\n'}" == *' branch: Created from '* && -n "$visits" ]] \
-    || die 'catch-up: cannot verify the desk base; inspect the branch and HEAD reflogs and staged patch'
-  if missed="$(_catch_up_fresh "$head" "$staged" "$history" "$visits")"; then fresh=true; fi
-  visits="$(printf '%s\n' "$history" "$visits" | cut -d ' ' -f1 | sort -u)"
-  while read -r old; do
-    [[ "$old" != "$head" ]] || continue
-    base="$(git merge-base "$old" "$head")" || die 'catch-up: cannot verify an earlier checkout; inspect the HEAD reflog'
-    [[ "$base" != "$head" ]] || continue
-    bases+=("$base")
-    rc=0
-    merged="$(git --attr-source="$head" merge-tree --write-tree --merge-base="$base" "$head" "$staged")" || rc=$?
-    ((rc == 0)) && [[ "${merged%%$'\n'*}" == "$staged" ]] && continue
-    if ((rc <= 1)) && [[ "$fresh" == true ]]; then
-      conflict="$base"
-      # A clean replay that differs puts back trunk work the slice drops.
-      ((rc)) || undone=true
-      continue
-    fi
-    die "catch-up: the index may revert trunk work; inspect the patch against ${base:0:12}"
-  done <<<"$visits"
-  # Even a clean replay can bracket a skipped value if the file returned
-  # to its starting contents. Check the whole range once, across all bases.
-  if [[ -n "$conflict" ]]; then
-    base="$(git merge-base --octopus "$head" "${bases[@]}")" \
-      && { { [[ "$undone" == false ]] && _catch_up_rule continuation "$head" "$base" "$staged" "$branch"; } \
-        || { [[ -f "$DESC_FILE" ]] && _catch_up_rule described "$head" "$base" "$staged" "$branch" "$missed"; }; } \
-      || die "catch-up: the index may revert trunk work; inspect the patch against ${conflict:0:12}"
-  fi
+  # Replaying from each older checkout must not restore trunk work missing from the
+  # index. The compiled bercail says why it refuses. A Ctrl-C there must not go on to
+  # the checkout.
+  rc=0
+  run_compiled catch-up history -- "$head" "$staged" "$branch" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) exit 1 ;;
+    130) kill -INT "$BASHPID"; exit 130 ;;
+    *) die 'catch-up: cannot check the older checkouts; the desk is unchanged' ;;
+  esac
 
   # Replay from the actual desk HEAD, never from the tip the index is missing.
   merged="$(git --attr-source="$tip" merge-tree --write-tree --merge-base="$head" "$tip" "$staged")" \

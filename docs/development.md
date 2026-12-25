@@ -105,7 +105,7 @@ bercail is moving from bash to one TypeScript program on [Effect](https://effect
 
 The compiled Shep board calls back into Bash for two inputs. `stale-code` says which running desks have older code than what is installed. `board-routines` runs the compiled routine reader in a separate process so the board can time it out.
 
-`bercail catch-up` is still Bash. When an older checkout conflicts, it asks two compiled rules, which only read: `catch-up continuation` (does the patch only go on with what the commit at HEAD did?), then `catch-up described` (which trunk line, file, version or mode does the described patch undo?). Without the compiled program catch-up refuses a patch that needs either.
+`bercail catch-up` is still Bash, except for one compiled check that only reads. `catch-up history` replays the patch from every older checkout in the two reflogs. Where one conflicts, it asks whether the patch only goes on with what the commit at HEAD did, then which trunk line, file, version or mode a described patch undoes. Without the compiled program catch-up refuses every patch.
 
 `handoff-spawn` is still Bash. It asks the compiled `job log` for the session and outcome in a headless run's log, and starts no run when that command does not work.
 

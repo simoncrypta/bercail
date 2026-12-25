@@ -2,9 +2,11 @@
 // moved trunk. Diffs are read as bytes (latin1 text): two lines are the same
 // only when their bytes are.
 import { Buffer, isUtf8 } from "node:buffer";
-import { Effect } from "effect";
+import { Effect, Schema, Stdio, Stream } from "effect";
 import { Failed } from "./commands/failed.ts";
-import { git } from "./git.ts";
+import { DESC_FILE } from "./describe.ts";
+import { git, gitOut } from "./git.ts";
+import { isFile } from "./repo.ts";
 
 // How the checks read history: textual, a path per file, no context lines.
 const DIFF = [
@@ -90,32 +92,13 @@ const isBare = (text: string) => /^[\t-\r -/:-@[-`{-~]*$/.test(text);
 // A blob or a line of a path, as one key.
 const of = (path: string, value: string) => `${path}\0${value}`;
 
-// The commits this desk made itself, from its two reflogs.
-const ownCommits = (branch: string) =>
-  Effect.gen(function* () {
-    const own = new Set<string>();
-    for (const ref of [branch, "HEAD"]) {
-      const log = yield* git(["reflog", "show", "--format=%H %gs", ref], { stdoutEncoding: "latin1" });
-      if (log.exitCode !== 0) {
-        return undefined;
-      }
-      for (const line of log.stdout.split("\n")) {
-        // An amend is no "commit: ", nor is a commit without a message: git drops the space.
-        const id = /^([0-9a-f]+) commit: /.exec(line)?.[1];
-        if (id !== undefined) {
-          own.add(id);
-        }
-      }
-    }
-    return own;
-  });
-
 interface Range {
   readonly head: string;
   // The oldest commit whose work the index may lack.
   readonly base: string;
   readonly staged: string;
-  readonly branch: string;
+  // The commits this desk made itself.
+  readonly own: ReadonlySet<string>;
   // The index may lack trunk's work up to this commit; empty when it holds all of it.
   readonly missed: string;
 }
@@ -128,13 +111,12 @@ interface Range {
 // line of only punctuation, cut by a commit the index has held, proves no revert
 // unless its hunk also drops a line trunk added.
 // The first reason in each file, or none when git cannot say.
-export const undoneByDescribed = ({ head, base, staged, branch, missed }: Range) =>
+const undoneByDescribed = ({ head, base, staged, own, missed }: Range) =>
   Effect.gen(function* () {
-    const own = yield* ownCommits(branch);
     const lacks = missed === "" ? undefined : yield* git(["rev-list", `${base}..${missed}`]);
     // Newest first.
     const commits = yield* git(["rev-list", "--topo-order", `${base}..${head}`]);
-    if (!own || (lacks && lacks.exitCode !== 0) || commits.exitCode !== 0) {
+    if ((lacks && lacks.exitCode !== 0) || commits.exitCode !== 0) {
       return undefined;
     }
     const history = yield* git(["diff-tree", "--stdin", "-m", "-r", "-p", ...DIFF], {
@@ -253,13 +235,9 @@ const sameRows = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) =
 // Whether the patch only goes on with what the commit at HEAD did in each file:
 // add lines, cut lines, or change the last word or number of the same rows. A
 // commit can leave other paths staged (--only), so no other file may change.
-export const continuesLanded = ({ head, base, staged, branch }: Omit<Range, "missed">) =>
+const continuesLanded = ({ head, base, staged, own }: Range) =>
   Effect.gen(function* () {
     const range = `${base}..${head}`;
-    const own = yield* ownCommits(branch);
-    if (!own) {
-      return false;
-    }
     // Trunk can move a line to a new path and cut it from the old one, kept or
     // not, and no rename score follows that. So collect every line trunk's
     // commits cut, in any path. The desk may move the lines its own commits cut.
@@ -378,4 +356,140 @@ export const continuesLanded = ({ head, base, staged, branch }: Omit<Range, "mis
       }
     }
     return true;
+  });
+
+// A reflog, newest move first: each the commit it ended on, a space and what Git
+// says of it. None when Git cannot read it.
+const reflog = (ref: string) =>
+  gitOut(["reflog", "show", "--format=%H %gs", ref], { stdoutEncoding: "latin1" }).pipe(
+    Effect.map(({ ok, out }) => (ok ? out.split("\n") : [])),
+  );
+const idOf = (move = "") => move.slice(0, move.indexOf(" "));
+const said = (move = "") => move.slice(move.indexOf(" ") + 1);
+// An amend is no "commit: ", nor is a commit without a message: git drops the space.
+const isCommit = (move?: string) => said(move).startsWith("commit: ");
+
+// Both reflogs show how the index came to sit on HEAD. A commit, a fast-forward
+// merge and catch-up's own fast-forward each leave it holding the new HEAD's
+// work. Any other move may not, so return where the last one ended: the index can
+// lack trunk work up to there, or none (empty) once a later catch-up checked it
+// against every older checkout. A desk that moved in another way since its last
+// commit or catch-up is undefined, except off the slice's own land commit when
+// trunk moved first: that puts the index back as it was, so look past the pair.
+// Only the last such commit must match the index; the desk may have fixed earlier ones.
+const missedUpTo = (head: string, staged: string, branchLog: ReadonlyArray<string>, headLog: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    let at = 0;
+    while (branchLog[at]?.startsWith(`${head} reset: moving to `) && isCommit(branchLog[at + 1])) {
+      if (at === 0 && (yield* gitOut(["rev-parse", `${idOf(branchLog[1])}^{tree}`])).out !== staged) {
+        return undefined;
+      }
+      at += 2;
+    }
+    if (!branchLog[at]?.startsWith(`${head} `) || branchLog.slice(0, at).some((move, i) => move !== headLog[i])) {
+      return undefined;
+    }
+    let committed = false;
+    for (; at < branchLog.length && branchLog[at] === headLog[at]; at++) {
+      const how = said(branchLog[at]);
+      const before = branchLog[at + 1];
+      if (how.startsWith("catch-up: fast-forward to ")) {
+        return "";
+      }
+      if (how.startsWith("merge ") && how.endsWith(": Fast-forward")) {
+        continue;
+      }
+      // Off the desk's own commit, to its parent: no trunk work leaves the index.
+      if (how.startsWith("reset: moving to ") && isCommit(before)) {
+        if ((yield* gitOut(["rev-parse", `${idOf(before)}^`])).out === idOf(branchLog[at])) {
+          continue;
+        }
+      }
+      if (!isCommit(branchLog[at])) {
+        break;
+      }
+      // Every parent, so a merge's never match.
+      const { out: parent } = yield* gitOut(["show", "-s", "--format=%P", idOf(branchLog[at])]);
+      if (idOf(before) !== parent || idOf(headLog[at + 1]) !== parent) {
+        break;
+      }
+      committed = true;
+    }
+    const last = idOf(branchLog[at]);
+    // A worktree starts out holding the commit it was created on.
+    const created = at === branchLog.length - 1 && at < headLog.length;
+    if (created && headLog.slice(at).every((move) => idOf(move) === last)) {
+      return "";
+    }
+    return committed ? last : undefined;
+  });
+
+class Refused extends Schema.TaggedError<Refused>()("Refused", { message: Schema.String }) {}
+const refuse = (message: string) => Effect.fail(new Refused({ message }));
+const mayRevert = (base: string) =>
+  refuse(`the index may revert trunk work; inspect the patch against ${base.slice(0, 12)}`);
+
+// A no-op merge overwrites ORIG_HEAD and a switch can carry the index from any
+// earlier checkout. So replaying the patch from every commit in the reflogs must
+// not restore trunk work missing from the index. Fails with why it may.
+export const checkHistory = (head: string, staged: string, branch: string) =>
+  Effect.gen(function* () {
+    const branchLog = yield* reflog(branch);
+    const headLog = yield* reflog("HEAD");
+    if (!branchLog.at(-1)?.includes(" branch: Created from ") || headLog.length === 0) {
+      return yield* refuse("cannot verify the desk base; inspect the branch and HEAD reflogs and staged patch");
+    }
+    const moves = [...branchLog, ...headLog];
+    const missed = yield* missedUpTo(head, staged, branchLog, headLog);
+    const bases: Array<string> = [];
+    let conflict: { readonly base: string; readonly missed: string } | undefined;
+    let undone = false;
+    for (const old of [...new Set(moves.map(idOf))].sort()) {
+      if (old === head) {
+        continue;
+      }
+      const { ok, out: base } = yield* gitOut(["merge-base", old, head]);
+      if (!ok) {
+        return yield* refuse("cannot verify an earlier checkout; inspect the HEAD reflog");
+      }
+      if (base === head) {
+        continue;
+      }
+      bases.push(base);
+      const replay = ["merge-tree", "--write-tree", `--merge-base=${base}`, head, staged];
+      const { exitCode, stdout } = yield* git([`--attr-source=${head}`, ...replay]);
+      if (exitCode === 0 && stdout.split("\n", 1)[0] === staged) {
+        continue;
+      }
+      if (exitCode > 1 || missed === undefined) {
+        return yield* mayRevert(base);
+      }
+      conflict = { base, missed };
+      // A clean replay that differs puts back trunk work the slice drops.
+      undone ||= exitCode === 0;
+    }
+    if (conflict === undefined) {
+      return;
+    }
+
+    // Even a clean replay can bracket a skipped value if the file returned to its
+    // starting contents. Check the whole range once, across all bases.
+    const { ok, out: base } = yield* gitOut(["merge-base", "--octopus", head, ...bases]);
+    if (!ok) {
+      return yield* mayRevert(conflict.base);
+    }
+    const own = new Set(moves.flatMap((move) => (isCommit(move) ? [idOf(move)] : [])));
+    const range = { head, base, staged, missed: conflict.missed, own };
+    if (!undone && (yield* continuesLanded(range).pipe(Effect.orElseSucceed(() => false)))) {
+      return;
+    }
+    const reasons = (yield* isFile(DESC_FILE)) ? yield* undoneByDescribed(range) : undefined;
+    if (reasons?.size === 0) {
+      return;
+    }
+    // Bytes, as the patch has them: 120 of a line can end inside a character.
+    const lines = [...(reasons ?? [])].map(([path, why]) => `catch-up: ${path}: ${why.slice(0, 120)}\n`).join("");
+    const stdio = yield* Stdio.Stdio;
+    yield* Stream.run(Stream.make(Buffer.from(lines, "latin1")), stdio.stderr({ endOnDone: false }));
+    return yield* mayRevert(conflict.base);
   });
