@@ -2446,6 +2446,8 @@ test("Shep's quoted Brain memory, a local Brain setup change, its trail link, an
       ["entire", "brain", "workspace", "remove", "bercail", "gh/simoncrypta/bercail"],
     ],
     [`cd ${repo} && entire brain setup --uninstall-daemon`, ["entire", "brain", "setup", "--uninstall-daemon"]],
+    // bercail-yye4l: so does ending its hosted sync.
+    [`cd ${repo} && entire brain disconnect`, ["entire", "brain", "disconnect"]],
     [
       `cd ${repo} && entire trail link 41 --branch feature --base main --no-auto-merge`,
       ["entire", "trail", "link", "41", "--branch", "feature", "--base", "main", "--no-auto-merge"],

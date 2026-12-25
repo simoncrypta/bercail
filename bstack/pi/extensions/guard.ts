@@ -299,7 +299,7 @@ const brainSetup =
 const brainSpend =
   "This Brain command calls a model on the person's tokens (distill, recall --expand, remember without --path, refresh --agent). Leave it to the person.";
 const brainSpendAsk = "This Brain command calls a model on your tokens. Allow it?";
-// By the command's dotted path; none calls a model or uploads Brain data (bercail-a18pj).
+// By the command's dotted path; none calls a model or uploads Brain data (bercail-a18pj, bercail-yye4l).
 const brainLocalAsk: Record<string, string> = {
   "brain.workspace.add":
     "Add the repository it names to a local Brain workspace? It calls no model and uploads no Brain data.",
@@ -307,6 +307,8 @@ const brainLocalAsk: Record<string, string> = {
     "Remove from a local Brain workspace? With a repo key it takes that repository out; with only a workspace name it deletes the whole workspace. It calls no model and uploads no Brain data.",
   "brain.setup":
     "Remove Brain's background watcher? setup --uninstall-daemon stops and removes it, and tries to remove the Brain pre-push hook of the repository it runs in. It calls no model and uploads no Brain data.",
+  "brain.disconnect":
+    "Stop Brain's hosted sync for the repository it runs in? This machine stops sending that repository's memories to Entire and pulling its team's, and its Brain pre-push hook goes. It does not delete memories already uploaded.",
 };
 const brainLocalHeadless =
   "A headless run does not change Brain's setup. Put the command in your report, and Shep asks the person on a card.";
@@ -2111,11 +2113,11 @@ const pluginKinds: [EntireKind, string, string][] = [
     "distill patterns.verify patterns.skills.form memories.outline memory.abstract memory.configure workspace.patterns.verify",
   ],
   ["remember", "brain", "remember memories.retract"],
-  ["localSetup", "brain", "workspace.add workspace.remove"],
+  ["localSetup", "brain", "workspace.add workspace.remove disconnect"],
   [
     "setup",
     "brain",
-    "setup add connect disconnect memories.sync memories.import memories.gc memories.reclassify memories.storage.migrate memory.push-work memory.notify watch workspace.watch workspace.create workspace.refresh stop start reset config.init init daemon-reregister init-agents publish bundle webhook.test viz dash",
+    "setup add connect memories.sync memories.import memories.gc memories.reclassify memories.storage.migrate memory.push-work memory.notify watch workspace.watch workspace.create workspace.refresh stop start reset config.init init daemon-reregister init-agents publish bundle webhook.test viz dash",
   ],
   [
     "read",
@@ -2201,7 +2203,10 @@ function entireKind(
   if (plugin) {
     const kind = pluginCallKind(plugin);
     // A variable, glob or substitution may expand to more flags, such as --uninstall-daemon=false.
-    return kind === "localSetup" && !(exact && plain) ? "setup" : kind;
+    // disconnect takes no other word: a flag such as --help, or a path, would make its question wrong.
+    const asked =
+      exact && plain && (plugin.key !== "brain.disconnect" || words.join(" ") === "entire brain disconnect");
+    return kind === "localSetup" && !asked ? "setup" : kind;
   }
   if (words[0] !== "entire") return undefined;
   const path = entirePath(words);

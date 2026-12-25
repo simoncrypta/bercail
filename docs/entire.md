@@ -153,6 +153,8 @@ Backfill and the watcher send transcript chunks to the `claude` or `codex` CLI
 on your login, and the watcher ignores `ENTIRE_BRAIN_NO_EGRESS` in your shell.
 `entire brain connect` uploads the repo's memories to Entire. Do not connect a
 public repo whose checkpoints go to a private one, such as bercail.
+`entire brain disconnect` stops the sync but removes nothing from Entire. On
+Brain 0.5.1 no command does: `memories retract` only marks a memory retracted.
 
 Pi loads `AGENTS.md` but not the guide it imports, so bstack's instructions
 tell each desk to run `entire brain brief` at the start of a job and `recall`
@@ -294,6 +296,9 @@ On top of the repo's policy, for every role:
     change what runs, and an empty repo key deletes the whole workspace, so
     those stay blocked. Headless runs (autopilot in the background included),
     the judge and background Shep are refused.
+  - `entire brain disconnect`, in those words with nothing added, asks the
+    same way. It ends a repo's hosted sync from this machine, and deletes no
+    memory already uploaded.
   - The rest of setup, `connect`, sync, the watcher, `plugin install|upgrade`,
     and any flag that names a binary to run are blocked.
   - A flag before a subcommand, or a subcommand bercail does not know, asks a

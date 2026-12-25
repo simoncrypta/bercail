@@ -4231,7 +4231,38 @@ for (const command of [
       blocked(command, at(role, policies.loosest), /Shep asks the person on a card/);
   });
 }
+// bercail-yye4l: ending the hosted sync is the person's Allow too.
+for (const command of ["entire brain disconnect", "cd /work && entire brain disconnect"]) {
+  test(`stopping Brain's hosted sync asks with a UI, and is refused elsewhere: ${command}`, () => {
+    for (const role of ["desk", "shep"] as const) {
+      asked(command, at(role, policies.loosest));
+      const { reason = "" } = decision(command, at(role, policies.loosest));
+      assertMatch(reason, /^Stop Brain's hosted sync for the repository it runs in\?/, command);
+      assertMatch(reason, /does not delete memories already uploaded/, command);
+    }
+    blocked(command, at("judge", policies.loosest), /read-only/);
+    blocked(command, { ...at("shep", policies.loosest), role: "shep-bg" });
+    for (const role of ["headless", "autopilot"] as const)
+      blocked(command, at(role, policies.loosest), /Shep asks the person on a card/);
+  });
+}
 for (const [command, reason] of [
+  // disconnect asks only alone, as entire's own command: no flag, argument, pipe or chain.
+  ["entire brain disconnect --help", /Suggest it/],
+  ["entire brain disconnect --help 2>&1 | head", /Suggest it/],
+  ["entire brain disconnect -h", /Suggest it/],
+  ["entire brain disconnect --json", /Suggest it/],
+  ["entire brain disconnect /work", /Suggest it/],
+  ["entire brain disconnect --", /Suggest it/],
+  ['entire brain disconnect "$X"', /Suggest it/],
+  ["entire --json brain disconnect", /Suggest it/],
+  ["entire --repo demo brain disconnect", /Suggest it/],
+  ["entire-brain disconnect", /Suggest it/],
+  ["PATH=/x entire brain disconnect", /Suggest it/],
+  ["npx entire brain disconnect", /Suggest it/],
+  ["entire brain disconnect | cat", /Suggest it/],
+  ["entire brain disconnect && entire brain connect", /Suggest it/],
+  ["entire brain connect", /Suggest it/],
   // Another flag beside --uninstall-daemon, or a value on it, could leave setup to run for real.
   ["entire brain setup --uninstall-daemon --backfill", /Suggest it/],
   ["entire brain setup --daemon-name --uninstall-daemon", /Suggest it/],
