@@ -8,7 +8,7 @@ import { expect, it } from "@effect/vitest";
 import { json } from "../src/platform/config.ts";
 import { records } from "../src/platform/toml.ts";
 import type { RoutineEntry } from "../src/routines.ts";
-import { ROUTINE_BUILTINS, routineEntries } from "../src/routines.ts";
+import { COMPILED_QUERIES, ROUTINE_BUILTINS, routineEntries } from "../src/routines.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 // bash and jq are not on the Windows CI job.
@@ -64,9 +64,9 @@ it("reads each routine in the order the file first names it, with what is wrong 
   ]);
 });
 
-it("carries lib/routine/'s built-ins", () => {
+it("carries lib/routine/'s built-ins and the compiled ones, each in one place", () => {
   const names = readdirSync(join(ROOT, "lib/routine")).filter((name) => name.endsWith(".sh"));
-  expect(ROUTINE_BUILTINS).toEqual(names.map((name) => name.slice(0, -3)).sort());
+  expect(ROUTINE_BUILTINS).toEqual([...names.map((name) => name.slice(0, -3)), ...COMPILED_QUERIES].sort());
 });
 
 // Not in the table below: jq before 1.7 rounds a number past 2^53, which the

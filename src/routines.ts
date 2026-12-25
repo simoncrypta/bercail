@@ -5,8 +5,11 @@
 import { json } from "./platform/config.ts";
 import type { TomlRecord, TomlValue } from "./platform/toml.ts";
 
-// lib/routine/*.sh, the built-ins a routine's run may name, as routine_builtins
-// lists them. tests/routines.test.ts fails when the two lists differ.
+// The built-ins whose query is bercail routine query <name>. The others are lib/routine/<name>.sh.
+export const COMPILED_QUERIES = ["rules"];
+
+// The built-ins a routine's run may name, as routine_builtins lists them.
+// tests/routines.test.ts fails when the two lists differ.
 export const ROUTINE_BUILTINS = ["cleanup", "deps", "entire-dispatch", "issues", "mistakes", "night", "rules"];
 
 // A key's value. null is jq's `.value // .raw` on a false, which has no raw,

@@ -12,7 +12,7 @@ command = ["~/bin/my-check", "--json"]   # your own query; ~/ is your home
 every = "1d"                             # or at = "07:30", a local time each day
 
 [routine.cleanup]
-run = "cleanup"                          # a built-in, lib/routine/<name>.sh: see below
+run = "cleanup"                          # a built-in: see below
 at = "07:30"
 
 [routine.mistakes]

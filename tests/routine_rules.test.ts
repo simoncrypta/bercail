@@ -1,4 +1,4 @@
-// The rules routine (lib/routine/rules.sh) on standing rules Simon gave Shep:
+// The rules routine (src/routineRules.ts) on standing rules Simon gave Shep:
 // which it finds past or ended by a later rule, and which it leaves. The rest
 // of the routine is in routine_rules.bats. A stand-in for hc and for the
 // clock; the real query, runner and question CLI, in a scratch HOME.
@@ -34,6 +34,7 @@ function rules(ctx: TestContext) {
   writeFileSync(join(config, "config.toml"), '[routine.rules]\nrun = "rules"\nat = "12:30"\n');
   stub("hc", `[ "$*" = "ls --json" ] || exit 2\necho '{"terminals":[]}'`);
   env.HC_BIN = "hc";
+  env.BERCAIL_ROOT = ROOT;
 
   const at = (now: string, list: string[]) => {
     stub("date", `[ "$1" = "+%s" ] && echo ${Date.parse(`${now}Z`) / 1000} || exec /bin/date "$@"`);
@@ -47,7 +48,7 @@ function rules(ctx: TestContext) {
   // What the query finds in LIST at NOW, as [rule, why].
   const finds = (now: string, list: string[]) => {
     at(now, list);
-    return checked(["bash", join(ROOT, "lib/routine/rules.sh"), "rules"])
+    return checked(["node", join(ROOT, "src/main.ts"), "routine", "query", "rules"])
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as { title: string; detail: string })
@@ -181,6 +182,14 @@ it("still finds a night named in brackets beside when the rule was given", (ctx)
     "2026-12-21 [repo] Tonight (2026-12-22 night, Simon asleep): focus on closing open threads and desks, and finish the bash-to-Effect TS migration and its cleanup if not done yet. No other new work. (Simon, 2026-12-22)";
   expect(finds("2026-12-23T11:00:00", [tonight])).toEqual([]);
   expect(finds("2026-12-23T12:00:00", [tonight])).toEqual([[tonight, "For the night of 2026-12-22, now past"]]);
+});
+
+it("reads an accented letter as part of its word, so no desk is found inside one", (ctx) => {
+  const { finds } = rules(ctx);
+  expect(
+    finds("2026-12-20T12:30:00", ["2026-12-19 [all] Rédesk t9zz first.", "2026-12-19 [all] Use a desk for ét9zz."]),
+  ).toEqual([]);
+  expect(finds("2026-12-20T12:30:00", ["2026-12-19 [all] Use desk t9zz."])).toHaveLength(1);
 });
 
 it("counts a rule found before as changed once it has a new reason, and quiet while its reasons hold", (ctx) => {

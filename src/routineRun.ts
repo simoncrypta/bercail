@@ -7,12 +7,13 @@ import { writeWhole } from "./notify/inbox.ts";
 import { Paths, Proc } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
 import { holdFlock } from "./platform/flock.ts";
+import { ownArgv } from "./platform/routineLaunch.ts";
 import { routineQuery } from "./platform/routineQuery.ts";
 import { routineFindings } from "./routineFindings.ts";
 import { routineFinish, routineSkip } from "./routineFinish.ts";
 import { failed, iso, localStamp, routineFiles } from "./routineList.ts";
 import { entryOf } from "./routineWrite.ts";
-import { isArgv, routineLabel } from "./routines.ts";
+import { COMPILED_QUERIES, isArgv, routineLabel } from "./routines.ts";
 
 // Tick checks capacity and retries first; a run checks again under its locks.
 export const SLOTS = 2;
@@ -117,9 +118,12 @@ export const routineRun = (lib: string, name: string, when: number | "--dry-run"
     }
 
     const { home } = yield* Paths;
+    const run = String(entry.run);
     const args = isArgv(entry.command)
       ? entry.command.map((arg, i) => (i === 0 && arg.startsWith("~/") ? home + arg.slice(1) : arg))
-      : ["bash", `${lib}/${String(entry.run)}.sh`, name];
+      : COMPILED_QUERIES.includes(run)
+        ? [...ownArgv(), "routine", "query", run]
+        : ["bash", `${lib}/${run}.sh`, name];
     const query = yield* routineQuery(
       args,
       home,

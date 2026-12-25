@@ -63,10 +63,11 @@ const contents = (path: string) =>
   });
 
 const isRule = (line: string) => line.startsWith("- ");
-export const rules = Effect.gen(function* () {
+export const savedRules = Effect.gen(function* () {
   const text = yield* contents(`${yield* stateDir}/preferences.md`);
   return text.split("\n").filter(isRule);
-}).pipe(Effect.orElseSucceed(() => []));
+});
+export const rules = savedRules.pipe(Effect.orElseSucceed(() => []));
 
 const remember = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {

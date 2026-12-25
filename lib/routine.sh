@@ -32,9 +32,11 @@ routine_dir() {
   printf '%s/bercail/routines' "${XDG_STATE_HOME:-$HOME/.local/state}"
 }
 
-# The built-ins, one name a line: lib/routine/<name>.sh.
+# The built-ins, one name a line: lib/routine/<name>.sh, and rules, whose
+# query is compiled (src/routineRules.ts).
 routine_builtins() {
   local f
+  printf 'rules\n'
   for f in "$(dirname "${BASH_SOURCE[0]}")"/routine/*.sh; do
     [[ -f "$f" ]] || continue
     f="${f##*/}"

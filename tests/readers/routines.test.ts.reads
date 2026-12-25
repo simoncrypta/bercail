@@ -1,1 +1,1 @@
-lib/routine.sh package.json skills/handoff/scripts/toml.sh src/platform/capabilities.ts src/platform/config.ts src/platform/toml.ts src/routines.ts src/tsconfig.json tests/routines.test.ts tests/setup.ts tests/tool_path.sh tsconfig.json vite.config.ts
+lib/routine.sh lib/slots.sh package.json skills/handoff/scripts/toml.sh src/platform/capabilities.ts src/platform/config.ts src/platform/toml.ts src/routines.ts src/tsconfig.json tests/routines.test.ts tests/setup.ts tests/tool_path.sh tsconfig.json vite.config.ts

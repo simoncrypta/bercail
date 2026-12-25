@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The rules routine (lib/routine/rules.sh): which standing rules it finds from
+# The rules routine (src/routineRules.ts): which standing rules it finds from
 # a scratch preferences.md, run as bercail routine run runs it. A stand-in for
 # hc and for the clock; the real runner, and the real question CLI reading a
 # scratch ledger. Each @test is its own HOME.
@@ -63,7 +63,7 @@ finds_them() {
   [[ "$(shown)" == "${WANT%$'\n'}" ]] || fail "expected:"$'\n'"$WANT"$'\n'"got:"$'\n'"$(shown)"
 }
 # What the query prints, run as the runner runs it: from HOME, nothing on stdin.
-query() { (cd "$HOME" && bash "$ROOT/lib/routine/rules.sh" rules </dev/null); }
+query() { (cd "$HOME" && BERCAIL_ROOT="$ROOT" node "$ROOT/src/main.ts" routine query rules </dev/null); }
 
 # A scratch ledger, as the question store keeps it, of four cards on one repo:
 # Q1@1, a push the guard claimed on 2026-11-16; Q2@1, the same push, which
