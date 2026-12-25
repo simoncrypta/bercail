@@ -5,7 +5,7 @@ import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "no
 import { join } from "node:path";
 import { expect, it, onTestFinished, type TestContext, vi } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
-import { shellChild } from "./shell_child.ts";
+import { DOCTOR, shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -42,10 +42,6 @@ async function fixture(ctx: TestContext) {
     skip() {
       printf '%s' "\${1:-}" >${quote(skipped)}
       exit 0
-    }
-
-    bash_doctor() {
-      bash -c 'set -euo pipefail; source "$ROOT/lib/common.sh"; for n in "\${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done; cmd_doctor'
     }
 
     scratch() { "$ROOT/bin/bercail" scratch "$@"; }
@@ -99,10 +95,10 @@ async function fixture(ctx: TestContext) {
       fail "pid $1 is still running"
     }
 
-    # Bash's doctor on the test HOME. Only system tools on PATH, so no hc or Pi
+    # bercail doctor on the test HOME. Only system tools on PATH, so no hc or Pi
     # is reached; doctor exits 1 there, for the parts a temp HOME lacks.
     doctor() {
-      PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" bash_doctor 2>&1 || true
+      PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" ${DOCTOR} 2>&1 || true
     }
 
     # --- the temp dir: BERCAIL_TMP_ROOT, isolate's stand-in for /tmp ---
@@ -563,7 +559,7 @@ it("--days moves the cut-off, and --dry-run lists what would go and removes and 
     aged 1 "$tmp/one"
     out="$(scratch sweep --dry-run)"`);
   await check(
-    '[[ "$out" == *"would remove $tmp/three ("*")"* && "$out" != *"$tmp/one"* ]] || fail "the default is 2 days: $out"',
+    '[[ "$out" =~ "would remove $tmp/three ("[0-9.]+K")" && "$out" != *"$tmp/one"* ]] || fail "the default is 2 days: $out"',
   );
   await check('[[ "$out" == *"would remove 1 entries from $tmp older than 2 days"* ]] || fail "no total: $out"');
   await check(

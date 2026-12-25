@@ -89,94 +89,9 @@ statechart_enabled() {
   [[ "$(toml_value "$BERCAIL_USER_CONFIG" bstack statechart false)" == true ]]
 }
 
-# Every key bercail reads in config.toml, one "section key" a line; the example
-# in docs/config.md shows the same ones, and so does src/platform/config.ts's
-# Schema (tests/config.test.ts). [git] takes a repo path as its key,
-# and each [policy."<repo>"] and [desk_secrets."<repo>"] takes its own keys.
-BERCAIL_CONFIG_KEYS='layout review
-layout auto_review
-layout focus_follows_mouse
-bstack claude
-bstack fable
-bstack gpt
-bstack opencode
-bstack effort
-bstack lead
-bstack build
-bstack judge
-bstack gpt_only
-bstack statechart
-bstack compact_at
-bstack exa_key_ref
-bstack op_service_account
-beads dolt
-shep model
-shep compact_at
-shep keep_recent
-shep rollover
-shep spawn_timeout
-shep decision_timeout
-tests slots
-todo backend
-todo.basecamp account
-todo.basecamp project
-todo.basecamp todolist
-herdr backend
-policy push
-policy integrate
-policy pr_draft
-policy release
-policy agent_may_release
-policy merge_reversible
-policy rebase_keeps_pick
-policy rules
-desk_secrets op_service_account
-routine run
-routine command
-routine at
-routine every
-routine repo
-routine hours
-routine review_budget_mode
-routine label
-routine source
-routine source_command'
-
-# The name BERCAIL_CONFIG_KEYS lists a section's keys under, from its JSON path: a
-# bare [policy] names no repo, nor a bare [routine] a routine, so nothing reads their keys.
-# shellcheck disable=SC2016 # jq, not the shell
-CONFIG_TABLE_JQ='def table: if IN(["policy"], ["desk_secrets"], ["routine"]) then ""
-  elif length == 2 and (.[0] | IN("policy", "desk_secrets", "routine")) then .[0]
-  else join(".") end;'
-
 # bercail config get, set and unset, and routine enable and disable, are
 # compiled (src/commands/config.ts, src/commands/routine.ts); bin/bercail sends
 # them there.
-
-# config.toml keys that nothing reads (a key from an older release, a typo),
-# [git] values that are no backend, and lines the reader cannot take. Each one
-# changes nothing without a word, so doctor names it; it is not a failure.
-doctor_config() {
-  local line
-  [[ -f "$BERCAIL_USER_CONFIG" ]] || return 0
-  # shellcheck source=lib/toml.sh
-  source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
-  while IFS= read -r line; do
-    log "  $line"
-  done < <(toml_records "$BERCAIL_USER_CONFIG" | jq -r --arg known "$BERCAIL_CONFIG_KEYS" "$CONFIG_TABLE_JQ"'
-    def name: if test("^[A-Za-z0-9_-]+$") then . else tojson end;
-    ($known | split("\n")) as $known
-    | if has("error") then "unread  config.toml line \(.line): \(.error)"
-      elif .section == ["git"] then
-        (.value // .raw) as $v
-        | select($v | IN("gh", "gt", "origin", "entire") | not)
-        | "unknown  [git] \(.key | name) = \($v) (use gh, gt, origin, or entire)"
-      else
-        "\(.section | table) \(.key)" as $name
-        | select($known | index($name) | not)
-        | "unknown  [\(.section | map(name) | join("."))] \(.key) (nothing reads it)"
-      end' | awk '!seen[$0]++')
-}
 
 # shellcheck disable=SC2034 # Read by the installer that sources this library.
 RECONFIGURE=0
@@ -637,9 +552,9 @@ deploy_compiled() {
     run rm -rf "$dest"
     if [[ "$src" -ef "$BERCAIL_RELEASE_DIR" ]]; then
       # GitHub's source archive: what v0.15.0 to v0.21.0 update from, and a branch or sha in BERCAIL_REF.
-      warn "$src has no compiled bercail, so bercail job, notify, shep task, shep runtime and, on Linux, doctor will not run: run bercail update again without BERCAIL_REF or BERCAIL_ARCHIVE_URL, which downloads the latest release's bercail.tar.gz with it"
+      warn "$src has no compiled bercail, so bercail job, notify, shep task, shep runtime and doctor will not run: run bercail update again without BERCAIL_REF or BERCAIL_ARCHIVE_URL, which downloads the latest release's bercail.tar.gz with it"
     else
-      warn "$src has no compiled bercail, and no node and npm ci to bundle one, so bercail job, notify, shep task, shep runtime and, on Linux, doctor will not run: npm ci in $src, then install again, or install a release with mise use -g packslip:github.com/simoncrypta/bercail"
+      warn "$src has no compiled bercail, and no node and npm ci to bundle one, so bercail job, notify, shep task, shep runtime and doctor will not run: npm ci in $src, then install again, or install a release with mise use -g packslip:github.com/simoncrypta/bercail"
     fi
     return 0
   fi
@@ -659,7 +574,7 @@ deploy_compiled() {
     copy_file "$out/main.mjs" "$dest/bercail.mjs"
   else
     run rm -rf "$dest"
-    warn "could not bundle $src/src/main.ts into a bercail that starts, so bercail job, notify, shep task, shep runtime and, on Linux, doctor will not run (npm ci in $src, then install again): $(grep -m1 '^Error' <<<"$log" || tail -n 3 <<<"$log")"
+    warn "could not bundle $src/src/main.ts into a bercail that starts, so bercail job, notify, shep task, shep runtime and doctor will not run (npm ci in $src, then install again): $(grep -m1 '^Error' <<<"$log" || tail -n 3 <<<"$log")"
   fi
   rm -rf "$out"
 }
@@ -676,15 +591,6 @@ deploy_bash_runtime() {
     return 0
   fi
   bash_runtime_install "$src"
-}
-
-# The tree the installed files were copied from: the recorded clone or package,
-# else a curl install's release.
-_recorded_install_source() {
-  local src="$BERCAIL_RELEASE_DIR"
-  [[ ! -f "$BERCAIL_SOURCE_PATH_FILE" ]] || src="$(<"$BERCAIL_SOURCE_PATH_FILE")"
-  [[ -n "$src" && -d "$src" && -f "$src/install.sh" && -d "$src/config" ]] || return 1
-  printf '%s' "$src"
 }
 
 # Say what this install or update deploys from. A clone off master (or off a

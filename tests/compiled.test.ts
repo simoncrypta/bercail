@@ -461,7 +461,7 @@ describe("doctor", () => {
   const UNAVAILABLE = "  UNKNOWN  runtime evidence unavailable (Node and the compiled bercail are required)";
   // The runtime cases read doctor whole through `raw`; the rest read it
   // without the runtime block: its blank line, header, and the lines
-  // doctor_runtime prints in their order, nothing past the first other line.
+  // the runtime section prints in their order, nothing past the first other line.
   const withoutRuntime = (lines: ReadonlyArray<unknown>) => {
     const start = lines.indexOf(RUNTIME);
     const is = (i: number, prefix: string) => String(lines[i]).startsWith(prefix);
@@ -494,9 +494,9 @@ describe("doctor", () => {
     const start = lines.indexOf(SCRATCH);
     return start < 1 ? lines : lines.slice(0, start - 1);
   };
-  // doctor_desk_pi's one line, which the cases through run read without: the
+  // The desk pi check's one line, which the cases through run read without: the
   // shell gets the test's process environment, not its HOME, so none starts.
-  // And doctor_todo's line for a home with no target, or with no jq that runs.
+  // And the todos line for a home with no target, or with no jq that runs.
   const stringEnv = (vars: Readonly<Record<string, string>>) =>
     Env.of({ vars: Effect.succeed(vars), namesIntact: Effect.succeed(true) });
   const UNREACHED = "  unchecked  an interactive shell's pi: this environment cannot reach it unchanged";
@@ -522,7 +522,7 @@ describe("doctor", () => {
   // The Windows build's last line. Linux and macOS check all of it.
   const UNCHECKED =
     "  unchecked  the Herdr app, skills, bstack, desks, todos, Entire, scratch, the temp dir, test slots and routines: not in this build yet";
-  // doctor_bstack's Pi line for the healthy home, at the packaged minimum, and
+  // bstack's Pi line for the healthy home, at the packaged minimum, and
   // for a pi older than _bstack_pi_version_ok's minimum.
   const PI_MIN = deps.find((dep) => dep.name === "pi")!.min!;
   const PI_OK = `  ok  pi ${PI_MIN}`;
@@ -533,13 +533,13 @@ describe("doctor", () => {
   const BRIDGE_MISSING = `  missing  bridge ${PIN} (bercail bstack setup)`;
   const CLAUDE_OK = "  ok  Claude auth (claude auth status --json)";
   const CLAUDE_NONE = "  --  Claude auth: no subscription login (claude auth login)";
-  // lib/bstack.sh's BSTACK_PI_RENDERED, then the files doctor_bstack names
+  // lib/bstack.sh's BSTACK_PI_RENDERED, then the files doctor names
   // after it, in its order, under the share root's pi folder.
   const EMPHASIS = "extensions/pi-emphasis/index.ts";
   const EMPHASIS_OK = `  ok  pi-emphasis ${deps.find((dep) => dep.name === "pi-emphasis")!.known!.slice(0, 12)} (reply pills and icons)`;
-  // doctor_bstack's guard line for a week with no guard events.
+  // bstack's guard line for a week with no guard events.
   const GUARD_OK = "  ok  guard: no warnings or refusals in the last 7 days";
-  // doctor_bstack's verdicts for the healthy home: only OpenAI is ready, and
+  // bstack's verdicts for the healthy home: only OpenAI is ready, and
   // a section that failed nothing of its own names Claude's pin as the lead.
   const NO_CLAUDE = "  --  bstack claude: not logged in (claude auth login)";
   const NO_GPT = "  --  bstack gpt: not logged in (/login openai (inside pi))";
@@ -1488,7 +1488,7 @@ esac
   const skillLines = (skills: string, lines: Record<string, string> = {}, ids = SKILL_IDS) =>
     ids.map((id) => lines[id] ?? `  ok  skill ${id} [${skills}/${id}]`);
   const notCompared = (id: string) => `  ok  skill ${id} (not compared: installed from a release)`;
-  // Pi's discovery link for ID under PI, as doctor_skill's second pass reports it.
+  // Pi's discovery link for ID under PI, as doctor reports it after the skills.
   const ours = (pi: string, id: string) => `  ok  skill link for pi [${pi}/${id}]`;
   const notOurs = (pi: string, id: string) => `  warning  skill path exists but is not our symlink [${pi}/${id}]`;
   const noLink = (pi: string, id: string) => `  missing  skill link for pi [${pi}/${id}]`;
@@ -1788,7 +1788,7 @@ esac
     );
   }
 
-  // doctor_omarchy_integration's two lines.
+  // The Hyprland check's two lines.
   const HYPR_OK = "  ok  hypr SUPER+ALT+RETURN launches the Herdr app";
   const HYPR_OPTIONAL = "  optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)";
   // HOME's NAME under .config/hypr holding BYTES, and an executable NAME in BIN
@@ -2407,7 +2407,7 @@ esac
     [string, (home: ReturnType<typeof healthyHome>) => { env?: Record<string, string>; lines: ReadonlyArray<string> }]
   > = [
     [
-      "names every file in doctor_bstack's order when none is deployed, and has no pi-emphasis",
+      "names every file in their order when none is deployed, and has no pi-emphasis",
       ({ share }) => {
         rmSync(join(share, "pi"), { recursive: true });
         return { lines: [CLAUDE_NONE, ...bstackProfileFiles.map((rel) => noProfile(share, rel))] };
@@ -2516,7 +2516,7 @@ esac
       }),
   );
 
-  // doctor_bstack's line for each row bstack_pi_dead prints.
+  // bstack's line for each dead provider.
   const dead = (provider: string, model: string, at: string, why: string) =>
     `  dead  bstack ${provider} (${model}) at ${at}: ${why} (add credits or a subscription)`;
   const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
@@ -2526,7 +2526,7 @@ esac
     writeFileSync(join(bin, "jq"), `#!/bin/sh\nprintf '%s\\n' "$@" >>"$0.argv"\n[ "$1" = -rRn ] || exit 0\n${body}\n`, {
       mode: 0o755,
     });
-  // doctor_bstack's two lines for a week with guard events, its log under STATE as spelled.
+  // bstack's two lines for a week with guard events, its log under STATE as spelled.
   const guard = (state: string, summary: string) => [
     `  guard  ${summary}`,
     `        (jq . ${state}/bercail/guard-warnings.jsonl)`,
@@ -2656,7 +2656,7 @@ esac
       },
     ],
   ];
-  // bstack_guard_week's log, read by doctor_bstack's first-row IFS=$'\t' read -r.
+  // The guard's log, its first row read as IFS=$'\t' read -r reads it.
   const week = (summary: string) => `in the last 7 days; most often ${summary}`;
   const guardCases: ReadonlyArray<StateCase> = [
     [
@@ -2823,7 +2823,7 @@ esac
     );
   }
 
-  // doctor_bstack's line for a models file other than deploy would write now.
+  // bstack's line for a models file other than deploy would write now.
   const STALE_MODELS = "  stale  bstack models (a login or model changed since the last deploy; bercail update)";
   // The healthy home's config.toml, then CONFIG.
   const pinned = (home: string, config: string | Buffer) =>
@@ -3600,7 +3600,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     }),
   );
 
-  // doctor_desk_restore's warning for an installed hc at VERSION.
+  // The warning for an installed hc at VERSION.
   const oldHc = (version: string) =>
     `  warning  installed hc ${version} predates Herdr's own resume: desks come back after a reboot by themselves only on herdr-core 0.1.23 or newer (else bercail desk restore)`;
   // An hc at PATH whose stdout is OUT, its stderr a newer version, exiting
@@ -4425,7 +4425,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
     }),
   );
 
-  // doctor_desk_pi on a synthetic interactive shell: a `bash -p` script named
+  // The desk pi check on a synthetic interactive shell: a `bash -p` script named
   // NAME that, for -ic, sources HOME's .NAMErc, then runs the command where it
   // leaves it, each start first noted in its own home's started file, whatever
   // HOME says. No real rc, Pi, tty or BASH_ENV; setsid and timeout are only

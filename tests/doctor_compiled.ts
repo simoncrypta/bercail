@@ -1,5 +1,5 @@
-// Two doctors on the same host. Only the stand-ins and the utilities below
-// are on their PATH; setup can still copy files and read the real Bash lists.
+// bercail doctor on a host of stand-ins. Only they and the utilities below are
+// on its PATH; setup can still copy files and read the lists Bash deploys by.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
@@ -44,8 +44,8 @@ export function doctorHost(ctx: TestContext) {
   // Command substitution drops NULs and trailing LFs. Compare the remaining
   // bytes before decoding: src<ff> and src<U+FFFD> are different directories.
   function doctor(
-    which: "bash" | "node" | "bin",
-    options: { client?: boolean; hc?: string; cwd?: string; merge?: boolean; shell?: string; tty?: string } = {},
+    which: "node" | "bin",
+    options: { client?: boolean; hc?: string; cwd?: string; shell?: string; tty?: string } = {},
   ) {
     const child: NodeJS.ProcessEnv = { ...env, PATH: `${bin}:${util}` };
     if (!options.client) {
@@ -54,10 +54,9 @@ export function doctorHost(ctx: TestContext) {
     }
     if (options.hc !== undefined) child.HC_BIN = options.hc;
     const command = {
-      bash: `set -euo pipefail; source "$ROOT/lib/common.sh"; for n in "\${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done; cmd_doctor`,
       node: options.tty
         ? `exec "$1" -qec '[ -t 0 ] && [ -t 1 ] && echo doctor-on-a-tty; SHELL="$DESK_SHELL" exec node "$BERCAIL_ROOT/src/main.ts" doctor' /dev/null 2>&1`
-        : `exec node "$ROOT/src/main.ts" doctor${options.merge ? " 2>&1" : ""}`,
+        : `exec '${process.execPath.replaceAll("'", "'\\''")}' "$ROOT/src/main.ts" doctor`,
       bin: `exec "$ROOT/bin/bercail" doctor >"$HOME/../out"`,
     };
     const args = ["-c", command[which]];
@@ -65,10 +64,10 @@ export function doctorHost(ctx: TestContext) {
     const result = spawnSync("bash", args, {
       cwd: options.cwd ?? ROOT,
       env: child,
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
       encoding: "latin1",
       timeout: 120_000,
-      // Unbounded, as a shell's $(...) is: a long report must reach the comparison.
+      // Unbounded, as a shell's $(...) is: a long report must arrive whole.
       maxBuffer: Infinity,
     });
     if (result.error) throw result.error;
@@ -76,15 +75,14 @@ export function doctorHost(ctx: TestContext) {
     const bytes = stdout.replaceAll("\0", "").replace(/\n+$/, "");
     // A shell's $?: 128 and the signal's number when one ended it, as Bats compared them.
     const status = result.status ?? 128 + (result.signal ? constants.signals[result.signal] : 0);
-    return { status, bytes, output: Buffer.from(bytes, "latin1").toString(), pid: result.pid };
+    return { status, bytes, output: Buffer.from(bytes, "latin1").toString(), stderr: result.stderr, pid: result.pid };
   }
 
-  function sameAsBash(options: { client?: boolean; cwd?: string } = {}) {
-    const bash = doctor("bash", options);
-    const compiled = doctor("node", { ...options, merge: !options.client });
-    expect(compiled.bytes).toBe(bash.bytes);
-    expect(compiled.status).toBe(bash.status);
-    return { ...compiled, bashOutput: bash.output };
+  // What it prints and its status, with nothing on stderr.
+  function report(options: { client?: boolean; cwd?: string } = {}) {
+    const said = doctor("node", options);
+    expect(said.stderr).toBe("");
+    return said;
   }
 
   // 0777 under the umask: the mode a shell write and chmod +x give, as in Bats.
@@ -259,7 +257,7 @@ merge_style = "squash"
     dead,
     setup,
     doctor,
-    sameAsBash,
+    report,
     script,
     tool,
     sourceTree,

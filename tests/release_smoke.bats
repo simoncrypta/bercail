@@ -31,6 +31,22 @@ setup() {
   done
 }
 
+@test "the smoke wants doctor's whole report on every target, header to last line" {
+  local target sweep="  none  no sweep yet (each desk's start runs one; so does bercail scratch sweep)"
+  cat >"$FAKE/bercail" <<'SH'
+#!/bin/sh
+case "$1" in version) echo "bercail 1.0 $SMOKE_TARGET" ;; doctor) printf '%s\n%s\n' "bercail doctor (v1.0)" "$SMOKE_LAST"; exit 1 ;; esac
+SH
+  for target in linux-x64 darwin-arm64 darwin-x64; do
+    SMOKE_TARGET="$target" SMOKE_LAST="$sweep" PATH="$FAKE:$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" \
+      run node "$ROOT/packaging/smoke.mjs" "bercail 1.0 $target"
+    [[ "$output" == *"ok  bercail doctor"* ]] || fail "$target: a whole report failed: $output"
+    SMOKE_TARGET="$target" SMOKE_LAST="Scratch:" PATH="$FAKE:$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" \
+      run node "$ROOT/packaging/smoke.mjs" "bercail 1.0 $target"
+    [[ "$status" -eq 1 && "$output" == *"FAILED  bercail doctor"* ]] || fail "$target: a cut report passed: $output"
+  done
+}
+
 @test "the smoke matrix runs only archives packslip.toml lists, and Intel Macs the portable one" {
   local workflow="$ROOT/.github/workflows/release.yml" archive archives
   archives="$(sed -n 's/^ *- { runner: .*, archive: \([^ ]*\) }$/\1/p' "$workflow")"

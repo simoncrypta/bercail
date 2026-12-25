@@ -799,22 +799,3 @@ it("stale warns without failing when gh cannot list the runs", async (ctx) => {
   await check(String.raw`[[ "$rc" -eq 0 && "$out" == "::warning::could not read deps.yml's runs: HTTP 403: Resource not accessible by integration" ]] \
       || fail "rc $rc: $out"`);
 });
-
-it("doctor reads tuicr's minimum from lib/deps.json", async (ctx) => {
-  const { assignOut, check, direct } = await fixture(ctx);
-  await direct(String.raw`declare lib="$BATS_TEST_TMPDIR/lib" bin="$BATS_TEST_TMPDIR/tuicr-bin"
-    mkdir -p "$lib" "$bin"
-    cp "$ROOT/lib/deps.sh" "$lib/"
-    jq 'map(if .name == "tuicr" then .min = "9.9.9" else . end)' "$ROOT/lib/deps.json" >"$lib/deps.json"
-    printf '#!/bin/sh\necho "tuicr 1.0.0"\n' >"$bin/tuicr"
-    chmod +x "$bin/tuicr"
-    # shellcheck source=lib/detect.sh disable=SC1091
-    source "$ROOT/lib/detect.sh"
-    # shellcheck source=/dev/null
-    source "$lib/deps.sh"
-    log() { printf '%s\n' "$*"; }`);
-  await assignOut('PATH="$bin:$PATH" doctor_dependencies 2>&1');
-  await check(
-    'grep -q "^  outdated  tuicr (.*; found 1.0.0, required >=9.9.9) (configured review)$" <<<"$out" || fail "$out"',
-  );
-});

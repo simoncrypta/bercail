@@ -115,32 +115,43 @@ script_at() {
   [[ "$output" == *"windows-x64 releases have it: mise use -g packslip:github.com/simoncrypta/bercail"* ]] || fail "$output"
 }
 
-# bercail doctor in TREE, with every lib, from a folder outside any repo, with
-# only the system's tools on PATH. Sets status and output.
+@test "a land card's worker without a compiled bercail fails, so its terminal never reads as done" {
+  run bercail land run Q1@1
+  [[ "$status" -eq 1 && "$output" == *"bercail land needs the compiled bercail, and $TREE has none"* ]] || fail "exit $status: $output"
+}
+
+# bercail doctor in TREE, from a folder outside any repo, with only the system's
+# tools on PATH. Sets status and output.
 tree_doctor() {
-  cp -RL "$ROOT/lib/." "$TREE/lib/"
   cd "$BATS_TEST_TMPDIR" || return
   run env PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" SHELL=/bin/sh bercail doctor
 }
 
-@test "on Linux, doctor without a compiled bercail says so and exits 1, and Bash's doctor does not run" {
-  [[ "$(uname -s)" == Linux ]] || skip "bin/bercail forwards doctor on Linux"
-  tree_doctor
-  [[ "$status" -eq 1 ]] || fail "$output"
-  [[ "$output" == *"bercail doctor needs the compiled bercail, and $TREE has none"* ]] || fail "$output"
-  [[ "$output" != *"bercail doctor (v"* ]] || fail "Bash's doctor ran: $output"
-}
-
-@test "on macOS, doctor is Bash's, though a compiled bercail is there" {
-  compiled_at "$TREE/libexec/bercail"
+# uname -s says Darwin, as on a Mac.
+on_mac() {
   printf '#!/bin/sh
 [ "$1" = -s ] && echo Darwin && exit
 exec /usr/bin/uname "$@"
 ' >"$BATS_TEST_TMPDIR/bin/uname"
   chmod +x "$BATS_TEST_TMPDIR/bin/uname"
+}
+
+@test "doctor without a compiled bercail says what to install and exits 1, on Linux and macOS" {
+  local os
+  for os in linux macos; do
+    [[ "$os" == linux ]] || on_mac
+    tree_doctor
+    [[ "$status" -eq 1 ]] || fail "$os: $output"
+    [[ "$output" == *"bercail doctor needs the compiled bercail, and $TREE has none"* ]] || fail "$os: $output"
+    [[ "$output" == *"mise use -g packslip:github.com/simoncrypta/bercail"* ]] || fail "$os: $output"
+  done
+}
+
+@test "on macOS too, doctor is the compiled one" {
+  compiled_at "$TREE/libexec/bercail"
+  on_mac
   tree_doctor
-  [[ "${lines[0]}" == "bercail doctor (v"*")" ]] || fail "$output"
-  [[ "$output" != *"compiled doctor"* ]] || fail "the compiled bercail ran: $output"
+  [[ "$output" == *"compiled doctor"* ]] || fail "$output"
 }
 
 @test "job and shep task reach the compiled bercail with their arguments and stdin" {

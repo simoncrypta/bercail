@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { bstackProfileFiles } from "../src/commands/doctor.ts";
+import { bstackProfileFiles, PI_APP_KEYS } from "../src/commands/doctor.ts";
 import { doctorHost } from "./doctor_compiled.ts";
 import { ROOT } from "./shell.ts";
 
@@ -24,7 +24,7 @@ Runtime identity (read-only):
 `;
 
 it("GPT-only doctor needs both models and the matching profile, not the Claude bridge", (ctx) => {
-  const { healthyHost, config, profile, env, sameAsBash } = doctorHost(ctx);
+  const { healthyHost, config, profile, env, report } = doctorHost(ctx);
   healthyHost();
   appendFileSync(config, "[bstack]\ngpt_only = true\n");
   writeFileSync(
@@ -32,34 +32,37 @@ it("GPT-only doctor needs both models and the matching profile, not the Claude b
     "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n",
   );
   env.FAKE_OPENAI_STATUS = '{"status":"ready"}';
-  const ready = sameAsBash();
+  const ready = report();
   expect(ready.status, ready.output).toBe(0);
   expect(ready.output).toContain("ok  bstack (lead=openai/gpt-6.3-astra:high, shep=openai/gpt-6.3-astra:high)");
   env.FAKE_NEW_MODELS = "openai gpt-6.10-astra 1 1 yes\\nopenai gpt-7-sol-fast 1 1 yes\\n";
-  expect(sameAsBash().output, "a new Astra is a due update").toContain("  stale  bstack models (");
+  expect(report().output, "a new Astra is a due update").toContain("  stale  bstack models (");
   env.FAKE_OPENAI_STATUS = "null";
-  expect(sameAsBash().status, "a Claude login cannot replace the GPT pair").toBe(1);
+  const lost = report();
+  expect(lost.status, "a Claude login cannot replace the GPT pair").toBe(1);
+  expect(lost.output).toContain(
+    "  missing  GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure",
+  );
 });
 
 it("doctor shows Shep's default and override separately from an Astra desk lead", (ctx) => {
-  const { healthyHost, config, profile, env, sameAsBash } = doctorHost(ctx);
+  const { healthyHost, config, profile, env, report } = doctorHost(ctx);
   healthyHost();
   appendFileSync(config, '[bstack]\nlead = "openai/gpt-6.3-astra:high"\n');
   const route = "ok  bstack (lead=openai/gpt-6.3-astra:high, shep=";
-  expect(sameAsBash().output).toContain(`${route}claude-bridge/claude-opus-5-5:high)`);
+  expect(report().output).toContain(`${route}claude-bridge/claude-opus-5-5:high)`);
   env.FAKE_NEW_MODELS =
     "claude-bridge claude-opus-5-5 1 1 yes\\nclaude-bridge claude-opus-5-6 1 1 yes\\nclaude-bridge claude-opus-6-fast 1 1 yes\\n";
   const models = join(profile, "models");
   writeFileSync(models, readFileSync(models, "utf8").replace("claude=", "claude=claude-bridge/claude-opus-5-6#high"));
-  expect(sameAsBash().output).toContain(`${route}claude-bridge/claude-opus-5-6:high)`);
+  expect(report().output).toContain(`${route}claude-bridge/claude-opus-5-6:high)`);
   appendFileSync(config, '[shep]\nmodel = "opencode-go/kimi-k3.1-pro#medium"\n');
-  expect(sameAsBash().output).toContain(`${route}opencode-go/kimi-k3.1-pro:medium)`);
+  expect(report().output).toContain(`${route}opencode-go/kimi-k3.1-pro:medium)`);
 });
 
-// F1: gpt takes Astra, then Sol, then a plain release. A Sol numbered above the
-// newest Astra must not win in TS while bash picks Astra.
-it("Shep's gpt family takes Astra before a newer Sol, and bash agrees", (ctx) => {
-  const { healthyHost, config, env, profile, sameAsBash } = doctorHost(ctx);
+// gpt takes Astra, then Sol, then a plain release, whatever their numbers.
+it("Shep's gpt family takes Astra before a newer Sol", (ctx) => {
+  const { healthyHost, config, env, profile, report } = doctorHost(ctx);
   healthyHost();
   env.FAKE_OPENAI_STATUS = '{"status":"ready"}';
   appendFileSync(config, '[shep]\nmodel = "gpt"\n');
@@ -70,7 +73,7 @@ it("Shep's gpt family takes Astra before a newer Sol, and bash agrees", (ctx) =>
   );
   // A Sol and a plain GPT numbered above the newest Astra: Astra still wins.
   env.FAKE_NEW_MODELS = "openai gpt-6.2-sol 1 1 yes\\nopenai gpt-6.15-sol 1 1 yes\\nopenai gpt-6.20 1 1 yes\\n";
-  expect(sameAsBash().output).toContain("shep=openai/gpt-6.10-astra:high)");
+  expect(report().output).toContain("shep=openai/gpt-6.10-astra:high)");
   // With no Astra listed, the highest Sol is the pick; the models file is deployed to match.
   delete env.FAKE_NEW_MODELS;
   env.FAKE_PI_MODELS =
@@ -79,31 +82,31 @@ it("Shep's gpt family takes Astra before a newer Sol, and bash agrees", (ctx) =>
     models,
     "claude=claude-bridge/claude-opus-5-5#high\nfable=\ngpt=openai/gpt-6.5-sol#high\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
-  expect(sameAsBash().output).toContain("shep=openai/gpt-6.5-sol:high)");
+  expect(report().output).toContain("shep=openai/gpt-6.5-sol:high)");
 });
 
-it("doctor shows the desk lead a family and level name, and bash agrees", (ctx) => {
-  const { healthyHost, config, env, profile, sameAsBash } = doctorHost(ctx);
+it("doctor shows the desk lead a family and level name", (ctx) => {
+  const { healthyHost, config, env, profile, report } = doctorHost(ctx);
   healthyHost();
   env.FAKE_NEW_MODELS =
     "claude-bridge claude-sonnet-5-5 1 1 yes\\nclaude-bridge claude-sonnet-5-6 1 1 yes\\nclaude-bridge claude-sonnet-6-fast 1 1 yes\\n";
   const models = join(profile, "models");
   writeFileSync(models, readFileSync(models, "utf8").replace("claude-sonnet-5-5", "claude-sonnet-5-6"));
   appendFileSync(config, '[bstack]\nlead = "sonnet:medium"\n');
-  expect(sameAsBash().output).toContain("ok  bstack (lead=claude-bridge/claude-sonnet-5-6:medium,");
+  expect(report().output).toContain("ok  bstack (lead=claude-bridge/claude-sonnet-5-6:medium,");
 });
 
 it("doctor refuses a -free Shep model even with an effort suffix", (ctx) => {
-  const { healthyHost, config, sameAsBash } = doctorHost(ctx);
+  const { healthyHost, config, report } = doctorHost(ctx);
   healthyHost();
   appendFileSync(config, '[shep]\nmodel = "opencode-go/example-free#high"\n');
-  const { status, output } = sameAsBash();
+  const { status, output } = report();
   expect(status).toBe(1);
   expect(output).toContain("[shep] model cannot be a -free model");
 });
 
 it("doctor names the person's Pi extensions that can replace providers or block tools, and says no role loads them", (ctx) => {
-  const { healthyHost, home, sameAsBash } = doctorHost(ctx);
+  const { healthyHost, home, report } = doctorHost(ctx);
   healthyHost();
   const agent = join(home, ".pi/agent");
   const consoleExtension = join(agent, "console.js");
@@ -116,7 +119,7 @@ it("doctor names the person's Pi extensions that can replace providers or block 
   mkdirSync(join(agent, "extensions/console"), { recursive: true });
   writeFileSync(join(agent, "extensions/console/index.js"), "pi.on(`tool_call`, () => ({ block: true }));\n");
 
-  const { status, output } = sameAsBash();
+  const { status, output } = report();
   expect(status).toBe(0);
   expect(output).toContain(
     `hint  Pi extension ${consoleExtension} can replace providers or select another model in a pi you start; bercail's roles do not load it`,
@@ -126,7 +129,7 @@ it("doctor names the person's Pi extensions that can replace providers or block 
   );
 });
 
-it("a healthy host and a config.toml with problems print as bash prints them", (ctx) => {
+it("a healthy host passes, and says what its config.toml, keys, copies, logins and deployed files want", (ctx) => {
   const {
     dir,
     home,
@@ -140,15 +143,20 @@ it("a healthy host and a config.toml with problems print as bash prints them", (
     bridgePin,
     deployedProfile,
     setup,
-    sameAsBash,
+    report,
   } = doctorHost(ctx);
   const { early, late } = healthyHost();
   const skills = join(home, ".pi/agent/skills");
   const emphasis = `  ok  pi-emphasis ${setup(`jq -r '.[] | select(.name == "pi-emphasis") | .known[0:12]' "$ROOT/lib/deps.json"`)} (reply pills and icons)`;
   const gptOut = "  --  bstack gpt: not logged in (/login openai (inside pi))";
-  const { status, output } = sameAsBash();
+  const { status, output } = report();
   expect(status, output).toBe(0);
-  expect(output).toContain('unknown  [git] "~/Work/b" = svn');
+  expect(output).toContain(`
+  ok  ${config} (review=my-review --flag)
+  unknown  [layout] colour (nothing reads it)
+  unknown  [git] "~/Work/b" = svn (use gh, gt, origin, or entire)
+  unknown  [policy."~/Work/a"] merge_style (nothing reads it)
+  unread  config.toml line 10: `);
   expect(output).toContain("\n  ok  herdr-layout.sh\n");
   expect(output).toContain(`\n  ok  skill link for pi [${skills}/why]`);
   expect(output).toContain(`\n  warning  skill path exists but is not our symlink [${skills}/how]`);
@@ -193,7 +201,7 @@ ${gptOut}
   );
   rmSync(join(profile, "models"));
   symlinkSync(models, join(profile, "models"));
-  const pinned = sameAsBash();
+  const pinned = report();
   expect(pinned.status).toBe(0);
   expect(pinned.output).toContain("\n  ok  bstack (lead= synthetic/g, shep=claude-bridge/claude-opus-5-5:high)\n");
   expect(pinned.output).not.toContain("unknown  [bstack] opencode");
@@ -201,7 +209,7 @@ ${gptOut}
     models,
     "claude=claude-bridge/sample\nfable=synthetic/f:high\ngpt= synthetic/g\nopencode=opencode-go/glm-5.4\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\r\n",
   );
-  const stale = sameAsBash();
+  const stale = report();
   expect(stale.status).toBe(1);
   expect(stale.output).toContain(`the last 7 days
   stale  bstack models (a login or model changed since the last deploy; bercail update)
@@ -215,30 +223,33 @@ ${gptOut}${noSetsid}`);
     "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
   env.FAKE_OPENAI_STATUS = '{"status":"ready","token":"synthetic"}';
-  const automatic = sameAsBash();
+  const automatic = report();
   expect(automatic.status).toBe(0);
   expect(automatic.output).toContain(
     "ok  bstack (lead=openai/gpt-6.10-astra:high, shep=claude-bridge/claude-opus-5-5:high)",
   );
   delete env.FAKE_OPENAI_STATUS;
-  const lost = sameAsBash();
+  const lost = report();
   expect(lost.status).toBe(1);
   expect(lost.output).toContain("  stale  bstack models (");
 
   env.FAKE_OPENAI_STATUS = '{"status":"ready"}';
-  for (const lead of ["gpt", "grok", "custom/model#a#b"]) {
+  for (const [lead, shown] of [
+    ["gpt", "openai/gpt-6.10-astra:high"],
+    ["grok", "openai/gpt-6.10-astra:high"],
+    ["custom/model#a#b", "custom/model:a#b"],
+  ]) {
     pins(`lead = "${lead}"`);
-    const picked = sameAsBash();
+    const picked = report();
     expect(picked.status, lead).toBe(0);
-    if (lead === "custom/model#a#b")
-      expect(picked.output).toContain("  ok  bstack (lead=custom/model:a#b, shep=claude-bridge/claude-opus-5-5:high)");
+    expect(picked.output).toContain(`  ok  bstack (lead=${shown}, shep=claude-bridge/claude-opus-5-5:high)`);
   }
   pins('claude = "claude-bridge/gone#high"\ngpt = "openai/gone:max"\nlead = "gpt"');
   writeFileSync(
     models,
     "claude=claude-bridge/gone#high\nfable=\ngpt=openai/gone:max\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
-  const gone = sameAsBash();
+  const gone = report();
   expect(gone.status).toBe(1);
   expect(gone.output).toContain(`
   unknown  bstack claude model claude-bridge/gone#high is not in pi --list-models
@@ -250,7 +261,7 @@ ${gptOut}${noSetsid}`);
     "claude=\nfable=\ngpt=\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
   env.FAKE_STATUS_METHOD = "api_key";
-  expect(sameAsBash().status).toBe(1);
+  expect(report().status).toBe(1);
   env.FAKE_STATUS_METHOD = "claude.ai";
 
   // A folder, dangling link and gone file are not deployed; a link to a file is.
@@ -259,7 +270,7 @@ ${gptOut}${noSetsid}`);
   mkdirSync(join(profile, "models"));
   symlinkSync(join(dir, "gone"), join(profile, "extensions/guard.ts"));
   symlinkSync(join(dir, "layout.json"), join(profile, "instructions.md"));
-  const missing = sameAsBash();
+  const missing = report();
   expect(missing.status).toBe(1);
   expect(missing.output).toContain(`claude auth status --json)
   missing  bstack ${profile}/agents/bstack-headless.md (bercail update)
@@ -301,7 +312,7 @@ ${gptOut}${noSetsid}`);
     dir,
   );
   if (!made) expect(process.platform, "Linux refused a directory named in bytes").not.toBe("linux");
-  const last = sameAsBash();
+  const last = report();
   expect(last.status).toBe(1);
   if (made) {
     const src = `${Buffer.from(dir).toString("latin1")}/src\xff`;
@@ -317,8 +328,8 @@ ${gptOut}${noSetsid}`);
   expect(last.output).toContain(`  ok  bridge ${bridgePin()}\n  --  Claude auth: no subscription login`);
 });
 
-it("on Linux, bin/bercail doctor is the compiled doctor, in bin/bercail's own process, with its whole output and status", (ctx) => {
-  if (process.platform !== "linux") ctx.skip("bin/bercail runs Bash's doctor off Linux");
+it("bin/bercail doctor is the compiled doctor, in bin/bercail's own process, with its whole output and status", (ctx) => {
+  if (process.platform !== "linux") ctx.skip("the process that asks pi is read from /proc");
   const { dir, home, script, tool, doctor } = doctorHost(ctx);
   for (const name of ["herdr-app", "hc", "git", "bd", "fzf"]) tool(name);
   script("pi", 'echo "$PPID $(basename "$(readlink /proc/$PPID/exe)")" >>"$HOME/asked"');
@@ -331,8 +342,35 @@ it("on Linux, bin/bercail doctor is the compiled doctor, in bin/bercail's own pr
   expect([...new Set(asked)]).toEqual([`${cli.pid} node`]);
 });
 
-it("missing and old tools, no shell block, and a statechart with no tla-ts print as bash prints them", (ctx) => {
-  const { home, env, config, herdr, tool, installedMods, updateNotes, sameAsBash } = doctorHost(ctx);
+it("doctor looks for exactly what a deploy installs: the profile's files, Herdr's mod files and the skills, and has its todo backends", (ctx) => {
+  const { config, herdr, profile, tool, setup, report } = doctorHost(ctx);
+  for (const name of ["hc", "git", "bd", "fzf", "pi"]) tool(name, "0.1.1");
+  writeFileSync(join(dirname(config), "todo.json"), '{"targets":{"home":{"backend":"trello"}}}\n');
+  const { output } = report();
+  const named = (line: RegExp) => Array.from(output.matchAll(line), ([, name]) => name);
+  const lists = (script: string) =>
+    setup(`for n in common config bstack todo desk; do source "$ROOT/lib/$n.sh"; done\n${script}`);
+  // The deploy's own list, bar the licenses and the op shim, which doctor asks for only where a desk secret needs it.
+  const deployed = lists(`prune_for_deploy() { shift; printf '%s\\n' "$@"; exit; }\n_bstack_deploy_pi "$TMPDIR"`)
+    .split("\n")
+    .filter((file) => !/(^|\/)LICENSE|^op-shim\/op$/.test(file));
+  expect(named(/^ {2}missing {2}bstack (\/\S+) /gm).sort()).toEqual(
+    deployed.map((file) => `${profile}/${file}`).sort(),
+  );
+  expect(named(/^ {2}missing {2}Herdr mod file (\S+)$/gm)).toEqual(
+    lists(`printf '%s\\n' "\${HERDR_APP_MOD_FILES[@]}"`)
+      .split("\n")
+      .map((file) => `${herdr}/${file}`),
+  );
+  expect(named(/^ {2}missing {2}skill (\S+) at /gm)).toEqual(
+    lists(`printf '%s\\n' "\${BERCAIL_SKILL_IDS[@]}"`).split("\n"),
+  );
+  expect(output).toContain(`which bercail does not have (it has: ${lists("_todo_backends")})`);
+  expect(output).toContain(`only on herdr-core ${lists('printf %s "$DESK_HERDR_RESUME_MIN"')} or newer`);
+});
+
+it("missing and old tools, no shell block, and a statechart with no tla-ts are said, and fail", (ctx) => {
+  const { home, env, config, herdr, tool, installedMods, updateNotes, report } = doctorHost(ctx);
   for (const name of ["herdr", "git", "bd", "fzf"]) tool(name);
   tool("wt", "wt 0.79.9");
   tool("tuicr", "tuicr 0.28.0");
@@ -366,7 +404,7 @@ it("missing and old tools, no shell block, and a statechart with no tla-ts print
   mkdirSync(hypr, { recursive: true });
   writeFileSync(join(hypr, "bindings.lua"), "", { mode: 0 });
   writeFileSync(join(hypr, "bindings.conf"), "herdr-app\n");
-  const { status, output } = sameAsBash();
+  const { status, output } = report();
   expect(status).toBe(1);
   expect(output).toContain(
     `${onLinux("optional  hypr SUPER+ALT+RETURN Herdr app binding (not configured)")}\n  missing  pi (bercail bstack setup)${noSetsid}`,
@@ -375,14 +413,15 @@ it("missing and old tools, no shell block, and a statechart with no tla-ts print
   expect(output).toContain("  hint  Herdr's \ufeffup\\tx\\\\ mod changed after 0.1.18; bercail-spaces");
   expect(output).toContain("  hint  Herdr 0.3 is downloaded (running 0.0.1x)");
   expect(output).toContain("wrong  herdr is the Herdr terminal");
-  expect(output).toContain("outdated  tuicr");
+  expect(output).toMatch(/^  outdated  wt \(\S+; found 0\.79\.9, required >=0\.80\.0\)$/m);
+  expect(output).toMatch(/^  outdated  tuicr \(\S+; found 0\.28\.0, required >=0\.29\.0\) \(configured review\)$/m);
   expect(output).toContain("missing  statechart's tla-ts");
   expect(output).toContain("missing  herdr-layout.sh");
   expect(output).toContain(`missing  Herdr keys layout:bercail in ${herdr}/keys.json`);
 });
 
-it("a client install prints its header and dependencies as bash prints them", (ctx) => {
-  const { dir, env, config, share, tool, updateNotes, installedMods, setup, sameAsBash } = doctorHost(ctx);
+it("a client install checks its dependencies, Herdr's mods and keys, and its backend, and nothing else", (ctx) => {
+  const { dir, env, config, share, tool, updateNotes, installedMods, setup, report } = doctorHost(ctx);
   tool("herdr-app");
   tool("pi");
   writeFileSync(join(share, "install-mode"), "client\n");
@@ -401,7 +440,7 @@ it("a client install prints its header and dependencies as bash prints them", (c
   updateNotes(herdr, "## [9.9]\n", '{"last_run":"0.1"}');
   setup('cp -R "$ROOT/bercail/mods" "$1/"', herdr);
   installedMods(herdr, '{"spaces":{"main.js":"new"}}');
-  const { output, status } = sameAsBash({ client: true });
+  const { output, status } = report({ client: true });
   expect(status).toBe(1);
   expect(output).not.toContain("  hint  ");
   expect(output).toContain(`missing  Herdr keys layout:bercail in ${env.HERDR_APP_CONFIG_DIR}/keys.json`);
@@ -423,9 +462,9 @@ it("a client install prints its header and dependencies as bash prints them", (c
   writeFileSync(config, '[herdr]\nbackend = "box"\n');
   writeFileSync(join(share, "build-id"), `${"1".padStart(40, "0")}\n`);
   tool("hc", `Welcome to box\nbercail v9 is not a version line\nbercail v${version}`);
-  expect(sameAsBash({ client: true }).status).toBe(0);
+  expect(report({ client: true }).status).toBe(0);
   tool("hc", `bercail v0.1.0\nBuild: ${"2".padStart(40, "0")}`);
-  const older = sameAsBash({ client: true });
+  const older = report({ client: true });
   expect(older.status).toBe(1);
   expect(older.output).toContain("(run bercail update on box)");
 });
@@ -438,15 +477,16 @@ function statechart(ctx: TestContext, withLean: boolean) {
     mkdirSync(join(lean, "bin"), { recursive: true });
     for (const name of ["lean", "lake"]) writeFileSync(join(lean, "bin", name), "#!/bin/sh\n", { mode: 0o777 });
   }
-  for (const name of ["herdr-app", "hc", "git", "bd", "fzf", "pi", "tuicr"]) tool(name);
-  tool("wt", "wt v0.83.0");
+  for (const name of ["herdr-app", "hc", "git", "bd", "fzf", "pi"]) tool(name);
+  tool("wt", "wt v0.80.0");
+  tool("tuicr", "tuicr 0.29.0");
   writeFileSync(config, "[bstack]\nstatechart = true\n");
   writeFileSync(join(dir, "cli.js"), "");
   writeFileSync(join(share, "statechart.env"), `TLA_TS=${dir}/cli.js\nLEAN_SYSROOT=${lean}\n`);
   return { ...host, lean };
 }
 
-it("a statechart with tla-ts but no Lean, and a stale helper, print as bash prints them", (ctx) => {
+it("a statechart with tla-ts but no Lean, a stale helper and a host with nothing deployed are said", (ctx) => {
   const {
     dir,
     env,
@@ -461,7 +501,7 @@ it("a statechart with tla-ts but no Lean, and a stale helper, print as bash prin
     installedMods,
     updateNotes,
     setup,
-    sameAsBash,
+    report,
   } = statechart(ctx, false);
   const min = piMin();
   const old = `pi 0${min} (beta)`;
@@ -488,7 +528,7 @@ it("a statechart with tla-ts but no Lean, and a stale helper, print as bash prin
   setup('cd "$1"; cp -R "$ROOT/bercail/mods" real/herdr/', dir);
   installedMods(herdr, '{"pane":{"main.js":"new"}}');
   updateNotes(herdr, "\ufeff## [99]\nx\u2028## [98]\r## [97]\n ## [96]\n## [v95]\n## [0.2]\n", '{"last_run":"0.1"}');
-  const { output } = sameAsBash({ cwd: dir });
+  const { output } = report({ cwd: dir });
   expect(output).toContain("  hint  Herdr 0.2 is downloaded (running 0.1)");
   expect(output).toContain(
     "  hint  bercail-pane is bercail's copy of Herdr 0.1.18's pane mod and this Herdr is 0.1.2; update Herdr",
@@ -511,28 +551,41 @@ it("a statechart with tla-ts but no Lean, and a stale helper, print as bash prin
   expect(output).toContain("ok  Herdr keys layout:bercail");
 });
 
-it("a statechart with tla-ts and Lean prints as bash prints it", (ctx) => {
-  const { dir, herdr, lean, updateNotes, bridgeSettings, bridgePin, setup, sameAsBash } = statechart(ctx, true);
+it("a statechart with tla-ts and Lean is ok, as are tools at their minimum, and each Pi app key the layout takes is named", (ctx) => {
+  const { dir, herdr, lean, updateNotes, bridgeSettings, bridgePin, setup, report } = statechart(ctx, true);
   mkdirSync(herdr);
-  const defaults = `source "$ROOT/lib/doctor.sh"; printf '%s\\n' "$PI_APP_KEYS"`;
   setup(
-    `${defaults} | jq '{"layout:bercail": ([.[] | strings, arrays[] | gsub("\\\\+"; "-") | {(.): "pi"}] | add
+    `printf '%s\\n' "$2" | jq '{"layout:bercail": ([.[] | strings, arrays[] | gsub("\\\\+"; "-") | {(.): "pi"}] | add
     + {"ctrl-shift-a": "other"}), "layout:other": {"ctrl-shift-a": "bercail-desk.agent"}}' >"$1/keys.json"`,
     herdr,
+    PI_APP_KEYS,
   );
   updateNotes(herdr, "## [0.1.11]\n", '{"last_run":"\\ufeff0.1.9"}');
   bridgeSettings();
-  const { output } = sameAsBash();
+  const { output } = report();
   expect(output).toContain(`  missing  bridge ${bridgePin()} (bercail bstack setup)`);
   expect(output).not.toContain("hint  Herdr");
   expect(output).toContain("missing  Herdr keys layout:bercail");
-  const count = Number(setup(`${defaults} | jq '[.[] | strings, arrays[]] | length'`));
-  expect(output.split("\n").filter((line) => line.startsWith("  shadowed  Pi app."))).toHaveLength(count);
+  const taken = Object.values(JSON.parse(PI_APP_KEYS)).flat();
+  expect(output.split("\n").filter((line) => line.startsWith("  shadowed  Pi app."))).toHaveLength(taken.length);
   expect(output).toContain(`ok  statechart (tla-ts ${dir}/cli.js; Lean ${lean})`);
+  // Each at its minimum.
+  expect(output).toMatch(/^  ok  wt \(\S+; found 0\.80\.0, required >=0\.80\.0\)$/m);
+  expect(output).toMatch(/^  ok  tuicr \(\S+; found 0\.29\.0, required >=0\.29\.0\) \(configured review\)$/m);
 });
 
-it("a statechart.env whose last LEAN_SYSROOT is empty prints as bash prints it", (ctx) => {
-  const { share, herdr, updateNotes, sameAsBash } = statechart(ctx, true);
+it("a statechart with tla-ts but no node to run it is missing node", (ctx) => {
+  const { util, doctor } = statechart(ctx, true);
+  rmSync(join(util, "node"));
+  const { output, status } = doctor("node");
+  expect(status).toBe(1);
+  expect(output).toContain(
+    "\n  missing  node, which runs statechart's tla-ts (install Node.js 22.18 or later)\n\nIntegration:",
+  );
+});
+
+it("a statechart.env whose last LEAN_SYSROOT is empty keeps the one before it", (ctx) => {
+  const { share, herdr, updateNotes, report } = statechart(ctx, true);
   appendFileSync(join(share, "statechart.env"), "LEAN_SYSROOT=\n");
   mkdirSync(herdr);
   writeFileSync(
@@ -545,7 +598,7 @@ it("a statechart.env whose last LEAN_SYSROOT is empty prints as bash prints it",
     '{"layout:bercail":{"ctrl-shift-a":"bercail-desk.agent","alt-up":"up"}} []',
   );
   updateNotes(herdr, "## [2.1]\n## [2.01]\n", '{"last_run":"2.001"}');
-  const { output } = sameAsBash();
+  const { output } = report();
   expect(output).toContain("  hint  Herdr 2.1 is downloaded (running 2.001)");
   expect(output).toContain("ok  Herdr keys layout:bercail");
   expect(output).toContain(
@@ -554,7 +607,7 @@ it("a statechart.env whose last LEAN_SYSROOT is empty prints as bash prints it",
   expect(output).toContain("ok  statechart");
 });
 
-it("an installed hc older than Herdr's own resume warns as bash warns, and changes neither doctor's status", (ctx) => {
+it("an installed hc older than Herdr's own resume warns, and never changes the status", (ctx) => {
   const { dir, tool, doctor } = doctorHost(ctx);
   for (const name of ["herdr-app", "git", "bd", "fzf", "pi"]) tool(name);
   tool("hc", "hc 0.1.22");
@@ -566,22 +619,17 @@ it("an installed hc older than Herdr's own resume warns as bash warns, and chang
       .split("\n")
       .filter((line) => line.includes("predates"))
       .join("\n");
-  function both(hc: string) {
-    const bash = doctor("bash", { hc });
-    const compiled = doctor("node", { hc });
-    return { bash, compiled, bashWarn: warning(bash.bytes), warn: warning(compiled.bytes) };
+  function ask(hc: string) {
+    const { status, output } = doctor("node", { hc });
+    return { status, warn: warning(output) };
   }
-  const old = both("");
+  const old = ask("");
   expect(old.warn).toBe(
     "  warning  installed hc 0.1.22 predates Herdr's own resume: desks come back after a reboot by themselves only on herdr-core 0.1.23 or newer (else bercail desk restore)",
   );
-  expect(old.warn).toBe(old.bashWarn);
-  const overridden = both(spaced);
+  const overridden = ask(spaced);
   expect(overridden.warn).toContain("installed hc 0.1.21 predates");
-  expect(overridden.warn).toBe(overridden.bashWarn);
   tool("hc", "hc 0.1.23");
-  const current = both("");
-  expect(current.bashWarn + current.warn).toBe("");
-  expect(current.bash.status).toBe(old.bash.status);
-  expect(current.compiled.status).toBe(old.compiled.status);
+  const current = ask("");
+  expect(current).toEqual({ status: old.status, warn: "" });
 });

@@ -285,40 +285,6 @@ SH
   [[ " ${BSTACK_PI_ARGV[*]} " == *" --skill $AGENTS_SKILLS_DIR/statechart "* ]] || fail "on, yet: ${BSTACK_PI_ARGV[*]}"
 }
 
-@test "doctor names statechart's missing tla-ts, node or Lean only while statechart is on" {
-  libs
-  local out rc=0
-  out="$(_doctor_statechart)" || rc=$?
-  [[ "$rc" -eq 0 && -z "$out" ]] || fail "off: exit $rc, $out"
-  statechart_on
-  rc=0
-  out="$(_doctor_statechart)" || rc=$?
-  [[ "$rc" -eq 1 && "$out" == *"missing  statechart"*"bercail reconfigure"* ]] || fail "on, no tla-ts: exit $rc, $out"
-  mkdir -p "${CLI%/*}" && : >"$CLI"
-  printf 'TLA_TS=%s\n' "$CLI" >"$ENV_FILE"
-  rc=0
-  out="$(PATH="$SYS" _doctor_statechart)" || rc=$?
-  [[ "$rc" -eq 1 && "$out" == *"missing  node"* ]] || fail "on, no node: exit $rc, $out"
-  ln -s "$BIN/npm" "$SYS/node"
-  rc=0
-  out="$(PATH="$SYS" _doctor_statechart)" || rc=$?
-  [[ "$rc" -eq 1 && "$out" == *"missing  statechart's Lean 4"*"TLA+ check works without it"* ]] || fail "on, no Lean: exit $rc, $out"
-  local lean="$BATS_TEST_TMPDIR/lean"
-  mkdir -p "$lean/bin" && printf '#!/bin/sh\n' >"$lean/bin/lean" && cp "$lean/bin/lean" "$lean/bin/lake" && chmod +x "$lean"/bin/*
-  printf 'TLA_TS=%s\nLEAN_SYSROOT=%s\n' "$CLI" "$lean" >"$ENV_FILE"
-  rc=0
-  out="$(PATH="$SYS" _doctor_statechart)" || rc=$?
-  [[ "$rc" -eq 0 && "$out" == *"ok  statechart (tla-ts $CLI; Lean $lean)"* ]] || fail "on: exit $rc, $out"
-}
-
-@test "doctor counts [bstack] statechart as a key bercail reads" {
-  libs
-  statechart_on
-  local out
-  out="$(doctor_config)"
-  [[ "$out" != *unknown* ]] || fail "$out"
-}
-
 # --- the wrapper -------------------------------------------------------------
 
 # This checkout's wrapper, java shim and pi-chart beside a stand-in for upstream's

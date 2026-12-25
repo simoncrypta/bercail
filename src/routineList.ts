@@ -271,8 +271,8 @@ const tickStamp = (at: string, now: number) => {
   return localStamp(Number.isNaN(new Date(time * 1000).getTime()) ? 0 : time);
 };
 
-// Doctor and Shep share Bash's loop line. Without jq there is no last tick.
-export const routineLoopStatus = Effect.fn(function* (caller: "bash" | "doctor") {
+// The loop's line, for doctor and shep status, which also shows flock's error. Without jq there is no last tick.
+export const routineLoopStatus = Effect.fn(function* (caller: "shep" | "doctor") {
   const { dir, flock, held, now } = yield* routineFiles();
   const jq = yield* (yield* Which).find("jq");
   let last = "never ticked";
@@ -292,7 +292,7 @@ export const routineLoopStatus = Effect.fn(function* (caller: "bash" | "doctor")
       last = `last tick ${ticked}`;
     }
   }
-  const running = yield* held(`${dir}/.loop.lock`, caller === "bash");
+  const running = yield* held(`${dir}/.loop.lock`, caller === "shep");
   const line = running
     ? `routine loop: running, ${last}`
     : `routine loop: not running (${last}); the desk mod starts it while Herdr is open, or run bercail routine start`;

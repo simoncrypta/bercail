@@ -471,22 +471,6 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
   [[ "$out" == *"already running"* && "$out" != *']7577;'* ]] || fail "$(printf %q "$out")"
 }
 
-@test "doctor fails without a loop when routines are declared" {
-  declare_routine a
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/routine.sh"
-  out="$(doctor_routines)" && fail "doctor passed without a loop: $out"
-  grep -q '^  missing  routine loop: not running' <<<"$out" || fail "$out"
-  mkdir -p "$STATE"
-  exec {held}>>"$STATE/.loop.lock"
-  flock -n "$held"
-  out="$(doctor_routines)" || fail "doctor failed with a loop: $out"
-  grep -q '^  ok  routine loop: running' <<<"$out" || fail "$out"
-  exec {held}>&-
-}
-
 @test "the board gets one line, only when a routine failed or is paused" {
   declare_routine a
   declare_routine b

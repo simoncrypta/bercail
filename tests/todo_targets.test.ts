@@ -97,7 +97,7 @@ it("a todo.json bercail did not write stops every reader with one line, and reac
     expect(fail(...args)).toBe(broken);
 });
 
-it("without a jq that runs, Bash's doctor and commands say so, not that there is no target", (ctx) => {
+it("without a jq that runs, the commands say so, not that there is no target", (ctx) => {
   const { dir, targets, checked } = setup(ctx);
   writeJson(targets, { default: "home", targets: { home: basecamp("1") } });
   const tools = join(dir, "tools");
@@ -106,7 +106,6 @@ it("without a jq that runs, Bash's doctor and commands say so, not that there is
     symlinkSync(tool, join(tools, basename(tool)));
   const said = (call: string, status: number) =>
     checked(["bash", "-c", `${LIBS}; PATH="$1"; ${call}`, "no-jq", tools], status);
-  expect(said("doctor_todo", 0)).toBe("  broken  todos: jq: command not found");
   expect(said("todo_done 41 --target home", 1)).toBe("bercail todo: jq: command not found");
   // list and show need none, only the CLI.
   for (const call of ["list", "show 41"])
@@ -114,22 +113,18 @@ it("without a jq that runs, Bash's doctor and commands say so, not that there is
       /^bercail todo: basecamp todos (list|show) failed: cannot run basecamp$/,
     );
   writeFileSync(join(tools, "jq"), "#!/bin/sh\necho 'jq: boom' >&2\nexit 127\n", { mode: 0o755 });
-  expect(said("doctor_todo", 0)).toBe("  broken  todos: jq: boom");
   expect(said("todo_done 41 --target home", 1)).toBe("jq: boom");
 });
 
-it("the board and Bash's doctor read the targets, or say why they cannot, when Node warns on stderr", (ctx) => {
-  const { targets, checked, board, env } = setup(ctx);
+it("the board reads the targets, or says why it cannot, when Node warns on stderr", (ctx) => {
+  const { targets, board, env } = setup(ctx);
   Object.assign(env, { NO_COLOR: "1", FORCE_COLOR: "1" });
-  const doctor = () => checked(["bash", "-c", `${LIBS}; doctor_todo`]);
   writeJson(targets, { targets: { home: { backend: "trello" } } });
   const trello = 'todo target "home" names backend "trello", which bercail does not have (it has: basecamp fizzy)';
   expect(board().todos).toEqual([`- todos in home: ${trello}`]);
-  expect(doctor()).toBe(`  unknown  todos home: ${trello}`);
   writeJson(targets, { targets: { home: { backend: "tre\nllo" } } });
   expect(board().todos).toEqual([`- todos in home: ${trello.replace("trello", "tre llo")}`]);
   writeFileSync(targets, "[]");
   const broken = `${targets} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`;
   expect(board().todos).toEqual([`- todos: ${broken}`]);
-  expect(doctor()).toBe(`  broken  todos: ${broken}`);
 });

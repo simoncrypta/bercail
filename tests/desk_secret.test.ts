@@ -3,7 +3,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, type TestContext, vi } from "vite-plus/test";
-import { shellChild } from "./shell_child.ts";
+import { DOCTOR, shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -38,7 +38,7 @@ case "\\$1" in
 esac
 EOF
     export PATH="$BIN:/usr/bin:/bin"
-    for tool in curl mise brew wget hc herdr-app op; do
+    for tool in curl mise brew wget hc herdr-app op pi claude; do
       command -v "$tool" >/dev/null 2>&1 || continue
       printf '#!/bin/sh\\necho "%s $*" >>"$BATS_TEST_TMPDIR/blocked"\\nexit 127\\n' "$tool" >"$BIN/$tool"
       chmod +x "$BIN/$tool"
@@ -189,26 +189,25 @@ EOF
 
 it("doctor says present, 0600, service account, or what is wrong, and never the token", async (ctx) => {
   const { direct, predicate, localOut } = await fixture(ctx);
-  await direct(`source "$ROOT/lib/common.sh"
-    source "$ROOT/lib/desk-secret.sh"
-    mkdir -p "$BERCAIL_SHARE_DIR/pi/op-shim"
-    cp "$SHIM" "$BERCAIL_SHARE_DIR/pi/op-shim/op"`);
+  await direct(`share="$HOME/.local/share/bercail/pi/op-shim"
+    mkdir -p "$share"
+    cp "$SHIM" "$share/op"`);
   await localOut("shell");
-  const doctor = () => predicate('out="$(doctor_desk_secrets)"');
-  expect(await doctor()).toBe(true);
+  const doctor = () => direct(`out="$(${DOCTOR} | grep 'desk secret for')" || true`);
+  await doctor();
   expect(await predicate('[[ "$out" == "  ok  desk secret for $REPO: present, 0600, service account" ]]')).toBe(true);
   await direct(String.raw`printf '#!/bin/sh\nexit 1\n' | sys_op`);
-  expect(await doctor()).toBe(false);
+  await doctor();
   expect(await predicate('[[ "$out" == *"failing  desk secret for $REPO: op whoami"* ]]')).toBe(true);
   await direct("sys_op </dev/null");
-  expect(await doctor()).toBe(false);
+  await doctor();
   expect(
     await predicate(
       '[[ "$out" == *"missing  op (the 1Password CLI) in /usr/bin, /usr/local/bin or /opt/homebrew/bin"* ]]',
     ),
   ).toBe(true);
   await direct('chmod 644 "$SECRET"');
-  expect(await doctor()).toBe(false);
+  await doctor();
   expect(await predicate('[[ "$out" == *"unusable  desk secret for $REPO: $SECRET is readable by others"* ]]')).toBe(
     true,
   );

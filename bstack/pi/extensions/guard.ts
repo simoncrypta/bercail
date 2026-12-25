@@ -7180,7 +7180,7 @@ async function ownOrigin(read: Read, dir: string): Promise<string> {
 }
 
 // Where Entire's pre-push hook sends checkpoints (full agent transcripts) beside a push:
-// nowhere, origin, or elsewhere (lib/doctor.sh reads the same settings).
+// nowhere, origin, or elsewhere (src/commands/doctor.ts reads the same settings).
 function checkpointsGo(top: string): "nowhere" | "origin" | "elsewhere" {
   let settings: Record<string, any> = {};
   for (const file of ["settings.json", "settings.local.json"])

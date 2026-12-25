@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
+import { ROOT } from "./shell.ts";
 import { cli, homeList, json, lesentiel, read, todo, url, writeJson } from "./todo.ts";
 
 it('an old [todo.basecamp] in config.toml is the default target "config": add, list, show and done reach its list', (ctx) => {
@@ -247,7 +248,8 @@ it("a Basecamp error reaches the person in one line, and nothing is recorded", (
 });
 
 it("doctor has a line per target, whether its list answers, and a hint to move config.toml's list; never the token", (ctx) => {
-  const { basecamp, legacy, config, bc, log, targets, stub, checked, ok } = todo(ctx);
+  const { basecamp, legacy, config, bc, log, targets, stub, checked, ok, needNode } = todo(ctx);
+  needNode();
   basecamp();
   const auth = join(bc, "auth.json");
   writeJson(auth, {
@@ -257,17 +259,7 @@ it("doctor has a line per target, whether its list answers, and a hint to move c
   // The auth response belongs on jq's stdin, not its command line.
   stub("jq", 'printf "jq %s\\n" "$*" >>"$LOG"; PATH=/usr/bin:/bin exec jq "$@"');
   function doctor() {
-    // As in bash_doctor: this is the Bash doctor, not Linux's compiled one.
-    const output = checked(
-      [
-        "bash",
-        "-euo",
-        "pipefail",
-        "-c",
-        'source "$ROOT/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done; cmd_doctor',
-      ],
-      1,
-    );
+    const output = checked([join(ROOT, "bin/bercail"), "doctor"], 1);
     expect(output).not.toContain("SECRET-TOKEN");
     expect(read(log)).not.toContain("SECRET-TOKEN");
     return output.split("\n");

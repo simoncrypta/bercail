@@ -1008,62 +1008,6 @@ QUERY
   routine run "${long:1}" >/dev/null || fail "64 is fine"
 }
 
-@test "doctor names each bad routine and does not call their keys unknown" {
-  cat >>"$CONFIG" <<'EOF'
-[routine.good]
-command = ["true"]
-every = "2h"
-
-[routine.both]
-run = "cleanup"
-command = ["true"]
-every = "1h"
-
-[routine.nowhen]
-command = ["true"]
-
-[routine.toosoon]
-command = ["true"]
-every = "0h"
-
-[routine.typo]
-command = ["true"]
-every = "1d"
-evry = "1d"
-
-[routine."has.dot"]
-command = ["true"]
-every = "1d"
-
-[routine.issues]
-run = "issues"
-every = "4h"
-repo = "~/Work/bercail"
-label = "routine"
-source = "command"
-source_command = ["true"]
-EOF
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/config.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/routine.sh"
-  # The loop runs: only the entries are under test.
-  mkdir -p "$STATE"
-  exec {loop}>>"$STATE/.loop.lock"
-  flock -n "$loop"
-  out="$(doctor_config; doctor_routines)" || fail "a bad routine is not a failure: $out"
-  grep -qx '  invalid  routine both: run and command are both set' <<<"$out" || fail "$out"
-  grep -qx '  invalid  routine nowhen: no at or every' <<<"$out" || fail "$out"
-  grep -qx '  invalid  routine toosoon: every must be <n>m, <n>h or <n>d, at least 1m, not 0h' <<<"$out" || fail "$out"
-  grep -qx '  invalid  routine "has.dot": a name is letters, digits, - and _, at most 64 of them' <<<"$out" || fail "$out"
-  grep -qx '  ok  routine good: every 2h' <<<"$out" || fail "$out"
-  grep -q 'unknown  \[routine.typo\] evry (nothing reads it)' <<<"$out" || fail "$out"
-  ! grep -q 'unknown  \[routine.good\]' <<<"$out" || fail "$out"
-  ! grep -q 'unknown  \[routine.issues\]' <<<"$out" || fail "$out"
-}
-
 @test "the statechart was last checked on the spec, configs and view as they are" {
   cd "$ROOT/tests/statechart/routine-run"
   sha256sum --quiet -c sha256sums || fail "stale: run tests/statechart/routine-run/check.sh"

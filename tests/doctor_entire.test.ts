@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { isolate } from "./shell.ts";
+import { isolate, ROOT } from "./shell.ts";
 
 const hooks = ["prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite", "pre-push"];
 const hook = "#!/bin/sh\n# Entire CLI hooks\n";
@@ -11,8 +11,10 @@ const setupHint =
   "hint  Brain is not set up here (you run, in a clean main checkout: entire brain setup --no-backfill --no-daemon --no-agent-hooks";
 
 function project(ctx: TestContext) {
-  const { dir, home, env, run, stub, need } = isolate();
+  const { dir, home, env, run, stub, need, needNode } = isolate();
   need(ctx, "git", "jq");
+  needNode();
+  for (const tool of ["pi", "claude", "hc", "herdr-app", "op", "bd"]) stub(tool, "exit 1");
   const bin = join(dir, "bin");
   const work = join(dir, "work");
   const repo = join(work, "repo");
@@ -53,17 +55,12 @@ function project(ctx: TestContext) {
   writeFileSync(trust, `{${JSON.stringify(work)}: true}\n`);
 
   function doctor(visibility?: "PRIVATE" | "PUBLIC", extra: NodeJS.ProcessEnv = {}) {
-    const { status, output } = run(
-      [
-        "bash",
-        "-ec",
-        `for lib in common deps doctor; do source "$ROOT/lib/$lib.sh"; done
-      doctor_entire 2>"$TMPDIR/err"`,
-      ],
-      { cwd: repo, env: { GH_VISIBILITY: visibility, ...extra } },
-    );
-    expect(status, output).toBe(0);
-    return output;
+    const { output } = run(["node", join(ROOT, "src/main.ts"), "doctor"], {
+      cwd: repo,
+      env: { GH_VISIBILITY: visibility, ...extra },
+    });
+    // The Entire section alone, header to blank line: this home lacks the rest.
+    return /^Entire \(.*?(?=\n\n)/ms.exec(output)?.[0] ?? "";
   }
   const ghCalls = () => readFileSync(join(dir, "gh.log"), "utf8").split("\n");
   return { dir, bin, home, repo, settings, local, trust, git, doctor, ghCalls };
@@ -129,7 +126,7 @@ it("entire 0.14.0 is old and says why; 0.14.1 is ok", (ctx) => {
   expect(doctor("PRIVATE", { ENTIRE_FAKE_VERSION: "0.14.1" })).toContain("ok  entire 0.14.1");
 });
 
-it("no entire, a missing hook, an old entire, an untracked extension and no trust are said, and never fail doctor", (ctx) => {
+it("no entire, a missing hook, an old entire, an untracked extension and no trust are said", (ctx) => {
   const { doctor, git, repo, bin, trust } = enabled(ctx);
   const push = join(repo, ".git/hooks/pre-push");
   rmSync(push);

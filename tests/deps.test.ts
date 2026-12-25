@@ -41,10 +41,6 @@ async function fixture() {
     setup
 
     fail() { printf 'FAIL: %s\\n' "$*" >&2; return 1; }
-    bash_doctor() {
-      bash -c 'set -euo pipefail; source "$ROOT/lib/common.sh"; for n in "\${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done; cmd_doctor'
-    }
-
     assert_eq() {
       local expected="$1" actual="$2" label="$3"
       [[ "$actual" == "$expected" ]] || fail "$label (expected '$expected', got '$actual')"
@@ -88,24 +84,6 @@ async function fixture() {
         }
         install_herdr_app
       ) >"$out/output" 2>&1 && rc=0 || rc=1
-    }
-
-    # Bash's doctor on a host with herdr (the terminal) but no Herdr app. Sets out and rc.
-    top_level_doctor() {
-      local case_dir="$BATS_TEST_TMPDIR/top-level-doctor" cmd
-      mkdir -p "$case_dir/bin" "$case_dir/home"
-      # Its PATH ends in /usr/bin:/bin, where doctor would run the real pi and claude.
-      PATH=/usr/bin:/bin guard_tools "$case_dir/bin" hc herdr-app
-      for cmd in herdr git wt bd fzf jq tuicr; do
-        ln -s /bin/true "$case_dir/bin/$cmd"
-      done
-      if out="$(HOME="$case_dir/home" SHELL=/bin/bash \\
-        PATH="$case_dir/bin:/usr/bin:/bin" \\
-        bash_doctor 2>&1)"; then
-        rc=0
-      else
-        rc=$?
-      fi
     }
 
     # worktrunk's last fallback downloads its GitHub release. Upstream ships
@@ -153,24 +131,6 @@ async function fixture() {
         curl() { printf 'printf "%%s" "\${TUICR_INSTALL_YES:-prompt}" >"%s/seen-%s"\\n' "$tuicr_out" "$mode"; }
         install_tuicr_binary
       ) >/dev/null 2>&1 || true   # tuicr stays "missing": the stub installs nothing
-    }
-
-    # doctor_dependencies with a wt that reports version $1. Sets out and rc.
-    doctor_with_wt() {
-      local bin="$BATS_TEST_TMPDIR/wt-bin"
-      mkdir -p "$bin"
-      printf '#!/bin/sh\\necho "wt v%s"\\n' "$1" >"$bin/wt"
-      chmod +x "$bin/wt"
-      if out="$(PATH="$bin:$PATH" doctor_dependencies 2>&1)"; then rc=0; else rc=$?; fi
-    }
-
-    # doctor_dependencies with a tuicr that reports version $1. Sets out and rc.
-    doctor_with_tuicr() {
-      local bin="$BATS_TEST_TMPDIR/tuicr-bin"
-      mkdir -p "$bin"
-      printf '#!/bin/sh\\necho "tuicr %s"\\n' "$1" >"$bin/tuicr"
-      chmod +x "$bin/tuicr"
-      if out="$(PATH="$bin:$PATH" doctor_dependencies 2>&1)"; then rc=0; else rc=$?; fi
     }
 
     # install_dependencies with a stand-in compiled bercail that runs ($1 = yes) or
@@ -245,40 +205,6 @@ it("comparator: malformed input is rejected", async () => {
   await direct(`declare rc
     if version_at_least garbage 0.20.0; then rc=0; else rc=$?; fi`);
   await check('assert_eq "2" "$rc" "comparator: malformed input is rejected"');
-});
-
-it("doctor flags a worktrunk older than the shell block can read", async () => {
-  const { direct, check } = await fixture();
-  await direct("doctor_with_wt 0.79.9");
-  await check(
-    'grep -q "^  outdated  wt (.*; found 0.79.9, required >=0.80.0)$" <<<"$out" || fail "an old wt must be outdated: $out"',
-  );
-  await check('[[ "$rc" -ne 0 ]] || fail "an old wt must count as a failure"');
-});
-
-it("doctor accepts worktrunk at its minimum", async () => {
-  const { direct, check } = await fixture();
-  await direct("doctor_with_wt 0.80.0");
-  await check(
-    'grep -q "^  ok  wt (.*; found 0.80.0, required >=0.80.0)$" <<<"$out" || fail "wt 0.80.0 must be ok: $out"',
-  );
-});
-
-it("doctor flags a tuicr whose q can drop review-pr's seeded drafts", async () => {
-  const { direct, check } = await fixture();
-  await direct("doctor_with_tuicr 0.28.0");
-  await check(
-    'grep -q "^  outdated  tuicr (.*; found 0.28.0, required >=0.29.0) (configured review)$" <<<"$out" || fail "tuicr 0.28.0 must be outdated: $out"',
-  );
-  await check('[[ "$rc" -ne 0 ]] || fail "an old tuicr must count as a failure"');
-});
-
-it("doctor accepts tuicr at its minimum", async () => {
-  const { direct, check } = await fixture();
-  await direct("doctor_with_tuicr 0.29.0");
-  await check(
-    'grep -q "^  ok  tuicr (.*; found 0.29.0, required >=0.29.0) (configured review)$" <<<"$out" || fail "tuicr 0.29.0 must be ok: $out"',
-  );
 });
 
 it("install_dependencies hands the tools to the compiled install, never with the piped script as its stdin, ~/.local/bin on its PATH", async () => {
@@ -401,16 +327,6 @@ it("install_herdr_app passes and downloads nothing when the app and hc are there
   await direct("install_herdr_app_with both");
   await check('assert_eq "0" "$rc" "install_herdr_app passes when both are there"');
   await check('assert_eq "" "$(cat "$out/curl.log" 2>/dev/null)" "a present app and hc download nothing"');
-});
-
-it("doctor distinguishes the Herdr terminal from the missing app and still checks the layout", async () => {
-  const { direct, check } = await fixture();
-  await direct("top_level_doctor");
-  await check('assert_eq "1" "$rc" "top-level doctor fails without the Herdr app"');
-  await check('assert_contains "$out" "missing  herdr-app" "top-level doctor names herdr-app"');
-  await check('assert_contains "$out" "missing  hc" "top-level doctor names hc"');
-  await check('assert_contains "$out" "wrong  herdr is the Herdr terminal" "doctor identifies the terminal"');
-  await check('assert_contains "$out" "missing  Herdr layout" "top-level doctor checks the bercail layout"');
 });
 
 it("worktrunk fallback installs a working wt from the Linux musl archive", async () => {

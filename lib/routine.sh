@@ -134,10 +134,6 @@ routine_entry() {
   printf '%s' "$entry"
 }
 
-_routine_schedule() {
-  jq -r 'if .at then "at \(.at)" else "every \(.every)" end' <<<"$1"
-}
-
 # state.json, with what a routine that never ran has. One that cannot be read
 # is an error: writing over it would lose what was sent and the events waiting.
 # outputs lists the emitted runs whose findings are kept, oldest first. A
@@ -258,37 +254,4 @@ cmd_routine() {
     start) [[ $# -eq 1 ]] || usage "error: $usage"; routine_start_loop; log "the routine loop runs as hc terminal $ROUTINE_LOOP" ;;
     *) usage "error: $usage" ;;
   esac
-}
-
-# doctor: each routine, and what is wrong with a bad one. Without flock no
-# routine can run, so that fails; a bad entry is named, not a failure.
-doctor_routines() {
-  local entries entry line left failures=0
-  entries="$(routine_entries)"
-  [[ -n "$entries" ]] || return 0
-  log ""
-  log "Routines ([routine.<name>] in $BERCAIL_USER_CONFIG):"
-  if ! command -v flock >/dev/null 2>&1; then
-    log "  missing  flock: no routine runs without it; install it (util-linux on Linux, brew install flock on macOS)"
-    failures=1
-  fi
-  if line="$(run_compiled routine loop-status)"; then
-    log "  ok  $line"
-  else
-    [[ -z "$line" ]] || log "  missing  $line"
-    failures=1
-  fi
-  while IFS= read -r entry; do
-    if jq -e '.errors == []' <<<"$entry" >/dev/null; then
-      log "  ok  routine $(jq -r .name <<<"$entry"): $(_routine_schedule "$entry")"
-      # What an entire-dispatch run could not fit in its dispatch.
-      if [[ "$(jq -r .run <<<"$entry")" == entire-dispatch ]] \
-        && left="$(cat "$(routine_dir)/$(jq -r .name <<<"$entry")/left-out" 2>/dev/null)" && [[ -n "$left" ]]; then
-        log "  warning  routine $(jq -r .name <<<"$entry"): its last dispatch left out $left; a dispatch takes at most 5 repos, in one jurisdiction"
-      fi
-    else
-      log "  invalid  routine $(_routine_label "$(jq -r .name <<<"$entry")"): $(jq -r '.errors | join("; ")' <<<"$entry")"
-    fi
-  done <<<"$entries"
-  return "$failures"
 }

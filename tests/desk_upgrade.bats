@@ -227,7 +227,7 @@ reload_config() {
   install_release this
   rm -f "$home/.local/share/bercail/source-path"
   serve_new_release
-  # On Linux its doctor is the compiled one, which the release brings.
+  # Its doctor is the compiled one, which the release brings.
   release_compiled "$box/new" || return
   # The next release: its update has a step this one's does not, and a new lib file.
   sed -i 's/^  show_summary$/  show_summary; log "a step of the next release"/' "$box/new/bin/bercail"

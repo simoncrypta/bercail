@@ -1,7 +1,6 @@
 // config.toml: its keys and their types as one Schema, read with the same
-// subset reader as bash (lib/toml.sh). Every key bercail reads is in ConfigFile;
-// lib/config.sh's BERCAIL_CONFIG_KEYS lists the same ones while bash still
-// reads the file too, and tests/config.test.ts holds the two together.
+// subset reader as bash (lib/toml.sh). Every key bercail reads is in ConfigFile,
+// those only bash reads too.
 import { isUtf8 } from "node:buffer";
 import { Context, Effect, FileSystem, Layer, Option, Schema, SchemaAST } from "effect";
 import { Paths } from "./capabilities.ts";
@@ -99,7 +98,7 @@ export const ConfigFile = Schema.Struct({
 export type ConfigFile = typeof ConfigFile.Type;
 
 // The tables that take a name ([policy."<repo>"]), and every "table key" a
-// table reads, as BERCAIL_CONFIG_KEYS writes them. [git]'s keys are paths.
+// table reads. [git]'s keys are paths.
 const keyed = new Set<string>();
 const known = new Set<string>();
 const walk = (ast: SchemaAST.AST, table: string) => {
@@ -122,7 +121,7 @@ const walk = (ast: SchemaAST.AST, table: string) => {
 walk(ConfigFile.ast, "");
 export const knownKeys: ReadonlySet<string> = known;
 
-// CONFIG_TABLE_JQ: a named table goes by its kind; a bare [policy] or one
+// A named table goes by its kind; a bare [policy] or one
 // nested deeper names nothing a key could belong to.
 export const tableName = (section: ReadonlyArray<string>) => {
   const [kind = ""] = section;
@@ -155,7 +154,7 @@ const shown = (record: { readonly value?: TomlValue; readonly raw?: string }) =>
 
 const choices = (words: ReadonlyArray<string>) => `${words.slice(0, -1).join(", ")}, or ${words.at(-1)}`;
 
-// doctor_config: keys nothing reads, [git] values that are no backend, and
+// For doctor: keys nothing reads, [git] values that are no backend, and
 // lines the reader cannot take, each named once. None of them is a failure.
 export const problems = (all: ReadonlyArray<TomlRecord>): ReadonlyArray<string> => {
   const lines = all.flatMap((record) => {

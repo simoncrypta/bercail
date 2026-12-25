@@ -499,6 +499,10 @@ _scratch_tmp_each_old() {
   done < <(find "$root" -mindepth 1 -maxdepth 1 -user "$uid" ! -type s -print0 2>/dev/null)
 }
 
+_scratch_tmp_size() {
+  numfmt --to=iec --from-unit=1024 "${1:-0}"
+}
+
 _scratch_tmp_would_remove() {
   local kb
   kb="$(du -sk --one-file-system -- "$1" 2>/dev/null | cut -f1)"
@@ -599,57 +603,6 @@ scratch_run() {
   fi
   "$@" || rc=$?
   exit "$rc"
-}
-
-_scratch_name_leftover() {
-  local size
-  [[ -d "$1" && ! -L "$1" ]] || return 0
-  # du fails on a folder it cannot read all of; what it measured still counts.
-  size="$(du -sh "$1" 2>/dev/null | cut -f1)" || true
-  log "  leftover  $1 (${size:-?}; bercail scratch sweep removes it)"
-  SCRATCH_LEFTOVER=1
-}
-
-# doctor: name each folder a run left behind, with its size.
-doctor_scratch() {
-  local root
-  root="$(scratch_root)"
-  SCRATCH_LEFTOVER=0
-  log ""
-  log "Scratch (each agent's TMPDIR):"
-  if [[ -e "$root" || -L "$root" ]] && ! _scratch_root_ok "$root"; then
-    log "  invalid  $root is a link or not yours alone, so agents run without scratch (remove it; the next agent makes it)"
-    return 0
-  fi
-  _scratch_each_ended _scratch_name_leftover
-  [[ "$SCRATCH_LEFTOVER" -eq 1 ]] || log "  ok  no leftover scratch in $(scratch_root)"
-}
-
-_scratch_tmp_size() {
-  numfmt --to=iec --from-unit=1024 "${1:-0}"
-}
-
-# doctor: the temp dir's use against its size, and the last sweep of it.
-doctor_scratch_tmp() {
-  local root used size record at removed days
-  root="$(scratch_tmp_root)"
-  log ""
-  log "Temp dir ($root; each recorded desk's start and end sweeps your entries older than $SCRATCH_TMP_DAYS days):"
-  # Decimal, as df writes them: a leading 0 must not read as octal.
-  if read -r used size < <(df -k --output=used,size "$root" 2>/dev/null | tail -n 1) \
-    && [[ "$used" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]] && used=$((10#$used)) size=$((10#$size)) && ((size > 0)); then
-    if ((used * 100 / size >= 80)); then
-      log "  high  $(_scratch_tmp_size "$used") used of $(_scratch_tmp_size "$size") ($((used * 100 / size))%); bercail scratch sweep --dry-run --days 1 lists what a sweep would take"
-    else
-      log "  ok  $(_scratch_tmp_size "$used") used of $(_scratch_tmp_size "$size") ($((used * 100 / size))%)"
-    fi
-  fi
-  record="$(_scratch_tmp_record)"
-  if IFS=$'\t' read -r at removed days < <(jq -r '[.at, .removed, .days] | @tsv' "$record" 2>/dev/null); then
-    log "  ok  last sweep $at: removed $removed entries older than $days days"
-  else
-    log "  none  no sweep yet (each desk's start runs one; so does bercail scratch sweep)"
-  fi
 }
 
 cmd_scratch() {

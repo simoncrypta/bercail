@@ -1,8 +1,10 @@
 // Layout defaults, the review command, and the CLI that reads and writes them.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vite-plus/test";
-import { shellChild } from "./shell_child.ts";
+import { problems } from "../src/platform/config.ts";
+import { records } from "../src/platform/toml.ts";
+import { DOCTOR, shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -53,7 +55,7 @@ async function fixture() {
       chmod +x "$case_dir/bin/hunk"`);
     return bash(`HOME="$case_dir/home" XDG_CONFIG_HOME="$case_dir/home/.config" \
       BERCAIL_CONFIG_DIR="$case_dir/home/.config/bercail" BERCAIL_USER_CONFIG="$case_dir/home/.config/bercail/config.toml" \
-      PATH="$case_dir/bin" doctor_dependencies`);
+      PATH="$case_dir/bin" ${DOCTOR}`);
   }
   async function commands() {
     const list = await direct(
@@ -138,18 +140,15 @@ it("read_layout_review is tuicr with no config, hunk diff for hunk, and any othe
 });
 
 it("doctor takes the configured review command as it is: no tuicr, no minimum version", async () => {
-  const { doctorWithHunkReview, equal, contains } = await fixture();
-  const { status, output } = await doctorWithHunkReview();
-  await equal(status, "0", output);
-  expect(await contains(output, "ok  hunk"), output).toBe(true);
+  const { doctorWithHunkReview, contains } = await fixture();
+  const { output } = await doctorWithHunkReview();
+  expect(output).toMatch(/^  ok  hunk \(\S+\) \(configured review\)$/m);
   expect(await contains(output, "missing  tuicr"), output).toBe(false);
   expect(await contains(output, "required >="), output).toBe(false);
 });
 
-it("doctor names the config keys nothing reads, a [git] value that is no backend, and a line it cannot read", async () => {
-  const { writeConfig, localOut, stdout, equal } = await fixture();
-  await localOut("shell");
-  writeConfig(`[layout]
+it("doctor names the config keys nothing reads, a [git] value that is no backend, and a line it cannot read", () => {
+  const config = `[layout]
 review = "tuicr"
 reveiw = "hunk"
 [bstack]
@@ -173,37 +172,33 @@ commit = "allow"
 [desk_secrets."~/Work/a.b"]
 op_service_account = "~/.config/bercail/secrets/a.op"
 token = "ops_x"
-`);
-  const { status, output } = await stdout("doctor_config");
-  expect(status, output).toBe(0);
-  await equal(
-    output,
-    `  unknown  [layout] reveiw (nothing reads it)
-  unknown  [bstack] harness (nothing reads it)
-  unknown  [agent] command (nothing reads it)
-  unknown  [shep] session (nothing reads it)
-  unknown  [shep] backend (nothing reads it)
-  unread  config.toml line 13: not a key = value line
-  unknown  [git] "~/Work/c" = github (use gh, gt, origin, or entire)
-  unknown  [policy."~/Work/a.b"] commit (nothing reads it)
-  unknown  [policy."~/Work/a.b"] merge (nothing reads it)
-  unknown  [policy] commit (nothing reads it)
-  unknown  [desk_secrets."~/Work/a.b"] token (nothing reads it)`,
-  );
+`;
+  expect(problems(records(config))).toEqual([
+    "unknown  [layout] reveiw (nothing reads it)",
+    "unknown  [bstack] harness (nothing reads it)",
+    "unknown  [agent] command (nothing reads it)",
+    "unknown  [shep] session (nothing reads it)",
+    "unknown  [shep] backend (nothing reads it)",
+    "unread  config.toml line 13: not a key = value line",
+    'unknown  [git] "~/Work/c" = github (use gh, gt, origin, or entire)',
+    'unknown  [policy."~/Work/a.b"] commit (nothing reads it)',
+    'unknown  [policy."~/Work/a.b"] merge (nothing reads it)',
+    "unknown  [policy] commit (nothing reads it)",
+    'unknown  [desk_secrets."~/Work/a.b"] token (nothing reads it)',
+  ]);
 });
 
 it("doctor has nothing to say about the config docs/config.md shows, the example, or a new install's", async () => {
-  const { config, direct, localOut, ok, equal } = await fixture();
-  await localOut("shell");
+  const { config, direct, ok } = await fixture();
   await direct(`mkdir -p "$BERCAIL_CONFIG_DIR"
     awk '/^\`\`\`toml$/ { on = 1; next } /^\`\`\`$/ { exit } on' "$ROOT/docs/config.md" >"$BERCAIL_USER_CONFIG"`);
   expect(await ok("grep", "-q", "^\\[shep\\]", config)).toBe(true);
-  const doctor = () => direct('out="$(doctor_config)"\n_sc_out=$out');
-  await equal(await doctor(), "");
+  const said = () => problems(records(readFileSync(config, "utf8")));
+  expect(said()).toEqual([]);
   await direct('cp "$ROOT/config/bercail/config.toml.example" "$BERCAIL_USER_CONFIG"');
-  await equal(await doctor(), "");
+  expect(said()).toEqual([]);
   await direct('default_user_config >"$BERCAIL_USER_CONFIG"');
-  await equal(await doctor(), "");
+  expect(said()).toEqual([]);
 });
 
 it("bercail config set from a terminal writes through a link, keeping it and its mode; with no terminal it writes nothing", async (ctx) => {
@@ -349,13 +344,6 @@ it("a --help or -h before -- prints the command's usage and exits 0, from a clon
     ),
     "[--help][-h]",
   );
-});
-
-it("doctor checks the Herdr app and herdr-core", async () => {
-  const { doctorWithHunkReview, contains } = await fixture();
-  const { output } = await doctorWithHunkReview();
-  expect(await contains(output, "ok  herdr-app"), output).toBe(true);
-  expect(await contains(output, "ok  hc"), output).toBe(true);
 });
 
 it("ensure_tuicr_watch_config adds diff watch and keeps an existing theme", async () => {

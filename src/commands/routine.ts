@@ -11,7 +11,7 @@ import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineRun } from "../routineRun.ts";
-import { out, routineBoard, routineList, routineLoopStatus } from "../routineList.ts";
+import { out, routineBoard, routineList } from "../routineList.ts";
 import { routineSchedule } from "../routineSchedule.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
@@ -128,17 +128,6 @@ const list = Command.make("list", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("Each routine's schedule, next due, last run and pause: [--json]"));
 
-// Bash doctor uses the exit status to label the line.
-const loopStatus = Command.make("loop-status", {}, () =>
-  Effect.gen(function* () {
-    const { line, running } = yield* routineLoopStatus("bash");
-    yield* out(`${line}\n`);
-    if (!running) {
-      return yield* new Failed();
-    }
-  }),
-);
-
 // What the night and issues routines ask before they offer work: the room beside
 // JOBS live desks with a job, as JSON, or 75, their status for load, with why on
 // stderr.
@@ -231,7 +220,6 @@ export const routineCommand = Command.make("routine", {}, () => usage).pipe(
   Command.withSubcommands([
     list,
     Command.make("board", {}, () => routineBoard),
-    loopStatus,
     room,
     show,
     pausing("pause"),

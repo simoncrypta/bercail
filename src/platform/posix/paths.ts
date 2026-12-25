@@ -15,7 +15,7 @@ export const PathsPosix = Layer.effect(
     // takes an empty one as unset), joined as bash joins it: a .. after a link
     // must reach the kernel unresolved.
     const herdr = yield* Config.String("HERDR_APP_CONFIG_DIR").pipe(Config.withDefault(`${home}/.config/herdr-app`));
-    // lib/doctor.sh's ${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}.
+    // ${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}.
     const pi = yield* Config.String("PI_CODING_AGENT_DIR").pipe(Config.withDefault(`${home}/.pi/agent`));
     // lib/bstack.sh's ${XDG_CONFIG_HOME:-$HOME/.config}, appended as written.
     const xdg = yield* Config.String("XDG_CONFIG_HOME").pipe(Config.withDefault(`${home}/.config`));

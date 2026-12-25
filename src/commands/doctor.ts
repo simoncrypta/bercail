@@ -1,6 +1,5 @@
-// bercail doctor, as lib/doctor.sh's cmd_doctor prints it, section by section.
-// Ported whole on Linux and macOS, a client install too, and through
-// config.toml on Windows. bin/bercail runs it on Linux, and Bash's on macOS.
+// bercail doctor, section by section: whole on Linux and macOS, a client install
+// too, and through config.toml on Windows.
 import { isUtf8 } from "node:buffer";
 import { Cause, Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
@@ -71,9 +70,8 @@ const KEY_CONFLICTS = `.[0] as $ours | $live[] | try (
     elif $mine[$k] != $v then "key \\($k): yours is \\($mine[$k]) (bercail: \\($v))"
     else empty end) catch empty`;
 
-// lib/doctor.sh's PI_APP_KEYS, in its order. tests/doctor_compiled.test.ts binds
-// each of its keys in the layout and fails when the two doctors differ.
-const PI_APP_KEYS = `{"app.interrupt":"escape","app.clear":"ctrl+c","app.exit":"ctrl+d","app.suspend":"ctrl+z",
+// Pi's app.* keys by default on Linux and macOS (Pi 1.6.0, docs/keybindings.md).
+export const PI_APP_KEYS = `{"app.interrupt":"escape","app.clear":"ctrl+c","app.exit":"ctrl+d","app.suspend":"ctrl+z",
 "app.editor.external":"ctrl+g","app.clipboard.pasteImage":"ctrl+v","app.session.togglePath":"ctrl+p",
 "app.session.toggleSort":"ctrl+s","app.session.toggleNamedFilter":"ctrl+n","app.session.rename":"ctrl+r",
 "app.session.delete":"ctrl+d","app.session.deleteNoninvasive":"ctrl+backspace","app.model.select":"ctrl+l",
@@ -88,7 +86,9 @@ const PI_APP_KEYS = `{"app.interrupt":"escape","app.clear":"ctrl+c","app.exit":"
 "app.models.clearAll":"ctrl+x","app.models.toggleProvider":"ctrl+p","app.models.reorderUp":"alt+up",
 "app.models.reorderDown":"alt+down"}`;
 
-// lib/doctor.sh's _pi_keys_shadowed, with the person's Pi keys as the first
+// Each Pi app.* key the bercail layout takes before Pi sees it. Herdr writes
+// ctrl-shift-p, Pi shift+ctrl+p; a key the terminal section hands to the program
+// reaches Pi. The person's Pi keys are the first
 // input and each JSON value of Herdr's keys.json after it on its own, an error
 // ending only that value's lines, as when jq reads it as its input.
 const PI_KEYS_SHADOWED = String.raw`
@@ -110,8 +110,8 @@ const PI_KEYS_SHADOWED = String.raw`
 export const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? "";
 
 const EMPHASIS = "extensions/pi-emphasis/index.ts";
-// doctor_bstack's rendered and generated files in report order. The paired CLI
-// smoke compares the entire list to Bash when no profile has been deployed.
+// bstack's rendered and generated files, in report order.
+// tests/doctor_compiled.test.ts fails when a deploy installs others.
 export const bstackProfileFiles = [
   "instructions.md",
   "agents/bstack-builder.md",
@@ -160,15 +160,15 @@ export const bstackProfileFiles = [
   "roles.json",
 ] as const;
 
-// bstack_pi_dead's filter: the last record per provider of the last day.
+// The providers the fallback found dead (fallback.ts writes the log): the last record per provider of the last day.
 const DEAD = String.raw`[inputs | fromjson? | objects | select(((.at // "") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) > now - 86400)]
     | group_by(.provider) | map(last) | .[] | [.provider, .at, .model, .reason] | @tsv`;
-// bstack_guard_week's filter: the last week's warnings, refusals and most frequent reason.
+// The guard's log: the last week's warnings, refusals and most frequent reason.
 const GUARD_WEEK = String.raw`[inputs | fromjson? | objects | select(((.at // "") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) > now - 604800)]
     | ([.[] | .reasons // [] | .[] | strings] | group_by(.) | max_by(length) // []) as $top
     | [([.[] | select(.kind == "warning")] | length), ([.[] | select(.kind == "refusal")] | length),
        ($top | length), ($top[0] // "" | .[0:120])] | @tsv`;
-// What bstack_guard_week prints for no log or a failed jq.
+// What counts for no log or a failed jq.
 const GUARD_ZERO = "0\t0\t0\t\n";
 // _bstack_resolved_text's families, in its order.
 const FAMILIES = ["claude", "fable", "gpt"] as const;
@@ -205,19 +205,19 @@ const XYZ = /^(\d+)\.(\d+)\.(\d+)$/;
 const DESK_HERDR_RESUME_MIN = "0.1.23";
 
 // lib/todo/*.sh, the backends `bercail todo` has, as _todo_backends lists
-// them. tests/doctor_compiled_more.test.ts fails when the two lists differ.
+// them. tests/doctor_compiled.test.ts fails when the two lists differ.
 const TODO_BACKENDS = ["basecamp", "fizzy"];
-// _todo_basecamp's envelope, its error, and todo_basecamp_check's line for a list that answers.
+// _todo_basecamp's envelope, its error, and the line for a list that answers.
 const TODO_ENVELOPE = 'type == "object" and .ok != false and has("data")';
 const TODO_ERROR = ".error.message? // .error? // .message? // .summary? // empty | strings";
 const TODO_LIST = String.raw`.data | "ok\tlogged in; to-do list \"\(.title // .name // $l)\" in \(.bucket.name // "its project")"`;
-// _todo_fizzy's error, and todo_fizzy_check's line for a board that answers.
+// _todo_fizzy's error, and the line for a board that answers.
 const TODO_FIZZY_ERROR = '[.error.message? // .error?, .hint?] | map(strings | select(. != "")) | join(". ")';
 const TODO_BOARD = String.raw`.data | "ok\tlogged in; board \"\(.name // $b)\""`;
-// Seconds doctor_todo gives one target's check, all its calls together.
+// Seconds one target's check gets, all its calls together.
 const TODO_WAIT = 15;
 
-// The git hooks `entire configure` writes, in doctor_entire's order.
+// The git hooks `entire configure` writes, in report order.
 const ENTIRE_HOOKS = ["prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite", "pre-push"];
 // pi_project_trust's closest saved decision for the folder $d.
 const PI_TRUST = `[to_entries[] | select(.value | type == "boolean")
@@ -227,7 +227,7 @@ const PI_TRUST = `[to_entries[] | select(.value | type == "boolean")
 const BOUNDED = { timeout: 10_000, killGroup: true };
 // grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 on a version banner.
 const firstVersion = (banner: string) => /[0-9]+\.[0-9]+\.[0-9]+/.exec(banner)?.[0] ?? "";
-// lib/doctor.sh's DOCTOR_GITHUB: a URL on github.com itself, its owner/repo with
+// A URL on github.com itself, its owner/repo with
 // .git dropped; none for any other URL, a path with github.com in it too.
 const githubSlug = (url: string) =>
   /^([a-z+]+:\/\/([^@/]+@)?|[^@/:]+@)?github\.com[:/]([^/]+\/[^/]+)$/.exec(url)?.[3]?.replace(/\.git$/, "") ?? "";
@@ -278,7 +278,7 @@ export const piVersionUnfit = (ok: boolean, out: string) => {
         : `is Pi ${version}, older than the ${min} bercail needs`;
 };
 
-// lib/desk.sh's DESK_PI_PROBE, which /bin/bash runs in the folder and
+// What /bin/bash runs in the folder and
 // environment an interactive shell's startup leaves: the file on PATH a desk
 // records, made absolute, and its --version's status and output, NULs dropped
 // as $(...) drops them, written once startup is over to the file
@@ -302,7 +302,7 @@ const DESK_PI_ASK = 'exec /bin/bash -p -c "$DESK_PI_PROBE"';
 const DESK_SHELL_WAIT = 10;
 const cleanDir = (dir: string) => dir === "/" || /^(\/(?!\.\.?(\/|$))[^/]+)+$/.test(dir);
 
-// _desk_path_hint's line number in RC's BYTES: the last line that names DIR,
+// A line number in RC's BYTES: the last line that names DIR,
 // written out or under $HOME, ${HOME} or ~, and PATH, and is no comment.
 // None when grep could read it otherwise: a NUL or a byte that is not UTF-8
 // (a binary file), or a non-ASCII character where a comment may start.
@@ -325,7 +325,7 @@ const pathHint = (bytes: Buffer, dir: string, home: string) => {
   return hint;
 };
 
-// doctor_backend's query: the PATH the mods give bercail on the backend, then
+// The backend's query: the PATH the mods give bercail on the backend, then
 // its help, whose first line is the version and, since builds were recorded,
 // the next one its build.
 const HELP =
@@ -366,7 +366,7 @@ export const piExtensionWarnings = (file: string, source: string): Array<string>
     : []),
 ];
 
-// A loaded record's field as doctor_runtime prints it: UNKNOWN unless it is
+// A loaded record's field as doctor prints it: UNKNOWN unless it is
 // text with no control, format or line-breaking character.
 const scalar = (value: unknown) =>
   typeof value === "string" && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value) ? value : "UNKNOWN";
@@ -404,7 +404,7 @@ const sections = Effect.gen(function* () {
   // value of another type still counts, less the line breaks $(...) drops.
   const setting = (section: string, key: string) =>
     Option.isSome(user.records) ? text(user.records.value, [section], key)?.replace(/\n+$/, "") : undefined;
-  // A count, so doctor_bstack can tell its own failures from earlier ones.
+  // A count, so the bstack section can tell its own failures from earlier ones.
   let failures = 0;
   const fail = (line: string) => {
     failures++;
@@ -430,7 +430,7 @@ const sections = Effect.gen(function* () {
     yield* path === undefined ? fail(`  ${missing}`) : log(`  ok  ${cmd} (${path})`);
   });
 
-  // _doctor_versioned_bin: ROLE is what config.toml names it for.
+  // ROLE is what config.toml names it for.
   const versioned = Effect.fn(function* (cmd: string, min: string, role?: string) {
     const path = yield* found(cmd);
     if (path === undefined) {
@@ -449,7 +449,7 @@ const sections = Effect.gen(function* () {
     yield* versionAtLeast(version, min) ? log(`  ok  ${line}`) : fail(`  outdated  ${line}`);
   });
 
-  // _doctor_configured_bin: a review command of the person's own.
+  // A review command of the person's own.
   const configured = Effect.fn(function* (cmd: string, role: string) {
     const path = yield* found(cmd);
     yield* path === undefined
@@ -457,7 +457,7 @@ const sections = Effect.gen(function* () {
       : log(`  ok  ${cmd} (${path}) (configured ${role})`);
   });
 
-  // _doctor_statechart: only with [bstack] statechart = true.
+  // Only with [bstack] statechart = true.
   const statechart = Effect.gen(function* () {
     if (setting("bstack", "statechart") !== "true") {
       return;
@@ -505,7 +505,7 @@ const sections = Effect.gen(function* () {
   };
   const stale = (what: string, src: Buffer) => failBytes(`  stale  ${what} (run ./install.sh from `, src, ")");
 
-  // doctor_helper.
+  // worktrunk's hook helper, against the source's copy when there is one.
   const helper = Effect.fn(function* (installed: string) {
     const src = yield* installSource(paths.data);
     const state = yield* installedState(installed, src, "config/worktrunk/herdr-layout.sh");
@@ -518,7 +518,7 @@ const sections = Effect.gen(function* () {
     yield* stale("herdr-layout.sh", src);
   });
 
-  // doctor_skill: _doctor_one_skill for each of _skill_ids, the canonical
+  // Each of _skill_ids, the canonical
   // SKILL.md under DIR, then Pi's link to each under PI. A link is ours when
   // realpath gives it and the canonical folder the same nonempty answer;
   // anything else there is a warning, and nothing there a failure.
@@ -555,7 +555,7 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  // doctor_omarchy_integration looks for text in a regular file, not a live chord.
+  // Looks for text in a regular file, not a live chord.
   const hypr = Effect.fn(function* ({ hasOmarchy }: Hyprland["Service"]) {
     const dir = `${paths.home}/.config/hypr`;
     const file = yield* Effect.findFirst([`${dir}/bindings.lua`, `${dir}/bindings.conf`], regular);
@@ -710,7 +710,7 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  // bstack_guard_week under doctor_bstack's one IFS=$'\t' read -r: the first
+  // The guard's week, as one IFS=$'\t' read -r reads it: the first
   // row, ended or not, of jq's output and the zeros bash appends when jq
   // fails or is missing. Counts must be plain decimal digits, never evaluated
   // as bash's (( )) would; any other row is the ok line. A report, never a failure.
@@ -756,7 +756,7 @@ const sections = Effect.gen(function* () {
     return clean && SHA.test(head) ? head : undefined;
   });
 
-  // doctor_backend: hc asks the [herdr] backend's bercail for its version and
+  // hc asks the [herdr] backend's bercail for its version and
   // build, stdin closed and the name one argv value. Of hc's streams only the
   // version, the build and jq's reading of hc's structured error are shown.
   const backend = Effect.gen(function* () {
@@ -1089,7 +1089,7 @@ const sections = Effect.gen(function* () {
       : log(`  ok  bstack (lead=${lead.replace("#", ":")}, shep=${shep.replace("#", ":")})`);
   });
 
-  // doctor_runtime: shep runtime's snapshot in Bash's lines, a report that
+  // shep runtime's snapshot, a report that
   // fails nothing. Any failure or defect of the snapshot, as Bash's failed
   // `shep runtime`, is unavailable; of a loaded record only its desk and
   // generations print.
@@ -1125,7 +1125,7 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  // doctor_desk_pi: the first pi an interactive $SHELL finds, the one a new
+  // The first pi an interactive $SHELL finds, the one a new
   // desk records, asked only for --version where the shell's startup leaves it.
   // Never a failure. Unchecked, not guessed, when the shell could get another
   // SHELL, HOME or PATH than doctor reads, or other bytes in its environment,
@@ -1150,7 +1150,7 @@ const sections = Effect.gen(function* () {
     }
     const name = shell.slice(shell.lastIndexOf("/") + 1);
     const unchecked = (why: string) => log(`  unchecked  an interactive ${name}'s pi: ${why}`);
-    // Bash's own need, kept so both doctors say the same.
+    // A Mac has neither, and its /bin/bash is too old for the probe.
     if ((yield* found("setsid")) === undefined || (yield* found("timeout")) === undefined) {
       return yield* unchecked("starting one off the terminal needs setsid and timeout");
     }
@@ -1226,7 +1226,7 @@ const sections = Effect.gen(function* () {
   // test -O: the effective user's.
   const mine = (info: FileSystem.File.Info) => Option.getOrUndefined(info.uid) === host.uid;
 
-  // doctor_desk_secrets: each [desk_secrets."<repo>"] of the config file bash
+  // Each [desk_secrets."<repo>"] of the config file bash
   // reads for it, BERCAIL_CONFIG's or XDG_CONFIG_HOME's. The repo's file must
   // pass secretProblem, and op through bstack's shim sign in on it as a
   // service account. The file is never read here, and the shim's answer goes
@@ -1295,7 +1295,7 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  // doctor_desk_restore: the installed hc's --version, not the running core's,
+  // The installed hc's --version, not the running core's,
   // which asking would start. Older than the minimum is a warning, never a
   // failure; no version within 5s or 1 MiB of output makes no claim.
   const deskRestore = Effect.gen(function* () {
@@ -1355,7 +1355,7 @@ const sections = Effect.gen(function* () {
         })
         .pipe(Effect.catchTag("ProcError", () => Effect.succeed({ exitCode: 126, stdout: "", stderr: "" })));
     });
-  // todo_basecamp_check on TARGET's fields, kept in FROM: its "STATUS<TAB>TEXT"
+  // A Basecamp target's check on TARGET's fields, kept in FROM: its "STATUS<TAB>TEXT"
   // line. The CLI there, the three numbers, a login (local), then a read of
   // the list. Each program's group is killed when its run ends; basecamp's
   // answers go to jq on stdin, and only what jq picks is shown.
@@ -1390,7 +1390,7 @@ const sections = Effect.gen(function* () {
     return Buffer.from(`unreachable\tlogged in, but to-do list ${list} does not answer: ${failed}`, "latin1");
   });
 
-  // todo_fizzy_check on TARGET's fields, kept in FROM: the CLI there, the
+  // A Fizzy target's check on TARGET's fields, kept in FROM: the CLI there, the
   // account and board, a token for the account (local), then a read of the board.
   const fizzyCheck = Effect.fn(function* (jq: string, target: string, from: string) {
     const bin = yield* found((yield* variable("FIZZY_BIN")) ?? "fizzy");
@@ -1422,7 +1422,7 @@ const sections = Effect.gen(function* () {
     return Buffer.from(`unreachable\tlogged in, but board ${board} does not answer: ${failed}`, "latin1");
   });
 
-  // doctor_todo: one line per target of todo.json, beside config.toml, and of
+  // One line per target of todo.json, beside config.toml, and of
   // an old [todo] in config.toml, the target "config": whether its list
   // answers. Then a hint to move the old one. Never a failure: todos are optional.
   const todos = Effect.gen(function* () {
@@ -1469,7 +1469,7 @@ const sections = Effect.gen(function* () {
         yield* log(`  unknown  todos ${name}: ${backend.stderr}${from.stderr}${why}`);
         continue;
       }
-      // _todo_call 15 check: the whole check, jq's runs too, gets TODO_WAIT.
+      // The whole check, jq's runs too, gets TODO_WAIT.
       // Past it, or failing, it did not answer.
       const check = backend.out === "fizzy" ? fizzyCheck : basecampCheck;
       const said = yield* check(jq, target.out, old ? `[todo.${backend.out}] in ${user.file}` : file).pipe(
@@ -1531,14 +1531,14 @@ const sections = Effect.gen(function* () {
     const version = firstVersion((yield* said(cmd, ["version"])).out);
     return { ok: version !== "" && atLeast(version, min), version, shown: version || "(unknown version)" };
   });
-  // _doctor_gh_visibility: PUBLIC, PRIVATE, INTERNAL, or nothing when gh cannot tell within 10 seconds.
+  // PUBLIC, PRIVATE, INTERNAL, or nothing when gh cannot tell within 10 seconds.
   const visibility = Effect.fn(function* (slug: string) {
     const gh = yield* found("gh");
     const args = ["repo", "view", slug, "--json", "visibility", "--jq", ".visibility"];
     return gh === undefined ? "" : (yield* said(gh, args, BOUNDED)).out;
   });
 
-  // _doctor_entire_brain: Entire's Brain plugin, when installed: its version and
+  // Entire's Brain plugin, when installed: its version and
   // Graph's, whether setup's files reach every worktree, and what runs or leaves
   // the machine unasked. It only runs version and status.
   const brain = Effect.fn(function* (git: string, jq: string, top: string) {
@@ -1604,7 +1604,7 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  // doctor_entire: Entire in the repo doctor runs from: what desks need for
+  // Entire in the repo doctor runs from: what desks need for
   // their sessions to be captured, and where the transcripts go. Silent
   // outside an Entire repo. Never a failure: whoever clones may not use it.
   const entire = Effect.fn(function* (agent: string) {
@@ -1722,7 +1722,7 @@ const sections = Effect.gen(function* () {
     );
   });
 
-  // doctor_beads: probe the main checkout as Shep sees it. An ordinary bd read would start a stopped server.
+  // Probe the main checkout as Shep sees it. An ordinary bd read would start a stopped server.
   const beads = Effect.gen(function* () {
     const env = Object.fromEntries(
       Object.entries(yield* (yield* Env).vars).filter(([key]) => !/^(BD_|BEADS_(?!ACTOR$)|GIT_)/.test(key)),
@@ -1771,7 +1771,7 @@ const sections = Effect.gen(function* () {
           );
   });
 
-  // doctor_scratch: each folder a run left behind, with its size. A lease
+  // Each folder a run left behind, with its size. A lease
   // .<pid> in the root, a folder of yours alone, is a leftover's once ps finds
   // no such process and no other process of yours has the folder as TMPDIR.
   // Doctor removes nothing.
@@ -1823,7 +1823,7 @@ const sections = Effect.gen(function* () {
   // ${XDG_STATE_HOME:-$HOME/.local/state}, where the sweep's record and the test slots are.
   const stateHome = Effect.map(variable("XDG_STATE_HOME"), (dir) => dir ?? `${paths.home}/.local/state`);
 
-  // doctor_scratch_tmp: the temp dir's use against its size, as df and numfmt
+  // The temp dir's use against its size, as df and numfmt
   // give them, and the last sweep of it, as jq reads its record.
   const scratchTmp = Effect.gen(function* () {
     const root = (yield* variable("BERCAIL_TMP_ROOT")) ?? "/tmp";
@@ -1867,10 +1867,9 @@ const sections = Effect.gen(function* () {
     );
   });
 
-  // doctor_test_slots: who holds a slot for heavy work and who waits for one,
-  // once a job here made the folder. A waiter is one whose pid kill -0 finds,
-  // as Bash's builtin finds it. Bash's slot_waiters removes a dead waiter's
-  // file; this doctor removes nothing.
+  // Who holds a slot for heavy work and who waits for one, once a job here made
+  // the folder. A waiter is one whose pid kill -0 finds, as Bash's builtin finds
+  // it. Doctor removes nothing.
   const testSlots = Effect.gen(function* () {
     const dir = `${yield* stateHome}/bercail/test-slots`;
     const made = yield* fs.stat(dir).pipe(
@@ -1900,7 +1899,7 @@ const sections = Effect.gen(function* () {
         Effect.map((ran) => ran.exitCode === 75),
         Effect.orElseSucceed(() => false),
       );
-    // $(slot_holders) and $(slot_waiters): each file's bytes, in the glob's order.
+    // The held and the waiting: each file's bytes, in the glob's order.
     const shown = { held: "", waiting: "" };
     for (const name of (yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed((): Array<string> => []))).sort()) {
       const file = `${dir}/${name}`;
@@ -1931,7 +1930,7 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  // doctor_routines: each [routine.<name>] of config.toml, and what is wrong
+  // Each [routine.<name>] of config.toml, and what is wrong
   // with a bad one. No flock, or the loop not running, fails; a bad entry is
   // named, not a failure.
   const routines = Effect.gen(function* () {
@@ -1953,7 +1952,6 @@ const sections = Effect.gen(function* () {
       const bare = captured(entry.name);
       const label = /^[A-Za-z0-9_-]+$/.test(bare) ? bare : json(bare);
       if (entry.errors.length === 0) {
-        // _routine_schedule.
         const schedule =
           typeof entry.at === "string"
             ? `at ${entry.at}`
@@ -1999,7 +1997,7 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  // _pi_keys_shadowed: Pi's keybindings.json counts when it is not empty and
+  // Pi's keybindings.json counts when it is not empty and
   // jq reads one object in it. Its keys go to jq on stdin, ahead of Herdr's
   // keys.json, whose values before one that is no JSON still have their lines.
   const shadowed = Effect.fn(function* (jq: string, file: string, keys: string, section: string) {
@@ -2077,7 +2075,7 @@ const sections = Effect.gen(function* () {
     }),
   );
 
-  // doctor_herdr_app_update: the newest heading in Herdr's cached changelog,
+  // The newest heading in Herdr's cached changelog,
   // and the older of herdr-app --version and the version Herdr last ran, as
   // sort -V orders them. A hint, never a failure.
   const update = Effect.fn(function* (dir: string) {
@@ -2122,7 +2120,7 @@ const sections = Effect.gen(function* () {
     }
   });
 
-  // doctor_mod_copies: each copy's cloned_from in its mod.json, against the
+  // Each copy's cloned_from in its mod.json, against the
   // main.js Herdr's installed.json names for that mod now. A hint, never a
   // failure.
   const copies = Effect.fn(function* (dir: string) {

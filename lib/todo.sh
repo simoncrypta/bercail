@@ -5,8 +5,8 @@
 # send a repo's todos to a target, and the default takes the rest. Targets and
 # routes live in todo.json beside config.toml, written only by `bercail todo
 # target` and `route`; an old [todo] backend in config.toml is the target
-# "config". lib/todo/<backend>.sh defines todo_<backend>_owns, _target, _check,
-# _add, _complete and _supersede, and reads its target's fields from
+# "config". lib/todo/<backend>.sh defines todo_<backend>_owns, _target, _add,
+# _complete and _supersede, and reads its target's fields from
 # TODO_TARGET_JSON. src/todoBackends.ts reads the lists. Callers go through
 # _todo_call, or _todo_item for a read, so a new backend touches no caller.
 # _supersede ID NOTE takes a todo off the list with NOTE on it, without marking
@@ -23,9 +23,7 @@
 #
 # A backend prints the todo it adds as JSON, as src/todoBackends.ts does those it reads:
 #   {id, title, notes, due, done, url}   (id a string, due YYYY-MM-DD or null)
-# its target op prints the target's fields ({label, url, ...its own}), and its
-# check prints one "STATUS<TAB>TEXT" line for doctor (STATUS: ok, missing,
-# incomplete, unreachable, or --), never a token.
+# its target op prints the target's fields ({label, url, ...its own}).
 
 # shellcheck source=lib/git-backend.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
@@ -93,12 +91,6 @@ _todo_read() {
 # the target "config".
 _todo_state() {
   _todo_read state
-}
-
-# Why _todo_state fails. Its callers read stderr only then: Node can warn there
-# and still print the state. FORCE_COLOR beside NO_COLOR is one such warning.
-_todo_state_error() {
-  (unset FORCE_COLOR; _todo_state 2>&1 >/dev/null) | sed 's/^bercail todo: //'
 }
 
 # Writes todo.json through jq FILTER [ARGS...], whole or not at all.
@@ -570,36 +562,6 @@ cmd_todo_target() {
     rm) todo_target_rm "$@" ;;
     *) usage "bercail todo: $TODO_TARGET_USAGE" ;;
   esac
-}
-
-# --- doctor -------------------------------------------------------------------
-
-# doctor's lines: one per target, whether its list answers; then a hint when
-# config.toml still holds the old [todo] list. Never a failure: todos are
-# optional.
-doctor_todo() {
-  local state name line errs legacy
-  if ! state="$(_todo_state 2>/dev/null)"; then
-    log "  broken  todos: $(_todo_state_error)"
-    return 0
-  fi
-  if [[ "$(jq '.targets | length' <<<"$state")" -eq 0 ]]; then
-    log "  --  todos: no target (bercail todo target add <name> <to-do list URL>; docs/config.md#todos)"
-    return 0
-  fi
-  errs="$(mktemp)"
-  while IFS= read -r name; do
-    if ! _todo_use "$state" "$name" 2>"$errs"; then
-      log "  unknown  todos $name: $(sed 's/^bercail todo: //' "$errs")"
-      continue
-    fi
-    line="$(_todo_call 15 check 2>/dev/null)" || line=$'--\tdid not answer within 15s'
-    log "  ${line%%$'\t'*}  todos $name: $TODO_BACKEND, ${line#*$'\t'}"
-  done < <(jq -r '.targets | keys[]' <<<"$state")
-  rm -f "$errs"
-  legacy="$(jq -r '.targets.config | select(.from == "config.toml") | .backend' <<<"$state")"
-  [[ -z "$legacy" ]] \
-    || log "  hint  todos: \"config\" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.$legacy] from config.toml"
 }
 
 cmd_todo() {

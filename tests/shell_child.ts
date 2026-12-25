@@ -4,6 +4,11 @@ import { join } from "node:path";
 import { onTestFinished } from "vite-plus/test";
 import { isolate } from "./shell.ts";
 
+// bercail doctor for a case's shell, from its folder: in a checkout it would
+// read that repo. It asks no hc, and the case's PATH must shadow the host's pi,
+// claude and op.
+export const DOCTOR = `/usr/bin/env -C "$BATS_TEST_TMPDIR" SHELL=/bin/bash HC_BIN=/bin/false '${process.execPath.replaceAll("'", "'\\''")}' "$ROOT/src/main.ts" doctor`;
+
 // Like Bats, keep a private parent, a case under the umask, and the desktop
 // guards on PATH even when the case doesn't put its own bin there.
 export function shellChild() {

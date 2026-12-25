@@ -123,7 +123,7 @@ routine() { "$ROOT/bin/bercail" routine "$@"; }
   assert_eq 1 "$(grep -c '^repo view /gh/o/a' "$ENTIRE_LOG")" "looked up once"
 }
 
-@test "the entire-dispatch routine takes at most 5 repos in one jurisdiction, and doctor names the ones it left out" {
+@test "the entire-dispatch routine takes at most 5 repos in one jurisdiction, and writes down the ones it left out" {
   local out n
   checkout e https://github.com/o/e '{}'
   for n in 1 2 3 4 5; do checkout "c$n" "https://github.com/o/c$n" '{}' && place "gh/o/c$n" us; done
@@ -135,14 +135,7 @@ routine() { "$ROOT/bin/bercail" routine "$@"; }
     "$(grep '^dispatch' "$ENTIRE_LOG")" "the first 5 of the jurisdiction with the most"
   local left="gh/o/c4 (past 5), gh/o/c5 (past 5), gh/o/e (in eu, not us), gh/o/ghost (Entire did not show it)"
   assert_eq "$left" "$(cat "$DIR/left-out")" "what it left out, in Shep's order"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/routine.sh"
-  out="$(doctor_routines)" || true
-  assert_contains "$out"$'\n' $'\n  ok  routine entire-dispatch: at 08:00\n  warning  routine entire-dispatch: its last dispatch left out '"$left"$'; a dispatch takes at most 5 repos, in one jurisdiction\n' \
-    "doctor names what was left out"
-  # All of them fit again: the warning goes.
+  # All of them fit again: the file goes.
   rm -rf "$HOME/Work/a2" "$HOME/Work/e" "$HOME/Work/c4" "$HOME/Work/c5" "$HOME/Work/ghost"
   out="$(routine run entire-dispatch)" || fail "run: $out"
   [[ ! -e "$DIR/left-out" ]] || fail "nothing left out: $(cat "$DIR/left-out")"

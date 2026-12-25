@@ -3,28 +3,13 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, wr
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi, type TestContext } from "vite-plus/test";
 import { doctorHost } from "./doctor_compiled.ts";
-import { isolateCli, ROOT } from "./shell.ts";
+import { ROOT } from "./shell.ts";
 
 const read = (path: string) => readFileSync(path, "utf8");
 
-function runtimeBlock(bytes: string) {
-  const lines = [];
-  for (const line of bytes.split("\n")) {
-    if (line === "Runtime identity (read-only):") lines.push(line);
-    else if (lines.length) {
-      if (
-        !/^  (source revision|installed revision|sha256|loaded)  |^  UNKNOWN  runtime evidence unavailable/.test(line)
-      )
-        break;
-      lines.push(line);
-    }
-  }
-  return lines;
-}
-
-it("the runtime identity prints as bash prints it, before hc's warning, and changes neither doctor's status", (ctx) => {
+it("the runtime identity prints before hc's warning, a damaged record makes it unknown, and neither changes the status", (ctx) => {
   if (process.platform !== "linux") ctx.skip("a live startup record needs /proc");
-  const { state, share, env, bin, tool, script, setup, sameAsBash, doctor } = doctorHost(ctx);
+  const { state, share, env, bin, tool, script, setup, report, doctor } = doctorHost(ctx);
   const rev = "0123456789abcdef0123456789abcdef01234567";
   for (const name of ["herdr-app", "bd", "fzf", "pi"]) tool(name);
   tool("hc", "hc 0.1.23");
@@ -51,7 +36,7 @@ fi`,
     state,
   );
   writeFileSync(shep, "old rules\n");
-  const { output } = sameAsBash();
+  const { output } = report();
   const hash = (path: string) => setup(`sha256sum <"$1" | cut -d' ' -f1`, path);
   expect(output).toContain(`
 
@@ -71,27 +56,21 @@ Runtime identity (read-only):
     read(join(bin, "git.argv"))
       .split("\n")
       .filter((line) => line === question),
-  ).toHaveLength(2);
+  ).toHaveLength(1);
 
   tool("hc", "hc 0.1.22");
-  function both() {
-    const bash = doctor("bash", { hc: "" });
-    const node = doctor("node", { hc: "" });
-    return { bash, node, statuses: [bash.status, node.status] };
-  }
-  const before = both();
-  expect(before.node.output).toContain(
+  const before = doctor("node", { hc: "" });
+  expect(before.output).toContain(
     "\n  loaded  t9 generation=UNKNOWN guard=UNKNOWN\n  warning  installed hc 0.1.22 predates",
   );
   function unavailable() {
-    const { bash, node, statuses } = both();
-    expect(runtimeBlock(node.bytes)).toEqual(runtimeBlock(bash.bytes));
-    expect(node.output).toContain(`
+    const { output, status } = doctor("node", { hc: "" });
+    expect(output).toContain(`
 
 Runtime identity (read-only):
   UNKNOWN  runtime evidence unavailable (Node and the compiled bercail are required)
   warning  installed hc 0.1.22 predates`);
-    expect(statuses).toEqual(before.statuses);
+    expect(status).toBe(before.status);
   }
   rmSync(runtime, { recursive: true });
   writeFileSync(runtime, "not a folder\n");
@@ -100,11 +79,11 @@ Runtime identity (read-only):
   mkdirSync(runtime);
   writeFileSync(join(runtime, "huge.json"), '{"pid":1e999}\n');
   unavailable();
-  expect(before.statuses).toEqual([1, 1]);
+  expect(before.status).toBe(1);
 });
 
-it("a repo's desk secret prints as bash prints it, usable or not, with bash's status, and never its token", (ctx) => {
-  const { dir, profile, env, config, tool, script, setup, sameAsBash } = doctorHost(ctx);
+it("a repo's desk secret is said, usable or not, and never its token", (ctx) => {
+  const { dir, profile, env, config, tool, script, setup, report } = doctorHost(ctx);
   const repo = join(dir, "work/repo");
   const secret = join(dir, "secrets/repo.op");
   const shim = join(profile, "op-shim/op");
@@ -124,9 +103,9 @@ printf '{"user_type":"%s"}\\n' "$FAKE_OP_TYPE"
 exit "$FAKE_OP_EXIT"`,
   );
   function check(line: string) {
-    const { output, bashOutput } = sameAsBash();
+    const { output } = report();
     expect(output).toContain(`\n  ${line}\n  --  todos: no target `);
-    expect(bashOutput + output).not.toContain(token);
+    expect(output).not.toContain(token);
   }
   const missing = `missing  op shim ${shim}, which the desk secret for ${repo} needs (run: bercail update)`;
   check(`ok  desk secret for ${repo}: present, 0600, service account`);
@@ -152,8 +131,8 @@ exit "$FAKE_OP_EXIT"`,
   check(missing);
 });
 
-it("both doctors check a configured Exa key without Omarchy and warn without printing the key", (ctx) => {
-  const { config, env, bin, tool, script, setup, sameAsBash } = doctorHost(ctx);
+it("a configured Exa key is checked without Omarchy, and a warning never prints the key", (ctx) => {
+  const { config, env, bin, tool, script, setup, report } = doctorHost(ctx);
   const key = `exa-canary-${setup('echo "$RANDOM$RANDOM"')}`;
   for (const name of ["herdr-app", "hc", "git", "bd", "fzf", "pi"]) tool(name);
   const ref = "op://Research Team/Search service/token";
@@ -177,11 +156,11 @@ exit "$FAKE_OP_EXIT"`,
   const statuses: Array<number> = [];
   function check(line: string | undefined) {
     rmSync(argv, { force: true });
-    const { output, bashOutput, status } = sameAsBash();
+    const { output, status } = report();
     statuses.push(status);
     if (line === undefined) expect(output).not.toContain("Exa key");
     else expect(output.split("\n")).toContain(`  ${line}`);
-    expect(bashOutput + output).not.toContain(key);
+    expect(output).not.toContain(key);
   }
   const configure = (value: string) => writeFileSync(config, `[bstack]\nexa_key_ref = "${value}"\n`);
   writeFileSync(config, "[bstack]\n");
@@ -192,8 +171,8 @@ exit "$FAKE_OP_EXIT"`,
   expect(existsSync(argv)).toBe(false);
   configure(ref);
   check("ok  Exa key in 1Password");
-  // Bash's doctor and the compiled one each ask op once, with no key in argv.
-  expect(read(argv)).toBe(`read\n${ref}\n`.repeat(2));
+  // One read, with no key in argv.
+  expect(read(argv)).toBe(`read\n${ref}\n`);
   env.FAKE_OP_EXIT = "1";
   check(unreadable);
   env.FAKE_OP_EXIT = "0";
@@ -204,8 +183,8 @@ exit "$FAKE_OP_EXIT"`,
   expect(new Set(statuses).size).toBe(1);
 });
 
-it("both doctors check Exa through the agents account only, never falling back to the app", (ctx) => {
-  const { home, config, profile, env, tool, script, sameAsBash } = doctorHost(ctx);
+it("Exa is checked through the agents account only, never falling back to the app", (ctx) => {
+  const { home, config, profile, env, tool, script, report } = doctorHost(ctx);
   for (const name of ["herdr-app", "hc", "bd", "fzf", "pi"]) tool(name);
   script("git", '[ "$3" = rev-parse ] && exit 128\necho "git version 2.47.0"');
   script("op", 'touch "$HOME/app"');
@@ -228,9 +207,9 @@ echo private-key
 exit "\${FAKE_EXIT:-0}"`,
   );
   const check = (line: string) => {
-    const { output, bashOutput } = sameAsBash();
+    const { output } = report();
     expect(output).toContain(line);
-    expect(output + bashOutput).not.toMatch(/dummy-token|private-key/);
+    expect(output).not.toMatch(/dummy-token|private-key/);
     expect(existsSync(join(home, "app"))).toBe(false);
   };
   check("ok  Exa key in 1Password (service account)");
@@ -238,25 +217,7 @@ exit "\${FAKE_EXIT:-0}"`,
   check("no Exa key (check [bstack] op_service_account and exa_key_ref)");
   chmodSync(file, 0o644);
   check("agents.op is readable by others; chmod 600 it");
-  expect(read(join(home, "argv"))).toBe("read\nop://Agents/Exa/credential\n".repeat(4));
-});
-
-it("bash's Exa key check under xtrace traces neither the key op prints nor op's noisy stderr", (ctx) => {
-  const { config, env, bin, script, setup } = doctorHost(ctx);
-  writeFileSync(config, '[bstack]\nexa_key_ref = "op://Work/Search/token"\n');
-  const key = `exa-canary-${setup('echo "$RANDOM$RANDOM"')}`;
-  env.FAKE_OP_KEY = key;
-  script("op", 'printf "%s\\n" "$FAKE_OP_KEY"\necho "[ERROR] $FAKE_OP_KEY" >&2\nexit "${FAKE_OP_EXIT:-0}"');
-  for (const exit of ["0", "1"]) {
-    env.FAKE_OP_EXIT = exit;
-    const traced = setup(
-      `PATH="$1:$PATH"; source "$ROOT/lib/common.sh"; for n in "\${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done
-      { set -x; doctor_exa_key; set +x; } 2>&1`,
-      bin,
-    );
-    expect(traced).toContain(exit === "0" ? "  ok  Exa key in 1Password" : "  warning  no Exa key");
-    expect(traced).not.toContain(key);
-  }
+  expect(read(join(home, "argv"))).toBe("read\nop://Agents/Exa/credential\n".repeat(2));
 });
 
 function todoHost(ctx: TestContext) {
@@ -276,8 +237,8 @@ function todoHost(ctx: TestContext) {
   return { ...host, targets, target };
 }
 
-it("todo targets print as bash prints them, whatever their list answers, with bash's status, and never basecamp's token", (ctx) => {
-  const { dir, bin, config, env, targets, target, script, setup, sameAsBash } = todoHost(ctx);
+it("each todo target is said, whatever its list answers, and never basecamp's token", (ctx) => {
+  const { dir, bin, config, env, targets, target, script, setup, report } = todoHost(ctx);
   const token = `bc_canary-${setup('echo "$RANDOM$RANDOM"')}`;
   const was = 'basecamp, logged in; to-do list "bercail" in Home';
   const fake = join(dir, "basecamp");
@@ -297,9 +258,9 @@ case "$*" in
 esac`,
   );
   function check(lines: string, beforeLogin = false) {
-    const { output, bashOutput } = sameAsBash();
+    const { output } = report();
     expect(output).toContain(`\n  ${lines}\n\nScratch (`);
-    expect(bashOutput + output).not.toContain(token);
+    expect(output).not.toContain(token);
     if (beforeLogin) expect(existsSync(argv)).toBe(false);
   }
   check("--  todos: no target (bercail todo target add <name> <to-do list URL>; docs/config.md#todos)", true);
@@ -345,22 +306,22 @@ esac`,
       `echo "$(grep -cx 'auth status --json' "$1") $(grep -cx 'todolists show 333 --in 222 --account 111 --json' "$1") $(wc -l <"$1" | tr -d ' ')"`,
       argv,
     ),
-  ).toBe("8 6 14");
+  ).toBe("4 3 7");
 
   writeFileSync(config, "");
   writeFileSync(
     targets,
     '{"targets":{"home":{"backend":"basecamp","account":"\\ufeff111","project":"222","todolist":"333"}}}\n',
   );
-  expect(sameAsBash().output).toContain("  incomplete  todos home: basecamp, account");
+  expect(report().output).toContain("  incomplete  todos home: basecamp, account");
   for (const text of ['{"targets":"abc"}', '{"targets":[{"backend":"basecamp"}]}', '{"targets":{}}\n{"targets":{}}']) {
     writeFileSync(targets, text);
-    expect(sameAsBash().output).toContain(`  broken  todos: ${targets} is not the JSON bercail todo writes`);
+    expect(report().output).toContain(`  broken  todos: ${targets} is not the JSON bercail todo writes`);
   }
 });
 
-it("a todo list whose basecamp is killed by a signal is unreachable with 128 and the signal, as bash's $? reads it", (ctx) => {
-  const { target, script, sameAsBash } = todoHost(ctx);
+it("a todo list whose basecamp is killed by a signal is unreachable with 128 and the signal", (ctx) => {
+  const { target, script, report } = todoHost(ctx);
   target("basecamp", "111");
   script(
     "basecamp",
@@ -370,13 +331,13 @@ it("a todo list whose basecamp is killed by a signal is unreachable with 128 and
   *) exit 9 ;;
 esac`,
   );
-  expect(sameAsBash().output).toContain(
+  expect(report().output).toContain(
     "\n  unreachable  todos home: basecamp, logged in, but to-do list 333 does not answer: basecamp todolists show failed: exit 143\n",
   );
 });
 
-it("a Fizzy board target prints as bash prints it, whatever fizzy answers, and never fizzy's token", (ctx) => {
-  const { dir, bin, env, targets, script, setup, sameAsBash } = todoHost(ctx);
+it("a Fizzy board target is said, whatever fizzy answers, and never fizzy's token", (ctx) => {
+  const { dir, bin, env, targets, script, setup, report } = todoHost(ctx);
   const token = `fizzy_canary-${setup('echo "$RANDOM$RANDOM"')}`;
   const fake = join(dir, "fizzy");
   const argv = join(fake, "argv");
@@ -400,9 +361,9 @@ esac`,
       JSON.stringify({ targets: { bercail: { backend: "fizzy", account: "6102600", board: id } } }),
     );
   function check(line: string, beforeLogin = false) {
-    const { output, bashOutput } = sameAsBash();
+    const { output } = report();
     expect(output).toContain(`\n  ${line}\n\nScratch (`);
-    expect(bashOutput + output).not.toContain(token);
+    expect(output).not.toContain(token);
     if (beforeLogin) expect(existsSync(argv)).toBe(false);
   }
   board("03fb");
@@ -446,10 +407,17 @@ function words(output: string, header: string) {
   return fields.join(" ");
 }
 
-it("an Entire repo prints as bash prints it, whatever entire, Brain, Pi, the settings and gh say, with bash's status", (ctx) => {
-  const { dir, home, bin, util, env, need, tool, script, setup, sameAsBash } = doctorHost(ctx);
+it("an Entire repo's lines follow entire, Brain, Pi, the settings and gh, and never fail doctor", (ctx) => {
+  const { dir, home, bin, util, env, need, healthyHost, bridgePin, bridgeSettings, script, setup, report } =
+    doctorHost(ctx);
   need(ctx, "git");
-  for (const name of ["herdr-app", "hc", "bd", "fzf", "pi"]) tool(name);
+  healthyHost();
+  rmSync(join(bin, "git"));
+  const trustByDefault = () =>
+    writeFileSync(
+      join(home, ".pi/agent/settings.json"),
+      JSON.stringify({ packages: [bridgePin()], defaultProjectTrust: "always" }),
+    );
   const repo = join(dir, "work/repo");
   const plugins = join(home, ".local/share/entire/plugins/bin");
   const trust = join(home, ".pi/agent/trust.json");
@@ -496,7 +464,9 @@ it("an Entire repo prints as bash prints it, whatever entire, Brain, Pi, the set
     BRAIN_STATUS: '{"hosted":{"repo_state":"connected"},"onboarding":{"daemon":{"installed":true}}}',
   });
   function check(expected: string) {
-    expect(words(sameAsBash({ cwd: repo }).output, "Entire (")).toBe(expected);
+    const { output, status } = report({ cwd: repo });
+    expect(words(output, "Entire (")).toBe(expected);
+    expect(status, output).toBe(0);
   }
   const local = join(repo, ".entire/settings.local.json");
   writeFileSync(local, '{"enabled": false}\n');
@@ -516,18 +486,17 @@ it("an Entire repo prints as bash prints it, whatever entire, Brain, Pi, the set
   rmSync(local);
   inRepo("git checkout -q HEAD -- .entire .pi");
   // Pi's own default would trust it: a closer no, and a file it cannot read, do not.
-  const always = join(dirname(trust), "settings.json");
-  writeFileSync(always, '{"defaultProjectTrust": "always"}\n');
+  trustByDefault();
   for (const saved of [`{"${dirname(repo)}${"/".repeat(20)}": true, "${repo}/": false}\n`, "{ broken"]) {
     writeFileSync(trust, saved);
     check("ok ok ok warning ok warning");
   }
-  rmSync(always);
+  bridgeSettings();
   parentTrusted();
   check("ok ok ok ok ok warning");
   env.GH_SAYS = "PRIVATE";
   rmSync(trust);
-  writeFileSync(join(dirname(trust), "settings.json"), '{"defaultProjectTrust": "always"}\n');
+  trustByDefault();
   check("ok ok ok ok ok ok");
   env.GH_SAYS = "";
   check("ok ok ok ok ok unknown");
@@ -588,7 +557,7 @@ function beads(output: string) {
 }
 
 it("Beads in a linked worktree checks only the main checkout's server, without inherited overrides", (ctx) => {
-  const { dir, bin, util, env, need, healthyHost, tool, script, setup, sameAsBash } = doctorHost(ctx);
+  const { dir, bin, util, env, need, healthyHost, tool, script, setup, report } = doctorHost(ctx);
   need(ctx, "git");
   healthyHost();
   rmSync(join(bin, "git"));
@@ -624,10 +593,10 @@ exit "$FAKE_EXIT"`,
           .filter((line) => line.startsWith("dolt "))
       : [];
   function check(lines: string, status: number) {
-    const { output, bashOutput, status: exit } = sameAsBash({ cwd: linked });
+    const { output, status: exit } = report({ cwd: linked });
     expect(beads(output)).toBe(lines === "" ? "" : `Beads (${top}):\n${lines}`);
     expect(exit, output).toBe(status);
-    expect(output + bashOutput).not.toContain("synthetic");
+    expect(output).not.toContain("synthetic");
   }
   check("", 0);
   const metadata = join(main, ".beads/metadata.json");
@@ -650,7 +619,7 @@ exit "$FAKE_EXIT"`,
     BEADS_ACTOR: "tester",
   });
   check("  ok  the Dolt server answers SQL (bd dolt status)", 0);
-  expect(asked()).toEqual(Array(2).fill(`dolt status --json|${top}|BEADS_ACTOR BEADS_DOLT_AUTO_START `));
+  expect(asked()).toEqual([`dolt status --json|${top}|BEADS_ACTOR BEADS_DOLT_AUTO_START `]);
   for (const key of ["GIT_DIR", "BEADS_DIR", "BD_DEBUG"]) delete env[key];
 
   // Up only when bd passes and says so.
@@ -688,16 +657,16 @@ async function hold(host: Host, path: string) {
   return child;
 }
 
-it("scratch and the temp dir print as bash prints them: an odd root, leases live, gone, held and odd, df's use and the last sweep, with bash's status", async (ctx) => {
+it("scratch and the temp dir: an odd root, leases live, gone, held and odd, df's use and the last sweep", async (ctx) => {
   if (!existsSync("/proc/self")) ctx.skip("a folder's holder is read from /proc");
-  const { env, util, state, need, setup, start, script, sameAsBash } = doctorHost(ctx);
+  const { env, util, state, need, setup, start, script, report } = doctorHost(ctx);
   need(ctx, "ps", "du", "numfmt", "flock");
   setup(`for cmd in ps du numfmt flock; do ln -s "$(command -v "$cmd")" "$1/$cmd"; done`, util);
   const gone = setup('true & gone=$!; wait "$gone"; echo "$gone"');
   const root = env.BERCAIL_SCRATCH_ROOT!;
   const leftover = join(root, gone);
   function check(expected: string) {
-    const { output } = sameAsBash();
+    const { output } = report();
     expect(words(output, "Scratch (")).toBe(expected);
     return output;
   }
@@ -736,21 +705,21 @@ it("scratch and the temp dir print as bash prints them: an odd root, leases live
   expect(output).toContain("  ok  last sweep 2026-12-06T10:00:00Z: removed 3 entries older than 2 days");
   const locked = join(leftover, "locked");
   mkdirSync(locked, { mode: 0 });
-  expect(sameAsBash().output).toContain(`  leftover  ${leftover} (`);
+  expect(report().output).toContain(`  leftover  ${leftover} (`);
   chmodSync(locked, 0o700);
   env.DF_SAYS = "x 100";
-  expect(sameAsBash().output).not.toContain(" used of ");
+  expect(report().output).not.toContain(" used of ");
   env.DF_SAYS = "080 0100";
-  expect(sameAsBash().output).toContain(high);
+  expect(report().output).toContain(high);
 });
 
-it("test slots print as bash prints them: no folder, an invalid count, no flock, all free, a held slot and a waiter, with bash's status", async (ctx) => {
+it("heavy work: no folder, an invalid count, no flock, all free, a held slot and a waiter", async (ctx) => {
   const host = doctorHost(ctx);
-  const { state, config, bin, need, setup, sameAsBash } = host;
+  const { state, config, bin, need, setup, report } = host;
   need(ctx, "flock");
   const dir = join(state, "test-slots");
   function check(expected: string) {
-    const { output } = sameAsBash();
+    const { output } = report();
     expect(words(output, "Heavy work")).toBe(expected);
     return output + "\n";
   }
@@ -777,33 +746,14 @@ it("test slots print as bash prints them: no folder, an invalid count, no flock,
   check("Heavy waiting");
   if (process.geteuid!() === 0) return;
   chmodSync(waiter, 0);
-  const { output } = sameAsBash();
+  const { output } = report();
   chmodSync(waiter, 0o644);
   expect(output + "\n").toContain("\n  ok  all free\n");
 });
 
-it("Bash doctor without the compiled loop reader gives the release fix and still checks the routines", (ctx) => {
-  const { run } = isolateCli(ctx);
-  const result = run([
-    "bash",
-    "-ec",
-    `mkdir -p lib "$HOME/.config/bercail"
-     cp "$ROOT/lib/common.sh" lib/
-     source lib/common.sh
-     source "$ROOT/lib/routine.sh"
-     printf '%s\\n' '[routine.deps]' 'run = "deps"' 'every = "2h"' >"$BERCAIL_USER_CONFIG"
-     doctor_routines`,
-  ]);
-  expect(result.status).toBe(1);
-  expect(result.output).toContain("needs the compiled bercail");
-  expect(result.output).toContain("mise use -g packslip:github.com/simoncrypta/bercail");
-  expect(result.output).not.toMatch(/^  missing\s*$/m);
-  expect(result.output).toContain("  ok  routine deps: every 2h\n");
-});
-
-it("routines print as bash prints them: none, valid and invalid ones, every built-in, no flock, the loop running or not and its last tick in the local zone, what a dispatch left out, with bash's status", async (ctx) => {
+it("routines: none, valid and invalid ones, every built-in, no flock, the loop running or not and its last tick in the local zone, what a dispatch left out", async (ctx) => {
   const host = doctorHost(ctx);
-  const { env, state, config, bin, util, need, healthyHost, setup, sameAsBash } = host;
+  const { env, state, config, bin, util, need, healthyHost, setup, report } = host;
   need(ctx, "flock");
   healthyHost();
   const dir = join(state, "routines");
@@ -819,7 +769,7 @@ every = "2h"
 `;
   const builtins = setup(`for f in "$ROOT"/lib/routine/*.sh; do f="\${f##*/}"; echo "\${f%.sh}"; done`).split("\n");
   function check(expected: string, status: number) {
-    const result = sameAsBash();
+    const result = report();
     expect(words(result.output, "Routines (")).toBe(expected);
     expect(result.status).toBe(status);
     return result.output;
@@ -892,7 +842,7 @@ every = 12345678901234567890
   check("Routines missing ok", 1);
 });
 
-it("the first pi of a shell that never finishes: both doctors wait their 10 s, and the compiled one, on a terminal, gives its shell none and ends its job", (ctx) => {
+it("the first pi of a shell that never finishes: doctor, on a terminal, waits 10 s, gives the shell none and ends its job", (ctx) => {
   if (process.platform !== "linux") ctx.skip("script -c and /dev/tty as on Linux");
   const { home, env, bin, need, setup, doctor } = doctorHost(ctx);
   need(ctx, "script", "setsid", "timeout");
@@ -921,8 +871,6 @@ wait
       }
     }
   });
-  const bash = doctor("bash", { shell });
-  rmSync(join(home, "tty"), { force: true });
   const seconds = () => Math.floor(Date.now() / 1000);
   const started = seconds();
   const output = doctor("node", { shell: "/bin/sh", tty }).bytes.replaceAll("\r", "").replace(/\n+$/, "");
@@ -930,9 +878,6 @@ wait
   expect(elapsed).toBeGreaterThanOrEqual(10);
   expect(elapsed).toBeLessThan(20);
   expect(output).toContain("doctor-on-a-tty");
-  const unchecked = (bytes: string) =>
-    bytes.split("\n").filter((line) => line.includes("  unchecked  an interactive bash's pi:"));
-  expect(unchecked(output)).toEqual(unchecked(bash.bytes));
   expect(output).toContain(
     `  unchecked  an interactive bash's pi: ${Buffer.from(shell).toString("latin1")} -ic gave no answer within 10 s`,
   );

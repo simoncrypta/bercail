@@ -9,7 +9,7 @@ function installed() {
   const share = join(home, ".local/share/bercail");
   const source = join(share, "source-path");
   const libs = `source "$ROOT/lib/common.sh"
-    for lib in detect config skills doctor; do source "$ROOT/lib/$lib.sh"; done
+    for lib in detect config skills; do source "$ROOT/lib/$lib.sh"; done
     export INSTALL_SRC="$ROOT"
     YES=1 DRY_RUN=0`;
   const setup = run(
@@ -34,47 +34,13 @@ function installed() {
   );
   expect(setup.status, setup.output).toBe(0);
 
-  function doctor(check: "helper" | "skill", before = "", expected = 0) {
-    const { status, output } = run(["bash", "-ec", `${libs}\n${before}\ndoctor_${check} 2>"$TMPDIR/err"`], {
-      cwd: ROOT,
-    });
-    expect(status, output).toBe(expected);
-    return output;
-  }
-  return { ...shell, source, share, doctor };
+  return { ...shell, source, share };
 }
 
 it("record_install_source writes the clone's path to source-path", () => {
   const { source } = installed();
   expect(statSync(source).isFile()).toBe(true);
   expect(readFileSync(source, "utf8").replace(/\n+$/, "")).toBe(ROOT);
-});
-
-it("doctor reports ok when helper and skill match the clone", () => {
-  const { doctor } = installed();
-  expect(doctor("helper")).toContain("ok  herdr-layout.sh");
-  expect(doctor("skill")).toContain("ok  skill handoff");
-});
-
-it("doctor reports stale skill vs clone", () => {
-  const { doctor } = installed();
-  const output = doctor("skill", 'echo stale-skill >"$AGENTS_SKILLS_DIR/handoff/SKILL.md"', 1);
-  expect(output).toContain("stale  skill handoff");
-  expect(output).toContain(`run ./install.sh from ${ROOT}`);
-});
-
-it("doctor reports stale helper vs clone", () => {
-  const { doctor } = installed();
-  const output = doctor("helper", 'echo stale-helper >"$WORKTRUNK_CONFIG_DIR/herdr-layout.sh"', 1);
-  expect(output).toContain("stale  herdr-layout.sh");
-  expect(output).toContain(`run ./install.sh from ${ROOT}`);
-});
-
-it("doctor checks installed files without requiring a recorded source", () => {
-  const { doctor, source } = installed();
-  rmSync(source, { force: true });
-  expect(doctor("helper")).toContain("ok  herdr-layout.sh (not compared: installed from a release)");
-  expect(doctor("skill")).toContain("ok  skill handoff (not compared: installed from a release)");
 });
 
 it("doctor exits zero on a complete deployed install with no recorded source", (ctx) => {
@@ -147,12 +113,4 @@ it("doctor exits zero on a complete deployed install with no recorded source", (
   expect(output).toContain("not compared: installed from a release");
   expect(output).toContain("ok  bstack (lead=, shep=claude-bridge/claude-opus-5-5:high)");
   expect(output).toContain(`\n${deskPi}\n`);
-});
-
-it("doctor still fails missing files without a recorded source", () => {
-  const { doctor } = installed();
-  const remove =
-    'rm -f "$BERCAIL_SOURCE_PATH_FILE" "$WORKTRUNK_CONFIG_DIR/herdr-layout.sh" "$AGENTS_SKILLS_DIR/handoff/SKILL.md"';
-  expect(doctor("helper", remove, 1)).toContain("missing  herdr-layout.sh");
-  expect(doctor("skill", "", 1)).toContain("missing  skill handoff");
 });

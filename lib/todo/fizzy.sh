@@ -72,32 +72,6 @@ todo_fizzy_target() {
     {account: $a, board: $b, url: (.url // $url), label: "board \"\(.name // $b)\""}' <<<"$data"
 }
 
-# Whether the target's board answers: installed, a token for its account
-# (local), then a read of the board itself.
-todo_fizzy_check() {
-  local out data errs
-  if ! command -v "$(_todo_fizzy_bin)" >/dev/null 2>&1; then
-    printf 'missing\tthe fizzy CLI is not installed (https://github.com/basecamp/fizzy-cli)\n'
-    return 0
-  fi
-  if ! _todo_fizzy_conf 2>/dev/null; then
-    printf 'incomplete\taccount and board are not the ids in a board URL (%s; docs/config.md#todos)\n' "$TODO_TARGET_FROM"
-    return 0
-  fi
-  out="$("$(_todo_fizzy_bin)" auth status --profile "$TODO_FIZZY_ACCOUNT" --json 2>/dev/null </dev/null)" || out=""
-  if ! jq -e '.data.authenticated == true' <<<"$out" >/dev/null 2>&1; then
-    printf -- '--\tnot logged in to account %s (you run: fizzy setup)\n' "$TODO_FIZZY_ACCOUNT"
-    return 0
-  fi
-  errs="$(mktemp)"
-  if data="$(_todo_fizzy board show "$TODO_FIZZY_BOARD" </dev/null 2>"$errs")"; then
-    jq -r --arg b "$TODO_FIZZY_BOARD" '"ok\tlogged in; board \"\(.name // $b)\""' <<<"$data"
-  else
-    printf 'unreachable\tlogged in, but board %s does not answer: %s\n' "$TODO_FIZZY_BOARD" "$(sed 's/^bercail todo: //' "$errs" | tr '\n' ' ' | sed 's/ *$//')"
-  fi
-  rm -f "$errs"
-}
-
 todo_fizzy_add() {
   local title="$1" notes="$2" due="$3" data
   local -a args

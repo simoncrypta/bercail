@@ -7,7 +7,7 @@ import { cpus } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext, vi } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
-import { shellChild } from "./shell_child.ts";
+import { DOCTOR, shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -480,8 +480,12 @@ it("a slot file flock cannot open fails the run at once, not as a wait", async (
 it("doctor lists who holds a slot and who waits for one", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
+  for tool in pi claude op; do
+    printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/$tool"
+    chmod +x "$BATS_TEST_TMPDIR/bin/$tool"
+  done
   doctor() {
-    bash -c 'source "$1/lib/common.sh"; source "$1/lib/slots.sh"; doctor_test_slots' _ "$ROOT"
+    ${DOCTOR} 2>&1 | sed -n '/^Heavy work/,/^$/p'
   }
   run doctor
   [[ -z "$output" ]] || fail "slots shown before any test run here: $output"

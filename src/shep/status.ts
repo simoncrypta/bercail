@@ -165,6 +165,6 @@ export const shepStatus = Effect.gen(function* () {
   }
   yield* print(`quarantined: ${quarantined}\nPersistence is not handled, action-completed, or read by the person.`);
   // A tick may arrive while we count notices. A stopped loop is not a status failure.
-  yield* print((yield* routineLoopStatus("bash")).line);
+  yield* print((yield* routineLoopStatus("shep")).line);
   yield* print(background);
 });

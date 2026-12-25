@@ -2,7 +2,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vite-plus/test";
-import { shellChild } from "./shell_child.ts";
+import { DOCTOR, shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -13,11 +13,12 @@ async function fixture() {
   }
   mkdirSync(join(dir, "home/.config"));
   stub("herdr-app", `[ "$1" = check ] && [ -f "${dir}/check-fails" ] && exit 1\nexit 0`);
+  for (const tool of ["pi", "claude", "op"]) stub(tool, "exit 0");
   stub("uname", '[ "$1" = -s ] && echo Linux && exit 0\nexec /usr/bin/uname "$@"');
   env.PATH = `${bin}:${env.PATH}`;
   env.BATS_TEST_TMPDIR = dir;
   const { direct, predicate, bash, stdout, assignOut } = await source(`{
-    for lib in common detect config skills doctor shell-rc uninstall; do
+    for lib in common detect config skills shell-rc uninstall; do
       source "$ROOT/lib/$lib.sh"
     done
     export INSTALL_SRC="$ROOT"
@@ -129,23 +130,21 @@ it("doctor reports key conflicts", async () => {
   await recordedKeysUpdate();
   await quietDeploy();
   await editKeys('.terminal = {"alt-shift-up": "send:x"}');
-  const out = await direct('out="$(doctor_herdr_app 2>&1)"\n_sc_out=$out');
+  const out = await direct(`out="$(${DOCTOR} 2>&1)" || true\n_sc_out=$out`);
   expect(await reported(out, "conflict  Herdr key ctrl-shift-f: yours is my.files"), out).toBe(true);
   expect(await reported(out, "conflict  Herdr key alt-shift-up: the terminal section binds it"), out).toBe(true);
   expect(await reported(out, "conflict  Herdr key ctrl-shift-s: not in layout:bercail"), out).toBe(true);
   await direct(
     `jq 'del(.terminal) | .["layout:bercail"] = $ours[0]["layout:bercail"]' --slurpfile ours "$ROOT/bercail/keys.json" "$APP/keys.json" >"$K" && mv "$K" "$APP/keys.json"`,
   );
-  const clean = await direct('out="$(doctor_herdr_app 2>&1)"\n_sc_out=$out');
+  const clean = await direct(`out="$(${DOCTOR} 2>&1)" || true\n_sc_out=$out`);
   expect(await reported(clean, "conflict"), clean).toBe(false);
 });
 
 it("doctor names each Pi app key the bercail layout takes before Pi sees it", async () => {
-  const { deploy, stub, assignOut, direct, reported, editKeys } = await fixture();
+  const { deploy, assignOut, direct, reported, editKeys } = await fixture();
   await deploy();
-  stub("pi", "exit 0");
-  const { status, output } = await assignOut("doctor_herdr_app 2>&1");
-  expect(status, output).toBe(0);
+  const { output } = await assignOut(`${DOCTOR} 2>&1`);
   expect(
     await reported(
       output,
@@ -160,7 +159,7 @@ it("doctor names each Pi app key the bercail layout takes before Pi sees it", as
     echo '{"app.message.dequeue": "alt+q", "app.clear": 7, "app.session.new": "ctrl+esc"}' >"$HOME/.pi/agent/keybindings.json"`);
   await editKeys(`.terminal = {"alt-down": "terminal"} | .["layout:bercail"]["ctrl-escape"] = "x.y"
     | .["layout:bercail"]["ctrl-shift-a"] = "mine.agent"`);
-  const moved = await assignOut("doctor_herdr_app 2>&1");
+  const moved = await assignOut(`${DOCTOR} 2>&1`);
   expect(await reported(moved.output, "app.message.dequeue\\|reorderDown"), moved.output).toBe(false);
   expect(
     await reported(
@@ -172,14 +171,13 @@ it("doctor names each Pi app key the bercail layout takes before Pi sees it", as
 });
 
 it("bercail's Pi keys leave no Pi app key shadowed by the shipped layout", async () => {
-  const { deploy, stub, direct, bash, reported } = await fixture();
+  const { deploy, direct, bash, reported } = await fixture();
   await deploy();
-  stub("pi", "exit 0");
   await direct(`source "$ROOT/lib/bstack.sh"
     mkdir -p "$HOME/.pi/agent"
     printf '%s\\n' "$BSTACK_PI_KEYS" >"$HOME/.pi/agent/keybindings.json"`);
-  const { status, output } = await bash("doctor_herdr_app");
-  expect(status, output).toBe(0);
+  const { output } = await bash(DOCTOR);
+  expect(await reported(output, "ok  Herdr keys layout:bercail"), output).toBe(true);
   expect(await reported(output, "shadowed"), output).toBe(false);
 });
 
@@ -268,18 +266,17 @@ it("an existing unowned layout is kept unless --force", async () => {
 it("doctor checks the layout, mod and keys", async () => {
   const { freshInstall, deploy, direct, assignOut, predicate, reported, editKeys } = await fixture();
   await freshInstall();
-  const doctor = () => assignOut("doctor_herdr_app");
+  const doctor = () => assignOut(DOCTOR);
   const clean = await doctor();
-  expect(clean.status, clean.output).toBe(0);
+  for (const line of ["ok  Herdr layout bercail", "ok  Herdr mod bercail-desk", "ok  Herdr keys layout:bercail"])
+    expect(await reported(clean.output, line), clean.output).toBe(true);
   await direct(`echo stale >>"$APP/mods/bercail-desk/main.js"
     record_install_source >/dev/null`);
   const stale = await doctor();
-  expect(stale.status, stale.output).not.toBe(0);
   expect(await reported(stale.output, "stale  Herdr mod file"), stale.output).toBe(true);
   await deploy();
   await direct('rm -f "$APP/mods/bercail-pane/follow.js"');
   const missing = await doctor();
-  expect(missing.status, missing.output).not.toBe(0);
   expect(
     await predicate('grep -qF "missing  Herdr mod file $APP/mods/bercail-pane/follow.js" <<<"$1"', missing.output),
     missing.output,
@@ -287,7 +284,6 @@ it("doctor checks the layout, mod and keys", async () => {
   await deploy();
   await editKeys('del(.["layout:bercail"])');
   const noKeys = await doctor();
-  expect(noKeys.status, noKeys.output).not.toBe(0);
   expect(await reported(noKeys.output, "missing  Herdr keys"), noKeys.output).toBe(true);
 });
 

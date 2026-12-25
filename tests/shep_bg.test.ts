@@ -324,22 +324,17 @@ it("shep status counts notices after hc and reads the heartbeat after the notice
   expect(report).toContain("routine loop: not running (last tick 2025-12-06 05:46)");
 });
 
-it("Shep and Bash doctor report a lock probe that cannot launch on stderr", (ctx) => {
+it("shep status reports a lock probe that cannot launch on stderr", (ctx) => {
   const { dir, env, home, config } = shep(ctx);
   const state = join(home, ".local/state/bercail/routines");
   mkdirSync(state, { recursive: true });
   writeFileSync(join(state, ".loop.lock"), "");
   writeFileSync(config, '[routine.deps]\nrun = "deps"\nevery = "2h"\n');
   writeFileSync(join(dir, "bin/flock"), `#!${dir}/absent-interpreter\n`, { mode: 0o755 });
-  for (const [cmd, ...args] of [
-    [join(ROOT, "bin/bercail"), "shep", "status"],
-    ["bash", "-c", 'source "$ROOT/lib/common.sh"; source "$ROOT/lib/routine.sh"; doctor_routines'],
-  ]) {
-    const result = spawnSync(cmd, args, { cwd: dir, env, encoding: "utf8" });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("routine loop: running, never ticked");
-    expect(result.stderr).toContain(join(dir, "bin/flock"));
-  }
+  const result = spawnSync(join(ROOT, "bin/bercail"), ["shep", "status"], { cwd: dir, env, encoding: "utf8" });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("routine loop: running, never ticked");
+  expect(result.stderr).toContain(join(dir, "bin/flock"));
 });
 
 it("shep status keeps the lock probe's diagnostic when flock cannot open the file", (ctx) => {

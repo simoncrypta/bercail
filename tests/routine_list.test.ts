@@ -11,34 +11,6 @@ import { USAGE, config, home, posixEffect, posixOnly, put, routine, tools } from
 
 const list = (now: string, ...words: Array<string>) => routine(now, "list", ...words);
 const board = () => routine("2026-12-19T12:00:00Z", "board");
-const loopStatus = () => routine("2026-12-19T12:00:00Z", "loop-status");
-const stopped = (last: string) => ({
-  status: 1,
-  stderr: "",
-  stdout: `routine loop: not running (${last}); the desk mod starts it while Herdr is open, or run bercail routine start\n`,
-});
-
-posixEffect("loop status: stopped with no heartbeat or an unreadable one", () =>
-  Effect.gen(function* () {
-    expect(yield* loopStatus()).toEqual(stopped("never ticked"));
-    for (const tick of ["not json", "{}", '{"at":false}', '{"at":"soon"}']) {
-      put("tick.json", tick);
-      expect(yield* loopStatus(), tick).toEqual(stopped("never ticked"));
-    }
-  }),
-);
-
-posixEffect("loop status: a held lock means running, and the local last tick survives a stop", () =>
-  Effect.gen(function* () {
-    vi.stubEnv("TZ", "Asia/Kolkata");
-    put("tick.json", '{"at":1765000000}\n');
-    const running = yield* Effect.scoped(
-      holdFlock(`${tools}/flock`, `${home.state}/.loop.lock`).pipe(Effect.andThen(loopStatus())),
-    );
-    expect(running).toEqual({ status: 0, stderr: "", stdout: "routine loop: running, last tick 2025-12-06 11:16\n" });
-    expect(yield* loopStatus()).toEqual(stopped("last tick 2025-12-06 11:16"));
-  }),
-);
 
 posixEffect("board: no warnings for an empty config, invalid entries or healthy routines", () =>
   Effect.gen(function* () {

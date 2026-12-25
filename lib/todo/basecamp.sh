@@ -103,32 +103,6 @@ todo_basecamp_target() {
      label: "to-do list \"\(.title // .name // $l)\" in \(.bucket.name // "project \($p)")"}' <<<"$data"
 }
 
-# Whether the target's list answers: installed, logged in (local), then a read
-# of the list itself.
-todo_basecamp_check() {
-  local out data errs
-  if ! command -v "$(_todo_basecamp_bin)" >/dev/null 2>&1; then
-    printf 'missing\tthe basecamp CLI is not installed (https://github.com/basecamp/basecamp-cli)\n'
-    return 0
-  fi
-  if ! _todo_basecamp_conf 2>/dev/null; then
-    printf 'incomplete\taccount, project and todolist are not all numbers (%s; docs/config.md#todos)\n' "$TODO_TARGET_FROM"
-    return 0
-  fi
-  out="$("$(_todo_basecamp_bin)" auth status --json 2>/dev/null </dev/null)" || out=""
-  if ! jq -e '.data.authenticated == true' <<<"$out" >/dev/null 2>&1; then
-    printf -- '--\tnot logged in (you run: basecamp auth login --device-code)\n'
-    return 0
-  fi
-  errs="$(mktemp)"
-  if data="$(_todo_basecamp todolists show "$TODO_BASECAMP_TODOLIST" --in "$TODO_BASECAMP_PROJECT" </dev/null 2>"$errs")"; then
-    jq -r --arg l "$TODO_BASECAMP_TODOLIST" '"ok\tlogged in; to-do list \"\(.title // .name // $l)\" in \(.bucket.name // "its project")"' <<<"$data"
-  else
-    printf 'unreachable\tlogged in, but to-do list %s does not answer: %s\n' "$TODO_BASECAMP_TODOLIST" "$(sed 's/^bercail todo: //' "$errs" | tr '\n' ' ' | sed 's/ *$//')"
-  fi
-  rm -f "$errs"
-}
-
 todo_basecamp_add() {
   local title="$1" notes="$2" due="$3" data
   local -a args

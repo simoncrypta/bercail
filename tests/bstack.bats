@@ -882,7 +882,6 @@ harness = "old"
 EOF
   deploy_bstack >/dev/null 2>&1 || fail "leftover keys deploy"
   [[ -f "$(PI_DIR)/lead.json" ]] && jq -e 'has("bstack-builder")' "$(PI_DIR)/roles.json" >/dev/null || fail "leftover keys still get Pi"
-  doctor_bstack | grep 'ok  bstack (lead=' >/dev/null || fail "doctor checks bstack whatever enabled says"
   unset FAKE_PI_READY
 }
 
@@ -912,7 +911,6 @@ EOF
     .[1:3] == ["--model",$judge] and index(["-e",$gate,"--tools","read,grep,find,ls"]) != null' "$p/review.json" >/dev/null
   assert_eq $'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high' "$(<"$p/models")"
   [[ "$(bstack_status)" == *"judge = $judge"* ]]
-  doctor_bstack
 }
 
 @test "turning GPT-only off restores mixed dispatch on the next deploy" {
@@ -1020,7 +1018,7 @@ gpt_only = true'
   done
 }
 
-@test "status and doctor report roles and missing logins" {
+@test "status reports roles, missing logins and a pin Pi cannot run" {
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge xai"
@@ -1036,49 +1034,14 @@ gpt_only = true'
   out="$(FAKE_PI_READY="claude-bridge openai" bstack_status)"
   grep -q 'judge = openai/gpt-6.3-astra:high' <<<"$out" || fail "judge on GPT: $out"
   grep -q 'on a plan limit: desks Astra > Opus > ' <<<"$out" || fail "status says what a limit does: $out"
-  # A dead provider and the guard's week are reports, not failures; tests/doctor_compiled.test.ts covers which ones.
-  local log="$XDG_STATE_HOME/bercail/guard-warnings.jsonl" now
-  now="$(date -u +%FT%T.000Z)"
-  mkdir -p "$XDG_STATE_HOME/bercail"
-  printf '{"at":"%s","provider":"openai","model":"openai/gpt-6.1-sol","reason":"402 out of credits"}\n' \
-    "$now" >"$XDG_STATE_HOME/bercail/fallback-dead.jsonl"
-  printf '{"at":"%s","kind":"refusal","reasons":["test reason"]}\n' "$now" >"$log"
-  out="$(doctor_bstack)" || fail "doctor ok: $out"
-  grep -q 'ok  bstack (lead=, shep=claude-bridge/claude-opus-5-5:high)' <<<"$out" || fail "doctor: $out"
-  grep -q 'dead  bstack openai (openai/gpt-6.1-sol) at .*: 402 out of credits (add credits or a subscription)' <<<"$out" \
-    || fail "doctor names the dead provider: $out"
-  grep -qF '  guard  0 warning(s) and 1 refusal(s)' <<<"$out" || fail "doctor names the guard refusal: $out"
-  grep -q "ok  pi-emphasis $(jq -r '.[] | select(.name == "pi-emphasis") | .known[0:12]' "$ROOT/lib/deps.json") " <<<"$out" \
-    || fail "doctor names the pinned pi-emphasis: $out"
-  rm -f "$(PI_DIR)/extensions/pi-emphasis/index.ts"
-  if out="$(doctor_bstack)"; then fail "doctor: pi-emphasis missing"; fi
-  grep -q 'missing  bstack .*/extensions/pi-emphasis/index.ts (bercail update)' <<<"$out" || fail "doctor missing pi-emphasis: $out"
-  deploy_bstack >/dev/null 2>&1
-  if out="$(FAKE_PI_READY="claude-bridge openai" doctor_bstack)"; then
-    fail "doctor: a new login is a due update"
-  fi
-  grep -q 'stale  bstack models' <<<"$out" || fail "doctor stale: $out"
-  if out="$(FAKE_PI_READY="" doctor_bstack)"; then fail "doctor: no login"; fi
-  grep -q 'none of Claude Code, openai is ready' <<<"$out" || fail "doctor no login: $out"
-  rm -f "$(PI_DIR)/instructions.md"
-  if out="$(doctor_bstack)"; then fail "doctor: a missing file"; fi
-  grep -q 'missing  bstack .*instructions.md' <<<"$out" || fail "doctor missing: $out"
-  deploy_bstack >/dev/null 2>&1
   set_bstack lead '"claude"'
   set_bstack claude '"anthropic/claude-opus-9#high"'
-  if out="$(doctor_bstack)"; then fail "doctor: a pin Pi cannot run"; fi
-  grep -q 'anthropic/claude-opus-9#high is not in pi --list-models' <<<"$out" || fail "doctor pin: $out"
   grep -q 'not in pi --list-models' <<<"$(bstack_status)" || fail "status flags the pin"
   set_bstack claude '"claude-bridge/claude-opus-5-5:high"'
   deploy_bstack >/dev/null 2>&1
-  rm "$log"
-  out="$(doctor_bstack)" || fail "doctor: a pin in Pi's own :level form is known: $out"
-  grep -qx '  ok  guard: no warnings or refusals in the last 7 days' <<<"$out" || fail "no guard log: $out"
   if grep -q 'not in pi --list-models' <<<"$(bstack_status)"; then
     fail "status knows a :level pin"
   fi
-  rm "$(PI_DIR)/models" "$(PI_DIR)/extensions/guard.ts" "$(PI_DIR)/agents/bstack-headless.md"
-  if doctor_bstack >/dev/null; then fail "missing deployed profile files must fail doctor"; fi
   unset FAKE_PI_READY
 }
 
@@ -1354,8 +1317,6 @@ PI
   local out
   out="$(bstack_status)"
   grep -q 'bridge: missing' <<<"$out" || fail "status counts an older bridge as the pin: $out"
-  out="$(doctor_bstack)" && fail "doctor passes an older bridge: $out"
-  grep -q 'missing  bridge npm:pi-claude-bridge@0.13.4' <<<"$out" || fail "doctor bridge: $out"
   deploy_bstack >/dev/null 2>&1 || fail "deploy"
   deploy_bstack >/dev/null 2>&1 || fail "second deploy"
   assert_eq 'install npm:pi-claude-bridge@0.13.4' "$(cat "$HOME/.pi/install-log" 2>/dev/null)" "the pin installed once"
@@ -1364,7 +1325,7 @@ PI
   grep -q 'bridge: present' <<<"$(bstack_status)" || fail "status after the upgrade"
 }
 
-@test "Pi bridge install is required and idempotent; doctor verifies actual bridge, Claude Code auth and minimum Pi version" {
+@test "Pi bridge install is required and idempotent; status verifies the actual bridge and Claude Code auth, and deploy the minimum Pi version" {
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
@@ -1384,9 +1345,6 @@ PI
   out="$(bstack_status)"
   grep -q 'bridge: present' <<<"$out" || fail "status bridge: $out"
   grep -q 'Claude auth: ready' <<<"$out" || fail "status Claude auth: $out"
-  if FAKE_PI_BRIDGE_MISSING=1 doctor_bstack >/dev/null; then
-    fail "doctor missing actual bridge despite declaration"
-  fi
   out="$(FAKE_PI_BRIDGE_MISSING=1 bstack_status)"
   grep -q 'bridge: missing' <<<"$out" || fail "status broken bridge: $out"
   local method
@@ -1401,7 +1359,6 @@ PI
   grep -q 'Claude auth: ready' <<<"$(FAKE_CLAUDE_AUTH_METHOD=oauth_token bstack_status)" || fail "status accepts oauth_token"
   unset FAKE_CLAUDE_AUTH_METHOD
   [[ "$(FAKE_PI_READY=anthropic _bstack_pi_connected_ids)" != *claude-bridge* ]] || fail "Pi anthropic login must not imply Claude Code login"
-  if FAKE_PI_VERSION=1.5.0 doctor_bstack >/dev/null; then fail "doctor old Pi"; fi
   if FAKE_PI_VERSION=1.5.0 deploy_bstack >/dev/null 2>&1; then fail "deploy old Pi"; fi
   unset FAKE_PI_READY
 }

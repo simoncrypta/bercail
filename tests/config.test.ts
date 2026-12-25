@@ -1,16 +1,8 @@
-// config.toml through Effect Schema (src/platform/config.ts): the keys it
-// knows are bash's, doctor names the same problems, and a typed read keeps each
-// key that fits its type.
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+// config.toml through Effect Schema (src/platform/config.ts): doctor names the
+// keys it does not know, and a typed read keeps each key that fits its type.
 import { expect, it } from "@effect/vitest";
-import { decode, knownKeys, problems, text } from "../src/platform/config.ts";
+import { decode, problems, text } from "../src/platform/config.ts";
 import { records } from "../src/platform/toml.ts";
-
-const root = join(import.meta.dirname, "..");
-// The comparison with bash's doctor_config needs bash, which Windows CI has none of.
-const posixOnly = it.skipIf(process.platform === "win32");
 
 const MESSY = [
   "[layout]",
@@ -41,11 +33,6 @@ const MESSY = [
   "",
 ].join("\n");
 
-it("knows every key lib/config.sh's BERCAIL_CONFIG_KEYS lists, and no other", () => {
-  const listed = /^BERCAIL_CONFIG_KEYS='([^']*)'/m.exec(readFileSync(join(root, "lib/config.sh"), "utf8"))![1]!;
-  expect([...knownKeys].sort()).toEqual(listed.split(/\r?\n/).sort());
-});
-
 it("names unknown keys, [git] values that are no backend, and unread lines, once each", () => {
   expect(problems(records(MESSY))).toEqual([
     "unknown  [layout] bogus (nothing reads it)",
@@ -60,21 +47,6 @@ it("names unknown keys, [git] values that are no backend, and unread lines, once
     "unread  config.toml line 23: not a key = value line",
     "unread  config.toml line 25: multi-line string for k never closes",
   ]);
-});
-
-posixOnly("names the same problems as bash's doctor_config", () => {
-  const file = join(mkdtempSync(join(process.env.HOME!, "config-")), "config.toml");
-  writeFileSync(file, MESSY);
-  const bash = execFileSync(
-    "bash",
-    ["-c", 'source lib/common.sh; BERCAIL_USER_CONFIG="$1"; source lib/config.sh; doctor_config', "_", file],
-    { cwd: root, encoding: "utf8" },
-  );
-  expect(
-    problems(records(MESSY))
-      .map((line) => `  ${line}\n`)
-      .join(""),
-  ).toBe(bash);
 });
 
 it("reads each key's last line when it fits the key's type, and leaves out what does not or nothing reads", () => {

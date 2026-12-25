@@ -1,4 +1,4 @@
-// Bash's doctor reads source-path as a POSIX pathname. Keep the bytes:
+// source-path is a POSIX pathname. Keep the bytes:
 // decoding can strip a BOM or turn two different names into the same string.
 import { Buffer } from "node:buffer";
 import type { Stats } from "node:fs";
@@ -154,7 +154,7 @@ export const installSource = Effect.fn(function* (data: string) {
   return (yield* sourceTree(src)) ? src : undefined;
 });
 
-// bercail's copy of SHIPPED as bash's doctor picks it: the source tree SRC's
+// bercail's copy of SHIPPED: the source tree SRC's
 // when it is a regular file, else SAVED. Its bytes, or none.
 export const shippedBytes = Effect.fn(function* (src: Buffer | undefined, shipped: string, saved: string) {
   const copy = src === undefined ? undefined : under(src, shipped);

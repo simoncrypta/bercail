@@ -72,10 +72,11 @@ compiled() {
   # shellcheck source=/dev/null
   source "$lib/common.sh"
   # The card worker traps signals sent to the pid hc started. Leave no shell in between.
-  # So does heavy, whose pid is the one its slot names.
-  if [[ "$1" == heavy || ( "$1" == land && "${2:-}" == run ) ]]; then
+  # So does heavy, whose pid is the one its slot names. And doctor's scratch check
+  # would count that shell as a holder of its TMPDIR.
+  if [[ "$1" == heavy || "$1" == doctor || ( "$1" == land && "${2:-}" == run ) ]]; then
     # Back here only when there is no compiled bercail: heavy ran nothing (75).
-    exec_compiled "$@" || { [[ "$1" != heavy ]] || exit 75; }
+    exec_compiled "$@" || { [[ "$1" != heavy ]] || exit 75; exit 1; }
   else
     run_compiled "$@"
   fi
@@ -288,11 +289,7 @@ main() {
       show_help
       ;;
     doctor)
-      load_libs
-      # On Linux the compiled doctor takes this process's place: a bash left
-      # waiting would count in its scratch check as a holder of its TMPDIR.
-      [[ "$(detect_os)" != linux ]] || exec_compiled doctor
-      cmd_doctor
+      compiled doctor
       ;;
     bstack)
       load_libs

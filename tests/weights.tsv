@@ -50,11 +50,11 @@ tests/desk_session_pi.bats	0
 tests/desk_session_pi.test.ts	0.231
 tests/desk_upgrade.bats	358.213
 tests/device_scope.test.ts	4.660
-tests/doctor_compiled.test.ts	26.721
-tests/doctor_compiled_more.test.ts	111.871
-tests/doctor_desk_pi.test.ts	0.185
-tests/doctor_entire.test.ts	6.195
-tests/doctor_stale.test.ts	1.959
+tests/doctor_compiled.test.ts	18.187
+tests/doctor_compiled_more.test.ts	49.737
+tests/doctor_desk_pi.test.ts	0.545
+tests/doctor_entire.test.ts	10.890
+tests/doctor_stale.test.ts	3.947
 tests/fallback.test.ts	1.312
 tests/fcitx5.test.ts	2.350
 tests/git_backend.test.ts	1.572

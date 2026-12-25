@@ -24,7 +24,7 @@ export const skillLink = Effect.fn(function* (caller: "doctor" | "install") {
   const which = yield* Which;
   const realpath = yield* which.find("realpath");
 
-  // Doctor mirrors Bash's $(realpath PATH || true). Install can remove a
+  // Doctor reads it as $(realpath PATH || true) does. Install can remove a
   // link, so only a successful, byte-exact answer proves ownership there.
   const resolvedPath = (bin: string, path: string) =>
     proc.run(bin, caller === "doctor" ? [path] : ["--", path], { stdoutEncoding: "latin1" }).pipe(

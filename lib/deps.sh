@@ -7,7 +7,7 @@ BERCAIL_DEPS_JSON="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deps.json"
 TUICR_MISE_SPEC="github:agavra/tuicr"
 
 # The minimum lib/deps.json sets for tool $1; nothing when it sets none. Never
-# fails: doctor runs under set -e and should still report a missing jq.
+# fails: callers under set -e should still report a missing jq.
 dep_min() {
   jq -r --arg name "$1" '.[] | select(.name == $name) | .min // empty' "$BERCAIL_DEPS_JSON" \
     || warn "cannot read the minimums in $BERCAIL_DEPS_JSON: it needs jq, and the file comes with bercail update"
@@ -409,12 +409,6 @@ EOF
   info "wrote $dest"
 }
 
-_layout_review_bin() {
-  local cmd
-  cmd="$(read_layout_review 2>/dev/null || printf '%s' "tuicr")"
-  printf '%s' "${cmd%% *}"
-}
-
 # tuicr whatever [layout] review names: review-pr opens a PR in it.
 ensure_tuicr() {
   if dep_present tuicr || ! deps_asked; then
@@ -550,28 +544,6 @@ ensure_statechart_tools() {
   info "statechart: tla-ts $cli${lean:+, Lean $lean}"
 }
 
-# Only when [bstack] statechart is on: the tla-ts and the Lean the skill's
-# command will use, and the node that runs it.
-_doctor_statechart() {
-  local cli lean
-  statechart_enabled || return 0
-  cli="$(sed -n 's/^TLA_TS=//p' "$STATECHART_ENV" 2>/dev/null)"
-  lean="$(sed -n 's/^LEAN_SYSROOT=//p' "$STATECHART_ENV" 2>/dev/null)"
-  if [[ ! -r "$cli" ]]; then
-    log "  missing  statechart's tla-ts ([bstack] statechart = true; run bercail reconfigure)"
-    return 1
-  fi
-  if ! dep_present node; then
-    log "  missing  node, which runs statechart's tla-ts (install Node.js 22.18 or later)"
-    return 1
-  fi
-  if [[ -z "$lean" || ! -x "$lean/bin/lean" || ! -x "$lean/bin/lake" ]]; then
-    log "  missing  statechart's Lean 4, for proofs; the TLA+ check works without it (install mise, then run bercail reconfigure)"
-    return 1
-  fi
-  log "  ok  statechart (tla-ts $cli; Lean $lean)"
-}
-
 # The tools lib/deps.json lists, by the compiled install (src/commands/install.ts)
 # when mise is here and this tree's compiled bercail runs. A curl install without
 # node cannot run its bercail.mjs, and without mise the compiled install has no
@@ -622,73 +594,4 @@ install_client_dependencies() {
   ensure_mise_shims
   install_herdr_app || true
   install_dep jq || true
-}
-
-_doctor_configured_bin() {
-  local cmd="$1" role="$2"
-  local path
-  [[ -n "$cmd" ]] || return 0
-  if ! dep_present "$cmd"; then
-    log "  missing  $cmd (configured $role command)"
-    return 1
-  fi
-  path="$(command -v "$cmd")"
-  log "  ok  $cmd ($path) (configured $role)"
-}
-
-# $3, when given, is what the config names this command for (review).
-_doctor_versioned_bin() {
-  local cmd="$1" min="$2" role="${3:-}"
-  local path output found
-  [[ -n "$cmd" ]] || return 0
-  if ! dep_present "$cmd"; then
-    log "  missing  $cmd${role:+ (configured $role command)}"
-    return 1
-  fi
-  path="$(command -v "$cmd")"
-  output="$("$cmd" --version 2>/dev/null || true)"
-  if found="$(parse_version "$output")" && [[ -n "$found" ]]; then
-    if version_at_least "$found" "$min"; then
-      log "  ok  $cmd ($path; found $found, required >=$min)${role:+ (configured $role)}"
-      return 0
-    fi
-    log "  outdated  $cmd ($path; found $found, required >=$min)${role:+ (configured $role)}"
-    return 1
-  fi
-  log "  ok  $cmd ($path)${role:+ (configured $role)}"
-}
-
-doctor_dependencies() {
-  local missing=0 cmd
-  for cmd in herdr-app hc git wt bd fzf jq bgrep; do
-    if [[ "$cmd" == wt ]]; then
-      _doctor_versioned_bin wt "$(dep_min worktrunk)" || missing=$((missing + 1))
-    elif dep_present "$cmd"; then
-      log "  ok  $cmd ($(command -v "$cmd"))"
-    else
-      log "  missing  $cmd"
-      missing=$((missing + 1))
-    fi
-  done
-  if ! dep_present herdr-app && dep_present herdr; then
-    log "  wrong  herdr is the Herdr terminal; bercail needs the Herdr app (herdr-app) from https://herdr.dev"
-  fi
-  local review_bin
-  review_bin="$(_layout_review_bin)"
-  case "$review_bin" in
-    tuicr|"")
-      _doctor_versioned_bin tuicr "$(dep_min tuicr)" review || missing=$((missing + 1))
-      ;;
-    *)
-      _doctor_configured_bin "$review_bin" review || missing=$((missing + 1))
-      ;;
-  esac
-  if dep_present pi; then
-    log "  ok  pi ($(command -v pi))"
-  else
-    log "  missing  pi (the desk agent; mise use -g pi)"
-    missing=$((missing + 1))
-  fi
-  _doctor_statechart || missing=$((missing + 1))
-  return "$missing"
 }
