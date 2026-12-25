@@ -1,5 +1,6 @@
 // review-pr run: the decisions pass of one PR, or with no PR named, one for each PR of the
-// stack that waits for it, all at once. Each of those is a review-pr run of its own.
+// stack that waits for it, all at once. Each of those is a review-pr run of its own. And
+// rereview: a new gather, then the pass of one PR.
 import { randomUUID } from "node:crypto";
 import { open, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,14 +9,15 @@ import { die } from "./commands/config.ts";
 import { Failed } from "./commands/failed.ts";
 import { remove } from "./files.ts";
 import { hasHelper, herdrQuiet } from "./herdr.ts";
-import { numberAs, pretty, savedJson } from "./json.ts";
+import { nullable, numberAs, pretty, savedJson } from "./json.ts";
 import { isoNow, writeWhole } from "./notify/inbox.ts";
 import { Env, Proc } from "./platform/capabilities.ts";
 import { untrapSignals } from "./platform/signals.ts";
-import { isFile } from "./repo.ts";
+import { isDirectory, isFile } from "./repo.ts";
 import { reviewLock, saved } from "./reviewCard.ts";
 import { reviewerArgv } from "./reviewDesk.ts";
 import { holdLock, withReviewLock } from "./reviewLock.ts";
+import { need } from "./reviewOpen.ts";
 import { passResult, readTurn } from "./reviewPass.ts";
 import { deskSession } from "./reviewSession.ts";
 import { savedStack, Stack } from "./reviewState.ts";
@@ -121,6 +123,7 @@ export const runPass = (
       );
     const drop = (name: string) => Effect.ignore(remove(`${dir}/${name}`));
 
+    yield* need("pi");
     const argv = yield* reviewerArgv(helper, profile);
     yield* withReviewLock(
       `${stack}/context`,
@@ -184,6 +187,59 @@ export const runPass = (
       return yield* new Failed();
     }
   }).pipe(Effect.scoped);
+
+const Placed = Schema.Struct({ ...Stack.fields, worktree: nullable(Schema.String) });
+
+// The stack gathered again from the checkout SOURCE (heads, CI, bodies), by its root PR's
+// URL, then the pass of PR NUMBER, even if it was ready.
+export const rereview = (
+  helper: string,
+  profile: string,
+  stack: string,
+  wt: string,
+  self: string,
+  number: number,
+  source: string,
+  url: string,
+) =>
+  Effect.gen(function* () {
+    if (yield* hasDesk) {
+      yield* deskSession(helper, profile, stack, wt, "");
+    }
+    const file = `${stack}/stack.json`;
+    if (!source || !url) {
+      return yield* die(`missing source or root URL in ${file}; run review-pr <url> again`);
+    }
+    if (!(yield* isDirectory(source))) {
+      return yield* die(`could not gather the stack again: no folder ${source}`);
+    }
+    // BERCAIL_ROOT is this program's own.
+    const { BERCAIL_ROOT: _, ...env } = yield* (yield* Env).vars;
+    const proc = yield* Proc;
+    // What they print is for the person: stdout is the pass's.
+    const ok = (cwd: string | undefined, ...args: ReadonlyArray<string>) =>
+      proc.run(self, ["review-pr", ...args], { cwd, env, stdoutFd: 2, stderrFd: 2 }).pipe(
+        Effect.match({ onFailure: () => false, onSuccess: ({ exitCode }) => exitCode === 0 }),
+        // A signal to the whole group can end it before this program sees its own.
+        Effect.tap((done) => (done ? Effect.void : Effect.sleep("100 millis"))),
+      );
+    if (!(yield* ok(source, url, "--no-run"))) {
+      return yield* die("could not gather the stack again");
+    }
+    // A gather puts the worktree and current back on the root: this PR again.
+    if (!(yield* ok(undefined, "select", String(number), "--stack", stack))) {
+      return yield* die(`could not move the review worktree back to #${number}`);
+    }
+    const now = yield* saved(file, Placed);
+    if (!now) {
+      return yield* die(`cannot read review stack at ${file}`);
+    }
+    const sha = now.prs.find((pr) => pr.number === number)?.head_sha;
+    if (!sha) {
+      return yield* die(`PR #${number} is not in the stack at ${stack}`);
+    }
+    yield* runPass(helper, profile, stack, now.worktree ?? "", self, number, sha);
+  });
 
 // Prints what each pass printed, in stack order.
 export const runWaiting = (helper: string, profile: string, stack: string, wt: string, self: string) =>

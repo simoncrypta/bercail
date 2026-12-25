@@ -128,7 +128,7 @@ const seed = (dir: string, repo: string, pr: number, seconds: number) =>
     yield* write(Buffer.from(receipt));
   }).pipe(Effect.mapError(() => new Failed()));
 
-const need = (bin: string) =>
+export const need = (bin: string) =>
   Effect.gen(function* () {
     if (Option.isNone(yield* (yield* Which).find(bin))) {
       return yield* die(`review-pr needs ${bin} on PATH`);

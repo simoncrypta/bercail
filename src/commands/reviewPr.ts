@@ -1,4 +1,4 @@
-// lib/review.sh still runs the gather, rereview and close. Both sides use the same card checks.
+// lib/review.sh still runs the gather and close. Both sides use the same card checks.
 import { Buffer } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
@@ -18,7 +18,7 @@ import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, runName, savedStack, Stack, stackMarkdown, StateStack } from "../reviewState.ts";
 import { ReviewerError } from "../reviewDesk.ts";
-import { eligiblePasses, runPass, runWaiting } from "../reviewRun.ts";
+import { eligiblePasses, rereview, runPass, runWaiting } from "../reviewRun.ts";
 import { deskSession } from "../reviewSession.ts";
 import { openSpace, showStack } from "../reviewSpace.ts";
 import { spawnSummary, summarize } from "../reviewSummary.ts";
@@ -402,6 +402,19 @@ const one = Command.make(
   (a) => orSay(stoppable(runPass(a.helper, a.profile, a.stack, a.worktree, a.self, a.number, a.sha))),
 );
 
+// rereview (lib/review.sh): a gather, then run of one PR.
+const again = Command.make(
+  "rereview",
+  {
+    ...deployed,
+    ...tabbed,
+    number: Argument.Int("pr"),
+    source: Argument.String("source"),
+    url: Argument.String("url"),
+  },
+  (a) => orSay(stoppable(rereview(a.helper, a.profile, a.stack, a.worktree, a.self, a.number, a.source, a.url))),
+);
+
 // The stack's summary (lib/review-desk.sh), and the start of one that is needed.
 const summary = Command.make("summary", { ...deployed, ...tabbed }, (a) =>
   orSay(stoppable(summarize(a.helper, a.profile, a.stack, a.worktree, a.self))),
@@ -442,6 +455,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     ui,
     waiting,
     one,
+    again,
     summary,
     spawn,
   ]),

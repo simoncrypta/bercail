@@ -507,3 +507,87 @@ for (const [who, signal, status] of [
     expect(alive(Number(read(out)))).toBe(false);
   });
 }
+
+// A re-review's shell line, with a stand-in for the bercail that gathers and selects: it says
+// what it got, then does what the case says.
+const again = (shell: ReturnType<typeof setup>, gather: string, select = "true") => {
+  const { dir, card, stub, read } = shell;
+  const source = join(dir, "a checkout");
+  mkdirSync(source);
+  writeFileSync(join(dir, "answer"), answer);
+  stub("pi", `echo "pass $(basename "$PWD")" >>"${dir}/steps"; cat "${dir}/answer"`);
+  const does = `case "$2" in select) ${select} ;; *) ${gather} ;; esac`;
+  stub("a bercail", `echo "$*|$PWD|$BERCAIL_ROOT" >>"${dir}/steps"; echo "said by $2"; ${does}`);
+  const line = (url = "a url", from = source) =>
+    `_review_take_over rereview "$R_STACK" "\${R_WT-}" "${dir}/bin/a bercail" 7 "${from}" "${url}" 2>"${dir}/said"`;
+  const steps = () => read(join(dir, "steps")).split("\n").filter(Boolean);
+  const said = () => read(join(dir, "said"));
+  const gathers = `review-pr a url --no-run|${source}|`;
+  const selects = `review-pr select 7 --stack ${shell.stack}|${dir}|`;
+  return { source, line, steps, said, gathers, selects, untouched: () => readdirSync(card).join() === "review.json" };
+};
+
+it("a re-review gathers, puts the worktree back on its PR, then runs the pass of the head it gathered", (ctx) => {
+  const shell = setup(ctx);
+  const { dir, stack, run, bash } = shell;
+  const head = "b".repeat(40);
+  mkdirSync(join(stack, "pr-7", head));
+  const gathered = { ...json(join(stack, "stack.json")), worktree: dir, prs: [{ ...pr, head_sha: head }] };
+  writeJson(join(dir, "gathered"), gathered);
+  const { line, steps, said, gathers, selects, untouched } = again(shell, `cp "${dir}/gathered" "${stack}/stack.json"`);
+  const { status, output } = run(bash(line()));
+  expect([status, JSON.parse(output)]).toEqual([0, json(join(stack, "pr-7", head, "run.json"))]);
+  expect(steps()).toEqual([gathers, selects, "pass stack 7"]);
+  // Only the pass's result is on stdout.
+  expect([said(), untouched()]).toEqual(["said by a url\nsaid by select\n", true]);
+});
+
+it("a re-review that cannot gather, select or reach its desk runs no pass, and says which", async (ctx) => {
+  const shell = setup(ctx);
+  const { stack, run, bash, publish, desk, env } = shell;
+  const { source, line, steps, said, gathers, selects, untouched } = again(
+    shell,
+    '[ -z "$NO_GATHER" ]',
+    '[ -z "$NO_SELECT" ]',
+  );
+  const why = () => said().split("\n").at(-2);
+  for (const lacks of [line(""), line("a url", "")]) {
+    expect([run(bash(lacks)).status, steps()]).toEqual([1, []]);
+    expect(why()).toBe(`error: missing source or root URL in ${stack}/stack.json; run review-pr <url> again`);
+  }
+  renameSync(source, `${source}.old`);
+  expect([run(bash(line())).status, why()]).toEqual([
+    1,
+    `error: could not gather the stack again: no folder ${source}`,
+  ]);
+  renameSync(`${source}.old`, source);
+  env.NO_GATHER = "1";
+  expect([run(bash(line())).status, steps(), why()]).toEqual([1, [gathers], "error: could not gather the stack again"]);
+  env.NO_GATHER = "";
+  env.NO_SELECT = "1";
+  expect([run(bash(line())).status, steps()]).toEqual([1, [gathers, gathers, selects]]);
+  expect(why()).toBe("error: could not move the review worktree back to #7");
+  // The desk comes first: a gather takes a while.
+  const { reviewer, line: placed } = atDesk(shell, await desk());
+  publish(JSON.stringify({ ...reviewer, session: "other" }));
+  const tree = placed.slice(0, placed.indexOf(";") + 1);
+  expect([run(bash(`${tree} ${line()}`)).status, steps().length, said()]).toEqual([1, 3, refusal]);
+  expect(untouched()).toBe(true);
+});
+
+for (const [signal, status] of [
+  ["SIGINT", 130],
+  ["SIGHUP", 129],
+] as const) {
+  it(`a ${signal} while a re-review gathers ends it there`, async (ctx) => {
+    const shell = setup(ctx);
+    const { start, bash } = shell;
+    const { line, steps, said, gathers, untouched } = again(shell, "trap 'exit 1' INT HUP; sleep 60 & wait");
+    const child = start(bash(line()));
+    await until(() => said().includes("a url"));
+    const ended = once(child, "exit");
+    process.kill(-child.pid!, signal);
+    expect(await ended).toEqual([status, null]);
+    expect([steps(), said(), untouched()]).toEqual([[gathers], "said by a url\n", true]);
+  });
+}

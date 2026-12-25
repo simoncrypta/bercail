@@ -400,7 +400,6 @@ review_run() {
   fi
   _review_load "${load[@]}"
   if [[ -n "$n" || "$R_COUNT" -eq 1 ]]; then
-    _review_need pi
     _review_take_over run-pass "$R_STACK" "$R_WT" "$(_review_self)" "$R_N" "$R_SHA"
   else
     # Every PR that is not thin, ready or running (src/reviewRun.ts).
@@ -416,18 +415,10 @@ review_ui() {
   _review_take_over ui "$R_STACK" "$R_WT" "$(_review_self)"
 }
 
-# Re-review: gather the stack again (heads, CI, bodies), then run PR N's pass
-# again, even if it was ready.
+# Re-review: gather the stack again, then run PR N's pass again (src/reviewRun.ts).
 review_rereview() {
   _review_load "$@"
-  if _review_herdr; then _review_desk_session >/dev/null || return 1; fi
-  local self
-  self="$(_review_self)"
-  [[ -n "$R_SOURCE" && -n "$R_ROOT_URL" ]] || die "missing source or root URL in $R_STACK/stack.json; run review-pr <url> again"
-  (cd "$R_SOURCE" && "$self" review-pr "$R_ROOT_URL" --no-run) >&2 || die "could not gather the stack again"
-  # A gather puts the worktree and current back on the root: this PR again.
-  "$self" review-pr select "$R_N" --stack "$R_STACK" >&2 || die "could not move the review worktree back to #$R_N"
-  exec "$self" review-pr run "$R_N" --stack "$R_STACK"
+  _review_take_over rereview "$R_STACK" "$R_WT" "$(_review_self)" "$R_N" "$R_SOURCE" "$R_ROOT_URL"
 }
 
 # --- close: the worktree, the run dir, and the space -------------------------
