@@ -1,20 +1,15 @@
-// lib/catch-up.sh still runs catch-up; this is the check it asks for.
+// bercail catch-up: a desk with one staged patch, fast-forwarded to its trunk.
 import { Argument, Command } from "effect/cli";
-import { checkHistory } from "../catchUp.ts";
+import { catchUp } from "../catchUp.ts";
 import { failAs } from "./failed.ts";
 
-// Exits 0 when replaying the staged patch cannot revert trunk work, else says why it may.
-const history = Command.make(
-  "history",
-  {
-    head: Argument.String("head"),
-    staged: Argument.String("staged"),
-    branch: Argument.String("branch"),
-  },
-  ({ head, staged, branch }) => checkHistory(head, staged, branch).pipe(failAs("error: catch-up")),
+const worktree = Argument.String("worktree").pipe(
+  Argument.filter(
+    (path) => path !== "" && !path.startsWith("-"),
+    () => "a worktree path",
+  ),
 );
 
-export const catchUpCommand = Command.make("catch-up").pipe(
-  Command.withDescription("The check of catch-up's staged patch"),
-  Command.withSubcommands([history]),
-);
+export const catchUpCommand = Command.make("catch-up", { worktree }, (args) =>
+  catchUp(args.worktree).pipe(failAs("error: catch-up")),
+).pipe(Command.withDescription("Fast-forward a desk to its trunk, its change staged"));

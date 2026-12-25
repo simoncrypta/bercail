@@ -210,7 +210,7 @@ export const mergeHeads = (root: string) =>
   });
 
 // ${ref#refs/*/}
-const short = (ref: string) => ref.replace(/^refs\/[^/]*\//, "");
+export const short = (ref: string) => ref.replace(/^refs\/[^/]*\//, "");
 
 // _desc_trunk_side: the trunk side of a merge of the trunk, {commit, name}.
 export const trunkSide = (root: string, base = "") =>

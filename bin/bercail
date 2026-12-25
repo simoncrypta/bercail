@@ -73,8 +73,9 @@ compiled() {
   source "$lib/common.sh"
   # The card worker traps signals sent to the pid hc started. Leave no shell in between.
   # So does heavy, whose pid is the one its slot names. And doctor's scratch check
-  # would count that shell as a holder of its TMPDIR.
-  if [[ "$1" == heavy || "$1" == doctor || ( "$1" == land && "${2:-}" == run ) ]]; then
+  # would count that shell as a holder of its TMPDIR. And a stopped catch-up must
+  # not go on without its caller.
+  if [[ "$1" == heavy || "$1" == doctor || "$1" == catch-up || ( "$1" == land && "${2:-}" == run ) ]]; then
     # Back here only when there is no compiled bercail: heavy ran nothing (75).
     exec_compiled "$@" || { [[ "$1" != heavy ]] || exit 75; exit 1; }
   else
@@ -379,10 +380,7 @@ main() {
       esac
       ;;
     catch-up)
-      load_libs
-      # shellcheck source=/dev/null
-      source "$(find_lib_dir)/catch-up.sh"
-      cmd_catch_up "$@"
+      compiled catch-up "$@"
       ;;
     land)
       # The background CI wait, and a land card's worker, run this bercail.

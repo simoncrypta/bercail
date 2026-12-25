@@ -1,12 +1,13 @@
-// The checks lib/catch-up.sh makes on a staged patch before it replays it on a
-// moved trunk. Diffs are read as bytes (latin1 text): two lines are the same
-// only when their bytes are.
+// bercail catch-up: replays a desk's one staged patch on a trunk that moved. Diffs
+// are read as bytes (latin1 text): two lines are the same only when their bytes are.
 import { Buffer, isUtf8 } from "node:buffer";
-import { Effect, Schema, Stdio, Stream } from "effect";
-import { Failed } from "./commands/failed.ts";
-import { DESC_FILE } from "./describe.ts";
-import { git, gitOut } from "./git.ts";
-import { isFile } from "./repo.ts";
+import { Console, Effect, FileSystem, Schema, Stdio, Stream } from "effect";
+import { DESC_FILE, meta, short, trunkRefs } from "./describe.ts";
+import { exists } from "./files.ts";
+import { childEnv, git, gitOk, gitOut, heedSigint } from "./git.ts";
+import { UPSTREAM } from "./land.ts";
+import { Proc } from "./platform/capabilities.ts";
+import { isDirectory, isFile, originUrl, trunk as trunkOf } from "./repo.ts";
 
 // How the checks read history: textual, a path per file, no context lines.
 const DIFF = [
@@ -214,10 +215,15 @@ const undoneByDescribed = ({ head, base, staged, own, missed }: Range) =>
     return reasons;
   });
 
-// What git prints, as bytes. A git that fails ends the check, which then refuses.
+class Refused extends Schema.TaggedError<Refused>()("Refused", { message: Schema.String }) {}
+const refuse = (message: string) => Effect.fail(new Refused({ message }));
+const gitFailed = (args: ReadonlyArray<string>) =>
+  refuse(`git ${args.find((arg) => !arg.startsWith("-"))} failed; inspect git status`);
+
+// What git prints, as bytes, given STDIN's. A git that fails ends the check, which then refuses.
 const read = (args: ReadonlyArray<string>, stdin = "") =>
-  git(args, { stdin: Buffer.from(stdin), stdoutEncoding: "latin1" }).pipe(
-    Effect.flatMap((ran) => (ran.exitCode === 0 ? Effect.succeed(ran.stdout) : Effect.fail(new Failed()))),
+  git(args, { stdin: Buffer.from(stdin, "latin1"), stdoutEncoding: "latin1" }).pipe(
+    Effect.flatMap((ran) => (ran.exitCode === 0 ? Effect.succeed(ran.stdout) : gitFailed(args))),
   );
 
 // ROW up to its last word or number, or none when it ends in neither.
@@ -424,19 +430,26 @@ const missedUpTo = (head: string, staged: string, branchLog: ReadonlyArray<strin
     return committed ? last : undefined;
   });
 
-class Refused extends Schema.TaggedError<Refused>()("Refused", { message: Schema.String }) {}
-const refuse = (message: string) => Effect.fail(new Refused({ message }));
 const mayRevert = (base: string) =>
   refuse(`the index may revert trunk work; inspect the patch against ${base.slice(0, 12)}`);
 
 // A no-op merge overwrites ORIG_HEAD and a switch can carry the index from any
 // earlier checkout. So replaying the patch from every commit in the reflogs must
 // not restore trunk work missing from the index. Fails with why it may.
-export const checkHistory = (head: string, staged: string, branch: string) =>
+const checkHistory = (head: string, staged: string, branch: string) =>
   Effect.gen(function* () {
     const branchLog = yield* reflog(branch);
     const headLog = yield* reflog("HEAD");
-    if (!branchLog.at(-1)?.includes(" branch: Created from ") || headLog.length === 0) {
+    // Git shows the branch's reflog for a HEAD one it has not or cannot read, and
+    // fails to log a move in one it cannot write only after the branch has moved.
+    // Reftable keeps them in no such file.
+    const headFile = (yield* gitOut(["rev-parse", "--git-path", "logs/HEAD"])).out;
+    const fs = yield* FileSystem.FileSystem;
+    const open =
+      (yield* gitOk(["reflog", "exists", "HEAD"])) &&
+      (!(yield* exists(headFile)) ||
+        (yield* fs.access(headFile, { readable: true, writable: true }).pipe(Effect.isSuccess)));
+    if (!branchLog.at(-1)?.includes(" branch: Created from ") || headLog.length === 0 || !open) {
       return yield* refuse("cannot verify the desk base; inspect the branch and HEAD reflogs and staged patch");
     }
     const moves = [...branchLog, ...headLog];
@@ -492,4 +505,248 @@ export const checkHistory = (head: string, staged: string, branch: string) =>
     const stdio = yield* Stdio.Stdio;
     yield* Stream.run(Stream.make(Buffer.from(lines, "latin1")), stdio.stderr({ endOnDone: false }));
     return yield* mayRevert(conflict.base);
+  });
+
+// The patch FROM..TO without hunk positions and blob ids; paths, modes, whitespace
+// and binary changes stay.
+const changedLines = (from: string, to: string) =>
+  read([
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--ignore-submodules=none",
+    "--submodule=short",
+    "--binary",
+    "-U0",
+    "--inter-hunk-context=0",
+    from,
+    to,
+    "--",
+  ]).pipe(
+    Effect.map((diff) =>
+      diff
+        .split("\n")
+        .filter((line) => !/^(index|@@) /.test(line))
+        .join("\n"),
+    ),
+  );
+
+// $(git ...) of a git that must not fail.
+const must = (...args: ReadonlyArray<string>) =>
+  gitOut(args).pipe(Effect.flatMap(({ ok, out }) => (ok ? Effect.succeed(out) : gitFailed(args))));
+
+// A path or value read as bytes, as text for a message.
+const text = (bytes: string) => Buffer.from(bytes, "latin1").toString();
+
+// lstat's, so a link is one, or none when nothing is there.
+const entryType = (path: string) =>
+  FileSystem.FileSystem.use((fs) => fs.lstat(path)).pipe(
+    Effect.map((info) => info.type),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+// Removing a tracked override can activate a local filter midway through checkout.
+// Keep the rules fixed and check both the worktree's and the index's.
+const checkAttributes = (staged: string, merged: string) =>
+  Effect.gen(function* () {
+    const paths = yield* read(["diff", "--no-renames", "--name-only", "-z", staged, merged, "--"]);
+    for (const source of [[], ["--cached"]]) {
+      const check = ["check-attr", ...source, "-z", "--stdin", "filter", "working-tree-encoding"];
+      const found = (yield* read(check, paths)).split("\0");
+      for (let i = 0; i + 2 < found.length; i += 3) {
+        const [path = "", attr, value = ""] = found.slice(i, i + 3);
+        if (path.split("/").at(-1) === ".gitattributes") {
+          return yield* refuse(`handle the change to ${text(path)} separately`);
+        }
+        if (value !== "unspecified" && value !== "unset") {
+          return yield* refuse(`${text(path)} uses ${attr}; handle its checkout separately`);
+        }
+      }
+    }
+  });
+
+// read-tree leaves submodules behind and can overwrite ignored files even inside a
+// directory it replaces or in a parent slot.
+const checkInTheWay = (staged: string, merged: string) =>
+  Effect.gen(function* () {
+    const diff = ["diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", staged, merged, "--"];
+    const raw = (yield* read(diff)).split("\0");
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      const [change = "", bytes = ""] = raw.slice(i, i + 2);
+      const path = text(bytes);
+      if (/^:160000 | 160000 /.test(change)) {
+        return yield* refuse(`update the submodule at ${path} separately`);
+      }
+      if (!change.endsWith(" A")) {
+        continue;
+      }
+      // No file call here takes such a name, so what is in its way cannot be seen.
+      if (!isUtf8(Buffer.from(bytes, "latin1"))) {
+        return yield* refuse(`the name of ${path} is not UTF-8; handle its checkout separately`);
+      }
+      // The topmost parent that is no folder, else the path itself.
+      let slot = path;
+      for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
+        const parent = path.slice(0, end);
+        const type = yield* entryType(parent);
+        if (type !== undefined && type !== "Directory") {
+          slot = parent;
+        }
+      }
+      if ((yield* entryType(slot)) === undefined) {
+        continue;
+      }
+      if ((yield* must("--literal-pathspecs", "ls-files", "--others", "--directory", "--", slot)) !== "") {
+        return yield* refuse(`move untracked files at ${slot} out of the way first`);
+      }
+    }
+  });
+
+// Only bercail's own tests have reader rows. Retrace on the new base before comparing lines.
+const retrace = Effect.gen(function* () {
+  const url = ((yield* originUrl(".")) ?? "").replace(/\.git$/, "");
+  const github = UPSTREAM.replace("https://github.com/", "");
+  const ours = [UPSTREAM, `git@github.com:${github}`, `ssh://git@github.com/${github}`].includes(url);
+  if (!ours || !(yield* isDirectory("tests/readers")) || !(yield* isFile("tests/trace.sh"))) {
+    return;
+  }
+  const globs = [":(glob)tests/*.test.ts", ":(glob)tests/*.bats"];
+  const tests = yield* must("diff", "--cached", "--name-only", "--diff-filter=ACMR", "--", ...globs);
+  if (tests === "") {
+    return;
+  }
+  const options = { env: yield* childEnv, inheritOutput: true, keepOutputOnSignal: true };
+  const traced = yield* (yield* Proc).run("bash", ["tests/trace.sh", ...tests.split("\n")], options).pipe(
+    Effect.flatMap(heedSigint),
+    Effect.map((ran) => ran.exitCode === 0),
+    Effect.orElseSucceed(() => false),
+  );
+  if (!traced || !(yield* gitOk(["add", "--", "tests/readers/*.reads"]))) {
+    return yield* refuse("the patch is on the new tip, but retracing failed; check tests/readers/ before /validate");
+  }
+});
+
+// A git that writes is let finish when bercail is told to stop: killed halfway, it
+// leaves some files old and some new. A terminal's Ctrl-C still reaches git itself.
+const write = (...args: ReadonlyArray<string>) => Effect.uninterruptible(gitOk(args));
+
+// Moves the desk at DIR to trunk's tip, its staged patch replayed on top.
+export const catchUp = (dir: string) =>
+  Effect.gen(function* () {
+    yield* Effect.sync(() => {
+      // Git finds the desk from its folder alone, and the rules read plain diffs.
+      for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_DIFF_OPTS"]) {
+        delete process.env[name];
+      }
+      process.env.GIT_NO_REPLACE_OBJECTS = "1";
+    });
+    const entered = yield* Effect.try({ try: () => process.chdir(dir), catch: () => "no folder" }).pipe(
+      Effect.isSuccess,
+    );
+    if (!entered || !(yield* exists(".git"))) {
+      return yield* refuse(`name the root of a desk worktree: ${dir}`);
+    }
+    const { ok: onBranch, out: branch } = yield* gitOut(["symbolic-ref", "-q", "HEAD"]);
+    if (!onBranch) {
+      return yield* refuse("switch to a desk branch first");
+    }
+    const trunk = yield* trunkOf(".");
+    if (!branch.startsWith("refs/heads/") || branch === `refs/heads/${trunk}`) {
+      return yield* refuse(`use a desk branch, not ${trunk}`);
+    }
+    const [ref] = yield* trunkRefs(".");
+    if (ref === undefined) {
+      return yield* refuse(`fetch ${trunk} first`);
+    }
+    const head = yield* must("rev-parse", "HEAD");
+    const tip = yield* must("rev-parse", ref);
+    if (head === tip) {
+      return yield* refuse(`already on ${trunk}'s tip; check the index for a staged revert`);
+    }
+    if (!(yield* gitOk(["merge-base", "--is-ancestor", head, tip]))) {
+      return yield* refuse(`cannot fast-forward to ${trunk}; inspect the desk's commits`);
+    }
+    const gitDir = yield* must("rev-parse", "--absolute-git-dir");
+    for (const state of [
+      "MERGE_HEAD",
+      "CHERRY_PICK_HEAD",
+      "REVERT_HEAD",
+      "rebase-apply",
+      "rebase-merge",
+      "sequencer",
+    ]) {
+      if (yield* exists(`${gitDir}/${state}`)) {
+        return yield* refuse(`finish the Git operation (${state}) first`);
+      }
+    }
+    const untracked = yield* must("ls-files", "--others", "--exclude-standard");
+    if (!(yield* gitOk(["diff", "--quiet", "--ignore-submodules=none"])) || untracked !== "") {
+      return yield* refuse("unstaged or untracked work; stage only the desk change first");
+    }
+    const { ok: resolved, out: staged } = yield* gitOut(["write-tree"]);
+    if (!resolved) {
+      return yield* refuse("resolve the index first");
+    }
+    if (staged === (yield* must("rev-parse", "HEAD^{tree}"))) {
+      return yield* refuse("stage the desk change first");
+    }
+    if (yield* isFile(DESC_FILE)) {
+      const fs = yield* FileSystem.FileSystem;
+      const described = yield* fs.readFileString(DESC_FILE).pipe(Effect.orElseSucceed(() => ""));
+      if (meta(described, "base") !== head || meta(described, "tree") !== staged) {
+        return yield* refuse(
+          "the description does not match HEAD and the index; inspect the staged patch before /validate",
+        );
+      }
+    }
+    const custom = yield* git(["config", "--get-regexp", String.raw`^merge\.(default|renormalize|.*\.driver)$`]);
+    if (custom.exitCode !== 1) {
+      return yield* refuse("cannot verify a plain Git merge; check merge drivers and renormalization");
+    }
+    yield* checkHistory(head, staged, branch);
+
+    // Replay from the actual desk HEAD, never from the tip the index is missing.
+    const replay = ["merge-tree", "--write-tree", `--merge-base=${head}`, tip, staged];
+    const { ok: clean, out: replayed } = yield* gitOut([`--attr-source=${tip}`, ...replay]);
+    if (!clean) {
+      return yield* refuse(`conflict or failed replay; the desk is unchanged. Inspect the patch:\n${replayed}`);
+    }
+    const [merged = ""] = replayed.split("\n", 1);
+    if (merged === (yield* must("rev-parse", `${tip}^{tree}`))) {
+      return yield* refuse(`${trunk} already has this change`);
+    }
+    yield* checkAttributes(staged, merged);
+    yield* checkInTheWay(staged, merged);
+    const before = yield* changedLines(head, staged);
+    if (
+      (yield* gitOut(["symbolic-ref", "-q", "HEAD"])).out !== branch ||
+      (yield* gitOut(["write-tree"])).out !== staged ||
+      (yield* gitOut(["rev-parse", ref])).out !== tip
+    ) {
+      return yield* refuse("the branch, index or trunk changed; inspect and retry");
+    }
+    // Two-tree checkout protects local files. Install trunk's work *before* advancing HEAD.
+    if (!(yield* write("read-tree", "-m", "-u", staged, merged))) {
+      return yield* refuse("checkout failed; inspect git status for partially updated paths before retrying");
+    }
+    if ((yield* gitOut(["write-tree"])).out !== merged) {
+      return yield* refuse(`index changed during checkout; inspect git status (original tree: ${staged})`);
+    }
+    // HEAD, not the branch by name: after a switch meanwhile, that would move the
+    // branch and leave the index on the old commit.
+    if (!(yield* write("update-ref", "-m", `catch-up: fast-forward to ${ref}`, "HEAD", tip, head))) {
+      const stayed = (yield* gitOut(["rev-parse", "HEAD"])).out === head;
+      if (!stayed || !(yield* write("read-tree", "-m", "-u", merged, staged))) {
+        return yield* refuse(`check git status; original staged tree: ${staged}`);
+      }
+      return yield* refuse("could not fast-forward the branch; restored the original patch");
+    }
+    yield* retrace;
+    const after = yield* changedLines(tip, yield* must("write-tree"));
+    const changed = before === after ? "unchanged" : "changed";
+    const now = (yield* gitOut(["symbolic-ref", "-q", "HEAD"])).out || "HEAD";
+    const on = `${short(now)} on ${short(ref)} (${tip.slice(0, 12)})`;
+    yield* Console.log(`catch-up: ${on}; added and removed lines: ${changed}`);
   });

@@ -510,8 +510,8 @@ it("refuses a described slice when Git cannot read trunk's history", (ctx) => {
 it("refuses any patch when the compiled bercail cannot run", (ctx) => {
   const { stub, stage, refused } = desk(ctx);
   stage();
-  stub("node", "exit 127");
-  refused("cannot check the older checkouts");
+  stub("node", "echo cannot start >&2; exit 1");
+  refused("cannot start");
 });
 
 it("refuses a fresh slice that cuts a landed line when GIT_DIFF_OPTS adds context", (ctx) => {
@@ -534,8 +534,7 @@ it("stops at a Ctrl-C during the check for a fresh slice, even with a descriptio
   const git = sh("command -v git").trim();
   stub("git", `case "$*" in *--diff-filter=D*) kill -INT $$ ;; esac; exec ${git} "$@"`);
   const { status, output } = catchUp();
-  // Killed by the signal, as a script is.
-  expect(status, output).toBe(null);
+  expect(status, output).toBe(130);
   expect(output).toBe("");
   expect(state()).toBe(before);
 });
@@ -1019,6 +1018,66 @@ it("refuses extra staged work since the desk's description", (ctx) => {
   refused("description");
 });
 
+for (const [what, setup, reason] of [
+  ["a folder inside a desk", "mv desk whole; mkdir whole/sub; ln -s whole/sub desk", "name the root of a desk"],
+  ["a detached HEAD", "git -C desk switch -q --detach", "switch to a desk branch"],
+  ["the trunk's own branch", "mv desk aside; ln -s trunk desk", "use a desk branch, not main"],
+  ["a repo with no trunk", "git -C trunk branch -qm main elsewhere", "fetch main first"],
+  ["a desk on trunk's tip", "git -C desk merge -q --ff-only main", "already on main's tip"],
+  ["a merge under way", 'touch "$(git -C desk rev-parse --absolute-git-dir)/MERGE_HEAD"', "(MERGE_HEAD)"],
+  ["an untracked file", "touch desk/new", "unstaged or untracked work"],
+  ["a desk with nothing staged", "git -C desk reset -q --hard", "stage the desk change first"],
+  ["a merge driver", "git -C desk config merge.x.driver true", "cannot verify a plain Git merge"],
+  ["a patch that landed", "echo mine >trunk/mine; git -C trunk add mine; git -C trunk commit -qm same", "already has"],
+] as const) {
+  it(`refuses ${what}`, (ctx) => {
+    const { sh, stage, refused } = desk(ctx);
+    stage();
+    sh(setup);
+    refused(reason);
+  });
+}
+
+it("refuses a description of the same index on another base", (ctx) => {
+  const { sh, stage, refused, describe } = desk(ctx);
+  stage();
+  describe();
+  sh('sed -i "s/^base: .*/base: $(git -C trunk rev-parse HEAD)/" desk/.bercail/description.md');
+  refused("the description does not match");
+});
+
+it("does not take merge attributes from the staged patch when it replays it on trunk", (ctx) => {
+  const { stage, refused } = desk(ctx);
+  stage("echo 'file merge=union' >desk/.gitattributes; echo theirs >trunk/file; echo ours >desk/file");
+  refused("conflict");
+});
+
+it("checks out what trunk committed, not an object that replaces it", (ctx) => {
+  const { sh, stage, catchUp } = desk(ctx);
+  stage();
+  sh("cd trunk; git replace HEAD:other HEAD:file");
+  expect(catchUp()).toMatchObject({ status: 0 });
+  expect(sh("cat desk/other")).toBe("landed\n");
+});
+
+it("replays a patch in a repo with reftable refs, whose reflogs are no files", (ctx) => {
+  const { sh, stage, catchUp } = desk(ctx, "git -C trunk refs migrate --ref-format=reftable");
+  stage();
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("git -C desk diff --cached --name-only; cat desk/other")).toBe("mine\nlanded\n");
+});
+
+for (const args of ["", "''", "--force", "desk desk"]) {
+  it(`names its usage for the arguments '${args}'`, (ctx) => {
+    const { sh, stage } = desk(ctx);
+    stage();
+    const before = sh("git -C desk rev-parse HEAD");
+    expect(sh(`"${join(ROOT, "bin/bercail")}" catch-up ${args} 2>&1 || echo $?`)).toMatch(/catch-up --help\n2\n$/);
+    expect(sh("git -C desk rev-parse HEAD")).toBe(before);
+  });
+}
+
 it("refuses unstaged edits and a branch with its own commits", (ctx) => {
   const { sh, stage, refused } = desk(ctx);
   stage();
@@ -1034,6 +1093,129 @@ it("does not move the index if Git cannot advance the branch", (ctx) => {
   sh("touch trunk/.git/refs/heads/topic.lock");
   refused("restored the original patch");
   expect(sh("cd desk; git diff --quiet; git show :mine; test ! -e other")).toBe("mine\n");
+});
+
+// Git runs ACTION before its command that matches PATTERN, as somebody else at work would.
+const meddle = ({ sh, stub }: ReturnType<typeof desk>, pattern: string, action: string) => {
+  const git = sh("command -v git").trim();
+  stub("git", `case "$*" in *"${pattern}"*) PATH=\${PATH#*:}; ${action} ;; esac; exec ${git} "$@"`);
+};
+
+for (const [what, change] of [
+  ["cannot be read", "chmod 000"],
+  ["cannot be written", "chmod 400"],
+  ["is missing", "rm"],
+] as const) {
+  it(`refuses before the checkout when HEAD's reflog ${what}`, (ctx) => {
+    const { sh, stage, refused } = desk(ctx);
+    stage();
+    sh(`${change} "$(git -C desk rev-parse --absolute-git-dir)/logs/HEAD"`);
+    refused("cannot verify the desk base");
+  });
+}
+
+for (const [who, action, kept] of [
+  ["stages a file", "echo more >more; git add more", "git show :more"],
+  ["switches branch", "git switch -qc elsewhere", "echo more"],
+  ["moves trunk", "git -C ../trunk commit -qm newer --allow-empty", "echo more"],
+] as const) {
+  it(`does not check out when somebody ${who} after the guards`, (ctx) => {
+    const fixture = desk(ctx);
+    fixture.stage();
+    meddle(fixture, "check-attr --cached", action);
+    const { status, output } = fixture.catchUp();
+    expect(status, output).toBe(1);
+    expect(output).toContain("the branch, index or trunk changed");
+    expect(fixture.sh(`cd desk; ${kept}; git show :mine; test ! -e other`)).toBe("more\nmine\n");
+  });
+}
+
+it("keeps the branch and a file staged during the checkout", (ctx) => {
+  const fixture = desk(ctx);
+  fixture.stage();
+  const head = fixture.sh("git -C desk rev-parse HEAD");
+  meddle(fixture, "read-tree", "echo more >more; git add more");
+  const { status, output } = fixture.catchUp();
+  expect(status, output).toBe(1);
+  expect(output).toContain("index changed during checkout");
+  expect(fixture.sh("cd desk; git show :more; git show :mine; git show :other")).toBe("more\nmine\nlanded\n");
+  expect(fixture.sh("git -C desk rev-parse HEAD")).toBe(head);
+});
+
+it("leaves an edit saved during the checkout, and the index, as they are", (ctx) => {
+  const fixture = desk(ctx);
+  fixture.stage("echo theirs >>trunk/file");
+  meddle(fixture, "read-tree", "echo edit >>file");
+  const { status, output } = fixture.catchUp();
+  expect(status, output).toBe(1);
+  expect(output).toContain("checkout failed");
+  expect(fixture.sh("cd desk; tail -n1 file; git diff --cached --name-only; test ! -e other")).toBe("edit\nmine\n");
+});
+
+it("does not move the branch over a commit made during the checkout", (ctx) => {
+  const fixture = desk(ctx);
+  fixture.stage();
+  meddle(fixture, "update-ref", "git commit -qm meanwhile");
+  const { status, output } = fixture.catchUp();
+  expect(status, output).toBe(1);
+  expect(output).toContain("check git status; original staged tree");
+  expect(fixture.sh("cd desk; git log -1 --format=%s; git show HEAD:mine")).toBe("meanwhile\nmine\n");
+});
+
+it("moves the branch HEAD is on when somebody switches during the checkout", (ctx) => {
+  const fixture = desk(ctx);
+  fixture.stage();
+  meddle(fixture, "update-ref", "git switch -qc elsewhere");
+  const { status, output } = fixture.catchUp();
+  expect(status, output).toBe(0);
+  expect(output).toContain("catch-up: elsewhere on main");
+  expect(fixture.sh("git -C desk rev-parse HEAD")).toBe(fixture.sh("git -C trunk rev-parse HEAD"));
+  expect(fixture.sh("git -C desk diff --cached --name-only")).toBe("mine\n");
+});
+
+it("lets the checkout finish when told to stop, and carries on from there the next time", (ctx) => {
+  const fixture = desk(ctx);
+  fixture.stage();
+  const head = fixture.sh("git -C desk rev-parse HEAD");
+  meddle(fixture, "read-tree", "kill -TERM $(cat ../pid); sleep 0.3");
+  // The pid its caller started, as a timeout or the desk's harness would stop.
+  const stopped = `"${join(ROOT, "bin/bercail")}" catch-up desk >log 2>&1 & echo $! >pid; wait $! || echo $?`;
+  expect(fixture.sh(stopped)).toBe("130\n");
+  expect(fixture.sh("cd desk; git diff --quiet; git rev-parse HEAD; git show :mine; cat other")).toBe(
+    `${head}mine\nlanded\n`,
+  );
+  fixture.sh('rm "$(command -v git)"');
+  expect(fixture.catchUp()).toMatchObject({ status: 0 });
+  expect(fixture.sh("cd desk; git diff --cached --name-only")).toBe("mine\n");
+});
+
+it("keeps the patch on the new tip when the retrace fails", (ctx) => {
+  const { sh, stage, catchUp } = desk(ctx);
+  stage(`git -C trunk remote add origin git@github.com:simoncrypta/bercail.git
+    mkdir -p trunk/tests/readers desk/tests
+    echo 'exit 3' >trunk/tests/trace.sh; touch trunk/tests/readers/other.bats.reads desk/tests/new.bats`);
+  const { status, output } = catchUp();
+  expect(status, output).toBe(1);
+  expect(output).toContain("the patch is on the new tip, but retracing failed");
+  expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+  expect(sh("git -C desk diff --cached --name-only")).toBe("mine\ntests/new.bats\n");
+});
+
+it("does not run another repo's tests/trace.sh", (ctx) => {
+  const { sh, stage, catchUp } = desk(ctx);
+  stage(`git -C trunk remote add origin https://github.com/somebody/else.git
+    mkdir -p trunk/tests/readers desk/tests
+    echo 'touch ran' >trunk/tests/trace.sh; touch trunk/tests/readers/other.bats.reads desk/tests/new.bats`);
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("cd desk; test ! -e ran; git diff --cached --name-only")).toBe("mine\ntests/new.bats\n");
+});
+
+it("refuses a new file whose name is not UTF-8, as it cannot look for one in the way", (ctx) => {
+  const { sh, stage, refused } = desk(ctx);
+  stage(`touch trunk/$'n\\xff'; echo 'n*' >>desk/.gitignore; echo private >desk/$'n\\xff'`);
+  refused("not UTF-8");
+  expect(sh("head desk/n*")).toBe("private\n");
 });
 
 it("retraces changed bercail tests before reporting whether the patch changed", (ctx) => {
