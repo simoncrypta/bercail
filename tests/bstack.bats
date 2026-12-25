@@ -1067,7 +1067,9 @@ gpt_only = true'
   deploy_bstack >/dev/null 2>&1
   export ANTHROPIC_API_KEY=secret ANTHROPIC_BASE_URL=https://wrong ANTHROPIC_AUTH_TOKEN=secret
   export FAKE_PI_LAUNCH_LOG="$BATS_TEST_TMPDIR/pi-launch"
-  # The roles start Pi through this checkout's bercail scratch run.
+  # The roles start Pi through this checkout's bercail scratch run, whose end
+  # asks the compiled bercail whether the folder may go.
+  need node
   ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
   local name p args scratch
   local -a names argv

@@ -191,6 +191,9 @@ export class Processes extends Context.Service<
     // Whether a process of this user's, other than this one, has ENTRY
     // (NAME=value) in its environment. Never where there is no /proc.
     inEnvironment(entry: string): Effect.Effect<boolean, Unsupported>;
+    // Those of DIRS that a process of this user's, other than this one and
+    // EXCEPT, has as TMPDIR: all of them when one's environment stays unread.
+    tmpdirs(dirs: ReadonlyArray<string>, except: number): Effect.Effect<ReadonlySet<string>, Unsupported>;
     // kill -0 PID's verdict: this process may signal it.
     alive(pid: number): Effect.Effect<boolean, Unsupported>;
   }

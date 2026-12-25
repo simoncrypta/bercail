@@ -1793,7 +1793,7 @@ const sections = Effect.gen(function* () {
       );
     }
     const names = ok ? yield* fs.readDirectory(root).pipe(Effect.orElseSucceed(() => [])) : [];
-    // _scratch_held finds the holders with grep: without one, never held.
+    // Without grep, never held, as before the port.
     const [ps, grep, du] = [yield* found("ps"), yield* found("grep"), yield* found("du")];
     const processes = yield* Processes;
     let leftover = false;

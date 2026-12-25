@@ -98,7 +98,9 @@ AGENT
 # Fake hc: a labelled desk unless a test says otherwise. Records land under the test HOME.
 # Its events are $EVENTS, then a heartbeat every 0.2s, as hc's own wake the
 # watcher: it sees its agent go and closes the stream. It notes its pid to be checked.
+# Its sweeps ask the compiled bercail which folders may go.
 arrange_record() {
+  need node
   export HC_TERMINAL_ID=t9
   RECORDS="$XDG_STATE_HOME/bercail/desk-sessions"
   EVENTS="$BATS_TEST_TMPDIR/events"
@@ -109,6 +111,7 @@ printf '%s token=%s\n' "\$1" "\${OSC7577_TOKEN-unset}" >>"$BATS_TEST_TMPDIR/hc-e
 case "\$1" in
   get) cat "$BATS_TEST_TMPDIR/terminal.json" ;;
   events)
+    printf '%s\n' "\$PPID" >"$BATS_TEST_TMPDIR/watcher.pid"
     printf '%s\n' "\$\$" >"$BATS_TEST_TMPDIR/events.pid"
     cat "$EVENTS"
     while printf '{}\n'; do sleep 0.2; done
@@ -824,7 +827,8 @@ AGENT
   hash -r
   unshare --user --map-root-user --mount "$ROOT/bin/bercail-desk-agent" pi >/dev/null
   seen="$(cat "$BATS_TEST_TMPDIR/seen")" child="$(cat "$BATS_TEST_TMPDIR/child")"
-  if ! wait_for '[[ -s "$BATS_TEST_TMPDIR/events.pid" ]] && ! kill -0 "$(cat "$BATS_TEST_TMPDIR/events.pid")" 2>/dev/null'; then
+  # The watcher becomes its sweep, after it ends hc events.
+  if ! wait_for '[[ -s "$BATS_TEST_TMPDIR/watcher.pid" ]] && ! kill -0 "$(cat "$BATS_TEST_TMPDIR/watcher.pid")" 2>/dev/null'; then
     kill "$child" 2>/dev/null || true
     fail "the desk's watcher did not finish its sweep"
   fi

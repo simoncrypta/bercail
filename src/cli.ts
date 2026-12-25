@@ -13,6 +13,7 @@ import { notifyCommand } from "./commands/notify.ts";
 import { reviewPrCommand } from "./commands/reviewPr.ts";
 import { rootCommand } from "./commands/root.ts";
 import { routineCommand } from "./commands/routine.ts";
+import { scratchCommand } from "./commands/scratch.ts";
 import { shepCommand } from "./commands/shep.ts";
 import { siblingCommand } from "./commands/sibling.ts";
 import { todoCommand } from "./commands/todo.ts";
@@ -38,6 +39,7 @@ export const bercail = Command.make("bercail").pipe(
     reviewPrCommand,
     rootCommand,
     routineCommand,
+    scratchCommand,
     shepCommand,
     siblingCommand,
     todoCommand,

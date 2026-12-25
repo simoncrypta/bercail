@@ -162,13 +162,14 @@ async function fixture(ctx: TestContext) {
     const { status, output } = await guard(() => shell.run(body));
     await direct("status=$1 output=$2", String(status), output);
   }
-  // need node: skips here, or fails under CI, without Node. Then, as
-  // test_helper's need_node, a wrapper that runs it in place of the stub.
-  function needNode() {
-    need(ctx, "node");
-    writeFileSync(join(bin, "node"), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`);
-  }
-  return { direct, check, run, needNode, localOut: shell.localOut };
+  // Every run's end and sweep runs Node. need: skips here, or fails under CI, without
+  // it. Then a wrapper that runs it, in place of the stub and on every case's PATH.
+  need(ctx, "node");
+  for (const on of [bin, join(dir, "../bin")])
+    writeFileSync(join(on, "node"), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`, {
+      mode: 0o755,
+    });
+  return { direct, check, run, localOut: shell.localOut };
 }
 
 // A Unix socket path is at most 107 bytes. A launcher nests its own temp
@@ -227,9 +228,10 @@ it("a sweep without flock keeps a child that still holds the lease", async (ctx)
       env -u TMPDIR sleep 300 >/dev/null 2>&1 &
       printf "%s" "$!" >"$0/holders"' "$BATS_TEST_TMPDIR"
     seen="$(cat "$BATS_TEST_TMPDIR/seen")"
+    source "$ROOT/lib/common.sh"
     source "$ROOT/lib/scratch.sh"
     source "$ROOT/tests/tool_path.sh"
-    tool_path "$BATS_TEST_TMPDIR/no-flock" awk find ps rm
+    tool_path "$BATS_TEST_TMPDIR/no-flock" dirname find node ps rm
     if flock -n -x "$ROOT_DIR/.$(basename "$seen")" -c :; then fail "the child does not hold its lease"; fi
     [[ -f "$seen/payload" ]] || fail "the child has no payload to protect"
     PATH="$BATS_TEST_TMPDIR/no-flock" _scratch_each_ended _scratch_drop`);
@@ -254,6 +256,22 @@ it("a signal ends scratch run only after the command, then removes the folder", 
   await check('[[ -e "$BATS_TEST_TMPDIR/still-there" ]] || fail "the folder went before the command ended"');
   await direct('seen="$(cat "$BATS_TEST_TMPDIR/seen")"');
   await check('[[ "$seen" == "$ROOT_DIR"/* && ! -e "$seen" ]] || fail "the folder outlived a signalled run: $seen"');
+});
+
+it("a second signal to the run's group during its end does not keep the folder", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  // This node takes back the signals' default action, as Node does, then is there
+  // when the group gets its second one.
+  await direct(String.raw`declare rc=0
+    cat >"$BATS_TEST_TMPDIR/bin/node" <<NODE
+#!/bin/bash
+exec env --default-signal=HUP,INT,TERM bash -c 'echo "\$1" >"$BATS_TEST_TMPDIR/group"; [[ ! -d "$ROOT_DIR/\$1" ]] || kill -TERM -- "-\$1"; exec "${process.execPath}" "\$${"{@:2}"}"' _ "\$${"{!#}"}" "\$@"
+NODE
+    chmod +x "$BATS_TEST_TMPDIR/bin/node"
+    PATH="$BATS_TEST_TMPDIR/bin:$PATH" setsid -w "$ROOT/bin/bercail" scratch run -- bash -c 'kill -HUP "$PPID"' || rc=$?`);
+  await check('[[ "$rc" -eq 129 ]] || fail "the first signal gives the status: got $rc"');
+  await check('[[ -s "$BATS_TEST_TMPDIR/group" ]] || fail "no second signal was sent"');
+  await check('[[ -z "$(ls -A "$ROOT_DIR")" ]] || fail "the second signal kept: $(ls -A "$ROOT_DIR")"');
 });
 
 it("sweep removes the folders whose run has ended, and nothing else", async (ctx) => {
@@ -313,6 +331,101 @@ it("a folder a detached command still holds outlives its run, and a sweep takes 
     until_gone "$child"
     scratch sweep >/dev/null`);
   await check('[[ ! -e "$seen" ]] || fail "the folder stayed once nothing held it"');
+});
+
+it("scratch ended names the runs that ended and no process holds, one a line, and only looks", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(String.raw`dead_pid; declare gone=$DEAD
+    dead_pid; declare held=$DEAD
+    dead_pid; declare link=$DEAD
+    made "$ROOT_DIR/$gone" "$ROOT_DIR/$held" "$ROOT_DIR/$$"
+    ln -s ".$gone" "$ROOT_DIR/.$link"
+    TMPDIR="$ROOT_DIR/$held" sleep 300 >/dev/null 2>&1 &
+    echo "$!" >"$BATS_TEST_TMPDIR/holders"
+    for _ in $(seq 1 100); do [[ "$(cat "/proc/$!/comm")" != sleep ]] || break; sleep 0.05; done`);
+  await run('node "$ROOT/src/main.ts" scratch ended "$ROOT_DIR" 1');
+  await check('[[ "$status" -eq 0 && "$output" == "$gone" ]] || fail "all leases: $status $output, not $gone"');
+  await run('node "$ROOT/src/main.ts" scratch ended "$ROOT_DIR" 1 "$held"');
+  await check('[[ "$status" -eq 0 && -z "$output" ]] || fail "a held one: $status $output"');
+  await run('node "$ROOT/src/main.ts" scratch ended "$ROOT_DIR" "$$" "$$"');
+  await check('[[ "$status" -eq 0 && "$output" == "$$" ]] || fail "the caller\'s own: $status $output"');
+  await check('[[ -d "$ROOT_DIR/$gone" && -f "$ROOT_DIR/.$gone" ]] || fail "the check removed something"');
+});
+
+it("a sweep started with an ended run's TMPDIR removes that folder: it is no holder itself", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`dead_pid
+    made "$ROOT_DIR/$DEAD"
+    TMPDIR="$ROOT_DIR/$DEAD" scratch sweep >/dev/null`);
+  await check('[[ ! -e "$ROOT_DIR/$DEAD" ]] || fail "the sweep counted itself as a holder"');
+});
+
+it("a sweep looks again under the lease lock: a process that took the folder since the first look keeps it", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  // This node lets the first look, which names no pid, finish before a holder starts.
+  await direct(String.raw`dead_pid
+    made "$ROOT_DIR/$DEAD"
+    cat >"$BATS_TEST_TMPDIR/bin/node" <<NODE
+#!/bin/bash
+[[ "\${!#}" != "$DEAD" ]] || exec "${process.execPath}" "\$@"
+"${process.execPath}" "\$@"
+TMPDIR="$ROOT_DIR/$DEAD" sleep 300 >/dev/null 2>&1 &
+echo "\$!" >"$BATS_TEST_TMPDIR/holders"
+until [[ "\$(cat "/proc/\$!/comm")" == sleep ]]; do sleep 0.05; done
+NODE
+    chmod +x "$BATS_TEST_TMPDIR/bin/node"
+    PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep >/dev/null`);
+  await check('[[ -s "$BATS_TEST_TMPDIR/holders" ]] || fail "no holder started: the first look never ran"');
+  await check('[[ -d "$ROOT_DIR/$DEAD" ]] || fail "the sweep removed a folder on its first look"');
+});
+
+it("a sweep that cannot run ps keeps every folder, says so, and exits 1", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`dead_pid
+    declare rc=0
+    made "$ROOT_DIR/$DEAD"
+    source "$ROOT/lib/common.sh"
+    source "$ROOT/lib/scratch.sh"
+    source "$ROOT/tests/tool_path.sh"
+    tool_path "$BATS_TEST_TMPDIR/no-ps" dirname find flock node rm
+    PATH="$BATS_TEST_TMPDIR/no-ps" _scratch_each_ended _scratch_drop 2>"$BATS_TEST_TMPDIR/err" || rc=$?`);
+  await check('[[ "$rc" -eq 1 && -d "$ROOT_DIR/$DEAD" ]] || fail "status $rc, left: $(ls -A "$ROOT_DIR")"');
+  await check('grep -q "ps did not run" "$BATS_TEST_TMPDIR/err" || fail "why: $(cat "$BATS_TEST_TMPDIR/err")"');
+});
+
+it("without the compiled bercail a run keeps its command's status and its folder, and a sweep says why, sweeps the temp dir and exits 1", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(String.raw`declare bare="$BATS_TEST_TMPDIR/bare" root="$ROOT_DIR"
+    mkdir "$bare" "$BERCAIL_TMP_ROOT/old"
+    cp -r "$ROOT/bin" "$ROOT/lib" "$bare/"
+    rm -rf "$bare/lib/libexec"
+    aged 3 "$BERCAIL_TMP_ROOT/old"`);
+  await run(
+    `"$bare/bin/bercail" scratch run -- bash -c 'printf "%s" "$TMPDIR" >"$0/seen"; exit 3' "$BATS_TEST_TMPDIR"`,
+  );
+  await direct('seen="$(cat "$BATS_TEST_TMPDIR/seen")"');
+  await check('[[ "$status" -eq 3 && "$seen" == "$root"/* ]] || fail "the run: $status $seen"');
+  await check('[[ -d "$seen" && -f "$root/.${seen##*/}" ]] || fail "an unchecked folder or its lease went"');
+  await run('"$bare/bin/bercail" scratch sweep');
+  await check(
+    '[[ "$status" -eq 1 && "$output" == *"needs the compiled bercail"* ]] || fail "it hid why: $status $output"',
+  );
+  await check('[[ -d "$seen" && ! -e "$BERCAIL_TMP_ROOT/old" ]] || fail "it swept the wrong one: $output"');
+  await direct("scratch sweep >/dev/null");
+  await check('[[ ! -e "$seen" ]] || fail "a sweep with the compiled bercail left the folder"');
+});
+
+it("a run and a sweep keep every folder under a root whose path is not UTF-8", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(String.raw`dead_pid
+    export BERCAIL_SCRATCH_ROOT="$BATS_TEST_TMPDIR/"$'\xff'
+    made "$BERCAIL_SCRATCH_ROOT/$DEAD"
+    chmod 700 "$BERCAIL_SCRATCH_ROOT"`);
+  await run("scratch run -- true");
+  await check('[[ "$status" -eq 0 && "$output" == *"not UTF-8"* ]] || fail "the run: $status $output"');
+  await run("scratch sweep");
+  await check('[[ "$status" -eq 1 && "$output" == *"not UTF-8"* ]] || fail "the sweep: $status $output"');
+  await check('[[ -d "$BERCAIL_SCRATCH_ROOT/$DEAD" ]] || fail "it removed a folder it could not name"');
 });
 
 for (const [kind, bytes] of Object.entries({ empty: 0, short: 5, hidden: 0 })) {
@@ -498,8 +611,7 @@ it("a sweep removes your own temp dir entries nothing changed in 2 days, read-on
 });
 
 it("a sweep keeps sockets, session folders, and what a live process holds, however old", async (ctx) => {
-  const { check, direct, needNode } = await fixture(ctx);
-  needNode();
+  const { check, direct } = await fixture(ctx);
   await direct(`declare tmp="$BERCAIL_TMP_ROOT" kept pid _ held=()
     declare -a names=(dbus-abc systemd-private-x .X11-unix .X0-lock tmux-1000 ssh-agent1 hsperfdata_me
       serve open cwd tmp-of dot-tmp-of linked)

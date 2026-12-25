@@ -79,6 +79,7 @@ const ProcessesWindows = Layer.succeed(
     exe: unsupported,
     cwd: unsupported,
     inEnvironment: unsupported,
+    tmpdirs: unsupported,
     alive: unsupported,
   }),
 );

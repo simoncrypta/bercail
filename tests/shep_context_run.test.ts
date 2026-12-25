@@ -42,7 +42,9 @@ it("shep run starts the compiled CLI only once for settings and context before P
   renameSync(join(dir, "bin/node"), join(dir, "bin/real-node"));
   stub("node", 'echo node >>"$LOG"\nexec "${0%/*}/real-node" "$@"');
   launch("1M");
-  expect(read(log).match(/^node$/gm)).toHaveLength(1);
+  // Once Pi has ended, Shep's run asks it whether the scratch folder may go.
+  const [beforePi] = read(log).split(/^pi cwd=/m);
+  expect(beforePi.match(/^node$/gm)).toHaveLength(1);
   expect(statSync(context).size).toBeGreaterThan(0);
   expect(statSync(file).size).toBeGreaterThan(0);
   expect(read(log)).toMatch(/^pi cwd=/m);

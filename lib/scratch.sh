@@ -103,61 +103,20 @@ _scratch_untake() {
   unset SCRATCH_DROP_FD
 }
 
-# 0 if another process has DIR as TMPDIR, or a readable environment remains
-# uncertain. Linux-hidden processes are skipped: the lease lock covers managed
-# holders. Check ownership on the pid directory because environ's owner can
-# change during exec. Skip this process, whose TMPDIR is the desk being watched.
-_scratch_held() {
-  local proc pending attempt
-  local -a procs=()
-  [[ -d /proc/self ]] || return 1
-  for proc in /proc/[0-9]*; do
-    [[ -O "$proc" && "$proc" != "/proc/$$" ]] && procs+=("$proc")
-  done
-  # An exec can deny the read or cut it short. Retry only those pids, so an
-  # unrelated exec can finish. A still uncertain live pid keeps the folder.
-  for ((attempt = 0; attempt < 3; attempt++)); do
-    ((${#procs[@]})) || return 1
-    pending="$(LC_ALL=C wanted="TMPDIR=$1" awk '
-      BEGIN {
-        RS = "\0"
-        for (i = 1; i < ARGC; i++) {
-          proc = ARGV[i]
-          file = proc "/stat"
-          rc = (getline < file)
-          close(file)
-          # Keep stat field numbers even with spaces, newlines or ) in comm.
-          if (rc != 1 || !sub(/^.*\) /, "pid comm ") || NF < 51) {
-            print proc
-            continue
-          }
-          # No address space (vsize), or a process Linux hides from us
-          # (startcode reads as 1, even outside exec).
-          if ($23 == 0 || $26 == 1) continue
-          # Linux sets startstack (28) after building the environment. Until
-          # then even env_start == env_end (50, 51) need not mean empty.
-          file = proc "/environ"
-          bytes = 0
-          while ((rc = (getline entry < file)) > 0) {
-            if (entry == ENVIRON["wanted"]) exit 1
-            bytes += length(entry) + 1
-          }
-          close(file)
-          if (rc < 0 || !$28 || bytes != $51 - $50) print proc
-        }
-      }' "${procs[@]}")" || return 0
-    procs=()
-    while IFS= read -r proc; do
-      [[ -d "$proc" ]] && procs+=("$proc")
-    done <<<"$pending"
-  done
-  ((${#procs[@]}))
-}
-
-# 0 when DIR's run has ended: its pid is gone (ps sees a process kill -0 may
-# not signal), and nothing holds it.
+# The pids under ROOT whose run has ended and whose folder no process has as
+# TMPDIR, one a line, from the compiled bercail: every lease's, or PID's. A check
+# that fails prints none, so nothing goes. Only for $(...), whose shell it
+# replaces: one left waiting there would hold the TMPDIR this process was given,
+# the desk's a sweep watches. In a session of its own where there is setsid: a
+# signal to the caller's group would end it, as Node takes back the default
+# action of one the caller ignores.
 _scratch_ended() {
-  ! ps -p "${1##*/}" >/dev/null 2>&1 && ! _scratch_held "$1"
+  if command -v setsid >/dev/null 2>&1; then
+    set +o posix # which refuses a function named exec
+    # shellcheck disable=SC2120 # exec_compiled passes them
+    exec() { builtin exec setsid "$@"; }
+  fi
+  exec_compiled scratch ended "$1" "$$" "${@:2}"
 }
 
 # Removes DIR and its lease, once the root is checked again: the run could have
@@ -184,19 +143,19 @@ _scratch_drop() {
 _scratch_release() {
   _scratch_unshare
   _scratch_take "$1" || return 0
-  _scratch_held "$1" || _scratch_drop "$1" || true
+  [[ "$(_scratch_ended "${1%/*}" "${1##*/}")" != "${1##*/}" ]] || _scratch_drop "$1" || true
   _scratch_untake
 }
 
-# Calls FN with each leased folder whose run has ended.
+# Calls FN with each leased folder whose run has ended. The first look, at all of
+# them, takes no lock: it only says which leases to lock and look at again.
 _scratch_each_ended() {
-  local fn="$1" root lease pid
+  local fn="$1" root pids pid
   root="$(scratch_root)"
   _scratch_root_ok "$root" || return 0
-  for lease in "$root"/.[0-9]*; do
-    pid="${lease##*/.}"
-    [[ -f "$lease" && ! -L "$lease" && "$pid" =~ ^[0-9]+$ ]] || continue
-    if _scratch_take "$root/$pid" && _scratch_ended "$root/$pid"; then
+  pids="$(_scratch_ended "$root")" || return 1
+  for pid in $pids; do
+    if _scratch_take "$root/$pid" && [[ "$(_scratch_ended "$root" "$pid")" == "$pid" ]]; then
       "$fn" "$root/$pid"
     fi
     _scratch_untake
@@ -561,7 +520,7 @@ _scratch_leave_desk() {
 }
 
 scratch_sweep() {
-  local dry=0 days="$SCRATCH_TMP_DAYS"
+  local dry=0 days="$SCRATCH_TMP_DAYS" rc=0
   [[ "${BERCAIL_DESK_SWEEP:-}" != 1 ]] || _scratch_leave_desk
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -573,11 +532,12 @@ scratch_sweep() {
   done
   [[ "$days" =~ ^[1-9][0-9]{0,3}$ && "$days" -le 3650 ]] || usage "error: --days takes a whole number of days, 1 to 3650: $days"
   if [[ "$dry" -eq 1 ]]; then
-    _scratch_each_ended _scratch_would_remove
+    _scratch_each_ended _scratch_would_remove || rc=1
   else
-    _scratch_each_ended _scratch_remove
+    _scratch_each_ended _scratch_remove || rc=1
   fi
   _scratch_tmp_sweep "$dry" "$days"
+  return "$rc"
 }
 
 # Runs in the foreground, so a TUI keeps the terminal. A signal's trap waits for
@@ -591,7 +551,8 @@ scratch_run() {
     if _scratch_share "$dir"; then
       export TMPDIR="$dir"
       # shellcheck disable=SC2064 # dir is fixed now
-      trap "_scratch_release $(printf '%q' "$dir")" EXIT
+      # A second signal must not end the release that the first one began.
+      trap "trap '' HUP INT TERM; _scratch_release $(printf '%q' "$dir")" EXIT
       trap 'exit 129' HUP
       trap 'exit 130' INT
       trap 'exit 143' TERM

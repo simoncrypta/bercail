@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -88,7 +88,7 @@ async function startRun(ctx: TestContext, mode: "stuck" | "orphan" | "no-ps" | "
     expect(child.exitCode, output).toBe(143);
     return { elapsed, gone, output };
   }
-  return { stop, file, pid, pids, group: -child.pid!, state, root: env.BERCAIL_SCRATCH_ROOT! };
+  return { stop, file, pid, pids, group: -child.pid!, state, root: env.BERCAIL_SCRATCH_ROOT!, stub };
 }
 
 it("a stop force-kills a Pi that ignores SIGTERM after the grace, with its helper, and keeps its session", async (ctx) => {
@@ -115,6 +115,18 @@ it("a stop on Shep's scratch TMPDIR still force-kills Pi and its helper, then re
   expect(read(`${file}.term`)).not.toBe("");
   expect(existsSync(tmp)).toBe(false);
   expect(existsSync(join(root, `.${basename(tmp)}`))).toBe(false);
+});
+
+it("a second TERM while Shep checks its scratch folder does not keep the folder", async (ctx) => {
+  const { stop, file, root, stub, group } = await startRun(ctx, "exits");
+  expect(readdirSync(root)).not.toEqual([]);
+  // This check takes back the signal's default action, as Node does, then sends
+  // the group its second one.
+  const second = `kill -TERM -- "${group}" 2>/dev/null && echo sent >"$PIDS.second"; exec "${process.execPath}" "$@"`;
+  stub("node", `exec env --default-signal=HUP,INT,TERM bash -c '${second}' _ "$@"`);
+  await stop();
+  expect(read(`${file}.second`)).toBe("sent\n");
+  expect(readdirSync(root)).toEqual([]);
 });
 
 it("a stop still kills a stuck Pi and its helper after hc kill has killed bercail's process group", async (ctx) => {

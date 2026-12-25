@@ -30,6 +30,7 @@ const ProcessesMacos = Layer.effect(
       exe: unsupported,
       cwd: unsupported,
       inEnvironment: unsupported,
+      tmpdirs: unsupported,
       alive,
     }),
   ),

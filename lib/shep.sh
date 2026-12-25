@@ -291,12 +291,15 @@ shep_run() {
   _shep_pi_job "$state/workspace" "${SHEP_PI_ARGV[@]}" || code=$?
   # A child Pi started as Shep was killed may hold the folder briefly; one
   # that holds it longer leaves it to bercail scratch sweep.
+  # A terminal that closes signals twice: the second must not end the release.
   if [[ -n "$dir" ]]; then
+    trap '' HUP INT TERM
     for ((i = 0; i < 10; i++)); do
       _scratch_release "$dir"
       [[ -e "$dir" ]] || break
       sleep 0.1
     done
+    trap - HUP INT TERM
   fi
   # A stop closes the terminal; nobody is there to press Enter.
   [[ -n "$SHEP_PI_STOPPED" ]] && return "$code"
