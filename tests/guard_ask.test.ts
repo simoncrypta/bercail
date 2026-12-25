@@ -214,6 +214,13 @@ grep -qx "\$1" '$BATS_TEST_TMPDIR/after-allow' 2>/dev/null || exit 1
 SH
   chmod +x "$BATS_TEST_TMPDIR/bin/after-allow"
 }
+
+# Stand-in entire: one line for where it ran, then one per argument, as it got them.
+argv_entire() {
+  printf '#!/bin/sh\n[ "$1" = agent-help ] && { echo "{}"; exit 0; }\nprintf "entire %%s\\n" "$PWD" >>"$LOG"\nfor a in "$@"; do printf "arg[%%s]\\n" "$a" >>"$LOG"; done\n' \
+    >"$BATS_TEST_TMPDIR/bin/entire"
+  chmod +x "$BATS_TEST_TMPDIR/bin/entire"
+}
 }`);
   // setup, the case and teardown share one subshell, as in Bats: teardown sees the workers the case started.
   await direct(`ask_case() {${body}\n}\n(trap teardown EXIT; setup; ask_case)`);
@@ -1089,5 +1096,222 @@ SH
   done
   [[ -d "$GONE" ]] || fail "the folder never came back"
   if grep -q '^herdr-app do' "$LOG"; then fail "it closed: $(cat "$LOG")"; fi`,
+  );
+});
+
+it("bercail guard check says what changed since a card's facts were pinned", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  id="$(ticket "git -C $REPO push origin feature")"
+  input="$(jq -c '{op, facts}' "$ASKS/$id.json")"
+  run bercail guard check <<<"$input"
+  [[ "$status" -eq 0 && "$output" == '{"reasons":[]}' ]] || fail "fresh: $output"
+  git init -q --bare "$BATS_TEST_TMPDIR/elsewhere.git"
+  git -C "$REPO" remote set-url origin "$BATS_TEST_TMPDIR/elsewhere.git"
+  run bercail guard check <<<"$input"
+  [[ "$output" == '{"reasons":["url changed"]}' ]] || fail "moved: $output"
+  git -C "$REPO" remote remove origin
+  run bercail guard check <<<"$input"
+  [[ "$output" == *'no longer pins: '* ]] || fail "gone: $output"`,
+  );
+});
+
+it("any other one command goes on the card as its words and runs as exactly that argv, once, with its quoted text literal", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  argv_entire
+  # Every shell metacharacter, inside the quotes: none of it may run.
+  text='never ${"`"}touch pwned${"`"}; touch pwned | cat > out && $(touch pwned) "q"'
+  id="$(ticket "cd $REPO && entire brain remember '$text' --json")"
+  worker "$id"
+  token="$(card "$id")"
+  shown="entire brain remember '$text' --json"
+  notice "notify-send Bercail Decisions: allow command $shown?"
+  bercail shep question json | jq -e --arg t "$token" --arg s "$shown in $REPO, as these 5 words with no shell" \
+    '.questions[] | select("\(.id)@\(.revision)" == $t) | .kind == "guard" and (.brief | contains($s))' >/dev/null \
+    || fail "brief: $(bercail shep question json | jq -c '.questions[-1].brief')"
+  pick "$token" Allow >/dev/null
+  jq -e --arg s "$shown" '.outcome == "ran" and .exit == 0 and .operation == "command" and .target == $s' \
+    <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(grep -c '^entire ' "$LOG")" -eq 1 ]] || fail "ran $(grep -c '^entire ' "$LOG") times: $(cat "$LOG")"
+  [[ "$(grep -v '^notify-send' "$LOG")" == "entire $REPO
+arg[brain]
+arg[remember]
+arg[$text]
+arg[--json]" ]] || fail "argv: $(cat "$LOG")"
+  [[ -z "$(find "$BATS_TEST_TMPDIR" -name pwned -o -name out)" ]] || fail "a quoted metacharacter ran"
+  run bercail guard ask "$id"
+  [[ "$output" == *"not run: its Allow was already claimed"* && "$(grep -c '^entire ' "$LOG")" -eq 1 ]] || fail "rerun: $output"`,
+  );
+});
+
+it("Shep's config change shows each line on its card, runs as bercail on an Allow, and a Deny or a change by the person writes nothing", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  # As in Shep's session: bercail on PATH and no BERCAIL_BIN, which the worker sets to its path.
+  ln -s "$ROOT/bin/bercail" "$BATS_TEST_TMPDIR/bin/bercail"
+  config="$HOME/.config/bercail/config.toml"
+  mkdir -p "${"${config%/*}"}"
+  printf '[shep]\nrollover = false\n' >"$config"
+  id="$(ticket "cd $REPO && bercail config set shep rollover true")"
+  worker "$id"
+  token="$(card "$id")"
+  bercail shep question json | jq -e --arg t "$token" --arg c "$config" '.questions[] | select("\(.id)@\(.revision)" == $t)
+    | .brief | contains("runs bercail config set shep rollover true --expect ")
+      and contains("It changes config.toml so:\n--- \($c)\n+++ \($c)\n-rollover = false\n+rollover = true\n")' \
+    >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1].brief')"
+  [[ "$(cat "$config")" == $'[shep]\nrollover = false' ]] || fail "written before the Allow: $(cat "$config")"
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(cat "$config")" == $'[shep]\nrollover = true' ]] || fail "after the Allow: $(cat "$config")"
+
+  id="$(ticket "cd $REPO && bercail routine enable deps")"
+  worker "$id"
+  pick "$(card "$id")" Deny >/dev/null
+  jq -e '.outcome == "denied"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(cat "$config")" == $'[shep]\nrollover = true' ]] || fail "after the Deny: $(cat "$config")"
+
+  id="$(ticket "cd $REPO && bercail config unset shep rollover")"
+  BERCAIL_GUARD_ASK_POLL_MS=200 worker "$id"
+  token="$(card "$id")"
+  printf '[shep]\nrollover = true # the person\n' >"$config"
+  jq -e '.outcome == "changed" and .why == "argv changed, diff changed"' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(cat "$config")" == $'[shep]\nrollover = true # the person' ]] || fail "written: $(cat "$config")"`,
+  );
+});
+
+it("Shep's policy trust goes on a card with the repo, the sha256 and the diff, waits for the person, and trusts only that file on an Allow", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  # As in Shep's session: bercail on PATH and no BERCAIL_BIN, which the worker sets to its path.
+  ln -s "$ROOT/bin/bercail" "$BATS_TEST_TMPDIR/bin/bercail"
+  mkdir -p "$REPO/.bercail"
+  printf 'push = "branch"\n' >"$REPO/.bercail/policy.toml"
+  git -C "$REPO" add .bercail && git -C "$REPO" commit -qm policy
+  bercail policy trust "$REPO" >/dev/null
+  printf 'push = "main"\n' >"$REPO/.bercail/policy.toml"
+  git -C "$REPO" commit -qam loosen
+  hash="$(bercail policy show --json "$REPO" | jq -r .sha256)"
+  id="$(ticket "bercail policy trust $REPO")"
+  worker "$id"
+  token="$(card "$id")"
+  bercail shep question json | jq -e --arg t "$token" --arg r "$(cd "$REPO" && pwd -P)" --arg h "$hash" \
+    '.questions[] | select("\(.id)@\(.revision)" == $t) | (.guard | has("defaults") | not) and (.brief
+      | contains("runs bercail policy trust-pinned \($h) \($r) \($r) in \($r)")
+      and contains("It trusts this policy file:\nsha256: \($h)\nrepo:   \($r)\nfile:   \($r)/.bercail/policy.toml\n")
+      and contains("\n-push = \"branch\"\n+push = \"main\"\n")
+      and test("It waits for you: nobody answering by [0-9:]+ counts as a Deny, because trusting a repo.s policy file is the person.s call"))' \
+    >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1] | {brief, guard}')"
+  [[ "$(bercail policy show --json "$REPO" | jq -r .trusted)" == false ]] || fail "trusted before the Allow"
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(bercail policy show --json "$REPO" | jq -r .trusted)" == true ]] || fail "not trusted after the Allow"
+
+  bercail policy untrust "$REPO" >/dev/null
+  id="$(ticket "bercail policy trust $REPO")"
+  worker "$id"
+  pick "$(card "$id")" Deny >/dev/null
+  jq -e '.outcome == "denied"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(bercail policy show --json "$REPO" | jq -r .trusted)" == false ]] || fail "trusted after the Deny"
+
+  id="$(ticket "bercail policy trust $REPO")"
+  BERCAIL_GUARD_ASK_POLL_MS=200 worker "$id"
+  card "$id" >/dev/null
+  printf 'push = "main"\nagent_may_release = true\n' >"$REPO/.bercail/policy.toml"
+  jq -e '.outcome == "changed"' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(bercail policy show --json "$REPO" | jq -r .trusted)" == false ]] || fail "trusted after a change"`,
+  );
+});
+
+it("Shep's annotated release tag goes on a card with its commit, waits for the person, and on an Allow makes that tag and pushes nothing", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  head="$(git -C "$REPO" rev-parse HEAD)"
+  id="$(ticket "git -C $REPO tag -a v1.2.0 -m 'Release v1.2.0' $head")"
+  worker "$id"
+  token="$(card "$id")"
+  bercail shep question json | jq -e --arg t "$token" --arg r "$(cd "$REPO" && pwd -P)" --arg h "$head" \
+    '.questions[] | select("\(.id)@\(.revision)" == $t) | (.guard | has("defaults") | not) and (.brief
+      | contains("runs git --no-replace-objects tag -a v1.2.0 -m '\''Release v1.2.0'\'' \($h) in \($r)")
+      and contains("It makes the annotated tag refs/tags/v1.2.0 of commit \($h) in the repo whose git dir is \($r)/.git, and pushes nothing.")
+      and test("It waits for you: nobody answering by [0-9:]+ counts as a Deny, because a release tag is the person.s call"))' \
+    >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1] | {brief, guard}')"
+  [[ -z "$(git -C "$REPO" tag -l)" ]] || fail "tagged before the Allow"
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(git -C "$REPO" cat-file -t refs/tags/v1.2.0)" == tag ]] || fail "not an annotated tag"
+  [[ "$(git -C "$REPO" rev-parse 'refs/tags/v1.2.0^{commit}')" == "$head" ]] || fail "tag of another commit"
+  [[ -z "$(git -C "$ORIGIN" tag -l)" ]] || fail "pushed"`,
+  );
+});
+
+it("a command whose argument changed after its card runs nothing on an Allow", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  argv_entire
+  # Its ticket rewritten once the card is up, and before it: neither runs.
+  id="$(ticket "cd $REPO && entire trail link 41 --branch feature --no-auto-merge --base main")"
+  BERCAIL_GUARD_ASK_POLL_MS=200 worker "$id"
+  token="$(card "$id")"
+  bercail shep question json | jq -e --arg t "$token" '.questions[] | select("\(.id)@\(.revision)" == $t)
+    | .brief | contains("entire trail link 41 --branch feature --no-auto-merge --base main in ")' >/dev/null || fail "brief"
+  jq '.command |= sub("main$"; "other") | .op.argv[-1] = "other" | .facts.argv[-1] = "other"' "$ASKS/$id.json" >"$ASKS/$id.tmp"
+  mv "$ASKS/$id.tmp" "$ASKS/$id.json"
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "changed" and .why == "its ticket changed since the card went up"' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+
+  id="$(ticket "cd $REPO && entire trail link 41 --branch feature --no-auto-merge --base main")"
+  jq --arg c "cd $REPO && entire trail link 41 --branch feature --no-auto-merge --base other" '.command = $c' "$ASKS/$id.json" >"$ASKS/$id.tmp"
+  mv "$ASKS/$id.tmp" "$ASKS/$id.json"
+  worker "$id"
+  pick "$(card "$id")" Allow >/dev/null
+  jq -e '.outcome == "changed" and (.why | test("no longer reads as the same operation"))' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  ! grep -q '^entire ' "$LOG" || fail "ran: $(cat "$LOG")"`,
+  );
+});
+
+it("a push to an entire:// remote goes on the card as the Entire project, and the worker sends to that URL", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  url=entire://aws-us-east-2.entire.io/et/acme/widgets
+  # git's remote helper for entire://: it logs how git called it, and sends nothing.
+  printf '#!/bin/sh\nprintf "git-remote-entire %%s\\n" "$*" >>"$LOG"\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/git-remote-entire"
+  chmod +x "$BATS_TEST_TMPDIR/bin/git-remote-entire"
+  git -C "$REPO" remote set-url origin "$url"
+  id="$(ticket "git -C $REPO push origin feature")"
+  worker "$id"
+  token="$(card "$id")"
+  notice "notify-send Bercail Decisions: allow push of the Entire project et/acme/widgets ($url) refs/heads/feature?"
+  bercail shep question json | jq -e --arg t "$token" --arg u "$url" '.questions[] | select("\(.id)@\(.revision)" == $t)
+    | .brief | contains("to the Entire project et/acme/widgets (\($u)): ")' >/dev/null || fail "brief"
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit != 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  grep -qx "git-remote-entire $url $url" "$LOG" || fail "helper: $(cat "$LOG") $(cat "$ASKS/$id.log")"`,
+  );
+});
+
+it("Shep's trail link runs on an Allow as its words, in the checkout its cd names", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  argv_entire
+  id="$(ticket "cd $REPO && entire trail link 41 --branch feature --no-auto-merge --base main")"
+  worker "$id"
+  pick "$(card "$id")" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0 and .operation == "command"' <<<"$(event "$id")" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(grep -v '^notify-send' "$LOG" | tr '\n' ' ')" == "entire $REPO arg[trail] arg[link] arg[41] arg[--branch] arg[feature] arg[--no-auto-merge] arg[--base] arg[main] " ]] \
+    || fail "argv: $(cat "$LOG")"`,
   );
 });
