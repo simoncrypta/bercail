@@ -65,24 +65,38 @@ jq -Rnc --arg now "${today}T$hour" --slurpfile desks <(printf '%s' "$desks") --s
     "your", "they", "them", "what", "which", "who", "will", "would", "should", "shep", "simon"];
   def words: ascii_downcase | [scan("[a-z0-9]+") | select(length >= 3 and (test("^[0-9]+$") | not))] | unique - stop;
 
-  # When each day or night the rule is for ends, as "YYYY-MM-DDTHH" on the
-  # local clock: a night ends at noon the next day. A date the rule gives wins
+  # When a day, a night or a weekend is over, as "YYYY-MM-DDTHH" on the local
+  # clock: a night at noon the next day, a weekend at noon on its Monday. A
+  # date that is none, 2026-13-45, has no end.
+  def epoch: try (. + "T00:00:00Z" | fromdateiso8601) catch empty;
+  def day: {say: "for \(.)", end: (epoch + 86400 | strftime("%Y-%m-%dT00"))};
+  def night: {say: "for the night of \(.)", end: (epoch + 86400 | strftime("%Y-%m-%dT12"))};
+  def weekend: {say: "for the weekend from \(.)",
+    end: (epoch | . + 86400 * (8 - (strftime("%u") | tonumber)) | strftime("%Y-%m-%dT12"))};
+
+  # Each day, night and weekend the rule is for. A date the rule gives wins
   # over tonight or today, which count from the day it was remembered. A bare
-  # date is no cue, and neither is a today that starts something.
-  def cues: . as $r | .rule
-    | ((dates("\\bnight of (\(D))(?![0-9])"; "gi") + dates("(?:^|[^\\w-])(\(D))(?:/[0-9]{1,2})? night\\b"; "gi")
-        | map({night: true, date: .}))
-       + (dates("\\bon (\(D))(?![0-9])"; "gi") + dates("^(\(D))(?::| \\()"; "") | map({night: false, date: .})))
+  # date is no cue, and neither is a today that starts something, nor a date
+  # that says when the rule was given: (Simon, 2026-12-08 night).
+  def cues($repos): . as $r
+    | (.rule | gsub("\\([^()]*, (?:on )?\(D)(?: night)?(?![0-9])"; "(")) as $said
+    # What an overnight, until or weekend rule says of the time after it still
+    # applies, and so does one that goes on: Overnight 2026-12-03 to 2026-12-30.
+    | (if $said | test("\\b(?:then|after(?:wards?)?)\\b|[.;,] (?:from|starting)\\b"; "i") then "" else $said end) as $only
+    | [($said | dates("\\bnight of (\(D))(?![0-9])"; "gi") + dates("(?:^|[^\\w-])(\(D))(?:/[0-9]{1,2})? night\\b"; "gi")
+          | .[] | night),
+       ($only | dates("^overnight (\(D))(?::| \\()"; "i") | .[] | night),
+       ($said | dates("\\bon (\(D))(?![0-9])"; "gi") + dates("^(\(D))(?::| \\()"; "") | .[] | day),
+       # bercail, 2026-11-25: a date after a word that is no repo is no cue.
+       ($said | capture("^(?<repo>[\\w.-]+), (?<date>\(D)):") | select(.repo | IN($repos[])) | .date | day),
+       ($only | dates("^until (\(D))(?:[:,]| \\()"; "i") | .[] | day | .say |= sub("^for"; "until")),
+       ($only | dates("^weekend from (\(D))(?::| \\()"; "i") | .[] | weekend)]
     | if length > 0 then .
-      else [(select($r.rule | test("\\b(tonight|going to sleep|during the night|for the night)\\b"; "i")) | {night: true, date: $r.date}),
-            (select($r.rule | test("\\b(for today|today only|just today)\\b"; "i")) | {night: false, date: $r.date})] end
-    # A date that is none, 2026-13-45, is no cue.
-    | map(. + {end: ((try (.date + "T00:00:00Z" | fromdateiso8601 + 86400 | strftime("%Y-%m-%d")) catch null) as $next
-        | if $next == null then null elif .night then $next + "T12" else $next + "T00" end)})
-    | map(select(.end != null));
-  # Past once every day and night it is for is.
-  def past: cues | select(length > 0 and all(.[]; .end <= $now)) | max_by(.end)
-    | if .night then "for the night of \(.date), now past" else "for \(.date), now past" end;
+      else [($r | select(.rule | test("\\b(tonight|going to sleep|during the night|for the night)\\b"; "i")) | .date | night),
+            ($r | select(.rule | test("\\b(for today|today only|just today)\\b"; "i")) | .date | day)] end;
+  # Past once all of them are, unless it holds until he says otherwise.
+  def past($repos): select(.rule | test("\\buntil (?:\\w+ ){1,3}says?\\b"; "i") | not)
+    | cues($repos) | select(length > 0 and all(.[]; .end <= $now)) | max_by(.end) | "\(.say), now past";
 
   # The desks it is for: its scope, and each id beside the word desk. A rule
   # that also names a desk on another machine, vps/t1aa, is not looked up:
@@ -102,15 +116,32 @@ jq -Rnc --arg now "${today}T$hour" --slurpfile desks <(printf '%s' "$desks") --s
         | $claims[0][] | select(.id == "Q" + $id.string and ($rev.string == null or (.revision | tostring) == $rev.string))
         | "names \(.id)@\(.revision), a once-only permission used on \(.at[:10])");
 
+  # Whether this rule says that $r, an earlier one, is over: that the capacity
+  # $r waits for has reset, with no "for Shep only" after it, or that the
+  # until-DATE limit is over, named in words $r has. Opus is a Claude model, so
+  # a Claude reset ends its wait too.
+  def ends($r):
+    (.rule | capture("^(?<who>[\\w .-]+?)(?:[\u0027\u2019]s)? (?:capacity|limit|usage) has reset(?: \\([^()]*\\))?(?=[.:;]|$)"; "i").who | ascii_downcase) as $back
+      | $r.rule | capture("^while (?<who>[\\w .-]+?) is out of capacity\\b"; "i").who | ascii_downcase
+      | . == $back or ($back == "claude" and test("^(?:opus|sonnet|haiku|fable)\\b"));
+  def ends_until($r):
+    .rule | capture("(?:^|[.:;] )the until-(?<date>\(D)) (?<what>[^.:;]*?) (?:is|are) over(?=[.,;]|$)"; "i")
+      | (.what | words - ["limit", "only", "rule"]) as $what
+      | .date as $date | ($r.rule | test("^until \($date)(?![0-9])"; "i")) and $what != [] and ($what - $r.words) == [];
+
   [inputs | capture("^(?<key>[0-9a-f]{12})\t(?<line>.*)$")
-    | . + (.line | capture("^(?<date>\(D)) \\[(?<scope>[^\\]]*)\\] (?<rule>.*)$"))
-    | . + {reasons: [past, gone, used], words: (.rule | words), text: (.rule | ascii_downcase | rtrimstr("."))}]
+    | . + (.line | capture("^(?<date>\(D)) \\[(?<scope>[^\\]]*)\\] (?<rule>.*)$"))]
+  | map(.scope | split("/") | last) as $repos
+  | map(. + {reasons: [past($repos), gone, used], words: (.rule | words), text: (.rule | ascii_downcase | rtrimstr("."))})
   # Maybe covered by a later rule of its scope or of all: one that says the
   # same, or shares most of its words. That only names the pair: Shep judges.
   # From the last rule back, so the later rule is one that stays, with no
   # reason of its own.
   | reduce range(length - 1; -1; -1) as $i (.; .[$i] as $r
-      | [.[$i + 1:][] | select(.reasons == [] and (.scope == $r.scope or .scope == "all"))
+      | [.[$i + 1:][] | select(.scope == $r.scope or .scope == "all")] as $wider
+      | .[$i].reasons += [first($wider[] | select(ends($r), ends_until($r))
+          | "a later rule of the same or wider scope says it is over: \(.line)")]
+      | [$wider[] | select(.reasons == [])
           | . + {shared: (.words - (.words - $r.words) | length)}
           | select(.text == $r.text or (.shared >= 4 and .shared * 5 >= 3 * ($r.words | length)))] as $later
       # The one sharing the most, and the earliest of those: sort_by keeps their order.
