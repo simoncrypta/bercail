@@ -103,20 +103,25 @@ _scratch_untake() {
   unset SCRATCH_DROP_FD
 }
 
-# The pids under ROOT whose run has ended and whose folder no process has as
-# TMPDIR, one a line, from the compiled bercail: every lease's, or PID's. A check
-# that fails prints none, so nothing goes. Only for $(...), whose shell it
-# replaces: one left waiting there would hold the TMPDIR this process was given,
-# the desk's a sweep watches. In a session of its own where there is setsid: a
-# signal to the caller's group would end it, as Node takes back the default
-# action of one the caller ignores.
-_scratch_ended() {
+# A check of the compiled bercail's (src/commands/scratch.ts), which prints what it
+# finds. Only for $(...), whose shell it replaces: one left waiting there would
+# hold the TMPDIR this process was given, the desk's a sweep watches. In a session
+# of its own where there is setsid: a signal to the caller's group would end it, as
+# Node takes back the default action of one the caller ignores.
+_scratch_ask() {
   if command -v setsid >/dev/null 2>&1; then
     set +o posix # which refuses a function named exec
     # shellcheck disable=SC2120 # exec_compiled passes them
     exec() { builtin exec setsid "$@"; }
   fi
-  exec_compiled scratch ended "$1" "$$" "${@:2}"
+  exec_compiled scratch "$@"
+}
+
+# The pids under ROOT whose run has ended and whose folder no process has as
+# TMPDIR, one a line: every lease's, or PID's. A check that fails prints none, so
+# nothing goes.
+_scratch_ended() {
+  _scratch_ask ended "$1" "$$" "${@:2}"
 }
 
 # Removes DIR and its lease, once the root is checked again: the run could have
@@ -200,152 +205,6 @@ _scratch_tmp_kept() {
     dbus-* | systemd-* | .X* | tmux-* | ssh-* | hsperfdata_*) return 0 ;;
   esac
   return 1
-}
-
-# What live processes of this user hold, one per line: as device:inode, each
-# file one has open, works in, runs or has as TMPDIR, and, as an inode alone,
-# each file one maps (maps names the device as mountinfo does, which differs
-# from stat's on btrfs; a stray match only keeps more). Not paths: a path can be
-# spelled many ways, and a hard link or a bind mount gives a file another one.
-# Other users' processes cannot be read, so they are skipped. Fails when a
-# lookup fails, or prints "?" for a TMPDIR it cannot place: then nothing is
-# swept. A subshell, for pipefail.
-_scratch_tmp_held_ids() (
-  local path
-  set -o pipefail
-  {
-    _scratch_tmp_proc_ids && {
-      _scratch_tmp_tmpdirs | while IFS= read -r -d '' path; do
-        if [[ "$path" == "?" ]]; then printf '?\n' >&4 || exit 1; else printf '%s\0' "$path"; fi
-      done | _scratch_tmp_read stat -L -c '%d:%i' --
-    } 4>&1
-  } 2>/dev/null | sort -u
-)
-
-# This user's processes' /proc folders, one per line. Every listing here goes
-# through ls and _scratch_tmp_read, not a glob: a glob that cannot read a
-# folder (out of file descriptors) says nothing.
-_scratch_tmp_procs() {
-  local name
-  printf '/proc\0' | _scratch_tmp_read ls -1UN -- | while IFS= read -r name; do
-    [[ ! "$name" =~ ^[0-9]+$ || ! -O "/proc/$name" ]] || printf '/proc/%s\n' "$name"
-  done
-}
-
-# The ids above that this user's processes' links and maps give. ls lists the
-# links, not find -L: find aborts when a process exits while it reads that
-# process's fd folder. Fails when there is no /proc or a read fails.
-_scratch_tmp_proc_ids() {
-  local list line dir=""
-  local -a procs=() fds=() maps=()
-  list="$(_scratch_tmp_procs)" && [[ -n "$list" ]] || return 1
-  mapfile -t procs <<<"$list" || return 1
-  # ls -R heads each folder's fd numbers with its path, a batch of one too.
-  # Any other line is a listing this cannot read.
-  list="$(printf '%s/fd\0' "${procs[@]}" | _scratch_tmp_read ls -1URN --)" || return 1
-  while IFS= read -r line; do
-    case "$line" in
-      "") ;;
-      /proc/*/fd:) dir="${line%:}" ;;
-      *) [[ -n "$dir" && "$line" =~ ^[0-9]+$ ]] || return 1; fds+=("$dir/$line") ;;
-    esac
-  done <<<"$list" || return 1
-  for dir in "${procs[@]}"; do
-    fds+=("$dir/cwd" "$dir/exe")
-    maps+=("$dir/maps")
-  done
-  printf '%s\0' "${fds[@]}" | _scratch_tmp_read stat -L -c '%d:%i' -- || return 1
-  printf '%s\0' "${maps[@]}" | _scratch_tmp_read cat | awk '$5 != 0 { print $5 }'
-}
-
-# CMD on each NUL-separated path on stdin, through xargs; CMD's output goes
-# out. Each run of CMD on a batch of paths must exit 0, or exit 1 to 125 having
-# said why, and only that a path or its process is gone (ENOENT, ESRCH: a
-# closed fd, an ended or zombie process) or not readable (EACCES: a
-# non-dumpable process). Anything else fails, CMD dying or not running too.
-# By errno, not by a second look: a busy process reuses a closed fd's number
-# at once.
-_scratch_tmp_read() {
-  local err line said=0
-  # The last line is xargs's status: without it, the $( ) did not run.
-  { err="$(LC_ALL=C xargs -0 -r sh -c '"$@"; echo "exit $?" >&2' sh "$@" 2>&1 >&3; echo "xargs $?")"; } 3>&1 || return 1
-  [[ "$err" == "xargs 0" || "$err" == *$'\n'"xargs 0" ]] || return 1
-  err="${err%xargs 0}"
-  while IFS= read -r line; do
-    case "$line" in
-      "") ;;
-      "exit 0") said=0 ;;
-      "exit "*)
-        [[ "${line#exit }" =~ ^[0-9]+$ ]] && ((${line#exit } < 126 && said)) || return 1
-        said=0
-        ;;
-      *": No such file or directory" | *": No such process" | *": Permission denied") said=1 ;;
-      *) return 1 ;;
-    esac
-  done <<<"$err" || return 1
-  ((!said))
-}
-
-# PATH as a process sees it, through ROOT and DIR, its /proc root and cwd: an
-# absolute PATH from ROOT, a relative one from DIR. Each symlink is followed in
-# that view, an absolute one from ROOT again, not from this process's /. Prints
-# the path under ROOT or DIR, then a dot, so a final newline survives $( ).
-# A .. stops at the process's root, as its kernel does (a chroot). Fails with 2
-# past 40 links, a TMPDIR the process cannot use either, and with 1 when a link
-# cannot be read.
-_scratch_tmp_resolve() {
-  local root="$1" base="$2" path="$3" done="" comp target links=0
-  local -a rest more
-  [[ "$path" != /* ]] || base="$root"
-  mapfile -td / rest < <(printf '%s' "$path") || return 1
-  while ((${#rest[@]})); do
-    comp="${rest[0]}"
-    rest=("${rest[@]:1}")
-    case "$comp" in
-      "" | .) ;;
-      # done has no links in it, so dropping its last part is its parent.
-      ..) if [[ -n "$done" ]]; then done="${done%/*}"; elif ! [[ "$base" -ef "$root" ]]; then base="$base/.."; fi ;;
-      *)
-        if [[ -L "$base$done/$comp" ]]; then
-          ((++links <= 40)) || return 2
-          target="$(readlink -- "$base$done/$comp" && printf .)" && [[ "$target" == *. ]] || return 1
-          target="${target%$'\n.'}"
-          mapfile -td / more < <(printf '%s' "$target") || return 1
-          rest=("${more[@]}" "${rest[@]}")
-          [[ "$target" != /* ]] || { base="$root" done=""; }
-        else
-          done="$done/$comp"
-        fi
-        ;;
-    esac
-  done
-  printf '%s.' "$base$done"
-}
-
-# Each process's TMPDIR as that process sees it (its mounts, its cwd, its
-# links), NUL-separated. One whose link it cannot read, of a process still
-# there, prints "?": then nothing is swept. Fails when it cannot read the
-# environments.
-# Only the TMPDIR a process started with is in /proc; one it sets later is not.
-_scratch_tmp_tmpdirs() {
-  local line env value pid rc
-  # grep's 1 is no TMPDIR in these environments, not a failure; any other
-  # status stays, a signal's too.
-  _scratch_tmp_procs | while IFS= read -r env; do printf '%s/environ\0' "$env"; done \
-    | _scratch_tmp_read sh -c 'grep -zH -e "^TMPDIR=" -- "$@"; s=$?; [ "$s" -ne 1 ] || s=0; exit "$s"' sh \
-    | while IFS= read -r -d '' line; do
-      env="${line%%:TMPDIR=*}" value="${line#*:TMPDIR=}"
-      pid="${env#/proc/}" pid="${pid%/environ}"
-      [[ -n "$value" && "$pid" =~ ^[0-9]+$ ]] || continue
-      rc=0
-      value="$(_scratch_tmp_resolve "/proc/$pid/root" "/proc/$pid/cwd" "$value")" || rc=$?
-      if ((rc == 0)) && [[ "$value" == *. ]]; then
-        printf '%s\0' "${value%.}"
-      elif ((rc != 2)) && [[ -e "/proc/$pid" ]]; then
-        # Not a process that ended mid-lookup: one whose TMPDIR this cannot place.
-        printf '?\0'
-      fi
-    done
 }
 
 # The top-level names under ROOT, a resolved path, that a mount shows
@@ -441,10 +300,9 @@ _scratch_tmp_each_old() {
   root="$(realpath -e -- "$root")" || return 0
   _scratch_tmp_fds_spare || return 0
   uid="$(id -u)"
-  # Never empty: this process holds its own files.
-  ids="$(_scratch_tmp_held_ids)" && [[ -n "$ids" ]] || return 0
-  # A process's TMPDIR it could not place may be any entry.
-  [[ $'\n'"$ids"$'\n' != *$'\n?\n'* ]] || return 0
+  # What this user's live processes hold, as device:inode or an inode. Never
+  # empty: this process holds its own files. A look that fails says why.
+  ids="$(_scratch_ask held)" && [[ -n "$ids" ]] || return 0
   while IFS= read -r name; do
     [[ -z "$name" ]] || aliased["$name"]=1
   done < <(_scratch_tmp_aliased "$root")

@@ -97,6 +97,7 @@ class World {
           cwd: no,
           inEnvironment: no,
           tmpdirs: no,
+          held: no(),
           alive: no,
         }),
         Effect.provide(NodeServices.layer),

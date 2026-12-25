@@ -705,6 +705,7 @@ it("both sweeps spare the desk's inherited relative TMPDIR", async () => {
 it("a desk sweep protects the initial relative TMPDIR even if a startup hook replaces it", async () => {
   await deskCase(String.raw`
   local held="$BERCAIL_TMP_ROOT/project" work="$BATS_TEST_TMPDIR/work"
+  need node
   mkdir "$held" "$work"
   touch -d '3 days ago' "$held/marker" "$held" "$BERCAIL_TMP_ROOT/old"
   printf 'export TMPDIR="$BATS_TEST_TMPDIR"\n' >"$work/startup"

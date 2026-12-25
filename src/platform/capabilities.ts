@@ -176,6 +176,9 @@ export class Env extends Context.Service<
   }
 >()("bercail/Env") {}
 
+// What processes hold could not be read whole: MESSAGE names the process and the path.
+export class HeldUnknown extends Schema.TaggedError<HeldUnknown>()("HeldUnknown", { message: Schema.String }) {}
+
 // Other processes, as the kernel describes them: dispatch tells a live desk
 // from a reused pid by its start time, and walks the parents of a foreground.
 export class Processes extends Context.Service<
@@ -194,6 +197,11 @@ export class Processes extends Context.Service<
     // Those of DIRS that a process of this user's, other than this one and
     // EXCEPT, has as TMPDIR: all of them when one's environment stays unread.
     tmpdirs(dirs: ReadonlyArray<string>, except: number): Effect.Effect<ReadonlySet<string>, Unsupported>;
+    // The files this user's live processes, this one too, have open, work in, run
+    // or have as TMPDIR, as device:inode, and those they map, as an inode alone.
+    // Not paths: a hard link or a bind mount gives a file another one. Fails when
+    // a read does, but for a process that ended or that this one may not read.
+    readonly held: Effect.Effect<ReadonlySet<string>, HeldUnknown | Unsupported>;
     // kill -0 PID's verdict: this process may signal it.
     alive(pid: number): Effect.Effect<boolean, Unsupported>;
   }

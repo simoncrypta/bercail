@@ -362,12 +362,12 @@ it("a sweep started with an ended run's TMPDIR removes that folder: it is no hol
 
 it("a sweep looks again under the lease lock: a process that took the folder since the first look keeps it", async (ctx) => {
   const { check, direct } = await fixture(ctx);
-  // This node lets the first look, which names no pid, finish before a holder starts.
+  // This node lets the first look at the runs, which names no pid, finish before a holder starts.
   await direct(String.raw`dead_pid
     made "$ROOT_DIR/$DEAD"
     cat >"$BATS_TEST_TMPDIR/bin/node" <<NODE
 #!/bin/bash
-[[ "\${!#}" != "$DEAD" ]] || exec "${process.execPath}" "\$@"
+[[ "\${!#}" != "$DEAD" && " \$* " == *" scratch ended "* ]] || exec "${process.execPath}" "\$@"
 "${process.execPath}" "\$@"
 TMPDIR="$ROOT_DIR/$DEAD" sleep 300 >/dev/null 2>&1 &
 echo "\$!" >"$BATS_TEST_TMPDIR/holders"
@@ -393,7 +393,7 @@ it("a sweep that cannot run ps keeps every folder, says so, and exits 1", async 
   await check('grep -q "ps did not run" "$BATS_TEST_TMPDIR/err" || fail "why: $(cat "$BATS_TEST_TMPDIR/err")"');
 });
 
-it("without the compiled bercail a run keeps its command's status and its folder, and a sweep says why, sweeps the temp dir and exits 1", async (ctx) => {
+it("without the compiled bercail a run keeps its command's status and its folder, and a sweep says why, removes nothing and exits 1", async (ctx) => {
   const { check, direct, run } = await fixture(ctx);
   await direct(String.raw`declare bare="$BATS_TEST_TMPDIR/bare" root="$ROOT_DIR"
     mkdir "$bare" "$BERCAIL_TMP_ROOT/old"
@@ -410,9 +410,11 @@ it("without the compiled bercail a run keeps its command's status and its folder
   await check(
     '[[ "$status" -eq 1 && "$output" == *"needs the compiled bercail"* ]] || fail "it hid why: $status $output"',
   );
-  await check('[[ -d "$seen" && ! -e "$BERCAIL_TMP_ROOT/old" ]] || fail "it swept the wrong one: $output"');
+  await check('[[ -d "$seen" && -d "$BERCAIL_TMP_ROOT/old" ]] || fail "it removed what it could not check: $output"');
   await direct("scratch sweep >/dev/null");
-  await check('[[ ! -e "$seen" ]] || fail "a sweep with the compiled bercail left the folder"');
+  await check(
+    '[[ ! -e "$seen" && ! -e "$BERCAIL_TMP_ROOT/old" ]] || fail "a sweep with the compiled bercail left one of them"',
+  );
 });
 
 it("a run and a sweep keep every folder under a root whose path is not UTF-8", async (ctx) => {
@@ -628,7 +630,7 @@ it("a sweep keeps sockets, session folders, and what a live process holds, howev
     held+=($!)
     TMPDIR="$tmp/tmp-of" sleep 300 &
     held+=($!)
-    TMPDIR="$tmp/./dot-tmp-of" sleep 300 &
+    TMPDIR="$tmp/./cwd/../dot-tmp-of" sleep 300 &
     held+=($!)
     sleep 300 3<"$BATS_TEST_TMPDIR/data-link" &
     held+=($!)
@@ -790,11 +792,11 @@ it("a sweep keeps a folder with another user's file inside, one with a bind moun
 it("a sweep keeps a folder a process has as a relative TMPDIR, or through a mount only its namespace has, by a link too", async (ctx) => {
   const { check, direct } = await fixture(ctx);
   await direct(`need_userns
-    declare tmp="$BERCAIL_TMP_ROOT" rel ns linked nl _ lf="$BATS_TEST_TMPDIR/private3"$'\\n'
+    declare tmp="$BERCAIL_TMP_ROOT" rel ns linked nl loop _ lf="$BATS_TEST_TMPDIR/private3"$'\\n'
     mkdir -p "$tmp/rel-held" "$tmp/ns-held" "$tmp/link-held" "$tmp/nl-held" "$BATS_TEST_TMPDIR/private" \\
       "$BATS_TEST_TMPDIR/private2" "$lf" "\${lf%$'\\n'}"
     : >"$tmp/ns-held/payload" && : >"$tmp/link-held/payload" && : >"$tmp/nl-held/payload" && : >"$tmp/loose"
-    # Here the link names an empty folder; in the holder's namespace, the mount on it.
+    # Here the link names an empty folder; in the holder's namespace, the mount on it. Its TMPDIR is relative.
     ln -s "$BATS_TEST_TMPDIR/private2" "$BATS_TEST_TMPDIR/abs-link"
     # A target that ends in a newline, beside a folder spelled without it.
     ln -s "$lf" "$BATS_TEST_TMPDIR/lf-link"
@@ -805,14 +807,18 @@ it("a sweep keeps a folder a process has as a relative TMPDIR, or through a moun
     (exec unshare --user --map-root-user --mount bash -c 'mount --bind "$1" "$2" && TMPDIR="$2" exec sleep 300' \\
       _ "$tmp/ns-held" "$BATS_TEST_TMPDIR/private") &
     ns=$!
-    (exec unshare --user --map-root-user --mount bash -c 'mount --bind "$1" "$2" && TMPDIR="$3" exec sleep 300' \\
+    (exec unshare --user --map-root-user --mount bash -c 'mount --bind "$1" "$2" && cd "\${3%/*}" && TMPDIR="\${3##*/}" exec sleep 300' \\
       _ "$tmp/link-held" "$BATS_TEST_TMPDIR/private2" "$BATS_TEST_TMPDIR/abs-link") &
     linked=$!
     (exec unshare --user --map-root-user --mount bash -c 'mount --bind "$1" "$2" && TMPDIR="$3" exec sleep 300' \\
       _ "$tmp/nl-held" "$lf" "$BATS_TEST_TMPDIR/lf-link") &
     nl=$!
-    printf '%s\\n' "$rel" "$ns" "$linked" "$nl" >"$BATS_TEST_TMPDIR/holders"
-    for pid in "$rel" "$ns" "$linked" "$nl"; do
+    # A link to itself is no folder to anyone, so it must not stop the sweep.
+    ln -s loop "$BATS_TEST_TMPDIR/loop"
+    TMPDIR="$BATS_TEST_TMPDIR/loop" sleep 300 &
+    loop=$!
+    printf '%s\\n' "$rel" "$ns" "$linked" "$nl" "$loop" >"$BATS_TEST_TMPDIR/holders"
+    for pid in "$rel" "$ns" "$linked" "$nl" "$loop"; do
       for _ in $(seq 1 100); do [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" != sleep ]] || break; sleep 0.05; done
       [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == sleep ]] || fail "holder $pid never started"
     done`);
@@ -868,8 +874,11 @@ it("a sweep keeps a folder a mount shows elsewhere when the temp dir is on a sub
     declare jail="$BATS_TEST_TMPDIR/jail" dir
     # The jail, bound onto itself, is / in the chroot with its own folder as the
     # mount's root: as a btrfs subvolume /@ mounted at / reads in mountinfo.
+    # tests/run.sh's bundle is not in there, so the sweep runs src.
+    unset TESTS_BUNDLE
     mkdir -p "$jail/usr" "$jail/etc" "$jail/proc" "$jail/dev" "$jail$ROOT" "$jail$HOME" "$jail$TMPDIR" \
-      "$jail$XDG_RUNTIME_DIR" "$jail/system-tmp/aliased" "$jail/elsewhere"
+      "$jail$XDG_RUNTIME_DIR" "$jail/system-tmp/aliased" "$jail/elsewhere" "$jail/node"
+    : >"$jail/node/node"
     for dir in bin lib lib64 sbin; do [[ ! -L "/$dir" ]] || ln -s "$(readlink "/$dir")" "$jail/$dir"; done
     : >"$jail/system-tmp/aliased/keep" && : >"$jail/system-tmp/loose"
     aged 3 "$jail/system-tmp/aliased" "$jail/system-tmp/loose"`);
@@ -877,7 +886,8 @@ it("a sweep keeps a folder a mount shows elsewhere when the temp dir is on a sub
       && mount --rbind /proc "$j/proc" && mount --rbind /dev "$j/dev" && mount --bind "$ROOT" "$j$ROOT" \
       && mount --bind "$HOME" "$j$HOME" && mount --bind "$TMPDIR" "$j$TMPDIR" \
       && mount --bind "$XDG_RUNTIME_DIR" "$j$XDG_RUNTIME_DIR" && mount --bind "$j/system-tmp/aliased" "$j/elsewhere" \
-      && BERCAIL_TMP_ROOT=/system-tmp exec chroot "$j" "$ROOT/bin/bercail" scratch sweep' _ "$jail" \
+      && mount --bind "$2" "$j/node/node" \
+      && PATH="/node:$PATH" BERCAIL_TMP_ROOT=/system-tmp exec chroot "$j" "$ROOT/bin/bercail" scratch sweep' _ "$jail" "$(node -p process.execPath)" \
       >"$BATS_TEST_TMPDIR/out" 2>&1 || fail "the sweep failed: $(cat "$BATS_TEST_TMPDIR/out")"`);
   await check('[[ -f "$jail/system-tmp/aliased/keep" ]] || fail "a folder a mount shows elsewhere went"');
   await check('[[ ! -e "$jail/system-tmp/loose" ]] || fail "the sweep did not run: an old file nothing holds stayed"');
@@ -932,8 +942,7 @@ it("a btrfs top level mounted beside the temp dir's subvolume does not show the 
 
 it("a process that ends while a sweep reads its links, or a zombie, does not stop the sweep, which keeps what the others hold", async (ctx) => {
   const { check, direct } = await fixture(ctx);
-  await direct(String.raw`declare tmp="$BERCAIL_TMP_ROOT" real pid zparent victim _
-    real="$(command -v stat)"
+  await direct(String.raw`declare tmp="$BERCAIL_TMP_ROOT" pid zparent victim _
     mkdir -p "$tmp/held" "$tmp/victim"
     : >"$tmp/held/f" && : >"$tmp/victim/f" && : >"$tmp/loose"
     aged 3 "$tmp/held" "$tmp/victim" "$tmp/loose"
@@ -955,20 +964,23 @@ it("a process that ends while a sweep reads its links, or a zombie, does not sto
       for _ in $(seq 1 100); do [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" != sleep ]] || break; sleep 0.05; done
       [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == sleep ]] || fail "holder $pid never started"
     done
-    # stat as the sweep runs it, but the victim ends just before stat reads its fd links.
-    cat >"$BATS_TEST_TMPDIR/bin/stat" <<STAT
-#!/bin/bash
-for arg; do
-  [[ "\$arg" == /proc/$victim/fd/* ]] || continue
-  kill $victim
-  for _ in \$(seq 1 100); do [[ -e /proc/$victim ]] || break; sleep 0.05; done
-  [[ -e /proc/$victim ]] || : >"$BATS_TEST_TMPDIR/ended"
-  break
-done
-exec "$real" "\$@"
-STAT
-    chmod +x "$BATS_TEST_TMPDIR/bin/stat"`);
-  await check(String.raw`PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep >"$BATS_TEST_TMPDIR/out" 2>&1 \
+    # Node, but the victim ends just after its fd links are listed.
+    cat >"$BATS_TEST_TMPDIR/end.cjs" <<END
+const fs = require("node:fs");
+const { readdirSync } = fs;
+fs.readdirSync = (path, ...rest) => {
+  const names = readdirSync(path, ...rest);
+  if (path === "/proc/$victim/fd" && names.length > 0) {
+    process.kill($victim);
+    const until = Date.now() + 5000;
+    while (fs.existsSync("/proc/$victim") && Date.now() < until);
+    if (!fs.existsSync("/proc/$victim")) fs.writeFileSync("$BATS_TEST_TMPDIR/ended", "");
+  }
+  return names;
+};
+require("node:module").syncBuiltinESMExports();
+END`);
+  await check(String.raw`NODE_OPTIONS="--require=$BATS_TEST_TMPDIR/end.cjs" scratch sweep >"$BATS_TEST_TMPDIR/out" 2>&1 \
       || fail "the sweep failed: $(cat "$BATS_TEST_TMPDIR/out")"`);
   await check(
     '[[ -e "$BATS_TEST_TMPDIR/ended" ]] || fail "the sweep never read the links of a process that then ended"',
@@ -979,37 +991,109 @@ STAT
   );
 });
 
-it("a sweep removes nothing when a read of what processes hold fails, other than for one that ended", async (ctx) => {
+// A FUSE mount whose server is gone answers every call with ENOTCONN. Only this
+// test's mount namespace has one: a process with a dead file of its own would stop
+// every sweep of this user's, a parallel test's or a desk's.
+it("a sweep that cannot read what a live process holds removes nothing, and names the process and the path", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(String.raw`need_userns
+    [[ -w /dev/fuse ]] || skip "no /dev/fuse here"
+    dead() {
+      local fuse
+      exec {fuse}<>/dev/fuse
+      mount -i -t fuse -o "fd=$fuse,rootmode=$1,user_id=0,group_id=0" dead "$2" || exit 9
+      exec {fuse}>&-
+    }
+    # Sweeps where KIND of PID's cannot be read.
+    dead_read() {
+      local kind="$1" proc="/proc/$2"
+      cd "$BATS_TEST_TMPDIR"
+      mkdir -p dead fds
+      case "$kind" in
+        fd) dead 40000 "$proc/fd" ;;
+        fd/3) dead 40000 dead; ln -sf "$PWD/dead" fds/3; mount --bind fds "$proc/fd" ;;
+        root*) dead 40000 dead; printf 'TMPDIR=%s\0' "$PWD/dead" >environ; mount --bind environ "$proc/environ" ;;
+        *) dead 100000 "$proc/$kind" ;;
+      esac
+      "$ROOT/bin/bercail" scratch sweep
+    }
+    export -f dead dead_read
+    : >"$BERCAIL_TMP_ROOT/loose"
+    aged 3 "$BERCAIL_TMP_ROOT/loose"`);
+  for (const kind of ["fd/3", "fd", "maps", "environ", "root$BATS_TEST_TMPDIR/dead"]) {
+    // The holder is in the namespace, as its root is the one its TMPDIR is under.
+    await run(String.raw`in_userns bash -c 'sleep 300 >/dev/null 2>&1 & echo "$!" >"$BATS_TEST_TMPDIR/holders"
+      until [[ "$(cat "/proc/$!/comm")" == sleep ]]; do sleep 0.05; done
+      dead_read "$1" "$!"' _ "${kind}"`);
+    await direct('pid="$(cat "$BATS_TEST_TMPDIR/holders")"; kill "$pid"');
+    await check('[[ "$status" -eq 0 && -e "$BERCAIL_TMP_ROOT/loose" ]] || fail "status $status: $output"');
+    await check(
+      `[[ "$output" == *"process $pid (sleep): ENOTCONN: "*"'/proc/$pid/${kind}'"* ]] || fail "${kind} is not named: $output"`,
+    );
+  }
+  await direct("scratch sweep >/dev/null");
+  await check('[[ ! -e "$BERCAIL_TMP_ROOT/loose" ]] || fail "with every read whole, the sweep takes it"');
+});
+
+// Runs where a dead mount cannot be made: no user namespace, or no /dev/fuse.
+it("a sweep removes nothing when one read of what processes hold fails, and says so", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(String.raw`: >"$BERCAIL_TMP_ROOT/loose"
+    aged 3 "$BERCAIL_TMP_ROOT/loose"
+    cat >"$BATS_TEST_TMPDIR/eio.cjs" <<'EIO'
+const fs = require("node:fs");
+const { readFileSync } = fs;
+fs.readFileSync = (path, ...rest) => {
+  if (/^\/proc\/[0-9]+\/maps$/.test(path)) throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+  return readFileSync(path, ...rest);
+};
+require("node:module").syncBuiltinESMExports();
+EIO`);
+  await run('NODE_OPTIONS="--require=$BATS_TEST_TMPDIR/eio.cjs" scratch sweep');
+  await check('[[ "$status" -eq 0 && -e "$BERCAIL_TMP_ROOT/loose" ]] || fail "status $status: $output"');
+  await check('[[ "$output" =~ "stay: process "[0-9]+" ("[^:]+"): EIO: " ]] || fail "it does not say why: $output"');
+  await direct("scratch sweep >/dev/null");
+  await check('[[ ! -e "$BERCAIL_TMP_ROOT/loose" ]] || fail "with every read whole, the sweep takes it"');
+});
+
+it("scratch held prints an inode of 2^63 or more as find does", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  // What Node's stat gives for inode 2^63 + 5: rounded, or signed as a bigint.
+  await direct(String.raw`cat >"$BATS_TEST_TMPDIR/ino.cjs" <<'INO'
+const fs = require("node:fs");
+const { statSync } = fs;
+fs.statSync = (path, options) => {
+  const info = statSync(path, options);
+  if (String(path).endsWith("/cwd")) info.ino = options?.bigint ? 5n - 2n ** 63n : 2 ** 63 + 5;
+  return info;
+};
+require("node:module").syncBuiltinESMExports();
+INO`);
+  await run('NODE_OPTIONS="--require=$BATS_TEST_TMPDIR/ino.cjs" node "$ROOT/src/main.ts" scratch held');
+  await check(
+    '[[ "$status" -eq 0 && "$output" == *":9223372036854775813"* ]] || fail "status $status, the inode is missing"',
+  );
+});
+
+// An exit before a pipe takes it all would cut the list short, and a sweep would
+// remove what the rest names.
+it("scratch held prints more than a pipe's 64 KiB whole to a slow reader", async (ctx) => {
   const { check, direct } = await fixture(ctx);
-  await direct(String.raw`declare tmp="$BERCAIL_TMP_ROOT" tool case
-    : >"$tmp/loose"
-    aged 3 "$tmp/loose"
-    # Each dies or fails as FAIL_* say on a path FAIL_ARG matches, of a live process.
-    for tool in stat cat grep ls; do
-      cat >"$BATS_TEST_TMPDIR/bin/$tool" <<STAND
-#!/bin/bash
-for arg; do
-  [[ "\$FAIL_TOOL" == $tool && "\$arg" =~ \$FAIL_ARG ]] || continue
-  # Dies having named one path it may not read, which alone would be fine.
-  [[ "\$FAIL_HOW" != killed ]] || { echo "$tool: '\$arg': Permission denied" >&2; kill -KILL \$\$; }
-  echo "$tool: '\$arg': Input/output error" >&2
-  exit 2
-done
-exec "$(command -v "$tool")" "\$@"
-STAND
-      chmod +x "$BATS_TEST_TMPDIR/bin/$tool"
-    done
-    # The fd folders; the fd, cwd and exe links; the maps; the environments; a TMPDIR as its process sees it.
-    for case in 'ls|^/proc/[0-9]+/fd$|eio' 'stat|^/proc/[0-9]+/exe$|killed' 'stat|^/proc/[0-9]+/exe$|eio' \
-      'cat|^/proc/[0-9]+/maps$|eio' 'grep|^/proc/[0-9]+/environ$|eio' 'grep|^/proc/[0-9]+/environ$|killed' \
-      'stat|^/proc/[0-9]+/root/|eio'; do
-      IFS='|' read -r FAIL_TOOL FAIL_ARG FAIL_HOW <<<"$case"
-      FAIL_TOOL="$FAIL_TOOL" FAIL_ARG="$FAIL_ARG" FAIL_HOW="$FAIL_HOW" PATH="$BATS_TEST_TMPDIR/bin:$PATH" \
-        scratch sweep >"$BATS_TEST_TMPDIR/out" 2>&1 || fail "the sweep failed: $(cat "$BATS_TEST_TMPDIR/out")"
-      [[ -e "$tmp/loose" ]] || fail "an old entry went while $case"
-    done
-    FAIL_TOOL=none PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep >/dev/null`);
-  await check('[[ ! -e "$tmp/loose" ]] || fail "with every read whole, the sweep takes it"');
+  await direct(String.raw`declare many="$BATS_TEST_TMPDIR/many"
+    mkdir "$many"
+    (ulimit -Sn "$(ulimit -Hn)" && exec node -e 'const { openSync } = require("node:fs");
+      for (let i = 0; i < 6000; i++) openSync(process.argv[1] + "/" + i, "w");
+      openSync(process.argv[1] + "-open", "w");
+      setTimeout(() => {}, 300000)' "$many") >/dev/null 2>&1 &
+    echo "$!" >"$BATS_TEST_TMPDIR/holders"
+    for _ in $(seq 1 100); do [[ ! -e "$many-open" ]] || break; sleep 0.1; done
+    [[ -e "$many-open" ]] || skip "no process may open 6000 files here"
+    node "$ROOT/src/main.ts" scratch held | { sleep 1; sort; } >"$BATS_TEST_TMPDIR/held"
+    find "$many" -type f -printf '%D:%i\n' | sort >"$BATS_TEST_TMPDIR/want"`);
+  await check(
+    '[[ "$(comm -13 "$BATS_TEST_TMPDIR/held" "$BATS_TEST_TMPDIR/want" | wc -l)" -eq 0 ]] || fail "files are missing"',
+  );
+  await check('[[ "$(wc -l <"$BATS_TEST_TMPDIR/want")" -eq 6000 ]] || fail "the holder has not 6000 files open"');
 });
 
 it("a sweep short of file descriptors removes nothing, not even what nothing holds", async (ctx) => {
@@ -1031,42 +1115,4 @@ it("a sweep short of file descriptors removes nothing, not even what nothing hol
     scratch sweep >/dev/null`);
   await check('[[ -d "$tmp/held" ]] || fail "a folder a live process has as TMPDIR went"');
   await check('[[ ! -e "$tmp/loose" ]] || fail "with descriptors to spare, the sweep takes what nothing holds"');
-});
-
-it("a read through xargs fails when a batch of paths fails silently or with another error, beside batches that failed only on ended processes", async (ctx) => {
-  const { check, direct } = await fixture(ctx);
-  await direct(String.raw`source "$ROOT/lib/scratch.sh"
-    # Exits 1 on each batch; names an ended path as why, but says nothing on a
-    # batch with /silent, and adds an I/O error on one with /eio.
-    cat >"$BATS_TEST_TMPDIR/bin/batch" <<'STAND'
-#!/bin/bash
-printf 'x\n' >>"$BATCHES"
-for arg; do [[ "$arg" != /silent ]] || exit 1; done
-echo "batch: '$1': No such file or directory" >&2
-for arg; do [[ "$arg" != /eio ]] || echo "batch: '$arg': Input/output error" >&2; done
-exit 1
-STAND
-    chmod +x "$BATS_TEST_TMPDIR/bin/batch"
-    export BATCHES="$BATS_TEST_TMPDIR/batches"
-    PATH="$BATS_TEST_TMPDIR/bin:$PATH"`);
-  await check(String.raw`seq -f '/proc/%.0f/fd/3' 1 20000 | tr '\n' '\0' | _scratch_tmp_read batch >/dev/null \
-      || fail "batches that failed only on ended paths read as a failure"`);
-  await check('[[ "$(wc -l <"$BATCHES")" -ge 2 ]] || fail "xargs ran one batch: $(wc -l <"$BATCHES")"');
-  await direct(String.raw`: >"$BATCHES"
-    { seq -f '/proc/%.0f/fd/3' 1 20000 | tr '\n' '\0'; printf '/silent\0'; } | _scratch_tmp_read batch >/dev/null \
-      && fail "a batch that failed without saying why read as a success"
-    printf '/proc/1/fd/3\0/eio\0' | _scratch_tmp_read batch >/dev/null \
-      && fail "a batch with an I/O error beside an ended path read as a success"`);
-  await check('[[ "$(wc -l <"$BATCHES")" -ge 3 ]] || fail "xargs ran one batch for 20001 paths: $(wc -l <"$BATCHES")"');
-});
-
-it("a sweep reads /proc whatever quoting style ls is given", async (ctx) => {
-  const { direct } = await fixture(ctx);
-  await direct(String.raw`declare tmp="$BERCAIL_TMP_ROOT" style
-    for style in shell-always c; do
-      : >"$tmp/loose"
-      aged 3 "$tmp/loose"
-      QUOTING_STYLE="$style" scratch sweep >/dev/null
-      [[ ! -e "$tmp/loose" ]] || fail "with QUOTING_STYLE=$style an old file nothing holds stayed"
-    done`);
 });

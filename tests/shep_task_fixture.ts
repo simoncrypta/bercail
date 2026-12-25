@@ -590,6 +590,7 @@ export class World {
       cwd: (pid) => this.lookup(pid, "cwd", (p) => p.cwd),
       inEnvironment: () => Effect.succeed(false),
       tmpdirs: () => Effect.succeed(new Set<string>()),
+      held: Effect.succeed(new Set<string>()),
       alive: () => Effect.succeed(false),
     }),
   );

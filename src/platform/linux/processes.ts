@@ -1,10 +1,84 @@
+import { lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { Effect, FileSystem, Layer, Option } from "effect";
-import { Processes } from "../capabilities.ts";
+import { HeldUnknown, Processes } from "../capabilities.ts";
 import { alive } from "../posix/alive.ts";
 
 // /proc/<pid>/stat's fields after the command, whose name may hold spaces and
 // parentheses: the state is field 3, so field n is at n - 3.
 const field = (stat: string, n: number) => stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[n - 3];
+
+// What LOOK finds, or nothing when a path or its process is gone (a closed fd, a
+// zombie) or not readable (a non-dumpable process). Any other error is thrown.
+const look = <A>(read: () => A) => {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof Error && "code" in error && /^(ENOENT|ESRCH|EACCES)$/.test(`${error.code}`)) {
+      return undefined;
+    }
+    throw error;
+  }
+};
+
+// Paths below are a character a byte, as a path need not be UTF-8. bigint: an
+// inode past 2^53 would be rounded to another file's. Node's is signed, and find,
+// which Bash compares with, prints it unsigned.
+const fileId = (path: string) => {
+  const info = look(() => statSync(Buffer.from(path, "latin1"), { bigint: true }));
+  return info && `${info.dev}:${BigInt.asUintN(64, info.ino)}`;
+};
+
+// The file TMPDIR names to the process at PROC: through its mounts and from its
+// cwd, each link followed from its root, not from ours. A .. stops at that root
+// (a chroot). None past 40 links: the process cannot use it either.
+const tmpdirId = (proc: string, tmpdir: string) => {
+  const root = `${proc}/root`;
+  let base = tmpdir.startsWith("/") ? root : `${proc}/cwd`;
+  let done = "";
+  let links = 0;
+  const rest = tmpdir.split("/");
+  for (let part = rest.shift(); part !== undefined; part = rest.shift()) {
+    const path = Buffer.from(`${base}${done}/${part}`, "latin1");
+    if (part === "" || part === ".") {
+      continue;
+    } else if (part === ".." && done !== "") {
+      // done has no links in it, so dropping its last part is its parent.
+      done = done.slice(0, done.lastIndexOf("/"));
+    } else if (part === "..") {
+      base = fileId(base) === fileId(root) ? base : `${base}/..`;
+    } else if (look(() => lstatSync(path))?.isSymbolicLink()) {
+      if (++links > 40) {
+        return undefined;
+      }
+      const target = readlinkSync(path, "latin1");
+      rest.unshift(...target.split("/"));
+      [base, done] = target.startsWith("/") ? [root, ""] : [base, done];
+    } else {
+      done = `${done}/${part}`;
+    }
+  }
+  return fileId(`${base}${done}`);
+};
+
+const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+// What the process at PROC holds. maps names a device as mountinfo does, which
+// differs from stat's on btrfs, so a mapped file is its inode alone: a stray
+// match only keeps more.
+const heldBy = (proc: string) => {
+  const fds = look(() => readdirSync(`${proc}/fd`)) ?? [];
+  const maps = look(() => readFileSync(`${proc}/maps`, "latin1")) ?? "";
+  const environ = look(() => readFileSync(`${proc}/environ`, "latin1")) ?? "";
+  const tmpdirs = environ.split("\0").filter((entry) => entry.startsWith("TMPDIR=") && entry !== "TMPDIR=");
+  return [
+    ...[...fds.map((fd) => `fd/${fd}`), "cwd", "exe"].map((link) => fileId(`${proc}/${link}`)),
+    ...maps
+      .split("\n")
+      .map((line) => line.split(/ +/)[4])
+      .filter((inode) => inode !== "0"),
+    ...tmpdirs.map((entry) => tmpdirId(proc, entry.slice("TMPDIR=".length))),
+  ].filter((id) => id !== undefined);
+};
 
 export const ProcessesLinux = Layer.effect(
   Processes,
@@ -90,6 +164,31 @@ export const ProcessesLinux = Layer.effect(
           }
           return unread.length > 0 ? new Set(dirs) : held;
         }).pipe(Effect.orElseSucceed(() => new Set(dirs))),
+      held: Effect.try({
+        try: () => {
+          const mine = readdirSync("/proc").filter(
+            (pid) => /^[0-9]+$/.test(pid) && look(() => statSync(`/proc/${pid}`))?.uid === process.geteuid?.(),
+          );
+          if (mine.length === 0) {
+            throw new Error("/proc shows no process of yours");
+          }
+          const held = new Set<string>();
+          for (const pid of mine) {
+            const proc = `/proc/${pid}`;
+            try {
+              heldBy(proc).forEach((id) => held.add(id));
+            } catch (error) {
+              // One that ended during the look holds nothing any more.
+              if (look(() => statSync(proc))) {
+                const name = look(() => readFileSync(`${proc}/comm`, "utf8"))?.trim();
+                throw new Error(`process ${pid} (${name}): ${reason(error)}`, { cause: error });
+              }
+            }
+          }
+          return held;
+        },
+        catch: (error) => new HeldUnknown({ message: reason(error) }),
+      }),
       alive,
     });
   }),

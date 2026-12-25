@@ -31,6 +31,7 @@ const ProcessesMacos = Layer.effect(
       cwd: unsupported,
       inEnvironment: unsupported,
       tmpdirs: unsupported,
+      held: unsupported(),
       alive,
     }),
   ),

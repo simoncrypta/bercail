@@ -320,6 +320,7 @@ const host = () => {
       cwd: (pid) => (w.pis.has(pid) ? Effect.succeed(w.pis.get(pid)!.cwd) : missing("cwd")),
       inEnvironment: () => Effect.succeed(false),
       tmpdirs: () => Effect.succeed(new Set<string>()),
+      held: Effect.succeed(new Set<string>()),
       alive: () => Effect.succeed(false),
     }),
   );
