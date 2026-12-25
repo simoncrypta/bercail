@@ -352,7 +352,7 @@ posixOnly(
         waitRefused(waitOn(sha, ...words), "bercail land: --full takes the branch land committed on\n");
       }
     }
-    waitRefused(land("--full", "feature", repo), "bercail land: --full and --branch go with --wait SHA\n", 2);
+    waitRefused(land("--full", "feature", repo), "bercail land: --full, --branch and --stack go with --wait SHA\n", 2);
     sh("git remote set-url origin https://github.com/acme/widgets.git");
     waitRefused(
       waitOn(sha, "--full", "feature"),

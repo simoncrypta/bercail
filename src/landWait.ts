@@ -5,8 +5,8 @@ import { posix } from "node:path";
 import type { Schema } from "effect";
 import { Clock, Effect, FileSystem } from "effect";
 import { ExitWith } from "./commands/failed.ts";
-import { policyAt, styleOf } from "./describe.ts";
-import { childEnv, git, gitOut } from "./git.ts";
+import { policyAt, styleOf, trunkRefs } from "./describe.ts";
+import { childEnv, git, gitOk, gitOut } from "./git.ts";
 import { byBytes, compact, isJsonObject, jqCompare, jqEqual, jsonOf, jsonRead, messageOf } from "./json.ts";
 import type { Json } from "./land.ts";
 import {
@@ -570,6 +570,8 @@ interface EventFacts {
   readonly trunk: string;
   readonly moved: string;
   readonly desk: { readonly issue: Schema.Json; readonly issue_title: Schema.Json };
+  // A stack's jobs at or under the commit that the trunk lacks.
+  readonly jobs?: ReadonlyArray<Schema.Json> | undefined;
 }
 
 // The event: what Shep reads. CI read on land's own ref
@@ -592,13 +594,17 @@ const eventOf = (f: EventFacts): JsonObject => {
   // A ready CI has a note only where there was none to wait for.
   const verdict = f.ci.note ?? "CI passed";
   const text =
-    status === "ready"
-      ? `${f.branch} at ${short} in ${repo} is ready to land: ${verdict}. Land that commit the way the repo policy says (straight to main: git push origin ${f.sha}:${f.trunk})${landRef ? ", then delete its CI ref." : "."}`
-      : status === "moved"
-        ? `${verdict} on ${f.branch} at ${short} in ${repo}, but the branch has moved on to ${chars(f.moved, 12)}. Do not land it: the new commits need review and their own bercail land.`
-        : status === "failed"
-          ? `CI did not pass on ${f.branch} at ${short} in ${repo} (${bad}). Do not land it: the desk fixes it.`
-          : `No CI result for ${f.branch} at ${short} in ${repo} after ${f.minutes} minutes (${tostring(or(f.ci.note, "CI still running") ?? null)}). Do not land it yet.`;
+    status === "ready" && f.jobs?.length === 0
+      ? `${f.branch} at ${short} in ${repo} is already on ${f.trunk}: only delete its CI ref.`
+      : status === "moved" && f.jobs !== undefined
+        ? `${verdict} on ${f.branch} at ${short} in ${repo}, but ${f.trunk} has moved on to ${chars(f.moved, 12)}. Do not land it: the jobs left go into a new stack on that, with new commits.`
+        : status === "ready"
+          ? `${f.branch} at ${short} in ${repo} is ready to land: ${verdict}. Land that commit the way the repo policy says (straight to main: git push origin ${f.sha}:${f.trunk})${landRef ? ", then delete its CI ref." : "."}`
+          : status === "moved"
+            ? `${verdict} on ${f.branch} at ${short} in ${repo}, but the branch has moved on to ${chars(f.moved, 12)}. Do not land it: the new commits need review and their own bercail land.`
+            : status === "failed"
+              ? `CI did not pass on ${f.branch} at ${short} in ${repo} (${bad}). Do not land it: ${f.jobs === undefined ? "the desk fixes it" : "the change that broke it goes back to its desk"}.`
+              : `No CI result for ${f.branch} at ${short} in ${repo} after ${f.minutes} minutes (${tostring(or(f.ci.note, "CI still running") ?? null)}). Do not land it yet.`;
   return {
     source: "bercail",
     schema: "bercail.land/v1",
@@ -612,6 +618,7 @@ const eventOf = (f: EventFacts): JsonObject => {
       branch: f.branch,
       runs: f.ci.runs,
       ...(status === "ready" && landRef ? { delete: { dir: f.main, ref: `refs/heads/${f.ref}`, old: f.sha } } : null),
+      ...(f.jobs === undefined ? null : { jobs: f.jobs }),
     },
     space: { repo, checkout_path: f.root },
     desk: { issue: f.desk.issue, issue_title: f.desk.issue_title },
@@ -619,20 +626,74 @@ const eventOf = (f: EventFacts): JsonObject => {
   };
 };
 
+// Where the record of the stack with the top commit TOP is: written once, never edited.
+export const stackRecord = (top: string) =>
+  Effect.map(Paths, (paths) => paths.join(paths.bstackState ?? paths.state, "shep", "land-stacks", `${top}.json`));
+
+// The jobs of the stack TOP up to its commit SHA, bottom first, as recorded.
+const stackJobs = (top: string, sha: string) =>
+  Effect.gen(function* () {
+    const file = yield* stackRecord(top);
+    const text = yield* FileSystem.FileSystem.use((fs) => fs.readFileString(file)).pipe(Effect.orElseSucceed(() => ""));
+    const jobs = each(field(yield* jsonOf(text), "jobs")) ?? [];
+    const at = jobs.findIndex((job) => field(job, "commit") === sha);
+    return at < 0 ? yield* stop(`${file} does not record ${sha}; no wait started`) : jobs.slice(0, at + 1);
+  });
+
+// Which of JOBS the trunk lacks, and its tip when SHA neither goes on top of it nor is on
+// it: the trunk on origin now, or as last fetched when origin does not answer.
+const stackLeft = (root: string, sha: string, trunk: string, jobs: ReadonlyArray<Schema.Json>) =>
+  Effect.gen(function* () {
+    const read = yield* gitOut(["-C", root, "ls-remote", "origin", `refs/heads/${trunk}`], { timeout: 60_000 });
+    const now = read.out.split("\t")[0] ?? "";
+    if (now !== "") {
+      // Its commits, in case another checkout pushed them; no ref here moves.
+      yield* git(["-C", root, "fetch", "-q", "--no-write-fetch-head", "--refmap=", "origin", now], {
+        timeout: 60_000,
+      });
+    }
+    const holds = (top: string, commit: string) =>
+      gitOk(["-C", root, "merge-base", "--is-ancestor", commit, top], { quiet: true });
+    const [ref = "HEAD"] = yield* trunkRefs(root);
+    const tip = now === "" ? (yield* gitOut(["-C", root, "rev-parse", ref])).out : now;
+    const left: Array<Schema.Json> = [];
+    for (const job of jobs) {
+      if (!(yield* holds(tip, String(field(job, "commit"))))) {
+        left.push(job);
+      }
+    }
+    const goes = (yield* holds(sha, tip)) || (yield* holds(tip, sha));
+    return { moved: goes ? sha : tip, jobs: left };
+  });
+
 // The facts read from ROOT, then the event.
-export const landEvent = (root: string, sha: string, branch: string, ci: Ci, minutes: string, ref: string) =>
+export const landEvent = (
+  root: string,
+  sha: string,
+  branch: string,
+  ci: Ci,
+  minutes: string,
+  ref: string,
+  stack?: ReadonlyArray<Schema.Json>,
+) =>
   Effect.gen(function* () {
     const main = (yield* mainCheckout(root)) ?? root;
     // The desk's last handoff record's issue and title.
-    const handoff = yield* handoffFor(root);
+    const handoff = stack === undefined ? yield* handoffFor(root) : null;
     const desk = {
       issue: or(field(handoff, "issue"), null) ?? null,
       issue_title: or(field(handoff, "issue_title"), null) ?? null,
     };
     const trunk = yield* trunkOf(root);
-    const moved = (yield* gitOut(["-C", root, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out;
+    const { moved, jobs } =
+      stack === undefined
+        ? {
+            moved: (yield* gitOut(["-C", root, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out,
+            jobs: undefined,
+          }
+        : yield* stackLeft(root, sha, trunk, stack);
     const at = yield* isoNow;
-    return eventOf({ at, sha, branch, ci, minutes, ref, root, main, trunk, moved, desk });
+    return eventOf({ at, sha, branch, ci, minutes, ref, root, main, trunk, moved, desk, jobs });
   });
 
 // The event's LINE whole into Shep's inbox (a private temp file,
@@ -780,9 +841,10 @@ export const interval = (text: string) => {
 // policy does not integrate straight to the trunk. With NAMED, SHA's CI on
 // origin's NAMED instead; the branch stays the desk's, for the event and the
 // moved check. BERCAIL_LAND_POLL seconds between polls, BERCAIL_LAND_TIMEOUT
-// in all. A Ctrl-C ends it with 130 and no event.
-export const landWait = (sha: string, dir: string, full: string, named: string, desk: string) =>
+// in all. A Ctrl-C ends it with 130 and no event. With TOP, SHA is a commit of that stack.
+export const landWait = (sha: string, dir: string, full: string, named: string, desk: string, top = "") =>
   Effect.gen(function* () {
+    const stack = top === "" ? undefined : yield* stackJobs(top, sha);
     const poll = (yield* variable("BERCAIL_LAND_POLL")) ?? "30";
     const limitText = (yield* variable("BERCAIL_LAND_TIMEOUT")) ?? "7200";
     // bash read it as an arithmetic expression; a whole number of seconds is all it was ever meant to be.
@@ -852,7 +914,7 @@ export const landWait = (sha: string, dir: string, full: string, named: string, 
     if (ci.status === "pending") {
       ci = ciWith(ci, "timeout");
     }
-    const event = yield* landEvent(root, sha, branch, ci, String(Math.trunc((limit + 59) / 60)), ref);
+    const event = yield* landEvent(root, sha, branch, ci, String(Math.trunc((limit + 59) / 60)), ref, stack);
     // Its text before the verdict is said: no verdict is said of an event that cannot be written.
     const line = compact(event);
     yield* say(`CI on ${chars(sha, 12)}: ${jqRaw(field(event.land ?? null, "status"))}\n`);

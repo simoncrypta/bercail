@@ -63,9 +63,14 @@ const options = {
   ),
   full: Flag.String("full").pipe(Flag.withDefault(undefined), Flag.withHidden),
   desk: Flag.String("branch").pipe(Flag.withDefault(undefined), Flag.withHidden),
+  top: Flag.String("stack").pipe(
+    Flag.filter(isCommitId, () => "the stack's top commit"),
+    Flag.withDefault(undefined),
+    Flag.withHidden,
+  ),
 };
 
-export const landCommand = Command.make("land", options, ({ dir, reviewer, sha, full, desk, newBranch, ci }) =>
+export const landCommand = Command.make("land", options, ({ dir, reviewer, sha, full, desk, top, newBranch, ci }) =>
   Effect.gen(function* () {
     // Branch names are checked by git, whose failure is operational (exit 1).
     if (full !== undefined && !(yield* branchOk(full))) {
@@ -80,8 +85,8 @@ export const landCommand = Command.make("land", options, ({ dir, reviewer, sha, 
     if (ci !== undefined && !(yield* branchOk(ci))) {
       return yield* fail("--ci-branch takes the name of the branch of origin the commit is pushed to for CI");
     }
-    if ((full !== undefined || desk !== undefined) && sha === "") {
-      return yield* usage("bercail land: --full and --branch go with --wait SHA");
+    if ((full !== undefined || desk !== undefined || top !== undefined) && sha === "") {
+      return yield* usage("bercail land: --full, --branch and --stack go with --wait SHA");
     }
     if (full !== undefined && desk !== undefined) {
       return yield* usage("bercail land: --full names the branch already; drop --branch");
@@ -92,7 +97,7 @@ export const landCommand = Command.make("land", options, ({ dir, reviewer, sha, 
     }
     yield* sha === ""
       ? landRun(dir, reviewer, ci ?? "", newBranch ?? "")
-      : landWait(sha, dir, full ?? "", ci ?? "", desk ?? "");
+      : landWait(sha, dir, full ?? "", ci ?? "", desk ?? "", top);
   }).pipe(asShep),
 ).pipe(
   Command.withDescription("land WORKTREE commits a desk's described change; land ask WORKTREE puts it on a card"),

@@ -913,6 +913,56 @@ const trackBranch = (root: string, name: string, parent: string) =>
     return ran.exitCode === 0;
   });
 
+// Start the wait for SHA's CI in an hc terminal in ROOT, with land --wait's words WAIT.
+export const startWait = (root: string, sha: string, target: string, wait: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const short = chars(sha, 12);
+    const hc = (yield* variable("HC_BIN")) ?? "hc";
+    const paths = yield* Paths;
+    const state = (yield* variable("XDG_STATE_HOME")) ?? `${paths.home}/.local/state`;
+    const self = (yield* variable("BERCAIL_SELF")) ?? "bercail";
+    // hc run starts the wait from the Herdr server, so only this env prefix reaches it.
+    const started = yield* (yield* Proc)
+      .run(
+        hc,
+        [
+          "run",
+          "--bg",
+          "--name",
+          `land-${short}`,
+          "--cwd",
+          root,
+          "--outlive-parent",
+          "--no-notify",
+          "--rm",
+          "--label",
+          "bercail.land=wait",
+          "--label",
+          `bercail.land_head=${sha}`,
+          "--",
+          "env",
+          "BERCAIL_ROLE=shep",
+          `XDG_STATE_HOME=${state}`,
+          self,
+          "land",
+          "--wait",
+          sha,
+          ...wait,
+          root,
+        ],
+        { env: yield* childEnv },
+      )
+      .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: `${hc}: command not found\n` })));
+    if (started.stderr !== "") {
+      yield* Console.error(started.stderr.replace(/\n$/, ""));
+    }
+    if (started.exitCode !== 0) {
+      return yield* stop(
+        `committed ${short} on ${target}, but hc could not start the CI wait (its error is above); rerun the same bercail land command`,
+      );
+    }
+  });
+
 // What land's one uninterruptible step left: a status to exit with, a stop
 // (its reason, or "" once said), or the commit made or found, and whether a
 // flattened merge went into it.
@@ -1214,53 +1264,9 @@ export const landRun = (dir: string, reviewer: string, given: string, newBranch:
         ci = `bercail-land/${branch.out}/${sha}`;
         wait.push("--ci-branch", ci);
       }
-      const name = `land-${short}`;
-      const hc = (yield* variable("HC_BIN")) ?? "hc";
-      const paths = yield* Paths;
-      const state = (yield* variable("XDG_STATE_HOME")) ?? `${paths.home}/.local/state`;
-      const self = (yield* variable("BERCAIL_SELF")) ?? "bercail";
-      // hc run starts the wait from the Herdr server, so only this env prefix reaches it.
-      const started = yield* (yield* Proc)
-        .run(
-          hc,
-          [
-            "run",
-            "--bg",
-            "--name",
-            name,
-            "--cwd",
-            root,
-            "--outlive-parent",
-            "--no-notify",
-            "--rm",
-            "--label",
-            "bercail.land=wait",
-            "--label",
-            `bercail.land_head=${sha}`,
-            "--",
-            "env",
-            "BERCAIL_ROLE=shep",
-            `XDG_STATE_HOME=${state}`,
-            self,
-            "land",
-            "--wait",
-            sha,
-            ...wait,
-            root,
-          ],
-          { env: yield* childEnv },
-        )
-        .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: `${hc}: command not found\n` })));
-      if (started.stderr !== "") {
-        yield* Console.error(started.stderr.replace(/\n$/, ""));
-      }
-      if (started.exitCode !== 0) {
-        return yield* stop(
-          `committed ${short} on ${target}, but hc could not start the CI wait (its error is above); rerun the same bercail land command`,
-        );
-      }
+      yield* startWait(root, sha, target, wait);
       yield* say(`committed ${short} on ${where}: ${subject}\n`);
-      yield* say(`waiting for CI on it in hc terminal ${name}; the result comes to Shep as a land event\n`);
+      yield* say(`waiting for CI on it in hc terminal land-${short}; the result comes to Shep as a land event\n`);
       if (checked.why !== undefined) {
         yield* say(`note: this commit has no workflow, but land cannot rule CI out, so it waits: ${checked.why}\n`);
       }

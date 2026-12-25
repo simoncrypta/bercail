@@ -419,6 +419,18 @@ function landDelete(ev: any): string {
   return ` Once the trunk push has returned, delete it as written, alone in its message, which the guard runs or puts on a guard card: git -C ${d.dir} push --force-with-lease=${d.ref}:${d.old} origin :${d.ref}`;
 }
 
+// A stack's jobs still off the trunk, past the text's cap. Only a ready stack lands with
+// the commits it lists: a red or outrun one is built again, with new ones.
+function stackJobs(ev: any): string {
+  const jobs = ev.schema === "bercail.land/v1" ? ev.land?.jobs : undefined;
+  if (!Array.isArray(jobs) || !jobs.length) return "";
+  const ready = ev.land.status === "ready";
+  const named = jobs.map(
+    (j: any) => `${one(j?.issue) ?? one(j?.branch)}${ready ? ` as ${one(j?.commit)}` : ""} (${one(j?.worktree)})`,
+  );
+  return ` Its jobs not on the trunk yet, bottom first${ready ? ", each closed with its own commit once that is there" : ""}: ${named.join("; ")}.`;
+}
+
 // Only follower text and routing facts, never desk-authored titles or summaries.
 export function eventLine(ev: any): string | null {
   if (!ev || typeof ev !== "object" || ev.source !== "bercail") return null;
@@ -448,7 +460,7 @@ export function eventLine(ev: any): string | null {
     .map(([k, v]) => [k, one(v)])
     .filter(([, v]) => v)
     .map(([k, v]) => `${k} ${v}`);
-  return `- ${text}${reconstructed ? "" : landDelete(ev)} [${reconstructed ? "local notice" : "event"} ${eventId}]${facts.length ? ` (${facts.join(", ")})` : ""}`;
+  return `- ${text}${reconstructed ? "" : landDelete(ev) + stackJobs(ev)} [${reconstructed ? "local notice" : "event"} ${eventId}]${facts.length ? ` (${facts.join(", ")})` : ""}`;
 }
 
 export function eventMessage(lines: string[], decisions: string[] = []): string {
