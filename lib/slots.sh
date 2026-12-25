@@ -23,16 +23,29 @@ slot_count() {
 SLOT_BUSY=75
 
 # True inside a job that holds a slot, or when there is no flock: the pid in the
-# slot's line is one of our parents. As inside in src/heavy.ts.
+# slot's line is one of our parents. As inside in src/heavy.ts: where that says
+# yes and this no, a run starts itself again as a job without end
+# (bercail-gi0v3). So parents come from /proc, or ps where there is none, and a
+# run that can read neither counts as in its job.
 slot_held() {
-  local holder pid=$BASHPID
+  local line="" holder stat pid=$BASHPID
   [[ "${BERCAIL_TEST_SLOT:-}" != none ]] || return 0
   [[ -n "${BERCAIL_TEST_SLOT:-}" ]] || return 1
-  holder="$(sed -nE 's/.*, pid ([0-9]+), since [0-9:]+$/\1/p;q' "$BERCAIL_TEST_SLOT" 2>/dev/null)" || return 1
-  while [[ -n "$holder" ]] && ((pid > 1)); do
+  read -r line 2>/dev/null <"$BERCAIL_TEST_SLOT" || true
+  [[ "$line" =~ ,\ pid\ ([0-9]+),\ since\ [0-9:]+$ ]] || return 1
+  holder="${BASH_REMATCH[1]}"
+  while ((pid > 1)); do
     [[ "$pid" != "$holder" ]] || return 0
-    pid="$(ps -o ppid= -p "$pid" 2>/dev/null)" || return 1
-    pid="${pid//[[:space:]]/}"
+    if { stat="$(<"${BERCAIL_PROC_DIR:-/proc}/$pid/stat")"; } 2>/dev/null; then
+      # The parent is the second field after the name, which may hold ") ".
+      stat="${stat##*) }"
+      stat="${stat#* }"
+      pid="${stat%% *}"
+    else
+      pid="$(ps -o ppid= -p "$pid" 2>/dev/null)" || true
+      pid="${pid//[[:space:]]/}"
+    fi
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 0
   done
   return 1
 }

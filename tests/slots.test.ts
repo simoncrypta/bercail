@@ -13,7 +13,7 @@ vi.setConfig({ testTimeout: 300_000 });
 
 async function fixture(ctx: TestContext) {
   const { dir, bin, env, need, source } = shellChild();
-  need(ctx, "flock", "setpriv", "jq");
+  need(ctx, "flock", "setpriv", "jq", "timeout");
   writeFileSync(join(bin, "node"), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
   env.BATS_TEST_TMPDIR = dir;
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
@@ -335,7 +335,7 @@ it("a process that only carries a job's environment waits for a slot of its own"
   pid_a=$!
   await "$MEET/started.a"
   export BERCAIL_TEST_SLOT="$XDG_STATE_HOME/bercail/test-slots/slot.1"
-  BERCAIL_TEST_SLOT_WAIT=0 RUN=b run bash "$tree/tests/run.sh"
+  BERCAIL_PROC_DIR=/proc BERCAIL_TEST_SLOT_WAIT=0 RUN=b run bash "$tree/tests/run.sh"
   [[ "$status" -eq 75 && "$output" == *"taken by:"*"pid $pid_a,"* ]] || fail "status $status: $output"
   BERCAIL_TEST_SLOT_WAIT=0 run "$tree/bin/bercail" heavy -- touch "$MEET/ran"
   touch "$MEET/release"
@@ -408,6 +408,43 @@ it("a vp test run by hand becomes a job, and a bats one says how to be one", asy
   [[ "$status" -eq 1 && "$output" == *"not in the queue for heavy work; run bash tests/run.sh"* ]] || fail "status $status: $output"
   run "$tree/bin/bercail" heavy -- "${"${bats[@]}"}"
   [[ "$status" -eq 0 && "$output" == *"ok 1 one"* ]] || fail "status $status: $output"`);
+});
+
+// A run that does not see it is in a job starts itself again as one, without end
+// (bercail-gi0v3). So that a broken one ends here, its third job is refused, and
+// timeout kills the run's whole process group after 60 s.
+const byHand = {
+  "tests/run.sh": String.raw`bash "$tree/tests/run.sh"`,
+  "vp test": String.raw`"$ROOT/node_modules/.bin/vp" test --root "$MEET/hand" --config "$MEET/hand/vitest.config.mjs"`,
+};
+it.for([
+  ["tests/run.sh", "no ps", "/proc"],
+  ["tests/run.sh", "neither ps nor /proc", "/nowhere"],
+  ["vp test", "no ps", "/proc"],
+  ["vp test", "neither ps nor /proc", "/nowhere"],
+] as const)("%s runs once, in one job, with %s", async ([entry, , proc], ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  unset TESTS_QUEUED
+  cat >"$tree/bin/bercail" <<'EOF'
+#!/usr/bin/env bash
+echo job >>"$MEET/jobs"
+(($(wc -l <"$MEET/jobs") <= 2)) || { echo "a job started itself again" >&2; exit 99; }
+exec "$ROOT/bin/bercail" "$@"
+EOF
+  mkdir "$MEET/hand"
+  cp "$ROOT/tests/queue.ts" "$tree/tests/"
+  printf 'export default { test: { include: ["*.test.ts"], globals: true, globalSetup: ["%s/tests/queue.ts"] } };\n' \
+    "$tree" >"$MEET/hand/vitest.config.mjs"
+  echo 'test("runs", () => { require("node:fs").appendFileSync(process.env.MEET + "/bats.a", "ran\n"); });' \
+    >"$MEET/hand/one.test.ts"
+  touch "$MEET/release"
+  tool_path "$MEET/path" bash env node timeout flock jq dirname readlink awk cat wc mktemp rm chmod touch find sort \
+    xargs grep cut diff cmp mkdir rmdir seq sleep head tail tr
+  cp "$BATS_TEST_TMPDIR/bin/"{nproc,parallel} "$MEET/path/"
+  RUN=a BERCAIL_PROC_DIR=${proc} PATH="$MEET/path" run timeout -s KILL 60 ${byHand[entry]}
+  [[ "$status" -eq 0 && "$(cat "$MEET/jobs")" == job ]] || fail "status $status: $output"
+  [[ "$(wc -l <"$MEET/bats.a")" -eq 1 ]] || fail "its tests ran more than once: $output"`);
 });
 
 it("a run gives up after its bounded wait and says so", async (ctx) => {
