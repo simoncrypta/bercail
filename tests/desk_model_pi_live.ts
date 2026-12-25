@@ -300,7 +300,17 @@ async function main(run: string): Promise<void> {
       }))
     )
       return;
-    if (!(await swap("fake/fable:low", "fake/fable:low", "fake/opus:high"))) return;
+    // The desk saved opus as limited, and it still is.
+    if (!(await swap("fake/opus:low", "fake/opus:low", "fake/opus:high"))) return;
+    if (
+      !(await waitFor(
+        "the pause goes on after opus refuses again",
+        () => quota().filter((e) => e.customType === "bercail-fallback-pause").length === 2,
+        { term: tui },
+      ))
+    )
+      return;
+    if (!(await swap("fake/fable:low", "fake/fable:low", "fake/opus:low"))) return;
     if (
       !(await waitFor(
         "the same run finishes on fable",
@@ -317,10 +327,10 @@ async function main(run: string): Promise<void> {
         (e) => e.message?.model === "fable" && JSON.stringify(e.message.content).includes("write confirmed"),
       ) ||
       quota().filter((e) => e.message?.role === "user").length !== 1 ||
-      quota().filter((e) => e.customType === "bercail-fallback").length !== 1
+      quota().filter((e) => e.customType === "bercail-fallback").length !== 2
     )
       fail("quota switch replaced the session, lost the tool result or replayed the request");
-    else pass("one continuation in the original Pi with the completed write intact");
+    else pass("the request outlives a still-limited try and finishes in the original Pi, its write done once");
 
     // Esc while hc is labeling the accepted switch must win even with a queued steer.
     if (!(await swap("fake/opus:high", "fake/opus:high", "fake/fable:low"))) return;

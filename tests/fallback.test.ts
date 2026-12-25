@@ -158,30 +158,32 @@ function host(model: { provider: string; id: string }, loaded: string[], level =
   };
 }
 
-it("a weekly pause refuses the same plan, then takes one desk switch and continues before reset", async () => {
+it.each([
+  ["the plan the pause waits on, before its saved reset", "pi-claude-cli/claude-fable-5-2"],
+  ["another plan", "openai/gpt-6.3-astra"],
+])("a hand switch in a pause continues the request on %s", async (_what, to) => {
   vi.stubEnv("HC_TERMINAL_ID", "t9");
   const desk = host(opus, ["pi-claude-cli", "openai"]);
   const commands = join(dir, "bercail/desk-commands");
   mkdirSync(commands, { recursive: true });
-  const ask = (model: string) =>
-    writeFileSync(join(commands, "t9.json"), JSON.stringify({ id: model, pid: process.pid, model }));
-  const reply = () => JSON.parse(readFileSync(join(commands, "t9.done.json"), "utf8"));
   let switchedAt = Infinity;
   desk.setModel.mockImplementation(async () => {
     switchedAt = Date.now();
     return true;
   });
-  setTimeout(() => ask("pi-claude-cli/claude-fable-5-2"), 500);
-  setTimeout(() => {
-    expect(reply()).toMatchObject({ status: "refused", reason: expect.stringContaining("limited") });
-    ask("openai/gpt-6.3-astra:high");
-  }, 1500);
+  setTimeout(
+    () => writeFileSync(join(commands, "t9.json"), JSON.stringify({ id: "try", pid: process.pid, model: to })),
+    500,
+  );
   const result = await desk.turn(limit({ ...opusLimit, rateLimitType: "seven_day" }));
   expect(switchedAt).toBeLessThan(now + 5000);
-  expect(desk.setModel.mock.calls).toEqual([[{ provider: "openai", id: "gpt-6.3-astra" }]]);
-  expect(reply()).toMatchObject({ status: "switched", model: "openai/gpt-6.3-astra:high" });
+  expect(desk.setModel.mock.calls).toEqual([[as(to)]]);
+  expect(JSON.parse(readFileSync(join(commands, "t9.done.json"), "utf8"))).toMatchObject({
+    status: "switched",
+    model: `${to}:high`,
+  });
   expect(desk.entries("bercail-desk-model")).toHaveLength(1);
-  expect(result).toMatchObject({ continue: true, entries: [{ details: { to: "openai/gpt-6.3-astra" } }] });
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { to } }] });
 });
 
 it("Esc during model selection stops the run and the switch receipt says so", async () => {
@@ -211,7 +213,7 @@ it("Esc during model selection stops the run and the switch receipt says so", as
 });
 
 it.skipIf(process.platform !== "linux").each(["lead", "builder", "judge"])(
-  "GPT-only %s takes explicit idle and paused switches, but not to a still-limited provider",
+  "GPT-only %s takes explicit idle and paused switches, a provider with a saved limit included",
   async (role) => {
     vi.stubEnv("HC_TERMINAL_ID", "t9");
     if (role !== "lead") {
@@ -238,11 +240,7 @@ it.skipIf(process.platform !== "linux").each(["lead", "builder", "judge"])(
     await desk.idle();
     expect(reply()).toMatchObject({ id: "idle", status: "switched", model: "openai/manual:high" });
     desk.ctx.model = { provider: "openai", id: "manual" };
-    ask("limited", "openai/another");
-    setTimeout(() => {
-      expect(reply()).toMatchObject({ id: "limited", status: "refused", reason: expect.stringContaining("limited") });
-      ask("paused", "fake/available");
-    }, 1500);
+    ask("paused", "openai/another");
     let resumed = Infinity;
     desk.ctx.ui.setStatus.mockImplementation((_: string, status: string) => {
       if (!status) resumed = Date.now();
@@ -257,9 +255,9 @@ it.skipIf(process.platform !== "linux").each(["lead", "builder", "judge"])(
       },
       { "retry-after": "10" },
     );
-    expect(reply()).toMatchObject({ id: "paused", status: "switched", model: "fake/available:high" });
+    expect(reply()).toMatchObject({ id: "paused", status: "switched", model: "openai/another:high" });
     expect(resumed).toBeLessThan(now + 10_000);
-    expect(result).toMatchObject({ continue: true, entries: [{ details: { to: "fake/available" } }] });
+    expect(result).toMatchObject({ continue: true, entries: [{ details: { to: "openai/another" } }] });
     expect(desk.setModel).toHaveBeenCalledTimes(2);
   },
 );
@@ -839,6 +837,139 @@ it("an answer, the run's end or another limit starts a new pause; an answer star
   vi.setSystemTime(now + 562 * 60_000);
   await allLimited(20, "seven_day");
   expect(new Set(said.map(since)).size).toBe(4);
+});
+
+// `bercail desk model t9 MODEL`, which a paused desk takes within a second.
+const handSwitch = (model: string) => {
+  const commands = join(dir, "bercail/desk-commands");
+  mkdirSync(commands, { recursive: true });
+  writeFileSync(join(commands, "t9.json"), JSON.stringify({ id: model, pid: process.pid, model }));
+  return () => JSON.parse(readFileSync(join(commands, "t9.done.json"), "utf8"));
+};
+
+it.each([
+  ["the same window goes back to the same pause", "five_hour", 1],
+  ["a one-model window starts a new pause", "seven_day_opus", 2],
+])(
+  "a model tried by hand that is refused for %s, on its new reset",
+  { timeout: 20_000 },
+  async (_what, claim, pauses) => {
+    vi.stubEnv("HC_TERMINAL_ID", "t9");
+    const { desk, said, allLimited, waits } = await pausedDesk();
+    const answer = handSwitch(bridgeOpus);
+    expect(await allLimited(1)).toMatchObject({ continue: true, entries: [{ details: { to: bridgeOpus } }] });
+    expect(answer()).toMatchObject({ status: "switched", model: `${bridgeOpus}:high` });
+    // The saved reset was 16:40; the provider now says 12:03, before Astra's guess of 12:05.
+    const headers = { ...claudeWindow(now + 180_000), "anthropic-ratelimit-unified-representative-claim": claim };
+    const result = await desk.settle(failed(bridgeOpus), headers, undefined, 180_000);
+    expect(waits()).toEqual(["12:05", "12:03"]);
+    expect(result).toMatchObject({ continue: true, entries: [{ details: { to: bridgeOpus } }] });
+    expect(new Set(said.map(since)).size).toBe(pauses);
+  },
+);
+
+// A GPT-only desk whose Astra is limited for an hour, switched by hand to Opus within a second.
+async function triedOpus() {
+  vi.stubEnv("HC_TERMINAL_ID", "t9");
+  writeFileSync(join(dir, "profile/models"), `gpt_only=true\ngpt=${astra}\njudge=openai/gpt-6.2-sol\n`);
+  const desk = host(as(astra), ["openai", "claude-bridge"]);
+  desk.setModel.mockImplementation(async (next) => {
+    desk.ctx.model = next;
+    await desk.emit("model_select", { model: next });
+    return true;
+  });
+  handSwitch(bridgeOpus);
+  await desk.emit("session_start");
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 60_000);
+  return desk;
+}
+const answerFrom = (name: string) => ({ role: "assistant", stopReason: "stop", ...as(name), model: as(name).id });
+
+it.each([
+  ["still limited", failed(bridgeOpus), claudeWindow(now + 24 * hour * 1000)],
+  ["out of credits", failed(bridgeOpus, "402 payment required"), undefined],
+])(
+  "a GPT-only desk that tried a model %s still resumes at its first model's reset",
+  async (_what, refusal, headers) => {
+    const desk = await triedOpus();
+    const result = await desk.settle(refusal, headers);
+    expect(desk.entries("bercail-fallback-pause").map((entry) => entry.data.until)).toEqual([
+      now + hour * 1000,
+      now + hour * 1000,
+    ]);
+    expect(result).toMatchObject({ continue: true, entries: [{ details: { from: bridgeOpus, to: astra } }] });
+  },
+);
+
+it.each([
+  ["out of credits", "402 out of credits", sonnet],
+  ["a bare 429", "429 rate_limit_error", "openai/gpt-6.2-sol"],
+])(
+  "a paused Sol judge that tried Sol by hand and got %s waits again instead of stopping",
+  { timeout: 20_000 },
+  async (_what, error, to) => {
+    const sol = "openai/gpt-6.2-sol";
+    vi.stubEnv("HC_TERMINAL_ID", "t9");
+    vi.stubEnv("BERCAIL_ROLE", "judge");
+    vi.stubEnv("BERCAIL_SOL_JUDGE", sol);
+    chainProfile();
+    const judge = host(as(sol), ["openai", "claude-bridge", "opencode-go"]);
+    judge.setModel.mockImplementation(async (next) => {
+      judge.ctx.model = next;
+      await judge.emit("model_select", { model: next });
+      return true;
+    });
+    await judge.emit("session_start");
+    // Sol is limited for an hour, Sonnet for two and GLM for seven, so the judge pauses and takes the switch.
+    await judge.settle(gptLimit(as(sol)), undefined, undefined, 0);
+    await judge.settle(failed(sonnet), claudeWindow(now + 2 * hour * 1000), undefined, 0);
+    handSwitch(sol);
+    await judge.settle(failed(glm, "429 OpenCode Go usage limit reached"), { "retry-after": "25200" }, undefined, 5000);
+    const result = await judge.settle(failed(sol, error));
+    expect(judge.entries("bercail-fallback-pause")).toHaveLength(2);
+    expect(result).toMatchObject({ continue: true, entries: [{ details: { to } }] });
+  },
+);
+
+it("once the tried model answers, its next bare 429 waits on it, not on the old pause's model", async () => {
+  const desk = await triedOpus();
+  await desk.settle(answerFrom(bridgeOpus), undefined, undefined, 2 * hour * 1000);
+  desk.setModel.mockClear();
+  const result = await desk.settle(failed(bridgeOpus, "429 Too Many Requests"), { "retry-after": "9" });
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { to: bridgeOpus } }] });
+  expect(desk.setModel).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["it", bridgeOpus],
+  ["the other Claude provider", "pi-claude-cli/claude-opus-5-5"],
+])("a model that answered before its saved reset leaves %s unlimited after a restart", async (_what, home) => {
+  const { desk } = await sizedDesk(bridgeOpus);
+  await desk.settle(failed(bridgeOpus), claudeWindow(now + hour * 1000), undefined, 0);
+  await desk.emit("model_select", { model: as(bridgeOpus) });
+  expect(await comeBack(desk, home).then((back) => back.on())).toBe(astra);
+  await desk.settle(answerFrom(bridgeOpus), undefined, undefined, 0);
+  expect(await comeBack(desk, home).then((back) => back.on())).toBe(home);
+});
+
+it.each([
+  ["a limited model without a Claude login", "no Claude subscription login (claude auth login)"],
+  ["a limited model that did the work a judge reviews", "not independent of the work"],
+  ["a dead provider", "dead (usage_limit: credits or subscription unavailable)"],
+])("a paused switch to %s is refused and leaves the pause", async (_what, reason) => {
+  vi.stubEnv("HC_TERMINAL_ID", "t9");
+  if (reason.startsWith("not independent")) {
+    vi.stubEnv("BERCAIL_ROLE", "judge");
+    vi.stubEnv("BERCAIL_AUTHOR_MODELS", "claude-opus-5-5");
+  } else if (reason.startsWith("no Claude")) claudeAuth({ loggedIn: false });
+  const { desk } = await sizedDesk(kimi);
+  if (reason.startsWith("dead")) await desk.settle(failed(bridgeOpus, "402 payment required"));
+  else await desk.settle(failed(bridgeOpus), claudeWindow(now + hour * 1000), undefined, 0);
+  desk.setModel.mockClear();
+  const answer = handSwitch(bridgeOpus);
+  await desk.settle(failed(kimi, "429 Too Many Requests"), { "retry-after": "9" });
+  expect(answer()).toMatchObject({ status: "refused", reason });
+  expect(desk.setModel).not.toHaveBeenCalled();
 });
 
 it.each([

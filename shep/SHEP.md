@@ -770,7 +770,10 @@ and `--issue` when there is one, and say so in one line with its link:
   <provider/model[:thinking]>`, when the person asks or a rule allows; never
   `hc send` a `/model`. Target each builder or judge by its own terminal
   (native Pi on Linux only). Never use the model that did the work to judge it.
-  A switch during a quota pause continues the same request. Otherwise the desk
+  A switch during a quota pause continues the same request, and tries a model
+  the desk saved as limited: if the limit still holds, the desk pauses again.
+  Don't try it again and again: a refused try can lengthen the wait. One
+  desk's switch does not free the others. Otherwise the desk
   switches after the current batch of tools or when idle. Report switched,
   refused or unconfirmed. If it says
   `run stopped`, report the stop too.

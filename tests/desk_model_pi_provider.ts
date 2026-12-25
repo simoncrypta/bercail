@@ -67,7 +67,7 @@ export default function (pi: ExtensionAPI) {
         };
         if (
           model.id === "opus" &&
-          last?.role === "toolResult" &&
+          (last?.role === "toolResult" || JSON.stringify(last?.content).includes("Model switched: continuing")) &&
           context.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes("quota run"))
         ) {
           message.stopReason = "error";

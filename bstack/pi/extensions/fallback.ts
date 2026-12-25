@@ -147,8 +147,11 @@ export default function (pi: ExtensionAPI) {
   // model → the window its last limit named, and, in that pause, limit → its refusals with no reset.
   const windows = new Map<string, string>();
   const refusals = new Map<string, number>();
+  // What the pause waited on when a hand switch left it: refused there, it waits on those too.
+  let left: string[] = [];
   const endPause = () => {
     paused = undefined;
+    left = [];
     refusals.clear();
   };
   let response: { status?: number; rejected: boolean } | undefined;
@@ -336,6 +339,13 @@ export default function (pi: ExtensionAPI) {
     return until(name) > Date.now() ? `limited until ${clock(until(name))}` : undefined;
   };
 
+  // NAME answered, or its provider just gave another limit: what was saved for it no longer holds.
+  const forget = (name: string) => {
+    const from = provider(name);
+    const scopes = [name, ...(claudeProviders.has(from) ? claudeProviders : [from])];
+    return scopes.filter((scope) => limited.delete(scope)).length > 0;
+  };
+
   const save = (on: string) => {
     if (!desk) return;
     const saved: Saved = { home: desk.name, level: desk.level, on, limited: Object.fromEntries(limited) };
@@ -407,19 +417,17 @@ export default function (pi: ExtensionAPI) {
     return undefined;
   };
 
-  // Why NAME cannot run now, or nothing.
-  // A limit comes last: a model the pause waits for must have nothing else in its way.
-  const unusable = async (name: string, ctx: ExtensionContext, on?: string) => {
+  // Why NAME cannot run now, its limit aside, or nothing.
+  const unfit = async (name: string, ctx: ExtensionContext, on?: string) => {
     const provider = name.split("/")[0];
     if (dead.has(provider)) return blocked(name);
     const model = find(ctx, name);
     if (!model) return "unavailable";
-    return (
-      tooLarge(ctx, model, on) ??
-      (claudeProviders.has(model.provider) ? await claudeLogin(ctx) : undefined) ??
-      blocked(name)
-    );
+    return tooLarge(ctx, model, on) ?? (claudeProviders.has(model.provider) ? await claudeLogin(ctx) : undefined);
   };
+  // A limit comes last: a model the pause waits for must have nothing else in its way.
+  const unusable = async (name: string, ctx: ExtensionContext, on?: string) =>
+    (await unfit(name, ctx, on)) ?? blocked(name);
 
   // Wait until UNTIL, or until the person presses Esc or Pi is told to stop. Pi gives this hook no
   // abort signal, and waits for it before it exits, so the pause listens itself: the shown dialog
@@ -458,7 +466,8 @@ export default function (pi: ExtensionAPI) {
       ctx,
       signal: halt.signal,
       check: async (name) => {
-        const reason = await unusable(name, ctx);
+        // A saved limit can lift early, and only the provider knows: a hand switch asks it.
+        const reason = independent(name) ? await unfit(name, ctx) : "not independent of the work";
         return halt.signal.aborted ? "the pause was cancelled" : reason;
       },
     };
@@ -752,7 +761,10 @@ export default function (pi: ExtensionAPI) {
   pi.on("turn_end", (event, ctx) => {
     assistant = event.message.role === "assistant" ? event.message : undefined;
     if (!assistant) return;
-    if (assistant.stopReason !== "error" && assistant.stopReason !== "aborted") endPause();
+    if (assistant.stopReason !== "error" && assistant.stopReason !== "aborted") {
+      endPause();
+      if (forget(`${assistant.provider}/${assistant.model}`)) save(active(ctx));
+    }
     // pi-claude-cli runs the claude CLI, so Pi sees no response headers: its limit rides on the
     // message, with the window and a reset in Unix seconds.
     const limit = assistant.diagnostics?.find((entry) => entry.type === "pi-claude-cli.rate-limit")?.details;
@@ -821,6 +833,7 @@ export default function (pi: ExtensionAPI) {
         ? Math.max(reset, Date.now() + passedReset)
         : Date.now() + Math.min(unknownReset * 2 ** refused, longestGuess);
       windows.set(current, claim ?? "");
+      forget(current);
       for (const name of claudeProviders.has(scope) ? claudeProviders : [scope]) limited.set(name, lifts);
     }
 
@@ -833,7 +846,7 @@ export default function (pi: ExtensionAPI) {
           /\busage[_ -]limit(?:[_ -](?:reached|exceeded))?\b|subscription_sharing_usage_limit_exceeded|hit your (?:[\w-]+ )?limit|reached your [\w' -]*limit/i.test(
             error,
           );
-    const steps = isDead || !planLimit ? [] : chain();
+    const steps = [...new Set([...(isDead || !planLimit ? [] : chain()), ...left])];
     if (solJudge && !steps.length) {
       await stopFailure(failure, ctx);
       return { continue: false };
@@ -898,6 +911,7 @@ export default function (pi: ExtensionAPI) {
         };
       }
       if (switched) {
+        left = candidates;
         noteSession(switched);
         const note = `Model switched: continuing the same request on ${switched}.`;
         return proceed(event, current, switched, note, skipped);
