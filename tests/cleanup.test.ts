@@ -380,7 +380,7 @@ it("cleanup removes nothing and exits 2, not a refusal's 1, when one of its chec
       assert_eq 2 "$rc" "cleanup whose $name exits $status: $out"
       assert_has "$out" "cleanup's $name did not finish; nothing was removed" "the error"
       assert_kept alpha "no $name"
-    done <<<$'check-worktree 1\ncheck-worktree 137\nlook 1\nlook 137\ncheck-archive 1'`);
+    done <<<$'check-worktree 1\ncheck-worktree 137\nlook 1\nlook 137\ncheck-questions 1\ncheck-questions 137\ncheck-archive 1'`);
 });
 
 it("cleanup ends nothing and exits 2 when its look before the first kill does not run or is killed", async (ctx) => {
@@ -389,7 +389,7 @@ it("cleanup ends nothing and exits 2 when its look before the first kill does no
   await direct(String.raw`declare rc status
     desk_space alpha
     sed -i '2i case "$*" in *"cleanup look-again "*) exit "$STATUS" ;; esac' "$FAKE_BIN/node"
-    for status in 1 137; do
+    for status in 0 1 137; do
       rc=0
       out="$(STATUS="$status" "$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
       assert_eq 2 "$rc" "cleanup whose look exits $status: $out"
@@ -878,6 +878,8 @@ it("cleanup spares every live terminal's process in the worktree, with no space 
   await check('[[ -d "$wt" ]] || fail "the worktree stays"');
   await direct(String.raw`# A whole pid spelled as a decimal is still that process.
     set_term d-bravo "{pid: $foreign.0, status: {app: \"pi\", state: \"working\"}}"`);
+  await check('out="$("$BERCAIL" cleanup --check "$wt" 2>&1)" || fail "--check with no space: $out"');
+  await check('[[ "$out" != *"process $foreign "* ]] || fail "--check with no space would stop that desk: $out"');
   await check('out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "cleanup with no space: $out"');
   await direct('assert_has "$out" "no Herdr space was open on $wt" "no space"');
   await check(
@@ -1214,6 +1216,16 @@ it("cleanup reads a terminal hc forgot once it ended as gone, and prints nothing
   );
 });
 
+it("cleanup asks hc by name for each terminal it found, and ends one still live that hc's list leaves out", async (ctx) => {
+  const { check, direct, localOut } = await fixture(ctx);
+  await localOut("child");
+  await direct(String.raw`desk_space alpha
+    printf 'map(if .address == "b-alpha" then .unlisted = true else . end)\n' >"$STATE/on-kill-d-alpha"`);
+  await check('out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || fail "cleanup: $out"');
+  await direct('assert_has "$out" "ended terminal b-alpha" "the builder is ended, not taken for one that had"');
+  await check(`grep -qx 'hc kill b-alpha' "$CALLS" || fail "the builder outlives its worktree"`);
+});
+
 it("cleanup checks and ends what a sibling started, labelled or not, and refuses one at work", async (ctx) => {
   const { check, direct, localOut } = await fixture(ctx);
   await localOut("child");
@@ -1257,6 +1269,7 @@ it("cleanup stops, keeps the worktree and its space, and gives the reasons, when
       >"$STATE/on-kill-d-delta"
     # echo: once the desk ends, its builder belongs to another space.
     desk_space echo
+    set_term c-echo '{parent: "b-echo"}'
     printf 'map(if .address == "b-echo" then .labels["bercail.space"] = "sp-elsewhere" else . end)\n' >"$STATE/on-kill-d-echo"
     # foxtrot: once the desk ends, the space is on another folder, and its Shell left the window's tab.
     desk_space foxtrot
@@ -1264,8 +1277,20 @@ it("cleanup stops, keeps the worktree and its space, and gives the reasons, when
     # golf: once the desk ends, its builder no longer reports a status.
     desk_space golf
     set_term b-golf '{status: {app: "pi", state: "idle"}}'
-    printf 'map(if .address == "b-golf" then .status = null else . end)\n' >"$STATE/on-kill-d-golf"`);
-  await direct(String.raw`for name in alpha bravo charlie delta echo foxtrot golf; do
+    printf 'map(if .address == "b-golf" then .status = null else . end)\n' >"$STATE/on-kill-d-golf"
+    # hotel, india, juliett: once the desk ends, its builder has another pid, another parent, or a new label.
+    desk_space hotel
+    set_term b-hotel '{pid: 2, created_ms: 100}'
+    printf 'map(if .address == "b-hotel" then .pid = 3 else . end)\n' >"$STATE/on-kill-d-hotel"
+    desk_space india
+    printf 'map(if .address == "b-india" then .parent = "s-sp-india" else . end)\n' >"$STATE/on-kill-d-india"
+    desk_space juliett
+    printf 'map(if .address == "b-juliett" then .labels["herdr.space"] = "sp-juliett" else . end)\n' >"$STATE/on-kill-d-juliett"
+    # kilo: once the desk ends, its builder has started a terminal of another space, which would end with it.
+    desk_space kilo
+    printf '%s\n' '. + [{address: "far", state: "live", pid: 80, parent: "b-kilo", die_with_parent: true, labels: {"bercail.space": "sp-far"}}]' \
+      >"$STATE/on-kill-d-kilo"`);
+  await direct(String.raw`for name in alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo; do
       : >"$CALLS"
       if out="$("$BERCAIL" cleanup "$WORK/widgets.$name" 2>&1)"; then fail "$name: cleanup goes on: $out"; fi
       [[ -d "$WORK/widgets.$name/.bercail" ]] || fail "$name: the worktree stays"
@@ -1285,13 +1310,21 @@ it("cleanup stops, keeps the worktree and its space, and gives the reasons, when
       "every reason, not the first"`);
   await direct(`assert_has "\${said[delta]}" "terminal late joined the space after cleanup checked it, and is working; it ended d-delta;" \\
       "a child of a desk that ended"`);
-  await direct(`assert_has "\${said[echo]}" "terminal b-echo has another parent or space now (parent none, space sp-elsewhere); it ended d-echo;" \\
-      "a builder bound elsewhere"`);
+  await direct(`assert_has "\${said[echo]}" "terminal b-echo has another parent or space now (parent none, space sp-elsewhere); terminal c-echo is no longer where cleanup found it in space sp-echo; it ended d-echo;" \\
+      "a builder bound elsewhere, and what it started"`);
   await direct(`assert_has "\${said[foxtrot]}" "cleanup stopped: the Herdr space on the worktree is none now, not sp-foxtrot; terminal s-sp-foxtrot is no longer where cleanup found it in space sp-foxtrot; it ended d-foxtrot;" \\
       "a space moved off the worktree"`);
   await direct(
     'assert_has "${said[golf]}" "terminal b-golf no longer reports its status; it ended d-golf;" "an agent gone silent"',
   );
+  await direct(`assert_has "\${said[hotel]}" "terminal b-hotel is not the process cleanup checked (pid 2 from 100, now pid 3 from 100); it ended d-hotel;" \\
+      "another process"
+    assert_has "\${said[india]}" "terminal b-india has another parent or space now (parent s-sp-india, space sp-india); it ended d-india;" \\
+      "another parent"
+    assert_has "\${said[juliett]}" "terminal b-juliett has another parent or space now (parent none, space sp-juliett); it ended d-juliett;" \\
+      "another label"
+    assert_has "\${said[kilo]}" "cleanup stopped: terminal far of space sp-far would end with b-kilo; it ended d-kilo;" \\
+      "a terminal another space owns"`);
 });
 
 it("cleanup refuses a terminal labelled for two spaces, a hidden grandchild at work, two desks, and a status it cannot read", async (ctx) => {
@@ -1485,8 +1518,8 @@ it("cleanup refuses, and changes nothing, while a question to the person is abou
     String.raw`assert_eq "$(grep '^error:' <<<"$out")" "$(grep '^error:' <<<"$check")" "--check gives cleanup's reason"`,
   );
   await direct('assert_kept alpha "a pending card"');
-  await direct(String.raw`# A guard card binds the folder it acts in.
-    jq --arg sub "$wt/sub" '.questions[0].target.worktree = $sub' "$ledger" >"$ledger.tmp" && mv "$ledger.tmp" "$ledger"`);
+  await direct(String.raw`# A guard card binds the folder it acts in. The other card is on a folder whose name starts as the worktree's.
+    jq --arg sub "$wt/sub" --arg beside "$wt-2" '.questions[0].target.worktree = $sub | .questions[1].target.worktree = $beside' "$ledger" >"$ledger.tmp" && mv "$ledger.tmp" "$ledger"`);
   await check(
     'if out="$("$BERCAIL" cleanup "$wt" 2>&1)"; then fail "cleanup takes a worktree a card on its folder is about: $out"; fi',
   );
@@ -1530,6 +1563,24 @@ it("cleanup removes nothing, and --check exits 2, when Shep's questions cannot b
     String.raw`assert_has "$out" "could not read Shep's questions (bercail shep questions --json); nothing was removed" "the error"`,
   );
   await direct('assert_kept alpha "an unread ledger"');
+  // An answer with a question it cannot place, and a ledger Node would read from another folder.
+  needNode();
+  await direct(String.raw`declare odd="$BATS_TEST_TMPDIR/state-"$'\351' run
+    echo '{"pending": [{"id": "Q1", "revision": 1, "kind": "planning", "target": 7}]}' >"$STATE/questions"
+    sed -i '2i case "$*" in *question-cli*) exec cat "$STATE/questions" ;; esac' "$FAKE_BIN/node"
+    for run in "$BERCAIL cleanup --check" routine_check; do
+      rc=0
+      out="$($run "$WORK/widgets.alpha" 2>&1)" || rc=$?
+      assert_eq 2 "$rc" "$run, on a question it cannot place: $out"
+    done`);
+  needNode();
+  await direct(String.raw`mkdir -p "$odd/bercail/shep"
+    cp "$XDG_STATE_HOME/bercail/shep/questions.json" "$odd/bercail/shep/"
+    cp -R "$odd" "$BATS_TEST_TMPDIR/state-"$'\357\277\275'
+    rc=0
+    out="$(XDG_STATE_HOME="$odd" "$BERCAIL" cleanup --check "$WORK/widgets.alpha" 2>&1)" || rc=$?
+    assert_eq 2 "$rc" "a ledger whose path is not UTF-8: $out"
+    assert_has "$out" "could not read Shep's questions" "the error"`);
   // A folder on the ledger's way it may not search, there or behind a link, is not one with no ledger.
   if (!(await predicate('[[ "$(id -u)" != 0 ]]'))) return;
   needNode();

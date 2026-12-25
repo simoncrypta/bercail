@@ -53,7 +53,7 @@ SH
   # $STATE/bad-row, ls lists a row with no address first. A kill of a working terminal is logged. $HC_FAIL:
   # the call that fails; $HC_BLANK: the call that succeeds and prints nothing.
   # get answers not_found on stderr, as hc does, for a terminal marked gone,
-  # which ls still lists.
+  # which ls still lists. ls leaves out one marked unlisted, which get still has.
   cat >"$FAKE_BIN/hc" <<'SH'
 #!/usr/bin/env bash
 printf 'hc %s\n' "$*" >>"$CALLS"
@@ -81,7 +81,7 @@ case "$1" in
     want=()
     while [[ $# -gt 0 ]]; do [[ "$1" != --label ]] || want+=("$2"); shift; done
     jq --args --argjson bad "$([[ -f "$STATE/bad-row" ]] && echo true || echo false)" '{terminals:
-        ((if $bad then [{address: null, state: "live"}] else [] end) + [.[] | select(.state == "live") | select(. as $t | $ARGS.positional
+        ((if $bad then [{address: null, state: "live"}] else [] end) + [.[] | select(.state == "live" and (.unlisted | not)) | select(. as $t | $ARGS.positional
         | all(split("=") as [$k, $v] | $t.labels[$k] == $v)) | {address, state, cwd}])}' "${want[@]}" <"$st" ;;
   get)
     if jq -e --arg a "$2" '.[] | select(.address == $a and (.gone | not)) | del(.dying)' "$st"; then

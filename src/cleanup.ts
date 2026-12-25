@@ -1,14 +1,18 @@
-// What lib/cleanup.sh reads of a worktree and of its archive's folder before it
-// changes anything. Each check gives why cleanup refuses, or none.
+// What lib/cleanup.sh reads of a worktree, of its archive's folder and of Shep's
+// questions before it changes anything. Each check gives why cleanup refuses, or none.
 import { Buffer } from "node:buffer";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { dirname } from "node:path";
-import { Console, Effect, FileSystem } from "effect";
+import { Console, Effect, FileSystem, Schema } from "effect";
+import { Unread } from "./cleanupLook.ts";
 import { ExitWith } from "./commands/failed.ts";
-import { realPath } from "./files.ts";
+import { FileError, realPath } from "./files.ts";
 import { git, gitOk, gitOut } from "./git.ts";
+import { jsonOf, nullable } from "./json.ts";
 import { isDirectory, isFile, trunk } from "./repo.ts";
+import { quiet, stateDir } from "./shep/context.ts";
+import { shepQuestion } from "./shepQuestion.ts";
 
 // Something is at PATH, a dangling link too. One that cannot be reached is not, as in bash's -e and -L.
 const isThere = (path: string) => FileSystem.FileSystem.use((fs) => fs.lstat(path)).pipe(Effect.isSuccess);
@@ -183,3 +187,44 @@ export const archiveRefusal = (wt: string, dir: string) =>
       ? `the archive dir ${dir} is inside ${wt}; nothing was removed`
       : undefined;
   });
+
+const Target = Schema.Struct({ worktree: nullable(Schema.String), desk: nullable(Schema.String) });
+const Pending = Schema.Struct({
+  pending: Schema.Array(
+    Schema.Struct({ id: Schema.String, revision: Schema.Number, kind: Schema.String, target: nullable(Target) }),
+  ),
+});
+
+// Why a question Shep asked the person still waits on worktree WT, a folder in it, or one
+// of its TERMINALS: once they are gone, its card shows its target as unavailable. Shep
+// withdraws it, or asks it again, first. A land chain under way waits on no one; its worker
+// runs this cleanup.
+export const questionRefusal = (wt: string, terminals: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const dir = yield* stateDir;
+    if (isMisread(dir)) {
+      return yield* new FileError({ message: `${dir} is not UTF-8` });
+    }
+    // With no ledger there is no question, and reading would make its lock. One stat cannot
+    // reach (a folder it may not search) is unread, not absent.
+    const hasLedger = yield* FileSystem.FileSystem.use((fs) => fs.stat(`${dir}/questions.json`)).pipe(
+      Effect.as(true),
+      Effect.catchIf(
+        ({ reason }) => reason._tag === "NotFound",
+        () => Effect.succeed(false),
+      ),
+    );
+    if (!hasLedger) {
+      return undefined;
+    }
+    const ran = yield* quiet(shepQuestion(["pending"]));
+    const read = ran.code === 0 ? yield* jsonOf(ran.stdout) : undefined;
+    const waiting = (yield* Schema.decodeUnknownEffect(Pending)(read)).pending.filter(
+      ({ target }) => `${target?.worktree ?? ""}/`.startsWith(`${wt}/`) || terminals.includes(target?.desk ?? ""),
+    );
+    return waiting.length
+      ? `Shep's question ${waiting.map((q) => `${q.id}@${q.revision} (${q.kind})`).join(", ")} still waits on it; withdraw it or ask it again (bercail shep question withdraw), then clean up again; nothing was removed`
+      : undefined;
+  }).pipe(
+    Effect.mapError(() => new Unread({ message: "could not read Shep's questions (bercail shep questions --json)" })),
+  );

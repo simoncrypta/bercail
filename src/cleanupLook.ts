@@ -103,8 +103,23 @@ const spaceOf = (wt: string, window: Window | undefined, silent: string) =>
     ),
   );
 
+const Terminal = Schema.Struct({
+  address: Schema.String,
+  parent: Schema.NullOr(Schema.String),
+  live: Schema.Boolean,
+  dies: Schema.Boolean,
+  pid: Schema.NullOr(Schema.Number),
+  start: Schema.NullOr(Schema.Number),
+  status: Schema.String,
+  role: Schema.NullOr(Schema.String),
+  // Its bercail.space and herdr.space.
+  bs: Schema.NullOr(Schema.String),
+  hs: Schema.NullOr(Schema.String),
+});
+type Terminal = typeof Terminal.Type;
+
 // What cleanup checks of terminal ADDRESS, from GOT; ended when hc no longer knows it.
-const terminalOf = (address: string, got: typeof Detail.Type | undefined) => ({
+const terminalOf = (address: string, got: typeof Detail.Type | undefined): Terminal => ({
   address,
   parent: got?.parent ?? null,
   live: got?.state === "live",
@@ -113,11 +128,9 @@ const terminalOf = (address: string, got: typeof Detail.Type | undefined) => ({
   start: got?.created_ms ?? null,
   status: got?.status ? (got.status.state ?? "unknown") : "none",
   role: got?.labels["bercail.role"] ?? null,
-  // Its bercail.space and herdr.space.
   bs: got?.labels["bercail.space"] ?? null,
   hs: got?.labels["herdr.space"] ?? null,
 });
-type Terminal = ReturnType<typeof terminalOf>;
 
 // Another machine's address is <machine>/<id>.
 const isLocal = (address: string) => !address.includes("/");
@@ -229,17 +242,78 @@ export const firstLook = (wt: string) =>
 export const Look = Schema.Struct({
   space: Schema.String,
   window: Schema.Boolean,
+  terminals: Schema.Array(Terminal),
   tree: Schema.Struct({ end: Schema.Array(Schema.String), close: Schema.Array(Schema.String) }),
 });
 
-// A later look, and which space is on WT now. The terminals are read before that space, so
-// a claim that read shows, the look at the space shows too.
-export const laterLook = (wt: string, { space, window, tree }: typeof Look.Type) =>
+// At work, waiting on the person, or not saying: cleanup never ends or closes one.
+const isBusy = (status: string) => ["working", "blocked", "unknown"].includes(status);
+
+// Why terminal T, still live, is not as cleanup found it, WAS: another process, another
+// parent or label, not in the same PLACE of the tree of SPACE, at work, or gone silent.
+const changed = (t: Terminal, was: Terminal | undefined, samePlace: boolean, space: string) => [
+  ...(t.pid === was?.pid && t.start === was.start
+    ? []
+    : [
+        `terminal ${t.address} is not the process cleanup checked (pid ${was?.pid} from ${was?.start}, now pid ${t.pid} from ${t.start})`,
+      ]),
+  ...(t.parent !== was?.parent || t.bs !== was.bs || t.hs !== was.hs
+    ? [
+        `terminal ${t.address} has another parent or space now (parent ${t.parent ?? "none"}, space ${t.bs ?? t.hs ?? "none"})`,
+      ]
+    : samePlace
+      ? []
+      : [`terminal ${t.address} is no longer where cleanup found it in space ${space}`]),
+  ...(isBusy(t.status)
+    ? [`terminal ${t.address} is ${t.status} now`]
+    : t.status === "none" && was?.status !== "none"
+      ? [`terminal ${t.address} no longer reports its status`]
+      : []),
+];
+
+// A later look: what changed on WT since the FIRST. ended is each member hc has as
+// finished or no longer knows; spared, the pid of every terminal live now, which cleanup
+// leaves to hc. In problems: the space is no longer the one on WT (with no window it is
+// known from the terminals cleanup ends, so none is fine), a member still live changed, or
+// one joined. The terminals are read before that space, so a claim that read shows, the
+// look at the space shows too.
+export const laterLook = (wt: string, first: typeof Look.Type) =>
   Effect.gen(function* () {
+    const { space, window, tree } = first;
     const shells = shellsOf(window ? yield* windowSpaces : undefined, space);
-    const all = yield* terminals([...shells, ...tree.end, ...tree.close]);
+    const members = [...tree.end, ...tree.close];
+    const all = yield* terminals([...shells, ...members]);
     const on = yield* spaceOf(wt, window ? yield* windowSpaces : undefined, "hc did not answer").pipe(
       Effect.catchTag("TwoSpaces", () => Effect.succeed("two spaces")),
     );
-    return { on, terminals: all, tree: treeOf(all, space, window, shells, tree.end) };
+    const now = treeOf(all, space, window, shells, tree.end);
+    const live = new Map(all.flatMap((t) => (t.live ? [[t.address, t]] : [])));
+    const was = new Map(first.terminals.map((t) => [t.address, t]));
+    const problems = [
+      ...(on === space || (on === "" && !window)
+        ? []
+        : [`the Herdr space on the worktree is ${on || "none"} now, not ${space}`]),
+      ...members
+        .flatMap((address) => live.get(address) ?? [])
+        .flatMap((t) => {
+          const isIn = (part: ReadonlyArray<string>) => part.includes(t.address);
+          const samePlace = isIn(tree.end) === isIn(now.end) && isIn(tree.close) === isIn(now.close);
+          return changed(t, was.get(t.address), samePlace, space);
+        }),
+      ...[...now.end, ...now.close].flatMap((address) => {
+        const status = live.get(address)?.status ?? "none";
+        return members.includes(address)
+          ? []
+          : [
+              `terminal ${address} joined the space after cleanup checked it${isBusy(status) ? `, and is ${status}` : ""}`,
+            ];
+      }),
+      ...now.problems,
+    ];
+    const claimed = on === "" ? [] : [`Herdr space ${on} is on the worktree now`];
+    return {
+      ended: members.filter((address) => !live.has(address)),
+      spared: [...live.values()].map(({ pid }) => pid),
+      problems: space === "" ? claimed : problems,
+    };
   });

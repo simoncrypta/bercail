@@ -38,25 +38,6 @@ _cleanup_ask() {
   esac
 }
 
-# Dies while a question Shep asked the person still waits on worktree $1, a
-# folder in it, or a desk in its owner tree $2: once they are gone, its card
-# shows its target as unavailable. Shep withdraws it, or asks it again, first.
-# A land chain under way waits on no one; its worker runs this cleanup. With
-# no ledger there is no question, and reading would make its lock. One stat
-# cannot reach (a folder it may not search) is unread, not absent.
-_cleanup_questions() {
-  local wt="$1" tree="$2" out
-  out="$(LC_ALL=C stat -L -- "$(shep_state_dir)/questions.json" 2>&1 >/dev/null)" \
-    || [[ "$out" != *"No such file or directory" ]] || return 0
-  out="$(shep_question pending 2>/dev/null)" && jq -e '.pending | type == "array"' <<<"$out" >/dev/null 2>&1 \
-    || _cleanup_unread "could not read Shep's questions (bercail shep questions --json); nothing was removed"
-  out="$(jq -r --arg wt "$wt" --argjson tree "$tree" '[.pending[]
-    | select((.target.worktree // "" | . == $wt or startswith($wt + "/")) or (.target.desk // "" | IN($tree.end[], $tree.close[])))
-    | "\(.id)@\(.revision) (\(.kind))"] | join(", ")' <<<"$out")"
-  [[ -z "$out" ]] \
-    || die "refusing to clean up $wt: Shep's question $out still waits on it; withdraw it or ask it again (bercail shep question withdraw), then clean up again; nothing was removed"
-}
-
 # The archive's folder for repo $1, ~/Work/worktree-archives/<repo>.
 _cleanup_archive_root() { printf '%s/Work/worktree-archives/%s' "$HOME" "$1"; }
 
@@ -86,48 +67,14 @@ _cleanup_archive() {
   printf '%s' "$dest"
 }
 
-# Looks again at what Herdr shows of worktree $1, whose first look answered $2,
-# as src/cleanupLook.ts reads it. Prints the answer, or what it could not read,
-# with status 1.
-_cleanup_look_again() {
+# What changed for worktree $1 since its first look, which answered $2, as
+# src/cleanupLook.ts reads it: {ended, spared, problems}. Or what it could not
+# read, with status 1. No answer at all must not pass for one with no problems.
+_cleanup_recheck() {
   local out
-  out="$(run_compiled cleanup look-again -- "$1" <<<"$2")" && printf '%s' "$out" && return
+  out="$(run_compiled cleanup look-again -- "$1" <<<"$2")" && [[ -n "$out" ]] && printf '%s' "$out" && return
   printf '%s' "${out:-its look at what Herdr shows did not finish}"
   return 1
-}
-
-# What changed for worktree $1 since its first look $2. Prints {ended, spared,
-# problems}, spared the pids of every terminal live now, which cleanup leaves
-# to hc (those it ended are not live, the window's end with the space,
-# another space's are not its). In problems: the
-# worktree is still on that space (with no window, the space is known from
-# the terminals cleanup ends, so none is fine); a member hc has as finished or no longer
-# knows has ended; one still live must be the process checked, with the same
-# parent, labels and place in the tree, still reporting a status if it did,
-# and neither working nor blocked; and the tree, read again, holds nothing new. When hc or the
-# window did not answer, it prints what failed, and status 1.
-_cleanup_recheck() {
-  local now
-  now="$(_cleanup_look_again "$1" "$2")" || { printf '%s' "$now"; return 1; }
-  jq -sc '. as [$first, $look] | $first.space as $space | $look.on as $on | $look.terminals as $now
-    | $first.tree as $tree | $look.tree as $next
-    | ($first.terminals | map({(.address): .}) | add // {}) as $w | ($now | map({(.address): .}) | add // {}) as $n
-    | ($tree.end + $tree.close) as $m
-    | {ended: [$m[] | select($n[.].live | not)], spared: [$now[] | select(.live) | .pid],
-      problems: (if $space == "" then (if $on == "" then [] else ["Herdr space \($on) is on the worktree now"] end) else
-        (if $on == $space or (($first.window | not) and $on == "") then [] else ["the Herdr space on the worktree is \(if $on == "" then "none" else $on end) now, not \($space)"] end)
-        + [$m[] | . as $a | $n[$a] | select(.live) | $w[$a] as $o
-          | (if [.pid, .start] != [$o.pid, $o.start]
-              then "terminal \($a) is not the process cleanup checked (pid \($o.pid) from \($o.start), now pid \(.pid) from \(.start))" else empty end),
-            (if [.parent, .bs, .hs] != [$o.parent, $o.bs, $o.hs]
-              then "terminal \($a) has another parent or space now (parent \(.parent // "none"), space \(.bs // .hs // "none"))"
-            elif ($a | IN($tree.end[])) != ($a | IN($next.end[])) or ($a | IN($tree.close[])) != ($a | IN($next.close[]))
-              then "terminal \($a) is no longer where cleanup found it in space \($space)" else empty end),
-            (if .status | IN("working", "blocked", "unknown") then "terminal \($a) is \(.status) now"
-            elif .status == "none" and $o.status != "none" then "terminal \($a) no longer reports its status" else empty end)]
-        + [($next.end + $next.close)[] | select(IN($m[]) | not)
-          | "terminal \(.) joined the space after cleanup checked it\(if $n[.].status | IN("working", "blocked", "unknown") then ", and is \($n[.].status)" else "" end)"]
-        + $next.problems end)}' <<<"$2$now"
 }
 
 # Those that die with terminal $1 (from snapshot $2) end a moment after its
@@ -369,19 +316,20 @@ cmd_cleanup() {
     [[ -z "$out" ]] || die "refusing to clean up $wt: $out; nothing was removed"
     wpids="$(jq -c --argjson tree "$tree" '[.[] | select(.live and (.address | IN($tree.close[]))) | .pid]' <<<"$snap")"
   fi
-  _cleanup_questions "$wt" "$tree"
+  _cleanup_ask check-questions "$wt" <<<"$look"
 
   [[ ! -d "$wt/.bercail" ]] || _cleanup_ask check-archive "$wt" "$(_cleanup_archive_root "$repo")"
   if ((check)); then
-    # The first look reads no terminals when no space is on the worktree.
-    [[ -n "$space" ]] || look="$(_cleanup_look_again "$wt" "$look")" || _cleanup_unread "$look; nothing was removed"
-    snap="$(jq -c .terminals <<<"$look")"
-    # The terminals it ends are spared alone too: what they run is the sweep's
-    # once they have ended.
-    owners=()
-    out="$(jq -r --argjson w "$wpids" --argjson tree "$tree" '[.[] | select(.live and (.address | IN($tree.end[]))) | .pid] as $e
-      | ($w + $e | join(" ")), (.[] | select(.live) | .pid | select(IN($w[], $e[]) | not))' <<<"$snap")" \
-      || _cleanup_unread "could not read the terminals' pids; nothing was removed"
+    # The first look reads no terminals when no space is on the worktree. The
+    # terminals it ends are spared alone too: what they run is the sweep's once
+    # they have ended.
+    if [[ -z "$space" ]]; then
+      got="$(_cleanup_recheck "$wt" "$look")" || _cleanup_unread "$got; nothing was removed"
+      out="$(jq -r '"", .spared[]' <<<"$got")"
+    else
+      out="$(jq -r --argjson w "$wpids" --argjson tree "$tree" '[.[] | select(.live and (.address | IN($tree.end[]))) | .pid] as $e
+        | ($w + $e | join(" ")), (.[] | select(.live) | .pid | select(IN($w[], $e[]) | not))' <<<"$snap")"
+    fi || _cleanup_unread "could not read the terminals' pids; nothing was removed"
     mapfile -t owners <<<"$out"
     procs="$(_cleanup_named "$(_cleanup_procs "$wt" "${owners[@]}")")"
     info "cleanup would retire $wt: $([[ -d "$wt/.bercail" ]] && printf 'archive its .bercail/, ')${ends[*]:+end ${ends[*]}, }${procs:+stop $procs, }remove the worktree${branch:+ (branch $branch stays)}${space:+, close Herdr space $space}"

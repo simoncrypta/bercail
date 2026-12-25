@@ -1,7 +1,7 @@
 // lib/cleanup.sh still runs cleanup; these are the checks it asks for.
 import { Console, Effect, Schema, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
-import { archiveRefusal, isMisread, MISREAD, worktreeRefusal } from "../cleanup.ts";
+import { archiveRefusal, isMisread, MISREAD, questionRefusal, worktreeRefusal } from "../cleanup.ts";
 import type { TwoSpaces, Unread } from "../cleanupLook.ts";
 import { firstLook, laterLook, Look, worktreeSpace } from "../cleanupLook.ts";
 import { compact } from "../json.ts";
@@ -50,13 +50,24 @@ const first = Command.make("look", onWorktree, ({ worktree: wt }) =>
   Effect.flatMap(looked(wt, firstLook(wt)), (look) => Console.log(compact(look))),
 );
 
-// The first look's answer on stdin. What it could not read is its answer, with exit 2:
-// cleanup says what it had ended by then.
+// The first look's answer, on stdin.
+const firstAnswer = Effect.gen(function* () {
+  const stdin = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
+  return yield* Schema.decodeEffect(Schema.fromJsonString(Look))(stdin);
+});
+
+const questions = Command.make("check-questions", onWorktree, ({ worktree: wt }) =>
+  Effect.gen(function* () {
+    const { tree } = yield* firstAnswer;
+    const why = yield* looked(wt, questionRefusal(wt, [...tree.end, ...tree.close]));
+    yield* refuse(why && `refusing to clean up ${wt}: ${why}`);
+  }),
+);
+
+// What it could not read is its answer, with exit 2: cleanup says what it had ended by then.
 const later = Command.make("look-again", onWorktree, ({ worktree: wt }) =>
   Effect.gen(function* () {
-    const stdin = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
-    const was = yield* Schema.decodeEffect(Schema.fromJsonString(Look))(stdin);
-    yield* Console.log(compact(yield* laterLook(wt, was)));
+    yield* Console.log(compact(yield* laterLook(wt, yield* firstAnswer)));
   }).pipe(
     Effect.catchTag("Unread", ({ message }) =>
       Console.log(message).pipe(Effect.andThen(Effect.fail(new ExitWith({ code: 2 })))),
@@ -66,5 +77,5 @@ const later = Command.make("look-again", onWorktree, ({ worktree: wt }) =>
 
 export const cleanupCommand = Command.make("cleanup").pipe(
   Command.withDescription("What cleanup checks and reads before each change it makes"),
-  Command.withSubcommands([worktree, archive, space, first, later]),
+  Command.withSubcommands([worktree, archive, space, first, questions, later]),
 );
