@@ -27,11 +27,11 @@ function desk(ctx: TestContext, beforeCut = "") {
       git -C trunk commit -qm landed
       git -C desk add -A`);
   }
-  const catchUp = () => run([join(ROOT, "bin/bercail"), "catch-up", "desk"]);
-  function refused(reason: string) {
+  const catchUp = (...env: string[]) => run(["env", ...env, join(ROOT, "bin/bercail"), "catch-up", "desk"]);
+  function refused(reason: string, ...env: string[]) {
     const state = () => sh("cd desk; git rev-parse HEAD; git write-tree; git diff --binary; git status --porcelain");
     const before = state();
-    const { status, output } = catchUp();
+    const { status, output } = catchUp(...env);
     expect(status, output).toBe(1);
     expect(output).toContain(reason);
     expect(state()).toBe(before);
@@ -154,17 +154,22 @@ for (const move of ["rename", "delete then add"]) {
   });
 }
 
-it("refuses to recreate a deleted file even if its final line is a duplicate", (ctx) => {
-  const { sh, stage, refused } = desk(ctx);
-  sh(`echo last >>trunk/file; git -C trunk commit -qam skipped
-    git -C trunk rm -q file; git -C trunk commit -qm removed
+for (const [name, of] of [
+  ["file", ""],
+  ["$(printf 'caf\\351')", " whose name is not UTF-8"],
+]) {
+  it(`refuses to recreate a deleted file${of} even if its final line is a duplicate`, (ctx) => {
+    const { sh, stage, refused } = desk(ctx);
+    sh(`echo last >>trunk/file; git -C trunk mv -k file "${name}"; git -C trunk commit -qam skipped
+    git -C trunk rm -q "${name}"; git -C trunk commit -qm removed
     printf 'first\\nmiddle\\n' >trunk/setting; git -C trunk add setting; git -C trunk commit -qm moved
     git -C desk merge -q --ff-only main
     echo last >>desk/setting; git -C desk add -A; git -C desk commit -qm slice
     git -C trunk merge -q --ff-only topic`);
-  stage("echo last >>desk/setting");
-  refused("revert");
-});
+    stage("echo last >>desk/setting");
+    refused("revert");
+  });
+}
 
 for (const move of ["recreated", "copied"]) {
   it(`refuses a line trunk cut while moving a file it ${move}`, (ctx) => {
@@ -177,6 +182,70 @@ for (const move of ["recreated", "copied"]) {
       git -C trunk merge -q --ff-only topic`);
     stage("echo stale >>desk/setting");
     refused("revert");
+  });
+}
+
+// A desk that took a trunk commit, landed a slice, then staged a fresh line in mine beside EDIT.
+function freshSlice(ctx: TestContext, trunk: string, slice: string, edit: string) {
+  const fixture = desk(
+    ctx,
+    `printf 'a\\0' >trunk/blob; printf 'n=1\\ncall();\\nw 1\\nend\\nw 5\\n' >trunk/rows
+    printf '%s\\n' c e } { } >trunk/add; printf '%s\\n' e { a d b } { d d >trunk/cut
+    git -C trunk add blob rows add cut; git -C trunk commit -qm more`,
+  );
+  fixture.sh(`(cd trunk; ${trunk || ":"}; git add -A -- ':!other'; git commit -qm newer --allow-empty)
+    git -C desk merge -q --ff-only main
+    (cd desk; ${slice}; git add -A; git commit -qm slice); git -C trunk merge -q --ff-only topic`);
+  fixture.stage(`echo fresh >>desk/mine; (cd desk; ${edit})`);
+  return fixture;
+}
+
+for (const [what, trunk, slice, edit] of [
+  ["changes a mode with its added line", "", "echo a >>file", "echo b >>file; chmod +x file"],
+  ["changes a binary file", "", "echo a >>file", "printf 'b\\0' >blob"],
+  ["adds to a file that was binary", "cp blob f; git add f; git commit -qm f; echo a >f", "echo b >>f", "echo c >>f"],
+  ["changes part of a word again", "", "sed -i s/n=1/n=2/ rows", "sed -i s/n=2/n=3/ rows"],
+  ["rewrites a row with no last word again", "", "sed -i s/call/run/ rows", "sed -i s/run/go/ rows"],
+  ["adds to a file whose rows it rewrote", "", "sed -i s/call/run/ rows; echo a >>rows", "echo b >>rows"],
+  ["changes a number in a row it rewrote", "", "sed -i 's/w 1/v 1/' rows", "sed -i 's/v 1/v 2/' rows"],
+  ["changes a number in another row", "", "sed -i 's/w 1/w 2/' rows", "sed -i 's/w 5/w 6/' rows"],
+  ["changes more than the number", "", "sed -i 's/w 1/w 2/' rows", "sed -i 's/w 2/v 3/' rows"],
+  ["makes two rows of one", "", "sed -i 's/w 1/w 2/' rows", "sed -i 's/w 2/w 3\\nw 4/' rows"],
+  ["cuts a line from a file it added to", "", "echo a >>file", "sed -i /first/d file"],
+  ["changes a number in a file trunk added", "echo 'w 1' >late", "echo 'w 2' >late", "echo 'w 3' >late"],
+  // The person's diff.algorithm finds other lines than the default one does.
+  [
+    "adds back a line only a histogram diff sees cut",
+    "git config diff.algorithm histogram; printf '%s\\n' a d } e a { b >add",
+    "printf '%s\\n' a d } e a { b e >add",
+    "printf '%s\\n' e a d } e a { b e >add",
+  ],
+  [
+    "cuts a line only a histogram diff sees landed",
+    "git config diff.algorithm histogram; printf '%s\\n' c c e d { e >cut",
+    "printf '%s\\n' e { a d b } { d d >cut",
+    "printf '%s\\n' e { a b } { d d >cut",
+  ],
+  [
+    "follows a commit Git cannot read",
+    "echo gone >>file; git commit -qam gone; sed -i s/gone/kept/ file",
+    "echo a >>file",
+    "echo b >>file; rm -f ../trunk/.git/objects/$(git rev-parse HEAD~2:file | sed 's,..,&/,')",
+  ],
+] as const) {
+  it(`refuses a fresh slice that ${what}`, (ctx) => {
+    freshSlice(ctx, trunk, slice, edit).refused("revert");
+  });
+}
+
+for (const [what, trunk, slice, edit] of [
+  ["adds to an executable", "echo a >run; chmod +x run", "echo b >>run", "echo c >>run"],
+  ["adds a line trunk cut from another file", "sed -i /middle/d file", "echo a >>rows", "echo middle >>rows"],
+] as const) {
+  it(`carries a fresh slice that ${what}`, (ctx) => {
+    const { status, output } = freshSlice(ctx, trunk, slice, edit).catchUp();
+    expect(status, output).toBe(0);
+    expect(output).toContain("added and removed lines: unchanged");
   });
 }
 
@@ -446,6 +515,32 @@ for (const [when, setup] of [
     refused("the index may revert trunk work");
   });
 }
+
+it("refuses a fresh slice that cuts a landed line when GIT_DIFF_OPTS adds context", (ctx) => {
+  const { sh, stage, refused } = desk(ctx, "seq 40 >trunk/rows; git -C trunk add rows; git -C trunk commit -qm rows");
+  sh(`git -C trunk commit -qm newer --allow-empty
+    cd desk; git merge -q --ff-only main
+    sed -i '9a x' rows; sed -i '/^35$/d' rows
+    git add -A; git commit -qm slice
+    git -C ../trunk merge -q --ff-only topic`);
+  stage("sed -i '/^5$/d; /^9$/d; /^x$/d' desk/rows");
+  refused("may revert", "GIT_DIFF_OPTS=-u3");
+});
+
+it("stops at a Ctrl-C during the check for a fresh slice, even with a description", (ctx) => {
+  const { sh, stub, stage, catchUp, describe } = describedDesk(ctx);
+  stage(rewrite);
+  describe();
+  const state = () => sh("cd desk; git rev-parse HEAD; git write-tree; git status --porcelain");
+  const before = state();
+  const git = sh("command -v git").trim();
+  stub("git", `case "$*" in *--diff-filter=D*) kill -INT $$ ;; esac; exec ${git} "$@"`);
+  const { status, output } = catchUp();
+  // Killed by the signal, as a script is.
+  expect(status, output).toBe(null);
+  expect(output).toBe("");
+  expect(state()).toBe(before);
+});
 
 it("refuses a described slice that restores a line cut inside a trunk merge", (ctx) => {
   const { sh, stage, refused, describe } = describedDesk(ctx);

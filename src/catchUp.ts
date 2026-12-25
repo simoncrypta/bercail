@@ -1,8 +1,9 @@
 // The checks lib/catch-up.sh makes on a staged patch before it replays it on a
 // moved trunk. Diffs are read as bytes (latin1 text): two lines are the same
 // only when their bytes are.
-import { Buffer } from "node:buffer";
+import { Buffer, isUtf8 } from "node:buffer";
 import { Effect } from "effect";
+import { Failed } from "./commands/failed.ts";
 import { git } from "./git.ts";
 
 // How the checks read history: textual, a path per file, no context lines.
@@ -25,11 +26,16 @@ interface FileDiff {
   // As git writes it, quoted when it must be.
   readonly path: string;
   created: boolean;
+  deleted: boolean;
   changedMode: boolean;
+  binary: boolean;
+  // A regular file on both sides, its mode the same.
+  regular: boolean;
   // Its blobs, all zeros for none. Git names neither when only the mode changed.
   from?: string;
   to?: string;
-  readonly hunks: Array<{ readonly cut: Array<string>; readonly added: Array<string> }>;
+  // AT is the old side's line where the cut starts, or the one the added lines follow.
+  readonly hunks: Array<{ readonly at: number; readonly cut: Array<string>; readonly added: Array<string> }>;
 }
 
 // The files of a DIFF, one record a commit and parent for a commit's.
@@ -47,20 +53,28 @@ function* files(diff: string): Generator<FileDiff> {
     } else if (hunk && line.startsWith("+")) {
       hunk.added.push(line.slice(1));
     } else if (line.startsWith("@@ ")) {
-      file?.hunks.push({ cut: [], added: [] });
+      file?.hunks.push({ at: Number.parseInt(line.slice("@@ -".length), 10), cut: [], added: [] });
     } else if (line.startsWith("diff --git ")) {
       if (file) {
         yield file;
       }
       // The path twice, with a space between.
       const paths = line.slice("diff --git ".length);
-      file = { commit, path: paths.slice(0, (paths.length - 1) / 2), created: false, changedMode: false, hunks: [] };
+      const path = paths.slice(0, (paths.length - 1) / 2);
+      const unknown = { created: false, deleted: false, changedMode: false, binary: false, regular: false };
+      file = { commit, path, ...unknown, hunks: [] };
     } else if (file && line.startsWith("new file mode ")) {
       file.created = true;
+    } else if (file && line.startsWith("deleted file mode ")) {
+      file.deleted = true;
     } else if (file && line.startsWith("old mode ")) {
       file.changedMode = true;
     } else if (file && line.startsWith("index ")) {
-      [file.from, file.to] = line.split(" ")[1]?.split("..") ?? [];
+      const [, blobs, mode] = line.split(" ");
+      [file.from, file.to] = blobs?.split("..") ?? [];
+      file.regular = mode === "100644" || mode === "100755";
+    } else if (file && line.startsWith("Binary files ")) {
+      file.binary = true;
     } else if (/^[0-9a-f]+$/.test(line)) {
       commit = line;
     }
@@ -216,4 +230,152 @@ export const undoneByDescribed = ({ head, base, staged, branch, missed }: Range)
       }
     }
     return reasons;
+  });
+
+// What git prints, as bytes. A git that fails ends the check, which then refuses.
+const read = (args: ReadonlyArray<string>, stdin = "") =>
+  git(args, { stdin: Buffer.from(stdin), stdoutEncoding: "latin1" }).pipe(
+    Effect.flatMap((ran) => (ran.exitCode === 0 ? Effect.succeed(ran.stdout) : Effect.fail(new Failed()))),
+  );
+
+// ROW up to its last word or number, or none when it ends in neither.
+const stem = (row: string) => {
+  const last = row.search(/(?<![^ \t])[0-9A-Za-z]+(?:\.[0-9]+)?$/);
+  return last < 0 ? undefined : row.slice(0, last);
+};
+
+// The same rows, each with only its last word or number changed. A second edit
+// on a row could hide the return of an older value.
+const sameRows = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) =>
+  before.length === after.length &&
+  before.every((row, i) => stem(row) !== undefined && stem(row) === stem(after[i] ?? ""));
+
+// Whether the patch only goes on with what the commit at HEAD did in each file:
+// add lines, cut lines, or change the last word or number of the same rows. A
+// commit can leave other paths staged (--only), so no other file may change.
+export const continuesLanded = ({ head, base, staged, branch }: Omit<Range, "missed">) =>
+  Effect.gen(function* () {
+    const range = `${base}..${head}`;
+    const own = yield* ownCommits(branch);
+    if (!own) {
+      return false;
+    }
+    // Trunk can move a line to a new path and cut it from the old one, kept or
+    // not, and no rename score follows that. So collect every line trunk's
+    // commits cut, in any path. The desk may move the lines its own commits cut.
+    const commits = (yield* read(["rev-list", range])).split("\n").filter((id) => !own.has(id));
+    // The Bash collected none on a desk with no commit of its own (bercail-vpo1.120).
+    // Git skips an id with no line break after it; split left an empty last one.
+    const trunk = own.size === 0 ? "" : commits.join("\n");
+    const trunkCut = new Set<string>();
+    for (const { hunks } of files(yield* read(["diff-tree", "--stdin", "-m", "-r", "-p", ...DIFF], trunk))) {
+      for (const text of hunks.flatMap(({ cut }) => cut)) {
+        trunkCut.add(text);
+      }
+    }
+
+    // Deleted names too, to catch a whole deleted file restored under a new one.
+    const names = ["--no-renames", "--name-only", "-z"];
+    const patched = yield* read(["diff", ...names, "--ignore-submodules=none", head, staged, "--"]);
+    const deleted = yield* read(["log", "-m", ...names, "--diff-filter=D", "--format=", range]);
+    const paths = Buffer.from(patched + deleted, "latin1");
+    // Git gets a path as text, so it would find nothing under any other name.
+    if (!isUtf8(paths)) {
+      return false;
+    }
+
+    // From HEAD to every tree since BASE, BASE's included: each diff has HEAD's
+    // line numbers.
+    const tree = (yield* read(["rev-parse", `${head}^{tree}`])).trim();
+    const trees = yield* read(["rev-list", "--boundary", "--no-commit-header", `--format=${tree} %T`, range]);
+    const older = yield* read(
+      [
+        "--literal-pathspecs",
+        "diff-tree",
+        "--stdin",
+        "-r",
+        "-p",
+        ...DIFF,
+        "--",
+        ...paths.toString().split("\0").slice(0, -1),
+      ],
+      trees,
+    );
+    // Again to HEAD^ and BASE: diff follows the person's diff.algorithm, diff-tree
+    // does not, and each can find a line cut or added that the other does not.
+    const parent = yield* read(["diff", ...DIFF, head, `${head}^`, "--"]);
+    const oldest = yield* read(["diff", ...DIFF, head, base, "--"]);
+    // Paths, or a path and a line of it, by its number or its text.
+    const unclear = new Set<string>();
+    const formerBlobs = new Set<string | undefined>();
+    const landed = new Set<string>();
+    const removed = new Set<string>();
+    // The files some older tree lacks: how many lines they have now, and which.
+    const length = new Map<string, number>();
+    const present = new Set<string>();
+    for (const { path, to, hunks, ...file } of files(older + parent + oldest)) {
+      if (file.binary) {
+        unclear.add(path);
+      }
+      if (file.created) {
+        formerBlobs.add(to);
+      }
+      for (const { at, cut, added } of hunks) {
+        cut.forEach((_, i) => landed.add(of(path, `${at + i}`)));
+        added.forEach((text) => removed.add(of(path, text)));
+        if (file.deleted) {
+          length.set(path, cut.length);
+          cut.forEach((text) => present.add(of(path, text)));
+        }
+      }
+    }
+
+    // What the commit at HEAD did, read backwards: a cut here is a line it added.
+    const grew = new Set<string>();
+    const shrank = new Set<string>();
+    const rewrote = new Set<string>();
+    for (const { path, hunks } of files(parent)) {
+      for (const { at, cut, added } of hunks) {
+        if (added.length === 0) {
+          grew.add(path);
+        } else if (cut.length === 0) {
+          shrank.add(path);
+        } else if (sameRows(cut, added)) {
+          rewrote.add(of(path, `${at},${cut.length}`));
+        } else if (cut.length === added.length) {
+          unclear.add(path);
+        }
+      }
+    }
+
+    for (const { path, to, hunks, ...file } of files(yield* read(["diff", ...DIFF, head, staged, "--"]))) {
+      if (!file.regular || hunks.length === 0 || unclear.has(path) || formerBlobs.has(to)) {
+        return false;
+      }
+      // A path an older tree lacks can be a move split across commits. Only an
+      // append keeps the whole file at HEAD without relying on its former name.
+      const end = length.get(path);
+      for (const { at, cut, added } of hunks) {
+        if (end !== undefined && (cut.length > 0 || at !== end)) {
+          return false;
+        }
+        if (added.length === 0) {
+          if (!shrank.has(path) || cut.some((_, i) => landed.has(of(path, `${at + i}`)))) {
+            return false;
+          }
+        } else if (cut.length === 0) {
+          if (!grew.has(path)) {
+            return false;
+          }
+        } else if (!rewrote.has(of(path, `${at},${cut.length}`)) || !sameRows(cut, added)) {
+          return false;
+        }
+        const back = (text: string) =>
+          removed.has(of(path, text)) || (end !== undefined && trunkCut.has(text) && !present.has(of(path, text)));
+        if (added.some(back)) {
+          return false;
+        }
+      }
+    }
+    return true;
   });

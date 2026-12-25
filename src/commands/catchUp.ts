@@ -2,7 +2,7 @@
 import { Buffer } from "node:buffer";
 import { Effect, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
-import { undoneByDescribed } from "../catchUp.ts";
+import { continuesLanded, undoneByDescribed } from "../catchUp.ts";
 import { Failed } from "./failed.ts";
 
 // Exits 0 when the described patch undoes no trunk commit, else names each file and why.
@@ -29,7 +29,20 @@ const described = Command.make(
     }),
 );
 
+// Exits 0 when the patch only goes on with what the commit at HEAD did.
+const continuation = Command.make(
+  "continuation",
+  {
+    head: Argument.String("head"),
+    base: Argument.String("base"),
+    staged: Argument.String("staged"),
+    branch: Argument.String("branch"),
+  },
+  (range) =>
+    continuesLanded(range).pipe(Effect.flatMap((goesOn) => (goesOn ? Effect.void : Effect.fail(new Failed())))),
+);
+
 export const catchUpCommand = Command.make("catch-up").pipe(
   Command.withDescription("The checks of catch-up's staged patch"),
-  Command.withSubcommands([described]),
+  Command.withSubcommands([continuation, described]),
 );
