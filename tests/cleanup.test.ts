@@ -335,8 +335,8 @@ it("cleanup takes a commit replayed onto trunk with shifted context, not the sam
   await check('[[ ! -e "$wt" ]] || fail "the worktree is removed"');
 });
 
-it("cleanup removes nothing when git cannot list the commits only the worktree holds", async (ctx) => {
-  const { check, direct, localOut } = await fixture(ctx);
+it("cleanup removes nothing when git cannot answer one of its checks", async (ctx) => {
+  const { direct, localOut } = await fixture(ctx);
   await localOut("child");
   await direct(String.raw`declare wt real
     desk_space alpha
@@ -345,14 +345,72 @@ it("cleanup removes nothing when git cannot list the commits only the worktree h
     git -C "$wt" add local.txt
     git -C "$wt" commit -qm "local only"
     real="$(command -v git)"
-    printf '#!/bin/sh\nfor a; do [ "$a" = rev-list ] && { echo "fatal: bad object" >&2; exit 128; }; done\nexec %q "$@"\n' "$real" \
+    printf '#!/bin/sh\nfor a; do [ "$a" = "$NO_GIT" ] && { echo "fatal: no $a" >&2; exit 128; }; done\nexec %q "$@"\n' "$real" \
       >"$FAKE_BIN/git"
-    chmod +x "$FAKE_BIN/git"`);
-  await check('if out="$("$BERCAIL" cleanup "$wt" 2>&1)"; then fail "cleanup went on without the list: $out"; fi');
+    chmod +x "$FAKE_BIN/git"
+    # refuses SUBCOMMAND STATUS WHY COMMAND...: cleanup with that git subcommand failing.
+    refuses() {
+      local rc=0 git="$1" status="$2" why="$3"
+      shift 3
+      out="$(NO_GIT="$git" "$@" "$wt" 2>&1)" || rc=$?
+      assert_eq "$status" "$rc" "cleanup with no git $git: $out"
+      assert_has "$out" "fatal: no $git" "git's own error"
+      assert_has "$out" "$why" "the refusal names the cause"
+      assert_kept alpha "git $git failed"
+    }`);
   await direct(
-    'assert_has "$out" "git cannot list the commits only it holds; nothing was removed" "the refusal names the cause"',
+    'refuses rev-list 1 "git cannot list the commits only it holds; nothing was removed" "$BERCAIL" cleanup',
   );
-  await direct('assert_kept alpha "rev-list failed"');
+  await direct('refuses cherry 1 "git cherry refs/heads/master HEAD failed; nothing was removed" "$BERCAIL" cleanup');
+  await direct('refuses patch-id 1 "git cannot read the patches on master; nothing was removed" "$BERCAIL" cleanup');
+  await direct('git -C "$wt" push -q origin alpha');
+  await direct('refuses status 128 "" "$BERCAIL" cleanup');
+  await direct("refuses status 128 '' routine_check");
+});
+
+it("cleanup removes nothing and exits 2, not a refusal's 1, when one of its checks does not run or is killed", async (ctx) => {
+  const { direct, localOut } = await fixture(ctx);
+  await localOut("child");
+  await direct(String.raw`declare rc name status
+    desk_space alpha
+    sed -i '2i case "$*" in *"cleanup $BROKEN "*) exit "$STATUS" ;; esac' "$FAKE_BIN/node"
+    while read -r name status; do
+      rc=0
+      out="$(BROKEN="$name" STATUS="$status" "$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
+      assert_eq 2 "$rc" "cleanup whose $name exits $status: $out"
+      assert_has "$out" "cleanup's $name did not finish; nothing was removed" "the error"
+      assert_kept alpha "no $name"
+    done <<<$'check-worktree 1\ncheck-worktree 137\ncheck-archive 1'`);
+});
+
+it("cleanup refuses a path that is not UTF-8, and does not check the folder it would be read as", async (ctx) => {
+  const { check, direct, localOut } = await fixture(ctx);
+  await localOut("child");
+  await direct(String.raw`declare wt="$WORK/widgets.a"$'\351' repo="$WORK/r"$'\351'
+    # Its path as Node reads it names a clean worktree. This one's commit is nowhere else.
+    git -C "$WORK/widgets" worktree add -q --detach "$wt"
+    git -C "$wt" commit -q --allow-empty -m "only here"
+    git -C "$WORK/widgets" worktree add -q --detach "$WORK/widgets.clean"
+    git -C "$WORK/widgets" worktree move "$WORK/widgets.clean" "$WORK/widgets.a"$'\357\277\275'`);
+  await check('if out="$("$BERCAIL" cleanup "$wt" 2>&1)"; then fail "its commit is lost: $out"; fi');
+  await direct(`assert_has "$out" "its path or its repo's is not UTF-8" "the refusal names the cause"`);
+  await check('[[ -d "$wt" ]] || fail "the worktree is removed"');
+  await direct(String.raw`desk_space alpha
+    # The archive is a file, under a HOME that is not UTF-8.
+    mkdir -p "$WORK/h"$'\351'/Work
+    : >"$WORK/h"$'\351'/Work/worktree-archives`);
+  await check(
+    `if out="$(HOME="$WORK/h"$'\\351' "$BERCAIL" cleanup --check "$WORK/widgets.alpha" 2>&1)"; then fail "its archive is not checked: $out"; fi`,
+  );
+  await direct('assert_has "$out" "worktree-archives/widgets is not UTF-8" "the refusal names the archive"');
+  await direct(String.raw`# Its lock is in a repo whose path is not UTF-8.
+    git -C "$WORK/widgets" worktree lock "$WORK/widgets.alpha"
+    mv "$WORK/widgets" "$repo"
+    git -C "$repo" worktree repair "$WORK/widgets.alpha" 2>/dev/null`);
+  await check(
+    'if out="$("$BERCAIL" cleanup --check "$WORK/widgets.alpha" 2>&1)"; then fail "its lock is missed: $out"; fi',
+  );
+  await direct(`assert_has "$out" "its path or its repo's is not UTF-8" "the refusal names the cause"`);
 });
 
 it("cleanup refuses initialized submodules, which git worktree remove would refuse after the desk ended", async (ctx) => {
@@ -561,7 +619,7 @@ it("cleanup with no window closes the space's kept Shell through hc", async (ctx
 });
 
 it("cleanup --check refuses each worktree cleanup refuses, with the same reason, and changes nothing", async (ctx) => {
-  const { direct } = await fixture(ctx);
+  const { direct, predicate } = await fixture(ctx);
   await direct(String.raw`declare wt
     desk_space alpha
     wt="$WORK/widgets.alpha"`);
@@ -581,8 +639,11 @@ it("cleanup --check refuses each worktree cleanup refuses, with the same reason,
   await direct('git -C "$WORK/widgets" worktree unlock "$wt"');
   await direct('HC_TERMINAL_ID=d-alpha check_agrees "$wt" "its own space"');
   await direct(String.raw`printf 'not a dir\n' >"$HOME/Work/worktree-archives"`);
-  await direct('check_agrees "$wt" "an archive it cannot write"');
+  await direct('check_agrees "$wt" "an archive that is a file"');
   await direct(String.raw`rm "$HOME/Work/worktree-archives"
+    mkdir -m 500 "$HOME/Work/worktree-archives"`);
+  if (await predicate('[[ "$(id -u)" != 0 ]]')) await direct('check_agrees "$wt" "an archive it cannot write"');
+  await direct(String.raw`rmdir "$HOME/Work/worktree-archives"
     mkdir -p "$wt/.keep"
     printf '.keep/\n' >>"$WORK/widgets/.git/info/exclude"
     ln -s "$wt/.keep" "$HOME/Work/worktree-archives"`);
@@ -1421,7 +1482,8 @@ it("cleanup removes nothing, and --check exits 2, when Shep's questions cannot b
   await direct(String.raw`declare rc=0
     desk_space alpha
     card "$WORK/widgets" elsewhere >/dev/null
-    printf '#!/bin/sh\nexit 1\n' >"$FAKE_BIN/node"
+    # Only the question ledger's Node fails: cleanup's own checks run.
+    sed -i '2i case "$*" in *question-cli*) exit 1 ;; esac' "$FAKE_BIN/node"
     "$BERCAIL" cleanup --check "$WORK/widgets.alpha" 2>/dev/null || rc=$?`);
   await direct('assert_eq 2 "$rc" "an unread ledger is not a refusal"');
   await check(

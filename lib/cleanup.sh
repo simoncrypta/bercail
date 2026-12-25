@@ -10,9 +10,10 @@
 # stops partway when a terminal changes. The guard asks the person before it
 # runs. --check makes every refusal and changes nothing: the cleanup routine
 # reads it. Exit 1 is a refusal; 2, that it could not read the Herdr app, hc,
-# its helpers or Shep's questions. Once the worktree is gone it adds a line to
-# retired.jsonl, which tells dispatch the job's desk went on purpose, so the
-# job may get a new one; --gone records one removed some other way.
+# its helpers or Shep's questions, or finish its own checks. Once the worktree
+# is gone it adds a line to retired.jsonl, which tells dispatch the job's desk
+# went on purpose, so the job may get a new one; --gone records one removed
+# some other way.
 
 # bercail's Herdr helpers, as the worktrunk hooks use them. False when absent.
 _cleanup_herdr_helpers() {
@@ -23,84 +24,18 @@ _cleanup_herdr_helpers() {
   source "$helper"
 }
 
-# Dies unless linked worktree $1 has nothing a removal would lose, nor anything
-# git worktree remove refuses: no uncommitted work, no commit that trunk or a
-# remote branch does not hold, no lock, no submodule, and evidence it can copy.
-# A commit whose patch trunk already holds (git cherry -), or a replay of it,
-# landed as another commit.
-_cleanup_check() {
-  local wt="$1" main="$2" common="$3" gd trunk changed n subs up c out landed="" ids="" scanned=0
-  local -a keep=(--remotes) ups=() held=()
-  gd="$(git -C "$wt" rev-parse --absolute-git-dir)"
-  [[ "$gd" != "$common" ]] || die "refusing to clean up $wt: it is the repo's main checkout"
-  [[ ! -f "$gd/locked" ]] || die "refusing to clean up $wt: it is locked (git worktree unlock $wt first)"
-  # Untracked files count: a new file nobody committed is work too. No index
-  # refresh: --check changes nothing.
-  changed="$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain --untracked-files=all)"
-  if [[ -n "$changed" ]]; then
-    die "refusing to clean up $wt: it holds work nobody reviewed ($(wc -l <<<"$changed") changed files, see git -C $wt status); land it, or move it away, then clean up again"
-  fi
-  trunk="$(git_backend_trunk "$main")"
-  for up in "refs/heads/$trunk" "refs/remotes/origin/$trunk"; do
-    ! git -C "$wt" show-ref --verify --quiet "$up" || ups+=("$up")
-  done
-  [[ "${ups[0]:-}" != "refs/heads/$trunk" ]] || keep+=("refs/heads/$trunk")
-  for up in "${ups[@]}"; do
-    out="$(git -C "$wt" cherry "$up" HEAD)" || die "refusing to clean up $wt: git cherry $up HEAD failed; nothing was removed"
-    landed+=" $(sed -n 's/^- //p' <<<"$out" | tr '\n' ' ')"
-  done
-  out="$(git -C "$wt" rev-list HEAD --not "${keep[@]}")" \
-    || die "refusing to clean up $wt: git cannot list the commits only it holds; nothing was removed"
-  [[ -z "$out" ]] || mapfile -t held <<<"$out"
-  n=0
-  for c in "${held[@]}"; do
-    [[ "$landed " != *" $c "* ]] || continue
-    if ((!scanned && ${#ups[@]})); then
-      ids="$(_cleanup_patch_ids "$wt" "${ups[@]}" --not HEAD)" \
-        || die "refusing to clean up $wt: git cannot read the patches on $trunk; nothing was removed"
-    fi
-    scanned=1
-    _cleanup_replayed "$wt" "$c" "$ids" || n=$((n + 1))
-  done
-  [[ "$n" -eq 0 ]] \
-    || die "refusing to clean up $wt: $n commits are on neither $trunk nor the remote (git -C $wt log HEAD --not ${keep[*]}); land or push them, then clean up again"
-  [[ "${#held[@]}" -eq 0 ]] \
-    || info "${#held[@]} commits are on $trunk under another id, as the same patch or replayed; they count as landed"
-  # An uninitialized one (-) has no checkout to lose.
-  subs="$(git -C "$wt" submodule status 2>&1)" \
-    || die "refusing to clean up $wt: git cannot read its submodules ($subs); remove it by hand"
-  [[ -z "$(grep -v '^-' <<<"$subs")" ]] \
-    || die "refusing to clean up $wt: git worktree remove refuses a worktree with initialized submodules; remove it by hand"
-  [[ ! -L "$wt/.bercail" ]] \
-    || die "refusing to clean up $wt: its .bercail is a link, so the archive would hold only the link; copy what it points to by hand"
-}
-
-# "<patch id> <commit>" for each commit but a merge that git log lists from
-# worktree $1 with $2..., from its added and removed lines alone (-U0).
-_cleanup_patch_ids() {
-  local wt="$1"
-  shift
-  git -C "$wt" log --no-merges --no-color --no-ext-diff --no-textconv -p -U0 --format=%H "$@" | git -C "$wt" patch-id --stable
-}
-
-# True when a trunk commit among the patch ids $3 is commit $2 of worktree $1
-# replayed: the same -U0 patch id, and $2 merged cleanly onto its parent gives
-# its tree. A replay onto a moved trunk changes the context git cherry
-# compares; the same lines changed in another place merge to another tree.
-# The merges write to scratch objects, so --check changes nothing.
-_cleanup_replayed() {
-  local wt="$1" c="$2" ids="$3" id t tree objs scratch rc=1
-  id="$(_cleanup_patch_ids "$wt" -1 "$c")" && id="${id%% *}" && [[ -n "$id" ]] || return 1
-  # One entry of a colon-separated list: quoted, as git reads a path with a colon.
-  objs="$(jq -rn --arg p "$(git -C "$wt" rev-parse --path-format=absolute --git-path objects)" '$p | tojson')"
-  scratch="$(mktemp -d)" || return 1
-  while read -r t; do
-    tree="$(GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objs" \
-      git -C "$wt" merge-tree --write-tree --merge-base="$c^" "$t^" "$c" 2>/dev/null)" || continue
-    [[ "$tree" != "$(git -C "$wt" rev-parse "$t^{tree}")" ]] || { rc=0; break; }
-  done < <(awk -v id="$id" '$1 == id { print $2 }' <<<"$ids")
-  rm -rf "$scratch"
-  return "$rc"
+# Runs check $1 of src/cleanup.ts on the arguments after it, and exits when it
+# refuses, having said why. One that did not run, crashed or was killed is no
+# refusal.
+_cleanup_ask() {
+  local rc=0
+  run_compiled cleanup "$1" -- "${@:2}" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) exit 1 ;;
+    1 | 127 | 129 | 13[1-9]) _cleanup_unread "cleanup's $1 did not finish; nothing was removed" ;;
+    *) exit "$rc" ;;
+  esac
 }
 
 # Dies while a question Shep asked the person still waits on worktree $1, a
@@ -124,15 +59,6 @@ _cleanup_questions() {
 
 # The archive's folder for repo $1, ~/Work/worktree-archives/<repo>.
 _cleanup_archive_root() { printf '%s/Work/worktree-archives/%s' "$HOME" "$1"; }
-
-# Dies unless the archive's folder $2 could be made, outside worktree $1, as
-# _cleanup_archive makes it: its nearest folder that exists, by its real path.
-_cleanup_archive_check() {
-  local wt="$1" dir="$2" up="$2"
-  while [[ ! -e "$up" && ! -L "$up" ]]; do up="$(dirname "$up")"; done
-  [[ -d "$up" && -w "$up" && -x "$up" ]] || die "could not make the archive dir $dir; nothing was removed"
-  [[ "$(cd "$up" && pwd -P)${dir#"$up"}/" != "$wt/"* ]] || die "the archive dir $dir is inside $wt; nothing was removed"
-}
 
 # Dies with status 2: what cleanup needs to read did not answer.
 _cleanup_unread() {
@@ -537,7 +463,7 @@ cmd_cleanup() {
   repo="$(basename "$main")"
   common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
   branch="$(git -C "$wt" symbolic-ref -q --short HEAD || true)"
-  _cleanup_check "$wt" "$main" "$common"
+  _cleanup_ask check-worktree "$wt" "$main" "$common"
 
   # Every terminal it will end or close is known, and none is this one, before
   # anything changes. What it cannot see, it does not guess at.
@@ -570,7 +496,7 @@ cmd_cleanup() {
   fi
   _cleanup_questions "$wt" "$tree"
 
-  [[ ! -d "$wt/.bercail" ]] || _cleanup_archive_check "$wt" "$(_cleanup_archive_root "$repo")"
+  [[ ! -d "$wt/.bercail" ]] || _cleanup_ask check-archive "$wt" "$(_cleanup_archive_root "$repo")"
   if ((check)); then
     [[ -n "$snap" ]] || snap="$(_cleanup_snapshot)" || _cleanup_unread "$snap; nothing was removed"
     # The terminals it ends are spared alone too: what they run is the sweep's
