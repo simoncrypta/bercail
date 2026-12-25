@@ -23,7 +23,7 @@ import { NodeServices } from "@effect/platform-node";
 import { Clock, ConfigProvider, Duration, Effect, Layer, Stream } from "effect";
 import * as PlatformError from "effect/PlatformError";
 import { taskCommand } from "../src/dispatch/ready.ts";
-import { Env, Host, Proc, Processes } from "../src/platform/capabilities.ts";
+import { Env, Host, Proc, Processes, Which } from "../src/platform/capabilities.ts";
 import type { ProcResult } from "../src/platform/capabilities.ts";
 import { Platform } from "../src/platform/Platform.ts";
 import { UserConfigLive } from "../src/platform/config.ts";
@@ -114,6 +114,8 @@ export class World {
   pid = 0;
   // hc label fails, as when the core is restarting.
   labelFails = false;
+  // hc ls by label fails, likewise.
+  listFails = false;
   // Run before each git and hc call dispatch makes: a desk may change between two reads.
   onGit: (args: ReadonlyArray<string>) => void = () => {};
   onHc: (args: ReadonlyArray<string>) => void = () => {};
@@ -288,6 +290,9 @@ export class World {
           const [key, ...rest] = args[++i].split("=");
           want.push([key, rest.join("=")]);
         }
+      }
+      if (this.listFails && want.length > 0) {
+        return exit(1, "core restarting");
       }
       const terminals = [...this.terminals.keys()]
         .sort()
@@ -639,6 +644,8 @@ export class World {
         }),
       ),
       Layer.succeed(Env, Env.of({ vars: Effect.succeed(env), namesIntact: Effect.succeed(true) })),
+      // No flock, so no queue for heavy work.
+      Layer.succeed(Which, Which.of({ find: () => Effect.succeedNone })),
       Layer.succeed(Platform, Platform.of({ os: "linux", target: "linux-x64" })),
     ).pipe(
       Layer.provideMerge(NodeServices.layer),

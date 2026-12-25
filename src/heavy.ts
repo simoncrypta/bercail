@@ -36,7 +36,7 @@ const remove = (file: string) => fs.use((f) => f.remove(file, { force: true }));
 const now = Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toTimeString().slice(0, 8)));
 
 // The wait files, first in line first.
-const waiting = (q: Queue) =>
+export const waiting = (q: Pick<Queue, "dir">) =>
   fs.use((f) => f.readDirectory(q.dir)).pipe(Effect.map((names) => names.filter((name) => TICKET.test(name)).sort()));
 
 // The folder's lock: nobody else can read the tickets until our file is there

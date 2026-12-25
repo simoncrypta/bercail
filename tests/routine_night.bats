@@ -117,11 +117,11 @@ answered() {
 routine() { "$ROOT/bin/bercail" routine "$@"; }
 # What the query prints, run as the runner runs it: from HOME, nothing on stdin.
 query() { (cd "$HOME" && bash "$ROOT/lib/routine/night.sh" night </dev/null); }
-# finds NIGHT TITLE DETAIL: the query's one finding.
+# finds NIGHT TITLE DETAIL [BY]: the query's one finding, its room held by BY.
 finds() {
   local out
   out="$(query)" || fail "the query failed: $out" || return
-  assert_eq "$(jq -nc --arg k "night:$1" --arg t "$2" --arg d "$3" --arg repo "$APP" \
+  assert_eq "$(jq -nc --arg k "night:$1" --arg t "$2 (${4:-memory})" --arg d "$3" --arg repo "$APP" \
     '{key: $k, title: $t, detail: $d, repo: $repo}')" "$out" "the finding"
 }
 # quiet: the query prints nothing and ends well.
@@ -211,8 +211,24 @@ loaded() {
   finds 2026-11-24 "1 ready issue at 23:00, room for 11 desks" "app-1 (P2): Issue app-1"
   rm "$APP/.beads/fake/argv"
   memory 3145728
-  loaded "low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB"
+  loaded "0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB"
   [[ ! -e "$APP/.beads/fake/argv" ]] || fail "it read bd under load: $(cat "$APP/.beads/fake/argv")"
+}
+
+@test "the night routine offers the room the plans leave beside the desks with a job, and none once a test run has waited 10 minutes" {
+  issue app-1 2 2026-11-01T08:00:00Z
+  local usage="$XDG_STATE_HOME/omarchy/agents/usage" slots="$XDG_STATE_HOME/bercail/test-slots" i
+  mkdir -p "$usage" "$slots"
+  memory 19922944
+  jq -nc '{limits: [{label: "Session (5-hour)", percent: 0.7}], limitsStale: false, limitsFetchedAt: (now * 1000)}' >"$usage/claude.json"
+  finds 2026-11-24 "1 ready issue at 23:00, room for 3 desks" "app-1 (P2): Issue app-1" tokens
+  for i in 1 2 3 4; do desk "t$i" "$APP" working "app-1$i"; done
+  desk t5 "$APP" idle
+  finds 2026-11-24 "1 ready issue at 23:00, room for 2 desks" "app-1 (P2): Issue app-1" tokens
+  exec 9>"$slots/wait.000000000001.$$"
+  flock 9
+  touch -d '-11 minutes' "$slots/wait.000000000001.$$"
+  loaded "0 new desks: test queue 11 min"
 }
 
 @test "the night routine fails, and is never under load, when the memory free cannot be read" {
@@ -221,7 +237,7 @@ loaded() {
   rm "$FREE_KIB"
   out="$(query 2>&1)" || rc=$?
   assert_eq 1 "$rc" "the status ($out)"
-  [[ "$out" == *"error: could not read the memory free" ]] || fail "why: $out"
+  [[ "$out" == *"error: could not read the room for another desk" ]] || fail "why: $out"
 }
 
 @test "an advisory review budget lets night send ready work to Shep while the queue still reports the overage" {
@@ -239,11 +255,11 @@ loaded() {
 
   printf 'review_budget_mode = "advisory"\n' >>"$CONFIG"
   memory 3145728
-  loaded "low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB"
+  loaded "0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB"
   memory 6291456
 
   out="$(routine run night --dry-run)"
-  [[ "$out" == *"1 ready issue at 23:00, room for 2 desks"*"app-1 (P2): Issue app-1"* ]] || fail "dry run: $out"
+  [[ "$out" == *"1 ready issue at 23:00, room for 2 desks (memory)"*"app-1 (P2): Issue app-1; the review queue is over its budget"* ]] || fail "dry run: $out"
   out="$(routine run night)"
   [[ "$out" == "night: emitted, 1 found (1 new, 0 changed)"* ]] || fail "night run: $out"
   assert_eq 1 "$(find "$STATE/inbox" -name 'routine*' | wc -l)" "events sent to Shep"
@@ -283,7 +299,7 @@ loaded() {
   clock $((DAY + 86400 + 1800))
   memory 3145728
   out="$(routine run night)" || fail "the 00:30 run: $out"
-  [[ "$out" == "night: skipped (load): low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB; run "* ]] || fail "the 00:30 run: $out"
+  [[ "$out" == "night: skipped (load): 0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB; run "* ]] || fail "the 00:30 run: $out"
   memory 6291456
   clock $((DAY + 86400 + 3600))
   out="$(routine run night)" || fail "the 01:00 run: $out"
@@ -319,5 +335,5 @@ loaded() {
   [[ "$out" == *"1 ready issue at 14:00, room for 2 desks"* ]] || fail "the 14:30 dry run: $out"
   memory 3145728
   out="$(routine run night --dry-run)" || fail "the dry run under load: $out"
-  [[ "$out" == *"skipped (load): low memory: 3.0 GiB free"* && "$out" != *"ready issue"* ]] || fail "under load: $out"
+  [[ "$out" == *"skipped (load): 0 new desks: memory 3.0 GiB free"* && "$out" != *"ready issue"* ]] || fail "under load: $out"
 }

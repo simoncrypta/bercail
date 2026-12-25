@@ -4,9 +4,9 @@
 # its hours, 22:00 to 08:00 local time unless hours says otherwise, it wakes
 # Shep when its repo has ready work and room for a desk, so Shep starts desks
 # under the person's standing rule (shep/SHEP.md). Outside them it reads
-# nothing and prints nothing. It only reads: hc's desks, the memory free, the
-# review queue, bd ready, the handoff records and the question ledger. It
-# starts no desk and keeps no state.
+# nothing and prints nothing. It only reads: hc's desks, the room for another
+# (src/deskRoom.ts), the review queue, bd ready, the handoff records and the
+# question ledger. It starts no desk and keeps no state.
 #
 # It prints at most one finding, keyed by the day its hours began, titled
 # with the hour, so each hour with work and room sends Shep one event, and a
@@ -64,14 +64,15 @@ ready_handed "$issues"
 # None with a desk on it, a handoff record, or the person's word holding it;
 # the highest priority first, then the oldest.
 jq -c --slurpfile desks <(printf '%s' "$desks") --argjson cards "$cards" --arg main "$main" \
-  --arg night "$night" --arg hour "$hour" --argjson room "$room" --argjson shown "$SHOWN" --args '
+  --arg night "$night" --arg hour "$hour" --argjson room "$room" --arg over "$over" --argjson shown "$SHOWN" --args '
   [.[] | .id as $id
     | select(any($desks[0][]; .issue == $id and (.repo == $main or .repo == "")) | not)
     | select($ARGS.positional + $cards | index($id) | not)]
   | sort_by([.priority // infinite, .at // infinite, .id])
   | select(length > 0)
   | {key: "night:\($night)",
-     title: "\(length) ready issue\(if length == 1 then "" else "s" end) at \($hour):00, room for \($room) desk\(if $room == 1 then "" else "s" end)",
+     title: "\(length) ready issue\(if length == 1 then "" else "s" end) at \($hour):00, room for \($room.desks) desk\(if $room.desks == 1 then "" else "s" end) (\($room.by))",
      detail: ((.[:$shown] | map("\(.id) (\(.priority // "no priority" | if type == "number" then "P\(.)" else . end)): \(.title | gsub("\\s+"; " "))"))
-              + (if length > $shown then ["and \(length - $shown) more"] else [] end) | join("; ")),
+              + (if length > $shown then ["and \(length - $shown) more"] else [] end)
+              + (if $over == "" then [] else ["the review queue is over its budget"] end) | join("; ")),
      repo: $main}' "${handed[@]}" <<<"$issues"

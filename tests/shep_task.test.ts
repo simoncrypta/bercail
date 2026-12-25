@@ -664,11 +664,50 @@ it.effect("a new desk under 4 GiB of free memory starts with a warning that name
     const dry = yield* w.dispatch(w.request("r1", { branch: "fix" }), { dryRun: true });
     expect(dry).toMatchObject({ status: "would-start" });
     expect(dry.warning).toMatch(
-      /^Low memory: 3\.2 GiB free of 31\.0 GiB, under 4\.0 GiB\. Before another desk, dry-run/,
+      /^No room: 0 new desks: memory 3\.2 GiB free of 31\.0 GiB, under 4\.0 GiB\. Before another desk, dry-run/,
     );
     const out = yield* w.dispatch(w.request("r1", { branch: "fix" }));
     expect(out).toMatchObject({ status: "started", creation: { desk: "t9" } });
     expect(out.warning).toBe(dry.warning);
+  }),
+);
+
+it.effect("a dry run of a new desk says the room, counting every live desk with a job, and the cards that wait", () =>
+  Effect.gen(function* () {
+    w.partialLaunch();
+    const usage = join(w.state, "../omarchy/agents/usage");
+    mkdirSync(usage, { recursive: true });
+    const plan = {
+      limits: [{ label: "Session (5-hour)", percent: 0.7 }],
+      limitsStale: false,
+      limitsFetchedAt: w.now,
+    };
+    writeFileSync(join(usage, "claude.json"), JSON.stringify(plan));
+    mkdirSync(join(w.state, "shep"), { recursive: true });
+    writeFileSync(join(w.state, "shep/questions.json"), '{"questions":[{"status":"pending"}]}');
+    const desk = { state: "live", cwd: "/elsewhere", labels: { "bercail.role": "agent" } };
+    for (const n of [1, 2, 3, 4, 5]) {
+      const labels = { ...desk.labels, "bercail.issue": `kvm-${n}` };
+      w.terminals.set(`k${n}`, { ...desk, address: `k${n}`, labels });
+    }
+    w.terminals.set("k6", { ...desk, address: "k6" });
+    const dry = yield* w.dispatch(w.request("r1", { branch: "fix" }), { dryRun: true });
+    expect(dry.room).toBe(
+      "1 new desk: Claude Session (5-hour) 70% used, 15% kept to land 5 jobs; 1 card waits on the person",
+    );
+    expect(dry.warning).toBeUndefined();
+  }),
+);
+
+it.effect("a new desk starts, warned that the room is unknown, when hc cannot list the desks", () =>
+  Effect.gen(function* () {
+    const t9 = w.terminals.get("t9")!;
+    w.partialLaunch();
+    w.spawn = w.startsT9(t9);
+    w.listFails = true;
+    const out = yield* w.dispatch(w.request("r1", { branch: "fix" }));
+    expect(out).toMatchObject({ status: "started", creation: { desk: "t9" } });
+    expect(out.warning).toMatch(/^No room: 0 new desks: UNKNOWN, hc did not give the desks\. /);
   }),
 );
 
@@ -2089,7 +2128,7 @@ it.effect("dispatch leaves an unpinned desk on its deployed lead and warns if it
     expect((yield* dry({ model: ASTRA })).warning).toBeUndefined();
     w.memory = { free: 2 * 1024 ** 3, total: 16 * 1024 ** 3 };
     const preview = yield* dry();
-    expect(preview.warning).toContain("Low memory:");
+    expect(preview.warning).toContain("No room:");
     expect(preview.warning).toMatch(/private\/shepherd.*Shep/);
     expect(yield* w.dispatch(w.create())).toMatchObject({ status: "started", warning: preview.warning });
     expect(w.spawns[0]).not.toContain("--model");

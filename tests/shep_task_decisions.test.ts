@@ -67,7 +67,7 @@ it.effect("a dropped job warns alongside low memory even without a ledger, a lan
     w.put({ ...old, id: "app-4", title: "Gateway logs", close_reason: "Dropped" });
     w.put({ ...old, id: "app-5\nnot an ID", close_reason: "Dropped" });
     const out = yield* w.dispatch(w.request("r1", { branch: "fix" }), { dryRun: true });
-    expect(out.warning).toContain("Low memory:");
+    expect(out.warning).toContain("No room:");
     expect(out.warning).toContain("Decided before: app-2");
     expect(out.warning).not.toMatch(/app-[345]|keep passwords/);
   }),

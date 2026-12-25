@@ -5,8 +5,8 @@
 // (editConfigFile). The scheduler passes the slot after --.
 import { Console, Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { deskRoom, lowMemory } from "../deskRoom.ts";
-import { Host } from "../platform/capabilities.ts";
+import { deskRoom, roomText } from "../deskRoom.ts";
+import { compact } from "../json.ts";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
@@ -139,17 +139,17 @@ const loopStatus = Command.make("loop-status", {}, () =>
   }),
 );
 
-// What the night and issues routines ask before they offer work: the desks there
-// is room for, or 75, their status for load, with the figures on stderr.
-const room = Command.make("room", {}, () =>
+// What the night and issues routines ask before they offer work: the room beside
+// JOBS live desks with a job, as JSON, or 75, their status for load, with why on
+// stderr.
+const room = Command.make("room", { jobs: Argument.Int("jobs") }, ({ jobs }) =>
   Effect.gen(function* () {
-    const memory = yield* (yield* Host).memory;
-    const desks = deskRoom(memory);
-    if (desks === 0) {
-      yield* Console.error(`low memory: ${lowMemory(memory)}`);
+    const found = yield* deskRoom(jobs);
+    if (found.desks === 0) {
+      yield* Console.error(roomText(found));
       return yield* new ExitWith({ code: 75 });
     }
-    yield* out(`${desks}\n`);
+    yield* out(`${compact({ desks: found.desks, by: found.by })}\n`);
   }),
 );
 

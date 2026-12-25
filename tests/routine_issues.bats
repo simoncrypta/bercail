@@ -286,7 +286,7 @@ source_command() {
   offers app-1
   rm "$APP/.beads/fake/argv"
   memory 3145728
-  loaded "low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB"
+  loaded "0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB"
   [[ ! -e "$APP/.beads/fake/argv" ]] || fail "it read the source under load: $(cat "$APP/.beads/fake/argv")"
 }
 
@@ -412,8 +412,8 @@ events() { find "$STATE/inbox" -name 'routine_issues_*.json' | wc -l; }
   memory 3145728
   clock $((start + 4 * 3600))
   out="$(routine run issues)" || fail "the run under load: $out"
-  [[ "$out" == "issues: skipped (load): low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB; run "* ]] || fail "the run under load: $out"
-  assert_eq '{"outcome":"skipped","reason":"load","detail":"low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB","counts":null,"event":null,"error":null}' \
+  [[ "$out" == "issues: skipped (load): 0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB; run "* ]] || fail "the run under load: $out"
+  assert_eq '{"outcome":"skipped","reason":"load","detail":"0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB","counts":null,"event":null,"error":null}' \
     "$(last_run)" "the run's line"
   assert_eq "$sent" "$(jq -c .sent "$ROUTINE/state.json")" "the hashes sent"
   assert_eq "$((start + 8 * 3600)) 0 false" "$(jq -r '"\(.next_due) \(.failures) \(.paused)"' "$ROUTINE/state.json")" \
@@ -428,7 +428,7 @@ events() { find "$STATE/inbox" -name 'routine_issues_*.json' | wc -l; }
   memory 3145728
   sha256sum "$ROUTINE/state.json" "$ROUTINE/runs.jsonl" >"$BATS_TEST_TMPDIR/sums"
   out="$(routine run issues --dry-run)" || fail "the dry run: $out"
-  assert_eq "issues: skipped (load): low memory: 3.0 GiB free of 32.0 GiB, under 4.0 GiB; dry run, nothing written" "$out" "the dry run"
+  assert_eq "issues: skipped (load): 0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB; dry run, nothing written" "$out" "the dry run"
   sha256sum -c --quiet "$BATS_TEST_TMPDIR/sums" || fail "the dry run wrote the routine's state"
   assert_eq 1 "$(events)" "the events in Shep's inbox"
 }

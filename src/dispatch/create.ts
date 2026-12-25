@@ -3,14 +3,14 @@
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import { BRIDGE, catalog, modelId, providers, releases, shepFamily, shepModel } from "../bstack.ts";
-import { lowMemory } from "../deskRoom.ts";
+import { deskRoom, roomAndCards, roomText } from "../deskRoom.ts";
 import { errorText } from "../exec.ts";
 import { exists, readJson, realPath } from "../files.ts";
 import { decodeFields, loose, parseJson } from "../json.ts";
-import { Host, Paths } from "../platform/capabilities.ts";
+import { Paths } from "../platform/capabilities.ts";
 import { UserConfig } from "../platform/config.ts";
 import { variable } from "../platform/env.ts";
-import { closed, idle, partial, terminal } from "./history.ts";
+import { closed, idle, partial, terminal, terminals } from "./history.ts";
 import type { Handoff } from "./history.ts";
 import { DispatchError, DryRun, fail, git, run, unknownOutcome } from "./host.ts";
 import { save } from "./issue.ts";
@@ -36,6 +36,8 @@ export interface Answer {
   readonly next?: string;
   readonly adopted?: unknown;
   readonly warning?: string;
+  // A dry run: the new desks there is room for, and why (src/deskRoom.ts).
+  readonly room?: string;
   readonly stacked?: Stack;
   readonly ready?: boolean;
 }
@@ -211,6 +213,14 @@ export const checkModel = (repo: string, model: string) =>
     );
   });
 
+// The live desks of every repo that hold a job: they share the plans.
+const jobs = (repo: string) =>
+  Effect.gen(function* () {
+    const live = (yield* terminals(repo, "--label", "bercail.role=agent")).filter((t) => t.state === "live");
+    const full = yield* Effect.forEach(live, (t) => terminal(repo, String(t.address)), { concurrency: "unbounded" });
+    return full.filter((t) => t.labels?.["bercail.issue"]).length;
+  });
+
 // Start the visible desk for task.creation. timeout runs the spawn in its own
 // process group and kills the whole group when time runs out, so nothing it
 // started is still on its way to a desk when the creation turns UNKNOWN.
@@ -242,17 +252,22 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
       ...(opts.reuse ? ["--reuse-worktree"] : opts.existing ? ["--existing-branch"] : []),
       ...[...opts.released].flatMap((id) => ["--released", id]),
     ];
-    const low = lowMemory(yield* (yield* Host).memory);
-    const memory =
-      low &&
-      `Low memory: ${low}. Before another desk, dry-run a new desk and look for this warning again, and tell the person.`;
-    const warnings = [memory, yield* modelWarning(creation.model)].filter(Boolean).join(" ");
+    const room = yield* jobs(repo).pipe(
+      Effect.flatMap(deskRoom),
+      // Only a warning hangs on it: a failure here would strand the reserved creation.
+      Effect.orElseSucceed(() => ({ by: "", desks: 0, why: "UNKNOWN, hc did not give the desks" })),
+    );
+    const full =
+      room.desks === 0 &&
+      `No room: ${roomText(room)}. Before another desk, dry-run a new desk and look for this warning again, and tell the person.`;
+    const warnings = [full, yield* modelWarning(creation.model)].filter(Boolean).join(" ");
     if (yield* DryRun) {
       const answer: Answer = {
         status: "would-start",
         branch: task.branch,
         spawn: args,
         authority: false,
+        room: yield* roomAndCards(room),
         ...(warnings ? { warning: warnings } : undefined),
         ...(task.stack && !opts.adoption ? { stacked: task.stack } : undefined),
       };

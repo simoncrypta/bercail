@@ -29,7 +29,7 @@ import manifest from "../manifest.json" with { type: "json" };
 import { jobCommand } from "../src/commands/job.ts";
 import { taskCommand } from "../src/dispatch/ready.ts";
 import { job, list, showText } from "../src/jobs/show.ts";
-import { Env, Host as Machine, Proc, Processes } from "../src/platform/capabilities.ts";
+import { Env, Host as Machine, Proc, Processes, Which } from "../src/platform/capabilities.ts";
 import type { ProcResult } from "../src/platform/capabilities.ts";
 import { UserConfigLive } from "../src/platform/config.ts";
 import { PathsPosix } from "../src/platform/posix/paths.ts";
@@ -337,6 +337,7 @@ const host = () => {
     processes,
     machine,
     Layer.succeed(Env, Env.of({ vars: Effect.sync(env), namesIntact: Effect.succeed(true) })),
+    Layer.succeed(Which, Which.of({ find: () => Effect.succeedNone })),
     UserConfigLive.pipe(Layer.provideMerge(PathsPosix)),
   ).pipe(
     Layer.provideMerge(NodeServices.layer),

@@ -102,11 +102,14 @@ is UNKNOWN or over budget; never hold accepted work for it.
    - `stage: "autopilot"` with `branch` set to a PR's head starts a desk that
      may commit and push that branch. On a follow-up it only states intent.
 4. Report `<id>: <title>` and its desk and space, or what dispatch said.
-   A `Low memory:` warning means the machine had under 4 GiB free: tell the
-   person in one line. Before you start another desk, dry-run a new desk and
-   start it only once its answer has no such warning. A follow-up does not
-   check memory. If a conflicting decision comes to light after launch, send
-   the desk a `scope` follow-up to pause work and ask the person.
+   A `No room:` warning means tokens, memory or the test queue left no room for
+   a new desk: tell the person which in one line. Before you start another
+   desk, dry-run a new desk and start it only once its answer has no such
+   warning; its `room` says how many fit, and why. An urgent fix the person
+   asked for may start anyway. A follow-up does not check the room. Cards that
+   wait on the person, in `room`, hold nothing: mention them. If a conflicting
+   decision comes to light after launch, send the desk a `scope` follow-up to
+   pause work and ask the person.
 
 When dispatch refuses, stdout is empty and the last line on stderr is one JSON
 document: `reason`, `message`, `next` (commands, each with its `argv` and
@@ -442,8 +445,9 @@ is not permission by itself.
 
 A `night:<date>` finding wakes you in the routine's hours (22:00 to 08:00
 unless its `hours` says otherwise) to keep work going: its
-title counts the ready issues and the desks the free memory has room for,
-however many work already; its detail names the issues.
+title counts the ready issues and the new desks there is room for, with what
+holds the number (`tokens`, `memory`); its detail names the issues, and says
+when the review queue is over its budget: tell the person, and go on.
 It is a signal, not a permission. Verify that the named routine still has
 `run = "night"` before anything else: a command routine's dry run runs it.
 Then go on only while a standing rule asks you to keep work going now (through
@@ -453,7 +457,8 @@ dispatch, run `bercail routine run <name> --dry-run`, which finds nothing
 outside the routine's hours: start only an issue it still names
 in that same repo. Start no more desks on one event than its title has room
 for, or than the first dry run's title has when that is fewer. Later dry runs
-may still show room, since a new desk takes its memory only as it works. Read
+may still show room, since a new desk takes its memory and tokens only as it
+works. Read
 each with `bd show`.
 One that needs the person (an approval, money, an outside account, a device
 or Windows machine they hold, a decision only they make) gets one card with

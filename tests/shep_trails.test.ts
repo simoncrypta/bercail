@@ -153,7 +153,7 @@ it("shep board reports an unavailable or unreadable trail list as incomplete", (
   const { list, checked, hc } = trailFixture(ctx);
   function incomplete() {
     const out = checked(["bash", "-c", 'exec "$@" 2>"$HC_DATA/err"', "bash", ...cli, "board"], 1);
-    expect(out).toMatch(/^Other repos: ~\/Work\/kvm \(UNKNOWN \(Entire unavailable\)\)/);
+    expect(out).toMatch(/^Other repos: ~\/Work\/kvm \(UNKNOWN \(Entire unavailable\)\)/m);
     expect(read(join(hc, "err"))).toContain("Board incomplete: UNKNOWN");
   }
   rmSync(list);

@@ -82,8 +82,8 @@ on.
   maintainer (gh-111). That issue waits on 6t53.4, 6t53.9, 6t53.10 and 6t53.11.
   The one Windows machine on the tailnet was last seen 316 days ago.
 - **The 5-desk cap** in the issue is not in `docs/`, `lib/`, `src/` or Shep's
-  rules. The only gate dispatch has is the `Low memory:` warning under 4 GiB
-  free. Omarchy had 17 of 30 GiB available with 15 Pi processes on 2026-12-21.
+  rules. The only gate dispatch has is the `No room:` warning, of tokens,
+  memory and the test queue. Omarchy had 17 of 30 GiB available with 15 Pi processes on 2026-12-21.
 
 ## Choices for Simon
 
@@ -96,7 +96,7 @@ Each choice names its pick first. The slices assume the picks.
    - Run a Shep on each machine. That makes two ledgers, two Decisions panels,
      and two places to say LGTM.
 2. **First, find out what limits desks.** The X1 spike also records how often
-   omarchy warned `Low memory:`, how often a Claude or ChatGPT plan limit
+   omarchy warned `No room:`, how often a Claude or ChatGPT plan limit
    stopped a desk, and how often the review queue was full.
    Every machine shares the same plans, and more desks reach their limits
    sooner. If memory is not the limit and there is no Windows machine, stop
@@ -149,7 +149,7 @@ Each choice names its pick first. The slices assume the picks.
    So v1 takes beads jobs that land straight to the trunk and need no secret.
 7. **Placement: Shep picks, per dispatch.** Dispatch takes a `machine`
    field, and Shep picks it by standing rules ("overflow to x1 when home warns
-   Low memory"). Dispatch never picks a machine itself.
+   No room"). Dispatch never picks a machine itself.
 8. **Where machines come from:** the X1 now, at $0. After the spike, either a
    server Simon owns or exe.dev Personal at 8 vCPU / 16 GiB, $75 a month.
 9. **Windows for Lesentiel** is its own decision, and v1 does not serve it,
@@ -256,7 +256,7 @@ and compiled, on Effect:
 | On the job's machine | Does |
 |---|---|
 | `bercail desk verify <address> --issue <id> --json` | dispatch's owner check (`owner.ts` `verify`) |
-| `bercail desk memory --json` | the free memory behind `Low memory:` |
+| `bercail desk memory --json` | the free memory behind `No room:` |
 | `bercail desk deliver <address>` (request on stdin) | writes a follow-up into that machine's `desk-follow-ups/` |
 | `bercail desk snapshot <worktree> --json` | writes the staged tree as a commit on `refs/bercail/snapshot/<branch>`; prints its tree, the description, `validate.json` and new report lines |
 | `bercail desk spawned <issue> --json` | the satellite's handoff lines for the job: dispatch's history for adoption, retirement and the retry of an UNKNOWN creation (`src/dispatch/history.ts:93`, `create.ts:52`) |

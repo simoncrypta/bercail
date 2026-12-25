@@ -217,8 +217,8 @@ for i in $(seq 100); do [ -e "${dir}/asked" ] && break; sleep 0.05; done
 });
 
 it("shep board says nothing of todos without a target", (ctx) => {
-  const { board, log } = shep(ctx);
-  expect(board().split("\nDecisions")[0]).toBe("Waiting on the person:\n- nothing");
+  const { waiting, log } = shep(ctx);
+  expect(waiting()).toBe("Waiting on the person:\n- nothing");
   expect(read(log)).not.toMatch(/^basecamp/m);
 });
 

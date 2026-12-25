@@ -2,10 +2,14 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { cli, read } from "./shep.ts";
+import { ROOT } from "./shell.ts";
 import { json, shepContext, writeJson } from "./shep_context.ts";
 
 it("shep board: a line per job in each known repo, other repos, stray desks, and what waits on the person", (ctx) => {
-  const { repo, repos, issues, record, desk, hc, ok } = shepContext(ctx);
+  const { repo, repos, issues, record, desk, hc, ok, env, dir } = shepContext(ctx);
+  env.FREE_KIB = join(dir, "free-kib");
+  env.NODE_OPTIONS = `--import="${join(ROOT, "tests/free_memory.mjs")}"`;
+  writeFileSync(env.FREE_KIB, String(4 * 1024 ** 2));
   const app = repo("app");
   const docs = repo("docs");
   const tools = repo("tools");
@@ -30,7 +34,8 @@ it("shep board: a line per job in each known repo, other repos, stray desks, and
   desk("t20", app, "idle", { "bercail.issue": "app-6", "bercail.shep": "bg" }, "shep-bg-app-6");
   desk("t7", app, "done", { "bercail.issue": "app-5" });
   desk("t6", tools, "blocked");
-  expect(ok("board")).toBe(`~/Work/app: 4 jobs, 2 other open issues (1 handed off to a desk that is gone)
+  expect(ok("board")).toBe(`Desk room: 1 new desk: memory 4.0 GiB free of 32.0 GiB
+~/Work/app: 4 jobs, 2 other open issues (1 handed off to a desk that is gone)
 - app-1: Fix the login [in_progress] · desk t9 blocked · login
 - app-2: Add the export, a title long enough that the board has to cut it shor… · desk t8 done · export
 - app-6: Wait for CI · background Shep shep-bg-app-6 idle · -
@@ -47,7 +52,8 @@ Decisions:
   for (const id of ["t9", "t8", "t20", "t7", "t6"]) rmSync(join(hc, `${id}.json`));
   writeJson(join(hc, "ls.json"), { terminals: [] });
   issues(app, ["app-4", "Backlog", "open"]);
-  expect(ok("board")).toBe(`Other repos: ~/Work/app (1 open), ~/Work/docs (1 open), ~/Work/tools (no beads)
+  expect(ok("board")).toBe(`Desk room: 1 new desk: memory 4.0 GiB free of 32.0 GiB
+Other repos: ~/Work/app (1 open), ~/Work/docs (1 open), ~/Work/tools (no beads)
 Waiting on the person:
 - nothing
 Decisions:

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # What the issues and night routines both read before they pick ready work:
-# their repo, the desks, the room the free memory leaves for another, the
-# repo's review queue, and the issues a handoff record holds. Sourced by
+# their repo, the desks, the room there is for another, the repo's review
+# queue, and the issues a handoff record holds. Sourced by
 # lib/routine/issues.sh and lib/routine/night.sh, after set -euo pipefail.
 #
 # Under load a routine offers nothing: one line on stderr, nothing on stdout,
@@ -60,21 +60,23 @@ ready_repo() {
     || _source_failed "git could not name the git dir of $main"
 }
 
-# The live desks, as _shep_desks_json gives them, and room, how many more the
-# free memory leaves room for (src/deskRoom.ts, dispatch's own check); load, with
-# its figures on stderr, once that is none.
+# The live desks, as _shep_desks_json gives them, and room, as {desks, by}: how
+# many more there is room for and which signal says so (src/deskRoom.ts,
+# dispatch's own check); load, with why on stderr, once that is none.
 ready_desks() {
   local rc=0
   # shellcheck disable=SC2034 # read by the routines that source this
   desks="$(_shep_desks_json)" || _source_failed "hc did not list the desks"
-  room="$(run_compiled routine room)" || rc=$?
+  # shellcheck disable=SC2034 # read by night
+  room="$(run_compiled routine room "$(jq 'map(select(.issue != null)) | length' <<<"$desks")")" || rc=$?
   ((rc != LOAD)) || exit "$LOAD"
-  ((rc == 0)) && [[ "$room" =~ ^[1-9][0-9]*$ ]] || _source_failed "could not read the memory free"
+  ((rc == 0)) || _source_failed "could not read the room for another desk"
 }
 
-# Night can treat an overage as advisory. An unreadable queue still fails the run.
+# Night can treat an overage as advisory, and reads it in over. An unreadable
+# queue still fails the run.
 ready_queue() {
-  local queue over
+  local queue
   queue="$(shep_queue --repo "$main" --json 2>/dev/null)" && jq -e '.repo | type == "object"' <<<"$queue" >/dev/null 2>&1 \
     || _source_failed "the review queue of $main could not be read (bercail shep queue --repo $main --json)"
   over="$(jq -r '.repo | select(.over) | "\(.lines) lines wait on review in \(.path), over its budget of \(.budget)"' <<<"$queue")"

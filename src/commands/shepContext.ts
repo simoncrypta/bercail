@@ -2,6 +2,7 @@
 // from a source that failed after the board or queue started reading.
 import { Cause, Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
+import { deskRoom, roomAndCards } from "../deskRoom.ts";
 import { OptionalLocks } from "../git.ts";
 import { compact } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
@@ -97,7 +98,9 @@ const boardSnapshot = (seconds: number) =>
             ],
             { concurrency: "unbounded" },
           );
+          const room = yield* deskRoom(live.filter((desk) => desk.issue !== null).length);
           // Compaction keeps the part that arrived before a timeout.
+          yield* Console.log(`Desk room: ${yield* roomAndCards(room)}`);
           yield* Console.log(boardText(all, live, rec, todos, home));
           const routine = yield* run(bin, ["shep", "board-routines"], undefined, seconds * 1000);
           if (routine) {

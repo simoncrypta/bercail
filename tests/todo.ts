@@ -130,11 +130,12 @@ todolist = "333"
     return repo;
   }
   // Shep's board with no desk: what it says first, on stderr, then what waits on
-  // the person, given WAIT seconds in all.
+  // the person, given WAIT seconds in all. Its Desk room line, of this machine's
+  // memory, is left out.
   function board(wait = "60") {
     stub("hc", `[ "$1" = ls ] || exit 5; echo '{"terminals":[]}'`);
     const { output } = run([join(ROOT, "bin/bercail"), "shep", "board"], { env: { BERCAIL_SHEP_BOARD_WAIT: wait } });
-    const [first = "", rest = ""] = output.split("Waiting on the person:\n");
+    const [first = "", rest = ""] = output.replace(/^Desk room: .*\n/m, "").split("Waiting on the person:\n");
     return { first, todos: rest.split("\nDecisions:")[0]!.split("\n") };
   }
   return {
