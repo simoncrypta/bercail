@@ -19,6 +19,7 @@ import {
   blockedPrompt,
   cutToolCall,
   deskInfo,
+  guardReloadSince,
   hc,
   isArray,
   isObject,
@@ -209,6 +210,11 @@ const RESTS = new Set(["done", "idle", "error"]);
 // run ends; a desk that rests right after this had no run, so nothing finished.
 const COMPACTING = "Compacting context";
 
+// How long after its turn ended for the guard's reload a desk has to go on
+// before its finish is sent. It takes a few seconds; hc's heartbeat, every
+// 15 s, moves a quiet stream past it.
+const RELOAD_WAIT = 60_000;
+
 // Background Shep queues its own finish. A resting source row would let
 // Shep reconstruct a second one even without a follower event.
 const bgFinish = (desk: Labels, status: string) => desk.shep === "bg" && RESTS.has(status);
@@ -258,7 +264,9 @@ const deskCut = (
 // sequence number of the status event, when it had one. TURN is hc's turn
 // for that status, so Shep tells this finish from the desk's others. PROMPT
 // names a block (blockedPrompt), or is `stale` when hc no longer shows it:
-// then only a provider error's episode goes.
+// then only a provider error's episode goes. ENDED is when the turn ended, in
+// ms, for a finish that waited: it names the event, so two followers that waited
+// for one turn end write one file.
 export const deskChanged = (
   change: Labels & {
     readonly address: string;
@@ -267,10 +275,11 @@ export const deskChanged = (
     readonly turn: number;
     readonly seq?: string;
     readonly prompt?: string;
+    readonly ended?: number;
   },
 ) =>
   Effect.gen(function* () {
-    const { address, prev, status, seq = "", prompt = "" } = change;
+    const { address, prev, status, seq = "", prompt = "", ended } = change;
     let kind = classify(prev, status);
     if (kind === "none") {
       return;
@@ -279,7 +288,7 @@ export const deskChanged = (
     const space = yield* spaceInfo(change.space, change.cwd);
     const desk = yield* deskInfo(change.cwd, change.app, change.issue, change.issueTitle);
     // Keep distinct stream events apart even when queued in the same second.
-    const seconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    const seconds = Math.floor((ended ?? (yield* Clock.currentTimeMillis)) / 1000);
     let eventId = `${address}:${kind}:${seconds}${seq === "" ? "" : `.${seq}`}:${process.pid}`;
     const providerError = at(desk.result ?? undefined, "provider_error");
     if (at(providerError, "completion") === "incomplete") {
@@ -322,19 +331,28 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
     // turn event. One whose turn event does not come is dropped, and
     // the desk's next snapshot brings its finish back.
     const held = new Map<string, { readonly desk: Labels; readonly now: string; readonly seq: string }>();
+    // A finish that waits for the guard's reload (guardReloadSince), until then:
+    // dropped once the desk works again, else sent. The desk keeps its status and
+    // source row from before, so Shep reconstructs no notice from it.
+    const reloads = new Map<
+      string,
+      { readonly desk: Labels; readonly now: string; readonly ended: number; readonly until: number }
+    >();
     let lastStatusSeq = 0n;
     let observedAt = "";
 
-    const forget = (address: string) => {
-      prev.delete(address);
-      met.delete(address);
-      source.delete(address);
-      worked.delete(address);
-      turns.delete(address);
-      confirmed.delete(address);
-      said.delete(address);
-      held.delete(address);
-    };
+    const forget = (address: string) =>
+      Effect.gen(function* () {
+        yield* release(address);
+        prev.delete(address);
+        met.delete(address);
+        source.delete(address);
+        worked.delete(address);
+        turns.delete(address);
+        confirmed.delete(address);
+        said.delete(address);
+        held.delete(address);
+      });
 
     // The desk's row in the source projection. TURN is hc's turn in the one
     // lookup STATUS came from, when it did; else the desk's turn as last known.
@@ -390,8 +408,16 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
       }
     };
 
-    // A desk's new status, from a snapshot or a status event.
-    const status = (address: string, desk: Labels, now: string, seq: string, hasWorked: boolean, snapshot = false) =>
+    // Queue the event of a desk's new status, and project its row.
+    const take = (
+      address: string,
+      desk: Labels,
+      now: string,
+      seq: string,
+      hasWorked: boolean,
+      snapshot = false,
+      ended?: number,
+    ) =>
       Effect.gen(function* () {
         const before = prev.get(address);
         const { taken, prompt } = yield* takes(address, now, snapshot);
@@ -404,6 +430,7 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
             turn: turns.get(address) ?? 0,
             seq,
             prompt,
+            ended,
           });
         }
         // Idle or done, and this follower never saw it work: a desk met for
@@ -420,6 +447,49 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         }
         prev.set(address, now);
         yield* project(address, desk, now, undefined, prompt === "" ? undefined : prompt);
+      });
+
+    // Send the finish that waited for the guard's reload: the desk did not go on.
+    const release = (address: string) =>
+      Effect.gen(function* () {
+        const wait = reloads.get(address);
+        if (wait !== undefined) {
+          reloads.delete(address);
+          yield* take(address, wait.desk, wait.now, "", true, false, wait.ended);
+        }
+      });
+
+    // A desk's new status, from a snapshot or a status event.
+    const status = (address: string, desk: Labels, now: string, seq: string, hasWorked: boolean, snapshot = false) =>
+      Effect.gen(function* () {
+        const wait = reloads.get(address);
+        const before = prev.get(address);
+        const change = classify(before ?? "", now);
+        // A desk a new follower meets at rest may be in the last one's wait, unless
+        // it went on and was cut since.
+        const metAtRest =
+          snapshot &&
+          before === undefined &&
+          (now === "done" || now === "idle") &&
+          (yield* cutToolCall(address, desk.cwd)) === undefined;
+        if (change === "finished" || metAtRest) {
+          const ended = wait === undefined ? yield* guardReloadSince(address, desk.cwd) : undefined;
+          const next = wait ?? (ended === undefined ? undefined : { ended, until: ended + RELOAD_WAIT });
+          if (next !== undefined && next.until > (yield* Clock.currentTimeMillis)) {
+            prev.set(address, before ?? "working");
+            reloads.set(address, { ...next, desk, now });
+            return;
+          }
+        }
+        // Neither work nor a new block, which is sent as itself: the wait is over.
+        if (now !== "working" && change !== "blocked") {
+          yield* release(address);
+        }
+        yield* take(address, desk, now, seq, hasWorked, snapshot);
+        // A block hc no longer shows was not taken: the wait goes on.
+        if (prev.get(address) === now) {
+          reloads.delete(address);
+        }
       });
 
     // hc gave a desk's turn: take it, and the status held for it.
@@ -443,7 +513,7 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
       Effect.gen(function* () {
         const terminal = yield* hc("get", address, "--json");
         if (terminal === undefined || !isLiveAgent(terminal, roots)) {
-          forget(address);
+          yield* forget(address);
           return undefined;
         }
         const { address: _, status: looked, turn, ...desk } = deskOf(terminal);
@@ -498,7 +568,12 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
             if (now !== "working") {
               held.delete(address);
             }
+            const last = turns.get(address);
             yield* confirm(address, Number(turn) || 0);
+            // It went on, and another turn ended in the gap before this snapshot.
+            if (now === "working" && turns.get(address) !== last) {
+              yield* release(address);
+            }
             yield* status(address, desk, now, "", now === "working" || turn !== "0", true);
             continue;
           }
@@ -523,11 +598,12 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
           }
           if (type === "finished" || type === "removed" || type === "lost") {
             // Forget it, so a reused address starts fresh.
-            forget(address);
+            yield* forget(address);
             dirty = true;
             continue;
           }
           if (type === "restarted") {
+            yield* release(address);
             prev.delete(address);
             worked.delete(address);
             turns.delete(address);
@@ -552,11 +628,19 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
           if (type === "status") {
             const last = said.get(address);
             const left = last === "working" && row.status !== "working";
-            const compacting = row.status === "working" && row.msg === COMPACTING && prev.get(address) !== "working";
+            const wait = reloads.get(address);
+            const resting = prev.get(address) !== "working" || wait !== undefined;
+            const compacting = row.status === "working" && row.msg === COMPACTING && resting;
             said.set(address, compacting ? "compacting" : row.status);
             held.delete(address);
             // The desk keeps its status, turn and source row from before.
-            if (compacting || (last === "compacting" && RESTS.has(row.status))) {
+            // An error while its finish waits is a block.
+            const failed = wait !== undefined && row.status === "error";
+            if (compacting || (last === "compacting" && RESTS.has(row.status) && !failed)) {
+              // A desk that compacts before it goes on has its whole wait after.
+              if (wait !== undefined) {
+                reloads.set(address, { ...wait, until: (yield* Clock.currentTimeMillis) + RELOAD_WAIT });
+              }
               continue;
             }
             if (left && !confirmed.has(address)) {
@@ -575,8 +659,15 @@ export const follow = <E, R>(lines: Stream.Stream<string, E, R>) =>
         if (snapped) {
           for (const address of met.keys()) {
             if (!seen.has(address)) {
-              forget(address);
+              yield* forget(address);
             }
+          }
+        }
+        const time = yield* Clock.currentTimeMillis;
+        for (const [address, { until }] of reloads) {
+          if (until <= time && said.get(address) !== "compacting") {
+            yield* release(address);
+            dirty = true;
           }
         }
         if (snapped || dirty) {

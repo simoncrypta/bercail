@@ -205,12 +205,9 @@ export const deskInfo = (path: string, agent: string, issue = "", issueTitle = "
 
 export type DeskInfo = Effect.Success<ReturnType<typeof deskInfo>>;
 
-// The tool use a desk's Pi session ends on with a call that has no result
-// after it, as <session>.<entry id>, and the pid the desk record names. A
-// message that stopped aborted or on an error runs no calls. Undefined when
-// the session does not end so, or the record names no session file for this
-// folder.
-export const cutToolCall = (address: string, cwd: string) =>
+// The desk's record and the lines of the Pi session it names; undefined when
+// the record names no session file for this folder.
+const deskSession = (address: string, cwd: string) =>
   Effect.gen(function* () {
     const paths = yield* Paths;
     const record = parse((yield* readFile(paths.join(paths.state, "desk-sessions", `${address}.json`))) ?? "");
@@ -218,7 +215,21 @@ export const cutToolCall = (address: string, cwd: string) =>
     if (typeof file !== "string" || at(record, "cwd") !== cwd) {
       return undefined;
     }
-    const lines = ((yield* readFile(file)) ?? "").split("\n");
+    return { record, lines: ((yield* readFile(file)) ?? "").split("\n") };
+  });
+
+// The tool use a desk's Pi session ends on with a call that has no result
+// after it, as <session>.<entry id>, and the pid the desk record names. A
+// message that stopped aborted or on an error runs no calls. Undefined when
+// the session does not end so, or the record names no session file for this
+// folder.
+export const cutToolCall = (address: string, cwd: string) =>
+  Effect.gen(function* () {
+    const found = yield* deskSession(address, cwd);
+    if (found === undefined) {
+      return undefined;
+    }
+    const { record, lines } = found;
     const answered = new Set<Json | undefined>();
     for (let i = lines.length - 1; i >= 0; i--) {
       const entry = parse(lines[i]);
@@ -240,6 +251,41 @@ export const cutToolCall = (address: string, cwd: string) =>
       return cut && typeof id === "string"
         ? { call: `${text(or(at(record, "session"), ""))}.${id}`, pid: at(record, "pid") }
         : undefined;
+    }
+    return undefined;
+  });
+
+// How the guard's refusal starts when its file changed and Pi reloads it once
+// the turn ends (staleGuard in bstack/pi/extensions/guard.ts).
+const GUARD_RELOADS = "bercail's guard changed on disk after this Pi loaded it (";
+
+// When the last turn in a desk's Pi session ended, in ms, if it stopped by
+// itself right after that refusal: the guard reloads, and the desk goes on.
+// Else undefined. The session can be ahead of hc's events, so what the desk did
+// since is passed over, but not a message from someone, nor a turn that stopped
+// any other way.
+export const guardReloadSince = (address: string, cwd: string) =>
+  Effect.gen(function* () {
+    const lines = (yield* deskSession(address, cwd))?.lines ?? [];
+    let ended: number | undefined;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const entry = parse(lines[i]);
+      const message = at(entry, "type") === "message" ? at(entry, "message") : undefined;
+      const role = at(message, "role");
+      if (role === "user") {
+        return undefined;
+      }
+      if (ended !== undefined && role === "toolResult") {
+        const content = at(message, "content");
+        const said = at(isArray(content) ? content[0] : undefined, "text");
+        return typeof said === "string" && said.startsWith(GUARD_RELOADS) ? ended : undefined;
+      }
+      if (role === "assistant" && at(message, "stopReason") !== "toolUse") {
+        if (ended !== undefined || at(message, "stopReason") !== "stop") {
+          return undefined;
+        }
+        ended = Date.parse(text(at(entry, "timestamp") ?? ""));
+      }
     }
     return undefined;
   });

@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest";
-import { ConfigProvider, Effect, Layer, Stream } from "effect";
+import { Clock, ConfigProvider, Effect, Layer, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { eventText, type Agent } from "../src/notify/inbox.ts";
 import { deskChanged, follow, run } from "../src/notify/follow.ts";
@@ -501,13 +501,13 @@ describe("finishes and blocks", () => {
     }));
 });
 
-// t9's Pi session s1 holding MESSAGES, and the desk record naming it for Pi
-// PID in FOLDER.
-const piSession = (messages: ReadonlyArray<object>, folder = desk, pid = 4242) => {
+// t9's Pi session s1 holding MESSAGES, written at AT, and the desk record naming
+// it for Pi PID in FOLDER.
+const piSession = (messages: ReadonlyArray<object>, folder = desk, pid = 4242, at = 0) => {
   const file = join(dir, "s1.jsonl");
   const entries = [
     { type: "session", id: "s1" },
-    ...messages.map((message, i) => ({ type: "message", id: `e${i}`, message })),
+    ...messages.map((message, i) => ({ type: "message", id: `e${i}`, timestamp: new Date(at).toISOString(), message })),
   ];
   writeFileSync(file, entries.map((e) => `${JSON.stringify(e)}\n`).join(""));
   mkdirSync(join(state, "bercail/desk-sessions"), { recursive: true });
@@ -595,6 +595,178 @@ describe("cut turns", () => {
       piSession([prompt, toolCall]);
       yield* following(event("idle"));
       expect(kinds()).toEqual([]);
+    }));
+});
+
+// A command refused because the guard's file changed: Pi ends the turn, reloads
+// the guard, and the guard's message starts the next one.
+describe("guard reloads", () => {
+  const guard = readFileSync(join(ROOT, "bstack/pi/extensions/guard.ts"), "utf8");
+  const says = (name: string) => new RegExp(`^const ${name} =\\n  "(.*)";$`, "m").exec(guard)?.[1] ?? "";
+  const answers = (text: string) => ({ ...toolResult, content: [{ type: "text", text }] });
+  const refusal = answers(says("staleGuard"));
+  const refused = [prompt, toolCall, refusal, reply];
+  // The session as MESSAGES leave it now, and hc's lines for that turn's end, its third.
+  const ends = (messages: ReadonlyArray<object> = refused, folder = desk) =>
+    Effect.gen(function* () {
+      piSession(messages, folder, 4242, yield* Clock.currentTimeMillis);
+      return [event("working", 2), statusEvent("done"), turnEvent(3, "done")];
+    });
+  const seconds = (count: number) => Array.from({ length: count }, () => heartbeat(9));
+  const sent = () => events().map((e) => [e.kind, e.agent.status, e.agent.turn]);
+
+  test("a turn that ends for the guard's reload is no finish once the desk goes on; its real end is", () =>
+    Effect.gen(function* () {
+      const resumed = [...(yield* ends()), statusEvent("idle"), ...seconds(5), statusEvent("working")];
+      yield* following(...resumed, ...seconds(90));
+      expect(sent()).toEqual([]);
+      expect(source().desks[0]?.agent).toMatchObject({ status: "working", turn: 3 });
+      yield* ends([...refused, toolCall, toolResult, reply]);
+      yield* following(event("working", 3), statusEvent("done"), turnEvent(4, "done"));
+      expect(sent()).toEqual([["finished", "done", 4]]);
+    }));
+
+  test("a desk that never goes on after the refusal is reported finished a minute later, once", () =>
+    Effect.gen(function* () {
+      yield* following(...(yield* ends()), ...seconds(55));
+      expect(sent()).toEqual([]);
+      // Shep reconstructs a notice from a row at rest: there is none yet.
+      expect(sourceStatus()).toBe("working");
+      yield* following(...(yield* ends()), ...seconds(120));
+      expect(sent()).toEqual([["finished", "done", 3]]);
+      expect(source().desks[0]?.agent).toMatchObject({ status: "done", turn: 3 });
+    }));
+
+  test("a finish that waited is named by its turn's end, also when a status is the first line past the wait", () =>
+    Effect.gen(function* () {
+      yield* TestClock.adjust("5 seconds");
+      const lines = yield* ends();
+      const idle = Effect.as(TestClock.adjust("2 minutes"), statusEvent("idle"));
+      yield* follow(Stream.concat(Stream.fromIterable(lines), Stream.fromEffect(idle)));
+      expect(events().map((e) => e.event_id)).toEqual([`t9:finished:5:${process.pid}`]);
+    }));
+
+  test("a follower that restarts during the wait takes it up, and sends no finish the last one sent", () =>
+    Effect.gen(function* () {
+      yield* following(...(yield* ends()));
+      yield* following(event("done", 3), ...seconds(5), statusEvent("working"), ...seconds(90));
+      expect(sent()).toEqual([]);
+      yield* following(...(yield* ends()));
+      yield* following(event("done", 3), ...seconds(5));
+      expect(source().desks).toEqual([]);
+      yield* following(event("done", 3), ...seconds(60));
+      yield* following(event("done", 3), ...seconds(60));
+      expect(sent()).toEqual([["finished", "done", 3]]);
+      expect(source().desks[0]?.agent).toMatchObject({ status: "done", turn: 3 });
+      clearInbox();
+      yield* following(...(yield* ends()));
+      yield* following(event("done", 3), terminalEvent("finished"));
+      expect(sent()).toEqual([["finished", "done", 3]]);
+      yield* ends();
+      yield* following(event("idle", 3), ...seconds(60));
+      expect(sourceStatus()).toBe("idle");
+    }));
+
+  test("a desk that ends, restarts, leaves hc's list or loses its agent before it goes on is reported finished", () =>
+    Effect.gen(function* () {
+      for (const gone of [
+        terminalEvent("finished"),
+        terminalEvent("lost"),
+        terminalEvent("restarted"),
+        missed(empty),
+        statusEvent(""),
+      ]) {
+        yield* following(...(yield* ends()), gone);
+        expect(sent()).toEqual([["finished", "done", 3]]);
+        clearInbox();
+      }
+    }));
+
+  test("a prompt or an error before the desk goes on is a block; a prompt already gone leaves the finish to come", () =>
+    Effect.gen(function* () {
+      const t9 = hcDesk(["blocked"], ["Trust this folder?"]);
+      yield* following(...(yield* ends()), statusEvent("blocked"), ...seconds(90));
+      yield* following(...(yield* ends()), statusEvent("error"), ...seconds(90));
+      expect(sent()).toEqual([
+        ["blocked", "blocked", 3],
+        ["blocked", "error", 3],
+      ]);
+      clearInbox();
+      t9.statuses = ["done"];
+      yield* following(...(yield* ends()), statusEvent("blocked"), ...seconds(90));
+      expect(sent()).toEqual([["finished", "done", 3]]);
+    }));
+
+  test("a compaction before the desk goes on is no finish, however long; one it never goes on from is, or a block if it fails", () =>
+    Effect.gen(function* () {
+      const compacted = [
+        statusEvent("working", "t9", null, "Compacting context"),
+        ...seconds(90),
+        statusEvent("idle"),
+        turnEvent(4, "idle"),
+      ];
+      yield* following(...(yield* ends()), ...compacted, statusEvent("working"), ...seconds(90));
+      expect(sent()).toEqual([]);
+      yield* following(...(yield* ends()), ...compacted, ...seconds(90));
+      expect(kinds()).toEqual(["finished"]);
+      clearInbox();
+      const failed = [compacted[0], statusEvent("error"), turnEvent(4, "error")];
+      yield* following(...(yield* ends()), ...failed, ...seconds(90));
+      expect(kinds()).toEqual(["blocked"]);
+    }));
+
+  test("a resync keeps the wait; one that finds a later turn ended reports it", () =>
+    Effect.gen(function* () {
+      yield* following(...(yield* ends()), missed(event("done", 3)), missed(event("working", 3)), ...seconds(90));
+      expect(sent()).toEqual([]);
+      yield* following(...(yield* ends()), missed(event("working", 4)));
+      expect(kinds()).toEqual(["finished"]);
+      clearInbox();
+      yield* following(...(yield* ends()), missed(event("done", 3)), ...seconds(90));
+      expect(sent()).toEqual([["finished", "done", 3]]);
+    }));
+
+  test("a desk that restarts, then a resync that finds it at rest, is one finish", () =>
+    Effect.gen(function* () {
+      hcDesk(["done"]);
+      yield* following(...(yield* ends()), terminalEvent("restarted"), missed(event("done", 3)), ...seconds(90));
+      expect(sent()).toEqual([["finished", "done", 3]]);
+    }));
+
+  test("a desk that went on and was cut is reported cut by a new follower, not finished", () =>
+    Effect.gen(function* () {
+      hcDesk(["done"]);
+      yield* ends([...refused, toolCall]);
+      yield* following(event("done", 3), ...seconds(90));
+      expect(kinds()).toEqual(["cut"]);
+    }));
+
+  test("a follower behind the session still knows the reload's turn end, though the desk went on since", () =>
+    Effect.gen(function* () {
+      yield* following(
+        ...(yield* ends([...refused, { role: "system" }, toolCall, toolResult])),
+        statusEvent("working"),
+      );
+      expect(sent()).toEqual([]);
+    }));
+
+  test("any other turn end is reported at once", () =>
+    Effect.gen(function* () {
+      for (const [messages, folder] of [
+        // The person stopped it: the guard reloads, and the desk waits.
+        [[prompt, toolCall, refusal, assistant("aborted")], desk],
+        [[...refused, prompt], desk],
+        [[...refused, prompt, reply], desk],
+        [[...refused, reply], desk],
+        [[prompt, toolCall, answers(says("guardBroken")), reply], desk],
+        [[prompt, toolCall, answers(`guard.ts says: ${says("staleGuard")}`), reply], desk],
+        [refused, join(dir, "myapp")],
+        [[], desk],
+      ] as const) {
+        yield* following(...(yield* ends(messages, folder)));
+        expect(sent()).toEqual([["finished", "done", 3]]);
+        clearInbox();
+      }
     }));
 });
 
