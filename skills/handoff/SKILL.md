@@ -75,7 +75,7 @@ merge. Point `--worktree` at the PR's checkout (headless only). Pi has no
 `--add-dir`. A linked worktree's `.beads/redirect` points `bd` at the main
 checkout, so the agent can still run `bd` there.
 
-If `pi`, bd, or the issue is missing, the stage writes
+If `pi`, bd, bercail, or the issue is missing, the stage writes
 `<worktree>/.bercail/handoff-result.json` with status `blocked`, starts
 nothing, and exits nonzero. It does not fall through to another stage. The
 agent writes the same result file (`status`, `summary`, and bercail fills

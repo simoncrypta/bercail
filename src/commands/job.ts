@@ -13,6 +13,7 @@ import { mergeJob, supersedeJob } from "../jobs/merge.ts";
 import { addComment } from "../jobs/records.ts";
 import { job, list, listText, showText } from "../jobs/show.ts";
 import { JobError, mainOf, ownTrail, trailNumber, trailShow } from "../jobs/trails.ts";
+import { readRunLog } from "../piLog.ts";
 import { failAs, usage } from "./failed.ts";
 
 const repoFlag = Flag.String("repo").pipe(Flag.optional, Flag.withDescription("the trail's repo (default: here)"));
@@ -111,6 +112,14 @@ const supersede = Command.make(
     }).pipe(report),
 ).pipe(Command.withDescription("Close it with a pointer to where its work landed"));
 
+// Private, for the handoff scripts: what FILE, the log of a headless Pi run, says of it.
+const log = Command.make("log", { file: Argument.String("file") }, ({ file }) =>
+  readRunLog(file).pipe(
+    Effect.flatMap((run) => Console.log(JSON.stringify(run))),
+    report,
+  ),
+).pipe(Command.unlisted);
+
 const USAGE =
   "usage: bercail job show trail:<n> [--repo DIR] [--json] | comment trail:<n> [--repo DIR] (text on stdin) | list [--repo DIR] [--json] | id trail:<n> [--repo DIR] | merge trail:<n> [--change REPO/N] [--repo DIR] | supersede trail:<n> --with trail:<m>|COMMIT [--repo DIR]";
 
@@ -119,5 +128,5 @@ export const jobCommand = Command.make("job", {}, () =>
   repoOf(Option.none()).pipe(report, Effect.andThen(usage(`bercail job: ${USAGE}`))),
 ).pipe(
   Command.withDescription("A trail job in an Entire repo"),
-  Command.withSubcommands([show, comment, listCommand, id, merge, supersede]),
+  Command.withSubcommands([show, comment, listCommand, id, merge, supersede, log]),
 );

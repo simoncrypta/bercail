@@ -32,7 +32,8 @@ export function handoff(ctx: TestContext) {
   env.HANDOFF_PI_PROFILE = profile;
   env.HANDOFF_PI_BIN = join(dir, "bin/pi");
   env.HANDOFF_BD_BIN = join(dir, "bin/bd");
-  stub("bercail", "exit 1");
+  // Only the log of the run is the real bercail's to read.
+  stub("bercail", '[ "$1 $2" = "job log" ] || exit 1\nexec "$ROOT/bin/bercail" "$@"');
   stub(
     "bd",
     `case "$1" in

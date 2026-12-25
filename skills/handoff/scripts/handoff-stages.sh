@@ -296,16 +296,6 @@ handoff_pi_provider_error() {
   node "$(handoff_pi_profile)/extensions/provider-error.ts" "$1"
 }
 
-handoff_pi_session_id() {
-  local log="$1" id
-  [[ -f "$log" ]] || return 1
-  id="$(jq -r -s -R '
-    [ split("\n")[] | fromjson? | select(type == "object" and .type == "session") ][0].id // empty
-  ' "$log" 2>/dev/null)"
-  [[ -n "$id" && "$id" != null ]] || return 1
-  printf '%s' "$id"
-}
-
 handoff_pi_profile() {
   printf '%s' "${HANDOFF_PI_PROFILE:-$HOME/.local/share/bercail/pi}"
 }
@@ -475,7 +465,7 @@ handoff_headless_comment_text() {
 handoff_run_headless() {
   local stage="$1" worktree="$2" issue="$3" resume="$4" dry="$5" want="${6:-}"
   local model session="" resumed=0 prompt bd why
-  local result log bin="${HANDOFF_PI_BIN:-pi}" cmd_json out rc=0 tid present=false bd_present=false reason="" issue_title="" turn_failed=false
+  local result log bin="${HANDOFF_PI_BIN:-pi}" cmd_json out rc=0 turn tid present=false bd_present=false reason="" issue_title="" turn_failed=false
   local provider_error='null' incomplete=false prior_result='' role="${BERCAIL_ROLE:-lead}" phase="${BERCAIL_PHASE:-$stage}" candidate="${BERCAIL_CANDIDATE:-unknown}"
 
   command -v jq >/dev/null 2>&1 || handoff_die "jq is required"
@@ -536,6 +526,14 @@ handoff_run_headless() {
       cat -- "$result"; printf '\n'
       return 1
     fi
+    # Before the run, not after it: this is what reads its log. In $(...), here
+    # and there, a Ctrl-C ends the handoff; bercail's own exit 130 would not.
+    if ! turn="$(handoff_job log /dev/null)"; then
+      handoff_block "$result" "bercail job log does not run, so the outcome of a Pi run cannot be read. Put bercail on PATH, or run bercail update." "$session" || true
+      handoff_stamp_issue "$result" "$issue" "$issue_title"
+      cat -- "$result"; printf '\n'
+      return 1
+    fi
     [[ -z "$want" ]] || handoff_pi_model_check "$bin" "$HANDOFF_PI_LEAD" "$model"
   fi
 
@@ -583,17 +581,24 @@ handoff_run_headless() {
   (cd "$worktree" && "${HANDOFF_START_ARGV[@]}" >"$log" 2>&1)
   rc=$?
   set -e
-  tid="$(handoff_pi_session_id "$log" || true)"
+  # A log that cannot be read, here or for its provider error, may hide a failed
+  # turn, so it counts as one.
+  turn="$(handoff_job log "$log")" || turn='{"failed":true}'
+  tid="$(jq -r '.session_id // empty' <<<"$turn" || true)"
   if [[ -n "$tid" && "$tid" != "$session" ]]; then
     printf 'handoff: Pi session header is %s, not %s; using the header\n' "$tid" "$session" >&2
     session="$tid"
     out="$(jq --arg session_id "$session" '.session_id = $session_id' <<<"$out")"
   fi
-  if pi_turn_failed "$log"; then
+  if ! jq -e '.failed == false' <<<"$turn" >/dev/null; then
     rc=1
     turn_failed=true
   fi
-  provider_error="$(handoff_pi_provider_error "$log")"
+  if ! provider_error="$(handoff_pi_provider_error "$log")"; then
+    provider_error=null
+    rc=1
+    turn_failed=true
+  fi
   # Structured refusal/safety may normalize to a clean stop. The extension projects it before exit.
   if [[ -f "$result" ]] && [[ "$(jq -r --arg session "$session" '
     .provider_error | select(.session_id == $session and (.reason | IN("provider_safety_block", "auth_expired_or_denied", "usage_limit", "transient_transport", "model_refusal", "unknown_provider_error"))) | .reason

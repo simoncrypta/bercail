@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { handoff } from "./handoff.ts";
+import { handoff, spawn } from "./handoff.ts";
 
 const session = "11111111-2222-4333-8444-555555555555";
 const safety = "content was flagged for possible cybersecurity risk";
@@ -38,6 +38,55 @@ it("an unavailable TypeScript runtime blocks before making any provider request"
     status: "blocked",
     summary: expect.stringContaining("Node.js with built-in TypeScript support"),
   });
+});
+
+it("a bercail that cannot read the log of a run blocks before making any provider request", (ctx) => {
+  const { stub, blocked, result } = headless(ctx);
+  stub("bercail", "exit 2");
+  blocked();
+  expect(result()).toMatchObject({
+    status: "blocked",
+    issue: "example-237",
+    summary: expect.stringContaining("bercail job log does not run"),
+  });
+});
+
+// Each breaks once Pi has run, past the checks before it.
+it.for([
+  ["the log is gone", 'rm "$PWD/.bercail/start.log"'],
+  ["bercail does not read it", `printf '#!/bin/sh\\nexit 1\\n' >"$PWD/bin/bercail"`],
+  ["bercail answers with no JSON", `printf '#!/bin/sh\\necho oops\\n' >"$PWD/bin/bercail"`],
+  ["its provider error does not read", 'rm "$HANDOFF_PI_PROFILE/extensions/provider-error.ts"'],
+])("a run is failed, not the ready its agent wrote, when %s", ([, breaks], ctx) => {
+  const { stub, script, result } = headless(ctx);
+  stub("pi", `echo '${JSON.stringify(ready("all good", "proof.txt"))}' >"$BERCAIL_RESULT_PATH"\n${breaks}`);
+  const run = script('handoff_run_headless bstack "$PWD" example-237 "" 0');
+  expect(run.status, run.output).toBe(1);
+  expect(result()).toMatchObject({ status: "failed", summary: "all good" });
+});
+
+// Every process in the terminal's group gets the Ctrl-C, and bercail turns its own into exit 130.
+function interrupted(ctx: TestContext, log: string) {
+  const { dir, stub, run, file } = headless(ctx);
+  const written = `${JSON.stringify(ready("all good", "proof.txt"))}\n`;
+  stub(
+    "bercail",
+    `case "$*" in "job log "*${log}) trap 'exit 130' INT; kill -INT 0; sleep 5 ;; "job log "*) ;; *) exit 1 ;; esac`,
+  );
+  stub("pi", `printf '%s' '${written}' >"$BERCAIL_RESULT_PATH"`);
+  const spawned = [spawn, "--stage", "bstack", "--issue", "example-237", "--worktree", dir];
+  const ended = run(["bash", "-c", 'setsid --wait "$@"; exit $?', "ctrl-c", ...spawned], { cwd: dir });
+  expect(ended.status, ended.output).toBe(130);
+  return { file, written };
+}
+
+it("a Ctrl-C in the check before the run ends the handoff with no result", (ctx) => {
+  expect(existsSync(interrupted(ctx, "/dev/null").file)).toBe(false);
+});
+
+it("a Ctrl-C while the log is read ends the handoff, and leaves the agent's result as it wrote it", (ctx) => {
+  const { file, written } = interrupted(ctx, "/start.log");
+  expect(read(file)).toBe(written);
 });
 
 function ready(summary: string, evidence: string) {

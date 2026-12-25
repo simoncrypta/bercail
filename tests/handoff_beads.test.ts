@@ -127,8 +127,10 @@ spawn_headless() {
 jq -nc --arg sid "${"${BERCAIL_SESSION_ID:-none}"}" \
   '{status:"ready", summary:"ok", session_id:$sid}' >"$BERCAIL_RESULT_PATH"
 STUB
-  chmod +x "$stub"
-  (cd "$main" && HANDOFF_PI_BIN="$stub" HANDOFF_PI_PROFILE="$profile" \
+  # Only the log of the run is the real bercail's to read.
+  printf '#!/bin/sh\n[ "$1 $2" = "job log" ] || exit 1\nexec "%s/bin/bercail" "$@"\n' "$ROOT" >"$BATS_TEST_TMPDIR/bin/bercail"
+  chmod +x "$stub" "$BATS_TEST_TMPDIR/bin/bercail"
+  (cd "$main" && BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail" HANDOFF_PI_BIN="$stub" HANDOFF_PI_PROFILE="$profile" \
     "$ROOT/skills/handoff/scripts/handoff-spawn" \
     --stage bstack --issue "$id" --worktree "$wt" >/dev/null)
 }

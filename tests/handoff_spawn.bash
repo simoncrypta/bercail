@@ -38,8 +38,11 @@ esac
 STUB
   chmod +x "$BATS_TEST_TMPDIR/bdbin/bd"
   export HANDOFF_BD_BIN="$BATS_TEST_TMPDIR/bdbin/bd"
-  # The handoff comment asks for the repo policy. Never run the installed bercail.
-  export BERCAIL_BIN="$BATS_TEST_TMPDIR/no-bercail"
+  # The handoff comment asks for the repo policy: none here. Never run the
+  # installed bercail; this checkout's reads the log of a headless run.
+  printf '#!/bin/sh\n[ "$1 $2" = "job log" ] || exit 1\nexec "%s/bin/bercail" "$@"\n' "$ROOT" >"$BATS_TEST_TMPDIR/bdbin/bercail"
+  chmod +x "$BATS_TEST_TMPDIR/bdbin/bercail"
+  export BERCAIL_BIN="$BATS_TEST_TMPDIR/bdbin/bercail"
   export BD_KNOWN="$ISSUE"
   export BD_COMMENTS="$BATS_TEST_TMPDIR/bd-comments"
   : >"$BD_COMMENTS"
