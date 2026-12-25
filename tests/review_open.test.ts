@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { expect, it, onTestFinished, type TestContext } from "vite-plus/test";
+import { expect, it, onTestFinished, vi, type TestContext } from "vite-plus/test";
 import { isolate, ROOT, writeJson } from "./shell.ts";
 
 const setup = (ctx: TestContext, more = {}) => {
@@ -148,7 +148,11 @@ it("an Origin open does not wait for a browser that keeps origin's output open",
   const { open, tool, dir } = setup(ctx, { git: "origin" });
   const browser = `i=0; while [ $i -lt 100 ] && [ ! -e "${dir}/done" ]; do sleep 0.1; i=$((i+1)); done; : >"${dir}/closed"`;
   tool("origin", `(${browser}) 2>/dev/null &`);
-  onTestFinished(() => writeFileSync(join(dir, "done"), ""));
+  // Wait for it to end: isolate removes dir next, and with it the done file the loop looks for.
+  onTestFinished(async () => {
+    writeFileSync(join(dir, "done"), "");
+    await vi.waitFor(() => expect(existsSync(join(dir, "closed"))).toBe(true), 10_000);
+  }, 20_000);
   expect([open().status, existsSync(join(dir, "closed"))]).toEqual([0, false]);
 });
 
