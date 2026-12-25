@@ -1,6 +1,6 @@
 // What review-pr's reviewer runs as (src/reviewDesk.ts), the desk that has its session
-// (src/reviewSession.ts) and its turns (src/reviewTurn.ts, and headless in Bash),
-// through lib/review-desk.sh as the passes and the summary ask. The desk's Pi is a
+// (src/reviewSession.ts), and a pass's turn there or headless (src/reviewTurn.ts and
+// runPass in src/reviewRun.ts), through lib/review-desk.sh. The desk's Pi is a
 // stand-in that logs each signal, and so are hc, the Herdr app, Pi, gh, origin and gt:
 // no case may call one it does not replace.
 import { once } from "node:events";
@@ -18,7 +18,8 @@ import {
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, onTestFinished, type TestContext } from "vite-plus/test";
-import { isolate, ROOT } from "./shell.ts";
+import { end, pr, reply, sha } from "./review_pr_fixture.ts";
+import { isolate, json, ROOT, writeJson } from "./shell.ts";
 
 const session = "11111111-2222-4333-8444-555555555555";
 const sol = "openai/gpt-6.2-sol";
@@ -35,14 +36,18 @@ const locks = (stack: string) => readdirSync(stack).filter((name) => name.includ
 
 const setup = (ctx: TestContext) => {
   const shell = isolate();
-  const { dir, home, stub, run, start, needCompiled } = shell;
+  const { dir, home, stub, start, needCompiled } = shell;
   needCompiled(ctx);
-  for (const cli of ["hc", "herdr-app", "gh", "origin", "gt", "pi"])
+  for (const cli of ["hc", "herdr-app", "gh", "origin", "gt", "pi", "setsid"])
     stub(cli, `echo "${cli} $*" >>"${dir}/calls"; exit 1`);
   const profile = join(home, ".local/share/bercail/pi");
   const stack = join(dir, "stack 7");
-  const [inbox, out, err] = [join(stack, "desk/inbox"), join(stack, "pass.jsonl"), join(stack, "pass.err")];
-  for (const path of [profile, inbox]) mkdirSync(path, { recursive: true });
+  const card = join(stack, "pr-7", sha);
+  const [inbox, out, err] = [join(stack, "desk/inbox"), join(card, "pass.jsonl"), join(card, "pass.err")];
+  for (const path of [profile, inbox, card]) mkdirSync(path, { recursive: true });
+  writeJson(join(stack, "stack.json"), { owner: "acme", repo: "widgets", root: 7, current: 7, prs: [pr] });
+  // The last pass's card, which no pass but a ready one leaves.
+  writeJson(join(card, "review.json"), reply);
   const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
   // As bercail update deploys it, a flag it adds later included.
   const deploy = (argv: unknown, models = "claude=x\n") => {
@@ -57,27 +62,29 @@ const setup = (ctx: TestContext) => {
     `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review-desk.sh"; R_STACK="$1"; ${line}`,
     "review",
     stack,
-    session,
-    out,
-    err,
   ];
   // A desk's Pi: it logs every signal it gets, and outlives them.
   const desk = async (name = "up") => {
     const traps = ["TERM", "INT", "HUP", "USR1"].map((s) => `trap 'echo ${s} >>"${dir}/signals"' ${s}`).join("; ");
-    const child = start(["bash", "-c", `${traps}; echo up >"${dir}/${name}"; while :; do sleep 0.05; done`]);
+    const child = start([
+      "bash",
+      "-c",
+      `${traps}; echo up >"${dir}/${name}"; while [ -d "${dir}" ]; do sleep 0.05; done`,
+    ]);
     await until(() => read(join(dir, name)));
     return child.pid!;
   };
   const signals = () => read(join(dir, "signals"));
-  const turn = (where: "desk" | "headless") =>
-    start(bash(`_review_turn "$3" "$4" "a prompt" ${where === "desk" ? '"$2"' : ""}`));
+  const pass = `_review_take_over run-pass "$R_STACK" "\${R_WT-}" /x/bercail 7 ${sha}`;
+  const saved = () => json(join(card, "run.json"));
   const asked = async () => {
     await until(() => readdirSync(inbox).some((name) => name.endsWith(".json")));
     const file = join(inbox, readdirSync(inbox)[0]!);
     return { file, request: JSON.parse(read(file)) };
   };
   onTestFinished(() => expect(read(join(dir, "calls"))).toBe(""));
-  return { ...shell, stack, inbox, out, err, read, turn, asked, profile, run, bash, deploy, publish, desk, signals };
+  const files = { stack, card, inbox, out, err, profile };
+  return { ...shell, ...files, read, pass, saved, asked, bash, deploy, publish, desk, signals };
 };
 
 // The review space s1 on WT. hc says DESK of its one desk t9, or has none, and gives
@@ -93,7 +100,7 @@ const inSpace = ({ dir, stub, read, stack, bash }: ReturnType<typeof setup>) => 
     say("facts.json", desk ?? {});
     say("pi.json", { ...pi, session: "SESSION" });
   };
-  stub("herdr-app", `[ "$1" = ls ] && cat "${dir}/spaces.json"`);
+  stub("herdr-app", `[ "$1" != ls ] || cat "${dir}/spaces.json"`);
   const guarded = `[ -L "${stack}/desk-init.lock" ] && [ ! -e "${stack}/desk/pi.json" ] || echo unguarded >>"${dir}/calls"`;
   const starts = `${guarded}; env | grep -E '^(TERM|COLORTERM|BERCAIL_ROOT)=' | sort >"${dir}/env"; for id; do :; done
     ! grep -q pid "${dir}/pi.json" || sed "s/SESSION/$id/" "${dir}/pi.json" >"${stack}/desk/pi.json"`;
@@ -104,6 +111,28 @@ const inSpace = ({ dir, stub, read, stack, bash }: ReturnType<typeof setup>) => 
   const resumes = () => writeFileSync(join(stack, "desk.json"), JSON.stringify({ session_id: session }));
   const ask = (tree = wt) => bash(`R_WT="${tree}"; _review_desk_session`);
   return { wt, space, did, ask, resumes };
+};
+
+// PASS's shell line where the review desk is up, its Pi with the pid PID.
+const atDesk = (shell: ReturnType<typeof setup>, pid: number) => {
+  const { wt, space, resumes } = inSpace(shell);
+  shell.env.BERCAIL_HERDR_LAYOUT = `${ROOT}/config/worktrunk/herdr-layout.sh`;
+  resumes();
+  space({ status: { state: "idle" }, labels: { "bercail.review.session": session } });
+  const reviewer = { pid, session, model: sol, pin: null };
+  shell.publish(JSON.stringify(reviewer));
+  return { reviewer, line: `R_WT="${wt}"; ${shell.pass}` };
+};
+const settled = '{"type":"agent_settled","aborted":false}\n';
+const answers = (card: unknown) =>
+  `${JSON.stringify({ type: "session", id: session })}\n${end(JSON.stringify(card))}\n`;
+const answer = answers(reply);
+const stopped = {
+  status: "failed",
+  summary: "",
+  session_id: null,
+  finished_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT[\d:]{8}Z$/),
+  reason: "the pass stopped before it finished; see pass.err and pass.log",
 };
 
 const until = async (what: () => unknown) => {
@@ -118,10 +147,9 @@ const alive = (pid: number) => {
   }
 };
 
-it("takes the reviewer's argv as bercail update deployed it, and says what is wrong with one it cannot use", (ctx) => {
-  const { home, profile, run, bash, deploy } = setup(ctx);
-  const argv = () => run(bash(`_review_pi_argv; printf '[%s]' "\${R_PI[@]}"`));
-  expect(argv()).toEqual({ status: 0, output: `[pi][--model][${sol}:high][--no-extensions][-e][a file\n.ts]` });
+it("says what is wrong with a deployed reviewer it cannot use, and starts no pass", (ctx) => {
+  const { home, profile, run, bash, deploy, pass, card } = setup(ctx);
+  const argv = () => run(bash(pass));
   rmSync(join(profile, "review.json"));
   const missing = `review-pr needs bstack's Pi profile (${join(profile, "review.json")}); run bercail update`;
   expect(argv()).toEqual({ status: 1, output: `error: ${missing}\n` });
@@ -130,28 +158,25 @@ it("takes the reviewer's argv as bercail update deployed it, and says what is wr
   mkdirSync(join(home, ".config/bercail"), { recursive: true });
   writeFileSync(join(home, ".config/bercail/config.toml"), "[bstack]\ngpt_only = true\n");
   expect(argv()).toEqual({ status: 1, output: "GPT-only profile is not ready; run bercail reconfigure\n" });
+  expect(readdirSync(card)).toEqual(["review.json"]);
 });
 
 it("checks the profile with the pi-log.sh of its own lib, not of the one an update puts there", (ctx) => {
-  const { dir, run, bash } = setup(ctx);
+  const { dir, run, bash, pass } = setup(ctx);
   mkdirSync(join(dir, "lib-old"));
   copyFileSync(join(ROOT, "lib/review-desk.sh"), join(dir, "lib-old/review-desk.sh"));
   writeFileSync(join(dir, "lib-old/pi-log.sh"), "pi_profile_ready() { echo mine >&2; return 1; }\n");
-  const argv = bash("_review_pi_argv").map((word) =>
-    word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib-old/review-desk.sh`),
-  );
+  const argv = bash(pass).map((word) => word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib-old/review-desk.sh`));
   expect(run(argv)).toEqual({ status: 1, output: "mine\n" });
 });
 
 it("says nothing of a profile check that a Ctrl-C ended before bercail saw its own", (ctx) => {
-  const { dir, run, bash } = setup(ctx);
+  const { dir, run, bash, pass } = setup(ctx);
   mkdirSync(join(dir, "lib"));
   copyFileSync(join(ROOT, "lib/review-desk.sh"), join(dir, "lib/review-desk.sh"));
   writeFileSync(join(dir, "lib/pi-log.sh"), "pi_profile_ready() { kill -INT $$; sleep 1; }\n");
-  const argv = bash("_review_pi_argv").map((word) =>
-    word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib/review-desk.sh`),
-  );
-  expect(run(argv)).toEqual({ status: 1, output: "" });
+  const argv = bash(pass).map((word) => word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib/review-desk.sh`));
+  expect(run(argv)).toEqual({ status: 130, output: "" });
 });
 
 it("trusts a desk only while its Pi runs this session on the deployed model and pin", async (ctx) => {
@@ -316,116 +341,169 @@ for (const signal of ["SIGTERM", "SIGHUP"] as const) {
   });
 }
 
-it("a desk turn sends one request and ends with the desk's answer", async (ctx) => {
-  const { inbox, out, err, stack, publish, desk, turn, asked, signals, read } = setup(ctx);
-  const reviewer = { pid: await desk(), session, model: sol, pin: null };
-  publish(JSON.stringify(reviewer));
+it("a pass in the desk sends one request, saves the desk's answer and starts the summary", async (ctx) => {
+  const shell = setup(ctx);
+  const { dir, inbox, out, err, stack, card, stub, start, bash, desk, asked, saved, signals, read } = shell;
+  const { reviewer, line } = atDesk(shell, await desk());
+  stub("setsid", `echo "$*" >>"${dir}/spawned"`);
   // An earlier turn's files must neither end this one nor cancel it.
-  const settled = '{"type":"agent_settled","aborted":false}\n';
-  for (const file of [out, `${out}.cancel`]) writeFileSync(file, settled);
-  const child = turn("desk");
+  for (const file of [out, `${out}.cancel`, err]) writeFileSync(file, settled);
+  const child = start(bash(line));
   const { file, request } = await asked();
   expect(file).toMatch(/\/\d{19}-\d+\.json$/);
-  expect(request).toEqual({ prompt: "a prompt", out, pid: child.pid, reviewer });
-  expect(existsSync(`${out}.cancel`)).toBe(false);
+  const prompt = expect.stringMatching(`^Review the PR in pr-7/${sha}/ .* in pr-7/${sha}/source/ `);
+  expect(request).toEqual({ prompt, out, pid: child.pid, reviewer });
+  expect([existsSync(`${out}.cancel`), locks(stack), locks(card)]).toEqual([false, ["desk-pass.lock"], ["pass.lock"]]);
+  expect(existsSync(join(card, "review.json"))).toBe(false);
   renameSync(file, join(stack, "taken"));
-  writeFileSync(out, '{"type":"message_end","message":"agent"}\n');
+  writeFileSync(out, answer);
   await sleep(700);
   expect(child.exitCode).toBeNull();
-  writeFileSync(out, settled);
+  writeFileSync(out, answer + settled);
   expect(await once(child, "exit")).toEqual([0, null]);
-  expect([read(err), readdirSync(inbox), signals()]).toEqual(["", [], ""]);
-  expect(existsSync(`${out}.cancel`)).toBe(false);
+  const summary = "1 decisions, 1 undocumented, 1 unmet, description thin, 0 questions";
+  const { finished_at } = stopped;
+  expect(saved()).toEqual({ session_id: session, summary, status: "ready", seconds: expect.any(Number), finished_at });
+  expect(json(join(card, "review.json"))).toMatchObject({ pr: 7, head_sha: sha, session_id: session, ...reply });
+  expect([read(err), readdirSync(inbox), locks(stack), locks(card), signals()]).toEqual(["", [], [], [], ""]);
+  expect(read(join(dir, "spawned"))).toBe(`-f /x/bercail review-pr summarize --stack ${stack}\n`);
 });
 
-// A caller stops its job with TERM, and timeout(1) the whole group. A closed terminal
-// sends HUP to the group: there the caller's own finish (lib/review.sh) ends the turn.
-const caller = `source "$ROOT/lib/review.sh"; R_DIR="$R_STACK"; trap _review_run_finish EXIT
-  _review_turn "$3" "$4" "a prompt" "$2" & R_CHILD=$!; wait "$R_CHILD"`;
-const stops = [
-  ["stopped", 1, "SIGTERM"],
-  ["timed out with its group", -1, "SIGTERM"],
-  ["whose terminal closed", -1, "SIGHUP"],
-] as const;
-for (const [how, who, signal] of stops) {
+for (const [who, signal, status] of [
+  [1, "SIGINT", 130],
+  [1, "SIGTERM", 143],
+  [-1, "SIGTERM", 143],
+  [-1, "SIGHUP", 129],
+] as const) {
   it.for([false, true])(
-    `a desk turn ${how} leaves no process or request (the desk took it: %s)`,
+    `a desk pass ended by ${signal} to ${who < 0 ? "its group" : "it alone"} leaves no request, lock or card (the desk took it: %s)`,
     async (taken, ctx) => {
-      const { inbox, out, stack, start, bash, publish, desk, turn, asked, signals } = setup(ctx);
+      const shell = setup(ctx);
+      const { inbox, out, stack, card, start, bash, desk, asked, saved, signals } = shell;
       const live = await desk();
-      publish(JSON.stringify({ pid: live, session, model: sol, pin: null }));
-      const child = signal === "SIGHUP" ? start(bash(caller)) : turn("desk");
-      const { file, request } = await asked();
+      const child = start(bash(atDesk(shell, live).line));
+      const { file } = await asked();
       if (taken) renameSync(file, join(stack, "taken"));
+      const ended = once(child, "exit");
       process.kill(who * child.pid!, signal);
-      const [code] = await once(child, "exit");
+      expect(await ended).toEqual([status, null]);
       // review.ts ends a turn it took when it sees the cancel file, and removes it.
       expect([readdirSync(inbox), existsSync(`${out}.cancel`)]).toEqual([[], taken]);
-      expect([alive(request.pid), alive(live), signals()]).toEqual([false, true, ""]);
-      expect(code).toBe(signal === "SIGHUP" ? null : 130);
+      expect([saved(), existsSync(join(card, "review.json"))]).toEqual([stopped, false]);
+      expect([locks(stack), locks(card), alive(live), signals()]).toEqual([[], [], true, ""]);
     },
   );
 }
 
-it("a Ctrl-C or a closed terminal that reaches only the turn does not end it: that is its caller's to do", async (ctx) => {
-  const { inbox, out, publish, desk, turn, asked } = setup(ctx);
-  publish(JSON.stringify({ pid: await desk(), session, model: sol, pin: null }));
-  const child = turn("desk");
-  const { file } = await asked();
-  for (const signal of ["SIGINT", "SIGHUP"] as const) child.kill(signal);
-  await sleep(700);
-  expect([child.exitCode, child.signalCode, existsSync(file)]).toEqual([null, null, true]);
-  child.kill("SIGTERM");
-  expect(await once(child, "exit")).toEqual([130, null]);
-  expect([readdirSync(inbox), existsSync(`${out}.cancel`)]).toEqual([[], false]);
+it("in the background of a script a pass outlasts a Ctrl-C and a pause, and a blocked one starts no summary", async (ctx) => {
+  const shell = setup(ctx);
+  const { dir, out, start, bash, desk, asked, read, saved } = shell;
+  const { line } = atDesk(shell, await desk());
+  // A shell of its own, as bercail is: in a subshell of this one a pause ends no wait.
+  const script = `{ "$@"; echo "ended $?" >"${dir}/status"; } & trap : INT; wait || wait`;
+  const caller = start(["bash", "-c", script, "script", ...bash(line)]);
+  const { request } = await asked();
+  const ended = once(caller, "exit");
+  process.kill(-caller.pid!, "SIGINT");
+  process.kill(request.pid, "SIGSTOP");
+  await sleep(300);
+  process.kill(request.pid, "SIGCONT");
+  writeFileSync(out, answers({ blocked: "no diff" }) + settled);
+  expect([await ended, read(join(dir, "status"))]).toEqual([[0, null], "ended 0\n"]);
+  expect(saved().status).toBe("blocked");
 });
 
-it("a desk that is replaced ends the turn, and neither desk is signaled", async (ctx) => {
-  const { inbox, out, err, publish, desk, turn, asked, signals, read } = setup(ctx);
+it("a desk that is replaced ends the pass, and neither desk is signaled", async (ctx) => {
+  const shell = setup(ctx);
+  const { inbox, out, err, start, bash, run, publish, desk, asked, saved, signals, read } = shell;
   const [first, second] = [await desk(), await desk("other")];
-  const record = { pid: first, session, model: sol, pin: null };
-  publish(JSON.stringify(record));
-  const child = turn("desk");
+  const { line, reviewer } = atDesk(shell, first);
+  const child = start(bash(line));
   await asked();
-  publish(JSON.stringify({ ...record, pid: second }));
+  publish(JSON.stringify({ ...reviewer, pid: second }));
   expect(await once(child, "exit")).toEqual([1, null]);
-  expect(read(err)).toBe("the review desk exited before the turn finished\n");
+  const why = "the review desk exited before the turn finished";
+  expect([read(err), saved().reason]).toEqual([`${why}\n`, `pi exited 1: ${why}`]);
   expect([readdirSync(inbox), existsSync(`${out}.cancel`), signals()]).toEqual([[], false, ""]);
   expect([alive(first), alive(second)]).toEqual([true, true]);
-  // The new desk is not on this session: nothing is asked of it.
-  publish(JSON.stringify({ ...record, session: "other" }));
-  expect(await once(turn("desk"), "exit")).toEqual([1, null]);
-  expect([read(err), readdirSync(inbox)]).toEqual([refusal, []]);
+  // The new desk is not on this session: nothing is asked of it, and the last result stays.
+  const last = saved();
+  publish(JSON.stringify({ ...reviewer, session: "other" }));
+  expect(run(bash(line))).toEqual({ status: 1, output: refusal });
+  expect([saved(), readdirSync(inbox)]).toEqual([last, []]);
 });
 
-it("a headless turn is Pi in the stack dir, on the plan and with its own exit status", async (ctx) => {
-  const { env, stub, stack, out, err, turn, read } = setup(ctx);
+it("asks nothing of a desk that changed while the pass waited for it", async (ctx) => {
+  const shell = setup(ctx);
+  const { dir, stack, inbox, stub, run, bash, desk, saved, read, err } = shell;
+  const { line, reviewer } = atDesk(shell, await desk());
+  // Another pass has the desk, and lets go a while after this one looked it up.
+  symlinkSync(String(process.pid), join(stack, "desk-pass.lock"));
+  writeJson(join(dir, "changed"), { ...reviewer, pin: sol });
+  const later = `(sleep 1.5; cp "${dir}/changed" "${stack}/desk/pi.json"; rm "${stack}/desk-pass.lock") >/dev/null 2>&1 &`;
+  stub("hc", `case "$1" in ls) cat "${dir}/desks.json" ;; get) cat "${dir}/facts.json"; ${later} ;; esac`);
+  expect(run(bash(line)).status).toBe(1);
+  expect([read(err), saved().status, readdirSync(inbox)]).toEqual([refusal, "failed", []]);
+});
+
+it("a pass waits for a gather, and a headless one starts no summary", async (ctx) => {
+  const { dir, stub, stack, card, start, bash, pass, saved, read } = setup(ctx);
+  writeFileSync(join(dir, "answer"), answer);
+  stub("pi", `cat "${dir}/answer"`);
+  const gather = join(stack, "context.lock");
+  symlinkSync(String(process.pid), gather);
+  const child = start(bash(pass));
+  // Long enough for its first try at the lock.
+  await sleep(1000);
+  expect(child.exitCode).toBeNull();
+  rmSync(gather);
+  expect(await once(child, "exit")).toEqual([0, null]);
+  expect(saved().status).toBe("ready");
+  // With its decimal, a whole number of seconds included.
+  expect(read(join(card, "run.json"))).toMatch(/"seconds": \d+\.\d,/);
+});
+
+it("a pass of a head the stack has moved on from fails, and drops that head's card", (ctx) => {
+  const { stack, card, run, bash, pass, saved } = setup(ctx);
+  writeJson(join(stack, "stack.json"), {
+    ...json(join(stack, "stack.json")),
+    prs: [{ ...pr, head_sha: "b".repeat(40) }],
+  });
+  expect(run(bash(pass)).status).toBe(1);
+  const heads = `queued head ${sha.slice(0, 7)} is not the gathered head bbbbbbb`;
+  expect(saved().reason).toBe(`${heads} in stack.json; run review-pr again`);
+  expect([existsSync(join(card, "review.json")), locks(card)]).toEqual([false, []]);
+});
+
+it("a headless turn is Pi in the stack dir, on the plan, and its failure is the pass's", async (ctx) => {
+  const { env, stub, stack, card, out, err, run, bash, pass, saved, read } = setup(ctx);
   Object.assign(env, { ANTHROPIC_API_KEY: "key", ANTHROPIC_BASE_URL: "url", ANTHROPIC_AUTH_TOKEN: "token" });
   stub(
     "pi",
     `pwd; printf '[%s]' "$@"; env | grep -E '^(ANTHROPIC_|BERCAIL_(ROOT|GPT)|PWD=)' | sort; echo why >&2; exit 3`,
   );
-  expect(await once(turn("headless"), "exit")).toEqual([3, null]);
+  expect(run(bash(pass)).status).toBe(1);
   const argv = ["--model", `${sol}:high`, "--no-extensions", "-e", "a file\n.ts", "-p", "--mode", "json"];
-  const rest = ["--session-dir", `${stack}/sessions`, "--", "a prompt"];
-  const said = `${stack}\n${[...argv, ...rest].map((arg) => `[${arg}]`).join("")}BERCAIL_GPT_SEAT=judge\nPWD=${stack}\n`;
-  expect([read(out), read(err)]).toEqual([said, "why\n"]);
+  const said = `${stack}\n${[...argv, "--session-dir", `${stack}/sessions`, "--"].map((arg) => `[${arg}]`).join("")}`;
+  expect(read(out).startsWith(`${said}[Review the PR in pr-7/${sha}/ `)).toBe(true);
+  expect(read(out).endsWith(`block.]BERCAIL_GPT_SEAT=judge\nPWD=${stack}\n`)).toBe(true);
+  expect([read(err), saved().reason]).toEqual(["why\n", "pi exited 3: why"]);
+  expect([existsSync(join(card, "review.json")), locks(stack), locks(card)]).toEqual([false, [], []]);
 });
 
-for (const [who, signal] of [
-  [1, "SIGTERM"],
-  [-1, "SIGTERM"],
-  [1, "SIGKILL"],
+for (const [who, signal, status] of [
+  [1, "SIGTERM", 143],
+  [-1, "SIGTERM", 143],
+  [-1, "SIGINT", 130],
 ] as const) {
-  it(`a headless turn ended by ${signal} to ${who < 0 ? "its group" : "the job"} leaves no Pi`, async (ctx) => {
-    const { stub, out, turn, read } = setup(ctx);
+  it(`a headless pass ended by ${signal} to ${who < 0 ? "its group" : "it alone"} leaves no Pi`, async (ctx) => {
+    const { stub, out, start, bash, pass, saved, read } = setup(ctx);
     stub("pi", 'echo "$$"; exec sleep 60');
-    const child = turn("headless");
+    const child = start(bash(pass));
     await until(() => read(out).includes("\n"));
-    // Pi took the job's place, so what ends the job ends Pi.
-    expect(Number(read(out))).toBe(child.pid);
+    const ended = once(child, "exit");
     process.kill(who * child.pid!, signal);
-    expect(await once(child, "exit")).toEqual([null, signal]);
-    expect(alive(child.pid!)).toBe(false);
+    expect([await ended, saved()]).toEqual([[status, null], stopped]);
+    expect(alive(Number(read(out)))).toBe(false);
   });
 }

@@ -1,22 +1,31 @@
-// One turn of the reviewer in the review desk's Pi (src/reviewDesk.ts says who that is).
-// Its review.ts takes a request from desk/inbox/ when Pi is idle and writes the turn
-// to OUT. Why a turn fails goes to stderr.
+// One turn of the reviewer, its events in OUT: in the review desk's Pi (src/reviewDesk.ts
+// says who that is), whose review.ts takes a request from desk/inbox/ when Pi is idle, or
+// in a headless Pi of its own.
+import { open } from "node:fs/promises";
 import { constants } from "node:os";
 import { Clock, Deferred, Effect, Exit } from "effect";
+import { die } from "./commands/config.ts";
 import { ExitWith } from "./commands/failed.ts";
 import { makeDirectory, readText, remove, writeText } from "./files.ts";
 import { compact } from "./json.ts";
 import { writeWhole } from "./notify/inbox.ts";
+import { Env, Proc } from "./platform/capabilities.ts";
 import { trapSignals } from "./platform/signals.ts";
 import { deskPi, deskReviewer, refuse, ReviewerError } from "./reviewDesk.ts";
 
-// In the desk's SESSION, until review.ts says the turn is settled.
+// TEXT over what FILE has, as a shell's >: the desk appends to the same file.
+export const inPlace = (file: string, text: string) =>
+  Effect.catch(writeText(file, text), () => die(`cannot write ${file}`));
+
+// In the desk's SESSION, until review.ts says the turn is settled: its exit status, and in
+// ERR why it failed.
 export const deskTurn = (
   helper: string,
   profile: string,
   stack: string,
   session: string,
   out: string,
+  err: string,
   prompt: string,
 ) =>
   Effect.gen(function* () {
@@ -57,21 +66,37 @@ export const deskTurn = (
             )
           : Effect.void,
     );
-  });
+    return 0;
+  }).pipe(Effect.catch(({ line }) => Effect.as(inPlace(err, `${line}\n`), 1)));
 
-// TURN as a caller's job. The caller ends it with TERM. A Ctrl-C or a closed terminal
-// reaches this too, but what they mean is the caller's to say: its exit trap sends the
-// TERM, and a pass in the background, which ignores Ctrl-C, goes on.
-export const turnJob = <A, E, R>(turn: Effect.Effect<A, E, R>) =>
+const opened = (path: string) =>
+  Effect.acquireRelease(
+    Effect.promise(() => open(path, "w")),
+    (file) => Effect.promise(() => file.close()),
+  );
+
+// The same of ARGV, a Pi with no desk. In the stack dir, so it loads no project config or
+// context files from the author's repo.
+export const piTurn = (argv: ReadonlyArray<string>, stack: string, out: string, err: string, prompt: string) =>
   Effect.gen(function* () {
-    const self = yield* Effect.fiber;
-    yield* trapSignals((signal) => {
-      if (signal === "SIGTERM") {
-        self.interruptUnsafe();
-      }
+    // BERCAIL_ROOT is this program's own.
+    const { BERCAIL_ROOT: _, ...env } = yield* (yield* Env).vars;
+    const plan = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].flatMap((name) => ["-u", name]);
+    const print = ["-p", "--mode", "json", "--session-dir", `${stack}/sessions`, "--", prompt];
+    const [stdout, stderr] = [yield* opened(out), yield* opened(err)];
+    const { exitCode } = yield* (yield* Proc).run("env", [...plan, "BERCAIL_GPT_SEAT=judge", ...argv, ...print], {
+      cwd: stack,
+      env: { ...env, PWD: stack },
+      keepOutputOnSignal: true,
+      stdoutFd: stdout.fd,
+      stderrFd: stderr.fd,
     });
-    return yield* turn;
-  }).pipe(Effect.scoped);
+    // A signal to the whole group can end Pi before this program sees its own.
+    if (exitCode > 128) {
+      yield* Effect.sleep("100 millis");
+    }
+    return exitCode;
+  }).pipe(Effect.scoped, Effect.orDie);
 
 // WORK, ended by any of the three: what it holds is let go, and the status is bash's.
 export const stoppable = <A, E, R>(work: Effect.Effect<A, E, R>) =>

@@ -1,6 +1,6 @@
 // Offline provider for review.ts's live proof. No network.
 //   "READ <path>"  calls read on the path, then answers with what came back.
-//   "HOLD"         answers only when aborted.
+//   a pass of #8   answers only when aborted.
 //   anything else  answers "REVIEW_OK <prompt>".
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -72,7 +72,7 @@ export default function (pi: ExtensionAPI) {
           stream.end();
           return;
         }
-        if (prompt === "HOLD") {
+        if (prompt.includes("pr-8/")) {
           const stop = () => {
             stream.push({
               type: "error",

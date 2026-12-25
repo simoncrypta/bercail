@@ -24,7 +24,7 @@ const block = (text: string) => {
 
 // A retry may succeed after a provider error, and Pi can exit zero on failure.
 // Keep the first session, all assistant text and only the last assistant outcome.
-const turn = (file: string) =>
+export const readTurn = (file: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const parts: Array<string> = [];
@@ -80,7 +80,7 @@ const hasDiff = (dir: string) =>
 
 export const passResult = (dir: string, pr: number, sha: string, rc: number) =>
   Effect.gen(function* () {
-    const { session, failure, hasText, reply } = yield* turn(`${dir}/pass.jsonl`);
+    const { session, failure, hasText, reply } = yield* readTurn(`${dir}/pass.jsonl`);
     const run = { session_id: session || null, summary: "" };
     if (isJsonObject(reply) && typeof reply.blocked === "string") {
       const reason = reply.blocked.replace(/\n+$/, "");
@@ -134,7 +134,7 @@ export const passResult = (dir: string, pr: number, sha: string, rc: number) =>
 
 export const summaryResult = (stack: string, fingerprint: string, session: string, rc: number) =>
   Effect.gen(function* () {
-    const { reply, failure } = yield* turn(`${stack}/summary.jsonl`);
+    const { reply, failure } = yield* readTurn(`${stack}/summary.jsonl`);
     // The desk and the input snapshot identify this turn, not the model's reply.
     if (rc === 0 && failure === undefined && validSummary(reply)) {
       return { ...reply, status: "ready", fingerprint, session_id: session };

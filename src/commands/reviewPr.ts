@@ -1,4 +1,4 @@
-// lib/review.sh still runs the desk. Both sides use the same card checks.
+// lib/review.sh still runs the gather, rereview and close. Both sides use the same card checks.
 import { Buffer } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
@@ -14,16 +14,15 @@ import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
 import { intentMarkdown } from "../reviewIntent.ts";
 import { moveWorktree, placeWorktree } from "../reviewMove.ts";
 import { openReview } from "../reviewOpen.ts";
-import { passResult } from "../reviewPass.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, runName, savedStack, Stack, stackMarkdown, StateStack } from "../reviewState.ts";
-import { reviewerArgv, ReviewerError } from "../reviewDesk.ts";
-import { eligiblePasses, runWaiting } from "../reviewRun.ts";
+import { ReviewerError } from "../reviewDesk.ts";
+import { eligiblePasses, runPass, runWaiting } from "../reviewRun.ts";
 import { deskSession } from "../reviewSession.ts";
 import { openSpace, showStack } from "../reviewSpace.ts";
 import { spawnSummary, summarize } from "../reviewSummary.ts";
-import { deskTurn, stoppable, turnJob } from "../reviewTurn.ts";
+import { stoppable } from "../reviewTurn.ts";
 import { closeLocks, closeTarget, logicalCwd } from "../reviewClose.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
 import { closeCheck, markedStack } from "../reviewWorktree.ts";
@@ -37,16 +36,6 @@ const write = (bytes: Buffer) =>
   Stdio.Stdio.use((stdio) => Stream.run(Stream.make(bytes), stdio.stdout({ endOnDone: false })));
 
 const writeResult = (value: unknown) => write(Buffer.from(`${compact(value)}\n`));
-
-const result = Command.make(
-  "pass-result",
-  { dir: Argument.String("dir"), pr: Argument.Int("pr"), sha: Argument.String("sha"), rc: Argument.Int("rc") },
-  ({ dir, pr, sha, rc }) =>
-    passResult(dir, pr, sha, rc).pipe(
-      Effect.flatMap(writeResult),
-      Effect.mapError(() => new Failed()),
-    ),
-);
 
 // Only write in gather scratch. Bash publishes after the entire stack succeeds.
 const prepare = Command.make(
@@ -363,15 +352,7 @@ const orSay = <A, E, R>(effect: Effect.Effect<A, E | ReviewerError, R>) =>
     ({ line }) => Console.error(line).pipe(Effect.andThen(new Failed())),
   );
 
-// The reviewer's deployed argv, NUL-terminated: an argument can hold a newline.
 const deployed = { helper: Argument.String("helper"), profile: Argument.String("profile") };
-const argv = Command.make("reviewer-argv", deployed, ({ helper, profile }) =>
-  orSay(reviewerArgv(helper, profile)).pipe(
-    Effect.flatMap((words) => write(Buffer.from(words.map((word) => `${word}\0`).join("")))),
-    Effect.mapError(() => new Failed()),
-  ),
-);
-
 // The review desk's session, in a desk that runs it (lib/review-desk.sh).
 const session = Command.make(
   "desk-session",
@@ -414,16 +395,11 @@ const waiting = Command.make("run-waiting", { ...deployed, ...tabbed }, (a) =>
   orSay(runWaiting(a.helper, a.profile, a.stack, a.worktree, a.self)),
 );
 
-const inDesk = Command.make(
-  "desk-turn",
-  {
-    ...deployed,
-    stack: Argument.String("stack"),
-    session: Argument.String("session"),
-    out: Argument.String("out"),
-    prompt: Argument.String("prompt"),
-  },
-  (a) => orSay(turnJob(deskTurn(a.helper, a.profile, a.stack, a.session, a.out, a.prompt))),
+// run of one PR.
+const one = Command.make(
+  "run-pass",
+  { ...deployed, ...tabbed, number: Argument.Int("pr"), sha: Argument.String("sha") },
+  (a) => orSay(stoppable(runPass(a.helper, a.profile, a.stack, a.worktree, a.self, a.number, a.sha))),
 );
 
 // The stack's summary (lib/review-desk.sh), and the start of one that is needed.
@@ -449,7 +425,6 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     prepare,
     eligible,
     report,
-    result,
     order,
     walk,
     ghStackView,
@@ -462,12 +437,11 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     clone,
     target,
     locks,
-    argv,
     session,
     open,
     ui,
     waiting,
-    inDesk,
+    one,
     summary,
     spawn,
   ]),

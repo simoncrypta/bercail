@@ -661,9 +661,10 @@ JS
     pids+=("$!")
   done
   wait_for "$LOG/pi.child"
-  # Keep the winner running until all contenders have attempted the lock.
+  # Keep the winner, whose job has the lock, running until all contenders have attempted it.
+  runner="$(ps -o ppid= -p "$(readlink "$dir/pass.lock")" | tr -d ' ')"
   for pid in "${pids[@]}"; do
-    [[ "$(readlink "$dir/pass.lock")" == "$pid" ]] || wait_exit "$pid" "a stale-lock contender" || true
+    [[ "$runner" == "$pid" ]] || wait_exit "$pid" "a stale-lock contender" || true
   done
   touch "$LOG/pi.release"
   for pid in "${pids[@]}"; do
@@ -872,11 +873,10 @@ publish_sol() {
     || fail 'pass and summary did not target the verified reviewer'
 }
 
-@test "a review desk must prove the live model and pin, even after the caller waited for the desk" {
-  local stack="$REVIEWS/stack-7" session change out
+@test "a review desk must prove the live model and pin" {
+  local stack="$REVIEWS/stack-7" change out
   publish_sol
   space_7
-  session="$(jq -r .session_id "$stack/desk.json")"
   cp -f "$stack/desk/pi.json" "$LOG/identity"
   : >"$LOG/hc"
   for change in 'del(.pin)' '.pin = null' '.model = "openai/gpt-6.3-astra"' '.session = "other"' 'del(.pid)'; do
@@ -884,18 +884,6 @@ publish_sol() {
     out="$("$BERCAIL" review-pr run 7 --stack "$stack" 2>&1)" && fail "reused $change"
     assert_has "$out" '/quit' "refused $change"
   done
-  # A caller can have passed preflight before the profile or desk changed.
-  jq '.pin = null' "$LOG/identity" >"$stack/desk/pi.json"
-  (
-    # shellcheck source=/dev/null
-    source "$ROOT/lib/common.sh"
-    # shellcheck source=/dev/null
-    source "$ROOT/lib/review.sh"
-    _review_load --stack "$stack"
-    # A turn takes its shell's place, so it runs in one of its own.
-    (_review_turn "$stack/probe.jsonl" "$stack/probe.err" 'probe' "$session") && fail 'queued after a change'
-    assert_has "$(<"$stack/probe.err")" '/quit' 'queue refusal'
-  )
   [[ ! -s "$LOG/pi.runs" ]] || fail 'sent to an unverified reviewer'
   if grep -qE '^(kill|rm|run) ' "$LOG/hc"; then fail 'interrupted or replaced an unverified desk'; fi
 }

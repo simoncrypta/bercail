@@ -99,15 +99,6 @@ _review_lock() {
   return "$rc"
 }
 
-_review_lock_wait() {
-  local path="$1" secs="${2:-10}" i
-  for ((i = 0; i < secs * 10; i++)); do
-    _review_lock "$path" && return 0
-    sleep 0.1
-  done
-  return 1
-}
-
 _review_unlock() {
   [[ "$(readlink "$1.lock" 2>/dev/null)" != "${BASHPID:-$$}" ]] || rm -f "$1.lock"
 }
@@ -152,7 +143,6 @@ _review_load() {
   R_STACK="${fields[0]}" R_N="${fields[1]}" R_SHA="${fields[2]}"
   R_WT="${fields[3]}" R_BACKEND="${fields[4]}" R_COUNT="${fields[5]}"
   R_OWNER="${fields[6]}" R_REPO="${fields[7]}" R_SOURCE="${fields[8]}" R_ROOT_URL="${fields[9]}"
-  R_DIR="$R_STACK/pr-$R_N/$R_SHA"
 }
 
 # Detach the decisions pass from whoever asked (Shep's shell, the Stack tab).
@@ -391,90 +381,6 @@ review_start() {
 
 # --- bercail review-pr run ------------------------------------------------------
 
-# run.json for a pass that stops before it writes one (killed, or an error).
-_review_run_died() {
-  [[ -f "$R_DIR/run.json" ]] && return 0
-  local session
-  session="$(_review_turn_session "$R_DIR/pass.jsonl")"
-  jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg session "$session" \
-    '{status: "failed", summary: "", session_id: (if $session == "" then null else $session end), finished_at: $at,
-      reason: "the pass stopped before it finished; see pass.err and pass.log"}' \
-    | _review_write "$R_DIR/run.json"
-}
-
-_review_run_finish() {
-  if [[ -n "${R_CHILD:-}" ]]; then
-    kill "$R_CHILD" 2>/dev/null || true
-    wait "$R_CHILD" 2>/dev/null || true
-  fi
-  if [[ "${R_STARTED:-0}" -eq 1 ]]; then
-    _review_run_died
-    if [[ "$(jq -r .status "$R_DIR/run.json")" != ready ]]; then
-      rm -f "$R_DIR/review.json"
-    fi
-  fi
-  _review_unlock "$R_STACK/context"
-  _review_unlock "$R_DIR/pass"
-  _review_unlock "$R_STACK/desk-pass"
-}
-
-# One pass. Holds the stack lock only long enough to register this PR's pass lock.
-review_run_one() {
-  _review_need pi jq
-  _review_pi_argv
-  local t0 rc=0 result status prompt gathered desk=""
-  _review_lock_wait "$R_STACK/context" 15 || die "the review stack is busy gathering; try again"
-  if ! _review_lock "$R_DIR/pass"; then
-    _review_unlock "$R_STACK/context"
-    die "a decisions pass for PR #$R_N is already running"
-  fi
-  _review_unlock "$R_STACK/context"
-  R_STARTED=0
-  trap '_review_run_finish' EXIT
-  trap 'exit 143' TERM
-  trap 'exit 130' INT
-  gathered="$(jq -r --argjson n "$R_N" '.prs[] | select(.number == $n) | .head_sha' "$R_STACK/stack.json")"
-  if [[ "$R_SHA" != "$gathered" ]]; then
-    R_STARTED=1
-    rm -f "$R_DIR/run.json" "$R_DIR/review.json"
-    jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sha "$R_SHA" --arg cur "$gathered" \
-      '{status: "failed", summary: "", session_id: null, finished_at: $at,
-        reason: "queued head \($sha[0:7]) is not the gathered head \($cur[0:7]) in stack.json; run review-pr again"}' \
-      | _review_write "$R_DIR/run.json"
-    cat "$R_DIR/run.json"
-    return 1
-  fi
-  # Cwd is the stack dir, not the worktree and not the reviewed repo, so Pi
-  # loads no project config or context files from the author's repo.
-  prompt="Review the PR in pr-$R_N/$R_SHA/ (a bercail review-pr run dir). Files at that head that this PR changes are in pr-$R_N/$R_SHA/source/ (text only; a symlink is the link target as text, not a link). Follow your instructions and end with the one JSON block."
-  if _review_herdr; then
-    desk="$(_review_desk_session)" || return 1
-    _review_lock_wait "$R_STACK/desk-pass" 3600 || die "the review desk is busy; try again later"
-  fi
-  t0="$(_review_now)"
-  : >"$R_DIR/pass.jsonl"
-  : >"$R_DIR/pass.err"
-  R_STARTED=1
-  rm -f "$R_DIR/run.json" "$R_DIR/review.json"
-  _review_turn "$R_DIR/pass.jsonl" "$R_DIR/pass.err" "$prompt" "$desk" &
-  R_CHILD=$!
-  wait "$R_CHILD" || rc=$?
-  R_CHILD=""
-  _review_unlock "$R_STACK/desk-pass"
-
-  result="$(run_compiled review-pr pass-result -- "$R_DIR" "$R_N" "$R_SHA" "$rc")" || return 1
-  status="$(jq -er .status <<<"$result")"
-  if [[ "$status" == ready ]]; then
-    jq '.review' <<<"$result" | _review_write "$R_DIR/review.json"
-  fi
-  jq --argjson seconds "$(_review_since "$t0")" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    'del(.review) + {seconds: $seconds, finished_at: $at}' <<<"$result" | _review_write "$R_DIR/run.json"
-
-  cat "$R_DIR/run.json"
-  [[ -z "$desk" || "$status" != ready ]] || _review_spawn_summary
-  [[ "$status" != failed ]]
-}
-
 review_run() {
   local stack="" head="" n=""
   while [[ $# -gt 0 ]]; do
@@ -494,7 +400,8 @@ review_run() {
   fi
   _review_load "${load[@]}"
   if [[ -n "$n" || "$R_COUNT" -eq 1 ]]; then
-    review_run_one
+    _review_need pi
+    _review_take_over run-pass "$R_STACK" "$R_WT" "$(_review_self)" "$R_N" "$R_SHA"
   else
     # Every PR that is not thin, ready or running (src/reviewRun.ts).
     _review_take_over run-waiting "$R_STACK" "$R_WT" "$(_review_self)"

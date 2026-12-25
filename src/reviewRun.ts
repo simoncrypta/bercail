@@ -1,19 +1,26 @@
-// review-pr run with no PR named: a pass for each PR of the stack that waits for one, all
-// at once. Each is a review-pr run of its own.
+// review-pr run: the decisions pass of one PR, or with no PR named, one for each PR of the
+// stack that waits for it, all at once. Each of those is a review-pr run of its own.
 import { randomUUID } from "node:crypto";
 import { open, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { Console, Effect, Schema } from "effect";
+import { Clock, Console, Effect, Schema } from "effect";
 import { die } from "./commands/config.ts";
 import { Failed } from "./commands/failed.ts";
+import { remove } from "./files.ts";
 import { hasHelper, herdrQuiet } from "./herdr.ts";
-import { pretty, savedJson } from "./json.ts";
+import { numberAs, pretty, savedJson } from "./json.ts";
+import { isoNow, writeWhole } from "./notify/inbox.ts";
 import { Env, Proc } from "./platform/capabilities.ts";
 import { untrapSignals } from "./platform/signals.ts";
+import { isFile } from "./repo.ts";
 import { reviewLock, saved } from "./reviewCard.ts";
+import { reviewerArgv } from "./reviewDesk.ts";
+import { holdLock, withReviewLock } from "./reviewLock.ts";
+import { passResult, readTurn } from "./reviewPass.ts";
 import { deskSession } from "./reviewSession.ts";
-import { savedStack } from "./reviewState.ts";
-import { stoppable } from "./reviewTurn.ts";
+import { savedStack, Stack } from "./reviewState.ts";
+import { spawnSummary } from "./reviewSummary.ts";
+import { deskTurn, piTurn, inPlace, stoppable } from "./reviewTurn.ts";
 
 // An unreadable display field must not cause a ready pass to run again.
 const Ready = Schema.Struct({ status: Schema.Literal("ready") });
@@ -78,11 +85,110 @@ const pass = (stack: string, self: string, number: number, sha: string) =>
     (files) => Effect.promise(() => Promise.all(files.map((file) => file.close()))),
   );
 
+// Whether passes run in the review desk (_review_herdr in lib/review.sh), else headless.
+const hasDesk = Effect.gen(function* () {
+  return (yield* hasHelper) && (yield* herdrQuiet(["status"])).exitCode === 0;
+});
+
+// run.json for a pass with no result of its own.
+const failed = (reason: string, session: string) =>
+  Effect.map(isoNow, (now) => ({
+    status: "failed",
+    summary: "",
+    session_id: session || null,
+    finished_at: now,
+    reason,
+  }));
+
+// The pass of PR NUMBER at SHA, and its run.json on stdout. It holds the stack's lock only
+// until it has the PR's own, which also keeps a gather out.
+export const runPass = (
+  helper: string,
+  profile: string,
+  stack: string,
+  wt: string,
+  self: string,
+  number: number,
+  sha: string,
+) =>
+  Effect.gen(function* () {
+    const at = `pr-${number}/${sha}`;
+    const dir = `${stack}/${at}`;
+    const [out, err] = [`${dir}/pass.jsonl`, `${dir}/pass.err`];
+    const save = (name: string, value: unknown) =>
+      Effect.catch(writeWhole(dir, `${name}.`, `${dir}/${name}`, `${pretty(value)}\n`), () =>
+        die(`cannot write ${dir}/${name}`),
+      );
+    const drop = (name: string) => Effect.ignore(remove(`${dir}/${name}`));
+
+    const argv = yield* reviewerArgv(helper, profile);
+    yield* withReviewLock(
+      `${stack}/context`,
+      15,
+      "the review stack is busy gathering; try again",
+      Effect.flatMap(holdLock(`${dir}/pass`), (got) =>
+        got ? Effect.void : die(`a decisions pass for PR #${number} is already running`),
+      ),
+    );
+    const head = (yield* saved(`${stack}/stack.json`, Stack))?.prs.find((pr) => pr.number === number)?.head_sha ?? "";
+    if (head !== sha) {
+      const heads = `queued head ${sha.slice(0, 7)} is not the gathered head ${head.slice(0, 7)}`;
+      const run = yield* failed(`${heads} in stack.json; run review-pr again`, "");
+      yield* drop("review.json");
+      yield* save("run.json", run);
+      yield* Console.log(pretty(run));
+      return yield* new Failed();
+    }
+
+    const session = (yield* hasDesk) ? yield* deskSession(helper, profile, stack, wt, "") : undefined;
+    const turn = Effect.gen(function* () {
+      const began = yield* Clock.currentTimeMillis;
+      yield* inPlace(out, "");
+      yield* inPlace(err, "");
+      // Stopped, or in error: whatever it left is no review.
+      yield* Effect.addFinalizer(() =>
+        Effect.gen(function* () {
+          if (!(yield* isFile(`${dir}/run.json`))) {
+            const why = "the pass stopped before it finished; see pass.err and pass.log";
+            yield* save("run.json", yield* failed(why, (yield* readTurn(out)).session));
+            yield* drop("review.json");
+          }
+        }).pipe(Effect.ignore),
+      );
+      yield* drop("run.json");
+      yield* drop("review.json");
+      const prompt = `Review the PR in ${at}/ (a bercail review-pr run dir). Files at that head that this PR changes are in ${at}/source/ (text only; a symlink is the link target as text, not a link). Follow your instructions and end with the one JSON block.`;
+      const rc = yield* session === undefined
+        ? piTurn(argv, stack, out, err, prompt)
+        : deskTurn(helper, profile, stack, session, out, err, prompt);
+      return { began, rc };
+    });
+    const { began, rc } = yield* session === undefined
+      ? turn
+      : withReviewLock(`${stack}/desk-pass`, 3600, "the review desk is busy; try again later", turn);
+    const { review, ...result } = {
+      review: undefined,
+      ...(yield* passResult(dir, number, sha, rc).pipe(Effect.mapError(() => new Failed()))),
+    };
+    if (review) {
+      yield* save("review.json", review);
+    }
+    const seconds = (((yield* Clock.currentTimeMillis) - began) / 1000).toFixed(1);
+    const run = { ...result, ...numberAs("seconds", seconds), finished_at: yield* isoNow };
+    yield* save("run.json", run);
+    yield* Console.log(pretty(run));
+    if (session !== undefined && run.status === "ready") {
+      yield* spawnSummary(stack, self);
+    }
+    if (run.status === "failed") {
+      return yield* new Failed();
+    }
+  }).pipe(Effect.scoped);
+
 // Prints what each pass printed, in stack order.
 export const runWaiting = (helper: string, profile: string, stack: string, wt: string, self: string) =>
   Effect.gen(function* () {
-    // The passes' own rule (_review_herdr in lib/review.sh): else they run without a desk.
-    if ((yield* hasHelper) && (yield* herdrQuiet(["status"])).exitCode === 0) {
+    if (yield* hasDesk) {
       yield* stoppable(deskSession(helper, profile, stack, wt, ""));
     }
     const passes = yield* eligiblePasses(stack).pipe(

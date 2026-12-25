@@ -88,6 +88,11 @@ const scalar = (value: unknown): string =>
 const numbers = Symbol("saved numbers");
 type WithNumbers = { [numbers]?: Map<string, string> };
 export const literalAt = (obj: object, key: string) => (obj as WithNumbers)[numbers]?.get(key);
+// KEY as the number TEXT, to spread into a row that is written with TEXT's own digits (1.0).
+export const numberAs = (key: string, text: string): object => ({
+  [key]: Number(text),
+  [numbers]: new Map([[key, text]]),
+});
 
 // jq's text of VALUE: -c's with no indent, else its default of two spaces a
 // level. One loop over a stack of what is left to write, so a value nested

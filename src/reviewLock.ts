@@ -30,6 +30,10 @@ const release = (lock: string) =>
     Effect.ignore,
   );
 
+// PATH.lock until the scope closes, or false when another has it.
+export const holdLock = (path: string) =>
+  Effect.acquireRelease(take(`${path}.lock`), (got) => (got ? release(`${path}.lock`) : Effect.void));
+
 // USE while holding PATH.lock, or nothing when another has it.
 export const ifUnlocked = <A, E, R>(path: string, use: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(

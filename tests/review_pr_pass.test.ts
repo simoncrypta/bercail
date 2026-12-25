@@ -1,7 +1,9 @@
-// bercail review-pr's saved stack (tests/review_pr_fixture.ts): pass-result.
+// bercail review-pr's saved stack (tests/review_pr_fixture.ts): what a pass made of a turn, and the
+// summary of the cards.
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
+import { passResult } from "../src/reviewPass.ts";
 import { summaryInput } from "../src/reviewSummary.ts";
 import { native } from "./parity_harness.ts";
 import {
@@ -10,7 +12,6 @@ import {
   description,
   dir,
   end,
-  home,
   intent,
   legacy,
   ok,
@@ -28,13 +29,11 @@ import {
 } from "./review_pr_fixture.ts";
 
 savedStack(() => {
-  describe("pass-result", () => {
-    const pass = (events: string[], rc = 0, err = "") => {
+  describe("a turn's result", () => {
+    const pass = async (events: string[], rc = 0, err = "") => {
       writeFileSync(join(dir, "pass.jsonl"), events.join("\n") + "\n");
       writeFileSync(join(dir, "pass.err"), err);
-      const out = run(["pass-result", dir, "7", sha, String(rc)], home);
-      expect(out).toEqual({ status: 0, stdout: expect.stringMatching(/^[^\n]+\n$/), stderr: "" });
-      return JSON.parse(out.stdout);
+      return JSON.parse(JSON.stringify(await native(passResult(dir, 7, sha, rc))));
     };
     const failure = (reason: string, session_id: string | null = null) => ({
       status: "failed",
@@ -46,7 +45,7 @@ savedStack(() => {
     const json = JSON.stringify(reply);
     const card = { schema: "bercail.review/v1", pr: 7, head_sha: sha };
 
-    it("uses the first nonempty session and the last complete fence across assistant messages", () => {
+    it("uses the first nonempty session and the last complete fence across assistant messages", async () => {
       const review = {
         ...reply,
         decisions: [
@@ -69,7 +68,7 @@ savedStack(() => {
         end(JSON.stringify({ ...review, extra: true })),
         end("```\nAfterword\n```\n{}"),
       ];
-      expect(pass(events)).toEqual({
+      expect(await pass(events)).toEqual({
         status: "ready",
         session_id: "first",
         summary: "3 decisions, 2 undocumented, 1 unmet, description thin, 4 questions",
@@ -77,22 +76,22 @@ savedStack(() => {
       });
     });
 
-    it("rejects legacy cards, missing intent or description, malformed and multiple JSON values", () => {
+    it("rejects legacy cards, missing intent or description, malformed and multiple JSON values", async () => {
       const bad = [legacy, { ...legacy, description }, { ...legacy, intent_analysis: intent }, { ...reply, why: "" }];
       const inputs = bad.map((value) => JSON.stringify(value));
       for (const text of [...inputs, "{}", "{private model text", `${json}\n${json}`, `{"blocked":"old"}\n${json}`]) {
-        expect(pass([session("s"), end(text)]), text).toEqual(failure(invalid, "s"));
+        expect(await pass([session("s"), end(text)]), text).toEqual(failure(invalid, "s"));
       }
     });
 
-    it("requires intent evidence only for a nonempty diff and fills missing fields in a raw reply", () => {
+    it("requires intent evidence only for a nonempty diff and fills missing fields in a raw reply", async () => {
       const analysis = { ...intent, evidence: [] };
       const bare = { why: reply.why, why_source: "diff", intent_analysis: analysis, decisions: [], description };
       const events = [end(JSON.stringify(bare))];
       writeFileSync(join(dir, "diff.patch"), "+retry\n");
-      expect(pass(events)).toEqual(failure(invalid));
+      expect(await pass(events)).toEqual(failure(invalid));
       writeFileSync(join(dir, "diff.patch"), "");
-      expect(pass(events)).toEqual({
+      expect(await pass(events)).toEqual({
         status: "ready",
         session_id: null,
         summary: "0 decisions, 0 undocumented, 0 unmet, description thin, 0 questions",
@@ -100,12 +99,12 @@ savedStack(() => {
       });
     });
 
-    it("the last assistant message decides whether a zero exit failed or a retry succeeded", () => {
+    it("the last assistant message decides whether a zero exit failed or a retry succeeded", async () => {
       const error = end("", "error", "429 rate limited");
       const tool = JSON.stringify({ type: "message_end", message: { role: "toolResult", stopReason: "stop" } });
-      expect(pass([end(json), error, tool], 0, "ignored")).toEqual(failure("pi failed: 429 rate limited"));
-      expect(pass([end(json, "aborted")])).toEqual(failure("pi failed: aborted"));
-      expect(pass([error, end(json)])).toEqual({
+      expect(await pass([end(json), error, tool], 0, "ignored")).toEqual(failure("pi failed: 429 rate limited"));
+      expect(await pass([end(json, "aborted")])).toEqual(failure("pi failed: aborted"));
+      expect(await pass([error, end(json)])).toEqual({
         status: "ready",
         session_id: null,
         summary: "1 decisions, 1 undocumented, 1 unmet, description thin, 0 questions",
@@ -113,16 +112,16 @@ savedStack(() => {
       });
     });
 
-    it("uses the last stderr line for an exit or missing reply", () => {
-      expect(pass([end(json)], 3, "first\nprovider error\n")).toEqual(failure("pi exited 3: provider error"));
-      expect(pass([], 0, "first\nlast")).toEqual(failure("no reply: last"));
-      expect(pass([end("")])).toEqual(failure("no reply"));
+    it("uses the last stderr line for an exit or missing reply", async () => {
+      expect(await pass([end(json)], 3, "first\nprovider error\n")).toEqual(failure("pi exited 3: provider error"));
+      expect(await pass([], 0, "first\nlast")).toEqual(failure("no reply: last"));
+      expect(await pass([end("")])).toEqual(failure("no reply"));
     });
 
-    it("a blocked reply wins over a nonzero exit or provider failure and omits an empty reason", () => {
+    it("a blocked reply wins over a nonzero exit or provider failure and omits an empty reason", async () => {
       const blocked = { status: "blocked", summary: "", session_id: null };
-      expect(pass([end('```\n{"blocked":"empty"}\n```')], 3)).toEqual({ ...blocked, reason: "empty" });
-      expect(pass([end('{"blocked":""}', "error")])).toEqual(blocked);
+      expect(await pass([end('```\n{"blocked":"empty"}\n```')], 3)).toEqual({ ...blocked, reason: "empty" });
+      expect(await pass([end('{"blocked":""}', "error")])).toEqual(blocked);
     });
   });
 

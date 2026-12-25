@@ -1,12 +1,12 @@
 // review-pr's reviewer on the installed Pi, with a fake model. Headless, review.ts
 // blocks a read outside the stack dir. As the review desk (Pi's TUI in a
-// terminal), it takes the CLI's turns: bercail's own _review_turn sends one,
-// reads its reply, and stops a held one with a cancel.
+// terminal), it takes the CLI's turns: bercail review-pr run sends one, reads its
+// reply, and stops a held one with a cancel. hc and the Herdr app are stand-ins.
 // Usage: node tests/review_pi_live.ts ROOT PI
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Term, fail, fails, killAll, pass, sleep, waitFor } from "./live_term.ts";
 
@@ -114,29 +114,46 @@ async function body(run: string): Promise<void> {
   const desk = JSON.parse(readFileSync(deskFile, "utf8"));
   if (desk.session !== session) fail(`desk/pi.json names session ${desk.session}, not ${session}`);
 
-  const turnArgs = (out: string, prompt: string) => [
-    "-c",
-    `set -euo pipefail; source "${ROOT}/lib/common.sh"; source "${ROOT}/lib/review.sh"; ` +
-      `R_STACK="${stack}"; _review_turn "$1" "$1.err" "$2" ${session}`,
-    "turn",
-    out,
-    prompt,
-  ];
+  // The review space and its desk, as the app and hc would tell of them.
+  const bin = join(run, "bin");
+  const answers = (name: string, cases: string) =>
+    writeFileSync(join(bin, name), `#!/bin/sh\ncase "$1" in ${cases} *) exit 1 ;; esac\n`, { mode: 0o755 });
+  mkdirSync(bin);
+  mkdirSync(join(stack, "pr-8/abc"), { recursive: true });
+  const prs = [7, 8].map((number) => ({ number, head_sha: "abc", thin: [] }));
+  writeFileSync(join(stack, "stack.json"), JSON.stringify({ current: 7, worktree: run, prs }));
+  writeFileSync(join(stack, "desk.json"), JSON.stringify({ session_id: session }));
+  answers("herdr-app", `status) ;; ls) echo '${JSON.stringify({ spaces: [{ id: "s1", folder: run }] })}' ;;`);
+  const facts = { status: { state: "idle" }, labels: { "bercail.review.session": session } };
+  const desks = { terminals: [{ address: "t9", state: "live" }] };
+  answers("hc", `ls) echo '${JSON.stringify(desks)}' ;; get) echo '${JSON.stringify(facts)}' ;;`);
+  Object.assign(env, {
+    PATH: `${bin}:${dirname(PI)}:${env.PATH}`,
+    BERCAIL_HERDR_LAYOUT: join(ROOT, "config/worktrunk/herdr-layout.sh"),
+  });
+  const passArgs = (n: number) => [join(ROOT, "bin/bercail"), "review-pr", "run", String(n), "--stack", stack];
 
   const passOut = join(stack, "pr-7/abc/pass.jsonl");
-  const rc = spawnSync("bash", turnArgs(passOut, "review pr-7"), { env, stdio: "inherit", timeout: 60_000 }).status;
+  const rc = spawnSync("bash", passArgs(7), { env, stdio: "inherit", timeout: 60_000 }).status;
   let evs = events(passOut);
-  if (rc !== 0 || !evs.length || !isDeepStrictEqual(evs[0], { type: "session", id: session }))
-    fail(`desk turn: rc=${rc} events=${JSON.stringify(evs.slice(0, 2))}`);
+  // The fake model's reply is no review, so the pass fails, and says that.
+  const { reason } = JSON.parse(readFileSync(join(stack, "pr-7/abc/run.json"), "utf8"));
+  if (
+    rc !== 1 ||
+    !reason.includes("not a valid decisions JSON") ||
+    !evs.length ||
+    !isDeepStrictEqual(evs[0], { type: "session", id: session })
+  )
+    fail(`desk turn: rc=${rc} reason=${reason} events=${JSON.stringify(evs.slice(0, 2))}`);
   else if (
-    !texts(evs).includes("REVIEW_OK review pr-7") ||
+    !texts(evs).includes("REVIEW_OK Review the PR in pr-7/abc/") ||
     !isDeepStrictEqual(evs.at(-1), { type: "agent_settled", aborted: false })
   )
     fail(`desk turn reply: ${JSON.stringify(evs)}`);
-  else pass("the desk takes a turn from _review_turn and writes it in Pi's json shape, on its session");
+  else pass("the desk takes a turn from review-pr run and writes it in Pi's json shape, on its session");
 
-  const held = join(stack, "summary.jsonl");
-  const proc = spawn("bash", turnArgs(held, "HOLD"), { env, stdio: "inherit" });
+  const held = join(stack, "pr-8/abc/pass.jsonl");
+  const proc = spawn("bash", passArgs(8), { env, stdio: "inherit" });
   const done = () => proc.exitCode !== null || proc.signalCode !== null;
   if (await waitFor("the held turn starts", () => events(held).some((e) => e.type === "session"))) {
     proc.kill("SIGTERM");

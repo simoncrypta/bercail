@@ -14,19 +14,13 @@ _review_deployed() {
   "$run" review-pr "$cmd" -- "${BASH_SOURCE[0]%/*}/pi-log.sh" "${BSTACK_PI_DIR:-$BERCAIL_SHARE_DIR/pi}" "$@"
 }
 
-# The reviewer's argv, as bercail update deploys it, into R_PI.
-_review_pi_argv() {
-  mapfile -d '' -t R_PI < <(_review_deployed run_compiled reviewer-argv)
-  wait "$!" || exit 1
-}
-
 # CMD ARGS...: a compiled command that a caller may ask in an if, where an exit 130
 # alone would let the caller carry on after a Ctrl-C.
 _review_stoppable() {
   local rc=0
-  # A pass in the background ignores Ctrl-C. Node would not, nor would the hc it runs,
+  # A command in the background ignores Ctrl-C. Node would not, nor would the hc it runs,
   # so there they get a process group of their own, which a Ctrl-C does not reach.
-  # A TERM or HUP to the pass is passed on, and Bash's notice of the job goes nowhere.
+  # A TERM or HUP to it is passed on, and Bash's notice of the job goes nowhere.
   if (kill -INT "$BASHPID"); then
     (
       set -m
@@ -48,28 +42,6 @@ _review_desk_session() {
   _review_stoppable _review_deployed run_compiled desk-session "$R_STACK" "$R_WT" "${1:-}"
 }
 
-# One reviewer turn: Pi's json events into OUT. With DESK, the turn runs in the
-# review desk's session (src/reviewTurn.ts). Without, headless in the stack dir, in
-# a new session. Run it in the background (&): either way it takes the job's place,
-# so killing the job ends the turn.
-_review_turn() {
-  local out="$1" err="$2" prompt="$3" desk="${4:-}"
-  : >"$out"
-  : >"$err"
-  if [[ -z "$desk" ]]; then
-    _review_pi_argv
-    cd "$R_STACK" || return 1
-    exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN \
-      BERCAIL_GPT_SEAT=judge "${R_PI[@]}" -p --mode json --session-dir "$R_STACK/sessions" -- "$prompt" >"$out" 2>"$err"
-  fi
-  _review_deployed exec_compiled desk-turn "$R_STACK" "$desk" "$out" "$prompt" 2>"$err"
-}
-
-# The turn's session id, from its session line.
-_review_turn_session() {
-  jq -rRn 'first(inputs | fromjson? | select(.type? == "session") | .id // empty | select(. != "")) // ""' "$1" 2>/dev/null
-}
-
 # CMD ARGS...: a compiled command on the deployed reviewer, as the last thing this shell
 # does. In the background of a script it ignores Ctrl-C, which Node in the shell's place
 # would not. There it is a job, in a group of its own as in _review_stoppable.
@@ -83,7 +55,10 @@ _review_take_over() {
   trap 'kill -TERM -- "-$!"; wait "$!" || exit 143' TERM
   trap 'kill -TERM -- "-$!"; wait "$!" || exit 129' HUP
   exec 2>/dev/null
-  wait "$!"
+  # Under set -m a job that is only stopped (SIGSTOP) ends a wait too.
+  local rc=0
+  while wait "$!" || rc=$?; kill -0 "$!"; do rc=0; sleep 0.1; done
+  return "$rc"
 }
 
 # The stack's summary, from the review desk (src/reviewSummary.ts).
