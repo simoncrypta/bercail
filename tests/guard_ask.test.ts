@@ -202,6 +202,18 @@ reversible() {
   mkdir -p "$XDG_CONFIG_HOME/bercail"
   printf '[policy."%s"]\nmerge_reversible = %s\n' "$REPO" "${"${1:-true}"}" >"$XDG_CONFIG_HOME/bercail/config.toml"
 }
+
+# A stand-in's change the person cannot have seen: once $BATS_TEST_TMPDIR/after-allow
+# holds a change and the newest card is answered, ${"`"}after_allow${"`"} in a stand-in is true. So
+# the worker reads it only on its last check before the run, whatever its poll.
+after_allow() {
+  cat >"$BATS_TEST_TMPDIR/bin/after-allow" <<SH
+#!/bin/sh
+grep -qx "\$1" '$BATS_TEST_TMPDIR/after-allow' 2>/dev/null || exit 1
+'$ROOT/bin/bercail' shep question json | jq -e '.questions | last | .status == "answered"' >/dev/null
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/after-allow"
+}
 }`);
   // setup, the case and teardown share one subshell, as in Bats: teardown sees the workers the case started.
   await direct(`ask_case() {${body}\n}\n(trap teardown EXIT; setup; ask_case)`);
@@ -886,5 +898,196 @@ it("a trail merge's card names each trail beneath it in its stack and waits for 
   card "$id" >/dev/null
   ledger "$id" | jq -e '.brief | contains(", with any trails beneath it in its stack, into feature or the stack'"'"'s base (entire trail stack could not read it, so this card cannot name them or where they land), once")
     and contains("It waits for you")' >/dev/null || fail "card: $(ledger "$id")"`,
+  );
+});
+
+it("a cleanup --gone of an empty leftover folder goes on the card as a record that removes only that folder, and on an Allow retires the checkout", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  GONE="$BATS_TEST_TMPDIR/repo.gone"
+  mkdir -p "$XDG_STATE_HOME/bercail" "$GONE"
+  jq -nc --arg p "$GONE" --arg r "$REPO" '{path: $p, repo: $r, branch: "feature"}' >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  printf '#!/bin/sh\nprintf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-logged"
+  export REAL="$ROOT/bin/bercail"
+  id="$(ticket "bercail cleanup --gone '$GONE'")"
+  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
+  token="$(card "$id")"
+  notice "notify-send Bercail Decisions: allow cleanup --gone of $GONE?"
+  bercail shep question json | jq -e --arg t "$token" --arg g "$GONE" --arg r "$REPO" '.questions[] | select("\(.id)@\(.revision)" == $t)
+    | .brief | contains("bercail cleanup --gone \($g), the gone checkout a handoff of \($r) names (branch feature): it records it as retired and removes nothing but an empty folder left there")' \
+    >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1].brief')"
+  pick "$token" Allow >/dev/null
+  jq -e '.operation == "cleanup" and .target == $g and .outcome == "ran" and .exit == 0' --arg g "$GONE" <<<"$(event "$id")" >/dev/null \
+    || fail "cleanup --gone: $(cat "$INBOX/guard-$id.json")"
+  grep -qx "bercail cleanup --gone $GONE" "$LOG" || fail "argv: $(cat "$LOG")"
+  [[ ! -e "$GONE" ]] || fail "the empty folder is removed"
+  jq -e --arg g "$GONE" --arg r "$REPO" 'select(.path == $g) | .repo == $r and .branch == "feature" and .gone == true' \
+    "$XDG_STATE_HOME/bercail/retired.jsonl" >/dev/null || fail "retired: $(cat "$XDG_STATE_HOME/bercail/retired.jsonl")"`,
+  );
+});
+
+it("a cleanup card on a closed job runs nothing on an Allow once that job is open again", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  WT="$BATS_TEST_TMPDIR/repo.topic"
+  git -C "$REPO" worktree add -q "$WT" feature
+  mkdir -p "$XDG_STATE_HOME/bercail"
+  jq -nc --arg p "$WT" --arg r "$REPO" '{path: $p, repo: $r, branch: "feature", issue: "bc-1"}' \
+    >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  # bd: bc-1, closed until it is reopened after the Allow.
+  after_allow
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'SH'
+#!/bin/sh
+[ "$1 $2" = "show bc-1" ] || exit 1
+s=closed
+! after-allow reopen || s=open
+jq -nc --arg s "$s" '[{id: "bc-1", status: $s}]'
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  printf '#!/bin/sh\n[ "$1" != cleanup ] || printf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-logged"
+  export REAL="$ROOT/bin/bercail"
+  id="$(ticket "bercail cleanup $WT")"
+  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
+  token="$(card "$id")"
+  bercail shep question json | jq -e --arg t "$token" '.questions[] | select("\(.id)@\(.revision)" == $t)
+    | .brief | contains(", its job bc-1 closed)")' >/dev/null \
+    || fail "brief: $(bercail shep question json | jq -c '.questions[-1].brief')"
+  echo reopen >"$BATS_TEST_TMPDIR/after-allow"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  jq -e '.outcome == "changed" and .why == "closedJob changed"' <<<"$(event "$id")" >/dev/null \
+    || fail "reopened: $(cat "$INBOX/guard-$id.json")"
+  if grep -q '^bercail cleanup' "$LOG"; then fail "it ran: $(cat "$LOG")"; fi
+  [[ -d "$WT" ]] || fail "the worktree went"`,
+  );
+});
+
+it("a cleanup card asked while its job was open runs on an Allow once that job closes", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  WT="$BATS_TEST_TMPDIR/repo.topic"
+  git -C "$REPO" worktree add -q "$WT" feature
+  mkdir -p "$XDG_STATE_HOME/bercail"
+  jq -nc --arg p "$WT" --arg r "$REPO" '{path: $p, repo: $r, branch: "feature", issue: "bc-1"}' \
+    >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  # bd: bc-1, open until it is closed after the Allow.
+  after_allow
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'SH'
+#!/bin/sh
+[ "$1 $2" = "show bc-1" ] || exit 1
+s=open
+! after-allow close || s=closed
+jq -nc --arg s "$s" '[{id: "bc-1", status: $s}]'
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  printf '#!/bin/sh\n[ "$1" != cleanup ] || printf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-logged"
+  export REAL="$ROOT/bin/bercail"
+  id="$(ticket "bercail cleanup $WT")"
+  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
+  token="$(card "$id")"
+  echo close >"$BATS_TEST_TMPDIR/after-allow"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  jq -e '.outcome == "ran"' <<<"$(event "$id")" >/dev/null || fail "closed: $(cat "$INBOX/guard-$id.json")"
+  grep -qx "bercail cleanup $WT" "$LOG" || fail "argv: $(cat "$LOG")"`,
+  );
+});
+
+it("a cleanup card whose job's bd show fails once at the run reads it again, and runs", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  WT="$BATS_TEST_TMPDIR/repo.topic"
+  git -C "$REPO" worktree add -q "$WT" feature
+  mkdir -p "$XDG_STATE_HOME/bercail"
+  jq -nc --arg p "$WT" --arg r "$REPO" '{path: $p, repo: $r, branch: "feature", issue: "bc-1"}' \
+    >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  # bd: bc-1 stays closed, but its database is locked for one read once the card is answered.
+  after_allow
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<SH
+#!/bin/sh
+[ "\$1 \$2" = "show bc-1" ] || exit 1
+if after-allow lock && mkdir '$BATS_TEST_TMPDIR/locked' 2>/dev/null; then
+  echo "bd show locked" >>"\$LOG"
+  echo "Error: database is locked" >&2
+  exit 1
+fi
+jq -nc '[{id: "bc-1", status: "closed"}]'
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  printf '#!/bin/sh\n[ "$1" != cleanup ] || printf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-logged"
+  export REAL="$ROOT/bin/bercail"
+  id="$(ticket "bercail cleanup $WT")"
+  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
+  token="$(card "$id")"
+  echo lock >"$BATS_TEST_TMPDIR/after-allow"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  jq -e '.outcome == "ran"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  grep -qx 'bd show locked' "$LOG" || fail "no lock: $(cat "$LOG")"
+  grep -qx "bercail cleanup $WT" "$LOG" || fail "argv: $(cat "$LOG")"`,
+  );
+});
+
+it("a space-close card runs once on an Allow, and nothing once its folder is back or what it ends works", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  GONE="$BATS_TEST_TMPDIR/repo.gone"
+  # The Herdr app: space sp1 on $GONE, its pane's shell t1 with the desk t2 under it; the
+  # folder comes back after the Allow. hc: t1 with no status, t2 done, and t3, which dies
+  # with t2 and nothing names, idle until it works after the Allow.
+  after_allow
+  cat >"$BATS_TEST_TMPDIR/bin/herdr-app" <<SH
+#!/bin/sh
+[ "\$1" = ls ] || { echo "herdr-app \$*" >>'$LOG'; exit; }
+! after-allow back || mkdir -p '$GONE'
+jq -nc --arg f '$GONE' '{spaces: [{id: "sp1", folder: \$f, machine: null,
+  tabs: [{terminals: [{terminal: "t1", sub_agents: ["t2"]}]}]}]}'
+SH
+  cat >"$BATS_TEST_TMPDIR/bin/hc" <<'SH'
+#!/bin/sh
+s=idle
+! after-allow working || s=working
+case "$1 $2" in
+  "ls --json") echo '{"terminals":[{"address":"t3","state":"live"}]}' ;;
+  "get t1") echo '{"address":"t1","state":"live","status":null}' ;;
+  "get t2") echo '{"address":"t2","state":"live","parent":"t1","status":{"state":"done"}}' ;;
+  "get t3") jq -nc --arg s "$s" '{address: "t3", state: "live", parent: "t2", die_with_parent: true, status: {state: $s}}' ;;
+  *) exit 3 ;;
+esac
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/herdr-app" "$BATS_TEST_TMPDIR/bin/hc"
+  close="cd $REPO && herdr-app do space.close --id sp1 --confirmed true"
+  id="$(ticket "$close")"
+  worker "$id"
+  token="$(card "$id")"
+  bercail shep question json | jq -e --arg t "$token" --arg g "$GONE" '.questions[] | select("\(.id)@\(.revision)" == $t)
+    | .brief | contains("It closes Herdr space sp1 on \($g), which is gone, where no terminal is working or blocked.")' \
+    >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1].brief')"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "close: $(cat "$INBOX/guard-$id.json")"
+  grep -qx 'herdr-app do space.close --id sp1 --confirmed true' "$LOG" || fail "argv: $(cat "$LOG")"
+  : >"$LOG"
+
+  # What the desk started goes back to work after the Allow, then the folder comes back.
+  for change in working back; do
+    : >"$BATS_TEST_TMPDIR/after-allow"
+    id="$(ticket "$close")"
+    worker "$id"
+    token="$(card "$id")"
+    echo "$change" >"$BATS_TEST_TMPDIR/after-allow"
+    pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
+    why="terminal t3 in Herdr space sp1 is working"
+    [[ "$change" == working ]] || why="space changed"
+    jq -e --arg why "$why" '.outcome == "changed" and (.why | contains($why))' <<<"$(event "$id")" >/dev/null \
+      || fail "$change: $(cat "$INBOX/guard-$id.json")"
+  done
+  [[ -d "$GONE" ]] || fail "the folder never came back"
+  if grep -q '^herdr-app do' "$LOG"; then fail "it closed: $(cat "$LOG")"; fi`,
   );
 });
