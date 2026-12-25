@@ -273,24 +273,6 @@ handoff_block() {
   return 1
 }
 
-# The last assistant message_end decides. A plain 429 is not a plan limit.
-handoff_pi_usage_limit_reason() {
-  local log="$1"
-  local failure
-  failure="$(handoff_pi_provider_error "$log")"
-  [[ "$(jq -r '.reason // empty' <<<"$failure")" == usage_limit ]] || return 0
-  local phrase="You've hit your (5-hour|weekly|Opus|Sonnet|Fable) limit|You've hit your usage limit|You've hit your limit|You've reached your Fable limit|You're out of usage credits|Third-party apps now draw from your extra usage, not your plan limits|Claude quota exceeded — rate limit|You're out of extra usage|You have hit your ChatGPT usage limit|You've reached your ChatGPT workspace's usage limit|subscription_sharing_usage_limit_exceeded"
-  if jq -e -s -R --arg phrase "$phrase" '
-    [ split("\n")[] | fromjson? | select(type == "object" and .type == "message_end" and (.message.role == "assistant")) ] as $ends
-    | ($ends | last) as $last
-    | $last != null
-    and $last.message.stopReason == "error"
-    and (($last.message.errorMessage // "") | test($phrase))
-  ' "$log" >/dev/null 2>&1; then
-    printf 'usage-limit'
-  fi
-}
-
 # Use the same classifier as the extension; this helper ships with the required Pi profile.
 handoff_pi_provider_error() {
   node "$(handoff_pi_profile)/extensions/provider-error.ts" "$1"
@@ -599,6 +581,11 @@ handoff_run_headless() {
     rc=1
     turn_failed=true
   fi
+  # The exhausted plan cannot be trusted to name its own limit. Both reads of the
+  # CLI log must call it one; stamp reason, and do not start another command.
+  if jq -e --argjson failure "$provider_error" '.usage_limit and $failure.reason == "usage_limit"' <<<"$turn" >/dev/null; then
+    reason=usage-limit
+  fi
   # Structured refusal/safety may normalize to a clean stop. The extension projects it before exit.
   if [[ -f "$result" ]] && [[ "$(jq -r --arg session "$session" '
     .provider_error | select(.session_id == $session and (.reason | IN("provider_safety_block", "auth_expired_or_denied", "usage_limit", "transient_transport", "model_refusal", "unknown_provider_error"))) | .reason
@@ -614,11 +601,6 @@ handoff_run_headless() {
       incomplete=true
       rc=1
     fi
-  fi
-  # The exhausted plan cannot be trusted to name its own limit. Classify the CLI
-  # log and stamp reason; do not start another command.
-  if [[ "$rc" -ne 0 ]]; then
-    reason="$(handoff_pi_usage_limit_reason "$log")"
   fi
   # bercail knows the session id; the agent only has to write status and summary.
   # Keep the agent's own uuid if the CLI log had none. Never invent one: a

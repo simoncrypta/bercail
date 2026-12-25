@@ -149,13 +149,19 @@ it("a blocked preflight dry-run leaves the prior result and log untouched withou
   expect(existsSync(join(state, "handoff-history"))).toBe(false);
 });
 
-it("safety takes precedence over plan limits in final assistant selection", (ctx) => {
-  const { dir, script } = handoff(ctx);
-  writeFileSync(
-    join(dir, "pi.log"),
-    `{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"${safety}; You have hit your ChatGPT usage limit; 429"}}\n`,
+it("the log names the plan's limit, whatever provider error the run's own result holds", (ctx) => {
+  const { stub, blocked, result } = headless(ctx);
+  stub(
+    "pi",
+    `printf '{"status":"ready","summary":"ok","provider_error":{"session_id":"%s","reason":"unknown_provider_error"}}' "$BERCAIL_SESSION_ID" >"$BERCAIL_RESULT_PATH"
+    echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"You have hit your ChatGPT usage limit"}}'`,
   );
-  expect(script("handoff_pi_usage_limit_reason pi.log")).toEqual({ status: 0, output: "" });
+  blocked();
+  expect(result()).toMatchObject({
+    status: "failed",
+    reason: "usage-limit",
+    provider_error: { reason: "unknown_provider_error" },
+  });
 });
 
 const incomplete = { status: "blocked", reason: "provider_safety_block", completion: "incomplete" };
@@ -186,11 +192,11 @@ it("headless safety leaves a prewritten ready review incomplete and preserves ca
   expect(read(file) + output).not.toMatch(/secret-canary-237|Do this part yourself/);
 });
 
-it("resumed safety with no new result keeps earlier candidate evidence as a non-authoritative snapshot", (ctx) => {
+it("resumed safety, a plan limit beside it, with no new result keeps earlier candidate evidence as a non-authoritative snapshot", (ctx) => {
   const { stub, blocked, preserved, result } = prior(ctx, true);
   stub(
     "pi",
-    `echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"${safety}"}}'`,
+    `echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"${safety}; You have hit your ChatGPT usage limit; 429"}}'`,
   );
   blocked(session);
   const data = result();

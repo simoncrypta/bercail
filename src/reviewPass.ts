@@ -1,8 +1,8 @@
 // Finished review turns. The caller owns the locks and publishes the results.
-import { Effect, FileSystem, Predicate, Stream } from "effect";
-import type { Schema } from "effect";
+import { Effect, FileSystem, Predicate } from "effect";
 import { readText } from "./files.ts";
-import { isJsonObject, jsonOf, savedJson } from "./json.ts";
+import { isJsonObject, savedJson } from "./json.ts";
+import { readPiLog } from "./piLog.ts";
 import { validReply, validSummary } from "./reviewState.ts";
 
 // The last closed JSON or unlabelled fence, otherwise the whole reply.
@@ -22,51 +22,13 @@ const block = (text: string) => {
   return last || text;
 };
 
-// A retry may succeed after a provider error, and Pi can exit zero on failure.
-// Keep the first session, all assistant text and only the last assistant outcome.
+// A pass or summary turn: its log, with the JSON its reply ends in.
 export const readTurn = (file: string) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const parts: Array<string> = [];
-    let session = "";
-    let last: Schema.JsonObject = {};
-    yield* fs.stream(file).pipe(
-      Stream.decodeText,
-      Stream.splitLines,
-      Stream.runForEach((line) =>
-        Effect.gen(function* () {
-          const event = yield* jsonOf(line);
-          if (!isJsonObject(event)) {
-            return;
-          }
-          if (!session && event.type === "session" && typeof event.id === "string") {
-            session = event.id;
-          }
-          const message = event.message;
-          if (event.type !== "message_end" || !isJsonObject(message) || message.role !== "assistant") {
-            return;
-          }
-          last = message;
-          if (Array.isArray(message.content)) {
-            for (const part of message.content) {
-              if (isJsonObject(part) && part.type === "text" && typeof part.text === "string") {
-                parts.push(part.text);
-              }
-            }
-          }
-        }),
-      ),
-    );
-    const text = parts.join("\n").replace(/\n+$/, "");
-    const { stopReason, errorMessage } = last;
-    const failure =
-      stopReason === "error" || stopReason === "aborted"
-        ? typeof errorMessage === "string"
-          ? errorMessage
-          : stopReason
-        : undefined;
+    const log = yield* readPiLog(file);
+    const text = log.text.replace(/\n+$/, "");
     const reply: unknown = yield* savedJson(block(text));
-    return { session, failure, hasText: !!text, reply };
+    return { session: log.session, failure: log.failure, hasText: !!text, reply };
   });
 
 const hasDiff = (dir: string) =>

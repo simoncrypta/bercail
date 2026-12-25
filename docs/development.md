@@ -107,7 +107,7 @@ The compiled Shep board calls back into Bash for two inputs. `stale-code` says w
 
 `bercail catch-up` is still Bash, except for one compiled check that only reads. `catch-up history` replays the patch from every older checkout in the two reflogs. Where one conflicts, it asks whether the patch only goes on with what the commit at HEAD did, then which trunk line, file, version or mode a described patch undoes. Without the compiled program catch-up refuses every patch.
 
-`handoff-spawn` is still Bash. It asks the compiled `job log` for the session and outcome in a headless run's log, and starts no run when that command does not work.
+`handoff-spawn` is still Bash. It asks the compiled `job log` for the session, outcome and plan limit in a headless run's log, and starts no run when that command does not work.
 
 ```bash
 node src/main.ts version           # the source, after npm ci
