@@ -1,12 +1,12 @@
-// bercail todo list and show, and what lib/todo.sh reads of a list for the board,
-// done and supersede: the todos there, with what the ledger knows of them.
-import { Console, Effect } from "effect";
+// bercail todo list and show, the todos on Shep's board, and what lib/todo.sh reads
+// for done and supersede: the todos of a list, with what the ledger knows of them.
+import { Clock, Console, Effect } from "effect";
 import type { Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
-import { isJsonObject, pretty } from "./json.ts";
+import { isJsonObject, jqCompare, pretty } from "./json.ts";
 import type { State } from "./todo.ts";
 import { given, ledgerOf, NO_TARGET, resolveTodo, targetNames, TodoError, todoState } from "./todo.ts";
-import { backendOf, openTodos, todoItem } from "./todoBackends.ts";
+import { backendOf, head, openTodos, todoItem } from "./todoBackends.ts";
 
 const fieldsOf = (state: State, name: string) =>
   Effect.gen(function* () {
@@ -22,7 +22,7 @@ const fieldsOf = (state: State, name: string) =>
 // The open todos of a target, each with the issue and repo bercail linked it to,
 // if any, and the target's own lines of the ledger. A ledger that cannot be read
 // is named on stderr: it costs the links, not the todos.
-export const openList = (name: string, fields: Schema.JsonObject, seconds: number) =>
+const openList = (name: string, fields: Schema.JsonObject, seconds: number) =>
   Effect.gen(function* () {
     const todos = yield* openTodos(name, fields, seconds);
     const ledger = yield* ledgerOf(name, backendOf(fields)).pipe(
@@ -71,6 +71,37 @@ export const todoList = (only: string, json: boolean, seconds: number) =>
     }
     return whole;
   });
+
+// Why a list could not be read, short enough for a line of the board.
+const briefly = (message: string) => head(message.replaceAll("\0", ""), 300).replaceAll("\n", " ").replace(/ +$/, "");
+
+// For Shep's board, in name order: {target, error} for a target that cannot be
+// read, else its open todos, the ones bercail added that are no longer open there
+// but Shep has not marked done, and the ones superseded this week that are not
+// open again. The targets are read side by side, each in SECONDS at most. Read
+// when the board is, so nothing polls.
+export const todoBoard = (seconds: number) =>
+  Effect.gen(function* () {
+    const state = yield* todoState;
+    const week = new Date((yield* Clock.currentTimeMillis) - 7 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z");
+    return yield* Effect.forEach(
+      targetNames(state),
+      (target) =>
+        fieldsOf(state, target).pipe(
+          Effect.flatMap((fields) => openList(target, fields, seconds)),
+          Effect.map(({ open, ledger }) => {
+            const listed = new Set<Schema.Json | undefined>(open.map((todo) => todo.id));
+            const finished = ledger.open.filter((line) => !listed.has(line.id));
+            const superseded = ledger.closed.filter(
+              (line) => line.superseded !== undefined && jqCompare(line.at ?? "", week) >= 0 && !listed.has(line.id),
+            );
+            return { target, open, finished, superseded };
+          }),
+          Effect.catch(({ message }) => Effect.succeed({ target, error: briefly(message) })),
+        ),
+      { concurrency: "unbounded" },
+    );
+  }).pipe(Effect.catch(({ message }) => Effect.succeed([{ error: briefly(message) }])));
 
 // Todo ID of a target, and the ledger's open and last closing line for it. With
 // URL, what the ledger has for it, it must be that todo: a target pointed at

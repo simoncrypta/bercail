@@ -22,7 +22,7 @@ interface Target {
 }
 
 const fail = (message: string) => Effect.fail(new TodoError({ message }));
-const head = (text: string, bytes: number) => Buffer.from(text).subarray(0, bytes).toString();
+export const head = (text: string, bytes: number) => Buffer.from(text).subarray(0, bytes).toString();
 const chomp = (text: string) => text.replace(/\n+$/, "");
 // jq's tostring: a number as it was written, past 2^53 too.
 const asText = (object: Schema.JsonObject, key: string) => literalAt(object, key) ?? jqText(object[key]);

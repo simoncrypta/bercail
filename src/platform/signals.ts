@@ -45,16 +45,30 @@ export const signalGroup = (pid: number, signal: NodeJS.Signals) => {
 
 // Until the scope closes, SIGINT or SIGTERM kills the group GROUP gives at once.
 // The runtime's interrupt gives a child time to end, and whoever sent the signal
-// may kill bercail before that is over.
-export const killOnSignal = (group: () => number | undefined) => {
-  const kill = () => {
+// may kill bercail before that is over. One listener for them all: Node warns of a
+// leak past ten.
+const groups = new Set<() => number | undefined>();
+const killGroups = () => {
+  for (const group of groups) {
     const pid = group();
     if (pid !== undefined) {
       signalGroup(pid, "SIGKILL");
     }
-  };
-  return Effect.acquireRelease(
-    Effect.sync(() => void process.on("SIGINT", kill).on("SIGTERM", kill)),
-    () => Effect.sync(() => void process.off("SIGINT", kill).off("SIGTERM", kill)),
-  );
+  }
 };
+export const killOnSignal = (group: () => number | undefined) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      if (groups.size === 0) {
+        process.on("SIGINT", killGroups).on("SIGTERM", killGroups);
+      }
+      groups.add(group);
+    }),
+    () =>
+      Effect.sync(() => {
+        groups.delete(group);
+        if (groups.size === 0) {
+          process.off("SIGINT", killGroups).off("SIGTERM", killGroups);
+        }
+      }),
+  );

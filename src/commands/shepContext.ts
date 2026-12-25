@@ -3,7 +3,7 @@
 import { Cause, Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 import { OptionalLocks } from "../git.ts";
-import { compact, parseJson } from "../json.ts";
+import { compact } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { brief } from "../shep/brief.ts";
@@ -14,6 +14,7 @@ import { backendOf, desks, handoffs, recordsOf, repoList, repos } from "../shep/
 import { rules, store } from "../shep/store.ts";
 import { boardText, reposText, startText } from "../shep/views.ts";
 import { targetList, todoTargets } from "../todo.ts";
+import { todoBoard } from "../todoList.ts";
 import { ExitWith, Failed, failAs } from "./failed.ts";
 
 const showRepos = (arg: string) =>
@@ -68,6 +69,11 @@ const queueSnapshot = (repo: string, json: boolean, seconds: number) =>
     }
   });
 
+// The seconds a todo target gets, and what they leave the rest of the board after
+// them: a list that does not answer costs its own line, not the board.
+const TODO_WAIT = 10;
+const TODO_SPARE = 3;
+
 const boardSnapshot = (seconds: number) =>
   Effect.gen(function* () {
     const bin = yield* self;
@@ -79,11 +85,18 @@ const boardSnapshot = (seconds: number) =>
         run(bin, ["shep", "question", "waiting"], undefined, checks * 1000).pipe(Effect.orElseSucceed(() => "")),
         Effect.gen(function* () {
           const { home } = yield* Paths;
-          const live = yield* desks();
-          const rows = yield* handoffs;
-          const all = yield* repos(live, rows);
-          const rec = yield* recordsOf(rows);
-          const todos = yield* parseJson(yield* run(bin, ["shep", "board-todos"], undefined, seconds * 1000));
+          // The todos beside the desks and repos: neither waits on the other's time.
+          const [{ live, all, rec }, todos] = yield* Effect.all(
+            [
+              Effect.gen(function* () {
+                const live = yield* desks();
+                const rows = yield* handoffs;
+                return { live, all: yield* repos(live, rows), rec: yield* recordsOf(rows) };
+              }),
+              todoBoard(Math.max(1, Math.min(TODO_WAIT, seconds - TODO_SPARE))),
+            ],
+            { concurrency: "unbounded" },
+          );
           // Compaction keeps the part that arrived before a timeout.
           yield* Console.log(boardText(all, live, rec, todos, home));
           const routine = yield* run(bin, ["shep", "board-routines"], undefined, seconds * 1000);

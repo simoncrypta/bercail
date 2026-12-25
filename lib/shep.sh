@@ -438,10 +438,6 @@ cmd_shep() {
       _shep_context "$@" ;;
     # Read-only inputs to the compiled board, still owned by their Bash libraries.
     stale-code) pi_code_stale_json ;;
-    board-todos)
-      # shellcheck source=lib/todo.sh
-      source "$(dirname "${BASH_SOURCE[0]}")/todo.sh"
-      todo_board_json ;;
     board-routines)
       # shellcheck source=lib/routine.sh
       source "$(dirname "${BASH_SOURCE[0]}")/routine.sh"

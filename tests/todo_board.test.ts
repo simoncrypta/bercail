@@ -200,6 +200,22 @@ it("shep board drops a target's todos from its old backend once the target names
   expect(waiting()).toBe("Waiting on the person:\n- nothing");
 });
 
+it("shep board reads the lists beside the repos, so a slow bd takes none of a list's time", (ctx) => {
+  const { trackedApp, stub, board, dir } = shep(ctx);
+  trackedApp();
+  stub("basecamp", `touch "${dir}/asked"; echo '{"data":[{"id":1,"title":"Plug it in"}]}'`);
+  // bd answers once a list is asked, and else fails.
+  stub(
+    "bd",
+    `[ "$1" = list ] || exit 1
+for i in $(seq 100); do [ -e "${dir}/asked" ] && break; sleep 0.05; done
+[ -e "${dir}/asked" ] && cat "$PWD/.beads/fake/list.json"`,
+  );
+  const lines = board().split("\n");
+  expect(lines).toContain("- todo: Plug it in · open in home");
+  expect(lines).toContainEqual(expect.stringMatching(/^- app-7: Put the HA box on the tailnet/));
+});
+
 it("shep board says nothing of todos without a target", (ctx) => {
   const { board, log } = shep(ctx);
   expect(board().split("\nDecisions")[0]).toBe("Waiting on the person:\n- nothing");

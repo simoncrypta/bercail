@@ -59,7 +59,7 @@ const deskAction = (repo: string, issue: Issue, desk: Desk) => {
   return undefined;
 };
 
-// todo_board_json gives one row per target, with either an error or three lists.
+// todoBoard gives one row per target, with either an error or three lists.
 const rows = (value: Schema.Json | undefined): ReadonlyArray<Schema.JsonObject> =>
   Array.isArray(value) ? value.filter(isJsonObject) : [];
 const todoHead = ({ issue, title }: Schema.JsonObject, fallback: Schema.Json = "") =>

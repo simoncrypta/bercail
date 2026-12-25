@@ -74,26 +74,25 @@ it("show says open, done or superseded: the ledger's last close of the todo tell
   expect(run([...cli, "show", "1"]).output).toBe("t1\nsuperseded in work\n");
 });
 
-it("the board calls finished what bercail added and no longer finds, by id, and superseded only what it superseded", (ctx) => {
-  const { wrote, checked } = setup(ctx);
-  const at = new Date().toISOString();
+it("the board calls done what bercail added and no longer finds, by id, and superseded what it superseded this week", (ctx) => {
+  const { wrote, board } = setup(ctx);
+  const at = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
   wrote(
-    ...["7", "5", "1"].map((id) => ({ id, issue: `app-${id}` })),
-    { id: 6, issue: "a number is no id" },
-    ...["8", "7"].map((id) => ({ id, issue: `app-${id}` })),
-    { id: "8", at, done: true },
-    { id: "7", at, superseded: true },
-    { id: "2", at, superseded: true },
+    ...["7", "5", "1"].map((id) => ({ id, title: `l${id}`, issue: `app-${id}` })),
+    { id: 6, title: "a number is no id" },
+    ...["8", "7", "40"].map((id) => ({ id, title: `l${id}`, issue: `app-${id}` })),
+    { id: "8", at: at(1), done: true },
+    { id: "7", at: at(6), title: "l7", superseded: true, by: "5" },
+    { id: "9", at: at(8), title: "l9", superseded: true },
+    { id: "2", at: at(1), title: "l2", superseded: true },
   );
-  const [board] = JSON.parse(checked(["bash", "-c", `${LIBS}; todo_board_json`]));
-  expect(board.open.map((each: Line) => [each.id, each.issue])).toEqual([
-    ["1", "app-1"],
-    ["2", undefined],
-    ["3", undefined],
-  ]);
-  expect(board.finished).toEqual([{ target: "work", backend: "basecamp", id: "5", issue: "app-5" }]);
-  expect(board.superseded).toEqual([
-    { target: "work", backend: "basecamp", id: "7", at, superseded: true, issue: "app-7" },
+  expect(board().todos).toEqual([
+    `- todo for app-1: t1 · due 2026-11-20 · open in work · ${url}/1`,
+    `- todo: t2 · open in work · ${url}/2`,
+    "- todo: t3 · open in work",
+    "- todo for app-40: l40 · done in work; continue app-40, then bercail todo done 40",
+    "- todo for app-5: l5 · done in work; continue app-5, then bercail todo done 5",
+    "- todo for app-7: l7 · superseded in work by 5, not done; nothing to do",
   ]);
 });
 
@@ -144,7 +143,7 @@ it("a target that cannot be read is named and the rest still listed, in name ord
 it.skipIf(process.getuid?.() === 0)(
   "a ledger that cannot be read is named: list and the board lose the links, and show, done and supersede stop before they write",
   (ctx) => {
-    const { checked, ledger, wrote, fail, calls } = setup(ctx);
+    const { checked, ledger, wrote, fail, calls, board } = setup(ctx);
     wrote({ id: "2", issue: "app-2" }, { id: "9", issue: "app-9" });
     chmodSync(ledger, 0);
     const why = `bercail todo: could not read ${ledger}`;
@@ -156,12 +155,13 @@ it.skipIf(process.getuid?.() === 0)(
       `- 2: t2 · ${url}/2`,
       "- 3: t3",
     ]);
-    const [line, board = ""] = said("todo_board_json");
-    expect(line).toBe(why);
-    expect(JSON.parse(board)[0]).toMatchObject({
-      open: [{ id: "1" }, { id: "2" }, { id: "3" }],
-      finished: [],
-      superseded: [],
+    expect(board()).toEqual({
+      first: `${why}\n`,
+      todos: [
+        `- todo: t1 · due 2026-11-20 · open in work · ${url}/1`,
+        `- todo: t2 · open in work · ${url}/2`,
+        "- todo: t3 · open in work",
+      ],
     });
     for (const words of [["show"], ["done"], ["supersede", "--reason", "r"]])
       expect(fail(...words, "1", "--target", "work")).toBe(why);

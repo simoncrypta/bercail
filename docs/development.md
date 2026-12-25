@@ -103,7 +103,7 @@ bercail is moving from bash to one TypeScript program on [Effect](https://effect
 
 `bercail shep status` (also `bercail shep` without a subcommand) runs the compiled program once. It asks `hc` for background Sheps, counts [desk notices](shep.md#proving-it-arrived), then checks the routine loop so it sees ticks that arrive during the scan. It prints the workers last. Without the compiled program, the command exits 1 before printing any status and tells you how to install a release. If only `hc` is unavailable, status still succeeds and shows `background Sheps: none`.
 
-The compiled Shep board calls back into Bash for two inputs. `board-todos` reads the todo backends there. `board-routines` runs the compiled routine reader in a separate process so the board can time it out.
+The compiled Shep board calls back into Bash for two inputs. `stale-code` says which running desks have older code than what is installed. `board-routines` runs the compiled routine reader in a separate process so the board can time it out.
 
 `bercail catch-up` is still Bash. When it needs the rule for a described patch (which trunk line, file, version or mode it undoes), it asks the compiled `catch-up described`, which only reads. Without the compiled program catch-up refuses that patch.
 

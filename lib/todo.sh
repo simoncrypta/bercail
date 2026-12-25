@@ -8,7 +8,7 @@
 # "config". lib/todo/<backend>.sh defines todo_<backend>_owns, _target, _check,
 # _add, _complete and _supersede, and reads its target's fields from
 # TODO_TARGET_JSON. src/todoBackends.ts reads the lists. Callers go through
-# _todo_call, or _todo_ask for a read, so a new backend touches no caller.
+# _todo_call, or _todo_item for a read, so a new backend touches no caller.
 # _supersede ID NOTE takes a todo off the list with NOTE on it, without marking
 # it done.
 #
@@ -33,10 +33,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
 TODO_USAGE='usage: bercail todo add "TITLE" [--notes TEXT] [--from-doc FILE#STEP] [--due YYYY-MM-DD] [--issue ID] [--repo DIR] [--target NAME] | step FILE#STEP [--repo DIR] | list [--target NAME] [--json] | show ID [--target NAME] | done ID [--target NAME] | supersede ID (--by ID | --reason TEXT | both) [--target NAME] | target add|list|show|rm | route REPO TARGET'
 TODO_TARGET_USAGE='usage: bercail todo target add NAME URL [--backend NAME] [--create "LIST"] [--json] | list [--json] | show NAME [--json] | rm NAME'
 TODO_ROUTE_USAGE='usage: bercail todo route REPO TARGET | route --default TARGET | route --rm REPO | route --rm --default'
-# Seconds a backend call may take; the board gives each target less (Shep's
-# compaction gives the whole board 60), and reads the targets side by side.
+# Seconds a backend call may take.
 TODO_TIMEOUT=30
-TODO_BOARD_TIMEOUT=10
 
 _todo_err() {
   printf 'bercail todo: %s\n' "$*" >&2
@@ -152,13 +150,10 @@ _todo_call() {
   return "$rc"
 }
 
-# Reads the loaded target's list, in SECONDS at most: open SECONDS, its open
-# todos and its lines of the ledger, or item SECONDS ID URL, one todo and whether
-# bercail superseded it. URL is what the ledger has for ID, or empty.
-_todo_ask() {
-  local op="$1" seconds="$2"
-  shift 2
-  _todo_read "$op" -- "$seconds" "$TODO_TARGET" "$TODO_TARGET_JSON" "$@"
+# Todo ID of the loaded target, as JSON, and whether bercail superseded it. URL is
+# what the ledger has for ID, or empty.
+_todo_item() {
+  _todo_read item -- "$TODO_TIMEOUT" "$TODO_TARGET" "$TODO_TARGET_JSON" "$1" "$2"
 }
 
 # The folder a route names: the main checkout of DIR, so a repo's worktrees
@@ -392,7 +387,7 @@ todo_done() {
   _todo_for_id "$@" || rc=$?
   ((rc != 2)) || usage "bercail todo: usage: bercail todo done ID [--target NAME]"
   ((rc == 0)) || return 1
-  item="$(_todo_ask item "$TODO_TIMEOUT" "$TODO_ID" "$TODO_LEDGER_URL")" || return 1
+  item="$(_todo_item "$TODO_ID" "$TODO_LEDGER_URL")" || return 1
   id="$(jq -r .id <<<"$item")"
   if ! jq -e .done <<<"$item" >/dev/null; then
     _todo_call "$TODO_TIMEOUT" complete "$id" || return 1
@@ -429,7 +424,7 @@ todo_supersede() {
   ((rc == 2)) || _todo_for_id "${rest[@]}" || rc=$?
   ((rc != 2)) || usage "bercail todo: usage: bercail todo supersede ID (--by ID | --reason TEXT | both) [--target NAME]"
   ((rc == 0)) || return 1
-  item="$(_todo_ask item "$TODO_TIMEOUT" "$TODO_ID" "$TODO_LEDGER_URL")" || return 1
+  item="$(_todo_item "$TODO_ID" "$TODO_LEDGER_URL")" || return 1
   id="$(jq -r .id <<<"$item")"
   if jq -e .done <<<"$item" >/dev/null; then
     if jq -e .superseded <<<"$item" >/dev/null; then
@@ -441,7 +436,7 @@ todo_supersede() {
   fi
   note="bercail: superseded, not done"
   if [[ -n "$by" ]]; then
-    byitem="$(_todo_ask item "$TODO_TIMEOUT" "$by" "")" || return 1
+    byitem="$(_todo_item "$by" "")" || return 1
     by="$(jq -r .id <<<"$byitem")"
     [[ "$by" != "$id" ]] || { _todo_err "--by names the todo itself ($id): name the one that replaces it, or give --reason alone"; return 1; }
     note+="; replaced by $(jq -r '"\"\(.title)\"" + (if .url then " (\(.url))" else "" end)' <<<"$byitem")"
@@ -577,45 +572,7 @@ cmd_todo_target() {
   esac
 }
 
-# --- board and doctor ---------------------------------------------------------
-
-# For Shep's board, as JSON: null without a target; else one entry per target,
-# {target, error} when it cannot be read, or {target, backend, open, finished,
-# superseded}: the open todos, the ones bercail added that are no longer open
-# there but Shep has not marked done, and the ones superseded this week that
-# are not open again. Read when the board is, so nothing polls.
-todo_board_json() {
-  local state names name dir i=0 n err list
-  state="$(_todo_state 2>/dev/null)" || {
-    jq -nc --arg e "$(_todo_state_error | head -c 300)" '[{error: $e}]'
-    return 0
-  }
-  names="$(jq -r '.targets | keys[]' <<<"$state")"
-  [[ -n "$names" ]] || { printf 'null'; return 0; }
-  dir="$(mktemp -d)"
-  while IFS= read -r name; do
-    i=$((i + 1))
-    (
-      list=""
-      _todo_use "$state" "$name" 2>"$dir/$i.err" && list="$(_todo_ask open "$TODO_BOARD_TIMEOUT" 2>"$dir/$i.err")" || true
-      if [[ -z "$list" ]]; then
-        # Node can warn on stderr too: bercail's own lines, or all of it when there are none.
-        err="$({ grep -a '^bercail todo: ' "$dir/$i.err" || cat "$dir/$i.err"; } | sed 's/^bercail todo: //' | head -c 300 | tr '\n' ' ' | sed 's/ *$//')"
-        jq -nc --arg t "$name" --arg e "${err:-the todo backend did not answer}" '{target: $t, error: $e}'
-      else
-        jq -c --arg t "$name" --arg b "$TODO_BACKEND" '
-          ([.open[].id]) as $ids | (now - 7 * 86400 | todate) as $week
-          | {target: $t, backend: $b, open, finished: [.ledger[] | select(.id | IN($ids[]) | not)],
-             superseded: [.closed[] | select(.superseded and (.at // "") >= $week and (.id | IN($ids[]) | not))]}' <<<"$list"
-        # A ledger it could not read, say.
-        grep -a '^bercail todo: ' "$dir/$i.err" >&2 || :
-      fi
-    ) >"$dir/$i.json" &
-  done <<<"$names"
-  wait
-  for ((n = 1; n <= i; n++)); do cat "$dir/$n.json"; done | jq -sc .
-  rm -rf "$dir"
-}
+# --- doctor -------------------------------------------------------------------
 
 # doctor's lines: one per target, whether its list answers; then a hint when
 # config.toml still holds the old [todo] list. Never a failure: todos are

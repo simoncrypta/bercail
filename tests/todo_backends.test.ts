@@ -1,11 +1,11 @@
 // What bercail todo reads from a list (src/todoBackends.ts), from scripted answers
 // of a stand-in basecamp or fizzy, which is all either name runs here.
-import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, type TestContext } from "vite-plus/test";
 import { signalGroup } from "../src/platform/signals.ts";
-import { cli, fizzyCard, LIBS, read, todo, url } from "./todo.ts";
+import { cli, fizzyCard, LIBS, read, todo, url, writeJson } from "./todo.ts";
 
 // The pids in FILE that are still there.
 const running = (file: string) =>
@@ -180,9 +180,10 @@ it("a read that fails says why in one line: the answer's error, else the CLI's s
 });
 
 it("a list that does not answer in time is named, the others still listed, on the board too, and its CLI is stopped", async (ctx) => {
-  const { twoTargets, stub, checked, dir, config } = setup(ctx);
+  const { twoTargets, stub, checked, dir, config, board, ok } = setup(ctx);
   rmSync(config);
   twoTargets();
+  ok("add", "Plug it in", "--target", "home");
   // It ignores TERM, and so does the child that holds its stdout.
   stub(
     "basecamp",
@@ -190,15 +191,15 @@ it("a list that does not answer in time is named, the others still listed, on th
 trap '' TERM; sleep 60 & echo "$! $$" >"${dir}/pids"; sleep 60`,
   );
   const late = "basecamp did not answer within 1s";
-  const within = (call: string, status = 0) =>
-    checked(["bash", "-c", `${LIBS}; TODO_TIMEOUT=1 TODO_BOARD_TIMEOUT=1; ${call}`], status);
-  expect(within("cmd_todo list", 1)).toBe(`home:\n- no open todos\nbercail todo: ${late}`);
+  const within = (call: string, status = 0) => checked(["bash", "-c", `${LIBS}; TODO_TIMEOUT=1; ${call}`], status);
+  expect(within("cmd_todo list", 1)).toBe(`home:\n- 900: Plug it in · ${url}/900\nbercail todo: ${late}`);
   await expect.poll(() => running(join(dir, "pids"))).toEqual([]);
-  expect(within("cmd_todo show 900 --target lesentiel", 1)).toBe(`bercail todo: ${late}`);
+  expect(within("cmd_todo show 901 --target lesentiel", 1)).toBe(`bercail todo: ${late}`);
   await expect.poll(() => running(join(dir, "pids"))).toEqual([]);
-  expect(JSON.parse(within("todo_board_json"))).toEqual([
-    { target: "home", backend: "basecamp", open: [], finished: [], superseded: [] },
-    { target: "lesentiel", error: late },
+  // The board gives it less than its own time, and still says the rest.
+  expect(board("5").todos).toEqual([
+    `- todo: Plug it in · open in home · ${url}/900`,
+    expect.stringMatching(/^- todos in lesentiel: basecamp did not answer within [12]s$/),
   ]);
   await expect.poll(() => running(join(dir, "pids"))).toEqual([]);
 });
@@ -240,22 +241,26 @@ it("a read told to stop kills a CLI that ignores TERM at once, before whoever st
   expect(left).toEqual([]);
 });
 
-it("the board gives a list's own error when Node warns on stderr, and any other as it is", (ctx) => {
-  const { answers, stub, checked, dir } = setup(ctx);
+it("the board gives a list's own error on one line, no NUL in it, and nothing of Node's warnings", (ctx) => {
+  const { answers, stub, board, env } = setup(ctx);
+  Object.assign(env, { NO_COLOR: "1", FORCE_COLOR: "1" });
   answers({ error: "Access denied" }, { status: 1 });
-  const warned = ["env", "NO_COLOR=1", "FORCE_COLOR=1", "bash", "-c", `${LIBS}; todo_board_json`];
-  expect(JSON.parse(checked(warned))).toEqual([
-    { target: "config", error: "basecamp todos list failed: Access denied" },
-  ]);
-  // Stderr that grep takes for a binary file.
-  stub("basecamp", `printf 'x\\0y\\n' >&2; exit 1`);
-  expect(JSON.parse(checked(["bash", "-c", `${LIBS}; todo_board_json 2>/dev/null`]))).toEqual([
-    { target: "config", error: "basecamp todos list failed: xy" },
-  ]);
-  // Another program's words, when bercail's own never ran.
-  renameSync(join(dir, "bin/node"), join(dir, "bin/real-node"));
-  stub("node", `case "$*" in *"todo open"*) echo "node: boom" >&2; exit 1 ;; esac; exec "\${0%/*}/real-node" "$@"`);
-  expect(JSON.parse(checked(["bash", "-c", `${LIBS}; todo_board_json`]))).toEqual([
-    { target: "config", error: "node: boom" },
-  ]);
+  expect(board().todos).toEqual(["- todos in config: basecamp todos list failed: Access denied"]);
+  stub("basecamp", `printf 'x\\0y\\nz  \\n' >&2; exit 1`);
+  expect(board().todos).toEqual(["- todos in config: basecamp todos list failed: xy z"]);
+});
+
+it("the board reads a dozen targets side by side, and says nothing of it", (ctx) => {
+  const { stub, board, targets, config, dir } = setup(ctx);
+  rmSync(config);
+  const names = Array.from({ length: 12 }, (_, i) => `t${String(i).padStart(2, "0")}`);
+  const target = { backend: "basecamp", account: "1", project: "2", todolist: "3" };
+  writeJson(targets, { targets: Object.fromEntries(names.map((name) => [name, target])) });
+  // Each answers once all twelve ask.
+  stub(
+    "basecamp",
+    `echo x >>"${dir}/asked"; for i in $(seq 200); do [ "$(wc -l <"${dir}/asked")" -ge 12 ] && break; sleep 0.05; done
+[ "$i" -lt 200 ] && echo '{"data":[{"id":1,"title":"one"}]}'`,
+  );
+  expect(board()).toEqual({ first: "", todos: names.map((name) => `- todo: one · open in ${name}`) });
 });

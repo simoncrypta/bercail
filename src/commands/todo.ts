@@ -5,7 +5,7 @@ import { Argument, Command } from "effect/cli";
 import { compact, isJsonObject, pretty, savedJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { resolveTodo, targetLine, targetList, TodoError, todoState, todoTargets } from "../todo.ts";
-import { listedTodo, openList, todoList, todoShow } from "../todoList.ts";
+import { listedTodo, todoList, todoShow } from "../todoList.ts";
 import { Failed, failAs, usage } from "./failed.ts";
 
 const say = failAs("bercail todo");
@@ -54,16 +54,6 @@ const loaded = {
   fields: Argument.String("fields"),
 };
 const fieldsOf = (text: string) => Effect.map(savedJson(text), (fields) => (isJsonObject(fields) ? fields : {}));
-
-// {open, ledger, closed}: the list's open todos and the target's own lines of the
-// ledger, for the board.
-const open = Command.make("open", loaded, ({ seconds, name, fields }) =>
-  say(
-    Effect.flatMap(fieldsOf(fields), (target) => openList(name, target, seconds)).pipe(
-      Effect.flatMap(({ open, ledger }) => Console.log(compact({ open, ledger: ledger.open, closed: ledger.closed }))),
-    ),
-  ),
-).pipe(Command.withDescription("A target's open todos and its lines of the ledger, as JSON"));
 
 // The todo ID, which must be the one URL names when the ledger has one, and
 // whether bercail superseded it, for done and supersede.
@@ -127,5 +117,5 @@ const show = Command.make("show", words, ({ seconds, words }) =>
 
 export const todoCommand = Command.make("todo").pipe(
   Command.withDescription("What lib/todo.sh reads of the todo targets and their lists"),
-  Command.withSubcommands([state, resolve, target, open, item, list, show]),
+  Command.withSubcommands([state, resolve, target, item, list, show]),
 );
