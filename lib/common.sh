@@ -31,7 +31,7 @@ BERCAIL_INSTALL_MODE_FILE="${BERCAIL_SHARE_DIR}/install-mode"
 BERCAIL_RELEASE_DIR="${BERCAIL_SHARE_DIR}/release"
 # The libs every command loads after this file, in order, for install.sh and
 # bin/bercail. The others (review.sh, policy.sh, ...) load with their command.
-BERCAIL_LIBS=(detect deps config skills shell-rc uninstall help omarchy bstack desk pi-code shep)
+BERCAIL_LIBS=(detect deps config skills shell-rc uninstall help omarchy bstack desk shep)
 
 DRY_RUN=0
 YES=0
@@ -170,7 +170,7 @@ copy_file() {
 # replaces did: every link goes (DIR itself included), and every other file,
 # then the folders left empty, one where a file of RELS goes among them. A
 # plain file of RELS stays, so copy_file leaves it alone when its content does
-# not change, and its mtime says when that content arrived (lib/pi-code.sh).
+# not change, and its mtime says when that content arrived (src/shep/staleCode.ts).
 prune_for_deploy() {
   local dir="$1" rel file
   local -A keep=()

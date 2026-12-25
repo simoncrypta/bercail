@@ -439,8 +439,8 @@ cmd_shep() {
     discuss) shift; shep_discuss "$@" ;;
     repos | brief | board | board-snapshot | queue | queue-snapshot | remember | forget | list | mistake)
       _shep_context "$@" ;;
-    # Read-only inputs to the compiled board, still owned by their Bash libraries.
-    stale-code) pi_code_stale_json ;;
+    # Read-only inputs to the compiled board, which runs each with a time limit.
+    stale-code) run_compiled shep "$@" ;;
     board-routines)
       # shellcheck source=lib/routine.sh
       source "$(dirname "${BASH_SOURCE[0]}")/routine.sh"

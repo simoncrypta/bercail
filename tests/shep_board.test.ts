@@ -412,6 +412,19 @@ it("shep brief and board distinguish orphaned sessions from desks whose own Pi n
   expect(existsSync(`${app}.login`)).toBe(false);
 });
 
+it("a process whose command line cannot be read in time holds up neither the board nor its desks", (ctx) => {
+  const { repo, repos, issues, desk, env, checked, ok } = shepContext(ctx);
+  const app = repo("app");
+  writeFileSync(repos, `${app}\n`);
+  issues(app, ["app-1", "Fix the login", "in_progress"]);
+  desk("t9", app, "working", { "bercail.issue": "app-1" });
+  const dir = join(env.BERCAIL_PROC_DIR!, "4242");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "../stat"), "btime 1000\n");
+  checked(["mkfifo", join(dir, "cmdline")]);
+  expect(ok("board").split("\n")).toContain("- app-1: Fix the login [in_progress] · desk t9 working · -");
+});
+
 it("the job board is already readable while a slow review queue is still running", (ctx) => {
   const { hc, herdr, checked } = shepContext(ctx);
   herdr(`grep -q '^Waiting on the person:' "$HC_DATA/board" && touch "$HC_DATA/board.ready"

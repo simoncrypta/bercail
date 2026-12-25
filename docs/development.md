@@ -103,7 +103,7 @@ bercail is moving from bash to one TypeScript program on [Effect](https://effect
 
 `bercail shep status` (also `bercail shep` without a subcommand) runs the compiled program once. It asks `hc` for background Sheps, counts [desk notices](shep.md#proving-it-arrived), then checks the routine loop so it sees ticks that arrive during the scan. It prints the workers last. Without the compiled program, the command exits 1 before printing any status and tells you how to install a release. If only `hc` is unavailable, status still succeeds and shows `background Sheps: none`.
 
-The compiled Shep board calls back into Bash for two inputs. `stale-code` says which running desks have older code than what is installed. `board-routines` runs the compiled routine reader in a separate process so the board can time it out.
+The compiled Shep board runs two of its inputs in a separate process so it can time them out, and starts each through `bin/bercail`. `stale-code` lists the live Pis that [may run stale code](shep.md#stale-code) as JSON; `bercail update` ends with its `--report`. `board-routines` runs the compiled routine reader.
 
 `bercail catch-up` is still Bash, except for one compiled check that only reads. `catch-up history` replays the patch from every older checkout in the two reflogs. Where one conflicts, it asks whether the patch only goes on with what the commit at HEAD did, then which trunk line, file, version or mode a described patch undoes. Without the compiled program catch-up refuses every patch.
 

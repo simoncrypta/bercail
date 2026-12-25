@@ -3,11 +3,12 @@ import { resolve } from "node:path";
 import { Console, Effect, Option, Stdio, Stream } from "effect";
 import { Command, Flag } from "effect/cli";
 import { taskCommand } from "../dispatch/ready.ts";
-import { parseJson } from "../json.ts";
+import { compact, parseJson } from "../json.ts";
 import { outcomes as outcomesOf, outcomesText } from "../outcomes.ts";
 import { reported } from "../reasons.ts";
 import { runtimeOfInstall } from "../runtime.ts";
 import { shepDiagram } from "../shep/diagram.ts";
+import { stalePis, staleReport } from "../shep/staleCode.ts";
 import { shepStatus } from "../shep/status.ts";
 import { failAs, usage } from "./failed.ts";
 import { contextCommand } from "./shepContext.ts";
@@ -69,7 +70,21 @@ const outcomes = Command.make(
   Command.withDescription("Per recently closed job: its follow-ups, land results, card picks and mistakes, read-only"),
 );
 
+const staleCode = Command.make(
+  "stale-code",
+  {
+    report: Flag.Boolean("report").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("print how to restart each, as bercail update does; nothing when there is none"),
+    ),
+  },
+  ({ report }) =>
+    (report ? staleReport : Effect.flatMap(stalePis, (rows) => Console.log(compact(rows)))).pipe(
+      failAs("bercail shep stale-code"),
+    ),
+).pipe(Command.withDescription("The live Pis that may run older bercail code than is installed, read-only"));
+
 export const shepCommand = Command.make("shep").pipe(
   Command.withDescription("Shep's commands in TypeScript"),
-  Command.withSubcommands([status, task, runtime, outcomes, diagram, contextCommand]),
+  Command.withSubcommands([status, task, runtime, outcomes, diagram, staleCode, contextCommand]),
 );

@@ -19,6 +19,7 @@ import { isolateCli, ROOT, writeJson } from "./shell.ts";
 
 function piCode(ctx: TestContext) {
   const shell = isolateCli(ctx);
+  shell.needCompiled(ctx);
   const { home, env, run, stub } = shell;
   const share = join(home, ".local/share/bercail");
   const guard = join(share, "pi/extensions/guard.ts");
@@ -67,9 +68,10 @@ function piCode(ctx: TestContext) {
       command,
     ]);
   }
-  const report = () => libs("pi_code_report");
+  const bercail = (...args: string[]) => checked([join(ROOT, "bin/bercail"), ...args]);
+  const report = () => bercail("shep", "stale-code", "--report");
   const deploy = () => libs("deploy_shep");
-  const staleJson = () => libs("pi_code_stale_json");
+  const staleJson = () => bercail("shep", "stale-code");
   return { ...shell, share, guard, hc, code, processAt, report, deploy, staleJson };
 }
 
@@ -162,6 +164,20 @@ it("update says nothing when every live Pi started after its code last changed",
   const { code, processAt, guard, report } = piCode(ctx);
   code("pi/extensions/guard.ts", 1500);
   processAt(201, 1, 2000, "t2", "pi", "-e", guard);
+  expect(report()).toBe("");
+});
+
+it("update names a role's Pi by its terminal, and an extension folder by its name", (ctx) => {
+  const { share, hc, code, processAt, report } = piCode(ctx);
+  code("pi/extensions/mdream/index.ts", 3000);
+  processAt(201, 1, 2000, "t2", "pi", "-e", `${share}/pi/extensions/mdream/index.ts`);
+  writeJson(join(hc, "t2.json"), { pid: 201, name: "app-1-judge", labels: { "bercail.role": "judge" } });
+  expect(report()).toContain("\n  - judge app-1-judge (t2): let it finish, then start it again · changed: mdream\n");
+});
+
+it("with no /proc, as on macOS, no Pi is listed and update says nothing", (ctx) => {
+  const { report, staleJson } = piCode(ctx);
+  expect(staleJson()).toBe("[]\n");
   expect(report()).toBe("");
 });
 
