@@ -2,16 +2,17 @@
 // restore's plan, and the jq readings desk commands share: lib/desk.sh's
 // desk_resume_command, desk_resume_args, desk_session_file, _desk_pi_pick,
 // _desk_pi_unfit, DESK_AT_SHELL_JQ and desk_restore_plan, before the port.
-// desk_resume_args, desk_session_file and _desk_pi_pick stay in bash for
-// bin/bercail-desk-agent and the cleanup routine; tests/desk_restart.test.ts
-// holds piPick to _desk_pi_pick, and the rest to what bash gave, kept in tests/fixtures.
+// bin/bercail-desk-agent --resume and the cleanup routine ask for them through
+// bercail desk resume-plan and desk transcript. tests/desk_restart.test.ts
+// holds them to what bash gave, kept in tests/fixtures.
 import { constants } from "node:fs";
 import { access, open } from "node:fs/promises";
 import { posix } from "node:path";
-import { Effect, FileSystem, Option, Schema } from "effect";
+import { Console, Effect, FileSystem, Option, Schema } from "effect";
 import { minimum, piVersionUnfit } from "../commands/doctor.ts";
 import { die } from "../commands/config.ts";
 import { Failed } from "../commands/failed.ts";
+import { readText } from "../files.ts";
 import { at, parseJson } from "../json.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
 
@@ -183,9 +184,9 @@ export const apiKey = (item: unknown) => item === "--api-key" || startsWith(item
 
 // Pi's flags that pick, fork or drop the session, or where it looks for one (pi --help).
 const SELECTORS = ["--session", "--session-id", "--fork", "--session-dir"];
-const selectsSession = (item: unknown) =>
-  ["--continue", "-c", "--resume", "-r", "--no-session", ...SELECTORS].includes(String(item)) ||
-  SELECTORS.some((flag) => startsWith(item, `${flag}=`));
+const selectsSession = (item: unknown, selectors: ReadonlyArray<string>) =>
+  ["--continue", "-c", "--resume", "-r", "--no-session", ...selectors].includes(String(item)) ||
+  selectors.some((flag) => startsWith(item, `${flag}=`));
 const GUARDED = /(^|\/)(guard|review)\.ts$/;
 
 // jq -e's verdict on a filter: an error is a failure.
@@ -251,12 +252,18 @@ export const isFile = (path: string) =>
     Effect.orElseSucceed(() => false),
   );
 
+// A resume line its record cannot give, WHY says why: restart dies with it, and
+// a restore skips the desk with it.
+export class Unbuildable extends Schema.TaggedError<Unbuildable>()("Unbuildable", { why: Schema.String }) {}
+
 // desk_session_file: the transcript Pi wrote RECORD's session to, while it is
 // there, by the path Pi opens for it: Pi resolves a .. before the kernel follows
 // a link, so link/../t.jsonl is its t.jsonl, there or not whatever the link does.
 // Pi records it absolute; a relative one would be read from the wrong folder,
 // so it does not count. Taken as written: a line break a shell would trim is
 // left in, and the path then names no file (resumeArgs refuses such a path).
+// Fails when the path cannot be looked at (a folder on the way denies it): the
+// transcript may be there, and a resume by id would open an empty one over it.
 export const sessionFile = (record: unknown) =>
   Effect.gen(function* () {
     const file = at(record, "session_file");
@@ -264,7 +271,15 @@ export const sessionFile = (record: unknown) =>
       return Option.none<string>();
     }
     const opens = posix.resolve(file);
-    return (yield* isFile(opens)) ? Option.some(opens) : Option.none<string>();
+    const there = yield* (yield* FileSystem.FileSystem).stat(opens).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.catch((error) =>
+        error.reason._tag === "NotFound"
+          ? Effect.succeed(false)
+          : Effect.fail(new Unbuildable({ why: `cannot tell whether its transcript is there: ${opens}` })),
+      ),
+    );
+    return there ? Option.some(opens) : Option.none<string>();
   });
 
 // A jq filter's result, or the failure of a jq that stopped on an error.
@@ -332,13 +347,16 @@ const firstLine = (path: string) =>
     }
   }).pipe(Effect.orElseSucceed(() => undefined));
 
+// Whether the transcript FILE opens SESSION, by its header.
+const opensSession = (file: string, session: string) =>
+  Effect.map(firstLine(file), (head) => {
+    const opened = head === undefined ? undefined : jqRead(head)?.value;
+    return at(opened, "type") === "session" && at(opened, "id") === session;
+  });
+
 // A word of a resume line that holds a NUL, which no argument can carry.
 const nul = (word: unknown) => typeof word === "string" && word.includes("\0");
 const NUL_WHY = "a word of its resume line holds a NUL, which no argument can carry; start it by hand";
-
-// A resume line its record cannot give, WHY says why: restart dies with it, and
-// a restore skips the desk with it.
-export class Unbuildable extends Schema.TaggedError<Unbuildable>()("Unbuildable", { why: Schema.String }) {}
 
 const BRIDGE = "npm:pi-claude-bridge@";
 const EXTENSION = new Set<unknown>(["-e", "--extension"]);
@@ -348,8 +366,8 @@ const EXTENSION = new Set<unknown>(["-e", "--extension"]);
 // written takes --session-id, which creates it. Never an API key: the line
 // goes to hc and Herdr's argv. A lead.json that is no list fails as its jq
 // stopped, and so does a word that is not text in the flags it gives, the
-// lead's too: bash's jq typed one written as JSON.
-export const resumeArgs = (record: unknown) =>
+// lead's too: bash's jq typed one written as JSON. SELECTS: the flags it refuses.
+const resumeArgs = (record: unknown, selects: ReadonlyArray<string> = SELECTORS) =>
   Effect.gen(function* () {
     let args = alt(at(record, "args"), []);
     const lead = `${(yield* Paths).data}/pi/lead.json`;
@@ -411,7 +429,7 @@ export const resumeArgs = (record: unknown) =>
     }
     // The session is the one this line names first: a flag after it that picks or
     // forks another, or none, would open another session than the one checked.
-    if (list.some(selectsSession)) {
+    if (list.some((word) => selectsSession(word, selects))) {
       return yield* new Unbuildable({ why: "its flags select another session than its own; start it by hand" });
     }
     if (list.some(apiKey)) {
@@ -438,9 +456,7 @@ export const resumeArgs = (record: unknown) =>
       return ["--session-id", session, ...list];
     }
     // A reused path must not attach this desk's issue and role to another session.
-    const head = yield* firstLine(file.value);
-    const opened = head === undefined ? undefined : jqRead(head)?.value;
-    if (at(opened, "type") !== "session" || at(opened, "id") !== session) {
+    if (!(yield* opensSession(file.value, session))) {
       return yield* new Unbuildable({ why: `recorded transcript is not session ${session}: ${file.value}` });
     }
     return ["--session", file.value, ...list];
@@ -469,7 +485,8 @@ export const resumeCommand = (record: unknown, pi: string) =>
 // nothing: it must be a file that runs and says, for --version, at least
 // lib/deps.json's minimum. Asked in the desk's folder, where the resume line
 // runs it: a shim (mise) picks its Pi by folder. Pi 0.75 prints its version on
-// stderr. Ten seconds, then its group is killed. One stream, as bash's 2>&1:
+// stderr. Ten seconds, then its group is killed, as is what a pi that ended left
+// in it: that never makes it unfit. One stream, as bash's 2>&1:
 // a version on stderr before one on stdout comes first. bash read all of it;
 // past 64 KiB the port stops it and takes it as failing on --version.
 const piUnfit = (cwd: string, pi: string) =>
@@ -484,6 +501,7 @@ const piUnfit = (cwd: string, pi: string) =>
         env,
         timeout: 10_000,
         killGroup: true,
+        boundChild: true,
         maxBuffer: 64 * 1024,
         stdoutEncoding: "latin1",
       })
@@ -525,6 +543,90 @@ export const piPick = (cwd: string, want: string, none = "its record names no pi
       pi: want,
       note: `${why}, and ${ownWhy}; put Pi ${minimum("pi")} or newer first on PATH (bercail bstack setup installs it)`,
     };
+  });
+
+// The desk's record in ADDRESS.json, or undefined when it cannot be read as one JSON text.
+const deskRecord = (address: string) =>
+  Effect.gen(function* () {
+    const paths = yield* Paths;
+    const path = `${paths.bstackState ?? paths.state}/desk-sessions/${address}.json`;
+    const body = yield* readText(path).pipe(Effect.orElseSucceed(() => ""));
+    return { path, record: jqRead(body)?.value };
+  });
+
+// What bercail-desk-agent --resume starts when Herdr resumes the kept desk in
+// terminal ADDRESS: hc's text for it, then its record's folder and role, the Pi
+// and its flags. Unbuildable says why it starts nothing, which is what any read
+// that fails gives: never a desk with no session, whose Pi would open a new one.
+export const nativeResume = (address: string) =>
+  Effect.gen(function* () {
+    const env = yield* (yield* Env).vars;
+    const got = yield* (yield* Proc).run("hc", ["get", address, "--json"], { env }).pipe(Effect.option);
+    const hc = Option.isSome(got) && got.value.exitCode === 0 ? raw(got.value.stdout) : "";
+    const terminal = jqRead(hc)?.value;
+    const labels = at(terminal, "labels");
+    const space = alt(at(labels, "bercail.space"));
+    const kept = at(terminal, "state") === "live" && at(terminal, "keep") === true;
+    if (!kept || at(labels, "bercail.role") !== "agent" || space === "") {
+      return yield* new Unbuildable({ why: `${address} is not a kept desk` });
+    }
+    const { path, record } = yield* deskRecord(address);
+    const [session, folder] = [at(record, "session"), at(record, "cwd")];
+    const role = alt(at(record, "role"));
+    const args = alt(at(record, "args"), []);
+    if (
+      at(record, "address") !== address ||
+      at(record, "space") !== space ||
+      at(record, "harness") !== "pi" ||
+      ![session, folder].every((field) => typeof field === "string" && field !== "") ||
+      (role !== "" && role !== "autopilot") ||
+      !isList(args) ||
+      !args.every((word) => typeof word === "string")
+    ) {
+      return yield* new Unbuildable({ why: `its record ${path} does not name this desk's Pi session` });
+    }
+    // Into the folder, as the wrapper goes: a relative entry of PATH is that folder's.
+    const cwd = raw(folder);
+    yield* Effect.try({
+      try: () => process.chdir(cwd),
+      catch: () => new Unbuildable({ why: `its folder is gone: ${cwd}` }),
+    });
+    const pick = yield* piPick(cwd, text(at(record, "pi")));
+    if (!pick.ok) {
+      return yield* new Unbuildable({ why: pick.note });
+    }
+    if (pick.note !== "") {
+      yield* Console.error(`bercail-desk-agent: ${pick.note}`);
+    }
+    // --session-dir stays, as it always has here: the flag before it names the session.
+    const flags = yield* resumeArgs(
+      record,
+      SELECTORS.filter((flag) => flag !== "--session-dir"),
+    ).pipe(
+      Effect.catchTag("Unbuildable", ({ why }) => die(why)),
+      Effect.mapError(() => new Unbuildable({ why: "its flags could not be rebuilt" })),
+    );
+    return [hc, cwd, role, pick.pi, ...flags];
+  });
+
+// The session and transcript of the desk the cleanup routine read as DESK, when
+// its record is still for that desk's job and the transcript holds its session.
+export const deskTranscript = (desk: unknown) =>
+  Effect.gen(function* () {
+    const { record } = yield* deskRecord(String(at(desk, "address")));
+    const session = at(record, "session");
+    if (
+      typeof session !== "string" ||
+      session === "" ||
+      !["address", "issue", "cwd", "space"].every((key) => same(at(record, key), at(desk, key)))
+    ) {
+      return [];
+    }
+    const file = yield* sessionFile(record).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    return file !== undefined && (yield* opensSession(file, session)) ? [session, file] : [];
   });
 
 // jq's .[]?: a list's items, an object's values, nothing for anything else.

@@ -80,30 +80,24 @@ resume_fail() {
 # Herdr resumes a desk with --resume alone (report_resume): start it again from
 # its record, as bercail desk restore types it, in its folder, on its session,
 # flags and role. Only for this kept desk's own Pi record. Sets argv and role.
+# The compiled bercail reads it all (nativeResume in src/desk/resume.ts). When
+# it stops, for any reason, no Pi starts: its two words, if any, say why and
+# where to leave the shell.
 HCJSON=""
 resume_desk() {
-  local terminal space file record cwd args arg
+  local -a plan=()
+  local rc=0
   [[ -n "${HC_TERMINAL_ID:-}" ]] || resume_fail "not in an hc terminal"
-  terminal="$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null)" || terminal=null
-  space="$(jq -r 'select(.state == "live" and .keep == true and .labels["bercail.role"] == "agent")
-    | .labels["bercail.space"] // empty' <<<"$terminal" 2>/dev/null)" || space=""
-  [[ -n "$space" ]] || resume_fail "$HC_TERMINAL_ID is not a kept desk"
-  HCJSON="$terminal"
-  file="$(_desk_sessions_dir)/$HC_TERMINAL_ID.json"
-  record="$(jq -ce --arg a "$HC_TERMINAL_ID" --arg space "$space" 'select(.address == $a and .space == $space
-    and .harness == "pi" and (.session | type == "string" and . != "") and (.cwd | type == "string" and . != "")
-    and (.role // "" | IN("", "autopilot")) and (.args // [] | type == "array" and all(.[]; type == "string")))' "$file" 2>/dev/null)" \
-    || resume_fail "its record $file does not name this desk's Pi session"
-  cwd="$(jq -r .cwd <<<"$record")"
-  cd "$cwd" 2>/dev/null || resume_fail "its folder is gone: $cwd"
-  _desk_pi_pick "$cwd" "$(jq -r '.pi // ""' <<<"$record")" || resume_fail "$DESK_PI_NOTE"
-  [[ -z "$DESK_PI_NOTE" ]] || printf 'bercail-desk-agent: %s\n' "$DESK_PI_NOTE" >&2
-  args="$(desk_resume_args "$record")" || resume_fail "its flags could not be rebuilt"
-  argv=("$DESK_PI")
-  while IFS= read -r -d '' arg; do
-    argv+=("$arg")
-  done < <(jq -j '.[] | ., "\u0000"' <<<"$args")
-  role="$(jq -r '.role // ""' <<<"$record")"
+  mapfile -d '' -t plan < <(exec_compiled desk resume-plan -- "$HC_TERMINAL_ID" </dev/null)
+  wait "$!" || rc=$?
+  if ((rc != 0 || ${#plan[@]} < 6)); then
+    ((rc == 1 && ${#plan[@]} == 2)) || plan=("bercail could not read its record" .)
+    cd "${plan[1]}" 2>/dev/null || true
+    resume_fail "${plan[0]}"
+  fi
+  HCJSON="${plan[0]}" role="${plan[2]}"
+  cd "${plan[1]}" 2>/dev/null || resume_fail "its folder is gone: ${plan[1]}"
+  argv=("${plan[@]:3}")
   # The terminal's start env still names the session it was dispatched on, and
   # may hold a role; the record's role is the desk's. The terminal settings of a
   # desk's spawn, as the resume line sets them.
@@ -117,8 +111,6 @@ if [[ "${1:-}" == --resume ]]; then
   ((nargs == 1)) || { printf 'bercail-desk-agent: --resume takes no other argument\n' >&2; exit 1; }
   # shellcheck source=lib/common.sh
   source "$lib/common.sh"
-  # shellcheck source=lib/desk.sh
-  source "$lib/desk.sh"
   resume_desk
 elif [[ ${#argv[@]} -eq 0 ]]; then
   dispatch=1

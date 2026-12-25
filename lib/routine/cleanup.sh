@@ -156,16 +156,15 @@ done < <(jq -c 'group_by(.path) | map(last) | .[]' <<<"$records")
 
 # Print a stable reference, not report text, when this desk's last reply
 # promised a timed follow-up and the time is past. Read only the session tail;
-# no recent completed reply is not evidence of a promise.
+# no recent completed reply is not evidence of a promise. 3: the read itself failed.
 _overdue_report() {
-  local desk="$1" address="$2" record file session
+  local desk="$1" address="$2" file session
+  local -a found=()
   [[ "$address" != */* ]] || return 1
-  record="$(jq -ce --argjson d "$desk" 'select(.address == $d.address and .issue == $d.issue
-    and .cwd == $d.cwd and .space == $d.space and (.session | strings | length > 0))
-    | {session, session_file}' "$(_desk_sessions_dir)/$address.json" 2>/dev/null)" || return 1
-  file="$(desk_session_file "$record")" || return 1
-  session="$(jq -r .session <<<"$record")"
-  head -n 1 -- "$file" | jq -e --arg s "$session" '.type == "session" and .id == $s' >/dev/null || return 1
+  mapfile -d '' -t found < <(run_compiled desk transcript -- "$desk" </dev/null)
+  wait "$!" || return 3
+  ((${#found[@]} == 2)) || return 1
+  session="${found[0]}" file="${found[1]}"
   tail -n 50 -- "$file" | jq -ner --arg s "$session" --argjson now "$now" '
     def actor: "\\b(?:I[\u2019\u0027]ll|I will|Next:\\** I)\\b";
     def delay: "(?:about |around )?(?<n>[0-9]+|an?)\\s*(?<u>seconds?|secs?|minutes?|mins?|hours?|hrs?)\\b";
@@ -196,7 +195,10 @@ while IFS= read -r d; do
   address="$(jq -r .address <<<"$d")" issue="$(jq -r .issue <<<"$d")" top="$(jq -r .top <<<"$d")"
   [[ -n "$top" ]] || continue
   repo="$(jq -r .repo <<<"$d")"
-  if report="$(_overdue_report "$d" "$address")" && [[ -n "$report" ]]; then
+  rc=0
+  report="$(_overdue_report "$d" "$address")" || rc=$?
+  ((rc != 3)) || _source_failed "could not read the session of desk $address"
+  if [[ $rc == 0 && -n "$report" ]]; then
     _job "$repo" "$issue" && [[ "$job" == open$'\t'* ]] || continue
     finding "promised-step:$address" "$issue: ${job#*$'\t'}: desk $address is idle past its promised step" "$top ($report)" "$repo" "$issue"
     continue

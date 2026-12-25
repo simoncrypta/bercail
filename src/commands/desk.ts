@@ -13,7 +13,7 @@ import { isUtf8 } from "node:buffer";
 import { constants } from "node:fs";
 import { access, readdir } from "node:fs/promises";
 import type { Schema } from "effect";
-import { Clock, Console, Effect, FileSystem, Option, Random, Stdio } from "effect";
+import { Clock, Console, Effect, FileSystem, Option, Random, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { makeDirectory, readText, realPath, remove, rename, writeText } from "../files.ts";
 import { isPi } from "../dispatch/owner.ts";
@@ -27,6 +27,7 @@ import {
   alt,
   apiKey,
   atShell,
+  deskTranscript,
   hostedSessions,
   isFile,
   items,
@@ -34,6 +35,7 @@ import {
   jqLine,
   jqRead,
   jqText,
+  nativeResume,
   parsed,
   piPick,
   plainPid,
@@ -1070,7 +1072,7 @@ const restart = Command.make("restart", { desk: deskArg }, ({ desk }) =>
       );
     }
     // A session Pi never wrote (no message yet) has nothing to reopen, so another file for it is fine.
-    const written = Option.isSome(yield* sessionFile(record));
+    const written = Option.isSome(yield* sessionFile(record).pipe(Effect.orElseSucceed(() => Option.none())));
     let opened = false;
     for (let i = 0; i < wait * 5 && !opened; i++) {
       const n = jqRead(yield* fileText(file)) ?? undefined;
@@ -1677,11 +1679,37 @@ const restore = Command.make("restore", { dry: dryRun }, ({ dry }) =>
   }).pipe(Effect.scoped),
 ).pipe(Command.withDescription("Bring back the desks a reboot left at a bare shell"));
 
+// WORDS on stdout, a NUL after each, for bash's mapfile -d ''.
+const words = (all: ReadonlyArray<string>) =>
+  Stdio.Stdio.use((stdio) =>
+    Stream.run(Stream.make(Buffer.from(all.map((word) => `${word}\0`).join(""))), stdio.stdout({ endOnDone: false })),
+  );
+
+// For bin/bercail-desk-agent --resume: what it starts, or, on exit 1, why it
+// starts nothing and the folder for its shell: the desk's, once it got there.
+const resumePlan = Command.make("resume-plan", { desk: deskArg }, ({ desk }) =>
+  nativeResume(desk).pipe(
+    Effect.flatMap(words),
+    Effect.catchTag("Unbuildable", ({ why }) =>
+      Effect.try(() => process.cwd()).pipe(
+        Effect.orElseSucceed(() => "."),
+        Effect.flatMap((folder) => words([why, folder])),
+        Effect.andThen(Effect.fail(new Failed())),
+      ),
+    ),
+  ),
+).pipe(Command.withDescription("What Herdr's resume of a desk starts"));
+
+// For lib/routine/cleanup.sh: a desk's session and its file, or nothing.
+const transcript = Command.make("transcript", { desk: Argument.String("desk-json") }, ({ desk }) =>
+  deskTranscript(jqRead(desk)?.value).pipe(Effect.flatMap(words)),
+).pipe(Command.withDescription("The session file a desk's record names"));
+
 export const deskCommand = Command.make("desk", {}, () =>
   usage(
     `error: usage: bercail desk restart DESK | desk restore [--dry-run] | desk model DESK PROVIDER/MODEL[:thinking] | ${ANSWER_USAGE.slice("usage: bercail ".length)}`,
   ),
 ).pipe(
   Command.withDescription("bercail's desks: restart, restore, model, prompt, answer"),
-  Command.withSubcommands([restart, restore, model, prompt, answer]),
+  Command.withSubcommands([restart, restore, model, prompt, answer, resumePlan, transcript]),
 );

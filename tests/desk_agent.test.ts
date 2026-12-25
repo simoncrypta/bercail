@@ -1143,6 +1143,73 @@ it("--resume reopens the transcript file its record names, and its session id on
   [[ "$out" == "pi [--no-extensions] [--append-system-prompt] [] [--session-id] [0199-s] [--model] "* ]] || fail "a session never written: $out"`);
 });
 
+// A Pi started with no session, or on an id whose transcript is there but was
+// not seen, would open an empty session over the desk's.
+it("--resume starts no Pi when its reader fails or its flags pick another session, and says so", async () => {
+  await deskCase(String.raw`
+  local out bad node
+  refused() { # want-in-message
+    if out="$(desk --resume 2>&1 </dev/null)"; then fail "resumed ($1): $out"; fi
+    [[ "$out" == *"bercail-desk-agent: cannot resume: $1"* && ! -e "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "want '$1' and no Pi: $out"
+  }
+  arrange_resume "" '[]'
+  node="$BATS_TEST_TMPDIR/bin/node"
+  mv "$node" "$node.real"
+  # A reader that dies at once, after two words or after its whole answer, and one that says nothing.
+  for bad in 'exit 1' "printf '{}\\0/tmp\\0'; kill -KILL \$\$" '"$0.real" "$@"; exit 7' 'exit 0'; do
+    printf '#!/bin/sh\n%s\n' "$bad" >"$node"
+    chmod +x "$node"
+    refused "bercail could not read its record"
+  done
+  mv "$node.real" "$node"
+  jq '.args = ["--continue"]' "$RECORDS/t9.json" >"$RECORDS/x" && mv "$RECORDS/x" "$RECORDS/t9.json"
+  refused "its flags could not be rebuilt"
+  [[ "$out" == *"error: its flags select another session than its own"* ]] || fail "$out"`);
+});
+
+it("--resume does not take a transcript it cannot look at for one never written, and leaves a shell in the desk's folder", async () => {
+  await deskCase(String.raw`
+  local out file="$BATS_TEST_TMPDIR/loop/s.jsonl"
+  arrange_resume "" '[]'
+  ln -s "$BATS_TEST_TMPDIR/loop" "$BATS_TEST_TMPDIR/loop"
+  jq --arg f "$file" '.session_file = $f' "$RECORDS/t9.json" >"$RECORDS/x" && mv "$RECORDS/x" "$RECORDS/t9.json"
+  # On a terminal, as Herdr runs it: a shell stays, here one that says where it is.
+  printf '#!/bin/sh\necho "shell in $PWD"\n' >"$BATS_TEST_TMPDIR/bin/sh-here"
+  chmod +x "$BATS_TEST_TMPDIR/bin/sh-here"
+  out="$(cd "$BATS_TEST_TMPDIR" && SHELL=/bin/bash script -qec "SHELL='$BATS_TEST_TMPDIR/bin/sh-here' '$ROOT/bin/bercail-desk-agent' --resume" /dev/null </dev/null)" || true
+  [[ "$out" == *"error: cannot tell whether its transcript is there: $file"*"cannot resume: its flags could not be rebuilt"* \
+    && "$out" == *"shell in $WORK"* && ! -e "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "$out"
+  rm "$BATS_TEST_TMPDIR/loop"
+  mkdir "$BATS_TEST_TMPDIR/loop"
+  printf '{"type":"session","id":"0199-s"}\n' >"$file"
+  out="$(desk --resume)" || fail "resume: $out"
+  [[ "$out" == *" [--session] [$file] "* ]] || fail "the same desk, once its transcript can be read: $out"`);
+});
+
+it("--resume starts the pi its record names though that pi's --version leaves a child on its pipes", async () => {
+  await deskCase(String.raw`
+  local out leaves="$BATS_TEST_TMPDIR/leaves/pi"
+  arrange_resume "" '[]'
+  mkdir "$BATS_TEST_TMPDIR/leaves"
+  printf '#!/bin/sh\n[ "$1" != --version ] || sleep 30 &\n[ "$1" = --version ] || echo "the recorded pi"\nexec "%s" "$@"\n' "$BATS_TEST_TMPDIR/bin/pi" >"$leaves"
+  chmod +x "$leaves"
+  jq --arg pi "$leaves" '.pi = $pi' "$RECORDS/t9.json" >"$RECORDS/x" && mv "$RECORDS/x" "$RECORDS/t9.json"
+  out="$(desk --resume 2>&1)" || fail "resume: $out"
+  [[ "$out" == *"the recorded pi"* && "$out" != *"starting"* ]] || fail "$out"`);
+});
+
+it("--resume keeps a desk's --session-dir, and finds a relative PATH's pi from the desk's folder", async () => {
+  await deskCase(String.raw`
+  local out
+  arrange_resume "" '["--session-dir","/kept sessions"]'
+  mkdir "$WORK/rel"
+  mv "$BATS_TEST_TMPDIR/bin/pi" "$WORK/rel/pi"
+  out="$(cd "$BATS_TEST_TMPDIR" && PATH="rel:$PATH" "$ROOT/bin/bercail-desk-agent" --resume 2>"$BATS_TEST_TMPDIR/err")" || fail "resume: $out"
+  [[ "$out" == *" [--session-id] [0199-s] "*" [--session-dir] [/kept sessions] "* ]] || fail "$out"
+  expect "$(cat "$BATS_TEST_TMPDIR/err")" \
+    "bercail-desk-agent: its pi $BATS_TEST_TMPDIR/bin/pi is gone; starting $WORK/rel/pi instead" "the note on stderr"`);
+});
+
 it("a desk started on a --session file records that transcript, by its absolute path", async () => {
   await deskCase(String.raw`
   local dir="$BATS_TEST_TMPDIR/w"

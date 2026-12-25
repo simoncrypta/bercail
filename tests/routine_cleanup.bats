@@ -452,6 +452,15 @@ ledger() {
   if out="$(HC_FAIL="ls --json" query 2>&1)"; then fail "a --check that could not read hc is quiet: $out"; fi
   [[ "$out" == *"error: cleanup --check $WORK/widgets.alpha could not read what it needs: hc did not list its terminals"* ]] \
     || fail "the run names what --check could not read: $out"
+  # A desk's session could not be read at all: not a desk that promised nothing.
+  desk d-1 "$MAIN" w-2 idle
+  job w-2 open
+  turn d-1 w-2 "$(date +%s)" "Done."
+  mv "$BATS_TEST_TMPDIR/bin/node" "$BATS_TEST_TMPDIR/bin/node.real"
+  printf '#!/bin/sh\ncase "$*" in *"desk transcript"*) exit 7 ;; esac\nexec "$0.real" "$@"\n' >"$BATS_TEST_TMPDIR/bin/node"
+  chmod +x "$BATS_TEST_TMPDIR/bin/node"
+  if out="$(query 2>&1)"; then fail "a run that could not read a desk's session is quiet: $out"; fi
+  [[ "$out" == *"error: could not read the session of desk d-1"* ]] || fail "the run names the desk: $out"
 }
 
 @test "the cleanup routine waits out a slow bd, and fails a run whose bd lookup is killed, so the next good run sends nothing again" {

@@ -1258,10 +1258,9 @@ linuxOnly("a wait that is no whole number of seconds, or other words, are refuse
   }),
 );
 
-// Parity: bin/bercail-desk-agent still runs lib/desk.sh's _desk_pi_pick, and
-// piPick (src/desk/resume.ts) must give what it gives. resumeCommand and
-// atShell give what bash's desk_resume_command and DESK_AT_SHELL_JQ gave, kept
-// from the last bash that had them.
+// Parity: resumeCommand, piPick and atShell (src/desk/resume.ts) give what
+// bash's desk_resume_command, _desk_pi_pick and DESK_AT_SHELL_JQ gave, kept from
+// the last bash that had them.
 const layers = () =>
   platformLayer({ os: "linux", target: "linux-x64" }).pipe(
     Layer.provideMerge(NodeServices.layer),
@@ -1269,21 +1268,6 @@ const layers = () =>
       ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...process.env } as Record<string, string> })),
     ),
   );
-
-// SCRIPT in a bash that sourced lib/common.sh and lib/desk.sh on the suite's
-// PATH, ARGS its $1..., run on the test's PATH. In C.UTF-8, whatever the
-// caller's locale: bash's printf %q follows the locale, and the port always
-// quotes for UTF-8, as the desk shell hc starts in the person's UTF-8 locale
-// reads the resume line. The port does not copy the C locale's quoting.
-const SUITE_PATH = process.env.PATH ?? "";
-const bash = (script: string, ...args: Array<string>) => {
-  const { status, stdout, stderr } = spawnSync(
-    "bash",
-    ["-c", `source "$0/lib/common.sh" && source "$0/lib/desk.sh" && PATH="$TEST_PATH" && ${script}`, ROOT, ...args],
-    { encoding: "utf8", env: { ...process.env, PATH: SUITE_PATH, TEST_PATH: process.env.PATH, LC_ALL: "C.UTF-8" } },
-  );
-  return { ok: status === 0, stdout, stderr: stderr === "" ? [] : stderr.replace(/\n$/, "").split("\n") };
-};
 
 // An effect of the port's, with what it printed on stderr.
 const port = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -1412,17 +1396,16 @@ linuxOnly("the resume line is bash's desk_resume_command's, quoting, flags and r
   }),
 );
 
+// What lib/desk.sh's _desk_pi_pick gave on each case below at 47c60888, the last
+// bash that had it: ok or no, DESK_PI and DESK_PI_NOTE, @MIN@ for the oldest Pi bercail runs.
+const BASH_PICKS = JSON.parse(readFileSync(join(ROOT, "tests/fixtures/desk-pi-pick.json"), "utf8")) as Record<
+  string,
+  string
+>;
+
 linuxOnly("the pi a desk starts on, and why, is bash's _desk_pi_pick's", () =>
   Effect.gen(function* () {
-    // bercail's PATH: its stand-ins, and what bash needs without a pi.
-    const tools = join(dir, "tools");
-    mkdirSync(tools);
-    for (const tool of ["jq", "sleep"]) {
-      const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
-      expect(found, tool).toMatch(/^\//);
-      symlinkSync(found, join(tools, tool));
-    }
-    vi.stubEnv("PATH", `${bin()}:${tools}`);
+    vi.stubEnv("PATH", bin());
     const good = join(dir, "good/pi");
     const old = join(dir, "old/pi");
     const fails = join(dir, "fails/pi");
@@ -1451,6 +1434,7 @@ linuxOnly("the pi a desk starts on, and why, is bash's _desk_pi_pick's", () =>
       ["a mixed own pi", mixed, ["", good, own]],
       ["an own pi that is the desk's", fails, [own]],
     ];
+    const compared: Array<string> = [];
     for (const [what, first, wants] of cases) {
       rmSync(own, { force: true });
       if (first !== undefined) {
@@ -1458,20 +1442,17 @@ linuxOnly("the pi a desk starts on, and why, is bash's _desk_pi_pick's", () =>
         accessSync(own, constants.X_OK);
       }
       for (const want of wants) {
-        for (const none of [undefined, "its record names no pi, and the PATH its Pi started with finds none"]) {
-          const sh = bash(
-            `rc=0; _desk_pi_pick "$1" "$2" ${none === undefined ? "" : '"$3"'} || rc=$?; printf '%s\\n%s\\n%s' "$rc" "$DESK_PI" "$DESK_PI_NOTE"`,
-            work,
-            want,
-            none ?? "",
-          );
-          const got = yield* port(piPick(work, want, none));
-          const [rc, use, note] = sh.stdout.split("\n");
-          expect(got.value, `${what}, want ${want}`).toEqual({ ok: rc === "0", pi: use, note });
-          expect(sh.stderr, `${what}, want ${want}`).toEqual([]);
-        }
+        const name = `${what}, want ${want.replace(dir, "@DIR@")}`;
+        const [ok, pi, note] = String(BASH_PICKS[name]).replaceAll("@DIR@", dir).replaceAll("@MIN@", MIN).split("|");
+        expect((yield* port(piPick(work, want))).value, name).toEqual({ ok: ok === "ok", pi, note });
+        compared.push(name);
       }
     }
+    expect(compared).toEqual(Object.keys(BASH_PICKS));
+    rmSync(own);
+    expect((yield* port(piPick(work, "", "no pi there"))).value?.note).toMatch(
+      /^no pi there, and bercail's PATH finds no pi; /,
+    );
   }),
 );
 

@@ -1805,6 +1805,18 @@ const hcHook = (address: string, hook: string) =>
     ),
   );
 
+linuxOnly("a desk whose transcript cannot be looked at is skipped, not resumed by its id on an empty one", () =>
+  Effect.gen(function* () {
+    const loop = join(dir, "loop");
+    symlinkSync(loop, loop);
+    terminal("t1", bare);
+    putRecord("t1", "ses_a", 60, deskPi(), { session_file: `${loop}/s1.jsonl` });
+    const why = `cannot tell whether its transcript is there: ${loop}/s1.jsonl`;
+    expect(yield* live()).toEqual(listed(`t1     skip: ${why}  (x-1)`, "0 came back"));
+    expect(sends()).toEqual([]);
+  }),
+);
+
 linuxOnly("a transcript that comes to hold another session while the restore looks again is not typed", () =>
   Effect.gen(function* () {
     vi.stubEnv("DESK_RESTORE_POLL", "0");
