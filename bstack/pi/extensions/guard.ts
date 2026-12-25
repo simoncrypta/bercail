@@ -1426,14 +1426,13 @@ function unwrapped(words: string[]): string[] {
   return run ? unwrapped(run) : words;
 }
 
-// heavy's --name may be empty, and must not take the program for its value.
+// The words with no empty one, as gh, op and entire find their command (gh "" pr merge runs pr
+// merge). heavy's --name may be empty, and must not take the program for its value.
 const withoutEmpties = (words: string[]) =>
   words.filter((word, i) => word !== "" || (words[i - 1] === "--name" && words.includes("heavy")));
 
 // DROPPED, when given, gets what it read past.
 function commandWords(words: string[], dropped?: Dropped): string[] {
-  // Keep legacy conservative classification; help recognition uses the full raw argv.
-  words = withoutEmpties(words);
   let i = 0;
   while (i < words.length) {
     const word = words[i];
@@ -1487,7 +1486,7 @@ function commandWords(words: string[], dropped?: Dropped): string[] {
     const run = basename(words[at] ?? "") === "bercail" ? bercailRuns(words.slice(at + 1)) : undefined;
     if (run) {
       dropped?.names.push(words[at + 1]);
-      words = withoutEmpties(run);
+      words = run;
       i = 0;
       continue;
     }
@@ -1851,18 +1850,20 @@ function emptiesKept(raw: string[], words: string[]): { words: string[]; whole: 
   for (let k = 0; k < raw.length; k++) {
     const rest = raw.slice(k);
     const kept = rest.filter((word) => word !== "");
+    const read = words.filter((word) => word !== "");
     if (
       rest[0] !== "" &&
-      kept.length === words.length &&
-      kept.every((word, j) => word === words[j] || (j === 0 && basename(word) === words[0]))
+      kept.length === read.length &&
+      kept.every((word, j) => word === read[j] || (j === 0 && basename(word) === words[0]))
     )
       return { words: [words[0], ...rest.slice(1)], whole: k === 0 };
   }
   return undefined;
 }
 
+// An empty word names no command: gh "" pr merge runs pr merge.
 function plainWords(words: string[]): string[] {
-  return words.filter((word) => !word.startsWith("-"));
+  return words.filter((word) => word !== "" && !word.startsWith("-"));
 }
 
 // Strip repo selectors for command recognition, but never lend them cwd's trust.
@@ -1917,7 +1918,8 @@ const gtDefaultAliases = new Map([["ss", ["submit", "--stack"]]]);
 // gt's words as it runs them: an alias replaced by what it runs, then Graphite's other
 // names by the command they name.
 function gtRuns(words: string[], aliases: ReadonlyMap<string, readonly string[]> | undefined): string[] {
-  const command = (from: string[], after: number) => from.findIndex((word, k) => k > after && !word.startsWith("-"));
+  const command = (from: string[], after: number) =>
+    from.findIndex((word, k) => k > after && word && !word.startsWith("-"));
   const at = command(words, 0);
   if (at < 0) return words;
   const alias = aliases?.get(words[at]) ?? gtDefaultAliases.get(words[at]);
@@ -2575,6 +2577,7 @@ function cliCall(words: string[], value: Set<string>, switches: Set<string>, val
   for (let i = 1; i < words.length && out.length < 2; i++) {
     const word = words[i];
     const flag = word.split("=")[0];
+    if (!word) continue;
     if (!word.startsWith("-")) out.push(word);
     else if (value.has(flag)) i += word.includes("=") ? 0 : 1;
     else if (switches.has(word)) continue;
@@ -3752,7 +3755,7 @@ function opArgs(words: string[]): string[] | undefined {
   const own = cmd.includes("--") ? cmd.slice(0, cmd.indexOf("--")) : cmd;
   if (own.some((word) => word === "--help" || word === "-h")) return undefined;
   let i = 1;
-  while (i < cmd.length && cmd[i].startsWith("-")) i += opValue.has(cmd[i]) ? 2 : 1;
+  while (i < cmd.length && (!cmd[i] || cmd[i].startsWith("-"))) i += opValue.has(cmd[i]) ? 2 : 1;
   return cmd.slice(i);
 }
 
@@ -3770,7 +3773,7 @@ function readsSecret(words: string[]): boolean {
 function revealsVault(words: string[], raw: string[]): boolean {
   const args = opArgs(words);
   if (!args) return false;
-  const [group, verb] = args;
+  const [group, verb] = args.filter((word) => word !== "");
   const item = group === "item" || group === "items";
   if ((item || group === "vault" || group === "vaults") && (verb === "list" || verb === "ls")) return true;
   if (group === "service-account" || group === "sa") return true;
@@ -3879,7 +3882,11 @@ function unparen(words: string[], quoted: boolean[]): string[] {
 // The segment runs op that prints a secret, itself, in a sh -c script, in a command a
 // runner or hc starts, or in a >( ), whose output is the segment's.
 function segmentReadsSecret(segment: Segment, split = false): boolean {
-  const words = commandWords(unparen(segment.words, segment.quoted));
+  const all = unparen(segment.words, segment.quoted);
+  return [all, withoutEmpties(all)].some((words) => wordsReadSecret(commandWords(words), segment, split));
+}
+
+function wordsReadSecret(words: string[], segment: Segment, split: boolean): boolean {
   const scripts = shellScripts(words.map((word, i) => (i === 0 ? basename(word) : word)));
   const started = runWords(words)?.words;
   const outputs = segment.subs.filter((_, k) => !segment.captured[k]);
@@ -4378,13 +4385,25 @@ function decideWrites(
   return decision;
 }
 
-export function decideBash(command: string, input: GuardInput, depth = 0, split?: boolean): GuardDecision {
+export function decideBash(
+  command: string,
+  input: GuardInput,
+  depth = 0,
+  split?: boolean,
+  empties?: boolean,
+): GuardDecision {
   if (depth > 4) return block("This command is nested too deep to check. Split it into a simpler command.");
   const segments = segmentsOf(command, `${depth}`, split);
   // A $( ) is a word of unknown value, which may also print nothing, a space, or a flag:
   // read it as a word and as split, the stricter wins (git -C $(pwd) push, git $(true) push).
   if (split === undefined && segments.some((segment) => segment.subs.length))
     return worse(decideBash(command, input, depth, false), decideBash(command, input, depth, true));
+  // An empty word is an option's value (git -C "" push) or one the program skips (gh "" pr
+  // merge): read it as given and as left out, the stricter wins.
+  if (empties === undefined && segments.some((segment) => segment.words.includes("")))
+    return worse(decideBash(command, input, depth, split, true), decideBash(command, input, depth, split, false));
+  const program = (words: string[], dropped?: Dropped) =>
+    commandWords(empties ? words : withoutEmpties(words), dropped);
   // bash -c 'op $(x) read' | cat: the $( ) is in the script, so no fork above saw it.
   if ((split === undefined ? [false, true] : [split]).some((way) => feedsEmptySecret(command, way)))
     return block(emptySecret);
@@ -4398,7 +4417,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
   const configEdit = segments.some((s) => editsConfig(commandWords(unparen(s.words, s.quoted))));
   if (configEdit && !(depth === 0 && dryConfigRun(command, input)))
     decision = input.role === "shep" ? ask(configEditAsk) : block(configEditRefused);
-  if (segments.some((s) => answersDesk(commandWords(unparen(s.words, s.quoted)))))
+  if (segments.some((s) => answersDesk(program(unparen(s.words, s.quoted)))))
     decision = worse(decision, decideDeskAnswer(command, input, depth));
   // Each dir the shell may be in; git and forges use it only when there is one.
   let cwds = input.cwds ?? [input.cwd];
@@ -4531,7 +4550,7 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
       staticArgs && raw.length <= 2 && ["cd", "pushd", "popd"].includes(raw[0]) && !raw[1]?.startsWith("-");
     if (!help && !bareRead && !bareCd) graphiteAliases = undefined;
     const dropped: Dropped = { names: [] };
-    const words = commandWords(raw, dropped);
+    const words = program(raw, dropped);
     // A redirect on the sandbox's own line is outside the box.
     if (dropped.names.includes("sandbox") && readOnlyRole(input.role) && !input.boxed) {
       decision = worse(decision, decideWrites([], [], redirects, here));
@@ -4682,7 +4701,13 @@ export function decideBash(command: string, input: GuardInput, depth = 0, split?
     // would take the next word, the verb, in their place.
     const kept = entire ? emptiesKept(raw, words) : undefined;
     const ownWords = entire ? (kept?.words ?? words) : forge.words;
-    const readings = [entire ? entireValueReading(ownWords) : undefined, ownWords];
+    // cobra skips any other empty word: entire "" trail merge runs trail merge.
+    const skipped = ownWords.filter((word, i) => word || entireValueFlags.has(ownWords[i - 1]));
+    const readings = [
+      entire ? entireValueReading(ownWords) : undefined,
+      ownWords,
+      entire && skipped.length < ownWords.length ? skipped : undefined,
+    ];
     // entire itself, as Shep wrote it: no substitution, no shell it runs in, and no prefix or
     // wrapper (env -C, sudo, …) that commandWords dropped and that could change its folder or argv.
     const literal =
@@ -5496,7 +5521,7 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
   if ([...segments[0].words, ...words].some((word) => /(^|\/)\.\.(\/|$)/.test(word)))
     return "it names a folder with .., which a symlink can send elsewhere";
   if (dir === undefined || !isAbsolute(dir)) return "the guard cannot tell which folder it runs in";
-  // The guard's checks drop an empty word, so the argv they read would not be the one run.
+  // The guard's checks read an empty word two ways, so the argv they judge may not be the one run.
   if (words.includes("")) return "it has an empty argument";
   // The worker runs the command itself: what an env prefix, a wrapper or a shell would run is not on the card.
   if (commandWords(words).length !== words.length || interpreters.has(basename(words[0])))
