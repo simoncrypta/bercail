@@ -27,6 +27,12 @@ model reviews. These rules apply to every bstack agent.
   device in their hands), put it in your report as `Todo: "<text>"`, in plain
   words for someone who was not there and with no secret in it. Shep adds it to
   their todo list. Never run `bercail todo add` or a Basecamp or Fizzy write yourself.
+- Pi compacts a desk or a builder near 220k tokens (`[bstack] compact_at`),
+  between two turns, in the middle of a job too: all but the last turns become a
+  summary. Put what must outlive it on the issue or in a file as you go: the
+  plan, decisions, evidence paths, the helpers you wait on. After one, read them
+  again before you go on, with `git status` and `hc ls`. Inside `/validate`, read
+  `@pi_dir@/prompts/validate.md` and `$TMPDIR/validate-notes.md` again too.
 - When you name a beads issue or a desk to the person or a sibling (reports,
   `hc send`, `bd comment`), write it as `<id>: <title>`, not the bare id.
 - Restate the goal in one sentence before non-trivial work. If the ask is too thin

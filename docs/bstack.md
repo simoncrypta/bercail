@@ -83,6 +83,22 @@ The desk's session name, which the desk status shows, adds `paused until <time>`
 
 The mixed profile stores `claude=`, `fable=`, `gpt=` and `opencode=` in `pi/models`; Fable is the lead trial's judge and background Shep's model without GPT, not a limit stand-in. `bercail bstack status` reports bridge availability and Claude Code subscription auth (`authMethod` `claude.ai` or `oauth_token`, not an API key). `bercail doctor` checks the installed bridge, flags missing or stale profile data, and lists the providers found dead in the last day. It probes no provider, so a provider you have since paid for stays listed until that day is over. A `grok` or `fallback` key from before v0.18, or a role set to `grok`, is ignored with a warning.
 
+### Compaction
+
+Pi compacts a session past `window - reserveTokens`: it keeps about the last 20k tokens as they were and puts a summary in place of the rest. On a 1M window that is at 960k, and every turn until then reads the whole session from the cache again. So desks, autopilot, headless runs and builders compact at `[bstack] compact_at`:
+
+```toml
+[bstack]
+compact_at = 220000   # context tokens; 0 leaves Pi's threshold
+```
+
+- **Why 220k.** GPT Astra takes a session of up to 232K ([too large](#how-it-runs)). A desk that grew past that on its Opus stand-in could not go back.
+- **Per model.** Astra (272K window) compacts at 220k instead of about 256k; Opus, Fable and Kimi Pro (1M) at 220k instead of 960k or more. A model with a window of 220k or less keeps its own threshold, and so does a model with a larger `reserveTokens` in your Pi settings. `compaction.enabled: false` there still turns automatic compaction off.
+- **Where it applies.** `extensions/fallback.ts` reads the key when Pi starts and on `/reload`, and raises the reserve in that Pi only, by wrapping `getCompactionSettings` on Pi's `SettingsManager`. It writes no settings file, so a plain `pi` keeps its threshold. On a Pi without that method the desk says so and compacts when the window is nearly full.
+- **Left out.** The judge and `review-pr`'s reviewer, whose verdict rests on what they just read and who end with it, the web reader, background Shep and Discuss: they keep Pi's threshold. Shep has [its own](shep.md#compaction).
+- **When.** Pi checks after each turn's tool results, before it asks the model again, then at the end of a run and before a new message. One long answer and its tool results can pass the limit, and Pi then compacts before the next request. A new or queued message (yours, or a sibling's report) is added after that check, so a request can pass the limit by the size of that message. If a compaction fails and the session is over 232K, a desk on a stand-in stays there until one succeeds.
+- **In the middle of a job.** The same request goes on after the summary. Files, the issue and the system prompt are untouched; the plan, evidence paths and /validate's steps can be lost from the context, so `instructions.md` has agents write them down as they go and read them again after. A desk already past the limit keeps its old threshold until `bercail desk restart` or `/reload`, then compacts once before its next request.
+
 ### Reply pills
 
 Every role started after `bercail update` loads [pi-emphasis](https://github.com/johnlindquist/pi-emphasis) by John Lindquist (MIT): the lead desk, the builder, the judge, autopilot, Shep, background Shep and Discuss. `bercail review-pr`'s reviewer does not, because its reply is a JSON block bercail reads. It changes what Pi draws, not what is stored, copied or exported:

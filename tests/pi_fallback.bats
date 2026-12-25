@@ -20,3 +20,7 @@ setup() {
 @test "live: every role refuses a substituted or free launch model" {
   PI_FALLBACK_BIN="$pi" node "$ROOT/tests/pi_pin_live.ts"
 }
+
+@test "live: a desk compacts past compact_at in the middle of a request, and a judge does not" {
+  PI_FALLBACK_BIN="$pi" node "$ROOT/tests/pi_compact_live.ts"
+}

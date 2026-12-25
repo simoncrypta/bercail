@@ -54,6 +54,8 @@ effort = "xhigh"
 lead = "gpt"
 build = "gpt"
 judge = "gpt"
+# Context tokens at which a desk or a builder compacts; 0: when the window is nearly full.
+compact_at = 220000
 ```
 
 Then `bercail bstack setup` or `bercail update`. `bercail bstack status` shows

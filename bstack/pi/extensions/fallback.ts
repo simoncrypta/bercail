@@ -8,6 +8,7 @@ import { openAICodexResponsesApi } from "@earendil-works/pi-ai/compat";
 import {
   calculateContextTokens,
   getLastAssistantUsage,
+  SettingsManager,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
@@ -80,6 +81,27 @@ function tooLarge(ctx: ExtensionContext, model: Model<any>, on = active(ctx)) {
   if (held > room)
     return `this session holds about ${count(held)} tokens and ${model.provider}/${model.id} has room for ${count(room)}`;
   return undefined;
+}
+
+// Where a work role's session compacts, in tokens, unless [bstack] compact_at says: below the 232K GPT
+// Astra has room for, so a session that grew on a stand-in can go back to it.
+const compactAt = 220_000;
+
+// Pi reads its threshold, as reserveTokens, only from settings files that a plain pi, the judge and Shep
+// read too. So raise what they say here, in this process alone. The larger reserve wins: the person's, or
+// Pi's own on a window AT does not fit in. 0 leaves theirs. False when this Pi has no such method.
+function compactBelow(at: number) {
+  const manager = SettingsManager.prototype;
+  // A /reload runs this again: wrap Pi's own method, never the last wrap.
+  const globals = globalThis as Record<symbol, typeof manager.getCompactionSettings | undefined>;
+  const own = (globals[Symbol.for("bercail.fallback.compaction")] ??= manager.getCompactionSettings);
+  if (!own) return false;
+  manager.getCompactionSettings = function (model) {
+    const settings = own.call(this, model);
+    const window = (model as Model<any> | undefined)?.contextWindow ?? 0;
+    return at ? { ...settings, reserveTokens: Math.max(settings.reserveTokens, window - at) } : settings;
+  };
+  return true;
 }
 
 const active = (ctx: ExtensionContext) => `${ctx.model?.provider}/${ctx.model?.id}`;
@@ -574,6 +596,25 @@ export default function (pi: ExtensionAPI) {
     if (role === "lead" && desk && gpt.test(desk.name) && !gpt.test(on)) process.env.BERCAIL_GPT_AUTHOR = id(desk.name);
     else delete process.env.BERCAIL_GPT_AUTHOR;
   };
+  const setCompaction = async (ctx: ExtensionContext) => {
+    const bin = process.env.BERCAIL_BIN || "bercail";
+    const { code, stdout, stderr } = await pi.exec(bin, ["config", "get", "bstack", "compact_at"], { timeout: 10000 });
+    // A key that is not set is a bare exit 1.
+    if (code > 1 || (code && stderr))
+      ctx.ui.notify(`could not read [bstack] compact_at (bercail config get); using ${compactAt}`, "warning");
+    const set = stdout.trim();
+    const valid = /^\d+$/.test(set);
+    if (set && !valid)
+      ctx.ui.notify(
+        `[bstack] compact_at = ${set} in config.toml is not a number of tokens; using ${compactAt}`,
+        "warning",
+      );
+    if (!compactBelow(valid ? Number(set) : compactAt))
+      ctx.ui.notify(
+        "[bstack] compact_at does not work on this Pi: it compacts when the window is nearly full",
+        "warning",
+      );
+  };
   pi.on("session_start", async (event, ctx) => {
     if (free(ctx)) {
       console.error(
@@ -582,6 +623,8 @@ export default function (pi: ExtensionAPI) {
       ctx.shutdown();
       return;
     }
+    // review-pr's reviewer has no role of its own. Its verdict, like the judge's, rests on what it just read.
+    if (chains[role] === work && process.env.BERCAIL_GPT_SEAT !== "judge") await setCompaction(ctx);
     if (process.env.HC_TERMINAL_ID) {
       try {
         const self = await pi.exec("hc", ["get", process.env.HC_TERMINAL_ID, "--json"], { timeout: 5000 });

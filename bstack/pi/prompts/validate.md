@@ -5,7 +5,7 @@ Validate the current work for my review in tuicr. $ARGUMENTS
 
 Start by running `git status --short`, then look for this repo's verify skill: a `SKILL.md` directly inside a `verify-*` folder of `.agents/skills/` at the top of the checkout (`git rev-parse --show-toplevel`), a linked folder included.
 
-Fix what fails at each step, then rerun that step. Note every command, its exit code, and where its evidence is.
+Fix what fails at each step, then rerun that step. Note every command, its exit code, and where its evidence is in `$TMPDIR/validate-notes.md` as you go: a compaction can drop them from your context.
 
 1. Re-read the job (the beads issue when there is one) and check each part of it is done.
 2. Run the tests that cover the diff. Read the verify skill first so you don't duplicate its tests. In bercail, run only `bash tests/run.sh --affected origin/master` locally, never the full suite. Check new and changed tests against the `unit-testing` skill's review list: each fails without the change and touches no real state. A prose-only change needs no new test; never add one that pins a repo file's wording.

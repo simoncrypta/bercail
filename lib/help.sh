@@ -336,7 +336,8 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   uses /login openai in pi. bercail update renders
   ~/.local/share/bercail/pi/, roles.json included, and sets a 40k compaction
   reserve per claude-bridge model in Pi's settings.json, so Pi compacts before
-  Claude Code refuses a prompt near the window. Every role loads the
+  Claude Code refuses a prompt near the window. A desk or a builder compacts at
+  [bstack] compact_at (220000 tokens; 0: near the window). Every role loads the
   bridge, the rate-limit extension, pi-emphasis (status pills and icons in
   replies; PI_EMPHASIS_GUIDANCE=0 drops its prompt rules), and bercail's
   guard, which follows each repo's trusted git policy (bercail policy show).

@@ -4,6 +4,7 @@ import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import deskExtension, { modelWatch, startTicks } from "../config/pi/extensions/bercail-desk.ts";
 
@@ -14,6 +15,8 @@ const opus = { provider: "pi-claude-cli", id: "claude-opus-5-5" };
 const cliFable = { provider: "pi-claude-cli", id: "claude-fable-5-2" };
 const cliLines = "claude=pi-claude-cli/claude-opus-5-5#high\nfable=pi-claude-cli/claude-fable-5-2\n";
 const bridgeLines = "claude=claude-bridge/claude-opus-5-5#high\nfable=claude-bridge/claude-fable-5-2\n";
+
+const piCompaction = SettingsManager.prototype.getCompactionSettings;
 
 let dir: string;
 let fallback: (pi: any) => void;
@@ -39,6 +42,7 @@ beforeEach(async () => {
     copyFileSync(join(root, "bstack/pi/extensions", name), join(dir, "profile/extensions", name));
   symlinkSync(join(root, "node_modules"), join(dir, "node_modules"));
   writeFileSync(join(dir, "bin/hc"), `#!/bin/sh\nprintf '%s\\n' "$*" >>'${dir}/hc.log'\n`, { mode: 0o755 });
+  compactAt("");
   claudeAuth({ loggedIn: true, authMethod: "claude.ai" });
   vi.stubEnv("PATH", `${dir}/bin:${process.env.PATH}`);
   fallback = (await import(join(dir, "profile/extensions/fallback.ts"))).default;
@@ -49,6 +53,8 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   Reflect.deleteProperty(globalThis, Symbol.for("bercail.fallback.pin"));
+  Reflect.deleteProperty(globalThis, Symbol.for("bercail.fallback.compaction"));
+  SettingsManager.prototype.getCompactionSettings = piCompaction;
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -57,6 +63,14 @@ const claudeAuth = (auth: object) =>
   writeFileSync(
     join(dir, "bin/claude"),
     `#!/bin/sh\nprintf '%s\\n' "$*" >>'${dir}/claude.log'\nprintf '%s\\n' '${JSON.stringify(auth)}'\n`,
+    { mode: 0o755 },
+  );
+
+// A stand-in bercail, whose `config get bstack compact_at` prints VALUE, or fails as an unset key does.
+const compactAt = (value: string) =>
+  writeFileSync(
+    join(dir, "bin/bercail"),
+    `#!/bin/sh\n[ "$*" = "config get bstack compact_at" ] && [ -n '${value}' ] && echo '${value}'\n`,
     { mode: 0o755 },
   );
 
@@ -1479,4 +1493,69 @@ it("an allowed_warning diagnostic on an unrelated failure is not a limit", async
   expect(desk.entries("bercail-provider-error").map((entry) => entry.data.reason)).toEqual(["unknown_provider_error"]);
   expect(desk.entries("bercail-fallback-pause")).toEqual([]);
   expect(desk.setModel).not.toHaveBeenCalled();
+});
+
+// The context past which Pi compacts a session on a model with this WINDOW, given the person's own reserve.
+const compactsPast = (window: number, reserveTokens?: number) => {
+  const model = { provider: "claude-bridge", id: "claude-opus-5-5", contextWindow: window };
+  return (
+    window - SettingsManager.inMemory({ compaction: { reserveTokens } }).getCompactionSettings(model).reserveTokens
+  );
+};
+
+it.each([
+  { it: "on a 1M window, not near its end", window: 1_000_000, at: 220_000 },
+  { it: "on GPT Astra", window: 272_000, at: 220_000 },
+  { it: "at Pi's threshold on a window it does not fit in", window: 200_000, at: 183_616 },
+  { it: "at the person's lower threshold", window: 1_000_000, reserve: 850_000, at: 150_000 },
+  { it: "past a smaller reserve, the bridge's", window: 1_000_000, reserve: 40_000, at: 220_000 },
+  { it: "at the size set", window: 1_000_000, set: "180000", at: 180_000 },
+  { it: "at Pi's threshold with 0", window: 1_000_000, set: "0", at: 983_616 },
+  { it: "as a builder", role: "builder", window: 1_000_000, at: 220_000 },
+  { it: "as a judge, at Pi's threshold", role: "judge", window: 1_000_000, at: 983_616 },
+  { it: "as Shep, at Pi's threshold", role: "shep", window: 1_000_000, at: 983_616 },
+  { it: "as review-pr's reviewer, at Pi's threshold", seat: "judge", window: 1_000_000, at: 983_616 },
+])("a session compacts $it", async ({ role, seat, window, reserve, set = "", at }) => {
+  vi.stubEnv("BERCAIL_ROLE", role);
+  vi.stubEnv("BERCAIL_GPT_SEAT", seat);
+  compactAt(set);
+  await host(opus, []).emit("session_start");
+  expect(compactsPast(window, reserve)).toBe(at);
+});
+
+it("a /reload takes the new compact_at, a higher one too", async () => {
+  compactAt("150000");
+  await host(opus, []).emit("session_start");
+  compactAt("300000");
+  await host(opus, []).emit("session_start", { reason: "reload" });
+  expect(compactsPast(1_000_000)).toBe(300_000);
+});
+
+it("a compact_at that is no number is named, and the default holds", async () => {
+  compactAt("220k");
+  const desk = host(opus, []);
+  await desk.emit("session_start");
+  expect(desk.ctx.ui.notify.mock.calls).toEqual([
+    ["[bstack] compact_at = 220k in config.toml is not a number of tokens; using 220000", "warning"],
+  ]);
+  expect(compactsPast(1_000_000)).toBe(220_000);
+});
+
+it("a compact_at that cannot be read is said, and the default holds", async () => {
+  writeFileSync(join(dir, "bin/bercail"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+  const desk = host(opus, []);
+  await desk.emit("session_start");
+  expect(desk.ctx.ui.notify.mock.calls).toEqual([
+    ["could not read [bstack] compact_at (bercail config get); using 220000", "warning"],
+  ]);
+  expect(compactsPast(1_000_000)).toBe(220_000);
+});
+
+it("a desk on a Pi without the method it wraps says it cannot compact earlier", async () => {
+  Reflect.deleteProperty(SettingsManager.prototype, "getCompactionSettings");
+  const desk = host(opus, []);
+  await desk.emit("session_start");
+  expect(desk.ctx.ui.notify.mock.calls).toEqual([
+    ["[bstack] compact_at does not work on this Pi: it compacts when the window is nearly full", "warning"],
+  ]);
 });
