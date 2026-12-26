@@ -1,7 +1,7 @@
 // The checks on a stack's review worktree before review-pr switches or removes
 // it. They only read: a worktree passes when review-pr marked it for this stack
 // and nothing in it would be lost.
-import { Effect, FileSystem, Schema } from "effect";
+import { Console, Effect, FileSystem, Schema } from "effect";
 import { die } from "./commands/config.ts";
 import { ExitWith, Failed } from "./commands/failed.ts";
 import { readText, realPath } from "./files.ts";
@@ -27,8 +27,18 @@ const Heads = Schema.Struct({ prs: Schema.Array(Schema.Struct({ head: field, hea
 const listed = (stack: string, key: "head" | "head_sha", value: string) =>
   saved(`${stack}/stack.json`, Heads).pipe(Effect.map((s) => s?.prs.some((pr) => pr[key] === value) ?? false));
 
-const localChanges = (wt: string) =>
-  gitOut(["-C", wt, "status", "--porcelain"]).pipe(Effect.map((status) => status.out !== ""));
+const localChanges = (wt: string, refuse: typeof die) =>
+  Effect.gen(function* () {
+    const status = yield* gitOut(["-C", wt, "status", "--porcelain", "--untracked-files=normal"]);
+    if (!status.ok) {
+      return yield* refuse("git status failed");
+    }
+    if (status.out === "") {
+      return false;
+    }
+    yield* Console.error(status.out);
+    return true;
+  });
 
 // Before a switch: clean, and detached or on a PR's branch, where review-pr
 // checkout put it.
@@ -47,7 +57,7 @@ export const checkWorktree = (stack: string, wt: string) =>
     if (head.ok && !(yield* listed(stack, "head", branch))) {
       return yield* refuse(`it is on ${branch}, not detached or on a PR's branch`);
     }
-    if (yield* localChanges(wt)) {
+    if (yield* localChanges(wt, refuse)) {
       return yield* refuse("it has local changes");
     }
   });
@@ -72,7 +82,7 @@ export const closeCheck = (stack: string, wt: string, force: boolean) =>
     if (force) {
       return;
     }
-    if (yield* localChanges(wt)) {
+    if (yield* localChanges(wt, refuse)) {
       return yield* refuse("it has local changes; commit or move them, or pass --force to drop them");
     }
     const head = yield* git(["-C", wt, "rev-parse", "HEAD"]);

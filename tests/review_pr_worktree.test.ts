@@ -25,7 +25,11 @@ savedStack(() => {
       cwd,
       encoding: "utf8",
       env: { HOME: home, PATH: tools, GIT_CONFIG_NOSYSTEM: "1" },
-    }).trim();
+    }).trimEnd();
+  const withStatus = (porcelain: string, refusal: ReturnType<typeof failed>) => ({
+    ...refusal,
+    stderr: `${porcelain}\n${refusal.stderr}`,
+  });
   const mark = (dir: string) =>
     writeFileSync(join(git(wt, "rev-parse", "--absolute-git-dir"), "bercail-review-stack"), `${dir}\n`);
 
@@ -75,7 +79,7 @@ savedStack(() => {
 
     it("refuses local changes, an untracked file included", () => {
       writeFileSync(join(wt, "note"), "mine");
-      expect(check()).toEqual(refused("it has local changes"));
+      expect(check()).toEqual(withStatus("?? note", refused("it has local changes")));
     });
   });
 
@@ -161,10 +165,9 @@ savedStack(() => {
     const refusals: ReadonlyArray<[string, string, () => unknown]> = [
       ["an edited file", "it has local changes", () => put("file", "my edit")],
       ["a new file", "it has local changes", () => put("note", "my note")],
-      // Its own check does not see this one: git will not write over it.
       [
         "a new file git status hides",
-        inTheWay,
+        "it has local changes",
         () => [say(main, "config status.showUntrackedFiles no"), put("added", "mine")],
       ],
       [
@@ -279,7 +282,8 @@ savedStack(() => {
         const { person, stack: saved } = all();
         unwritable("file");
         expect(place(wt)).toMatchObject({ status: 1, stderr: ends("could not put the review worktree") });
-        expect(place(wt)).toEqual(failed(`refusing to switch ${wt}: it has local changes`));
+        const refusal = failed(`refusing to switch ${wt}: it has local changes`);
+        expect(place(wt)).toEqual(withStatus(git(wt, "status", "--porcelain"), refusal));
         expect(all()).toMatchObject({ person, stack: saved });
       });
 
@@ -399,9 +403,20 @@ savedStack(() => {
       }
     });
 
-    it("refuses local changes unless forced", () => {
+    it.each(["normal", "no"])("refuses an untracked file unless forced with status.showUntrackedFiles=%s", (mode) => {
+      git(main, "config", "status.showUntrackedFiles", mode);
       writeFileSync(join(wt, "note"), "mine");
-      expect(check()).toEqual(refused("it has local changes; commit or move them, or pass --force to drop them"));
+      const refusal = refused("it has local changes; commit or move them, or pass --force to drop them");
+      expect(check()).toEqual(withStatus("?? note", refusal));
+      expect(check(1)).toEqual(silent(0));
+    });
+
+    it("refuses when git status fails unless forced, and shows git's error", () => {
+      git(main, "config", "status.renames", "bogus");
+      const result = check();
+      expect(result).toMatchObject({ status: 1, stdout: "" });
+      expect(result.stderr).toContain("status.renames");
+      expect(result.stderr).toContain(refused("git status failed").stderr);
       expect(check(1)).toEqual(silent(0));
     });
 
