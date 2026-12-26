@@ -1,6 +1,5 @@
 #!/usr/bin/env bats
-# The statechart wrapper writes the post for Pi's chat.
-# Each @test is its own HOME; npm, mise, node and upstream's command are stand-ins.
+# Each @test is its own HOME; the cross-check uses stand-ins for npm and statechart-bstack.
 
 # shellcheck disable=SC2016 # single-quoted text is stand-in code.
 
@@ -9,66 +8,6 @@ setup() {
   isolate
   load statechart.bash
   statechart_setup
-}
-
-# --- the wrapper -------------------------------------------------------------
-
-# A chart.mmd as upstream writes it, with N states in a row, the first two on the
-# path to the Rule bug and the last one breaking it.
-chart_of() {
-  local n="$1" i
-  {
-    printf 'stateDiagram-v2\n  direction LR\n  state "Legend" as legend {\n    lg0: Breaks Rule\n    lg1: Path to the Rule bug\n  }\n'
-    printf '  class lg0 breaks\n  class lg1 bugPath\n'
-    for ((i = 0; i < n; i++)); do printf '  s%d: state #34;%d#34;\n' "$i" "$i"; done
-    printf '  [*] --> s0\n'
-    for ((i = 1; i < n; i++)); do printf '  s%d --> s%d: step %d\n' "$((i - 1))" "$i" "$i"; done
-    printf '  classDef breaks fill:#ffecee\n  class s%d breaks\n  class s1 bugPath\n  class s0 bugPath\n' "$((n - 1))"
-  } >"$BATS_TEST_TMPDIR/chart.mmd"
-}
-
-@test "chart.pi.md has a chart of 20 states with no Legend or classes, the breaking state in words, and every arrow" {
-  need node
-  wrapper
-  tools
-  chart_of 20
-  run env TLA_TS="$TLA_TS" CHART="$BATS_TEST_TMPDIR/chart.mmd" UPSTREAM_EXIT=1 \
-    "$W/statechart-bstack" Spec.tla --out "$BATS_TEST_TMPDIR/out"
-  [[ "$status" -eq 1 ]] || fail "exit $status: $output"
-  post="$(cat "$BATS_TEST_TMPDIR/out/chart.pi.md")"
-  [[ "$post" == '```mermaid'*'direction TB'*'```'* ]] || fail "no chart, top to bottom: $post"
-  [[ "$post" != *Legend* && "$post" != *"class s"* && "$post" != *classDef* ]] || fail "Pi draws neither: $post"
-  [[ "$post" == *$'\nBreaks Rule: state "19".\n'* ]] || fail "the breaking state is not named: $post"
-  [[ "$post" == *$'\nStates on the path to the Rule bug (report.md has the order): state "0"; state "1".\n'* ]] \
-    || fail "the bug path's states, or that their order is in report.md: $post"
-  [[ "$post" == *$'- start -> state "0"\n'* && "$post" == *'- state "18" -> state "19": step 19'* ]] || fail "arrows: $post"
-}
-
-@test "chart.pi.md says a [*] inside a parent starts that parent, not the chart" {
-  need node
-  wrapper
-  tools
-  # Upstream draws a parent's only way in as an arrow to the parent and a [*] inside it.
-  printf '%s\n' 'stateDiagram-v2' '  s0: Signed out' '  state "Trying to sign in" as s1 {' '    s2: Checking' \
-    '    [*] --> s2' '  }' '  [*] --> s0' '  s0 --> s1: Submit' >"$BATS_TEST_TMPDIR/chart.mmd"
-  run env TLA_TS="$TLA_TS" CHART="$BATS_TEST_TMPDIR/chart.mmd" \
-    "$W/statechart-bstack" Spec.tla --out "$BATS_TEST_TMPDIR/out"
-  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
-  post="$(cat "$BATS_TEST_TMPDIR/out/chart.pi.md")"
-  [[ "$post" == *$'\n- start of Trying to sign in -> Trying to sign in › Checking\n'* ]] || fail "the parent's start: $post"
-  [[ "$post" == *$'\n- start -> Signed out\n'* && "$post" == *$'\n- Signed out -> Trying to sign in: Submit'* ]] || fail "arrows: $post"
-}
-
-@test "over 20 states, chart.pi.md has no chart and sends the reader to report.md's path" {
-  need node
-  wrapper
-  tools
-  chart_of 21
-  run env TLA_TS="$TLA_TS" CHART="$BATS_TEST_TMPDIR/chart.mmd" \
-    "$W/statechart-bstack" Spec.tla --out="$BATS_TEST_TMPDIR/out"
-  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
-  post="$(cat "$BATS_TEST_TMPDIR/out/chart.pi.md")"
-  [[ "$post" != *'```'* && "$post" == *"21 states"*"report.md"* ]] || fail "$post"
 }
 
 @test "the statechart skill's UPSTREAM.md records the commit lib/deps.json knows" {

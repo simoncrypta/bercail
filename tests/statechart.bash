@@ -131,3 +131,17 @@ lean_root() {
   cp "$LEAN/bin/lean" "$LEAN/bin/lake"
   chmod +x "$LEAN/bin/lean" "$LEAN/bin/lake"
 }
+
+# A chart.mmd as upstream writes it, with N states in a row, the first two on the
+# path to the Rule bug and the last one breaking it.
+chart_of() {
+  local n="$1" i
+  {
+    printf 'stateDiagram-v2\n  direction LR\n  state "Legend" as legend {\n    lg0: Breaks Rule\n    lg1: Path to the Rule bug\n  }\n'
+    printf '  class lg0 breaks\n  class lg1 bugPath\n'
+    for ((i = 0; i < n; i++)); do printf '  s%d: state #34;%d#34;\n' "$i" "$i"; done
+    printf '  [*] --> s0\n'
+    for ((i = 1; i < n; i++)); do printf '  s%d --> s%d: step %d\n' "$((i - 1))" "$i" "$i"; done
+    printf '  classDef breaks fill:#ffecee\n  class s%d breaks\n  class s1 bugPath\n  class s0 bugPath\n' "$((n - 1))"
+  } >"$BATS_TEST_TMPDIR/chart.mmd"
+}
