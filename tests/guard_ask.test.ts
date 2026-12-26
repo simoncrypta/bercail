@@ -103,6 +103,13 @@ worker() {
   WORKERS+=("$!")
 }
 
+# bercail as the worker runs it, each call's argv logged.
+logged_worker() {
+  printf '#!/bin/sh\nprintf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/logged"
+  chmod +x "$BATS_TEST_TMPDIR/bin/logged"
+  REAL="$ROOT/bin/bercail" BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/logged" BERCAIL_GUARD_ASK_POLL_MS=200 worker "$1"
+}
+
 # The card of ticket $1, once the worker put it up: its token.
 card() {
   local token=""
@@ -145,6 +152,18 @@ pushes() { git -C "$ORIGIN" reflog show --format=%H refs/heads/feature 2>/dev/nu
 log_pushes() {
   printf '#!/bin/sh\necho push >>"$BATS_TEST_TMPDIR/pushed"\n' >"$REPO/.git/hooks/pre-push"
   chmod +x "$REPO/.git/hooks/pre-push"
+}
+
+# Ticket $1 defaulted to Allow and pushed the pinned commit exactly once.
+default_push() {
+  local ev
+  ev="$(event "$1")"
+  jq -e '.outcome == "ran" and .exit == 0 and .defaulted == true' <<<"$ev" >/dev/null || fail "event: $ev"
+  ledger "$1" | jq -e '.status == "answered" and .answer.source == "guard default at expiry" and .answer.choice == "Allow"
+    and (.guardClaim | type == "object")' >/dev/null || fail "ledger: $(ledger "$1")"
+  [[ "$(pushes)" -eq 1 && "$(git -C "$ORIGIN" rev-parse refs/heads/feature)" == "$(git -C "$REPO" rev-parse feature)" ]] \
+    || fail "pushed $(pushes) times"
+  [[ "$(wc -l <"$BATS_TEST_TMPDIR/pushed")" -eq 1 ]] || fail "expected exactly one push"
 }
 
 # Ticket $1's card, as the ledger has it.
@@ -244,6 +263,26 @@ before() {
   mv "$CLOCK.tmp" "$CLOCK"
 }
 
+# Start a worker and let it see the card pending $2 seconds before expiry.
+# A second get after the clock move means the worker processed the first poll.
+pending_poll() {
+  local token get start
+  logged_worker "$1"
+  token="$(card "$1")"
+  get="bercail shep question get $token"
+  before "$1" "$2"
+  start="$(grep -Fxc "$get" "$LOG")" || [[ "$start" == 0 ]]
+  for _ in $(seq 150); do
+    [[ ! -e "$INBOX/guard-$1.json" ]] || fail "early event: $(cat "$INBOX/guard-$1.json")"
+    if [[ "$(grep -Fxc "$get" "$LOG")" -ge $((start + 2)) ]]; then
+      ledger "$1" | jq -e '.status == "pending"' >/dev/null || fail "ledger: $(ledger "$1")"
+      return
+    fi
+    sleep 0.1
+  done
+  fail "no pending poll for $token: $(cat "$LOG")"
+}
+
 # hc as Shep's sweep reads it, about this test's workers only: live while the worker under
 # that name runs, else not found, on stderr with exit 3 as hc writes it; no answer at all while
 # $HCDIR/down exists.
@@ -262,8 +301,8 @@ hc_worker() {
   worker "$1"
   printf '%s' "${"${WORKERS[-1]}"}" >"$HCDIR/guard-ask-$1"
 }
-# Shep's timer, once: what it acted on.
-sweep() { bercail shep question expire | jq -r '.[]'; }
+# Shep's timer must succeed and report exactly these actions (none for a quiet sweep).
+sweep() { bercail shep question expire | jq -se --args '. == [$ARGS.positional]' "$@" >/dev/null; }
 }`);
   // setup, the case and teardown share one subshell, as in Bats: teardown sees the workers the case started.
   await direct(`ask_case() {${body}\n}\n(trap teardown EXIT; setup; ask_case)`);
@@ -687,11 +726,8 @@ it("the worker polls its own card with question get, never the whole ledger", as
   await askCase(
     ctx,
     String.raw`
-  # bercail as the worker runs it, each call's argv logged.
-  printf '#!/bin/sh\nprintf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/logged"
-  chmod +x "$BATS_TEST_TMPDIR/bin/logged"
   id="$(ticket "git -C $REPO push origin feature")"
-  REAL="$ROOT/bin/bercail" BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/logged" BERCAIL_GUARD_ASK_POLL_MS=200 worker "$id"
+  logged_worker "$id"
   token="$(card "$id")"
   for _ in $(seq 100); do
     [[ "$(grep -cx "bercail shep question get $token" "$LOG")" -ge 3 ]] && break
@@ -1393,13 +1429,34 @@ it("a card nobody answers counts as an Allow at its deadline when it reads priva
     and (.brief | test("It defaults to Allow at [0-9]{2}:[0-9]{2}: nobody answering by then counts as an Allow, because it pushes to the repo "))' \
     >/dev/null || fail "card: $(ledger "$id")"
   before "$id" 5
-  ev="$(event "$id")"
-  jq -e '.outcome == "ran" and .exit == 0 and .defaulted == true' <<<"$ev" >/dev/null || fail "event: $ev"
-  ledger "$id" | jq -e '.status == "answered" and .answer.source == "guard default at expiry" and .answer.choice == "Allow"
-    and (.guardClaim | type == "object")' >/dev/null || fail "ledger: $(ledger "$id")"
-  [[ "$(pushes)" -eq 1 && "$(git -C "$ORIGIN" rev-parse refs/heads/feature)" == "$(git -C "$REPO" rev-parse feature)" ]] \
-    || fail "pushed $(pushes) times"
-  [[ "$(wc -l <"$BATS_TEST_TMPDIR/pushed")" -eq 1 ]] || fail "expected exactly one push"`,
+  default_push "$id"`,
+  );
+});
+
+it("an unanswered private GitHub push defaults to Allow at its deadline and runs once", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  reversible
+  fake_clock
+  log_pushes
+  git -C "$REPO" remote set-url origin git@github.com:acme/app.git
+  printf '#!/bin/sh\necho "{\\"visibility\\":\\"PRIVATE\\",\\"id\\":\\"R_1\\"}"\n' >"$BATS_TEST_TMPDIR/bin/gh"
+  # Only the push uses the bare repo. The guard must read the GitHub URL on every check.
+  export REALGIT
+  REALGIT="$(command -v git)"
+  cat >"$BATS_TEST_TMPDIR/bin/git" <<'SH'
+#!/bin/sh
+if [ "$3" = push ]; then set -- -c "url.$BATS_TEST_TMPDIR/origin.git.insteadOf=git@github.com:acme/app.git" "$@"; fi
+exec "$REALGIT" "$@"
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/gh" "$BATS_TEST_TMPDIR/bin/git"
+  id="$(ticket "git -C $REPO push origin feature")"
+  pending_poll "$id" 60
+  ledger "$id" | jq -e '.guard.defaults.why == "it pushes to the private GitHub repo acme/app (R_1)"' >/dev/null \
+    || fail "card: $(ledger "$id")"
+  before "$id" -60
+  default_push "$id"`,
   );
 });
 
@@ -1433,14 +1490,13 @@ it("a card that waits for you counts as a Deny at its deadline, even once it wou
     String.raw`
   fake_clock
   id="$(ticket "git -C $REPO push origin feature")"
-  worker "$id"
-  card "$id" >/dev/null
+  pending_poll "$id" 60
   notice "It waits for you."
   ledger "$id" | jq -e '(.guard | has("defaults") | not)
     and (.brief | test("It waits for you: nobody answering by [0-9]{2}:[0-9]{2} counts as a Deny, because the repo.s trusted policy does not say merge_reversible = true"))' \
     >/dev/null || fail "card: $(ledger "$id")"
   reversible
-  before "$id" 5
+  before "$id" -60
   jq -e '.outcome == "expired" and (has("defaulted") | not)' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
   [[ "$(pushes)" -eq 0 ]] || fail "pushed"`,
   );
@@ -1533,7 +1589,7 @@ it("a worker killed while its card waits leaves nothing to default, and Shep's s
   id="$(ticket "git -C $REPO push origin feature")"
   hc_worker "$id"
   token="$(card "$id")"
-  [[ -z "$(sweep)" ]] || fail "the sweep took a card from a live worker"
+  sweep || fail "the sweep took a card from a live worker"
   kill -9 "${"${WORKERS[-1]}"}"
   wait "${"${WORKERS[-1]}"}" || true
   # Nine hours on, as on 2026-12-04: nothing defaulted, and the card still waits.
@@ -1542,9 +1598,9 @@ it("a worker killed while its card waits leaves nothing to default, and Shep's s
   [[ "$(pushes)" -eq 0 && ! -e "$INBOX/guard-$id.json" ]] || fail "ran"
   # hc does not answer: gone is not known, so the card stays.
   touch "$HCDIR/down"
-  [[ -z "$(sweep)" ]] || fail "swept with no answer from hc"
+  sweep || fail "swept with no answer from hc"
   rm "$HCDIR/down"
-  [[ "$(sweep)" == "$token orphaned"$'\n'"$token told" ]] || fail "not swept: $(cat "$LOG")"
+  sweep "$token orphaned" "$token told" || fail "not swept: $(cat "$LOG")"
   jq -e --arg id "$id" --arg t "$token" --arg o "$ORIGIN" '.kind == "guard" and .schema == "bercail.guard_ask/v1"
     and .event_id == "guard:\($id)" and .terminal == "guard-ask-\($id)" and .operation == "push"
     and .target == "\($o) refs/heads/feature" and .outcome == "failed"
@@ -1556,7 +1612,7 @@ it("a worker killed while its card waits leaves nothing to default, and Shep's s
   # Once: Shep read it, and the next sweep finds nothing to tell.
   mkdir -p "$INBOX/../delivered"
   mv "$INBOX/guard-$id.json" "$INBOX/../delivered/"
-  [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "told twice"
+  sweep && [[ ! -e "$INBOX/guard-$id.json" ]] || fail "told twice"
   [[ "$(pushes)" -eq 0 ]] || fail "pushed"`,
   );
 });
@@ -1585,7 +1641,7 @@ it("a sweep tells Shep only of a withdrawal the ledger holds, and one whose even
   [[ "$status" -ne 0 ]] || fail "the sweep said it worked: $output"
   ledger "$id" | jq -e '.status == "withdrawn" and (.withdrawal | has("told") | not)' >/dev/null \
     || fail "ledger: $(ledger "$id")"
-  [[ "$(sweep)" == "$token told" ]] || fail "not told on the next sweep"
+  sweep "$token told" || fail "not told on the next sweep"
   jq -e '.outcome == "failed"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
   ledger "$id" | jq -e '.withdrawal.told' >/dev/null || fail "ledger: $(ledger "$id")"
 
@@ -1595,7 +1651,7 @@ it("a sweep tells Shep only of a withdrawal the ledger holds, and one whose even
   token="$(card "$id")"
   kill -9 "${"${WORKERS[-1]}"}"
   printf '{"written":"before"}\n' >"$INBOX/guard-$id.json"
-  [[ "$(sweep)" == "$token orphaned"$'\n'"$token told" ]] || fail "not swept"
+  sweep "$token orphaned" "$token told" || fail "not swept"
   [[ "$(cat "$INBOX/guard-$id.json")" == '{"written":"before"}' ]] || fail "a second event: $(cat "$INBOX/guard-$id.json")"`,
   );
 });
@@ -1611,7 +1667,7 @@ it("a worker hc lost track of leaves the telling to the sweep that withdrew its 
   pid="${"${WORKERS[-1]}"}"
   kill -STOP "$pid"
   rm "$HCDIR/guard-ask-$id"
-  [[ "$(sweep)" == "$token orphaned"$'\n'"$token told" ]] || fail "not swept"
+  sweep "$token orphaned" "$token told" || fail "not swept"
   jq -e '.outcome == "failed"' <<<"$(event "$id")" >/dev/null || fail "event"
   mkdir -p "$INBOX/../delivered"
   mv "$INBOX/guard-$id.json" "$INBOX/../delivered/"
@@ -1635,13 +1691,13 @@ it("a worker killed after the person's Allow leaves it unrun, and Shep's sweep m
   token="$(card "$id")"
   kill -STOP "${"${WORKERS[-1]}"}"
   pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
-  [[ -z "$(sweep)" ]] || fail "the sweep took a card from a live worker"
+  sweep || fail "the sweep took a card from a live worker"
   kill -9 "${"${WORKERS[-1]}"}"
   wait "${"${WORKERS[-1]}"}" || true
   touch "$HCDIR/down"
-  [[ -z "$(sweep)" ]] || fail "swept with no answer from hc"
+  sweep || fail "swept with no answer from hc"
   rm "$HCDIR/down"
-  [[ "$(sweep)" == "$token lost"$'\n'"$token told" ]] || fail "not swept: $(cat "$LOG")"
+  sweep "$token lost" "$token told" || fail "not swept: $(cat "$LOG")"
   jq -e --arg id "$id" --arg t "$token" --arg o "$ORIGIN" '.kind == "guard" and .event_id == "guard:\($id)"
     and .terminal == "guard-ask-\($id)" and .operation == "push" and .target == "\($o) refs/heads/feature"
     and .outcome == "lost" and (has("defaulted") | not)
@@ -1652,7 +1708,7 @@ it("a worker killed after the person's Allow leaves it unrun, and Shep's sweep m
   # Once: Shep read it, and the next sweep finds nothing to tell.
   mkdir -p "$INBOX/../delivered"
   mv "$INBOX/guard-$id.json" "$INBOX/../delivered/"
-  [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "told twice"
+  sweep && [[ ! -e "$INBOX/guard-$id.json" ]] || fail "told twice"
   # A worker started again on the ticket finds the Allow spent, and runs nothing.
   out="$(bercail guard ask "$id")" && grep -qF "not run: Shep's sweep found its worker gone" <<<"$out" \
     || fail "a new worker claimed it"
@@ -1672,7 +1728,7 @@ it("a worker hc lost track of after the Allow cannot claim it once the sweep tol
   kill -STOP "$pid"
   pick "$token" Allow >/dev/null
   rm "$HCDIR/guard-ask-$id"
-  [[ "$(sweep)" == "$token lost"$'\n'"$token told" ]] || fail "not swept"
+  sweep "$token lost" "$token told" || fail "not swept"
   jq -e '.outcome == "lost"' <<<"$(event "$id")" >/dev/null || fail "event"
   mkdir -p "$INBOX/../delivered"
   mv "$INBOX/guard-$id.json" "$INBOX/../delivered/"
@@ -1693,10 +1749,14 @@ it("the sweep leaves a Deny whose worker is gone: it ran nothing, and Shep had t
   hc_worker "$id"
   token="$(card "$id")"
   kill -STOP "${"${WORKERS[-1]}"}"
-  pick "$token" Deny >/dev/null
+  pick "$token" Deny | jq -e '.accepted' >/dev/null || fail "pick refused"
   kill -9 "${"${WORKERS[-1]}"}"
-  [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "swept a Deny"
-  ledger "$id" | jq -e 'has("guardLost") | not' >/dev/null || fail "ledger: $(ledger "$id")"`,
+  jq -e --arg t "$token" --arg id "$id" '.kind == "decision" and .question.token == $t and .choice == "Deny"
+    and .guard.worker == "guard-ask-\($id)"' "$INBOX/decision-${"${token/@/-}"}.json" >/dev/null || fail "no Deny event for $token"
+  sweep && [[ ! -e "$INBOX/guard-$id.json" ]] || fail "swept a Deny"
+  ledger "$id" | jq -e '.status == "answered" and .answer.choice == "Deny" and (has("guardLost") | not)' >/dev/null \
+    || fail "ledger: $(ledger "$id")"
+  [[ ! -e "$ASKS/$id.log" && "$(pushes)" -eq 0 ]] || fail "ran after Deny"`,
   );
 });
 
@@ -1718,7 +1778,7 @@ it("a loss the sweep could not tell is told on a later sweep, even one past the 
   [[ "$status" -ne 0 ]] || fail "the sweep said it worked: $output"
   ledger "$id" | jq -e '.guardLost and (.guardLost | has("told") | not)' >/dev/null || fail "ledger: $(ledger "$id")"
   printf %s $((31 * 86400 * 1000)) >"$CLOCK"
-  [[ "$(sweep)" == "$token told" ]] || fail "not told on the next sweep"
+  sweep "$token told" || fail "not told on the next sweep"
   jq -e '.outcome == "lost"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"`,
   );
 });
@@ -1735,7 +1795,7 @@ it("a worker killed after it claimed the Allow is left to its worker: the sweep 
   for _ in $(seq 100); do [[ -s "$BATS_TEST_TMPDIR/child.pid" ]] && break; sleep 0.1; done
   kill -9 "${"${WORKERS[-1]}"}"
   kill "$(cat "$BATS_TEST_TMPDIR/child.pid")"
-  [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "swept a claimed card"
+  sweep && [[ ! -e "$INBOX/guard-$id.json" ]] || fail "swept a claimed card"
   ledger "$id" | jq -e '.guardClaim and (has("guardLost") | not)' >/dev/null || fail "ledger: $(ledger "$id")"`,
   );
 });
@@ -1755,7 +1815,7 @@ it("the sweep leaves an Allow nobody claimed whose guard event Shep has, and one
   # Its event came before the worker ended, and Shep read it.
   mkdir -p "$INBOX/../delivered"
   printf '{"written":"before"}\n' >"$INBOX/../delivered/guard-$id.json"
-  [[ -z "$(sweep)" ]] || fail "swept a card whose event Shep has"
+  sweep || fail "swept a card whose event Shep has"
 
   # delivered/ keeps an event 30 days: past that, a missing one says nothing.
   id="$(ticket "git -C $REPO push origin feature")"
@@ -1764,7 +1824,7 @@ it("the sweep leaves an Allow nobody claimed whose guard event Shep has, and one
   kill -9 "${"${WORKERS[-1]}"}"
   pick "$token" Allow >/dev/null
   printf %s $((31 * 86400 * 1000)) >"$CLOCK"
-  [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "swept an answer past what delivered/ keeps"`,
+  sweep && [[ ! -e "$INBOX/guard-$id.json" ]] || fail "swept an answer past what delivered/ keeps"`,
   );
 });
 
@@ -1779,22 +1839,18 @@ it("a card that went up late, or whose machine slept through its deadline, count
   worker "$id"
   jq -e '.outcome == "expired"' <<<"$(event "$id")" >/dev/null || fail "late: $(cat "$INBOX/guard-$id.json")"
 
-  # The machine sleeps through the deadline: no poll saw the card in its last minutes.
+  # The worker wakes on time, but its last poll was ten minutes before expiry.
   printf 0 >"$CLOCK"
   id="$(ticket "git -C $REPO push origin feature")"
-  worker "$id"
-  card "$id" >/dev/null
-  before "$id" -600
+  pending_poll "$id" 600
+  before "$id" -60
   jq -e '.outcome == "expired" and (.why | test("not watched through its deadline"))' <<<"$(event "$id")" >/dev/null \
     || fail "slept: $(cat "$INBOX/guard-$id.json")"
 
-  # A poll in its last minutes, then the machine sleeps overnight: it acts on a stale reading.
+  # A recent poll, but the worker wakes only after sleeping overnight.
   printf 0 >"$CLOCK"
   id="$(ticket "git -C $REPO push origin feature")"
-  worker "$id"
-  card "$id" >/dev/null
-  before "$id" 60
-  sleep 2.5
+  pending_poll "$id" 60
   before "$id" -36000
   jq -e '.outcome == "expired" and (.why | test("not watched through its deadline"))' <<<"$(event "$id")" >/dev/null \
     || fail "overnight: $(cat "$INBOX/guard-$id.json")"
@@ -1809,7 +1865,15 @@ it("a card that went up late, or whose machine slept through its deadline, count
     || fail "late card: $(ledger "$id")"
   before "$id" 3
   jq -e '.outcome == "expired"' <<<"$(event "$id")" >/dev/null || fail "late card: $(cat "$INBOX/guard-$id.json")"
-  [[ "$(pushes)" -eq 0 ]] || fail "pushed"`,
+  [[ "$(pushes)" -eq 0 ]] || fail "pushed"
+
+  # The same recent poll counts when the worker wakes on time.
+  printf 0 >"$CLOCK"
+  log_pushes
+  id="$(ticket "git -C $REPO push origin feature")"
+  pending_poll "$id" 60
+  before "$id" -60
+  default_push "$id"`,
   );
 });
 
