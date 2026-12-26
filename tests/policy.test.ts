@@ -20,7 +20,7 @@ async function fixture(ctx: TestContext) {
   // The guard and the compiled config command both need the runner's Node, not a shim.
   const node = `'${process.execPath.replaceAll("'", "'\\''")}'`;
   writeFileSync(join(guards, "node"), `#!/bin/sh\nexec ${node} "$@"\n`, { mode: 0o777 });
-  const { direct, predicate, localOut } = await source(String.raw`{
+  const { direct, predicate, localOut, run } = await source(String.raw`{
     NODE=${node}
     set -o pipefail
     export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/gitconfig"
@@ -91,8 +91,93 @@ EOF
     const message = !passed && detail ? await direct(`printf -v _sc_out %s "${detail}"`) : body;
     expect(passed, message).toBe(true);
   }
-  return { direct, check, predicate, localOut, need };
+  return { direct, check, predicate, localOut, need, run, guards };
 }
+
+it("policy show and bare policy read a linked policy without jq", async (ctx) => {
+  const { direct, run, guards } = await fixture(ctx);
+  writeFileSync(join(guards, "jq"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  const repo = await direct(String.raw`declare REPO WT; init_repo
+    mkdir "$REPO/.bercail"
+    ln -s "$BATS_TEST_TMPDIR/team" "$REPO/.bercail/policy.toml"
+    printf '[desk_secrets."%s"]\nop_service_account=""\n' "$REPO" >"$CONFIG"
+    cd "$REPO"
+    _sc_out=$REPO`);
+  const missing = await run("policy");
+  expect(missing.status).toBe(0);
+  expect(missing.output).toContain(`file:  none (${repo}/.bercail/policy.toml)`);
+  await direct(String.raw`printf 'push = "main"\nintegrate = "pr"\npr_draft = true\n' >"$BATS_TEST_TMPDIR/team"`);
+  const shown = await run('policy show ignored --json "$REPO" --json');
+  expect(shown.status).toBe(0);
+  expect(JSON.parse(shown.output)).toMatchObject({
+    file: `${repo}/.bercail/policy.toml`,
+    trusted: false,
+    untrusted: ["push"],
+    desk_secret: null,
+    brief: "push ask, integrate pr (draft PRs), releases are the person's",
+    prompt: expect.stringContaining("through a pull request, opened as a draft"),
+  });
+  expect(await run("policy show --version")).toEqual({
+    status: 2,
+    output: "bercail policy: unknown option: --version",
+  });
+});
+
+it.skipIf(process.platform !== "linux")("policy show refuses a checkout name Node cannot decode", async (ctx) => {
+  const { direct, run } = await fixture(ctx);
+  await direct(String.raw`repo="$BATS_TEST_TMPDIR/byte-"$'\nafter-lf-\xff'
+    git init -q "$repo"
+    git -C "$repo" commit -q --allow-empty -m init
+    git -C "$repo" worktree add -q -b feature "$BATS_TEST_TMPDIR/linked"
+    write_policy "$repo"
+    cd "$repo"`);
+  for (const command of ["policy", 'policy show --json "$repo"', 'policy show --json "$BATS_TEST_TMPDIR/linked"']) {
+    const shown = await run(command);
+    expect(shown.status).toBe(1);
+    expect(shown.output).toContain("UTF-8");
+  }
+});
+
+it("policy show fails rather than guess the trust key when Git cannot list worktrees", async (ctx) => {
+  const { direct, run, guards } = await fixture(ctx);
+  const git = await direct('declare REPO WT; init_repo; write_policy "$REPO"; _sc_out=$(command -v git)');
+  writeFileSync(join(guards, "git"), `#!/bin/sh\n[ "$3" = worktree ] && exit 1\nexec '${git}' "$@"\n`, {
+    mode: 0o755,
+  });
+  const shown = await run('policy show --json "$REPO"');
+  expect(shown.status).toBe(1);
+  expect(shown.output).toContain("main checkout");
+});
+
+it("policy show rejects a malformed trust file even if its last record matches", async (ctx) => {
+  const { direct, run } = await fixture(ctx);
+  await direct(String.raw`declare REPO WT; init_repo; write_policy "$REPO"
+    mkdir -p "$(dirname "$TRUST")"
+    hash=$(sha256sum <"$REPO/.bercail/policy.toml" | cut -d' ' -f1)
+    jq -n --arg m "$REPO" --arg h "$hash" '{}, {($m):{sha256:$h}}' >"$TRUST"`);
+  const shown = await run('policy show --json "$REPO"');
+  expect(shown.status).toBe(0);
+  expect(JSON.parse(shown.output)).toMatchObject({ trusted: false, policy: { push: "ask" } });
+});
+
+it.skipIf(process.getuid?.() === 0)(
+  "policy show never trusts an unreadable file against an empty hash",
+  async (ctx) => {
+    const { direct, run } = await fixture(ctx);
+    const file = await direct(String.raw`declare REPO WT; init_repo; write_policy "$REPO"
+    mkdir -p "$(dirname "$TRUST")"
+    jq -n --arg m "$REPO" '{($m):{sha256:""}}' >"$TRUST"
+    _sc_out="$REPO/.bercail/policy.toml"
+    printf '[policy."%s"]\npush="main"\n' "$REPO" >"$CONFIG"
+    chmod 000 "$_sc_out" "$CONFIG"`);
+    const shown = await run('policy show --json "$REPO" 2>"$BATS_TEST_TMPDIR/errors"');
+    expect(shown.status).toBe(0);
+    expect(JSON.parse(shown.output)).toMatchObject({ file, sha256: "", trusted: false, policy: { push: "ask" } });
+    const errors = await run('cat "$BATS_TEST_TMPDIR/errors"');
+    expect(errors.output).toContain(`${file}: Permission denied`);
+    expect(errors.output).toContain("config.toml: Permission denied");
+  },
+);
 
 it("no policy file is the default", async (ctx) => {
   const { direct, check } = await fixture(ctx);

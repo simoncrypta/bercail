@@ -14,7 +14,7 @@ import { json } from "./platform/config.ts";
 import { variable } from "./platform/env.ts";
 import type { TomlRecord, TomlValue } from "./platform/toml.ts";
 import { records as tomlRecords } from "./platform/toml.ts";
-import { configFile, entireCapture, mainCheckout, physical, tilde } from "./repo.ts";
+import { configFile, entireCapture, isFile, mainCheckoutPaths, physical, tilde } from "./repo.ts";
 
 export const POLICY_FILE = ".bercail/policy.toml";
 
@@ -169,15 +169,21 @@ export const looser = (k: string, v: PolicyValue): boolean => {
   }
 };
 
-// The text of FILE when it is a regular file (links followed), or none.
+// A regular file (links followed), including a failed read so show can name it.
 const regularText = (path: string) =>
   Effect.gen(function* () {
+    if (!(yield* isFile(path))) {
+      return undefined;
+    }
     const fs = yield* FileSystem.FileSystem;
-    const file = yield* fs.stat(path).pipe(
-      Effect.map((info) => info.type === "File"),
-      Effect.orElseSucceed(() => false),
+    return yield* fs.readFile(path).pipe(
+      Effect.match({
+        onSuccess: (bytes) => ({ bytes }),
+        onFailure: (error) => ({
+          error: error.reason._tag === "PermissionDenied" ? "Permission denied" : error.message,
+        }),
+      }),
     );
-    return file ? yield* fs.readFile(path).pipe(Effect.orElseSucceed(() => undefined)) : undefined;
   });
 
 const decode = (bytes: Uint8Array) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
@@ -226,23 +232,46 @@ export type PolicyRead =
 
 // policy_json DIR: the effective policy and where each value came from, with
 // the warnings bash prints on stderr. None, and why, when DIR is no checkout.
-export const policyJson = (dir: string) =>
+// Only show reports unreadable files: Land and Shep use warnings and file presence as decisions.
+export const policyJson = (dir: string, mode?: "show") =>
   Effect.gen(function* () {
+    // Node replaces invalid bytes in argv and Git output with U+FFFD, possibly naming another checkout.
+    const ambiguous = (path: string) => mode === "show" && path.includes("\uFFFD");
+    const badPath: PolicyRead = { error: "bercail policy: ambiguous checkout path; use a UTF-8 name without U+FFFD" };
+    if (ambiguous(dir)) {
+      return badPath;
+    }
     const top = yield* gitOut(["-C", dir, "rev-parse", "--show-toplevel"], { quiet: true });
+    if (ambiguous(top.out)) {
+      return badPath;
+    }
     if (!top.ok) {
       const refused: PolicyRead = { error: `bercail policy: ${dir} is not a git checkout` };
       return refused;
     }
     const root = yield* physical(top.out);
-    const main = (yield* mainCheckout(root)) ?? root;
+    const checkout = yield* mainCheckoutPaths(root, mode === "show");
+    if (mode === "show" && !checkout.listed) {
+      const refused: PolicyRead = { error: `bercail policy: cannot determine the main checkout for ${root}` };
+      return refused;
+    }
+    const main = checkout.main ?? root;
+    if (ambiguous(checkout.listed) || ambiguous(main)) {
+      return badPath;
+    }
     const warnings: Array<string> = [];
+    const path = `${root}/${POLICY_FILE}`;
+    const policyFile = yield* regularText(path);
     let file = "";
     let hash = "";
     let trusted = false;
     let repo: Record<string, PolicyValue> = {};
-    const bytes = yield* regularText(`${root}/${POLICY_FILE}`);
-    if (bytes !== undefined) {
-      file = `${root}/${POLICY_FILE}`;
+    if (mode === "show" && policyFile && "error" in policyFile) {
+      file = path;
+      warnings.push(`bercail policy: ${path}: ${policyFile.error}`);
+    } else if (policyFile && "bytes" in policyFile) {
+      file = path;
+      const { bytes } = policyFile;
       hash = createHash("sha256").update(bytes).digest("hex");
       const read = policyObject(
         tomlRecords(decode(bytes)).filter((r) => r.section === null || r.section.length === 0),
@@ -252,23 +281,28 @@ export const policyJson = (dir: string) =>
       warnings.push(...read.warnings);
       const state = (yield* variable("XDG_STATE_HOME")) ?? `${(yield* Paths).home}/.local/state`;
       const trust = yield* regularText(`${state}/bercail/policy-trust.json`);
-      if (trust !== undefined) {
+      if (trust && "bytes" in trust) {
         // jq's .[$m].sha256: null has none; any other kind of value is an error.
-        const all = yield* jsonOf(decode(trust));
+        const all = yield* jsonOf(decode(trust.bytes));
         const entry = isJsonObject(all) ? all[main] : undefined;
         trusted = isJsonObject(entry) && entry.sha256 === hash;
       }
     }
     const config = yield* configFile;
-    const configBytes = yield* regularText(config);
-    const configRecords = configBytes === undefined ? undefined : tomlRecords(decode(configBytes));
+    const localFile = yield* regularText(config);
+    if (mode === "show" && localFile && "error" in localFile) {
+      warnings.push(`bercail policy: ${config}: ${localFile.error}`);
+    }
+    const configRecords = localFile && "bytes" in localFile ? tomlRecords(decode(localFile.bytes)) : undefined;
     const local = yield* policyLocal(main, config, configRecords);
     warnings.push(...local.warnings);
     const entire = yield* entireCapture(root);
     const secretFile =
       configRecords === undefined ? undefined : yield* deskSecretFile(configRecords, (yield* Paths).home, main);
     const secret =
-      secretFile === undefined ? null : { file: secretFile, problem: (yield* secretProblem(secretFile)) ?? "" };
+      secretFile === undefined || (mode === "show" && secretFile === "")
+        ? null
+        : { file: secretFile, problem: (yield* secretProblem(secretFile)) ?? "" };
     const policy: Record<string, PolicyValue> = {};
     const sources: Record<string, string> = {};
     const untrusted: Array<string> = [];
