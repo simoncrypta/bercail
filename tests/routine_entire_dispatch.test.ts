@@ -20,6 +20,7 @@ function entireDispatch(ctx: TestContext) {
   needNode();
   delete env.HC_TERMINAL_ID;
   delete env.ENTIRE_FAIL;
+  delete env.ENTIRE_HELPER;
   Object.assign(env, {
     HOME: cwd,
     XDG_CONFIG_HOME: join(cwd, ".config"),
@@ -39,11 +40,16 @@ function entireDispatch(ctx: TestContext) {
   stub("hc", `echo '{"terminals": []}'`);
   // entire logs each call. repo view /<slug> prints $ENTIRE_VIEWS/<slug>.json,
   // or fails as for a repo it does not show; dispatch prints markdown naming
-  // its argv, or fails with $ENTIRE_FAIL.
+  // its argv, or fails with $ENTIRE_FAIL. While the file $ENTIRE_HELPER names is
+  // there, each call leaves a process that holds its stdout and stderr.
   writeFileSync(
     join(dir, "bin/entire"),
     `#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"$ENTIRE_LOG"
+if [[ -n "\${ENTIRE_HELPER:-}" ]]; then
+  while [[ -e "$ENTIRE_HELPER" ]]; do sleep 0.1; done 3>&- &
+  echo "$!" >"$ENTIRE_HELPER.pid"
+fi
 case "$1" in
   repo) [[ "$2 $4" == "view --json" && -f "$ENTIRE_VIEWS$3.json" ]] || { echo "No repo matching \${3#/}" >&2; exit 1; }
     cat "$ENTIRE_VIEWS$3.json" ;;
@@ -121,6 +127,7 @@ esac
   place("et/lab/b", "us");
 
   return {
+    dir,
     env,
     cwd,
     routineDir,
@@ -290,3 +297,68 @@ posixOnly("the entire-dispatch routine fails when the dispatch or git fails, or 
   expect(ran.status, `no Entire repo passed: ${ran.out}`).not.toBe(0);
   expect(ran.out, "it says why").toContain("error: none of Shep's repos is on Entire");
 });
+
+posixOnly("the entire-dispatch routine under another name keeps its files there", (ctx) => {
+  const { routineDir, routine, checkout } = entireDispatch(ctx);
+  config('[routine.daily]\nrun = "entire-dispatch"\nat = "08:00"\n');
+  checkout("ghost", "https://github.com/o/ghost", "{}");
+  const ran = routine(["run", "daily"]);
+  expect(ran.status, `run: ${ran.out}`).toBe(0);
+  starts(ran.out, "daily: emitted, 1 found", `the run: ${ran.out}`);
+  const dispatchFile = join(routineDir, "../daily", `${day()}.md`);
+  expect(existsSync(dispatchFile), "the day's file").toBe(true);
+  expect(text(dispatchFile), "the day's file").toContain("# Dispatch");
+  const left = join(routineDir, "../daily/left-out");
+  expect(existsSync(left), "what it left out").toBe(true);
+  expect(text(left), "what it left out").toBe("gh/o/ghost (Entire did not show it)");
+  expect(existsSync(routineDir), `it wrote under the built-in's name: ${routineDir}`).toBe(false);
+});
+
+posixOnly("the entire-dispatch routine takes the jurisdiction it meets first when two hold as many repos", (ctx) => {
+  const { routine, place, dispatches, leftOut } = entireDispatch(ctx);
+  // Both ways round, so no order of their names passes for the order they are met in.
+  for (const first of ["eu", "us"]) {
+    const other = first === "eu" ? "us" : "eu";
+    place("gh/o/a", first);
+    place("et/lab/b", other);
+    const ran = routine(["run", "entire-dispatch"]);
+    expect(ran.status, `the run failed: ${ran.out}`).toBe(0);
+    expect(dispatches().at(-1), "the first repo's").toBe(
+      `dispatch --repos gh/o/a --jurisdiction ${first} --since 1d --voice neutral`,
+    );
+    expect(leftOut(), "the other is left out").toBe(`et/lab/b (in ${other}, not ${first})`);
+  }
+});
+
+posixOnly("the entire-dispatch routine does not wait for a process entire leaves running", (ctx) => {
+  const { dir, env, routine } = entireDispatch(ctx);
+  const helper = join(dir, "helper");
+  env.ENTIRE_HELPER = helper;
+  writeFileSync(helper, "");
+  try {
+    const ran = routine(["run", "entire-dispatch"], { BERCAIL_ROUTINE_TIMEOUT: "30" });
+    expect(ran.status, `run: ${ran.out}`).toBe(0);
+    const pidText = readFileSync(`${helper}.pid`, "utf8").trim();
+    expect(pidText, "the helper's pid").toMatch(/^[1-9][0-9]*$/);
+    const pid = Number(pidText);
+    expect(() => process.kill(pid, 0), "it ended the process entire left").not.toThrow();
+    rmSync(helper);
+    starts(ran.out, "entire-dispatch: emitted, 1 found", `the run: ${ran.out}`);
+  } finally {
+    rmSync(helper, { force: true });
+  }
+});
+
+posixOnly(
+  "the entire-dispatch routine fails, and dispatches nothing, when Entire describes a repo in a shape it does not know",
+  (ctx) => {
+    const { env, routine, dispatches } = entireDispatch(ctx);
+    for (const view of ["not json", "[]", '{"placements": ["us"]}']) {
+      writeFileSync(join(env.ENTIRE_VIEWS!, "gh/o/a.json"), `${view}\n`);
+      const ran = routine(["run", "entire-dispatch"]);
+      expect(ran.status, `${view} passed: ${ran.out}`).not.toBe(0);
+      expect(ran.out, view).toContain("error: entire repo view /gh/o/a --json printed something other than JSON");
+    }
+    expect(dispatches(), "it dispatched").toEqual([]);
+  },
+);
