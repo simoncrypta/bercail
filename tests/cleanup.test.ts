@@ -64,7 +64,7 @@ it("cleanup among many open spaces retires only the one named, desk before its b
   await check(
     '[[ -d "$WORK/widgets.alpha" && -d "$WORK/widgets.charlie" && -d "$WORK/widgets.delta" ]] || fail "the other worktrees stay"',
   );
-  await direct('assert_has "$out" "branch bravo stays" "the report says the branch is kept"');
+  await check('grep -Eq "branch bravo stays: .*not proven on master" <<<"$out" || fail "remote only: $out"');
   await direct(String.raw`assert_has "$out" "Herdr sidebar: 3 open, 2 recent" \
       "the report gives what the sidebar shows, not only the space it closed"`);
 });
@@ -244,9 +244,12 @@ it("cleanup refuses commits on neither trunk nor the remote, and takes them once
   );
   await direct('assert_kept alpha "unpushed"');
   await direct(String.raw`# Merged into local master, not pushed: trunk holds it.
-    git -C "$WORK/widgets" merge -q --no-edit alpha`);
+    git -C "$WORK/widgets" merge -q --no-edit alpha
+    tip="$(git -C "$wt" rev-parse HEAD)"`);
   await check('out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "a commit on trunk is refused: $out"');
   await check('[[ ! -e "$wt" ]] || fail "the worktree is removed"');
+  await direct(String.raw`assert_eq "" "$(git -C "$WORK/widgets" branch --list alpha)" "merged branch deleted"
+    assert_has "$out" "deleted branch alpha at $tip" "the commit to restore"`);
 });
 
 it("cleanup takes a commit whose patch landed on trunk under another id, and still refuses one whose patch did not", async (ctx) => {
@@ -281,6 +284,9 @@ it("cleanup takes a commit whose patch landed on trunk under another id, and sti
   await direct(String.raw`assert_has "$out" "1 commits are on master under another id, as the same patch or replayed; they count as landed" \
       "the report says why it counts"`);
   await check('[[ ! -e "$wt" ]] || fail "the worktree is removed"');
+  // The tip landed, but desk_space's first commit is still only on origin/alpha.
+  await check('git -C "$WORK/widgets" show-ref --verify --quiet refs/heads/alpha || fail "partly landed branch lost"');
+  await check('grep -Eq "branch alpha stays: .*not proven on master" <<<"$out" || fail "partly landed: $out"');
 });
 
 it("cleanup takes a commit replayed onto trunk with shifted context, not the same lines changed elsewhere", async (ctx) => {
@@ -333,6 +339,142 @@ it("cleanup takes a commit replayed onto trunk with shifted context, not the sam
   await direct(String.raw`assert_has "$out" "1 commits are on master under another id, as the same patch or replayed; they count as landed" \
       "the report says why it counts"`);
   await check('[[ ! -e "$wt" ]] || fail "the worktree is removed"');
+  await direct(String.raw`assert_eq "" "$(git -C "$WORK/widgets" branch --list alpha)" "replayed branch deleted"
+    assert_has "$out" "deleted branch alpha at $c" "the original commit, not its replay"`);
+});
+
+it("cleanup keeps a branch when git cherry ignores a difference inside a string", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`declare repo="$WORK/widgets" wt="$WORK/widgets.alpha"
+    git -C "$repo" worktree add -q -b alpha "$wt"
+    echo 'word = "a b"' >"$repo/file.txt"
+    echo 'word = "a  b"' >"$wt/file.txt"
+    git -C "$repo" commit -qam word
+    git -C "$wt" commit -qam word
+    tip="$(git -C "$wt" rev-parse HEAD)"
+    assert_eq "- $tip" "$(git -C "$repo" cherry master alpha)" "cherry ignores the extra space"`);
+  await check('out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "cleanup: $out"');
+  await direct(String.raw`assert_eq "$tip" "$(git -C "$repo" rev-parse refs/heads/alpha)" "branch kept"
+    assert_has "$out" "branch alpha stays: not proven on master" reason`);
+});
+
+for (const reason of [
+  "trunk",
+  "checked out elsewhere",
+  "checked out during",
+  "checked out during rebase",
+  "moved",
+  "trunk moved",
+  "not proven on master",
+  "cannot read git worktrees",
+  "cannot read the trunk",
+]) {
+  it(`cleanup keeps the merged branch when git reports '${reason}' after removal`, async (ctx) => {
+    const { check, direct } = await fixture(ctx);
+    await direct(
+      String.raw`export TEST_REPO="$WORK/widgets" wt="$WORK/widgets.retire" reason="$1" real="$(command -v git)"
+        branch=alpha
+        case "$reason" in
+          trunk) branch=master; git -C "$TEST_REPO" switch -q --detach ;;
+          'checked out elsewhere') git -C "$TEST_REPO" switch -q -c alpha ;;
+          'trunk moved') git -C "$TEST_REPO" commit --allow-empty -qm landed; git -C "$TEST_REPO" branch alpha ;;
+          *) git -C "$TEST_REPO" branch alpha ;;
+        esac
+        if [[ "$reason" == 'cannot read the trunk' ]]; then
+          git -C "$TEST_REPO" remote set-head origin -d
+          git -C "$TEST_REPO" config init.defaultBranch custom
+        fi
+        git -C "$TEST_REPO" worktree add -q --force "$wt" "$branch"
+        if [[ "$reason" == 'not proven on master' ]]; then
+          git -C "$wt" commit --allow-empty -qm unique
+          git -C "$TEST_REPO" commit --allow-empty -qm unrelated
+          git -C "$TEST_REPO" replace --graft master alpha
+        fi
+        old="$(git -C "$wt" rev-parse HEAD)"
+        new="$(git -C "$TEST_REPO" commit-tree -p "$old" -m concurrent 'HEAD^{tree}')"
+        export old new
+        cat >"$FAKE_BIN/git" <<'SH'
+#!/usr/bin/env bash
+if [[ ! -e "$wt" ]]; then
+  if [[ "$*" == *"update-ref --no-deref --stdin" ]]; then
+    case "$reason" in
+      'trunk moved') "$real" -C "$TEST_REPO" update-ref refs/heads/master "$old^" "$old" || exit 1 ;;
+      moved) "$real" -C "$TEST_REPO" update-ref refs/heads/alpha "$new" "$old" || exit 1 ;;
+      'checked out during'*)
+        "$real" -C "$TEST_REPO" worktree add -q "$wt-new" alpha || exit 1
+        if [[ "$reason" == *rebase ]]; then
+          GIT_SEQUENCE_EDITOR=: "$real" -C "$wt-new" rebase -i --root --exec false || :
+        fi ;;
+    esac
+  elif [[ "$reason" == 'cannot read git worktrees' && "$*" == *"worktree list --porcelain -z" ]]; then
+    exit 128
+  elif [[ "$reason" == 'cannot read the trunk' && "$*" == *symbolic-ref* ]]; then
+    echo nonsense >"$TEST_REPO/.git/refs/heads/custom" || exit 1
+  fi
+fi
+exec "$real" "$@"
+SH
+        chmod +x "$FAKE_BIN/git"`,
+      reason,
+    );
+    await check('out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "cleanup: $out"');
+    await check('[[ ! -e "$wt" ]] || fail "the worktree is removed"');
+    await direct(String.raw`if [[ "$reason" == moved ]]; then expected="$new"; else expected="$old"; fi
+      assert_eq "$expected" "$(git -C "$TEST_REPO" rev-parse "refs/heads/$branch")" "branch kept"
+      if [[ "$reason" == *rebase ]]; then git -C "$wt-new" rebase --continue; fi`);
+    await check('grep -Eq "branch $branch stays: .*${reason% rebase}" <<<"$out" || fail "missing reason: $out"');
+  });
+}
+
+it("the local backlog previews every branch and requires an external restore file before deletion", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`declare repo="$WORK/widgets" backup="$WORK/restore" tip
+    desk_space alpha
+    git -C "$repo" commit -q --allow-empty -m landed
+    git -C "$repo" branch landed master
+    tip="$(git -C "$repo" rev-parse landed)"
+    git -C "$repo" worktree add -q -b paused "$WORK/paused"
+    GIT_SEQUENCE_EDITOR=: git -C "$WORK/paused" rebase -i --exec false HEAD^ || :
+    assert_eq refs/heads/paused "$(cat "$(git -C "$WORK/paused" rev-parse --absolute-git-dir)/rebase-merge/head-name")" paused
+    git -C "$repo" branch remote-only alpha
+    backlog() { node "$ROOT/src/main.ts" cleanup branches "$@" -- "$repo"; }`);
+  await check('out="$(backlog 2>&1)" || fail "preview: $out"');
+  await direct(String.raw`assert_eq 5 "$(wc -l <<<"$out")" "one line per branch"
+    assert_has "$out" "branch paused stays:" rebase
+    assert_has "$out" "would delete branch landed at $tip" preview
+    assert_has "$out" "branch master stays: it is the trunk" trunk
+    assert_has "$out" "branch remote-only stays: not proven on master" unmerged
+    assert_has "$out" "branch alpha stays:" active`);
+  await direct('git clone -q --bare -b landed "$repo" "$WORK/bare"');
+  await check('! node "$ROOT/src/main.ts" cleanup branches --apply "$backup" -- "$WORK/bare" && [[ ! -e "$backup" ]]');
+  await direct('assert_eq "$tip" "$(git -C "$WORK/bare" rev-parse HEAD)" "bare HEAD kept"');
+  await direct('mv -f "$WORK/widgets.alpha" "$WORK/moved"');
+  await check('! backlog --apply "$WORK/moved/backup" && [[ ! -e "$WORK/moved/backup" ]]');
+  await direct('git init -q "$WORK/widgets.alpha"');
+  await check('! backlog --apply "$WORK/moved/backup" && [[ ! -e "$WORK/moved/backup" ]]');
+  await direct('mv -f "$WORK/widgets.alpha" "$WORK/unrelated"; ln -s "$WORK/moved" "$WORK/widgets.alpha"');
+  await check('! backlog --apply "$WORK/widgets.alpha/backup" && [[ ! -e "$WORK/moved/backup" ]]');
+  await check('git -C "$repo" show-ref --verify --quiet refs/heads/landed || fail "removed before backup"');
+  await check('out="$(backlog --apply "$backup" 2>&1)" || fail "backlog: $out"');
+  await direct(String.raw`assert_has "$(<"$backup")" "landed $tip" restore
+    assert_eq "" "$(git -C "$repo" branch --list landed)" removed
+    assert_eq "alpha master paused remote-only" "$(git -C "$repo" branch --format='%(refname:short)' | sort | paste -sd' ')" kept`);
+});
+
+it("the backlog refuses a restore file in either half of a repository with a separate git directory", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`git clone -q --separate-git-dir="$WORK/meta" "$WORK/widgets" "$WORK/separate"
+    git -C "$WORK/separate" worktree add -q -b linked "$WORK/linked"
+    backlog() { node "$ROOT/src/main.ts" cleanup branches --apply "$WORK/$1/list" -- "$WORK/$2"; }`);
+  await check('! backlog meta separate && [[ ! -e "$WORK/meta/list" ]]');
+  await check('! backlog separate separate && [[ ! -e "$WORK/separate/list" ]]');
+  await check('! backlog separate linked && [[ ! -e "$WORK/separate/list" ]]');
+  await direct(String.raw`tip="$(git -C "$WORK/linked" rev-parse HEAD)"
+    mv -f "$(git -C "$WORK/linked" rev-parse --absolute-git-dir)/gitdir" "$WORK/saved"
+    out="$(node "$ROOT/src/main.ts" cleanup branch -- "$WORK/separate" linked "$tip")"
+    assert_eq "$tip" "$(git -C "$WORK/linked" rev-parse HEAD)" "omitted checkout kept"
+    assert_has "$out" "branch linked stays: cannot read git worktrees" reason`);
+  await check('! backlog linked separate && [[ ! -e "$WORK/linked/list" ]]');
 });
 
 it("cleanup removes nothing when git cannot answer one of its checks", async (ctx) => {
@@ -727,6 +869,7 @@ it("cleanup --check passes a worktree cleanup takes, says what it would do, and 
   await localOut("child");
   await direct(String.raw`declare index before
     desk_space alpha
+    git -C "$WORK/widgets" merge -q --ff-only alpha
     : >"$CALLS"`);
   await check(
     'out="$("$BERCAIL" cleanup --check "$WORK/widgets.alpha" 2>&1)" || fail "--check refuses a landed worktree: $out"',
@@ -734,6 +877,8 @@ it("cleanup --check passes a worktree cleanup takes, says what it would do, and 
   await direct('assert_has "$out" "cleanup would retire $WORK/widgets.alpha" "it names the worktree"');
   await direct('assert_has "$out" "end d-alpha b-alpha" "it names the terminals it would end"');
   await direct('assert_has "$out" "close Herdr space sp-alpha" "it names the space it would close"');
+  await direct('assert_has "$out" "delete branch alpha" "preview the merged branch deletion"');
+  await check('git -C "$WORK/widgets" show-ref --verify --quiet refs/heads/alpha || fail "--check deleted alpha"');
   await direct('assert_kept alpha "--check"');
   await check(
     String.raw`if grep -q 'space.close\|^hc kill\|^hc rm' "$CALLS"; then fail "--check ends or closes nothing"; fi`,

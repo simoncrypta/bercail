@@ -3,14 +3,15 @@
 import { Buffer } from "node:buffer";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Console, Effect, FileSystem, Schema } from "effect";
 import { Unread } from "./cleanupLook.ts";
 import { ExitWith } from "./commands/failed.ts";
 import { FileError, realPath } from "./files.ts";
 import { git, gitOk, gitOut } from "./git.ts";
 import { jsonOf, nullable } from "./json.ts";
-import { isDirectory, isFile, trunk } from "./repo.ts";
+import { Env } from "./platform/capabilities.ts";
+import { isDirectory, isFile, readTrunk, trunk } from "./repo.ts";
 import { quiet, stateDir } from "./shep/context.ts";
 import { shepQuestion } from "./shepQuestion.ts";
 
@@ -117,6 +118,162 @@ const unlanded = (wt: string, main: string) =>
       yield* Console.log(
         `→ ${held.length} commits are on ${name} under another id, as the same patch or replayed; they count as landed`,
       );
+    }
+    return undefined;
+  });
+
+// Deleting the branch needs more than git cherry: it ignores whitespace even inside
+// strings. Require the replay to give the exact landed tree for every copied commit.
+const landedOn = (main: string, tip: string, trunkTip: string) =>
+  Effect.gen(function* () {
+    const held = yield* gitOut(["-C", main, "rev-list", tip, "--not", trunkTip]);
+    if (!held.ok || !held.out) {
+      return held.ok;
+    }
+    const ids = yield* patchIds(main, trunkTip, "--not", tip);
+    for (const commit of lines(held.out)) {
+      if (!ids || !(yield* isReplayed(main, commit, ids))) {
+        return false;
+      }
+    }
+    return true;
+  }).pipe(
+    Effect.updateService(Env, (env) => ({
+      ...env,
+      vars: Effect.map(env.vars, (vars) => ({ ...vars, GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "" })),
+    })),
+  );
+
+// Rebase and bisect detach HEAD but still own a branch, even in a prunable checkout.
+const checkedOut = (main: string, ref: string, preview?: string) =>
+  Effect.gen(function* () {
+    const info = yield* worktrees(main);
+    const attached = info?.trees.some((t) => t.path !== preview && t.fields.includes(`branch ${ref}`));
+    if (!info || attached) {
+      return attached;
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const files = ["rebase-merge/head-name", "rebase-apply/head-name", "rebase-merge/update-refs", "BISECT_START"];
+    for (const root of info.dirs) {
+      for (const file of files) {
+        const path = join(root, file);
+        if (yield* fs.exists(path)) {
+          const held = lines(yield* fs.readFileString(path));
+          if (held.includes(ref) || held.includes(ref.slice("refs/heads/".length))) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
+// Git silently omits a linked checkout with a missing gitdir backlink. Count its directory too.
+const worktrees = (main: string) =>
+  Effect.gen(function* () {
+    const list = yield* git(["-C", main, "worktree", "list", "--porcelain", "-z"], { quiet: true });
+    if (list.exitCode !== 0 || list.stderr || isMisread(list.stdout) || !list.stdout.endsWith("\0\0")) {
+      return undefined;
+    }
+    const trees = [];
+    for (const row of list.stdout.slice(0, -2).split("\0\0")) {
+      const [path, ...fields] = row.split("\0");
+      if (!path?.startsWith("worktree ") || !fields.some((f) => f === "detached" || f.startsWith("branch "))) {
+        return undefined;
+      }
+      trees.push({ path: path.slice("worktree ".length), fields });
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* answered(["-C", main, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const linked = join(dir, "worktrees");
+    const names = (yield* fs.exists(linked)) ? yield* fs.readDirectory(linked) : [];
+    const dirs = [dir, ...names.map((name) => join(linked, name))];
+    return trees.length === dirs.length ? { dir, trees, dirs } : undefined;
+  });
+
+export const retire = (main: string, branch: string, tip: string, preview?: string) =>
+  Effect.gen(function* () {
+    const keep = (why: string) => `branch ${branch} stays: ${why}`;
+    const { name, readable } = yield* readTrunk(main);
+    if (!readable || isMisread(name)) {
+      return keep("cannot read the trunk");
+    }
+    if (branch === name) {
+      return keep("it is the trunk");
+    }
+    const ref = `refs/heads/${branch}`;
+    const local = `refs/heads/${name}`;
+    const remote = `refs/remotes/origin/${name}`;
+    const refs = yield* git(
+      ["-C", main, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref, local, remote],
+      { quiet: true },
+    );
+    if (refs.exitCode !== 0 || refs.stderr || isMisread(branch) || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(tip)) {
+      return keep("cannot read its tip");
+    }
+    const rows = lines(refs.stdout);
+    if (!rows.includes(`${ref} ${tip} `)) {
+      return keep("it moved or is not a direct branch");
+    }
+    let proof;
+    for (const row of rows) {
+      const [key, sha, sym] = row.split(" ");
+      if ((key === local || key === remote) && sha && !sym && (yield* landedOn(main, tip, sha))) {
+        proof = `verify ${key} ${sha}`;
+        break;
+      }
+    }
+    if (!proof) {
+      return keep(`not proven on ${name}`);
+    }
+    const busy = yield* checkedOut(main, ref, preview);
+    if (busy !== false) {
+      return keep(busy ? "checked out elsewhere" : "cannot read git worktrees");
+    }
+    if (preview !== undefined) {
+      return `would delete branch ${branch} at ${tip}`;
+    }
+    const update = ["-C", main, "update-ref", "--no-deref"];
+    const stdin = Buffer.from(`${proof}\ndelete ${ref} ${tip}\n`);
+    if (!(yield* gitOk([...update, "--stdin"], { stdin, quiet: true }))) {
+      return keep("it or the trunk moved, or git could not delete it");
+    }
+    // A checkout can take the same tip between the list and deletion. Restore only a still-absent ref.
+    const after = yield* checkedOut(main, ref);
+    if (after === false) {
+      return `deleted branch ${branch} at ${tip}`;
+    }
+    return (yield* gitOk([...update, ref, tip, ""], { quiet: true }))
+      ? keep(after ? "checked out during removal" : "cannot read git worktrees after removal")
+      : `deleted branch ${branch} at ${tip} but could not restore it; check its worktrees and ref`;
+  });
+
+export const backlog = (main: string, backup?: string) =>
+  Effect.gen(function* () {
+    const refs = yield* git(["-C", main, "for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/heads"]);
+    if (refs.exitCode !== 0 || refs.stderr || isMisread(refs.stdout)) {
+      return "cannot read all local branches";
+    }
+    if (backup !== undefined) {
+      const fs = yield* FileSystem.FileSystem;
+      const file = join(yield* fs.realPath(dirname(backup)), basename(backup));
+      const info = yield* worktrees(main);
+      if (!info || info.dir !== (yield* answered(["-C", main, "rev-parse", "--absolute-git-dir"]))) {
+        return "--apply needs the main checkout and a readable list of all worktrees";
+      }
+      // A moved checkout's old path can now be another repo. Check the destination itself.
+      const metadata = yield* fs.realPath(info.dir);
+      for (let path = file; path !== dirname(path); path = dirname(path)) {
+        if (dirname(path) === metadata || (yield* fs.exists(join(dirname(path), ".git")))) {
+          return "name a new restore file outside Git checkouts and this repository's Git directory";
+        }
+      }
+      yield* fs.writeFileString(file, refs.stdout, { flag: "wx", mode: 0o600 });
+      yield* Console.log(`saved local branches to ${file}`);
+    }
+    for (const row of lines(refs.stdout.trimEnd())) {
+      const [branch = "", tip = ""] = row.split(" ");
+      yield* Console.log(yield* retire(main, branch, tip, backup === undefined ? "" : undefined));
     }
     return undefined;
   });

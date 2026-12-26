@@ -6,7 +6,7 @@ import { Console, Effect, FileSystem, Option } from "effect";
 import { Paths, Proc, Which } from "./platform/capabilities.ts";
 import { boundMs, variable } from "./platform/env.ts";
 import { records as tomlRecords } from "./platform/toml.ts";
-import { childEnv, git, gitOk, gitOut } from "./git.ts";
+import { childEnv, git, gitOut } from "./git.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
 
 // ~/ at the start of PATH is HOME, as bash expands it in config.toml's keys.
@@ -67,18 +67,32 @@ export const mainCheckoutPaths = (root: string, nul: boolean) =>
 export const mainCheckout = (root: string) => mainCheckoutPaths(root, false).pipe(Effect.map(({ main }) => main));
 
 // git_backend_trunk: origin/HEAD, else init.defaultBranch when it is a branch, master, main.
-export const trunk = (root: string) =>
+export const readTrunk = (root: string) =>
   Effect.gen(function* () {
-    const head = yield* gitOut(["-C", root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], { quiet: true });
+    let readable = true;
+    const ask = (key: string, ...args: Array<string>) =>
+      Effect.gen(function* () {
+        const { exitCode, stdout } = yield* git(["-C", root, ...args, key], { quiet: true });
+        if (exitCode !== 0) {
+          // --verify returns 1 for a corrupt ref too. Only --exists returning 2 proves absence.
+          readable &&=
+            exitCode === 1 &&
+            (args[0] === "config" ||
+              (yield* git(["-C", root, "show-ref", "--exists", key], { quiet: true })).exitCode === 2);
+        }
+        return { ok: exitCode === 0, out: stdout.replace(/\n+$/, "") };
+      });
+    const has = (name: string) => ask(`refs/heads/${name}`, "show-ref", "--verify", "--quiet");
+    const head = yield* ask("refs/remotes/origin/HEAD", "symbolic-ref", "--quiet");
     if (head.out.startsWith("refs/remotes/origin/")) {
-      return head.out.slice("refs/remotes/origin/".length);
+      return { name: head.out.slice("refs/remotes/origin/".length), readable };
     }
-    const name = (yield* gitOut(["-C", root, "config", "--get", "init.defaultBranch"], { quiet: true })).out;
-    if (name !== "" && (yield* gitOk(["-C", root, "show-ref", "--verify", "--quiet", `refs/heads/${name}`]))) {
-      return name;
-    }
-    return (yield* gitOk(["-C", root, "show-ref", "--verify", "--quiet", "refs/heads/master"])) ? "master" : "main";
+    const { out } = yield* ask("init.defaultBranch", "config", "--get");
+    const name = out && (yield* has(out)).ok ? out : (yield* has("master")).ok ? "master" : "main";
+    return { name, readable };
   });
+
+export const trunk = (root: string) => Effect.map(readTrunk(root), ({ name }) => name);
 
 // The JSON in FILE, or none when it is no file or no JSON.
 const readJsonFile = (path: string) =>

@@ -836,7 +836,8 @@ and `--issue` when there is one, and say so in one line with its link:
   its space. The guard asks on a card unless the main checkout's trusted
   policy lists `cleanup` in `shep_may_run`. Cleanup archives `.bercail/`,
   ends the desk and its siblings, removes the worktree and closes its space;
-  the branch stays. Report the open and recent sidebar counts it prints.
+  only a local branch proven landed can go. Report its restore commit or why
+  it stayed, and the open and recent sidebar counts cleanup prints.
   On refusal (uncommitted work or commits on neither trunk nor a remote,
   for example), tell the person why and stop. When it names a question of
   yours still waiting on the worktree or its desk, withdraw it, or ask it

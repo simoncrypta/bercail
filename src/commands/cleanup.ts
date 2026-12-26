@@ -1,7 +1,7 @@
 // lib/cleanup.sh still runs cleanup; these are the checks it asks for.
 import { Console, Effect, Schema, Stdio, Stream } from "effect";
-import { Argument, Command } from "effect/cli";
-import { archiveRefusal, isMisread, MISREAD, questionRefusal, worktreeRefusal } from "../cleanup.ts";
+import { Argument, Command, Flag } from "effect/cli";
+import { archiveRefusal, backlog, isMisread, MISREAD, questionRefusal, retire, worktreeRefusal } from "../cleanup.ts";
 import type { TwoSpaces, Unread } from "../cleanupLook.ts";
 import { firstLook, laterLook, Look, worktreeSpace } from "../cleanupLook.ts";
 import { wouldStop } from "../cleanupStop.ts";
@@ -22,6 +22,23 @@ const worktree = Command.make(
       const why = yield* worktreeRefusal(a.worktree, a.main, a.common);
       yield* refuse(why && `refusing to clean up ${a.worktree}: ${why}`);
     }),
+);
+
+const branch = Command.make(
+  "branch",
+  {
+    main: Argument.String("main"),
+    branch: Argument.String("branch"),
+    tip: Argument.String("tip"),
+    preview: Flag.String("preview").pipe(Flag.withDefault(undefined)),
+  },
+  (a) => Effect.flatMap(retire(a.main, a.branch, a.tip, a.preview), Console.log),
+);
+
+const branches = Command.make(
+  "branches",
+  { main: Argument.String("main"), apply: Flag.String("apply").pipe(Flag.withDefault(undefined)) },
+  ({ main, apply }) => Effect.flatMap(backlog(main, apply), refuse),
 );
 
 const archive = Command.make(
@@ -81,6 +98,8 @@ export const cleanupCommand = Command.make("cleanup").pipe(
   Command.withDescription("What cleanup checks and reads before each change it makes"),
   Command.withSubcommands([
     worktree,
+    branch,
+    branches,
     archive,
     space,
     first,

@@ -4,8 +4,8 @@
 # the ignored .bercail/ evidence to the archive, ends the space's desk, its
 # siblings and what they started, parents first, stops this user's processes
 # still running in the worktree, removes it and closes its Herdr space. The
-# branch stays. It refuses work nobody reviewed, and commits on neither trunk
-# nor a remote branch, and a terminal it would end
+# local branch goes only if landed. It refuses work nobody reviewed, commits
+# on neither trunk nor a remote branch, and a terminal it would end
 # that is working or blocked, and a question to the person still about it, and
 # stops partway when a terminal changes. The guard asks the person before it
 # runs. --check makes every refusal and changes nothing: the cleanup routine
@@ -277,7 +277,7 @@ _cleanup_gone() {
 
 cmd_cleanup() {
   local usage="usage: bercail cleanup [--check] <worktree> | bercail cleanup --gone <path>" wt main common repo branch dest="" space t out keep check=0
-  local look snap tree window got procs wpids='[]'
+  local look snap tree window got procs wpids='[]' tip
   local -a ends=() ended=() killed=() owners=()
   [[ "${1:-}" != --check ]] || { check=1; shift; }
   if [[ "${1:-}" == --gone && "$check" -eq 0 ]]; then
@@ -294,7 +294,8 @@ cmd_cleanup() {
   main="$(git_backend_main "$wt")"
   repo="$(basename "$main")"
   common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
-  branch="$(git -C "$wt" symbolic-ref -q --short HEAD || true)"
+  branch="$(git -C "$wt" branch --show-current)" || { branch=""; warn "branch stays: cannot read its name"; }
+  tip="$(git -C "$wt" rev-parse --verify HEAD)" || tip=""
   _cleanup_ask check-worktree "$wt" "$main" "$common"
 
   # Every terminal it will end or close is known, and none is this one, before
@@ -324,7 +325,8 @@ cmd_cleanup() {
   if ((check)); then
     got="$(_cleanup_recheck "$wt" "$look" would-stop "$space")" || _cleanup_unread "$got; nothing was removed"
     procs="$(jq -ers '.[0].found' <<<"$got")" || _cleanup_unread "cleanup's would-stop did not finish; nothing was removed"
-    info "cleanup would retire $wt: $([[ -d "$wt/.bercail" ]] && printf 'archive its .bercail/, ')${ends[*]:+end ${ends[*]}, }${procs:+stop $procs, }remove the worktree${branch:+ (branch $branch stays)}${space:+, close Herdr space $space}"
+    info "cleanup would retire $wt: $([[ -d "$wt/.bercail" ]] && printf 'archive its .bercail/, ')${ends[*]:+end ${ends[*]}, }${procs:+stop $procs, }remove the worktree${space:+, close Herdr space $space}"
+    [[ -z "$branch" ]] || run_compiled cleanup branch --preview "$wt" -- "$main" "$branch" "$tip" || warn "branch $branch stays: cannot check it"
     return 0
   fi
   if [[ -d "$wt/.bercail" ]]; then
@@ -380,7 +382,8 @@ cmd_cleanup() {
     || die "could not remove the worktree $wt${ends[*]:+ after ending ${ends[*]}}; its space stays${dest:+, and .bercail/ is archived in $dest}; if git removed it partway, $(_cleanup_leftover_how "$wt")"
   [[ ! -e "$wt" && ! -L "$wt" ]] \
     || die "git removed the worktree $wt, but something wrote its folder again; its space stays; $(_cleanup_leftover_how "$wt")"
-  info "removed worktree $wt${branch:+; branch $branch stays}"
+  info "removed worktree $wt"
+  [[ -z "$branch" ]] || run_compiled cleanup branch -- "$main" "$branch" "$tip" || warn "branch $branch stays: cannot check it"
   # It is retired either way; unrecorded, its job's next dispatch asks for --gone.
   _cleanup_retired "$wt" "$main" "$branch" false \
     || warn "could not record $wt in retired.jsonl; a dispatch of its job will ask you to run bercail cleanup --gone $wt"

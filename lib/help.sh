@@ -215,9 +215,11 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
   cleanup       Retire a finished worktree: cleanup <worktree> copies its .bercail/ to
                 ~/Work/worktree-archives/<repo>/, ends its desk and what it started,
                 parents first, stops your processes still running in it (a detached
-                dev server), removes the worktree, closes its space, and keeps the
-                branch. Refuses uncommitted work, commits on neither trunk nor a remote
-                branch, submodules, a terminal at work, and a question Shep asked you
+                dev server), removes the worktree and closes its space. Deletes the
+                local branch only if all its work landed on trunk. Prints the commit
+                to restore it or why it stays. Refuses uncommitted work, commits on
+                neither trunk nor a remote branch, submodules, a terminal at work,
+                and a question Shep asked you
                 about it that still waits; stops, with every reason, when a terminal
                 starts working, is replaced or joins the space meanwhile.
                 Desk scratch sweeps normally run outside the worktree, except when
