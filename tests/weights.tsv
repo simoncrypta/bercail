@@ -134,14 +134,12 @@ tests/routine.bats	175.242
 tests/routine_cleanup.bats	184.808
 tests/routine_deps.test.ts	7.763
 tests/routine_enable.test.ts	0.572
-tests/routine_entire_dispatch.bats	2.616
-tests/routine_entire_dispatch.test.ts	4.953
+tests/routine_entire_dispatch.test.ts	6.289
 tests/routine_findings.test.ts	0.116
 tests/routine_issues.bats	23.507
 tests/routine_issues.test.ts	20.247
 tests/routine_loop.bats	68.424
-tests/routine_mistakes.bats	1.176
-tests/routine_mistakes.test.ts	5.599
+tests/routine_mistakes.test.ts	6.004
 tests/routine_models.test.ts	0.333
 tests/routine_night.bats	12.813
 tests/routine_night.test.ts	16.146

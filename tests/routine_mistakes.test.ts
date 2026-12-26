@@ -268,3 +268,22 @@ posixOnly("the mistakes routine under another name keeps its counts there", (ctx
   expect(existsSync(counts), "it wrote another routine's counts.json").toBe(false);
   starts(routine("run", "weekly"), "weekly: skipped (quiet), 0 found, nothing new or changed; run ");
 });
+
+posixOnly("the mistakes routine does not count a mistake seen in the second its fix closed", (ctx) => {
+  const { group, seen, issue, queryOk } = mistakes(ctx);
+  const stripped = (out: string) => out.replace(/\n+$/, "");
+  group("G1");
+  seen("G1", "2026-11-01T00:00:00Z");
+  seen("G1", "2026-11-10T12:00:00Z");
+  issue("a-1", "closed", "mistake:G1", "2026-11-10T12:00:00.9Z");
+  expect(stripped(queryOk()), "the same second").toBe("");
+  issue("a-1", "closed", "mistake:G1", "2026-11-10T11:59:59.9Z");
+  // The first query kept its count, and the runner never kept that run.
+  const found = stripped(queryOk())
+    .split("\n")
+    .map((line) => {
+      const row = JSON.parse(line) as { key: string; issue: string };
+      return { key: row.key, issue: row.issue };
+    });
+  expect(found, "the second after").toEqual([{ key: "mistake:G1", issue: "a-1" }]);
+});
