@@ -868,25 +868,27 @@ it("a desk that exits while its start sweep still runs leaves no scratch: that s
   local root="$BERCAIL_SCRATCH_ROOT" seen
   arrange_record
   # The start sweep passes the live agent's folder by, then looks at the temp
-  # dir, which asks id for the uid. This id says it is there and waits to be
-  # let go (15s at most); the agent ends once the sweep is in it.
-  cat >"$BATS_TEST_TMPDIR/bin/id" <<ID
+  # dir, with node. This node says it is there and waits to be let go (15s at
+  # most); the agent ends once the sweep is in it.
+  cat >"$BATS_TEST_TMPDIR/bin/node" <<NODE
 #!/bin/sh
-: >"$BATS_TEST_TMPDIR/in-id"
-for _ in \$(seq 1 150); do [ -e "$BATS_TEST_TMPDIR/let-go" ] && break; sleep 0.1; done
-exec /usr/bin/id "\$@"
-ID
+case " \$* " in *" scratch old "*)
+  : >"$BATS_TEST_TMPDIR/in-look"
+  for _ in \$(seq 1 150); do [ -e "$BATS_TEST_TMPDIR/let-go" ] && break; sleep 0.1; done ;;
+esac
+exec "$TEST_REAL_PATH/node" "\$@"
+NODE
   cat >"$BATS_TEST_TMPDIR/bin/pi" <<PI
 #!/usr/bin/env bash
 printf '%s' "\$TMPDIR" >"$BATS_TEST_TMPDIR/seen"
-for _ in \$(seq 1 100); do [[ -e "$BATS_TEST_TMPDIR/in-id" ]] && break; sleep 0.1; done
+for _ in \$(seq 1 100); do [[ -e "$BATS_TEST_TMPDIR/in-look" ]] && break; sleep 0.1; done
 PI
-  chmod +x "$BATS_TEST_TMPDIR/bin/id" "$BATS_TEST_TMPDIR/bin/pi"
+  chmod +x "$BATS_TEST_TMPDIR/bin/node" "$BATS_TEST_TMPDIR/bin/pi"
   hash -r
   desk pi >/dev/null
   seen="$(cat "$BATS_TEST_TMPDIR/seen")"
   [[ "$seen" == "$root"/* ]] || fail "no scratch TMPDIR: $seen"
-  [[ -e "$BATS_TEST_TMPDIR/in-id" ]] || fail "the agent ended before the start sweep reached the temp dir"
+  [[ -e "$BATS_TEST_TMPDIR/in-look" ]] || fail "the agent ended before the start sweep reached the temp dir"
   wait_for '[[ ! -e "$seen" ]]' || { : >"$BATS_TEST_TMPDIR/let-go"; return 1; }
   : >"$BATS_TEST_TMPDIR/let-go"`);
 });

@@ -1,7 +1,9 @@
-// Which of lib/scratch.sh's leased folders are nobody's any more. It only
-// looks: Bash takes each folder's lease lock and removes the folder.
-import { Effect, FileSystem } from "effect";
-import { Proc, Processes } from "./platform/capabilities.ts";
+// Which of lib/scratch.sh's leased folders are nobody's any more, and which
+// entries of the temp dir are old and unused. It only looks: Bash takes each
+// folder's lease lock, and removes the folders and entries.
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { Clock, Effect, FileSystem, Schema } from "effect";
+import { Host, Proc, Processes } from "./platform/capabilities.ts";
 
 // The pids whose run in ROOT has ended (ps sees a process kill -0 may not
 // signal) and whose folder no process has as TMPDIR: every lease's, or ONLY's.
@@ -33,4 +35,144 @@ export const ended = (root: string, caller: number, only: string | undefined) =>
       .tmpdirs(gone.map(folder), caller)
       .pipe(Effect.catchTag("Unsupported", () => Effect.succeed(new Set<string>())));
     return gone.filter((pid) => !held.has(folder(pid)));
+  });
+
+// Names that belong to a session or a service, whatever their age: the
+// desktop's sockets and locks, tmux's and ssh's folders, a JVM's perf data.
+const KEPT = /^(dbus-|systemd-|\.X|tmux-|ssh-|hsperfdata_)/;
+
+// Device, root and mount point, then the file system's type and its own options,
+// the last field. Paths here are a character a byte: a name need not be UTF-8.
+// Not \S: a byte of a letter such as à reads as a space.
+const MOUNT = /^[^ ]+ [^ ]+ ([^ ]+) ([^ ]+) ([^ ]+) .* - ([^ ]+) .*?([^ ]+)$/s;
+// mountinfo writes a space, tab, newline or backslash in a path as \NNN.
+const unescaped = (path: string) =>
+  path.replaceAll(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)));
+const bare = (path: string) => path.replace(/\/$/, "");
+// The first name of PATH below FOLDER, if it is in there.
+const top = (path: string, folder: string) =>
+  path.startsWith(`${folder}/`) ? path.slice(folder.length + 1).split("/", 1) : [];
+
+// The top-level names under ROOT, a resolved path, that a mount in MOUNTINFO is
+// on or in, or shows somewhere else (a bind of a folder in there). rm
+// --one-file-system goes into a bind mount of the same file system. A mount that
+// shows all of ROOT elsewhere, besides the one it sits in, shows every name: "/".
+// A btrfs top level (root /) does not count while ROOT's mount is a subvolume
+// mounted at its own root: tools mount the top level to manage subvolumes and
+// snapshots, as Omarchy does at /run/omarchy-boot/top. Only this process's mount
+// namespace is read; a mount in another one (a container, a sandbox) counts only
+// through what its processes hold.
+export const mountedNames = (mountinfo: string, root: string): ReadonlySet<string> => {
+  const mounts = mountinfo
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [, device, from, point, type, options] = MOUNT.exec(line)?.map(unescaped) ?? [];
+      if (device === undefined || from === undefined || point === undefined) {
+        throw new Error(`a line of the mount table has another form: ${line}`);
+      }
+      return { device, from, point, subvolume: type === "btrfs" && `,${options},`.includes(`,subvol=${from},`) };
+    });
+  // The mount ROOT sits in: the deepest that holds it, the last of those stacked
+  // on one point. Its device is not stat's on btrfs.
+  const [home] = mounts
+    .filter(({ point }) => `${root}/`.startsWith(`${bare(point)}/`))
+    .reverse()
+    .sort((a, b) => b.point.length - a.point.length);
+  if (home === undefined) {
+    throw new Error(`no mount in the mount table holds ${root}`);
+  }
+  // ROOT's path in that file system.
+  const inside = bare(bare(home.from) + root.slice(bare(home.point).length));
+  return new Set(
+    mounts.flatMap(({ device, from, point }) => {
+      const on = top(point, bare(root));
+      if (device !== home.device) {
+        return on;
+      }
+      const shown = from === "/" ? [] : top(from, inside);
+      const all =
+        point !== home.point &&
+        `${inside}/`.startsWith(`${bare(from)}/`) &&
+        !(from === "/" && home.from !== "/" && home.subvolume);
+      return [...on, ...shown, ...(all ? ["/"] : [])];
+    }),
+  );
+};
+
+// Whether everything in ENTRY is UID's, unchanged since CUTOFF, a file in it
+// unread since then too, and nothing HELD names. Not with a socket, a newline in
+// a name, or another file system (a mount, a btrfs subvolume) in there. Throws
+// when it cannot read all of ENTRY.
+const unused = (entry: string, uid: bigint, cutoff: bigint, held: ReadonlySet<string>) => {
+  let device: bigint | undefined;
+  const left = [entry];
+  for (let path = left.pop(); path !== undefined; path = left.pop()) {
+    const bytes = Buffer.from(path, "latin1");
+    const info = lstatSync(bytes, { bigint: true });
+    device ??= info.dev;
+    // Unsigned, as Processes.held has it.
+    const inode = BigInt.asUintN(64, info.ino);
+    if (
+      path.includes("\n", entry.lastIndexOf("/")) ||
+      info.isSocket() ||
+      info.uid !== uid ||
+      info.dev !== device ||
+      info.mtimeNs >= cutoff ||
+      (!info.isDirectory() && info.atimeNs >= cutoff) ||
+      held.has(`${info.dev}:${inode}`) ||
+      held.has(`${inode}`)
+    ) {
+      return false;
+    }
+    if (info.isDirectory()) {
+      for (const name of readdirSync(bytes, "latin1")) {
+        left.push(`${path}/${name}`);
+      }
+    }
+  }
+  return true;
+};
+
+export class LookFailed extends Schema.TaggedError<LookFailed>()("LookFailed", { message: Schema.String }) {}
+
+const looked = <A>(read: () => A) =>
+  Effect.try({
+    try: read,
+    catch: (error) => new LookFailed({ message: error instanceof Error ? error.message : String(error) }),
+  });
+
+// Calls EACH with the path, a character a byte, of each top-level entry in the
+// temp dir GIVEN that may go: this user's own, unused for DAYS days, not a kept
+// name, and touched by no mount. An entry it cannot read all of stays. EACH ends
+// before the next look. HELD is Processes.held's.
+export const eachOld = <E, R>(
+  given: string,
+  days: number,
+  held: ReadonlySet<string>,
+  each: (path: string) => Effect.Effect<unknown, E, R>,
+) =>
+  Effect.gen(function* () {
+    const uid = BigInt((yield* Host).uid ?? -1);
+    const cutoff = BigInt((yield* Clock.currentTimeMillis) - days * 86_400_000) * 1_000_000n;
+    const root = yield* looked(() => realpathSync.native(given, "latin1"));
+    const mounts = looked(() => mountedNames(readFileSync("/proc/self/mountinfo", "latin1"), root));
+    // Keep what a mount showed at the start, even if it goes away during a removal.
+    const initial = yield* mounts;
+    if (initial.has("/")) {
+      return;
+    }
+    for (const name of yield* looked(() => readdirSync(Buffer.from(root, "latin1"), "latin1"))) {
+      if (initial.has(name) || KEPT.test(name)) {
+        continue;
+      }
+      const path = `${bare(root)}/${name}`;
+      if (yield* looked(() => unused(path, uid, cutoff, held)).pipe(Effect.orElseSucceed(() => false))) {
+        // Read again for each one, last: a mount can come at any time.
+        const mounted = yield* mounts;
+        if (!mounted.has("/") && !mounted.has(name)) {
+          yield* each(path);
+        }
+      }
+    }
   });

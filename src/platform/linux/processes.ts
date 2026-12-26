@@ -21,8 +21,8 @@ const look = <A>(read: () => A) => {
 };
 
 // Paths below are a character a byte, as a path need not be UTF-8. bigint: an
-// inode past 2^53 would be rounded to another file's. Node's is signed, and find,
-// which Bash compares with, prints it unsigned.
+// inode past 2^53 would be rounded to another file's. Node's is signed, and maps
+// has it unsigned.
 const fileId = (path: string) => {
   const info = look(() => statSync(Buffer.from(path, "latin1"), { bigint: true }));
   return info && `${info.dev}:${BigInt.asUintN(64, info.ino)}`;
@@ -184,6 +184,10 @@ export const ProcessesLinux = Layer.effect(
                 throw new Error(`process ${pid} (${name}): ${reason(error)}`, { cause: error });
               }
             }
+          }
+          // This process holds files itself.
+          if (held.size === 0) {
+            throw new Error("/proc shows nothing a process of yours holds");
           }
           return held;
         },

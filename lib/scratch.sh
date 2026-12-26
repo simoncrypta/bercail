@@ -103,25 +103,17 @@ _scratch_untake() {
   unset SCRATCH_DROP_FD
 }
 
-# A check of the compiled bercail's (src/commands/scratch.ts), which prints what it
-# finds. Only for $(...), whose shell it replaces: one left waiting there would
-# hold the TMPDIR this process was given, the desk's a sweep watches. In a session
-# of its own where there is setsid: a signal to the caller's group would end it, as
-# Node takes back the default action of one the caller ignores.
-_scratch_ask() {
+# The pids under ROOT whose run has ended and whose folder no process has as
+# TMPDIR, one a line: every lease's, or PID's. Only for $(...): replace its shell
+# so it cannot hold the desk's TMPDIR. A run's release must survive a second
+# signal to the group, even though Node resets the signal the shell ignores.
+_scratch_ended() {
   if command -v setsid >/dev/null 2>&1; then
     set +o posix # which refuses a function named exec
     # shellcheck disable=SC2120 # exec_compiled passes them
     exec() { builtin exec setsid "$@"; }
   fi
-  exec_compiled scratch "$@"
-}
-
-# The pids under ROOT whose run has ended and whose folder no process has as
-# TMPDIR, one a line: every lease's, or PID's. A check that fails prints none, so
-# nothing goes.
-_scratch_ended() {
-  _scratch_ask ended "$1" "$$" "${@:2}"
+  exec_compiled scratch ended "$1" "$$" "${@:2}"
 }
 
 # Removes DIR and its lease, once the root is checked again: the run could have
@@ -184,8 +176,8 @@ _scratch_would_remove() {
 # that nothing changed or read for SCRATCH_TMP_DAYS days and that no live
 # process holds. When it cannot tell, it keeps the entry. It cannot see into a
 # process of this user's that keeps its /proc entries closed (a non-dumpable
-# one), and an entry opened between its look and its rm still goes; that
-# process keeps its open file. BERCAIL_TMP_ROOT stands in for /tmp in tests.
+# one), and an entry opened or changed between its look and its rm still goes;
+# that process keeps its open file. BERCAIL_TMP_ROOT stands in for /tmp in tests.
 
 SCRATCH_TMP_DAYS=2
 
@@ -198,86 +190,6 @@ _scratch_tmp_record() {
   printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/bercail/tmp-sweep.json"
 }
 
-# Names that belong to a session or a service, whatever their age: the
-# desktop's sockets and locks, tmux's and ssh's folders, a JVM's perf data.
-_scratch_tmp_kept() {
-  case "${1##*/}" in
-    dbus-* | systemd-* | .X* | tmux-* | ssh-* | hsperfdata_*) return 0 ;;
-  esac
-  return 1
-}
-
-# The top-level names under ROOT, a resolved path, that a mount shows
-# somewhere else: a bind of a folder in there. One per line. A mount that shows
-# all of ROOT elsewhere, besides the one it sits in, shows every name: then
-# the one line is "/". A btrfs top level (root /) does not count while ROOT's
-# mount is a subvolume mounted at its own root: tools mount the top level to
-# manage subvolumes and snapshots, as Omarchy does at /run/omarchy-boot/top.
-# Only this process's mount namespace is read (MOUNTINFO, for tests, stands in
-# for it); a mount in another one (a container, a sandbox) counts only through
-# what its processes hold.
-_scratch_tmp_aliased() {
-  local root="$1" info="${2:-/proc/self/mountinfo}" dev="" mdev mroot point rest inside="" best="" sub=0
-  # The mount the root sits in, the deepest that holds it: its device as
-  # mountinfo names it (stat's differs on btrfs), and the root's path in there.
-  # One slash between the two: /@ mounted at / (btrfs) would give /@var/tmp,
-  # and / mounted at /tmp (tmpfs) //x.
-  while read -r _ _ mdev mroot point rest; do
-    point="$(printf '%b' "$point")"
-    if [[ ( "$root" == "$point" || "$root" == "${point%/}"/* ) && ${#point} -ge ${#best} ]]; then
-      mroot="$(printf '%b' "$mroot")"
-      best="$point" dev="$mdev" inside="${mroot%/}${root#"${point%/}"}" sub=0
-      # A btrfs subvolume below the top level, mounted at its own root, not a
-      # folder in it: the root is the subvol= of the super options, the last
-      # field after " - " and the file system type.
-      [[ "${rest#* - }" != "btrfs "* || "$mroot" == / || ",$(printf '%b' "${rest##* }")," != *",subvol=$mroot,"* ]] || sub=1
-    fi
-  done <"$info"
-  [[ -n "$dev" ]] || return 0
-  inside="${inside%/}"
-  while read -r _ _ mdev mroot point _; do
-    [[ "$mdev" == "$dev" ]] || continue
-    mroot="$(printf '%b' "$mroot")"
-    if [[ "$mroot" == "$inside"/?* ]]; then
-      mroot="${mroot#"$inside"/}"
-      printf '%s\n' "${mroot%%/*}"
-    elif [[ "$(printf '%b' "$point")" != "$best" && ( "$mroot" == / || "$inside/" == "${mroot%/}"/* ) ]]; then
-      [[ "$mroot" == / && "$sub" -eq 1 ]] || printf '/\n'
-    fi
-  done <"$info"
-}
-
-# 0 when a mount point is ENTRY or inside it. rm --one-file-system goes into a
-# bind mount of the same file system, so one there would take what it shows.
-# mountinfo writes a space, tab, newline or backslash in a path as \NNN.
-_scratch_tmp_mounted() {
-  local entry="$1" point
-  while read -r _ _ _ _ point _; do
-    point="$(printf '%b' "$point")"
-    [[ "$point" != "$entry" && "$point" != "$entry"/* ]] || return 0
-  done </proc/self/mountinfo
-  return 1
-}
-
-# 0 when all of ENTRY is old and the user's: nothing in it changed in DAYS
-# days, no file in it was read then, it holds no socket, no name in it has a
-# newline, and everything in it is UID's. find must read all of it.
-_scratch_tmp_old() {
-  local entry="$1" days="$2" uid="$3" min found
-  min=$((days * 1440))
-  found="$(find "$entry" -xdev \( -type s -o -mmin "-$min" -o \( ! -type d -amin "-$min" \) \
-    -o ! -user "$uid" -o -name $'*\n*' \) -print -quit 2>/dev/null)" || return 1
-  [[ -z "$found" ]]
-}
-
-# 0 when a file in ENTRY is one HELD names, by device:inode or inode. grep's
-# own status: it stops at a match, and find's SIGPIPE then must not read as none.
-_scratch_tmp_holds() {
-  local entry="$1" held="$2"
-  [[ -n "$held" ]] || return 1
-  grep -qxF -f <(printf '%s\n' "$held") < <(find "$entry" -xdev -printf '%D:%i\n%i\n' 2>/dev/null)
-}
-
 # 0 when this process has 64 file descriptors to spare. Without, bash's own
 # reads fail without a word: a glob finds nothing, and a $( ) prints nothing
 # and succeeds.
@@ -288,32 +200,31 @@ _scratch_tmp_fds_spare() {
   [[ "$limit" == unlimited ]] || { [[ "$limit" =~ ^[0-9]+$ ]] && ((limit - ${#open[@]} >= 64)); }
 }
 
-# Calls FN with each top-level entry in the temp dir that may go: the user's
-# own, old all through, holding nothing a live process holds, not a mount and
-# with none inside, not shown elsewhere by one, not a kept name, and with no
-# newline in its name. Never a socket or another user's.
+# Calls FN with each top-level entry in the temp dir that may go: the compiled
+# bercail decides, and says why when it cannot. An entry's NUL comes last, so one
+# cut short is not read. It looks at the next entry only once FN is done with this
+# one and it reads a line that says so.
 _scratch_tmp_each_old() {
-  local fn="$1" days="$2" root entry name uid ids
-  local -A aliased=()
+  local fn="$1" days="$2" lock="${3:-}" root entry found answer
   root="$(scratch_tmp_root)"
   [[ -d "$root" && ! -L "$root" ]] || return 0
-  root="$(realpath -e -- "$root")" || return 0
   _scratch_tmp_fds_spare || return 0
-  uid="$(id -u)"
-  # What this user's live processes hold, as device:inode or an inode. Never
-  # empty: this process holds its own files. A look that fails says why.
-  ids="$(_scratch_ask held)" && [[ -n "$ids" ]] || return 0
-  while IFS= read -r name; do
-    [[ -z "$name" ]] || aliased["$name"]=1
-  done < <(_scratch_tmp_aliased "$root")
-  [[ -z "${aliased[/]:-}" ]] || return 0
-  while IFS= read -r -d '' entry; do
-    name="${entry##*/}"
-    [[ "$name" != *$'\n'* && -z "${aliased[$name]:-}" ]] && ! _scratch_tmp_kept "$name" || continue
-    _scratch_tmp_old "$entry" "$days" "$uid" && ! _scratch_tmp_mounted "$entry" || continue
-    ! _scratch_tmp_holds "$entry" "$ids" || continue
+  # Stay in the sweep's signal group. Even a stuck read must not hold the lock
+  # once the sweep is gone.
+  coproc {
+    [[ -z "$lock" ]] || exec {lock}>&-
+    exec_compiled scratch old "$root" "$days"
+  }
+  # Copies: Bash closes its own once the look ends, even before they are read.
+  { exec {found}<&"${COPROC[0]:-}" {answer}>&"${COPROC[1]:-}"; } 2>/dev/null || return 0
+  # LC_ALL=C: before 5.3, Bash takes the NUL for the rest of a character that a
+  # name ends in the middle of, and then both sides wait.
+  while LC_ALL=C IFS= read -r -d '' -u "$found" entry; do
     "$fn" "$entry"
-  done < <(find "$root" -mindepth 1 -maxdepth 1 -user "$uid" ! -type s -print0 2>/dev/null)
+    # In a subshell: once the look is gone, SIGPIPE ends that, not the sweep.
+    (printf '\n' >&"$answer") 2>/dev/null || break
+  done
+  exec {found}<&- {answer}>&-
 }
 
 _scratch_tmp_size() {
@@ -349,7 +260,7 @@ _scratch_tmp_sweep() {
     exec {fd}>"$XDG_RUNTIME_DIR/bercail-tmp-sweep.lock" || return 0
     flock -n "$fd" || return 0
   fi
-  _scratch_tmp_each_old _scratch_tmp_remove "$days"
+  _scratch_tmp_each_old _scratch_tmp_remove "$days" "${fd:-}"
   [[ "$SCRATCH_TMP_COUNT" -eq 0 ]] || info "removed $SCRATCH_TMP_COUNT entries from $(scratch_tmp_root) older than $days days"
   record="$(_scratch_tmp_record)"
   mkdir -p "${record%/*}" && tmp="$(mktemp "$record.XXXXXX")" || return 0
