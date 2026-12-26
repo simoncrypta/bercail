@@ -486,3 +486,32 @@ it("over 20 states, chart.pi.md has no chart and sends the reader to report.md's
   post="$(cat "$BATS_TEST_TMPDIR/out/chart.pi.md")"
   [[ "$post" != *'${fence}'* && "$post" == *"21 states"*"report.md"* ]] || fail "$post"`);
 });
+
+it("the statechart skill's UPSTREAM.md records the commit lib/deps.json knows", async () => {
+  await statechart(String.raw`
+  local known record="$ROOT/skills/statechart/UPSTREAM.md"
+  known="$(jq -r '.[] | select(.name == "pstack-statechart") | .known' "$ROOT/lib/deps.json")"
+  [[ "$known" =~ ^[0-9a-f]{40}$ ]] || fail "lib/deps.json knows no pstack-statechart commit: $known"
+  grep -q "^- Commit: $known " "$record" || fail "UPSTREAM.md names another commit than lib/deps.json ($known)"`);
+});
+
+it("the statechart skill's upstream files are the ones UPSTREAM.md records, byte for byte", async () => {
+  await statechart(String.raw`
+  local dir="$ROOT/skills/statechart" sums="$BATS_TEST_TMPDIR/sha256sums" out unrecorded
+  grep -E '^[0-9a-f]{64}  ' "$dir/UPSTREAM.md" >"$sums" || fail "UPSTREAM.md records no sha256s"
+  out="$(cd "$dir" && sha256sum --check --quiet "$sums" 2>&1)" \
+    || fail "an upstream file is not the copy UPSTREAM.md records; copy upstream's in whole: $out"
+  # A file with no sum, past bercail's own, would pass as upstream's unchecked.
+  unrecorded="$(cd "$dir" && git ls-files -co --exclude-standard | grep -vxF -e SKILL.md -e UPSTREAM.md \
+    -e scripts/statechart-bstack -e scripts/tla-ts-java -e scripts/pi-chart.mjs -e scripts/graph.ts \
+    | grep -vxF -f <(cut -c67- "$sums") || true)"
+  [[ -z "$unrecorded" ]] || fail "UPSTREAM.md records no sha256 for: $unrecorded"`);
+});
+
+it("the guard card's kept proof is from GuardCard.tla and GuardCard.lean as they are", async () => {
+  await statechart(String.raw`
+  cd "$ROOT/tests/statechart/guard-card"
+  sha256sum --quiet -c proof/sha256sum || fail "stale: run tests/statechart/guard-card/check.sh with Lean 4"
+  grep -qx 'Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).' proof/report.md \
+    || fail "the kept proof is not clean: $(sed -n 3p proof/report.md)"`);
+});

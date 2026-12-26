@@ -197,8 +197,8 @@ tests/skills_deploy.test.ts	10.245
 tests/slots.test.ts	5.719
 tests/spaces_mod.test.ts	0.102
 tests/stack_membership.test.ts	0.062
-tests/statechart.bats	95.521
-tests/statechart.test.ts	5.738
+tests/statechart.bats	95.342
+tests/statechart.test.ts	6.880
 tests/suite.bats	13.119
 tests/todo.test.ts	19.156
 tests/todo_add.test.ts	21.451
