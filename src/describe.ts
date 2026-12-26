@@ -1,7 +1,4 @@
-// lib/describe.sh's read and stamp side for the compiled bercail: the staged
-// change as its reviewer meets it (desc_change), everything check knows
-// (desc_state), the PR template, and the stamp's frontmatter. Their bash twins
-// remain only as references for tests/describe_parity*.test.ts.
+// Read, stamp, check and print the description of the staged change.
 //
 // The description is read as bytes (latin1 text) where bash's awk passed
 // bytes through, so the stamp rewrites it byte for byte; its title and body
@@ -674,8 +671,7 @@ const readDescription = (file: string) =>
 export const styleOf = (policy: Readonly<Record<string, PolicyValue>>) =>
   policy.integrate === "direct" ? "commit" : "pr";
 
-// desc_state: everything check knows. Its fails are the verdict; none, and
-// why, when the staged tree or the template cannot be read.
+// Check reports all failures unless it cannot read the staged tree or template.
 export const descState = (root: string, skipIds = false) =>
   Effect.gen(function* () {
     const file = `${root}/${DESC_FILE}`;

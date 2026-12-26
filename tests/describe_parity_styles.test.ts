@@ -3,8 +3,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@effect/vitest";
-import { sh } from "./parity_harness.ts";
-import { compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
+import { compiledDescribe, sh } from "./parity_harness.ts";
+import { checked, compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
 
 // Each case replays the earlier edits to the same pending change.
 const templates = `mkdir -p .github/PULL_REQUEST_TEMPLATE docs
@@ -26,11 +26,21 @@ const policySteps = [
   "printf 'integrate = \"direct\"\\n' >.bercail/policy.toml",
 ];
 
+const unstamped = "not stamped: run bercail describe stamp";
 posixOnly("parity: PR templates in docs and .github, and the frontmatter choice", async () => {
   const { repo } = fixture();
-  for (const step of templateSteps) {
+  const choices = ".github/PULL_REQUEST_TEMPLATE/bug.md, .github/PULL_REQUEST_TEMPLATE/feature.md";
+  const expected = [
+    ["docs/PULL_REQUEST_TEMPLATE.md", 'the template section "Root" is missing'],
+    [null, `pick a template: template: <one of ${choices}> in the frontmatter`],
+    [".github/PULL_REQUEST_TEMPLATE/feature.md"],
+    [null, `the template docs/other.md is not this repo's: ${choices}`],
+  ];
+  for (const [i, step] of templateSteps.entries()) {
     sh(step, repo);
     await compare(repo);
+    const [template, ...errors] = expected[i];
+    expect(await checked(repo, 1)).toMatchObject({ template, fails: [unstamped, ...errors] });
   }
 });
 
@@ -39,18 +49,31 @@ posixOnly("parity: PR template overrides and direct integration in policy", asyn
   for (const step of templateSteps) {
     sh(step, repo);
   }
+  const invalid = "the template docs/other.md is not this repo's: ";
   for (const step of policySteps) {
     sh(step, repo);
     await compare(repo);
+    if (step === policySteps[0]) {
+      const state = await checked(repo, 1);
+      expect(state.fails).toEqual([unstamped, invalid + "docs/pr.md", 'the template section "Ours" is missing']);
+      expect(state.warns).toContain('the template line "Notes:" was dropped');
+    } else if (step === policySteps[1]) {
+      const stderr = `bercail describe: the policy's pr_template docs/none.md is not a file in ${repo}\n`;
+      expect(await compiledDescribe("check", "--json", repo)).toEqual({ status: 1, stdout: "", stderr });
+    } else if (step === policySteps[2]) {
+      expect((await checked(repo, 1)).fails).toEqual([unstamped, invalid + "it has none"]);
+    }
   }
+  expect((await checked(repo, 1)).fails).toEqual([unstamped]);
 });
 
 const commitlintConfig = "printf '{}' >commitlint.config.js";
-const compareTitles = async (setup: string, titles = ["feat(x): add", "Add a line"]) => {
+const compareTitles = async (setup: string, rejected = "Add a line", titles = ["feat(x): add", "Add a line"]) => {
   const { repo } = fixture();
   for (const step of [...templateSteps, ...policySteps, setup]) {
     sh(step, repo);
   }
+  sh("stamp", repo);
   const path = join(repo, ".bercail/description.md");
   const description = readFileSync(path, "utf8");
   for (const title of titles) {
@@ -58,22 +81,24 @@ const compareTitles = async (setup: string, titles = ["feat(x): add", "Add a lin
       path,
       description.replace(/^title: .*/m, () => `title: ${title}`),
     );
-    expect(await compare(repo)).toMatchObject({ title });
+    const error = "this repo uses Conventional Commits (commitlint): the title must read type(scope): subject";
+    const fails = title === rejected ? [error] : [];
+    expect(await checked(repo, title === rejected ? 1 : 0)).toMatchObject({ title, fails });
   }
 };
 
 posixOnly("parity: Conventional Commits from commitlint.config.js", () => compareTitles(commitlintConfig));
 
 posixOnly("parity: breaking changes and unusual scopes with commitlint.config.js", () =>
-  compareTitles(commitlintConfig, ["fix!: break", String.raw`feat(a\b): x`, "feat(): x"]),
+  compareTitles(commitlintConfig, "feat(): x", ["fix!: break", String.raw`feat(a\b): x`, "feat(): x"]),
 );
 
-posixOnly("parity: a dangling .commitlintrc.yml symlink", () => compareTitles("ln -s gone .commitlintrc.yml"));
+posixOnly("parity: a dangling .commitlintrc.yml symlink", () => compareTitles("ln -s gone .commitlintrc.yml", ""));
 
 posixOnly("parity: Conventional Commits from a commitlint key in package.json", () =>
   compareTitles("printf '{\"commitlint\": {}}' >package.json"),
 );
 
 posixOnly("parity: a package.json array containing commitlint", () =>
-  compareTitles("printf '[\"commitlint\"]' >package.json"),
+  compareTitles("printf '[\"commitlint\"]' >package.json", ""),
 );

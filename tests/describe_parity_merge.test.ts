@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect } from "@effect/vitest";
 import type { Fixture } from "./parity_harness.ts";
 import { sh } from "./parity_harness.ts";
-import { compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
+import { checked, compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
 
 let f: Fixture;
 
@@ -62,6 +62,7 @@ posixOnly("parity: a merge of two heads at once is no merge of the trunk", async
   );
   expect(readFileSync(join(f.repo, ".git/MERGE_HEAD"), "utf8").trim().split("\n"), "heads merged").toHaveLength(2);
   await compare(f.repo);
+  expect((await checked(f.repo, 1)).warns).toEqual([]);
 });
 
 posixOnly("parity: trunk names from origin/HEAD, init.defaultBranch, master and main", async () => {
@@ -73,9 +74,13 @@ posixOnly("parity: trunk names from origin/HEAD, init.defaultBranch, master and 
   await compare(f.repo);
   sh("git config init.defaultBranch trunk", f.repo);
   await compare(f.repo);
+  expect((await checked(f.repo, 0)).warns).toEqual([]);
   sh(
     "git branch master trunk && git config --unset init.defaultBranch && git update-ref refs/heads/master \"$(git commit-tree 'trunk^{tree}' -p trunk -m m)\"",
     f.repo,
   );
   await compare(f.repo);
+  expect((await checked(f.repo, 0)).warns).toEqual([
+    "the base moved: master has 1 commit(s) this change is not on; run bercail catch-up <worktree> for a staged patch (otherwise rebase, restack or merge), then rerun /validate",
+  ]);
 });

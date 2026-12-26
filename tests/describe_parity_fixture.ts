@@ -1,5 +1,5 @@
 // The shared harness of the tests/describe_parity*.test.ts files: src/describe.ts
-// against lib/describe.sh while both exist: desc_template, desc_change and desc_state
+// against lib/describe.sh while both exist: desc_template and desc_change
 // value for value, and stamp
 // byte for byte (stdout, stderr, exit status, and what stamp writes), on fixture repos
 // built with real git. A case makes its repo with fixture(), which compare's snapshot
@@ -10,7 +10,7 @@
 import { cpSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "@effect/vitest";
-import { descChange, descState, descTemplate, policyAt } from "../src/describe.ts";
+import { descChange, descTemplate, policyAt, type State } from "../src/describe.ts";
 import { compact } from "../src/json.ts";
 import type { Fixture } from "./parity_harness.ts";
 import {
@@ -51,6 +51,12 @@ const sameJson = (label: string, ran: ReturnType<typeof bash>, ts: { value: unkn
   expect(`${compact(value)}\n`, label).toBe(ran.stdout);
 };
 
+export const checked = async (root: string, status: 0 | 1): Promise<State> => {
+  const ran = await compiledDescribe("check", "--json", root);
+  expect(ran).toMatchObject({ status, stderr: "" });
+  return JSON.parse(ran.stdout);
+};
+
 // What stamp wrote: the description, its mode, and info/exclude.
 const written = (root: string) => {
   const exclude = sh("git rev-parse --path-format=absolute --git-path info/exclude", root).trim();
@@ -79,12 +85,9 @@ export const compare = async (root: string, bases: ReadonlyArray<string> = [], s
   for (const base of ["", ...bases]) {
     sameJson(`desc_change ${base}`, bash("desc_change", root, base), await nativeRan(descChange(root, policy, base)));
   }
-  const state = await nativeRan(descState(root));
-  const value = "state" in state.value ? state.value.state : state.value;
-  sameJson("desc_state", bash("desc_state", root), { stderr: state.stderr, value });
   if (!snapshot) {
     expect(await compiledDescribe("stamp", root), "stamp").toEqual(bashStamp(root));
-    return value;
+    return;
   }
   // Stamp twice from one snapshot of the whole fixture: bash's, then the port's.
   const copy = `${f.dir}.snapshot`;
@@ -101,5 +104,4 @@ export const compare = async (root: string, bases: ReadonlyArray<string> = [], s
   expect(written(root), "what stamp wrote").toEqual(bashWrote);
   restore();
   rmSync(copy, { recursive: true, force: true });
-  return value;
 };

@@ -5,13 +5,9 @@
 
 # shellcheck source=lib/policy.sh
 source "$(dirname "${BASH_SOURCE[0]}")/policy.sh"
-# shellcheck source=lib/scratch.sh
-source "$(dirname "${BASH_SOURCE[0]}")/scratch.sh"
 
 DESC_FILE=".bercail/description.md"
 DESC_EVIDENCE=".bercail/validate.json"
-# A PR body fits on one screen.
-DESC_MAX_LINES=40
 # Lockfiles, by name: nobody reviews them line by line.
 DESC_LOCKFILES='package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb deno.lock Cargo.lock Gemfile.lock composer.lock poetry.lock Pipfile.lock uv.lock go.sum flake.lock mix.lock pubspec.lock Podfile.lock packages.lock.json'
 
@@ -72,19 +68,6 @@ _desc_meta() {
         v = substr($0, i + 1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v); print v; exit
       }
     }' "$1"
-}
-
-# The frontmatter title as YAML reads it: a "double-quoted" one unescaped, a
-# 'single-quoted' one with '' read as ', a plain one as written. Agents quote
-# a title that has a colon, and git would keep the quotes in the subject.
-_desc_title() {
-  local v inner q="'"
-  v="$(_desc_meta "$1" title)"
-  case "$v" in
-    \"*\") jq -ser 'if length == 1 and (.[0] | type) == "string" then .[0] else error end' <<<"$v" 2>/dev/null || printf '%s\n' "$v" ;;
-    \'*\') inner="${v:1:${#v}-2}"; printf '%s\n' "${inner//"$q$q"/"$q"}" ;;
-    *) printf '%s\n' "$v" ;;
-  esac
 }
 
 # What follows the frontmatter, without the leading blank lines.
@@ -248,23 +231,6 @@ _desc_tree() {
   printf '%s\n' "$tree"
 }
 
-# The repo's beads ids as a JSON array; [] without beads. They mean nothing to a
-# reader outside this machine, so the check fails on one.
-_desc_beads_ids() {
-  local root="$1"
-  [[ -e "$root/.beads" ]] && command -v bd >/dev/null 2>&1 || { printf '[]'; return 0; }
-  (cd "$root" && COLUMNS=32768 timeout 10 bd list --all --json --limit 0 2>/dev/null) | jq -c '[.[]?.id | strings]' 2>/dev/null || printf '[]'
-}
-
-_desc_conventional() {
-  local root="$1" f
-  for f in "$root"/commitlint.config.* "$root"/.commitlintrc*; do
-    [[ -e "$f" ]] && return 0
-  done
-  # One JSON value, as package.json is: a stream of several is none.
-  [[ -f "$root/package.json" ]] && jq -se 'length == 1 and (.[0] | has("commitlint"))' "$root/package.json" >/dev/null 2>&1
-}
-
 # 0 when validate.json records checks for TREE.
 # One JSON value: jq would read a stream of several one at a time, and the
 # last one's verdict would stand for the file.
@@ -274,194 +240,6 @@ _desc_evidence_ok() {
     and all(.checks[]; type == "object" and (.kind | type == "string" and length > 0)
       and (.command | type == "string" and length > 0) and (.exit_code | type == "number")
       and (.evidence | type == "string")))' "$1" >/dev/null 2>&1
-}
-
-# The files the checks' evidence names, as "path<TAB>command" lines, so a
-# claimed log that was never written fails. Evidence names a file when it
-# starts with one: absolute, ~/, ./, ../ or .bercail/, up to a space, colon,
-# semicolon or parenthesis, with one {a,b} group. Prose names none.
-_desc_evidence_files() {
-  jq -r '.checks[] | .command as $c | .evidence
-    | ([match("^(/|~/|\\.\\.?/|\\.bercail/)[^\\s:;()]+").string][0] // empty)
-    | sub("[.,]+$"; "")
-    | ([capture("^(?<a>[^{]*)\\{(?<alts>[^{}]*)\\}(?<z>[^{}]*)$")][0]) as $b
-    | (if $b then $b.alts | split(",")[] | $b.a + . + $b.z else . end)
-    | select(test("[{}*?]") | not)
-    | [., $c] | @tsv' "$1"
-}
-
-# Only name scratch cleanup if the whole run folder is gone, not just the log.
-_desc_scratch_evidence_hint() {
-  local root rest pid
-  root="$(scratch_root)/"
-  [[ "$1" == "$root"* ]] || return 1
-  rest="${1#"$root"}"
-  pid="${rest%%/*}"
-  [[ "$pid" =~ ^[0-9]+$ && "$rest" == */* && ! -e "$root$pid" ]] || return 1
-  printf '%s' 'its per-process scratch folder is gone. Bercail clears it when the agent exits, including on desk restart. Rerun /validate with logs under .bercail/verify/'
-}
-
-# Problems with the body as {fails, warns}: the template's headings and order,
-# empty sections, empty label lines, template comments, beads ids, length.
-_desc_body_problems() {
-  local body="$1" title="$2" tpl="$3" ids="$4"
-  # The body, template and beads ids as files, not arguments: one over Linux's
-  # 128 KiB argument limit stopped jq, and with it the check.
-  jq -nc --rawfile body <(printf '%s' "$body") --arg title "$title" --rawfile tpl <(printf '%s' "$tpl") \
-    --slurpfile idsfile <(printf '%s' "$ids") --argjson max "$DESC_MAX_LINES" '
-    def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
-    def heading: test("^#{1,6}\\s+\\S");
-    def level: capture("^(?<h>#+)").h | length;
-    def htext: sub("^#{1,6}\\s+"; "") | trim;
-    def labelline: test("^[A-Za-z][^:#<]{0,40}:\\s*$");
-    $idsfile[0] as $ids
-    | ($body | split("\n")) as $b
-    | [$b | to_entries[] | select(.value | heading) | {i: .key, l: (.value | level), t: (.value | htext)}] as $h
-    | [$h[] | .t | ascii_downcase] as $bh
-    | [$tpl | split("\n")[] | select(heading) | htext] as $th
-    | [$tpl | split("\n")[] | select(labelline) | trim] as $tl
-    | [$th[] | ascii_downcase as $k | $bh | index($k)] as $pos
-    | ([$title, $body] | map([scan("[A-Za-z0-9][A-Za-z0-9_.-]*[A-Za-z0-9]")]) | add | unique) as $tokens
-    | {
-        fails: [
-          (if ($body | trim) == "" then "the body is empty" else empty end),
-          ($th[] | select((ascii_downcase | IN($bh[])) | not) | "the template section \"\(.)\" is missing"),
-          (if ($pos | map(select(. != null))) != ($pos | map(select(. != null)) | sort) then "the sections are not in the template order" else empty end),
-          ($h | to_entries[] | .key as $k | .value as $cur
-            | ([$h[$k + 1:][] | select(.l <= $cur.l) | .i] | .[0] // ($b | length)) as $end
-            | select([$b[$cur.i + 1:$end][] | select(trim != "")] | length == 0)
-            | "the section \"\($cur.t)\" is empty: fill it or write None: <why>"),
-          ($tl[] as $l | select(any($b[]; trim == $l)) | "the line \"\($l)\" is empty: fill it or remove it"),
-          (if $body | test("<!--") then "a template comment (<!-- -->) is left in" else empty end),
-          ($tokens[] | select(IN($ids[])) | "\(.) is a beads id: state the ask in words; beads ids stay in reports"),
-          (if any($b[]; test("^(Written with bercail|Assisted-by:|Reviewed-by:)")) then "a provenance line is written by hand: bercail adds it when it prints the description" else empty end)
-        ],
-        warns: [
-          ($tl[] as $l | select(any($b[]; ascii_downcase | startswith($l | ascii_downcase)) | not) | "the template line \"\($l)\" was dropped"),
-          (if ($b | length) > $max then "the body is \($b | length) lines, longer than a screen (\($max))" else empty end)
-        ]
-      }'
-}
-
-# A warning when the trunk has commits neither HEAD nor a merge under way is
-# on: origin's as last fetched, else the local one. Validated on a moved base,
-# the change is rebased at merge, which makes its description stale. No fetch,
-# so check stays offline.
-_desc_base_moved() {
-  local root="$1" ref n
-  local -a heads=()
-  mapfile -t heads < <(_desc_merge_heads "$root")
-  while IFS= read -r ref; do
-    n="$(git -C "$root" rev-list --count "HEAD..$ref" ${heads[@]+"${heads[@]/#/^}"} 2>/dev/null)" || continue
-    [[ "$n" -gt 0 ]] || continue
-    printf 'the base moved: %s has %s commit(s) this change is not on; run bercail catch-up <worktree> for a staged patch (otherwise rebase, restack or merge), then rerun /validate' "${ref#refs/*/}" "$n"
-    return 0
-  done < <(_desc_trunk_refs "$root")
-}
-
-# Everything check knows, as JSON. Exit status is not the verdict; .fails is.
-desc_state() {
-  local root="$1" file evidence title style tree current tpl_json template meta_tpl tpl_text="" body ids line change base path cmd full why length
-  local -a fails=() warns=()
-  # A second argument skips the beads-id rule: Shep's review queue reads no
-  # full beads list. bercail describe never passes one.
-  local skip_ids="${2:-}"
-  file="$root/$DESC_FILE"
-  evidence="$root/$DESC_EVIDENCE"
-  current="$(_desc_tree "$root")" || return 1
-  if [[ ! -f "$file" ]]; then
-    change="$(desc_change "$root")"
-    jq -nc --arg file "$file" --arg cur "$current" --argjson change "$change" \
-      '{file: $file, tree: null, current_tree: $cur, stale: true, change: $change, fails: ["no \($file): run /validate"], warns: []}'
-    return 0
-  fi
-  title="$(_desc_title "$file")"
-  tree="$(_desc_meta "$file" tree)"
-  meta_tpl="$(_desc_meta "$file" template)"
-  # Measured from the commit the stamp saw: after the change is committed,
-  # the index holds nothing new, and the stakes that gate a merge must hold.
-  # Only an ancestor of HEAD: the desk writes this file, and a made-up commit
-  # whose tree is the index would measure the change as nothing. A merge of
-  # the trunk under way picks its own base.
-  base="$(_desc_meta "$file" base)"
-  [[ -z "$base" ]] || git -C "$root" merge-base --is-ancestor "$base" HEAD 2>/dev/null || base=""
-  change="$(desc_change "$root" "$base")"
-  style="$(_desc_style "$root")"
-  tpl_json="$(desc_template "$root")" || return 1
-  body="$(_desc_body "$file")"
-
-  [[ -n "$title" ]] || fails+=("no title: put title: <intent, 72 characters or fewer> in the frontmatter")
-  # Characters in any locale: a C locale's ${#title} counted é's two bytes.
-  length="$(jq -rn --arg t "$title" '$t | length')"
-  [[ "$length" -le 72 ]] || fails+=("the title is $length characters; 72 at most (it is the commit subject)")
-  [[ "$title" != *[$'\r\n']* ]] || fails+=("the title holds a line break; the commit subject and the forge's title are one line")
-  [[ ! "$title" =~ ^[\"\'].*[\"\']$ ]] || fails+=("the title is in quotes, and the commit subject would keep them: write title: <subject> without them")
-  if [[ -z "$tree" ]]; then
-    fails+=("not stamped: run bercail describe stamp")
-  elif [[ "$tree" != "$current" ]]; then
-    fails+=("stale: it describes tree ${tree:0:12}, the staged tree is ${current:0:12}; rerun /validate")
-  fi
-  if [[ ! -f "$evidence" ]]; then
-    fails+=("no $evidence: /validate records its checks there")
-  elif ! _desc_evidence_ok "$evidence" "${tree:-$current}"; then
-    fails+=("$evidence does not record checks for tree ${tree:0:12}: {tree, checks: [{kind, command, exit_code, evidence}]}")
-  else
-    # A red-first proof or a failure the base has too is marked expect: fail.
-    while IFS= read -r line; do
-      warns+=("$line")
-    done < <(jq -r '.checks[] | select(.exit_code != 0 and .expect != "fail")
-      | "the check `\(.command)` exited \(.exit_code): say so in the validation, or mark it \"expect\": \"fail\" when it is meant to fail"' "$evidence")
-    while IFS=$'\t' read -r path cmd; do
-      case "$path" in
-        /*) full="$path" ;;
-        \~/*) full="$HOME/${path#\~/}" ;;
-        *) full="$root/$path" ;;
-      esac
-      [[ ! -e "$full" ]] || continue
-      why="$(_desc_scratch_evidence_hint "$full")" || why="rerun the check and point its evidence at the output"
-      fails+=("the evidence file $path of \`$cmd\` does not exist: $why")
-    done < <(_desc_evidence_files "$evidence")
-  fi
-  if jq -e .over_budget <<<"$change" >/dev/null; then
-    warns+=("$(jq -r '"the change is \(.lines) lines added and removed, over the diff budget of \(.diff_budget) (lockfiles and generated files left out): split it, or say in the description why it is one change"' <<<"$change")")
-  fi
-  line="$(_desc_base_moved "$root")"
-  [[ -z "$line" ]] || warns+=("$line")
-  if git -C "$root" ls-files -- .bercail | grep -vxF '.bercail/policy.toml' >/dev/null; then
-    fails+=(".bercail/ runtime files are staged: git rm --cached them; only .bercail/policy.toml is versioned")
-  fi
-  if [[ -n "$(git -C "$root" status --porcelain --untracked-files=all -- . ':!.bercail' | grep -v '^[MADRC] ' || true)" ]]; then
-    warns+=("changes outside the index are not in the described tree: git add them, or keep them out of the change")
-  fi
-  if [[ "$style" == commit ]]; then
-    template=""
-  else
-    template="$(jq -r '.template // ""' <<<"$tpl_json")"
-    if [[ -n "$meta_tpl" && "$meta_tpl" != "$template" ]]; then
-      if jq -e --arg t "$meta_tpl" '.choices | index($t)' <<<"$tpl_json" >/dev/null; then
-        template="$meta_tpl"
-      else
-        fails+=("the template $meta_tpl is not this repo's: $(jq -r '[.template // empty, .choices[]] | if length == 0 then "it has none" else join(", ") end' <<<"$tpl_json")")
-      fi
-    elif [[ -z "$template" ]] && jq -e '.choices | length > 0' <<<"$tpl_json" >/dev/null; then
-      fails+=("pick a template: template: <one of $(jq -r '.choices | join(", ")' <<<"$tpl_json")> in the frontmatter")
-    fi
-    [[ -z "$template" || ! -f "$root/$template" ]] || tpl_text="$(<"$root/$template")"
-  fi
-  # The type in ASCII letters in any locale: a UTF-8 locale's [a-z] took é.
-  local conventional='^[abcdefghijklmnopqrstuvwxyz]+(\([^)]+\))?!?: .+'
-  if _desc_conventional "$root" && [[ -n "$title" ]] && ! [[ "$title" =~ $conventional ]]; then
-    fails+=("this repo uses Conventional Commits (commitlint): the title must read type(scope): subject")
-  fi
-  if [[ -n "$skip_ids" ]]; then ids='[]'; else ids="$(_desc_beads_ids "$root")"; fi
-  jq -nc --arg file "$file" --arg title "$title" --arg style "$style" --arg template "$template" \
-    --arg tree "$tree" --arg cur "$current" --argjson change "$change" \
-    --argjson body "$(_desc_body_problems "$body" "$title" "$tpl_text" "$ids")" \
-    --argjson fails "$(jq -nc '$ARGS.positional' --args -- "${fails[@]+"${fails[@]}"}")" \
-    --argjson warns "$(jq -nc '$ARGS.positional' --args -- "${warns[@]+"${warns[@]}"}")" '
-    {file: $file, title: $title, style: $style, template: (if $template == "" then null else $template end),
-     tree: (if $tree == "" then null else $tree end), current_tree: $cur,
-     stale: ($tree != $cur), change: $change, fails: ($fails + $body.fails), warns: ($warns + $body.warns)}'
 }
 
 # Keep the runtime dir out of git status, tuicr and git add -A, in a repo that

@@ -9,9 +9,22 @@ import { expect, vi } from "@effect/vitest";
 import { descState } from "../src/describe.ts";
 import type { Fixture } from "./parity_harness.ts";
 import { bashStamp, compiledDescribe, native, sh } from "./parity_harness.ts";
-import { compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
+import { checked, compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
 
 let f: Fixture;
+
+posixOnly("body: print the stamped UTF-8 text without leading or trailing blank lines", async () => {
+  f = fixture();
+  sh("change; evidence; printf '\\nCafé 🐈\\n\\n' | description 'file: add'; stamp", f.repo);
+  expect(await compiledDescribe("body", f.repo)).toEqual({
+    status: 0,
+    stdout: "Café 🐈\n\nWritten with bercail; not yet reviewed\n",
+    stderr: "",
+  });
+});
+
+const quoted = "the title is in quotes, and the commit subject would keep them: write title: <subject> without them";
+const long = "the title is 73 characters; 72 at most (it is the commit subject)";
 
 posixOnly(
   "parity: the body's sections, label lines, comments, provenance, length, beads ids and the title's quotes",
@@ -45,6 +58,27 @@ posixOnly(
       `${"é".repeat(73)}`,
       '"bad \\x escape"',
     ];
+    const missing = (name: string) => `the template section "${name}" is missing`;
+    const empty = (name: string) => `the section "${name}" is empty: fill it or write None: <why>`;
+    const all = [missing("Summary"), missing("How to test"), missing("Notes")];
+    const comment = ['the line "Loom:" is empty: fill it or remove it', "a template comment (<!-- -->) is left in"];
+    const order = ["the sections are not in the template order", empty("Deep"), empty("How to test")];
+    const ticket = 'the template line "Ticket:" was dropped';
+    const dropped = ['the template line "Loom:" was dropped', ticket];
+    const id = (key: string) => `${key} is a beads id: state the ask in words; beads ids stay in reports`;
+    const provenance = "a provenance line is written by hand: bercail adds it when it prints the description";
+    const newline = "the title holds a line break; the commit subject and the forge's title are one line";
+    const unstamped = "not stamped: run bercail describe stamp";
+    const expected = [
+      [titles[0], [unstamped, ...comment, id("repo-abc")], [ticket]],
+      ['quoted: "inner"', [unstamped, ...order], [ticket]],
+      ["it's", [unstamped, ...all, id("repo-tj2"), provenance], dropped],
+      ["two\nlines", [newline, unstamped, ...all], [...dropped, "the body is 45 lines, longer than a screen (40)"]],
+      ["'", [unstamped, missing("How to test"), empty("Notes")], [ticket]],
+      [titles[5], [unstamped, "the body is empty", ...all], dropped],
+      [titles[6], [long, unstamped, ...comment], [ticket]],
+      [titles[7], [quoted, unstamped, ...order], [ticket]],
+    ];
     // Each body and each title at least once, two by two.
     for (let i = 0; i < Math.max(bodies.length, titles.length); i++) {
       mkdirSync(join(f.repo, ".bercail"), { recursive: true });
@@ -53,6 +87,8 @@ posixOnly(
         `---\ntitle: ${titles[i % titles.length]}\n---\n${bodies[i % bodies.length]}`,
       );
       await compare(f.repo);
+      const [title, fails, warns] = expected[i];
+      expect(await checked(f.repo, 1), titles[i]).toMatchObject({ title, fails, warns });
     }
   },
   120_000,
@@ -84,6 +120,9 @@ posixOnly("parity: runtime files staged, and changes outside the index", async (
   await compare(f.repo);
   sh("git add new.txt && chmod +x new.txt", f.repo);
   await compare(f.repo);
+  expect((await checked(f.repo, 1)).warns).toEqual([
+    "changes outside the index are not in the described tree: git add them, or keep them out of the change",
+  ]);
 });
 
 // A described change in a worktree of repo, a local override keyed to
@@ -140,12 +179,17 @@ posixOnly("parity: a double-quoted title with a surrogate escape reads as jq rea
   f = fixture();
   // A high one with no low one after it: jq refuses, and the quoted text is the title.
   // A lone low one: jq reads U+FFFD. A pair: one character.
-  for (const title of [String.raw`"subject \ud800"`, String.raw`"subject \udc00"`, String.raw`"subject 😀"`]) {
+  const high = String.raw`"subject \ud800"`;
+  for (const [title, decoded] of [
+    [high, high],
+    [String.raw`"subject \udc00"`, "subject \uFFFD"],
+    [String.raw`"subject \ud83d\ude00"`, "subject 😀"],
+  ]) {
     sh(`change; evidence; plain_body | description '${title}'; stamp`, f.repo);
     await compare(f.repo);
+    const fails = title === high ? [quoted] : [];
+    expect(await checked(f.repo, title === high ? 1 : 0)).toMatchObject({ title: decoded, fails });
   }
-  const state = await native(descState(f.repo));
-  expect("state" in state ? state.state.title : state).toBe("subject 😀");
 });
 
 // A UTF-8 locale this environment loads, where [a-z] may take é: none on a
@@ -164,10 +208,9 @@ posixOnly("parity: a Conventional Commits type is ASCII letters, in the C locale
     for (const title of ["révision: corriger le libellé", "fix: corriger le libellé"]) {
       sh(`printf '{}' >.commitlintrc.json; change; evidence; plain_body | description '${title}'; stamp`, f.repo);
       await compare(f.repo);
-      const state = await native(descState(f.repo));
-      expect("state" in state ? state.state.fails.length : state, `${locale}: ${title}`).toBe(
-        title.startsWith("fix") ? 0 : 1,
-      );
+      const error = "this repo uses Conventional Commits (commitlint): the title must read type(scope): subject";
+      const fails = title.startsWith("fix") ? [] : [error];
+      expect((await checked(f.repo, fails.length ? 1 : 0)).fails, `${locale}: ${title}`).toEqual(fails);
     }
   }
 });
@@ -238,11 +281,8 @@ posixOnly("parity: a title's length is its characters in any locale", async () =
   for (const n of [40, 72, 73]) {
     sh(`change ${n}; evidence; plain_body | description "$(printf 'é%.0s' $(seq ${n}))"; stamp`, f.repo);
     await compare(f.repo);
+    expect((await checked(f.repo, n > 72 ? 1 : 0)).fails, String(n)).toEqual(n > 72 ? [long] : []);
   }
-  const state = await native(descState(f.repo));
-  expect("state" in state ? state.state.fails : state).toEqual([
-    "the title is 73 characters; 72 at most (it is the commit subject)",
-  ]);
 });
 
 posixOnly(
