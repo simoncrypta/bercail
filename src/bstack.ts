@@ -93,7 +93,7 @@ export const newestListed = (rows: Catalog["rows"], family: string, from: Readon
 export const newest = (rows: Catalog["rows"], family: string) =>
   newestListed(rows, family, providers(family)) ?? NAMED[family] ?? "";
 
-// _shep_model: the family [shep] model names, Opus by default, or undefined for an exact pin.
+// The family [shep] model names, Opus by default, or undefined for an exact pin.
 export const shepFamily = (setting: string) =>
   /^(claude|opus|sonnet|fable|gpt|astra|sol)(?:[:#]|$)/.exec(setting || "opus")?.[1];
 export const shepModel = (setting: string, rows: Catalog["rows"]) => {

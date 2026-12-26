@@ -1,6 +1,7 @@
 // The shell forwards the original words after --. Keep usage errors distinct
 // from a source that failed after the board or queue started reading.
-import { Cause, Console, Effect } from "effect";
+import { Buffer } from "node:buffer";
+import { Cause, Console, Effect, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { deskRoom, roomAndCards } from "../deskRoom.ts";
 import { OptionalLocks } from "../git.ts";
@@ -11,6 +12,7 @@ import { startBackground } from "../shep/background.ts";
 import { brief } from "../shep/brief.ts";
 import { atomic, badUsage, bd, bdIssue, mainOf, problem, queueWait, run, self, stateDir } from "../shep/context.ts";
 import { discuss } from "../shep/discuss.ts";
+import { prepareRun } from "../shep/launch.ts";
 import { queue, queueText } from "../shep/queue.ts";
 import { settings } from "../shep/settings.ts";
 import { backendOf, desks, handoffs, recordsOf, repoList, repos } from "../shep/sources.ts";
@@ -202,17 +204,27 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
         return yield* store(verb, args);
       case "start": {
         // Load the CLI once. Neither write may keep the other or Pi from starting.
-        const file = `${args[0]}/workspace/.pi/settings.json`;
-        const prompt = `${args[0]}/context.md`;
-        return yield* Effect.all(
+        const state = yield* stateDir;
+        const launch = yield* prepareRun(state, args[1] ?? "");
+        if (!launch) {
+          return;
+        }
+        const { argv, model, extensions } = launch;
+        const file = `${state}/workspace/.pi/settings.json`;
+        const prompt = `${state}/context.md`;
+        yield* Effect.all(
           [
-            settings(file, Number(args[1]), args[2] ?? "", args.slice(3)).pipe(
+            settings(file, Number(args[0]), model, extensions).pipe(
               failAs("bercail shep"),
               Effect.catch(warn(file, "Pi's compaction defaults apply")),
             ),
             writeContext(prompt).pipe(failAs("bercail shep"), Effect.catch(warn(prompt, "Shep starts without it"))),
           ],
           { concurrency: "unbounded", discard: true },
+        );
+        const bytes = Buffer.from(`${argv.join("\0")}\0`);
+        return yield* Stream.run(Stream.make(bytes), (yield* Stdio.Stdio).stdout({ endOnDone: false })).pipe(
+          failAs("bercail shep"),
         );
       }
       // Other Bash areas still consume these projections directly.

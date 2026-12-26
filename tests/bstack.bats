@@ -362,17 +362,32 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   assert_eq "openai/gpt-6.1-sol" "$(_bstack_pick_model gpt <<<"$m")" "none: the provider default"
 }
 
+# Inspect the model passed to Pi, not the desk model written by deploy_bstack.
+shep_launch_model() {
+  local log="$BATS_TEST_TMPDIR/shep-argv"
+  : >"$log"
+  FAKE_PI_LAUNCH_LOG="$log" "$ROOT/bin/bercail" shep run </dev/null >/dev/null 2>&1 || return 1
+  awk '$0 == "--model" { getline; print; exit }' "$log"
+}
+
 @test "a new release reaches Shep without a bercail change; a pin stays" {
+  need_compiled
   reset_home
+  tool_path "$FAKE_BIN" hc mise
+  local tool
+  for tool in bd entire gh; do
+    printf '#!/bin/sh\nexit 1\n' >"$FAKE_BIN/$tool"
+    chmod +x "$FAKE_BIN/$tool"
+  done
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
   export FAKE_NEW_MODELS="claude-bridge/claude-opus-5-6 claude-bridge/claude-opus-5-7-fast"
   deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
-  assert_eq claude-bridge/claude-opus-5-6:high "$(_shep_model)" "Shep's default"
+  assert_eq claude-bridge/claude-opus-5-6:high "$(shep_launch_model)" "Shep's default"
   printf '[shep]\nmodel = "sol:low"\n' >>"$BERCAIL_USER_CONFIG"
-  assert_eq openai/gpt-6.1-sol:low "$(_shep_model)" "[shep] model takes a family too"
+  assert_eq openai/gpt-6.1-sol:low "$(shep_launch_model)" "[shep] model takes a family too"
   sed -i 's|sol:low|claude-bridge/claude-opus-5-5|' "$BERCAIL_USER_CONFIG"
-  assert_eq claude-bridge/claude-opus-5-5 "$(_shep_model)" "an exact pin"
+  assert_eq claude-bridge/claude-opus-5-5 "$(shep_launch_model)" "an exact pin"
 }
 
 @test "a new release reaches the judge's chain and the Kimi step at a deploy, never a variant" {

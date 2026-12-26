@@ -17,7 +17,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/scratch.sh"
 # shellcheck source=lib/pi-log.sh
 source "$(dirname "${BASH_SOURCE[0]}")/pi-log.sh"
 
-SHEP_SKILLS=(handoff desk-restore how why unslop describe)
 SHEP_USAGE="usage: bercail shep run | status | runtime | outcomes [--repo DIR] [--limit N] [--json] | task dispatch (JSON stdin) | bg --issue ID [--cwd DIR] | discuss Qn@rev | repos [--json] | brief ISSUE [--repo DIR] [--budget CHARS] | board | queue [--repo DIR] [--json] | remember \"RULE\" [--scope SCOPE] | forget N | list | mistake KEY \"WHAT\" [--group ID] [--repo DIR] [--issue ID] | mistake group ID \"NAME\" --against process|tool|conduct [KEY...] | mistake list | diagram [FILE] | questions [--json [--all]] | question create|revise|reply|answer|withdraw|get|check|thread|panel|expire|waiting|discuss|closed|push-approval|policy-trust"
 
 shep_state_dir() {
@@ -70,56 +69,6 @@ _shep_lead() {
     || { _shep_err "bstack's lead profile $lead is missing, or names no model or guard; run bercail update"; return 1; }
   [[ -f "$guard" && -r "$guard" ]] || { _shep_err "the guard $guard is missing; run bercail update"; return 1; }
   printf '%s' "$lead"
-}
-
-# Use the same pin and provider extensions for Pi and its context-window lookup.
-# GPT-only overrides all pins, even while switching back to a mixed profile.
-_shep_profile() {
-  local lead="$1" models="${1%/*}/models" ext
-  if _bstack_gpt_only || { [[ -f "$models" ]] && grep -qx 'gpt_only=true' "$models"; }; then
-    SHEP_MODEL="$(sed -n 's/^gpt=//p' "$models")"
-    [[ -n "$SHEP_MODEL" ]] || { _shep_err 'GPT-only profile is not ready; run bercail reconfigure'; return 1; }
-    SHEP_MODEL="$(_bstack_pi_model_id "$SHEP_MODEL")"
-  elif ! SHEP_MODEL="$(_shep_model)"; then
-    _shep_err "$SHEP_MODEL"
-    return 1
-  fi
-  SHEP_EXTENSIONS=()
-  while IFS= read -r ext; do
-    [[ -n "$ext" ]] && SHEP_EXTENSIONS+=(-e "$ext")
-  done < <(jq -r '. as $a | range(0; length) | select($a[.] == "-e") | $a[. + 1]' "$lead")
-}
-
-# Pi's argv for Shep, into SHEP_PI_ARGV: Shep's model, the shared extensions,
-# Shep's rules and start context, its inbox, follower
-# and compaction extensions, and its own session folder. No context files: the
-# person's global Pi persona and any AGENTS.md stay out of Shep. --approve
-# trusts the workspace, a folder only bercail writes, so Pi loads its
-# .pi/settings.json (Shep's compaction) without asking.
-shep_pi_argv() {
-  local share state id rollover=0
-  _shep_profile "$1" || return 1
-  share="$(shep_share_dir)"
-  state="$(shep_state_dir)"
-  [[ "$(toml_value "$BERCAIL_USER_CONFIG" shep rollover)" != true ]] || rollover=1
-  # PI_CLIPBOARD_OSC52: a copy reaches the Herdr window showing Shep, as a desk's does.
-  # Its git opens no editor, as a desk's does: no one is there to close one.
-  SHEP_PI_ARGV=(env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN
-    GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no
-    BERCAIL_ROLE=shep PI_CLIPBOARD_OSC52=1 "BERCAIL_SHEP_INBOX=$state/inbox" "BERCAIL_SHEP_STATE=$state"
-    "BERCAIL_SHEP_BIN=${BERCAIL_SELF:-bercail}" "BERCAIL_SHEP_ROLLOVER=$rollover"
-    "BERCAIL_SHEP_DECISION_TIMEOUT=$(toml_value "$BERCAIL_USER_CONFIG" shep decision_timeout)" pi
-    --model "$SHEP_MODEL" --no-extensions "${SHEP_EXTENSIONS[@]}")
-  SHEP_PI_ARGV+=(-e "${BERCAIL_SHARE_DIR:-$HOME/.local/share/bercail}/pi-extensions/bercail-desk.ts" -e "$share/pi/inbox.ts" -e "$share/pi/follower.ts" -e "$share/pi/compaction.ts" -e "$share/pi/question-commands.ts" --append-system-prompt "$share/SHEP.md"
-    --append-system-prompt "$state/context.md" --no-context-files --no-skills --approve
-    --session-dir "$state/pi-sessions" --continue --name Shep)
-  if omarchy_pi_theme_in "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"; then
-    SHEP_PI_ARGV+=(--use-theme "$OMARCHY_PI_THEME")
-  fi
-  for id in "${SHEP_SKILLS[@]}"; do
-    [[ -d "$(skill_canonical_dir "$id")" ]] && SHEP_PI_ARGV+=(--skill "$(skill_canonical_dir "$id")")
-  done
-  return 0
 }
 
 # Pi that fails leaves its message on screen until Enter.
@@ -224,21 +173,22 @@ _shep_pi_job() {
 
 # What the Shep view's terminal runs.
 shep_run() {
-  local state lead dir="" code=0 i
+  local state dir="" code=0 i theme=""
+  local -a argv
   if ! command -v pi >/dev/null 2>&1; then
     _shep_err "Pi is not installed; install it with: mise use -g pi (or run: bercail bstack setup)"
     _shep_ended 1
     return 0
   fi
-  if ! lead="$(_shep_lead)"; then
+  state="$(shep_state_dir)"
+  if omarchy_pi_theme_in "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"; then theme="$OMARCHY_PI_THEME"; fi
+  # Only argv goes through the pipe. An empty result leaves the profile error on screen.
+  mapfile -d '' -t argv < <(_shep_context start "$BSTACK_PI_BRIDGE_RESERVE" "$theme")
+  wait "$!" || return $?
+  if [[ ${#argv[@]} -eq 0 ]]; then
     _shep_ended 1
     return 0
   fi
-  state="$(shep_state_dir)"
-  mkdir -p "$state/workspace" "$state/pi-sessions" "$state/inbox" "$state/delivered"
-  shep_pi_argv "$lead" || { _shep_ended 1; return 0; }
-  _shep_context start "$state" "$BSTACK_PI_BRIDGE_RESERVE" "$SHEP_MODEL" "${SHEP_EXTENSIONS[@]}" \
-    || _shep_err "could not prepare Shep's settings and context; starting Pi anyway"
   # Its own TMPDIR, removed when Shep exits, as a desk's is: bercail scratch
   # run's steps, here, so that Pi stays the job a stop signals.
   if dir="$(scratch_dir "$$")"; then
@@ -251,7 +201,7 @@ shep_run() {
   else
     _shep_err "no scratch folder under $(scratch_root); Pi runs on TMPDIR=${TMPDIR:-/tmp}"
   fi
-  _shep_pi_job "$state/workspace" "${SHEP_PI_ARGV[@]}" || code=$?
+  _shep_pi_job "$state/workspace" "${argv[@]}" || code=$?
   # A child Pi started as Shep was killed may hold the folder briefly; one
   # that holds it longer leaves it to bercail scratch sweep.
   # A terminal that closes signals twice: the second must not end the release.

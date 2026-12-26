@@ -11,6 +11,43 @@ it("a start runs Pi with no question and no config", (ctx) => {
   expect(existsSync(config)).toBe(false);
 });
 
+it("compiled Shep start prepares one argv for the terminal and uses its model and extensions for settings", (ctx) => {
+  const { run, config, lead, guard, log, env } = shep(ctx);
+  writeFileSync(
+    config,
+    '[shep]\nmodel = "claude-bridge/claude-opus-5-5#low"\nrollover = true\ndecision_timeout = 17\n',
+  );
+  const provider = "/x/a provider's *.ts";
+  writeFileSync(lead, JSON.stringify(["pi", "-e", guard, "-e", provider]));
+  env.BERCAIL_SELF = cli[0];
+  const result = run(["node", join(ROOT, "src/main.ts"), "shep", "context", "--", "start", "40000"]);
+  expect(result.status, result.output).toBe(0);
+  const words = result.output.split("\0");
+  expect(words.slice(words.indexOf("pi"), words.indexOf("pi") + 8)).toEqual([
+    "pi",
+    "--model",
+    "claude-bridge/claude-opus-5-5:low",
+    "--no-extensions",
+    "-e",
+    guard,
+    "-e",
+    provider,
+  ]);
+  expect(words).toContain("BERCAIL_SHEP_ROLLOVER=1");
+  expect(words).toContain("BERCAIL_SHEP_DECISION_TIMEOUT=17");
+  expect(read(log)).toBe(
+    `pi-list --offline --list-models claude-opus-5-5 --no-extensions -e ${guard} -e ${provider}\n`,
+  );
+});
+
+it("Shep reads extension lines without turning a NUL in the lead into a new argument", (ctx) => {
+  const { lead, guard, launch } = shep(ctx);
+  writeFileSync(lead, JSON.stringify(["pi", "-e", guard, "-e", "/x/a\0b.ts\n/x/c.ts"]));
+  const { argv } = launch("run");
+  const start = argv.indexOf(guard);
+  expect(argv.slice(start, start + 5)).toEqual([guard, "-e", "/x/ab.ts", "-e", "/x/c.ts"]);
+});
+
 it("GPT-only keeps Shep on the deployed Astra even with an Opus pin", (ctx) => {
   const { lead, config, launch } = shep(ctx);
   writeFileSync(config, '[bstack]\ngpt_only = true\n[shep]\nmodel = "claude-bridge/claude-opus-5-5"\n');
@@ -84,6 +121,48 @@ it("Shep takes the newest Opus Pi lists at each launch, unless [shep] model name
     writeFileSync(config, `[shep]\nmodel = "${setting}"\n`);
     expect(launch("run").args).toContain(` --model claude-bridge/${model} `);
   }
+});
+
+it("Shep keeps a release listed before the catalog process died", (ctx) => {
+  const { stub, launch } = shep(ctx);
+  stub(
+    "pi",
+    `case "$1 $2" in
+      '--offline -ne')
+        printf 'provider model context max-out thinking images\\nclaude-bridge claude-opus-5-6 1M 128K yes yes\\n'
+        kill -TERM "$$" ;;
+      '--offline --list-models') echo "$3" >>"$LOG" ;;
+      *) printf 'pi-arg %s\\n' "$@" >>"$LOG" ;;
+    esac`,
+  );
+  const { args, lines } = launch("run");
+  expect(lines).toContain("claude-opus-5-6");
+  expect(args).toContain(" --model claude-bridge/claude-opus-5-6:high ");
+});
+
+it("a missing mkdir reports the command and exits 127 before Pi or Enter", (ctx) => {
+  const { run, log } = shep(ctx);
+  const result = run([
+    "bash",
+    "-ec",
+    `. "$ROOT/tests/tool_path.sh"
+    tool_path bin bash dirname jq grep sed readlink env basename cat
+    PATH="$PWD/bin" exec "$ROOT/bin/bercail" shep run`,
+  ]);
+  expect(result.status, result.output).toBe(127);
+  expect(result.output).toContain("mkdir: command not found");
+  expect(result.output).not.toContain("Press Enter");
+  expect(read(log)).toBe("");
+});
+
+it("a terminated workspace mkdir ends Shep with the signal status, without Pi or Enter", (ctx) => {
+  const { stub, log, command } = shep(ctx);
+  stub("mkdir", 'kill -TERM "$$"');
+  const result = command("run");
+  expect(result.status, result.output).toBe(143);
+  expect(result.output).toMatch(/Terminated.*mkdir|mkdir.*SIGTERM/);
+  expect(result.output).not.toContain("Press Enter");
+  expect(read(log)).toBe("");
 });
 
 it("Shep starts Pi with PI_CLIPBOARD_OSC52=1", (ctx) => {

@@ -1,34 +1,11 @@
 // The Discuss modal runs a read-only Pi on the branch the question helper opens.
-import { Console, Effect, Option, Schema, Stdio, Stream } from "effect";
-import { BRIDGE, catalog, shepFamily, shepModel } from "../bstack.ts";
-import { Env, Paths, Proc } from "../platform/capabilities.ts";
-import { configValue, UserConfig } from "../platform/config.ts";
+import { Console, Effect, Schema, Stdio, Stream } from "effect";
+import { Env, Paths } from "../platform/capabilities.ts";
 import { foreground } from "../platform/foreground.ts";
 import { untrapSignals } from "../platform/signals.ts";
 import { shepQuestion } from "../shepQuestion.ts";
 import { badUsage, directory, leadProfile, problem, self, stateDir } from "./context.ts";
-
-// As for shep run, GPT-only wins even while switching back to a mixed profile.
-const modelOf = (models: string) =>
-  Effect.gen(function* () {
-    const records = Option.getOrElse((yield* UserConfig).records, () => []);
-    if (configValue(records, ["bstack"], "gpt_only") === "true" || models.split("\n").includes("gpt_only=true")) {
-      const pin = /^gpt=(.+)$/m.exec(models)?.[1];
-      return pin ? pin.replace("#", ":") : yield* problem("GPT-only profile is not ready; run bercail reconfigure");
-    }
-    const pin = configValue(records, ["shep"], "model") ?? "";
-    if (/-free([:#]|$)/i.test(pin)) {
-      return yield* problem("[shep] model cannot be a -free model; choose a private model in config.toml");
-    }
-    if (!shepFamily(pin)) {
-      return pin.replace("#", ":");
-    }
-    const rows = yield* (yield* Proc).run("pi", ["--offline", "-ne", "-e", BRIDGE, "--list-models"]).pipe(
-      Effect.map(({ exitCode, stdout }) => catalog(exitCode, stdout).rows),
-      Effect.orElseSucceed(() => []),
-    );
-    return shepModel(pin, rows);
-  });
+import { modelOf } from "./launch.ts";
 
 const branch = Schema.fromJsonString(
   Schema.Struct({ session: Schema.NonEmptyString, cwd: Schema.optional(Schema.NullOr(Schema.String)) }),
@@ -58,7 +35,7 @@ const launch = (token: string) =>
         `BERCAIL_DISCUSS_TOKEN=${token}`,
         "pi",
         "--model",
-        yield* modelOf(models),
+        yield* modelOf(models, "discuss"),
         ...extensions.flatMap((path) => ["-e", path]),
         "-e",
         `${data}/shep/pi/discuss.ts`,

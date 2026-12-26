@@ -297,27 +297,6 @@ _bstack_pi_model_id() {
   printf '%s' "${1/\#/:}"
 }
 
-# Mixed profiles share extensions, not the desk's choice of model. A family name
-# (opus, the default, sonnet:medium) is read from Pi's catalog at each launch, which
-# lists a provider only when Pi has a login for it.
-_shep_model() {
-  local pin level BSTACK_MODELS="${BSTACK_MODELS:-}" BSTACK_VARIANTS BSTACK_CONNECTED=$'openai\nopenai-codex'
-  pin="$(toml_value "$BERCAIL_USER_CONFIG" shep model)"
-  if [[ ${pin,,} =~ -free([:#]|$) ]]; then
-    printf '%s' '[shep] model cannot be a -free model; choose a private model in config.toml'
-    return 1
-  fi
-  pin="$(_bstack_pi_model_id "${pin:-opus}")"
-  case "${pin%%:*}" in
-    claude|opus|sonnet|fable|gpt|astra|sol)
-      level="${pin#"${pin%%:*}"}"
-      [[ "${BSTACK_STATE_LOADED:-0}" -eq 1 ]] || _bstack_pi_load_models
-      pin="$(_bstack_newest "${pin%%:*}")${level:-:high}"
-      ;;
-  esac
-  printf '%s' "$pin"
-}
-
 # --no-extensions: only the -e files here load, none of the person's or a repo's.
 # The launchers add Entire's where a repo has it on (src/entireExtension.ts).
 _bstack_pi_model_argv() {
