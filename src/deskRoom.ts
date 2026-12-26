@@ -1,6 +1,6 @@
 // How many new desks there is room for: the least that tokens, memory and the
 // queue for heavy work leave. Dispatch, the night and issues routines
-// (src/routineReady.ts, lib/routine/ready/common.sh) and Shep's board all say this number and why.
+// (src/routineReady.ts) and Shep's board all say this number and why.
 import { dirname } from "node:path";
 import { Clock, Effect, FileSystem, Option, Schema } from "effect";
 import { readDirectory, readJson, sourceExists } from "./files.ts";

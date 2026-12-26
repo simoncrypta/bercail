@@ -3,15 +3,15 @@
 // (src/routineList.ts, src/routineShow.ts, src/routineWrite.ts), and a routine's entry in
 // config.toml, put in or taken out in one edit through config set's
 // (editConfigFile). The scheduler passes the slot after --.
-import { Console, Effect } from "effect";
+import { Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { deskRoom, roomText } from "../deskRoom.ts";
 import { compact } from "../json.ts";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineDeps } from "../routineDeps.ts";
 import { routineEntireDispatch } from "../routineEntireDispatch.ts";
+import { issuesContext } from "../routineIssues.ts";
 import { routineMistakes } from "../routineMistakes.ts";
 import { routineNight } from "../routineNight.ts";
 import { routineRules } from "../routineRules.ts";
@@ -134,18 +134,12 @@ const list = Command.make("list", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("Each routine's schedule, next due, last run and pause: [--json]"));
 
-// What the night and issues routines ask before they offer work: the room beside
-// JOBS live desks with a job, as JSON, or 75, their status for load, with why on
-// stderr.
-const room = Command.make("room", { jobs: Argument.Int("jobs") }, ({ jobs }) =>
-  Effect.gen(function* () {
-    const found = yield* deskRoom(jobs).pipe(Effect.catchCause(() => die("could not read the room for another desk")));
-    if (found.desks === 0) {
-      yield* Console.error(roomText(found));
-      return yield* new ExitWith({ code: 75 });
-    }
-    yield* out(`${compact({ desks: found.desks, by: found.by })}\n`);
-  }),
+// lib/routine/issues.sh still reads the source and picks the issue.
+const issues = Command.make("issues-context", { name: Argument.String("name") }, ({ name }) =>
+  issuesContext(name).pipe(
+    Effect.flatMap((context) => out(`${compact(context)}\n`)),
+    Effect.catchTag("RoutineListError", (error) => die(error.message)),
+  ),
 );
 
 // What the runner runs for a built-in in COMPILED_QUERIES: its findings, a JSON line each.
@@ -263,7 +257,7 @@ export const routineCommand = Command.make("routine", {}, () => usage).pipe(
   Command.withSubcommands([
     list,
     Command.make("board", {}, () => routineBoard),
-    room,
+    issues,
     query,
     show,
     pausing("pause"),

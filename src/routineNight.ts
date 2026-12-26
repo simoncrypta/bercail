@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 import { OptionalLocks } from "./git.ts";
 import { byBytes, compact, jsonOf, loose, nullable } from "./json.ts";
 import { failed, out } from "./routineList.ts";
-import { epoch, LEDGER, readyCards, readyHanded, readyRepo, source } from "./routineReady.ts";
+import { epoch, LEDGER, readyCards, readyHanded, readyQueue, readyRepo, source } from "./routineReady.ts";
 import { now as wallClock, validEntry } from "./routineRun.ts";
 import { bd, run } from "./shep/context.ts";
 
@@ -45,7 +45,8 @@ export const routineNight = (name: string) =>
     }
     // Aim for yesterday's noon so an overnight clock change can't shift the key.
     const night = hour >= from ? today : (yield* local(now - (hour + 12) * 3600)).slice(0, 10);
-    const { main, common, live, room, over } = yield* readyRepo(name, entry, file);
+    const { main, common, live, room } = yield* readyRepo(name, entry, file);
+    const over = yield* readyQueue(main, entry);
 
     const held = new Set<string>();
     for (const { issue, kind, status, topic, answer } of yield* readyCards(common)) {

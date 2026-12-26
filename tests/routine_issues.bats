@@ -350,6 +350,52 @@ source_command() {
   fails "the question ledger could not be read (bercail shep questions --json --all)"
 }
 
+@test "issues does not offer a skipped job when only a backup of its ledger remains" {
+  issue app-1 2 2026-11-01T08:00:00Z
+  answered "$(card app-1)" "Skip this issue" 2026-11-24T10:00:00Z
+  mv -f "$STATE/questions.json" "$STATE/questions.json.3"
+  fails "the question ledger could not be read (bercail shep questions --json --all)"
+}
+
+@test "issues refuses an unreadable Start result rather than treating the desk as manual" {
+  issue app-1 2 2026-11-01T08:00:00Z
+  issue app-2 2 2026-11-01T08:00:00Z '{"metadata":{"bercail_task":{"creation":{"id":"Q1@1","result":{"desk":42}}}}}'
+  answered "$(card app-2)" Start 2026-11-24T10:00:00Z
+  desk t2 "$APP" idle app-2
+  fails "could not check which dispatch started t2 on app-2"
+}
+
+@test "a trail Start checks its local record before the review queue and refuses a broken link" {
+  local token jobs
+  export ENTIRE_BIN="$BATS_TEST_TMPDIR/bin/entire"
+  cat >"$ENTIRE_BIN" <<'SH'
+#!/bin/sh
+case "$1 $2" in
+  'trail show') echo '{"number":7,"id":"T7","url":"https://entire.com/et/lab/-/trails/7","repoIds":["app"],"changes":[]}' ;;
+  'repo view') echo '{"repoId":"app"}' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$ENTIRE_BIN"
+  token="$(card trail:7)"
+  answered "$token" Start 2026-11-24T10:00:00Z
+  desk t7 "$APP" idle trail:7
+  issue app-1 2 2026-11-01T08:00:00Z
+  offers app-1  # A manual desk has no creation record.
+  jobs="$XDG_STATE_HOME/bercail/jobs/app-$(printf '%s' "$APP" | sha256sum | cut -c1-12)"
+  mkdir -p "$jobs"
+  ln -s record "$jobs/7.json"
+  fails "could not check which dispatch started t7 on trail:7"
+  echo null >"$jobs/record"
+  fails "could not check which dispatch started t7 on trail:7"
+  git -C "$APP" remote add origin entire://host/et/lab/app
+  # Without a matching token the queue runs, and the stand-in refuses trail list.
+  echo '{}' >"$jobs/record"
+  fails "the review queue of $APP could not be read (bercail shep queue --repo $APP --json)"
+  jq -nc --arg t "$token" '{creation:{id:$t,result:{desk:"t7"}}}' >"$jobs/record"
+  loaded "desk t7 on trail:7, which it offered, is still open"
+}
+
 @test "the issues routine fails when its repo is not a git checkout" {
   printf '[routine.issues]\nrun = "issues"\nevery = "4h"\nrepo = "~/Work/nowhere"\n' >"$CONFIG"
   fails "$HOME/Work/nowhere is not a git checkout; fix repo in [routine.issues] of $CONFIG"

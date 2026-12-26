@@ -2,8 +2,8 @@
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { Clock, Effect } from "effect";
-import { exists, makeDirectory, readDirectory, readJson, readText, rename, writeText } from "../files.ts";
-import { parseJson } from "../json.ts";
+import { exists, makeDirectory, readDirectory, readJson, readText, rename, sourceExists, writeText } from "../files.ts";
+import { isJsonObject, parseJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { JobError, run, trailNumber } from "./trails.ts";
@@ -27,7 +27,14 @@ const commentsFile = (repo: string, id: string) =>
 export const readRecord = (repo: string, id: string) =>
   Effect.gen(function* () {
     const file = yield* recordFile(repo, id);
-    return (yield* exists(file)) ? yield* readJson(file) : null;
+    if (!(yield* sourceExists(file))) {
+      return null;
+    }
+    const record = yield* readJson(file);
+    if (!isJsonObject(record)) {
+      return yield* new JobError({ message: `the job record in ${file} is not an object` });
+    }
+    return record;
   });
 
 // Replace the record whole, by rename, so a reader never sees half of it.

@@ -9,7 +9,7 @@
 # topic routine:<name>, that issue and that repo.
 #
 # Under load it offers nothing, with status 75, and a source that fails fails
-# the run: lib/routine/ready/common.sh says how.
+# the run: src/routineReady.ts says how.
 #
 # lib/routine/source/<source>.sh defines issues_source_<source> REPO LABEL
 # [ARGV...], ARGV being source_command. It prints the repo's ready issues with
@@ -25,45 +25,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/ready/common.sh"
 
 name="${1:?usage: issues.sh <routine name>}"
 
-entry="$(routine_entry "$name" --valid)" || exit 1
+context="$(run_compiled routine issues-context -- "$name")"
+entry="$(jq -ce .entry <<<"$context")"
+main="$(jq -er .main <<<"$context")"
+now="$(jq -e .now <<<"$context")"
+desks="$(jq -ce .desks <<<"$context")"
+cards="$(jq -ce .cards <<<"$context")"
 label="$(jq -r .label <<<"$entry")" source="$(jq -r .source <<<"$entry")"
 mapfile -d '' -t argv < <(jq -j '.source_command // [] | .[] | . + "\u0000"' <<<"$entry")
 [[ "${argv[0]:-}" != \~/* ]] || argv[0]="$HOME/${argv[0]#\~/}"
-ready_repo "$name" "$(jq -r .repo <<<"$entry")"
 # shellcheck source=/dev/null
 source "$lib/routine/source/$source.sh"
-now="$(_routine_now)"
-
-ready_desks
-
-# Its cards the person answered or Shep withdrew, as {issue, token, said, at}:
-# said is the choice, or "withdrawn"; at, epoch seconds.
-cards="$(shep_question json 2>/dev/null | jq -ce --arg repo "$common" --arg topic "routine:$name" "$EPOCH"'
-  [.questions[] | select(.kind == "planning" and .target.repo == $repo and .target.topic == $topic and .target.issue != null)
-    | {issue: .target.issue, token: "\(.id)@\(.revision)"}
-      + if .status == "answered" then {said: .answer.choice, at: (.answer.at | epoch)}
-        elif .status == "withdrawn" then {said: "withdrawn", at: (.withdrawal.at | epoch)}
-        else empty end]' 2>/dev/null)" \
-  || _source_failed "the question ledger could not be read (bercail shep questions --json --all)"
-
-# A manual desk can take the job before a Start is answered. Only a dispatch
-# made with that card's token, to that desk, occupies the routine's slot.
-started="$(jq -r --slurpfile cards <(printf '%s' "$cards") --arg main "$main" '
-  .[] | select(.repo == $main or .repo == "") as $d | $cards[0][]
-  | select(.said == "Start" and .issue == $d.issue) | [$d.address, .issue, .token] | @tsv' <<<"$desks")"
-while IFS=$'\t' read -r desk issue token; do
-  [[ -n "$desk" ]] || continue
-  if _shep_is_trail "$issue"; then
-    creation="$(_shep_job show "$issue" --repo "$main" --json | jq -c .record.creation)"
-  else
-    creation="$(_shep_bd_issue "$main" "$issue" | jq -c .metadata.bercail_task.creation)"
-  fi || _source_failed "could not check which dispatch started $desk on $issue"
-  if jq -e --arg t "$token" --arg d "$desk" '.id == $t and .result.desk == $d' <<<"$creation" >/dev/null; then
-    _load "desk $desk on $issue, which it offered, is still open"
-  fi
-done <<<"$started"
-
-ready_queue
 
 found="$("issues_source_$source" "$main" "$label" "${argv[@]}")" || exit 1
 issues="$(jq -Rsc "$EPOCH"'

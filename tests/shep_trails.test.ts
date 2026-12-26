@@ -303,9 +303,15 @@ it("shep queue: a page of large findings is read from Entire's output, not from 
 });
 
 it("the routine's longer queue budget does not extend the trail list's own deadline", (ctx) => {
-  const { kvm, beforeRead, routineQueue } = trailFixture(ctx);
+  const { kvm, beforeRead, config, env, dir, checked } = trailFixture(ctx);
+  delete env.BERCAIL_SHEP_QUEUE_WAIT;
+  env.FREE_KIB = join(dir, "free");
+  writeFileSync(env.FREE_KIB, "6291456");
+  env.NODE_OPTIONS = `--import="${ROOT}/tests/free_memory.mjs"`;
+  writeFileSync(config, `[routine.offer]\nrun = "issues"\nevery = "4h"\nrepo = "${kvm}"\n`);
   beforeRead("entire", `if [ "$1 $2" = 'trail list' ]; then sleep 5; fi`);
-  expect(routineQueue("--repo", kvm)).toMatchObject({ status: "unknown", items: null });
+  const out = checked([join(ROOT, "bin/bercail"), "routine", "run", "offer", "--dry-run"], 1);
+  expect(out).toContain(`the review queue of ${kvm} could not be read`);
 });
 
 it("a Node start slower than 4s leaves the board's Decisions and the queue's trails known under the tests' budgets", (ctx) => {

@@ -119,22 +119,6 @@ routine_entries() {
         else {} end'
 }
 
-# The routine's name as config.toml writes it.
-_routine_label() {
-  if [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]]; then printf '%s' "$1"; else jq -nj --arg n "$1" '$n | tojson'; fi
-}
-
-# NAME's entry, or an error with the fix. --valid: a valid one.
-routine_entry() {
-  local name="$1" valid="${2:-}" entry
-  entry="$(routine_entries | jq -c --arg n "$name" 'select(.name == $n)')"
-  [[ -n "$entry" ]] || die "no routine $name in $BERCAIL_USER_CONFIG; declare [routine.$name] with command or run, and at or every (docs/routines.md)"
-  if [[ -n "$valid" ]] && jq -e '.errors != []' <<<"$entry" >/dev/null; then
-    die "routine $(_routine_label "$name"): $(jq -r '.errors | join("; ")' <<<"$entry"); fix [routine.$name] in $BERCAIL_USER_CONFIG"
-  fi
-  printf '%s' "$entry"
-}
-
 # Write FILE whole (tmp, then mv) with JSON, an object.
 _routine_write() {
   local tmp

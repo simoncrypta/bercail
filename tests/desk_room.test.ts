@@ -41,7 +41,7 @@ const weekly = (percent: number, resetsAt?: string): Limit => ({ label: "Weekly 
 const usage = (plan: string, ...limits: ReadonlyArray<Limit>) =>
   put(`.local/state/omarchy/agents/usage/${plan}.json`, JSON.stringify(reading(limits)));
 
-// The room beside JOBS desks, with 10 GiB free (5 desks), as `bercail routine room` prints it.
+// The room beside JOBS desks, with 10 GiB free (5 desks).
 const room = (jobs = 0) =>
   deskRoom(jobs).pipe(
     Effect.map(roomText),

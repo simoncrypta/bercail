@@ -343,12 +343,13 @@ fails() {
 
 @test "room refuses malformed memory and usage instead of printing a count" {
   local usage="$XDG_STATE_HOME/omarchy/agents/usage" why="could not read the room for another desk"
+  printf '[routine.offer]\nrun = "issues"\nevery = "4h"\nrepo = "~/Work/app"\n' >>"$CONFIG"
   memory bad
-  fails "$why" compiled room 0
+  fails "$why" compiled issues-context offer
   memory 6291456
   mkdir -p "$usage"
   echo '{"limits":"broken"}' >"$usage/claude.json"
-  fails "$why" compiled room 0
+  fails "$why" compiled issues-context offer
   fails "$why" query
 }
 

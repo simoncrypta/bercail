@@ -1,6 +1,8 @@
 import { copyFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { ConfigProvider, Effect } from "effect";
 import { expect, it, type TestContext } from "vite-plus/test";
+import { routineQueueWait } from "../src/routineReady.ts";
 import { cli, read } from "./shep.ts";
 import { json, shepContext, writeJson } from "./shep_context.ts";
 import { ROOT } from "./shell.ts";
@@ -529,10 +531,14 @@ it("slow or failed PR status is bounded UNKNOWN, never an invented empty queue",
   expect(JSON.parse(slow)).toMatchObject({ status: "unknown", items: null });
 });
 
-it("issues and night use the routine's queue budget, not the interactive default", (ctx) => {
-  const { stub, routineQueue } = shepContext(ctx);
+it("the default routine budget gives the queue 30 seconds, not the interactive six", async (ctx) => {
+  const { stub, env, fail } = shepContext(ctx);
+  const seconds = await Effect.runPromise(
+    routineQueueWait.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+  env.BERCAIL_SHEP_QUEUE_WAIT = String(seconds);
   stub("hc", "exit 1");
-  expect(routineQueue()).toMatchObject({
+  expect(JSON.parse(fail("queue", "--json"))).toMatchObject({
     status: "unknown",
     error: "status sources failed or exceeded 30s; not a dispatch gate",
   });

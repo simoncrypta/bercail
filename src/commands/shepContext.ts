@@ -124,7 +124,7 @@ const boardSnapshot = (seconds: number) =>
     }
   });
 
-const snapshot = (verb: string, args: ReadonlyArray<string>, routineWait?: number) =>
+const snapshot = (verb: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const board = verb.startsWith("board");
     if (board && args.length) {
@@ -144,9 +144,7 @@ const snapshot = (verb: string, args: ReadonlyArray<string>, routineWait?: numbe
         return yield* badUsage("usage: bercail shep queue [--repo DIR] [--json]");
       }
     }
-    const seconds = board
-      ? Number((yield* variable("BERCAIL_SHEP_BOARD_WAIT")) ?? 10)
-      : (routineWait ?? (yield* queueWait));
+    const seconds = board ? Number((yield* variable("BERCAIL_SHEP_BOARD_WAIT")) ?? 10) : yield* queueWait;
     const read = Effect.gen(function* () {
       if (board) {
         return yield* boardSnapshot(seconds);
@@ -189,8 +187,6 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
         return yield* brief(args);
       case "repos":
         return yield* showRepos(args[0]);
-      case "routine-queue":
-        return yield* snapshot("queue", args.slice(1), Number(args[0]));
       case "board":
       case "queue":
       case "queue-snapshot":

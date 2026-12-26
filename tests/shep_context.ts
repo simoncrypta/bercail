@@ -177,20 +177,6 @@ export function shepContext(ctx: TestContext) {
       exit 1`,
     );
   }
-  function routineQueue(...args: string[]) {
-    return JSON.parse(
-      checked(
-        [
-          "bash",
-          "-c",
-          'unset BERCAIL_SHEP_QUEUE_WAIT; source "$ROOT/lib/routine/ready/common.sh"; shep_queue "$@" --json',
-          "bash",
-          ...args,
-        ],
-        1,
-      ),
-    );
-  }
   return {
     ...shell,
     state,
@@ -215,7 +201,6 @@ export function shepContext(ctx: TestContext) {
     entire,
     beforeRead,
     barrier,
-    routineQueue,
   };
 }
 

@@ -22,7 +22,7 @@ export const source =
   <A, E, R>(read: Effect.Effect<A, E, R>) =>
     Effect.catchCause(read, () => failed(why));
 
-const load = (why: string) => Console.error(why).pipe(Effect.andThen(Effect.fail(new ExitWith({ code: 75 }))));
+export const load = (why: string) => Console.error(why).pipe(Effect.andThen(Effect.fail(new ExitWith({ code: 75 }))));
 
 // Keep fractions and offsets when ordering bd timestamps and timing a Not now.
 const TIME = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}:\d{2})(\.\d+)?(?:[Zz]|([+-]\d{2}):(\d{2}))$/;
@@ -55,8 +55,15 @@ export const readyRepo = (name: string, entry: RoutineEntry, config: string) =>
       return yield* load(roomText(room));
     }
 
-    // A desk may have finished since the room check. The queue takes its own snapshot.
-    const seconds = Number((yield* variable("BERCAIL_SHEP_QUEUE_WAIT")) || 30);
+    return { main, common, live, room };
+  });
+
+export const routineQueueWait = Effect.map(variable("BERCAIL_SHEP_QUEUE_WAIT"), (value) => Number(value || 30));
+
+// A desk may have finished since the room check. The queue takes its own snapshot.
+export const readyQueue = (main: string, entry: RoutineEntry) =>
+  Effect.gen(function* () {
+    const seconds = yield* routineQueueWait;
     const { over, lines, budget } = yield* Effect.gen(function* () {
       const current = yield* desks(seconds);
       const snapshot = yield* queue([{ path: main, backend: yield* backendOf(main) }], current, yield* records, main);
@@ -68,15 +75,18 @@ export const readyRepo = (name: string, entry: RoutineEntry, config: string) =>
     if (over && entry.review_budget_mode !== "advisory") {
       return yield* load(`${lines} lines wait on review in ${main}, over its budget of ${budget}`);
     }
-    return { main, common, live, room, over };
+    return over;
   });
 
 const text = nullable(Schema.String);
 const Card = Schema.Struct({
+  id: Schema.String,
+  revision: Schema.Finite,
   kind: Schema.String,
   status: Schema.String,
   target: Schema.Struct({ repo: text, issue: text, topic: text }),
   answer: nullable(Schema.Struct({ choice: Schema.String, at: Schema.String })),
+  withdrawal: nullable(Schema.Struct({ at: Schema.String })),
 });
 export const LEDGER = "the question ledger could not be read (bercail shep questions --json --all)";
 export const readyCards = (common: string) =>
