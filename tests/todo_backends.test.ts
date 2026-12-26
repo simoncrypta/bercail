@@ -1,11 +1,11 @@
-// What bercail todo reads from a list (src/todoBackends.ts), from scripted answers
-// of a stand-in basecamp or fizzy, which is all either name runs here.
+// What bercail todo reads from a board (src/todoBackends.ts), from scripted
+// answers of a stand-in fizzy.
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, type TestContext } from "vite-plus/test";
 import { signalGroup } from "../src/platform/signals.ts";
-import { cli, fizzyCard, LIBS, read, todo, url, writeJson } from "./todo.ts";
+import { cli, fizzyCard, LIBS, read, todo, writeJson } from "./todo.ts";
 
 // The pids in FILE that are still there.
 const running = (file: string) =>
@@ -23,17 +23,12 @@ const running = (file: string) =>
 function setup(ctx: TestContext) {
   const fixture = todo(ctx);
   const { dir, config, stub, ok, run } = fixture;
-  // What the next reads of the CLI NAME print, and how they exit.
-  function answers(out: unknown, { err = "", status = 0, name = "fizzy" } = {}) {
+  // What the next reads of fizzy print, and how they exit.
+  function answers(out: unknown, { err = "", status = 0 } = {}) {
     writeFileSync(join(dir, "out"), typeof out === "string" ? out : JSON.stringify(out));
     writeFileSync(join(dir, "err"), err);
-    stub(name, `cat "${dir}/out"; cat "${dir}/err" >&2; exit ${status}`);
+    stub("fizzy", `cat "${dir}/out"; cat "${dir}/err" >&2; exit ${status}`);
   }
-  const onList = (todolist: string) =>
-    writeFileSync(
-      config,
-      `[todo]\nbackend = "basecamp"\n[todo.basecamp]\naccount = "1"\nproject = "2"\ntodolist = "${todolist}"\n`,
-    );
   const onBoard = (board: string) =>
     writeFileSync(config, `[todo]\nbackend = "fizzy"\n[todo.fizzy]\naccount = "6102600"\nboard = "${board}"\n`);
   onBoard("b1");
@@ -45,49 +40,8 @@ function setup(ctx: TestContext) {
   }
   const list = () => JSON.parse(ok("list", "--json"));
   const said = (...args: string[]) => run([...cli, ...args]).output;
-  return { ...fixture, answers, onList, onBoard, cards, list, said };
+  return { ...fixture, answers, onBoard, cards, list, said };
 }
-
-it("a Basecamp todo keeps its id as written and its title or content, its HTML notes become text, a completed one is not listed, and a read that fails says why", (ctx) => {
-  const { answers: answersOf, onList, list, ok, said } = setup(ctx);
-  const answers = (out: unknown, status = 0) => answersOf(out, { status, name: "basecamp" });
-  onList("3");
-  const description =
-    "<div>a &lt;b&gt; &amp;lt; &quot;q&quot; &#39;s&#39;&nbsp;x<br>two<br />three</div><p>p</p><ul><li>one</li></ul>\n\n";
-  const todos = [
-    { id: 1, title: "Log in", description, due_on: "2026-11-20", app_url: `${url}/1` },
-    { id: 2, title: "Did it", completed: true },
-    { id: 0, content: "Only content", description: null, completed: false },
-  ];
-  // An id past 2^53, which a double cannot hold.
-  answers(JSON.stringify({ ok: true, data: todos }).replace('"id":0', '"id":12345678901234567891'));
-  const none = { target: "config", notes: "", due: null, done: false, url: null };
-  expect(list()).toEqual([
-    {
-      ...none,
-      id: "1",
-      title: "Log in",
-      notes: `a <b> &lt; "q" 's' x\ntwo\nthree\np\none`,
-      due: "2026-11-20",
-      url: `${url}/1`,
-    },
-    { ...none, id: "12345678901234567891", title: "Only content" },
-  ]);
-  answers({ data: todos[0] });
-  expect(ok("show", "1").split("\n").slice(0, 3)).toEqual(["Log in", "open in config · due 2026-11-20", `${url}/1`]);
-
-  answers({ error: null, summary: "Try later" }, 1);
-  expect(said("list")).toBe("bercail todo: basecamp todos list failed: Try later\n");
-  // What is no todo is no empty list either.
-  answers({ data: [1] });
-  expect(said("list")).toBe("bercail todo: basecamp todos list did not return a list: [1]\n");
-  answers({ data: null });
-  expect(said("show", "5")).toBe("bercail todo: basecamp todos show did not return a todo: null\n");
-  onList("3x");
-  expect(said("list")).toMatch(
-    /^bercail todo: set account, project and todolist for todo target config \(\[todo\.basecamp\] in .*config\.toml\): the numbers in/,
-  );
-});
 
 it("a Fizzy board lists its open and Not Now cards once each by number, a first line that is only Due and a date as the due date", (ctx) => {
   const { answers, cards, list, ok } = setup(ctx);

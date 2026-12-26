@@ -4,6 +4,8 @@ import { expect, it } from "@effect/vitest";
 import { decode, problems, text } from "../src/platform/config.ts";
 import { records } from "../src/platform/toml.ts";
 
+const BASECAMP = ["[todo.basecamp]", 'account = "1"', 'project = "2"', 'todolist = "3"'];
+
 const MESSY = [
   "[layout]",
   'review = "hunk"',
@@ -24,8 +26,7 @@ const MESSY = [
   "[routine.x]",
   'run = "deps"',
   "what = 1",
-  "[todo.basecamp]",
-  'account = "1"',
+  ...BASECAMP,
   "[bad",
   "not a line",
   'k = """',
@@ -43,9 +44,12 @@ it("names unknown keys, [git] values that are no backend, and unread lines, once
     'unknown  [policy."~/r"] zzz (nothing reads it)',
     "unknown  [policy.a.b] push (nothing reads it)",
     "unknown  [routine.x] what (nothing reads it)",
-    "unread  config.toml line 22: malformed table",
-    "unread  config.toml line 23: not a key = value line",
-    "unread  config.toml line 25: multi-line string for k never closes",
+    "unknown  [todo.basecamp] account (nothing reads it)",
+    "unknown  [todo.basecamp] project (nothing reads it)",
+    "unknown  [todo.basecamp] todolist (nothing reads it)",
+    "unread  config.toml line 24: malformed table",
+    "unread  config.toml line 25: not a key = value line",
+    "unread  config.toml line 27: multi-line string for k never closes",
   ]);
 });
 
@@ -74,8 +78,9 @@ it("reads each key's last line when it fits the key's type, and leaves out what 
         "pr_draft = true",
         "[routine.daily]",
         'command = ["~/bin/x", "--json"]',
-        "[todo.basecamp]",
-        'account = "42"',
+        "[todo]",
+        'backend = "basecamp"',
+        ...BASECAMP,
       ].join("\n"),
     ),
   );
@@ -87,7 +92,7 @@ it("reads each key's last line when it fits the key's type, and leaves out what 
     git: { "~/a": "gh" },
     policy: { "~/r": { pr_draft: true } },
     routine: { daily: { command: ["~/bin/x", "--json"] } },
-    todo: { basecamp: { account: "42" } },
+    todo: { backend: "basecamp" },
   });
 });
 

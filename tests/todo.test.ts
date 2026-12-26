@@ -170,6 +170,42 @@ it("no target, an unknown backend, an incomplete config and a broken todo.json f
   expect(read(log)).not.toMatch(/^fizzy/m);
 });
 
+it("old Basecamp targets explain how to switch to Fizzy without hiding a working board or changing the ledger", (ctx) => {
+  const { fizzy, config, targets, ledger, log, fail, checked } = todo(ctx);
+  const { cards } = fizzy();
+  const old = { backend: "basecamp", account: "1", project: "2", todolist: "3" };
+  const work = { backend: "fizzy", account: "6102600", board: "03fboard1" };
+  writeJson(targets, { targets: { old, work } });
+  writeFileSync(
+    config,
+    '[todo]\nbackend = "basecamp"\n[todo.basecamp]\naccount = "1"\nproject = "2"\ntodolist = "3"\n',
+  );
+  writeJson(cards, [{ number: 40, title: "Sign the form", board: { id: work.board } }]);
+  const rows = '{"backend":"basecamp","id":"41"}\n{"target":"old","backend":"basecamp","id":"42"}\n';
+  writeFileSync(ledger, rows);
+
+  const list = fail("list");
+  const legacy = fail("show", "41");
+  const named = fail("show", "42");
+  const doctor = checked([join(ROOT, "bin/bercail"), "doctor"], 1);
+
+  expect(read(log)).not.toMatch(/^basecamp/m);
+  expect(read(ledger)).toBe(rows);
+  expect(list).toContain("work:\n- 40: Sign the form");
+  expect(named).toContain('todo target "old"');
+  expect(named).toContain("bercail todo target add old <Fizzy board URL> or bercail todo target rm old");
+  expect(legacy).toContain("bercail todo target add NAME <Fizzy board URL>");
+  expect(legacy).toContain(`remove [todo] and [todo.basecamp] from ${config}`);
+  for (const error of [legacy, named]) {
+    expect(error).toContain("Basecamp");
+    expect(list).toContain(error);
+  }
+  expect(doctor).toContain("unknown  todos old:");
+  expect(doctor).toContain("unknown  todos config:");
+  expect(doctor).toContain("ok  todos work: fizzy");
+  expect(doctor).not.toContain("hint  todos:");
+});
+
 it("a Fizzy error reaches the person in one line, and nothing is recorded", (ctx) => {
   const { fizzy, legacy, fail, ledger } = todo(ctx);
   const { dir } = fizzy();

@@ -49,14 +49,7 @@ export const ConfigFile = Schema.Struct({
     }),
   ),
   tests: key(Schema.Struct({ slots: key(Schema.Int) })),
-  todo: key(
-    Schema.Struct({
-      backend: key(Schema.String),
-      basecamp: key(
-        Schema.Struct({ account: key(Schema.String), project: key(Schema.String), todolist: key(Schema.String) }),
-      ),
-    }),
-  ),
+  todo: key(Schema.Struct({ backend: key(Schema.String) })),
   herdr: key(Schema.Struct({ backend: key(Schema.String) })),
   // A main checkout's path, then its backend.
   git: key(Schema.Record(Schema.String, GitBackend)),

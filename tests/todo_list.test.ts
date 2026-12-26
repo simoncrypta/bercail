@@ -128,7 +128,7 @@ it("a target that cannot be read is named and the rest still listed, in name ord
   const listed = [`- 1: t1 · due 2026-11-20 · ${fizzyCard}/1`, `- 2: t2 · ${fizzyCard}/2`, `- 3: t3`];
   const errors = [
     'bercail todo: no todo target "a"; the targets are: 10, a, b, work (bercail todo target list)',
-    'bercail todo: todo target "b" names backend "trello", which bercail does not have (it has: basecamp fizzy)',
+    'bercail todo: todo target "b" names backend "trello", which bercail does not have (it has: fizzy)',
   ];
   expect(fail("list").split("\n")).toEqual(["10:", ...listed, ...errors, "work:", ...listed]);
   expect(fail("show", "1", "--target", "b")).toBe(errors[1]);

@@ -117,7 +117,7 @@ it("the board reads the targets, or says why it cannot, when Node warns on stder
   const { targets, board, env } = setup(ctx);
   Object.assign(env, { NO_COLOR: "1", FORCE_COLOR: "1" });
   writeJson(targets, { targets: { home: { backend: "trello" } } });
-  const trello = 'todo target "home" names backend "trello", which bercail does not have (it has: basecamp fizzy)';
+  const trello = 'todo target "home" names backend "trello", which bercail does not have (it has: fizzy)';
   expect(board().todos).toEqual([`- todos in home: ${trello}`]);
   writeJson(targets, { targets: { home: { backend: "tre\nllo" } } });
   expect(board().todos).toEqual([`- todos in home: ${trello.replace("trello", "tre llo")}`]);

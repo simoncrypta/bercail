@@ -1,6 +1,5 @@
-// The todos in a target's list, read through its CLI (basecamp 0.30.0, fizzy 4.1)
-// and that CLI's --json envelope ({ok, data}, or ok false and an error). Bash still
-// writes there, and makes the same of a todo it adds.
+// Read a board through fizzy 4.1 and its --json envelope ({ok, data}, or ok
+// false and an error). Bash writes cards and returns the same todo fields.
 import { closeSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { Effect, FileSystem } from "effect";
@@ -29,18 +28,14 @@ const asText = (object: Schema.JsonObject, key: string) => literalAt(object, key
 const fieldOf = ({ fields }: Target, key: string) =>
   given(fields[key]) === undefined ? "" : chomp(asText(fields, key));
 
-// The envelope's data. When it fails, why in one line: what WHY finds in the
-// answer, else the CLI's stderr, else its status. The answer is there once the
-// CLI exits: a helper it left in its process group is killed, not waited for, and
-// stderr is a file, which one outside the group can hold.
-const ask = (
-  cli: string,
-  args: ReadonlyArray<string>,
-  account: ReadonlyArray<string>,
-  why: (answer: Schema.Json | undefined) => Schema.Json | undefined,
-) =>
+// The envelope's data. When it fails, why in one line: Fizzy's error and hint,
+// else the CLI's stderr, else its status. The answer is there once the CLI exits:
+// a helper it left in its process group is killed, not waited for, and stderr is
+// a file, which one outside the group can hold.
+const ask = (account: string, command: "list" | "show", ...args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const bin = (yield* variable(`${cli.toUpperCase()}_BIN`)) ?? cli;
+    const bin = (yield* variable("FIZZY_BIN")) ?? "fizzy";
+    const argv = ["card", command, ...args, "--profile", account, "--json"];
     const errors = yield* FileSystem.FileSystem.use((fs) => fs.makeTempFileScoped()).pipe(
       Effect.catch((error) => fail(`cannot make a temporary file: ${nodeMessage(error)}`)),
     );
@@ -49,7 +44,7 @@ const ask = (
     const started = (pid: number) => void (group = pid);
     yield* killOnSignal(() => group);
     const options = { killGroup: true, killAfter: 1000, boundChild: true, keepOutputOnSignal: true, stderrFd, started };
-    const ran = yield* (yield* Proc).run(bin, [...args, ...account, "--json"], options).pipe(
+    const ran = yield* (yield* Proc).run(bin, argv, options).pipe(
       Effect.orElseSucceed(() => undefined),
       Effect.ensuring(
         Effect.sync(() => {
@@ -59,88 +54,23 @@ const ask = (
       ),
     );
     if (ran === undefined) {
-      return yield* fail(`${cli} ${args[0]} ${args[1]} failed: cannot run ${bin}`);
+      return yield* fail(`fizzy card ${command} failed: cannot run ${bin}`);
     }
     const answer = yield* savedJson(ran.stdout);
     if (ran.exitCode === 0 && isJsonObject(answer) && answer.ok !== false && answer.data !== undefined) {
       return answer.data;
     }
-    const said = why(answer);
+    const said = [given(at(at(answer, "error"), "message")) ?? at(answer, "error"), at(answer, "hint")]
+      .flatMap((text) => (typeof text === "string" && text !== "" ? [text] : []))
+      .join(". ");
     const stderr = yield* readText(errors).pipe(Effect.orElseSucceed(() => ""));
-    const text = (typeof said === "string" && chomp(said)) || chomp(stderr) || `exit ${ran.exitCode}`;
-    return yield* fail(`${cli} ${args[0]} ${args[1]} failed: ${head(text, 300).replaceAll("\n", " ")}`);
+    const text = chomp(said) || chomp(stderr) || `exit ${ran.exitCode}`;
+    return yield* fail(`fizzy card ${command} failed: ${head(text, 300).replaceAll("\n", " ")}`);
   }).pipe(Effect.scoped);
-
-// A todo as bercail has it, or none when DATA is not one. Basecamp's notes come
-// back as HTML: tags dropped, the common entities decoded.
-const basecampTodo = (data: Schema.Json) => {
-  const html = isJsonObject(data) ? (given(data.description) ?? "") : undefined;
-  if (!isJsonObject(data) || typeof html !== "string") {
-    return undefined;
-  }
-  const notes = html
-    .replaceAll(/<br\s*\/?>|<\/(p|div|li)>/g, "\n")
-    .replaceAll(/<[^>]*>/g, "")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&#39;", "'")
-    .replaceAll("&nbsp;", " ")
-    .replaceAll("&amp;", "&");
-  return {
-    id: asText(data, "id"),
-    title: given(data.title) ?? given(data.content) ?? "",
-    notes: chomp(notes),
-    due: data.due_on ?? null,
-    done: data.completed === true,
-    url: data.app_url ?? null,
-  };
-};
-type Todo = NonNullable<ReturnType<typeof basecampTodo>>;
-
-const basecamp = (target: Target) =>
-  Effect.gen(function* () {
-    const [account = "", project = "", list = ""] = ["account", "project", "todolist"].map((key) =>
-      fieldOf(target, key),
-    );
-    if (![account, project, list].every((number) => /^[0-9]+$/.test(number))) {
-      return yield* fail(
-        `set account, project and todolist for todo target ${target.name} (${target.from}): the numbers in its to-do list's URL, https://3.basecamp.com/<account>/buckets/<project>/todolists/<todolist>`,
-      );
-    }
-    const read = (...args: ReadonlyArray<string>) =>
-      ask(
-        "basecamp",
-        args,
-        ["--account", account],
-        (answer) =>
-          given(at(at(answer, "error"), "message")) ??
-          given(at(answer, "error")) ??
-          given(at(answer, "message")) ??
-          at(answer, "summary"),
-      );
-    const open = Effect.gen(function* () {
-      const data = yield* read("todos", "list", "--in", project, "--list", list, "--all");
-      const todos = Array.isArray(data) ? data.map(basecampTodo) : [undefined];
-      // Not a list: an empty one would make the board call every todo done.
-      return todos.every((todo) => todo !== undefined)
-        ? todos.filter((todo) => !todo.done)
-        : yield* fail(`basecamp todos list did not return a list: ${head(compact(data), 200)}`);
-    });
-    // ID: a todo id, or its Basecamp URL.
-    const item = (id: string) =>
-      Effect.gen(function* () {
-        const data = yield* read("todos", "show", id, "--no-comments");
-        return (
-          basecampTodo(data) ?? (yield* fail(`basecamp todos show did not return a todo: ${head(compact(data), 200)}`))
-        );
-      });
-    return { open, item };
-  });
 
 // A Fizzy card as a todo, the due date taken off the description's first line
 // when that line is the date alone.
-const fizzyTodo = (card: Schema.Json): Todo | undefined => {
+const fizzyTodo = (card: Schema.Json) => {
   const text = isJsonObject(card) ? (given(card.description) ?? "") : undefined;
   if (!isJsonObject(card) || typeof text !== "string") {
     return undefined;
@@ -166,17 +96,11 @@ const fizzy = (target: Target) =>
         `set account and board for todo target ${target.name} (${target.from}): the two ids in its board's URL, https://app.fizzy.do/<account>/boards/<board>`,
       );
     }
-    const read = (...args: ReadonlyArray<string>) =>
-      ask("fizzy", args, ["--profile", account], (answer) =>
-        [given(at(at(answer, "error"), "message")) ?? at(answer, "error"), at(answer, "hint")]
-          .flatMap((text) => (typeof text === "string" && text !== "" ? [text] : []))
-          .join(". "),
-      );
     // The board's cards that are not closed: the open ones, and the ones Fizzy put
     // in Not Now when nobody touched them for a while. Those are not done.
     const open = Effect.gen(function* () {
-      const cards = yield* read("card", "list", "--board", board, "--all");
-      const later = yield* read("card", "list", "--board", board, "--indexed-by", "not_now", "--all");
+      const cards = yield* ask(account, "list", "--board", board, "--all");
+      const later = yield* ask(account, "list", "--board", board, "--indexed-by", "not_now", "--all");
       const all = [cards, later].every((data) => Array.isArray(data))
         ? [cards, later]
             .flat()
@@ -204,7 +128,7 @@ const fizzy = (target: Target) =>
         if (!/^[0-9]+$/.test(number)) {
           return yield* fail(`${id} is not a Fizzy card: pass its number or its URL`);
         }
-        const card = yield* read("card", "show", number);
+        const card = yield* ask(account, "show", number);
         if (at(at(card, "board"), "id") !== board) {
           return yield* fail(
             `card ${number} is on board "${jqText(given(at(at(card, "board"), "name")) ?? "?")}", not ${target.name}'s; pass --target with the target of its board`,
@@ -215,11 +139,6 @@ const fizzy = (target: Target) =>
     return { open, item };
   });
 
-const BACKENDS = new Map([
-  ["basecamp", basecamp],
-  ["fizzy", fizzy],
-]);
-
 export const backendOf = (fields: Schema.JsonObject) => jqText(given(fields.backend) ?? "");
 
 // What READ takes from the list of target NAME, all its calls together given at
@@ -228,23 +147,28 @@ const within = <A, R>(
   name: string,
   fields: Schema.JsonObject,
   seconds: number,
-  read: (list: Effect.Success<ReturnType<typeof basecamp>>) => Effect.Effect<A, TodoError, R>,
+  read: (list: Effect.Success<ReturnType<typeof fizzy>>) => Effect.Effect<A, TodoError, R>,
 ) =>
   Effect.gen(function* () {
     const { file } = yield* UserConfig;
     const backend = backendOf(fields);
     const old = fields.from === "config.toml";
-    const list = BACKENDS.get(backend);
-    if (list === undefined) {
-      const has = Array.from(BACKENDS.keys()).join(" ");
+    if (backend === "basecamp") {
       return yield* fail(
         old
-          ? `unknown [todo] backend "${backend}" in ${file}; bercail has: ${has}`
-          : `todo target "${name}" names backend "${backend}", which bercail does not have (it has: ${has})`,
+          ? `Basecamp is no longer supported. Run bercail todo target add NAME <Fizzy board URL>, then remove [todo] and [todo.basecamp] from ${file}. To set a default, run bercail todo route --default NAME`
+          : `todo target "${name}" uses Basecamp, which is no longer supported. Run bercail todo target add ${name} <Fizzy board URL> or bercail todo target rm ${name}`,
+      );
+    }
+    if (backend !== "fizzy") {
+      return yield* fail(
+        old
+          ? `unknown [todo] backend "${backend}" in ${file}; bercail has: fizzy`
+          : `todo target "${name}" names backend "${backend}", which bercail does not have (it has: fizzy)`,
       );
     }
     const from = old ? `[todo.${backend}] in ${file}` : `${dirname(file)}/todo.json`;
-    return yield* list({ name, fields, from }).pipe(
+    return yield* fizzy({ name, fields, from }).pipe(
       Effect.flatMap(read),
       Effect.timeoutOrElse({
         duration: seconds * 1000,
