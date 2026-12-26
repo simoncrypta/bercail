@@ -282,7 +282,7 @@ const trailAsk = "Create a trail on entire.com? The team sees it; it pushes no b
 const trailHeadless =
   "A headless run does not create trails on entire.com. Put the trail you need in your report, and Shep or the person creates it.";
 const cleanupAsk =
-  "Retire this worktree? bercail cleanup archives its .bercail/, ends its desk, removes the worktree and closes its space. The branch stays.";
+  "Retire this worktree? bercail cleanup archives its .bercail/, ends its desk, removes the worktree and closes its space. It may delete the local branch only once its work is on the trunk.";
 const cleanupGoneAsk =
   "Record this gone checkout as retired? bercail cleanup --gone removes nothing but an empty folder left there: it notes in retired.jsonl that the checkout went with nothing lost, so its job's next dispatch starts a new desk.";
 const cleanupHeadless =
@@ -6205,6 +6205,14 @@ async function pinGone(read: Read, path: string) {
   };
 }
 
+// The main checkout owns the job and decides whether Shep may retire a linked worktree.
+async function cleanupMain(read: Read, worktree: string): Promise<string> {
+  const listed = await read("git", ["-C", worktree, "worktree", "list", "--porcelain", "-z"], worktree);
+  const [first, kind] = listed.split("\0", 2);
+  if (!first.startsWith("worktree /") || kind === "bare") fail(`no main checkout for ${worktree}`);
+  return realpathSync(first.slice("worktree ".length));
+}
+
 // The job the worktree's latest handoff names, and it again as closedJob while it reads closed:
 // a cleanup card pins both, so its worker runs nothing once that job is open again or another
 // job is named, and a card asked while it was open runs once it closes (changedFacts). A job
@@ -6215,8 +6223,7 @@ async function pinJob(read: Read, worktree: string): Promise<{ job?: string; clo
   if (issue === undefined || issue === null) return {};
   if (typeof issue !== "string" || !/^(trail:[1-9][0-9]{0,8}|[a-z0-9][\w.-]*)$/i.test(issue))
     fail(`the handoff of ${worktree} names a job the guard cannot read`);
-  const listed = await read("git", ["-C", worktree, "worktree", "list", "--porcelain"], worktree);
-  const main = listed.split("\n")[0].slice("worktree ".length);
+  const main = await cleanupMain(read, worktree);
   const trail = issue.startsWith("trail:");
   const out = await (
     trail
@@ -7012,12 +7019,22 @@ async function handOff(
 async function optedIn(
   command: string,
   input: GuardInput,
-  notBeside: () => Promise<string | undefined>,
+  notBeside: (cleanup?: string) => Promise<string | undefined>,
 ): Promise<{ command: string; why: string } | { missed: string } | undefined> {
   const op = guardOperation(command, input.cwd, input.home);
   if (typeof op === "string" || !mayRunOp(op)) return undefined;
-  const beside = await notBeside();
-  if (beside) return { missed: beside };
+  if (op.kind !== "cleanup") {
+    const beside = await notBeside();
+    return beside ? { missed: beside } : pinnedOptIn(op);
+  }
+  const run = await pinnedOptIn(op);
+  if ("missed" in run) return run;
+  const beside = await notBeside(run.command);
+  return beside ? { missed: beside } : run;
+}
+
+// Check a single operation, including a sibling, without considering the rest of the message.
+async function pinnedOptIn(op: GuardOp): Promise<{ command: string; why: string } | { missed: string }> {
   // Before any read.
   const differs = bashDiffers();
   if (differs) return { missed: differs };
@@ -7370,7 +7387,7 @@ async function secondChange(facts: GuardFacts, read: Read, dir: string): Promise
   return `trail ${facts.argv[3]} already has ${names} open in this repo: linking ${branch} opens another change, and Entire never unlinks the old one. Push the job's work to that change's branch instead (merge the trunk in, or a restack's lease push)`;
 }
 
-// The folder whose repo's policy speaks for these facts; a gone checkout's, its handoff's repo.
+// The folder the card binds to; for a gone checkout, its handoff's repo.
 export const factsDir = (facts: GuardFacts) =>
   facts.kind === "trail merge"
     ? facts.checkout
@@ -7393,7 +7410,7 @@ export async function guardDefault(facts: GuardFacts, read: Read = readOut): Pro
       why: "a cleanup --gone is local: it only records that the gone checkout is retired, and removes an empty folder left there",
     };
   if (facts.kind === "cleanup")
-    return { defaults: true, why: "a cleanup is local: the worktree goes, and its branch stays" };
+    return { defaults: true, why: "a cleanup is local: its branch can go only once its work is on the trunk" };
   if (facts.kind === "command" && "trust" in facts)
     return waits("trusting a repo's policy file is the person's call, and only their Allow makes it");
   if (facts.kind === "command" && "tag" in facts)
@@ -7459,8 +7476,9 @@ export async function withoutCard(facts: GuardFacts, read: Read = readOut): Prom
   if (!name) return { run: false, why: "shep_may_run names no such operation" };
   const held = cardWhy(facts);
   if (held) return { run: false, why: held };
-  const dir = factsDir(facts);
+  const at = factsDir(facts);
   try {
+    const dir = facts.kind === "cleanup" ? await cleanupMain(read, at) : at;
     const policy = await policyOf(read, dir);
     if (!policy.shepMayRun.includes(name))
       return { run: false, why: `the trusted policy that ${dir} reads does not list "${name}" in shep_may_run` };
@@ -8031,8 +8049,9 @@ export default function (pi: ExtensionAPI) {
     // input with none of this call's lookups.
     const start = guardInput;
     const gitSteps: string[] = [];
-    const notBeside = async () => {
+    const notBeside = async (cleanup?: string) => {
       if (!siblings.length) return notAlone;
+      const cleanups = cleanup ? new Set([cleanup]) : undefined;
       // Calls of the message with a git step: past one, the guard refuses the later ones.
       let steps = gitSteps.length ? 1 : 0;
       for (const call of siblings) {
@@ -8055,6 +8074,18 @@ export default function (pi: ExtensionAPI) {
           typeof args.path === "string" ? args.path : undefined,
           lookups,
         );
+        // Only cleanups may share this exception. Compare pinned commands so two paths
+        // to the same worktree cannot start two retirements together.
+        if (cleanups && decision.action === "ask" && bash) {
+          const op = guardOperation(args.command as string, start.cwd, start.home);
+          if (typeof op !== "string" && op.kind === "cleanup") {
+            const run = await pinnedOptIn(op);
+            if ("command" in run && !cleanups.has(run.command)) {
+              cleanups.add(run.command);
+              continue;
+            }
+          }
+        }
         if (decision.action !== "allow")
           return `it was one of ${siblings.length + 1} tool calls in its message, and the guard ${decision.action === "block" ? "refuses" : "asks about"} a ${call.name} call beside it; send it alone`;
         if (own.length && ++steps > 1)
@@ -8122,8 +8153,8 @@ export default function (pi: ExtensionAPI) {
           ? shown
           : webHost(event.toolName, input);
     // Shep never waits on a confirm: an ask runs with no card where its repo opts in
-    // (shep_may_run), goes to a worker, or is refused. Only beside calls the guard lets run
-    // as they are, so nothing it would ask about runs beside it (bercail-dt2d).
+    // (shep_may_run), goes to a worker, or is refused. Only distinct, opted-in cleanups
+    // may run beside one another. Other siblings must be allowed as written.
     if (decision.action === "ask" && guardInput.role === "shep") {
       const opted = command === undefined ? undefined : await optedIn(command, guardInput, notBeside);
       const direct = opted && "command" in opted ? opted : undefined;

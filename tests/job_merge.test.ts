@@ -132,10 +132,22 @@ it("job merge leaves the desk where shep_may_run does not list cleanup, and name
   await direct(String.raw`repo_with '["trail merge"]'`);
   await check('out="$("$BERCAIL" job merge trail:3 --repo "$MAIN" 2>&1)" || fail "job merge: $out"');
   await check('[[ "$(jq -r .phase "$STATE/trail-3.json")" == complete ]] || fail "the trail is not complete"');
-  await check(String.raw`[[ "$out" == "merged app/9; trail:3 is complete"$'\n'"its desk's worktree $WT stays: the trusted policy that $WT reads does not list \"cleanup\" in shep_may_run. Retire it with this command alone in its message: bercail cleanup $WT" ]] \
+  await check(String.raw`[[ "$out" == "merged app/9; trail:3 is complete"$'\n'"its desk's worktree $WT stays: the trusted policy that $MAIN reads does not list \"cleanup\" in shep_may_run. Retire it with this command alone in its message: bercail cleanup $WT" ]] \
       || fail "job merge said: $out"`);
   await check('[[ -d "$WT" ]] || fail "the worktree went"');
   await check(String.raw`! grep -q '^hc kill' "$LOG" || fail "a terminal was ended: $(grep '^hc' "$LOG")"`);
+});
+
+it("job merge leaves the desk when only the worktree still has the trusted cleanup policy", async (ctx) => {
+  const { check, direct, localOut } = await fixture(ctx);
+  await localOut("child");
+  await direct(String.raw`repo_with '["cleanup"]'
+    echo '# not trusted yet' >>"$MAIN/.bercail/policy.toml"`);
+  await check('out="$("$BERCAIL" job merge trail:3 --repo "$MAIN" 2>&1)" || fail "job merge: $out"');
+  await check(
+    String.raw`[[ "$out" == *"the trusted policy that $MAIN reads does not list \"cleanup\""* ]] || fail "job merge said: $out"`,
+  );
+  await check('[[ -d "$WT" ]] || fail "the worktree went"');
 });
 
 it("job merge keeps the merge, and the worktree, when cleanup refuses work nobody reviewed", async (ctx) => {

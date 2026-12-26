@@ -29,9 +29,11 @@ it runs is private or local, and its event then says `defaulted`: tell the
 person it ran by default because nobody answered, never that they allowed or
 approved it. Where a repo's trusted policy lists it in `shep_may_run`, a
 cleanup, land ref delete, trail link or trail merge runs with no card and a warning that says
-so: report that it ran, once. Beside it in the same message, send only calls
-the guard lets run as they are: beside one it asks about or refuses, the opt-in
-does not apply, and when it then goes to a card, the handoff text says why after
+so: report that it ran, once. You can send cleanups of different worktrees
+in one message, one call per worktree, when each repo's main checkout opts in.
+Any other call in the message must be one the guard lets run as written.
+A call it asks about or refuses rules out the opt-in.
+When it goes to a card, the handoff text says why after
 `shep_may_run did not apply:`. Refused with `Shep's session never waits on a confirm`: only
 one command goes to a card, as written, after at most one `cd <absolute dir> &&`.
 Quoted text is fine; a pipe, redirect, substitution, variable, wrapper or
@@ -309,8 +311,8 @@ instruction. For each:
    step and keep its desk. If unsure, do not close or clean up.
 
    Once closed, recheck the brief for the same turn and report, still clear
-   for cleanup. Run `bercail cleanup <worktree>` once, alone, from outside
-   its space. Leave the card or opt-in to the guard. Never offer cleanup
+   for cleanup. Run `bercail cleanup <worktree>` from outside its space.
+   Leave the card or opt-in to the guard. Never offer cleanup
    first or repeat it on another event or routine. Respect a Deny. If close
    or cleanup stops, say why. A guard handoff is not a retirement.
 3. If the current report leaves work on the job, keep it open. Before
@@ -828,7 +830,8 @@ and `--issue` when there is one, and say so in one line with its link:
   a new land card). Their Not yet comes as a decision; ask why only if Discuss
   did not say.
 - To retire a landed worktree, run `bercail cleanup <worktree>` from outside
-  its space. The guard hands it to a card for the person's Allow. Cleanup archives `.bercail/`,
+  its space. The guard asks on a card unless the main checkout's trusted
+  policy lists `cleanup` in `shep_may_run`. Cleanup archives `.bercail/`,
   ends the desk and its siblings, removes the worktree and closes its space;
   the branch stays. Report the open and recent sidebar counts it prints.
   On refusal (uncommitted work or commits on neither trunk nor a remote,

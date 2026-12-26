@@ -2311,7 +2311,7 @@ function session(
   // Pi ends the assistant message, then checks its calls. ended: false checks a call with no
   // message_end. siblings: the commands of the message's other bash calls, as Pi parsed them,
   // or another tool's call as { tool, args }.
-  const bash = async (command: string, { ended = true, siblings = [] as unknown[] } = {}) => {
+  const message = async (command: string, { ended = true, siblings = [] as unknown[] } = {}) => {
     const id = `c${calls++}`;
     const content = [command, ...siblings].map((text, i) => {
       const other = (text as { tool?: unknown })?.tool;
@@ -2323,6 +2323,9 @@ function session(
       };
     });
     if (ended) await handlers.message_end({ message: { role: "assistant", content } }, ctx);
+    return content;
+  };
+  const checkBash = async (id: string, command: string) => {
     const input = { command };
     const result = (await handlers.tool_call({ toolName: "bash", toolCallId: id, input }, ctx)) as
       | { block: true; reason: string }
@@ -2330,7 +2333,9 @@ function session(
     ran.command = input.command;
     return result;
   };
-  return { bash, confirm, exec, ran };
+  const bash = async (command: string, options?: Parameters<typeof message>[1]) =>
+    checkBash((await message(command, options))[0].id, command);
+  return { bash, message, checkBash, confirm, exec, ran };
 }
 let approve: string | null = null;
 const asks = () => join(dir, "state/bercail/guard-asks");
@@ -3492,19 +3497,71 @@ test("a listed link's sibling gets the guard's decision on it alone, not one mad
   expect(await shep.bash(link, { siblings: [pushes] })).toMatchObject(handedOff(why));
 });
 
-// The 02:26 cleanup: runner-real-gateway's branch held Lesentiel's policy from before
-// shep_may_run, and a cleanup reads its worktree's own policy.
-test("a cleanup whose worktree's policy lists no cleanup goes to a card that names the folder it read", async () => {
+test("a cleanup uses the main checkout's grant even when the worktree holds an older policy", async () => {
   const worktree = join(dir, "runner-real-gateway");
   git("worktree", "add", "-q", worktree, "feature");
-  const { shep, world } = lesentiel((folder) => ({
-    policy: folder === worktree ? {} : { shep_may_run: ["cleanup", "trail link", "trail merge"] },
-    entire: true,
+  const { bin, shep, world } = lesentiel((folder) => ({
+    policy: folder === repo ? { shep_may_run: ["cleanup"] } : {},
   }));
   world(repo, worktree);
-  const why = `the trusted policy that ${worktree} reads does not list "cleanup" in shep_may_run`;
+  expect(await shep.bash(`bercail cleanup ${worktree}`)).toBeUndefined();
+  expect(shep.ran.command).toBe(`cd / && GIT_TERMINAL_PROMPT=0 ${join(bin, "bercail")} cleanup ${worktree}`);
+});
+
+test("a worktree cannot grant itself cleanup when the main checkout does not list it", async () => {
+  const worktree = join(dir, "repo.topic");
+  git("worktree", "add", "-q", worktree, "feature");
+  const { shep, world } = lesentiel((folder) => ({
+    policy: folder === worktree ? { shep_may_run: ["cleanup"] } : {},
+  }));
+  world(repo, worktree);
+  const why = `the trusted policy that ${repo} reads does not list "cleanup" in shep_may_run`;
   expect(await shep.bash(`bercail cleanup ${worktree}`)).toMatchObject(handedOff(why));
   expect(handoffLog()).toStrictEqual([expect.stringContaining(`shep_may_run did not apply: ${why}.`)]);
+});
+
+test("Shep can send two listed cleanups in one message, each pinned to its own worktree", async () => {
+  const first = join(dir, "repo.first");
+  const second = join(dir, "repo.second");
+  git("worktree", "add", "-q", first, "feature");
+  git("worktree", "add", "-q", "--detach", second);
+  const { bin, shep, world } = lesentiel(() => ({ policy: { shep_may_run: ["cleanup"] } }));
+  world(repo, first, second);
+  const commands = [first, second].map((path) => `bercail cleanup ${path}`);
+  const calls = await shep.message(commands[0], { siblings: [commands[1]] });
+  for (const [i, call] of calls.entries()) {
+    expect(await shep.checkBash(call.id, commands[i])).toBeUndefined();
+    expect(shep.ran.command).toBe(`cd / && GIT_TERMINAL_PROMPT=0 ${bin}/${commands[i]}`);
+  }
+  expect(cards(shep)).toBe(0);
+});
+
+test("a listed cleanup still asks beside another call that cannot run with it", async () => {
+  const first = join(dir, "repo.first");
+  const second = join(dir, "repo.second");
+  git("worktree", "add", "-q", first, "feature");
+  git("worktree", "add", "-q", "--detach", second);
+  const other = join(dir, "other");
+  execFileSync("git", ["clone", "-q", repo, other]);
+  const alias = join(dir, "alias");
+  symlinkSync(first, alias);
+  const { shep, world } = lesentiel((folder) => ({
+    policy: folder === other ? {} : { shep_may_run: ["cleanup", "trail link"] },
+  }));
+  world(repo, first, second, other);
+  const cleanup = `bercail cleanup ${first}`;
+  const beside = `bercail cleanup ${second}`;
+  const asked =
+    "it was one of 2 tool calls in its message, and the guard asks about a bash call beside it; send it alone";
+  const link = `cd ${repo} && entire trail link 109 --branch main --no-auto-merge`;
+  for (const command of [`bercail cleanup ${other}`, `bercail cleanup ${alias}`, link])
+    expect(await shep.bash(cleanup, { siblings: [command] }), command).toMatchObject(handedOff(asked));
+  expect(await shep.bash(link, { siblings: [cleanup] })).toMatchObject(handedOff(asked));
+  const refused =
+    "it was one of 3 tool calls in its message, and the guard refuses a bash call beside it; send it alone";
+  expect(await shep.bash(cleanup, { siblings: [beside, "git push --force"] })).toMatchObject(handedOff(refused));
+  handoffs({ path: second, issue: "bc-1" });
+  expect(await shep.bash(cleanup, { siblings: [beside] })).toMatchObject(handedOff(asked));
 });
 
 // A miss's reason reads an origin URL and helpers' output; a token in either is not shown.

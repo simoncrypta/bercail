@@ -4800,7 +4800,11 @@ test("bercail cleanup asks the person in every role that can write, and nowhere 
     for (const input of [tui, shep, { ...tui, role: "builder" }]) {
       const got = decision(command, input);
       assertEqual(got.action, "ask", `${command} → ${JSON.stringify(got)}`);
-      assertMatch(got.reason ?? "", /archives its \.bercail\/.*The branch stays/, command);
+      assertMatch(
+        got.reason ?? "",
+        /archives its \.bercail\/.*local branch only once its work is on the trunk/,
+        command,
+      );
     }
     for (const input of [headless, auto, { ...headless, role: "shep-bg" }])
       blocked(command, input, /only where the person can say yes/);
