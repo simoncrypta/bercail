@@ -22,7 +22,7 @@ setup() {
   export FREE_KIB="$BATS_TEST_TMPDIR/free-kib" NODE_OPTIONS="--import=\"$ROOT/tests/free_memory.mjs\""
   memory 4194304
   STATE="$XDG_STATE_HOME/bercail/shep" ROUTINE="$XDG_STATE_HOME/bercail/routines/issues"
-  RECORDS="$XDG_STATE_HOME/bercail/handoffs.jsonl" CONFIG="$XDG_CONFIG_HOME/bercail/config.toml"
+  CONFIG="$XDG_CONFIG_HOME/bercail/config.toml"
   ERR="$BATS_TEST_TMPDIR/err"
   mkdir -p "$HC_DATA" "$STATE/inbox" "$XDG_CONFIG_HOME/bercail"
   echo '[]' >"$HC_DATA/terminals.json"
@@ -71,7 +71,7 @@ SH
     printf '.beads/\n' >>"$HOME/Work/$repo/.git/info/exclude"
     echo '[]' >"$HOME/Work/$repo/.beads/fake/issues.json"
   done
-  APP="$(cd "$HOME/Work/app" && pwd -P)" OTHER="$(cd "$HOME/Work/other" && pwd -P)"
+  APP="$(cd "$HOME/Work/app" && pwd -P)"
   clock $((DAY + 36000))
 }
 
@@ -171,121 +171,6 @@ source_command() {
   printf 'source = "command"\nsource_command = ["~/bin/issues", "--ready"]\n' >>"$CONFIG"
 }
 
-
-@test "the issues routine does not offer an issue said Not now to for 7 days, then offers it again and names that card" {
-  local token
-  issue app-1 1 2026-11-01T08:00:00Z
-  issue app-2 2 2026-11-01T08:00:00Z
-  token="$(card app-1)"
-  answered "$token" "Not now" 2026-11-24T10:00:00.000Z
-  clock $((DAY + 36000 + 7 * 86400 - 1))
-  offers app-2
-  clock $((DAY + 36000 + 7 * 86400))
-  offers app-1 "P1, created 2026-11-01; asked before as $token: Not now on 2026-11-24"
-}
-
-@test "the issues routine never offers an issue said Skip this issue to" {
-  issue app-1 1 2026-11-01T08:00:00Z
-  issue app-2 2 2026-11-01T08:00:00Z
-  answered "$(card app-1)" "Skip this issue" 2026-11-24T10:00:00.000Z
-  clock $((DAY + 400 * 86400))
-  offers app-2
-}
-
-@test "the issues routine takes a Not now only from its own card: not another topic's, another repo's, or one still waiting" {
-  issue app-1 1 2026-11-01T08:00:00Z
-  issue app-1 1 2026-11-01T08:00:00Z "" "$OTHER"
-  answered "$(card app-1 routine:other)" "Not now" 2026-11-24T10:00:00.000Z
-  answered "$(card app-1 routine:issues "$OTHER")" "Not now" 2026-11-24T10:00:00.000Z
-  card app-1 >/dev/null
-  offers app-1 "P1, created 2026-11-01"
-}
-
-@test "the issues routine keeps an issue said Start to its pick while no desk or record has it, and names a card withdrawn" {
-  local start gone
-  issue app-1 1 2026-11-01T08:00:00Z
-  start="$(card app-1)"
-  answered "$start" Start 2026-11-24T09:00:00.000Z
-  offers app-1 "P1, created 2026-11-01; asked before as $start: Start on 2026-11-24"
-  ledger '.requests = []'
-  gone="$(card app-1)"
-  withdrawn "$gone" 2026-11-24T09:30:00.000Z
-  offers app-1 "P1, created 2026-11-01; asked before as $gone: withdrawn on 2026-11-24"
-}
-
-@test "the issues routine offers its issue however many desks work and heavy jobs wait, and nothing under 4 GiB of free memory" {
-  issue app-1 2 2026-11-01T08:00:00Z
-  desk t1 "$OTHER" working
-  desk t2 "$APP" working
-  desk t3 "$HOME" working
-  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
-  echo 'tests/run.sh, waiting' >"$XDG_STATE_HOME/bercail/test-slots/wait.000000000001.$$"
-  offers app-1
-  rm "$APP/.beads/fake/argv"
-  memory 3145728
-  loaded "0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB"
-  [[ ! -e "$APP/.beads/fake/argv" ]] || fail "it read the source under load: $(cat "$APP/.beads/fake/argv")"
-}
-
-@test "only the desk created by a Start card holds the routine's desk slot" {
-  issue app-1 2 2026-11-01T08:00:00Z
-  issue app-2 2 2026-11-02T08:00:00Z '{"status": "in_progress"}'
-  issue app-3 2 2026-11-03T08:00:00Z '{"status": "in_progress"}'
-  # app-3's desk was started by hand: no card of the routine's says Start.
-  desk t3 "$APP" idle app-3
-  offers app-1
-  local token file="$APP/.beads/fake/issues.json"
-  token="$(card app-2)"
-  desk t2 "$APP" "done" app-2
-  answered "$token" Start 2026-11-24T09:00:00.000Z
-  offers app-1  # The manual desk predates the answer; Start has not dispatched it.
-  jq --arg token "$token" '(.[] | select(.id == "app-2")).metadata.bercail_task.creation =
-    {id: $token, result: {desk: "t2"}}' "$file" >"$file.tmp"
-  mv "$file.tmp" "$file"
-  loaded "desk t2 on app-2, which it offered, is still open"
-}
-
-@test "the issues routine offers nothing while the repo's review queue is over its review budget" {
-  issue app-1 2 2026-11-01T08:00:00Z
-  issue app-9 2 2026-10-01T08:00:00Z '{"status": "in_progress"}'
-  mkdir -p "$APP/.bercail"
-  printf 'review_budget = 6\n' >"$APP/.bercail/policy.toml"
-  git -C "$APP" add .bercail/policy.toml
-  git -C "$APP" commit -qm policy
-  # app-9's desk is done, with 6 lines staged for the person's review.
-  git -C "$APP" worktree add -q -b export "$APP.export"
-  seq 1 6 >"$APP.export/export.txt"
-  git -C "$APP.export" add export.txt
-  jq -nc --arg p "$APP.export" '{v: 1, path: $p, branch: "export", issue: "app-9", desk: "t9"}' >"$RECORDS"
-  desk t9 "$APP.export" "done" app-9
-  offers app-1
-  seq 1 7 >"$APP.export/export.txt"
-  git -C "$APP.export" add export.txt
-  loaded "7 lines wait on review in $APP, over its budget of 6"
-}
-
-@test "the issues routine fails, and is never under load, when hc does not list the desks, even with status 75" {
-  issue app-1 2 2026-11-01T08:00:00Z
-  echo 75 >"$HC_DATA/status"
-  fails "hc did not list the desks"
-}
-
-@test "the issues routine fails when bd does not list the issues, even with status 75, or lists something else" {
-  issue app-1 2 2026-11-01T08:00:00Z
-  echo 75 >"$APP/.beads/fake/status"
-  fails "bd could not list the ready issues of $APP (bd ready --json -l routine, status 75)"
-  rm "$APP/.beads/fake/status"
-  for body in '' 'null' '{"id": "app-1"}' '[1]' 'not json'; do
-    printf '%s\n' "$body" >"$APP/.beads/fake/ready.json"
-    fails "bd listed the ready issues of $APP as something other than a JSON array of issues" || fail "for: $body"
-  done
-}
-
-@test "the issues routine fails when the question ledger cannot be read" {
-  issue app-1 2 2026-11-01T08:00:00Z
-  echo 'not a ledger' >"$STATE/questions.json"
-  fails "the question ledger could not be read (bercail shep questions --json --all)"
-}
 
 @test "issues does not offer a skipped job when only a backup of its ledger remains" {
   issue app-1 2 2026-11-01T08:00:00Z

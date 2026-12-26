@@ -137,8 +137,8 @@ tests/routine_enable.test.ts	0.572
 tests/routine_entire_dispatch.bats	2.616
 tests/routine_entire_dispatch.test.ts	4.953
 tests/routine_findings.test.ts	0.116
-tests/routine_issues.bats	60.148
-tests/routine_issues.test.ts	11.288
+tests/routine_issues.bats	23.507
+tests/routine_issues.test.ts	20.247
 tests/routine_loop.bats	68.424
 tests/routine_mistakes.bats	1.176
 tests/routine_mistakes.test.ts	5.599

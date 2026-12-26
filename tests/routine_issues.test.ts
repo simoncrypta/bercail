@@ -1,8 +1,8 @@
 // The issues routine (src/routineIssues.ts): which ready issue it offers, from
 // a stand-in bd and hc, and the fixed clock; real git. Each test has its own HOME.
-// The first nine cases of tests/routine_issues.bats; the rest stay there.
+// The first nineteen cases of tests/routine_issues.bats; the rest stay there.
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type TestContext } from "vite-plus/test";
 import { config, home, posixOnly, ROOT } from "./routine_fixture.ts";
@@ -27,9 +27,16 @@ function issues(ctx: TestContext) {
   env.BERCAIL_SHEP_QUEUE_WAIT = "120";
   env.FREE_KIB = join(dir, "free-kib");
   env.NODE_OPTIONS = `--import="${ROOT}/tests/free_memory.mjs"`;
-  writeFileSync(env.FREE_KIB, "4194304\n");
-  // date +%s: 2026-11-24 10:00 UTC, the fixed clock the Bats setup used.
-  stub("date", `[ "$1" = "+%s" ] && echo ${DAY + 36000} || exec /usr/bin/date "$@"`);
+  // memory KIB: the memory free, of 32 GiB. 4 GiB, setup's, is the least a desk may start with.
+  function memory(kib: number) {
+    writeFileSync(env.FREE_KIB!, `${kib}\n`);
+  }
+  memory(4194304);
+  // clock EPOCH: date +%s says EPOCH from now on.
+  function clock(epoch: number) {
+    stub("date", `[ "$1" = "+%s" ] && echo ${epoch} || exec /usr/bin/date "$@"`);
+  }
+  clock(DAY + 36000); // 2026-11-24 10:00 UTC, the fixed clock the Bats setup used.
   const STATE = join(env.XDG_STATE_HOME, "bercail/shep");
   const RECORDS = join(env.XDG_STATE_HOME, "bercail/handoffs.jsonl");
   const CONFIG = join(env.XDG_CONFIG_HOME, "bercail/config.toml");
@@ -100,10 +107,11 @@ git_init "$1"`,
   }
   const APP = repo("app");
   const OTHER = repo("other");
-  // issue ID PRIORITY CREATED [FIELDS-JSON]: an open issue of app, labelled
-  // routine, as bd ready --json --brief prints one. FIELDS replaces or adds fields.
-  function issue(id: string, priority: number, created: string, fields?: object) {
-    const file = join(APP, ".beads/fake/issues.json");
+  // issue ID PRIORITY CREATED [FIELDS-JSON] [REPO]: an open issue of app, or of
+  // REPO, labelled routine, as bd ready --json --brief prints one. FIELDS replaces
+  // or adds fields.
+  function issue(id: string, priority: number, created: string, fields?: object, repo = APP) {
+    const file = join(repo, ".beads/fake/issues.json");
     const rows = JSON.parse(readFileSync(file, "utf8"));
     rows.push({
       id,
@@ -173,7 +181,99 @@ git_init "$1"`,
     expect(text.split("\n").at(-1) ?? "", "its last line on stderr").toBe(`error: ${why}`);
   }
 
-  return { env, APP, OTHER, RECORDS, CONFIG, issue, desk, merged, offers, fails };
+  function question(op: string, input: object) {
+    const result = spawnSync(join(ROOT, "bin/bercail"), ["shep", "question", op], {
+      cwd: ROOT,
+      env,
+      input: JSON.stringify(input),
+      encoding: "utf8",
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`${op} failed: ${result.stderr}`);
+    return result.stdout;
+  }
+  // card ISSUE [TOPIC] [REPO]: the routine's Start card on ISSUE, asked through
+  // the real question CLI as Shep asks it; prints its token.
+  function card(issueId: string, topic = "routine:issues", repo = APP) {
+    const created = JSON.parse(
+      question("create", {
+        requestId: `ask-${issueId}-${topic}-${repo}`,
+        kind: "planning",
+        prompt: `Start a desk on ${issueId}?`,
+        options: ["Start", "Not now", "Skip this issue"],
+        origin: { event: "routine:issues:20261124T100000Z", session: "shep-1", entry: null },
+        repo,
+        issue: issueId,
+        topic,
+        desk: null,
+        base: null,
+        action: null,
+      }),
+    );
+    return `${created.id}@${created.revision}`;
+  }
+  // ledger [JQ ARGS...] FILTER: rewrite the question ledger with JQ.
+  function ledger(...args: string[]) {
+    const file = join(STATE, "questions.json");
+    const out = execFileSync("jq", [...args, file], { env, encoding: "utf8" });
+    writeFileSync(file, out);
+  }
+  // answered TOKEN CHOICE AT: the person picked CHOICE on the panel, at AT.
+  function answered(token: string, choice: string, at: string) {
+    question("answer", { requestId: `pick-${token}`, token, choice, source: "panel picker" });
+    ledger(
+      "--arg",
+      "id",
+      token.split("@")[0]!,
+      "--arg",
+      "at",
+      at,
+      "(.questions[] | select(.id == $id) | .answer.at) = $at",
+    );
+  }
+  // withdrawn TOKEN AT: Shep withdrew the card, at AT.
+  function withdrawn(token: string, at: string) {
+    question("withdraw", { requestId: `drop-${token}`, token, reason: "moot" });
+    ledger(
+      "--arg",
+      "id",
+      token.split("@")[0]!,
+      "--arg",
+      "at",
+      at,
+      "(.questions[] | select(.id == $id) | .withdrawal.at) = $at",
+    );
+  }
+  // loaded WHY: under load the query offers nothing: status 75, WHY alone on
+  // stderr, nothing on stdout.
+  function loaded(why: string) {
+    const result = query();
+    expect(result.status, result.stderr).toBe(75);
+    expect(strip(result.stdout), "its stdout").toBe("");
+    expect(strip(result.stderr), "its stderr").toBe(why);
+  }
+
+  return {
+    env,
+    APP,
+    OTHER,
+    RECORDS,
+    CONFIG,
+    STATE,
+    HC_DATA,
+    issue,
+    desk,
+    clock,
+    memory,
+    card,
+    ledger,
+    answered,
+    withdrawn,
+    merged,
+    offers,
+    fails,
+    loaded,
+  };
 }
 
 posixOnly(
@@ -279,4 +379,157 @@ posixOnly("the issues routine skips an issue a dispatch recorded its task on", (
   issue("app-1", 1, "2026-11-01T08:00:00Z", { metadata: { bercail_task: { v: 2, owner: null } } });
   issue("app-2", 2, "2026-11-01T08:00:00Z");
   offers("app-2");
+});
+
+posixOnly(
+  "the issues routine does not offer an issue said Not now to for 7 days, then offers it again and names that card",
+  (ctx) => {
+    const { issue, card, answered, clock, offers } = issues(ctx);
+    issue("app-1", 1, "2026-11-01T08:00:00Z");
+    issue("app-2", 2, "2026-11-01T08:00:00Z");
+    const token = card("app-1");
+    answered(token, "Not now", "2026-11-24T10:00:00.000Z");
+    clock(DAY + 36000 + 7 * 86400 - 1);
+    offers("app-2");
+    clock(DAY + 36000 + 7 * 86400);
+    offers("app-1", `P1, created 2026-11-01; asked before as ${token}: Not now on 2026-11-24`);
+  },
+);
+
+posixOnly("the issues routine never offers an issue said Skip this issue to", (ctx) => {
+  const { issue, card, answered, clock, offers } = issues(ctx);
+  issue("app-1", 1, "2026-11-01T08:00:00Z");
+  issue("app-2", 2, "2026-11-01T08:00:00Z");
+  answered(card("app-1"), "Skip this issue", "2026-11-24T10:00:00.000Z");
+  clock(DAY + 400 * 86400);
+  offers("app-2");
+});
+
+posixOnly(
+  "the issues routine takes a Not now only from its own card: not another topic's, another repo's, or one still waiting",
+  (ctx) => {
+    const { OTHER, issue, card, answered, offers } = issues(ctx);
+    issue("app-1", 1, "2026-11-01T08:00:00Z");
+    issue("app-1", 1, "2026-11-01T08:00:00Z", undefined, OTHER);
+    answered(card("app-1", "routine:other"), "Not now", "2026-11-24T10:00:00.000Z");
+    answered(card("app-1", "routine:issues", OTHER), "Not now", "2026-11-24T10:00:00.000Z");
+    card("app-1");
+    offers("app-1", "P1, created 2026-11-01");
+  },
+);
+
+posixOnly(
+  "the issues routine keeps an issue said Start to its pick while no desk or record has it, and names a card withdrawn",
+  (ctx) => {
+    const { issue, card, answered, withdrawn, ledger, offers } = issues(ctx);
+    issue("app-1", 1, "2026-11-01T08:00:00Z");
+    const start = card("app-1");
+    answered(start, "Start", "2026-11-24T09:00:00.000Z");
+    offers("app-1", `P1, created 2026-11-01; asked before as ${start}: Start on 2026-11-24`);
+    ledger(".requests = []");
+    const gone = card("app-1");
+    withdrawn(gone, "2026-11-24T09:30:00.000Z");
+    offers("app-1", `P1, created 2026-11-01; asked before as ${gone}: withdrawn on 2026-11-24`);
+  },
+);
+
+posixOnly(
+  "the issues routine offers its issue however many desks work and heavy jobs wait, and nothing under 4 GiB of free memory",
+  (ctx) => {
+    const { env, APP, OTHER, issue, desk, offers, memory, loaded } = issues(ctx);
+    issue("app-1", 2, "2026-11-01T08:00:00Z");
+    desk("t1", OTHER, "working");
+    desk("t2", APP, "working");
+    desk("t3", env.HOME!, "working");
+    const slots = join(env.XDG_STATE_HOME!, "bercail/test-slots");
+    mkdirSync(slots, { recursive: true });
+    writeFileSync(join(slots, `wait.000000000001.${process.pid}`), "tests/run.sh, waiting\n");
+    offers("app-1");
+    rmSync(join(APP, ".beads/fake/argv"));
+    memory(3145728);
+    loaded("0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB");
+    if (existsSync(join(APP, ".beads/fake/argv"))) {
+      throw new Error(`it read the source under load: ${readFileSync(join(APP, ".beads/fake/argv"), "utf8")}`);
+    }
+  },
+);
+
+posixOnly("only the desk created by a Start card holds the routine's desk slot", (ctx) => {
+  const { APP, issue, desk, offers, card, answered, loaded } = issues(ctx);
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  issue("app-2", 2, "2026-11-02T08:00:00Z", { status: "in_progress" });
+  issue("app-3", 2, "2026-11-03T08:00:00Z", { status: "in_progress" });
+  // app-3's desk was started by hand: no card of the routine's says Start.
+  desk("t3", APP, "idle", "app-3");
+  offers("app-1");
+  const token = card("app-2");
+  desk("t2", APP, "done", "app-2");
+  answered(token, "Start", "2026-11-24T09:00:00.000Z");
+  offers("app-1"); // The manual desk predates the answer; Start has not dispatched it.
+  const file = join(APP, ".beads/fake/issues.json");
+  const rows = JSON.parse(readFileSync(file, "utf8"));
+  rows.find((row: { id: string }) => row.id === "app-2").metadata = {
+    bercail_task: { creation: { id: token, result: { desk: "t2" } } },
+  };
+  writeFileSync(file, `${JSON.stringify(rows)}\n`);
+  loaded("desk t2 on app-2, which it offered, is still open");
+});
+
+posixOnly("the issues routine offers nothing while the repo's review queue is over its review budget", (ctx) => {
+  const { env, APP, RECORDS, issue, desk, offers, loaded } = issues(ctx);
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  issue("app-9", 2, "2026-10-01T08:00:00Z", { status: "in_progress" });
+  mkdirSync(join(APP, ".bercail"), { recursive: true });
+  writeFileSync(join(APP, ".bercail/policy.toml"), "review_budget = 6\n");
+  execFileSync("git", ["-C", APP, "add", ".bercail/policy.toml"], { env });
+  execFileSync("git", ["-C", APP, "commit", "-qm", "policy"], { env });
+  // app-9's desk is done, with 6 lines staged for the person's review.
+  execFileSync("git", ["-C", APP, "worktree", "add", "-q", "-b", "export", `${APP}.export`], { env });
+  writeFileSync(join(`${APP}.export`, "export.txt"), "1\n2\n3\n4\n5\n6\n");
+  execFileSync("git", ["-C", `${APP}.export`, "add", "export.txt"], { env });
+  writeFileSync(
+    RECORDS,
+    `${JSON.stringify({ v: 1, path: `${APP}.export`, branch: "export", issue: "app-9", desk: "t9" })}\n`,
+  );
+  desk("t9", `${APP}.export`, "done", "app-9");
+  offers("app-1");
+  writeFileSync(join(`${APP}.export`, "export.txt"), "1\n2\n3\n4\n5\n6\n7\n");
+  execFileSync("git", ["-C", `${APP}.export`, "add", "export.txt"], { env });
+  loaded(`7 lines wait on review in ${APP}, over its budget of 6`);
+});
+
+posixOnly(
+  "the issues routine fails, and is never under load, when hc does not list the desks, even with status 75",
+  (ctx) => {
+    const { HC_DATA, issue, fails } = issues(ctx);
+    issue("app-1", 2, "2026-11-01T08:00:00Z");
+    writeFileSync(join(HC_DATA, "status"), "75\n");
+    fails("hc did not list the desks");
+  },
+);
+
+posixOnly(
+  "the issues routine fails when bd does not list the issues, even with status 75, or lists something else",
+  (ctx) => {
+    const { APP, issue, fails } = issues(ctx);
+    issue("app-1", 2, "2026-11-01T08:00:00Z");
+    writeFileSync(join(APP, ".beads/fake/status"), "75\n");
+    fails(`bd could not list the ready issues of ${APP} (bd ready --json -l routine, status 75)`);
+    rmSync(join(APP, ".beads/fake/status"));
+    for (const body of ["", "null", '{"id": "app-1"}', "[1]", "not json"]) {
+      writeFileSync(join(APP, ".beads/fake/ready.json"), `${body}\n`);
+      try {
+        fails(`bd listed the ready issues of ${APP} as something other than a JSON array of issues`);
+      } catch (error) {
+        throw new Error(`for: ${body}`, { cause: error });
+      }
+    }
+  },
+);
+
+posixOnly("the issues routine fails when the question ledger cannot be read", (ctx) => {
+  const { STATE, issue, fails } = issues(ctx);
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  writeFileSync(join(STATE, "questions.json"), "not a ledger\n");
+  fails("the question ledger could not be read (bercail shep questions --json --all)");
 });
