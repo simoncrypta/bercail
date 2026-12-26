@@ -21,6 +21,7 @@ import { siblingCommand } from "./commands/sibling.ts";
 import { todoCommand } from "./commands/todo.ts";
 import { toolCommand } from "./commands/tool.ts";
 import { version } from "./commands/version.ts";
+import { webCommand } from "./commands/web.ts";
 
 // The commands ported from bash: bin/bercail forwards these and runs the rest.
 export const bercail = Command.make("bercail").pipe(
@@ -48,5 +49,6 @@ export const bercail = Command.make("bercail").pipe(
     siblingCommand,
     todoCommand,
     toolCommand,
+    webCommand,
   ]),
 );

@@ -18,6 +18,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 (with lsof and ps, report missing or stale local PID and port files);
                 on a client, the Herdr app half and that the backend runs this version
   bstack        bercail's Pi setup: status | setup
+  web           status (the web holder's Exa quota and why) | restart (start afresh and ask 1Password
+                once if [bstack] exa_key_ref is set). Run on the backend. Desks still search directly
   scratch       Each agent's TMPDIR (/var/tmp/bercail-<uid>/<pid>, leased by .<pid>): sweep [--dry-run] [--days N]
                 (remove the folders of runs that ended, and your /tmp entries unchanged and unread for N
                 days, 2 by default, that nothing holds; each recorded desk's start and end runs it) | run -- CMD | dir PID
@@ -49,7 +51,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
   update        Re-sync configs, Herdr layout and mod, helper, and skills (a client: the
                 Herdr layout, mods and keys, and the CLI; from a clone, only a clean
                 checkout of the latest release, or BERCAIL_REF=<tag>|HEAD); then names each
-                live Pi still running older bercail code, and how to restart it
+                live Pi still running older bercail code, and how to restart it.
+                Stops the web holder only if its key-handling code changed
   tool          update NAME --path FILE [--version X.Y.Z]: install a tool's release (entire) over FILE,
                 the copy PATH finds, once its archive matches the release's checksums.txt; the guard asks first
   root          --issue ID --why TEXT -- PROGRAM ARG...: one command as root, once you approve it in

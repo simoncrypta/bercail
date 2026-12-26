@@ -1,8 +1,8 @@
 # One confined web reader for every desk
 
-Written 2026-12-23 against `2a799e0b` for bercail-6wm5o. Built so far: the reader,
-the holder's questions and its key, all of slice 1 but `bercail web`. Nothing starts the
-holder yet. Simon picked a fresh reader per question (Q2416) and does not want
+Written 2026-12-23 against `2a799e0b` for bercail-6wm5o. Built so far: slice 1.
+Only `bercail web restart` starts the holder. No desk uses it yet.
+Simon picked a fresh reader per question (Q2416) and does not want
 setup to need a 1Password service account.
 
 **Decided.** Simon approved this plan (Q2418) and Claude Haiku as the reader's last
@@ -164,10 +164,11 @@ What the key's part must hold, and against whom:
 - **What holds it:** a reader gets a fixed environment, and search results with the key
   cut out. The holder says why it stopped in its own words, never `op`'s. The marker
   comes before the prompt. `op` gets no service-account token, so it cannot answer
-  as a desk's account.
+  as a desk's account. `bercail web restart` starts Node with `--disable-sigusr1`,
+  both core limits at zero, no `NODE_OPTIONS` and no desk `op` shim on `PATH`.
 - **Not held:** a program running as Simon can attach to the holder, change its file,
-  remove the marker or run `op read` itself. The debugger port and the core dump
-  ([Its memory](#the-holder)) stay open until `bercail web restart` closes them.
+  remove the marker or run `op read` itself. Until slice 2 the guard does not stop an
+  agent from running `bercail web restart`.
 - **Not known:** whether Exa's hosted server refuses every wrong key. One report says it
   ignores a wrong `x-api-key` and answers anyway. The holder would then say it uses
   your quota when it does not.

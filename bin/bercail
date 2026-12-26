@@ -167,6 +167,8 @@ cmd_update() {
   # shellcheck source=/dev/null
   source "$(find_lib_dir)/routine.sh"
   routine_restart_loop
+  [[ ! -S "${XDG_STATE_HOME:-$HOME/.local/state}/bercail/web/holder.sock" ]] || run_compiled web refresh \
+    || warn "could not check the web holder; if its code changed, run bercail web restart"
   show_summary
   run_compiled shep stale-code --report || warn "could not list the live Pi sessions that run older bercail code"
 }
@@ -317,6 +319,7 @@ main() {
       # bercail tool update: a tool from its release, checked against its checksums.
       compiled tool "$@"
       ;;
+    web) compiled web "$@" ;;
     heavy)
       # The queue for heavy work on this machine (src/heavy.ts).
       compiled heavy "$@"
