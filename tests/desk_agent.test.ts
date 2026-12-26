@@ -956,22 +956,45 @@ it("the watcher keeps the record fresh while the agent runs", async () => {
   wait "$pid" 2>/dev/null || true`);
 });
 
+it("a failed signer prints no partial resume report and still starts Pi", async () => {
+  await deskCase(String.raw`
+  local out
+  arrange_record
+  keep_desk
+  cat >"$BATS_TEST_TMPDIR/bin/node" <<'NODE'
+#!/bin/sh
+if [ "$2 $3" = 'desk report-resume' ]; then
+  printf '\033]7577;partial'
+  exit 1
+fi
+exec "$TEST_REAL_PATH/node" "$@"
+NODE
+  out="$(OSC7577_TOKEN=tok on_tty "$ROOT/bin/bercail-desk-agent" pi)"
+  [[ "$out" != *']7577;'* && "$out" == *" pid=$(record .pid) "*"token=unset "* ]] || fail "launch: $(printf %q "$out")"`);
+});
+
 it("a kept desk asks Herdr to resume it through the wrapper, signed with the terminal's token, which Pi never gets", async () => {
   await deskCase(String.raw`
   local out body re now real
   arrange_record
   keep_desk
-  # A sha256sum that logs its argv: the token goes on its stdin.
+  # No external signing tools. Check the compiled helper's argv and environment too.
   real="$(type -P sha256sum)"
-  printf '#!/bin/sh\necho "$*" >>"%s/sha-argv"\nexec %s "$@"\n' "$BATS_TEST_TMPDIR" "$real" >"$BATS_TEST_TMPDIR/bin/sha256sum"
+  printf '#!/bin/sh\necho "$*" >>"%s/helper-argv"\nexit 1\n' "$BATS_TEST_TMPDIR" >"$BATS_TEST_TMPDIR/bin/sha256sum"
   chmod +x "$BATS_TEST_TMPDIR/bin/sha256sum"
-  # The wrapper keeps the token in RESUME_TOKEN, which may come exported from outside.
-  out="$(RESUME_TOKEN=planted OSC7577_TOKEN=tok-7577 on_tty "$ROOT/bin/bercail-desk-agent" pi --verbose)"
+  cat >"$BATS_TEST_TMPDIR/bin/node" <<'NODE'
+#!/bin/sh
+printf '%s %s %s\n' "$*" "$OSC7577_TOKEN" "$RESUME_TOKEN" >>"$BATS_TEST_TMPDIR/helper-argv"
+exec "$TEST_REAL_PATH/node" "$@"
+NODE
+  # RESUME_TOKEN may come exported from outside. Sign bytes, even outside UTF-8.
+  local token=$'tok-7577\xff'
+  out="$(RESUME_TOKEN=planted OSC7577_TOKEN="$token" on_tty "$ROOT/bin/bercail-desk-agent" pi --verbose)"
   body="$(osc_reports "$out")"
   expect "$(grep -c . <<<"$body")" 1 "one report: $(printf %q "$out")"
   # As herdr-core 0.1.23 checks it (resume/protocol.rs): SHA-256 of body:token,
   # the pid Pi keeps, the time now, each argv word base64.
-  expect "${"${body##*:mac=}"}" "$(printf '%s:%s' "${"${body%:mac=*}"}" tok-7577 | "$real" | cut -d' ' -f1)" "the MAC is the token's"
+  expect "${"${body##*:mac=}"}" "$(printf '%s:%s' "${"${body%:mac=*}"}" "$token" | "$real" | cut -d' ' -f1)" "the MAC is the token's"
   re='^pid=([0-9]+):time=([0-9]+):argv=([A-Za-z0-9+/=]+),([A-Za-z0-9+/=]+):mac='
   [[ "$body" =~ $re ]] || fail "body: $body"
   [[ "$out" == *" pid=${"${BASH_REMATCH[1]}"} "* ]] || fail "the report names another pid than Pi's: $out"
@@ -982,7 +1005,7 @@ it("a kept desk asks Herdr to resume it through the wrapper, signed with the ter
     "it resumes the absolute wrapper with --resume alone"
   [[ "$out" == *"token=unset term="* ]] || fail "Pi got the token, so it could report itself: $out"
   ! grep -qv 'token=unset' "$BATS_TEST_TMPDIR/hc-env" || fail "a child got the token: $(cat "$BATS_TEST_TMPDIR/hc-env")"
-  [[ -s "$BATS_TEST_TMPDIR/sha-argv" ]] && ! grep -q tok-7577 "$BATS_TEST_TMPDIR/sha-argv" || fail "argv: $(cat "$BATS_TEST_TMPDIR/sha-argv")"`);
+  [[ -s "$BATS_TEST_TMPDIR/helper-argv" ]] && ! grep -Eq 'tok-7577|planted' "$BATS_TEST_TMPDIR/helper-argv" || fail "helper received an exposed token"`);
 });
 
 it("no resume report for a terminal hc does not keep, a shell that is not a desk, a record not written, or an ephemeral or headless Pi", async () => {

@@ -5,11 +5,11 @@
 // bin/bercail-desk-agent --resume and the cleanup routine ask for them through
 // bercail desk resume-plan and desk transcript. tests/desk_restart.test.ts
 // holds them to what bash gave, kept in tests/fixtures.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, open } from "node:fs/promises";
 import { posix } from "node:path";
-import { Console, Effect, FileSystem, Option, Schema } from "effect";
+import { Clock, Console, Effect, FileSystem, Option, Schema } from "effect";
 import { minimum, piVersionUnfit } from "../commands/doctor.ts";
 import { die } from "../commands/config.ts";
 import { Failed } from "../commands/failed.ts";
@@ -680,6 +680,20 @@ export const rememberDesk = ([address, pid, cwd, pi, role, prompt, hc, ...argv]:
     Effect.scoped,
     Effect.orElseSucceed(() => []),
   );
+
+// Herdr core 0.1.23+ resumes a kept terminal with the last command its
+// foreground PID reported (OSC 7577). Sign the original path and token bytes.
+export const reportResume = ([pid, self, token, ...extra]: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (!/^[1-9]\d*$/.test(pid) || !self || !token || extra.length) {
+      return yield* new Failed();
+    }
+    const seconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    const argv = [self, "--resume"].map((word) => Buffer.from(word, "latin1").toString("base64"));
+    const body = `pid=${pid}:time=${seconds}:argv=${argv.join(",")}`;
+    const mac = createHash("sha256").update(`${body}:`).update(token, "latin1").digest("hex");
+    return `\u001b]7577;${body}:mac=${mac}\u0007`;
+  });
 
 const getTerminal = (address: string) =>
   Effect.gen(function* () {

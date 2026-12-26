@@ -77,7 +77,7 @@ resume_fail() {
   exit 1
 }
 
-# Herdr resumes a desk with --resume alone (report_resume): start it again from
+# Herdr resumes a desk with --resume alone (report-resume): start it again from
 # its record, as bercail desk restore types it, in its folder, on its session,
 # flags and role. Only for this kept desk's own Pi record. Sets argv and role.
 # The compiled bercail reads it all (nativeResume in src/desk/resume.ts). When
@@ -202,26 +202,6 @@ remember_desk() {
   WATCHED=1 RESUMABLE="${saved[1]}"
 }
 
-# Herdr (herdr-core 0.1.23 and later) brings a kept terminal's program back after
-# a reboot or a core loss with the command it last reported (OSC 7577): this
-# wrapper with --resume, for this pid, which Pi keeps through exec. The report
-# is signed with the terminal's token, given on stdin, never argv.
-report_resume() {
-  local body mac word
-  local -a hash=(sha256sum)
-  [[ -n "$RESUME_TOKEN" && -t 1 ]] || return 0
-  command -v sha256sum >/dev/null || hash=(shasum -a 256)
-  body="pid=$$:time=$(date +%s):argv="
-  for word in "$SELF" --resume; do
-    body+="$(printf '%s' "$word" | base64 | tr -d '\n'),"
-  done
-  body="${body%,}"
-  mac="$(printf '%s:%s' "$body" "$RESUME_TOKEN" | "${hash[@]}")" || return 0
-  mac="${mac%% *}"
-  [[ "$mac" =~ ^[0-9a-f]{64}$ ]] || return 0
-  printf '\e]7577;%s:mac=%s\a' "$body" "$mac"
-}
-
 # No Pi starts without a gate, the guard or the reviewer's: not the lead, not a
 # caller's own command, not a resume. Checked before the record, so a desk that
 # does not start leaves none.
@@ -281,7 +261,12 @@ RESUMABLE=""
 remember_desk || true
 # A resumed desk without a fresh record and watcher would be a Pi bercail cannot see.
 [[ -n "$WATCHED" || "${1:-}" != --resume ]] || resume_fail "its record could not be written again"
-[[ -z "$RESUMABLE" ]] || report_resume || true
+# Sign only for a kept desk, with the terminal token on stdin. A failed
+# report must neither write a partial escape sequence nor stop Pi.
+if [[ -n "$RESUMABLE" && -n "$RESUME_TOKEN" && -t 1 ]] &&
+  report="$(desk_words report-resume "$$" "$SELF" "$RESUME_TOKEN")"; then
+  printf '%s' "$report" || true
+fi
 
 # The harness's own TMPDIR, named for this pid, which exec hands to it: only with
 # a watcher to sweep it. The sweep of runs that ended unwatched, and of old /tmp
