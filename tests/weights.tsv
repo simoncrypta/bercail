@@ -134,7 +134,8 @@ tests/routine.bats	175.242
 tests/routine_cleanup.bats	184.808
 tests/routine_deps.test.ts	7.763
 tests/routine_enable.test.ts	0.572
-tests/routine_entire_dispatch.bats	34.458
+tests/routine_entire_dispatch.bats	2.616
+tests/routine_entire_dispatch.test.ts	4.953
 tests/routine_findings.test.ts	0.116
 tests/routine_issues.bats	130.949
 tests/routine_loop.bats	68.424
