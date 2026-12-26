@@ -880,8 +880,11 @@ and `--issue` when there is one, and say so in one line with its link:
   For refs left by failed or replaced lands, run `bercail land sweep --dry-run
   <checkout>`, then `bercail land sweep <checkout>`, under the same entry. It
   names each ref it keeps: never delete one of those another way.
-  For idle low-stakes desks in a direct repo without required_ci cards, fetch,
-  run `bercail land stack <worktree>...` bottom first, then its printed push.
+  For idle desks in a direct repo without required_ci cards, fetch, then run
+  `bercail land stack <worktree>...` bottom first. Include high stakes only
+  with a fresh `LGTM, ship it` or `LGTM, merge to master` to land or merge
+  that patch. Land policy edits alone. On refusal, leave out the desks it
+  names and retry. On success, run the printed CI push.
   One stack at a time per repo. Resolve pending pushes and cards before a
   rebuild. Ignore superseded events. Before pushing a ready SHA, check it and
   the jobs against the current stack and fetched trunk. Close each job only

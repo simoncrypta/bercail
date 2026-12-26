@@ -4,7 +4,7 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import type { Schema } from "effect";
 import { Console, Effect, FileSystem } from "effect";
-import { ExitWith } from "./commands/failed.ts";
+import { ExitWith, Failed } from "./commands/failed.ts";
 import { quoted } from "./desk/resume.ts";
 import { meta, mergeHeads, printed, trunkRefs } from "./describe.ts";
 import { git, gitOk, gitOut } from "./git.ts";
@@ -15,6 +15,7 @@ import { stackRecord } from "./landWait.ts";
 import { isoNow, writeWhole } from "./notify/inbox.ts";
 import { POLICY_FILE, policyJson } from "./policy.ts";
 import { gitBackend, mainCheckout, trunk as trunkOf } from "./repo.ts";
+import { shepQuestion } from "./shepQuestion.ts";
 
 const at = (root: string, ...args: Array<string>) => must(["-C", root, ...args]);
 const short = (sha: string) => sha.slice(0, 12);
@@ -22,13 +23,67 @@ const refuse = (why: string) => stop(`${why}; nothing was committed`);
 
 // Keep whitespace, modes, binary changes and gitlinks. Hunk offsets can move.
 const pathsOnly = ["--no-renames", "--ignore-submodules=none"];
-const patchId = (root: string, from: string, to: string) =>
+const patchId = (root: string, from: string, to: string, path?: string) =>
   Effect.gen(function* () {
     const flags = [...pathsOnly, "--binary", "--no-ext-diff", "--no-textconv", "--submodule=short"];
-    const diff = yield* git(["-C", root, "diff-tree", "-p", ...flags, from, to], { stdoutEncoding: "latin1" });
+    const files = path === undefined ? [] : [`:(literal)${path}`];
+    const diff = yield* git(["-C", root, "diff-tree", "-p", ...flags, from, to, "--", ...files], {
+      stdoutEncoding: "latin1",
+    });
+    if (diff.exitCode) {
+      return yield* new ExitWith({ code: diff.exitCode });
+    }
     const stdin = Buffer.from(diff.stdout, "latin1");
-    const id = yield* gitOut(["-C", root, "patch-id", "--verbatim"], { stdin });
-    return diff.exitCode === 0 && id.ok ? id.out : "";
+    const id = yield* git(["-C", root, "patch-id", "--verbatim"], { stdin });
+    return id.exitCode ? yield* new ExitWith({ code: id.exitCode }) : id.stdout;
+  });
+
+// On a mismatch only, compare each file by the same rule, including patches that disappeared.
+const changedFiles = (root: string, base: string, tree: string, below: string, copy: string) =>
+  Effect.gen(function* () {
+    const paths = new Set<string>();
+    for (const pair of [
+      [base, tree],
+      [below, copy],
+    ]) {
+      const names = yield* git(["-C", root, "diff", ...pathsOnly, "--name-only", "-z", ...pair]);
+      if (names.exitCode) {
+        return yield* new ExitWith({ code: names.exitCode });
+      }
+      for (const path of names.stdout.split("\0").slice(0, -1)) {
+        paths.add(path);
+      }
+    }
+    const changed: Array<string> = [];
+    for (const path of paths) {
+      if ((yield* patchId(root, base, tree, path)) !== (yield* patchId(root, below, copy, path))) {
+        changed.push(path);
+      }
+    }
+    return changed;
+  });
+
+const oid = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(s);
+const approval = (root: string, tree: string) =>
+  Effect.gen(function* () {
+    const ran = yield* shepQuestion(["stack-approval", root, tree]);
+    const read = yield* jsonOf(ran.stdout);
+    const token = field(read, "approved");
+    const reason = field(read, "reason");
+    if (!ran.code && token === null && typeof reason === "string") {
+      return { reviewer: "", reason, token, proof: undefined };
+    }
+    const head = field(read, "head");
+    const staged = field(read, "tree");
+    if (ran.code || typeof token !== "string" || !oid(head) || !oid(staged)) {
+      return yield* refuse(`${root}: cannot check the review ledger; check Shep's questions and retry`);
+    }
+    const name = yield* gitOut(["-C", root, "config", "--global", "--get", "user.name"]);
+    if (!name.ok || !name.out.trim() || /[\r\n]/.test(name.out)) {
+      return yield* refuse(`${root}: set git's global user.name to the reviewer's name`);
+    }
+    const why = field(read, "ships") === true ? "" : `${token} does not ship this change`;
+    return { reviewer: name.out, reason: why, token, head, staged, proof: ran.stdout };
   });
 
 // Check the whole chain before the first commit. Apply the current policy to
@@ -52,7 +107,7 @@ const prepare = (dirs: ReadonlyArray<string>, main: string, trunk: string, tip: 
     }
     const paths = Array.isArray(high_stakes) ? high_stakes.map((p) => `:(glob)${p}`) : [];
     let below = tip;
-    return yield* Effect.forEach(dirs, (dir) =>
+    const results = yield* Effect.forEach(dirs, (dir) =>
       Effect.gen(function* () {
         const root = yield* descRoot(dir);
         const branch = yield* at(root, "branch", "--show-current");
@@ -60,15 +115,16 @@ const prepare = (dirs: ReadonlyArray<string>, main: string, trunk: string, tip: 
           return yield* refuse(`${root} needs a desk branch of ${main} with no merge under way`);
         }
         const bytes = yield* descriptionBytes(root);
-        const print = yield* printed("commit", root, "", "");
+        const tree = meta(bytes, "tree");
+        const pick = tree ? yield* approval(root, tree) : undefined;
+        const print = yield* printed("commit", root, pick?.reviewer ?? "", "");
         for (const line of "report" in print ? print.report : []) {
           yield* line.startsWith("warn: the base moved") ? Effect.void : Console.error(line);
         }
         const text = "report" in print ? print.text : print;
         if (typeof text !== "string") {
-          return yield* refuse(`${root} cannot join: ${text.error}`);
+          return yield* refuse(`${root} cannot join: ${text.error}${pick?.reason ? `; ${pick.reason}` : ""}`);
         }
-        const tree = meta(bytes, "tree");
         const base = meta(bytes, "base");
         const head = yield* at(root, "rev-parse", "HEAD");
         if (
@@ -79,25 +135,51 @@ const prepare = (dirs: ReadonlyArray<string>, main: string, trunk: string, tip: 
           return yield* refuse(`${root} needs one described change based on ${trunk}`);
         }
         const high = yield* at(root, "diff", ...pathsOnly, "--name-only", base, tree, "--", POLICY_FILE, ...paths);
-        if (high) {
-          return yield* refuse(`${root} needs the person's review (${high}): land it alone`);
+        if (
+          high.split("\n").includes(POLICY_FILE) ||
+          !(yield* gitOk(["-C", root, "diff", "--quiet", tree, "--", POLICY_FILE]))
+        ) {
+          return yield* refuse(`${root} changes ${POLICY_FILE}: land it alone`);
+        }
+        if ((high || meta(bytes, "review") === "required") && (!pick?.token || pick.reason)) {
+          const reason = pick?.reason ?? "no LGTM";
+          return yield* refuse(`${root} needs the person's review (${high}): ${reason}; ask for LGTM, ship it`);
         }
         const why = yield* stacked(root, trunk, branch);
         if (why) {
           return yield* refuse(`${root} cannot join: ${why}`);
         }
         const args = ["--write-tree", "--name-only", "--no-messages", `--merge-base=${base}`, below, tree];
-        const merged = yield* gitOut(["-C", main, "merge-tree", ...args]);
-        const [copy = "", ...files] = merged.out.split("\n");
+        const merged = yield* git(["-C", main, "merge-tree", ...args]);
+        if (merged.exitCode > 1) {
+          return yield* new ExitWith({ code: merged.exitCode });
+        }
+        const [copy = "", ...files] = merged.stdout.replace(/\n$/, "").split("\n");
+        const leaveOut = (reason: string) =>
+          refuse(`${root} does not go onto the changes below it: ${reason}. Leave it out`);
+        if (merged.exitCode) {
+          return yield* leaveOut(`it conflicts in ${files.join(", ")}`);
+        }
         const patch = yield* patchId(main, base, tree);
-        if (!merged.ok || !patch || patch !== (yield* patchId(main, below, copy))) {
-          const reason = merged.ok ? "its patch would change" : `it conflicts in ${files.join(", ")}`;
-          return yield* refuse(`${root} does not go onto the changes below it: ${reason}. Leave it out`);
+        if (!patch || patch !== (yield* patchId(main, below, copy))) {
+          const changed = yield* changedFiles(main, base, tree, below, copy);
+          return yield* leaveOut(`its patch would change${changed.length ? ` in ${changed.join(", ")}` : ""}`);
+        }
+        // A carried answer can predate a rebase. Compare against what the person
+        // saw too, not just the patch on the desk today.
+        if (pick?.token && (pick.head !== base || pick.staged !== tree)) {
+          const committed = (yield* at(root, "rev-parse", `${pick.head}^{tree}`)) === pick.staged;
+          const from = committed ? `${pick.head}^` : pick.head;
+          if (patch !== (yield* patchId(root, from, pick.staged))) {
+            return yield* refuse(`${root}: the patch differs from ${pick.token}; ask for a new review`);
+          }
         }
         below = copy;
-        return { root, branch, head, base, tree, copy, text };
-      }),
+        return { root, branch, head, base, tree, copy, text, proof: pick?.proof };
+      }).pipe(Effect.catchTag("Failed", () => Effect.undefined)),
     );
+    const accepted = results.filter((result) => result !== undefined);
+    return accepted.length === dirs.length ? accepted : yield* new Failed();
   });
 
 type Change = Effect.Success<ReturnType<typeof prepare>>[number];
@@ -126,8 +208,26 @@ const commitOwn = ({ root, branch, head, base, tree, text }: Change) =>
     return own;
   }).pipe(Effect.uninterruptible);
 
-// Keep the author's bytes and the message (including hook trailers), not a signature on another tree.
-const copyOf = (main: string, own: string, tree: string, parent: string) =>
+const recheck = ({ root, tree, proof }: Change) =>
+  Effect.gen(function* () {
+    if (proof) {
+      const now = yield* shepQuestion(["stack-approval", root, tree]);
+      if (now.code || now.stdout !== proof) {
+        return yield* stop(`${root}: review changed during land; check the card before retrying`);
+      }
+    }
+  });
+
+// git commit -F cleans whitespace by default, but a repo can keep the input verbatim.
+const cleaned = (root: string, text: string) =>
+  Effect.gen(function* () {
+    const stdin = Buffer.from(text, "latin1");
+    const ran = yield* git(["-C", root, "stripspace"], { stdin, stdoutEncoding: "latin1" });
+    return ran.exitCode ? yield* stop(`${root}: could not check commit message cleanup`) : ran.stdout;
+  });
+
+// Keep the author's bytes and hook trailers, not a signature on another tree.
+const copyOf = (main: string, own: string, change: Change, parent: string) =>
   Effect.gen(function* () {
     const raw = yield* git(["-C", main, "cat-file", "commit", own], { stdoutEncoding: "latin1" });
     const end = raw.stdout.indexOf("\n\n");
@@ -135,7 +235,27 @@ const copyOf = (main: string, own: string, tree: string, parent: string) =>
     if (raw.exitCode || end < 0 || !kept) {
       return yield* stop(`cannot read ${own}; retry`);
     }
-    const stdin = Buffer.from(`tree ${tree}\nparent ${parent}\n${kept.join("\n")}${raw.stdout.slice(end)}`, "latin1");
+    let message = raw.stdout.slice(end + 2);
+    let reviewed = Buffer.from(change.text).toString("latin1");
+    // A desk can already have committed before the LGTM. Replace only the
+    // unreviewed description, never the desk's commit or a hook's trailers.
+    if (change.proof && !message.startsWith(reviewed) && !message.startsWith(yield* cleaned(main, reviewed))) {
+      const plain = yield* printed("body", change.root, "", "");
+      const body = "report" in plain ? plain.text : undefined;
+      if (typeof body !== "string") {
+        return yield* stop(`${change.root}: cannot check the original description; rerun /validate`);
+      }
+      let before = Buffer.from(`${change.text.split("\n")[0]}\n\n${body}`).toString("latin1");
+      if (!message.startsWith(before)) {
+        before = yield* cleaned(main, before);
+        reviewed = yield* cleaned(main, reviewed);
+      }
+      if (!message.startsWith(before)) {
+        return yield* stop(`${change.root}: commit message differs from description; inspect it before retrying`);
+      }
+      message = reviewed + message.slice(before.length);
+    }
+    const stdin = Buffer.from(`tree ${change.copy}\nparent ${parent}\n${kept.join("\n")}\n\n${message}`, "latin1");
     const made = yield* gitOut(["-C", main, "hash-object", "-t", "commit", "-w", "--stdin"], { stdin });
     return made.ok ? made.out : yield* stop(`git could not copy ${own} onto ${parent}; retry`);
   });
@@ -207,12 +327,16 @@ export const landStack = (dirs: ReadonlyArray<string>) =>
     const jobs: Array<Job> = [];
     let top = tip;
     for (const change of changes) {
+      // Earlier commits can run hooks while the later desks wait.
+      yield* recheck(change);
       const own = yield* commitOwn(change);
-      top = yield* copyOf(main, own, change.copy, top);
+      top = yield* copyOf(main, own, change, top);
       const issue = field(yield* handoffFor(change.root), "issue") ?? null;
       jobs.push({ issue, worktree: change.root, branch: change.branch, own, commit: top });
       yield* Console.log(`${short(top)} ${change.branch}`);
     }
+    // The last hook can invalidate even the first desk's pick.
+    yield* Effect.forEach(changes, recheck, { discard: true });
     yield* record(main, trunk, tip, jobs, top);
     const ends = [...new Set([jobs[0]?.commit ?? top, top])];
     for (const sha of ends) {

@@ -202,7 +202,7 @@ posixOnly("a conflict, changed patch, high stakes or unlanded parent stops the s
     expect([ran.status, ran.stdout, ran.stderr.split("\n").at(-2)]).toEqual([1, "", expect.stringContaining(why)]);
   };
   refused(`${two} does not go onto the changes below it: it conflicts in a.txt. Leave it out`, one, two);
-  refused(`${high} needs the person's review (high.txt): land it alone`, one, high);
+  refused(`${high} needs the person's review (high.txt): no answered review`, one, high);
   sh("cp ../d1/a.txt .; git add a.txt");
   moveTrunk("same.txt");
   refused("its patch would change", one);
@@ -210,6 +210,28 @@ posixOnly("a conflict, changed patch, high stakes or unlanded parent stops the s
   sh(`jq -n --arg h "$(git commit-tree -p main -m parent "$(git -C ../d1 write-tree)")" \
       '[{id: "app-1", metadata: {bercail_task: {stack: {parents: [{task: "task:app-0", head: $h}]}}}}]' >"$BD/app-1.json"`);
   refused(`${one} cannot join: app-1 is stacked on app-0, which cannot be shown landed`, one);
+  expect(sh(heads)).toBe(before);
+  expect(hcCalls()).toEqual([]);
+});
+
+posixOnly("land stack lists every refusal and only the files whose patch changed on a clean merge", () => {
+  sh(`printf 'middle\\nend\\n' >>file.txt; git commit -qam context`);
+  const all = desks(["bad.txt", "file.txt", "file.txt", "other.txt", "other.txt", "high.txt"]);
+  sh(`mv ../d1/.bercail/description.md ../d1/unstamped
+    (cd ../d2; echo extra >other.txt; git add other.txt; retree)
+    printf 'BASE\\nmiddle\\nend\\n' >file.txt; git add file.txt`);
+  moveTrunk("later.txt");
+  const heads = "git rev-parse d1 d2 d3 d4 d5 d6";
+  const before = sh(heads);
+  const ran = land("stack", ...all);
+  expect([ran.status, ran.stdout]).toEqual([1, ""]);
+  expect(ran.stderr).toContain(`${all[0]} cannot join: not printing a description`);
+  for (const desk of all.slice(1, 3)) {
+    expect(ran.stderr).toContain(`${desk} does not go onto the changes below it: its patch would change in file.txt.`);
+  }
+  expect(ran.stderr, "the rejected second desk did not add other.txt").not.toContain(all[3]);
+  expect(ran.stderr).toContain(`${all[4]} does not go onto the changes below it: it conflicts in other.txt.`);
+  expect(ran.stderr).toContain(`${all[5]} needs the person's review (high.txt)`);
   expect(sh(heads)).toBe(before);
   expect(hcCalls()).toEqual([]);
 });
@@ -242,4 +264,118 @@ posixOnly("in bercail's own direct repo, land stack waits for ci.yml on the stac
   waitOn(top, "--full", "stack", "--stack", top);
   expect(event().land).toMatchObject({ status: "ready", jobs: [{ issue: "app-1" }, { issue: "app-2" }] });
   expect(started().at(-1)).toContain(`ci.yml --commit ${top} --branch bercail-land/stack/${top} --event push`);
+});
+
+// A decision in this test's ledger, on the change in dN.
+const pick = (n: number, choice = "LGTM, ship it", action = "land") =>
+  sh(`cd ../d${n}; q() { "$ROOT/bin/bercail" shep question "$@"; }
+printf '[{"id":"app-${n}"}]' >"$BD/app-${n}.json"
+token=$(jq -nc --arg dir "$PWD" '{requestId: "ask-${n}-${choice}", kind: "review", prompt: "Land it?",
+  options: ["LGTM, ship it", "LGTM, commit it", "Not yet"], origin: {event:"chat", session:"s", entry:null},
+  repo:$dir, issue:"app-${n}", topic:"d${n}-${choice}", desk:null, base:"origin/main", action:"${action}"}' |
+  q create | jq -er '"\\(.id)@\\(.revision)"')
+jq -nc --arg t "$token" '{requestId:("pick-"+$t),token:$t,choice:"${choice}",source:"panel picker"}' |
+  q answer | jq -e .accepted >/dev/null`);
+
+posixOnly("stack review names the reviewer on both low and high stakes, including on a retry", () => {
+  const all = desks(["a.txt", "high.txt"]);
+  sh("cd ../d2; git merge -q --ff-only main; retree");
+  pick(1);
+  pick(2);
+  const chain = built(all);
+  for (const ref of ["d1", "d2", ...chain]) {
+    expect(sh(`git log -1 --format=%B ${ref}`)).toContain("; reviewed by test");
+  }
+  expect(built(all)).toEqual(chain);
+});
+
+posixOnly("stack review credits a low-stakes LGTM that came after the desk committed, keeping hook trailers", () => {
+  const all = desks(["a.txt"]);
+  sh(`cd ../d1; printf '\\nKeep this line.  \\nNext line.\\n' >>.bercail/description.md
+    { "$ROOT/bin/bercail" describe commit; printf '\\nEntire-Checkpoint: abc\\n'; } | git commit -qF -`);
+  pick(1);
+  const [top] = built(all);
+  const own = sh("git log -1 --format=%B d1");
+  expect(own).toContain("Keep this line.\nNext line.");
+  expect(own).toContain("; not yet reviewed\n\nEntire-Checkpoint: abc");
+  expect(sh(`git log -1 --format=%B ${top}`)).toBe(own.replace("not yet reviewed", "reviewed by test"));
+});
+
+posixOnly("stack review carries the LGTM across a clean rebase with the same patch", () => {
+  const all = desks(["high.txt"]);
+  sh(`echo 'rebase_keeps_pick = true' >>.bercail/policy.toml; git add -u`);
+  moveTrunk("policy.txt");
+  sh(`"$ROOT/bin/bercail" policy trust .; cd ../d1; git merge -q --ff-only main; retree`);
+  pick(1);
+  moveTrunk("elsewhere.txt");
+  sh("cd ../d1; git merge -q --ff-only main; retree");
+  const [top] = built(all);
+  expect(sh(`git log -1 --format=%B ${top}`)).toContain("; reviewed by test");
+});
+
+posixOnly("stack review refuses a missing LGTM, a local commit pick and a later Not yet", () => {
+  const all = desks(["a.txt", "high.txt"]);
+  const before = sh("git rev-parse d1 d2");
+  expect(land("stack", ...all).stderr).toContain("no answered review");
+  pick(2, "LGTM, commit it", "commit");
+  expect(land("stack", ...all).stderr).toContain("does not ship");
+  pick(2);
+  pick(2, "Not yet");
+  expect(land("stack", ...all).stderr).toContain('"Not yet"');
+  expect(sh("git rev-parse d1 d2")).toBe(before);
+  expect(hcCalls()).toEqual([]);
+});
+
+posixOnly("stack review refuses a stale LGTM even though the approved tree is still staged", () => {
+  const all = desks(["high.txt"]);
+  pick(1);
+  moveTrunk("elsewhere.txt");
+  const ran = land("stack", ...all);
+  expect(ran.status).toBe(1);
+  expect(ran.stderr).toContain("base changed");
+  expect(hcCalls()).toEqual([]);
+});
+
+posixOnly("stack review still leaves out an approved policy edit and a clean merge with changed context", () => {
+  sh(`printf 'middle\\nend\\n' >>file.txt; git commit -qam context`);
+  const all = desks(["a.txt", "file.txt"]);
+  sh(`(cd ../d1; echo 'review = "none"' >>.bercail/policy.toml; git add -u; retree)
+    printf 'BASE\\nmiddle\\nend\\n' >file.txt; git add file.txt`);
+  moveTrunk("later.txt");
+  pick(1);
+  pick(2);
+  const ran = land("stack", ...all);
+  expect(ran.status).toBe(1);
+  expect(ran.stderr).toContain(`${all[0]} changes .bercail/policy.toml: land it alone`);
+  expect(ran.stderr).toContain("its patch would change in file.txt");
+  expect(hcCalls()).toEqual([]);
+});
+
+for (const n of [1, 2]) {
+  posixOnly(`stack review stops if the hook on desk ${n} of two makes the second card stale`, () => {
+    const all = desks(["a.txt", "high.txt"]);
+    pick(2);
+    sh(`printf '#!/bin/sh\\nif [ "$(git branch --show-current)" = d${n} ]; then git update-ref refs/remotes/origin/main HEAD; fi\\n' >.git/hooks/post-commit
+      chmod +x .git/hooks/post-commit`);
+    const before = sh("git rev-parse d2");
+    const ran = land("stack", ...all);
+    expect(ran.status).toBe(1);
+    expect(ran.stderr).toContain("review changed");
+    expect(ran.stdout).not.toContain("push origin");
+    expect(sh("git rev-parse d2") === before).toBe(n === 1);
+    expect(hcCalls()).toEqual([]);
+  });
+}
+
+posixOnly("stack review refuses a default nobody confirmed", () => {
+  const all = desks(["high.txt"]);
+  pick(1);
+  sh(`f="$XDG_STATE_HOME/bercail/shep/questions.json"
+  jq '.questions[0] |= (.kind="action" | .reversible=true | .recommendation={choice:.answer.choice,why:"ready"} |
+    .createdAt="2020-01-01T00:00:00Z" | .deadline="2020-01-01T00:30:00Z" | .answer.source="default after timeout")' \
+    "$f" >"$f.new"; mv "$f.new" "$f"`);
+  const ran = land("stack", ...all);
+  expect(ran.status).toBe(1);
+  expect(ran.stderr).toContain("defaulted after timeout");
+  expect(hcCalls()).toEqual([]);
 });
