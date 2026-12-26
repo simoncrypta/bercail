@@ -4,15 +4,27 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Console, Effect, Layer } from "effect";
 import { forgeViews } from "../src/commands/reviewForge.ts";
 import { gatherGit } from "../src/commands/reviewGit.ts";
+import { InterruptOnChildSigint } from "../src/git.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 import { detect } from "../src/platform/Platform.ts";
+import { orSay } from "../src/reviewDesk.ts";
+import { gatherSpace } from "../src/reviewLayout.ts";
 import { placeWorktree } from "../src/reviewMove.ts";
 import { prepare } from "../src/reviewPublish.ts";
+import { eligiblePasses } from "../src/reviewRun.ts";
+import { deskSession } from "../src/reviewSession.ts";
 import { cloneSource, findSource } from "../src/reviewSource.ts";
 import { discoverStack } from "../src/reviewStack.ts";
 
 const [check, a, b, c, d, e, f, g] = process.argv.slice(2);
 Effect.gen(function* () {
+  if (check === "space") return yield* Console.log(yield* gatherSpace(a, b, c));
+  if (check === "session") return yield* Console.log(yield* orSay(deskSession(a, b, c, d, "")));
+  if (check === "eligible") {
+    const passes = yield* eligiblePasses(a);
+    process.stdout.write(passes.map(({ number, sha }) => `${number}\0${sha}\0`).join(""));
+    return;
+  }
   if (check === "place-worktree") return yield* placeWorktree(a, b, c, d);
   if (check === "prepare") {
     return yield* prepare({ dir: a, host: b, owner: c, repo: d, git: e, worktree: f, source: g });
@@ -27,6 +39,7 @@ Effect.gen(function* () {
   }
   throw new Error(`unknown probe ${check}`);
 }).pipe(
+  Effect.provideService(InterruptOnChildSigint, true),
   Effect.provide(Layer.unwrap(Effect.map(detect(), platformLayer)).pipe(Layer.provideMerge(NodeServices.layer))),
   NodeRuntime.runMain,
 );

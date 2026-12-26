@@ -87,7 +87,7 @@ const pass = (stack: string, self: string, number: number, sha: string) =>
     (files) => Effect.promise(() => Promise.all(files.map((file) => file.close()))),
   );
 
-// Whether passes run in the review desk (_review_herdr in lib/review.sh), else headless.
+// Whether passes run in the review desk, else headless.
 const hasDesk = Effect.gen(function* () {
   return (yield* hasHelper) && (yield* herdrQuiet(["status"])).exitCode === 0;
 });

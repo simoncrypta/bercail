@@ -1,7 +1,8 @@
 // What the reviewer runs as: the argv bercail update deploys (review.json), and in
 // the review desk, the Pi that review.ts says is there.
-import { Effect, Schema } from "effect";
+import { Console, Effect, Schema } from "effect";
 import { gptPair } from "../bstack/pi/extensions/model-pin.ts";
+import { Failed } from "./commands/failed.ts";
 import { readText } from "./files.ts";
 import { heedSigint } from "./git.ts";
 import { isJsonObject, jsonOf, literalAt } from "./json.ts";
@@ -11,6 +12,13 @@ import { saved } from "./reviewCard.ts";
 // LINE is what the person reads, whole.
 export class ReviewerError extends Schema.TaggedError<ReviewerError>()("ReviewerError", { line: Schema.String }) {}
 export const refuse = (why: string) => Effect.fail(new ReviewerError({ line: `error: ${why}` }));
+
+export const orSay = <A, E, R>(effect: Effect.Effect<A, E | ReviewerError, R>) =>
+  Effect.catchIf(
+    effect,
+    (error): error is ReviewerError => error instanceof ReviewerError,
+    ({ line }) => Console.error(line).pipe(Effect.andThen(new Failed())),
+  );
 
 const Argv = Schema.NonEmptyArray(Schema.String);
 

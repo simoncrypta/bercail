@@ -54,9 +54,8 @@ const setup = (ctx: TestContext) => {
     stack,
     tree,
   ];
-  // As review_start asks for it.
-  const gather =
-    'if _review_herdr; then space="$(_review_space)" || { echo "did not open"; exit 1; }; echo "in $space"; fi';
+  const gather = `space="$(_review_stoppable node "$ROOT/tests/review_source_probe.ts" space "$R_STACK" "$R_WT" "$BERCAIL_SELF")" ||
+      { echo "did not open"; exit 1; }; echo "in $space"`;
   const props = { stack, bercail: "/x/bercail" };
   const made = `do tab.new ${JSON.stringify({ space: "s1", name: "Stack", mod: "bercail-review", props })}`;
   return {

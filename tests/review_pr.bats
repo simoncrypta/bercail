@@ -770,6 +770,83 @@ SH
     "no bercail-review mod" "gather without the mod warns"
 }
 
+@test "TERM to the lock owner during layout waits for the space under the lock and never launches" {
+  herdr_up
+  cd "$WORK"
+  export LOCK="$REVIEWS/stack-7/context.lock" BERCAIL_HERDR_LAYOUT="$LOG/layout helper"
+  cat >"$BERCAIL_HERDR_LAYOUT" <<'SH'
+_wt_herdr_app_running() { return 0; }
+_wt_generate_session_name() { printf 'custom %s' "$1"; }
+wt_herdr_layout_create() {
+  kill -TERM "$(readlink "$LOCK")"
+  printf '%s %s %s\n' "$WT_HERDR_NO_DESK" "$1" "$2" >"$LOG/layout"
+  return 1
+}
+SH
+  run "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7
+  assert_eq 143 "$status" 'TERM'
+  assert_has "$output" "warning: the Herdr space for $WORK.review-7 did not open; passes not started" 'failed space'
+  assert_eq "1 custom $WORK.review-7 $WORK.review-7" "$(<"$LOG/layout")" 'space only, helper names it'
+  jq -e '.space == null and (.gather_s | type == "number")' "$REVIEWS/stack-7/stack.json"
+  [[ ! -L $LOCK && ! -e $LOG/spawned ]] || fail "$output"
+}
+
+stop_space_write() {
+  herdr_up
+  cd "$WORK" || return 1
+  export REAL_JQ STOP="$1"
+  REAL_JQ="$(command -v jq)"
+  cat >"$FAKE_BIN/jq" <<'SH'
+#!/usr/bin/env bash
+if [[ $* == *'stack.json' && $* == *'.space'* ]]; then
+  if [[ $STOP == owner ]]; then
+    "$REAL_JQ" "$@" || exit $?
+    [[ ! -L $LOCK ]] || touch "$LOG/held"
+    exit 0
+  fi
+  [[ $STOP != plain ]] || exit 130
+  kill -INT "$$"
+fi
+exec "$REAL_JQ" "$@"
+SH
+  chmod +x "$FAKE_BIN/jq"
+  # Bash reports 130 for both. Check the wait status seen by a direct caller.
+  run node - "$BERCAIL" <<'JS'
+const {status, signal, stderr} = require('node:child_process').spawnSync(process.argv[2],
+  ['review-pr', 'https://github.com/acme/widgets/pull/7']);
+process.stderr.write(stderr);
+console.log(JSON.stringify({status, signal}));
+JS
+  assert_has "$output" "$2" 'interrupted space write'
+  local stack="$REVIEWS/stack-7"
+  assert_eq 7 "$(jq -r .root "$stack/stack.json")" 'stack still readable'
+  if [[ $STOP == owner ]]; then
+    [[ -e $LOG/held && ! -s $LOG/hc ]] || fail 'unlocked during the write or contacted the desk after TERM'
+    assert_eq s1 "$(jq -r .space "$stack/stack.json")" 'space saved before unlocking'
+  fi
+  [[ $output != *'error:'* && ! -L $stack/context.lock && ! -e $stack/desk.json && ! -e $LOG/spawned ]] || fail "$output"
+}
+
+@test "TERM to the lock owner lets the space write finish but starts no desk" {
+  export LOCK="$REVIEWS/stack-7/context.lock"
+  mv -f "$FAKE_BIN/herdr-app" "$FAKE_BIN/app"
+  cat >"$FAKE_BIN/herdr-app" <<'SH'
+#!/usr/bin/env bash
+if [[ $2 == space.new ]]; then kill -TERM "$(readlink "$LOCK")"; fi
+exec "${0%/*}/app" "$@"
+SH
+  chmod +x "$FAKE_BIN/herdr-app"
+  stop_space_write owner '{"status":null,"signal":"SIGTERM"}'
+}
+
+@test "Ctrl-C while saving the review space keeps the published stack and starts no desk" {
+  stop_space_write interrupt '{"status":null,"signal":"SIGINT"}'
+}
+
+@test "a plain jq exit 130 while saving the review space is not a signal and keeps the stack" {
+  stop_space_write plain '{"status":130,"signal":null}'
+}
+
 # --- checkout: the PR's branch in the review worktree; rereview: gather, then pass ----
 @test "checkout puts the PR branch in the review worktree, never moves yours; rereview gathers then passes" {
   local wt="$BATS_TEST_TMPDIR/work/widgets.review-7" out main_sha

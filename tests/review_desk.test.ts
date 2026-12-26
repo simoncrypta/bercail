@@ -59,7 +59,9 @@ const setup = (ctx: TestContext) => {
   const bash = (line: string) => [
     "bash",
     "-c",
-    `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review-desk.sh"; R_STACK="$1"; ${line}`,
+    `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review-desk.sh"; R_STACK="$1"
+    session() { _review_stoppable node "$ROOT/tests/review_source_probe.ts" session "$ROOT/lib/pi-log.sh" "$BERCAIL_SHARE_DIR/pi" "$R_STACK" "$R_WT"; }
+    ${line}`,
     "review",
     stack,
   ];
@@ -109,7 +111,7 @@ const inSpace = ({ dir, stub, read, stack, bash }: ReturnType<typeof setup>) => 
   // What hc was asked to do, but for the lookups.
   const did = () => read(join(dir, "hc-calls")).match(/^(kill|rm|run)\|[^]*?\|$/gm) ?? [];
   const resumes = () => writeFileSync(join(stack, "desk.json"), JSON.stringify({ session_id: session }));
-  const ask = (tree = wt) => bash(`R_WT="${tree}"; _review_desk_session`);
+  const ask = (tree = wt) => bash(`R_WT="${tree}"; session`);
   return { wt, space, did, ask, resumes };
 };
 
@@ -383,7 +385,7 @@ for (const background of [false, true]) {
     resumes();
     space();
     const pid = await desk();
-    const asks = `if _review_desk_session; then echo ready; else echo went on; fi >"${dir}/after" 2>&1`;
+    const asks = `if session; then echo ready; else echo went on; fi >"${dir}/after" 2>&1`;
     const caller = start(bash(`R_WT="${wt}"; ${background ? `{ ${asks}; } & trap : INT; wait || wait` : asks}`));
     await until(() => did().length);
     const ended = once(caller, "exit");
@@ -408,7 +410,7 @@ for (const signal of ["SIGTERM", "SIGHUP"] as const) {
     const { wt, space, did, resumes } = inSpace(shell);
     resumes();
     space();
-    const caller = start(bash(`R_WT="${wt}"; { _review_desk_session; } & wait`));
+    const caller = start(bash(`R_WT="${wt}"; { session; } & wait`));
     await until(() => did().length);
     expect(locks(stack)).toEqual(["desk-init.lock"]);
     process.kill(-caller.pid!, signal);

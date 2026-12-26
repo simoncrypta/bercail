@@ -35,7 +35,7 @@ export const run = (args: string[], cwd = stack, fromEnv = "", pwd?: string) => 
     process.execPath,
     read
       ? [join(root, "tests/review_close_read.ts"), ...args]
-      : ["prepare", "place-worktree"].includes(args[0]!)
+      : ["prepare", "place-worktree", "eligible"].includes(args[0]!)
         ? [join(root, "tests/review_source_probe.ts"), ...args]
         : [join(root, "src/main.ts"), "review-pr", args[0]!, ...separator, ...args.slice(1)],
     {

@@ -12,10 +12,11 @@ import { openReview } from "../reviewOpen.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, runName, savedStack, Stack, StateStack } from "../reviewState.ts";
-import { ReviewerError } from "../reviewDesk.ts";
-import { eligiblePasses, rereview, runPass, runWaiting } from "../reviewRun.ts";
+import { orSay } from "../reviewDesk.ts";
+import { reviewLayout, reviewPasses } from "../reviewLayout.ts";
+import { rereview, runPass, runWaiting } from "../reviewRun.ts";
 import { deskSession } from "../reviewSession.ts";
-import { openSpace, showStack } from "../reviewSpace.ts";
+import { showStack } from "../reviewSpace.ts";
 import { spawnSummary, summarize } from "../reviewSummary.ts";
 import { stoppable } from "../reviewTurn.ts";
 import { localStack } from "../reviewClose.ts";
@@ -57,13 +58,6 @@ const publish = Command.make(
     numbers: Argument.String("pr").pipe(Argument.variadic()),
   },
   (args) => stoppable(publishReview(args)),
-);
-
-const eligible = Command.make("eligible", { stack: Argument.String("stack") }, ({ stack }) =>
-  eligiblePasses(stack).pipe(
-    Effect.flatMap((passes) => write(Buffer.from(passes.map(({ number, sha }) => `${number}\0${sha}\0`).join("")))),
-    Effect.mapError(() => new Failed()),
-  ),
 );
 
 const report = Command.make(
@@ -244,35 +238,44 @@ const entry = Command.make(
     }),
 );
 
-const orSay = <A, E, R>(effect: Effect.Effect<A, E | ReviewerError, R>) =>
-  Effect.catchIf(
-    effect,
-    (error): error is ReviewerError => error instanceof ReviewerError,
-    ({ line }) => Console.error(line).pipe(Effect.andThen(new Failed())),
-  );
-
 const deployed = { helper: Argument.String("helper"), profile: Argument.String("profile") };
-// The review desk's session, in a desk that runs it (lib/review-desk.sh).
-const session = Command.make(
-  "desk-session",
-  {
-    ...deployed,
-    stack: Argument.String("stack"),
-    worktree: Argument.String("worktree"),
-    space: Argument.String("space"),
-  },
-  (a) => orSay(Effect.flatMap(deskSession(a.helper, a.profile, a.stack, a.worktree, a.space), (id) => Console.log(id))),
-);
 
 const tabbed = {
   stack: Argument.String("stack"),
   worktree: Argument.String("worktree"),
   self: Argument.String("self"),
 };
-// The review space's id, with its Stack tab there, for the gather. SELF is the bercail
-// the tab runs.
-const open = Command.make("open-space", tabbed, ({ stack, worktree, self }) =>
-  Effect.flatMap(openSpace(stack, worktree, self), (space) => Console.log(space)),
+
+// One snapshot for Bash to launch after unlocking, even if a later gather changes the heads.
+const layout = Command.make(
+  "layout",
+  {
+    ...deployed,
+    ...tabbed,
+    run: Argument.Int("run"),
+    start: Argument.String("start"),
+    saved: Argument.String("space"),
+  },
+  (args) =>
+    stoppable(
+      Effect.gen(function* () {
+        const space = args.saved || (yield* reviewLayout(args));
+        if (space && !args.saved) {
+          return `desk\0${space}\0`;
+        }
+        const { ready, passes } = yield* reviewPasses(args, space);
+        const heads = passes.map(({ number, sha }) => `${number}\0${sha}\0`).join("");
+        return `0\0${ready ? 1 : 0}\0${heads}`;
+      }).pipe(
+        // _review_stoppable re-signals on 130. Carry jq's ordinary exits in the record instead.
+        Effect.catchTag("ExitWith", ({ code }) => Effect.succeed(`${code}\0`)),
+        Effect.flatMap((record) =>
+          write(Buffer.from(record)).pipe(
+            Effect.catch(() => die(`could not select passes for ${args.stack}; check stack.json and retry`)),
+          ),
+        ),
+      ),
+    ),
 );
 
 // ui: the Stack tab, then the desk and a summary the stack needs. A desk that is busy or
@@ -334,7 +337,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("open"),
     inputs,
     publish,
-    eligible,
+    layout,
     report,
     order,
     walk,
@@ -342,8 +345,6 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     graphite,
     entry,
     close,
-    session,
-    open,
     ui,
     waiting,
     one,

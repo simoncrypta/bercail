@@ -45,21 +45,6 @@ _review_need() {
   done
 }
 
-_review_now() {
-  printf '%s' "${EPOCHREALTIME:-$(date +%s)}"
-}
-
-_review_since() {
-  awk -v a="$1" -v b="$(_review_now)" 'BEGIN { printf "%.1f", b - a }'
-}
-
-# Write stdin to FILE in one step: the Stack tab may read it at any time.
-_review_write() {
-  local tmp
-  tmp="$(mktemp "$1.XXXXXX")"
-  cat >"$tmp" && mv "$tmp" "$1"
-}
-
 # One process at a time per PR head and job (pass): a symlink to the
 # owner's pid, made in one step. A lock whose owner is gone is taken over.
 _review_lock() {
@@ -101,18 +86,6 @@ _review_passes_live() {
   return 1
 }
 
-# bercail's Herdr helpers (the worktrunk hooks use the same file). True when
-# the app is running.
-_review_herdr() {
-  local helper="${BERCAIL_HERDR_LAYOUT:-$HOME/.config/worktrunk/herdr-layout.sh}"
-  [[ -f "$helper" ]] || return 1
-  if ! declare -F _wt_herdr_app_running >/dev/null; then
-    # shellcheck source=/dev/null
-    source "$helper"
-  fi
-  _wt_herdr_app_running
-}
-
 # --- the stack ----------------------------------------------------------------
 
 # Use one snapshot for the command. Workers still recheck the head after locking.
@@ -137,13 +110,6 @@ _review_spawn() {
   fi
 }
 
-# The space and its Stack tab (src/reviewSpace.ts). Prints the space id.
-# The name comes from the sibling path (Review-<root>_<Repo>), not a hand-built label.
-_review_space() {
-  WT_HERDR_NO_DESK=1 wt_herdr_layout_create "$(_wt_generate_session_name "$R_WT")" "$R_WT" >&2 || return 1
-  _review_stoppable run_compiled review-pr open-space -- "$R_STACK" "$R_WT" "$(_review_self)"
-}
-
 # --- bercail review-pr <url-or-branch> ------------------------------------------
 
 # Refuse to gather again, but print the stack already there, so the caller
@@ -153,17 +119,11 @@ _review_busy() {
   die "the review stack is busy $2; try again when it ends ($R_STACK)"
 }
 
-# Finish selecting every (PR, head) pair before launching any passes.
-_review_eligible() {
-  run_compiled review-pr eligible -- "$R_STACK" >"$1" \
-    || die "could not select passes for $R_STACK; check stack.json and retry"
-}
-
 review_start() {
   local url run host owner repo n t0 tmp
-  local main sibling space="" gather dir desk_ready=0 num head_sha
-  local -a fields numbers=() started_dirs=()
-  t0="$(_review_now)"
+  local main sibling dir desk_ready num head_sha i
+  local -a fields layout numbers=() started_dirs=()
+  t0="${EPOCHREALTIME:-$(date +%s)}"
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064
   trap "rm -rf $(printf '%q' "$tmp")" EXIT
@@ -193,39 +153,27 @@ review_start() {
   trap 'trap - TERM; kill -TERM "$BASHPID"' TERM
   trap 'trap - HUP; kill -HUP "$BASHPID"' HUP
   run_compiled review-pr publish -- "$tmp" "$host" "$owner" "$repo" "$R_BACKEND" "$sibling" "$main" "$R_STACK" "${numbers[@]}"
+  layout=(_review_deployed run_compiled layout "$R_STACK" "$sibling" "$(_review_self)" "$run" "$t0")
+  _review_stoppable "${layout[@]}" "" >"$tmp/eligible"
+  mapfile -d '' -t fields <"$tmp/eligible"
+  # Let the owner's pending stop take effect before starting a new desk.
+  if [[ ${fields[0]} == desk ]]; then
+    _review_stoppable "${layout[@]}" "${fields[1]}" >"$tmp/eligible"
+    mapfile -d '' -t fields <"$tmp/eligible"
+  fi
   trap - INT TERM HUP
-  R_WT="$sibling"
-
-  if _review_herdr; then
-    space="$(_review_space)" || { warn "the Herdr space for $sibling did not open; passes not started"; space=""; run=0; }
-    if [[ -n "$space" ]]; then
-      jq --arg s "$space" '.space = $s' "$R_STACK/stack.json" | _review_write "$R_STACK/stack.json"
-      if _review_desk_session "$space" >/dev/null; then
-        desk_ready=1
-      else
-        warn "the review desk is unavailable; passes not started"
-        run=0
-      fi
-    fi
-  fi
-
-  local eligible=/dev/null
-  if [[ "$run" -eq 1 ]]; then
-    eligible="$tmp/eligible"
-    _review_eligible "$eligible"
-  fi
-
-  gather="$(_review_since "$t0")"
-  jq --argjson g "$gather" '.gather_s = $g' "$R_STACK/stack.json" | _review_write "$R_STACK/stack.json"
+  [[ ${fields[0]} == 0 ]] || exit "${fields[0]}"
+  desk_ready="${fields[1]}"
   _review_unlock "$R_STACK/context"
 
   # Another gather can replace stack.json after unlock. Queue only the heads we prepared.
-  while IFS= read -r -d '' num && IFS= read -r -d '' head_sha; do
+  for ((i = 2; i < ${#fields[@]}; i += 2)); do
+    num="${fields[i]}" head_sha="${fields[i+1]}"
     dir="$R_STACK/pr-$num/$head_sha"
     _review_need pi
     _review_spawn "$dir/pass.log" "$(_review_self)" review-pr run "$num" --head "$head_sha" --stack "$R_STACK"
     started_dirs+=("$dir")
-  done <"$eligible"
+  done
   [[ "$desk_ready" != 1 || ${#started_dirs[@]} -gt 0 ]] || _review_spawn_summary
 
   run_compiled review-pr report -- "$R_STACK" "$url" "${started_dirs[@]}" \

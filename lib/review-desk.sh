@@ -36,12 +36,6 @@ _review_stoppable() {
   return "$rc"
 }
 
-# [SPACE]: the review desk's session, in a desk that runs it, started when there is
-# none (src/reviewSession.ts). SPACE defaults to the one on the review worktree.
-_review_desk_session() {
-  _review_stoppable _review_deployed run_compiled desk-session "$R_STACK" "$R_WT" "${1:-}"
-}
-
 # CMD ARGS...: a compiled command on the deployed reviewer, as the last thing this shell
 # does. In the background of a script it ignores Ctrl-C, which Node in the shell's place
 # would not. There it is a job, in a group of its own as in _review_stoppable.
