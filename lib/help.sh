@@ -143,6 +143,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 --checkpoints BASE to keep the Entire-Checkpoint trailers of BASE..HEAD.
                 commit refuses a change that waits for your review where the repo commits
                 straight to main.
+  beads-copy    beads-copy <repo> <owner/name> pushes a repo's beads to one private
+                GitHub repo, and prints a routine finding for each copy, that one
+                and .beads/backup, that is behind.
   catch-up      catch-up <worktree> fast-forwards a desk to the last fetched trunk
                 (local if not fetched), keeping its change staged. On a reused desk,
                 start the next slice on the commit you just landed, without a reset

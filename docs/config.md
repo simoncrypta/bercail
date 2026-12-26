@@ -23,7 +23,7 @@ compact_at = 220000                  # context tokens at which Pi compacts a des
 # aa_key_ref = "op://Vault/Item/field"   # optional: the same, for the models routine
 
 [beads]
-dolt = false                         # true: install the Dolt binary, not switch any database
+dolt = false                         # true: install the Dolt binary and bercail's launcher for it, not switch any database
 
 [git]                                # optional, one line per main checkout
 "~/Work/some-repo" = "gh"              # gh | gt | origin | entire

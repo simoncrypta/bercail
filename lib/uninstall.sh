@@ -21,6 +21,10 @@ uninstall_bercail() {
     info "remove: $LOCAL_BIN/bercail-desk-agent"
     run rm -f "$LOCAL_BIN/bercail-desk-agent"
   fi
+  if is_bercail_dolt "$LOCAL_BIN/dolt"; then
+    info "remove: $LOCAL_BIN/dolt"
+    run rm -f "$LOCAL_BIN/dolt"
+  fi
 
   if [[ -e "$OMARCHY_POST_UPDATE_HOOK" ]]; then
     info "remove: $OMARCHY_POST_UPDATE_HOOK"

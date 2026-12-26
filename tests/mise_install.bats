@@ -173,7 +173,7 @@ EOF
   isolated_sys "$dir/sys"
   ln -s "$(command -v awk)" "$dir/sys/awk"
   ln -s "$(command -v dirname)" "$dir/sys/dirname"
-  export BERCAIL_USER_CONFIG="$dir/config.toml"
+  export BERCAIL_USER_CONFIG="$dir/config.toml" LOCAL_BIN="$dir/home/.local/bin"
   cat >"$dir/bin/mise" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >>"$MISE_CALL_LOG"
@@ -188,6 +188,55 @@ EOF
   with_isolated_path "$dir" ensure_dolt
   with_isolated_path "$dir" ensure_dolt
   assert_eq 'use -g github:dolthub/dolt@2.8.6' "$(<"$dir/mise.log")" 'only install the missing binary'
+}
+
+@test "ensure_dolt deploys bercail's launcher beside the real dolt, and keeps a dolt of the user's own" {
+  local dir="$BATS_TEST_TMPDIR/launcher" out
+  mkdir -p "$dir/bin" "$dir/home/.local/bin"
+  isolated_sys "$dir/sys"
+  ln -s "$(command -v awk)" "$dir/sys/awk"
+  ln -s "$(command -v dirname)" "$dir/sys/dirname"
+  ln -s "$(command -v grep)" "$dir/sys/grep"
+  export BERCAIL_USER_CONFIG="$dir/config.toml" LOCAL_BIN="$dir/home/.local/bin"
+  printf '[beads]\ndolt = true\n' >"$BERCAIL_USER_CONFIG"
+  deploy_install_file() { cp "$ROOT/$1" "$2"; }
+  # mise puts the binary in a folder of its own, not in ~/.local/bin.
+  cat >"$dir/bin/mise" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$MISE_CALL_LOG"
+printf '#!/bin/sh\necho real "$@"\n' >"${0%/*}/dolt"
+chmod +x "${0%/*}/dolt"
+EOF
+  chmod +x "$dir/bin/mise"
+  with_isolated_path "$dir" ensure_dolt
+  # The launcher alone must not count as a dolt: with the binary gone, mise installs again.
+  rm -f "$dir/bin/dolt"
+  with_isolated_path "$dir" ensure_dolt
+  assert_eq $'use -g github:dolthub/dolt@2.8.6\nuse -g github:dolthub/dolt@2.8.6' "$(<"$dir/mise.log")" 'a missing binary'
+  assert_eq 'real version' "$(with_isolated_path "$dir" "$LOCAL_BIN/dolt" version)" 'the launcher runs the binary'
+
+  # Nor does a link to the launcher.
+  rm -f "$dir/bin/dolt"
+  ln -s "$LOCAL_BIN/dolt" "$dir/bin/dolt"
+  printf '#!/bin/sh\nexit 1\n' >"$dir/bin/mise"
+  out="$(with_isolated_path "$dir" ensure_dolt 2>&1)"
+  assert_contains "$out" 'missing dolt' 'a link'
+  # A shim that has nothing to run is what the launcher would run, though a good dolt comes after it.
+  rm -f "$dir/bin/dolt" "$LOCAL_BIN/dolt"
+  printf '#!/bin/sh\nexit 127\n' >"$dir/bin/dolt"
+  printf '#!/bin/sh\necho real\n' >"$dir/sys/dolt"
+  chmod +x "$dir/bin/dolt" "$dir/sys/dolt"
+  out="$(with_isolated_path "$dir" ensure_dolt 2>&1)"
+  assert_contains "$out" 'missing dolt' 'says the install failed'
+  [[ ! -e "$LOCAL_BIN/dolt" ]] || fail 'a launcher with nothing to run'
+
+  rm -f "$dir/bin/dolt"
+  printf '#!/bin/sh\necho real\n' >"$dir/bin/dolt"
+  chmod +x "$dir/bin/dolt"
+  printf '#!/bin/sh\necho mine\n' >"$LOCAL_BIN/dolt"
+  out="$(with_isolated_path "$dir" ensure_dolt 2>&1)"
+  assert_contains "$out" "$LOCAL_BIN/dolt is not bercail's" 'says why it keeps it'
+  assert_contains "$(<"$LOCAL_BIN/dolt")" 'echo mine' "the user's dolt stays"
 }
 
 @test "ensure_mise_shims puts mise shims ahead of brew" {

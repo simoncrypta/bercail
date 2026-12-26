@@ -192,9 +192,7 @@ shep_run() {
   # Its own TMPDIR, removed when Shep exits, as a desk's is: bercail scratch
   # run's steps, here, so that Pi stays the job a stop signals.
   if dir="$(scratch_dir "$$")"; then
-    if _scratch_share "$dir"; then
-      export TMPDIR="$dir"
-    else
+    if ! _scratch_enter "$dir"; then
       dir=""
       _shep_err "no safely locked scratch folder under $(scratch_root); Pi runs on TMPDIR=${TMPDIR:-/tmp}"
     fi

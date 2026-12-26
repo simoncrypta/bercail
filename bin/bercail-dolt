@@ -1,0 +1,29 @@
+#!/bin/sh
+# bercail's dolt, deployed as ~/.local/bin/dolt when config.toml has [beads] dolt = true.
+# bd starts one long-lived Dolt server from whichever client comes first and gives
+# it that client's environment. An agent's TMPDIR is a scratch folder bercail removes,
+# and without it every backup and push of the server fails: so no server gets it.
+# Then the next dolt on PATH runs with the same pid. sh, so no BASH_ENV is read.
+if [ "${1:-}" = sql-server ]; then
+  case "${TMPDIR:-}" in
+    "${BERCAIL_SCRATCH_ROOT:-/var/tmp/bercail-$(id -u)}"/*) unset TMPDIR ;;
+  esac
+fi
+
+# A version manager's shim with no dolt of its own may run this file again, in
+# its own process or as its child.
+if [ "${BERCAIL_DOLT_PID:-}" != "$$" ] && [ "${BERCAIL_DOLT_PID:-}" != "$PPID" ]; then
+  export BERCAIL_DOLT_PID="$$"
+  IFS=:
+  set -f
+  path="$PATH:" # with the colon an empty last entry counts too
+  for dir in $path; do
+    dir="${dir:-.}"
+    if [ -x "$dir/dolt" ] && [ ! -d "$dir/dolt" ] && ! [ "$dir/dolt" -ef "$0" ]; then
+      unset IFS
+      exec "$dir/dolt" "$@"
+    fi
+  done
+fi
+echo "error: no dolt on PATH besides bercail's $0 (install it: mise use -g github:dolthub/dolt@2.8.6)" >&2
+exit 127

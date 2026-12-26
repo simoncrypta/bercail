@@ -70,6 +70,8 @@ With many desks, even `bd show` can time out waiting for the embedded database. 
 
 **Install the tool first.** For bd 1.4, use Dolt ≥ 2.6.0 (tested with 2.8.6). With mise, set `dolt = true` under `[beads]` in [config.toml](config.md) and run `bercail reconfigure`. Install and update use the same tested version for a missing binary: `mise use -g github:dolthub/dolt@2.8.6`. Without mise, install [Dolt](https://github.com/dolthub/dolt/releases) yourself. Check `bd --version` and `dolt version` on the machine running the desks. This setting never changes a database, starts a server or upgrades an existing binary.
 
+It also puts bercail's launcher at `~/.local/bin/dolt`. bd starts its long-lived server from whichever client comes first, with that client's environment. An agent's `TMPDIR` is a scratch folder that bercail removes when the agent ends, and from then on every backup and push of that server fails. The launcher drops a scratch `TMPDIR` for `dolt sql-server` only, then runs the next `dolt` on your PATH. Agents get it first on PATH; a shell they start that puts another `dolt` before it goes past it. If you keep your own `dolt` in `~/.local/bin`, bercail leaves it and says so; move it to another folder on PATH. `bercail doctor` looks at a server that bd started on this machine and that answers on a local TCP port: it fails when the server's temp folder is gone, and warns when it is an agent's.
+
 **Switch one main checkout at a time.** These steps are for bd 1.4's default local `embeddeddolt` layout only. The mode in `.beads/metadata.json` wins over `config.local.yaml`. If tracked, coordinate the edit with every clone: checking out the new mode without moving that clone's data can open an empty store. Don't switch modes by changing branches.
 
 1. Pause Shep, routines, desks and other bd clients in every worktree. Confirm `bd dolt status --json` names this checkout's `.beads/embeddeddolt`, with no server, shared store or overrides. Save `bd list --all --limit 0 --json`, `bd dolt remote list` and a full private copy of `.beads` outside the repo. Verify the backup before proceeding.
@@ -94,6 +96,49 @@ With many desks, even `bd show` can time out waiting for the embedded database. 
 **Backups and sync are separate.** In server mode bd 1.4 defaults to no automatic backups. This repo sets `backup.enabled: true`, `backup.git-push: false` and `backup.git-repo: ""` to keep backups in `.beads/backup/`.
 
 For private issues, use a private Git repo for Dolt, separate from the public code repo. Dolt 2.8.6 needs an existing branch there, even if the first commit contains no files. Before pushing, verify the repo is private and that `bd dolt remote list` and `bd config get sync.remote` both point to it. `bd dolt push --no-adopt origin` uses the configured Dolt `origin` without adopting the code repo.
+
+bd's [sync setup guide](https://beads.gascity.com/getting-started/sync-setup) makes the code repo's `origin` the Dolt remote. Don't follow that default when the code repo is public: `bd dolt push` would publish every issue and comment there.
+
+### A daily private copy
+
+`bercail beads-copy <repo> <owner/name>` pushes a repo's beads to one private GitHub repo. Run it as a [routine](routines.md) in `~/.config/bercail/config.toml`:
+
+```toml
+[routine.beads-copy]
+command = ["bercail", "beads-copy", "~/Work/my-repo", "me/my-repo-beads"]
+at = "13:00"
+```
+
+Use one routine per target, from the main checkout. The target must be private and have a branch: create it with a README. Keep it private, as each push publishes every issue and comment to whoever can read it. The command needs `gh` signed in with write access.
+
+Each run checks the name and private visibility on github.com before fetching and again just before pushing. The live server writes a filesystem snapshot, not a Git remote. A separate Dolt process restores the snapshot and converts it to Git using only local files. bercail pushes `refs/dolt/data` from a fresh bare repo to `https://github.com/<owner/name>.git` without redirects. Neither bd's `origin` and `sync.remote` nor your Git settings choose the destination.
+
+Allow room under `~/.local/state/bercail/beads-copy` for the snapshot, restore, Git mirror and a clone of the published copy. The command fetches the whole published copy each day and removes the run folder on exit. A hard kill can leave a folder behind.
+
+The command stops if a branch on GitHub has commits missing from the snapshot. That can happen when another machine pushed there or after a local rollback. Inspect the private copy first. With `sync.remote` and `origin` on the private repo, `bd dolt pull` merges its main branch. Recover any other branches you need, then retry with `bercail routine run beads-copy`.
+
+A routine sends Shep an event for each finding, once a day while a copy stays behind:
+
+- `beads-copy:<repo>:private`: today's push did not happen or did not work. It gives the reason.
+- `beads-copy:<repo>:local`: `.beads/backup/manifest` is missing, or over an hour older than the last commit, or bd did not say when that was. With no new commits an old backup is still current. `bd backup status` shows a new time after a failed backup too, so don't judge by it; the reason is in `.beads/dolt-server.log`.
+
+`bercail routine run beads-copy --dry-run` asks GitHub whether the repo is private and checks the local backup without starting a stopped server or running a backup. If the server is stopped, the preview reports that it can't check the last commit. bd's own `dolt.auto-push` doesn't check that its remote is private and doesn't report a failure to Shep. Leave it off.
+
+### Restore from the private copy
+
+The copy has every issue, comment and commit as of the snapshot in the last successful run. Writes during the upload go into the next snapshot. Try it in an empty folder first, which touches no live data:
+
+```sh
+dolt clone git+https://github.com/me/my-repo-beads.git beads-check
+cd beads-check && dolt sql -q 'select count(*) from issues'
+```
+
+- **On a new machine,** clone the code repo. Check that `sync.remote` in its `.beads/config.yaml` names the private repo, and set it if not: without it, bd looks for issues in the code repo's `origin`. Run `bd bootstrap --dry-run`. Go on with `bd bootstrap` only if the plan says `clone from remote` with the private URL.
+- **In a checkout whose database is lost or damaged,** pause every bd client and run `bd dolt stop`. Move `.beads/dolt` to a private folder outside the repo; don't delete it, as it may hold newer issues. Then preview and run `bd bootstrap` as above. It keeps the server mode in `.beads/metadata.json`.
+
+Compare `bd list --all --limit 0 --json` with what you expect, and check `bd dolt remote list`, before you resume clients. If `.beads/backup` is newer than the private copy, start from it instead: see `bd backup restore --help`.
+
+### The server's port and process
 
 bd binds `dolt sql-server` to `127.0.0.1` on a free port recorded in `.beads/dolt-server.port`. Use this only on a trusted machine: other local users can reach that listener. No fixed port, shared server or systemd unit is needed. For explicit server mode, `bercail doctor` runs `BEADS_DOLT_AUTO_START=false bd dolt status --json` in the main checkout. With auto-start off, bd 1.4 pings SQL without waking the server. `bd dolt test` alone can pass on an unrelated open port. A normal bd read can auto-start the server. Once you've checked the data is in place, you can warm it with `bd dolt start`. If that fails, inspect `.beads/dolt-server.log` before retrying.
 

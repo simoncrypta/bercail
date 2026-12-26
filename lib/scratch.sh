@@ -76,6 +76,19 @@ _scratch_share() {
   fi
 }
 
+# Give this process, and what it execs or starts, DIR as its TMPDIR, its lease
+# shared. bercail's dolt goes first on PATH: mise's shim would hand a Dolt
+# server bd starts here a TMPDIR that goes with the run.
+_scratch_enter() {
+  _scratch_share "$1" || return 1
+  export TMPDIR="$1"
+  local dolt="$HOME/.local/bin/dolt"
+  if [[ -x "$dolt" && ! "$(command -v dolt)" -ef "$dolt" ]] &&
+    (source "$(dirname "${BASH_SOURCE[0]}")/detect.sh" && is_bercail_dolt "$dolt"); then
+    export PATH="${dolt%/*}:$PATH"
+  fi
+}
+
 # Release this wrapper's share. Its children keep theirs.
 _scratch_unshare() {
   [[ "${SCRATCH_LOCK_FD:-}" =~ ^[0-9]+$ ]] || return 0
@@ -285,8 +298,7 @@ scratch_run() {
   [[ "${1:-}" != -- ]] || shift
   [[ $# -gt 0 ]] || usage "error: $SCRATCH_USAGE"
   if dir="$(scratch_dir "$$")"; then
-    if _scratch_share "$dir"; then
-      export TMPDIR="$dir"
+    if _scratch_enter "$dir"; then
       # shellcheck disable=SC2064 # dir is fixed now
       # A second signal must not end the release that the first one began.
       trap "trap '' HUP INT TERM; _scratch_release $(printf '%q' "$dir")" EXIT

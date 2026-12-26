@@ -430,7 +430,33 @@ ensure_dolt() {
   # shellcheck source=lib/toml.sh
   source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
   [[ "$(toml_get "$BERCAIL_USER_CONFIG" beads dolt)" == true ]] || return 0
-  maybe_mise_install dolt github:dolthub/dolt@2.8.6 || warn "missing dolt (install Dolt 2.6.0 or newer for bd server mode)"
+  if _other_dolt; then
+    info "present: dolt"
+  elif ! { mise_use_global github:dolthub/dolt@2.8.6 && { [[ "${DRY_RUN:-0}" -eq 1 ]] || _other_dolt; }; }; then
+    warn "missing dolt, or the first one on PATH does not run (install Dolt 2.6.0 or newer for bd server mode; type -a dolt lists them)"
+    return 0
+  fi
+  # A dolt of the user's own there stays; doctor says when a server runs on a scratch TMPDIR.
+  local dest="$LOCAL_BIN/dolt"
+  if [[ -e "$dest" || -L "$dest" ]] && ! is_bercail_dolt "$dest"; then
+    warn "$dest is not bercail's, so a Dolt server an agent starts keeps the agent's temp folder; move it to another folder on PATH, then run bercail reconfigure"
+    return 0
+  fi
+  deploy_install_file bin/bercail-dolt "$dest"
+  run chmod +x "$dest"
+}
+
+# Whether the dolt that bercail's launcher would run, the first on PATH besides
+# itself and links to it, does run: a version manager's shim with no version set fails.
+_other_dolt() {
+  local path
+  while IFS= read -r path; do
+    is_bercail_dolt "$path" && continue
+    is_bercail_dolt "$LOCAL_BIN/dolt" && [[ "$path" -ef "$LOCAL_BIN/dolt" ]] && continue
+    "$path" version >/dev/null 2>&1 </dev/null
+    return
+  done < <(type -ap dolt)
+  return 1
 }
 
 # bgrep for desks' search, on update as on install: the build lib/deps.json pins

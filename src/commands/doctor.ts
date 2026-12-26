@@ -24,7 +24,7 @@ import { BRIDGE, catalog, known, newest as newestOf, providers, releases, shepMo
 import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
 import { projectTrust } from "../entireExtension.ts";
 import { HERDR_RESUME_MIN } from "../herdr.ts";
-import { at, compact } from "../json.ts";
+import { at, compact, jsonOf } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
 import { routineLoopStatus } from "../routineList.ts";
 import { routineEntries } from "../routines.ts";
@@ -1715,6 +1715,40 @@ const sections = Effect.gen(function* () {
     }
   });
 
+  // The server keeps the TMPDIR of the client that started it. Without that folder
+  // each backup and push fails, and bd backup status still shows a new time.
+  // Only a server bd started here: another's folder is on its own disk. STATUS has
+  // no pid, as with auto-start off bd calls every server external.
+  const serverTmp = Effect.fn(function* (bd: string, main: string, env: Record<string, string>, status: string) {
+    const address = at(yield* jsonOf(status), "host");
+    const local = typeof address === "string" && ["127.0.0.1", "localhost", "::1"].includes(address);
+    if (!local || !(yield* fs.exists(`${main}/.beads/dolt-server.pid`).pipe(Effect.orElseSucceed(() => false)))) {
+      return;
+    }
+    const asked = yield* said(bd, ["sql", "--json", "--readonly", "select @@tmpdir as tmpdir"], {
+      ...BOUNDED,
+      cwd: main,
+      env: { ...env, BEADS_DOLT_AUTO_START: "false" },
+    });
+    const rows = yield* jsonOf(asked.out);
+    const dir = at(Array.isArray(rows) ? rows[0] : undefined, "tmpdir");
+    if (!asked.ok || typeof dir !== "string") {
+      return yield* log("  unknown  the Dolt server's temp folder: bd sql did not read @@tmpdir");
+    }
+    const restart = "with bd clients paused, run in the main checkout: bd dolt stop && env -u TMPDIR bd dolt start";
+    if (dir !== "" && !(yield* fs.exists(dir).pipe(Effect.orElseSucceed(() => true)))) {
+      return yield* fail(
+        `  broken  the Dolt server's temp folder ${dir} is gone, so its backups and pushes fail (${restart})`,
+      );
+    }
+    const root = (yield* variable("BERCAIL_SCRATCH_ROOT")) ?? `/var/tmp/bercail-${host.uid}`;
+    if (dir.startsWith(`${root}/`)) {
+      yield* log(
+        `  warning  the Dolt server uses an agent's scratch folder ${dir}, which goes with the agent (set [beads] dolt = true and run bercail reconfigure; then ${restart})`,
+      );
+    }
+  });
+
   // Probe the main checkout as Shep sees it. An ordinary bd read would start a stopped server.
   const beads = Effect.gen(function* () {
     const env = Object.fromEntries(
@@ -1759,13 +1793,15 @@ const sections = Effect.gen(function* () {
       env: { ...env, BEADS_DOLT_AUTO_START: "false" },
     });
     const up = status.ok && jq !== undefined && (yield* jqOn(jq, ["-e", ".running == true"], status.out)).ok;
-    yield* up
-      ? log("  ok  the Dolt server answers SQL (bd dolt status)")
-      : (yield* found("dolt")) === undefined
-        ? fail("  missing  dolt, and the Dolt server is not answering (for local data, install Dolt 2.6.0 or newer)")
-        : fail(
-            "  unreachable  the Dolt server is not answering (check the endpoint and existing data before bd dolt start)",
-          );
+    if (up) {
+      yield* log("  ok  the Dolt server answers SQL (bd dolt status)");
+      return yield* serverTmp(bd, main, env, status.out);
+    }
+    yield* (yield* found("dolt")) === undefined
+      ? fail("  missing  dolt, and the Dolt server is not answering (for local data, install Dolt 2.6.0 or newer)")
+      : fail(
+          "  unreachable  the Dolt server is not answering (check the endpoint and existing data before bd dolt start)",
+        );
   });
 
   // Each folder a run left behind, with its size. A lease

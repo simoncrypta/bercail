@@ -409,6 +409,9 @@ main() {
           ;;
       esac
       ;;
+    beads-copy)
+      compiled beads-copy "$@"
+      ;;
     catch-up)
       compiled catch-up "$@"
       ;;

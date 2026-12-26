@@ -425,6 +425,13 @@ bercail onto that version and use what it adds, with `--external-ref
 gh-<number>`. Then ask a card before you dispatch it. `deps:tracker` is the
 tracker failing: tell the person in one line, with its URL.
 
+A `beads-copy:<repo>:private` or `:local` finding says a backup of that
+repo's beads is behind, and why. Run `bercail doctor` in the main checkout:
+a `broken` temp folder stops both copies, and its line has the fix. Never
+push beads by hand to get past a finding, and never change the Dolt remote or
+`sync.remote` yourself: tell the person in one line. Once the
+cause is fixed, `bercail routine run beads-copy` pushes again.
+
 For an `issue:<id>` finding, verify that the named routine still has
 `run = "issues"`. Run `bercail routine run <name> --dry-run`: continue only
 if it prints that same repo and issue. If no card for that offer is pending,

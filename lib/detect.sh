@@ -136,3 +136,8 @@ detect_conflicts() {
   fi
   return 0
 }
+
+# Whether file $1 is bercail's dolt launcher (bin/bercail-dolt), not a dolt of the user's.
+is_bercail_dolt() {
+  [[ -f "$1" && ! -L "$1" ]] && LC_ALL=C grep -q "^# bercail's dolt, deployed as ~/.local/bin/dolt " "$1"
+}

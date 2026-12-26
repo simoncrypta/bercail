@@ -565,6 +565,52 @@ exit "$FAKE_EXIT"`,
   check("  missing  bd, so the Dolt server is not checked", 1);
 });
 
+it("doctor fails on a Dolt server whose temp folder is gone, and warns when an agent's will go", (ctx) => {
+  const { dir, env, healthyHost, script, tool, report } = doctorHost(ctx);
+  healthyHost();
+  const main = join(dir, "main");
+  mkdirSync(join(main, ".beads"), { recursive: true });
+  writeFileSync(join(main, ".beads/metadata.json"), '{"dolt_mode":"server"}');
+  const scratch = join(dir, "scratch");
+  Object.assign(env, { MAIN: main, BERCAIL_SCRATCH_ROOT: scratch, DOLT_HOST: "127.0.0.1" });
+  const pid = join(main, ".beads/dolt-server.pid");
+  writeFileSync(pid, "456");
+  script("git", 'if [ "$1" = worktree ]; then echo "worktree $MAIN"; else exit 1; fi');
+  script(
+    "bd",
+    `[ "$BEADS_DOLT_AUTO_START" = false ] || exit 2
+case "$1" in
+  dolt) printf '{"host":"%s","mode":"external","running":true}\\n' "$DOLT_HOST" ;;
+  sql) [ -n "$TMP_ROW" ] && printf '%s\\n' "$TMP_ROW" ;;
+  *) exit 2 ;;
+esac`,
+  );
+  tool("dolt");
+  function check(row: string, line: string | undefined, status: number) {
+    env.TMP_ROW = row;
+    const { output, status: exit } = report();
+    const [ok, next] = beads(output).split("\n").slice(1);
+    expect(ok).toBe("  ok  the Dolt server answers SQL (bd dolt status)");
+    if (line === undefined) expect(next).toBeUndefined();
+    else expect(next).toContain(line);
+    expect(exit, output).toBe(status);
+  }
+  const at = (path: string) => JSON.stringify([{ tmpdir: path }]);
+  const gone = join(scratch, "122106");
+  check(at(gone), `  broken  the Dolt server's temp folder ${gone} is gone`, 1);
+  mkdirSync(gone, { recursive: true });
+  check(at(gone), `  warning  the Dolt server uses an agent's scratch folder ${gone}`, 0);
+  check(at(""), undefined, 0);
+  check(at(dir), undefined, 0);
+  check("", "  unknown  the Dolt server's temp folder", 0);
+  // A server bd did not start here: its folder is on its own machine.
+  env.DOLT_HOST = "db.example.org";
+  check(at("/no/such/folder"), undefined, 0);
+  env.DOLT_HOST = "127.0.0.1";
+  rmSync(pid);
+  check(at("/no/such/folder"), undefined, 0);
+});
+
 it("doctor finds a live Dolt with missing or stale pointers only for this store and leaves both files alone", (ctx) => {
   const { dir, env, healthyHost, script, tool, report } = doctorHost(ctx);
   healthyHost();

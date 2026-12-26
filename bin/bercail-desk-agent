@@ -279,9 +279,7 @@ if [[ -n "$WATCHED" ]] && scratch="$("$BERCAIL" scratch dir "$$" 2>/dev/null)"; 
   # The exec below passes this shared lease lock to the harness and its children.
   # shellcheck source=lib/scratch.sh
   source "$lib/scratch.sh"
-  if _scratch_share "$scratch"; then
-    export TMPDIR="$scratch"
-  else
+  if ! _scratch_enter "$scratch"; then
     printf 'bercail-desk-agent: no safely locked scratch folder; using TMPDIR=%s\n' "${TMPDIR:-/tmp}" >&2
   fi
 fi
