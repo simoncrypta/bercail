@@ -1,8 +1,7 @@
 // bercail guard ask: the model-free worker for an ask the guard handed off from
-// Shep's session (docs/plans/shep-free-guard.md). Each test writes a ticket the way
-// the guard does, runs the worker against a real ledger (bercail shep question), a
-// real checkout and a bare remote, and answers its card as the panel does. Stand-ins
-// for notify-send and entire; a temp HOME. tests/guard_ask.bats holds the rest.
+// Shep's session (docs/plans/shep-free-guard.md). The worker tests use the guard's
+// tickets, a real ledger (bercail shep question), a checkout and a bare remote.
+// Stand-ins for notify-send and entire; a temp HOME.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -1671,5 +1670,127 @@ it("the sweep leaves a Deny whose worker is gone: it ran nothing, and Shep had t
   kill -9 "${"${WORKERS[-1]}"}"
   [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "swept a Deny"
   ledger "$id" | jq -e 'has("guardLost") | not' >/dev/null || fail "ledger: $(ledger "$id")"`,
+  );
+});
+
+it("a loss the sweep could not tell is told on a later sweep, even one past the answer's 30 days", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  fake_hc
+  fake_clock
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  kill -9 "${"${WORKERS[-1]}"}"
+  pick "$token" Allow >/dev/null
+  mkdir -p "$INBOX"
+  chmod 500 "$INBOX"
+  run bercail shep question expire
+  chmod 700 "$INBOX"
+  [[ "$status" -ne 0 ]] || fail "the sweep said it worked: $output"
+  ledger "$id" | jq -e '.guardLost and (.guardLost | has("told") | not)' >/dev/null || fail "ledger: $(ledger "$id")"
+  printf %s $((31 * 86400 * 1000)) >"$CLOCK"
+  [[ "$(sweep)" == "$token told" ]] || fail "not told on the next sweep"
+  jq -e '.outcome == "lost"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"`,
+  );
+});
+
+it("a worker killed after it claimed the Allow is left to its worker: the sweep says nothing", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  fake_hc
+  slow_merge
+  id="$(ticket "cd $REPO && entire trail merge 41")"
+  hc_worker "$id"
+  pick "$(card "$id")" Allow >/dev/null
+  for _ in $(seq 100); do [[ -s "$BATS_TEST_TMPDIR/child.pid" ]] && break; sleep 0.1; done
+  kill -9 "${"${WORKERS[-1]}"}"
+  kill "$(cat "$BATS_TEST_TMPDIR/child.pid")"
+  [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "swept a claimed card"
+  ledger "$id" | jq -e '.guardClaim and (has("guardLost") | not)' >/dev/null || fail "ledger: $(ledger "$id")"`,
+  );
+});
+
+it("the sweep leaves an Allow nobody claimed whose guard event Shep has, and one answered more than 30 days ago", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  fake_hc
+  fake_clock
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  kill -STOP "${"${WORKERS[-1]}"}"
+  pick "$token" Allow >/dev/null
+  kill -9 "${"${WORKERS[-1]}"}"
+  # Its event came before the worker ended, and Shep read it.
+  mkdir -p "$INBOX/../delivered"
+  printf '{"written":"before"}\n' >"$INBOX/../delivered/guard-$id.json"
+  [[ -z "$(sweep)" ]] || fail "swept a card whose event Shep has"
+
+  # delivered/ keeps an event 30 days: past that, a missing one says nothing.
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  kill -9 "${"${WORKERS[-1]}"}"
+  pick "$token" Allow >/dev/null
+  printf %s $((31 * 86400 * 1000)) >"$CLOCK"
+  [[ -z "$(sweep)" && ! -e "$INBOX/guard-$id.json" ]] || fail "swept an answer past what delivered/ keeps"`,
+  );
+});
+
+it("a card that went up late, or whose machine slept through its deadline, counts as a Deny though it reads private", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  reversible
+  fake_clock
+  id="$(ticket "git -C $REPO push origin feature")"
+  before "$id" -60
+  worker "$id"
+  jq -e '.outcome == "expired"' <<<"$(event "$id")" >/dev/null || fail "late: $(cat "$INBOX/guard-$id.json")"
+
+  # The machine sleeps through the deadline: no poll saw the card in its last minutes.
+  printf 0 >"$CLOCK"
+  id="$(ticket "git -C $REPO push origin feature")"
+  worker "$id"
+  card "$id" >/dev/null
+  before "$id" -600
+  jq -e '.outcome == "expired" and (.why | test("not watched through its deadline"))' <<<"$(event "$id")" >/dev/null \
+    || fail "slept: $(cat "$INBOX/guard-$id.json")"
+
+  # A poll in its last minutes, then the machine sleeps overnight: it acts on a stale reading.
+  printf 0 >"$CLOCK"
+  id="$(ticket "git -C $REPO push origin feature")"
+  worker "$id"
+  card "$id" >/dev/null
+  before "$id" 60
+  sleep 2.5
+  before "$id" -36000
+  jq -e '.outcome == "expired" and (.why | test("not watched through its deadline"))' <<<"$(event "$id")" >/dev/null \
+    || fail "overnight: $(cat "$INBOX/guard-$id.json")"
+
+  # A card that goes up with 40 minutes left says it waits, and expires as a Deny.
+  printf 0 >"$CLOCK"
+  id="$(ticket "git -C $REPO push origin feature")"
+  before "$id" 2400
+  worker "$id"
+  card "$id" >/dev/null
+  ledger "$id" | jq -e '(.guard | has("defaults") | not) and (.brief | test("less than most of its hour left"))' >/dev/null \
+    || fail "late card: $(ledger "$id")"
+  before "$id" 3
+  jq -e '.outcome == "expired"' <<<"$(event "$id")" >/dev/null || fail "late card: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(pushes)" -eq 0 ]] || fail "pushed"`,
+  );
+});
+
+it("the guard card's statechart was last checked on the spec, configs and view as they are", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  cd "$ROOT/tests/statechart/guard-card"
+  sha256sum --quiet -c sha256sums || fail "stale: run tests/statechart/guard-card/check.sh"`,
   );
 });

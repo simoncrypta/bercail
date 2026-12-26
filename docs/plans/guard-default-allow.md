@@ -221,12 +221,11 @@ same one an Allow has today), and a run killed mid-way (`unknown`). A worker
 that dies before its claim leaves a card that never defaults and counts as a
 Deny; one that dies while it runs leaves `unknown`.
 
-tests/guard_ask.test.ts and tests/guard_ask.bats have a case for each of the
-model's steps on the real worker and ledger: a default that runs, a card that
-waits, one that no longer reads private at its deadline or right before the
-run, an unreadable visibility, the person's Deny first, a worker that dies, and
-a card that went up late or slept through its deadline.
-tests/shep_question_cli.test.ts
+tests/guard_ask.test.ts exercises the real worker and ledger: a default that
+runs, a card that waits, one that no longer reads private at its deadline or
+right before the run, an unreadable visibility, the person's Deny first, a worker
+that dies, and a card that went up late or slept through its deadline.
+tests/shep_question_cli_push.test.ts
 has the ledger's side (the default refused before the deadline, on a card that
 waits, on a changed reading, after the person's Deny, or on a card that went up
 late; a Deny past the deadline with no live check), and tests/shep_mod.test.ts the

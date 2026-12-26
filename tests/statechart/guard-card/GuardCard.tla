@@ -7,8 +7,8 @@
    Otherwise one guard card and its worker: a card nobody answers by its
    deadline counts as an Allow when what it runs is private or local, and as
    a Deny otherwise. Written before the code, from the plan in
-   docs/plans/guard-default-allow.md; tests/guard_ask.bats and
-   tests/pi_guard_ask.test.ts run each step on the code.
+   docs/plans/guard-default-allow.md. See tests/guard_ask.test.ts for the
+   worker and tests/pi_guard_ask.test.ts for the guard.
 
    The worker reads the operation's class (guardDefault in guard.ts: the
    remote's visibility and the repo's policy) and puts the card up saying
@@ -44,7 +44,7 @@
    which the code cannot close either: the rules speak of what the last
    check saw. And a worker hc lost track of while it lives: the claim that
    refuses a lost card, and the sweep leaving a claimed card alone, stand
-   for it (tests/guard_ask.bats runs both).
+   for it (tests/guard_ask.test.ts runs both).
 
    Planted bugs, each off in the real configs: BugNoDeadlineCheck, the
    default trusts the class read when the card went up; BugUpgrade, a card

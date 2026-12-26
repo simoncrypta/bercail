@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Checks GuardCard.tla in every config (on tla-ts), and writes what the repo keeps:
 # chart/ (Simon's chart, from chart.cfg) and sha256sums (what it was made from;
-# tests/guard_ask.bats fails when they are stale). tests/guard_ask.test.ts and
-# tests/guard_ask.bats have a case for each of the model's steps on the worker
-# and the ledger. Needs tla-ts:
+# tests/guard_ask.test.ts fails when they are stale). Needs tla-ts:
 # [bstack] statechart = true, or TLA_TS. With Lean 4 there too (LEAN_SYSROOT), it
 # also proves GuardCard.lean and writes proof/, with proof/sha256sum (the spec and
 # the proof it was made from). Run it
