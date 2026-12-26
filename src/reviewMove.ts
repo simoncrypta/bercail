@@ -48,7 +48,7 @@ const move = (wt: string, sha: string, ...to: ReadonlyArray<string>) =>
     }
     const [names, them] = more.length ? [`${first.slice(1)} and ${more.length} more`, "them"] : [first.slice(1), "it"];
     const way = `move ${them} out of the worktree, then try again`;
-    return yield* die(`refusing to switch ${wt}: it would replace your ${names}; ${way}`);
+    return yield* Effect.interruptible(die(`refusing to switch ${wt}: it would replace your ${names}; ${way}`));
   }).pipe(Effect.scoped, Effect.uninterruptible);
 
 // A new worktree WT of MAIN at SHA, then its marker, in the per-worktree git dir:
@@ -62,7 +62,8 @@ const make = (stack: string, main: string, wt: string, sha: string) =>
     const gitDir = yield* gitOut(["-C", wt, "rev-parse", "--absolute-git-dir"]);
     const marked =
       gitDir.ok && (yield* writeText(`${gitDir.out}/bercail-review-stack`, `${stack}\n`).pipe(Effect.isSuccess));
-    return marked || (yield* die(`could not mark ${wt} as this stack's; git worktree remove it, then try again`));
+    const failed = die(`could not mark ${wt} as this stack's; git worktree remove it, then try again`);
+    return marked || (yield* Effect.interruptible(failed));
   }).pipe(Effect.uninterruptible);
 
 // The gather's worktree WT, beside MAIN, at SHA: made, or moved when it is this

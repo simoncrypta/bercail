@@ -26,7 +26,7 @@ setup() {
   head="$(git -C "$main" rev-parse HEAD)"
 }
 
-place() { run_compiled review-pr place-worktree -- "$R_STACK" "$main" "$1" "$2"; }
+place() { node "$ROOT/tests/review_source_probe.ts" place-worktree "$R_STACK" "$main" "$1" "$2"; }
 
 # A marked review worktree at the head, with a user edit in it.
 dirty_review_worktree() {

@@ -1309,6 +1309,113 @@ SH
   failed_listing 'ls-tree -r --name-only'
 }
 
+@test "Ctrl-C during preparation is not a failed gather and leaves saved files alone" {
+  cd "$WORK"
+  local url=https://github.com/acme/widgets/pull/7 stack="$REVIEWS/stack-7"
+  "$BERCAIL" review-pr "$url" --no-run >/dev/null
+  cp -R "$stack" "$LOG/before"
+  mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
+  cat >"$FAKE_BIN/node" <<'SH'
+#!/usr/bin/env bash
+if [[ $2 == review-pr && $5 == "$TMPDIR"/* && -f $5/base-7 ]]; then
+  base="$(<"$5/base-7")"
+  rm -f "$5/base-7" && mkfifo "$5/base-7"
+  # An open writer means prepare is reading the base. Stop it before sending any bytes.
+  timeout --foreground 30 bash -c 'exec 3>"$1" && kill -INT "$2" && echo "$3" >&3' writer "$5/base-7" "$$" "$base" &
+fi
+exec "${0%/*}/real-node" "$@"
+SH
+  chmod +x "$FAKE_BIN/node"
+  run "$BERCAIL" review-pr "$url" --no-run
+  assert_eq 130 "$status" 'interrupted preparation'
+  [[ "$output" != *'error:'* ]] || fail "$output"
+  diff -r "$LOG/before" "$stack"
+}
+
+stop_placement() {
+  export REAL_GIT
+  REAL_GIT="$(command -v git)"
+  cat >"$FAKE_BIN/git" <<'SH'
+#!/usr/bin/env bash
+if [[ $2 == *.review-7 && $4 == --absolute-git-dir ]]; then kill -INT "$$"; fi
+if [[ " $* " == *' switch '* ]]; then printf '\tfile-in-the-way\n' >&2; kill -INT "$$"; fi
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$FAKE_BIN/git"
+  cd "$WORK" || return 1
+  run "$BERCAIL" review-pr "https://github.com/acme/widgets/pull/$1" --no-run
+  assert_eq 130 "$status" 'interrupted placement'
+  assert_has "$output" 'stack files unchanged' 'worktree left for inspection'
+  [[ "$output" != *'error:'* ]] || fail "$output"
+}
+
+@test "Ctrl-C looking up the marker of a new worktree is not a failed marker write" {
+  stop_placement 7
+  [[ -d $WORK.review-7 && ! -e $REVIEWS/stack-7/stack.json ]] || fail "$output"
+}
+
+@test "a switch stopped by Ctrl-C keeps the previous stack without reporting a failed step" {
+  stack_source
+  three_prs_gathered
+  cd "$WORK"
+  "$BERCAIL" review-pr select 22 --stack "$stack"
+  printf 'previous notes\n' >"$stack/pr-21/$sha21/intent.md"
+  cp -R "$stack" "$LOG/before"
+  stop_placement 22
+  assert_has "$output" 'file-in-the-way' 'keeps Git stderr'
+  diff -r "$LOG/before" "$stack"
+  assert_eq "$sha22" "$(git -C "$sib" rev-parse HEAD)" 'still on the middle PR'
+}
+
+@test "TERM to the lock owner waits for the publisher before removing scratch and unlocking" {
+  cd "$WORK"
+  local url=https://github.com/acme/widgets/pull/7 stack="$REVIEWS/stack-7"
+  "$BERCAIL" review-pr "$url" --no-run >/dev/null
+  pr_json 7 "$SHA7" Updated body '[]' >"$FIX/pr-7.json"
+  export REAL_MV LOCK="$stack/context.lock"
+  REAL_MV="$(command -v mv)"
+  cat >"$FAKE_BIN/mv" <<'SH'
+#!/usr/bin/env bash
+"$REAL_MV" "$@" || exit $?
+if [[ $* == */snapshot-7* ]]; then kill -TERM "$(readlink "$LOCK")"; fi
+if [[ $* == */stack.json* && -L $LOCK ]]; then echo held >"$LOG/locked"; fi
+SH
+  chmod +x "$FAKE_BIN/mv"
+  run "$BERCAIL" review-pr "$url" --no-run
+  assert_eq 143 "$status" 'TERM'
+  assert_eq Updated "$(jq -r '.prs[0].title' "$stack/stack.json")" 'new stack published'
+  [[ -s $LOG/locked && ! -L $LOCK ]] || fail "$output"
+}
+
+@test "a stop transferring the second snapshot names what was published and keeps the old stack files" {
+  stack_source
+  three_prs_gathered
+  cd "$WORK"
+  local first="$stack/pr-21/$sha21" second="$stack/pr-22/$sha22"
+  printf 'stale\n' >"$first/template.md"
+  printf 'old\n' >"$first/intent.md"
+  printf 'old\n' >"$second/source/previous"
+  cp -R "$stack" "$LOG/before"
+  export REAL_MV
+  REAL_MV="$(command -v mv)"
+  cat >"$FAKE_BIN/mv" <<'SH'
+#!/usr/bin/env bash
+if [[ $* == */snapshot-22* ]]; then kill -INT "$$"; fi
+exec "$REAL_MV" "$@"
+SH
+  chmod +x "$FAKE_BIN/mv"
+  run "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22 --no-run
+  assert_eq 130 "$status" 'interrupted publication'
+  assert_has "$output" 'published through PR #21' 'last complete head'
+  assert_has "$output" 'PR #22' 'interrupted head'
+  [[ "$output" != *'error:'* && ! -L "$stack/context.lock" ]] || fail "$output"
+  [[ ! -e "$first/template.md" && "$(<"$first/intent.md")" != old ]] || fail 'first head not refreshed'
+  diff -r "$LOG/before/pr-22" "$stack/pr-22"
+  diff -r "$LOG/before/pr-23" "$stack/pr-23"
+  cmp "$LOG/before/stack.json" "$stack/stack.json"
+  cmp "$LOG/before/stack.md" "$stack/stack.md"
+}
+
 @test "a failed stack.md write leaves the previous stack, CI, notes and diff in place" {
   stack_source
   three_prs
@@ -1328,12 +1435,13 @@ SH
   mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
   cat >"$FAKE_BIN/node" <<'SH'
 #!/usr/bin/env bash
-if [[ $2 == review-pr && $3 == prepare ]]; then mkdir "$5/stack.md"; fi
+if [[ $2 == review-pr && $3 == publish ]]; then mkdir "$5/stack.md"; fi
 exec "${0%/*}/real-node" "$@"
 SH
   chmod +x "$FAKE_BIN/node"
   run "$BERCAIL" review-pr "$url" --no-run
   assert_eq 1 "$status" 'gather refused'
+  assert_has "$output" 'could not prepare the review notes and checks for stack #21' 'preparation error'
   assert_eq 'saved PR' "$(<"$first/pr.json")" 'previous PR'
   assert_eq 'saved notes' "$(<"$first/intent.md")" 'previous notes'
   assert_eq 'saved source' "$(<"$first/source/previous")" 'previous source'

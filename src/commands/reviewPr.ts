@@ -2,20 +2,16 @@
 import { Buffer } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { readText, writeText } from "../files.ts";
 import { compact, nullable } from "../json.ts";
-import { isoNow } from "../notify/inbox.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, saved } from "../reviewCard.ts";
-import { reviewChecks } from "../reviewChecks.ts";
-import { GatheredPr, Order, stackRow } from "../reviewFlags.ts";
-import { intentMarkdown } from "../reviewIntent.ts";
-import { moveWorktree, placeWorktree } from "../reviewMove.ts";
+import { moveWorktree } from "../reviewMove.ts";
+import { publishReview } from "../reviewPublish.ts";
 import { openReview } from "../reviewOpen.ts";
 import type { StackOrder } from "../reviewStack.ts";
 import { ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
-import { reviewReport, reviewState, runName, savedStack, Stack, stackMarkdown, StateStack } from "../reviewState.ts";
+import { reviewReport, reviewState, runName, savedStack, Stack, StateStack } from "../reviewState.ts";
 import { ReviewerError } from "../reviewDesk.ts";
 import { eligiblePasses, rereview, runPass, runWaiting } from "../reviewRun.ts";
 import { deskSession } from "../reviewSession.ts";
@@ -47,9 +43,8 @@ const write = (bytes: Buffer) =>
 
 const writeResult = (value: unknown) => write(Buffer.from(`${compact(value)}\n`));
 
-// Only write in gather scratch. Bash publishes after the entire stack succeeds.
-const prepare = Command.make(
-  "prepare",
+const publish = Command.make(
+  "publish",
   {
     dir: Argument.String("dir"),
     host: Argument.String("host"),
@@ -58,55 +53,10 @@ const prepare = Command.make(
     git: Argument.String("git"),
     worktree: Argument.String("worktree"),
     source: Argument.String("source"),
+    stack: Argument.String("stack"),
+    numbers: Argument.String("pr").pipe(Argument.variadic()),
   },
-  ({ dir, host, owner, repo, git, worktree, source }) =>
-    Effect.gen(function* () {
-      const order = yield* saved(`${dir}/order.json`, Order);
-      if (!order || !host || !owner || !repo || !git || !worktree || !source) {
-        return yield* new Failed();
-      }
-      const { via, trunk, numbers } = order;
-      const root = numbers[0];
-      const save = (name: string, text: string) => writeText(`${dir}/${name}`, text, { mode: 0o600, flag: "wx" });
-      const prs = [];
-      for (const n of numbers) {
-        const pr = yield* saved(`${dir}/pr-${n}.json`, GatheredPr);
-        const base = (yield* readText(`${dir}/base-${n}`)).replace(/\n+$/, "");
-        if (pr?.number !== n || !runName(pr.headRefOid) || !base || /\s/.test(base)) {
-          return yield* new Failed();
-        }
-        const raw = yield* readText(`${dir}/checks-${n}.json`);
-        const ci = yield* reviewChecks(git, raw, pr);
-        if (ci === undefined) {
-          return yield* die(
-            `could not read ${git === "origin" ? "Origin checks" : "GitHub check rollup"} for PR #${n}`,
-          );
-        }
-        const row = stackRow(pr, base);
-        const md = yield* intentMarkdown(dir, pr, row);
-        yield* save(`ci-${n}.json`, ci);
-        yield* save(`intent-${n}.md`, md);
-        prs.push(row);
-      }
-      const stack = {
-        schema: "bercail.stack/v1",
-        host,
-        owner,
-        repo,
-        git,
-        via,
-        trunk,
-        root,
-        current: root,
-        worktree,
-        source,
-        space: null,
-        gathered_at: yield* isoNow,
-        prs,
-      };
-      yield* save("stack.json", `${JSON.stringify(stack, null, 2)}\n`);
-      yield* save("stack.md", stackMarkdown(stack));
-    }).pipe(Effect.mapError(() => new Failed())),
+  (args) => stoppable(publishReview(args)),
 );
 
 const eligible = Command.make("eligible", { stack: Argument.String("stack") }, ({ stack }) =>
@@ -131,17 +81,6 @@ const report = Command.make(
       }
       yield* writeResult(yield* reviewReport(stack, data, url, new Set(startedDirs)));
     }).pipe(Effect.mapError(() => new Failed())),
-);
-
-const place = Command.make(
-  "place-worktree",
-  {
-    stack: Argument.String("stack"),
-    main: Argument.String("main"),
-    worktree: Argument.String("worktree"),
-    sha: Argument.String("sha"),
-  },
-  ({ stack, main, worktree, sha }) => placeWorktree(stack, main, worktree, sha),
 );
 
 const LoadStack = Schema.Struct({
@@ -394,14 +333,13 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("checkout"),
     read("open"),
     inputs,
-    prepare,
+    publish,
     eligible,
     report,
     order,
     walk,
     ghStackView,
     graphite,
-    place,
     entry,
     close,
     session,

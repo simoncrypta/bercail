@@ -161,8 +161,8 @@ _review_eligible() {
 
 review_start() {
   local url run host owner repo n t0 tmp
-  local root sha main sibling space="" gather dir desk_ready=0
-  local -a fields numbers=() heads=() started_dirs=()
+  local main sibling space="" gather dir desk_ready=0 num head_sha
+  local -a fields numbers=() started_dirs=()
   t0="$(_review_now)"
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064
@@ -178,7 +178,6 @@ review_start() {
   repo="${fields[4]}" n="${fields[5]}" run="${fields[6]}"
   R_STACK="${fields[7]}" main="${fields[8]}" sibling="${fields[9]}"
   numbers=("${fields[@]:10}")
-  root="${numbers[0]}"
 
   mkdir -p "$R_STACK"
   _review_lock "$R_STACK/context" || _review_busy "$url" gathering
@@ -190,34 +189,11 @@ review_start() {
 
   trap 'trap - INT; kill -INT "$BASHPID"' INT
   run_compiled review-pr forge -- "$R_BACKEND" "$host/$owner/$repo" "$tmp" "$REVIEW_GH_TIMEOUT" "$main" "$n" "${numbers[@]}"
-  trap - INT
-
-  run_compiled review-pr prepare -- "$tmp" "$host" "$owner" "$repo" "$R_BACKEND" "$sibling" "$main" \
-    || die "could not prepare the review notes and checks for stack #$root; check the gathered PR data and retry"
-  local i num prdir head_sha
-  mapfile -t heads < <(jq -r '.prs[].head_sha' "$tmp/stack.json")
-  wait "$!" || exit $?
-  [[ ${#heads[@]} -eq ${#numbers[@]} ]] || die "incomplete review stack for #$root"
-
-  # A refused switch must leave the previous stack and its per-head notes together.
-  sha="${heads[0]}"
-  run_compiled review-pr place-worktree -- "$R_STACK" "$main" "$sibling" "$sha"
-
-  for i in "${!numbers[@]}"; do
-    num="${numbers[$i]}"
-    prdir="$R_STACK/pr-$num/${heads[$i]}"
-    mkdir -p "$prdir"
-    _review_write "$prdir/pr.json" <"$tmp/pr-$num.json"
-    rm -rf "$prdir/source"
-    mv "$tmp/snapshot-$num/source" "$prdir/source"
-    rm -f "$prdir/template.md"
-    [[ ! -f "$tmp/snapshot-$num/template.md" ]] || mv "$tmp/snapshot-$num/template.md" "$prdir/template.md"
-    _review_write "$prdir/ci.json" <"$tmp/ci-$num.json"
-    _review_write "$prdir/diff.patch" <"$tmp/diff-$num"
-    _review_write "$prdir/intent.md" <"$tmp/intent-$num.md"
-  done
-  _review_write "$R_STACK/stack.json" <"$tmp/stack.json"
-  _review_write "$R_STACK/stack.md" <"$tmp/stack.md"
+  # Defer a stop of just the lock owner until its foreground writer has settled.
+  trap 'trap - TERM; kill -TERM "$BASHPID"' TERM
+  trap 'trap - HUP; kill -HUP "$BASHPID"' HUP
+  run_compiled review-pr publish -- "$tmp" "$host" "$owner" "$repo" "$R_BACKEND" "$sibling" "$main" "$R_STACK" "${numbers[@]}"
+  trap - INT TERM HUP
   R_WT="$sibling"
 
   if _review_herdr; then
