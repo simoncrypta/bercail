@@ -80,6 +80,7 @@ case "$1" in
     # Like real Pi, it lists the bridge's models from any installed version.
     [[ "$*" == '--offline -ne -e npm:pi-claude-bridge@0.13.4 --list-models' ]] || exit 2
     [[ -f "$HOME/.pi/bridge-installed" && -z "${FAKE_PI_BRIDGE_MISSING:-}" ]] || exit 3
+    [[ -z "${FAKE_PI_FIRST_ROW:-}" ]] || printf '%s\n' "$FAKE_PI_FIRST_ROW"
     cat <<'EOF'
 provider   model                       context  max-out  thinking  images
 claude-bridge claude-opus-4-8          1M       128K     yes       yes
@@ -666,6 +667,19 @@ shep_launch_model() {
     || fail "says how to fix it: $(cat "$BATS_TEST_TMPDIR/pi.log")"
 }
 
+@test "deploy leaves a settings.json with two JSON values as it is, and says so" {
+  reset_home
+  write_pi_config
+  mkdir -p "$HOME/.pi/agent"
+  # The bridge is in already, so only bercail would write the settings.
+  touch "$HOME/.pi/bridge-installed"
+  printf '{"packages":["npm:pi-claude-bridge@0.13.4"]} ["more"]\n' | tee "$HOME/mine.json" >"$HOME/.pi/agent/settings.json"
+  FAKE_PI_READY="claude-bridge" deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  cmp "$HOME/mine.json" "$HOME/.pi/agent/settings.json" || fail "changed the person's settings"
+  grep -q 'is not a JSON object; set compaction.modelOverrides' "$BATS_TEST_TMPDIR/pi.log" \
+    || fail "says how to fix it: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+}
+
 PI_MODELS() { printf '%s' "$HOME/.pi/agent/models.json"; }
 ASTRA_6_3() { jq -c '.providers.openai.models[] | select(.id == "gpt-6.3-astra")' "$ROOT/bstack/pi-models.json"; }
 
@@ -762,6 +776,92 @@ ASTRA_6_3() { jq -c '.providers.openai.models[] | select(.id == "gpt-6.3-astra")
   deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
   assert_eq '["not", "models"]' "$(cat "$(PI_MODELS)")" "unreadable models.json untouched"
   grep -q 'models.json is not one JSON object' "$BATS_TEST_TMPDIR/pi.log" || fail "says so: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+}
+
+@test "deploy through a Pi folder alias keeps both files' digits, other keys and mode" {
+  reset_home
+  write_pi_config
+  # Only the link target has a name Node cannot decode.
+  local root="$HOME/"$'real\xff' f
+  mkdir -p "$root/nested" "$root/agent" "$HOME/.pi"
+  ln -s "$root/nested" "$HOME/hop"
+  # Leave room for Bash's sibling temp name, but not a full UUID.
+  local pad
+  printf -v pad '%*s' "$(( (4060 - ${#HOME} - 13) / 2 ))" ''
+  export PI_CODING_AGENT_DIR="$HOME/hop/../agent${pad// /\/.}"
+  local models="$root/agent/models.json" settings="$root/agent/settings.json"
+  printf '{"providers":{"openai":{"apiKey":"mine","cost":1.0,"big":12345678901234567890123}}}\n' >"$models"
+  printf '{"cost":1.0,"big":12345678901234567890123,"packages":["npm:pi-claude-bridge@0.13.4"]}\n' >"$settings"
+  touch "$HOME/.pi/bridge-installed"
+  chmod 600 "$models" "$settings"
+  FAKE_PI_READY="claude-bridge" deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  jq -e '.providers.openai | .apiKey == "mine" and .models[0].id == "gpt-6.3-astra"' "$models" >/dev/null || fail "models: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  jq -e '.compaction.modelOverrides | length == 7' "$settings" >/dev/null || fail "settings: $(cat "$settings")"
+  if compgen -G "$root/agent/.*" | grep -vE '/\.\.?$'; then fail "left a temporary sibling"; fi
+  for f in "$models" "$settings"; do
+    grep -q '"cost": 1\.0,' "$f" || fail "1.0 became another number: $(cat "$f")"
+    grep -q '"big": 12345678901234567890123' "$f" || fail "a big number lost digits: $(cat "$f")"
+    assert_eq 600 "$(stat -c %a "$f")" "mode of $f"
+  done
+}
+
+@test "deploy reserves for a bridge model Pi lists with no columns, on the first line, under a UTF-8 name" {
+  reset_home
+  write_pi_config
+  export FAKE_PI_READY="claude-bridge" FAKE_PI_FIRST_ROW="claude-bridge claude-café"
+  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  jq -e '.compaction.modelOverrides | .["claude-bridge/claude-café"].reserveTokens == 40000 and length == 8' \
+    "$HOME/.pi/agent/settings.json" >/dev/null || fail "settings: $(cat "$HOME/.pi/agent/settings.json")"
+}
+
+@test "deploy still writes Pi's models.json when cmp cannot compare it" {
+  reset_home
+  write_pi_config
+  mkdir -p "$HOME/.pi/agent"
+  printf '{"mine":true}\n' >"$(PI_MODELS)"
+  printf '#!/bin/sh\nexit 2\n' >"$FAKE_BIN/cmp"
+  chmod +x "$FAKE_BIN/cmp"
+  FAKE_PI_READY="claude-bridge" deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  rm "$FAKE_BIN/cmp"
+  jq -e '.mine and .providers.openai.models[0].id == "gpt-6.3-astra"' "$(PI_MODELS)" >/dev/null \
+    || fail "models: $(cat "$(PI_MODELS)") $(cat "$BATS_TEST_TMPDIR/pi.log")"
+}
+
+@test "deploy writes Pi's files with no TMPDIR and a TMP that names no folder" {
+  reset_home
+  write_pi_config
+  # mktemp reads only TMPDIR. Its default is the real /tmp, so this one stays in the test's.
+  printf '#!/bin/sh\nTMPDIR="${TMPDIR:-%s}" exec %s "$@"\n' "$BATS_TEST_TMPDIR/tmp" "$(command -v mktemp)" >"$FAKE_BIN/mktemp"
+  chmod +x "$FAKE_BIN/mktemp"
+  (
+    unset TMPDIR
+    export TMP="$BATS_TEST_TMPDIR/missing" FAKE_PI_READY="claude-bridge"
+    deploy_bstack
+  ) >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  jq -e 'any(.providers.openai.models[]; .id == "gpt-6.3-astra")' "$(PI_MODELS)" >/dev/null \
+    || fail "no Astra: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  jq -e '.compaction.modelOverrides | length == 7' "$HOME/.pi/agent/settings.json" >/dev/null \
+    || fail "no reserves: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+}
+
+@test "a dry-run deploy says what Pi's models.json and settings.json would get, and changes neither" {
+  reset_home
+  write_pi_config
+  mkdir -p "$HOME/.pi/agent"
+  touch "$HOME/.pi/bridge-installed"
+  export FAKE_PI_READY="claude-bridge"
+  local out
+  out="$(DRY_RUN=1 deploy_bstack 2>&1)" || fail "dry run: $out"
+  [[ "$out" == *"→ install: $(PI_MODELS)"*"→ install: $HOME/.pi/agent/settings.json"* ]] || fail "said: $out"
+  assert_eq '' "$(ls -A "$HOME/.pi/agent")" "Pi's folder"
+
+  # Once Pi's catalog lists the model, the file bercail made would go.
+  cp "$ROOT/bstack/pi-models.json" "$(PI_MODELS)"
+  printf '{"openai":{"models":[{"id":"gpt-6.3-astra"}]}}\n' >"$HOME/.pi/agent/models-store.json"
+  out="$(DRY_RUN=1 deploy_bstack 2>&1)" || fail "dry run: $out"
+  [[ "$out" == *"→ remove: $(PI_MODELS) (Pi's catalog lists its models)
+→ [dry-run] rm -f $(PI_MODELS)"* ]] || fail "said: $out"
+  cmp "$ROOT/bstack/pi-models.json" "$(PI_MODELS)" || fail "a dry run changed models.json"
 }
 
 PI_KEYS() { printf '%s' "$HOME/.pi/agent/keybindings.json"; }
@@ -1343,6 +1443,19 @@ PI
   assert_eq 1 "$rc"
   [[ "$out" == *'PI_CODING_AGENT_DIR'* ]] || fail "no folder warning: $out"
   [[ ! -e "$HOME/.pi" ]] || fail "installed in the wrong folder"
+}
+
+@test "deploy stops before it writes Pi's files when Node cannot read the scratch folder's name" {
+  reset_home
+  write_pi_config
+  mkdir -p "$HOME/.pi/agent" "$BATS_TEST_TMPDIR/"$'scratch\xff'
+  printf '{"mine":true}\n' | tee "$HOME/mine.json" >"$(PI_MODELS)"
+  local out rc=0
+  out="$(TMPDIR="$BATS_TEST_TMPDIR/"$'scratch\xff' FAKE_PI_READY="claude-bridge" deploy_bstack 2>&1)" || rc=$?
+  assert_eq 1 "$rc" "$out"
+  [[ "$out" == *'TMPDIR'* ]] || fail "names no TMPDIR: $out"
+  cmp "$HOME/mine.json" "$(PI_MODELS)" || fail "changed the person's models"
+  [[ ! -e "$HOME/.pi/install-log" ]] || fail "installed the bridge"
 }
 
 @test "Pi preparation accepts a version line followed by non-UTF-8 output" {

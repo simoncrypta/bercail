@@ -1,9 +1,11 @@
-// bstack status and the Pi prerequisite of lib/bstack.sh's deploy. Neither calls a model.
+// bstack status, and the steps of lib/bstack.sh's deploy that touch Pi's own folder.
+// None calls a model.
 import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { Provider } from "../bstack.ts";
 import { BRIDGE, known, newestListed, providers, variant } from "../bstack.ts";
 import { bridgeCached, bridgeDeclared, claudeReady, listModels, piReady } from "../bstackLogins.ts";
+import { mergeModels, reserveBridge } from "../bstackPi.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
 import { foreground } from "../platform/foreground.ts";
@@ -177,26 +179,35 @@ const versionOk = (min: string) =>
     return sorted.stdout.split("\n")[0] === min;
   }).pipe(Effect.orElseSucceed(() => false));
 
+// Pi's own folder, for a step that writes there.
+const piFolder = Effect.gen(function* () {
+  const dir = (yield* Paths).piAgent;
+  if (dir === undefined) {
+    yield* Console.error("error: bercail bstack is not on this OS yet");
+    return yield* new Failed();
+  }
+  // Node replaces undecodable bytes. Never install in a different folder, or
+  // lose what the deploy left in its scratch one.
+  const env = yield* (yield* Env).vars;
+  if ([dir, env.HOME, env.PATH, env.TMPDIR].some((path) => path?.includes("\uFFFD"))) {
+    yield* warn("check HOME, PATH, TMPDIR and PI_CODING_AGENT_DIR for non-UTF-8 bytes before preparing Pi");
+    return yield* new Failed();
+  }
+  return dir;
+});
+
+const dryRun = Flag.Boolean("dry-run").pipe(Flag.withDefault(false));
+
 const preparePi = Command.make(
   "prepare-pi",
   {
     min: Argument.String("minimum"),
     gptOnly: Flag.Boolean("gpt-only").pipe(Flag.withDefault(false)),
-    dry: Flag.Boolean("dry-run").pipe(Flag.withDefault(false)),
+    dry: dryRun,
   },
   ({ min, gptOnly, dry }) =>
     Effect.gen(function* () {
-      const dir = (yield* Paths).piAgent;
-      if (dir === undefined) {
-        yield* Console.error("error: bercail bstack is not on this OS yet");
-        return yield* new Failed();
-      }
-      // Node replaces undecodable bytes. Never install in a different folder.
-      const env = yield* (yield* Env).vars;
-      if ([dir, env.HOME, env.PATH].some((path) => path?.includes("\uFFFD"))) {
-        yield* warn("check HOME, PATH and PI_CODING_AGENT_DIR for non-UTF-8 bytes before preparing Pi");
-        return yield* new Failed();
-      }
+      const dir = yield* piFolder;
       if (!(yield* versionOk(min))) {
         yield* warn(`bstack needs Pi >=${min}`);
         return yield* new Failed();
@@ -208,7 +219,7 @@ const preparePi = Command.make(
         if (dry) {
           yield* log(`→ [dry-run] pi install ${BRIDGE}`);
         } else {
-          const code = yield* foreground(["pi", "install", BRIDGE], env).pipe(failAs("pi"));
+          const code = yield* foreground(["pi", "install", BRIDGE], yield* (yield* Env).vars).pipe(failAs("pi"));
           if (code !== 0) {
             return yield* new Failed();
           }
@@ -233,10 +244,20 @@ const preparePi = Command.make(
     }),
 );
 
+const piModels = Command.make("pi-models", { ours: Argument.String("file"), dryRun }, ({ ours, dryRun }) =>
+  Effect.flatMap(piFolder, (dir) => mergeModels(dir, ours, dryRun).pipe(failAs("error"))),
+);
+
+const bridgeReserve = Command.make("bridge-reserve", { tokens: Argument.Int("tokens"), dryRun }, ({ tokens, dryRun }) =>
+  Effect.flatMap(piFolder, (dir) => reserveBridge(dir, tokens, dryRun).pipe(failAs("error"))),
+);
+
 export const bstackCommand = Command.make("bstack").pipe(
   Command.withDescription("The logins and models behind bstack's roles"),
   Command.withSubcommands([
     preparePi,
+    piModels,
+    bridgeReserve,
     Command.make("status", {}, () => status).pipe(
       Command.withDescription("What is logged in, and which model each role gets"),
     ),

@@ -31,8 +31,8 @@ as bercail's: a 272K window, 128K of output, efforts `low`,
 $8 / $40 / $0.40 cached per million tokens, with long-context rates above
 272K. The `openai-codex` entry has the same limits, and maps `minimal` to
 `low`. The drop the first job planned already happens: on Pi 1.10, `bercail
-update` removes the entry from `models.json` (`lib/bstack.sh`
-`_bstack_pi_models`, proved in `0154cf38` on real Pi 1.9.1 and 1.10.0). The
+update` removes the entry from `models.json` (`mergeModels` in
+`src/bstackPi.ts`, proved in `0154cf38` on real Pi 1.9.1 and 1.10.0). The
 source entry stays because the minimum Pi is still 1.5.1, and older Pis
 need it. Once Simon's Pi is 1.10.0, the next `bercail update` removes the
 entry from his `models.json` on its own.

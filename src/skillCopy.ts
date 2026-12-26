@@ -1,4 +1,5 @@
 import { Buffer, isUtf8 } from "node:buffer";
+import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import { Console, Effect, FileSystem } from "effect";
 import { FileError } from "./files.ts";
@@ -9,17 +10,26 @@ const preview = (line: string) => Console.log(`→ [dry-run] ${line}`);
 // find treats a path starting with - as an expression even after --.
 const findRoot = (path: string) => (path.startsWith("-") ? `./${path}` : path);
 
-export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string>, dryRun: boolean) =>
+// What PATH is, or undefined when nothing is there.
+export const kind = Effect.fn(function* (path: string, follow = true) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* (follow ? fs.stat(path) : fs.lstat(path)).pipe(
+    Effect.map((info) => info.type),
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.undefined,
+    ),
+  );
+});
+
+// lib/common.sh's copy_file, and the file helpers under it.
+export const copier = (dryRun: boolean) =>
   Effect.gen(function* () {
-    // Node already decoded argv. Only Bash can safely use a literal U+FFFD root.
-    if (source.includes("\uFFFD") || dir.includes("\uFFFD")) {
-      return yield* fail("ambiguous skill directory name; use the Bash installer");
-    }
     const fs = yield* FileSystem.FileSystem;
     const proc = yield* Proc;
     const run = Effect.fn(function* (command: string, ...args: Array<string>) {
       const result = yield* proc.run(command, args, { stdoutEncoding: "latin1" });
-      if (result.exitCode !== 0 && !(command === "cmp" && result.exitCode === 1)) {
+      if (result.exitCode !== 0) {
         return yield* fail(result.stderr.trim() || `${command} ${args.join(" ")} exited ${result.exitCode}`);
       }
       return result;
@@ -39,14 +49,6 @@ export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string
       return names;
     });
 
-    const kind = (path: string, follow = true) =>
-      (follow ? fs.stat(path) : fs.lstat(path)).pipe(
-        Effect.map((info) => info.type),
-        Effect.catchIf(
-          (error) => error.reason._tag === "NotFound",
-          () => Effect.undefined,
-        ),
-      );
     const mkdir = (path: string) =>
       dryRun ? preview(`mkdir -p ${path}`) : fs.makeDirectory(path, { recursive: true });
 
@@ -56,7 +58,12 @@ export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string
       const entry = yield* kind(dest, false);
       const link = entry === "SymbolicLink";
       const type = link ? yield* kind(dest) : entry;
-      if (type === "File" && (yield* run("cmp", "-s", "--", src, dest)).exitCode === 0) {
+      // A cmp that fails has not shown them equal: copy.
+      const same = proc.run("cmp", ["-s", "--", src, dest]).pipe(
+        Effect.map(({ exitCode }) => exitCode === 0),
+        Effect.orElseSucceed(() => false),
+      );
+      if (type === "File" && (yield* same)) {
         return yield* Console.log(`→ unchanged: ${dest}`);
       }
       yield* Console.log(`→ install: ${dest}`);
@@ -75,25 +82,30 @@ export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string
         return;
       }
 
-      // The temp directory helper can join paths lexically. For link/.. let
-      // Linux walk the parent first, without changing the destination spelling.
-      let directory = parent;
-      if (parent.split("/").includes("..")) {
-        const resolved = yield* paths("realpath", "-e", "-z", "--", parent);
-        if (resolved.length !== 1 || !resolved[0]?.startsWith("/")) {
-          return yield* fail(`cannot resolve ${parent}`);
-        }
-        directory = resolved[0];
-      }
-      const tmp = yield* fs.makeTempDirectoryScoped({ directory, prefix: ".bercail-" });
+      // Let the kernel walk link/.. unchanged. makeTempDirectoryScoped normalizes
+      // it, and the path realpath returns need not be UTF-8 even when parent is.
+      const tmp = `${parent}/.bc-${randomBytes(6).toString("hex")}`;
+      yield* Effect.acquireRelease(fs.makeDirectory(tmp, { mode: 0o700 }), () =>
+        fs.remove(tmp, { recursive: true, force: true }).pipe(Effect.orDie),
+      );
       // Keep the old mode but not its inode: a running script keeps reading the old bytes.
       if (type === "File") {
         yield* run("cp", "-p", "--", dest, `${tmp}/f`);
       }
       yield* run("cp", "--", src, `${tmp}/f`);
       yield* fs.rename(`${tmp}/f`, dest);
-    });
+    }, Effect.scoped);
 
+    return { run, paths, mkdir, copy };
+  });
+
+export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string>, dryRun: boolean) =>
+  Effect.gen(function* () {
+    // Node already decoded argv. Only Bash can safely use a literal U+FFFD root.
+    if (source.includes("\uFFFD") || dir.includes("\uFFFD")) {
+      return yield* fail("ambiguous skill directory name; use the Bash installer");
+    }
+    const { run, paths, mkdir, copy } = yield* copier(dryRun);
     for (const id of ids) {
       const src = `${source}/${id}`;
       const dest = `${dir}/${id}`;
@@ -111,7 +123,7 @@ export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string
         if (!file.startsWith(`${root}/`) || rel.split("/").some((part) => !part || part === "." || part === "..")) {
           return yield* fail(`unexpected path from find: ${file}`);
         }
-        yield* copy(`${src}/${rel}`, `${dest}/${rel}`).pipe(Effect.scoped);
+        yield* copy(`${src}/${rel}`, `${dest}/${rel}`);
       }
       const manifest = `${dest}/MANIFEST`;
       if (dryRun) {

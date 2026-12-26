@@ -471,76 +471,6 @@ _bstack_remove_pi() {
   [[ ! -d "$BSTACK_PI_DIR" ]] || { info "remove: $BSTACK_PI_DIR"; run rm -rf "$BSTACK_PI_DIR"; }
 }
 
-# Pi reads compaction per model only from its settings.json, so each
-# claude-bridge model gets BSTACK_PI_BRIDGE_RESERVE there, beside the bridge
-# package. A larger reserve already set stays; other keys are kept.
-_bstack_pi_bridge_compaction() {
-  local work="$1" file="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json" current='{}'
-  local -a models
-  read -ra models <<<"$(pi --offline -ne -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null \
-    | awk '$1 == "claude-bridge" { printf "%s/%s ", $1, $2 }')"
-  ((${#models[@]})) || return 0
-  if [[ -s "$file" ]] && ! current="$(jq -e -c 'objects' "$file" 2>/dev/null)"; then
-    warn "$file is not a JSON object; set compaction.modelOverrides reserveTokens to $BSTACK_PI_BRIDGE_RESERVE for claude-bridge models by hand"
-    return 1
-  fi
-  jq --argjson r "$BSTACK_PI_BRIDGE_RESERVE" '
-    reduce $ARGS.positional[] as $m (.;
-      .compaction.modelOverrides[$m].reserveTokens |= ([. // 0, $r] | max))' \
-    --args -- "${models[@]}" <<<"$current" >"$work/pi-settings.json" || return 1
-  copy_file "$work/pi-settings.json" "$file"
-}
-
-# A model Pi's catalog lacks (bstack/pi-models.json) goes into Pi's models.json, the
-# one place Pi reads a model's limits from, so a family can resolve to it. It
-# leaves once Pi's own catalog lists it, and so does an entry equal to it. Another
-# entry with that id stays, and so does the rest of the file.
-_bstack_pi_models() {
-  local work="$1" dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" file current='{}' result
-  file="$dir/models.json"
-  if [[ -s "$file" ]] && ! current="$(_bstack_json_object "$file")"; then
-    warn "$file is not one JSON object; add the models in bercail's bstack/pi-models.json to it by hand"
-    return 1
-  fi
-  result="$(jq -c --arg listed "$(_bstack_pi_catalog "$work" "$dir")" --slurpfile ours "$work/src/pi-models.json" '
-    ($listed | split("\n")) as $listed
-    | reduce ($ours[0].providers | to_entries[] | .key as $p | .value.models[] | [$p, .]) as [$p, $m] (.;
-      if $listed | index("\($p)/\($m.id)") then
-        if any(.providers[$p].models[]?; . == $m) then
-          .providers[$p].models -= [$m]
-          | if .providers[$p].models == [] then del(.providers[$p].models) else . end
-          | if .providers[$p] == {} then del(.providers[$p]) else . end
-          | if .providers == {} then del(.providers) else . end
-        else . end
-      elif any(.providers[$p].models[]?; .id == $m.id) then .
-      else .providers[$p].models += [$m] end)' <<<"$current")" || return 1
-  [[ "$result" != "$current" ]] || return 0
-  # A link points into the person's dotfiles, which are theirs to change.
-  if [[ -L "$file" ]]; then
-    warn "$file is a link; bstack did not change it. Its models for Pi are in bercail's bstack/pi-models.json"
-    return 1
-  fi
-  if [[ "$result" == '{}' ]]; then
-    info "remove: $file (Pi's catalog lists its models)"
-    run rm -f "$file"
-    return
-  fi
-  jq . <<<"$result" >"$work/pi-models.json" || return 1
-  copy_file "$work/pi-models.json" "$file"
-}
-
-# provider/model for each model Pi's own catalog lists, without models.json: Pi
-# run on a scratch agent dir that holds only its catalog cache, which Pi ignores
-# when its bundled catalog is newer. The dummy key makes Pi list openai's models.
-# Offline, so nothing is sent.
-_bstack_pi_catalog() {
-  local work="$1" dir="$2"
-  mkdir -p "$work/catalog"
-  [[ ! -f "$dir/models-store.json" ]] || cp "$dir/models-store.json" "$work/catalog/" || return 0
-  OPENAI_API_KEY=bercail-catalog-check PI_CODING_AGENT_DIR="$work/catalog" pi --offline --list-models 2>/dev/null \
-    | awk 'NR > 1 && NF >= 5 { print $1 "/" $2 }'
-}
-
 # Absolute, so the record names the same file from any folder.
 _bstack_pi_keys_file() {
   local dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
@@ -622,10 +552,9 @@ _bstack_remove_pi_keys() {
 
 # mise must update PATH in this shell: the rest of deploy calls Pi too.
 _bstack_install_pi() {
-  local -a flags=()
+  local -a flags=("$@")
   dep_present pi || { ! deps_asked && maybe_mise_install pi pi; } || return 1
   _bstack_gpt_only && flags+=(--gpt-only)
-  [[ "$DRY_RUN" -ne 1 ]] || flags+=(--dry-run)
   run_compiled bstack prepare-pi "$(dep_min pi)" "${flags[@]}"
 }
 
@@ -698,20 +627,23 @@ _bstack_disable_pi() {
 
 deploy_bstack() {
   local work result=0
+  local -a flags=()
+  [[ "$DRY_RUN" -ne 1 ]] || flags+=(--dry-run)
   work="$(mktemp -d)" || return 1
   if _bstack_gpt_only; then
     _bstack_disable_pi "$work" || { rm -rf "$work"; return 1; }
   else
     bstack_warn_old_config
   fi
-  _bstack_install_pi || { rm -rf "$work"; return 1; }
+  _bstack_install_pi "${flags[@]}" || { rm -rf "$work"; return 1; }
   if ! cp -R "$(install_src_dir)/bstack" "$work/src"; then
     warn "could not read bstack/ from $(install_src_dir)"
     rm -rf "$work"
     return 1
   fi
-  # Before the catalog is read, so the families see these models.
-  _bstack_pi_models "$work" || true
+  # Before the catalog is read, so the families see these models. TMPDIR: without
+  # one, Node looks for a scratch folder in places mktemp does not.
+  TMPDIR="$work" run_compiled bstack pi-models "$work/src/pi-models.json" "${flags[@]}" || true
   bstack_load_state reload
   if [[ $BSTACK_GPT_ONLY == 1 && -z "$BSTACK_SOL" ]]; then
     warn "$BSTACK_PAIR_MISSING"
@@ -725,7 +657,7 @@ deploy_bstack() {
     fi
     warn "could not deploy the bstack profile; fix the error above and run bercail reconfigure"
   fi
-  [[ $BSTACK_GPT_ONLY == 1 ]] || _bstack_pi_bridge_compaction "$work" || true
+  [[ $BSTACK_GPT_ONLY == 1 ]] || TMPDIR="$work" run_compiled bstack bridge-reserve "$BSTACK_PI_BRIDGE_RESERVE" "${flags[@]}" || true
   _bstack_pi_keys "$work" || true
   rm -rf "$work"
   return "$result"
