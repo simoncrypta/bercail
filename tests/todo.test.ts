@@ -89,18 +89,26 @@ no default: a todo with no route needs --target (bercail todo route --default <t
   expect(fail("target", "show", "home")).toBe('bercail todo: no todo target "home" (bercail todo target list)');
 });
 
-it("todo target add writes nothing for a URL that is not one list it can read; a todoset's error lists its lists, and --create makes one", (ctx) => {
-  const { basecamp, targets, calls, log, ok, fail } = todo(ctx);
+it("todo target add rejects --create and project or todoset URLs without calling Basecamp or saving a target", (ctx) => {
+  const { basecamp, targets, log, fail, usage } = todo(ctx);
   basecamp();
   const todoset = "https://app.basecamp.com/1234567/buckets/7654321/todosets/77";
+  const message = "bercail todo: --create is no longer supported: pass the URL of an existing list or board";
+  expect(usage("target", "add", "work", todoset, "--create", "New")).toBe(message);
+  expect(usage("target", "add", "home", homeList, "--create=")).toBe(message);
+  for (const url of [todoset, "https://3.basecamp.com/111/projects/999"]) {
+    expect(fail("target", "add", "work", url)).toContain(
+      `${url} is not a Basecamp to-do list: open the list and copy its URL`,
+    );
+  }
+  expect(read(log)).not.toContain("basecamp");
+  expect(existsSync(targets)).toBe(false);
+});
+
+it("todo target add saves no target for an unreadable Basecamp list or a single todo", (ctx) => {
+  const { basecamp, targets, fail } = todo(ctx);
+  basecamp();
   const reject = (...args: string[]) => fail("target", "add", ...args);
-  expect(reject("lesentiel", todoset)).toBe(`bercail todo: ${todoset} is a project's to-dos, not one list. Its lists:
-- Lesentiel: https://3.basecamp.com/1234567/buckets/7654321/todolists/1111111
-Pass one of those URLs, or --create "<list name>" to make one there`);
-  expect(calls()).toContain("basecamp todolists list --in 7654321 --todoset 77 --all --account 1234567 --json");
-  expect(reject("errands", "https://3.basecamp.com/111/projects/999")).toMatch(
-    /is a project's to-dos, not one list\. It has no list yet; pass --create "<list name>" to make one there$/,
-  );
   expect(reject("home", "https://3.basecamp.com/111/buckets/222/todolists/999")).toBe(
     "bercail todo: basecamp todolists show failed: Todolist not found",
   );
@@ -109,19 +117,7 @@ Pass one of those URLs, or --create "<list name>" to make one there`);
       "bercail todo: https://3.basecamp.com/111/buckets/222/todos/5 is not a Basecamp to-do list: open the list and copy its URL",
     ),
   ).toBe(true);
-  expect(reject("home", homeList, "--create", "New")).toMatch(
-    /^bercail todo: --create makes a list in a project: pass the project's To-dos URL/,
-  );
   expect(existsSync(targets)).toBe(false);
-  expect(read(log)).not.toContain("todolists create");
-
-  expect(ok("target", "add", "lesentiel", todoset, "--create", "Simon's todos")).toBe(
-    `added lesentiel: basecamp, to-do list "Simon's todos" in Show the vision · https://3.basecamp.com/1234567/buckets/7654321/todolists/703`,
-  );
-  expect(calls()).toContain(
-    "basecamp todolists create Simon's todos --in 7654321 --todoset 77 --account 1234567 --json",
-  );
-  expect(json(targets).targets.lesentiel.todolist).toBe("703");
 });
 
 it("a Basecamp target is a list on either host; add gives the title on stdin, supersede comments why, then trashes the todo, list asks for all, and done completes one", (ctx) => {

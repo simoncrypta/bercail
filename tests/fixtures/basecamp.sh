@@ -55,14 +55,5 @@ case "$1 $2" in
   "todolists show")
     jq -ce --argjson id "$3" --argjson p "$project" '{ok: true, data: (.[] | select(.id == $id and .bucket.id == $p))}' "$lists" \
       || fail 'Todolist not found' ;;
-  "todolists list")
-    jq -c --argjson p "$project" '{ok: true, data: map(select(.bucket.id == $p))}' "$lists" ;;
-  "todolists create")
-    id=$((700 + $(jq length "$lists")))
-    jq --arg t "$3" --argjson p "$project" --argjson id "$id" \
-      '. + [{id: $id, title: $t, bucket: {id: $p, name: "Show the vision"},
-             app_url: "https://3.basecamp.com/1234567/buckets/\($p)/todolists/\($id)"}]' "$lists" >"$lists.tmp"
-    mv "$lists.tmp" "$lists"
-    jq -c --argjson id "$id" '{ok: true, data: (.[] | select(.id == $id))}' "$lists" ;;
   *) exit 2 ;;
 esac

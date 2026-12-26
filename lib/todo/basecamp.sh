@@ -59,44 +59,16 @@ todo_basecamp_owns() {
   [[ "$1" =~ $TODO_BASECAMP_URL ]]
 }
 
-# URL [CREATE]: the to-do list the URL names, read to prove the login sees it,
-# as the target's fields. A project's or its to-dos' URL names no one list: with
-# CREATE, a new list of that name is made there; without, the error lists them.
+# URL: read the list to prove the login sees it, then print the target's fields.
 todo_basecamp_target() {
-  local url="$1" create="${2:-}" project="" todoset="" list="" data lists
-  local base='https?://(3|app)\.basecamp\.com/([0-9]+)' end='([/?#].*)?$'
-  if [[ "$url" =~ ^$base/buckets/([0-9]+)/todolists/([0-9]+)$end ]]; then
-    project="${BASH_REMATCH[3]}" list="${BASH_REMATCH[4]}"
-  elif [[ "$url" =~ ^$base/buckets/([0-9]+)/todosets/([0-9]+)$end ]]; then
-    project="${BASH_REMATCH[3]}" todoset="${BASH_REMATCH[4]}"
-  elif [[ "$url" =~ ^$base/projects/([0-9]+)$end ]]; then
-    project="${BASH_REMATCH[3]}"
-  else
+  local url="$1" project list data
+  local pattern="${TODO_BASECAMP_URL}buckets/([0-9]+)/todolists/([0-9]+)([/?#].*)?$"
+  if [[ ! "$url" =~ $pattern ]]; then
     _todo_err "$url is not a Basecamp to-do list: open the list and copy its URL, https://3.basecamp.com/<account>/buckets/<project>/todolists/<todolist>"
     return 1
   fi
   TODO_BASECAMP_ACCOUNT="${BASH_REMATCH[2]}"
-  if [[ -n "$list" && -n "$create" ]]; then
-    _todo_err "--create makes a list in a project: pass the project's To-dos URL (…/buckets/<project>/todosets/<id>), not a list's"
-    return 1
-  fi
-  if [[ -z "$list" && -n "$create" ]]; then
-    # The name is basecamp's argument: one that starts with - would be a flag.
-    [[ "$create" != -* ]] || { _todo_err "a list name cannot start with -"; return 1; }
-    data="$(_todo_basecamp todolists create "$create" --in "$project" ${todoset:+--todoset "$todoset"} </dev/null)" || return 1
-    list="$(jq -r '.id // empty | tostring' <<<"$data")"
-    [[ -n "$list" ]] || { _todo_err "basecamp todolists create did not return the list it made: $(head -c 200 <<<"$data")"; return 1; }
-  fi
-  if [[ -z "$list" ]]; then
-    data="$(_todo_basecamp todolists list --in "$project" ${todoset:+--todoset "$todoset"} --all </dev/null)" || return 1
-    lists="$(jq -r 'if type == "array" then .[] | "- \(.title // .name): \(.app_url)" else empty end' <<<"$data")"
-    if [[ -n "$lists" ]]; then
-      _todo_err "$url is a project's to-dos, not one list. Its lists:"$'\n'"$lists"$'\n'"Pass one of those URLs, or --create \"<list name>\" to make one there"
-    else
-      _todo_err "$url is a project's to-dos, not one list. It has no list yet; pass --create \"<list name>\" to make one there"
-    fi
-    return 1
-  fi
+  project="${BASH_REMATCH[3]}" list="${BASH_REMATCH[4]}"
   data="$(_todo_basecamp todolists show "$list" --in "$project" </dev/null)" || return 1
   jq -c --arg a "$TODO_BASECAMP_ACCOUNT" --arg p "$project" --arg l "$list" --arg url "$url" '
     {account: $a, project: $p, todolist: $l, url: (.app_url // $url),

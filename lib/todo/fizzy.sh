@@ -57,11 +57,9 @@ todo_fizzy_owns() {
   [[ "$1" =~ ^https?://app\.fizzy\.do/ ]]
 }
 
-# URL [CREATE]: the board the URL names, read to prove the login sees it, as
-# the target's fields.
+# URL: read the board to prove the login sees it, then print the target's fields.
 todo_fizzy_target() {
   local url="$1" data
-  [[ -z "${2:-}" ]] || { _todo_err "--create is Basecamp's: make the board in Fizzy, then pass its URL"; return 1; }
   if [[ ! "$url" =~ $TODO_FIZZY_URL ]]; then
     _todo_err "$url is not a Fizzy board: open the board and copy its URL, https://app.fizzy.do/<account>/boards/<board>"
     return 1

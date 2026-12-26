@@ -19,7 +19,7 @@
 #   bercail todo show ID [--target NAME]
 #   bercail todo done ID [--target NAME]
 #   bercail todo supersede ID (--by ID | --reason TEXT | both) [--target NAME]
-#   bercail todo target add NAME URL [--backend NAME] [--create "LIST"] [--json] | list [--json] | show NAME [--json] | rm NAME
+#   bercail todo target add NAME URL [--backend NAME] [--json] | list [--json] | show NAME [--json] | rm NAME
 #   bercail todo route REPO TARGET | --default TARGET | --rm REPO | --rm --default
 #
 # A backend prints the todo it adds as JSON, as src/todoBackends.ts does those it reads:
@@ -30,7 +30,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
 
 TODO_USAGE='usage: bercail todo add "TITLE" [--notes TEXT] [--from-doc FILE#STEP] [--due YYYY-MM-DD] [--issue ID] [--repo DIR] [--target NAME] | step FILE#STEP [--repo DIR] | list [--target NAME] [--json] | show ID [--target NAME] | done ID [--target NAME] | supersede ID (--by ID | --reason TEXT | both) [--target NAME] | target add|list|show|rm | route REPO TARGET'
-TODO_TARGET_USAGE='usage: bercail todo target add NAME URL [--backend NAME] [--create "LIST"] [--json] | list [--json] | show NAME [--json] | rm NAME'
+TODO_TARGET_USAGE='usage: bercail todo target add NAME URL [--backend NAME] [--json] | list [--json] | show NAME [--json] | rm NAME'
 TODO_ROUTE_USAGE='usage: bercail todo route REPO TARGET | route --default TARGET | route --rm REPO | route --rm --default'
 # Seconds a backend call may take.
 TODO_TIMEOUT=30
@@ -379,16 +379,14 @@ todo_target_show() {
   run_compiled todo target -- "$name" "${2:-}"
 }
 
-# NAME URL: reads the list the URL names (or makes it, with --create) before
-# anything is written, then keeps it as target NAME. Its routes stay.
+# NAME URL: read the list before saving target NAME. Its routes stay.
 todo_target_add() {
-  local name="" url="" backend="" create="" json=0 b fields state
+  local name="" url="" backend="" json=0 b fields state
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --backend) backend="${2:-}"; shift 2 || shift $# ;;
       --backend=*) backend="${1#*=}"; shift ;;
-      --create) create="${2:-}"; shift 2 || shift $# ;;
-      --create=*) create="${1#*=}"; shift ;;
+      --create | --create=*) usage "bercail todo: --create is no longer supported: pass the URL of an existing list or board" ;;
       --json) json=1; shift ;;
       -*) usage "bercail todo: $TODO_TARGET_USAGE" ;;
       *)
@@ -411,7 +409,7 @@ todo_target_add() {
   _todo_source "$backend" || { _todo_err "unknown backend \"$backend\"; bercail has: $(_todo_backends)"; return 1; }
   # shellcheck disable=SC2034 # read by lib/todo/<backend>.sh
   TODO_TARGET="$name" TODO_BACKEND="$backend" TODO_TARGET_FROM="$(todo_targets_file)"
-  fields="$(_todo_call "$TODO_TIMEOUT" target "$url" "$create")" || return 1
+  fields="$(_todo_call "$TODO_TIMEOUT" target "$url")" || return 1
   jq -e 'type == "object"' <<<"$fields" >/dev/null 2>&1 \
     || { _todo_err "$backend did not describe the list: $fields"; return 1; }
   fields="$(jq -c --arg b "$backend" '{backend: $b} + del(.from, .backend)' <<<"$fields")"

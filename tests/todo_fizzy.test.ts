@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
-import { fizzyBoard, fizzyCard, homeList, json, todo, url, writeJson } from "./todo.ts";
+import { fizzyBoard, fizzyCard, json, todo, url, writeJson } from "./todo.ts";
 
 it("a Fizzy board is a target: add makes a card with the due date on top, list reads open and Not Now cards, done closes it", (ctx) => {
   const { fizzy, targets, calls, entries, ok } = todo(ctx);
@@ -157,11 +157,9 @@ it("a todo id bercail added more than once needs --target, so the ledger never p
 });
 
 it("a target moved from Basecamp to Fizzy does not close the Fizzy card that has the old todo's id", (ctx) => {
-  const { basecamp, fizzy, ledger, calls, ok, fail } = todo(ctx);
-  basecamp();
+  const { fizzy, ledger, calls, ok, fail } = todo(ctx);
   const { cards } = fizzy();
-  ok("target", "add", "work", homeList);
-  ok("add", "Renew the domain", "--target", "work");
+  writeFileSync(ledger, `{"target":"work","backend":"basecamp","id":"900","url":"${url}/900"}\n`);
   ok("target", "add", "work", fizzyBoard);
   writeJson(cards, [
     {
@@ -189,9 +187,8 @@ it("a target moved from Basecamp to Fizzy does not close the Fizzy card that has
   expect(json(cards)[0].closed).toBe(false);
 });
 
-it("a Fizzy supersede stays a supersede: done on its closed card refuses, and another backend's todo with its id is not superseded", (ctx) => {
-  const { basecamp, fizzy, ledger, calls, entries, ok, fail } = todo(ctx);
-  basecamp();
+it("done refuses a superseded Fizzy card without closing it again", (ctx) => {
+  const { fizzy, calls, entries, ok, fail } = todo(ctx);
   fizzy();
   ok("target", "add", "work", fizzyBoard);
   ok("add", "Old step", "--target", "work");
@@ -199,15 +196,16 @@ it("a Fizzy supersede stays a supersede: done on its closed card refuses, and an
   expect(fail("done", "40")).toBe('bercail todo: "Old step" was superseded in work, not done; nothing to do');
   expect(ok("show", "40").split("\n")[1]).toBe("superseded in work");
   expect(entries().filter((entry) => entry.done)).toEqual([]);
-  // work now names a Basecamp list, whose todo 900 has an id the Fizzy history also has.
-  appendFileSync(
-    ledger,
-    '{"at":"2026-12-02T00:00:00Z","target":"work","backend":"fizzy","id":"900","superseded":true}\n',
-  );
-  ok("target", "add", "work", homeList);
-  ok("add", "Renew the domain", "--target", "work");
-  expect(ok("show", "900", "--target", "work").split("\n")[1]).toBe("open in work");
-  expect(calls().join("\n")).not.toContain("todos complete");
+  expect(calls().filter((call) => call.startsWith("fizzy card close"))).toHaveLength(1);
+});
+
+it("an old Basecamp supersede does not mark a Fizzy card with the same target and id as superseded", (ctx) => {
+  const { fizzy, ledger, bercailBoard, ok } = todo(ctx);
+  fizzy();
+  bercailBoard();
+  writeFileSync(ledger, '{"target":"bercail","backend":"basecamp","id":"40","superseded":true}\n');
+  ok("add", "Renew the domain");
+  expect(ok("show", "40").split("\n")[1]).toBe("open in bercail");
 });
 
 it("a ledger bercail cannot read stops show and done before they touch the todo", (ctx) => {
@@ -223,7 +221,7 @@ it("a ledger bercail cannot read stops show and done before they touch the todo"
 });
 
 it("todo target add keeps no Fizzy target when the name or URL is not one it takes, --create is given, or the board does not answer", (ctx) => {
-  const { fizzy, targets, calls, ok, fail } = todo(ctx);
+  const { fizzy, targets, calls, ok, fail, usage } = todo(ctx);
   const { dir } = fizzy();
   const account = "https://app.fizzy.do/6102600";
   expect(fail("target", "add", "bercail", account)).toBe(
@@ -236,8 +234,8 @@ it("todo target add keeps no Fizzy target when the name or URL is not one it tak
     'bercail todo: "config" is the list [todo] in config.toml names; pick another name',
   );
   expect(fail("target", "add", "Home List", fizzyBoard)).toMatch(/^bercail todo: a target name is 1-32 of a-z 0-9 - _/);
-  expect(fail("target", "add", "bercail", fizzyBoard, "--create", "bercail")).toBe(
-    "bercail todo: --create is Basecamp's: make the board in Fizzy, then pass its URL",
+  expect(usage("target", "add", "bercail", fizzyBoard, "--create=bercail")).toContain(
+    "--create is no longer supported",
   );
   expect(fail("target", "add", "bercail", "https://app.fizzy.do/6102600/boards/03fnone")).toBe(
     "bercail todo: fizzy board show failed: Board not found",
