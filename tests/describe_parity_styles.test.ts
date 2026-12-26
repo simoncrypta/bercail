@@ -26,6 +26,27 @@ const policySteps = [
   "printf 'integrate = \"direct\"\\n' >.bercail/policy.toml",
 ];
 
+posixOnly("stamp: use the PR template unless the frontmatter names another; drop it for a commit", async () => {
+  const { repo } = fixture();
+  sh(templates, repo);
+  const file = join(repo, ".bercail/description.md");
+  const draft = readFileSync(file, "utf8");
+  const tree = sh("git write-tree", repo).trim();
+  const choice = ".github/PULL_REQUEST_TEMPLATE/feature.md";
+  for (const template of ["docs/PULL_REQUEST_TEMPLATE.md", choice]) {
+    if (template === choice) writeFileSync(file, draft.replace("title:", `template: ${choice}\ntitle:`));
+    expect(await compiledDescribe("stamp", repo)).toEqual({
+      status: 0,
+      stderr: "",
+      stdout: `stamped .bercail/description.md: pr style, tree ${tree.slice(0, 12)}, template ${template}\nthe change: 1 line in 1 file, stakes low\n`,
+    });
+    expect(readFileSync(file, "utf8")).toContain(`\ntemplate: ${template}\n`);
+  }
+  sh(policySteps[3], repo);
+  expect((await compiledDescribe("stamp", repo)).status).toBe(0);
+  expect(readFileSync(file, "utf8")).not.toMatch(/^template:/m);
+});
+
 const unstamped = "not stamped: run bercail describe stamp";
 posixOnly("parity: PR templates in docs and .github, and the frontmatter choice", async () => {
   const { repo } = fixture();
@@ -60,6 +81,7 @@ posixOnly("parity: PR template overrides and direct integration in policy", asyn
     } else if (step === policySteps[1]) {
       const stderr = `bercail describe: the policy's pr_template docs/none.md is not a file in ${repo}\n`;
       expect(await compiledDescribe("check", "--json", repo)).toEqual({ status: 1, stdout: "", stderr });
+      expect(await compiledDescribe("stamp", repo)).toEqual({ status: 1, stdout: "", stderr });
     } else if (step === policySteps[2]) {
       expect((await checked(repo, 1)).fails).toEqual([unstamped, invalid + "it has none"]);
     }

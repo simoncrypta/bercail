@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # Only unknown verbs reach cmd_describe. The parity tests still compare the
-# readers and stamp below with src/describe.ts.
+# template and change readers below with src/describe.ts.
 
 # shellcheck source=lib/policy.sh
 source "$(dirname "${BASH_SOURCE[0]}")/policy.sh"
 
-DESC_FILE=".bercail/description.md"
-DESC_EVIDENCE=".bercail/validate.json"
 # Lockfiles, by name: nobody reviews them line by line.
 DESC_LOCKFILES='package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb deno.lock Cargo.lock Gemfile.lock composer.lock poetry.lock Pipfile.lock uv.lock go.sum flake.lock mix.lock pubspec.lock Podfile.lock packages.lock.json'
 
@@ -46,56 +44,6 @@ desc_template() {
   else
     git -C "$root" ls-files -co --exclude-standard | desc_template_pick
   fi
-}
-
-# commit when the policy integrates straight to main, else pr.
-_desc_style() {
-  if [[ "$(policy_json "$1" 2>/dev/null | jq -r '.policy.integrate')" == direct ]]; then
-    printf commit
-  else
-    printf pr
-  fi
-}
-
-# Frontmatter value KEY of FILE, or empty.
-_desc_meta() {
-  awk -v k="$2" '
-    NR == 1 && $0 != "---" { exit }
-    NR > 1 && $0 == "---" { exit }
-    NR > 1 {
-      i = index($0, ":")
-      if (i && substr($0, 1, i - 1) == k) {
-        v = substr($0, i + 1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v); print v; exit
-      }
-    }' "$1"
-}
-
-# What follows the frontmatter, without the leading blank lines.
-_desc_body() {
-  awk '
-    NR == 1 && $0 == "---" { fm = 1; next }
-    fm && $0 == "---" { fm = 0; next }
-    fm { next }
-    !started && /^[ \t]*$/ { next }
-    { started = 1; print }' "$1"
-}
-
-# Who wrote it, from the desk's record for this worktree: "Pi, claude-opus-5-5"
-# (the model the desk started on, without its provider and thinking level), or
-# empty when no desk recorded this folder.
-_desc_agent() {
-  local root="$1" dir record
-  dir="${XDG_STATE_HOME:-$HOME/.local/state}/bercail/desk-sessions"
-  [[ -d "$dir" ]] || return 0
-  # shellcheck disable=SC2012 # bercail names these files <address>.json
-  record="$(ls -t "$dir"/*.json 2>/dev/null \
-    | while IFS= read -r f; do jq -e --arg c "$root" '.cwd == $c' "$f" >/dev/null 2>&1 && { printf '%s' "$f"; break; }; done)"
-  [[ -n "$record" ]] || return 0
-  jq -r '
-    (.harness // "" | if . == "pi" then "Pi" else . end) as $h
-    | (.args // []) as $a | ($a | index("--model")) as $i
-    | (if $i == null then "" else $a[$i + 1] | sub("^.*/"; "") | sub(":.*$"; "") end) as $m
-    | [$h, $m] | map(select(. != "")) | join(", ")' "$record" 2>/dev/null
 }
 
 # The staged files as "added<TAB>removed<TAB>path" lines, against BASE (a
@@ -202,92 +150,6 @@ desc_change() {
        stakes: $stakes, high_stakes: $high, against: (if $against == "" then null else $against end),
        review: (if $policy.review == "always" or ($policy.review == "by-stakes" and $stakes == "high") then "required" else "optional" end),
        diff_budget: $policy.diff_budget, over_budget: ($lines > $policy.diff_budget)}' <<<"$numstat"
-}
-
-# One line on CHANGE (desc_change's JSON) for a report: its size and stakes.
-desc_change_line() {
-  jq -r '(.files - .left_out.files) as $n
-    | "\(.lines) line\(if .lines == 1 then "" else "s" end) in \($n) file\(if $n == 1 then "" else "s" end)"
-    + (if .left_out.files > 0 then " (\(.left_out.files) more left out: lockfiles, generated or binary)" else "" end)
-    + ", stakes \(.stakes)"
-    + (if .stakes == "high" then ": " + (.high_stakes | if length > 3 then (.[0:3] | join(", ")) + ", …" else join(", ") end) else "" end)
-    + (if .against then ", measured against \(.against), the trunk side of this merge" else "" end)
-    + (if .review == "required" then "; the person reviews it before it is committed or merged" else "" end)' <<<"$1"
-}
-
-# The staged tree: after the commit it equals HEAD^{tree}, so one id names the
-# change before and after it is committed.
-_desc_tree() {
-  local index copy tree rc=0
-  index="$(git -C "$1" rev-parse --path-format=absolute --git-path index)" || return 1
-  # write-tree locks the index to save its cache, and title runs beside body
-  # (body | gh pr edit --title "$(title)"): a copy keeps one off the other's lock.
-  copy="$(mktemp -d)" || return 1
-  # No index is the empty tree, as git has it; one that cannot be copied is an error.
-  [[ ! -e "$index" ]] || cp "$index" "$copy/index" 2>/dev/null || rc=1
-  ((rc != 0)) || tree="$(GIT_INDEX_FILE="$copy/index" git -C "$1" write-tree 2>/dev/null)" || rc=1
-  rm -rf "$copy"
-  ((rc == 0)) || { _desc_err "cannot write the index's tree in $1 (a merge in progress?)"; return 1; }
-  printf '%s\n' "$tree"
-}
-
-# 0 when validate.json records checks for TREE.
-# One JSON value: jq would read a stream of several one at a time, and the
-# last one's verdict would stand for the file.
-_desc_evidence_ok() {
-  jq -se --arg tree "$2" '
-    length == 1 and (.[0] | type == "object" and .tree == $tree and (.checks | type == "array" and length > 0)
-    and all(.checks[]; type == "object" and (.kind | type == "string" and length > 0)
-      and (.command | type == "string" and length > 0) and (.exit_code | type == "number")
-      and (.evidence | type == "string")))' "$1" >/dev/null 2>&1
-}
-
-# Keep the runtime dir out of git status, tuicr and git add -A, in a repo that
-# does not ignore it already. info/exclude is local; the repo is not edited.
-_desc_ignore() {
-  local root="$1" exclude
-  git -C "$root" check-ignore -q "$DESC_FILE" && return 0
-  exclude="$(git -C "$root" rev-parse --path-format=absolute --git-path info/exclude)"
-  mkdir -p "$(dirname "$exclude")"
-  printf '.bercail/*\n!.bercail/policy.toml\n' >>"$exclude"
-}
-
-# Record the staged tree, the commit under it, the template and the agent in
-# the frontmatter. It needs validate.json for that same tree, so a new stamp
-# needs new evidence.
-_desc_stamp() {
-  local root="$1" file tree title style template tpl_json meta_tpl tmp agent change base
-  file="$root/$DESC_FILE"
-  [[ -f "$file" ]] || { _desc_err "no $file: write the description first (the describe skill)"; return 1; }
-  title="$(_desc_meta "$file" title)"
-  [[ -n "$title" ]] || { _desc_err "$file has no title: in its frontmatter"; return 1; }
-  _desc_ignore "$root"
-  tree="$(_desc_tree "$root")" || return 1
-  _desc_evidence_ok "$root/$DESC_EVIDENCE" "$tree" \
-    || { _desc_err "$root/$DESC_EVIDENCE must record the checks for the staged tree $tree: {tree, checks: [{kind, command, exit_code, evidence}]}"; return 1; }
-  style="$(_desc_style "$root")"
-  meta_tpl="$(_desc_meta "$file" template)"
-  tpl_json="$(desc_template "$root")" || return 1
-  template="$(jq -r '.template // ""' <<<"$tpl_json")"
-  [[ -z "$meta_tpl" ]] || template="$meta_tpl"
-  [[ "$style" == pr ]] || template=""
-  agent="$(_desc_agent "$root")"
-  change="$(desc_change "$root")"
-  base="$(_desc_trunk_side "$root")"
-  base="${base%% *}"
-  [[ -n "$base" ]] || base="$(git -C "$root" rev-parse --verify --quiet HEAD || true)"
-  tmp="$(mktemp "$file.XXXXXX")"
-  {
-    printf -- '---\ntitle: %s\ntree: %s\n' "$title" "$tree"
-    [[ -z "$base" ]] || printf 'base: %s\n' "$base"
-    [[ -z "$template" ]] || printf 'template: %s\n' "$template"
-    [[ -z "$agent" ]] || printf 'agent: %s\n' "$agent"
-    jq -r '"stakes: \(.stakes)", "review: \(.review)"' <<<"$change"
-    printf -- '---\n'
-    _desc_body "$file"
-  } >"$tmp" && mv "$tmp" "$file"
-  printf 'stamped %s: %s style, tree %s%s\n' "$DESC_FILE" "$style" "${tree:0:12}" "${template:+, template $template}"
-  printf 'the change: %s\n' "$(desc_change_line "$change")"
 }
 
 # Option errors take precedence over the checkout and the unknown verb.

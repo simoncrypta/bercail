@@ -56,8 +56,15 @@ posixOnly("parity: lockfiles, linguist-generated and binary files, a rename, and
       seq 1 90 >gen.js; seq 1 2 >other.js; seq 1 4 >more.js; printf '\0\1\2' >logo.bin
       printf 'x\n' >lib/a.sh; printf 'y\n' >'lib/é b.sh'; printf 'z\n' >run.sh
       git add -A; git mv file.txt renamed.txt
-      evidence; plain_body | description 'notes: add lines'; stamp`,
+      evidence; plain_body | description 'notes: add lines'`,
     f.repo,
+  );
+  const stamped = await compiledDescribe("stamp", f.repo);
+  expect(stamped).toMatchObject({ status: 0, stderr: "" });
+  expect(stamped.stdout).toBe(
+    `stamped .bercail/description.md: pr style, tree ${sh("git write-tree", f.repo).slice(0, 12)}\n` +
+      "the change: 11 lines in 7 files (5 more left out: lockfiles, generated or binary), stakes high: " +
+      '"lib/\\303\\251 b.sh", lib/a.sh, run.sh; the person reviews it before it is committed or merged\n',
   );
   await compare(f.repo, ["HEAD", "HEAD~1", "nonsense"]);
   sh("git commit -qm all", f.repo);
@@ -90,10 +97,10 @@ posixOnly("parity: evidence missing, not JSON, and for another tree", async () =
     `no ${f.repo}/.bercail/validate.json: /validate records its checks there`,
   ]);
   writeFileSync(join(f.repo, ".bercail/validate.json"), "not json");
-  await compare(f.repo);
+  expect((await compiledDescribe("stamp", f.repo)).status).toBe(1);
   expect((await checked(f.repo, 1)).fails).toEqual([unstamped, badEvidence()]);
   writeEvidence({ tree: "0000", checks: [check("ok")] });
-  await compare(f.repo);
+  expect((await compiledDescribe("stamp", f.repo)).status).toBe(1);
   expect((await checked(f.repo, 1)).fails).toEqual([unstamped, badEvidence()]);
 });
 
@@ -105,7 +112,7 @@ posixOnly("parity: evidence with no checks, or a check whose kind is empty", asy
     { tree, checks: [{ ...check("ok"), kind: "" }] },
   ]) {
     writeEvidence(bad);
-    await compare(f.repo);
+    expect((await compiledDescribe("stamp", f.repo)).status).toBe(1);
     expect((await checked(f.repo, 1)).fails).toEqual([unstamped, badEvidence()]);
   }
 });
@@ -115,7 +122,7 @@ posixOnly("parity: evidence with a string exit code, or an array for its object"
   const tree = described(f.repo);
   for (const bad of [{ tree, checks: [{ ...check("ok"), exit_code: "0" }] }, [{ tree }]]) {
     writeEvidence(bad);
-    await compare(f.repo);
+    expect((await compiledDescribe("stamp", f.repo)).status).toBe(1);
     expect((await checked(f.repo, 1)).fails).toEqual([unstamped, badEvidence()]);
   }
 });
@@ -172,4 +179,5 @@ posixOnly("parity: evidence failing, and naming files there and gone", async () 
       'the check `bash tests/run.sh` exited 2.5: say so in the validation, or mark it "expect": "fail" when it is meant to fail',
     ],
   });
+  expect((await compiledDescribe("stamp", f.repo)).status).toBe(0);
 });

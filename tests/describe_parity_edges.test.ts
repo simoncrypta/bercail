@@ -3,12 +3,12 @@
 // refusals. JSON read as jq reads it is in tests/describe_parity_json.test.ts, the other
 // reads in tests/describe_parity_reads.test.ts.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, vi } from "@effect/vitest";
 import { descState } from "../src/describe.ts";
 import type { Fixture } from "./parity_harness.ts";
-import { bashStamp, compiledDescribe, native, sh } from "./parity_harness.ts";
+import { compiledDescribe, native, sh } from "./parity_harness.ts";
 import { checked, compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
 
 let f: Fixture;
@@ -79,6 +79,7 @@ posixOnly(
       [titles[6], [long, unstamped, ...comment], [ticket]],
       [titles[7], [quoted, unstamped, ...order], [ticket]],
     ];
+    await compare(f.repo);
     // Each body and each title at least once, two by two.
     for (let i = 0; i < Math.max(bodies.length, titles.length); i++) {
       mkdirSync(join(f.repo, ".bercail"), { recursive: true });
@@ -86,9 +87,12 @@ posixOnly(
         join(f.repo, ".bercail/description.md"),
         `---\ntitle: ${titles[i % titles.length]}\n---\n${bodies[i % bodies.length]}`,
       );
-      await compare(f.repo);
       const [title, fails, warns] = expected[i];
       expect(await checked(f.repo, 1), titles[i]).toMatchObject({ title, fails, warns });
+      expect((await compiledDescribe("stamp", f.repo)).status).toBe(0);
+      const written = readFileSync(join(f.repo, ".bercail/description.md"), "utf8");
+      expect(written.split("\n")[1]).toBe(`title: ${titles[i % titles.length]}`);
+      expect(written.split("\n---\n")[1]).toBe(bodies[i % bodies.length]);
     }
   },
   120_000,
@@ -135,7 +139,7 @@ const worktreeWithRecords = () => {
     join(f.home, ".config/bercail/config.toml"),
     `[policy."~/../repo"]\nreview = "always"\nintegrate = "direct"\n`,
   );
-  sh("change; evidence; plain_body | description 'file: add'", worktree);
+  sh("change; evidence; printf '\\nCafé 🐈\\n---\\nmore' | description 'file: add'", worktree);
   const sessions = join(f.home, ".local/state/bercail/desk-sessions");
   mkdirSync(sessions, { recursive: true });
   const record = (name: string, value: unknown, age: number) => {
@@ -149,29 +153,54 @@ const worktreeWithRecords = () => {
   return { worktree, record };
 };
 
-posixOnly("parity: a worktree whose main is elsewhere, a local override, and the desk record stamp names", async () => {
+posixOnly("stamp: use the main checkout's policy and the worktree's newest matching desk", async () => {
   f = fixture();
   const { worktree, record } = worktreeWithRecords();
   await compare(worktree);
-  for (const value of [
-    { cwd: worktree, harness: "codex" },
-    { cwd: worktree, args: ["--model"] },
-  ]) {
-    record("t0.json", value, 0);
-    await compare(worktree);
-  }
+  const file = join(worktree, ".bercail/description.md");
+  const exclude = join(f.repo, ".git/info/exclude");
+  const before = readFileSync(exclude, "utf8");
+  const mode = statSync(exclude).mode;
+  const tree = sh("git write-tree", worktree).trim();
+  const base = sh("git rev-parse HEAD", worktree).trim();
+  const stamp = async (agent: string) => {
+    expect(await compiledDescribe("stamp", worktree)).toEqual({
+      status: 0,
+      stderr: "",
+      stdout:
+        `stamped .bercail/description.md: commit style, tree ${tree.slice(0, 12)}\n` +
+        "the change: 1 line in 1 file, stakes low; the person reviews it before it is committed or merged\n",
+    });
+    expect(readFileSync(file)).toEqual(
+      Buffer.from(
+        `---\ntitle: file: add\ntree: ${tree}\nbase: ${base}\nagent: ${agent}\n` +
+          "stakes: low\nreview: required\n---\nCafé 🐈\n---\nmore\n",
+      ),
+    );
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(exclude, "utf8")).toBe(`${before}.bercail/*\n!.bercail/policy.toml\n`);
+    expect(statSync(exclude).mode).toBe(mode);
+  };
+  await stamp("Pi, claude-opus-5-5");
+  record("t0.json", { cwd: worktree, harness: "codex" }, 0);
+  await stamp("codex");
+  record("t0.json", { cwd: worktree, harness: "pi", args: "plain" }, 0);
+  await stamp("Pi");
 });
 
-posixOnly("parity: the newest desk record malformed, in a worktree whose main is elsewhere", async () => {
+posixOnly("stamp: a malformed newest desk record stops the write instead of naming an older desk", async () => {
   f = fixture();
   const { worktree, record } = worktreeWithRecords();
+  const file = join(worktree, ".bercail/description.md");
+  const before = readFileSync(file);
   for (const value of [
+    { cwd: worktree, args: ["--model"] },
     { cwd: worktree, harness: 7, args: "--model x" },
-    { cwd: worktree, harness: "pi", args: "plain" },
     { cwd: worktree, harness: { a: 1 } },
   ]) {
     record("t0.json", value, 0);
-    await compare(worktree);
+    expect(await compiledDescribe("stamp", worktree)).toEqual({ status: 5, stdout: "", stderr: "" });
+    expect(readFileSync(file)).toEqual(before);
   }
 });
 
@@ -280,7 +309,6 @@ posixOnly("parity: a title's length is its characters in any locale", async () =
   vi.stubEnv("LC_ALL", "C");
   for (const n of [40, 72, 73]) {
     sh(`change ${n}; evidence; plain_body | description "$(printf 'é%.0s' $(seq ${n}))"; stamp`, f.repo);
-    await compare(f.repo);
     expect((await checked(f.repo, n > 72 ? 1 : 0)).fails, String(n)).toEqual(n > 72 ? [long] : []);
   }
 });
@@ -299,10 +327,7 @@ posixOnly(
         { mode: 0o755 },
       );
       const before = readFileSync(join(f.repo, ".bercail/description.md"), "latin1");
-      const byBash = bashStamp(f.repo);
-      const byPort = await compiledDescribe("stamp", f.repo);
-      expect([byPort.status, byPort.stdout], cut).toEqual([byBash.status, ""]);
-      expect(byPort.status, cut).toBe(143);
+      expect(await compiledDescribe("stamp", f.repo), cut).toEqual({ status: 143, stdout: "", stderr: "" });
       expect(readFileSync(join(f.repo, ".git/info/excl"), "utf8"), cut).toBe("sentinel\n");
       expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8"), cut).toBe("# default\n");
       expect(readFileSync(join(f.repo, ".bercail/description.md"), "latin1"), cut).toBe(before);
@@ -316,28 +341,44 @@ posixOnly("stamp: an info/exclude it cannot write stops it before it writes", as
   const exclude = sh("git rev-parse --path-format=absolute --git-path info/exclude", f.repo).trim();
   sh(`: >"${exclude}"; chmod 444 "${exclude}"`, f.repo);
   const before = readFileSync(join(f.repo, ".bercail/description.md"), "latin1");
-  const byBash = bashStamp(f.repo);
-  expect([byBash.status, byBash.stdout, readFileSync(join(f.repo, ".bercail/description.md"), "latin1")]).toEqual([
-    1,
-    "",
-    before,
-  ]);
   const byPort = await compiledDescribe("stamp", f.repo);
   expect([byPort.status, byPort.stdout]).toEqual([1, ""]);
   expect(byPort.stderr).toMatch(new RegExp(`^bercail describe: cannot write ${exclude}: Permission`));
   expect(readFileSync(join(f.repo, ".bercail/description.md"), "latin1")).toBe(before);
 });
 
-posixOnly("parity: stamp's refusals and the index it cannot read", async () => {
-  f = fixture();
-  await compare(f.repo);
-  sh("change; printf 'body\\n' | description ''", f.repo);
-  await compare(f.repo);
-  sh("plain_body | description 'file: add'", f.repo);
-  await compare(f.repo);
-  sh("evidence; chmod 000 .git/index", f.repo);
-  if (process.getuid?.() !== 0) {
-    await compare(f.repo, [], false);
-  }
-  sh("chmod 600 .git/index", f.repo);
-});
+posixOnly(
+  "stamp: refuse a missing description, title, evidence or unreadable index without rewriting the file",
+  async () => {
+    f = fixture();
+    const file = join(f.repo, ".bercail/description.md");
+    const exclude = join(f.repo, ".git/info/exclude");
+    const before = readFileSync(exclude, "utf8");
+    const description = () => (existsSync(file) ? readFileSync(file) : undefined);
+    const refuses = async (error: string, gitError = "") => {
+      const original = description();
+      expect(await compiledDescribe("stamp", f.repo)).toEqual({
+        status: 1,
+        stdout: "",
+        stderr: `${gitError}bercail describe: ${error}\n`,
+      });
+      expect(description()).toEqual(original);
+    };
+    await refuses(`no ${file}: write the description first (the describe skill)`);
+    sh("change; printf 'body\\n' | description ''", f.repo);
+    await refuses(`${file} has no title: in its frontmatter`);
+    expect(readFileSync(exclude, "utf8")).toBe(before);
+    sh("plain_body | description 'file: add'", f.repo);
+    const tree = sh("git write-tree", f.repo).trim();
+    await refuses(
+      `${f.repo}/.bercail/validate.json must record the checks for the staged tree ${tree}: {tree, checks: [{kind, command, exit_code, evidence}]}`,
+    );
+    expect(readFileSync(exclude, "utf8")).toBe(`${before}.bercail/*\n!.bercail/policy.toml\n`);
+    if (process.getuid?.() !== 0) {
+      sh("evidence; chmod 000 .git/index", f.repo);
+      await compare(f.repo);
+      const gitError = sh("git check-ignore -q .bercail/description.md 2>&1 || :", f.repo);
+      await refuses(`cannot write the index's tree in ${f.repo} (a merge in progress?)`, gitError);
+    }
+  },
+);

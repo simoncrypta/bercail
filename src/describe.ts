@@ -865,8 +865,7 @@ const answeredAt = (address: string) =>
 
 // Who wrote it, from the newest desk record for ROOT: "Pi, claude-opus-5-5",
 // empty when no desk recorded this folder, or none when that record is one
-// bash's jq failed on. Bash's _desc_agent, which only tests run, knows just the
-// model the desk started on.
+// the original jq reader rejected.
 const agentOf = (root: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -962,9 +961,8 @@ interface Stamped {
 // UTF-8 text as the latin1 bytes the description is written in.
 const text = (s: string) => Buffer.from(s, "utf8").toString("latin1");
 
-// _desc_stamp: record the staged tree, the commit under it, the template, the
-// agent and the stakes in the frontmatter, through a temp file and a rename.
-// The lines it prints, or why it refused.
+// Replace the frontmatter through a temp file and a rename. Return the lines
+// to print or the reason stamp refused.
 export const stamp = (root: string) =>
   Effect.gen(function* () {
     const file = `${root}/${DESC_FILE}`;
@@ -1034,7 +1032,7 @@ export const stamp = (root: string) =>
     return stamped;
   });
 
-// _desc_checkpoints: the Entire-Checkpoint trailers of SINCE..HEAD, oldest
+// The Entire-Checkpoint trailers of SINCE..HEAD, oldest
 // first, once each. A squash or a reworded amend drops them, and with them the
 // commit's link to the agent sessions that wrote it.
 const checkpoints = (root: string, since: string) =>
@@ -1065,7 +1063,7 @@ const checkpoints = (root: string, since: string) =>
     return { text: lines.join("\n") };
   });
 
-// _desc_provenance: the provenance lines for FORM (line, trailer or none):
+// The provenance lines for FORM (line, trailer or none):
 // that bercail wrote it, on which agent, and who reviewed it, from facts only.
 const provenance = (form: string, agent: string, reviewer: string) => {
   const by = agent === "" ? "bercail" : `bercail (${agent})`;
@@ -1085,7 +1083,7 @@ export interface Printed {
   readonly text: string | Refusal;
 }
 
-// _desc_print: WHAT (title, body or commit) of the description at ROOT, only
+// Print the title, body or commit for ROOT only
 // when the check passes. body and commit end with the provenance; REVIEWER only
 // when a person reviewed this change. With SINCE, they carry the checkpoint
 // trailers of SINCE..HEAD too.

@@ -19,8 +19,9 @@ const jqReadsEvidence = async (edits: ReadonlyArray<readonly [string, (good: str
   for (const [what, edit] of edits) {
     writeFileSync(evidence, edit(good));
     await compare(f.repo);
-    const body = await compiledDescribe("body", f.repo);
-    expect(body.status, what).toBe(what.startsWith("a lone high escape") || what.startsWith("a malformed") ? 1 : 0);
+    const status = what.startsWith("a lone high escape") || what.startsWith("a malformed") ? 1 : 0;
+    expect((await compiledDescribe("body", f.repo)).status, what).toBe(status);
+    expect((await compiledDescribe("stamp", f.repo)).status, what).toBe(status);
   }
 };
 
@@ -80,6 +81,7 @@ posixOnly(
     writeFileSync(evidence, readFileSync(evidence, "utf8").replace(/}\s*$/, `,"more":${deep}}\n`));
     await compare(f.repo);
     expect((await compiledDescribe("commit", f.repo)).status, "deep evidence").toBe(0);
+    expect((await compiledDescribe("stamp", f.repo)).status, "deep evidence").toBe(0);
   },
 );
 

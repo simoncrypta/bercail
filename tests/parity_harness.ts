@@ -34,7 +34,7 @@ evidence() {
 }
 description() { mkdir -p .bercail; { printf -- '---\ntitle: %s\n---\n' "$1"; cat; } >.bercail/description.md; }
 plain_body() { printf 'Adds a line for readers of file.txt.\n\nValidation: bash tests/run.sh passed.\n'; }
-stamp() { (source "$ROOT/lib/describe.sh" && export GIT_OPTIONAL_LOCKS=0 && _desc_stamp "$(pwd -P)" >/dev/null); }
+stamp() { "$ROOT/bin/bercail" describe stamp >/dev/null; }
 committed_policy() {
   mkdir -p .bercail
   printf '%b' "$1" >.bercail/policy.toml
@@ -145,20 +145,6 @@ export interface Ran {
   readonly stderr: string;
   readonly status: number;
 }
-
-// Run the old stamp under the launcher's set -euo pipefail.
-export const bashStamp = (cwd: string): Ran => {
-  const ran = spawnSync(
-    "bash",
-    [
-      "-c",
-      'set -euo pipefail; source "$0/lib/common.sh"; source "$0/lib/describe.sh"; export GIT_OPTIONAL_LOCKS=0; _desc_stamp "$(pwd -P)"',
-      ROOT,
-    ],
-    { cwd, env: process.env, encoding: "utf8" },
-  );
-  return { stdout: ran.stdout, stderr: ran.stderr, status: ran.status ?? 1 };
-};
 
 // bercail describe SUB WORDS..., compiled, in this process.
 export const compiledDescribe = (sub: string, ...words: Array<string>): Promise<Ran> => {
