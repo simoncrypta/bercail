@@ -132,7 +132,7 @@ tests/review_snapshot.test.ts	3.295
 tests/review_timeout.bats	6.952
 tests/routine.bats	175.242
 tests/routine_cleanup.bats	184.808
-tests/routine_deps.bats	16.691
+tests/routine_deps.test.ts	7.763
 tests/routine_enable.test.ts	0.572
 tests/routine_entire_dispatch.bats	34.458
 tests/routine_findings.test.ts	0.116
@@ -197,7 +197,7 @@ tests/skills_deploy.test.ts	10.245
 tests/slots.test.ts	5.719
 tests/spaces_mod.test.ts	0.102
 tests/stack_membership.test.ts	0.062
-tests/statechart.test.ts	100.704
+tests/statechart.test.ts	34.936
 tests/suite.bats	13.119
 tests/todo.test.ts	19.156
 tests/todo_add.test.ts	21.451
