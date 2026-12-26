@@ -1,12 +1,13 @@
 // [bstack] statechart installs tla-ts from bercail's lockfile and Lean 4 with mise,
 // and deploys the skill only when on. Each case has its own HOME.
 import { dirname, join } from "node:path";
-import { it } from "vite-plus/test";
+import { it, type TestContext } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
-async function statechart(body: string) {
-  const { dir, env, source } = shellChild();
+async function statechart(body: string, needs?: [TestContext, ...string[]]) {
+  const { dir, env, need, source } = shellChild();
+  if (needs) need(...needs);
   env.BATS_TEST_TMPDIR = dir;
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   env.TEST_REAL_PATH = dirname(process.execPath);
@@ -340,4 +341,98 @@ it("the java shim runs tla-ts as TLC 1.7.4 with upstream's java arguments", asyn
   [[ "$status" -eq 0 ]] || fail "exit $status: $output"
   [[ "$(cat "$BATS_TEST_TMPDIR/node.args")" == "$TLA_TS"$'\n-Dtla-ts.tlc=1.7.4\n-Djava.io.tmpdir=/t\n-cp\n'"$TLA_TS"$'\ntlc2.TLC\n-tool\nSpec' ]] \
     || fail "node ran with: $(cat "$BATS_TEST_TMPDIR/node.args")"`);
+});
+
+// The statechart wrapper runs a .lean file on bercail's Lean and bounds each run.
+it("on a .lean file, statechart-bstack runs upstream on the Lean statechart.env names, with no tla-ts", async () => {
+  await statechart(String.raw`
+  wrapper
+  lean_root
+  printf 'LEAN_SYSROOT=%s\n' "$LEAN" >"$ENV_FILE"
+  run env -u TLA2TOOLS -u JAVA -u TLA_TS -u LEAN_SYSROOT "$W/statechart-bstack" --out "$BATS_TEST_TMPDIR/out" Proof.lean Proof.safe
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/upstream.lean")" == "LEAN_SYSROOT=$LEAN --out $BATS_TEST_TMPDIR/out Proof.lean Proof.safe" ]] \
+    || fail "upstream saw $(cat "$BATS_TEST_TMPDIR/upstream.lean")"`);
+});
+
+it("a relative LEAN_SYSROOT in the environment wins over statechart.env and reaches upstream as an absolute path", async () => {
+  await statechart(String.raw`
+  wrapper
+  lean_root
+  printf 'LEAN_SYSROOT=/missing\n' >"$ENV_FILE"
+  cd "$BATS_TEST_TMPDIR"
+  run env LEAN_SYSROOT=lean-4.34.1 "$W/statechart-bstack" Proof.lean Proof.safe
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/upstream.lean")" == "LEAN_SYSROOT=$LEAN Proof.lean Proof.safe" ]] \
+    || fail "upstream saw $(cat "$BATS_TEST_TMPDIR/upstream.lean")"`);
+});
+
+it("upstream's replay and extractor hooks never stand in for Lean in a proof", async () => {
+  await statechart(String.raw`
+  wrapper
+  lean_root
+  run env LEAN_SYSROOT="$LEAN" STATECHART_LEAN_REPLAY=old/facts.json STATECHART_LEAN_EXTRACT_CMD=fake \
+    sh -c 'cat >"$1/statechart" <<SH
+#!/bin/sh
+printf "%s|%s\\n" "\${STATECHART_LEAN_REPLAY:-}" "\${STATECHART_LEAN_EXTRACT_CMD:-}" >"$BATS_TEST_TMPDIR/hooks"
+SH
+"$1/statechart-bstack" Proof.lean Proof.safe' _ "$W"
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/hooks")" == "|" ]] || fail "upstream saw the hooks: $(cat "$BATS_TEST_TMPDIR/hooks")"`);
+});
+
+it("a Lean run posts no chart.pi.md, even beside an old chart.mmd", async () => {
+  await statechart(String.raw`
+  need node
+  wrapper
+  lean_root
+  mkdir -p "$BATS_TEST_TMPDIR/out" && : >"$BATS_TEST_TMPDIR/out/chart.mmd"
+  run env LEAN_SYSROOT="$LEAN" "$W/statechart-bstack" Proof.lean Proof.safe --out "$BATS_TEST_TMPDIR/out"
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ ! -e "$BATS_TEST_TMPDIR/out/chart.pi.md" ]] || fail "it wrote chart.pi.md for a proof"`);
+});
+
+it("without Lean, a .lean file exits 2 saying the TLA+ check works without it, and runs neither upstream nor mise", async () => {
+  await statechart(String.raw`
+  wrapper
+  tools
+  mise_stub
+  # A Lean on PATH is not bercail's: upstream would take it, or install one with mise.
+  printf '#!/bin/sh\n: >"$BATS_TEST_TMPDIR/lean.ran"\n' >"$BIN/lean"
+  chmod +x "$BIN/lean"
+  printf 'TLA_TS=%s\n' "$TLA_TS" >"$ENV_FILE"
+  run env -u LEAN_SYSROOT PATH="$BIN:$PATH" "$W/statechart-bstack" Proof.lean Proof.safe
+  [[ "$status" -eq 2 ]] || fail "exit $status: $output"
+  [[ "$output" == *"Lean 4 is not set up"*"never installs"*"TLA+ check works without it"*"bercail reconfigure"* ]] || fail "$output"
+  # After --, as upstream reads it, a file named like an option is still the proof.
+  run env -u LEAN_SYSROOT PATH="$BIN:$PATH" "$W/statechart-bstack" -- -Proof.lean Proof.safe
+  [[ "$status" -eq 2 && "$output" == *"Lean 4 is not set up"* ]] || fail "after --: exit $status: $output"
+  [[ ! -e "$BATS_TEST_TMPDIR/upstream.env" && ! -e "$BATS_TEST_TMPDIR/mise.log" && ! -e "$BATS_TEST_TMPDIR/lean.ran" ]] \
+    || fail "it ran upstream, mise or lean"`);
+});
+
+it("statechart-bstack without timeout from coreutils exits 2 with the fix", async () => {
+  await statechart(String.raw`
+  wrapper
+  tools
+  mkdir -p "$BATS_TEST_TMPDIR/no-timeout"
+  for cmd in sh sed tail dirname readlink cat; do ln -s "$(command -v "$cmd")" "$BATS_TEST_TMPDIR/no-timeout/$cmd"; done
+  run env PATH="$BATS_TEST_TMPDIR/no-timeout" TLA_TS="$TLA_TS" \
+    "$BATS_TEST_TMPDIR/no-timeout/sh" "$W/statechart-bstack" Spec.tla
+  [[ "$status" -eq 2 && "$output" == *"install coreutils"* ]] || fail "exit $status: $output"
+  [[ ! -e "$BATS_TEST_TMPDIR/upstream.env" ]] || fail "upstream ran with no bound"`);
+});
+
+it("a statechart-bstack run past STATECHART_TIMEOUT stops and exits 2", async (ctx) => {
+  await statechart(
+    String.raw`
+  wrapper
+  tools
+  SECONDS=0
+  run env TLA_TS="$TLA_TS" STATECHART_TIMEOUT=1 UPSTREAM_SLEEP=30 \
+    "$W/statechart-bstack" Spec.tla
+  [[ "$status" -eq 2 && "$output" == *"stopped after 1s (STATECHART_TIMEOUT)"* ]] || fail "exit $status: $output"
+  ((SECONDS < 15)) || fail "it ran ${"${SECONDS}"}s"`,
+    [ctx, "timeout"],
+  );
 });

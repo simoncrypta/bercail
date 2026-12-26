@@ -122,3 +122,12 @@ tools() {
   printf '#!/bin/sh\n' >"$BIN/java"
   chmod +x "$BIN/java"
 }
+
+# A Lean toolchain: bin/lean and bin/lake.
+lean_root() {
+  LEAN="$BATS_TEST_TMPDIR/lean-4.34.1"
+  mkdir -p "$LEAN/bin"
+  printf '#!/bin/sh\n' >"$LEAN/bin/lean"
+  cp "$LEAN/bin/lean" "$LEAN/bin/lake"
+  chmod +x "$LEAN/bin/lean" "$LEAN/bin/lake"
+}
