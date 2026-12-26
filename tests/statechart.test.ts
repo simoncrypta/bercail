@@ -236,3 +236,108 @@ it("the bstack lead loads the statechart skill only while statechart is on", asy
   _bstack_pi_argv model
   [[ " ${"${BSTACK_PI_ARGV[*]}"} " == *" --skill $AGENTS_SKILLS_DIR/statechart "* ]] || fail "on, yet: ${"${BSTACK_PI_ARGV[*]}"}"`);
 });
+
+// The statechart wrapper never installs, reads statechart.env as data and runs upstream's
+// command on tla-ts through a java shim (or on TLC when TLA2TOOLS and JAVA are both set).
+it("statechart-bstack without tla-ts exits 2 with the fix, and installs nothing", async () => {
+  await statechart(String.raw`
+  wrapper
+  run env -u TLA2TOOLS -u JAVA -u TLA_TS PATH="$BIN:$PATH" "$W/statechart-bstack" Spec.tla
+  [[ "$status" -eq 2 ]] || fail "exit $status"
+  [[ "$output" == *"never installs"*"statechart = true"*"bercail reconfigure"* ]] || fail "$output"
+  [[ ! -e "$BATS_TEST_TMPDIR/npm.log" && ! -e "$BATS_TEST_TMPDIR/upstream.env" ]] || fail "it ran npm or upstream"`);
+});
+
+it("statechart-bstack reads statechart.env as data and runs upstream on tla-ts through the java shim", async () => {
+  await statechart(String.raw`
+  wrapper
+  tools
+  printf 'TLA_TS=%s\n$(touch %s)\n' "$TLA_TS" "$BATS_TEST_TMPDIR/ran" >"$ENV_FILE"
+  run env -u TLA2TOOLS -u JAVA -u TLA_TS "$W/statechart-bstack" Spec.tla
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/upstream.env")" == "TLA2TOOLS=$TLA_TS JAVA=$W/tla-ts-java TLA_TS=$TLA_TS" ]] \
+    || fail "upstream saw $(cat "$BATS_TEST_TMPDIR/upstream.env")"
+  [[ ! -e "$BATS_TEST_TMPDIR/ran" ]] || fail "a line of statechart.env ran"`);
+});
+
+it("statechart-bstack runs once, as a job in the queue for heavy work, and keeps its status", async () => {
+  await statechart(String.raw`
+  wrapper
+  tools
+  run env -u TLA2TOOLS -u JAVA TLA_TS="$TLA_TS" UPSTREAM_EXIT=1 "$W/statechart-bstack" "My Spec.tla" --config a.cfg
+  [[ "$status" -eq 1 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/bercail.log")" == "heavy --name statechart My Spec.tla -- sh $W/statechart-bstack My Spec.tla --config a.cfg" ]] \
+    || fail "$(cat "$BATS_TEST_TMPDIR/bercail.log")"
+  # A bercail from before the queue, and one with no compiled program.
+  local old
+  for old in NO_HEAVY NO_COMPILED; do
+    rm -f "$BATS_TEST_TMPDIR/bercail.log" "$BATS_TEST_TMPDIR/upstream.env"
+    run env -u TLA2TOOLS -u JAVA TLA_TS="$TLA_TS" "$old=1" "$W/statechart-bstack" Spec.tla
+    [[ "$status" -eq 0 && -e "$BATS_TEST_TMPDIR/upstream.env" && ! -e "$BATS_TEST_TMPDIR/bercail.log" ]] || fail "$old: exit $status: $output"
+  done`);
+});
+
+it("an old statechart.env with only TLC and java exits 2 and says to reconfigure", async () => {
+  await statechart(String.raw`
+  wrapper
+  tools
+  printf 'TLA2TOOLS=%s\nJAVA=%s\n' "$BATS_TEST_TMPDIR/tla2tools.jar" "$BIN/java" >"$ENV_FILE"
+  run env -u TLA2TOOLS -u JAVA -u TLA_TS "$W/statechart-bstack" Spec.tla
+  [[ "$status" -eq 2 && "$output" == *"bercail reconfigure"* ]] || fail "exit $status: $output"
+  [[ ! -e "$BATS_TEST_TMPDIR/upstream.env" ]] || fail "upstream ran"`);
+});
+
+it("a relative TLA_TS reaches upstream as an absolute path", async () => {
+  await statechart(String.raw`
+  wrapper
+  tools
+  cd "$BATS_TEST_TMPDIR"
+  run env -u TLA2TOOLS -u JAVA TLA_TS=cli.js "$W/statechart-bstack" Spec.tla
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/upstream.env")" == "TLA2TOOLS=$TLA_TS JAVA=$W/tla-ts-java TLA_TS=$TLA_TS" ]] \
+    || fail "upstream saw $(cat "$BATS_TEST_TMPDIR/upstream.env")"`);
+});
+
+it("TLA_TS in the environment wins over statechart.env", async () => {
+  await statechart(String.raw`
+  wrapper
+  tools
+  printf 'TLA_TS=/missing/cli.js\n' >"$ENV_FILE"
+  run env -u TLA2TOOLS -u JAVA TLA_TS="$TLA_TS" "$W/statechart-bstack" Spec.tla
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"`);
+});
+
+it("TLA2TOOLS and JAVA set together run upstream on TLC, over TLA_TS, as absolute paths", async () => {
+  await statechart(String.raw`
+  wrapper
+  tools
+  cd "$BATS_TEST_TMPDIR"
+  run env TLA_TS="$TLA_TS" TLA2TOOLS=tla2tools.jar JAVA=bin/java "$W/statechart-bstack" Spec.tla
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/upstream.env")" == "TLA2TOOLS=$BATS_TEST_TMPDIR/tla2tools.jar JAVA=$BIN/java TLA_TS=$TLA_TS" ]] \
+    || fail "upstream saw $(cat "$BATS_TEST_TMPDIR/upstream.env")"`);
+});
+
+it("only one of TLA2TOOLS and JAVA set exits 2 rather than mix TLC and tla-ts", async () => {
+  await statechart(String.raw`
+  wrapper
+  tools
+  printf 'TLA_TS=%s\n' "$TLA_TS" >"$ENV_FILE"
+  run env -u TLA2TOOLS JAVA="$BIN/java" "$W/statechart-bstack" Spec.tla
+  [[ "$status" -eq 2 && "$output" == *"both"* ]] || fail "JAVA alone: exit $status: $output"
+  run env -u JAVA TLA2TOOLS="$BATS_TEST_TMPDIR/tla2tools.jar" "$W/statechart-bstack" Spec.tla
+  [[ "$status" -eq 2 && "$output" == *"both"* ]] || fail "TLA2TOOLS alone: exit $status: $output"
+  [[ ! -e "$BATS_TEST_TMPDIR/upstream.env" ]] || fail "upstream ran"`);
+});
+
+it("the java shim runs tla-ts as TLC 1.7.4 with upstream's java arguments", async () => {
+  await statechart(String.raw`
+  wrapper
+  tools
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"$BATS_TEST_TMPDIR/node.args"\n' >"$BIN/node"
+  chmod +x "$BIN/node"
+  run env PATH="$BIN:$PATH" TLA_TS="$TLA_TS" "$W/tla-ts-java" -Djava.io.tmpdir=/t -cp "$TLA_TS" tlc2.TLC -tool Spec
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$(cat "$BATS_TEST_TMPDIR/node.args")" == "$TLA_TS"$'\n-Dtla-ts.tlc=1.7.4\n-Djava.io.tmpdir=/t\n-cp\n'"$TLA_TS"$'\ntlc2.TLC\n-tool\nSpec' ]] \
+    || fail "node ran with: $(cat "$BATS_TEST_TMPDIR/node.args")"`);
+});

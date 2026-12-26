@@ -79,3 +79,46 @@ esac
 SH
   chmod +x "$BIN/mise"
 }
+
+# This checkout's wrapper, java shim and pi-chart beside a stand-in for upstream's
+# command, which records its environment and, given --out, writes CHART there as chart.mmd.
+wrapper() {
+  # As in a checkout, so $BIN is the bin/ it looks in for bercail.
+  W="$BATS_TEST_TMPDIR/skills/statechart/scripts"
+  mkdir -p "$W"
+  cat >"$BIN/bercail" <<'SH'
+#!/bin/sh
+[ "$2" != --help ] || exit "${NO_HEAVY:-0}"
+[ "$1" != version ] || exit "${NO_COMPILED:-0}"
+printf '%s\n' "$*" >>"$BATS_TEST_TMPDIR/bercail.log"
+while [ "$1" != -- ]; do shift; done
+shift
+"$@"
+SH
+  chmod +x "$BIN/bercail"
+  cp "$ROOT/skills/statechart/scripts/statechart-bstack" "$ROOT/skills/statechart/scripts/tla-ts-java" \
+    "$ROOT/skills/statechart/scripts/pi-chart.mjs" "$W/"
+  cat >"$W/statechart" <<'SH'
+#!/bin/sh
+printf 'TLA2TOOLS=%s JAVA=%s TLA_TS=%s\n' "${TLA2TOOLS:-}" "${JAVA:-}" "${TLA_TS:-}" >"$BATS_TEST_TMPDIR/upstream.env"
+printf 'LEAN_SYSROOT=%s %s\n' "${LEAN_SYSROOT:-}" "$*" >"$BATS_TEST_TMPDIR/upstream.lean"
+[ -z "${UPSTREAM_SLEEP:-}" ] || sleep "$UPSTREAM_SLEEP"
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in --out) out=$2 ;; --out=*) out=${1#--out=} ;; esac
+  shift
+done
+if [ -n "$out" ] && [ -n "${CHART:-}" ]; then mkdir -p "$out" && cp "$CHART" "$out/chart.mmd"; fi
+exit "${UPSTREAM_EXIT:-0}"
+SH
+  chmod +x "$W/statechart"
+}
+
+# A tla-ts CLI (cli.js), and a TLC jar and java for the reference runs.
+tools() {
+  TLA_TS="$BATS_TEST_TMPDIR/cli.js"
+  : >"$TLA_TS"
+  : >"$BATS_TEST_TMPDIR/tla2tools.jar"
+  printf '#!/bin/sh\n' >"$BIN/java"
+  chmod +x "$BIN/java"
+}
