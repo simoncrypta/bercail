@@ -4,13 +4,33 @@
 // runner, the real review queue and the real question ledger. Each test has
 // its own HOME.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { expect, type TestContext } from "vite-plus/test";
 import { config, home, posixOnly, ROOT } from "./routine_fixture.ts";
 import { isolate, writeJson } from "./shell.ts";
 
 const DAY = 1795478400; // 2026-11-24 00:00 UTC
+
+// find DIR -name 'routine*' | wc -l: recursive, matching each basename.
+function countRoutineEvents(dir: string): number {
+  let count = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith("routine")) count += 1;
+    if (entry.isDirectory()) count += countRoutineEvents(join(dir, entry.name));
+  }
+  return count;
+}
 
 function night(ctx: TestContext) {
   const { dir, env, need, needNode } = isolate();
@@ -44,7 +64,7 @@ function night(ctx: TestContext) {
   writeJson(join(hcData, "terminals.json"), []);
   config('[routine.night]\nrun = "night"\nevery = "1h"\nrepo = "~/Work/app"\n');
   // memory KIB: the memory free, of 32 GiB. 6 GiB, setup's, is room for 2 desks.
-  const memory = (kib: number) => writeFileSync(freeKib, `${kib}\n`);
+  const memory = (kib: number | string) => writeFileSync(freeKib, `${kib}\n`);
   memory(6291456);
 
   // hc: terminals in $HC_DATA/terminals.json, each {address, state, cwd, status,
@@ -141,6 +161,14 @@ esac`,
   };
   const cli = (args: string[], input?: string) =>
     spawnSync(join(ROOT, "bin/bercail"), args, { cwd: ROOT, env, encoding: "utf8", input });
+  const routine = (...args: string[]) => cli(["routine", ...args]);
+  // night run: bercail routine run night prints night: WHAT.
+  const nightRun = (what: string) => {
+    const out = routine("run", "night");
+    expect(out.status, out.stderr).toBe(0);
+    expect(out.stdout.startsWith(`night: ${what}`), out.stdout).toBe(true);
+  };
+  const appendConfig = (text: string) => writeFileSync(join(cwd, ".config/bercail/config.toml"), text, { flag: "a" });
   // card ISSUE TOPIC: a planning card on ISSUE of app, asked through the real
   // question CLI as Shep asks one; prints its token.
   const card = (issueId: string, topic: string) => {
@@ -181,9 +209,24 @@ esac`,
   };
 
   // What the query prints, run as the runner runs it: from HOME, nothing on stdin.
-  const argv = [join(ROOT, "src/main.ts"), "routine", "query", "night", "night"];
   const queryEnv = { ...env, BERCAIL_ROOT: ROOT };
-  const query = () => spawnSync("node", argv, { cwd, env: queryEnv, encoding: "utf8" });
+  const compiled = (...args: string[]) =>
+    spawnSync("node", [join(ROOT, "src/main.ts"), "routine", ...args], { cwd, env: queryEnv, encoding: "utf8" });
+  const query = () => compiled("query", "night", "night");
+  // Merge at the child so stdout and stderr keep their write order, as bats 2>&1 does.
+  const mergedQuery = () =>
+    spawnSync(
+      "bash",
+      ["-c", 'exec "$@" 2>&1', "run", "node", join(ROOT, "src/main.ts"), "routine", "query", "night", "night"],
+      { cwd, env: queryEnv, encoding: "utf8" },
+    );
+  // fails WHY [RUN]: the query fails with status 1, no stdout, and error: WHY on stderr.
+  const fails = (why: string, run = query) => {
+    const out = run();
+    expect(out.status, `${out.stdout}${out.stderr}`).toBe(1);
+    expect(out.stdout.replace(/\n+$/, ""), "its stdout").toBe("");
+    expect(out.stderr.replace(/\n+$/, ""), "its stderr").toBe(`error: ${why}`);
+  };
   // finds NIGHT TITLE DETAIL [BY]: the query's one finding, its room held by BY.
   const finds = (nightOf: string, title: string, detail: string, by = "memory") => {
     const out = query();
@@ -207,6 +250,10 @@ esac`,
   };
   clock(DAY + 23 * 3600);
   return {
+    env,
+    bin,
+    hcData,
+    freeKib,
     stateRoot,
     records,
     app,
@@ -216,6 +263,14 @@ esac`,
     desk,
     card,
     answered,
+    compiled,
+    query,
+    mergedQuery,
+    fails,
+    cli,
+    routine,
+    nightRun,
+    appendConfig,
     finds,
     quiet,
     loaded,
@@ -316,3 +371,190 @@ posixOnly(
     expect(existsSync(`${app}/.beads/fake/argv`), "it read bd under load").toBe(false);
   },
 );
+
+posixOnly(
+  "the night routine offers the room the plans leave beside the desks with a job, and none once a test run has waited 10 minutes",
+  (ctx) => {
+    const { env, stateRoot, app, issue, desk, memory, finds } = night(ctx);
+    issue("app-1", 2, "2026-11-01T08:00:00Z");
+    const usage = join(stateRoot, "omarchy/agents/usage");
+    const slots = join(stateRoot, "bercail/test-slots");
+    mkdirSync(usage, { recursive: true });
+    mkdirSync(slots, { recursive: true });
+    memory(19922944);
+    writeFileSync(
+      join(usage, "claude.json"),
+      `${JSON.stringify({
+        limits: [{ label: "Session (5-hour)", percent: 0.7 }],
+        limitsStale: false,
+        limitsFetchedAt: Date.now(),
+      })}\n`,
+    );
+    finds("2026-11-24", "1 ready issue at 23:00, room for 3 desks", "app-1 (P2): Issue app-1", "tokens");
+    for (let i = 1; i <= 4; i++) desk(`t${i}`, app, "working", `app-1${i}`);
+    desk("t5", app, "idle");
+    finds("2026-11-24", "1 ready issue at 23:00, room for 2 desks", "app-1 (P2): Issue app-1", "tokens");
+    const wait = join(slots, `wait.000000000001.${process.pid}`);
+    const out = spawnSync(
+      "bash",
+      [
+        "-c",
+        'exec 9>"$1"; flock 9; touch -d "-11 minutes" "$1"; shift; exec node "$@"',
+        "bash",
+        wait,
+        join(ROOT, "src/main.ts"),
+        "routine",
+        "query",
+        "night",
+        "night",
+      ],
+      { cwd: home.dir, env: { ...env, BERCAIL_ROOT: ROOT }, encoding: "utf8" },
+    );
+    expect(out.status, out.stderr).toBe(75);
+    expect(out.stdout.replace(/\n+$/, ""), "its stdout").toBe("");
+    expect(out.stderr.replace(/\n+$/, ""), "its stderr").toBe("0 new desks: test queue 11 min");
+  },
+);
+
+posixOnly("the night routine fails, and is never under load, when the memory free cannot be read", (ctx) => {
+  const { freeKib, issue, mergedQuery } = night(ctx);
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  rmSync(freeKib);
+  const out = mergedQuery();
+  const why = out.stdout.replace(/\n+$/, "");
+  expect(out.status, why).toBe(1);
+  expect(why.endsWith("error: could not read the room for another desk"), `why: ${why}`).toBe(true);
+});
+
+posixOnly(
+  "an advisory review budget lets night send ready work to Shep while the queue still reports the overage",
+  (ctx) => {
+    const { env, stateRoot, records, app, issue, card, desk, memory, loaded, routine, nightRun, appendConfig, cli } =
+      night(ctx);
+    issue("app-1", 2, "2026-11-01T08:00:00Z");
+    issue("app-2", 1, "2026-11-01T08:00:00Z");
+    card("app-2", "decision:app-2");
+    issue("app-9", 2, "2026-10-01T08:00:00Z", { status: "in_progress" });
+    execFileSync("git", ["-C", app, "worktree", "add", "-q", "-b", "export", `${app}.export`], { env });
+    writeFileSync(join(`${app}.export`, "export.txt"), Array.from({ length: 5561 }, (_, i) => `${i + 1}\n`).join(""));
+    execFileSync("git", ["-C", `${app}.export`, "add", "export.txt"], { env });
+    writeJson(records, { v: 1, path: `${app}.export`, branch: "export", issue: "app-9", desk: "t9" });
+    desk("t9", `${app}.export`, "done", "app-9");
+    loaded(`5561 lines wait on review in ${app}, over its budget of 1000`);
+
+    appendConfig('review_budget_mode = "advisory"\n');
+    memory(3145728);
+    loaded("0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB");
+    memory(6291456);
+
+    const dry = routine("run", "night", "--dry-run");
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout, dry.stderr).toMatch(
+      /1 ready issue at 23:00, room for 2 desks \(memory\)[\s\S]*app-1 \(P2\): Issue app-1; the review queue is over its budget/,
+    );
+    nightRun("emitted, 1 found (1 new, 0 changed)");
+    expect(countRoutineEvents(join(stateRoot, "bercail/shep/inbox")), "events sent to Shep").toBe(1);
+    const queue = cli(["shep", "queue", "--repo", app, "--json"]);
+    expect(queue.status, queue.stderr).toBe(0);
+    const row = JSON.parse(queue.stdout);
+    expect(row.repo.over && row.repo.lines === 5561 && row.repo.budget === 1000, `queue: ${queue.stdout}`).toBe(true);
+
+    // Working on the staged change takes it off the queue and clears the warning.
+    desk("t10", `${app}.export`, "working", "app-9");
+    nightRun("skipped (quiet), 1 found");
+  },
+);
+
+posixOnly("the night routine names 10 issues and counts the rest", (ctx) => {
+  const { issue, finds } = night(ctx);
+  const detail: string[] = [];
+  for (let i = 10; i <= 21; i++) issue(`app-${i}`, 2, `2026-11-${i}T08:00:00Z`);
+  for (let i = 10; i <= 19; i++) detail.push(`app-${i} (P2): Issue app-${i}`);
+  finds("2026-11-24", "12 ready issues at 23:00, room for 2 desks", `${detail.join("; ")}; and 2 more`);
+});
+
+posixOnly(
+  "the night routine fails, and is never under load, when bd does not list the issues or lists something else",
+  (ctx) => {
+    const { app, issue, mergedQuery, fails } = night(ctx);
+    issue("app-1", 2, "2026-11-01T08:00:00Z");
+    writeFileSync(join(app, ".beads/fake/status"), "75\n");
+    let out = mergedQuery();
+    expect(out.status, out.stdout).toBe(1);
+    expect(out.stdout.replace(/\n+$/, ""), "why").toBe(
+      `error: bd could not list the ready issues of ${app} (bd ready --json)`,
+    );
+    rmSync(join(app, ".beads/fake/status"));
+    writeFileSync(join(app, ".beads/fake/issues.json"), '{"id": "app-1"}\n');
+    out = mergedQuery();
+    expect(out.status, out.stdout).toBe(1);
+    expect(out.stdout.replace(/\n+$/, ""), "why").toBe(
+      `error: bd listed the ready issues of ${app} as something other than a JSON array of issues`,
+    );
+    writeFileSync(join(app, ".beads/fake/issues.json"), "");
+    fails(`bd listed the ready issues of ${app} as something other than a JSON array of issues`);
+  },
+);
+
+posixOnly("night refuses a malformed handoff instead of offering its issue", (ctx) => {
+  const { records, issue, fails } = night(ctx);
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  writeFileSync(records, '{"issue":"app-1","path":42}\n');
+  fails(`could not read ${records}`);
+});
+
+posixOnly("night refuses an unreadable card or a lost ledger with a backup", (ctx) => {
+  const { stateRoot, issue, card, answered, fails } = night(ctx);
+  const ledger = "the question ledger could not be read (bercail shep questions --json --all)";
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  answered(card("app-1", "routine:issues"), "Not now", "2026-11-24");
+  fails(ledger);
+  const state = join(stateRoot, "bercail/shep");
+  renameSync(join(state, "questions.json"), join(state, "questions.json.1"));
+  fails(ledger);
+  symlinkSync("missing", join(state, "questions.json"));
+  fails(ledger);
+});
+
+posixOnly("night needs a fresh desk list for the review queue even with an advisory budget", (ctx) => {
+  const { hcData, app, issue, fails, appendConfig } = night(ctx);
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  appendConfig('review_budget_mode = "advisory"\n');
+  writeFileSync(join(hcData, "once"), "");
+  fails(`the review queue of ${app} could not be read (bercail shep queue --repo ${app} --json)`);
+  fails("hc did not list the desks");
+});
+
+posixOnly("night checks the card's git directory before load", (ctx) => {
+  const { env, bin, app, memory, fails } = night(ctx);
+  memory(0);
+  const realGit = execFileSync("bash", ["-c", "command -v git"], { env, encoding: "utf8" }).trim();
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\ncase "$*" in *--git-common-dir) echo "$HOME/gone";; *) exec "${realGit}" "$@";; esac\n`,
+    { mode: 0o755 },
+  );
+  fails(`git could not name the git dir of ${app}`);
+});
+
+posixOnly("night never takes a broken link to the usage folder for free room", (ctx) => {
+  const { stateRoot, issue, fails } = night(ctx);
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  mkdirSync(join(stateRoot, "omarchy"), { recursive: true });
+  symlinkSync("gone", join(stateRoot, "omarchy/agents"));
+  fails("could not read the room for another desk");
+});
+
+posixOnly("room refuses malformed memory and usage instead of printing a count", (ctx) => {
+  const { stateRoot, memory, fails, appendConfig, compiled } = night(ctx);
+  const usage = join(stateRoot, "omarchy/agents/usage");
+  const why = "could not read the room for another desk";
+  appendConfig('[routine.offer]\nrun = "issues"\nevery = "4h"\nrepo = "~/Work/app"\n');
+  memory("bad");
+  fails(why, () => compiled("query", "issues", "offer"));
+  memory(6291456);
+  mkdirSync(usage, { recursive: true });
+  writeFileSync(join(usage, "claude.json"), '{"limits":"broken"}\n');
+  fails(why, () => compiled("query", "issues", "offer"));
+  fails(why);
+});
