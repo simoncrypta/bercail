@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { onDisk, toolPaths } from "./guard.ts";
+import { gptPair, modelPins } from "./model-pin.ts";
 
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE = /^[A-Za-z0-9._-]+\.json$/;
@@ -79,12 +80,9 @@ function matchesProfile({ model, pin }: ReturnType<typeof identity>): boolean {
   const argv = JSON.parse(readFileSync(join(profile, "review.json"), "utf8"));
   if (!model || !Array.isArray(argv) || argv[0] !== "pi") return false;
   const explicit = argv[1] === "--model" && argv[2]?.split(":")[0] === model;
-  const models = readFileSync(join(profile, "models"), "utf8").replaceAll(/#\w+$/gm, "").trimEnd();
+  const models = modelPins(readFileSync(join(profile, "models"), "utf8"));
   if (pin !== null) {
-    // An Astra and a Sol on one provider, and this reviewer is that Sol.
-    const [, , sol] =
-      /^gpt_only=true\ngpt=(openai|openai-codex)\/gpt-[\d.]+-astra\njudge=(\1\/gpt-[\d.]+-sol)$/.exec(models) ?? [];
-    return explicit && pin === model && sol === model;
+    return explicit && pin === model && gptPair(models)?.sol === model;
   }
   // The mixed profile omits --model when Pi should choose its default.
   return /^claude=.*\nfable=.*\ngpt=/.test(models) && (explicit || argv[1] === "-e");

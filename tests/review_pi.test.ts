@@ -120,7 +120,7 @@ describe("review desk dispatch", () => {
     }
     mkdirSync(join(profile(), "extensions"), { recursive: true });
     const file = join(profile(), "extensions/review.ts");
-    for (const name of ["review.ts", "guard.ts"])
+    for (const name of ["review.ts", "guard.ts", "model-pin.ts"])
       copyFileSync(new URL(`../bstack/pi/extensions/${name}`, import.meta.url), join(profile(), "extensions", name));
     const review = (await import(file)).default;
     publish(pin, model);
@@ -185,6 +185,16 @@ describe("review desk dispatch", () => {
     host.queue("retry");
     host.finish();
     expect(host.sendUserMessage).toHaveBeenCalledWith("retry");
+  });
+
+  test("shell startup output cannot fill the review desk's profile check buffer", async () => {
+    requestMode(true);
+    const host = await desk(sol, sol);
+    const helper = join(dir, "lib/pi-log.sh");
+    writeFileSync(helper, `printf '%1100000s' banner\n${readFileSync(helper, "utf8")}`);
+    host.queue("pass");
+    host.finish();
+    expect(host.sendUserMessage).toHaveBeenCalledExactlyOnceWith("pass");
   });
 
   test("the review desk takes a newer Sol, but no pair across two logins", async () => {

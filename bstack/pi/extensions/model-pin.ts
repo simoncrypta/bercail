@@ -4,6 +4,16 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 const efforts = /[#:](?:off|minimal|low|medium|high|xhigh|max)$/;
 
+// Unlike pi-log.sh's cut, the TypeScript readers strip only a final #word.
+export const modelPins = (models: string) => models.replaceAll(/#\w+$/gm, "").trimEnd();
+
+// The pair deploy writes last, on one login. The caller has stripped the efforts.
+export function gptPair(pins: string) {
+  const [, astra, , sol] =
+    /^gpt_only=true\ngpt=((openai|openai-codex)\/gpt-[\d.]+-astra)\njudge=(\2\/gpt-[\d.]+-sol)$/.exec(pins) ?? [];
+  return astra && sol ? { astra, sol } : undefined;
+}
+
 // The exact provider/id Pi was asked to launch, without its thinking suffix.
 // Reading argv rather than Pi's resolved model catches a fuzzy match and a
 // provider-replacing extension that selects another model during startup.

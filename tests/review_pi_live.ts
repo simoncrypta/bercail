@@ -61,7 +61,7 @@ async function body(run: string): Promise<void> {
   const profile = join(share, "pi");
   const extension = join(profile, "extensions/review.ts");
   mkdirSync(join(profile, "extensions"), { recursive: true });
-  for (const name of ["review.ts", "guard.ts"])
+  for (const name of ["review.ts", "guard.ts", "model-pin.ts"])
     copyFileSync(join(ROOT, "bstack/pi/extensions", name), join(profile, "extensions", name));
   writeFileSync(join(profile, "models"), "claude=\nfable=\ngpt=\n");
   const argv = [

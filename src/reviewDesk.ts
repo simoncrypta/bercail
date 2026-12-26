@@ -1,6 +1,7 @@
 // What the reviewer runs as: the argv bercail update deploys (review.json), and in
 // the review desk, the Pi that review.ts says is there.
 import { Effect, Schema } from "effect";
+import { gptPair } from "../bstack/pi/extensions/model-pin.ts";
 import { readText } from "./files.ts";
 import { heedSigint } from "./git.ts";
 import { isJsonObject, jsonOf, literalAt } from "./json.ts";
@@ -13,18 +14,34 @@ export const refuse = (why: string) => Effect.fail(new ReviewerError({ line: `er
 
 const Argv = Schema.NonEmptyArray(Schema.String);
 
-// The deployed argv, untouched. An old one can outlive a failed deploy, so the
-// launchers' one check, in the caller's pi-log.sh (HELPER), says whether the
-// profile is whole. An update can swap lib/ meanwhile: never look HELPER up here.
+// Older helpers and shells with a case-insensitive match must check the pair
+// themselves. NULs separate the pins from shell startup and exit messages.
+const profileCheck = String.raw`source "$1" &&
+  if declare -F pi_profile_pins >/dev/null && ! shopt -q nocasematch; then
+    printf '\0' && pi_profile_pins "$2" && printf '\0'
+  else
+    pi_profile_ready "$2" && printf '\0\0'
+  fi`;
+
+// An old argv can outlive a failed deploy. Check the pins from the caller's
+// pi-log.sh before reading it. Latin-1 keeps a leading BOM from disappearing.
 export const reviewerArgv = (helper: string, profile: string) =>
   Effect.gen(function* () {
-    const check = ["-c", 'source "$1" && pi_profile_ready "$2"', "review", helper, profile];
-    const ready = yield* (yield* Proc).run("bash", check, { keepOutputOnSignal: true }).pipe(
+    const check = ["-c", profileCheck, "review", helper, profile];
+    const ready = yield* (yield* Proc).run("bash", check, { keepOutputOnSignal: true, stdoutEncoding: "latin1" }).pipe(
       Effect.flatMap(heedSigint),
       Effect.catch((error) => refuse(error.message)),
     );
     if (ready.exitCode !== 0) {
       return yield* new ReviewerError({ line: ready.stderr.replace(/\n+$/, "") });
+    }
+    // An empty field means mixed mode or a pair already checked by Bash.
+    const fields = ready.stdout.split("\0");
+    const pins = fields[1];
+    if (fields.length !== 3 || (pins && !gptPair(pins))) {
+      return yield* new ReviewerError({
+        line: `${ready.stderr}GPT-only profile is not ready; run bercail reconfigure`,
+      });
     }
     const file = `${profile}/review.json`;
     const text = yield* readText(file).pipe(

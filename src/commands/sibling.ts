@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { Clock, Console, Effect, Option, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { gptPair, modelPins } from "../../bstack/pi/extensions/model-pin.ts";
 import { stagedTree } from "../describe.ts";
 import { bin, git, run } from "../dispatch/host.ts";
 import { entireExtension } from "../entireExtension.ts";
@@ -94,10 +95,8 @@ export const siblingCommand = Command.make(
       const { records } = yield* UserConfig;
       if (Option.isSome(records) && configValue(records.value, ["bstack"], "gpt_only") === "true") {
         const models = yield* readText(`${profile}/models`).pipe(Effect.orElseSucceed(() => ""));
-        const pins = models.replaceAll(/#\w+$/gm, "").trimEnd();
-        const [, astra, , sol] =
-          /^gpt_only=true\ngpt=((openai|openai-codex)\/gpt-[\d.]+-astra)\njudge=(\2\/gpt-[\d.]+-sol)$/.exec(pins) ?? [];
-        if (!astra || pinOf(argv) !== (role === "bstack-judge" ? sol : astra)) {
+        const pair = gptPair(modelPins(models));
+        if (!pair || pinOf(argv) !== (role === "bstack-judge" ? pair.sol : pair.astra)) {
           return yield* new SiblingError({ message: "GPT-only profile is not ready; run bercail reconfigure" });
         }
       }

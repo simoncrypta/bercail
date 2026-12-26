@@ -200,6 +200,26 @@ it.effect("GPT-only blocks mixed and incomplete roles before hc, then accepts a 
   }),
 );
 
+it.effect("a sibling requires its own pin and strips only a final #word from each model", () =>
+  Effect.gen(function* () {
+    const config = `${process.env.HOME}/.config/bercail`;
+    mkdirSync(config, { recursive: true });
+    writeFileSync(`${config}/config.toml`, "[bstack]\ngpt_only = true\n");
+    const launch = () => sibling("bstack-builder", "--name", "b", "Build it.");
+    const astra = "openai/gpt-6.3-astra";
+    const pair = `gpt_only=true\ngpt=${astra}#high\njudge=openai/gpt-6.2-sol`;
+    const models = join(dirname(ROLES), "models");
+    writeFileSync(models, pair);
+    expect((yield* launch()).ok).toBe(false);
+    writeFileSync(ROLES, JSON.stringify({ "bstack-builder": [...BUILDER.slice(0, -1), astra] }));
+    writeFileSync(models, `${pair}#high #comment\n`);
+    expect((yield* launch()).ok).toBe(false);
+    expect(calls).toEqual([]);
+    writeFileSync(models, `\uFEFF${pair} \n`);
+    expect((yield* launch()).ok).toBe(true);
+  }),
+);
+
 // A role's argv as bercail update writes it, on MODEL.
 const on = (role: string, model: string) => ["env", `BERCAIL_ROLE=${role}`, "pi", "--model", model];
 const ASTRA = on("judge", "openai/gpt-6.3-astra:high");

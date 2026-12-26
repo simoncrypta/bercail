@@ -161,6 +161,34 @@ it("says what is wrong with a deployed reviewer it cannot use, and starts no pas
   expect(readdirSync(card)).toEqual(["review.json"]);
 });
 
+it("review-pr and the Bash launchers agree on which profiles are ready", (ctx) => {
+  const { home, profile, run, bash, deploy, pass } = setup(ctx);
+  const config = join(home, ".config/bercail");
+  mkdirSync(config, { recursive: true });
+  const refusal = "GPT-only profile is not ready; run bercail reconfigure\n";
+  const check = (models: string, ready: boolean) => {
+    // A bad argv stops the pass immediately after the profile check.
+    deploy([], models);
+    const shell = run(["bash", "-c", 'source "$ROOT/lib/pi-log.sh" && pi_profile_ready "$1"', "check", profile]);
+    expect(shell, models).toEqual(ready ? { status: 0, output: "" } : { status: 1, output: refusal });
+    expect(run(bash(pass)), models).toEqual({
+      status: 1,
+      output: ready ? "error: invalid reviewer profile; run bercail reconfigure\n" : refusal,
+    });
+  };
+  check("", true);
+  writeFileSync(join(config, "config.toml"), "[bstack]\ngpt_only = false\n");
+  check("", true);
+  writeFileSync(join(config, "config.toml"), "[bstack]\ngpt_only = true\n");
+  check(gptOnly.replaceAll("#high", "#high #comment"), true);
+  check(gptOnly.replaceAll("openai/", "openai-codex/") + "\n", true);
+  check(gptOnly.replace("openai/", "openai-codex/"), false);
+  check(gptOnly.replaceAll("#high", "") + " ", false);
+  check(`\uFEFF${gptOnly}`, false);
+  check("#empty\n", false);
+  check("", false);
+});
+
 it("checks the profile with the pi-log.sh of its own lib, not of the one an update puts there", (ctx) => {
   const { dir, run, bash, pass } = setup(ctx);
   mkdirSync(join(dir, "lib-old"));
@@ -168,6 +196,54 @@ it("checks the profile with the pi-log.sh of its own lib, not of the one an upda
   writeFileSync(join(dir, "lib-old/pi-log.sh"), "pi_profile_ready() { echo mine >&2; return 1; }\n");
   const argv = bash(pass).map((word) => word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib-old/review-desk.sh`));
   expect(run(argv)).toEqual({ status: 1, output: "mine\n" });
+});
+
+it("review-pr refuses a pair split across logins in the pins its caller supplies", (ctx) => {
+  const { dir, run, bash, pass } = setup(ctx);
+  mkdirSync(join(dir, "lib"));
+  copyFileSync(join(ROOT, "lib/review-desk.sh"), join(dir, "lib/review-desk.sh"));
+  writeFileSync(
+    join(dir, "lib/pi-log.sh"),
+    `pi_profile_ready() { echo legacy >&2; return 1; }
+     pi_profile_pins() { printf 'gpt_only=true\\ngpt=openai-codex/gpt-6.3-astra\\njudge=${sol}'; }`,
+  );
+  const argv = bash(pass).map((word) => word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib/review-desk.sh`));
+  expect(run(argv)).toEqual({ status: 1, output: "GPT-only profile is not ready; run bercail reconfigure\n" });
+});
+
+it("review-pr ignores shell chatter before and after the caller's profile check", (ctx) => {
+  const { dir, home, run, bash, deploy, pass } = setup(ctx);
+  const config = join(home, ".config/bercail");
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, "config.toml"), "[bstack]\ngpt_only = true\n");
+  mkdirSync(join(dir, "lib"));
+  copyFileSync(join(ROOT, "lib/review-desk.sh"), join(dir, "lib/review-desk.sh"));
+  const argv = bash(pass).map((word) => word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib/review-desk.sh`));
+  const check = (helper: string) => {
+    writeFileSync(join(dir, "lib/pi-log.sh"), `echo banner; trap 'echo bye' EXIT; ${helper}`);
+    return run(argv);
+  };
+  const ready = { status: 1, output: "error: invalid reviewer profile; run bercail reconfigure\n" };
+  deploy([], gptOnly);
+  expect(check("pi_profile_ready() { echo legacy; }")).toEqual(ready);
+  expect(check('source "$ROOT/lib/pi-log.sh"')).toEqual(ready);
+  deploy([], gptOnly.replace("openai/", "openai-codex/"));
+  expect(check('source "$ROOT/lib/pi-log.sh"')).toEqual({
+    status: 1,
+    output: "GPT-only profile is not ready; run bercail reconfigure\n",
+  });
+});
+
+it("review-pr uses the caller's case-insensitive Bash match when nocasematch is on", (ctx) => {
+  const { home, run, bash, deploy, pass } = setup(ctx);
+  const config = join(home, ".config/bercail");
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, "config.toml"), "[bstack]\ngpt_only = true\n");
+  deploy([], gptOnly.replace("astra", "ASTRA"));
+  expect(run(bash(pass), { env: { BASHOPTS: "nocasematch" } })).toEqual({
+    status: 1,
+    output: "error: invalid reviewer profile; run bercail reconfigure\n",
+  });
 });
 
 it("says nothing of a profile check that a Ctrl-C ended before bercail saw its own", (ctx) => {
