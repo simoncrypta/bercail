@@ -101,6 +101,8 @@ interface Range {
   readonly staged: string;
   // The commits this desk made itself.
   readonly own: ReadonlySet<string>;
+  // Only first slices require evidence linking cuts to a different path.
+  readonly moved: ReadonlySet<string> | undefined;
   // The index may lack trunk's work up to this commit; empty when it holds all of it.
   readonly missed: string;
 }
@@ -113,7 +115,7 @@ interface Range {
 // line of only punctuation, cut by a commit the index has held, proves no revert
 // unless its hunk also drops a line trunk added.
 // The first reason in each file, or none when git cannot say.
-const undoneByDescribed = ({ head, base, staged, own, missed }: Range) =>
+const undoneByDescribed = ({ head, base, staged, own, missed, moved }: Range) =>
   Effect.gen(function* () {
     const lacks = missed === "" ? undefined : yield* git(["rev-list", `${base}..${missed}`]);
     // Newest first.
@@ -196,7 +198,7 @@ const undoneByDescribed = ({ head, base, staged, own, missed }: Range) =>
           (text) =>
             cut.has(of(path, text)) ||
             // Trunk may have moved the line here from another path.
-            (created.has(path) && cutAnywhere.has(text)) ||
+            (created.has(path) && cutAnywhere.has(text) && (!moved || moved.has(of(path, text)))) ||
             (dropsTrunk && bareCut.has(of(path, text))),
         );
         if (back !== undefined) {
@@ -227,6 +229,84 @@ const read = (args: ReadonlyArray<string>, stdin = "") =>
     Effect.flatMap((ran) => (ran.exitCode === 0 ? Effect.succeed(ran.stdout) : gitFailed(args))),
   );
 
+// A copy can leave the source at the same blob as the new file. For a
+// deletion, look for all the new file's lines in order in the old one.
+const movedFrom = (source: FileDiff, target: FileDiff) => {
+  if (source.path === target.path) {
+    return false;
+  }
+  if (!source.deleted) {
+    return source.to !== undefined && source.to === target.to;
+  }
+  const lines = target.hunks[0]?.added ?? [];
+  let next = 0;
+  for (const line of source.hunks[0]?.cut ?? []) {
+    if (line === lines[next]) {
+      next++;
+    }
+  }
+  return next === lines.length;
+};
+
+// A path-limited log follows the parent that carried the file through a
+// merge. A combined diff stops at a creation in the merge itself, without
+// mistaking a file missing on just one parent for a new file.
+const firstSliceMoves = (base: string, head: string, staged: string) =>
+  Effect.gen(function* () {
+    const moved = new Set<string>();
+    const range = `${base}..${head}`;
+    const names = ["--no-renames", "--name-only", "-z"];
+    const changed = yield* read(["diff", ...names, "--diff-filter=M", head, staged, "--"]);
+    const created = new Set((yield* read(["log", ...names, "--format=", "--diff-filter=A", range])).split("\0"));
+    const targets: Array<FileDiff> = [];
+    for (const path of changed.split("\0")) {
+      if (!path || !created.has(path)) {
+        continue;
+      }
+      const bytes = Buffer.from(path, "latin1");
+      if (!isUtf8(bytes)) {
+        // Git needs a text path here. The stamped check can still use quoted names.
+        continue;
+      }
+      const creation = yield* read([
+        "--literal-pathspecs",
+        "log",
+        "-1",
+        "--format=%H",
+        "--diff-merges=combined",
+        "--diff-filter=A",
+        "-p",
+        ...DIFF,
+        range,
+        "--",
+        bytes.toString(),
+      ]);
+      // Only an ordinary creation is positive evidence, never a combined diff.
+      const [target] = files(creation);
+      if (target?.created && target.hunks[0]?.added.some((line) => !isBare(line))) {
+        targets.push(target);
+      }
+    }
+    // A cut on an independent branch cannot have supplied this creation.
+    for (const [commit, group] of Map.groupBy(targets, (file) => file.commit)) {
+      const history = yield* read(["log", "--no-merges", "--format=%H", "-p", ...DIFF, `${base}..${commit}`]);
+      for (const source of files(history)) {
+        for (const target of group) {
+          if (!movedFrom(source, target)) {
+            continue;
+          }
+          const kept = new Set(target.hunks[0]?.added);
+          for (const text of source.hunks.flatMap(({ cut }) => cut)) {
+            if (!kept.has(text)) {
+              moved.add(of(target.path, text));
+            }
+          }
+        }
+      }
+    }
+    return moved;
+  });
+
 // ROW up to its last word or number, or none when it ends in neither.
 const stem = (row: string) => {
   const last = row.search(/(?<![^ \t])[0-9A-Za-z]+(?:\.[0-9]+)?$/);
@@ -242,20 +322,19 @@ const sameRows = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) =
 // Whether the patch only goes on with what the commit at HEAD did in each file:
 // add lines, cut lines, or change the last word or number of the same rows. A
 // commit can leave other paths staged (--only), so no other file may change.
-const continuesLanded = ({ head, base, staged, own }: Range) =>
+const continuesLanded = ({ head, base, staged, own, moved }: Range) =>
   Effect.gen(function* () {
     const range = `${base}..${head}`;
-    // Trunk can move a line to a new path and cut it from the old one, kept or
-    // not, and no rename score follows that. So collect every line trunk's
-    // commits cut, in any path. The desk may move the lines its own commits cut.
-    const commits = (yield* read(["rev-list", range])).split("\n").filter((id) => !own.has(id));
-    // The Bash collected none on a desk with no commit of its own (bercail-vpo1.120).
-    // Git skips an id with no line break after it; split left an empty last one.
-    const trunk = own.size === 0 ? "" : commits.join("\n");
+    // Reused desks still check every trunk cut, but may move their own lines.
     const trunkCut = new Set<string>();
-    for (const { hunks } of files(yield* read(["diff-tree", "--stdin", "-m", "-r", "-p", ...DIFF], trunk))) {
-      for (const text of hunks.flatMap(({ cut }) => cut)) {
-        trunkCut.add(text);
+    if (!moved) {
+      const commits = (yield* read(["rev-list", range])).split("\n").filter((id) => !own.has(id));
+      // Keep rev-list's final newline: diff-tree skips an id without it.
+      const history = yield* read(["diff-tree", "--stdin", "-m", "-r", "-p", ...DIFF], commits.join("\n"));
+      for (const { hunks } of files(history)) {
+        for (const text of hunks.flatMap(({ cut }) => cut)) {
+          trunkCut.add(text);
+        }
       }
     }
 
@@ -356,7 +435,8 @@ const continuesLanded = ({ head, base, staged, own }: Range) =>
           return false;
         }
         const back = (text: string) =>
-          removed.has(of(path, text)) || (end !== undefined && trunkCut.has(text) && !present.has(of(path, text)));
+          removed.has(of(path, text)) ||
+          (end !== undefined && !present.has(of(path, text)) && (moved?.has(of(path, text)) ?? trunkCut.has(text)));
         if (added.some(back)) {
           return false;
         }
@@ -493,7 +573,8 @@ const checkHistory = (head: string, staged: string, branch: string) =>
       return yield* mayRevert(conflict.base);
     }
     const own = new Set(moves.flatMap((move) => (isCommit(move) ? [idOf(move)] : [])));
-    const range = { head, base, staged, missed: conflict.missed, own };
+    const moved = own.size === 0 ? yield* firstSliceMoves(base, head, staged) : undefined;
+    const range = { head, base, staged, missed: conflict.missed, own, moved };
     if (!undone && (yield* continuesLanded(range).pipe(Effect.orElseSucceed(() => false)))) {
       return;
     }

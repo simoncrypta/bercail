@@ -185,6 +185,130 @@ for (const move of ["recreated", "copied"]) {
   });
 }
 
+it("carries a described first slice on a new path whose name is not UTF-8", (ctx) => {
+  const { sh, stage, describe, catchUp } = desk(ctx);
+  const name = "$(printf 'caf\\351.ini')";
+  sh(`echo '[metrics]' >trunk/${name}; git -C trunk add ${name}; git -C trunk commit -qm added
+    echo interval=60 >>trunk/${name}; git -C trunk commit -qam grew
+    git -C desk merge -q --ff-only main`);
+  stage(`rm -f desk/mine; echo enabled=true >>desk/${name}`);
+  describe();
+  const patch = sh("git -C desk diff --cached --binary");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("git -C desk diff --cached --binary")).toBe(patch);
+  expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+});
+
+const unrelatedSide = `git switch -qc side; echo unrelated >side; git add side; git commit -qm side
+  git switch -q main`;
+
+for (const stamped of [false, true]) {
+  const slice = stamped ? "a described first slice" : "a first slice";
+  for (const [move, remove, merge] of [
+    ["rename", "git rm -q file"],
+    ["rename before an unrelated merge", "git rm -q file", unrelatedSide],
+    [
+      "rename beside a retired copy",
+      "git rm -q file",
+      `${unrelatedSide}
+      git switch -q side; echo trial >setting; git add setting; git commit -qm trial
+      git rm -q setting; git commit -qm discarded; git switch -q main`,
+    ],
+    ["delete then add", "git rm -q file; git commit -qm removed"],
+    ["copy", "sed -i '$d' file"],
+  ] as const) {
+    it(`refuses ${slice} that restores a line trunk cut in a ${move}`, (ctx) => {
+      const { sh, stage, describe, refused } = desk(ctx);
+      sh(`cd trunk; ${merge ?? ""}
+        echo stale >>file; git commit -qam skipped
+        ${remove}
+        printf 'first\\nmiddle\\nlast\\n' >setting; git add setting; git commit -qam moved
+        ${merge ? "echo extra >>setting; git commit -qam extra; git merge -qm merge --no-ff side" : ""}
+        printf 'more content %s\\n' {1..10} >>setting; git commit -qam grew
+        git -C ../desk merge -q --ff-only main`);
+      stage("rm -f desk/mine; echo stale >>desk/setting");
+      if (stamped) describe();
+      refused(stamped ? "setting: brings back a line trunk cut: stale" : "the index may revert trunk work");
+    });
+  }
+
+  it(`carries ${slice} when only an earlier file at the path or a later source matches`, (ctx) => {
+    const { sh, stage, describe, catchUp } = desk(ctx);
+    sh(`cd trunk
+      printf '[alerts]\\nenabled=true\\n' >old.ini; git add old.ini; git commit -qm initial
+      git rm -q old.ini; echo '[alerts]' >metrics.ini; echo '[logging]' >logging.ini
+      git add metrics.ini logging.ini; git commit -qm moved
+      git rm -q metrics.ini; git commit -qm retired
+      ${unrelatedSide}
+      printf '[logging]\\nenabled=true\\n' >later.ini; git add later.ini; git commit -qm later
+      git rm -q later.ini; git commit -qm removed
+      git merge -q --no-ff --no-commit side
+      echo '[counters]' >metrics.ini; git add metrics.ini; git commit -qm unrelated
+      echo interval=60 >>metrics.ini; echo level=info >>logging.ini; git commit -qam grew
+      git -C ../desk merge -q --ff-only main`);
+    stage("rm -f desk/mine; echo enabled=true >>desk/metrics.ini; echo enabled=true >>desk/logging.ini");
+    if (stamped) describe();
+    const { status, output } = catchUp();
+    expect(status, output).toBe(0);
+    expect(output).toContain("added and removed lines: unchanged");
+  });
+
+  it(`does not mistake an unrelated merge for the creation of a file in ${slice}`, (ctx) => {
+    const { sh, stage, describe, catchUp } = desk(ctx);
+    sh(`cd trunk; ${unrelatedSide}
+      echo '[metrics]' >metrics.ini; git add metrics.ini; git commit -qm metrics
+      cp metrics.ini defaults.ini; echo enabled=true >>defaults.ini; git add defaults.ini; git commit -qm defaults
+      sed -i '$d' defaults.ini; git commit -qam cut; git merge -qm merge --no-ff side
+      echo interval=60 >>metrics.ini; git commit -qam grew
+      git -C ../desk merge -q --ff-only main`);
+    stage("rm -f desk/mine; echo enabled=true >>desk/metrics.ini");
+    if (stamped) describe();
+    const { status, output } = catchUp();
+    expect(status, output).toBe(0);
+    expect(output).toContain("added and removed lines: unchanged");
+  });
+
+  it(`ignores a cut outside the history of the new file in ${slice}`, (ctx) => {
+    const { sh, stage, describe, catchUp } = desk(ctx);
+    sh(`cd trunk; git switch -qc side
+      echo '[metrics]' >metrics.ini; git add metrics.ini; git commit -qm metrics
+      git switch -q main; printf '[metrics]\\nenabled=true\\n' >logging.ini
+      git add logging.ini; git commit -qm logging; git rm -q logging.ini; git commit -qm removed
+      git merge -qm merge --no-ff side
+      echo interval=60 >>metrics.ini; git commit -qam grew
+      git -C ../desk merge -q --ff-only main`);
+    stage("rm -f desk/mine; echo enabled=true >>desk/metrics.ini");
+    if (stamped) describe();
+    const { status, output } = catchUp();
+    expect(status, output).toBe(0);
+    expect(output).toContain("added and removed lines: unchanged");
+  });
+
+  it(`carries ${slice} that appends lines trunk cut from unrelated files`, (ctx) => {
+    const { sh, stage, describe, catchUp } = desk(ctx);
+    sh(`cd trunk
+      printf '[logging]\\nenabled=true\\n' >logging.ini
+      printf 'export const id = 1;\\n\\nfunction old() {\\n  return null;\\n}\\n' >old.ts
+      git add logging.ini old.ts; git commit -qm initial
+      sed -i '2,$d' logging.ini old.ts; git commit -qam cut
+      echo '[metrics]' >metrics.ini; echo 'export const min = 1;' >limits.ts
+      git add metrics.ini limits.ts; git commit -qm added
+      echo interval=60 >>metrics.ini; echo 'export const max = 10;' >>limits.ts; git commit -qam grew
+      git -C ../desk merge -q --ff-only main`);
+    // Only the described patch includes a new path, so it needs the description to pass.
+    stage(`${stamped ? "" : "rm -f desk/mine"}
+      echo enabled=true >>desk/metrics.ini
+      printf '\\nexport function limit() {\\n  return null;\\n}\\n' >>desk/limits.ts`);
+    if (stamped) describe();
+    const patch = sh("git -C desk diff --cached --binary");
+    const { status, output } = catchUp();
+    expect(status, output).toBe(0);
+    expect(sh("cd desk; git diff --quiet; git diff --cached --binary")).toBe(patch);
+    expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+  });
+}
+
 // A desk that took a trunk commit, landed a slice, then staged a fresh line in mine beside EDIT.
 function freshSlice(ctx: TestContext, trunk: string, slice: string, edit: string) {
   const fixture = desk(

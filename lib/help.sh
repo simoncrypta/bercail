@@ -142,6 +142,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 (local if not fetched), keeping its change staged. On a reused desk,
                 start the next slice on the commit you just landed, without a reset
                 or switch, and run /validate first if it reworks landed lines.
+                Before the desk's first commit, a line trunk cut in another file
+                counts as restored only if the files show signs of a move or copy.
                 A conflict with trunk leaves the desk as it was.
                 Reports whether the added and removed lines changed.
                 In bercail it retraces changed tests. Rerun /validate on the new base.
