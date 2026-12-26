@@ -220,33 +220,18 @@ _policy_trust_pinned() {
   _policy_trust_apply "$3" "$1" "$2"
 }
 
-_policy_untrust() {
-  local dir="${1:-.}" root main trust tmp
-  root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || { _policy_err "$dir is not a git checkout"; return 1; }
-  main="$(git_backend_main "$root")" || main="$(_git_backend_realpath "$root")"
-  trust="$(policy_trust_file)"
-  if [[ ! -f "$trust" ]] || ! jq -e --arg m "$main" 'has($m)' "$trust" >/dev/null 2>&1; then
-    printf '%s was not trusted\n' "$main"
-    return 0
-  fi
-  tmp="$(mktemp "$trust.XXXXXX")"
-  jq --arg m "$main" 'del(.[$m])' "$trust" >"$tmp" && mv "$tmp" "$trust"
-  printf 'untrusted %s: the guard asks again\n' "$main"
-}
-
 cmd_policy() {
   local sub="${1:-show}"
   shift || true
   case "$sub" in
     # Keep dispatch with the libs: an update can replace them before the launcher.
-    show | preview) run_compiled policy "$sub" "$@" ;;
+    show | preview | untrust) run_compiled policy "$sub" "$@" ;;
     init)
       # shellcheck source=lib/policy-init.sh
       source "$(dirname "${BASH_SOURCE[0]}")/policy-init.sh"
       _policy_init "$@" ;;
     trust) _policy_trust "$@" ;;
     trust-pinned) _policy_trust_pinned "$@" ;;
-    untrust) _policy_untrust "$@" ;;
     *) usage "bercail policy: usage: bercail policy show [--json] [repo] | preview [repo] | trust [repo] | untrust [repo] | init --repo DIR --profile guarded|branch-pr|branch-trail --backend gh|entire [--verify NAME] [--write]" ;;
   esac
 }

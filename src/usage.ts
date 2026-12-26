@@ -50,8 +50,8 @@ const presenter: CliOutput.Presenter = {
 };
 
 const parserArgs = (args: ReadonlyArray<string>) => {
-  // Even --version must not answer a policy read. Preview takes its first word literally.
-  if (args[0] === "policy" && (args[1] === "show" || args[1] === "preview")) {
+  // Pass even --version literally. Preview and untrust take the first word as a directory.
+  if (args[0] === "policy" && (args[1] === "show" || args[1] === "preview" || args[1] === "untrust")) {
     return ["policy", args[1], "--", ...args.slice(2)];
   }
   // The guard takes one literal word after --reason, even "--version". Join

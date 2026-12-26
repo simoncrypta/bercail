@@ -232,11 +232,15 @@ export type PolicyRead =
 
 export const policyHash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
+export const policyTrustFile = Effect.gen(function* () {
+  const state = (yield* variable("XDG_STATE_HOME")) ?? `${(yield* Paths).home}/.local/state`;
+  return `${state}/bercail/policy-trust.json`;
+});
+
 // Preview stops with jq's status on a bad trust file. Other readers grant no trust.
 export const policyTrust = (main: string) =>
   Effect.gen(function* () {
-    const state = (yield* variable("XDG_STATE_HOME")) ?? `${(yield* Paths).home}/.local/state`;
-    const trust = yield* regularText(`${state}/bercail/policy-trust.json`);
+    const trust = yield* regularText(yield* policyTrustFile);
     if (!trust) {
       return { entry: undefined };
     }
@@ -255,7 +259,7 @@ export const policyTrust = (main: string) =>
     return entry === undefined || isJsonObject(entry) ? { entry } : { code: 5 };
   });
 
-export const policyCheckout = (dir: string, mode?: "show" | "preview") =>
+export const policyCheckout = (dir: string, mode?: "show" | "preview" | "untrust") =>
   Effect.gen(function* () {
     // Node replaces invalid bytes in argv and Git output with U+FFFD, possibly naming another checkout.
     const ambiguous = (path: string) => mode !== undefined && path.includes("\uFFFD");

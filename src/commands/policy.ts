@@ -1,11 +1,21 @@
-import { Buffer } from "node:buffer";
+import { Buffer, isUtf8 } from "node:buffer";
+import { dirname } from "node:path";
 import { Console, Effect, FileSystem } from "effect";
 import { Argument, Command } from "effect/cli";
 import { childEnv, git, gitOut, heedSigint } from "../git.ts";
-import { compact, pretty } from "../json.ts";
+import { compact, isJsonObject, pretty, savedJson } from "../json.ts";
+import { writeWhole } from "../notify/inbox.ts";
 import { Proc } from "../platform/capabilities.ts";
 import type { PolicyJson } from "../policy.ts";
-import { POLICY_FILE, policyCheckout, policyHash, policyJson, policyTrust, regularText } from "../policy.ts";
+import {
+  POLICY_FILE,
+  policyCheckout,
+  policyHash,
+  policyJson,
+  policyTrust,
+  policyTrustFile,
+  regularText,
+} from "../policy.ts";
 import { ExitWith, Failed, usage } from "./failed.ts";
 
 const ruleLines = (rules: string) => {
@@ -227,4 +237,43 @@ const preview = Command.make("preview", { words: Argument.String("word").pipe(Ar
   }).pipe(Effect.scoped),
 );
 
-export const policyCommand = Command.make("policy").pipe(Command.withSubcommands([show, preview]));
+const untrust = Command.make("untrust", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+  Effect.gen(function* () {
+    const checkout = yield* policyCheckout(words[0] || ".", "untrust");
+    if ("error" in checkout) {
+      yield* Console.error(checkout.error);
+      return yield* new Failed();
+    }
+    // The Bash writer captures $(git_backend_main ...), stripping trailing LFs after pwd -P.
+    const main = checkout.main.replace(/\n+$/, "");
+    const file = yield* policyTrustFile;
+    if (file.includes("\uFFFD")) {
+      return yield* refuse("ambiguous state path; use a UTF-8 name without U+FFFD");
+    }
+    const trust = yield* regularText(file);
+    const absent = Console.log(`${main} was not trusted`);
+    if (!trust || "error" in trust) {
+      return yield* absent;
+    }
+    // Never rewrite another checkout's key with replacement characters, or treat a stream as absent.
+    const invalid = refuse(`cannot read ${file} as one UTF-8 JSON object; nothing changed`);
+    if (!isUtf8(trust.bytes)) {
+      return yield* invalid;
+    }
+    const text = Buffer.from(trust.bytes).toString();
+    const all = yield* savedJson(text, "preserve");
+    if (all === undefined && !/^\uFEFF?[ \n\r\t]*$/.test(text)) {
+      return yield* invalid;
+    }
+    if (!isJsonObject(all) || !Object.hasOwn(all, main)) {
+      return yield* absent;
+    }
+    const { [main]: _, ...next } = all;
+    yield* writeWhole(dirname(file), "policy-trust.json.", file, `${pretty(next)}\n`).pipe(
+      Effect.catch((error) => refuse(`cannot replace ${file}: ${error.message}`)),
+    );
+    yield* Console.log(`untrusted ${main}: the guard asks again`);
+  }),
+);
+
+export const policyCommand = Command.make("policy").pipe(Command.withSubcommands([show, preview, untrust]));

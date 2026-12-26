@@ -1,6 +1,6 @@
 // Repo policy, local overrides, trust and the guard decisions they produce.
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext, vi } from "vite-plus/test";
 import { shellChild } from "./shell_child.ts";
@@ -354,6 +354,80 @@ it("an edited file or untrust goes back to asking", async (ctx) => {
   await check('policy untrust "$REPO" | grep "untrusted $REPO" >/dev/null');
   await check(`[[ "$(field "$REPO" '[.trusted, .policy.push] | join(" ")')" == "false ask" ]]`);
 });
+
+it("untrust from a worktree replaces only the main entry without jq, then leaves the file alone", async (ctx) => {
+  const { direct, run, guards } = await fixture(ctx);
+  const main = await direct(String.raw`declare REPO WT; init_repo
+    mkdir -p "$(dirname "$TRUST")"
+    jq -n --arg m "$REPO" --arg w "$WT" '{($m):null,($w):{sha256:"other"},receipt:"keep"}' >"$TRUST"
+    ln "$TRUST" "$TRUST.before"
+    cd "$WT"
+    _sc_out=$REPO`);
+  const trust = await direct("_sc_out=$TRUST");
+  writeFileSync(join(guards, "jq"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  expect(await run('policy untrust "$WT" --version')).toEqual({
+    status: 0,
+    output: `untrusted ${main}: the guard asks again`,
+  });
+  const replaced = statSync(trust);
+  expect(replaced.ino).not.toBe(statSync(`${trust}.before`).ino);
+  expect(replaced.mode & 0o777).toBe(0o600);
+  expect(JSON.parse(readFileSync(trust, "utf8"))).toEqual({
+    [`${main}.feature`]: { sha256: "other" },
+    receipt: "keep",
+  });
+  expect(await run("policy untrust")).toEqual({ status: 0, output: `${main} was not trusted` });
+  expect(statSync(trust).ino).toBe(replaced.ino);
+});
+
+it("untrust strips trailing newlines from the physical first-line key like the Bash writer", async (ctx) => {
+  const { direct, run, guards } = await fixture(ctx);
+  const key = await direct(String.raw`cd "$BATS_TEST_TMPDIR"
+    git init -q $'prefix\nmain'
+    git -C $'prefix\nmain' commit -q --allow-empty -m init
+    git -C $'prefix\nmain' worktree add -q -b feature "$PWD/linked"
+    key="$(pwd -P)/real"
+    mkdir "$key"$'\n\n'
+    ln -s "$key"$'\n\n' prefix
+    mkdir -p "$(dirname "$TRUST")"
+    jq -n --arg key "$key" '{($key):{},($key+"\n\n"):"keep"}' >"$TRUST"
+    _sc_out=$key`);
+  const trust = await direct("_sc_out=$TRUST");
+  writeFileSync(join(guards, "jq"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  expect(await run("policy untrust linked")).toEqual({ status: 0, output: `untrusted ${key}: the guard asks again` });
+  expect(JSON.parse(readFileSync(trust, "utf8"))).toEqual({ [`${key}\n\n`]: "keep" });
+});
+
+it("untrust refuses multiple trust objects without claiming the checkout was not trusted", async (ctx) => {
+  const { direct, run } = await fixture(ctx);
+  const trust = await direct(String.raw`declare REPO WT; init_repo
+    mkdir -p "$(dirname "$TRUST")"
+    jq -n --arg m "$REPO" '{}, {($m):{sha256:"old"}}' >"$TRUST"
+    _sc_out=$TRUST`);
+  const before = readFileSync(trust);
+  const result = await run('policy untrust "$REPO"');
+  expect(result.status).toBe(1);
+  expect(result.output).toContain(trust);
+  expect(readFileSync(trust)).toEqual(before);
+});
+
+it.skipIf(process.platform !== "linux")(
+  "untrust never writes a state path Node decoded with replacement",
+  async (ctx) => {
+    const { direct, run } = await fixture(ctx);
+    const trust = await direct(String.raw`declare REPO WT; init_repo
+    export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state-"$'\xff'
+    other="$BATS_TEST_TMPDIR/state-"$'\xef\xbf\xbd'"/bercail"
+    mkdir -p "$other"
+    jq -n --arg m "$REPO" '{($m):{}}' >"$other/policy-trust.json"
+    _sc_out="$other/policy-trust.json"`);
+    const before = readFileSync(trust);
+    const result = await run('policy untrust "$REPO"');
+    expect(result.status).toBe(1);
+    expect(result.output).toContain("UTF-8");
+    expect(readFileSync(trust)).toEqual(before);
+  },
+);
 
 it("preview shows the sha256, the repo, the file and the diff against the version last trusted, and writes nothing", async (ctx) => {
   const { direct, check, localOut } = await fixture(ctx);
