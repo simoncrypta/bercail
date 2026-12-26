@@ -306,104 +306,6 @@ shep_run() {
   _shep_ended "$code"
 }
 
-# Past this, a label title is cut and ends in "…", as handoff-spawn's are.
-SHEP_TITLE_MAX=60
-
-# Title of beads issue or trail ID from DIR, one line, cut to SHEP_TITLE_MAX.
-# Status 1 when bd or Entire does not know the job there, or it has no title;
-# any other failure is _shep_bd_issue's, its error printed.
-_shep_issue_title() {
-  local dir="$1" id="$2" raw
-  if _shep_is_trail "$id"; then
-    raw="$(_shep_job show "$id" --repo "$dir" --json 2>/dev/null </dev/null)" || return 1
-  else
-    raw="$(_shep_bd_issue "$dir" "$id")" || return
-  fi
-  jq -er --argjson max "$SHEP_TITLE_MAX" '
-    (if type == "array" then .[0] else . end).title // empty
-    | gsub("[[:space:][:cntrl:]]+"; " ") | gsub("^ +| +$"; "")
-    | if length > $max then (.[0:($max - 1)] | gsub(" +$"; "")) + "…" else . end' <<<"$raw" 2>/dev/null || return 1
-}
-
-# A background Shep: Pi on the lead's setup (guard and repo policy included) in
-# a background hc terminal with no space, so nothing in the app moves. Its
-# labels let the follower report blocks but leave the finish to the worker.
-# --no-notify: the event is the report, not a note typed into Shep's prompt.
-# --outlive-parent: a Shep restart does not drop the wait. --rm: `hc kill` is
-# the whole cleanup once it has reported.
-shep_bg() {
-  local issue="" cwd="$PWD" title name lead brief prompt stop="." out model ext main rc=0
-  local hc="${HC_BIN:-hc}" agent="$LOCAL_BIN/bercail-desk-agent"
-  # Shep waits on it, as on a brief: bd's time under load, and another bd's maintenance.
-  local SHEP_BD_WAIT=10 SHEP_BD_TRIES=10
-  local -a cmd
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --issue) issue="${2:-}"; shift 2 || shift $# ;;
-      --issue=*) issue="${1#*=}"; shift ;;
-      --cwd) cwd="${2:-}"; shift 2 || shift $# ;;
-      --cwd=*) cwd="${1#*=}"; shift ;;
-      *) usage "bercail shep: usage: bercail shep bg --issue ID [--cwd DIR]" ;;
-    esac
-  done
-  [[ -n "$issue" ]] || usage "bercail shep: usage: bercail shep bg --issue ID [--cwd DIR]"
-  _shep_job_id_ok "$issue" || return 1
-  cwd="$(cd "$cwd" 2>/dev/null && pwd -P)" || { _shep_err "no folder $cwd; pass the repo's checkout with --cwd"; return 1; }
-  title="$(_shep_issue_title "$cwd" "$issue")" || rc=$?
-  ((rc != 1)) || { _shep_err "$(_shep_job_unknown "$issue" "$cwd"); run it from the job's repo or pass --cwd"; return 1; }
-  ((rc == 0)) || return 1
-  name="shep-bg-$(printf '%s' "${issue,,}" | tr -c 'a-z0-9_-' '-')"
-  # Trail numbers repeat across projects: a trail's worker is named by its main
-  # checkout too (a hash of its path, after a hint of its name), cut to fit hc's 32.
-  main="$(_shep_main_of "$cwd" 2>/dev/null)" || main="$cwd"
-  if _shep_is_trail "$issue"; then
-    name="$(basename "$main")"
-    name="$(printf '%s' "${name,,}" | tr -c 'a-z0-9_-' '-')"
-    name="shep-bg-${name:0:$((18 - ${#issue}))}-$(printf '%s' "$main" | sha256sum | cut -c1-4)-trail-${issue#trail:}"
-  fi
-  name="${name:0:32}"
-  if "$hc" get "$name" --json 2>/dev/null </dev/null | jq -e '.state == "live"' >/dev/null 2>&1; then
-    _shep_err "$name is already running; see it with: hc read $name, or end it with: hc kill $name"
-    return 1
-  fi
-  [[ -x "$agent" ]] || agent="bercail-desk-agent"
-  brief="$(shep_share_dir)/BACKGROUND.md"
-  title="${title%.}"
-  # hc run starts the worker from the Herdr server, so only this env prefix reaches it.
-  cmd=(env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u BERCAIL_SHEP_INBOX
-    BERCAIL_ROLE=shep-bg "BERCAIL_ISSUE=$issue" "BERCAIL_BG_BRIEF=$brief"
-    "BERCAIL_SHEP_STATE=$(shep_state_dir)" "BERCAIL_BG_MAIN=$main" "BERCAIL_ISSUE_TITLE=$title"
-    TERM=xterm-256color COLORTERM=truecolor)
-  [[ "$title" != *… ]] || stop=""
-  if _shep_is_trail "$issue"; then
-    prompt="Your job is $issue: $title$stop Run \`bercail job show $issue\` (its body and comments) and do exactly what it describes, then stop."
-  else
-    prompt="Your job is beads issue $issue: $title$stop Run \`bd show $issue\` (read its comments too) and do exactly what it describes, then stop."
-  fi
-  cmd+=("$agent" --prompt "$prompt")
-  lead="$(_shep_lead)" || return 1
-  [[ -r "$brief" && -r "$(shep_share_dir)/pi/background.ts" ]] || { _shep_err "background profile is missing; run bercail update"; return 1; }
-  # A desk may leave the model to Pi, but a worker needs a known route.
-  model="$(sed -n 's/^gpt=//p' "$(dirname "$lead")/models" 2>/dev/null || true)"
-  [[ -n "$model" ]] || model="$(sed -n 's/^fable=//p' "$(dirname "$lead")/models" 2>/dev/null || true)"
-  model="${model/\#/:}"
-  [[ -n "$model" ]] || model="$(jq -er 'index("--model") as $i | select($i != null) | .[$i + 1]' "$lead")" \
-    || { _shep_err "no GPT, Fable or lead model for background Shep; check bercail bstack status and run bercail reconfigure"; return 1; }
-  cmd+=(pi --model "$model")
-  while IFS= read -r ext; do
-    [[ -n "$ext" ]] && cmd+=(-e "$ext")
-  done < <(jq -r '. as $a | range(0; length) | select($a[.] == "-e") | $a[. + 1]
-    | select(test("review\\.ts$") | not)' "$lead")
-  cmd+=(-e "$(shep_share_dir)/pi/background.ts" --no-extensions --no-mcp --no-skills
-    --no-prompt-templates --no-context-files --no-approve --tools "read,grep,find,ls,bash,shep_wait,web_search"
-    --system-prompt "$brief")
-  out="$("$hc" run --bg --json --name "$name" --cwd "$cwd" --outlive-parent --no-notify --rm \
-    --label bercail.role=agent --label bercail.shep=bg --label "bercail.issue=$issue" \
-    --label "bercail.issue_title=$title" -- "${cmd[@]}" </dev/null)" \
-    || { _shep_err "hc could not start $name; its error is above"; return 1; }
-  jq -c --arg issue "$issue" --arg title "$title" '{address, name, cwd, issue:$issue, issue_title:$title}' <<<"$out"
-}
-
 # Install Shep's package: its rules, the background Shep's brief, and Pi extensions.
 deploy_shep() {
   local share rel
@@ -430,15 +332,15 @@ cmd_shep() {
   case "${1:-status}" in
     run) shep_run ;;
     status) run_compiled shep status ;;
-    bg) shift; shep_bg "$@" ;;
     # [shep] spawn_timeout: the seconds dispatch gives handoff-spawn to start a desk.
     task) shift; BERCAIL_SPAWN_TIMEOUT="$(toml_value "$BERCAIL_USER_CONFIG" shep spawn_timeout)" \
       run_compiled shep task "$@" ;;
     runtime) run_compiled shep runtime ;;
     outcomes) shift; run_compiled shep outcomes "$@" ;;
     discuss) shift; shep_discuss "$@" ;;
-    repos | brief | board | board-snapshot | queue | queue-snapshot | remember | forget | list | mistake)
+    bg | repos | brief | board | board-snapshot | queue | queue-snapshot | remember | forget | list | mistake)
       _shep_context "$@" ;;
+    lead) _shep_lead ;;
     # Read-only inputs to the compiled board, which runs each with a time limit.
     stale-code) run_compiled shep "$@" ;;
     board-routines)

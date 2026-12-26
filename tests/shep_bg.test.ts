@@ -168,7 +168,7 @@ it("shep bg keys a trail's worker by main checkout, not by the trail number alon
     `case "$1 $2 $3" in
     'repo view --json') echo '{"id":"R-app"}' ;;
     'trail show 3') echo '{"number":3,"id":"T3","title":"Wait for the trail gates","status":"open","phase":"planning","repoIds":["R-app"],"changes":[]}' ;;
-    *) exit 1 ;;
+    *) echo "project trail #$3 not found in et/proj" >&2; exit 1 ;;
   esac`,
   );
   const name = `shep-bg-app-${hash(repo)}-trail-3`;
@@ -180,7 +180,112 @@ it("shep bg keys a trail's worker by main checkout, not by the trail number alon
   expect(refused("--issue", "trail:3", "--cwd", `${repo}.wait`)).toContain(`${name} is already running`);
   expect(bg("trail:3", other).name).toBe(`shep-bg-app-${hash(other)}-trail-3`);
   delete env.HC_LIVE;
-  expect(refused("--issue", "trail:8", "--cwd", repo)).toContain(`Entire has no trail:8 for ${repo}`);
+  expect(refused("--issue", "trail:8", "--cwd", repo)).toBe(
+    `bercail shep: Entire has no trail:8 for ${repo} (bercail job show trail:8 --repo ${repo}); run it from the job's repo or pass --cwd`,
+  );
+});
+
+it("shep bg says Entire has no trail only when Entire says so, or it is another repo's", (ctx) => {
+  const { dir, repo, env, stub, run, refused, calls } = background(ctx);
+  expect(run(["git", "init", "-q", repo]).status).toBe(0);
+  env.ENTIRE_BIN = join(dir, "bin/entire");
+  function answer(show: string, view = `echo '{"id":"R-app"}'`) {
+    stub("entire", `case "$1" in repo) ${view} ;; *) ${show} ;; esac`);
+    return refused("--issue", "trail:3", "--cwd", repo);
+  }
+  const none = "Entire has no trail:3";
+  expect(answer("echo 'project trail #3 not found in et/proj' >&2; exit 1")).toContain(none);
+  expect(answer(`echo '{"number":3,"repoIds":["R-other"]}'`)).toContain(none);
+  for (const [said, show, view] of [
+    ["dial tcp: no route to host", "echo 'dial tcp: no route to host' >&2; exit 1"],
+    ["did not return trail 3", `echo '{"error":"token expired"}'`],
+    ["a title that is not text", `echo '{"number":3,"title":5,"repoIds":["R-app"]}'`],
+    ["did not say which repos it belongs to", `echo '{"number":3}'`],
+    ["returned no repo id", `echo '{"number":3,"repoIds":["R-app"]}'`, `echo '{"error":"token expired"}'`],
+  ]) {
+    const output = answer(show, view);
+    expect(output).toContain(said);
+    expect(output).not.toContain("Entire has no");
+  }
+  expect(refused("--issue", "trail:3", "--cwd", dir)).toContain(`git cannot read ${dir}: fatal: not a git repository`);
+  expect(existsSync(calls)).toBe(false);
+});
+
+it("shep bg gives Entire 20 seconds, then ends it and its helpers, TERM ignored or not", (ctx) => {
+  const { dir, repo, env, stub, run, refused } = background(ctx);
+  expect(run(["git", "init", "-q", repo]).status).toBe(0);
+  env.ENTIRE_BIN = join(dir, "bin/entire");
+  env.HELPER = join(dir, "helper");
+  stub("entire", `trap '' TERM; sleep 60 & echo $! >"$HELPER"; wait`);
+  const since = Date.now();
+  expect(refused("--issue", "trail:3", "--cwd", repo)).toBe(
+    `bercail shep: Entire gave no answer for trail:3 in ${repo} within 20 seconds`,
+  );
+  expect(Date.now() - since).toBeLessThan(40_000);
+  expect(() => process.kill(Number(read(env.HELPER ?? "")), 0)).toThrow();
+});
+
+it("shep bg reads the trail of the --cwd repo, whatever repo GIT_DIR names", (ctx) => {
+  const { dir, repo, env, stub, run, bg } = background(ctx);
+  const other = join(dir, "other");
+  for (const path of [repo, other]) expect(run(["git", "init", "-q", path]).status).toBe(0);
+  stub(
+    "entire",
+    `[ "$1" = trail ] || { echo '{"id":"R"}'; exit; }
+    echo '{"number":3,"title":"In '"\${PWD##*/}"'","repoIds":["R"]}'`,
+  );
+  Object.assign(env, { ENTIRE_BIN: join(dir, "bin/entire"), GIT_DIR: join(other, ".git") });
+  expect(bg("trail:3").issue_title).toBe("In repo");
+});
+
+it("shep bg starts from a folder that is gone given a full --cwd, and asks for one when not", (ctx) => {
+  const { repo, run, calls } = background(ctx);
+  const gone = (...args: string[]) =>
+    run(
+      ["bash", "-c", `mkdir gone && cd gone && rmdir ../gone && exec "$@"`, "gone"].concat(
+        join(ROOT, "bin/bercail"),
+        "shep",
+        "bg",
+        "--issue",
+        "bc-1",
+        ...args,
+      ),
+    );
+  for (const args of [[], ["--cwd", "."], ["--cwd", "../repo"]]) {
+    const refusal = gone(...args);
+    expect(refusal.status).toBe(1);
+    expect(refusal.output).toContain("the folder this runs in is gone; pass the repo's full path with --cwd");
+  }
+  expect(existsSync(calls)).toBe(false);
+  expect(gone("--cwd", repo).status).toBe(0);
+  expect(read(calls)).toContain(`\n--cwd\n${repo}\n`);
+});
+
+it("shep bg cuts a long title in the label, and ends the prompt's sentence at the cut", (ctx) => {
+  const { stub, bg, calls } = background(ctx);
+  stub("bd", `echo '[{"id":"bc-1","title":"${"word ".repeat(20)}"}]'`);
+  const title = `${"word ".repeat(11)}word…`;
+  expect(bg().issue_title).toBe(title);
+  expect(read(calls)).toContain(`\nYour job is beads issue bc-1: ${title} Run \`bd show bc-1\``);
+});
+
+it("shep bg says why it did not start: no such folder, a bad id, hc failed, is missing or answers oddly", (ctx) => {
+  const { dir, repo, env, stub, refused, calls } = background(ctx);
+  expect(refused("--issue", "bc-1", "--cwd", `${dir}/gone`)).toBe(
+    `bercail shep: no folder ${dir}/gone; pass the repo's checkout with --cwd`,
+  );
+  expect(refused("--issue", "bc 1", "--cwd", repo)).toBe(
+    "bercail shep: issue id 'bc 1' is neither a beads id nor a trail (trail:N)",
+  );
+  expect(existsSync(calls)).toBe(false);
+  stub("hc", '[ "$1" = get ] || echo "no core" >&2; exit 1');
+  expect(refused("--issue", "bc-1", "--cwd", repo)).toBe(
+    "no core\nbercail shep: hc could not start shep-bg-bc-1; its error is above",
+  );
+  stub("hc", '[ "$1" = get ] && exit 5; echo started');
+  expect(refused("--issue", "bc-1", "--cwd", repo)).toContain("hc started shep-bg-bc-1 but did not answer in JSON");
+  env.HC_BIN = `${dir}/none`;
+  expect(refused("--issue", "bc-1", "--cwd", repo)).toContain("could not run hc to start shep-bg-bc-1");
 });
 
 it("shep mistake accepts a trail id but not a malformed one", (ctx) => {

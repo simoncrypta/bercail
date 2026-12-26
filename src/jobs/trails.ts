@@ -13,8 +13,10 @@ import { realPath } from "../files.ts";
 import { decodeFields, decodeRecord, loose, nullable, parseJson } from "../json.ts";
 import { variable } from "../platform/env.ts";
 
+// unknown: Entire answered, and the repo has no such trail. Without it, the read may have failed.
 export class JobError extends Schema.TaggedError<JobError>()("JobError", {
   message: Schema.String,
+  unknown: Schema.optional(Schema.Boolean),
 }) {}
 
 const field = Schema.optional(Schema.Unknown);
@@ -88,6 +90,7 @@ export const entire = (repo: string, args: ReadonlyArray<string>) =>
       const why = (error._tag === "RunError" ? error.stderr || error.message : error.message).trim().split("\n")[0];
       return new JobError({
         message: `entire ${args.slice(0, 3).join(" ")} failed in ${repo}: ${why} (trails need the network and the person's Entire login)`,
+        unknown: /^project trail #\d+ not found\b/.test(why),
       });
     }),
   );
@@ -130,7 +133,7 @@ export const trailShow = (repo: string, id: string) =>
       Effect.flatMap(decodeFields(Trail, `entire trail show ${n} for ${repo} returned a trail bercail cannot read`)),
     );
     if (String(trail.number) !== n) {
-      return yield* new JobError({ message: `entire has no trail ${n} for ${repo}` });
+      return yield* new JobError({ message: `entire trail show ${n} for ${repo} did not return trail ${n}` });
     }
     return trail;
   });
@@ -248,9 +251,16 @@ export const ownTrail = (repo: string, id: string) =>
       Effect.flatMap(decodeFields(RepoView, `entire repo view for ${repo} returned no repo`)),
     );
     const repoId = view.repoId ?? view.id;
-    if (typeof repoId !== "string" || !repoId || !Array.isArray(trail.repoIds) || !trail.repoIds.includes(repoId)) {
+    if (typeof repoId !== "string" || !repoId) {
+      return yield* new JobError({ message: `entire repo view for ${repo} returned no repo id` });
+    }
+    if (!Array.isArray(trail.repoIds)) {
+      return yield* new JobError({ message: `entire trail show for ${id} did not say which repos it belongs to` });
+    }
+    if (!trail.repoIds.includes(repoId)) {
       return yield* new JobError({
         message: `${id} is not a trail of ${repo}; use the checkout of the repo it belongs to`,
+        unknown: true,
       });
     }
     return { ...trail, repoId };

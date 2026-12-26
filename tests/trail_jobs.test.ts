@@ -821,10 +821,10 @@ describe("dispatch of a trail", () => {
       w.repoView = { repoId: "R-app" };
       expect(JSON.parse(yield* cli(show)).title).toBe("Shared work");
 
-      for (const view of [{ repoId: "R-other" }, {}]) {
-        w.repoView = view;
-        expect(yield* cliError(show)).toContain(`trail:1 is not a trail of ${w.repo}`);
-      }
+      w.repoView = { repoId: "R-other" };
+      expect(yield* cliError(show)).toContain(`trail:1 is not a trail of ${w.repo}`);
+      w.repoView = {};
+      expect(yield* cliError(show)).toContain(`entire repo view for ${w.repo} returned no repo id`);
     }),
   );
 

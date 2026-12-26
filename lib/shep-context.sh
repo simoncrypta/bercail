@@ -25,12 +25,3 @@ _shep_main_of() {
 }
 
 _shep_is_trail() { [[ "$1" =~ ^trail:[1-9][0-9]{0,8}$ ]]; }
-_shep_job_id_ok() {
-  [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || _shep_is_trail "$1" && return 0
-  _shep_err "issue id '$1' is neither a beads id nor a trail (trail:N)"
-  return 1
-}
-_shep_job_unknown() {
-  if _shep_is_trail "$1"; then printf 'Entire has no %s for %s (bercail job show %s --repo %s)' "$1" "$2" "$1" "$2"
-  else printf 'bd does not know %s in %s' "$1" "$2"; fi
-}

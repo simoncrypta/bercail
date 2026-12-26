@@ -7,6 +7,7 @@ import { OptionalLocks } from "../git.ts";
 import { compact } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
+import { startBackground } from "../shep/background.ts";
 import { brief } from "../shep/brief.ts";
 import { atomic, badUsage, bd, bdIssue, mainOf, problem, queueWait, run, self, stateDir } from "../shep/context.ts";
 import { queue, queueText } from "../shep/queue.ts";
@@ -182,6 +183,8 @@ const snapshot = (verb: string, args: ReadonlyArray<string>, routineWait?: numbe
 const context = (verb: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     switch (verb) {
+      case "bg":
+        return yield* startBackground(args);
       case "brief":
         return yield* brief(args);
       case "repos":
