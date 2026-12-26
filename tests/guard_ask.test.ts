@@ -51,7 +51,7 @@ run() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
 setup() {
   need git jq node flock
   set -o pipefail
-  export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
   git config --global user.name test
   git config --global user.email test@example.com
   git config --global init.defaultBranch main
@@ -68,7 +68,7 @@ setup() {
   git_init "$REPO"
   git -C "$REPO" branch feature
   git init -q --bare "$ORIGIN"
-  # Each update of the remote's refs is in its reflog, so a second push shows.
+  # The reflog counts ref updates, not pushes of an already up-to-date commit.
   git -C "$ORIGIN" config core.logAllRefUpdates always
   git -C "$REPO" remote add origin "$ORIGIN"
 }
@@ -141,6 +141,12 @@ notice() {
 
 pushes() { git -C "$ORIGIN" reflog show --format=%H refs/heads/feature 2>/dev/null | wc -l; }
 
+# The client hook runs even when the remote already has the commit.
+log_pushes() {
+  printf '#!/bin/sh\necho push >>"$BATS_TEST_TMPDIR/pushed"\n' >"$REPO/.git/hooks/pre-push"
+  chmod +x "$REPO/.git/hooks/pre-push"
+}
+
 # Ticket $1's card, as the ledger has it.
 ledger() { bercail shep question json | jq -c --arg t "$1" '.questions[] | select(.guard.ticket == $t)'; }
 
@@ -206,10 +212,10 @@ reversible() {
 # holds a change and the newest card is answered, ${"`"}after_allow${"`"} in a stand-in is true. So
 # the worker reads it only on its last check before the run, whatever its poll.
 after_allow() {
-  cat >"$BATS_TEST_TMPDIR/bin/after-allow" <<SH
+  cat >"$BATS_TEST_TMPDIR/bin/after-allow" <<'SH'
 #!/bin/sh
-grep -qx "\$1" '$BATS_TEST_TMPDIR/after-allow' 2>/dev/null || exit 1
-'$ROOT/bin/bercail' shep question json | jq -e '.questions | last | .status == "answered"' >/dev/null
+grep -qx "$1" "$BATS_TEST_TMPDIR/after-allow" 2>/dev/null || exit 1
+"$ROOT/bin/bercail" shep question json | jq -e '.questions | last | .status == "answered"' >/dev/null
 SH
   chmod +x "$BATS_TEST_TMPDIR/bin/after-allow"
 }
@@ -269,6 +275,7 @@ it("on the person's Allow the worker pushes the pinned commit to the pinned URL 
   await askCase(
     ctx,
     String.raw`
+  log_pushes
   id="$(ticket "git -C $REPO push origin feature")"
   worker "$id"
   token="$(card "$id")"
@@ -289,7 +296,8 @@ it("on the person's Allow the worker pushes the pinned commit to the pinned URL 
   rm "$INBOX/guard-$id.json"
   run bercail guard ask "$id"
   [[ "$status" -eq 0 && "$output" == *"not run: its Allow was already claimed"* ]] || fail "rerun: $output"
-  [[ ! -e "$INBOX/guard-$id.json" && "$(pushes)" -eq 1 ]] || fail "ran twice"`,
+  [[ ! -e "$INBOX/guard-$id.json" && "$(pushes)" -eq 1 ]] || fail "ran twice"
+  [[ "$(wc -l <"$BATS_TEST_TMPDIR/pushed")" -eq 1 ]] || fail "expected exactly one push"`,
   );
 });
 
@@ -668,7 +676,7 @@ it("a worker stopped while it runs ends what it started and says the outcome is 
   pick "$(card "$id")" Allow >/dev/null
   for _ in $(seq 100); do [[ -s "$BATS_TEST_TMPDIR/child.pid" ]] && break; sleep 0.1; done
   child="$(cat "$BATS_TEST_TMPDIR/child.pid")"
-  pkill -TERM -f "guard-ask.ts ask $id"
+  kill -TERM "${"${WORKERS[-1]}"}"
   jq -e '.outcome == "unknown"' <<<"$(event "$id")" >/dev/null || fail "outcome: $(cat "$INBOX/guard-$id.json")"
   for _ in $(seq 50); do kill -0 "$child" 2>/dev/null || break; sleep 0.1; done
   ! kill -0 "$child" 2>/dev/null || fail "its merge runs on unwatched"`,
@@ -755,7 +763,7 @@ it("a cleanup, a trail merge and a trail job merge run their pinned argv on an A
   pick "$(card "$id")" Allow >/dev/null
   jq -e '.operation == "cleanup" and .target == $wt and .outcome == "ran"' --arg wt "$WT" <<<"$(event "$id")" >/dev/null \
     || fail "cleanup: $(cat "$INBOX/guard-$id.json")"
-  grep -qx "bercail cleanup $WT" "$LOG" || fail "argv: $(cat "$LOG")"`,
+  [[ "$(grep '^bercail cleanup' "$LOG")" == "bercail cleanup $WT" ]] || fail "argv: $(cat "$LOG")"`,
   );
 });
 
@@ -965,7 +973,7 @@ it("a cleanup --gone of an empty leftover folder goes on the card as a record th
   pick "$token" Allow >/dev/null
   jq -e '.operation == "cleanup" and .target == $g and .outcome == "ran" and .exit == 0' --arg g "$GONE" <<<"$(event "$id")" >/dev/null \
     || fail "cleanup --gone: $(cat "$INBOX/guard-$id.json")"
-  grep -qx "bercail cleanup --gone $GONE" "$LOG" || fail "argv: $(cat "$LOG")"
+  [[ "$(grep '^bercail cleanup' "$LOG")" == "bercail cleanup --gone $GONE" ]] || fail "argv: $(cat "$LOG")"
   [[ ! -e "$GONE" ]] || fail "the empty folder is removed"
   jq -e --arg g "$GONE" --arg r "$REPO" 'select(.path == $g) | .repo == $r and .branch == "feature" and .gone == true' \
     "$XDG_STATE_HOME/bercail/retired.jsonl" >/dev/null || fail "retired: $(cat "$XDG_STATE_HOME/bercail/retired.jsonl")"`,
@@ -1025,7 +1033,7 @@ it("a cleanup card asked while its job was open runs on an Allow once that job c
 [ "$1 $2" = "show bc-1" ] || exit 1
 s=open
 ! after-allow close || s=closed
-jq -nc --arg s "$s" '[{id: "bc-1", status: $s}]'
+jq -nc --arg s "$s" '[{id: "bc-1", status: $s}]' | tee -a "$LOG"
 SH
   chmod +x "$BATS_TEST_TMPDIR/bin/bd"
   printf '#!/bin/sh\n[ "$1" != cleanup ] || printf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
@@ -1037,7 +1045,9 @@ SH
   echo close >"$BATS_TEST_TMPDIR/after-allow"
   pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
   jq -e '.outcome == "ran"' <<<"$(event "$id")" >/dev/null || fail "closed: $(cat "$INBOX/guard-$id.json")"
-  grep -qx "bercail cleanup $WT" "$LOG" || fail "argv: $(cat "$LOG")"`,
+  awk '/^bercail cleanup/ { exit } /^\[/ { print }' "$LOG" | jq -se '.[0][0].status == "open" and .[-1][0].status == "closed"' >/dev/null \
+    || fail "job before cleanup: $(cat "$LOG")"
+  [[ "$(grep '^bercail cleanup' "$LOG")" == "bercail cleanup $WT" ]] || fail "argv: $(cat "$LOG")"`,
   );
 });
 
@@ -1073,7 +1083,7 @@ SH
   pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
   jq -e '.outcome == "ran"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
   grep -qx 'bd show locked' "$LOG" || fail "no lock: $(cat "$LOG")"
-  grep -qx "bercail cleanup $WT" "$LOG" || fail "argv: $(cat "$LOG")"`,
+  [[ "$(grep '^bercail cleanup' "$LOG")" == "bercail cleanup $WT" ]] || fail "argv: $(cat "$LOG")"`,
   );
 });
 
@@ -1115,7 +1125,7 @@ SH
     >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1].brief')"
   pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
   jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "close: $(cat "$INBOX/guard-$id.json")"
-  grep -qx 'herdr-app do space.close --id sp1 --confirmed true' "$LOG" || fail "argv: $(cat "$LOG")"
+  [[ "$(grep '^herdr-app ' "$LOG")" == 'herdr-app do space.close --id sp1 --confirmed true' ]] || fail "argv: $(cat "$LOG")"
   : >"$LOG"
 
   # What the desk started goes back to work after the Allow, then the folder comes back.
@@ -1234,6 +1244,15 @@ it("Shep's policy trust goes on a card with the repo, the sha256 and the diff, w
   printf 'push = "main"\n' >"$REPO/.bercail/policy.toml"
   git -C "$REPO" commit -qam loosen
   hash="$(bercail policy show --json "$REPO" | jq -r .sha256)"
+  # Log the CLI's arguments at its interpreter so the worker still chooses BERCAIL_BIN itself.
+  cat >"$BATS_TEST_TMPDIR/bin/bash" <<'SH'
+#!/bin/sh
+case "$2 $3" in
+  'policy trust'*) (shift; printf '%s\n' "$@") >>"$BATS_TEST_TMPDIR/trust-argv" ;;
+esac
+exec /bin/bash "$@"
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/bash"
   id="$(ticket "bercail policy trust $REPO")"
   worker "$id"
   token="$(card "$id")"
@@ -1248,6 +1267,8 @@ it("Shep's policy trust goes on a card with the repo, the sha256 and the diff, w
   pick "$token" Allow >/dev/null
   jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
   [[ "$(bercail policy show --json "$REPO" | jq -r .trusted)" == true ]] || fail "not trusted after the Allow"
+  repo="$(realpath "$REPO")"
+  diff -u <(printf '%s\n' policy trust-pinned "$hash" "$repo" "$repo") "$BATS_TEST_TMPDIR/trust-argv"
 
   bercail policy untrust "$REPO" >/dev/null
   id="$(ticket "bercail policy trust $REPO")"
@@ -1285,7 +1306,8 @@ it("Shep's annotated release tag goes on a card with its commit, waits for the p
   jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
   [[ "$(git -C "$REPO" cat-file -t refs/tags/v1.2.0)" == tag ]] || fail "not an annotated tag"
   [[ "$(git -C "$REPO" rev-parse 'refs/tags/v1.2.0^{commit}')" == "$head" ]] || fail "tag of another commit"
-  [[ -z "$(git -C "$ORIGIN" tag -l)" ]] || fail "pushed"`,
+  run git -C "$ORIGIN" for-each-ref
+  [[ "$status" -eq 0 && -z "$output" ]] || fail "origin refs: $output"`,
   );
 });
 
@@ -1325,6 +1347,7 @@ it("a push to an entire:// remote goes on the card as the Entire project, and th
   # git's remote helper for entire://: it logs how git called it, and sends nothing.
   printf '#!/bin/sh\nprintf "git-remote-entire %%s\\n" "$*" >>"$LOG"\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/git-remote-entire"
   chmod +x "$BATS_TEST_TMPDIR/bin/git-remote-entire"
+  export GIT_ALLOW_PROTOCOL=file:entire
   git -C "$REPO" remote set-url origin "$url"
   id="$(ticket "git -C $REPO push origin feature")"
   worker "$id"
@@ -1334,7 +1357,7 @@ it("a push to an entire:// remote goes on the card as the Entire project, and th
     | .brief | contains("to the Entire project et/acme/widgets (\($u)): ")' >/dev/null || fail "brief"
   pick "$token" Allow >/dev/null
   jq -e '.outcome == "ran" and .exit != 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
-  grep -qx "git-remote-entire $url $url" "$LOG" || fail "helper: $(cat "$LOG") $(cat "$ASKS/$id.log")"`,
+  [[ "$(grep '^git-remote-entire ' "$LOG")" == "git-remote-entire $url $url" ]] || fail "helper: $(cat "$LOG") $(cat "$ASKS/$id.log")"`,
   );
 });
 
@@ -1361,6 +1384,7 @@ it("a card nobody answers counts as an Allow at its deadline when it reads priva
     String.raw`
   reversible
   fake_clock
+  log_pushes
   id="$(ticket "git -C $REPO push origin feature")"
   worker "$id"
   card "$id" >/dev/null
@@ -1374,7 +1398,8 @@ it("a card nobody answers counts as an Allow at its deadline when it reads priva
   ledger "$id" | jq -e '.status == "answered" and .answer.source == "guard default at expiry" and .answer.choice == "Allow"
     and (.guardClaim | type == "object")' >/dev/null || fail "ledger: $(ledger "$id")"
   [[ "$(pushes)" -eq 1 && "$(git -C "$ORIGIN" rev-parse refs/heads/feature)" == "$(git -C "$REPO" rev-parse feature)" ]] \
-    || fail "pushed $(pushes) times"`,
+    || fail "pushed $(pushes) times"
+  [[ "$(wc -l <"$BATS_TEST_TMPDIR/pushed")" -eq 1 ]] || fail "expected exactly one push"`,
   );
 });
 
@@ -1481,6 +1506,7 @@ it("an origin whose visibility cannot be read waits, and the person's Deny on a 
     >/dev/null || fail "card: $(ledger "$id")"
   pick "$(card "$id")" Deny >/dev/null
   jq -e '.outcome == "denied"' <<<"$(event "$id")" >/dev/null || fail "event"
+  [[ ! -e "$ASKS/$id.log" ]] || fail "ran after Deny: $(cat "$ASKS/$id.log")"
 
   # gh says it is private: the card defaults, and the person's Deny still wins.
   printf '#!/bin/sh\necho "{\\"visibility\\":\\"PRIVATE\\",\\"id\\":\\"R_1\\"}"\n' >"$BATS_TEST_TMPDIR/bin/gh"
@@ -1490,7 +1516,8 @@ it("an origin whose visibility cannot be read waits, and the person's Deny on a 
   ledger "$id" | jq -e '.guard.defaults.why == "it pushes to the private GitHub repo acme/app (R_1)"' >/dev/null \
     || fail "card: $(ledger "$id")"
   pick "$token" Deny >/dev/null
-  jq -e '.outcome == "denied"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"`,
+  jq -e '.outcome == "denied"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ ! -e "$ASKS/$id.log" ]] || fail "ran after Deny: $(cat "$ASKS/$id.log")"`,
   );
 });
 
