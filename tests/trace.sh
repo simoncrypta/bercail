@@ -19,8 +19,6 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # As tests/run.sh: no GIT_* or BASH_ENV from the shell reaches the tests.
 unset "${!GIT_@}" BASH_ENV
-result="${BERCAIL_CATCH_UP_TREE:-}"
-unset BERCAIL_CATCH_UP_TREE
 command -v inotifywait >/dev/null 2>&1 ||
   { printf 'tests/trace.sh: inotifywait is missing; install inotify-tools\n' >&2; exit 1; }
 for file; do
@@ -34,6 +32,9 @@ readers=(tests/readers/*.bats.reads tests/readers/*.test.ts.reads)
 # shellcheck source=lib/slots.sh
 source lib/slots.sh
 slot_enter tests/trace.sh "$@"
+# The queue may re-exec this script. Keep the destination for it, not the tests.
+result="${BERCAIL_CATCH_UP_TREE:-}"
+unset BERCAIL_CATCH_UP_TREE
 
 # The checkout as it is: HEAD, every tracked change and every untracked file.
 state() {

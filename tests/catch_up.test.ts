@@ -1547,14 +1547,16 @@ function recorderDesk(ctx: TestContext) {
     ctx,
     `
     git -C trunk remote add origin https://github.com/simoncrypta/bercail.git
-    mkdir -p trunk/lib trunk/tests/readers
+    mkdir -p trunk/bin trunk/lib trunk/tests/readers
     cp "$ROOT/tests/trace.sh" trunk/tests/
-    echo 'slot_enter() { :; }' >trunk/lib/slots.sh
+    cp "$ROOT/lib/slots.sh" "$ROOT/lib/toml.sh" trunk/lib/
+    ln -s "$ROOT/bin/bercail" trunk/bin/bercail
     touch trunk/lib/dead.sh trunk/tests/{a,b,c}.bats
     echo lib/dead.sh tests/c.bats >trunk/tests/readers/c.bats.reads
     echo lib/dead.sh tests/a.bats >trunk/${row}
     echo file tests/b.bats >trunk/tests/readers/b.bats.reads
-    printf '%s\\n' 'echo "$PWD/$1" >>"$(cat "$HOME/opens")"' 'echo "$PWD/file" >>"$(cat "$HOME/opens")"' \\
+    printf '%s\\n' '[[ -v BERCAIL_TEST_SLOT && ! -v BERCAIL_CATCH_UP_TREE ]] || exit 1' \\
+      'echo "$PWD/$1" >>"$(cat "$HOME/opens")"' 'echo "$PWD/file" >>"$(cat "$HOME/opens")"' \\
       '[[ $1 == tests/a.bats || -f later ]]' >trunk/tests/run.sh
     git -C trunk add -A; git -C trunk commit -qm recorder`,
   );
@@ -1567,6 +1569,18 @@ function recorderDesk(ctx: TestContext) {
   );
   return { ...fixture, row };
 }
+
+it("reader replay gets the private tree both when entering the queue and when already in a slot", (ctx) => {
+  const { sh, stage, catchUp, row } = recorderDesk(ctx);
+  stage("echo edit >desk/tests/a.bats");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  reported(output, "staged", row);
+  expect(sh(`cd desk; git diff --quiet; git show :${row}`)).toBe("file tests/a.bats\n");
+  sh(moveTrunk);
+  sh('"$ROOT/bin/bercail" heavy -- "$ROOT/bin/bercail" catch-up desk');
+  expect(sh(`cd desk; git diff --quiet; git show :${row}`)).toBe("file tests/a.bats\n");
+});
 
 it("reader replay leaves a concurrent edit outside a successful recording unstaged", (ctx) => {
   const { sh, stage, stub, catchUp, row } = recorderDesk(ctx);
