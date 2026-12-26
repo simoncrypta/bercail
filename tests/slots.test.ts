@@ -169,6 +169,20 @@ it("without flock only the outer call records an unqueued job", async (ctx) => {
     "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "no unqueued job"`);
 });
 
+it("records the job when the recorder takes over a second to start", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  cat >"$MEET/slow.cjs" <<'EOF'
+if (process.send) {
+  require('node:fs').writeFileSync(process.env.MEET + '/delayed', '');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1250);
+}
+EOF
+  NODE_OPTIONS="--require=$MEET/slow.cjs" timeout 10 "$tree/bin/bercail" heavy -- true
+  [[ -e "$MEET/delayed" ]] || fail "recorder startup was not delayed"
+  jq -se 'length == 1 and .[0].outcome == 0' "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "no timing after slow startup"`);
+});
+
 it("a stalled timing write cannot hold the caller after the job exits", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`

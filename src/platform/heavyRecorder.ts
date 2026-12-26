@@ -25,4 +25,4 @@ export const sendTiming = (request: Observation) =>
       child.unref();
       child.channel?.unref();
     });
-  }).pipe(Effect.timeout(1000), Effect.interruptible, Effect.ignoreCause);
+  }).pipe(Effect.timeout(5000), Effect.interruptible, Effect.ignoreCause);
